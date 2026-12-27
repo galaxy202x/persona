@@ -6,7 +6,7 @@
 // Forward, a link to a page and the sidebar's Persona row are left alone. A page that is not there (its extension
 // removed or turned off, Messages or the workflow board switched off) opens the main chat instead; the choice stays,
 // and Settings says so.
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
 import { api, ApiError } from "./api";
 import { stripBase } from "./base";
 import { hasSlots, useExtensionPlacesLoaded } from "./extension-slots";
@@ -14,7 +14,7 @@ import { feedCacheScope } from "./feed-cache";
 import { useChosenManager } from "./manager-choice";
 import { NAV_PAGES } from "./persona-nav";
 import { adoptOverview, getOverviewPrefs, isSection, keepSections, noteOverviewKept, noteSectionsLocal, onOverviewSaved, overviewChosen, overviewElsewhere, overviewKept, readOverview, sectionsLocal, type CardEntry, type SectionEntry } from "./overview-cards";
-import { adoptSidebarOmitted, adoptSidebarPrefs, chosen, getSidebarOmitted, getSidebarPrefs, onSidebarPrefsSaved, pageKey, readPrefs, type SidebarEdit } from "./sidebar-pages";
+import { adoptSidebarOmitted, adoptSidebarPrefs, chosen, getSidebarOmitted, getSidebarPrefs, onSidebarPrefsSaved, pageKey, readPrefs, readSidebarOmitted, type SidebarEdit } from "./sidebar-pages";
 import { getHiddenNavPages, hasSidebarVisibility, isProtectedNavPage, setNavPageHidden } from "./sidebar-display";
 import { isResumed } from "./reconnect";
 import { navigate, parse, type Route } from "./router";
@@ -61,6 +61,9 @@ export function noteStartPageSynced(e?: unknown) {
   if (synced !== was) changed();
 }
 
+export const LEGACY_HEALTH_START_KEY = "health";
+export const HEALTH_EXTENSION_START_KEY = "p:health/home";
+
 /** The route a page's key opens; null for the main chat and for a key this version does not know. */
 export function startRoute(key: string): Route | null {
   if (key.startsWith("p:")) {
@@ -70,7 +73,10 @@ export function startRoute(key: string): Route | null {
   if (key !== "settings" && (NAV_PAGES as readonly string[]).includes(key)) return { name: key } as Route;
   // a feature module's page while the module is there (core/module-host.ts)
   const page = enabledNavItems().find((m) => m.key === key);
-  return page ? parse(page.path) : null;
+  if (page) return parse(page.path);
+  // Migrate retired built-in "health" start page choice to the standalone extensions/health nav_page (#41609).
+  if (key === LEGACY_HEALTH_START_KEY) return startRoute(HEALTH_EXTENSION_START_KEY);
+  return null;
 }
 
 // The start page this load opened on and its address, until it is known whether the page is there (useStartPageCheck).
@@ -92,15 +98,13 @@ export function startPageGone(key: string, listed: boolean, known: { extensions:
   if (listed) return false;
   if (key === "starred") return known.starred || undefined;
   if (key === "published") return (known.published ?? true) || undefined;
-  return (key.startsWith("p:") ? known.extensions : key !== "workspace-board" || known.board) ? true : undefined;
+  return (key.startsWith("p:") || key === LEGACY_HEALTH_START_KEY ? known.extensions : key !== "workspace-board" || known.board) ? true : undefined;
 }
 
-const subscribe = (l: () => void) => {
+export const subscribe = (l: () => void) => {
   listeners.add(l);
   return () => void listeners.delete(l);
 };
-export const useStartPage = () => useSyncExternalStore(subscribe, startPage);
-export const useStartPageSynced = () => useSyncExternalStore(subscribe, startPageSynced);
 
 /** Whether the hub has answered extension places for `manager` (defaulting to the currently shown assistant). */
 export function useExtensionPagesKnown(manager?: string): boolean {
@@ -123,25 +127,6 @@ export function useStartPageCheck(listed: (key: string) => boolean, boardKnown: 
   });
 }
 
-/** Saves `key` ("" for the main chat) locally, then to the hub. A hub without the route keeps it here; any other
- *  refusal restores the previous choice and is returned for the caller to report. Kept with the navigation state,
- *  not with the Settings page's larger UI graph or its error strings. */
-export async function saveStartPage(key: string): Promise<unknown | undefined> {
-  const was = startPage();
-  keepStartPage(key);
-  if (startPageSynced() === false) return; // this browser only
-  try {
-    const r = await api<{ start?: string }>("/navigation", { method: "PUT", json: { start: key } });
-    noteStartPageSynced();
-    if (startPage() === key) keepStartPage(r.start ?? key);
-  } catch (e) {
-    noteStartPageSynced(e);
-    if (startPageSynced() === false) return;
-    if (startPage() === key) keepStartPage(was);
-    return e;
-  }
-}
-
 export { hasSidebarVisibility };
 
 let omissionVersion = 0;
@@ -155,9 +140,20 @@ export async function patchSidebarVisibility(op: "omit_page" | "restore_page", k
   const hello = helloOverview;
   const result = await api<{ sidebar_omitted?: unknown }>("/navigation", { method: "PATCH", json: { op, page } });
   if (!Array.isArray(result.sidebar_omitted)) throw new Error("Missing sidebar_omitted");
+  let latestOmitted = result.sidebar_omitted;
+  // Restoring standalone Health also clears a legacy "health" omission so the read-time fallback never re-hides it.
+  if (op === "restore_page" && page === HEALTH_EXTENSION_START_KEY && readSidebarOmitted(latestOmitted).has(LEGACY_HEALTH_START_KEY)) {
+    const cleaned = await api<{ sidebar_omitted?: unknown }>("/navigation", { method: "PATCH", json: { op: "restore_page", page: LEGACY_HEALTH_START_KEY } });
+    if (Array.isArray(cleaned.sidebar_omitted)) latestOmitted = cleaned.sidebar_omitted;
+  }
   if (hello === helloOverview && scope === feedCacheScope()) {
-    for (const key of getHiddenNavPages()) if (pageKey(key) === page) setNavPageHidden(key, false);
-    if (version === omissionVersion) adoptSidebarOmitted(result.sidebar_omitted);
+    for (const k of getHiddenNavPages()) {
+      const ck = pageKey(k);
+      if (ck === page || (op === "restore_page" && page === HEALTH_EXTENSION_START_KEY && ck === LEGACY_HEALTH_START_KEY)) {
+        setNavPageHidden(k, false);
+      }
+    }
+    if (version === omissionVersion) adoptSidebarOmitted(latestOmitted);
   }
   return "saved";
 }

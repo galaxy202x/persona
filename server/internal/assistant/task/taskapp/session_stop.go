@@ -157,6 +157,23 @@ func StopPresenceRow(list []proto.Session, id string, stoppedRow func(proto.Sess
 	return row, !live, true
 }
 
+// StartedRow is the row of session id, which an earlier start opened (zero: list, the machine's sessions, does not name
+// it, or is not current: unreadable, or not from the connection the machine has now). A new start may replace the
+// session only on proof that it stopped: every row naming id is a stop its node confirmed, with the capabilities it
+// left, or no row does and the machine confirms id missing. An offline row alone is no proof, since a node also lists
+// the rows of a disconnected runtime offline while their Agents run on, nor is an archived one.
+func StartedRow(list []proto.Session, current bool, id string, stoppedAgent func(proto.Session) bool, confirmedMissing func() bool) (row proto.Session, stopped bool) {
+	if !current {
+		return proto.Session{}, false
+	}
+	confirmed := func(c proto.Session) bool { return stoppedAgent(c) && c.Capabilities != nil }
+	row, _, listed := StopPresenceRow(list, id, confirmed)
+	if !listed {
+		return row, confirmedMissing()
+	}
+	return row, !slices.ContainsFunc(list, func(c proto.Session) bool { return proto.SessionNamesID(c, id) && !confirmed(c) })
+}
+
 // WithStoppedHistory supplements only the settlement view, after supersession
 // was computed from real rows. Never publish the candidates as live inventory,
 // reuse them for dispatch, or mark their turns closed here.

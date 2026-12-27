@@ -497,9 +497,8 @@ func externalAssistantFixture(t *testing.T, warm ...bool) (*cliFixture, string, 
 	t.Setenv("GOTMPDIR", trustRoot)
 	f := cliTest(t)
 	t.Setenv(agentSandboxEnv, "off")
-	managedFiles, managedDirs := claudeManagedSettings, claudeManagedSettingsDirs
-	claudeManagedSettings, claudeManagedSettingsDirs = nil, nil
-	t.Cleanup(func() { claudeManagedSettings, claudeManagedSettingsDirs = managedFiles, managedDirs })
+	isolateManagedClaudeSettings(t)
+	t.Setenv("ProgramFiles", trustRoot)
 	root, err := filepath.EvalSymlinks(f.dir)
 	if err != nil {
 		t.Fatal(err)

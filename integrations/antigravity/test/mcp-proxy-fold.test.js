@@ -171,6 +171,7 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
     'task_plan', 'task_review', 'leader_progress', 'todo_create',
   ].sort();
   const toolBytes = (tool) => Buffer.byteLength(JSON.stringify({ name: tool.name, description: tool.description, inputSchema: tool.inputSchema }));
+  const weight = (tools) => tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0);
 
   const META_SEARCH = {
     name: 'persona_tools_search',
@@ -352,21 +353,31 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
   });
 
   it('keeps task_plan declared in an oversized main conversation without leader tools (#28225)', async (t) => {
-    // A large send definition competes with the real planning schema for the declaration budget.
+    // Fill the budget without task_plan so agent_send fits only if planning loses priority.
     const agentSend = realAssistantTool('agent_send');
-    agentSend.description = agentSend.description.repeat(13);
-    const catalog = [
-      agentSend, realAssistantTool('ask_user'), realAssistantTool('task_plan'), META_SEARCH, META_CALL,
-    ];
+    const askUser = realAssistantTool('ask_user');
+    const withoutPlan = [agentSend, askUser, META_SEARCH, META_CALL];
+    const remaining = 26_000 - weight(withoutPlan);
+    assert.ok(remaining >= 0, 'agent_send must fit alongside ask_user and the meta-tools');
+    agentSend.description += 'x'.repeat(remaining);
+    const catalog = [agentSend, askUser, realAssistantTool('task_plan'), META_SEARCH, META_CALL];
+    assert.ok(weight(catalog) > 26_000, 'fixture must require budget trimming');
     const { call } = proxiedFoldedServer(t, [catalog], UPSTREAM_FOLDED);
 
     const { result: { tools } } = await call('tools/list', {});
     assert.deepEqual(tools.map((tool) => tool.name), ['ask_user', 'task_plan', META_SEARCH.name, META_CALL.name]);
-    const weighted = tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0);
+    const weighted = weight(tools);
     assert.ok(weighted <= 26_000, `main declarations (${weighted} B) must stay within 26 KB weighted budget`);
     const [ask, plan, search, dispatch] = tools;
     const metaMax = Math.max(toolBytes(search), toolBytes(dispatch));
     assert.ok(toolBytes(plan) > metaMax && toolBytes(ask) > metaMax, 'meta-tools remain strictly smallest (#10756)');
+
+    const args = { machine: 'test', session_id: 'worker', text: 'Continue' };
+    const reply = await call('tools/call', {
+      name: META_CALL.name, arguments: { name: 'agent_send', arguments: args },
+    });
+    assert.ok(reply.result && !reply.result.isError, `expected direct dispatch, got ${JSON.stringify(reply)}`);
+    assert.deepEqual(JSON.parse(reply.result.content[0].text), { direct: true, name: 'agent_send', args });
   });
 
   it('protects planning and review in oversized non-leader assistant catalogs (#28419)', async (t) => {
@@ -381,7 +392,6 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
       ordinary: [realAssistantTool('todo_list')],
       space: [realAssistantTool('todo_list'), bigTool('space_state_update')],
     };
-    const weight = (tools) => tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0);
     for (const [scene, extras] of Object.entries(sceneTools)) {
       await t.test(scene, async (t) => {
         const catalog = [
@@ -772,7 +782,6 @@ describe('MCP proxy folded-upstream budget enforcement and proxy-hidden routing 
   // agy 1.5.26 and later load an ACP server's tools lazily through call_mcp_tool and refuse a name missing from
   // tools/list ("tool kb_search is not enabled for server persona_<hex>"), so trimming there only hides tools.
   it('passes an oversized folded list through whole for agy 1.5.26 and later', async (t) => {
-    const weight = (tools) => tools.reduce((sum, tool) => sum + toolBytes(tool) + 256, 0);
     for (const version of ['1.5.26', '1.5.29', '1.6.0', '2.0.0']) {
       await t.test(version, async (t) => {
         const catalog = realLeaderCatalog();

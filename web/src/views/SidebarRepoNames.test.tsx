@@ -12,6 +12,7 @@ import { credentialOwner, setToken } from "../lib/api";
 import { type HostWorkspace } from "../lib/workspace-catalog";
 import { workspaceTarget } from "../lib/workspace-catalog-more";
 import { defaultManager } from "../lib/manager-choice";
+import { filterAgentList, resetAgentListFilters } from "../lib/agent-list-filters";
 import type { Machine, Session } from "../lib/types";
 import { Icon } from "../ui/icons";
 import { Sidebar } from "./shell/navigation/Sidebar";
@@ -65,10 +66,37 @@ beforeEach(() => {
   act(() => iconRoot.unmount());
 });
 afterEach(() => {
-  act(() => root.unmount()); host.remove(); reset(); setToken(""); vi.unstubAllGlobals();
+  act(() => root.unmount()); host.remove(); resetAgentListFilters(); reset(); setToken(""); vi.unstubAllGlobals();
 });
 
 describe("By repo says a repository's name once", () => {
+  it("matches native group paths during Agents list filtering before building the tree", async () => {
+    const group = { source: "orca", project_id: "app", project_group_id: "work", project_group_name: "Work / Studio", project_name: "App" };
+    inventory = [herdr("dev", "/code/app", group), herdr("other", "/code/other")];
+    sessions = [agent("a", "Edit", "dev", "/code/app", { space_kind: "orca" }), agent("b", "Read", "other", "/code/other")];
+    await render();
+    act(() => filterAgentList("studio"));
+    await flush();
+    expect(row("a")).toBeTruthy();
+    expect(row("b")).toBeNull();
+    expect(headingOf("a").textContent).toContain("App");
+  });
+
+  it("shares a named group without merging same-title projects or their menu destinations", async () => {
+    const group = { source: "orca", project_group_id: "work", project_group_name: "Studio", project_group_order: 1, project_name: "App" };
+    inventory = ["one", "two"].map((id) => herdr(id, `/code/${id}`, { ...group, project_id: id, title: "App" }));
+    sessions = inventory.map((w) => agent(w.id, w.source_id, w.source_id, w.cwd, { space_kind: "orca" }));
+    const onWorkspaceMenu = vi.fn();
+    await render({ onWorkspaceMenu });
+    const section = host.querySelector('[role="group"][aria-label="Studio"]')!;
+    expect(section.querySelectorAll("h3")).toHaveLength(1);
+    expect(section.querySelectorAll("a")).toHaveLength(2);
+    const menus = [...section.querySelectorAll<HTMLButtonElement>(`button[aria-label="${t("workspace-tree.actions", { name: "App" })}"]`)];
+    expect(menus).toHaveLength(2);
+    for (const button of menus) act(() => button.click());
+    expect(onWorkspaceMenu.mock.calls.map(([target]) => target.workspaceId).sort()).toEqual(["one", "two"]);
+  });
+
   it("gives a lone workspace's heading its marks and menu, and lists its Agents under it", async () => {
     inventory = [herdr("w-notes", "/code/notes", { pinned_at: "2026-11-16T10:00:00Z", available: false })];
     sessions = [agent("summary", "Write the summary", "w-notes", "/code/notes"), agent("links", "Check the links", "w-notes", "/code/notes")];

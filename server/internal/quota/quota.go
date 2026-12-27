@@ -111,18 +111,30 @@ type Response struct {
 	Body    string              `json:"body,omitempty"`
 }
 
+// trimTrailingLiteralSlash trims trailing literal "/" separators from escaped and
+// removes the matching trailing "/" bytes from path so percent-encoded slashes
+// (such as %2F) remain synchronized between Path and RawPath.
+func trimTrailingLiteralSlash(escaped, path string) (string, string) {
+	for strings.HasSuffix(escaped, "/") && strings.HasSuffix(path, "/") {
+		escaped = escaped[:len(escaped)-1]
+		path = path[:len(path)-1]
+	}
+	return escaped, path
+}
+
 // Root is the gateway's origin and path prefix without a trailing /v1.
 func Root(base string) (*url.URL, error) {
 	u, err := url.Parse(strings.TrimSpace(base))
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, i18n.Err("quota.bad_gateway", i18n.Args{"base": i18n.Verbatim(fmt.Sprintf("%q", base))})
 	}
-	escaped := strings.TrimRight(u.EscapedPath(), "/")
-	u.Path = strings.TrimRight(u.Path, "/")
-	if strings.HasSuffix(escaped, "/v1") {
+	escaped, path := trimTrailingLiteralSlash(u.EscapedPath(), u.Path)
+	if strings.HasSuffix(escaped, "/v1") && strings.HasSuffix(path, "/v1") {
 		escaped = strings.TrimSuffix(escaped, "/v1")
-		u.Path = strings.TrimSuffix(u.Path, "/v1")
+		path = strings.TrimSuffix(path, "/v1")
+		escaped, path = trimTrailingLiteralSlash(escaped, path)
 	}
+	u.Path = path
 	u.RawPath = ""
 	if escaped != (&url.URL{Path: u.Path}).EscapedPath() {
 		u.RawPath = escaped
@@ -144,8 +156,9 @@ func Target(base, raw string) (*url.URL, error) {
 			return nil, err
 		}
 		out := *root
-		escaped := strings.TrimRight(root.EscapedPath(), "/") + u.EscapedPath()
-		out.Path = strings.TrimRight(root.Path, "/") + u.Path
+		rootEscaped, rootPath := trimTrailingLiteralSlash(root.EscapedPath(), root.Path)
+		escaped := rootEscaped + u.EscapedPath()
+		out.Path = rootPath + u.Path
 		out.RawPath = ""
 		if escaped != (&url.URL{Path: out.Path}).EscapedPath() {
 			out.RawPath = escaped

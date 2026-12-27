@@ -38,8 +38,9 @@ func (c *Component) familyModelOn(ctx context.Context, machine, launcher, model,
 		_, bare := bareModelFamily(id) // a launcher that names a family as its model names no model
 		return !bare && proto.ModelFamily(proto.ChannelModel{}, id) == family
 	}
-	if set := c.LauncherModelSet(ctx, machine, launcher); set != nil {
-		fit.known = true
+	set, partial := c.launcherModels(ctx, machine, launcher)
+	if set != nil {
+		fit.known = !partial
 		// a copy: the cache owns its slice, and the managed launcher's own models are appended to it below
 		fit.declared = slices.Clone(c.declaredLauncherModels(ctx, machine, launcher))
 		if i := slices.IndexFunc(fit.declared, func(d string) bool { return strings.EqualFold(d, strings.TrimSpace(model)) }); i >= 0 {
@@ -71,7 +72,7 @@ func (c *Component) familyModelOn(ctx context.Context, machine, launcher, model,
 		if m.ID == "" {
 			continue
 		}
-		fit.known = true
+		fit.known = !partial
 		fit.declared = append(fit.declared, m.ID)
 		if fit.id == "" && of(m.ID) {
 			fit.id = m.ID

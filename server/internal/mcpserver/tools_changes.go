@@ -31,6 +31,12 @@ type toolSnapshot struct {
 	SOTA *sotaCatalogState
 	// Space marks a Space conversation's list for the runtimes that check its tools (persona/space).
 	Space bool
+	// openingList is the frozen document the node answered with. listed is the tools/list result of the document this
+	// snapshot advertises, Tools its definitions and live the current ones of those tools (opening_list.go).
+	openingList   string
+	listed        json.RawMessage
+	listedCompact bool
+	live          []map[string]any
 	// CodeMode is the manager's owner/non-guest/full-tool-set projection for assistant.code_mode.
 	CodeMode bool
 	// CodeModeLevel is the additive V2 projection. Older manager replies leave it
@@ -44,7 +50,10 @@ type toolSnapshot struct {
 	CodeWriteTargets, CodePlanTargets []string
 }
 
-func (s toolSnapshot) listResult() map[string]any {
+func (s toolSnapshot) listResult() any {
+	if s.listed != nil {
+		return s.listed
+	}
 	out := map[string]any{"tools": s.Tools}
 	meta := map[string]bool{}
 	if s.SOTA != nil {
@@ -77,6 +86,9 @@ func (a *listAdvertisement) changed(snapshot toolSnapshot) bool {
 	}
 	before := *a.last
 	a.sent(snapshot)
+	if snapshot.listed != nil && before.listed != nil {
+		return false // the conversation keeps its list until a compaction, which starts another connection
+	}
 	includeDescription := snapshot.ToolLanguage == "" || snapshot.ToolLanguage != before.ToolLanguage
 	return (snapshot.SOTA != nil) != (before.SOTA != nil) ||
 		snapshot.fingerprint(includeDescription) != before.fingerprint(includeDescription)

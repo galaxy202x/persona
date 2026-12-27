@@ -24,6 +24,8 @@ type meetingGuard struct {
 	keptUntil      map[string]time.Time
 	quietFrom      float64
 	quietFromWall  time.Time
+	speechSeq      int64     // the speech heard up to the last check
+	speechAt       time.Time // when a check last found more of it
 	quietSpeech    float64
 	quietSpeechSeq int64
 	stopped        bool
@@ -83,13 +85,13 @@ func (g *meetingGuard) Keep(reason string, now time.Time, keep time.Duration, ed
 
 // GuardInput is the run snapshot the check evaluates. EdgeSeconds is the
 // recorded audio edge; SpeechTo/SpeechSeq are the latest speech position and
-// sequence; CreatedAt/SpeechAt anchor the no-audio wall-clock path.
+// sequence (it changes with every speech heard); CreatedAt anchors the
+// no-audio wall-clock path, where EdgeSeconds is zero.
 type guardInput struct {
 	EdgeSeconds float64
 	SpeechTo    float64
 	SpeechSeq   int64
 	CreatedAt   time.Time
-	SpeechAt    time.Time
 	Bot         bool
 }
 
@@ -119,6 +121,10 @@ func (g *meetingGuard) Check(in guardInput, policy guardPolicy, now time.Time) g
 		return guardResult{}
 	}
 
+	if in.SpeechSeq != g.speechSeq {
+		g.speechSeq, g.speechAt = in.SpeechSeq, now
+	}
+
 	var quietDue, longDue bool
 	var longMinutes int
 	if in.EdgeSeconds > 0 {
@@ -127,8 +133,8 @@ func (g *meetingGuard) Check(in guardInput, policy guardPolicy, now time.Time) g
 		longMinutes = int(in.EdgeSeconds / 60)
 	} else {
 		wallSince := in.CreatedAt
-		if in.SpeechAt.After(wallSince) {
-			wallSince = in.SpeechAt
+		if g.speechAt.After(wallSince) {
+			wallSince = g.speechAt
 		}
 		if g.quietFromWall.After(wallSince) {
 			wallSince = g.quietFromWall
@@ -213,7 +219,7 @@ func (s *Service) MarkGuardStopped(id string) {
 	s.guardFor(id).MarkStopped()
 }
 
-// DropGuard forgets recording id's guard state (its recording was deleted).
+// DropGuard forgets recording id's guard state (it is not in progress; taken up again, it starts afresh).
 func (s *Service) DropGuard(id string) {
 	s.guardMu.Lock()
 	delete(s.guards, id)

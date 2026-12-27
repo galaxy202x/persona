@@ -6,7 +6,7 @@ import { BindingDialog } from "../../features/external-sources/BindingDialog";
 import type { ExternalSourceBindingEditorProps } from "../../features/external-sources/ExternalSourceBindingEditor";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, errorText } from "../../lib/api";
-import { adoptConversation, sendToSession } from "../../lib/outbox";
+import { adoptConversation, sendToSession } from "../../lib/outbox-ask";
 import { baseName, stateOf } from "../../lib/format";
 import { itemKey, unsentReplies, type InboxHandoff, type InboxItem } from "../../lib/inbox";
 import { agentDraft, connectorReference, draftWithAgent, isLark, itemPath, itemRequest, keepDropped, useDroppedChanges, setDone } from "../../lib/inbox-more";

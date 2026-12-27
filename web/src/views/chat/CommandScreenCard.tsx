@@ -6,11 +6,11 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { offersHandBack } from "../../lib/card-actions";
-import { allowDeny, commandAsk, type CommandAsk } from "../../lib/command-ask";
+import { allowDeny, commandAsk, screenNotice, type CommandAsk, type ScreenNotice } from "../../lib/command-ask";
 import { countdownLine, originalWords, riskLine } from "../../lib/command-ask-lines";
 import { agentLabel } from "../../lib/mentions";
 import type { TapGuardHandle } from "../../lib/tap-guard";
-import type { Interaction } from "../../lib/types";
+import type { Interaction, ScreenDialog } from "../../lib/types";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
 import { Button, Kbd } from "../../ui/atoms";
 import { Disclosure } from "../../ui/Disclosure";
@@ -196,7 +196,6 @@ function ControlledCloseBlockedAgent({ disabled, onClose }: { disabled: boolean;
  *  countdown running. The iPhone's ScreenCommandAskBody says the same. */
 function CommandAskBody({ ix, ask }: { ix: Interaction; ask: CommandAsk }) {
   const title = ix.session_title?.trim() || t("chat-interactions.field_command");
-  const original = originalWords(ask);
   return (
     <div className="mb-1 flex flex-col gap-2">
       {ask.description && <p className="text-meta leading-relaxed whitespace-pre-wrap text-ink">{ask.description}</p>}
@@ -204,38 +203,61 @@ function CommandAskBody({ ix, ask }: { ix: Interaction; ask: CommandAsk }) {
         <div className="mb-1 text-submeta font-medium text-ink-3">{t("chat-interactions.field_command")}</div>
         <CardText id={`${ix.id}:command`} title={title} text={ask.command} look="code" lines={4} data-screen-command="" />
       </div>
-      {riskLine(ask) && (
-        <div className="flex flex-col">
-          <p data-screen-risk className="flex items-start gap-1.5 text-label leading-snug font-medium text-orange">
-            <Icon name="warning" size={13} className="mt-px shrink-0" />
-            {riskLine(ask)}
-          </p>
-          {original && (
-            <Disclosure kind="raw" className="mt-1">
-              <ErrorDetailsText text={original} />
-            </Disclosure>
-          )}
-        </div>
+      <ScreenWarning ask={ask} />
+      {ask.deadlineAt !== undefined && <ScreenCountdown notice={ask} />}
+    </div>
+  );
+}
+
+/** The warning in plain words, with the terminal's own text and countdown sentence under "Original"; nothing without a
+ *  warning. Shared by the command card and the generic screen card (#23311), so the two never word it differently. */
+export function ScreenWarning({ ask }: { ask: ScreenNotice }) {
+  const original = originalWords(ask);
+  // Returning the conditional itself (rather than an always-mounted wrapper div) keeps the parent flex gap free of
+  // an empty item when there is no warning (#43954 review).
+  return riskLine(ask) && (
+    <div className="flex flex-col">
+      <p data-screen-risk className="flex items-start gap-1.5 text-label leading-snug font-medium text-orange">
+        <Icon name="warning" size={13} className="mt-px shrink-0" />
+        {riskLine(ask)}
+      </p>
+      {original && (
+        <Disclosure kind="raw" className="mt-1">
+          <ErrorDetailsText text={original} />
+        </Disclosure>
       )}
-      {ask.deadlineAt !== undefined && <Countdown ask={ask} />}
     </div>
   );
 }
 
 /** The countdown Claude Code runs before it answers the prompt itself, drawn again once a second until it runs out
- *  (one timeout at a time, on the second's edge), then what happens. */
-function Countdown({ ask }: { ask: CommandAsk }) {
+ *  (one timeout at a time, on the second's edge), then what happens; nothing without a deadline. */
+export function ScreenCountdown({ notice }: { notice: ScreenNotice }) {
   const [now, setNow] = useState(() => Date.now());
-  const end = ask.deadlineAt;
+  const end = notice.deadlineAt;
   useEffect(() => {
     if (end === undefined || now >= end) return;
     const id = setTimeout(() => setNow(Date.now()), (end - now) % 1000 || 1000);
     return () => clearTimeout(id);
   }, [now, end]);
+  if (end === undefined) return null;
   return (
     <p data-screen-countdown role="timer" className="flex items-center gap-1.5 text-[12px] font-medium text-ink-3 tabular-nums">
       <Icon name="clock" size={12} stroke={2.2} className="shrink-0" />
-      {countdownLine(ask, now)}
+      {countdownLine(notice, now)}
     </p>
+  );
+}
+
+/** Warning then countdown for any screen dialog, including one the hub did not read as a command (#23311); renders
+ *  nothing when the hub sent neither. Interactions.tsx loads this chunk lazily for the generic card. */
+export function ScreenDeadlineNotice({ dialog }: { dialog: ScreenDialog | undefined }) {
+  const notice = screenNotice(dialog);
+  if (!notice.warning && notice.deadlineAt === undefined) return null;
+  return (
+    <div className="mb-1 flex flex-col gap-2">
+      <ScreenWarning ask={notice} />
+      {notice.deadlineAt !== undefined && <ScreenCountdown notice={notice} />}
+    </div>
   );
 }

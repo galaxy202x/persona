@@ -55,6 +55,8 @@ const usage = `usage:
                            read the interruption and availability north star from the databases, read-only
   persona-manager assistant search-reindex
                            empty the built-in manager's chat search index: it reads its chats again from the start
+  persona-manager assistant todo-ownership [--summary]
+                           count which to-dos the storage split keeps as tasks, with reasons and ids, read-only
   persona-manager assistant owner-utterances backfill --since RFC3339 --until RFC3339 [--dry-run] [--sample N]
                            fill the queue of the owner's own words for a window from what the manager stores;
                            --dry-run: read-only, print the counts (docs/assistant/owner-utterances.md)

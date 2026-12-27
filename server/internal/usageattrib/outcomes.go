@@ -1,6 +1,9 @@
 package usageattrib
 
-import "sort"
+import (
+	"math"
+	"sort"
+)
 
 // NewRate builds a rate with a nil value at zero denominator.
 func NewRate(num, den int) Rate {
@@ -117,9 +120,9 @@ func MissingRates(expected map[string]int, missing MissingFields) []MissingRate 
 }
 
 // Quantile returns the q-th percentile (q in 0..1) of durations using nearest
-// rank. Empty input yields 0. Durations are seconds.
+// rank. Empty input or NaN quantile yields 0. Durations are seconds.
 func Quantile(values []int64, q float64) int64 {
-	if len(values) == 0 {
+	if len(values) == 0 || math.IsNaN(q) {
 		return 0
 	}
 	sorted := make([]int64, len(values))
@@ -132,6 +135,9 @@ func Quantile(values []int64, q float64) int64 {
 		return sorted[len(sorted)-1]
 	}
 	rank := int(q*float64(len(sorted)-1) + 0.5)
+	if rank < 0 {
+		rank = 0
+	}
 	if rank >= len(sorted) {
 		rank = len(sorted) - 1
 	}

@@ -1,8 +1,10 @@
 package deploymentwake
 
 import (
+	"maps"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -68,13 +70,53 @@ func TestResolveMainMachineGate(t *testing.T) {
 	}
 }
 
-func TestIdentityPartsSeparateRoutes(t *testing.T) {
-	mainID := IdentityParts("box", TargetMain, "fp")
-	taskID := IdentityParts("box", "todo_1", "fp")
-	if len(mainID) != 3 || mainID[1] != TargetMain {
-		t.Fatalf("bad main identity %v", mainID)
+func TestKeySeparatesMachineRouteAndFingerprint(t *testing.T) {
+	// The stored form: a saved fingerprint must still match after an upgrade.
+	if got, want := Key("box", TargetMain, "fp"), "cccae4eff055c06d4680429f1d706061086a79983d35a28a9704c781f873579c"; got != want {
+		t.Fatalf("Key = %s, want %s", got, want)
 	}
-	if strings.Join(mainID, "|") == strings.Join(taskID, "|") {
-		t.Fatal("main and task routes with the same fingerprint must not collide")
+	keys := map[string]bool{}
+	for _, parts := range [][3]string{{"box", TargetMain, "fp"}, {"box", "todo_1", "fp"}, {"other", TargetMain, "fp"}, {"box", TargetMain, "fp2"}} {
+		keys[Key(parts[0], parts[1], parts[2])] = true
+	}
+	if len(keys) != 4 {
+		t.Fatalf("%d keys for 4 failures", len(keys))
+	}
+}
+
+func TestAdmit(t *testing.T) {
+	now := time.Date(2026, 12, 27, 9, 0, 0, 1, time.UTC)
+	live, expired := now.Add(-24*time.Hour+time.Nanosecond), now.Add(-24*time.Hour)
+	for _, tc := range []struct {
+		name       string
+		seen, want map[string]time.Time // want nil: refused
+	}{
+		{"first ever", nil, map[string]time.Time{"key": now}},
+		{"repeated at once", map[string]time.Time{"key": now}, nil},
+		{"repeated just inside the window", map[string]time.Time{"key": live, "old": expired}, nil},
+		{"repeated once the window has passed", map[string]time.Time{"key": expired}, map[string]time.Time{"key": now}},
+		{"others kept and expired", map[string]time.Time{"live": live, "old": expired}, map[string]time.Time{"live": live, "key": now}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(tc.seen)
+			next, id, admitted := Admit(tc.seen, "key", now)
+			if admitted != (tc.want != nil) || !maps.Equal(next, tc.want) {
+				t.Errorf("admitted %v with %v, want %v", admitted, next, tc.want)
+			}
+			if want := "deployment-key-20261227T090000.000000001"; admitted && id != want || !admitted && id != "" {
+				t.Errorf("delivery ID %q, want %q only when admitted", id, want)
+			}
+			if !maps.Equal(tc.seen, before) {
+				t.Errorf("the table handed in became %v", tc.seen)
+			}
+		})
+	}
+}
+
+func TestAdmitGivesEachOccurrenceItsOwnDelivery(t *testing.T) {
+	at := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+	seen, first, _ := Admit(nil, "key", at)
+	if _, second, admitted := Admit(seen, "key", at.Add(24*time.Hour)); !admitted || second == first {
+		t.Fatalf("the later occurrence: admitted %v, delivery %q after %q", admitted, second, first)
 	}
 }

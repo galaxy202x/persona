@@ -1,6 +1,9 @@
 package remotedriver
 
 import (
+	"encoding/json"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 )
@@ -58,8 +61,29 @@ type sendResultWire struct {
 	ContextReset bool  `json:"context_reset,omitempty"`
 }
 
-// sessionIDWire is the flat {session_id} payload for session.interrupt and
-// session.close (and the per-session driver.checkpoint SPI).
+// interruptWire is the flat session.interrupt request. interactive is sent only
+// for a person's Stop: older runtimes read its absence as "wait for the turn".
+// source and reason name the initiator; an older runtime ignores them.
+type interruptWire struct {
+	Interactive bool   `json:"interactive,omitempty"`
+	Reason      string `json:"reason,omitempty"`
+	SessionID   string `json:"session_id"`
+	Source      string `json:"source,omitempty"`
+}
+
+// interruptOutcome reads a session.interrupt reply. A runtime that waited for
+// the turn to end says settled:true; any other accepted reply, whatever its
+// shape, only acknowledges the cancel.
+func interruptOutcome(answer json.RawMessage) agentexec.InterruptOutcome {
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(answer, &fields) == nil && string(fields["settled"]) == "true" {
+		return agentexec.InterruptSettled
+	}
+	return agentexec.InterruptCancelling
+}
+
+// sessionIDWire is the flat {session_id} payload for session.close (and the
+// per-session driver.checkpoint SPI).
 type sessionIDWire struct {
 	SessionID string `json:"session_id"`
 }

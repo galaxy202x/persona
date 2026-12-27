@@ -8,12 +8,21 @@ import (
 )
 
 func TestCodexHierarchyCycleTerminates(t *testing.T) {
-	list := []proto.Session{{SessionID: "a", ParentSessionID: "b", IsSubagent: true}, {SessionID: "b", ParentSessionID: "a", IsSubagent: true}}
+	list := []proto.Session{
+		{SessionID: "a", ParentSessionID: "b", IsSubagent: true, SpaceID: "space-a", RepoRoot: "/repo/a"},
+		{SessionID: "b", ParentSessionID: "a", IsSubagent: true, SpaceID: "space-b", RepoRoot: "/repo/b"},
+	}
 	codexhierarchy.ResolveSessions(list)
 	for _, s := range list {
 		if s.RootSessionID != "" {
 			t.Fatalf("cycle has root: %+v", s)
 		}
+	}
+	if list[0].SpaceID != "space-a" || list[0].RepoRoot != "/repo/a" {
+		t.Fatalf("cyclic session a inherited peer space: %+v", list[0])
+	}
+	if list[1].SpaceID != "space-b" || list[1].RepoRoot != "/repo/b" {
+		t.Fatalf("cyclic session b inherited peer space: %+v", list[1])
 	}
 }
 

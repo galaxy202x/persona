@@ -3,7 +3,8 @@
 // windows unresponsive, power and thermal changes and each process type's CPU and memory a minute
 // (dev-diagnostics-core.ts), and keeps crash dumps on this computer only (crashReporter, uploadToServer false). The page
 // reads the lines back for its export. Off: nothing is listened to and what was kept is deleted.
-import { app, BrowserWindow, crashReporter, ipcMain, powerMonitor } from "electron";
+import type { EventEmitter } from "node:events";
+import { app, BaseWindow, webContents, crashReporter, ipcMain, powerMonitor } from "electron";
 import { appendFile, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { metricsFields, readerAllowed, ShellDiagnostics, word, type DiagnosticsFiles } from "./dev-diagnostics-core.js";
@@ -43,8 +44,8 @@ export function installDevDiagnostics(): void {
       crashes = true;
     }
     void record.note("shell", { event: "recording", version: app.getVersion(), electron: process.versions.electron, platform: process.platform });
-    const windowCleanups = new Map<BrowserWindow, () => void>();
-    const watch = (w: BrowserWindow) => {
+    const windowCleanups = new Map<EventEmitter, () => void>();
+    const watch = (w: EventEmitter) => {
       if (windowCleanups.has(w)) return;
       const onUnresponsive = () => void record.note("window", { event: "unresponsive" });
       const onResponsive = () => void record.note("window", { event: "responsive" });
@@ -53,14 +54,18 @@ export function installDevDiagnostics(): void {
         w.removeListener("unresponsive", onUnresponsive);
         w.removeListener("responsive", onResponsive);
         w.removeListener("closed", detach);
+        w.removeListener("destroyed", detach);
       };
       windowCleanups.set(w, detach);
       w.on("unresponsive", onUnresponsive);
       w.on("responsive", onResponsive);
       w.once("closed", detach);
+      w.once("destroyed", detach);
     };
-    BrowserWindow.getAllWindows().forEach(watch);
-    const onWindow = (_e: unknown, w: BrowserWindow) => watch(w);
+    BaseWindow.getAllWindows().forEach(watch);
+    webContents.getAllWebContents().forEach(watch);
+    const onWindow = (_e: unknown, w: BaseWindow) => watch(w);
+    const onContents = (_e: unknown, contents: Electron.WebContents) => watch(contents);
     const onRenderer = (_e: unknown, _w: unknown, d: Electron.RenderProcessGoneDetails) =>
       void record.note("process_gone", { process: "renderer", reason: word(d.reason), exit_code: d.exitCode });
     const onChild = (_e: unknown, d: Electron.Details) =>
@@ -70,6 +75,7 @@ export function installDevDiagnostics(): void {
     const powerHandlers = powerEvents.map((e) => [e, power(e)] as const);
     const onThermal = (details: { state: string }) => void record.note("thermal", { state: word(details.state) });
     app.on("browser-window-created", onWindow);
+    app.on("web-contents-created", onContents);
     app.on("render-process-gone", onRenderer);
     app.on("child-process-gone", onChild);
     for (const [e, h] of powerHandlers) powerMonitor.on(e as "suspend", h);
@@ -80,6 +86,7 @@ export function installDevDiagnostics(): void {
       clearInterval(timer);
       for (const detach of [...windowCleanups.values()]) detach();
       app.removeListener("browser-window-created", onWindow);
+      app.removeListener("web-contents-created", onContents);
       app.removeListener("render-process-gone", onRenderer);
       app.removeListener("child-process-gone", onChild);
       for (const [e, h] of powerHandlers) powerMonitor.removeListener(e as "suspend", h);

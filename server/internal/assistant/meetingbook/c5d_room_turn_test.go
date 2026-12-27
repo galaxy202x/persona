@@ -15,6 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+const c5dRecID = "11111111-1111-4111-8111-111111111111"
+
 type c5dRoomFake struct {
 	C5c2Assistant
 	row     proto.Session
@@ -87,7 +89,7 @@ func newC5dRoomHarness(t *testing.T, items ...proto.Item) *c5dRoomHarness {
 		row:     proto.Session{UpdatedAt: time.Now().Add(time.Second)},
 		lastSeq: 10,
 		origins: map[string]recordingwire.ConversationOrigin{
-			"room-1": {Origin: c5c2OriginMeeting, Ref: "rec-1", Machine: "m1"},
+			"room-1": {Origin: c5c2OriginMeeting, Ref: c5dRecID, Machine: "m1"},
 		},
 	}
 	deps := C5c2Deps{
@@ -97,7 +99,7 @@ func newC5dRoomHarness(t *testing.T, items ...proto.Item) *c5dRoomHarness {
 		RoomOf: func(_ context.Context, _, session string) (string, bool, error) {
 			switch session {
 			case "room-1", "room-2":
-				return "rec-1", true, nil
+				return c5dRecID, true, nil
 			default:
 				return "", false, nil
 			}
@@ -110,7 +112,7 @@ func newC5dRoomHarness(t *testing.T, items ...proto.Item) *c5dRoomHarness {
 		},
 	}
 	assistant := NewC5c2Assistant(fake, deps)
-	backend := &c5c2Backend{ports: (&Ports{}).WithC5c2Assistant(assistant)}
+	backend := &c5c2Backend{ports: (&Ports{knowledge: roomKnowledge(t, c5dRecID, nil, namedRoom("room-1"))}).WithC5c2Assistant(assistant)}
 	return &c5dRoomHarness{t: t, backend: backend, fake: fake, transcript: transcript,
 		ctx: WithRoomTurnRun(context.Background(), "run-1")}
 }
@@ -147,17 +149,17 @@ func TestRecordingC5dRoomTurnExactMessage(t *testing.T) {
 	items := c5dTurn(11, "ask-1", "first answer")
 	items = append(items, c5dTurn(14, "ask-2", "second answer")...)
 	h := newC5dRoomHarness(t, items...)
-	if out := h.send("rec-1", "room-1", "ask-1"); out.State != BoundDeliverySent {
+	if out := h.send(c5dRecID, "room-1", "ask-1"); out.State != BoundDeliverySent {
 		t.Fatalf("send state = %q", out.State)
 	}
-	got, err := h.read("rec-1", "room-1", "ask-1")
+	got, err := h.read(c5dRecID, "room-1", "ask-1")
 	if err != nil || got.Text != "first answer" {
 		t.Fatalf("first exact turn = %+v, %v", got, err)
 	}
-	if _, err := h.read("rec-1", "room-1", "missing"); !errors.Is(err, ErrRoomTurnEvidence) {
+	if _, err := h.read(c5dRecID, "room-1", "missing"); !errors.Is(err, ErrRoomTurnEvidence) {
 		t.Fatalf("wrong message id error = %v, want evidence failure", err)
 	}
-	if _, err := h.read("rec-1", "other-room", "ask-1"); !errors.Is(err, ErrBoundTargetForbidden) {
+	if _, err := h.read(c5dRecID, "other-room", "ask-1"); !errors.Is(err, ErrBoundTargetForbidden) {
 		t.Fatalf("wrong room error = %v, want forbidden", err)
 	}
 	if _, err := h.read("rec-2", "room-1", "ask-1"); !errors.Is(err, ErrBoundTargetForbidden) {
@@ -165,7 +167,7 @@ func TestRecordingC5dRoomTurnExactMessage(t *testing.T) {
 	}
 	oldRun := WithRoomTurnRun(context.Background(), "run-old")
 	_, err = h.backend.ReadRoomTurn(oldRun, RoomTurnRequest{
-		DomainRef: DomainRef{RecordingID: "rec-1"}, Target: SessionRef{MachineID: "m1", SessionID: "room-1"},
+		DomainRef: DomainRef{RecordingID: c5dRecID}, Target: SessionRef{MachineID: "m1", SessionID: "room-1"},
 		ClientMessageID: "ask-1",
 	})
 	if !errors.Is(err, ErrRoomTurnEvidence) {
@@ -178,13 +180,13 @@ func TestRecordingC5dRoomTurnPendingAndUnownedTail(t *testing.T) {
 		h := newC5dRoomHarness(t)
 		h.transcript.set(c5dTurn(11, "ask-1", "")[:1]...)
 		h.fake.row = proto.Session{Status: proto.StatusWorking, Starting: true}
-		h.send("rec-1", "room-1", "ask-1")
-		if _, err := h.read("rec-1", "room-1", "ask-1"); !errors.Is(err, ErrRoomTurnPending) {
+		h.send(c5dRecID, "room-1", "ask-1")
+		if _, err := h.read(c5dRecID, "room-1", "ask-1"); !errors.Is(err, ErrRoomTurnPending) {
 			t.Fatalf("unfinished turn error = %v, want pending", err)
 		}
 		h.transcript.set(c5dTurn(11, "ask-1", "answer")...)
 		h.fake.row = proto.Session{UpdatedAt: time.Now().Add(time.Second)}
-		got, err := h.read("rec-1", "room-1", "ask-1")
+		got, err := h.read(c5dRecID, "room-1", "ask-1")
 		if err != nil || got.Text != "answer" {
 			t.Fatalf("settled turn = %+v, %v", got, err)
 		}
@@ -192,8 +194,8 @@ func TestRecordingC5dRoomTurnPendingAndUnownedTail(t *testing.T) {
 	t.Run("later transcript cannot substitute for missing message", func(t *testing.T) {
 		items := c5dTurn(11, "other-message", "not this answer")
 		h := newC5dRoomHarness(t, items...)
-		h.send("rec-1", "room-1", "ask-1")
-		_, err := h.read("rec-1", "room-1", "ask-1")
+		h.send(c5dRecID, "room-1", "ask-1")
+		_, err := h.read(c5dRecID, "room-1", "ask-1")
 		if !errors.Is(err, ErrRoomTurnEvidence) {
 			t.Fatalf("unowned tail error = %v, want evidence failure", err)
 		}
@@ -222,8 +224,8 @@ func TestRecordingC5dRoomTurnOwnerActionable(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newC5dRoomHarness(t, c5dTurn(11, "ask-1", "current answer")...)
 			h.fake.row = tc.row
-			h.send("rec-1", "room-1", "ask-1")
-			got, err := h.read("rec-1", "room-1", "ask-1")
+			h.send(c5dRecID, "room-1", "ask-1")
+			got, err := h.read(c5dRecID, "room-1", "ask-1")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -240,8 +242,8 @@ func TestRecordingC5dRoomTurnOwnerActionable(t *testing.T) {
 
 func TestRecordingC5dRoomTurnSourcesScopedAndRepeatable(t *testing.T) {
 	h := newC5dRoomHarness(t, c5dTurn(11, "ask-1", "first")...)
-	h.send("rec-1", "room-1", "ask-1")
-	req := RoomTurnRequest{DomainRef: DomainRef{RecordingID: "rec-1"},
+	h.send(c5dRecID, "room-1", "ask-1")
+	req := RoomTurnRequest{DomainRef: DomainRef{RecordingID: c5dRecID},
 		Target: SessionRef{MachineID: "m1", SessionID: "room-1"}, ClientMessageID: "ask-1"}
 	h.backend.ports.NoteVisibleRoomTurnSources(h.ctx, req, []RoomTurnSource{
 		{Kind: recordingwire.KindRecording, ID: "r1", Name: "Recording 1"},
@@ -258,7 +260,7 @@ func TestRecordingC5dRoomTurnSourcesScopedAndRepeatable(t *testing.T) {
 	other.Target.SessionID = "room-2"
 	other.ClientMessageID = "ask-2"
 	h.backend.ports.NoteVisibleRoomTurnSources(h.ctx, other, []RoomTurnSource{{Kind: recordingwire.KindRecording, ID: "other-room"}})
-	first, err := h.read("rec-1", "room-1", "ask-1")
+	first, err := h.read(c5dRecID, "room-1", "ask-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,9 +274,23 @@ func TestRecordingC5dRoomTurnSourcesScopedAndRepeatable(t *testing.T) {
 		}
 	}
 	h.fake.row = proto.Session{UpdatedAt: time.Now().Add(time.Minute), TurnError: "a later turn failed", TurnErrorKind: proto.TurnErrorUser}
-	again, err := h.read("rec-1", "room-1", "ask-1")
+	again, err := h.read(c5dRecID, "room-1", "ask-1")
 	if err != nil || !slices.Equal(first.Sources, again.Sources) || again.Text != first.Text || again.TurnError != "" {
 		t.Fatalf("repeat read = %+v, %v; first %+v", again, err, first)
+	}
+}
+
+// A room's answer names when an earlier meeting was, as the minutes do: the apps format the times themselves.
+func TestRecordingC5dRoomTurnSourcesKeepTheirTimes(t *testing.T) {
+	h := newC5dRoomHarness(t, c5dTurn(11, "ask-1", "first")...)
+	h.send(c5dRecID, "room-1", "ask-1")
+	start := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	h.backend.ports.NoteCurrentMeetingSources(c5dRecID, []recordingwire.AskSource{
+		{Kind: recordingwire.KindRecording, ID: "r1", Name: "Old planning", When: "2026-12-20", Start: start, End: start.Add(time.Hour)}})
+	got, err := h.read(c5dRecID, "room-1", "ask-1")
+	want := []RoomTurnSource{{Kind: recordingwire.KindRecording, ID: "r1", Name: "Old planning", When: "2026-12-20", Start: start, End: start.Add(time.Hour)}}
+	if err != nil || !slices.Equal(got.Sources, want) {
+		t.Fatalf("sources = %+v, %v, want %+v", got.Sources, err, want)
 	}
 }
 
@@ -282,12 +298,12 @@ func TestRecordingC5dRoomTurnUnknownSendNeverRepeats(t *testing.T) {
 	t.Run("unknown", func(t *testing.T) {
 		h := newC5dRoomHarness(t)
 		h.fake.sendErr = errors.New("connection lost after write")
-		out := h.send("rec-1", "room-1", "ask-1")
+		out := h.send(c5dRecID, "room-1", "ask-1")
 		if out.State != BoundDeliveryUnknown || h.fake.sends != 1 {
 			t.Fatalf("first send = %+v, sends %d", out, h.fake.sends)
 		}
 		out, err := h.backend.SendBound(h.ctx, SendBoundRequest{
-			DomainRef: DomainRef{RecordingID: "rec-1"}, Target: SessionRef{MachineID: "m1", SessionID: "room-1"},
+			DomainRef: DomainRef{RecordingID: c5dRecID}, Target: SessionRef{MachineID: "m1", SessionID: "room-1"},
 			Mode: BoundModeRoom, ClientMessageID: "ask-1", Text: "question",
 		})
 		if err != nil || out.State != BoundDeliveryUnknown || h.fake.sends != 1 {
@@ -297,12 +313,12 @@ func TestRecordingC5dRoomTurnUnknownSendNeverRepeats(t *testing.T) {
 	t.Run("definitely not sent may retry", func(t *testing.T) {
 		h := newC5dRoomHarness(t)
 		h.fake.sendErr = rpc.ErrNotSent
-		out := h.send("rec-1", "room-1", "ask-1")
+		out := h.send(c5dRecID, "room-1", "ask-1")
 		if out.State != BoundDeliveryNotSent {
 			t.Fatalf("first send = %+v", out)
 		}
 		h.fake.sendErr = nil
-		out = h.send("rec-1", "room-1", "ask-1")
+		out = h.send(c5dRecID, "room-1", "ask-1")
 		if out.State != BoundDeliverySent || h.fake.sends != 2 {
 			t.Fatalf("retry = %+v, sends %d", out, h.fake.sends)
 		}

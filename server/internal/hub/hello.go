@@ -2,12 +2,15 @@ package hub
 
 import (
 	"context"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/hub/httpauth/healthstatus"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -129,13 +132,45 @@ func (h *Hub) hello() wsHello {
 	return out
 }
 
+// featuresFor is what a client of role is told of the hub's features, in its hello and in every features_changed.
+func (h *Hub) featuresFor(role string, features []string) ([]string, assistantwire.UIPlacementOwnerRef) {
+	if role != roleFull {
+		return features, assistantwire.UIPlacementOwnerRef{}
+	}
+	return append(slices.Clip(features), featureDevicePrefs), h.publicUIPlacementOwner()
+}
+
+// featuresChanged is called when features() may answer differently, and when a client starts to listen: its hello was
+// written before that. Not in the event log: an app that reconnects gets a new hello.
+func (h *Hub) featuresChanged() { h.bus.features.Changed(h.pushFeatures) }
+
+// pushFeatures runs one at a time and after its clients' hellos, so it alone uses their told. False: the default manager
+// could not be read, the list would lack its features, and the clients keep the one they have until the next try.
+func (h *Hub) pushFeatures() bool {
+	h.mu.Lock()
+	to := slices.DeleteFunc(slices.Collect(maps.Keys(h.clients)), func(c *client) bool {
+		return c.role == roleScoped || c.role == roleExtension || !c.wants(taskcaps.FeaturesChanged) // no features in their hello
+	})
+	h.mu.Unlock()
+	if len(to) == 0 {
+		return true
+	}
+	features := healthstatus.GoodList(h.defaultOwnerOrErr, h.features)
+	if features == nil {
+		return false
+	}
+	for _, c := range to {
+		if b := c.told.Update(h.featuresFor(c.role, features)); b != nil {
+			c.queue(b)
+		}
+	}
+	return true
+}
+
 // helloFor returns hello populated with optional read-only session metadata for roleReadOnly connections.
 func (h *Hub) helloFor(who principal) wsHello {
 	out := h.hello()
-	if who.Role == roleFull {
-		out.Features = append(out.Features, featureDevicePrefs)
-		out.UIPlacementsOwner = h.publicUIPlacementOwner()
-	}
+	out.Features, out.UIPlacementsOwner = h.featuresFor(who.Role, out.Features)
 	out.NotifyReplay = ringable(who.ID) && who.Role != roleScoped && who.Role != roleReadOnly && !h.push.routed(who.ID)
 	if who.Role == roleReadOnly {
 		out.ReadOnly = true

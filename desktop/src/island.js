@@ -103,7 +103,7 @@ function liveRow(item) {
   } else meta.textContent = item.line;
   words.append(title, meta);
   open.append(mark(LIVE_MARK[item.kind]), words);
-  open.addEventListener("click", () => window.islandShell.live("open"));
+  open.addEventListener("click", () => window.islandShell.live("open", item.kind));
   const acts = document.createElement("span");
   acts.className = "acts";
   for (const { action, label, tone } of item.buttons) {

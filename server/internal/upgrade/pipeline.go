@@ -3,6 +3,7 @@ package upgrade
 import (
 	"fmt"
 	"math"
+	"slices"
 
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -19,12 +20,37 @@ func validatePredecessor(track db.MigrationTrack, from int64) error {
 // to execute a step. Each step still needs its own locked prerequisite check.
 func (r Registry) ResolveMigrationRange(policy db.CompatibilityPolicy, fromGeneration int64, ledger db.MigrationLedger) ([]MigrationUnit, error) {
 	track := policy.Track
+	if err := r.requireKnownLayout(track, ledger); err != nil {
+		return nil, err
+	}
 	live := ledger.Generation(track)
 	steps, err := r.resolveMigrationRange(policy, fromGeneration, live, ledger.Fresh(), ledger.Receipts(track), ledger.ClassifyAt)
 	if err == nil && len(steps) != 0 && !steps[0].migration.Matches(ledger) {
 		return nil, fmt.Errorf("%w: %s/%s cannot start at generation %d", db.ErrMigrationPrerequisite, track, steps[0].ID(), live)
 	}
 	return steps, err
+}
+
+// steps is every step this candidate can explain: the ones it may run and the history its catalog declares.
+func (r Registry) steps(track db.MigrationTrack) []db.ControlledMigration {
+	catalog := r.catalog
+	if catalog == nil {
+		catalog = db.MigrationSteps
+	}
+	steps := slices.Clone(catalog(track))
+	for _, unit := range r.units {
+		if unit.migration.Track == track {
+			steps = append(steps, unit.migration)
+		}
+	}
+	return steps
+}
+
+func (r Registry) requireKnownLayout(track db.MigrationTrack, ledger db.MigrationLedger) error {
+	if track != db.ManagerMigrationTrack() {
+		return nil
+	}
+	return ledger.RequireKnownManagerLayout(r.steps(track))
 }
 
 type classifyAt func(db.CompatibilityPolicy, int64) (db.Compatibility, error)
@@ -47,12 +73,11 @@ func (r Registry) CheckStartup(policy db.CompatibilityPolicy, release HubPolicy,
 	if !ledger.Fresh() && target != startupTarget(live, from) {
 		return db.ErrMigrationPrerequisite
 	}
-	healthClaimed := policy.Track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(ledger.Receipts(policy.Track))
-	if healthClaimed && live == db.HealthAuthorityDataGeneration && target == live {
-		policy = db.HealthAuthorityCompatibility(policy)
-		return checkWriteWindow(policy, live, ledger.ClassifyAt)
+	if err := r.requireKnownLayout(policy.Track, ledger); err != nil {
+		return err
 	}
-	if target-live > 1 || healthClaimed {
+	receipts := ledger.Receipts(policy.Track)
+	if target-live > 1 || policy.Track == db.ManagerMigrationTrack() && len(receipts) != 0 {
 		_, err := r.ResolveMigrationRange(policy, from, ledger)
 		return err
 	}
@@ -64,6 +89,10 @@ func (r Registry) checkCandidateStartup(policy db.CompatibilityPolicy, from, tar
 	if !ledger.Fresh && target != startupTarget(live, from) {
 		return db.ErrMigrationPrerequisite
 	}
+	if policy.Track == db.ManagerMigrationTrack() && !ledger.Fresh && live > db.BaselineGeneration && len(ledger.Receipts) == 0 {
+		// A generation above the baseline exists only because a receipt records it. Without one, refuse.
+		return db.ErrMigrationPrerequisite
+	}
 	if !ledger.needsChain(from) && len(ledger.Receipts) == 0 {
 		return r.checkShortStartup(policy, live, target, ledger.ClassifyAt)
 	}
@@ -73,13 +102,6 @@ func (r Registry) checkCandidateStartup(policy db.CompatibilityPolicy, from, tar
 	receipts := make([]db.MigrationReceipt, len(ledger.Receipts))
 	for i, receipt := range ledger.Receipts {
 		receipts[i] = db.MigrationReceipt{Track: policy.Track, Generation: receipt.Generation, UnitID: receipt.Unit}
-	}
-	if live == db.HealthAuthorityDataGeneration && target == live &&
-		policy.Track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts) {
-		// Only the owner-confirmed generation-3 terminal state bypasses an executable upgrade step. Later targets
-		// use the ordinary range resolver, including a one-hop generation-4 target, so its receipts and units bind.
-		policy = db.HealthAuthorityCompatibility(policy)
-		return checkWriteWindow(policy, live, ledger.ClassifyAt)
 	}
 	_, err := r.resolveMigrationRange(policy, from, live, ledger.Fresh, receipts, ledger.ClassifyAt)
 	return err
@@ -93,7 +115,7 @@ func (r Registry) checkShortStartup(policy db.CompatibilityPolicy, live, target 
 		return err
 	}
 	for _, unit := range r.units {
-		if unit.migration.Track == policy.Track && unit.migration.FromGeneration == live {
+		if unit.migration.Track == policy.Track && unit.migration.Covers(live) {
 			return unit.checkMilestones(policy, target, classify)
 		}
 	}
@@ -122,12 +144,20 @@ func (u MigrationUnit) checkMilestones(policy db.CompatibilityPolicy, target int
 	return nil
 }
 
+// claimedManager recognizes the owner-confirmed Health claim, which no executable step records.
+func claimedManager(track db.MigrationTrack, receipts []db.MigrationReceipt) bool {
+	return track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts)
+}
+
 // Both ledger views classify ordinary milestones at the final generation,
 // never at an intermediate generation the candidate need not support.
 func (r Registry) resolveMigrationRange(policy db.CompatibilityPolicy, from, live int64, fresh bool, receipts []db.MigrationReceipt,
 	classify classifyAt) ([]MigrationUnit, error) {
 	if err := validatePredecessor(policy.Track, from); err != nil {
 		return nil, err
+	}
+	if claimedManager(policy.Track, receipts) {
+		policy = db.HealthAuthorityCompatibility(policy)
 	}
 	target := startupTarget(live, from)
 	if err := checkWriteWindow(policy, target, classify); err != nil || fresh {
@@ -137,7 +167,11 @@ func (r Registry) resolveMigrationRange(policy db.CompatibilityPolicy, from, liv
 	if err != nil {
 		return nil, err
 	}
-	if int64(len(steps)) != target-live {
+	recorded := int64(db.BaselineGeneration)
+	for _, receipt := range receipts {
+		recorded = max(recorded, receipt.Generation)
+	}
+	if recorded != live {
 		return nil, fmt.Errorf("%w: %s receipts disagree with generation %d", db.ErrMigrationPrerequisite, policy.Track, live)
 	}
 	for _, unit := range steps {
@@ -148,42 +182,42 @@ func (r Registry) resolveMigrationRange(policy db.CompatibilityPolicy, from, liv
 	return steps, nil
 }
 
-// resolveSteps walks the ordered receipts before selecting any future steps.
+// resolveSteps walks the ordered receipts before selecting any future steps. A joining step is one step
+// however many generations it covers, so the number of steps says nothing about the generations crossed.
 func (r Registry) resolveSteps(track db.MigrationTrack, receipts []db.MigrationReceipt, target int64) ([]MigrationUnit, error) {
-	byFrom := make(map[int64]MigrationUnit)
-	byID := make(map[string]int64)
+	var units []MigrationUnit
+	known := make(map[string]db.ControlledMigration)
 	for _, unit := range r.units {
 		m := unit.migration
 		if m.Track != track {
 			continue
 		}
-		if _, exists := byFrom[m.FromGeneration]; exists || byID[m.ID] != 0 {
+		if slices.ContainsFunc(units, func(u MigrationUnit) bool { return conflicts(u.migration, m) }) {
 			return nil, fmt.Errorf("%w: conflicting %s unit %q at generation %d", db.ErrMigrationPrerequisite, track, m.ID, m.FromGeneration)
 		}
-		byFrom[m.FromGeneration] = unit
-		byID[m.ID] = m.FromGeneration
+		units = append(units, unit)
+		known[m.ID] = m
 	}
 	// A catalog entry proves historical identity even when the installation
 	// hasn't registered that step for execution.
-	catalog := r.catalog
-	if catalog == nil {
-		catalog = db.MigrationSteps
-	}
-	for _, m := range catalog(track) {
-		unit, registered := byFrom[m.FromGeneration]
-		from, known := byID[m.ID]
-		if (registered && unit.ID() != m.ID) || (known && from != m.FromGeneration) {
+	for _, m := range r.steps(track) {
+		if slices.ContainsFunc(units, func(u MigrationUnit) bool {
+			same := u.ID() == m.ID && u.migration.FromGeneration == m.FromGeneration && u.migration.JoinsFrom == m.JoinsFrom
+			return !same && conflicts(u.migration, m)
+		}) {
 			return nil, fmt.Errorf("%w: %s registry conflicts with catalog unit %q at generation %d", db.ErrMigrationPrerequisite, track, m.ID, m.FromGeneration)
 		}
-		byID[m.ID] = m.FromGeneration
+		known[m.ID] = m
 	}
 
 	live := int64(db.BaselineGeneration)
-	if track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts) {
-		// The exact Health prefix consists of the optional generation-2 Manager cutover and the owner-confirmed
-		// generation-3 marker. Neither is a pending executable unit. Every other receipt history takes the ordinary
-		// validation loop below.
-		live = db.HealthAuthorityDataGeneration
+	if claimedManager(track, receipts) {
+		// The claim's exact receipts are all known: the optional generation-2 Manager cutover, the generation-3 marker
+		// and the generation-4 to-do split, in whichever order they committed. None is a pending executable unit. Every
+		// other receipt history takes the ordinary validation loop below.
+		for _, receipt := range receipts {
+			live = max(live, receipt.Generation)
+		}
 	} else {
 		for i, receipt := range receipts {
 			// A legacy fresh installation replaces only the initial prefix.
@@ -191,26 +225,29 @@ func (r Registry) resolveSteps(track db.MigrationTrack, receipts []db.MigrationR
 				live = receipt.Generation
 				continue
 			}
-			if receipt.Generation != live+1 {
-				return nil, fmt.Errorf("%w: expected %s receipt for generation %d, got %d", db.ErrMigrationPrerequisite, track, live+1, receipt.Generation)
-			}
-			if byID[receipt.UnitID] != live {
-				return nil, fmt.Errorf("%w: invalid %s unit ID %q for generation %d", db.ErrMigrationPrerequisite, track, receipt.UnitID, receipt.Generation)
+			step, ok := known[receipt.UnitID]
+			if !ok || !step.StartsFrom(live, receipts) || step.TargetGeneration() != receipt.Generation {
+				return nil, fmt.Errorf("%w: %s receipt %q at generation %d does not follow generation %d", db.ErrMigrationPrerequisite, track, receipt.UnitID, receipt.Generation, live)
 			}
 			live = receipt.Generation
 		}
 	}
 
 	var steps []MigrationUnit
-	for g := live; g < target; g++ {
-		unit, ok := byFrom[g]
-		if !ok {
-			return nil, fmt.Errorf("%w: no %s step registered from generation %d", db.ErrMigrationPrerequisite, track, g)
+	for live < target {
+		i := slices.IndexFunc(units, func(u MigrationUnit) bool { return u.migration.StartsFrom(live, receipts) })
+		if i < 0 {
+			return nil, fmt.Errorf("%w: no %s step registered from generation %d", db.ErrMigrationPrerequisite, track, live)
 		}
+		unit := units[i]
 		if !unit.RequiresStoppedBackup() {
 			return nil, fmt.Errorf("%w: %s/%s does not require a stopped backup", db.ErrMigrationPrerequisite, track, unit.ID())
 		}
 		steps = append(steps, unit)
+		live = unit.migration.TargetGeneration()
+	}
+	if len(steps) != 0 && live != target {
+		return nil, fmt.Errorf("%w: %s steps end at generation %d, want %d", db.ErrMigrationPrerequisite, track, live, target)
 	}
 	return steps, nil
 }

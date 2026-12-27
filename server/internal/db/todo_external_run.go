@@ -48,7 +48,7 @@ func (d *DB) SetTodoExternalRun(ctx context.Context, id string, run assistantwir
 		return nil, err
 	}
 	var out TodoRow
-	err = d.pool.QueryRow(ctx, `UPDATE todos SET external_run = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
+	err = d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET external_run = $2, updated_at = $3 WHERE id = $1 RETURNING `+todoColumns,
 		id, raw, at).Scan(todoDest(&out)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrTodoNotFound
@@ -99,7 +99,7 @@ func putTodoExternalRunReviewTx(ctx context.Context, tx pgx.Tx, current *TodoRow
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE todos SET external_run = $2, updated_at = $3 WHERE id = $1`, current.ID, raw, at)
+	_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET external_run = $2, updated_at = $3 WHERE id = $1`, current.ID, raw, at)
 	return todoExternalRunWriteError(err)
 }
 
@@ -114,7 +114,7 @@ func todoExternalRunWriteError(err error) error {
 // ClearTodoExternalRun removes the binding. An open to-do moves updated_at to at; a closed one keeps its time.
 func (d *DB) ClearTodoExternalRun(ctx context.Context, id string, at time.Time) (*TodoRow, error) {
 	var out TodoRow
-	err := d.pool.QueryRow(ctx, `UPDATE todos
+	err := d.pool.QueryRow(ctx, `UPDATE `+todosTable+`
 		SET external_run = NULL,
 		    updated_at = CASE WHEN done_at IS NULL THEN $2 ELSE updated_at END
 		WHERE id = $1 RETURNING `+todoColumns, id, at).Scan(todoDest(&out)...)

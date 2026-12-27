@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/db"
 )
 
 func TestMatchesSupervisorDirection(t *testing.T) {
@@ -325,5 +327,16 @@ func TestCanClaimPromotedDirectionRevalidatesLiveState(t *testing.T) {
 	}
 	if !CanClaimPromotedDirection("side", "t_unsup_post", base, endedAt.UnixNano(), promotedAt.UnixNano()) {
 		t.Fatal("post-end unsupervised task should pass reopen backfill revalidation")
+	}
+}
+
+func TestCreatedItemTypeNeedsLastingEvidence(t *testing.T) {
+	for _, tc := range []struct{ chosen, origin, planID, want string }{
+		{"", "", "", ""}, {"", "chat", "", db.ItemTypeTask}, {"", "", "plan", db.ItemTypeTask}, {"", "chat", "plan", db.ItemTypeTask},
+		{db.ItemTypePersonal, "chat", "plan", db.ItemTypePersonal}, {db.ItemTypeTask, "", "", db.ItemTypeTask},
+	} {
+		if got := CreatedItemType(tc.chosen, tc.origin, tc.planID); got != tc.want {
+			t.Errorf("CreatedItemType(%q, %q, %q) = %q, want %q", tc.chosen, tc.origin, tc.planID, got, tc.want)
+		}
 	}
 }

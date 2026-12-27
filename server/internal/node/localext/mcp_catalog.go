@@ -126,40 +126,22 @@ func Clone(res assistantwire.MCPToolsReply) assistantwire.MCPToolsReply {
 const probeTimeout = 2 * time.Second
 
 // Probe bypasses the directory cache. A failed probe or an older hub provides
-// no evidence of a change, so leave the resident process alone.
-// Only the check before a message to an idle process sets idleSend (Stale): a start needs what the hub lists now.
-func Probe(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest, idleSend bool) string {
+// no evidence of a change, so leave the resident process alone. answered tells
+// the two apart: an older hub answers without a digest.
+func Probe(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool) (digest string, answered bool) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
-	q := assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(session), Assistant: true, Guest: guest, CallerCwd: cwd, ToolSet: set, WithVisibility: true, CatalogOnly: true, IdleSendCheck: idleSend}
+	q := assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(session), Assistant: true, Guest: guest, CallerCwd: cwd, ToolSet: set, WithVisibility: true, CatalogOnly: true}
 	res, err := discover(ctx, q)
 	if err != nil || res.Error != "" {
-		return ""
+		return "", false
 	}
-	return res.CatalogDigest
+	return res.CatalogDigest, true
 }
 
-// Stale reports whether the catalog is no longer the one a process started with, whose digest startup returns.
-// The check before an idle send can be answered with the phones' tools as listed a moment ago. Those may differ from
-// the process's while the phones' current ones do not, so a difference counts only when a probe without the mark, which
-// always asks the hub, finds one too. The two share one timeout. When a slow first leaves the second too little of it,
-// the message goes in as if nothing changed, and the next one's check starts from the list the first fetched.
-func Stale(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest, idleSend bool, startup func() string) bool {
-	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
-	defer cancel()
-	differs := func(idleSend bool) bool {
-		digest := Probe(ctx, discover, session, cwd, set, guest, idleSend)
-		return digest != "" && digest != startup()
-	}
-	return differs(idleSend) && (!idleSend || differs(false))
-}
-
-// PreserveUnpersistedTraex reports whether an MCP catalog restart must be deferred
-// for a live traex assistant process whose rollout file has not yet been written on
-// disk (traex only persists its rollout on turn 1, so stopping it before turn 1 causes
-// thread/resume to fail with -32600). Callers keep the original startup catalog digest
-// untouched so the deferred mcp_schema restart fires on the next idle send once the
-// rollout is persisted.
-func PreserveUnpersistedTraex(agent string, alive, hasRollout bool) bool {
-	return agent == "traex" && alive && !hasRollout
+// Stale reports whether the catalog is no longer the one a process started with, whose digest startup returns, and
+// whether the hub answered at all.
+func Stale(ctx context.Context, discover func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error), session, cwd, set string, guest bool, startup func() string) (stale, answered bool) {
+	digest, answered := Probe(ctx, discover, session, cwd, set, guest)
+	return digest != "" && digest != startup(), answered
 }

@@ -8,13 +8,18 @@ vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
 
-const fetched = vi.hoisted(() => ({ count: 0 }));
+const fetched = vi.hoisted(() => ({ count: 0, disconnect: 0 }));
 vi.mock("./AssistantSwitcherMenu", async (load) => {
   fetched.count++;
   return load();
 });
+vi.mock("./DisconnectBrowser", async (load) => {
+  fetched.disconnect++;
+  return load();
+});
 vi.mock("../lib/api", async (orig) => ({ ...(await orig<typeof import("../lib/api")>()), api: () => Promise.resolve({}) }));
 
+import { t } from "../i18n";
 import { resetManagerChoice } from "../lib/manager-choice";
 import { resetRoster, setRoster, type ManagerList } from "../lib/managers";
 import { reset } from "../lib/store";
@@ -52,12 +57,28 @@ it("fetches its menu's code when the button is reached, not only on the click", 
   expect(fetched.count).toBe(0);
   // a key reaching the button (a pointer or a finger goes the same way)
   act(() => head().focus());
+  await act(async () => { await vi.dynamicImportSettled(); });
   await flush();
   expect(fetched.count).toBe(1);
   // once: reaching it again, and the click, fetch nothing more
   act(() => head().blur());
   act(() => head().focus());
   await act(async () => head().click());
+  await act(async () => { await vi.dynamicImportSettled(); });
   await flush();
   expect(fetched.count).toBe(1);
+  // DisconnectBrowser stays unloaded until Disconnect is actually picked from the menu (#34740)
+  expect(fetched.disconnect).toBe(0);
+  const disconnectItem = await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    const item = [...document.body.querySelectorAll<HTMLElement>("[role=menuitem]")].find((el) => el.textContent?.includes(t("sidebar.disconnect")));
+    expect(item).toBeDefined();
+    return item!;
+  }, { timeout: 5000 });
+  await act(async () => disconnectItem.click());
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise((done) => setTimeout(done, 0)); });
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+  }, { timeout: 3000 });
+  expect(fetched.disconnect).toBe(1);
 });

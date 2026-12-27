@@ -119,24 +119,23 @@ func TestEditQueueUsesFreshMetaAndReconcilesSettle(t *testing.T) {
 	seedAgents(t, n, f, claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", cwd, ""))
 
 	// Populate the meta cache so n.meta stays stale within metaMinInterval.
-	st, err := os.Stat(p)
-	if err != nil {
-		t.Fatal(err)
+	cached := func() []string {
+		st, _ := os.Stat(p)
+		return n.meta(p, st).queue
 	}
-	if q := n.meta(p, st).queue; !slices.Equal(q, []string{"first"}) {
+	if q := cached(); !slices.Equal(q, []string{"first"}) {
 		t.Fatalf("warm queue = %v, want [first]", q)
 	}
 	appendTranscriptLine(t, p, `{"type":"queue-operation","operation":"enqueue","content":"second"}`)
-	st2, err := os.Stat(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if q := n.meta(p, st2).queue; !slices.Equal(q, []string{"first"}) {
+	if q := cached(); !slices.Equal(q, []string{"first"}) {
 		t.Fatalf("expected cached queue inside metaMinInterval, got %v", q)
 	}
-
+	// The app still shows only the first: nothing is pressed, or the second would go with it. The reason words the answer.
+	if _, err := request(t, n, "session.queue.edit", map[string]any{"session_id": sidA, "keep": []int{}, "expected_queue": []string{"first"}}); refusalJSON(err) != `{"delivered":"none","reason":"queue_changed"}` {
+		t.Fatalf("an edit of the queue before the second = %v, want queue_changed", err)
+	}
 	pushesBefore := rec.count()
-	res, err := request(t, n, "session.queue.edit", map[string]any{"session_id": sidA, "keep": []int{1}})
+	res, err := request(t, n, "session.queue.edit", map[string]any{"session_id": sidA, "keep": []int{1}, "expected_queue": []string{"first", "second"}})
 	if err != nil {
 		t.Fatalf("session.queue.edit: %v", err)
 	}

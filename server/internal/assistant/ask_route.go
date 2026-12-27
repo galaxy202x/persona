@@ -435,7 +435,7 @@ func (s *Service) askLadder(ctx context.Context, ix proto.Interaction) (ladder [
 		lead, _ = s.supervisorAboveTask(ctx, t)
 	}
 	if ix.Kind == proto.IxScreen {
-		if s.ixPolicy(ctx, ix).ConfirmOutbound || s.todoPolicy(ctx, t).ConfirmOutbound {
+		if s.ixPolicy(ctx, ix).ConfirmsOutbound() || s.todoPolicy(ctx, t).ConfirmsOutbound() {
 			return nil, "", "", false
 		}
 		if lead == "" || lead == cfg.Main {
@@ -474,7 +474,7 @@ func (s *Service) sideAskSupervisor(ctx context.Context, cfg Settings, t Todo, l
 	if machine == "" || !s.sideSupervisor(ctx, lead) || isFormerMain(cfg, lead) {
 		return false
 	}
-	if _, reports := s.reporterOf(ctx, lead); reports || s.isArchived(lead) {
+	if _, reports := s.reporterOf(ctx, lead); reports || s.archive().Has(lead) {
 		return false
 	}
 	inbox, known := s.inboxOrigin(ctx, machine, lead)

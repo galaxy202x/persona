@@ -231,7 +231,7 @@ public enum UIPlacementsReleasedGen {
                 entries: [
                     UIPlacementReleasedEntry(id: "core/files.preview-reload", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/files.edit", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/files.archive-entry-download", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/files.archive-entry-download", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/files.view-mode", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/files.preview-port", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/files.archive-filter", visibility: .pinned),
@@ -244,7 +244,7 @@ public enum UIPlacementsReleasedGen {
                 entries: [
                     UIPlacementReleasedEntry(id: "core/files.preview-reload", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/files.edit", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/files.archive-entry-download", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/files.archive-entry-download", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/files.view-mode", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/files.preview-port", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/files.archive-filter", visibility: .pinned),
@@ -298,7 +298,7 @@ public enum UIPlacementsReleasedGen {
                     UIPlacementReleasedEntry(id: "core/inbox.folders", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/inbox.search", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/inbox.history", visibility: .pinned),
-                    UIPlacementReleasedEntry(id: "core/inbox.selection-actions", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/inbox.selection-actions", visibility: .more),
                 ]
             ),
             "ios:regular": UIPlacementReleasedRegion(
@@ -361,8 +361,8 @@ public enum UIPlacementsReleasedGen {
                 scope: "macos:regular",
                 countRule: .overflow,
                 entries: [
-                    UIPlacementReleasedEntry(id: "core/agents.directory-search", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/agents.directory-filters", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/agents.directory-search", visibility: .pinned),
                 ]
             ),
         ],
@@ -373,9 +373,9 @@ public enum UIPlacementsReleasedGen {
                 countRule: .overflow,
                 entries: [
                     UIPlacementReleasedEntry(id: "core/agents.row-attach", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-seen", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-rename", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-pin", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/agents.row-seen", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/agents.row-rename", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/agents.row-pin", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/agents.row-mute", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-link-todo", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-unlink-todo", visibility: .more),
@@ -383,7 +383,7 @@ public enum UIPlacementsReleasedGen {
                     UIPlacementReleasedEntry(id: "core/agents.row-hand-off", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-copy-folder", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-copy-resume", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-close", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/agents.row-close", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/agents.row-delete", visibility: .more),
                 ]
             ),
@@ -393,9 +393,9 @@ public enum UIPlacementsReleasedGen {
                 countRule: .overflow,
                 entries: [
                     UIPlacementReleasedEntry(id: "core/agents.row-attach", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-seen", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-rename", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-pin", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/agents.row-seen", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/agents.row-rename", visibility: .pinned),
+                    UIPlacementReleasedEntry(id: "core/agents.row-pin", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/agents.row-mute", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-link-todo", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-unlink-todo", visibility: .more),
@@ -403,7 +403,7 @@ public enum UIPlacementsReleasedGen {
                     UIPlacementReleasedEntry(id: "core/agents.row-hand-off", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-copy-folder", visibility: .more),
                     UIPlacementReleasedEntry(id: "core/agents.row-copy-resume", visibility: .more),
-                    UIPlacementReleasedEntry(id: "core/agents.row-close", visibility: .more),
+                    UIPlacementReleasedEntry(id: "core/agents.row-close", visibility: .pinned),
                     UIPlacementReleasedEntry(id: "core/agents.row-delete", visibility: .more),
                 ]
             ),

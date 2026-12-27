@@ -17,12 +17,12 @@ vi.mock("../../lib/api", async (original) => ({
 const item = (id: string, seq: number, text: string): Item => ({ id, seq, role: "assistant", kind: "tool_result", text });
 let root: Root;
 let result: FoldSearch;
-function Probe({ seq, id = "fold:t2", on = true }: { seq: number; id?: string; on?: boolean }) {
-  const fold: Item = { id, seq: 1, role: "assistant", kind: "fold", fold: { through_seq: seq, through_id: id, items: 1, tools: 1, thoughts: 0 } };
+function Probe({ seq, id = "fold:t2", throughId = id, on = true }: { seq: number; id?: string; throughId?: string; on?: boolean }) {
+  const fold: Item = { id, seq: 1, role: "assistant", kind: "fold", fold: { through_seq: seq, through_id: throughId, items: 1, tools: 1, thoughts: 0 } };
   result = useFoldSearch("m", "s", "history", [fold], on);
   return null;
 }
-const render = (seq: number, id?: string, on = true) => act(() => root.render(<Probe seq={seq} id={id} on={on} />));
+const render = (seq: number, id?: string, on = true, throughId?: string) => act(() => root.render(<Probe seq={seq} id={id} throughId={throughId} on={on} />));
 const flush = async () => { for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); }); };
 const answer = async (index: number, items: Item[]) => act(async () => calls.splice(index, 1)[0].resolve({ items }));
 const reject = async () => act(async () => calls.shift()!.reject(new Error("offline")));
@@ -54,6 +54,13 @@ describe("folded search ranges", () => {
     await render(6, "fold:t2-new");
     await answer(0, [item("new", 5, "NewNeedle")]);
     expect(requested).toHaveLength(3);
+    expect(result.partial).toBe(false);
+
+    // Same fold id and through_seq, but a new through_id must still trigger a refetch.
+    await render(6, "fold:t2-new", true, "fold:t2-through-v2");
+    await answer(0, [item("v2", 6, "V2Needle")]);
+    expect(requested).toHaveLength(4);
+    expect(searchChat(result.items, "V2Needle").hits).toHaveLength(1);
     expect(result.partial).toBe(false);
   });
 

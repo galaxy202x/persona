@@ -73,12 +73,19 @@ func NewWithClock(ttl time.Duration, now func() time.Time) *Cache {
 // TTL reports the configured freshness interval.
 func (c *Cache) TTL() time.Duration { return c.ttl }
 
+func (c *Cache) nowTime() time.Time {
+	if c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
 // Load returns the current fresh snapshot, merging concurrent callers onto one
 // in-flight read.
 func (c *Cache) Load(ctx context.Context, read ReadFunc) (rules.Snapshot, error) {
 	for {
 		c.mu.Lock()
-		if c.snapshot != nil && c.now().Before(c.expires) {
+		if c.snapshot != nil && c.nowTime().Before(c.expires) {
 			snapshot := *c.snapshot
 			c.mu.Unlock()
 			return snapshot, nil
@@ -162,18 +169,14 @@ func (c *Cache) finishLoad(flight *load, ctx context.Context, snapshot rules.Sna
 		c.loading = nil
 	}
 	if active && c.gen == flight.gen {
-		nowFn := c.now
-		if nowFn == nil {
-			nowFn = time.Now
-		}
 		if err == nil {
 			snap := snapshot
 			c.snapshot = &snap
-			c.expires = nowFn().Add(c.ttl)
+			c.expires = c.nowTime().Add(c.ttl)
 			flight.snapshot = &snap
 		} else if ctx.Err() == nil {
 			if c.snapshot != nil {
-				c.expires = nowFn().Add(c.ttl)
+				c.expires = c.nowTime().Add(c.ttl)
 				snap := *c.snapshot
 				flight.snapshot = &snap
 			} else {

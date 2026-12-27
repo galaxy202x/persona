@@ -266,4 +266,57 @@ describe("useStageScale hook lifecycle", () => {
     expect(latest.pan).toEqual({ x: 0, y: 0 });
     expect(latest.isViewModified).toBe(false);
   });
+
+  it("refits to the window, the side panel, the device and fullscreen, and to nothing that only changes the height", async () => {
+    let resized = () => {};
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { resized = callback; }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    });
+    let latest!: ReturnType<typeof useStageScale>;
+    const box = { width: 1400, height: 600 };
+    function Stage({ formFactor = "regular", fullscreen = true, inspectorOpen = false }: Partial<Parameters<typeof useStageScale>[0]>) {
+      latest = useStageScale({ formFactor, fullscreen, inspectorOpen, scene: "chat" });
+      return (
+        <div
+          ref={(el) => {
+            if (el) {
+              Object.defineProperty(el, "clientWidth", { configurable: true, get: () => box.width });
+              Object.defineProperty(el, "clientHeight", { configurable: true, get: () => box.height });
+            }
+            latest.stageViewportRef.current = el;
+          }}
+        />
+      );
+    }
+    const resize = async (next: Partial<typeof box>) => { Object.assign(box, next); await act(async () => resized()); };
+    await act(async () => root.render(<Stage />));
+    const fitted = latest.effectiveScale;
+
+    // A row above the canvas comes or goes: the same window and width, another height.
+    await resize({ height: 480 });
+    expect(latest.effectiveScale).toBe(fitted);
+    // The user's own zoom and pan stay as they are too.
+    await act(async () => { latest.setCustomScale(1.2); latest.setPan({ x: 40, y: -20 }); });
+    const view = { scale: latest.effectiveScale, pan: latest.pan };
+    await resize({ height: 600 });
+    expect({ scale: latest.effectiveScale, pan: latest.pan }).toEqual(view);
+    await act(async () => latest.resetView());
+
+    vi.stubGlobal("innerHeight", window.innerHeight - 200);
+    await resize({ height: 400 });
+    expect(latest.effectiveScale).toBeLessThan(fitted);
+    const short = latest.effectiveScale;
+    box.height = 600;
+    await act(async () => root.render(<Stage inspectorOpen />));
+    expect(latest.effectiveScale).toBeGreaterThan(short);
+    await resize({ width: 700 });
+    expect(latest.effectiveScale).toBeLessThan(fitted);
+    const narrow = latest.effectiveScale;
+    await act(async () => root.render(<Stage inspectorOpen formFactor="compact" />));
+    expect(latest.effectiveScale).not.toBe(narrow);
+    vi.unstubAllGlobals();
+  });
 });

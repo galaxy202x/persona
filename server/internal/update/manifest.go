@@ -65,6 +65,10 @@ type Manifest struct {
 	NodeProtocol     int      `json:"node_protocol,omitempty"`
 	NodeProtocolMin  int      `json:"node_protocol_min,omitempty"`
 	NodeCapabilities []string `json:"node_capabilities,omitempty"`
+	// BuiltinExtensions are the ids of the standard extensions compiled into this release, so
+	// a hub can say before it updates which features in use the release no longer carries. Only a reminder: it never
+	// holds an update. Absent (nil) from releases that do not say; empty when the release carries none.
+	BuiltinExtensions []string `json:"builtin_extensions,omitzero"`
 }
 
 // NodePrograms are the programs in Manifest.Nodes, each built from server/cmd/<name>.

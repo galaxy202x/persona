@@ -66,6 +66,8 @@ export interface RewindPreview {
   relayed?: number;
   working?: boolean;
   waiting?: number;
+  /** Tasks that still need attention are brought up once more, and senders see that their message was rewound. Not from an older hub. */
+  told_again?: boolean;
   /** The last line it takes away: sent back with the rewind, which is refused once more has come. */
   boundary?: string;
 }

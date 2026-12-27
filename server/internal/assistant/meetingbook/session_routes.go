@@ -218,6 +218,7 @@ func (b *sessionRouteHost) registerRecordingKBDocRoutes(mux *http.ServeMux) {
 			return store.List(ctx, req)
 		})
 	})
+	mux.HandleFunc("/recording/kbdoc/calendar", b.handleRecordingCalendar)
 	mux.HandleFunc("/recording/kbdoc/aux/read", b.handleRecordingAuxRead)
 	mux.HandleFunc("/recording/kbdoc/aux/write", b.handleRecordingAuxWrite)
 	mux.HandleFunc("/recording/kbdoc/day-audio/read", b.handleRecordingDayAudioRead)

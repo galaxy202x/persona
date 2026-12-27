@@ -98,7 +98,6 @@ func readShellProxy(ctx context.Context) shellProxy {
 	if cmd == nil {
 		return shellProxy{}
 	}
-	killGroupOnCancel(cmd)
 	if home := userHome(); home != "" {
 		if st, err := os.Stat(home); err == nil && st.IsDir() {
 			cmd.Dir = home
@@ -111,7 +110,7 @@ func readShellProxy(ctx context.Context) shellProxy {
 	cmd.Env = env
 	stdout := netdiag.NewShellProxyTailBuffer(shellProxyMaxOutput)
 	cmd.Stdout = stdout
-	_ = cmd.Run()
+	_ = oneShot(cmd).Run()
 	if ctx.Err() != nil {
 		return shellProxy{}
 	}

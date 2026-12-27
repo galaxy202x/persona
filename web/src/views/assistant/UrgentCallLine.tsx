@@ -5,7 +5,7 @@ import { t } from "../../i18n";
 import { api } from "../../lib/api";
 import { requestVoiceCall } from "../../lib/voice-request";
 import type { FeedItem } from "../../lib/feed";
-import { duration } from "../../lib/format";
+import { duration } from "../../lib/format-duration";
 import { Button, Collapse, cx } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import type { UrgentCall } from "./urgent-calls";

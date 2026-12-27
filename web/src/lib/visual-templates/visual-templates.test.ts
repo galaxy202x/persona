@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import Ajv from "ajv";
 import { describe, expect, it } from "vitest";
-import { evalExpr, resolveItemBindings, validateExprNode, type DataModelMap } from "../view-expr";
+import { evalExpr, validateExprNode, type DataModelMap } from "../view-expr";
+import { resolveItemBindings } from "../view-expr-data";
 import type { Component, Tone, View } from "../extension-wire";
 import {
   causeEffectFlow,

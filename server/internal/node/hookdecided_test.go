@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
 	"testing"
 	"time"
@@ -128,12 +130,7 @@ func TestAnotherHookAnswersOneOfTwo(t *testing.T) {
 	first, second := make(chan any, 1), make(chan any, 1)
 	waitCards := func(k int) {
 		t.Helper()
-		for deadline := time.Now().Add(3 * time.Second); len(fh.interactions()) < k; {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d cards, want %d", len(fh.interactions()), k)
-			}
-			time.Sleep(5 * time.Millisecond)
-		}
+		waitFor(t, "the card", func() bool { return len(fh.interactions()) >= k })
 	}
 	go func() { out, _ := runPermissionHook(t, n, in); first <- out }()
 	waitCards(1)
@@ -179,12 +176,7 @@ func TestAnotherHookAnswersAfterTheCard(t *testing.T) {
 	in := decidedInput("cd view && rm -f sub/*")
 	done := make(chan any, 1)
 	go func() { out, _ := runPermissionHook(t, n, in); done <- out }()
-	for deadline := time.Now().Add(3 * time.Second); len(fh.interactions()) == 0; {
-		if time.Now().After(deadline) {
-			t.Fatal("no card")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+	waitFor(t, "the card", func() bool { return len(fh.interactions()) > 0 })
 	n.decided.Decide(in, time.Now())
 	select {
 	case out := <-done:
@@ -193,6 +185,22 @@ func TestAnotherHookAnswersAfterTheCard(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("the hook still waits for the phone")
+	}
+}
+
+// The hub goes away while the card waits, and another hook's answer comes in before the wait is over: the call is
+// decided, so the hook is not told to ask again.
+func TestAnotherHookAnswersAsTheHubGoesAway(t *testing.T) {
+	n := codexTestNode(t)
+	fh := withFakeHub(t, n)
+	fh.answer = func(proto.Interaction) proto.Resolution { n.peer.Close(io.EOF); return proto.Resolution{} }
+	in := decidedInput("make deploy")
+	var cut error
+	ctx := hooks.WithWaiting(t.Context(), nil, func(_ bool, err error) { cut = err; n.decided.Decide(in, time.Now()) })
+	raw, _ := json.Marshal(in)
+	out, err := n.handleHook(ctx, sockRequest{Input: raw, Attempt: "a1"})
+	if out != nil || err != nil || !errors.Is(cut, errNodeGone) || len(fh.interactions()) != 1 {
+		t.Fatalf("out %v, %v after the ask ended in %v, %d cards", out, err, cut, len(fh.interactions()))
 	}
 }
 

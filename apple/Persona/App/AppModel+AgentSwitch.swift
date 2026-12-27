@@ -262,6 +262,7 @@ extension AppModel {
             chat(key).pending[i].switchDispatched = true
             chat(key).pending[i].dispatched = true
             writeOutbox() // before the request leaves, as `pendingDelivery` does
+            CacheWrites.hurry()
             await CacheWrites.drain()
         }
 

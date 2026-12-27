@@ -621,4 +621,422 @@ describe("device-mode meeting recorder", () => {
     expect(h.uploads).toHaveLength(uploadsBefore);
     expect(patches.slice(patchesBefore)).toEqual([]);
   });
+
+  it("cleans up bridge, clock timer, and interim text on mid-recording error and stops without waiting", async () => {
+    const mock = createBridgeMock(true);
+    const h = createHarness();
+    let state: Recording | null = null;
+    const getState = (): Recording | null => state;
+    let meter = 0;
+    const ctrl = new DeviceMeetingController(
+      {
+        setInitial: (rec) => { state = rec; },
+        patch: (p) => { if (state) state = { ...state, ...p }; },
+        meter: (rms) => { meter = rms; },
+        state: getState,
+        guard: () => {},
+      },
+      {
+        bridge: () => mock.bridge,
+        upload: h.deps.upload,
+        postLive: h.deps.postLive,
+        now: h.deps.now,
+        uuid: h.deps.uuid,
+        setTimer: h.deps.setTimer,
+        clearTimer: h.deps.clearTimer,
+      },
+    );
+
+    await ctrl.start("Helper crash mid-meeting");
+    mock.emit({ type: "ready" });
+    mock.emit({ type: "level", rms: 0.7 });
+    mock.emit({ type: "line", start: 0, end: 2.5, text: "First captured line." });
+    mock.emit({ type: "interim", start: 2.6, end: 3.1, text: "Partial sentence" });
+    await settle();
+
+    const clockTimer = h.timers.find((t) => t.ms === 1_000 && !t.cleared);
+    expect(clockTimer).toBeDefined();
+    expect(getState()?.interim).toEqual({ start: 2.6, text: "Partial sentence" });
+
+    mock.emit({ type: "error", code: "audio-capture", message: "mic disconnected" });
+
+    expect(getState()?.phase).toBe("recording");
+    expect(getState()?.error).toBe("audio_capture");
+    expect(getState()?.interim).toBeNull();
+    expect(meter).toBe(0);
+    expect(mock.hasListener()).toBe(false);
+    expect(clockTimer!.cleared).toBe(true);
+
+    // Pause is ignored after the helper has exited.
+    ctrl.pause(true);
+    expect(mock.pausedCalls).toEqual([]);
+    expect(getState()?.phase).toBe("recording");
+
+    // Stop finishes immediately without stalling on STOP_WAIT_MS or calling stop/cancel on the dead helper.
+    await ctrl.stop();
+    expect(mock.stopCount).toBe(0);
+    expect(mock.cancelCount).toBe(0);
+    expect(h.timers.filter((t) => t.ms === 3_500)).toEqual([]);
+    expect(getState()?.phase).toBe("ended");
+    expect(h.uploads.at(-1)?.body).toMatchObject({ complete: true, duration: 2.5 });
+  });
+
+  it("surfaces failure and cleans up when the helper emits ended unexpectedly mid-recording", async () => {
+    const mock = createBridgeMock(true);
+    const h = createHarness();
+    let state: Recording | null = null;
+    const getState = (): Recording | null => state;
+    let meter = 0;
+    const ctrl = new DeviceMeetingController(
+      {
+        setInitial: (rec) => { state = rec; },
+        patch: (p) => { if (state) state = { ...state, ...p }; },
+        meter: (rms) => { meter = rms; },
+        state: getState,
+        guard: () => {},
+      },
+      {
+        bridge: () => mock.bridge,
+        upload: h.deps.upload,
+        postLive: h.deps.postLive,
+        now: h.deps.now,
+        uuid: h.deps.uuid,
+        setTimer: h.deps.setTimer,
+        clearTimer: h.deps.clearTimer,
+      },
+    );
+
+    await ctrl.start("Unexpected helper exit");
+    mock.emit({ type: "ready" });
+    mock.emit({ type: "level", rms: 0.5 });
+    mock.emit({ type: "interim", start: 1.0, end: 1.5, text: "In progress" });
+    const clockTimer = h.timers.find((t) => t.ms === 1_000 && !t.cleared);
+    expect(clockTimer).toBeDefined();
+
+    mock.emit({ type: "ended" });
+
+    expect(getState()?.phase).toBe("recording");
+    expect(getState()?.error).toBe("failed");
+    expect(getState()?.interim).toBeNull();
+    expect(meter).toBe(0);
+    expect(mock.hasListener()).toBe(false);
+    expect(clockTimer!.cleared).toBe(true);
+
+    await ctrl.stop();
+    expect(mock.stopCount).toBe(0);
+    expect(mock.cancelCount).toBe(0);
+    expect(getState()?.phase).toBe("ended");
+  });
+
+  it("cancels a late-starting native helper after cancel() + clearRecording() (dispose), without cancelling a replacement controller", async () => {
+    const mock = createBridgeMock(true);
+    let resolveFirst!: (res: { ok: boolean }) => void;
+    (mock.bridge.startMeetingTranscription as ReturnType<typeof vi.fn>).mockImplementationOnce(
+      () => new Promise((res) => { resolveFirst = res; }),
+    );
+    vi.stubGlobal("window", {
+      personaDesktop: mock.bridge,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    });
+    const h = createHarness();
+    const r = await import("./recorder");
+    r.setRecorderDeps(h.deps);
+
+    // 1) Cancel and clear/dispose before startMeetingTranscription resolves: no replacement exists,
+    // so the late { ok: true } MUST cancel the orphaned native helper.
+    const starting1 = r.startRecording("mic", "Cancel then clear", "device");
+    await settle();
+    r.cancelStartingRecording();
+    expect(mock.cancelCount).toBe(1);
+    r.clearRecording();
+    expect(r.recording()).toBeNull();
+
+    resolveFirst({ ok: true });
+    await starting1;
+    expect(mock.cancelCount).toBe(2);
+    expect(mock.hasListener()).toBe(false);
+
+    // 2) Cancel, clear, and immediately start a replacement controller on the same bridge:
+    // when the stale first start resolves { ok: true }, it MUST NOT cancel the replacement controller.
+    let resolveStale!: (res: { ok: boolean }) => void;
+    let resolveReplacement!: (res: { ok: boolean }) => void;
+    (mock.bridge.startMeetingTranscription as ReturnType<typeof vi.fn>)
+      .mockImplementationOnce(() => new Promise((res) => { resolveStale = res; }))
+      .mockImplementationOnce(() => new Promise((res) => { resolveReplacement = res; }));
+
+    const starting2 = r.startRecording("mic", "Stale first", "device");
+    await settle();
+    r.cancelStartingRecording();
+    expect(mock.cancelCount).toBe(3);
+    r.clearRecording();
+
+    const starting3 = r.startRecording("mic", "Replacement", "device");
+    await settle();
+
+    resolveStale({ ok: true });
+    await starting2;
+    expect(mock.cancelCount).toBe(3);
+
+    resolveReplacement({ ok: true });
+    await starting3;
+    mock.emit({ type: "ready" });
+    expect(r.recording()?.phase).toBe("recording");
+    expect(mock.hasListener()).toBe(true);
+  });
+
+  it("settles stop() immediately without hanging 3.5s or double-cancelling when startMeetingTranscription resolves or fails mid-stop", async () => {
+    const outcomes: Array<{ label: string; settleStart: (res: (v: { ok: boolean; error?: "unavailable" }) => void, rej: (e: Error) => void) => void; expectedCancels: number }> = [
+      { label: "ok:true", settleStart: (res) => res({ ok: true }), expectedCancels: 1 },
+      { label: "ok:false", settleStart: (res) => res({ ok: false, error: "unavailable" }), expectedCancels: 0 },
+      { label: "reject", settleStart: (_res, rej) => rej(new Error("ipc dropped")), expectedCancels: 0 },
+    ];
+
+    for (const outcome of outcomes) {
+      const mock = createBridgeMock(true);
+      let resolveStart!: (res: { ok: boolean; error?: "unavailable" }) => void;
+      let rejectStart!: (err: Error) => void;
+      (mock.bridge.startMeetingTranscription as ReturnType<typeof vi.fn>).mockImplementationOnce(
+        () => new Promise((res, rej) => { resolveStart = res; rejectStart = rej; }),
+      );
+      const h = createHarness();
+      let state: Recording | null = null;
+      const getState = (): Recording | null => state;
+      const ctrl = new DeviceMeetingController(
+        {
+          setInitial: (rec) => { state = rec; },
+          patch: (p) => { if (state) state = { ...state, ...p }; },
+          meter: () => {},
+          state: getState,
+          guard: () => {},
+        },
+        {
+          bridge: () => mock.bridge,
+          upload: h.deps.upload,
+          postLive: h.deps.postLive,
+          now: h.deps.now,
+          uuid: h.deps.uuid,
+          setTimer: h.deps.setTimer,
+          clearTimer: h.deps.clearTimer,
+        },
+      );
+
+      const starting = ctrl.start(`Stop during start (${outcome.label})`);
+      await settle();
+      expect(getState()?.phase).toBe("starting");
+
+      const stopping = ctrl.stop();
+      const stopWaitTimer = h.timers.find((t) => t.ms === 3_500 && !t.cleared);
+      expect(stopWaitTimer).toBeDefined();
+
+      outcome.settleStart(resolveStart, rejectStart);
+      await starting;
+      await stopping;
+
+      expect(stopWaitTimer!.cleared).toBe(true);
+      expect(mock.cancelCount).toBe(outcome.expectedCancels);
+      expect(mock.hasListener()).toBe(false);
+      expect(getState()?.phase).toBe("ended");
+      expect(h.timers.filter((t) => !t.cleared)).toEqual([]);
+    }
+  });
+
+  it("preserves bridge ownership, zero helper leaks, and zero dangling timers across bounded seeded lifecycle interleavings", async () => {
+    const SEEDS = [17, 42, 103, 991, 2027, 4099];
+    const STEPS = 35;
+    const flushMicrotasks = async () => {
+      for (let i = 0; i < 8; i++) await Promise.resolve();
+    };
+    const nextRand = (state: { s: number }) => {
+      state.s = (Math.imul(state.s, 1664525) + 1013904223) >>> 0;
+      return state.s / 0x1_0000_0000;
+    };
+
+    for (const seed of SEEDS) {
+      const rng = { s: seed };
+      const model: {
+        activeListener: ((event: DesktopMeetingTranscriptionEvent) => void) | null;
+        activeController: ActiveSlot | null;
+      } = {
+        activeListener: null,
+        activeController: null,
+      };
+      let runningHelperToken: number | null = null;
+      let latestIssuedToken = 0;
+      let nextHelperToken = 1;
+      const pendingStarts: Array<{
+        token: number;
+        resolve: (res: { ok: boolean; error?: "unavailable" }) => void;
+        reject: (err: Error) => void;
+      }> = [];
+      let cancelledForeignToken = false;
+
+      const bridgePartial: Partial<DesktopBridge> = {
+        version: 1,
+        platform: "darwin",
+        deviceName: "Persona desktop",
+        meetingTranscribeSupported: () => true,
+        startMeetingTranscription: () => new Promise((resolve, reject) => {
+          const token = nextHelperToken++;
+          latestIssuedToken = token;
+          pendingStarts.push({ token, resolve, reject });
+        }),
+        pauseMeetingTranscription: () => {},
+        stopMeetingTranscription: () => {
+          if (runningHelperToken !== null) {
+            runningHelperToken = null;
+            model.activeListener?.({ type: "ended" });
+          }
+        },
+        cancelMeetingTranscription: () => {
+          if (runningHelperToken !== null && model.activeController && model.activeController.token === runningHelperToken && model.activeController.live) {
+            cancelledForeignToken = true;
+          }
+          runningHelperToken = null;
+        },
+        onMeetingTranscriptionEvent: (cb) => {
+          model.activeListener = cb;
+          return () => {
+            if (model.activeListener === cb) model.activeListener = null;
+          };
+        },
+      };
+      const bridge = bridgePartial as DesktopBridge;
+
+      interface ActiveSlot {
+        ctrl: DeviceMeetingController;
+        token: number | null;
+        state: Recording | null;
+        live: boolean;
+        stopPromise: Promise<void> | null;
+        startPromise: Promise<void>;
+        timers: Array<{ id: number; f: () => void; ms: number; cleared: boolean }>;
+      }
+
+      const retiredControllers: ActiveSlot[] = [];
+      let timerId = 1;
+
+      const retireActive = () => {
+        const cur = model.activeController;
+        if (!cur) return;
+        cur.live = false;
+        const phase = cur.state?.phase;
+        if (phase === "recording" || phase === "paused") {
+          cur.ctrl.leave();
+        }
+        cur.ctrl.dispose();
+        retiredControllers.push(cur);
+        model.activeController = null;
+      };
+
+      const spawnController = () => {
+        retireActive();
+        const timers: Array<{ id: number; f: () => void; ms: number; cleared: boolean }> = [];
+        const slot: ActiveSlot = {
+          ctrl: null as unknown as DeviceMeetingController,
+          token: null,
+          state: null,
+          live: true,
+          stopPromise: null,
+          startPromise: Promise.resolve(),
+          timers,
+        };
+        slot.ctrl = new DeviceMeetingController(
+          {
+            setInitial: (rec) => { slot.state = rec; },
+            patch: (p) => { if (slot.state) slot.state = { ...slot.state, ...p }; },
+            meter: () => {},
+            state: () => slot.state,
+            guard: () => {},
+          },
+          {
+            bridge: () => bridge,
+            upload: async () => ({ transcription: "device" }),
+            postLive: async (_id, b) => ({ next: b.from + b.segments.length }),
+            now: () => 1_764_000_000_000,
+            uuid: () => `seeded-${seed}-${nextHelperToken}`,
+            setTimer: (f, ms) => {
+              const entry = { id: timerId++, f, ms, cleared: false };
+              timers.push(entry);
+              return entry.id;
+            },
+            clearTimer: (id) => {
+              const entry = timers.find((t) => t.id === id);
+              if (entry) entry.cleared = true;
+            },
+          },
+        );
+        model.activeController = slot;
+        slot.startPromise = slot.ctrl.start(`Seeded ${seed}`);
+      };
+
+      spawnController();
+      await flushMicrotasks();
+      if (pendingStarts.length > 0 && model.activeController) {
+        model.activeController.token = pendingStarts.at(-1)!.token;
+      }
+
+      for (let step = 0; step < STEPS; step++) {
+        const pick = Math.floor(nextRand(rng) * 8);
+        if (pick === 0 && pendingStarts.length > 0) {
+          const idx = nextRand(rng) < 0.5 ? 0 : pendingStarts.length - 1;
+          const [entry] = pendingStarts.splice(idx, 1);
+          const roll = nextRand(rng);
+          if (roll < 0.65) {
+            if (entry.token === latestIssuedToken) runningHelperToken = entry.token;
+            entry.resolve({ ok: true });
+          } else if (roll < 0.85) {
+            entry.resolve({ ok: false, error: "unavailable" });
+          } else {
+            entry.reject(new Error("bridge failure"));
+          }
+        } else if (pick === 1 && model.activeController) {
+          model.activeController.live = false;
+          model.activeController.ctrl.cancel();
+        } else if (pick === 2 && model.activeController) {
+          model.activeController.live = false;
+          model.activeController.stopPromise = model.activeController.ctrl.stop();
+        } else if (pick === 3 && model.activeController) {
+          model.activeController.live = false;
+          model.activeController.ctrl.leave();
+        } else if (pick === 4 && model.activeController) {
+          retireActive();
+        } else if (pick === 5) {
+          spawnController();
+          await flushMicrotasks();
+          if (pendingStarts.length > 0 && model.activeController && model.activeController.token === null) {
+            model.activeController.token = pendingStarts.at(-1)!.token;
+          }
+        } else if (pick === 6 && model.activeListener) {
+          model.activeListener({ type: "ready" });
+        } else if (pick === 7 && model.activeListener) {
+          runningHelperToken = null;
+          model.activeListener({ type: "ended" });
+        }
+        await flushMicrotasks();
+        expect(cancelledForeignToken, `seed=${seed} step=${step} cancelled live replacement`).toBe(false);
+      }
+
+      // Quiesce: retire any remaining active controller and settle every pending start.
+      if (model.activeController) {
+        model.activeController.live = false;
+        model.activeController.ctrl.cancel();
+        retireActive();
+      }
+      while (pendingStarts.length > 0) {
+        const entry = pendingStarts.shift()!;
+        if (entry.token === latestIssuedToken) runningHelperToken = entry.token;
+        entry.resolve({ ok: true });
+        await flushMicrotasks();
+      }
+      for (const slot of retiredControllers) {
+        await slot.startPromise;
+        if (slot.stopPromise) await slot.stopPromise;
+        expect(slot.timers.filter((t) => !t.cleared), `seed=${seed} leaked timers`).toEqual([]);
+      }
+      expect(runningHelperToken, `seed=${seed} leaked native helper`).toBeNull();
+      expect(model.activeListener, `seed=${seed} leaked bridge listener`).toBeNull();
+      expect(cancelledForeignToken, `seed=${seed} cancelled live replacement`).toBe(false);
+    }
+  });
 });

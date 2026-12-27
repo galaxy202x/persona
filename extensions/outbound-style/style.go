@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -24,8 +25,7 @@ import (
 )
 
 const (
-	extensionID      = "outbound-style"
-	extensionVersion = "0.1.0"
+	extensionID = "outbound-style"
 
 	surfaceMessage = "message"
 	kindSent       = "sent"
@@ -34,6 +34,15 @@ const (
 	// the closed neutral vocabulary, but a noisy or future value must not be
 	// able to grow the map without limit.
 	maxCountedChannels = 64
+
+	// Wire schema bounds from schema/extension/outbound.schema.json so
+	// outbound.prepare never returns a schema-invalid candidate.
+	wirePrepareTextMaxRunes      = 100000
+	wirePrepareModelMaxRunes     = 128
+	wirePrepareMaxGuardCodes     = 64
+	wirePrepareGuardCodeMaxRunes = 64
+	wirePrepareMaxAnnotations    = 64
+	maxErrorPurposeRunes         = 64
 )
 
 // knownPurposes is the small intent set this skeleton styles. The wire
@@ -74,6 +83,9 @@ type snapshot struct {
 }
 
 func (s *stats) snapshot() snapshot {
+	if s == nil {
+		return snapshot{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	byChannel := make(map[string]int64, len(s.sentByChannel))
@@ -90,37 +102,54 @@ func (s *stats) snapshot() snapshot {
 }
 
 func (s *stats) recordPrepare() {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	s.prepareCalls++
 	s.mu.Unlock()
 }
 
 func (s *stats) recordRewrite() {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	s.rewrites++
 	s.mu.Unlock()
 }
 
 func (s *stats) recordInvalid() {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	s.invalid++
 	s.mu.Unlock()
 }
 
-// recordSent adds one observed send. Unknown channel keys are admitted only
-// while the ledger has room; the total always advances so the bound never
-// hides delivery volume.
+// recordSent adds one observed send. Channel keys are normalized and bounded
+// before admission so whitespace, casing, or oversized strings cannot fragment
+// or bloat the ledger; the total always advances so the bound never hides
+// delivery volume.
 func (s *stats) recordSent(channel string) {
-	if channel == "" {
-		channel = "generic"
+	if s == nil {
+		return
+	}
+	norm := engine.ParseChannel(strings.ToLower(channel)).String()
+	if norm == "" {
+		norm = "generic"
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.sentByChannel == nil {
+		s.sentByChannel = make(map[string]int64)
+	}
 	s.sentTotal++
-	if _, ok := s.sentByChannel[channel]; !ok && len(s.sentByChannel) >= maxCountedChannels {
+	if _, ok := s.sentByChannel[norm]; !ok && len(s.sentByChannel) >= maxCountedChannels {
 		return
 	}
-	s.sentByChannel[channel]++
+	s.sentByChannel[norm]++
 }
 
 // styleHandler answers outbound.prepare and outbound.observe.
@@ -135,6 +164,9 @@ type styleHandler struct {
 
 // Prepare is the message-surface style step.
 func (h *styleHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams) (wire.OutboundPrepareResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	h.stats.recordPrepare()
 
 	// This extension declares only the message surface. Calls for another
@@ -151,13 +183,15 @@ func (h *styleHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams
 			Message: "outbound-style: message text must not be empty",
 		}
 	}
-	if !knownPurposes[p.Purpose] {
+	purpose := strings.ToLower(strings.TrimSpace(p.Purpose))
+	if !knownPurposes[purpose] {
 		h.stats.recordInvalid()
 		return wire.OutboundPrepareResult{}, &ext.Error{
 			Code:    "invalid_params",
-			Message: "outbound-style: unknown purpose " + p.Purpose,
+			Message: unknownPurposeErrorMessage(p.Purpose),
 		}
 	}
+	p.Purpose = purpose
 
 	normalized := normalizeMessage(p.Text)
 
@@ -173,9 +207,10 @@ func (h *styleHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams
 		}
 	}
 
-	// An empty normalization, or text already canonical, means no candidate:
-	// the hub passes the original through unchanged.
-	if normalized == "" || normalized == p.Text {
+	// An empty normalization, text already canonical, or an oversized result
+	// beyond the wire text schema bound means no candidate: the hub passes the
+	// original through unchanged.
+	if normalized == "" || normalized == p.Text || utf8.RuneCountInString(normalized) > wirePrepareTextMaxRunes {
 		return wire.OutboundPrepareResult{}, nil
 	}
 
@@ -195,6 +230,9 @@ func (h *styleHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams
 // candidate onto the wire result. It returns ok=false for every fail-open
 // baseline so Prepare can apply the deterministic whitespace contract.
 func (h *styleHandler) composeWithEngine(ctx context.Context, p wire.OutboundPrepareParams) (wire.OutboundPrepareResult, bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m := engineMessage(p)
 	pack := engineContextPack(m)
 
@@ -204,7 +242,7 @@ func (h *styleHandler) composeWithEngine(ctx context.Context, p wire.OutboundPre
 	defer cancel()
 
 	res := h.composer.Compose(callCtx, m, pack)
-	if !res.Composed() {
+	if !res.Composed() || utf8.RuneCountInString(res.FinalText()) > wirePrepareTextMaxRunes {
 		return wire.OutboundPrepareResult{}, false
 	}
 
@@ -219,7 +257,7 @@ func (h *styleHandler) composeWithEngine(ctx context.Context, p wire.OutboundPre
 func wireComposeResult(res engine.ComposeResult) wire.OutboundPrepareResult {
 	out := wire.OutboundPrepareResult{
 		Text:       res.FinalText(),
-		Model:      res.Outcome().ModelID(),
+		Model:      boundedRunes(res.Outcome().ModelID(), wirePrepareModelMaxRunes),
 		GuardCodes: engineGuardCodes(res.Outcome()),
 	}
 	if gr := res.GroupReview(); gr.Required() && gr.MissingDecisionAsk() {
@@ -236,7 +274,36 @@ func wireComposeResult(res engine.ComposeResult) wire.OutboundPrepareResult {
 			Message:  "A flagged internal shorthand may still appear in the rewritten message.",
 		})
 	}
+	if len(out.Annotations) > wirePrepareMaxAnnotations {
+		out.Annotations = out.Annotations[:wirePrepareMaxAnnotations]
+	}
 	return out
+}
+
+func boundedRunes(s string, limit int) string {
+	if limit <= 0 || utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	return string([]rune(s)[:limit])
+}
+
+// unknownPurposeErrorMessage formats a safe, single-line, bounded validation
+// error without reflecting raw control characters, BiDi overrides, whitespace,
+// or oversized untrusted strings back onto the wire.
+func unknownPurposeErrorMessage(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > maxErrorPurposeRunes {
+		return "outbound-style: unknown purpose"
+	}
+	for i := 0; i < len(trimmed); i++ {
+		c := trimmed[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == ':' {
+			continue
+		}
+		return "outbound-style: unknown purpose"
+	}
+	return "outbound-style: unknown purpose " + trimmed
 }
 
 // Observe records delivered message events.

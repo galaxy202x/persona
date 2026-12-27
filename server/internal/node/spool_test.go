@@ -153,7 +153,7 @@ type replayHub struct {
 // newReplayNode is a node whose replays go to a replayHub, and an empty spool.
 func newReplayNode(t *testing.T) (*Node, *replayHub, *hooks.Spool) {
 	n, _ := testNode(t)
-	n.logger, n.panes = log.New(io.Discard, "", 0), map[string]string{}
+	n.logger = log.New(io.Discard, "", 0)
 	return n, newReplayHub(t, n), hooks.OpenSpool(filepath.Join(t.TempDir(), hooks.SpoolFile))
 }
 
@@ -213,8 +213,8 @@ func TestReplayHandsTheManagerWhatStandbyTookInOrderOnce(t *testing.T) {
 	add("hook", hookReq("UserPromptSubmit", "", nil), at)
 	add("notify", sockRequest{Kind: "notify", Input: json.RawMessage(`{"title":"tests passed"}`)}, at)
 	add("hook", hookReq("Stop", "", nil), at)
-	n.panes["p1"] = "aaaaaaaa-0000-4000-8000-000000000001" // whose task is stopped: dropped
-	n.state.put(n.panes["p1"], sessionState{TodoCreationID: "todo_1"})
+	n.panes.Bind(n.paneGrantsLocked(), "p1", "aaaaaaaa-0000-4000-8000-000000000001") // whose task is stopped: dropped
+	n.state.put(n.panes.Session("p1"), sessionState{TodoCreationID: "todo_1"})
 	n.stopLoss.ApplySync(proto.StopLossSnapshot{Revision: 1, Directives: []proto.StopLossDirective{{ID: "sl-1", Revision: 1,
 		Scope: proto.StopLossScopeWorkflow, Target: "todo:todo_1", Action: proto.StopLossActionCancel, State: proto.StopLossStateActive}}})
 	add("notify", sockRequest{Kind: "notify", Input: json.RawMessage(`{"title":"half done"}`), Pane: "p1"}, at)

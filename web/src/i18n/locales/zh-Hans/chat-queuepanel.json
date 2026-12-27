@@ -44,6 +44,8 @@
   "less": "收起",
   "show_all": "展开全文",
   "no_text": "（无文本内容）",
+  "withdraw_retry": "无法确认是否撤回，请检查队列后重试。",
+  "already_sent": "消息已送入，无法撤回。",
   "deleted": "已从队列删除",
   "pulled_back": "已移回输入框，编辑后即可发送。",
   "failed": "更新失败：{error}",

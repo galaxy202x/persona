@@ -181,3 +181,151 @@ func TestCodexMissingKeptBriefly(t *testing.T) {
 		t.Fatalf("after VersionSWRRetry: %q", v)
 	}
 }
+
+func TestVersionSWRBackwardClockStepExpiresCache(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	failNext := true
+	runs := 0
+	swr := NewVersionSWR(
+		WithSWRClock(func() time.Time { return now }),
+		WithSWRWindows(10*time.Minute, time.Minute, time.Second),
+		WithSWRStat(func(string) (os.FileInfo, error) { return swrMemInfo{mod: now}, nil }),
+		WithSWRRunner(func(context.Context, string) ([]byte, error) {
+			runs++
+			if failNext {
+				failNext = false
+				return nil, os.ErrPermission
+			}
+			return []byte("codex-cli 0.175.0\n"), nil
+		}),
+	)
+
+	if v := swr.Version(context.Background(), "/usr/bin/codex"); v != "" {
+		t.Fatalf("initial failed read = %q, want empty", v)
+	}
+	if runs != 1 {
+		t.Fatalf("runs = %d, want 1", runs)
+	}
+
+	// Backward clock step must expire the failure backoff immediately instead of pinning it.
+	now = now.Add(-time.Hour)
+	if v := swr.Version(context.Background(), "/usr/bin/codex"); v != "0.175.0" {
+		t.Fatalf("after backward clock step: version = %q (runs=%d), want 0.175.0", v, runs)
+	}
+	if runs != 2 {
+		t.Fatalf("runs after backward step = %d, want 2", runs)
+	}
+}
+
+func TestMissingGateBackwardClockStepExpiresVerdict(t *testing.T) {
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+	g := NewMissingGate(time.Minute, func() time.Time { return now })
+	g.MarkMissing()
+	if !g.Missing() {
+		t.Fatal("expected Missing() == true right after MarkMissing")
+	}
+	now = now.Add(-time.Hour)
+	if g.Missing() {
+		t.Fatal("expected Missing() == false after backward clock step")
+	}
+}
+
+func TestVersionSWRStaleReadDoesNotClobberNewerCommitOrReset(t *testing.T) {
+	oldStarted := make(chan struct{})
+	releaseOld := make(chan struct{})
+	modNew := time.Date(2026, 12, 26, 10, 1, 0, 0, time.UTC)
+	swr := NewVersionSWR(
+		WithSWRStat(func(string) (os.FileInfo, error) { return swrMemInfo{mod: modNew}, nil }),
+		WithSWRRunner(func(_ context.Context, exe string) ([]byte, error) {
+			if exe == "/old/codex" {
+				close(oldStarted)
+				<-releaseOld
+				return []byte("codex-cli 0.100.0\n"), nil
+			}
+			return []byte("codex-cli 0.200.0\n"), nil
+		}),
+	)
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = swr.Read(context.Background(), "/old/codex", "old-stamp")
+	}()
+	<-oldStarted
+
+	newStamp := VersionStamp("/new/codex", swrMemInfo{mod: modNew})
+	if v := swr.Read(context.Background(), "/new/codex", newStamp); v != "0.200.0" {
+		t.Fatalf("newer read = %q, want 0.200.0", v)
+	}
+	close(releaseOld)
+	wg.Wait()
+
+	if v := swr.Version(context.Background(), "/new/codex"); v != "0.200.0" {
+		t.Fatalf("stale read clobbered newer commit: got %q, want 0.200.0", v)
+	}
+	swr.mu.Lock()
+	gotStamp, gotVer := swr.stamp, swr.version
+	swr.mu.Unlock()
+	if gotStamp != newStamp || gotVer != "0.200.0" {
+		t.Fatalf("slot = (%q, %q), want (%q, 0.200.0)", gotStamp, gotVer, newStamp)
+	}
+
+	// Reset during an in-flight read must not be repopulated when that older read finishes.
+	started2 := make(chan struct{})
+	release2 := make(chan struct{})
+	swr2 := NewVersionSWR(
+		WithSWRRunner(func(_ context.Context, _ string) ([]byte, error) {
+			close(started2)
+			<-release2
+			return []byte("codex-cli 0.150.0\n"), nil
+		}),
+	)
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		_ = swr2.Read(context.Background(), "/old/codex", "pre-reset-stamp")
+	}()
+	<-started2
+	swr2.Reset()
+	close(release2)
+	wg.Wait()
+
+	swr2.mu.Lock()
+	afterResetStamp, afterResetRead := swr2.stamp, swr2.read
+	swr2.mu.Unlock()
+	if afterResetStamp != "" || afterResetRead {
+		t.Fatalf("in-flight read repopulated slot after Reset: stamp=%q read=%v", afterResetStamp, afterResetRead)
+	}
+}
+
+func TestVersionSWRAndMissingGateZeroValueSafety(t *testing.T) {
+	var swr VersionSWR
+	if v := swr.Version(context.Background(), filepath.Join(t.TempDir(), "does-not-exist")); v != "" {
+		t.Fatalf("zero-value Version = %q, want empty", v)
+	}
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			_ = swr.Read(ctx, filepath.Join(t.TempDir(), "does-not-exist"), "s")
+		}()
+	}
+	wg.Wait()
+
+	var gate MissingGate
+	if gate.Missing() {
+		t.Fatal("zero-value MissingGate.Missing() = true, want false")
+	}
+	gate.MarkMissing()
+	if !gate.Missing() {
+		t.Fatal("zero-value MissingGate after MarkMissing() = false, want true")
+	}
+	gate.Expire()
+	if gate.Missing() {
+		t.Fatal("zero-value MissingGate after Expire() = true, want false")
+	}
+}

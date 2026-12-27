@@ -105,6 +105,16 @@ class HttpTranslationTransportTest {
         assertTrue(cancelBody.getValue("cancel").jsonPrimitive.boolean)
     }
 
+    @Test fun readsWhetherTheOwnerSwitchedTranslationOff() = withHub { server, api ->
+        server.enqueue(MockResponse().setBody("""{"purpose":{"id":"translate","can_disable":true,"disabled":true},"providers":[]}"""))
+        assertTrue(api.switchedOff())
+        val asked = server.takeRequest()
+        assertEquals("GET /api/v1/model-config/purposes/translate", asked.method + " " + asked.path)
+        // On, and a hub from before the switch: neither carries the field.
+        server.enqueue(MockResponse().setBody("""{"purpose":{"id":"translate"},"providers":[]}"""))
+        assertEquals(false, api.switchedOff())
+    }
+
     @Test fun replyTranslationLegacyNonStreamingFallback() = withHub { server, api ->
         server.enqueue(MockResponse().setBody("""{"text":"旧版 Hub 返回的完整译文"}"""))
         val answer = api.startReplyTranslation("Legacy reply", "zh-Hans")

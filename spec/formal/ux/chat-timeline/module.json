@@ -13,7 +13,11 @@
     "NoCardBeforeCausalTurn",
     "NoUnanchoredCardFlash",
     "ClearFloorHonored",
-    "TypeOK"
+    "TypeOK",
+    "NoRetractedResurrection",
+    "RewindDeferredConverges",
+    "IndependentRewriteCoordinates",
+    "NoChainedStaleProofResurrection"
   ],
   "required_actions": [
     "Disconnect",
@@ -34,7 +38,12 @@
     "SettleFallback",
     "ClearFloor",
     "BranchRewind",
-    "RenderTimeline"
+    "ChainedBranchRewind",
+    "OverflowRetraction",
+    "RenderTimeline",
+    "EnterBeforeClear",
+    "ReconcileScope",
+    "PrependOlderHistoryPage"
   ],
   "probes": [
     {
@@ -280,6 +289,72 @@
           "f1"
         ]
       }
+    },
+    {
+      "name": "DeferredOlderPromoted",
+      "cfg": "cfg/probe_DeferredOlderPromoted.cfg",
+      "invariant": "ProbeDeferredOlderPromoted",
+      "target": {
+        "rewritten": true,
+        "scopePaused": false,
+        "visibleItems": [
+          "u1"
+        ],
+        "receivedFeed": [
+          "f1"
+        ],
+        "resolved": [
+          "f1"
+        ],
+        "settled": [],
+        "rendered": []
+      }
+    },
+    {
+      "name": "RewindScopePaused",
+      "cfg": "cfg/probe_RewindScopePaused.cfg",
+      "invariant": "ProbeRewindScopePaused",
+      "target": {
+        "rewritten": true,
+        "scopePaused": true,
+        "visibleItems": [
+          "u1"
+        ],
+        "receivedFeed": [
+          "f1"
+        ],
+        "resolved": [],
+        "settled": [],
+        "rendered": []
+      }
+    },
+    {
+      "name": "TruncatedRetractionFailsClosed",
+      "cfg": "cfg/probe_TruncatedRetractionFailsClosed.cfg",
+      "invariant": "ProbeTruncatedRetractionFailsClosed",
+      "target": {
+        "rewritten": true,
+        "retractionTruncated": true,
+        "floor": 0,
+        "receivedFeed": [
+          "f1"
+        ],
+        "resolved": [],
+        "settled": [],
+        "visibleItems": [],
+        "rendered": []
+      }
+    },
+    {
+      "name": "ChainedRewriteProofInvalidated",
+      "cfg": "cfg/probe_ChainedRewriteProofInvalidated.cfg",
+      "invariant": "ProbeChainedRewriteProofInvalidated",
+      "target": {
+        "rewritten": true,
+        "chainedRewind": true,
+        "survivingProof": false,
+        "turnCardVerdict": "deferred"
+      }
     }
   ],
   "ablation": {
@@ -323,6 +398,36 @@
       "old": "  /\\ resolved' = resolved \\cup {c}",
       "new": "  /\\ resolved' = resolved \\cup {c, \"bogus\"}",
       "target": "TypeOK"
+    },
+    {
+      "id": "M7_skip_scope_reconciliation",
+      "old": "THEN res \\cup {\"f1\"} ELSE res",
+      "new": "THEN res ELSE res",
+      "target": "RewindDeferredConverges"
+    },
+    {
+      "id": "M8_drop_older_history_feed_coord",
+      "old": "      rr0 == receivedFeed \\ {\"f2\"}",
+      "new": "      rr0 == {c \\in receivedFeed \\ {\"f2\"} : ~(FeedCausalSeq(c) > RewindToTurn)}",
+      "target": "IndependentRewriteCoordinates"
+    },
+    {
+      "id": "M9_resurrect_retracted_tail",
+      "old": "      rr0 == receivedFeed \\ {\"f2\"}",
+      "new": "      rr0 == receivedFeed",
+      "target": "NoRetractedResurrection"
+    },
+    {
+      "id": "M10_truncated_fallback_keeps_unproven",
+      "old": "  IF truncated THEN recv ELSE recv \\cup {\"f2\"}",
+      "new": "  IF truncated THEN recv \\cup {\"f2\"} ELSE recv",
+      "target": "NoRetractedResurrection"
+    },
+    {
+      "id": "M11_chained_proof_carried_forward",
+      "old": "  /\\ survivingProof' = FALSE",
+      "new": "  /\\ survivingProof' = survivingProof",
+      "target": "NoChainedStaleProofResurrection"
     }
   ],
   "workers": 1,

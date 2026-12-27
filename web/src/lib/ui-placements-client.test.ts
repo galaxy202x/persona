@@ -1,22 +1,24 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { READ_TIMEOUT_MS, setPairedToken } from "./api";
 import { UI_PLACEMENTS_FEATURE } from "./early-contract";
 import { chooseManager, fromShownManager, setRosterDefault } from "./manager-choice";
-import { connect, reset } from "./store";
+import { GRACE_MS } from "./reconnect";
+import { connect, getState, reset } from "./store";
 import {
   patchPrivateUIPlacements, patchPublicUIPlacements, privatePlacementsGeneration, privatePlacementsReadOnly,
   privatePlacementsSnapshot, publicPlacementsReadOnly, publicPlacementsSnapshot, subscribePrivateUIPlacements,
-  type PrivatePlacements, type PublicPlacements,
+  subscribePublicUIPlacements, type PrivatePlacements, type PublicPlacements,
 } from "./ui-placements-client";
 import {
   buildAdoptTimelineBaselineEdit, buildResetTimelineScopeOps, copyUIPlacementRegion, scopePlacementEdit,
   type UIPlacementEdit,
 } from "./ui-placements-edits";
 import { projectUIPlacements, webUIPlacementScope } from "./ui-placements-projection";
+import { releasedSpecFromDefaults, resolveRegionPlacements } from "./ui-placements-resolve";
 import {
   uIPlacementID, uIPlacementManagerID, uIPlacementPresetID, uIPlacementRegionID, uIPlacementRevision, uIPlacementScope, uIPlacementVariantID,
-  type UIPlacementBucket, type UIPlacementID, type UIPlacementOwnerRef, type UIPlacementPatch,
+  type UIPlacementBucket, type UIPlacementID, type UIPlacementOwnerRef, type UIPlacementPatch, type UIPlacementResolvedBucket,
 } from "./ui-placements-wire";
 
 class Socket {
@@ -25,8 +27,9 @@ class Socket {
   readyState = Socket.OPEN;
   onopen?: () => void;
   onmessage?: (event: { data: string }) => void;
+  onclose?: (event: { code: number; reason: string }) => void;
   sent: string[] = [];
-  constructor() { Socket.last = this; }
+  constructor(readonly url = "") { Socket.last = this; }
   send(message: string) { this.sent.push(message); }
   close() { this.readyState = 3; }
   push(message: Record<string, unknown>) { this.onmessage?.({ data: JSON.stringify(message) }); }
@@ -268,6 +271,137 @@ const clear: UIPlacementEdit = { op: "clear_override", target: { region_id, id: 
 const edit = (base = state(), operations: readonly UIPlacementEdit[] = [hide]) =>
   patchPublicUIPlacements({ base, formFactor: "regular", operations });
 
+describe("features_changed after the hello", () => {
+  const view = "ui_placements_entry_presentation_v1";
+  const entryState = (value: string) => ({ ...state(value), effective: [] });
+  const change = (socket: Socket, ...features: string[]) =>
+    socket.push({ type: "features_changed", features, ui_placements_owner: { ...owner } });
+
+  it("reads the public layout and unlocks editing when the assistant connects after the page", async () => {
+    const socket = open();
+    expect(new URL(socket.url).searchParams.get("features")?.split(",")).toContain("features_changed");
+    hello(socket, owner);
+    expect(publicPlacementsReadOnly()).toBe("owner_unavailable");
+    expect(reads).toHaveLength(0);
+
+    change(socket, UI_PLACEMENTS_FEATURE, "example");
+    expect(getState().features).toEqual([UI_PLACEMENTS_FEATURE, "example"]);
+    expect(reads.map((read) => read.url)).toEqual([path]);
+    reads[0].finish(Response.json(state()));
+    await vi.waitFor(() => expect(publicPlacementsReadOnly()).toBeUndefined());
+    void edit();
+    expect(writes).toHaveLength(1);
+  });
+
+  it("neither reads again nor ends an edit when the placements stay the same", async () => {
+    const socket = open();
+    const stop = subscribePrivateUIPlacements(() => {});
+    hello(socket, owner, true);
+    reads[0].finish(Response.json(state()));
+    await vi.waitFor(() => expect(revision()).toBe("first"));
+    const shown = publicPlacementsSnapshot();
+    const personal = privateReads.length;
+    const saving = edit();
+
+    change(socket, UI_PLACEMENTS_FEATURE, "example");
+    change(socket, UI_PLACEMENTS_FEATURE);
+    expect(publicPlacementsSnapshot()).toBe(shown);
+    expect(publicPlacementsReadOnly()).toBeUndefined();
+    expect(reads).toHaveLength(1);
+    expect(privateReads).toHaveLength(personal);
+    expect(writes[0].init.signal?.aborted).toBe(false);
+    writes[0].finish(Response.json({ layout: state("second").layout }));
+    expect(await saving).toEqual({ status: "saved", revision: "second" });
+    stop();
+  });
+
+  it("keeps the layout on screen, read-only, while the assistant is away and reads once when it is back", async () => {
+    const socket = open();
+    change(socket, UI_PLACEMENTS_FEATURE); // before the hello: not this connection's yet
+    expect(reads).toHaveLength(0);
+    socket.push({ type: "hello", features: [UI_PLACEMENTS_FEATURE, view], ui_placements_owner: owner });
+    reads[0].finish(Response.json(entryState("first")));
+    await vi.waitFor(() => expect(revision()).toBe("first"));
+
+    change(socket);
+    expect(publicPlacementsReadOnly()).toBe("owner_unavailable");
+    expect(revision()).toBe("first");
+    expect(await edit()).toEqual({ status: "read_only", reason: "owner_unavailable" });
+    expect(reads).toHaveLength(1);
+
+    change(socket, UI_PLACEMENTS_FEATURE, view);
+    expect(reads.map((read) => read.url)).toEqual([`${path}?view=${view}`, `${path}?view=${view}`]);
+    expect(revision()).toBe("first");
+    reads[1].finish(Response.json(entryState("second")));
+    await vi.waitFor(() => expect(revision()).toBe("second"));
+    expect(publicPlacementsReadOnly()).toBeUndefined();
+  });
+});
+
+describe("a dropped connection", () => {
+  const drop = (socket: Socket) => { socket.readyState = 3; socket.onclose!({ code: 1006, reason: "" }); };
+  /** The page's own reconnect after a drop. */
+  async function reconnected(after: Socket) {
+    await vi.waitFor(() => expect(Socket.last).not.toBe(after));
+    Socket.last.onopen!();
+    return Socket.last;
+  }
+
+  it("never turns read-only over a quick reconnect, finishes the edit being saved and reads once in the background", async () => {
+    chooseManager("shown-assistant");
+    const readOnly: unknown[] = [];
+    onTestFinished(subscribePublicUIPlacements(() => readOnly.push(publicPlacementsReadOnly())));
+    onTestFinished(subscribePrivateUIPlacements(() => readOnly.push(privatePlacementsReadOnly())));
+    const socket = await load();
+    privateReads[0].finish(response("personal", { kind: "assistant_private", hub_scope: owner.hub_scope, manager_id: "shown-assistant" }));
+    await vi.waitFor(() => expect(privatePlacementsReadOnly()).toBeUndefined());
+    const shown = publicPlacementsSnapshot();
+    const saving = edit();
+    readOnly.length = 0;
+
+    drop(socket);
+    const back = await reconnected(socket);
+    expect(publicPlacementsSnapshot()).toBe(shown);
+    hello(back, { ...owner }, true);
+    expect(publicPlacementsSnapshot()).toBe(shown);
+    expect(reads).toHaveLength(2);
+    expect(privateReads).toHaveLength(2);
+
+    expect(writes[0].init.signal?.aborted).toBe(false);
+    writes[0].finish(Response.json({ layout: state("second").layout }));
+    expect(await saving).toEqual({ status: "saved", revision: "second" });
+    reads.at(-1)!.finish(Response.json(state("changed-meanwhile")));
+    await vi.waitFor(() => expect(revision()).toBe("changed-meanwhile"));
+    expect(readOnly.filter(Boolean)).toEqual([]);
+  });
+
+  it("saves nothing without the server, is read-only once the page shows the drop, and editable again after the hello", async () => {
+    vi.useFakeTimers();
+    drop(await load());
+    const unsent = edit();
+    writes[0].fail(new TypeError("fetch failed"));
+    await vi.waitFor(() => expect(reads).toHaveLength(2)); // whether it was saved after all
+    reads[1].fail(new TypeError("fetch failed"));
+    expect(await unsent).toMatchObject({ status: "conflict", reason: "outcome_unknown" });
+    expect(revision()).toBe("first");
+
+    for (let waited = 0; waited < GRACE_MS; waited += 500) {
+      await vi.advanceTimersByTimeAsync(500);
+      if (Socket.last.readyState === Socket.OPEN) drop(Socket.last);
+    }
+    expect(getState().conn).not.toBe("online");
+    expect(publicPlacementsReadOnly()).toBe("not_ready");
+    expect(revision()).toBe("first");
+    expect(await edit()).toEqual({ status: "read_only", reason: "not_ready" });
+    expect(writes).toHaveLength(1);
+
+    await load(state("second"));
+    expect(publicPlacementsReadOnly()).toBeUndefined();
+    void edit(state("second"));
+    expect(writes).toHaveLength(2);
+  });
+});
+
 describe("atomic public UI placement writes", () => {
   it("negotiates the public GET and PATCH together and retires that view on downgrade", async () => {
     const view = "ui_placements_entry_presentation_v1";
@@ -487,6 +621,7 @@ describe("atomic public UI placement writes", () => {
     await load();
     hello(open(), { ...owner }, true);
     reads.at(-1)!.finish(unavailable());
+    await vi.waitFor(() => expect(publicPlacementsReadOnly()).toBe("owner_unavailable"));
     await vi.waitFor(async () => expect(await edit()).toEqual({ status: "read_only", reason: "owner_unavailable" }));
     expect(writes).toHaveLength(0);
     expect(revision()).toBe("first");
@@ -1304,6 +1439,111 @@ describe("server-protected grouped adoption undo (#35732)", () => {
       expect(buildResetTimelineScopeOps(snap, uIPlacementScope("global"))).toEqual([
         { op: "clear_timeline_override", scope: uIPlacementScope("global"), leaf: "style" },
       ]);
+    });
+  });
+
+  describe("server-resolved public reads (ui_placements_resolved_v1, #42204)", () => {
+    const entryView = "ui_placements_entry_presentation_v1";
+    const resolvedFeature = "ui_placements_resolved_v1";
+
+    function resolvedBucket(tasksVis: "pinned" | "more" | "hidden", source: "released" | "adopted" | "override"): UIPlacementResolvedBucket {
+      return {
+        scope: webRegular,
+        region_id,
+        count_rule: "overflow",
+        limit: 4,
+        entries: [
+          { id: tasks, visibility: tasksVis, source },
+          { id: search, visibility: "more", source: "adopted" },
+        ],
+      };
+    }
+
+    it("requests resolved=web on GET only with entry presentation + ui_placements_resolved_v1, keeps PATCH clean, preserves resolved, and partitions caches", async () => {
+      const socket = open();
+      const announce = (...features: string[]) =>
+        socket.push({ type: "hello", features, ui_placements_owner: owner });
+
+      // 1. ui_placements_resolved_v1 WITHOUT entry_presentation_v1 must NOT append resolved=web.
+      announce(UI_PLACEMENTS_FEATURE, resolvedFeature);
+      expect(reads).toHaveLength(1);
+      expect(reads[0].url).toBe(path);
+      const plain = state("r-plain");
+      reads[0].finish(Response.json({ ...plain, resolved: [resolvedBucket("pinned", "released")] }));
+      await vi.waitFor(() => expect(revision()).toBe("r-plain"));
+      expect(publicPlacementsSnapshot()?.resolved).toBeUndefined();
+
+      // 2. entry_presentation_v1 WITHOUT ui_placements_resolved_v1 keeps the existing URL unchanged.
+      announce(UI_PLACEMENTS_FEATURE, entryView);
+      expect(reads).toHaveLength(2);
+      expect(reads[1].url).toBe(`${path}?view=${entryView}`);
+      const effWithoutResolved = [bucket(webRegular, { entries: [{ id: tasks, binding, visibility: "pinned" }] })];
+      reads[1].finish(Response.json({
+        ...state("r-entry-only"),
+        effective: effWithoutResolved,
+        resolved: [resolvedBucket("hidden", "override")],
+      }));
+      await vi.waitFor(() => expect(revision()).toBe("r-entry-only"));
+      expect(publicPlacementsSnapshot()?.resolved).toBeUndefined();
+
+      // 3. entry_presentation_v1 + ui_placements_resolved_v1 appends resolved=web on GET and preserves resolved.
+      announce(UI_PLACEMENTS_FEATURE, entryView, resolvedFeature);
+      expect(publicPlacementsSnapshot()).toBeUndefined(); // cache is partitioned from non-resolved view
+      expect(reads).toHaveLength(3);
+      expect(reads[2].url).toBe(`${path}?view=${entryView}&resolved=web`);
+      const initialResolved = [resolvedBucket("pinned", "adopted")];
+      reads[2].finish(Response.json({
+        ...state("r-resolved-1"),
+        effective: effWithoutResolved,
+        resolved: initialResolved,
+      }));
+      await vi.waitFor(() => expect(revision()).toBe("r-resolved-1"));
+      const snapV1 = publicPlacementsSnapshot()!;
+      expect(snapV1.resolved).toEqual(initialResolved);
+
+      // 4. PATCH does NOT carry resolved=web, while the post-write canonical GET re-requests resolved=web and refreshes resolved.
+      const spec = releasedSpecFromDefaults(region_id, "overflow", [tasks, search], {
+        [tasks]: "pinned",
+        [search]: "more",
+      });
+      expect(resolveRegionPlacements(snapV1, "regular", spec)).toMatchObject({
+        fromServerResolved: true,
+        visibility: { [tasks]: "pinned", [search]: "more" },
+      });
+
+      const saving = edit(snapV1, [hide]);
+      expect(writes).toHaveLength(1);
+      expect(writes[0].url).toBe(`${path}?view=${entryView}`);
+      writes[0].finish(response("r-resolved-2"));
+      expect(await saving).toEqual({ status: "saved", revision: "r-resolved-2" });
+
+      expect(reads).toHaveLength(4);
+      expect(reads[3].url).toBe(`${path}?view=${entryView}&resolved=web`);
+      const updatedResolved = [resolvedBucket("hidden", "override")];
+      reads[3].finish(Response.json({
+        ...state("r-resolved-2", [bucket(webRegular, { entries: [{ id: tasks, visibility: "hidden" }] })]),
+        effective: [bucket(webRegular, { entries: [{ id: tasks, binding, visibility: "hidden" }, { id: search, binding, visibility: "more" }] })],
+        resolved: updatedResolved,
+      }));
+      await vi.waitFor(() => expect(revision()).toBe("r-resolved-2"));
+      const snapV2 = publicPlacementsSnapshot()!;
+      expect(snapV2.resolved).toEqual(updatedResolved);
+      expect(resolveRegionPlacements(snapV2, "regular", spec)).toMatchObject({
+        fromServerResolved: true,
+        visibility: { [tasks]: "hidden", [search]: "more" },
+      });
+
+      // 5. Downgrading away from ui_placements_resolved_v1 restores the non-resolved cached snapshot without leaking resolved.
+      announce(UI_PLACEMENTS_FEATURE, entryView);
+      expect(publicPlacementsSnapshot()?.layout.revision).toBe("r-entry-only");
+      expect(publicPlacementsSnapshot()?.resolved).toBeUndefined();
+      expect(reads).toHaveLength(5);
+      expect(reads[4].url).toBe(`${path}?view=${entryView}`);
+
+      // Re-upgrading restores the partitioned resolved cache entry immediately before the fresh GET finishes.
+      announce(UI_PLACEMENTS_FEATURE, entryView, resolvedFeature);
+      expect(publicPlacementsSnapshot()?.layout.revision).toBe("r-resolved-2");
+      expect(publicPlacementsSnapshot()?.resolved).toEqual(updatedResolved);
     });
   });
 });

@@ -2,6 +2,7 @@ package generic
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -1292,5 +1293,144 @@ func TestManyHostsAreProbedConcurrently(t *testing.T) {
 	}
 	if peak.Load() != probeConcurrency {
 		t.Fatalf("peak concurrency %d", peak.Load())
+	}
+}
+
+func TestConnectViaHTTPSProxyCancelRace(t *testing.T) {
+	// A TLS proxy that completes the TLS handshake, signals that the client's HandshakeContext is
+	// returning, and then waits for the client to send CONNECT or disconnect.
+	handshakeDone := make(chan struct{}, 1)
+	px := newTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "blocked", http.StatusForbidden)
+	}))
+	// Wrap a dedicated tls.Listener using the test server's certificate so we know the exact moment
+	// the server-side TLS handshake finishes and can cancel ctx right across the conn = tc window.
+	cert := px.TLS.Certificates[0]
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			raw, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				tc := tls.Server(c, &tls.Config{Certificates: []tls.Certificate{cert}})
+				if err := tc.Handshake(); err != nil {
+					return
+				}
+				select {
+				case handshakeDone <- struct{}{}:
+				default:
+				}
+				var buf [1]byte
+				_, _ = tc.Read(buf[:])
+			}(raw)
+		}
+	}()
+
+	pu, err := url.Parse("https://" + ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseTLS := px.Client().Transport.(*http.Transport).TLSClientConfig
+	d := &net.Dialer{}
+	for i := 0; i < 40; i++ {
+		// Drain any leftover signal.
+		select {
+		case <-handshakeDone:
+		default:
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			select {
+			case <-handshakeDone:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		c, err := connectViaTLS(ctx, d, pu, "example.com:443", baseTLS)
+		if c != nil {
+			c.Close()
+		}
+		_ = err
+		cancel()
+		<-done
+	}
+}
+
+func TestRenewCanceledContext(t *testing.T) {
+	dir := t.TempDir()
+	ad := mustNew(t, Config{
+		DataDir: dir,
+		Hosts:   []string{"name=dates; expires=2027-01-31; term_days=30"},
+	})
+	day := func(s string) time.Time { t, _ := parseDate(s); return t }
+
+	// Already-canceled context must never mutate dates on disk and must never misreport InvalidState.
+	for i := 0; i < 20; i++ {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, err := ad.Action(ctx, core.Action{
+			Ref:       ref("dates"),
+			Kind:      wire.CloudActionKindCustom,
+			Custom:    CustomRenew,
+			RequestID: wire.CloudRequestID(fmt.Sprintf("canceled-%d", i)),
+			Locale:    "en",
+		})
+		if coretest.Code(err) != wire.CloudErrorCodeFailed {
+			t.Fatalf("attempt %d: got code %s (%v), want failed", i, coretest.Code(err), err)
+		}
+	}
+	in, err := ad.Instance(context.Background(), ref("dates"))
+	if err != nil || in.Lifecycle == nil || !in.Lifecycle.ExpiresAt.Equal(day("2027-01-31")) {
+		t.Fatalf("canceled renew mutated dates: %+v %v", in.Lifecycle, err)
+	}
+
+	// While another renewal holds the slot, a caller whose context cancels before renewWait gets Failed, not InvalidState.
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		entered <- struct{}{}
+		<-release
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{}`)
+	}))
+	t.Cleanup(srv.Close)
+	var once sync.Once
+	unblock := func() { once.Do(func() { close(release) }) }
+	t.Cleanup(unblock)
+
+	ad2 := mustNew(t, Config{
+		WebhookBase: srv.URL,
+		DataDir:     t.TempDir(),
+		Hosts:       []string{"name=vps; expires=2027-01-31; renew=/vps/renew"},
+	})
+	firstDone := make(chan error, 1)
+	go func() {
+		_, err := ad2.Action(context.Background(), core.Action{
+			Ref: ref("vps"), Kind: wire.CloudActionKindCustom, Custom: CustomRenew, RequestID: "r1", Locale: "en",
+		})
+		firstDone <- err
+	}()
+	<-entered
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err = ad2.Action(ctx, core.Action{
+		Ref: ref("vps"), Kind: wire.CloudActionKindCustom, Custom: CustomRenew, RequestID: "r2", Locale: "en",
+	})
+	if coretest.Code(err) != wire.CloudErrorCodeFailed {
+		t.Fatalf("canceled waiter got code %s (%v), want failed", coretest.Code(err), err)
+	}
+	unblock()
+	if err := <-firstDone; err != nil {
+		t.Fatalf("first renewal: %v", err)
 	}
 }

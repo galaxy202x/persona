@@ -826,7 +826,8 @@ export function DiffView({ item, act, busy, local, stateStore, fetch, canFetch, 
   // a new file is all in its diff: nothing hidden
   const gapList = useMemo(() => (item.context && item.status !== "added" ? gaps(raw, cache.total) : []), [item.context, item.status, raw, cache.total, shown]); // eslint-disable-line react-hooks/exhaustive-deps
   const showGap = async (g: Gap, d: "up" | "down" | "all") => {
-    const r = reveal(g, shown[g.at] ?? START, d);
+    const { top, bottom } = gapRows(g, shown[g.at] ?? START, cache);
+    const r = reveal(g, { top: top.length, bottom: bottom.length }, d);
     if (r.need && item.context && !cache.has(r.need.from, r.need.to)) {
       setGapBusy(g.at);
       const res = await review.fetch(item.context, { path, side: "new", from: String(r.need.from), to: r.need.to === undefined ? "end" : String(r.need.to) });

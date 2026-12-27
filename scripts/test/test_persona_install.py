@@ -80,7 +80,8 @@ class PersonaInstallTests(unittest.TestCase):
     def run_install(self, home, initial='fresh', extra=None, corrupt=False, link=None,
                     node=False, answers=None, legacy_artifacts=False, script=INSTALL, system=None, programs=(), release='1', args=(),
                     github_latest=False, no_python=False, release_tag=None):
-        target = {'Darwin': 'darwin', 'Linux': 'linux'}[system or platform.system()] + '-' + {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'amd64'}[platform.machine()]
+        machine = 'aarch64' if system == 'HarmonyOS' else platform.machine()
+        target = {'Darwin': 'darwin', 'Linux': 'linux', 'HarmonyOS': 'linux'}[system or platform.system()] + '-' + {'arm64': 'arm64', 'aarch64': 'arm64', 'x86_64': 'amd64'}[machine]
         name = (FORMER_NAME + 'd-' if legacy_artifacts else 'personad-') + target
         with tempfile.TemporaryDirectory() as directory:
             downloads = Path(directory)
@@ -127,7 +128,7 @@ class PersonaInstallTests(unittest.TestCase):
                 if system:  # install.sh takes this system's branch, whichever machine runs the tests
                     uname = downloads / 'commands' / 'uname'
                     uname.parent.mkdir()
-                    uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {system} ;; -m) echo {platform.machine()} ;; esac\n')
+                    uname.write_text(f'#!/bin/sh\ncase "$1" in -s) echo {system} ;; -m) echo {machine} ;; esac\n')
                     uname.chmod(0o755)
                     env['PATH'] = f'{uname.parent}:{env["PATH"]}'
                 if github_latest:
@@ -169,6 +170,55 @@ exec /usr/bin/curl -fsSL "http://127.0.0.1:{server.server_port}/$path" -o "$4"
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=5)
+
+    def test_harmony_uses_brew_for_missing_herdr(self):
+        if any(os.access(path, os.X_OK) for path in ('/opt/homebrew/bin/herdr', '/usr/local/bin/herdr', '/usr/bin/herdr', '/bin/herdr')):
+            self.skipTest('herdr already installed in a system directory')
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            tools = home / '.harmonybrew/bin'
+            tools.mkdir(parents=True)
+            (tools / 'selfsign').write_text('#!/bin/sh\nexit 0\n')
+            (tools / 'brew').write_text('#!/bin/sh\n[ "$*" = "install herdr" ] || exit 1\n'
+                                        'cp "$HOME/.harmonybrew/bin/selfsign" "$HOME/.harmonybrew/bin/herdr"\n')
+            for command in ('brew', 'selfsign'):
+                (tools / command).chmod(0o755)
+            result = self.run_install(home, system='HarmonyOS', link=LINK_FIXTURE, node=True, no_python=True,
+                                      extra={'PERSONA_ROLE': 'node', 'PERSONA_PAIR': 'fixture', 'PERSONA_SKIP_HERDR': '0'})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(os.access(tools / 'herdr', os.X_OK))
+            self.assertIn('herdr: installed', result.stdout + result.stderr)
+
+    def test_harmony_installer_signs_verified_downloads_before_publishing(self):
+        for signer in ('selfsign', 'binary-sign-tool', 'missing', 'failed'):
+            with self.subTest(signer=signer), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                tools = home / '.harmonybrew/bin'
+                tools.mkdir(parents=True)
+                tool = tools / ('selfsign' if signer == 'failed' else signer)
+                tool.write_text('#!/bin/sh\necho "$*" >> "$HOME/signed"\n' +
+                                ('exit 1\n' if signer == 'failed' else 'exit 0\n'))
+                tool.chmod(0o755)
+                dest = home / '.persona/bin'
+                dest.mkdir(parents=True)
+                (dest / 'personad').write_text('previous')
+                result = self.run_install(home, system='HarmonyOS', link=LINK_FIXTURE, node=True, no_python=True,
+                                          extra={'PERSONA_ROLE': 'node', 'PERSONA_PAIR': 'fixture'})
+                if signer in ('missing', 'failed'):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn('brew install ohos-selfsign', result.stderr)
+                    self.assertFalse((dest / 'persona-node').exists())
+                    self.assertEqual((dest / 'personad').read_text(), 'previous')
+                    continue
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = (home / 'signed').read_text().splitlines()
+                self.assertEqual(len(calls), 3)
+                for call, program in zip(calls, ('persona-node', 'personad', 'persona-link')):
+                    self.assertTrue(call.endswith('/' + program + '-linux-arm64'), call)
+                    if signer == 'binary-sign-tool':
+                        self.assertEqual(call.split(), ['sign', '-selfSign', '1', '-inFile', call.split()[-1],
+                                                        '-outFile', call.split()[-1]])
+                self.assertEqual((home / 'link-calls').read_text().strip(), 'install --pair fixture')
 
     def test_new_install_and_repeated_upgrade_create_only_canonical_commands(self):
         with tempfile.TemporaryDirectory() as directory:

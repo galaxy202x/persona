@@ -382,9 +382,11 @@ input.on('line', (line) => {
     const sessionId = req.params.sessionId
     const update = (value) => send({ method: 'session/update', params: { sessionId, update: value } })
     if (plan.thinking) update({ sessionUpdate: 'agent_thought_chunk', content: { text: plan.thinking } })
-    const tool = { sessionUpdate: 'tool_call_update', toolCallId: 'test-tool', status: plan.toolFailed ? 'failed' : 'completed' }
+    const toolCallId = plan.toolId ?? 'test-tool'
+    const tool = { sessionUpdate: 'tool_call_update', toolCallId, status: plan.toolFailed ? 'failed' : 'completed' }
     if (plan.toolStart || plan.toolStartOnly) {
-      update({ sessionUpdate: 'tool_call', toolCallId: 'test-tool', name: 'run_command', status: 'in_progress' })
+      update({ sessionUpdate: 'tool_call', toolCallId, name: plan.liveName ?? 'run_command',
+        kind: plan.liveKind, rawInput: plan.liveInput, status: 'in_progress' })
       if (!plan.toolStartOnly) update(tool)
     }
     if (plan.reply && !plan.exportOnly) update({ sessionUpdate: 'agent_message_chunk', content: { text: plan.reply } })
@@ -465,7 +467,7 @@ input.on('line', (line) => {
       const now = new Date().toISOString()
       const created_at = plan.wholeSeconds ? now.replace(/\.\d{3}Z$/, 'Z') : now
       const append = (type, fields) => appendFileSync(transcript,
-        JSON.stringify({ type, ...fields, step_index: index++, status: 'DONE', created_at }) + '\n')
+        JSON.stringify({ type, status: 'DONE', ...fields, step_index: index++, created_at }) + '\n')
       if (plan.flushReply) {
         append('USER_INPUT', { content: plan.flushReply.prompt })
         append('PLANNER_RESPONSE', { content: plan.flushReply.reply })
@@ -476,6 +478,7 @@ input.on('line', (line) => {
           JSON.stringify({ type: 'SYSTEM_MESSAGE', content: 'System notice.', step_index: index++, status: 'DONE' }) + '\n')
         if (plan.checkpoint) append('CHECKPOINT', { source: 'SYSTEM' })
         if (plan.error) append('ERROR_MESSAGE', { content: plan.error })
+        if (plan.errorField) append('ERROR_MESSAGE', { error: plan.errorField })
         if ((plan.reply !== undefined && !plan.streamOnly) || plan.thinking || plan.calls) {
           let content = plan.streamOnly ? undefined : plan.reply
           const extra = {}
@@ -485,12 +488,14 @@ input.on('line', (line) => {
             content = `${head}\n<truncated ${omitted} bytes>\n${tail}`
             extra.truncated_fields = ['content']
           }
-          append('PLANNER_RESPONSE', { content, thinking: plan.thinking, tool_calls: plan.calls, ...extra })
+          append('PLANNER_RESPONSE', { content, thinking: plan.thinking, tool_calls: plan.calls,
+            status: plan.plannerStatus || 'DONE', error: plan.plannerError, ...extra })
         }
         if (plan.toolOutput !== undefined) {
           append('GENERIC', { content: plan.toolOutput, status: plan.toolStatus || 'DONE' })
         }
       }
+      if (plan.separateWarning) append('PLANNER_RESPONSE', { content: plan.reply })
       if (snapshot.trackNative) {
         const steps = readFileSync(transcript, 'utf8').trim().split('\n').map(JSON.parse)
         snapshot.trajectory.steps = steps
@@ -507,10 +512,29 @@ input.on('line', (line) => {
     else if (plan.holdUntil) {
       // a reply that runs until the test lets it end (or cancels it)
       heldPrompt = finish
+      let late = plan.lateReplyOn, more = plan.moreOn
       const wait = () => {
         if (heldPrompt !== finish) return
+        if (late && existsSync(`${directory}/${late}`)) { // the stream brings the reply after the record
+          late = undefined
+          update({ sessionUpdate: 'agent_message_chunk', content: { text: plan.lateText ?? plan.reply } })
+          if (plan.lateAsk) {
+            pendingPermission = { permId: 'late-perm', promptId: null, sessionId }
+            send({ id: 'late-perm', method: 'session/request_permission', params: {
+              sessionId, toolCall: { toolCallId: 'late-tool', name: 'run_command', rawInput: { CommandLine: 'echo late' } },
+              options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }, { optionId: 'reject', name: 'Reject', kind: 'reject_once' }],
+            } })
+          }
+        }
+        if (more && existsSync(`${directory}/${more}`)) { // it goes on after its reply
+          more = undefined
+          update({ sessionUpdate: 'tool_call', toolCallId: 'one-more', title: 'view_file', rawInput: { AbsolutePath: '/tmp/a' } })
+          update({ sessionUpdate: 'tool_call_update', toolCallId: 'one-more', status: 'completed' })
+        }
         if (existsSync(`${directory}/${plan.holdUntil}`)) {
           heldPrompt = undefined
+          if (plan.endExit) process.exit(1)
+          if (plan.endError) return send({ id: req.id, error: { code: -32000, message: plan.endError } })
           finish()
           return
         }

@@ -11,7 +11,7 @@ const reported = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/error-hook", () => ({ reportBoundary: reported }));
 import { PermissionCardFrame } from "./Interactions";
 import { lazyPage, type LazyPageComponent } from "../../lib/lazy-page";
-import { cardToolName } from "../../lib/turns";
+import { cardToolName } from "../../lib/turn-words";
 import { t } from "../../i18n";
 import type { Interaction } from "../../lib/types";
 

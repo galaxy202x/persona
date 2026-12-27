@@ -65,3 +65,23 @@ func TestAgyInputReadsRetryMarkersAndBoundsThem(t *testing.T) {
 		t.Fatal("ReadRetries() accepted malformed JSON")
 	}
 }
+
+func TestNotFoundRetryMarkers(t *testing.T) {
+	const continuation = "<persona-context>Continue from the last tool result. Do not repeat completed actions.</persona-context>"
+	for _, tc := range []struct {
+		mode                      string
+		afterWork, resend, resume bool
+	}{
+		{"replay", false, true, false},
+		{"continue", true, false, true},
+		{"stop", true, false, false},
+	} {
+		m := RetryMarker{recovery: tc.mode, text: "Original"}
+		if !m.IsNotFound() || m.FollowsWork() != tc.afterWork ||
+			m.MatchesRetry("Original", "Original") != tc.resend ||
+			m.MatchesRetry(continuation, "") != tc.resume ||
+			m.MatchesRetry(continuation+" My question", "My question") || m.MatchesRetry("", "") {
+			t.Errorf("incorrect recovery boundary for %q", tc.mode)
+		}
+	}
+}

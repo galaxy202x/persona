@@ -150,14 +150,14 @@ func TestRapidOfflineRefreshTTLBounds(t *testing.T) {
 }
 
 // TestRapidProbeFreshnessBoundary pins the exists inventory age predicate to
-// the 5s window boundary.
+// the [0, 5s] window boundary, including backward clock steps.
 func TestRapidProbeFreshnessBoundary(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
 		now := time.Unix(1_700_000_000, 0)
-		ageMS := rapid.IntRange(0, 10_000).Draw(rt, "ageMS")
+		ageMS := rapid.IntRange(-5_000, 10_000).Draw(rt, "ageMS")
 		at := now.Add(-time.Duration(ageMS) * time.Millisecond)
 		got := FreshProbeInventory(at, now)
-		want := ageMS <= int(SessionProbeInventoryMaxAge/time.Millisecond)
+		want := ageMS >= 0 && ageMS <= int(SessionProbeInventoryMaxAge/time.Millisecond)
 		if got != want {
 			rt.Fatalf("FreshProbeInventory age=%dms got %v want %v", ageMS, got, want)
 		}
@@ -165,4 +165,44 @@ func TestRapidProbeFreshnessBoundary(t *testing.T) {
 			rt.Fatal("zero timestamp must be stale")
 		}
 	})
+}
+
+func TestFreshProbeInventoryBackwardClockAndScanEdgeCases(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	if FreshProbeInventory(now.Add(time.Second), now) {
+		t.Fatal("FreshProbeInventory returned true when timestamp is in the future (backward clock)")
+	}
+
+	// Nil cancel on SearchSlot must not panic.
+	slot := NewSearchSlot(nil)
+	slot.Cancel()
+	slot.Supersede()
+	if !slot.Superseded() {
+		t.Fatal("Supersede did not mark slot superseded")
+	}
+
+	// Nil SearchSource must not panic.
+	if r := Scan(context.Background(), nil, []string{"w"}, devicewire.SessionsSearchParams{}, 5); len(r.Sessions) != 0 {
+		t.Fatalf("Scan(nil) returned %d sessions, want 0", len(r.Sessions))
+	}
+
+	base := time.Unix(1_700_000_000, 0)
+	src := &rapidSearchSource{
+		cands: []SearchCandidate{
+			{ID: "s1", Harness: "claude", Cwd: "/work/a", Mtime: base},
+			{ID: "s2", Harness: "codex", Cwd: "/work/b", Mtime: base.Add(-time.Second)},
+		},
+		hitByID: map[string]int{"s1": 10, "s2": 10},
+	}
+
+	// limit <= 0 must return 0 sessions and never overrun limit.
+	if r := Scan(context.Background(), src, []string{"w"}, devicewire.SessionsSearchParams{}, 0); len(r.Sessions) != 0 {
+		t.Fatalf("Scan(limit=0) returned %d sessions, want 0", len(r.Sessions))
+	}
+
+	// When limit is reached and no remaining candidate matches the filter, More must stay false.
+	r := Scan(context.Background(), src, []string{"w"}, devicewire.SessionsSearchParams{Harness: "claude"}, 1)
+	if len(r.Sessions) != 1 || r.More {
+		t.Fatalf("Scan(harness=claude, limit=1) = (len=%d, More=%v), want (1, false)", len(r.Sessions), r.More)
+	}
 }

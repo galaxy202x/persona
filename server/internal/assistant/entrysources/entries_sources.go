@@ -47,6 +47,12 @@ type recalledMemory struct {
 	Text string `json:"text"`
 }
 
+// extensionQueryRecaller is an optional capability on Host for active keyword
+// memory.recall queries without widening the required Host interface.
+type extensionQueryRecaller interface {
+	RecallExtensionMemoryQuery(ctx context.Context, machine, session, project string, q RecallQuery) ([]proto.AssistantEntry, string)
+}
+
 // ledger is the store's ledger, as entries' DB has it: nil without the manager database.
 func (c *Component) ledger() entries.Ledger {
 	st, _ := c.host.Store().(entries.Ledger)
@@ -196,10 +202,12 @@ func (c *Component) Tool(ctx context.Context, machine, session, name string, arg
 			Channel string   `json:"channel"`
 			Domain  string   `json:"domain"`
 			Layers  []string `json:"layers"`
+			Query   string   `json:"query"`
 		}
 		if err := strictParams(name, args, &p); err != nil {
 			return "", err
 		}
+		activeQuery := memrecall.TruncateUTF8Bytes(strings.TrimSpace(p.Query), memrecall.ActiveRecallQueryBytesMost)
 		personalScope := p.Scope != nil && p.Scope.Personal != nil && *p.Scope.Personal
 		project := p.Project
 		if p.Scope != nil && memrecall.NormalizeProject(project) == "" {
@@ -217,7 +225,7 @@ func (c *Component) Tool(ctx context.Context, machine, session, name string, arg
 		if !memoryapp.ValidDomain(p.Domain) || slices.ContainsFunc(p.Layers, func(l string) bool { return !memoryapp.ValidLayer(l) }) {
 			return "", conversationsInvalid(name, "invalid memory domain or layer")
 		}
-		q = q.WithFilters(p.Domain, p.Layers)
+		q = q.WithFilters(p.Domain, p.Layers).WithQuery(activeQuery)
 		p.Type = "decision"
 		personal := machine != "" && machine == c.host.OwnerMachine(ctx)
 		out, err := c.host.ListEntries(ctx, p.AssistantEntriesParams, personal)
@@ -240,6 +248,12 @@ func (c *Component) Tool(ctx context.Context, machine, session, name string, arg
 			var recalled []proto.AssistantEntry
 			if p.By != "" || p.Trust != "" || (p.Status != "" && p.Status != "active") {
 				memoryOmitted = "ledger_filters"
+			} else if activeQuery != "" {
+				if qr, ok := c.host.(extensionQueryRecaller); ok {
+					recalled, memoryOmitted = qr.RecallExtensionMemoryQuery(ctx, machine, session, project, q)
+				} else {
+					memoryOmitted = memrecall.ActiveRecallOmittedUnsupported
+				}
 			} else {
 				recalled = c.host.RecallExtensionMemory(ctx, machine, session, project, q)
 			}

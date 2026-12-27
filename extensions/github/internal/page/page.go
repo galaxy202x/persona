@@ -175,7 +175,9 @@ func (p *Page) within(ctx context.Context, key, ui string, draw func(context.Con
 	case <-b.done:
 		p.mu.Lock()
 		v := b.view
-		delete(p.building, key) // answered: the next draw reads again (through the cache)
+		if p.building[key] == b {
+			delete(p.building, key) // answered: the next draw reads again (through the cache)
+		}
 		p.mu.Unlock()
 		return v
 	case <-timer.C:

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { forgetMeasuredHeights, heightCacheKey, getMeasuredHeight, measuredHeightCount, setMeasuredHeight, widthBucket } from "./height-cache";
+import { forgetMeasuredHeights, heightCacheKey, getMeasuredHeight, measuredHeightCount, setMeasuredHeight } from "./height-cache";
+import { widthBucket } from "./width-bucket";
 
 beforeEach(() => forgetMeasuredHeights());
 

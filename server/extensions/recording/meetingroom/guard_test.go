@@ -124,6 +124,24 @@ func TestGuardAutoEndAfterUnansweredQuiet(t *testing.T) {
 	}
 }
 
+// Without audio the silence is counted from the last check that found more speech, never from an upload that brought
+// none, and what was said does not stand for audio.
+func TestGuardCountsTheSilenceFromTheLastSpeechWithoutAudio(t *testing.T) {
+	g := newMeetingGuard()
+	start := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	for _, step := range []struct {
+		at  time.Duration
+		seq int64
+		due bool
+	}{{5 * time.Minute, 0, false}, {9 * time.Minute, 1, false}, {15 * time.Minute, 1, false}, {18 * time.Minute, 2, false},
+		{27 * time.Minute, 2, false}, {28 * time.Minute, 2, true}} {
+		res := g.Check(guardInput{CreatedAt: start, SpeechTo: float64(step.seq), SpeechSeq: step.seq}, defaultGuardPolicy(), start.Add(step.at))
+		if due := len(res.Due) == 1 && res.Due[0].Reason == ReminderQuiet; due != step.due {
+			t.Fatalf("at %s: due = %+v, want %t", step.at, res.Due, step.due)
+		}
+	}
+}
+
 func TestGuardDisabledWhenBothZero(t *testing.T) {
 	g := newMeetingGuard()
 	res := g.Check(guardInput{}, guardPolicy{}, time.Now())

@@ -439,6 +439,9 @@ func (a *adapter) probeAction(ctx context.Context, h *host, act core.Action) (wi
 // again (after the extension restarted and the Provider forgot it) answers the dates it left without moving them or
 // calling the webhook again.
 func (a *adapter) renew(ctx context.Context, h *host, act core.Action) (wire.CloudActionResult, error) {
+	if err := ctx.Err(); err != nil {
+		return wire.CloudActionResult{}, core.AsError(err)
+	}
 	slot := a.renewSlot[h.name]
 	wait, cancel := context.WithTimeout(ctx, renewWait)
 	select {
@@ -446,6 +449,9 @@ func (a *adapter) renew(ctx context.Context, h *host, act core.Action) (wire.Clo
 		cancel()
 	case <-wait.Done():
 		cancel()
+		if err := ctx.Err(); err != nil {
+			return wire.CloudActionResult{}, core.AsError(err)
+		}
 		return wire.CloudActionResult{}, core.InvalidState("%s", core.T(act.Locale,
 			"Another renewal of this server is still running.", "这台服务器的另一次续期还在进行。"))
 	}

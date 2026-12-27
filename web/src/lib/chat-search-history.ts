@@ -35,11 +35,16 @@ export async function loadEarlierForSearch(o: {
     if (now.loading || (now.loadingEarlier && !o.joinEarlier)) return "busy";
     const firstSeq = now.items[0]?.seq ?? Infinity;
     await o.load();
+    if (o.stopped()) return "stopped";
     await o.frame();
+    if (o.stopped()) return "stopped";
     await o.frame();
+    if (o.stopped()) return "stopped";
     const after = o.get();
+    const nowFirst = after.items[0]?.seq ?? Infinity;
+    if (nowFirst > firstSeq && !after.error) continue; // newer rows took the place of these: on from the first of them
     // nothing older came: failed if an error stands (the same text as an earlier failure counts), else just nothing
-    if ((after.items[0]?.seq ?? Infinity) >= firstSeq) return after.error ? "load_failed" : "no_progress";
+    if (nowFirst >= firstSeq) return after.error ? "load_failed" : "no_progress";
     o.onPage(page + 1);
     if (!after.hasMore) return "start";
   }
@@ -126,11 +131,14 @@ export async function fetchFoldsForSearch(o: {
         left -= foldItemsSize(items);
         o.onFold(f, items);
       } catch {
+        if (o.stopped()) return;
         failed++;
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.max(1, o.concurrency ?? 2) }, worker));
+  const rawConcurrency = o.concurrency ?? 2;
+  const workers = Math.max(1, Number.isFinite(rawConcurrency) ? Math.floor(rawConcurrency) : 2);
+  await Promise.all(Array.from({ length: workers }, worker));
   return { failed, capped: capped || (left <= 0 && queue.length > 0), stopped: o.stopped() };
 }
 

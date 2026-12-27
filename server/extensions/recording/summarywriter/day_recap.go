@@ -26,16 +26,6 @@ type dayRecapResult struct {
 // DayRecapResult is the exported alias of the unexported result record.
 type DayRecapResult = dayRecapResult
 
-// MeetingLister supplies the day's known meetings (meeting recordings and
-// calendar items) for the merge prompt and the build's meeting matching. It is
-// optional; production wires the host calendar/recording lookup.
-type MeetingLister func(ctx context.Context, m *Meta, zone *time.Location) ([]recapalgo.Meeting, error)
-
-// WithMeetingLister installs the known-meeting source for day recaps.
-func WithMeetingLister(f MeetingLister) Option {
-	return func(s *Service) { s.meetings = f }
-}
-
 // WithPushChannels sets the destination channels a recap is delivered to
 // (for example ["push", "room"]). Delivery receipts dedupe against them.
 func WithPushChannels(channels ...string) Option {
@@ -348,12 +338,7 @@ func (s *Service) runDay(ctx context.Context, did kbdoc.DomainID) (res *dayRecap
 	if len(kept) == 0 {
 		return nil, called, s.recapFailed(ctx, did, target, false, ErrModelNoObject)
 	}
-	meetings := []recapalgo.Meeting{}
-	if s.meetings != nil {
-		if ms, err := s.meetings(ctx, m, zone); err == nil {
-			meetings = ms
-		}
-	}
+	meetings := s.dayMeetings(ctx, m, now)
 	points, actions := max(3, recapMergePoints/len(kept)), max(2, recapMergeActions/len(kept))
 	noted, bounds := map[int]bool{}, map[int]bool{} // lines the notes' items cite, and their entries' spans
 	mergeIn := swprompt.DayMergeInput{Day: day, Meetings: promptMeetings(meetings), Partial: partial}
@@ -539,7 +524,7 @@ func (s *Service) storeDayRecap(ctx context.Context, did kbdoc.DomainID, m *Meta
 			cur.RecapFinalAt = generatedAt
 		}
 		cur.Updated = generatedAt
-		cur.Name = deriveName(cur, s.zoneFor(cur))
+		cur.Name = s.nameOf(cur)
 		rawMeta, err := encodeMeta(cur)
 		if err != nil {
 			return kbdoc.Commit{}, err

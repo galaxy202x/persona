@@ -364,11 +364,3 @@ func TestPanesListSaysWhatEachHostCanDo(t *testing.T) {
 		t.Error("botmux's terminals are driven by the node")
 	}
 }
-
-func TestPanesResponseJSON(t *testing.T) {
-	b, err := json.Marshal(proto.PanesResponse{Hosts: []proto.PaneHost{{Kind: "herdr", Panes: []proto.PaneItem{{Pane: "w1:p1", Terminal: "pane:w1:p1"}}}}})
-	if err != nil || !strings.Contains(string(b), `"terminal":"pane:w1:p1"`) || strings.Contains(string(b), "session_id") ||
-		strings.Contains(string(b), "abilities") { // unset abilities read as an older node's: the clients' own table
-		t.Errorf("json = %s, %v", b, err)
-	}
-}

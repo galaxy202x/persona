@@ -1,12 +1,14 @@
 package steerrest
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestAtRest(t *testing.T) {
@@ -318,5 +320,91 @@ func TestAnswerOnlyGuards(t *testing.T) {
 	g.Disarm("s1")
 	if g.Blocked("s1", "Bash", now.Add(time.Second)) {
 		t.Fatal("disarmed guard must not block")
+	}
+}
+
+func TestAnswerOnlyGuardsPrunesExpiredAndHandlesBackwardClock(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var g AnswerOnlyGuards
+
+	// Arm expired sessions that never emit a terminal result; a later Arm must prune them.
+	g.Arm("s1", now)
+	g.Arm("s2", now.Add(time.Minute))
+	g.Arm("s3", now.Add(AnswerOnlyTTL+2*time.Minute))
+	if got := len(g.active); got != 1 {
+		t.Fatalf("active guard count after pruning expired entries = %d, want 1", got)
+	}
+	if _, ok := g.active["s3"]; !ok {
+		t.Fatal("live session s3 must remain armed after pruning expired entries")
+	}
+
+	// A backward clock jump before the armed timestamp must not extend the guard beyond AnswerOnlyTTL.
+	if g.Blocked("s3", "Bash", now) {
+		t.Fatal("backward clock jump must expire guard instead of extending its TTL")
+	}
+	if got := len(g.active); got != 0 {
+		t.Fatalf("backward-clock expired entry must be deleted, got len=%d", got)
+	}
+}
+
+func TestRapidAnswerOnlyGuardsWindowAndPruning(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		base := time.Unix(1_700_000_000, 0)
+		var g AnswerOnlyGuards
+		armOffset := time.Duration(rapid.IntRange(0, 600).Draw(rt, "armOffsetSec")) * time.Second
+		armAt := base.Add(armOffset)
+		g.Arm("s1", armAt)
+
+		deltaMS := rapid.IntRange(-120_000, int(AnswerOnlyTTL/time.Millisecond)+120_000).Draw(rt, "deltaMS")
+		checkAt := armAt.Add(time.Duration(deltaMS) * time.Millisecond)
+		tool := rapid.SampledFrom([]string{"Bash", "Write", "Read", "Grep"}).Draw(rt, "tool")
+
+		got := g.Blocked("s1", tool, checkAt)
+		want := AnswerAgainExecutionTool(tool) && deltaMS >= 0 && time.Duration(deltaMS)*time.Millisecond <= AnswerOnlyTTL
+		if got != want {
+			rt.Fatalf("Blocked(tool=%q, delta=%dms) = %v, want %v", tool, deltaMS, got, want)
+		}
+		if !want && AnswerAgainExecutionTool(tool) && len(g.active) != 0 {
+			rt.Fatalf("expired guard must be removed from map, len=%d", len(g.active))
+		}
+	})
+}
+
+func TestWaitInterruptAndNilReceivers(t *testing.T) {
+	ctx := context.Background()
+	if ok, err := WaitInterrupt(ctx, nil, func(context.Context) bool { return true }); ok || err != nil {
+		t.Fatalf("nil interrupt = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := WaitInterrupt(ctx, func(context.Context) (bool, error) { return false, nil }, nil); ok || err != nil {
+		t.Fatalf("nil settled = (%v, %v), want (false, nil)", ok, err)
+	}
+	if ok, err := WaitInterrupt(ctx, func(context.Context) (bool, error) { return true, nil }, nil); !ok || err != nil {
+		t.Fatalf("done interrupt with nil settled = (%v, %v), want (true, nil)", ok, err)
+	}
+
+	now := time.Unix(1_700_000_000, 0)
+	var nilMark *InterruptMarker
+	nilMark.Mark(now)
+	if got := nilMark.Age(now); got != 0 {
+		t.Fatalf("nil marker Age = %v, want 0", got)
+	}
+	if got := nilMark.Take(); !got.IsZero() {
+		t.Fatalf("nil marker Take = %v, want zero", got)
+	}
+	if got := nilMark.ScreenQuiet(15*time.Second, now); got != 15*time.Second {
+		t.Fatalf("nil marker ScreenQuiet = %v, want 15s", got)
+	}
+
+	var mark InterruptMarker
+	mark.Mark(now)
+	if got := mark.Age(now.Add(-time.Second)); got != 0 {
+		t.Fatalf("backward clock Age = %v, want 0", got)
+	}
+
+	var nilTr *TranscriptInterrupt
+	nilTr.Observe("2023-11-14T22:13:20.123456789Z")
+	nilTr.Apply(map[string]any{"type": "result"})
+	if ev := nilTr.Result("success", false, "ok"); ev == nil {
+		t.Fatal("nil TranscriptInterrupt.Result must still return a result map")
 	}
 }

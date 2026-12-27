@@ -30,6 +30,11 @@ const DANGER_AGENT_IDS = new Set([
   "core/agents.row-delete",
 ]);
 
+// `directory-terminal-history` has no More menu on Web, so limit never collapses it.
+const DIR_LIMIT_EXEMPT_IDS = new Set([
+  "core/agents.directory-terminal-history",
+]);
+
 const ROW_MENU_DEFAULT_VISIBLE = 5;
 
 type EntryPresentation = "directory" | "bar-quiet" | "menu-row";
@@ -48,10 +53,14 @@ function partitionAgentsRegion(
   const allShown = region.items.filter((e) => e.visibility !== "hidden" || showHidden);
   const limit = region.limit;
   const protectedShown = allShown.filter((e) => e.item.hostProtected);
-  const optionalShown = allShown.filter((e) => !e.item.hostProtected);
-  // Only pinned actions spend the exposed-prefix budget, matching projectAgentsDirectory.
+  const exemptShown = region.region.id === DIR_REGION
+    ? allShown.filter((e) => !e.item.hostProtected && e.visibility === "pinned" && DIR_LIMIT_EXEMPT_IDS.has(e.item.id))
+    : [];
+  const optionalShown = allShown.filter((e) => !e.item.hostProtected && !exemptShown.includes(e));
+  // Only non-exempt pinned actions spend the exposed-prefix budget, matching projectAgentsDirectory (#42331).
   // Entries explicitly in More keep their own visibility and never crowd out a pinned item;
-  // an explicit zero (unlike an absent limit) spills the whole pinned prefix.
+  // an explicit zero (unlike an absent limit) spills the whole pinned prefix, while
+  // `directory-terminal-history` neither collapses under limit nor spends a limit slot.
   let pinnedSeen = 0;
   const exposedOptional = optionalShown.filter((entry) => {
     if (entry.visibility !== "pinned") return true;
@@ -65,10 +74,11 @@ function partitionAgentsRegion(
   const exposed: ResolvedWorkbenchItem[] = [...protectedShown];
   const spilled: ResolvedWorkbenchItem[] = [];
   const more: ResolvedWorkbenchItem[] = [];
-  for (const entry of optionalShown) {
+  for (const entry of allShown) {
+    if (entry.item.hostProtected) continue;
     if (entry.visibility === "more") {
       more.push(entry);
-    } else if (exposedOptional.includes(entry)) {
+    } else if (exemptShown.includes(entry) || exposedOptional.includes(entry)) {
       exposed.push(entry);
     } else {
       spilled.push(entry);
@@ -243,7 +253,8 @@ export function AgentsScene({
   const rowShowFolded = rowMenuExpanded || rowFocusInFolded;
 
   // 3. History & Archive Bar (`core/agents.history-actions`)
-  const historyRegion = regionsById.get(HISTORY_REGION);
+  const historyResolved = regionsById.get(HISTORY_REGION);
+  const historyRegion = historyResolved?.leftOut ? undefined : historyResolved;
   const history = partitionAgentsRegion(historyRegion, showHidden);
   const historyMenuOpen = openMenu === HISTORY_REGION && history.tucked.length > 0;
 
@@ -330,6 +341,7 @@ export function AgentsScene({
           {rowRegion && (
             <PreviewZone
               regionId={ROW_MENU_REGION}
+              leftOut={rowRegion.leftOut}
               activeRegionId={activeRegionId}
               focusedItemId={focusedItemId}
               onSelectZone={onSelectZone}
@@ -353,20 +365,20 @@ export function AgentsScene({
                     <span className="font-mono text-submeta text-ink-3">~/workspace/persona</span>
                   </>
                 }
-                trailing={
+                trailing={!rowRegion.leftOut && (
                   <span
                     aria-hidden="true"
                     className="flex size-7 items-center justify-center rounded-control bg-hover text-ink"
                   >
                     <Icon name="more" size={14} />
                   </span>
-                }
+                )}
               />
 
               {/* Background sibling rows on desktop so the attached context menu reads like a real list overlay */}
               <div className="relative">
-                {!isCompact && (
-                  <div aria-hidden="true" className="pointer-events-none flex flex-col gap-2 opacity-70">
+                {(!isCompact || rowRegion.leftOut) && (
+                  <div aria-hidden="true" className={cx("pointer-events-none flex flex-col gap-2", !rowRegion.leftOut && "opacity-70")}>
                     <AgentDirectoryRowShell
                       avatar={
                         <span className="flex size-8 items-center justify-center rounded-full bg-field text-ink-2">
@@ -407,7 +419,7 @@ export function AgentsScene({
                 )}
 
                 {/* Attached right-click / row overflow context menu */}
-                <div
+                {!rowRegion.leftOut && <div
                   role="menu"
                   data-testid="uil-agents-row-context-menu"
                   className={cx(
@@ -462,7 +474,7 @@ export function AgentsScene({
                       )}
                     </>
                   )}
-                </div>
+                </div>}
               </div>
             </PreviewZone>
           )}

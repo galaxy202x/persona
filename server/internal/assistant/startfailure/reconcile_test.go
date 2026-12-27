@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestDedicatedWorkspaceDir(t *testing.T) {
@@ -292,6 +293,60 @@ func TestSameStartSettlement(t *testing.T) {
 	} {
 		if got := SameStartSettlement(tc.ptTodo, tc.tTodo, tc.ptRun, tc.tRun, tc.ptKey, tc.tKey); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Every combination of what a retry can learn about the earlier start: only a session no other to-do owns is adopted,
+// refused or, once it has stopped, replaced.
+func TestUnkeyedStartOutcome(t *testing.T) {
+	const pending = "a previous start for this task is still running on Mac; wait for it to settle instead of starting a duplicate"
+	const switching = "a previous start already created session s1 on Mac; inspect or stop it before starting on claude"
+	for _, state := range []proto.StartStatusState{proto.StartStatusPending, proto.StartStatusStarted, proto.StartStatusUnknown} {
+		for _, sid := range []string{"", "s1"} {
+			for _, owner := range []string{"nobody", "this to-do", "another to-do", "a linked to-do", "unreadable"} {
+				for _, stopped := range []bool{false, true} {
+					for _, launcher := range []string{"", "claude"} {
+						wantRow, wantStopped, wantErr := "", false, ""
+						if state == proto.StartStatusPending {
+							wantErr = pending
+						}
+						if state == proto.StartStatusStarted && sid != "" && (owner == "nobody" || owner == "this to-do") {
+							switch {
+							case stopped:
+								wantStopped = true
+							case launcher != "":
+								wantErr = switching
+							default:
+								wantRow = "s1"
+							}
+						}
+						known := func() (map[string]bool, bool) {
+							return map[string]bool{"s1": owner == "a linked to-do"}, owner != "unreadable"
+						}
+						lookup := func(string) proto.Session { // not listed: the row has no id of its own
+							var row proto.Session
+							switch owner {
+							case "this to-do":
+								row.SetCreationID("todo_a")
+							case "another to-do":
+								row.SetCreationID("todo_b")
+							}
+							return row
+						}
+						row, gotStopped, err := UnkeyedStartOutcome(proto.StartStatus{State: state, SessionID: wireids.SessionID(sid)},
+							"todo_a", "Mac", launcher, known, lookup, func(id string) bool { return id == "s1" && stopped })
+						gotErr := ""
+						if err != nil {
+							gotErr = err.Error()
+						}
+						if row.SessionID != wantRow || gotStopped != wantStopped || gotErr != wantErr {
+							t.Errorf("%s %q owned by %s, stopped=%t, launcher=%q: got row %q stopped=%t err=%q, want %q %t %q", state, sid, owner, stopped,
+								launcher, row.SessionID, gotStopped, gotErr, wantRow, wantStopped, wantErr)
+						}
+					}
+				}
+			}
 		}
 	}
 }

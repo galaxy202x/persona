@@ -21,7 +21,7 @@ func (b *RecentStarts) Begin(id string, now time.Time, keep time.Duration) func(
 		b.at = map[string]*time.Time{}
 	}
 	for k, at := range b.at {
-		if now.Sub(*at) >= keep {
+		if elapsed := now.Sub(*at); elapsed < 0 || elapsed >= keep {
 			delete(b.at, k)
 		}
 	}
@@ -47,13 +47,20 @@ func (b *RecentStarts) Within(id string, now time.Time, window time.Duration, st
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	at, ok := b.at[id]
-	return ok && at.UnixNano() >= stoppedAt && now.Sub(*at) < window
+	if !ok || at.UnixNano() < stoppedAt {
+		return false
+	}
+	elapsed := now.Sub(*at)
+	return elapsed >= 0 && elapsed < window
 }
 
 // ObserveIdle rejects input arriving during a read, even if it finishes before
 // the read returns. Do not take a recovery or write lease for a probe. That
 // would delay a real start or suppress the node's running observation.
 func (d *Directory) ObserveIdle(ctx context.Context, id string, observe func(context.Context) bool) bool {
+	if observe == nil {
+		return false
+	}
 	gen := d.Generation()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()

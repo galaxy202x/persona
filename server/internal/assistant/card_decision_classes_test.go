@@ -478,8 +478,8 @@ func (m *outboundSettingsMem) FinishSettingInteraction(context.Context, string, 
 // TestOutboundSettingsApprovalStampsDecisionClass verifies createOutboundSettingsCard stamps
 // every outward-message settings card (scope, identity, privacy) so none fall back to category-0 settings_change.
 func TestOutboundSettingsApprovalStampsDecisionClass(t *testing.T) {
-	st := &outboundSettingsMem{fleetMem: newFleetMem()}
-	s, _ := newTaskServiceOn(t, st)
+	s, _ := newTaskServiceOn(t, &outboundSettingsMem{fleetMem: newFleetMem()})
+	s.titleSet("server", "conv_known", "Project review", "user")
 
 	cases := []struct {
 		name      string
@@ -494,7 +494,7 @@ func TestOutboundSettingsApprovalStampsDecisionClass(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			card := postOutboundSettingsCard(t, s, tc.body)
-			if card.DecisionClass != tc.wantClass {
+			if title, known := s.toneConversationTitle(t.Context(), "conv_known"); !known || title != "Project review" || card.DecisionClass != tc.wantClass || card.RequiresReview {
 				t.Fatalf("DecisionClass = %q, want %q", card.DecisionClass, tc.wantClass)
 			}
 			if got := s.inputCardSource(card, false); got != tc.wantSrc {

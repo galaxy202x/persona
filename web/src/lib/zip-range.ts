@@ -58,7 +58,7 @@ export function readDirectory(dir: Uint8Array, count: number): ZipEntry[] {
   return out;
 }
 
-export async function inflatePreviewEntry(data: Uint8Array, maxSize: number, signal?: AbortSignal): Promise<Uint8Array | null> {
+export async function inflatePreviewEntry(data: Uint8Array, maxSize: number, signal?: AbortSignal, onBytes?: (bytes: number) => void): Promise<Uint8Array | null> {
   signal?.throwIfAborted();
   const stream = new Blob([data as Uint8Array<ArrayBuffer>]).stream().pipeThrough(new DecompressionStream("deflate-raw"), { signal });
   const reader = stream.getReader();
@@ -69,6 +69,7 @@ export async function inflatePreviewEntry(data: Uint8Array, maxSize: number, sig
       const { value, done } = await reader.read();
       if (done) break;
       size += value.length;
+      onBytes?.(value.length);
       if (size > maxSize) {
         await reader.cancel();
         return null;

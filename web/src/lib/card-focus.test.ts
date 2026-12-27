@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import { cardState, focusedCard, focusedCardKey, focusedFirst, requestRoute } from "./card-focus";
+import { cardState, focusedCard, focusedCardKey, focusedFirst } from "./card-focus";
+import { requestRoute } from "./request-route";
 
 describe("card focus", () => {
   const cards = [{ id: "a" }, { id: "b" }, { id: "c" }];
@@ -35,9 +36,9 @@ describe("card focus", () => {
 
   it("opens a card where it is answered: its session, a child's parent, a worker's own link (its lead's Team, #5180)", () => {
     const ix = { id: "i", machine_id: "mac", session_id: "s" };
-    expect(requestRoute(ix)).toEqual({ name: "session", mid: "mac", sid: "s" });
-    expect(requestRoute({ ...ix, folded_under: "p" })).toEqual({ name: "session", mid: "mac", sid: "p" });
-    expect(requestRoute({ ...ix, folded_under: "lead", folded_as: "worker" })).toEqual({ name: "session", mid: "mac", sid: "s" });
+    expect(requestRoute(ix)).toEqual({ name: "session", mid: "mac", sid: "s", view: "chat" });
+    expect(requestRoute({ ...ix, folded_under: "p" })).toEqual({ name: "session", mid: "mac", sid: "p", view: "chat" });
+    expect(requestRoute({ ...ix, folded_under: "lead", folded_as: "worker" })).toEqual({ name: "session", mid: "mac", sid: "s", view: "chat" });
     expect(requestRoute({ ...ix, session_id: "" })).toEqual({ name: "request", id: "i" });
   });
 });

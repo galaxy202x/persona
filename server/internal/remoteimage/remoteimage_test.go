@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // publicIP is what the test resolver answers for a host on "the internet"; the test dialler connects it to the
@@ -341,6 +343,25 @@ func TestTypesAreReadFromTheBytes(t *testing.T) {
 		if err != nil || img.Type != want || !bytes.Equal(img.Data, files[p]) {
 			t.Errorf("%s: %+v, %v; want it passed as %s", p, img, err, want)
 		}
+	}
+}
+
+func TestISOImageValidation(t *testing.T) {
+	hevm := append([]byte{0, 0, 0, 0x18}, []byte("ftyphevm\x00\x00\x00\x00mif1hevm")...)
+	if got := isoImage(hevm); got != "image/heic" {
+		t.Fatalf("isoImage(hevm) = %q, want image/heic", got)
+	}
+	mif1Avif := append([]byte{0, 0, 0, 0x18}, []byte("ftypmif1\x00\x00\x00\x00miafavif")...)
+	if got := isoImage(mif1Avif); got != "image/avif" {
+		t.Fatalf("isoImage(mif1+avif) = %q, want image/avif", got)
+	}
+	misaligned := append([]byte{0, 0, 0, 0x15}, []byte("ftypavif\x00\x00\x00\x00avif\x00")...)
+	if got := isoImage(misaligned); got != "" {
+		t.Fatalf("isoImage(misaligned boxSize=21) = %q, want empty", got)
+	}
+	badMajor := append([]byte{0, 0, 0, 0x18}, []byte("ftyp\x00\x01\x02\x03\x00\x00\x00\x00mif1avif")...)
+	if got := isoImage(badMajor); got != "" {
+		t.Fatalf("isoImage(non-ASCII major brand) = %q, want empty", got)
 	}
 }
 
@@ -687,4 +708,195 @@ func TestPerCallerLimiterBoundsBucketsAndBackwardClock(t *testing.T) {
 	if _, ok := l.take("after-sweep"); !ok {
 		t.Fatal("new caller refused after window elapsed and sweep should have reclaimed buckets")
 	}
+}
+
+func TestPerCallerLimiterSweepsExpiredBucketsAtCapBeforeSweepCooldown(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	l := newLimiter(3, time.Minute, func() time.Time { return now })
+
+	// Cross limiterSweepAbove at t0 so l.swept is anchored at t0.
+	for i := range 300 {
+		if _, ok := l.take(fmt.Sprintf("batch0-%d", i)); !ok {
+			t.Fatalf("batch0-%d refused", i)
+		}
+	}
+	// Fill remaining capacity at t0+30s.
+	now = now.Add(30 * time.Second)
+	for i := range limiterMaxBuckets - 300 {
+		if _, ok := l.take(fmt.Sprintf("batch1-%d", i)); !ok {
+			t.Fatalf("batch1-%d refused", i)
+		}
+	}
+	// At t0+61s, batch0 expires and is swept, advancing l.swept to t0+61s.
+	now = now.Add(31 * time.Second)
+	for i := range 300 {
+		if _, ok := l.take(fmt.Sprintf("batch2-%d", i)); !ok {
+			t.Fatalf("batch2-%d refused", i)
+		}
+	}
+	if len(l.buckets) != limiterMaxBuckets {
+		t.Fatalf("len(buckets) = %d, want %d", len(l.buckets), limiterMaxBuckets)
+	}
+
+	// At t0+91s, batch1 (from t0+30s) has expired (> 60s old), even though l.swept was only 30s ago.
+	// A new caller must trigger cap expiration sweep and succeed instead of returning 429.
+	now = now.Add(30 * time.Second)
+	if wait, ok := l.take("fresh-after-batch1-expiry"); !ok {
+		t.Fatalf("new caller refused at cap despite expired buckets (wait=%v, len=%d)", wait, len(l.buckets))
+	}
+	if got, want := len(l.buckets), 301; got != want {
+		t.Fatalf("len(buckets) after cap sweep = %d, want %d", got, want)
+	}
+}
+
+func TestPerCallerLimiterBackwardClockStepBoundsCapExpiry(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	l := newLimiter(3, time.Minute, func() time.Time { return now })
+	for i := range limiterMaxBuckets {
+		if _, ok := l.take(fmt.Sprintf("c-%d", i)); !ok {
+			t.Fatalf("c-%d refused", i)
+		}
+	}
+
+	// Step clock back 2 hours; a probe at cap clamps future bucket timestamps to now.
+	now = now.Add(-2 * time.Hour)
+	if _, ok := l.take("at-step-back"); ok {
+		t.Fatal("expected refusal while all buckets are still active at stepped-back time")
+	}
+
+	// After one window + 1s from the stepped-back time, clamped buckets must expire cleanly.
+	now = now.Add(time.Minute + time.Second)
+	if wait, ok := l.take("after-window"); !ok {
+		t.Fatalf("caller refused one window after backward clock step (wait=%v, len=%d)", wait, len(l.buckets))
+	}
+}
+
+func TestRapidPerCallerLimiterCapAndExpiryInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		now := time.Unix(1_700_000_000, 0)
+		l := newLimiter(3, time.Minute, func() time.Time { return now })
+		l.maxBuckets = 16
+		l.sweepAbove = 4
+
+		steps := rapid.IntRange(10, 60).Draw(rt, "steps")
+		for range steps {
+			delta := time.Duration(rapid.IntRange(-180, 120).Draw(rt, "delta_sec")) * time.Second
+			now = now.Add(delta)
+			caller := fmt.Sprintf("caller-%d", rapid.IntRange(0, 23).Draw(rt, "caller"))
+
+			_, existed := l.buckets[caller]
+			wait, ok := l.take(caller)
+
+			if len(l.buckets) > l.maxBuckets {
+				rt.Fatalf("len(buckets)=%d exceeds cap %d", len(l.buckets), l.maxBuckets)
+			}
+			if ok && wait != 0 {
+				rt.Fatalf("accepted take returned nonzero wait %v", wait)
+			}
+			if !ok && wait <= 0 {
+				rt.Fatalf("rejected take returned non-positive wait %v", wait)
+			}
+			if !ok && !existed {
+				// A new caller may only be rejected at cap when no expired bucket remains.
+				if len(l.buckets) < l.maxBuckets {
+					rt.Fatalf("new caller rejected below cap: len=%d cap=%d", len(l.buckets), l.maxBuckets)
+				}
+				for k, v := range l.buckets {
+					if now.Sub(v.at) > l.window {
+						rt.Fatalf("new caller rejected at cap while expired bucket %q remained (age=%v > %v)", k, now.Sub(v.at), l.window)
+					}
+				}
+			}
+		}
+	})
+}
+
+func TestFailedLatelyBackwardClockAndMakeNilGetterAndEmptyProfileSnap(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	f := New(Options{Profile: Avatars, CacheDir: t.TempDir(), now: func() time.Time { return now }})
+
+	// Nil getter must return CodeBadURL synchronously rather than panicking in a goroutine.
+	if _, err := f.Make(t.Context(), "phone", "telegram", "a.nil", 128, nil); code(err) != CodeBadURL {
+		t.Fatalf("Make with nil getter = %v, want %s", err, CodeBadURL)
+	}
+
+	// Empty Profile.Sizes must not panic in Snap.
+	if got := (Profile{DefaultSize: 128}).Snap(64); got != 128 {
+		t.Fatalf("Profile{DefaultSize:128}.Snap(64) = %d, want 128", got)
+	}
+	if got := (Profile{}).Snap(64); got != 64 {
+		t.Fatalf("Profile{}.Snap(64) = %d, want 64", got)
+	}
+
+	// Failed fetch cached at now must expire if wall clock steps backward (remaining TTL > failedFor).
+	bad := func(context.Context) ([]byte, error) { return nil, errors.New("transient") }
+	good := func(context.Context) ([]byte, error) { return pngBytes(t, 64, 64, false), nil }
+	if _, err := f.Make(t.Context(), "phone", "telegram", "a.back", 128, bad); code(err) != CodeFetchFailed {
+		t.Fatalf("initial Make = %v, want %s", err, CodeFetchFailed)
+	}
+	now = now.Add(-10 * time.Minute)
+	if _, err := f.Make(t.Context(), "phone", "telegram", "a.back", 128, good); err != nil {
+		t.Fatalf("Make after backward clock step = %v, want failure cache invalidated", err)
+	}
+}
+
+func TestDiskCacheTrimTieBreaksDeterministically(t *testing.T) {
+	dir := t.TempDir()
+	// 20 files of ~100 bytes each = ~2000 bytes; cap at 1000 -> trim to 800 (keeps 8 newest/largest names).
+	c := &diskCache{dir: dir, max: 1000, logf: func(string, ...any) {}}
+	payload := bytes.Repeat([]byte("x"), 80)
+	sameTime := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	for i := range 20 {
+		name := fmt.Sprintf("f-%02d", i)
+		p := c.path(name)
+		if err := os.WriteFile(p, append([]byte("image/png 1 1\n"), payload...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, sameTime, sameTime); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.trim()
+	// Eviction must drop the lexicographically smallest tied names first (f-00..), keeping f-19.
+	if _, err := os.Stat(c.path("f-00")); !os.IsNotExist(err) {
+		t.Fatalf("expected smallest tied file f-00 to be evicted, stat err=%v", err)
+	}
+	if _, err := os.Stat(c.path("f-19")); err != nil {
+		t.Fatalf("expected largest tied file f-19 to be retained, stat err=%v", err)
+	}
+}
+
+func TestRapidFailedLatelyAndProfileSnap(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		now := time.Unix(1_700_000_000, 0)
+		f := New(Options{Profile: Avatars, now: func() time.Time { return now }})
+		rememberedAt := now
+		f.remember("https://img.test/a.png", fail(CodeFetchFailed, http.StatusBadGateway, "boom"))
+
+		delta := time.Duration(rapid.Int64Range(-int64(time.Hour), int64(time.Hour)).Draw(rt, "deltaNs"))
+		now = rememberedAt.Add(delta)
+		got := f.failedLately("https://img.test/a.png")
+		wantCached := delta >= 0 && delta < failedFor
+		if (got != nil) != wantCached {
+			rt.Fatalf("failedLately(delta=%v) cached=%v, want %v", delta, got != nil, wantCached)
+		}
+
+		sizes := rapid.SliceOfN(rapid.IntRange(1, 4096), 0, 6).Draw(rt, "sizes")
+		defSize := rapid.IntRange(0, 1024).Draw(rt, "defaultSize")
+		reqSize := rapid.IntRange(-64, 8192).Draw(rt, "reqSize")
+		p := Profile{Sizes: sizes, DefaultSize: defSize}
+		snapped := p.Snap(reqSize)
+		if reqSize <= 0 && snapped != defSize {
+			rt.Fatalf("Snap(%d) = %d, want DefaultSize %d", reqSize, snapped, defSize)
+		}
+		if reqSize > 0 && len(sizes) == 0 {
+			want := defSize
+			if want <= 0 {
+				want = reqSize
+			}
+			if snapped != want {
+				rt.Fatalf("empty Sizes Snap(%d) = %d, want %d", reqSize, snapped, want)
+			}
+		}
+	})
 }

@@ -2,7 +2,7 @@
 // getting back in takes pairing again (DisconnectConfirm.tsx); the confirm button is busy while the hub revokes the
 // credential; a revoke that fails, or a credential the hub cannot revoke from here, asks before signing out instead of
 // signing out as if it had worked.
-import { Suspense, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { errorText, handleUnauthorized } from "../lib/api";
 import { revokeThisBrowser, signOutHere, type Revoke } from "../lib/disconnect";
 import { lazyPage } from "../lib/lazy-page";
@@ -176,4 +176,27 @@ export function useDisconnect(deps?: DisconnectBrowserDeps): { start: () => void
       renderDialog={deps?.renderDialog} />
   );
   return { start: ask, busy, dialog };
+}
+
+/** Lazy-mountable host for callers (such as AssistantSwitcher) that defer DisconnectBrowser until Disconnect is clicked. */
+export function DisconnectHost({ trigger, onBusyChange }: { trigger: number; onBusyChange?: (busy: boolean) => void }) {
+  const { start, busy, dialog } = useDisconnect();
+  const last = useRef(0);
+  const startRef = useRef(start);
+  startRef.current = start;
+  const busyCbRef = useRef(onBusyChange);
+  busyCbRef.current = onBusyChange;
+  useEffect(() => {
+    busyCbRef.current?.(busy);
+  }, [busy]);
+  useEffect(() => () => {
+    busyCbRef.current?.(false);
+  }, []);
+  useEffect(() => {
+    if (trigger > last.current) {
+      last.current = trigger;
+      startRef.current();
+    }
+  }, [trigger]);
+  return <>{dialog}</>;
 }

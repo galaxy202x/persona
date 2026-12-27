@@ -17,6 +17,7 @@ import os
 import plistlib
 import sys
 from urllib.parse import urlsplit
+import xml.parsers.expat
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 import persona_config  # noqa: E402
@@ -76,7 +77,7 @@ def check_bundle(app, cfg, env) -> list[str]:
     try:
         with open(info, "rb") as source:
             plist = plistlib.load(source)
-    except (OSError, plistlib.InvalidFileException, ValueError) as error:
+    except (OSError, plistlib.InvalidFileException, ValueError, xml.parsers.expat.ExpatError) as error:
         return [f"cannot read {info}: {type(error).__name__}"]
     if not isinstance(plist, dict):
         return [f"{info} is not a dictionary"]
@@ -86,7 +87,7 @@ def check_bundle(app, cfg, env) -> list[str]:
         return [f"{INFO_KEY} in the archived {app_name} {why}: the App would never register with the push"
                 " relay (docs/operations/push-relay.md)."]
     configured = persona_config.get(cfg, "app.push_relay", "")
-    if isinstance(configured, str) and configured.rstrip("/") != shipped.rstrip("/"):
+    if not isinstance(configured, str) or configured.rstrip("/") != shipped.rstrip("/"):
         return [f"{INFO_KEY} in the archived {app_name} is not the release config's app.push_relay"
                 " (written to apple/Config.xcconfig as PERSONA_PUSH_RELAY)."]
     return []

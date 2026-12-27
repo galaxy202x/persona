@@ -136,7 +136,7 @@ func TestExternalRuntimeSessionControlRechecksAssignmentAfterApproval(t *testing
 			}()
 			waitFor(t, "the outbound approval", func() bool { return len(s.pendingQuestions()) == 1 })
 			card := s.pendingQuestions()[0]
-			if err := s.failTodo(ctx, task.ID, "closed while approval was pending"); err != nil {
+			if err := s.ownerDoneTodo(ctx, task.ID, "closed while approval was pending"); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":true}`)}); err != nil {
@@ -183,7 +183,7 @@ func TestExternalRuntimeSessionInterruptRechecksAssignmentBeforeRedirect(t *test
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
 	}
-	if err := s.failTodo(ctx, task.ID, "closed while the interruption was settling"); err != nil {
+	if err := s.ownerDoneTodo(ctx, task.ID, "closed while the interruption was settling"); err != nil {
 		t.Fatal(err)
 	}
 	c.Status, c.State = proto.StatusIdle, proto.StateIdle

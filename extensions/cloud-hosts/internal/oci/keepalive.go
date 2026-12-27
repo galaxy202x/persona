@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/core"
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -230,15 +231,5 @@ func (s *probeStore) record(id string, at time.Time, active bool) {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), ".oci-keepalive-*")
-	if err != nil {
-		return
-	}
-	name := tmp.Name()
-	_ = tmp.Chmod(0o600)
-	_, werr := tmp.Write(raw)
-	cerr := tmp.Close()
-	if werr != nil || cerr != nil || os.Rename(name, s.path) != nil {
-		_ = os.Remove(name)
-	}
+	_ = pluginkit.WriteFileAtomic(s.path, raw, 0o600)
 }

@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -659,5 +662,1002 @@ func TestAccountsAndRefs(t *testing.T) {
 	}
 	if _, err := p.Snapshots(context.Background(), wire.CloudSnapshotsParams{Instance: ref}); coretest.Code(err) != wire.CloudErrorCodeUnsupported {
 		t.Errorf("snapshots: %v", err)
+	}
+}
+
+func TestAccessTokenWaiterHonoursContext(t *testing.T) {
+	f := newFake(t)
+	entered := make(chan struct{}, 1)
+	release := make(chan struct{})
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/oidc/token" {
+			return false
+		}
+		select {
+		case entered <- struct{}{}:
+		default:
+		}
+		<-release
+		return false
+	}
+
+	rawAd, err := New(Config{Tokens: testKey, BaseURL: f.URL, HTTP: f.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := rawAd.(*adapter)
+	joined := make(chan struct{}, 1)
+	ad.onJoin = func() {
+		select {
+		case joined <- struct{}{}:
+		default:
+		}
+	}
+
+	// Leader starts token exchange and blocks inside /oidc/token.
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := ad.accessToken(context.Background(), ad.accounts[0], "")
+		leaderDone <- err
+	}()
+	<-entered
+
+	// Waiter joins the in-flight exchange with a short timeout and must return promptly without waiting for leader.
+	waiterCtx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, waiterErr := ad.accessToken(waiterCtx, ad.accounts[0], "")
+	elapsed := time.Since(start)
+	if coretest.Code(waiterErr) != wire.CloudErrorCodeFailed {
+		t.Fatalf("waiter err = %v, want failed", waiterErr)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("waiter blocked for %v instead of honouring its context", elapsed)
+	}
+	select {
+	case <-joined:
+	default:
+		t.Fatal("waiter did not join the in-flight token exchange")
+	}
+
+	// Unblock leader: it completes cleanly with a single token exchange.
+	close(release)
+	if err := <-leaderDone; err != nil {
+		t.Fatalf("leader err: %v", err)
+	}
+	if f.count("POST /oidc/token") != 1 {
+		t.Fatalf("token exchanges = %d, want 1", f.count("POST /oidc/token"))
+	}
+}
+
+func TestAccessTokenLiveWaiterRetriesWhenLeaderCancels(t *testing.T) {
+	f := newFake(t)
+	firstEntered := make(chan struct{}, 1)
+	attempts := 0
+	f.hook = func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/oidc/token" {
+			return false
+		}
+		attempts++
+		if attempts == 1 {
+			select {
+			case firstEntered <- struct{}{}:
+			default:
+			}
+			// Release f.mu while waiting for leader cancellation so the retry can proceed.
+			f.mu.Unlock()
+			<-r.Context().Done()
+			f.mu.Lock()
+			return true
+		}
+		return false
+	}
+
+	rawAd, err := New(Config{Tokens: testKey, BaseURL: f.URL, HTTP: f.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := rawAd.(*adapter)
+	joined := make(chan struct{}, 1)
+	ad.onJoin = func() {
+		select {
+		case joined <- struct{}{}:
+		default:
+		}
+	}
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	leaderDone := make(chan error, 1)
+	go func() {
+		_, err := ad.accessToken(leaderCtx, ad.accounts[0], "")
+		leaderDone <- err
+	}()
+	<-firstEntered
+
+	waiterDone := make(chan string, 1)
+	waiterErr := make(chan error, 1)
+	go func() {
+		tok, err := ad.accessToken(context.Background(), ad.accounts[0], "")
+		waiterDone <- tok
+		waiterErr <- err
+	}()
+	<-joined
+
+	cancelLeader()
+	if err := <-leaderDone; err == nil {
+		t.Fatal("canceled leader unexpectedly succeeded")
+	}
+	if err := <-waiterErr; err != nil {
+		t.Fatalf("live waiter failed after leader canceled: %v", err)
+	}
+	if tok := <-waiterDone; tok == "" {
+		t.Fatal("live waiter returned empty token")
+	}
+	if f.count("POST /oidc/token") != 2 {
+		t.Fatalf("token exchanges = %d, want 2", f.count("POST /oidc/token"))
+	}
+}
+
+type exchangeOutcome int
+
+const (
+	outcomeOK exchangeOutcome = iota
+	outcomeErr500
+	outcomeErr401
+	outcomeWaitCancel
+)
+
+type exchangeStep struct {
+	outcome exchangeOutcome
+	gate    <-chan struct{}
+	entered chan<- struct{}
+	yield   bool
+	panicOn bool
+}
+
+type tokenPropTransport struct {
+	seed        uint64
+	inFlight    atomic.Int32
+	maxInFlight atomic.Int32
+	total       atomic.Int32
+	seq         atomic.Int64
+
+	mu           sync.Mutex
+	steps        []exchangeStep
+	defaultStep  exchangeStep
+	issuedTokens map[string]bool
+}
+
+func newTokenPropTransport(seed uint64) *tokenPropTransport {
+	return &tokenPropTransport{
+		seed:         seed,
+		issuedTokens: map[string]bool{},
+		defaultStep:  exchangeStep{outcome: outcomeOK},
+	}
+}
+
+func (tr *tokenPropTransport) setScript(steps []exchangeStep, fallback exchangeStep) {
+	tr.mu.Lock()
+	tr.steps = append([]exchangeStep(nil), steps...)
+	tr.defaultStep = fallback
+	tr.mu.Unlock()
+}
+
+func (tr *tokenPropTransport) nextStep() exchangeStep {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	if len(tr.steps) == 0 {
+		return tr.defaultStep
+	}
+	step := tr.steps[0]
+	tr.steps = tr.steps[1:]
+	return step
+}
+
+func (tr *tokenPropTransport) isIssued(tok string) bool {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	return tr.issuedTokens[tok]
+}
+
+func (tr *tokenPropTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path != "/oidc/token" {
+		return &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"message":"unexpected path"}`)),
+			Request:    r,
+		}, nil
+	}
+	cur := tr.inFlight.Add(1)
+	defer tr.inFlight.Add(-1)
+	for {
+		prev := tr.maxInFlight.Load()
+		if cur <= prev || tr.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	tr.total.Add(1)
+
+	step := tr.nextStep()
+	if step.entered != nil {
+		select {
+		case step.entered <- struct{}{}:
+		default:
+		}
+	}
+	if step.yield {
+		runtime.Gosched()
+	}
+	if step.outcome == outcomeWaitCancel {
+		if step.gate != nil {
+			select {
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			case <-step.gate:
+				return nil, context.Canceled
+			}
+		}
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	}
+	if step.gate != nil {
+		select {
+		case <-step.gate:
+		case <-r.Context().Done():
+			return nil, r.Context().Err()
+		}
+	}
+	if step.panicOn {
+		panic("injected token exchange panic")
+	}
+	if err := r.Context().Err(); err != nil {
+		return nil, err
+	}
+	switch step.outcome {
+	case outcomeErr500:
+		return &http.Response{
+			StatusCode: http.StatusInternalServerError,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"error":"temporary"}`)),
+			Request:    r,
+		}, nil
+	case outcomeErr401:
+		return &http.Response{
+			StatusCode: http.StatusUnauthorized,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(`{"error":"invalid_client"}`)),
+			Request:    r,
+		}, nil
+	default:
+		seq := tr.seq.Add(1)
+		tok := fmt.Sprintf("prop-tok-%x-%04d", tr.seed, seq)
+		tr.mu.Lock()
+		tr.issuedTokens[tok] = true
+		tr.mu.Unlock()
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader(fmt.Sprintf(`{"access_token":%q,"expires_in":1000}`, tok))),
+			Request:    r,
+		}, nil
+	}
+}
+
+type propClock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *propClock) now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.t
+}
+
+func (c *propClock) set(t time.Time) {
+	c.mu.Lock()
+	c.t = t
+	c.mu.Unlock()
+}
+
+func (c *propClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func snapshotAccount(acct *account) (tok string, exp time.Time, hasFlight bool) {
+	acct.mu.Lock()
+	defer acct.mu.Unlock()
+	return acct.token, acct.expires, acct.flight != nil
+}
+
+func waitChan(t *testing.T, ch <-chan struct{}, label string) {
+	t.Helper()
+	select {
+	case <-ch:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", label)
+	}
+}
+
+// TestAccessTokenLeaderPanicReleasesFlight verifies that an abnormal exit inside the leader's exchange still
+// clears acct.flight and closes f.done so waiters unblock and later refreshes succeed.
+func TestAccessTokenLeaderPanicReleasesFlight(t *testing.T) {
+	tr := newTokenPropTransport(0xdead)
+	rawAd, err := New(Config{
+		Tokens:  testKey,
+		BaseURL: "https://lightning.invalid",
+		HTTP:    &http.Client{Transport: tr},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ad := rawAd.(*adapter)
+	acct := ad.accounts[0]
+
+	entered := make(chan struct{}, 1)
+	gate := make(chan struct{})
+	joined := make(chan struct{}, 1)
+	ad.onJoin = func() {
+		select {
+		case joined <- struct{}{}:
+		default:
+		}
+	}
+
+	// Hold the leader at the transport boundary until the waiter joins, then panic.
+	tr.setScript(
+		[]exchangeStep{{entered: entered, gate: gate, panicOn: true}},
+		exchangeStep{outcome: outcomeOK},
+	)
+
+	leaderPanicked := make(chan any, 1)
+	go func() {
+		defer func() { leaderPanicked <- recover() }()
+		_, _ = ad.accessToken(context.Background(), acct, "")
+	}()
+	waitChan(t, entered, "leader entry")
+
+	waiterErr := make(chan error, 1)
+	go func() {
+		_, err := ad.accessToken(context.Background(), acct, "")
+		waiterErr <- err
+	}()
+	waitChan(t, joined, "waiter join")
+
+	close(gate)
+	if r := <-leaderPanicked; r == nil {
+		t.Fatal("expected leader panic to propagate")
+	}
+	select {
+	case err := <-waiterErr:
+		if coretest.Code(err) != wire.CloudErrorCodeFailed {
+			t.Fatalf("waiter err = %v, want failed", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("waiter deadlocked after leader panicked")
+	}
+	if _, _, hasFlight := snapshotAccount(acct); hasFlight {
+		t.Fatal("acct.flight remained non-nil after leader panicked")
+	}
+	if got := tr.inFlight.Load(); got != 0 {
+		t.Fatalf("in-flight exchanges = %d, want 0", got)
+	}
+
+	// Subsequent normal exchange succeeds without leaking or sticking the slot.
+	ad.onJoin = nil
+	tok, err := ad.accessToken(context.Background(), acct, "")
+	if err != nil || !tr.isIssued(tok) {
+		t.Fatalf("recovery call = (%q, %v), want issued token", tok, err)
+	}
+}
+
+// TestAccessTokenSingleFlightStateMachineProperty is a bounded seeded state-machine property test for the
+// tokenFlight single-flight protocol. Across fixed seeds and randomized concurrent interleavings it verifies:
+//   - at most one in-flight /oidc/token exchange per account at any instant;
+//   - a caller passing rejected never receives that rejected token back from cache or reuse;
+//   - pre-canceled and mid-wait canceled callers return boundedly without blocking on the leader;
+//   - live waiters retry and recover when a leader cancels mid-exchange;
+//   - early-refresh 500s reuse a live unrejected token while 401 NotSignedIn and expired 500s never reuse;
+//   - acct.flight is always cleared (nil) after every round with zero data races under -race.
+func TestAccessTokenSingleFlightStateMachineProperty(t *testing.T) {
+	type callResult struct {
+		tok string
+		err error
+	}
+	type propStats struct {
+		joins                       atomic.Int64
+		leaderCancelRecoveries      atomic.Int64
+		midWaitCancels              atomic.Int64
+		preCanceledBlockedRefreshes atomic.Int64
+		rejectedEvictions           atomic.Int64
+		earlyReuseOn500             atomic.Int64
+		notSignedInNoReuse          atomic.Int64
+		expiredNoReuseOn500         atomic.Int64
+	}
+	var stats propStats
+
+	seeds := []uint64{1, 2, 3, 7, 13, 29, 42, 99, 20261227, 0x5eed0001}
+	const roundsPerSeed = 28
+
+	for _, seed := range seeds {
+		rng := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
+		clk := &propClock{t: time.Date(2026, 12, 27, 0, 0, 0, 0, time.UTC)}
+		tr := newTokenPropTransport(seed)
+		rawAd, err := New(Config{
+			Tokens:  testKey,
+			BaseURL: "https://lightning.invalid",
+			HTTP:    &http.Client{Transport: tr},
+			Now:     clk.now,
+		})
+		if err != nil {
+			t.Fatalf("seed=%d: New: %v", seed, err)
+		}
+		ad := rawAd.(*adapter)
+		acct := ad.accounts[0]
+
+		ensureToken := func(round int) (string, time.Time) {
+			tok, exp, _ := snapshotAccount(acct)
+			if tok != "" {
+				return tok, exp
+			}
+			tr.setScript(nil, exchangeStep{outcome: outcomeOK})
+			got, err := ad.accessToken(context.Background(), acct, "")
+			if err != nil || !tr.isIssued(got) {
+				t.Fatalf("seed=%d round=%d: seed token failed: (%q, %v)", seed, round, got, err)
+			}
+			tok, exp, _ = snapshotAccount(acct)
+			return tok, exp
+		}
+
+		forceRefreshWindow := func(curTok string, curExp time.Time) {
+			if curTok == "" || !clk.now().Before(curExp) {
+				return
+			}
+			if rng.IntN(2) == 0 {
+				// Inside refreshMargin (still valid, triggers early refresh).
+				delta := time.Duration(1+rng.IntN(240)) * time.Second
+				clk.set(curExp.Add(-refreshMargin + delta))
+			} else {
+				// Past expiry.
+				delta := time.Duration(rng.IntN(60)) * time.Second
+				clk.set(curExp.Add(delta))
+			}
+		}
+
+		for round := range roundsPerSeed {
+			curTok, curExp, _ := snapshotAccount(acct)
+			archetype := rng.IntN(6)
+
+			switch archetype {
+			case 0: // Leader cancels mid-exchange while live waiters join and automatically recover.
+				forceRefreshWindow(curTok, curExp)
+				entered := make(chan struct{}, 1)
+				joined := make(chan struct{}, 8)
+				ad.onJoin = func() {
+					stats.joins.Add(1)
+					select {
+					case joined <- struct{}{}:
+					default:
+					}
+				}
+				tr.setScript(
+					[]exchangeStep{{outcome: outcomeWaitCancel, entered: entered}},
+					exchangeStep{outcome: outcomeOK, yield: true},
+				)
+
+				leaderCtx, cancelLeader := context.WithCancel(context.Background())
+				leaderRej := ""
+				if curTok != "" && rng.IntN(2) == 0 {
+					leaderRej = curTok
+				}
+				leaderCh := make(chan callResult, 1)
+				go func() {
+					tok, err := ad.accessToken(leaderCtx, acct, leaderRej)
+					leaderCh <- callResult{tok, err}
+				}()
+				waitChan(t, entered, fmt.Sprintf("seed=%d round=%d leader entry", seed, round))
+
+				nWaiters := 1 + rng.IntN(3)
+				waiterRejs := make([]string, nWaiters)
+				waiterChs := make([]chan callResult, nWaiters)
+				for i := range nWaiters {
+					if curTok != "" && rng.IntN(2) == 0 {
+						waiterRejs[i] = curTok
+					}
+					waiterChs[i] = make(chan callResult, 1)
+					go func(idx int) {
+						tok, err := ad.accessToken(context.Background(), acct, waiterRejs[idx])
+						waiterChs[idx] <- callResult{tok, err}
+					}(i)
+				}
+				for i := range nWaiters {
+					waitChan(t, joined, fmt.Sprintf("seed=%d round=%d waiter %d join", seed, round, i))
+				}
+
+				// A pre-canceled caller must return immediately without blocking on the active leader.
+				preCtx, preCancel := context.WithCancel(context.Background())
+				preCancel()
+				preDone := make(chan callResult, 1)
+				go func() {
+					tok, err := ad.accessToken(preCtx, acct, "")
+					preDone <- callResult{tok, err}
+				}()
+				select {
+				case res := <-preDone:
+					if res.err == nil {
+						t.Fatalf("seed=%d round=%d: pre-canceled caller unexpectedly succeeded with %q", seed, round, res.tok)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("seed=%d round=%d: pre-canceled caller blocked on leader", seed, round)
+				}
+
+				cancelLeader()
+				select {
+				case res := <-leaderCh:
+					if res.err == nil {
+						t.Fatalf("seed=%d round=%d: canceled leader unexpectedly succeeded with %q", seed, round, res.tok)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatalf("seed=%d round=%d: canceled leader did not return", seed, round)
+				}
+
+				for i := range nWaiters {
+					select {
+					case res := <-waiterChs[i]:
+						if res.err != nil {
+							t.Fatalf("seed=%d round=%d: live waiter %d failed after leader cancel: %v", seed, round, i, res.err)
+						}
+						if !tr.isIssued(res.tok) {
+							t.Fatalf("seed=%d round=%d: live waiter %d got non-issued token %q", seed, round, i, res.tok)
+						}
+						if waiterRejs[i] != "" {
+							if res.tok == waiterRejs[i] {
+								t.Fatalf("seed=%d round=%d: waiter %d received rejected token %q", seed, round, i, res.tok)
+							}
+							stats.rejectedEvictions.Add(1)
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatalf("seed=%d round=%d: live waiter %d hung after leader cancel", seed, round, i)
+					}
+				}
+				ad.onJoin = nil
+				stats.leaderCancelRecoveries.Add(1)
+
+			case 1: // Mid-flight canceled waiter and pre-canceled caller must return before leader unblocks.
+				forceRefreshWindow(curTok, curExp)
+				outcomes := []exchangeOutcome{outcomeOK, outcomeErr500, outcomeErr401}
+				leaderOutcome := outcomes[rng.IntN(len(outcomes))]
+
+				entered := make(chan struct{}, 1)
+				gate := make(chan struct{})
+				joined := make(chan struct{}, 8)
+				ad.onJoin = func() {
+					stats.joins.Add(1)
+					select {
+					case joined <- struct{}{}:
+					default:
+					}
+				}
+				tr.setScript(
+					[]exchangeStep{{outcome: leaderOutcome, gate: gate, entered: entered}},
+					exchangeStep{outcome: leaderOutcome},
+				)
+
+				leaderRej := ""
+				if curTok != "" && rng.IntN(2) == 0 {
+					leaderRej = curTok
+				}
+				leaderCh := make(chan callResult, 1)
+				go func() {
+					tok, err := ad.accessToken(context.Background(), acct, leaderRej)
+					leaderCh <- callResult{tok, err}
+				}()
+				waitChan(t, entered, fmt.Sprintf("seed=%d round=%d leader entry", seed, round))
+
+				nCancelWaiters := 1 + rng.IntN(2)
+				cancelFuncs := make([]context.CancelFunc, nCancelWaiters)
+				cancelChs := make([]chan callResult, nCancelWaiters)
+				for i := range nCancelWaiters {
+					wCtx, wCancel := context.WithCancel(context.Background())
+					cancelFuncs[i] = wCancel
+					cancelChs[i] = make(chan callResult, 1)
+					wRej := ""
+					if curTok != "" && rng.IntN(2) == 0 {
+						wRej = curTok
+					}
+					go func(idx int, ctx context.Context, rej string) {
+						tok, err := ad.accessToken(ctx, acct, rej)
+						cancelChs[idx] <- callResult{tok, err}
+					}(i, wCtx, wRej)
+				}
+				for i := range nCancelWaiters {
+					waitChan(t, joined, fmt.Sprintf("seed=%d round=%d cancel-waiter %d join", seed, round, i))
+				}
+
+				// Pre-canceled caller returns while leader is still blocked on gate.
+				preCtx, preCancel := context.WithCancel(context.Background())
+				preCancel()
+				preDone := make(chan callResult, 1)
+				go func() {
+					tok, err := ad.accessToken(preCtx, acct, "")
+					preDone <- callResult{tok, err}
+				}()
+				select {
+				case res := <-preDone:
+					if res.err == nil {
+						t.Fatalf("seed=%d round=%d: pre-canceled caller succeeded with %q", seed, round, res.tok)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("seed=%d round=%d: pre-canceled caller blocked on leader", seed, round)
+				}
+				stats.preCanceledBlockedRefreshes.Add(1)
+
+				// Cancel joined waiters and prove they return BEFORE gate releases leader.
+				for _, fn := range cancelFuncs {
+					fn()
+				}
+				for i := range nCancelWaiters {
+					select {
+					case res := <-cancelChs[i]:
+						if res.err == nil {
+							t.Fatalf("seed=%d round=%d: mid-canceled waiter %d succeeded with %q", seed, round, i, res.tok)
+						}
+					case <-time.After(2 * time.Second):
+						t.Fatalf("seed=%d round=%d: mid-canceled waiter %d blocked on leader", seed, round, i)
+					}
+				}
+				stats.midWaitCancels.Add(1)
+
+				// Join one live waiter and then release the leader.
+				liveRej := ""
+				if curTok != "" && rng.IntN(2) == 0 {
+					liveRej = curTok
+				}
+				liveCh := make(chan callResult, 1)
+				go func() {
+					tok, err := ad.accessToken(context.Background(), acct, liveRej)
+					liveCh <- callResult{tok, err}
+				}()
+				waitChan(t, joined, fmt.Sprintf("seed=%d round=%d live waiter join", seed, round))
+
+				close(gate)
+				for _, item := range []struct {
+					name string
+					rej  string
+					ch   chan callResult
+				}{
+					{"leader", leaderRej, leaderCh},
+					{"live waiter", liveRej, liveCh},
+				} {
+					select {
+					case res := <-item.ch:
+						if leaderOutcome == outcomeErr401 {
+							if coretest.Code(res.err) != wire.CloudErrorCodeNotSignedIn {
+								t.Fatalf("seed=%d round=%d: %s got (%q, %v), want NotSignedIn", seed, round, item.name, res.tok, res.err)
+							}
+						}
+						if res.err == nil {
+							if !tr.isIssued(res.tok) {
+								t.Fatalf("seed=%d round=%d: %s got non-issued token %q", seed, round, item.name, res.tok)
+							}
+							if item.rej != "" && res.tok == item.rej {
+								t.Fatalf("seed=%d round=%d: %s received rejected token %q", seed, round, item.name, res.tok)
+							}
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatalf("seed=%d round=%d: %s hung after gate closed", seed, round, item.name)
+					}
+				}
+				ad.onJoin = nil
+
+			case 2: // Pre-canceled callers never occupy acct.flight or trigger /oidc/token exchanges.
+				forceRefreshWindow(curTok, curExp)
+				before := tr.total.Load()
+				tr.setScript(nil, exchangeStep{outcome: outcomeOK})
+
+				n := 2 + rng.IntN(3)
+				var wg sync.WaitGroup
+				results := make([]callResult, n)
+				for i := range n {
+					rej := ""
+					if curTok != "" && rng.IntN(2) == 0 {
+						rej = curTok
+					}
+					wg.Add(1)
+					go func(idx int, rejected string) {
+						defer wg.Done()
+						var (
+							ctx    context.Context
+							cancel context.CancelFunc
+						)
+						if idx%2 == 0 {
+							ctx, cancel = context.WithCancel(context.Background())
+							cancel()
+						} else {
+							ctx, cancel = context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+							defer cancel()
+						}
+						tok, err := ad.accessToken(ctx, acct, rejected)
+						results[idx] = callResult{tok, err}
+					}(i, rej)
+				}
+				wg.Wait()
+				for i, res := range results {
+					if res.err == nil {
+						t.Fatalf("seed=%d round=%d: pre-canceled caller %d unexpectedly succeeded with %q", seed, round, i, res.tok)
+					}
+				}
+				if got := tr.total.Load(); got != before {
+					t.Fatalf("seed=%d round=%d: pre-canceled callers triggered %d exchanges, want 0", seed, round, got-before)
+				}
+				stats.preCanceledBlockedRefreshes.Add(1)
+
+			case 3: // Early-refresh error matrix: near-expiry 500 reuses, near-expiry 401 & expired 500 never reuse.
+				curTok, curExp = ensureToken(round)
+				sub := rng.IntN(3)
+				var outcome exchangeOutcome
+				switch sub {
+				case 0: // near-expiry + 500 -> must reuse curTok
+					delta := time.Duration(1+rng.IntN(240)) * time.Second
+					clk.set(curExp.Add(-refreshMargin + delta))
+					outcome = outcomeErr500
+				case 1: // near-expiry + 401 -> must return NotSignedIn, never reuse
+					delta := time.Duration(1+rng.IntN(240)) * time.Second
+					clk.set(curExp.Add(-refreshMargin + delta))
+					outcome = outcomeErr401
+				default: // expired + 500 -> must fail, never reuse expired token
+					delta := time.Duration(rng.IntN(60)) * time.Second
+					clk.set(curExp.Add(delta))
+					outcome = outcomeErr500
+				}
+
+				entered := make(chan struct{}, 1)
+				gate := make(chan struct{})
+				joined := make(chan struct{}, 8)
+				ad.onJoin = func() {
+					stats.joins.Add(1)
+					select {
+					case joined <- struct{}{}:
+					default:
+					}
+				}
+				tr.setScript(
+					[]exchangeStep{{outcome: outcome, gate: gate, entered: entered}},
+					exchangeStep{outcome: outcome},
+				)
+
+				n := 2 + rng.IntN(3)
+				chs := make([]chan callResult, n)
+				for i := range n {
+					chs[i] = make(chan callResult, 1)
+					go func(idx int) {
+						tok, err := ad.accessToken(context.Background(), acct, "")
+						chs[idx] <- callResult{tok, err}
+					}(i)
+				}
+				waitChan(t, entered, fmt.Sprintf("seed=%d round=%d matrix leader entry", seed, round))
+				waitChan(t, joined, fmt.Sprintf("seed=%d round=%d matrix waiter join", seed, round))
+				close(gate)
+
+				for i := range n {
+					select {
+					case res := <-chs[i]:
+						switch sub {
+						case 0:
+							if res.err != nil || res.tok != curTok {
+								t.Fatalf("seed=%d round=%d: near-expiry 500 caller %d = (%q, %v), want reuse %q", seed, round, i, res.tok, res.err, curTok)
+							}
+						case 1:
+							if coretest.Code(res.err) != wire.CloudErrorCodeNotSignedIn {
+								t.Fatalf("seed=%d round=%d: near-expiry 401 caller %d = (%q, %v), want NotSignedIn", seed, round, i, res.tok, res.err)
+							}
+						default:
+							if res.err == nil {
+								t.Fatalf("seed=%d round=%d: expired 500 caller %d unexpectedly reused %q", seed, round, i, res.tok)
+							}
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatalf("seed=%d round=%d: matrix caller %d hung", seed, round, i)
+					}
+				}
+				ad.onJoin = nil
+				switch sub {
+				case 0:
+					stats.earlyReuseOn500.Add(1)
+				case 1:
+					stats.notSignedInNoReuse.Add(1)
+				default:
+					stats.expiredNoReuseOn500.Add(1)
+				}
+
+			case 4: // Concurrent rejected-token eviction mixed with normal callers across clock regimes.
+				curTok, curExp = ensureToken(round)
+				switch rng.IntN(3) {
+				case 0: // fresh token: rejected caller must still evict it
+					clk.set(curExp.Add(-refreshMargin - 120*time.Second))
+				case 1: // near-expiry: rejected caller must prevent reuse of curTok
+					clk.set(curExp.Add(-refreshMargin + 60*time.Second))
+				default: // expired
+					clk.set(curExp.Add(10 * time.Second))
+				}
+
+				entered := make(chan struct{}, 1)
+				gate := make(chan struct{})
+				switch rng.IntN(3) {
+				case 0:
+					tr.setScript(
+						[]exchangeStep{{outcome: outcomeErr500, gate: gate, entered: entered}},
+						exchangeStep{outcome: outcomeOK, yield: true},
+					)
+				case 1:
+					tr.setScript(
+						[]exchangeStep{{outcome: outcomeOK, gate: gate, entered: entered}},
+						exchangeStep{outcome: outcomeOK, yield: true},
+					)
+				default:
+					tr.setScript(
+						[]exchangeStep{{outcome: outcomeErr401, gate: gate, entered: entered}},
+						exchangeStep{outcome: outcomeErr401},
+					)
+				}
+
+				n := 3 + rng.IntN(4)
+				rejs := make([]string, n)
+				preCanceled := make([]bool, n)
+				// Caller 0 is always a live caller rejecting curTok so a refresh is guaranteed.
+				rejs[0] = curTok
+				for i := 1; i < n; i++ {
+					if rng.IntN(2) == 0 {
+						rejs[i] = curTok
+					}
+					if i == n-1 && rng.IntN(2) == 0 {
+						preCanceled[i] = true
+					}
+				}
+				chs := make([]chan callResult, n)
+				for i := range n {
+					chs[i] = make(chan callResult, 1)
+					go func(idx int) {
+						ctx := context.Background()
+						if preCanceled[idx] {
+							var cancel context.CancelFunc
+							ctx, cancel = context.WithCancel(ctx)
+							cancel()
+						}
+						tok, err := ad.accessToken(ctx, acct, rejs[idx])
+						chs[idx] <- callResult{tok, err}
+					}(i)
+				}
+				waitChan(t, entered, fmt.Sprintf("seed=%d round=%d rejected-mix entry", seed, round))
+				runtime.Gosched()
+				close(gate)
+
+				for i := range n {
+					select {
+					case res := <-chs[i]:
+						if res.err == nil {
+							if !tr.isIssued(res.tok) {
+								t.Fatalf("seed=%d round=%d: caller %d got non-issued token %q", seed, round, i, res.tok)
+							}
+							if rejs[i] != "" {
+								if res.tok == rejs[i] {
+									t.Fatalf("seed=%d round=%d: caller %d got rejected token %q back", seed, round, i, res.tok)
+								}
+								stats.rejectedEvictions.Add(1)
+							}
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatalf("seed=%d round=%d: rejected-mix caller %d hung", seed, round, i)
+					}
+				}
+
+			default: // Unconstrained concurrent race storm with clock jumps and random cancellations.
+				steps := []time.Duration{0, 100 * time.Second, 750 * time.Second, 1100 * time.Second}
+				if curTok != "" && rng.IntN(3) == 0 {
+					clk.set(curExp.Add(-refreshMargin))
+				} else {
+					clk.advance(steps[rng.IntN(len(steps))])
+				}
+				outcomes := []exchangeOutcome{outcomeOK, outcomeErr500, outcomeErr401}
+				script := make([]exchangeStep, 3)
+				for i := range script {
+					script[i] = exchangeStep{outcome: outcomes[rng.IntN(len(outcomes))], yield: true}
+				}
+				tr.setScript(script, exchangeStep{outcome: outcomeOK, yield: true})
+
+				n := 4 + rng.IntN(3)
+				rejs := make([]string, n)
+				modes := make([]int, n) // 0=live, 1=pre-canceled, 2=cancel-mid-flight
+				for i := range n {
+					if curTok != "" && rng.IntN(3) == 0 {
+						rejs[i] = curTok
+					}
+					modes[i] = rng.IntN(3)
+				}
+				start := make(chan struct{})
+				chs := make([]chan callResult, n)
+				for i := range n {
+					chs[i] = make(chan callResult, 1)
+					go func(idx int) {
+						<-start
+						var (
+							ctx    context.Context
+							cancel context.CancelFunc
+						)
+						switch modes[idx] {
+						case 1:
+							ctx, cancel = context.WithCancel(context.Background())
+							cancel()
+						case 2:
+							ctx, cancel = context.WithCancel(context.Background())
+							go func() {
+								runtime.Gosched()
+								cancel()
+							}()
+						default:
+							ctx = context.Background()
+							cancel = func() {}
+						}
+						defer cancel()
+						tok, err := ad.accessToken(ctx, acct, rejs[idx])
+						chs[idx] <- callResult{tok, err}
+					}(i)
+				}
+				close(start)
+
+				for i := range n {
+					select {
+					case res := <-chs[i]:
+						if res.err == nil {
+							if !tr.isIssued(res.tok) {
+								t.Fatalf("seed=%d round=%d: burst caller %d got non-issued token %q", seed, round, i, res.tok)
+							}
+							if rejs[i] != "" && res.tok == rejs[i] {
+								t.Fatalf("seed=%d round=%d: burst caller %d got rejected token %q back", seed, round, i, res.tok)
+							}
+						}
+					case <-time.After(5 * time.Second):
+						t.Fatalf("seed=%d round=%d: burst caller %d hung", seed, round, i)
+					}
+				}
+			}
+
+			// End-of-round invariants (a) and (e).
+			tok, _, hasFlight := snapshotAccount(acct)
+			if hasFlight {
+				t.Fatalf("seed=%d round=%d (archetype=%d): acct.flight leaked non-nil", seed, round, archetype)
+			}
+			if got := tr.inFlight.Load(); got != 0 {
+				t.Fatalf("seed=%d round=%d (archetype=%d): in-flight exchanges = %d, want 0", seed, round, archetype, got)
+			}
+			if max := tr.maxInFlight.Load(); max > 1 {
+				t.Fatalf("seed=%d round=%d (archetype=%d): max concurrent exchanges = %d, want <= 1", seed, round, archetype, max)
+			}
+			if tok != "" && !tr.isIssued(tok) {
+				t.Fatalf("seed=%d round=%d (archetype=%d): cached unknown token %q", seed, round, archetype, tok)
+			}
+		}
+	}
+
+	// Anti-vacuity checks: verify every modeled transition actually executed across the seeded runs.
+	for _, check := range []struct {
+		name  string
+		count int64
+	}{
+		{"single-flight joins", stats.joins.Load()},
+		{"leader cancel recoveries", stats.leaderCancelRecoveries.Load()},
+		{"mid-wait cancellations", stats.midWaitCancels.Load()},
+		{"pre-canceled refresh skips", stats.preCanceledBlockedRefreshes.Load()},
+		{"rejected token evictions", stats.rejectedEvictions.Load()},
+		{"early-refresh 500 reuses", stats.earlyReuseOn500.Load()},
+		{"401 NotSignedIn non-reuses", stats.notSignedInNoReuse.Load()},
+		{"expired 500 non-reuses", stats.expiredNoReuseOn500.Load()},
+	} {
+		if check.count == 0 {
+			t.Errorf("anti-vacuity failure: %s never exercised across seeded runs", check.name)
+		}
 	}
 }

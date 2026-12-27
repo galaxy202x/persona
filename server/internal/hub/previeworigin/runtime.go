@@ -126,9 +126,10 @@ type originDeps struct {
 type OriginRuntime = originRuntime
 
 type originRuntime struct {
-	mu      sync.Mutex
-	codes   map[string]originCode
-	devices map[string]originDeviceEntry
+	mu        sync.Mutex
+	codes     map[string]originCode
+	devices   map[string]originDeviceEntry
+	revokeGen uint64
 
 	keysOnce   sync.Once
 	labelKey   []byte
@@ -273,7 +274,16 @@ func (rt *originRuntime) Keys(deps OriginDeps) (labelKey, sessionKey []byte, err
 			return
 		}
 		rt.labelKey = key
-		rt.sessionKey, _, rt.keysErr = deps.DeriveBoxKey("persona preview session v1", 32)
+		skey, sok, serr := deps.DeriveBoxKey("persona preview session v1", 32)
+		if serr != nil {
+			rt.keysErr = serr
+			return
+		}
+		if !sok || len(skey) != 32 {
+			rt.keysErr = errors.New("preview session key unavailable")
+			return
+		}
+		rt.sessionKey = skey
 	})
 	return rt.labelKey, rt.sessionKey, rt.keysErr
 }
@@ -298,8 +308,10 @@ func (rt *originRuntime) EffectivePort(deps OriginDeps) int {
 		return cfg.PreviewPort
 	}
 	if cfg.PreviewCertFile != "" {
-		if port := cfg.TLSPin(); port > 0 {
-			return port
+		if cfg.TLSPin != nil {
+			if port := cfg.TLSPin(); port > 0 {
+				return port
+			}
 		}
 		if p := portOfListen(cfg.PublicListen); p != "" {
 			if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
@@ -476,6 +488,7 @@ func (rt *originRuntime) RevokeDevice(id string) {
 	}
 	rt.mu.Lock()
 	delete(rt.devices, id)
+	rt.revokeGen++
 	rt.mu.Unlock()
 }
 
@@ -492,12 +505,16 @@ func (rt *originRuntime) DeviceValid(deps OriginDeps, ctx context.Context, devic
 	now := deps.Now()
 	rt.mu.Lock()
 	entry, hit := rt.devices[deviceID]
+	gen := rt.revokeGen
 	rt.mu.Unlock()
-	if hit && now.Sub(entry.checkedAt) < deviceCacheTTL {
-		if deps.IsDeviceRevoked(deviceID) {
-			return false, nil
+	if hit {
+		age := now.Sub(entry.checkedAt)
+		if age >= 0 && age < deviceCacheTTL {
+			if deps.IsDeviceRevoked(deviceID) {
+				return false, nil
+			}
+			return entry.active, nil
 		}
-		return entry.active, nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, deviceLookupWait)
 	hasStore, active, err := deps.CheckDeviceActive(lookupCtx, deviceID)
@@ -513,18 +530,38 @@ func (rt *originRuntime) DeviceValid(deps OriginDeps, ctx context.Context, devic
 		active = false
 	}
 	rt.mu.Lock()
-	if rt.devices == nil {
-		rt.devices = map[string]originDeviceEntry{}
-	}
-	if len(rt.devices) >= deviceCacheLimit {
-		for k, v := range rt.devices {
-			if now.Sub(v.checkedAt) >= deviceCacheTTL {
-				delete(rt.devices, k)
+	racedRevoke := active && rt.revokeGen != gen
+	if !racedRevoke {
+		if rt.devices == nil {
+			rt.devices = map[string]originDeviceEntry{}
+		}
+		if _, exists := rt.devices[deviceID]; !exists && len(rt.devices) >= deviceCacheLimit {
+			for k, v := range rt.devices {
+				age := now.Sub(v.checkedAt)
+				if age < 0 || age >= deviceCacheTTL {
+					delete(rt.devices, k)
+				}
+			}
+			if len(rt.devices) >= deviceCacheLimit {
+				var oldestKey string
+				var oldestAt time.Time
+				found := false
+				for k, v := range rt.devices {
+					if !found || v.checkedAt.Before(oldestAt) {
+						oldestKey, oldestAt, found = k, v.checkedAt, true
+					}
+				}
+				if found {
+					delete(rt.devices, oldestKey)
+				}
 			}
 		}
+		rt.devices[deviceID] = originDeviceEntry{active: active, checkedAt: now}
 	}
-	rt.devices[deviceID] = originDeviceEntry{active: active, checkedAt: now}
 	rt.mu.Unlock()
+	if racedRevoke && deps.IsDeviceRevoked(deviceID) {
+		return false, nil
+	}
 	return active, nil
 }
 

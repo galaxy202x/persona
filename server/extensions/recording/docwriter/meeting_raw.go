@@ -115,12 +115,42 @@ type TranscriptionInfo = transcriptionInfo
 
 type roomInfo struct {
 	Attendance string `json:"attendance,omitempty"`
-	State      string `json:"state"`
-	Problem    string `json:"problem,omitempty"`
-	MachineID  string `json:"machine_id,omitempty"`
-	SessionID  string `json:"session_id,omitempty"`
-	Started    bool   `json:"started,omitempty"`
+	// Told is the role the room was last told and ToldN how many role messages it got.
+	Told      string `json:"told,omitempty"`
+	ToldN     int    `json:"told_n,omitempty"`
+	State     string `json:"state"`
+	Problem   string `json:"problem,omitempty"`
+	MachineID string `json:"machine_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	// Pending: the room was, or is about to be, asked for and no answer is noted yet.
+	Pending    bool      `json:"pending,omitempty"`
+	StartingAt time.Time `json:"starting_at,omitzero"`
+	RetryAt    time.Time `json:"retry_at,omitzero"`
+	EndingAt   time.Time `json:"ending_at,omitzero"`
+	Started    bool      `json:"started,omitempty"`
+	Batching   int       `json:"batching,omitempty"`
+	Lean       roomLean  `json:"lean,omitzero"`
 }
+
+// roomLean is when the room last saw the topics and highlights so far, and its compactions (recordingwire.MeetingRoomLean).
+type roomLean struct {
+	ListsAt          time.Time `json:"lists_at,omitzero"`
+	ListsDue         bool      `json:"lists_due,omitempty"`
+	Tokens           int32     `json:"tokens,omitempty"`
+	TokensStale      int32     `json:"tokens_stale,omitempty"`
+	SpanAt           int       `json:"span_at,omitempty"`
+	CompactedAt      time.Time `json:"compacted_at,omitzero"`
+	Compactions      int       `json:"compactions,omitempty"`
+	CompactStartedAt time.Time `json:"compact_started_at,omitzero"`
+	CompactFed       int       `json:"compact_fed,omitempty"`
+	CompactSeen      time.Time `json:"compact_seen,omitzero"`
+	Attempts         int       `json:"attempts,omitempty"`
+	RetryAt          time.Time `json:"retry_at,omitzero"`
+	Never            bool      `json:"never,omitempty"`
+}
+
+// RoomLean is the exported alias of the room's bookkeeping.
+type RoomLean = roomLean
 
 type followupInfo struct {
 	MachineID string `json:"machine_id,omitempty"`
@@ -160,6 +190,7 @@ type transcriptionInfo struct {
 	FinalDone        float64       `json:"final_done,omitempty"`
 	Gaps             [][2]float64  `json:"gaps,omitempty"`
 	AudioGoneAt      time.Time     `json:"audio_gone_at,omitzero"`
+	ReleaseAudio     bool          `json:"release_audio,omitempty"` // set when the pass ends: the sweep deletes the audio once AudioDue
 	UsageSeconds     float64       `json:"usage_seconds,omitempty"`
 }
 

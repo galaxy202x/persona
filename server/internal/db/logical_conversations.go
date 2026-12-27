@@ -180,17 +180,22 @@ func (t logicalActivityTracker) best() time.Time {
 	return t.fallbackMax
 }
 
+const logicalPointSQL = `SELECT c.machine_id,c.session_id,c.epoch,c.history,c.projection_version,c.revision,c.deleted_at IS NOT NULL,
+	 coalesce(clear_floor.ordinal,0),clear_floor.seq_offset,clear_floor.updated_at,
+	 root_item.ts,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
+	 FROM (SELECT $1::text AS machine_id, $2::text AS session_id
+	       UNION
+	       SELECT logical_machine,logical_session FROM conversation_segments
+	       WHERE machine_id=$1 AND session_id=$2) candidates
+	 JOIN logical_conversations c USING (machine_id,session_id) ` + logicalClearFloorJoin + logicalRootActivityJoins
+
 // A physical alias is resolved only inside the manager. It grants no caller authority.
 func readLogicalConversation(ctx context.Context, q conversationQuerier, machine, session string) (*LogicalConversation, error) {
 	c := &LogicalConversation{}
 	var activity logicalActivityTracker
 	var rootItemTS *string
 	var rootHistUpd, rootNsUpd, rootSeenAt, rootUserMsgAt *time.Time
-	err := q.QueryRow(ctx, `SELECT c.machine_id,c.session_id,c.epoch,c.history,c.projection_version,c.revision,c.deleted_at IS NOT NULL,
-	 coalesce(clear_floor.ordinal,0),clear_floor.seq_offset,clear_floor.updated_at,
-	 root_item.ts,root_hist.updated_at,root_ns.updated_at,root_sv.seen_at,root_sv.last_user_msg_at
-	 FROM logical_conversations c `+logicalClearFloorJoin+logicalRootActivityJoins+` WHERE (c.machine_id=$1 AND c.session_id=$2) OR EXISTS
-	 (SELECT 1 FROM conversation_segments s WHERE s.logical_machine=c.machine_id AND s.logical_session=c.session_id AND s.machine_id=$1 AND s.session_id=$2)`, machine, session).
+	err := q.QueryRow(ctx, logicalPointSQL, machine, session).
 		Scan(&c.MachineID, &c.SessionID, &c.Epoch, &c.History, &c.ProjectionVersion, &c.Revision, &c.Deleted, &c.ClearFloorOrdinal, &c.ClearFloorSeq, &c.ClearFloorAt,
 			&rootItemTS, &rootHistUpd, &rootNsUpd, &rootSeenAt, &rootUserMsgAt)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -1147,16 +1152,17 @@ func (d *DB) observeConversationSource(ctx context.Context, machine, session, hi
 			_, err = tx.Exec(ctx, `UPDATE conversation_segments SET source_history=$3 WHERE machine_id=$1 AND session_id=$2`, machine, session, history)
 			return err
 		}
-		if old != "" && state != "abandoned" && state != "prepared" {
-			if err := invalidateReactionsTx(ctx, tx, c.MachineID, c.SessionID, nil, false); err != nil {
-				return err
-			}
+		rotate := old != "" && state != "abandoned" && state != "prepared"
+		if rotate {
 			if _, err = tx.Exec(ctx, `UPDATE logical_conversations SET projection_version=projection_version+1,revision=revision+1,history='logical:'||md5(history||$3||$4||(projection_version+1)::text) WHERE machine_id=$1 AND session_id=$2`, c.MachineID, c.SessionID, id, history); err != nil {
 				return err
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE conversation_segments SET source_history=$3 WHERE machine_id=$1 AND session_id=$2`, machine, session, history)
-		return err
+		if err != nil || !rotate {
+			return err
+		}
+		return reconcileReactionsTx(ctx, tx, machine, session, nil)
 	})
 }
 

@@ -803,7 +803,12 @@ func TestUpdateSearchIndexReadsEveryFileSearched(t *testing.T) {
 				t.Fatal("not ready after an update that finished")
 			}
 			holds := indexHolds(t, e.Store.Dir)
-			for _, not := range []string{"recordings/" + recID + "/meta.json", "recordings/" + recID + "/transcript.md", "moments/posts/m1.json"} {
+			for _, name := range []string{"recordings/" + recID + "/meta.json", "recordings/" + recID + "/transcript.md"} {
+				if _, ok := holds[name]; !ok {
+					t.Errorf("missing committed recording %s", name)
+				}
+			}
+			for _, not := range []string{"moments/posts/m1.json"} {
 				if _, ok := holds[not]; ok {
 					t.Errorf("%s is in the index; no search reads it from disk", not)
 				}

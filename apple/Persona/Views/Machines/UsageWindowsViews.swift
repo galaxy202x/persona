@@ -186,11 +186,13 @@ nonisolated struct UsageProtectZone: Shape {
     }
 }
 
-/// One account, window by window: its name and the sample's age, plan and sources, what the gateway could not read,
-/// then a row per window (length, used, pace, reset, bar).
+/// One account, window by window: its name and the sample's age, plan and sources, how it is used now (#34632), what the
+/// gateway could not read, then a row per window (length, used, pace, reset, bar).
 struct UsageAccountBlock: View {
     var account: UsageAccount
     var now: Date
+    /// How many accounts in this provider card carry a `use` reading; a lone standby account stays quiet.
+    var accountsWithUse: Int = 0
 
     var body: some View {
         #if DEBUG || PERF_SIGNPOST
@@ -200,6 +202,7 @@ struct UsageAccountBlock: View {
         let from = UsageWindows.sourceNames(a)
         let plan = UsageWindows.planNote(a)
         let problem = UsageWindows.problemText(a)
+        let useLine = UsageWindows.accountUseLine(a.use, accountsWithUse: accountsWithUse, now: now)
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             VStack(alignment: .leading, spacing: Theme.Space.xxs) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -212,6 +215,9 @@ struct UsageAccountBlock: View {
                 if !note.isEmpty {
                     Text(note).font(Theme.Font.label).foregroundStyle(Color.secondary).lineLimit(1)
                         .accessibilityLabel(from.isEmpty ? note : Self.sourceLabel(plan: plan, from: from))
+                }
+                if let useLine {
+                    UsageAccountUseRow(line: useLine)
                 }
                 if !problem.isEmpty {
                     Text(problem).font(Theme.Font.label).foregroundStyle(Theme.cautionText).fixedSize(horizontal: false, vertical: true)
@@ -227,6 +233,36 @@ struct UsageAccountBlock: View {
     static func sourceLabel(plan: String, from: [String]) -> String {
         let names = from.joined(separator: "、")
         return plan.isEmpty ? String(localized: "Source: \(names)") : String(localized: "\(plan), source: \(names)")
+    }
+}
+
+/// The current-use line under an Antigravity account (#34632): a decorative dot in the state's tone followed by
+/// plain-language status text, matching the web and Android rows. The dot carries no accessibility label; the text
+/// is the whole label. The text may wrap so a large-font reset time is never clipped.
+struct UsageAccountUseRow: View {
+    let line: UsageWindows.UseLine
+
+    var body: some View {
+        HStack(alignment: .center, spacing: Theme.Space.s) {
+            Circle()
+                .fill(Self.dotColor(line.tone))
+                .scaledFrame(width: Theme.Size.dotS, height: Theme.Size.dotS)
+                .accessibilityHidden(true)
+            Text(line.text)
+                .font(Theme.Font.label)
+                .foregroundStyle(Color.secondary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private static func dotColor(_ tone: UsageWindows.UseTone) -> Color {
+        switch tone {
+        case .active: Theme.positive
+        case .cooling: Theme.caution
+        case .standby: Color.secondary
+        }
     }
 }
 
@@ -287,10 +323,12 @@ struct UsageProviderCard: View {
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             LazyVStack(alignment: .leading, spacing: Theme.Space.m) {
+                // How many accounts carry a current-use reading decides whether a lone standby account stays quiet (#34632).
+                let accountsWithUse = group.accounts.filter { $0.use != nil }.count
                 ForEach(group.accounts) { account in
                     VStack(alignment: .leading, spacing: Theme.Space.m) {
                         if account.id != group.accounts.first?.id { Divider() }
-                        UsageAccountBlock(account: account, now: now)
+                        UsageAccountBlock(account: account, now: now, accountsWithUse: accountsWithUse)
                     }
                 }
             }

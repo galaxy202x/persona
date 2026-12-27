@@ -25,6 +25,7 @@ import {
   openDays,
   parseDayKey,
   slotAt,
+  startOfDay,
   startOfWeek,
   stepAnchor,
   todoEntry,
@@ -278,6 +279,23 @@ describe("to-dos on the calendar (#2029)", () => {
     expect(dayKey(at(9, 23, 59))).toBe("2026-11-09");
     expect(parseDayKey("2026-11-09")).toBe(at(9, 0));
     expect(parseDayKey("nope")).toBeUndefined();
+    expect(parseDayKey("2026-02-31")).toBeUndefined();
+    expect(parseDayKey("2025-02-29")).toBeUndefined();
+    expect(parseDayKey("2026-13-01")).toBeUndefined();
+    expect(parseDayKey("2026-00-10")).toBeUndefined();
+    expect(parseDayKey("2024-02-29")).toBe(new Date(2024, 1, 29).getTime());
+
+    // Early 4-digit years (0000..0099) must not shift into 1900..1999 across parseDayKey and calendar helpers.
+    const early = parseDayKey("0050-01-01");
+    expect(early).toBeDefined();
+    expect(dayKey(early!)).toBe("0050-01-01");
+    expect(dayKey(startOfDay(early!))).toBe("0050-01-01");
+    expect(dayKey(addDays(early!, 1))).toBe("0050-01-02");
+    expect(dayKey(stepAnchor(early!, "month", 1))).toBe("0050-02-01");
+    expect(dayKey(yearMonths(early!)[0])).toBe("0050-01-01");
+    expect(dayKey(parseDayKey("0000-02-29")!)).toBe("0000-02-29");
+    expect(todoEntry(todo("bad-date", { due_date: "2026-02-31" }))).toBeUndefined();
+    expect(undatedCount([todo("bad-date", { due_date: "2026-02-31" })])).toBe(1);
   });
 });
 

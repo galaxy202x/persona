@@ -2,6 +2,7 @@ package persona.core.domain.sort
 
 import persona.core.contracts.AgentState
 import persona.core.contracts.Session
+import persona.core.contracts.api.AgentWorkspace
 import persona.core.contracts.parseTime
 import java.time.Instant
 
@@ -100,7 +101,9 @@ val Session.hasErrorOrBlock: Boolean
  * Whether [s] is a result: every condition holds and every word is in one of its [searchFields] (case aside). [pinned] and
  * [machineName] are what the list knows of it; [now] dates `since:`. With [words] false the hub matched the words already.
  */
-fun AgentQuery.admits(s: Session, pinned: Boolean, machineName: String?, now: Instant, words: Boolean = true): Boolean {
+fun AgentQuery.admits(
+    s: Session, pinned: Boolean, machineName: String?, now: Instant, words: Boolean = true, workspace: AgentWorkspace? = null,
+): Boolean {
     if (pinnedOnly && !pinned) return false
     if (errorsOnly && !s.hasErrorOrBlock) return false
     if (machines.isNotEmpty()) {
@@ -110,7 +113,7 @@ fun AgentQuery.admits(s: Session, pinned: Boolean, machineName: String?, now: In
     if (projects.isNotEmpty()) {
         val project = s.projectName.lowercase()
         val cwd = s.cwd.lowercase()
-        if (!projects.all { it in project || it in cwd }) return false
+        if (!projects.all { it in project || it in cwd || workspace?.matchesProject(it) == true }) return false
     }
     if (agents.isNotEmpty()) {
         val id = s.harnessId.lowercase()
@@ -128,5 +131,16 @@ fun AgentQuery.admits(s: Session, pinned: Boolean, machineName: String?, now: In
     }
     if (!words || terms.isEmpty()) return true
     val fields = s.searchFields.filterNotNull()
-    return terms.all { term -> fields.any { it.contains(term, ignoreCase = true) } }
+    return terms.all { term -> fields.any { it.contains(term, ignoreCase = true) } || workspace?.matchesName(term) == true }
 }
+
+private fun AgentWorkspace.matchesProject(term: String): Boolean =
+    projectName?.contains(term, ignoreCase = true) == true || projectGroupName?.contains(term, ignoreCase = true) == true
+
+private fun AgentWorkspace.matchesName(term: String): Boolean = matchesProject(term) || title.contains(term, ignoreCase = true)
+
+/** Session-only conditions cannot match a workspace with no sessions. */
+internal fun AgentQuery.matchesWorkspace(row: AgentWorkspace): Boolean =
+    conditions.isEmpty() && terms.isNotEmpty() && row.groupedProject != null && terms.all {
+        row.matchesName(it) || row.cwd.contains(it, ignoreCase = true) || row.branch?.contains(it, ignoreCase = true) == true
+    }

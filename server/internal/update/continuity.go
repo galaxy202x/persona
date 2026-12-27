@@ -25,7 +25,7 @@ func (b Build) stableReleasePrefix() (version, bool) {
 		return version{}, false
 	}
 	v, ok := releaseIn(b.Version)
-	if !ok || v.pre != "" {
+	if !ok || !isCanonicalStableVersion(v) {
 		return version{}, false
 	}
 	return v, true
@@ -177,9 +177,21 @@ func ParseReleasePins(specs []string) ([]releasePin, error) {
 	return pins, nil
 }
 
+func isCanonicalStableVersion(v version) bool {
+	if v.pre != "" {
+		return false
+	}
+	for _, seg := range v.n {
+		if len(seg) > 1 && seg[0] == '0' {
+			return false
+		}
+	}
+	return true
+}
+
 func parseStableReleaseVersion(s string) (version, error) {
 	v, ok := parseVersion(s)
-	if !ok || v.pre != "" {
+	if !ok || !isCanonicalStableVersion(v) {
 		return version{}, fmt.Errorf("not a stable release version %q", s)
 	}
 	return v, nil
@@ -262,8 +274,8 @@ func (b Build) pinContinuityAllows(m *Manifest, commit string) bool {
 	if !ok {
 		return false
 	}
-	candidate, ok := parseVersion(m.Version)
-	if !ok || candidate.pre != "" || !running.less(candidate) {
+	candidate, err := parseStableReleaseVersion(m.Version)
+	if err != nil || !running.less(candidate) {
 		return false
 	}
 	if b.Number <= 0 || m.Build <= b.Number || !fullCommitID(m.Commit) || !fullCommitID(commit) {
@@ -274,11 +286,11 @@ func (b Build) pinContinuityAllows(m *Manifest, commit string) bool {
 	seenVersions := map[string]bool{}
 	matched := false
 	for _, pin := range m.Supersedes {
-		pv, ok := parseVersion(pin.Version)
-		if !ok || pv.pre != "" || !pv.less(candidate) {
+		pv, err := parseStableReleaseVersion(pin.Version)
+		if err != nil || !pv.less(candidate) {
 			return false
 		}
-		if !fullCommitID(pin.Commit) {
+		if !fullCommitID(pin.Commit) || strings.EqualFold(pin.Commit, m.Commit) {
 			return false
 		}
 		pinKey := strings.ToLower(pin.Commit)

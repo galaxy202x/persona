@@ -31,38 +31,70 @@ export { buildAgentFacets } from "./agent-chatlist-filter";
 export const conditionValue = (value: string): boolean => value !== "" && !/\s/.test(value);
 
 // The parser's operator aliases (agent-chatlist-filter.ts), shared by the menu's reads, toggles and drops.
-const CONDITION_KEYS: Record<string, string[]> = {
-  machine: ["machine", "host"],
-  project: ["project", "repo", "cwd", "path"],
-  harness: ["harness", "agent", "launcher"],
-  state: ["state", "status"],
-  since: ["since", "after", "updated"],
+const CANONICAL_KEY: Record<string, string> = {
+  machine: "machine",
+  host: "machine",
+  project: "project",
+  repo: "project",
+  cwd: "project",
+  path: "project",
+  harness: "harness",
+  agent: "harness",
+  launcher: "harness",
+  model: "model",
+  state: "state",
+  status: "state",
+  since: "since",
+  after: "since",
+  updated: "since",
+  is: "is",
 };
-const conditionKeys = (key: string) => CONDITION_KEYS[key] ?? [key];
+const canonicalKey = (key: string) => CANONICAL_KEY[key.toLowerCase()] ?? key.toLowerCase();
+
+function parseConditionToken(token: string): { key: string; value: string } | undefined {
+  const parsed = parseSearchQuery(token);
+  if (parsed.terms.length > 0) return undefined;
+  const value = token.slice(token.indexOf(":") + 1);
+  if (parsed.machines.length) return { key: "machine", value };
+  if (parsed.projects.length) return { key: "project", value };
+  if (parsed.harnesses.length) return { key: "harness", value };
+  if (parsed.models.length) return { key: "model", value };
+  if (parsed.states.length) return { key: "state", value: parsed.states[0] };
+  if (parsed.since) return { key: "since", value: parsed.since };
+  if (parsed.pinned) return { key: "is", value: "pinned" };
+  if (parsed.hasErrors) return { key: "is", value: "error" };
+  if (parsed.archived) return { key: "is", value: "archived" };
+  return undefined;
+}
 
 /** The values the query holds for an operator, as typed (`machine:box` → "box" for "machine"). */
 export function conditionValues(query: string, key: string): string[] {
-  const prefixes = conditionKeys(key).map((k) => `${k}:`);
-  return words(query).filter((w) => prefixes.some((p) => w.toLowerCase().startsWith(p) && w.length > p.length)).map((w) => {
-    const value = w.slice(w.indexOf(":") + 1);
-    return key === "is" && value.toLowerCase() === "pin" ? "pinned" : value;
-  });
+  const want = canonicalKey(key);
+  return words(query)
+    .map(parseConditionToken)
+    .filter((cond): cond is { key: string; value: string } => cond?.key === want)
+    .map((cond) => cond.value);
 }
 
 /** The query with `key:value` added, or taken out where it was; `only`: the one value its operator has (`since:`). */
 export function toggleCondition(query: string, key: string, value: string, only = false): string {
-  const tokens = conditionKeys(key).map((k) => `${k}:${value}`.toLowerCase());
-  if (key === "is" && value === "pinned") tokens.push("is:pin");
-  const had = words(query).some((w) => tokens.includes(w.toLowerCase()));
-  const kept = words(query).filter((w) => !tokens.includes(w.toLowerCase()) &&
-    !(only && conditionKeys(key).some((k) => w.toLowerCase().startsWith(`${k}:`))));
+  const target = parseConditionToken(`${key}:${value}`) ?? { key: canonicalKey(key), value };
+  const targetLow = target.value.toLowerCase();
+  const matches = (w: string) => {
+    const cond = parseConditionToken(w);
+    return cond !== undefined && cond.key === target.key && cond.value.toLowerCase() === targetLow;
+  };
+  const all = words(query);
+  const had = all.some(matches);
+  const kept = all.filter((w) => !matches(w) && !(only && parseConditionToken(w)?.key === target.key));
   return [...kept, ...(had ? [] : [`${key}:${value}`])].join(" ");
 }
 
 /** The query without an operator's values, or without every operator (the words stay). */
 export function dropConditions(query: string, key?: string): string {
   if (!key) return parseSearchQuery(query).terms.join(" ");
-  return words(query).filter((w) => !conditionKeys(key).some((k) => w.toLowerCase().startsWith(`${k}:`))).join(" ");
+  const drop = canonicalKey(key);
+  return words(query).filter((w) => parseConditionToken(w)?.key !== drop).join(" ");
 }
 
 /** How ⌘K ranks an Agent session (#6589). */

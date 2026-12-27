@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 var reValidGCPProjectID = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{2,62}$`)
@@ -260,39 +262,11 @@ type encryptedEnvelope struct {
 	CT      string `json:"ct"`
 }
 
-func atomicWriteFile0600(path, tmpPrefix string, data []byte) error {
+func atomicWriteFile0600(path string, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), tmpPrefix)
-	if err != nil {
-		return err
-	}
-	tmpName := f.Name()
-	defer os.Remove(tmpName)
-	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return pluginkit.WriteFileAtomic(path, data, 0o600)
 }
 
 func sealEnvelope(key, salt, plaintext []byte, aad string) ([]byte, error) {
@@ -382,7 +356,7 @@ func (v *clientVault) ensureMasterKey() ([]byte, error) {
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
 	}
-	if err := atomicWriteFile0600(v.keyPath, ".oauth-client-key-*", key); err != nil {
+	if err := atomicWriteFile0600(v.keyPath, key); err != nil {
 		return nil, err
 	}
 	return key, nil
@@ -427,7 +401,7 @@ func (v *clientVault) save(creds oauthClientCreds) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile0600(v.path, ".oauth-client-*", data)
+	return atomicWriteFile0600(v.path, data)
 }
 
 func (v *clientVault) load() (oauthClientCreds, bool, error) {
@@ -516,7 +490,7 @@ func (v *tokenVault) save(refreshToken string) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile0600(v.path, ".oauth-token-*", data)
+	return atomicWriteFile0600(v.path, data)
 }
 
 func (v *tokenVault) load() (string, error) {

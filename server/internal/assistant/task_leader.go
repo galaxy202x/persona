@@ -70,6 +70,11 @@ func (t PlanTask) linkSource() (source, via string) {
 func (s *Service) linkPlanAgent(ctx context.Context, t PlanTask, mid, sid string, allowDone bool) error {
 	source, via := t.linkSource()
 	mode := todoAgentLinkMode{allowDone: allowDone, planID: t.planID, handedOver: t.handedOver}
+	if t.deferredStart != nil {
+		mode.linkedAt = &t.deferredStart.linkedAt
+	} else {
+		mode.replacement = taskapp.NewReplacement(t.stopped)
+	}
 	if ls, ok := s.store().(planTaskSettlementStore); ok && t.planID != "" {
 		mode.storeLink = func(now time.Time) ([]string, error) {
 			return ls.LinkTodoAgentForPlanTask(ctx, t.TodoID, mid, sid, t.Title, t.Cwd, t.startedAgent, "", source, via, allowDone, now, t.planID, t.planIndex, t.startAttempt.KeyString(), t.run)
@@ -455,7 +460,7 @@ func (s *Service) escalateLeaderSignalAs(ctx context.Context, g superviseSignal,
 			short(sid), g.Kind, clip(oneLine(g.Detail), 300)), "leader-unconfirmed@"
 	}
 	return superviseSignal{Todo: g.Todo, Kind: sigDecide, To: up, Key: key + g.Todo + "@" + g.Kind + "@" + g.Key,
-		Detail: why, At: g.At, Unreachable: true}
+		Detail: why, At: g.At, Unreachable: true, Rewound: g.Rewound, Untold: g.Untold}
 }
 
 // leaderRoute says where signal g of a task goes when its supervisor is a leader agent: handled false for any other
@@ -856,7 +861,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	if a.Findings != nil {
 		return "", errors.New("record findings_review with verdict findings before changing task state")
 	}
-	if t.DoneAt != nil && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser) {
+	if t.DoneAt != nil && !t.followUpStartFailed() && (a.Verdict == reviewRework || a.Verdict == reviewNeedsUser) {
 		return "", fmt.Errorf("task %s is done already (%s): hand out a new worker for what is left", t.ID, cmp.Or(t.DoneReason, "closed"))
 	}
 	var stillStopped func() bool
@@ -878,7 +883,7 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 				return "", err
 			}
 		}
-		if t.DoneAt == nil {
+		if t.DoneAt == nil || t.followUpStartFailed() {
 			var gapErr error
 			if acceptedGaps, gapErr = s.acceptedGapError(ctx, t, a.Checks, a.Note, a.Reason, s.acceptanceGapDisposition(doneWhenOf(t), "", "")); gapErr != nil {
 				return "", gapErr
@@ -921,10 +926,9 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	var criteriaErr, findingErr, autoReviewErr, resumedErr error
 	var autoDisposition *assistantwire.AutoReviewDisposition
 	var delivery *reviewDelivery
-	var readonly bool
 	if verdict == reviewAccepted {
 		var err error
-		if readonly, err = s.readonlyStage(ctx, t.ID); err != nil {
+		if _, err = s.readonlyReportStage(ctx, t.ID); err != nil {
 			return "", err
 		}
 		if delivery, err = s.qualifyDelivery(ctx, t); err != nil {
@@ -946,15 +950,15 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 	staleWorkersGone := false
 	if verdict == reviewCancelled {
 		cancelCheckedAgents, cancelWorkersGone = s.checkStaleInvestigationCancelWorkers(ctx, t)
-	} else if verdict == reviewAccepted && t.DoneAt == nil {
+	} else if verdict == reviewAccepted && (t.DoneAt == nil || t.followUpStartFailed()) {
 		staleCheckedAgents, staleWorkersGone = s.probeConfirmedStaleWorkers(ctx, t)
 	}
 	var curOpen bool
 	var guard func(Todo) bool
 	if verdict == reviewAccepted || verdict == reviewCancelled {
 		guard = func(cur Todo) bool {
-			if curOpen = cur.DoneAt == nil; curOpen && verdict == reviewAccepted {
-				if findingErr = cur.requireMatterReport(readonly); findingErr == nil {
+			if curOpen = cur.DoneAt == nil || cur.followUpStartFailed(); curOpen && verdict == reviewAccepted {
+				if findingErr = s.requireMatterReport(ctx, cur); findingErr == nil {
 					findingErr = deliveryHoldAcceptError(cur, "", false, false, true, note, a.Reason)
 				}
 				if findingErr == nil {

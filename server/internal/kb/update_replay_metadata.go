@@ -59,7 +59,7 @@ func searchableReplayText(path string, raw []byte) []byte {
 	switch {
 	case filepath.Ext(path) == ".json":
 		return withoutReplayMetadata(raw)
-	case filepath.Base(path) == "log.md" && bytes.Contains(raw, []byte(replayLogMarker)):
+	case (filepath.Base(path) == "log.md" || isProjectLogShardPath(path)) && bytes.Contains(raw, []byte(replayLogMarker)):
 		lines := strings.Split(string(raw), "\n")
 		for index, line := range lines {
 			lines[index] = withoutReplayLogMarker(line)

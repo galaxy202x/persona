@@ -65,6 +65,13 @@
     { "name": "workflow_state_rework", "value": "返工中" },
     { "name": "workflow_state_running", "value": "运行中" },
     { "name": "workflow_status_blocked", "value": "已阻塞" },
-    { "name": "workflow_verify_summary", "value": "验证汇总" }
+    { "name": "workflow_verify_summary", "value": "验证汇总" },
+    { "name": "workflow_state_blocked", "value": "编排受阻" },
+    { "name": "workflow_state_receipt_missing", "value": "已停止，未收到回执" },
+    { "name": "workflow_state_interrupted", "value": "已中断" },
+    { "name": "workflow_state_usage_limit", "value": "用量受限" },
+    { "name": "workflow_state_failed", "value": "未启动" },
+    { "name": "workflow_state_task_waiting", "value": "等待外部事项" },
+    { "name": "workflow_state_closed", "value": "已结束" }
   ]
 }

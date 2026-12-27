@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -509,7 +510,51 @@ func (a *App) pluginDir(name, version string) string {
 const (
 	maxPackage      = 64 << 20
 	maxPackageFiles = 5000
+	// maxPackageDecompressed bounds every byte the gzip reader hands to tar: the
+	// declared file content (maxPackage) plus tar headers, PAX records and 512-byte
+	// block padding. A small compressed archive can otherwise expand to gigabytes
+	// of metadata or zero blocks and exhaust memory.
+	maxPackageDecompressed = maxPackage + 32<<20
 )
+
+var (
+	errPackageDownloadTooLarge     = errors.New("the plugin package exceeds the download size limit")
+	errPackageDecompressedTooLarge = errors.New("the plugin package exceeds decompressed size limit")
+)
+
+// decompressedLimit is the total decompressed-byte budget extract enforces. It is
+// a variable (not a const) only so tests can exercise the budget with a small
+// threshold; production always uses maxPackageDecompressed.
+var decompressedLimit int64 = maxPackageDecompressed
+
+// byteBudgetReader is an io.Reader that fails once more than limit bytes are read.
+// Unlike io.LimitReader it does not end the stream silently at the cutoff, so an
+// over-limit archive is reported as a hard failure instead of a clean EOF.
+type byteBudgetReader struct {
+	r     io.Reader
+	limit int64
+	read  int64
+	err   error
+}
+
+func (b *byteBudgetReader) Read(p []byte) (int, error) {
+	if b.read > b.limit {
+		return 0, b.err
+	}
+	allow := b.limit + 1 - b.read
+	if allow <= 0 {
+		return 0, b.err
+	}
+	if int64(len(p)) > allow {
+		p = p[:allow]
+	}
+	n, err := b.r.Read(p)
+	b.read += int64(n)
+	if b.read > b.limit {
+		return n, b.err
+	}
+	return n, err
+}
 
 // download fetches and unpacks a plugin's package, answering its skills' names (nil: it has no package).
 func (a *App) download(ctx context.Context, p pluginDetail) ([]string, error) {
@@ -535,7 +580,8 @@ func (a *App) download(ctx context.Context, p pluginDetail) ([]string, error) {
 	}
 	tmp := dest + ".partial"
 	_ = os.RemoveAll(tmp)
-	if err := extract(io.LimitReader(resp.Body, maxPackage+1), tmp); err != nil {
+	bodyReader := &byteBudgetReader{r: resp.Body, limit: maxPackage, err: errPackageDownloadTooLarge}
+	if err := extract(bodyReader, tmp); err != nil {
 		_ = os.RemoveAll(tmp)
 		return nil, err
 	}
@@ -546,14 +592,52 @@ func (a *App) download(ctx context.Context, p pluginDetail) ([]string, error) {
 	return skillNames(dest), nil
 }
 
-// extract unpacks a .tar.gz into dir: regular files and directories only, every path inside dir, bounded.
+// validateTarName rejects bytes that are ambiguous or dangerous in a path before
+// it is cleaned: NUL and other ASCII control characters can split or inject names,
+// and a backslash is a separator on other platforms and must never be accepted here.
+func validateTarName(raw string) error {
+	for i := 0; i < len(raw); i++ {
+		if c := raw[i]; c < 0x20 || c == 0x7f || c == '\\' {
+			return fmt.Errorf("refusing an invalid path in the plugin package: %q", raw)
+		}
+	}
+	return nil
+}
+
+// ensureNotSymlinked rejects any existing component below root that is a symbolic
+// link. Extraction creates only real directories and files, so a link planted in the
+// destination must not be followed to write outside root.
+func ensureNotSymlinked(root, rel string) error {
+	cur := root
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("refusing to write through a symlink in the plugin package: %s", rel)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// extract unpacks a .tar.gz into dir: regular files and directories only, every
+// path inside dir, bounded both on compressed input and total decompressed bytes.
 func extract(r io.Reader, dir string) error {
 	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return fmt.Errorf("the plugin package is not a .tar.gz: %v", err)
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	bounded := &byteBudgetReader{r: gz, limit: decompressedLimit, err: errPackageDecompressedTooLarge}
+	tr := tar.NewReader(bounded)
 	var total int64
 	for files := 0; ; files++ {
 		h, err := tr.Next()
@@ -566,13 +650,41 @@ func extract(r io.Reader, dir string) error {
 		if files >= maxPackageFiles {
 			return errors.New("the plugin package has too many files")
 		}
+		if err := validateTarName(h.Name); err != nil {
+			return err
+		}
 		name := filepath.Clean(h.Name)
-		if filepath.IsAbs(name) || name == ".." || strings.HasPrefix(name, ".."+string(filepath.Separator)) {
+		lexicallyInside := !filepath.IsAbs(name) && name != ".." &&
+			!strings.HasPrefix(name, ".."+string(filepath.Separator))
+		target, err := pluginkit.JoinUnder(dir, name)
+		if err != nil {
+			// Only a path that is lexically inside dir but stopped by a planted
+			// symlink should use the extraction-specific wording. For an
+			// absolute or ".."-climbing name, do not walk it against dir.
+			if lexicallyInside {
+				if symErr := ensureNotSymlinked(dir, name); symErr != nil {
+					return symErr
+				}
+			}
 			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
 		}
-		target := filepath.Join(dir, name)
+		// Derive the symlink-walk path from the exact target JoinUnder
+		// validated, so it cannot disagree with the path actually opened even
+		// if separator normalization changes the spelling of name.
+		absDir, absErr := filepath.Abs(dir)
+		if absErr != nil {
+			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
+		}
+		rel, relErr := filepath.Rel(absDir, target)
+		if relErr != nil || rel == ".." ||
+			strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return fmt.Errorf("refusing a path outside the package: %s", h.Name)
+		}
 		switch h.Typeflag {
 		case tar.TypeDir:
+			if err := ensureNotSymlinked(dir, rel); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
@@ -584,6 +696,9 @@ func extract(r io.Reader, dir string) error {
 				return errors.New("the plugin package is too large")
 			}
 			total += h.Size
+			if err := ensureNotSymlinked(dir, rel); err != nil {
+				return err
+			}
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
@@ -591,12 +706,18 @@ func extract(r io.Reader, dir string) error {
 			if err != nil {
 				return err
 			}
-			_, err = io.Copy(f, io.LimitReader(tr, h.Size))
-			if cerr := f.Close(); err == nil {
-				err = cerr
+			// Read one byte past h.Size so an entry whose payload overruns its
+			// declared size is detected instead of being silently truncated.
+			n, copyErr := io.Copy(f, io.LimitReader(tr, h.Size+1))
+			closeErr := f.Close()
+			if copyErr != nil {
+				return copyErr
 			}
-			if err != nil {
-				return err
+			if closeErr != nil {
+				return closeErr
+			}
+			if n != h.Size {
+				return fmt.Errorf("the plugin package file %q is truncated or oversized: wrote %d of %d bytes", h.Name, n, h.Size)
 			}
 		case tar.TypeXGlobalHeader, tar.TypeXHeader:
 		default:
@@ -751,7 +872,7 @@ func (a *App) pluginSkill(ctx context.Context, args toolArgs) (wire.ConnectorCal
 	read := "SKILL.md"
 	if args.File != "" {
 		read = filepath.Clean(args.File)
-		if filepath.IsAbs(read) || read == ".." || strings.HasPrefix(read, ".."+string(filepath.Separator)) {
+		if _, err := pluginkit.JoinUnder(dir, read); err != nil {
 			return wire.ConnectorCallResult{}, errors.New("file must be inside the skill's directory")
 		}
 	}

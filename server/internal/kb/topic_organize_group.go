@@ -366,6 +366,7 @@ func (e *Engine) putBackGroup(t *Topic, u topicUndo, index int) ([]TopicOpResult
 	}
 	e.unindex(KindTopic, []string{t.Slug})
 	e.Store.SearchIndexPurge() // what is taken away leaves the search index at its next update (as forgetting does)
+	e.Store.bumpCountsVersion()
 	e.Store.notify(KindTopic, t.Slug, "metadata")
 	return []TopicOpResult{{Topic: u.Topic, Op: kbwire.TopicOpNewGroup, Index: index, Outcome: kbwire.TopicOpUndone}}, nil
 }

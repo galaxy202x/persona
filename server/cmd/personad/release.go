@@ -93,6 +93,7 @@ func runRelease(args []string) error {
 			Protocol: proto.Protocol, MinClientProtocol: proto.MinClientProtocol, MinAppBuild: proto.MinAppBuild, HubPreflight: preflight,
 			Notes: *notes, Ancestors: ancestors, NodeProtocol: nodeproto.Version,
 			NodeProtocolMin: nodeproto.MinManagerVersion, NodeCapabilities: nodeproto.Announced,
+			BuiltinExtensions: standardBuiltinIDs(),
 			// The manifest is this program's edition: publish.sh writes each edition's with that edition's personad.
 			Edition: update.ThisEdition.Marker()})
 		if err != nil {

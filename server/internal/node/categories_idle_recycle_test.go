@@ -32,11 +32,7 @@ func TestCategoriesStaleIdleTUIResyncDeliversFollowUp(t *testing.T) {
 	}
 
 	// Reproduce the deadlock: the turn is done but a stale non-empty list survived; held input is gone.
-	p1.mu.Lock()
-	p1.tasks = []string{"Sleep 23 minutes"}
-	p1.tasksObserved = true
-	p1.written = nil
-	p1.mu.Unlock()
+	holdWithTask(p1, "Sleep 23 minutes")
 
 	// The refresh's authoritative empty snapshot clears the stale inventory; the bridge
 	// emission itself is covered by TestTUIInitializeReportsUnchangedBackgroundTasks.
@@ -89,11 +85,7 @@ func TestCategoriesStaleIdleWithLiveTaskStillRefusesBusy(t *testing.T) {
 	f.idle(t, id)
 	p1 := f.proc(id)
 
-	p1.mu.Lock()
-	p1.tasks = []string{"Sleep 23 minutes"}
-	p1.tasksObserved = true
-	p1.written = nil
-	p1.mu.Unlock()
+	holdWithTask(p1, "Sleep 23 minutes")
 
 	sensitive := []string{"finance", "emotion"}
 	f.n.setSessionCategories(id, &sensitive, false)
@@ -103,4 +95,21 @@ func TestCategoriesStaleIdleWithLiveTaskStillRefusesBusy(t *testing.T) {
 	if f.proc(id) != p1 {
 		t.Fatal("a process with a still-running background task must not be recycled for categories")
 	}
+
+	// Once the SessionStart hook says its commands read them live, the same message goes into the same process.
+	noteLiveCategories(p1.categoriesFile)
+	if _, err = f.n.assistantSend(ctx, id, cwd, "claude", "promoted categories while task runs", nil, "", "", cliExec()); err != nil {
+		t.Fatalf("a background task held a message back: %v", err)
+	}
+	got, _ := os.ReadFile(p1.categoriesFile)
+	if f.proc(id) != p1 || !p1.retiring.Load() || string(got) != "emotion,finance\n" || f.n.categoriesStale(p1, cwd) {
+		t.Fatalf("same process %v, retiring %v, categories %q", f.proc(id) == p1, p1.retiring.Load(), got)
+	}
+}
+
+// holdWithTask leaves p idle with one background task running.
+func holdWithTask(p *assistantProc, task string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.tasks, p.tasksObserved, p.written = []string{task}, true, nil
 }

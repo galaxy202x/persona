@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -230,13 +231,26 @@ func (l *OpaqueLookup) StampForHomes(homes []string) []int64 {
 	return stamp
 }
 
+var (
+	opaqueGlobEscapes        = strings.NewReplacer(`\`, `\\`, "[", `\[`, "*", `\*`, "?", `\?`)
+	opaqueWindowsGlobEscapes = strings.NewReplacer("[", "[[]", "*", "[*]", "?", "[?]")
+)
+
+func opaqueLiteralGlobPath(path string) string {
+	if runtime.GOOS == "windows" {
+		return opaqueWindowsGlobEscapes.Replace(path)
+	}
+	return opaqueGlobEscapes.Replace(path)
+}
+
 // ScanPatterns globs the two rollout patterns for one home and returns all
 // matches. It is the default scanner; the node wraps its index-backed probe.
 func (l *OpaqueLookup) ScanPatterns(home string) []string {
+	base := opaqueLiteralGlobPath(home)
 	var found []string
 	for _, pattern := range []string{
-		filepath.Join(home, "sessions", "*", "*", "*", "rollout-*.jsonl*"),
-		filepath.Join(home, "archived_sessions", "rollout-*.jsonl*"),
+		filepath.Join(base, "sessions", "*", "*", "*", "rollout-*.jsonl*"),
+		filepath.Join(base, "archived_sessions", "rollout-*.jsonl*"),
 	} {
 		p, err := l.glob(pattern)
 		if err != nil {
@@ -279,9 +293,6 @@ func (l *OpaqueLookup) newestFirst(paths []string) []string {
 // negative answer, for the same reason. The scanner reports per-home probe
 // failure; an unavailable home leaves no cached miss.
 func (l *OpaqueLookup) Resolve(id, legacy string, homes []string, scan OpaqueScanner, cacheEnabled bool) string {
-	if l.cache == nil {
-		l.cache = map[string]OpaqueEntry{}
-	}
 	key := OpaqueHomeKey(legacy, homes)
 	stamp := l.StampForHomes(homes)
 	if cacheEnabled {
@@ -329,7 +340,10 @@ func (l *OpaqueLookup) cached(id, key string, stamp []int64, legacy string) (str
 	l.lock()
 	m, ok := l.cache[id]
 	l.unlock()
-	if !ok || m.homes != key || l.clock().Sub(m.at) >= l.ttl || !slices.Equal(m.stamp, stamp) {
+	if !ok || m.homes != key || !slices.Equal(m.stamp, stamp) {
+		return "", false
+	}
+	if age := l.clock().Sub(m.at); age < 0 || age >= l.ttl {
 		return "", false
 	}
 	if m.paths == nil {
@@ -353,7 +367,7 @@ func (l *OpaqueLookup) remember(id, key, home string, paths []string, stamp []in
 	if l.cache == nil {
 		l.cache = map[string]OpaqueEntry{}
 	}
-	if len(l.cache) >= l.max {
+	if l.max > 0 && len(l.cache) >= l.max {
 		clear(l.cache)
 	}
 	l.cache[id] = OpaqueEntry{
@@ -389,7 +403,11 @@ func (l *OpaqueLookup) Match(home, legacy, id, path string) string {
 	if codexrewrite.RolloutID(real) != thread {
 		return ""
 	}
-	rel, err := filepath.Rel(home, real)
+	relHome := home
+	if resolvedHome, err := eval(home); err == nil {
+		relHome = resolvedHome
+	}
+	rel, err := filepath.Rel(relHome, real)
 	if err != nil {
 		l.log("codex transcript lookup: %v", err)
 		return ""

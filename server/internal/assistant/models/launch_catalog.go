@@ -250,7 +250,7 @@ func (c *Component) PreflightTaskDraft(ctx context.Context, req LaunchResolveReq
 	if req.Draft.Machine != "" {
 		return nil // a fixed task is checked by the caller after resolving its target
 	}
-	req.DraftFn, req.TaskDispatch = launchadapt.DraftFromTaskPlan, true
+	req.DraftFn, req.TaskDispatch, req.FailClosedReadonly = launchadapt.DraftFromTaskPlan, true, true
 	if req.EntryPoint == "" {
 		req.EntryPoint = "task_plan"
 	}
@@ -264,8 +264,7 @@ func (c *Component) PreflightTaskDraft(ctx context.Context, req LaunchResolveReq
 			return pickErr
 		}
 	}
-	var readonly *rpc.Error
-	if strings.TrimSpace(req.Draft.Launcher) != "" && errors.As(err, &readonly) && readonly.Code == "readonly_unsupported" {
+	if IsReadonlyRefusal(err) && (hasLaunchSelection(req.Draft.Launcher, req.Draft.Runtime, req.Draft.Channel) || strings.TrimSpace(req.Draft.Preset) != "" || strings.TrimSpace(req.Draft.Host) != "") {
 		return err
 	}
 	devices := c.host.DeviceList(ctx)
@@ -472,18 +471,9 @@ func (c *Component) hydrateExecDeclTarget(
 			list, hostRuntime = c.MachineLaunchersFrom(lctx, machine, res, true)
 		}
 		cancel()
-		liveKnown = nodeLaunchers != nil && (hostRuntime || slices.ContainsFunc(list, func(l proto.Launcher) bool {
-			src := compat.Source(l.Source)
-			return src != "persona" && src != "builtin"
-		}))
+		liveKnown = nodeLaunchers != nil && (hostRuntime || hasLiveNodeRow(nodeLaunchers, list))
 		if err == nil && (len(list) > 0 || liveKnown) {
-			list = c.launchersWithinScope(ctx, machine, list)
-			for _, ov := range c.host.Hello(ctx).Models.Launchers[machine] {
-				if ov.Name != "" && !proto.IsExternalLauncher(ov.Name) && ov.Source != proto.ExternalLauncherSource &&
-					!slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == ov.Name }) {
-					list = append(list, ov.Launcher)
-				}
-			}
+			list = mergeConfiguredLaunchers(c.launchersWithinScope(ctx, machine, list), c.host.Hello(ctx).Models.Launchers[machine])
 			if hostRuntime {
 				mr.Runtimes, mr.Channels = nil, nil
 			}
@@ -525,7 +515,12 @@ func (c *Component) hydrateExecDeclTarget(
 				}
 				ch, kind := snapshotChannel(l, rt)
 				if existing, ok := d.Alias(l.Name); l.Source == "persona" && ok {
-					ch, kind = existing.Spec.Channel, proto.ChannelManaged
+					ch = existing.Spec.Channel
+					if existingCh, cok := d.Channels[ch]; cok {
+						kind = existingCh.Kind
+					} else {
+						kind = proto.ChannelManaged
+					}
 				}
 				items = append(items, assistantwire.LiveLauncherInput{Name: l.Name, Runtime: rt, Channel: ch, Kind: kind, Model: l.Model})
 			}
@@ -626,6 +621,11 @@ func companionRuns(list []proto.LauncherEnvelope, name string, managed bool) boo
 		}
 		name = proto.HostAgy // the node runs a managed agy launcher through the companion's base launcher
 	}
+	if !managed && (strings.HasPrefix(name, "agy@") || strings.HasPrefix(name, proto.AgyProfileSource+":")) {
+		return slices.ContainsFunc(list, func(l proto.LauncherEnvelope) bool {
+			return l.Name == name && l.Agent == "agy" && compat.Source(l.Source) == proto.AgyProfileSource
+		})
+	}
 	return slices.ContainsFunc(list, func(l proto.LauncherEnvelope) bool {
 		return l.Name == name && l.Agent == "agy" && compat.Source(l.Source) == proto.HostAgy
 	})
@@ -649,7 +649,7 @@ func shellLauncherShadows(list []proto.LauncherEnvelope, name string) bool {
 
 func (c *Component) managedAgy(ctx context.Context, machine, name string) bool {
 	l, ok := c.ManagedNamed(ctx, name)
-	return ok && l.Kind != "api" && l.AgentType() == "agy" && c.managedLauncherScopeErr(ctx, machine, l) == nil
+	return ok && !l.Local && l.Kind != "api" && l.AgentType() == "agy" && c.managedLauncherScopeErr(ctx, machine, l) == nil
 }
 
 func hasCompanionInList(list []proto.Launcher) bool {
@@ -1182,7 +1182,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 	}
 	if strict != "" && targetMachine != "" && !hostRuntime {
 		if scopeErr := c.LauncherScopeErr(ctx, targetMachine, strict); scopeErr != nil {
-			c.host.PlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": strict})
+			c.recordPlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": strict})
 			return assistantwire.ResolvedLaunchWire{}, pick, scopeErr
 		}
 		if mr, ok := d.Machines[targetMachine]; ok && mr.Known && !launcherPresent(mr, strict) {
@@ -1193,7 +1193,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 					d.Machines[targetMachine] = mr
 				}
 			} else {
-				c.host.PlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": strict})
+				c.recordPlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": strict})
 				return assistantwire.ResolvedLaunchWire{}, pick, i18n.Err("assistant-tasks.launcher_not_on_machine", i18n.Args{
 					"machine": targetName, "launcher": strict, "launchers": strings.Join(LauncherNamesOn(targetDev, list), ", "),
 				})
@@ -1205,7 +1205,7 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 		}
 		if mr, ok := d.Machines[targetMachine]; ok && (mr.Known || c.LauncherScopeErr(ctx, targetMachine, defL) != nil) &&
 			(!launcherPresent(mr, defL) || c.LauncherScopeErr(ctx, targetMachine, defL) != nil) {
-			c.host.PlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": defL})
+			c.recordPlacementHit(ctx, targetMachine, "launcher_missing", i18n.Args{"launcher": defL})
 			to := LauncherInsteadForFamily(targetDev, list, c.preferredReplacementKind(ctx, targetMachine, defL))
 			spaceDefs, modelDefs = assistantwire.LaunchDefaultsInput{}, assistantwire.LaunchDefaultsInput{Launcher: to}
 			if targetDev.ClaudeVersion != "" && to == "claude" && !slices.Contains(mr.Channels, proto.NativeChannel("claude")) {
@@ -1426,14 +1426,22 @@ func (c *Component) resolveLaunch(ctx context.Context, req LaunchResolveReq, all
 	}
 	if !personStart(ctx) && !shellChannel && wire.Runtime == "agy" && wire.Host == "" {
 		name := cmp.Or(wire.LegacyLauncher, wire.Runtime)
-		if companionRuns(nodeLaunchers, name, c.managedAgy(ctx, string(wire.Machine), name)) {
+		if companionRuns(nodeLaunchers, name, c.managedAgy(ctx, string(wire.Machine), name)) ||
+			(targetMachine == "" && !liveKnown && slices.Contains(d.enforcedReadonlyRuntimes[string(wire.Machine)], "agy") && !slices.Contains(d.readonlyUnsupported[string(wire.Machine)], name)) {
 			wire.Host = "companion"
 		}
 	}
-	if wire.Runtime == "agy" && wire.Capability == "readonly" && !hostRuntime && !caller.PromptReadonly && wire.Host != "companion" {
-		return assistantwire.ResolvedLaunchWire{}, pick, &rpc.Error{
-			Code:    "readonly_unsupported",
-			Message: i18n.T(lang, "rpc-errors.readonly_unsupported"),
+	if wire.Runtime == "agy" && wire.Capability == "readonly" && !hostRuntime && !caller.PromptReadonly {
+		effLauncher := cmp.Or(wire.LegacyLauncher, wire.Runtime)
+		managed := c.managedAgy(ctx, string(wire.Machine), effLauncher)
+		enforcedRow := !liveKnown || slices.ContainsFunc(list, func(l proto.Launcher) bool {
+			return l.Name == effLauncher && launcherEnforcesReadonly(l)
+		})
+		companionCapable := enforcedRow && (!liveKnown || companionRuns(nodeLaunchers, effLauncher, managed))
+		if wire.Host != "companion" || !companionCapable {
+			return assistantwire.ResolvedLaunchWire{}, pick, agyReadonlyRefusal(
+				lang, req.EntryPoint, targetName, effLauncher, wire.Host, rolesEnabled, companionCapable && wire.Host != "", list,
+			)
 		}
 	}
 	if req.OutAgent != nil {
@@ -1760,7 +1768,9 @@ func (c *Component) TaskStartCompatibility(ctx context.Context, req LaunchResolv
 // that model (LauncherUnusableNowFor), not the task's possibly empty field, or a model_route failure on another model
 // refuses the computer the start would succeed on (#35918 review).
 func (c *Component) TaskStartCompatibilityModel(ctx context.Context, req LaunchResolveReq, machine string) (launcher, model string, err error) {
-	if strings.TrimSpace(req.Draft.Runtime) == "" && strings.TrimSpace(req.Draft.Channel) == "" &&
+	wantRO := req.Draft.ReadonlyWork || req.Draft.Capability == "readonly" || req.Draft.LegacyPermissionMode == "plan"
+	if !wantRO && strings.TrimSpace(req.Draft.Host) == "" &&
+		strings.TrimSpace(req.Draft.Runtime) == "" && strings.TrimSpace(req.Draft.Channel) == "" &&
 		strings.TrimSpace(req.Draft.Speed) == "" && strings.TrimSpace(req.Draft.Preset) == "" {
 		return c.taskStartSelection(ctx, req, machine)
 	}

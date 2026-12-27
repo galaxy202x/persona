@@ -7,6 +7,7 @@ import {
   type ExtensionConversation,
 } from "../../lib/extension-conversation";
 import { sessionTitle } from "../../lib/format";
+import { useComposition } from "../../lib/ime";
 import { getSession, useStore } from "../../lib/store";
 import { Button, Collapse, Loading } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -120,6 +121,7 @@ export default function ExtensionConversationPanel({
   const rootRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const draftId = useId();
+  const ime = useComposition();
 
   const [busyAction, setBusyAction] = useState<ActionKind | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
@@ -224,7 +226,7 @@ export default function ExtensionConversationPanel({
   };
 
   const handleDraftKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.nativeEvent.isComposing) return;
+    if (ime.busy(event.nativeEvent)) return;
     if (binding.status === "unbound" && (event.metaKey || event.ctrlKey) && event.key === "Enter") {
       event.preventDefault();
       handleSendDraft();
@@ -417,6 +419,8 @@ export default function ExtensionConversationPanel({
                 placeholder={t("sidepanel.ext_draft_placeholder")}
                 value={draft}
                 onChange={(event) => conversation.setDraft(event.target.value)}
+                {...ime.handlers}
+                onBlur={ime.onBlur}
                 onKeyDown={handleDraftKeyDown}
               />
               {binding.status === "unbound" && (

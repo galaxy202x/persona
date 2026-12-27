@@ -787,3 +787,123 @@ test("inbox scopes", async () => {
   }
   expect((await call("inbox_scope.items", { contribution: "agents" })).error.code).toBe("unknown_method");
 });
+
+test("inbox_scope resolves prototype-backed providers and omits undefined on missing contribution", async () => {
+  const proto = {
+    agents: {
+      list: () => ({ scopes: [] }),
+      channels: () => ({ channels: [] }),
+    },
+  };
+  const { call } = harness({
+    id: "example", version: "1.0.0",
+    inboxScopes: Object.create(proto),
+  });
+  await call("initialize", initParams);
+  expect((await call("inbox_scope.list", { contribution: "agents" })).result).toEqual({ scopes: [] });
+  for (const bad of ["toString", "constructor", undefined, 123]) {
+    const res = await call("inbox_scope.list", { contribution: bad });
+    expect(res.error.code).toBe("no_contribution");
+    expect(res.error.message).not.toContain("undefined");
+  }
+});
+
+test("connect() retires active page request IDs before writing replies so immediate ID reuse succeeds", async () => {
+  const frames: any[] = [];
+  let reused = false;
+  const conn = connect(
+    {
+      id: "reuse",
+      version: "1.0.0",
+      ui: { home: componentPage(() => View({ key: "root" })) },
+    },
+    (line) => {
+      const frame = JSON.parse(line);
+      frames.push(frame);
+      if (frame.id === "req-1" && !reused) {
+        reused = true;
+        // Peer immediately reuses req-1 upon observing the reply.
+        conn.line(JSON.stringify({ id: "req-1", method: "ui.page.mount", params: { session: "s2", params: { contribution: "home" } } }));
+      }
+    },
+  );
+  try {
+    conn.line(JSON.stringify({ id: "i", method: "initialize", params: initParams }));
+    await conn.drain();
+    conn.line(JSON.stringify({ id: "req-1", method: "ui.page.mount", params: { session: "s1", params: { contribution: "home" } } }));
+    await conn.drain();
+    await conn.drain();
+    const replies = frames.filter((f) => f.id === "req-1");
+    expect(replies).toHaveLength(2);
+    expect(replies[0].error).toBeUndefined();
+    expect(replies[1].error).toBeUndefined();
+    expect(replies[0].result.generation).not.toBe(replies[1].result.generation);
+  } finally {
+    conn.close();
+  }
+});
+
+test("answer() strips unserializable data from ExtError thrown during result JSON serialization", async () => {
+  const cyclic: any = {};
+  cyclic.self = cyclic;
+  const { conn, call } = harness({
+    id: "example",
+    version: "1.0.0",
+    namespaces: {
+      bad: () => ({
+        toJSON() {
+          throw new ExtError("toJSON failed", "bad_result", cyclic);
+        },
+      }),
+    },
+  });
+  await call("initialize", initParams);
+  const reply = await call("bad.get");
+  expect(reply.result).toBeUndefined();
+  expect(reply.error).toEqual({ message: "toJSON failed", code: "bad_result" });
+  await conn.shutdown();
+});
+
+test("cross-realm Program blocks foreign Object.prototype methods while dispatching real contributions", async () => {
+  const vm = await import("node:vm");
+  const prog = vm.runInNewContext(`({
+    id: "vm-ext",
+    version: "1.0.0",
+    namespaces: { real: () => ({ ok: true }) },
+    ui: { home: { render: () => ({ sections: [] }) } },
+    shortcuts: { run_it: () => ({ text: "hi" }) },
+    routineFacts: { lib: () => ({ facts: [], sections: [] }) },
+    schedules: { daily: () => ({}) },
+    inboxScopes: { agents: { list: () => ({ scopes: [] }), channels: () => ({ channels: [] }) } },
+  })`);
+  const { conn, call } = harness(prog);
+  try {
+    await call("initialize", initParams);
+    expect((await call("real.ping")).result).toEqual({ ok: true });
+    expect((await call("shortcut.run", { contribution: "run_it" })).result).toEqual({ text: "hi" });
+    expect((await call("ui.render", { contribution: "home" })).result).toEqual({ sections: [] });
+    expect((await call("routine_facts.collect", { contribution: "lib" })).result).toEqual({ facts: [], sections: [] });
+    expect((await call("schedule.run", { contribution: "daily" })).result).toEqual({});
+    expect((await call("inbox_scope.list", { contribution: "agents" })).result).toEqual({ scopes: [] });
+    for (const proto of ["toString", "valueOf", "hasOwnProperty", "constructor"]) {
+      expect((await call(`${proto}.get`)).error.code).toBe("unknown_method");
+      expect((await call("ui.render", { contribution: proto })).error.code).toBe("no_contribution");
+      expect((await call("shortcut.run", { contribution: proto })).error.code).toBe("no_contribution");
+      expect((await call("routine_facts.collect", { contribution: proto })).error.code).toBe("no_contribution");
+      expect((await call("schedule.run", { contribution: proto })).error.code).toBe("no_contribution");
+      expect((await call("inbox_scope.list", { contribution: proto })).error.code).toBe("no_contribution");
+      expect((await call("ui.page.mount", { session: `s-${proto}`, params: { contribution: proto } })).error.message).toBe("not a component page");
+    }
+  } finally {
+    conn.close();
+  }
+});
+
+test("Hub.busy clamps non-finite session counts to 0", () => {
+  const { conn, sent } = harness(prog());
+  for (const value of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    conn.hub.busy(value);
+    expect(sent.at(-1)).toEqual({ event: "host.busy", params: { sessions: 0 } });
+  }
+  conn.close();
+});

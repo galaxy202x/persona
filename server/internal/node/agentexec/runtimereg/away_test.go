@@ -81,3 +81,90 @@ func TestBuildAndAppendAwayRules(t *testing.T) {
 		t.Fatalf("expired AwayEarlier = %v, want nil", gotE)
 	}
 }
+
+func TestAwayBackwardClockStepExpiresAndPrunes(t *testing.T) {
+	gone := time.Unix(1_700_000_000, 0).UTC()
+	earlierNow := gone.Add(-time.Second)
+	keep := time.Hour
+
+	away := map[string]Away{
+		"rt-future": {
+			Rows:         []proto.Session{{SessionID: "s1"}},
+			Transcripts:  map[string]string{"s1": "t1"},
+			Earlier:      map[string][]string{"s1": {"e1"}},
+			CodexThreads: map[string]bool{"thread-1": true},
+			Gone:         gone,
+		},
+	}
+
+	if got := AwayTranscript(away, "s1", earlierNow, keep); got != "" {
+		t.Fatalf("AwayTranscript on backward clock = %q, want empty", got)
+	}
+	if got := AwayEarlier(away, "s1", earlierNow, keep); got != nil {
+		t.Fatalf("AwayEarlier on backward clock = %v, want nil", got)
+	}
+	if AwayHoldsThread(away, "s1", "thread-1", earlierNow, keep) {
+		t.Fatal("AwayHoldsThread returned true on backward clock step")
+	}
+	// Read-only lookups must not mutate the map.
+	if _, ok := away["rt-future"]; !ok {
+		t.Fatal("read-only lookup mutated away map")
+	}
+
+	if rows := AppendAway(nil, away, nil, earlierNow, keep); len(rows) != 0 {
+		t.Fatalf("AppendAway on backward clock = %+v, want empty", rows)
+	}
+	if _, still := away["rt-future"]; still {
+		t.Fatal("AppendAway did not prune future-Gone entry")
+	}
+}
+
+func TestAwayLookupsMatchAppendAwayOrder(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	keep := time.Hour
+
+	away := map[string]Away{
+		"rt-expired": {
+			Rows:        []proto.Session{{SessionID: "s-shared"}},
+			Transcripts: map[string]string{"s-shared": "t-expired"},
+			Earlier:     map[string][]string{"s-shared": {"e-expired"}},
+			Gone:        now.Add(-keep - time.Second),
+		},
+		"rt-a": {
+			Rows:        []proto.Session{{SessionID: "s-shared"}},
+			Transcripts: map[string]string{"s-shared": "t-a"},
+			Earlier:     map[string][]string{"s-shared": {"e-a"}},
+			Gone:        now,
+		},
+		"rt-b": {
+			Rows:        []proto.Session{{SessionID: "s-shared"}},
+			Transcripts: map[string]string{"s-shared": "t-b"},
+			Earlier:     map[string][]string{"s-shared": {"e-b"}},
+			Gone:        now,
+		},
+		"rt-c": {
+			Rows:        []proto.Session{{SessionID: "s-shared"}},
+			Transcripts: map[string]string{"s-shared": "t-c"},
+			Earlier:     map[string][]string{"s-shared": nil},
+			Gone:        now,
+		},
+		"rt-d": {
+			Rows:        []proto.Session{{SessionID: "s-shared"}},
+			Transcripts: map[string]string{"s-shared": "t-d"},
+			Earlier:     map[string][]string{"s-shared": {"e-d"}},
+			Gone:        now,
+		},
+	}
+
+	for range 50 {
+		if got := AwayTranscript(away, "s-shared", now, keep); got != "t-a" {
+			t.Fatalf("AwayTranscript = %q, want t-a (sorted runtime order)", got)
+		}
+		if got := AwayEarlier(away, "s-shared", now, keep); !slices.Equal(got, []string{"e-a"}) {
+			t.Fatalf("AwayEarlier = %v, want [e-a] (sorted runtime order)", got)
+		}
+	}
+	if _, ok := away["rt-expired"]; !ok {
+		t.Fatal("AwayTranscript/AwayEarlier unexpectedly mutated away map")
+	}
+}

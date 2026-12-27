@@ -75,7 +75,7 @@ func writeLarkMeetingJoinErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, larkmeetingwire.ErrBadPassword):
 		writeErrCode(w, http.StatusBadRequest, codeInvalidMeetingNo, i18n.Err("hub-meeting_join.err_password"))
 	case errors.As(err, &manual):
-		writeManualGrantErr(w, codeLarkCalendarGrantOff, manual)
+		writeLarkManualGrantErr(w, manual)
 	case errors.Is(err, meetingwire.ErrGrantRetry):
 		writeErrCode(w, http.StatusServiceUnavailable, codeLarkCalendarFailed, i18n.Err("hub-meetings.err_grant_retry"))
 	case errors.Is(err, larkmeetingwire.ErrCalendarGrantUnavailable):
@@ -83,6 +83,21 @@ func writeLarkMeetingJoinErr(w http.ResponseWriter, err error) {
 	default:
 		writeErrCode(w, http.StatusBadGateway, codeLarkCalendarFailed, i18n.Err("hub-meeting_join.err_calendar"))
 	}
+}
+
+// writeLarkManualGrantErr answers lark_calendar_grant_unavailable with the generated LarkMeetingJoinError carrying the
+// manual redirect fields; optional fields the provider did not return stay omitted by omitempty.
+func writeLarkManualGrantErr(w http.ResponseWriter, manual *meetingwire.ManualRedirectError) {
+	const code = codeLarkCalendarGrantOff
+	message := manualGrantMessage(w, code, manual)
+	writeWireError(w, http.StatusServiceUnavailable, code, message, larkmeetingwire.LarkMeetingJoinError{
+		Message:      message,
+		Code:         larkmeetingwire.LarkMeetingJoinErrorCode(code),
+		Manual:       true,
+		RedirectUri:  manual.RedirectURI,
+		ConsoleURL:   manual.ConsoleURL,
+		AuthorizeURL: manual.AuthorizeURL,
+	})
 }
 
 // postLarkMeetingJoin is POST /api/v1/meetings/lark/join.

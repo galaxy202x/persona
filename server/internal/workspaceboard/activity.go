@@ -55,34 +55,50 @@ type ActivityDetail struct {
 	NextOffset *int             `json:"next_offset,omitempty"`
 }
 
+func uniqueColumns(cols []Column) ([]Column, map[string]Column) {
+	out := make([]Column, 0, len(cols))
+	byID := make(map[string]Column, len(cols))
+	for _, column := range cols {
+		if _, exists := byID[column.ID]; exists {
+			continue
+		}
+		byID[column.ID] = column
+		out = append(out, column)
+	}
+	return out, byID
+}
+
+func uniqueCards(cards []Card) ([]Card, map[string]Card) {
+	out := make([]Card, 0, len(cards))
+	byID := make(map[string]Card, len(cards))
+	for _, card := range cards {
+		if _, exists := byID[card.ID]; exists {
+			continue
+		}
+		byID[card.ID] = card
+		out = append(out, card)
+	}
+	return out, byID
+}
+
 // ActivityChanges compares validated board documents, independent of the operation
 // that produced them. A client cannot forge the history by describing its own edit.
 func ActivityChanges(before, after State) []ActivityChange {
 	changes := []ActivityChange{}
-	oldColumns, newColumns := make(map[string]Column, len(before.Columns)), make(map[string]Column, len(after.Columns))
-	oldCards, newCards := make(map[string]Card, len(before.Cards)), make(map[string]Card, len(after.Cards))
-	for _, column := range before.Columns {
-		oldColumns[column.ID] = column
-	}
-	for _, column := range after.Columns {
-		newColumns[column.ID] = column
-	}
-	for _, card := range before.Cards {
-		oldCards[card.ID] = card
-	}
-	for _, card := range after.Cards {
-		newCards[card.ID] = card
-	}
+	beforeColumns, oldColumns := uniqueColumns(before.Columns)
+	afterColumns, newColumns := uniqueColumns(after.Columns)
+	beforeCards, oldCards := uniqueCards(before.Cards)
+	afterCards, newCards := uniqueCards(after.Cards)
 	value := func(card Card, columns map[string]Column) *ActivityValue {
 		pinned, archived := card.Pinned, card.Archived
 		return &ActivityValue{Title: card.Title, ColumnID: card.ColumnID, ColumnTitle: columns[card.ColumnID].Title, Pinned: &pinned, Archived: &archived}
 	}
-	for _, card := range before.Cards {
+	for _, card := range beforeCards {
 		if _, exists := newCards[card.ID]; !exists {
 			changes = append(changes, ActivityChange{Kind: "card_removed", ID: card.ID, Title: card.Title, Before: value(card, oldColumns)})
 		}
 	}
-	for _, card := range after.Cards {
+	for _, card := range afterCards {
 		old, exists := oldCards[card.ID]
 		if !exists {
 			changes = append(changes, ActivityChange{Kind: "card_added", ID: card.ID, Title: card.Title, After: value(card, newColumns)})
@@ -105,12 +121,12 @@ func ActivityChanges(before, after State) []ActivityChange {
 			changes = append(changes, ActivityChange{Kind: "card_updated", ID: card.ID, Title: card.Title, Fields: fields, Before: value(old, oldColumns), After: value(card, newColumns)})
 		}
 	}
-	for _, column := range before.Columns {
+	for _, column := range beforeColumns {
 		if _, exists := newColumns[column.ID]; !exists {
 			changes = append(changes, ActivityChange{Kind: "column_removed", ID: column.ID, Title: column.Title, Before: &ActivityValue{Title: column.Title}})
 		}
 	}
-	for _, column := range after.Columns {
+	for _, column := range afterColumns {
 		old, exists := oldColumns[column.ID]
 		if !exists {
 			changes = append(changes, ActivityChange{Kind: "column_added", ID: column.ID, Title: column.Title, After: &ActivityValue{Title: column.Title}})
@@ -121,12 +137,12 @@ func ActivityChanges(before, after State) []ActivityChange {
 	// Compare only common columns: inserting or deleting a column shifts indices,
 	// but leaves every surviving column in the same relative order.
 	oldOrder, newOrder := []string{}, []string{}
-	for _, column := range before.Columns {
+	for _, column := range beforeColumns {
 		if _, exists := newColumns[column.ID]; exists {
 			oldOrder = append(oldOrder, column.ID)
 		}
 	}
-	for _, column := range after.Columns {
+	for _, column := range afterColumns {
 		if _, exists := oldColumns[column.ID]; exists {
 			newOrder = append(newOrder, column.ID)
 		}
@@ -134,35 +150,37 @@ func ActivityChanges(before, after State) []ActivityChange {
 	if !slices.Equal(oldOrder, newOrder) {
 		changes = append(changes, ActivityChange{Kind: "columns_reordered"})
 	}
-	for _, column := range after.Columns {
+	for _, column := range afterColumns {
 		if _, exists := oldColumns[column.ID]; !exists {
 			continue
 		}
 		oldOrder, newOrder = []string{}, []string{}
-		for _, card := range before.Cards {
+		for _, card := range beforeCards {
 			if next, exists := newCards[card.ID]; exists && card.ColumnID == column.ID && next.ColumnID == column.ID {
 				oldOrder = append(oldOrder, card.ID)
 			}
 		}
-		for _, card := range after.Cards {
+		for _, card := range afterCards {
 			if old, exists := oldCards[card.ID]; exists && card.ColumnID == column.ID && old.ColumnID == column.ID {
 				newOrder = append(newOrder, card.ID)
 			}
 		}
-		if slices.Equal(oldOrder, newOrder) {
+		if slices.Equal(oldOrder, newOrder) || len(oldOrder) != len(newOrder) || len(newOrder) == 0 {
 			continue
 		}
 		// A snapshot cannot tell which card was dragged in a swap. Describe the
 		// changed span as one order edit, without guessing an actor. Added/removed
 		// cards, cross-column moves and pin grouping cannot create an order edit.
 		first, last := 0, len(newOrder)-1
-		for oldOrder[first] == newOrder[first] {
+		for first < len(newOrder) && oldOrder[first] == newOrder[first] {
 			first++
 		}
-		for oldOrder[last] == newOrder[last] {
+		for last > first && oldOrder[last] == newOrder[last] {
 			last--
 		}
-		changes = append(changes, ActivityChange{Kind: "cards_reordered", ID: column.ID, Title: column.Title, CardIDs: append([]string{}, newOrder[first:last+1]...)})
+		if first < last {
+			changes = append(changes, ActivityChange{Kind: "cards_reordered", ID: column.ID, Title: column.Title, CardIDs: append([]string{}, newOrder[first:last+1]...)})
+		}
 	}
 	return changes
 }

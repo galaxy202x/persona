@@ -103,12 +103,21 @@ func NewSearchSlot(cancel context.CancelFunc) *SearchSlot { return &SearchSlot{c
 
 // Supersede marks the slot as replaced and cancels its scan.
 func (s *SearchSlot) Supersede() {
+	if s == nil {
+		return
+	}
 	s.superseded.Store(true)
-	s.cancel()
+	if s.cancel != nil {
+		s.cancel()
+	}
 }
 
 // Cancel stops the slot's scan without marking it superseded.
-func (s *SearchSlot) Cancel() { s.cancel() }
+func (s *SearchSlot) Cancel() {
+	if s != nil && s.cancel != nil {
+		s.cancel()
+	}
+}
 
 // Superseded reports whether a newer search replaced this one.
 func (s *SearchSlot) Superseded() bool { return s.superseded.Load() }
@@ -188,6 +197,9 @@ type SearchSource interface {
 // cap and the session limit exactly as the node scan did.
 func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.SessionsSearchParams, limit int) devicewire.SessionsSearchReply {
 	reply := devicewire.SessionsSearchReply{Backend: "scan"}
+	if src == nil || limit <= 0 {
+		return reply
+	}
 	candidates := src.Candidates(ctx)
 	sortCandidatesNewestFirst(candidates)
 	if ctx.Err() != nil {
@@ -228,8 +240,11 @@ func Scan(ctx context.Context, src SearchSource, words []string, p devicewire.Se
 		sess.Partial = sess.Partial || sessionPartial
 		reply.Sessions = append(reply.Sessions, sess)
 		if len(reply.Sessions) >= limit {
-			if i+1 < len(candidates) {
-				reply.More = true
+			for j := i + 1; j < len(candidates); j++ {
+				if candidateMatchesFilters(candidates[j], p.Project, p.Harness, p.Since) {
+					reply.More = true
+					break
+				}
 			}
 			break
 		}

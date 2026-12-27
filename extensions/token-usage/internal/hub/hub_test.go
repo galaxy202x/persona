@@ -94,6 +94,46 @@ func TestPullKeepsDirectTerminalUsageSeparate(t *testing.T) {
 	}
 }
 
+func TestPullKeepsUnnamedModelUsageSeparate(t *testing.T) {
+	const named, unnamed = 7, 3
+	const launcherTotal = named + unnamed
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case !q.Has("model") && !q.Has("launcher"):
+			write(w, map[string]any{"usage": map[string]any{
+				"models":    []Share{{Name: "alpha", In: named}, {Name: "", In: unnamed}},
+				"launchers": []Share{{Name: "cli", In: launcherTotal}},
+			}})
+		case q.Get("launcher") != "cli":
+			http.Error(w, "unexpected launcher", http.StatusBadRequest)
+		case !q.Has("model"):
+			write(w, series(600, 60, launcherTotal, 0))
+		case q.Get("model") == "alpha":
+			write(w, series(600, 60, named, 0))
+		case q.Get("model") == "":
+			write(w, series(600, 60, unnamed, 0))
+		default:
+			http.Error(w, "unexpected model", http.StatusBadRequest)
+		}
+	}))
+	defer srv.Close()
+
+	got, err := New(srv.URL, "tok", nil).Pull(context.Background(), "test-machine", "1h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := map[string]int64{}
+	var total int64
+	for _, b := range got {
+		rows[b.Model] += b.Total()
+		total += b.Total()
+	}
+	if len(rows) != 2 || rows["alpha"] != named || rows[""] != unnamed || total != launcherTotal {
+		t.Fatalf("alpha=%d unnamed=%d combined=%d, want %d, %d, %d", rows["alpha"], rows[""], total, named, unnamed, launcherTotal)
+	}
+}
+
 func TestBucketsSpreadAPointOverItsMinutes(t *testing.T) {
 	s := Series{Step: 600, Points: []Point{{T: 1000, Step: 600, In: 605, Out: 3, Req: 2}}}
 	got := bucketsOf(s, "alpha", "cli", true)

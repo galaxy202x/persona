@@ -6,7 +6,8 @@ import remarkMath from "remark-math";
 import type { Pluggable, PluggableList } from "unified";
 import { linkRoute, type LinkRoute } from "../lib/links";
 import { clickLink, linkHref, prefetchLink } from "../lib/link-more";
-import { isMachineRef, isWindowsDrivePath, linkLine, resolveRef, windowsFilePath } from "../lib/files";
+import { isMachineRef, isWindowsDrivePath, resolveRef, windowsFilePath } from "../lib/files";
+import { linkLine } from "../lib/file-links";
 import { sameManager, useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
 import { useStore, type State } from "../lib/store";
@@ -39,10 +40,10 @@ import { StreamChunk } from "./stream/Chunk";
 import { longMarkdownBlocks, splitChunks, type LongMarkdownBlock } from "./stream/chunks";
 import { codeHighlight, hasLanguageFence, HighlightWanted, useAskHighlight, useBlockHighlight, useHighlight } from "./stream/highlight";
 import { useKatexStyle, useMath } from "./stream/math";
-import { useReplyMotion } from "./stream/motion";
+import { useReplyMotion } from "./stream/reply-motion";
 import { repairStreamingMarkdown } from "./stream/repair";
 import { remarkSoftBreaks, replyBreaks } from "./reply-breaks";
-import { useThrottledText } from "./stream/throttle";
+import { useThrottledText } from "./stream/throttled-text";
 import { whenIdle } from "./stream/idle";
 import { createWordFadeState, rememberShown, remainingMs, shownBefore, type WordFadeState } from "./stream/wordFade";
 import { getCompiledMarkdown, getPreparedMarkdown, markdownCache, markdownKey, rememberCompiledMarkdown, rememberPreparedMarkdown } from "./markdown-cache";
@@ -576,14 +577,18 @@ const BODY_CONTROLS = "a, button, input, select, textarea, label, summary, [role
 // A fenced block colors itself once the grammars are in and it is near the viewport (stream/highlight.ts, #2465): its
 // <code> takes rehype-highlight's classes and tokens. Copying takes its text, which highlighting does not change.
 function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: string }) {
+  const label = lang || codeLanguage(children);
   const blockRef = useRef<HTMLDivElement>(null);
   const pre = useRef<HTMLPreElement>(null);
   const code = Array.isArray(children) ? (children.length === 1 ? children[0] : null) : children;
   const lit = useBlockHighlight(pre, isValidElement(code) ? codeClass(code) : undefined, textOf(children));
-  const [wrapped, setWrapped] = useState(false);
+  // Verse starts wrapped; every other fence starts unwrapped. Keep an explicit click separate from that default so a
+  // streaming block whose language arrives after it first mounted ("" → poetry) still adopts the verse default.
+  const verse = label === "poetry" || label === "poem";
+  const [wrappedOverride, setWrapped] = useState<boolean | null>(null);
+  const wrapped = wrappedOverride ?? verse;
   const [copied, setCopied] = useState(false);
   const timerRef = useRef<number | undefined>(undefined);
-  const label = lang || codeLanguage(children);
   // a chat's Put in terminal (ui/code-terminal.ts) on a shell's block, once the reply is written: after Copy and Wrap in
   // the DOM (drawn left of them, so neither moves when it comes), saying what happened under the bar
   const chat = useContext(CodeTerminal);
@@ -647,7 +652,7 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
               title={t("ui-markdown.toggle_wrap")}
               aria-pressed={wrapped}
               data-code-wrap
-              onClick={() => setWrapped((w) => !w)}
+              onClick={() => setWrapped(!wrapped)}
               className={`touch-hit inline-flex min-h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-[6px] px-1.5 py-0.5 transition-colors duration-150 ${
                 wrapped ? "bg-hover-2 text-ink" : "text-ink-3 hover:bg-hover-2 hover:text-ink focus-visible:text-ink"
               }`}

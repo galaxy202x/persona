@@ -401,7 +401,9 @@ private struct RewindConfirmation: View {
                 : String(localized: "That includes \(n) messages from another conversation."))
         }
         if !delivered.isEmpty {
-            out.append((delivered + [String(localized: "Messages already delivered are not sent again.")]).joined(separator: " "))
+            out.append((delivered + [p.toldAgain == true
+                ? String(localized: "Nothing is sent again as it was. Tasks that still need attention are brought up once more, in short, and other chats see that their message was rewound.")
+                : String(localized: "Messages already delivered are not sent again.")]).joined(separator: " "))
         }
         out.append(String(localized: "What was already done is not undone: messages sent, task decisions and file changes stay."))
         if p.working == true { out.append(String(localized: "\(name) is working. It stops first.")) }

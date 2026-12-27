@@ -36,7 +36,7 @@ func TestSensitiveOwnedAgentDelegationAsksOwnerOutsideCustody(t *testing.T) {
 	defer cancel()
 	done := make(chan bool, 1)
 	go func() {
-		ok, _, err := e.s.confirmOutbound(ctx, "server", "side-chat", "agent_send", "synthetic sensitive identity text",
+		ok, _, err := e.s.outboundGate().Confirm(ctx, "server", "side-chat", "agent_send", "synthetic sensitive identity text",
 			"Delegate verification", json.RawMessage(`{"session_id":"owned-agent","text":"synthetic sensitive identity text"}`))
 		done <- ok && err == nil
 	}()
@@ -232,7 +232,7 @@ func TestInternalOutboundApprovalIsScopedToCurrentBoundary(t *testing.T) {
 					t.Fatal(err)
 				}
 				go func() {
-					ok, outcome, err := e.s.confirmOutbound(callCtx, "server", "side-chat", "agent_send",
+					ok, outcome, err := e.s.outboundGate().Confirm(callCtx, "server", "side-chat", "agent_send",
 						"synthetic sensitive identity text", "Same display label", input)
 					done <- gateResult{ok, outcome, err}
 				}()

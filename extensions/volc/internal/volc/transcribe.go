@@ -107,7 +107,7 @@ func (pl *Plugin) serveTranscriptionWS(w http.ResponseWriter, r *http.Request) {
 	if !pl.transcriptionCaller(w, r) {
 		return
 	}
-	c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true}) // the extension's own socket
+	c, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
 	}

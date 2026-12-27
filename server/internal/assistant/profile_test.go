@@ -340,7 +340,7 @@ func TestSendParams(t *testing.T) {
 	// The main conversation put away, the next one started empty: its first message carries the old one's summary.
 	setSettings(t, s, func(v *Settings) { v.Main = "main-0" })
 	f.setSessions("server", proto.Session{SessionID: "main-0", Assistant: true, Status: proto.StatusIdle})
-	if old, carried, err := s.newMain(ctx, false, "main-0"); err != nil || old != "main-0" || carried {
+	if old, carried, err := s.mainConversation().Renew(ctx, false, "main-0"); err != nil || old != "main-0" || carried {
 		t.Fatalf("new main: %q %v %v", old, carried, err)
 	}
 	sess, err := s.start(ctx, StartParams{Main: true})

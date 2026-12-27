@@ -56,6 +56,9 @@ func SlotSessions(list []proto.Session) {
 // tell case apart, and the verbatim prefix is stripped before the key is taken.
 func FolderKey(p string) string {
 	p = localpath.StripWinExtendedPath(p)
+	if p != "" {
+		p = filepath.Clean(p)
+	}
 	if runtime.GOOS == "windows" {
 		return strings.ToLower(p)
 	}
@@ -80,12 +83,27 @@ func MatchProject(assigned map[string]string, projects map[string]appdb.CodexApp
 			return pid, p.Name()
 		}
 	}
+	cwd = localpath.StripWinExtendedPath(cwd)
+	if cwd == "" {
+		return "", ""
+	}
+	cwd = filepath.Clean(cwd)
 	best := ""
 	for pid, p := range projects {
+		pName := p.Name()
 		for _, root := range p.RootPaths() {
-			root = filepath.Clean(localpath.StripWinExtendedPath(root))
-			if PathWithin(cwd, root) && len(root) > len(best) {
-				best, id, name = root, pid, p.Name()
+			root = localpath.StripWinExtendedPath(root)
+			if root == "" {
+				continue
+			}
+			root = filepath.Clean(root)
+			if !PathWithin(cwd, root) {
+				continue
+			}
+			betterTie := (name == "" && pName != "") ||
+				((name == "") == (pName == "") && (pName < name || (pName == name && pid < id)))
+			if len(root) > len(best) || (len(root) == len(best) && betterTie) {
+				best, id, name = root, pid, pName
 			}
 		}
 	}

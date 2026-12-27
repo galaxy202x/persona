@@ -9,17 +9,18 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/triagepace"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // New items of a plugin's connector enter the inbox triaged (#1644): a collection keeps the items it starts aside
 // (inboxBatch), and after the round the model is asked about a plugin connector's ones, in the background; only the
-// ones that have a tier are listed and stored — the model's, or their fallback tier when the model can't sort them.
-// One with no fallback is not written at all (no hidden rows): its connector answers Collect from its memory and
-// the hub hands it back next round, so it comes in once the model works again. Meanwhile GET /api/v1/inbox says how
-// many wait and why (triage). The hub's own sources (mail, its connectors, a built-in plugin's) go in at once, as they
-// always did, and are triaged afterwards (triageInbox).
+// ones that have a tier are listed and stored: the model's, or when it can't sort them their fallback tier (FYI for one
+// without, if the owner switched triage off). One with no tier is not written at all (no hidden rows): its connector
+// answers Collect from its memory and the hub hands it back next round, so it comes in once the model works again.
+// Meanwhile GET /api/v1/inbox says how many wait and why (triage). The hub's own sources (mail, its connectors, a
+// built-in plugin's) go in at once, as they always did, and are triaged afterwards (triageInbox).
 
 // Bounds of one admission: new items start within admitWindow, each gets admitTimeout; the ones not started by then
 // wait for the next round (asked for right away when this one got anywhere). Variables for tests.
@@ -104,11 +105,10 @@ func (s *Service) admitInbox(ctx context.Context, batch *inboxBatch, todo []*Inb
 	}()
 }
 
-// admit lets in the items that got a tier: the model's, or — when the model can't (not set up, held, failing, too
-// slow) — their fallback tier with "By rule". One the model failed on (an error, too slow) is asked again once it
-// answers (RuleOf, retryRuled, #8298); under no model or a held connection the rule tier is final. The rest are
-// dropped this round and counted as held back. One whose row could not be written is forgotten again
-// (#4981): like one held back, its connector hands it in again next round, and it is triaged then.
+// admit lets in the items that got a tier: the model's, or — when the model can't (switched off, not set up, held,
+// failing, too slow) — inboxcontext.AdmitTier with "By rule". One the model failed on (an error, too slow) is asked
+// again once it answers (RuleOf, retryRuled, #8298); else the rule tier is final. The rest are dropped this round and
+// counted as held back. One whose row could not be written is forgotten again (#4981): its connector hands it in again.
 func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxItem) {
 	b := &s.inbox
 	verdicts := make([]triageVerdict, len(todo))
@@ -117,7 +117,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 	sem := make(chan struct{}, triageConcurrency)
 	var wg sync.WaitGroup
 	for i, it := range todo {
-		if state, why, held := b.pace.AdmitHeld(it.ID, triagepace.Now()); held { // its failed asks' backoff (triagepace)
+		if state, why, held := b.pace.AdmitHeld(it.ID, triagepace.Now()); held && inboxTriageEnabledOf(s.settings(ctx)) { // its failed asks' backoff (triagepace); none with triage off
 			verdicts[i] = triageVerdict{state: state, why: why}
 			continue
 		}
@@ -148,7 +148,7 @@ func (s *Service) admit(ctx context.Context, batch *inboxBatch, todo []*InboxIte
 	b.mu.Lock()
 	for i, it := range todo {
 		v := verdicts[i]
-		fallback := b.ruleTier(it)
+		fallback := inboxcontext.AdmitTier(b.ruleTier(it), models.IsPurposeDisabled(v.err))
 		switch {
 		case v.state == triageExcluded:
 			// An older source can hand in an excluded item before the source-side veto is installed. Keep it visible to

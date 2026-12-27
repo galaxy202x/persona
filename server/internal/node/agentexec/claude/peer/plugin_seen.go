@@ -27,7 +27,7 @@ func PluginNeedle(text string) string {
 // pluginLineSeen reports whether l is the Persona plugin's prompt with needle,
 // or a queue entry whose text has it.
 func pluginLineSeen(l []byte, needle string) bool {
-	if !bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"plugin"`)) {
+	if needle == "" || (!bytes.Contains(l, []byte(`"queue-operation"`)) && !bytes.Contains(l, []byte(`"plugin"`))) {
 		return false
 	}
 	var e struct {

@@ -1,6 +1,7 @@
 package t3codestatus
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -46,11 +47,16 @@ func (v *Visits) Refresh(ctx context.Context, runs, statuses []string,
 	var key strings.Builder
 	for i, run := range runs {
 		if run != "" {
-			key.WriteString(run + "\x1f" + statuses[i] + "\n")
+			status := ""
+			if i < len(statuses) {
+				status = statuses[i]
+			}
+			key.WriteString(run + "\x1f" + status + "\n")
 		}
 	}
 	k, now := key.String(), time.Now()
-	if k == "" || k == v.key && now.Sub(v.at) < every {
+	elapsed := now.Sub(v.at)
+	if k == "" || (k == v.key && !v.at.IsZero() && elapsed >= 0 && elapsed < every) {
 		return
 	}
 	query := visitsQueryOf(runs)
@@ -62,7 +68,9 @@ func (v *Visits) Refresh(ctx context.Context, runs, statuses []string,
 	if err != nil {
 		if msg := said(err); msg != v.failed {
 			v.failed = msg
-			logf("t3code bridge: reading which threads were read in T3 Code: %s", msg)
+			if logf != nil {
+				logf("t3code bridge: reading which threads were read in T3 Code: %s", msg)
+			}
 		}
 		return
 	}
@@ -86,7 +94,7 @@ func said(err error) string {
 func visitsQueryOf(runs []string) string {
 	ids := make([]string, 0, len(runs))
 	for _, id := range runs {
-		if id == "" || strings.ContainsFunc(id, func(r rune) bool { return r < ' ' }) {
+		if id == "" || strings.ContainsFunc(id, func(r rune) bool { return r < ' ' || r == 0x7f }) {
 			continue
 		}
 		ids = append(ids, "'"+strings.ReplaceAll(id, "'", "''")+"'")
@@ -109,7 +117,7 @@ func visitsRead(ctx context.Context, query string,
 		EndedAt   string `json:"endedAt"`
 		VisitedAt string `json:"visitedAt"`
 	}
-	if len(raw) > 0 {
+	if raw = bytes.TrimSpace(raw); len(raw) > 0 {
 		if err := json.Unmarshal(raw, &found); err != nil {
 			return nil, err
 		}

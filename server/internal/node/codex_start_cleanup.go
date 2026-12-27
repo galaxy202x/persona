@@ -9,7 +9,9 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
+	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A start already gave its prompt to Codex as an argument. Leaving its dialog open would let it run that prompt
@@ -23,10 +25,81 @@ type codexAbandonedStart struct {
 	created   *host.Created
 	workspace string
 	session   string // only a fresh thread explicitly identified by this pane
+	// thread is session's when the start made it and its first message never went in: closed only while nobody has used it.
+	thread *codexPreparedThread
+}
+
+// used reports that somebody may have used the thread that the start made. Its rollout alone does not tell. Codex is asked
+// by the connection that has it or, while none or several list it, by the one that made it; no answer leaves it in doubt.
+func (s codexAbandonedStart) used(n *Node) bool {
+	if s.thread == nil {
+		return false
+	}
+	c, t, err := n.codexOwner(s.session)
+	if err != nil {
+		c = s.thread.server
+	}
+	return t.turn != "" || !codexstart.Unused(s.thread.path, codexRolloutReader) || codexstart.HasTurn(s.thread.raw, c.wire.call)
 }
 
 func (s codexAbandonedStart) leaf() codexstart.AbandonedStart {
 	return codexstart.NewAbandonedStart(s.launch, s.created, s.workspace, s.session)
+}
+
+// dropCodexStart closes the tab of a start that failed and puts away the thread it made: prepared, or the one the start
+// names. What could not be closed is kept, so that the next start of the same kind (key) finishes it first.
+func (n *Node) dropCodexStart(ctx context.Context, key string, start codexAbandonedStart, prepared *codexPreparedThread) error {
+	_, isOrca := start.launch.(*orcaHost)
+	b, closed := localws.LaunchFrom(ctx), !isOrca
+	if b != nil && b.Fresh() && isOrca && !start.used(n) {
+		closed = n.closeRejectedBackendTab(ctx, start.launch, start.created, start.workspace)
+	}
+	if err := n.closeFailedCodexStart(ctx, start); errors.Is(err, codexstart.ErrUsed) {
+		return err
+	} else if err != nil {
+		n.mu.Lock()
+		if n.codexAbandoned == nil {
+			n.codexAbandoned = map[string][]codexAbandonedStart{}
+		}
+		n.codexAbandoned[key] = append(n.codexAbandoned[key], start)
+		n.mu.Unlock()
+		return err
+	}
+	rejected := start.session
+	if prepared != nil {
+		rejected = prepared.public
+		if start.thread != nil {
+			prepared.path = "" // it was archived just now, or Codex did not answer
+		}
+		prepared.discard()
+	}
+	if b != nil && closed {
+		if err := b.ClearConfirmedClosedLaunch(rejected); err != nil {
+			n.logf("codex failed start pane %s: clear backend launch: %v", start.created.Pane.String(), err)
+		}
+	}
+	return nil
+}
+
+// firstMessageFailed ends a start whose thread and terminal are there, but whose first message was refused with err. A
+// thread that nobody has used is closed and put away again, so that nothing stays behind that nobody looks after, and
+// the refusal says that it is safe to start again. One that was used, or could not be put away whole, stays: the refusal
+// names it, and is one that nobody repeats by itself. A message that may have gone in leaves everything as it is.
+func (n *Node) firstMessageFailed(ctx context.Context, key string, start codexAbandonedStart, prepared *codexPreparedThread, err error) error {
+	var refused *rpc.Error
+	if adoptedPane(ctx) != nil || !errors.As(err, &refused) || deliveredOf(refused) == deliveredUnknown {
+		return err
+	}
+	lang, words := i18n.From(ctx), i18n.Args{"reason": refused.Message, "session": prepared.public, "pane": start.created.Pane.String()}
+	dropErr := n.dropCodexStart(ctx, key, start, prepared)
+	if dropErr == nil {
+		return &rpc.Error{Code: refused.Code, Message: i18n.T(lang, "node-codex-start.first_message_put_away", words), Data: refused.Data}
+	}
+	words["why"] = dropErr.Error()
+	if errors.Is(dropErr, codexstart.ErrUsed) {
+		words["why"] = i18n.T(lang, "node-codex-start.first_message_used")
+	}
+	return refusal(proto.CodeAgentStartStalled, i18n.T(lang, "node-codex-start.first_message_left", words), nil)
 }
 
 // closeAbandonedCodex serializes cleanup only when failed panes are pending. Independent starts do not hold
@@ -48,7 +121,7 @@ func (n *Node) closeAbandonedCodex(ctx context.Context, key string) error {
 		}
 		var failures []error
 		for _, start := range starts {
-			if err := n.closeFailedCodexStart(ctx, start); err != nil {
+			if err := n.closeFailedCodexStart(ctx, start); err != nil && !errors.Is(err, codexstart.ErrUsed) {
 				failures = append(failures, err)
 				continue
 			}
@@ -99,7 +172,7 @@ func (n *Node) failedCodexSession(ctx context.Context, pane string, began time.T
 	return id
 }
 
-func (n *Node) codexCleanupPorts() codexstart.CleanupPorts {
+func (n *Node) codexCleanupPorts(ctx context.Context) codexstart.CleanupPorts {
 	return codexstart.CleanupPorts{
 		Logf:                  n.logf,
 		PaneGone:              n.abandonedPaneGoneLeaf,
@@ -111,23 +184,24 @@ func (n *Node) codexCleanupPorts() codexstart.CleanupPorts {
 		Interrupt:             n.interruptCodex,
 		Unclaim:               n.unclaimCodexThread,
 		Notify:                n.notifySessions,
-		CleanupFailedMessage:  cleanupFailedMessage,
-		CleanupTimeoutMessage: cleanupTimeoutMessage,
+		CleanupFailedMessage:  codexstart.CleanupFailedMessage(i18n.From(ctx)),
+		CleanupTimeoutMessage: codexstart.CleanupTimeoutMessage(i18n.From(ctx)),
 	}
-}
-
-func cleanupFailedMessage(pane, reason string) string {
-	return i18n.T(i18n.Default, "node-codex-start.cleanup_failed", i18n.Args{"pane": pane, "reason": reason})
-}
-
-func cleanupTimeoutMessage(reason string) string {
-	return i18n.T(i18n.Default, "node-codex-start.session_cleanup_failed", i18n.Args{"reason": reason})
 }
 
 // closeFailedCodexStart delegates the close/archive state machine to the
 // codexstart cleanup core; the Node supplies the archive/agent/state ports.
 func (n *Node) closeFailedCodexStart(ctx context.Context, start codexAbandonedStart) error {
-	return codexstart.CloseFailed(ctx, start.leaf(), n.codexCleanupPorts())
+	ports := n.codexCleanupPorts(ctx)
+	if start.thread == nil {
+		return codexstart.CloseFailed(ctx, start.leaf(), ports)
+	}
+	unlock, free := n.execution().Writes().TryTake(start.session) // nothing goes in between the last look and the end
+	if !free {
+		return codexstart.ErrUsed // something is under way in it, such as a Clear Context that starts it again here
+	}
+	defer unlock()
+	return codexstart.CloseUnused(ctx, start.leaf(), ports, func() bool { return start.used(n) })
 }
 
 func (n *Node) deleteFailedAgent(session, pane string) {

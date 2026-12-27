@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -594,11 +595,11 @@ func executeInboxAgentConfirm(ctx context.Context, s *Service, it *InboxItem, g 
 		func(m, sid string) bool { return inboxSessionDeleted(ctx, s, m, sid) },
 		func(m, sid string) (proto.Session, bool, bool) { return s.inboxAgentSession(ctx, m, sid) },
 		func(args json.RawMessage) error {
-			_, err := s.runTool(withInboxAgentResume(ownerConfirmed(ctx)), hubMachine, callerSession, "agent_send", args)
+			_, err := s.runTool(withInboxAgentResume(outboundonce.WithOwnerConfirmed(ctx)), hubMachine, callerSession, "agent_send", args)
 			return err
 		},
 		func(args json.RawMessage) error {
-			runCtx := ownerConfirmed(ctx)
+			runCtx := outboundonce.WithOwnerConfirmed(ctx)
 			if hs != nil {
 				runCtx = context.WithValue(runCtx, handoffStartKey{}, hs)
 			}

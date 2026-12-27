@@ -35,6 +35,7 @@ type Catalog struct {
 
 type catalogEntry struct {
 	mu       sync.Mutex
+	loaded   bool
 	at       time.Time
 	stamp    string
 	snapshot Snapshot
@@ -63,9 +64,17 @@ func (c *Catalog) Get(ctx context.Context, home string) (Snapshot, error) {
 
 	now := c.now()
 	sourceStamp := c.stamp(home)
-	if sourceStamp == e.stamp && (e.err == nil || now.Sub(e.at) < c.ttl) {
-		return e.snapshot, e.err
+	if e.loaded && sourceStamp == e.stamp {
+		if e.err == nil {
+			return e.snapshot, nil
+		}
+		if !e.at.IsZero() {
+			if elapsed := now.Sub(e.at); elapsed >= 0 && elapsed < c.ttl {
+				return e.snapshot, e.err
+			}
+		}
 	}
+	e.loaded = true
 	e.at, e.stamp = now, sourceStamp
 	snapshot, err := c.load(ctx, home)
 	e.err = err

@@ -1268,10 +1268,11 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
     case undoGroupedAdoption(UIPlacementUndoGroupedAdoption)
     case applyPlan(UIPlacementApplyPlan)
     case takeOverTimeline(UIPlacementTakeOverTimeline)
+    case switchTemplate(UIPlacementSwitchTemplate)
     /// A op this app does not know, or a variant it could not read: skipped when drawn.
     case unknown(op: String)
 
-    public static let ops = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline"]
+    public static let ops = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline", "switch_template"]
 
     private enum TagKey: String, CodingKey {
         case tag = "op"
@@ -1295,6 +1296,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case .undoGroupedAdoption: "undo_grouped_adoption"
         case .applyPlan: "apply_plan"
         case .takeOverTimeline: "take_over_timeline"
+        case .switchTemplate: "switch_template"
         case .unknown(let t): t
         }
     }
@@ -1319,6 +1321,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case "undo_grouped_adoption": decode = Self.decodeUndoGroupedAdoption
         case "apply_plan": decode = Self.decodeApplyPlan
         case "take_over_timeline": decode = Self.decodeTakeOverTimeline
+        case "switch_template": decode = Self.decodeSwitchTemplate
         default: self = .unknown(op: t); return
         }
         self = decode(decoder, t)
@@ -1404,6 +1407,11 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         (try? UIPlacementTakeOverTimeline(from: decoder)).map { .takeOverTimeline($0) } ?? .unknown(op: tag)
     }
 
+    @inline(never)
+    private static func decodeSwitchTemplate(_ decoder: Decoder, _ tag: String) -> Self {
+        (try? UIPlacementSwitchTemplate(from: decoder)).map { .switchTemplate($0) } ?? .unknown(op: tag)
+    }
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         if case .unknown(let a) = lhs {
             if case .unknown(let b) = rhs { return a == b }
@@ -1430,6 +1438,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case "undo_grouped_adoption": equal = Self.equalUndoGroupedAdoption
         case "apply_plan": equal = Self.equalApplyPlan
         case "take_over_timeline": equal = Self.equalTakeOverTimeline
+        case "switch_template": equal = Self.equalSwitchTemplate
         default: return false
         }
         return equal(lhs, rhs)
@@ -1531,6 +1540,12 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         return a == b
     }
 
+    @inline(never)
+    private static func equalSwitchTemplate(_ lhs: Self, _ rhs: Self) -> Bool {
+        guard case .switchTemplate(let a) = lhs, case .switchTemplate(let b) = rhs else { return false }
+        return a == b
+    }
+
     public func hash(into hasher: inout Hasher) {
         if case .unknown(let raw) = self {
             hasher.combine(0)
@@ -1558,6 +1573,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case "undo_grouped_adoption": hashPayload = Self.hashUndoGroupedAdoption
         case "apply_plan": hashPayload = Self.hashApplyPlan
         case "take_over_timeline": hashPayload = Self.hashTakeOverTimeline
+        case "switch_template": hashPayload = Self.hashSwitchTemplate
         default: return
         }
         hashPayload(self, &hasher)
@@ -1643,6 +1659,11 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         if case .takeOverTimeline(let v) = value { hasher.combine(v) }
     }
 
+    @inline(never)
+    private static func hashSwitchTemplate(_ value: Self, into hasher: inout Hasher) {
+        if case .switchTemplate(let v) = value { hasher.combine(v) }
+    }
+
     public func encode(to encoder: Encoder) throws {
         switch self {
         case .setVisibility(let v): try v.encode(to: encoder)
@@ -1661,6 +1682,7 @@ public nonisolated enum UIPlacementOp: Codable, Hashable, Sendable {
         case .undoGroupedAdoption(let v): try v.encode(to: encoder)
         case .applyPlan(let v): try v.encode(to: encoder)
         case .takeOverTimeline(let v): try v.encode(to: encoder)
+        case .switchTemplate(let v): try v.encode(to: encoder)
         case .unknown: break
         }
         var c = encoder.container(keyedBy: TagKey.self)
@@ -2568,6 +2590,102 @@ public nonisolated struct UIPlacementTakeOverTimeline: Codable, Hashable, Sendab
         self.revision = (try? c.decodeIfPresent(UIPlacementRevision.self, forKey: .revision)) ?? UIPlacementRevision("")
         self.recommendationDigest = (try? c.decodeIfPresent(String.self, forKey: .recommendationDigest)) ?? ""
         self.keepInactiveChoices = try? c.decodeIfPresent(Bool.self, forKey: .keepInactiveChoices)
+    }
+}
+
+/// Which arrangement Web shows: one of the two built-in templates, or the owner's own choices.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum UIPlacementTemplate: Codable, Hashable, Sendable {
+    case standard
+    case compact
+    case custom
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [UIPlacementTemplate] = [.standard, .compact, .custom]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "standard": self = .standard
+        case "compact": self = .compact
+        case "custom": self = .custom
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .standard: "standard"
+        case .compact: "compact"
+        case .custom: "custom"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Batch-exclusive operation choosing the Web arrangement for every browser of this owner. The stored choices stay in
+/// place behind a template and come back with custom, which is refused when there are none. Other hosts are
+/// unaffected.
+public nonisolated struct UIPlacementSwitchTemplate: Codable, Hashable, Sendable {
+    public var revision: UIPlacementRevision
+    public var template: UIPlacementTemplate
+
+    public init(revision: UIPlacementRevision = UIPlacementRevision(""), template: UIPlacementTemplate = .unknown("")) {
+        self.revision = revision
+        self.template = template
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case revision
+        case template
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.revision = (try? c.decodeIfPresent(UIPlacementRevision.self, forKey: .revision)) ?? UIPlacementRevision("")
+        self.template = (try? c.decodeIfPresent(UIPlacementTemplate.self, forKey: .template)) ?? .unknown("")
+    }
+}
+
+/// The Web arrangement in effect. Present only on a read that negotiates ui_placements_templates_v1. standard and
+/// compact are the effective Web layouts of the two templates, returned when the read asks for them.
+public nonisolated struct UIPlacementTemplateState: Codable, Hashable, Sendable {
+    public var mode: UIPlacementTemplate
+    /// Whether the owner's own choices differ from both templates, so custom can be chosen.
+    public var hasCustom: Bool
+    public var standard: [UIPlacementResolvedBucket]?
+    public var compact: [UIPlacementResolvedBucket]?
+
+    public init(mode: UIPlacementTemplate = .unknown(""), hasCustom: Bool = false, standard: [UIPlacementResolvedBucket]? = nil, compact: [UIPlacementResolvedBucket]? = nil) {
+        self.mode = mode
+        self.hasCustom = hasCustom
+        self.standard = standard
+        self.compact = compact
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case mode
+        case hasCustom = "has_custom"
+        case standard
+        case compact
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.mode = (try? c.decodeIfPresent(UIPlacementTemplate.self, forKey: .mode)) ?? .unknown("")
+        self.hasCustom = (try? c.decodeIfPresent(Bool.self, forKey: .hasCustom)) ?? false
+        self.standard = try? c.decodeIfPresent([UIPlacementResolvedBucket].self, forKey: .standard)
+        self.compact = try? c.decodeIfPresent([UIPlacementResolvedBucket].self, forKey: .compact)
     }
 }
 

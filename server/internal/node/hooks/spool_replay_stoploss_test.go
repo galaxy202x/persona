@@ -16,6 +16,39 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
+func TestRetryWaitDuringReplayCleanup(t *testing.T) {
+	tail := []time.Duration{2 * time.Millisecond}
+	restore := OverrideReplayRetryAfterForTest(time.Millisecond, tail...)
+	tail[0] = time.Hour
+	if RetryWait(0) != time.Millisecond || RetryWait(10) != 2*time.Millisecond {
+		restore()
+		t.Fatal("the override must own its waits and repeat the last one")
+	}
+
+	// Model a connection still reading the schedule while another test restores it.
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 1000 {
+			if got := RetryWait(10); got != 2*time.Millisecond && got != 3*time.Millisecond {
+				t.Errorf("unexpected retry wait %v", got)
+				return
+			}
+		}
+	})
+	for range 100 {
+		reset := OverrideReplayRetryAfterForTest(3 * time.Millisecond)
+		reset()
+	}
+	wg.Wait()
+	if got := RetryWait(10); got != 2*time.Millisecond {
+		t.Errorf("restored wait = %v", got)
+	}
+	restore()
+	if RetryWait(0) != 30*time.Second || RetryWait(10) != 4*time.Minute {
+		t.Fatal("default backoff was not restored")
+	}
+}
+
 func TestSpoolReplayControlBarrierBlocksEvenAfterStateMissedAndFiltersCancelled(t *testing.T) {
 	sp := OpenSpool(filepath.Join(t.TempDir(), SpoolFile))
 	now := time.Now()

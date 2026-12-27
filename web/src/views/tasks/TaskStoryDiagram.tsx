@@ -1,4 +1,4 @@
-import { useDeferredValue, useId, useMemo, useState } from "react";
+import { useDeferredValue, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { t } from "../../i18n";
 import { clock } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
@@ -26,6 +26,7 @@ export interface TaskStoryDiagramProps {
   narrow?: boolean;
   /** Controlled by the host; resolve current evidence with `resolveTaskStoryDiagramSelection(model, selectedNodeId)`. */
   selectedNodeId?: TaskStoryDiagramSlot | null;
+  selectionContext?: (node: TaskStoryDiagramNode) => ReactNode;
   onSelectNode: (selection: TaskStoryDiagramSelection | null) => void;
   className?: string;
 }
@@ -86,6 +87,7 @@ export function TaskStoryDiagram({
   connected,
   narrow = false,
   selectedNodeId = null,
+  selectionContext,
   onSelectNode,
   className,
 }: TaskStoryDiagramProps) {
@@ -99,6 +101,27 @@ export function TaskStoryDiagram({
     [publicPlacements, narrow],
   );
   const model = useMemo(() => deriveTaskStoryDiagram(shown, { narrow }), [shown, narrow]);
+  const selectedNode = model.nodes.find((node) => node.id === selectedNodeId);
+  const graph = useRef<HTMLDivElement>(null);
+  // Move only the graph, only on opening. Later revisions must respect the reader's scroll.
+  useLayoutEffect(() => {
+    const viewport = graph.current;
+    if (!viewport) return;
+    let observer: ResizeObserver | undefined;
+    const center = () => {
+      const focus = viewport.querySelector<HTMLElement>("[data-current-focus]");
+      if (!viewport.clientWidth || !focus) return;
+      viewport.scrollLeft = focus.offsetLeft + (focus.offsetWidth - viewport.clientWidth) / 2;
+      observer?.disconnect();
+    };
+    if (viewport.clientWidth) center();
+    else if (typeof ResizeObserver !== "undefined") {
+      // A folded detail pane mounts before it has a width.
+      observer = new ResizeObserver(center);
+      observer.observe(viewport);
+      return () => observer?.disconnect();
+    }
+  }, [model.task_id, model.kind, detailPlacement.showStoryDiagram]);
   const id = useId();
   const [expanded, setExpanded] = useState<{ taskId: string; slots: ReadonlySet<TaskStoryDiagramSlot> }>(() => ({
     taskId: story.task_id,
@@ -178,6 +201,10 @@ export function TaskStoryDiagram({
         </span>
       </header>
 
+      {selectedNode && selectionContext && <p role="status" data-task-story-selection={selectedNode.id}
+        className="mb-2 text-meta text-ink-2 [overflow-wrap:anywhere]">
+        {selectionContext(selectedNode)}
+      </p>}
       {model.kind === "text" ? (
         <div data-task-story-diagram-text="" data-fallback-reason={model.reason}>
           <p className="mb-2 text-xs text-ink-3">{t("task-story-diagram.text_view")}</p>
@@ -208,7 +235,7 @@ export function TaskStoryDiagram({
               {t("task-story-diagram.planned_edges")}
             </span>
           </div>
-          <div className="overflow-x-auto overscroll-contain" data-task-story-diagram-graph="">
+          <div ref={graph} className="overflow-x-auto overscroll-contain" data-task-story-diagram-graph="">
             <div className="relative" style={{ width: model.layout.width, height: model.layout.height }}>
               <svg width={model.layout.width} height={model.layout.height} viewBox={model.layout.viewBox.join(" ")}
                 className="pointer-events-none absolute inset-0 block" aria-hidden>

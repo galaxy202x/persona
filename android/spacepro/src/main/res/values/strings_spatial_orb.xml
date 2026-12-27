@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_orb_to">To %1$s</string>
+    <string name="spacepro_orb_welcome">Pinch the orb to speak. Stop to review your words before sending.</string>
+    <string name="spacepro_orb_access">Allow Persona to use your microphone for voice input.</string>
+    <string name="spacepro_orb_allow">Allow</string>
+    <string name="spacepro_orb_ready">Review your message</string>
+    <string name="spacepro_orb_unavailable">Voice input paused</string>
+    <string name="spacepro_orb_in_use">Dictating in a chat</string>
+    <string name="spacepro_orb_in_use_hint">Finish dictating in the other window before using the orb.</string>
+    <string name="spacepro_orb_mic_only">Speech recognition is unavailable. Stop recording and try one of the suggested questions.</string>
+    <string name="spacepro_orb_stopped">The microphone is off. Check the text before sending.</string>
+    <string name="spacepro_orb_waiting">Waiting for the last few words.</string>
+    <string name="spacepro_orb_change_back">Return to the original chat before sending.</string>
+    <string name="spacepro_orb_no_chat">Open a chat in Assistant to send your message.</string>
+    <string name="spacepro_orb_incomplete">Only part of your message was captured.</string>
+    <string name="spacepro_orb_start">Speak</string>
+    <string name="spacepro_orb_stop">Stop</string>
+    <string name="spacepro_orb_ask_pending">What needs attention?</string>
+    <string name="spacepro_orb_ask_progress">Summarize work</string>
+    <string name="spacepro_orb_review_pending">Open the voice orb and send or cancel your last recording before starting another.</string>
+</resources>

@@ -79,27 +79,14 @@ func (n *Node) assistantRoutineAttestation(id string) (string, bool) {
 			return st.ModelSource.Routine, true
 		}
 	}
-	read := func(p *assistantProc) (string, bool) {
-		if p == nil {
-			return "", false
-		}
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if p.model.Source.Role == "routine" && p.model.Source.Routine != "" {
-			return p.model.Source.Routine, true
-		}
+	p := n.localAssistantProc(id)
+	if p == nil {
 		return "", false
 	}
-	if p := n.processes.Session(id); p != nil {
-		return read(p)
-	}
-	if p := n.processes.Provisional(id); p != nil {
-		return read(p)
-	}
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if p := n.spare; p != nil && p.id == id {
-		return read(p)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.model.Source.Role == "routine" && p.model.Source.Routine != "" {
+		return p.model.Source.Routine, true
 	}
 	return "", false
 }

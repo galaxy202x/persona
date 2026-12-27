@@ -126,6 +126,21 @@ func TestOrcaAgentWorktreeFallsBackToGit(t *testing.T) {
 	}
 }
 
+func TestOrcaAgentRemovalDoesNotFallBackToGitOnPartialCatalog(t *testing.T) {
+	w := orcaWorktreeNode(t)
+	a, err := w.n.worktreeAdd(t.Context(), "", w.repo, "", "Keep this")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.o.Handle("worktree.ps", func(map[string]any) any {
+		return map[string]any{"worktrees": []any{}, "truncated": true, "totalCount": 2}
+	})
+	_, err = w.n.worktreeRemove(t.Context(), "", a.Path, false, false)
+	if refusalCode(err) != "worktree_failed" || w.o.Count("worktree.rm") != 0 || branchOf(t, a.Path) != a.Branch {
+		t.Fatalf("failed inventory must preserve checkout: %v", err)
+	}
+}
+
 // Closing the Agent: an Orca worktree is Persona's to remove wherever Orca's workspace folder is, and Orca removes it
 // (worktree.rm), keeping the branch unless asked, after the usual guards; an Orca that cannot be told to keep the branch
 // leaves it to git, as before.

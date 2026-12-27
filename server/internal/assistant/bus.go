@@ -29,7 +29,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projecttodo"
-	placementusage "github.com/nwverse/persona/server/internal/assistant/uiplacements/usage"
+	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementshttp"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -49,7 +49,6 @@ import (
 var (
 	decodeBody      = reqbody.Decode
 	decodeLargeBody = reqbody.DecodeLarge
-	newRelayedBody  = reqbody.NewRelayed
 	writeBodyErr    = reqbody.WriteErr
 )
 
@@ -318,12 +317,7 @@ func NewBusHub(o BusOptions) *BusHub {
 			caps = append(caps, assistantwire.CapabilitySessionHandoff, assistantwire.CapabilityAgentStartResults)
 		}
 		caps = navprefshttp.WithSidebarVisibility(caps, svc.store())
-		if svc.uiPlacementsStore() != nil {
-			caps = append(caps, assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1, assistantwire.CapabilityUIPlacementsTimelineV1, assistantwire.CapabilityUIPlacementsComposerSlotsV1)
-			if _, ok := svc.uiPlacementsStore().(placementusage.Database); ok {
-				caps = append(caps, assistantwire.CapabilityUIPlacementsUsageV1)
-			}
-		}
+		caps = uiplacementshttp.WithCapabilities(caps, svc.uiPlacementsStore(), uiPlacementsReleased())
 		return views.WithPages(caps, id, svc.viewsComp()), svc.moduleFeatures()
 	})
 	return b
@@ -630,7 +624,7 @@ func (b *BusHub) markHelloed() { b.helloOnce.Do(func() { close(b.helloed) }) }
 
 func applySourceChanges(ctx context.Context, s *Service, changes settings.SourceChanges) {
 	if changes.SetupRelays() {
-		s.resumeSetupRelays(ctx, "", "", false)
+		s.resumeSetupRelays(ctx, "", "")
 	}
 	if changes.SupervisionPin() {
 		s.rescheduleSupervision()
@@ -998,7 +992,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		})
 	case assistantwire.MethodContext:
 		return handleBusRequest(ctx, assistantwire.ContextMethod, decode, func(ctx context.Context, p assistantwire.ContextParams) (assistantwire.ContextResult, error) {
-			return s.Context(ctx, p), nil
+			return s.Context(db.Send(ctx), p), nil
 		})
 	case assistantwire.MethodAction:
 		return handleBusRequest(ctx, assistantwire.ActionMethod, decode, s.Action)
@@ -1020,10 +1014,10 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		if s.keptMessages().KeepsBehind(ctx, p) { // older owner messages to it are kept: this one goes after them (assistant/undelivered)
+		if s.keptMessages().KeepsBehind(db.Send(ctx), p) { // older owner messages to it are kept: this one goes after them (assistant/undelivered)
 			return nil, &rpc.Error{Code: assistantwire.CodeUndeliveredAhead, Message: "older messages to this conversation wait to go in"}
 		}
-		ctx, note := models.WithLauncherNote(ctx)
+		ctx, note := models.WithLauncherNote(db.Send(ctx))
 		// The owner's message, which the hub sends and reports: its parameters may move a direction's notes block
 		// (direction_notes.go), settled by the hub's notice, or now when they are refused and nothing is sent. A
 		// message they were already given for is the hub's retry, which moves nothing: it is tied to its first attempt
@@ -1056,7 +1050,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		return handleBusRequest(ctx, assistantwire.ProjectTodoAuthorizeMethod, decode, projecttodo.Authorize(projectTodoHost{s}))
 	case assistantwire.MethodKeepUndelivered:
 		return handleBusRequest(ctx, assistantwire.KeepUndeliveredMethod, decode, func(ctx context.Context, p assistantwire.KeepUndeliveredParams) (assistantwire.KeepUndeliveredResult, error) {
-			kept, err := s.keptMessages().KeepUndelivered(ctx, p)
+			kept, err := s.keptMessages().KeepUndelivered(db.Send(ctx), p)
 			return assistantwire.KeepUndeliveredResult{Undelivered: &kept}, err
 		})
 	case assistantwire.MethodRename:
@@ -1082,6 +1076,8 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return nil, err
 		}
 		return map[string]any{}, s.ChannelReceive(ctx, p)
+	case assistantwire.MethodChannelPress:
+		return s.ChannelPress(ctx, decode)
 	case assistantwire.MethodFeishuMessage:
 		var p FeishuMessage
 		if err := decode(&p); err != nil {
@@ -1342,6 +1338,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 						out = s.logicalHistory().OverlayBranches(ctx, d.Canonical(p.MachineID), p.Params, raw)
 					}
 				}
+				out = s.logicalHistory().PlainRewindPreview(ctx, d.Canonical(p.MachineID), p, out)
 			}
 			if err == nil && commitEffort != nil {
 				commitEffort()

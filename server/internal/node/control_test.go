@@ -53,7 +53,7 @@ func TestPromptFallbackRefusesAShellInFront(t *testing.T) {
 	}
 }
 
-// What the phone gets for it: a refusal that nothing was sent, saying the agent exited.
+// What the phone gets for it: a refusal that nothing was sent, saying the agent exited, and eviction of the stale binding.
 func TestSendToAnExitedAgentIsRefused(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	seedAgents(t, n, f, agentOf("codex", sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/c", ""))
@@ -64,8 +64,14 @@ func TestSendToAnExitedAgentIsRefused(t *testing.T) {
 	if code != notRunning || data["delivered"] != deliveredNone || !strings.Contains(err.Error(), "已经退出") {
 		t.Fatalf("refusal %q %v: %v", code, data, err)
 	}
-	if typed := f.trace("pane.send_text"); len(typed) > 0 {
-		t.Fatalf("typed into the shell: %v", typed)
+	if _, live := n.agent(sidA); len(f.trace("pane.send_text")) > 0 || live {
+		t.Fatalf("typed into the shell or kept exited agent: typed=%v live=%v", f.trace("pane.send_text"), live)
+	}
+	m, _ := newExitNode(t, []string{"zsh"}, nil)
+	m.agents, m.layouts = map[string]host.Agent{sidA: {PaneID: "orca:t1:l1"}}, map[string]layout{host.Orca: {panes: []host.Agent{{PaneID: "orca:t1:l1"}}, paneIndex: map[string]int{"orca:t1:l1": 0}}}
+	m.reconcilePromptFailure("orca:t1:l1", m.typeable(context.Background(), "orca:t1:l1"))
+	if _, live := m.agent(sidA); live || len(m.layouts[host.Orca].panes) != 1 || m.layouts[host.Orca].paneIndex["orca:t1:l1"] != 0 {
+		t.Fatalf("non-herdr shell-only eviction: live=%v layout=%+v", live, m.layouts[host.Orca])
 	}
 }
 
@@ -108,13 +114,7 @@ func TestStartTabFailedBackendLaunchClearOnlyOnConfirmedClose(t *testing.T) {
 			n.home, n.dir = home, filepath.Join(home, ".persona")
 			source := localWorkspaceSource(t, n, workspaceRemote(t, "trunk"), "")
 			plan := localWorkspacePlan(t, n, source, "")
-			req := taskworkspace.Request{
-				WorkspaceID:  "ws_tabfail",
-				OperationID:  "op_tabfail",
-				UseID:        "launch_tabfail",
-				Plan:         plan,
-				TaskDispatch: true,
-			}
+			req := taskworkspace.Request{WorkspaceID: "ws_tabfail", OperationID: "op_tabfail", UseID: "launch_tabfail", Plan: plan, TaskDispatch: true}
 			if ready := workspaceCall(t, n, "prepare", req); ready.State != "ready" {
 				t.Fatalf("prepare: %s %v", ready.State, ready.Error)
 			}

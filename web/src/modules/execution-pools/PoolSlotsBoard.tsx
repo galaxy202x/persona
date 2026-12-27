@@ -1,6 +1,6 @@
 // Collapsible "Where pools are used" board for the execution-pools module: renders every registered binding slot and
 // lazy component panel as settings-style cards grouped by `PoolSlotGroup`, persisting folding state per browser.
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from "react";
 import { moduleOn, useModuleStates } from "../../core/module-host";
 import { t } from "../../i18n";
 import { cx } from "../../ui/atoms";
@@ -29,7 +29,7 @@ function readFolding(): Folding {
   try {
     const raw = localStorage.getItem(POOL_SLOTS_FOLD_KEY);
     const parsed: unknown = raw ? JSON.parse(raw) : {};
-    return parsed && typeof parsed === "object" ? (parsed as Folding) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Folding) : {};
   } catch {
     return {};
   }
@@ -68,10 +68,21 @@ export function usePoolSlots(ctx: PoolBindingContext) {
     [version, bindings, panels],
   );
   const [panelRefs, setPanelRefs] = useState<Record<string, readonly PoolSlotReference[] | undefined>>({});
+  const reloadSeq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      reloadSeq.current += 1;
+    };
+  }, []);
   const reloadRefs = useCallback(async () => {
+    const seq = ++reloadSeq.current;
     const pairs = await Promise.all(
       panels.map(async (p) => [p.id, p.references ? await p.references().catch(() => undefined) : undefined] as const),
     );
+    if (!mounted.current || seq !== reloadSeq.current) return;
     setPanelRefs(Object.fromEntries(pairs));
   }, [panels]);
   useEffect(() => {
@@ -227,15 +238,18 @@ function PanelRow({
   pools: readonly PoolPanelPool[];
   onChanged: () => void;
 }) {
-  const [Panel, setPanel] = useState<ComponentType<PoolPanelProps> | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState<{ panel: PoolComponentPanel; Component: ComponentType<PoolPanelProps> } | null>(null);
+  const [failedPanel, setFailedPanel] = useState<PoolComponentPanel | null>(null);
+  const Panel = loaded?.panel === panel ? loaded.Component : null;
+  const failed = !Panel && failedPanel === panel;
   useEffect(() => {
     if (!open || Panel) return;
     let live = true;
-    panel
-      .load()
-      .then((c) => live && setPanel(() => c))
-      .catch(() => live && setFailed(true));
+    setFailedPanel(null);
+    Promise.resolve()
+      .then(() => panel.load())
+      .then((Component) => live && setLoaded({ panel, Component }))
+      .catch(() => live && setFailedPanel(panel));
     return () => {
       live = false;
     };

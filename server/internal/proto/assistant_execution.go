@@ -10,6 +10,9 @@ type AssistantExecution struct {
 	HarnessLabel string             `json:"harness_label,omitempty"`
 	Location     *ExecutionLocation `json:"location,omitempty"`
 
+	// StopCause is the native node’s current stop record when the listing lags behind recovery.
+	StopCause StopCause `json:"stop_cause,omitempty"`
+
 	// RuntimeConnected is evidence from the node that the session's runtime is connected.
 	// Older nodes omit it, so an offline runtime session can still be ambiguous.
 	RuntimeConnected bool `json:"runtime_connected,omitempty"`

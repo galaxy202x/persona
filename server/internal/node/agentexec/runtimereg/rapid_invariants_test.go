@@ -338,3 +338,78 @@ func keys[V any](m map[string]V) []string {
 	}
 	return out
 }
+
+// TestRapidRetentionAndHubWaitClockOracle checks that away/unlisted retention
+// and HubGate.WaitState treat negative elapsed durations (backward wall-clock
+// steps) as expired and never return a hub wait budget exceeding the window.
+func TestRapidRetentionAndHubWaitClockOracle(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		base := time.Unix(1_700_000_000, 0).UTC()
+		keepSec := rapid.Int64Range(-10, 7200).Draw(t, "keepSec")
+		keep := time.Duration(keepSec) * time.Second
+		deltaSec := rapid.Int64Range(-7200, 14400).Draw(t, "deltaSec")
+		now := base.Add(time.Duration(deltaSec) * time.Second)
+		wantRetained := keep >= 0 && deltaSec >= 0 && deltaSec <= keepSec
+
+		away := map[string]Away{
+			"rt-b": {
+				Rows:         []proto.Session{{SessionID: "s1"}},
+				Transcripts:  map[string]string{"s1": "tb"},
+				Earlier:      map[string][]string{"s1": {"eb"}},
+				CodexThreads: map[string]bool{"th1": true},
+				Gone:         base,
+			},
+			"rt-a": {
+				Rows:        []proto.Session{{SessionID: "s1"}},
+				Transcripts: map[string]string{"s1": "ta"},
+				Earlier:     map[string][]string{"s1": {"ea"}},
+				Gone:        base,
+			},
+		}
+		gotT := AwayTranscript(away, "s1", now, keep)
+		gotE := AwayEarlier(away, "s1", now, keep)
+		gotH := AwayHoldsThread(away, "s1", "th1", now, keep)
+		if wantRetained {
+			if gotT != "ta" || len(gotE) != 1 || gotE[0] != "ea" || !gotH {
+				t.Fatalf("retained mismatch at delta=%d keep=%d: T=%q E=%v H=%v", deltaSec, keepSec, gotT, gotE, gotH)
+			}
+		} else {
+			if gotT != "" || gotE != nil || gotH {
+				t.Fatalf("expired mismatch at delta=%d keep=%d: T=%q E=%v H=%v", deltaSec, keepSec, gotT, gotE, gotH)
+			}
+		}
+		rows := AppendAway(nil, away, nil, now, keep)
+		if (len(rows) == 1) != wantRetained {
+			t.Fatalf("AppendAway len=%d wantRetained=%v at delta=%d keep=%d", len(rows), wantRetained, deltaSec, keepSec)
+		}
+
+		// Unlisted retention against UnlistedKeep.
+		unlistedDelta := rapid.Int64Range(-3600, int64(UnlistedKeep/time.Second)+3600).Draw(t, "unlistedDelta")
+		uNow := base.Add(time.Duration(unlistedDelta) * time.Second)
+		wantUnlisted := unlistedDelta >= 0 && time.Duration(unlistedDelta)*time.Second <= UnlistedKeep
+		u := Unlisted{Set: map[string]bool{"u1": true}, Gone: base}
+		if Retained(u, "u1", uNow) != wantUnlisted {
+			t.Fatalf("Retained mismatch at unlistedDelta=%d", unlistedDelta)
+		}
+		book := map[string]Unlisted{"rt": u}
+		all := AllTranscripts(book, uNow)
+		if all["u1"] != wantUnlisted {
+			t.Fatalf("AllTranscripts mismatch at unlistedDelta=%d", unlistedDelta)
+		}
+
+		// HubGate.WaitState must never exceed switchWindow and expires on backward step.
+		winSec := rapid.Int64Range(1, 120).Draw(t, "winSec")
+		win := time.Duration(winSec) * time.Second
+		var g HubGate
+		g.SetWindow(win)
+		g.Down(base)
+		_, left := g.WaitState(now)
+		if deltaSec < 0 {
+			if left > 0 {
+				t.Fatalf("WaitState returned %v > 0 on backward clock delta=%d", left, deltaSec)
+			}
+		} else if want := win - time.Duration(deltaSec)*time.Second; left != want {
+			t.Fatalf("WaitState = %v, want %v (delta=%d win=%d)", left, want, deltaSec, winSec)
+		}
+	})
+}

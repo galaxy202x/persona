@@ -1,6 +1,7 @@
 package runtimeextras
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"pgregory.net/rapid"
 )
 
 func TestAgyAgentMCPInstallStateAndReconcile(t *testing.T) {
@@ -399,4 +401,265 @@ func TestAgyHooksInstallReplacesAndPreservesOthers(t *testing.T) {
 	if changed, _ = UninstallAgyHooks(path); changed {
 		t.Error("uninstall of nothing rewrote the file")
 	}
+}
+
+func TestAgyAgentMCPRejectsNullAndHandlesUTF8BOMAndEmptyFiles(t *testing.T) {
+	wantHooks, err := AgyHooksWanted(func(ev string) string { return "/opt/personad hook --agy " + ev }, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMCP, err := AgyAgentMCPWanted("/opt/personad", "/home/u/.persona", "/home/u/.persona")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bom := "\xef\xbb\xbf"
+
+	t.Run("null config files return error without panicking and remain untouched", func(t *testing.T) {
+		for _, body := range []string{"null", "  null\r\n", bom + "null\n"} {
+			dir := t.TempDir()
+			hooksPath := filepath.Join(dir, "config", "hooks.json")
+			pluginHooks := AgyPluginFile(hooksPath, "hooks.json")
+			mcpPath := AgyPluginFile(hooksPath, "mcp_config.json")
+			if err := os.MkdirAll(filepath.Dir(pluginHooks), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{hooksPath, pluginHooks, mcpPath} {
+				if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if _, err := InstallAgyHooks(hooksPath, wantHooks); err == nil {
+				t.Fatalf("InstallAgyHooks(%q) = nil error, want non-object error", body)
+			}
+			if got, _ := os.ReadFile(pluginHooks); string(got) != body {
+				t.Fatalf("plugin hooks.json modified on null: got %q, want %q", got, body)
+			}
+			if _, err := RemoveLegacyAgyHooks(hooksPath); err == nil {
+				t.Fatalf("RemoveLegacyAgyHooks(%q) = nil error, want non-object error", body)
+			}
+			if got, _ := os.ReadFile(hooksPath); string(got) != body {
+				t.Fatalf("legacy hooks.json modified on null: got %q, want %q", got, body)
+			}
+			if st, err := AgyHooksState(hooksPath, wantHooks); err == nil {
+				t.Fatalf("AgyHooksState(%q) = (%q, nil), want error", body, st)
+			}
+
+			if _, err := InstallAgyAgentMCP(mcpPath, wantMCP); err == nil {
+				t.Fatalf("InstallAgyAgentMCP(%q) = nil error, want non-object error", body)
+			}
+			if got, _ := os.ReadFile(mcpPath); string(got) != body {
+				t.Fatalf("mcp_config.json modified on null: got %q, want %q", got, body)
+			}
+			if st, err := AgyAgentMCPState(mcpPath, wantMCP); err == nil {
+				t.Fatalf("AgyAgentMCPState(%q) = (%q, nil), want error", body, st)
+			}
+		}
+	})
+
+	t.Run("UTF-8 BOM config files parse, preserve keys, and report installed", func(t *testing.T) {
+		dir := t.TempDir()
+		hooksPath := filepath.Join(dir, "config", "hooks.json")
+		pluginHooks := AgyPluginFile(hooksPath, "hooks.json")
+		manifestPath := AgyPluginFile(hooksPath, "plugin.json")
+		mcpPath := AgyPluginFile(hooksPath, "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(pluginHooks), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(hooksPath, []byte(bom+`{"other":{"Stop":[]},"persona":{"Stop":[]}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pluginHooks, []byte(bom+`{"extra":{"Stop":[]}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifestPath, []byte(bom+AgyPluginManifest+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(mcpPath, []byte(bom+`{"extra":true,"mcpServers":{"other":{"command":"echo"}}}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		if st, err := AgyHooksState(hooksPath, wantHooks); err != nil || st != "missing" {
+			t.Fatalf("AgyHooksState(BOM) = (%q, %v), want (missing, nil)", st, err)
+		}
+		if st, err := AgyAgentMCPState(mcpPath, wantMCP); err != nil || st != "missing" {
+			t.Fatalf("AgyAgentMCPState(BOM) = (%q, %v), want (missing, nil)", st, err)
+		}
+
+		changed, err := InstallAgyHooks(hooksPath, wantHooks)
+		if err != nil || !changed {
+			t.Fatalf("InstallAgyHooks(BOM) = (%v, %v), want (true, nil)", changed, err)
+		}
+		if raw, _ := os.ReadFile(pluginHooks); !strings.Contains(string(raw), `"extra"`) {
+			t.Fatalf("plugin hooks lost existing key: %s", raw)
+		}
+		if raw, _ := os.ReadFile(hooksPath); !strings.Contains(string(raw), `"other"`) || strings.Contains(string(raw), `"persona"`) {
+			t.Fatalf("legacy hooks cleanup failed with BOM: %s", raw)
+		}
+		// Re-add BOM to plugin.json and hooks.json to verify state check + idempotency.
+		if raw, err := os.ReadFile(pluginHooks); err != nil {
+			t.Fatal(err)
+		} else if err := os.WriteFile(pluginHooks, append([]byte(bom), raw...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(manifestPath, []byte(bom+AgyPluginManifest+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := AgyHooksState(hooksPath, wantHooks); err != nil || st != "installed" {
+			t.Fatalf("AgyHooksState(BOM installed) = (%q, %v), want (installed, nil)", st, err)
+		}
+		if changed, err := InstallAgyHooks(hooksPath, wantHooks); err != nil || changed {
+			t.Fatalf("InstallAgyHooks(BOM idempotent) = (%v, %v), want (false, nil)", changed, err)
+		}
+
+		changed, err = InstallAgyAgentMCP(mcpPath, wantMCP)
+		if err != nil || !changed {
+			t.Fatalf("InstallAgyAgentMCP(BOM) = (%v, %v), want (true, nil)", changed, err)
+		}
+		if raw, _ := os.ReadFile(mcpPath); !strings.Contains(string(raw), `"extra": true`) || !strings.Contains(string(raw), `"other"`) {
+			t.Fatalf("mcp_config lost existing keys: %s", raw)
+		}
+		if raw, err := os.ReadFile(mcpPath); err != nil {
+			t.Fatal(err)
+		} else if err := os.WriteFile(mcpPath, append([]byte(bom), raw...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if st, err := AgyAgentMCPState(mcpPath, wantMCP); err != nil || st != "installed" {
+			t.Fatalf("AgyAgentMCPState(BOM installed) = (%q, %v), want (installed, nil)", st, err)
+		}
+		if changed, err := InstallAgyAgentMCP(mcpPath, wantMCP); err != nil || changed {
+			t.Fatalf("InstallAgyAgentMCP(BOM idempotent) = (%v, %v), want (false, nil)", changed, err)
+		}
+	})
+
+	t.Run("empty, whitespace, and BOM-only files report missing and install cleanly", func(t *testing.T) {
+		for _, body := range []string{"", "  \t\r\n", bom, bom + " \n"} {
+			dir := t.TempDir()
+			hooksPath := filepath.Join(dir, "config", "hooks.json")
+			pluginHooks := AgyPluginFile(hooksPath, "hooks.json")
+			mcpPath := AgyPluginFile(hooksPath, "mcp_config.json")
+			if err := os.MkdirAll(filepath.Dir(pluginHooks), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(pluginHooks, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(mcpPath, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if st, err := AgyHooksState(hooksPath, wantHooks); err != nil || st != "missing" {
+				t.Fatalf("AgyHooksState(%q) = (%q, %v), want (missing, nil)", body, st, err)
+			}
+			if st, err := AgyAgentMCPState(mcpPath, wantMCP); err != nil || st != "missing" {
+				t.Fatalf("AgyAgentMCPState(%q) = (%q, %v), want (missing, nil)", body, st, err)
+			}
+			if changed, err := InstallAgyHooks(hooksPath, wantHooks); err != nil || !changed {
+				t.Fatalf("InstallAgyHooks(%q) = (%v, %v), want (true, nil)", body, changed, err)
+			}
+			if changed, err := InstallAgyAgentMCP(mcpPath, wantMCP); err != nil || !changed {
+				t.Fatalf("InstallAgyAgentMCP(%q) = (%v, %v), want (true, nil)", body, changed, err)
+			}
+			if st, err := AgyPluginState(hooksPath, wantHooks, wantMCP); err != nil || st != "installed" {
+				t.Fatalf("AgyPluginState(%q) = (%q, %v), want (installed, nil)", body, st, err)
+			}
+		}
+	})
+}
+
+func TestAgyAgentMCPJSONProperties(t *testing.T) {
+	wantHooks, err := AgyHooksWanted(func(ev string) string { return "/opt/personad hook --agy " + ev }, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMCP, err := AgyAgentMCPWanted("/opt/personad", "/home/u/.persona", "/home/u/.persona")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		withBOM := rapid.Bool().Draw(rt, "withBOM")
+		leadWS := rapid.StringMatching(`[ \t\r\n]{0,4}`).Draw(rt, "leadWS")
+		trailWS := rapid.StringMatching(`[ \t\r\n]{0,4}`).Draw(rt, "trailWS")
+		kind := rapid.SampledFrom([]string{"empty", "object", "null", "array", "number", "string"}).Draw(rt, "kind")
+
+		var payload []byte
+		if withBOM {
+			payload = append(payload, 0xEF, 0xBB, 0xBF)
+		}
+		payload = append(payload, leadWS...)
+		extraKey := ""
+		switch kind {
+		case "empty":
+		case "object":
+			extraKey = "k_" + rapid.StringMatching(`[a-z0-9]{1,6}`).Draw(rt, "extraKey")
+			payload = append(payload, `{"`+extraKey+`":true}`...)
+		case "null":
+			payload = append(payload, "null"...)
+		case "array":
+			payload = append(payload, "[1,2]"...)
+		case "number":
+			payload = append(payload, "42"...)
+		case "string":
+			payload = append(payload, `"text"`...)
+		}
+		payload = append(payload, trailWS...)
+
+		dir := t.TempDir()
+		hooksPath := filepath.Join(dir, "config", "hooks.json")
+		pluginHooks := AgyPluginFile(hooksPath, "hooks.json")
+		mcpPath := AgyPluginFile(hooksPath, "mcp_config.json")
+		if err := os.MkdirAll(filepath.Dir(pluginHooks), 0o755); err != nil {
+			rt.Fatal(err)
+		}
+		if err := os.WriteFile(pluginHooks, payload, 0o600); err != nil {
+			rt.Fatal(err)
+		}
+		if err := os.WriteFile(mcpPath, payload, 0o600); err != nil {
+			rt.Fatal(err)
+		}
+
+		isObjectOrEmpty := kind == "empty" || kind == "object"
+		hState, hErr := AgyHooksState(hooksPath, wantHooks)
+		mState, mErr := AgyAgentMCPState(mcpPath, wantMCP)
+		if isObjectOrEmpty {
+			if hErr != nil || hState != "missing" {
+				rt.Fatalf("AgyHooksState(%q) = (%q, %v), want (missing, nil)", payload, hState, hErr)
+			}
+			if mErr != nil || mState != "missing" {
+				rt.Fatalf("AgyAgentMCPState(%q) = (%q, %v), want (missing, nil)", payload, mState, mErr)
+			}
+			hc, hInstErr := InstallAgyHooks(hooksPath, wantHooks)
+			mc, mInstErr := InstallAgyAgentMCP(mcpPath, wantMCP)
+			if hInstErr != nil || !hc || mInstErr != nil || !mc {
+				rt.Fatalf("install failed for %q: hooks=(%v,%v) mcp=(%v,%v)", payload, hc, hInstErr, mc, mInstErr)
+			}
+			if extraKey != "" {
+				hb, _ := os.ReadFile(pluginHooks)
+				mb, _ := os.ReadFile(mcpPath)
+				if !bytes.Contains(hb, []byte(`"`+extraKey+`"`)) || !bytes.Contains(mb, []byte(`"`+extraKey+`"`)) {
+					rt.Fatalf("extra key %q not preserved", extraKey)
+				}
+			}
+			if st, err := AgyPluginState(hooksPath, wantHooks, wantMCP); err != nil || st != "installed" {
+				rt.Fatalf("AgyPluginState after install = (%q, %v), want (installed, nil)", st, err)
+			}
+		} else {
+			if hErr == nil || mErr == nil {
+				rt.Fatalf("non-object %q should error in state checks: hooks=%v mcp=%v", payload, hErr, mErr)
+			}
+			if _, err := InstallAgyHooks(hooksPath, wantHooks); err == nil {
+				rt.Fatalf("InstallAgyHooks(%q) succeeded, want error", payload)
+			}
+			if _, err := InstallAgyAgentMCP(mcpPath, wantMCP); err == nil {
+				rt.Fatalf("InstallAgyAgentMCP(%q) succeeded, want error", payload)
+			}
+			if got, _ := os.ReadFile(pluginHooks); !bytes.Equal(got, payload) {
+				rt.Fatalf("plugin hooks modified for non-object %q", payload)
+			}
+			if got, _ := os.ReadFile(mcpPath); !bytes.Equal(got, payload) {
+				rt.Fatalf("mcp_config modified for non-object %q", payload)
+			}
+		}
+	})
 }

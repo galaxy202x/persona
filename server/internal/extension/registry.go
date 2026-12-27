@@ -378,7 +378,7 @@ func (r *Registry) AddStandardBuiltin(m *Manifest, enabled bool, translations Tr
 	if _, err := CheckEngines(m, r.build); err != nil {
 		return err
 	}
-	if err := r.checkTriageRules(m, Source{Kind: SourceBuiltin}, false); err != nil {
+	if err := r.checkAdmission(m, Source{Kind: SourceBuiltin}, false); err != nil {
 		return err
 	}
 	return r.addBuiltin(m, "", enabled, translations, true)
@@ -649,11 +649,17 @@ func (r *Registry) fromRow(row Record) *Extension {
 	row.ExpectedRetention = time.Time{}
 	row.ExpectedConfig, row.DeleteSecrets = nil, nil
 	p := &Extension{Record: row}
+	// An attached program is not the signed package (Attach refuses one that holds a reserved host).
+	official := row.Remote == nil && row.hasOfficialMarketKey()
 	m, err := parseManifest(row.Manifest, restorePackage)
+	if err == nil {
+		err = checkReservedRepositoryHosts(m, official)
+	}
 	if err != nil {
 		var loose Manifest
 		_ = json.Unmarshal(row.Manifest, &loose)
 		loose.ID = row.ID
+		dropReservedRepositoryItems(&loose, official)
 		p.Manifest, p.Full = &loose, &loose
 		p.problemErr = i18n.Err("extension-status.manifest_unreadable", i18n.Args{"err": err.Error()})
 		p.Problem = p.problemErr.Error()

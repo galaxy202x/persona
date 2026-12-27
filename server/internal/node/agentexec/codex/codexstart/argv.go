@@ -129,8 +129,14 @@ func PlanArgs(argv []string, cwd string, exec Execution, ports Ports) Plan {
 		flag, value, inline := strings.Cut(argv[i], "=")
 		switch flag {
 		case "--no-alt-screen":
+			if inline {
+				return p
+			}
 			continue
 		case "--dangerously-bypass-approvals-and-sandbox", "--yolo":
+			if inline {
+				return p
+			}
 			p.sandbox, p.approvalPolicy = "danger-full-access", "never"
 			p.sandboxSet, p.approvalPolicySet = true, true
 		case "--model", "-m", "--sandbox", "-s", "--ask-for-approval", "-a", "--remote", "--add-dir", "-c", "--config":

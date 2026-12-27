@@ -473,9 +473,16 @@ type FirstTokenReader func(id string, now time.Time, promptID string) (int64, bo
 // LogFirstToken records the first streaming token and logs TTFT with runtime
 // and process generation when the tracker reports it.
 func LogFirstToken(first FirstTokenReader, logger *log.Logger, id, runtime, generation string) {
+	if first == nil {
+		return
+	}
 	ms, ok := first(id, time.Now(), "")
 	if !ok || logger == nil {
 		return
 	}
-	logger.Printf("assistant %s: first token ttft_ms=%d runtime=%s generation=%s", id[:8], ms, runtime, generation)
+	shortID := id
+	if len(shortID) > 8 {
+		shortID = shortID[:8]
+	}
+	logger.Printf("assistant %s: first token ttft_ms=%d runtime=%s generation=%s", shortID, ms, runtime, generation)
 }

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,9 +67,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		me, err := c.me(ctx)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		return formatMe(me), nil
 	case "cursorcloud_models":
@@ -75,9 +77,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		models, err := c.models(ctx)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		return formatModels(models), nil
 	case "cursorcloud_repositories":
@@ -89,7 +91,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		}
 		repos, err := a.repositories(ctx, in.Refresh)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		if len(repos) == 0 {
 			return "Cursor listed no repositories (a service account key, or no GitHub connection). Launch with the repository URL instead.\n", nil
@@ -106,18 +108,19 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		return b.String(), nil
 	case "cursorcloud_list":
 		var in struct {
-			Limit  int    `json:"limit"`
+			Limit  *int   `json:"limit"`
 			Cursor string `json:"cursor"`
 			PRURL  string `json:"pr_url"`
 		}
 		if err := decode(raw, &in); err != nil {
 			return "", err
 		}
-		if in.Limit < 0 || in.Limit > 100 {
-			return "", fmt.Errorf("limit must be 1–100")
-		}
-		if in.Limit == 0 {
-			in.Limit = 20
+		limit := 20
+		if in.Limit != nil {
+			if *in.Limit < 1 || *in.Limit > 100 {
+				return "", fmt.Errorf("limit must be 1–100")
+			}
+			limit = *in.Limit
 		}
 		if err := validCursor(in.Cursor); err != nil {
 			return "", err
@@ -127,10 +130,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 				return "", err
 			}
 		}
-		page, err := c.list(ctx, in.Limit, in.Cursor, in.PRURL)
-		a.record(err)
+		page, err := c.list(ctx, limit, in.Cursor, in.PRURL)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		var b strings.Builder
 		if len(page.Items) == 0 {
@@ -157,9 +160,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		ag, err := c.agent(ctx, in.ID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		var latest *run
 		var runErr error
@@ -167,8 +170,10 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			r, err := c.run(ctx, in.ID, ag.LatestRunID)
 			if err == nil {
 				latest = &r
+			} else if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+				return "", ctx.Err()
 			} else {
-				runErr = err // the agent itself is still shown
+				runErr = a.scrubFor(c, err) // the agent itself is still shown
 			}
 		}
 		return formatAgent(ag, latest, runErr), nil
@@ -176,7 +181,7 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		var in struct {
 			ID    string `json:"id"`
 			RunID string `json:"run_id"`
-			Limit int    `json:"limit"`
+			Limit *int   `json:"limit"`
 		}
 		if err := decode(raw, &in); err != nil {
 			return "", err
@@ -189,13 +194,14 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 				return "", err
 			}
 		}
-		if in.Limit < 0 || in.Limit > 100 {
-			return "", fmt.Errorf("limit must be 1–100")
+		limit := 20
+		if in.Limit != nil {
+			if *in.Limit < 1 || *in.Limit > 100 {
+				return "", fmt.Errorf("limit must be 1–100")
+			}
+			limit = *in.Limit
 		}
-		if in.Limit == 0 {
-			in.Limit = 20
-		}
-		return a.conversation(ctx, c, in.ID, in.RunID, in.Limit)
+		return a.conversation(ctx, c, in.ID, in.RunID, limit)
 	case "cursorcloud_artifacts":
 		var in struct {
 			ID string `json:"id"`
@@ -207,9 +213,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		items, err := c.artifacts(ctx, in.ID)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		if len(items) == 0 {
 			return "The agent produced no artifacts.\n", nil
@@ -237,14 +243,15 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 			return "", err
 		}
 		link, err := c.artifactURL(ctx, in.ID, in.Path)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
-		if safeLink(link.URL) == "" {
+		safe := safeLink(link.URL)
+		if safe == "" {
 			return "", fmt.Errorf("Cursor returned a download link that is not https; it is not shown")
 		}
-		return fmt.Sprintf("Temporary download link for %s (expires %s; give it to the owner to open, do not fetch it):\n%s\n", clipText(in.Path, 1024), clipText(oneLine(link.ExpiresAt), 40), link.URL), nil
+		return fmt.Sprintf("Temporary download link for %s (expires %s; give it to the owner to open, do not fetch it):\n%s\n", clipText(in.Path, 1024), clipText(oneLine(link.ExpiresAt), 40), safe), nil
 	}
 	return "", fmt.Errorf("no tool %s", name)
 }
@@ -253,9 +260,9 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 func (a *app) conversation(ctx context.Context, c *client, id, runID string, limit int) (string, error) {
 	if runID == "" {
 		ag, err := c.agent(ctx, id)
-		a.record(err)
+		a.recordFor(c, err)
 		if err != nil {
-			return "", err
+			return "", a.scrubFor(c, err)
 		}
 		if ag.LatestRunID == "" {
 			return "Agent " + id + " has no run yet, so there is no conversation.\n", nil
@@ -270,18 +277,18 @@ func (a *app) conversation(ctx context.Context, c *client, id, runID string, lim
 	if errors.As(err, &ae) && ae.Status == 410 {
 		// stream_expired: the retention window has passed; the run itself still has the final reply.
 		r, rerr := c.run(ctx, id, runID)
-		a.record(rerr)
+		a.recordFor(c, rerr)
 		if rerr != nil {
-			return "", rerr
+			return "", a.scrubFor(c, rerr)
 		}
-		return fmt.Sprintf("Run %s: status %s. Its event stream has expired, so only the final reply is available.\n%s", runID, oneLine(r.Status), formatResult(r.Result, 20000)), nil
+		return fmt.Sprintf("Run %s: status %s. Its event stream has expired, so only the final reply is available.\n%s", runID, clipText(oneLine(r.Status), 40), formatResult(r.Result, 20000)), nil
 	}
 	if errors.Is(err, errStreamSilent) {
 		return "", fmt.Errorf("Cursor did not start the stream of run %s within %s; try again later", runID, toolStream.Total)
 	}
-	a.record(err)
+	a.recordFor(c, err)
 	if err != nil {
-		return "", err
+		return "", a.scrubFor(c, err)
 	}
 	return formatConversation(runID, read, limit, 8000, 60000), nil
 }
@@ -293,19 +300,19 @@ func (a *app) repositories(ctx context.Context, refresh bool) ([]repository, err
 	c := a.client
 	a.mu.RUnlock()
 	if !refresh && !at.IsZero() && time.Since(at) < 10*time.Minute {
-		return repos, nil
+		return slices.Clone(repos), nil
 	}
 	repos, err := c.repositories(ctx)
-	a.record(err)
+	a.recordFor(c, err)
 	if err != nil {
-		return nil, err
+		return nil, a.scrubFor(c, err)
 	}
 	a.mu.Lock()
 	if a.client == c {
 		a.repos, a.reposAt = repos, time.Now()
 	}
 	a.mu.Unlock()
-	return repos, nil
+	return slices.Clone(repos), nil
 }
 
 func formatMe(me meInfo) string {
@@ -435,14 +442,21 @@ func formatAgent(ag agent, latest *run, runErr error) string {
 	return b.String()
 }
 
+func formatDurationMs(ms *int64) (string, bool) {
+	if ms == nil || *ms < 0 || *ms > math.MaxInt64/int64(time.Millisecond) {
+		return "", false
+	}
+	return (time.Duration(*ms) * time.Millisecond).Round(time.Second).String(), true
+}
+
 func formatRun(r run, resultLimit int) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "  run status: %s", clipText(oneLine(r.Status), 40))
 	if runActive(r.Status) {
 		b.WriteString(" (still running)")
 	}
-	if r.DurationMs != nil {
-		fmt.Fprintf(&b, " | duration: %s", (time.Duration(*r.DurationMs) * time.Millisecond).Round(time.Second))
+	if dur, ok := formatDurationMs(r.DurationMs); ok {
+		fmt.Fprintf(&b, " | duration: %s", dur)
 	}
 	fmt.Fprintf(&b, " | started: %s\n", clipText(oneLine(r.CreatedAt), 40))
 	if r.Git != nil {

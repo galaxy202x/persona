@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { ASSISTANT_LABS, COLLABORATION_WORKSPACE_LABS_ID, LABS_CATALOG, TERMINAL_LOCAL_OUTPUT_LABS_ID, UI_LABS, unseenLabs, visibleLabs } from "./labs-catalog";
+import { ASSISTANT_LABS, COLLABORATION_WORKSPACE_LABS_ID, LABS_CATALOG, TERMINAL_LOCAL_OUTPUT_LABS_ID, UI_LABS } from "./labs-catalog";
+import { unseenLabs, visibleLabs } from "./labs-visible";
 
 const defaults = { localOutput: false };
 

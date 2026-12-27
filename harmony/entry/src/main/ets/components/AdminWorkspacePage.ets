@@ -1738,7 +1738,8 @@ export struct AdminWorkspacePage {
       ModelLaunchersDirectory({
         model: this.model,
         workspace: this.workspace,
-        onRefresh: () => { this.workspace.refresh().catch(() => undefined); }
+        onRefresh: () => { this.workspace.refresh().catch(() => undefined); },
+        onOpenPermissions: () => { this.onOpenPage('phone_default_permissions'); }
       })
 
       Column({ space: Tokens.gap }) {

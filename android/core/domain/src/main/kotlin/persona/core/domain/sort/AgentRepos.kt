@@ -168,7 +168,7 @@ val AgentWorkspace.inRepositoryCatalog: Boolean get() = source == "paseo" || sou
 
 /**
  * A worktree pinned in Orca (#19323). Orca's worktrees are placed by their paths, not by the catalog (an Orca session
- * shares its tree with any other source working there); only their pins join the repository tree ([agentRepos]).
+ * shares its tree with any other source working there). Pins stay independent of the project group.
  */
 val AgentWorkspace.isPinnedOrcaWorktree: Boolean
     get() = source == "orca" && machineId.isNotEmpty() && sourceId.isNotEmpty() && cwd.isNotBlank() && nativePin != null
@@ -238,10 +238,9 @@ fun agentRepos(
         val apart = !ownProject && explicitPath == null && roots.isEmpty() && apartRepository(w.cwd, homes[w.machineId]) == path
         AgentRepo(id, w.machineId, name, path, listOf(tree), apart, catalogProject = ownProject)
     }
-    // A worktree pinned in Orca lends its pin to the tree at its path, and stays listed while empty, as a pinned Paseo
-    // workspace does (#19323).
     val orcaPins = workspaces.filter { it.isPinnedOrcaWorktree }.distinctBy { it.repoWorkspaceKey }
-    val projected = (inferredAgentRepos(assigned[null].orEmpty(), homes, orcaPins) + paseo + herdr)
+    val grouped = workspaces.filter { it.isGroupedOrcaWorktree && !it.isPinnedOrcaWorktree }.distinctBy { it.repoWorkspaceKey }
+    val projected = (inferredAgentRepos(assigned[null].orEmpty(), homes, orcaPins + grouped) + paseo + herdr)
         .groupBy { it.id }.values.map { same ->
             val heading = same.firstOrNull { it.worktrees.any { tree -> tree.workspace?.inRepositoryCatalog == true } } ?: same.first()
             if (same.size == 1) heading else heading.copy(
@@ -295,50 +294,51 @@ internal fun Session.paseoWorkspaceKey(): Pair<String, String>? = workspaceId?.t
 }
 
 /**
- * The repositories [rows] are in by their paths. A worktree pinned in Orca ([orcaPins], #19323) lends its pin to the tree
- * its Orca sessions run in (their Orca worktree), else to the tree at its path; one no session is in is listed by itself, at
- * its path in its repository (Orca's main worktree's), as a pinned Paseo workspace stays listed while empty.
+ * Keep Git placement and fold keys for live sessions. A native pin can follow a legacy session by path (#19323).
+ * A project group, custom worktree name or management target requires an exact identity.
  */
 private fun inferredAgentRepos(rows: List<AgentSession>, homes: Map<String, String?>,
-                               orcaPins: List<AgentWorkspace> = emptyList()): List<AgentRepo> {
-    val pinByWorktree = orcaPins.associateBy { it.repoWorkspaceKey }
-    val pinByPath = orcaPins.groupBy { it.machineId to it.cwd.trimEnd('/') }
+                               orca: List<AgentWorkspace> = emptyList()): List<AgentRepo> {
+    val byWorktree = orca.associateBy { it.repoWorkspaceKey }
+    val pinByPath = orca.filter { it.nativePin != null }.groupBy { it.machineId to it.cwd.trimEnd('/') }
     // A path is only a fallback for older rows without an identity. Never move the pin to another
     // workspace at that path, or lend it again at its old path if a session already names it.
-    val named = if (orcaPins.isEmpty()) emptySet() else rows.mapNotNullTo(mutableSetOf()) { row ->
-        row.session.repoWorkspaceKey()?.takeIf { it in pinByWorktree }
+    val named = if (orca.isEmpty()) emptySet() else rows.mapNotNullTo(mutableSetOf()) { row ->
+        row.session.repoWorkspaceKey()?.takeIf { it in byWorktree }
     }
     val lent = mutableSetOf<AgentWorkspace>()
-    fun pinOf(machine: String, path: String, inTree: List<AgentSession>): NativePin? {
-        if (orcaPins.isEmpty()) return null
-        val exact = inTree.firstNotNullOfOrNull { it.session.repoWorkspaceKey()?.let(pinByWorktree::get) }
-        val pin = exact ?: pinByPath[machine to path]?.singleOrNull()?.takeIf { candidate ->
-            candidate.repoWorkspaceKey !in named && inTree.none { it.session.repoWorkspaceKey() != null }
-        } ?: return null
-        lent += pin
-        return pin.nativePin
-    }
     val repos = rows.groupBy { it.session.machineId to it.place.repo }.map { (key, members) ->
         val (machine, repo) = key
         val place = members.first().place
         val name = place.name.ifEmpty { UnnamedRepo }
         val trees = members.groupBy { it.place.worktree }.map { (path, inTree) ->
             val main = inTree.first().place.main
+            val exact = if (orca.isEmpty()) emptySet() else inTree.mapNotNullTo(mutableSetOf()) {
+                it.session.repoWorkspaceKey()?.let(byWorktree::get)
+            }
+            val legacy = pinByPath[machine to path]?.singleOrNull()?.takeIf { candidate ->
+                candidate.repoWorkspaceKey !in named && inTree.none { it.session.repoWorkspaceKey() != null }
+            }
+            lent += exact
+            if (legacy != null) lent += legacy
+            val pin = exact.mapNotNull { it.nativePin }.minOrNull() ?: legacy?.nativePin
+            val grouped = exact.singleOrNull()?.takeIf { it.groupedProject != null }
             // Orca's sidebar and git name a working tree by its branch.
             val branch = inTree.firstNotNullOfOrNull { it.session.branch?.takeIf(String::isNotEmpty) }
             // A linked tree takes the name its host gave it (#4497), its branch staying beside it. The main checkout keeps
             // its name: several workspaces can share it. So does a tree with an Orca session in it, which Orca names (web `orcaTrees`).
             val hostName = if (main || inTree.any { it.session.spaceKind == "orca" }) null else hostPlaceName(inTree)
-            AgentWorktree(inferredTreeID(machine, repo, path), hostName ?: branch ?: if (path == repo) name else baseName(path), path, main,
+            val title = grouped?.title?.takeIf(String::isNotBlank) ?: hostName ?: branch ?: if (path == repo) name else baseName(path)
+            AgentWorktree(inferredTreeID(machine, repo, path), title, path, main,
                 inTree, branch, detached = branch == null && inTree.any { !it.session.worktree.isNullOrBlank() },
-                pin = pinOf(machine, path, inTree))
+                workspace = grouped, pin = pin)
         }.sortedWith(worktreeOrder)
         val apart = members.all { knownRepo(it.session) == null && apartRepository(it.session.cwd, homes[machine]) == repo }
         AgentRepo("repo/$machine/$repo", machine, name, repo, trees, apart = apart)
     }
     val usedTreeIds = mutableSetOf<String>()
-    if (lent.size < orcaPins.size) repos.forEach { repo -> repo.worktrees.mapTo(usedTreeIds) { it.id } }
-    val empty = orcaPins.filter { it !in lent }.map { w ->
+    if (lent.size < orca.size) repos.forEach { repo -> repo.worktrees.mapTo(usedTreeIds) { it.id } }
+    val empty = orca.filter { it !in lent }.map { w ->
         val path = w.cwd.trimEnd('/')
         val repo = w.projectPath?.trimEnd('/')?.takeIf(String::isNotBlank) ?: repoOf(path).repo
         val name = baseName(repo).ifEmpty { UnnamedRepo }

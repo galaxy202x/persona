@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/persona-cards/internal/cards"
 	"github.com/nwverse/persona-extensions/extensions/persona-cards/internal/clean"
@@ -199,11 +201,24 @@ func (p *Plugin) pickCard(ctx context.Context, s state, key string, a previewArg
 			}
 		}
 	}
-	if strings.TrimSpace(a.Rules) != "" {
-		c.rules, found = strings.TrimSpace(a.Rules), true
+	if rawRules := strings.TrimSpace(a.Rules); rawRules != "" {
+		if utf8.RuneCountInString(rawRules) > cards.MaxRulesRunes {
+			return c, coded("invalid_params", s.t("rules_too_long"))
+		}
+		cleaned := strings.TrimSpace(cards.Visible(rawRules))
+		if cleaned == "" {
+			return c, coded("invalid_params", s.t("save_invalid", i18n.Args{"why": "rules empty after removing invisible characters"}))
+		}
+		c.rules, found = cleaned, true
 	}
 	if a.Examples != nil {
-		c.examples = cards.CleanExamples(a.Examples)
+		var cleaned []cards.Example
+		for _, e := range cards.CleanExamples(a.Examples) {
+			if txt := strings.TrimSpace(cards.Visible(e.Text)); txt != "" {
+				cleaned = append(cleaned, cards.Example{Lang: e.Lang, Text: txt})
+			}
+		}
+		c.examples = cleaned
 	}
 	if !found {
 		return c, coded("not_found", s.t("no_card", i18n.Args{"id": key}))
@@ -248,7 +263,7 @@ func previewSystem(s state, card tried, withCard bool, assistant string) string 
 	}
 	var b strings.Builder
 	b.WriteString(sys)
-	b.WriteString("\n\n<tone-card name=\"" + escapeTag(card.name) + "\">\n")
+	b.WriteString("\n\n<tone-card name=\"" + escapeAttr(card.name) + "\">\n")
 	b.WriteString(escapeTag(card.rules))
 	if len(card.examples) > 0 {
 		b.WriteString("\n" + s.t("preview_examples_label") + "\n")
@@ -263,6 +278,11 @@ func previewSystem(s state, card tried, withCard bool, assistant string) string 
 // escapeTag keeps a card's text from closing its block or opening another.
 func escapeTag(s string) string {
 	return strings.NewReplacer("<", "‹", ">", "›").Replace(s)
+}
+
+// escapeAttr keeps a card's name on one visible line and prevents breaking out of the tag attribute.
+func escapeAttr(s string) string {
+	return strings.NewReplacer("<", "‹", ">", "›", `"`, "”").Replace(cards.VisibleLine(s))
 }
 
 func previewOne(ctx context.Context, s state, card tried, test string, withCard bool, assistant string) (string, error) {
@@ -358,6 +378,9 @@ func (p *Plugin) startBlind(ctx context.Context, s state, card tried, reals []ho
 		}
 	}
 	if len(items) == len(reals) {
+		if firstErr == nil {
+			firstErr = errors.New("empty model response")
+		}
 		return "", modelError(s, firstErr)
 	}
 	shuffle(items)

@@ -2,7 +2,8 @@
 // fallback to /todos, and gap retries. A handler refusal must never trigger the legacy replay.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "./api";
-import { OP_HEADER, apiOpTaskTwin } from "./ops";
+import { OP_HEADER } from "./ops";
+import { apiOpTaskTwin } from "./ops-task-twin";
 
 const OP = "0b6c1c9e-4f1a-4c3b-9d2e-7a5f8e1d2c3b";
 type Call = [input: unknown, init?: RequestInit];

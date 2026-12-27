@@ -102,6 +102,7 @@ func TestHealthTellRestartDoesNotStartTwice(t *testing.T) {
 	// The pointer may have been saved before the terminal row update was lost.
 	s.healthTell().KeepTrainingChat(t.Context(), time.Now().In(s.location(t.Context())).Format("2006-01-02"), SessionRef{MachineID: "server", SessionID: sid}, true)
 	resumed := newServiceOn(t, f, st)
+	newClaimedHealthExt(resumed)
 	setSettings(t, resumed, func(v *Settings) { v.MachineID = "server" })
 	resumed.healthTell().TellRound(t.Context(), st)
 	if got := st.Row(t, r.ID); got.Status != "delivered" || got.SessionID != sid || f.made != 0 || len(f.sentOnce) != 0 || len(f.sentItems[sid]) != 0 {

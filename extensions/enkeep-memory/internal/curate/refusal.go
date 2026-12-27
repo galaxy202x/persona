@@ -1,6 +1,7 @@
 package curate
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 
@@ -33,12 +34,16 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 	if maxDepth <= 0 {
 		maxDepth = -1
 	}
-	first := true
-	refusedInTree := 0
-	unreadableInTree := 0
+	if c.all400Run != run {
+		c.all400Run, c.all400LastLive = run, 0
+	}
+	first, refusedInTree, unreadableInTree := true, 0, 0
+	refusalsBefore := len(run.Refusals)
+	batchCallSucceeded := false
+	var first400 error
+	non400Skip := false
 	calls, err := model.SplitOn(lines, model.SplitPolicy{MinBatch: minRefusedBatch, MaxDepth: maxDepth}, func(ns []int) error {
-		pd := d
-		p := part
+		pd, p := d, part
 		if first {
 			first = false
 		} else {
@@ -48,19 +53,31 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 			}
 			p = fmt.Sprintf("%d-%d", ns[0], ns[len(ns)-1])
 		}
-		return call(pd, p)
+		cerr := call(pd, p)
+		if cerr == nil {
+			batchCallSucceeded = true
+		}
+		return cerr
 	}, func(ns []int, cause string, outcome model.SplitOutcome, ferr error) {
 		r := c.batchFailure(step, u, ns, cause, ferr)
-		if cause == model.SplitCauseUnreadable {
+		if cause != model.SplitCauseRefused {
 			unreadableInTree++
 		} else {
 			refusedInTree++
 			run.Counts[step+"_refused"]++
 		}
 		if outcome == model.SplitOutcomeSkipped {
+			var ie *model.InputError
+			if errors.As(ferr, &ie) && (ie.StatusCode == 400 || ie.StatusCode == 0) {
+				if first400 == nil {
+					first400 = ferr
+				}
+			} else {
+				non400Skip = true
+			}
 			r.Outcome = store.RefusalSkipped
 			run.Refusals = append(run.Refusals, r)
-			if cause != model.SplitCauseUnreadable {
+			if cause == model.SplitCauseRefused {
 				run.Counts[step+"_refused_skipped"]++
 				run.Counts[step+"_refused_lines"] += len(ns)
 			}
@@ -70,6 +87,16 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 		r.Outcome = store.RefusalSplit
 		run.Refusals = append(run.Refusals, r)
 	})
+	// HTTP 400 / invalid_params does not prove oversized content: allow skipping an all-400 batch
+	// only if live digested calls advanced past the last skipped all-400 batch in this run.
+	if err == nil && first400 != nil && !non400Skip && !batchCallSucceeded {
+		live := run.Counts["digested"] - run.Counts["digest_raw_reused"]
+		if live <= c.all400LastLive {
+			run.Refusals = run.Refusals[:refusalsBefore]
+			return first400
+		}
+		c.all400LastLive = live
+	}
 	if refusedInTree > 0 || unreadableInTree > 0 {
 		run.Counts[step+"_split_calls"] += calls
 		c.logf("%s %s %s split tree: calls=%d refused=%d unreadable=%d", step, u.Ref, u.Day, calls, refusedInTree, unreadableInTree)
@@ -79,7 +106,7 @@ func (c *Curator) batch(step string, u *Unit, d triage.Decision, part string, de
 
 func (c *Curator) batchFailure(step string, u *Unit, lines []int, cause string, err error) store.Refusal {
 	r := store.Refusal{Step: step, Unit: u.Ref, Name: u.Meta.Name, Day: u.Day, Lines: len(lines), Reason: model.SplitReason(cause, err)}
-	if cause == model.SplitCauseUnreadable {
+	if cause != model.SplitCauseRefused {
 		r.Cause = store.RefusalCauseUnreadable
 	}
 	if len(lines) > 0 {

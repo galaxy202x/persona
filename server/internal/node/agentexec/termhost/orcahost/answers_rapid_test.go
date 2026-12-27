@@ -336,26 +336,28 @@ func (w *answersWorld) drawRequest() {
 		w.mu.Lock()
 		w.reqs = append(w.reqs, ansRequest{itemID: fmt.Sprintf("it-%d", w.nextReq), revision: 1, kind: kind})
 		w.mu.Unlock()
-	case op == "clear_one":
-		w.mu.Lock()
-		if len(w.reqs) > 0 {
-			idx := rapid.IntRange(0, len(w.reqs)-1).Draw(w.rt, "which")
-			w.reqs = slices.Delete(w.reqs, idx, idx+1)
-		}
-		w.mu.Unlock()
 	case op == "clear_all":
 		w.mu.Lock()
 		w.reqs = nil
 		w.mu.Unlock()
-	case op == "bump_rev":
-		w.mu.Lock()
-		if len(w.reqs) > 0 {
-			idx := rapid.IntRange(0, len(w.reqs)-1).Draw(w.rt, "which")
-			w.reqs[idx].revision++
-		}
-		w.mu.Unlock()
+	case op == "clear_one" || op == "bump_rev":
+		w.changeRequest(op)
 	}
 	w.syncRequests()
+}
+
+func (w *answersWorld) changeRequest(op string) {
+	w.mu.Lock()
+	defer w.mu.Unlock() // a draw can unwind the action while rapid shrinks a failure
+	if len(w.reqs) == 0 {
+		return
+	}
+	idx := rapid.IntRange(0, len(w.reqs)-1).Draw(w.rt, "which")
+	if op == "clear_one" {
+		w.reqs = slices.Delete(w.reqs, idx, idx+1)
+	} else {
+		w.reqs[idx].revision++
+	}
 }
 
 func (w *answersWorld) drawOwner() {
@@ -421,11 +423,16 @@ func (w *answersWorld) drawOutage() {
 
 func (w *answersWorld) drawOrcaRestart() {
 	w.orcaRuns(false)
+	w.drawRuntime("restarted")
+}
+
+func (w *answersWorld) drawRuntime(when string) {
+	personOnly := rapid.Bool().Draw(w.rt, when+" person-only")
+	dropProbe := rapid.IntRange(0, 3).Draw(w.rt, when+" probe drops") == 0
 	w.mu.Lock()
-	w.personOnly = rapid.Bool().Draw(w.rt, "restarted person-only")
-	w.dropProbe = rapid.IntRange(0, 3).Draw(w.rt, "restarted probe drops") == 0
+	w.personOnly, w.dropProbe = personOnly, dropProbe
 	w.mu.Unlock()
-	w.o.With(func(c *orcaisotest.Chats) { c.PersonOnly = w.personOnly })
+	w.o.With(func(c *orcaisotest.Chats) { c.PersonOnly = personOnly })
 	w.orcaRuns(true)
 }
 
@@ -459,12 +466,7 @@ func (w *answersWorld) drawHubCardEnd() {
 
 func (w *answersWorld) comeBack() {
 	if !w.runs && rapid.IntRange(0, 3).Draw(w.rt, "orca back") > 0 {
-		w.mu.Lock()
-		w.personOnly = rapid.Bool().Draw(w.rt, "orca back person-only")
-		w.dropProbe = rapid.IntRange(0, 3).Draw(w.rt, "orca back probe drops") == 0
-		w.mu.Unlock()
-		w.o.With(func(c *orcaisotest.Chats) { c.PersonOnly = w.personOnly })
-		w.orcaRuns(true)
+		w.drawRuntime("orca back")
 	}
 	if w.bridge == nil && rapid.IntRange(0, 3).Draw(w.rt, "node back") > 0 {
 		w.nodeRuns(true)
@@ -910,7 +912,7 @@ func TestOrcaChatAnswersInvariants(t *testing.T) {
 		w := &answersWorld{
 			TB: t, o: o, runs: true, personOnly: true, dropProbe: true,
 			clock:  time.UnixMilli(1795756224333).UTC(),
-			reqs:   []ansRequest{{itemID: "it-1", revision: 1, kind: "approval"}},
+			reqs:   []ansRequest{{itemID: "it-1", revision: 1, kind: "approval"}, {itemID: "it-2", revision: 1, kind: "approval"}},
 			probes: map[string]int{}, inOrcaLearned: map[string]bool{},
 			sawReqs: map[string]ansRequest{}, lastCardForReq: map[string]string{},
 		}
@@ -920,24 +922,35 @@ func TestOrcaChatAnswersInvariants(t *testing.T) {
 		defer w.end()
 
 		w.reads()
-		if len(w.cards) != 1 || w.cards[0].ix.TerminalOnly {
+		if len(w.cards) != 2 || w.cards[0].ix.TerminalOnly || w.cards[1].ix.TerminalOnly {
 			t.Fatalf("before refusal: %s", w)
 		}
-		// Owner answers -> Orca refuses with PersonOnly -> bridge switches to card to read!
-		c := w.cards[0]
-		c.over = ansCardAnswered
-		c.waiting <- ansReply{res: proto.Resolution{Allow: proto.Bool(true)}}
-		c.waiting = nil
-		w.settle()
+		// The first answer teaches the bridge. The other card is still up until the next read.
+		for _, c := range w.cards[:2] {
+			w.mu.Lock()
+			c.over = ansCardAnswered
+			c.waiting <- ansReply{res: proto.Resolution{Allow: proto.Bool(true)}}
+			c.waiting = nil
+			w.mu.Unlock()
+			w.settle()
+			if w.realAnswers != 1 {
+				t.Fatalf("sent %d answers, want only the first: %s", w.realAnswers, w)
+			}
+		}
 		w.reads()
-		if len(w.cards) != 2 || !w.cards[1].ix.AnsweredElsewhere() || w.cards[1].ix.Reason != "" || w.realAnswers != 1 {
+		if len(w.cards) != 4 || w.realAnswers != 1 {
 			t.Fatalf("after PersonOnly refusal: %s", w)
+		}
+		for _, c := range w.cards[2:] {
+			if !c.ix.AnsweredElsewhere() || c.ix.Reason != "" {
+				t.Fatalf("want a card to read after PersonOnly refusal: %s", w)
+			}
 		}
 		// Subsequent reads neither re-probe TakesAnswers nor send another real answer.
 		for range 3 {
 			w.reads()
 		}
-		if w.probes["rt-1"] != 0 || w.realAnswers != 1 || len(w.cards) != 2 {
+		if w.probes["rt-1"] != 0 || w.realAnswers != 1 || len(w.cards) != 4 {
 			t.Fatalf("steady state after learning: probes=%v answers=%d cards=%d", w.probes, w.realAnswers, len(w.cards))
 		}
 	})

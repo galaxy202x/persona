@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { navigate } from "../../lib/router";
@@ -11,13 +12,15 @@ export default function HubNoticeView({ notice, onNavigate, onStatus, onDismiss 
   onStatus: (status: HubUpdateStatus) => void;
   onDismiss: (dismissed: string[]) => void;
 }) {
+  const [starting, setStarting] = useState(false);
   function openSettings() {
     navigate("/settings?tab=hub");
     onNavigate?.();
   }
-  async function update(request: Promise<HubUpdateStatus>) {
+  async function update(request: Promise<HubUpdateStatus | null>) {
     try {
-      onStatus(await request);
+      const status = await request;
+      if (status) onStatus(status);
     } catch (error) {
       const conflict = extractConflictUpdateStatus(error);
       if (conflict) {
@@ -26,6 +29,18 @@ export default function HubNoticeView({ notice, onNavigate, onStatus, onDismiss 
         return;
       }
       toast(errorText(error), "error");
+    }
+  }
+  // Features that would pause are listed in Settings' confirmation, so an update that has any starts there.
+  async function startOrList(): Promise<HubUpdateStatus | null> {
+    setStarting(true);
+    const paused = await import("../../lib/update-pauses").then((m) => m.pausedByLatest()).catch(() => []);
+    try {
+      if (paused.length === 0) return await startHubUpdate(false);
+      openSettings();
+      return null;
+    } finally {
+      setStarting(false);
     }
   }
   const warn =
@@ -69,7 +84,7 @@ export default function HubNoticeView({ notice, onNavigate, onStatus, onDismiss 
         <button type="button" data-testid="hub-notice-review" onClick={openSettings} className={action}>{t("lib-hub-update.notice_review")}</button>
       )}
       {notice.kind === "available" && (
-        <button type="button" data-testid="hub-notice-update" onClick={() => void update(startHubUpdate(false))} className={action}>{t("lib-hub-update.notice_update")}</button>
+        <button type="button" data-testid="hub-notice-update" disabled={starting} aria-busy={starting || undefined} onClick={() => void update(startOrList())} className={action}>{starting ? <Spinner size={11} /> : t("lib-hub-update.notice_update")}</button>
       )}
       {key && (
         <button

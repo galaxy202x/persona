@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -896,20 +897,28 @@ type upgradesView struct {
 	// MarketHandoffs: built-in extension → its ExtensionView.MarketHandoff, with the ones whose module is switched off,
 	// which no list shows.
 	MarketHandoffs map[string]string `json:"market_handoffs"`
+	// HandoffReview: the built-ins in use that wait for the owner, to confirm together (extension_handoff_review.go).
+	HandoffReview []handoffReviewLine `json:"handoff_review"`
+	// Pauses: the built-ins in use that the Persona described by ?carried= no longer has; omitted without it.
+	Pauses []pausedBuiltin `json:"pauses,omitzero"`
 }
 
 func (u *extensionUpgrades) view(ctx context.Context) (upgradesView, error) {
 	if err := u.load(ctx); err != nil {
 		return upgradesView{}, err
 	}
-	v := upgradesView{Upgrades: []ExtensionUpgrade{}, MarketHandoffs: map[string]string{}}
+	v := upgradesView{Upgrades: []ExtensionUpgrade{}, MarketHandoffs: map[string]string{}, HandoffReview: []handoffReviewLine{}}
+	l := u.h.contextLang(ctx)
 	for _, p := range u.h.extensions.reg.List() {
-		up, _, _, ok := u.candidateIn(p, u.h.contextLang(ctx))
+		up, _, _, ok := u.candidateIn(p, l)
 		if ok {
 			v.Upgrades = append(v.Upgrades, up)
 		}
 		if handoff := u.h.marketHandoff(p, up, ok); handoff != "" {
 			v.MarketHandoffs[p.Record.ID] = handoff
+			if line, waits := u.h.handoffReview(ctx, l, p, handoff); waits {
+				v.HandoffReview = append(v.HandoffReview, line)
+			}
 		}
 	}
 	for _, id := range u.h.extensions.reg.HeldBuiltins() {
@@ -945,10 +954,16 @@ func (h *Manager) upgradeRoutes(api *http.ServeMux) {
 		}
 	}
 	api.HandleFunc("GET /api/v1/extensions/-/upgrades", gate(func(w http.ResponseWriter, r *http.Request) {
-		v, err := h.extensionUpgrades().view(r.Context())
+		ctx := i18n.With(r.Context(), h.requestLang(r))
+		v, err := h.extensionUpgrades().view(ctx)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
+		}
+		// carried: the built-ins a newer Persona has, comma-separated and empty for none. The answer then says which
+		// ones in use would pause (a reminder: the update does not wait for it).
+		if q := r.URL.Query(); q.Has("carried") {
+			v.Pauses = h.pausedBuiltins(h.contextLang(ctx), strings.Split(q.Get("carried"), ","))
 		}
 		writeJSON(w, v)
 	}))

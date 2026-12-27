@@ -83,11 +83,30 @@ fun FileMarkdown(
                     top = contentPadding.calculateTopPadding(), bottom = contentPadding.calculateBottomPadding() + Tokens.Space.xl)) {
                     header()
                     itemsIndexed(blocks, contentType = { _, node -> node.type.name }) { index, node ->
-                        // A heading starts a section: a little more room above it than between paragraphs.
-                        val section = index > 0 && node.type in sectionHeadings
+                        val headingLevel = MarkdownProse.headingLevel(node.type)
+                        val headingSpacing = if (headingLevel > 0) MarkdownProse.headingSpacing(headingLevel, isFirst = index == 0) else null
+                        val prevWasHeading = index > 0 && MarkdownProse.headingLevel(blocks[index - 1].type) > 0
+                        val capMeasure = MarkdownProse.shouldCapMeasure(node, success.content)
+                        val blockPadding = if (headingSpacing != null) {
+                            Modifier.padding(top = headingSpacing.top, bottom = headingSpacing.bottom)
+                        } else Modifier
                         // A column: the element puts its block spacer above itself, a Box would stack the two.
-                        Column(Modifier.padding(horizontal = side).then(if (section) Modifier.padding(top = Tokens.Space.s) else Modifier)) {
-                            ReadingContent { MarkdownElement(node, components, success.content, includeSpacer = index > 0) }
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = side)
+                                .then(blockPadding),
+                        ) {
+                            Box(if (capMeasure) Modifier.widthIn(max = ProseMaxWidth) else Modifier.fillMaxWidth()) {
+                                ReadingContent {
+                                    MarkdownElement(
+                                        node,
+                                        components,
+                                        success.content,
+                                        includeSpacer = index > 0 && headingSpacing == null && !prevWasHeading,
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -167,7 +186,7 @@ private fun fileMarkdownTypography() = PersonaTheme.type.let { type ->
     val body = type.body
     markdownTypography(h1 = type.largeTitle, h2 = type.title, h3 = type.headline,
         h4 = type.bodyStrong, h5 = type.callout, h6 = type.caption,
-        text = body, paragraph = body, code = type.code, inlineCode = type.code,
+        text = body, paragraph = body, code = type.code, inlineCode = type.markdownInlineCode(body),
         quote = type.callout.copy(color = PersonaTheme.palette.ink2), ordered = body,
         bullet = body, list = body, table = body, alertTitle = type.bodyStrong,
         textLink = TextLinkStyles(SpanStyle(color = PersonaTheme.palette.accent, textDecoration = TextDecoration.Underline)))
@@ -189,9 +208,6 @@ private fun fileMarkdownComponents() = markdownComponents(
 )
 
 private val invisibleBlocks = setOf(MarkdownTokenTypes.EOL, MarkdownTokenTypes.WHITE_SPACE, MarkdownElementTypes.LINK_DEFINITION)
-
-private val sectionHeadings = setOf(MarkdownElementTypes.ATX_1, MarkdownElementTypes.ATX_2, MarkdownElementTypes.ATX_3,
-    MarkdownElementTypes.SETEXT_1, MarkdownElementTypes.SETEXT_2)
 
 /**
  * Images in a Markdown file: a path (relative to the file's folder [base], absolute or "~") is read from the machine

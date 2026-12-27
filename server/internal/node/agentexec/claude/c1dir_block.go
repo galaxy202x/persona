@@ -134,10 +134,15 @@ func dirHasParentLexical(dir string) bool {
 	if !strings.Contains(dir, "..") {
 		return false
 	}
-	for component := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
-		if component == ".." {
+	for i := 0; i < len(dir); {
+		j := i
+		for j < len(dir) && dir[j] != '/' && dir[j] != '\\' {
+			j++
+		}
+		if dir[i:j] == ".." {
 			return true
 		}
+		i = j + 1
 	}
 	return false
 }

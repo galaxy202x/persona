@@ -63,13 +63,14 @@ export function readHead(path, id) {
  * The reader. dirs: Claude Code config directories to look in besides env's $CLAUDE_CONFIG_DIR and home's .claude (those
  * Paseo's providers set).
  */
-export function createLineage({ dirs = () => [], home = homedir(), env = process.env } = {}) {
+export function createLineage({ dirs = () => [], home = homedir(), env = process.env, now = Date.now } = {}) {
   const heads = new Map() // path → its head: a transcript's first records never change
   const missed = new Map() // session id → when it was not found
   const plain = new Set() // sessions read that are no fork of their agent's own (rootOf): asked again for each change
 
-  const configDirs = () => [...new Set([env.CLAUDE_CONFIG_DIR, join(home, '.claude'), ...dirs()].filter(Boolean)
-    .map((d) => (d.startsWith('~/') ? join(home, d.slice(2)) : d)))]
+  const configDirs = () => [...new Set([env.CLAUDE_CONFIG_DIR, join(home, '.claude'), ...dirs()]
+    .filter((d) => typeof d === 'string' && d)
+    .map((d) => (d === '~' ? home : d.startsWith('~/') ? join(home, d.slice(2)) : d)))]
 
   function real(p) {
     try {
@@ -81,13 +82,21 @@ export function createLineage({ dirs = () => [], home = homedir(), env = process
 
   /** Session id's transcript: in folder (a fork is written beside its source), else cwd's project folder, else any. */
   function find(id, cwd, folder) {
+    if (typeof id !== 'string' || !CLAUDE_ID.test(id)) return undefined
     const name = `${id}.jsonl`
     const near = folder ? [join(folder, name)] : []
     for (const d of configDirs()) {
       for (const c of new Set([cwd, real(cwd)])) if (typeof c === 'string' && c) near.push(join(d, 'projects', projectKey(c), name))
     }
     const found = near.find((p) => existsSync(p))
-    if (found || Date.now() - (missed.get(id) ?? 0) < MISS_AGAIN) return found
+    if (found) {
+      missed.delete(id)
+      return found
+    }
+    const current = now()
+    const lastMiss = missed.get(id)
+    if (lastMiss !== undefined && current >= lastMiss && current - lastMiss < MISS_AGAIN) return undefined
+    missed.delete(id)
     for (const d of configDirs()) {
       let folders
       try {
@@ -101,7 +110,7 @@ export function createLineage({ dirs = () => [], home = homedir(), env = process
       }
     }
     if (missed.size > 2000) missed.clear()
-    missed.set(id, Date.now())
+    missed.set(id, current)
     return undefined
   }
 
@@ -123,7 +132,7 @@ export function createLineage({ dirs = () => [], home = homedir(), env = process
    * the line: its id is known from its fork's records.
    */
   function rootOf(id, { cwd, createdAt, taken = () => false } = {}) {
-    if (plain.has(id)) return undefined
+    if (typeof id !== 'string' || !CLAUDE_ID.test(id) || plain.has(id)) return undefined
     const path = find(id, cwd)
     let h = path && head(path, id)
     const created = Date.parse(createdAt)

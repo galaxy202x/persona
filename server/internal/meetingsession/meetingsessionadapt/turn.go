@@ -84,7 +84,7 @@ type refVisitor struct {
 	session *string
 }
 
-func (v refVisitor) VisitRef(m meetingsession.MachineID, s meetingsession.SessionID) {
+func (v refVisitor) VisitRef(m meetingsession.MeetingMachineID, s meetingsession.MeetingSessionID) {
 	*v.machine = m.Wire()
 	*v.session = s.Wire()
 }

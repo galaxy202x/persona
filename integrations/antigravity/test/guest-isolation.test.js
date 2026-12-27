@@ -1077,7 +1077,7 @@ test('explicit falsy or malformed guest_policy fails closed without stripping gu
     for (const bad of [null, false, '', 0, [], 'meeting_room']) {
       await assert.rejects(
         node.peer.call('session.send', { session_id: sid, assistant: true, text: 'downgrade attempt', guest_policy: bad }),
-        (err) => err.code === GUEST_POLICY_ERROR_CODE,
+        { code: GUEST_POLICY_ERROR_CODE, data: { delivered: 'none', retryable: false } },
         `session.send must reject guest_policy=${JSON.stringify(bad)}`,
       )
       await assert.rejects(
@@ -1087,6 +1087,10 @@ test('explicit falsy or malformed guest_policy fails closed without stripping gu
       )
     }
 
+    await assert.rejects(
+      node.peer.call('session.send', { session_id: sid, assistant: true, text: 'Invalid mode', mode: 'auto' }),
+      { code: 'invalid_permission_mode', data: { delivered: 'none', retryable: false } },
+    )
     await assert.rejects(
       node.peer.call('session.send', { session_id: sid, assistant: true, text: 'inbox combo', origin: 'inbox' }),
       (err) => err.code === GUEST_POLICY_ERROR_CODE,

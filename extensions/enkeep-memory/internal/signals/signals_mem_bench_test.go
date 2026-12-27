@@ -917,7 +917,7 @@ func BenchmarkSignalsRunMemory(b *testing.B) {
 // TestSignalsRunArtifactsParityDump runs signals.Run end-to-end through real
 // hubapi.HTTP pagination over a deterministic synthetic corpus covering
 // cross-page streaming folding (thinking-first run, empty tool_input Text
-// fallback, >10 tools, server KindFold separation), correction judging, cards,
+// fallback, >10 tools, server KindFold joined with raw work), correction judging, cards,
 // todos, memories, and all four ask() return paths (early empty return, mine
 // error, mine parse error, and mined quote verification).
 //
@@ -960,7 +960,9 @@ func TestSignalsRunArtifactsParityDump(t *testing.T) {
 	// Session 2: four separated error folds exercising all four ask() return paths.
 	s2Items := []map[string]any{
 		{"id": "d-f0", "seq": 10, "ts": ts(10), "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 2, "tools": 2, "through_seq": 12, "errors": 1, "tool_names": []string{"Bash"}}},
+		{"id": "d-a1", "seq": 99, "ts": ts(99), "role": "assistant", "kind": "text", "text": "Pottery shelf swept."},
 		{"id": "d-f1", "seq": 100, "ts": ts(100), "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 3, "tools": 2, "through_seq": 103, "errors": 1, "tool_names": []string{"Bash"}}},
+		{"id": "d-a2", "seq": 199, "ts": ts(199), "role": "assistant", "kind": "text", "text": "Pottery glaze sorted."},
 		{"id": "d-f2", "seq": 200, "ts": ts(200), "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 3, "tools": 2, "through_seq": 203, "errors": 1, "tool_names": []string{"Bash"}}},
 		{"id": "d-u3", "seq": 299, "ts": ts(299), "role": "user", "kind": "text", "text": "Check pottery kiln sensor"},
 		{"id": "d-f3", "seq": 300, "ts": ts(300), "role": "assistant", "kind": "fold", "fold": map[string]any{"items": 3, "tools": 2, "through_seq": 303, "errors": 1, "tool_names": []string{"Bash"}}},
@@ -1146,10 +1148,10 @@ func TestSignalsRunArtifactsParityDump(t *testing.T) {
 	if err != nil {
 		t.Fatalf("signals.Run: %v", err)
 	}
-	// Verify all four ask() return paths were exercised and Lines totals 2+2+2+4=10.
+	// Verify all four ask() return paths were exercised and Lines totals 2+3+3+4=12.
 	src := st.Sources[entry.SrcTools+"/segments"]
-	if src == nil || src.Units != 4 || src.Lines != 10 {
-		t.Fatalf("st.Sources[tools/segments] = %+v, want Units=4 Lines=10", src)
+	if src == nil || src.Units != 4 || src.Lines != 12 {
+		t.Fatalf("st.Sources[tools/segments] = %+v, want Units=4 Lines=12", src)
 	}
 	if len(observed) != 1 || res.Corrections != 1 || res.Digs != 4 {
 		t.Fatalf("unexpected parity summary: observed=%d corrections=%d digs=%d", len(observed), res.Corrections, res.Digs)

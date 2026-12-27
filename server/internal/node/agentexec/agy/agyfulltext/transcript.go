@@ -16,19 +16,35 @@ var (
 	quotePreRe = lazyre.New(`^(?:[ \t]*>[ \t]?)+`)
 )
 
-// AssistantText normalizes local file links outside code while preserving fences, lists and indented code.
+const swarmHint = "Run /swarm board (default shortcut alt+s) to open the live board."
+
+func isSwarmHintLine(line string) bool {
+	s := strings.TrimLeft(line, " \t")
+	s = strings.TrimSuffix(s, "\r")
+	s = strings.TrimRight(s, " \t")
+	return s == swarmHint
+}
+
+// AssistantText normalizes local file links and strips leaked standalone Swarm TUI hints
+// outside code while preserving fences, lists and indented code.
 func AssistantText(raw string) string {
-	if !filelinks.ContainsFileScheme(raw) {
+	hasFile := filelinks.ContainsFileScheme(raw)
+	hasHint := strings.Contains(raw, swarmHint)
+	if !hasFile && !hasHint {
 		return raw
 	}
 	lines := strings.Split(raw, "\n")
 	var fenceCh byte
 	fenceLen := 0
 	blank, inList, inIndented := true, false, false
-	for i, line := range lines {
+	removedHere, hasGap := false, false
+	gap := ""
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
 		trimmed := strings.TrimSpace(line)
 		indented := strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")
 		if fenceLen > 0 {
+			out = append(out, line)
 			rest := strings.TrimSpace(quotePreRe.ReplaceAllString(line, ""))
 			if len(rest) >= fenceLen && rest[0] == fenceCh && strings.Trim(rest, string(fenceCh)) == "" {
 				fenceLen = 0
@@ -36,28 +52,78 @@ func AssistantText(raw string) string {
 			blank = false
 			continue
 		}
-		if inIndented {
-			if trimmed == "" || indented {
+		if inIndented && trimmed != "" && !indented {
+			inIndented = false
+		}
+		if !inIndented && isSwarmHintLine(line) {
+			for len(out) > 0 && strings.TrimSpace(out[len(out)-1]) == "" {
+				prev := out[len(out)-1]
+				out = out[:len(out)-1]
+				if !hasGap {
+					hasGap = true
+					if strings.HasSuffix(prev, "\r") {
+						gap = "\r"
+					} else {
+						gap = ""
+					}
+				}
+			}
+			if len(out) == 0 {
+				hasGap = false
+				gap = ""
+			}
+			removedHere = true
+			continue
+		}
+		if removedHere {
+			if trimmed == "" {
+				if len(out) > 0 && !hasGap {
+					hasGap = true
+					if strings.HasSuffix(line, "\r") {
+						gap = "\r"
+					} else {
+						gap = ""
+					}
+				}
 				continue
 			}
-			inIndented = false
+			if len(out) > 0 && hasGap {
+				out = append(out, gap)
+			}
+			blank = len(out) == 0 || hasGap
+			removedHere = false
+			hasGap = false
+			gap = ""
+		}
+		if inIndented {
+			out = append(out, line)
+			continue
 		}
 		if trimmed != "" && !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
 			inList = listItemRe.MatchString(line) || (inList && !blank)
 		}
 		if open := fenceRe.FindStringSubmatch(line); open != nil && !(open[2][0] == '`' && strings.ContainsRune(open[3], '`')) {
 			fenceCh, fenceLen = open[2][0], len(open[2])
+			out = append(out, line)
 			blank = false
 			continue
 		}
 		if blank && !inList && trimmed != "" && indented {
 			inIndented = true
+			out = append(out, line)
 			continue
 		}
 		blank = trimmed == ""
-		lines[i] = filelinks.RewriteFileLinksLine(line)
+		if hasFile {
+			out = append(out, filelinks.RewriteFileLinksLine(line))
+		} else {
+			out = append(out, line)
+		}
 	}
-	return strings.Join(lines, "\n")
+	if removedHere && len(out) > 0 && strings.HasSuffix(out[len(out)-1], "\r") {
+		out[len(out)-1] = strings.TrimSuffix(out[len(out)-1], "\r")
+	}
+	return strings.Join(out, "\n")
 }
 
 // ImagePath returns the local path for an Antigravity media reference, or "" when it is not a safe local path.

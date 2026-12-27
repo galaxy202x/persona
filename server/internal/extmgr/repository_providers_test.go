@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
 	pserve "github.com/nwverse/persona/server/internal/extension/serve"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -142,6 +143,18 @@ func serveRepositoryProviderExtensionForTest() {
 							BaseRef: "main", Author: "someone\nelse", ViewerIsAuthor: &yes}, nil
 					case "8":
 						return wire.RepoPRStatusResult{State: "draft"}, nil
+					case "10":
+						return wire.RepoPRStatusResult{State: "open", Readiness: "draft", MergedAt: "2026-12-01T08:00:00Z"}, nil
+					case "11":
+						return wire.RepoPRStatusResult{State: "open", Readiness: "ready"}, nil
+					case "12":
+						return wire.RepoPRStatusResult{State: "merged", Readiness: "draft", MergedAt: "2026-12-01T08:00:00.5+08:00"}, nil
+					case "13":
+						return wire.RepoPRStatusResult{State: "merged", MergedAt: "yesterday"}, nil
+					case "15":
+						return wire.RepoPRStatusResult{State: "open", Readiness: "blocked"}, nil
+					case "14":
+						return wire.RepoPRStatusResult{State: "closed", Readiness: "draft", MergedAt: "2026-12-01T08:00:00Z"}, nil
 					}
 					return wire.RepoPRStatusResult{State: "open", MergeCommit: "abc1234"}, nil
 				}
@@ -684,6 +697,35 @@ func TestRepositoryProviderPRStatus(t *testing.T) {
 	}
 }
 
+// repo.pr_status's optional readiness and merged_at (#38391): each counts only in the state it belongs to, a time that is not
+// one is dropped, and a program that leaves both out answers as it did before they existed
+// (TestRepositoryProviderPRStatus: the whole status, compared).
+func TestRepositoryProviderPRStatusReadinessAndMergeTime(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	installRepositoryProviderPackage(t, h, h.routes(), prStatusCapability)
+	waitRepositoryProviderUp(t, h)
+	for _, c := range []struct {
+		name, number string
+		want         repository.ReviewStatus
+	}{
+		{"a draft, not merged yet", "10", repository.ReviewStatus{State: "open", Draft: true, DraftKnown: true}},
+		{"open and not a draft", "11", repository.ReviewStatus{State: "open", DraftKnown: true}},
+		{"open with a word outside the set", "15", repository.ReviewStatus{State: "open"}},
+		{"open, nothing said about a draft", "9", repository.ReviewStatus{State: "open"}},
+		{"merged", "12", repository.ReviewStatus{State: "merged", TerminalAt: time.Date(2026, 12, 1, 0, 0, 0, 5e8, time.UTC)}},
+		{"merged at no time", "13", repository.ReviewStatus{State: "merged"}},
+		{"closed", "14", repository.ReviewStatus{State: "closed"}},
+	} {
+		got, err := h.RepositoryPRStatus(context.Background(), acmeProvider, "https://code.acme.test/team/ok/-/merge_requests/"+c.number)
+		if !got.TerminalAt.IsZero() {
+			got.TerminalAt = got.TerminalAt.UTC()
+		}
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: %+v %v, want %+v", c.name, got, err, c.want)
+		}
+	}
+}
+
 // Without the capability repo.pr_status is never asked.
 func TestRepositoryProviderPRStatusNeedsTheCapability(t *testing.T) {
 	h, _ := extensionTestHub(t)
@@ -692,5 +734,70 @@ func TestRepositoryProviderPRStatusNeedsTheCapability(t *testing.T) {
 	_, err := h.RepositoryPRStatus(context.Background(), acmeProvider, "https://code.acme.test/team/ok/-/merge_requests/7")
 	if pe := providerErr(t, err); pe.Code != "failed" || repoCalls(out) != sent {
 		t.Fatalf("asked without the capability: %+v", pe)
+	}
+}
+
+// A provider whose host is an address in its settings (#38391), through the routes the apps use: the install page names
+// the setting, the program is asked about the address's host only, and another address deletes the secret, stops the
+// program and says so, until the extension is switched on again.
+func TestRepositoryProviderHostFromASetting(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	mux, ctx := h.routes(), context.Background()
+	dir := repositoryProviderPackage(t, "acme-code", filepath.Join(t.TempDir(), "calls.jsonl"),
+		`"configuration": {"type": "object", "properties": {"instance_url": {"type": "string", "title": "Instance address", "format": "uri"}}}`,
+		`"secrets": [{"name": "access_token", "title": "Token"}]`, `"permissions": {"network": ["config:instance_url"]}`)
+	manifest := filepath.Join(dir, extension.ManifestFile)
+	raw := strings.Replace(readFile(t, manifest), `["code.acme.test", "ssh.acme.test"]`, `["config:instance_url"]`, 1)
+	if err := os.WriteFile(manifest, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c, pv := call(t, mux, "POST", "/api/v1/plugins/-/preview", h.cfg.Token, `{"source": "dir:`+dir+`"}`)
+	if c != 200 || strings.Count(fmt.Sprint(pv["permissions"]), "Instance address") != 2 {
+		t.Fatalf("the install page names the setting for the network and the repositories: %d %v", c, pv)
+	}
+	if c, body := call(t, mux, "POST", "/api/v1/plugins/-/install", h.cfg.Token, fmt.Sprintf(`{"preview_id": %q, "permissions_digest": %q}`, pv["preview_id"], pv["permissions_digest"])); c != 200 {
+		t.Fatalf("install: %d %v", c, body)
+	}
+	const base = "/api/v1/extensions/acme-code/-/"
+	put := func(what, body string) map[string]any {
+		t.Helper()
+		c, out := call(t, mux, "PUT", base+what, h.cfg.Token, body)
+		if c != 200 {
+			t.Fatalf("%s: %d %v", what, c, out)
+		}
+		return out
+	}
+	on := func(host string) repository.Identity {
+		return repository.Identity{Provider: acmeProvider, InstanceURL: "https://" + host, Path: "team/ok", CanonicalURL: "https://" + host + "/team/ok"}
+	}
+	put("config", `{"config": {"instance_url": "https://one.example.test"}}`)
+	put("secrets/access_token", `{"value": "synthetic"}`)
+	waitLong(t, "the provider answering", func() bool { return h.RepositoryCheck(ctx, on("one.example.test")) == nil })
+	if info, ok := h.RepositoryProviderForHost("one.example.test"); !ok || info.ID != acmeProvider || !slices.Equal(info.Hosts, []string{"one.example.test"}) {
+		t.Fatalf("claimed: %+v", info)
+	}
+
+	if c, out := call(t, mux, "PUT", base+"config", h.cfg.Token, `{"config": {"instance_url": "https://gitlab.com"}}`); c != 400 ||
+		out["code"] != "invalid_config" || out["field"] != "instance_url" {
+		t.Fatalf("a host Persona reads itself: %d %v", c, out)
+	}
+	change, err := h.setExtensionSettings("acme-code", "Acme Code", json.RawMessage(`{"instance_url": "https://two.example.test"}`))
+	if err != nil || !strings.Contains(change.summary, i18n.T(h.userLang(), "extension-status.repository_address_warning")) {
+		t.Fatalf("the assistant's card says what it costs: %+v %v", change, err)
+	}
+	out := put("config", `{"config": {"instance_url": "https://two.example.test"}}`)
+	if out["enabled"] != false || !slices.Equal(toStrings(out["secrets_cleared"]), []string{"access_token"}) || secretSet(out, "access_token") ||
+		!strings.Contains(fmt.Sprint(out["permissions"]), "two.example.test") || len(toStrings(out["warnings"])) == 0 {
+		t.Fatalf("another address: %v", out)
+	}
+	for _, host := range []string{"one.example.test", "two.example.test"} {
+		if err := h.RepositoryCheck(ctx, on(host)); err == nil {
+			t.Errorf("%s is answered before the user switched it on", host)
+		}
+	}
+	put("enabled", `{"enabled": true}`)
+	waitLong(t, "the provider answering again", func() bool { return h.RepositoryCheck(ctx, on("two.example.test")) == nil })
+	if err := h.RepositoryCheck(ctx, on("one.example.test")); err == nil {
+		t.Error("the old address is still answered")
 	}
 }

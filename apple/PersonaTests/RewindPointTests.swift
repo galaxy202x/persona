@@ -164,9 +164,9 @@ struct RewindPointTests {
 
     @Test func thePreviewAndTheRewindSendWhatTheWebSends() async throws {
         let hub = FakeHub()
-        hub.on("POST", Self.path, json: #"{"target_item_id":"sup#0","moved":true,"turns":2,"supervision":1,"waiting":3,"working":true,"boundary":"askA"}"#)
+        hub.on("POST", Self.path, json: #"{"target_item_id":"sup#0","moved":true,"turns":2,"supervision":1,"waiting":3,"working":true,"told_again":true,"boundary":"askA"}"#)
         let preview = try await hub.client.previewRewind(Self.key, at: "supA#0")
-        #expect(preview == RewindPreview(targetItemID: "sup#0", moved: true, turns: 2, supervision: 1, working: true, waiting: 3, boundary: "askA"))
+        #expect(preview == RewindPreview(targetItemID: "sup#0", moved: true, turns: 2, supervision: 1, working: true, waiting: 3, toldAgain: true, boundary: "askA"))
         _ = try await hub.client.rewind(Self.key, to: .init(targetItemID: "sup#0", stop: true, expectedHistory: "h1", expectedBoundary: "askA"))
         let bodies = try hub.sent("POST", Self.path).map { request -> NSDictionary in
             let raw = try #require(request.body)

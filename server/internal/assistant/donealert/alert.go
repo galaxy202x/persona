@@ -19,6 +19,8 @@ func State(sess proto.Session, ask string, cleanExit bool) (failed, blocked bool
 	turnErr := strings.TrimSpace(sess.TurnError)
 	turnKind := strings.TrimSpace(sess.TurnErrorKind)
 	switch {
+	case turnErr != "" && turnKind == proto.TurnErrorUsageLimit:
+		return true, false
 	case turnErr != "" && (turnKind == proto.TurnErrorStopped || cleanExit):
 		return false, false
 	case turnErr != "":
@@ -48,7 +50,8 @@ func State(sess proto.Session, ask string, cleanExit bool) (failed, blocked bool
 func Title(sess proto.Session) string {
 	title := transcript.Title(sess.Title)
 	if title == "" || title == "Claude Code" {
-		title = path.Base(sess.Cwd)
+		cwd := strings.ReplaceAll(strings.TrimSpace(sess.Cwd), "\\", "/")
+		title = path.Base(cwd)
 	}
 	return title
 }
@@ -81,17 +84,18 @@ func In(l i18n.Lang, sess proto.Session, redact bool, ask, interrupted string, c
 			}
 		}
 	}
-	if e := strings.TrimSpace(sess.TurnError); e != "" && sess.TurnErrorKind == proto.TurnErrorUsageLimit {
+	turnKind := strings.TrimSpace(sess.TurnErrorKind)
+	if e := strings.TrimSpace(sess.TurnError); e != "" && turnKind == proto.TurnErrorUsageLimit {
 		head, text = "⚠️ "+title, i18n.T(l, "push.usage_limit", i18n.Args{"error": e})
-	} else if e != "" && (sess.TurnErrorKind == proto.TurnErrorStopped || cleanExit) {
+	} else if e != "" && (turnKind == proto.TurnErrorStopped || cleanExit) {
 		head, text = title, e
-	} else if e != "" && sess.TurnErrorKind == proto.TurnErrorNoOutput {
+	} else if e != "" && turnKind == proto.TurnErrorNoOutput {
 		head, text = "⚠️ "+title, e
 	} else if e != "" {
 		head, text = "⚠️ "+title, interrupted+separator+e
 	} else if fr := strings.TrimSpace(sess.FailureReason); fr != "" {
 		head, text = "⚠️ "+title, fr
-	} else if k := strings.TrimSpace(sess.TurnErrorKind); k != "" && k != proto.TurnErrorStopped {
+	} else if turnKind != "" && turnKind != proto.TurnErrorStopped {
 		head = "⚠️ " + title
 		if text == doneFallback {
 			text = interrupted

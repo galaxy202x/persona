@@ -332,7 +332,7 @@ func TestMentionChannelAnswersAreKeptInTheLedger(t *testing.T) {
 	send("example-agent", "r1", channel.OutAnswer) // asked again: the same message
 	send("example-agent", "r2", channel.OutNote)
 	send("example-im", "r3", channel.OutAnswer)
-	fail = errCannotSend
+	fail = channel.ErrCannotSend
 	send("example-agent", "r4", channel.OutAnswer)
 	rows := st.all()
 	if len(rows) != 1 {

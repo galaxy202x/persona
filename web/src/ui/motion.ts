@@ -67,9 +67,6 @@ export const reducedMotion = () => prefersReducedMotion();
 
 const same = (a: number[], b: number[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-/** The running bar's curve: fast, then settling (1 − (1 − p)³). */
-export const easeOutCubic = (p: number) => 1 - (1 - p) ** 3;
-
 export interface TweenOptions {
   /** How long a move takes (TWEEN_MS). */
   ms?: number;
@@ -124,50 +121,6 @@ export function useTween(to: number[], shape: string, { ms = TWEEN_MS, curve = e
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
   return now && now.id === id && now.v.length === to.length ? now.v : null;
-}
-
-const goesDown = (from: number[], to: number[]) => to[0] < from[0];
-
-/** One number easing up to `target` over `ms` (the running bar's tokens, cindy's useAnimatedNumber): a drop (a new
- *  turn) snaps, and so does everything with reduced motion. */
-export function useCountUp(target: number, ms = COUNT_MS): number {
-  return useTween([target], "count", { ms, curve: easeOutCubic, jump: goesDown })?.[0] ?? target;
-}
-
-/**
- * One breath (`.status-breath` in ui/stream/stream.css, 1.5 s) each time `value` moves while `on`: the next cycle replays the
- * one-shot animation. A change during a breath queues one more, so steady output breathes continuously and silence (a
- * long think, a tool) stays still.
- */
-export function useBreath(value: number | undefined, on: boolean): { cycle: number; ended: () => void } {
-  const [cycle, setCycle] = useState(0);
-  const playing = useRef(false);
-  const pending = useRef(false);
-  const seen = useRef(value);
-  useEffect(() => {
-    if (!on) {
-      playing.current = pending.current = false;
-      seen.current = value;
-      return;
-    }
-    if (value === seen.current) return;
-    seen.current = value;
-    if (value === undefined || reducedMotion()) return; // reduced: the animation never ends
-    if (playing.current) {
-      pending.current = true;
-      return;
-    }
-    playing.current = true;
-    setCycle((n) => n + 1);
-  }, [value, on]);
-  const ended = () => {
-    playing.current = false;
-    if (!pending.current) return;
-    pending.current = false;
-    playing.current = true;
-    setCycle((n) => n + 1);
-  };
-  return { cycle, ended };
 }
 
 // A number in a value: 1,234.5 or 12 or 0.75 (a sign, a currency, a unit and the rest stay as they are)
@@ -243,43 +196,6 @@ export function useFlash(id: string, ms = ENTER_MS): number {
 }
 
 /**
- * The keys that joined `keys` since the last draw, each for `ms` (the rows that fade in): none on the first draw, none
- * with reduced motion. Keys that leave are simply gone (nothing slides or is kept in their place).
- */
-export function useArrivals(keys: string[], ms = ENTER_MS): ReadonlySet<string> {
-  const [fresh, setFresh] = useState<ReadonlySet<string>>(NONE);
-  const prev = useRef<Set<string> | null>(null);
-  const timers = useRef(new Set<ReturnType<typeof setTimeout>>());
-  const joined = keys.join("\n");
-  useLayoutEffect(() => {
-    const before = prev.current;
-    const now = new Set(keys);
-    prev.current = now;
-    if (!before || reducedMotion()) return;
-    const came = keys.filter((k) => !before.has(k));
-    if (!came.length) return;
-    setFresh((f) => new Set([...[...f].filter((k) => now.has(k)), ...came]));
-    const t = setTimeout(() => {
-      timers.current.delete(t);
-      setFresh((f) => {
-        const next = new Set(f);
-        came.forEach((k) => next.delete(k));
-        return next.size ? next : NONE;
-      });
-    }, ms + 40);
-    timers.current.add(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [joined]);
-  useEffect(() => {
-    const ts = timers.current;
-    return () => ts.forEach(clearTimeout);
-  }, []);
-  return fresh;
-}
-
-const NONE: ReadonlySet<string> = new Set();
-
-/**
  * Rows held still glide to their new places once let go (the sidebar's Persona chats, `use-held-persona-chats.ts`):
  * while `held`, where each row under `root` (`data-row-key`) is drawn is noted, relative to `root` so a scroll changes
  * nothing; released, each one the new order moved slides from there to its place over MOVE_MS, transforms only. A row
@@ -329,7 +245,6 @@ export function useReorderGlide(root: RefObject<HTMLElement | null>, held: boole
     }
   });
 }
-
 
 /** A thing that just came in or changed: it fades in (opacity only, nothing moves). */
 export const fadeInStyle = (ms = ENTER_MS): React.CSSProperties => ({ animation: `fade-in ${ms}ms ${EASE} both` });

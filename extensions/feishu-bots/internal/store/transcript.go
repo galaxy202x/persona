@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -82,10 +84,11 @@ func (s *Store) transcriptPath(recordID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := s.meetingsDir()
-	full := filepath.Join(dir, safeID+".jsonl")
-	if filepath.Dir(full) != dir {
-		return "", fmt.Errorf("store: unsafe transcript path for %q", recordID)
+	// JoinUnder keeps the file below the meetings directory even if the stem
+	// ever carries a separator, ".." segment, or an escaping symlink.
+	full, err := pluginkit.JoinUnder(s.meetingsDir(), safeID+".jsonl")
+	if err != nil {
+		return "", fmt.Errorf("store: unsafe transcript path for %q: %w", recordID, err)
 	}
 	return full, nil
 }

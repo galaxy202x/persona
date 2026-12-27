@@ -3,8 +3,10 @@
 
 scripts/ci/guards.sh fails when a Go test file has more fixed time.Sleep calls than scripts/ci/sleep_baseline.json
 allows (sleep_ratchet.py), a web/src file more hard-coded px font sizes than scripts/ci/web_font_baseline.json
-allows (web_font_ratchet.py), more everyday-copy violations than scripts/ci/everyday_copy_baseline.json allows, or a doc
-more lines in Chinese, Japanese or Korean than scripts/ci/docs_english_baseline.json allows (docs_english_ratchet.py). Those scan the whole tree: seconds, and a failure in any file. This reads only the files
+allows (web_font_ratchet.py), more everyday-copy violations than scripts/ci/everyday_copy_baseline.json allows, a doc
+more lines in Chinese, Japanese or Korean than scripts/ci/docs_english_baseline.json allows (docs_english_ratchet.py),
+or when a prompt or built-in skill has such text and scripts/ci/prompt_english_baseline.json does not list it
+(prompt_english_ratchet.py). Those scan the whole tree: seconds, and a failure in any file. This reads only the files
 the change touches and the baseline entries it edits, from Git objects, as the merge leaves them: the change's version,
 merged three ways (git merge-file) with the base's where the base changed the file too. No checkout is needed. Each
 ratchet's own counting and messages apply, and only what the merge adds is reported. A count ratchet fails only when a
@@ -70,6 +72,7 @@ import sleep_ratchet  # noqa: E402
 import web_font_ratchet  # noqa: E402
 import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
+import prompt_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 from ui_governance import (budgets, discovery, gates, integrity, native_host_guard, pages, policy,
@@ -152,6 +155,11 @@ RATCHETS = (
     Ratchet("docs English only", docs_english_ratchet.BASELINE_REL, _docs_covers, docs_english_ratchet.count_lines,
             docs_english_ratchet.parse_baseline, docs_english_ratchet.violations, docs_english_ratchet.DocsEnglishError,
             lambda data: data.decode("utf-8", "replace")),
+    # Prompts and built-in skills are English only (#31001): a file the change gives CJK text is refused unless the
+    # baseline lists it. A listed file counts as 1 however much CJK it has, as in the full-tree guard.
+    Ratchet("prompt English", prompt_english_ratchet.BASELINE, prompt_english_ratchet.covers,
+            prompt_english_ratchet.count_text, prompt_english_ratchet.parse_baseline, prompt_english_ratchet.violations,
+            ValueError, lambda data: data.decode("utf-8", "replace")),
 )
 
 
@@ -1436,8 +1444,8 @@ def main(argv=None):
     if args.ui_only:
         print("Core UI Governance: no new violations")
         return 0
-    print("changed ratchets: {0} changed file(s) under the fixed-sleep, web font, everyday-copy and docs English "
-          "ratchets; the "
+    print("changed ratchets: {0} changed file(s) under the fixed-sleep, web font, everyday-copy, docs English and "
+          "prompt English ratchets; the "
           "merge adds no failure and raises no baseline".format(checked))
     return 0
 

@@ -95,8 +95,8 @@ func TestProjectionFactsMatchTheList(t *testing.T) {
 	}
 }
 
-// fillForTest gives every exported field v reaches a value that is not zero (one element for a slice or map), at most
-// eight levels deep; n makes each time and number its own.
+// fillForTest gives every JSON-serialized exported field v reaches a value that is not zero (one element for a slice
+// or map), at most eight levels deep; n makes each time and number its own.
 func fillForTest(v reflect.Value, depth int, n *int) {
 	if depth > 8 {
 		return
@@ -138,7 +138,7 @@ func fillForTest(v reflect.Value, depth int, n *int) {
 		v.Set(m)
 	case reflect.Struct:
 		for i := range v.NumField() {
-			if v.Type().Field(i).IsExported() {
+			if f := v.Type().Field(i); f.IsExported() && f.Tag.Get("json") != "-" {
 				fillForTest(v.Field(i), depth+1, n)
 			}
 		}

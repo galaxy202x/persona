@@ -44,14 +44,23 @@ func (q historyQuery) selectIDs(index reviewList) ([]reviewID, map[reviewID]revi
 	if q.end.String() == "" {
 		return nil, nil, errNoHistory
 	}
+	var ids []reviewID
 	if q.against.String() != "" {
 		if !validWeek(q.end.String()) || !validWeek(q.against.String()) || q.against.String() >= q.end.String() {
 			return nil, nil, errBadPeriod
 		}
-		return []reviewID{q.against, q.end}, byID, nil
+		ids = []reviewID{q.against, q.end}
+	} else {
+		var err error
+		ids, err = weeksEnding(q.end, q.length)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	ids, err := weeksEnding(q.end, q.length)
-	return ids, byID, err
+	if len(byID) == 0 {
+		return nil, nil, errNoHistory
+	}
+	return ids, byID, nil
 }
 
 func loadHistory(ctx context.Context, reader archiveReader, q historyQuery) ([]reviewPoint, error) {

@@ -360,7 +360,7 @@ func nodeCmd(e *env, args []string) error {
 			}
 			// Its socket goes too, as node-launchd.sh uninstall removes it: a node the hub starts over ssh takes a socket
 			// left there for a resident node it has not reached yet, and says nothing needs installing (#24268).
-			_ = os.Remove(filepath.Join(e.personaDir(), "node-attach.sock"))
+			_ = os.Remove(filepath.Join(identity.SocketDir(e.home), "node-attach.sock"))
 			if e.goos == "linux" {
 				_, _ = e.systemctl("daemon-reload")
 			}

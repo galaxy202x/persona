@@ -17,8 +17,6 @@ import (
 )
 
 var (
-	// fenceRe opens or closes a fenced code block: three or more backticks (with no backtick after them) or tildes.
-	fenceRe = lazyre.New("^ {0,3}(`{3,}[^`]*|~{3,}.*)$")
 	quoteRe = lazyre.New(`^ {0,3}>`)
 	// forwardRe is a forwarded message's header as mail and chat apps write it; the message goes on to the end.
 	forwardRe = lazyre.New(`^\s*(?:-{2,}\s*(?:Forwarded message|Original Message|转发的(?:邮件|消息)|原始邮件|転送されたメッセージ|元のメッセージ)\s*-{2,}|Begin forwarded message:)`) // i18n-ignore: the headers mail apps write
@@ -34,19 +32,19 @@ var (
 func Split(text string) (own string, kinds []assistantwire.AssistantPastedKind) {
 	found := map[assistantwire.AssistantPastedKind]bool{}
 	text = strings.TrimSpace(text)
-	lines := strings.Split(text, "\n")
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
 	keep := make([]bool, len(lines))
 	for i := 0; i < len(lines); {
-		switch {
-		case fenceRe.MatchString(lines[i]):
+		if ch, width, ok := parseOpeningFence(lines[i]); ok {
 			found[assistantwire.AssistantPastedCode] = true
-			mark := strings.TrimLeft(lines[i], " ")[:3]
 			i++
-			for i < len(lines) && !(fenceRe.MatchString(lines[i]) && strings.HasPrefix(strings.TrimLeft(lines[i], " "), mark) &&
-				strings.Trim(lines[i], " "+mark[:1]) == "") {
+			for i < len(lines) && !isClosingFence(lines[i], ch, width) {
 				i++
 			}
 			i++ // the closing fence, or past the end of an open one
+			continue
+		}
+		switch {
 		case quoteRe.MatchString(lines[i]):
 			found[assistantwire.AssistantPastedQuote] = true
 			i++
@@ -85,6 +83,54 @@ func Split(text string) (own string, kinds []assistantwire.AssistantPastedKind) 
 		}
 	}
 	return strings.TrimSpace(blankRunRe.ReplaceAllString(b.String(), "\n\n")), kinds
+}
+
+// parseOpeningFence reports whether line opens a CommonMark fenced code block (up to 3 leading spaces, 3+ backticks
+// with no backtick in the info string, or 3+ tildes) and returns its fence character and length.
+func parseOpeningFence(line string) (ch byte, width int, ok bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return 0, 0, false
+	}
+	ch = line[i]
+	start := i
+	for i < len(line) && line[i] == ch {
+		i++
+	}
+	width = i - start
+	if width < 3 {
+		return 0, 0, false
+	}
+	if ch == '`' && strings.IndexByte(line[i:], '`') >= 0 {
+		return 0, 0, false
+	}
+	return ch, width, true
+}
+
+// isClosingFence reports whether line closes a fenced code block opened with ch repeated minWidth times:
+// up to 3 leading spaces, a single contiguous run of at least minWidth ch bytes, and only optional trailing spaces/tabs.
+func isClosingFence(line string, ch byte, minWidth int) bool {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	start := i
+	for i < len(line) && line[i] == ch {
+		i++
+	}
+	if i-start < minWidth {
+		return false
+	}
+	for i < len(line) {
+		if line[i] != ' ' && line[i] != '\t' {
+			return false
+		}
+		i++
+	}
+	return true
 }
 
 // logRun is where the run of program lines that starts at lines[i] ends, and how many of them logRe matched.

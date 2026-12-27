@@ -82,8 +82,9 @@ fun SpatialSwarmBoardStripAndPanel(
     session: Session,
     swarmState: SpatialSwarmBoardState,
     actions: SwarmBoardActions,
-    maxPanelHeight: Dp = 400.dp,
     modifier: Modifier = Modifier,
+    maxPanelHeight: Dp = 400.dp,
+    narrow: Boolean = false,
 ) {
     LaunchedEffect(session.key, session.assistant, session.manager, swarmState.hubGeneration, swarmState.reconnectEpoch) {
         actions.onProbeSummary(session, swarmState.hubGeneration)
@@ -106,6 +107,7 @@ fun SpatialSwarmBoardStripAndPanel(
         } else {
             SpatialSwarmBoardTriggerRow(
                 summary = summary,
+                narrow = narrow,
                 onOpen = { actions.onOpenBoard(session, swarmState.hubGeneration) },
             )
         }
@@ -113,8 +115,9 @@ fun SpatialSwarmBoardStripAndPanel(
 }
 
 @Composable
-private fun SpatialSwarmBoardTriggerRow(
+internal fun SpatialSwarmBoardTriggerRow(
     summary: SwarmSummary?,
+    narrow: Boolean,
     onOpen: () -> Unit,
 ) {
     val palette = LocalSpatialPalette.current
@@ -132,47 +135,59 @@ private fun SpatialSwarmBoardTriggerRow(
     val activeGreen = palette.swarmActiveGreenInk()
     val dotColor = if (working > 0 || active) activeGreen else PicoTheme.colorScheme.labelTertiary
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(palette.cardSurface)
-            .border(1.dp, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
-            .spatialCompactHitTarget()
+            .border(SpatialTokens.Hairline, palette.subtleBorder, RoundedCornerShape(SpatialTokens.ControlRadius))
+            .spatialHitTarget()
             .spatialAdaptiveHover(SpatialTokens.ControlRadius)
             .clickable(onClick = onOpen)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = SpatialTokens.FieldPaddingHorizontal, vertical = SpatialTokens.CompactGap),
     ) {
-        Box(
-            modifier = Modifier
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(dotColor),
-        )
-        Text(
-            text = title,
-            style = spatialBodyStyle().copy(fontWeight = FontWeight.SemiBold),
-            color = PicoTheme.colorScheme.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = false),
-        )
-        Text(
-            text = subtitle,
-            style = spatialMetaStyle(),
-            color = if (working > 0 || active) activeGreen else PicoTheme.colorScheme.labelSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = stringResource(R.string.spacepro_swarm_open),
-            style = spatialMetaStyle().copy(fontWeight = FontWeight.SemiBold),
-            color = palette.strongAccentInk,
-            maxLines = 1,
-        )
+        // The weighted flow asks this child for its intrinsic size. Use the conversation's width decision here.
+        val heading: @Composable (Modifier) -> Unit = { modifier ->
+            Text(
+                text = title,
+                style = spatialBodyStyle().copy(fontWeight = FontWeight.SemiBold),
+                color = palette.primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = modifier,
+            )
+        }
+        val status: @Composable () -> Unit = {
+            Text(
+                text = subtitle,
+                style = spatialMetaStyle(),
+                color = if (working > 0 || active) activeGreen else palette.secondaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+        ) {
+            StatusDot(color = dotColor, size = SpatialTokens.StatusDotSize)
+            if (narrow) {
+                Column(modifier = Modifier.weight(1f)) {
+                    heading(Modifier)
+                    status()
+                }
+            } else {
+                heading(Modifier.weight(1f))
+                status()
+            }
+            Text(
+                text = stringResource(R.string.spacepro_swarm_open),
+                style = spatialMetaStyle().copy(fontWeight = FontWeight.SemiBold),
+                color = palette.strongAccentInk,
+                maxLines = 1,
+            )
+        }
     }
 }
 

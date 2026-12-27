@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // A health conversation's Feishu writes are confirmed on the phone each time (docs/assistant/health.md "Outbound"), also when a
@@ -482,10 +483,9 @@ func fakeCodexHome(t *testing.T, thread string) (addrFile string) {
 		t.Fatal(err)
 	}
 	script := "#!/bin/sh\nexec " + shellQuote(exe) + " -test.run='^TestFakeCodexAppServer$'\n"
-	if err := os.WriteFile(filepath.Join(bin, "codex"), []byte(script), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	_ = os.WriteFile(filepath.Join(home, ".zshrc"), nil, 0o600)
+	settleFile(t, fakeexe.WriteMode(t, filepath.Join(bin, "codex"), script, 0o700))
+	writeFile(t, filepath.Join(home, ".zshrc"), "")
+	settleFile(t, filepath.Join(home, ".zshrc"))
 	t.Setenv("HOME", home)
 	t.Setenv("ZDOTDIR", home)
 	t.Setenv("CODEX_HOME", "")

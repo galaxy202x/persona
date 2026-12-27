@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func question(multi bool, labels ...string) proto.Question {
@@ -204,14 +205,16 @@ func TestMatchOptionStartOfALabel(t *testing.T) {
 // answers, unless the label is itself a question said as it is.
 func TestMatchOptionQuestionMarks(t *testing.T) {
 	db := question(false, "PostgreSQL", "SQLite", "MySQL")
-	for _, text := range []string{"2?", "２？", "第二个？", "second?", "the second one?", "SQLite?", "SQLite？", "sqlite ?",
-		"用 SQLite 吗?", "SQLite?。", "Postgres?"} {
+	for _, text := range []string{"2?", "２？", "第二个？", "second?", "the second one?", "(second?)", "(SQLite?)",
+		"「SQLite？」", "（2？）", "[2?]", "【第二个？】", `"SQLite?"`, "SQLite?)", "SQLite?", "SQLite？", "sqlite ?",
+		"用 SQLite 吗?", "SQLite?。", "SQLite?,", "SQLite?、", "SQLite?…", "SQLite?~", "SQLite? please", "SQLite? 吧",
+		"?second", "¿SQLite?", "Postgres?"} {
 		if got, ok := MatchOption(db, text); ok {
 			t.Errorf("%q: %q, but it asks", text, got)
 		}
 	}
 	multi := question(true, "进展", "风险", "计划")
-	for _, text := range []string{"1, 2?", "1 2 ?", "进展、风险？", "风险？, 进展"} {
+	for _, text := range []string{"1, 2?", "1 2 ?", "(1?), 2", "1? 2", "进展、风险？", "风险？, 进展", "（1？），（2）"} {
 		if got, ok := MatchOption(multi, text); ok {
 			t.Errorf("%q: %q, but it asks", text, got)
 		}
@@ -219,6 +222,45 @@ func TestMatchOptionQuestionMarks(t *testing.T) {
 	if got, ok := MatchOption(question(false, "Why not both?", "Pick one"), "why not both?"); !ok || got != "Why not both?" {
 		t.Errorf("a label that asks: %q, %v", got, ok)
 	}
+}
+
+func TestMatchOptionQuestionMarksNeverSelectRapid(t *testing.T) {
+	single := question(false, "PostgreSQL", "SQLite", "MySQL")
+	multi := question(true, "PostgreSQL", "SQLite", "MySQL")
+	refs := []string{"1", "2", "3", "２", "①", "②", "first", "second", "2nd", "the second one", "option 2",
+		"last", "第一个", "第二个", "二号", "2番目", "SQLite", "Postgres", "MySQL", "sqlite"}
+	wrappers := [][2]string{{"", ""}, {"(", ")"}, {"（", "）"}, {"[", "]"}, {"【", "】"}, {"「", "」"}, {"『", "』"}, {`"`, `"`}, {"“", "”"}}
+	qmarks := []string{"?", "？", "¿"}
+	trails := []string{"", " ", ".", "。", ",", "，", "、", "!", "！", "~", "～", "…", ";", ")", "]", "}", `"`, "」", " please", " ok", " 吧", " 呢"}
+
+	rapid.Check(t, func(t *rapid.T) {
+		q := single
+		if rapid.Bool().Draw(t, "multi") {
+			q = multi
+		}
+		ref := rapid.SampledFrom(refs).Draw(t, "ref")
+		wrap := rapid.SampledFrom(wrappers).Draw(t, "wrap")
+		qm := rapid.SampledFrom(qmarks).Draw(t, "qmark")
+		trail1 := rapid.SampledFrom(trails).Draw(t, "trail1")
+		trail2 := rapid.SampledFrom(trails).Draw(t, "trail2")
+		pos := rapid.IntRange(0, 3).Draw(t, "pos")
+
+		var reply string
+		switch pos {
+		case 0: // question mark inside wrapper at end, e.g. "(second?)"
+			reply = wrap[0] + ref + qm + wrap[1] + trail1 + trail2
+		case 1: // question mark after wrapper, e.g. "(2)?,"
+			reply = wrap[0] + ref + wrap[1] + qm + trail1 + trail2
+		case 2: // leading question mark, e.g. "?second" or "¿SQLite?"
+			reply = qm + wrap[0] + ref + wrap[1] + trail1 + trail2
+		case 3: // multi-part with one asked piece, e.g. "(1?), 2"
+			other := rapid.SampledFrom(refs).Draw(t, "other")
+			reply = wrap[0] + ref + qm + wrap[1] + ", " + other + trail1
+		}
+		if got, ok := MatchOption(q, reply); ok {
+			t.Fatalf("MatchOption(multi=%v, %q) = %q, want no selection", q.MultiSelect, reply, got)
+		}
+	})
 }
 
 // A multi-select takes several, split on commas (full-width and enumeration commas too), the Chinese "and" and "and" (and slashes, spaces between numbers), in the order said; a label

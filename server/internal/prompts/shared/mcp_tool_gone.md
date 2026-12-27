@@ -1,0 +1,1 @@
+{{.}} is no longer available in this conversation: it was removed, turned off or is not permitted now. It stays in your tool list until the next compaction. Use persona_tools_search to find what is available.

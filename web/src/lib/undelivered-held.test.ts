@@ -3,7 +3,7 @@
 // node's row (which never carries the list), keeps it. A Persona chat's row is merged as before (#10194).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyCompleteSessions, connect, getSession, getState, reset, upsertSession } from "./store";
-import { queueToSession } from "./outbox";
+import { queueToSession } from "./outbox-ask";
 import { showKept } from "./undelivered";
 import { deleteUndelivered, retryUndelivered } from "./undelivered-actions";
 import type { Session, UndeliveredMessage } from "./types";

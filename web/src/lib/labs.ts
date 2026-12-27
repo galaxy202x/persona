@@ -10,7 +10,7 @@ import { NARROW, useMedia } from "./viewport";
 // Browser-kept Labs preferences (docs/web/web.md "Labs"). The terminal renderer switch graduated in #36568: both
 // terminal views always start with WebGL (and fall back as before), and a saved persona.terminal.webgl is not read.
 
-function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
+export function storePreference(key: string, raw: string | null, subscribers: ReadonlySet<() => void>): boolean {
   try {
     if (raw === null) localStorage.removeItem(key);
     else localStorage.setItem(key, raw);
@@ -22,7 +22,7 @@ function storePreference(key: string, raw: string | null, subscribers: ReadonlyS
   return true;
 }
 
-function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
+export function subscribePreference(key: string, subscribers: Set<() => void>, listener: (event?: StorageEvent) => void): () => void {
   subscribers.add(listener);
   const storage = (e: StorageEvent) => {
     if (e.key === null || e.key === key) listener(e);
@@ -32,29 +32,6 @@ function subscribePreference(key: string, subscribers: Set<() => void>, listener
     subscribers.delete(listener);
     if (typeof window !== "undefined") window.removeEventListener("storage", storage);
   };
-}
-
-export const TERMINAL_LOCAL_OUTPUT_KEY = "persona.labs.terminal_local_output";
-const terminalLocalOutputListeners = new Set<() => void>();
-
-/** Local terminal output is opt-in on this installation. Unreadable or unknown values leave it off. */
-export function terminalLocalOutputEnabled(): boolean {
-  try {
-    return localStorage.getItem(TERMINAL_LOCAL_OUTPUT_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeTerminalLocalOutput(enabled: boolean): boolean {
-  return storePreference(TERMINAL_LOCAL_OUTPUT_KEY, enabled ? "1" : null, terminalLocalOutputListeners);
-}
-
-export function subscribeTerminalLocalOutput(listener: (enabled: boolean) => void): () => void {
-  return subscribePreference(TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputListeners, (event) => {
-    // Storage events carry the historical change even if the tab sees both an off and an on after the fact.
-    listener(event ? event.newValue === "1" : terminalLocalOutputEnabled());
-  });
 }
 
 export const SIDEBAR_KEEP_PLACE_KEY = uiLabStorageKey("sidebar_keep_place");
@@ -163,30 +140,6 @@ export function subscribeGraphNarrowLab(listener: () => void): () => void {
 /** The lab's value for drawing, subscribing so a toggle redraws open graphs: `useGraphNarrowLab`. */
 export function useGraphNarrowLab(): boolean {
   return useSyncExternalStore(subscribeGraphNarrowLab, graphNarrowLab, () => false);
-}
-
-// Read on mouse release so a change in any tab applies to the next selection.
-export const SELECTION_AUTOFOCUS_KEY = "persona.labs.selection_autofocus";
-const selectionAutofocusListeners = new Set<() => void>();
-
-export function selectionAutofocusLab(): boolean {
-  try {
-    return localStorage.getItem(SELECTION_AUTOFOCUS_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-export function writeSelectionAutofocusLab(on: boolean | null): boolean {
-  return storePreference(SELECTION_AUTOFOCUS_KEY, on === null ? null : on ? "1" : "0", selectionAutofocusListeners);
-}
-
-export function subscribeSelectionAutofocusLab(listener: () => void): () => void {
-  return subscribePreference(SELECTION_AUTOFOCUS_KEY, selectionAutofocusListeners, listener);
-}
-
-export function useSelectionAutofocusLab(): boolean {
-  return useSyncExternalStore(subscribeSelectionAutofocusLab, selectionAutofocusLab, () => false);
 }
 
 export const WORKSPACE_LAB_KEY = uiLabStorageKey("side_workspace");

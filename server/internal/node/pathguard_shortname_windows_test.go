@@ -150,6 +150,7 @@ func TestShortNamesWriteUnderTheNamesTheyStandFor(t *testing.T) {
 		"Archive/.keep":                  "",
 	})
 	n := &Node{home: home, logger: log.New(io.Discard, "", 0)}
+	n.initFileEngines()
 	folder := filepath.Join(home, "Project Notes")
 	names := func(dir string) map[string]bool {
 		ents, err := os.ReadDir(dir)

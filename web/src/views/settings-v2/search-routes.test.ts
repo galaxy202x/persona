@@ -13,7 +13,7 @@ import { searchV2Settings, V2_EXTRA_SEARCH } from "./registry";
 const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly string[]][] = [
   ["general", { category: "general" }, [
     "general-basics", "language", "account-language", "reply-motion", "starred-messages", "needs-you-auto-open",
-    "main-chat-return-position", "start-page", "open-on", "settings-translation", "translate-auto", "translate-model",
+    "main-chat-return-position", "start-page", "open-on", "settings-translation", "translate-allow", "translate-auto", "translate-model",
     "translate-reply-display", "templates", "about-persona",
   ]],
   ["general", { category: "appearance" }, ["recent-chats", "sidebar-usage", "sidebar-usage-alert", "usage", "sidebar-pages"]],
@@ -43,7 +43,7 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
   ]],
   ["persona", { category: "models" }, ["main-compact-window", "idle-auto-compact", "agy-idle-auto-compact", "idle-release"]],
   ["persona", { category: "safety" }, [
-    "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing", "default-permissions", "readonly-mode", "approval-mirror-main", "owner-reply-approval", "standing-authorizations",
+    "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing", "default-permissions", "readonly-mode", "approval-mirror-main", "rule-suggestions", "owner-reply-approval", "standing-authorizations",
   ]],
   ["persona", { category: "memory" }, ["knows", "memory-dreaming", "standing-memory", "direction-notes", "task-lessons"]],
   ["persona", { category: "repositories" }, ["repositories", "repository-mirror-defaults"]],
@@ -74,10 +74,9 @@ const owners: readonly [tab: Tab, route: SettingsV2Route, anchors: readonly stri
     "shortcuts-all", "shortcuts-terminal", ...[...SHORTCUTS, ...LOCAL_SHORTCUTS].map((shortcut) => `shortcut-${shortcut.id}`),
   ]],
   ["labs", { category: "labs" }, [
-    "labs", "health-workspace-lab", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
+    "labs", "verify-drawer-lab", "review-report-lab", "readable-work-rows-lab", "session-insights-lab",
     "meeting-auto-join-lab",
     "online-meetings-lab",
-    "health-dashboard-lab",
     "task-detail-tabs-lab",
     "collaboration-workspace-lab",
     "configuration-assistant-main-context-menu-main_context_menu",

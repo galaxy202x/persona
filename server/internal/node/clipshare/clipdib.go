@@ -29,22 +29,26 @@ func dibToPNG(dib []byte) ([]byte, error) {
 		return nil, errDIB
 	}
 	le := binary.LittleEndian
-	size := int(le.Uint32(dib[0:]))
-	w := int(int32(le.Uint32(dib[4:])))
-	h := int(int32(le.Uint32(dib[8:])))
-	bpp := int(le.Uint16(dib[14:]))
+	size := uint64(le.Uint32(dib[0:]))
+	w32 := int32(le.Uint32(dib[4:]))
+	h32 := int32(le.Uint32(dib[8:]))
+	bpp := uint64(le.Uint16(dib[14:]))
 	comp := le.Uint32(dib[16:])
-	if size < dibHeader || size > len(dib) || w <= 0 || h == 0 || (bpp != 24 && bpp != 32) {
+	if size < dibHeader || size > uint64(len(dib)) || w32 <= 0 || h32 == 0 || (bpp != 24 && bpp != 32) {
 		return nil, errDIB
 	}
-	topDown := h < 0
+	topDown := h32 < 0
+	w64 := uint64(w32)
+	var h64 uint64
 	if topDown {
-		h = -h
+		h64 = uint64(-int64(h32))
+	} else {
+		h64 = uint64(h32)
 	}
-	if w*h > dibPixelsMost {
+	if w64 > dibPixelsMost/h64 {
 		return nil, errDIB
 	}
-	offset := size + 4*int(le.Uint32(dib[32:]))            // a color table (biClrUsed) may sit before the pixels
+	offset := size + 4*uint64(le.Uint32(dib[32:]))         // a color table (biClrUsed) may sit before the pixels
 	masks := [3]uint32{0x00FF0000, 0x0000FF00, 0x000000FF} // R, G, B
 	switch comp {
 	case biRGB:
@@ -53,19 +57,22 @@ func dibToPNG(dib []byte) ([]byte, error) {
 			return nil, errDIB
 		}
 		if size == dibHeader { // the masks follow the header
-			if len(dib) < dibHeader+12 {
+			if uint64(len(dib)) < dibHeader+12 {
 				return nil, errDIB
 			}
 			offset += 12
+		} else if size < dibHeader+12 {
+			return nil, errDIB
 		}
 		masks = [3]uint32{le.Uint32(dib[40:]), le.Uint32(dib[44:]), le.Uint32(dib[48:])}
 	default:
 		return nil, errDIB
 	}
-	stride := (w*bpp/8 + 3) &^ 3
-	if len(dib) < offset+stride*h {
+	stride64 := (w64*(bpp/8) + 3) &^ 3
+	if offset > uint64(len(dib)) || stride64*h64 > uint64(len(dib))-offset {
 		return nil, errDIB
 	}
+	w, h, stride := int(w64), int(h64), int(stride64)
 	px := dib[offset:]
 	img := image.NewNRGBA(image.Rect(0, 0, w, h))
 	anyAlpha := false
@@ -128,7 +135,7 @@ func imageToDIB(data []byte) (dib, pngData []byte, err error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width*cfg.Height > dibPixelsMost {
+	if cfg.Width <= 0 || cfg.Height <= 0 || uint64(cfg.Width) > dibPixelsMost/uint64(cfg.Height) {
 		return nil, nil, errDIB
 	}
 	img, format, err := image.Decode(bytes.NewReader(data))
@@ -137,7 +144,7 @@ func imageToDIB(data []byte) (dib, pngData []byte, err error) {
 	}
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if w <= 0 || h <= 0 || w*h > dibPixelsMost {
+	if w <= 0 || h <= 0 || uint64(w) > dibPixelsMost/uint64(h) {
 		return nil, nil, errDIB
 	}
 	pngData = data
@@ -168,10 +175,25 @@ func imageToDIB(data []byte) (dib, pngData []byte, err error) {
 	return dib, pngData, nil
 }
 
+var pngSignature = []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+
 // trimPNG cuts what follows a PNG's IEND chunk (a clipboard's memory block is often rounded up).
 func trimPNG(b []byte) []byte {
-	if i := bytes.LastIndex(b, []byte("IEND")); i >= 4 && len(b) >= i+8 {
-		return b[:i+8]
+	if len(b) < len(pngSignature) || !bytes.Equal(b[:len(pngSignature)], pngSignature) {
+		return b
+	}
+	off := len(pngSignature)
+	for off+12 <= len(b) {
+		chunkLen := uint64(binary.BigEndian.Uint32(b[off:]))
+		chunkType := b[off+4 : off+8]
+		next := uint64(off) + 12 + chunkLen
+		if next > uint64(len(b)) {
+			return b
+		}
+		if bytes.Equal(chunkType, []byte("IEND")) {
+			return b[:next]
+		}
+		off = int(next)
 	}
 	return b
 }

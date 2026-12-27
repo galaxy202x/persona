@@ -28,6 +28,9 @@
   "brief_filed_track": "{title} · {track}",
   "brief_more": "另有 {count} 条速记已归档",
   "brief_count": "{count} 条速记",
+  "notice_filed": "已存到知识库：{title}",
+  "notice_filed_private": "{count} 条速记已存到知识库",
+  "doc_space": "空间：{space}",
   "card_waiting": "{count} 条待处理",
   "card_private": "已隐藏 {count} 条私密内容",
   "card_empty": "没有待处理内容"

@@ -14,6 +14,7 @@ import (
 	"log"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	op "github.com/1password/onepassword-sdk-go"
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -104,7 +105,7 @@ func (a *app) secrets(ctx context.Context, method string, raw json.RawMessage) (
 // readSecrets decodes a secrets message's parameters into in, and refuses one meant for another contribution.
 func readSecrets(raw json.RawMessage, in any, contribution *string) error {
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, in); err != nil {
+		if err := decodeStrictEnvelope(raw, in, maxRPCParamBytes); err != nil {
 			return &ext.Error{Code: "invalid", Message: "invalid secrets parameters"}
 		}
 	}
@@ -122,6 +123,9 @@ type reference struct {
 }
 
 func parseReference(s string) (reference, bool) {
+	if hasUnsafeControl(s) {
+		return reference{}, false
+	}
 	rest, ok := strings.CutPrefix(strings.TrimSpace(s), "op://")
 	if !ok {
 		return reference{}, false
@@ -186,8 +190,12 @@ func (a *app) describe(ctx context.Context, r reference) (described, error) {
 	if ok {
 		d.Title, d.Detail, d.Kind = joinNames(f.item, f.section, f.field), f.vault, fieldKind(f.fieldType)
 		for _, w := range f.websites {
-			if len(d.Websites) < describeWebsitesMost {
-				d.Websites = append(d.Websites, redact(w, token))
+			if len(d.Websites) >= describeWebsitesMost {
+				break
+			}
+			w = redact(w, token)
+			if w != "" && utf8.RuneCountInString(w) <= describeWebsiteMost {
+				d.Websites = append(d.Websites, w)
 			}
 		}
 	}
@@ -195,8 +203,11 @@ func (a *app) describe(ctx context.Context, r reference) (described, error) {
 	return d, nil
 }
 
-// describeWebsitesMost is the most websites describe gives (Persona's schema allows 50).
-const describeWebsitesMost = 50
+// describeWebsitesMost is the most websites describe gives (Persona's schema allows 50, each at most 2048 chars).
+const (
+	describeWebsitesMost = 50
+	describeWebsiteMost  = 2048
+)
 
 // fieldKind is what Persona may fill a field's value into: a one-time password's secret (otp: Persona fills the current
 // code, never the secret), a value 1Password keeps concealed (a password field only), or other text; "" for a type
@@ -289,7 +300,7 @@ func (a *app) lookup(ctx context.Context, r reference) (f lookedUp, ok bool, err
 			named++
 		}
 	}
-	f = lookedUp{vault: clip(redact(v.Title, ""), describeDetailMost), item: d.Title, field: d.Fields[match].Title,
+	f = lookedUp{vault: v.Title, item: d.Title, field: d.Fields[match].Title,
 		websites: d.Websites, fieldType: d.Fields[match].Type}
 	if named > 1 {
 		f.section = d.Fields[match].Section
@@ -427,10 +438,19 @@ func (a *app) noteUse(in wire.SecretsUsedEvent) {
 	if _, ok := parseReference(in.Reference); !ok {
 		return
 	}
-	use := secretUse{Reference: clip(strings.TrimSpace(in.Reference), 300), At: in.At, ApprovedBy: clip(in.ApprovedBy, 80),
-		Purpose: wire.SecretPurpose{Kind: clip(in.Purpose.Kind, 40), ID: clip(in.Purpose.ID, 120), Machine: clip(in.Purpose.Machine, 120)}}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	token := a.token
+	use := secretUse{
+		Reference:  oneLine(redact(strings.TrimSpace(in.Reference), token), 300),
+		At:         in.At,
+		ApprovedBy: oneLine(redact(in.ApprovedBy, token), 80),
+		Purpose: wire.SecretPurpose{
+			Kind:    oneLine(redact(in.Purpose.Kind, token), 40),
+			ID:      oneLine(redact(in.Purpose.ID, token), 120),
+			Machine: oneLine(redact(in.Purpose.Machine, token), 120),
+		},
+	}
 	if use.At.IsZero() {
 		use.At = a.now()
 	}

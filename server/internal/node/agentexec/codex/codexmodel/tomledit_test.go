@@ -327,3 +327,140 @@ func TestCodexTopLevelHandlesMultilineStringsInsideArrays(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexTomlUTF8BOM(t *testing.T) {
+	const bom = "\ufeff"
+
+	t.Run("line 1 key read replace and remove", func(t *testing.T) {
+		in := bom + "model = \"gpt-old\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
+		vals := tomlMap(codexmodel.TomlTopLevel(in))
+		if vals["model"] != "gpt-old" {
+			t.Fatalf("TomlTopLevel with BOM = %v, want model=gpt-old", vals)
+		}
+
+		replaced := codexmodel.TomlSet(in, "model", "gpt-5.5")
+		want := bom + "model = \"gpt-5.5\"\n\n[profiles.fast]\nmodel = \"table-model\"\n"
+		if replaced != want {
+			t.Fatalf("TomlSet replace with BOM:\ngot:  %q\nwant: %q", replaced, want)
+		}
+		var doc map[string]any
+		if err := toml.Unmarshal([]byte(strings.TrimPrefix(replaced, bom)), &doc); err != nil {
+			t.Fatalf("replaced TOML invalid: %v\n%s", err, replaced)
+		}
+		if doc["model"] != "gpt-5.5" {
+			t.Fatalf("doc[model] = %v, want gpt-5.5", doc["model"])
+		}
+
+		removed := codexmodel.TomlSet(in, "model", nil)
+		wantRemoved := bom + "\n[profiles.fast]\nmodel = \"table-model\"\n"
+		if removed != wantRemoved {
+			t.Fatalf("TomlSet remove with BOM:\ngot:  %q\nwant: %q", removed, wantRemoved)
+		}
+	})
+
+	t.Run("line 1 table header", func(t *testing.T) {
+		in := bom + "[profiles.fast]\nmodel = \"table-model\"\n"
+		vals := tomlMap(codexmodel.TomlTopLevel(in))
+		if len(vals) != 0 {
+			t.Fatalf("TomlTopLevel leaked table key across BOM header: %v", vals)
+		}
+
+		inserted := codexmodel.TomlSet(in, "model", "gpt-5.5")
+		want := bom + "model = \"gpt-5.5\"\n[profiles.fast]\nmodel = \"table-model\"\n"
+		if inserted != want {
+			t.Fatalf("TomlSet insert before BOM table header:\ngot:  %q\nwant: %q", inserted, want)
+		}
+		var doc map[string]any
+		if err := toml.Unmarshal([]byte(strings.TrimPrefix(inserted, bom)), &doc); err != nil {
+			t.Fatalf("inserted TOML invalid: %v\n%s", err, inserted)
+		}
+		if doc["model"] != "gpt-5.5" {
+			t.Fatalf("doc[model] = %v, want gpt-5.5", doc["model"])
+		}
+	})
+
+	t.Run("bom-only file insert", func(t *testing.T) {
+		if got := codexmodel.TomlSet(bom, "model", "gpt-5.5"); got != bom+"model = \"gpt-5.5\"\n" {
+			t.Fatalf("BOM-only insert = %q", got)
+		}
+	})
+}
+
+func TestCodexTomlScalarEscapesControlAndTrailing(t *testing.T) {
+	validCases := []struct {
+		raw  string
+		want string
+	}{
+		{raw: `"\b\f\n\r\t\"\\"`, want: "\b\f\n\r\t\"\\"},
+		{raw: `"gpt-\u0035.\u0035" # comment`, want: "gpt-5.5"},
+		{raw: `"\u4E2D\U0001F600"`, want: "中😀"},
+		{raw: "\"a\tb\" # raw tab is valid in TOML 1.0", want: "a\tb"},
+		{raw: "'a\tb' # raw tab in literal string", want: "a\tb"},
+	}
+	for _, tc := range validCases {
+		got, ok := codexmodel.TomlScalar(tc.raw)
+		if !ok || got != tc.want {
+			t.Fatalf("TomlScalar(%q) = (%q, %v), want (%q, true)", tc.raw, got, ok, tc.want)
+		}
+	}
+
+	invalidCases := []string{
+		`"\z"`,
+		`"\x41"`,
+		`"\u123"`,
+		`"\uZZZZ"`,
+		`"\uD800"`,
+		`"\U00110000"`,
+		`"unterminated\`,
+		`"gpt-5" junk`,
+		`'high' junk`,
+		`"gpt-5" "extra"`,
+		"\"bad\x00nul\"",
+		"\"bad\x1fus\"",
+		"\"bad\x7fdel\"",
+		"'bad\x00nul'",
+		"'bad\x7fdel'",
+	}
+	for _, raw := range invalidCases {
+		if got, ok := codexmodel.TomlScalar(raw); ok {
+			t.Fatalf("TomlScalar(%q) = (%#v, true), want rejected", raw, got)
+		}
+	}
+
+	ctrl := "a\x00b\bc\fd\x1fe\x7ff"
+	rendered := codexmodel.TomlValue(ctrl)
+	var doc map[string]any
+	if err := toml.Unmarshal([]byte("k = "+rendered+"\n"), &doc); err != nil {
+		t.Fatalf("TomlValue(%q) = %s is invalid TOML: %v", ctrl, rendered, err)
+	}
+	if doc["k"] != ctrl {
+		t.Fatalf("toml.Unmarshal(TomlValue) = %q, want %q", doc["k"], ctrl)
+	}
+	if got, ok := codexmodel.TomlScalar(rendered); !ok || got != ctrl {
+		t.Fatalf("TomlScalar(TomlValue(%q)) = (%q, %v), want (%q, true)", ctrl, got, ok, ctrl)
+	}
+}
+
+func TestCodexTomlSetPreservesCRLF(t *testing.T) {
+	in := "model = \"old\"\r\nmodel_reasoning_effort = 'high'\r\n\r\n[profiles.fast]\r\nmodel = \"inner\"\r\n"
+
+	replaced := codexmodel.TomlSet(in, "model", "gpt-5.5")
+	wantReplaced := "model = \"gpt-5.5\"\r\nmodel_reasoning_effort = 'high'\r\n\r\n[profiles.fast]\r\nmodel = \"inner\"\r\n"
+	if replaced != wantReplaced {
+		t.Fatalf("CRLF replace:\ngot:  %q\nwant: %q", replaced, wantReplaced)
+	}
+
+	inserted := codexmodel.TomlSet(in, "sandbox_mode", "workspace-write")
+	wantInserted := "model = \"old\"\r\nmodel_reasoning_effort = 'high'\r\nsandbox_mode = \"workspace-write\"\r\n\r\n[profiles.fast]\r\nmodel = \"inner\"\r\n"
+	if inserted != wantInserted {
+		t.Fatalf("CRLF insert:\ngot:  %q\nwant: %q", inserted, wantInserted)
+	}
+
+	noTrail := "a = \"1\"\r\nb = \"2\""
+	if got := codexmodel.TomlSet(noTrail, "model", "gpt-5.5"); got != "a = \"1\"\r\nb = \"2\"\r\nmodel = \"gpt-5.5\"" {
+		t.Fatalf("CRLF insert without trailing newline: %q", got)
+	}
+	if got := codexmodel.TomlSet(noTrail, "b", nil); got != "a = \"1\"" {
+		t.Fatalf("CRLF remove last line without trailing newline: %q", got)
+	}
+}

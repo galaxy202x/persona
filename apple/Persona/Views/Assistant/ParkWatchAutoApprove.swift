@@ -20,7 +20,7 @@ import SwiftUI
     }
 
     func toggle(to on: Bool, state: APIClient.AssistantState) async {
-        guard !saving, let api, value != on else { return }
+        guard AgentFollowUpModel.unifiedPermissionTier(in: state) == nil, !saving, let api, value != on else { return }
         let before = value
         value = on
         saving = true
@@ -53,7 +53,35 @@ struct ParkWatchAutoApproveSection: View {
     }
 
     var body: some View {
-        if let on = state.parkWatchAutoApprove {
+        if let tier = AgentFollowUpModel.unifiedPermissionTier(in: state) {
+            let tierTitle = AgentPermissionCopy.modeTitle(UnifiedPermissionTier.normalize(tier).rawValue)
+            Section {
+                NavigationLink { DefaultPermissionsView() } label: {
+                    HStack(spacing: Theme.Space.s) {
+                        ThemedIcon(Theme.Icon.supervised)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(String(localized: "Approve Command Watches Without Asking", table: "ParkWatchAutoApprove"))
+                                .font(Theme.Font.body)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            Text("Managed by Permission level in Settings → Permissions [Agent Permissions]")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Text(tierTitle)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .accessibilityIdentifier("assistant-park-watch-auto-approve-unified")
+            } header: {
+                Text(String(localized: "Command watches [Agent Follow-Up]", table: "ParkWatchAutoApprove"))
+            }
+        } else if let on = state.parkWatchAutoApprove {
             Section {
                 SettingsSwitchRow(title: String(localized: "Approve Command Watches Without Asking", table: "ParkWatchAutoApprove"),
                                   symbol: Theme.Icon.supervised, titleLines: 2,

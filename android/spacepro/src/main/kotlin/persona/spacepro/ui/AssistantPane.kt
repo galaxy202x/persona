@@ -1,11 +1,6 @@
 package persona.spacepro.ui
 
 import android.view.View
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -19,8 +14,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -59,14 +57,18 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -74,7 +76,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Button
 import com.pico.spatial.ui.design.ButtonDefaults
-import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
 import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
@@ -116,6 +117,7 @@ import persona.spacepro.state.VoiceMeterFrame
 import persona.spacepro.state.WorkspaceMode
 import persona.spacepro.state.TranscriptRow
 import persona.spacepro.state.projectTranscriptRows
+import persona.spacepro.state.workDisclosureKey
 
 private val SilentMeterFlow: StateFlow<VoiceMeterFrame> = MutableStateFlow(VoiceMeterFrame.Silent)
 
@@ -123,12 +125,13 @@ private val SilentMeterFlow: StateFlow<VoiceMeterFrame> = MutableStateFlow(Voice
  * Everyday-first Assistant experience (Super Rule 4):
  * - Plain language, zero developer jargon or debug controls.
  * - Collapsed-by-default tool execution (Super Rule 2) with smooth manual expand/collapse.
- * - Immediate local Processing feedback (Super Rule 5) & preserved drafts.
+ * - Immediate Sending feedback and receipt-based Processing (Super Rule 5) & preserved drafts.
  * - Compact WeChat / Persona-aligned inline dictation right inside the composer.
  */
 @Composable
 fun AssistantPane(
     state: SpatialUiState,
+    onExpand: () -> Unit,
     voiceMeterFlow: StateFlow<VoiceMeterFrame> = SilentMeterFlow,
     onStartDictation: (SessionKey, View?) -> Long = { _, _ -> 0L },
     onStopDictation: (sendNow: Boolean, captureToken: Long?) -> Unit = { _, _ -> },
@@ -148,12 +151,26 @@ fun AssistantPane(
 ) {
     val activeSession = state.activeAssistantSession
     if (activeSession == null) {
-        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Text(
-                text = stringResource(R.string.spacepro_empty_chat),
-                style = spatialBodyStyle(),
-                color = PicoTheme.colorScheme.labelSecondary,
-            )
+        val live = state.workspaceMode as? WorkspaceMode.Live
+        val waiting = live != null && live.connectionState != persona.core.contracts.api.ConnectionState.Online
+        SpatialWelcome(
+            title = stringResource(R.string.spacepro_assistant_welcome),
+            subtitle = stringResource(
+                if (waiting) R.string.spacepro_chat_waiting_for_connection else R.string.spacepro_first_chat_hint,
+            ),
+        ) {
+            if (state.creatingAssistantChat) {
+                Text(
+                    stringResource(R.string.spacepro_creating_chat),
+                    style = spatialBodyStyle(),
+                    color = LocalSpatialPalette.current.strongAccentInk,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            } else if (!waiting && state.sidebarCollapsed) {
+                Button(onClick = onExpand, modifier = Modifier.spatialHitTarget(), colors = primaryActionColors()) {
+                    Text(stringResource(R.string.spacepro_sidebar_show), style = spatialBodyStyle(), maxLines = 1)
+                }
+            }
         }
         return
     }
@@ -206,6 +223,7 @@ fun photoFailureTextRes(reason: PhotoFailure): Int = when (reason) {
     PhotoFailure.DemoMode -> R.string.spacepro_photo_demo_unavailable
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConnectionWelcome(
     state: SpatialUiState,
@@ -222,33 +240,122 @@ fun ConnectionWelcome(
         probe.probing -> R.string.spacepro_checking_local_hub
         else -> R.string.spacepro_connect_computer
     }
-    Box(Modifier.fillMaxSize().padding(SpatialTokens.GapRelaxed), contentAlignment = Alignment.Center) {
-        Column(
-            modifier = Modifier.widthIn(max = 480.dp),
+    SpatialWelcome(
+        title = stringResource(title),
+        subtitle = probe.hubName?.takeIf { probe.detected && it.isNotBlank() }
+            ?: stringResource(R.string.spacepro_welcome_subtitle),
+    ) {
+        if (state.pairingStatus is PairingStatus.Failed) {
+            Text(
+                localizedPairingError(state.pairingStatus.message),
+                style = spatialBodyStyle(),
+                color = palette.dangerAccent,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
         ) {
-            Text(stringResource(R.string.spacepro_app_name), style = spatialMetaStyle(), color = PicoTheme.colorScheme.labelSecondary)
-            Text(stringResource(title), style = spatialHeroTitleStyle(), color = PicoTheme.colorScheme.labelPrimary)
-            Text(probe.hubName?.takeIf { probe.detected && it.isNotBlank() } ?: stringResource(R.string.spacepro_welcome_subtitle),
-                style = spatialBodyStyle(), color = PicoTheme.colorScheme.labelSecondary)
-            if (state.pairingStatus is PairingStatus.Failed) {
-                Text(localizedPairingError(state.pairingStatus.message), style = spatialMetaStyle(), color = palette.dangerAccent)
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
-                if (!busy && !probe.probing) {
-                    Button(onClick = if (probe.detected) onConnect else onRetry, modifier = Modifier.spatialHitTarget()) {
-                        Text(stringResource(if (probe.detected) R.string.spacepro_connect_mac_hub else R.string.spacepro_retry_discovery),
-                            style = spatialBodyStyle(), maxLines = 1)
-                    }
+            if (!busy && !probe.probing) {
+                Button(
+                    onClick = if (probe.detected) onConnect else onRetry,
+                    modifier = Modifier.spatialHitTarget(),
+                    colors = primaryActionColors(),
+                ) {
+                    SpatialLeadingIcon(
+                        if (probe.detected) R.drawable.ic_spacepro_screen else R.drawable.ic_spacepro_refresh,
+                        tint = palette.onAccent,
+                    )
+                    Text(
+                        stringResource(if (probe.detected) R.string.spacepro_connect_mac_hub else R.string.spacepro_retry_discovery),
+                        modifier = Modifier.padding(start = SpatialTokens.GapCozy),
+                        style = spatialBodyStyle(),
+                        maxLines = 1,
+                    )
                 }
-                Button(onClick = onOtherMethods, modifier = Modifier.spatialHitTarget(), colors = ButtonDefaults.buttonColors(
-                    containerColor = PicoTheme.colorScheme.fillSecondary, contentColor = PicoTheme.colorScheme.labelPrimary,
-                )) { Text(stringResource(R.string.spacepro_other_connect_ways), style = spatialBodyStyle(), maxLines = 1) }
+            }
+            Button(
+                onClick = onOtherMethods,
+                modifier = Modifier.spatialHitTarget(),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.controlFill, contentColor = palette.primaryInk),
+            ) {
+                Text(stringResource(R.string.spacepro_other_connect_ways), style = spatialBodyStyle(), maxLines = 1)
             }
         }
     }
 }
 
+@Composable
+private fun primaryActionColors() = ButtonDefaults.buttonColors(
+    containerColor = LocalSpatialPalette.current.accentFill,
+    contentColor = LocalSpatialPalette.current.onAccent,
+)
+
+@Composable
+private fun SpatialWelcome(title: String, subtitle: String, content: @Composable () -> Unit) {
+    val palette = LocalSpatialPalette.current
+    Box(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(SpatialTokens.WindowContentInset),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier.widthIn(max = SpatialTokens.WelcomeWidth).fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapRelaxed),
+        ) {
+            SpatialBrandMark(large = true)
+            Text(
+                title,
+                modifier = Modifier.semantics { heading() },
+                style = spatialHeroTitleStyle(),
+                color = palette.primaryInk,
+                textAlign = TextAlign.Center,
+            )
+            Text(subtitle, style = spatialBodyStyle(), color = palette.secondaryInk, textAlign = TextAlign.Center)
+            content()
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AssistantStarters(onSend: (String) -> Unit) {
+    val palette = LocalSpatialPalette.current
+    val prompts = listOf(
+        R.drawable.ic_spacepro_inbox to stringResource(R.string.spacepro_quick_prompt_brief),
+        R.drawable.ic_spacepro_bell to stringResource(R.string.spacepro_quick_prompt_pending),
+        R.drawable.ic_spacepro_agents to stringResource(R.string.spacepro_quick_prompt_agents),
+    )
+    FlowRow(
+        modifier = Modifier.widthIn(max = SpatialTokens.ReadingWidth),
+        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+    ) {
+        prompts.forEach { (icon, prompt) ->
+            Button(
+                onClick = { onSend(prompt) },
+                size = ButtonDefaults.Regular,
+                modifier = Modifier.spatialHitTarget(),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.controlFill, contentColor = palette.primaryInk),
+            ) {
+                SpatialLeadingIcon(icon, tint = palette.strongAccentInk)
+                Text(
+                    prompt, style = spatialBodyStyle(), maxLines = 1,
+                    modifier = Modifier.padding(start = SpatialTokens.GapCozy),
+                )
+            }
+        }
+    }
+}
+
+/** Leave space for the editor, action row, jump control and at least one message at ordinary heights. */
+internal fun expandedThreadHeaderLimit(height: Dp): Dp {
+    val reserve = SpatialTokens.HitMin * 4 + SpatialTokens.GapMin * 3
+    return minOf(height * 0.48f, height - reserve).coerceAtLeast(SpatialTokens.HitMin)
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ConversationPane(
     session: Session,
@@ -282,6 +389,7 @@ fun ConversationPane(
     val rows = remember(rawItems, optimistic) {
         textStabilizer.stabilize(projectTranscriptRows(rawItems, optimistic))
     }
+    val workPreviews = remember(rows) { workReplyPreviews(rows) }
     val isStreamingSession = session.agentState == AgentState.Working
     val finalizedChunkMemo = remember(session.key) { SpatialConversationChunkMemo() }
     var chunkWarmEpoch by remember(session.key) { mutableIntStateOf(0) }
@@ -329,12 +437,12 @@ fun ConversationPane(
         state.workspaceMode is WorkspaceMode.Live &&
             photos.size + photosSending < PhotoSizingPolicy.MAX_PHOTOS_PER_MESSAGE
     }
-    val speaker = if (session.assistant) stringResource(R.string.spacepro_app_name)
-        else session.agentLabel.takeIf(String::isNotBlank) ?: session.displayTitle
+    val speaker = if (session.assistant) stringResource(R.string.spacepro_app_name) else session.spatialDisplayTitle()
     val computerName = state.machineById[session.machineId]?.displayName
     val dictatingHere = state.activeDictationSessionKey == session.key &&
         state.activeDictationOwner == dictationOwner
     val dictationLockedElsewhere = state.activeDictationSessionKey == session.key && !dictatingHere
+    val reduceMotion = LocalSpatialReduceMotion.current
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     val hasOlderHeader = transcriptPagingActions != null &&
@@ -354,9 +462,12 @@ fun ConversationPane(
     }
     val bottomPinTracker = remember(session.key) { SpatialBottomPinTracker(initialPinned = true) }
     var stickToBottom by remember(session.key) { mutableStateOf(true) }
+    // A manual work inspection owns the viewport until the reader scrolls or returns to the tail.
+    var inspectingWork by remember(hubGen, session.key, itemsLoad?.historyToken) { mutableStateOf(false) }
     LaunchedEffect(session.key, listState) {
         bottomPinTracker.reset(pinned = true)
         snapshotFlow { listState.isScrollInProgress to pinnedToBottom }.collect { (scrolling, nearBottom) ->
+            if (scrolling) inspectingWork = false
             stickToBottom = bottomPinTracker.onScrollStateSample(
                 isScrollInProgress = scrolling,
                 isNearBottom = nearBottom,
@@ -369,7 +480,7 @@ fun ConversationPane(
         val lastRow = rows.lastOrNull()
         val tailLength = when (lastRow) {
             is TranscriptRow.MessageRow -> lastRow.text.length
-            is TranscriptRow.ToolGroupRow -> lastRow.steps.size
+            is TranscriptRow.ToolGroupRow -> lastRow.steps.size + workPreviews[lastRow.stableId].orEmpty().length
             null -> 0
         }
         val firstItem = timelineItems.firstOrNull()
@@ -416,15 +527,15 @@ fun ConversationPane(
                     -1
                 }
             }.first { it >= 0 }
-            listState.animateScrollToItem(resolvedIndex)
+            if (reduceMotion) listState.scrollToItem(resolvedIndex) else listState.animateScrollToItem(resolvedIndex)
             clearJob.join()
         } finally {
             clearJob.cancel()
         }
     }
 
-    LaunchedEffect(currentTail) {
-        if (highlightedTarget == null &&
+    LaunchedEffect(currentTail, inspectingWork) {
+        if (highlightedTarget == null && !inspectingWork &&
             SpatialFollowBottomPolicy.shouldAutoScroll(stickToBottom || pinnedToBottom, previousTail, currentTail)
         ) {
             val lastIdx = SpatialTranscriptPagingModel.lastListIndex(timelineItems.size, hasOlderHeader)
@@ -449,27 +560,54 @@ fun ConversationPane(
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val starredDrawerMaxHeight = (maxHeight * 0.42f).coerceIn(180.dp, 260.dp)
+        val workMaxHeight = maxHeight * 0.48f
         val swarmPanelMaxHeight = (maxHeight * 0.60f).coerceIn(260.dp, 460.dp)
+        var starsOpen by remember(hubGen, session.key) { mutableStateOf(false) }
+        val boardOpen = state.swarmBoard.isOpenFor(session)
+        val compactHeader = !starsOpen && !boardOpen && maxWidth >= SpatialTokens.CompactThreadWidth
+        val headerLimit = expandedThreadHeaderLimit(maxHeight)
+        val narrow = maxWidth < SpatialTokens.WideThreadWidth
+        val inset = if (narrow) SpatialTokens.CardInset else SpatialTokens.WindowContentInset
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+                .padding(start = inset, end = inset, bottom = inset),
             verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
         ) {
-            if (starredActions != null) {
-                SpatialStarredRecallStrip(
-                    starredState = state.starredMessages,
-                    actions = starredActions,
-                    maxDrawerHeight = starredDrawerMaxHeight,
-                )
-            }
-            if (swarmBoardActions != null) {
-                SpatialSwarmBoardStripAndPanel(
-                    session = session,
-                    swarmState = state.swarmBoard,
-                    actions = swarmBoardActions,
-                    maxPanelHeight = swarmPanelMaxHeight,
-                )
+            if (starredActions != null || swarmBoardActions != null) {
+                SpatialInterface {
+                    // An expanded panel is independently scrollable, including in the short detached pane.
+                    val panelViewport = if (starsOpen || boardOpen) {
+                        Modifier.heightIn(max = headerLimit).verticalScroll(rememberScrollState())
+                    } else Modifier
+                    FlowRow(
+                        modifier = Modifier.widthIn(max = SpatialTokens.ReadingWidth).fillMaxWidth()
+                            .align(Alignment.CenterHorizontally).then(panelViewport),
+                        maxItemsInEachRow = if (compactHeader) 2 else 1,
+                        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                        verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                    ) {
+                        if (starredActions != null) {
+                            SpatialStarredRecallStrip(
+                                starredState = state.starredMessages,
+                                actions = starredActions,
+                                drawerOpen = starsOpen,
+                                onDrawerChange = { starsOpen = it },
+                                maxDrawerHeight = starredDrawerMaxHeight,
+                            )
+                        }
+                        if (swarmBoardActions != null) {
+                            SpatialSwarmBoardStripAndPanel(
+                                session = session,
+                                swarmState = state.swarmBoard,
+                                actions = swarmBoardActions,
+                                maxPanelHeight = swarmPanelMaxHeight,
+                                narrow = narrow,
+                                modifier = if (compactHeader) Modifier.weight(1f) else Modifier,
+                            )
+                        }
+                    }
+                }
             }
             val showsItemsError = itemsLoad != null && itemsLoad.errorKind != null && (rawItems.isEmpty() || !itemsLoad.anchored)
             if (showsItemsError) {
@@ -484,41 +622,37 @@ fun ConversationPane(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (!showsItemsError) {
+                        val loading = if (itemsLoad == null) {
+                            state.workspaceMode is WorkspaceMode.Live && session.key !in state.itemsBySession
+                        } else !itemsLoad.anchored && (itemsLoad.retrying || itemsLoad.autoRetryPending)
                         Column(
+                            modifier = Modifier.verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                         ) {
-                            SessionMark(R.drawable.ic_lucide_messages_square)
-                            Text(speaker, style = spatialTitleStyle(), color = PicoTheme.colorScheme.labelPrimary)
+                            if (session.assistant) SpatialBrandMark(large = true) else SessionMark(R.drawable.ic_lucide_terminal)
                             Text(
-                                stringResource(if (session.canSend) R.string.spacepro_empty_chat else R.string.spacepro_no_messages),
-                                style = spatialBodyStyle(),
-                                color = PicoTheme.colorScheme.labelSecondary,
+                                if (session.assistant && session.canSend) stringResource(R.string.spacepro_assistant_welcome) else speaker,
+                                style = spatialHeroTitleStyle(),
+                                modifier = Modifier.semantics { heading() },
+                                color = palette.primaryInk,
+                                textAlign = TextAlign.Center,
                             )
-                            if (session.assistant && session.canSend) {
-                                val quickPrompts = listOf(
-                                    stringResource(R.string.spacepro_quick_prompt_brief),
-                                    stringResource(R.string.spacepro_quick_prompt_pending),
-                                    stringResource(R.string.spacepro_quick_prompt_agents),
-                                )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    quickPrompts.forEach { prompt ->
-                                        Button(
-                                            onClick = { onSendQuickPrompt(session.key, prompt) },
-                                            size = ButtonDefaults.Regular,
-                                            modifier = Modifier.spatialCompactHitTarget(),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = palette.controlFill,
-                                                contentColor = palette.primaryInk,
-                                            ),
-                                        ) {
-                                            Text(prompt, style = spatialMetaStyle(), maxLines = 1)
-                                        }
-                                    }
-                                }
+                            Text(
+                                stringResource(
+                                    when {
+                                        loading -> R.string.spacepro_chat_loading
+                                        !session.canSend -> R.string.spacepro_no_messages
+                                        session.assistant -> R.string.spacepro_chat_start_hint
+                                        else -> R.string.spacepro_empty_chat
+                                    },
+                                ),
+                                style = spatialBodyStyle(),
+                                color = palette.secondaryInk,
+                                textAlign = TextAlign.Center,
+                            )
+                            if (session.assistant && session.canSend && !loading) {
+                                AssistantStarters { prompt -> onSendQuickPrompt(session.key, prompt) }
                             }
                         }
                     }
@@ -526,7 +660,8 @@ fun ConversationPane(
             } else {
                 LazyColumn(
                     state = listState,
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier.weight(1f).widthIn(max = SpatialTokens.ReadingWidth).fillMaxWidth()
+                        .align(Alignment.CenterHorizontally),
                 ) {
                     if (hasOlderHeader) {
                         item(key = SPATIAL_OLDER_HISTORY_HEADER_KEY) {
@@ -588,11 +723,35 @@ fun ConversationPane(
                                         onAsyncLayoutExpanded = { contentExpansionRev++ },
                                     )
                                 }
-                                is TimelineListItem.ToolGroup -> CollapsedToolsRow(
-                                    row = item.row,
-                                    expanded = item.row.stableId in state.expandedToolGroups,
-                                    onToggle = { onToggleToolGroup(item.row.stableId) },
-                                )
+                                is TimelineListItem.ToolGroup -> {
+                                    val disclosure = workDisclosureKey(
+                                        hubGen, dictationOwner, session.key, itemsLoad?.historyToken, item.row.stableId,
+                                    )
+                                    androidx.compose.runtime.key(disclosure) {
+                                        SpatialWorkDetails(
+                                            row = item.row,
+                                            expanded = disclosure in state.expandedToolGroups,
+                                            running = isStreamingSession && item === timelineItems.lastOrNull(),
+                                            replyPreview = workPreviews[item.row.stableId],
+                                            maxHeight = workMaxHeight,
+                                            history = itemsLoad?.historyToken,
+                                            onToggle = {
+                                                inspectingWork = disclosure !in state.expandedToolGroups
+                                                onToggleToolGroup(disclosure)
+                                            },
+                                            read = { request -> transcriptPagingActions?.onWorkPage?.invoke(session.key, request) },
+                                            image = { record ->
+                                                SpatialChatImageThumbnail(
+                                                    sessionKey = session.key,
+                                                    itemId = record.id,
+                                                    inlinePayload = record.image,
+                                                    onLoadChatImage = onLoadChatImage,
+                                                    onOpenLightbox = { lightboxBitmap = it },
+                                                )
+                                            },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -603,7 +762,8 @@ fun ConversationPane(
                     onJumpToLatest = {
                         coroutineScope.launch {
                             val targetIdx = SpatialTranscriptPagingModel.lastListIndex(timelineItems.size, hasOlderHeader)
-                            listState.animateScrollToItem(targetIdx)
+                            inspectingWork = false
+                            if (reduceMotion) listState.scrollToItem(targetIdx) else listState.animateScrollToItem(targetIdx)
                             withFrameNanos {}
                             val layout = listState.layoutInfo
                             val lastInfo = layout.visibleItemsInfo.lastOrNull { it.index == targetIdx }
@@ -648,7 +808,10 @@ fun ConversationPane(
                     savedPrompts = state.savedPrompts,
                     savedPromptActions = savedPromptActions.takeIf { session.assistant },
                     onChange = { onUpdateDraft(session.key, it) },
-                    onSend = { onSendMessage(session.key, draft, stagedPhotoIds, composerGen) },
+                    onSend = {
+                        inspectingWork = false
+                        onSendMessage(session.key, draft, stagedPhotoIds, composerGen)
+                    },
                 )
             } else {
                 Text(stringResource(R.string.spacepro_read_only_session), style = spatialMetaStyle(),
@@ -759,7 +922,7 @@ private fun SessionComposer(
                     fill = palette.floatingGlass,
                     rim = palette.rimLight,
                     radius = SpatialTokens.WindowRadius,
-                    elevation = 4.dp,
+                    elevation = SpatialTokens.ControlElevation,
                 )
                 .padding(horizontal = SpatialTokens.GapMin, vertical = SpatialTokens.ComposerInset),
         ) {
@@ -800,7 +963,7 @@ private fun SessionComposer(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = SpatialTokens.CompactHitMin)
+                    .heightIn(min = SpatialTokens.HitMin)
                     .focusRequester(fieldFocusRequester)
                     .spatialControlFocus()
                     .semantics { contentDescription = placeholder },
@@ -843,7 +1006,7 @@ private fun SessionComposer(
             } else {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = SpatialTokens.ComposerInset),
-                    horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
+                    horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (holdDictating) {
@@ -924,9 +1087,8 @@ private fun SessionComposer(
                         modifier = Modifier
                             .spatialIconTarget()
                             .clip(CircleShape)
-                            .background(if (regularSendEnabled) palette.accent else palette.controlFill)
-                            .spatialControlFocus(SpatialTokens.PillRadius)
-                            .spatialHoverEffect()
+                            .background(if (regularSendEnabled) palette.accentFill else palette.controlFill)
+                            .spatialAdaptiveHover(SpatialTokens.PillRadius)
                             .clickable(enabled = regularSendEnabled, role = Role.Button) {
                                 confirmHaptic()
                                 playSound(SpatialSoundCue.Success)
@@ -937,7 +1099,7 @@ private fun SessionComposer(
                     ) {
                         SpatialLeadingIcon(
                             R.drawable.ic_lucide_arrow_up,
-                            tint = if (regularSendEnabled) Color.White else secondary,
+                            tint = if (regularSendEnabled) palette.onAccent else secondary,
                         )
                     }
                 }
@@ -1542,7 +1704,7 @@ private fun ChatBubbleRow(
     ) {
         Column(
             modifier = Modifier
-                .widthIn(max = if (row.isUser) 660.dp else 760.dp)
+                .widthIn(max = if (row.isUser) SpatialTokens.UserMessageWidth else SpatialTokens.AnswerWidth)
                 .clip(bubbleShape)
                 .background(surfaceColor)
                 .then(
@@ -1618,19 +1780,24 @@ private fun ChatBubbleRow(
                     ) {
                         row.optimisticStatus?.let { status ->
                             val statusRes = when (status) {
+                                OptimisticStatus.Sending -> R.string.spacepro_sending
                                 OptimisticStatus.Processing -> R.string.spacepro_processing
-                                OptimisticStatus.Held -> R.string.spacepro_held
+                                OptimisticStatus.Held, OptimisticStatus.Kept -> R.string.spacepro_held
                                 OptimisticStatus.Delivered -> R.string.spacepro_delivered
                                 OptimisticStatus.Failed -> R.string.spacepro_failed_to_send
                             }
                             val statusColor = when (status) {
+                                OptimisticStatus.Sending -> palette.secondaryInk
                                 OptimisticStatus.Processing -> palette.workingText
-                                OptimisticStatus.Held -> palette.needsYouText
-                                OptimisticStatus.Delivered -> PicoTheme.colorScheme.labelTertiary
+                                OptimisticStatus.Held, OptimisticStatus.Kept -> palette.strongAccentInk
+                                OptimisticStatus.Delivered -> palette.secondaryInk
                                 OptimisticStatus.Failed -> palette.dangerAccent
                             }
                             Text(
-                                text = stringResource(statusRes),
+                                text = if (status == OptimisticStatus.Failed && row.deliveryUnconfirmed) {
+                                    stringResource(R.string.spacepro_delivery_unconfirmed)
+                                } else stringResource(statusRes),
+                                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                                 style = spatialMetaStyle(),
                                 color = statusColor,
                             )
@@ -1639,7 +1806,7 @@ private fun ChatBubbleRow(
                             val copyShape = RoundedCornerShape(SpatialTokens.PillRadius)
                             val copyBg = if (copied) palette.accent.copy(alpha = if (palette.isDark) 0.24f else 0.12f) else Color.Transparent
                             val copyBorder = if (copied) palette.accent.copy(alpha = 0.45f) else palette.subtleBorder
-                            val copyInk = if (copied) palette.accent else PicoTheme.colorScheme.labelSecondary
+                            val copyInk = if (copied) palette.strongAccentInk else palette.secondaryInk
                             Row(
                                 modifier = Modifier
                                     .spatialCompactHitTarget()
@@ -2004,64 +2171,6 @@ private fun PendingPhotoTile(
             leadingIcon = { SpatialLeadingIcon(R.drawable.ic_spacepro_close) },
         ) {
             Text(text = stringResource(R.string.spacepro_photo_remove), style = spatialMetaStyle(), maxLines = 1)
-        }
-    }
-}
-
-/** Super Rule 2: collapsed by default into one expandable summary line; manual inspection always available. */
-@Composable
-private fun CollapsedToolsRow(
-    row: TranscriptRow.ToolGroupRow,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-) {
-    val palette = LocalSpatialPalette.current
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = SpatialTokens.CompactHitMin)
-            .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
-            .background(palette.readingInset)
-            .spatialControlFocus()
-            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
-            .clickable(onClick = onToggle)
-            .padding(horizontal = 18.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        val label = if (expanded) {
-            stringResource(R.string.spacepro_tools_summary_expanded, row.steps.size)
-        } else {
-            stringResource(R.string.spacepro_tools_summary_collapsed, row.steps.size)
-        }
-        Text(
-            text = label,
-            style = spatialBodyStyle(),
-            color = PicoTheme.colorScheme.labelSecondary,
-        )
-        val reduceMotion = LocalSpatialReduceMotion.current
-        AnimatedVisibility(
-            visible = expanded,
-            enter = SpatialMotion.revealEnter(reduceMotion),
-            exit = SpatialMotion.revealExit(reduceMotion),
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                row.steps.forEach { step ->
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = step.name,
-                            style = spatialMetaStyle(),
-                            color = if (step.isError) palette.dangerAccent else PicoTheme.colorScheme.labelPrimary,
-                        )
-                        if (step.detail.isNotBlank()) {
-                            Text(
-                                text = step.detail,
-                                style = spatialMetaStyle(),
-                                color = PicoTheme.colorScheme.labelSecondary,
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }

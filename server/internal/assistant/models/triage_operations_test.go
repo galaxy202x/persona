@@ -375,3 +375,19 @@ func TestInboxTriagePurposeGate(t *testing.T) {
 		}
 	}
 }
+
+// Translation, a category of its own, can be switched off too: the profiles and the fields it has stay, and only the
+// switch is saved.
+func TestTranslationCanBeSwitchedOff(t *testing.T) {
+	r := newTriageRig(t)
+	code, p := r.patch(t, PurposeTranslate, `{"revision":0,"disabled":true}`)
+	if code != http.StatusOK || !p.CanDisable || !p.Disabled || !r.s.PurposeDisabled(t.Context(), PurposeTranslate) {
+		t.Fatalf("switch off: %d %+v", code, p)
+	}
+	if _, err := r.s.PurposeModel(PurposeTranslate).Complete(t.Context(), "", "hello", 16); !IsPurposeDisabled(err) {
+		t.Fatalf("a call while off answered %v", err)
+	}
+	if code, p = r.patch(t, PurposeTranslate, `{"revision":1,"disabled":false}`); code != http.StatusOK || p.Disabled || !p.CanDisable {
+		t.Fatalf("switch on: %d %+v", code, p)
+	}
+}

@@ -60,13 +60,16 @@ func (t *Trip) Calendar(now time.Time, offset int, revision string) (CalendarPar
 	return part, nil
 }
 
+func (t *Trip) calendarUID(p Plan) string {
+	return digest(t.space.ID, t.record.ID, t.record.Created.UTC(), p.ID, p.created.UTC()) + "@spaces.invalid"
+}
+
 func (t *Trip) event(now time.Time, p Plan) string {
 	var b strings.Builder
 	b.WriteString("BEGIN:VEVENT\r\n")
 	// Keep identity stable across reschedules. Do not expose owner notes,
 	// packing details, booking references from other fields or costs.
-	uid := digest(t.space.ID, t.record.ID, t.record.Created.UTC(), p.ID, p.created.UTC())
-	fold(&b, "UID:"+uid+"@spaces.invalid")
+	fold(&b, "UID:"+t.calendarUID(p))
 	fold(&b, "DTSTAMP:"+now.UTC().Format(utcStamp))
 	if p.Timed() {
 		fold(&b, "DTSTART:"+p.Start.UTC().Format(utcStamp))
@@ -74,6 +77,10 @@ func (t *Trip) event(now time.Time, p Plan) string {
 	} else {
 		// RFC 5545 defines a DATE without DTEND as one local day.
 		fold(&b, "DTSTART;VALUE=DATE:"+strings.ReplaceAll(p.Date, "-", ""))
+		if p.EndDate != "" {
+			last, _ := civil(p.EndDate)
+			fold(&b, "DTEND;VALUE=DATE:"+last.AddDate(0, 0, 1).Format("20060102"))
+		}
 	}
 	fold(&b, "SUMMARY:"+calendarText(p.Title))
 	if p.Place != "" {

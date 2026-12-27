@@ -1,12 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -44,13 +44,12 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 		}
 	}
 	var cfg config
-	if len(in.Config) > 0 && string(in.Config) != "null" {
-		if err := json.Unmarshal(in.Config, &cfg); err != nil {
+	if trimmed := bytes.TrimSpace(in.Config); len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
+		if err := json.Unmarshal(trimmed, &cfg); err != nil {
 			return checkFail("设置读不懂，请重新填写后再保存"), nil
 		}
 	}
 	if _, err := parseProxy(cfg.Proxy); err != nil {
-		// parseProxy's own words may quote the proxy's user name; these never quote the value.
 		return checkFail("代理格式不对：请填 http://主机:端口 或 https://主机:端口（可带 用户名:密码@），不带路径、查询或 #"), nil
 	}
 	if model := strings.TrimSpace(cfg.DefaultModel); model != "" && validModel(model) != nil {
@@ -63,7 +62,7 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 	if key == "" {
 		return wire.SettingsCheckResult{Ok: true}, nil // nothing to try; the status and page ask for a key
 	}
-	if strings.IndexFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+	if validAPIKey(key) != nil {
 		return checkFail("API Key 里不该有空格、换行或控制字符：请从 Cursor 控制台重新完整复制后粘贴"), nil
 	}
 	running, runningCfg := a.api()
@@ -71,13 +70,17 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 		return wire.SettingsCheckResult{Ok: true}, nil // the key and the route to Cursor stay as they run now
 	}
 	c := newClient(running.base.String(), key, cfg.Proxy)
-	ctx, cancel := context.WithTimeout(ctx, checkBudget)
+	defer c.close()
+	checkCtx, cancel := context.WithTimeout(ctx, checkBudget)
 	defer cancel()
-	_, err := c.me(ctx)
+	_, err := c.me(checkCtx)
 	if err == nil {
 		return wire.SettingsCheckResult{Ok: true}, nil
 	}
-	return checkFail(c.redact(checkWords(ctx, err, strings.TrimSpace(cfg.Proxy) != ""))), nil
+	if ctx.Err() != nil && errors.Is(err, context.Canceled) {
+		return nil, ctx.Err()
+	}
+	return checkFail(c.redact(checkWords(checkCtx, err, strings.TrimSpace(cfg.Proxy) != ""))), nil
 }
 
 // forbiddenCode is " <code>" from an errForbidden that carries Cursor's error code, else "".

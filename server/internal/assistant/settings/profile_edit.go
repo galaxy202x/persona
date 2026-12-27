@@ -73,14 +73,55 @@ type ProfileEdit struct {
 	store    platform.Store
 	revision int64
 	guards   map[string]int64
+	staged   map[string]any
 }
 
 func (w ProfileEdit) Store() platform.Store { return w.store }
 func (w ProfileEdit) Revision() int64       { return w.revision }
 
+// GuardedReader returns w.ReadGuarded when a store backs the edit, or nil otherwise.
+func GuardedReader(w ProfileEdit) func(context.Context, string, any) error {
+	if w.store == nil {
+		return nil
+	}
+	return w.ReadGuarded
+}
+
+// Stage adds a side-row replacement to be committed atomically with the profile in Put or PutWithDigest.
+func (w ProfileEdit) Stage(key string, value any) {
+	if w.staged != nil {
+		w.staged[key] = value
+	}
+}
+
+// MergeStaged copies staged side rows via put after rejecting any collision with an already-staged row.
+func (w ProfileEdit) MergeStaged(writing func(string) bool, put func(string, any)) error {
+	for key, value := range w.staged {
+		if writing(key) {
+			return errors.New("conflicting layout changes in batch")
+		}
+		put(key, value)
+	}
+	return nil
+}
+
+func (w ProfileEdit) mergedValues(values map[string]any) map[string]any {
+	if values == nil || len(w.staged) == 0 {
+		return values
+	}
+	merged := make(map[string]any, len(values)+len(w.staged))
+	for key, value := range w.staged {
+		merged[key] = value
+	}
+	for key, value := range values {
+		merged[key] = value
+	}
+	return merged
+}
+
 // ReadForEdit does not use the local cache. Production reads the profile, revision and digest in one snapshot.
 func ReadForEdit(ctx context.Context, st platform.Store, out any) (ProfileEdit, *int, error) {
-	w := ProfileEdit{store: st, guards: make(map[string]int64)}
+	w := ProfileEdit{store: st, guards: make(map[string]int64), staged: make(map[string]any)}
 	rs, ok := st.(RevisionStore)
 	if !ok {
 		digest, err := ReadProfile(ctx, st, out)
@@ -151,6 +192,7 @@ func (w ProfileEdit) CheckGuards(ctx context.Context) error {
 
 // Put checks even an expected-only profile row, e.g. when an archive edit writes just the archive book.
 func (w ProfileEdit) Put(ctx context.Context, values map[string]any) error {
+	values = w.mergedValues(values)
 	if rs, ok := w.store.(RevisionStore); ok {
 		_, saved, err := rs.CompareSettingsRevisions(ctx, w.expected(), values)
 		return checked(saved, err)
@@ -169,6 +211,7 @@ func (w ProfileEdit) Put(ctx context.Context, values map[string]any) error {
 }
 
 func (w ProfileEdit) PutWithDigest(ctx context.Context, values map[string]any, digest *int) error {
+	values = w.mergedValues(values)
 	if digest == nil {
 		return w.Put(ctx, values)
 	}

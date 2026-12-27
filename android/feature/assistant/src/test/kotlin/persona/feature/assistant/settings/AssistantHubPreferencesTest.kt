@@ -529,6 +529,55 @@ class AssistantHubPreferencesTest {
         rule.onAllNodesWithTag("assistant-prompt-worker-slim").assertCountEquals(0)
     }
 
+    @Test fun unifiedPermissionTierConvergesLegacyAssistantPermissionControlsToReadOnlyRedirectRows() {
+        val values = mutableMapOf(
+            "assistant" to AssistantConfig(
+                manager = "assistant",
+                machineId = "server",
+                permissionTier = persona.core.contracts.api.PermissionTier.AcceptEdits,
+                permissionTierExplicit = true,
+                permissionTiers = persona.core.contracts.api.PermissionTier.ALL,
+                defaultPermissionMode = "acceptEdits",
+                permissionDefaults = persona.core.contracts.api.AssistantPermissionDefaults(
+                    version = 1,
+                    manager = "assistant",
+                    modes = persona.core.contracts.api.AssistantPermissionDefaults.MODES,
+                ),
+                orchestrationPolicy = OrchestrationPolicy.Guided,
+                parkWatchAutoApprove = false,
+                promptRuntimeSlim = false,
+            ),
+        )
+        var openedPermissions = 0
+        rule.setContent {
+            CompositionLocalProvider(LocalManagerRoster provides roster) {
+                PersonaTheme(reduceMotion = true) {
+                    AssistantSettingsScreen(
+                        AssistantSettingsManagerTest.Hub(values),
+                        emptyList(),
+                        onBack = {},
+                        onStandingAuthorizations = { openedPermissions += 1 },
+                    )
+                }
+            }
+        }
+        AssistantManagerChoice.choose("hub", null, "assistant")
+        rule.waitForIdle()
+
+        // Writable legacy orchestration and command-watch switches are replaced by read-only managed rows.
+        rule.onNodeWithTag("assistant-default-permission-managed").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("assistant-orchestration-policy-managed").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithTag("park-watch-auto-approve-managed").performScrollTo().assertIsDisplayed()
+        rule.onAllNodesWithTag("assistant-orchestration-policy").assertCountEquals(0)
+        rule.onAllNodesWithTag("governance-switch-park-watch-auto-approve").assertCountEquals(0)
+        // Orthogonal prompt-slimming switch remains editable under the managed orchestration card.
+        rule.onNodeWithTag("assistant-prompt-runtime-slim").performScrollTo().assertIsDisplayed()
+
+        rule.onNodeWithTag("assistant-default-permission-managed").performScrollTo().performClick()
+        rule.onNodeWithTag("park-watch-auto-approve-managed").performScrollTo().performClick()
+        assertEquals(2, openedPermissions)
+    }
+
     private fun slimSwitch(title: String) = rule.onNode(hasText(title) and isToggleable())
 
     private fun hasRole(role: Role) = SemanticsMatcher.expectValue(SemanticsProperties.Role, role)

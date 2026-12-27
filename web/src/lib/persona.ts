@@ -5,8 +5,6 @@ import { legacyBuiltins } from "./compatibility";
 // every device shows the same one; localStorage keeps the last one for the first paint and for older hubs.
 // The pure parts (checks, which file, which state) are here; the views and the list are views/assistant/Persona.tsx.
 import { BASE } from "./base";
-import { t } from "../i18n";
-import { stateName } from "./state-labels";
 
 /** The default, Mochi (nothing saved means it). */
 export const BUILTIN_PERSONA = "persona";
@@ -29,15 +27,6 @@ export function isBuiltinPersona(id: string): boolean {
 }
 
 export type PersonaState = "idle" | "thinking" | "working" | "needs_you" | "offline";
-
-/** The five states in the order the phone shows them (PersonaState.allCases), with their names. */
-export const PERSONA_STATES: { id: PersonaState; title: string }[] = [
-  { id: "idle", title: t("lib-persona.state_idle") },
-  { id: "thinking", title: t("lib-persona.state_thinking") },
-  { id: "working", title: stateName("working") },
-  { id: "needs_you", title: stateName("needs_you") },
-  { id: "offline", title: t("lib-persona.state_offline") },
-];
 
 /** Per-state upload metadata recorded in manifest.source.states for editing (#15449). */
 export interface UploadStateSource {

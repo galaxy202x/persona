@@ -3,7 +3,7 @@
 // Schema subset, where anything unknown blocks acceptance (the card says to handle it in the terminal), and a link is
 // accepted only after this page opened that exact HTTP(S) target.
 import { t } from "../i18n";
-import { mcpServerLabel } from "./turns";
+import { mcpServerLabel } from "./turn-words";
 import type { Interaction } from "./types";
 import { drafts, type ElicitationDraft } from "./elicitation-drafts";
 

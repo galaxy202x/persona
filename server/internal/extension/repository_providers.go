@@ -1,6 +1,7 @@
 package extension
 
 import (
+	"encoding/json"
 	"fmt"
 	"net"
 	"slices"
@@ -19,8 +20,60 @@ import (
 // repo.link, repo.describe) is the manager's (extmgr/repository_providers.go).
 
 // ReservedRepositoryHosts are the hosts the built-in GitHub and GitLab providers read addresses on (the ones the
-// repository package's Parse maps to them): no repository_providers contribution may claim one.
-var ReservedRepositoryHosts = []string{"github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"}
+// repository package's Parse maps to them): only the official package reservedRepositoryHostOwner names may claim one
+// (checkReservedRepositoryHosts), and a claim does not change who reads the addresses.
+var ReservedRepositoryHosts = slices.Concat(githubRepositoryHosts, gitlabRepositoryHosts)
+
+var (
+	githubRepositoryHosts = []string{"github.com", "www.github.com", "api.github.com", "ssh.github.com"}
+	gitlabRepositoryHosts = []string{"gitlab.com", "altssh.gitlab.com"}
+)
+
+// reservedRepositoryHostOwner is the id of the one extension that may claim host, "" when host is not reserved.
+func reservedRepositoryHostOwner(host string) string {
+	switch {
+	case slices.Contains(githubRepositoryHosts, host):
+		return "github"
+	case slices.Contains(gitlabRepositoryHosts, host):
+		return "gitlab"
+	}
+	return ""
+}
+
+// checkReservedRepositoryHosts is the one rule for the reserved hosts: m claims only those of its own id, and only when
+// official, which is the caller's proof that the package carries the official market's signature. Validate has no
+// provenance and passes true, so it holds a manifest to the id alone; every way into the registry (checkAdmission) and
+// every load of a stored row (fromRow) passes what it verified.
+func checkReservedRepositoryHosts(m *Manifest, official bool) error {
+	for _, p := range m.RepositoryProviders() {
+		if err := checkReservedRepositoryItem(m.ID, p, official); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkReservedRepositoryItem(id string, p RepositoryProviderItem, official bool) error {
+	for _, h := range p.Hosts {
+		if owner := reservedRepositoryHostOwner(h); owner != "" && (owner != id || !official) {
+			return fmt.Errorf("repository_providers %s: host %q is reserved for the official %s extension, signed by the official market",
+				p.ID, h, owner)
+		}
+	}
+	return nil
+}
+
+// dropReservedRepositoryItems takes the items checkReservedRepositoryHosts refuses out of a loosely loaded manifest, so
+// that they claim nothing: neither a lookup nor another package's install meets their hosts.
+func dropReservedRepositoryItems(m *Manifest, official bool) {
+	if checkReservedRepositoryHosts(m, official) == nil {
+		return
+	}
+	kept := slices.DeleteFunc(m.RepositoryProviders(), func(p RepositoryProviderItem) bool {
+		return checkReservedRepositoryItem(m.ID, p, official) != nil
+	})
+	m.Contributes["repository_providers"], _ = json.Marshal(kept)
+}
 
 // The bounds of one repository_providers item, the same as manifest.schema.json's RepositoryProviderItem.
 const (
@@ -36,7 +89,7 @@ type RepositoryProvider struct {
 	Extension, Contribution string
 	// Name is the contribution's name (Acme Code): what the catalog and the to-do's repositories call the source.
 	Name string
-	// Hosts are the exact lowercase hosts it claims.
+	// Hosts are the exact lowercase hosts it claims now, those from its settings included (hostsWith).
 	Hosts []string
 	// LinkKinds relabel the link kinds it names ("MR" for pull_request); the others keep the built-in words.
 	LinkKinds []RepositoryLinkLabel
@@ -59,13 +112,9 @@ func checkRepositoryProvider(p RepositoryProviderItem) error {
 		return fmt.Errorf("repository_providers %s: 1 to %d hosts", p.ID, repositoryHostsMost)
 	}
 	for i, h := range p.Hosts {
-		if !exactHost(h) {
-			return fmt.Errorf("repository_providers %s: host %q: an exact lowercase host name of at most %d characters, not an IP address",
+		if _, setting := repositoryHostSetting(h); !setting && !exactHost(h) {
+			return fmt.Errorf("repository_providers %s: host %q: an exact lowercase host name of at most %d characters, not an IP address, or config:<field>",
 				p.ID, h, exactHostMost)
-		}
-		if slices.Contains(ReservedRepositoryHosts, h) {
-			return fmt.Errorf("repository_providers %s: host %q is the built-in GitHub's or GitLab's (not %s)", p.ID, h,
-				strings.Join(ReservedRepositoryHosts, ", "))
 		}
 		if slices.Contains(p.Hosts[:i], h) {
 			return fmt.Errorf("repository_providers %s: host %q twice", p.ID, h)
@@ -127,7 +176,7 @@ func repositoryProvidersOf(id string, p *Extension) []RepositoryProvider {
 	}
 	var out []RepositoryProvider
 	for _, it := range p.Full.RepositoryProviders() {
-		out = append(out, RepositoryProvider{Extension: id, Contribution: it.ID, Name: it.Name, Hosts: slices.Clone(it.Hosts),
+		out = append(out, RepositoryProvider{Extension: id, Contribution: it.ID, Name: it.Name, Hosts: hostsWith(it, p.Record.Config),
 			LinkKinds: slices.Clone(it.LinkKinds), Capabilities: slices.Clone(it.Capabilities), On: slices.Contains(on, it.ID)})
 	}
 	return out

@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -61,14 +62,25 @@ var sentenceEnd = lazyre.New(`[。！!]|\.(?:\s|$)`) // i18n-ignore: sentence pu
 
 func untrackedPromises(reply string) []string {
 	var found []string
-	fence := false
+	var fenceChar byte
+	var fenceLen int
 	for _, raw := range strings.Split(reply, "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.HasPrefix(line, "```") || strings.HasPrefix(line, "~~~") {
-			fence = !fence
+		rawLine := strings.TrimSuffix(raw, "\r")
+		if ch, n, closing := promiseFenceMarker(rawLine); n >= 3 {
+			if fenceLen == 0 {
+				fenceChar, fenceLen = ch, n
+				continue
+			}
+			if ch == fenceChar && n >= fenceLen && closing {
+				fenceChar, fenceLen = 0, 0
+				continue
+			}
+		}
+		if fenceLen > 0 || strings.HasPrefix(rawLine, "    ") || strings.HasPrefix(rawLine, "\t") {
 			continue
 		}
-		if fence || strings.HasPrefix(line, ">") || strings.HasPrefix(raw, "    ") || strings.HasPrefix(raw, "\t") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, ">") {
 			continue
 		}
 		line = promiseUnquoted(line)
@@ -168,31 +180,100 @@ func promiseNegated(lower string) bool {
 	return false
 }
 
+// promiseFenceMarker parses a CommonMark code-fence opening or closing line
+// (0..3 leading ASCII spaces followed by at least 3 backticks or tildes).
+func promiseFenceMarker(line string) (ch byte, n int, closing bool) {
+	i := 0
+	for i < len(line) && i < 3 && line[i] == ' ' {
+		i++
+	}
+	if i >= len(line) || (line[i] != '`' && line[i] != '~') {
+		return 0, 0, false
+	}
+	ch = line[i]
+	for i+n < len(line) && line[i+n] == ch {
+		n++
+	}
+	if n < 3 {
+		return 0, 0, false
+	}
+	rest := line[i+n:]
+	if ch == '`' && strings.IndexByte(rest, '`') >= 0 {
+		return 0, 0, false
+	}
+	closing = strings.Trim(rest, " \t") == ""
+	return ch, n, closing
+}
+
 // Quoted examples are source data, not the assistant's own commitment.
+// Only matched quoted spans and CommonMark code spans are stripped so an
+// unclosed delimiter (such as 15") cannot discard trailing prose.
 func promiseUnquoted(line string) string {
 	var out strings.Builder
-	var close rune
-	for _, ch := range line {
-		if close != 0 {
-			if ch == close {
-				close = 0
+	var missingQuote [4]bool
+	var missingBackticks map[int]bool
+	for i := 0; i < len(line); {
+		if line[i] == '`' {
+			n := 0
+			for i+n < len(line) && line[i+n] == '`' {
+				n++
 			}
+			if !missingBackticks[n] {
+				if end, ok := findClosingBackticks(line, i+n, n); ok {
+					i = end
+					continue
+				}
+				if missingBackticks == nil {
+					missingBackticks = map[int]bool{}
+				}
+				missingBackticks[n] = true
+			}
+			out.WriteString(line[i : i+n])
+			i += n
 			continue
 		}
-		switch ch {
-		case '`', '"':
-			close = ch
+		r, sz := utf8.DecodeRuneInString(line[i:])
+		var closeRune rune
+		quoteIdx := -1
+		switch r {
+		case '"':
+			closeRune, quoteIdx = '"', 0
 		case '“':
-			close = '”'
+			closeRune, quoteIdx = '”', 1
 		case '「':
-			close = '」'
+			closeRune, quoteIdx = '」', 2
 		case '『':
-			close = '』'
-		default:
-			out.WriteRune(ch)
+			closeRune, quoteIdx = '』', 3
 		}
+		if quoteIdx >= 0 && !missingQuote[quoteIdx] {
+			if idx := strings.IndexRune(line[i+sz:], closeRune); idx >= 0 {
+				i += sz + idx + utf8.RuneLen(closeRune)
+				continue
+			}
+			missingQuote[quoteIdx] = true
+		}
+		out.WriteString(line[i : i+sz])
+		i += sz
 	}
 	return out.String()
+}
+
+func findClosingBackticks(s string, from, count int) (int, bool) {
+	for i := from; i < len(s); {
+		if s[i] != '`' {
+			i++
+			continue
+		}
+		n := 0
+		for i+n < len(s) && s[i+n] == '`' {
+			n++
+		}
+		if n == count {
+			return i + n, true
+		}
+		i += n
+	}
+	return 0, false
 }
 
 func promiseActionInTurn(items []proto.Item) bool {

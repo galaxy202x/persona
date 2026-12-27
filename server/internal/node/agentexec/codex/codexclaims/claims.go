@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,15 +56,26 @@ func CanonicalEndpoint(endpoint, base string, realPath func(string) string) stri
 		if !filepath.IsAbs(p) {
 			return ""
 		}
-		return "unix://" + realPath(filepath.Clean(p))
+		resolved := filepath.Clean(p)
+		if realPath != nil {
+			resolved = realPath(resolved)
+		}
+		if resolved == "" {
+			return ""
+		}
+		return "unix://" + resolved
 	}
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "ws" || u.Port() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
+		return ""
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil || port < 1 || port > 65535 {
 		return ""
 	}
 	ip := net.ParseIP(u.Hostname())
 	if ip == nil {
 		return ""
 	}
-	return "ws://" + net.JoinHostPort(ip.String(), u.Port())
+	return "ws://" + net.JoinHostPort(ip.String(), strconv.Itoa(port))
 }

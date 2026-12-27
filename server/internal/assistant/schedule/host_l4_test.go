@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/schedule/scheduletest"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile/spaceprofileadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -372,21 +373,7 @@ func scheduleState(c *Component) ([]Task, []ScheduleRun) {
 // by the schedule.
 func scheduleStore(t *testing.T) *db.DB {
 	t.Helper()
-	url := os.Getenv("PERSONA_TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("PERSONA_TEST_DATABASE_URL not set (scripts/test/test-server.sh runs this on the hub machine)")
-	}
-	database, err := db.Open(context.Background(), url, db.ManagerSet)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(database.Close)
-	for _, k := range []string{TasksKey, RoutinesKey, FollowupsKey, RunsKey} {
-		if err := database.PutSetting(context.Background(), k, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	return database
+	return scheduletest.Store(t, TasksKey, RoutinesKey, FollowupsKey, RunsKey)
 }
 
 // lastTurns is the last n turns of items, as the node pages a transcript (transcript.File.PageTurns): a turn opens

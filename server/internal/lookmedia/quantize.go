@@ -1,112 +1,199 @@
 package lookmedia
 
 import (
+	"cmp"
 	"image"
 	"image/color"
-	"sort"
+	"slices"
 )
 
-type colorCount struct {
-	r, g, b, a uint8
-	count      int64
+type colorBucket struct {
+	key            uint32
+	sr, sg, sb, sa int64
+	count          int64
+	r, g, b, a     uint8
+}
+
+func quantizeBucketKey(r, g, b, a uint8) uint32 {
+	key := uint32(r&0xFC)<<24 | uint32(g&0xFC)<<16 | uint32(b&0xFC)<<8 | uint32(a&0xFC)
+	if a == 255 {
+		// Low 2 bits of (a & 0xFC) are always 0; keep fully opaque pixels in a distinct bucket from a=252..254.
+		key |= 1
+	}
+	return key
 }
 
 // quantizeSharedPalette converts all RGBA frames to a single shared 256-color palette (preserving alpha), using
-// median-cut quantization across all frames so colors stay consistent without per-frame flicker.
+// exact colors when <= palette capacity and median-cut quantization across all frames otherwise so colors stay
+// consistent without per-frame flicker.
 func quantizeSharedPalette(frames []Frame) []*image.Paletted {
-	// Histogram non-transparent pixels quantized slightly (top 6 bits per channel) for fast median-cut.
-	hist := make(map[uint32]int64, 4096)
-	for _, f := range frames {
-		pix := f.img.Pix
-		for i := 0; i+3 < len(pix); i += 4 {
-			a := pix[i+3]
-			if a == 0 {
-				continue
+	// Collect exact RGBA counts first; if distinct colors exceed palette capacity, fold into top-6-bit buckets
+	// while retaining exact channel sums so opaque alpha (255) and bright colors never truncate darker.
+	exactMode := true
+	hasTransparent := false
+	hist := make(map[uint32]*colorBucket, 512)
+	addSample := func(key uint32, sr, sg, sb, sa, cnt int64) {
+		cb := hist[key]
+		if cb == nil {
+			cb = &colorBucket{key: key}
+			hist[key] = cb
+		}
+		cb.sr += sr
+		cb.sg += sg
+		cb.sb += sb
+		cb.sa += sa
+		cb.count += cnt
+	}
+	foldToBuckets := func() {
+		folded := make(map[uint32]*colorBucket, len(hist))
+		for _, cb := range hist {
+			r := uint8((cb.sr + cb.count/2) / cb.count)
+			g := uint8((cb.sg + cb.count/2) / cb.count)
+			b := uint8((cb.sb + cb.count/2) / cb.count)
+			a := uint8((cb.sa + cb.count/2) / cb.count)
+			bk := quantizeBucketKey(r, g, b, a)
+			dst := folded[bk]
+			if dst == nil {
+				dst = &colorBucket{key: bk}
+				folded[bk] = dst
 			}
-			r, g, b := unpremulByte(pix[i], a), unpremulByte(pix[i+1], a), unpremulByte(pix[i+2], a)
-			key := uint32(r&0xFC)<<24 | uint32(g&0xFC)<<16 | uint32(b&0xFC)<<8 | uint32(a&0xFC)
-			hist[key]++
+			dst.sr += cb.sr
+			dst.sg += cb.sg
+			dst.sb += cb.sb
+			dst.sa += cb.sa
+			dst.count += cb.count
+		}
+		hist = folded
+		exactMode = false
+	}
+
+	for _, f := range frames {
+		b := f.img.Bounds()
+		w, h := b.Dx(), b.Dy()
+		pix := f.img.Pix
+		for y := range h {
+			row := f.img.PixOffset(b.Min.X, b.Min.Y+y)
+			for x := range w {
+				off := row + x*4
+				a := pix[off+3]
+				if a == 0 {
+					hasTransparent = true
+					continue
+				}
+				r, g, bl := unpremulByte(pix[off], a), unpremulByte(pix[off+1], a), unpremulByte(pix[off+2], a)
+				var key uint32
+				if exactMode {
+					key = uint32(r)<<24 | uint32(g)<<16 | uint32(bl)<<8 | uint32(a)
+				} else {
+					key = quantizeBucketKey(r, g, bl, a)
+				}
+				addSample(key, int64(r), int64(g), int64(bl), int64(a), 1)
+				if exactMode && len(hist) > 256 {
+					foldToBuckets()
+				}
+			}
 		}
 	}
 
-	entries := make([]colorCount, 0, len(hist))
-	for k, cnt := range hist {
-		entries = append(entries, colorCount{
-			r:     uint8(k >> 24),
-			g:     uint8(k >> 16),
-			b:     uint8(k >> 8),
-			a:     uint8(k),
-			count: cnt,
-		})
+	maxBuckets := 256
+	firstColorIdx := 0
+	pal := make(color.Palette, 0, 256)
+	if hasTransparent || len(hist) == 0 {
+		// Reserve index 0 for fully transparent pixels whenever any frame uses full transparency (or has no pixels).
+		pal = append(pal, color.NRGBA{0, 0, 0, 0})
+		maxBuckets = 255
+		firstColorIdx = 1
+	}
+	if exactMode && len(hist) > maxBuckets {
+		foldToBuckets()
 	}
 
-	// Reserve index 0 for fully transparent pixels.
-	pal := make(color.Palette, 1, 256)
-	pal[0] = color.NRGBA{0, 0, 0, 0}
+	entries := make([]colorBucket, 0, len(hist))
+	for _, cb := range hist {
+		cb.r = uint8((cb.sr + cb.count/2) / cb.count)
+		cb.g = uint8((cb.sg + cb.count/2) / cb.count)
+		cb.b = uint8((cb.sb + cb.count/2) / cb.count)
+		cb.a = uint8((cb.sa + cb.count/2) / cb.count)
+		entries = append(entries, *cb)
+	}
+	slices.SortFunc(entries, func(a, b colorBucket) int { return cmp.Compare(a.key, b.key) })
 
 	if len(entries) > 0 {
-		buckets := [][]colorCount{entries}
-		for len(buckets) < 255 {
-			bestIdx := -1
-			bestScore := int64(0)
-			bestCh := 0
-			for i, b := range buckets {
-				if len(b) < 2 {
-					continue
-				}
-				ch, spread := widestChannel(b)
-				if spread == 0 {
-					continue
-				}
-				score := int64(spread) * int64(len(b))
-				if score > bestScore {
-					bestScore = score
-					bestIdx = i
-					bestCh = ch
-				}
+		var buckets [][]colorBucket
+		if len(entries) <= maxBuckets {
+			buckets = make([][]colorBucket, len(entries))
+			for i := range entries {
+				buckets[i] = entries[i : i+1]
 			}
-			if bestIdx < 0 {
-				break
-			}
-			b := buckets[bestIdx]
-			sort.Slice(b, func(i, j int) bool { return channelVal(b[i], bestCh) < channelVal(b[j], bestCh) })
-			var total int64
-			for _, c := range b {
-				total += c.count
-			}
-			half := total / 2
-			var acc int64
-			split := 1
-			for i, c := range b {
-				acc += c.count
-				if acc >= half && i > 0 {
-					split = i
+		} else {
+			buckets = [][]colorBucket{entries}
+			for len(buckets) < maxBuckets {
+				bestIdx := -1
+				bestScore := int64(0)
+				bestCh := 0
+				for i, b := range buckets {
+					if len(b) < 2 {
+						continue
+					}
+					ch, spread := widestChannel(b)
+					if spread == 0 {
+						continue
+					}
+					score := int64(spread) * int64(len(b))
+					if score > bestScore {
+						bestScore = score
+						bestIdx = i
+						bestCh = ch
+					}
+				}
+				if bestIdx < 0 {
 					break
 				}
+				b := buckets[bestIdx]
+				slices.SortFunc(b, func(x, y colorBucket) int {
+					if c := cmp.Compare(channelVal(x, bestCh), channelVal(y, bestCh)); c != 0 {
+						return c
+					}
+					return cmp.Compare(x.key, y.key)
+				})
+				var total int64
+				for _, c := range b {
+					total += c.count
+				}
+				half := total / 2
+				var acc int64
+				split := 1
+				for i, c := range b {
+					acc += c.count
+					if acc >= half && i > 0 {
+						split = i
+						break
+					}
+				}
+				if split >= len(b) {
+					split = len(b) / 2
+				}
+				left := b[:split]
+				right := b[split:]
+				buckets[bestIdx] = left
+				buckets = append(buckets, right)
 			}
-			if split >= len(b) {
-				split = len(b) / 2
-			}
-			left := b[:split]
-			right := b[split:]
-			buckets[bestIdx] = left
-			buckets = append(buckets, right)
 		}
 		for _, b := range buckets {
 			var sr, sg, sb, sa, tot int64
 			for _, c := range b {
-				sr += int64(c.r) * c.count
-				sg += int64(c.g) * c.count
-				sb += int64(c.b) * c.count
-				sa += int64(c.a) * c.count
+				sr += c.sr
+				sg += c.sg
+				sb += c.sb
+				sa += c.sa
 				tot += c.count
 			}
 			if tot > 0 {
 				pal = append(pal, color.NRGBA{
-					R: uint8(sr / tot),
-					G: uint8(sg / tot),
-					B: uint8(sb / tot),
-					A: uint8(sa / tot),
+					R: uint8((sr + tot/2) / tot),
+					G: uint8((sg + tot/2) / tot),
+					B: uint8((sb + tot/2) / tot),
+					A: uint8((sa + tot/2) / tot),
 				})
 			}
 		}
@@ -122,20 +209,20 @@ func quantizeSharedPalette(frames []Frame) []*image.Paletted {
 		pr[i], pg[i], pb[i], pa[i] = int(nc.R), int(nc.G), int(nc.B), int(nc.A)
 	}
 
-	// 5-bit per channel cache for fast nearest-palette lookup on noisy frames.
+	// Exact 32-bit RGBA cache prevents scan-order aliasing between nearby opaque and translucent colors.
 	cache := make(map[uint32]uint8, 4096)
 	nearest := func(r, g, b, a uint8) uint8 {
 		if a == 0 {
 			return 0
 		}
-		key := uint32(r&0xF8)<<17 | uint32(g&0xF8)<<12 | uint32(b&0xF8)<<7 | uint32(a&0xF8)
+		key := uint32(r)<<24 | uint32(g)<<16 | uint32(b)<<8 | uint32(a)
 		if idx, ok := cache[key]; ok {
 			return idx
 		}
 		ri, gi, bi, ai := int(r), int(g), int(b), int(a)
-		best := uint8(1)
+		best := uint8(firstColorIdx)
 		bestDist := 1 << 30
-		for i := 1; i < len(pal); i++ {
+		for i := firstColorIdx; i < len(pal); i++ {
 			dr := ri - pr[i]
 			dg := gi - pg[i]
 			db := bi - pb[i]
@@ -157,13 +244,14 @@ func quantizeSharedPalette(frames []Frame) []*image.Paletted {
 
 	out := make([]*image.Paletted, len(frames))
 	for fi, f := range frames {
-		w, h := f.img.Bounds().Dx(), f.img.Bounds().Dy()
+		b := f.img.Bounds()
+		w, h := b.Dx(), b.Dy()
 		dst := image.NewPaletted(image.Rect(0, 0, w, h), pal)
 		pix := f.img.Pix
-		for y := 0; y < h; y++ {
-			srcRow := y * f.img.Stride
+		for y := range h {
+			srcRow := f.img.PixOffset(b.Min.X, b.Min.Y+y)
 			dstRow := y * dst.Stride
-			for x := 0; x < w; x++ {
+			for x := range w {
 				off := srcRow + x*4
 				a := pix[off+3]
 				if a == 0 {
@@ -197,7 +285,7 @@ func unpremulByte(c, a uint8) uint8 {
 	return uint8(v)
 }
 
-func channelVal(c colorCount, ch int) uint8 {
+func channelVal(c colorBucket, ch int) uint8 {
 	switch ch {
 	case 0:
 		return c.r
@@ -210,7 +298,7 @@ func channelVal(c colorCount, ch int) uint8 {
 	}
 }
 
-func widestChannel(b []colorCount) (int, int) {
+func widestChannel(b []colorBucket) (int, int) {
 	mins := [4]uint8{255, 255, 255, 255}
 	maxs := [4]uint8{0, 0, 0, 0}
 	for _, c := range b {

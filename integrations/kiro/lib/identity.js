@@ -16,23 +16,28 @@ export function stateHome(env) {
 // a send that carries no mode keeps the session on it. Kept for every session, started here or discovered.
 export function modeStore(home, log) {
   const file = join(home, 'modes.json')
-  let modes = {}
+  const modes = new Map()
   let writing = Promise.resolve()
   return {
-    get: (raw) => modes[raw],
+    get: (raw) => modes.get(raw),
     saved: () => writing,
     async load() {
       try {
         const value = JSON.parse(await readFile(file, 'utf8'))
-        if (value && typeof value === 'object' && !Array.isArray(value)) modes = value
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          modes.clear()
+          for (const [key, mode] of Object.entries(value)) {
+            if (typeof mode === 'string') modes.set(key, mode)
+          }
+        }
       } catch (error) {
         if (error.code !== 'ENOENT') log('Could not read the Kiro session permission modes')
       }
     },
     set(raw, mode) {
-      if (!raw || modes[raw] === mode) return writing
-      modes = { ...modes, [raw]: mode }
-      const text = JSON.stringify(modes)
+      if (!raw || typeof mode !== 'string' || modes.get(raw) === mode) return writing
+      modes.set(raw, mode)
+      const text = JSON.stringify(Object.fromEntries(modes))
       writing = writing.then(async () => {
         await mkdir(home, { recursive: true, mode: 0o700 })
         const temporary = file + '.' + randomUUID() + '.tmp'

@@ -156,22 +156,13 @@ func (s *Service) retargetPendingAsksLocked(ctx context.Context, oldID, target s
 		return fmt.Errorf("supervisor saved; pending card queue unavailable: retry the transfer")
 	}
 	var release []superviseSignal
-	for to, queue := range r.st.Queue {
-		for _, msg := range queue {
-			if msg.Tool != superviseTool || msg.Withdrawn {
-				continue
-			}
-			signals, _ := decodeDigestSignals(msg.Signals)
-			for _, g := range signals {
-				if !matchesTodo(g.Todo, to, g) {
-					continue
-				}
-				if !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() {
-					continue
-				}
-				if to != target && (g.Kind == sigAsk || (oldID != "" && to == oldID) || s.digestTo(ctx, cfg, g) == target || (s.digestTarget(ctx, cfg, g) != "" && s.digestTarget(ctx, cfg, g) != to)) {
-					release = append(release, g)
-				}
+	for msg, signals := range r.queuedSupervision() {
+		if msg.Withdrawn || !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() || msg.to == target {
+			continue
+		}
+		for _, g := range signals {
+			if matchesTodo(g.Todo, msg.to, g) && (g.Kind == sigAsk || (oldID != "" && msg.to == oldID) || s.digestTo(ctx, cfg, g) == target || (s.digestTarget(ctx, cfg, g) != "" && s.digestTarget(ctx, cfg, g) != msg.to)) {
+				release = append(release, g)
 			}
 		}
 	}
@@ -389,16 +380,10 @@ func (s *Service) askAlreadyQueued(todo, to string) bool {
 	if !s.relayLocked(context.Background()) {
 		return false
 	}
-	for _, queue := range r.st.Queue {
-		for _, msg := range queue {
-			if msg.Tool != superviseTool || !msg.TriedAt.IsZero() || msg.Withdrawn {
-				continue
-			}
-			list, _ := decodeDigestSignals(msg.Signals)
-			for _, g := range list {
-				if g.Todo == todo && g.Kind == sigAsk && s.currentSupervisorSignal(g).To == to {
-					return true
-				}
+	for msg, list := range r.queuedSupervision() {
+		for _, g := range list {
+			if msg.TriedAt.IsZero() && !msg.Withdrawn && g.Todo == todo && g.Kind == sigAsk && s.currentSupervisorSignal(g).To == to {
+				return true
 			}
 		}
 	}

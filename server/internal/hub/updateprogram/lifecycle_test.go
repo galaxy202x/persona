@@ -279,7 +279,7 @@ func TestBootPreCutoverRollbackOnPreviousBuild(t *testing.T) {
 	if _, err := os.Stat(update.PendingPath(dir)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("pending.json retained: %v", err)
 	}
-	if AdoptionUnresolved(dir) {
+	if update.AdoptionUnresolved(dir) {
 		t.Fatal("development adoption journal was not cleared")
 	}
 	status, err := store.Inspect()
@@ -412,7 +412,7 @@ func TestRollbackTransactionOrderAndEvidenceRetention(t *testing.T) {
 		if !errors.Is(err, execErr) {
 			t.Fatalf("Rollback err = %v, want %v", err, execErr)
 		}
-		if !AdoptionUnresolved(dir) {
+		if !update.AdoptionUnresolved(dir) {
 			t.Fatal("failed exec cleared development adoption evidence")
 		}
 		if _, err := os.Stat(staged); err != nil {
@@ -429,7 +429,7 @@ func TestRollbackTransactionOrderAndEvidenceRetention(t *testing.T) {
 		}, p, "dev rollback retry"); err != nil {
 			t.Fatalf("Rollback retry: %v", err)
 		}
-		if AdoptionUnresolved(dir) {
+		if update.AdoptionUnresolved(dir) {
 			t.Fatal("successful exec left development adoption evidence")
 		}
 		if _, err := os.Stat(staged); !errors.Is(err, os.ErrNotExist) {

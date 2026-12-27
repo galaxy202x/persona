@@ -31,7 +31,7 @@ import {
   useChosenManager,
   useShownManager,
 } from "../lib/manager-choice";
-import { noteSent } from "../lib/outbox";
+import { noteSent } from "../lib/outbox-ask";
 import { navigate, type Route } from "../lib/router";
 import { refreshAssistant, upsertSession, useStore } from "../lib/store";
 import type { Session } from "../lib/types";

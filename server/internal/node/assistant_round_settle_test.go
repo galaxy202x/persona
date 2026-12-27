@@ -128,7 +128,7 @@ func TestLettingARetiredRoundProcessGoKeepsItsReplacementsTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	tasks := []string{"a background command"}
-	n.rememberTasks(roundConversation, tasks)
+	next.commitTasks(n, func(_ *Node, current, _ bool) bool { next.tasks = tasks; return current })
 	unlock()
 	<-looked
 

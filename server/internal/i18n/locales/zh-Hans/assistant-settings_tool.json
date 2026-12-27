@@ -900,6 +900,8 @@
   "change_inbox_translate_enabled": "收件箱自动翻译：{before} → {after}",
   "title_schedules_paused": "暂停定时任务",
   "change_schedules_paused": "暂停定时任务：{before} → {after}",
+  "title_rule_suggestions_enabled": "在卡片上建议规则",
+  "change_rule_suggestions_enabled": "在卡片上建议规则：{before} → {after}",
   "title_supervision_digest_enabled": "统一监工摘要",
   "change_supervision_digest_enabled": "统一监工摘要：{before} → {after}",
   "title_supervision_direction_denoise": "合并同方向并行任务的重复提醒",

@@ -44,10 +44,10 @@ vi.mock("../lib/readiness", async (importOriginal) => {
     useReadiness: () => ({ readiness: null, probing: false }),
     useReadinessGate: () => ({ step: null, blocked: false, readiness: null, help: () => {}, confirm: () => {} }),
     refreshReadiness: () => Promise.resolve(),
-    passesBySelf: () => false,
     codedFailure: () => null,
   };
 });
+vi.mock("../lib/readiness-claude", async (importOriginal) => ({ ...(await importOriginal<typeof import("../lib/readiness-claude")>()), passesBySelf: () => false }));
 
 const WORDS = "帮我规划一下这个周末的行程";
 let host: HTMLDivElement;

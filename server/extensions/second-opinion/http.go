@@ -9,6 +9,8 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+const maxHTTPReviewBodyBytes = 1 << 20
+
 type card struct {
 	Kind   string                `json:"kind"`
 	PlanID string                `json:"plan_id,omitempty"`
@@ -17,13 +19,37 @@ type card struct {
 	Result *wire.ReviewRunResult `json:"result,omitempty"`
 }
 
+type reviewInstructions struct {
+	Instructions    string `json:"instructions"`
+	MaxOutputTokens int    `json:"max_output_tokens"`
+}
+
 func routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/v1/modules/second-opinion/review", func(out http.ResponseWriter, req *http.Request) {
+		body := req.Body
+		if body == nil {
+			body = http.NoBody
+		}
 		var data card
-		decoder := json.NewDecoder(http.MaxBytesReader(out, req.Body, 1<<20))
+		decoder := json.NewDecoder(http.MaxBytesReader(out, body, maxHTTPReviewBodyBytes))
 		decoder.DisallowUnknownFields()
-		if decoder.Decode(&data) != nil || decoder.Decode(new(any)) != io.EOF {
+		err := decoder.Decode(&data)
+		if err == nil {
+			var extra json.RawMessage
+			if trailErr := decoder.Decode(&extra); !errors.Is(trailErr, io.EOF) {
+				err = trailErr
+				if err == nil {
+					err = errors.New("unexpected trailing JSON")
+				}
+			}
+		}
+		if err != nil {
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				out.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
 			out.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -33,9 +59,11 @@ func routes() http.Handler {
 			return
 		}
 		lang := language(data.Lang)
-		out.Header().Set("Content-Type", "application/json")
 		if data.Result == nil {
-			_ = json.NewEncoder(out).Encode(map[string]any{"instructions": buildSystemPrompt(input.Kind, lang), "max_output_tokens": 16384})
+			writeJSON(out, reviewInstructions{
+				Instructions:    buildSystemPrompt(input.Kind, lang),
+				MaxOutputTokens: 16384,
+			})
 			return
 		}
 		report, err := input.report(*data.Result, lang)
@@ -47,7 +75,17 @@ func routes() http.Handler {
 			out.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		_ = json.NewEncoder(out).Encode(report)
+		writeJSON(out, report)
 	})
 	return mux
+}
+
+func writeJSON(out http.ResponseWriter, value any) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		out.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	out.Header().Set("Content-Type", "application/json")
+	_, _ = out.Write(append(raw, '\n'))
 }

@@ -253,7 +253,7 @@ func WithInboundBusDeadline(ctx context.Context, deadline time.Time) context.Con
 }
 
 func (g *InboundBusGate) setDeadline(messageID string, deadline time.Time) {
-	if messageID == "" {
+	if g == nil || messageID == "" {
 		return
 	}
 	g.mu.Lock()
@@ -265,7 +265,7 @@ func (g *InboundBusGate) setDeadline(messageID string, deadline time.Time) {
 }
 
 func (g *InboundBusGate) takeDeadline(messageID string) (time.Time, bool) {
-	if messageID == "" {
+	if g == nil || messageID == "" {
 		return time.Time{}, false
 	}
 	g.mu.Lock()
@@ -570,19 +570,26 @@ func ChatTargetFromChannel(target channel.Target) assistantwire.ChatTarget {
 func InboundHintDue(mu *sync.Mutex, hinted *map[string]time.Time, now time.Time, key string, every time.Duration, keep int) bool {
 	mu.Lock()
 	defer mu.Unlock()
-	if at, ok := (*hinted)[key]; ok && now.Sub(at) < every {
+	if hinted == nil {
 		return false
 	}
-	if *hinted == nil {
-		*hinted = map[string]time.Time{}
-	}
 	for k, at := range *hinted {
+		if at.After(now) {
+			(*hinted)[k] = now
+			at = now
+		}
 		if now.Sub(at) >= every {
 			delete(*hinted, k)
 		}
 	}
-	if len(*hinted) >= keep { // a flood of topics: the hints stop rather than the table grow
+	if at, ok := (*hinted)[key]; ok && now.Sub(at) < every {
 		return false
+	}
+	if keep <= 0 || len(*hinted) >= keep { // a flood of topics: the hints stop rather than the table grow
+		return false
+	}
+	if *hinted == nil {
+		*hinted = map[string]time.Time{}
 	}
 	(*hinted)[key] = now
 	return true
@@ -613,8 +620,11 @@ func SelectThreadRoutes(
 		}
 		out = append(out, c)
 	}
-	if len(out) == 0 && last == nil {
+	if len(out) > 0 {
+		return out, nil
+	}
+	if last == nil {
 		last = WrapLocalizedError(ErrNoAssistantMachine, i18n.T(lang, "assistant-feishu.no_assistant_machine"))
 	}
-	return out, last
+	return nil, last
 }

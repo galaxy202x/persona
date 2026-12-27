@@ -532,6 +532,26 @@ test('DeltaPacer coalesces bursts within 160ms (~<=7/s), preserves final charact
   tmodel.close();
 });
 
+test('DeltaPacer handles backward wall-clock jumps and non-finite timestamps without stalling', () => {
+  const pacer = new DeltaPacer(160);
+  // Draw at t=10_000, then wall clock jumps backward 10 seconds to t=0.
+  assert.deepEqual(pacer.offer('s1', 'Hello', 10_000), { kind: 'draw', text: 'Hello', waitMs: 0 });
+  const jumped = pacer.offer('s1', 'Hello world', 0);
+  assert.deepEqual(jumped, { kind: 'draw', text: 'Hello world', waitMs: 0 });
+  // Subsequent delta 40ms later paces normally within windowMs (120ms), not 10_160ms.
+  const paced = pacer.offer('s1', 'Hello world!', 40);
+  assert.deepEqual(paced, { kind: 'later', text: 'Hello world!', waitMs: 120 });
+  assert.equal(pacer.due('s1', 160), 'Hello world!');
+
+  // Non-finite timestamps must not poison drawnAt or produce NaN waitMs.
+  assert.deepEqual(pacer.offer('s2', 'First', Number.NaN), { kind: 'draw', text: 'First', waitMs: 0 });
+  const afterNaN = pacer.offer('s2', 'Second', Number.NaN);
+  assert.ok(Number.isFinite(afterNaN.waitMs) && afterNaN.waitMs >= 0 && afterNaN.waitMs <= 160);
+  assert.equal(pacer.due('s2', Number.POSITIVE_INFINITY), afterNaN.kind === 'later' ? 'Second' : undefined);
+  const afterInfDue = pacer.offer('s2', 'Third', Number.NEGATIVE_INFINITY);
+  assert.ok(Number.isFinite(afterInfDue.waitMs) && afterInfDue.waitMs >= 0 && afterInfDue.waitMs <= 160);
+});
+
 test('DemoRepository streams block-by-block translations, handles cancel->404 translation_gone, serves device prefs, and stamps text_lang', async () => {
   const repo = new DemoRepository();
   const roster = repo.roster();

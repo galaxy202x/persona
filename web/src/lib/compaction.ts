@@ -1,10 +1,10 @@
 // Compacting the assistant's context and starting a new main conversation (#1727), and how a compaction reads in the
 // chat: the transcript's notices of one compaction fold into one divider.
-import { formatDate, t } from "../i18n";
+import { t } from "../i18n";
 import { enc } from "./api";
 import { formatTokens } from "./token-count";
 import { isBackgroundSupervisor } from "./background-supervisor";
-import type { AssistantInfo, Compaction, Item, Session } from "./types";
+import type { AssistantInfo, Item, Session } from "./types";
 
 // ── the actions ─────────────────────────────────────────
 
@@ -12,8 +12,6 @@ export const COMPACT_FEATURE = "assistant_compact";
 export const ASSISTANT_SEGMENTS_FEATURE = "assistant_segments";
 export const NEW_MAIN_FEATURE = "assistant_main_new";
 export const COMPACT_REQUESTED_EVENT = "persona:compact-requested";
-
-export const FRESH_SESSION_EVENT = "persona:fresh-session";
 export type FreshSessionChange = {
   mid: string; sid: string; manager?: string; operation: string; epoch: number;
   carry: "reference" | "summary" | "none"; phase: "starting" | "ready" | "failed";
@@ -34,19 +32,6 @@ export function compactBody(machineId?: string): { machine_id?: string } {
   return machineId ? { machine_id: machineId } : {};
 }
 
-export const NEW_MAIN_PATH = "/assistant/main/new";
-
-/** POST /assistant/main/new's body: carry the old conversation's summary or nothing; `expect` the main conversation
- *  this device has, so a main another device just replaced is not archived by mistake (409 main_changed). */
-export function newMainBody(carry: boolean, expect: string): { carry: "summary" | "none"; expect: string } {
-  return { carry: carry ? "summary" : "none", expect };
-}
-
-/** The title the hub gives the archived main conversation: "old main chat · until Nov 4" (in Chinese). */
-export function archivedMainTitle(now: Date = new Date()): string {
-  return t("lib-compaction.archived_title", { date: formatDate(now, { month: "short", day: "numeric" }) });
-}
-
 // ── the conversation's compaction state ─────────────────
 
 /** A done compaction shows briefly when seen finishing, or when it finished this recently. */
@@ -59,24 +44,6 @@ export type CompactionView =
   | { kind: "done"; key: string }
   | { kind: "failed"; key: string; error: string }
   | null;
-
-/** What the chat shows for a conversation's compaction: running while it runs; done / failed only for a change
- *  this page saw (`prev`, the state it saw before) or one that just finished, never an old one on every open.
- *  `dismissed`: the key of a failure the user closed. */
-export function compactionView(c: Compaction | undefined, prev: Compaction["state"] | undefined, now: number, dismissed?: string): CompactionView {
-  if (!c) return null;
-  if (c.state === "running") return { kind: "running" };
-  const key = `${c.started_at}|${c.state}`;
-  const finished = Date.parse(c.finished_at ?? "");
-  const age = Number.isFinite(finished) ? now - finished : Infinity;
-  const seen = prev === "running";
-  if (c.state === "done") return seen || age <= DONE_RECENT_MS ? { kind: "done", key } : null;
-  if (c.state === "failed") {
-    if (dismissed === key) return null;
-    return seen || age <= FAILED_RECENT_MS ? { kind: "failed", key, error: c.error?.trim() || t("lib-compaction.unknown_error") } : null;
-  }
-  return null;
-}
 
 // ── the divider in the chat ─────────────────────────────
 

@@ -785,6 +785,85 @@ func TestDispatchManagedScratchWorkspace(t *testing.T) {
 	t.Run("default_dot_persona_symlinked_home", func(t *testing.T) {
 		runCase(t, ".persona", true)
 	})
+	// Alternate lexical aliases to the same physical scratch root (for example two symlinks
+	// to the same home directory, or macOS /var -> /private/var + symlinked $HOME) must be
+	// masked without weakening symlink-escape or nested-credential checks.
+	t.Run("alternate_symlink_alias", func(t *testing.T) {
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real-home")
+		aliasA := filepath.Join(base, "alias-a")
+		aliasB := filepath.Join(base, "alias-b")
+		rogueHome := filepath.Join(base, "rogue-home")
+		outsideDir := filepath.Join(base, "outside")
+		scratchRel := filepath.Join(".persona", "scratch", "todo_alpha123")
+		otherRel := filepath.Join(".persona", "scratch", "todo_other456")
+		for _, d := range []string{
+			filepath.Join(realHome, scratchRel, "sub"),
+			filepath.Join(realHome, scratchRel, ".persona"),
+			filepath.Join(realHome, otherRel),
+			filepath.Join(realHome, ".persona", "logs"),
+			filepath.Join(rogueHome, scratchRel),
+			outsideDir,
+		} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(realHome, aliasA); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realHome, aliasB); err != nil {
+			t.Fatal(err)
+		}
+		for p, body := range map[string]string{
+			filepath.Join(realHome, scratchRel, "note.txt"):             "hello\n",
+			filepath.Join(realHome, scratchRel, "sub", "data.txt"):      "sub\n",
+			filepath.Join(realHome, scratchRel, ".persona", "hub.json"): "{}\n",
+			filepath.Join(realHome, otherRel, "other.txt"):              "other\n",
+			filepath.Join(realHome, ".persona", "logs", "node.log"):     "log\n",
+			filepath.Join(rogueHome, scratchRel, "note.txt"):            "rogue\n",
+			filepath.Join(outsideDir, "outside.txt"):                    "outside\n",
+		} {
+			if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(filepath.Join(outsideDir, "outside.txt"), filepath.Join(realHome, scratchRel, "link_outside")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", aliasA)
+		t.Setenv("PERSONA_HOME", "")
+
+		cwd := filepath.Join(aliasA, scratchRel)
+		state := filepath.Join(aliasA, ".persona")
+		eval := func(cmd string) Verdict {
+			raw, _ := json.Marshal(map[string]string{"command": cmd})
+			return EvaluateForDispatch(raw, cwd, nil, state)
+		}
+
+		for _, cmd := range []string{
+			"cat '" + filepath.Join(aliasB, scratchRel, "note.txt") + "'",
+			"cat '" + filepath.Join(aliasB, scratchRel, "sub", "data.txt") + "'",
+			"cat '" + filepath.Join(realHome, scratchRel, "note.txt") + "'",
+		} {
+			if v := eval(cmd); !v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = %+v, want allowed", cmd, cwd, v)
+			}
+		}
+
+		for _, cmd := range []string{
+			"cat '" + filepath.Join(aliasB, scratchRel, "link_outside") + "'",
+			"cat '" + filepath.Join(aliasB, scratchRel, ".persona", "hub.json") + "'",
+			"cat '" + filepath.Join(aliasB, otherRel, "other.txt") + "'",
+			"cat '" + filepath.Join(aliasB, scratchRel) + "/../todo_other456/other.txt'",
+			"cat '" + filepath.Join(aliasB, ".persona", "logs", "node.log") + "'",
+			"cat '" + filepath.Join(rogueHome, scratchRel, "note.txt") + "'",
+		} {
+			if v := eval(cmd); v.Allowed {
+				t.Errorf("EvaluateForDispatch(%q, %q) = allowed, want denied", cmd, cwd)
+			}
+		}
+	})
 	t.Run("custom_state_dir", func(t *testing.T) {
 		runCase(t, "custom-state", false)
 	})

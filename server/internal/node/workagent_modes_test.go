@@ -18,33 +18,15 @@ func TestWorkAgentPaneRefusesModes(t *testing.T) {
 		name, row string
 		requests  []map[string]any
 	}{
-		{
-			name: "agy",
-			row:  agyTestRow,
-			requests: []map[string]any{
-				{"session_id": agyTestRow, "permission_mode": "acceptEdits"},
-				{"session_id": agyTestRow, "permission_mode": proto.ModeBypass},
-			},
-		},
-		{
-			name: "cursor",
-			row:  "cursor-w1-p1",
-			requests: []map[string]any{
-				{"session_id": "cursor-w1-p1", "permission_mode": "acceptEdits"},
-				{"session_id": "cursor-w1-p1", "permission_mode": proto.ModeBypass},
-				{"session_id": "cursor-w1-p1", "effort": "high"},
-				{"session_id": "cursor-w1-p1", "model": "other-model"},
-			},
-		},
+		{"agy", agyTestRow, []map[string]any{{"permission_mode": "acceptEdits"}, {"permission_mode": proto.ModeBypass}}},
+		{"cursor", "cursor-w1-p1", []map[string]any{{"permission_mode": "acceptEdits"}, {"permission_mode": proto.ModeBypass},
+			{"effort": "high"}, {"model": "other-model"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, home := herdrNode(t)
-			if tc.name == "agy" {
-				seedAgents(t, n, f, agyTestAgent(agyTestPane, home, ""))
-			} else {
-				seedAgents(t, n, f, agentOf(cursorAgent, "", proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, "cursor"))
-			}
+			seedAgents(t, n, f, agentOf(tc.name, "", proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, tc.name))
 			for _, params := range tc.requests {
+				params["session_id"] = tc.row
 				_, err := request(t, n, "session.modes", params)
 				if refusalCode(err) != proto.CodeModesUnsupported {
 					t.Fatalf("%v: err %v, want %s", params, err, proto.CodeModesUnsupported)
@@ -52,6 +34,21 @@ func TestWorkAgentPaneRefusesModes(t *testing.T) {
 			}
 			if keys := f.trace("pane.send_keys", "pane.send_input"); len(keys) != 0 {
 				t.Fatalf("keys reached the pane: %v", keys)
+			}
+		})
+	}
+}
+
+// An Esc the terminal refused is an error for the caller, not a stop that worked.
+func TestPaneInterruptReportsRefusedKey(t *testing.T) {
+	for kind, row := range map[string]string{agyAgent: agyTestRow, cursorAgent: "cursor-w1-p1", opencodeAgent: "opencode-w1-p1", "gemini": "gemini-w1-p1"} {
+		t.Run(kind, func(t *testing.T) {
+			n, f, home, _ := piHerdrNode(t)
+			seedAgents(t, n, f, agentOf(kind, "", proto.StatusWorking, agyTestPane, "w1:t1", "w1", home, kind))
+			f.reply("pane.send_keys", herdrFail{Code: "internal", Message: "key refused"})
+			res, err := request(t, n, "session.interrupt", map[string]any{"session_id": row})
+			if err == nil || !strings.Contains(err.Error(), "key refused") || len(f.trace("pane.send_keys")) == 0 {
+				t.Fatalf("answer %v, err %v, keys %v", res, err, f.trace("pane.send_keys"))
 			}
 		})
 	}

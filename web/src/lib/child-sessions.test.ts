@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requestRoute } from "./card-focus";
+import { requestRoute } from "./request-route";
 import { childRollup, foldedChildren, foldedState, isFoldedIn, listedKeys, requestHome, requestHomeMachine, runningChildren } from "./child-sessions";
 import { setSideFold } from "./side-fold";
 import type { Interaction, Session } from "./types";
@@ -46,7 +46,7 @@ describe("helpers", () => {
     expect(requestHome({ session_id: "c" })).toBe("c");
     const remoteIx = { id: "ix1", machine_id: "box", session_id: "c", folded_under: "p", folded_under_machine_id: "m", kind: "permission" } as Interaction;
     expect(requestHomeMachine(remoteIx)).toBe("m");
-    expect(requestRoute(remoteIx)).toEqual({ name: "session", mid: "m", sid: "p" });
+    expect(requestRoute(remoteIx)).toEqual({ name: "session", mid: "m", sid: "p", view: "chat" });
   });
   it("runningChildren counts working children", () => {
     expect(runningChildren(row("p", { children: { total: 3, working: 2 } }))).toBe(2);

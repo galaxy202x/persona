@@ -290,7 +290,7 @@ func (v SettingsView) CompactTracked(machine, sid string) bool {
 const (
 	PurposeAgent = dispatchcap.PurposeAgent // the inbox's model 3: the AI twin's own conversation (a launcher)
 	// PurposeTranslate translates mail and short texts (translation, internal/assistant/inboxtranslate).
-	PurposeTranslate = "translate"
+	PurposeTranslate = assistantwire.PurposeTranslate
 	// PurposeCaptureSort is the model use that sorts and tags a capture: Sorting's model until it is given its own.
 	PurposeCaptureSort = "capture.sort"
 	// PurposeInfoTag is the model use that tags: Sorting's model, always.
@@ -542,6 +542,7 @@ type modelsState struct {
 	CacheMu          sync.Mutex                        `json:"-"`
 	CacheAt          map[string]time.Time              `json:"-"`
 	Have             map[string]map[string]bool        `json:"-"` // machine \x00 launcher → its models (ids and what aliases resolve to)
+	partial          map[string]time.Time              // machine \x00 launcher → when a list was last asked for that lacks an extension's models
 	declared         map[string][]string               // machine \x00 launcher → every id the launcher declared (ids, resolved, aliases)
 	aliases          map[string]map[string]string      // machine \x00 launcher → alias id → its resolved id
 	defaults         map[string]string                 // machine \x00 launcher → its default model's resolved or own id
@@ -563,6 +564,7 @@ type modelsState struct {
 	ZshrcRefreshAgain bool                                 `json:"-"` // a directory change or reconnect came during the refresh
 	// ZshrcSync: how each machine's list came in the last time they were asked (设置 › 模型供应商's 各台电脑).
 	ZshrcSync           map[string]LauncherSync `json:"-"`
+	zshrcPartial        map[string]bool
 	zshrcGen            uint64
 	zshrcMissAt         time.Time
 	zshrcMissStore      platform.Store
@@ -604,9 +606,27 @@ func (c *Component) WriteModelRecord(ctx context.Context, id string, revision in
 	return c.writeModelRecordSwitch(ctx, id, revision, b, candidates, setCandidates, nil, false, poolPatch, nil)
 }
 
-// writeModelRecordSwitch is WriteModelRecord that, with setFallbacks set, also updates a launcher purpose's ordered
-// backup chain and, with disable set, switches purpose id off or back on in the same write (writeRecordAndSwitch).
+// writeModelRecordSwitch is writeRecordFields that lets messages waiting for a conversation on the default be tried again when
+// it writes that one.
 func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, fallbacks []assistantwire.PurposeFallbackBinding, setFallbacks bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
+	err := c.writeRecordFields(ctx, id, revision, b, candidates, setCandidates, fallbacks, setFallbacks, poolPatch, disable)
+	if err == nil && id == "assistant" {
+		c.choiceChanged(ctx, "")
+	}
+	return err
+}
+
+// choiceChanged says that what conversation sid runs on was chosen again, or the default (""): messages that wait there may go
+// in now. It doesn't wait, since its callers may hold models.Mu.
+func (c *Component) choiceChanged(ctx context.Context, sid string) {
+	if c.policy != nil {
+		go c.policy.ModelPickChanged(context.WithoutCancel(ctx), sid)
+	}
+}
+
+// writeRecordFields is WriteModelRecord that, with setFallbacks set, also updates a launcher purpose's ordered
+// backup chain and, with disable set, switches purpose id off or back on in the same write (writeRecordAndSwitch).
+func (c *Component) writeRecordFields(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, fallbacks []assistantwire.PurposeFallbackBinding, setFallbacks bool, poolPatch *proto.ExecutionPoolID, disable *bool) error {
 	if err := checkExternalPurpose(b); err != nil {
 		return err
 	}
@@ -785,17 +805,24 @@ func viewAgent(v LauncherView) string {
 }
 
 func (c *Component) ModelProviders(ctx context.Context) []ModelProvider {
-	launchers := c.ZshrcLaunchers(ctx, false)
-	out := c.connectionProviders(ctx, launchers)
-	if p, ok := c.claudeDesktopProvider(ctx, launchers, out); ok {
-		out = append(out, p) // Agents' only (models_desktop.go)
-	}
+	out := c.launcherProviders(ctx)
 	for _, p := range c.voicePlugins(ctx) {
 		models := make([]proto.ProviderModel, len(p.Models))
 		for i, m := range p.Models {
 			models[i] = proto.ProviderModel{ID: m.ID, Name: m.Name}
 		}
 		out = append(out, ModelProvider{ID: "plugin." + p.ID, Name: p.Name, Kind: "plugin", Model: p.Default, Models: models, Status: p.Error})
+	}
+	return out
+}
+
+// launcherProviders are ModelProviders without the voice extensions. Those are asked each time, five seconds for one that
+// hangs, and none of them runs an Agent.
+func (c *Component) launcherProviders(ctx context.Context) []ModelProvider {
+	launchers := c.ZshrcLaunchers(ctx, false)
+	out := c.connectionProviders(ctx, launchers)
+	if p, ok := c.claudeDesktopProvider(ctx, launchers, out); ok {
+		out = append(out, p) // Agents' only (models_desktop.go)
 	}
 	return out
 }

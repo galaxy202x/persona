@@ -255,8 +255,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		return nil, err
 	}
 	runs := n.codexOwnEffort(ctx, argv, codexPaneEnv(launch), cwd, execution)
-	reason := n.readonlyReportsReasonOn(runtime.GOOS, launcher, argv, mode)
-	if reason != "" && codexModeIsReadOnly(mode) {
+	readOnly := codexModeIsReadOnly(mode) || execution.EnforceReadonly
+	reason := n.readonlyReportsReasonOn(runtime.GOOS, launcher, argv, mode, execution.EnforceReadonly)
+	if reason != "" && readOnly {
 		n.logf("codex %s: local read-only reporting channel unavailable: %s", launcher, reason)
 	}
 	localReports := !execution.Visitor && reason == ""
@@ -283,7 +284,7 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	// thread prepared on the shared daemon.
 	if execution.Visitor || execution.CodexEffortFallback == proto.CodexFallbackAnnounced {
 		runs.Effort = execution.Effort
-	} else if !hookActive && !(runtime.GOOS == "windows" && codexModeIsReadOnly(mode) && !remote) && (clearingSession(ctx) != nil || execution.CompactHandoffID != "" || shouldPrepareCodexThread(argv, cwd, runs, dedicatedInstructions)) {
+	} else if !hookActive && !(runtime.GOOS == "windows" && readOnly && !remote) && (clearingSession(ctx) != nil || execution.CompactHandoffID != "" || shouldPrepareCodexThread(argv, cwd, runs, dedicatedInstructions)) {
 		var err error
 		prepared, err = n.prepareCodexEffort(ctx, launch, argv, cwd, execution, reportToken)
 		if err != nil {
@@ -368,12 +369,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	}
 	pane := created.Pane.String()
 	n.mu.Lock()
-	if n.codexStarting == nil {
-		n.codexStarting = map[string]bool{}
-	}
-	n.codexStarting[pane] = true // no guessing a thread for it meanwhile (setAgentsAt)
+	opening := n.panes.MarkStarting(pane) // no guessing a thread for it meanwhile (setAgentsAt)
 	n.mu.Unlock()
-	defer func() { n.mu.Lock(); delete(n.codexStarting, pane); n.mu.Unlock() }()
+	defer func() { n.mu.Lock(); n.panes.EndStarting(opening); n.mu.Unlock() }()
 	began := time.Now()
 	if err := n.settleShell(ctx, pane); err != nil { // the fresh shell at rest first (shellsettle.go, #2570)
 		return nil, n.startTabFailed(ctx, launch, created, ws, anchor, err)
@@ -407,7 +405,12 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	if err != nil {
 		shown, _ := n.readPane(ctx, pane, "recent-unwrapped", 30)
 		if strings.TrimSpace(shown) == "" { // a screen Codex draws from the top of a tall pane: the bottom rows are blank
-			shown, _ = n.readPane(ctx, pane, "visible", 30)
+			shown, _ = n.readPane(ctx, pane, "visible", screen.DialogLines)
+		} else if isCodexHooksReviewRefusal(err) && !screen.CodexHooksReview(shown) {
+			// A tall pane whose footer sits near the bottom leaves recent-unwrapped non-empty with only the footer.
+			if vis, visErr := n.readPane(ctx, pane, "visible", screen.DialogLines); visErr == nil && strings.TrimSpace(vis) != "" {
+				shown = vis
+			}
 		}
 		// Preserve the self-deleting start script and the pane at the failure before cleanup can close it (#21297).
 		scriptName, scriptContent := typed.preserveScript()
@@ -424,55 +427,22 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 			// A switch's message (engine_switch.go) may be in the Codex the line started: no other start may get it too.
 			return nil, unconfirmedStart(fmt.Errorf("%v\n%s", err, lastLines(shown, 12)))
 		}
-		start := codexAbandonedStart{launch: launch, created: created, workspace: ws}
 		var cleanupErr error
-		verifiedBackendClose := false
 		// A pane it did not open (a switch from Claude Code, engine_switch.go) is the user's terminal and is never
 		// closed: the switch quits what the start left in it (clearPane).
 		if adoptedPane(ctx) == nil {
+			start := codexAbandonedStart{launch: launch, created: created, workspace: ws}
 			if prepared == nil {
 				identify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 				start.session = n.failedCodexSession(identify, pane, began)
 				cancel()
 			}
-			_, isOrca := launch.(*orcaHost)
-			if b := localws.LaunchFrom(ctx); b != nil && b.Fresh() && isOrca {
-				verifiedBackendClose = n.closeRejectedBackendTab(ctx, launch, created, ws)
-			}
-			cleanupErr = n.closeFailedCodexStart(ctx, start)
-			if cleanupErr == nil {
-				if !isOrca {
-					verifiedBackendClose = true
-				}
-			} else {
-				verifiedBackendClose = false
-			}
-		}
-		if prepared != nil && (cleanupErr != nil || adoptedPane(ctx) != nil) {
-			prepared.path = "" // the pane may still be using it
-		}
-		if adoptedPane(ctx) == nil && cleanupErr == nil {
-			rejectedID := start.session
-			if prepared != nil {
-				rejectedID = prepared.public
-				prepared.discard()
+			if cleanupErr = n.dropCodexStart(ctx, key, start, prepared); cleanupErr == nil {
 				prepared = nil
 			}
-			if verifiedBackendClose {
-				if b := localws.LaunchFrom(ctx); b != nil {
-					if clearErr := b.ClearConfirmedClosedLaunch(rejectedID); clearErr != nil {
-						n.logf("codex failed start pane %s: clear backend launch: %v", pane, clearErr)
-					}
-				}
-			}
 		}
-		if cleanupErr != nil {
-			n.mu.Lock()
-			if n.codexAbandoned == nil {
-				n.codexAbandoned = map[string][]codexAbandonedStart{}
-			}
-			n.codexAbandoned[key] = append(n.codexAbandoned[key], start)
-			n.mu.Unlock()
+		if prepared != nil {
+			prepared.path = "" // the pane may still be using it
 		}
 		message := fmt.Sprintf("%v\n%s", err, lastLines(shown, 12))
 		var coded *rpc.Error
@@ -492,6 +462,9 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 	if waiting && prepared == nil {
 		s := n.openCodexWait(ctx, pane, cwd, launcher, mode, execution, began, reportToken)
 		keep, reportKeep = true, true
+		if readOnly && !execution.Visitor && readonlyreport.SupportedPlatform(runtime.GOOS) {
+			readonlyreport.RecordStartChannel(ctx, reportToken != "" && n.readonlyRegistry().Verified(reportToken))
+		}
 		return s, nil
 	}
 	if prepared != nil {
@@ -539,11 +512,17 @@ func (n *Node) startCodex(ctx context.Context, launch host.Launcher, cwd, launch
 		}
 		if prompt != "" {
 			if err := prepared.sendFirst(ctx, prompt, startedAt); err != nil {
-				return nil, err
+				return nil, n.firstMessageFailed(ctx, key, codexAbandonedStart{launch: launch, created: created, workspace: ws, session: prepared.public, thread: prepared}, prepared, err)
 			}
 		}
 		// Commit the grant only after every prepared-start check and first send succeeds; failures revoke.
 		reportKeep = reportToken != ""
+		if reportKeep {
+			n.readonlyRegistry().MarkVerified(reportToken)
+		}
+	}
+	if readOnly && !execution.Visitor && readonlyreport.SupportedPlatform(runtime.GOOS) {
+		readonlyreport.RecordStartChannel(ctx, reportKeep && (prepared != nil || n.readonlyRegistry().Verified(reportToken)))
 	}
 	a := n.codexStartAgent(ctx, id, pane, cwd, proto.StatusWorking)
 	s := n.sessionFor(id, a)
@@ -598,31 +577,12 @@ func (n *Node) codexScriptProgram(path string) (string, string, bool) {
 func (n *Node) claimCodexThread(pane, id string) bool {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if !n.codexThreadAvailableLocked(pane, id, n.panes) {
-		return false
-	}
-	if n.codexClaims == nil {
-		n.codexClaims = map[string]string{}
-	}
-	n.codexClaims[id] = pane
-	return true
-}
-
-// codexThreadAvailableLocked checks both the caller's bindings and a start that has claimed the thread but has
-// yet to bind its pane. The caller holds n.mu through the claim or binding.
-func (n *Node) codexThreadAvailableLocked(pane, id string, bindings map[string]string) bool {
-	for p, bound := range bindings {
-		if bound == id && p != pane {
-			return false
-		}
-	}
-	owner, claimed := n.codexClaims[id]
-	return !claimed || owner == pane
+	return n.panes.Claim(pane, id)
 }
 
 func (n *Node) unclaimCodexThread(id string) {
 	n.mu.Lock()
-	delete(n.codexClaims, id)
+	n.panes.Unclaim(id)
 	n.mu.Unlock()
 }
 
@@ -657,7 +617,8 @@ func (n *Node) waitCodexThread(ctx context.Context, pane, cwd, prompt string, be
 			agent, err := n.paneAgent(ctx, pane)
 			return err == nil && agent != nil && agent.Agent == "codex"
 		},
-		SignInError: codexNotLoggedIn(),
+		SignInError:      codexNotLoggedIn(),
+		HooksReviewError: codexHooksReview(ctx),
 		StallError: func(message string) error {
 			return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: message}
 		},
@@ -686,6 +647,20 @@ func codexTrustKeys(text string) []string { return codexstart.TrustKeys(text) }
 // start.
 func codexNotLoggedIn() error {
 	return refusal(proto.CodeCodexNotLoggedIn, i18n.T(i18n.Default, "node-codex-start.not_logged_in"), nil)
+}
+
+const codexHooksReviewReason = "hooks_review"
+
+// codexHooksReview is the refusal of a fresh start paused on Codex's native
+// "Hooks need review" prompt before the composer. Persona never trusts or
+// skips hooks on the user's behalf.
+func codexHooksReview(ctx context.Context) error {
+	return refusal(proto.CodeAgentStartStalled, i18n.T(i18n.From(ctx), "node-codex-start.hooks_review"), map[string]any{"reason": codexHooksReviewReason})
+}
+
+func isCodexHooksReviewRefusal(err error) bool {
+	var coded *rpc.Error
+	return errors.As(err, &coded) && coded.Code == proto.CodeAgentStartStalled && rawMap(coded.Data)["reason"] == codexHooksReviewReason
 }
 
 // codexThreadStart is when a rollout's thread began (its session_meta) and the text of its first user message ("" when

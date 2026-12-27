@@ -8,7 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ViewSections } from "../../views/extensions/ViewBody";
 import { INERT } from "../../views/extensions/view-sections-lazy";
-import { resolvePageBindings } from "../view-expr";
+import { resolvePageBindings } from "../view-expr-data";
 import type { UIView } from "../extension-ui";
 import type { View } from "../extension-wire";
 import {

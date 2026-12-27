@@ -57,6 +57,43 @@ test("malformed, oversized and rate-limited responses fail without caching", asy
   assert.equal(bodyless404.status().state, "ok");
 });
 
+test("assistant tools enforce the requested result limit when upstream overreturns", async () => {
+  const fixture = new Fixture();
+  fixture.put("/advancedsearch.php?q=%28synthetic%29&fl=identifier%2Ctitle%2Ccreator%2Cyear%2Cmediatype%2Cdownloads%2Cdescription&rows=1&page=1&output=json", response);
+  const text = await callTool(make(fixture), "archive_search", { query: "synthetic", limit: 1 });
+  assert.match(text, /Pride and Prejudice/);
+  assert.doesNotMatch(text, /Example recording/);
+});
+
+async function outcomeWithin(promise: Promise<unknown>, milliseconds = 150): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise.then(() => "resolved", error => error instanceof ReadError ? error.code : "other"),
+      new Promise<string>(resolve => { timer = setTimeout(() => resolve("pending"), milliseconds); }),
+    ]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
+test("error response body cancellation cannot leave search pending", async () => {
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("{}")); controller.close(); },
+    cancel() { return new Promise<void>(() => {}); },
+  });
+  const service = new Archive((async () => new Response(body, { status: 503 })) as unknown as Fixture["fetch"], {}, { limits: { gap: 0, request: 10 }, locale: "en" });
+  assert.equal(await outcomeWithin(service.search("synthetic")), "http");
+});
+
+test("oversized response body cancellation cannot leave search pending", async () => {
+  let sent = false;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) { if (!sent) { sent = true; controller.enqueue(new Uint8Array(64)); } },
+    cancel() { return new Promise<void>(() => {}); },
+  });
+  const service = new Archive((async () => new Response(body, { status: 200 })) as unknown as Fixture["fetch"], {}, { limits: { gap: 0, request: 10, response: 32 }, locale: "en" });
+  assert.equal(await outcomeWithin(service.search("synthetic")), "bad_answer");
+});
+
 test("cancellation and deadline propagate through fetch and remove pending work", async () => {
   const fixture = new Fixture(); fixture.put(path, response, { delay: 1000 });
   const service = make(fixture), controller = new AbortController();

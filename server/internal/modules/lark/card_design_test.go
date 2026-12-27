@@ -450,8 +450,9 @@ func TestSensitiveFallbackError(t *testing.T) {
 		fallback, wants error
 	}{{"refused before send", fmt.Errorf("post: %w", refused), refused}, {"failed in flight", timeout, audit}} {
 		t.Run(c.name, func(t *testing.T) {
-			h := &postScriptHost{Host: newTestService(t, newFakeHub()), errs: []error{audit, c.fallback}}
-			_, err := core{h: h, t: &turns{h: h}}.botPostTo(t.Context(), feishuTarget{}, "", botcard.NewCard("t", botcard.Red, "t"), "t", "")
+			svc := newTestService(t, newFakeHub())
+			h := &postScriptHost{Host: svc, errs: []error{audit, c.fallback}}
+			_, err := core{h: host{h, given(svc)}, t: &turns{h: host{h, given(svc)}}}.botPostTo(t.Context(), feishuTarget{}, "", botcard.NewCard("t", botcard.Red, "t"), "t", "")
 			if !errors.Is(err, c.wants) {
 				t.Fatalf("botPostTo error = %v, want %v", err, c.wants)
 			}

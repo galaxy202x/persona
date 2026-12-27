@@ -61,6 +61,10 @@ func proxyDialer(proxy func(*http.Request) (*url.URL, error)) DialFunc {
 // errProxyForbidden; 502 and 503 (the proxy could not reach the address) errProxyRefused; 504 errProxyTimeout; any
 // other answer (407, 400, 405, ...) is the proxy's own failure, errProxyUnusable, which says nothing of the host.
 func connectVia(ctx context.Context, d *net.Dialer, pu *url.URL, addr string) (net.Conn, error) {
+	return connectViaTLS(ctx, d, pu, addr, nil)
+}
+
+func connectViaTLS(ctx context.Context, d *net.Dialer, pu *url.URL, addr string, baseTLS *tls.Config) (net.Conn, error) {
 	if pu.Scheme != "http" && pu.Scheme != "https" || pu.Hostname() == "" {
 		return nil, errProxyUnusable
 	}
@@ -72,14 +76,16 @@ func connectVia(ctx context.Context, d *net.Dialer, pu *url.URL, addr string) (n
 			phost = net.JoinHostPort(pu.Hostname(), "80")
 		}
 	}
-	conn, err := d.DialContext(ctx, "tcp", phost)
+	raw, err := d.DialContext(ctx, "tcp", phost)
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		return nil, errProxyUnusable
 	}
-	stop := context.AfterFunc(ctx, func() { conn.Close() })
+	conn := raw
+	// Capture the immutable raw connection so AfterFunc never races with conn = tc below.
+	stop := context.AfterFunc(ctx, func() { raw.Close() })
 	fail := func(e error) (net.Conn, error) {
 		stop()
 		conn.Close()
@@ -89,7 +95,17 @@ func connectVia(ctx context.Context, d *net.Dialer, pu *url.URL, addr string) (n
 		return nil, e
 	}
 	if pu.Scheme == "https" {
-		tc := tls.Client(conn, &tls.Config{ServerName: pu.Hostname(), MinVersion: tls.VersionTLS12})
+		var tlsCfg *tls.Config
+		if baseTLS != nil {
+			tlsCfg = baseTLS.Clone()
+			tlsCfg.ServerName = pu.Hostname()
+			if tlsCfg.MinVersion < tls.VersionTLS12 {
+				tlsCfg.MinVersion = tls.VersionTLS12
+			}
+		} else {
+			tlsCfg = &tls.Config{ServerName: pu.Hostname(), MinVersion: tls.VersionTLS12}
+		}
+		tc := tls.Client(conn, tlsCfg)
 		if err := tc.HandshakeContext(ctx); err != nil {
 			return fail(errProxyUnusable)
 		}

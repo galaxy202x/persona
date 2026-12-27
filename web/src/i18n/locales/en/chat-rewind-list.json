@@ -39,6 +39,7 @@
   "relayed_one": "That includes {count} message from another conversation.",
   "relayed_other": "That includes {count} messages from another conversation.",
   "not_sent_again": "Messages already delivered are not sent again.",
+  "told_again": "Nothing is sent again as it was. Tasks that still need attention are brought up once more, in short, and other chats see that their message was rewound.",
   "not_undone": "What was already done is not undone: messages sent, task decisions and file changes stay.",
   "working": "{name} is working. It stops first.",
   "waiting_one": "{count} waiting message stays queued and is sent after.",

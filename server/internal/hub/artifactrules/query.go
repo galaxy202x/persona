@@ -54,12 +54,36 @@ func ParseStateList(q url.Values) (db.ArtifactStateListOptions, bool) {
 
 // ParseIfMatch reads an optional If-Match: "<rev>" (or a bare number); 0 means "only if absent".
 func ParseIfMatch(r *http.Request) (*int64, bool) {
-	raw := strings.TrimSpace(r.Header.Get("If-Match"))
+	vals := r.Header.Values("If-Match")
+	if len(vals) > 1 {
+		return nil, false
+	}
+	if len(vals) == 0 {
+		return nil, true
+	}
+	raw := strings.TrimSpace(vals[0])
 	if raw == "" {
 		return nil, true
 	}
-	raw = strings.TrimPrefix(raw, "W/")
-	raw = strings.TrimSuffix(strings.TrimPrefix(raw, `"`), `"`)
+	if rest, weak := strings.CutPrefix(raw, "W/"); weak {
+		if len(rest) < 2 || rest[0] != '"' || rest[len(rest)-1] != '"' {
+			return nil, false
+		}
+		raw = rest[1 : len(rest)-1]
+	} else if strings.HasPrefix(raw, `"`) || strings.HasSuffix(raw, `"`) {
+		if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+			return nil, false
+		}
+		raw = raw[1 : len(raw)-1]
+	}
+	if raw == "" {
+		return nil, false
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return nil, false
+		}
+	}
 	n, err := strconv.ParseInt(raw, 10, 64)
 	if err != nil || n < 0 {
 		return nil, false

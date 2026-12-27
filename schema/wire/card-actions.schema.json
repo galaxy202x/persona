@@ -39,7 +39,8 @@
       "type": "object",
       "properties": {
         "card_class": {"$ref": "#/$defs/PendingCardClass"},
-        "actions": {"type": "array", "items": {"$ref": "#/$defs/PendingCardAction"}, "description": "The card's secondary actions in the order a client draws them; one not listed is not offered. Absent: none, or a hub before #24104."}
+        "actions": {"type": "array", "items": {"$ref": "#/$defs/PendingCardAction"}, "description": "The card's secondary actions in the order a client draws them; one not listed is not offered. Absent: none, or a hub before #24104."},
+        "requires_review": {"type": "boolean", "description": "The manager requires the owner to open the complete card before Allow is offered. Absent or false: quick Allow paths keep their existing behavior."}
       }
     }
   }

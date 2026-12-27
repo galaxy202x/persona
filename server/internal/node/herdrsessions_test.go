@@ -20,7 +20,6 @@ func testHerdrNode(dir string) *Node {
 		home:   dir,
 		logger: log.New(io.Discard, "", 0),
 		agents: map[string]host.Agent{},
-		panes:  map[string]string{},
 		hooks:  newHookTurns(),
 		cdirs:  newClaudeDirs(),
 		state:  newState(),

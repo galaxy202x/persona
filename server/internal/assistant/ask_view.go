@@ -35,14 +35,7 @@ func (s *Service) ixRoute(ctx context.Context, ix proto.Interaction) assistantwi
 // ixSensitive protects automatic broadcasts when a card is sensitive or its supporting content cannot be tagged in full.
 func (s *Service) ixSensitive(ctx context.Context, ix proto.Interaction) bool {
 	text := interactionText(ix)
-	return ((len(ix.ContextView) > 0 || ix.HasQuestionBody()) && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redact
-}
-
-// ixState is the core's live record of interaction id: ended (interaction.ended came, maybe while its card was
-// being sent) and pending (it is up now).
-func (s *Service) ixState(id string) (ended, pending bool) {
-	_, pending = s.pendingIx(id)
-	return s.interactionEnded(id), pending
+	return ((len(ix.ContextView) > 0 || ix.HasQuestionBody()) && infoTagClip(text) != text) || s.exitPolicy(ctx, text, ix.SessionID, s.ixSpace(ctx, ix)).Redacts()
 }
 
 func (s *Service) interactionRuns(ix proto.Interaction) (private, topic *channel.Run) {

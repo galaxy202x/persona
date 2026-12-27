@@ -343,6 +343,15 @@ func chatRegionDecls() []regionDecl {
 		},
 		{
 			id: MessageProcessBlocks, domain: "chat", countRule: CountRuleNone,
+			orderGroups: [][]assistantwire.UIPlacementID{
+				{
+					"core/message.thinking-block",
+					"core/message.work-steps",
+					"core/message.answer-body",
+					"core/message.turn-sources",
+					"core/message.turn-changes",
+				},
+			},
 			entries: []entryDecl{
 				hostedEntry(MessageBackgroundActivity, hidden, "web", "ios", "macos", "android", "harmony"),
 				hostedEntry("core/message.thinking-block", pinned, "web", "ios"),

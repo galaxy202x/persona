@@ -103,7 +103,7 @@ vi.mock("../../../lib/api", async (load) => ({
 
 import { TerminalFeed } from "./feed";
 import { api } from "../../../lib/api";
-import { TERMINAL_LOCAL_OUTPUT_KEY, writeTerminalLocalOutput } from "../../../lib/labs";
+import { TERMINAL_LOCAL_OUTPUT_KEY, writeTerminalLocalOutput } from "../../../lib/terminal-output-preference";
 import { t } from "../../../i18n";
 
 const TICK_MS = 250;

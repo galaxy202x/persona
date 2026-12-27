@@ -8,7 +8,8 @@ import { noteConversation, ownerHeaders, stampedHeaders } from "./manager-choice
 import { navigate } from "./router";
 import { getState, refreshAssistant } from "./store";
 import type { AssistantInfo } from "./types";
-import { adoptConversation, noteSent, outboxKey, sendToSession, type OutboxImage } from "./outbox";
+import { outboxKey, type OutboxImage } from "./outbox";
+import { adoptConversation, noteSent, sendToSession } from "./outbox-ask";
 
 function sendToMain(mid: string, sid: string, text: string, owner: string | undefined, images?: OutboxImage[]): Promise<boolean> {
   navigate(conversationPage(sid, mid, owner));

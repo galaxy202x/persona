@@ -254,6 +254,7 @@ POST /api/v1/machines/{mid}/worktree/create
 POST /api/v1/machines/{mid}/worktree/delete
 POST /api/v1/machines/{mid}/worktree/prepare
 POST /api/v1/machines/{mid}/worktree/preset
+POST /api/v1/machines/{mid}/worktree/project-groups
 POST /api/v1/machines/{mid}/worktree/remove
 POST /api/v1/machines/{mid}/worktree/rename
 POST /api/v1/machines/{mid}/worktree/source
@@ -280,6 +281,7 @@ POST /api/v1/sessions/{mid}/{sid}/messages
 POST /api/v1/sessions/{mid}/{sid}/modes
 POST /api/v1/sessions/{mid}/{sid}/queue
 POST /api/v1/sessions/{mid}/{sid}/queue/send-now
+POST /api/v1/sessions/{mid}/{sid}/queue/withdraw
 POST /api/v1/sessions/{mid}/{sid}/rename
 POST /api/v1/sessions/{mid}/{sid}/restore-model # a relay to the node (session.restore_model, #2528)
 POST /api/v1/sessions/{mid}/{sid}/rewind

@@ -1,6 +1,7 @@
 package liveness_test
 
 import (
+	"math"
 	"sync"
 	"testing"
 	"time"
@@ -389,6 +390,90 @@ func TestMonitorSleepGapImmunityAndWakeGrace(t *testing.T) {
 			t.Fatalf("recovery after VM pause must cap stall at pre-pause sample (15s), got %+v", tr)
 		}
 	})
+
+	t.Run("multi-step recovery after VM pause excludes pause duration from falseAliveDuration", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(2).
+			WithRecoverSuccesses(2).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(10 * time.Second).
+			WithClock(clk.now))
+
+		clk.advance(15 * time.Second)
+		m.RecordFailure() // stallStart = 16s
+		clk.advance(15 * time.Second)
+		trQ := m.RecordFailure() // quarantined at 31s (stall = 15s)
+		if !trQ.ActionQuarantine() || trQ.To() != liveness.StateQuarantined {
+			t.Fatalf("expected quarantine, got %+v", trQ)
+		}
+
+		// VM pauses 2 hours; first post-wake probe succeeds and enters recovering.
+		clk.advance(2 * time.Hour)
+		tr1 := m.RecordSuccess()
+		if !tr1.SleepGap() || tr1.Recovered() || tr1.To() != liveness.StateRecovering {
+			t.Fatalf("expected recovering with sleepGap, got %+v", tr1)
+		}
+		if snap := m.Snapshot(); snap.FalseAliveDuration() != 15*time.Second {
+			t.Fatalf("snapshot after wake must exclude 2h pause (want 15s), got %v", snap.FalseAliveDuration())
+		}
+
+		// Second post-wake probe succeeds 15s later and completes recovery.
+		clk.advance(15 * time.Second)
+		tr2 := m.RecordSuccess()
+		if !tr2.Recovered() || tr2.To() != liveness.StateHealthy {
+			t.Fatalf("expected recovery to healthy, got %+v", tr2)
+		}
+		if tr2.StallDuration() != 30*time.Second || tr2.FalseAliveDuration() != 30*time.Second {
+			t.Fatalf("multi-step recovery must exclude 2h pause (want 30s), got stall=%v falseAlive=%v", tr2.StallDuration(), tr2.FalseAliveDuration())
+		}
+		if snap := m.Snapshot(); snap.LastStallDuration() != 30*time.Second || snap.TotalFalseAliveDuration() != 30*time.Second {
+			t.Fatalf("totals must exclude 2h pause (want 30s), got %+v", snap)
+		}
+	})
+
+	t.Run("sleep gap during RecordFailure or RecordSkipped while quarantined excludes pause duration", func(t *testing.T) {
+		for _, kind := range []string{"failure", "skipped"} {
+			t.Run(kind, func(t *testing.T) {
+				clk := newFakeClock()
+				m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+					WithMode(liveness.ModeEnforce).
+					WithThreshold(2).
+					WithRecoverSuccesses(2).
+					WithExpectedMax(20 * time.Second).
+					WithSleepGapThreshold(10 * time.Second).
+					WithWakeGrace(30 * time.Second).
+					WithClock(clk.now))
+
+				clk.advance(15 * time.Second)
+				m.RecordFailure()
+				clk.advance(15 * time.Second)
+				m.RecordFailure() // quarantined with 15s elapsed stall
+
+				clk.advance(2 * time.Hour)
+				if kind == "failure" {
+					tr := m.RecordFailure()
+					if !tr.SleepGap() || tr.To() != liveness.StateQuarantined {
+						t.Fatalf("expected quarantined sleepGap on failure, got %+v", tr)
+					}
+				} else {
+					m.RecordSkipped()
+				}
+				if snap := m.Snapshot(); snap.FalseAliveDuration() != 15*time.Second {
+					t.Fatalf("post-wake snapshot must exclude 2h pause (want 15s), got %v", snap.FalseAliveDuration())
+				}
+
+				clk.advance(15 * time.Second)
+				m.RecordSuccess()
+				clk.advance(15 * time.Second)
+				trRec := m.RecordSuccess()
+				if !trRec.Recovered() || trRec.StallDuration() != 45*time.Second || trRec.FalseAliveDuration() != 45*time.Second {
+					t.Fatalf("recovery after post-wake %s must exclude 2h pause (want 45s), got %+v", kind, trRec)
+				}
+			})
+		}
+	})
 }
 
 func TestMonitorLongInferenceResponsiveStaysHealthyAndConcurrentRace(t *testing.T) {
@@ -431,4 +516,159 @@ func TestMonitorLongInferenceResponsiveStaysHealthyAndConcurrentRace(t *testing.
 		}()
 	}
 	wg.Wait()
+}
+
+func TestMonitorCallSpanSleepGapPreservesPreCallStall(t *testing.T) {
+	t.Run("success recovery preserves inter-probe stall before paused call", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(1).
+			WithRecoverSuccesses(1).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(15 * time.Second).
+			WithClock(clk.now))
+
+		if tr := m.RecordFailure(); tr.To() != liveness.StateQuarantined {
+			t.Fatalf("expected quarantine, got %+v", tr)
+		}
+		// 10s of genuine stall before the next probe starts.
+		clk.advance(10 * time.Second)
+		started := m.Now()
+		// 22s pause during a 5s probe: prev->now is 32s (<= 20s+15s), started->now is 22s (> 5s+15s).
+		clk.advance(22 * time.Second)
+
+		tr := m.RecordSuccessSince(started, 5*time.Second)
+		if !tr.SleepGap() || !tr.Recovered() {
+			t.Fatalf("expected sleep-gap recovery, got %+v", tr)
+		}
+		if tr.StallDuration() != 10*time.Second || tr.FalseAliveDuration() != 10*time.Second {
+			t.Fatalf("pre-call stall time must be preserved (want 10s), got stall=%v falseAlive=%v",
+				tr.StallDuration(), tr.FalseAliveDuration())
+		}
+		if snap := m.Snapshot(); snap.LastStallDuration() != 10*time.Second || snap.TotalFalseAliveDuration() != 10*time.Second {
+			t.Fatalf("snapshot totals must preserve pre-call 10s, got last=%v total=%v",
+				snap.LastStallDuration(), snap.TotalFalseAliveDuration())
+		}
+	})
+
+	t.Run("failure call-span sleep gap preserves inter-probe stall into later recovery", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(1).
+			WithRecoverSuccesses(1).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(15 * time.Second).
+			WithWakeGrace(15 * time.Second).
+			WithClock(clk.now))
+
+		if tr := m.RecordFailure(); tr.To() != liveness.StateQuarantined {
+			t.Fatalf("expected quarantine, got %+v", tr)
+		}
+		clk.advance(10 * time.Second)
+		started := m.Now()
+		clk.advance(22 * time.Second)
+
+		trGap := m.RecordFailureSince(started, 5*time.Second)
+		if !trGap.SleepGap() || trGap.To() != liveness.StateQuarantined {
+			t.Fatalf("expected forgiven call-span sleep gap in quarantine, got %+v", trGap)
+		}
+		// 5s of additional post-wake stall before recovery -> total 15s (10s pre-call + 5s post-wake).
+		clk.advance(5 * time.Second)
+		trRec := m.RecordSuccess()
+		if !trRec.Recovered() || trRec.StallDuration() != 15*time.Second || trRec.FalseAliveDuration() != 15*time.Second {
+			t.Fatalf("expected 15s stall (10s pre-call + 5s post-wake), got %+v", trRec)
+		}
+	})
+
+	t.Run("long sleep during probe call still preserves pre-call inter-probe stall", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(1).
+			WithRecoverSuccesses(1).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(15 * time.Second).
+			WithClock(clk.now))
+
+		m.RecordFailure()
+		clk.advance(10 * time.Second)
+		started := m.Now()
+		clk.advance(2 * time.Hour)
+
+		tr := m.RecordSuccessSince(started, 5*time.Second)
+		if !tr.SleepGap() || !tr.Recovered() || tr.StallDuration() != 10*time.Second || tr.FalseAliveDuration() != 10*time.Second {
+			t.Fatalf("expected 10s pre-call stall preserved across 2h in-call sleep, got %+v", tr)
+		}
+	})
+
+	t.Run("sleep before probe start still excludes pre-call sleep span", func(t *testing.T) {
+		clk := newFakeClock()
+		m := liveness.NewMonitor(liveness.DefaultMonitorConfig().
+			WithMode(liveness.ModeEnforce).
+			WithThreshold(1).
+			WithRecoverSuccesses(1).
+			WithExpectedMax(20 * time.Second).
+			WithSleepGapThreshold(15 * time.Second).
+			WithClock(clk.now))
+
+		m.RecordFailure()
+		clk.advance(2 * time.Hour)
+		started := m.Now()
+		clk.advance(time.Second)
+
+		tr := m.RecordSuccessSince(started, 5*time.Second)
+		if !tr.SleepGap() || !tr.Recovered() || tr.StallDuration() != 0 || tr.FalseAliveDuration() != 0 {
+			t.Fatalf("expected 0s stall when 2h sleep happened before probe started, got %+v", tr)
+		}
+	})
+}
+
+func TestRestartTrackerBackwardClockAndBackoffBounds(t *testing.T) {
+	cfg := liveness.DefaultRestartConfig().
+		WithBackoff(10*time.Second, 5*time.Second, time.Minute).
+		WithOOMBackoff(30*time.Second, 2*time.Minute).
+		WithCrashWindow(10*time.Minute).
+		WithBreakers(3, 3)
+
+	var rt liveness.RestartTracker
+	t0 := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	// Record two OOM exits, then step wall clock backward 1 hour: future-dated exits must be pruned
+	// rather than stranding the window and tripping the breaker on the very next exit.
+	rt.RecordExit(t0, 5*time.Minute, true, "SIGKILL", cfg)
+	rt.RecordExit(t0.Add(time.Minute), 5*time.Minute, true, "SIGKILL", cfg)
+	dBack := rt.RecordExit(t0.Add(-time.Hour), 5*time.Minute, true, "SIGKILL", cfg)
+	if dBack.Paused() || dBack.OOMKills() != 1 {
+		t.Fatalf("backward clock step retained future OOM exits: %+v", dBack)
+	}
+
+	// Same check for rapid non-OOM crashes + clamping restartFirst to restartLast.
+	rt.Reset()
+	c1 := rt.RecordExit(t0, 5*time.Second, false, "", cfg)
+	if c1.Again() != 5*time.Second {
+		t.Fatalf("restartFirst > restartLast: Again() = %v, want 5s", c1.Again())
+	}
+	rt.RecordExit(t0.Add(time.Minute), 5*time.Second, false, "", cfg)
+	cBack := rt.RecordExit(t0.Add(-time.Hour), 5*time.Second, false, "", cfg)
+	if cBack.Paused() || cBack.RecentCrashes() != 1 {
+		t.Fatalf("backward clock step retained future rapid crashes: %+v", cBack)
+	}
+	// After a healthy run (ran >= ranAWhile), wait reset must still clamp to restartLast.
+	cHealthy := rt.RecordExit(t0.Add(-58*time.Minute), 2*time.Minute, false, "", cfg)
+	if cHealthy.Again() != 5*time.Second {
+		t.Fatalf("healthy reset Again() = %v, want 5s", cHealthy.Again())
+	}
+
+	// Doubling near math.MaxInt64 must saturate at restartLast instead of overflowing negative.
+	bigCfg := liveness.DefaultRestartConfig().
+		WithBackoff(1<<62, math.MaxInt64, time.Minute).
+		WithBreakers(0, 0)
+	var bigRT liveness.RestartTracker
+	_ = bigRT.RecordExit(t0, time.Second, false, "", bigCfg)
+	dOverflow := bigRT.RecordExit(t0.Add(time.Second), time.Second, false, "", bigCfg)
+	if dOverflow.Again() != math.MaxInt64 {
+		t.Fatalf("large backoff doubling = %v, want math.MaxInt64", dOverflow.Again())
+	}
 }

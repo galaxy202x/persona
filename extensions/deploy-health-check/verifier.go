@@ -8,31 +8,46 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const (
-	extensionID      = "deploy-health-check"
-	extensionVersion = "0.1.0"
-	contributionID   = "http-health"
-	maxResponseBytes = 64 << 10
+	extensionID           = "deploy-health-check"
+	contributionID        = "http-health"
+	maxResponseBytes      = 64 << 10
+	maxEnvBytes           = 64
+	maxRepoBytes          = 512
+	maxVersionRunes       = 128
+	reservedLocalHubEnv   = "local_hub"
+	defaultRequestTimeout = 8 * time.Second
 )
 
 // target maps a repository+environment to an HTTPS health endpoint returning JSON {"commit": "...", "version": "..."}.
 type target struct {
 	EndpointURL string `json:"endpoint_url"`
 	TargetURL   string `json:"target_url,omitempty"`
+}
+
+type targetID struct {
+	env  string
+	repo string
 }
 
 // config configures the reference verifier's single endpoint target (matching manifest.json configuration).
@@ -50,41 +65,77 @@ type healthPayload struct {
 
 // Verifier performs read-only HTTP health checks against configured targets.
 type Verifier struct {
-	mu      sync.RWMutex
-	targets map[string]target
-	client  *http.Client
-	now     func() time.Time
+	mu              sync.RWMutex
+	targets         map[targetID]target
+	client          *http.Client
+	usesSafeDial    bool
+	fallbackTimeout time.Duration
+	now             func() time.Time
+	lookupIP        func(ctx context.Context, host string) ([]netip.Addr, error)
+	dialRaw         func(ctx context.Context, network, addr string) (net.Conn, error)
+	proxyFunc       func(*http.Request) (*url.URL, error)
 }
 
-func normalizeEnv(raw string) string {
-	return strings.ToLower(strings.TrimSpace(raw))
-}
-
-func normalizeRepo(raw string) string {
-	raw = strings.TrimSpace(raw)
-	host, rest, ok := strings.Cut(raw, "/")
-	if !ok {
-		return raw
+func normalizeEnv(raw string) (string, bool) {
+	if !utf8.ValidString(raw) || containsControl(raw) {
+		return "", false
 	}
-	return strings.ToLower(host) + "/" + rest
-}
-
-func targetKey(env, repo string) string {
-	return normalizeEnv(env) + ":" + normalizeRepo(repo)
-}
-
-func normalizeTargetKey(raw string) string {
-	env, repo, ok := strings.Cut(raw, ":")
-	if !ok {
-		return strings.TrimSpace(raw)
+	env := strings.ToLower(strings.Trim(raw, " "))
+	if len(env) == 0 || len(env) > maxEnvBytes || env == reservedLocalHubEnv {
+		return "", false
 	}
-	return targetKey(env, repo)
+	if env[0] < 'a' || env[0] > 'z' {
+		return "", false
+	}
+	for i := 1; i < len(env); i++ {
+		c := env[i]
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			return "", false
+		}
+	}
+	return env, true
+}
+
+func normalizeRepo(raw string) (string, bool) {
+	if !utf8.ValidString(raw) || containsControl(raw) {
+		return "", false
+	}
+	trimmed := strings.Trim(raw, " ")
+	if len(trimmed) < 3 || len(trimmed) > maxRepoBytes {
+		return "", false
+	}
+	host, rest, ok := strings.Cut(trimmed, "/")
+	if !ok || host == "" || rest == "" {
+		return "", false
+	}
+	if containsAnySpace(host) || strings.ContainsAny(host, "\\@?#") {
+		return "", false
+	}
+	for _, seg := range strings.Split(rest, "/") {
+		if seg == "" || seg == "." || seg == ".." || containsAnySpace(seg) || strings.ContainsAny(seg, "\\?#") {
+			return "", false
+		}
+	}
+	return strings.ToLower(host) + "/" + rest, true
+}
+
+func parseTargetKey(raw string) (targetID, bool) {
+	envRaw, repoRaw, ok := strings.Cut(raw, ":")
+	if !ok {
+		return targetID{}, false
+	}
+	env, envOK := normalizeEnv(envRaw)
+	repo, repoOK := normalizeRepo(repoRaw)
+	if !envOK || !repoOK {
+		return targetID{}, false
+	}
+	return targetID{env: env, repo: repo}, true
 }
 
 func normalizeTarget(t target) target {
 	return target{
-		EndpointURL: strings.TrimSpace(t.EndpointURL),
-		TargetURL:   strings.TrimSpace(t.TargetURL),
+		EndpointURL: strings.Trim(t.EndpointURL, " "),
+		TargetURL:   normalizeTargetURL(t.TargetURL),
 	}
 }
 
@@ -101,6 +152,25 @@ func isFullCommitSHA(s string) bool {
 	return true
 }
 
+func sanitizeRunningVersion(raw string) (string, bool) {
+	if !utf8.ValidString(raw) || containsControl(raw) {
+		return "", false
+	}
+	v := strings.TrimSpace(raw)
+	if v == "" || utf8.RuneCountInString(v) > maxVersionRunes {
+		return "", false
+	}
+	return v, true
+}
+
+func isTimeoutError(err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
+}
+
 // rejectRedirect tells net/http to hand the 3xx response back to the caller
 // instead of following it. Health probes must stay on the registered endpoint:
 // following a redirect could move the probe to another host, a plain-HTTP URL
@@ -109,43 +179,183 @@ func rejectRedirect(*http.Request, []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+func (v *Verifier) newDefaultClient() *http.Client {
+	return &http.Client{
+		Timeout:       defaultRequestTimeout,
+		Transport:     newDefaultTransport(v.safeDialContext, v.proxyFor),
+		CheckRedirect: rejectRedirect,
+	}
+}
+
 // NewVerifier creates a Verifier with optional initial targets and HTTP client.
 func NewVerifier(targets map[string]target, client *http.Client) *Verifier {
+	v := &Verifier{
+		targets:         make(map[targetID]target, len(targets)),
+		fallbackTimeout: defaultRequestTimeout,
+		now:             time.Now,
+	}
 	if client == nil {
-		client = &http.Client{Timeout: 8 * time.Second, CheckRedirect: rejectRedirect}
+		v.client = v.newDefaultClient()
+		v.usesSafeDial = true
 	} else if client.CheckRedirect == nil {
 		// Copy the caller's client rather than mutating it, and only install
 		// the safe policy when the caller has not configured one of its own.
 		hardened := *client
 		hardened.CheckRedirect = rejectRedirect
-		client = &hardened
+		v.client = &hardened
+	} else {
+		v.client = client
 	}
-	copied := make(map[string]target, len(targets))
-	for k, v := range targets {
-		copied[normalizeTargetKey(k)] = normalizeTarget(v)
+
+	keys := make([]string, 0, len(targets))
+	for k := range targets {
+		keys = append(keys, k)
 	}
-	return &Verifier{targets: copied, client: client, now: time.Now}
+	slices.Sort(keys)
+	// First apply non-canonical keys in sorted order, then exact canonical keys so
+	// canonical entries deterministically take precedence over padded/mixed-case duplicates.
+	var canonicalKeys []string
+	for _, k := range keys {
+		id, ok := parseTargetKey(k)
+		if !ok {
+			continue
+		}
+		if k == id.env+":"+id.repo {
+			canonicalKeys = append(canonicalKeys, k)
+			continue
+		}
+		v.targets[id] = normalizeTarget(targets[k])
+	}
+	for _, k := range canonicalKeys {
+		id, _ := parseTargetKey(k)
+		v.targets[id] = normalizeTarget(targets[k])
+	}
+	return v
+}
+
+func (v *Verifier) nowTime() time.Time {
+	if v.now != nil {
+		return v.now()
+	}
+	return time.Now()
+}
+
+func (v *Verifier) requestFallbackTimeout() time.Duration {
+	if v.fallbackTimeout > 0 {
+		return v.fallbackTimeout
+	}
+	return defaultRequestTimeout
+}
+
+func (v *Verifier) httpClient() (*http.Client, bool) {
+	v.mu.RLock()
+	c := v.client
+	safe := v.usesSafeDial
+	v.mu.RUnlock()
+	if c != nil {
+		return c, safe
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.client == nil {
+		v.client = v.newDefaultClient()
+		v.usesSafeDial = true
+	}
+	return v.client, v.usesSafeDial
+}
+
+func (v *Verifier) proxyFor(req *http.Request) (*url.URL, error) {
+	if v.proxyFunc != nil {
+		return v.proxyFunc(req)
+	}
+	return http.ProxyFromEnvironment(req)
+}
+
+func contextFailureError(ctx context.Context) error {
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health endpoint timed out"}
+	}
+	return &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health check canceled"}
 }
 
 // Check answers deploy.check by fetching the configured health JSON endpoint for (environment, repository).
 func (v *Verifier) Check(ctx context.Context, p wire.DeployCheckParams) (wire.DeployCheckResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return wire.DeployCheckResult{}, contextFailureError(ctx)
+	}
+	if contrib := strings.Trim(string(p.Contribution), " "); contrib != "" && contrib != contributionID {
+		return wire.DeployCheckResult{}, &ext.Error{Code: wire.ErrorCodeNoContribution, Message: "unknown deployment verifier contribution"}
+	}
+	env, envOK := normalizeEnv(p.Environment)
+	if !envOK {
+		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid or reserved deployment environment"}
+	}
+	repo, repoOK := normalizeRepo(p.Repository)
+	if !repoOK {
+		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid repository"}
+	}
+
 	v.mu.RLock()
-	target, ok := v.targets[targetKey(p.Environment, p.Repository)]
+	tgt, ok := v.targets[targetID{env: env, repo: repo}]
 	v.mu.RUnlock()
-	if !ok || target.EndpointURL == "" {
+	if !ok || tgt.EndpointURL == "" {
 		return wire.DeployCheckResult{
 			State:     wire.DeployStateUnverified,
-			CheckedAt: v.now().UTC(),
+			CheckedAt: v.nowTime().UTC(),
 			Detail:    "no health endpoint configured for repository",
 		}, nil
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.EndpointURL, nil)
+
+	endpoint, err := validateEndpointURL(tgt.EndpointURL)
+	if err != nil {
+		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: err.Error()}
+	}
+
+	client, usesSafeDial := v.httpClient()
+	reqCtx := ctx
+	var cancel context.CancelFunc
+	if client.Timeout <= 0 {
+		if _, hasDeadline := ctx.Deadline(); !hasDeadline {
+			reqCtx, cancel = context.WithTimeout(ctx, v.requestFallbackTimeout())
+			defer cancel()
+		}
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, endpoint.url.String(), nil)
 	if err != nil {
 		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid endpoint url"}
 	}
-	resp, err := v.client.Do(req)
+	if usesSafeDial {
+		proxyURL, proxyErr := v.proxyFor(req)
+		if proxyErr != nil {
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid proxy configuration"}
+		}
+		policy := dialTargetPolicy{
+			viaProxy:            proxyURL != nil,
+			proxyHostPort:       canonicalProxyAddr(proxyURL),
+			allowDirectLoopback: endpoint.allowDirectLoopback,
+		}
+		req = req.WithContext(context.WithValue(reqCtx, dialContextKey{}, policy))
+	}
+
+	resp, err := client.Do(req)
 	if err != nil {
-		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health endpoint unreachable"}
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		switch {
+		case errors.Is(err, errEndpointHostBlocked):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: errEndpointHostBlocked.Error()}
+		case errors.Is(ctx.Err(), context.Canceled):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health check canceled"}
+		case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || isTimeoutError(err):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health endpoint timed out"}
+		default:
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health endpoint unreachable"}
+		}
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
@@ -154,44 +364,79 @@ func (v *Verifier) Check(ctx context.Context, p wire.DeployCheckParams) (wire.De
 	if resp.StatusCode != http.StatusOK {
 		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: fmt.Sprintf("endpoint returned %d", resp.StatusCode)}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
+	body, err := ext.ReadBounded(resp.Body, maxResponseBytes)
 	if err != nil {
-		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "read health body failed"}
+		switch {
+		case errors.Is(err, ext.ErrResponseTooLarge):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health response body too large"}
+		case errors.Is(ctx.Err(), context.Canceled):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health check canceled"}
+		case errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(reqCtx.Err(), context.DeadlineExceeded) || isTimeoutError(err):
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "health endpoint timed out"}
+		default:
+			return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "read health body failed"}
+		}
 	}
-	var payload healthPayload
-	if err := json.Unmarshal(body, &payload); err != nil {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid health json"}
 	}
+	var payload healthPayload
+	if err := json.Unmarshal(trimmed, &payload); err != nil {
+		return wire.DeployCheckResult{}, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid health json"}
+	}
+
 	rawCommit := strings.ToLower(strings.TrimSpace(payload.Commit))
 	runningCommit := ""
 	if isFullCommitSHA(rawCommit) {
 		runningCommit = rawCommit
 	}
-	runningVersion := strings.TrimSpace(payload.Version)
-	if rawCommit == "" && runningVersion == "" {
+	rawVersion := strings.TrimSpace(payload.Version)
+	runningVersion, validVersion := sanitizeRunningVersion(payload.Version)
+	targetURL := normalizeTargetURL(tgt.TargetURL)
+
+	if rawCommit == "" && rawVersion == "" {
 		return wire.DeployCheckResult{
 			State:     wire.DeployStateUnknown,
-			CheckedAt: v.now().UTC(),
+			CheckedAt: v.nowTime().UTC(),
 			Detail:    "health payload reported neither commit nor version",
-			TargetURL: target.TargetURL,
+			TargetURL: targetURL,
 		}, nil
 	}
+	if runningCommit == "" && !validVersion {
+		detail := "health payload version is invalid"
+		if rawCommit != "" {
+			detail = "health payload commit is not a full 40-character sha; exclusion not proven"
+		}
+		return wire.DeployCheckResult{
+			State:     wire.DeployStateUnknown,
+			CheckedAt: v.nowTime().UTC(),
+			Detail:    detail,
+			TargetURL: targetURL,
+		}, nil
+	}
+
 	state := wire.DeployStateUnknown
 	detail := "running commit does not match target commit; exclusion not proven"
 	targetCommit := strings.ToLower(strings.TrimSpace(p.Commit))
-	if runningCommit != "" && runningCommit == targetCommit {
+	switch {
+	case runningCommit != "" && isFullCommitSHA(targetCommit) && runningCommit == targetCommit:
 		state = wire.DeployStateIn
 		detail = "running commit matches target commit"
-	} else if runningCommit == "" && rawCommit != "" {
+	case !isFullCommitSHA(targetCommit):
+		detail = "target commit is not a full 40-character sha"
+	case runningCommit == "" && rawCommit != "":
 		detail = "health payload commit is not a full 40-character sha; exclusion not proven"
+	case runningCommit == "":
+		detail = "health payload omitted commit; exclusion not proven"
 	}
 	return wire.DeployCheckResult{
 		State:          state,
 		RunningCommit:  runningCommit,
 		RunningVersion: runningVersion,
-		CheckedAt:      v.now().UTC(),
+		CheckedAt:      v.nowTime().UTC(),
 		Detail:         detail,
-		TargetURL:      target.TargetURL,
+		TargetURL:      targetURL,
 	}, nil
 }
 
@@ -202,23 +447,39 @@ func Program(v *Verifier) ext.Program {
 	}
 	return ext.Program{
 		ID:       extensionID,
-		Version:  extensionVersion,
+		Version:  version,
 		Manifest: manifest,
 		Init: func(_ context.Context, init *ext.Init, _ *ext.Hub) (map[string]any, error) {
 			if init != nil {
 				var cfg config
-				if err := init.Config(&cfg); err == nil {
-					env := normalizeEnv(cfg.Environment)
-					repo := normalizeRepo(cfg.Repository)
-					endpoint := strings.TrimSpace(cfg.EndpointURL)
-					if env != "" && repo != "" && endpoint != "" {
-						v.mu.Lock()
-						v.targets[env+":"+repo] = target{
-							EndpointURL: endpoint,
-							TargetURL:   strings.TrimSpace(cfg.TargetURL),
-						}
-						v.mu.Unlock()
+				if err := init.Config(&cfg); err != nil {
+					return nil, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid configuration"}
+				}
+				envRaw := strings.Trim(cfg.Environment, " ")
+				repoRaw := strings.Trim(cfg.Repository, " ")
+				endpointRaw := strings.Trim(cfg.EndpointURL, " ")
+				if envRaw != "" && repoRaw != "" && endpointRaw != "" {
+					env, envOK := normalizeEnv(cfg.Environment)
+					if !envOK {
+						return nil, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid or reserved deployment environment"}
 					}
+					repo, repoOK := normalizeRepo(cfg.Repository)
+					if !repoOK {
+						return nil, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: "invalid repository"}
+					}
+					validated, err := validateEndpointURL(cfg.EndpointURL)
+					if err != nil {
+						return nil, &ext.Error{Code: wire.DeployErrorCodeFailed, Message: err.Error()}
+					}
+					v.mu.Lock()
+					if v.targets == nil {
+						v.targets = make(map[targetID]target)
+					}
+					v.targets[targetID{env: env, repo: repo}] = target{
+						EndpointURL: validated.url.String(),
+						TargetURL:   normalizeTargetURL(cfg.TargetURL),
+					}
+					v.mu.Unlock()
 				}
 			}
 			return nil, nil

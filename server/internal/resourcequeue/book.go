@@ -47,7 +47,9 @@ func Advance(rows []Lease, capacity, external int, now time.Time) {
 	}
 	Expire(rows, now)
 	held, order := Order(rows)
-	held += external
+	if external > 0 {
+		held += external
+	}
 	for _, i := range order {
 		if held >= capacity {
 			break
@@ -86,6 +88,9 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 			if l.State != "queued" && l.State != "granted" && !(l.State == "released" && CacheOK(l.Outcome, now)) {
 				return Reply{}, errors.New("request ID already used")
 			}
+			if l.State == "queued" || l.State == "granted" {
+				return Reply{Status: l.State, Lease: l}, nil
+			}
 			if l.State == "released" {
 				cachedReplay = l
 			}
@@ -97,9 +102,6 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 			continue
 		}
 		if l.State == "queued" || l.State == "granted" {
-			if in.ID == l.ID && l.Holder.Owner() == in.Holder.Owner() {
-				return Reply{Status: l.State, Lease: l}, nil
-			}
 			if !slices.Contains(l.Joiners, in.Holder.Owner()) && l.Holder.Owner() != in.Holder.Owner() {
 				l.Joiners = append(l.Joiners, in.Holder.Owner())
 			}
@@ -124,19 +126,22 @@ func Acquire(rows *[]Lease, in Request, now time.Time, id string, seq int64) (Re
 			return Reply{}, errors.New("request ID already used")
 		}
 	}
-	n := 0
-	pending := []string{}
-	for _, l := range *rows {
-		if l.State == "queued" && l.Holder.Owner() == in.Holder.Owner() {
-			n++
-			pending = append(pending, l.ID)
+	cachedHit := CacheOK(in.Cached, now)
+	if !cachedHit {
+		n := 0
+		pending := []string{}
+		for _, l := range *rows {
+			if l.State == "queued" && l.Holder.Owner() == in.Holder.Owner() {
+				n++
+				pending = append(pending, l.ID)
+			}
+		}
+		if n >= 2 {
+			return Reply{Status: "refused", Pending: pending}, nil
 		}
 	}
-	if n >= 2 {
-		return Reply{Status: "refused", Pending: pending}, nil
-	}
 	l := Lease{Priority: in.Priority, ID: id, Seq: seq, Resource: in.Resource, Key: key, State: "queued", Holder: in.Holder, CreatedAt: now, HeartbeatUntil: now.Add(90 * time.Second), WaitUntil: now.Add(90 * time.Minute)}
-	if CacheOK(in.Cached, now) {
+	if cachedHit {
 		cached := *in.Cached
 		l.State = "released"
 		l.Outcome = &cached
@@ -204,13 +209,13 @@ func Mutate(rows []Lease, in Request, now time.Time) (Reply, error) {
 func Expire(rows []Lease, now time.Time) {
 	for i := range rows {
 		l := &rows[i]
-		if l.State == "granted" && (!now.Before(l.HeartbeatUntil) || !now.Before(l.HoldUntil)) {
+		if l.State == "granted" && (!now.Before(l.HeartbeatUntil) || (!l.HoldUntil.IsZero() && !now.Before(l.HoldUntil))) {
 			l.State = "expired"
 		}
 		if l.State == "queued" && !l.HeartbeatUntil.IsZero() && !now.Before(l.HeartbeatUntil) {
 			l.State = "expired"
 		}
-		if l.State == "queued" && !now.Before(l.WaitUntil) {
+		if l.State == "queued" && !l.WaitUntil.IsZero() && !now.Before(l.WaitUntil) {
 			l.State = "timeout"
 		}
 	}

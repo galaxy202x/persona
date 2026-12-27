@@ -46,7 +46,11 @@ func LoadBriefs[T any](ctx context.Context, store BriefStore, decode func(db.Tas
 	var h *BriefHistory[T]
 	if reader, ok := store.(briefReader); ok {
 		h = &BriefHistory[T]{reader: reader, decode: decode, historyCache: historyCache[T]{limit: briefHistoryBytes}}
-		rows, h.headers, links, err = reader.TaskBriefWindow(ctx, time.Now().Add(-7*24*time.Hour))
+		since := time.Now().Add(-ResidentAge)
+		if _, window := store.(WindowStore); window {
+			since = time.Time{}
+		}
+		rows, h.headers, links, err = reader.TaskBriefWindow(ctx, since)
 	} else {
 		rows, links, err = store.ListTaskBriefs(ctx)
 	}

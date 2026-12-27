@@ -391,7 +391,7 @@ func WithPromptNotices(root *os.Root, steps []AgyStep) []AgyStep {
 	var out []AgyStep
 	for i := range steps {
 		step := &steps[i]
-		if step.Type() != "USER_INPUT" || step.Source() != "" && step.Source() != "USER_EXPLICIT" {
+		if !ExplicitInput(*step) {
 			continue
 		}
 		inputs++

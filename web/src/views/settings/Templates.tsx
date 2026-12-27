@@ -11,7 +11,8 @@ import { phoneNavMode, setPhoneNavMode, type PhoneNavMode } from "../../lib/phon
 import { setSidebarIconMode, sidebarIconMode, type SidebarIconMode } from "../../lib/sidebar-icons";
 import { getSidebarPrefs, resetSidebarPrefs } from "../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../lib/sidebar-page-more";
-import { saveStartPage, startPage } from "../../lib/start-page";
+import { startPage } from "../../lib/start-page";
+import { saveStartPage } from "../../lib/start-page-choice";
 import {
   applyTemplate, builtInTemplates, localized, planTemplate, readTemplateInput, TEMPLATE_KEY, templateLink,
   type PersonaTemplate, type TemplateHost, type TemplateItem, type TemplateSetting,

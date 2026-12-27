@@ -46,7 +46,16 @@ func launchServerWith(ctx context.Context, bin, sock string, ops launcherOps) (<
 		}
 	}
 	shell := UserShell()
-	env := WithSession(ServerEnv(os.Environ(), shell, toolDirs(homeDir())), session)
+	tools := append(toolDirs(homeDir()), osproc.HarmonyToolDirs(homeDir())...)
+	env := WithSession(ServerEnv(os.Environ(), shell, tools), session)
+	if osproc.IsHarmonyOS() && sock != "" {
+		if os.Getenv("HERDR_SOCKET_PATH") == "" {
+			env = append(env, "HERDR_SOCKET_PATH="+sock)
+		}
+		if os.Getenv("HERDR_CLIENT_SOCKET_PATH") == "" {
+			env = append(env, "HERDR_CLIENT_SOCKET_PATH="+sock)
+		}
+	}
 	argv := serverArgv(shell, bin, env, quoteShell)
 	sd, viaSystemd := systemdRunWith(ops)
 	if viaSystemd {
@@ -299,8 +308,16 @@ func UserShell() string {
 	if s := accountShell(); s != "" {
 		return s
 	}
-	for _, s := range []string{"/bin/zsh", "/bin/bash"} {
-		if _, err := os.Stat(s); err == nil {
+	return fallbackShell(homeDir(), osproc.IsHarmonyOS(), exec.LookPath)
+}
+
+func fallbackShell(home string, harmony bool, lookup func(string) (string, error)) string {
+	shells := []string{"/bin/zsh", "/bin/bash"}
+	if harmony {
+		shells = append([]string{"/usr/bin/zsh", filepath.Join(home, ".harmonybrew/bin/bash")}, shells...)
+	}
+	for _, s := range shells {
+		if _, err := lookup(s); err == nil {
 			return s
 		}
 	}

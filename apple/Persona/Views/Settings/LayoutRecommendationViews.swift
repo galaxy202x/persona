@@ -3,7 +3,7 @@ import PersonaModuleAPI
 import PersonaWire
 import SwiftUI
 
-/// Localized names and before/after values for the whole-layout recommendation preview.
+/// Localized names and before/after values for server-computed `UIPlacementPlan` previews.
 enum LayoutRecommendationText {
     static func regionTitle(_ id: UIPlacementRegionID) -> String {
         if id == ConversationHeaderPlacement.region.id { return String(localized: "Conversation Header") }
@@ -48,11 +48,12 @@ enum LayoutRecommendationText {
         return String(localized: "Setting [Interface Layout]")
     }
 
-    static func title(_ change: UIPlacementRecommendationChange) -> String {
-        if let entryId = change.entryId {
+    static func title(_ change: UIPlacementPlanChange) -> String {
+        if let entryId = change.id {
             return entryTitle(entryId, in: change.regionId)
         }
         switch change.leaf {
+        case .order: return String(localized: "Order")
         case .limit: return String(localized: "Visible Items Limit")
         case .variant: return String(localized: "Appearance [Interface Layout]")
         case .indent: return String(localized: "List Indentation")
@@ -60,8 +61,8 @@ enum LayoutRecommendationText {
         }
     }
 
-    static func fieldLabel(_ change: UIPlacementRecommendationChange) -> String? {
-        guard change.entryId != nil else { return nil }
+    static func fieldLabel(_ change: UIPlacementPlanChange) -> String? {
+        guard change.id != nil else { return nil }
         switch change.leaf {
         case .slot: return String(localized: "Placement")
         case .entryVariant: return String(localized: "Appearance [Interface Layout]")
@@ -70,8 +71,8 @@ enum LayoutRecommendationText {
         }
     }
 
-    static func valueText(_ value: UIPlacementRecommendationValue?, leaf: UIPlacementLeaf,
-                          entryId: UIPlacementID?) -> String {
+    static func valueText(_ value: UIPlacementPlanValue?, leaf: UIPlacementLeaf,
+                          regionId: UIPlacementRegionID, entryId: UIPlacementID?) -> String {
         guard let value else {
             switch leaf {
             case .binding: return String(localized: "Not Added")
@@ -79,39 +80,46 @@ enum LayoutRecommendationText {
             default: return String(localized: "Default")
             }
         }
-        switch value {
-        case .visibility(let visibility):
+        if let visibility = value.visibility {
             switch visibility {
             case .pinned: return String(localized: "Shown [Sidebar Visibility]")
             case .more: return String(localized: "More")
             case .hidden: return String(localized: "Hidden [Sidebar Visibility]")
             case .unknown: return String(localized: "Default")
             }
-        case .slot(let slot):
+        }
+        if let slot = value.slot {
             switch slot.rawValue {
-            case "in-composer": return String(localized: "Composer Row")
+            case "in-composer", "in-composer-left", "in-composer-right": return String(localized: "Composer Row")
             case "bottom-bar": return String(localized: "Bottom Bar")
             default: return String(localized: "Custom")
             }
-        case .entryVariant(let variant):
+        }
+        if let entryVariant = value.entryVariant {
             if entryId == ComposerActionPlacement.model.id {
-                switch variant.rawValue {
+                switch entryVariant.rawValue {
                 case "full": return String(localized: "Name and Effort")
                 case "compact": return String(localized: "Icon Only")
                 default: break
                 }
             }
             return String(localized: "Custom")
-        case .order(let position):
-            return String(localized: "Position \(position)")
-        case .limit(let limit):
-            return String(localized: "\(limit) items")
-        case .variant(let variant):
-            return variant.rawValue
-        case .indent(let indent):
+        }
+        if let variant = value.variant {
+            return leaf == .variant ? variant.rawValue : String(localized: "Custom")
+        }
+        if let order = value.order {
+            if order.isEmpty { return String(localized: "Default") }
+            return order.map { entryTitle($0, in: regionId) }.joined(separator: " · ")
+        }
+        if let limit = value.limit {
+            return limit == 0 ? String(localized: "Unlimited") : String(localized: "\(limit) items")
+        }
+        if let indent = value.indent {
             let anchor = indent.anchor.map(anchorText) ?? String(localized: "Default")
             return "\(indent.headingUnits ?? 0) / \(indent.rowUnits ?? 0) · \(anchor)"
         }
+        return String(localized: "Default")
     }
 
     private static func anchorText(_ anchor: UIPlacementIndentAnchor) -> String {
@@ -122,9 +130,15 @@ enum LayoutRecommendationText {
         }
     }
 
-    static func diff(_ change: UIPlacementRecommendationChange) -> String {
-        let before = valueText(change.currentValue, leaf: change.leaf, entryId: change.entryId)
-        let after = valueText(change.recommendedValue, leaf: change.leaf, entryId: change.entryId)
+    static func diff(_ change: UIPlacementPlanChange) -> String {
+        let before = valueText(change.current, leaf: change.leaf, regionId: change.regionId, entryId: change.id)
+        let after = valueText(change.target, leaf: change.leaf, regionId: change.regionId, entryId: change.id)
+        return "\(before) → \(after)"
+    }
+
+    static func timelineDiff(_ change: UIPlacementTimelinePlanChange) -> String {
+        let before = change.current.map(TimelineLayoutText.positionTitle) ?? String(localized: "Default")
+        let after = TimelineLayoutText.positionTitle(change.target)
         return "\(before) → \(after)"
     }
 }
@@ -174,20 +188,18 @@ private struct LayoutRecommendationChangeLabel: View {
     }
 }
 
-/// Grouped preview and atomic adoption sheet for the whole-layout recommendation diff.
+/// Grouped preview and atomic `apply_plan` adoption sheet backed by the server's diff plan.
 struct LayoutRecommendationSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
     let reader: UIPlacementReader
     @State private var selection: Set<String> = []
     @State private var selectionKey = ""
-    @State private var selectionOverLimit = false
 
     var body: some View {
-        let plan = reader.recommendationUpdatePlan
-        let key = "\(plan.revision.rawValue)|\(plan.recommendationDigest)"
-        let chosen = selectionKey == key ? selection : plan.defaultSelection
-        let overLimit = selectionKey == key ? selectionOverLimit : plan.defaultSelectionExceedsBatchLimit
+        let plan = reader.recommendationPlan
+        let key = plan.map { "\($0.revision.rawValue)|\($0.planDigest)" } ?? ""
+        let chosen = plan.map { selectionKey == key ? selection : $0.defaultSelection } ?? []
         let editor = reader.editor()
         NavigationStack {
             SettingsForm {
@@ -200,32 +212,61 @@ struct LayoutRecommendationSheet: View {
                     if editor.canRetry {
                         Button("Try Again") { reader.retry() }
                             .accessibilityIdentifier("layout-recommendation-sheet-retry")
-                    }
-                    if overLimit {
-                        Text("Too many changes selected. Uncheck some before applying. One update can include at most 64 steps and 256 item changes.")
-                            .font(Theme.Font.caption)
-                            .foregroundStyle(Theme.Hue.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .accessibilityIdentifier("layout-recommendation-selection-limit")
+                    } else if editor.status == .ready, plan == nil {
+                        if reader.recommendationPlanStatus == .loading {
+                            HStack(spacing: Theme.Space.s) {
+                                RowProgress()
+                                Text("Loading layout…").font(Theme.Font.label).foregroundStyle(.secondary)
+                            }
+                            .accessibilityIdentifier("layout-recommendation-plan-loading")
+                        } else if reader.recommendationPlanStatus == .failed {
+                            Text("Couldn't load recommended layout updates.")
+                                .font(Theme.Font.label)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("layout-recommendation-plan-failed")
+                            Button("Try Again") { retry() }
+                                .accessibilityIdentifier("layout-recommendation-plan-retry")
+                        }
                     }
                 }
-                ForEach(plan.regions) { region in
-                    Section {
-                        ForEach(region.safeChanges) { change in
-                            row(change, selected: chosen.contains(change.id), enabled: editor.status == .ready,
-                                plan: plan, key: key, current: chosen)
-                        }
-                        if !region.overrideChanges.isEmpty {
-                            Text("Your Custom Settings (Unchecked to Keep)")
-                                .font(Theme.Font.captionStrong)
-                                .foregroundStyle(.secondary)
-                            ForEach(region.overrideChanges) { change in
-                                row(change, selected: chosen.contains(change.id), enabled: editor.status == .ready,
-                                    plan: plan, key: key, current: chosen)
+                if let plan {
+                    ForEach(plan.regions) { region in
+                        Section {
+                            ForEach(region.safeChanges, id: \.key) { change in
+                                row(change, selected: chosen.contains(change.key), enabled: editor.status == .ready,
+                                    key: key, current: chosen)
                             }
+                            if !region.customChanges.isEmpty {
+                                Text("Your Custom Settings (Unchecked to Keep)")
+                                    .font(Theme.Font.captionStrong)
+                                    .foregroundStyle(.secondary)
+                                ForEach(region.customChanges, id: \.key) { change in
+                                    row(change, selected: chosen.contains(change.key), enabled: editor.status == .ready,
+                                        key: key, current: chosen)
+                                }
+                            }
+                        } header: {
+                            Text(LayoutRecommendationText.regionTitle(region.regionId))
                         }
-                    } header: {
-                        Text(LayoutRecommendationText.regionTitle(region.regionId))
+                    }
+                    if !plan.timelineChangesList.isEmpty {
+                        Section {
+                            ForEach(plan.safeTimelineChanges, id: \.key) { change in
+                                timelineRow(change, selected: chosen.contains(change.key),
+                                            enabled: editor.status == .ready, key: key, current: chosen)
+                            }
+                            if !plan.customTimelineChanges.isEmpty {
+                                Text("Your Custom Settings (Unchecked to Keep)")
+                                    .font(Theme.Font.captionStrong)
+                                    .foregroundStyle(.secondary)
+                                ForEach(plan.customTimelineChanges, id: \.key) { change in
+                                    timelineRow(change, selected: chosen.contains(change.key),
+                                                enabled: editor.status == .ready, key: key, current: chosen)
+                                }
+                            }
+                        } header: {
+                            Text("Timeline Folding [Timeline Layout]")
+                        }
                     }
                 }
             }
@@ -238,84 +279,74 @@ struct LayoutRecommendationSheet: View {
                 }
                 SheetConfirm(id: "layout-recommendation-confirm",
                              name: String(localized: "Apply Updates"),
-                             disabled: chosen.isEmpty || overLimit || editor.status != .ready,
+                             disabled: plan == nil || chosen.isEmpty || editor.status != .ready,
                              busy: editor.status == .saving) {
-                    apply(plan: plan, selection: chosen)
+                    apply(selection: chosen)
                 }
             }
-        }
-        .onAppear {
-            syncSelectionLimit(plan: plan, key: key)
-        }
-        .onChange(of: key) { _, newKey in
-            syncSelectionLimit(plan: plan, key: newKey)
         }
         .interactiveDismissDisabled(editor.status == .saving)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
 
-    @ViewBuilder
-    private func row(_ change: UIPlacementRecommendationChange, selected: Bool, enabled: Bool,
-                     plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) -> some View {
+    private func row(_ change: UIPlacementPlanChange, selected: Bool, enabled: Bool,
+                     key: String, current: Set<String>) -> some View {
         let title = LayoutRecommendationText.title(change)
         let field = LayoutRecommendationText.fieldLabel(change)
         let diff = LayoutRecommendationText.diff(change)
-        let label = LayoutRecommendationChangeLabel(
-            title: title, field: field, diff: diff, selected: selected,
-            customized: change.overwritesUserOverride)
-        if selected {
-            Button {
-                cancel(change.id, plan: plan, key: key, current: current)
-            } label: {
-                label
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(verbatim: diff))
-            .accessibilityAddTraits(.isSelected)
-            .accessibilityIdentifier("layout-recommendation-change-\(change.id)")
-        } else {
-            Button {
-                approve(change.id, plan: plan, key: key, current: current)
-            } label: {
-                label
-            }
-            .buttonStyle(.plain)
-            .disabled(!enabled)
-            .accessibilityLabel(Text(title))
-            .accessibilityValue(Text(verbatim: diff))
-            .accessibilityIdentifier("layout-recommendation-change-\(change.id)")
+        return Button {
+            toggleChangeSelection(change.key, key: key, current: current)
+        } label: {
+            LayoutRecommendationChangeLabel(
+                title: title, field: field, diff: diff, selected: selected,
+                customized: !change.defaultSelected)
         }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(verbatim: diff))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("layout-recommendation-change-\(change.key)")
     }
 
-    private func approve(_ id: String, plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) {
-        updateSelection(id, selected: true, plan: plan, key: key, current: current)
+    private func timelineRow(_ change: UIPlacementTimelinePlanChange, selected: Bool, enabled: Bool,
+                             key: String, current: Set<String>) -> some View {
+        let title = TimelineLayoutText.classTitle(change.classId)
+        let diff = LayoutRecommendationText.timelineDiff(change)
+        return Button {
+            toggleTimelineSelection(change.key, key: key, current: current)
+        } label: {
+            LayoutRecommendationChangeLabel(
+                title: title, field: nil, diff: diff, selected: selected,
+                customized: !change.defaultSelected)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled)
+        .accessibilityLabel(Text(verbatim: title))
+        .accessibilityValue(Text(verbatim: diff))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("layout-recommendation-timeline-\(change.key)")
     }
 
-    private func cancel(_ id: String, plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) {
-        updateSelection(id, selected: false, plan: plan, key: key, current: current)
+    private func toggleChangeSelection(_ id: String, key: String, current: Set<String>) {
+        updateSelection(id, selected: !current.contains(id), key: key, current: current)
     }
 
-    private func updateSelection(_ id: String, selected: Bool, plan: UIPlacementRecommendationPlan,
-                                 key: String, current: Set<String>) {
+    private func toggleTimelineSelection(_ id: String, key: String, current: Set<String>) {
+        updateSelection(id, selected: !current.contains(id), key: key, current: current)
+    }
+
+    private func updateSelection(_ id: String, selected: Bool, key: String, current: Set<String>) {
         var next = current
         if selected { next.insert(id) } else { next.remove(id) }
         selection = next
         selectionKey = key
-        selectionOverLimit = plan.exceedsBatchLimit(selecting: next)
         Haptics.tap()
     }
 
-    private func syncSelectionLimit(plan: UIPlacementRecommendationPlan, key: String) {
-        let chosen = selectionKey == key ? selection : plan.defaultSelection
-        selectionOverLimit = plan.exceedsBatchLimit(selecting: chosen)
-    }
-
-    private func apply(plan: UIPlacementRecommendationPlan, selection: Set<String>) {
-        guard model.hub?.uiPlacementEditor === reader,
-              !plan.exceedsBatchLimit(selecting: selection) else { return }
+    private func apply(selection: Set<String>) {
+        guard model.hub?.uiPlacementEditor === reader else { return }
         Task {
             let outcome = await reader.applyRecommendationUpdate(selecting: selection)
             switch outcome {
@@ -325,6 +356,10 @@ struct LayoutRecommendationSheet: View {
                 break
             }
         }
+    }
+
+    private func retry() {
+        reader.retryRecommendationPlan()
     }
 }
 #endif

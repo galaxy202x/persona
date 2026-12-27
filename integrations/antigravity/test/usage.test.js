@@ -305,3 +305,106 @@ test('agy usage --json: parses multi-line pretty-printed JSON surrounded by diag
     (error) => error.unsupported !== true,
   )
 })
+
+test('decimal integer-minute windows do not suffer float precision loss', () => {
+  const windowsFor = (window) => usageAccountFromQuota({ response: { buckets: [
+    { bucketId: 'quota-a', window, remainingFraction: 0.5 },
+  ] } }, sampledAt).windows.map((w) => [w.label, w.window_minutes])
+
+  assert.deepEqual(windowsFor('4.1h'), [['246m', 246]])
+  assert.deepEqual(windowsFor('2.3h'), [['138m', 138]])
+  assert.deepEqual(windowsFor('1.15h'), [['69m', 69]])
+  assert.deepEqual(windowsFor('0.3h'), [['18m', 18]])
+  assert.deepEqual(windowsFor('4.1d'), [['5904m', 5904]])
+  assert.deepEqual(windowsFor('1.1w'), [['11088m', 11088]])
+  assert.deepEqual(windowsFor('1.50000000h'), [['90m', 90]])
+  assert.deepEqual(windowsFor('0.03125d'), [['45m', 45]])
+  // Still reject non-integer minutes and fractional seconds/minutes.
+  for (const bad of ['4.11h', '1.5m', '90.5s', '0.000001d']) {
+    assert.deepEqual(windowsFor(bad), [], bad)
+  }
+})
+
+test('non-date resetTime values are treated as unset rather than expired', () => {
+  for (const resetTime of [true, false, null, {}, [], '']) {
+    const account = usageAccountFromQuota({ response: { buckets: [
+      { bucketId: '3p-5h', window: '5h', remainingFraction: 0.5, resetTime },
+    ] } }, sampledAt)
+    assert.deepEqual(account.windows, [
+      { label: '5h', window_minutes: 300, used_percent: 50 },
+    ], `resetTime=${JSON.stringify(resetTime)}`)
+  }
+})
+
+test('agy usage --json: empty snake_case strings fall back to camelCase aliases', () => {
+  const stdout = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [{
+          name: '',
+          displayName: 'Gemini Models',
+          buckets: [{
+            id: '',
+            bucketId: 'gemini-5h',
+            remaining_fraction: 0.4,
+            reset_time: '',
+            resetTime: '2026-12-04T09:30:00Z',
+            model_id: '',
+            modelId: 'gemini-pro',
+          }],
+        }],
+      },
+    },
+  })
+  const account = usageAccountFromQuota(quotaFromUsageCli({ code: 0, stdout }), cliAt)
+  assert.deepEqual(round3(account.windows), [
+    { label: '5h', window_minutes: 300, used_percent: 60, resets_at: '2026-12-04T09:30:00.000Z', model: 'gemini-pro' },
+  ])
+
+  const groupOnly = JSON.stringify({
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [{
+          name: '   ',
+          displayName: 'Claude and GPT models',
+          buckets: [{ id: '   ', bucketId: '3p-weekly', remaining_fraction: 0.75 }],
+        }],
+      },
+    },
+  })
+  const groupAccount = usageAccountFromQuota(quotaFromUsageCli({ code: 0, stdout: groupOnly }), cliAt)
+  assert.deepEqual(groupAccount.windows, [
+    { label: '7d', window_minutes: 10080, used_percent: 25, model: 'Claude and GPT models' },
+  ])
+})
+
+test('agy usage --json: indented multiline JSON and brace-ending opening lines parse cleanly', () => {
+  const payload = {
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [{
+          name: 'Gemini Models',
+          buckets: [{ id: 'gemini-5h', window: '5h', remaining_fraction: 0.75, reset_time: '2026-12-04T09:04:48Z' }],
+        }],
+      },
+    },
+  }
+  const indented = JSON.stringify(payload, null, 2).split('\n').map((line) => '  ' + line).join('\n')
+  const braceEndingFirstLine = '{"meta": {}\n,"status":"SUCCESS","command":' + JSON.stringify(payload.command) + '\n}'
+
+  for (const [label, stdout] of [
+    ['indented multiline JSON with diagnostics', `notice: starting\n${indented}\ndone\n`],
+    ['opening line ending with }', `notice: starting\n${braceEndingFirstLine}\ndone\n`],
+  ]) {
+    const account = usageAccountFromQuota(quotaFromUsageCli({ code: 0, stdout }), cliAt)
+    assert.equal(account.windows.length, 1, label)
+    assert.equal(account.windows[0].used_percent, 25, label)
+    assert.equal(account.windows[0].model, 'Gemini Models', label)
+  }
+})

@@ -231,3 +231,45 @@ func TestIdleCloseRetiresNonPaneRuntimesAndProtectsUnsafeSessions(t *testing.T) 
 		t.Fatalf("runtime idle close: retire_guarded=%v stop_if_idle=%v", guardedIDs, f.retires())
 	}
 }
+
+func TestIdleCloseRetiresReleasedStageAgentUnderDoneGrace(t *testing.T) {
+	ctx := context.Background()
+	s, f := newTaskService(t)
+	now := time.Now()
+	s.taskActivity.now = func() time.Time { return now }
+	releasedAt := now.Add(-time.Hour)
+	superseded := idleAgent(now.Add(-45 * time.Minute))
+	superseded.SessionID, superseded.PaneID = "stage-old", "w1:p2"
+	heldByStage := idleAgent(now.Add(-45 * time.Minute))
+	heldByStage.SessionID, heldByStage.PaneID = "stage-cur", "w1:p3"
+	current := idleAgent(now.Add(-45 * time.Minute))
+	current.SessionID, current.PaneID = "active-worker", "w1:p4"
+	f.setSessions("box", superseded, heldByStage, current)
+
+	putTodo(s, Todo{
+		ID:        "todo-rp",
+		Origin:    "conv1",
+		UpdatedAt: now,
+		Agents: []TodoAgent{
+			{MachineID: "box", SessionID: "stage-old", LinkedAt: releasedAt.Add(-time.Hour), ReleasedAt: &releasedAt, Source: "role_pipeline"},
+			{MachineID: "box", SessionID: "stage-cur", LinkedAt: releasedAt.Add(-time.Hour), ReleasedAt: &releasedAt, Source: "role_pipeline"},
+			{MachineID: "box", SessionID: "active-worker", LinkedAt: releasedAt, Source: "role_pipeline"},
+		},
+	})
+	s.rolePipelines.SetCached("todo-rp", &assistantwire.RolePipeline{
+		State:   assistantwire.RolePipelineRunning,
+		Current: 0,
+		Stages:  []assistantwire.RolePipelineStage{{ID: "stage-1", Role: "@dev"}},
+		StageSessions: []assistantwire.RolePipelineStageSession{
+			{StageIndex: 0, MachineID: "box", SessionID: "stage-cur"},
+		},
+	})
+	seen := idleSeen{
+		idlePrimed("box"):        now,
+		{"box", "stage-old"}:     now.Add(-45 * time.Minute),
+		{"box", "stage-cur"}:     now.Add(-45 * time.Minute),
+		{"box", "active-worker"}: now.Add(-45 * time.Minute),
+	}
+	s.closeIdleAgents(ctx, taskCloseRefused{}, nil, seen)
+	assertFakeRetired(t, f, "stage-old")
+}

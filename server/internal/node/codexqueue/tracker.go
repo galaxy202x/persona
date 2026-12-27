@@ -133,7 +133,7 @@ func (w *Withdrawals) MarkConsumed(sessionID, clientID string, now time.Time) {
 	}
 	w.consumed[key] = now
 	for k, at := range w.consumed {
-		if now.Sub(at) > consumedKeep {
+		if !withinWindow(at, now, consumedKeep) {
 			delete(w.consumed, k)
 		}
 	}
@@ -242,7 +242,7 @@ func (w *Withdrawals) ObserveSnapshot(
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	for k, at := range w.consumed {
-		if now.Sub(at) > consumedKeep {
+		if !withinWindow(at, now, consumedKeep) {
 			delete(w.consumed, k)
 		}
 	}
@@ -288,7 +288,7 @@ func (w *Withdrawals) ObserveSnapshot(
 				continue
 			}
 			key := withdrawKey{sessionID: sessionID, clientMsgID: cid}
-			if _, consumed := w.consumed[key]; consumed || (maxTrackAge > 0 && now.Sub(item.seenAt) > maxTrackAge) {
+			if _, consumed := w.consumed[key]; consumed || (maxTrackAge > 0 && !withinWindow(item.seenAt, now, maxTrackAge)) {
 				delete(bySession, cid)
 				delete(w.pending, key)
 				continue
@@ -328,6 +328,11 @@ func (w *Withdrawals) ObserveSnapshot(
 		if len(bySession) == 0 {
 			delete(w.tracked, sessionID)
 		}
+	}
+	if len(verify) > 1 {
+		sort.Slice(verify, func(i, j int) bool {
+			return verify[i].clientMsgID < verify[j].clientMsgID
+		})
 	}
 	return verify
 }
@@ -411,7 +416,7 @@ func (w *Withdrawals) MergeWithdrawn(
 	}
 	merged := make(map[string]time.Time, len(echoWithdrawn))
 	for cid, at := range echoWithdrawn {
-		if now.Sub(at) > WithdrawnKeep {
+		if !withinWindow(at, now, WithdrawnKeep) {
 			continue
 		}
 		if hasMatchedLine != nil && hasMatchedLine(sessionID, cid) {
@@ -467,7 +472,7 @@ func (w *Withdrawals) MergeWithdrawn(
 
 func pruneWithdrawnMap(m map[string]time.Time, now time.Time) {
 	for cid, at := range m {
-		if now.Sub(at) > WithdrawnKeep {
+		if !withinWindow(at, now, WithdrawnKeep) {
 			delete(m, cid)
 		}
 	}

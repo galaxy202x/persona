@@ -40,11 +40,15 @@ type HTTPOptions struct {
 func NewHTTPClient(o HTTPOptions) *http.Client {
 	t := http.DefaultTransport.(*http.Transport).Clone()
 	t.MaxIdleConnsPerHost = 4
-	if pin := normalizePin(o.PinSHA256); pin != "" {
+	if rawPin := strings.TrimSpace(o.PinSHA256); rawPin != "" {
+		pin := normalizePin(rawPin)
 		t.TLSClientConfig = &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			InsecureSkipVerify: true, // the pin below is the verification
 			VerifyPeerCertificate: func(raw [][]byte, _ [][]*x509.Certificate) error {
+				if pin == "" {
+					return errors.New("the configured certificate pin is not a valid SHA-256 fingerprint")
+				}
 				if len(raw) == 0 {
 					return errors.New("the server sent no certificate")
 				}
@@ -72,6 +76,10 @@ func NewHTTPClient(o HTTPOptions) *http.Client {
 	return &http.Client{Transport: t, Timeout: timeout,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
+
+// ValidPin reports whether s is a usable SHA-256 certificate fingerprint as a browser, openssl
+// ("SHA256 Fingerprint=AB:CD…") or a panel shows it: 64 hex digits once the label and separators are gone.
+func ValidPin(s string) bool { return normalizePin(s) != "" }
 
 func normalizePin(s string) string {
 	// As a browser, openssl ("SHA256 Fingerprint=AB:CD…") or pvenode shows it.

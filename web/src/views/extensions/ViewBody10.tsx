@@ -18,7 +18,7 @@ import { hue } from "../../lib/extension-ui-v6";
 import { openLink, opensInApp } from "../../lib/links";
 import { linkHref } from "../../lib/link-more";
 import { useLinkManager } from "../../lib/manager-choice";
-import { formatDuration } from "../../lib/turns";
+import { formatDuration } from "../../lib/turn-words";
 import { ownerContext } from "../../lib/extension-owner";
 import { useCloseOnBack } from "../../lib/back-close";
 import { useGraphNarrowLab } from "../../lib/labs";

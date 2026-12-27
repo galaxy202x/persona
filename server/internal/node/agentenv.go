@@ -24,7 +24,7 @@ import (
 // gets them from its launcher or Claude Code's settings, not from the pane.
 var assistantOnlyEnv = []string{
 	modelSourceEnv, modelSourceBinEnv,
-	"PERSONA_ASSISTANT", "PERSONA_ASSISTANT_BIN", "PERSONA_SESSION_ID", "PERSONA_SPACE", trackKindEnv, categoriesEnv, "PERSONA_GUEST",
+	"PERSONA_ASSISTANT", "PERSONA_ASSISTANT_BIN", "PERSONA_SESSION_ID", "PERSONA_SPACE", trackKindEnv, categoriesEnv, categoriesFileEnv, "PERSONA_GUEST",
 	"PERSONA_MAIN_WRITE_BOUNDARY", "PERSONA_DISPATCH_READONLY", // only the main conversation or a readonly dispatch sets these for its own hooks
 	"CLAUDE_CODE_AUTO_COMPACT_WINDOW", "ENABLE_TOOL_SEARCH",
 	"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_EXECPATH", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",

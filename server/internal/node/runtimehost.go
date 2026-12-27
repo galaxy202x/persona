@@ -730,18 +730,15 @@ func (h *runtimeConn) driverBridgeAllowed() bool {
 // attachRuntimeDriver bridges a relay-origin hello into the dynamic registry.
 // Direct/daemon/builtin conns keep native adapters; the Table gives builtins priority.
 func (rh *RuntimeHost) attachRuntimeDriver(h *runtimeConn, hello runtimeHello) {
-	if rh.remoteBridge == nil || h.peer == nil || !h.driverBridgeAllowed() {
-		return
-	}
 	// A reconnect marks this conn superseded before its async close; skip a
 	// late hello so the older lower-serial Attach cannot preempt the new owner.
 	rh.reg.mu.Lock()
-	superseded := h.superseded
+	superseded, own := h.superseded, h.driverHello
 	rh.reg.mu.Unlock()
-	if superseded {
+	if superseded || !h.driverBridgeAllowed() {
 		return
 	}
-	if _, err := rh.remoteBridge.AttachNode(remotedriver.NewNodeHello(h.peer, hello.Runtime, hello.Agent, hello.Name, hello.Caps.Start, hello.Caps.Send, hello.Caps.Interrupt, hello.Caps.Close, hello.Caps.DriverSPI, hello.Driver, h.serial).WithExtID(h.relayExt)); err != nil {
+	if _, err := rh.remoteBridge.AttachNode(own); err != nil {
 		runtimeextras.LogRuntime(rh.logger.Printf, "driver_attach_failed", hello.Runtime, h.serial, "", err)
 	}
 }
@@ -1150,16 +1147,14 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		// launchers/start_params/modes, resume (runtimecontrol.go), workspaces (runtimeworkspaces.go), runtime_pools (socket only), codex_claims.
 		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		var agyReadonlySandbox []string
+		enforceReadonlySent := false
 		if !h.isDaemon() {
 			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation", nodekit.VisitorRunFeature}, rh.remoteBridge.DriverSPIFeatures()...)...)
-			if cur, ok := rh.current().(*Node); !updateOnly && ok && cur != nil && cur.runtimeSupportsEnforcedReadonly(h) {
-				if h.agent() == agyAgent {
-					if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
-						features = append(features, "enforce_readonly")
-						agyReadonlySandbox = sb
-					}
-				} else {
-					features = append(features, "enforce_readonly")
+			if cur, ok := rh.current().(*Node); !updateOnly && ok && cur != nil && h.supportsEnforcedReadonlyMode(false) {
+				if h.agent() != agyAgent {
+					features, enforceReadonlySent = append(features, "enforce_readonly"), true
+				} else if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
+					features, agyReadonlySandbox, enforceReadonlySent = append(features, "enforce_readonly"), sb, true
 				}
 			}
 			if hello.Caps.Assistant {
@@ -1174,7 +1169,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		}
 		offer := rh.packageOffer(h, hello)
 		h.mu.Lock()
-		h.agySandboxSent = len(agyReadonlySandbox) > 0
+		h.helloReplied, h.enforceReadonlySent, h.agySandboxSent = true, enforceReadonlySent, len(agyReadonlySandbox) > 0
 		h.capGen++
 		h.mu.Unlock()
 		if updateOnly {
@@ -1214,7 +1209,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 				h.keepTarget = helloKeep
 			}
 		}
-		h.agySandboxSent = len(agyReadonlySandbox) > 0
+		h.helloReplied, h.enforceReadonlySent, h.agySandboxSent = true, enforceReadonlySent, len(agyReadonlySandbox) > 0
 		h.capGen++
 		h.mu.Unlock()
 		afterHello := func() {
@@ -1424,7 +1419,7 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 				waits = runtimeInputReports(params)
 			}
 			x := runtimeRowExtras(params, len(p.Sessions))
-			if h.id() == agyRuntimeID {
+			if localAgyCompactionRuntime(h) {
 				agy = agyRowExtrasFrom(params)
 			}
 			h.setResume(x.resume)

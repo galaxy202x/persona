@@ -81,6 +81,10 @@ func TestTimingStartAndSent(t *testing.T) {
 	if !plain.Start().Equal(plainStart) || !plain.Sent().Equal(plainStart) {
 		t.Errorf("a plain send: start %v, sent %v; want both %v", plain.Start(), plain.Sent(), plainStart)
 	}
+	var none *Timing
+	if !none.Start().IsZero() || !none.Sent().IsZero() {
+		t.Errorf("nil Timing: start %v, sent %v; want zero times", none.Start(), none.Sent())
+	}
 }
 
 // Every send reaches telemetry as a span, one with no client message id (trace "none" in its log line) too.

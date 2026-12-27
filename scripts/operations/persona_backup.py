@@ -24,6 +24,7 @@ import contextlib
 import datetime
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -36,7 +37,7 @@ import time
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import NamedTuple
-from urllib.parse import parse_qs, parse_qsl, unquote, urlencode, urlsplit, urlunsplit
+from urllib.parse import parse_qs, parse_qsl, quote, unquote, urlencode, urlsplit, urlunsplit
 
 DEFAULT_CONFIG = "~/.config/persona-backup/config.json"
 MIN_RESTIC = (0, 17)  # --stdin-from-command
@@ -467,7 +468,7 @@ def with_database(url: str, name: str) -> str:
     if parts.scheme not in ("postgres", "postgresql") or not name:
         raise BackupError("the hub database URL is not a postgres:// URL")
     query = urlencode([(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in ("dbname", "database")])
-    return urlunsplit((parts.scheme, parts.netloc, "/" + name, query, parts.fragment))
+    return urlunsplit((parts.scheme, parts.netloc, "/" + quote(name, safe=""), query, parts.fragment))
 
 
 def database_name(url: str) -> str:
@@ -477,6 +478,50 @@ def database_name(url: str) -> str:
         if query.get(key):
             return query[key][0]
     return unquote(parts.path.lstrip("/"))
+
+
+def _authority_host(parts) -> str:
+    hostport = parts.netloc.rpartition("@")[2]
+    if hostport.startswith("["):
+        return parts.hostname or ""
+    raw_host = hostport.partition(":")[0]
+    if "%" in raw_host:
+        return unquote(raw_host)
+    return parts.hostname or ""
+
+
+def _postgres_endpoint(url: str) -> tuple[str, str, str]:
+    parts = urlsplit(url)
+    if parts.scheme not in ("postgres", "postgresql"):
+        raise BackupError("a database URL is not a postgres:// URL")
+    hostport = parts.netloc.rpartition("@")[2]
+    if "," in hostport:
+        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    query = parse_qs(parts.query)
+    host = query.get("host", [_authority_host(parts)])[0] or "localhost"
+    try:
+        authority_port = parts.port
+    except ValueError:
+        raise BackupError("a database URL has an invalid port") from None
+    raw_port = query.get("port", [str(authority_port) if authority_port is not None else "5432"])[0]
+    if "," in host or "," in raw_port:
+        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    if not raw_port.isdigit() or not (1 <= int(raw_port) <= 65535):
+        raise BackupError("a database URL has an invalid port")
+    db = database_name(url)
+    if not db:
+        raise BackupError("a database URL has no database name")
+    return host, str(int(raw_port)), db
+
+
+def _same_database(a_url: str, b_url: str) -> bool:
+    a_host, a_port, a_db = _postgres_endpoint(a_url)
+    b_host, b_port, b_db = _postgres_endpoint(b_url)
+    if a_db != b_db or a_port != b_port:
+        return False
+    a_key = a_host if a_host.startswith("/") else a_host.lower()
+    b_key = b_host if b_host.startswith("/") else b_host.lower()
+    return a_key == b_key
 
 
 def database_targets(home: Path) -> list[tuple[str, str]]:
@@ -492,12 +537,13 @@ def database_targets(home: Path) -> list[tuple[str, str]]:
     hub_url = os.environ.get("PERSONA_DATABASE_URL") or hub.get("database_url") or ""
     if not hub_url:
         raise BackupError("hub.json has no database_url")
+    _, _, hub_db = _postgres_endpoint(hub_url)
     own = manager_config(home)
     manager_url = own.get("database_url") or ""
     if not manager_url:
-        name = own.get("database_name") or database_name(hub_url) + "_manager"
+        name = own.get("database_name") or hub_db + "_manager"
         manager_url = with_database(hub_url, name)
-    if database_name(manager_url) == database_name(hub_url) and urlsplit(manager_url).netloc == urlsplit(hub_url).netloc:
+    if _same_database(hub_url, manager_url):
         raise BackupError("the hub and the built-in manager share one database; finish the manager's move first")
     return [("hub", hub_url), ("manager", manager_url)]
 
@@ -521,25 +567,19 @@ def postgres_env(url: str, private_dir: Path) -> dict[str, str]:
     """libpq settings for one database. The password goes into a 0600 password file inside private_dir, never into
     an argument or an environment variable."""
     parts = urlsplit(url)
-    if parts.scheme not in ("postgres", "postgresql"):
-        raise BackupError("a database URL is not a postgres:// URL")
-    if "," in (parts.netloc.rpartition("@")[2]):
-        raise BackupError("a database URL with several hosts is not supported; set PERSONA_DATABASE_URL to one host")
+    host, port, db = _postgres_endpoint(url)
     query = parse_qs(parts.query)
-    host = query.get("host", [parts.hostname or ""])[0]
-    try:
-        port = str(parts.port or query.get("port", ["5432"])[0])
-    except ValueError:
-        raise BackupError("a database URL has an invalid port") from None
-    user = unquote(parts.username or query.get("user", [""])[0])
-    password = unquote(parts.password or query.get("password", [""])[0])
-    env = {"PGHOST": host or "localhost", "PGPORT": port, "PGDATABASE": database_name(url)}
+    user = unquote(parts.username) if parts.username else query.get("user", [""])[0]
+    password = unquote(parts.password) if parts.password else query.get("password", [""])[0]
+    env = {"PGHOST": host, "PGPORT": port, "PGDATABASE": db}
     if user:
         env["PGUSER"] = user
     for key, name in PG_QUERY_ENV.items():
         if query.get(key):
             env[name] = query[key][0]
-    passfile = private_dir / f"pgpass-{env['PGDATABASE']}"
+    safe_db = re.sub(r"[^A-Za-z0-9._-]+", "_", db).strip("._-") or "db"
+    digest = hashlib.sha256(f"{host}\0{port}\0{db}".encode("utf-8")).hexdigest()[:12]
+    passfile = private_dir / f"pgpass-{safe_db[:40]}-{digest}"
     fd = os.open(passfile, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
         if password:
@@ -741,13 +781,24 @@ def read_status(cfg: Config) -> dict:
         return {}
 
 
+def _non_negative_int(value: object) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 0
+    return value
+
+
 def write_status(cfg: Config, status: dict) -> None:
     cfg.state_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd, tmp = tempfile.mkstemp(dir=cfg.state_dir, prefix=".status-")
-    with os.fdopen(fd, "w") as handle:
-        json.dump(status, handle, indent=2, sort_keys=True)
-        handle.write("\n")
-    os.replace(tmp, cfg.state_dir / "status.json")
+    try:
+        with os.fdopen(fd, "w") as handle:
+            json.dump(status, handle, indent=2, sort_keys=True)
+            handle.write("\n")
+        os.replace(tmp, cfg.state_dir / "status.json")
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def record(cfg: Config, command: str, started: float, error: str | None, details: dict | None = None,
@@ -763,7 +814,7 @@ def record(cfg: Config, command: str, started: float, error: str | None, details
         entry["last_result"] = "failed"
         entry["last_failure"] = now
         entry["last_error"] = error[-800:]
-        entry["consecutive_failures"] = int(entry.get("consecutive_failures") or 0) + 1
+        entry["consecutive_failures"] = _non_negative_int(entry.get("consecutive_failures")) + 1
     else:
         entry["last_result"] = "ok"
         entry["last_success"] = now
@@ -1045,30 +1096,65 @@ def cmd_drill(cfg: Config, args: argparse.Namespace) -> dict:
         shutil.rmtree(scratch, ignore_errors=True)
 
 
+def _stop_process(proc: subprocess.Popen | None) -> None:
+    if proc is None:
+        return
+    if proc.poll() is None:
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(OSError):
+                proc.kill()
+            with contextlib.suppress(OSError):
+                proc.wait(timeout=5)
+
+
 def check_dump(cfg: Config, runner: Runner, part: str) -> int:
     """Stream the latest dump of one database through pg_restore into nothing: every byte is read and decoded."""
     total = 0
     with tempfile.TemporaryFile() as dump_log, tempfile.TemporaryFile() as restore_log:
-        dump = subprocess.Popen(runner.args("dump", "latest", "--host", cfg.host, "--tag", f"{DB_TAG},{part}",
-                                            f"/{part}.pgdump"), env=runner.env(), stdout=subprocess.PIPE,
-                                stderr=dump_log)
-        restore = subprocess.Popen(wrap_low_priority([cfg.pg_restore, "--file=/dev/null"]),
-                                   stdin=subprocess.PIPE, stderr=restore_log)
-        assert dump.stdout is not None and restore.stdin is not None
+        dump: subprocess.Popen | None = None
+        restore: subprocess.Popen | None = None
         try:
-            while True:
-                chunk = dump.stdout.read(1 << 20)
-                if not chunk:
-                    break
-                total += len(chunk)
-                restore.stdin.write(chunk)
-        except BrokenPipeError:
-            pass
-        finally:
-            with contextlib.suppress(BrokenPipeError):
-                restore.stdin.close()
-            dump.stdout.close()
-        dump_rc, restore_rc = dump.wait(), restore.wait()
+            try:
+                dump = subprocess.Popen(runner.args("dump", "latest", "--host", cfg.host, "--tag", f"{DB_TAG},{part}",
+                                                    f"/{part}.pgdump"), env=runner.env(), stdout=subprocess.PIPE,
+                                        stderr=dump_log)
+            except OSError as exc:
+                raise BackupError(f"cannot start restic dump for the {part} database: {exc}") from None
+            try:
+                restore = subprocess.Popen(wrap_low_priority([cfg.pg_restore, "--file=/dev/null"]),
+                                           stdin=subprocess.PIPE, stderr=restore_log)
+            except OSError as exc:
+                raise BackupError(f"cannot run pg_restore ({cfg.pg_restore}): {exc}") from None
+            assert dump.stdout is not None and restore.stdin is not None
+            try:
+                while True:
+                    chunk = dump.stdout.read(1 << 20)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    restore.stdin.write(chunk)
+            except BrokenPipeError:
+                pass
+            finally:
+                with contextlib.suppress(OSError):
+                    restore.stdin.close()
+                with contextlib.suppress(OSError):
+                    dump.stdout.close()
+            dump_rc, restore_rc = dump.wait(), restore.wait()
+        except BaseException:
+            if restore is not None and restore.stdin is not None:
+                with contextlib.suppress(OSError):
+                    restore.stdin.close()
+            if dump is not None and dump.stdout is not None:
+                with contextlib.suppress(OSError):
+                    dump.stdout.close()
+            _stop_process(restore)
+            _stop_process(dump)
+            raise
         dump_log.seek(0)
         restore_log.seek(0)
         dump_err = dump_log.read().decode(errors="replace")
@@ -1115,19 +1201,26 @@ VERIFYING_COMMANDS = ("check", "check-offsite", "drill")
 
 def status_problems(status: dict, stale_after_hours: float, now: datetime.datetime) -> list[str]:
     problems = []
-    run = status.get("run") or {}
+    raw_run = status.get("run")
+    run = raw_run if isinstance(raw_run, dict) else {}
     last = run.get("last_success")
     if not last:
         problems.append("the hourly backup has never succeeded")
+    elif not isinstance(last, str):
+        problems.append("the hourly backup has an invalid last_success timestamp")
     else:
-        when = datetime.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-        hours = (now - when).total_seconds() / 3600
-        if hours > stale_after_hours:
-            problems.append(f"the last successful hourly backup was {hours:.1f} hours ago")
+        try:
+            when = datetime.datetime.strptime(last, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            problems.append("the hourly backup has an invalid last_success timestamp")
+        else:
+            hours = (now - when).total_seconds() / 3600
+            if hours > stale_after_hours:
+                problems.append(f"the last successful hourly backup was {hours:.1f} hours ago")
     for name, entry in status.items():
         if not isinstance(entry, dict):
             continue
-        failures = int(entry.get("consecutive_failures") or 0)
+        failures = _non_negative_int(entry.get("consecutive_failures"))
         if failures >= 2:
             problems.append(f"{name} failed {failures} times in a row")
         elif name in VERIFYING_COMMANDS and entry.get("last_result") == "failed":

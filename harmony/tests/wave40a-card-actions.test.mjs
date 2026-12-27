@@ -77,9 +77,9 @@ function toWireCard(projected) {
   };
 }
 
-test('spec/fixtures/card-actions/cases.json: all 32 cases match hub-declared card projection', () => {
+test('spec/fixtures/card-actions/cases.json: all 33 cases match hub-declared card projection', () => {
   const fixture = readJson(new URL('spec/fixtures/card-actions/cases.json', repoRoot));
-  assert.equal(fixture.cases.length, 32, 'expected 32 card-actions cases');
+  assert.equal(fixture.cases.length, 33, 'expected 33 card-actions cases');
 
   for (const c of fixture.cases) {
     const projected = projectFixtureCase({

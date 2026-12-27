@@ -497,6 +497,7 @@ type UIPlacementOp struct {
 	Source               *UIPlacementPlanSource        `json:"source,omitempty"`
 	Selected             []string                      `json:"selected,omitempty"`
 	KeepInactiveChoices  bool                          `json:"keep_inactive_choices,omitempty"`
+	Template             UIPlacementTemplate           `json:"template,omitempty"`
 }
 
 // UIPlacementOpOp is which variant a UIPlacementOp is. A op this side does not know keeps its raw string and is not
@@ -521,15 +522,16 @@ const (
 	UIPlacementOpUndoGroupedAdoption   UIPlacementOpOp = "undo_grouped_adoption"
 	UIPlacementOpApplyPlan             UIPlacementOpOp = "apply_plan"
 	UIPlacementOpTakeOverTimeline      UIPlacementOpOp = "take_over_timeline"
+	UIPlacementOpSwitchTemplate        UIPlacementOpOp = "switch_template"
 )
 
 // UIPlacementOpOps are the ops of UIPlacementOp, in order.
-var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption, UIPlacementOpApplyPlan, UIPlacementOpTakeOverTimeline}
+var UIPlacementOpOps = []UIPlacementOpOp{UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption, UIPlacementOpApplyPlan, UIPlacementOpTakeOverTimeline, UIPlacementOpSwitchTemplate}
 
 // Valid reports whether v is one of UIPlacementOpOps.
 func (v UIPlacementOpOp) Valid() bool {
 	switch v {
-	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption, UIPlacementOpApplyPlan, UIPlacementOpTakeOverTimeline:
+	case UIPlacementOpSetVisibility, UIPlacementOpMoveBefore, UIPlacementOpSetLimit, UIPlacementOpSetVariant, UIPlacementOpSetSlot, UIPlacementOpSetEntryVariant, UIPlacementOpSetIndent, UIPlacementOpClearOverride, UIPlacementOpAdoptRecommendation, UIPlacementOpAdoptTimelineBaseline, UIPlacementOpSetTimelinePosition, UIPlacementOpSetTimelineScene, UIPlacementOpClearTimelineOverride, UIPlacementOpUndoGroupedAdoption, UIPlacementOpApplyPlan, UIPlacementOpTakeOverTimeline, UIPlacementOpSwitchTemplate:
 		return true
 	}
 	return false
@@ -814,6 +816,39 @@ type UIPlacementPlan struct {
 	TimelineChanges []UIPlacementTimelinePlanChange `json:"timeline_changes,omitempty"`
 }
 
+// UIPlacementTemplate: which arrangement Web shows: one of the two built-in templates, or the owner's own choices.
+// A value this side does not know keeps its raw string and is not Valid.
+type UIPlacementTemplate string
+
+const (
+	UIPlacementTemplateStandard UIPlacementTemplate = "standard"
+	UIPlacementTemplateCompact  UIPlacementTemplate = "compact"
+	UIPlacementTemplateCustom   UIPlacementTemplate = "custom"
+)
+
+// UIPlacementTemplates are the values of UIPlacementTemplate, in order.
+var UIPlacementTemplates = []UIPlacementTemplate{UIPlacementTemplateStandard, UIPlacementTemplateCompact, UIPlacementTemplateCustom}
+
+// Valid reports whether v is one of UIPlacementTemplates.
+func (v UIPlacementTemplate) Valid() bool {
+	switch v {
+	case UIPlacementTemplateStandard, UIPlacementTemplateCompact, UIPlacementTemplateCustom:
+		return true
+	}
+	return false
+}
+
+// UIPlacementTemplateState: the Web arrangement in effect. Present only on a read that negotiates
+// ui_placements_templates_v1. standard and compact are the effective Web layouts of the two templates, returned when
+// the read asks for them.
+type UIPlacementTemplateState struct {
+	Mode UIPlacementTemplate `json:"mode"`
+	// Whether the owner's own choices differ from both templates, so custom can be chosen.
+	HasCustom bool                        `json:"has_custom"`
+	Standard  []UIPlacementResolvedBucket `json:"standard,omitempty"`
+	Compact   []UIPlacementResolvedBucket `json:"compact,omitempty"`
+}
+
 type UIPlacementPatch struct {
 	Owner      UIPlacementOwnerRef `json:"owner"`
 	Revision   UIPlacementRevision `json:"revision"`
@@ -913,6 +948,7 @@ var uiPlacementsDefs = map[string]func() any{
 	"UIPlacementPlanChange":             func() any { return new(UIPlacementPlanChange) },
 	"UIPlacementTimelinePlanChange":     func() any { return new(UIPlacementTimelinePlanChange) },
 	"UIPlacementPlan":                   func() any { return new(UIPlacementPlan) },
+	"UIPlacementTemplateState":          func() any { return new(UIPlacementTemplateState) },
 	"UIPlacementPatch":                  func() any { return new(UIPlacementPatch) },
 	"UIPlacementProtectedUndo":          func() any { return new(UIPlacementProtectedUndo) },
 	"UIPlacementReceipt":                func() any { return new(UIPlacementReceipt) },

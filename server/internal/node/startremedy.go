@@ -43,7 +43,7 @@ func (n *Node) keptTabFreeLocked(pane string, k keptStart) bool {
 	if !time.Now().Before(k.until) {
 		return false
 	}
-	if _, bound := n.panes[pane]; bound {
+	if n.panes.Session(pane) != "" {
 		return false
 	}
 	for _, a := range n.agents {

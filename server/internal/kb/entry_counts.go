@@ -1,11 +1,47 @@
 package kb
 
-import "context"
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+)
 
 // entryCountsYieldEvery is how many chats EntryCountsWithYield scans between cooperative yields. Each chat is one
 // stamp-validated facts lookup, so this keeps cancellation and background-pressure waits prompt without yielding
 // once per chat.
 const entryCountsYieldEvery = 256
+
+func entityUpdateAffectsCounts(kind string, current, incoming map[string]json.RawMessage) bool {
+	switch kind {
+	case KindChat:
+		return false
+	case KindProject, KindPerson:
+		return !bytes.Equal(current["status"], incoming["status"])
+	case KindDoc, KindEvent:
+		return jsonStringNonEmpty(current["title"]) != jsonStringNonEmpty(incoming["title"])
+	case KindTopic:
+		return jsonIntPositive(current["points"]) != jsonIntPositive(incoming["points"]) ||
+			!bytes.Equal(current["status"], incoming["status"])
+	default:
+		return true
+	}
+}
+
+func jsonStringNonEmpty(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var s string
+	return json.Unmarshal(raw, &s) == nil && s != ""
+}
+
+func jsonIntPositive(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var n int
+	return json.Unmarshal(raw, &n) == nil && n > 0
+}
 
 // EntryCounts is len(List(kind, "")) for every kind the knowledge-base overview counts, without building, copying or
 // ranking the entries: chats through the scalar facts index (one stat each), people and projects through the entry

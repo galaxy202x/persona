@@ -4,12 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os/exec"
 	"time"
 
 	classicherdr "github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -145,8 +145,8 @@ func init() {
 // resolver port. It needs no Node state: the helpers are package functions.
 type herdrBinaryDeps struct{}
 
-func (herdrBinaryDeps) LoginShellCommand(ctx context.Context, script string) *exec.Cmd {
-	return loginShell(ctx, script)
+func (herdrBinaryDeps) LoginShellCommand(ctx context.Context, script string) osproc.OneShot {
+	return oneShot(loginShell(ctx, script))
 }
 
 func (herdrBinaryDeps) LocalCommandPath(command string) string {

@@ -28,7 +28,7 @@ func ReadTodoDetails(ctx context.Context, q interface {
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `SELECT t.id,t.notes,jsonb_strip_nulls(to_jsonb(s))
- FROM todos t LEFT JOIN todo_supervision s ON s.todo_id=t.id WHERE t.id=ANY($1)`, ids)
+ FROM `+todosTable+` t LEFT JOIN todo_supervision s ON s.todo_id=t.id WHERE t.id=ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -43,3 +43,26 @@ func ReadTodoDetails(ctx context.Context, q interface {
 	}
 	return out, rows.Err()
 }
+
+// TodoSelection scopes the inventory reads of one manager request. An empty
+// selection must stay empty, while legacy callers still see all rows.
+type todoSelectionKey struct{}
+
+type todoSelection struct {
+	ids     []string
+	headers bool
+}
+
+func WithTodoSelection(ctx context.Context, ids []string, headers bool) context.Context {
+	if ids == nil {
+		ids = []string{}
+	}
+	return context.WithValue(ctx, todoSelectionKey{}, todoSelection{ids, headers})
+}
+
+func selectedTodos(ctx context.Context) todoSelection {
+	v, _ := ctx.Value(todoSelectionKey{}).(todoSelection)
+	return v
+}
+
+func SelectedTodoIDs(ctx context.Context) []string { return selectedTodos(ctx).ids }

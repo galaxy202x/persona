@@ -117,7 +117,7 @@ func TestToolViewsStrippedBeforeModelRuntimeAcrossAllCallPaths(t *testing.T) {
 	}
 
 	// 1. serveSock mcp.call for assistant + agent pane fallback: no "tool_views" crosses to MCP client.
-	n.panes = map[string]string{"w1:p1": "agent-pane-sess"}
+	n.panes = boundPanes(map[string]string{"w1:p1": "agent-pane-sess"})
 	for _, tc := range []struct {
 		name string
 		req  map[string]any

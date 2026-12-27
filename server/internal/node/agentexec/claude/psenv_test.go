@@ -3,7 +3,12 @@
 
 package claude
 
-import "testing"
+import (
+	"strings"
+	"testing"
+
+	"pgregory.net/rapid"
+)
 
 func TestParsePSEnv(t *testing.T) {
 	out := ParsePSEnv("" +
@@ -49,4 +54,87 @@ func TestParsePSEnvLauncherVars(t *testing.T) {
 	if e := ParseProcEnv("HOME=/h\x00ANTHROPIC_MODEL=model-b\x00ANTHROPIC_BASE_URL=https://other.example.com\x00"); e != (ProcEnv{BaseURL: "https://other.example.com", Model: "model-b"}) {
 		t.Fatalf("environ: %+v", e)
 	}
+}
+
+func TestParseProcEnvPreservesSpacesAndIgnoresEmbeddedMatches(t *testing.T) {
+	// NUL-separated /proc/<pid>/environ preserves spaces and ignores embedded KEY=VALUE inside other vars.
+	nulEnv := strings.Join([]string{
+		"CMD=env CLAUDE_CONFIG_DIR=/tmp/wrong ANTHROPIC_BASE_URL=http://wrong claude",
+		"CLAUDE_CONFIG_DIR=/Users/Jane Doe/My Claude Config",
+		"ANTHROPIC_BASE_URL=https://gw.example.com/v1",
+		"ANTHROPIC_MODEL=claude-sonnet-4",
+		"CLAUDE_CODE_USE_VERTEX=true",
+		"HOME=/Users/Jane Doe",
+	}, "\x00") + "\x00"
+	got := ParseProcEnv(nulEnv)
+	want := ProcEnv{
+		ConfigDir: "/Users/Jane Doe/My Claude Config",
+		BaseURL:   "https://gw.example.com/v1",
+		Model:     "claude-sonnet-4",
+		Vertex:    true,
+	}
+	if got != want {
+		t.Fatalf("ParseProcEnv(NUL) = %+v, want %+v", got, want)
+	}
+
+	// Space/tab-separated ps -E preserves spaces in CLAUDE_CONFIG_DIR up to the next env assignment.
+	psLine := "  301 claude --resume x CLAUDE_CONFIG_DIR=/Users/Jane Doe/My Claude Config\tANTHROPIC_MODEL=claude-opus-4 PATH=/usr/bin\n"
+	out := ParsePSEnv(psLine)
+	wantPS := ProcEnv{
+		ConfigDir: "/Users/Jane Doe/My Claude Config",
+		Model:     "claude-opus-4",
+		Cmd:       true,
+	}
+	if out[301] != wantPS {
+		t.Fatalf("ParsePSEnv(spaces + tab) = %+v, want %+v", out[301], wantPS)
+	}
+}
+
+func TestParsePSEnvMCPConfigStopsBeforeEnvAndSupportsEquals(t *testing.T) {
+	out := ParsePSEnv("" +
+		"  401 /usr/local/bin/claude --mcp-config /Users/Jane Doe/.persona/mcp.json TERM=xterm CLAUDE_CONFIG_DIR=/p/a SHELL=/bin/zsh\n" +
+		"  402 claude --mcp-config=/p/one.json --mcp-config /p/two.json -- --mcp-config /p/ignored.json HOME=/h\n")
+	if got := out[401]; got.MCPConfig != "/Users/Jane Doe/.persona/mcp.json" || got.ConfigDir != "/p/a" {
+		t.Fatalf("401 = %+v, want MCPConfig=/Users/Jane Doe/.persona/mcp.json ConfigDir=/p/a", got)
+	}
+	if got := out[402]; got.MCPConfig != "/p/one.json\x00/p/two.json" {
+		t.Fatalf("402 MCPConfig = %q, want %q", got.MCPConfig, "/p/one.json\x00/p/two.json")
+	}
+}
+
+func TestRapidParseProcEnvNULRoundTrip(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		seg := rapid.StringMatching(`[A-Za-z0-9._-]+`)
+		cfgDir := "/" + seg.Draw(rt, "d1") + " " + seg.Draw(rt, "d2") + "/" + seg.Draw(rt, "d3")
+		baseURL := "https://" + seg.Draw(rt, "host") + ".example.com/" + seg.Draw(rt, "path")
+		model := seg.Draw(rt, "model")
+		decoy := "CMD=env CLAUDE_CONFIG_DIR=/decoy/path ANTHROPIC_MODEL=decoy claude"
+		entries := []string{
+			decoy,
+			"CLAUDE_CONFIG_DIR=" + cfgDir,
+			"ANTHROPIC_BASE_URL=" + baseURL,
+			"ANTHROPIC_MODEL=" + model,
+		}
+		got := ParseProcEnv(strings.Join(entries, "\x00") + "\x00")
+		if got.ConfigDir != cfgDir || got.BaseURL != baseURL || got.Model != model {
+			rt.Fatalf("ParseProcEnv mismatch: got=%+v want=(%q, %q, %q)", got, cfgDir, baseURL, model)
+		}
+	})
+}
+
+func TestRapidParsePSEnvSpacePathsAndMCPConfig(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		seg := rapid.StringMatching(`[A-Za-z0-9._]+`)
+		cfgDir := "/" + seg.Draw(rt, "c1") + " " + seg.Draw(rt, "c2")
+		mcpPath := "/" + seg.Draw(rt, "m1") + " " + seg.Draw(rt, "m2") + "/mcp.json"
+		model := seg.Draw(rt, "model")
+		sep := rapid.SampledFrom([]string{" ", "\t"}).Draw(rt, "sep")
+		flagForm := rapid.SampledFrom([]string{" --mcp-config ", " --mcp-config="}).Draw(rt, "flag")
+		line := "  505 /usr/local/bin/claude" + flagForm + mcpPath + sep + "CLAUDE_CONFIG_DIR=" + cfgDir + sep + "ANTHROPIC_MODEL=" + model + " HOME=/h\n"
+		out := ParsePSEnv(line)
+		got, ok := out[505]
+		if !ok || got.ConfigDir != cfgDir || got.MCPConfig != mcpPath || got.Model != model {
+			rt.Fatalf("ParsePSEnv(%q) = %+v (ok=%v), want cfg=%q mcp=%q model=%q", line, got, ok, cfgDir, mcpPath, model)
+		}
+	})
 }

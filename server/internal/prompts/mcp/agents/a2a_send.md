@@ -65,7 +65,8 @@ Send a text request to another Persona session, start a new cross-machine or cro
     },
     "capability": {
       "type": "string",
-      "enum": ["readonly", "plan", "workspace", "full"]
+      "enum": ["readonly", "plan", "workspace", "full"],
+      "description": "subagent capability ceiling (capped at your own level); omitting both capability and permission_mode defaults to readonly/plan; for writable subagents, pass full under full access or workspace to narrow to acceptEdits"
     },
     "tier": {
       "type": "string"

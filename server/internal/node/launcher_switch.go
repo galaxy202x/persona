@@ -451,7 +451,7 @@ func (n *Node) checkSwitchConfigDir(id, launcher, dir string, known bool) error 
 var loginShellConfigDir = func(ctx context.Context) (string, bool) {
 	ctx, cancel := context.WithTimeout(ctx, claude.OnboardingShellEnvTimeout)
 	defer cancel()
-	out, err := loginShell(ctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "__PERSONA_CONFIG_DIR__")).Output()
+	out, err := oneShot(loginShell(ctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "__PERSONA_CONFIG_DIR__"))).Output()
 	if err != nil {
 		return "", false
 	}

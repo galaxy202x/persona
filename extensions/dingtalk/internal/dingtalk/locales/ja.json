@@ -1,8 +1,12 @@
 {
+  "button.confirm": "もう一度押して確定：{title}",
+  "button.yes": "はい",
+  "chat.card_stuck": "DingTalk がカードを更新できなかったため、まだ何も決まっていません。もう一度ボタンを押してください。",
   "chat.code_void": "コードの誤りが多すぎます。Persona で連携をやり直して、新しいコードを取得してください。",
   "chat.hub_error": "Persona に届きませんでした。ハブで問題が起きています。少ししてからもう一度送ってください。",
   "chat.not_paired": "このロボットはまだペアリングされていません。Persona の「設定 › チャンネル › DingTalk」で連携し、表示されたコードをこのチャットに送ってください。",
   "chat.paired": "ペアリングしました。ここで送った内容は Persona に届きます。",
+  "chat.press_failed": "Personaから応答がなく、反映されたか分かりません。もう一度押す前にAppで確認してください。",
   "chat.send_failed": "DingTalk がこのメッセージを受け付けませんでした",
   "chat.send_uncertain": "DingTalk がこのメッセージの受信を確認しませんでした。届いている可能性があるため、重複を避けて再送しません",
   "chat.stranger": "このロボットはペアリングした人だけが使えます。",

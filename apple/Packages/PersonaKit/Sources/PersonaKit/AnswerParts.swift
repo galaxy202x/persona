@@ -190,6 +190,9 @@ public nonisolated enum AnswerParts {
         private static func make(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
     }
 
+    /// `---`, `***`, `_ _ _`, on a trimmed line.
+    static func isThematicBreak(_ line: String) -> Bool { Pattern.thematicBreak.matches(line) }
+
     static func isDelimiterRow(_ line: String) -> Bool {
         line.contains("-") && Pattern.delimiterRow.matches(line.trimmingCharacters(in: .whitespaces))
             && (line.contains("|") || line.contains(":"))

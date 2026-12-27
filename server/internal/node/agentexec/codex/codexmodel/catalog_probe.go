@@ -41,9 +41,19 @@ func ProbeGatewayCatalog(ctx context.Context, cfg CatalogProbeConfig, base, key,
 		found
 		unsure
 	)
+	if len(cfg.Paths) == 0 || cfg.NewClient == nil {
+		return "", false
+	}
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	client := cfg.NewClient(env) // no redirect: Codex follows none for a catalog either
+	if client == nil {
+		return "", false
+	}
+	maxBytes := cfg.MaxBytes
+	if maxBytes < 0 {
+		maxBytes = 0
+	}
 	got := make([]chan int, len(cfg.Paths))
 	for i, path := range cfg.Paths {
 		got[i] = make(chan int, 1)
@@ -72,11 +82,11 @@ func ProbeGatewayCatalog(ctx context.Context, cfg CatalogProbeConfig, base, key,
 				got[i] <- none
 				return
 			}
-			body, err := io.ReadAll(io.LimitReader(resp.Body, cfg.MaxBytes+1))
+			body, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 			switch {
 			case err != nil: // cut off, or past the probe's time: an answer that did not arrive says nothing
 				got[i] <- unsure
-			case int64(len(body)) <= cfg.MaxBytes && IsCatalog(body):
+			case int64(len(body)) <= maxBytes && IsCatalog(body):
 				got[i] <- found
 			default:
 				got[i] <- none

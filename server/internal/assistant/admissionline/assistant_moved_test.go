@@ -85,6 +85,8 @@ func TestGatewayQuotaPoolSettingValidation(t *testing.T) {
 		{valid, true}, {models.GatewayQuotaPool{Source: valid.Source}, false},
 		{models.GatewayQuotaPool{Source: "https://gateway.example.test", Provider: "claude"}, false},
 		{models.GatewayQuotaPool{Source: valid.Source, Provider: "unknown"}, false},
+		{models.GatewayQuotaPool{Source: "extension:example-usage/team_pool", Provider: "claude"}, true},
+		{models.GatewayQuotaPool{Source: "extension:example-usage", Provider: "claude"}, false},
 	} {
 		group := testPool
 		group.QuotaPool = &item.binding

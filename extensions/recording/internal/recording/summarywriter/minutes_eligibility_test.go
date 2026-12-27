@@ -25,8 +25,13 @@ func TestMinutesSkipsPlainVoiceNotesUnlessAskedOrMatched(t *testing.T) {
 		m["kind"] = "note"
 		m["minutes_asked"] = true
 	})
+	const shortMatchedNoteID = "00000000-0000-4000-8000-000000000094"
+	seedMeeting(t, st, shortMatchedNoteID, func(m map[string]any) {
+		m["kind"], m["duration"] = "note", 299.0
+		m["meeting"] = map[string]any{"kind": "events", "id": "ev-1", "name": "Sync"}
+	})
 	seedMeeting(t, st, matchedNoteID, func(m map[string]any) {
-		m["kind"] = "note"
+		m["kind"], m["duration"] = "note", 300.0
 		m["meeting"] = map[string]any{"kind": "events", "id": "ev-1", "name": "Sync"}
 	})
 
@@ -39,6 +44,9 @@ func TestMinutesSkipsPlainVoiceNotesUnlessAskedOrMatched(t *testing.T) {
 	}
 	if doc, err := svc.ReadMinutes(ctx, noteID); err == nil && doc != nil {
 		t.Fatalf("plain voice note unexpectedly received automatic minutes: %+v", doc)
+	}
+	if doc, err := svc.ReadMinutes(ctx, shortMatchedNoteID); err == nil && doc != nil {
+		t.Fatalf("a calendar match one second short of five minutes got minutes: %+v", doc)
 	}
 	if doc, err := svc.ReadMinutes(ctx, askedNoteID); err != nil || doc == nil {
 		t.Fatalf("manually asked voice note did not get minutes: %+v %v", doc, err)

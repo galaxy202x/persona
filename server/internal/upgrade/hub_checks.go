@@ -45,15 +45,20 @@ type candidateReceipt struct {
 	Unit       string `json:"unit"`
 }
 
-// RecordStartup adds history only for a real chain or an exact Health claim, which
-// the candidate recognizes by its receipts even at the live generation. Check the part-aware
-// layout here, where it is visible without giving the candidate database access.
+// RecordStartup adds history for a real chain and for every Manager database that has receipts, which the candidate
+// needs even at the live generation. Check the part-aware layout and the Manager's to-do tables here, where they are
+// visible without giving the candidate database access.
 func (s *HubSnapshot) RecordStartup(track db.MigrationTrack, target int64, ledger db.MigrationLedger) error {
+	manager := track == db.ManagerMigrationTrack()
+	if manager {
+		if err := ledger.RequireKnownManagerLayout(db.MigrationSteps(track)); err != nil {
+			return err
+		}
+	}
 	facts := ledger.CompatibilitySnapshot(track)
 	s.RequireDatabaseStartup(track, target, facts)
 	receipts := ledger.Receipts(track)
-	healthClaimed := track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts)
-	if target-facts.Generation <= 1 && !healthClaimed || facts.Fresh {
+	if target-facts.Generation <= 1 && (!manager || len(receipts) == 0) || facts.Fresh {
 		return nil
 	}
 	entry := db.ControlledMigration{Track: track, FromGeneration: facts.Generation}
@@ -157,7 +162,7 @@ type installedExtension struct {
 type installedClient struct {
 	Platform       string `json:"platform,omitempty"`
 	Channel        string `json:"channel,omitempty"`
-	Build          int    `json:"build,omitempty"`
+	Build          int64  `json:"build,omitempty"`
 	Protocol       int    `json:"protocol,omitempty"`
 	MinHubProtocol int    `json:"min_hub_protocol,omitempty"`
 	Active         bool   `json:"active,omitempty"`
@@ -169,17 +174,12 @@ func (p HubPolicy) NewSnapshot(build int64, protocol int) HubSnapshot {
 		References: make([]bool, len(p.rules.Retired)), Config: make([]bool, len(p.rules.Config))}}
 }
 
-// AddClient records one evaluated inventory entry. The platform and channel identify its build unit so
-// per-unit floors apply during snapshot evaluation; an empty channel is the platform default unit.
-func (s *HubSnapshot) AddClient(platform, channel string, build, protocol, minHubProtocol int, active, initiating bool) {
+// AddClient records one evaluated inventory entry with the identity every entry point judges.
+func (s *HubSnapshot) AddClient(client ClientIdentity, active, initiating bool) {
+	id := client.identity
 	s.data.Clients = append(s.data.Clients, installedClient{
-		Platform:       NormalizeBuildPlatform(platform),
-		Channel:        NormalizeBuildChannel(channel),
-		Build:          build,
-		Protocol:       protocol,
-		MinHubProtocol: minHubProtocol,
-		Active:         active,
-		Initiating:     initiating,
+		Platform: id.platform, Channel: id.channel, Build: id.build, Protocol: id.clientProtocol,
+		MinHubProtocol: id.minHubProtocol, Active: active, Initiating: initiating,
 	})
 }
 
@@ -296,33 +296,22 @@ func ClientCompatible() ClientCompatibility { return ClientCompatibility{"compat
 func ClientTooOld() ClientCompatibility     { return ClientCompatibility{"app_too_old"} }
 func HubTooOld() ClientCompatibility        { return ClientCompatibility{"hub_too_old"} }
 
-// CheckClient evaluates one inventory client against the policy. Platform and channel identify the
-// build unit for per-unit floors; the native build comparison is skipped for Web and the CLI.
-func (p HubPolicy) CheckClient(hubProtocol int, platform, channel string, build, clientProtocol, minHubProtocol int) ClientCompatibility {
-	return p.CheckClientIdentity(hubProtocol,
-		NewClientIdentity(platform, channel, int64(build), clientProtocol, minHubProtocol))
-}
-
-// CheckClientIdentity is the single admission decision for one client identity.
-// HTTP, WebSocket and the post-hello re-check all build the same ClientIdentity
-// and call this, so a missing build, a >32-bit Apple build and a per-channel
-// floor cannot be judged differently across surfaces. The native build
-// comparison is skipped for Web and the CLI (protocol-only clients).
-func (p HubPolicy) CheckClientIdentity(hubProtocol int, identity ClientIdentity) ClientCompatibility {
-	return p.checkClient(hubProtocol, identity)
-}
-
-func (p HubPolicy) checkClient(hubProtocol int, identity ClientIdentity) ClientCompatibility {
-	floors := p.rules.Client
-	id := identity.identity
+// CheckClientIdentity is the single compatibility decision for one client identity. Every entry point builds the
+// same ClientIdentity and calls this with the rules of one program: a running Hub admits clients by its own compiled
+// rules (RunningHubPolicy), the online preflight judges them by the candidate's declaration, and a direct deployment
+// check by those of the program it runs from. The native build comparison is skipped for Web and the CLI.
+//
+// A client of unknown platform, such as a signed URL issued before signatures carried one, belongs to no unit: only
+// the global build floor applies to it, never a platform's own.
+func (p HubPolicy) CheckClientIdentity(hubProtocol int, client ClientIdentity) ClientCompatibility {
+	floors, id := p.rules.Client, client.identity
 	buildFloor := floors.BuildFloor(id.platform, id.channel)
-	applyAppBuildFloor := IsNativeBuildPlatform(id.platform)
 	switch {
 	// Either floor requires both declarations; the native predicate exempts
 	// Web and the CLI from the build comparison.
 	case (floors.MinClientProtocol > 0 || floors.HasBuildFloor()) && (id.clientProtocol <= 0 || id.minHubProtocol <= 0),
 		floors.MinClientProtocol > 0 && id.clientProtocol < floors.MinClientProtocol,
-		applyAppBuildFloor && buildFloor > 0 && id.build < buildFloor:
+		IsNativeBuildPlatform(id.platform) && buildFloor > 0 && id.build < buildFloor:
 		return ClientTooOld()
 	case hubProtocol < id.minHubProtocol:
 		return HubTooOld()
@@ -354,7 +343,7 @@ func DecideHubUpgrade(checks []proto.HubUpgradeCheck, attempt *proto.HubUpgradeA
 func (p HubPolicy) checkClients(s hubSnapshotWire) []proto.HubUpgradeCheck {
 	var initiating, active, offline bool
 	for _, client := range s.Clients {
-		identity := NewClientIdentity(client.Platform, client.Channel, int64(client.Build), client.Protocol, client.MinHubProtocol)
+		identity := NewClientIdentity(client.Platform, client.Channel, client.Build, client.Protocol, client.MinHubProtocol)
 		if p.CheckClientIdentity(s.Protocol, identity) == ClientCompatible() {
 			continue
 		}

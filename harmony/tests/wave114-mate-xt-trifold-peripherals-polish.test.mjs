@@ -458,6 +458,7 @@ function workstation() {
   const env = { windowWidthPx: 1200, windowHeightPx: 840, fontScale: 1, isFoldable: true, foldStatus: 11,
     foldDisplayMode: 5, syncPosture() {} };
   const model = { profile: { id: 'hub' }, connected: true, scope: () => 'primary', directoryOwnerFor: () => model,
+    screenShareAllowedFor: () => true,
     selected: { kind: 'session', id: 'new', machine: 'computer', key: () => 'new' },
     saveView: async (_key, raw) => saved.push(layout.deserializeWorkstationLayout(raw)), loadView: async () => '' };
   const ui = { getWindowWidthBreakpoint: () => env.windowWidthPx > 800 ? 3 : 1, px2vp: value => value,
@@ -482,6 +483,26 @@ function workstation() {
   }
   return { shell, key, env, host, native, saved, focused, closed };
 }
+
+test('with screen sharing switched off no screen window opens, and one already open can still be closed', async () => {
+  const { shell, host, native, closed } = workstation();
+  const machine = { kind: 'machine', id: 'computer', key: () => 'computer' };
+  const opened = [];
+  native.toggleSubWindow = async request => { opened.push(request.kind); return false; };
+  host.model().screenShareAllowedFor = () => false;
+  await shell.togglePopOutWindow('screen', machine);
+  assert.deepEqual(opened, []);
+  await shell.togglePopOutWindow('code');
+  assert.deepEqual(opened, ['code'], 'only the screen follows the module');
+  native.snapshot = windows.registerDetachedSubwindow(native.snapshot, descriptor('screen', 7));
+  await shell.togglePopOutWindow('screen', machine);
+  assert.deepEqual(closed, [7]);
+  assert.deepEqual(opened, ['code']);
+  host.model().screenShareAllowedFor = () => true;
+  await shell.togglePopOutWindow('screen', machine);
+  assert.deepEqual(opened, ['code', 'screen']);
+  shell.dispose();
+});
 
 test('Escape dismisses only an overlay while editing and F6 can leave chat in either direction', () => {
   const { shell, host, focused, key } = workstation();

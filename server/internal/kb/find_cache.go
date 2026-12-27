@@ -3,7 +3,6 @@ package kb
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,11 +13,11 @@ import (
 )
 
 // Cache byte limits bound findCache's live heap across file texts, known entry snapshots and directory listings.
-// The defaults leave headroom above the observed search working set: reducing them caused cold rereads and slow
-// knowledge search. Directory listings and the assembled walk share a 48 MiB planning budget; the walk is never
-// dropped merely because it was idle. Limits can be overridden with KB_FIND_*_CACHE_BYTES or
-// Engine.SetFindCacheLimits / SetFindDirsCacheBytes.
+// Keep active walks and listings together. Existing per-layer overrides
+// remain upper bounds within the process budget.
 const (
+	findTextIdle               = 20 * time.Minute
+	findDirsIdle               = 30 * time.Minute
 	findCacheBytes             = 56 << 20
 	defaultFindKnownCacheBytes = int64(128 << 20)
 	defaultFindDirsCacheBytes  = int64(48 << 20)
@@ -48,11 +47,115 @@ var findReadHook func(path string)
 func settling(st fileStat) bool { return time.Since(time.Unix(0, st.mod)) < findSettle }
 
 type findText struct {
-	stat  fileStat
-	raw   string
-	lower string // raw folded (fold): the same string unless raw has upper case or decomposed text
-	same  bool   // lower == raw, so Find matches the lines as written (see matchFolded)
-	gen   uint64 // the last search that saw the file (prune drops the ones no search saw since)
+	older, newer *findText // linked only under findCache.mu
+	recording    *recordingProjection
+	stat         fileStat
+	raw          string
+	lastUse      time.Time
+	asciiChanges uint32 // letters changed by folding, zero for non-ASCII transformations
+	same         bool   // fold(raw) == raw, so Find matches the lines as written (see matchFolded)
+	gen          uint64 // the last search that saw the file (prune drops the ones no search saw since)
+}
+
+// Retain the original for snippets. A mask lets mixed-case files use
+// strings.Contains directly when ASCII lowercasing cannot affect a term.
+// Check against the actual fold so NFC and Unicode case mappings (including
+// length changes) always take the same path as uncached searches.
+func newFindText(st fileStat, raw string) *findText {
+	t := &findText{stat: st, raw: raw}
+	var mask uint32
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if ch >= 0x80 {
+			lower := fold(raw)
+			t.same = lower == raw
+			if !t.same && len(lower) == len(raw) {
+				t.asciiChanges = asciiFoldChanges(raw, lower)
+			}
+			return t
+		}
+		if ch >= 'A' && ch <= 'Z' {
+			mask |= 1 << (ch - 'A')
+		}
+	}
+	t.same = mask == 0
+	t.asciiChanges = mask
+	return t
+}
+
+func asciiFoldChanges(raw, lower string) uint32 {
+	var mask uint32
+	for i := 0; i < len(raw); i++ {
+		if raw[i] == lower[i] {
+			continue
+		}
+		if raw[i] < 'A' || raw[i] > 'Z' || lower[i] != raw[i]+('a'-'A') {
+			return 0
+		}
+		mask |= 1 << (lower[i] - 'a')
+	}
+	return mask
+}
+
+// matchesWords accepts the whole file or one of its lines. An uppercase
+// letter shared with a missing term (such as the T in a timestamp) does
+// not justify allocating a lowercase copy of the entire file.
+func (t *findText) matchesWords(text string, ws []string, anyWord bool) bool {
+	if t.asciiChanges == 0 {
+		if !t.same {
+			text = fold(text)
+		}
+		if anyWord {
+			return hasAny(text, ws)
+		}
+		return hasAll(text, ws)
+	}
+	for _, w := range ws {
+		if containsASCIIChanges(text, w, t.asciiChanges) == anyWord {
+			return anyWord
+		}
+	}
+	return !anyWord
+}
+
+// Only ASCII uppercase bytes can differ from the canonical text here.
+// Search the longest unchanged prefix with the standard substring matcher,
+// then check the rest in place. Advance one byte to retain overlapping hits.
+func containsASCIIChanges(text, word string, changes uint32) bool {
+	prefix := 0
+	for ; prefix < len(word); prefix++ {
+		ch := word[prefix]
+		if ch >= 'a' && ch <= 'z' && changes&(1<<(ch-'a')) != 0 {
+			break
+		}
+	}
+	if prefix == len(word) {
+		return strings.Contains(text, word)
+	}
+	for len(text) >= len(word) {
+		if prefix > 0 {
+			i := strings.Index(text, word[:prefix])
+			if i < 0 || i > len(text)-len(word) {
+				return false
+			}
+			text = text[i:]
+		}
+		j := prefix
+		for ; j < len(word); j++ {
+			ch := text[j]
+			if ch >= 'A' && ch <= 'Z' {
+				ch += 'a' - 'A'
+			}
+			if ch != word[j] {
+				break
+			}
+		}
+		if j == len(word) {
+			return true
+		}
+		text = text[1:]
+	}
+	return false
 }
 
 // findCache is what Find keeps between searches: each file's text, and the entries of the lists while no JSON file
@@ -63,24 +166,32 @@ type findCache struct {
 	maxKnownBytes atomic.Int64 // 0: defaultFindKnownCacheBytes
 	maxDirBytes   atomic.Int64 // 0: defaultFindDirsCacheBytes
 
-	mu    sync.Mutex
-	gen   uint64
-	texts map[string]*findText
-	bytes int
+	mu                      sync.Mutex
+	gen                     uint64
+	texts                   map[string]*findText
+	oldest, newest          *findText
+	textCharge, knownCharge cacheCharge
+	textTimer               *time.Timer
+	knownUse                time.Time
+	bytes                   int
 	// metas: the stats of the JSON files known was built from (sorted by path as files lists them).
 	metas []fileStat
 	known map[string]Entry
 
 	// The walk (files): each directory's listing while its mtime holds (adding, removing or renaming an entry
 	// changes it), and the sorted result while no listing changed.
-	walkMu    sync.Mutex
-	walkGen   uint64
-	dirs      map[string]*dirListing
-	dirBytes  int64 // under walkMu: estimated bytes held by dirs
-	walked    bool
-	walk      *dirWalk
-	walkBytes int64        // under walkMu: retained pointer arrays in walk and scratch
-	scratch   [2][]*dirEnt // the files and days a walk gathers, reused by the next one
+	walkMu     sync.Mutex
+	dirCharge  cacheCharge
+	dirTimer   *time.Timer
+	dirUse     time.Time
+	incomplete bool
+	walkGen    uint64
+	dirs       map[string]*dirListing
+	dirBytes   int64 // under walkMu: estimated bytes held by dirs
+	walked     bool
+	walk       *dirWalk
+	walkBytes  int64        // under walkMu: retained pointer arrays in walk and scratch
+	scratch    [2][]*dirEnt // the files and days a walk gathers, reused by the next one
 	// staleChecked says whether this walkGen was scanned for listings from an older walk. Once none remain,
 	// same-generation eviction can take any key without another map-wide search for a stale one.
 	staleChecked    bool
@@ -132,34 +243,50 @@ func (c *findCache) dirsLimit() int64 {
 	return defaultFindDirsCacheBytes
 }
 
-// dirsBudgetLocked leaves room for the retained walk's pointer arrays inside the shared 48 MiB budget. walkMu is
-// held. The relative-path strings themselves are accounted to the directory listings.
-func (c *findCache) dirsBudgetLocked() int64 {
-	budget := c.dirsLimit() - c.walkBytes
-	if budget < 0 {
-		return 0
+func (c *findCache) beginWalkLocked() {
+	c.walkGen++
+	c.incomplete = false
+	c.dirUse = time.Now()
+	if c.dirTimer == nil {
+		c.dirTimer = NewCacheExpiryTimer(c, findDirsIdle, (*findCache).expireDirs)
 	}
-	return budget
 }
 
-// trimToWalkBudgetLocked keeps the retained dirs+walk estimate under the cap. A walk larger than the whole budget is
-// not pinned between searches; otherwise both stay resident and only excess directory listings are evicted. This is
-// not idle unloading: a walk that fits is kept indefinitely to avoid cold search rereads.
+func (c *findCache) expireDirs() {
+	c.walkMu.Lock()
+	defer c.walkMu.Unlock()
+	if left := findDirsIdle - time.Since(c.dirUse); left > 0 {
+		c.dirTimer.Reset(left)
+		return
+	}
+	c.dirTimer = nil
+	c.dropWalkLocked()
+	c.dirs, c.dirBytes = nil, 0
+	c.dirCharge.resize(0)
+}
+
+func (c *findCache) dropWalkLocked() {
+	c.walk, c.walked, c.walkBytes = nil, false, 0
+	c.scratch = [2][]*dirEnt{}
+}
+
+// Pointers in the walk and scratch keep whole listing arrays alive. Retain
+// them only if every referenced listing is still charged to the cache.
 func (c *findCache) trimToWalkBudgetLocked() {
-	limit := c.dirsLimit()
-	if c.walkBytes > limit {
-		c.walk = nil
-		c.walked = false
-		c.walkBytes = 0
-		c.scratch = [2][]*dirEnt{}
+	limit := c.dirCharge.resize(min(c.dirsLimit(), c.dirBytes+c.walkBytes))
+	if c.incomplete || c.dirBytes+c.walkBytes > limit {
+		c.dropWalkLocked()
 	}
-	target := limit - c.walkBytes
-	for c.dirBytes > target && c.evictDirLocked("") {
+	for c.dirBytes > limit && c.evictDirLocked("") {
 	}
+	c.dirCharge.resize(c.dirBytes + c.walkBytes)
 }
 
 // accountWalkLocked estimates the pointer arrays retained by the walk, its search order and the reusable scratch.
 func (c *findCache) accountWalkLocked() {
+	if c.walk == nil {
+		return
+	}
 	n := findWalkFixedBytes
 	adding := func(entries []*dirEnt) { n += int64(cap(entries)) * 8 }
 	if w := c.walk; w != nil {
@@ -203,14 +330,15 @@ func (e *Engine) SetFindCacheLimits(textBytes, knownBytes int64) {
 		knownBytes = defaultFindKnownCacheBytes
 	}
 	c := &e.find
-	c.maxTextBytes.Store(textBytes)
-	c.maxKnownBytes.Store(knownBytes)
 	c.ensureEnvLimits()
 
 	c.mu.Lock()
+	c.maxTextBytes.Store(textBytes)
+	c.maxKnownBytes.Store(knownBytes)
 	c.trimTextsLocked(textBytes)
+	c.textCharge.resize(int64(c.bytes))
 	if c.known != nil && knownCacheBytes(c.metas, c.known) > knownBytes {
-		c.metas, c.known = nil, nil
+		c.dropKnownLocked()
 	}
 	c.mu.Unlock()
 }
@@ -297,9 +425,18 @@ func (c *findCache) probeDir(dir, rel string) *dirListing {
 	}
 	c.dirReads.Add(1)
 	des, err := os.ReadDir(dir)
-	ents := make([]dirEnt, len(des))
-	for i, d := range des {
-		ents[i] = newDirEnt(rel, d.Name(), d.IsDir())
+	ents := make([]dirEnt, 0, len(des))
+	for _, d := range des {
+		if d.Type()&os.ModeSymlink != 0 {
+			childRel := d.Name()
+			if rel != "" {
+				childRel = rel + "/" + childRel
+			}
+			if isProjectLogShardRel(childRel) {
+				continue
+			}
+		}
+		ents = append(ents, newDirEnt(rel, d.Name(), d.IsDir()))
 	}
 	l := &dirListing{ents: ents}
 	l.bytes = dirListingBytes(dir, l)
@@ -312,7 +449,7 @@ func (c *findCache) probeDir(dir, rel string) *dirListing {
 // dirListingBytes estimates the retained bytes of a listing: its fixed maps/slices and the relative path strings.
 // dirEnt.name and id are slices of rel, so they do not add another copy of the name.
 func dirListingBytes(dir string, l *dirListing) int64 {
-	n := findDirListingFixedBytes + int64(len(dir)) + int64(len(l.ents))*findDirEntryFixedBytes
+	n := findDirListingFixedBytes + int64(len(dir)) + int64(cap(l.ents))*findDirEntryFixedBytes
 	for i := range l.ents {
 		n += int64(len(l.ents[i].rel))
 	}
@@ -325,6 +462,10 @@ func (c *findCache) removeDirLocked(dir string) bool {
 	if l == nil {
 		return false
 	}
+	if l.gen == c.walkGen {
+		c.incomplete = true
+	}
+	c.dropWalkLocked()
 	c.dirBytes -= l.bytes
 	if c.dirBytes < 0 {
 		c.dirBytes = 0
@@ -363,6 +504,9 @@ func (c *findCache) pruneDirsLocked(gen uint64) bool {
 			}
 		}
 	}
+	if pruned {
+		c.dirCharge.resize(c.dirBytes)
+	}
 	return pruned
 }
 
@@ -371,26 +515,28 @@ func (c *findCache) keepDir(dir string, l *dirListing) bool {
 	if c.dirs[dir] == l {
 		return false
 	}
-	if l.stat.path == "" {
-		c.removeDirLocked(dir)
-		return true
-	}
-	// Replace an older listing of this directory before budgeting the new one.
 	c.removeDirLocked(dir)
-	if l.bytes <= c.dirsBudgetLocked() {
-		for c.dirBytes+l.bytes > c.dirsBudgetLocked() && c.evictDirLocked(dir) {
-		}
-	}
-	if c.dirBytes+l.bytes > c.dirsBudgetLocked() {
-		// The cap is not allowed to change walk results: this listing is used by the current walk but not retained,
-		// and "changed" makes the caller rebuild the assembled walk instead of treating it as unchanged.
+	c.dropWalkLocked()
+	limit := c.dirsLimit()
+	if l.stat.path == "" || l.bytes > limit {
+		c.incomplete = true
+		c.dirCharge.resize(c.dirBytes)
 		return true
+	}
+	grant := c.dirCharge.resize(min(limit, c.dirBytes+l.bytes))
+	if l.bytes > grant {
+		c.incomplete = true
+		c.dirCharge.resize(c.dirBytes)
+		return true
+	}
+	for c.dirBytes+l.bytes > grant && c.evictDirLocked(dir) {
 	}
 	if c.dirs == nil {
 		c.dirs = map[string]*dirListing{}
 	}
 	c.dirs[dir] = l
 	c.dirBytes += l.bytes
+	c.dirCharge.resize(c.dirBytes)
 	return true
 }
 
@@ -409,23 +555,21 @@ func (e *Engine) searchText(p string, gen uint64, recording *recordingSearchCach
 
 // searchTextObserved is searchText with internal non-recording stat accounting.
 func (e *Engine) searchTextObserved(p string, gen uint64, recording *recordingSearchCache, stats *searchRunStats) (*findText, fileStat, bool) {
-	rel, err := filepath.Rel(e.Store.Dir, p)
-	if err == nil {
-		parts := strings.Split(filepath.ToSlash(rel), "/")
-		if len(parts) == 3 && parts[0] == KindRecording && (parts[2] == "meta.json" || parts[2] == "transcript.md") {
-			var accepted map[string][]byte
+	rel, _ := filepath.Rel(e.Store.Dir, p)
+	return e.searchTextAtRel(p, filepath.ToSlash(rel), gen, recording, stats)
+}
+
+// Ranked walks already have a slash-separated relative path. Reuse it
+// instead of rebuilding and splitting a path for every candidate.
+func (e *Engine) searchTextAtRel(p, rel string, gen uint64, recording *recordingSearchCache, stats *searchRunStats) (*findText, fileStat, bool) {
+	if rest, ok := strings.CutPrefix(rel, KindRecording+"/"); ok {
+		if id, name, found := strings.Cut(rest, "/"); found && (name == "meta.json" || name == "transcript.md") {
 			if recording != nil {
-				accepted = recording.get(parts[1])
+				if t := recording.projection(id).texts[name]; t != nil {
+					return t, t.stat, true
+				}
 			}
-			raw := e.Store.recordingSearchText(accepted, parts[2])
-			if raw == nil {
-				return nil, fileStat{}, false
-			}
-			st := fileStat{path: p, size: int64(len(raw)), content: sha256.Sum256(raw)}
-			text := string(searchableReplayText(p, raw))
-			t := &findText{stat: st, raw: text, lower: fold(text)}
-			t.same = t.lower == t.raw
-			return t, st, true
+			return nil, fileStat{}, false
 		}
 	}
 	return e.find.textObserved(p, gen, stats)
@@ -436,17 +580,48 @@ func (c *findCache) removeTextLocked(p string) {
 	if !ok {
 		return
 	}
+	c.unlinkLocked(old)
 	c.bytes -= old.cost()
 	delete(c.texts, p)
 }
 
 func (c *findCache) trimTextsLocked(limit int64) {
-	for p := range c.texts {
-		if int64(c.bytes) <= limit {
-			return
-		}
-		c.removeTextLocked(p)
+	for c.oldest != nil && int64(c.bytes) > limit {
+		c.removeTextLocked(c.oldest.stat.path)
 	}
+}
+
+func (c *findCache) unlinkLocked(t *findText) {
+	if t.older != nil {
+		t.older.newer = t.newer
+	} else {
+		c.oldest = t.newer
+	}
+	if t.newer != nil {
+		t.newer.older = t.older
+	} else {
+		c.newest = t.older
+	}
+	t.older, t.newer = nil, nil
+}
+
+func (c *findCache) touchLocked(t *findText, gen uint64) {
+	t.gen = max(t.gen, gen)
+	t.lastUse = time.Now()
+	c.armTextTimerLocked()
+	if c.newest == t {
+		return
+	}
+	if t.newer != nil {
+		c.unlinkLocked(t)
+	}
+	t.older = c.newest
+	if c.newest == nil {
+		c.oldest = t
+	} else {
+		c.newest.newer = t
+	}
+	c.newest = t
 }
 
 // text returns a file's text and its stat, from the cache while the file is unchanged.
@@ -466,7 +641,7 @@ func (c *findCache) textObserved(p string, gen uint64, stats *searchRunStats) (*
 	c.mu.Lock()
 	t := c.texts[p]
 	if t != nil && t.stat == st {
-		t.gen = gen
+		c.touchLocked(t, gen)
 		c.mu.Unlock()
 		return t, st, true
 	}
@@ -480,25 +655,37 @@ func (c *findCache) textObserved(p string, gen uint64, stats *searchRunStats) (*
 	}
 	st = read
 	s := string(searchableReplayText(p, raw))
-	t = &findText{stat: st, raw: s, lower: fold(s), gen: gen}
-	t.same = t.lower == t.raw
+	t = newFindText(st, s)
+	t.gen = gen
 	if !kept || settling(st) {
 		return t, st, true // changing while read, or just now: used once, not kept
 	}
+	c.admit(t)
+	return t, st, true
+}
+
+func (c *findCache) admit(t *findText) {
 	cost := t.cost()
-	limit := c.textLimit()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	p := t.stat.path
 	c.removeTextLocked(p)
-	// Scan-resistant admit-until-full policy: keep existing hot files resident during sequential full-archive scans.
-	if int64(c.bytes)+int64(cost) <= limit {
-		if c.texts == nil {
-			c.texts = map[string]*findText{}
-		}
-		c.texts[p] = t
-		c.bytes += cost
+	defer func() { c.textCharge.resize(int64(c.bytes)) }()
+	limit := c.textLimit()
+	if int64(cost) > limit {
+		return
 	}
-	return t, st, true
+	grant := c.textCharge.resize(min(limit, int64(c.bytes)+int64(cost)))
+	if int64(cost) > grant {
+		return
+	}
+	c.trimTextsLocked(grant - int64(cost))
+	if c.texts == nil {
+		c.texts = map[string]*findText{}
+	}
+	c.texts[p] = t
+	c.touchLocked(t, max(c.gen, t.gen))
+	c.bytes += cost
 }
 
 // readStable reads a file through one handle and returns its text with the handle's stat, and whether the text is
@@ -547,7 +734,7 @@ func (c *findCache) textAt(p string, gen uint64, st fileStat) (*findText, bool) 
 func (c *findCache) textAtObserved(p string, gen uint64, st fileStat, stats *searchRunStats) (*findText, bool) {
 	c.mu.Lock()
 	if t := c.texts[p]; t != nil && t.stat == st {
-		t.gen = gen
+		c.touchLocked(t, gen)
 		c.mu.Unlock()
 		return t, true
 	}
@@ -572,13 +759,15 @@ func (c *findCache) seen(gen uint64, files func(yield func(fileStat) bool)) {
 	})
 }
 
-// cost is the bytes a cached text holds (folding returns the same string when nothing changes; a decomposed or
-// mixed-case file keeps a second, folded copy).
+// Allow 192 bytes for the aligned text (including fileStat and LRU
+// links) and 64 for the map key/value, control bytes and spare slots.
+// The path and original text each have one backing allocation.
 func (t *findText) cost() int {
-	if t.lower == t.raw {
-		return len(t.raw)
+	n := 192 + 64 + len(t.stat.path) + len(t.raw)
+	if t.recording != nil {
+		n += t.recording.bytes
 	}
-	return len(t.raw) + len(t.lower)
+	return n
 }
 
 // prune drops the files the search gen and those after it did not see (deleted, or no longer searched).
@@ -590,6 +779,7 @@ func (c *findCache) prune(gen uint64) {
 			c.removeTextLocked(p)
 		}
 	}
+	c.textCharge.resize(int64(c.bytes))
 }
 
 func knownCacheBytes(metas []fileStat, known map[string]Entry) int64 {
@@ -598,7 +788,11 @@ func knownCacheBytes(metas []fileStat, known map[string]Entry) int64 {
 		n += int64(len(metas[i].path))
 	}
 	for k, en := range known {
-		n += int64(len(k)) + entryBytes(&en)
+		// The map stores large Entry values indirectly. Include the rest
+		// of the aligned struct beyond entryBytes' fixed allowance and
+		// the map key header, pointer and spare slots.
+		n += 640 - entryIndexRowFixedBytes + entryBytes(&en)
+		n += int64(len(k) + len(en.Source) + len(en.RecordingKind) + len(en.RecordingDate) + len(en.MeetingID) + len(en.URL) + len(en.Where) + len(en.MinutesState) + len(en.Paused))
 	}
 	return n
 }
@@ -615,6 +809,7 @@ func (c *findCache) entriesContext(ctx context.Context, metas []fileStat, list f
 	c.mu.Lock()
 	if c.known != nil && slices.Equal(c.metas, metas) {
 		known := c.known
+		c.knownUse = time.Now()
 		c.mu.Unlock()
 		return known
 	}
@@ -632,19 +827,59 @@ func (c *findCache) entriesContext(ctx context.Context, metas []fileStat, list f
 		return known
 	}
 	knownBytes := knownCacheBytes(metas, known)
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	limit := c.knownLimit()
-	withinBudget := knownBytes <= limit
+	if ctx.Err() != nil {
+		return known
+	}
+	withinBudget := knownBytes <= limit && c.knownCharge.resize(knownBytes) == knownBytes
 	if !withinBudget {
 		c.knownOverBudget.Add(1)
+		c.dropKnownLocked()
+	} else {
+		c.metas, c.known = slices.Clone(metas), known
+		c.knownUse = time.Now()
+		c.armTextTimerLocked()
 	}
-	c.mu.Lock()
-	if ctx.Err() == nil {
-		if withinBudget {
-			c.metas, c.known = metas, known
-		} else {
-			c.metas, c.known = nil, nil
-		}
-	}
-	c.mu.Unlock()
 	return known
+}
+
+func (c *findCache) dropKnownLocked() {
+	c.metas, c.known = nil, nil
+	c.knownUse = time.Time{}
+	c.knownCharge.resize(0)
+}
+
+// One timer follows the LRU tail and the separate known snapshot. A weak
+// reference lets short-lived engines disappear before the idle deadline.
+func (c *findCache) armTextTimerLocked() {
+	if c.textTimer == nil {
+		c.textTimer = NewCacheExpiryTimer(c, findTextIdle, (*findCache).expireTexts)
+	}
+}
+
+func (c *findCache) expireTexts() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := time.Now()
+	for c.oldest != nil && now.Sub(c.oldest.lastUse) >= findTextIdle {
+		c.removeTextLocked(c.oldest.stat.path)
+	}
+	c.textCharge.resize(int64(c.bytes))
+	if c.oldest == nil {
+		c.texts = nil
+	}
+	if now.Sub(c.knownUse) >= findTextIdle {
+		c.dropKnownLocked()
+	}
+	next := c.knownUse
+	if c.oldest != nil && (next.IsZero() || c.oldest.lastUse.Before(next)) {
+		next = c.oldest.lastUse
+	}
+	if next.IsZero() {
+		c.textTimer = nil
+		return
+	}
+	c.textTimer.Reset(findTextIdle - now.Sub(next))
 }

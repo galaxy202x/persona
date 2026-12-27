@@ -29,7 +29,7 @@ type hubNotifier interface{ Invalidate(string) error }
 func newApp() *app { return &app{client: newClient("", ""), receipts: newWriteStore("")} }
 
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
-	if strings.TrimSpace(in.Secrets["api_token"]) == "" {
+	if in == nil || strings.TrimSpace(in.Secrets["api_token"]) == "" {
 		return nil, nil
 	}
 	store, err := openWriteStore(in.Info().DataDir)
@@ -42,7 +42,16 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	return nil, nil
 }
 
+func (a *app) snapshot() (*client, hubNotifier, *writeStore) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.client, a.hub, a.receipts
+}
+
 func (a *app) record(err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err == nil {
@@ -58,6 +67,8 @@ func (a *app) status() map[string]any {
 	state := "ok"
 	if a.client.token == "" {
 		state = "not_configured"
+	} else if !validToken(a.client.token) {
+		state = "not_signed_in"
 	}
 	out := map[string]any{"state": state, "account": "Shortcut 我的故事"}
 	if a.lastErr != nil {
@@ -70,6 +81,8 @@ func (a *app) status() map[string]any {
 		case state == "ok":
 			out["state"] = "error"
 		}
+	} else if state == "not_signed_in" {
+		out["error"] = errToken.Error()
 	}
 	if !a.lastOK.IsZero() {
 		out["last_sync"] = a.lastOK
@@ -83,6 +96,9 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		Name         string          `json:"name"`
 		Args         json.RawMessage `json:"args"`
 		RequestID    string          `json:"request_id"`
+	}
+	if len(raw) > maxArgsBytes+8192 {
+		return nil, &ext.Error{Code: "invalid", Message: "connector parameters exceed limit"}
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &in); err != nil {
@@ -110,7 +126,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.describe":
 		return describeAction(in.Name, in.Args)
 	case "actions.do":
-		if len(in.RequestID) == 0 || len(in.RequestID) > 128 || strings.TrimSpace(in.RequestID) == "" {
+		if err := validRequestID(in.RequestID); err != nil {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

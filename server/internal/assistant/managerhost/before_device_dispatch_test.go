@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -61,6 +62,19 @@ func TestFinishLogicalError(t *testing.T) {
 	afterSideEffect := FinishLogicalError(nested, false, true)
 	if errors.Is(afterSideEffect, rpc.ErrNotSent) || buswire.NotDispatched(afterSideEffect) || buswire.NotDispatched(DispatchError(t.Context(), afterSideEffect)) || !buswire.DeliveredUnknown(afterSideEffect) {
 		t.Fatalf("nested not_dispatched after side effect must stay unknown: %v", afterSideEffect)
+	}
+	// The computer's answer to the send itself says whether the message is there.
+	for data, want := range map[string]string{
+		`{"delivered":"none","launcher":"gw"}`:       "none",
+		`{"delivered":"none","not_dispatched":true}`: "none",
+		`{"delivered":"unknown"}`:                    "unknown",
+		`{"launcher":"gw"}`:                          "unknown",
+		`not json`:                                   "unknown",
+	} {
+		answered := FinishLogicalError(&rpc.Error{Code: "launcher_missing", Message: "gone", Data: json.RawMessage(data)}, true, true)
+		if got := callerror.Delivered(answered); got != want || errors.Is(answered, rpc.ErrNotSent) || buswire.NotDispatched(answered) {
+			t.Errorf("answered %s: delivered %q (%v), want %q", data, got, answered, want)
+		}
 	}
 	for _, code := range []string{devicewire.CodeMachineOffline, devicewire.CodeNodeReconnecting, devicewire.CodeNoDevice} {
 		afterRestore := FinishLogicalError(&rpc.Error{Code: code, Message: code}, true, true)

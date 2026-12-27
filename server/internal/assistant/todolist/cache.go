@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/klauspost/compress/s2"
+
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
@@ -43,6 +45,7 @@ type Reply struct {
 	status int
 	header http.Header
 	body   []byte
+	packed bool
 }
 
 type captureWriter struct {
@@ -63,6 +66,36 @@ func (capture *captureWriter) Write(body []byte) (int, error) {
 func Capturing(w http.ResponseWriter) bool { _, ok := w.(*captureWriter); return ok }
 
 func (r *Reply) Size() int { return len(r.body) }
+
+// Large legacy lists often repeat brief and review text. Compress only for
+// retention, keeping the original bytes for the first response and ETag.
+// Bound both the encoding work and the size of any later decode.
+func (r *Reply) forCache() *Reply {
+	if len(r.body) <= MaxResponseBytes {
+		return r
+	}
+	packed := s2.Encode(nil, r.body)
+	if len(packed) > MaxResponseBytes {
+		return nil
+	}
+	copy := *r
+	// Encode reserves space for incompressible input. Do not retain that allocation.
+	copy.body, copy.packed = bytes.Clone(packed), true
+	return &copy
+}
+
+func (r *Reply) replay(req *http.Request) *Reply {
+	if !r.packed || matches(req, r.header) {
+		return r
+	}
+	body, err := s2.Decode(nil, r.body)
+	if err != nil {
+		return nil
+	}
+	copy := *r
+	copy.body, copy.packed = body, false
+	return &copy
+}
 
 // current returns the first guard that prevents reuse. Its order is the
 // original cache decision order: absence and the cheap in-process versions, the projection
@@ -136,10 +169,13 @@ func (s Source) Serve(w http.ResponseWriter, r *http.Request, role string, tag b
 	}
 	lookupReason = s.current(ctx, guard)
 	if lookupReason == LookupHit {
-		looked(telemetry.LookupHit)
-		storeReason = StoreReused
-		keep, response = cached, cached
-		return
+		if response = cached.replay(r); response != nil {
+			looked(telemetry.LookupHit)
+			storeReason = StoreReused
+			keep = cached
+			return
+		}
+		lookupReason = LookupUnknown
 	}
 	looked(telemetry.LookupBuilt)
 	version, err := s.version(ctx)
@@ -154,16 +190,18 @@ func (s Source) Serve(w http.ResponseWriter, r *http.Request, role string, tag b
 	capture := &captureWriter{parent: w, header: make(http.Header)}
 	build(capture, WithInputs(ctx, inputs))
 	reply := &Reply{validity: validity{version: version, inputs: inputs}, status: capture.status, header: capture.header, body: capture.body.Bytes()}
-	storeReason = ReplyStoreReason(reply.status, len(reply.body), MaxResponseBytes, inputs.Incomplete(), ctx.Err() != nil)
+	storeReason = ReplyStoreReason(reply.status, len(reply.body), 2*MaxResponseBytes, inputs.Incomplete(), ctx.Err() != nil)
 	if storeReason == "" {
 		after, afterErr := s.version(ctx)
 		storeReason = BuildStoreReason(afterErr != nil, afterErr == nil && version == after, inputs.CurrentAt(s.now()))
 	}
 	if storeReason == StoreKept {
-		if tag {
+		keep = reply.forCache()
+		if keep == nil {
+			storeReason = StoreSize
+		} else if tag {
 			reply.header.Set("ETag", ETag(reply.body))
 		}
-		keep = reply
 	}
 	response = reply
 }
@@ -281,7 +319,13 @@ func (cache *Projection[T]) ReadOrCursor(
 	if !s.scoped {
 		ctx = WithRunDeadline(ctx)
 	}
-	val, err := cache.ReadMatching(ctx, s, query, match, build)
+	val, err := cache.ReadMatching(ctx, s, query, match, func(ctx context.Context) (T, error) {
+		value, err := build(ctx)
+		if err == nil && size(value) > CursorSnapshotMaxBytes {
+			RejectInput(ctx)
+		}
+		return value, err
+	})
 	if err != nil {
 		return val, "", nil, err
 	}

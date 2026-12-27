@@ -8,7 +8,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -50,7 +49,9 @@ type WritePort interface {
 	Tool(ctx context.Context, call assistantwire.ToolCall) proto.ToolResult
 	ModuleRuntime() *modruntime.Runtime
 	Models() *models.Component
-	Schedule() *schedule.Component
+	// WakeSchedule wakes the schedule after a cancelled direction clear resumes its deliveries. It is a callback
+	// rather than the schedule component so this package does not depend on the component that sits above it.
+	WakeSchedule()
 	ActiveSupervisor(ctx context.Context, id string) (supervisionstore.Record, bool)
 	SupervisionRoleOf(ctx context.Context, id string) supervisionrole.Role
 	SupervisionRuntimeRefusal(ctx context.Context, machine string) error

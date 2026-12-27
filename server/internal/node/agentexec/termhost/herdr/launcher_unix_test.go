@@ -579,3 +579,22 @@ func TestRapidSystemdUnitStateClassification(t *testing.T) {
 		}
 	})
 }
+
+func TestHarmonyFallbackShell(t *testing.T) {
+	found := map[string]bool{"/usr/bin/zsh": true, "/home/me/.harmonybrew/bin/bash": true, "/bin/bash": true}
+	lookup := func(path string) (string, error) {
+		if found[path] {
+			return path, nil
+		}
+		return "", os.ErrNotExist
+	}
+	if got := fallbackShell("/home/me", false, lookup); got != "/bin/bash" {
+		t.Fatal(got)
+	}
+	for _, want := range []string{"/usr/bin/zsh", "/home/me/.harmonybrew/bin/bash", "/bin/bash", "/bin/sh"} {
+		if got := fallbackShell("/home/me", true, lookup); got != want {
+			t.Fatalf("got %s, want %s", got, want)
+		}
+		delete(found, want)
+	}
+}

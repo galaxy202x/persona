@@ -350,7 +350,7 @@ func (a *recordingAPI) runDirectPrivateAskModel(ctx context.Context, id string, 
 	}
 	segs := liveSegmentsOf(live)
 	if len(segs) == 0 {
-		if recSegs, serr := a.app.readSegments(ctx, id); serr == nil && len(recSegs) > 0 {
+		if recSegs, serr := a.app.transcriptOfRecord(ctx, id); serr == nil && len(recSegs) > 0 {
 			segs = make([]livealgo.Segment, 0, len(recSegs))
 			for _, sg := range recSegs {
 				if !sg.Echo {
@@ -423,7 +423,7 @@ func (a *recordingAPI) runDirectPrivateAskModel(ctx context.Context, id string, 
 	res, err := a.app.sessions.AssignedModel(ctx, sessionport.ModelSlotPrivateAsk, sessionport.ModelCompleteInput{
 		System:    system,
 		Messages:  []sessionport.ModelMessage{msg},
-		MaxTokens: 1536,
+		MaxTokens: 1536, TimeoutSeconds: limitSeconds(a.app.privateAskTimeoutOr()),
 	})
 	if err != nil {
 		return fail(askErrorOf(ctx, err))

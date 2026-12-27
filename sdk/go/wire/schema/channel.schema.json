@@ -2,10 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "channel.schema.json",
   "title": "Channel protocol",
-  "description": "The channel extension point's calls (docs/extensions/channels.md \"4. Contributing a channel\", version 1): the program hands the hub the owner's messages (channel.receive) and, without a connector, its own state (channel.status); the hub sends the answers, notes, questions and pushes back (channel.send), and shows typing (channel.typing) or edits a message it sent (channel.edit) when the channel's capabilities say it can. The program only talks to its chat app: following the turn, splitting the answer and asking are the pipeline's. Every params object carries contribution, the channel's id. Plugin-side: only the hub and the program speak it.",
+  "description": "The channel extension point's calls (docs/extensions/channels.md \"4. Contributing a channel\", version 1): the program hands the hub the owner's messages (channel.receive) and their presses of a question's buttons (channel.press) and, without a connector, its own state (channel.status); the hub sends the answers, notes, questions and pushes back (channel.send), and shows typing (channel.typing) or edits a message it sent (channel.edit) when the channel's capabilities say it can. The program only talks to its chat app: following the turn, splitting the answer and asking are the pipeline's. Every params object carries contribution, the channel's id. Plugin-side: only the hub and the program speak it.",
   "x-side": "plugin",
   "x-methods": {
     "channel.receive": {"from": "program", "params": "ChannelReceiveParams", "result": "Empty"},
+    "channel.press": {"from": "program", "params": "ChannelPressParams", "result": "ChannelPressResult"},
     "channel.status": {"from": "program", "params": "ChannelStatusParams", "result": "Empty"},
     "channel.send": {"from": "hub", "params": "ChannelSendParams", "result": "ChannelSendResult"},
     "channel.typing": {"from": "hub", "params": "ChannelTypingParams", "result": "Empty"},
@@ -14,9 +15,9 @@
   "$defs": {
     "ChannelMachineID": {"type": "string", "x-id": "ChannelMachineID"},
     "ChannelErrorCode": {
-      "description": "error.code a program answers besides the base ErrorCode: cannot_send, nowhere to send to yet (before the owner's first message). Another failure of channel.send is tried again after 1, 2 and 4 seconds with the same ref.",
+      "description": "error.code a program answers besides the base ErrorCode: cannot_send, nowhere to send to yet (before the owner's first message); no_buttons, the chat app took no buttons and nothing was sent, so the hub asks in text. no_buttons is for a send known not to have arrived: with buttons, another failure is not tried again, since the question could then be there twice. Without buttons, another failure of channel.send is tried again after 1, 2 and 4 seconds with the same ref.",
       "type": "string",
-      "enum": ["cannot_send"]
+      "enum": ["cannot_send", "no_buttons"]
     },
     "ChannelState": {
       "description": "ChannelStatusParams.state: bound and taking messages, not bound or not set up, or in error (say why in error).",
@@ -24,7 +25,7 @@
       "enum": ["connected", "not_connected", "error"]
     },
     "ChannelSendKind": {
-      "description": "What a message the hub sends is: the turn's answer, a note of the hub's own, a question (asks: text), a push the owner did not ask for.",
+      "description": "What a message the hub sends is: the turn's answer, a note of the hub's own, a question (asks: text or buttons), a push the owner did not ask for.",
       "type": "string",
       "enum": ["answer", "note", "ask", "push"]
     },
@@ -148,9 +149,19 @@
         "text": {"type": "string"},
         "kind": {"$ref": "#/$defs/ChannelSendKind"},
         "reply_to": {"type": "string", "description": "The owner's message it answers (ChannelMessage.id)."},
-        "images": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/ChannelBlob"}, "description": "Pictures to send after text, in order, to a channel with capabilities.images_out only: JPEG or PNG of at most 3 MB each. text may then be empty. They belong to this ref: sent once with it, like the text."}
+        "images": {"type": "array", "maxItems": 4, "items": {"$ref": "#/$defs/ChannelBlob"}, "description": "Pictures to send after text, in order, to a channel with capabilities.images_out only: JPEG or PNG of at most 3 MB each. text may then be empty. They belong to this ref: sent once with it, like the text."},
+        "ask": {"$ref": "#/$defs/ChannelAsk", "description": "The buttons under a question (kind ask), to a channel with capabilities.asks buttons only. text asks the question in full, so it still reads without them."}
       },
       "required": ["contribution", "ref", "text", "kind"]
+    },
+    "ChannelAsk": {
+      "description": "The buttons of a question: the program draws actions in this order under the message and decides nothing about them. A title may be a shortened option; text has it in full. An action with confirm asks the owner to confirm with that sentence before it counts.",
+      "type": "object",
+      "properties": {
+        "token": {"type": "string", "minLength": 1, "maxLength": 64, "description": "The hub's name for this card, opaque to the program. It only matches a press to its card and grants nothing."},
+        "actions": {"type": "array", "minItems": 1, "maxItems": 6, "items": {"$ref": "messaging.schema.json#/$defs/MessagingAction"}}
+      },
+      "required": ["token", "actions"]
     },
     "ChannelSendResult": {
       "description": "channel.send's answer: the chat app's id of what was sent, for channel.edit.",
@@ -158,6 +169,35 @@
       "properties": {
         "message_id": {"type": "string"}
       }
+    },
+    "ChannelPressStatus": {
+      "description": "What became of a press. answered: it counted. processing: it was taken and its result is not known yet; channel.edit brings it. confirm: it did not count; text is the sentence to confirm, and the same action pressed again with confirmed counts. over: the question is over or never had this button; take the buttons off and leave the text. refused: it did not count now; the buttons stay.",
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["answered", "processing", "confirm", "over", "refused"]
+    },
+    "ChannelMessageID": {"type": "string", "x-id": "ChannelMessageID"},
+    "ChannelPressParams": {
+      "description": "channel.press (capabilities.asks buttons): the owner pressed a button of a question (ChannelAsk). The program only reports it; the hub decides whether it counts. Send it once: a press that got no answer may have counted.",
+      "type": "object",
+      "properties": {
+        "contribution": {"type": "string"},
+        "message_id": {"type": "string", "x-id": "ChannelMessageID", "minLength": 1, "description": "The message the button is on (ChannelSendResult.message_id)."},
+        "token": {"type": "string", "minLength": 1, "maxLength": 64, "description": "ChannelAsk.token of that message."},
+        "action": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$", "description": "The id of the action pressed."},
+        "owner": {"type": "boolean", "description": "The program's word that the chat app named the bound owner as the one who pressed, in the chat they bound. The hub refuses a press without it."},
+        "confirmed": {"type": "boolean", "description": "The owner pressed again after a confirm answer."}
+      },
+      "required": ["contribution", "message_id", "token", "action", "owner"]
+    },
+    "ChannelPressResult": {
+      "type": "object",
+      "description": "What to show the owner about a press, in their language.",
+      "properties": {
+        "status": {"$ref": "#/$defs/ChannelPressStatus"},
+        "text": {"type": "string"}
+      },
+      "required": ["status", "text"]
     },
     "ChannelTypingParams": {
       "description": "channel.typing (capabilities.typing): show typing, or stop.",
@@ -169,7 +209,7 @@
       "required": ["contribution", "on"]
     },
     "ChannelEditParams": {
-      "description": "channel.edit (capabilities.progress): replace the text of a message sent before.",
+      "description": "channel.edit (capabilities.progress, or capabilities.asks buttons): replace the text of a message sent before. On a message sent with ask it also removes the buttons: the question is over and text says how it ended.",
       "type": "object",
       "properties": {
         "contribution": {"type": "string"},

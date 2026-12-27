@@ -16,6 +16,7 @@
   "pr_merged": "{title} merged",
   "merged_not_deployed": "not deployed",
   "merged_deployment_unknown": "deployment unknown",
+  "deploy_verified_short": "Deployment verified",
   "deploy_verified": "Deployment verified: {label}",
   "criterion_verified": "Criterion verified: {criterion}",
   "criterion_verified_short": "Verified",

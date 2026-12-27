@@ -73,7 +73,8 @@ export function namespaceModule(ns: string, modules: readonly string[]): string 
 export function catalogFiles(metaPath: string, kind: Kind): string[] {
   const dir = dirname(metaPath);
   const entries = split(kind) ? startupEntries(metaPath) : [];
-  const whole = new Set(entries.filter((e) => !e.includes(".")));
+  const parted = new Set(entries.filter((e) => e.startsWith("!")).map((e) => e.slice(1, e.indexOf(".")))); // some of its words load later
+  const whole = new Set(entries.filter((e) => !e.includes(".") && !parted.has(e)));
   const named = new Set(entries.map((e) => e.split(".")[0]));
   const early = kind === "client-early" || kind === "client-rest" ? earlyEntries(metaPath) : [];
   const earlyNamed = new Set(early.map((entry) => entry.split(".")[0]));

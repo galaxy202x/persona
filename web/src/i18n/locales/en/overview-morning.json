@@ -22,7 +22,7 @@
   "decision_recheck_title": "Needs recheck · may be stale",
   "decision_recheck_one": "{count} decision may be outdated",
   "decision_recheck_other": "{count} decisions may be outdated",
-  "decision_recheck_hint": "These may be outdated: the question expired unanswered, its recipient is no longer valid, or it has waited 14 days or more. Open a row to verify it; nothing is closed automatically.",
+  "decision_recheck_hint": "These requests have been waiting a long time or may no longer apply. Open one to check it before deciding. Nothing closes automatically.",
   "yesterday": "Since yesterday",
   "from_brief": "From this morning's briefing",
   "yesterday_empty": "Nothing recorded since yesterday.",

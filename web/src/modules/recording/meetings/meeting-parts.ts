@@ -24,7 +24,7 @@ export function askTabToEnd(id: string): void {
 }
 
 export function liveClock(ms: number): string {
-  const all = Math.max(0, Math.floor(ms / 1000));
+  const all = Number.isFinite(ms) ? Math.max(0, Math.floor(ms / 1000)) : 0;
   const h = Math.floor(all / 3600);
   const two = (n: number) => String(n).padStart(2, "0");
   const rest = `${two(Math.floor((all % 3600) / 60))}:${two(all % 60)}`;
@@ -88,7 +88,7 @@ export function writeKeptJoin(key: string, value: unknown | null): void {
 export function readKeptJoin(key: string): Record<string, unknown> | null {
   try {
     const raw = JSON.parse(localStorage.getItem(key) ?? "null");
-    return raw && typeof raw === "object" ? (raw as Record<string, unknown>) : null;
+    return raw && typeof raw === "object" && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null;
   } catch {
     return null;
   }
@@ -126,17 +126,22 @@ export function parseManualGrant(e: unknown): ManualGrant | null {
 
 /** Polls a waiting join every `intervalMs` while visible (and immediately on visibility return or stale readAt). */
 export function startWaitingPoll(readAt: number, poll: () => void, intervalMs: number): () => void {
-  if (Date.now() - readAt > intervalMs && document.visibilityState === "visible") poll();
-  let timer: ReturnType<typeof setTimeout>;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const tick = () => {
+    if (stopped) return;
     if (document.visibilityState === "visible") poll();
-    timer = setTimeout(tick, intervalMs);
+    if (!stopped) timer = setTimeout(tick, intervalMs);
   };
+  const shown = () => {
+    if (!stopped && document.visibilityState === "visible") poll();
+  };
+  if (Date.now() - readAt > intervalMs && document.visibilityState === "visible") poll();
   timer = setTimeout(tick, intervalMs);
-  const shown = () => document.visibilityState === "visible" && poll();
   document.addEventListener("visibilitychange", shown);
   return () => {
-    clearTimeout(timer);
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
     document.removeEventListener("visibilitychange", shown);
   };
 }
@@ -144,12 +149,16 @@ export function startWaitingPoll(readAt: number, poll: () => void, intervalMs: n
 /** Polls `read` while visible every `pollMs` until `waitMs` elapses; returns a cleanup callback. */
 export function startGrantPoll(read: () => void, pollMs = 5_000, waitMs = 10 * 60_000): () => void {
   const until = Date.now() + waitMs;
-  let timer: ReturnType<typeof setTimeout>;
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const tick = () => {
-    if (Date.now() > until) return;
+    if (stopped || Date.now() > until) return;
     if (document.visibilityState === "visible") read();
-    timer = setTimeout(tick, pollMs);
+    if (!stopped) timer = setTimeout(tick, pollMs);
   };
   timer = setTimeout(tick, pollMs);
-  return () => clearTimeout(timer);
+  return () => {
+    stopped = true;
+    if (timer !== undefined) clearTimeout(timer);
+  };
 }

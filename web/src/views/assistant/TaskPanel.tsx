@@ -3,7 +3,8 @@
 // while Agents open in the side panel (lib/agent-open.ts, #5424); loaded with the first one (SidePanel).
 
 import { lazy, Suspense, useEffect, useId, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
-import { isCancelled, isClosedForHistory, isRemovable, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, type Todo } from "../../lib/todos";
+import { isCancelled, isClosedForHistory, isSupersededFailedStart, mostUrgentAgent, openAsk, TODO_STATUS_INFO, todoStatus, type Todo } from "../../lib/todos";
+import { isRemovable } from "../../lib/todo-lines";
 import { openTask, taskChatAgents } from "../../lib/handoff";
 import { supersededSummary } from "../../lib/todo-details";
 import { supersededFailedStartTargets } from "../../lib/todo-triage";
@@ -361,7 +362,6 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
           {supersededInfo && (
             <div data-testid="task-panel-superseded">
               {supersededInfo.todoId && (
-                // opens the covering to-do that superseded this failed start
                 <Button size="sm" tone="secondary" testId="task-panel-superseded-open" onClick={() => openTask(supersededInfo.todoId!)}>
                   {t("todos.open_covering_todo")}
                 </Button>
@@ -381,7 +381,7 @@ export function TaskPanel({ todoId, manager, agent, onClose }: { todoId: string;
                     {t("assistant-task-actions.use_launcher_instead", { launcher: instead })}
                   </Button>
                 )}
-                {/* removes the failed task */}
+                {/* Asks for confirmation before removing the failed task. */}
                 <Button size="sm" icon="trash" onClick={() => removeTaskNow(todo)}>
                   {t("assistant-taskpanel.remove")}
                 </Button>
@@ -510,7 +510,6 @@ export function SubtaskPanelRow({ child, onOpen }: { child: Todo; onOpen?: (chil
   const rowKey = agentRowKey({ live: false, status, lead: task?.lead, todo: true, starting: false });
   const subline = progressLine(child.supervision) || task?.lead?.plan?.current || place(child, task?.lead) || child.done_reason?.trim();
   return (
-    // opens a subtask inside the task side panel
     <button
       type="button"
       data-task-panel-subtask={child.id}
@@ -537,7 +536,6 @@ function AgentSwitch({ agents }: { agents: MenuItem[] }) {
   const pick = useMenu();
   return (
     <>
-      {/* switches between Agents linked to this task */}
       <IconButton icon="chevron" label={t("assistant-taskpanel.switch_agent")} onClick={pick.open} active={Boolean(pick.anchor)} className="-ml-1.5 shrink-0" />
       {pick.anchor &&
         // lists Agents linked to this task

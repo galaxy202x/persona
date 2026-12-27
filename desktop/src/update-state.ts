@@ -68,7 +68,8 @@ export type UpdateStringKey = typeof UPDATE_STRING_KEYS[number];
 
 /** The tray's update section: at most one status line and one action. */
 export function updateMenu(state: UpdateState, strings: Readonly<Record<string, string>>): UpdateMenuItem[] {
-  const text = (key: UpdateStringKey): string => (strings[key] ?? key).replace("{version}", state.version ?? "");
+  const version = state.version ?? "";
+  const text = (key: UpdateStringKey): string => (strings[key] ?? key).replace("{version}", () => version);
   switch (state.phase) {
     case "checking": return [{ label: text("update_checking") }];
     case "downloading": return [{ label: text("update_downloading") }];

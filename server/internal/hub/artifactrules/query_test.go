@@ -98,10 +98,14 @@ func TestParseIfMatch(t *testing.T) {
 	if v, ok := ParseIfMatch(newReq(`"0"`)); !ok || v == nil || *v != 0 {
 		t.Fatalf("zero If-Match = %v ok=%v", v, ok)
 	}
-	for _, bad := range []string{"abc", `"x"`, "-1", `" -1"`} {
+	for _, bad := range []string{"abc", `"x"`, "-1", `" -1"`, `"5`, `5"`, `W/5`, `W/"5`, `W/5"`, `"`, `""`, `W/""`, `+5`, `"+5"`, `W/"+5"`} {
 		if _, ok := ParseIfMatch(newReq(bad)); ok {
 			t.Errorf("If-Match %q must fail", bad)
 		}
+	}
+	dupReq := &http.Request{Header: http.Header{"If-Match": []string{`"1"`, `"2"`}}}
+	if _, ok := ParseIfMatch(dupReq); ok {
+		t.Errorf("duplicate If-Match headers must fail")
 	}
 }
 

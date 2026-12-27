@@ -3,6 +3,7 @@
 // engines that keep checkouts (Orca, Paseo), only rows the computer can use now, grouped by project, main checkout first,
 // then worktrees, then folders.
 import type { HostWorkspace } from "./workspace-catalog";
+import { groupedFolder, groupedProjectLabel, orderedProjects } from "./workspace-projects";
 
 /** The engines whose workspaces are checkouts and folders a start can name (`workspace_id` + `host`). A terminal host's
  *  space (herdr) is joined from its own menu, not chosen here. */
@@ -15,7 +16,7 @@ const KIND_ORDER: Record<StartKind, number> = { main: 0, worktree: 1, folder: 2 
 export interface StartGroup { key: string; title: string; workspaces: HostWorkspace[] }
 
 export function startKind(w: HostWorkspace): StartKind {
-  if (w.workspace_kind === "folder") return "folder";
+  if (w.workspace_kind === "folder" || groupedFolder(w)) return "folder";
   return w.is_main ? "main" : "worktree";
 }
 
@@ -51,8 +52,8 @@ const compare = (a: string, b: string) => a.localeCompare(b, undefined, { numeri
 export function startGroups(choices: readonly HostWorkspace[]): StartGroup[] {
   const groups = new Map<string, StartGroup>();
   for (const w of choices) {
-    const title = startProject(w);
-    const key = title ? `${w.source}\u001f${w.project_id || title}` : "";
+    const title = groupedProjectLabel(w) || startProject(w);
+    const key = title ? `${w.source}\u001f${groupedFolder(w) ? w.source_id : w.project_id || title}` : "";
     const group = groups.get(key) ?? { key, title, workspaces: [] };
     group.workspaces.push(w);
     groups.set(key, group);
@@ -61,5 +62,6 @@ export function startGroups(choices: readonly HostWorkspace[]): StartGroup[] {
     g.workspaces.sort((a, b) => KIND_ORDER[startKind(a)] - KIND_ORDER[startKind(b)] || compare(startTitle(a), startTitle(b))
       || (a.source + a.source_id).localeCompare(b.source + b.source_id));
   }
-  return [...groups.values()].sort((a, b) => Number(!a.title) - Number(!b.title) || compare(a.title, b.title) || a.key.localeCompare(b.key));
+  const sorted = [...groups.values()].sort((a, b) => Number(!a.title) - Number(!b.title) || compare(a.title, b.title) || a.key.localeCompare(b.key));
+  return orderedProjects(sorted, (g) => g.workspaces[0]);
 }

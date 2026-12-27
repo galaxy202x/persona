@@ -459,6 +459,10 @@ def ui_placements():
         yield "UIPlacementLayout", f"{case['name']}.input.layout", case["input"]["layout"]
         yield "UIPlacementPatch", f"{case['name']}.input.patch", case["input"]["patch"]
         yield "UIPlacementRejection", f"{case['name']}.expected.already_adopted_rejection", case["expected"]["already_adopted_rejection"]
+    for case in cases("ui-placements/templates.json"):
+        yield "UIPlacementPatch", f"{case['name']}.input.patch", case["input"]["patch"]
+        yield "UIPlacementTemplateState", f"{case['name']}.expected.web_template", case["expected"]["web_template"]
+        yield "UIPlacementRejection", f"{case['name']}.expected.rejection", case["expected"]["rejection"]
 
 
 def ui_placement_usage():
@@ -469,6 +473,13 @@ def ui_placement_usage():
             ("batch", "UIPlacementUsageBatch"),
         ):
             yield definition, f"{c['name']}.input.{key}", c["input"][key]
+
+
+def project_groups():
+    for where, case in domain_cases("project-groups"):
+        yield "ProjectGroupsRequest", f"{where}.input", case["input"]
+        if "expected" in case:
+            yield "ProjectGroupsResult", f"{where}.expected", case["expected"]
 
 
 SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
@@ -490,6 +501,7 @@ SAMPLES = {"agent-engine-switch.schema.json": agent_engine_switch,
            "memory-quality.schema.json": memory_quality_values,
            "model-inheritance.schema.json": model_inheritance,
            "model-switch-all.schema.json": model_switch_all,
+           "project-groups.schema.json": project_groups,
            "recents.schema.json": recent_setups, "session-clear-support.schema.json": session_clear_support,
            "speech-setup.schema.json": speech_setups,
            "urgent-call.schema.json": urgent_call_values,
@@ -577,10 +589,32 @@ LANGUAGE_BY_SUFFIX = {suffix: language for language, (suffixes, _) in LANGUAGES.
 GO_TYPE_GROUP = re.compile(r"([ \t]*)type\s*\(\s*(?://.*)?$")
 
 
+SIMPLE_ALIAS_RHS = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*(?:\s*<[^={}\n]*>)?\s*$")
+
+
+def simple_type_alias(line, name, in_go_group=False):
+    """A compatibility alias to one named type, not a newly written shape."""
+    if in_go_group:
+        match = re.match(r"^[ \t]*" + re.escape(name) + r"[ \t]*=[ \t]*(.+?)[ \t]*$", line)
+    else:
+        match = re.search(r"\b(?:type|typealias)[ \t]+" + re.escape(name) +
+                          r"\b(?:[ \t]*<[^=\n>]*>)?[ \t]*=[ \t]*(.+?)[ \t]*$", line)
+    if not match:
+        return False
+    rhs = match.group(1).split("//", 1)[0].strip().rstrip(";").strip()
+    return bool(SIMPLE_ALIAS_RHS.match(rhs))
+
+
 def declared(text, declaration, go_spec):
     """The guarded names declared by this source file."""
     for match in declaration.finditer(text):
-        yield match.group(1)
+        name = match.group(1)
+        line_end = text.find("\n", match.end())
+        if line_end < 0:
+            line_end = len(text)
+        line = text[text.rfind("\n", 0, match.start()) + 1:line_end]
+        if not simple_type_alias(line, name):
+            yield name
     if go_spec is None:
         return
     group = None  # indentation of the current type group. Its specs are one tab deeper, its fields deeper still.
@@ -591,7 +625,8 @@ def declared(text, declaration, go_spec):
         elif line.startswith(group + ")"):
             group = None
         elif line.startswith(group) and (match := go_spec.match(line, len(group))):
-            yield match.group(1)
+            if not simple_type_alias(line, match.group(1), in_go_group=True):
+                yield match.group(1)
 
 
 # core's opaque agentref (server/internal/agentref) declares MachineID, SessionID and InteractionID on purpose: they are
@@ -816,6 +851,13 @@ class WireSchema(unittest.TestCase):
             "apple/use.swift": "let thing: Thing = .init()\n",
             "web/thing.ts": "export type Thing = {\n",
             "web/generic.ts": "type Thing<T> =\n  T[]\n",
+            "web/alias.ts": "export type Thing = generated.Thing;\n",
+            "server/alias.go": "type Widget = generated.Widget\n",
+            "server/group_alias.go": "type (\n\tLater = generated.Later\n)\n",
+            "server/inline_alias.go": "type Widget = struct{ Value string }\n",
+            "android/alias.kt": "typealias Widget = generated.Widget\n",
+            "harmony/alias.ets": "export type Widget = OtherWidget;\n",
+            "apple/alias.swift": "typealias Thing = OtherThing\n",
             "web/import.ts": "import {\n  type Thing,\n  other,\n} from \"./a\";\n",  # a wrapped import uses it
             "harmony/export.ets": "export {\n  type Widget,\n} from \"./widget\";\n",
             "web/use.ts": "const x: Thing = y;\n",
@@ -825,8 +867,8 @@ class WireSchema(unittest.TestCase):
         copies, _ = scan_handwritten(schemas, files.__getitem__, sorted(files))
         self.assertEqual(copies, [
             ("android/Widget.kt", "Widget"), ("apple/Thing.swift", "Thing"), ("core/src/widget.rs", "Widget"),
-            ("harmony/Widget.ets", "Widget"), ("server/group.go", "Later"), ("server/local.go", "Widget"),
-            ("web/generic.ts", "Thing"), ("web/thing.ts", "Thing"),
+            ("harmony/Widget.ets", "Widget"), ("server/group.go", "Later"), ("server/inline_alias.go", "Widget"),
+            ("server/local.go", "Widget"), ("web/generic.ts", "Thing"), ("web/thing.ts", "Thing"),
         ])
 
     def test_testdata_fixtures_are_not_copies(self):

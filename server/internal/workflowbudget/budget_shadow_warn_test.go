@@ -114,3 +114,30 @@ func TestLogShadowBreachMapEvictsOldestEntry(t *testing.T) {
 		t.Fatalf("shadow warning map len = %d, want %d", got, maxShadowWarnEntries)
 	}
 }
+
+func TestLogShadowBreachBackwardClockDoesNotSuppress(t *testing.T) {
+	clock := &shadowWarnTestClock{now: time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)}
+	var logs bytes.Buffer
+	ctrl := NewController(nil, WithMode(ModeShadow), WithClock(clock.Now))
+	ctrl.log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	ctrl.logShadowBreach("wf-back", DimTokens)
+	// Step wall clock backward by 1 hour: warning must not be suppressed for 1h+10m.
+	clock.Advance(-time.Hour)
+	ctrl.logShadowBreach("wf-back", DimTokens)
+	if got := strings.Count(logs.String(), "workflow budget shadow breach"); got != 2 {
+		t.Fatalf("post-backward-clock log count = %d, want 2; logs=%q", got, logs.String())
+	}
+}
+
+func TestMarkChildChargedExistingKeyAtCapDoesNotClearMap(t *testing.T) {
+	ctrl := NewController(nil)
+	for i := range maxChargedChildren {
+		ctrl.MarkChildCharged("todo-" + strconv.Itoa(i))
+	}
+	// Re-marking an already-tracked child at capacity must not wipe all 4096 entries.
+	ctrl.MarkChildCharged("todo-0")
+	if !ctrl.ChildCharged("todo-1") || !ctrl.ChildCharged("todo-"+strconv.Itoa(maxChargedChildren-1)) {
+		t.Fatal("MarkChildCharged wiped existing chargedChildren on duplicate key at cap")
+	}
+}

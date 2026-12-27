@@ -6,7 +6,11 @@
 // action=keep so the hub falls back to its existing logic.
 package policy
 
-import "context"
+import (
+	"context"
+	"errors"
+	"strings"
+)
 
 // PolicyVersion is the rule set version this build implements. The request's
 // policy_version is an opaque hub-generated value and is echoed verbatim; this
@@ -224,7 +228,7 @@ func DecideContext(ctx context.Context, req Request) Response {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
 			reason := ReasonTimeoutFallback
-			if err == context.Canceled {
+			if errors.Is(err, context.Canceled) {
 				reason = ReasonCancelledFallback
 			}
 			return Keep(req, reason)
@@ -263,10 +267,11 @@ func decide(req Request) Response {
 	case PhaseExecution:
 		return decideExecution(req)
 	case PhaseInitial, PhaseReview:
-		// Quality/stall signals only exist on the execution phase. Seeing them
-		// here is out-of-order input; do not escalate from a first-dispatch
-		// decision point.
-		if req.Signal == SignalQuality || req.Signal == SignalStalled {
+		// Only an omitted or "none" signal is valid at a first-dispatch
+		// decision point. Any execution-phase signal (quality, stalled,
+		// progress, external, decision) is out-of-order input; fail closed
+		// rather than proposing a route.
+		if req.Signal != "" && req.Signal != SignalNone {
 			return Keep(req, ReasonExecutionSignalOutOfPhase)
 		}
 		return decideInitial(req)
@@ -437,7 +442,7 @@ func nextRoute(req Request) (string, string) {
 }
 
 func hasExecutionIdentity(req Request) bool {
-	return req.TriggerID != "" && req.FailureID != ""
+	return strings.TrimSpace(req.TriggerID) != "" && strings.TrimSpace(req.FailureID) != ""
 }
 
 func allowed(list []string, want string) bool {

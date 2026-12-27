@@ -29,6 +29,9 @@ type occurrenceStore struct {
 }
 
 func newOccurrenceStore(path string, keep time.Duration, now func() time.Time) *occurrenceStore {
+	if now == nil {
+		now = time.Now
+	}
 	s := &occurrenceStore{path: path, keep: keep, now: now, mem: map[string]time.Time{}}
 	s.load() // best effort; the constructor runs outside ledger locks
 	return s
@@ -59,6 +62,9 @@ func (s *occurrenceStore) load() {
 
 // recall returns the kept first time for key.
 func (s *occurrenceStore) recall(key string) (time.Time, bool) {
+	if s == nil {
+		return time.Time{}, false
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	at, ok := s.mem[key]
@@ -69,6 +75,9 @@ func (s *occurrenceStore) recall(key string) (time.Time, bool) {
 // not rewritten. Persistence errors are ignored: losing the hint only degrades
 // to a fresh timestamp and never grants a decision.
 func (s *occurrenceStore) remember(key string, at time.Time) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur, ok := s.mem[key]; ok && cur.Equal(at) {
@@ -82,6 +91,9 @@ func (s *occurrenceStore) remember(key string, at time.Time) {
 // forget drops key, from the file too: the next request under it is another
 // one.
 func (s *occurrenceStore) forget(key string) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.mem[key]; !ok {
@@ -95,6 +107,9 @@ func (s *occurrenceStore) forget(key string) {
 // forgetAt drops key only when its kept time still equals at, so a late finish
 // cannot erase a newer occurrence's timestamp.
 func (s *occurrenceStore) forgetAt(key string, at time.Time) {
+	if s == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cur, ok := s.mem[key]
@@ -113,6 +128,9 @@ type occurrenceEntry struct {
 
 // snapshot returns the live (non-expired) entries, oldest first.
 func (s *occurrenceStore) snapshot() []occurrenceEntry {
+	if s == nil {
+		return nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.mem) == 0 {
@@ -151,7 +169,7 @@ func (s *occurrenceStore) compactLocked() {
 	for len(s.mem) > occurrenceMax {
 		oldest, first := "", time.Time{}
 		for key, at := range s.mem {
-			if first.IsZero() || at.Before(first) {
+			if first.IsZero() || at.Before(first) || (at.Equal(first) && key < oldest) {
 				oldest, first = key, at
 			}
 		}

@@ -365,12 +365,12 @@ func (e *Engine) itemSource(it *Item) string {
 
 type itemTags struct {
 	Items []struct {
-		ID         string     `json:"id"`
-		Importance string     `json:"importance"`
-		Relevance  modelScore `json:"relevance"`
-		Tags       []string   `json:"tags"`
-		Project    string     `json:"project"`
-		Note       string     `json:"note"`
+		ID         string          `json:"id"`
+		Importance modelImportance `json:"importance"`
+		Relevance  modelScore      `json:"relevance"`
+		Tags       []string        `json:"tags"`
+		Project    string          `json:"project"`
+		Note       string          `json:"note"`
 	} `json:"items"`
 }
 
@@ -464,7 +464,7 @@ func (e *Engine) TagItems(ctx context.Context, max int) (more bool, err error) {
 				continue
 			}
 			it = cur
-			importance, relevance := calibrateItemScore(it, t.Importance, int(t.Relevance))
+			importance, relevance := calibrateItemScore(it, t.Importance.String(), int(t.Relevance))
 			applyTags(&it.Tagging, importance, relevance, t.Tags, now)
 			it.Note = oneLine(t.Note)
 			if p := e.FindProject(t.Project); p != nil {
@@ -843,6 +843,7 @@ func (e *Engine) newSearcherContext(ctx context.Context, query string, limit int
 	s := &searcher{e: e, stats: searchStatsFromContext(ctx), match: match, ws: words(query), limit: limit, ctx: ctx, folded: e.foldedMeetingFiles(ctx)}
 	if recordings {
 		s.recording = e.Store.recordingSearchSourceContext(ctx)
+		s.recording.shared = &e.find
 	}
 	filterStart := time.Now()
 	s.filter = e.searchFilterContext(ctx, s.ws)
@@ -952,18 +953,18 @@ func (s *searcher) scan(p string) {
 	readStart := time.Now()
 	t, _, ok := s.e.searchTextObserved(p, s.gen, s.recording, s.stats)
 	s.stats.readDone(readStart, ok)
-	if !ok || !hasAll(t.lower, s.ws) {
+	if !ok || !t.matchesWords(t.raw, s.ws, false) {
 		return
 	}
 	rel, err := filepath.Rel(s.e.Store.Dir, p)
 	if err != nil || strings.HasPrefix(rel, "..") {
 		rel = p
 	}
-	for _, l := range strings.Split(t.raw, "\n") {
+	for l := range strings.SplitSeq(t.raw, "\n") {
 		if s.full() || s.stopped() {
 			return
 		}
-		if s.match(l) && !s.skipped(l) {
+		if t.matchesWords(l, s.ws, false) && !s.skipped(l) {
 			s.hits = append(s.hits, Hit{Path: rel, Line: clip(strings.TrimSpace(l), 300)})
 			s.stats.noteMatch()
 		}

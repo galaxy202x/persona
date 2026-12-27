@@ -11,10 +11,11 @@ import SwiftUI
 // across launches); picking one still installing shows how to install it. Without a roster, or without an installed
 // current assistant, the sidebar keeps the old Persona header.
 //
-// With several hubs (docs/protocol/multi-hub.md, #12594) the list starts with them: one row per group, the current hub
-// checked, then the current hub's assistants under its name, so the switcher picks "hub › its assistants" in one place.
-// Picking a hub makes it the current hub (`AppModel.selectHub`) and closes the list; its assistants are then the ones
-// listed. The conversation's own menu has no hub section. With one hub the list is the assistants alone, as before.
+// With several hubs (docs/protocol/multi-hub.md, #12594, #43930) the switcher also opens on a single-assistant hub and
+// groups every hub's assistants under its hub section in one scrolling list: picking any assistant switches hub and
+// assistant atomically (`AppModel.selectHub(_:assistant:)`). A hub without a roster remains a tappable hub row
+// (`AppModel.selectHub(_:)`). The sidebar header appends the current hub's name to its subtitle. The conversation's own
+// menu has no hub section. With one hub the list is the assistants alone, as before.
 
 /// What the switcher says and how it marks an assistant, kept apart from the views to test.
 enum AssistantSwitcherText {
@@ -55,13 +56,54 @@ enum AssistantSwitcherText {
         return parts.joined(separator: ", ")
     }
 
-    /// What VoiceOver says for the header: the current assistant and its line, and that another one has something
-    /// waiting while the mark shows.
+    /// The sidebar header's subtitle: the assistant's status line, plus the current hub's name when several hubs are paired.
+    static func headerLine(_ m: HubManager, now: Date, hubName: String? = nil,
+                           computerNames: ManagerComputerNames = .init()) -> String {
+        let base = line(m, now: now, computerNames: computerNames)
+        guard let hubName, !hubName.isEmpty else { return base }
+        return "\(base) · \(hubName)"
+    }
+
+    /// What VoiceOver says for the header: the current assistant and its line (including the hub name with several
+    /// hubs), and that another one has something waiting while the mark shows.
     static func spokenHeader(_ m: HubManager, now: Date, othersWaiting: Bool,
+                             hubName: String? = nil,
                              computerNames: ManagerComputerNames = .init()) -> String {
-        var parts = [m.name, line(m, now: now, computerNames: computerNames)]
+        var parts = [m.name, headerLine(m, now: now, hubName: hubName, computerNames: computerNames)]
         if othersWaiting { parts.append(String(localized: "Another assistant has something waiting for you")) }
         return parts.joined(separator: ", ")
+    }
+
+    /// One hub's section in the multi-hub switcher (#43930): its group id, display name, whether it is the current hub,
+    /// its roster (nil for a legacy or offline hub without a roster yet), and its visible assistant rows.
+    struct HubSection: Equatable, Identifiable {
+        let id: String
+        let name: String
+        let isCurrentHub: Bool
+        let roster: ManagerRoster?
+        let rows: [HubManager]
+    }
+
+    /// Multi-hub grouped sections in `groups` order. Empty with one hub so single-hub keeps the flat assistant list.
+    static func sections(groups: [String], currentGroup: String?, name: (String) -> String,
+                         roster: (String) -> ManagerRoster?) -> [HubSection] {
+        guard groups.count > 1 else { return [] }
+        return groups.map { group in
+            let r = roster(group)
+            return HubSection(
+                id: group,
+                name: name(group),
+                isCurrentHub: group == currentGroup,
+                roster: r,
+                rows: r.map(Self.rows) ?? []
+            )
+        }
+    }
+
+    /// Accessibility identifier for an assistant row: keeps `assistant-switcher-row-<id>` on the current hub for
+    /// backward compatibility, and prefixes other hubs' rows with the group id to prevent collisions across hubs.
+    static func rowIdentifier(managerID: String, group: String, isCurrentHub: Bool) -> String {
+        isCurrentHub ? "assistant-switcher-row-\(managerID)" : "assistant-switcher-row-\(group)-\(managerID)"
     }
 
     /// One hub in the switcher's first group (#12594).
@@ -241,13 +283,14 @@ struct AssistantSwitcherHeader: View {
     /// What a row or an action of the list presents once the list has gone away.
     private enum Next: Equatable {
         case create, manage
-        case code(HubManager)
+        case code(HubManager, group: String)
     }
 
     var body: some View {
         // Read here, not in the label alone: the spoken name says it too.
         let othersWaiting = model.othersWaiting
         let computerNames = model.managerComputerNames
+        let currentHubName: String? = model.isMultiHub ? model.hub.map { model.groupName($0.group) } : nil
         Button { listShown.toggle() } label: {
             HStack(spacing: faceGap) {
                 switch identityStyle {
@@ -260,7 +303,7 @@ struct AssistantSwitcherHeader: View {
                             Text(manager.name).font(nameFont).foregroundStyle(Color.primary).lineLimit(1).minimumScaleFactor(0.7)
                             ThemedIcon(Theme.Icon.expand).font(Theme.Font.labelStrong).foregroundStyle(.secondary)
                         }
-                        Text(AssistantSwitcherText.line(manager, now: .now, computerNames: computerNames))
+                        Text(AssistantSwitcherText.headerLine(manager, now: .now, hubName: currentHubName, computerNames: computerNames))
                             .font(Theme.Font.label).foregroundStyle(.secondary)
                             .lineLimit(1)
                     }
@@ -278,7 +321,7 @@ struct AssistantSwitcherHeader: View {
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(spokenHeader(othersWaiting: othersWaiting, computerNames: computerNames))
+        .accessibilityLabel(spokenHeader(othersWaiting: othersWaiting, hubName: currentHubName, computerNames: computerNames))
         .accessibilityHint("Switches assistants")
         .accessibilityAddTraits(.isHeader)
         .accessibilityIdentifier(switchIdentifier)
@@ -309,10 +352,11 @@ struct AssistantSwitcherHeader: View {
         #endif
     }
 
-    private func spokenHeader(othersWaiting: Bool, computerNames: ManagerComputerNames) -> String {
+    private func spokenHeader(othersWaiting: Bool, hubName: String?, computerNames: ManagerComputerNames) -> String {
         switch identityStyle {
         case .sidebar:
-            return AssistantSwitcherText.spokenHeader(manager, now: .now, othersWaiting: othersWaiting, computerNames: computerNames)
+            return AssistantSwitcherText.spokenHeader(manager, now: .now, othersWaiting: othersWaiting,
+                                                      hubName: hubName, computerNames: computerNames)
         case let .settings(title, _):
             return AssistantSwitcherText.spokenSettingsHeader(title: title, manager: manager, now: .now, computerNames: computerNames)
         }
@@ -342,7 +386,10 @@ struct AssistantSwitcherHeader: View {
         case .manage:
             model.settingsPath = NavigationPath([SettingsPage.managers])
             openSettings()
-        case .code(let m):
+        case let .code(m, group):
+            if group != model.hub?.group {
+                model.selectHub(group)
+            }
             Task { await page.showCode(m) }
         }
     }
@@ -356,52 +403,99 @@ struct AssistantSwitcherHeader: View {
         model.toast = Toast(String(localized: "Switched to \(model.groupName(group))"), style: .success)
     }
 
-    /// An installed one becomes the current assistant; one still installing shows how to install it.
-    private func pick(_ m: HubManager) {
+    /// An installed assistant becomes current (switching hubs atomically when in another group); one still installing
+    /// shows how to install it on its hub.
+    private func pick(_ m: HubManager, in group: String) {
         if m.installing != nil {
-            afterList(.code(m))
+            afterList(.code(m, group: group))
             return
         }
         listShown = false
-        if m.id != model.currentAssistant?.id {
-            model.selectAssistantManager(m.id)
-            model.toast = Toast(String(localized: "Switched to \(m.name)"), style: .success)
+        if group == model.hub?.group {
+            if m.id != model.currentAssistant?.id {
+                model.selectAssistantManager(m.id)
+                model.toast = Toast(String(localized: "Switched to \(m.name)"), style: .success)
+            }
+            return
         }
+        model.selectHub(group, assistant: m.id)
+        Haptics.tap()
+        let target = "\(model.groupName(group)) · \(m.name)"
+        model.toast = Toast(String(localized: "Switched to \(target)"), style: .success)
     }
 }
 
-/// The hubs (with several), the current hub's assistants as the switcher lists them, then New Assistant and Manage
-/// Assistants….
+/// The assistants as the switcher lists them (grouped by hub when several hubs are paired), then New Assistant and
+/// Manage Assistants….
 private struct AssistantSwitcherList: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dynamicTypeSize) private var typeSize
-    var pick: (HubManager) -> Void
+    var pick: (HubManager, String) -> Void
     var pickHub: (String) -> Void
     var create: () -> Void
     var manage: () -> Void
 
     var body: some View {
-        let computerNames = model.managerComputerNames
         // The rows' "code expires in n min" and "last synced …" move on without a push.
         TimelineView(.periodic(from: .now, by: 15)) { clock in
             VStack(spacing: 0) {
-                let hubs = AssistantSwitcherText.hubs(model.groupIDs, current: model.hub?.group, name: model.groupName)
-                if !hubs.isEmpty {
-                    heading(String(localized: "hub"))
-                    ForEach(hubs) { hubRow($0) }
-                    Divider().padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
-                    if let current = hubs.first(where: \.current) {
-                        heading(AssistantSwitcherText.assistantsHeading(hub: current.name))
+                let currentGroup = model.hub?.group
+                let currentAssistantID = model.currentAssistant?.id
+                let sections = AssistantSwitcherText.sections(
+                    groups: model.groupIDs,
+                    currentGroup: currentGroup,
+                    name: model.groupName,
+                    roster: { model.managerRosters[$0] }
+                )
+                if !sections.isEmpty {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(sections) { section in
+                                if section.id != sections.first?.id {
+                                    Divider().padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
+                                }
+                                if let roster = section.roster, !section.rows.isEmpty {
+                                    hubSectionHeader(section)
+                                    let badges = model.assistantBadges(in: section.id)
+                                    let computerNames = model.managerComputerNames(for: section.id)
+                                    ForEach(section.rows) { m in
+                                        row(
+                                            m,
+                                            roster: roster,
+                                            group: section.id,
+                                            isCurrentHub: section.isCurrentHub,
+                                            current: section.isCurrentHub && m.id == currentAssistantID,
+                                            waiting: badges[m.id] ?? 0,
+                                            now: clock.date,
+                                            computerNames: computerNames
+                                        )
+                                    }
+                                } else {
+                                    hubRow(AssistantSwitcherText.HubRow(id: section.id, name: section.name, current: section.isCurrentHub))
+                                }
+                            }
+                        }
                     }
-                }
-                if let roster = model.managerRoster {
-                    let current = model.currentAssistant?.id
+                    .scrollBounceBehavior(.basedOnSize)
+                    // On the rows' list only: a container's identifier covers those of the buttons in it.
+                    .accessibilityIdentifier("assistant-switcher-list")
+                    Divider().padding(.horizontal, Theme.Space.s).padding(.vertical, Theme.Space.xs)
+                } else if let group = currentGroup, let roster = model.managerRoster {
                     let badges = model.assistantBadges
+                    let computerNames = model.managerComputerNames
                     ScrollView {
                         VStack(spacing: 0) {
                             ForEach(AssistantSwitcherText.rows(roster)) { m in
-                                row(m, roster: roster, current: m.id == current, waiting: badges[m.id] ?? 0,
-                                    now: clock.date, computerNames: computerNames)
+                                row(
+                                    m,
+                                    roster: roster,
+                                    group: group,
+                                    isCurrentHub: true,
+                                    current: m.id == currentAssistantID,
+                                    waiting: badges[m.id] ?? 0,
+                                    now: clock.date,
+                                    computerNames: computerNames
+                                )
                             }
                         }
                     }
@@ -422,15 +516,15 @@ private struct AssistantSwitcherList: View {
 
     private var width: CGFloat { Theme.Size.box300 * Theme.sizeScale(typeSize) }
 
-    /// `waiting`: what waits for the user at it (`AppModel.assistantBadges`), shown beside any but the current one.
-    private func row(_ m: HubManager, roster: ManagerRoster, current: Bool, waiting: Int, now: Date,
-                     computerNames: ManagerComputerNames) -> some View {
+    /// `waiting`: what waits for the user at it (`AppModel.assistantBadges(in:)`), shown beside any but the current one.
+    private func row(_ m: HubManager, roster: ManagerRoster, group: String, isCurrentHub: Bool, current: Bool,
+                     waiting: Int, now: Date, computerNames: ManagerComputerNames) -> some View {
         // Default only beside another one: with one assistant there is nothing to tell apart.
         let isDefault = m.id == roster.defaultID && m.installing == nil && roster.isMulti
         // An offline one's whole row is greyed, not off: its pages show what was last read of it. In the colors, not the
         // row's opacity, which the popover's vibrant text doesn't take.
         let fade = m.installing == nil && !m.online ? Theme.Fade.offline : 1
-        return Button { pick(m) } label: {
+        return Button { pick(m, group) } label: {
             HStack(spacing: Theme.Space.m) {
                 AssistantRosterAvatar(manager: m, defaultID: roster.defaultID, now: now, fade: fade)
                 VStack(alignment: .leading, spacing: Theme.Space.xxs) {
@@ -459,19 +553,26 @@ private struct AssistantSwitcherList: View {
         .accessibilityLabel(AssistantSwitcherText.spoken(m, now: now, current: current, isDefault: isDefault,
                                                         waiting: waiting, computerNames: computerNames))
         .accessibilityAddTraits(current ? .isSelected : [])
-        .accessibilityIdentifier("assistant-switcher-row-\(m.id)")
+        .accessibilityIdentifier(AssistantSwitcherText.rowIdentifier(managerID: m.id, group: group, isCurrentHub: isCurrentHub))
     }
 
-    /// A group's small heading: the hubs, then the current hub's assistants.
-    private func heading(_ text: String) -> some View {
-        Text(text)
-            .font(Theme.Font.labelStrong)
-            .foregroundStyle(.secondary)
-            .lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, Theme.Space.s)
-            .padding(.vertical, Theme.Space.xxs)
-            .accessibilityAddTraits(.isHeader)
+    /// One hub's compact section header over its assistants: its connection dot and name.
+    private func hubSectionHeader(_ section: AssistantSwitcherText.HubSection) -> some View {
+        HStack(spacing: Theme.Space.xs) {
+            if let live = model.socket(section.id) {
+                HubStatusDot(live: live)
+            }
+            Text(section.name)
+                .font(Theme.Font.labelStrong)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.Space.s)
+        .padding(.vertical, Theme.Space.xxs)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        .accessibilityIdentifier("assistant-switcher-hub-header-\(section.name)")
     }
 
     /// One hub: its symbol in a well with its link's dot at the foot, its name, and a check on the current one.

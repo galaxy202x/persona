@@ -17,12 +17,14 @@ import (
 
 // kb is a knowledge base with only what a test puts in it (recordings).
 type kb struct {
-	entries []wire.KBEntry
-	meta    map[string]map[string]any
+	entries  []wire.KBEntry
+	meta     map[string]map[string]any
+	getCalls int
 }
 
 func (k *kb) List(context.Context, string) ([]wire.KBEntry, error) { return nil, nil }
 func (k *kb) Get(_ context.Context, kind, id string) (wire.KBDetail, error) {
+	k.getCalls++
 	m, ok := k.meta[id]
 	if !ok {
 		return wire.KBDetail{}, kbsrc.ErrNotFound
@@ -550,20 +552,38 @@ func TestDirectRecordingGetChecksPrivacy(t *testing.T) {
 	}
 }
 
-// Recordings: K11 off leaves them all out; a private one is never read.
+// Recordings: K11 off leaves them all out; listing never fetches details; detail-private is blocked on Get.
 func TestRecordingsSwitchAndPrivate(t *testing.T) {
-	k := &kb{entries: []wire.KBEntry{{Kind: "recordings", ID: "r1", Updated: at(3, 9)}, {Kind: "recordings", ID: "r2", Updated: at(3, 9)}},
-		meta: map[string]map[string]any{"r1": {"id": "r1"}, "r2": {"id": "r2", "private": true}}}
+	k := &kb{
+		entries: []wire.KBEntry{
+			{Kind: "recordings", ID: "r1", Updated: at(3, 9)},
+			{Kind: "recordings", ID: "r2", Updated: at(3, 9)},
+			{Kind: "recordings", ID: "r3", Updated: at(3, 9), Tags: []string{"private"}},
+		},
+		meta: map[string]map[string]any{"r1": {"id": "r1"}, "r2": {"id": "r2", "private": true}, "r3": {"id": "r3"}},
+	}
 	s := With(k, hubapi.None{}, time.UTC)
 	st := &store.State{}
 	s.Begin(st, "2026-11-03")
 	es, _ := s.Recent(context.Background(), day3, time.Time{})
+	if k.getCalls != 0 {
+		t.Fatalf("Recent fetched recording details %d time(s), want 0", k.getCalls)
+	}
 	got := refs(es)
-	if !got["recordings/r1"] || got["recordings/r2"] {
-		t.Errorf("private recording: %v", got)
+	if !got["recordings/r1"] || !got["recordings/r2"] || got["recordings/r3"] {
+		t.Errorf("listing filter (tag-private dropped, detail-private deferred to Get): %v", got)
 	}
 	if _, err := s.Get(context.Background(), "recordings", "r2"); !errors.Is(err, kbsrc.ErrNotFound) {
 		t.Errorf("a private recording's text was given: %v", err)
+	}
+	// Once marked private by Get, a subsequent Recent drops r2 without another Get.
+	getsBefore := k.getCalls
+	es2, _ := s.Recent(context.Background(), day3, time.Time{})
+	if k.getCalls != getsBefore {
+		t.Fatalf("second Recent made %d extra Get call(s), want 0", k.getCalls-getsBefore)
+	}
+	if refs(es2)["recordings/r2"] {
+		t.Errorf("already-known private recording not filtered on second Recent: %v", refs(es2))
 	}
 	if _, err := s.Get(context.Background(), "recordings", "r1"); err != nil {
 		t.Fatal(err)

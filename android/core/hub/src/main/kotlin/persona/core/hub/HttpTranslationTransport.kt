@@ -72,6 +72,16 @@ class HttpTranslationTransport internal constructor(
         }, readTimeoutSeconds = CANCEL_TIMEOUT_SECONDS)
     }
 
+    override suspend fun switchedOff(): Boolean {
+        val text = request("/api/v1/model-config/purposes/translate", "GET", null, null).use { response ->
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            response.body?.string().orEmpty()
+        }
+        val answer = try { JsonCodec.parseToJsonElement(text) as? JsonObject } catch (_: Exception) { null }
+        val purpose = answer?.get("purpose") as? JsonObject ?: throw HubFailure(HubError.Protocol)
+        return (purpose["disabled"] as? JsonPrimitive)?.booleanOrNull == true
+    }
+
     private fun decodeReplyAnswer(raw: String): ReplyTranslationAnswer = try {
         JsonCodec.decodeFromString(ReplyTranslationAnswer.serializer(), raw)
     } catch (_: Exception) {

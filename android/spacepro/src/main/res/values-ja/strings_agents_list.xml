@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_untitled_chat">無題のチャット</string>
+    <string name="spacepro_untitled_session">無題のセッション</string>
+    <string name="spacepro_agents_this_computer">このコンピュータ</string>
+    <string name="spacepro_agents_waiting_visible">対応が必要なセッションのみ表示中</string>
+    <string name="spacepro_agents_pop_out">「%1$s」を別ウィンドウで開く</string>
+    <string name="spacepro_agents_remote_screen">「%1$s」の画面を表示</string>
+    <string name="spacepro_agents_start_with">%1$s でセッションを開始</string>
+    <plurals name="spacepro_agents_sessions">
+        <item quantity="other">セッション %1$d 件</item>
+    </plurals>
+    <plurals name="spacepro_agents_waiting_sessions">
+        <item quantity="other">要対応のセッション %1$d 件</item>
+    </plurals>
+    <plurals name="spacepro_agents_pending_requests">
+        <item quantity="other">保留中のリクエスト %1$d 件</item>
+    </plurals>
+</resources>

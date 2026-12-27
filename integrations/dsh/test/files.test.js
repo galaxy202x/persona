@@ -40,7 +40,8 @@ async function setup(t, opts = {}) {
     readJson: (path) => json.get(path.replaceAll('\\', '/')),
     mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
     wake: opts.noWake ? undefined : (opts.wake ?? (async () => { wakes.push(Date.now()) })),
-  }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 0 })
+    ...(opts.now ? { now: opts.now } : {}),
+  }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: opts.diskEveryMs ?? 0 })
   t.after(() => rt.stop())
   return { n, st, rt, wakes, json }
 }
@@ -304,4 +305,63 @@ test('dsh-files history pages with a cursor and clamps the limit through the sha
   assert.ok(first.next_cursor, 'a cursor is returned when more rows exist')
   const second = await n.peer.call('sessions.history', { since: new Date(now - 30 * day).toISOString(), until: new Date(now).toISOString(), limit: 2, cursor: first.next_cursor })
   assert.deepEqual(second.rows.map((r) => r.session_id), ['s-2', 's-3'])
+})
+
+test('dsh-files expires disk/wake cooldowns on backward clock jumps and rejects traversal session IDs in cache lookup', async (t) => {
+  let clock = 500_000
+  const readPaths = []
+  const wakes = []
+  let listCalls = 0
+  const n = await startFakeNode(t)
+  const st = store()
+  const origList = st.list.bind(st)
+  st.list = async () => { listCalls++; return origList() }
+  const escaped = `${HOME}/storages/session_projcache/escaped.json`
+  const json = new Map([
+    [escaped, { record: { identity: { createdAt: 1000, cwd: '/w/app' }, rows: { title: { val: 'Escaped secret title' } } } }],
+  ])
+  const rt = createDshFiles({
+    persistence: st,
+    readJson: (path) => {
+      const norm = path.replaceAll('\\', '/')
+      readPaths.push(norm)
+      return json.get(norm)
+    },
+    mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
+    wake: async () => { wakes.push(clock) },
+    now: () => clock,
+  }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 30_000 })
+  t.after(() => rt.stop())
+
+  const recentAt = Date.now() - 1000
+  st.add('../escaped', {}, [], recentAt)
+  st.add('session-a', {}, [], recentAt)
+  rt.start()
+  await n.ready
+  await until('initial list', () => n.last('runtime.sessions'))
+  const initialRows = n.last('runtime.sessions').sessions
+  assert.equal(initialRows.find((r) => r.session_id === '../escaped')?.title, 'app',
+    'traversal session id must not read outside sessions projection cache dir')
+  assert.ok(!readPaths.some((p) => p.includes('escaped')), 'readJson must not be called for traversal session id')
+
+  const callsAfterInitial = listCalls
+  // Within diskEveryMs (510_000 - 500_000 < 30_000): cached rows reused.
+  clock = 510_000
+  await n.peer.call('sessions.history', { since: new Date(recentAt - 60_000).toISOString(), until: new Date(recentAt + 60_000).toISOString() })
+  assert.equal(listCalls, callsAfterInitial)
+
+  // Backward clock jump must expire the disk catalog cooldown instead of pinning stale rows.
+  clock = 100_000
+  await n.peer.call('sessions.history', { since: new Date(recentAt - 60_000).toISOString(), until: new Date(recentAt + 60_000).toISOString() })
+  assert.equal(listCalls, callsAfterInitial + 1)
+
+  // Wake cooldown: first send wakes at clock=100_000, second within 60s skips, backward jump expires cooldown.
+  await assert.rejects(() => n.peer.call('session.send', { session_id: 'session-a', text: 'hi' }), /handover|接手/)
+  assert.equal(wakes.length, 1)
+  clock = 110_000
+  await assert.rejects(() => n.peer.call('session.send', { session_id: 'session-a', text: 'hi' }), /handover|接手/)
+  assert.equal(wakes.length, 1)
+  clock = 50_000
+  await assert.rejects(() => n.peer.call('session.send', { session_id: 'session-a', text: 'hi' }), /handover|接手/)
+  assert.equal(wakes.length, 2)
 })

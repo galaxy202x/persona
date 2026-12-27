@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"html"
 	"math"
 	"net/url"
 	"strconv"
@@ -31,6 +32,7 @@ const (
 	PolicyVersionV1 = "v1"
 
 	defaultDedupCacheCap = 512
+	maxPromptAskRunes    = 512
 )
 
 // ErrModelUnconfigured is returned by a Completer when no outbound.compose model is configured.
@@ -320,6 +322,9 @@ func CheckEligibility(m Message, verbatim, userEdited bool) (eligible bool, reas
 	if draft == "" {
 		return false, "empty_draft"
 	}
+	if EstimateTokens(draft) > MaxMaxTokens {
+		return false, "draft_too_long"
+	}
 	if isRawCodeOrLogBlock(draft) {
 		return false, "raw_code_block"
 	}
@@ -390,7 +395,7 @@ func BuildPrompt(prep PreparedMessage, m Message, pack ContextPack) (system, use
 		"GroupReviewRequired": groupReviewReq,
 		"GroupReviewPurpose":  groupPurpose,
 		"GroupReviewMembers":  pack.RecipientCount(),
-		"Ask":                 strings.TrimSpace(m.ask),
+		"Ask":                 sanitizePromptAsk(m.ask),
 		"Slots":               slots,
 		"Snippets":            snippets,
 		"Shorthands":          shorthands,
@@ -406,6 +411,9 @@ func BuildPrompt(prep PreparedMessage, m Message, pack ContextPack) (system, use
 // telemetry emission. Any timeout, provider error, circuit-open, or guard violation fails open to
 // deterministic prep.BaselineBody().
 func (c *Composer) Compose(ctx context.Context, m Message, pack ContextPack, opts ...ComposeOption) ComposeResult {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	start := c.now()
 	cfg := composeCallConfig{
 		mode:          ModeEnforce,
@@ -489,6 +497,16 @@ func (c *Composer) Compose(ctx context.Context, m Message, pack ContextPack, opt
 		return emit(baselineResult(OutcomeSkippedIneligible, FallbackNone, cfg.modelVersion, false, nil))
 	}
 
+	// Short-circuit already-canceled or already-expired contexts before
+	// touching deduplication or the circuit breaker: caller cancellation or a
+	// pre-expired deadline is not a model provider fault.
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return emit(baselineResult(OutcomeFallbackTimeout, FallbackTimeout, cfg.modelVersion, false, nil))
+		}
+		return emit(baselineResult(OutcomeFallbackError, FallbackProviderError, cfg.modelVersion, false, nil))
+	}
+
 	// 2. Scoped ActionID + Revision deduplication (Invariants I3 & I6). The wire
 	// contract carries no action id, so the extension path normally skips this.
 	dedupKey := ""
@@ -526,7 +544,10 @@ func (c *Composer) Compose(ctx context.Context, m Message, pack ContextPack, opt
 				dupRes.outcome.recordedAt = formatRecordedAt(c.now())
 				return emit(dupRes)
 			case <-ctx.Done():
-				return emit(baselineResult(OutcomeFallbackTimeout, FallbackTimeout, cfg.modelVersion, false, nil))
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					return emit(baselineResult(OutcomeFallbackTimeout, FallbackTimeout, cfg.modelVersion, false, nil))
+				}
+				return emit(baselineResult(OutcomeFallbackError, FallbackProviderError, cfg.modelVersion, false, nil))
 			}
 		}
 		if leader != nil {
@@ -536,14 +557,19 @@ func (c *Composer) Compose(ctx context.Context, m Message, pack ContextPack, opt
 					c.abortDedup(dedupKey, leader)
 				}
 			}()
-			res := c.composeUncached(ctx, m, prep, pack, register, groupReviewReq, review, cfg, baseOutcome, baselineResult)
-			c.finishDedup(dedupKey, leader, res)
+			res, callerCanceled := c.composeUncached(ctx, m, prep, pack, register, groupReviewReq, review, cfg, baseOutcome, baselineResult)
+			if callerCanceled {
+				c.abortDedup(dedupKey, leader)
+			} else {
+				c.finishDedup(dedupKey, leader, res)
+			}
 			finished = true
 			return emit(res)
 		}
 	}
 
-	return emit(c.composeUncached(ctx, m, prep, pack, register, groupReviewReq, review, cfg, baseOutcome, baselineResult))
+	res, _ := c.composeUncached(ctx, m, prep, pack, register, groupReviewReq, review, cfg, baseOutcome, baselineResult)
+	return emit(res)
 }
 
 func (c *Composer) composeUncached(
@@ -557,13 +583,19 @@ func (c *Composer) composeUncached(
 	cfg composeCallConfig,
 	baseOutcome func(OutcomeKind, FallbackReason, string, string, int, bool, []Diagnostic, GroupReviewReport) ComposeOutcome,
 	baselineResult func(OutcomeKind, FallbackReason, string, bool, []Diagnostic) ComposeResult,
-) ComposeResult {
+) (ComposeResult, bool) {
 	if c.completer == nil {
-		return baselineResult(OutcomeSkippedUnconfigured, FallbackModelUnconfigured, cfg.modelVersion, false, nil)
+		return baselineResult(OutcomeSkippedUnconfigured, FallbackModelUnconfigured, cfg.modelVersion, false, nil), false
+	}
+	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return baselineResult(OutcomeFallbackTimeout, FallbackTimeout, cfg.modelVersion, false, nil), false
+		}
+		return baselineResult(OutcomeFallbackError, FallbackProviderError, cfg.modelVersion, false, nil), true
 	}
 	allowed, isProbe := c.breaker.Allow()
 	if !allowed {
-		return baselineResult(OutcomeFallbackCircuitOpen, FallbackCircuitOpen, cfg.modelVersion, true, nil)
+		return baselineResult(OutcomeFallbackCircuitOpen, FallbackCircuitOpen, cfg.modelVersion, true, nil), false
 	}
 	recorded := false
 	defer func() {
@@ -588,48 +620,66 @@ func (c *Composer) composeUncached(
 				// Release half-open probe cleanly without faking success or tripping the circuit.
 				c.breaker.CancelProbe()
 			}
-			return baselineResult(OutcomeSkippedUnconfigured, FallbackModelUnconfigured, modelID, false, nil)
+			return baselineResult(OutcomeSkippedUnconfigured, FallbackModelUnconfigured, modelID, false, nil), false
+		}
+		if isCallerCanceled(ctx, err) {
+			recorded = true
+			if isProbe {
+				// Caller cancellation is not a provider failure; release any half-open probe cleanly.
+				c.breaker.CancelProbe()
+			}
+			return baselineResult(OutcomeFallbackError, FallbackProviderError, modelID, false, nil), true
 		}
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return baselineResult(OutcomeFallbackTimeout, FallbackTimeout, modelID, false, nil)
+			return baselineResult(OutcomeFallbackTimeout, FallbackTimeout, modelID, false, nil), false
 		}
-		return baselineResult(OutcomeFallbackError, FallbackProviderError, modelID, false, nil)
+		return baselineResult(OutcomeFallbackError, FallbackProviderError, modelID, false, nil), false
 	}
 
 	candidate := strings.TrimSpace(normalizeLF(resp.Text()))
 	if candidate == "" {
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
-		return baselineResult(OutcomeFallbackError, FallbackEmptyOutput, modelID, false, nil)
+		return baselineResult(OutcomeFallbackError, FallbackEmptyOutput, modelID, false, nil), false
 	}
 
 	// Reject newly wrapped fenced code blocks not present in draft.
-	if !containsFencedCodeBlock(prep.NormalizedDraft()) && containsFencedCodeBlock(candidate) {
+	if !ContainsFencedCodeBlock(prep.NormalizedDraft()) && ContainsFencedCodeBlock(candidate) {
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
 		return baselineResult(OutcomeFallbackGuard, FallbackGuard, modelID, false, []Diagnostic{
 			NewDiagnostic(DiagRawNativeTag, "fence", "unexpected fenced code block in composed output"),
-		})
+		}), false
 	}
 
-	// Reject newly introduced invisible BiDi/zero-width format runes or C0 control characters.
-	if hasDisallowedInvisibleOrControl(prep.NormalizedDraft(), candidate) {
+	// Reject newly introduced invisible BiDi/zero-width format runes or C0/C1 control characters.
+	if HasDisallowedInvisibleOrControl(prep.NormalizedDraft(), candidate) {
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
 		return baselineResult(OutcomeFallbackGuard, FallbackGuard, modelID, false, []Diagnostic{
 			NewDiagnostic(DiagInvisibleControlChars, "output", "disallowed invisible or control rune in composed output"),
-		})
+		}), false
+	}
+
+	// Unconditionally reject raw native <at ...> / </at> tags (raw or HTML-entity-encoded).
+	if containsRawNativeAtTag(candidate) {
+		recorded = true
+		c.breaker.RecordFallback(isProbe)
+		return baselineResult(OutcomeFallbackGuard, FallbackGuard, modelID, false, []Diagnostic{
+			NewDiagnostic(DiagRawNativeTag, "native_tag", "raw native <at> tag forbidden in composed output"),
+		}), false
 	}
 
 	// Minimal deterministic integrity guard over placeholder retention, abnormal
-	// repetition and authorized draft URLs. Core's airlock re-runs the full
-	// audience-aware validation after return, so this is a quality gate only.
+	// repetition, authorized draft URLs, unsafe link schemes, and invented
+	// mentions. Core's airlock re-runs the full audience-aware validation after
+	// return, so this is a quality and safety gate on the extension side.
 	if retentionDiags := validateSlotAndLinkRetention(prep, candidate); len(retentionDiags) > 0 {
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
-		return baselineResult(OutcomeFallbackGuard, FallbackGuard, modelID, false, retentionDiags)
+		return baselineResult(OutcomeFallbackGuard, FallbackGuard, modelID, false, retentionDiags), false
 	}
 
 	// The extension never expands slots: the candidate keeps the same
@@ -642,7 +692,7 @@ func (c *Composer) composeUncached(
 	if ExceedsLengthBudget(prep.BaselineBody(), rendered, pack.ColdStart() || groupReviewReq) {
 		recorded = true
 		c.breaker.RecordFallback(isProbe)
-		return baselineResult(OutcomeFallbackLengthBudget, FallbackLengthBudget, modelID, false, nil)
+		return baselineResult(OutcomeFallbackLengthBudget, FallbackLengthBudget, modelID, false, nil), false
 	}
 
 	// Fail-open post-compose dialect residual and Group Review Contract checks (non-blocking).
@@ -664,7 +714,34 @@ func (c *Composer) composeUncached(
 		outputDialectCount: outDialectCount,
 		groupReview:        gr,
 		outcome:            outcome,
+	}, false
+}
+
+func isCallerCanceled(ctx context.Context, err error) bool {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return false
 	}
+	return errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled)
+}
+
+// sanitizePromptAsk collapses Ask into a single bounded line stripped of
+// invisible BiDi/format and control characters so untrusted ask text cannot
+// break out of the ASK header to forge prompt sections or inflate token cost.
+func sanitizePromptAsk(raw string) string {
+	cleaned := stripInvisibleAndNonSpaceControl(normalizeLF(raw))
+	collapsed := strings.Join(strings.Fields(cleaned), " ")
+	if collapsed == "" {
+		return ""
+	}
+	if utf8.RuneCountInString(collapsed) <= maxPromptAskRunes {
+		return collapsed
+	}
+	runes := []rune(collapsed)
+	trimmed := strings.TrimRightFunc(string(runes[:maxPromptAskRunes-1]), unicode.IsSpace)
+	if trimmed == "" {
+		return string(runes[:maxPromptAskRunes])
+	}
+	return trimmed + "…"
 }
 
 func (c *Composer) beginDedup(key string) (cached *ComposeResult, wait *inFlightCall, leader *inFlightCall) {
@@ -715,53 +792,13 @@ func (c *Composer) abortDedup(key string, leader *inFlightCall) {
 	close(leader.done)
 }
 
-func containsFencedCodeBlock(s string) bool {
-	for _, line := range strings.Split(normalizeLF(s), "\n") {
-		trimmed := strings.TrimLeft(line, " \t")
-		if len(trimmed) < 3 {
-			continue
-		}
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			return true
-		}
-	}
-	return false
-}
-
-func hasDisallowedInvisibleOrControl(draft, candidate string) bool {
-	isDisallowed := func(r rune) bool {
-		if unicode.Is(unicode.Cf, r) {
-			return true
-		}
-		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
-			return true
-		}
-		return false
-	}
-	var allowed map[rune]struct{}
-	for _, r := range draft {
-		if isDisallowed(r) {
-			if allowed == nil {
-				allowed = make(map[rune]struct{}, 4)
-			}
-			allowed[r] = struct{}{}
-		}
-	}
-	for _, r := range candidate {
-		if isDisallowed(r) {
-			if _, ok := allowed[r]; !ok {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// validateSlotAndLinkRetention is the extension's minimal integrity guard. It
-// checks that every placeholder present in the draft survives in the candidate
-// (no silent mention/entity/link deletion), is not repeated abnormally, and
-// that literal draft URLs are retained. The hub's full airlock performs the
-// authoritative audience-aware and reference resolution checks afterwards.
+// validateSlotAndLinkRetention is the extension's deterministic integrity
+// guard. It checks that every placeholder present in the draft survives in the
+// candidate (no silent mention/entity/link deletion), is not repeated
+// abnormally, that literal draft URLs are retained without unauthorized or
+// dangerous links, and that no unauthorized standalone @mentions are invented.
+// The hub's full airlock performs the authoritative audience-aware and
+// reference resolution checks afterwards.
 func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diagnostic {
 	draft := prep.NormalizedDraft()
 	var diags []Diagnostic
@@ -804,6 +841,7 @@ func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diag
 	}
 	draftURLs := extractDraftHTTPURLs(draft)
 	candURLs := extractDraftHTTPURLs(candidate)
+	draftURLSet := make(map[string]struct{}, len(draftURLs))
 	if len(draftURLs) > 0 || len(candURLs) > 0 {
 		candURLSet := make(map[string]struct{}, len(candURLs))
 		for _, u := range candURLs {
@@ -811,7 +849,6 @@ func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diag
 				candURLSet[key] = struct{}{}
 			}
 		}
-		draftURLSet := make(map[string]struct{}, len(draftURLs))
 		for _, u := range draftURLs {
 			key := normalizeDraftURLKey(u)
 			if key == "" {
@@ -839,7 +876,705 @@ func validateSlotAndLinkRetention(prep PreparedMessage, candidate string) []Diag
 			}
 		}
 	}
+	if hasDangerousURLScheme(candidate) {
+		diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "link", "dangerous URL scheme emitted by composed output"))
+	}
+	if hasUnauthorizedNonHTTPLink(draft, candidate, draftURLSet) {
+		diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "link", "unauthorized link emitted by composed output"))
+	}
+	if hasUnauthorizedStandaloneMention(draft, candidate) {
+		diags = append(diags, NewDiagnostic(DiagUnauthorizedSlot, "mention", "unauthorized mention emitted by composed output"))
+	}
 	return diags
+}
+
+func containsRawNativeAtTag(s string) bool {
+	if hasRawAtTagInText(s) {
+		return true
+	}
+	decoded := unescapeStrictHTMLEntities(s)
+	return decoded != s && hasRawAtTagInText(decoded)
+}
+
+func hasRawAtTagInText(s string) bool {
+	lower := asciiLower(normalizeLF(s))
+	for i := 0; i < len(lower); {
+		rel := strings.IndexByte(lower[i:], '<')
+		if rel < 0 {
+			return false
+		}
+		pos := i + rel
+		rest := lower[pos+1:]
+		if strings.HasPrefix(rest, "at") && len(rest) >= 3 {
+			switch rest[2] {
+			case ' ', '\t', '\n', '\r', '>', '/':
+				return true
+			}
+		}
+		if strings.HasPrefix(rest, "/at") && len(rest) >= 4 {
+			switch rest[3] {
+			case ' ', '\t', '\n', '\r', '>':
+				return true
+			}
+		}
+		i = pos + 1
+	}
+	return false
+}
+
+var alwaysDangerousSchemes = [...]string{
+	"javascript:",
+	"vbscript:",
+	"blob:",
+	"filesystem:",
+}
+
+var allLinkDangerousSchemes = [...]string{
+	"javascript:",
+	"vbscript:",
+	"data:",
+	"file:",
+	"blob:",
+	"filesystem:",
+	"about:",
+}
+
+var slashlessURISchemes = map[string]struct{}{
+	"mailto":     {},
+	"tel":        {},
+	"sms":        {},
+	"urn":        {},
+	"javascript": {},
+	"vbscript":   {},
+	"data":       {},
+	"file":       {},
+	"blob":       {},
+	"filesystem": {},
+	"about":      {},
+	"magnet":     {},
+	"geo":        {},
+}
+
+func hasDangerousURLScheme(s string) bool {
+	decoded := unescapeStrictHTMLEntities(s)
+	for _, dest := range extractMarkdownLinkDestinations(decoded) {
+		if hasLinkDangerousScheme(dest) {
+			return true
+		}
+	}
+	for _, dest := range extractHTMLAttrLinkTargets(decoded) {
+		if hasLinkDangerousScheme(dest) {
+			return true
+		}
+	}
+	for _, dest := range extractAngleAutolinks(decoded) {
+		if hasLinkDangerousScheme(dest) {
+			return true
+		}
+	}
+	cleaned := asciiLower(stripInvisibleAndNonSpaceControl(decoded))
+	for _, scheme := range alwaysDangerousSchemes {
+		if containsSchemeToken(cleaned, scheme) {
+			return true
+		}
+	}
+	if containsSchemeToken(cleaned, "file:/") {
+		return true
+	}
+	if containsDataURIScheme(cleaned) {
+		return true
+	}
+	return false
+}
+
+func hasLinkDangerousScheme(dest string) bool {
+	compact := asciiLower(stripAllWhitespaceAndInvisible(unescapeStrictHTMLEntities(dest)))
+	for _, scheme := range allLinkDangerousSchemes {
+		if strings.HasPrefix(compact, scheme) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsSchemeToken(lower, scheme string) bool {
+	for off := 0; off < len(lower); {
+		idx := strings.Index(lower[off:], scheme)
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos == 0 || !isASCIIIdentChar(lower[pos-1]) {
+			return true
+		}
+		off = pos + len(scheme)
+	}
+	return false
+}
+
+func containsDataURIScheme(lower string) bool {
+	for off := 0; off < len(lower); {
+		idx := strings.Index(lower[off:], "data:")
+		if idx < 0 {
+			return false
+		}
+		pos := off + idx
+		if pos > 0 && isASCIIIdentChar(lower[pos-1]) {
+			off = pos + len("data:")
+			continue
+		}
+		rest := lower[pos+len("data:"):]
+		comma := strings.IndexByte(rest, ',')
+		if comma >= 0 && comma <= 128 {
+			meta := rest[:comma]
+			if !strings.ContainsAny(meta, " \t\r\n") &&
+				(strings.Contains(meta, "/") || strings.Contains(meta, ";base64")) {
+				return true
+			}
+		}
+		off = pos + len("data:")
+	}
+	return false
+}
+
+func hasUnauthorizedNonHTTPLink(draft, candidate string, draftHTTPSet map[string]struct{}) bool {
+	draftTargets := collectLinkTargetSet(draft)
+	candDecoded := unescapeStrictHTMLEntities(candidate)
+	for _, target := range extractCandidateLinkTargets(candidate, candDecoded) {
+		if isHTTPURLTarget(target) {
+			if key := normalizeDraftURLKey(target); key != "" {
+				if _, ok := draftHTTPSet[key]; ok {
+					continue
+				}
+			}
+			return true
+		}
+		norm := normalizeLinkTargetKey(target)
+		if norm == "" {
+			continue
+		}
+		if _, ok := draftTargets[norm]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func collectLinkTargetSet(s string) map[string]struct{} {
+	decoded := unescapeStrictHTMLEntities(s)
+	targets := extractCandidateLinkTargets(s, decoded)
+	if len(targets) == 0 {
+		return nil
+	}
+	set := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		if k := normalizeLinkTargetKey(t); k != "" {
+			set[k] = struct{}{}
+		}
+	}
+	return set
+}
+
+func normalizeLinkTargetKey(raw string) string {
+	compact := strings.TrimRight(strings.TrimSpace(stripInvisibleAndNonSpaceControl(unescapeStrictHTMLEntities(raw))), ".,;:!?/")
+	return strings.ToLower(compact)
+}
+
+func isHTTPURLTarget(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	return (len(trimmed) >= 8 && strings.EqualFold(trimmed[:8], "https://")) ||
+		(len(trimmed) >= 7 && strings.EqualFold(trimmed[:7], "http://"))
+}
+
+func extractCandidateLinkTargets(rawText, decodedText string) []string {
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(target string) {
+		t := strings.TrimSpace(target)
+		if t == "" {
+			return
+		}
+		if _, dup := seen[t]; dup {
+			return
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	scan := func(s string) {
+		for _, dest := range extractMarkdownLinkDestinations(s) {
+			if isLinkTargetCandidate(dest) {
+				add(dest)
+			}
+		}
+		for _, dest := range extractHTMLAttrLinkTargets(s) {
+			if isLinkTargetCandidate(dest) {
+				add(dest)
+			}
+		}
+		for _, dest := range extractAngleAutolinks(s) {
+			if isLinkTargetCandidate(dest) {
+				add(dest)
+			}
+		}
+		for _, dest := range extractBareWWWAndNonHTTPURIs(s) {
+			add(dest)
+		}
+	}
+	scan(rawText)
+	if decodedText != rawText {
+		scan(decodedText)
+	}
+	return out
+}
+
+func isLinkTargetCandidate(dest string) bool {
+	compact := stripAllWhitespaceAndInvisible(dest)
+	if compact == "" {
+		return false
+	}
+	if strings.HasPrefix(compact, "//") {
+		return true
+	}
+	if len(compact) >= 4 && strings.EqualFold(compact[:4], "www.") {
+		return true
+	}
+	_, ok := leadingURIScheme(compact)
+	return ok
+}
+
+func leadingURIScheme(s string) (string, bool) {
+	if len(s) < 2 || !isASCIILetter(s[0]) {
+		return "", false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == ':' {
+			if i+1 < len(s) && s[i+1] == ':' {
+				return "", false
+			}
+			scheme := strings.ToLower(s[:i])
+			if i+2 < len(s) && s[i+1] == '/' && s[i+2] == '/' {
+				return scheme, true
+			}
+			if _, ok := slashlessURISchemes[scheme]; ok {
+				return scheme, true
+			}
+			return "", false
+		}
+		if !(isASCIILetter(c) || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.') {
+			return "", false
+		}
+	}
+	return "", false
+}
+
+func extractMarkdownLinkDestinations(s string) []string {
+	var out []string
+	n := len(s)
+	for i := 0; i < n; i++ {
+		if s[i] != ']' || i+1 >= n || s[i+1] != '(' {
+			continue
+		}
+		// Require an opening '[' earlier on the same line so stray "](" in
+		// prose is ignored.
+		lineStart := strings.LastIndexByte(s[:i], '\n') + 1
+		if strings.LastIndexByte(s[lineStart:i], '[') < 0 {
+			continue
+		}
+		j := i + 2
+		for j < n && (s[j] == ' ' || s[j] == '\t') {
+			j++
+		}
+		if j >= n || s[j] == '\n' {
+			continue
+		}
+		if s[j] == '<' {
+			endRel := strings.IndexAny(s[j+1:], ">\n")
+			if endRel > 0 && s[j+1+endRel] == '>' {
+				dest := strings.TrimSpace(s[j+1 : j+1+endRel])
+				if dest != "" {
+					out = append(out, dest)
+				}
+				i = j + 1 + endRel
+			}
+			continue
+		}
+		start := j
+		parenDepth := 0
+		destEnd := -1
+		closed := false
+		for j < n && s[j] != '\n' {
+			switch s[j] {
+			case '(':
+				parenDepth++
+			case ')':
+				if parenDepth == 0 {
+					if destEnd < 0 {
+						destEnd = j
+					}
+					closed = true
+				} else {
+					parenDepth--
+				}
+			case ' ', '\t':
+				if parenDepth == 0 && destEnd < 0 {
+					destEnd = j
+				}
+			}
+			if closed {
+				break
+			}
+			j++
+		}
+		if closed && destEnd > start {
+			if dest := strings.TrimSpace(s[start:destEnd]); dest != "" {
+				out = append(out, dest)
+			}
+			i = j
+		}
+	}
+	return out
+}
+
+func extractHTMLAttrLinkTargets(s string) []string {
+	lower := asciiLower(s)
+	var out []string
+	for _, attr := range []string{"href", "src"} {
+		for off := 0; off < len(lower); {
+			idx := strings.Index(lower[off:], attr)
+			if idx < 0 {
+				break
+			}
+			pos := off + idx
+			if pos > 0 && isASCIIIdentChar(lower[pos-1]) {
+				off = pos + len(attr)
+				continue
+			}
+			j := pos + len(attr)
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j >= len(s) || s[j] != '=' {
+				off = pos + len(attr)
+				continue
+			}
+			j++
+			for j < len(s) && (s[j] == ' ' || s[j] == '\t') {
+				j++
+			}
+			if j >= len(s) {
+				break
+			}
+			var dest string
+			if s[j] == '"' || s[j] == '\'' {
+				q := s[j]
+				j++
+				end := strings.IndexByte(s[j:], q)
+				if end < 0 {
+					off = j
+					continue
+				}
+				dest = strings.TrimSpace(s[j : j+end])
+				off = j + end + 1
+			} else {
+				start := j
+				for j < len(s) {
+					r, size := utf8.DecodeRuneInString(s[j:])
+					if unicode.IsSpace(r) || r == '>' {
+						break
+					}
+					j += size
+				}
+				dest = strings.TrimSpace(s[start:j])
+				off = j
+			}
+			if dest != "" {
+				out = append(out, dest)
+			}
+		}
+	}
+	return out
+}
+
+func extractAngleAutolinks(s string) []string {
+	var out []string
+	for i := 0; i < len(s); i++ {
+		if s[i] != '<' {
+			continue
+		}
+		endRel := strings.IndexAny(s[i+1:], ">\n")
+		if endRel <= 0 || s[i+1+endRel] != '>' {
+			continue
+		}
+		body := strings.TrimSpace(s[i+1 : i+1+endRel])
+		if body != "" && !strings.ContainsAny(body, " \t<") {
+			out = append(out, body)
+		}
+		i = i + 1 + endRel
+	}
+	return out
+}
+
+func extractBareWWWAndNonHTTPURIs(s string) []string {
+	scrubbed := stripCodeBlocksAndSpans(normalizeLF(s))
+	var out []string
+	n := len(scrubbed)
+	for i := 0; i < n; {
+		// Bare www.<domain> autolink.
+		if (i == 0 || (!isASCIIIdentChar(scrubbed[i-1]) && scrubbed[i-1] != '.' && scrubbed[i-1] != '/')) &&
+			n-i >= 6 && strings.EqualFold(scrubbed[i:i+4], "www.") {
+			end := scanDraftURLTokenEnd(scrubbed, i)
+			tok := strings.TrimRight(scrubbed[i:end], ".,;:!?")
+			if len(tok) > 4 && strings.EqualFold(tok[:4], "www.") {
+				if dot := strings.IndexByte(tok[4:], '.'); dot > 0 && dot+5 < len(tok) {
+					out = append(out, tok)
+				}
+			}
+			i = end
+			continue
+		}
+		// Non-HTTP scheme://... URI (e.g. ftp://, ssh://, file://).
+		if (i == 0 || !isASCIIIdentChar(scrubbed[i-1])) && isASCIILetter(scrubbed[i]) {
+			j := i + 1
+			for j < n && j-i < 16 && (isASCIILetter(scrubbed[j]) || (scrubbed[j] >= '0' && scrubbed[j] <= '9') || scrubbed[j] == '+' || scrubbed[j] == '-' || scrubbed[j] == '.') {
+				j++
+			}
+			if j+2 < n && scrubbed[j] == ':' && scrubbed[j+1] == '/' && scrubbed[j+2] == '/' {
+				scheme := strings.ToLower(scrubbed[i:j])
+				end := scanDraftURLTokenEnd(scrubbed, i)
+				if scheme != "http" && scheme != "https" {
+					tok := strings.TrimRight(scrubbed[i:end], ".,;:!?")
+					if tok != "" {
+						out = append(out, tok)
+					}
+				}
+				i = end
+				continue
+			}
+			// Bare mailto:user@host URI.
+			if j < n && scrubbed[j] == ':' && strings.EqualFold(scrubbed[i:j], "mailto") && j+1 < n {
+				nextR, _ := utf8.DecodeRuneInString(scrubbed[j+1:])
+				if !unicode.IsSpace(nextR) {
+					end := scanDraftURLTokenEnd(scrubbed, i)
+					tok := strings.TrimRight(scrubbed[i:end], ".,;:!?")
+					if strings.Contains(tok, "@") {
+						out = append(out, tok)
+					}
+					i = end
+					continue
+				}
+			}
+		}
+		i++
+	}
+	return out
+}
+
+func stripAllWhitespaceAndInvisible(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
+func unescapeStrictHTMLEntities(s string) string {
+	if !strings.ContainsRune(s, '&') {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	n := len(s)
+	for i := 0; i < n; {
+		if s[i] != '&' {
+			b.WriteByte(s[i])
+			i++
+			continue
+		}
+		if i+2 < n && s[i+1] == '#' {
+			if decoded, nextIdx, ok := decodeNumericHTMLEntity(s, i); ok {
+				b.WriteRune(decoded)
+				i = nextIdx
+				continue
+			}
+		}
+		limit := min(n, i+33)
+		semiRel := strings.IndexByte(s[i+1:limit], ';')
+		if semiRel <= 0 {
+			b.WriteByte('&')
+			i++
+			continue
+		}
+		body := s[i+1 : i+1+semiRel]
+		if isStrictNamedEntityBody(body) {
+			b.WriteString(html.UnescapeString(s[i : i+1+semiRel+1]))
+			i += semiRel + 2
+			continue
+		}
+		b.WriteByte('&')
+		i++
+	}
+	return b.String()
+}
+
+func decodeNumericHTMLEntity(s string, start int) (rune, int, bool) {
+	n := len(s)
+	j := start + 2
+	if j >= n {
+		return 0, start, false
+	}
+	hexMode := false
+	if s[j] == 'x' || s[j] == 'X' {
+		hexMode = true
+		j++
+	}
+	sawDigit := false
+	var val uint32
+	overflow := false
+	for j < n {
+		c := s[j]
+		var d uint32
+		if hexMode {
+			switch {
+			case c >= '0' && c <= '9':
+				d = uint32(c - '0')
+			case c >= 'a' && c <= 'f':
+				d = uint32(c-'a') + 10
+			case c >= 'A' && c <= 'F':
+				d = uint32(c-'A') + 10
+			default:
+				goto done
+			}
+			sawDigit = true
+			if !overflow {
+				val = val*16 + d
+				if val > utf8.MaxRune {
+					overflow = true
+				}
+			}
+		} else {
+			if c < '0' || c > '9' {
+				goto done
+			}
+			sawDigit = true
+			if !overflow {
+				val = val*10 + uint32(c-'0')
+				if val > utf8.MaxRune {
+					overflow = true
+				}
+			}
+		}
+		j++
+	}
+done:
+	if !sawDigit {
+		return 0, start, false
+	}
+	if j < n && s[j] == ';' {
+		j++
+	}
+	if overflow || val == 0 || val > utf8.MaxRune || (val >= 0xD800 && val <= 0xDFFF) {
+		return utf8.RuneError, j, true
+	}
+	return rune(val), j, true
+}
+
+func isStrictNamedEntityBody(body string) bool {
+	if len(body) == 0 || !isASCIILetter(body[0]) {
+		return false
+	}
+	for i := 1; i < len(body); i++ {
+		if !isASCIILetter(body[i]) && (body[i] < '0' || body[i] > '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func hasUnauthorizedStandaloneMention(draft, candidate string) bool {
+	candMentions := extractStandaloneMentions(candidate)
+	if decoded := unescapeStrictHTMLEntities(candidate); decoded != candidate {
+		candMentions = append(candMentions, extractStandaloneMentions(decoded)...)
+	}
+	if len(candMentions) == 0 {
+		return false
+	}
+	draftSet := make(map[string]struct{})
+	for _, m := range extractStandaloneMentions(draft) {
+		draftSet[m] = struct{}{}
+	}
+	if decoded := unescapeStrictHTMLEntities(draft); decoded != draft {
+		for _, m := range extractStandaloneMentions(decoded) {
+			draftSet[m] = struct{}{}
+		}
+	}
+	for _, m := range candMentions {
+		if _, ok := draftSet[m]; !ok {
+			return true
+		}
+	}
+	return false
+}
+
+func extractStandaloneMentions(s string) []string {
+	scrubbed := stripURLTokens(stripPlaceholders(stripCodeBlocksAndSpans(normalizeLF(s))))
+	var out []string
+	seen := make(map[string]struct{})
+	n := len(scrubbed)
+	for i := 0; i < n; {
+		r, size := utf8.DecodeRuneInString(scrubbed[i:])
+		if r != '@' && r != '＠' {
+			i += size
+			continue
+		}
+		if i > 0 {
+			prev := scrubbed[i-1]
+			if isASCIIIdentChar(prev) || prev == '.' || prev == '%' || prev == '+' || prev == '-' {
+				i += size
+				continue
+			}
+		}
+		rest := scrubbed[i+size:]
+		if rest == "" {
+			i += size
+			continue
+		}
+		first, firstSize := utf8.DecodeRuneInString(rest)
+		if first == utf8.RuneError && firstSize == 1 {
+			i += size
+			continue
+		}
+		j := 0
+		switch {
+		case first < utf8.RuneSelf && (isASCIIIdentChar(byte(first))):
+			for j < len(rest) && j < 64 && isASCIIHandleByte(rest[j]) {
+				j++
+			}
+			for j > 0 && (rest[j-1] == '.' || rest[j-1] == '-') {
+				j--
+			}
+		case unicode.IsLetter(first):
+			runes := 0
+			for j < len(rest) && runes < 32 {
+				hr, hs := utf8.DecodeRuneInString(rest[j:])
+				if !unicode.IsLetter(hr) && !unicode.IsDigit(hr) && hr != '_' && hr != '-' {
+					break
+				}
+				j += hs
+				runes++
+			}
+		}
+		if j > 0 {
+			norm := "@" + strings.ToLower(rest[:j])
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+		i += size + j
+	}
+	return out
 }
 
 func scanSlotDelimiters(s string) (tokens map[string]int, danglingOpen, danglingClose int) {
@@ -1404,7 +2139,7 @@ func splitAckClauses(s string) []string {
 }
 
 func isRawCodeOrLogBlock(draft string) bool {
-	if containsFencedCodeBlock(draft) {
+	if ContainsFencedCodeBlock(draft) {
 		return true
 	}
 	lines := strings.Split(draft, "\n")

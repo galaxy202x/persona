@@ -22,6 +22,8 @@ type Book struct {
 	mu       sync.Mutex
 	byTodo   map[string]*assistantwire.RolePipeline
 	starting map[parallelStart]bool
+	// polling holds the pipeline/run keys whose periodic reconciliation is in flight, across ticks.
+	polling map[string]struct{}
 }
 
 // Cached returns an independent copy of the cached pipeline document, or nil.

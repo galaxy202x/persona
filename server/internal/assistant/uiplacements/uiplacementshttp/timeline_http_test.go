@@ -1,6 +1,7 @@
 package uiplacementshttp
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"sync/atomic"
 	"testing"
 
@@ -116,15 +118,19 @@ func (f *timelineFixture) raw(t *testing.T) json.RawMessage {
 
 func TestTimelineNegotiationOmitsLegacyBodiesAndRejectsPrivateQuery(t *testing.T) {
 	f := newTimelineFixture(t)
-	legacy := f.get(t, "")
-	raw := f.request(t, http.MethodGet, assistantwire.UIPlacementsPath, nil).Body.String()
-	if json.Valid([]byte(raw)) && containsJSONMember(raw, "timeline") {
+	legacyResp := f.request(t, http.MethodGet, assistantwire.UIPlacementsPath, nil)
+	legacyBytes := append([]byte(nil), legacyResp.Body.Bytes()...)
+	legacy := response[assistantwire.UIPlacementState](t, legacyResp, http.StatusOK)
+	raw := string(legacyBytes)
+	if json.Valid(legacyBytes) && containsJSONMember(raw, "timeline") {
 		t.Fatalf("legacy GET exposed timeline: %s", raw)
 	}
-	if json.Valid([]byte(raw)) && containsJSONMember(raw, "effective_timeline") {
+	if json.Valid(legacyBytes) && containsJSONMember(raw, "effective_timeline") {
 		t.Fatalf("legacy GET exposed effective_timeline: %s", raw)
 	}
-	presentation := f.get(t, "?view="+assistantwire.CapabilityUIPlacementsEntryPresentationV1)
+	presentationResp := f.request(t, http.MethodGet, assistantwire.UIPlacementsPath+"?view="+assistantwire.CapabilityUIPlacementsEntryPresentationV1, nil)
+	presentationBytes := append([]byte(nil), presentationResp.Body.Bytes()...)
+	presentation := response[assistantwire.UIPlacementState](t, presentationResp, http.StatusOK)
 	if presentation.Layout.Timeline != nil || presentation.Recommendation.Timeline != nil {
 		t.Fatal("presentation-only GET exposed timeline")
 	}
@@ -151,8 +157,19 @@ func TestTimelineNegotiationOmitsLegacyBodiesAndRejectsPrivateQuery(t *testing.T
 	if negotiated.Layout.Timeline == nil || negotiated.Layout.Timeline.Baseline == nil || negotiated.Layout.Timeline.Adopted {
 		t.Fatalf("first negotiated layout timeline=%+v", negotiated.Layout.Timeline)
 	}
-	if negotiated.Recommendation.Timeline == nil || len(negotiated.Recommendation.Timeline.Catalog) != 18 {
-		t.Fatalf("timeline recommendation=%+v", negotiated.Recommendation.Timeline)
+	wantHosts := []string{"web", "ios", "macos", "android", "harmony"}
+	for name, state := range map[string]assistantwire.UIPlacementState{
+		"timeline":          negotiated,
+		"presentation+time": combined,
+	} {
+		if state.Recommendation.Timeline == nil || len(state.Recommendation.Timeline.Catalog) != len(assistantwire.UIPlacementTimelineClassIDs) {
+			t.Fatalf("%s timeline recommendation=%+v", name, state.Recommendation.Timeline)
+		}
+		for _, entry := range state.Recommendation.Timeline.Catalog {
+			if !slices.Equal(entry.Hosts, wantHosts) {
+				t.Fatalf("%s class %q hosts=%v, want %v", name, entry.ClassID, entry.Hosts, wantHosts)
+			}
+		}
 	}
 	if negotiated.Recommendation.Digest == legacy.Recommendation.Digest || negotiated.Recommendation.Digest == presentation.Recommendation.Digest {
 		t.Fatal("timeline recommendation did not participate in digest")
@@ -161,6 +178,20 @@ func TestTimelineNegotiationOmitsLegacyBodiesAndRejectsPrivateQuery(t *testing.T
 	negotiated.Recommendation.Digest = ""
 	if want := fmt.Sprintf("%x", sha256.Sum256(encode(t, negotiated.Recommendation))); digest != want {
 		t.Fatalf("timeline digest %s does not match its recommendation %s", digest, want)
+	}
+
+	// Non-negotiated responses remain byte-for-byte unchanged and carry the non-timeline recommendation digests.
+	if afterLegacy := f.request(t, http.MethodGet, assistantwire.UIPlacementsPath, nil); afterLegacy.Code != http.StatusOK || !bytes.Equal(legacyBytes, afterLegacy.Body.Bytes()) {
+		t.Fatalf("legacy GET changed after timeline negotiation: status=%d", afterLegacy.Code)
+	}
+	if afterPres := f.request(t, http.MethodGet, assistantwire.UIPlacementsPath+"?view="+assistantwire.CapabilityUIPlacementsEntryPresentationV1, nil); afterPres.Code != http.StatusOK || !bytes.Equal(presentationBytes, afterPres.Body.Bytes()) {
+		t.Fatalf("presentation-only GET changed after timeline negotiation: status=%d", afterPres.Code)
+	}
+	if !bytes.Equal(encode(t, legacy.Recommendation), encode(t, publicRecommendation())) {
+		t.Fatal("legacy GET recommendation diverged from non-timeline publicRecommendation")
+	}
+	if !bytes.Equal(encode(t, presentation.Recommendation), encode(t, presentationRecommendation(publicRecommendation(), false))) {
+		t.Fatal("presentation-only GET recommendation diverged from non-timeline presentationRecommendation")
 	}
 }
 

@@ -176,7 +176,7 @@ func TestA2ADiscoverAndReadableAssistantWithoutDB(t *testing.T) {
 		{MachineID: "mac", SessionID: "assist-1", Title: "Main chat", Cwd: machine.assistantCwd(), Status: proto.StatusIdle, State: proto.StateIdle, Assistant: true},
 		{MachineID: "mac", SessionID: "assist-arch", Title: "Archived chat", Cwd: machine.assistantCwd(), Status: proto.StatusOffline, State: proto.StateOffline, Assistant: true},
 	})
-	if _, err := ft.s.setArchived(context.Background(), "mac", "assist-arch", true, "user"); err != nil {
+	if _, err := ft.s.archive().Set(context.Background(), "mac", "assist-arch", true, "user"); err != nil {
 		t.Fatal(err)
 	}
 	cfg := assistantwire.A2AConfig{Machines: []string{"mac"}}

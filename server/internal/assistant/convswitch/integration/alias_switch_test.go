@@ -333,7 +333,7 @@ type aliasChatLayer struct {
 }
 
 func init() {
-	larkhost.Provide(larkhost.ModuleID, func(h larkhost.Host) larkhost.Layer {
+	larkhost.Provide(larkhost.ModuleID, func(h larkhost.Host, _ larkhost.Start) larkhost.Layer {
 		return aliasChatLayer{host: h}
 	})
 }

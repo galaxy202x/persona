@@ -47,3 +47,18 @@ func ownConversations(tasks []Task, runs []ScheduleRun) map[string]string {
 	}
 	return own
 }
+
+// RunsScheduledTask: session is a scheduled task's own conversation (Task.RunSessionID).
+func (s *Component) RunsScheduledTask(ctx context.Context, session string) bool {
+	sc, err := s.LockedSchedule(ctx)
+	if err != nil {
+		return false
+	}
+	defer sc.Mu.Unlock()
+	for _, t := range sc.Tasks {
+		if t.RunSessionID == session {
+			return true
+		}
+	}
+	return false
+}

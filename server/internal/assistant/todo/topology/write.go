@@ -22,8 +22,15 @@ type Store interface {
 
 // Write keeps all mutations of one topology command in the same transaction.
 type Write struct {
-	tx pgx.Tx
-	at time.Time
+	tx       pgx.Tx
+	at       time.Time
+	personal db.PersonalTodoStore
+}
+
+// Personal makes Edit write through store, for a caller that knows the to-do it edits is personal. Nil changes nothing.
+func (w Write) Personal(store db.PersonalTodoStore) Write {
+	w.personal = store
+	return w
 }
 
 func Transact(ctx context.Context, store Store, at time.Time, apply func(Write) error) error {
@@ -112,6 +119,9 @@ func (w Write) Create(ctx context.Context, row db.TodoRow, repositories *reposit
 }
 
 func (w Write) Edit(ctx context.Context, id string, edit db.TodoEdit) (*db.TodoRow, error) {
+	if w.personal != nil {
+		return w.personal.EditPersonalTodoTx(ctx, w.tx, id, edit, w.at)
+	}
 	return db.EditTodoTx(ctx, w.tx, id, edit, w.at, statestore.Machine{})
 }
 

@@ -363,7 +363,6 @@ export function GitPanel({ mid, sid, cwd, at, onClose }: { mid: string; sid: str
       {top?.kind === "commitFile" && (
         <>
           <BackHeader title={fileName(top.file.path)} subtitle={`${top.commit.short} · ${dirName(top.file.path) || t("session-gitpanel.repo_root")}`} onBack={back} onClose={onClose} actions={
-            // copies commit file diff patch
             <IconButton icon="copy" label={t("session-gitpanel.copy_diff")} onClick={() => copyText(top.diff)} />
           } />
           {compareKind(top.file.path) ? (
@@ -629,7 +628,6 @@ function DiffView({
         <DiffLines diff={diff.diff} truncated={diff.truncated} comment={{ mid, sid, cwd, path: file.path, diff: { kind: staged ? "staged" : "unstaged" }, at: at && { line: at.line, to: at.to, old: at.old } }} />
       ) : error ? (
         <Empty icon="info" title={t("session-gitpanel.diff_failed")} detail={error} action={
-          // retries failed file diff read
           <Button icon="retry" onClick={() => load()}>{t("session-gitpanel.retry")}</Button>
         } />
       ) : (

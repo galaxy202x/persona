@@ -46,6 +46,7 @@ import { initI18n } from "../../i18n";
 import { DEFAULT_DIMENSION_FILTERS } from "../../lib/agent-chatlist-filter";
 import { getState, reset as resetStore } from "../../lib/store";
 import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { WEB_UI_PLACEMENTS_RELEASED } from "../../lib/ui-placements-released.gen";
 import {
   uIPlacementID,
   uIPlacementManagerID,
@@ -162,6 +163,27 @@ describe("core/agents.directory-actions projection", () => {
     expect(unadopted.live).toBe(false);
     expect(unadopted.toolbarOrder).toEqual([AGENTS_DIR_TERMINAL_HISTORY, AGENTS_DIR_NEW_AGENT]);
   });
+
+  it.each(["regular", "compact"] as const)(
+    "aligns AGENTS_DIRECTORY_ENTRY_IDS and default order with ui-placements-released.gen.ts while keeping toolbar and + menu unchanged (%s)",
+    (formFactor) => {
+      const scope = `web:${formFactor}` as const;
+      const generatedRegion = WEB_UI_PLACEMENTS_RELEASED["core/agents.directory-actions"]?.[scope];
+      expect(generatedRegion).toBeDefined();
+      const generatedIds = generatedRegion!.entries.map((e) => e.id);
+      expect(AGENTS_DIRECTORY_ENTRY_IDS).toEqual(generatedIds);
+      expect(AGENTS_DIRECTORY_ENTRY_IDS.indexOf(AGENTS_DIR_TERMINAL_HISTORY)).toBeLessThan(
+        AGENTS_DIRECTORY_ENTRY_IDS.indexOf(AGENTS_DIR_NEW_AGENT),
+      );
+
+      const projected = projectAgentsDirectory(undefined, formFactor);
+      expect(projected.order).toEqual(generatedIds);
+      expect(projected.toolbarOrder).toEqual(
+        formFactor === "compact" ? [AGENTS_DIR_TERMINAL_HISTORY] : [AGENTS_DIR_TERMINAL_HISTORY, AGENTS_DIR_NEW_AGENT],
+      );
+      expect(projected.addMenuOrder).toEqual([AGENTS_DIR_NEW_AGENT, AGENTS_DIR_NEW_TERMINAL, AGENTS_DIR_SHELL]);
+    },
+  );
 
   it("matches recommendation defaults on live Hub and respects visibility, reorder, and compact promotion", () => {
     const liveReg = projectAgentsDirectory(makeSnapshot(), "regular");

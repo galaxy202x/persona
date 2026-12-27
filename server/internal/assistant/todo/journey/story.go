@@ -232,7 +232,7 @@ func storyCriteria(t Todo) (bool, []assistantwire.TodoStoryCriterion) {
 			item.State, item.EvidenceText, item.By = storyCriterionState(criterion.State), criterion.Evidence, criterion.By
 			item.Artifacts = slices.Clone(criterion.Artifacts)
 			item.At = criterion.At.UTC()
-			item.Verification = storyCriterionVerification(item.State, item.By, false)
+			item.Verification = CriterionVerification(item.State, item.By, criterion.Artifacts)
 		} else if criterion, ok := result[text]; ok {
 			item.State, item.EvidenceText, item.By, item.At = storyCriterionState(criterion.State), criterion.Evidence, resultBy, resultAt.UTC()
 			item.Change, item.ChangedAt = criterion.Change, criterion.ChangedAt.UTC()
@@ -295,6 +295,20 @@ func storyCriterionState(state assistantwire.TodoStoryCriterionState) assistantw
 		return assistantwire.TodoStoryCriterionUnknown
 	}
 	return state
+}
+
+// CriterionVerification classifies a ledger claim for both the task list and Journey.
+// A deployment artifact can corroborate a deployment, never an entire acceptance criterion.
+func CriterionVerification(state assistantwire.TodoStoryCriterionState, by string, artifacts []assistantwire.CriterionArtifact) assistantwire.TodoStoryVerification {
+	v := storyCriterionVerification(state, by, false)
+	if state == assistantwire.TodoStoryCriterionMet && v == assistantwire.TodoStoryVerificationVerified {
+		for _, artifact := range artifacts {
+			if artifact.Stale || artifact.ObservedState == assistantwire.CriterionObservedStateNotIn {
+				return assistantwire.TodoStoryVerificationUnknown
+			}
+		}
+	}
+	return v
 }
 
 func storyCriterionVerification(state assistantwire.TodoStoryCriterionState, by string, briefResult bool) assistantwire.TodoStoryVerification {

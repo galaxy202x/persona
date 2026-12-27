@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // The Linux agent sandbox uses only user and mount namespaces. In particular it does not unshare the network or pid
@@ -28,6 +29,10 @@ func linuxAgentProbe() Support {
 // The full generated profile is checked separately before each distinct agent start profile.
 func probeLinuxAgent() Support {
 	s := Support{OS: "linux"}
+	if osproc.IsHarmonyOS() {
+		s.setReason("extension-status.sandbox_harmony", nil)
+		return s
+	}
 	path, err := exec.LookPath("bwrap")
 	if err != nil {
 		s.setReason("extension-status.sandbox_no_bwrap", nil)

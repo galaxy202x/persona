@@ -13,7 +13,7 @@
 // lib/extension-chart-shape.ts.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { barPath, centerLines, curvePath, dotsFit, glide, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
-import { barSpans, chartExtent, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
+import { barSpans, chartExtent, chartLabels, compactNumber, edgeLabels, labelWidth, linear, niceTicks, pointText, valueAxis, seriesColors, sliceColors, stackedShare, thinLabels, type SharePart } from "../../lib/extension-ui-presentation";
 import type { ChartPoint, UIItem } from "../../lib/extension-ui";
 import { arcPath, areaBands, candleColors, candleExtent, candleOf, shareText, slices } from "../../lib/extension-ui-v6";
 import { t } from "../../i18n";
@@ -100,7 +100,7 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
   // a candlestick has one series (the hub checks it); a point that is not a whole candle is drawn as its close
   const series = useMemo(() => (kind === "candlestick" ? all.slice(0, 1) : all), [kind, all]);
   const stacked = (kind === "bar" || kind === "area") && !!item.stacked && series.length > 1;
-  const labels = useMemo(() => (series[0]?.points ?? []).map((p) => p.label), [series]);
+  const labels = useMemo(() => chartLabels(series), [series]);
   const n = labels.length;
   const compactWeek = compact === true && kind === "bar" && series.length === 1 && n === 7 && labels.every((label) => /^\d{2}-\d{2}$/.test(label));
   const colors = useMemo(() => seriesColors(series), [series]);
@@ -320,12 +320,15 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
 
             {kind === "line" &&
               marks.map((s, k) => {
-                if (n === 1) return <circle key={k} cx={xs[0]} cy={y(s.points[0].value)} r={3} fill={colors[k]} />;
+                if (n === 1) {
+                  const p0 = s.points[0];
+                  return p0 && !p0.missing ? <circle key={k} cx={xs[0]} cy={y(p0.value)} r={3} fill={colors[k]} /> : null;
+                }
                 const line = curves[k]?.line ?? "";
                 const last = xs[Math.min(n, s.points.length) - 1] ?? xs[0];
                 return (
                   <g key={k}>
-                    {marks.length === 1 && <path d={`${line}L${last.toFixed(1)},${zero}L${xs[0].toFixed(1)},${zero}Z`} fill={colors[k]} fillOpacity={0.1} />}
+                    {marks.length === 1 && line && <path d={`${line}L${last.toFixed(1)},${zero}L${xs[0].toFixed(1)},${zero}Z`} fill={colors[k]} fillOpacity={0.1} />}
                     <path d={line} fill="none" stroke={colors[k]} strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
                   </g>
                 );
@@ -352,7 +355,10 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
             {/* areas: each series filled from the one under it (stacked) or from zero, its line on top */}
             {kind === "area" &&
               bands.map((b, k) => {
-                if (n === 1) return <circle key={k} cx={xs[0]} cy={y(b[0].to)} r={3} fill={colors[k]} />;
+                if (n === 1) {
+                  const p0 = marks[k]?.points[0];
+                  return p0 && !p0.missing && b[0] ? <circle key={k} cx={xs[0]} cy={y(b[0].to)} r={3} fill={colors[k]} /> : null;
+                }
                 return (
                   <g key={k}>
                     <path d={curves[k]?.fill} fill={colors[k]} fillOpacity={stacked ? 0.32 : series.length > 1 ? 0.14 : 0.2} />
@@ -393,9 +399,13 @@ function XYChart({ item, compact }: { item: UIItem; compact?: boolean }) {
             {hover !== null && lineish && (
               <g pointerEvents="none">
                 <line y1={TOP} y2={H} stroke="var(--ink-3)" strokeWidth={1} shapeRendering="crispEdges" style={glide(`translate(${xs[hover]}px,0)`)} />
-                {marks.map((s, k) => (
-                  <circle key={k} r={4} fill={colors[k]} stroke="var(--surface)" strokeWidth={2} style={glide(`translate(${xs[hover]}px,${y(kind === "area" ? (bands[k]?.[hover]?.to ?? 0) : (s.points[hover]?.value ?? 0))}px)`)} />
-                ))}
+                {marks.map((s, k) => {
+                  const p = s.points[hover];
+                  if (!p || p.missing) return null;
+                  const value = kind === "area" ? bands[k]?.[hover]?.to : p.value;
+                  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+                  return <circle key={k} r={4} fill={colors[k]} stroke="var(--surface)" strokeWidth={2} style={glide(`translate(${xs[hover]}px,${y(value)}px)`)} />;
+                })}
               </g>
             )}
 
@@ -504,8 +514,8 @@ const tipClass = "pointer-events-none absolute left-0 top-0 z-10 min-w-[96px] ma
 function Tip({ item, at, x, plotW, colors, kind, stacked }: { item: UIItem; at: number; x: number; plotW: number; colors: string[]; kind: XYKind; stacked: boolean }) {
   const series = item.series ?? [];
   const points = series.map((s) => s.points[at]);
-  const order = readoutOrder(points.map((p) => p?.value), series.map((s) => s.name), kind === "line" || (kind === "area" && !stacked));
-  const label = series[0]?.points[at]?.label ?? "";
+  const order = readoutOrder(points.map((p) => (p && !p.missing ? p.value : undefined)), series.map((s) => s.name), kind === "line" || (kind === "area" && !stacked));
+  const label = chartLabels(series)[at] ?? "";
   const rows = order.map((k) => [series[k]?.name ?? "", pointText(points[k]!, item.unit)] as const);
   return (
     <div role="status" className={tipClass} style={tipStyle(x, plotW, tipWidth(label, rows))}>

@@ -111,6 +111,33 @@ func TestRejoinsComing(t *testing.T) {
 	}
 }
 
+func TestRejoinsZeroValueAndBackwardClock(t *testing.T) {
+	var zero Rejoins
+	t0 := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	if zero.Coming("agy", time.Time{}) {
+		t.Fatal("zero Rejoins reported coming at zero time")
+	}
+	// Must not panic on zero-value Rejoins.
+	zero.Left(t0, "agy")
+	if !zero.Coming("agy", t0.Add(time.Second)) {
+		t.Fatal("zero Rejoins did not record Left")
+	}
+	// Backward clock jump must not falsely report coming back.
+	if zero.Coming("agy", t0.Add(-time.Second)) {
+		t.Fatal("Rejoins.Coming reported true when clock stepped backward before Left")
+	}
+	// Left after a backward clock jump must prune future-dated stale entries.
+	zero.Left(t0.Add(-time.Minute), "paseo")
+	if _, kept := zero.left["agy"]; kept {
+		t.Fatal("Rejoins.Left kept future-dated entry after backward clock jump")
+	}
+
+	r := NewRejoins(t0)
+	if r.Coming("agy", t0.Add(-time.Second)) {
+		t.Fatal("Rejoins.Coming reported true when clock stepped backward before opened")
+	}
+}
+
 func TestClearRowQueueAndSetRowManualTitle(t *testing.T) {
 	orig := []proto.Session{
 		{

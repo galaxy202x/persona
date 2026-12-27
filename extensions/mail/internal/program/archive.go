@@ -65,6 +65,12 @@ func (r *archiveRotation) forget(id MailAccountID) {
 	delete(r.accounts, id)
 }
 
+func (r *archiveRotation) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.accounts)
+}
+
 // Order by discovery attempt, including timeouts. A sequence also orders
 // attempts made within the same clock tick.
 func (r *archiveRotation) order(accounts []MailAccount) {

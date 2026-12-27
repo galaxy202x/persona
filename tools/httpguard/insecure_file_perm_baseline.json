@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of insecure filesystem permission bits in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. It covers (1) world-writable permissions (perm \u0026 002) on os.WriteFile, os.OpenFile that creates the file, os.Chmod, os.Mkdir, os.MkdirAll and pluginkit.WriteFileAtomic, and (2) group/other-readable permissions (perm \u0026 077) on paths that name credentials, tokens, sessions, cookies, keys or databases. Tighten regular sensitive files to 0600 and sensitive directories to 0700. Entries here are extensions deliberately left untouched (avoided directories or open-PR collisions). Regenerate with UPDATE_PERMGUARD_BASELINE=1 go -C tools test ./httpguard.",
+  "files": {}
+}

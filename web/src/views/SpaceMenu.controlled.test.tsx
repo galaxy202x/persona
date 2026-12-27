@@ -73,8 +73,8 @@ vi.mock("../lib/agent-actions", () => ({
   flipSpacePin: (...args: unknown[]) => mocks.flipSpacePin(...args),
   flipSpaceMute: (...args: unknown[]) => mocks.flipSpaceMute(...args),
 }));
-vi.mock("../lib/todos", async (original) => ({
-  ...(await original<typeof import("../lib/todos")>()),
+vi.mock("../lib/todo-links", async (original) => ({
+  ...(await original<typeof import("../lib/todo-links")>()),
   unlinkSpaceFromTodo: (...args: unknown[]) => mocks.unlinkSpaceFromTodo(...args),
 }));
 vi.mock("../lib/router", () => ({

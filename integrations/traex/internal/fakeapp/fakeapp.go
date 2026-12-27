@@ -239,6 +239,15 @@ func (s *Server) handleTurnStart(f frame) {
 	s.turns[turnID] = t
 	s.mu.Unlock()
 
+	// Early-completion script: turn/completed goes out ahead of the turn/start
+	// response that names the turn.
+	if strings.Contains(text, "complete-before-reply") {
+		s.notify("turn/completed", map[string]any{"threadId": p.ThreadID, "turnId": turnID,
+			"turn": map[string]any{"id": turnID, "status": "completed"}})
+		s.reply(f.ID, map[string]any{"turn": map[string]any{"id": turnID, "status": "in_progress"}}, nil)
+		return
+	}
+
 	s.reply(f.ID, map[string]any{"turn": map[string]any{"id": turnID, "status": "in_progress"}}, nil)
 	s.notify("turn/started", map[string]any{"threadId": p.ThreadID, "turnId": turnID,
 		"turn": map[string]any{"id": turnID, "status": "in_progress"}})

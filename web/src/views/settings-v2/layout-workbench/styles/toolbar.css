@@ -87,8 +87,6 @@
   }
 
   .uil-search-wrap {
-    order: 4;
-    flex: 1 1 100%;
     max-width: none;
   }
 }
@@ -1293,6 +1291,41 @@
   border-top: 1px solid var(--line);
   background: var(--surface);
   font-size: var(--text-submeta);
+}
+
+.uil-sidebar-mode {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+/* "Advanced options": its words and the shared switch. */
+.uil-advanced-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  margin-left: auto;
+  color: var(--ink-2);
+  font-size: var(--text-label);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Where the two may not fit side by side, the switch always has a line of its own: a count that appears beside it must
+ * not wrap the strip and move the canvas (#42754). */
+@media (max-width: 80rem) {
+  .uil-workbench .uil-advanced-toggle {
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 48rem) {
+  .uil-advanced-toggle {
+    flex: 1 1 100%;
+  }
 }
 
 .uil-sidebar-mode-label {

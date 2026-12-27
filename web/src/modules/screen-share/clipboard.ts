@@ -102,6 +102,7 @@ export function clipboardSync({
 }): ClipboardSync {
   let state = emptyClipboard;
   let stopped = false;
+  let copyGen = 0;
   let remoteHas: string | null = null; // what the remote clipboard holds as far as this page knows: copied there, or sent
   let pending: { text: string; at: number } | null = null; // a remote text the browser refused to write, for the next gesture
 
@@ -139,12 +140,13 @@ export function clipboardSync({
   const onClipboard = (e: Event) => {
     const text = (e as CustomEvent<{ text?: string }>).detail?.text;
     if (typeof text !== "string") return;
+    const gen = ++copyGen;
     remoteHas = text;
     pending = null;
     set({ remote: text, copied: false });
     const at = now();
     void write(text).then((ok) => {
-      if (state.remote !== text) return;
+      if (stopped || gen !== copyGen) return;
       if (ok) set({ copied: true });
       else pending = { text, at };
     });
@@ -155,15 +157,17 @@ export function clipboardSync({
     gesture() {
       const p = pending;
       if (!p || stopped || !inControl()) return;
+      const gen = copyGen;
       pending = null;
       if (now() - p.at > GESTURE_RETRY_MS) return;
       // called inside the event handler: the write starts while the gesture counts
       void write(p.text).then((ok) => {
-        if (ok && state.remote === p.text) set({ copied: true });
+        if (ok && !stopped && gen === copyGen) set({ copied: true });
       });
     },
     async pull() {
       if (stopped || !inControl() || !local.read || !local.readAllowed || !(await local.readAllowed())) return;
+      if (stopped || !inControl()) return;
       const text = await read();
       if (text !== null && fresh(text)) send(text);
     },
@@ -175,7 +179,9 @@ export function clipboardSync({
       const caught = catchPaste?.(); // now, while the key is down: the browser pastes after this handler
       void (async () => {
         let text = caught ? await caught : null;
+        if (stopped || !inControl()) return;
         if (text === null) text = await read();
+        if (stopped || !inControl()) return;
         // nothing to send (refused, empty or not text): V alone pastes what the remote holds
         if (text !== null && fresh(text)) {
           send(text);
@@ -189,6 +195,8 @@ export function clipboardSync({
     },
     stop() {
       stopped = true;
+      pending = null;
+      copyGen++;
       rfb.removeEventListener("clipboard", onClipboard);
     },
   };

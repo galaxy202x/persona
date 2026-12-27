@@ -480,21 +480,23 @@ func TestClientEpochSelfReconnectAndN1NeverStandby(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			secondConnected := make(chan struct{}, 1)
+			c := &Client{
+				Token: "tok", HelloMethod: assistantwire.MethodHello,
+				Backoff: 10 * time.Millisecond, StopWhenSuperseded: true,
+				EpochMode: func() EpochMode { return EpochModeEnforce },
+			}
 			srv := startEpochTestServer(t, func(attempt int, r *http.Request, ws *websocket.Conn) {
-				helloDone := make(chan struct{}, 1)
 				_, done := serveSingleHello(ctx, ws, func(string, json.RawMessage) (any, error) {
-					select {
-					case helloDone <- struct{}{}:
-					default:
-					}
 					return assistantwire.BusEpochHello{BusEpoch: 3}, nil
 				})
-				select {
-				case <-helloDone:
-				case <-ctx.Done():
+				// The request handler runs before the reply is written. Wait for the client to install epoch 3.
+				if err := c.Wait(ctx); err != nil {
 					return
 				}
 				if attempt == 1 {
+					if got := c.EpochStats().CurrentEpoch(); got != 3 {
+						t.Errorf("epoch before replacement = %d, want 3", got)
+					}
 					_ = ws.Close(CloseReplaced, tc.reason(r.Header.Get(HeaderBusInstance)))
 					<-done
 					return
@@ -506,11 +508,7 @@ func TestClientEpochSelfReconnectAndN1NeverStandby(t *testing.T) {
 				<-ctx.Done()
 			})
 
-			c := &Client{
-				Hub: srv.URL, Token: "tok", HelloMethod: assistantwire.MethodHello,
-				Backoff: 10 * time.Millisecond, StopWhenSuperseded: true,
-				EpochMode: func() EpochMode { return EpochModeEnforce },
-			}
+			c.Hub = srv.URL
 			runDone := make(chan error, 1)
 			go func() { runDone <- c.Run(ctx) }()
 

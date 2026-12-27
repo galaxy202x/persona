@@ -569,7 +569,7 @@ func TestAgentModesPrivacySpaceAndTOCTOU(t *testing.T) {
 			t.Fatalf("health->default lookup err = %v, want no agent", err)
 		}
 
-		// Health space model-only change still requires confirmOutbound owner card.
+		// Health space model-only change still requires the outbound gate's owner card.
 		ft.f.nodes = map[string]nodeAnswer{
 			DeviceSessionModes: func(string, json.RawMessage) (any, error) {
 				return map[string]any{"ok": true, "changed": true}, nil

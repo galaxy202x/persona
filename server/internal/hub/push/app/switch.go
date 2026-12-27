@@ -65,18 +65,25 @@ func NewSwitch(
 	return &Switch{now: now, ttl: ttl, cache: cache, available: available, read: read, write: write}
 }
 
+func (s *Switch) nowTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
+}
+
 // State reports the last known switch value without waiting on the store. The
 // zero value and a nil receiver default to on and not explicit, matching an
 // absent hub.ln_mode row. A stale cached value starts at most one background
 // refresh and continues to serve the last known answer.
 func (s *Switch) State() (enabled, explicit bool) {
 	if s == nil {
-		return false, false
+		return true, false
 	}
 	s.mu.Lock()
 	startRefresh := false
 	var version uint64
-	if s.canReadLocked() && !s.refreshing && (s.cached == nil || s.now().Sub(s.cachedAt) >= s.ttl) {
+	if s.canReadLocked() && !s.refreshing && (s.cached == nil || s.nowTime().Sub(s.cachedAt) >= s.ttl) {
 		s.refreshing = true
 		version = s.version
 		startRefresh = true
@@ -101,15 +108,24 @@ func (s *Switch) Enabled() bool {
 
 // Load performs the startup read synchronously. A failed read leaves the state
 // untouched: before the first successful read that is the default-on,
-// not-explicit answer.
+// not-explicit answer. If a write or override advances the generation while the
+// read is in flight, the stale read is discarded.
 func (s *Switch) Load() {
 	if s == nil || s.read == nil {
 		return
 	}
+	s.mu.Lock()
+	version := s.version
+	s.mu.Unlock()
 	enabled, explicit, ok := s.read()
-	if ok {
-		s.adopt(enabled, explicit, false)
+	if !ok {
+		return
 	}
+	s.mu.Lock()
+	if version == s.version {
+		s.storeLocked(enabled, explicit)
+	}
+	s.mu.Unlock()
 }
 
 // Refresh performs one refresh synchronously when none is already in flight.
@@ -173,7 +189,7 @@ func (s *Switch) adopt(enabled, explicit bool, bumpVersion bool) {
 	v := enabled
 	s.cached = &v
 	s.explicit = explicit
-	s.cachedAt = s.now()
+	s.cachedAt = s.nowTime()
 	if bumpVersion {
 		s.version++
 	}
@@ -194,7 +210,7 @@ func (s *Switch) refresh(version uint64) {
 		s.storeLocked(enabled, explicit)
 	} else if s.cached != nil {
 		// Keep the last answer and try again after another TTL interval.
-		s.cachedAt = s.now()
+		s.cachedAt = s.nowTime()
 	}
 	s.mu.Unlock()
 }
@@ -204,5 +220,5 @@ func (s *Switch) storeLocked(enabled, explicit bool) {
 	v := enabled
 	s.cached = &v
 	s.explicit = explicit
-	s.cachedAt = s.now()
+	s.cachedAt = s.nowTime()
 }

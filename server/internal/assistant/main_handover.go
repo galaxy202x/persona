@@ -139,7 +139,7 @@ func (s *Service) handOverScheduledTasks(ctx context.Context, from, to, toMachin
 		if t.Done() && !sc.Sending[t.ID] && !pendingOneOffRetry(*t, sc.Runs, now) {
 			continue
 		}
-		if t.PushesOnlyAsked() || t.Repeat != schedule.RepeatOnce || (t.Space != "" && s.trackPolicy(ctx, t.Space).ConfirmOutbound) {
+		if t.PushesOnlyAsked() || t.Repeat != schedule.RepeatOnce || (t.Space != "" && s.trackPolicy(ctx, t.Space).ConfirmsOutbound()) {
 			t.SessionID = ""
 		} else {
 			t.SessionID = to
@@ -176,7 +176,7 @@ func (s *Service) retargetFormerMainTask(ctx context.Context, t *schedule.Task, 
 	if cfg.Main == t.SessionID || !slices.ContainsFunc(cfg.Former, func(f FormerMain) bool { return f.SessionID == t.SessionID }) {
 		return
 	}
-	if cfg.Main != "" && !t.PushesOnlyAsked() && t.Repeat == schedule.RepeatOnce && !(t.Space != "" && s.trackPolicy(ctx, t.Space).ConfirmOutbound) {
+	if cfg.Main != "" && !t.PushesOnlyAsked() && t.Repeat == schedule.RepeatOnce && !(t.Space != "" && s.trackPolicy(ctx, t.Space).ConfirmsOutbound()) {
 		t.SessionID = cfg.Main
 		if m := s.mainTargetMachine(ctx, cfg, cfg.Main); m != "" {
 			t.MachineID = m

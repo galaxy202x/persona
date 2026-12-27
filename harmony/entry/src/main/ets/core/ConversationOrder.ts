@@ -160,6 +160,8 @@ export function moveConversationIndices(
 export class ConversationOrderCoordinator {
   private pendingState: PendingConversationOrder | undefined = undefined;
   private revision: number = 0;
+  private scopeEpoch: number = 0;
+  private activeScope: string = '';
   private tail: Promise<void> = Promise.resolve();
 
   pending(): PendingConversationOrder | undefined {
@@ -178,6 +180,8 @@ export class ConversationOrderCoordinator {
 
   resetPending(): void {
     this.revision++;
+    this.scopeEpoch++;
+    this.activeScope = '';
     this.pendingState = undefined;
   }
 
@@ -188,16 +192,26 @@ export class ConversationOrderCoordinator {
     keep: (savedOrder: string[]) => void
   ): Promise<ConversationOrderResult> {
     this.revision += 1;
+    if (scope !== this.activeScope) {
+      this.scopeEpoch += 1;
+      this.activeScope = scope;
+    }
     const mine = this.revision;
+    const epoch = this.scopeEpoch;
     const nextOrder = order.slice();
     this.pendingState = { scope, order: nextOrder };
     const previous = this.tail;
 
     let savedOrder: string[] = [];
+    let cancelled: boolean = false;
     const run = (async (): Promise<void> => {
       try {
         await previous;
       } catch (_) {}
+      if (this.scopeEpoch !== epoch) {
+        cancelled = true;
+        return;
+      }
       const response = await put(nextOrder);
       const ack = isConversationOrderAcknowledged(response, nextOrder);
       if (!ack.acknowledged) {
@@ -209,11 +223,14 @@ export class ConversationOrderCoordinator {
 
     try {
       await run;
+      if (cancelled || this.scopeEpoch !== epoch) {
+        return { outcome: 'superseded', order: [] };
+      }
       if (this.revision === mine) this.pendingState = undefined;
       keep(savedOrder);
       return { outcome: 'saved', order: savedOrder };
     } catch (error) {
-      if (this.revision !== mine) {
+      if (this.revision !== mine || this.scopeEpoch !== epoch) {
         return { outcome: 'superseded', order: [] };
       }
       this.pendingState = undefined;

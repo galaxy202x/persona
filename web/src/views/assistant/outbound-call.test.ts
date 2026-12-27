@@ -80,4 +80,39 @@ describe("launchOutboundCall (reusable outbound realtime + 2s fallback)", () => 
     });
     expect(mode2).toBe("walkie_talkie");
   });
+
+  it("uses the 2s default timeout when timeoutMs or contextPacket.fallback_after_ms is non-positive or non-finite", async () => {
+    vi.useFakeTimers();
+    try {
+      for (const bad of [0, -100, Number.NaN, Number.POSITIVE_INFINITY]) {
+        let seenFallbackMs: number | undefined;
+        let settled = false;
+        const promise = launchOutboundCall({
+          callID: "call_bad_timeout",
+          machineID: "hub",
+          conversationID: "main",
+          timeoutMs: bad,
+          contextPacket: {
+            call_id: "call_bad_timeout",
+            title: "Alert",
+            opening_line: "Hi",
+            fallback_after_ms: bad,
+          },
+          requestRealtime: (_mid, _sid, outbound) => {
+            seenFallbackMs = outbound.fallbackAfterMs;
+          },
+        }).then((mode) => {
+          settled = true;
+          return mode;
+        });
+        expect(seenFallbackMs).toBe(DEFAULT_REALTIME_FALLBACK_MS);
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(settled).toBe(false);
+        await vi.advanceTimersByTimeAsync(DEFAULT_REALTIME_FALLBACK_MS - 1_000);
+        expect(await promise).toBe("walkie_talkie");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

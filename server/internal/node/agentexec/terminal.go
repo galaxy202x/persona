@@ -118,10 +118,13 @@ type ScreenHint struct {
 	NumberedChoice bool
 }
 
-// SessionID is a driver-native conversation/session id as reported by a
+// DriverSessionID is a driver-native conversation/session id as reported by a
 // detector. It is a named contract type rather than a bare string so ids from
 // different namespaces cannot be swapped (the contract-bare-id rule).
-type SessionID string
+type DriverSessionID string
+
+// SessionID preserves the driver-native name.
+type SessionID = DriverSessionID
 
 // WriterBinding is one node-collected writer-lock fact for a pane. The node
 // reads <home>/thread-writer-locks/*.owner.json and maps a writer pid to its

@@ -5,7 +5,8 @@ import { useScopedMachines } from "../../lib/current-assistant";
 import { navigate } from "../../lib/router";
 import { useStore } from "../../lib/store";
 import { usePanes } from "../../lib/terminal-panes";
-import { buildTerminalTree, homeShellHost } from "../../lib/terminals";
+import { buildTerminalTree } from "../../lib/terminals";
+import { homeShellHost } from "../../lib/open-terminals";
 import { Button, Dialog } from "../../ui/atoms";
 
 /** Same node protocol and workspace/host selection as the terminal inventory's New terminal. */

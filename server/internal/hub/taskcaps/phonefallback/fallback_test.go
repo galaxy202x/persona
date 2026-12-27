@@ -96,3 +96,49 @@ func TestFailureEnvelopesAndProtoToolResultIsolation(t *testing.T) {
 		t.Fatalf("no_ios_device kind = %q", i.Fallback.FailureKind)
 	}
 }
+
+func TestPhotosConfirmedToolsAndAutonomyDenied(t *testing.T) {
+	confirmedPhotos := []string{
+		"phone_photos_favorite",
+		"phone_photos_album_create",
+		"phone_photos_album_add",
+		"phone_photos_album_remove",
+		"phone_photos_delete",
+	}
+	for _, name := range confirmedPhotos {
+		if !ConfirmedTools[name] {
+			t.Errorf("%s must be in ConfirmedTools for 30-minute confirmation wait and queue_if_offline", name)
+		}
+		if AutonomousEligible(name, json.RawMessage(`{}`), ConfirmedTools) {
+			t.Errorf("AutonomousEligible(%s) = true, want false", name)
+		}
+	}
+
+	nonConfirmedPhotos := []string{
+		"phone_photos_recent",
+		"phone_photo_get",
+		"phone_photos_albums",
+		"phone_photos_contact_sheet",
+		"phone_photos_review_status",
+		"phone_photos_review_create",
+	}
+	for _, name := range nonConfirmedPhotos {
+		if ConfirmedTools[name] {
+			t.Errorf("%s must not be in ConfirmedTools", name)
+		}
+		if AutonomousEligible(name, json.RawMessage(`{}`), ConfirmedTools) {
+			t.Errorf("AutonomousEligible(%s) = true, want false", name)
+		}
+	}
+
+	// Even if a future phone_photos_* tool is placed in confirmedTools, AutonomousEligible must still return false.
+	customConfirmed := map[string]bool{
+		"phone_photos_review_create": true,
+		"phone_photos_future_write":  true,
+	}
+	for name := range customConfirmed {
+		if AutonomousEligible(name, json.RawMessage(`{}`), customConfirmed) {
+			t.Errorf("AutonomousEligible(%s) = true with custom confirmed map, want false", name)
+		}
+	}
+}

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { registerHooks } from 'node:module';
 import { resolveArkTSImport } from './support/arkts-import.mjs';
 
@@ -9,567 +10,295 @@ registerHooks({
       return resolveArkTSImport(specifier, context.parentURL);
     }
     return next(specifier, context);
-  }
+  },
 });
 
-const { planPresetApply, protectedUndoPatch, projectUIPlacements, COMPACT_FOCUS_PRESET_ID } =
-  await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
-const { decodePlacementRead, decodePlacementProtectedUndo } =
-  await import('../entry/src/main/ets/core/UIPlacementsLegacyCompat.ts');
+const {
+  applyServerPlanPatch,
+  COMPACT_FOCUS_PRESET_ID,
+  planOverrideCount,
+  presetApplicableKeys,
+  presetChangeCount,
+  presetGlobalChangeCount,
+  protectedUndoPatch,
+} = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
+const {
+  decodePlacementPlan,
+  decodePlacementProtectedUndo,
+  decodePlacementRead,
+  publicPlacementAccess,
+  UI_PLACEMENTS_FEATURE,
+  UI_PLACEMENTS_PLAN_FEATURE,
+} = await import('../entry/src/main/ets/core/UIPlacementsLegacyCompat.ts');
 const { UIPlacementReads } = await import('../entry/src/main/ets/core/UIPlacementReads.ts');
 
+const planFixture = JSON.parse(readFileSync(new URL('../../spec/fixtures/ui-placements/plan.json', import.meta.url), 'utf8'));
 const OWNER = { kind: 'hub_public', hub_scope: 'example-hub', manager_id: 'shared-owner' };
-const HEADER = 'core/conversation.header';
-const CHROME = 'core/conversation.chrome';
-const PROCESS = 'core/message.process-blocks';
-const FILES = 'core/conversation.files';
-const NEW_CHAT = 'core/conversation.new-chat';
-const RELATION = 'core/conversation.relation-bar';
-const TOPICS = 'core/conversation.topics-bar';
-const BG = 'core/message.background-activity';
-
-function entry(id, visibility, hosts = ['harmony']) {
-  return { id, visibility, binding: { hosts } };
-}
-
-// The server compact_focus catalog: global template buckets, with one product switch that stays global.
-const COMPACT_PRESET = {
-  id: COMPACT_FOCUS_PRESET_ID,
-  overrides: [
-    {
-      scope: 'global', region_id: HEADER, limit: 2,
-      entries: [{ id: FILES, visibility: 'more' }, { id: NEW_CHAT, visibility: 'more' }],
-    },
-    {
-      scope: 'global', region_id: CHROME,
-      entries: [{ id: RELATION, visibility: 'hidden' }, { id: TOPICS, visibility: 'hidden' }],
-    },
-    { scope: 'global', region_id: PROCESS, entries: [{ id: BG, visibility: 'hidden' }] },
-  ],
-};
-
-function recommendationBaseline() {
-  return [
-    { scope: 'global', region_id: HEADER, limit: 4, entries: [
-      entry(FILES, 'pinned', ['web', 'android', 'ios']),
-      entry(NEW_CHAT, 'pinned', ['web', 'android', 'harmony']),
-    ] },
-    { scope: 'global', region_id: CHROME, entries: [
-      entry(RELATION, 'pinned'), entry(TOPICS, 'pinned'),
-    ] },
-    { scope: 'global', region_id: PROCESS, entries: [entry(BG, 'pinned')] },
-  ];
-}
 
 function makeRead(options = {}) {
   const revision = options.revision ?? 'rev-1';
-  const baseline = options.baseline ?? recommendationBaseline();
-  const overrides = options.overrides ?? [];
-  const recommendation = {
-    digest: options.digest ?? 'digest-1',
-    baseline: options.recBaseline ?? baseline,
+  const read = {
+    layout: { owner: OWNER, revision, baseline: [], overrides: [] },
+    recommendation: { digest: options.digest ?? 'digest-1', baseline: [] },
   };
-  if (options.withPresets !== false) recommendation.presets = options.presets ?? [COMPACT_PRESET];
-  return {
-    layout: { owner: OWNER, revision, baseline, overrides },
-    recommendation,
-  };
+  if (options.protectedUndo) read.protected_undo = options.protectedUndo;
+  return read;
 }
 
-function findOp(plan, predicate) {
-  return plan.operations.find(op => predicate(op));
-}
-
-test('decode retains presets and exposes protected_undo only while its revision matches', () => {
-  const raw = {
-    layout: { owner: OWNER, revision: 'rev-7', baseline: [], overrides: [] },
-    recommendation: { digest: 'd', baseline: [], presets: [COMPACT_PRESET] },
-    protected_undo: { revision: 'rev-7', preset_id: 'compact_focus', scopes: ['harmony:compact', 'global'] },
+function presetPlan(options = {}) {
+  const plan = {
+    owner: options.owner ?? OWNER,
+    revision: options.revision ?? 'rev-1',
+    scope: options.scope ?? 'harmony:compact',
+    source: { kind: 'preset', preset_id: options.presetId ?? COMPACT_FOCUS_PRESET_ID },
+    plan_digest: options.planDigest ?? 'plan-digest-preset-1',
+    changes: options.changes ?? [
+      {
+        key: 'opaque-preset-key-1',
+        region_id: 'core/conversation.header',
+        id: 'core/conversation.new-chat',
+        leaf: 'visibility',
+        write_scope: 'harmony:compact',
+        current: { visibility: 'pinned' },
+        target: { visibility: 'more' },
+        state: 'overrides',
+      },
+      {
+        key: 'opaque-preset-dormant',
+        region_id: 'core/composer.actions',
+        id: 'core/composer.expand',
+        leaf: 'visibility',
+        write_scope: 'global',
+        current: { visibility: 'hidden' },
+        target: { visibility: 'pinned' },
+        state: 'dormant',
+      },
+    ],
   };
-  const read = decodePlacementRead(raw, OWNER);
-  assert.equal(read.recommendation.presets[0].id, 'compact_focus');
-  assert.deepEqual(read.protectedUndo, {
-    revision: 'rev-7', preset_id: 'compact_focus', scopes: ['harmony:compact', 'global'],
-  });
-
-  const stale = decodePlacementRead({ ...raw, protected_undo: { revision: 'rev-old', preset_id: 'compact_focus' } }, OWNER);
-  assert.equal(stale.protectedUndo, undefined, 'a stale marker is stripped');
-
-  const malformed = decodePlacementProtectedUndo({ revision: '', preset_id: 'compact_focus' }, 'rev-7');
-  assert.equal(malformed, undefined);
-  assert.equal(decodePlacementProtectedUndo(undefined, 'rev-7'), undefined);
-  assert.equal(decodePlacementProtectedUndo(null, 'rev-7'), undefined);
-
-  const oldHub = decodePlacementRead({
-    layout: { owner: OWNER, revision: 'rev-1', baseline: [], overrides: [] },
-    recommendation: { digest: 'd', baseline: [] },
-  }, OWNER);
-  assert.equal(oldHub.protectedUndo, undefined);
-  assert.equal(oldHub.recommendation.presets, undefined);
-});
-
-test('planPresetApply degrades to unavailable on an old Hub, unknown preset, or no read', () => {
-  const oldHub = makeRead({ withPresets: false });
-  assert.deepEqual(planPresetApply(oldHub, 'compact'), {
-    available: false, noop: false, presetId: 'compact_focus', scope: 'harmony:compact',
-    revision: 'rev-1', changes: [], operations: [], overrideCount: 0, globalChangeCount: 0,
-  });
-  const unknown = planPresetApply(makeRead(), 'compact', 'future_preset');
-  assert.equal(unknown.available, false);
-  assert.deepEqual(unknown.operations, []);
-  const missing = planPresetApply(undefined, 'regular');
-  assert.equal(missing.available, false);
-  assert.equal(missing.scope, 'harmony:regular');
-  assert.equal(missing.revision, '');
-});
-
-test('compact_focus plans real diffs, mixed scopes, host filtering, and override flags', () => {
-  const read = makeRead({
-    overrides: [
-      // Exact client-scope limit override.
-      { scope: 'harmony:compact', region_id: HEADER, limit: 6 },
-      // Ancestor global visibility override on new-chat.
-      { scope: 'global', region_id: HEADER, entries: [entry(NEW_CHAT, 'pinned')] },
-      // Relation bar already matches the preset at client scope -> omitted entirely.
-      { scope: 'harmony:compact', region_id: CHROME, entries: [entry(RELATION, 'hidden')] },
-    ],
-  });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.available, true);
-  assert.equal(plan.noop, false);
-  assert.equal(plan.presetId, 'compact_focus');
-  assert.equal(plan.scope, 'harmony:compact');
-  assert.equal(plan.globalChangeCount, 1);
-  assert.equal(plan.overrideCount, 2);
-
-  // Files is not Harmony-hosted, so it is filtered even though the preset names it.
-  assert.equal(plan.changes.some(c => c.entryId === FILES), false);
-  assert.equal(plan.operations.some(op => op.target?.id === FILES), false);
-  // Relation already matches -> no change.
-  assert.equal(plan.changes.some(c => c.entryId === RELATION), false);
-
-  const bg = plan.changes.find(c => c.entryId === BG);
-  assert.match(bg.targetScope, /^global$/);
-  assert.equal(bg.isGlobalProductSwitch, true);
-  assert.equal(bg.currentValue, 'pinned');
-  assert.equal(bg.targetValue, 'hidden');
-  assert.equal(bg.overwritesUserOverride, false);
-
-  const newChat = plan.changes.find(c => c.entryId === NEW_CHAT);
-  assert.equal(newChat.targetScope, 'harmony:compact');
-  assert.equal(newChat.isGlobalProductSwitch, false);
-  assert.equal(newChat.overwritesUserOverride, true, 'ancestor global override counts');
-  assert.equal(newChat.requiresBindingAdoption, false);
-
-  const limit = plan.changes.find(c => c.regionId === HEADER && c.leaf === 'limit');
-  assert.equal(limit.targetScope, 'harmony:compact');
-  assert.equal(limit.currentValue, '6');
-  assert.equal(limit.targetValue, '2');
-  assert.equal(limit.overwritesUserOverride, true);
-
-  // Every emitted operation carries an explicit scope; only background-activity is global.
-  const bgOp = findOp(plan, op => op.op === 'set_visibility' && op.target.id === BG);
-  assert.deepEqual(bgOp.target, { scope: 'global', region_id: PROCESS, id: BG });
-  assert.equal(bgOp.visibility, 'hidden');
-  const limitOp = findOp(plan, op => op.op === 'set_limit' && op.target.region_id === HEADER);
-  assert.deepEqual(limitOp.target, { scope: 'harmony:compact', region_id: HEADER });
-  assert.equal(limitOp.limit, 2);
-  for (const op of plan.operations) {
-    if (op.op === 'set_visibility' && op.target.id !== BG) assert.equal(op.target.scope, 'harmony:compact');
-  }
-});
-
-test('a fully matched layout is a no-op with no operations', () => {
-  const read = makeRead({
-    overrides: [
-      { scope: 'harmony:compact', region_id: HEADER, limit: 2, entries: [entry(NEW_CHAT, 'more')] },
-      { scope: 'harmony:compact', region_id: CHROME, entries: [entry(RELATION, 'hidden'), entry(TOPICS, 'hidden')] },
-      { scope: 'global', region_id: PROCESS, entries: [entry(BG, 'hidden')] },
-    ],
-  });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.available, true);
-  assert.equal(plan.noop, true);
-  assert.deepEqual(plan.changes, []);
-  assert.deepEqual(plan.operations, []);
-});
-
-test('unadopted entries prepend one adopt_recommendation with per-leaf scopes', () => {
-  // Layout baseline accepts everything except new-chat (client leaf) and background-activity (global leaf).
-  const acceptedBaseline = recommendationBaseline().map(bucket => {
-    if (bucket.region_id === HEADER) return { ...bucket, entries: bucket.entries.filter(e => e.id !== NEW_CHAT) };
-    if (bucket.region_id === PROCESS) return { ...bucket, entries: bucket.entries.filter(e => e.id !== BG) };
-    return bucket;
-  });
-  // The recommendation keeps the full catalog; only the accepted layout baseline omits the two entries.
-  const read = makeRead({ baseline: acceptedBaseline, recBaseline: recommendationBaseline() });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.operations[0].op, 'adopt_recommendation');
-  const adopt = plan.operations[0];
-  assert.equal(adopt.revision, 'rev-1');
-  assert.equal(adopt.recommendation_digest, 'digest-1');
-  assert.deepEqual(adopt.confirmed, [
-    { target: { scope: 'harmony:compact', region_id: HEADER, id: NEW_CHAT }, leaf: 'binding' },
-    { target: { scope: 'global', region_id: PROCESS, id: BG }, leaf: 'binding' },
-  ]);
-  // Leaf writes follow the adoption and keep their explicit scopes.
-  assert.ok(plan.operations.some(op => op.op === 'set_visibility' &&
-    op.target.id === NEW_CHAT && op.target.scope === 'harmony:compact'));
-  assert.ok(plan.operations.some(op => op.op === 'set_visibility' &&
-    op.target.id === BG && op.target.scope === 'global'));
-});
-
-test('entry_choices that forbid the preset visibility filter the leaf out', () => {
-  const forbidden = makeRead({ recBaseline: recommendationBaseline() });
-  forbidden.recommendation.entry_choices = [
-    { scope: 'harmony:compact', region_id: HEADER, id: NEW_CHAT, visibilities: ['pinned', 'hidden'] },
-  ];
-  const blocked = planPresetApply(forbidden, 'compact');
-  assert.equal(blocked.changes.some(c => c.entryId === NEW_CHAT), false);
-  // Other leaves still plan.
-  assert.ok(blocked.changes.some(c => c.entryId === BG));
-
-  const allowed = makeRead();
-  allowed.recommendation.entry_choices = [
-    { scope: 'harmony:compact', region_id: HEADER, id: NEW_CHAT, visibilities: ['pinned', 'more', 'hidden'] },
-  ];
-  assert.ok(planPresetApply(allowed, 'compact').changes.some(c => c.entryId === NEW_CHAT));
-});
-
-test('protectedUndoPatch builds a revision-bound singleton without preset_id', () => {
-  const read = makeRead();
-  assert.equal(protectedUndoPatch(read), undefined, 'no marker means no undo');
-  read.protectedUndo = { revision: 'rev-1', preset_id: 'compact_focus', scopes: ['harmony:compact'] };
-  const patch = protectedUndoPatch(read);
-  assert.deepEqual(patch.operations, [{ op: 'undo_grouped_adoption', revision: 'rev-1' }]);
-  assert.equal(patch.revision, 'rev-1');
-  assert.equal(patch.preset_id, undefined, 'undo must never carry preset_id');
-
-  read.protectedUndo.revision = 'rev-stale';
-  assert.equal(protectedUndoPatch(read), undefined);
-});
-
-// --- Global product switch: narrow override shadowing and global binding adoption ---------------------
-
-// A background-activity-only catalog keeps these scenarios isolated from the other compact_focus leaves.
-const BG_PRESET = {
-  id: COMPACT_FOCUS_PRESET_ID,
-  overrides: [
-    { scope: 'global', region_id: PROCESS, entries: [{ id: BG, visibility: 'hidden' }] },
-  ],
-};
-const BG_REC = [
-  { scope: 'global', region_id: PROCESS, entries: [entry(BG, 'pinned', ['harmony'])] },
-];
-
-function bgRead(options = {}) {
-  return {
-    layout: {
-      owner: OWNER,
-      revision: options.revision ?? 'rev-bg',
-      baseline: options.baseline ?? [],
-      overrides: options.overrides ?? [],
+  const timelineChanges = options.timeline_changes !== undefined ? options.timeline_changes : [
+    {
+      key: 'opaque-timeline-key-2',
+      class_id: 'mode_change',
+      write_scope: 'global',
+      current: 'outside',
+      target: 'inside',
+      state: 'update',
     },
-    recommendation: {
-      digest: options.digest ?? 'digest-bg',
-      baseline: options.recBaseline ?? BG_REC,
-      presets: [BG_PRESET],
+    {
+      key: 'opaque-timeline-dormant',
+      class_id: 'patrol_followup',
+      write_scope: 'global',
+      current: 'outside',
+      target: 'inside',
+      state: 'dormant',
     },
-  };
+  ];
+  if (timelineChanges !== null) plan.timeline_changes = timelineChanges;
+  return plan;
 }
 
-test('global switch A: global hidden but a narrow pinned override still plans global set plus narrow clear', () => {
-  const read = bgRead({
-    baseline: [{ scope: 'global', region_id: PROCESS, entries: [entry(BG, 'hidden')] }],
-    overrides: [{ scope: 'compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] }],
-  });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.noop, false);
-  assert.equal(plan.changes.length, 1);
-  const change = plan.changes[0];
-  assert.equal(change.targetScope, 'global');
-  assert.equal(change.isGlobalProductSwitch, true);
-  assert.equal(change.currentValue, 'pinned', 'effective value is the narrow override');
-  assert.equal(change.targetValue, 'hidden');
-  assert.equal(change.overwritesUserOverride, true);
-  assert.equal(change.requiresBindingAdoption, false, 'the global layer already binds harmony');
-
-  const setGlobal = findOp(plan, op => op.op === 'set_visibility' && op.target.scope === 'global' && op.target.id === BG);
-  assert.ok(setGlobal);
-  assert.equal(setGlobal.visibility, 'hidden');
-  const clears = plan.operations.filter(op => op.op === 'clear_override');
-  assert.equal(clears.length, 1);
-  assert.equal(clears[0].target.scope, 'compact');
-  assert.equal(clears[0].target.id, BG);
-  assert.equal(clears[0].leaf, 'visibility');
-  // No adoption is needed; the global write is the first leaf operation.
-  assert.equal(plan.operations[0].op, 'set_visibility');
+const hello = (features = [UI_PLACEMENTS_FEATURE, UI_PLACEMENTS_PLAN_FEATURE]) => ({
+  hub_id: OWNER.hub_scope,
+  ui_placements_owner: OWNER,
+  features,
 });
 
-test('global switch B: global pinned with compact and harmony:compact overrides clears every narrow shadow', () => {
-  const read = bgRead({
-    baseline: [{ scope: 'global', region_id: PROCESS, entries: [entry(BG, 'pinned')] }],
-    overrides: [
-      { scope: 'compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] },
-      { scope: 'harmony:compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] },
-    ],
-  });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.noop, false);
-  assert.equal(plan.changes[0].currentValue, 'pinned');
-  assert.equal(plan.changes[0].overwritesUserOverride, true);
-
-  const sets = plan.operations.filter(op => op.op === 'set_visibility' && op.target.id === BG);
-  assert.equal(sets.length, 1);
-  assert.equal(sets[0].target.scope, 'global');
-  assert.equal(sets[0].visibility, 'hidden');
-  const clears = plan.operations.filter(op => op.op === 'clear_override');
-  assert.deepEqual(clears.map(op => op.target.scope), ['compact', 'harmony:compact']);
-  assert.ok(clears.every(op => op.leaf === 'visibility' && op.target.id === BG));
-});
-
-test('global switch C: global and every narrow layer already hidden is a true no-op with empty ops', () => {
-  const read = bgRead({
-    baseline: [{ scope: 'global', region_id: PROCESS, entries: [entry(BG, 'hidden')] }],
-    overrides: [
-      { scope: 'compact', region_id: PROCESS, entries: [entry(BG, 'hidden')] },
-      { scope: 'harmony:compact', region_id: PROCESS, entries: [entry(BG, 'hidden')] },
-    ],
-  });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.noop, true);
-  assert.deepEqual(plan.changes, []);
-  assert.deepEqual(plan.operations, []);
-});
-
-test('global switch P1: binding only at a narrow scope adopts the global binding before the global write', () => {
-  const narrowBucket = { scope: 'harmony:compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] };
-  const read = bgRead({ baseline: [narrowBucket], overrides: [narrowBucket] });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.noop, false);
-  assert.equal(plan.operations[0].op, 'adopt_recommendation');
-  const adopt = plan.operations[0];
-  assert.deepEqual(adopt.confirmed, [{
-    target: { scope: 'global', region_id: PROCESS, id: BG }, leaf: 'binding',
-  }]);
-  assert.equal(plan.changes[0].requiresBindingAdoption, true);
-  assert.equal(plan.changes[0].targetScope, 'global');
-
-  const setGlobal = findOp(plan, op => op.op === 'set_visibility' && op.target.scope === 'global' && op.target.id === BG);
-  assert.ok(setGlobal);
-  assert.equal(setGlobal.visibility, 'hidden');
-  const clears = plan.operations.filter(op => op.op === 'clear_override');
-  assert.equal(clears.length, 1);
-  assert.equal(clears[0].target.scope, 'harmony:compact');
-  assert.equal(clears[0].leaf, 'visibility');
-});
-
-test('global switch R2: a narrow baseline pinned leaf is superseded by the global override with no clear op', () => {
-  // Mechanical closure of the ma-review P1 (#4995491027) premise: it claimed a narrower baseline
-  // outranks a global set_visibility. Both resolveUIPlacementBuckets and the server view.go
-  // Layout.effective concatenate every baseline layer before every override layer, so the global
-  // write (an override) is applied after the narrow baseline and already wins.
-  const narrowBaseline = { scope: 'harmony:compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] };
-  const read = bgRead({ baseline: [narrowBaseline], overrides: [] });
-  const plan = planPresetApply(read, 'compact');
-  assert.equal(plan.noop, false);
-
-  const setGlobal = findOp(plan, op => op.op === 'set_visibility' && op.target.scope === 'global' && op.target.id === BG);
-  assert.ok(setGlobal, 'the global fold is still planned');
-  assert.equal(setGlobal.visibility, 'hidden');
-  assert.equal(plan.operations.filter(op => op.op === 'clear_override').length, 0,
-    'a narrow baseline is shadowed by the global override; clear_override cannot remove baseline anyway');
-
-  const region = { id: PROCESS, entries: [BG], variants: [] };
-  // The same resolver reports the live pinned state before the write, proving the fixture is real.
-  const before = projectUIPlacements(read.layout, read.recommendation, region, 'compact');
-  assert.equal(before.entries.find(candidate => candidate.id === BG).visibility, 'pinned');
-
-  // Apply the visibility effect of the batch the way the server Decide path does: a global
-  // set_visibility upserts a visibility-only global override entry (no binding replacement).
-  const layoutAfter = structuredClone(read.layout);
-  layoutAfter.overrides.push({
-    scope: 'global', region_id: PROCESS, entries: [{ id: BG, visibility: 'hidden' }],
-  });
-  const projected = projectUIPlacements(layoutAfter, read.recommendation, region, 'compact');
-  const projectedBg = projected.entries.find(candidate => candidate.id === BG);
-  assert.ok(projectedBg, 'the entry survives projection on the narrow harmony binding');
-  assert.equal(projectedBg.visibility, 'hidden',
-    'the real resolver folds the narrow baseline once the global override is present');
-});
-
-// --- UIPlacementReads write-path behavior -----------------------------------------------------------
-
-const FEATURE = 'ui_placements_v1';
-const hello = (identity = OWNER, features = [FEATURE]) => ({
-  hub_id: identity.hub_scope, ui_placements_owner: identity, features,
-});
-const getResponse = (options = {}) => {
-  const read = makeRead(options);
-  const body = { layout: read.layout, recommendation: read.recommendation };
-  if (options.protectedUndo) body.protected_undo = options.protectedUndo;
-  return body;
-};
 const receipt = (revision, protectedUndo) => {
   const body = { layout: { owner: OWNER, revision, baseline: [], overrides: [] } };
   if (protectedUndo) body.protected_undo = protectedUndo;
   return body;
 };
 
-test('applyPreset sends one preset_id-tagged batch and rereads the authoritative marker', async () => {
-  let current, status;
-  let serverState = getResponse();
-  let gets = 0;
-  const requests = [];
-  const reads = new UIPlacementReads(value => { current = value; }, value => { status = value; });
-  const get = async () => { gets++; return serverState; };
-  const write = async request => {
-    requests.push(request);
-    const marker = { revision: 'rev-2', preset_id: 'compact_focus', scopes: ['harmony:compact', 'global'] };
-    serverState = getResponse({ revision: 'rev-2', protectedUndo: marker });
-    return receipt('rev-2', marker);
-  };
-  await reads.connect(hello(), OWNER.hub_scope, get, write);
-  const outcome = await reads.applyPreset('compact');
-  assert.equal(outcome, 'applied');
-  assert.equal(requests.length, 1);
-  assert.equal(gets, 2, 'write success actively rereads authoritative state');
-  const sent = requests[0];
-  assert.equal(sent.preset_id, 'compact_focus');
-  assert.equal(sent.revision, 'rev-1');
-  assert.ok(sent.operations.some(op => op.op === 'set_visibility' && op.target.id === BG && op.target.scope === 'global'));
-  assert.equal(current.layout.revision, 'rev-2');
-  assert.equal(current.protectedUndo.preset_id, 'compact_focus');
-  assert.equal(status, 'ready');
-});
-
-test('applyPreset is a no-op and never writes when the layout already matches', async () => {
-  const writes = [];
-  const reads = new UIPlacementReads(() => {});
-  const matched = getResponse({
-    overrides: [
-      { scope: 'harmony:compact', region_id: HEADER, limit: 2, entries: [entry(NEW_CHAT, 'more')] },
-      { scope: 'harmony:compact', region_id: CHROME, entries: [entry(RELATION, 'hidden'), entry(TOPICS, 'hidden')] },
-      { scope: 'global', region_id: PROCESS, entries: [entry(BG, 'hidden')] },
-    ],
+test('decodePlacementPlan parses shared plan.json fixtures, preserves opaque keys, and rejects duplicate keys across changes and timeline_changes', () => {
+  for (const testCase of planFixture.cases) {
+    const expected = testCase.expected.plan;
+    const decoded = decodePlacementPlan(expected, expected.owner, expected.scope, expected.source);
+    assert.deepEqual(decoded, expected, testCase.name);
+  }
+  const dup = presetPlan({
+    timeline_changes: [{
+      key: 'opaque-preset-key-1',
+      class_id: 'mode_change',
+      write_scope: 'global',
+      target: 'inside',
+      state: 'new',
+    }],
   });
-  await reads.connect(hello(), OWNER.hub_scope, async () => matched, async request => { writes.push(request); return receipt('rev-2'); });
-  assert.equal(await reads.applyPreset('compact'), 'noop');
-  assert.equal(writes.length, 0);
+  assert.equal(decodePlacementPlan(dup, OWNER, 'harmony:compact', dup.source), undefined);
 });
 
-test('applyPreset conflict fail-closes, rereads once, and does not replay', async () => {
-  let current, status, gets = 0;
+test('decode retains protected_undo only while its revision matches', () => {
+  const raw = makeRead({
+    revision: 'rev-7',
+    protectedUndo: { revision: 'rev-7', preset_id: 'compact_focus', scopes: ['harmony:compact', 'global'] },
+  });
+  const read = decodePlacementRead(raw, OWNER);
+  assert.deepEqual(read.protectedUndo, {
+    revision: 'rev-7', preset_id: 'compact_focus', scopes: ['harmony:compact', 'global'],
+  });
+  const stale = decodePlacementRead({ ...raw, protected_undo: { revision: 'rev-old', preset_id: 'compact_focus' } }, OWNER);
+  assert.equal(stale.protectedUndo, undefined);
+  assert.equal(decodePlacementProtectedUndo({ revision: '' }, 'rev-7'), undefined);
+});
+
+test('older Hub without ui_placements_plan_v1 hides presets and refuses plan fetch while keeping single-item editing', async () => {
+  assert.equal(publicPlacementAccess(hello([UI_PLACEMENTS_FEATURE]), OWNER.hub_scope)?.planSupported, undefined);
+  assert.equal(publicPlacementAccess(hello(), OWNER.hub_scope)?.planSupported, true);
+
+  let current;
+  let planFetches = 0;
+  const writes = [];
+  const reads = new UIPlacementReads(value => { current = value; });
+  await reads.connect(
+    hello([UI_PLACEMENTS_FEATURE]),
+    OWNER.hub_scope,
+    async () => makeRead(),
+    async request => { writes.push(request); return receipt('rev-2'); },
+    async () => { planFetches++; return presetPlan(); },
+  );
+  assert.equal(current.planSupported, undefined, 'legacy Hub read does not advertise planSupported');
+  assert.equal(await reads.fetchPlan('compact', { kind: 'preset', preset_id: COMPACT_FOCUS_PRESET_ID }), undefined);
+  assert.equal(planFetches, 0, 'older Hub never probes /placements/plan');
+  assert.equal(writes.length, 0);
+
+  // Single-item editing still works on older Hubs without ui_placements_plan_v1.
+  const singleItemPatch = {
+    owner: OWNER,
+    revision: 'rev-1',
+    operations: [{ op: 'set_visibility', target: { scope: 'harmony:compact', region_id: 'core/conversation.header', id: 'core/conversation.topics' }, visibility: 'hidden' }],
+  };
+  await reads.patch(singleItemPatch);
+  assert.equal(writes.length, 1);
+});
+
+test('preset submission excludes dormant items from preview count, global notice, and apply_plan while retaining overrides', async () => {
+  let current, status;
+  let serverState = makeRead();
+  let gets = 0;
+  const planCalls = [];
   const writes = [];
   const reads = new UIPlacementReads(value => { current = value; }, value => { status = value; });
-  const get = async () => {
-    gets++;
-    return getResponse({ revision: gets === 1 ? 'rev-1' : 'rev-latest' });
-  };
-  const write = async request => {
-    writes.push(request);
-    throw Object.assign(new Error('conflict'), { status: 409 });
-  };
-  await reads.connect(hello(), OWNER.hub_scope, get, write);
-  const outcome = await reads.applyPreset('compact');
-  assert.equal(outcome, 'conflict');
+  await reads.connect(
+    hello(),
+    OWNER.hub_scope,
+    async () => { gets++; return serverState; },
+    async request => {
+      writes.push(request);
+      if (request.operations[0].op === 'apply_plan') {
+        const marker = { revision: 'rev-2', preset_id: COMPACT_FOCUS_PRESET_ID, scopes: ['harmony:compact', 'global'] };
+        serverState = makeRead({ revision: 'rev-2', protectedUndo: marker });
+        return receipt('rev-2', marker);
+      }
+      serverState = makeRead({ revision: 'rev-3' });
+      return receipt('rev-3');
+    },
+    async (scope, source, view) => {
+      planCalls.push([scope, source, view]);
+      return presetPlan();
+    },
+  );
+
+  // Same submission path used by ConversationLayoutSettings.changeFocus -> model.movePlacement -> reads.patch.
+  const plan = await reads.fetchPlan('compact', { kind: 'preset', preset_id: COMPACT_FOCUS_PRESET_ID });
+  assert.equal(planCalls.length, 1);
+  // Dormant items (both region and timeline, including global dormant) are excluded from counts and submission;
+  // overrides remain counted and submitted.
+  assert.equal(presetChangeCount(plan), 2);
+  assert.deepEqual(presetApplicableKeys(plan), ['opaque-preset-key-1', 'opaque-timeline-key-2']);
+  assert.equal(planOverrideCount(plan), 1);
+  assert.equal(presetGlobalChangeCount(plan), 1);
+
+  const patch = applyServerPlanPatch(current, plan, presetApplicableKeys(plan));
+  assert.ok(patch);
+  assert.equal(await reads.patch(patch), true);
+  assert.equal(gets, 2);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(writes[0], {
+    owner: OWNER,
+    revision: 'rev-1',
+    operations: [{
+      op: 'apply_plan',
+      revision: 'rev-1',
+      plan_digest: 'plan-digest-preset-1',
+      scope: 'harmony:compact',
+      source: { kind: 'preset', preset_id: COMPACT_FOCUS_PRESET_ID },
+      selected: ['opaque-preset-key-1', 'opaque-timeline-key-2'],
+    }],
+  });
+  assert.equal(current.layout.revision, 'rev-2');
+  assert.equal(current.protectedUndo.preset_id, COMPACT_FOCUS_PRESET_ID);
+  assert.equal(status, 'ready');
+
+  assert.equal(await reads.undoProtected(), 'undone');
+  assert.deepEqual(writes[1], {
+    owner: OWNER,
+    revision: 'rev-2',
+    operations: [{ op: 'undo_grouped_adoption', revision: 'rev-2' }],
+  });
+  assert.equal(current.layout.revision, 'rev-3');
+  assert.equal(current.protectedUndo, undefined);
+});
+
+test('dormant-only preset plan hides preset entry and sends no PATCH; plan_conflict rereads once without replay', async () => {
+  const dormantOnly = presetPlan({
+    changes: [{
+      key: 'dormant-only-global',
+      region_id: 'core/composer.actions',
+      id: 'core/composer.expand',
+      leaf: 'visibility',
+      write_scope: 'global',
+      current: { visibility: 'hidden' },
+      target: { visibility: 'pinned' },
+      state: 'dormant',
+    }],
+    timeline_changes: [],
+  });
+  assert.equal(presetChangeCount(dormantOnly), 0);
+  assert.equal(presetGlobalChangeCount(dormantOnly), 0);
+  assert.deepEqual(presetApplicableKeys(dormantOnly), []);
+  assert.equal(applyServerPlanPatch({ ...makeRead(), planSupported: true }, dormantOnly, presetApplicableKeys(dormantOnly)), undefined);
+
+  let current, status, gets = 0;
+  const conflictWrites = [];
+  const conflictReads = new UIPlacementReads(value => { current = value; }, value => { status = value; });
+  await conflictReads.connect(
+    hello(),
+    OWNER.hub_scope,
+    async () => makeRead({ revision: gets++ === 0 ? 'rev-1' : 'rev-latest' }),
+    async req => {
+      conflictWrites.push(req);
+      throw Object.assign(new Error('plan expired'), { status: 409, code: 'plan_conflict' });
+    },
+    async () => presetPlan(),
+  );
+  const plan = await conflictReads.fetchPlan('compact', { kind: 'preset', preset_id: COMPACT_FOCUS_PRESET_ID });
+  const patch = applyServerPlanPatch(current, plan, presetApplicableKeys(plan));
+  assert.equal(await conflictReads.patch(patch), false);
   assert.equal(status, 'conflict');
-  assert.equal(writes.length, 1, 'the batch is never silently replayed');
-  assert.equal(gets, 2, 'one reconciliation GET after the conflict');
+  assert.equal(conflictWrites.length, 1);
+  assert.equal(gets, 2);
   assert.equal(current.layout.revision, 'rev-latest');
 });
 
-test('undoProtected sends the singleton op without preset_id and clears a consumed marker', async () => {
-  let current;
-  const requests = [];
-  const reads = new UIPlacementReads(value => { current = value; });
-  const marker = { revision: 'rev-2', preset_id: 'compact_focus' };
-  let serverState = getResponse({ revision: 'rev-2', protectedUndo: marker });
-  const get = async () => serverState;
-  const write = async request => {
-    requests.push(request);
-    serverState = getResponse({ revision: 'rev-3' });
-    return receipt('rev-3');
-  };
-  await reads.connect(hello(), OWNER.hub_scope, get, write);
-  const outcome = await reads.undoProtected();
-  assert.equal(outcome, 'undone');
-  assert.equal(requests.length, 1);
-  assert.deepEqual(requests[0].operations, [{ op: 'undo_grouped_adoption', revision: 'rev-2' }]);
-  assert.equal(requests[0].preset_id, undefined);
-  assert.equal(current.layout.revision, 'rev-3');
-  assert.equal(current.protectedUndo, undefined, 'authoritative reread without a marker clears the old one');
-});
+test('applyServerPlanPatch and protectedUndoPatch fail closed on stale revisions or missing plan capability', () => {
+  const plan = presetPlan();
+  const read = { ...makeRead(), planSupported: true };
+  assert.ok(applyServerPlanPatch(read, plan, ['opaque-preset-key-1']));
+  assert.equal(applyServerPlanPatch({ ...read, planSupported: false }, plan, ['opaque-preset-key-1']), undefined);
+  assert.equal(applyServerPlanPatch(read, { ...plan, revision: 'rev-stale' }, ['opaque-preset-key-1']), undefined);
+  assert.equal(applyServerPlanPatch(read, plan, ['unknown-key']), undefined);
 
-test('undoProtected is a no-op without a valid marker and rejects conflicts with a reread', async () => {
-  const writes = [];
-  const reads = new UIPlacementReads(() => {});
-  await reads.connect(hello(), OWNER.hub_scope, async () => getResponse(), async request => { writes.push(request); return receipt('rev-2'); });
-  assert.equal(await reads.undoProtected(), 'noop');
-  assert.equal(writes.length, 0);
+  const undoRead = decodePlacementRead(makeRead({ revision: 'rev-2', protectedUndo: { revision: 'rev-2', preset_id: 'compact_focus' } }), OWNER);
+  assert.deepEqual(protectedUndoPatch(undoRead), {
+    owner: OWNER,
+    revision: 'rev-2',
+    operations: [{ op: 'undo_grouped_adoption', revision: 'rev-2' }],
+  });
 
-  let gets = 0;
-  const conflictReads = new UIPlacementReads(() => {});
-  const conflictGet = async () => {
-    gets++;
-    return getResponse({ revision: gets === 1 ? 'rev-2' : 'rev-3', protectedUndo: { revision: 'rev-2' } });
-  };
-  const conflictWrite = async () => { throw Object.assign(new Error('conflict'), { code: 'revision_conflict' }); };
-  await conflictReads.connect(hello(), OWNER.hub_scope, conflictGet, conflictWrite);
-  assert.equal(await conflictReads.undoProtected(), 'conflict');
-  assert.equal(gets, 2);
-});
-
-test('offline, legacy and read-only connections refuse preset and undo writes', async () => {
-  const writes = [];
-  const offline = new UIPlacementReads(() => {});
-  await offline.connect(hello(OWNER, []), OWNER.hub_scope, async () => getResponse(), async r => { writes.push(r); });
-  assert.equal(await offline.applyPreset('compact'), 'unavailable');
-  assert.equal(await offline.undoProtected(), 'unavailable');
-
-  const readOnly = new UIPlacementReads(() => {});
-  await readOnly.connect(hello(), OWNER.hub_scope, async () => getResponse());
-  assert.equal(await readOnly.applyPreset('compact'), 'unavailable');
-  assert.equal(await readOnly.undoProtected(), 'unavailable');
-  assert.equal(writes.length, 0);
-});
-
-test('scenario A round trip: shadow-clearing batch is tagged and the protected undo is a singleton restore', async () => {
-  let current;
-  const requests = [];
-  const reads = new UIPlacementReads(value => { current = value; });
-  const shadowed = (revision = 'rev-bg', protectedUndo) => {
-    const read = bgRead({
-      revision,
-      baseline: [{ scope: 'global', region_id: PROCESS, entries: [entry(BG, 'hidden')] }],
-      overrides: [{ scope: 'compact', region_id: PROCESS, entries: [entry(BG, 'pinned')] }],
-    });
-    return protectedUndo ? { ...read, protected_undo: protectedUndo } : read;
-  };
-  let serverState = shadowed();
-  const write = async request => {
-    requests.push(request);
-    if (requests.length === 1) {
-      const marker = { revision: 'rev-2', preset_id: 'compact_focus', scopes: ['global', 'compact'] };
-      serverState = shadowed('rev-2', marker);
-      return receipt('rev-2', marker);
-    }
-    serverState = shadowed('rev-3');
-    return receipt('rev-3');
-  };
-  await reads.connect(hello(), OWNER.hub_scope, async () => serverState, write);
-
-  assert.equal(await reads.applyPreset('compact'), 'applied');
-  assert.equal(requests.length, 1);
-  assert.equal(requests[0].preset_id, 'compact_focus');
-  assert.deepEqual(requests[0].operations.map(op => op.op), ['set_visibility', 'clear_override']);
-  assert.equal(current.layout.revision, 'rev-2');
-  assert.equal(current.protectedUndo.preset_id, 'compact_focus');
-
-  assert.equal(await reads.undoProtected(), 'undone');
-  assert.equal(requests.length, 2);
-  assert.deepEqual(requests[1].operations, [{ op: 'undo_grouped_adoption', revision: 'rev-2' }]);
-  assert.equal(requests[1].preset_id, undefined, 'undo never carries the preset id');
-  assert.equal(current.layout.revision, 'rev-3');
-  assert.equal(current.protectedUndo, undefined, 'the consumed marker is cleared');
+  // Unused duplicate preset helpers must stay deleted.
+  const readsSource = readFileSync(new URL('../entry/src/main/ets/core/UIPlacementReads.ts', import.meta.url), 'utf8');
+  assert.equal(readsSource.includes('applyPreset('), false);
+  assert.equal(readsSource.includes('applyPresetPlan('), false);
+  const modelSource = readFileSync(new URL('../entry/src/main/ets/models/ClientModel.ets', import.meta.url), 'utf8');
+  assert.equal(modelSource.includes('applyUIPlacementPresetPlan'), false);
 });

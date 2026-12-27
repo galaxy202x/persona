@@ -6,6 +6,9 @@ import "strings"
 // (--remote), which keeps it off the shared daemon.
 func HasRemoteFlag(argv []string) bool {
 	for _, w := range argv {
+		if w == "--" {
+			break
+		}
 		if w == "--remote" || strings.HasPrefix(w, "--remote=") {
 			return true
 		}
@@ -22,9 +25,12 @@ func OwnProcessFlag(argv []string, remote bool, flags []string) string {
 		return ""
 	}
 	for _, w := range argv {
+		if w == "--" {
+			break
+		}
 		flag, _, _ := strings.Cut(w, "=")
 		for _, f := range flags {
-			if flag == f {
+			if flag == f || (len(f) == 2 && f[0] == '-' && f[1] != '-' && strings.HasPrefix(flag, f)) {
 				return f
 			}
 		}

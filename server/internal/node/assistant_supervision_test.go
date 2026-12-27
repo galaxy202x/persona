@@ -185,13 +185,13 @@ func TestAssistantSupervisionStartupResumeIsolation(t *testing.T) {
 	if f.proc(id) != first || f.proc(id).model.SupervisionInstructions != policy {
 		t.Fatal("frozen conversation altered or restarted supervision policy before compaction")
 	}
-	// After compaction, a role change must not kill active work or send on the old policy; the idle retry applies it before delivery.
+	// After compaction, a follow-up delivery must not kill active work or go in on the old role; the idle retry applies the new one first.
 	f.n.contextCompacted(id)
 	first.mu.Lock()
 	first.busy = true
 	first.mu.Unlock()
 	if _, err := nodeCall(t, f.n, "assistant.send", map[string]any{"session_id": id, "launcher": "claude",
-		"text": "Do not deliver on the old role", "supervision_instructions": ""}); refusalCode(err) != "busy" {
+		"text": "Do not deliver on the old role", "supervision_instructions": "", "message_source": map[string]any{"kind": "supervision"}}); refusalCode(err) != "busy" {
 		t.Fatalf("active role change was not held: %v", err)
 	}
 	if f.proc(id) != first || !first.alive() {
@@ -577,7 +577,7 @@ func TestSupervisionCapableRuntimePolicyLifecycleAndFailClosed(t *testing.T) {
 	if st, ok := n.state.get(sid); !ok || st.SupervisionInstructions != policy {
 		t.Fatalf("persisted supervision policy = %q (ok=%v)", st.SupervisionInstructions, ok)
 	}
-	// After compaction, while busy, a role change (revoking policy) is refused as busy without calling session.send or mutating state.
+	// After compaction, while busy, a follow-up delivery for another role is refused as busy without calling session.send or mutating state.
 	n.contextCompacted(sid)
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
 		{"session_id": sid, "cwd": dir, "status": "working"},
@@ -587,8 +587,8 @@ func TestSupervisionCapableRuntimePolicyLifecycleAndFailClosed(t *testing.T) {
 		"session_id":               sid,
 		"launcher":                 "agy",
 		"cwd":                      dir,
-		"text":                     "Role removed while working",
-		"supervision_instructions": "",
+		"text":                     "Role changed while working",
+		"supervision_instructions": policy + "\nAnother role.", "message_source": map[string]any{"kind": "supervision"},
 	}); refusalCode(err) != "busy" {
 		t.Fatalf("busy role change = %v, want busy", err)
 	}

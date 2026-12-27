@@ -98,6 +98,9 @@ func Configured(env []string) bool {
 // CommandPrefix propagates PERSONA_LAUNCH_EXEC_HOOK (and its optional timeout) from the node process into shell
 // commands typed into agent panes and herdr resume_argv. Empty when disabled.
 func CommandPrefix(q func(string) string) string {
+	if q == nil {
+		return ""
+	}
 	path := Path(nil)
 	if path == "" {
 		return ""

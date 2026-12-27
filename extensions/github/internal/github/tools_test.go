@@ -141,7 +141,7 @@ func TestToolsAreTheFourReadOnesAndTheHiddenSnapshot(t *testing.T) {
 			t.Errorf("%s: %+v", tl.Name, tl)
 		}
 	}
-	if fmt.Sprint(names) != "[github_search github_read github_diff github_checks github_ci_snapshot_v1]" {
+	if fmt.Sprint(names) != "[github_search github_read github_diff github_checks github_review_changes github_ci_snapshot_v1]" {
 		t.Fatalf("%v", names)
 	}
 }

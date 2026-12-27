@@ -703,3 +703,15 @@ func TestBuildDraftContextProvenanceIDFirstFallbackStyleAndPeerLexiconGuard(t *t
 		t.Fatalf("styleSafe=false must omit fallback OwnerStyle while retaining ExtraHistory: %+v", gotUnsafe)
 	}
 }
+
+func TestAdmitTier(t *testing.T) {
+	for _, c := range []struct {
+		rule      string
+		triageOff bool
+		want      string
+	}{{"", false, ""}, {"", true, "fyi"}, {"action", false, "action"}, {"action", true, "action"}, {"noise", true, "noise"}} {
+		if got := AdmitTier(c.rule, c.triageOff); got != c.want {
+			t.Errorf("AdmitTier(%q, %v) = %q, want %q", c.rule, c.triageOff, got, c.want)
+		}
+	}
+}

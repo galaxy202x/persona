@@ -262,6 +262,9 @@ func (s *Store) putEntityOverlayWithWhat(kind, id string, v any, t *Tagging, man
 			// Count the write while metaMu is held: a reader taking the lock next must not see the new file under the
 			// old MutationVersion (notify bumps it again after the unlock).
 			s.bumpMutationVersion()
+			if !exists || entityUpdateAffectsCounts(kind, current, incoming) {
+				s.bumpCountsVersion()
+			}
 		}
 	}
 	if err == nil {

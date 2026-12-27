@@ -58,15 +58,29 @@ func WithDirsBefore(path string, dirs []string) string {
 	return strings.Join(out, string(os.PathListSeparator))
 }
 
-// WithDirsAfter returns PATH with those of dirs it lacks added at its end.
+// WithDirsAfter returns PATH with those of dirs it lacks added at its end, dropping empty segments
+// and deduplicating entries by cleaned path while keeping each directory's earliest position.
 func WithDirsAfter(path string, dirs []string) string {
-	list := filepath.SplitList(path)
-	for _, d := range dirs {
-		if !slices.ContainsFunc(list, func(p string) bool { return p != "" && filepath.Clean(p) == d }) {
-			list = append(list, d)
+	seen := make(map[string]struct{}, len(dirs)+8)
+	var out []string
+	add := func(raw string) {
+		if raw == "" {
+			return
 		}
+		clean := filepath.Clean(raw)
+		if _, ok := seen[clean]; ok {
+			return
+		}
+		seen[clean] = struct{}{}
+		out = append(out, raw)
 	}
-	return strings.Join(list, string(os.PathListSeparator))
+	for _, p := range filepath.SplitList(path) {
+		add(p)
+	}
+	for _, d := range dirs {
+		add(d)
+	}
+	return strings.Join(out, string(os.PathListSeparator))
 }
 
 // NormalizeExtraDirs expands "~/" against home, drops relative or variable-bearing entries, cleans and deduplicates.

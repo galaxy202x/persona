@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/localpath"
 )
 
 const (
@@ -38,7 +40,7 @@ func resolveExistingHome(path string) string {
 	current := filepath.Clean(path)
 	var missing []string
 	for {
-		resolved, err := filepath.EvalSymlinks(current)
+		resolved, err := localpath.EvalPathLinks(current)
 		if err == nil {
 			for i := len(missing) - 1; i >= 0; i-- {
 				resolved = filepath.Join(resolved, missing[i])

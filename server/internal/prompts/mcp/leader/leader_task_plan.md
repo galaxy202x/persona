@@ -63,7 +63,7 @@ Hand part of your own task to workers. Only delegated leaders have this tool. Ea
 {{end}}          "capability": {
             "type": "string",
             "enum": ["readonly", "plan", "workspace", "full"],
-            "description": "capability ceiling"
+            "description": "optional capability ceiling (capped at your own level); omit on routine writable tasks to inherit the global permission tier; workspace narrows to acceptEdits"
           },
 {{if not .CollaborationRoles}}          "launcher": {
             "type": "string",

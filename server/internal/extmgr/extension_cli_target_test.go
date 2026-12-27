@@ -95,6 +95,8 @@ func targetWriteCases() []targetWriteCase {
 		{name: "enable", args: []string{"enable", "example"}, matching: true},
 		{name: "disable", args: []string{"disable", "example"}, matching: true},
 		{name: "sandbox", args: []string{"sandbox", "example", "on"}, matching: true},
+		{name: "write-approval on", args: []string{"write-approval", "example", "on"}, matching: true},
+		{name: "write-approval off", args: []string{"write-approval", "example", "off"}, matching: true},
 		{name: "auth login", args: []string{"auth", "example", "login"}, matching: true},
 		{name: "auth logout", args: []string{"auth", "example", "logout"}, matching: true},
 		{name: "config", args: []string{"config", "example", "a=1"}, matching: true},

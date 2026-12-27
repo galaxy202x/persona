@@ -17,8 +17,8 @@ func TestProgramIdentityAndContribution(t *testing.T) {
 	if p.ID != extensionID {
 		t.Fatalf("program id = %q, want %q", p.ID, extensionID)
 	}
-	if p.Version != extensionVersion {
-		t.Fatalf("version = %q, want %q", p.Version, extensionVersion)
+	if p.Version != version {
+		t.Fatalf("version = %q, want %q", p.Version, version)
 	}
 	if len(p.Manifest) == 0 {
 		t.Fatal("embedded manifest is empty")

@@ -155,6 +155,7 @@ func (h *Manager) storageRoutes(api *http.ServeMux) {
 			next(w, r)
 		}
 	}
+	h.ownerRecordRoutes(api, owner)
 	api.HandleFunc("GET /api/v1/extensions/{id}/-/storage/retained", owner(func(w http.ResponseWriter, r *http.Request) {
 		scope := storage.Scope{PublicID: r.PathValue("id"), Owner: true}
 		backend, err := h.extensions.storageBackend()

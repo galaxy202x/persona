@@ -12,7 +12,7 @@ import time
 import unittest
 
 from persona_migration_fixtures import GO_MAIN, NODE_INSTALL, NODE_QUERY
-from migration_go import fixture_toolchain, server_imports
+from migration_go import _imports, external_requirements, fixture_toolchain, server_imports
 
 ROOT = Path(__file__).resolve().parents[2]
 CONFIG = ROOT / 'scripts/persona_config.py'
@@ -98,18 +98,29 @@ class PersonaMigrationEdgesTests(unittest.TestCase):
             return cls.go_helper
         source = self.base / 'go-helper-source'
         source.mkdir(exist_ok=True)
-        go, directives = fixture_toolchain(
+        go, directives, module, module_cache = fixture_toolchain(
             self.go, ROOT / "server", self.clean_env())
+        identity = [ROOT / 'server/internal/identity' / name
+                    for name in ('paths.go', 'env.go', 'mac_service.go', 'harmony.go')]
+        packages = server_imports(ROOT / "server", identity)
+        sources = list(identity)
+        for package in packages:
+            sources.extend(path for path in (ROOT / "server" / package).glob("*.go")
+                           if not path.name.endswith("_test.go"))
+        imports = {path for source in sources for path in _imports(source.read_text(encoding="utf-8"))}
+        requirements = ''.join(f'require {name} {version}\n'
+                               for name, version in external_requirements(module, imports))
         (source / "go.mod").write_text(
             "module github.com/nwverse/persona/server\n\n"
             + directives
+            + "\n" + requirements
             + "\nrequire github.com/nwverse/persona/sdk/go v0.0.0\n"
             + "replace github.com/nwverse/persona/sdk/go => ./sdk/go\n")
+        shutil.copy2(ROOT / "server/go.sum", source / "go.sum")
         shutil.copytree(ROOT / "sdk/go", source / "sdk/go",
                         ignore=shutil.ignore_patterns("*_test.go"), dirs_exist_ok=True)
-        identity = [ROOT / 'server/internal/identity' / name for name in ('paths.go', 'env.go', 'mac_service.go')]
         # Every server package the identity files reach, so a new import there needs no edit here.
-        for package in server_imports(ROOT / "server", identity):
+        for package in packages:
             shutil.copytree(ROOT / "server" / package, source / package,
                             ignore=shutil.ignore_patterns("*_test.go"), dirs_exist_ok=True)
         for path in identity:
@@ -119,7 +130,7 @@ class PersonaMigrationEdgesTests(unittest.TestCase):
         (source / 'main.go').write_text(GO_MAIN)
         helper = self.base / 'go-helper'
         result = self.run_command([go, 'build', '-buildvcs=false', '-o', str(helper), '.'],
-                                  self.clean_env(GO111MODULE='on', GOWORK='off'),
+                                  self.clean_env(GO111MODULE='on', GOWORK='off', GOMODCACHE=module_cache),
                                   timeout=120, cwd=source)
         self.assertEqual(result.returncode, 0, result.stderr)
         cls.go_helper = helper

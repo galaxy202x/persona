@@ -42,4 +42,12 @@ func TestEntryJSONAndAccessors(t *testing.T) {
 	if len(cids) != 2 || !codexqueue.ContainsClientID(cids, "CID-1") || !codexqueue.ContainsClientID(cids, "cid-2") || codexqueue.ContainsClientID(cids, "") || codexqueue.ContainsClientID(cids, "missing") {
 		t.Fatalf("ExtractSnapshot cids = %v", cids)
 	}
+
+	var snake codexqueue.Entry
+	if err := json.Unmarshal([]byte(`{"id":"q4","client_user_message_id":"  cid-snake  ","input":[{"type":"text","text":"snake"}]}`), &snake); err != nil {
+		t.Fatalf("unmarshal snake: %v", err)
+	}
+	if snake.ClientMsgID() != "cid-snake" {
+		t.Fatalf("snake ClientMsgID = %q, want %q", snake.ClientMsgID(), "cid-snake")
+	}
 }

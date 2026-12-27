@@ -225,6 +225,7 @@
     <string name="assistant_settings_permission_full">フルアクセス</string>
     <string name="assistant_settings_permission_failed">デフォルトの権限を保存できませんでした</string>
     <string name="assistant_settings_permission_unavailable">このアシスタントがデフォルト権限への対応を確認できるまで変更できません。他の設定は引き続き使えます。</string>
+    <string name="assistant_settings_permission_unified_managed_hint">「設定 → 権限」の権限レベルで一元管理されています</string>
     <string name="assistant_health">ヘルスケア</string>
     <string name="assistant_health_title">健康について聞く</string>
     <string name="assistant_health_lead">睡眠、歩数、心拍数、体重、食事について、スマートフォンのヘルスケアデータをもとに答えます。ここでのチャットとメモリはほかのチャットと分けて保存されます。</string>

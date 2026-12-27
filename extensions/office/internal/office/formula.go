@@ -54,11 +54,14 @@ type xbook struct {
 	sheets map[string]*xsheet // by lower-cased name
 	// Range evaluation is opportunistic: leave remaining caches empty for Excel when the shared budget is spent.
 	rangeCells int
+	evalDepth  int
 }
 
 // Large ranges of empty cells must not expand into an unbounded slice; a workbook can contain many ranges too.
 const maxCachedRangeCells = 65536
 const maxCachedWorkbookRangeCells = 262144
+const maxFormulaDepth = 128
+const maxFormulaEvalDepth = 256
 
 // eval is the value of a cell, working its formula out the first time; ok false when it cannot be worked out here.
 func (b *xbook) eval(sh *xsheet, col, row int) (value, bool) {
@@ -78,6 +81,12 @@ func (b *xbook) eval(sh *xsheet, col, row int) (value, bool) {
 		c.v, c.state = errv("#REF!"), 2 // a circular reference
 		return c.v, true
 	}
+	if b.evalDepth >= maxFormulaEvalDepth {
+		c.state = 3
+		return value{}, false
+	}
+	b.evalDepth++
+	defer func() { b.evalDepth-- }()
 	c.state = 1
 	e, err := parseFormula(c.formula)
 	if err != nil {
@@ -527,8 +536,21 @@ func parseFormula(s string) (expr, error) {
 }
 
 type fparser struct {
-	s []rune
-	i int
+	s     []rune
+	i     int
+	depth int
+}
+
+func (p *fparser) enter() error {
+	p.depth++
+	if p.depth > maxFormulaDepth {
+		return errUnsupported
+	}
+	return nil
+}
+
+func (p *fparser) leave() {
+	p.depth--
 }
 
 func (p *fparser) space() {
@@ -539,7 +561,14 @@ func (p *fparser) space() {
 
 func (p *fparser) peek(t string) bool {
 	p.space()
-	return strings.HasPrefix(string(p.s[p.i:]), t)
+	i := p.i
+	for _, r := range t {
+		if i >= len(p.s) || p.s[i] != r {
+			return false
+		}
+		i++
+	}
+	return true
 }
 
 // binary operators by how tightly they bind
@@ -549,6 +578,10 @@ var binOps = []struct {
 }{{"<=", 1}, {">=", 1}, {"<>", 1}, {"=", 1}, {"<", 1}, {">", 1}, {"&", 2}, {"+", 3}, {"-", 3}, {"*", 4}, {"/", 4}, {"^", 5}}
 
 func (p *fparser) expr(min int) (expr, error) {
+	if err := p.enter(); err != nil {
+		return nil, err
+	}
+	defer p.leave()
 	l, err := p.unary()
 	if err != nil {
 		return nil, err
@@ -574,11 +607,19 @@ func (p *fparser) expr(min int) (expr, error) {
 
 func (p *fparser) unary() (expr, error) {
 	if p.peek("-") {
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		p.i++
 		x, err := p.unary()
 		return unaryExpr{op: '-', x: x}, err
 	}
 	if p.peek("+") {
+		if err := p.enter(); err != nil {
+			return nil, err
+		}
+		defer p.leave()
 		p.i++
 		return p.unary()
 	}

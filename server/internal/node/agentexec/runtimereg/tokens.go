@@ -60,7 +60,7 @@ func NewToken[H comparable](host H, tok, origin, launcher, cwd, kind string, too
 		launcher:          launcher,
 		cwd:               cwd,
 		kind:              kind,
-		tools:             tools,
+		tools:             slices.Clone(tools),
 		roomSessionID:     roomSessionID,
 		expectedSessionID: expectedSessionID,
 		allowTransition:   allowTransition,
@@ -70,53 +70,124 @@ func NewToken[H comparable](host H, tok, origin, launcher, cwd, kind string, too
 }
 
 // Epoch returns the revocation epoch captured at begin.
-func (t *token[H]) Epoch() uint64 { return t.epoch }
+func (t *token[H]) Epoch() uint64 {
+	if t == nil {
+		return 0
+	}
+	return t.epoch
+}
 
 // SetAborted marks the token aborted (the node's white-box persist hook).
-func (t *token[H]) SetAborted(v bool) { t.aborted = v }
+func (t *token[H]) SetAborted(v bool) {
+	if t == nil {
+		return
+	}
+	t.aborted = v
+}
 
 // AttestedSession returns the session id recorded after attestation.
-func (t *token[H]) AttestedSession() string { return t.attestedSessionID }
+func (t *token[H]) AttestedSession() string {
+	if t == nil {
+		return ""
+	}
+	return t.attestedSessionID
+}
 
 // ExpectedSession returns the bound session id.
-func (t *token[H]) ExpectedSession() string { return t.expectedSessionID }
+func (t *token[H]) ExpectedSession() string {
+	if t == nil {
+		return ""
+	}
+	return t.expectedSessionID
+}
 
 // Host returns the owning connection identity.
-func (t *token[H]) Host() H { return t.host }
+func (t *token[H]) Host() H {
+	var zero H
+	if t == nil {
+		return zero
+	}
+	return t.host
+}
 
 // Launcher returns the launcher captured at begin.
-func (t *token[H]) Launcher() string { return t.launcher }
+func (t *token[H]) Launcher() string {
+	if t == nil {
+		return ""
+	}
+	return t.launcher
+}
 
 // Cwd returns the working directory captured at begin.
-func (t *token[H]) Cwd() string { return t.cwd }
+func (t *token[H]) Cwd() string {
+	if t == nil {
+		return ""
+	}
+	return t.cwd
+}
 
 // Kind returns the guest kind.
-func (t *token[H]) Kind() string { return t.kind }
+func (t *token[H]) Kind() string {
+	if t == nil {
+		return ""
+	}
+	return t.kind
+}
 
-// Tools returns the canonical guest tool allowlist.
-func (t *token[H]) Tools() []string { return t.tools }
+// Tools returns a copy of the canonical guest tool allowlist.
+func (t *token[H]) Tools() []string {
+	if t == nil {
+		return nil
+	}
+	return slices.Clone(t.tools)
+}
 
 // RoomSession returns the provisional guest room session id.
-func (t *token[H]) RoomSession() string { return t.roomSessionID }
+func (t *token[H]) RoomSession() string {
+	if t == nil {
+		return ""
+	}
+	return t.roomSessionID
+}
 
 // AllowTransition reports whether the token permits an origin transition.
-func (t *token[H]) AllowTransition() bool { return t.allowTransition }
+func (t *token[H]) AllowTransition() bool {
+	if t == nil {
+		return false
+	}
+	return t.allowTransition
+}
 
 // AbortFlag returns a pointer to the abort flag for the bind fence.
-func (t *token[H]) AbortFlag() *bool { return &t.aborted }
+func (t *token[H]) AbortFlag() *bool {
+	if t == nil {
+		return nil
+	}
+	return &t.aborted
+}
 
 // SetVisitorBinding installs the confirmation required before the new worker may run.
-func (t *token[H]) SetVisitorBinding(confirm func(string) error) { t.confirmVisitor = confirm }
+func (t *token[H]) SetVisitorBinding(confirm func(string) error) {
+	if t == nil {
+		return
+	}
+	t.confirmVisitor = confirm
+}
 
 func (t *token[H]) ConfirmVisitor(id string) error {
-	if t.confirmVisitor != nil {
+	if t != nil && t.confirmVisitor != nil {
 		return t.confirmVisitor(id)
 	}
 	return nil
 }
 
 // SetKnownBefore records the session ids already known on the node before a fresh start.
-func (t *token[H]) SetKnownBefore(before map[string]bool) { t.knownBefore = before }
+func (t *token[H]) SetKnownBefore(before map[string]bool) {
+	if t == nil {
+		return
+	}
+	t.knownBefore = before
+}
 
 // KnownBefore reports whether sid was already known on the node before this start began.
 func (t *token[H]) KnownBefore(sid string) bool { return t != nil && t.knownBefore[sid] }
@@ -155,14 +226,26 @@ func Begin[H comparable](tokens map[string]*PendingToken[H], rec *PendingToken[H
 		for len(tokens) >= maxPendingStarts {
 			var oldestTok string
 			var oldestAt time.Time
+			var oldestNil bool
 			for k, v := range tokens {
-				if v == nil || oldestTok == "" || v.expiresAt.Before(oldestAt) {
-					oldestTok = k
+				if oldestTok == "" {
+					oldestTok, oldestNil = k, v == nil
 					if v != nil {
 						oldestAt = v.expiresAt
-					} else {
-						oldestAt = time.Time{}
 					}
+					continue
+				}
+				if v == nil {
+					if !oldestNil || k < oldestTok {
+						oldestTok, oldestNil, oldestAt = k, true, time.Time{}
+					}
+					continue
+				}
+				if oldestNil {
+					continue
+				}
+				if v.expiresAt.Before(oldestAt) || (v.expiresAt.Equal(oldestAt) && k < oldestTok) {
+					oldestTok, oldestAt = k, v.expiresAt
 				}
 			}
 			if oldestTok == "" {
@@ -318,7 +401,7 @@ func AttestedSession[H comparable](rec *PendingToken[H]) (string, bool) {
 // hostMatch receives the record and returns whether its connection is the
 // revoked one.
 func RevokeForSession[H comparable](tokens map[string]*PendingToken[H], sessionID string, hostMatch func(*PendingToken[H]) bool) {
-	if sessionID == "" {
+	if sessionID == "" || hostMatch == nil {
 		return
 	}
 	for tok, rec := range tokens {

@@ -12,14 +12,38 @@ import (
 
 const assistantShellPATHMarker = "# Persona managed command path, after the Claude shell snapshot."
 
+// CategoriesFileEnv names the file an Assistant process's Bash commands read PERSONA_CATEGORIES from as each one
+// starts, so the node can change the categories of a process it must not restart (node/categories_env.go).
+const CategoriesFileEnv = "PERSONA_CATEGORIES_FILE"
+
+// assistantCategoriesBlock is constant, so it is written once however often the process changes. It fails closed: a
+// file that is missing or cannot be read leaves the categories unknown.
+const assistantCategoriesBlock = "\n# Persona managed information categories, read as each command starts.\n" +
+	"if [ -n \"${PERSONA_CATEGORIES_FILE:-}\" ]; then\n" +
+	"  if { IFS= read -r PERSONA_CATEGORIES < \"$PERSONA_CATEGORIES_FILE\"; } 2>/dev/null; then\n" +
+	"    export PERSONA_CATEGORIES\n" +
+	"  else\n" +
+	"    unset PERSONA_CATEGORIES\n" +
+	"  fi\n" +
+	"fi\n"
+
+// liveCategoriesFile is the file the Bash commands of this Assistant process read their categories from, for a hook
+// whose persistAssistantShellPATH succeeded; "" when they do not.
+func liveCategoriesFile(getenv func(string) string) string {
+	if runtime.GOOS == "windows" || getenv("PERSONA_ASSISTANT") != "1" || getenv("PERSONA_ASSISTANT_BIN") == "" || getenv("CLAUDE_ENV_FILE") == "" {
+		return ""
+	}
+	return getenv(CategoriesFileEnv)
+}
+
 // persistAssistantShellPATH runs only in the managed Assistant's SessionStart hook.
 // Claude sources its hook env file after restoring the Bash shell snapshot.
-// Persist only the directory for command gates and connectors.
+// Persist the directory for command gates and connectors, and the constant block
+// that reads the information categories when the process has a file for them.
 //
 // Claude runs this hook on every resume, and older versions appended the block on
 // each run. The file becomes part of every Bash command's argv, so unbounded copies
-// eventually make the session fail with E2BIG. Keep exactly one block for this bin
-// directory, preserve every other byte, and serialize concurrent hook runs with a
+// eventually make the session fail with E2BIG. Keep exactly one copy of each block, preserve every other byte, and serialize concurrent hook runs with a
 // lock file that survives atomic replacement of the env file itself.
 func persistAssistantShellPATH(input []byte, getenv func(string) string) error {
 	var event struct {
@@ -35,14 +59,17 @@ func persistAssistantShellPATH(input []byte, getenv func(string) string) error {
 	if !filepath.IsAbs(bin) || !filepath.IsAbs(envFile) {
 		return errors.New("managed Assistant shell environment is unavailable")
 	}
-	block := assistantShellPATHBlock(bin)
+	blocks := [][]byte{assistantShellPATHBlock(bin)}
+	if getenv(CategoriesFileEnv) != "" {
+		blocks = append(blocks, []byte(assistantCategoriesBlock))
+	}
 
-	// Fast path for the normal case: one block already present. It needs no lock
+	// Fast path for the normal case: each block already present once. It needs no lock
 	// and no directory write, so a read-only directory with a usable env file keeps working.
 	if info, existing, err := readAssistantShellEnv(envFile); err != nil {
 		return err
 	} else if info != nil {
-		if merged, found := mergeAssistantShellPATH(existing, block); found && bytes.Equal(existing, merged) {
+		if bytes.Equal(existing, mergeAssistantShellBlocks(existing, blocks)) {
 			return nil
 		}
 	}
@@ -59,10 +86,7 @@ func persistAssistantShellPATH(input []byte, getenv func(string) string) error {
 	if err != nil {
 		return err
 	}
-	merged, found := mergeAssistantShellPATH(existing, block)
-	if !found {
-		merged = append(existing, block...)
-	}
+	merged := mergeAssistantShellBlocks(existing, blocks)
 	if info != nil && bytes.Equal(existing, merged) {
 		return nil
 	}
@@ -99,6 +123,18 @@ func assistantShellPATHBlock(bin string) []byte {
 		"if [ \"${PATH%%:*}\" != " + quoted + " ]; then\n" +
 		"  export PATH=" + quoted + "${PATH:+:\"$PATH\"}\n" +
 		"fi\n")
+}
+
+// mergeAssistantShellBlocks returns existing with exactly one copy of each block, a missing one appended.
+func mergeAssistantShellBlocks(existing []byte, blocks [][]byte) []byte {
+	for _, block := range blocks {
+		merged, found := mergeAssistantShellPATH(existing, block)
+		if !found {
+			merged = append(merged, block...)
+		}
+		existing = merged
+	}
+	return existing
 }
 
 // mergeAssistantShellPATH keeps the first exact copy of block and drops later ones,

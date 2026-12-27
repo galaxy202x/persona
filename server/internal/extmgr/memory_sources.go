@@ -11,12 +11,12 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/memoryrpc"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -62,9 +62,9 @@ type MemorySourceRead struct {
 
 // The bounds of one page as memory.schema.json states them: a page's own fields beyond them fail the answer.
 const (
-	memoryPageEntriesMost  = 500
-	memoryAfterMost        = 512
-	memorySourceCacheFresh = time.Minute
+	memoryPageEntriesMost  = memoryrpc.PageEntriesMost
+	memoryAfterMost        = memoryrpc.AfterMost
+	memorySourceCacheFresh = memoryrpc.SourceCacheFresh
 )
 
 // memoryChangedEvent is the optional JSON payload carried by a memory extension's
@@ -84,19 +84,22 @@ type memorySourceKey struct {
 }
 
 type memorySourceState struct {
-	runtime  *hubExtension
-	procGen  uint64
-	lastGen  uint64
-	dirty    bool
-	dirtySeq uint64
-	cached   MemorySourceRead
-	cachedAt time.Time
-	cachedOK bool
+	runtime     *hubExtension
+	procGen     uint64
+	lastGen     uint64
+	dirty       bool
+	dirtySeq    uint64
+	dirtyReason string
+	lastFailed  bool
+	cached      MemorySourceRead
+	cachedAt    time.Time
+	cachedOK    bool
 }
 
 type memorySourcesTracker struct {
 	mu              sync.Mutex
 	entries         map[memorySourceKey]*memorySourceState
+	reconfigured    map[memorySourceKey]bool
 	targetedPending bool
 	now             func() time.Time
 	caller          func(extension string) memoryCaller
@@ -130,6 +133,10 @@ func (t *memorySourcesTracker) dropExtension(ids ...string) {
 	for key := range t.entries {
 		if slices.Contains(ids, key.extension) {
 			delete(t.entries, key)
+			if t.reconfigured == nil {
+				t.reconfigured = map[memorySourceKey]bool{}
+			}
+			t.reconfigured[key] = true
 		}
 	}
 	t.mu.Unlock()
@@ -146,6 +153,7 @@ func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySource
 	}
 	changed := false
 	for _, key := range keys {
+		restarted := false
 		st := t.entries[key]
 		if st == nil {
 			st = &memorySourceState{runtime: hp, procGen: procGen}
@@ -157,6 +165,7 @@ func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySource
 			st.procGen = procGen
 			st.lastGen = 0
 			st.cachedOK = false
+			restarted = true
 		}
 		if dataGen > 0 {
 			if dataGen <= st.lastGen {
@@ -167,6 +176,37 @@ func (t *memorySourcesTracker) markChanged(hp *hubExtension, keys []memorySource
 		st.dirty = true
 		st.dirtySeq++
 		st.cachedOK = false
+		st.lastFailed = false
+		st.dirtyReason = memoryrpc.ChangedDirtyReason(restarted, dataGen)
+		changed = true
+	}
+	if changed {
+		t.targetedPending = true
+	}
+	return changed
+}
+
+func (t *memorySourcesTracker) markProcessUp(hp *hubExtension, keys []memorySourceKey) bool {
+	procGen := t.procGeneration(hp)
+	if procGen == 0 {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	changed := false
+	for _, key := range keys {
+		st := t.entries[key]
+		if st == nil || (st.runtime == hp && st.procGen == procGen) {
+			continue
+		}
+		if st.runtime == hp && st.procGen == 0 && !st.cachedOK && !st.lastFailed {
+			st.procGen = procGen
+			continue
+		}
+		st.runtime, st.procGen, st.lastGen = hp, procGen, 0
+		st.cachedOK, st.lastFailed, st.dirty = false, false, true
+		st.dirtySeq++
+		st.dirtyReason = memoryrpc.PullReasonPluginRestart
 		changed = true
 	}
 	if changed {
@@ -183,33 +223,41 @@ func (t *memorySourcesTracker) takeTargeted() bool {
 	return targeted
 }
 
-func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, targeted, scene bool, now time.Time) (cached MemorySourceRead, reuse bool, seq uint64, procGen uint64) {
+func (t *memorySourcesTracker) beginRead(key memorySourceKey, hp *hubExtension, targeted, scene bool, now time.Time) (cached MemorySourceRead, reuse bool, seq uint64, procGen uint64, reason string) {
 	procGen = t.procGeneration(hp)
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	restarted, reconfigured := false, false
 	st := t.entries[key]
-	if st == nil {
+	if scene {
+		if st == nil {
+			return MemorySourceRead{}, false, 0, procGen, memoryrpc.ResolvePullReason(false, false, false, t.reconfigured[key], false, "", time.Time{}, now, memoryrpc.SourceFreshWindow(true))
+		}
+		if st.runtime != hp || st.procGen != procGen {
+			return MemorySourceRead{}, false, st.dirtySeq, procGen, memoryrpc.PullReasonPluginRestart
+		}
+	} else if st == nil {
 		st = &memorySourceState{runtime: hp, procGen: procGen}
 		if t.entries == nil {
 			t.entries = map[memorySourceKey]*memorySourceState{}
 		}
 		t.entries[key] = st
+		if t.reconfigured[key] {
+			reconfigured = true
+			delete(t.reconfigured, key)
+		}
 	} else if st.runtime != hp || st.procGen != procGen {
-		st.runtime = hp
-		st.procGen = procGen
-		st.lastGen = 0
-		st.cachedOK = false
+		st.runtime, st.procGen, st.lastGen = hp, procGen, 0
+		st.cachedOK, st.lastFailed, restarted = false, false, true
 	}
 	// A short scene request can borrow the last good pool across the
-	// refresh boundary, but never past the hub's stale-data limit.
-	fresh := memorySourceCacheFresh
-	if scene {
-		fresh = 15 * time.Minute
+	// 15m refresh boundary, up to 2*memorySourceCacheFresh (30m) on the same day.
+	fresh := memoryrpc.SourceFreshWindow(scene)
+	if memoryrpc.CanReuseSourceCache(targeted, st.dirty, st.cachedOK, st.cachedAt, now, fresh) {
+		return cloneMemorySourceRead(st.cached), true, st.dirtySeq, procGen, ""
 	}
-	if targeted && !st.dirty && st.cachedOK && now.Sub(st.cachedAt) < fresh {
-		return cloneMemorySourceRead(st.cached), true, st.dirtySeq, procGen
-	}
-	return MemorySourceRead{}, false, st.dirtySeq, procGen
+	reason = memoryrpc.ResolvePullReason(restarted, st.dirty, st.lastFailed, reconfigured, st.cachedOK, st.dirtyReason, st.cachedAt, now, fresh)
+	return MemorySourceRead{}, false, st.dirtySeq, procGen, reason
 }
 
 func (t *memorySourcesTracker) finishRead(key memorySourceKey, hp *hubExtension, seq, procGen uint64, read MemorySourceRead, now time.Time) {
@@ -217,17 +265,19 @@ func (t *memorySourcesTracker) finishRead(key memorySourceKey, hp *hubExtension,
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.entries[key]
-	if st == nil || st.runtime != hp || st.procGen != procGen || curProcGen != procGen || st.dirtySeq != seq {
+	initialReady := st != nil && memoryrpc.InitialProcReady(procGen, st.procGen, curProcGen)
+	if st == nil || st.runtime != hp || st.dirtySeq != seq || (!(st.procGen == procGen && curProcGen == procGen) && !initialReady) {
 		return
 	}
 	if read.Err != nil {
-		st.cachedOK = false
+		st.cachedOK, st.lastFailed = false, true
 		return
 	}
-	st.dirty = false
-	st.cached = cloneMemorySourceRead(read)
-	st.cachedAt = now
-	st.cachedOK = true
+	if initialReady {
+		st.procGen = curProcGen
+	}
+	st.dirty, st.dirtyReason, st.lastFailed = false, "", false
+	st.cached, st.cachedAt, st.cachedOK = cloneMemorySourceRead(read), now, true
 }
 
 func cloneMemorySourceRead(r MemorySourceRead) MemorySourceRead {
@@ -326,6 +376,21 @@ func (ps *extensions) memoryChanged(hp *hubExtension, p *extension.Extension, pa
 	}
 }
 
+func (ps *extensions) memorySourceUp(hp *hubExtension, p *extension.Extension) {
+	if ps == nil || hp == nil || p == nil || ps.get(p.Record.ID) != hp || !sameExtensionRevision(ps.reg.SnapshotExact(p.Record.ID), p) || !extension.DeclaresMemorySources(p) {
+		return
+	}
+	var keys []memorySourceKey
+	for _, src := range ps.reg.MemorySources() {
+		if src.On && src.Extension == p.Record.ID {
+			keys = append(keys, memorySourceKey{extension: src.Extension, contribution: src.Contribution})
+		}
+	}
+	if len(keys) > 0 && ps.memory.markProcessUp(hp, keys) && ps.h != nil {
+		ps.h.notifyMemorySourcesChanged(ps.runtimeContext(nil))
+	}
+}
+
 // errMemoryNotStarted is the one read before the extensions have started: nothing can be told yet, so the caller asks
 // again soon rather than keeping "no memory sources".
 var errMemoryNotStarted = errors.New("the extensions have not started")
@@ -368,7 +433,7 @@ func (h *Manager) memoryReads(ctx context.Context, b MemoryReadBounds, scene *wi
 		} else if hp != nil && hp.proc != nil {
 			caller = hp.proc
 		}
-		cached, reuse, seq, procGen := ps.memory.beginRead(key, hp, targeted, scene != nil, now)
+		cached, reuse, seq, procGen, reason := ps.memory.beginRead(key, hp, targeted, scene != nil, now)
 		r := MemorySourceRead{Extension: src.Extension, Contribution: src.Contribution, Name: src.ExtensionName}
 		// Only process hosts negotiate scene support per generation.
 		// Other callers keep the original unfiltered request.
@@ -382,13 +447,18 @@ func (h *Manager) memoryReads(ctx context.Context, b MemoryReadBounds, scene *wi
 			out = append(out, cached)
 			continue
 		}
+		end := ps.memory.clock()
 		if caller == nil {
 			r.Err = errors.New("its program does not run")
 		} else {
-			r.Pages, r.Err = readMemoryPagesCollect(ctx, caller, src.Contribution, b, &r.Drops)
+			start := end
+			var pagesRead int
+			r.Pages, pagesRead, r.Err = readMemoryQueryCounted(ctx, caller, &wire.MemoryEntriesParams{Contribution: src.Contribution}, b, &r.Drops)
+			end = ps.memory.clock()
+			ps.logf("%s", memoryrpc.FormatFullPullLog(src.Extension, src.Contribution, reason, end.Sub(start), pagesRead, r.Err == nil))
 		}
 		if scene == nil {
-			ps.memory.finishRead(key, hp, seq, procGen, r, ps.memory.clock())
+			ps.memory.finishRead(key, hp, seq, procGen, r, end)
 		}
 		if r.Err != nil {
 			r.Pages = nil
@@ -408,7 +478,7 @@ func (t *memorySourcesTracker) readScene(ctx context.Context, hp *hubExtension, 
 	if old := hp.legacyMemoryGeneration.Load(); old != nil && *old == gen {
 		return false
 	}
-	p.Contribution = r.Contribution
+	memoryrpc.PrepareSceneParams(&p, r.Contribution)
 	r.Pages, r.Err = readMemoryQuery(ctx, caller, &p, b, &r.Drops)
 	if t.procGeneration(hp) != gen {
 		r.Pages = nil
@@ -448,6 +518,11 @@ func readMemoryPagesCollect(ctx context.Context, proc memoryCaller, contribution
 }
 
 func readMemoryQuery(ctx context.Context, proc memoryCaller, p *wire.MemoryEntriesParams, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, error) {
+	pages, _, err := readMemoryQueryCounted(ctx, proc, p, b, drops)
+	return pages, err
+}
+
+func readMemoryQueryCounted(ctx context.Context, proc memoryCaller, p *wire.MemoryEntriesParams, b MemoryReadBounds, drops *map[string]int) ([]wire.MemoryEntriesResult, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.ReadTimeout)
 	defer cancel()
 	var pages []wire.MemoryEntriesResult
@@ -455,26 +530,26 @@ func readMemoryQuery(ctx context.Context, proc memoryCaller, p *wire.MemoryEntri
 	after, total := "", 0
 	for {
 		if err := ctx.Err(); err != nil {
-			return nil, fmt.Errorf("incomplete memory read: %w", err)
+			return nil, len(pages), fmt.Errorf("incomplete memory read: %w", err)
 		}
 		p.Limit, p.After = b.PageLimit, after
 		page, size, err := memoryPage(ctx, proc, *p, b, drops)
 		if err != nil {
-			return nil, err
+			return nil, len(pages), err
 		}
 		total += size
 		if total > b.TotalMost {
-			return nil, fmt.Errorf("incomplete memory read: answers over %d bytes", b.TotalMost)
+			return nil, len(pages), fmt.Errorf("incomplete memory read: answers over %d bytes", b.TotalMost)
 		}
 		pages = append(pages, page)
 		if !page.HasMore || page.After == "" {
-			return pages, nil
+			return pages, len(pages), nil
 		}
 		if b.MaxPages > 0 && len(pages) >= b.MaxPages {
-			return nil, fmt.Errorf("incomplete memory read: over %d pages", b.MaxPages)
+			return nil, len(pages), fmt.Errorf("incomplete memory read: over %d pages", b.MaxPages)
 		}
 		if sent[page.After] {
-			return nil, errors.New("incomplete memory read: repeated cursor")
+			return nil, len(pages), errors.New("incomplete memory read: repeated cursor")
 		}
 		sent[page.After] = true
 		after = page.After
@@ -502,114 +577,24 @@ func memoryPage(ctx context.Context, proc memoryCaller, params wire.MemoryEntrie
 	return page, len(raw), err
 }
 
-// memoryPageShape is a page's own fields, each told missing from wrong.
-type memoryPageShape struct {
-	Entries *[]json.RawMessage `json:"entries"`
-	Tagged  *bool              `json:"tagged"`
-	HasMore *bool              `json:"has_more"`
-	After   *string            `json:"after"`
-	// StandingBytes is the budget the program wants for its standing entries; the assistant caps it.
-	StandingBytes *int64 `json:"standing_bytes"`
-}
-
 // memoryPageOf is raw as a page: refused whole when it is over most bytes or its own fields (entries as an array of at
 // most 500, tagged, has_more, after of at most 512 characters, standing_bytes of at least 0) do not hold to the schema. An entry that is not an
 // entry object is dropped alone; memoryExtensionBatchOf (the assistant's) checks the rest of each entry's rules.
 func memoryPageOf(raw json.RawMessage, most int) (wire.MemoryEntriesResult, error) {
-	return memoryPageOfCollect(raw, most, nil)
+	return memoryrpc.DecodePage(raw, most, nil)
 }
 
 // memoryPageOfCollect is memoryPageOf plus aggregate counters for applicability
 // blocks whose JSON shape cannot decode. The blocks are first taken as raw
 // messages, so one wrong-typed dimension never fails the entry's outer decode.
 func memoryPageOfCollect(raw json.RawMessage, most int, drops *map[string]int) (wire.MemoryEntriesResult, error) {
-	if len(raw) > most {
-		return wire.MemoryEntriesResult{}, fmt.Errorf("an answer of %d bytes, over %d", len(raw), most)
-	}
-	var shape memoryPageShape
-	if err := json.Unmarshal(raw, &shape); err != nil {
-		return wire.MemoryEntriesResult{}, errors.New("an answer that is not a page")
-	}
-	switch {
-	case shape.Entries == nil:
-		return wire.MemoryEntriesResult{}, errors.New("a page without its entries")
-	case shape.Tagged == nil || shape.HasMore == nil:
-		return wire.MemoryEntriesResult{}, errors.New("a page without tagged or has_more")
-	case len(*shape.Entries) > memoryPageEntriesMost:
-		return wire.MemoryEntriesResult{}, fmt.Errorf("a page of %d entries, over %d", len(*shape.Entries), memoryPageEntriesMost)
-	case shape.After != nil && utf8.RuneCountInString(*shape.After) > memoryAfterMost:
-		return wire.MemoryEntriesResult{}, fmt.Errorf("a cursor over %d characters", memoryAfterMost)
-	case shape.StandingBytes != nil && *shape.StandingBytes < 0:
-		return wire.MemoryEntriesResult{}, errors.New("a negative standing_bytes")
-	}
-	page := wire.MemoryEntriesResult{Tagged: *shape.Tagged, HasMore: *shape.HasMore, Entries: make([]wire.MemoryEntry, 0, len(*shape.Entries))}
-	if shape.After != nil {
-		page.After = *shape.After
-	}
-	if shape.StandingBytes != nil {
-		// Past any budget the assistant allows: kept at its cap there (memoryExtensionStandingMost), never wrapped.
-		page.StandingBytes = int(min(*shape.StandingBytes, 1<<30))
-	}
-	for _, e := range *shape.Entries {
-		var rawEntry memoryEntryJSON
-		if json.Unmarshal(e, &rawEntry) != nil {
-			continue
-		}
-		w := wire.MemoryEntry(rawEntry.memoryEntryWithoutTriple)
-		decodeMemoryDimension(rawEntry.Where, &w.Where, drops, "where")
-		decodeMemoryDimension(rawEntry.Who, &w.Who, drops, "who")
-		decodeMemoryDimension(rawEntry.When, &w.When, drops, "when")
-		page.Entries = append(page.Entries, w)
-	}
-	return page, nil
-}
-
-// memoryEntryWithoutTriple is a fresh defined type so it carries no methods;
-// the outer struct's raw where/who/when fields shadow the typed ones.
-type memoryEntryWithoutTriple wire.MemoryEntry
-
-type memoryEntryJSON struct {
-	memoryEntryWithoutTriple
-	Where json.RawMessage `json:"where"`
-	Who   json.RawMessage `json:"who"`
-	When  json.RawMessage `json:"when"`
-}
-
-// decodeMemoryDimension decodes one optional block on its own. A wrong JSON
-// type nulls only that dimension and counts it; the rest of the entry survives.
-func decodeMemoryDimension[T any](raw json.RawMessage, dst **T, drops *map[string]int, dimension string) {
-	if len(raw) == 0 {
-		return
-	}
-	if err := json.Unmarshal(raw, dst); err != nil {
-		*dst = nil
-		memoryDimensionDrop(drops, dimension, "json_type")
-	}
-}
-
-func memoryDimensionDrop(drops *map[string]int, dimension, reason string) {
-	if drops == nil {
-		return
-	}
-	if *drops == nil {
-		*drops = map[string]int{}
-	}
-	(*drops)[dimension+"/"+reason]++
+	return memoryrpc.DecodePage(raw, most, drops)
 }
 
 // memoryDropsSummary renders sorted "dimension/reason=count" pairs for one log
 // line. It contains no entry ids or text.
 func memoryDropsSummary(drops map[string]int) string {
-	keys := make([]string, 0, len(drops))
-	for key := range drops {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, fmt.Sprintf("%s=%d", key, drops[key]))
-	}
-	return strings.Join(parts, " ")
+	return memoryrpc.FormatDropsSummary(drops)
 }
 
 // memoryConnector says whether connector c is an extension's that declares memory_sources: the extension that runs it

@@ -36,6 +36,7 @@ var testName = regexp.MustCompile(`^(?:Test|Example|Fuzz)\w*$`)
 // the CPUs, at least six and at most twelve, as scripts/test/go_partitions.py splits this package (#26368). The tests
 // mostly wait on processes and timers: on an 18-CPU Mac six took 265–281 s, four 399–460 s and one 1,100–1,500 s;
 // on the test machine pinned to 16 CPUs six took 321 s and twelve 200 s. Fewer than two runs in this process.
+// PERSONA_GO_TEST_PARTITIONS_MAX, the cap scripts/test/go_partitions.py takes too, bounds the default count.
 func testPartitions() int {
 	if n, err := strconv.Atoi(os.Getenv("NODE_TEST_PARTITIONS")); err == nil {
 		return n
@@ -45,11 +46,32 @@ func testPartitions() int {
 	if n, err := strconv.Atoi(os.Getenv("GO_PARTITION_CPUS")); err == nil && n > 0 {
 		cpus = n
 	}
-	return partitionCount(cpus)
+	count := partitionCount(cpus)
+	if n, err := strconv.Atoi(os.Getenv("PERSONA_GO_TEST_PARTITIONS_MAX")); err == nil && n > 0 {
+		return min(count, n)
+	}
+	return count
 }
 
 func partitionCount(cpus int) int {
 	return max(6, min(12, cpus))
+}
+
+// maxRunPattern keeps a partition's -run list below Linux's 128 KiB limit for one argument, as MAX_PATTERN does in
+// scripts/test/go_partitions.py.
+const maxRunPattern = 100_000
+
+// fewestPartitions is the fewest partitions whose -run lists each fit in one argument.
+func fewestPartitions(names []string) int {
+	for parts := 1; ; parts++ {
+		sizes := make([]int, parts)
+		for i, name := range names {
+			sizes[i%parts] += len(name) + 1
+		}
+		if parts >= len(names) || slices.Max(sizes) <= maxRunPattern {
+			return parts
+		}
+	}
 }
 
 // TestPartitionDefaultMatchesCI keeps the plain run and scripts/test/go_partitions.py's node partitions aligned:
@@ -62,6 +84,7 @@ func TestPartitionDefaultMatchesCI(t *testing.T) {
 	}
 	t.Setenv("NODE_TEST_PARTITIONS", "")
 	t.Setenv("GO_PARTITION_CPUS", "")
+	t.Setenv("PERSONA_GO_TEST_PARTITIONS_MAX", "")
 	if got := testPartitions(); got != partitionCount(runtime.NumCPU()) {
 		t.Fatalf("default partitions = %d, want %d", got, partitionCount(runtime.NumCPU()))
 	}
@@ -74,6 +97,41 @@ func TestPartitionDefaultMatchesCI(t *testing.T) {
 		if got := testPartitions(); got != int(count[0]-'0') {
 			t.Fatalf("NODE_TEST_PARTITIONS=%s gave %d", count, got)
 		}
+	}
+}
+
+// The host's cap lowers the default count and never raises it; a NODE_TEST_PARTITIONS set on purpose wins over it.
+func TestPartitionCapBoundsTheDefault(t *testing.T) {
+	t.Setenv("GO_PARTITION_CPUS", "")
+	byCPUs := partitionCount(runtime.NumCPU())
+	for _, tc := range []struct {
+		partitions, limit string
+		want              int
+	}{
+		{"", "1", 1}, {"", "2", 2}, {"", "64", byCPUs},
+		{"", "0", byCPUs}, {"", "-1", byCPUs}, {"", "two", byCPUs},
+		{"5", "2", 5},
+	} {
+		t.Setenv("NODE_TEST_PARTITIONS", tc.partitions)
+		t.Setenv("PERSONA_GO_TEST_PARTITIONS_MAX", tc.limit)
+		if got := testPartitions(); got != tc.want {
+			t.Errorf("NODE_TEST_PARTITIONS=%q PERSONA_GO_TEST_PARTITIONS_MAX=%q: partitions = %d, want %d",
+				tc.partitions, tc.limit, got, tc.want)
+		}
+	}
+}
+
+// A low cap still leaves enough partitions for every -run list to fit in one argument.
+func TestPartitionPatternsFitOneArgument(t *testing.T) {
+	if got := fewestPartitions([]string{"TestA", "TestB"}); got != 1 {
+		t.Fatalf("two short names need %d partitions, want 1", got)
+	}
+	names := make([]string, 5000)
+	for i := range names {
+		names[i] = fmt.Sprintf("Test%046d", i) // 50 bytes and a separator each: 255,000 in all
+	}
+	if got := fewestPartitions(names); got != 3 {
+		t.Fatalf("255,000 bytes of names need %d partitions, want 3", got)
 	}
 }
 
@@ -92,7 +150,11 @@ func runPartitioned() (code int, ran bool) {
 		return 0, false
 	}
 	names, err := listedTests(self)
-	if err != nil || len(names) < parts {
+	if err != nil {
+		return 0, false
+	}
+	parts = max(parts, fewestPartitions(names))
+	if len(names) < parts {
 		return 0, false
 	}
 	logFile := testFlag("test.testlogfile")

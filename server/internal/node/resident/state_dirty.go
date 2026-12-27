@@ -129,7 +129,9 @@ func (s *StateDirty) RecordFoundClaudeDirs(dirs []string) {
 			continue
 		}
 		if len(s.dirs) >= maxFoundDirs {
-			s.dirs = s.dirs[1:]
+			copy(s.dirs, s.dirs[1:])
+			s.dirs[len(s.dirs)-1] = d
+			continue
 		}
 		s.dirs = append(s.dirs, d)
 	}

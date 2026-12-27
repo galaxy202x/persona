@@ -21,7 +21,7 @@
       "waits_on": []
     },
     "todos_needs_you": {
-      "rule": "N: the to-dos in Needs you, each once, quiet ones and Can wait left out, a step with its parent (TodoCounts.needs_you).",
+      "rule": "N: the to-dos in Needs you, each once, quiet and recheck-only rows left out, a step with its parent (TodoCounts.needs_you).",
       "pinned_by": "spec/fixtures/todo-counts",
       "producer": {"file": "server/internal/assistant/fleetcount/fleetcountadapt/view.go", "symbol": "Fleet.View"},
       "waits_on": []
@@ -403,11 +403,15 @@
       "shown_on": "the sidebar's To-dos row",
       "count": ["todos_needs_you"],
       "scope": "assistant",
-      "code": [{"file": "web/src/lib/todo-triage.ts", "symbol": "ownerBadge"}],
-      "tests": [{"file": "web/src/lib/todo-triage.badge.test.ts", "symbol": "ownerBadge"}],
+      "code": [
+        {"file": "web/src/lib/counts-view.ts", "symbol": "todosNeedsYouCount"},
+        {"file": "web/src/lib/todo-triage.ts", "symbol": "ownerBadge"}
+      ],
+      "tests": [{"file": "web/src/views/SidebarTodosBadge.test.tsx", "symbol": "useNavPages"}],
+      "view": {"fallback": {"file": "web/src/views/SidebarParts.tsx", "symbol": "useLegacyTodoBadge"}},
       "status": "differs",
       "decisions": ["D8"],
-      "why": "It counts what waits on the owner (#11085)."
+      "why": "The To-dos or Tasks badge reads the current assistant's view. Older managers fall back to the scoped board or local owner requests."
     },
     {
       "client": "server",

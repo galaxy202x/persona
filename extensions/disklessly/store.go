@@ -15,6 +15,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const stateFile = "disklessly_state.json"
@@ -87,8 +89,13 @@ type coldCached struct {
 	cat *ColdCatalog
 }
 
-func (s *store) coldPath(id string) string {
-	return filepath.Join(s.dir, coldDir, url.PathEscape(id)+".json")
+// coldPath returns the confined path of one machine's cold index. The machine
+// id is escaped to a single filename segment (preserving the on-disk names of
+// IPv6 hosts such as "[::1]"), and JoinUnder additionally guarantees the file
+// stays below coldDir and is not reached through an escaping symlink.
+func (s *store) coldPath(id string) (string, error) {
+	root := filepath.Join(s.dir, coldDir)
+	return pluginkit.JoinUnder(root, url.PathEscape(id)+".json")
 }
 
 func cloneCold(c *ColdCatalog) *ColdCatalog {
@@ -111,7 +118,11 @@ func (s *store) loadCold(id string) *ColdCatalog {
 	if s.dir == "" {
 		raw = s.memCold[id]
 	} else {
-		fi, err := os.Stat(s.coldPath(id))
+		path, err := s.coldPath(id)
+		if err != nil {
+			return nil
+		}
+		fi, err := os.Stat(path)
 		if err != nil {
 			return nil
 		}
@@ -119,7 +130,7 @@ func (s *store) loadCold(id string) *ColdCatalog {
 		if c, ok := s.coldCache[id]; ok && c.at == at {
 			return cloneCold(c.cat)
 		}
-		if raw, err = os.ReadFile(s.coldPath(id)); err != nil {
+		if raw, err = os.ReadFile(path); err != nil {
 			return nil
 		}
 	}
@@ -146,8 +157,14 @@ func (s *store) saveCold(st *State) error {
 		delete(s.coldCache, id)
 		if s.dir == "" {
 			delete(s.memCold, id)
-		} else if err := os.Remove(s.coldPath(id)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		} else {
+			path, err := s.coldPath(id)
+			if err != nil {
+				return err
+			}
+			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	for id, c := range st.Cold {
@@ -168,10 +185,14 @@ func (s *store) saveCold(st *State) error {
 			}
 			s.memCold[id] = raw
 		} else {
-			if err := writeFileAtomic(filepath.Join(s.dir, coldDir), filepath.Base(s.coldPath(id)), raw); err != nil {
+			path, err := s.coldPath(id)
+			if err != nil {
 				return err
 			}
-			if fi, err := os.Stat(s.coldPath(id)); err == nil {
+			if err := writeFileAtomic(filepath.Dir(path), filepath.Base(path), raw); err != nil {
+				return err
+			}
+			if fi, err := os.Stat(path); err == nil {
 				at = stamp{fi.ModTime(), fi.Size()}
 			}
 		}
@@ -187,19 +208,7 @@ func writeFileAtomic(dir, name string, raw []byte) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, name+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(raw)
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), filepath.Join(dir, name))
-	}
-	return err
+	return pluginkit.WriteFileAtomic(filepath.Join(dir, name), raw, 0o600)
 }
 
 // read runs f on the current state; f must not retain st after returning.
@@ -304,18 +313,7 @@ func (s *store) save(st *State) error {
 		s.mem = raw
 		return nil
 	}
-	tmp, err := os.CreateTemp(s.dir, stateFile+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	_, err = tmp.Write(append(raw, '\n'))
-	if cerr := tmp.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Rename(tmp.Name(), s.path())
-	}
+	err = pluginkit.WriteFileAtomic(s.path(), append(raw, '\n'), 0o600)
 	s.seen = s.stat()
 	return err
 }

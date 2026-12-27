@@ -276,7 +276,7 @@ func (n *Node) codexResumeLauncher(ctx context.Context, launcher string) string 
 func (n *Node) paneOf(id string) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	for pane, sid := range n.panes {
+	for pane, sid := range n.panes.All() {
 		if sid == id {
 			return pane
 		}

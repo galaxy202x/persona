@@ -246,7 +246,7 @@ func TestAgyUnlinkedJudgmentReplaysAfterRestart(t *testing.T) {
 	if err := s.superviseTodo(ctx, todo.ID, "conv1", nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	pane := proto.Session{SessionID: "agy-w1-p1", MachineID: "box", Agent: "agy", PaneID: "w1:p1", Cwd: "/code/app", Status: proto.StatusIdle, Rev: 1, UpdatedAt: time.Now().UTC()}
+	pane := proto.Session{SessionID: "agy-w1-p1", MachineID: "box", Agent: "agy", PaneID: "w1:p1", Cwd: "/code/app", Status: proto.StatusIdle, UpdatedAt: time.Now().UTC()}
 	if err := s.linkTodoAgent(ctx, todo.ID, "box", pane.SessionID, todo.Title, pane.Cwd, pane.Agent); err != nil {
 		t.Fatal(err)
 	}

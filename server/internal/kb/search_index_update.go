@@ -69,6 +69,7 @@ type SearchIndexStats struct {
 // indexedFile reports whether the index holds d: every file a search reads from disk. Not a recording's uploaded
 // files (searchText reads those from the committed snapshot, never the disk) nor a Moments post's JSON (never
 // searched).
+// The writer separately admits recording projections under the transaction lock.
 func indexedFile(d *dirEnt) bool {
 	if d.moment && !strings.HasSuffix(d.name, ".md") {
 		return false
@@ -202,6 +203,8 @@ func (e *Engine) UpdateSearchIndex(ctx context.Context) (SearchIndexStats, error
 }
 
 type indexUpdate struct {
+	watch   *searchWatch
+	hints   map[string]sourceHint
 	epoch   uint64
 	e       *Engine
 	ix      *searchIndex
@@ -241,12 +244,18 @@ func (u *indexUpdate) run(ctx context.Context) error {
 			u.ix.purge.Store(true)
 		}
 	}()
+	u.watch = newSearchWatch(u.e.Store.Dir)
+	defer func() { u.watch.close() }()
+	u.hints = make(map[string]sourceHint)
 	ents, err := u.indexFiles(ctx)
 	if err != nil {
 		return err
 	}
 	todo, stats, err := u.look(ctx, ents)
 	if err != nil {
+		return err
+	}
+	if err := u.retainHints(ctx, ents, stats); err != nil {
 		return err
 	}
 	u.ix.at(hookLooked, "")
@@ -270,6 +279,7 @@ func (u *indexUpdate) run(ctx context.Context) error {
 		}
 	}
 	u.sweep()
+	u.publishDirectory(ents, stats)
 	return nil
 }
 
@@ -371,6 +381,7 @@ func (u *indexUpdate) indexFiles(ctx context.Context) ([]*dirEnt, error) {
 	seen := 0
 	err = filepath.WalkDir(root, func(path string, d os.DirEntry, walkErr error) error {
 		if walkErr != nil {
+			u.watch.close()
 			return nil // an unreadable directory is skipped as the cached walk skipped it
 		}
 		select {
@@ -379,6 +390,9 @@ func (u *indexUpdate) indexFiles(ctx context.Context) ([]*dirEnt, error) {
 		default:
 		}
 		if path == root {
+			if root != filepath.Clean(u.e.Store.Dir) || !u.watch.add(path, "") {
+				u.watch.close()
+			}
 			return nil
 		}
 		rel := filepath.ToSlash(strings.TrimPrefix(path, rootPrefix))
@@ -386,6 +400,9 @@ func (u *indexUpdate) indexFiles(ctx context.Context) ([]*dirEnt, error) {
 			name := d.Name()
 			if name == "attachments" || strings.HasPrefix(name, ".") || rel == "history" || rel == selectDir || rel == "cursors" {
 				return filepath.SkipDir
+			}
+			if !u.watch.add(path, rel) {
+				u.watch.close()
 			}
 			return nil
 		}
@@ -395,13 +412,19 @@ func (u *indexUpdate) indexFiles(ctx context.Context) ([]*dirEnt, error) {
 				return err
 			}
 		}
+		if d.Type()&os.ModeSymlink != 0 && isProjectLogShardRel(rel) {
+			return nil
+		}
 		parentRel := filepath.ToSlash(filepath.Dir(rel))
 		if parentRel == "." {
 			parentRel = ""
 		}
 		ent := newDirEnt(parentRel, d.Name(), false)
+		if d.Type()&os.ModeSymlink != 0 && (ent.file || ent.day) {
+			u.watch.close()
+		}
 		switch {
-		case ent.file && indexedFile(&ent):
+		case ent.file && (indexedFile(&ent) || recordingViewFile(ent.rel)):
 			files = append(files, &ent)
 		case ent.day && indexedFile(&ent):
 			days = append(days, &ent)
@@ -432,7 +455,25 @@ func (u *indexUpdate) look(ctx context.Context, ents []*dirEnt) (todo []int, sta
 		}
 		end := min(len(ents), start+asks)
 		each(end-start, u.workers, func(i int) {
-			stats[start+i] = statFile(ents[start+i].fullPath(u.e.Store.Dir))
+			d := ents[start+i]
+			if recordingViewFile(d.rel) {
+				store := u.e.Store
+				if !store.lockRecordingRead(ctx) {
+					return
+				}
+				defer store.recFilesMu.RUnlock()
+				if !store.cleanRecording(d.id) {
+					return
+				}
+				if d.name == "transcript.md" {
+					// A legacy calendar transcript also depends on segments and metadata.
+					// Its own stat cannot establish the identity of the rendered text.
+					if !store.indexableTranscriptLocked(d.id) {
+						return
+					}
+				}
+			}
+			stats[start+i] = statFile(d.fullPath(u.e.Store.Dir))
 		})
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
@@ -514,6 +555,7 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 	same := make([]bool, chunk)  // byte-identical to the content already indexed
 	digests := make([][sha256.Size]byte, chunk)
 	digestSets := make([]bool, chunk)
+	hints := make([]sourceHint, chunk)
 	for start := 0; start < len(todo) && ctx.Err() == nil; start += chunk {
 		if err := u.yield(ctx); err != nil {
 			return err
@@ -533,7 +575,8 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 			// transform the same file through its journal.
 			textBytes := searchableReplayText(d.rel, raw)
 			text := string(textBytes)
-			if kbSearchAllowed(d.rel) {
+			hints[i] = makeSourceHint(d.rel, st, text)
+			if kbSearchAllowed(d.rel) && !recordingViewFile(d.rel) {
 				u.ix.rememberHybrid(u.epoch, fileStat{path: d.fullPath(u.e.Store.Dir), mod: st.mod, size: st.size}, text)
 			}
 			previous, known := u.ix.cachedContent(d.rel)
@@ -562,6 +605,9 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 				continue
 			}
 			batch = append(batch, *d)
+			if hints[i].stamp.ok && len(u.hints) < maxSourceHints {
+				u.hints[d.name] = hints[i]
+			}
 			keys += len(d.keys)
 			if same[i] {
 				u.stats.Unchanged++
@@ -582,6 +628,13 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 	return u.appendLog(batch)
 }
 
+// Check under recFilesMu in both phases. A metadata-only replacement
+// between the look and the read can change how the transcript is rendered.
+func (s *Store) indexableTranscriptLocked(id string) bool {
+	meta, err := os.ReadFile(s.path(KindRecording, id, "meta.json"))
+	return err == nil && dateOnlyRecording(meta) == nil
+}
+
 // readLooked reads the file at d.rel if it is the file the look saw there as st, and for as long as it is read:
 // its bytes and ok, or gone when no file is there any more.
 //
@@ -594,6 +647,16 @@ func (u *indexUpdate) read(ctx context.Context, ents []*dirEnt, todo []int, stat
 // cannot see is the index's first limit (docs/assistant/knowledge.md, "Search index (#1273)"): the same file
 // written to the same size and its mtime set back to what it was, here within the one read.
 func (u *indexUpdate) readLooked(d *dirEnt, st fileTime) (raw []byte, gone, ok bool) {
+	if recordingViewFile(d.rel) {
+		store := u.e.Store
+		if !store.recFilesMu.TryRLock() {
+			return nil, false, false
+		}
+		defer store.recFilesMu.RUnlock()
+		if !store.cleanRecording(d.id) || d.name == "transcript.md" && !store.indexableTranscriptLocked(d.id) {
+			return nil, false, false
+		}
+	}
 	f, err := os.Open(d.fullPath(u.e.Store.Dir))
 	if err != nil {
 		return nil, errors.Is(err, fs.ErrNotExist), false
@@ -612,6 +675,14 @@ func (u *indexUpdate) readLooked(d *dirEnt, st fileTime) (raw []byte, gone, ok b
 	u.ix.at(hookRead, d.rel)
 	if openTime(f) != st {
 		return nil, false, false
+	}
+	if recordingViewFile(d.rel) {
+		if !u.e.Store.cleanRecording(d.id) {
+			return nil, false, false
+		}
+		if d.name == "meta.json" {
+			return PromptMeta(KindRecording, raw[:n]), false, true
+		}
 	}
 	return raw[:n], false, true
 }

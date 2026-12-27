@@ -10,6 +10,17 @@ export const MATH_FENCE: string = 'math';
 interface FenceInfo {
   readonly char: string;
   readonly length: number;
+  readonly baseIndent: number;
+}
+
+interface TableState {
+  readonly depth: number;
+  readonly inItem: boolean;
+}
+
+interface QuoteStrip {
+  readonly depth: number;
+  readonly rest: string;
 }
 
 export interface MathSpan {
@@ -18,19 +29,186 @@ export interface MathSpan {
   readonly tex: string;
 }
 
-function openingFence(trimmed: string): FenceInfo | undefined {
-  const char = trimmed[0];
-  if (char !== '`' && char !== '~') return undefined;
-  let length = 1;
-  while (trimmed[length] === char) length++;
-  if (length < 3 || (char === '`' && trimmed.includes('`', length))) return undefined;
-  return { char, length };
+function leadingSpaceCount(line: string): number {
+  let cols = 0;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === ' ') cols++;
+    else if (ch === '\t') cols += 4 - (cols % 4);
+    else break;
+  }
+  return cols;
 }
 
-function closesFence(trimmed: string, fence: FenceInfo): boolean {
+function isIndentedCode(line: string, baseIndent: number = 0): boolean {
+  return leadingSpaceCount(line) >= baseIndent + 4;
+}
+
+function stripFenceIndent(line: string, baseIndent: number): string | undefined {
+  const indent = leadingSpaceCount(line);
+  if (indent < baseIndent || indent > baseIndent + 3) return undefined;
+  return line.replace(/^[ \t]+/, '');
+}
+
+function listMarkerContentIndent(line: string, baseIndent: number): number | undefined {
+  const indent = leadingSpaceCount(line);
+  if (indent > baseIndent + 3) return undefined;
+  const rest = line.replace(/^[ \t]+/, '');
+  if (isThematicBreak(rest)) return undefined;
+  const match = /^([-+*]|\d{1,9}[.)])(?:([ \t]+)|$)/.exec(rest);
+  if (!match) return undefined;
+  return indent + match[1].length + (match[2] ? match[2].length : 1);
+}
+
+function openingFence(line: string, baseIndent: number): FenceInfo | undefined {
+  const rest = stripFenceIndent(line, baseIndent);
+  if (rest === undefined) return undefined;
+  const char = rest[0];
+  if (char !== '`' && char !== '~') return undefined;
+  let length = 1;
+  while (rest[length] === char) length++;
+  if (length < 3 || (char === '`' && rest.includes('`', length))) return undefined;
+  return { char, length, baseIndent };
+}
+
+function closesFence(line: string, fence: FenceInfo): boolean {
+  const rest = stripFenceIndent(line, fence.baseIndent);
+  if (rest === undefined) return false;
   let count = 0;
-  while (count < trimmed.length && trimmed[count] === fence.char) count++;
-  return count >= fence.length && trimmed.slice(count).trim().length === 0;
+  while (count < rest.length && rest[count] === fence.char) count++;
+  return count >= fence.length && rest.slice(count).trim().length === 0;
+}
+
+function unquoteLine(trimmed: string): QuoteStrip {
+  let depth = 0;
+  let rest = trimmed;
+  while (rest.startsWith('>')) {
+    depth++;
+    rest = rest.slice(1).replace(/^[ \t]+/, '');
+  }
+  return { depth, rest };
+}
+
+function stripListMarker(text: string): string | undefined {
+  const bullet = /^[-+*](?:[ \t]+|$)/.exec(text);
+  if (bullet) return text.slice(bullet[0].length).replace(/^[ \t]+/, '');
+  const ordered = /^\d{1,9}[.)](?:[ \t]+|$)/.exec(text);
+  if (ordered) return text.slice(ordered[0].length).replace(/^[ \t]+/, '');
+  return undefined;
+}
+
+function isAtxHeading(text: string): boolean {
+  return /^#{1,6}(?:[ \t]|$)/.test(text);
+}
+
+function isThematicBreak(text: string): boolean {
+  return /^(?:-[ \t]*){3,}$|^(?:\*[ \t]*){3,}$|^(?:_[ \t]*){3,}$/.test(text);
+}
+
+function findCodeSpanEnd(value: string, start: number, count: number): number {
+  let i = start + count;
+  while (i < value.length) {
+    if (value[i] === '`') {
+      let end = i + 1;
+      while (end < value.length && value[end] === '`') end++;
+      if (end - i === count) return i;
+      i = end;
+    } else {
+      i++;
+    }
+  }
+  return -1;
+}
+
+function endsWithEscapedPipe(value: string): boolean {
+  if (!value.endsWith('|')) return false;
+  let slashes = 0;
+  for (let i = value.length - 2; i >= 0 && value[i] === '\\'; i--) slashes++;
+  return slashes % 2 === 1;
+}
+
+function splitTableCells(row: string): string[] {
+  let value = row.trim();
+  if (value.startsWith('|')) value = value.slice(1);
+  if (value.endsWith('|') && !endsWithEscapedPipe(value)) value = value.slice(0, -1);
+  const parts: string[] = [];
+  let current = '';
+  let codeTicks = 0;
+  for (let i = 0; i < value.length;) {
+    const ch = value[i];
+    if (ch === '\\' && i + 1 < value.length && (codeTicks === 0 || value[i + 1] === '|')) {
+      current += ch + value[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i + 1;
+      while (end < value.length && value[end] === '`') end++;
+      const count = end - i;
+      if (codeTicks === 0) {
+        if (findCodeSpanEnd(value, i, count) >= 0) codeTicks = count;
+      } else if (codeTicks === count) {
+        codeTicks = 0;
+      }
+      current += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '|' && codeTicks === 0) {
+      parts.push(current);
+      current = '';
+    } else {
+      current += ch;
+    }
+    i++;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function hasTableSeparator(text: string): boolean {
+  const trimmed = text.trim();
+  return splitTableCells(trimmed).length > 1 || trimmed.startsWith('|') ||
+    (trimmed.endsWith('|') && !endsWithEscapedPipe(trimmed));
+}
+
+function isDelimiterRow(text: string): boolean {
+  if (!text.includes('-')) return false;
+  const cells = splitTableCells(text);
+  if (cells.length === 0) return false;
+  for (let i = 0; i < cells.length; i++) {
+    if (!/^:?-{1,}:?$/.test(cells[i].trim())) return false;
+  }
+  return true;
+}
+
+function opensTable(trimmed: string, nextLine: string): TableState | undefined {
+  if (!trimmed.includes('|') || !nextLine.includes('|')) return undefined;
+  const headQ = unquoteLine(trimmed);
+  const divQ = unquoteLine(nextLine.trim());
+  if (headQ.depth !== divQ.depth) return undefined;
+  const itemContent = stripListMarker(headQ.rest);
+  const inItem = itemContent !== undefined;
+  if (headQ.depth === 0) {
+    if (inItem) {
+      if (!(nextLine.startsWith(' ') || nextLine.startsWith('\t'))) return undefined;
+    } else if (isIndentedCode(nextLine)) {
+      return undefined;
+    }
+  }
+  if (!hasTableSeparator(divQ.rest) || !isDelimiterRow(divQ.rest) || isAtxHeading(headQ.rest)) return undefined;
+  const headerText = itemContent !== undefined ? itemContent : headQ.rest;
+  if (!hasTableSeparator(headerText)) return undefined;
+  if (splitTableCells(headerText).length !== splitTableCells(divQ.rest).length) return undefined;
+  return { depth: headQ.depth, inItem };
+}
+
+function continuesTable(table: TableState, line: string, trimmed: string): boolean {
+  const q = unquoteLine(trimmed);
+  if (q.depth !== table.depth || !q.rest || !hasTableSeparator(q.rest)) return false;
+  if (table.inItem && table.depth === 0 && !(line.startsWith(' ') || line.startsWith('\t'))) return false;
+  if (isAtxHeading(q.rest) || isThematicBreak(q.rest) || stripListMarker(q.rest) !== undefined) return false;
+  return true;
 }
 
 function isWhitespaceChar(ch: string): boolean {
@@ -208,6 +386,41 @@ function rewriteInlineLine(line: string): string {
   return out + line.slice(at);
 }
 
+function rewriteTableRow(line: string): string {
+  let out = '';
+  let cell = '';
+  let codeTicks = 0;
+  for (let i = 0; i < line.length;) {
+    const ch = line[i];
+    if (ch === '\\' && i + 1 < line.length && (codeTicks === 0 || line[i + 1] === '|')) {
+      cell += ch + line[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let end = i + 1;
+      while (end < line.length && line[end] === '`') end++;
+      const count = end - i;
+      if (codeTicks === 0) {
+        if (findCodeSpanEnd(line, i, count) >= 0) codeTicks = count;
+      } else if (codeTicks === count) {
+        codeTicks = 0;
+      }
+      cell += line.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '|' && codeTicks === 0) {
+      out += rewriteInlineLine(cell) + '|';
+      cell = '';
+    } else {
+      cell += ch;
+    }
+    i++;
+  }
+  return out + rewriteInlineLine(cell);
+}
+
 export function rewriteMathMarkdown(md: string): string {
   if (!md || (!md.includes('$') && !md.includes('\\(') && !md.includes('\\['))) {
     return md;
@@ -216,6 +429,8 @@ export function rewriteMathMarkdown(md: string): string {
   const lines = normalized.split('\n');
   const out: string[] = [];
   let fence: FenceInfo | undefined = undefined;
+  let table: TableState | undefined = undefined;
+  const listIndents: number[] = [];
   let blockEnd = '';
   let blockStart = 0;
 
@@ -232,30 +447,60 @@ export function rewriteMathMarkdown(md: string): string {
       continue;
     }
     if (fence) {
-      if (closesFence(trimmed, fence)) fence = undefined;
-      out.push(line);
-      continue;
+      if (fence.baseIndent > 0 && trimmed.length > 0 && leadingSpaceCount(line) < fence.baseIndent) {
+        fence = undefined;
+      } else {
+        if (closesFence(line, fence)) fence = undefined;
+        out.push(line);
+        continue;
+      }
     }
-    const opened = openingFence(trimmed);
+    if (trimmed.length > 0) {
+      const indent = leadingSpaceCount(line);
+      while (listIndents.length > 0 && indent < listIndents[listIndents.length - 1]) {
+        listIndents.pop();
+      }
+    }
+    const activeListIndent = listIndents.length > 0 ? listIndents[listIndents.length - 1] : 0;
+    const markerIndent = listMarkerContentIndent(line, activeListIndent);
+    if (markerIndent !== undefined) {
+      listIndents.push(markerIndent);
+    }
+    const baseIndent = listIndents.length > 0 ? listIndents[listIndents.length - 1] : 0;
+    const opened = openingFence(line, baseIndent);
     if (opened) {
       fence = opened;
+      table = undefined;
       out.push(line);
       continue;
     }
-    if (line.startsWith('    ') || line.startsWith('\t')) {
+    if (isIndentedCode(line, baseIndent)) {
+      table = undefined;
       out.push(line);
       continue;
+    }
+    if (table && !continuesTable(table, line, trimmed)) {
+      table = undefined;
+    }
+    if (!table && i + 1 < lines.length) {
+      table = opensTable(trimmed, lines[i + 1]);
     }
     if (trimmed === '$$' || trimmed === '\\[') {
       blockEnd = trimmed === '$$' ? '$$' : '\\]';
       blockStart = i;
+      table = undefined;
       continue;
     }
     const single = displayMathLine(trimmed);
+    if (table && trimmed.includes('|') && (single === undefined || (!trimmed.startsWith('$$') && !trimmed.startsWith('\\[')))) {
+      out.push(rewriteTableRow(line));
+      continue;
+    }
     if (single !== undefined) {
       out.push('```' + MATH_FENCE);
       out.push(single);
       out.push('```');
+      table = undefined;
       continue;
     }
     out.push(rewriteInlineLine(line));

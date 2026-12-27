@@ -42,9 +42,9 @@ vi.mock("../lib/readiness", async (importOriginal) => ({
   useReadiness: () => ({ readiness: null, probing: false }),
   useReadinessGate: () => ({ step: null, blocked: false, readiness: null, help: () => {}, confirm: () => {} }),
   refreshReadiness: () => Promise.resolve(),
-  passesBySelf: () => false,
   codedFailure: () => null,
 }));
+vi.mock("../lib/readiness-claude", async (importOriginal) => ({ ...(await importOriginal<typeof import("../lib/readiness-claude")>()), passesBySelf: () => false }));
 // the conversation page itself is not under test: which conversation it shows is
 vi.mock("./shell/chat/ChatView", async (orig) => ({
   ...(await orig<typeof import("./shell/chat/ChatView")>()),

@@ -507,3 +507,76 @@ func TestHistoryPositionalDroppedAtAllAnchorPreservesOverlappingNamedMention(t *
 		t.Fatalf("archived positions %v, want %v", got, span(110, 210))
 	}
 }
+
+// Regression: when IgnoreBotSenders is enabled on a bot chat (HistoryChat.Bot=true) whose messages
+// omit SenderType, both backward reads (stepBackwards) and uncovered-year fallback reads
+// (stepFallback) must suppress mention anchors and NearMention context windows just as positional
+// reads do, while preserving owner Mine windows and owner-reacted messages.
+func TestHistoryBackwardAndFallbackIgnoreBotChatMentionsWithoutSenderType(t *testing.T) {
+	setup := func(t *testing.T, searchable bool) (*historyTest, []history.SourceMessage) {
+		t.Helper()
+		const n = 70
+		msgs := historyConv("b", n, recentStart(n, time.Hour), time.Hour, 20)
+		msgs[40].Mentioned = true // bot chat mention omitting SenderType
+		msgs[55].Reactions = []history.SourceReaction{{Key: "thumbsup", Mine: true}}
+		src := &fakeHistory{
+			info:  history.ArchiveSource{ID: testSource, History: true, HistoryAnchors: searchable},
+			chats: []history.HistoryChat{{ID: "b", Name: "Bot Chat", Kind: "group", Bot: true}},
+			convs: map[string][]history.SourceMessage{"b": msgs},
+		}
+		ht := newHistoryTest(t, src)
+		ht.selection(func(s *testSelection) {
+			mr := historyMessages(t, intPtr(2), intPtr(4), false)
+			r := mr.Rules["mentions"]
+			r.IgnoreBotSenders = boolPtr(true)
+			mr.Rules["mentions"] = r
+			s.History[testSource] = testHistorySelection{Messages: mr}
+		})
+		ht.plan(true, nil)
+		return ht, msgs
+	}
+
+	t.Run("backward", func(t *testing.T) {
+		ht, _ := setup(t, false)
+		ht.run()
+		want := append(span(18, 22), 55)
+		if got := ht.kept("b"); !slices.Equal(got, want) {
+			t.Fatalf("backward bot chat kept %v, want %v", got, want)
+		}
+		if rules := windowRules(t, ht, "b"); rules["mentions"] {
+			t.Fatalf("bot chat mentions leaked into NearMention: %v", rules)
+		}
+	})
+
+	t.Run("fallback", func(t *testing.T) {
+		ht, msgs := setup(t, true)
+		sel := ht.e.Selection()
+		chat := planChat{ID: "b", Name: "Bot Chat", Kind: "group", Bot: true, FiledAs: testSource}
+		w := historyWork{chat: chat, id: archiveID(testSource, "b"), need: Need(sel, testSource, chat)}
+		ht.d.source, ht.d.info = testSource, ht.src.info
+		ht.d.remotePacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+		st := &history.HistoryState{
+			Source: testSource,
+			Mode:   history.HistoryAnchorMode,
+			State:  history.HistoryRunning,
+			Plan:   &w.need,
+			Positions: &history.PositionState{
+				WindowsDone: true,
+				Probed:      true,
+				Fallback:    []int{msgs[len(msgs)-1].At.Year()},
+			},
+		}
+		for i := 0; i < 20 && st.State != history.HistoryDone; i++ {
+			if _, err := ht.d.stepFallback(context.Background(), ht.e, w, st); err != nil {
+				t.Fatalf("stepFallback %d: %v", i, err)
+			}
+		}
+		want := append(span(18, 22), 55)
+		if got := ht.kept("b"); !slices.Equal(got, want) {
+			t.Fatalf("fallback bot chat kept %v, want %v", got, want)
+		}
+		if rules := windowRules(t, ht, "b"); rules["mentions"] {
+			t.Fatalf("fallback bot chat mentions leaked into NearMention: %v", rules)
+		}
+	})
+}

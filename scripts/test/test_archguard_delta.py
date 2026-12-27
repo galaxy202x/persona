@@ -59,8 +59,8 @@ class CountDeltaTests(unittest.TestCase):
         self.assertEqual(0, self.gate([lines(308824)], [lines(308812, 307726)]))
         self.assertEqual(1, self.gate([lines(308824)], [lines(308812, 307728)]))
 
-    def test_hub_and_node_counts(self):
-        for pkg in ("hub", "node"):
+    def test_root_package_counts(self):
+        for pkg in ("hub", "node", "extmgr"):
             with self.subTest(pkg=pkg):
                 test = "TestRootPackageSizeOnlyShrinks/" + pkg
                 old = f"Violated: RULE {pkg}-root internal/{pkg} test_files is 1454, above its limit 1445\n"

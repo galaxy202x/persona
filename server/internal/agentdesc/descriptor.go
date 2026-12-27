@@ -57,8 +57,11 @@ type Identity struct {
 	RuntimeID RuntimeID `json:"runtime_id,omitempty"`
 }
 
-// ExtensionID names the extension that contributes an external driver.
-type ExtensionID string
+// DriverExtensionID names the extension that contributes an external driver.
+type DriverExtensionID string
+
+// ExtensionID preserves the descriptor API name.
+type ExtensionID = DriverExtensionID
 
 // RuntimeID identifies a connected runtime peer for a bridged descriptor.
 type RuntimeID string

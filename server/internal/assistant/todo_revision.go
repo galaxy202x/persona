@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistant/todopush"
@@ -79,6 +80,7 @@ type todoRevisionPrefs struct {
 	DigestMinutes           int
 	RestartResume           bool
 	PrioritizeOwnerRequests bool
+	RuleSuggestions         bool
 }
 
 func todoRevisionPrefsOf(v Settings) todoRevisionPrefs {
@@ -87,7 +89,7 @@ func todoRevisionPrefsOf(v Settings) todoRevisionPrefs {
 		PendingReview: v.todosV2PendingReviewSLAHours(), CanWait: v.todosV2CanWaitSLAHours(),
 		Timezone: v.Timezone, AutoSeen: v.todosV2AutoSeenMode(), QuietHours: v.todosV2QuietHours(),
 		DigestMinutes: v.todosV2DigestWindowMinutes(), RestartResume: v.restartAutoResumeOn(),
-		PrioritizeOwnerRequests: prioritizeOwnerRequestsOf(v),
+		PrioritizeOwnerRequests: prioritizeOwnerRequestsOf(v), RuleSuggestions: quietOn(v.RuleSuggestionsEnabled),
 	}
 }
 
@@ -168,10 +170,7 @@ func (s *Service) tagTodoRevision(w http.ResponseWriter, revision todoListRevisi
 	if revision != s.trevision.listRevision() {
 		return
 	}
-	views := make(projection.RevisionViews, 0, len(p.facts))
-	for i := range p.facts {
-		views.Add(p.facts[i].ID, projection.ClassOf(p.views[i]))
-	}
+	views := taskview.SnapshotClasses(p.facts, p.views, p.historical)
 	tag := s.todoRevisionFor(revision, views, true, prefs, labels)
 	current, known := s.todoRevisionViews()
 	if tag == s.todoRevisionFor(revision, current, known, prefs, labels) && revision == s.trevision.listRevision() {

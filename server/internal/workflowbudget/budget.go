@@ -325,6 +325,11 @@ func (e DigestEntry) Dimension() Dimension                 { return e.dimension 
 func (e DigestEntry) Reason() string                       { return e.reason }
 func (e DigestEntry) At() time.Time                        { return e.at }
 
+type pendingDigestEntry struct {
+	entry DigestEntry
+	seq   uint64
+}
+
 type Digest struct {
 	flushMu     sync.Mutex
 	mu          sync.Mutex
@@ -332,11 +337,12 @@ type Digest struct {
 	interval    time.Duration
 	lastFlushed time.Time
 	loaded      bool
-	pending     map[assistantwire.WorkflowID]DigestEntry
+	nextSeq     uint64
+	pending     map[assistantwire.WorkflowID]pendingDigestEntry
 }
 
 func NewDigest(store DigestStore, interval time.Duration) *Digest {
-	return &Digest{store: store, interval: cmp.Or(max(interval, 0), time.Hour), pending: map[assistantwire.WorkflowID]DigestEntry{}}
+	return &Digest{store: store, interval: cmp.Or(max(interval, 0), time.Hour), pending: map[assistantwire.WorkflowID]pendingDigestEntry{}}
 }
 func (d *Digest) Record(mode Mode, e DigestEntry) {
 	if d == nil || mode != ModeEnforce || e.workflow == "" {
@@ -347,13 +353,14 @@ func (d *Digest) Record(mode Mode, e DigestEntry) {
 		var oldestWF assistantwire.WorkflowID
 		var oldestAt time.Time
 		for wf, cur := range d.pending {
-			if oldestWF == "" || cur.at.Before(oldestAt) || (cur.at.Equal(oldestAt) && wf < oldestWF) {
-				oldestWF, oldestAt = wf, cur.at
+			if oldestWF == "" || cur.entry.at.Before(oldestAt) || (cur.entry.at.Equal(oldestAt) && wf < oldestWF) {
+				oldestWF, oldestAt = wf, cur.entry.at
 			}
 		}
 		delete(d.pending, oldestWF)
 	}
-	d.pending[e.workflow] = e
+	d.nextSeq++
+	d.pending[e.workflow] = pendingDigestEntry{entry: e, seq: d.nextSeq}
 	d.mu.Unlock()
 }
 func (d *Digest) PendingCount() int {
@@ -394,15 +401,15 @@ func (d *Digest) FlushDue(ctx context.Context, now time.Time) ([]DigestEntry, bo
 		d.mu.Unlock()
 	}
 	d.mu.Lock()
-	if len(d.pending) == 0 || (!d.lastFlushed.IsZero() && now.Sub(d.lastFlushed) < d.interval) {
+	if len(d.pending) == 0 || (!d.lastFlushed.IsZero() && now.Sub(d.lastFlushed) >= 0 && now.Sub(d.lastFlushed) < d.interval) {
 		d.mu.Unlock()
 		return nil, false
 	}
 	out := make([]DigestEntry, 0, len(d.pending))
-	flushed := make(map[assistantwire.WorkflowID]time.Time, len(d.pending))
+	flushed := make(map[assistantwire.WorkflowID]uint64, len(d.pending))
 	for wf, e := range d.pending {
-		out = append(out, e)
-		flushed[wf] = e.at
+		out = append(out, e.entry)
+		flushed[wf] = e.seq
 	}
 	d.mu.Unlock()
 	slices.SortFunc(out, func(a, b DigestEntry) int {
@@ -414,8 +421,8 @@ func (d *Digest) FlushDue(ctx context.Context, now time.Time) ([]DigestEntry, bo
 		}
 	}
 	d.mu.Lock()
-	for wf, at := range flushed {
-		if cur, ok := d.pending[wf]; ok && !cur.at.After(at) {
+	for wf, seq := range flushed {
+		if cur, ok := d.pending[wf]; ok && cur.seq == seq {
 			delete(d.pending, wf)
 		}
 	}
@@ -522,6 +529,10 @@ func (c *Controller) MarkChildCharged(todoID string) {
 		return
 	}
 	c.mu.Lock()
+	if _, exists := c.chargedChildren[todoID]; exists {
+		c.mu.Unlock()
+		return
+	}
 	if len(c.chargedChildren) >= maxChargedChildren {
 		clear(c.chargedChildren)
 	}
@@ -704,12 +715,14 @@ func (c *Controller) logShadowBreach(workflow assistantwire.WorkflowID, dim Dime
 	}
 	key := shadowWarnKey{workflow: workflow, dimension: dim}
 	entry, exists := c.shadowWarnings[key]
-	if exists && entry.emitted && now.Sub(entry.lastEmitted) < shadowWarnCooldown {
-		entry.suppressed++
-		entry.lastTouched = now
-		c.shadowWarnings[key] = entry
-		c.mu.Unlock()
-		return
+	if exists && entry.emitted {
+		if elapsed := now.Sub(entry.lastEmitted); elapsed >= 0 && elapsed < shadowWarnCooldown {
+			entry.suppressed++
+			entry.lastTouched = now
+			c.shadowWarnings[key] = entry
+			c.mu.Unlock()
+			return
+		}
 	}
 	if !exists && len(c.shadowWarnings) >= maxShadowWarnEntries {
 		var oldestKey shadowWarnKey

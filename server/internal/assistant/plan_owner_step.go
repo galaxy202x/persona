@@ -35,7 +35,7 @@ func (s *Service) planAwaitsOwnerStart(ctx context.Context, p *TaskPlan) bool {
 		return false
 	}
 	orchestrates := s.supervisionRoleOf(ctx, p.Conversation).IsLeader() || (s.isMain(ctx, p.Conversation) && !s.mainPlansWait)
-	return gates.PlanAwaitsOwnerStart(orchestrates, s.selfPolicy(ctx, p.Conversation).ConfirmOutbound, len(p.Tasks),
+	return gates.PlanAwaitsOwnerStart(orchestrates, s.selfPolicy(ctx, p.Conversation).ConfirmsOutbound(), len(p.Tasks),
 		func(i int) bool { return p.Tasks[i].Skipped || p.Tasks[i].CoveredBy != nil },
 		func(i int) bool {
 			t := p.Tasks[i]

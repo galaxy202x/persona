@@ -362,7 +362,7 @@ func snapshotLines(list []AskTodo, loc *time.Location, now time.Time, max int, o
 		}
 		line := SnapshotLine(string(a.TodoID), a.Questions, a.AskedAt, loc, string(a.MachineID), string(a.SessionID), a.AskerClosedAt,
 			a.Confirmed(), userSince(a))
-		line.NeedsRecheck = needsRecheck != nil && needsRecheck(a)
+		line.NeedsRecheck = a.AskerClosedAt.IsZero() && needsRecheck != nil && needsRecheck(a) && a.recheckDue(now)
 		line.Outward = a.IsOutward()
 		all = append(all, line)
 	}

@@ -283,3 +283,96 @@ func TestToolLoopResponseItems(t *testing.T) {
 		t.Fatal("new turn must reset")
 	}
 }
+
+func TestToolLoopUnansweredHeadDoesNotBlindDetection(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	t.Run("stale unanswered head unblocks ready loop calls", func(t *testing.T) {
+		var d LoopDetector
+		bgCall, _ := json.Marshal(map[string]any{
+			"type": "assistant", "timestamp": start,
+			"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": "bg", "name": "Bash", "input": map[string]any{"command": "long"}}}},
+		})
+		d.Line(bgCall)
+		for i := 1; i <= 35; i++ {
+			loopMessage(&d, i, "Read", map[string]any{"path": "a"}, "same", start.Add(time.Duration(i)*time.Second))
+		}
+		got := d.Candidate()
+		if got == nil || got.Count != 35 || got.Tool != "Read" || !got.Since.Equal(start.Add(time.Second)) {
+			t.Fatalf("candidate = %+v, want Read count 35 since +1s", got)
+		}
+	})
+
+	t.Run("pending cap drains ready calls behind unanswered head instead of resetting", func(t *testing.T) {
+		var d LoopDetector
+		bgCall, _ := json.Marshal(map[string]any{
+			"type": "assistant", "timestamp": start,
+			"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": "bg", "name": "Bash", "input": map[string]any{"command": "long"}}}},
+		})
+		d.Line(bgCall)
+		for i := 1; i <= 127; i++ {
+			loopMessage(&d, i, "Read", map[string]any{"path": "a"}, "same", start.Add(time.Duration(i)*100*time.Millisecond))
+		}
+		nextCall, _ := json.Marshal(map[string]any{
+			"type": "assistant", "timestamp": start.Add(12800 * time.Millisecond),
+			"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": "128", "name": "Read", "input": map[string]any{"path": "a"}}}},
+		})
+		d.Line(nextCall)
+		got := d.Candidate()
+		if got == nil || got.Count != 127 || got.Tool != "Read" {
+			t.Fatalf("candidate = %+v, want Read count 127 preserved across pending cap", got)
+		}
+	})
+
+	t.Run("parallel slow calls completing together still detected", func(t *testing.T) {
+		var d LoopDetector
+		for i := 0; i < 4; i++ {
+			call, _ := json.Marshal(map[string]any{
+				"type": "assistant", "timestamp": start.Add(time.Duration(i) * time.Second),
+				"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": fmt.Sprint(i), "name": "Read", "input": map[string]any{"path": "a"}}}},
+			})
+			d.Line(call)
+		}
+		for i := 3; i >= 0; i-- {
+			res, _ := json.Marshal(map[string]any{
+				"type": "user", "timestamp": start.Add(time.Duration(35+3-i) * time.Second),
+				"message": map[string]any{"content": []any{map[string]any{"type": "tool_result", "tool_use_id": fmt.Sprint(i), "content": "same"}}},
+			})
+			d.Line(res)
+		}
+		got := d.Candidate()
+		if got == nil || got.Count != 4 {
+			t.Fatalf("candidate = %+v, want count 4 for parallel slow batch", got)
+		}
+	})
+}
+
+func TestToolLoopPipelinedCallsCompareAgainstLatestPendingTimestamp(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	var d LoopDetector
+	for i := 0; i < 4; i++ {
+		loopMessage(&d, i, "Read", map[string]any{"path": "a"}, "same", start.Add(time.Duration(i*10)*time.Second))
+	}
+	if d.Candidate() == nil {
+		t.Fatal("expected initial loop candidate")
+	}
+	for i, offset := range []time.Duration{50 * time.Second, 70 * time.Second} {
+		call, _ := json.Marshal(map[string]any{
+			"type": "assistant", "timestamp": start.Add(offset),
+			"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": fmt.Sprintf("p-%d", i), "name": "Read", "input": map[string]any{"path": "a"}}}},
+		})
+		d.Line(call)
+		if d.Candidate() == nil {
+			t.Fatalf("pipelined call %d at +%v prematurely cleared active candidate", i, offset)
+		}
+	}
+	// A gap >= 30s from the latest pending call must still clear the candidate.
+	lateCall, _ := json.Marshal(map[string]any{
+		"type": "assistant", "timestamp": start.Add(105 * time.Second),
+		"message": map[string]any{"content": []any{map[string]any{"type": "tool_use", "id": "p-late", "name": "Read", "input": map[string]any{"path": "a"}}}},
+	})
+	d.Line(lateCall)
+	if d.Candidate() != nil {
+		t.Fatalf("expected >=30s gap after latest pending call to clear candidate, got %+v", d.Candidate())
+	}
+}

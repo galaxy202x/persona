@@ -195,7 +195,7 @@ test('writer inventory: new storage sinks or unclassified namespaces require an 
   // Includes adapters using backing, storage, prefs, host.local() and transaction batches. Not all
   // put() calls write LocalStore: preferences, AssetStore and the widget WAL have independent ownership.
   const scopedFiles = ['ChatDraftStore', 'ChatAttachments', 'ClientMessagingController', 'ClientConnectionController',
-    'ClientModel', 'ClientSessionStore', 'ForwardTransferCleanup', 'MutationStore', 'TranscriptModel', 'NativeHealthSync', 'HeadlessHubService', 'OfflineOutboxQueue'];
+    'ClientModel', 'ClientHealthSnapshotStorage', 'ClientSessionStore', 'ForwardTransferCleanup', 'MutationStore', 'TranscriptModel', 'NativeHealthSync', 'HeadlessHubService', 'OfflineOutboxQueue'];
   const others = ['LocalStore', 'DeviceLook', 'MeetingAudioNetwork', 'NativeMeetingServices', 'NativeLiveView', 'ReplyTranslationStore',
     'AgentSharingSheet', 'EntryBackupAbility', 'IntentSuggestionsService', 'NativeHandPreference', 'SshTunnel', 'WidgetSharedStore'];
   const nonStore = new Set(['device:', 'held:', 'local:', 'live-activity:', 'live-reply:', 'recap:', 'computer:', 'desktop:',

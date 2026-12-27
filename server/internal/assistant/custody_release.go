@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -61,12 +62,12 @@ func (s *Service) custodyReleaseStop(ctx context.Context, req custodyReleaseRequ
 	am, c := req.Target, req.Session
 	if !authorized {
 		summary := i18n.T(s.lang(ctx), "assistant-tasks.interrupt_summary", i18n.Args{"agent": agentLabel(c), "machine": am.Name})
-		ok, outcome, err := s.confirmOutboundTo(ctx, req.CallerMachine, req.CallerSession, am.ID, c.SessionID, false, firstNonEmpty(req.Tool, "agent_interrupt"), "", summary, req.Args)
+		ok, outcome, err := s.outboundGate().ConfirmTo(ctx, req.CallerMachine, req.CallerSession, am.ID, c.SessionID, false, firstNonEmpty(req.Tool, "agent_interrupt"), "", summary, req.Args)
 		if err != nil {
 			return custodyReleaseResult{}, err
 		}
 		if !ok {
-			return custodyReleaseResult{DeclinedText: outboundNotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was")}, nil
+			return custodyReleaseResult{DeclinedText: outboundonce.NotDone(outcome, "The user declined on the phone: the agent goes on as it was.", "the agent goes on as it was")}, nil
 		}
 		if c, err = agentNow(ctx, s.sessions, am, c); err != nil {
 			return custodyReleaseResult{}, err
@@ -287,7 +288,7 @@ func (s *Service) confirmNonChainClose(ctx context.Context, req custodyReleaseRe
 		return "", err
 	}
 	if r.Allow == nil || !*r.Allow {
-		return outboundNotDone(r.Outcome(), "The user declined on the phone: nothing changed (not archived, not closed).",
+		return outboundonce.NotDone(r.Outcome(), "The user declined on the phone: nothing changed (not archived, not closed).",
 			"nothing changed (not archived, not closed)"), nil
 	}
 	return "", nil

@@ -2,6 +2,7 @@ package node
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -100,8 +101,7 @@ func nodeHostsFor(c proto.EngineChoice, botmux bool, logf func(format string, ar
 // setting). Until one of them, botmux is not a host, so a machine turned off never runs botmux at all, not even while
 // the node starts (and no list goes to the hub meanwhile: botmuxPending). Off, botmux is no host: no new `botmux
 // observe`, no `botmux dashboard current` (one observe under way finishes, its answer dropped), and its sessions are
-// out of the next list pushed, within a second; on, they come with the next refresh. A fallback never overrides the
-// hub's word.
+// out of the next list pushed, within a second; on, they come with the next refresh. The hub's word beats a fallback.
 func (n *Node) useBotmux(on, fallback bool) {
 	n.eng.mu.Lock()
 	if n.eng.botmux != nil && (fallback || *n.eng.botmux == on) {
@@ -132,7 +132,9 @@ func (n *Node) useBotmux(on, fallback bool) {
 	// agents as they were. A refresh still asking botmux drops its answer (refreshHosts), so they do not come back.
 	n.mu.Lock()
 	n.engEpoch++
+	n.outsideListGen.Add(1)
 	delete(n.hostAgents, host.Botmux)
+	n.onAgentsList = maps.Clone(n.onAgentsList) // as detachHostViews
 	for id, a := range n.agents {
 		if host.ParsePane(a.PaneID).Kind == host.Botmux {
 			delete(n.agents, id)

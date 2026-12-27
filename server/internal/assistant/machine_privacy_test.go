@@ -15,12 +15,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAssistantMachineAuthorization(t *testing.T) {
 	s, d, _, ext := privacyService(t)
+	s.SetExtensions(struct {
+		*privacyExt
+		healthhost.ProviderSource
+	}{ext, platformtest.ClaimedHealthProvider{}})
 	ctx := context.Background()
 	d.setSessions("server", []proto.Session{
 		{SessionID: "main", Cwd: "/home/u/.persona/assistant"},

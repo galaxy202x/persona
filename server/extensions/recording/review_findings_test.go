@@ -3,7 +3,6 @@ package recordingext
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -98,6 +97,9 @@ func startReviewSessionServer(t *testing.T) (*sessionport.Client, *reviewSession
 		impl.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]bool{"running": running})
 	})
+	mux.HandleFunc("/session/room/status", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]string{"state": "idle"})
+	})
 	mux.HandleFunc("/session/room/turn/result", func(w http.ResponseWriter, r *http.Request) {
 		impl.mu.Lock()
 		supported := impl.roomTurnSupported
@@ -121,7 +123,8 @@ func startReviewSessionServer(t *testing.T) (*sessionport.Client, *reviewSession
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"text": text, "turn_error": turnErr, "owner_actionable": ownerActionable,
-			"sources": []map[string]string{{"kind": "recordings", "id": "earlier-1", "name": "Earlier", "when": "Yesterday"}},
+			"sources": []map[string]string{{"kind": "recordings", "id": "earlier-1", "name": "Earlier", "when": "Yesterday",
+				"start": "2026-12-20T10:00:00Z", "end": "2026-12-20T11:00:00Z"}},
 		})
 	})
 	mux.HandleFunc("/session/deliver", func(w http.ResponseWriter, r *http.Request) {
@@ -242,7 +245,7 @@ func TestRoomAskFailsClosedWithoutResultPortAndUsesResultWhenPresent(t *testing.
 	if got == nil || got.State != "answered" || !strings.Contains(got.Answer, "We kept the cap") || strings.Contains(got.Answer, "#") {
 		t.Fatalf("room ask with result port = %+v", got)
 	}
-	if got.Via != "room" || len(got.Sources) != 1 || got.Sources[0].ID != "earlier-1" {
+	if got.Via != "room" || len(got.Sources) != 1 || got.Sources[0].ID != "earlier-1" || got.Sources[0].End.Sub(got.Sources[0].Start) != time.Hour {
 		t.Fatalf("room answer via/sources = %q/%+v", got.Via, got.Sources)
 	}
 	srv.mu.Lock()
@@ -613,51 +616,6 @@ func TestFinalTriesIncrementEveryAttempt(t *testing.T) {
 	}
 }
 
-func TestPhotoForwardRetriesOnTransientFailureAndRoomReady(t *testing.T) {
-	ctx := context.Background()
-	client, srv := startReviewSessionServer(t)
-	room := &docwriter.RoomInfo{State: "starting", MachineID: "m1", SessionID: "s-room"}
-	docs := reviewRoomState(nil, false, room)
-	docs.photoQueued = []materialalgo.Photo{{N: 1, ID: "pid-1", At: 3, Caption: "cap", Text: "ocr"}}
-	app := &runtimeApp{docs: docs, sessions: client, zone: time.UTC}
-	// Not ready: kept pending, nothing sent.
-	if app.forwardRoomPhotos(ctx, httpContractID) {
-		t.Fatal("forward reported done before room was ready")
-	}
-	app.queuePhotoForward(httpContractID)
-	docs.mu.Lock()
-	docs.room.State = "ready"
-	docs.room.MachineID, docs.room.SessionID = "m1", "s-room"
-	docs.photoSendErr = true
-	docs.mu.Unlock()
-	// First retry hits a transient PhotoSending failure, keeping the photo queued.
-	app.retryPendingPhotos(ctx)
-	docs.mu.Lock()
-	stillQueued := len(docs.photoQueued)
-	docs.mu.Unlock()
-	if stillQueued != 1 {
-		t.Fatalf("queued photos after transient failure = %d, want 1", stillQueued)
-	}
-	// Next retry succeeds and clears the queue.
-	app.retryPendingPhotos(ctx)
-	docs.mu.Lock()
-	remaining := len(docs.photoQueued)
-	docs.mu.Unlock()
-	if remaining != 0 {
-		t.Fatalf("remaining queued photos = %d, want 0", remaining)
-	}
-	srv.mu.Lock()
-	sent := len(srv.sendMsgIDs)
-	msgID := ""
-	if sent > 0 {
-		msgID = srv.sendMsgIDs[0]
-	}
-	srv.mu.Unlock()
-	if sent != 1 || msgID != "photo-pid-1" {
-		t.Fatalf("photo sends = %v", srv.sendMsgIDs)
-	}
-}
-
 func TestAnsweredAskAndStopGraceAreTrackedByDrain(t *testing.T) {
 	client, srv := startAnswerSessionServer(t)
 	gateCh := make(chan struct{})
@@ -708,98 +666,6 @@ func TestAnsweredAskAndStopGraceAreTrackedByDrain(t *testing.T) {
 	}
 	if _, active := stopApp.gate.status(); active != 0 {
 		t.Fatalf("stop grace active after timer = %d, want 0", active)
-	}
-}
-
-func TestPhotoRetryKeepsPendingOnTransientReadAndTerminalRoomsStop(t *testing.T) {
-	ctx := context.Background()
-	client, srv := startReviewSessionServer(t)
-	room := &docwriter.RoomInfo{State: "ready", MachineID: "m1", SessionID: "s-room"}
-	docs := reviewRoomState(nil, false, room)
-	docs.photoQueued = []materialalgo.Photo{{N: 1, ID: "pid-1", At: 3, Caption: "cap", Text: "ocr"}}
-	app := &runtimeApp{docs: docs, sessions: client, zone: time.UTC}
-	app.queuePhotoForward(httpContractID)
-	// A transient KB read failure must keep the pending marker for retry.
-	docs.mu.Lock()
-	docs.stateErr = errors.New("kb temporarily unavailable")
-	docs.mu.Unlock()
-	app.retryPendingPhotos(ctx)
-	if got := len(app.pendingPhotoIDs()); got != 1 {
-		t.Fatalf("pending after transient read error = %d, want 1", got)
-	}
-	srv.mu.Lock()
-	if len(srv.sendMsgIDs) != 0 {
-		t.Fatalf("sent during transient failure: %v", srv.sendMsgIDs)
-	}
-	srv.mu.Unlock()
-	docs.mu.Lock()
-	docs.stateErr = nil
-	docs.mu.Unlock()
-	app.retryPendingPhotos(ctx)
-	if got := len(app.pendingPhotoIDs()); got != 0 {
-		t.Fatalf("pending after recovery = %d, want 0", got)
-	}
-
-	// An ended room drops the pending marker and is never retried again.
-	endedDocs := reviewRoomState(nil, false, &docwriter.RoomInfo{State: "ended", MachineID: "m1", SessionID: "s-room"})
-	endedDocs.photoQueued = []materialalgo.Photo{{N: 2, ID: "pid-2", At: 4, Caption: "cap", Text: "ocr"}}
-	endedApp := &runtimeApp{docs: endedDocs, sessions: client, zone: time.UTC}
-	endedApp.queuePhotoForward(httpContractID)
-	endedApp.retryPendingPhotos(ctx)
-	if got := len(endedApp.pendingPhotoIDs()); got != 0 {
-		t.Fatalf("pending for terminal room = %d, want 0", got)
-	}
-	srv.mu.Lock()
-	sent := len(srv.sendMsgIDs)
-	srv.mu.Unlock()
-	endedApp.retryPendingPhotos(ctx)
-	srv.mu.Lock()
-	after := len(srv.sendMsgIDs)
-	srv.mu.Unlock()
-	if after != sent {
-		t.Fatalf("terminal room retried sends: %d -> %d", sent, after)
-	}
-	// Terminal rooms are also filtered from the startup rescan.
-	rescanApp := &runtimeApp{docs: endedDocs, sessions: client, zone: time.UTC,
-		store: fakeListingStore{ids: []kbdoc.DomainID{kbdoc.DomainID(httpContractID)}}}
-	rescanApp.markPhotoRescan()
-	rescanApp.retryPendingPhotos(ctx)
-	if got := len(rescanApp.pendingPhotoIDs()); got != 0 {
-		t.Fatalf("startup rescan queued terminal room = %d", got)
-	}
-}
-
-func TestPhotoRescanFlagSurvivesListFailure(t *testing.T) {
-	ctx := context.Background()
-	client, srv := startReviewSessionServer(t)
-	room := &docwriter.RoomInfo{State: "ready", MachineID: "m1", SessionID: "s-room"}
-	docs := reviewRoomState(nil, false, room)
-	docs.photoQueued = []materialalgo.Photo{{N: 1, ID: "pid-1", At: 3, Caption: "cap", Text: "ocr"}}
-	app := &runtimeApp{
-		docs: docs, sessions: client, zone: time.UTC,
-		store: fakeListingStore{ids: []kbdoc.DomainID{kbdoc.DomainID(httpContractID)}, listErr: errors.New("list unavailable")},
-	}
-	app.markPhotoRescan()
-	app.retryPendingPhotos(ctx)
-	app.photoMu.Lock()
-	still := app.photoRescan
-	app.photoMu.Unlock()
-	if !still {
-		t.Fatal("rescan flag cleared after failed list")
-	}
-	app.store = fakeListingStore{ids: []kbdoc.DomainID{kbdoc.DomainID(httpContractID)}}
-	app.retryPendingPhotos(ctx)
-	app.photoMu.Lock()
-	cleared := !app.photoRescan
-	app.photoMu.Unlock()
-	if !cleared {
-		t.Fatal("rescan flag not cleared after successful list")
-	}
-	srv.mu.Lock()
-	sent := len(srv.sendMsgIDs)
-	srv.mu.Unlock()
-	if sent != 1 {
-		t.Fatalf("startup rescan sends = %d, want 1", sent)
 	}
 }
 

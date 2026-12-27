@@ -175,7 +175,7 @@ func (b *c5c2Backend) EarlierRoomTool(ctx context.Context, req RoomToolDataReque
 	// Sources keep the legacy order: one recording followed by its projects.
 	ordered := make([]recordingwire.AskSource, 0, len(earlier))
 	for _, em := range earlier {
-		ordered = append(ordered, recordingwire.AskSource{Kind: recordingwire.KindRecording, ID: em.ID, Name: em.Name, When: em.When})
+		ordered = append(ordered, recordingwire.AskSource{Kind: recordingwire.KindRecording, ID: em.ID, Name: em.Name, When: em.When, Start: em.Start, End: em.End})
 		for _, project := range em.Projects {
 			ordered = append(ordered, recordingwire.AskSource{Kind: recordingwire.KindProject, ID: project.Slug, Name: project.Name})
 		}

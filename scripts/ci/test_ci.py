@@ -446,6 +446,7 @@ class ManualWorkflowTests(unittest.TestCase):
                 'server/internal/upgrade/**',
                 'server/internal/update/**',
                 'server/internal/hub/selfupdate*.go',
+                'server/internal/hub/updateprogram/**',
                 'server/internal/hubcli/**',
                 'server/internal/managerupdate/**',
                 'server/go.mod',
@@ -463,6 +464,15 @@ class ManualWorkflowTests(unittest.TestCase):
                 'sdk/go/**',
                 'sdk/ts/**',
                 '.github/workflows/extensions-ci.yml',
+                '.github/workflows/extensions-publish.yml',
+            ]}},
+            # #40557: extensions are published from this repository when their sources change on main.
+            'extensions-publish.yml': {'push': {'branches': ['main'], 'paths': [
+                'extensions/**',
+                'pluginkit/**',
+                'catalog/l10n.json',
+                'scripts/extensions/**',
+                '.github/workflows/extensions-publish.yml',
             ]}},
         }
         for workflow in workflows:
@@ -648,6 +658,9 @@ class ManualWorkflowTests(unittest.TestCase):
         go_setup = next(step for step in jobs['static']['steps'] if step.get('uses') == 'actions/setup-go@v5')
         self.assertEqual(go_setup['with'], {'go-version-file': 'server/go.mod'})
         self.assertEqual(jobs['archguard-checks']['needs'], 'static')
+        # TestStandardExtensionsArePortable runs the recording extension's tests, one of which skips without this fixture.
+        checkout = jobs['archguard-checks']['steps'][0]['with']
+        self.assertIn('spec/fixtures/meeting-echo', checkout['sparse-checkout'].splitlines())
         self.assertIn("needs.static.outputs.archguard == 'true'", jobs['archguard-checks']['if'])
         self.assertIn(
             'AGY turnfsm JSONL trace cross-check',
@@ -1205,9 +1218,9 @@ class ServerTestGoFlagsTests(unittest.TestCase):
         fixtures = self.root / "fixtures"
         fixtures.mkdir()
         # The module and standard-extension directories the optional steps look for.
-        for module in ("recording", "voice", "lark"):
+        for module in ("voice", "lark"):
             (self.root / "server/internal/modules" / module).mkdir(parents=True)
-        for extension in ("github", "imessage"):
+        for extension in ("recording", "github", "imessage"):
             (self.root / "server/extensions" / extension).mkdir(parents=True)
         self.environment = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"],
                                 TMPDIR=str(fixtures), FIXTURE_STEPS=str(self.steps), GOFLAGS="-mod=readonly")

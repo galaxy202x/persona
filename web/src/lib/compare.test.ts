@@ -2,7 +2,7 @@ import { DOMParser } from "@xmldom/xmldom";
 import JSZip from "jszip";
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
-import { diffLines, docxUnits, flatten, hunks, pairRows, shownText, workbookUnits } from "./compare";
+import { compareDocumentLines, diffLines, docxUnits, flatten, hunks, pairRows, pptxUnits, shownText, workbookUnits, type Op } from "./compare";
 
 const parse = (s: string) => new DOMParser().parseFromString(s, "text/xml") as unknown as Document;
 
@@ -188,5 +188,41 @@ describe("table rows", () => {
       { kind: "del", text: "After old" },
       { kind: "add", text: "After new" },
     ]);
+  });
+
+  it("does not pair deleted and added unit headers containing ' | ' as table rows", () => {
+    const before = [{ label: "Sheet: Q1 | East", lines: ["a\t1"] }];
+    const after = [{ label: "Sheet: Q2 | West", lines: ["a\t1"] }];
+    const ops = compareDocumentLines(before, after)!;
+    const paired = pairRows(ops);
+    expect(paired.some((entry) => entry.kind === "row")).toBe(false);
+    expect(paired.filter((entry) => entry.kind !== "same").map((entry) => shownText((entry as Op).text))).toEqual([
+      "—— Sheet: Q1 | East ——",
+      "—— Sheet: Q2 | West ——",
+    ]);
+  });
+
+  it("preserves line breaks in pptx table cells and omits completely empty table rows", async () => {
+    const A = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+    const P = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+    const R = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+    const z = new JSZip();
+    z.file(
+      "ppt/presentation.xml",
+      `<p:presentation ${P} ${R}><p:sldSz cx="9144000" cy="6858000"/><p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>`,
+    );
+    z.file(
+      "ppt/_rels/presentation.xml.rels",
+      `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>`,
+    );
+    z.file(
+      "ppt/slides/slide1.xml",
+      `<p:sld ${P} ${A}><p:cSld><p:spTree><p:graphicFrame><p:xfrm><a:off x="0" y="0"/><a:ext cx="100" cy="100"/></p:xfrm><a:graphic><a:graphicData><a:tbl>` +
+        `<a:tr h="100"><a:tc><a:txBody><a:p><a:r><a:t>Hello</a:t></a:r><a:br/><a:r><a:t>World</a:t></a:r></a:p></a:txBody></a:tc><a:tc><a:txBody><a:p><a:r><a:t>100</a:t></a:r></a:p></a:txBody></a:tc></a:tr>` +
+        `<a:tr h="100"><a:tc><a:txBody><a:p/></a:txBody></a:tc><a:tc><a:txBody><a:p/></a:txBody></a:tc></a:tr>` +
+        `</a:tbl></a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>`,
+    );
+    const units = await pptxUnits(z, parse);
+    expect(units).toEqual([{ label: "第 1 张幻灯片", lines: ["Hello World | 100"] }]);
   });
 });

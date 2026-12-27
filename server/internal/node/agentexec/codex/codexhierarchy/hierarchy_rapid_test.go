@@ -20,7 +20,9 @@ func referenceResolve(in []proto.Session) []proto.Session {
 	out := append([]proto.Session(nil), in...)
 	index := map[string]int{}
 	for i, s := range out {
-		index[s.SessionID] = i
+		if s.SessionID != "" {
+			index[s.SessionID] = i
+		}
 	}
 	for i := range out {
 		s := &out[i]
@@ -50,6 +52,7 @@ func referenceResolve(in []proto.Session) []proto.Session {
 		}
 		if parent != "" && seen[parent] {
 			s.RootSessionID = ""
+			rootIdx = -1
 		}
 		if rootIdx >= 0 {
 			r := out[rootIdx]

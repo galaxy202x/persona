@@ -12,24 +12,45 @@ import TasksKernel
 ///   to Core Tasks when off (except explicit calendar setup requests).
 /// - Shows read-only upgrade guidance on older Hubs lacking `tasks_contracts_v1` and strictly forbids blind writes
 ///   while capabilities are unknown (no fallback to the retired legacy writable To-dos shell).
-/// - Rebuilds transport and stores when Hub, credentials, or manager scope changes, and resets them on leave.
+/// - Rebuilds transport and stores when Hub, credentials, or manager scope changes, and releases them on leave.
+/// - Opens with the personal list this phone kept (`PersonalTodosKept`), to look at only until the assistant confirms the
+///   module, for exactly the Hub, credentials and assistant shown.
 struct TasksKernelPlaceView: View {
-    @State private var session = TasksKernelSession()
+    var body: some View {
+        TasksKernelScopeReader { TasksKernelPlacePage(snapshot: $0) }
+    }
+}
+
+struct TasksKernelPlacePage: View {
+    /// Whose page this is, worked out in the pass that draws it: the list and the calendar drawn are this one's in the very
+    /// frame it changes.
+    let snapshot: HostScopeSnapshot?
+    @State var session = TasksKernelSession()
     @State private var showCreateCore = false
     @State private var showCreatePersonal = false
     @State private var pushedCoreTask: CoreTaskDetailRoute? = nil
     @State private var pushedPersonalTodo: PersonalTodoDetailRoute? = nil
-    @State private var scopeSnapshot: HostScopeSnapshot? = nil
     @State private var visitToken = 0
+    @State private var visited = false
     /// Which split side navigation or a deep link asked for (`TodosSplit`).
     @State private var requested = TodosSurfaceRequest.shared
 
+    private var personal: PersonalTodosStore? { snapshot.flatMap { session.personal(for: $0.scopeKey) } }
+    /// What the session found out is about the scope shown.
+    private var settled: Bool { snapshot != nil && session.scopeKey == snapshot?.scopeKey && session.discoveryLoaded }
+    private var writable: Bool { snapshot.map { session.canWritePersonal(in: $0.scopeKey) } ?? false }
+    /// The assistant is known and has Tasks, or there is a personal list to look at until it is.
+    private var showsWorkspace: Bool {
+        settled && session.state == .active || effectiveSurface == .personal && personal?.list.value != nil
+    }
+
     private var effectiveSurface: TasksKernelSurface {
-        TasksKernelRouting.resolveSurface(
+        guard settled else { return requested.surface == .personal && personal != nil ? .personal : .core }
+        return TasksKernelRouting.resolveSurface(
             requested: requested.surface,
             allowsPersonalSetup: requested.allowsPersonalSetup,
             coreAccess: session.coreAccess,
-            hasPersonalStore: session.personalStore != nil
+            hasPersonalStore: personal != nil && (writable || requested.surface == .personal)
         )
     }
 
@@ -41,12 +62,14 @@ struct TasksKernelPlaceView: View {
 
     var body: some View {
         Group {
-            if !session.discoveryLoaded {
+            if showsWorkspace {
+                kernelWorkspace
+            } else if !settled {
                 discoveringView
             } else {
                 switch session.state {
                 case .active:
-                    kernelWorkspace
+                    EmptyView() // `showsWorkspace`
                 case .assistantOffline:
                     offlineView
                 case .upgradeRequired:
@@ -56,35 +79,25 @@ struct TasksKernelPlaceView: View {
                 }
             }
         }
-        .background {
-            TasksKernelScopeWatcher { snapshot in
-                if scopeSnapshot != snapshot {
-                    scopeSnapshot = snapshot
-                }
-            }
-        }
-        .task(id: "\(scopeSnapshot?.reloadToken ?? "none")|\(visitToken)") {
-            guard let snapshot = scopeSnapshot else { return }
-            configureLiveSession()
-            await session.activate(
-                scopeKey: snapshot.scopeKey,
-                helloFeatures: snapshot.helloFeatures,
-                managerDisplayNames: snapshot.managerNames,
-                fallbackManagerID: snapshot.fallbackManagerID
-            )
+        .task(id: "\(snapshot?.reloadToken ?? "none")|\(visitToken)") {
+            guard snapshot != nil else { return }
+            await activate()
             #if DEBUG
             applyDebugLaunchTarget()
             #endif
         }
+        .onChange(of: effectiveSurface) { _, side in Task { await session.shows(side) } }
+        .onChange(of: requested.surface) { _, side in Task { await session.shows(side) } } // also while neither can be drawn
         .onTabVisibility(
             appear: {
-                if !session.discoveryLoaded {
-                    visitToken &+= 1
-                }
+                session.kept?.warm()
+                if visited, !session.discoveryLoaded { visitToken &+= 1 } // the first visit's task starts by itself
+                visited = true
             },
             disappear: {
                 // Keep stores alive while a detail view is pushed on top of this stack;
-                // reset and release retained data when truly leaving the page (P9, P11).
+                // release the stores when truly leaving the page (P9, P11). The next visit opens with the bounded copy
+                // `PersonalTodosKept` holds.
                 guard pushedCoreTask == nil && pushedPersonalTodo == nil else { return }
                 Task { await session.teardown() }
             }
@@ -106,10 +119,11 @@ struct TasksKernelPlaceView: View {
 
     private var kernelWorkspace: some View {
         VStack(spacing: Theme.Space.flush) {
-            if effectiveSurface == .personal, let personalStore = session.personalStore {
+            if effectiveSurface == .personal, let personalStore = personal {
                 PersonalTodosView(
                     store: personalStore,
                     session: session,
+                    writable: writable,
                     openDetail: { itemID in
                         pushedPersonalTodo = PersonalTodoDetailRoute(itemID: itemID)
                     },
@@ -138,7 +152,7 @@ struct TasksKernelPlaceView: View {
         .detailTitle(navigationTitleText)
         .navigationBarTitleDisplayMode(.inline)
         .pageToolbar {
-            if effectiveSurface == .personal, session.personalStore != nil {
+            if effectiveSurface == .personal, personal != nil {
                 ToolbarItem(placement: .primaryAction) {
                     Button {
                         Haptics.tap()
@@ -146,6 +160,7 @@ struct TasksKernelPlaceView: View {
                     } label: {
                         ThemedIcon(Theme.Icon.add)
                     }
+                    .disabled(!writable)
                     .accessibilityLabel(String(localized: "New Personal To-Do [Tasks Kernel]"))
                     .accessibilityIdentifier("tasksKernel.personal.toolbar.add")
                 }
@@ -166,8 +181,11 @@ struct TasksKernelPlaceView: View {
             CoreTaskDetailView(address: route.address, session: session)
         }
         .navigationDestination(item: $pushedPersonalTodo) { route in
-            if let personalStore = session.personalStore {
-                PersonalTodoDetailView(itemID: route.itemID, store: personalStore, session: session)
+            if let personalStore = personal {
+                PersonalTodoDetailView(itemID: route.itemID, store: personalStore, session: session, mayWrite: { [scope = snapshot?.scopeKey] in
+                    scope.map { session.canWritePersonal(in: $0) } ?? false
+                })
+                .id(ObjectIdentifier(personalStore)) // another store has to read it again: the server's other address, another account
             }
         }
         // Push any requested to-do detail once discovery settles and its owning surface is ready.
@@ -229,22 +247,27 @@ struct TasksKernelPlaceView: View {
     }
 
     private func retryActivation() {
-        guard let snapshot = scopeSnapshot else {
+        guard snapshot != nil else {
             visitToken &+= 1
             return
         }
-        Task {
-            await session.activate(
-                scopeKey: snapshot.scopeKey,
-                helloFeatures: snapshot.helloFeatures,
-                managerDisplayNames: snapshot.managerNames,
-                fallbackManagerID: snapshot.fallbackManagerID
-            )
-        }
+        Task { await activate() }
+    }
+
+    private func activate() async {
+        guard let snapshot else { return }
+        configureLiveSession()
+        await session.activate(
+            scopeKey: snapshot.scopeKey,
+            helloFeatures: snapshot.helloFeatures,
+            managerDisplayNames: snapshot.managerNames,
+            fallbackManagerID: snapshot.fallbackManagerID,
+            first: requested.surface
+        )
     }
 
     private var detailReadiness: TasksKernelRouting.DetailRoute? {
-        guard session.state == .active, session.discoveryLoaded else { return nil }
+        guard settled, session.state == .active else { return nil }
         return TasksKernelRouting.detailRoute(
             for: requested, manager: session.resolvedManager,
             hasCoreStore: session.coreStore != nil, hasPersonalStore: session.personalStore != nil
@@ -268,6 +291,7 @@ struct TasksKernelPlaceView: View {
     }
 
     private func configureLiveSession() {
+        guard !session.isConfigured else { return }
         session.configure(.init(
             makeTransport: { _ in
                 guard let api = AppModel.shared.api else { return nil }
@@ -297,7 +321,7 @@ struct TasksKernelPlaceView: View {
 }
 
 /// Narrow value snapshot of host connection, manager scope, hello features, and settings revision.
-private nonisolated struct HostScopeSnapshot: Equatable, Sendable {
+nonisolated struct HostScopeSnapshot: Equatable, Sendable {
     let scopeKey: TasksKernelScopeKey
     let helloFeatures: Set<String>
     let managerNames: [TaskManagerID: String]
@@ -312,10 +336,10 @@ private nonisolated struct HostScopeSnapshot: Equatable, Sendable {
     }
 }
 
-/// Dedicated zero-layout reader so `TasksKernelPlaceView` does not directly observe unrelated `AppModel` properties (P5).
-private struct TasksKernelScopeWatcher: View {
+/// Reads the few `AppModel` properties that say whose page this is, so that the page observes none of them (P5).
+private struct TasksKernelScopeReader<Page: View>: View {
     @Environment(AppModel.self) private var app
-    let onChange: (HostScopeSnapshot?) -> Void
+    @ViewBuilder let page: (HostScopeSnapshot?) -> Page
 
     private var snapshot: HostScopeSnapshot? {
         guard let hub = app.hub else { return nil }
@@ -351,11 +375,6 @@ private struct TasksKernelScopeWatcher: View {
         )
     }
 
-    var body: some View {
-        Color.clear
-            .onChange(of: snapshot, initial: true) { _, next in
-                onChange(next)
-            }
-    }
+    var body: some View { page(snapshot) }
 }
 #endif

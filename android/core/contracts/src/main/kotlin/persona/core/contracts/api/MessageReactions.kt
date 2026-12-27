@@ -8,7 +8,7 @@ val StarredSource.isVerifiedReactionSource: Boolean
     get() = verifiedSource(allowStableFingerprint = true)
 
 @Serializable
-data class MessageReaction(
+data class Reaction(
     @SerialName("item_id") val itemId: String,
     val actor: String,
     val key: String,
@@ -16,12 +16,15 @@ data class MessageReaction(
     @SerialName("source_fingerprint") val fingerprint: String = "",
 )
 
+/** Compatibility name for a reaction on the message-reactions API, not the group-collaboration wire type. */
+typealias MessageReaction = Reaction
+
 @Serializable
 data class ReactionPage(
     val history: String,
     val revision: Long,
     @SerialName("can_write") val canWrite: Boolean,
-    val items: List<MessageReaction>,
+    val items: List<Reaction>,
     @SerialName("next_cursor") val nextCursor: String? = null,
 )
 
@@ -42,7 +45,7 @@ data class ReactionReceipt(
     @SerialName("base_revision") val baseRevision: Long,
     val changed: Boolean,
     val replayed: Boolean,
-    val item: MessageReaction? = null,
+    val item: Reaction? = null,
 )
 
 interface MessageReactionsApi {

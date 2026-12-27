@@ -153,7 +153,7 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			if conversation := n.agyConversation(id, agent.PaneID); conversation != "" {
 				agyConversations[id] = conversation
 				if !agyStopped(agent.AgentStatus) {
-					agyRuntimeIDs[id] = agyAgent + "-" + conversation
+					agyRuntimeIDs[id] = cmp.Or(n.agyPrefixForRoot(n.agyRootKnownFor(conversation)), agyAgent+"-") + conversation
 				}
 			}
 		}
@@ -214,8 +214,8 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 			n.placeIn(&s, a)
 			codexWaitRow(&s, a)
 			if w := n.codexWaitByID(id); w != nil {
-				s.UpdatedAt = w.began.UTC()
-				if w.manual && s.HerdrTabName() != "" {
+				s.UpdatedAt = w.Began().UTC()
+				if w.Manual() && s.HerdrTabName() != "" {
 					s.Title = s.HerdrTabName()
 				}
 			}
@@ -700,17 +700,25 @@ func (n *Node) sessionListIn(ctx context.Context, refreshAgents bool, pass *code
 		} else if isAgyDesktopRow(*s) {
 			n.enrichAgyDesktopSession(s, out[from:])
 		} else if s.Agent == agyAgent {
+			h := n.runtimes.ownerOf(s.SessionID)
+			localAgy := localAgyCompactionRuntime(h)
+			if localAgy {
+				n.rememberAgyRoot(h.agyDataDir())
+			}
 			if !s.IsSubagent {
 				n.refreshAgyCompactions(s.SessionID, isAssistant, pass)
 			}
 			n.resolveAgyContextWindowIn(s, pass)
-			if s.SourceInstanceID == agyRuntimeID {
+			if !st.RemoteAgent && (s.SourceInstanceID == agyRuntimeID || localAgy) {
 				agy.NewBackgroundTasks(s.Background, s.BackgroundEnded()).Apply(s)
-				if conversation, ok := strings.CutPrefix(s.SessionID, agyAgent+"-"); ok {
+				conversation, ok := "", false
+				if localAgy {
+					conversation, _, ok = n.agyRuntimeConversation(h, s.SessionID)
+				} else {
+					conversation, ok = agy.CompactionConversationID(s.SessionID, validID)
+				}
+				if ok {
 					n.agyRuntimeTaskLogs(s, conversation, pass)
-					// The companion streams a reply; its landed steps are still what the row shows as activity (#26900).
-					// The switch suppresses only this transcript-derived step overlay, never activity supplied by the
-					// companion itself. With no step to show, that companion activity stays as it was.
 					if u, readable := n.agyTranscriptMetaForList(conversation, pass); readable {
 						if u.Turn().Activity() != "" && !n.live.agyOff.Load() {
 							n.applyAgyActivity(s, u.Turn())
@@ -1456,7 +1464,7 @@ func (n *Node) codexPaneControls(s *proto.Session, rollout quickMeta) {
 
 func (n *Node) agyRuntimeSubagentStopped(s *proto.Session, conversation string) bool {
 	h := n.runtimes.ownerOf(s.SessionID)
-	localAgy := h != nil && !h.isDaemon() && !h.remoteAgent() && h.id() == agyRuntimeID
+	localAgy := localAgyCompactionRuntime(h)
 	var active, known, lockFreeOrMissing bool
 	if localAgy && !agyStopped(s.Status) && !s.Starting && !isAgyDesktopRow(*s) {
 		h.mu.Lock()

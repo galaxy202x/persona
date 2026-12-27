@@ -1654,3 +1654,29 @@ func TestCommandGateOutcomeResolution(t *testing.T) {
 		}
 	})
 }
+
+func TestSupportsNegotiatedEnforcedReadonly(t *testing.T) {
+	tests := []struct {
+		name            string
+		rt, agent, la   string
+		sandboxOK       bool
+		checkNegotiated bool
+		sentRO, sentSB  bool
+		want            bool
+	}{
+		{"agy before hello check uses capability", "agy", "agy", "agy", true, false, false, false, true},
+		{"agy negotiated without enforce_readonly refused", "agy", "agy", "agy", true, true, false, false, false},
+		{"agy negotiated without sandbox refused", "agy", "agy", "agy", true, true, true, false, false},
+		{"agy negotiated with enforce_readonly and sandbox accepted", "agy", "agy", "agy", true, true, true, true, true},
+		{"external negotiated without enforce_readonly refused", "ext-ro", "reviewbot", "reviewbot", false, true, false, false, false},
+		{"external negotiated with enforce_readonly accepted", "ext-ro", "reviewbot", "reviewbot", false, true, true, false, true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := SupportsNegotiatedEnforcedReadonly(tc.rt, tc.agent, tc.la, "", false, true, false, tc.sandboxOK, tc.checkNegotiated, tc.sentRO, tc.sentSB)
+			if got != tc.want {
+				t.Fatalf("SupportsNegotiatedEnforcedReadonly() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

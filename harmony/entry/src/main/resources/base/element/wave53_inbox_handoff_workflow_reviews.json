@@ -65,6 +65,13 @@
     { "name": "workflow_state_rework", "value": "Rework" },
     { "name": "workflow_state_running", "value": "Running" },
     { "name": "workflow_status_blocked", "value": "Blocked" },
-    { "name": "workflow_verify_summary", "value": "Check summary" }
+    { "name": "workflow_verify_summary", "value": "Check summary" },
+    { "name": "workflow_state_blocked", "value": "Blocked" },
+    { "name": "workflow_state_receipt_missing", "value": "Stopped without a receipt" },
+    { "name": "workflow_state_interrupted", "value": "Interrupted" },
+    { "name": "workflow_state_usage_limit", "value": "Usage limit" },
+    { "name": "workflow_state_failed", "value": "Didn't start" },
+    { "name": "workflow_state_task_waiting", "value": "Waiting on an outside step" },
+    { "name": "workflow_state_closed", "value": "Closed" }
   ]
 }

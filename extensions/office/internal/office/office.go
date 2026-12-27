@@ -29,6 +29,53 @@ const usage = `usage:
   personad office check <file.docx|.xlsx|.pptx>              what is in it, to look over what was made
 Writing prints {"file": <absolute path>, …what check says}. Exit 0 ok, 1 failed, 2 usage.`
 
+const maxInputBytes int64 = 64 << 20 // at most 64 MiB for Markdown, JSON or CSV source input
+
+type writeOutput struct {
+	Bytes int    `json:"bytes"`
+	Check any    `json:"check"`
+	File  string `json:"file"`
+}
+
+// readRegularFile reads path only if it is a regular file within maxBytes,
+// checking os.Stat before os.Open so named pipes never block and re-checking
+// the open file descriptor to close the Stat-to-Open race.
+func readRegularFile(path string, maxBytes int64) ([]byte, error) {
+	st, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if st.Size() > maxBytes {
+		return nil, fmt.Errorf("%s is too large: %d bytes (limit %d)", filepath.Base(path), st.Size(), maxBytes)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", filepath.Base(path))
+	}
+	if fi.Size() > maxBytes {
+		return nil, fmt.Errorf("%s is too large: %d bytes (limit %d)", filepath.Base(path), fi.Size(), maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("%s is too large: exceeds %d bytes", filepath.Base(path), maxBytes)
+	}
+	return data, nil
+}
+
 // Usage is the command's lines in personad's usage text.
 const Usage = `  personad office docx|pptx|xlsx|check …
                            write a Word document or a deck from Markdown, a workbook from JSON / CSV, or say what is in
@@ -108,7 +155,7 @@ func Main(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
-	src, err := os.ReadFile(in)
+	src, err := readRegularFile(in, maxInputBytes)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
@@ -123,15 +170,21 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	// truncate, so it changes nothing. It runs after the checks on the input, so their errors come first, and before
 	// the conversion, so a refused output costs no work.
 	var keep *os.FileMode
-	if st, err := os.Lstat(abs); err == nil && st.Mode().IsRegular() {
-		f, err := os.OpenFile(abs, os.O_WRONLY, 0)
-		if err != nil {
-			fmt.Fprintln(stderr, err)
+	if st, err := os.Lstat(abs); err == nil {
+		if st.IsDir() {
+			fmt.Fprintf(stderr, "%s is a directory\n", abs)
 			return 1
 		}
-		f.Close()
-		perm := st.Mode().Perm()
-		keep = &perm
+		if st.Mode().IsRegular() {
+			f, err := os.OpenFile(abs, os.O_WRONLY, 0)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			f.Close()
+			perm := st.Mode().Perm()
+			keep = &perm
+		}
 	}
 	dir := filepath.Dir(in)
 	if *title == "" {
@@ -154,18 +207,20 @@ func Main(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	// Verify the generated archive before replacing any existing file on disk so a failed check
+	// never overwrites an earlier valid output.
+	info, err := checkBytes(data, filepath.Base(abs), defaultCheckLimits())
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	// In one step (a temporary file beside it, renamed over it): a write that fails part way, on a full disk say,
 	// leaves the earlier file as it was. A link at -o is replaced, not written through.
 	if err := replaceFile(abs, data, keep); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	info, err := Check(abs)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	return printJSON(stdout, stderr, map[string]any{"file": abs, "bytes": len(data), "check": info})
+	return printJSON(stdout, stderr, writeOutput{Bytes: len(data), Check: info, File: abs})
 }
 
 // replaceFile writes path in one step: a temporary file beside it, synced, then renamed over it. A new file gets

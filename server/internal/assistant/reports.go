@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/linkroles"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -372,6 +373,7 @@ type reportItem struct {
 }
 
 type reportBook struct {
+	stageLoading records.InventoryLoad
 	stageWriting sync.Mutex // serialize stage/delivery storage through todo publication
 	mu           sync.Mutex
 	sending      sync.Mutex             // serializes sendReports: a later timer must not take a batch while a post is still in flight
@@ -396,16 +398,19 @@ type todoStage struct {
 	ReadonlyAt time.Time `json:"readonly_at,omitzero"`
 	// ReadonlyOrigin marks that this to-do ever started read-only. Unlike Readonly, a writable successor does not
 	// clear it, so later replanning cannot forget the owner-approval history.
-	ReadonlyOrigin bool                   `json:"readonly_origin,omitempty"`
-	Change         bool                   `json:"change,omitempty"`
-	PR             string                 `json:"pr,omitempty"`
-	PRs            []string               `json:"prs,omitempty"`      // the PRs named before PR, newest last, at most stagePRsKept (#6507)
-	Delivery       *TodoDelivery          `json:"delivery,omitempty"` // delivery.go
-	Deploy         *deployWatch           `json:"deploy,omitempty"`   // deploy_check.go: held until the running hub has the work
-	Deployments    map[string]deployWatch `json:"deployments,omitempty"`
-	Verified       bool                   `json:"verified,omitempty"`  // explicit acceptance outranks delivery and reply keywords
-	Check          *TodoCheck             `json:"check,omitempty"`     // task_check.go
-	PRStatus       *TodoPRStatus          `json:"pr_status,omitempty"` // Observed forge facts, not a task state.
+	ReadonlyOrigin bool `json:"readonly_origin,omitempty"`
+	// NoReportChannelSessions lists "<machine>/<session>" keys explicitly confirmed at dispatch to lack a verified
+	// scoped reporting entry (neither MCP nor a verified CLI executable). Omitted or unmarked sessions stay fail-closed.
+	NoReportChannelSessions []string               `json:"no_report_channel_sessions,omitempty"`
+	Change                  bool                   `json:"change,omitempty"`
+	PR                      string                 `json:"pr,omitempty"`
+	PRs                     []string               `json:"prs,omitempty"`      // the PRs named before PR, newest last, at most stagePRsKept (#6507)
+	Delivery                *TodoDelivery          `json:"delivery,omitempty"` // delivery.go
+	Deploy                  *deployWatch           `json:"deploy,omitempty"`   // deploy_check.go: held until the running hub has the work
+	Deployments             map[string]deployWatch `json:"deployments,omitempty"`
+	Verified                bool                   `json:"verified,omitempty"`  // explicit acceptance outranks delivery and reply keywords
+	Check                   *TodoCheck             `json:"check,omitempty"`     // task_check.go
+	PRStatus                *TodoPRStatus          `json:"pr_status,omitempty"` // Observed forge facts, not a task state.
 	// EarlierPRStatus: the same facts for the PRs in PRs, by URL (#7935): work that spans several PRs waits for merge
 	// while any of them is open, not only the last one named.
 	EarlierPRStatus map[string]TodoPRStatus      `json:"prs_status,omitempty"`
@@ -432,17 +437,17 @@ const reportStagesKey = db.TodoStagesKey
 
 // putStages keeps the tasks' stages through the gate of task supervision's writes (roundbind.Judging.Write): none
 // once stopped for good, whatever context the caller has (stopTasks).
-func (s *Service) putStages(ctx context.Context, stages map[string]todoStage) error {
+func (s *Service) putStages(ctx context.Context, id string, stages map[string]todoStage) error {
 	st := s.store()
 	if st == nil {
 		return nil
 	}
-	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return st.PutSetting(ctx, reportStagesKey, stages) })
+	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return records.SaveStage(ctx, st, id, stages, nil) })
 }
 
 // empty: st keeps nothing (its row can go).
 func (st todoStage) empty() bool {
-	return st.Stage == "" && st.Kind == "" && !st.Readonly && !st.ReadonlyOrigin && !st.Change && st.PR == "" && len(st.PRs) == 0 && st.Delivery == nil &&
+	return st.Stage == "" && st.Kind == "" && !st.Readonly && !st.ReadonlyOrigin && len(st.NoReportChannelSessions) == 0 && !st.Change && st.PR == "" && len(st.PRs) == 0 && st.Delivery == nil &&
 		st.Deploy == nil && len(st.Deployments) == 0 && !st.Verified && st.Check == nil && st.PRStatus == nil && len(st.EarlierPRStatus) == 0 && st.CreationRun == nil && !st.hasTaskRuntime()
 }
 
@@ -762,33 +767,26 @@ func (st *todoStage) bindPR(pr string) bool {
 // other task's stage, PR and delivery.
 func (s *Service) loadStagesLocked(ctx context.Context) bool {
 	b := &s.reports
-	if b.loaded {
-		return true
-	}
-	stages := map[string]todoStage{}
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, reportStagesKey, &stages); err != nil {
-			s.logf("todo stages: %v", err)
-			return false
-		}
-		if stages == nil {
-			stages = map[string]todoStage{}
-		}
-	}
-	b.stages, b.loaded = stages, true
-	return true
+	return b.loaded || records.LoadStagesLocked(ctx, &b.stageLoading, &b.mu, &b.loaded, &b.stages, s.store(), s.logf)
 }
 
 // readonlyStage reads one persisted dispatch flag. A failed load must not
 // silently turn a read-only report into an ordinary one.
 func (s *Service) readonlyStage(ctx context.Context, id string) (bool, error) {
+	st, err := s.readonlyReportStage(ctx, id)
+	return st.Readonly, err
+}
+
+func (s *Service) readonlyReportStage(ctx context.Context, id string) (todoStage, error) {
 	b := &s.reports
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.loadStagesLocked(ctx) {
-		return false, fmt.Errorf("could not verify the task mode; retry the report or review")
+		return todoStage{}, fmt.Errorf("could not verify the task mode; retry the report or review")
 	}
-	return b.stages[id].Readonly, nil
+	st := b.stages[id]
+	st.NoReportChannelSessions = slices.Clone(st.NoReportChannelSessions)
+	return st, nil
 }
 
 // todoStages are the kept stages, for the todos as they are read.
@@ -797,13 +795,9 @@ func (s *Service) todoStages(ctx context.Context) map[string]todoStage {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !s.loadStagesLocked(ctx) {
-		return map[string]todoStage{}
+		return nil
 	}
-	out := make(map[string]todoStage, len(b.stages))
-	for k, v := range b.stages {
-		out[k] = v
-	}
-	return out
+	return maps.Clone(b.stages)
 }
 
 // sendReports sends the changes noted since the last card: one card, the decisions first. Nothing goes out while the

@@ -27,10 +27,8 @@ const inboxPoliciesKey = "inbox_policies"
 
 // What a policy does with the AI twin.
 const (
-	TwinFirst       = "first" // escalated even when not Needs you, and started before the others
-	TwinNever       = "never" // never escalated: the item stays the user's
-	AutoAgentAuto   = inboxautoagent.PolicyAutoAgentAuto
-	AutoAgentManual = inboxautoagent.PolicyAutoAgentManual
+	TwinFirst = "first" // escalated even when not Needs you, and started before the others
+	TwinNever = "never" // never escalated: the item stays the user's
 )
 
 // InboxPolicy is a policy the user set: items of Source tagged Tag = Value get Tier (when set), Twin (when set), and AutoAgent (when set).

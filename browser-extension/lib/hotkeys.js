@@ -37,10 +37,72 @@
 
   const KEY_ALIASES = {
     command: "meta", cmd: "meta", meta: "meta", "⌘": "meta",
-    control: "ctrl", ctrl: "ctrl", "⌃": "ctrl",
+    control: "ctrl", ctrl: "ctrl", macctrl: "ctrl", "⌃": "ctrl",
     option: "alt", alt: "alt", opt: "alt", "⌥": "alt",
     shift: "shift", "⇧": "shift",
   };
+
+  const NAMED_KEY_ALIASES = {
+    space: " ",
+    up: "arrowup", "↑": "arrowup",
+    down: "arrowdown", "↓": "arrowdown",
+    left: "arrowleft", "←": "arrowleft",
+    right: "arrowright", "→": "arrowright",
+    period: ".",
+    comma: ",",
+  };
+
+  function keyFromCode(code) {
+    const c = String(code || "");
+    if (/^Key[A-Z]$/.test(c)) return c.slice(3).toLowerCase();
+    if (/^Digit[0-9]$/.test(c)) return c.slice(5);
+    if (c === "Space") return " ";
+    if (c === "Period") return ".";
+    if (c === "Comma") return ",";
+    if (/^Arrow(?:Up|Down|Left|Right)$/.test(c)) return c.toLowerCase();
+    return "";
+  }
+
+  function matchesKey(event, expectedKey) {
+    const key = String(event.key || "").toLowerCase();
+    if (key === expectedKey) return true;
+    // Fall back to event.code when modifiers (macOS Option or Shift on digits/punctuation)
+    // rewrite event.key to a dead key, diacritic, or shifted symbol, while preserving
+    // layout-aware matching whenever event.key is already an ASCII letter or digit.
+    if (/^[a-z0-9]$/.test(key)) return false;
+    const fromCode = keyFromCode(event.code);
+    return Boolean(fromCode && fromCode === expectedKey);
+  }
+
+  const GLYPHS = ["⌘", "⇧", "⌥", "⌃"];
+
+  function splitShortcutTokens(s) {
+    if (s === "+") return ["+"];
+    let body = s;
+    let trailingPlus = false;
+    if (body.endsWith("+")) {
+      const before = body.slice(0, -1).trimEnd();
+      if (before.endsWith("+") || GLYPHS.some((g) => before.endsWith(g))) {
+        body = before.endsWith("+") ? before.slice(0, -1) : before;
+        trailingPlus = true;
+      }
+    }
+    const rawParts = body.includes("+") ? body.split("+") : [body];
+    const tokens = [];
+    for (const part of rawParts) {
+      let rest = part.trim();
+      if (!rest) continue;
+      for (const g of GLYPHS) {
+        if (rest.includes(g)) {
+          tokens.push(g);
+          rest = rest.split(g).join(" ");
+        }
+      }
+      rest.trim().split(/\s+/).filter(Boolean).forEach((t) => tokens.push(t));
+    }
+    if (trailingPlus) tokens.push("+");
+    return tokens;
+  }
 
   /**
    * Parses a chrome.commands binding string ("⌘⇧E", "Ctrl+Shift+P", "Alt+Shift+A")
@@ -49,28 +111,16 @@
   function parseShortcut(raw) {
     const s = String(raw || "").trim();
     if (!s || /not set|未设置|未設定/i.test(s)) return null;
-    // Mac getAll can return glyph form with no "+": split glyphs but keep "Space"/names.
-    let tokens;
-    if (s.includes("+")) {
-      tokens = s.split("+").map((t) => t.trim()).filter(Boolean);
-    } else {
-      const glyphs = ["⌘", "⇧", "⌥", "⌃"];
-      tokens = [];
-      let rest = s;
-      for (const g of glyphs) {
-        if (rest.includes(g)) { tokens.push(g); rest = rest.split(g).join(" "); }
-      }
-      rest.trim().split(/\s+/).filter(Boolean).forEach((t) => tokens.push(t));
-    }
+    const tokens = splitShortcutTokens(s);
     const out = { key: "", ctrl: false, meta: false, alt: false, shift: false };
     for (const tok0 of tokens) {
       const tok = tok0.toLowerCase();
-      if (KEY_ALIASES[tok]) {
+      if (Object.hasOwn(KEY_ALIASES, tok)) {
         out[KEY_ALIASES[tok]] = true;
       } else if (/^[a-z0-9]$/.test(tok)) {
         out.key = tok;
-      } else if (tok === "space") {
-        out.key = " ";
+      } else if (Object.hasOwn(NAMED_KEY_ALIASES, tok)) {
+        out.key = NAMED_KEY_ALIASES[tok];
       } else {
         // Named keys (F keys, arrows) compared by lower-cased event.key.
         out.key = tok;
@@ -80,8 +130,7 @@
   }
 
   function matchesBinding(event, b) {
-    const key = String(event.key || "").toLowerCase();
-    if (!b || key !== b.key) return false;
+    if (!b || !matchesKey(event, b.key)) return false;
     for (const m of ["ctrl", "meta", "alt", "shift"]) {
       if (Boolean(event[`${m}Key`]) !== Boolean(b[m])) return false;
     }
@@ -128,7 +177,7 @@
       if (event.altKey || !event.shiftKey) continue;
       const primary = mac ? event.metaKey : event.ctrlKey;
       const otherPrimary = mac ? event.ctrlKey : event.metaKey;
-      if (primary && !otherPrimary && String(event.key || "").toLowerCase() === b.key) return action;
+      if (primary && !otherPrimary && matchesKey(event, b.key)) return action;
     }
     return null;
   }

@@ -73,6 +73,10 @@ internal fun LazyListScope.meetingRecorderSection(
     larkJoinAvailable: Boolean = false,
     larkState: LarkMeetingUiState? = null,
     larkCallbacks: LarkMeetingCallbacks? = null,
+    meetingsFeatureOn: Boolean = false,
+    meetingsState: MeetingsUiState? = null,
+    meetingsCallbacks: MeetingsCallbacks? = null,
+    onStartLocalRecording: (() -> Unit)? = null,
 ) {
     if (showIdleEntry && larkState != null && larkCallbacks != null) {
         recordingsElsewhereSection(
@@ -127,12 +131,31 @@ internal fun LazyListScope.meetingRecorderSection(
         MeetingRecordingPhase.Idle -> {
             if (showIdleEntry) {
                 val activeLarkJoin = larkState?.join
+                val activeMeetingsJoin = meetingsState?.join
                 when {
+                    activeMeetingsJoin != null && meetingsCallbacks != null -> {
+                        item("lark-meeting-join-status", contentType = "lark-join-status") {
+                            MeetingsJoinStatusCard(
+                                join = activeMeetingsJoin,
+                                callbacks = meetingsCallbacks,
+                            )
+                        }
+                    }
                     activeLarkJoin != null && larkCallbacks != null -> {
                         item("lark-meeting-join-status", contentType = "lark-join-status") {
                             LarkJoinStatusCard(
                                 join = activeLarkJoin,
                                 callbacks = larkCallbacks,
+                            )
+                        }
+                    }
+                    meetingsFeatureOn && meetingsState != null && meetingsCallbacks != null -> {
+                        item("meeting-recording-start", contentType = "recording-start") {
+                            MeetingsSourceCard(
+                                recordingOn = recordingOn,
+                                state = meetingsState,
+                                callbacks = meetingsCallbacks,
+                                onStartLocalRecording = { onStartLocalRecording?.invoke() ?: callbacks.onStart },
                             )
                         }
                     }

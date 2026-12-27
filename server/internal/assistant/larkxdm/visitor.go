@@ -1,11 +1,9 @@
 package larkxdm
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"slices"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -15,7 +13,7 @@ import (
 
 // A visitor's conversation is the full Persona session a private-DM visitor holds, and every conversation it opens or
 // schedules; a visitor's Agent is one such a conversation, or another visitor's Agent, started. The assistant tells
-// them by where they came from, and keeps that across restarts (outward_reader.go). They work with the owner's
+// them by where they came from, and keeps that across restarts (guest.go). They work with the owner's
 // projects, to-dos, conversations and Agents, reading them as an outward conversation does, and they have only the
 // tools for that: an allow-list, so a tool not on it is neither listed to them nor run for them, whatever adds it.
 // Off it are all of the owner's own surfaces: mail and the owner's chats (Lark, iMessage, message_send; ReplyTool is
@@ -52,69 +50,17 @@ func VisitorTools(tools []proto.Tool, assistant, visitor bool) []proto.Tool {
 	return slices.DeleteFunc(slices.Clone(tools), func(t proto.Tool) bool { return !VisitorAllows(t.Name, assistant) })
 }
 
-// visitorDepth bounds how many sessions VisitorOf looks at; past it, a session is taken for a visitor's.
-const visitorDepth = 64
-
-// Unsure is VisitorOf's answer for a session nothing says is a visitor's when what would tell cannot be read (the
-// origins, larkx's books), or a chain is too long to walk. It reads as a visitor's does and notes no visitor's mark
-// (VisitorCall) nor starts anything (KeepStart) until it can be told, which it is again once they read; it is no
+// Unsure is the root of a session nothing says is a visitor's when what would tell cannot be read (the origins, larkx's
+// books), or a chain is too long to walk (requestrole.VisitorTree). It reads as a visitor's does and notes no visitor's
+// mark (VisitorCall) nor starts anything (KeepStart) until it can be told, which it is again once they read; it is no
 // visitor's tree.
 const Unsure = requestrole.UnsureVisitor
-
-// VisitorOf is whose tree session on canonical machine is: the root (the visitor's full session or guest) that its own
-// record, or that of a session it came from however far back, names; Unsure; "" when it is none of theirs. step tells
-// of each session the root its record names (a guest: itself; one noted a visitor's: its root), whether what tells
-// could not be read, and the sessions it came from (machine and id); kept is what larkx's books keep of it
-// (Service.VisitorKept). A session named machine/session (a task leader's Agent as a to-do's origin, where a start came
-// from) is that session, by its bare id. A session nothing tells the origin of is the owner's (one they started by
-// hand). A cycle is walked once.
-func VisitorOf(ctx context.Context, machine, session string, step func(machine, session string) (root string, unknown bool, from [][2]string),
-	kept func(ctx context.Context, session string) (string, error)) string {
-	next, seen, unsure := [][2]string{{machine, session}}, map[string]bool{}, false
-	for ; len(next) > 0 && len(seen) < visitorDepth; next = next[1:] {
-		m, id := next[0][0], next[0][1]
-		if lm, lid, ok := strings.Cut(id, "/"); ok && lid != "" {
-			m, id = cmp.Or(lm, m), lid
-		}
-		if id == "" || seen[id] {
-			continue
-		}
-		seen[id] = true
-		root, unknown, from := step(m, id)
-		books, err := kept(ctx, id)
-		if came, ok := strings.CutPrefix(books, startedFrom); ok { // made while its tree could not be told: from there
-			books, from = "", append(from, [2]string{"", came})
-		}
-		if root = cmp.Or(root, books); root != "" {
-			return root
-		}
-		unsure, next = unsure || unknown || err != nil, append(next, from...)
-	}
-	if unsure || len(next) > 0 {
-		return Unsure
-	}
-	return ""
-}
-
-// CameFrom is what an Agent's row on machine says it came from, each of whose trees it is in (VisitorOf's step): the
-// Agent that started it (ParentAgentID), and the conversation it carries on under other ids, the sessions an engine
-// switch moved it from (EngineHistory) and its other ids (Aliases).
-func CameFrom(machine string, row proto.Session) [][2]string {
-	from := [][2]string{{machine, row.ParentAgentID()}}
-	for _, leg := range row.EngineHistory() {
-		from = append(from, [2]string{machine, leg.SessionID})
-	}
-	for _, id := range row.Aliases() {
-		from = append(from, [2]string{machine, id})
-	}
-	return from
-}
 
 // visitorMarks are the tools whose call notes a visitor's mark on what it opens, schedules or starts: one from a
 // session that is Unsure waits until it can be told.
 var visitorMarks = []string{"conversation_new", "schedule_followup", "schedule_routine", "agent_start", "task_plan", "task_spawn", "dispatch_start"}
 
-// VisitorCall is ctx of a call of tool name with args from a conversation (assistant) or Agent of root's tree (VisitorOf;
+// VisitorCall is ctx of a call of tool name with args from a conversation (assistant) or Agent of root's tree (requestrole.VisitorTree;
 // "" none), marked so (requestrole.WithVisitor), root, and the answer when the call may not run: a tool not on its
 // allow-list; one noting a visitor's mark while root is Unsure (a passing state: the call may be made again); a
 // follow-up that would wake on, fill or post to the owner's chats and Inbox.

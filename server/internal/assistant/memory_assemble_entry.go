@@ -44,22 +44,7 @@ func (s *Service) memoryEntryUses(ctx context.Context, entries []proto.Assistant
 		floors[space] = floor{cats, ok}
 		return floors[space]
 	}
-	var sessions, untagged []string
-	seen, seenUntagged := map[string]bool{}, map[string]bool{}
-	for _, e := range entries {
-		sid := e.Source.Session
-		if sid == "" {
-			continue
-		}
-		if !seen[sid] {
-			seen[sid] = true
-			sessions = append(sessions, sid)
-		}
-		if len(e.Category) == 0 && !seenUntagged[sid] {
-			seenUntagged[sid] = true
-			untagged = append(untagged, sid)
-		}
-	}
+	sessions, untagged := memoryapp.EntrySessions(entries)
 	var spaces map[string]spaceTold
 	if len(sessions) > 0 {
 		spaces = s.conversationSpaces(ctx, sessions)
@@ -127,13 +112,7 @@ func (s *Service) memoryExtensionEntries(ctx context.Context, personal bool) mem
 // memoryExtensionUses applies the same strict rules: tagged entries keep their track and inherit defaults; untagged ones are unknown-track and sensitive elsewhere; unknown category/track is not known.
 func (s *Service) memoryExtensionUses(ctx context.Context, tagged bool) func(proto.AssistantEntry) infoUse {
 	return func(e proto.AssistantEntry) infoUse {
-		cats, ok := normalCategories(e.Category)
-		if !tagged {
-			return infoUse{Categories: cats, SourceTrack: entryTrackUnknown}
-		}
-		floor, floorOK := s.trackFloor(ctx, e.OriginSpace)
-		cats, _ = normalCategories(append(cats, floor...))
-		return infoUse{Categories: cats, Known: ok && floorOK, SourceTrack: e.OriginSpace}
+		return memoryapp.ExtensionInfoUse(e, tagged, func(space string) ([]string, bool) { return s.trackFloor(ctx, space) }, normalCategories)
 	}
 }
 

@@ -330,8 +330,9 @@ type Device struct {
 // iPadOS) | macos | watchos | visionos | android; never the web, which the hub serves (its version is the hub's).
 type ClientApp struct {
 	Platform       string    `json:"platform"`
-	Version        string    `json:"version"`         // the marketing version (CFBundleShortVersionString, versionName)
-	Build          string    `json:"build,omitempty"` // the build number
+	Channel        string    `json:"channel,omitempty"` // the release channel ("beta"); absent for stable or when the app said none
+	Version        string    `json:"version"`           // the marketing version (CFBundleShortVersionString, versionName)
+	Build          string    `json:"build,omitempty"`   // the build number
 	ClientProtocol int       `json:"client_protocol,omitempty"`
 	MinHubProtocol int       `json:"min_hub_protocol,omitempty"`
 	OS             string    `json:"os,omitempty"` // "iOS 26.1"

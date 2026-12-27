@@ -1273,6 +1273,10 @@ call; nothing is turned on for the owner without the tap.
   Android draws the suggestion line too (#5802, `docs/android/android.md` "Rule suggestions, held
   decisions, recommended setup and purpose descriptions"). No event is sent for a plan when its suggestion is
   answered, so the Apple apps take the line off the plans they hold themselves (`TasksStore.ruleSuggestionSettled`).
+- **Switched off** (`rule_suggestions_enabled: false` in `PUT /api/v1/assistant`, on by default; Settings › Permissions
+  on the web, `assistant.rule_suggestions_enabled` in `persona_settings`): no card carries a suggestion, and the manager
+  takes the line off the pending cards. Only the suggestions stop: standing authorizations and remembered kinds already
+  made keep working, and the answers are still there to count, so switched back on the line returns.
 - **Two taps on Always at once** make one rule: the grant is stored only if no standing authorization covers the
   directory and action yet, checked under the lock every change of the list takes; the second tap gets 404.
 

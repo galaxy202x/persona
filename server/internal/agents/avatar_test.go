@@ -12,6 +12,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 const svgCircle = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><path d="M50 8a42 42 0 1 1 0 84a42 42 0 0 1 0-84z" fill="#FF309B"/></svg>`
@@ -263,6 +265,120 @@ func TestDecodeAvatarRejectsActiveContentAndSniffsSafeRaster(t *testing.T) {
 		}
 		if a.ContentType != "image/png" {
 			t.Fatalf("contentType = %q, want sniffed image/png", a.ContentType)
+		}
+	})
+}
+
+func makeFTYPBox(boxSize uint32, major string, compat ...string) []byte {
+	buf := make([]byte, 16+4*len(compat))
+	binary.BigEndian.PutUint32(buf[:4], boxSize)
+	copy(buf[4:8], "ftyp")
+	copy(buf[8:12], major)
+	for i, brand := range compat {
+		copy(buf[16+4*i:20+4*i], brand)
+	}
+	return buf
+}
+
+func TestSniffSafeRasterTypeISOBMFF(t *testing.T) {
+	cases := []struct {
+		name     string
+		data     []byte
+		wantType string
+		wantOK   bool
+	}{
+		{
+			name:     "direct avif major brand",
+			data:     makeFTYPBox(24, "avif", "mif1", "miaf"),
+			wantType: "image/avif",
+			wantOK:   true,
+		},
+		{
+			name:     "mif1 major brand with avif compatible brand",
+			data:     makeFTYPBox(24, "mif1", "miaf", "avif"),
+			wantType: "image/avif",
+			wantOK:   true,
+		},
+		{
+			name:     "msf1 major brand with avis compatible brand",
+			data:     makeFTYPBox(24, "msf1", "hevc", "avis"),
+			wantType: "image/avif",
+			wantOK:   true,
+		},
+		{
+			name:     "hevm major brand recognized as heic",
+			data:     makeFTYPBox(20, "hevm", "mif1"),
+			wantType: "image/heic",
+			wantOK:   true,
+		},
+		{
+			name:     "mif1 without avif brand stays heic",
+			data:     makeFTYPBox(20, "mif1", "heic"),
+			wantType: "image/heic",
+			wantOK:   true,
+		},
+		{
+			name:   "truncated 12-byte ftyp rejected",
+			data:   []byte{0, 0, 0, 20, 'f', 't', 'y', 'p', 'a', 'v', 'i', 'f'},
+			wantOK: false,
+		},
+		{
+			name:   "boxSize exceeding payload rejected",
+			data:   makeFTYPBox(64, "avif", "mif1"),
+			wantOK: false,
+		},
+		{
+			name:   "boxSize under 16 rejected",
+			data:   makeFTYPBox(12, "avif", "mif1"),
+			wantOK: false,
+		},
+		{
+			name:   "non-multiple-of-4 boxSize rejected",
+			data:   append(makeFTYPBox(21, "avif", "mif1"), 0),
+			wantOK: false,
+		},
+		{
+			name:   "mp4 video rejected",
+			data:   makeFTYPBox(24, "isom", "iso2", "mp41"),
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotType, gotOK := sniffSafeRasterType(tc.data)
+			if gotType != tc.wantType || gotOK != tc.wantOK {
+				t.Fatalf("sniffSafeRasterType(%q) = (%q, %v), want (%q, %v)", tc.data, gotType, gotOK, tc.wantType, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestSniffSafeRasterTypeISOBMFFRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		major := rapid.SampledFrom([]string{"mif1", "msf1"}).Draw(t, "major")
+		isAVIF := rapid.Bool().Draw(t, "isAVIF")
+		compat := []string{"miaf"}
+		if isAVIF {
+			compat = append(compat, rapid.SampledFrom([]string{"avif", "avis"}).Draw(t, "avifBrand"))
+		} else {
+			compat = append(compat, rapid.SampledFrom([]string{"heic", "heix", "heim", "heis", "hevm", "hevs"}).Draw(t, "heicBrand"))
+		}
+		boxLen := uint32(16 + 4*len(compat))
+		valid := makeFTYPBox(boxLen, major, compat...)
+		want := "image/heic"
+		if isAVIF {
+			want = "image/avif"
+		}
+		if got, ok := sniffSafeRasterType(valid); !ok || got != want {
+			t.Fatalf("valid %s box with compat %v = (%q, %v), want (%q, true)", major, compat, got, ok, want)
+		}
+		if _, ok := sniffSafeRasterType(valid[:len(valid)-1]); ok {
+			t.Fatalf("truncated ftyp box accepted")
+		}
+		misaligned := makeFTYPBox(boxLen+1, major, compat...)
+		misaligned = append(misaligned, 0)
+		if _, ok := sniffSafeRasterType(misaligned); ok {
+			t.Fatalf("misaligned ftyp box accepted")
 		}
 	})
 }

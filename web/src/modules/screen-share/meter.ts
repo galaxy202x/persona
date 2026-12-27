@@ -25,7 +25,7 @@ export class ScreenMeter {
 
   /** Bytes the RFB connection received. */
   received(n: number): void {
-    if (n > 0) this.bytes += n;
+    if (Number.isFinite(n) && n > 0) this.bytes += n;
   }
 
   /** A frame noVNC drew to the screen. */
@@ -35,7 +35,7 @@ export class ScreenMeter {
 
   /** One round trip to the hub, `ms` long, measured at `at`. */
   roundTrip(ms: number, at: number): void {
-    if (!Number.isFinite(ms) || ms < 0) return;
+    if (!Number.isFinite(ms) || ms < 0 || !Number.isFinite(at)) return;
     this.trips.push({ ms, at });
     if (this.trips.length > ROUND_TRIPS_KEPT) this.trips.shift();
   }
@@ -44,15 +44,27 @@ export class ScreenMeter {
    *  and the median of the recent round trips. The picture is always VNC through the hub's port relay here. */
   read(now: number): ScreenStats {
     const out: ScreenStats = { mode: "vnc", path: "relay" };
-    const secs = (now - this.since) / 1000;
-    if (secs > 0) {
-      out.bitrateMbps = (this.bytes * 8) / 1e6 / secs;
-      if (this.countsFrames) out.fps = this.frames / secs;
+    if (!Number.isFinite(now)) return out;
+    if (!Number.isFinite(this.since) || now < this.since) {
       this.bytes = 0;
       this.frames = 0;
       this.since = now;
+    } else {
+      const secs = (now - this.since) / 1000;
+      if (Number.isFinite(secs) && secs > 0) {
+        out.bitrateMbps = (this.bytes * 8) / 1e6 / secs;
+        if (this.countsFrames) out.fps = this.frames / secs;
+        this.bytes = 0;
+        this.frames = 0;
+        this.since = now;
+      }
     }
-    const fresh = this.trips.filter((t) => now - t.at <= ROUND_TRIP_FRESH_MS).map((t) => t.ms);
+    const fresh = this.trips
+      .filter((t) => {
+        const age = now - t.at;
+        return Number.isFinite(age) && age >= 0 && age <= ROUND_TRIP_FRESH_MS;
+      })
+      .map((t) => t.ms);
     if (fresh.length > 0) out.hubRoundTripMs = median(fresh);
     return out;
   }
@@ -61,7 +73,8 @@ export class ScreenMeter {
 /** A bitrate as the overlay writes it, in Mbps: one decimal, two below 1 Mbps, so a trickle that was measured (a small
  *  change on a still screen) does not read as 0.0. */
 export function mbpsText(mbps: number): string {
-  return mbps < 1 ? mbps.toFixed(2) : mbps.toFixed(1);
+  const safe = Number.isFinite(mbps) && mbps > 0 ? mbps : 0;
+  return safe < 1 ? safe.toFixed(2) : safe.toFixed(1);
 }
 
 export function median(xs: readonly number[]): number {

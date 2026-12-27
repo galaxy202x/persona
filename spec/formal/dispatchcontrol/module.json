@@ -1,0 +1,3436 @@
+{
+  "name": "DispatchControlU1",
+  "spec": "DispatchControlU1.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "TypeOK",
+    "LeaseSafe",
+    "PlanSafe",
+    "ControlSafe",
+    "SignalSafe",
+    "InitialSafe",
+    "ExecuteSafe",
+    "ReworkSafe",
+    "WaitSafe",
+    "TurnSafe",
+    "SettledSafe",
+    "EvidenceSafe",
+    "RulesSafe"
+  ],
+  "required_actions": [
+    "LeaseReject",
+    "LeaseExecuteOK",
+    "LeaseExecuteOKHandoff",
+    "LeaseExecuteRunError",
+    "LeaseExecuteNextInvalid",
+    "LeaseDuplicate",
+    "LeaseRetryAfterFence",
+    "LeaseAdvance",
+    "EvalPlanKind",
+    "EvalPlanLocked",
+    "EvalSchema",
+    "EvalPlanTypes",
+    "EvalUsageSwitch",
+    "EvalValidate",
+    "EvalApply",
+    "EvalMatch",
+    "EvalParse",
+    "EvalPrepare",
+    "EvalExecutionSnapshot",
+    "EvalRole",
+    "EvalInitial",
+    "EvalResolveInitialRoute",
+    "EvalStartObserveGuard",
+    "EvalInitialPermit",
+    "EvalEvaluate",
+    "EvalHandoffTarget",
+    "EvalNeedsRecover",
+    "EvalRecoveredHandoff",
+    "EvalReserve",
+    "EvalKeepReworkRounds",
+    "EvalLadderHistory",
+    "EvalQuality",
+    "EvalQualityNext",
+    "EvalEscalate",
+    "WaitInsertOK",
+    "WaitInsertReject",
+    "WaitListReject",
+    "WaitLoadMissing",
+    "WaitLoadBadKey",
+    "WaitDuplicate",
+    "WaitUpdateOK",
+    "WaitUpdateForcesAdvance",
+    "WaitUpdateUnchanged",
+    "WaitUpdateExpectMismatch",
+    "WaitUpdateLostCAS",
+    "WaitUpdateClosedNoop",
+    "WaitListOpen",
+    "WaitListClosed",
+    "WaitLoadOK",
+    "WaitLoadMismatch",
+    "EvalWaitRegister",
+    "EvalPark",
+    "EvalAdmit",
+    "EvalHit",
+    "EvalReceive",
+    "EvalSweep",
+    "EvalComplete",
+    "EvalShadowProject",
+    "EvalTurn",
+    "EvalOwnerMessageText",
+    "EvalOwnerStarter",
+    "EvalOwnerAllowed",
+    "EvalConversationClass",
+    "EvalOwnAgents",
+    "EvalEligible",
+    "EvalCriteria",
+    "EvalActiveSince",
+    "EvalObserveSettled",
+    "EvalEvidence",
+    "EvalEvidenceMatch",
+    "EvalStartTarget",
+    "EvalRecord",
+    "EvalRetry",
+    "EvalBindGate",
+    "EvalTransfer",
+    "EvalRules"
+  ],
+  "probes": [
+    {
+      "name": "LeaseCommittedRoute",
+      "cfg": "cfg/probe_LeaseCommittedRoute.cfg",
+      "invariant": "ProbeLeaseCommittedRoute",
+      "target": {
+        "component": "lease",
+        "leasePhase": "committed",
+        "leaseCase": "route_ok",
+        "leaseOwner": "old",
+        "leaseOutcome": "committed",
+        "leasePending": "",
+        "leaseUsedKey1": true,
+        "leaseUsedKey2": false,
+        "leaseProposal": "route",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseCommittedHandoff",
+      "cfg": "cfg/probe_LeaseCommittedHandoff.cfg",
+      "invariant": "ProbeLeaseCommittedHandoff",
+      "target": {
+        "component": "lease",
+        "leasePhase": "committed",
+        "leaseCase": "handoff_ok",
+        "leaseOwner": "new",
+        "leaseOutcome": "committed",
+        "leasePending": "",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseRunErrorFenced",
+      "cfg": "cfg/probe_LeaseRunErrorFenced.cfg",
+      "invariant": "ProbeLeaseRunErrorFenced",
+      "target": {
+        "component": "lease",
+        "leasePhase": "fenced",
+        "leaseCase": "run_error",
+        "leaseOwner": "old",
+        "leaseOutcome": "run_error",
+        "leasePending": "key2",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseNextInvalidFenced",
+      "cfg": "cfg/probe_LeaseNextInvalidFenced.cfg",
+      "invariant": "ProbeLeaseNextInvalidFenced",
+      "target": {
+        "component": "lease",
+        "leasePhase": "fenced",
+        "leaseCase": "handoff_same_owner",
+        "leaseOwner": "old",
+        "leasePending": "key2",
+        "leaseOutcome": "next_invalid",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseRejectedZeroOwner",
+      "cfg": "cfg/probe_LeaseRejectedZeroOwner.cfg",
+      "invariant": "ProbeLeaseRejectedZeroOwner",
+      "target": {
+        "component": "lease",
+        "leasePhase": "rejected",
+        "leaseCase": "zero_owner",
+        "leaseOwner": "none",
+        "leaseOutcome": "rejected",
+        "leasePending": "",
+        "leaseRunCalls": 0,
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": false
+      }
+    },
+    {
+      "name": "LeaseDuplicateRejected",
+      "cfg": "cfg/probe_LeaseDuplicateRejected.cfg",
+      "invariant": "ProbeLeaseDuplicateRejected",
+      "target": {
+        "component": "lease",
+        "leasePhase": "committed",
+        "leaseCase": "duplicate_key",
+        "leaseOwner": "new",
+        "leaseOutcome": "rejected",
+        "leasePending": "",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseRetryAfterFenceRejected",
+      "cfg": "cfg/probe_LeaseRetryAfterFenceRejected.cfg",
+      "invariant": "ProbeLeaseRetryAfterFenceRejected",
+      "target": {
+        "component": "lease",
+        "leasePhase": "fenced",
+        "leaseCase": "pending_fence",
+        "leaseOwner": "old",
+        "leasePending": "key2",
+        "leaseOutcome": "rejected",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff",
+        "leaseRunCalls": 1
+      }
+    },
+    {
+      "name": "LeaseAdvanceFenced",
+      "cfg": "cfg/probe_LeaseAdvanceFenced.cfg",
+      "invariant": "ProbeLeaseAdvanceFenced",
+      "target": {
+        "component": "lease",
+        "leasePhase": "advanced",
+        "leaseCase": "advance_fenced",
+        "leaseVersion": "r2",
+        "leaseReqs": "q2",
+        "leasePending": "key2",
+        "leaseOwner": "old",
+        "leaseRunCalls": 1,
+        "leaseUsedKey2": true
+      }
+    },
+    {
+      "name": "LeaseAdvanceAfterCommit",
+      "cfg": "cfg/probe_LeaseAdvanceAfterCommit.cfg",
+      "invariant": "ProbeLeaseAdvanceAfterCommit",
+      "target": {
+        "component": "lease",
+        "leasePhase": "advanced",
+        "leaseCase": "advance_after_commit",
+        "leaseVersion": "r2",
+        "leaseReqs": "q2",
+        "leaseOwner": "new",
+        "leasePending": "",
+        "leaseRunCalls": 1,
+        "leaseUsedKey2": true,
+        "leaseProposal": "handoff"
+      }
+    },
+    {
+      "name": "LeaseAdvanceIdle",
+      "cfg": "cfg/probe_LeaseAdvanceIdle.cfg",
+      "invariant": "ProbeLeaseAdvanceIdle",
+      "target": {
+        "component": "lease",
+        "leasePhase": "advanced",
+        "leaseCase": "advance_idle",
+        "leaseVersion": "r2",
+        "leaseReqs": "q2",
+        "leaseOwner": "old",
+        "leasePending": "",
+        "leaseRunCalls": 0,
+        "leaseProposal": "none",
+        "leaseUsedKey1": false,
+        "leaseUsedKey2": false
+      }
+    },
+    {
+      "name": "PlanKindArchitecture",
+      "cfg": "cfg/probe_PlanKindArchitecture.cfg",
+      "invariant": "ProbePlanKindArchitecture",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "started_architecture",
+        "planKindResult": "architecture",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanKindDevelopment",
+      "cfg": "cfg/probe_PlanKindDevelopment.cfg",
+      "invariant": "ProbePlanKindDevelopment",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "started_development",
+        "planKindResult": "development",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanKindNotStartedUnknown",
+      "cfg": "cfg/probe_PlanKindNotStartedUnknown.cfg",
+      "invariant": "ProbePlanKindNotStartedUnknown",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "state_not_started",
+        "planKindResult": "unknown",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanKindStalePlanUnknown",
+      "cfg": "cfg/probe_PlanKindStalePlanUnknown.cfg",
+      "invariant": "ProbePlanKindStalePlanUnknown",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "plan_id_mismatch",
+        "planKindResult": "unknown",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanKindUnknownFamily",
+      "cfg": "cfg/probe_PlanKindUnknownFamily.cfg",
+      "invariant": "ProbePlanKindUnknownFamily",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "unknown_family",
+        "planKindResult": "unknown",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanKindSavedNil",
+      "cfg": "cfg/probe_PlanKindSavedNil.cfg",
+      "invariant": "ProbePlanKindSavedNil",
+      "target": {
+        "component": "plan",
+        "planKind": "kind",
+        "planCase": "saved_nil",
+        "planKindResult": "unknown",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanLockedExplicit",
+      "cfg": "cfg/probe_PlanLockedExplicit.cfg",
+      "invariant": "ProbePlanLockedExplicit",
+      "target": {
+        "component": "plan",
+        "planKind": "locked",
+        "planCase": "model_set",
+        "planKindResult": "none",
+        "planLockedResult": true,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanLockedFree",
+      "cfg": "cfg/probe_PlanLockedFree.cfg",
+      "invariant": "ProbePlanLockedFree",
+      "target": {
+        "component": "plan",
+        "planKind": "locked",
+        "planCase": "none_set",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanSchemaMissingTaskType",
+      "cfg": "cfg/probe_PlanSchemaMissingTaskType.cfg",
+      "invariant": "ProbePlanSchemaMissingTaskType",
+      "target": {
+        "component": "plan",
+        "planKind": "schema",
+        "planCase": "missing_task_type_property",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "missing_task_type",
+        "planTypesResult": "none",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanTypesResearch",
+      "cfg": "cfg/probe_PlanTypesResearch.cfg",
+      "invariant": "ProbePlanTypesResearch",
+      "target": {
+        "component": "plan",
+        "planKind": "types",
+        "planCase": "roundtrip_research",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "research",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanTypesBogusUnknown",
+      "cfg": "cfg/probe_PlanTypesBogusUnknown.cfg",
+      "invariant": "ProbePlanTypesBogusUnknown",
+      "target": {
+        "component": "plan",
+        "planKind": "types",
+        "planCase": "roundtrip_bogus",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "unknown",
+        "planUsageResult": "none",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "PlanUsageSwitchEnabled",
+      "cfg": "cfg/probe_PlanUsageSwitchEnabled.cfg",
+      "invariant": "ProbePlanUsageSwitchEnabled",
+      "target": {
+        "component": "plan",
+        "planKind": "usage",
+        "planCase": "enable_true",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "enabled",
+        "planUsageFlag": true
+      }
+    },
+    {
+      "name": "PlanUsageSwitchRejectedKeepsFlag",
+      "cfg": "cfg/probe_PlanUsageSwitchRejectedKeepsFlag.cfg",
+      "invariant": "ProbePlanUsageSwitchRejectedKeepsFlag",
+      "target": {
+        "component": "plan",
+        "planKind": "usage",
+        "planCase": "reject_untargeted_after_enabled",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "rejected_untargeted",
+        "planUsageFlag": true
+      }
+    },
+    {
+      "name": "PlanUsageSwitchDefaultAbsent",
+      "cfg": "cfg/probe_PlanUsageSwitchDefaultAbsent.cfg",
+      "invariant": "ProbePlanUsageSwitchDefaultAbsent",
+      "target": {
+        "component": "plan",
+        "planKind": "usage",
+        "planCase": "default_absent",
+        "planKindResult": "none",
+        "planLockedResult": false,
+        "planSchemaResult": "none",
+        "planTypesResult": "none",
+        "planUsageResult": "same",
+        "planUsageFlag": false
+      }
+    },
+    {
+      "name": "ValidateKeepAccepted",
+      "cfg": "cfg/probe_ValidateKeepAccepted.cfg",
+      "invariant": "ProbeValidateKeepAccepted",
+      "target": {
+        "component": "control",
+        "controlKind": "validate",
+        "controlCase": "keep_no_route",
+        "controlOutcome": "accepted",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ValidateStalledRejected",
+      "cfg": "cfg/probe_ValidateStalledRejected.cfg",
+      "invariant": "ProbeValidateStalledRejected",
+      "target": {
+        "component": "control",
+        "controlKind": "validate",
+        "controlCase": "stalled_rejected",
+        "controlOutcome": "rejected",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ValidateQualityHandoffAccepted",
+      "cfg": "cfg/probe_ValidateQualityHandoffAccepted.cfg",
+      "invariant": "ProbeValidateQualityHandoffAccepted",
+      "target": {
+        "component": "control",
+        "controlKind": "validate",
+        "controlCase": "quality_second_handoff_ok",
+        "controlOutcome": "accepted",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ValidateQualityThirdRejected",
+      "cfg": "cfg/probe_ValidateQualityThirdRejected.cfg",
+      "invariant": "ProbeValidateQualityThirdRejected",
+      "target": {
+        "component": "control",
+        "controlKind": "validate",
+        "controlCase": "quality_third_rejected",
+        "controlOutcome": "rejected",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ApplyOffSkipped",
+      "cfg": "cfg/probe_ApplyOffSkipped.cfg",
+      "invariant": "ProbeApplyOffSkipped",
+      "target": {
+        "component": "control",
+        "controlKind": "apply",
+        "controlCase": "off_skips_commit",
+        "controlOutcome": "skipped_ok",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ApplyRouteCommitted",
+      "cfg": "cfg/probe_ApplyRouteCommitted.cfg",
+      "invariant": "ProbeApplyRouteCommitted",
+      "target": {
+        "component": "control",
+        "controlKind": "apply",
+        "controlCase": "route_committed",
+        "controlOutcome": "committed",
+        "controlCommitKey": "action_key",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ApplyHandoffCommitted",
+      "cfg": "cfg/probe_ApplyHandoffCommitted.cfg",
+      "invariant": "ProbeApplyHandoffCommitted",
+      "target": {
+        "component": "control",
+        "controlKind": "apply",
+        "controlCase": "handoff_committed",
+        "controlOutcome": "committed",
+        "controlCommitKey": "failure_key",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ApplyHandoffNoEscalationRejected",
+      "cfg": "cfg/probe_ApplyHandoffNoEscalationRejected.cfg",
+      "invariant": "ProbeApplyHandoffNoEscalationRejected",
+      "target": {
+        "component": "control",
+        "controlKind": "apply",
+        "controlCase": "handoff_no_escalation_rejected",
+        "controlOutcome": "rejected",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "MatchExact",
+      "cfg": "cfg/probe_MatchExact.cfg",
+      "invariant": "ProbeMatchExact",
+      "target": {
+        "component": "control",
+        "controlKind": "match",
+        "controlCase": "match_exact",
+        "controlOutcome": "none",
+        "controlCommitKey": "none",
+        "controlMatchResult": "matched"
+      }
+    },
+    {
+      "name": "MatchPartialUnknown",
+      "cfg": "cfg/probe_MatchPartialUnknown.cfg",
+      "invariant": "ProbeMatchPartialUnknown",
+      "target": {
+        "component": "control",
+        "controlKind": "match",
+        "controlCase": "match_got_effort_empty",
+        "controlOutcome": "none",
+        "controlCommitKey": "none",
+        "controlMatchResult": "unknown"
+      }
+    },
+    {
+      "name": "MatchModelDiffMismatch",
+      "cfg": "cfg/probe_MatchModelDiffMismatch.cfg",
+      "invariant": "ProbeMatchModelDiffMismatch",
+      "target": {
+        "component": "control",
+        "controlKind": "match",
+        "controlCase": "match_model_diff",
+        "controlOutcome": "none",
+        "controlCommitKey": "none",
+        "controlMatchResult": "mismatch"
+      }
+    },
+    {
+      "name": "ParseLiveNoProjectsRejected",
+      "cfg": "cfg/probe_ParseLiveNoProjectsRejected.cfg",
+      "invariant": "ProbeParseLiveNoProjectsRejected",
+      "target": {
+        "component": "control",
+        "controlKind": "parse",
+        "controlCase": "mode_live_no_projects_rejected",
+        "controlOutcome": "rejected",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "ParseDuplicateKeyRejected",
+      "cfg": "cfg/probe_ParseDuplicateKeyRejected.cfg",
+      "invariant": "ProbeParseDuplicateKeyRejected",
+      "target": {
+        "component": "control",
+        "controlKind": "parse",
+        "controlCase": "duplicate_json_key_rejected",
+        "controlOutcome": "rejected",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "PrepareChanged",
+      "cfg": "cfg/probe_PrepareChanged.cfg",
+      "invariant": "ProbePrepareChanged",
+      "target": {
+        "component": "control",
+        "controlKind": "prepare",
+        "controlCase": "changed",
+        "controlOutcome": "changed",
+        "controlCommitKey": "none",
+        "controlMatchResult": "none"
+      }
+    },
+    {
+      "name": "SignalQualityRetry",
+      "cfg": "cfg/probe_SignalQualityRetry.cfg",
+      "invariant": "ProbeSignalQualityRetry",
+      "target": {
+        "component": "signal",
+        "signalCase": "quality_n1_retry",
+        "signalOutcome": "accepted",
+        "signalSignal": "quality",
+        "signalLocked": false,
+        "signalConfirmed": false,
+        "signalHasFailures": true,
+        "signalFailures": 1
+      }
+    },
+    {
+      "name": "SignalQualityHandoffEscalate",
+      "cfg": "cfg/probe_SignalQualityHandoffEscalate.cfg",
+      "invariant": "ProbeSignalQualityHandoffEscalate",
+      "target": {
+        "component": "signal",
+        "signalCase": "quality_n2_handoff_escalate",
+        "signalOutcome": "accepted",
+        "signalSignal": "quality",
+        "signalLocked": false,
+        "signalConfirmed": false,
+        "signalHasFailures": true,
+        "signalFailures": 2
+      }
+    },
+    {
+      "name": "SignalQualityHandoffNoEscalate",
+      "cfg": "cfg/probe_SignalQualityHandoffNoEscalate.cfg",
+      "invariant": "ProbeSignalQualityHandoffNoEscalate",
+      "target": {
+        "component": "signal",
+        "signalCase": "quality_n2_handoff_no_escalate",
+        "signalOutcome": "accepted",
+        "signalSignal": "quality",
+        "signalLocked": true,
+        "signalConfirmed": false,
+        "signalHasFailures": true,
+        "signalFailures": 2
+      }
+    },
+    {
+      "name": "SignalQualityThird",
+      "cfg": "cfg/probe_SignalQualityThird.cfg",
+      "invariant": "ProbeSignalQualityThird",
+      "target": {
+        "component": "signal",
+        "signalCase": "quality_n3",
+        "signalOutcome": "accepted",
+        "signalSignal": "quality",
+        "signalLocked": true,
+        "signalConfirmed": false,
+        "signalHasFailures": true,
+        "signalFailures": 3
+      }
+    },
+    {
+      "name": "SignalQualityCountMissing",
+      "cfg": "cfg/probe_SignalQualityCountMissing.cfg",
+      "invariant": "ProbeSignalQualityCountMissing",
+      "target": {
+        "component": "signal",
+        "signalCase": "quality_count_missing",
+        "signalOutcome": "accepted",
+        "signalSignal": "quality",
+        "signalLocked": true,
+        "signalConfirmed": false,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "SignalStalledConfirmed",
+      "cfg": "cfg/probe_SignalStalledConfirmed.cfg",
+      "invariant": "ProbeSignalStalledConfirmed",
+      "target": {
+        "component": "signal",
+        "signalCase": "stalled_confirmed",
+        "signalOutcome": "accepted",
+        "signalSignal": "stalled",
+        "signalLocked": true,
+        "signalConfirmed": true,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "SignalExternalUnlocked",
+      "cfg": "cfg/probe_SignalExternalUnlocked.cfg",
+      "invariant": "ProbeSignalExternalUnlocked",
+      "target": {
+        "component": "signal",
+        "signalCase": "external",
+        "signalOutcome": "accepted",
+        "signalSignal": "external",
+        "signalLocked": false,
+        "signalConfirmed": false,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "SignalProgressLocked",
+      "cfg": "cfg/probe_SignalProgressLocked.cfg",
+      "invariant": "ProbeSignalProgressLocked",
+      "target": {
+        "component": "signal",
+        "signalCase": "progress",
+        "signalOutcome": "accepted",
+        "signalSignal": "progress",
+        "signalLocked": true,
+        "signalConfirmed": false,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "SignalRejectConsumed",
+      "cfg": "cfg/probe_SignalRejectConsumed.cfg",
+      "invariant": "ProbeSignalRejectConsumed",
+      "target": {
+        "component": "signal",
+        "signalCase": "consumed",
+        "signalOutcome": "rejected",
+        "signalSignal": "none",
+        "signalLocked": false,
+        "signalConfirmed": false,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "SignalRejectMissingIdentity",
+      "cfg": "cfg/probe_SignalRejectMissingIdentity.cfg",
+      "invariant": "ProbeSignalRejectMissingIdentity",
+      "target": {
+        "component": "signal",
+        "signalCase": "missing_trigger",
+        "signalOutcome": "rejected",
+        "signalSignal": "none",
+        "signalLocked": false,
+        "signalConfirmed": false,
+        "signalHasFailures": false,
+        "signalFailures": 0
+      }
+    },
+    {
+      "name": "RoleArchitecture",
+      "cfg": "cfg/probe_RoleArchitecture.cfg",
+      "invariant": "ProbeRoleArchitecture",
+      "target": {
+        "component": "initial",
+        "initialKind": "role",
+        "initialCase": "architecture",
+        "initialRoleResult": "architecture",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "RoleUnknown",
+      "cfg": "cfg/probe_RoleUnknown.cfg",
+      "invariant": "ProbeRoleUnknown",
+      "target": {
+        "component": "initial",
+        "initialKind": "role",
+        "initialCase": "unknown_kind",
+        "initialRoleResult": "",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "InitialArchitectureTwo",
+      "cfg": "cfg/probe_InitialArchitectureTwo.cfg",
+      "invariant": "ProbeInitialArchitectureTwo",
+      "target": {
+        "component": "initial",
+        "initialKind": "initial",
+        "initialCase": "architecture_two",
+        "initialRoleResult": "none",
+        "initialLocked": false,
+        "initialRouteCount": 2,
+        "initialRouteFirst": "neon_xhigh",
+        "initialRouteSecond": "astra",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "InitialResearchLockedRoute",
+      "cfg": "cfg/probe_InitialResearchLockedRoute.cfg",
+      "invariant": "ProbeInitialResearchLockedRoute",
+      "target": {
+        "component": "initial",
+        "initialKind": "initial",
+        "initialCase": "research_locked_route",
+        "initialRoleResult": "none",
+        "initialLocked": true,
+        "initialRouteCount": 1,
+        "initialRouteFirst": "seed",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "InitialStaleAliasLocked",
+      "cfg": "cfg/probe_InitialStaleAliasLocked.cfg",
+      "invariant": "ProbeInitialStaleAliasLocked",
+      "target": {
+        "component": "initial",
+        "initialKind": "initial",
+        "initialCase": "architecture_stale",
+        "initialRoleResult": "none",
+        "initialLocked": true,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "InitialRestrictedStaleLocked",
+      "cfg": "cfg/probe_InitialRestrictedStaleLocked.cfg",
+      "invariant": "ProbeInitialRestrictedStaleLocked",
+      "target": {
+        "component": "initial",
+        "initialKind": "initial",
+        "initialCase": "restricted_config_stale",
+        "initialRoleResult": "none",
+        "initialLocked": true,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "ResolveAstraOK",
+      "cfg": "cfg/probe_ResolveAstraOK.cfg",
+      "invariant": "ProbeResolveAstraOK",
+      "target": {
+        "component": "initial",
+        "initialKind": "resolve",
+        "initialCase": "astra_ok",
+        "initialRoleResult": "none",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "ok",
+        "initialResolveRole": "dev",
+        "initialResolveRoute": "astra",
+        "initialResolveModel": "codex/gpt-6.3-astra",
+        "initialResolveEffort": "medium",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "ResolveLockedRejected",
+      "cfg": "cfg/probe_ResolveLockedRejected.cfg",
+      "invariant": "ProbeResolveLockedRejected",
+      "target": {
+        "component": "initial",
+        "initialKind": "resolve",
+        "initialCase": "locked",
+        "initialRoleResult": "none",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "rejected",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "GuardRetryFalse",
+      "cfg": "cfg/probe_GuardRetryFalse.cfg",
+      "invariant": "ProbeGuardRetryFalse",
+      "target": {
+        "component": "initial",
+        "initialKind": "guard",
+        "initialCase": "retry",
+        "initialRoleResult": "none",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": false,
+        "initialPermitLease": "none"
+      }
+    },
+    {
+      "name": "PermitLockedDenied",
+      "cfg": "cfg/probe_PermitLockedDenied.cfg",
+      "invariant": "ProbePermitLockedDenied",
+      "target": {
+        "component": "initial",
+        "initialKind": "permit",
+        "initialCase": "locked",
+        "initialRoleResult": "none",
+        "initialLocked": false,
+        "initialRouteCount": 0,
+        "initialRouteFirst": "none",
+        "initialRouteSecond": "none",
+        "initialResolveOutcome": "none",
+        "initialResolveRole": "none",
+        "initialResolveRoute": "none",
+        "initialResolveModel": "none",
+        "initialResolveEffort": "none",
+        "initialGuardResult": false,
+        "initialPermitAuthorized": false,
+        "initialPermitBudget": true,
+        "initialPermitLease": "attempt"
+      }
+    },
+    {
+      "name": "EvalShadowAdviceSkipped",
+      "cfg": "cfg/probe_EvalShadowAdviceSkipped.cfg",
+      "invariant": "ProbeEvalShadowAdviceSkipped",
+      "target": {
+        "component": "execute",
+        "executeKind": "evaluate",
+        "executeCase": "shadow_advice_ok",
+        "executeOutcome": "shadow_skipped",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "EvalLiveOrdinaryCommitted",
+      "cfg": "cfg/probe_EvalLiveOrdinaryCommitted.cfg",
+      "invariant": "ProbeEvalLiveOrdinaryCommitted",
+      "target": {
+        "component": "execute",
+        "executeKind": "evaluate",
+        "executeCase": "live_ordinary_committed",
+        "executeOutcome": "committed",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "EvalLiveHandoffCommitted",
+      "cfg": "cfg/probe_EvalLiveHandoffCommitted.cfg",
+      "invariant": "ProbeEvalLiveHandoffCommitted",
+      "target": {
+        "component": "execute",
+        "executeKind": "evaluate",
+        "executeCase": "live_handoff_ok_committed",
+        "executeOutcome": "committed",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "EvalPreGateRejected",
+      "cfg": "cfg/probe_EvalPreGateRejected.cfg",
+      "invariant": "ProbeEvalPreGateRejected",
+      "target": {
+        "component": "execute",
+        "executeKind": "evaluate",
+        "executeCase": "phase_not_execution",
+        "executeOutcome": "rejected",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "EvalRunErrorRejected",
+      "cfg": "cfg/probe_EvalRunErrorRejected.cfg",
+      "invariant": "ProbeEvalRunErrorRejected",
+      "target": {
+        "component": "execute",
+        "executeKind": "evaluate",
+        "executeCase": "live_mode_changed_rejected",
+        "executeOutcome": "run_error",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "HandoffTargetAccepted",
+      "cfg": "cfg/probe_HandoffTargetAccepted.cfg",
+      "invariant": "ProbeHandoffTargetAccepted",
+      "target": {
+        "component": "execute",
+        "executeKind": "handofftarget",
+        "executeCase": "accepted_ok",
+        "executeOutcome": "accepted",
+        "executeTargetMachine": "box",
+        "executeTargetSession": "next",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "HandoffTargetNilRejected",
+      "cfg": "cfg/probe_HandoffTargetNilRejected.cfg",
+      "invariant": "ProbeHandoffTargetNilRejected",
+      "target": {
+        "component": "execute",
+        "executeKind": "handofftarget",
+        "executeCase": "nil_handoff",
+        "executeOutcome": "rejected",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "NeedsRecoverTrue",
+      "cfg": "cfg/probe_NeedsRecoverTrue.cfg",
+      "invariant": "ProbeNeedsRecoverTrue",
+      "target": {
+        "component": "execute",
+        "executeKind": "needsrecover",
+        "executeCase": "needs",
+        "executeOutcome": "none",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": true,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "RecoveredHandoffUnavailable",
+      "cfg": "cfg/probe_RecoveredHandoffUnavailable.cfg",
+      "invariant": "ProbeRecoveredHandoffUnavailable",
+      "target": {
+        "component": "execute",
+        "executeKind": "recovered",
+        "executeCase": "get_error",
+        "executeOutcome": "rejected",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": true
+      }
+    },
+    {
+      "name": "ReserveError",
+      "cfg": "cfg/probe_ReserveError.cfg",
+      "invariant": "ProbeReserveError",
+      "target": {
+        "component": "execute",
+        "executeKind": "reserve",
+        "executeCase": "check_err",
+        "executeOutcome": "error",
+        "executeTargetMachine": "none",
+        "executeTargetSession": "none",
+        "executeNeedsRecover": false,
+        "executeUnavailable": false
+      }
+    },
+    {
+      "name": "KeepTwoNewCycle",
+      "cfg": "cfg/probe_KeepTwoNewCycle.cfg",
+      "invariant": "ProbeKeepTwoNewCycle",
+      "target": {
+        "component": "rework",
+        "reworkKind": "keep",
+        "reworkCase": "two_new_cycle",
+        "reworkCount": 2,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "KeepPureExternalZero",
+      "cfg": "cfg/probe_KeepPureExternalZero.cfg",
+      "invariant": "ProbeKeepPureExternalZero",
+      "target": {
+        "component": "rework",
+        "reworkKind": "keep",
+        "reworkCase": "pure_external",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "KeepUserCheckContinues",
+      "cfg": "cfg/probe_KeepUserCheckContinues.cfg",
+      "invariant": "ProbeKeepUserCheckContinues",
+      "target": {
+        "component": "rework",
+        "reworkKind": "keep",
+        "reworkCase": "user_check_continues",
+        "reworkCount": 1,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "LadderPreReopenFolded",
+      "cfg": "cfg/probe_LadderPreReopenFolded.cfg",
+      "invariant": "ProbeLadderPreReopenFolded",
+      "target": {
+        "component": "rework",
+        "reworkKind": "ladder",
+        "reworkCase": "pre_reopen_folded",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "accepted",
+        "reworkFoldKind": "",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "LadderQualityDefectKind",
+      "cfg": "cfg/probe_LadderQualityDefectKind.cfg",
+      "invariant": "ProbeLadderQualityDefectKind",
+      "target": {
+        "component": "rework",
+        "reworkKind": "ladder",
+        "reworkCase": "quality_defect_marked",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "rework",
+        "reworkFoldKind": "quality_defect",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "QualityCount1Retry",
+      "cfg": "cfg/probe_QualityCount1Retry.cfg",
+      "invariant": "ProbeQualityCount1Retry",
+      "target": {
+        "component": "rework",
+        "reworkKind": "quality",
+        "reworkCase": "count1_retry",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "accepted",
+        "reworkQualityCount": 1,
+        "reworkQualityProposal": "retry",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "QualityCount2Handoff",
+      "cfg": "cfg/probe_QualityCount2Handoff.cfg",
+      "invariant": "ProbeQualityCount2Handoff",
+      "target": {
+        "component": "rework",
+        "reworkKind": "quality",
+        "reworkCase": "count2_handoff",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "accepted",
+        "reworkQualityCount": 2,
+        "reworkQualityProposal": "handoff",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "QualityCount3Keep",
+      "cfg": "cfg/probe_QualityCount3Keep.cfg",
+      "invariant": "ProbeQualityCount3Keep",
+      "target": {
+        "component": "rework",
+        "reworkKind": "quality",
+        "reworkCase": "count3_keep",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "accepted",
+        "reworkQualityCount": 3,
+        "reworkQualityProposal": "keep",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "QualityMissingIdentityRejected",
+      "cfg": "cfg/probe_QualityMissingIdentityRejected.cfg",
+      "invariant": "ProbeQualityMissingIdentityRejected",
+      "target": {
+        "component": "rework",
+        "reworkKind": "quality",
+        "reworkCase": "missing_identity",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "none",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "rejected",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "EscalateNextAfterReopen",
+      "cfg": "cfg/probe_EscalateNextAfterReopen.cfg",
+      "invariant": "ProbeEscalateNextAfterReopen",
+      "target": {
+        "component": "rework",
+        "reworkKind": "escalate",
+        "reworkCase": "next_after_reopen",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "next",
+        "reworkLadderHandled": true,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "EscalateDisabled",
+      "cfg": "cfg/probe_EscalateDisabled.cfg",
+      "invariant": "ProbeEscalateDisabled",
+      "target": {
+        "component": "rework",
+        "reworkKind": "escalate",
+        "reworkCase": "disabled",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": false
+      }
+    },
+    {
+      "name": "RetryContextSet",
+      "cfg": "cfg/probe_RetryContextSet.cfg",
+      "invariant": "ProbeRetryContextSet",
+      "target": {
+        "component": "rework",
+        "reworkKind": "escalate",
+        "reworkCase": "retry_context_set",
+        "reworkCount": 0,
+        "reworkFoldVerdict": "none",
+        "reworkFoldKind": "none",
+        "reworkLadderAction": "retry",
+        "reworkLadderHandled": false,
+        "reworkQualityOutcome": "none",
+        "reworkQualityCount": 0,
+        "reworkQualityProposal": "none",
+        "reworkQualityNext": false,
+        "reworkRetryDelivery": true
+      }
+    },
+    {
+      "name": "WaitInsertOK",
+      "cfg": "cfg/probe_WaitInsertOK.cfg",
+      "invariant": "ProbeWaitInsertOK",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "insert_ok",
+        "waitResult": "inserted",
+        "waitPhase": "stored",
+        "waitOpen": true,
+        "waitStamp": 1,
+        "waitRev": 1,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitInsertBadKeyRejected",
+      "cfg": "cfg/probe_WaitInsertBadKeyRejected.cfg",
+      "invariant": "ProbeWaitInsertBadKeyRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "bad_key",
+        "waitResult": "rejected",
+        "waitPhase": "rejected",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitDuplicateLoses",
+      "cfg": "cfg/probe_WaitDuplicateLoses.cfg",
+      "invariant": "ProbeWaitDuplicateLoses",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "duplicate",
+        "waitResult": "duplicate",
+        "waitPhase": "stored",
+        "waitOpen": true,
+        "waitStamp": 1,
+        "waitRev": 1,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitUpdateOKAdvanced",
+      "cfg": "cfg/probe_WaitUpdateOKAdvanced.cfg",
+      "invariant": "ProbeWaitUpdateOKAdvanced",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "update_ok",
+        "waitResult": "updated",
+        "waitPhase": "closed",
+        "waitOpen": false,
+        "waitStamp": 2,
+        "waitRev": 2,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": true,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitUpdateForcesAdvance",
+      "cfg": "cfg/probe_WaitUpdateForcesAdvance.cfg",
+      "invariant": "ProbeWaitUpdateForcesAdvance",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "update_forces_advance",
+        "waitResult": "updated",
+        "waitPhase": "closed",
+        "waitOpen": false,
+        "waitStamp": 2,
+        "waitRev": 2,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": true,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitUpdateLostCAS",
+      "cfg": "cfg/probe_WaitUpdateLostCAS.cfg",
+      "invariant": "ProbeWaitUpdateLostCAS",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "update_lost_cas",
+        "waitResult": "lost_cas",
+        "waitPhase": "stored",
+        "waitOpen": true,
+        "waitStamp": 1,
+        "waitRev": 1,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitUpdateClosedNoop",
+      "cfg": "cfg/probe_WaitUpdateClosedNoop.cfg",
+      "invariant": "ProbeWaitUpdateClosedNoop",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "update_closed_noop",
+        "waitResult": "noop",
+        "waitPhase": "closed",
+        "waitOpen": false,
+        "waitStamp": 2,
+        "waitRev": 2,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": true,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitListOpen",
+      "cfg": "cfg/probe_WaitListOpen.cfg",
+      "invariant": "ProbeWaitListOpen",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "list_open",
+        "waitResult": "open_listed",
+        "waitPhase": "stored",
+        "waitOpen": true,
+        "waitStamp": 1,
+        "waitRev": 1,
+        "waitStored": 1,
+        "waitListed": 1,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitListSkipsClosed",
+      "cfg": "cfg/probe_WaitListSkipsClosed.cfg",
+      "invariant": "ProbeWaitListSkipsClosed",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "list_skips_closed",
+        "waitResult": "closed_skipped",
+        "waitPhase": "closed",
+        "waitOpen": false,
+        "waitStamp": 2,
+        "waitRev": 2,
+        "waitStored": 1,
+        "waitListed": 0,
+        "waitAdvanced": true,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitLoadBadKeyRejected",
+      "cfg": "cfg/probe_WaitLoadBadKeyRejected.cfg",
+      "invariant": "ProbeWaitLoadBadKeyRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "load_bad_key",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "WaitListRejected",
+      "cfg": "cfg/probe_WaitListRejected.cfg",
+      "invariant": "ProbeWaitListRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "store",
+        "waitCase": "list_bad_row",
+        "waitResult": "rejected",
+        "waitPhase": "rejected",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "RegisterMissingWatchExample",
+      "cfg": "cfg/probe_RegisterMissingWatchExample.cfg",
+      "invariant": "ProbeRegisterMissingWatchExample",
+      "target": {
+        "component": "wait",
+        "waitKind": "register",
+        "waitCase": "defaults_missing_watch_command",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "missing_watch_args",
+        "waitExample": "watch_changed",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "RegisterMatchAnyExample",
+      "cfg": "cfg/probe_RegisterMatchAnyExample.cfg",
+      "invariant": "ProbeRegisterMatchAnyExample",
+      "target": {
+        "component": "wait",
+        "waitKind": "register",
+        "waitCase": "defaults_match_without_pattern",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "ambiguous_watch",
+        "waitExample": "watch_any",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "RegisterPRExampleOK",
+      "cfg": "cfg/probe_RegisterPRExampleOK.cfg",
+      "invariant": "ProbeRegisterPRExampleOK",
+      "target": {
+        "component": "wait",
+        "waitKind": "register",
+        "waitCase": "defaults_pr_example_ok",
+        "waitResult": "accepted",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "two_hours",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "RegisterDeployExample",
+      "cfg": "cfg/probe_RegisterDeployExample.cfg",
+      "invariant": "ProbeRegisterDeployExample",
+      "target": {
+        "component": "wait",
+        "waitKind": "register",
+        "waitCase": "defaults_deploy_missing_fields",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "deploy_missing",
+        "waitExample": "deploy",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ParkExplicit",
+      "cfg": "cfg/probe_ParkExplicit.cfg",
+      "invariant": "ProbeParkExplicit",
+      "target": {
+        "component": "wait",
+        "waitKind": "park",
+        "waitCase": "explicit_until",
+        "waitResult": "ok",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "explicit",
+        "waitTarget": "background_task:job1",
+        "waitReason": "short",
+        "waitEvidence": "raw",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ParkDefault",
+      "cfg": "cfg/probe_ParkDefault.cfg",
+      "invariant": "ProbeParkDefault",
+      "target": {
+        "component": "wait",
+        "waitKind": "park",
+        "waitCase": "empty_uses_default",
+        "waitResult": "ok",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "default",
+        "waitTarget": "background_task:job1",
+        "waitReason": "short",
+        "waitEvidence": "raw",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ParkClipped",
+      "cfg": "cfg/probe_ParkClipped.cfg",
+      "invariant": "ProbeParkClipped",
+      "target": {
+        "component": "wait",
+        "waitKind": "park",
+        "waitCase": "clipped_reason",
+        "waitResult": "ok",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "explicit",
+        "waitTarget": "background_task:job1",
+        "waitReason": "clipped",
+        "waitEvidence": "raw",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ParkInvalidError",
+      "cfg": "cfg/probe_ParkInvalidError.cfg",
+      "invariant": "ProbeParkInvalidError",
+      "target": {
+        "component": "wait",
+        "waitKind": "park",
+        "waitCase": "invalid_until",
+        "waitResult": "error",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "AdmitOK",
+      "cfg": "cfg/probe_AdmitOK.cfg",
+      "invariant": "ProbeAdmitOK",
+      "target": {
+        "component": "wait",
+        "waitKind": "admit",
+        "waitCase": "admit_ok",
+        "waitResult": "accepted",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "AdmitMixedRejected",
+      "cfg": "cfg/probe_AdmitMixedRejected.cfg",
+      "invariant": "ProbeAdmitMixedRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "admit",
+        "waitCase": "mixed",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "HitCompletedOK",
+      "cfg": "cfg/probe_HitCompletedOK.cfg",
+      "invariant": "ProbeHitCompletedOK",
+      "target": {
+        "component": "wait",
+        "waitKind": "hit",
+        "waitCase": "completed_proof_ok",
+        "waitResult": "hit",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "HitProofMismatchRejected",
+      "cfg": "cfg/probe_HitProofMismatchRejected.cfg",
+      "invariant": "ProbeHitProofMismatchRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "hit",
+        "waitCase": "completed_proof_mismatch",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ReceiveOK",
+      "cfg": "cfg/probe_ReceiveOK.cfg",
+      "invariant": "ProbeReceiveOK",
+      "target": {
+        "component": "wait",
+        "waitKind": "receive",
+        "waitCase": "receive_ok",
+        "waitResult": "accepted",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ReceiveConflictRejected",
+      "cfg": "cfg/probe_ReceiveConflictRejected.cfg",
+      "invariant": "ProbeReceiveConflictRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "receive",
+        "waitCase": "replay_conflict",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ReceiveStaleEventRejected",
+      "cfg": "cfg/probe_ReceiveStaleEventRejected.cfg",
+      "invariant": "ProbeReceiveStaleEventRejected",
+      "target": {
+        "component": "wait",
+        "waitKind": "receive",
+        "waitCase": "stale_event",
+        "waitResult": "rejected",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "SweepErrorSkip",
+      "cfg": "cfg/probe_SweepErrorSkip.cfg",
+      "invariant": "ProbeSweepErrorSkip",
+      "target": {
+        "component": "wait",
+        "waitKind": "sweep",
+        "waitCase": "error_skip",
+        "waitResult": "error",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": true
+      }
+    },
+    {
+      "name": "CompleteResume",
+      "cfg": "cfg/probe_CompleteResume.cfg",
+      "invariant": "ProbeCompleteResume",
+      "target": {
+        "component": "wait",
+        "waitKind": "complete",
+        "waitCase": "resume_registered",
+        "waitResult": "accepted",
+        "waitPhase": "idle",
+        "waitOpen": false,
+        "waitStamp": 0,
+        "waitRev": 0,
+        "waitStored": 0,
+        "waitListed": 0,
+        "waitAdvanced": false,
+        "waitGateError": "none",
+        "waitExample": "none",
+        "waitDeadline": "none",
+        "waitTarget": "none",
+        "waitReason": "none",
+        "waitEvidence": "none",
+        "waitSkip": false
+      }
+    },
+    {
+      "name": "ShadowAllowed",
+      "cfg": "cfg/probe_ShadowAllowed.cfg",
+      "invariant": "ProbeShadowAllowed",
+      "target": {
+        "component": "turn",
+        "turnKind": "shadow",
+        "turnCase": "mode_shadow_allowed",
+        "turnShadowResult": true,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "ShadowProjectOutFalse",
+      "cfg": "cfg/probe_ShadowProjectOutFalse.cfg",
+      "invariant": "ProbeShadowProjectOutFalse",
+      "target": {
+        "component": "turn",
+        "turnKind": "shadow",
+        "turnCase": "mode_shadow_project_out",
+        "turnShadowResult": false,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnRepeatedConclusion",
+      "cfg": "cfg/probe_TurnRepeatedConclusion.cfg",
+      "invariant": "ProbeTurnRepeatedConclusion",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "repeated_conclusion",
+        "turnShadowResult": false,
+        "turnOutcome": "published",
+        "turnPattern": "repeated_conclusion",
+        "turnRoundsDistinct": true,
+        "turnEvidenceDistinct": true,
+        "turnRedacted": true,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnTodoWritePromise",
+      "cfg": "cfg/probe_TurnTodoWritePromise.cfg",
+      "invariant": "ProbeTurnTodoWritePromise",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "todo_write_promise",
+        "turnShadowResult": false,
+        "turnOutcome": "published",
+        "turnPattern": "repeated_promise_unfulfilled",
+        "turnRoundsDistinct": true,
+        "turnEvidenceDistinct": true,
+        "turnRedacted": true,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnSameActionSameResult",
+      "cfg": "cfg/probe_TurnSameActionSameResult.cfg",
+      "invariant": "ProbeTurnSameActionSameResult",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "same_action_same_result",
+        "turnShadowResult": false,
+        "turnOutcome": "published",
+        "turnPattern": "same_action_same_result",
+        "turnRoundsDistinct": true,
+        "turnEvidenceDistinct": true,
+        "turnRedacted": true,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnModeOffNoPublish",
+      "cfg": "cfg/probe_TurnModeOffNoPublish.cfg",
+      "invariant": "ProbeTurnModeOffNoPublish",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "mode_off_no_publish",
+        "turnShadowResult": false,
+        "turnOutcome": "no_sample",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnCounterOnlyNoPublish",
+      "cfg": "cfg/probe_TurnCounterOnlyNoPublish.cfg",
+      "invariant": "ProbeTurnCounterOnlyNoPublish",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "counter_only",
+        "turnShadowResult": false,
+        "turnOutcome": "no_sample",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnUnclosedNoPublish",
+      "cfg": "cfg/probe_TurnUnclosedNoPublish.cfg",
+      "invariant": "ProbeTurnUnclosedNoPublish",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "unclosed_tool_use",
+        "turnShadowResult": false,
+        "turnOutcome": "no_sample",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "TurnStoreError",
+      "cfg": "cfg/probe_TurnStoreError.cfg",
+      "invariant": "ProbeTurnStoreError",
+      "target": {
+        "component": "turn",
+        "turnKind": "turn",
+        "turnCase": "store_missing_error",
+        "turnShadowResult": false,
+        "turnOutcome": "error",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "OwnerTextHello",
+      "cfg": "cfg/probe_OwnerTextHello.cfg",
+      "invariant": "ProbeOwnerTextHello",
+      "target": {
+        "component": "turn",
+        "turnKind": "ownertext",
+        "turnCase": "valid_hello",
+        "turnShadowResult": false,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "hello",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "OwnerStarterQueuedOnlyFalse",
+      "cfg": "cfg/probe_OwnerStarterQueuedOnlyFalse.cfg",
+      "invariant": "ProbeOwnerStarterQueuedOnlyFalse",
+      "target": {
+        "component": "turn",
+        "turnKind": "starter",
+        "turnCase": "owner_queued_only",
+        "turnShadowResult": false,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "OwnerAllowedPrefix",
+      "cfg": "cfg/probe_OwnerAllowedPrefix.cfg",
+      "invariant": "ProbeOwnerAllowedPrefix",
+      "target": {
+        "component": "turn",
+        "turnKind": "allowed",
+        "turnCase": "prefix_match",
+        "turnShadowResult": false,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": true
+      }
+    },
+    {
+      "name": "OwnerAllowedQueuedFalse",
+      "cfg": "cfg/probe_OwnerAllowedQueuedFalse.cfg",
+      "invariant": "ProbeOwnerAllowedQueuedFalse",
+      "target": {
+        "component": "turn",
+        "turnKind": "allowed",
+        "turnCase": "queued_only_false",
+        "turnShadowResult": false,
+        "turnOutcome": "none",
+        "turnPattern": "none",
+        "turnRoundsDistinct": false,
+        "turnEvidenceDistinct": false,
+        "turnRedacted": false,
+        "turnOwnerText": "none",
+        "turnOwnerStarter": false,
+        "turnOwnerAllowed": false
+      }
+    },
+    {
+      "name": "ClassMain",
+      "cfg": "cfg/probe_ClassMain.cfg",
+      "invariant": "ProbeClassMain",
+      "target": {
+        "component": "settled",
+        "settledKind": "class",
+        "settledCase": "main_match",
+        "settledClass": "main",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "ClassLeader",
+      "cfg": "cfg/probe_ClassLeader.cfg",
+      "invariant": "ProbeClassLeader",
+      "target": {
+        "component": "settled",
+        "settledKind": "class",
+        "settledCase": "leader",
+        "settledClass": "leader",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "ClassScheduled",
+      "cfg": "cfg/probe_ClassScheduled.cfg",
+      "invariant": "ProbeClassScheduled",
+      "target": {
+        "component": "settled",
+        "settledKind": "class",
+        "settledCase": "task_conversation",
+        "settledClass": "scheduled",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "ClassOther",
+      "cfg": "cfg/probe_ClassOther.cfg",
+      "invariant": "ProbeClassOther",
+      "target": {
+        "component": "settled",
+        "settledKind": "class",
+        "settledCase": "other",
+        "settledClass": "other",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "OwnOneActive",
+      "cfg": "cfg/probe_OwnOneActive.cfg",
+      "invariant": "ProbeOwnOneActive",
+      "target": {
+        "component": "settled",
+        "settledKind": "own",
+        "settledCase": "one_active_match",
+        "settledClass": "none",
+        "settledOwn": true,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "OwnTwoActiveFalse",
+      "cfg": "cfg/probe_OwnTwoActiveFalse.cfg",
+      "invariant": "ProbeOwnTwoActiveFalse",
+      "target": {
+        "component": "settled",
+        "settledKind": "own",
+        "settledCase": "two_active_both_match",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "EligibleOK",
+      "cfg": "cfg/probe_EligibleOK.cfg",
+      "invariant": "ProbeEligibleOK",
+      "target": {
+        "component": "settled",
+        "settledKind": "eligible",
+        "settledCase": "eligible_ok",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": true,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "EligibleWaitStateFalse",
+      "cfg": "cfg/probe_EligibleWaitStateFalse.cfg",
+      "invariant": "ProbeEligibleWaitStateFalse",
+      "target": {
+        "component": "settled",
+        "settledKind": "eligible",
+        "settledCase": "wait_state_present",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "CriteriaDoneWhen",
+      "cfg": "cfg/probe_CriteriaDoneWhen.cfg",
+      "invariant": "ProbeCriteriaDoneWhen",
+      "target": {
+        "component": "settled",
+        "settledKind": "criteria",
+        "settledCase": "done_when_present",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "done_when_true",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "SinceReviewLater",
+      "cfg": "cfg/probe_SinceReviewLater.cfg",
+      "invariant": "ProbeSinceReviewLater",
+      "target": {
+        "component": "settled",
+        "settledKind": "since",
+        "settledCase": "review_later",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": true,
+        "settledSinceKind": "review",
+        "settledObserveOutcome": "none"
+      }
+    },
+    {
+      "name": "ObserveTurn",
+      "cfg": "cfg/probe_ObserveTurn.cfg",
+      "invariant": "ProbeObserveTurn",
+      "target": {
+        "component": "settled",
+        "settledKind": "observe",
+        "settledCase": "followed_observe_ok",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "turn_called"
+      }
+    },
+    {
+      "name": "ObserveNewerNoTurn",
+      "cfg": "cfg/probe_ObserveNewerNoTurn.cfg",
+      "invariant": "ProbeObserveNewerNoTurn",
+      "target": {
+        "component": "settled",
+        "settledKind": "observe",
+        "settledCase": "not_followed_observe_newer_no_turn",
+        "settledClass": "none",
+        "settledOwn": false,
+        "settledEligible": false,
+        "settledCriteria": "none",
+        "settledSinceFound": false,
+        "settledSinceKind": "none",
+        "settledObserveOutcome": "items_only"
+      }
+    },
+    {
+      "name": "EvValidHeaderMatch",
+      "cfg": "cfg/probe_EvValidHeaderMatch.cfg",
+      "invariant": "ProbeEvValidHeaderMatch",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "evidence",
+        "evidenceCase": "valid_header_match",
+        "evidenceOutcome": "valid",
+        "evidenceMatch": "matched",
+        "evidenceHasServed": true,
+        "evidenceHasRequest": true,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "EvValidPartialUnknown",
+      "cfg": "cfg/probe_EvValidPartialUnknown.cfg",
+      "invariant": "ProbeEvValidPartialUnknown",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "evidence",
+        "evidenceCase": "valid_partial_reply",
+        "evidenceOutcome": "valid",
+        "evidenceMatch": "unknown",
+        "evidenceHasServed": true,
+        "evidenceHasRequest": true,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "EvValidWrongRequestNoServed",
+      "cfg": "cfg/probe_EvValidWrongRequestNoServed.cfg",
+      "invariant": "ProbeEvValidWrongRequestNoServed",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "evidence",
+        "evidenceCase": "valid_wrong_request",
+        "evidenceOutcome": "valid",
+        "evidenceMatch": "unknown",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": true,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "EvInvalidTodoEmpty",
+      "cfg": "cfg/probe_EvInvalidTodoEmpty.cfg",
+      "invariant": "ProbeEvInvalidTodoEmpty",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "evidence",
+        "evidenceCase": "invalid_todo_empty",
+        "evidenceOutcome": "invalid",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "EvMatchExact",
+      "cfg": "cfg/probe_EvMatchExact.cfg",
+      "invariant": "ProbeEvMatchExact",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "match",
+        "evidenceCase": "exact",
+        "evidenceOutcome": "none",
+        "evidenceMatch": "matched",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "EvMatchModelDiffMismatch",
+      "cfg": "cfg/probe_EvMatchModelDiffMismatch.cfg",
+      "invariant": "ProbeEvMatchModelDiffMismatch",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "match",
+        "evidenceCase": "model_diff",
+        "evidenceOutcome": "none",
+        "evidenceMatch": "mismatch",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "StartTargetNoRunNil",
+      "cfg": "cfg/probe_StartTargetNoRunNil.cfg",
+      "invariant": "ProbeStartTargetNoRunNil",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "starttarget",
+        "evidenceCase": "no_run_or_handoff",
+        "evidenceOutcome": "none",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "nil",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "StartTargetEnabledReceipt",
+      "cfg": "cfg/probe_StartTargetEnabledReceipt.cfg",
+      "invariant": "ProbeStartTargetEnabledReceipt",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "starttarget",
+        "evidenceCase": "usage_enabled_no_op",
+        "evidenceOutcome": "none",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "filled",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "StartTargetReplayEmpty",
+      "cfg": "cfg/probe_StartTargetReplayEmpty.cfg",
+      "invariant": "ProbeStartTargetReplayEmpty",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "starttarget",
+        "evidenceCase": "usage_enabled_replay_op",
+        "evidenceOutcome": "none",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "empty",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "RecordStartDefaultKey",
+      "cfg": "cfg/probe_RecordStartDefaultKey.cfg",
+      "invariant": "ProbeRecordStartDefaultKey",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "record",
+        "evidenceCase": "start_default_key",
+        "evidenceOutcome": "recorded",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "start_key",
+        "evidenceRecordAction": "start",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "RecordReplacementOK",
+      "cfg": "cfg/probe_RecordReplacementOK.cfg",
+      "invariant": "ProbeRecordReplacementOK",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "record",
+        "evidenceCase": "replacement_ok",
+        "evidenceOutcome": "recorded",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "quality_next_key",
+        "evidenceRecordAction": "quality_next",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "RecordStartNoRunSkipped",
+      "cfg": "cfg/probe_RecordStartNoRunSkipped.cfg",
+      "invariant": "ProbeRecordStartNoRunSkipped",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "record",
+        "evidenceCase": "start_no_run",
+        "evidenceOutcome": "skipped",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "RetryWrongActionUnchanged",
+      "cfg": "cfg/probe_RetryWrongActionUnchanged.cfg",
+      "invariant": "ProbeRetryWrongActionUnchanged",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "retry",
+        "evidenceCase": "retry_wrong_action",
+        "evidenceOutcome": "unchanged",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "BindGateDuplicateRejected",
+      "cfg": "cfg/probe_BindGateDuplicateRejected.cfg",
+      "invariant": "ProbeBindGateDuplicateRejected",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "bindgate",
+        "evidenceCase": "recovered_duplicate",
+        "evidenceOutcome": "rejected",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "TransferStaleRequirementsBlocked",
+      "cfg": "cfg/probe_TransferStaleRequirementsBlocked.cfg",
+      "invariant": "ProbeTransferStaleRequirementsBlocked",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "transfer",
+        "evidenceCase": "stale_requirements_blocked",
+        "evidenceOutcome": "rejected",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": true,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "TransferCompetingOneWinner",
+      "cfg": "cfg/probe_TransferCompetingOneWinner.cfg",
+      "invariant": "ProbeTransferCompetingOneWinner",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "transfer",
+        "evidenceCase": "competing_one_winner",
+        "evidenceOutcome": "accepted",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": true,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "TransferLateReversalBlocked",
+      "cfg": "cfg/probe_TransferLateReversalBlocked.cfg",
+      "invariant": "ProbeTransferLateReversalBlocked",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "transfer",
+        "evidenceCase": "late_reversal_blocked",
+        "evidenceOutcome": "rejected",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": true,
+        "evidenceUnavailable": false
+      }
+    },
+    {
+      "name": "TransferUnavailable",
+      "cfg": "cfg/probe_TransferUnavailable.cfg",
+      "invariant": "ProbeTransferUnavailable",
+      "target": {
+        "component": "evidence",
+        "evidencePhase": "transfer",
+        "evidenceCase": "recovered_handoff_unavailable",
+        "evidenceOutcome": "unavailable",
+        "evidenceMatch": "none",
+        "evidenceHasServed": false,
+        "evidenceHasRequest": false,
+        "evidenceTargetKind": "none",
+        "evidenceRecordKey": "none",
+        "evidenceRecordAction": "none",
+        "evidenceBlocked": false,
+        "evidenceUnavailable": true
+      }
+    },
+    {
+      "name": "RulesEmptyCount",
+      "cfg": "cfg/probe_RulesEmptyCount.cfg",
+      "invariant": "ProbeRulesEmptyCount",
+      "target": {
+        "component": "rules",
+        "rulesCase": "empty_count",
+        "rulesOutcome": "rejected",
+        "rulesReason": "no_rules"
+      }
+    },
+    {
+      "name": "RulesTooMany",
+      "cfg": "cfg/probe_RulesTooMany.cfg",
+      "invariant": "ProbeRulesTooMany",
+      "target": {
+        "component": "rules",
+        "rulesCase": "too_many",
+        "rulesOutcome": "rejected",
+        "rulesReason": "too_many"
+      }
+    },
+    {
+      "name": "RulesUnknownClass",
+      "cfg": "cfg/probe_RulesUnknownClass.cfg",
+      "invariant": "ProbeRulesUnknownClass",
+      "target": {
+        "component": "rules",
+        "rulesCase": "unknown_class",
+        "rulesOutcome": "rejected",
+        "rulesReason": "bad_class"
+      }
+    },
+    {
+      "name": "RulesUnknownAction",
+      "cfg": "cfg/probe_RulesUnknownAction.cfg",
+      "invariant": "ProbeRulesUnknownAction",
+      "target": {
+        "component": "rules",
+        "rulesCase": "unknown_action",
+        "rulesOutcome": "rejected",
+        "rulesReason": "unknown_action"
+      }
+    },
+    {
+      "name": "RulesExpiryRequiredMissing",
+      "cfg": "cfg/probe_RulesExpiryRequiredMissing.cfg",
+      "invariant": "ProbeRulesExpiryRequiredMissing",
+      "target": {
+        "component": "rules",
+        "rulesCase": "expiry_required_missing",
+        "rulesOutcome": "rejected",
+        "rulesReason": "expiry_required"
+      }
+    },
+    {
+      "name": "RulesExpiryTooFarExtension",
+      "cfg": "cfg/probe_RulesExpiryTooFarExtension.cfg",
+      "invariant": "ProbeRulesExpiryTooFarExtension",
+      "target": {
+        "component": "rules",
+        "rulesCase": "expiry_too_far_extension",
+        "rulesOutcome": "rejected",
+        "rulesReason": "expiry_too_far"
+      }
+    },
+    {
+      "name": "RulesExpiryFarOwnerOK",
+      "cfg": "cfg/probe_RulesExpiryFarOwnerOK.cfg",
+      "invariant": "ProbeRulesExpiryFarOwnerOK",
+      "target": {
+        "component": "rules",
+        "rulesCase": "expiry_far_owner_ok",
+        "rulesOutcome": "accepted",
+        "rulesReason": "none"
+      }
+    },
+    {
+      "name": "RulesValidSingle",
+      "cfg": "cfg/probe_RulesValidSingle.cfg",
+      "invariant": "ProbeRulesValidSingle",
+      "target": {
+        "component": "rules",
+        "rulesCase": "valid_single",
+        "rulesOutcome": "accepted",
+        "rulesReason": "none"
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "L1_lease_handoff_keeps_owner",
+      "old": "  /\\ leaseOwner' = \"new\" \\* handoff transfers ownership",
+      "new": "  /\\ leaseOwner' = \"old\" \\* handoff transfers ownership",
+      "target": "LeaseSafe"
+    },
+    {
+      "id": "L2_lease_run_error_clears_fence",
+      "old": "  /\\ leasePending' = \"key2\" \\* uncertain transfer stays fenced",
+      "new": "  /\\ leasePending' = \"\" \\* uncertain transfer stays fenced",
+      "target": "LeaseSafe"
+    },
+    {
+      "id": "L3_lease_duplicate_commits",
+      "old": "  /\\ leaseOutcome' = \"rejected\" \\* duplicate never runs again",
+      "new": "  /\\ leaseOutcome' = \"committed\" \\* duplicate never runs again",
+      "target": "LeaseSafe"
+    },
+    {
+      "id": "L4_lease_advance_keeps_version",
+      "old": "  /\\ leaseVersion' = \"r2\" \\* new requirements invalidate old version",
+      "new": "  /\\ leaseVersion' = \"r1\" \\* new requirements invalidate old version",
+      "target": "LeaseSafe"
+    },
+    {
+      "id": "P1_plan_kind_always_unknown",
+      "old": "  /\\ PlanSet(\"kind\", c, PlanKindResult(c), \\* saved plan kind table",
+      "new": "  /\\ PlanSet(\"kind\", c, \"unknown\", \\* saved plan kind table",
+      "target": "PlanSafe"
+    },
+    {
+      "id": "P2_plan_locked_always_true",
+      "old": "  /\\ PlanSet(\"locked\", c, \"none\", PlanLockedSpec(c), \\* explicit placement locks",
+      "new": "  /\\ PlanSet(\"locked\", c, \"none\", TRUE, \\* explicit placement locks",
+      "target": "PlanSafe"
+    },
+    {
+      "id": "P3_plan_usage_flag_always_true",
+      "old": "             PlanUsageFlagSpec(c))",
+      "new": "             TRUE)",
+      "target": "PlanSafe"
+    },
+    {
+      "id": "P4_plan_schema_always_ok",
+      "old": "             PlanSchemaSpec(c), \\* task plan schema gate",
+      "new": "             \"ok\", \\* task plan schema gate",
+      "target": "PlanSafe"
+    },
+    {
+      "id": "C1_control_validate_always_accepted",
+      "old": "  /\\ controlOutcome' = IF c \\in ControlValidateAcceptedCases THEN \"accepted\" ELSE \"rejected\" \\* validate table",
+      "new": "  /\\ controlOutcome' = IF c \\in ControlValidateAcceptedCases THEN \"accepted\" ELSE \"accepted\" \\* validate table",
+      "target": "ControlSafe"
+    },
+    {
+      "id": "C2_control_apply_outcome_always_committed",
+      "old": "  /\\ ControlSet(\"apply\", c, ControlApplyOutcomeSpec(c), \\* apply gate table",
+      "new": "  /\\ ControlSet(\"apply\", c, \"committed\", \\* apply gate table",
+      "target": "ControlSafe"
+    },
+    {
+      "id": "C3_control_apply_key_always_action_key",
+      "old": "                ControlApplyKeySpec(c), \"none\")",
+      "new": "                \"action_key\", \"none\")",
+      "target": "ControlSafe"
+    },
+    {
+      "id": "C4_control_match_always_matched",
+      "old": "                ControlMatchResultSpec(c)) \\* receipt match table",
+      "new": "                \"matched\") \\* receipt match table",
+      "target": "ControlSafe"
+    },
+    {
+      "id": "S1_signal_locked_always_false",
+      "old": "               c \\in SignalLockedCases, \\* lock rule",
+      "new": "               FALSE, \\* lock rule",
+      "target": "SignalSafe"
+    },
+    {
+      "id": "S2_signal_confirmed_always_true",
+      "old": "               c = \"stalled_confirmed\", \\* stall confirmation",
+      "new": "               TRUE, \\* stall confirmation",
+      "target": "SignalSafe"
+    },
+    {
+      "id": "S3_signal_failures_always_one",
+      "old": "               SignalFailuresSpec(c))",
+      "new": "               1)",
+      "target": "SignalSafe"
+    },
+    {
+      "id": "S4_signal_outcome_always_accepted",
+      "old": "               IF c \\in SignalRejectCases THEN \"rejected\" ELSE \"accepted\",",
+      "new": "               \"accepted\",",
+      "target": "SignalSafe"
+    },
+    {
+      "id": "I1_initial_role_always_core",
+      "old": "  /\\ InitialSet(\"role\", c, InitialRoleSpec(c), \\* role projection",
+      "new": "  /\\ InitialSet(\"role\", c, \"core\", \\* role projection",
+      "target": "InitialSafe"
+    },
+    {
+      "id": "I2_initial_locked_always_false",
+      "old": "                InitialLockedSpec(c), \\* route projection and lock",
+      "new": "                FALSE, \\* route projection and lock",
+      "target": "InitialSafe"
+    },
+    {
+      "id": "I3_initial_route_count_always_one",
+      "old": "                InitialCountSpec(c), InitialFirstSpec(c),",
+      "new": "                1, InitialFirstSpec(c),",
+      "target": "InitialSafe"
+    },
+    {
+      "id": "I4_initial_guard_always_true",
+      "old": "                c \\in InitialGuardTrueCases, \\* start observe guard",
+      "new": "                TRUE, \\* start observe guard",
+      "target": "InitialSafe"
+    },
+    {
+      "id": "E1_execute_evaluate_always_committed",
+      "old": "  /\\ ExecuteSet(\"evaluate\", c, ExecuteEvaluateOutcomeSpec(c), \\* evaluate outcome",
+      "new": "  /\\ ExecuteSet(\"evaluate\", c, \"committed\", \\* evaluate outcome",
+      "target": "ExecuteSafe"
+    },
+    {
+      "id": "E2_execute_handofftarget_always_accepted",
+      "old": "                ExecuteHandoffTargetOutcomeSpec(c), \\* handoff target gate",
+      "new": "                \"accepted\", \\* handoff target gate",
+      "target": "ExecuteSafe"
+    },
+    {
+      "id": "E3_execute_needsrecover_always_true",
+      "old": "                c = \"needs\", \\* needs recover predicate",
+      "new": "                TRUE, \\* needs recover predicate",
+      "target": "ExecuteSafe"
+    },
+    {
+      "id": "E4_execute_recovered_unavailable_always_true",
+      "old": "                \"none\", \"none\", FALSE, ExecuteRecoverUnavailableSpec(c))",
+      "new": "                \"none\", \"none\", FALSE, TRUE)",
+      "target": "ExecuteSafe"
+    },
+    {
+      "id": "R1_rework_keep_count_always_zero",
+      "old": "  /\\ ReworkSet(\"keep\", c, ReworkKeepCountSpec(c), \\* keep rework rounds",
+      "new": "  /\\ ReworkSet(\"keep\", c, 0, \\* keep rework rounds",
+      "target": "ReworkSafe"
+    },
+    {
+      "id": "R2_rework_ladder_verdict_always_rework",
+      "old": "               ReworkFoldVerdictSpec(c), ReworkFoldKindSpec(c), \\* ladder history",
+      "new": "               \"rework\", ReworkFoldKindSpec(c), \\* ladder history",
+      "target": "ReworkSafe"
+    },
+    {
+      "id": "R3_rework_quality_outcome_always_accepted",
+      "old": "               IF c \\in ReworkQualityAcceptedCases THEN \"accepted\" ELSE \"rejected\",",
+      "new": "               \"accepted\",",
+      "target": "ReworkSafe"
+    },
+    {
+      "id": "R4_rework_escalate_handled_always_true",
+      "old": "               ReworkEscalateHandledSpec(c), \"none\", 0, \"none\", FALSE,",
+      "new": "               TRUE, \"none\", 0, \"none\", FALSE,",
+      "target": "ReworkSafe"
+    },
+    {
+      "id": "R5_rework_quality_proposal_always_handoff",
+      "old": "               ReworkQualityCountSpec(c), ReworkQualityProposalSpec(c), \\* quality cap",
+      "new": "               ReworkQualityCountSpec(c), \"handoff\", \\* quality cap",
+      "target": "ReworkSafe"
+    },
+    {
+      "id": "W1_wait_insert_reject_stored",
+      "old": "  /\\ WaitStoreAction(\"rejected\", c, \"rejected\",",
+      "new": "  /\\ WaitStoreAction(\"stored\", c, \"rejected\",",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W2_wait_update_stamp_kept",
+      "old": "                     FALSE, 2, 2, 1, 0, TRUE) \\* CAS update advances and closes",
+      "new": "                     FALSE, 1, 2, 1, 0, TRUE) \\* CAS update advances and closes",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W3_wait_forces_advance_flag_false",
+      "old": "                     FALSE, 2, 2, 1, 0, TRUE) \\* stamp forced strictly after",
+      "new": "                     FALSE, 2, 2, 1, 0, FALSE) \\* stamp forced strictly after",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W4_wait_closed_noop_reopens",
+      "old": "                     FALSE, 2, 2, 1, 0, TRUE) \\* closed record no-op",
+      "new": "                     TRUE, 2, 2, 1, 0, TRUE) \\* closed record no-op",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W5_wait_register_example_always_pr",
+      "old": "                    WaitRegisterErrorSpec(c), WaitRegisterExampleSpec(c),",
+      "new": "                    WaitRegisterErrorSpec(c), \"pr\",",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W6_wait_park_evidence_cleared",
+      "old": "                    IF c = \"invalid_until\" THEN \"none\" ELSE \"raw\", \\* park evidence keeps raw reason",
+      "new": "                    IF c = \"invalid_until\" THEN \"none\" ELSE \"none\", \\* park evidence keeps raw reason",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W7_wait_admit_always_accepted",
+      "old": "  /\\ WaitGateAction(\"admit\", c, WaitAdmitResultSpec(c), \\* background admit gate",
+      "new": "  /\\ WaitGateAction(\"admit\", c, \"accepted\", \\* background admit gate",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W8_wait_receive_always_accepted",
+      "old": "  /\\ WaitGateAction(\"receive\", c, WaitReceiveResultSpec(c), \\* wake receipt gate",
+      "new": "  /\\ WaitGateAction(\"receive\", c, \"accepted\", \\* wake receipt gate",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "W9_wait_sweep_skip_always_false",
+      "old": "                    c = \"error_skip\")",
+      "new": "                    FALSE)",
+      "target": "WaitSafe"
+    },
+    {
+      "id": "T1_turn_outcome_always_published",
+      "old": "             TurnOutcomeSpec(c), TurnPatternSpec(c), \\* turn stall sampling",
+      "new": "             \"published\", TurnPatternSpec(c), \\* turn stall sampling",
+      "target": "TurnSafe"
+    },
+    {
+      "id": "T2_turn_pattern_always_repeated_conclusion",
+      "old": "             TurnOutcomeSpec(c), TurnPatternSpec(c), \\* turn stall sampling",
+      "new": "             TurnOutcomeSpec(c), \"repeated_conclusion\", \\* turn stall sampling",
+      "target": "TurnSafe"
+    },
+    {
+      "id": "T3_turn_rounds_not_distinct",
+      "old": "             c \\in TurnPublishedCases, c \\in TurnPublishedCases,",
+      "new": "             FALSE, c \\in TurnPublishedCases,",
+      "target": "TurnSafe"
+    },
+    {
+      "id": "T4_turn_shadow_always_true",
+      "old": "  /\\ TurnSet(\"shadow\", c, c \\in TurnShadowTrueCases, \\* shadow project gate",
+      "new": "  /\\ TurnSet(\"shadow\", c, TRUE, \\* shadow project gate",
+      "target": "TurnSafe"
+    },
+    {
+      "id": "T5_turn_owner_allowed_always_true",
+      "old": "             \"none\", FALSE, c \\in TurnAllowedTrueCases) \\* owner words allowed",
+      "new": "             \"none\", FALSE, TRUE) \\* owner words allowed",
+      "target": "TurnSafe"
+    },
+    {
+      "id": "D1_settled_class_always_other",
+      "old": "  /\\ SettledSet(\"class\", c, SettledClassSpec(c), \\* conversation class",
+      "new": "  /\\ SettledSet(\"class\", c, \"other\", \\* conversation class",
+      "target": "SettledSafe"
+    },
+    {
+      "id": "D2_settled_own_always_true",
+      "old": "                c \\in SettledOwnTrueCases, \\* single-agent ownership",
+      "new": "                TRUE, \\* single-agent ownership",
+      "target": "SettledSafe"
+    },
+    {
+      "id": "D3_settled_criteria_always_nil_true",
+      "old": "                SettledCriteriaSpec(c), \\* executor criteria",
+      "new": "                \"nil_true\", \\* executor criteria",
+      "target": "SettledSafe"
+    },
+    {
+      "id": "D4_settled_observe_always_turn",
+      "old": "                SettledObserveOutcomeSpec(c)) \\* observe settled gate",
+      "new": "                \"turn_called\") \\* observe settled gate",
+      "target": "SettledSafe"
+    },
+    {
+      "id": "V1_evidence_served_always_true",
+      "old": "                 c \\in EvidenceServedCases, c \\in EvidenceRequestCases,",
+      "new": "                 TRUE, c \\in EvidenceRequestCases,",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "V2_evidence_outcome_always_valid",
+      "old": "                 IF c \\in EvidenceInvalidCases THEN \"invalid\" ELSE \"valid\",",
+      "new": "                 \"valid\",",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "V3_evidence_match_always_matched",
+      "old": "                 IF c \\in EvidenceValidCases THEN EvidenceMatchSpec(c) ELSE \"none\",",
+      "new": "                 IF c \\in EvidenceValidCases THEN \"matched\" ELSE \"none\",",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "V4_evidence_record_always_recorded",
+      "old": "  /\\ EvidenceSet(\"record\", c, EvidenceRecordOutcomeSpec(c), \"none\",",
+      "new": "  /\\ EvidenceSet(\"record\", c, \"recorded\", \"none\",",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "V5_evidence_transfer_blocked_false",
+      "old": "                 EvidenceTransferBlockedSpec(c), \\* transfer fences",
+      "new": "                 FALSE, \\* transfer fences",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "V6_evidence_bindgate_always_rejected",
+      "old": "  /\\ EvidenceSet(\"bindgate\", c, EvidenceBindGateOutcomeSpec(c), \"none\",",
+      "new": "  /\\ EvidenceSet(\"bindgate\", c, \"rejected\", \"none\",",
+      "target": "EvidenceSafe"
+    },
+    {
+      "id": "U1_rules_outcome_always_accepted",
+      "old": "              IF c \\in RulesAcceptedCases THEN \"accepted\" ELSE \"rejected\",",
+      "new": "              \"accepted\",",
+      "target": "RulesSafe"
+    },
+    {
+      "id": "U2_rules_reason_always_none",
+      "old": "              RulesReasonSpec(c)) \\* policy validation",
+      "new": "              \"none\") \\* policy validation",
+      "target": "RulesSafe"
+    },
+    {
+      "id": "U3_rules_reason_always_too_many",
+      "old": "              RulesReasonSpec(c)) \\* policy validation",
+      "new": "              \"too_many\") \\* policy validation",
+      "target": "RulesSafe"
+    }
+  ],
+  "traces": [
+    "traces/control_apply.jsonl",
+    "traces/control_match.jsonl",
+    "traces/control_parse.jsonl",
+    "traces/control_prepare.jsonl",
+    "traces/control_validate.jsonl",
+    "traces/evidence_attribution.jsonl",
+    "traces/evidence_match.jsonl",
+    "traces/evidence_record.jsonl",
+    "traces/evidence_retry.jsonl",
+    "traces/evidence_start_target.jsonl",
+    "traces/execute_evaluate.jsonl",
+    "traces/execute_handoff_target.jsonl",
+    "traces/execute_needs_recover.jsonl",
+    "traces/execute_recovered.jsonl",
+    "traces/execute_reserve.jsonl",
+    "traces/initial_guard_permit.jsonl",
+    "traces/initial_projection.jsonl",
+    "traces/initial_resolve.jsonl",
+    "traces/initial_role.jsonl",
+    "traces/lease_commit_route.jsonl",
+    "traces/lease_fence_recovery.jsonl",
+    "traces/lease_handoff_transfer.jsonl",
+    "traces/lease_next_invalid.jsonl",
+    "traces/lease_rejections.jsonl",
+    "traces/plan_kind_lock.jsonl",
+    "traces/rework_escalate.jsonl",
+    "traces/rework_keep.jsonl",
+    "traces/rework_ladder_history.jsonl",
+    "traces/rework_quality.jsonl",
+    "traces/rework_quality_next.jsonl",
+    "traces/rules_validate.jsonl",
+    "traces/settled_class_own.jsonl",
+    "traces/settled_eligibility_criteria_since.jsonl",
+    "traces/settled_observe.jsonl",
+    "traces/signal_snapshot.jsonl",
+    "traces/turn_ownerwords.jsonl",
+    "traces/turn_sampling.jsonl",
+    "traces/turn_shadow.jsonl",
+    "traces/wait_park.jsonl",
+    "traces/wait_store_lifecycle.jsonl",
+    "traces/wait_store_listing.jsonl",
+    "traces/wait_store_load_mismatch.jsonl",
+    "traces/wait_store_rejects.jsonl",
+    "traces/wait_store_updated.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

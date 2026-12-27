@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost/orcaisotest"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -117,6 +118,11 @@ func TestWorkspacesCatalogKeepsProjectSeparateFromWorkspaceParents(t *testing.T)
 	if procs.scans != 0 || len(o.Trace("terminal.list", "terminal.send", "terminal.close")) != 0 {
 		t.Fatal("project inventory touched agent processes or terminals")
 	}
+}
+
+func TestWorkspacesCatalogJoinsProjectGroupsByID(t *testing.T) {
+	n, _, o, _, _ := orcaNode(t)
+	orcaisotest.CheckProjectGroups(t, o, func() map[string]proto.Workspace { return catalog(t, n) })
 }
 
 func TestWorkspacesListHerdrCoreEmptySpaces(t *testing.T) {

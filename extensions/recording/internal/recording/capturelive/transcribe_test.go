@@ -56,12 +56,12 @@ func TestLiveTranscriptionMapsFrames(t *testing.T) {
 	}}
 	s.transcriber = &fakeTranscriber{session: sess}
 
-	lt, err := s.StartLiveTranscription(context.Background(), "rec-live")
+	lt, err := s.startLiveRun(context.Background(), "rec-live", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	line := waiter.waitEvent(t, "line")
-	if line.Text != "hello" || line.N != 1 {
+	if line.Text != "hello" || line.N != 0 {
 		t.Fatalf("line event = %+v", line)
 	}
 	s.recMu.RLock()
@@ -137,7 +137,7 @@ func TestBroadcastNotifiesEventSinkExactlyOnce(t *testing.T) {
 func TestLiveTranscriptionDialFailure(t *testing.T) {
 	s, _, _ := newTestService(t)
 	s.transcriber = &fakeTranscriber{dialErr: context.DeadlineExceeded}
-	if _, err := s.StartLiveTranscription(context.Background(), "r"); err == nil {
+	if _, err := s.startLiveRun(context.Background(), "r", 0); err == nil {
 		t.Fatal("expected dial error")
 	}
 }
@@ -150,7 +150,7 @@ func TestLiveTranscriptionDegradesOnReadError(t *testing.T) {
 	audio.data["rec-deg"] = map[int64][]byte{0: {1, 0, 2, 0}}
 	sess := &scriptedSession{} // no frames -> Read returns Canceled immediately
 	s.transcriber = &fakeTranscriber{session: sess}
-	lt, err := s.StartLiveTranscription(context.Background(), "rec-deg")
+	lt, err := s.startLiveRun(context.Background(), "rec-deg", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

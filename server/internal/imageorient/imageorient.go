@@ -110,7 +110,7 @@ type Image struct {
 func (img Image) Bounds() image.Rectangle {
 	b := img.Image.Bounds()
 	w, h := b.Dx(), b.Dy()
-	if img.Orientation >= 5 {
+	if img.Orientation >= 5 && img.Orientation <= 8 {
 		w, h = h, w
 	}
 	return image.Rect(0, 0, w, h)

@@ -55,4 +55,28 @@ describe("Task Story diagram server adapter", () => {
     expect(direct?.path).not.toBe(adjacent?.path);
     expect(model.layout.height).toBeGreaterThan(200);
   });
+
+  it("does not turn a dismissed round into active work or hide a newer decision", () => {
+    const ask = { outcome: "decide" as const, verdict: "Publish?", asked_at: AT };
+    const todo: Todo = {
+      id: "task", title: "Publish", created_at: AT, updated_at: AT, done_at: null, ask,
+      decision_review: { review_at: AT, dismissal_id: "receipt" },
+      agents: [{ machine_id: "box", session_id: "worker", linked_at: AT }],
+    };
+    const next_action = { action: "answer_decision", reason: "owner_decision_pending", age_seconds: 0 };
+    const read = (asked_at: string) => taskStoryDiagramStory(todo, {
+      todo_id: todo.id, title: todo.title, count: 0, history_limits: [], next_action, events: [],
+      story: {
+        task: { id: todo.id, title_known: true, evidence: [] }, next_action,
+        current: { status: "open", delivery_state: "unknown", evidence: [] },
+        criteria_known: true, criteria: [], blockers_known: true, blockers: [],
+        pending_decision_known: true, pending_decision: { ask_id: "ask", asked_at, ask: { ...ask, asked_at }, evidence: [] },
+        prior_decisions_known: true, prior_decisions: [], as_of: AT, source_revision: "version", history_limits: [],
+      },
+    });
+    const dismissed = read(AT);
+    expect(dismissed.pending_decision).toBeUndefined();
+    expect(dismissed.current).toBeUndefined();
+    expect(read("2026-12-24T11:00:00Z").pending_decision?.label).toBe("Publish?");
+  });
 });

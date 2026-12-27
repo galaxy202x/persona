@@ -302,8 +302,14 @@ func TestCutoverJournalChecksIntentAndDeadlineUnderLock(t *testing.T) {
 	}
 	short, cancel := context.WithTimeout(t.Context(), minimumCommitBudget/2)
 	defer cancel()
-	if err := s.markCutoverMayCommit(short, status, nil); !errors.Is(err, context.DeadlineExceeded) || short.Err() != nil {
+	if err := s.markCutoverMayCommit(short, status, nil, minimumCommitBudget); !errors.Is(err, context.DeadlineExceeded) || short.Err() != nil {
 		t.Fatalf("admitted with insufficient time remaining: %v", err)
+	}
+
+	long, cancelLong := context.WithTimeout(t.Context(), 2*minimumCommitBudget)
+	defer cancelLong()
+	if err := s.markCutoverMayCommit(long, status, nil, 4*minimumCommitBudget); !errors.Is(err, context.DeadlineExceeded) || long.Err() != nil {
+		t.Fatalf("admitted without the time the steps declare: %v", err)
 	}
 
 	// An older process wrote back the same attempt without the new field during backup.
@@ -315,7 +321,7 @@ func TestCutoverJournalChecksIntentAndDeadlineUnderLock(t *testing.T) {
 	}
 	ctx, stop := context.WithTimeout(t.Context(), time.Minute)
 	defer stop()
-	if err := s.markCutoverMayCommit(ctx, status, nil); !errors.Is(err, ErrInstallTransition) {
+	if err := s.markCutoverMayCommit(ctx, status, nil, minimumCommitBudget); !errors.Is(err, ErrInstallTransition) {
 		t.Fatalf("stale attempt crossed the fence: %v", err)
 	}
 	if err := s.RollbackPrograms(id.String(), func() error { return nil }); err != nil {

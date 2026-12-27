@@ -41,6 +41,10 @@
       "value": "翻訳モデルが混雑しています。再試行しています…"
     },
     {
+      "name": "reply_translate_switched_off",
+      "value": "翻訳はオフになっています。Web 版の 設定 › 一般 › 翻訳 でもう一度オンにできます。"
+    },
+    {
       "name": "reply_translate_quota",
       "value": "翻訳の上限に達しました"
     },

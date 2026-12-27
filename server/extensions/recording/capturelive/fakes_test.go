@@ -2,6 +2,7 @@ package capturelive
 
 import (
 	"context"
+	"slices"
 	"sort"
 	"sync"
 	"testing"
@@ -221,8 +222,13 @@ type fakeDocs struct {
 	attendance map[string]string
 	pageTokens map[string]string
 	cards      map[string][2]string
-	live       map[string][]docwriter.Segment
+	live       map[string][]docwriter.LiveSegment
 	cmdErr     error
+
+	problem  string
+	fallback bool
+	over     bool // the recording has no live transcription any more
+	starts   int
 	// putHook, when set, overrides the default outcome after the request has
 	// been recorded. Tests use it for stale verdicts and channel barriers.
 	putHook func(docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error)
@@ -246,7 +252,18 @@ func (d *fakeDocs) PutRecording(_ context.Context, req docwriter.PutRecordingReq
 	if out != nil {
 		return out, nil
 	}
-	return &docwriter.WriteOutcome{Status: "stored", Revision: 1, Changed: true, Next: req.Upload.Next}, nil
+	attendance := req.Attendance
+	if req.Room != nil {
+		attendance = req.Room.Attendance
+	}
+	return &docwriter.WriteOutcome{
+		Status: "stored", Revision: 1, Changed: true, Next: req.Upload.Next,
+		Attendance: attendance, Transcription: req.Transcription, Room: req.Room != nil,
+	}, nil
+}
+
+func (d *fakeDocs) MergeTranscriptionTimeline(context.Context, string, *docwriter.MeetingTimeline) error {
+	return nil
 }
 
 func (d *fakeDocs) Stop(_ context.Context, req docwriter.StopRequest) (*docwriter.WriteOutcome, error) {
@@ -315,17 +332,68 @@ func (d *fakeDocs) UpdateCaptureCard(_ context.Context, id, messageID, chatID st
 	return nil
 }
 
-func (d *fakeDocs) SaveLiveProjection(_ context.Context, id string, segs []docwriter.Segment) error {
+func (d *fakeDocs) ReadLiveDoc(_ context.Context, id string) (docwriter.Live, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return docwriter.Live{Segments: slices.Clone(d.live[id])}, d.cmdErr
+}
+
+func (d *fakeDocs) UpdateLive(_ context.Context, id string, fn func(*docwriter.Live) (bool, error)) (docwriter.Live, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.cmdErr != nil {
-		return d.cmdErr
+		return docwriter.Live{}, d.cmdErr
+	}
+	l := docwriter.Live{Segments: slices.Clone(d.live[id])}
+	if _, err := fn(&l); err != nil {
+		return docwriter.Live{}, err
 	}
 	if d.live == nil {
-		d.live = map[string][]docwriter.Segment{}
+		d.live = map[string][]docwriter.LiveSegment{}
 	}
-	d.live[id] = append([]docwriter.Segment(nil), segs...)
+	d.live[id] = l.Segments
+	return l, nil
+}
+
+func (d *fakeDocs) AppendHubLive(ctx context.Context, id string, sg docwriter.LiveSegment, _ bool) (docwriter.Live, int, bool, error) {
+	l, err := d.UpdateLive(ctx, id, func(l *docwriter.Live) (bool, error) {
+		l.Segments = append(l.Segments, sg)
+		return true, nil
+	})
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	back := err == nil && (d.fallback || d.problem != "")
+	if back {
+		d.fallback, d.problem = false, ""
+	}
+	return l, len(l.Segments) - 1, back, err
+}
+
+func (d *fakeDocs) SetLiveProblem(_ context.Context, _, code string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.problem = code
 	return nil
+}
+
+func (d *fakeDocs) StartLiveFallback(context.Context, string) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.starts++
+	d.fallback = !d.over && d.cmdErr == nil
+	return d.fallback, d.cmdErr
+}
+
+func (d *fakeDocs) FillLiveFromDevice(context.Context, string) (docwriter.Live, int, error) {
+	return docwriter.Live{}, 0, nil
+}
+
+// standing is what is stored of the live transcription's state, and how often
+// the fallback was asked for.
+func (d *fakeDocs) standing() (problem string, fallback bool, starts int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.problem, d.fallback, d.starts
 }
 
 func (d *fakeDocs) AddArtifact(_ context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error) {

@@ -459,7 +459,8 @@ func ClassifyLookingTurnError(sess proto.Session) SweepAction {
 	if proto.UnrecoverableTurnErrorCode(text) != "" || kind == proto.TurnErrorUnrecoverable ||
 		kind == proto.TurnErrorUser || kind == proto.TurnErrorUsageLimit || assistantwire.UsageLimitText(text) ||
 		sess.TurnErrorResumes || (sess.TurnErrorResetsAt != nil && !sess.TurnErrorResetsAt.IsZero()) ||
-		code == proto.TurnErrorUpstreamInvalidArgument || isPermanentTurnErrorCode(code, text) ||
+		code == proto.TurnErrorRuntimeRetryStopped || code == proto.TurnErrorUpstreamInvalidArgument ||
+		isPermanentTurnErrorCode(code, text) ||
 		safetyrefusal.Text(text) ||
 		assistantwire.InlineMediaBudgetErrorText(text) || assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
 		return SweepTurnFailed()

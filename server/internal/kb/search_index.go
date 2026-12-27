@@ -125,7 +125,8 @@ type indexState struct {
 
 // searchIndex is a store's index.
 type searchIndex struct {
-	hybrid v2Cache
+	directory atomic.Pointer[searchDirectory]
+	hybrid    v2Cache
 	// update: one writer at a time (UpdateSearchIndex), for the whole of its run. A run takes the state it starts
 	// from and keeps its own manifest and log length from there on (indexUpdate), so a search that reads the index
 	// from disk again while it runs (reload: the index was removed under both) changes nothing the run reads.
@@ -689,6 +690,7 @@ func (s *Store) SearchIndexPurge() {
 	cache.mu.Lock()
 	defer cache.mu.Unlock()
 	s.search.purgeEpoch.Add(1)
+	s.search.replaceDirectory(nil)
 	if cache.purged != nil {
 		close(cache.purged)
 		cache.purged = nil

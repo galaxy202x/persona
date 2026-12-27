@@ -175,3 +175,30 @@ func TestOnDefaultServer(t *testing.T) {
 		t.Errorf("ForSession without a socket: %+v, want %s", s, named)
 	}
 }
+
+func TestSessionSocketsFollowXDGConfigHome(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix socket layout")
+	}
+	root, err := os.MkdirTemp("", "cfg-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(root)
+	t.Setenv("HERDR_SOCKET_PATH", "")
+	t.Setenv("HERDR_CLIENT_SOCKET_PATH", "")
+	t.Setenv("HERDR_SESSION", defaultSession)
+	for _, name := range []string{"a", "b", "a"} {
+		cfg := filepath.Join(root, name)
+		t.Setenv("XDG_CONFIG_HOME", cfg)
+		if got, want := SocketPath(), filepath.Join(cfg, "herdr", "herdr.sock"); got != want {
+			t.Fatalf("default socket: %q, want %q", got, want)
+		}
+		if got, want := sessionSocket("build"), filepath.Join(cfg, "herdr", "sessions", "build", "herdr.sock"); got != want {
+			t.Fatalf("named socket: %q, want %q", got, want)
+		}
+		if os.Getenv("XDG_CONFIG_HOME") != cfg {
+			t.Fatal("changed XDG_CONFIG_HOME")
+		}
+	}
+}

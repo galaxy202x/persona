@@ -147,9 +147,19 @@ func (s *Store) readProfiles(pid string) (map[string]storedProfile, error) {
 // putProfile replaces writer's profile of person pid with p (removing it when p has no items) and answers the one it
 // replaced (nil for none). Under personMu, as the person's other files.
 func (s *Store) putProfile(pid, writer string, p *PersonProfile, now time.Time, replay ...replayMetadataEdit) (*PersonProfile, error) {
+	if s.readOnly {
+		return nil, ErrReadOnly
+	}
 	if writer == "" || writer == replayMetadataKey {
 		return nil, errors.New("a profile needs its writer")
 	}
+	changed := false
+	// Registered before personMu unlock so observers run after the persistence lock is released.
+	defer func() {
+		if changed {
+			s.notify(KindPerson, pid, "metadata")
+		}
+	}()
 	s.personMu.Lock()
 	defer s.personMu.Unlock()
 	path := s.path(KindPerson, pid, profilesFile)
@@ -197,7 +207,8 @@ func (s *Store) putProfile(pid, writer string, p *PersonProfile, now time.Time, 
 	if err := writeJSON(path, all); err != nil {
 		return before, err
 	}
-	s.notify(KindPerson, pid, "metadata")
+	s.bumpMutationVersion()
+	changed = true
 	return before, nil
 }
 

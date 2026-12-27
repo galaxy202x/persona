@@ -2,7 +2,8 @@
 import { assistantBlocks, cardFallback, cardTooLarge, recoverCardFallback, type AssistantBlock } from "./assistant-card-text";
 import { isObject, openTarget } from "./assistant-card-actions";
 import { KNOWN_ITEMS } from "./extension-ui-known-items";
-import { isForbiddenProtoKey, SET_ACTION_KEYS_MOST, validateDataModel, validateExprNode } from "./view-expr";
+import { isForbiddenProtoKey, validateExprNode } from "./view-expr";
+import { SET_ACTION_KEYS_MOST, validateDataModel } from "./view-expr-data";
 
 export { cardReply, openTarget, requiresOpenConfirmation, type CardReply, type OpenTarget } from "./assistant-card-actions";
 

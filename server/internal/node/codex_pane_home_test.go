@@ -349,7 +349,7 @@ func TestCodexPaneStillBoundToAClaudeSessionIsNotItsThread(t *testing.T) {
 		n := remoteTestNode(t)
 		const claudeID = "aaaa0000-0000-4000-8000-0000000c1a0d"
 		n.mu.Lock()
-		n.panes, n.paths = map[string]string{pane: claudeID}, map[string]string{claudeID: filepath.Join(n.home, ".claude", "projects", "-code", claudeID+".jsonl")}
+		n.panes, n.paths = boundPanes(map[string]string{pane: claudeID}), map[string]string{claudeID: filepath.Join(n.home, ".claude", "projects", "-code", claudeID+".jsonl")}
 		n.mu.Unlock()
 		n.setAgentsAt([]host.Agent{{Agent: "codex", PaneID: pane, Cwd: n.home, AgentStatus: proto.StatusIdle}}, 0, nil)
 		if _, listed := n.agent(claudeID); listed || n.codexBlocked(claudeID) {

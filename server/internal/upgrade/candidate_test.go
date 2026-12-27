@@ -52,8 +52,8 @@ func TestPreflightCandidateSnapshotWithoutFloorsOmitsBuildUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := policy.NewSnapshot(10, 1)
-	snapshot.AddClient("ios-app", "", 900, 2, 1, true, false)
-	snapshot.AddClient("android", "beta", 200001, 2, 1, false, true)
+	snapshot.AddClient(NewClientIdentity("ios-app", "", 900, 2, 1), true, false)
+	snapshot.AddClient(NewClientIdentity("android", "beta", 200001, 2, 1), false, true)
 
 	wire := preflightCandidateSnapshot(policy.rules, snapshot.data)
 	raw := marshalPreflightRequest(t, policy.rules, wire)
@@ -91,8 +91,8 @@ func TestPreflightCandidateSnapshotWithFloorsCarriesBuildUnits(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := policy.NewSnapshot(1, 1)
-	snapshot.AddClient("ios", "", 900, 2, 1, true, false)             // below the ios floor
-	snapshot.AddClient("android", "beta", 200001, 2, 1, false, false) // at the beta floor
+	snapshot.AddClient(NewClientIdentity("ios", "", 900, 2, 1), true, false)             // below the ios floor
+	snapshot.AddClient(NewClientIdentity("android", "beta", 200001, 2, 1), false, false) // at the beta floor
 
 	wire := preflightCandidateSnapshot(policy.rules, snapshot.data)
 	raw := marshalPreflightRequest(t, policy.rules, wire)

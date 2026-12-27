@@ -104,6 +104,15 @@ class CatalogValidationTest(unittest.TestCase):
         for key, value in (("In [%@]", "In [%@]"), ("Use . _ - [ ]", "Use . _ - [ ]")):
             self.assertEqual(apple_l10n.catalog_problems(catalog(key, value, value, value)), [])
 
+    def test_a_line_break_in_a_value_is_real(self):
+        # The iPhone's confirmation read "Save to Health: Sleep 60 kg\\n2026-…" in English and Japanese. The key keeps
+        # the escaped form its call site has.
+        key = "Due\\n%@"
+        self.assertEqual(apple_l10n.catalog_problems(catalog(key, "Due\n%@", "截止\n%@", "期限\n%@")), [])
+        problems = apple_l10n.catalog_problems(catalog(key, "Due\n%@", "截止\n%@", "期限\\n%@"))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("ja stringUnit shows a literal", problems[0])
+
     def test_duplicate_json_keys_are_rejected_before_data_is_lost(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "Localizable.xcstrings"

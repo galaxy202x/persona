@@ -732,7 +732,7 @@ func streamCompactSnapshot(path string, c *historyAnchorsCache) (written int64, 
 				}
 			}
 		}
-		_, _, _, err := streamAnchorFile(
+		_, _, oldStat, err := streamAnchorFile(
 			path,
 			func(historyAnchorMeta) {},
 			func(historyAnchorDelta) {},
@@ -740,17 +740,27 @@ func streamCompactSnapshot(path string, c *historyAnchorsCache) (written int64, 
 				observe(a, sp, false)
 			},
 		)
+		existed := err == nil
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return 0, nil, false, anchorFileStat{}, err
 		}
 		for _, a := range c.pendingAnchors {
 			observe(a, anchorDiskSpan{}, true)
 		}
-		if f, err := os.Open(path); err == nil {
+		if existed {
+			f, err := os.Open(path)
+			if err != nil {
+				return 0, nil, false, anchorFileStat{}, err
+			}
 			oldFile = f
-			defer oldFile.Close()
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return 0, nil, false, anchorFileStat{}, err
+			defer f.Close()
+			info, err := oldFile.Stat()
+			if err != nil {
+				return 0, nil, false, anchorFileStat{}, err
+			}
+			if info.Size() != oldStat.size || !info.ModTime().Equal(oldStat.modTime) {
+				return 0, nil, false, anchorFileStat{}, errAnchorMessageUnreadable
+			}
 		}
 	}
 
@@ -948,15 +958,15 @@ func readAnchorMessageFromSpan(f *os.File, sp anchorDiskSpan, key historyAnchorK
 				return a.Message, nil
 			}
 		}
-		return nil, nil
+		return nil, errAnchorMessageUnreadable
 	}
 	var a history.HistoryAnchor
 	if err := json.Unmarshal(trimSnapshotElementPrefix(*buf), &a); err != nil {
 		return nil, err
 	}
-	if a.Message != nil {
+	if a.Chat == key.chat && a.Position == key.position && a.Message != nil {
 		sanitizeHistoryAnchor(&a)
 		return a.Message, nil
 	}
-	return nil, nil
+	return nil, errAnchorMessageUnreadable
 }

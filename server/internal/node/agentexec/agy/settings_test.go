@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func yamlEntriesToMap(entries []agy.YAMLEntry) map[string]any {
@@ -277,4 +278,212 @@ func TestOmpYAMLEmptyFlowMappingAndCRLF(t *testing.T) {
 	if !strings.Contains(updated, "\tdefaultThinkingLevel: low\n") || !strings.Contains(updated, "\ndefaultThinkingLevel: high\n") {
 		t.Fatalf("tab-indented line treated as top-level key:\n%q", updated)
 	}
+}
+
+func TestAgySettingsUTF8BOM(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+
+	// BOM-prefixed JSON object should parse and edit cleanly.
+	raw := []byte(bom + `{"agentMode":"auto","custom":{"keep":true}}`)
+	list, err := agy.BuildAgySettings("settings.json", raw, nil, false)
+	if err != nil {
+		t.Fatalf("BuildAgySettings with BOM: %v", err)
+	}
+	got := map[string]any{}
+	for _, s := range list {
+		got[s.Key()] = s.Value()
+	}
+	if got["agentMode"] != "auto" {
+		t.Fatalf("expected agentMode=auto, got %#v", got["agentMode"])
+	}
+
+	edited, err := agy.EditAgySettingJSON("settings.json", raw, "toolPermission", "always-proceed", nil)
+	if err != nil {
+		t.Fatalf("EditAgySettingJSON with BOM: %v", err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(edited, &out); err != nil {
+		t.Fatalf("unmarshal edited BOM settings: %v", err)
+	}
+	if out["agentMode"] != "auto" || out["toolPermission"] != "always-proceed" || out["custom"].(map[string]any)["keep"] != true {
+		t.Fatalf("unexpected edited BOM settings: %s", edited)
+	}
+
+	// BOM-only, BOM+whitespace, and BOM+null documents should behave like empty settings.
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"bom-only", []byte(bom)},
+		{"bom-whitespace", []byte(bom + " \t\r\n")},
+		{"bom-null", []byte(bom + "null\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := agy.BuildAgySettings("settings.json", tc.data, nil, false); err != nil {
+				t.Fatalf("BuildAgySettings(%s): %v", tc.name, err)
+			}
+			updated, err := agy.EditAgySettingJSON("settings.json", tc.data, "agentMode", "plan", nil)
+			if err != nil {
+				t.Fatalf("EditAgySettingJSON(%s): %v", tc.name, err)
+			}
+			var decoded map[string]any
+			if err := json.Unmarshal(updated, &decoded); err != nil {
+				t.Fatalf("unmarshal(%s): %v", tc.name, err)
+			}
+			if decoded["agentMode"] != "plan" {
+				t.Fatalf("got %#v, want plan", decoded["agentMode"])
+			}
+		})
+	}
+}
+
+func TestOmpSettingsUTF8BOM(t *testing.T) {
+	bom := "\xef\xbb\xbf"
+
+	// Top-level key on line 0 behind a UTF-8 BOM.
+	topYAML := bom + "defaultThinkingLevel: high\nhideThinkingBlock: true\n"
+	parsed := yamlEntriesToMap(agy.YAMLSimpleParse(topYAML))
+	if parsed["defaultThinkingLevel"] != "high" || parsed["hideThinkingBlock"] != true {
+		t.Fatalf("YAMLSimpleParse missed BOM-prefixed top-level key: %#v", parsed)
+	}
+	list := agy.BuildOmpSettings(topYAML)
+	got := map[string]any{}
+	for _, s := range list {
+		got[s.Key()] = s.Value()
+	}
+	if got["defaultThinkingLevel"] != "high" {
+		t.Fatalf("BuildOmpSettings missed BOM-prefixed defaultThinkingLevel: %#v", got["defaultThinkingLevel"])
+	}
+	updated, err := agy.EditOmpSettingYAML([]byte(topYAML), "defaultThinkingLevel", "low")
+	if err != nil {
+		t.Fatalf("EditOmpSettingYAML top-level with BOM: %v", err)
+	}
+	if strings.Count(string(updated), "defaultThinkingLevel:") != 1 {
+		t.Fatalf("duplicate defaultThinkingLevel key written:\n%q", string(updated))
+	}
+	if v := yamlEntriesToMap(agy.YAMLSimpleParse(string(updated))); v["defaultThinkingLevel"] != "low" || v["hideThinkingBlock"] != true {
+		t.Fatalf("unexpected updated top-level OMP YAML: %#v\n%q", v, string(updated))
+	}
+	cleared, err := agy.EditOmpSettingYAML([]byte(topYAML), "defaultThinkingLevel", nil)
+	if err != nil {
+		t.Fatalf("EditOmpSettingYAML clear top-level with BOM: %v", err)
+	}
+	if strings.Contains(string(cleared), "defaultThinkingLevel") {
+		t.Fatalf("BOM-prefixed top-level key was not removed:\n%q", string(cleared))
+	}
+
+	// Section header on line 0 behind a UTF-8 BOM.
+	secYAML := bom + "computer:\n  enabled: false\ndefaultThinkingLevel: auto\n"
+	if v := yamlEntriesToMap(agy.YAMLSimpleParse(secYAML)); v["computer.enabled"] != false {
+		t.Fatalf("YAMLSimpleParse missed BOM-prefixed section: %#v", v)
+	}
+	secUpdated, err := agy.EditOmpSettingYAML([]byte(secYAML), "computer.enabled", true)
+	if err != nil {
+		t.Fatalf("EditOmpSettingYAML section with BOM: %v", err)
+	}
+	if strings.Count(string(secUpdated), "computer:") != 1 {
+		t.Fatalf("duplicate computer section written:\n%q", string(secUpdated))
+	}
+	if v := yamlEntriesToMap(agy.YAMLSimpleParse(string(secUpdated))); v["computer.enabled"] != true || v["defaultThinkingLevel"] != "auto" {
+		t.Fatalf("unexpected updated section OMP YAML: %#v\n%q", v, string(secUpdated))
+	}
+
+	// BOM-prefixed empty flow mapping with CRLF.
+	flowYAML := bom + "computer: {}\r\ndefaultThinkingLevel: auto\r\n"
+	flowUpdated := agy.YAMLSimpleSet(flowYAML, "computer.enabled", true)
+	if strings.Count(flowUpdated, "computer:") != 1 {
+		t.Fatalf("duplicate computer section for BOM flow mapping:\n%q", flowUpdated)
+	}
+	if v := yamlEntriesToMap(agy.YAMLSimpleParse(flowUpdated)); v["computer.enabled"] != true {
+		t.Fatalf("unexpected BOM flow mapping parse: %#v\n%q", v, flowUpdated)
+	}
+
+	// BOM-only file should not leave a stray BOM line.
+	bomOnlyUpdated := agy.YAMLSimpleSet(bom, "defaultThinkingLevel", "medium")
+	if strings.HasPrefix(bomOnlyUpdated, bom) || yamlEntriesToMap(agy.YAMLSimpleParse(bomOnlyUpdated))["defaultThinkingLevel"] != "medium" {
+		t.Fatalf("BOM-only YAMLSimpleSet left BOM or failed round-trip: %q", bomOnlyUpdated)
+	}
+}
+
+func TestAgyAndOmpSettingsBOMRapid(t *testing.T) {
+	modes := []string{"default", "accept-edits", "auto", "plan"}
+	levels := []string{"auto", "off", "minimal", "low", "medium", "high", "xhigh", "max"}
+	rapid.Check(t, func(t *rapid.T) {
+		hasBOM := rapid.Bool().Draw(t, "hasBOM")
+		prefix := ""
+		if hasBOM {
+			prefix = "\xef\xbb\xbf"
+		}
+		pad := rapid.StringMatching(`[ \t\r\n]{0,4}`).Draw(t, "pad")
+		initMode := rapid.SampledFrom(modes).Draw(t, "initMode")
+		nextMode := rapid.SampledFrom(modes).Draw(t, "nextMode")
+
+		// AGY JSON round-trip with optional UTF-8 BOM and whitespace.
+		doc := []byte(prefix + pad + `{"agentMode":"` + initMode + `"}` + pad)
+		views, err := agy.BuildAgySettings("settings.json", doc, nil, false)
+		if err != nil {
+			t.Fatalf("BuildAgySettings failed: %v", err)
+		}
+		var seen any
+		for _, v := range views {
+			if v.Key() == "agentMode" {
+				seen = v.Value()
+			}
+		}
+		if seen != initMode {
+			t.Fatalf("initial agentMode = %#v, want %q", seen, initMode)
+		}
+		edited, err := agy.EditAgySettingJSON("settings.json", doc, "agentMode", nextMode, nil)
+		if err != nil {
+			t.Fatalf("EditAgySettingJSON failed: %v", err)
+		}
+		views2, err := agy.BuildAgySettings("settings.json", edited, nil, false)
+		if err != nil {
+			t.Fatalf("BuildAgySettings after edit failed: %v", err)
+		}
+		for _, v := range views2 {
+			if v.Key() == "agentMode" && v.Value() != nextMode {
+				t.Fatalf("edited agentMode = %#v, want %q", v.Value(), nextMode)
+			}
+		}
+
+		// OMP YAML round-trip with optional UTF-8 BOM and CRLF/LF.
+		eol := "\n"
+		if rapid.Bool().Draw(t, "crlf") {
+			eol = "\r\n"
+		}
+		initLevel := rapid.SampledFrom(levels).Draw(t, "initLevel")
+		nextLevel := rapid.SampledFrom(levels).Draw(t, "nextLevel")
+		initComp := rapid.Bool().Draw(t, "initComp")
+		nextComp := rapid.Bool().Draw(t, "nextComp")
+		compStr := "false"
+		if initComp {
+			compStr = "true"
+		}
+		var yamlDoc string
+		if rapid.Bool().Draw(t, "sectionFirst") {
+			yamlDoc = prefix + "computer:" + eol + "  enabled: " + compStr + eol + "defaultThinkingLevel: " + initLevel + eol
+		} else {
+			yamlDoc = prefix + "defaultThinkingLevel: " + initLevel + eol + "computer:" + eol + "  enabled: " + compStr + eol
+		}
+		gotMap := yamlEntriesToMap(agy.YAMLSimpleParse(yamlDoc))
+		if gotMap["defaultThinkingLevel"] != initLevel || gotMap["computer.enabled"] != initComp {
+			t.Fatalf("YAMLSimpleParse mismatch: got %#v from %q", gotMap, yamlDoc)
+		}
+		out1, err := agy.EditOmpSettingYAML([]byte(yamlDoc), "defaultThinkingLevel", nextLevel)
+		if err != nil {
+			t.Fatalf("EditOmpSettingYAML level failed: %v", err)
+		}
+		out2, err := agy.EditOmpSettingYAML(out1, "computer.enabled", nextComp)
+		if err != nil {
+			t.Fatalf("EditOmpSettingYAML computer.enabled failed: %v", err)
+		}
+		if strings.Count(string(out2), "defaultThinkingLevel:") != 1 || strings.Count(string(out2), "computer:") != 1 {
+			t.Fatalf("duplicate key or section in %q", string(out2))
+		}
+		gotMap2 := yamlEntriesToMap(agy.YAMLSimpleParse(string(out2)))
+		if gotMap2["defaultThinkingLevel"] != nextLevel || gotMap2["computer.enabled"] != nextComp {
+			t.Fatalf("post-edit YAMLSimpleParse mismatch: got %#v from %q", gotMap2, string(out2))
+		}
+	})
 }

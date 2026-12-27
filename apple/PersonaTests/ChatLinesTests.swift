@@ -1109,6 +1109,341 @@ struct ChatLinesTests {
         #expect(ChatLines.rowBeforeNewestID(in: noPending, newestLineID: "4#0") == nil)
     }
 
+    @Test func stackRowsPlacesFailedUndeliveredInTimelineAndKeepsWaitingAtBottom() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        func makeItem(_ seq: Int, role: String, text: String, _ offset: TimeInterval) -> Item {
+            Item(id: "\(seq)#0", seq: seq, ts: t0.addingTimeInterval(offset), role: role, kind: .text, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+        let lines = ChatLines(openWork: []).build(blocks([
+            makeItem(1, role: "user", text: "Turn 1", 0),
+            makeItem(2, role: "assistant", text: "Reply 1", 5),
+            makeItem(3, role: "user", text: "Turn 2", 300),
+            makeItem(4, role: "assistant", text: "Reply 2", 305),
+            makeItem(5, role: "user", text: "Turn 3", 600),
+            makeItem(6, role: "assistant", text: "Reply 3", 605),
+        ]), live: nil)
+        let failedOld = UndeliveredMessage(id: "f_old", text: "Failed early", at: t0.addingTimeInterval(10), state: "failed")
+        let receiptExpired = UndeliveredMessage(
+            id: "f_exp", text: "Expired receipt", at: t0.addingTimeInterval(310),
+            state: "failed", reason: "receipt_expired"
+        )
+        let waitingSend = UndeliveredMessage(id: "w_send", text: "Still retrying", at: t0.addingTimeInterval(20), state: "waiting")
+        let waitingReceipt = UndeliveredMessage(
+            id: "w_rcpt", text: "Awaiting receipt", at: t0.addingTimeInterval(320),
+            state: "waiting", reason: "awaiting_receipt"
+        )
+        let waitingQueued = UndeliveredMessage(
+            id: "w_queue", text: "Queued", at: t0.addingTimeInterval(610),
+            state: "waiting", queued: true
+        )
+        let kept = [failedOld, waitingSend, receiptExpired, waitingReceipt, waitingQueued]
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: kept)
+        #expect(rows.map(\.id) == [
+            "undelivered-w_queue",
+            "undelivered-w_rcpt",
+            "undelivered-w_send",
+            "6#0",
+            "5#0",
+            "undelivered-f_exp",
+            "4#0",
+            "3#0",
+            "undelivered-f_old",
+            "2#0",
+            "1#0",
+        ])
+        #expect(ChatLines.rowBeforeNewestID(in: rows, newestLineID: "6#0") == "undelivered-w_send")
+    }
+
+    @Test func stackRowsInterleavesLocalPendingAndServerUndeliveredFailuresAtSameAnchor() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        func makeItem(_ seq: Int, role: String, text: String, _ offset: TimeInterval) -> Item {
+            Item(id: "\(seq)#0", seq: seq, ts: t0.addingTimeInterval(offset), role: role, kind: .text, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+        let lines = ChatLines(openWork: []).build(blocks([
+            makeItem(1, role: "user", text: "First", 0),
+            makeItem(2, role: "assistant", text: "First reply", 5),
+            makeItem(3, role: "user", text: "Second", 300),
+            makeItem(4, role: "assistant", text: "Second reply", 305),
+        ]), live: nil)
+        let p1 = PendingMessage(id: UUID(), text: "Pending 40", images: [], state: .failed, createdAt: t0.addingTimeInterval(40))
+        let pTie = PendingMessage(id: UUID(), text: "Pending 50", images: [], state: .failed, createdAt: t0.addingTimeInterval(50))
+        let p2 = PendingMessage(id: UUID(), text: "Pending 70", images: [], state: .failed, createdAt: t0.addingTimeInterval(70))
+        let u1 = UndeliveredMessage(id: "u1", text: "Undelivered 30", at: t0.addingTimeInterval(30), state: "failed")
+        let uTieA = UndeliveredMessage(id: "u_tie_a", text: "Undelivered 50a", at: t0.addingTimeInterval(50), state: "failed")
+        let uTieB = UndeliveredMessage(id: "u_tie_b", text: "Undelivered 50b", at: t0.addingTimeInterval(50), state: "failed")
+        let u2 = UndeliveredMessage(id: "u2", text: "Undelivered 60", at: t0.addingTimeInterval(60), state: "failed")
+
+        let placed = ChatLines.placeFailed(lines, [p2, p1, pTie])
+        let rows = ChatLines.stackRows(lines: lines, placed: placed, kept: [u2, uTieA, u1, uTieB])
+        let ids = rows.map(\.id)
+        #expect(Set(ids).count == ids.count)
+        // Chronological order before 3#0: u1(30), p1(40), uTieA(50), uTieB(50), pTie(50), u2(60), p2(70).
+        // Newest-first stack order emits 3#0 followed by those failures in reverse chronological order.
+        #expect(ids == [
+            "4#0",
+            "3#0",
+            p2.id.uuidString,
+            "undelivered-u2",
+            pTie.id.uuidString,
+            "undelivered-u_tie_b",
+            "undelivered-u_tie_a",
+            p1.id.uuidString,
+            "undelivered-u1",
+            "2#0",
+            "1#0",
+        ])
+        // No bottom-anchored pending or undelivered row sits before the newest line 4#0.
+        #expect(ChatLines.rowBeforeNewestID(in: rows, newestLineID: "4#0") == nil)
+    }
+
+    @Test func stackRowsFallsBackToBottomForLatestOrInvalidTimestampUndeliveredFailures() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        func makeItem(_ seq: Int, role: String, text: String, _ offset: TimeInterval) -> Item {
+            Item(id: "\(seq)#0", seq: seq, ts: t0.addingTimeInterval(offset), role: role, kind: .text, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+        let lines = ChatLines(openWork: []).build(blocks([
+            makeItem(1, role: "user", text: "First", 0),
+            makeItem(2, role: "assistant", text: "First reply", 5),
+            makeItem(3, role: "user", text: "Second", 300),
+            makeItem(4, role: "assistant", text: "Second reply", 305),
+        ]), live: nil)
+        let afterHistory = UndeliveredMessage(id: "f_late", text: "After latest", at: t0.addingTimeInterval(900), state: "failed")
+        let withinSlack = UndeliveredMessage(id: "f_slack", text: "Near tie", at: t0.addingTimeInterval(250), state: "failed")
+        let epochZero = UndeliveredMessage(id: "f_epoch", text: "Epoch zero", at: Date(timeIntervalSince1970: 0), state: "failed")
+        let distantPast = UndeliveredMessage(id: "f_past", text: "Distant past", at: .distantPast, state: "failed")
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [afterHistory, withinSlack, epochZero, distantPast])
+        #expect(rows.map(\.id) == [
+            "undelivered-f_past",
+            "undelivered-f_epoch",
+            "undelivered-f_slack",
+            "undelivered-f_late",
+            "4#0",
+            "3#0",
+            "2#0",
+            "1#0",
+        ])
+        #expect(ChatLines.rowBeforeNewestID(in: rows, newestLineID: "4#0") == "undelivered-f_late")
+
+        // Empty history keeps every row at the bottom.
+        let emptyRows = ChatLines.stackRows(lines: [], placed: ([:], []), kept: [afterHistory, epochZero])
+        #expect(emptyRows.map(\.id) == ["undelivered-f_epoch", "undelivered-f_late"])
+    }
+
+    @Test func stackRowsKeepsFoldedRoundIntactWhenPlacingFailedUndelivered() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        func makeItem(_ seq: Int, role: String, text: String, _ offset: TimeInterval) -> Item {
+            Item(id: "\(seq)#0", seq: seq, ts: t0.addingTimeInterval(offset), role: role, kind: .text, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+        var foldedChild = ChatLine.row(.user(makeItem(2, role: "user", text: "Background relay", 200)))
+        foldedChild.inFoldedRound = true
+        let foldHeader = ChatLine.backgroundFold(makeItem(20, role: "system", text: "", 200))
+        let lines: [ChatLine] = [
+            .row(.user(makeItem(1, role: "user", text: "First", 0))),
+            foldHeader,
+            foldedChild,
+            .row(.user(makeItem(3, role: "user", text: "Second", 500))),
+            .row(.assistant(makeItem(4, role: "assistant", text: "Reply", 505))),
+        ]
+        let failed = UndeliveredMessage(id: "f_mid", text: "Failed mid", at: t0.addingTimeInterval(10), state: "failed")
+        let rows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [failed])
+        // Must anchor before the top-level user line 3#0, never splitting inside the expanded folded round (foldedChild).
+        #expect(rows.map(\.id) == [
+            "4#0",
+            "3#0",
+            "undelivered-f_mid",
+            "2#0",
+            "20#0",
+            "1#0",
+        ])
+
+        // If an anchor line is folded away or missing from drawn lines, stackRows never swallows the failed bubble:
+        // orphaned placements fall back to the visible bottom area instead of disappearing.
+        let orphaned = ChatLines.stackRows(
+            lines: [lines[0], lines[1], lines[4]],
+            placed: ([:], []),
+            undelivered: (before: ["3#0": [failed]], rest: [])
+        )
+        #expect(orphaned.map(\.id) == ["undelivered-f_mid", "4#0", "20#0", "1#0"])
+    }
+
+    @Test func placeUndeliveredTreatsSentinelTimestampsAsUnknownOnBothMessageAndAnchors() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let goZero = try #require(JSON.parseDate("0001-01-01T00:00:00Z"))
+        let pre2000 = Date(timeIntervalSince1970: 946_684_799) // 1999-12-31T23:59:59Z
+        let epoch = Date(timeIntervalSince1970: 0)
+
+        // Sentinel timestamps on UndeliveredMessage.at must fall back to rest, never anchor early in history.
+        var validAnchor = item(3, .text, role: "user", text: "real turn")
+        validAnchor.ts = t0.addingTimeInterval(300)
+        let validLines = [ChatLine.row(.user(validAnchor))]
+        let sentinelRows = [
+            UndeliveredMessage(id: "u_zero", text: "zero", at: goZero, state: "failed"),
+            UndeliveredMessage(id: "u_epoch", text: "epoch", at: epoch, state: "failed"),
+            UndeliveredMessage(id: "u_pre2k", text: "pre2k", at: pre2000, state: "failed"),
+        ]
+        let placedSentinels = ChatLines.placeUndelivered(validLines, sentinelRows)
+        #expect(placedSentinels.before.isEmpty)
+        #expect(placedSentinels.rest.map(\.id) == ["u_zero", "u_epoch", "u_pre2k"])
+
+        // Sentinel timestamps on anchor lines (user ts, writtenAt, day, feed, modeChange) are ignored as anchors.
+        let writtenID = UUID()
+        var sentinelUser = item(4, .text, role: "user", text: "sentinel user")
+        sentinelUser.ts = goZero
+        sentinelUser.clientMsgID = writtenID.uuidString
+        let sentinelFeed = FeedItem(id: "f_sentinel", conversation: "c1", at: epoch, kind: .notice, ref: nil, body: nil)
+        let sentinelMode = APIClient.ModeChange(kind: "set", from: nil, to: "default", applied: "now",
+                                                actorKind: "device", deviceName: "Phone", reason: nil, at: pre2000)
+        let sentinelAnchorLines: [ChatLine] = [
+            .row(.user(sentinelUser)),
+            .day(goZero),
+            .feed(sentinelFeed),
+            .modeChange(id: "m_sentinel", sentinelMode),
+        ]
+        let realFailed = UndeliveredMessage(id: "u_real", text: "failed", at: t0, state: "failed")
+        let placedAgainstSentinels = ChatLines.placeUndelivered(
+            sentinelAnchorLines,
+            [realFailed],
+            writtenAt: [writtenID.uuidString: pre2000]
+        )
+        #expect(placedAgainstSentinels.before.isEmpty)
+        #expect(placedAgainstSentinels.rest.map(\.id) == ["u_real"])
+    }
+
+    @Test func placeUndeliveredMatchesPlaceFailedClockAndAnchorSemantics() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let queuedID = UUID()
+        var first = item(1, .text, role: "user", text: "first")
+        first.ts = t0
+        var queued = item(3, .text, role: "user", text: "queued")
+        queued.ts = t0.addingTimeInterval(400)
+        queued.clientMsgID = queuedID.uuidString.lowercased()
+        let day2 = Calendar.current.startOfDay(for: t0.addingTimeInterval(86400))
+        var photo = item(5, .image, role: "user")
+        photo.ts = t0.addingTimeInterval(86400 * 2)
+
+        let lines = ChatLines(openWork: []).build(blocks([first, queued]), live: nil)
+        let failed = UndeliveredMessage(id: "u_fail", text: "lost", at: t0.addingTimeInterval(50), state: "failed")
+        // Without phone writtenAt, queued (ts = t0+400, slack-adjusted t0+280 > t0+50) anchors u_fail before 3#0.
+        #expect(ChatLines.placeUndelivered(lines, [failed]).before["3#0"]?.map(\.id) == ["u_fail"])
+        // With phone writtenAt earlier than u_fail (t0+45), queued was written earlier so u_fail falls back to rest.
+        let withPhoneTime = ChatLines.placeUndelivered(lines, [failed], writtenAt: [queuedID.uuidString: t0.addingTimeInterval(45)])
+        #expect(withPhoneTime.before.isEmpty && withPhoneTime.rest.map(\.id) == ["u_fail"])
+
+        // Day headers and user photo lines anchor failed undelivered rows too.
+        let mixedLines: [ChatLine] = [.row(.user(first)), .day(day2), .userImages(id: "imgs", items: [photo])]
+        let beforeDay = UndeliveredMessage(id: "u_day", text: "evening", at: t0.addingTimeInterval(60), state: "failed", reason: "receipt_expired")
+        let beforePhoto = UndeliveredMessage(id: "u_photo", text: "next day", at: day2.addingTimeInterval(3600), state: "failed", deleteOnly: true)
+        let mixed = ChatLines.placeUndelivered(mixedLines, [beforeDay, beforePhoto])
+        #expect(mixed.before[mixedLines[1].id]?.map(\.id) == ["u_day"])
+        #expect(mixed.before["imgs"]?.map(\.id) == ["u_photo"])
+        #expect(mixed.rest.isEmpty)
+    }
+
+    @Test func placeFrozenUndeliveredPreservesAnchorsAcrossRetriesAndStateChanges() {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        func at(_ seq: Int, role: String, text: String, _ s: TimeInterval) -> Item {
+            var i = item(seq, .text, role: role, text: text)
+            i.ts = t0.addingTimeInterval(s)
+            return i
+        }
+        let lines = ChatLines(openWork: []).build(blocks([
+            at(1, role: "user", text: "first", 0), at(2, role: "assistant", text: "done", 1),
+            at(3, role: "user", text: "second", 300), at(4, role: "assistant", text: "done again", 301),
+        ]), live: nil)
+        let failed = UndeliveredMessage(id: "u_fail", text: "lost", at: t0.addingTimeInterval(50), state: "failed")
+        let waiting = UndeliveredMessage(id: "u_wait", text: "on its way", at: t0.addingTimeInterval(60), state: "waiting")
+
+        let initial = ChatLines.placeUndelivered(lines, [failed, waiting])
+        let frozenAt = ChatLines.failedUndeliveredLines(initial.before)
+        #expect(frozenAt == [ChatLines.frozenKey(failed): "3#0"])
+
+        let frozen = ChatLines.placeFrozenUndelivered(lines, [waiting, failed], at: frozenAt)
+        #expect(frozen.before["3#0"]?.map(\.id) == ["u_fail"])
+        #expect(frozen.rest.map(\.id) == ["u_wait"])
+
+        // Retried while frozen (state flips failed -> waiting, same hub id): stays at its frozen anchor until unfreeze.
+        var retried = failed
+        retried.state = "waiting"
+        let frozenRetry = ChatLines.placeFrozenUndelivered(lines, [retried], at: frozenAt)
+        #expect(frozenRetry.before["3#0"]?.map(\.id) == ["u_fail"])
+        #expect(frozenRetry.rest.isEmpty)
+
+        // Waiting entry transitions to failed during the freeze: stays in rest until freeze lifts.
+        var nowFailed = waiting
+        nowFailed.state = "failed"
+        let frozenNewFail = ChatLines.placeFrozenUndelivered(lines, [failed, nowFailed], at: frozenAt)
+        #expect(frozenNewFail.before["3#0"]?.map(\.id) == ["u_fail"])
+        #expect(frozenNewFail.rest.map(\.id) == ["u_wait"])
+
+        // Anchor line disappears from drawn lines: falls back to rest rather than vanishing.
+        let missingAnchor = ChatLines.placeFrozenUndelivered(Array(lines.prefix(2)), [failed], at: frozenAt)
+        #expect(missingAnchor.before.isEmpty && missingAnchor.rest.map(\.id) == ["u_fail"])
+
+        // Empty frozen map keeps original order in rest.
+        let emptyFrozen = ChatLines.placeFrozenUndelivered(lines, [waiting, failed], at: [:])
+        #expect(emptyFrozen.before.isEmpty && emptyFrozen.rest.map(\.id) == ["u_wait", "u_fail"])
+    }
+
+    @Test func isNewestAloneAndStartMisplacedProtectNewestLineWithTimelineFailedUndelivered() {
+        let t0 = Date(timeIntervalSince1970: 1_700_000_000)
+        func makeItem(_ seq: Int, role: String, text: String, _ offset: TimeInterval) -> Item {
+            Item(id: "\(seq)#0", seq: seq, ts: t0.addingTimeInterval(offset), role: role, kind: .text, text: text,
+                 toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)
+        }
+        let lines = ChatLines(openWork: []).build(blocks([
+            makeItem(1, role: "user", text: "First", 0),
+            makeItem(2, role: "assistant", text: "Reply 1", 5),
+            makeItem(3, role: "user", text: "Second", 300),
+            makeItem(4, role: "assistant", text: "Reply 2", 305),
+        ]), live: nil)
+        let failedOld = UndeliveredMessage(id: "u_old", text: "Historical fail", at: t0.addingTimeInterval(10), state: "failed")
+        let waitingNow = UndeliveredMessage(id: "u_wait", text: "Active waiting", at: t0.addingTimeInterval(350), state: "waiting")
+
+        // When only a historical failed undelivered exists (placed in timeline), newestLine 4#0 is first in stackRows.
+        let timelineOnlyRows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [failedOld])
+        #expect(ChatLines.rowBeforeNewestID(in: timelineOnlyRows, newestLineID: "4#0") == nil)
+        let alone = ChatLines.isNewestAlone(in: timelineOnlyRows, newestLineID: "4#0", nothingBeforeStackRows: true)
+        #expect(alone)
+        // A phantom blank gap below 4#0 is still caught when historical failed undelivered rows are in the timeline.
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "4#0", minY: 220, maxY: 600),
+            newestLineID: "4#0",
+            beforeNewest: nil,
+            beforeNewestID: nil,
+            beforeNewestIsFirst: false,
+            newestAlone: alone,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+
+        // When an active waiting undelivered also exists, it anchors before 4#0 and guards the boundary overlap/gap.
+        let mixedRows = ChatLines.stackRows(lines: lines, placed: ([:], []), kept: [failedOld, waitingNow])
+        let beforeID = ChatLines.rowBeforeNewestID(in: mixedRows, newestLineID: "4#0")
+        #expect(beforeID == "undelivered-u_wait")
+        #expect(!ChatLines.isNewestAlone(in: mixedRows, newestLineID: "4#0", nothingBeforeStackRows: true))
+        let waitingSpan = ChatRowSpan(id: "undelivered-u_wait", minY: 16, maxY: 120)
+        #expect(ChatLines.isStartMisplaced(
+            startY: 0,
+            newestLine: ChatRowSpan(id: "4#0", minY: 80, maxY: 420),
+            newestLineID: "4#0",
+            beforeNewest: waitingSpan,
+            beforeNewestID: beforeID,
+            beforeNewestIsFirst: true,
+            newestAlone: false,
+            newestDrawn: true,
+            newestExpectedVisible: true,
+            spacing: 16,
+            slack: 1
+        ))
+    }
+
     @Test func missingVisibleRowIDDetectsInteriorHoleBetweenPendingAndThinkingRow() {
         let lines = ChatLines(openWork: []).build(blocks([
             item(1, .text, role: "user", text: "List the steps"),

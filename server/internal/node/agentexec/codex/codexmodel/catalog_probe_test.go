@@ -88,3 +88,24 @@ func TestProbeGatewayCatalogUnreachableIsUnsure(t *testing.T) {
 		t.Fatalf("probe = (%q, %v), want empty sure=false", got, sure)
 	}
 }
+
+func TestProbeGatewayCatalogNilClientAndEmptyPathsAreUnsure(t *testing.T) {
+	cfg := codexmodel.CatalogProbeConfig{
+		Paths:   []string{"/models"},
+		Timeout: time.Second,
+	}
+	if got, sure := codexmodel.ProbeGatewayCatalog(context.Background(), cfg, "http://127.0.0.1:1", "k", "0.172.0", nil); got != "" || sure {
+		t.Fatalf("nil NewClient = (%q, %v), want empty sure=false", got, sure)
+	}
+
+	cfg.NewClient = func(map[string]string) *http.Client { return nil }
+	if got, sure := codexmodel.ProbeGatewayCatalog(context.Background(), cfg, "http://127.0.0.1:1", "k", "0.172.0", nil); got != "" || sure {
+		t.Fatalf("NewClient returning nil = (%q, %v), want empty sure=false", got, sure)
+	}
+
+	emptyPaths := probeConfig(http.DefaultClient)
+	emptyPaths.Paths = nil
+	if got, sure := codexmodel.ProbeGatewayCatalog(context.Background(), emptyPaths, "http://127.0.0.1:1", "k", "0.172.0", nil); got != "" || sure {
+		t.Fatalf("empty Paths = (%q, %v), want empty sure=false", got, sure)
+	}
+}

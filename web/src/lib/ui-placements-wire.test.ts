@@ -71,11 +71,12 @@ const timeline = fixture<{ input: { patch: UIPlacementPatch } }>("timeline");
 const resolvedFixture = fixture<{ name: string; input: { host: UIPlacementHost }; expected: { resolved: UIPlacementResolvedBucket[] } }>("resolve");
 const planFixture = fixture<{ name: string; input: { patch: UIPlacementPatch }; expected: { plan: UIPlacementPlan; rejection: UIPlacementRejection } }>("plan");
 const timelineCompat = fixture<{ name: string; input: { layout: UIPlacementLayout; patch: UIPlacementPatch }; expected: { already_adopted_rejection: UIPlacementRejection } }>("timeline-compat");
+const templates = fixture<{ name: string; input: { patch: UIPlacementPatch } }>("templates");
 const upgrades = fixture<UpgradeCase>("upgrades");
 
 describe("optional UI placements", () => {
   it("covers every named operation across V1, entry presentation, timeline and convergence contracts", () => {
-    const tags = [...legacy, ...presentation, ...timeline, ...planFixture, ...timelineCompat].flatMap(({ input }) =>
+    const tags = [...legacy, ...presentation, ...timeline, ...planFixture, ...timelineCompat, ...templates].flatMap(({ input }) =>
       input.patch.operations.map(({ op }) => op),
     );
     expect(new Set(tags)).toEqual(new Set(UIPLACEMENT_OP_OPS));

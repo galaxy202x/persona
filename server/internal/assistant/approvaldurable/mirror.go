@@ -33,7 +33,7 @@ var MirrorDefaultReadTools = map[string]bool{
 var MirrorAssistantReadTools = map[string]bool{
 	"a2a_get": true, "a2a_read": true, "a2a_sessions": true,
 	assistantwire.ExpandEventTool: true,
-	"mail_accounts":               true, "mail_read": true, "mail_search": true,
+	"mail_accounts":               true, "mail_read": true, "mail_mailboxes": true, "mail_search": true,
 	"resource_get": true, "resource_status": true, "todo_decisions": true,
 }
 

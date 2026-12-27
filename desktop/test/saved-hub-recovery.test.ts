@@ -28,7 +28,7 @@ test("AC1: an offline saved-hub launch keeps its owner, partition and saved addr
   assert.doesNotMatch(recovery, /hubWindow\.replace\(\)/, "startup failure must not retire the saved hub's generation");
 
   const showMain = section(main, "async function showMain", "async function showSetup");
-  assert.ok(showMain.indexOf("const owner = hub;") < showMain.indexOf("new BrowserWindow"));
+  assert.ok(showMain.indexOf("const owner = hub;") < showMain.indexOf("new WebContentsView"));
   assert.match(showMain, /partition: hubPartition\(owner\)/, "the retry owner must retain its authenticated session partition");
 });
 

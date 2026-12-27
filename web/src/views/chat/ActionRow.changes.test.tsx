@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it } from "vitest";
 import { t } from "../../i18n";
+import { loadPages } from "../../lib/lazy-page";
 import { closePanel, getPanel, ReadOnlyFileContext } from "../../lib/panel";
 import type { Item } from "../../lib/types";
 import type { ToolStep } from "../../lib/work-groups";
@@ -12,6 +13,9 @@ import { forgetExpanded } from "./expanded";
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement;
 let root: Root;
+
+// The diff has a file of its own (ActionRow.lazy.test.tsx): in before a row draws it.
+beforeAll(() => loadPages(), 60_000);
 
 beforeEach(() => {
   forgetExpanded();

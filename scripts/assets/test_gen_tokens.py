@@ -455,6 +455,7 @@ class RepositoryTests(unittest.TestCase):
         level = theme[theme.index("    enum Level {"):theme.index("var extraLeading")]
         sizes_block = level[:level.index("var lineHeight")]
         heights_block = level[level.index("var lineHeight"):]
+        heights_block = heights_block[:heights_block.index("\n        }\n")]  # lineHeight only: tracking (#41211) follows it
 
         def cases(block):
             out = {}

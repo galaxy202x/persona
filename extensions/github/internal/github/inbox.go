@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/github/internal/archive"
 	"github.com/nwverse/persona-extensions/extensions/github/internal/connector"
 )
 
@@ -166,7 +167,7 @@ func (c *Connector) poll(ctx context.Context) (time.Duration, bool, error) {
 	switch {
 	case code == http.StatusNotModified:
 		st.lastPoll = started
-	case (complete && !moreDetails) || (full && err == nil):
+	case !moreDetails && (complete || (full && err == nil)):
 		st.lastPoll, st.lastModified = started, h.Get("Last-Modified")
 		if full {
 			st.fullAt = started
@@ -284,6 +285,9 @@ func (c *Connector) applyNotifications(ctx context.Context, ns []notification, w
 			thing, err = c.describe(ctx, n, me, last)
 		}
 		if err != nil {
+			if c.ratesLow() || !isPermanentDetailError(err) {
+				moreDetails = true
+			}
 			continue // read again next time
 		}
 		thing.Thread, thing.Kind, thing.Label = thread, kind, label
@@ -377,6 +381,28 @@ func (st *inboxState) pruneInboxThings(now time.Time, unread map[string]bool, wh
 		}
 	}
 	return moved
+}
+
+// isPermanentDetailError reports whether a thread-detail read failed with a non-retryable 4xx refusal
+// (such as a deleted PR or permanently inaccessible repo), so transient 5xx/rate-limit/network failures
+// keep the poll watermark for immediate retry while permanent 4xx errors do not stall the inbox.
+func isPermanentDetailError(err error) bool {
+	if err == nil || archive.RateLimited(nil, err) {
+		return false
+	}
+	_, rest, ok := strings.Cut(err.Error(), ": ")
+	if !ok {
+		return false
+	}
+	codeStr, _, _ := strings.Cut(rest, " ")
+	code, parseErr := strconv.Atoi(codeStr)
+	if parseErr != nil {
+		return false
+	}
+	return code >= 400 && code < 500 &&
+		code != http.StatusUnauthorized &&
+		code != http.StatusRequestTimeout &&
+		code != http.StatusTooManyRequests
 }
 
 var linkNext = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)

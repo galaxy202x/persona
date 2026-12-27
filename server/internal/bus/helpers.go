@@ -189,6 +189,23 @@ func RelayQuery(raw, signParam string) string {
 	return strings.Join(kept, "&")
 }
 
+// ReadsReplyBody reports whether the hub needs the uncompressed reply for this route.
+func ReadsReplyBody(method, path string) bool {
+	switch {
+	case method == http.MethodGet && path == "/api/v1/assistant/search",
+		method == http.MethodPost && path == "/api/v1/assistant/conversations",
+		method == http.MethodPost && path == assistantwire.AiSearchPath,
+		strings.HasPrefix(path, "/api/v1/inbox"), strings.HasPrefix(path, "/api/v1/translate"),
+		strings.HasPrefix(path, "/api/v1/machines/") && strings.HasSuffix(path, "/deploy"):
+		return true
+	case method == http.MethodDelete:
+		if id, ok := strings.CutPrefix(path, "/api/v1/assistant/conversations/"); ok && id != "" && !strings.Contains(id, "/") {
+			return true
+		}
+	}
+	return false
+}
+
 // DecodeBusReplyGzip restores an identity body before response headers are committed.
 // Partial responses and bodyless responses are left untouched; h must already be canonicalized.
 func DecodeBusReplyGzip(res *assistantwire.HTTPResponse, h http.Header) (decodedLen int, err error) {

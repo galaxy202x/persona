@@ -7,6 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -43,6 +45,8 @@ import java.io.File
 class OrcaWorktreeShotsTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val grouped = rows.map { it.copy(projectGroupId = "mobile", projectGroupName = "Mobile",
+        projectGroupOrder = 1, projectOrder = 1) }
 
     private fun out(): File = File(System.getProperty("persona.shots") ?: "build/orca-worktree-shots").also { it.mkdirs() }
     private fun save(name: String) {
@@ -91,17 +95,23 @@ class OrcaWorktreeShotsTest {
     @Test fun newWorktreeWithOrcasComposer() {
         val api = FakeWorktrees()
         val creation = WorktreeCreation(target, api, scope)
-        val gate = WorktreeGates.resolve(target, rows, listOf(machine), WorktreeAccess.Full)
+        var catalog by mutableStateOf(rows)
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { NewWorktreeSheet(creation, gate, rows, {}) }
+            val gate = WorktreeGates.resolve(target, catalog, listOf(machine), WorktreeAccess.Full)
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { NewWorktreeSheet(creation, gate, catalog, {}) }
         }
         try {
             rule.waitUntil(5_000) { creation.state.value.info != null }
             eachLook("new-worktree-composer", { exists("Base branch"); exists("origin/main") }) { s, d -> style = s; dark = d }
+            rule.runOnIdle { catalog = grouped }
+            eachLook("grouped-new", { exists("Mobile · app"); exists("login-form") }) { s, d -> style = s; dark = d }
             rule.onNodeWithText("Advanced").performClick()
             eachLook("new-worktree-advanced", { exists("Parent worktree"); exists("Sparse checkout") }) { s, d -> style = s; dark = d }
+            rule.onNodeWithText("Parent worktree").performClick()
+            rule.onNode(hasText("Mobile · app") and hasClickAction()).performClick()
+            assertTrue((creation.state.value.draft.parent as WorktreeParent.Workspace).id == main.sourceId)
         } finally { scope.cancel() }
     }
 
@@ -128,29 +138,35 @@ class OrcaWorktreeShotsTest {
     @Test fun deletingShowsWhatGoesAndAsksForTheChangedFiles() {
         val api = FakeWorktrees()
         val mutation = WorktreeMutation(target, api, scope, { WorktreeGates.resolve(target, rows, listOf(machine), WorktreeAccess.Full) })
+        var selected by mutableStateOf(rows.last())
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { DeleteWorktreeDialog(mutation, "login-form", "MacBook Pro", {}) }
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { DeleteWorktreeDialog(mutation, selected, "MacBook Pro", {}) }
         }
         try {
             rule.waitUntil(5_000) { mutation.state.value.phase == WorktreePhase.Ready }
             eachLook("worktree-delete", { exists("2 files have uncommitted changes"); exists("Discard these uncommitted changes") }) { s, d ->
                 style = s; dark = d
             }
+            rule.runOnIdle { selected = grouped.last() }
+            eachLook("grouped-delete", { exists("Mobile · app"); exists("Discard these uncommitted changes") }) { s, d -> style = s; dark = d }
         } finally { scope.cancel() }
     }
 
     @Config(sdk = [35], qualifiers = "en-w320dp-h800dp-xhdpi")
     @Test fun renamingAWorktree() {
         val mutation = WorktreeMutation(target, FakeWorktrees(), scope, { WorktreeGates.resolve(target, rows, listOf(machine), WorktreeAccess.Full) })
+        var selected by mutableStateOf(rows.last())
         var style by mutableStateOf(AppStyle.Glass)
         var dark by mutableStateOf(false)
         rule.setContent {
-            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { RenameWorktreeDialog(mutation, "login-form", {}) }
+            PersonaTheme(style = style, darkTheme = dark, reduceMotion = true) { RenameWorktreeDialog(mutation, selected, {}) }
         }
         try {
             eachLook("worktree-rename", { exists("Worktree name"); exists("names stay the same") }) { s, d -> style = s; dark = d }
+            rule.runOnIdle { selected = grouped.last() }
+            eachLook("grouped-rename", { exists("Mobile · app"); exists("login-form") }) { s, d -> style = s; dark = d }
         } finally { scope.cancel() }
     }
 }

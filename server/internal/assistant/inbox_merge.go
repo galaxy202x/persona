@@ -216,6 +216,7 @@ func (b *inboxBook) unmerge(sv *InboxItem, now time.Time) []*InboxItem {
 		if m == nil || m.MergedInto != sv.ID {
 			continue
 		}
+		b.observeCardFiling(m)
 		m.invalidateExternalReview()
 		m.retireTurn(true)
 		m.MergedInto = ""

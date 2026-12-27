@@ -12,7 +12,9 @@ const hub = vi.hoisted(() => ({
   notesGet: { notes: "", notes_at: null as string | null },
   notesPuts: [] as unknown[],
   notesConflictOnce: null as { notes: string; notes_at: string | null } | null,
+  workspace: true,
 }));
+vi.mock("../../lib/project-workspace", () => ({ useProjectWorkspace: () => hub.workspace }));
 vi.mock("../../lib/api", async (original) => {
   const real = await original<typeof import("../../lib/api")>();
   return {
@@ -73,10 +75,12 @@ afterEach(() => {
   hub.notesGet = { notes: "", notes_at: null };
   hub.notesPuts = [];
   hub.notesConflictOnce = null;
+  hub.workspace = true;
+  history.replaceState(null, "", "/");
 });
 
 const flush = () => act(async () => { await new Promise((r) => setTimeout(r, 0)); });
-const choices = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-conversation-project-choices] button"));
+const choices = () => Array.from(document.querySelectorAll<HTMLElement>("[data-conversation-project-item]"));
 function setTextarea(el: HTMLTextAreaElement, value: string) {
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(el, value);
   el.dispatchEvent(new Event("input", { bubbles: true }));
@@ -227,5 +231,32 @@ describe("ConversationProjectDialog", () => {
     await act(async () => { saveBtn.click(); });
     await flush();
     expect(hub.notesPuts).toEqual([{ notes: "Local cached draft", notes_at: "2026-12-25T03:00:00Z" }]);
+  });
+
+  it("opens the bound project's KB detail from its enabled current row", async () => {
+    hub.view = { conversation_id: "conv1", project: "release", name: "Release train" };
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={() => {}} projects={projects} />));
+    await flush();
+    const current = choices()[0] as HTMLButtonElement;
+    expect(current.tagName).toBe("BUTTON");
+    expect(current.disabled).toBe(false);
+    expect(current.getAttribute("aria-pressed")).toBe("true");
+    expect(current.getAttribute("title")).toBe(t("assistant-conversation-project.open_project", { name: "Release train" }));
+
+    await act(async () => { current.click(); });
+    expect(window.location.pathname).toBe("/kb/projects/release");
+    // Navigating out does not PUT the binding again.
+    expect(hub.puts).toEqual([]);
+  });
+
+  it("keeps the current row disabled when the workspace trial is off", async () => {
+    hub.workspace = false;
+    hub.view = { conversation_id: "conv1", project: "release", name: "Release train" };
+    act(() => root.render(<ConversationProjectDialog open conversationId="conv1" onClose={() => {}} projects={projects} />));
+    await flush();
+    const current = choices()[0];
+    expect(current.tagName).toBe("BUTTON");
+    expect((current as HTMLButtonElement).disabled).toBe(true);
+    expect(current.getAttribute("aria-pressed")).toBe("true");
   });
 });

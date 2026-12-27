@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { bareModel, effectiveRequestedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
+import { bareModel, effectiveRequestedModel, expectedReportedModel, markModelChanges, modelIdentity, replyModel, replyModelName, resolveAgyEffortVariant } from "./model-change";
 import { chatLines, type ChatLine } from "./turns";
 import type { Item } from "./types";
 
@@ -46,6 +46,16 @@ describe("bareModel", () => {
     ["publishers/anthropic/models/claude-sonnet-4-5@20250929", "claude-sonnet-4-5"],
     ["vendor/GLM-5.1", "GLM-5.1"],
     ["claude-opus-5-5-20260101[1m]", "claude-opus-5-5[1m]"],
+    ["gemini-4-neon-261118", "gemini-4-neon"],
+    ["gemini-4-neon-261118[1m]", "gemini-4-neon[1m]"],
+    ["vendor/seed-lite-261124-1", "seed-lite"],
+    ["vendor/model-alpha-261124-1[1m]", "model-alpha[1m]"],
+    ["model-999999", "model-999999"],
+    ["model-123456", "model-123456"],
+    ["model-260015", "model-260015"],
+    ["model-261301", "model-261301"],
+    ["261118", "261118"],
+    ["-261118", "-261118"],
     ["deepseek-v3", "deepseek-v3"], // a version in the name is the model's, not Bedrock's suffix
     ["gpt-6.1-sol", "gpt-6.1-sol"],
   ])("%s → %s", (id, bare) => expect(bareModel(id)).toBe(bare));
@@ -330,3 +340,75 @@ describe("reply attribution across a zero-turn segment switch (#41644)", () => {
     expect(replyModels(items)).toEqual([{ answered: AGY }, { answered: AGY }]);
   });
 });
+
+describe("provider reported_model matching (#43195)", () => {
+  const ALIAS = "gateway/team-model-alpha-cc";
+  const ALIAS_1M = "gateway/team-model-alpha-cc[1m]";
+  const BETA = "gateway/team-model-beta-cc";
+  const UPSTREAM_ALPHA = "model-alpha-20261118";
+  const UPSTREAM_BETA = "model-beta-20261118";
+  const switchNotice = (seq: number, model: string): Item =>
+    ({ id: `n${seq}#0`, seq, role: "system", kind: "notice", text: `Set model to ${model}`, model_switch: model });
+  const reportedModels = { [ALIAS]: UPSTREAM_ALPHA };
+
+  it("resolves expectedReportedModel strictly by configured pick ID (with optional window suffix)", () => {
+    expect(expectedReportedModel(ALIAS, reportedModels)).toBe(UPSTREAM_ALPHA);
+    expect(expectedReportedModel(ALIAS_1M, reportedModels)).toBe(UPSTREAM_ALPHA);
+    expect(expectedReportedModel(BETA, reportedModels)).toBeUndefined();
+  });
+
+  it("suppresses false-positive mismatch when answered matches configured reported_model while keeping raw IDs", () => {
+    const lines = chatLines([user(1, "q1"), said(2, UPSTREAM_ALPHA)], { asked: ALIAS_1M, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([{ answered: UPSTREAM_ALPHA, picked: ALIAS_1M }]);
+
+    // Even when upstream echoes the bare model without date suffix, sameModelId(expected, answered) matches.
+    const bareLines = chatLines([user(1, "q1"), said(2, "model-alpha")], { asked: ALIAS_1M, reportedModels });
+    const bareModels = bareLines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(bareModels).toEqual([{ answered: "model-alpha", picked: ALIAS_1M }]);
+  });
+
+  it("still warns on a real gateway downgrade or silent swap", () => {
+    const lines = chatLines([user(1, "q1"), said(2, UPSTREAM_BETA)], { asked: ALIAS_1M, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([{ answered: UPSTREAM_BETA, picked: ALIAS_1M, off: true }]);
+  });
+
+  it("never carries an earlier model's reported_model across a model_switch to another model", () => {
+    const items = [
+      user(1, "q1"), said(2, UPSTREAM_ALPHA),
+      switchNotice(3, BETA),
+      user(4, "q2"), said(5, UPSTREAM_ALPHA),
+    ];
+    const lines = chatLines(items, { asked: BETA, reportedModels });
+    const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+    expect(models).toEqual([
+      { answered: UPSTREAM_ALPHA },
+      { answered: UPSTREAM_ALPHA, picked: BETA, switched: BETA, off: true },
+    ]);
+  });
+
+  it("ignores inherited Object.prototype property names and non-string runtime values without crashing (#44111)", () => {
+    const inheritedPicks = ["constructor", "toString", "valueOf", "__proto__", "constructor[1m]"];
+    for (const pick of inheritedPicks) {
+      expect(expectedReportedModel(pick, reportedModels)).toBeUndefined();
+      const lines = chatLines([user(1, "q1"), said(2, UPSTREAM_ALPHA)], { asked: pick, reportedModels });
+      const models = lines.flatMap((l) => (l.kind === "segment" && l.seg.replyModel ? [l.seg.replyModel] : []));
+      expect(models).toEqual([{ answered: UPSTREAM_ALPHA, picked: pick, off: true }]);
+    }
+
+    // Even when an inherited string property exists on a prototype, only own properties may match.
+    const protoWithString = Object.assign(Object.create({ inheritedAlias: UPSTREAM_ALPHA }), { [ALIAS]: UPSTREAM_ALPHA }) as Record<string, string>;
+    expect(expectedReportedModel("inheritedAlias", protoWithString)).toBeUndefined();
+    expect(expectedReportedModel(ALIAS, protoWithString)).toBe(UPSTREAM_ALPHA);
+
+    // Malformed non-string entries at runtime must not throw in direct or case-insensitive fallback lookups.
+    const malformed = { [ALIAS]: 123, "Gateway/Mixed-Case": { bad: true } } as unknown as Record<string, string>;
+    expect(expectedReportedModel(ALIAS, malformed)).toBeUndefined();
+    expect(expectedReportedModel("gateway/mixed-case", malformed)).toBeUndefined();
+
+    // Whitespace-only own exact key must fall back cleanly to valid base key.
+    expect(expectedReportedModel(ALIAS_1M, { [ALIAS_1M]: "   ", [ALIAS]: UPSTREAM_ALPHA })).toBe(UPSTREAM_ALPHA);
+  });
+});
+

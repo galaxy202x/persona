@@ -31,11 +31,9 @@ func (h copyHost) BeforeTree() func()  { return h.n.copyBeforeTreeHook }
 // temp-name allowlist; this host seam forwards to it.
 func (h copyHost) ZipTempBase() string { return zipTempBase() }
 
-func (n *Node) copyEngine() *filelocal.CopyEngine {
-	if n.copyEng == nil {
-		n.copyEng = filelocal.NewCopyEngine(copyHost{n: n})
-	}
-	return n.copyEng
+// initFileEngines runs while the Node is built, so concurrent requests only read the two fields.
+func (n *Node) initFileEngines() {
+	n.copyEng, n.zipEng = filelocal.NewCopyEngine(copyHost{n: n}), filelocal.NewZipEngine(copyHost{n: n})
 }
 
 // copyProgressReporter adapts the local OperationReporter to the Progress
@@ -69,7 +67,7 @@ func (p copyProgressReporter) Bytes(n int64) {
 // copyFiles keeps the node entry point and renders the typed leaf result as the
 // historical wire map {"copied": [...]}.
 func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict string, report *filelocal.OperationReporter) (map[string]any, error) {
-	res, err := n.copyEngine().CopyFiles(ctx, paths, cwd, dir, conflict, copyProgressReporter{r: report, afterWrite: n.fileOps.afterWrite})
+	res, err := n.copyEng.CopyFiles(ctx, paths, cwd, dir, conflict, copyProgressReporter{r: report, afterWrite: n.fileOps.afterWrite})
 	if err != nil {
 		return nil, err
 	}
@@ -78,11 +76,4 @@ func (n *Node) copyFiles(ctx context.Context, paths []string, cwd, dir, conflict
 		copied = append(copied, map[string]string{"from": e.From, "to": e.To})
 	}
 	return map[string]any{"copied": copied}, nil
-}
-
-func (n *Node) zipEngine() *filelocal.ZipEngine {
-	if n.zipEng == nil {
-		n.zipEng = filelocal.NewZipEngine(copyHost{n: n})
-	}
-	return n.zipEng
 }

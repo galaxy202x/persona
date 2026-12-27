@@ -142,10 +142,15 @@ func TestAlertsUnchangedWhenTheWriteFails(t *testing.T) {
 	if err := p.alerts.add(Alert{ID: "keep", Ref: "us:AAPL", Kind: "below", Value: 100}); err != nil {
 		t.Fatal(err)
 	}
-	// every later write fails: the temporary file's path is a directory
-	if err := os.Mkdir(filepath.Join(dir, "alerts.json.tmp"), 0o700); err != nil {
+	// Every later write fails because the data directory is read-only; the
+	// shared atomic writer creates its temporary file inside that directory.
+	if os.Geteuid() == 0 {
+		t.Skip("root bypasses directory write permissions")
+	}
+	if err := os.Chmod(dir, 0o555); err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	ids := func() []string {
 		var out []string
 		for _, a := range p.alerts.all() {

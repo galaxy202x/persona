@@ -29,8 +29,6 @@ const (
 	quoteLatest    = "latest" // quote: the one owner request in the current turn
 	quoteTurns     = 10       // turns of the sender's transcript read for it
 	relayQuotesKey = relayfold.RelayQuotesKey
-	quoteMemory    = relayfold.QuoteMemory
-	quotesKept     = relayfold.QuotesKept
 )
 
 // relayRequest carries the brief fields and the identifier the receiver can pass on. A part's reference

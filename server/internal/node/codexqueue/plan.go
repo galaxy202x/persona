@@ -12,10 +12,11 @@ type entryInput struct {
 
 // Entry is one entry of a Codex app-server thread's persistent queue (`thread/queue/list`).
 type Entry struct {
-	id                  string
-	clientUserMessageID string
-	clientID            string
-	input               []entryInput
+	id                       string
+	clientUserMessageID      string
+	clientUserMessageIDSnake string
+	clientID                 string
+	input                    []entryInput
 }
 
 // NewTextEntry builds a text-only queue entry.
@@ -29,16 +30,18 @@ func NewTextEntry(id, text string) Entry {
 // UnmarshalJSON decodes a `thread/queue/list` JSON item into Entry.
 func (e *Entry) UnmarshalJSON(data []byte) error {
 	var raw struct {
-		ID                  string       `json:"id"`
-		ClientUserMessageID string       `json:"clientUserMessageId"`
-		ClientID            string       `json:"client_id"`
-		Input               []entryInput `json:"input"`
+		ID                       string       `json:"id"`
+		ClientUserMessageID      string       `json:"clientUserMessageId"`
+		ClientUserMessageIDSnake string       `json:"client_user_message_id"`
+		ClientID                 string       `json:"client_id"`
+		Input                    []entryInput `json:"input"`
 	}
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return err
 	}
 	e.id = raw.ID
 	e.clientUserMessageID = raw.ClientUserMessageID
+	e.clientUserMessageIDSnake = raw.ClientUserMessageIDSnake
 	e.clientID = raw.ClientID
 	e.input = raw.Input
 	return nil
@@ -56,7 +59,7 @@ func (e Entry) HasID() bool {
 
 // ClientMsgID returns the trimmed Persona client message id carried by the entry, if any.
 func (e Entry) ClientMsgID() string {
-	return FirstTrimmedNonEmpty(e.clientUserMessageID, e.clientID)
+	return FirstTrimmedNonEmpty(e.clientUserMessageID, e.clientUserMessageIDSnake, e.clientID)
 }
 
 // Text concatenates the entry's text input items separated by newlines.
@@ -86,12 +89,16 @@ func (e Entry) TextOnly() bool {
 	return true
 }
 
+// Listed reports whether the session list shows a queue entry with this text. One without words, such as a picture
+// alone, is left out there, so the positions a client edits by do not count it.
+func Listed(text string) bool { return text != "" }
+
 // ExtractSnapshot returns non-empty display texts and Persona client message ids from queue entries.
 func ExtractSnapshot(entries []Entry) (texts, clientIDs []string) {
 	texts = make([]string, 0, len(entries))
 	clientIDs = make([]string, 0, len(entries))
 	for _, e := range entries {
-		if tx := e.Text(); tx != "" {
+		if tx := e.Text(); Listed(tx) {
 			texts = append(texts, tx)
 		}
 		if cid := e.ClientMsgID(); cid != "" {

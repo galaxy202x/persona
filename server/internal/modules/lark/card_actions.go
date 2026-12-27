@@ -1117,7 +1117,7 @@ func (s core) botStartAgent(machine, cwd, prompt, mode string) error {
 		return assistantwire.ErrNoDevice
 	}
 	cwd = proto.ExpandHome(cwd, d.Home)
-	params := map[string]any{"cwd": cwd, "prompt": prompt, "tab_name": s.h.TabName(ctx, prompt)} // agents_start.go
+	params := map[string]any{"cwd": cwd, "prompt": prompt} // agents_start.go
 	if slices.Contains(proto.PermissionModes, mode) {
 		params["permission_mode"] = mode
 	}

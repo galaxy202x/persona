@@ -28,6 +28,9 @@
   "brief_filed_track": "{title} · {track}",
   "brief_more": "Additional filed captures: {count}",
   "brief_count": "Private captures: {count}",
+  "notice_filed": "Saved to your knowledge base: {title}",
+  "notice_filed_private": "Private captures saved to your knowledge base: {count}",
+  "doc_space": "Space: {space}",
   "card_waiting": "{count} waiting",
   "card_private": "Private entries hidden: {count}",
   "card_empty": "Nothing waiting"

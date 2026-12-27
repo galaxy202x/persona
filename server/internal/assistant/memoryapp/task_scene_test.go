@@ -54,7 +54,7 @@ func TestTaskSceneSelectionSharesGeneralMemoryAndExcludesOtherTasks(t *testing.T
 		scene := NewScene("", "", []string{"project-a"}, "").ForTask()
 		f := NewAssembly(scene, RoleStanding, "").WithSource("", true, nil, false).WithMemory(true, CurrentPlace("persona", "", "project-a", id), false, "worker", time.Now(), "English", nil).WithBudget(4096, false)
 		entries, _ := SelectEntries(scene.Entries(records, "English"), f, knownGeneral, func(info sceneuse.InfoUse, sc sceneuse.Scene) sceneuse.UsageRule {
-			return sceneuse.BaseUsage(info, sc, nil)
+			return sceneuse.BaseUsage(info, sc, sceneuse.Grant{})
 		})
 		var text strings.Builder
 		for _, entry := range entries {

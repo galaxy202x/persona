@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -15,8 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-const ArchiveKey = "assistant.archived"
 
 var (
 	ErrUnavailable = i18n.Err("http-status.unavailable")
@@ -35,17 +34,18 @@ type deletion struct {
 }
 
 type evidence struct {
-	archives    map[string]*struct{}
+	archives    archive.Snapshot
 	deleted     map[string]deletion
 	sameMachine func(string, string) bool
 }
 
 func readEvidence(ctx context.Context, read func(context.Context, string, any) error, sameMachine func(string, string) bool) (evidence, error) {
 	facts := evidence{sameMachine: sameMachine}
-	if err := read(ctx, ArchiveKey, &facts.archives); err != nil {
+	var err error
+	if facts.archives, err = archive.Read(ctx, read); err != nil {
 		return facts, err
 	}
-	err := read(ctx, db.ConversationDeletionsKey, &facts.deleted)
+	err = read(ctx, db.ConversationDeletionsKey, &facts.deleted)
 	return facts, err
 }
 
@@ -55,7 +55,7 @@ func (facts evidence) check(machine, id string) error {
 			return ErrDeleted
 		}
 	}
-	if facts.archives[id] != nil {
+	if facts.archives.Has(id) {
 		return ErrArchived
 	}
 	return nil
@@ -424,27 +424,11 @@ func Save[T any](changed, migrated *bool) func(context.Context, settings.Profile
 	}
 }
 
-func Archives[T any](ctx context.Context, write settings.ProfileEdit, machine, id string, sameMachine func(string, string) bool) (map[string]*T, error) {
-	rows := map[string]*T{}
-	if err := write.ReadGuarded(ctx, ArchiveKey, &rows); err != nil {
-		return nil, err
-	}
+// CheckDeleted is ErrDeleted for a conversation deleted from machine, by the deletions write reads guarded.
+func CheckDeleted(ctx context.Context, write archive.Write, machine, id string, sameMachine func(string, string) bool) error {
 	facts := evidence{sameMachine: sameMachine}
 	if err := write.ReadGuarded(ctx, db.ConversationDeletionsKey, &facts.deleted); err != nil {
-		return nil, err
+		return err
 	}
-	if rows == nil {
-		rows = map[string]*T{}
-	}
-	return rows, facts.check(machine, id)
-}
-
-func SaveArchive(ctx context.Context, write settings.ProfileEdit, profile, archives any, changed, identityChanged bool) error {
-	if identityChanged {
-		return write.Put(ctx, map[string]any{settings.ProfileKey: profile, ArchiveKey: archives})
-	}
-	if changed {
-		return write.Put(ctx, map[string]any{ArchiveKey: archives})
-	}
-	return write.CheckGuards(ctx)
+	return facts.check(machine, id)
 }

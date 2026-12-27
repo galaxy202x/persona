@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "./ui-placements-client";
-import type { ResolvedUIPlacementRegion } from "./ui-placements-resolve";
 import {
   uIPlacementID,
   uIPlacementManagerID,
@@ -56,10 +55,6 @@ const OWNER = {
   kind: "hub_public" as const,
   hub_scope: "default",
   manager_id: uIPlacementManagerID("assistant"),
-};
-
-type SnapshotWithResolved = PublicPlacements & {
-  resolved?: readonly ResolvedUIPlacementRegion[];
 };
 
 function makeLimitOnly(
@@ -132,7 +127,7 @@ function makeServerResolved(
   countRule: UIPlacementCountRule,
   entries: ReadonlyArray<{ id: string; visibility: UIPlacementVisibility }>,
   limit?: number,
-): SnapshotWithResolved {
+): PublicPlacements {
   return {
     layout: {
       owner: OWNER,
@@ -146,12 +141,12 @@ function makeServerResolved(
     },
     effective: [],
     resolved: [{
-      scope,
-      region_id: regionId,
+      scope: uIPlacementScope(scope),
+      region_id: uIPlacementRegionID(regionId),
       count_rule: countRule,
       ...(limit !== undefined ? { limit } : {}),
       entries: entries.map((e) => ({
-        id: e.id,
+        id: uIPlacementID(e.id),
         visibility: e.visibility,
         source: "override" as const,
       })),

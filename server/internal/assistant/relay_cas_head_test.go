@@ -34,7 +34,7 @@ func TestRelayHeadValueSurvivesJSON(t *testing.T) {
 	clone.LookAfter = now
 	clone.DoubtedAt = now
 	clone.ConfirmFails = 1
-	clone.DeliveryQueued = true
+	clone.DeliveryQueued, clone.InterruptAttempted = true, true
 	if sameRelayValue(msg, clone) || !sameRelayHeadContent(msg, clone) {
 		t.Fatal("attempt comparison contract changed")
 	}

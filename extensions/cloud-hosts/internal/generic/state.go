@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/core"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // stateFileName is the state file in Config.DataDir.
@@ -138,28 +139,7 @@ func (s *store) writeLocked() error {
 	if err != nil {
 		return fail
 	}
-	tmp, err := os.CreateTemp(dir, ".custom-hosts-*.tmp")
-	if err != nil {
-		return fail
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return fail
-	}
-	if _, err := tmp.Write(append(raw, '\n')); err != nil {
-		tmp.Close()
-		return fail
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return fail
-	}
-	if err := tmp.Close(); err != nil {
-		return fail
-	}
-	if err := os.Rename(name, s.path); err != nil {
+	if err := pluginkit.WriteFileAtomic(s.path, append(raw, '\n'), 0o600); err != nil {
 		return fail
 	}
 	return nil

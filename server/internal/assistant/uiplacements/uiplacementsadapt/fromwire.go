@@ -9,11 +9,44 @@ import (
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 )
 
+const (
+	legacyBackgroundRegion assistantwire.UIPlacementRegionID = "core/message.process-blocks"
+	legacyBackgroundEntry  assistantwire.UIPlacementID       = "core/message.background-activity"
+)
+
 // decoder keeps the first failure so aggregate constructors only receive validated parts.
 type decoder struct {
-	err          error
-	timelineSeed uiplacements.TimelineSeed
-	presentation bool
+	err             error
+	timelineSeed    uiplacements.TimelineSeed
+	presentation    bool
+	timelineAdopted bool
+}
+
+func isLegacyBackgroundTarget(t *assistantwire.UIPlacementTarget) bool {
+	return t != nil && t.RegionID == legacyBackgroundRegion && t.ID == legacyBackgroundEntry
+}
+
+func requestTouchesLegacyFold(operations []assistantwire.UIPlacementOp) bool {
+	for _, op := range operations {
+		switch op.Op {
+		case assistantwire.UIPlacementOpSetVisibility:
+			if isLegacyBackgroundTarget(op.Target) {
+				return true
+			}
+		case assistantwire.UIPlacementOpClearOverride:
+			if isLegacyBackgroundTarget(op.Target) && op.Leaf == assistantwire.UIPlacementLeafVisibility {
+				return true
+			}
+		case assistantwire.UIPlacementOpAdoptRecommendation:
+			for _, conf := range op.Confirmed {
+				t := conf.Target
+				if isLegacyBackgroundTarget(&t) && (conf.Leaf == assistantwire.UIPlacementLeafVisibility || conf.Leaf == assistantwire.UIPlacementLeafBinding) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func read[T any](d *decoder, value outcome.Of[T, uiplacements.Fail]) T {
@@ -221,22 +254,47 @@ func (d *decoder) batch(w assistantwire.UIPlacementPatch) uiplacements.Batch {
 }
 
 func (d *decoder) command(w assistantwire.UIPlacementOp) uiplacements.Command {
-	if !w.Op.Valid() || w.Op == assistantwire.UIPlacementOpApplyPlan || w.Op == assistantwire.UIPlacementOpTakeOverTimeline {
+	if !w.Op.Valid() || w.Op == assistantwire.UIPlacementOpApplyPlan {
 		return nil
 	}
 	if w.Op == assistantwire.UIPlacementOpAdoptRecommendation {
 		revision := read(d, uiplacements.ParseRevision(w.Revision.String()))
 		digest := read(d, uiplacements.ParseDigest(w.RecommendationDigest))
 		confirmed := make([]uiplacements.Confirmation, 0, len(w.Confirmed))
+		var legacyTarget uiplacements.Target
+		hasLegacyTarget := false
 		for _, confirmation := range w.Confirmed {
-			confirmed = append(confirmed, uiplacements.NewConfirmation(d.target(confirmation.Target), uiplacements.ParseLeaf(string(confirmation.Leaf))))
+			target := d.target(confirmation.Target)
+			confirmed = append(confirmed, uiplacements.NewConfirmation(target, uiplacements.ParseLeaf(string(confirmation.Leaf))))
+			if d.timelineAdopted {
+				wireTarget := confirmation.Target
+				if isLegacyBackgroundTarget(&wireTarget) &&
+					(confirmation.Leaf == assistantwire.UIPlacementLeafVisibility || confirmation.Leaf == assistantwire.UIPlacementLeafBinding) {
+					legacyTarget = target
+					hasLegacyTarget = true
+				}
+			}
+		}
+		if d.timelineAdopted && hasLegacyTarget {
+			return uiplacements.NewAdoptionWithLegacyFold(revision, digest, confirmed, legacyTarget)
 		}
 		return uiplacements.NewAdoption(revision, digest, confirmed)
 	}
 	if w.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline {
 		revision := read(d, uiplacements.ParseRevision(w.Revision.String()))
 		digest := read(d, uiplacements.ParseDigest(w.RecommendationDigest))
+		d.timelineAdopted = true
 		return uiplacements.NewAdoptTimelineBaseline(revision, digest, d.timelineSeed)
+	}
+	if w.Op == assistantwire.UIPlacementOpTakeOverTimeline {
+		revision := read(d, uiplacements.ParseRevision(w.Revision.String()))
+		digest := read(d, uiplacements.ParseDigest(w.RecommendationDigest))
+		policyRaw := "discard"
+		if w.KeepInactiveChoices {
+			policyRaw = "keep"
+		}
+		policy := read(d, uiplacements.ParseInactiveChoicePolicy(policyRaw))
+		return uiplacements.NewTakeOverTimeline(revision, digest, d.timelineSeed, policy)
 	}
 	switch w.Op {
 	case assistantwire.UIPlacementOpSetTimelinePosition:
@@ -277,6 +335,9 @@ func (d *decoder) command(w assistantwire.UIPlacementOp) uiplacements.Command {
 	target := d.target(*w.Target)
 	switch w.Op {
 	case assistantwire.UIPlacementOpSetVisibility:
+		if d.timelineAdopted && isLegacyBackgroundTarget(w.Target) {
+			return uiplacements.NewSetLegacyFoldVisibility(target, uiplacements.ParseVisibility(string(w.Visibility)))
+		}
 		return uiplacements.NewSetVisibility(target, uiplacements.ParseVisibility(string(w.Visibility)))
 	case assistantwire.UIPlacementOpMoveBefore:
 		before := read(d, uiplacements.ParseKey(w.BeforeID.String()))
@@ -304,7 +365,11 @@ func (d *decoder) command(w assistantwire.UIPlacementOp) uiplacements.Command {
 		}
 		return uiplacements.NewSetEntryVariant(target, read(d, uiplacements.ParseEntryVariant(w.EntryVariant.String())))
 	case assistantwire.UIPlacementOpClearOverride:
-		return uiplacements.NewClearOverride(uiplacements.NewConfirmation(target, uiplacements.ParseLeaf(string(w.Leaf))))
+		confirmation := uiplacements.NewConfirmation(target, uiplacements.ParseLeaf(string(w.Leaf)))
+		if d.timelineAdopted && isLegacyBackgroundTarget(w.Target) && w.Leaf == assistantwire.UIPlacementLeafVisibility {
+			return uiplacements.NewClearLegacyFoldOverride(confirmation)
+		}
+		return uiplacements.NewClearOverride(confirmation)
 	}
 	return nil
 }

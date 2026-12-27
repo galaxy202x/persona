@@ -76,6 +76,77 @@ it("charges only requested parts, once per part, with individual and aggregate l
   await expect(aggregate.file("notes.txt")!.async("string")).rejects.toThrow();
 });
 
+it("refunds un-inflated budget while permanently charging bytes actually inflated on failed entries", async () => {
+  const { readDocumentZip } = await import("./document-archive");
+  const { DocumentPreviewLimit } = await import("./document-preview-limits");
+  const { findDirectory } = await import("./zip-range");
+
+  const forgeCentralSize = (bytes: ArrayBuffer, target: string, fakeSize: number) => {
+    const buf = new Uint8Array(bytes);
+    const dir = findDirectory(buf.subarray(Math.max(0, buf.length - 66 * 1024)))!;
+    const view = new DataView(bytes);
+    const dec = new TextDecoder();
+    let i = dir.offset;
+    for (let n = 0; n < dir.count && i + 46 <= bytes.byteLength; n++) {
+      const nameLen = view.getUint16(i + 28, true);
+      const extraLen = view.getUint16(i + 30, true);
+      const commentLen = view.getUint16(i + 32, true);
+      if (dec.decode(buf.subarray(i + 46, i + 46 + nameLen)) === target) {
+        view.setUint32(i + 24, fakeSize, true);
+        return;
+      }
+      i += 46 + nameLen + extraLen + commentLen;
+    }
+    throw new Error(`missing entry ${target}`);
+  };
+
+  // Corrupt header producing 0 inflated bytes refunds its full reservation.
+  const corruptZip = new JSZip();
+  corruptZip.file("bad.txt", "12345678", { createFolders: false, compression: "DEFLATE" });
+  corruptZip.file("good.txt", "abcdefgh", { createFolders: false, compression: "STORE" });
+  const corruptBytes = await corruptZip.generateAsync({ type: "arraybuffer" });
+  const view = new DataView(corruptBytes);
+  const start = 30 + view.getUint16(26, true) + view.getUint16(28, true);
+  new Uint8Array(corruptBytes, start, 2).set([0xff, 0xff]);
+  const corruptArchive = await readDocumentZip(corruptBytes, new AbortController().signal, {
+    entries: 10,
+    partBytes: 8,
+    totalBytes: 8,
+  });
+  await expect(corruptArchive.file("bad.txt")!.async("string")).rejects.toThrow(DocumentPreviewLimit);
+  await expect(corruptArchive.file("good.txt")!.async("string")).resolves.toBe("abcdefgh");
+
+  // Forged small size whose stream inflates past the aggregate limit permanently exhausts budget.
+  const overrunZip = new JSZip();
+  overrunZip.file("bomb.txt", "x".repeat(32), { createFolders: false, compression: "DEFLATE" });
+  overrunZip.file("good.txt", "abcdefgh", { createFolders: false, compression: "STORE" });
+  const overrunBytes = await overrunZip.generateAsync({ type: "arraybuffer" });
+  forgeCentralSize(overrunBytes, "bomb.txt", 4);
+  const overrunArchive = await readDocumentZip(overrunBytes, new AbortController().signal, {
+    entries: 10,
+    partBytes: 8,
+    totalBytes: 8,
+  });
+  await expect(overrunArchive.file("bomb.txt")!.async("string")).rejects.toThrow(DocumentPreviewLimit);
+  await expect(overrunArchive.file("good.txt")!.async("string")).rejects.toThrow(DocumentPreviewLimit);
+
+  // Forged larger size whose stream stops early permanently charges only the inflated bytes.
+  const shortZip = new JSZip();
+  shortZip.file("short.txt", "abcd", { createFolders: false, compression: "DEFLATE" });
+  shortZip.file("fit.txt", "1234", { createFolders: false, compression: "STORE" });
+  shortZip.file("extra.txt", "z", { createFolders: false, compression: "STORE" });
+  const shortBytes = await shortZip.generateAsync({ type: "arraybuffer" });
+  forgeCentralSize(shortBytes, "short.txt", 8);
+  const shortArchive = await readDocumentZip(shortBytes, new AbortController().signal, {
+    entries: 10,
+    partBytes: 8,
+    totalBytes: 8,
+  });
+  await expect(shortArchive.file("short.txt")!.async("string")).rejects.toThrow(DocumentPreviewLimit);
+  await expect(shortArchive.file("fit.txt")!.async("string")).resolves.toBe("1234");
+  await expect(shortArchive.file("extra.txt")!.async("string")).rejects.toThrow(DocumentPreviewLimit);
+});
+
 it("accounts for cells across sheets before CSV conversion", () => {
   const sheet = XLSX.utils.aoa_to_sheet([["Team", "Total"], ["West", 12]]);
   const book = { SheetNames: ["May", "June"], Sheets: { May: sheet, June: sheet } };

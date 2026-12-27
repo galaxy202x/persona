@@ -25,16 +25,20 @@ import {
   uIPlacementScope,
   type UIPlacementBucket,
   type UIPlacementOwnerRef,
+  type UIPlacementVisibility,
 } from "../../lib/ui-placements-wire";
 import { clearCheckpointSession, registerCheckpointSession, watchCheckpointSession } from "../../lib/rewind-checkpoints";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { LatestReplyId } from "./latest-message-time";
 import { MessageActions } from "../shell/chat/MessageActions";
+import { showsTurnUsage } from "../shell/chat/message-display-mode";
 import {
   MESSAGE_FOOTER_DEFAULTS,
   MESSAGE_FOOTER_ENTRY_IDS,
   MESSAGE_FOOTER_REGION,
+  MESSAGE_TURN_USAGE,
   resolveMessageFooterPlacements,
+  type MessageFooterEntryID,
 } from "./message-footer-placements";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -262,9 +266,11 @@ describe("resolveMessageFooterPlacements (pure projection)", () => {
 
     const regular = resolveMessageFooterPlacements(snapshot, "regular");
     expect(regular.live).toBe(true);
-    expect(regular.pinned).toEqual(["core/message.star", "core/message.copy"]);
+    expect(regular.pinned).toEqual(["core/message.star", "core/message.copy", MESSAGE_TURN_USAGE]);
+    expect(regular.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
     expect(regular.visibility["core/message.fork"]).toBe("hidden");
     expect(regular.more).toContain("core/message.quote");
+    expect(regular.more).not.toContain(MESSAGE_TURN_USAGE);
     expect(regular.more).not.toContain("core/message.fork");
 
     const compact = resolveMessageFooterPlacements(snapshot, "compact");
@@ -750,8 +756,11 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
     expect(resolved.live).toBe(true);
     expect(resolved.adopted.has("core/message.edit")).toBe(false);
     expect(resolved.adopted.has("core/message.scroll-to-top")).toBe(false);
-    // Limit 2 counts all pinned entries uniformly, spilling excess (including unadopted edit/scroll-to-top) to More.
-    expect(resolved.pinned).toEqual(["core/message.copy", "core/message.fork"]);
+    // Limit 2 counts all non-exempt pinned buttons uniformly, spilling excess (including unadopted edit/scroll-to-top) to More,
+    // while core/message.turn-usage stays pinned and does not spend a limit slot.
+    expect(resolved.pinned).toEqual(["core/message.copy", "core/message.fork", MESSAGE_TURN_USAGE]);
+    expect(resolved.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
+    expect(resolved.more).not.toContain(MESSAGE_TURN_USAGE);
     expect(resolved.visibility["core/message.edit"]).toBe("more");
     expect(resolved.visibility["core/message.scroll-to-top"]).toBe("more");
     expect(resolved.more).toContain("core/message.edit");
@@ -941,4 +950,148 @@ describe("MessageActions + ReplyBar live `core/message.footer` integration", () 
     await flush();
     expect(host.querySelector("[data-reply-bar] [data-turn-usage]")).toBeNull();
   });
+
+  describe.each(["regular", "compact"] as const)(
+    "exempts core/message.turn-usage from footer limit without spending a slot (%s)",
+    (formFactor) => {
+      const scope = uIPlacementScope(`web:${formFactor}`);
+      const buildPair = (opts: {
+        adoptedIds: readonly MessageFooterEntryID[];
+        limit: number;
+        order?: readonly MessageFooterEntryID[];
+        overrideVis?: Partial<Record<MessageFooterEntryID, UIPlacementVisibility>>;
+      }): { local: PublicPlacements; serverResolved: PublicPlacements } => {
+        const adoptedSet = new Set(opts.adoptedIds);
+        const visOf = (id: MessageFooterEntryID): UIPlacementVisibility =>
+          opts.overrideVis?.[id] ?? MESSAGE_FOOTER_DEFAULTS[id];
+        const baselineBucket: UIPlacementBucket = {
+          scope,
+          region_id: MESSAGE_FOOTER_REGION,
+          entries: opts.adoptedIds.map((id) => ({
+            id: uIPlacementID(id),
+            binding: { hosts: ["web"] },
+            visibility: MESSAGE_FOOTER_DEFAULTS[id],
+          })),
+        };
+        const overrideBucket: UIPlacementBucket = {
+          scope,
+          region_id: MESSAGE_FOOTER_REGION,
+          limit: opts.limit,
+          ...(opts.order ? { order: opts.order.map(uIPlacementID) } : {}),
+          entries: Object.entries(opts.overrideVis ?? {}).map(([id, visibility]) => ({
+            id: uIPlacementID(id),
+            binding: { hosts: ["web"] },
+            visibility,
+          })),
+        };
+        const local: PublicPlacements = {
+          layout: {
+            owner: PUBLIC_OWNER,
+            revision: uIPlacementRevision(`rev-usage-limit-${formFactor}`),
+            baseline: opts.adoptedIds.length ? [baselineBucket] : [],
+            overrides: [overrideBucket],
+          },
+          recommendation: {
+            digest: "rec-usage-limit",
+            baseline: [{ scope, region_id: MESSAGE_FOOTER_REGION, entries: footerDefaultEntries() }],
+          },
+        };
+        const orderedIds: MessageFooterEntryID[] = opts.order
+          ? [...opts.order, ...MESSAGE_FOOTER_ENTRY_IDS.filter((id) => !opts.order!.includes(id))]
+          : [...MESSAGE_FOOTER_ENTRY_IDS];
+        const serverResolved: PublicPlacements = {
+          ...local,
+          resolved: [{
+            scope,
+            region_id: MESSAGE_FOOTER_REGION,
+            count_rule: "overflow",
+            limit: opts.limit,
+            entries: orderedIds.map((id) => ({
+              id: uIPlacementID(id),
+              visibility: visOf(id),
+              source: opts.overrideVis?.[id] !== undefined
+                ? ("override" as const)
+                : adoptedSet.has(id)
+                  ? ("adopted" as const)
+                  : ("released" as const),
+            })),
+          }],
+        };
+        return { local, serverResolved };
+      };
+
+      it.each(["local", "serverResolved"] as const)(
+        "keeps adopted and unadopted turn-usage pinned at limit 0 and intermediate limit 2 without spending a slot (%s)",
+        (path) => {
+          // 1. Adopted turn-usage with limit 0: all buttons spill to More, turn-usage stays pinned.
+          const adoptedZero = resolveMessageFooterPlacements(
+            buildPair({ adoptedIds: MESSAGE_FOOTER_ENTRY_IDS, limit: 0 })[path],
+            formFactor,
+          );
+          expect(adoptedZero.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
+          expect(showsTurnUsage(adoptedZero)).toBe(true);
+          expect(adoptedZero.pinned).toEqual([MESSAGE_TURN_USAGE]);
+          expect(adoptedZero.more).not.toContain(MESSAGE_TURN_USAGE);
+          expect(adoptedZero.visibility["core/message.copy"]).toBe("more");
+          expect(adoptedZero.visibility["core/message.fork"]).toBe("more");
+          expect(adoptedZero.visibility["core/message.quote"]).toBe("more");
+
+          // 2. Unadopted turn-usage with limit 0 (only copy adopted): unadopted turn-usage stays pinned, others spill.
+          const unadoptedZero = resolveMessageFooterPlacements(
+            buildPair({ adoptedIds: ["core/message.copy"], limit: 0 })[path],
+            formFactor,
+          );
+          expect(unadoptedZero.adopted.has(MESSAGE_TURN_USAGE)).toBe(false);
+          expect(unadoptedZero.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
+          expect(showsTurnUsage(unadoptedZero)).toBe(true);
+          expect(unadoptedZero.pinned).toEqual([MESSAGE_TURN_USAGE]);
+          expect(unadoptedZero.more).not.toContain(MESSAGE_TURN_USAGE);
+          expect(unadoptedZero.visibility["core/message.copy"]).toBe("more");
+          expect(unadoptedZero.visibility["core/message.fork"]).toBe("more");
+
+          // 3. Adopted turn-usage ordered FIRST with intermediate limit 2: does not spend a slot, so copy + fork stay pinned.
+          const adoptedMid = resolveMessageFooterPlacements(
+            buildPair({
+              adoptedIds: MESSAGE_FOOTER_ENTRY_IDS,
+              limit: 2,
+              order: [MESSAGE_TURN_USAGE, "core/message.copy", "core/message.fork", "core/message.quote"],
+            })[path],
+            formFactor,
+          );
+          expect(adoptedMid.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
+          expect(showsTurnUsage(adoptedMid)).toBe(true);
+          expect(adoptedMid.pinned).toEqual([MESSAGE_TURN_USAGE, "core/message.copy", "core/message.fork"]);
+          expect(adoptedMid.visibility["core/message.quote"]).toBe("more");
+          expect(adoptedMid.more).not.toContain(MESSAGE_TURN_USAGE);
+
+          // 4. Unadopted turn-usage with intermediate limit 2: copy + fork stay pinned alongside unadopted turn-usage.
+          const unadoptedMid = resolveMessageFooterPlacements(
+            buildPair({ adoptedIds: ["core/message.copy"], limit: 2 })[path],
+            formFactor,
+          );
+          expect(unadoptedMid.visibility[MESSAGE_TURN_USAGE]).toBe("pinned");
+          expect(showsTurnUsage(unadoptedMid)).toBe(true);
+          expect(unadoptedMid.pinned).toEqual(["core/message.copy", "core/message.fork", MESSAGE_TURN_USAGE]);
+          expect(unadoptedMid.visibility["core/message.quote"]).toBe("more");
+          expect(unadoptedMid.more).not.toContain(MESSAGE_TURN_USAGE);
+
+          // 5. Explicit hidden hides turn-usage under both limit 0 and limit 2.
+          for (const limit of [0, 2]) {
+            const hiddenRes = resolveMessageFooterPlacements(
+              buildPair({
+                adoptedIds: MESSAGE_FOOTER_ENTRY_IDS,
+                limit,
+                overrideVis: { [MESSAGE_TURN_USAGE]: "hidden" },
+              })[path],
+              formFactor,
+            );
+            expect(hiddenRes.visibility[MESSAGE_TURN_USAGE]).toBe("hidden");
+            expect(showsTurnUsage(hiddenRes)).toBe(false);
+            expect(hiddenRes.pinned).not.toContain(MESSAGE_TURN_USAGE);
+            expect(hiddenRes.more).not.toContain(MESSAGE_TURN_USAGE);
+          }
+        },
+      );
+    },
+  );
 });

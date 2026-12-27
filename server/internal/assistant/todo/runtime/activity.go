@@ -197,3 +197,30 @@ func AgentsListCardLine(delegating bool, text string) string {
 	}
 	return "    等你：" + text + "\n" // i18n-ignore: agents_list output for the model
 }
+
+// ShownState is a session's state as the apps read it (the web's stateOf).
+func ShownState(s proto.Session) string {
+	switch {
+	case s.State != "":
+		return s.State
+	case s.Status == proto.StatusOffline:
+		return "offline"
+	case s.Status == proto.StatusWorking:
+		return proto.StateWorking
+	case s.Status == proto.StatusBlocked || s.PendingInteractions > 0:
+		return proto.StateNeedsYou
+	}
+	return proto.StateIdle
+}
+
+// AgentWaits: its turn ended and something brings it back (the web's agentWaits, the hub's agentWaits with the
+// apps' reading of the state).
+func AgentWaits(s proto.Session) bool {
+	st := ShownState(s)
+	if st == proto.StateWorking {
+		return s.BackgroundWorking
+	}
+	w := s.Work
+	return st != proto.StateNeedsYou && st != proto.StateUnread && w != nil && w.Phase == proto.WorkBlocked &&
+		(w.On == proto.WaitAgent || w.On == proto.WaitExternal || w.On == proto.WaitTransient)
+}

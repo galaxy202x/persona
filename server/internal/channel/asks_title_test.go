@@ -57,6 +57,28 @@ func TestAskTextShowsBodyAndAnswersByQuestion(t *testing.T) {
 	}
 }
 
+// What an ask still waits for is said again as it was asked: a question of several, the one it is at now.
+func TestStillAsks(t *testing.T) {
+	questions := []proto.Question{{Question: "Which day?"}, {Question: "Which hour?", Options: []proto.QuestionOption{{Label: "Nine"}}}}
+	several := NewAsk("chat", proto.Interaction{Kind: proto.IxQuestion, SessionTitle: "Trip", Questions: questions}, time.Now())
+	if _, done, _ := ReadAnswer(i18n.En, several, "Monday"); done || several.Step != 1 {
+		t.Fatalf("one answer of two: done %v, step %d", done, several.Step)
+	}
+	if got := StillAsks(i18n.En, several); !strings.HasPrefix(got, "[Trip] ") || !strings.Contains(got, "Which hour?\n1. Nine") || strings.Contains(got, "Which day?") {
+		t.Errorf("at its second question: %q", got)
+	}
+	kept := &Ask{Kind: proto.IxPermission, Title: "Trip"}
+	if got := StillAsks(i18n.En, kept); got != "[Trip] " {
+		t.Errorf("kept from before its text was: %q", got)
+	}
+	if kept.Text = "[Trip] Wants to run: ls"; StillAsks(i18n.En, kept) != kept.Text {
+		t.Errorf("a permission: %q", StillAsks(i18n.En, kept))
+	}
+	if got := StillAsks(i18n.En, &Ask{Kind: proto.IxPlan}); got != "" {
+		t.Errorf("nothing is known of it: %q", got)
+	}
+}
+
 // A card Orca alone takes the answer to is told in a channel to read: what it asks with its choices, and where to
 // answer it, never how to reply.
 func TestAskTextOfACardToRead(t *testing.T) {

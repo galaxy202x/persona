@@ -62,6 +62,7 @@ func (e *Engine) DeleteRecording(rawID string, now time.Time) (bool, error) {
 	}
 	e.unlinkRecording(id, r.Projects)
 	e.unindex(KindRecording, []string{id})
+	st.bumpCountsVersion()
 	st.notify(KindRecording, id, "metadata")
 	return true, nil
 }
@@ -151,6 +152,7 @@ func (e *Engine) pruneRecordings(now time.Time) int {
 		st.audioRangeClosed(string(r.ID))
 		if err == nil {
 			e.unlinkRecording(string(r.ID), r.Projects)
+			st.bumpCountsVersion()
 			st.notify(KindRecording, string(r.ID), "metadata")
 			gone = append(gone, string(r.ID))
 		}

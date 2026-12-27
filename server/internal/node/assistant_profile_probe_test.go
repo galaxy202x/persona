@@ -274,6 +274,18 @@ func TestKeptProbeIsRenewedBeforeItAgesOut(t *testing.T) {
 	}
 }
 
+// The shared fake home reads as one nobody is editing, so a test's checks share a kept probe instead of starting a login
+// shell each; another claude put in it still takes a new probe (#42516).
+func TestFakeClaudeHomeKeepsItsProbe(t *testing.T) {
+	fakeClaudeHome(t, fakeCLI)
+	before, settled := shellStamp(os.Getenv("HOME"), "claude")
+	replaceFakeClaude(t, "exit 1\n")
+	after, resettled := shellStamp(os.Getenv("HOME"), "claude")
+	if !settled || !resettled || before == after {
+		t.Fatalf("settled %v, then %v with another claude; same stamp %v", settled, resettled, before == after)
+	}
+}
+
 // Callers asking for the same probe at the same time share one login shell, and one whose context ends first does not
 // stop it: the next caller gets what it found.
 func TestKeptProbeSharesOneShell(t *testing.T) {

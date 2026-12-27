@@ -20,10 +20,12 @@ class PermissionModeNamesTest {
         "default" to listOf(
             "chat_modes_default", "chat_answered_mode_default", "chat_tasks_permission_default", "agents_mode_default",
             "assistant_proactive_mode_default", "assistant_settings_permission_default",
+            "settings_agent_perm_unified_tier_default",
         ),
         "acceptEdits" to listOf(
             "chat_modes_accept_edits", "chat_answered_mode_accept_edits", "chat_tasks_permission_accept_edits",
             "agents_mode_accept_edits", "assistant_proactive_mode_accept_edits", "assistant_settings_permission_edits",
+            "settings_agent_perm_unified_tier_accept_edits",
         ),
         "plan" to listOf(
             "chat_modes_plan", "chat_tasks_permission_plan", "agents_mode_plan",
@@ -32,10 +34,12 @@ class PermissionModeNamesTest {
         "auto" to listOf(
             "chat_modes_auto", "chat_tasks_permission_auto", "agents_mode_auto",
             "assistant_proactive_mode_auto", "assistant_settings_permission_auto",
+            "settings_agent_perm_unified_tier_auto",
         ),
         "bypassPermissions" to listOf(
             "chat_modes_bypass", "chat_answered_mode_bypass", "chat_tasks_permission_bypass", "agents_mode_bypass",
             "assistant_proactive_mode_bypass", "assistant_settings_permission_full",
+            "settings_agent_perm_unified_tier_full",
         ),
     )
     private val contains = mapOf(
@@ -94,6 +98,7 @@ class PermissionModeNamesTest {
             "feature/chat" to listOf("strings_a.xml", "strings_b.xml"),
             "feature/agents" to listOf("strings.xml"),
             "feature/assistant" to listOf("strings.xml", "strings_proactive_tasks.xml"),
+            "feature/settings" to listOf("strings_agent_permissions.xml"),
         )
         for ((module, files) in resources) {
             for (file in files) {

@@ -61,7 +61,7 @@ func unclosedInline(line string) int {
 	}
 	inCode, codeLen, codeAt := false, 0, -1
 	boldStar, boldUnder, strike, emStar, emUnder := -1, -1, -1, -1, -1
-	bracket, inLinkURL := -1, false
+	bracket, inLinkURL, urlParens, urlAngle := -1, false, 0, false
 	for i := 0; i < len(line); {
 		switch {
 		case inCode:
@@ -74,6 +74,21 @@ func unclosedInline(line string) int {
 			} else {
 				i++
 			}
+		case inLinkURL:
+			switch {
+			case urlAngle:
+				if line[i] == '>' {
+					urlAngle = false
+				}
+			case line[i] == '(':
+				urlParens++
+			case line[i] == ')':
+				urlParens--
+				if urlParens == 0 {
+					bracket, inLinkURL = -1, false
+				}
+			}
+			i++
 		case line[i] == '`':
 			inCode, codeLen, codeAt = true, markRun(line, i, '`'), i
 			i += codeLen
@@ -116,24 +131,27 @@ func unclosedInline(line string) int {
 				strike = -1
 			}
 			i += 2
-		case line[i] == ']' && bracket >= 0 && !inLinkURL:
-			if strings.HasPrefix(line[i+1:], "(") { // [text](url): only the ')' closes it
-				inLinkURL = true
-			} else {
-				bracket = -1 // a bare ']' settles the last '['
+		case line[i] == ']' && bracket >= 0:
+			if strings.HasPrefix(line[i+1:], "(") { // [text](url): only the matching ')' closes it
+				inLinkURL, urlParens, urlAngle = true, 1, false
+				i += 2
+				for i < len(line) && (line[i] == ' ' || line[i] == '\t') {
+					i++
+				}
+				if i < len(line) && line[i] == '<' {
+					urlAngle = true
+					i++
+				}
+				continue
 			}
-			i++
-		case line[i] == ')' && inLinkURL:
-			bracket, inLinkURL = -1, false
+			bracket = -1 // a bare ']' settles the last '['
 			i++
 		case line[i] == '[':
-			if !inLinkURL { // a '[' inside the url of an open link stays part of the url
-				at := i
-				if i > 0 && line[i-1] == '!' {
-					at = i - 1
-				}
-				bracket, inLinkURL = at, false
+			at := i
+			if i > 0 && line[i-1] == '!' {
+				at = i - 1
 			}
+			bracket, inLinkURL = at, false
 			i++
 		default:
 			i++

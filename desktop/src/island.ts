@@ -33,7 +33,7 @@ export function installIslandProtocol(): void {
 export class NotchIsland {
   private window: BrowserWindow | undefined;
   private state: IslandState = EMPTY_ISLAND;
-  /** The webContents id of the page that sent `state`. */
+  /** The source used by callers that retire state with `forget`. */
   private source: number | undefined;
   private open = false;
   private closing: ReturnType<typeof setTimeout> | undefined;
@@ -42,8 +42,8 @@ export class NotchIsland {
   private live: IslandLive = {};
   private liveWords: IslandLiveWords | undefined;
 
-  /** `onLive`: a live row's button or words were clicked; a ring's carries the ringing call's id. */
-  constructor(private readonly openRoute: (route: string) => void, private readonly onLive: (action: IslandLiveAction, ringId?: string) => void = () => {}) {}
+  /** `onLive`: a live row's button or words were clicked; open carries the clicked row kind. */
+  constructor(private readonly openRoute: (route: string) => void, private readonly onLive: (action: IslandLiveAction, target?: string) => void = () => {}) {}
 
   /** The page's call and recording (live.ts), as the tray has them. */
   setLive(live: DesktopLive): void {
@@ -81,8 +81,7 @@ export class NotchIsland {
     return this.status();
   }
 
-  /** The web's latest state, from page `source`; kept while the island is off, so turning it on shows the current
-   *  counts at once. */
+  /** The latest shell snapshot, kept while the island is off so turning it on shows the current counts at once. */
   setState(value: unknown, source?: number): void {
     const next = islandState(value);
     if (!next) return;
@@ -177,7 +176,7 @@ export class NotchIsland {
       this.closing = setTimeout(() => { this.closing = undefined; if (this.open) { this.open = false; this.render(); } }, CLOSE_AFTER_MS);
       this.closing.unref?.();
     });
-    ipcMain.on("island:live", (event, value: unknown) => {
+    ipcMain.on("island:live", (event, value: unknown, kind: unknown) => {
       const action = LIVE_ACTIONS.find(a => a === value);
       if (!own(event) || !action) return;
       const rows = this.liveRows();
@@ -185,12 +184,13 @@ export class NotchIsland {
         if (this.live.ring) this.onLive(action, this.live.ring.id);
         return;
       }
+      if (action === "open" && kind !== undefined && !rows.some(row => row.kind === kind)) return;
       if (LIVE[action].island !== "row" && !rows.some(r => r.buttons.some(b => b.action === action))) return; // not offered now
       if (this.closing) clearTimeout(this.closing);
       this.closing = undefined;
       this.open = false;
       this.render();
-      this.onLive(action);
+      this.onLive(action, action === "open" && typeof kind === "string" ? kind : undefined);
     });
     ipcMain.on("island:open", (event, value: unknown) => {
       if (!own(event) || typeof value !== "string") return;

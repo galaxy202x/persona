@@ -306,7 +306,7 @@ func scriptInteractionFormat(t *testing.T, ix proto.Interaction) string {
 // caller's pane; the option chosen comes back.
 func TestScriptAskOptionsIsAQuestionCard(t *testing.T) {
 	h := newScriptHub(t, answerWith(proto.Resolution{Answers: map[string]string{"Deploy where?": "staging"}}), notifyOK)
-	h.n.panes = map[string]string{"w1:p1": "sess-1"}
+	h.n.panes = boundPanes(map[string]string{"w1:p1": "sess-1"})
 	rep, err := nodeclient.AskNode(context.Background(), h.dial, nodeclient.AskRequest{Question: "Deploy where?", Options: []string{"staging", " prod ", "staging", ""}, Cwd: "/work/app"}, "w1:p1")
 	if err != nil || rep.Status != nodeclient.AskAnswered || rep.Answer != "staging" {
 		t.Fatalf("reply %+v, %v", rep, err)
@@ -601,7 +601,7 @@ func isNoNode(err error) bool { return err != nil && errors.Is(err, nodeclient.E
 // level and the sound as asked, long texts cut to the hub's limits.
 func TestScriptNotify(t *testing.T) {
 	h := newScriptHub(t, answerWith(proto.Resolution{}), notifyOK)
-	h.n.panes = map[string]string{"w1:p1": "sess-1"}
+	h.n.panes = boundPanes(map[string]string{"w1:p1": "sess-1"})
 	rep, err := nodeclient.NotifyNode(context.Background(), h.dial, nodeclient.NotifyRequest{Title: "Build done", Body: "all green", Silent: true}, "w1:p1")
 	if err != nil || !rep.Sent || rep.Error != "" {
 		t.Fatalf("reply %+v, %v", rep, err)

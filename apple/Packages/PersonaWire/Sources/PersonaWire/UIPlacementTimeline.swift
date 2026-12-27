@@ -98,7 +98,6 @@ public struct UIPlacementTimelineGroup<Value>: Sendable where Value: Sendable {
     public let classId: TimelineEntryClass?
     public let disclosure: UIPlacementTimelineDisclosure
     public let grouping: UIPlacementTimelineGrouping
-    public let style: UIPlacementTimelineStyle
 }
 
 /// One output row of `UIPlacementTimelinePolicy.project(_:)`: either a visible outside entry or a collapsible group.
@@ -115,7 +114,6 @@ public struct UIPlacementTimelinePolicy: Equatable, Hashable, Sendable {
     public let positions: [TimelineEntryClass: UIPlacementTimelinePosition]
     public let initialDisclosure: UIPlacementTimelineDisclosure
     public let grouping: UIPlacementTimelineGrouping
-    public let style: UIPlacementTimelineStyle
     /// Sorted comma-separated raw values of movable classes configured `inside`.
     public let foldClassesQuery: String
     /// Stable fingerprint for memoizing derived chat projections when the policy changes.
@@ -161,13 +159,6 @@ public struct UIPlacementTimelinePolicy: Equatable, Hashable, Sendable {
         case .some(.single): grouping = .single
         case .some(.unknown): return nil
         }
-        let style: UIPlacementTimelineStyle
-        switch bucket.style {
-        case .none: style = .card
-        case .some(.compact): style = .compact
-        case .some(.card): style = .card
-        case .some(.unknown): return nil
-        }
 
         var positions: [TimelineEntryClass: UIPlacementTimelinePosition] = [:]
         for entry in bucket.entries ?? [] {
@@ -186,9 +177,9 @@ public struct UIPlacementTimelinePolicy: Equatable, Hashable, Sendable {
             .map { "\($0.key.rawValue)=\($0.value.rawValue)" }
             .sorted()
             .joined(separator: ";")
-        let fingerprint = "\(bucket.scope.rawValue)|\(disclosure.rawValue)|\(grouping.rawValue)|\(style.rawValue)|\(positionStamp)"
+        let fingerprint = "\(bucket.scope.rawValue)|\(disclosure.rawValue)|\(grouping.rawValue)|\(positionStamp)"
         return UIPlacementTimelinePolicy(scope: bucket.scope, positions: positions,
-                                         initialDisclosure: disclosure, grouping: grouping, style: style,
+                                         initialDisclosure: disclosure, grouping: grouping,
                                          foldClassesQuery: foldClasses, fingerprint: fingerprint)
     }
 
@@ -252,7 +243,7 @@ public struct UIPlacementTimelinePolicy: Equatable, Hashable, Sendable {
             guard !activeEntries.isEmpty, let key = activeKey else { return }
             rows.append(.group(UIPlacementTimelineGroup(
                 key: key, entries: activeEntries, classId: activeClass,
-                disclosure: initialDisclosure, grouping: grouping, style: style
+                disclosure: initialDisclosure, grouping: grouping
             )))
             activeEntries = []
             activeKey = nil
@@ -300,6 +291,23 @@ public struct UIPlacementTimelinePolicy: Equatable, Hashable, Sendable {
         case .protected, .unknownValue, .unknown: false
         default: true
         }
+    }
+
+    /// Stable reload trigger derived solely from the hub's timeline policy.
+    /// Deliberately ignores `viewingBranchHistory` so opening or closing an edited message's historical branch never
+    /// triggers a transcript reload or discards previously loaded older pages.
+    public static func reloadFingerprint(policy: UIPlacementTimelinePolicy?,
+                                         viewingBranchHistory: Bool = false) -> String {
+        _ = viewingBranchHistory
+        return policy?.fingerprint ?? ""
+    }
+
+    /// Effective timeline policy applied during transcript rendering.
+    /// Viewing a read-only historical edit branch suppresses timeline folding at the rendering layer only while
+    /// keeping the hub policy reload fingerprint unchanged.
+    public static func renderedPolicy(policy: UIPlacementTimelinePolicy?,
+                                      viewingBranchHistory: Bool) -> UIPlacementTimelinePolicy? {
+        viewingBranchHistory ? nil : policy
     }
 
     private static func configurableClass(from wireClass: UIPlacementTimelineClassID) -> TimelineEntryClass? {

@@ -378,3 +378,15 @@ func TestNoFitWithoutARecord(t *testing.T) {
 	}
 	_ = os.Chmod(d.dir, 0o700)
 }
+
+func TestSweepDropsFutureDatedRecordWhenHostDown(t *testing.T) {
+	m, d, o, _ := fitRig(t)
+	hold := `{"pane":"tab1:leaf1","handle":"term_1"}`
+	// Future-dated At (as after a backward wall-clock step) must be dropped when Unfit fails.
+	seedFitBook(t, d.dir, fitRecord{ID: "future", Kind: host.Orca, Pane: "orca:tab1:leaf1", Hold: hold, At: time.Now().Add(time.Hour)})
+	o.Stop()
+	m.SweepFitsOnce(context.Background())
+	if fitFileExists(d.dir) || len(BookFor(d.dir).Left()) != 0 {
+		t.Fatal("future-dated fit record stayed pinned after Unfit failed")
+	}
+}

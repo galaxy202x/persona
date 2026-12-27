@@ -39,11 +39,23 @@ type note[T any] struct {
 
 // Hold keeps v for conversation to under key, kept at at; an entry with the same key is replaced.
 func (b *Book[T]) Hold(to, key string, at time.Time, v T) {
+	b.hold(to, key, at, v, true)
+}
+
+// Restore puts back a reservation without replacing a newer note.
+func (b *Book[T]) Restore(to, key string, at time.Time, v T) {
+	b.hold(to, key, at, v, false)
+}
+
+func (b *Book[T]) hold(to, key string, at time.Time, v T, replace bool) {
 	if b == nil || to == "" {
 		return
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !replace && slices.ContainsFunc(b.notes[to], func(n note[T]) bool { return n.key == key }) {
+		return
+	}
 	if b.notes == nil {
 		b.notes = map[string][]note[T]{}
 	}

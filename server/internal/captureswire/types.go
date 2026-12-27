@@ -69,12 +69,20 @@ type Capture struct {
 }
 
 // Filter selects captures: of these statuses (nil: any), changed at or after
-// UpdatedSince (zero: any time), at most Limit (0: the store's default), the
-// newest first.
+// UpdatedSince (zero: any time), older than Before (zero: from the newest), at
+// most Limit (0: the store's default), the newest first.
 type Filter struct {
 	Statuses     []assistantwire.CaptureStatus
 	UpdatedSince time.Time
+	Before       Position
 	Limit        int
+}
+
+// Position is a capture's place in the newest-first order: its creation time, then
+// its id among captures of the same instant. The zero Position is before none.
+type Position struct {
+	CreatedAt time.Time
+	ID        CaptureID
 }
 
 // Category is one information-category tag on a capture, in the neutral shape the read plane and the optional

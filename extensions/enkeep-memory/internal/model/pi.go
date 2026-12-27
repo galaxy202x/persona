@@ -128,7 +128,7 @@ func (p Pi) run(ctx context.Context, mdl string, r Request) (Response, error) {
 		if rateLimited(out) {
 			// The gateway has no capacity now: the model is unavailable, as the hub says when model.complete is busy,
 			// so a replay stops on the day instead of reading it without the model.
-			return Response{}, fmt.Errorf("%w: %s (%s): %s", ErrUnavailable, cmd, r.Step, out)
+			return Response{}, &RateLimitError{StatusCode: 429, Message: fmt.Sprintf("%s (%s): %s", cmd, r.Step, out)}
 		}
 		return Response{}, fmt.Errorf("%s (%s): %w: %s", cmd, r.Step, err, out)
 	}

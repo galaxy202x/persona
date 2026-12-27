@@ -110,7 +110,7 @@ func (d Decision) DeleteHold() bool { return d.deleteHold }
 // ClassifyHold reproduces the fallback-hold timing decision at now. It is the pure core of the node's
 // heldFallbackWithExpiry: boundary comparisons use the injected now so tests never sleep.
 func ClassifyHold(h Hold, launcher string, asked Choice, now time.Time) Decision {
-	aged := now.Sub(h.at) >= RefusalSticky
+	aged := now.Sub(h.at) >= RefusalSticky || (!h.at.IsZero() && now.Before(h.at))
 	same := h.launcher == launcher && SameChoice(asked, h.from)
 	d := Decision{aged: aged, same: same}
 	switch {

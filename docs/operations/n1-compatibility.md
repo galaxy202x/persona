@@ -62,7 +62,8 @@ or trigger created outside the migrations (no server code creates one today).
 
 `scripts/ci/n1_compat.py` runs in the `build` lane of `scripts/ci/server.sh`:
 
-1. Picks the previous stable release (`N1_PREVIOUS_TAG`, else the newest `vX.Y.Z` tag not at HEAD). Tags must be fetched.
+1. Picks the previous stable release (`N1_PREVIOUS_TAG`, else the newest `vX.Y.Z` tag not at HEAD). Tags must be fetched;
+   the `build` shards of `.github/workflows/server-test.yml` fetch the two newest.
 2. Starts a disposable Postgres (or uses `PERSONA_N1_DATABASE_URL`).
 3. Replays the frozen wire corpora on this checkout. For `v0.16.0`, it also records the typed messages and node
    handshake in the tag's worktree and compares them with the frozen entries. Live app captures are separate:

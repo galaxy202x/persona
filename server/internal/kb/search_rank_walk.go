@@ -24,7 +24,7 @@ func (e *Engine) rankedFilesContext(ctx context.Context, kind string, messages b
 		return o
 	}
 	defer c.walkMu.Unlock()
-	c.walkGen++
+	c.beginWalkLocked()
 	workers := min(8, runtime.GOMAXPROCS(0))
 	dirs := []*dirEnt{{}}
 	for depth := 0; len(dirs) > 0; depth++ {
@@ -109,7 +109,8 @@ func searchSubdir(d *dirEnt, depth int, kind string, messages bool) bool {
 			return d.name == "posts"
 		}
 	case 2:
-		return messages && root == KindChat && d.name == "messages"
+		return (messages && root == KindChat && d.name == "messages") ||
+			(root == KindProject && d.name == projectLogArchiveDir)
 	}
 	return false
 }

@@ -549,6 +549,11 @@ test('ResourcesCore & TokenUsage: tightest quota calculation and By model parsin
   });
   assert.equal(tokenUsage.hasUsageModels(modernProjects), true);
   assert.equal(tokenUsage.formatModelDisplayName('anthropic/claude-sonnet-4-6-20260101'), 'claude-sonnet-4-6');
+  assert.equal(tokenUsage.formatModelDisplayName('vendor/gemini-4-neon-261118'), 'gemini-4-neon');
+  assert.equal(tokenUsage.formatModelDisplayName('vendor/seed-lite-261124-1'), 'seed-lite');
+  assert.equal(tokenUsage.formatModelDisplayName('model-999999'), 'model-999999');
+  assert.equal(tokenUsage.formatModelDisplayName('model-261301'), 'model-261301');
+  assert.equal(tokenUsage.formatModelDisplayName('-261118'), '-261118');
   assert.equal(tokenUsage.formatModelDisplayName(''), '');
   assert.equal(tokenUsage.formatModelDisplayName('', '未知模型'), '未知模型');
 

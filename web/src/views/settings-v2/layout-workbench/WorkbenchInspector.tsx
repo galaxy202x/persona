@@ -5,6 +5,7 @@ import { Icon } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
 import { getWorkbenchItem } from "../interface-layout-catalog";
 import { PrivateSavedPromptsEditor } from "./PrivateSavedPromptsEditor";
+import { RegionAdoptButton } from "./RegionAdoptButton";
 import { RegionEditorBody } from "./RegionEditorBody";
 import { isRegionSelected } from "./selection";
 import type { WorkbenchController } from "./useWorkbenchController";
@@ -112,6 +113,7 @@ export function WorkbenchInspector({ controller }: WorkbenchInspectorProps) {
         </div>
 
         <div className="uil-inspector-head-actions">
+          {!isPrivateActive && <RegionAdoptButton regionId={activeRegion.id} controller={controller} />}
           <button
             type="button"
             className="uil-subtle-btn"

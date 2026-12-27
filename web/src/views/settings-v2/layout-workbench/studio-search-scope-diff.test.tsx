@@ -386,6 +386,7 @@ describe("Web Studio search, scope separation & copy diff dialog (#28869 Phase 1
     host.remove();
     resetSidebarPrefs();
     resetHiddenNavPages();
+    localStorage.removeItem("persona.ui-layout.advanced-options");
     resetSidebarRowDisplay();
     layoutHistoryStore.clearScope(WEB_REGULAR);
     layoutHistoryStore.clearScope(WEB_COMPACT);
@@ -473,6 +474,7 @@ describe("Web Studio search, scope separation & copy diff dialog (#28869 Phase 1
 
   it("keeps the direction badge preview and search in sync with local toggle only while read-only", async () => {
     const id = "core/navigation.conversation-row-direction-badge";
+    localStorage.setItem("persona.ui-layout.advanced-options", "1");
     vi.mocked(client.usePublicUIPlacements).mockReturnValue(undefined);
     vi.mocked(client.usePublicUIPlacementsReadOnly).mockReturnValue("unsupported");
     await act(async () => root.render(<InterfaceLayoutPage />));

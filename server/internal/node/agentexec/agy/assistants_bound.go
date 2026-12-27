@@ -9,6 +9,9 @@ import (
 
 // QuietAssistantRow reports whether nothing on s is under way or waiting for the owner.
 func QuietAssistantRow(s *proto.Session) bool {
+	if s == nil {
+		return false
+	}
 	switch s.Status {
 	case proto.StatusWorking, proto.StatusBlocked:
 		return false
@@ -29,6 +32,9 @@ func BoundQuietAssistants(
 	isEligible func(s *proto.Session) bool,
 	swarmWorks func(id string) bool,
 ) []proto.Session {
+	if isEligible == nil {
+		return rows
+	}
 	var quiet []int
 	for i := range rows {
 		s := &rows[i]

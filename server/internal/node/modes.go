@@ -1163,7 +1163,7 @@ func (n *Node) terminalAwaitingInput(id string) bool {
 
 func (d modesPaneDriver) AwaitingInput(pane string) bool {
 	d.n.mu.Lock()
-	id := d.n.panes[pane]
+	id := d.n.panes.Session(pane)
 	d.n.mu.Unlock()
 	return id != "" && d.n.terminalAwaitingInput(id)
 }

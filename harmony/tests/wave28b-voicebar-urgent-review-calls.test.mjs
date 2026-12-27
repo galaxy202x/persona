@@ -449,6 +449,26 @@ test('WeeklyReview serializes meeting pick strictly without unknown fields and c
   });
 });
 
+test('WeeklyReview normalizes typographic punctuation/whitespace in voice commands and trims summary/settings fields', () => {
+  // Typographic apostrophes, ellipses, and extra internal spaces from ASR must still match English commands.
+  assert.equal(classifyWeeklyReviewCommand('That’s enough').kind, 'stop');
+  assert.equal(classifyWeeklyReviewCommand('That’s all…').kind, 'stop');
+  assert.equal(classifyWeeklyReviewCommand('Say that  again…').kind, 'again');
+  assert.equal(classifyWeeklyReviewCommand('go  on…').kind, 'next');
+  assert.equal(classifyWeeklyReviewCommand('hang  up!').kind, 'stop');
+  // Long English questions with curly apostrophes must still be classified as open questions.
+  assert.equal(classifyWeeklyReviewCommand('What’s first up next week for ReleaseDesk?').kind, 'question');
+  // Whitespace-only summary titles must fall back to id, and serialized settings time must trim cleanly.
+  const blankTitle = parseWeeklyReview({ id: '2026-W50', state: 'ready', title: '   ' });
+  assert.equal(blankTitle?.title, '2026-W50');
+  const trimmedSettings = serializeWeeklyReviewSettings({
+    enabled: true, weekday: 5, time: ' 18:30 ',
+    sources: { todos: true, assistant: true, conversations: true, agents: true, chats: true, knowledge: true },
+    call: 'ring'
+  });
+  assert.equal(trimmedSettings['time'], '18:30');
+});
+
 // ---------------------------------------------------------------------------
 // 4. Multi-Locale Dictation (en-US / ja-JP / zh-CN + ASR fallback)
 // ---------------------------------------------------------------------------

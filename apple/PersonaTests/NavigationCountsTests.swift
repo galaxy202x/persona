@@ -38,6 +38,35 @@ struct NavigationCountsTests {
         #expect(model.agentsWaiting == 1, "a superseded socket cannot deliver a count")
     }
 
+    /// A roster read queued by `hello` must not claim a newer read sequence after an immediate caller already started
+    /// `refreshManagerRoster`: otherwise the caller drops its own answer and returns before counts have a roster.
+    @Test func anImmediateRosterRefreshAfterHelloIsNotSupersededByHellosQueuedTask() async throws {
+        let hub = FakeHub()
+        var calls = 0
+        let holdSecond = AsyncStream<Void>.makeStream()
+        defer { holdSecond.continuation.finish() }
+        hub.onAsync("GET", "/api/v1/managers") { _ in
+            calls += 1
+            if calls == 1 {
+                await Task.yield()
+            } else if calls == 2 {
+                for await _ in holdSecond.stream { break }
+            }
+            return Data(Self.roster(["assistant"]).utf8)
+        }
+        let socket = SyncSocket()
+        let model = try await app([])
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { socket })
+        model.connectOnly(.demo)
+
+        let deliver = try #require(socket.deliver)
+        deliver(Data(#"{"type":"hello","features":["counts_view"]}"#.utf8))
+        await model.refreshManagerRoster("")
+        deliver(Self.frame("assistant", agents: 1))
+        #expect(calls == 1)
+        #expect(model.agentsWaiting == 1)
+    }
+
     @Test func tabsIncludeOtherHubsAndTodosFollowTheCurrentAssistant() async throws {
         let primary = try paired("home")
         let other = try paired("other", group: "other")

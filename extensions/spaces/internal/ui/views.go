@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 
+	"github.com/nwverse/persona-extensions/extensions/spaces/internal/travel"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -297,7 +298,7 @@ func (c *ctx) enumOf(t *kernel.Type, key string) []string {
 // table has no caption. Then the same entities as compact rows, title and status only, so that each one stays
 // reachable (a table has no row actions).
 func (c *ctx) tableSections(t *kernel.Type, pg page) []wire.Section {
-	keys := t.Columns()
+	keys := c.tableColumns(t)
 	cols := []wire.TableColumn{}
 	for _, key := range keys {
 		p, _ := c.fieldOf(t, key)
@@ -324,6 +325,25 @@ func (c *ctx) tableSections(t *kernel.Type, pg page) []wire.Section {
 		{Items: []wire.Component{{Type: wire.ComponentTable, Columns: cols, Rows: rows}}},
 		{Title: "点开查看", Items: opens},
 	}
+}
+
+// tableColumns are the visible columns of a table: title, status (with a flow), then non-hidden properties in schema
+// order, at most eight in all.
+func (c *ctx) tableColumns(t *kernel.Type) []string {
+	cols := []string{"title"}
+	if len(t.Flow) > 0 {
+		cols = append(cols, "status")
+	}
+	for i := range t.Props {
+		if len(cols) >= 8 {
+			break
+		}
+		if travel.HiddenField(c.sp, t, t.Props[i].Key) {
+			continue
+		}
+		cols = append(cols, t.Props[i].Key)
+	}
+	return cols
 }
 
 // progressSections is a row per entity followed by its progress, when it has one.
@@ -503,7 +523,7 @@ func (c *ctx) row(e *kernel.Entity, icon bool) wire.Component {
 // lead is the text of the type's card lead for an entity, "" for none.
 func (c *ctx) lead(t *kernel.Type, e *kernel.Entity) string {
 	lead := t.CardOrDefault().Lead
-	if lead == "" {
+	if lead == "" || travel.HiddenField(c.sp, t, lead) {
 		return ""
 	}
 	return cut(c.w.Text(e, lead), maxText)
@@ -513,6 +533,9 @@ func (c *ctx) lead(t *kernel.Type, e *kernel.Entity) string {
 func (c *ctx) pillText(t *kernel.Type, e *kernel.Entity) string {
 	var parts []string
 	for _, p := range t.CardOrDefault().Pills {
+		if travel.HiddenField(c.sp, t, p) {
+			continue
+		}
 		if s := c.w.Text(e, p); s != "" {
 			parts = append(parts, c.named(t, p, s))
 		}

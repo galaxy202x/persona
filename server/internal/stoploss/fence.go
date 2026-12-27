@@ -2,11 +2,13 @@ package stoploss
 
 import (
 	"cmp"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // FenceOption configures a reconnect stop-loss sync Fence.
@@ -26,6 +28,7 @@ func WithFenceClock(fn func() time.Time) FenceOption {
 // or MarkLegacyReady() is called for an N-1 Manager without stoploss_sync_v1.
 type Fence struct {
 	mu        sync.Mutex
+	readyInit sync.Once
 	ready     chan struct{}
 	readyOnce sync.Once
 	synced    bool
@@ -33,6 +36,15 @@ type Fence struct {
 	rev       int64
 	cache     atomic.Pointer[cachedSnap]
 	clock     func() time.Time
+}
+
+func (f *Fence) ensureReady() chan struct{} {
+	f.readyInit.Do(func() {
+		if f.ready == nil {
+			f.ready = make(chan struct{})
+		}
+	})
+	return f.ready
 }
 
 // NewFence builds a fresh armed Fence whose Ready() channel blocks until synced or marked legacy.
@@ -64,7 +76,7 @@ func (f *Fence) Ready() <-chan struct{} {
 		close(ch)
 		return ch
 	}
-	return f.ready
+	return f.ensureReady()
 }
 
 // IsReady reports whether the reconnect sync barrier has been released.
@@ -73,7 +85,7 @@ func (f *Fence) IsReady() bool {
 		return true
 	}
 	select {
-	case <-f.ready:
+	case <-f.ensureReady():
 		return true
 	default:
 		return false
@@ -90,8 +102,13 @@ func (f *Fence) MarkLegacyReady() {
 	if f == nil {
 		return
 	}
-	f.legacy.Store(true)
-	f.readyOnce.Do(func() { close(f.ready) })
+	f.mu.Lock()
+	if !f.synced {
+		f.legacy.Store(true)
+	}
+	f.mu.Unlock()
+	ch := f.ensureReady()
+	f.readyOnce.Do(func() { close(ch) })
 }
 
 // ApplySnapshot monotonically installs snap and releases the reconnect barrier.
@@ -107,7 +124,7 @@ func (f *Fence) ApplySnapshot(snap proto.StopLossSnapshot) (applied bool, rev in
 		return false, f.rev
 	}
 	now := f.now()
-	curMachine := snap.MachineID
+	curMachine := wireids.MachineID(strings.TrimSpace(string(snap.MachineID)))
 	if curMachine == "" {
 		if cur := f.cache.Load(); cur != nil {
 			curMachine = cur.snap.MachineID
@@ -121,8 +138,10 @@ func (f *Fence) ApplySnapshot(snap proto.StopLossSnapshot) (applied bool, rev in
 	}
 	f.rev = norm.Revision
 	f.synced = true
+	f.legacy.Store(false)
 	f.cache.Store(&cachedSnap{snap: norm})
-	f.readyOnce.Do(func() { close(f.ready) })
+	ch := f.ensureReady()
+	f.readyOnce.Do(func() { close(ch) })
 	return true, f.rev
 }
 

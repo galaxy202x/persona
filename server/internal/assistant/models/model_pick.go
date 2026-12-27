@@ -514,7 +514,10 @@ func (s *Component) applyRelayDefault(ctx context.Context, machine, sid string, 
 	target, ok := strings.CutPrefix(b.Provider, "launcher.")
 	compatible := ok && target != "" && !proto.IsExternalLauncher(target) && !proto.IsExternalLauncher(c.Launcher)
 	if c.SourceKind == proto.SourceRuntime {
-		compatible = compatible && c.Launcher == target && (b.Model != "" || b.Effort != "")
+		if !dedicated && b.Model == "" && b.Effort == "" {
+			return nil // Ordinary relays have no runtime override to apply.
+		}
+		compatible = compatible && c.Launcher == target
 	} else if compatible {
 		err = s.OtherKindPick(ctx, machine, sid, target)
 		compatible = err == nil && !s.defaultLeaves(ctx, machine, c.Launcher, target)

@@ -16,6 +16,7 @@
   "pr_merged": "{title} をマージ済み",
   "merged_not_deployed": "未デプロイ",
   "merged_deployment_unknown": "デプロイ状態は不明",
+  "deploy_verified_short": "デプロイを確認",
   "deploy_verified": "デプロイを確認：{label}",
   "criterion_verified": "基準を確認：{criterion}",
   "criterion_verified_short": "確認済み",

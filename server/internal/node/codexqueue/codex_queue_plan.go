@@ -10,6 +10,14 @@ type codexSubmission interface {
 	TextOnly() bool
 }
 
+// codexSteerInput is an optional capability for entries that retain their raw
+// wire input items. Steer-now reconstructs the submission from those items, so
+// the entry must prove every item can be forwarded intact. Entries without this
+// capability keep the text-only guard: steering their text would drop content.
+type codexSteerInput interface {
+	SteerInputsValid() *rpc.Error
+}
+
 // PlanCodexQueuedNow decides which persistent Codex queue entry a Send-now for `want`
 // (the first message Persona shows as queued) must steer into the running turn.
 //
@@ -50,18 +58,25 @@ func planCodexQueuedEntry[T codexSubmission](want string, entries []T, requireTe
 			continue
 		}
 		if codexQueueTextMatches(want, e.Text()) {
-			// Deleting the submission removes ALL of its input, while the steer only carries
-			// its text. An entry with an image, skill or other non-text item cannot be reconciled
-			// without dropping that input, so refuse it even when its text is the unique match.
-			if requireTextOnly && !e.TextOnly() {
-				return zero, &rpc.Error{Code: "send_now_unsupported", Message: "The queued Codex entry carries an attachment or non-text input, so Persona cannot safely send only its text and remove it."}
-			}
 			matches = append(matches, e)
 		}
 	}
 	switch len(matches) {
 	case 1:
-		return matches[0], nil
+		entry := matches[0]
+		if requireTextOnly {
+			// The steer carries the entry's preserved input items when it can
+			// validate them; otherwise fall back to the text-only guard so a
+			// caller that reconstructs just text never silently drops items.
+			if steerable, ok := any(entry).(codexSteerInput); ok {
+				if perr := steerable.SteerInputsValid(); perr != nil {
+					return zero, perr
+				}
+			} else if !entry.TextOnly() {
+				return zero, &rpc.Error{Code: "send_now_unsupported", Message: "The queued Codex entry carries an attachment or non-text input, so Persona cannot safely send only its text and remove it."}
+			}
+		}
+		return entry, nil
 	case 0:
 		return zero, &rpc.Error{Code: "send_now_unrecognized", Message: "The queued Codex message is not in its app-server queue, so it cannot be sent safely."}
 	default:

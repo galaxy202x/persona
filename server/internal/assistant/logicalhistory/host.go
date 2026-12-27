@@ -130,6 +130,7 @@ type Component struct {
 	host                Host
 	w                   WritePort
 	branches            branchBook
+	rewound             rewoundMessages
 	logical             LogicalDeviceState
 	pendingInteractions PendingInteractionsFunc
 	openPlanIDs         OpenPlanIDsFunc

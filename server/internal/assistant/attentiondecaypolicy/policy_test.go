@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/attentiondecaypolicy"
 	w "github.com/nwverse/persona/server/internal/assistantwire"
+	"pgregory.net/rapid"
 )
 
 var testNow = time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
@@ -298,4 +299,131 @@ func TestInvalidRatesAndLevelsFailClosed(t *testing.T) {
 			t.Errorf("level %q = %+v, %v; reads=%d", level, got, err, stats.reads)
 		}
 	}
+}
+
+func TestEvaluateMatchesNonNilIgnoreRateStatWithoutPanic(t *testing.T) {
+	rate := 0.8
+	stats := &testStats{stats: []w.AttentionDecayStats{
+		{
+			SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser,
+			Presented: 2, IgnoreRate: nil,
+		},
+		{
+			SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser,
+			Presented: 5, Acted: 1, Dismissed: 4, IgnoreRate: &rate,
+		},
+	}}
+	audits := &testAudits{}
+	a, err := attentiondecaypolicy.Open(testConfig(t, []byte(`{"assistant":{"attention_decay_apply":"apply"}}`)), stats, audits, func() time.Time { return testNow })
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := a.Evaluate(t.Context(), ordinaryNotice())
+	if err != nil {
+		t.Fatalf("Evaluate returned error: %v", err)
+	}
+	if got.Action != w.AttentionDecayPolicyHeld || got.Audit == nil {
+		t.Fatalf("Evaluate = %+v, want held with audit", got)
+	}
+	if got.Audit.Resolved != 5 || got.Audit.IgnoreRate != rate {
+		t.Fatalf("audit = (Resolved=%d, IgnoreRate=%v), want (5, %v)", got.Audit.Resolved, got.Audit.IgnoreRate, rate)
+	}
+}
+
+func TestSettingsActionDefaultsAndValidation(t *testing.T) {
+	rate := 0.9
+	high := w.AttentionDecayStats{
+		SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser,
+		Acted: 1, Dismissed: 9, IgnoreRate: &rate,
+	}
+
+	if got := (attentiondecaypolicy.Settings{}).WithEnabled(true).Action(high); got != w.AttentionDecayPolicyActionSuggest {
+		t.Fatalf("enabled with empty mode = %q, want %q", got, w.AttentionDecayPolicyActionSuggest)
+	}
+	if got := (attentiondecaypolicy.Settings{}).WithEnabled(true).WithMode(w.AttentionDecayPolicyModeApply).Action(high); got != w.AttentionDecayPolicyHeld {
+		t.Fatalf("apply with empty delivery = %q, want %q", got, w.AttentionDecayPolicyHeld)
+	}
+	if got := (attentiondecaypolicy.Settings{}).WithEnabled(true).WithMode("bogus").Action(high); got != w.AttentionDecayPolicyNone {
+		t.Fatalf("invalid mode = %q, want %q", got, w.AttentionDecayPolicyNone)
+	}
+	if got := (attentiondecaypolicy.Settings{}).WithEnabled(true).WithMode(w.AttentionDecayPolicyModeApply).WithDelivery("bogus").Action(high); got != w.AttentionDecayPolicyNone {
+		t.Fatalf("invalid delivery = %q, want %q", got, w.AttentionDecayPolicyNone)
+	}
+
+	negCount := w.AttentionDecayStats{
+		SourceKey: w.AttentionDecaySourceAssistant, Kind: w.NotificationKindNotifyUser,
+		Acted: -5, Dismissed: 10, IgnoreRate: &rate,
+	}
+	if got := (attentiondecaypolicy.Settings{}).WithEnabled(true).Action(negCount); got != w.AttentionDecayPolicyNone {
+		t.Fatalf("negative outcome count = %q, want %q", got, w.AttentionDecayPolicyNone)
+	}
+}
+
+func TestRapidEvaluateAndSettingsActionInvariants(t *testing.T) {
+	modes := []w.AttentionDecayPolicyMode{"", w.AttentionDecayPolicyModeSuggest, w.AttentionDecayPolicyModeApply, "invalid"}
+	deliveries := []w.AttentionDecayPolicyAction{"", w.AttentionDecayPolicyHeld, w.AttentionDecayPolicySilent, w.AttentionDecayPolicyNone, "invalid"}
+	rates := []float64{-0.2, 0.0, 0.5, 0.79, 0.8, 0.95, 1.0, 1.2, math.NaN(), math.Inf(1), math.Inf(-1)}
+
+	cfgPath := testConfig(t, []byte(`{"assistant":{"attention_decay_apply":"apply"}}`))
+
+	rapid.Check(t, func(rt *rapid.T) {
+		n := rapid.IntRange(0, 6).Draw(rt, "stat_count")
+		rows := make([]w.AttentionDecayStats, n)
+		for i := range rows {
+			var ratePtr *float64
+			if rapid.Bool().Draw(rt, "has_rate") {
+				r := rapid.SampledFrom(rates).Draw(rt, "rate")
+				ratePtr = &r
+			}
+			rows[i] = w.AttentionDecayStats{
+				SourceKey:  w.AttentionDecaySourceAssistant,
+				Kind:       w.NotificationKindNotifyUser,
+				Acted:      rapid.IntRange(-2, 6).Draw(rt, "acted"),
+				Dismissed:  rapid.IntRange(-2, 6).Draw(rt, "dismissed"),
+				Timeout:    rapid.IntRange(-2, 6).Draw(rt, "timeout"),
+				IgnoreRate: ratePtr,
+			}
+		}
+
+		// Evaluate in apply mode must never panic and must produce an audit matching a valid row.
+		audits := &testAudits{}
+		a, err := attentiondecaypolicy.Open(cfgPath, &testStats{stats: rows}, audits, func() time.Time { return testNow })
+		if err != nil {
+			rt.Fatalf("Open: %v", err)
+		}
+		res, err := a.Evaluate(context.Background(), ordinaryNotice())
+		if err != nil {
+			rt.Fatalf("Evaluate: %v", err)
+		}
+		switch res.Action {
+		case w.AttentionDecayPolicyNone:
+			if res.Audit != nil || len(audits.audits) != 0 {
+				rt.Fatalf("none action unexpectedly recorded audit: %+v", res)
+			}
+		case w.AttentionDecayPolicyHeld, w.AttentionDecayPolicySilent:
+			if res.Audit == nil || len(audits.audits) != 1 {
+				rt.Fatalf("downgrade %q missing audit: %+v", res.Action, res)
+			}
+			if res.Audit.Resolved < attentiondecaypolicy.DefaultMinResolved ||
+				res.Audit.IgnoreRate < attentiondecaypolicy.DefaultIgnoreThreshold || res.Audit.IgnoreRate > 1 {
+				rt.Fatalf("audit violates thresholds: %+v", res.Audit)
+			}
+		default:
+			rt.Fatalf("unexpected Evaluate action %q", res.Action)
+		}
+
+		// Settings.Action must always return a valid action for any combination of enabled/mode/delivery/stat.
+		s := (attentiondecaypolicy.Settings{}).
+			WithEnabled(rapid.Bool().Draw(rt, "enabled")).
+			WithMode(rapid.SampledFrom(modes).Draw(rt, "mode")).
+			WithDelivery(rapid.SampledFrom(deliveries).Draw(rt, "delivery"))
+		for _, row := range rows {
+			act := s.Action(row)
+			switch act {
+			case w.AttentionDecayPolicyNone, w.AttentionDecayPolicyActionSuggest, w.AttentionDecayPolicyHeld, w.AttentionDecayPolicySilent:
+			default:
+				rt.Fatalf("Settings.Action returned invalid action %q for settings=%+v row=%+v", act, s, row)
+			}
+		}
+	})
 }

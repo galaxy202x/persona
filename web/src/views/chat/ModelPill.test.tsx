@@ -285,6 +285,69 @@ describe("the pill's states", () => {
     expect(html).toContain("min-w-0");
   });
 
+  it("switches to the compact display name only when the model label overflows, keeping full tooltip and aria-label", () => {
+    const observers: ResizeObserverCallback[] = [];
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(cb: ResizeObserverCallback) {
+        observers.push(cb);
+      }
+      observe() {}
+      disconnect() {}
+    });
+    const container = document.createElement("div");
+    document.body.append(container);
+    const localRoot = createRoot(container);
+    try {
+      act(() => {
+        localRoot.render(
+          <ModelPill
+            current={{ engine: "agy", provider: "agy", model: "Gemini 4 Neon", effort: "high" }}
+            onOpen={() => {}}
+          />,
+        );
+      });
+      const btn = container.querySelector<HTMLButtonElement>("button[data-model-pill]")!;
+      const label = container.querySelector<HTMLSpanElement>("[data-pill-model]")!;
+      const probe = container.querySelector<HTMLSpanElement>("[data-pill-full-measure]")!;
+      // Enough room: shows full display name.
+      let available = 140;
+      Object.defineProperty(label, "clientWidth", { configurable: true, get: () => available });
+      Object.defineProperty(probe, "scrollWidth", { configurable: true, get: () => 110 });
+      act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
+      expect(label.getAttribute("data-pill-model")).toBe("full");
+      expect(label.querySelector("[data-pill-compact]")).toBeNull();
+      expect(label.textContent).toContain("Gemini 4 Neon");
+      const expectedTitle = `${agentName("agy")} · Gemini 4 Neon · High`;
+      expect(btn.title).toBe(expectedTitle);
+      expect(btn.getAttribute("aria-label")).toBe(t("chat-modelpill.aria_effort", { model: "Gemini 4 Neon", effort: "High" }));
+
+      // Narrow mobile width where full name overflows: switches to compact name ("Neon"), keeping full tooltip and aria-label.
+      available = 72;
+      act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
+      expect(label.getAttribute("data-pill-model")).toBe("compact");
+      expect(label.querySelector("[data-pill-compact]")?.textContent).toBe("Neon");
+      expect(label.title).toBe("Gemini 4 Neon");
+      expect(btn.title).toBe(expectedTitle);
+      expect(btn.getAttribute("aria-label")).toBe(t("chat-modelpill.aria_effort", { model: "Gemini 4 Neon", effort: "High" }));
+
+      // Expanding back restores the full display name.
+      available = 140;
+      act(() => observers.forEach((cb) => cb([], {} as ResizeObserver)));
+      expect(label.getAttribute("data-pill-model")).toBe("full");
+      expect(label.querySelector("[data-pill-compact]")).toBeNull();
+    } finally {
+      act(() => localRoot.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("keeps full display name when compact form matches full name (e.g. Opus 5.5, GPT-5.5)", () => {
+    const html = markup(<ModelPill current={opus} onOpen={() => {}} />);
+    expect(html).not.toContain("data-pill-full-measure");
+    expect(html).not.toContain("data-pill-compact");
+  });
+
 });
 
 // ── an Agent's pill and its panel ──

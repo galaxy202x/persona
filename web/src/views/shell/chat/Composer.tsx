@@ -1907,7 +1907,6 @@ function ComposerBody({
             }} />
         )}
         {showExpand && (
-          // expands the current draft editor
           <button
             type="button"
             data-testid="composer-expand"
@@ -1933,7 +1932,7 @@ function ComposerBody({
             <span role="status">{t("composer.history_list")}{recall.count > 0 && ` · ${recall.position}/${recall.count}`}</span>
           )}
           {recall && (
-            // clears the current recalled draft
+            // Restores the draft from before history recall.
             <button type="button" aria-label={t("composer.recall_clear")} onClick={history.clear} onKeyDown={history.dismissOnEscape} className={TOOL}>
               <Icon name="x" size={14} />
             </button>
@@ -2090,7 +2089,7 @@ function ComposerBody({
               <Icon name={action!.icon} size={15} stroke={2.2} />
             </button>
           ) : blocked ? (
-            // opens the explanation for blocked delivery
+            // The button shows the reason even when there is no action to take.
             <button
               key={nudge}
               type="button"
@@ -2104,7 +2103,6 @@ function ComposerBody({
               <Icon name="chevronRight" size={11} stroke={2.4} className="shrink-0" />
             </button>
           ) : (
-            // sends or queues the current draft
             <button
               type="button"
               data-testid="composer-send"
@@ -2169,7 +2167,6 @@ const ROUND = COMPOSER_ROUND_CLASS;
 export function StopButton({ stopping, onStop }: { stopping?: boolean; onStop: () => void }) {
   const label = stopping ? t("chat-composer.stopping") : t("chat-composer.interrupt");
   return (
-    // stops the active turn
     <button
       type="button"
       data-testid="composer-stop"

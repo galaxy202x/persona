@@ -533,6 +533,14 @@ nonisolated enum TasksKernelFormat {
         return (active, someday, done)
     }
 
+    /// A list that stays on screen though reading it again failed: as of when it is, and why.
+    static func notUpdated(since readAt: Date?, _ error: any Error) -> String {
+        guard let readAt else { return errorMessage(error) }
+        let when = Calendar.current.isDateInToday(readAt) ? readAt.formatted(date: .omitted, time: .shortened)
+            : readAt.formatted(date: .abbreviated, time: .shortened)
+        return String(localized: "Not updated. This list is from \(when). [Tasks Kernel]") + "\n" + errorMessage(error)
+    }
+
     /// Plain-language error copy for everyday users (Super Rule 4 & 5).
     static func errorMessage(_ error: any Error) -> String {
         if let taskError = error as? TaskRequestError {

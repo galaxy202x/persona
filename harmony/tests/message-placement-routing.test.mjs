@@ -43,7 +43,7 @@ function fixture() {
     isTranslationCandidate: () => true,
     effectiveReplyUsage: () => ({ output: 10 }),
     liftEditLabelKey: () => '',
-    messages: { captureRevisionMenuLease: message => events.push(['lease', message.id]) },
+    messages: { captureRevisionMenuLease: message => events.push(['lease', message.id]), offersTranslation: () => true },
     openRewindConfirmation: (message, variant) => events.push([variant, message.id]),
     copyMessage: message => events.push(['copy', message.id]),
   });
@@ -94,13 +94,25 @@ test('a live translation toggle follows its selected placement', () => {
   assert.ok(!host.messageMenuIds(owned, false).includes(translate));
 });
 
+test('a reply offers no translation while the owner keeps it switched off', () => {
+  const { host, owned } = fixture();
+  const translate = 'core/message.translate';
+  host.messages.offersTranslation = () => false;
+  host.offersInlineTranslateButton = () => false;
+  for (const placement of ['pinned', 'more']) {
+    host.messagePlacements.visibility.set(translate, placement);
+    assert.ok(!host.messageFooterIDs(owned).includes(translate));
+    for (const lifted of [false, true]) assert.ok(!host.messageMenuIds(owned, lifted).includes(translate));
+  }
+});
+
 test('side chat and device speech use the same More, pin and click eligibility as other message actions', () => {
   const { host, owned, events } = fixture();
   const ask = 'core/message.ask-on-side', send = 'core/message.send-to-main', read = 'read-aloud';
   host.model.selected = { title: 'Example' };
   host.model.canAskOnTheSide = () => true;
   host.model.sideParentRow = () => ({});
-  host.messages = { copyTextForMessage: message => message.text };
+  host.messages = { copyTextForMessage: message => message.text, offersTranslation: () => true };
   host.openSelectionSideQuestion = text => events.push(text);
   host.quoteSideReply = () => events.push(send);
   host.readMessageAloud = () => events.push(read);

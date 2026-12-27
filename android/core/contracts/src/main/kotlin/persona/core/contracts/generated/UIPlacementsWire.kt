@@ -773,7 +773,7 @@ sealed interface UIPlacementOp {
     data class Unknown(override val op: String, val raw: JsonObject = JsonObject(emptyMap())) : UIPlacementOp
 
     companion object {
-        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline")
+        val OPS = listOf("set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline", "switch_template")
     }
 }
 
@@ -803,6 +803,7 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
                 "undo_grouped_adoption" -> input.json.decodeFromJsonElement(UIPlacementUndoGroupedAdoption.serializer(), obj)
                 "apply_plan" -> input.json.decodeFromJsonElement(UIPlacementApplyPlan.serializer(), obj)
                 "take_over_timeline" -> input.json.decodeFromJsonElement(UIPlacementTakeOverTimeline.serializer(), obj)
+                "switch_template" -> input.json.decodeFromJsonElement(UIPlacementSwitchTemplate.serializer(), obj)
                 else -> UIPlacementOp.Unknown(tag, obj)
             }
         } catch (_: SerializationException) {
@@ -831,6 +832,7 @@ object UIPlacementOpSerializer : KSerializer<UIPlacementOp> {
             is UIPlacementUndoGroupedAdoption -> output.json.encodeToJsonElement(UIPlacementUndoGroupedAdoption.serializer(), value) as JsonObject
             is UIPlacementApplyPlan -> output.json.encodeToJsonElement(UIPlacementApplyPlan.serializer(), value) as JsonObject
             is UIPlacementTakeOverTimeline -> output.json.encodeToJsonElement(UIPlacementTakeOverTimeline.serializer(), value) as JsonObject
+            is UIPlacementSwitchTemplate -> output.json.encodeToJsonElement(UIPlacementSwitchTemplate.serializer(), value) as JsonObject
             is UIPlacementOp.Unknown -> value.raw
         }
         output.encodeJsonElement(JsonObject(obj + ("op" to JsonPrimitive(value.op))))
@@ -1330,6 +1332,74 @@ data class UIPlacementTakeOverTimeline(
     @SerialName("recommendation_digest") val recommendationDigest: String = "",
     @SerialName("keep_inactive_choices") val keepInactiveChoices: Boolean? = null,
 ) : UIPlacementOp
+
+/**
+ * Which arrangement Web shows: one of the two built-in templates, or the owner's own choices. A value this app does
+ * not know decodes to Unknown with the raw value, and encodes back as it came.
+ */
+@Serializable(with = UIPlacementTemplateSerializer::class)
+sealed interface UIPlacementTemplate {
+    val raw: String
+
+    data object Standard : UIPlacementTemplate { override val raw: String = "standard" }
+    data object Compact : UIPlacementTemplate { override val raw: String = "compact" }
+    data object Custom : UIPlacementTemplate { override val raw: String = "custom" }
+
+    /** A value this app does not know, kept as it came. */
+    data class Unknown(override val raw: String) : UIPlacementTemplate
+
+    companion object {
+        val ALL: List<UIPlacementTemplate> = listOf(UIPlacementTemplate.Standard, UIPlacementTemplate.Compact, UIPlacementTemplate.Custom)
+
+        fun of(raw: String): UIPlacementTemplate = when (raw) {
+            "standard" -> UIPlacementTemplate.Standard
+            "compact" -> UIPlacementTemplate.Compact
+            "custom" -> UIPlacementTemplate.Custom
+            else -> UIPlacementTemplate.Unknown(raw)
+        }
+    }
+}
+
+object UIPlacementTemplateSerializer : KSerializer<UIPlacementTemplate> {
+    override val descriptor: SerialDescriptor = PrimitiveSerialDescriptor("persona.core.contracts.generated.UIPlacementTemplate", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): UIPlacementTemplate {
+        val raw = decoder.decodeString()
+        val value = UIPlacementTemplate.of(raw)
+        return value
+    }
+
+    override fun serialize(encoder: Encoder, value: UIPlacementTemplate) {
+        encoder.encodeString(value.raw)
+    }
+}
+
+/**
+ * Batch-exclusive operation choosing the Web arrangement for every browser of this owner. The stored choices stay in
+ * place behind a template and come back with custom, which is refused when there are none. Other hosts are
+ * unaffected.
+ */
+@Serializable
+data class UIPlacementSwitchTemplate(
+    override val op: String = "switch_template",
+    val revision: UIPlacementRevision = UIPlacementRevision(""),
+    val template: UIPlacementTemplate = UIPlacementTemplate.Unknown(""),
+) : UIPlacementOp
+
+/**
+ * The Web arrangement in effect. Present only on a read that negotiates ui_placements_templates_v1. standard and
+ * compact are the effective Web layouts of the two templates, returned when the read asks for them.
+ */
+@Serializable
+data class UIPlacementTemplateState(
+    val mode: UIPlacementTemplate = UIPlacementTemplate.Unknown(""),
+    /**
+     * Whether the owner's own choices differ from both templates, so custom can be chosen.
+     */
+    @SerialName("has_custom") val hasCustom: Boolean = false,
+    val standard: List<UIPlacementResolvedBucket>? = null,
+    val compact: List<UIPlacementResolvedBucket>? = null,
+)
 
 @Serializable
 data class UIPlacementPatch(

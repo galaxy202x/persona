@@ -335,7 +335,7 @@ function entryLabel(id: string, labelResolver: (page: string) => string): string
 }
 
 function buildVisibilityContext(model: ClientModel): SettingsV2VisibilityContext {
-  const screenSharing = model.machines.some((machine: ResourceRow): boolean => {
+  const screenSharing = model.screenShareModuleAllowed() && model.machines.some((machine: ResourceRow): boolean => {
     const data = machine.data();
     return ['computer', 'browser'].some((service: string): boolean => {
       const capability = Wire.object(data, service);

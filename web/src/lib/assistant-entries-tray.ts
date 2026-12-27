@@ -2,7 +2,8 @@
 // Kept apart so that the first screen, which reads only the other file, does not carry it.
 import { startInFlight, type TaskPlan } from "./feed";
 import { reviewState } from "./supervision";
-import { isAgentTask, openAsk, taskReviewDecisionAsk, type Todo } from "./todos";
+import { openAsk, type Todo } from "./todos";
+import { isAgentTask, taskReviewDecisionAsk } from "./todo-lines";
 import { isClosedTodo, unmetPrerequisiteIds, openSupervisorNeedsUser, type RunningTask, type NeedsYouItem } from "./assistant-entries";
 
 /** An untouched personal to-do can be folded once live work, projected waits and legacy dispatch signals are ruled out. */

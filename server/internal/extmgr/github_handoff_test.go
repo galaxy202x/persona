@@ -717,6 +717,170 @@ func TestGitHubHandoffRejectsAnyExtraOrChangedField(t *testing.T) {
 	}
 }
 
+// githubRepositoryFixture is the A2 package with the one repository_providers declaration the handoff accepts.
+func githubRepositoryFixture(t *testing.T) *extension.Manifest {
+	t.Helper()
+	_, m := githubContractFixtures(t)
+	m = cloneGitHubContractManifest(t, m)
+	m.Contributes["repository_providers"] = json.RawMessage(`[{"id":"github","name":"GitHub",` +
+		`"hosts":["github.com","www.github.com","api.github.com","ssh.github.com"],"capabilities":["pr_status"]}]`)
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestGitHubHandoffAcceptsTheRepositoryProvider(t *testing.T) {
+	legacy, a2 := githubContractFixtures(t)
+	m := githubRepositoryFixture(t)
+	if !githubHandoff(m) || !githubHandoffActive(m) {
+		t.Fatal("the A2 package with its repository provider was rejected")
+	}
+	for name, old := range map[string]*extension.Manifest{"legacy": legacy, "a2": a2, "itself": m} {
+		if !githubHandoffUpgrade(old, m) {
+			t.Errorf("no upgrade from %s", name)
+		}
+	}
+	// Each contribution has its own switch; none of them is an identity change.
+	for _, off := range [][]string{{"repository_providers/github"}, {"ui/github", "ui/github-today"},
+		{"ui/github", "ui/github-today", "repository_providers/github"}} {
+		if !githubHandoffActive(m.Without(off)) {
+			t.Errorf("switching off %v invalidated the connector identity", off)
+		}
+	}
+
+	// The login trust stays the built-in installation's and the signed package's.
+	h, rec := githubGateTestManager(t, legacy, true)
+	if !h.builtinMarketUpgrade(rec, &extension.MarketEntry{Parsed: m}) {
+		t.Fatal("the package with its repository provider cannot take over")
+	}
+	cur := h.extensions.reg.SnapshotExact(githubwire.ID)
+	var asked bool
+	for _, line := range extension.Added(a2, m) {
+		asked = asked || line.Key == "repository_provider" && strings.Contains(line.Detail, "api.github.com")
+	}
+	if !asked || !extension.AutoUpgradeNeedsConsent(cur, m) || extension.Digest(a2) == extension.Digest(m) {
+		t.Fatal("the owner is not asked about the repository hosts")
+	}
+}
+
+// The signed package with the repository provider takes over the built-in through the market, keeps the login trust and
+// holds the hosts, also after a restart; the same package from a directory is refused.
+func TestGitHubRepositoryProviderKeepsTheLoginTrust(t *testing.T) {
+	ctx := t.Context()
+	h := newTestManager(t)
+	h.SyncModules(moduleswitch.Off(slices.DeleteFunc(h.modules().IDs(), func(id string) bool { return id == githubwire.ID })...))
+	h.store = &marketTestStore{extensionStore: newExtensionStore()}
+	startTestExtensions(t, h)
+	m := githubRepositoryFixture(t)
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, extension.ManifestFile), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64"} {
+		if err := os.WriteFile(filepath.Join(dir, "bin", "github-"+target), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reg := h.extensions.reg
+	if err := reg.SetEnabled(ctx, githubwire.ID, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.Preview(ctx, "dir:"+dir, githubwire.ID); err == nil || !strings.Contains(err.Error(), "official github extension") {
+		t.Fatalf("an unsigned directory: %v", err)
+	}
+
+	mid := stageOfficialVoice(t, h, deviceToken("dev_phone", roleFull), dir)
+	rec, entry, err := h.marketEntry(mid, githubwire.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.builtinMarketUpgrade(rec, entry) {
+		t.Fatal("the official market does not offer the package")
+	}
+	market, err := h.market(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview, err := reg.PreviewMarket(ctx, market, mid, entry, githubwire.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := reg.UpgradePlan(ctx, githubwire.ID, preview.ID, preview.Digest, nil, "test"); err != nil {
+		t.Fatal(err)
+	}
+	check := func(reg *extension.Registry) {
+		t.Helper()
+		p := reg.SnapshotExact(githubwire.ID)
+		if p == nil || p.Problem != "" || p.Record.Source != extension.SourceInstalled {
+			t.Fatalf("not installed: %+v", p)
+		}
+		if !h.trustedGitHub(p.Record, p.Full) || !h.trustedGitHub(p.Record, p.Full.Without([]string{"repository_providers/github"})) {
+			t.Fatal("the installed package lost the login trust")
+		}
+		unsigned := p.Record
+		unsigned.MarketKey = "untrusted"
+		if h.trustedGitHub(unsigned, p.Full) {
+			t.Fatal("an unsigned row has the login trust")
+		}
+		for _, host := range githubRepositoryProvider().Hosts {
+			if got, ok := reg.RepositoryProviderForHost(host); !ok || got.Extension != githubwire.ID {
+				t.Fatalf("%s: %+v %v", host, got, ok)
+			}
+		}
+	}
+	check(reg)
+	check(restartExtensions(h))
+}
+
+func TestGitHubHandoffRejectsOtherRepositoryProviders(t *testing.T) {
+	const item = `{"id":"github","name":"GitHub","hosts":["github.com","www.github.com","api.github.com","ssh.github.com"],"capabilities":["pr_status"]}`
+	legacy, a2 := githubContractFixtures(t)
+	for name, raw := range map[string]string{
+		"no item":          `[]`,
+		"not a list":       item,
+		"null":             `null`,
+		"two items":        `[` + item + `,` + item + `]`,
+		"another id":       strings.Replace(`[`+item+`]`, `"id":"github"`, `"id":"code"`, 1),
+		"another name":     strings.Replace(`[`+item+`]`, `"GitHub"`, `"Code"`, 1),
+		"a missing host":   strings.Replace(`[`+item+`]`, `,"ssh.github.com"`, ``, 1),
+		"an extra host":    strings.Replace(`[`+item+`]`, `"ssh.github.com"`, `"ssh.github.com","code.example.com"`, 1),
+		"gitlab.com":       strings.Replace(`[`+item+`]`, `"ssh.github.com"`, `"gitlab.com"`, 1),
+		"no capability":    strings.Replace(`[`+item+`]`, `,"capabilities":["pr_status"]`, ``, 1),
+		"a relabel":        strings.Replace(`[`+item+`]`, `,"capabilities"`, `,"link_kinds":[{"kind":"issue","label":"Bug"}],"capabilities"`, 1),
+		"an unknown field": strings.Replace(`[`+item+`]`, `,"capabilities"`, `,"schemes":["x"],"capabilities"`, 1),
+	} {
+		m := cloneGitHubContractManifest(t, a2)
+		m.Contributes["repository_providers"] = json.RawMessage(raw)
+		if githubHandoff(m) || githubHandoffActive(m) {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// The legacy shape gains nothing, and the declaration opens no other point and replaces no card.
+	old := cloneGitHubContractManifest(t, legacy)
+	old.Contributes["repository_providers"] = json.RawMessage(`[` + item + `]`)
+	if githubHandoff(old) || githubHandoffActive(old) {
+		t.Error("the legacy manifest took a repository provider")
+	}
+	extra := githubRepositoryFixture(t)
+	extra.Contributes["schedules"] = json.RawMessage(`[]`)
+	if githubHandoff(extra) || githubHandoffActive(extra) {
+		t.Error("another extension point came along")
+	}
+	noCards := githubRepositoryFixture(t)
+	delete(noCards.Contributes, "ui")
+	if githubHandoff(noCards) {
+		t.Error("the repository provider stood in for the cards")
+	}
+}
+
 func TestGitHubHandoffCardSwitchIsNotAnIdentityChange(t *testing.T) {
 	_, a2 := githubContractFixtures(t)
 	offCard := a2.Without([]string{"ui/github-today"})

@@ -5,16 +5,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extension/host"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -533,5 +539,110 @@ func TestExtensionChannelStartingIsNotError(t *testing.T) {
 	})
 	if view.State != channel.StateNotConnected || view.Error != "Preparing runtime." {
 		t.Fatalf("got state=%q error=%q, want %q / %q", view.State, view.Error, channel.StateNotConnected, "Preparing runtime.")
+	}
+}
+
+// TestChannelCallsReachTheProgram: channels.send and channels.edit reach the extension's process with what its manifest
+// declares, no pictures or buttons for a channel without them (#11986), and a press of a button comes back as an owner
+// action for that asking alone. The rules are channelcall's.
+func TestChannelCallsReachTheProgram(t *testing.T) {
+	root := shortTempDir(t)
+	h := New(Options{Dir: root, Config: &Config{dir: root}})
+	h.extensions = newExtensions(root, nil, func(string, ...any) {})
+	const id = "example-chat"
+	manifest := &extension.Manifest{ManifestVersion: 1, ID: id, Name: "Example chat", Version: "1.0.0",
+		Contributes: map[string]json.RawMessage{"channel": json.RawMessage(`[
+			{"id":"example-text","name":"Text only","kind":"im","capabilities":{"images_in":true,"asks":"text"}},
+			{"id":"example-pictures","name":"Pictures","kind":"im","capabilities":{"images_in":true,"images_out":true,"asks":"buttons"}}]`)}}
+	if err := h.extensions.reg.AddHubJSON(manifest, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	socket := filepath.Join(root, "chat.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	got := make(chan json.RawMessage, 1) // the channel call to look at
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		peer := rpc.New("chat", conn)
+		peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			switch method {
+			case extension.MInitialize:
+				return extension.InitializeResult{Protocol: extension.Protocol, ID: id, Version: "1.0.0"}, nil
+			case channel.InPlugin(channel.MSend), channel.InPlugin(channel.MEdit):
+				got <- params
+				return channel.SendResult{MessageID: "m1"}, nil
+			default:
+				return map[string]any{}, nil
+			}
+		}
+		_ = peer.Serve(ctx, conn)
+	}()
+	process := host.Start(ctx, host.Spec{ID: id, RPC: true, RPCSocket: socket, Attached: true, OnCall: true,
+		Init: func(context.Context) (extension.InitializeParams, error) {
+			return extension.InitializeParams{Protocol: extension.Protocol}, nil
+		}})
+	h.extensions.byID[id] = &hubExtension{id: id, proc: process}
+	t.Cleanup(func() {
+		cancel()
+		process.Stop()
+		_ = listener.Close()
+		select {
+		case <-served:
+		case <-time.After(10 * time.Second):
+			t.Error("channel RPC fixture did not stop")
+		}
+	})
+
+	call := func(method string, params map[string]any) (p struct {
+		channel.SendParams
+		MessageID string `json:"message_id"`
+	}) {
+		raw, _ := json.Marshal(params)
+		if _, err := h.channelsCall(ctx, method, raw); err != nil {
+			t.Fatalf("%s %s: %v", method, raw, err)
+		}
+		_ = json.Unmarshal(<-got, &p)
+		return p
+	}
+	at := time.Date(2026, 1, 2, 3, 4, 5, 678, time.UTC)
+	ask := wire.ChannelAsk{Token: channel.AskToken("example-pictures", "ix_1", at), Actions: []wire.MessagingAction{{ID: "allow", Title: "Allow"}}}
+	for id, all := range map[string]bool{"example-text": false, "example-pictures": true} {
+		p := call(assistantwire.ChannelsSend, map[string]any{"channel": id, "ref": "r-" + id, "text": "look", "images": []channel.Blob{{MIME: "image/png", Data: []byte("\x89PNG")}}, "ask": ask})
+		if p.Ref != "r-"+id || p.Text != "look" || (len(p.Images) == 1) != all || (p.Ask != nil) != all {
+			t.Errorf("%s got %+v", id, p)
+		}
+	}
+	if p := call(assistantwire.ChannelsEdit, map[string]any{"channel": "example-pictures", "message_id": "m1", "text": "Allowed."}); p.MessageID != "m1" || p.Text != "Allowed." {
+		t.Errorf("edited %+v", p)
+	}
+	var handed []json.RawMessage
+	h.opts.Assistant = func(_ context.Context, _ string, params json.RawMessage) (json.RawMessage, error) {
+		handed = append(handed, params)
+		return nil, rpc.ErrClosed
+	}
+	raw, _ := json.Marshal(wire.ChannelPressParams{Contribution: "example-pictures", MessageID: "m1", Token: ask.Token, Action: "allow", Owner: true})
+	out, err := h.extensionChannelCall(id, channel.MPress, raw)
+	if r, _ := out.(wire.ChannelPressResult); err != nil || r.Status != wire.ChannelPressStatusProcessing || len(handed) != 1 {
+		t.Fatalf("a press cut off: %+v, %v, handed over %d times", out, err, len(handed))
+	}
+	var press assistantwire.ChannelPress
+	_ = json.Unmarshal(handed[0], &press)
+	for _, c := range []struct {
+		asked any
+		want  error
+	}{{nil, owneraction.ErrNone}, {at.Add(time.Second), owneraction.ErrNone}, {at, nil}, {at, owneraction.ErrNone}} {
+		raw, _ := json.Marshal(map[string]any{"interaction_id": "ix_1", "action": press.Action, "channel": "example-pictures", "kind": proto.IxPermission, "created_at": c.asked})
+		if _, _, err := h.channelsAppCall(ctx, assistantwire.AppCall{AppID: assistantwire.AppInteractions, Method: assistantwire.InteractionsOwnerAction, Params: raw}); !errors.Is(err, c.want) {
+			t.Errorf("the action for an asking at %v: %v, want %v", c.asked, err, c.want)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"pgregory.net/rapid"
 )
@@ -65,6 +66,48 @@ func TestRapidChatOfIsTheSessionsOwn(t *testing.T) {
 		for range 5 {
 			if again := ChatOf(listed, path, ids...); again != got {
 				t.Fatalf("%v is chat %q, then %q", ids, got, again)
+			}
+		}
+	})
+}
+
+func TestRapidBookFlushThrottleAndBackwardClock(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		path := filepath.Join(t.TempDir(), "chats.json")
+		b := OpenBook(path)
+		cur := time.Unix(1_700_000_000, 0)
+		var lastSaved time.Time
+		expectedDisk := ""
+		memTitle := ""
+		dirty := false
+
+		steps := rapid.IntRange(1, 6).Draw(rt, "steps")
+		for i := range steps {
+			if rapid.Bool().Draw(rt, "mutate") {
+				memTitle = fmt.Sprintf("title-%d", i)
+				b.Note(Entry{Orca: "oc-1", Agent: "claude", Title: memTitle}, cur)
+				dirty = true
+			}
+			delta := time.Duration(rapid.IntRange(-20, 15).Draw(rt, "dt")) * time.Second
+			cur = cur.Add(delta)
+			force := rapid.Bool().Draw(rt, "force")
+			b.Flush(cur, force)
+
+			shouldFlush := dirty && (force || lastSaved.IsZero() || cur.Sub(lastSaved) < 0 || cur.Sub(lastSaved) >= 5*time.Second)
+			if shouldFlush {
+				lastSaved = cur
+				expectedDisk = memTitle
+				dirty = false
+			}
+
+			reloaded := OpenBook(path)
+			e, ok := reloaded.Entry("oc-1")
+			if expectedDisk == "" {
+				if ok {
+					rt.Fatalf("step %d: unexpected persisted entry %+v before flush", i, e)
+				}
+			} else if !ok || e.Title != expectedDisk {
+				rt.Fatalf("step %d: disk entry = (%+v, %v), want title %q (force=%v delta=%v)", i, e, ok, expectedDisk, force, delta)
 			}
 		}
 	})

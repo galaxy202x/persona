@@ -1,7 +1,8 @@
 package supervisequeue
 
 import (
-	"sort"
+	"cmp"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -49,9 +50,21 @@ func (list *HeldAsks) Add(ix proto.Interaction, step int, reminded, pending bool
 }
 
 func (list HeldAsks) Render(machineName func(string) string, notice func(proto.Interaction) string) []prompts.SuperviseAsk {
-	sort.Slice(list, func(i, j int) bool { return list[i].ix.CreatedAt.Before(list[j].ix.CreatedAt) })
-	out := make([]prompts.SuperviseAsk, 0, len(list))
-	for _, h := range list {
+	ordered := slices.Clone(list)
+	slices.SortFunc(ordered, func(a, b heldAsk) int {
+		if c := a.ix.CreatedAt.Compare(b.ix.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ix.ID, b.ix.ID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.ix.MachineID, b.ix.MachineID); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ix.SessionID, b.ix.SessionID)
+	})
+	out := make([]prompts.SuperviseAsk, 0, len(ordered))
+	for _, h := range ordered {
 		machine, session := machineName(h.ix.MachineID), textfmt.Short(h.ix.SessionID)
 		if h.ix.Agent == "codex" { // Native UUIDs may share a short prefix with their parent.
 			machine, session = h.ix.MachineID, h.ix.SessionID

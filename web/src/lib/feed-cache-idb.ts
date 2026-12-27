@@ -136,6 +136,7 @@ function pageFromRecord(value: unknown): FeedCache | null {
   if (value.rev !== undefined) page.rev = value.rev as number;
   if (value.updatedAt !== undefined) page.updatedAt = value.updatedAt as number;
   if (value.timelineKey !== undefined) page.timelineKey = value.timelineKey as string;
+  if (value.whole === true) page.whole = true;
   return page;
 }
 
@@ -266,6 +267,7 @@ function pageFields(page: FeedCache): FeedCache {
   if (page.rev !== undefined) clean.rev = page.rev;
   if (page.updatedAt !== undefined) clean.updatedAt = page.updatedAt;
   if (page.timelineKey !== undefined) clean.timelineKey = page.timelineKey;
+  if (page.whole) clean.whole = true;
   return clean;
 }
 

@@ -26,6 +26,7 @@
   "not_started": "新しいチャットを始められませんでした：",
   "answer_not_sent": "直前の返信は届きませんでした：{error}\n質問はそのまま待機しています。同じ回答をもう一度送ってください。",
   "answered_elsewhere": "これはすでにほかの場所で対応済みです。",
+  "earlier_waits": "その前の質問がまだ回答を待っています。次の返信は、こちらへの回答になります：\n\n{question}",
   "more_waiting_one": "ほかに{count}件が返信を待っています。最新のものは上の最後から2番目のメッセージです。",
   "more_waiting_other": "ほかに{count}件が返信を待っています。最新のものは上の最後から2番目のメッセージです。",
   "scheduled_task": "定期タスク「{task}」",

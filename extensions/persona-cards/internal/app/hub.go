@@ -34,14 +34,29 @@ func rfc3339(t time.Time) string { return t.UTC().Format(time.RFC3339) }
 // conversations are the assistant conversations active since since, newest first.
 func conversations(ctx context.Context, h caller, since time.Time) ([]wire.AssistantConversation, error) {
 	var out []wire.AssistantConversation
+	seen := map[string]struct{}{}
 	offset := 0
 	for len(out) < maxConversations {
 		var res wire.AssistantConversationsResult
 		if err := h.Call(ctx, "assistant.conversations", wire.AssistantConversationsParams{Since: rfc3339(since), Limit: pageConversations, Offset: offset}, &res); err != nil {
 			return out, err
 		}
-		out = append(out, res.Items...)
-		if res.NextOffset == nil || len(res.Items) == 0 {
+		if len(res.Items) == 0 {
+			break
+		}
+		for _, c := range res.Items {
+			if c.ID != "" {
+				if _, dup := seen[c.ID]; dup {
+					continue
+				}
+				seen[c.ID] = struct{}{}
+			}
+			out = append(out, c)
+			if len(out) >= maxConversations {
+				return out, nil
+			}
+		}
+		if res.NextOffset == nil || *res.NextOffset <= offset {
 			break
 		}
 		offset = *res.NextOffset
@@ -60,7 +75,11 @@ func messages(ctx context.Context, h caller, id string, since time.Time) ([]wire
 			return out, err
 		}
 		out = append(out, res.Messages...)
-		if res.NextSeq == nil || len(res.Messages) == 0 || (after != nil && *res.NextSeq == *after) {
+		if len(out) > maxMessagesPerConv {
+			out = out[:maxMessagesPerConv]
+			break
+		}
+		if res.NextSeq == nil || len(res.Messages) == 0 || (after != nil && *res.NextSeq <= *after) {
 			break
 		}
 		next := *res.NextSeq
@@ -97,7 +116,11 @@ func kbList(ctx context.Context, h caller, kind string, since time.Time, most in
 			return out, err
 		}
 		out = append(out, res.Items...)
-		if res.NextOffset == nil || len(res.Items) == 0 {
+		if len(out) > most {
+			out = out[:most]
+			break
+		}
+		if res.NextOffset == nil || len(res.Items) == 0 || *res.NextOffset <= offset {
 			break
 		}
 		offset = *res.NextOffset

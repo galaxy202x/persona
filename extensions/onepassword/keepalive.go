@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 )
@@ -61,7 +62,7 @@ func (n *nodeApp) clock() time.Time {
 }
 
 func (n *nodeApp) noteAuthorization(now time.Time) {
-	if n.keepaliveStarted.IsZero() || n.keepaliveBlocked || now.Sub(n.keepaliveStarted) >= 12*time.Hour {
+	if n.keepaliveStarted.IsZero() || n.keepaliveBlocked || now.Sub(n.keepaliveStarted) >= authHardWindow {
 		n.keepaliveStarted = now
 	}
 	n.keepaliveAt = now
@@ -160,6 +161,9 @@ func (n *nodeApp) keepaliveTick(ctx context.Context, now time.Time) {
 		}
 	}
 	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
 		n.keepaliveBlocked = true
 		n.keepaliveFailureCode = opCode(err)
 		switch opCode(err) {

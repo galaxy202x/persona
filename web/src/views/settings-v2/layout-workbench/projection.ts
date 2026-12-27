@@ -2,12 +2,12 @@ import type { OverviewEntry } from "../../../lib/overview-cards";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
 import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
-import { uIPlacementID, type UIPlacementID, type UIPlacementScope } from "../../../lib/ui-placements-wire";
+import { uIPlacementID, type UIPlacementID, type UIPlacementScope, type UIPlacementVisibility } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_REGION } from "../../chat/composer-actions-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../../chat/composer-status-bar-placements";
 import { MESSAGE_BACKGROUND_ACTIVITY } from "../../chat/message-process-blocks-placements";
 import { NAV_CONVERSATION_ROW_DIRECTION_BADGE, SIDEBAR_CONVERSATIONS_REGION } from "../../sidebar-placements";
-import { WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
+import { isAdvancedItem, isAdvancedRegion, WORKBENCH_DOMAINS, WORKBENCH_REGIONS, type WorkbenchDomainId } from "../interface-layout-catalog";
 import {
   COMPOSER_TRAILING_ACTIONS_REGION,
   resolveOverviewWorkbenchRegion,
@@ -93,11 +93,38 @@ export function visibleWorkbenchRegions(regions: readonly ResolvedWorkbenchRegio
   });
 }
 
+/** A region as the workbench shows it with advanced options off. Never compute a write from it: it is incomplete. */
+function withoutAdvanced(resolved: ResolvedWorkbenchRegion): ResolvedWorkbenchRegion {
+  if (isAdvancedRegion(resolved.region)) return { ...resolved, items: [], modified: false, leftOut: true };
+  const items = resolved.items.filter((entry) => !isAdvancedItem(entry.item));
+  if (items.length === resolved.items.length) return resolved;
+  return { ...resolved, items, modified: Boolean(resolved.areaModified) || items.some((entry) => entry.overridden) };
+}
+
+/** How many advanced settings are customized. The style, limit and order of a left-out region count as one: nothing else tells. */
+function countCustomizedAdvanced(regions: readonly ResolvedWorkbenchRegion[]): number {
+  return regions.reduce(
+    (sum, { region, items, areaModified }) =>
+      sum +
+      items.filter((entry) => entry.overridden && isAdvancedItem(entry.item)).length +
+      (areaModified && isAdvancedRegion(region) ? 1 : 0),
+    0,
+  );
+}
+
+const byRegionId = (regions: readonly ResolvedWorkbenchRegion[]): ReadonlyMap<string, ResolvedWorkbenchRegion> =>
+  new Map(regions.map((resolved) => [resolved.region.id, resolved]));
+
+/**
+ * `resolvedRegions` and `regionsById` are always complete: every write, plan and copy reads them. `visibleRegions` and
+ * `shownRegionsById` are what the canvas, panels, filters and counts show, without advanced controls while those are off.
+ */
 export function withNavigationPreferences(
   regions: readonly ResolvedWorkbenchRegion[],
   overviewPrefs: readonly OverviewEntry[],
   sidebarModified: boolean,
   localDirectionBadge?: boolean,
+  advancedOptions = true,
 ) {
   const resolvedRegions = regions.map((resolved): ResolvedWorkbenchRegion => {
     switch (resolved.region.id) {
@@ -118,23 +145,29 @@ export function withNavigationPreferences(
         return resolved;
     }
   });
-  const visibleRegions = visibleWorkbenchRegions(resolvedRegions);
-  const regionsById: ReadonlyMap<string, ResolvedWorkbenchRegion> = new Map(
-    resolvedRegions.map((resolved) => [resolved.region.id, resolved]),
-  );
+  const regionsById = byRegionId(resolvedRegions);
+  const searchableRegions = visibleWorkbenchRegions(resolvedRegions);
+  const shownRegions = advancedOptions ? resolvedRegions : resolvedRegions.map(withoutAdvanced);
+  const visibleRegions = advancedOptions
+    ? searchableRegions
+    : visibleWorkbenchRegions(shownRegions.filter((resolved) => !resolved.leftOut));
+  const shownRegionsById = advancedOptions ? regionsById : byRegionId(shownRegions);
   return {
     resolvedRegions,
-    visibleRegions,
     regionsById,
+    searchableRegions,
+    visibleRegions,
+    shownRegionsById,
+    customizedAdvancedCount: countCustomizedAdvanced(searchableRegions),
     overviewModified: regionsById.get("core/overview.cards-and-sections")?.modified ?? false,
     activeRegion: (regionId: string) => {
-      const target = regionsById.get(regionId);
+      const target = shownRegionsById.get(regionId);
       const isVisible = target && visibleRegions.some((r) => r.region.id === target.region.id);
       if (isVisible) {
         return target;
       }
       if (regionId === COMPOSER_STATUS_BAR_REGION || regionId === COMPOSER_TRAILING_ACTIONS_REGION) {
-        return regionsById.get(COMPOSER_ACTIONS_REGION) ?? visibleRegions[0] ?? resolvedRegions[0]!;
+        return shownRegionsById.get(COMPOSER_ACTIONS_REGION) ?? visibleRegions[0] ?? resolvedRegions[0]!;
       }
       return visibleRegions[0] ?? resolvedRegions[0]!;
     },
@@ -161,6 +194,7 @@ export function selectFeedDomains(regions: readonly ResolvedWorkbenchRegion[], f
 export function reorderableOrderOf(resolved: ResolvedWorkbenchRegion) {
   const order: UIPlacementID[] = [];
   const adoptable: UIPlacementID[] = [];
+  const visibilityById = new Map<UIPlacementID, UIPlacementVisibility>();
   for (const entry of resolved.items) {
     if (entry.item.hostProtected || entry.item.id === MESSAGE_BACKGROUND_ACTIVITY) continue;
     // Entries folded from another server region (e.g. module/voice/call) cannot participate in same-region move_before.
@@ -168,7 +202,8 @@ export function reorderableOrderOf(resolved: ResolvedWorkbenchRegion) {
     if (entry.source !== "live" && entry.source !== "adoptable") continue;
     const pid = uIPlacementID(entry.item.id);
     order.push(pid);
+    visibilityById.set(pid, entry.visibility);
     if (entry.source === "adoptable") adoptable.push(pid);
   }
-  return { order, adoptable };
+  return { order, adoptable, visibilityById };
 }

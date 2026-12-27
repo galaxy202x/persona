@@ -251,12 +251,13 @@ export function FilesScene({
         )}
         <PreviewZone
           regionId="core/files.preview"
+          leftOut={filePreviewRegion.leftOut}
           activeRegionId={activeRegionId}
           focusedItemId={focusedItemId}
           onSelectZone={onSelectZone}
           className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
         >
-          {filePreviewRegion.variant !== "default" && (
+          {!filePreviewRegion.leftOut && filePreviewRegion.variant !== "default" && (
             <div className="flex items-center gap-1.5">
               <Pill tone="accent" size="sm">
                 <Icon name="sparkles" size={11} className="mr-1 shrink-0" />

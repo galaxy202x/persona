@@ -246,6 +246,9 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 		pl.hit(d.ID, "launcher_missing", i18n.Args{"launcher": resolved})
 		return false, false
 	}
+	if err := s.checkRolePipelineMachine(checkCtx, pt, d.ID, checkPresence, false); err != nil {
+		return false, false
+	}
 	if dir != "" && !pt.backendWorkspace() && !pt.scratchWorkspace() && !s.taskDirectoryExists(checkCtx, d.ID, dir) {
 		return false, false
 	}
@@ -445,15 +448,6 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 	now := s.placementNow()
 	activeLease := s.hasActivePlacementLease(now)
 	nextWake := placementIdleSweep
-	updateWake := func(d time.Duration) {
-		if d < 0 {
-			d = 0
-		}
-		if d < nextWake {
-			nextWake = d
-		}
-	}
-
 	type placementEntry struct {
 		plan *TaskPlan
 		idx  int
@@ -480,50 +474,57 @@ func (s *Service) sweepPendingPlacement(ctx context.Context) time.Duration {
 		})
 	}
 	for _, e := range entries {
-		p, i, pt := e.plan, e.idx, e.pt
-		q := pt.Queue
-		todo, ok := s.todoNow(pt.TodoID)
-		if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) {
-			if err := s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
-					t.Queue = nil
-				}
-			}); err != nil {
-				s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
+		func() {
+			p, i, pt := e.plan, e.idx, e.pt
+			q := pt.Queue
+			todo, ok := s.todoNow(pt.TodoID)
+			if !ok || todo.DoneAt != nil || todo.Cancelled() || db.TodoPutOff(todo.SomedayUntil) {
+				placementrank.WithWriteContext(ctx, func(wctx context.Context) {
+					if err := s.patchPlanTask(wctx, p.ID, i, func(t *PlanTask) {
+						if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey {
+							t.Queue = nil
+						}
+					}); err != nil {
+						s.logf("task %s: placement queue: clear ended task: %v", pt.TodoID, err)
+					}
+				})
+				return
 			}
-			continue
-		}
-		if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
-			s.failQueuedStart(cctx, p, i, pt, q)
-			continue
-		}
-		pw := q.Placement
-		if pw == nil {
-			pw = &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt}
-		}
-		if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
-			updateWake(pw.DeferUntil.Sub(now))
-			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-			continue
-		}
-		visible := s.placementVisibleToExtensions(cctx, pt.TodoID)
-		if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
-			s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
-			_ = s.patchPlanTask(cctx, p.ID, i, func(t *PlanTask) {
-				if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
-					t.Queue.Placement.Notified = true
-				}
-			})
-		}
-		fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
-		if !fallbackDue {
-			updateWake(pw.FallbackAt.Sub(now))
-			updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
-			continue
-		}
-		s.runPlacementFallback(cctx, p, i, pt, pw.Version, now)
-		updateWake(pendingPlacementRetryInterval)
-		updateWake(admissionQueueMaxWait - now.Sub(q.QueuedAt))
+			if now.Sub(q.QueuedAt) >= admissionQueueMaxWait {
+				placementrank.WithFailWriteContext(ctx, func(wctx context.Context) {
+					s.failQueuedStart(wctx, p, i, pt, q)
+				})
+				return
+			}
+			pw := cmp.Or(q.Placement, &taskPlacementWait{Version: 1, BatchID: p.ID, BatchSize: 1, EnqueuedAt: q.QueuedAt, FallbackAt: q.NextAt})
+			if !pw.DeferUntil.IsZero() && pw.DeferUntil.After(now) {
+				nextWake = placementrank.ClampWake(nextWake, pw.DeferUntil.Sub(now))
+				nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+				return
+			}
+			pctx, cancelProbe := placementrank.ProbeContext(ctx)
+			defer cancelProbe()
+			visible := s.placementVisibleToExtensions(pctx, pt.TodoID)
+			if activeLease && visible && !pw.DeferUntil.IsZero() && !pw.Notified {
+				placementrank.WithWriteContext(pctx, func(wctx context.Context) {
+					s.emitPlacementPending(p.ID, pt.TodoID, max(pw.BatchSize, 1))
+					_ = s.patchPlanTask(wctx, p.ID, i, func(t *PlanTask) {
+						if t.Queue != nil && t.Queue.Key == pendingPlacementQueueKey && t.Queue.Placement != nil && t.Queue.Placement.Version == pw.Version {
+							t.Queue.Placement.Notified = true
+						}
+					})
+				})
+			}
+			fallbackDue := !pw.FallbackAt.After(now) || (q.Attempt == 0 && (!visible || !activeLease))
+			if !fallbackDue {
+				nextWake = placementrank.ClampWake(nextWake, pw.FallbackAt.Sub(now))
+				nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+				return
+			}
+			s.runPlacementFallback(pctx, p, i, pt, pw.Version, now)
+			nextWake = placementrank.ClampWake(nextWake, pendingPlacementRetryInterval)
+			nextWake = placementrank.ClampWake(nextWake, admissionQueueMaxWait-now.Sub(q.QueuedAt))
+		}()
 	}
 	return nextWake
 }
@@ -601,9 +602,10 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 	}
 
 	retryAt := now.Add(pendingPlacementRetryInterval)
-	attempt := 0
-	updated := false
-	if err := s.patchPlanTask(ctx, p.ID, idx, func(t *PlanTask) {
+	attempt, updated := 0, false
+	writeCtx, cancelWrite := placementrank.WriteContext(ctx)
+	defer cancelWrite()
+	if err := s.patchPlanTask(writeCtx, p.ID, idx, func(t *PlanTask) {
 		if t.TodoID != pt.TodoID || t.Queue == nil || t.Queue.Key != pendingPlacementQueueKey {
 			return
 		}
@@ -650,33 +652,14 @@ type placementHTTPError struct {
 func (e *placementHTTPError) Error() string { return e.err.Error() }
 func (e *placementHTTPError) Unwrap() error { return e.err }
 
-type placementAssignBudgetKey struct{}
-
-type placementAssignBudgetState struct {
-	parent context.Context
-	budget time.Duration
-}
-
 func (s *Service) placementAssignBudgetContext(ctx context.Context) (context.Context, context.CancelFunc, time.Duration) {
-	if state, ok := ctx.Value(placementAssignBudgetKey{}).(placementAssignBudgetState); ok {
-		return ctx, func() {}, state.budget
-	}
 	budget := placementAssignRPCBudgetDefault
 	s.placementSched.mu.Lock()
 	if s.placementSched.assignRPCBudget > 0 {
 		budget = s.placementSched.assignRPCBudget
 	}
 	s.placementSched.mu.Unlock()
-	bounded, cancel := context.WithTimeout(ctx, budget)
-	state := placementAssignBudgetState{parent: ctx, budget: budget}
-	return context.WithValue(bounded, placementAssignBudgetKey{}, state), cancel, budget
-}
-
-func placementAssignRequestContext(ctx context.Context) context.Context {
-	if state, ok := ctx.Value(placementAssignBudgetKey{}).(placementAssignBudgetState); ok {
-		return state.parent
-	}
-	return ctx
+	return placementrank.AssignBudgetContext(ctx, budget)
 }
 
 func placementNodeRPCTimeout(machine string, budget time.Duration) *placementHTTPError {
@@ -717,7 +700,7 @@ func (s *Service) assignPendingPlacement(
 ) (*placementAssignResult, error) {
 	ctx, cancel, budget := s.placementAssignBudgetContext(s.withVisitorOrigin(ctx, conversation))
 	defer cancel()
-	requestCtx := placementAssignRequestContext(ctx)
+	requestCtx := placementrank.AssignRequestContext(ctx)
 	if timeout := placementAssignRPCError(ctx, targetMachine, budget, nil); timeout != nil {
 		return nil, timeout
 	}
@@ -779,6 +762,12 @@ func (s *Service) assignPendingPlacement(
 	own := candidate.launchPick()
 	resolved, _, fit, _, err := s.resolvePlanTask(ctx, &candidate, launchadapt.DraftFromTaskPlan, s.taskKeep(ctx, &candidate))
 	if err != nil {
+		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
+			return nil, timeout
+		}
+		return nil, &placementHTTPError{status: http.StatusUnprocessableEntity, code: "launcher_unavailable", err: err}
+	}
+	if err := s.checkRolePipelineMachine(ctx, candidate, m.ID, false, false); err != nil {
 		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
 			return nil, timeout
 		}
@@ -1053,17 +1042,7 @@ func (s *Service) findPendingPlacementTask(ctx context.Context, todoID string) (
 
 func (s *Service) deferPendingPlacement(ctx context.Context, planID string, idx int, todoID, reason string, nextAt time.Time, expectedVersion int) (int, time.Time, error) {
 	now := s.placementNow()
-	if nextAt.IsZero() {
-		nextAt = now.Add(placementDeferDefault)
-	} else {
-		nextAt = nextAt.UTC()
-		if minAt := now.Add(placementDeferMin); nextAt.Before(minAt) {
-			nextAt = minAt
-		}
-		if maxAt := now.Add(placementDeferMax); nextAt.After(maxAt) {
-			nextAt = maxAt
-		}
-	}
+	nextAt = placementrank.ClampDeferTime(now, nextAt, placementDeferMin, placementDeferMax, placementDeferDefault)
 	reason = clip(oneLine(reason), placementMaxReasonRunes)
 	fallbackAt := nextAt.Add(pendingPlacementFallbackWait)
 	casResult := "not_pending"
@@ -1211,33 +1190,15 @@ func (s *Service) placementRoutes() {
 			}
 			q := item.pt.Queue
 			pw := q.Placement
-			ver, batchID, batchSize, batchIdx := 1, item.planID, 1, 0
-			fallbackAt := q.NextAt
-			lastReason := ""
+			var ver, batchSize, batchIdx int
+			var batchID, lastReason string
+			var fallbackAt time.Time
 			if pw != nil {
-				if pw.Version > 0 {
-					ver = pw.Version
-				}
-				if pw.BatchID != "" {
-					batchID = pw.BatchID
-				}
-				if pw.BatchSize > 0 {
-					batchSize = pw.BatchSize
-				}
-				batchIdx = pw.BatchIndex
-				if !pw.FallbackAt.IsZero() {
-					fallbackAt = pw.FallbackAt
-				}
-				lastReason = pw.LastReason
+				ver, batchID, batchSize, batchIdx, fallbackAt, lastReason = placementrank.ResolvePendingBatchMetadata(item.planID, q.NextAt, pw.Version, pw.BatchID, pw.BatchSize, pw.BatchIndex, pw.FallbackAt, pw.LastReason, true)
+			} else {
+				ver, batchID, batchSize, batchIdx, fallbackAt, lastReason = placementrank.ResolvePendingBatchMetadata(item.planID, q.NextAt, 0, "", 0, 0, time.Time{}, "", false)
 			}
-			var constraints *assistantwire.PlacementConstraints
-			if item.pt.PlacementConstraints != nil {
-				cp := *item.pt.PlacementConstraints
-				cp.Capabilities = slices.Clone(cp.Capabilities)
-				cp.CandidateMachines = slices.Clone(cp.CandidateMachines)
-				cp.RequiredCLIs = slices.Clone(cp.RequiredCLIs)
-				constraints = &cp
-			}
+			constraints := placementrank.CloneConstraints(item.pt.PlacementConstraints)
 			tasks = append(tasks, assistantwire.PlacementPendingTask{
 				PlanID:               assistantwire.PlanID(item.planID),
 				TodoID:               wireids.TodoID(item.pt.TodoID),

@@ -474,7 +474,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		}
 		if ag.Cwd != "" {
 			if sp := identity.SpaceAt(ag.Cwd); sp != "" {
-				if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+				if pol := s.trackPolicy(ctx, sp); pol.ConfirmsOutbound() || pol.Redacts() {
 					return true
 				}
 			}
@@ -525,7 +525,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		// failures are deliberately retried. No second policy cache can therefore go stale here.
 		for _, text := range []string{storyText, visualText, combinedText} {
 			if text != "" {
-				if pol := s.exitPolicy(ctx, text, sid, space); pol.Redact || pol.ConfirmOutbound {
+				if pol := s.exitPolicy(ctx, text, sid, space); pol.Redacts() || pol.ConfirmsOutbound() {
 					return true
 				}
 			}

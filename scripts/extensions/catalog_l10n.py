@@ -48,6 +48,16 @@ def _runes(value):
     return len(value)
 
 
+def _has_control_character(value, allow_newline=False):
+    # Marketplace copy must not carry ASCII C0 controls or DEL. Descriptions may keep line breaks;
+    # names and tags never may, matching the Hub's wire hygiene for short fields.
+    for char in value:
+        code = ord(char)
+        if code == 0x7F or (code < 0x20 and not (allow_newline and char == "\n")):
+            return True
+    return False
+
+
 def check_tags(lang, tags, where):
     if not isinstance(tags, list) or not 1 <= len(tags) <= TAGS_MOST:
         raise L10nError(f"{where}: {lang}.tags must be an array of 1 to {TAGS_MOST} strings")
@@ -56,6 +66,9 @@ def check_tags(lang, tags, where):
     for tag in tags:
         if not isinstance(tag, str) or not tag.strip():
             raise L10nError(f"{where}: {lang}.tags must contain only non-empty strings")
+        if _has_control_character(tag):
+            raise L10nError(
+                f"{where}: {lang}.tags item contains an invalid control character: {tag!r}")
         stripped = tag.strip()
         if _runes(tag) > TAG_LONGEST or _runes(stripped) > TAG_LONGEST:
             raise L10nError(f"{where}: {lang}.tags item exceeds {TAG_LONGEST} runes: {stripped!r}")
@@ -79,10 +92,16 @@ def check_translation(lang, value, where):
     description = value.get("description")
     if not isinstance(name, str) or not name.strip():
         raise L10nError(f"{where}: {lang}.name must be a non-empty string")
+    if _has_control_character(name):
+        raise L10nError(f"{where}: {lang}.name contains an invalid control character: {name!r}")
     if _runes(name.strip()) > NAME_MOST:
         raise L10nError(f"{where}: {lang}.name exceeds {NAME_MOST} runes")
     if not isinstance(description, str) or not description.strip():
         raise L10nError(f"{where}: {lang}.description must be a non-empty string")
+    if _has_control_character(description, allow_newline=True):
+        raise L10nError(
+            f"{where}: {lang}.description contains NUL or an invalid control character: "
+            f"{description!r}")
     if _runes(description) > TEXT_MOST:
         raise L10nError(f"{where}: {lang}.description exceeds {TEXT_MOST} runes")
     out = {"name": name.strip(), "description": description}
@@ -93,8 +112,9 @@ def check_translation(lang, value, where):
 
 def load_registry(path=REGISTRY):
     """Load and strictly validate catalog-l10n.json; return ``{id: {lang: {name, description}}}``."""
+    path = pathlib.Path(path)
     try:
-        data = catalog.loads(pathlib.Path(path).read_bytes())
+        data = catalog.loads(path.read_bytes())
     except OSError as error:
         raise L10nError(f"cannot read {path.name}: {error}") from error
     except ValueError as error:
@@ -154,18 +174,54 @@ def check_union(registry, source_ids, catalog_ids):
 
 def check_tag_coverage(registry, tagged_ids, untagged_ids=()):
     """Every tagged extension must carry localized tags in every language; untagged extensions must omit them."""
+    if not isinstance(registry, dict):
+        raise L10nError("registry must be an object keyed by extension id")
     tagged = set(tagged_ids)
     untagged = set(untagged_ids) - tagged
     missing = []
     unexpected = []
     for extension_id in sorted(tagged):
-        translations = registry.get(extension_id, {})
-        missing_langs = [lang for lang in LANGS if not translations.get(lang, {}).get("tags")]
+        if extension_id not in registry:
+            translations = {}
+        else:
+            translations = registry[extension_id]
+            if not isinstance(translations, dict):
+                raise L10nError(
+                    f"{extension_id}: translations must be an object keyed by language")
+        missing_langs = []
+        for lang in LANGS:
+            if lang not in translations:
+                has_tags = False
+            else:
+                lang_value = translations[lang]
+                if not isinstance(lang_value, dict):
+                    raise L10nError(
+                        f"{extension_id}: {lang} translation must be an object")
+                has_tags = bool(lang_value.get("tags"))
+            if not has_tags:
+                missing_langs.append(lang)
         if missing_langs:
             missing.append(f"{extension_id} ({'/'.join(missing_langs)})")
     for extension_id in sorted(untagged):
-        translations = registry.get(extension_id, {})
-        extra_langs = [lang for lang in LANGS if translations.get(lang, {}).get("tags")]
+        if extension_id not in registry:
+            translations = {}
+        else:
+            translations = registry[extension_id]
+            if not isinstance(translations, dict):
+                raise L10nError(
+                    f"{extension_id}: translations must be an object keyed by language")
+        extra_langs = []
+        for lang in LANGS:
+            if lang not in translations:
+                has_tags = False
+            else:
+                lang_value = translations[lang]
+                if not isinstance(lang_value, dict):
+                    raise L10nError(
+                        f"{extension_id}: {lang} translation must be an object")
+                has_tags = bool(lang_value.get("tags"))
+            if has_tags:
+                extra_langs.append(lang)
         if extra_langs:
             unexpected.append(f"{extension_id} ({'/'.join(extra_langs)})")
     problems = []
@@ -178,6 +234,49 @@ def check_tag_coverage(registry, tagged_ids, untagged_ids=()):
     return True
 
 
+def _validated_extensions(market_body):
+    """Validate the market payload shape shared by diff, apply and tag routing.
+
+    Returns the extension entries. Malformed input raises L10nError instead of leaking
+    AttributeError/TypeError/IndexError while indexing the payload.
+    """
+    if not isinstance(market_body, dict):
+        raise L10nError("market body must be an object")
+    extensions = market_body.get("extensions")
+    if not isinstance(extensions, list):
+        raise L10nError("market body extensions must be an array")
+    for index, entry in enumerate(extensions):
+        if not isinstance(entry, dict):
+            raise L10nError(f"extensions[{index}] must be an object")
+        manifest = entry.get("manifest")
+        if not isinstance(manifest, dict):
+            raise L10nError(f"extensions[{index}].manifest must be an object")
+        if "releases" in entry:
+            releases = entry["releases"]
+            if (not isinstance(releases, list) or not releases
+                    or not isinstance(releases[0], dict)):
+                raise L10nError(
+                    f"extensions[{index}].releases must be a non-empty array of objects")
+    return extensions
+
+
+def market_tagged_ids(market_body):
+    """Ids whose top-level marketplace entry declares tags.
+
+    Marketplace ``tags`` belong to the top-level extension entry (the Hub's ``MarketEntry.Tags``) and
+    are deliberately distinct from ``l10n``, which :func:`catalog_diff_ids` and :func:`apply` route to
+    the current release slot for compatibility entries. Release objects may only carry ``manifest``,
+    ``packages`` and optional ``l10n`` (see ``catalog.validate_releases``), so reading tags from
+    ``releases[0]`` would miss valid compatibility entries whose tags live on the top level.
+    """
+    tagged = set()
+    for entry in _validated_extensions(market_body):
+        extension_id = entry.get("manifest", {}).get("id")
+        if catalog.valid_extension_id(extension_id) and entry.get("tags"):
+            tagged.add(extension_id)
+    return tagged
+
+
 def catalog_diff_ids(registry, market_body):
     """Ids whose registry translations would change the signed catalog's current-release l10n.
 
@@ -185,13 +284,23 @@ def catalog_diff_ids(registry, market_body):
     compatibility releases compares ``releases[0].l10n``, the release a current Hub selects.
     """
     changed = []
-    for entry in market_body.get("extensions", []):
+    for entry in _validated_extensions(market_body):
         extension_id = entry.get("manifest", {}).get("id")
         translations = registry.get(extension_id) if isinstance(registry, dict) else None
         if translations is None:
             continue
         current = catalog.current_release(entry)
-        if translations != current.get("l10n"):
+        existing = current.get("l10n")
+        if not isinstance(existing, dict):
+            changed.append(extension_id)
+            continue
+        try:
+            # Canonical JSON compares types as well as values: Python equality treats True == 1.
+            equal = catalog.canonical_json(existing) == catalog.canonical_json(translations)
+        except (TypeError, ValueError, RecursionError):
+            # A value that cannot be serialized faithfully cannot match the registry.
+            equal = False
+        if not equal:
             changed.append(extension_id)
     return changed
 
@@ -205,7 +314,7 @@ def apply(body, registry):
     Returns the ids that received translations.
     """
     applied = []
-    for entry in body.get("extensions", []):
+    for entry in _validated_extensions(body):
         extension_id = entry.get("manifest", {}).get("id")
         translations = registry.get(extension_id) if isinstance(registry, dict) else None
         if translations is None:
@@ -225,7 +334,7 @@ def check():
     if catalog.CATALOG.exists():
         _, market = catalog.verified()
         catalog_ids = [entry["manifest"]["id"] for entry in market["extensions"]]
-        market_tagged = {entry["manifest"]["id"] for entry in market["extensions"] if entry.get("tags")}
+        market_tagged = market_tagged_ids(market)
     else:
         catalog_ids = []
         market_tagged = set()

@@ -3006,5 +3006,27 @@
         "文字起こし"
       ]
     }
+  },
+  "graft": {
+    "en": {
+      "name": "Graft Conflict Radar",
+      "description": "Inspect self-hosted Graft pull requests in Persona: browse deterministic PR mergeability (never UNKNOWN), merge proofs, delivery gates, cross-PR Conflict Radar overlaps/hotspots, and rolling shadow telemetry. Post comments only after explicit confirmation. An API token is encrypted in the Hub. Never merges, closes, or deletes PRs.",
+      "tags": [
+        "Graft",
+        "Conflict Radar",
+        "PR",
+        "Self-hosted"
+      ]
+    },
+    "ja": {
+      "name": "Graft 競合レーダー",
+      "description": "Persona でセルフホスト Graft のプルリクエストを確認します。確定的なマージ可否（UNKNOWN なし）、マージ証明、配信ゲート、PR 間の競合レーダー、シャドウ観測レポートを閲覧できます。コメント投稿は明示的な確認後のみ実行されます。トークンは Hub に暗号化保存され、PR のマージ・クローズ・削除は行いません。",
+      "tags": [
+        "Graft",
+        "競合レーダー",
+        "PR",
+        "セルフホスト"
+      ]
+    }
   }
 }

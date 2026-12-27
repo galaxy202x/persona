@@ -65,6 +65,7 @@ func summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 	if !now.IsZero() {
 		if group, reason, ok := todoview.DecisionFreshnessAt(facts, now); ok {
 			task.Freshness, task.FreshnessReason = string(group), reason
+			task.FreshnessCheckedAt = facts.SourceCheck().CheckedAt(reason)
 		}
 	}
 	return task
@@ -100,6 +101,7 @@ func ShownTo[R any](extension bool, rows []R, idOf func(R) string) func(assistan
 		shown[assistantwire.TaskID(idOf(row))] = true
 	}
 	return func(summary assistantwire.TaskSummary) assistantwire.TaskSummary {
+		summary.StoryProgress = nil
 		if !shown[summary.PartOf] {
 			summary.PartOf = ""
 		}

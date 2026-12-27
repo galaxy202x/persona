@@ -27,7 +27,8 @@ import {
 } from "../../lib/workflows";
 import { Collapse, cx, useNow } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
-import { fadeInStyle, useArrivals, useFlash } from "../../ui/motion";
+import { fadeInStyle, useFlash } from "../../ui/motion";
+import { useArrivals } from "../../ui/use-arrivals";
 import { Fading, Rolling } from "../../ui/Rolling";
 import { StatusMark } from "../../ui/StatusMark";
 import { useExpanded } from "./expanded";

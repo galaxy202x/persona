@@ -460,7 +460,7 @@ func (h *Manager) botGroupMessage(api botport.Client, set FeishuBotSettings, ev 
 	} else {
 		// Issue a question-only owner action so a typed reply in a topic can settle a waiting single-question card
 		// without broadening permissions to plans, tool permissions, or terminal dialogs.
-		action = h.issueMessageAction(channel.Feishu, proto.IxQuestion)
+		action = h.chans.in.actions.Message(channel.Feishu, proto.IxQuestion)
 	}
 	h.handToAssistant(api, ev, raw, action, from, since, pass, true)
 }
@@ -554,7 +554,7 @@ func (h *Manager) handTopicAnswerOnly(api botport.Client, ev botcard.MessageEven
 	if !h.beginBotHandoff(api, ev, true) {
 		return
 	}
-	action := h.issueMessageAction(channel.Feishu, proto.IxQuestion)
+	action := h.chans.in.actions.Message(channel.Feishu, proto.IxQuestion)
 	err := h.toAssistantSince(assistantwire.MethodFeishuMessage, assistantwire.FeishuMessage{
 		Event:  raw,
 		Action: action,

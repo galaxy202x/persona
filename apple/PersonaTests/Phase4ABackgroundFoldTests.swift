@@ -75,12 +75,115 @@ struct Phase4ABackgroundFoldTests {
 
     private func renderLines(_ items: [Item], main: Bool = true, background: Bool = true,
                        pending: BackgroundFoldPending? = nil, open: Set<String> = [],
-                       states: [String: BackgroundFoldLoadState] = [:], live: Bool = false) -> [ChatLine] {
+                       states: [String: BackgroundFoldLoadState] = [:], live: Bool = false,
+                       detach: Bool = false) -> [ChatLine] {
         let blocks = ChatStore.rebuild(items, settled: nil).blocks
         let liveID: String? = live ? blocks.last.flatMap { if case .turn(let turn) = $0 { turn.id } else { nil } } : nil
         return ChatLines(openWork: [], foldSupervision: true, foldBackground: background, main: main,
-                         openSupervision: open, active: live, activePending: pending, backgroundFoldStates: states)
+                         detachBackground: detach, openSupervision: open, active: live,
+                         activePending: pending, backgroundFoldStates: states)
             .build(blocks, live: liveID)
+    }
+
+    private func turns(_ items: [Item]) -> [Turn] {
+        ChatStore.rebuild(items, settled: nil).blocks.compactMap {
+            if case .turn(let turn) = $0 { return turn } else { return nil }
+        }
+    }
+
+    private func supervisionInput(_ seq: Int, queued: Bool? = nil, id: String? = nil) -> Item {
+        var value = item(seq, role: "user", text: "Background supervision")
+        value.id = id ?? "sup\(seq)#0"
+        value.queued = queued
+        value.source = .object(["kind": .string("supervision")])
+        return value
+    }
+
+    private func ownerInput(_ seq: Int, _ text: String = "Please inspect this",
+                            id: String? = nil, clientMessageID: String? = nil) -> Item {
+        var value = item(seq, role: "user", text: text)
+        value.id = id ?? "owner-\(seq)#0"
+        value.clientMsgID = clientMessageID
+        return value
+    }
+
+    private func ownerImage(_ seq: Int, id: String, clientMessageID: String? = nil) -> Item {
+        var value = item(seq, role: "user", kind: .image, text: "")
+        value.id = id
+        value.clientMsgID = clientMessageID
+        value.image = ImagePayload(mime: "image/png", data: "")
+        return value
+    }
+
+    /// An owner-quoted relayed text part: non-empty provenance that stays an owner record (`owner_quoted`) while
+    /// carrying no client message id or relay id of its own.
+    private func provenancedOwnerInput(_ seq: Int, id: String, text: String = "Quoted relayed request",
+                                       conversationID: String = "side-1") -> Item {
+        var value = item(seq, role: "user", text: text)
+        value.id = id
+        value.source = .object(["kind": .string("conversation"),
+                                "conversation_id": .string(conversationID),
+                                "title": .string("Side chat"),
+                                "owner_quoted": .bool(true)])
+        return value
+    }
+
+    /// The standard unanswered-turn tail: tool activity, mid-turn supervision, then the owner-facing answer.
+    private func supervisionTail(_ readSeq: Int = 2) -> [Item] {
+        let use = toolUse(readSeq, "Read", id: "read-\(readSeq)")
+        return [use, toolResult(readSeq + 1, of: use),
+                supervisionInput(readSeq + 2), ownerAnswer(readSeq + 3)]
+    }
+
+    private func userInputIDs(_ turn: Turn) -> [String] {
+        turn.users.compactMap { $0.userInput?.id }
+    }
+
+    private func ownerAnswer(_ seq: Int, id: String? = nil) -> Item {
+        var value = item(seq, text: "The owner-facing answer")
+        value.id = id ?? "answer-\(seq)#0"
+        return value
+    }
+
+    private func topLevelRowIDs(_ lines: [ChatLine]) -> Set<String> {
+        Set(lines.compactMap { line in
+            if case .row(let row) = line.content { return row.id }
+            return nil
+        })
+    }
+
+    private func supervisionRoundIDs(_ lines: [ChatLine]) -> [String] {
+        lines.flatMap { line -> [String] in
+            switch line.content {
+            case .supervision(let id, _, _, _):
+                return [id]
+            case .backgroundGroup(_, let members, _, _):
+                return members.compactMap { member in
+                    guard case .round(let round) = member,
+                          case .supervision(let id, _, _, _) = round.content else { return nil }
+                    return id
+                }
+            default:
+                return []
+            }
+        }
+    }
+
+    private func foldContains(_ itemID: String, in lines: [ChatLine]) -> Bool {
+        lines.contains { line in
+            switch line.content {
+            case .supervision(_, let trace, _, _):
+                return trace.contains { $0.id == itemID }
+            case .backgroundGroup(_, let members, _, _):
+                return members.contains { member in
+                    guard case .round(let round) = member,
+                          case .supervision(_, let trace, _, _) = round.content else { return false }
+                    return trace.contains { $0.id == itemID }
+                }
+            default:
+                return false
+            }
+        }
     }
 
     private func group(_ lines: [ChatLine]) -> (line: ChatLine, members: [BackgroundFoldMember], summary: BackgroundFoldSummary)? {
@@ -300,6 +403,188 @@ struct Phase4ABackgroundFoldTests {
         let running = renderLines([relayed(1), item(2, text: "Working on it.")], live: true)
         #expect(group(running) == nil)
         #expect(running.contains { if case .row(.assistant(let answer)) = $0.content { answer.id == "s2#0" } else { false } })
+    }
+
+    // MARK: #38510 mid-turn supervision and multipart owner input grouping
+
+    @Test(arguments: [false, true])
+    func midTurnSupervisionKeepsOwnerAnswerForeground(queued: Bool) throws {
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let supervision = supervisionInput(4, queued: queued)
+        let answer = ownerAnswer(5, id: "answer-5#0")
+        let items = [ownerInput(1), use, result, supervision, answer]
+
+        let built = turns(items)
+        #expect(built.count == 1)
+        #expect(built.first?.continued == [supervision.id])
+
+        for detach in [false, true] {
+            let lines = renderLines(items, detach: detach)
+            #expect(topLevelRowIDs(lines).contains(answer.id))
+            #expect(!foldContains(answer.id, in: lines))
+        }
+    }
+
+    @Test func multipartOwnerInputsStayInOneExchangeAcrossTaggedOrder() throws {
+        let variants: [(String, [Item])] = [
+            ("tagged text then image", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerImage(1, id: "u1#1", clientMessageID: "owner-1"),
+                ownerImage(1, id: "u1#2", clientMessageID: "owner-1"),
+            ]),
+            ("image then tagged text", [
+                ownerImage(1, id: "u1#0"),
+                ownerInput(1, id: "u1#1", clientMessageID: "owner-1"),
+            ]),
+            ("untagged text parts", [
+                ownerInput(1, "First question", id: "u1#0"),
+                ownerInput(1, "Second part", id: "u1#1"),
+            ]),
+        ]
+
+        for (name, ownerItems) in variants {
+            let use = toolUse(2, "Read", id: "read-2")
+            let result = toolResult(3, of: use)
+            let supervision = supervisionInput(4)
+            let answer = ownerAnswer(5)
+            let items = ownerItems + [use, result, supervision, answer]
+
+            let built = turns(items)
+            #expect(built.count == 1, "\(name): one owner exchange")
+            #expect(built.first?.continued == [supervision.id], "\(name): supervision continues it")
+            let lines = renderLines(items, detach: true)
+            #expect(topLevelRowIDs(lines).contains(answer.id), "\(name): answer stays visible")
+            #expect(!foldContains(answer.id, in: lines), "\(name): answer is not folded")
+        }
+    }
+
+    @Test func incompatibleOwnerRecordsStartSeparateExchanges() throws {
+        let variants: [(String, [Item])] = [
+            ("different client message ids", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerInput(1, "Second send", id: "u1#1", clientMessageID: "owner-2"),
+            ]),
+            ("different entry prefixes", [
+                ownerInput(1, id: "entry-a#0", clientMessageID: "owner-1"),
+                ownerImage(1, id: "entry-b#0", clientMessageID: "owner-1"),
+            ]),
+            ("different sequence numbers", [
+                ownerInput(1, id: "u1#0"),
+                ownerInput(2, "Second send", id: "u1#1"),
+            ]),
+            ("tagged text followed by untagged text", [
+                ownerInput(1, id: "u1#0", clientMessageID: "owner-1"),
+                ownerInput(1, "Second send", id: "u1#1"),
+            ]),
+        ]
+
+        for (name, ownerItems) in variants {
+            let use = toolUse(3, "Read", id: "read-3")
+            let result = toolResult(4, of: use)
+            let supervision = supervisionInput(5)
+            let answer = ownerAnswer(6)
+            let items = ownerItems + [use, result, supervision, answer]
+
+            let built = turns(items)
+            #expect(built.count == 2, "\(name): distinct sends are separate turns")
+            #expect(built.last?.continued == [supervision.id],
+                    "\(name): the latest unanswered send owns the continuation")
+            let lines = renderLines(items, detach: true)
+            #expect(topLevelRowIDs(lines).contains(answer.id), "\(name): owner answer stays visible")
+        }
+    }
+
+    @Test func matchingProvenanceOnAdjacentTextPartsKeepsOneTurn() throws {
+        // Two text parts of one input record (same seq and entry prefix) carry the same non-empty source and have no
+        // client message id or distinguishing relay id. The server (read.go) and Android keep them in one group.
+        let parts = [
+            provenancedOwnerInput(1, id: "prov-1#0", text: "First quoted part"),
+            provenancedOwnerInput(1, id: "prov-1#1", text: "Second quoted part"),
+        ]
+        let built = turns(parts + supervisionTail())
+
+        #expect(built.count == 1, "matching provenance continuations are one owner exchange")
+        let ids = userInputIDs(try #require(built.first))
+        #expect(ids.starts(with: ["prov-1#0", "prov-1#1"]), "both text parts stay in the same turn")
+    }
+
+    @Test func provenanceBoundariesSplitOrAcceptAdjacentParts() throws {
+        let splitCases: [(String, [Item])] = [
+            ("different message sources", [
+                provenancedOwnerInput(1, id: "prov-1#0", conversationID: "side-1"),
+                provenancedOwnerInput(1, id: "prov-1#1", conversationID: "side-2"),
+            ]),
+            ("sourced text followed by unsourced text", [
+                provenancedOwnerInput(1, id: "prov-1#0"),
+                ownerInput(1, "Plain continuation", id: "prov-1#1"),
+            ]),
+        ]
+        for (name, parts) in splitCases {
+            let built = turns(parts + supervisionTail())
+            #expect(built.count == 2, "\(name): distinct provenance starts a separate turn")
+            let first = userInputIDs(try #require(built.first))
+            let last = userInputIDs(try #require(built.last))
+            #expect(first.contains("prov-1#0") && !first.contains("prov-1#1"),
+                    "\(name): first part opens the earlier turn")
+            #expect(last.contains("prov-1#1"), "\(name): second part opens the later turn")
+        }
+
+        // A sourced text part may still be continued by a source-less image: only the tagged/untagged text boundary
+        // rejects an extra text send, matching the server's image-only fallback.
+        let imageParts = [
+            provenancedOwnerInput(1, id: "prov-1#0"),
+            ownerImage(1, id: "prov-1#1"),
+        ]
+        let imageTurns = turns(imageParts + supervisionTail())
+        #expect(imageTurns.count == 1, "sourced text followed by an unsourced image stays in one turn")
+        let imageIDs = userInputIDs(try #require(imageTurns.first))
+        #expect(imageIDs.starts(with: ["prov-1#0", "prov-1#1"]), "text and image parts share the turn")
+    }
+
+    @Test func pureSupervisionRoundKeepsItsExistingFold() throws {
+        let supervision = supervisionInput(1)
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let progress = narration(4)
+
+        let lines = renderLines([supervision, use, result, progress])
+        #expect(supervisionRoundIDs(lines) == ["sv-\(supervision.id)"])
+        #expect(foldContains(progress.id, in: lines))
+        #expect(!topLevelRowIDs(lines).contains(progress.id))
+    }
+
+    @Test func supervisionAfterAnOwnerAnswerStartsANewFoldedRound() throws {
+        let owner = ownerInput(1)
+        let answer = ownerAnswer(2, id: "answer-2#0")
+        let supervision = supervisionInput(3)
+        let use = toolUse(4, "Read", id: "read-4")
+        let result = toolResult(5, of: use)
+        let progress = narration(6)
+
+        let items = [owner, answer, supervision, use, result, progress]
+        #expect(turns(items).count == 2)
+        let lines = renderLines(items)
+        #expect(topLevelRowIDs(lines).contains(owner.id))
+        #expect(topLevelRowIDs(lines).contains(answer.id))
+        #expect(supervisionRoundIDs(lines) == ["sv-\(supervision.id)"])
+        #expect(foldContains(progress.id, in: lines))
+    }
+
+    @Test func formalSupervisionReplyFoldsOnlyWhenBackgroundIsDetached() throws {
+        let supervision = supervisionInput(1)
+        let use = toolUse(2, "Read", id: "read-2")
+        let result = toolResult(3, of: use)
+        let answer = ownerAnswer(4, id: "answer-4#0")
+        let items = [supervision, use, result, answer]
+
+        let timeline = renderLines(items)
+        #expect(topLevelRowIDs(timeline).contains(answer.id))
+        #expect(supervisionRoundIDs(timeline).isEmpty)
+
+        let detached = renderLines(items, detach: true)
+        #expect(supervisionRoundIDs(detached) == ["sv-\(supervision.id)"])
+        #expect(foldContains(answer.id, in: detached))
     }
 
     // MARK: 3. Lazy expansion, session-memory cache and continuous history cache
@@ -844,6 +1129,111 @@ struct Phase4ABackgroundFoldTests {
         while store.isRebuilding || !store.backlogBuilt, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         let spoken = turns.take(from: store, foldBackground: true, foldRelay: false, needsAttention: false)
         #expect(spoken?.id == answer.id)
+    }
+
+    @Test func cachedSnapshotStaysVisibleOfflineAndReplacesWholePageWhenFoldModeChanges() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "timeline-offline-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let oldFold = backgroundFold(10, through: 13, rounds: 1, categories: [FoldCategoryCount(kind: "patrol", count: 1)])
+        let ownerPrompt = item(14, role: "user", text: "Owner prompt")
+        let ownerReply = item(15, text: "Owner reply")
+        ChatCache.save(key, items: [oldFold, ownerPrompt, ownerReply], hasMore: true, history: "h1", covered: 15, in: folder)
+
+        let hub = FakeHub()
+        hub.on("GET", path) { _ in throw URLError(.notConnectedToInternet) }
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) })
+        model.forgetRestoredForTests()
+        model.apiForTests = hub.client
+
+        // Cold start restores the cached snapshot immediately and keeps it visible when offline.
+        let store = model.chat(key)
+        #expect(store.items.map(\.id) == [oldFold.id, ownerPrompt.id, ownerReply.id])
+        await model.loadInitial(key)
+        #expect(store.items.map(\.id) == [oldFold.id, ownerPrompt.id, ownerReply.id])
+
+        // When the first network page arrives with a new fold grouping, reload replaces the page wholesale without
+        // mixing the old background fold placeholder and the new grouping.
+        let newGroupingPage = """
+        {"items":[
+          {"id":"s10#0","seq":10,"role":"user","kind":"text","text":"Patrol prompt"},
+          {"id":"s11#0","seq":11,"role":"assistant","kind":"text","text":"Patrol reply"},
+          {"id":"s14#0","seq":14,"role":"user","kind":"text","text":"Owner prompt"},
+          {"id":"s15#0","seq":15,"role":"assistant","kind":"text","text":"Owner reply"}
+        ],"has_more":true,"history":"h1","to_seq":15,
+         "timeline_entries":[
+           {"id":"tx:10","class_id":"patrol_followup","eligibility":"movable","anchor":{"source_kind":"transcript","seq":10,"through_seq":11}}
+         ]}
+        """
+        hub.on("GET", path, json: newGroupingPage)
+        await model.reload(key)
+        #expect(store.items.map(\.id) == ["s10#0", "s11#0", "s14#0", "s15#0"])
+        #expect(!store.items.contains { $0.id == oldFold.id })
+        #expect(store.timelineEntries.map(\.id) == [TimelineEntryID("tx:10")])
+
+        // Going offline again during a later fold reload still preserves the existing snapshot instead of blanking out.
+        hub.on("GET", path) { _ in throw URLError(.notConnectedToInternet) }
+        await model.reload(key)
+        #expect(store.items.map(\.id) == ["s10#0", "s11#0", "s14#0", "s15#0"])
+        #expect(store.timelineEntries.map(\.id) == [TimelineEntryID("tx:10")])
+    }
+
+    @Test func viewingBranchHistoryDoesNotReloadOrDropOlderPagesWhileRealPolicyChangeReloads() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "timeline-branch-" + UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+
+        let policyA = try #require(UIPlacementTimelinePolicy.resolve(bucket: UIPlacementTimelineBucket(
+            scope: UIPlacementScope("ios:compact"),
+            entries: [UIPlacementTimelineEntry(classId: .patrolFollowup, position: .inside)],
+            initialDisclosure: .collapsed, grouping: .sameClass
+        )))
+        let policyB = try #require(UIPlacementTimelinePolicy.resolve(bucket: UIPlacementTimelineBucket(
+            scope: UIPlacementScope("ios:compact"),
+            entries: [UIPlacementTimelineEntry(classId: .patrolFollowup, position: .outside)],
+            initialDisclosure: .collapsed, grouping: .sameClass
+        )))
+
+        let hub = FakeHub()
+        hub.on("GET", path, json: #"{"items":[{"id":"s14#0","seq":14,"role":"user","kind":"text","text":"Latest"},{"id":"s15#0","seq":15,"role":"assistant","kind":"text","text":"Reply"}],"has_more":true,"history":"h1","to_seq":15}"#)
+        let model = AppModel(stateFolder: folder, readHubRegistry: { .registry(HubRegistry()) })
+        model.forgetRestoredForTests()
+        model.apiForTests = hub.client
+        let store = model.chat(key)
+        await model.loadInitial(key)
+        // Load an older page so we can verify opening/closing branch history does not drop it.
+        store.prepend([item(1, role: "user", text: "Older question"), item(2, text: "Older answer")], hasMore: false)
+        #expect(store.items.map(\.id) == ["s1#0", "s2#0", "s14#0", "s15#0"])
+        let requestsAfterLoad = hub.sent("GET", path).count
+
+        // Opening and closing branch history suppresses folding at render time only without changing the reload fingerprint.
+        var lastFingerprint = ChatView.timelineReloadFingerprint(assistant: true, backgroundActivity: false,
+                                                                 viewingBranchHistory: false, policy: policyA)
+        func step(viewingBranchHistory: Bool, policy: UIPlacementTimelinePolicy?) async -> UIPlacementTimelinePolicy? {
+            let nextFingerprint = ChatView.timelineReloadFingerprint(assistant: true, backgroundActivity: false,
+                                                                     viewingBranchHistory: viewingBranchHistory,
+                                                                     policy: policy)
+            if nextFingerprint != lastFingerprint {
+                lastFingerprint = nextFingerprint
+                await model.reload(key)
+            }
+            return ChatView.timelineRenderedPolicy(assistant: true, backgroundActivity: false,
+                                                   viewingBranchHistory: viewingBranchHistory, policy: policy)
+        }
+
+        let whileViewingBranch = await step(viewingBranchHistory: true, policy: policyA)
+        #expect(whileViewingBranch == nil)
+        #expect(hub.sent("GET", path).count == requestsAfterLoad)
+        #expect(store.items.map(\.id) == ["s1#0", "s2#0", "s14#0", "s15#0"])
+
+        let afterClosingBranch = await step(viewingBranchHistory: false, policy: policyA)
+        #expect(afterClosingBranch == policyA)
+        #expect(hub.sent("GET", path).count == requestsAfterLoad)
+        #expect(store.items.map(\.id) == ["s1#0", "s2#0", "s14#0", "s15#0"])
+
+        // When the server timeline policy genuinely changes, reload DOES fire.
+        let afterPolicyChange = await step(viewingBranchHistory: false, policy: policyB)
+        #expect(afterPolicyChange == policyB)
+        #expect(hub.sent("GET", path).count == requestsAfterLoad + 1)
     }
 
 }

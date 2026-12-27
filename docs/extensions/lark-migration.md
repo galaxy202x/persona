@@ -111,6 +111,142 @@ Sending images and files is tracked separately in #410 and extends the existing 
 Differences such as encrypted messages and cached scrolling are verified separately later, each in its own issue.
 Claude / Codex, host connections and the terminal keep using the Persona architecture.
 
+## Moving to a standalone extension
+
+This is the plan for moving the built-in Lark module out into an extension of its own (#38391). The takeover is not
+built. Today `server/extensions/lark` holds a candidate that starts, says it is not enabled, and does nothing else.
+File owners and steps are in the [migration inventory](lark-migration-inventory.md).
+
+### What is decided
+
+- Lark becomes its own extension. It does not merge into larkx, which signs in to the web client with a different
+  identity and credentials, or into feishu-bots.
+- The lark-cli command gate stays on each computer. The extension never approves its own commands.
+- Meetings get no new public interface. Questions with buttons are separate work. The switch waits until both have an
+  equivalent for the extension, and until the owner approves it.
+- Data stays where it is. Only the process that writes it changes, and there is one writer at a time.
+
+### Where the candidate lives
+
+It lives in `server/extensions/lark`, beside the rules it shares with the module. Merging a change under the top-level
+`extensions/` publishes it to the marketplace, so nothing goes there before the switch.
+`scripts/test/test_lark_candidate_unpublished.py` checks this.
+
+The host does not register the candidate either, so it is not in the extension list and `personad lark` does not exist.
+`TestLarkCandidateIsNotRegistered` holds this until the takeover.
+
+### What registering it does
+
+Recording registered its candidate early and switched off. Doing the same for `lark` has two effects. Both were seen by
+registering it in a test of the extension manager.
+
+| Effect | At the switch | If it fails |
+| --- | --- | --- |
+| **New install**: the extension list gains a switched-off **Lark** that the owner can turn on. | Ask the owner first. Register the candidate only in the release that contains the whole takeover, so the entry works when it appears. | Remove the registration. An entry nobody changed has no saved row, so nothing is left behind. The built-in never stopped. |
+| **Another extension already installed as `lark`**: after the upgrade it is taken for an identity conflict and switched off. | Register with a module hold, as GitHub and Mail do. The installed extension then keeps its slot, settings and data, and keeps running. Lark stays on the built-in, and the owner is told why. The switch is offered only after they remove that extension. | Remove the registration. Startup marks the conflict in memory and does not rewrite the saved row, so the extension loads as before. Never suggest an uninstall that deletes its data. |
+
+Before the switch, test the second row with a package installed before the upgrade, as
+`TestStandardBuiltinKeepsPreexistingMarketInstall` does for GitHub and Mail.
+
+An alternative is a general "candidate" mark in the host's registration: the program is known but not listed and does not
+hold its ID. It would allow registering earlier, but it adds a mechanism to the core. This is not decided, and nothing
+here depends on it.
+
+### Who takes over each ID
+
+The new extension's own ID is `lark`. A same-ID package from the official marketplace can then replace it and roll back
+([Moving a built-in provider](extensions.md#moving-a-built-in-provider-to-the-official-marketplace)).
+
+| ID | Held today by | At the switch | On rollback |
+| --- | --- | --- | --- |
+| Extension `lark` | Nobody in this repository. An owner may have installed another package under it. | Register it as described above. The switch is refused while another package holds the ID. | The slot returns to the built-in with the same settings. |
+| Channel `feishu` | The hub. `channel.Reserved` refuses it to every extension. | Keep it reserved. The host lets only the verified successor of the built-in serve it, as `HostManagedTool` does for reserved tool names. | The host serves it again. Conversations, bindings and `feishu-` message IDs never changed. |
+| API prefix `lark` | The hub for `GET /api/v1/lark/raw/documents/read`, or larkx when it runs. larkx also holds the API contribution ID `lark`. | Do not claim it. The host keeps the document route and calls the active implementation. | Nothing to undo. |
+| Connector `larkcli` | The hub. Extensions cannot take it. | Make it transferable, but only to the verified successor. The hub's connector leaves the registry first, and the Inbox source, mutes and archive names stay the same. | `restoreOwnConnector` puts the hub's connector back. |
+| Connector `larksync` | The hub. Extensions cannot take it. | As `larkcli`, and only after the running sync has committed or stopped. | As `larkcli`. The next run starts from the last committed cursor. |
+| Connector `feishu` | feishu-sidebar | Never claim it. | Nothing to undo. |
+| Connector `lark` | A Lark gateway extension, when one is installed | Never claim it. | Nothing to undo. |
+
+Adding `larkcli` and `larksync` to `MigratableConnectors` is not enough, because that list lets any extension take an ID.
+It also changes how the Inbox reads the source (`isMigrated`), so check that path before the switch.
+
+### Old addresses
+
+Released clients keep calling the addresses below, so they stay in the host. The host keeps sign-in checks, approvals and
+send receipts, then calls whichever implementation is active. If that one is unavailable, it answers 503 and does not
+fall back to the other.
+
+- `/api/v1/bots/feishu` and everything under it, including `sync`
+- `/api/v1/meetings/lark/…`
+- `/api/v1/assistant/feishu/…`
+- `/api/v1/settings/collab/lark`, which stays with round tables and does not move
+- `GET /api/v1/lark/raw/documents/read`
+
+Except for the document route, an extension cannot claim these through its `api` contribution: the hub and its manager
+keep the routes they already serve.
+
+### Installed beside larkx or feishu-sidebar
+
+- **larkx**: both can run. An API contribution ID can have one owner, even while that extension is off, so a second `lark`
+  would block one of the two installs. The prefix is not checked that way: with two claims, the extension whose ID sorts
+  first answers, so `lark` would silently take larkx's requests. Not claiming either avoids both. While larkx runs, it
+  serves `/api/v1/lark/…`, as it does today.
+- **feishu-sidebar**: both can run. It keeps the connector `feishu`. The channel `feishu` is a different extension point
+  and does not clash with it.
+- **feishu-bots** and **feishu-doc-comments**: neither shares an ID with the new extension.
+
+Two extensions may be signed in to the same chat. They have different identities and message records, so neither takes
+over the other's messages.
+
+### Data and credentials
+
+| Data | Where it stays | Rule |
+| --- | --- | --- |
+| Bot app, owner pairing, sync bindings | Host settings, sealed | The extension asks the host for a short-lived token. It never receives the app secret or a refresh token. |
+| Refresh tokens | `bots.feishu.sync.bindings` | Each refresh voids the old token, so a copy would sign the owner out. Only the host refreshes, under the binding's lock. |
+| Sync cursors, index and outbox | The `lark_sync_*` tables | One run commits all three in one transaction. |
+| lark-cli login | Each computer | Not moved. The extension never reads the login files. |
+| Chats, archive, Inbox items, mutes | Their current tables and names | Readable with either implementation, and with Lark switched off. |
+
+### Switching writers
+
+The host stores one choice, `built-in` or `extension`, with a generation number. This follows the recording writer switch
+(#39639). Every write carries the generation, and the host refuses an old one.
+
+1. Check the package, permissions, IDs and data version. Nothing has changed yet.
+2. Stop taking new work: bot messages, sends, sync runs and meeting joins. Refuse the switch while a meeting is live.
+3. Let running work finish. Record each send as sent, failed or unknown.
+4. Stop the old writer and confirm its bot connection is closed.
+5. Save the new choice and the next generation in one transaction.
+6. Start the new writer paused. Once it proves its identity and reads the saved state, let it take new work.
+
+A send with an unknown outcome is never sent again, by either writer. The new writer sees it as unknown and tells the
+owner, who can check the chat and decide.
+
+### When something fails
+
+| Failure | Result |
+| --- | --- |
+| Before step 5 | The old writer resumes. Its data and choice never changed. |
+| Work does not finish in time at step 3 | The switch is cancelled and the old writer resumes. |
+| The database does not confirm step 5 | Neither writer starts until the saved choice has been read back. |
+| The new writer does not start or stops later | Lark shows as unavailable. The old writer does not start by itself. The owner can retry or roll back. |
+| The owner rolls back | The same six steps in the other direction, with a new generation. |
+| Lark is switched off or the package is removed | No writer runs. History stays readable and the data is kept. |
+
+Rolling back works only while the built-in is still in the release and can read the data. Until the built-in is deleted,
+the extension must not write a format that the built-in cannot read.
+
+### Order of work
+
+1. Finish the steps in the inventory that take the module's logic out from behind the host's internal types.
+2. Give questions with buttons and meetings an equivalent.
+3. Build the handling of IDs, the old addresses and the writer choice above. Test the switch and the rollback on a copy of
+   real data.
+4. Ask the owner. Only then register the candidate, switched off, and publish the package.
+5. Switch, and keep the built-in for the rollback period.
+6. Delete the module, its registration and the writer choice. The IDs and the data stay.
+
 ## Verification
 
 - `LarkConversationsTests`: cache first, page window refresh, unread updates on the tail page and removal of chats you've left, concurrent refresh and load-more, page de-duplication and stopping on a repeated cursor, keeping the list offline and on cancel, credential isolation.

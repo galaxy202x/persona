@@ -3,11 +3,11 @@ package extmgr
 // builtin_program_registry.go is the Core side of the generic seam between built-in node programs and the optional
 // modules that provide them. The programID -> moduleID ownership table itself lives in the neutral builtinext
 // package (builtinext.RegisterBuiltinProgramModule / BuiltinProgramModule) so module composition roots can register
-// without importing extmgr; extmgr only reads it here. Core never names a concrete feature module id beyond the two
-// legacy defaults held by builtinext (extmgr/AGENTS.md "Must Not": never add extension-specific glue to Core).
+// without importing extmgr; extmgr only reads it here. Core never names a concrete feature module id beyond the
+// legacy imessage default held by builtinext (extmgr/AGENTS.md "Must Not": never add extension-specific glue to Core).
 //
 // switchedInfo uses builtinProgramModule to filter switched-off modules from node.info, and the per-node surface
-// gates (browser.go / computer.go) use the Manager methods below.
+// gates (browser.go / computer.go / iphone.go) use the Manager methods below.
 
 import (
 	"slices"

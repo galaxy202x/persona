@@ -79,6 +79,8 @@ test('ACP updates during rewind cannot start autonomous work or restore the old 
   const pending = rewind()
   try {
     await until('rewind updates delivered', () => node.last('runtime.sessions')?.sessions[0]?.title === 'Rewind in progress')
+    await assert.rejects(node.peer.call('session.send', { session_id: SESSION, text: 'Follow up' }),
+      { code: 'rewind_busy', data: { delivered: 'none', retryable: true } })
     assert.notEqual(node.last('runtime.sessions').sessions[0].status, 'working')
     assert.ok(!node.all('session.delta').some((delta) => delta.text === 'Stale reply.'))
   } finally {

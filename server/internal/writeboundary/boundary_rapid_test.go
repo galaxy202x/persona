@@ -549,7 +549,7 @@ func TestRapidCheckToolJSONFailClosed(t *testing.T) {
 	canonicalRoots := rapidOracleCanonicalRoots(f.home, roots)
 	enforce := New(ModeEnforce, f.home, roots)
 	confirm := New(ModeConfirm, f.home, roots)
-	fields := []string{"file_path", "filePath", "path", "notebook_path", "notebookPath", "absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile"}
+	fields := []string{"file_path", "filePath", "FilePath", "path", "Path", "notebook_path", "notebookPath", "NotebookPath", "absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile"}
 	collections := []string{"paths", "files", "edits", "changes"}
 	malformed := []struct {
 		name string

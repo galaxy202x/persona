@@ -15,7 +15,8 @@ import (
 // receiptSentStore is sentStore with the apps' operation receipts (client_ops) as db.DB keeps them.
 type receiptSentStore struct {
 	*sentStore
-	ops *clientOpsStore
+	ops          *clientOpsStore
+	beforeReopen func() // runs before a receipt is taken back
 }
 
 func newReceiptSentStore() *receiptSentStore {
@@ -46,6 +47,9 @@ func (s *receiptSentStore) ForgetClientOp(_ context.Context, id string) error {
 	return nil
 }
 func (s *receiptSentStore) ReopenClientOp(_ context.Context, id, state string) (bool, error) {
+	if s.beforeReopen != nil {
+		s.beforeReopen()
+	}
 	s.ops.mu.Lock()
 	defer s.ops.mu.Unlock()
 	op, ok := s.ops.ops[id]
@@ -81,10 +85,10 @@ func TestMessageReceiptDoesNotReopenUnknownOrDelivered(t *testing.T) {
 	store := newReceiptSentStore()
 	h := &Hub{store: store}
 	store.ops.ops["x"] = db.ClientOp{ID: "x", Kind: "message", State: "unknown"}
-	if h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "unknown"}) {
+	if _, ok := h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "unknown"}); ok {
 		t.Fatal("reopened a receipt with no recorded answer")
 	}
-	if h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "done", Result: json.RawMessage(`{"status":200,"body":"e30="}`)}) {
+	if _, ok := h.reopenMessageOp(&db.ClientOp{ID: "x", Kind: "message", State: "done", Result: json.RawMessage(`{"status":200,"body":"e30="}`)}); ok {
 		t.Fatal("reopened a delivered message")
 	}
 }

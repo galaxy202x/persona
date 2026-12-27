@@ -339,7 +339,7 @@ export struct SettingsDirectory {
     return listed.concat(LOCAL_SEARCH_ROUTES.filter((id:string)=>!listed.includes(id) && settingLabel(id,this.label).toLocaleLowerCase()===query));
   }
   private rows(group:string):string[] {
-    const screens=this.model.machines.some((machine:ResourceRow):boolean=>{
+    const screens=this.model.screenShareModuleAllowed() && this.model.machines.some((machine:ResourceRow):boolean=>{
       const data=machine.data();
       return ['computer','browser'].some((service:string):boolean=>{
         const capability=Wire.object(data,service);
@@ -665,7 +665,7 @@ export struct PhoneSettingsOptions {
   }
   build() {
     if (this.page === 'phone_agent_templates') {
-      PhoneAgentSettingsPage({ model: this.model, page: this.page, elevated: this.elevated, onTemplateApplied: () => this.onTemplateApplied() })
+      PhoneAgentSettingsPage({ model: this.model, page: this.page, elevated: this.elevated, onTemplateApplied: () => this.onTemplateApplied(), onOpenPage: (nextPage: string) => this.onOpen(nextPage) })
     } else List() {
       if (this.page === 'phone_agent_options') {
         PhoneDefaultPermissionSection({model:this.model,elevated:this.elevated,emptyInset:17.5})

@@ -29,7 +29,7 @@ func TestOmpLiveAttachesToHerdrAndRuntime(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", "")
 	n.hosts = herdrHosts(herdr.New()) // HERDR_SOCKET_PATH selects the explicitly isolated real server.
 	n.dir = filepath.Join(home, ".persona")
-	n.panes, n.panePIDs, n.modes, n.driving = map[string]string{}, map[string]panePID{}, map[string]sessionModes{}, map[string]bool{}
+	n.panePIDs, n.modes, n.driving = map[string]panePID{}, map[string]sessionModes{}, map[string]bool{}
 	n.files, n.metas, n.bgScans = map[string]*transcript.File{}, map[string]quickMeta{}, map[string]*bgScan{}
 	n.cdirs, n.codices = newClaudeDirs(), newCodexRegistry()
 	n.cdirs.scan = func() map[int]procEnv { return nil } // only the explicitly attached herdr, not unrelated processes

@@ -1,0 +1,7 @@
+{
+  "description": "Shrink-only baseline of os/exec.Command calls without a context in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Use exec.CommandContext(ctx, ...) instead.",
+  "files": {
+    "extensions/ats/node.go": 1,
+    "extensions/enkeep-memory/memprof_rusage_unix.go": 1
+  }
+}

@@ -47,6 +47,24 @@ func Entry(id string) string {
 		ELSE value->` + id + ` END`
 }
 
+// SelectedEntries reads a map by key ($1) and member IDs ($2) in one snapshot.
+// Expand a legacy document once: indexing it for each ID repeatedly detoasts
+// the whole value. Split maps can use the (setting_key, member) index.
+const SelectedEntries = `SELECT COALESCE((
+	SELECT CASE WHEN value = ` + marker + ` THEN
+		(SELECT jsonb_object_agg(member,payload) FROM setting_map_entries
+		 WHERE setting_key=$1 AND member = ANY($2::text[]))
+	WHEN cardinality($2::text[]) = 1 THEN
+		(SELECT jsonb_object_agg(($2::text[])[1],payload)
+		 FROM (SELECT settings.value->($2::text[])[1] AS payload OFFSET 0) one_member
+		 WHERE payload IS NOT NULL)
+	ELSE
+		(SELECT jsonb_object_agg(e.key,e.value)
+		 FROM jsonb_each(NULLIF(settings.value,'null'::jsonb)) e
+		 WHERE e.key IN (SELECT unnest($2::text[])))
+	END FROM settings WHERE key=$1
+), '{}'::jsonb)`
+
 // Put replaces a snapshot. Lock the parent before taking the statement snapshot
 // for the diff, so a writer that waited sees the preceding commit's children.
 // A negative expected revision is unconditional. Zero is insert-only.

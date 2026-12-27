@@ -81,10 +81,11 @@ func (v *Visitor) Visit(ctx context.Context, thread string) error {
 	if err := ctx.Err(); err != nil { // given up while it waited for the visits ahead of it
 		return err
 	}
-	if time.Since(v.refused) < refusedFor {
+	now := time.Now()
+	if withinCooldown(v.refused, now, refusedFor) {
 		return errRefused
 	}
-	if v.session != "" && time.Since(v.issued) > sessionFor {
+	if v.session != "" && sessionExpired(v.issued, now, sessionFor) {
 		v.drop(ctx)
 	}
 	err := v.visit(ctx, thread, seen)
@@ -96,6 +97,22 @@ func (v *Visitor) Visit(ctx context.Context, thread string) error {
 		}
 	}
 	return err
+}
+
+func withinCooldown(since, now time.Time, window time.Duration) bool {
+	if since.IsZero() {
+		return false
+	}
+	elapsed := now.Sub(since)
+	return elapsed >= 0 && elapsed < window
+}
+
+func sessionExpired(issued, now time.Time, maxAge time.Duration) bool {
+	if issued.IsZero() {
+		return true
+	}
+	elapsed := now.Sub(issued)
+	return elapsed < 0 || elapsed > maxAge
 }
 
 // Close revokes the session the Visitor visits with. No visit is sent after it.
@@ -114,7 +131,7 @@ func (v *Visitor) Close() {
 // drop revokes the session, if there is one and it still lasts, and forgets it. With mu held.
 func (v *Visitor) drop(ctx context.Context) {
 	if v.session != "" && time.Since(v.issued) < sessionLasts {
-		if err := revoke(ctx, v.run, v.session); err != nil {
+		if err := revoke(ctx, v.run, v.session); err != nil && v.logf != nil {
 			v.logf("t3code bridge: revoking the session it tells T3 Code what was seen with: %v", err)
 		}
 	}
@@ -196,14 +213,27 @@ func answered(raw []byte, request string) (done bool, err error) {
 		case m.Exit.Tag == "Success":
 			return true, nil
 		default:
-			cause := string(m.Exit.Cause)
-			if len(cause) > 300 {
-				cause = cause[:300] + "…"
-			}
+			cause := truncateUTF8(string(m.Exit.Cause), 300)
 			return true, fmt.Errorf("T3 Code did not take the visit: %s", cause)
 		}
 	}
 	return false, nil
+}
+
+// truncateUTF8 cuts s to at most maxBytes bytes without splitting a multi-byte
+// UTF-8 rune, appending "…" when truncated.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := 0
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		cut = i
+	}
+	return s[:cut] + "…"
 }
 
 // commandID is a new id for a command, a UUID as T3 Code's clients give theirs.

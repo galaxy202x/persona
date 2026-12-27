@@ -2,11 +2,13 @@ package agents
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
+	"slices"
 
 	"golang.org/x/image/bmp"
 )
@@ -30,7 +32,11 @@ func looksLikeICO(data []byte) bool {
 	return len(data) >= 6 && data[0] == 0 && data[1] == 0 && data[2] == 1 && data[3] == 0 && (data[4] != 0 || data[5] != 0)
 }
 
-// icoToPNG answers the largest frame of an .ico file as PNG bytes.
+var pngSignature = []byte("\x89PNG\r\n\x1a\n")
+
+// icoToPNG answers the best valid frame of an .ico file as PNG bytes, preferring larger
+// dimensions and higher bit depth and falling back to smaller valid frames if a larger
+// frame is corrupt or unsupported.
 func icoToPNG(data []byte) ([]byte, error) {
 	if !looksLikeICO(data) {
 		return nil, errICO
@@ -39,9 +45,20 @@ func icoToPNG(data []byte) ([]byte, error) {
 	if len(data) < 6+16*count {
 		return nil, errICO
 	}
-	best, bestArea := -1, -1
+	type candidate struct {
+		area  int
+		bpp   int
+		frame []byte
+	}
+	candidates := make([]candidate, 0, count)
 	for i := range count {
 		e := data[6+16*i:]
+		size := uint64(binary.LittleEndian.Uint32(e[8:12]))
+		off := uint64(binary.LittleEndian.Uint32(e[12:16]))
+		if size == 0 || off > uint64(len(data)) || size > uint64(len(data))-off {
+			continue
+		}
+		frame := data[off : off+size]
 		w, h := int(e[0]), int(e[1])
 		if w == 0 {
 			w = 256
@@ -49,29 +66,44 @@ func icoToPNG(data []byte) ([]byte, error) {
 		if h == 0 {
 			h = 256
 		}
-		if w*h > bestArea {
-			best, bestArea = i, w*h
+		bpp := int(binary.LittleEndian.Uint16(e[6:8]))
+		if bpp == 0 {
+			if bytes.HasPrefix(frame, pngSignature) {
+				bpp = 32
+			} else if len(frame) >= 40 {
+				bpp = int(binary.LittleEndian.Uint16(frame[14:16]))
+			}
 		}
+		candidates = append(candidates, candidate{area: w * h, bpp: bpp, frame: frame})
 	}
-	e := data[6+16*best:]
-	size := uint64(binary.LittleEndian.Uint32(e[8:12]))
-	off := uint64(binary.LittleEndian.Uint32(e[12:16]))
-	if size == 0 || off > uint64(len(data)) || size > uint64(len(data))-off {
-		return nil, errICO
+	slices.SortStableFunc(candidates, func(a, b candidate) int {
+		if c := cmp.Compare(b.area, a.area); c != 0 {
+			return c
+		}
+		return cmp.Compare(b.bpp, a.bpp)
+	})
+	for _, cand := range candidates {
+		if bytes.HasPrefix(cand.frame, pngSignature) {
+			cfg, err := png.DecodeConfig(bytes.NewReader(cand.frame))
+			if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > 1024 || cfg.Height > 1024 {
+				continue
+			}
+			if _, err := png.Decode(bytes.NewReader(cand.frame)); err != nil {
+				continue
+			}
+			return cand.frame, nil
+		}
+		img, err := decodeICODIB(cand.frame)
+		if err != nil {
+			continue
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, img); err != nil {
+			continue
+		}
+		return buf.Bytes(), nil
 	}
-	frame := data[off : off+size]
-	if bytes.HasPrefix(frame, []byte("\x89PNG\r\n\x1a\n")) {
-		return frame, nil
-	}
-	img, err := decodeICODIB(frame)
-	if err != nil {
-		return nil, err
-	}
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return nil, errICO
 }
 
 // decodeICODIB decodes one DIB frame: a BITMAPINFOHEADER whose height counts the XOR image and the AND mask together.
@@ -79,12 +111,17 @@ func decodeICODIB(dib []byte) (image.Image, error) {
 	if len(dib) < 40 {
 		return nil, errICO
 	}
-	hdr := int(binary.LittleEndian.Uint32(dib[0:4]))
+	rawHdr := binary.LittleEndian.Uint32(dib[0:4])
 	w := int(int32(binary.LittleEndian.Uint32(dib[4:8])))
-	h := int(int32(binary.LittleEndian.Uint32(dib[8:12]))) / 2
+	rawH := int(int32(binary.LittleEndian.Uint32(dib[8:12])))
 	bpp := int(binary.LittleEndian.Uint16(dib[14:16]))
 	compression := binary.LittleEndian.Uint32(dib[16:20])
-	if hdr < 40 || hdr > len(dib) || w <= 0 || h <= 0 || w > 1024 || h > 1024 || compression != 0 {
+	if rawHdr < 40 || uint64(rawHdr) > uint64(len(dib)) || w <= 0 || rawH <= 0 || rawH%2 != 0 || compression != 0 {
+		return nil, errICO
+	}
+	hdr := int(rawHdr)
+	h := rawH / 2
+	if w > 1024 || h > 1024 {
 		return nil, errICO
 	}
 	if bpp != 24 && bpp != 32 {

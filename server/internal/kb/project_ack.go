@@ -119,7 +119,7 @@ func (s *Store) advanceProjectSummaryCoverage(slug string, through int64, expect
 		return false, errors.New("ack_timeline_through requires a locked project summary")
 	}
 	record := project.FieldCoverage["summary"]
-	timeline, err := os.Open(s.path(KindProject, slug, "log.md"))
+	timeline, info, err := openRegularFileStrict(s.path(KindProject, slug, "log.md"))
 	if errors.Is(err, os.ErrNotExist) {
 		return false, errors.New("project has no timeline to acknowledge")
 	}
@@ -127,10 +127,6 @@ func (s *Store) advanceProjectSummaryCoverage(slug string, through int64, expect
 		return false, err
 	}
 	defer timeline.Close()
-	info, err := timeline.Stat()
-	if err != nil {
-		return false, err
-	}
 	size := info.Size()
 	if through > size {
 		return false, fmt.Errorf("ack_timeline_through %d is outside the project timeline; reread the latest project timeline", through)

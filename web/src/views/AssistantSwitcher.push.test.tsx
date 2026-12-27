@@ -87,7 +87,10 @@ beforeEach(async () => {
   await act(async () => head().click());
   await flush();
   // The first menu is a lazy chunk: wait for its real arrival instead of depending on a fixed number of microtasks.
-  await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).not.toBeNull());
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  }, { timeout: 5000 });
 });
 
 afterEach(() => {

@@ -33,7 +33,7 @@ func (d *DB) ClaimReaction(ctx context.Context, mode, m, s string, owner bool) (
  LEFT JOIN logical_conversations c USING(machine_id,session_id)
  LEFT JOIN conversation_histories h USING(machine_id,session_id)
  LEFT JOIN assistant_message_reactions a ON a.machine_id=p.machine_id AND a.session_id=p.session_id AND a.item_id=p.item_id AND a.actor='assistant'
- WHERE p.not_before<=now() AND (p.claim_until IS NULL OR p.claim_until<=now()) AND coalesce(c.history,h.history)=r.history AND c.deleted_at IS NULL
+ WHERE p.not_before<=now() AND (p.claim_until IS NULL OR p.claim_until<=now()) AND r.history<>'' AND coalesce(c.history,h.history)=r.history AND c.deleted_at IS NULL
  AND ($1='' OR p.machine_id=$1) AND ($2='' OR p.session_id=$2)
  AND CASE $3::text WHEN 'auto' THEN NOT $4::boolean WHEN 'context_only' THEN $4
  WHEN 'negative_only' THEN (r.reaction_key IN ('no','minus1','thumbs_down'))<>$4 ELSE false END

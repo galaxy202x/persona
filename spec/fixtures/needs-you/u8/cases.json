@@ -1,0 +1,3969 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "supervised_failed_start_suppressed",
+      "description": "A supervised failed start is the supervisor's to retry: it is suppressed on every owner-attention surface and counts nowhere.",
+      "contract": [
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SUPPRESSED-ZERO",
+        "U8-SINGLE-SOURCE",
+        "U8-CONVERGENCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "phase",
+          "value": "supervisor_held"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_supervision"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/todo/projection/view.go:362",
+        "web/src/lib/conversation-subtask-status.ts:503",
+        "web/src/lib/conversation-subtask-status.ts:506"
+      ],
+      "known_differences": [
+        {
+          "client": "web",
+          "decision": "U8-P1-1-STALE-TREE",
+          "why": "Web keeps a supervised closed failed start from the stale direction tree because suppression only removes named rows while the tree count still includes the anonymous remainder.",
+          "source": [
+            "web/src/lib/conversation-subtask-status.ts:488",
+            "web/src/lib/conversation-subtask-status.ts:787",
+            "web/src/lib/conversation-subtask-status.ts:792",
+            "web/src/lib/conversation-subtask-status.ts:928",
+            "server/internal/assistant/todo/projection/view.go:362"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.section_header": 2
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U8-P1-3-NATIVE-SUPERVISED",
+          "why": "Android counts supervised failures and interruptions because waits does not check supervision.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:321",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:322"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "supervisor_held",
+            "client_view": "supervisor_held",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_supervision": {
+            "requests": {
+              "r1": {
+                "phase": "supervisor_held",
+                "client_view": "supervisor_held",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "supervised_interruption_handoff_suppressed",
+      "description": "A supervised interruption handed to the supervisor stays suppressed on owner surfaces and is never resurrected by a stale read.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-CONVERGENCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "local_action",
+          "request": "r1",
+          "action": "supervisor_handoff",
+          "checkpoint": "after_handoff"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:503",
+        "web/src/lib/conversation-subtask-status.ts:506",
+        "server/internal/assistant/todo/projection/view.go:407"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U8-P1-3-NATIVE-SUPERVISED",
+          "why": "Apple counts supervised interruptions in its Needs You decision path.",
+          "source": [
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:428"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U8-P1-3-NATIVE-SUPERVISED",
+          "why": "Android counts supervised interruptions in its Needs You decision path.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:322"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-3-NATIVE-SUPERVISED",
+          "why": "Harmony counts supervised interruptions in its Needs You decision path.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "supervisor_held",
+            "client_view": "supervisor_held",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_handoff": {
+            "requests": {
+              "r1": {
+                "phase": "supervisor_held",
+                "client_view": "supervisor_held",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "unsupervised_failed_start_counted",
+      "description": "An unsupervised failed start stays actionable for the owner and is counted exactly once on its owning surface.",
+      "contract": [
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE",
+        "U8-CONVERGENCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/todo/projection/view.go:369",
+        "web/src/lib/conversation-subtask-status.ts:490",
+        "docs/protocol/counts.md:190"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "superseded_replacement_suppressed",
+      "description": "A superseded request counts nowhere while the replacement active request is counted once on its own surface.",
+      "contract": [
+        "U8-CONSERVATION",
+        "U8-SUPPRESSED-ZERO",
+        "U8-EXCLUSIVITY"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "phase",
+          "value": "superseded"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_supersede"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:484",
+        "web/src/lib/conversation-subtask-status.ts:792",
+        "server/internal/assistant/direction_tree.go:1281"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "superseded",
+            "client_view": "superseded",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_supersede": {
+            "requests": {
+              "r1": {
+                "phase": "superseded",
+                "client_view": "superseded",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "cardless_pipeline_owner_action_dock_view",
+      "description": "A cardless role_pipeline owner_action_required request is counted once on its owning surface; the pipeline dock is a view of the same slot, never additive.",
+      "contract": [
+        "U8-PIPELINE-ONCE",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": true,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/task/projection/summary.go:362",
+        "server/internal/assistant/todo_projection.go:143",
+        "web/src/views/assistant/Tasks.tsx:746"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U8-P1-2-DIRECTION-TREE",
+          "why": "The server folds cardless role_pipeline owner_action_required into Core TaskSummary but the direction tree reads only the todo view's NeedsYou section.",
+          "source": [
+            "server/internal/assistant/task/projection/summary.go:362",
+            "server/internal/assistant/todo_projection.go:143",
+            "server/internal/assistant/todo_v2_projection_adapters.go:19",
+            "server/internal/assistant/direction_tree.go:1281"
+          ],
+          "replace": {
+            "surface_totals.section_header": 1
+          }
+        },
+        {
+          "client": "web",
+          "decision": "U8-P1-2-WEB-DOCK-ONLY",
+          "why": "Web counts the cardless pipeline only in the pipeline dock, not in the needs-you tray surface.",
+          "source": [
+            "web/src/views/assistant/Tasks.tsx:746",
+            "web/src/views/assistant/Tasks.tsx:772",
+            "web/src/views/assistant/Tasks.tsx:793",
+            "web/src/views/assistant/role-pipeline-open.ts:43"
+          ],
+          "replace": {
+            "requests.r1.counts.main_tray": 0,
+            "requests.r1.counts.dock": 1
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P1-2-APPLE-IGNORES-PIPELINE",
+          "why": "Apple's Needs You counting ignores role_pipeline owner_action_required.",
+          "source": [
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:427",
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:432",
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:433"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.main_tray": 0
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U8-P1-2-ANDROID-IGNORES-PIPELINE",
+          "why": "Android's Needs You counting ignores role_pipeline owner_action_required.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:321",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:323",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:330"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.main_tray": 0
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-2-HARMONY-IGNORES-PIPELINE",
+          "why": "Harmony's Needs You counting ignores role_pipeline owner_action_required.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:338",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:349"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.main_tray": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "cardless_pipeline_owns_dock_slot",
+      "description": "When the pipeline dock is the owning surface of a cardless request, the dock counts once and no scope surface adds a second count.",
+      "contract": [
+        "U8-PIPELINE-ONCE",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "dock",
+            "cardless": true,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "web/src/views/assistant/role-pipeline-open.ts:43",
+        "server/internal/assistant/task/projection/summary.go:372"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U8-P1-2-DIRECTION-TREE",
+          "why": "The server direction tree does not count the cardless role_pipeline owner action.",
+          "source": [
+            "server/internal/assistant/direction_tree.go:1281",
+            "server/internal/assistant/todo_v2_projection_adapters.go:19",
+            "server/internal/assistant/task/projection/summary.go:362"
+          ],
+          "replace": {
+            "surface_totals.section_header": 1
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P1-2-APPLE-IGNORES-PIPELINE",
+          "why": "Apple ignores role_pipeline owner_action_required.",
+          "source": [
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:427"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.dock": 0
+          }
+        },
+        {
+          "client": "android",
+          "decision": "U8-P1-2-ANDROID-IGNORES-PIPELINE",
+          "why": "Android ignores role_pipeline owner_action_required.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:321"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.dock": 0
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-2-HARMONY-IGNORES-PIPELINE",
+          "why": "Harmony ignores role_pipeline owner_action_required.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344"
+          ],
+          "replace": {
+            "requests.r1.total_count": 0,
+            "surface_totals.dock": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 1
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 1,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 1,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "parent_waiting_child_action_once",
+      "description": "A visible waiting parent carries its child's action: the parent counts once and the child is listed and counted nowhere of its own.",
+      "contract": [
+        "U8-PARENT-CHILD-ONCE",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "rollup_action",
+          "action": "attach"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_attach"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/tray/entries.go:210",
+        "server/internal/assistant/tray/entries.go:540",
+        "web/src/lib/assistant-entries.ts:360",
+        "web/src/lib/conversation-subtask-status.ts:743"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P1-5-ANDROID-DOUBLE-COUNT",
+          "why": "Android's TrayNeedsYou count adds asking, own, plans, deciding and drafts without a visibleWaitingParent carrier, so the parent and child both count.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/TrayNeedsYou.kt:126"
+          ],
+          "replace": {
+            "requests.r2.total_count": 1,
+            "surface_totals.d1_tree": 1
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P1-5-APPLE-NO-CARRIER",
+          "why": "Apple has no visibleWaitingParent carrier, so a carried child is counted beside its parent.",
+          "source": [
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:427",
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:432",
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:438"
+          ],
+          "replace": {
+            "requests.r2.total_count": 1
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-5-HARMONY-NO-CARRIER",
+          "why": "Harmony has no visibleWaitingParent carrier, so a carried child is counted beside its parent.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:349"
+          ],
+          "replace": {
+            "requests.r2.total_count": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 0,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_attach": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "parent_parked_child_action_visible",
+      "description": "A parked parent counts nowhere and the child's action is counted once on its own surface.",
+      "contract": [
+        "U8-PARENT-CHILD-ONCE",
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONSERVATION"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "rollup_action",
+          "action": "attach"
+        },
+        {
+          "type": "rollup_action",
+          "action": "park_parent",
+          "checkpoint": "after_park"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/tray/entries.go:220",
+        "web/src/lib/assistant-entries.ts:363",
+        "web/src/lib/assistant-entries.ts:364"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P1-5-ANDROID-DOUBLE-COUNT",
+          "why": "Android's TrayNeedsYou count includes the parked parent beside the active child.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/TrayNeedsYou.kt:126"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P1-5-APPLE-NO-CARRIER",
+          "why": "Apple has no visibleWaitingParent carrier, so a parked parent's child action is not surfaced as its own row.",
+          "source": [
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:427",
+            "apple/Persona/Views/Assistant/Tasks/AssistantActionBar.swift:432"
+          ],
+          "replace": {
+            "requests.r2.total_count": 0
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-5-HARMONY-NO-CARRIER",
+          "why": "Harmony has no visibleWaitingParent carrier, so a parked parent's child action is not surfaced as its own row.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344"
+          ],
+          "replace": {
+            "requests.r2.total_count": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "parked",
+            "client_view": "parked",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_park": {
+            "requests": {
+              "r1": {
+                "phase": "parked",
+                "client_view": "parked",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "briefing_held_suppressed",
+      "description": "A briefing-held decision stays listed in the uncounted Needs you group and is not owner-attention counted until it is released.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-LISTED-NOT-COUNTED"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "phase",
+          "value": "briefing_held"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_briefing_hold"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:499",
+        "web/src/lib/conversation-subtask-status.ts:500",
+        "server/internal/assistant/todo/projection/view.go:640",
+        "docs/design/DESIGN_SYSTEM.md:1226",
+        "spec/fixtures/needs-you/README.md:23",
+        "docs/protocol/counts.md:152"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U8-P1-4-APPLE-RAW-TREE",
+          "why": "The Apple sidebar keeps the raw direction-tree count for briefing-held decisions instead of the listed-not-counted owner-attention rule.",
+          "source": [
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:422",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:432"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1,
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "briefing_held",
+            "client_view": "briefing_held",
+            "listed": true,
+            "listed_not_counted": true,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 2,
+          "listed_not_counted": 1,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_briefing_hold": {
+            "requests": {
+              "r1": {
+                "phase": "briefing_held",
+                "client_view": "briefing_held",
+                "total_count": 0,
+                "reported": 0,
+                "listed": true,
+                "listed_not_counted": true
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "can_wait_suppressed",
+      "description": "A Can wait decision stays listed at the foot of Needs you while being left out of the owner-attention count, matching docs/design/DESIGN_SYSTEM.md and docs/protocol/counts.md.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONSERVATION",
+        "U8-SINGLE-SOURCE",
+        "U8-LISTED-NOT-COUNTED"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "phase",
+          "value": "can_wait"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_can_wait"
+        }
+      ],
+      "source": [
+        "docs/protocol/counts.md:190",
+        "server/internal/assistant/todo/projection/list.go:364",
+        "server/internal/assistant/todo/projection/view.go:716",
+        "docs/design/DESIGN_SYSTEM.md:1314",
+        "docs/assistant/todo-status-sop.md:424",
+        "spec/fixtures/needs-you/README.md:7"
+      ],
+      "known_differences": [
+        {
+          "client": "server",
+          "decision": "U8-P1-4-SERVER-COUNTS-CAN-WAIT",
+          "why": "The to-do projection places a Can wait decision in the NeedsYou section and Counts adds every NeedsYou row as counted, while docs/design/DESIGN_SYSTEM.md and docs/protocol/counts.md keep it listed-not-counted and left out of the count.",
+          "source": [
+            "server/internal/assistant/todo/projection/view.go:716",
+            "server/internal/assistant/todo/projection/view.go:717",
+            "server/internal/assistant/todo/projection/list.go:364",
+            "server/internal/assistant/todo/projection/list.go:365",
+            "docs/protocol/counts.md:190"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1,
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P1-4-APPLE-RAW-TREE",
+          "why": "The Apple sidebar keeps the raw direction-tree count for Can wait decisions instead of the listed-not-counted rule.",
+          "source": [
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:422",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:432"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "can_wait",
+            "client_view": "can_wait",
+            "listed": true,
+            "listed_not_counted": true,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 2,
+          "listed_not_counted": 1,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_can_wait": {
+            "requests": {
+              "r1": {
+                "phase": "can_wait",
+                "client_view": "can_wait",
+                "total_count": 0,
+                "reported": 0,
+                "listed": true,
+                "listed_not_counted": true
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "dismissed_decision_suppressed",
+      "description": "A dismissed decision is suppressed on owner-attention surfaces and stays dismissed after the local action.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONVERGENCE",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "local_action",
+          "request": "r1",
+          "action": "dismiss",
+          "checkpoint": "after_dismiss"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:497",
+        "web/src/lib/conversation-subtask-status.ts:509",
+        "web/src/lib/conversation-subtask-status.ts:510"
+      ],
+      "known_differences": [
+        {
+          "client": "harmony",
+          "decision": "U8-P1-4-HARMONY-DISMISSED",
+          "why": "Harmony's decide path does not apply decisionDismissed, so a dismissed decision still counts.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:338",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "dismissed",
+            "client_view": "dismissed",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_dismiss": {
+            "requests": {
+              "r1": {
+                "phase": "dismissed",
+                "client_view": "dismissed",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "later_deferred_suppressed",
+      "description": "A decision deferred with Later is suppressed on owner-attention surfaces and never resurrected.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-CONVERGENCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "local_action",
+          "request": "r1",
+          "action": "later",
+          "checkpoint": "after_later"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:497",
+        "web/src/lib/conversation-subtask-status.ts:789"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P1-4-ANDROID-NO-DECISION-LATER",
+          "why": "Android's Needs You entry reads no decision_later, so a later-deferred decision stays counted.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:321",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:323",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:329",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:330"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P1-4-HARMONY-NO-DECISION-LATER",
+          "why": "Harmony's Needs You entry reads no decision_later, so a later-deferred decision stays counted.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:338",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:349"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "deferred",
+            "client_view": "deferred",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_later": {
+            "requests": {
+              "r1": {
+                "phase": "deferred",
+                "client_view": "deferred",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "stale_snapshot_generation_fenced",
+      "description": "A stale generation-0 snapshot delivered after a local dismiss at generation 1 is fenced and never resurrects the active count.",
+      "contract": [
+        "U8-CONVERGENCE",
+        "U8-SUPPRESSED-ZERO",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "local_action",
+          "request": "r1",
+          "action": "dismiss"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_stale_snapshot"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:497",
+        "web/src/lib/conversation-subtask-status.ts:509"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "dismissed",
+            "client_view": "dismissed",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_stale_snapshot": {
+            "requests": {
+              "r1": {
+                "phase": "dismissed",
+                "client_view": "dismissed",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "overflow_visibility_header_not_counted",
+      "description": "An overflow-hidden direction still counts on its canonical owner surface but is not listed and is not counted by the visible section header.",
+      "contract": [
+        "U8-LISTED-NOT-COUNTED",
+        "U8-CONSERVATION",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "visibility",
+          "value": "overflow"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_overflow"
+        }
+      ],
+      "source": [
+        "web/src/views/shell/navigation/Sidebar.tsx:607",
+        "web/src/lib/direction-names.ts:141"
+      ],
+      "known_differences": [
+        {
+          "client": "web",
+          "decision": "U8-P2-2-SIDEBAR-HEADER-OVERFLOW",
+          "why": "The Web sidebar passes every direction id, including overflow-hidden ones, to visibleSectionCounts, so the section header counts overflow-hidden directions.",
+          "source": [
+            "web/src/views/shell/navigation/Sidebar.tsx:607",
+            "web/src/views/shell/navigation/Sidebar.tsx:608",
+            "web/src/lib/direction-names.ts:141",
+            "web/src/lib/direction-names.ts:148",
+            "web/src/lib/direction-names.ts:154"
+          ],
+          "replace": {
+            "surface_totals.section_header": 2
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 0,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_overflow": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "muted_listed_not_counted",
+      "description": "A muted request stays listed as a row with listed_not_counted true and counts nowhere.",
+      "contract": [
+        "U8-LISTED-NOT-COUNTED",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "visibility",
+          "value": "muted"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_mute"
+        }
+      ],
+      "source": [
+        "docs/protocol/counts.md:180",
+        "spec/fixtures/needs-you/README.md:18",
+        "docs/protocol/agent-states.md:81"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U8-P2-4-APPLE-MUTED-COUNT",
+          "why": "The Apple sidebar keeps the raw direction-tree count for muted rows instead of the listed-not-counted rule.",
+          "source": [
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:422",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:432"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1,
+            "surface_totals.section_header": 2,
+            "requests.r1.listed_not_counted": false,
+            "totals.listed_not_counted": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": true,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 2,
+          "listed_not_counted": 1,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_mute": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": 0,
+                "listed": true,
+                "listed_not_counted": true
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "archived_suppressed_not_listed",
+      "description": "An archived request is neither listed nor counted on owner-attention surfaces.",
+      "contract": [
+        "U8-LISTED-NOT-COUNTED",
+        "U8-SUPPRESSED-ZERO",
+        "U8-EXCLUSIVITY"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "visibility",
+          "value": "archived"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_archive"
+        }
+      ],
+      "source": [
+        "docs/protocol/counts.md:180",
+        "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:80"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P2-4-ANDROID-ARCHIVED",
+          "why": "Android's badge rows filter on countsAsNeedsYou or mutes and do not exclude archived sessions.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:79",
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:80",
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:82"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_archive": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "bot_home_listed_and_counted",
+      "description": "A waiting bot Home Chat stays listed and counted once, with the bot_homes tally reporting it without changing the count.",
+      "contract": [
+        "U8-LISTED-NOT-COUNTED",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": true,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "docs/protocol/counts.md:182",
+        "docs/protocol/counts.md:183",
+        "spec/fixtures/needs-you/README.md:25"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P2-4-ANDROID-BOT-HOMES",
+          "why": "Android's needs-you badge rows have no bot_homes tally for waiting bot Home Chats.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:79",
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:80",
+            "android/core/domain/src/main/kotlin/persona/core/domain/sort/AgentsNeedsYou.kt:86"
+          ],
+          "replace": {
+            "totals.bot_homes": 0
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P2-4-HARMONY-BOT-HOMES",
+          "why": "Harmony's attention view has no bot_homes tally for waiting bot Home Chats.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AgentAttention.ets:104",
+            "harmony/entry/src/main/ets/models/AgentAttention.ets:126"
+          ],
+          "replace": {
+            "totals.bot_homes": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": true
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 1
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "main_tray_and_badge_scope_partition",
+      "description": "Main tray and main sidebar badge partition requests in the main scope: each request counts once and never on both surfaces.",
+      "contract": [
+        "U8-EXCLUSIVITY",
+        "U8-SCOPE-DISJOINT",
+        "U8-CONSERVATION",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_badge",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "web/src/views/assistant/use-main-waiting.ts:113",
+        "web/src/views/shell/navigation/Sidebar.tsx:610",
+        "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:428"
+      ],
+      "known_differences": [
+        {
+          "client": "web",
+          "decision": "U8-P2-1-WEB-SCOPE-AMBIGUITY",
+          "why": "Web mainDirectionCounts merges the main tray and sidebar tree counts, so both main-scope requests draw on the main tray.",
+          "source": [
+            "web/src/views/assistant/use-main-waiting.ts:113",
+            "web/src/views/assistant/use-main-waiting.ts:165",
+            "web/src/views/assistant/use-main-waiting.ts:166",
+            "web/src/views/shell/navigation/Sidebar.tsx:607",
+            "web/src/views/shell/navigation/Sidebar.tsx:610"
+          ],
+          "replace": {
+            "surface_totals.main_tray": 2,
+            "surface_totals.main_badge": 0
+          }
+        },
+        {
+          "client": "apple",
+          "decision": "U8-P2-1-APPLE-SCOPE-AMBIGUITY",
+          "why": "Apple mainCounts merges the raw tree count and direct requests, so both main-scope requests draw on the main tray.",
+          "source": [
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:428",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:430",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:445",
+            "apple/Persona/Views/Assistant/AssistantSidebarDirections.swift:447"
+          ],
+          "replace": {
+            "surface_totals.main_tray": 2,
+            "surface_totals.main_badge": 0
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 1,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 1,
+          "d1_tree": 0,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 1,
+              "d1_tree": 0,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "main_and_direction_scope_disjoint",
+      "description": "A main-scope request never counts on the direction tree and a direction-scope request never counts on main surfaces.",
+      "contract": [
+        "U8-SCOPE-DISJOINT",
+        "U8-EXCLUSIVITY",
+        "U8-CONSERVATION"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/direction_tree.go:1281",
+        "web/src/lib/assistant-entries.ts:360"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "quiet_task_supervisor_routing",
+      "description": "A quiet task's owner request follows its supervisor conversation and stays suppressed on the owner-attention surfaces.",
+      "contract": [
+        "U8-SUPPRESSED-ZERO",
+        "U8-SINGLE-SOURCE",
+        "U8-CONSERVATION"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": true,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_quiet_active"
+        },
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "phase",
+          "value": "supervisor_held"
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_quiet_route"
+        }
+      ],
+      "source": [
+        "web/src/lib/todo-triage.ts:366",
+        "web/src/lib/todo-triage.ts:370",
+        "server/internal/assistant/tray/entries.go:622",
+        "docs/protocol/counts.md:190",
+        "spec/fixtures/needs-you/README.md:18"
+      ],
+      "known_differences": [
+        {
+          "client": "android",
+          "decision": "U8-P2-3-ANDROID-QUIET-SUPERVISOR",
+          "why": "Android's Needs You entry does not route a quiet task's owner request to its supervisor conversation, so it still counts on the owner surface.",
+          "source": [
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:321",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:322",
+            "android/core/domain/src/main/kotlin/persona/core/domain/tasks/AssistantEntries.kt:323"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        },
+        {
+          "client": "harmony",
+          "decision": "U8-P2-3-HARMONY-QUIET-SUPERVISOR",
+          "why": "Harmony's Needs You entry does not route a quiet task's owner request to its supervisor conversation, so it still counts on the owner surface.",
+          "source": [
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:344",
+            "harmony/entry/src/main/ets/models/AssistantTrays.ets:349"
+          ],
+          "replace": {
+            "requests.r1.total_count": 1,
+            "surface_totals.main_tray": 1
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "supervisor_held",
+            "client_view": "supervisor_held",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_quiet_route": {
+            "requests": {
+              "r1": {
+                "phase": "supervisor_held",
+                "client_view": "supervisor_held",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          },
+          "after_quiet_active": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": 0,
+                "listed": true,
+                "listed_not_counted": true
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "unknown_count_remains_unknown",
+      "description": "An unknown server count is reported as unknown rather than silently collapsing to zero.",
+      "contract": [
+        "U8-UNKNOWN-NOT-ZERO",
+        "U8-CONSERVATION",
+        "U8-LISTED-NOT-COUNTED"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "server_known",
+          "value": false
+        },
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 1,
+          "checkpoint": "after_unknown"
+        }
+      ],
+      "source": [
+        "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:122",
+        "docs/protocol/counts.md:190"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": "unknown",
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_unknown": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 0,
+                "reported": "unknown",
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "optional_field_absent_counts_stay_available",
+      "description": "When the optional inbox_unread count is absent, the present required count stays available instead of being withheld.",
+      "contract": [
+        "U8-SINGLE-SOURCE",
+        "U8-UNKNOWN-NOT-ZERO"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        },
+        "counts_view": {
+          "required": [
+            "agents_needs_you"
+          ],
+          "optional": [
+            "inbox_unread"
+          ],
+          "present": {
+            "agents_needs_you": 2
+          }
+        }
+      },
+      "events": [
+        {
+          "type": "start_read"
+        },
+        {
+          "type": "deliver_snapshot",
+          "generation": 0,
+          "checkpoint": "after_read"
+        }
+      ],
+      "source": [
+        "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:14",
+        "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:122",
+        "apple/Persona/App/NavigationCounts.swift:191"
+      ],
+      "known_differences": [
+        {
+          "client": "apple",
+          "decision": "U8-P2-5-APPLE-FAIL-CLOSED",
+          "why": "Apple CountsViewStore.resolve returns unavailable for the whole number when an optional ID such as inbox_unread has no count, withholding the available counts.",
+          "source": [
+            "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:14",
+            "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:106",
+            "apple/Packages/PersonaWire/Sources/PersonaWire/CountsViewStore.swift:122",
+            "apple/Persona/App/NavigationCounts.swift:191",
+            "apple/Persona/App/NavigationCounts.swift:194"
+          ],
+          "replace": {
+            "counts_view.available": {}
+          }
+        }
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_read": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        },
+        "counts_view": {
+          "available": {
+            "agents_needs_you": 2
+          },
+          "unavailable": [
+            "inbox_unread"
+          ]
+        }
+      }
+    },
+    {
+      "name": "push_snapshot_converges",
+      "description": "A fresh generation-1 server push converges the client view to the canonical projection.",
+      "contract": [
+        "U8-CONVERGENCE",
+        "U8-CONSERVATION",
+        "U8-EXCLUSIVITY",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "server_update",
+          "request": "r1",
+          "field": "visibility",
+          "value": "folded"
+        },
+        {
+          "type": "push_snapshot",
+          "generation": 1,
+          "checkpoint": "after_push"
+        }
+      ],
+      "source": [
+        "server/internal/assistant/todo_projection.go:147",
+        "web/src/lib/conversation-subtask-status.ts:497"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 1,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 2
+        },
+        "totals": {
+          "counted": 2,
+          "listed": 2,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_push": {
+            "requests": {
+              "r1": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 1,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 2
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "stale_push_generation_fenced",
+      "description": "A stale generation-0 server push delivered after a generation-1 dismiss is fenced and never resurrects the active count.",
+      "contract": [
+        "U8-CONVERGENCE",
+        "U8-SUPPRESSED-ZERO",
+        "U8-SINGLE-SOURCE"
+      ],
+      "initial": {
+        "requests": [
+          {
+            "id": "r1",
+            "owner": "main",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "main_tray",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          },
+          {
+            "id": "r2",
+            "owner": "d1",
+            "phase": "active",
+            "visibility": "visible",
+            "slot": "d1_tree",
+            "cardless": false,
+            "bot_home": false,
+            "quiet_task": false,
+            "server_known": true
+          }
+        ],
+        "rollup": "none",
+        "generation": 0,
+        "applied_generation": 0,
+        "client_view": {
+          "r1": "active",
+          "r2": "active"
+        }
+      },
+      "events": [
+        {
+          "type": "local_action",
+          "request": "r1",
+          "action": "dismiss"
+        },
+        {
+          "type": "push_snapshot",
+          "generation": 0,
+          "checkpoint": "after_stale_push"
+        }
+      ],
+      "source": [
+        "web/src/lib/conversation-subtask-status.ts:497",
+        "web/src/lib/conversation-subtask-status.ts:509"
+      ],
+      "expected": {
+        "converged": true,
+        "requests": {
+          "r1": {
+            "phase": "dismissed",
+            "client_view": "dismissed",
+            "listed": false,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 0,
+              "dock": 0
+            },
+            "total_count": 0,
+            "header_count": 0,
+            "reported": 0,
+            "suppressed": true,
+            "bot_home": false
+          },
+          "r2": {
+            "phase": "active",
+            "client_view": "active",
+            "listed": true,
+            "listed_not_counted": false,
+            "counts": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0
+            },
+            "total_count": 1,
+            "header_count": 1,
+            "reported": 1,
+            "suppressed": false,
+            "bot_home": false
+          }
+        },
+        "surface_totals": {
+          "main_tray": 0,
+          "main_badge": 0,
+          "d1_tree": 1,
+          "dock": 0,
+          "section_header": 1
+        },
+        "totals": {
+          "counted": 1,
+          "listed": 1,
+          "listed_not_counted": 0,
+          "bot_homes": 0
+        },
+        "checkpoints": {
+          "after_stale_push": {
+            "requests": {
+              "r1": {
+                "phase": "dismissed",
+                "client_view": "dismissed",
+                "total_count": 0,
+                "reported": 0,
+                "listed": false,
+                "listed_not_counted": false
+              },
+              "r2": {
+                "phase": "active",
+                "client_view": "active",
+                "total_count": 1,
+                "reported": 1,
+                "listed": true,
+                "listed_not_counted": false
+              }
+            },
+            "surface_totals": {
+              "main_tray": 0,
+              "main_badge": 0,
+              "d1_tree": 1,
+              "dock": 0,
+              "section_header": 1
+            }
+          }
+        }
+      }
+    }
+  ]
+}

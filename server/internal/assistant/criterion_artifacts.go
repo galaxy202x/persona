@@ -42,7 +42,7 @@ func (t Todo) bindCriterionPRArtifact(a *assistantwire.CriterionArtifact) error 
 		}
 	}
 	if a.HeadOid == "" {
-		return fmt.Errorf("artifacts: head_oid required when no PR head has been observed")
+		return fmt.Errorf("head_oid required when no PR head has been observed for this URL: pass the 40-character head SHA in \"head_oid\", or put the pull-request link in report \"evidence\" or a kind \"url\" artifact")
 	}
 	return nil
 }

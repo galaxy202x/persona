@@ -1,5 +1,7 @@
 import CoreGraphics
 import Foundation
+import MarkdownUI
+import PersonaKit
 import SwiftUI
 import Testing
 import UIKit
@@ -114,6 +116,384 @@ struct InlineMathBaselineTests {
             AppModel.shared.textSize = size
             let reading = UIContentSizeCategory(size.applied(to: WindowTextSize.system))
             #expect(RenderedText.points == Self.bodyPoints(reading), "\(size)")
+        }
+    }
+
+    @Test func inlineFormulasReloadWhenDynamicTypeChangesWhileDisplayed() async throws {
+        let state = LiveTextSizeHostState(typeSize: .large)
+        let spy = RecordingInlineImageProvider()
+        let markdown = MathMarkdown.rewrite("""
+        Paragraph with $L_i$ inline.
+
+        ## Heading with $B_{kv}$
+
+        - Bullet with $x_i^2$
+
+        | Col | Formula |
+        | --- | --- |
+        | A | Cell with $\\frac{a}{b}$ |
+        """)
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 800)
+        window.rootViewController = UIHostingController(rootView: LiveInlineMathHostView(
+            state: state,
+            content: MarkdownContent(lines: markdown),
+            provider: spy
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let expected = ["L_i", "B_{kv}", "x_i^2", "\\frac{a}{b}"]
+        try await Self.waitUntil("all inline formulas load once at the initial size") {
+            expected.allSatisfy { spy.count(for: $0) == 1 }
+        }
+
+        // Unrelated re-renders at the same Dynamic Type size must keep the loaded images without reloading.
+        state.unrelatedNonce += 1
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        for tex in expected {
+            #expect(spy.count(for: tex) == 1, "\(tex) reloaded without a text size change")
+        }
+
+        // Growing Dynamic Type while displayed must reload every inline formula in place.
+        state.typeSize = .accessibility3
+        window.layoutIfNeeded()
+        try await Self.waitUntil("all inline formulas reload after Dynamic Type grows") {
+            expected.allSatisfy { spy.count(for: $0) == 2 }
+        }
+
+        // Another unrelated update at the new size must not trigger redundant loads.
+        state.unrelatedNonce += 1
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(150))
+        for tex in expected {
+            #expect(spy.count(for: tex) == 2, "\(tex) reloaded redundantly at the same new size")
+        }
+
+        // Shrinking Dynamic Type back down must reload again.
+        state.typeSize = .xSmall
+        window.layoutIfNeeded()
+        try await Self.waitUntil("all inline formulas reload after Dynamic Type shrinks") {
+            expected.allSatisfy { spy.count(for: $0) == 3 }
+        }
+    }
+
+    @Test func inlineFormulasRedrawAtNewSizeWhenInAppTextSizeChanges() async throws {
+        let chosen = AppModel.shared.textSize
+        defer { AppModel.shared.textSize = chosen }
+        AppModel.shared.textSize = .small
+
+        let state = LiveTextSizeHostState(typeSize: AppModel.shared.textSize.applied(to: WindowTextSize.system))
+        let spy = RecordingReadingPointsProvider()
+        let markdown = MathMarkdown.rewrite("Reply with $L_i$ in prose.")
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+        window.rootViewController = UIHostingController(rootView: LiveInlineMathHostView(
+            state: state,
+            content: MarkdownContent(lines: markdown),
+            provider: spy
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let smallPoints = RenderedText.points
+        try await Self.waitUntil("initial inline formula loads at Small reading size") {
+            spy.recordedPoints(for: "L_i") == [smallPoints]
+        }
+
+        // Switching Small -> Large while the chat stays on screen must redraw the formula at the larger reading size.
+        AppModel.shared.textSize = .large
+        state.typeSize = AppModel.shared.textSize.applied(to: WindowTextSize.system)
+        let largePoints = RenderedText.points
+        try #require(largePoints > smallPoints, "Large reading size must exceed Small")
+        window.layoutIfNeeded()
+
+        try await Self.waitUntil("inline formula reloads at Large reading size") {
+            spy.recordedPoints(for: "L_i") == [smallPoints, largePoints]
+        }
+    }
+
+    @Test func inlineFormulaSourcesExtractDeduplicatedTeXAndSkipCodeSpans() {
+        #expect(InlineFormula.sources(in: "Plain prose without formulas.").isEmpty)
+        #expect(InlineFormula.sources(in: "Code example `![x](persona-math:x)` stays text.").isEmpty)
+        #expect(InlineFormula.sources(in: "Multi-tick `` `![x](persona-math:x)` `` stays text.").isEmpty)
+        let rewritten = MathMarkdown.rewrite("First $L_i$, repeat $L_i$, and $B_{kv}$.")
+        #expect(InlineFormula.sources(in: rewritten) == ["L_i", "B_{kv}"])
+        let angled = "Angled ![a](<persona-math:a%2Bb>) and titled ![c](persona-math:c \"title\")."
+        #expect(InlineFormula.sources(in: angled) == ["a+b", "c"])
+    }
+
+    @Test func reloadKeyTracksDynamicTypeAndStaysStableWhenClamped() {
+        var previous = 0
+        for size in DynamicTypeSize.allCases {
+            let key = InlineFormula.reloadKey(for: size)
+            #expect(key > previous, "reloadKey must increase monotonically for \(size)")
+            #expect(MathInlineImages(typeSize: size).resolvedPoints == RenderedText.points(for: size))
+            previous = key
+        }
+        // Clamping at range extremes produces the exact same key and triggers no redundant reload.
+        #expect(InlineFormula.reloadKey(for: TextSize.small.applied(to: .xSmall)) == InlineFormula.reloadKey(for: .xSmall))
+        #expect(InlineFormula.reloadKey(for: TextSize.large.applied(to: .accessibility5)) == InlineFormula.reloadKey(for: .accessibility5))
+        #expect(MathInlineImages(typeSize: .large) == MathInlineImages(typeSize: .large))
+        #expect(MathInlineImages(typeSize: .large) != MathInlineImages(typeSize: .xLarge))
+        #expect(MathInlineImages(web: true, typeSize: .large) != MathInlineImages(web: false, typeSize: .large))
+    }
+
+    @Test func inlineFormulasRedrawWithKaTeXAtLargerSizeAndKeepBaselineAlignment() async throws {
+        let (renderer, dir) = try await Self.renderer()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let state = LiveTextSizeHostState(typeSize: .xSmall)
+        let markdown = MathMarkdown.rewrite("H $L_i$ H")
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+        window.rootViewController = UIHostingController(rootView: LiveKaTeXHostView(
+            state: state,
+            content: MarkdownContent(lines: markdown),
+            renderer: renderer
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let smallPoints = RenderedText.points(for: .xSmall)
+        let largePoints = RenderedText.points(for: .accessibility3)
+        try await Self.waitUntil("KaTeX draws inline formula at xSmall") {
+            renderer.cached(.inlineMath, "L_i", dark: false, points: smallPoints) != nil
+        }
+        let smallImage = try #require(renderer.cached(.inlineMath, "L_i", dark: false, points: smallPoints))
+
+        // Live Dynamic Type growth while displayed must draw a larger KaTeX image at the new reading size.
+        state.typeSize = .accessibility3
+        window.layoutIfNeeded()
+        try await Self.waitUntil("KaTeX redraws inline formula at accessibility3") {
+            renderer.cached(.inlineMath, "L_i", dark: false, points: largePoints) != nil
+        }
+        let largeImage = try #require(renderer.cached(.inlineMath, "L_i", dark: false, points: largePoints))
+        #expect(largeImage.size.width > smallImage.size.width * 2)
+        #expect(largeImage.size.height > smallImage.size.height * 2)
+
+        // Baseline alignment and displayPadding must remain intact at the larger size (#36131).
+        #expect(InlineFormulaBaselines(points: largePoints).displayPadding.bottom >= largePoints * InlineFormula.deepestShift)
+        let baselineProbe = try await renderer.image(.inlineMath, "\\mathrm{H}\\;L_i", dark: false, points: largePoints)
+        let line = try #require(Self.measure(baselineProbe, points: largePoints))
+        #expect(abs(line.formulaBaseline - line.wordsBaseline) <= 1)
+    }
+
+    @Test func prewarmCancelsSupersededSizesWhenTextSizeChangesRapidly() async throws {
+        let page = ControlledInlineMathPage()
+        let renderer = MarkdownRenderer(cacheDirectory: URL(fileURLWithPath: "/dev/null", isDirectory: true)) { page }
+        let state = LiveTextSizeHostState(typeSize: .large)
+        let markdown = MathMarkdown.rewrite("Rapid $L_i$ resize.")
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+        window.rootViewController = UIHostingController(rootView: LiveKaTeXHostView(
+            state: state,
+            content: MarkdownContent(lines: markdown),
+            renderer: renderer
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        let initialPoints = RenderedText.points(for: .large)
+        let midPoints = RenderedText.points(for: .xxxLarge)
+        let skippedPoints = RenderedText.points(for: .accessibility1)
+        let finalPoints = RenderedText.points(for: .accessibility3)
+
+        try await Self.waitUntil("initial 17 pt formula renders") {
+            page.renderedPoints == [initialPoints]
+        }
+
+        // Hold the next render so intermediate sizes queue behind it, then jump to the final size.
+        page.holdNextRender = true
+        state.typeSize = .xxxLarge
+        window.layoutIfNeeded()
+        try await Self.waitUntil("first resize enters render queue") {
+            page.completeHeldRender != nil
+        }
+
+        state.typeSize = .accessibility1
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        state.typeSize = .accessibility3
+        window.layoutIfNeeded()
+        try await Task.sleep(for: .milliseconds(50))
+
+        page.holdNextRender = false
+        page.completeHeldRender?()
+        page.completeHeldRender = nil
+
+        try await Self.waitUntil("final accessibility3 formula finishes caching") {
+            renderer.cached(.inlineMath, "L_i", dark: false, points: finalPoints) != nil
+        }
+        #expect(page.renderedPoints.contains(midPoints))
+        #expect(!page.renderedPoints.contains(skippedPoints), "superseded intermediate size must be cancelled before rendering")
+        #expect(page.renderedPoints.last == finalPoints)
+    }
+
+    @Test func inlineFormulasReloadInTranslationThemeWhenDynamicTypeChanges() async throws {
+        let state = LiveTextSizeHostState(typeSize: .large)
+        let spy = RecordingInlineImageProvider()
+        let markdown = MathMarkdown.rewrite("Translated $L_i$ line.")
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 400)
+        window.rootViewController = UIHostingController(rootView: LiveTranslationMathHostView(
+            state: state,
+            content: MarkdownContent(lines: markdown),
+            provider: spy
+        ))
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+
+        try await Self.waitUntil("translation inline formula loads initially") {
+            spy.count(for: "L_i") == 1
+        }
+        state.typeSize = .accessibility2
+        window.layoutIfNeeded()
+        try await Self.waitUntil("translation inline formula reloads on text size change") {
+            spy.count(for: "L_i") == 2
+        }
+    }
+
+    private struct LiveKaTeXHostView: View {
+        var state: LiveTextSizeHostState
+        let content: MarkdownContent
+        let renderer: MarkdownRenderer
+
+        var body: some View {
+            Markdown(content)
+                .markdownTheme(.persona)
+                .readingContent()
+                .environment(\.drawsFormulas, true)
+                .mathInlineImages(typeSize: state.typeSize, renderer: renderer)
+                .environment(\.readingTypeSize, state.typeSize)
+                .dynamicTypeSize(Theme.interfaceTypeSize(state.typeSize))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private struct LiveTranslationMathHostView<Provider: InlineImageProvider>: View {
+        var state: LiveTextSizeHostState
+        let content: MarkdownContent
+        let provider: Provider
+
+        var body: some View {
+            Markdown(content)
+                .markdownTheme(.personaTranslation)
+                .readingContent()
+                .markdownInlineImageProvider(provider)
+                .environment(\.readingTypeSize, state.typeSize)
+                .dynamicTypeSize(Theme.interfaceTypeSize(state.typeSize))
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    @MainActor private final class ControlledInlineMathPage: MarkdownRenderPage {
+        var onTermination: (() -> Void)?
+        var holdNextRender = false
+        var completeHeldRender: (() -> Void)?
+        private(set) var renderedPoints: [CGFloat] = []
+
+        func load(_ complete: @escaping (Result<Void, MarkdownRenderer.Failure>) -> Void) {
+            complete(.success(()))
+        }
+
+        func render(_ kind: MarkdownRenderer.Kind, _ source: String, dark: Bool, points: CGFloat,
+                    completion: @escaping (Result<MarkdownRenderer.Drawing, MarkdownRenderer.Failure>) -> Void) {
+            renderedPoints.append(points)
+            let drawing = MarkdownRenderer.Drawing(
+                rect: CGRect(x: 0, y: 0, width: max(4, points), height: max(4, points)),
+                line: MarkdownRenderer.Line(baseline: points * 0.8, top: 0, bottom: points)
+            )
+            if holdNextRender {
+                completeHeldRender = { completion(.success(drawing)) }
+            } else {
+                completion(.success(drawing))
+            }
+        }
+
+        func snapshot(_ rect: CGRect, completion: @escaping (Result<UIImage, MarkdownRenderer.Failure>) -> Void) {
+            let image = UIGraphicsImageRenderer(size: rect.size).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(origin: .zero, size: rect.size))
+            }
+            completion(.success(image))
+        }
+
+        func discard() {}
+    }
+
+    @MainActor @Observable fileprivate final class LiveTextSizeHostState {
+        var typeSize: DynamicTypeSize
+        var unrelatedNonce = 0
+
+        init(typeSize: DynamicTypeSize) {
+            self.typeSize = typeSize
+        }
+    }
+
+    private struct LiveInlineMathHostView<Provider: InlineImageProvider>: View {
+        var state: LiveTextSizeHostState
+        let content: MarkdownContent
+        let provider: Provider
+
+        var body: some View {
+            VStack(alignment: .leading) {
+                Text(verbatim: "\(state.unrelatedNonce)")
+                    .font(Theme.Font.caption)
+                Markdown(content)
+                    .markdownTheme(.persona)
+                    .readingContent()
+                    .environment(\.drawsFormulas, true)
+                    .markdownInlineImageProvider(provider)
+            }
+            .environment(\.readingTypeSize, state.typeSize)
+            .dynamicTypeSize(Theme.interfaceTypeSize(state.typeSize))
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private final class RecordingInlineImageProvider: InlineImageProvider, @unchecked Sendable {
+        private let lock = NSLock()
+        private var counts: [String: Int] = [:]
+
+        func count(for tex: String) -> Int {
+            lock.withLock { counts[tex, default: 0] }
+        }
+
+        func image(with url: URL, label: String) async throws -> Image {
+            if let tex = MathMarkdown.tex(url) {
+                lock.withLock { counts[tex, default: 0] += 1 }
+            }
+            return Image(systemName: Theme.Icon.code)
+        }
+    }
+
+    private final class RecordingReadingPointsProvider: InlineImageProvider, @unchecked Sendable {
+        private let lock = NSLock()
+        private var pointsByTex: [String: [CGFloat]] = [:]
+
+        func recordedPoints(for tex: String) -> [CGFloat] {
+            lock.withLock { pointsByTex[tex, default: []] }
+        }
+
+        func image(with url: URL, label: String) async throws -> Image {
+            let points = await RenderedText.points
+            if let tex = MathMarkdown.tex(url) {
+                lock.withLock { pointsByTex[tex, default: []].append(points) }
+            }
+            return Image(systemName: Theme.Icon.code)
         }
     }
 

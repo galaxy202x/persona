@@ -578,4 +578,229 @@ struct ManagerSwitchTests {
         model.managerRosters[""] = try Self.roster(Self.oneManager)
         #expect(model.offlineManager(of: try session("h", manager: "m-2")) == nil, "one manager: nothing of it shows")
     }
+
+    // MARK: multi-hub atomic switch & cross-hub state
+
+    private func multiHubModel(
+        hubA: FakeHub = FakeHub(url: "http://127.0.0.1:1"),
+        hubB: FakeHub = FakeHub(url: "http://127.0.0.1:2"),
+        hubC: FakeHub? = nil,
+        folder: URL? = nil,
+        defaults: UserDefaults
+    ) throws -> AppModel {
+        let state = folder ?? FileManager.default.temporaryDirectory.appending(path: "manager-multihub-" + UUID().uuidString)
+        let model = AppModel(stateFolder: state, readHubRegistry: { .registry(HubRegistry()) }, hubSelectionDefaults: defaults)
+        model.saveRegistryForTests = { _ in }
+        var hubs = [
+            PairedHub(id: "h-a", config: ServerConfig(url: URL(string: "http://127.0.0.1:1")!, token: "t-a"), group: "", hubID: "HA", hubName: "Persona Hub"),
+            PairedHub(id: "h-b", config: ServerConfig(url: URL(string: "http://127.0.0.1:2")!, token: "t-b"), group: "g1", hubID: "HB", hubName: "devbox"),
+        ]
+        if hubC != nil {
+            hubs.append(PairedHub(id: "h-c", config: ServerConfig(url: URL(string: "http://127.0.0.1:3")!, token: "t-c"), group: "g2", hubID: "HC", hubName: "Legacy Hub"))
+        }
+        model.registry = HubRegistry(hubs: hubs)
+        model.linkHooksForTests = (transport: try #require(hubA.client.transport), socket: { SyncSocket() })
+        model.buildLinks()
+        model.link("g1")?.transportForTests = hubB.client.transport
+        if let hubC {
+            model.link("g2")?.transportForTests = hubC.client.transport
+        }
+        return model
+    }
+
+    @Test func selectHubWithAssistantSwitchesAtomicallyAndPersistsPick() async throws {
+        let saved = UserDefaults.standard.object(forKey: "assistant.current")
+        defer { UserDefaults.standard.set(saved, forKey: "assistant.current") }
+        let suite = "manager-switch-multihub-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "manager-multihub-" + UUID().uuidString)
+
+        let tz = TimeZone.current.identifier
+        let hubA = FakeHub(url: "http://127.0.0.1:1")
+        let hubB = FakeHub(url: "http://127.0.0.1:2")
+        let hubC = FakeHub(url: "http://127.0.0.1:3")
+        for hub in [hubA, hubB, hubC] {
+            hub.on("GET", "/api/v1/assistant", json: #"{"machine_id":"box","launcher":"claude","cwd":"/","conversations":[],"timezone":"\#(tz)"}"#)
+        }
+
+        let model = try multiHubModel(hubA: hubA, hubB: hubB, hubC: hubC, folder: folder, defaults: defaults)
+        defer { for link in model.links { link.live.disconnect() } }
+
+        let singleRoster = try Self.roster(Self.oneManager)
+        let multiRoster = ManagerRoster(managers: [
+            HubManager(id: "assistant", name: "Asuna", online: true, isDefault: true, builtin: true),
+            HubManager(id: "m-1", name: "工作", online: true),
+            HubManager(id: "m-h", name: "隐藏", online: true, builtin: false, hide: true, hidden: true),
+        ], defaultID: "assistant")
+        model.managerRosters[""] = singleRoster
+        model.managerRosters["g1"] = multiRoster
+        model.managerRosters["g2"] = nil
+
+        // 1. Atomic switch from single-assistant Hub A to Hub B's non-default assistant `m-1`.
+        model.selectHub("g1", assistant: "m-1")
+        #expect(model.hub?.group == "g1")
+        #expect(model.currentAssistant?.id == "m-1")
+        #expect(model.assistantManagerID == "m-1")
+        #expect(model.api?.shownManager == "m-1")
+        #expect(AssistantPickStore.load(folder: folder) == ["g1": "m-1"])
+        await waitUntil { !hubB.sent("GET", "/api/v1/assistant").isEmpty }
+        #expect(hubB.sent("GET", "/api/v1/assistant").allSatisfy { $0.headers[Self.header] == "m-1" },
+                "hubChanged's first refresh targets m-1 directly with no intermediate default request")
+
+        // 2. Switching to single-assistant Hub A does not pollute assistantPicks for a single-assistant hub.
+        model.selectHub("", assistant: "assistant")
+        #expect(model.hub?.group == "")
+        #expect(model.currentAssistant?.id == "assistant")
+        #expect(model.assistantManagerID == nil)
+        #expect(model.assistantScope == nil)
+        #expect(model.assistantPicks[""] == nil)
+        #expect(AssistantPickStore.load(folder: folder) == ["g1": "m-1"])
+
+        // 2b. Single-argument selectHub(_:) keeps the destination hub's remembered assistant.
+        model.selectHub("g1")
+        #expect(model.hub?.group == "g1" && model.currentAssistant?.id == "m-1" && model.assistantPicks["g1"] == "m-1")
+
+        // 3. Unpickable manager IDs (missing or hidden) keep the target hub's existing pick intact.
+        model.selectHub("g1", assistant: "gone")
+        #expect(model.hub?.group == "g1" && model.currentAssistant?.id == "m-1" && model.assistantPicks["g1"] == "m-1")
+        model.selectHub("", assistant: nil)
+        model.selectHub("g1", assistant: "m-h")
+        #expect(model.hub?.group == "g1" && model.currentAssistant?.id == "m-1" && model.assistantPicks["g1"] == "m-1")
+
+        // 3b. Passing assistant: nil across hubs resets a multi-assistant hub's pick back to default.
+        model.selectHub("", assistant: nil)
+        model.selectHub("g1", assistant: nil)
+        #expect(model.hub?.group == "g1")
+        #expect(model.currentAssistant?.id == "assistant")
+        #expect(model.assistantManagerID == nil)
+        #expect(model.assistantPicks["g1"] == nil)
+        #expect(AssistantPickStore.load(folder: folder).isEmpty)
+
+        // 4. Switching from Hub A back to Hub B's default assistant updates pick and clears X-Persona-Manager.
+        model.selectHub("", assistant: nil)
+        model.selectHub("g1", assistant: "assistant")
+        #expect(model.hub?.group == "g1")
+        #expect(model.currentAssistant?.id == "assistant")
+        #expect(model.assistantManagerID == nil)
+        #expect(model.assistantPicks["g1"] == "assistant")
+        #expect(AssistantPickStore.load(folder: folder) == ["g1": "assistant"])
+
+        // 5. Same-hub call delegates to selectAssistantManager.
+        model.selectHub("g1", assistant: "m-1")
+        #expect(model.hub?.group == "g1" && model.currentAssistant?.id == "m-1" && model.assistantManagerID == "m-1")
+
+        // 6. Hub without roster switches cleanly without writing a pick for it.
+        model.selectHub("g2", assistant: "m-1")
+        #expect(model.hub?.group == "g2")
+        #expect(model.assistantPicks["g2"] == nil)
+        #expect(model.assistantPicks["g1"] == "m-1")
+
+        // 7. Unknown group is ignored.
+        model.selectHub("does-not-exist", assistant: "m-1")
+        #expect(model.hub?.group == "g2")
+    }
+
+    @Test func crossHubComputerNamesBadgesAndOthersWaitingStayIsolated() async throws {
+        let suite = "manager-switch-crosshub-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let model = try multiHubModel(defaults: defaults)
+        defer { for link in model.links { link.live.disconnect() } }
+        await model.navigationCounts.restore()
+        model.countsHello(HubHello(), group: "")
+        model.countsHello(HubHello(), group: "g1")
+
+        model.managerRosters[""] = try Self.roster(Self.oneManager)
+        model.managerRosters["g1"] = try Self.roster()
+
+        var homeMac = try JSON.decoder.decode(Machine.self, from: Data(#"{"id":"box","name":"Home Mac","hostname":"shared-host","kind":"ssh","online":true}"#.utf8))
+        homeMac.group = ""
+        var devBox = try JSON.decoder.decode(Machine.self, from: Data(#"{"id":"box","name":"Dev Box","hostname":"shared-host","kind":"ssh","online":true}"#.utf8))
+        devBox.group = "g1"
+        model.replaceMachines("", [homeMac])
+        model.replaceMachines("g1", [devBox])
+
+        let probe = HubManager(id: "assistant", name: "助手", online: true, host: "shared-host")
+        #expect(model.managerComputerNames(for: "").name(for: probe) == "Home Mac")
+        #expect(model.managerComputerNames(for: "g1").name(for: probe) == "Dev Box")
+        #expect(model.managerComputerNames.name(for: probe) == "Home Mac")
+
+        var homeWaiting = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"box","session_id":"s-home","state":"needs_you","manager":"assistant"}"#.utf8))
+        homeWaiting.group = ""
+        model.applySessions([homeWaiting.machineRef: [homeWaiting]])
+
+        #expect(model.assistantBadges(in: "") == ["assistant": 1])
+        #expect(model.assistantBadges(in: "g1").isEmpty, "current hub's waiting sessions never leak into another hub")
+        #expect(!model.othersWaiting, "only the current hub's current assistant has something waiting")
+
+        // Another hub's assistant (even with the same "assistant" ID) sets othersWaiting.
+        model.inboxNeedsYou["g1"] = ["assistant": 2]
+        #expect(model.assistantBadges(in: "g1") == ["assistant": 2])
+        #expect(model.assistantBadges(in: "") == ["assistant": 1])
+        #expect(model.othersWaiting)
+
+        var workWaiting = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"box","session_id":"s-work","state":"needs_you","manager":"m-1"}"#.utf8))
+        workWaiting.group = "g1"
+        model.applySessions([homeWaiting.machineRef: [homeWaiting], workWaiting.machineRef: [workWaiting]])
+        #expect(model.assistantBadges(in: "g1") == ["assistant": 2, "m-1": 1])
+
+        // Switch atomically to g1/m-1; clear all other assistants' waiting items -> othersWaiting becomes false.
+        model.selectHub("g1", assistant: "m-1")
+        #expect(model.managerComputerNames.name(for: probe) == "Dev Box")
+        #expect(model.othersWaiting, "home hub and g1's default assistant still wait")
+        model.inboxNeedsYou["g1"] = [:]
+        model.applySessions([homeWaiting.machineRef: [], workWaiting.machineRef: [workWaiting]])
+        #expect(model.assistantBadges(in: "g1") == ["m-1": 1])
+        #expect(model.assistantBadges(in: "").isEmpty)
+        #expect(!model.othersWaiting, "only current (g1/m-1) has something waiting")
+    }
+
+    @Test func countsViewHubStaysAuthoritativeWhileSiblingLegacyHubCountsIndependently() async throws {
+        let suite = "manager-switch-countsview-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let hubA = FakeHub(url: "http://127.0.0.1:1")
+        hubA.on("GET", "/api/v1/managers", json: #"""
+        {"default":"assistant","managers":[{"id":"assistant","name":"助手","online":true,"default":true,"builtin":true,"counts_view":true}]}
+        """#)
+        let hubB = FakeHub(url: "http://127.0.0.1:2")
+        let model = try multiHubModel(hubA: hubA, hubB: hubB, defaults: defaults)
+        defer { for link in model.links { link.live.disconnect() } }
+        await model.navigationCounts.restore()
+
+        // Hub A advertises counts_view; Hub B is a legacy hub without counts_view.
+        model.countsHello(HubHello(features: [CountsViewMessage.feature]), group: "")
+        await model.refreshManagerRoster("")
+        let frame = Data(#"""
+            {"type":"counts","manager":"assistant","view":{"epoch":"e1","rev":1,"as_of":1,"build":"fixture",
+              "counts":{"agents_needs_you":{"n":4},"persona_cards":{"n":1}}}}
+            """#.utf8)
+        model.handle(try #require(ServerEvent.decode(frame)), group: "")
+
+        model.countsHello(HubHello(), group: "g1")
+        model.managerRosters["g1"] = try Self.roster()
+
+        #expect(!model.usesLegacySwitcherCounts(in: ""))
+        #expect(model.usesLegacySwitcherCounts(in: "g1"))
+        #expect(model.resolveNavigationCounts([.agentsNeedsYou], in: ["": .manager("assistant")]) == .authoritative(4))
+
+        // Legacy sessions and inbox counts on the counts_view hub must never leak into its switcher badges while
+        // inbox_unread is not part of the counts view; the legacy sibling hub still reports its own badges.
+        var homeWaiting = try JSON.decoder.decode(Session.self, from: Data(#"{"machine_id":"box","session_id":"s-home","state":"needs_you","manager":"assistant"}"#.utf8))
+        homeWaiting.group = ""
+        model.inboxNeedsYou[""] = ["assistant": 3]
+        model.inboxNeedsYou["g1"] = ["m-1": 2]
+        model.applySessions([homeWaiting.machineRef: [homeWaiting]])
+
+        #expect(model.assistantBadges(in: "").isEmpty, "counts_view hub does not fall back to legacy switcher counts")
+        #expect(model.assistantBadges(in: "g1") == ["m-1": 2])
+        #expect(model.othersWaiting, "legacy sibling hub still drives the other-assistant indicator")
+
+        model.inboxNeedsYou["g1"] = [:]
+        #expect(model.assistantBadges(in: "g1").isEmpty)
+        #expect(!model.othersWaiting)
+    }
 }

@@ -182,6 +182,7 @@ extension AppModel {
             store.pending[index].dispatched = true
             if news {
                 writeOutbox()
+                CacheWrites.hurry() // the request waits for it
                 await CacheWrites.drain()
             }
         }

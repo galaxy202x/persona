@@ -146,7 +146,7 @@ Write-Output 'PROJECT_CREATE_MODIFY_DELETE_RENAME_MKDIR_DENIED'
 		n.codices.byPanePIDStart = map[string]string{"w:p1": procStartMarkOf(cmd.Process.Pid)}
 		n.codices.mu.Unlock()
 		n.mu.Lock()
-		n.panes = map[string]string{"w:p1": public}
+		n.panes = boundPanes(map[string]string{"w:p1": public})
 		n.mu.Unlock()
 		err = cmd.Wait()
 		out := output.Bytes()

@@ -25,12 +25,14 @@
     <string name="spacepro_cancel">Cancel</string>
     <string name="spacepro_send">Send</string>
     <string name="spacepro_retry">Retry</string>
+    <string name="spacepro_sending">Sending</string>
+    <string name="spacepro_delivery_unconfirmed">Delivery unconfirmed</string>
     <string name="spacepro_processing">Processing</string>
     <string name="spacepro_delivered">Delivered</string>
     <string name="spacepro_failed_to_send">Failed to send</string>
 
-    <string name="spacepro_welcome_subtitle">Connect to see conversations from your computer.</string>
-    <string name="spacepro_scan_qr_button">Scan QR with headset camera</string>
+    <string name="spacepro_welcome_subtitle">Scan the pairing code on your computer or enter your server address.</string>
+    <string name="spacepro_scan_qr_button">Scan QR code</string>
     <string name="spacepro_demo_badge">Demo mode</string>
     <string name="spacepro_demo_banner">Demo mode is active. Actions stay local until you connect the computer running the Persona server.</string>
     <string name="spacepro_exit_demo">Exit demo</string>
@@ -60,8 +62,13 @@
 
     <string name="spacepro_composer_placeholder">Ask your assistant…</string>
     <string name="spacepro_agent_composer_placeholder">Send a message to this agent…</string>
-    <string name="spacepro_tools_summary_collapsed">Checked %1$d steps · Tap to inspect</string>
-    <string name="spacepro_tools_summary_expanded">Hide %1$d steps</string>
+    <string name="spacepro_assistant_welcome">What can I help with?</string>
+    <string name="spacepro_first_chat_hint">Choose + beside New chat in the sidebar to start a conversation.</string>
+    <string name="spacepro_chat_waiting_for_connection">You can start a chat once you reconnect.</string>
+    <string name="spacepro_chat_draft">Draft</string>
+    <string name="spacepro_requests_count">Approvals (%1$d)</string>
+    <string name="spacepro_chat_loading">Loading messages…</string>
+    <string name="spacepro_chat_start_hint">Write a message or choose a question to send.</string>
     <string name="spacepro_empty_chat">Write a message to start this conversation.</string>
 
     <string name="spacepro_state_needs_you">Needs you</string>
@@ -122,13 +129,14 @@
     <string name="spacepro_qr_camera_unavailable">Camera preview is unavailable on this device. Use local Persona server discovery or paste your pairing link.</string>
 
     <string name="spacepro_settings_connection">Connection</string>
+    <string name="spacepro_language_appearance">Language &amp; display</string>
     <string name="spacepro_settings_language">Language</string>
     <string name="spacepro_settings_about">About</string>
     <string name="spacepro_settings_lang_system">Match system</string>
-    <string name="spacepro_settings_pair_link_label">Pairing link or HTTPS address (an ADB tunnel also supports http://127.0.0.1)</string>
+    <string name="spacepro_settings_pair_link_label">Pairing link or server address</string>
     <string name="spacepro_settings_pair_link_placeholder">Pairing link or https://hub.example.com</string>
-    <string name="spacepro_settings_pair_token_label">Device token (optional for full pairing links)</string>
-    <string name="spacepro_settings_pair_connect">Connect Persona server</string>
+    <string name="spacepro_settings_pair_token_label">Device token · Leave blank if the link includes one</string>
+    <string name="spacepro_settings_pair_connect">Connect</string>
     <string name="spacepro_settings_disconnect">Disconnect Persona server</string>
     <string name="spacepro_settings_not_connected">Not connected to the computer running the Persona server</string>
     <string name="spacepro_settings_pair_invalid">Enter a valid persona://pair link or HTTPS Persona server address with a token.</string>
@@ -146,9 +154,9 @@
     <string name="spacepro_settings_hooks_appfunctions_available">Android App Functions are available on this system. System assistants that have permission, and adb, can call these entry functions.</string>
     <string name="spacepro_settings_hooks_appfunctions_unavailable">Android App Functions are not available on this system; use the intent actions instead.</string>
     <string name="spacepro_settings_about_version">Version %1$s · PICO Spatial Compose 6.3.4</string>
-    <string name="spacepro_settings_about_desc">Self-hosted personal SuperAgent spatial client for PICO Space Pro (PICO OS 6 / Android 16).</string>
+    <string name="spacepro_settings_about_desc">Chat with Persona and keep an eye on your Agents in separate windows.</string>
 
-    <string name="spacepro_needs_you_go">Go</string>
+    <string name="spacepro_needs_you_go">Review</string>
     <string name="spacepro_needs_you_summary">Needs you</string>
     <string name="spacepro_section_workspace">Workspace</string>
     <string name="spacepro_nav_inbox">Inbox</string>
@@ -159,13 +167,13 @@
     <string name="spacepro_nav_extensions">Extensions</string>
     <string name="spacepro_nav_full_settings">Persona server settings</string>
 
-    <string name="spacepro_connecting_mac_hub_title">Connecting to the Persona server on your Mac…</string>
+    <string name="spacepro_connecting_mac_hub_title">Connecting to Persona…</string>
     <string name="spacepro_local_hub_detected_title">Computer found</string>
     <string name="spacepro_connect_mac_hub">Connect</string>
-    <string name="spacepro_checking_local_hub">Looking for a Persona server on your Mac…</string>
-    <string name="spacepro_retry_discovery">Retry discovery</string>
+    <string name="spacepro_checking_local_hub">Looking for your computer…</string>
+    <string name="spacepro_retry_discovery">Search again</string>
     <string name="spacepro_password_login_button">Sign in with password</string>
-    <string name="spacepro_other_connect_ways">Other ways</string>
+    <string name="spacepro_other_connect_ways">Scan or sign in</string>
     <string name="spacepro_hub_live_connected">Connected</string>
 
     <string name="spacepro_interrupt">Interrupt</string>
@@ -185,14 +193,12 @@
     <string name="spacepro_voice_orb_processing_title">Transcribing…</string>
     <string name="spacepro_voice_orb_ready_title">Voice Assistant</string>
     <string name="spacepro_voice_orb_permission_title">Microphone access needed</string>
-    <string name="spacepro_voice_orb_permission_desc">Allow microphone access so the 3D orb can hear your voice with hardware echo cancellation.</string>
     <string name="spacepro_voice_orb_grant_permission">Allow microphone</string>
-    <string name="spacepro_voice_orb_speak_hint">Speak naturally — pinch Send when ready or Interrupt anytime.</string>
     <string name="spacepro_voice_orb_send">Send</string>
     <string name="spacepro_voice_orb_interrupt">Interrupt</string>
     <string name="spacepro_voice_orb_aec_active">Echo cancellation active</string>
     <string name="spacepro_voice_orb_mic_live">Live mic · %1$d%%</string>
-    <string name="spacepro_settings_hub_full">Persona server settings</string>
+    <string name="spacepro_settings_hub_full">Server</string>
     <string name="spacepro_new_agent_session">New session</string>
     <string name="spacepro_quick_start_prompt">Start a live Mac agent session in one pinch</string>
     <string name="spacepro_starting_agent_session">Starting session…</string>
@@ -256,8 +262,6 @@
     <string name="spacepro_terminal_size_hint">%1$d × %2$d · Tap the output to type with a keyboard</string>
     <string name="spacepro_terminal_keyboard_hint">Type with a keyboard</string>
     <string name="spacepro_voice_orb_unavailable">Speech recognition isn\'t available on this headset. Use the quick prompts instead.</string>
-    <string name="spacepro_voice_orb_permission_denied">Microphone access is needed to talk to Persona.</string>
-    <string name="spacepro_voice_orb_error">Couldn\'t hear that. Try again.</string>
     <string name="spacepro_voice_orb_not_connected">Connect to your Persona server first, then try again.</string>
     <string name="spacepro_remote_screen_unknown_machine">This computer isn\'t on this Persona server. Open Remote Screen from the computer list.</string>
     <string name="spacepro_remote_screen_type">Type on this computer</string>
@@ -343,7 +347,6 @@
     <string name="spacepro_voice_engine_hub">Persona server dictation</string>
     <string name="spacepro_voice_engine_device">Device speech</string>
     <string name="spacepro_voice_engine_mic_only">Live mic</string>
-    <string name="spacepro_voice_mic_only_ime_hint">No speech transcriber active yet. Configure dictation on your Persona server or use headset keyboard voice input.</string>
     <string name="spacepro_sidebar_show">Show sidebar</string>
     <string name="spacepro_sidebar_hide">Focus mode</string>
     <string name="spacepro_appearance_title">Appearance</string>
@@ -361,7 +364,7 @@
     <string name="spacepro_code_copied">Copied</string>
     <string name="spacepro_quick_prompt_brief">Give me a quick briefing</string>
     <string name="spacepro_quick_prompt_pending">What needs my attention?</string>
-    <string name="spacepro_quick_prompt_agents">Summarize active agents</string>
+    <string name="spacepro_quick_prompt_agents">What’s in progress?</string>
     <string name="spacepro_composer_dictate_desc">Dictate voice message</string>
     <string name="spacepro_inbox_projection_heading">Task updates</string>
     <string name="spacepro_inbox_thread_merged">Merged</string>
@@ -885,11 +888,8 @@
     <string name="spacepro_desk_presets_collapse">Hide</string>
     <string name="spacepro_desk_preset_active">Active</string>
     <string name="spacepro_desk_preset_focus">Focus</string>
-    <string name="spacepro_desk_preset_focus_desc">Collapse sidebar and center the main assistant chat</string>
     <string name="spacepro_desk_preset_dual_review">Dual Review</string>
-    <string name="spacepro_desk_preset_dual_review_desc">Agents cockpit paired with Overview and top active agent</string>
     <string name="spacepro_desk_preset_multi_agent">Multi-Agent Command</string>
-    <string name="spacepro_desk_preset_multi_agent_desc">Overview, up to 2 detached agents, and live remote screen</string>
     <string name="spacepro_desk_preset_save_current">Save current layout</string>
     <string name="spacepro_desk_preset_saved_feedback">Layout saved</string>
     <string name="spacepro_desk_preset_restore_saved">Restore saved</string>

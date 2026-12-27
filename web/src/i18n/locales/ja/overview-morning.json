@@ -16,7 +16,7 @@
   "open_session": "会話を開く",
   "decision_recheck_title": "再確認 · 古い可能性",
   "decision_recheck_other": "{count} 件は古い可能性があります",
-  "decision_recheck_hint": "質問が回答なしで期限切れになった、宛先が無効になった、または 14 日以上待機している可能性があります。行を開いて確認してください。自動で閉じることはありません。",
+  "decision_recheck_hint": "長く待っているか、すでに不要になった可能性がある依頼です。開いて内容を確認してから判断してください。自動では閉じません。",
   "yesterday": "昨日から",
   "from_brief": "今朝のブリーフィングより",
   "yesterday_empty": "昨日からの完了記録はありません。",

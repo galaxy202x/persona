@@ -912,3 +912,42 @@ func TestBundleCustomTypes(t *testing.T) {
 		t.Fatal("deleted type still visible")
 	}
 }
+
+func TestBundleLockedOverviewConcurrentUnlock(t *testing.T) {
+	app := testBundle(t, seedSampleVault(t))
+	const pass = "test-concurrent-unlock"
+	if err := app.enablePassphrase(pass); err != nil {
+		t.Fatal(err)
+	}
+	if !app.lockNow() {
+		t.Fatal("failed to lock vault")
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for range 8 {
+		wg.Go(func() {
+			res, err := app.bundleQuery(t.Context(), &ext.QueryRequest{
+				UIQueryParams: wire.UIQueryParams{Query: "overview", Params: json.RawMessage(`{}`), ViewerDeviceID: testDeviceID},
+			})
+			if err != nil {
+				errs <- err
+				return
+			}
+			var o bundleOverview
+			if uerr := json.Unmarshal(res.Data, &o); uerr != nil || (o.Status != "locked_passphrase" && o.Status != "ready") {
+				errs <- fmt.Errorf("unexpected overview status: %+v, err=%v", o.Status, uerr)
+			}
+		})
+	}
+	wg.Go(func() {
+		_, err := runAction(t, app, "unlock", fmt.Sprintf(`{"passphrase":%q}`, pass), testDeviceID)
+		if err != nil {
+			errs <- err
+		}
+	})
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+}

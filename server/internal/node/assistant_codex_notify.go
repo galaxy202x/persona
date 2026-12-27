@@ -247,7 +247,7 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		}
 		p.mu.Lock()
 		if !recovering {
-			p.busy = false
+			p.finishTurnLocked()
 		}
 		p.supervisionDecisions.Finish(ev.TurnStatus() == "completed" && failure == "" && !recovering && !p.turnInterrupted)
 		p.turnError = failure

@@ -13,7 +13,8 @@ import { inboxWorkRoute, type InboxWorkKind, type InboxWorkScope } from "./inbox
 import type { ContextRef } from "./links";
 import { larkPath } from "./lark-accounts";
 import { mailReading } from "./mail";
-import { tightCJK, uuid } from "./format";
+import { uuid } from "./format";
+import { tightCJK } from "./format-duration";
 import { displayInteractionTitle } from "./interaction-title";
 import type { Route } from "./router";
 import { getSession, getState } from "./store";

@@ -2,8 +2,12 @@ package usageattrib
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/wireids"
+	"pgregory.net/rapid"
 )
 
 func at(hour int) time.Time {
@@ -29,6 +33,9 @@ func TestDeduplicateMirrorAndHighestObservation(t *testing.T) {
 	if stats.Input != 4 || stats.Removed != 2 {
 		t.Fatalf("stats = %+v, want removed 2 (mirror + weaker duplicate)", stats)
 	}
+	if stats.RemovedBySource["magpie_mirror"] != 1 || stats.RemovedBySource["transcript"] != 1 {
+		t.Fatalf("RemovedBySource = %+v, want magpie_mirror=1 transcript=1", stats.RemovedBySource)
+	}
 	if len(got) != 2 {
 		t.Fatalf("kept %d records, want 2: %+v", len(got), got)
 	}
@@ -44,10 +51,21 @@ func TestDeduplicateMirrorAndHighestObservation(t *testing.T) {
 }
 
 func TestDeduplicateOrphanMirrorCountsOnce(t *testing.T) {
-	r := Record{Source: "magpie_mirror", DedupKey: "m9", Start: at(9), Tokens: Tokens{In: 5, Requests: 1}}
+	// An orphan mirror carries MirrorOf pointing at a missing canonical DedupKey.
+	r := Record{Source: "magpie_mirror", DedupKey: "m9", MirrorOf: "r-missing", Start: at(9), Tokens: Tokens{In: 5, Requests: 1}}
 	got, stats := Deduplicate([]Record{r})
-	if stats.Removed != 0 || len(got) != 1 {
+	if stats.Removed != 0 || len(got) != 1 || got[0].DedupKey != "m9" || got[0].Tokens.In != 5 {
 		t.Fatalf("orphan mirror must remain as sole evidence: %+v %+v", got, stats)
+	}
+
+	// Mirror appearing before its canonical record must still be dropped once the canonical exists.
+	pair := []Record{
+		{Source: "magpie_mirror", DedupKey: "m1", MirrorOf: "r1", Start: at(10), Tokens: Tokens{In: 100, Requests: 1}},
+		{Source: "transcript", DedupKey: "r1", Start: at(10), Tokens: Tokens{In: 100, Requests: 1}},
+	}
+	gotPair, pairStats := Deduplicate(pair)
+	if len(gotPair) != 1 || gotPair[0].Source != "transcript" || pairStats.Removed != 1 || pairStats.RemovedBySource["magpie_mirror"] != 1 {
+		t.Fatalf("mirror before canonical: got=%+v stats=%+v", gotPair, pairStats)
 	}
 }
 
@@ -335,4 +353,207 @@ func TestQuantileNearestRank(t *testing.T) {
 	if got := Quantile(nil, 0.95); got != 0 {
 		t.Fatalf("empty quantile = %d", got)
 	}
+	if got := Quantile([]int64{10, 20, 30}, math.NaN()); got != 0 {
+		t.Fatalf("NaN quantile = %d, want 0", got)
+	}
+	if got := Quantile([]int64{10, 20, 30}, math.Inf(-1)); got != 10 {
+		t.Fatalf("-Inf quantile = %d, want 10", got)
+	}
+	if got := Quantile([]int64{10, 20, 30}, math.Inf(1)); got != 30 {
+		t.Fatalf("+Inf quantile = %d, want 30", got)
+	}
+}
+
+func TestDeduplicateOrphanMirrorNoCollapseOrPrefixCollision(t *testing.T) {
+	base := at(10)
+	// Two anonymous orphan mirrors (empty DedupKey and empty RequestID) from the
+	// same source represent distinct observations and must not collapse onto
+	// "mirror:<source>:".
+	anon := []Record{
+		{Source: "magpie_mirror", MirrorOf: "missing-1", Start: base, Tokens: Tokens{In: 10, Requests: 1}},
+		{Source: "magpie_mirror", MirrorOf: "missing-2", Start: base, Tokens: Tokens{In: 20, Requests: 1}},
+	}
+	keptAnon, statsAnon := Deduplicate(anon)
+	if len(keptAnon) != 2 || statsAnon.Removed != 0 {
+		t.Fatalf("anonymous orphan mirrors collapsed: kept=%d stats=%+v", len(keptAnon), statsAnon)
+	}
+
+	// An orphan mirror with empty DedupKey and non-empty RequestID must not
+	// collide with a non-mirror record whose DedupKey happens to be
+	// "mirror:<source>:<req>", nor suffer ":" delimiter ambiguity in Source.
+	mixed := []Record{
+		{Source: "transcript", DedupKey: "mirror:magpie:req-1", Start: base, Tokens: Tokens{In: 100, Requests: 1}},
+		{Source: "magpie", MirrorOf: "missing-a", RequestID: "req-1", Start: base, Tokens: Tokens{In: 50, Requests: 1}},
+		{Source: "magpie:req", MirrorOf: "missing-b", RequestID: "1", Start: base, Tokens: Tokens{In: 60, Requests: 1}},
+		{Source: "magpie", MirrorOf: "missing-c", RequestID: "req:1", Start: base, Tokens: Tokens{In: 70, Requests: 1}},
+		// Exact duplicate orphan mirror with same (Source, RequestID) should still collapse.
+		{Source: "magpie", MirrorOf: "missing-a", RequestID: "req-1", Start: base, Tokens: Tokens{In: 55, Requests: 1}},
+	}
+	keptMixed, statsMixed := Deduplicate(mixed)
+	if len(keptMixed) != 4 || statsMixed.Removed != 1 || statsMixed.RemovedBySource["magpie"] != 1 {
+		t.Fatalf("orphan mirror namespace collision: kept=%d (%+v) stats=%+v", len(keptMixed), keptMixed, statsMixed)
+	}
+}
+
+func TestDeduplicateStrongerPrefersRichIdentityOrderIndependently(t *testing.T) {
+	base := at(10)
+	sparse := Record{
+		Source:   "bucket",
+		DedupKey: "k1",
+		Start:    base,
+		Tokens:   Tokens{In: 100, Requests: 1},
+		Evidence: EvidenceUsageEvent,
+	}
+	rich := Record{
+		Source:      "transcript",
+		DedupKey:    "k1",
+		Start:       base,
+		MachineID:   "m1",
+		SessionID:   "s1",
+		RequestID:   "req-1",
+		Association: AssocRequest,
+		Tokens:      Tokens{In: 100, Requests: 1},
+		Evidence:    EvidenceUsageEvent,
+	}
+
+	keptAB, statsAB := Deduplicate([]Record{sparse, rich})
+	keptBA, statsBA := Deduplicate([]Record{rich, sparse})
+	if len(keptAB) != 1 || keptAB[0].SessionID != "s1" || keptAB[0].RequestID != "req-1" {
+		t.Fatalf("[sparse, rich] dropped identity: got=%+v", keptAB)
+	}
+	if len(keptBA) != 1 || keptBA[0] != keptAB[0] {
+		t.Fatalf("order-dependent winner: AB=%+v BA=%+v", keptAB, keptBA)
+	}
+	if statsAB.RemovedBySource["bucket"] != 1 || statsBA.RemovedBySource["bucket"] != 1 {
+		t.Fatalf("order-dependent RemovedBySource: AB=%+v BA=%+v", statsAB, statsBA)
+	}
+}
+
+func TestAttributeEmptyTodoBindingDoesNotShadowRealTodo(t *testing.T) {
+	start := at(10)
+	bindings := []Binding{
+		{TodoID: "", AttemptOrdinal: 0, MachineID: "m1", SessionID: "s1", Start: start.Add(-time.Hour), End: start.Add(time.Hour)},
+		{TodoID: "t1", AttemptOrdinal: 2, MachineID: "m1", SessionID: "s1", Start: start.Add(-time.Hour), End: start.Add(time.Hour)},
+	}
+	r := rec("transcript", "a", start, Tokens{In: 10})
+	res := Attribute([]Record{r}, bindings)[0]
+	if res.Reason != ReasonAttributed || res.TodoID != "t1" || res.Attempt != 2 {
+		t.Fatalf("empty TodoID binding shadowed real match: %+v", res)
+	}
+}
+
+func TestRapidDeduplicateOrderIndependenceAndInvariants(t *testing.T) {
+	base := at(10)
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(0, 14).Draw(t, "n")
+		sources := []string{"transcript", "magpie", "magpie:sub", "bucket"}
+		dedupKeys := []string{"", "k1", "k2", "mirror:magpie:r1", "mirror:magpie:"}
+		mirrorRefs := []string{"", "k1", "k2", "missing"}
+		evidences := []Evidence{EvidenceNone, EvidenceUsageEvent, EvidenceHeader, ""}
+		machines := []wireids.MachineID{"", "m1", "m2"}
+		sessions := []wireids.SessionID{"", "s1", "s2"}
+		reqIDs := []RequestID{"", "r1", "r2", "sub:r1"}
+		assocs := []Association{AssocNone, AssocMachineTime, AssocSession, AssocRequest}
+
+		records := make([]Record, n)
+		for i := range n {
+			records[i] = Record{
+				Source:          rapid.SampledFrom(sources).Draw(t, "src"),
+				DedupKey:        rapid.SampledFrom(dedupKeys).Draw(t, "dk"),
+				MirrorOf:        rapid.SampledFrom(mirrorRefs).Draw(t, "mo"),
+				MachineID:       rapid.SampledFrom(machines).Draw(t, "m"),
+				SessionID:       rapid.SampledFrom(sessions).Draw(t, "s"),
+				RequestID:       rapid.SampledFrom(reqIDs).Draw(t, "req"),
+				Start:           base.Add(time.Duration(rapid.IntRange(0, 3).Draw(t, "min")) * time.Minute),
+				Tokens:          Tokens{In: int64(rapid.IntRange(0, 3).Draw(t, "in")), Out: int64(rapid.IntRange(0, 2).Draw(t, "out")), Requests: rapid.IntRange(0, 2).Draw(t, "reqs")},
+				Evidence:        rapid.SampledFrom(evidences).Draw(t, "ev"),
+				Association:     rapid.SampledFrom(assocs).Draw(t, "assoc"),
+				ServedModel:     rapid.SampledFrom([]string{"", "m-a"}).Draw(t, "sm"),
+				ServedEffort:    rapid.SampledFrom([]string{"", "high"}).Draw(t, "se"),
+				SummaryOnly:     rapid.Bool().Draw(t, "sum"),
+				MissingEvidence: rapid.Bool().Draw(t, "me"),
+			}
+		}
+
+		kept1, stats1 := Deduplicate(records)
+		if stats1.Input != len(records) || stats1.Removed != len(records)-len(kept1) {
+			t.Fatalf("stats mismatch: input=%d kept=%d removed=%d", stats1.Input, len(kept1), stats1.Removed)
+		}
+		removedSum := 0
+		for _, v := range stats1.RemovedBySource {
+			removedSum += v
+		}
+		if removedSum != stats1.Removed {
+			t.Fatalf("RemovedBySource sum=%d != Removed=%d", removedSum, stats1.Removed)
+		}
+
+		rev := slices.Clone(records)
+		slices.Reverse(rev)
+		kept2, stats2 := Deduplicate(rev)
+		if len(kept1) != len(kept2) || stats1.Removed != stats2.Removed {
+			t.Fatalf("reverse changed count: %+v vs %+v", stats1, stats2)
+		}
+		for src, cnt := range stats1.RemovedBySource {
+			if stats2.RemovedBySource[src] != cnt {
+				t.Fatalf("reverse changed RemovedBySource[%q]: %d vs %d", src, cnt, stats2.RemovedBySource[src])
+			}
+		}
+		for src, cnt := range stats2.RemovedBySource {
+			if stats1.RemovedBySource[src] != cnt {
+				t.Fatalf("reverse changed RemovedBySource[%q]: %d vs %d", src, stats1.RemovedBySource[src], cnt)
+			}
+		}
+
+		sortRecs := func(in []Record) []Record {
+			cp := slices.Clone(in)
+			slices.SortFunc(cp, func(a, b Record) int {
+				if stronger(a, b) {
+					return 1
+				}
+				if stronger(b, a) {
+					return -1
+				}
+				if a.DedupKey < b.DedupKey {
+					return -1
+				}
+				if a.DedupKey > b.DedupKey {
+					return 1
+				}
+				return 0
+			})
+			return cp
+		}
+		s1, s2 := sortRecs(kept1), sortRecs(kept2)
+		if !slices.Equal(s1, s2) {
+			t.Fatalf("reverse changed winning records:\nforward=%+v\nreverse=%+v", s1, s2)
+		}
+	})
+}
+
+func TestRapidQuantileInvariants(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		vals := rapid.SliceOfN(rapid.Int64Range(-1000, 1000), 0, 20).Draw(t, "vals")
+		if got := Quantile(vals, math.NaN()); got != 0 {
+			t.Fatalf("NaN quantile = %d, want 0", got)
+		}
+		q1 := rapid.Float64Range(-2, 2).Draw(t, "q1")
+		q2 := rapid.Float64Range(-2, 2).Draw(t, "q2")
+		if q1 > q2 {
+			q1, q2 = q2, q1
+		}
+		v1, v2 := Quantile(vals, q1), Quantile(vals, q2)
+		if len(vals) == 0 {
+			if v1 != 0 || v2 != 0 {
+				t.Fatalf("empty vals returned %d, %d", v1, v2)
+			}
+			return
+		}
+		lo, hi := slices.Min(vals), slices.Max(vals)
+		if v1 < lo || v1 > hi || v2 < lo || v2 > hi {
+			t.Fatalf("quantile out of range [%d,%d]: v1=%d v2=%d", lo, hi, v1, v2)
+		}
+		if v1 > v2 {
+			t.Fatalf("non-monotonic quantile: q1=%v->%d q2=%v->%d", q1, v1, q2, v2)
+		}
+	})
 }

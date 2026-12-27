@@ -479,10 +479,17 @@ func (b *t3codeBridge) launchInMode(ctx context.Context, p t3codeProject, prompt
 	return launched, nil
 }
 
-// launchAccessRefusal translates a guaranteed pre-dispatch sign-in or mode-escalation refusal during
-// thread launch into a coded delivered:"none" refusal so task-workspace launch receipts are cleared cleanly
-// instead of staying operation_unknown (#42397). Any other error (such as transport/timeout after calling
-// t3_thread_launch) is returned unchanged so callers treat it as uncertain.
+// launchAccessRefusal translates guaranteed pre-dispatch refusals during thread launch into coded
+// delivered:"none" refusals so task-workspace launch receipts are cleared cleanly instead of staying
+// operation_unknown (#42397, #42593):
+//   - full-access sign-in failures (*t3codeSignInError) and mode-escalation denials (*_escalation_denied)
+//   - JSON-RPC protocol validation refusals (-32602 Invalid params, -32601 Method not found)
+//   - structured T3 Code MCP pre-dispatch validation / capability refusals
+//     ("invalid_request", "capability_denied", "model_unavailable", "provider_unavailable")
+//
+// Any other error (transport failures, EOF, timeouts, HTTP 5xx, orchestration_error, uncoded or
+// unrecognized tool errors, or other JSON-RPC errors) is returned unchanged so callers treat it as
+// uncertain (fail-closed) and never risk launching a duplicate thread.
 func (b *t3codeBridge) launchAccessRefusal(projectID, what string, err error) error {
 	var signIn *t3codeSignInError
 	if errors.As(err, &signIn) || t3codeEscalationDenied(err) {
@@ -490,6 +497,25 @@ func (b *t3codeBridge) launchAccessRefusal(projectID, what string, err error) er
 			b.logf("t3code bridge: launching thread in %s (%s): %v", projectID, what, err)
 		}
 		return refusal("unsupported", "unsupported: 无法为这次启动获取 T3 Code 的完整权限，请在 T3 Code 里直接启动或检查权限设置", nil)
+	}
+	var rpcErr *t3codeRPCError
+	if errors.As(err, &rpcErr) {
+		switch rpcErr.Code {
+		case -32602: // Invalid params — rejected before tool execution
+			return refusal("bad_request", err.Error(), nil)
+		case -32601: // Method not found — rejected before tool execution
+			return refusal("unsupported", err.Error(), nil)
+		}
+		return err
+	}
+	var te *t3codeToolError
+	if errors.As(err, &te) {
+		switch te.Code {
+		case "invalid_request", "model_unavailable", "provider_unavailable":
+			return refusal("bad_request", err.Error(), nil)
+		case "capability_denied":
+			return refusal("unsupported", err.Error(), nil)
+		}
 	}
 	return err
 }

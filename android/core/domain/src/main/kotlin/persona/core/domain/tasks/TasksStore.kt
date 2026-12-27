@@ -47,6 +47,7 @@ import persona.core.contracts.TodoDecisionBatchItem
 import persona.core.contracts.TodoDecisionBatchResponse
 import persona.core.contracts.TodoDecisionBatchResult
 import persona.core.contracts.TODO_IMAGES_FEATURE
+import persona.core.contracts.generated.RolePipelineRecoveryKind
 import persona.core.contracts.generated.TodoBoardProjection
 import persona.core.contracts.TodoDue
 import persona.core.contracts.TodoImageUpload
@@ -1590,11 +1591,85 @@ class TasksStore(
     }
 
     /** Hot-swaps the active role of a running role-orchestration pipeline and reloads todos. */
-    fun hotSwapRolePipeline(todo: Todo, role: String, reason: String? = null, onError: (Throwable) -> Unit) =
-        act("pipeline-swap:${todo.id}", onError) {
-            withManager(todo.manager) { api.hotSwapRolePipeline(todo.id, todo.manager, role, reason) }
-            reloadTodos()
+    fun hotSwapRolePipeline(
+        todo: Todo,
+        role: String,
+        reason: String? = null,
+        expectedRevision: Int? = todo.rolePipeline?.revision,
+        idempotencyKey: String = newPipelineKey(),
+        onSuccess: () -> Unit = {},
+        onError: (Throwable) -> Unit,
+    ) = act("pipeline-swap:${todo.id}", onError) {
+        try {
+            withManager(todo.manager) {
+                api.hotSwapRolePipeline(todo.id, todo.manager, role, reason, expectedRevision, idempotencyKey)
+            }
+        } catch (error: Throwable) {
+            if (isPipelineConflict(error)) reloadTodos()
+            throw error
         }
+        reloadTodos()
+        onSuccess()
+    }
+
+    /** Applies one server-recommended recovery action and reloads todos; a conflict refreshes the projection. */
+    fun recoverRolePipeline(
+        todo: Todo,
+        action: RolePipelineRecoveryKind,
+        expectedRevision: Int? = todo.rolePipeline?.revision,
+        idempotencyKey: String = newPipelineKey(),
+        onSuccess: () -> Unit = {},
+        onError: (Throwable) -> Unit,
+    ) = act("pipeline-recover:${todo.id}", onError) {
+        try {
+            withManager(todo.manager) {
+                api.recoverRolePipeline(todo.id, todo.manager, action, expectedRevision, idempotencyKey)
+            }
+        } catch (error: Throwable) {
+            if (isPipelineConflict(error)) reloadTodos()
+            throw error
+        }
+        reloadTodos()
+        onSuccess()
+    }
+
+    /** Cancels a pipeline and reloads todos; a conflict refreshes the projection. */
+    fun cancelRolePipeline(
+        todo: Todo,
+        expectedRevision: Int? = todo.rolePipeline?.revision,
+        idempotencyKey: String = newPipelineKey(),
+        onSuccess: () -> Unit = {},
+        onError: (Throwable) -> Unit,
+    ) = act("pipeline-cancel:${todo.id}", onError) {
+        try {
+            withManager(todo.manager) {
+                api.cancelRolePipeline(todo.id, todo.manager, expectedRevision, idempotencyKey)
+            }
+        } catch (error: Throwable) {
+            if (isPipelineConflict(error)) reloadTodos()
+            throw error
+        }
+        reloadTodos()
+        onSuccess()
+    }
+
+    /** Continues a blocked pipeline whose rework budget ran out and reloads todos. */
+    fun resumeRolePipeline(todo: Todo, onSuccess: () -> Unit = {}, onError: (Throwable) -> Unit) =
+        act("pipeline-resume:${todo.id}", onError) {
+            try {
+                withManager(todo.manager) { api.resumeRolePipeline(todo.id, todo.manager) }
+            } catch (error: Throwable) {
+                if (isPipelineConflict(error)) reloadTodos()
+                throw error
+            }
+            reloadTodos()
+            onSuccess()
+        }
+
+    private fun newPipelineKey(): String = java.util.UUID.randomUUID().toString()
+
+    private fun isPipelineConflict(error: Throwable): Boolean =
+        hubCodedFailure(error)?.status in setOf(400, 403, 404, 405, 409)
 
     /** The current plan/feature-backed launcher suggestion, including a taken-over to-do without `plan_id`. */
     fun launcherForRetry(todo: Todo): String? =

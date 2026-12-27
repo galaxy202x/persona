@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -42,7 +44,7 @@ func (g *FlightGroup[K, V]) Waiters(key K) int {
 
 // Invalidate drops matching keys from future coalescing without cancelling active workers.
 func (g *FlightGroup[K, V]) Invalidate(match func(K) bool) {
-	if g == nil {
+	if g == nil || match == nil {
 		return
 	}
 	g.mu.Lock()
@@ -57,7 +59,7 @@ func (g *FlightGroup[K, V]) Invalidate(match func(K) bool) {
 // InvalidateCancel evicts matching keys (including workers previously detached by Invalidate), marks them invalidated
 // so in-flight workers cannot publish stale results or errors, and cancels their shared flight contexts outside the mutex.
 func (g *FlightGroup[K, V]) InvalidateCancel(match func(K) bool) {
-	if g == nil {
+	if g == nil || match == nil {
 		return
 	}
 	var cancels []context.CancelFunc
@@ -85,6 +87,19 @@ func (g *FlightGroup[K, V]) Do(ctx context.Context, key K, timeout time.Duration
 	var zero V
 	if err := ctx.Err(); err != nil {
 		return zero, err
+	}
+	if fn == nil {
+		return zero, errors.New("transcriptindex: nil flight function")
+	}
+	if g == nil {
+		res, err := fn(ctx)
+		if err != nil {
+			return zero, err
+		}
+		if clone != nil {
+			return clone(res), nil
+		}
+		return res, nil
 	}
 	g.mu.Lock()
 	if g.flights == nil {
@@ -120,6 +135,9 @@ func (g *FlightGroup[K, V]) Do(ctx context.Context, key K, timeout time.Duration
 				err error
 			)
 			defer func() {
+				if r := recover(); r != nil {
+					res, err = zero, fmt.Errorf("transcriptindex: flight panic: %v", r)
+				}
 				g.mu.Lock()
 				ctxErr := flightCtx.Err()
 				f.finished = true
@@ -127,8 +145,10 @@ func (g *FlightGroup[K, V]) Do(ctx context.Context, key K, timeout time.Duration
 					delete(g.flights, key)
 				}
 				delete(g.active, f)
-				if f.invalidated || (err == nil && ctxErr != nil) {
+				if f.invalidated {
 					res, err = zero, context.Canceled
+				} else if err == nil && ctxErr != nil {
+					res, err = zero, ctxErr
 				}
 				f.res = res
 				f.err = err

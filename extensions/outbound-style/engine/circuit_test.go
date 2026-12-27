@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"math/rand/v2"
 	"testing"
 	"time"
 )
@@ -159,5 +160,218 @@ func TestCircuitBreakerStaleInFlightCannotHijackHalfOpenAndCancelProbe(t *testin
 	cb.RecordSuccess(true)
 	if snap := cb.Snapshot(); snap.Open() || snap.HalfOpen() {
 		t.Fatalf("expected real probe success to close circuit, got %+v", snap)
+	}
+}
+
+func TestCircuitBreakerStaleProbeAfterCancelCannotHijack(t *testing.T) {
+	now := time.Date(2026, 6, 1, 15, 0, 0, 0, time.UTC)
+	cb := NewCircuitBreaker(
+		WithCircuitClock(func() time.Time { return now }),
+		WithCircuitMinSamples(2),
+		WithCircuitCooldown(60*time.Second),
+	)
+	cb.RecordFallback(false)
+	cb.RecordFallback(false)
+	now = now.Add(61 * time.Second)
+
+	allowed, probe := cb.Allow()
+	if !allowed || !probe {
+		t.Fatalf("Allow after cooldown: allowed=%v probe=%v, want true/true", allowed, probe)
+	}
+	cb.CancelProbe()
+
+	// No probe is currently in flight: stale probe completions must be ignored.
+	cb.RecordSuccess(true)
+	if snap := cb.Snapshot(); !snap.HalfOpen() || snap.Open() {
+		t.Fatalf("stale RecordSuccess(true) after CancelProbe hijacked half-open state: %+v", snap)
+	}
+	cb.RecordFallback(true)
+	if snap := cb.Snapshot(); !snap.HalfOpen() || snap.Open() {
+		t.Fatalf("stale RecordFallback(true) after CancelProbe hijacked half-open state: %+v", snap)
+	}
+}
+
+// TestCircuitBreakerSeededProperty verifies the CircuitBreaker finite-state
+// machine invariants across deterministic seeded operation schedules and
+// enforces anti-vacuity coverage of every state and transition.
+func TestCircuitBreakerSeededProperty(t *testing.T) {
+	const (
+		seedCount    = 16
+		stepsPerSeed = 250
+	)
+	var (
+		sawClosed         int
+		sawOpen           int
+		sawHalfOpen       int
+		sawProbeAdmitted  int
+		sawProbeBlocked   int
+		sawProbeSuccess   int
+		sawProbeFail      int
+		sawProbeCancel    int
+		sawStaleProbeNoop int
+		sawStaleNonProbe  int
+		sawWindowEviction int
+	)
+
+	for seed := uint64(1); seed <= seedCount; seed++ {
+		rng := rand.New(rand.NewPCG(seed, seed*1009+7))
+		now := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
+		cb := NewCircuitBreaker(
+			WithCircuitClock(func() time.Time { return now }),
+			WithCircuitWindow(5*time.Minute),
+			WithCircuitThreshold(0.30),
+			WithCircuitMinSamples(4),
+			WithCircuitCooldown(60*time.Second),
+		)
+
+		// Shadow model tracks the exact half-open probe-in-flight state.
+		modelProbeInFlight := false
+		modelOpen := false
+		modelHalfOpen := false
+		var modelOpenUntil time.Time
+
+		checkInvariants := func(step int) {
+			t.Helper()
+			snap := cb.Snapshot()
+			if snap.Open() && snap.HalfOpen() {
+				t.Fatalf("seed=%d step=%d: breaker simultaneously open and half-open: %+v", seed, step, snap)
+			}
+			if snap.WindowFallbacks() < 0 || snap.WindowFallbacks() > snap.WindowTotal() {
+				t.Fatalf("seed=%d step=%d: invalid window counts: %+v", seed, step, snap)
+			}
+			if snap.WindowTotal() == 0 && snap.FallbackRate() != 0 {
+				t.Fatalf("seed=%d step=%d: non-zero rate with empty window: %+v", seed, step, snap)
+			}
+			wantOpen := modelOpen && now.Before(modelOpenUntil)
+			wantHalfOpen := modelHalfOpen || (modelOpen && !now.Before(modelOpenUntil))
+			if snap.Open() != wantOpen || snap.HalfOpen() != wantHalfOpen {
+				t.Fatalf("seed=%d step=%d: state mismatch got(open=%v,half=%v) want(open=%v,half=%v)",
+					seed, step, snap.Open(), snap.HalfOpen(), wantOpen, wantHalfOpen)
+			}
+			switch {
+			case snap.Open():
+				sawOpen++
+			case snap.HalfOpen():
+				sawHalfOpen++
+			default:
+				sawClosed++
+			}
+		}
+
+		for step := 0; step < stepsPerSeed; step++ {
+			switch rng.IntN(7) {
+			case 0: // Allow
+				allowed, probe := cb.Allow()
+				switch {
+				case !modelOpen && !modelHalfOpen:
+					if !allowed || probe {
+						t.Fatalf("seed=%d step=%d: closed Allow=(%v,%v), want (true,false)", seed, step, allowed, probe)
+					}
+				case modelOpen && now.Before(modelOpenUntil):
+					if allowed || probe {
+						t.Fatalf("seed=%d step=%d: open Allow=(%v,%v), want (false,false)", seed, step, allowed, probe)
+					}
+				case modelOpen && !now.Before(modelOpenUntil):
+					if !allowed || !probe {
+						t.Fatalf("seed=%d step=%d: cooldown-elapsed Allow=(%v,%v), want (true,true)", seed, step, allowed, probe)
+					}
+					modelOpen = false
+					modelHalfOpen = true
+					modelProbeInFlight = true
+					sawProbeAdmitted++
+				case modelHalfOpen && modelProbeInFlight:
+					if allowed || probe {
+						t.Fatalf("seed=%d step=%d: concurrent half-open Allow=(%v,%v), want (false,false)", seed, step, allowed, probe)
+					}
+					sawProbeBlocked++
+				case modelHalfOpen && !modelProbeInFlight:
+					if !allowed || !probe {
+						t.Fatalf("seed=%d step=%d: idle half-open Allow=(%v,%v), want (true,true)", seed, step, allowed, probe)
+					}
+					modelProbeInFlight = true
+					sawProbeAdmitted++
+				}
+
+			case 1: // RecordSuccess(false)
+				wasOpenOrHalf := modelOpen || modelHalfOpen
+				cb.RecordSuccess(false)
+				if wasOpenOrHalf {
+					sawStaleNonProbe++
+				}
+
+			case 2: // RecordFallback(false)
+				wasOpenOrHalf := modelOpen || modelHalfOpen
+				cb.RecordFallback(false)
+				if wasOpenOrHalf {
+					sawStaleNonProbe++
+				} else {
+					snap := cb.Snapshot()
+					if snap.Open() {
+						modelOpen = true
+						modelHalfOpen = false
+						modelProbeInFlight = false
+						modelOpenUntil = now.Add(60 * time.Second)
+					}
+				}
+
+			case 3: // RecordSuccess(true)
+				if modelHalfOpen && modelProbeInFlight {
+					cb.RecordSuccess(true)
+					modelOpen = false
+					modelHalfOpen = false
+					modelProbeInFlight = false
+					modelOpenUntil = time.Time{}
+					sawProbeSuccess++
+				} else {
+					cb.RecordSuccess(true)
+					sawStaleProbeNoop++
+				}
+
+			case 4: // RecordFallback(true)
+				if modelHalfOpen && modelProbeInFlight {
+					cb.RecordFallback(true)
+					modelOpen = true
+					modelHalfOpen = false
+					modelProbeInFlight = false
+					modelOpenUntil = now.Add(60 * time.Second)
+					sawProbeFail++
+				} else {
+					cb.RecordFallback(true)
+					sawStaleProbeNoop++
+				}
+
+			case 5: // CancelProbe
+				cb.CancelProbe()
+				if modelHalfOpen && modelProbeInFlight {
+					modelProbeInFlight = false
+					sawProbeCancel++
+				}
+
+			case 6: // Advance clock (mix of short steps, cooldown jumps, and full window evictions)
+				beforeTotal := cb.Snapshot().WindowTotal()
+				switch rng.IntN(3) {
+				case 0:
+					now = now.Add(time.Duration(1+rng.IntN(15)) * time.Second)
+				case 1:
+					now = now.Add(65 * time.Second)
+				case 2:
+					now = now.Add(6 * time.Minute)
+				}
+				if beforeTotal > 0 && cb.Snapshot().WindowTotal() < beforeTotal {
+					sawWindowEviction++
+				}
+			}
+			checkInvariants(step)
+		}
+	}
+
+	// Anti-vacuity assertions: prove every state and transition actually fired.
+	if sawClosed == 0 || sawOpen == 0 || sawHalfOpen == 0 ||
+		sawProbeAdmitted == 0 || sawProbeBlocked == 0 ||
+		sawProbeSuccess == 0 || sawProbeFail == 0 || sawProbeCancel == 0 ||
+		sawStaleProbeNoop == 0 || sawStaleNonProbe == 0 || sawWindowEviction == 0 {
+		t.Fatalf("anti-vacuity failure: closed=%d open=%d half=%d admitted=%d blocked=%d succ=%d fail=%d cancel=%d staleProbe=%d staleNonProbe=%d evict=%d",
+			sawClosed, sawOpen, sawHalfOpen, sawProbeAdmitted, sawProbeBlocked,
+			sawProbeSuccess, sawProbeFail, sawProbeCancel, sawStaleProbeNoop, sawStaleNonProbe, sawWindowEviction)
 	}
 }

@@ -396,6 +396,17 @@ var unsupportedAccountModel = sync.OnceValue(func() *regexp.Regexp {
 // conclusion, #1516): an interrupted task's receipt, the push.
 const InterruptedSummary = "模型服务出错，中断了"
 
+// BareNotFound matches only the complete upstream status. A model name, reason
+// or second error must keep a 404 permanent.
+func BareNotFound(text string) bool {
+	const status = "NOT_FOUND (code 404): Requested entity was not found"
+	switch strings.TrimSuffix(strings.TrimSpace(text), ".") {
+	case status, "⚠ " + status, "API Error: " + status:
+		return true
+	}
+	return false
+}
+
 // CutOff: an agent's answer is the model API error that ended its turn (it starts with one, APIErrorMarkers or
 // refusalMarkers, is Claude Code's usage-limit line, or is the anchored canonical "Prompt is too long" line with
 // its optional compaction-failed suffix).
@@ -407,6 +418,7 @@ func CutOff(answer string) bool {
 		return true
 	}
 	return startsWithAny(answer, APIErrorMarkers) || startsWithAny(answer, refusalMarkers) ||
+		strings.HasPrefix(answer, "⚠ ") && BareNotFound(answer) ||
 		UsageLimitText(answer) || ContextTooLongCanonicalLine(answer) || InlineMediaBudgetCanonicalLine(answer) ||
 		strings.HasPrefix(answer, "The '") && unsupportedAccountModel().MatchString(answer)
 }

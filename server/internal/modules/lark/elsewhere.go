@@ -61,7 +61,7 @@ const (
 // other error's text is fit to show.
 func (s core) openFromElsewhere(ctx context.Context, src Source) (string, error) {
 	l := s.botLang(ctx)
-	if !slices.Contains(s.h.SourceChannels(), src.Channel) || src.ChatID == "" || src.MessageID == "" {
+	if src.Channel != channel.Feishu || src.ChatID == "" || src.MessageID == "" {
 		return "", errors.New(i18n.T(l, "assistant-feishu.elsewhere_channel", i18n.Args{"channel": src.Channel}))
 	}
 	text := strings.TrimSpace(src.Text)

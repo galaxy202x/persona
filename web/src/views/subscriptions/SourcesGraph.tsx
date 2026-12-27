@@ -158,7 +158,6 @@ function EmptyFilterCard({ onReset }: { onReset: () => void }) {
   return (
     <div className="flex flex-col items-center gap-2 rounded-card bg-surface px-6 py-8 text-center shadow-card" data-sources-graph-filter-empty>
       <p className="text-meta text-ink-2">{t("subscriptions.graph_filter_empty")}</p>
-      {/* resets active source filter from the empty state */}
       <Button tone="secondary" onClick={onReset} className="whitespace-nowrap">
         {t("subscriptions.graph_filter_reset")}
       </Button>
@@ -346,7 +345,6 @@ function Columns({ graph, width, pick, onPick }: { graph: SourcesGraph; width: n
         </div>
       ))}
       {graph.sources.map((s) => (
-        /* selects a source node inside the sources graph */
         <button key={s.id} type="button" onClick={() => onPick({ kind: "source", id: s.id })} aria-pressed={pick?.kind === "source" && pick.id === s.id}
           className={cx(node, "px-2.5 hover:bg-hover", state(on("sources", s.id), !!path?.duplicates.has(s.id)))} style={{ ...pos("source", s.id, 2), height: L.heights.source }}>
           <Icon name={sourceGlyph(s)} size={15} className="shrink-0" style={{ color: hue(s.color) }} />
@@ -440,7 +438,7 @@ function Details({ graph, source, assistant, across, onOpen, onAsk, onClose }: {
         {t("subscriptions.graph_open")}
       </Button>
       {ask && (
-        /* opens assistant setup for the picked source */
+        /* Sends the setup request to the main chat of the assistant that owns this page. */
         <Button tone="accent" onClick={() => onAsk(ask)} className={cx("whitespace-nowrap", !across && "min-h-11 w-full sm:w-auto sm:flex-1")}>
           {assistant ? t("subscriptions.graph_ask", { name: assistant }) : t("subscriptions.graph_ask_assistant")}
         </Button>

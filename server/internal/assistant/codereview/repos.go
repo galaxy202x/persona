@@ -659,3 +659,16 @@ func MatchReviewDirOccupancy(worker proto.Session, targetDir, bound string, list
 	}
 	return usesPath, usesTree, false
 }
+
+// DiscoveryExpired is the discovery deadline's error once its time has passed, whether or not the context's own timer
+// has cancelled it yet: a child probe can come back with its own deadline error first, and a partial set of repositories
+// must not be reviewed then (#26699).
+func DiscoveryExpired(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}

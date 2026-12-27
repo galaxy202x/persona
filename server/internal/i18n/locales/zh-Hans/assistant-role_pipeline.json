@@ -7,6 +7,7 @@
   "reason_receipt_missing_escalated": "阶段 {stage}（{role}）在提醒 {max} 次后仍未提交结果。请重试该阶段，或由你补充结果。",
   "reason_blocked": "阶段 {stage}（{role}）受阻，需要你决定后才能继续流水线。",
   "reason_no_readonly_agent": "阶段 {stage} 没有开始：{role} 需要能强制只读的 Agent，这台电脑上现在没有能启动的。装好、登录或等额度恢复后，可以重试当前阶段。",
+  "reason_agent_not_readonly": "阶段 {stage} 没有开始：{role} 选中的 Agent 在这台电脑上不能强制只读。原因没变的话，再试还会一样。",
   "reason_needs_user": "流水线正在等待你的决定。",
   "reason_failed": "任务启动失败。重试启动即可继续流水线。",
   "reason_interrupted": "阶段 {stage}（{role}）被中断。重试该阶段即可继续。",

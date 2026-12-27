@@ -58,6 +58,7 @@
     <string name="settings_layout_action_agent_close">Agent を閉じる</string>
     <string name="settings_layout_action_agent_delete">チャットを削除</string>
     <string name="settings_layout_action_worktree_new_child">子ワークツリーを作成</string>
+    <string name="settings_layout_action_worktree_project_groups">プロジェクトグループを管理</string>
     <string name="settings_layout_action_worktree_rename">ワークツリーの名前を変更</string>
     <string name="settings_layout_action_worktree_copy_name">ワークツリー名をコピー</string>
     <string name="settings_layout_action_worktree_copy_path">ワークツリーのパスをコピー</string>

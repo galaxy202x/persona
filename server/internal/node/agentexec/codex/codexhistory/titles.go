@@ -1,6 +1,8 @@
 package codexhistory
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -40,7 +42,9 @@ type TitleCache struct {
 type TitleSnapshot struct {
 	byID   map[string]string
 	former map[string][]string
+	path   string
 	mtime  time.Time
+	size   int64
 }
 
 var emptyTitleSnapshot TitleSnapshot
@@ -87,8 +91,8 @@ func (c *TitleCache) Published() *TitleSnapshot {
 	return c.published.Load()
 }
 
-// Reload reads home's session_index.jsonl when its mtime changed and publishes
-// the resulting immutable snapshot.
+// Reload reads home's session_index.jsonl when its path, mtime, or size
+// changed and publishes the resulting immutable snapshot.
 func (c *TitleCache) Reload(home string) *TitleSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -126,23 +130,42 @@ func (c *TitleCache) Warm(home string) <-chan struct{} {
 func (c *TitleCache) reloadLocked(home string) *TitleSnapshot {
 	path := filepath.Join(home, "session_index.jsonl")
 	st, err := os.Stat(path)
-	if err != nil {
+	if err != nil || st.IsDir() {
 		// A missing index supplies neither a title nor evidence of a rename.
 		c.published.Store(&emptyTitleSnapshot)
 		return &emptyTitleSnapshot
 	}
-	if c.parsed == nil || !st.ModTime().Equal(c.parsed.mtime) {
-		titles, former := readTitleIndex(path)
-		c.parsed = &TitleSnapshot{byID: titles, former: former, mtime: st.ModTime()}
+	if c.parsed == nil || c.parsed.path != path || !st.ModTime().Equal(c.parsed.mtime) || st.Size() != c.parsed.size {
+		titles, former, err := readTitleIndex(path)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				c.published.Store(&emptyTitleSnapshot)
+				return &emptyTitleSnapshot
+			}
+			if prev := c.published.Load(); prev != nil && c.parsed != nil && c.parsed.path == path {
+				return prev
+			}
+			c.published.Store(&emptyTitleSnapshot)
+			return &emptyTitleSnapshot
+		}
+		c.parsed = &TitleSnapshot{byID: titles, former: former, path: path, mtime: st.ModTime(), size: st.Size()}
 	}
 	c.published.Store(c.parsed)
 	return c.parsed
 }
 
-func readTitleIndex(path string) (map[string]string, map[string][]string) {
-	var open func(string) (*os.File, error)
+func readTitleIndex(path string) (map[string]string, map[string][]string, error) {
+	base := os.Open
 	if hook := openTitleIndex.Load(); hook != nil {
-		open = *hook
+		base = *hook
 	}
-	return codexrewrite.ReadThreadTitleIndex(path, open)
+	var openErr error
+	titles, former := codexrewrite.ReadThreadTitleIndex(path, func(name string) (*os.File, error) {
+		f, err := base(name)
+		if err != nil {
+			openErr = err
+		}
+		return f, err
+	})
+	return titles, former, openErr
 }

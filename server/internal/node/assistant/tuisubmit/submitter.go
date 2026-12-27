@@ -26,6 +26,7 @@ type Submitter struct {
 	transcript  func() string
 	outcomes    func([]devicewire.ModelInputReport)
 	undelivered func(err error, count int)
+	waiting     *Waiting
 }
 
 // NewSubmitter tracks messages in journal, for the process in pane. journal is nil in a process that could not open
@@ -44,6 +45,12 @@ func (s *Submitter) Typing(dir string, typeText func(context.Context, string) er
 // Following connects the serial paste loop to the transcript reader.
 func (s *Submitter) Following(tr *Translator) *Submitter {
 	s.tr = tr
+	return s
+}
+
+// Withdrawing lets the owner take back the messages in w that wait for their typing.
+func (s *Submitter) Withdrawing(w *Waiting) *Submitter {
+	s.waiting = w
 	return s
 }
 
@@ -88,10 +95,10 @@ func (s *Submitter) Loop(ctx context.Context, replay [][]byte, inputs <-chan []b
 	var queued [][]byte
 	defer func() {
 		for _, line := range queued {
-			_ = AcceptInput(s.path(), line)
+			s.waiting.keep(s.path(), line)
 		}
 		for len(inputs) > 0 {
-			_ = AcceptInput(s.path(), <-inputs)
+			s.waiting.keep(s.path(), <-inputs)
 		}
 	}()
 	n := 0
@@ -163,6 +170,7 @@ func (s *Submitter) answerQueued(ctx context.Context, err error, lines [][]byte,
 			lines = append(lines, line)
 		}
 	}
+	lines = s.waiting.giveUp(lines)
 	s.GiveUp(lines)
 	s.undelivered(err, len(lines))
 	return false
@@ -208,9 +216,12 @@ func (s *Submitter) submit(ctx context.Context, line []byte, index int, replay b
 	}
 	if ctx.Err() != nil { // not typed: it stays accepted
 		if !replay {
-			_ = AcceptInput(s.path(), line)
+			s.waiting.keep(s.path(), line)
 		}
 		return ctx.Err()
+	}
+	if !s.waiting.take(line) {
+		return nil
 	}
 	content, ok := userContent(line)
 	if !ok {

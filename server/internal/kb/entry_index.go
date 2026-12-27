@@ -42,6 +42,7 @@ type entryIndex struct {
 // entryIndexBudget is the single byte ceiling shared by the project and people indexes. The configured value is a
 // total for both, not a separate allowance for each.
 type entryIndexBudget struct {
+	charge   cacheCharge
 	maxBytes atomic.Int64 // 0: defaultEntryIndexCacheBytes
 }
 
@@ -56,6 +57,7 @@ type indexedEntry struct {
 type entryFile struct {
 	path  string
 	stamp metaStamp
+	dir   bool
 }
 
 func (idx *entryIndex) configureFromEnv() {
@@ -159,6 +161,20 @@ func (s *Store) prepareEntryRowsForUpdateLocked(idx *entryIndex, rowBudget int64
 	return ownBudget
 }
 
+// Reconcile both indexes as one owner under metaMu. A ranking already
+// assembled for the current caller remains complete even after eviction.
+func (s *Store) accountEntryIndexesLocked() {
+	bytes := func() int64 {
+		return s.projectList.bytes + s.peopleList.bytes + s.projectList.catalogBytes + s.peopleList.catalogBytes
+	}
+	want := bytes()
+	if grant := s.entryBudget.charge.resize(want); grant < want {
+		s.trimEntryCatalogsLocked(grant)
+		s.balanceEntryRowsLocked(grant - s.projectList.catalogBytes - s.peopleList.catalogBytes)
+		s.entryBudget.charge.resize(bytes())
+	}
+}
+
 // SetEntryIndexCacheBytes sets the shared byte-level LRU cap for the Store's people and project listing caches,
 // immediately evicting excess catalogs and rows. Non-positive values restore the default.
 func (s *Store) SetEntryIndexCacheBytes(maxBytes int64) {
@@ -175,6 +191,7 @@ func (s *Store) SetEntryIndexCacheBytes(maxBytes int64) {
 	s.trimEntryCatalogsLocked(maxBytes)
 	rowBudget := maxBytes - s.projectList.catalogBytes - s.peopleList.catalogBytes
 	s.balanceEntryRowsLocked(rowBudget)
+	s.accountEntryIndexesLocked()
 }
 
 func entryBytes(en *Entry) int64 {
@@ -260,9 +277,29 @@ func entryStamp(path string) metaStamp {
 	return stampOf(info)
 }
 
+func entryDirStamp(path string) metaStamp {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return metaStamp{size: -1}
+	}
+	if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return metaStamp{size: -2}
+	}
+	return stampOf(info)
+}
+
 func filesCurrent(files []entryFile) bool {
 	for _, f := range files {
-		if f.stamp.size == -2 || entryStamp(f.path) != f.stamp {
+		if f.stamp.size == -2 {
+			return false
+		}
+		if f.dir {
+			if entryDirStamp(f.path) != f.stamp {
+				return false
+			}
+			continue
+		}
+		if entryStamp(f.path) != f.stamp {
 			return false
 		}
 	}
@@ -282,15 +319,22 @@ func (s *Store) catalogVersion(ctx context.Context, old []entryFile) ([]entryFil
 			break
 		}
 		path := s.entityPath(KindChat, id)
-		files = append(files, entryFile{path, entryStamp(path)})
+		files = append(files, entryFile{path: path, stamp: entryStamp(path)})
 	}
 	return files, true
 }
 
 func (s *Store) projectInputs(row *indexedEntry, p *Project) {
-	add := func(path string) { row.files = append(row.files, entryFile{path, entryStamp(path)}) }
+	add := func(path string) { row.files = append(row.files, entryFile{path: path, stamp: entryStamp(path)}) }
 	for _, name := range []string{"summary.md", "log.md", "memory.jsonl"} {
 		add(s.path(KindProject, p.Slug, name))
+	}
+	logsDir := s.path(KindProject, p.Slug, projectLogArchiveDir)
+	row.files = append(row.files, entryFile{path: logsDir, stamp: entryDirStamp(logsDir), dir: true})
+	if shards, err := s.projectLogShardPaths(p.Slug); err == nil {
+		for _, shard := range shards {
+			add(shard)
+		}
 	}
 	for _, id := range p.Chats {
 		add(s.entityPath(KindChat, id))
@@ -348,7 +392,7 @@ func (e *Engine) indexedEntries(ctx context.Context, kind string) ([]*Entry, err
 			continue
 		}
 		path := s.entityPath(kind, id)
-		row := &indexedEntry{files: []entryFile{{path, entryStamp(path)}}}
+		row := &indexedEntry{files: []entryFile{{path: path, stamp: entryStamp(path)}}}
 		if kind == KindPerson {
 			if p, ok := s.Person(id); ok && p.Status != "ignored" {
 				row.entry = Entry{Kind: kind, ID: p.ID, Name: p.Name, OneLine: p.Note, Importance: p.Importance, Relevance: p.Relevance, Tags: p.Tags, Updated: p.LastSeen}
@@ -386,7 +430,7 @@ func (e *Engine) indexedEntries(ctx context.Context, kind string) ([]*Entry, err
 		return idx.ranked, nil
 	}
 	if idx.rows == nil {
-		idx.rows = make(map[string]*indexedEntry, len(ids))
+		idx.rows = make(map[string]*indexedEntry)
 		idx.order = list.New()
 	}
 	present := make(map[string]struct{}, len(ids))
@@ -455,6 +499,7 @@ func (e *Engine) indexedEntries(ctx context.Context, kind string) ([]*Entry, err
 		idx.complete = false
 		idx.ranked = nil
 	}
+	s.accountEntryIndexesLocked()
 	return ranked, nil
 }
 
@@ -466,6 +511,10 @@ func CloneEntry(en Entry) Entry {
 func copyEntry(en *Entry) Entry {
 	out := *en
 	out.Tags = slices.Clone(en.Tags)
+	if en.MeetingRef != nil {
+		ref := *en.MeetingRef
+		out.MeetingRef = &ref
+	}
 	if en.Sources != nil {
 		sources := make([]kbwire.ProjectSource, len(en.Sources))
 		for i, src := range en.Sources {

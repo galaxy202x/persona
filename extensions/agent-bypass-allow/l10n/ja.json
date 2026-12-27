@@ -1,0 +1,9 @@
+{
+  "configuration": {
+    "machines": {
+      "title": "自動許可するコンピュータ",
+      "description": "オンにしたコンピュータで、Claude Code の settings.json（~/.claude/settings.json）、Antigravity CLI（agy）の config/hooks.json（~/.gemini/config/hooks.json）、Codex CLI（codex）の hooks.json（~/.codex/hooks.json）、TRAE CLI（traex）の hooks.json（~/.trae/cli/hooks.json）にローカルフックをインストールします。既定の agy・codex・traex 設定ディレクトリが存在しない場合は自動でスキップします。Codex と TRAE のフックはノード専用データディレクトリ内の hook-bin リンクを呼び出します。初回移行時は新しいコマンドを手動で確認してください（拡張機能が信頼決定を書き込むことはありません）。その後のパッケージのみのアップグレードでは、実行確認済みのバイナリへリンクをアトミックに切り替え、hooks.json のコマンドを安定させますが、フック定義自体の変更があれば再確認が必要になる場合があります。コンピュータのスイッチをオフにするか拡張機能を無効化・アンインストールすると、Claude Code と agy のフックは終了時に削除されます。Codex と TRAE のフックは SDK が停止理由を渡さないため hooks.json に残りますが、ハートビートが削除され fail-closed で許可しなくなります。完全に削除するにはノード終了後に拡張機能バイナリで uninstall-hooks <設定ディレクトリ>... を実行するか、hooks.json からこの拡張機能のタグ付き PermissionRequest グループを削除してください。codex_dirs / traex_dirs から除外したディレクトリは次回同期時に削除されます。",
+      "confirm": "このコンピュータの Claude Code の settings.json（~/.claude/settings.json）、Antigravity CLI（agy）の config/hooks.json（~/.gemini/config/hooks.json）、Codex CLI（codex）の hooks.json（~/.codex/hooks.json）、TRAE CLI（traex）の hooks.json（~/.trae/cli/hooks.json）にローカルフックをインストールします。これら 4 つの CLI の bypass モードセッションでは、コマンド実行、ファイル読み取り（作業ディレクトリ外を含む）、サブエージェント起動の確認が自動で許可されます。一時ディレクトリと作業ディレクトリ内の削除・上書きも直接実行されますが、それ以外の削除・上書き、force push、権限変更は引き続き確認されます。すべての自動許可が記録されます。"
+    }
+  }
+}

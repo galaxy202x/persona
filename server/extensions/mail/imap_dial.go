@@ -17,6 +17,12 @@ import (
 // DialIMAP authenticates after the greeting. dial opens the TCP stream
 // directly or through the account's configured proxy. TLS stays end to end.
 func DialIMAP(ctx context.Context, a *MailAccount, dial func(context.Context, string) (net.Conn, error), authorize func() (string, error), rejected func(*MailAccount, error) error) (*imapclient.Client, error) {
+	sec := IMAPSecurity(a)
+	switch sec {
+	case "tls", "starttls", "none":
+	default:
+		return nil, fmt.Errorf("mail: unknown imap security %q", sec)
+	}
 	host := strings.TrimSuffix(strings.TrimPrefix(a.IMAPHost, "["), "]")
 	addr := net.JoinHostPort(host, strconv.Itoa(a.IMAPPort))
 	opts := &imapclient.Options{TLSConfig: &tls.Config{ServerName: host}, WordDecoder: mailWordDecoder()}
@@ -28,7 +34,7 @@ func DialIMAP(ctx context.Context, a *MailAccount, dial func(context.Context, st
 	}
 	stop := context.AfterFunc(dialCtx, func() { raw.Close() })
 	var c *imapclient.Client
-	switch IMAPSecurity(a) {
+	switch sec {
 	case "tls":
 		tc := tls.Client(raw, opts.TLSConfig)
 		if err = tc.HandshakeContext(dialCtx); err == nil {
@@ -36,8 +42,10 @@ func DialIMAP(ctx context.Context, a *MailAccount, dial func(context.Context, st
 		}
 	case "starttls":
 		c, err = imapclient.NewStartTLS(raw, opts)
-	default:
+	case "none":
 		c = imapclient.New(raw, opts)
+	default:
+		err = fmt.Errorf("mail: unknown imap security %q", sec)
 	}
 	if err != nil {
 		raw.Close()

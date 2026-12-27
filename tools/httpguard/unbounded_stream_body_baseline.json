@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of unbounded streaming/decoding/form reads of HTTP request/response bodies (bufio.NewScanner/NewReader/NewReaderSize, encoding/xml.NewDecoder, encoding/csv.NewReader, and http.Request.ParseForm/ParseMultipartForm/MultipartReader) in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Bound the body with http.MaxBytesReader or io.LimitReader before reading.",
+  "files": {}
+}

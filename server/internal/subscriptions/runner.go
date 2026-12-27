@@ -38,7 +38,10 @@ type gate struct {
 }
 
 func (g *gate) prune(now time.Time) {
-	g.calls = slices.DeleteFunc(g.calls, func(t time.Time) bool { return now.Sub(t) >= time.Hour })
+	g.calls = slices.DeleteFunc(g.calls, func(t time.Time) bool {
+		age := now.Sub(t)
+		return age < 0 || age >= time.Hour
+	})
 }
 
 func (s *Service) gateOf(id string) *gate {
@@ -229,7 +232,8 @@ func (s *Service) runOne(ctx context.Context, id string) bool {
 	paused, full := g.paused.After(now), len(g.calls) >= perHour
 	wait := time.Duration(0)
 	if !g.last.IsZero() {
-		wait = g.last.Add(callGap + rand.N(callJitter)).Sub(now)
+		gap := callGap + rand.N(callJitter)
+		wait = min(g.last.Add(gap).Sub(now), gap)
 	}
 	if _, switched := MigratedFrom(*sub); switched {
 		// A built-in's feed now: its runs replace the built-in's Collect calls one for one (#6381), outside the
@@ -689,15 +693,40 @@ func (s *Service) nextRun(sub Subscription, now time.Time, _ bool) time.Time {
 }
 
 // nextDaily is the next hh:mm in loc after now.
+// On a DST fall-back day it takes the first pass of an ambiguous hour (running once per calendar day);
+// on a DST spring-forward day a skipped wall time is shifted forward by the gap rather than stepping backward.
 func nextDaily(hhmm string, now time.Time, loc *time.Location) time.Time {
+	if loc == nil {
+		loc = time.UTC
+	}
 	h, _ := strconv.Atoi(hhmm[:2])
 	m, _ := strconv.Atoi(hhmm[3:])
 	l := now.In(loc)
-	t := time.Date(l.Year(), l.Month(), l.Day(), h, m, 0, 0, loc)
+	t := dailyWallInstant(l.Year(), l.Month(), l.Day(), h, m, loc)
 	if !t.After(now) {
-		t = time.Date(l.Year(), l.Month(), l.Day()+1, h, m, 0, 0, loc)
+		nextDay := time.Date(l.Year(), l.Month(), l.Day()+1, 0, 0, 0, 0, time.UTC)
+		t = dailyWallInstant(nextDay.Year(), nextDay.Month(), nextDay.Day(), h, m, loc)
 	}
 	return t.UTC()
+}
+
+// dailyWallInstant resolves a normalized calendar date and wall-clock hour:minute in loc.
+// Of the two passes of a fall-back hour it picks the first; a skipped spring-forward time is shifted forward by the gap.
+func dailyWallInstant(year int, month time.Month, day, hour, minute int, loc *time.Location) time.Time {
+	t := time.Date(year, month, day, hour, minute, 0, 0, loc)
+	_, before := t.Add(-12 * time.Hour).Zone()
+	if l := t.In(loc); l.Year() != year || l.Month() != month || l.Day() != day || l.Hour() != hour || l.Minute() != minute {
+		m := time.Date(year, month, day, hour, minute, 0, 0, time.UTC)
+		return time.Unix(m.Unix()-int64(before), 0).In(loc)
+	}
+	if _, off := t.Zone(); before > off {
+		if e := t.Add(-time.Duration(before-off) * time.Second); e.In(loc).Year() == year &&
+			e.In(loc).Month() == month && e.In(loc).Day() == day &&
+			e.In(loc).Hour() == hour && e.In(loc).Minute() == minute {
+			return e
+		}
+	}
+	return t
 }
 
 // observeSyncFailure keeps provider unavailability and rate limits in the

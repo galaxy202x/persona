@@ -202,7 +202,7 @@ func TestProviderFiltersAndAnonymousMode(t *testing.T) {
 	}
 
 	// Include only claude + zhipu, then also exclude zhipu (exclude wins).
-	opts := buildMapOptions([]string{"Claude", "Zhipu"}, []string{"zhipu"}, false)
+	opts := buildMapOptions([]string{"Claude", "Zhipu"}, []string{"zhipu"}, nil, false)
 	filtered, err := mapQuotas(testQuotas, make([]byte, 32), "scope", "en", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -236,6 +236,27 @@ func TestGenericWindowParsing(t *testing.T) {
 		{name: "1 day", in: magpieWindow{Name: "1 day", Used: used(30)}, ok: true, wantLabel: "1d", wantMins: 1440},
 		{name: "daily", in: magpieWindow{Name: "Daily", Used: used(30)}, ok: true, wantLabel: "1d", wantMins: 1440},
 		{name: "monthly", in: magpieWindow{Name: "Monthly", Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200},
+		{name: "zh hourly", in: magpieWindow{Name: "每小时", Used: used(10)}, ok: true, wantLabel: "1h", wantMins: 60},
+		{name: "zh daily", in: magpieWindow{Name: "每日", Used: used(20)}, ok: true, wantLabel: "1d", wantMins: 1440},
+		{name: "zh every day", in: magpieWindow{Name: "每天", Used: used(20)}, ok: true, wantLabel: "1d", wantMins: 1440},
+		{name: "zh weekly", in: magpieWindow{Name: "每周", Used: used(30)}, ok: true, wantLabel: "7d", wantMins: 10080},
+		{name: "zh every week", in: magpieWindow{Name: "每星期", Used: used(30)}, ok: true, wantLabel: "7d", wantMins: 10080},
+		{name: "zh monthly", in: magpieWindow{Name: "每月", Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200},
+		{name: "zh month word", in: magpieWindow{Name: "月度", Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200},
+		{name: "ja hourly", in: magpieWindow{Name: "毎時", Used: used(10)}, ok: true, wantLabel: "1h", wantMins: 60},
+		{name: "ja daily", in: magpieWindow{Name: "毎日", Used: used(20)}, ok: true, wantLabel: "1d", wantMins: 1440},
+		{name: "ja weekly", in: magpieWindow{Name: "毎週", Used: used(30)}, ok: true, wantLabel: "7d", wantMins: 10080},
+		{name: "ja monthly", in: magpieWindow{Name: "毎月", Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200},
+		{name: "zh compound suffix", in: magpieWindow{Name: "每月 · Pro", Used: used(45)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "Pro", wantTitle: "Pro"},
+		{name: "zh compound prefix", in: magpieWindow{Name: "Pro · 每月", Used: used(45)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "Pro", wantTitle: "Pro"},
+		{name: "zh parenthesized span", in: magpieWindow{Name: "Pro (每月)", Used: used(35)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "Pro", wantTitle: "Pro"},
+		{name: "zh full-width parenthesized span", in: magpieWindow{Name: "Pro（每月）", Used: used(35)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "Pro", wantTitle: "Pro"},
+		{name: "ja embedded suffix", in: magpieWindow{Name: "Opus · 毎週", Used: used(25)}, ok: true, wantLabel: "7d", wantMins: 10080, wantModel: "Opus", wantTitle: "Opus"},
+		{name: "zh numeric hours", in: magpieWindow{Name: "5小时", Used: used(10)}, ok: true, wantLabel: "5h", wantMins: 300},
+		{name: "zh numeric days", in: magpieWindow{Name: "7天", Used: used(20)}, ok: true, wantLabel: "7d", wantMins: 10080},
+		{name: "zh numeric month", in: magpieWindow{Name: "1个月", Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200},
+		{name: "ja numeric hours", in: magpieWindow{Name: "5時間", Used: used(10)}, ok: true, wantLabel: "5h", wantMins: 300},
+		{name: "ja numeric weeks", in: magpieWindow{Name: "2週間", Used: used(30)}, ok: true, wantLabel: "14d", wantMins: 20160},
 		{name: "period 31 days normalizes to 30d", in: magpieWindow{Name: "API · Billing", Period: 31 * 86400, Used: used(40)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "API · Billing", wantTitle: "API · Billing"},
 		{name: "compound suffix", in: magpieWindow{Name: "7 days · Sonnet", Used: used(45)}, ok: true, wantLabel: "7d", wantMins: 10080, wantModel: "Sonnet", wantTitle: "Sonnet"},
 		{name: "compound prefix", in: magpieWindow{Name: "MCP · Month", Used: used(55)}, ok: true, wantLabel: "30d", wantMins: 43200, wantModel: "MCP", wantTitle: "MCP"},
@@ -381,6 +402,86 @@ func TestIDsSurviveRestartReorderingAndAliasChanges(t *testing.T) {
 		}
 	}
 	t.Fatal("the same account was assigned a different ID after reordering or alias change")
+}
+
+func TestParseSpanMinutes(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		in     string
+		want   int
+		wantOK bool
+	}{
+		// English regressions.
+		{"hourly", "Hourly", 60, true},
+		{"daily", "daily", 1440, true},
+		{"weekly", "weekly", 10080, true},
+		{"monthly", "Monthly", 43200, true},
+		{"numeric short", "5h", 300, true},
+		{"numeric long", "7 days", 10080, true},
+		{"numeric month", "1mo", 43200, true},
+		{"five hour", "five-hour", 300, true},
+		// Chinese recurring words.
+		{"zh hour", "每小时", 60, true},
+		{"zh day", "每日", 1440, true},
+		{"zh every day", "每天", 1440, true},
+		{"zh week", "每周", 10080, true},
+		{"zh every week", "每星期", 10080, true},
+		{"zh month", "每月", 43200, true},
+		{"zh month word", "月度", 43200, true},
+		// Japanese recurring words.
+		{"ja hour", "毎時", 60, true},
+		{"ja day", "毎日", 1440, true},
+		{"ja week", "毎週", 10080, true},
+		{"ja month", "毎月", 43200, true},
+		// Arabic numerals with CJK units.
+		{"zh numeric hour", "5小时", 300, true},
+		{"zh numeric minute", "30分钟", 30, true},
+		{"zh numeric day", "7天", 10080, true},
+		{"zh numeric week", "2周", 20160, true},
+		{"zh numeric month", "1个月", 43200, true},
+		{"ja numeric hour", "5時間", 300, true},
+		{"ja numeric day", "7日", 10080, true},
+		{"ja numeric week", "2週間", 20160, true},
+		{"ja numeric month", "1ヶ月", 43200, true},
+		// Non-periodic and malformed input stays rejected.
+		{"plain qualifier", "Pro", 0, false},
+		{"zh qualifier sentence", "每月额度", 0, false},
+		{"zero count", "0天", 0, false},
+		{"unknown unit", "5光年", 0, false},
+		{"mixed prose", "5小时 and weekly", 0, false},
+		{"empty", "  ", 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := parseSpanMinutes(tc.in)
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("parseSpanMinutes(%q) = (%d, %v), want (%d, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestSplitEmbeddedSpanLocalized(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		in       string
+		wantMins int
+		wantQual string
+		wantOK   bool
+	}{
+		{"zh parenthesized", "Pro (每月)", 43200, "Pro", true},
+		{"zh full-width parenthesized", "Pro（每月）", 43200, "Pro", true},
+		{"ja full-width parenthesized", "Opus（毎週）", 10080, "Opus", true},
+		{"english still works", "Weekly Opus", 10080, "Opus", true},
+		{"embedded english parenthesis", "Pro Pool (5h)", 300, "Pro Pool", true},
+		{"cjk qualifier only rejected", "每月额度", 0, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotMins, gotQual, ok := splitEmbeddedSpan(tc.in)
+			if ok != tc.wantOK || gotMins != tc.wantMins || gotQual != tc.wantQual {
+				t.Fatalf("splitEmbeddedSpan(%q) = (%d, %q, %v), want (%d, %q, %v)", tc.in, gotMins, gotQual, ok, tc.wantMins, tc.wantQual, tc.wantOK)
+			}
+		})
+	}
 }
 
 func TestBadAndEmptyResponses(t *testing.T) {

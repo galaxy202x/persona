@@ -217,4 +217,22 @@ describe("GoalBar", () => {
     expect(document.querySelector<HTMLTextAreaElement>("[data-goal-input]")?.value).toBe("Keep my edited draft");
     expect(document.querySelector("[data-goal-error]")?.textContent).toBe(t("agent-goal.action_failed"));
   });
+
+  it("ignores Ctrl/Cmd+Enter during active IME composition and Safari/WKWebView post-compositionend tail", async () => {
+    const onSend = vi.fn().mockResolvedValue(true);
+    act(() => root.render(<GoalBar goal={ACTIVE_GOAL} onSendGoalCommand={onSend} />));
+    await openDialog();
+    await act(async () => document.querySelector<HTMLButtonElement>("[data-goal-edit]")!.click());
+    const input = document.querySelector<HTMLTextAreaElement>("[data-goal-input]")!;
+    act(() => setTextareaValue(input, "确保测试全部通过"));
+
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "确保测试全部通过" }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true }));
+    });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-goal-dialog]")).not.toBeNull();
+  });
 });

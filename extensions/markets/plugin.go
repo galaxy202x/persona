@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -459,15 +458,7 @@ func (p *plugin) handlers() map[string]pluginkit.Handler {
 }
 
 func writeAtomic(path string, data []byte) error {
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
+	return pluginkit.WriteFileAtomic(path, data, 0o600)
 }
 
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }

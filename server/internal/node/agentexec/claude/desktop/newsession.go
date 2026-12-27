@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -64,17 +63,26 @@ func PromptTitle(prompt, dir string) string {
 // node flag, plus the Persona-assistant-only names supplied by the node kernel.
 // The input is cloned so the caller's environment slice is never mutated.
 func SeedEnv(env, extraDrop []string) []string {
+	return seedEnv(env, extraDrop, runtime.GOOS == "windows")
+}
+
+func seedEnv(env, extraDrop []string, caseInsensitive bool) []string {
 	drop := map[string]bool{
 		"CLAUDE_CONFIG_DIR":    true,
 		"CODEX_HOME":           true,
 		"ELECTRON_RUN_AS_NODE": true,
 	}
 	for _, k := range extraDrop {
-		drop[k] = true
+		if caseInsensitive {
+			k = strings.ToUpper(k)
+		}
+		if k != "" {
+			drop[k] = true
+		}
 	}
 	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		if runtime.GOOS == "windows" {
+		if caseInsensitive {
 			k = strings.ToUpper(k)
 		}
 		return drop[k]
@@ -109,24 +117,65 @@ func StampMode(path, mode string, writeAtomic func(string, []byte) error) error 
 // line that already named one. The plan-mode rule rejects a body whose last
 // named mode is not plan, matching the node behavior.
 func stampModeBytes(b []byte, mode string) (out []byte, stamped bool, lastMode string, err error) {
-	field := []byte(`{"permissionMode":` + strconv.Quote(mode) + `,`)
+	quotedMode, err := json.Marshal(mode)
+	if err != nil {
+		return nil, false, "", err
+	}
+	field := make([]byte, 0, len(`{"permissionMode":`)+len(quotedMode)+1)
+	field = append(field, `{"permissionMode":`...)
+	field = append(field, quotedMode...)
+	field = append(field, ',')
+
 	lines := bytes.SplitAfter(b, []byte("\n"))
 	for i, line := range lines {
 		body := bytes.TrimRight(line, "\r\n")
+		trimmed := bytes.TrimLeft(body, " \t")
 		var row struct {
-			Type           string  `json:"type"`
-			PermissionMode *string `json:"permissionMode"`
+			Type           string          `json:"type"`
+			PermissionMode json.RawMessage `json:"permissionMode"`
 		}
-		if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &row) != nil || row.Type != "user" {
+		if len(trimmed) < 2 || trimmed[0] != '{' || json.Unmarshal(trimmed, &row) != nil || row.Type != "user" {
 			continue
 		}
-		if row.PermissionMode != nil {
-			if *row.PermissionMode != "" {
-				lastMode = *row.PermissionMode
+		leadLen := len(body) - len(trimmed)
+		if len(row.PermissionMode) > 0 {
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(trimmed, &obj) != nil {
+				continue
 			}
-			continue
+			if rawVal, ok := obj["permissionMode"]; ok {
+				val := bytes.TrimSpace(rawVal)
+				if !bytes.Equal(val, []byte("null")) {
+					var existing string
+					if json.Unmarshal(val, &existing) != nil {
+						continue
+					}
+					if existing != "" {
+						lastMode = existing
+						continue
+					}
+				}
+				// Replace explicit null or "" in place so we never emit a duplicate
+				// permissionMode key whose trailing value shadows the stamped mode.
+				obj["permissionMode"] = quotedMode
+				marshaled, merr := json.Marshal(obj)
+				if merr != nil {
+					continue
+				}
+				next := make([]byte, 0, leadLen+len(marshaled)+len(line)-len(body))
+				next = append(next, body[:leadLen]...)
+				next = append(next, marshaled...)
+				next = append(next, line[len(body):]...)
+				lines[i] = next
+				stamped, lastMode = true, mode
+				continue
+			}
 		}
-		next := append(append(slices.Clone(field), body[1:]...), line[len(body):]...)
+		next := make([]byte, 0, leadLen+len(field)+len(trimmed)-1+len(line)-len(body))
+		next = append(next, body[:leadLen]...)
+		next = append(next, field...)
+		next = append(next, trimmed[1:]...)
+		next = append(next, line[len(body):]...)
 		if !json.Valid(bytes.TrimRight(next, "\r\n")) {
 			continue
 		}

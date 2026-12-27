@@ -79,6 +79,11 @@ final class HubTodoRouteTests: XCTestCase {
         let hotSwap = try plan(.post, "/api/v1/tasks/t1/pipeline/hot-swap", features)
         XCTAssertEqual(hotSwap.path, "/api/v1/tasks/t1/pipeline/hot-swap")
         XCTAssertEqual(hotSwap.fallbackPath, "/api/v1/todos/t1/pipeline/hot-swap")
+        for tail in ["recover", "cancel", "resume"] {
+            let route = try plan(.post, "/api/v1/tasks/t1/pipeline/\(tail)", features)
+            XCTAssertEqual(route.path, "/api/v1/tasks/t1/pipeline/\(tail)")
+            XCTAssertEqual(route.fallbackPath, "/api/v1/todos/t1/pipeline/\(tail)")
+        }
 
         let items = try plan(.get, "/api/v1/modules/personal-todos/items", features)
         XCTAssertEqual(items.path, "/api/v1/modules/personal-todos/items")
@@ -113,6 +118,11 @@ final class HubTodoRouteTests: XCTestCase {
         let hotSwap = try plan(.post, "/api/v1/tasks/t1/pipeline/hot-swap", features)
         XCTAssertEqual(hotSwap.path, "/api/v1/todos/t1/pipeline/hot-swap")
         XCTAssertNil(hotSwap.fallbackPath)
+        for tail in ["recover", "cancel", "resume"] {
+            let route = try plan(.post, "/api/v1/tasks/t1/pipeline/\(tail)", features)
+            XCTAssertEqual(route.path, "/api/v1/todos/t1/pipeline/\(tail)")
+            XCTAssertNil(route.fallbackPath)
+        }
 
         // Tasks contracts alone do not advertise write routes.
         let readOnly = HubTaskRouteFeatures(features: ["tasks_contracts_v1", "modules"])
@@ -161,6 +171,19 @@ final class HubTodoRouteTests: XCTestCase {
         XCTAssertEqual(transport.requests.map { $0.url?.path }, ["/api/v1/tasks", "/api/v1/todos"])
         XCTAssertEqual(transport.requests[0].url?.query, "include=owner_rows")
         XCTAssertNil(transport.requests[1].url?.query)
+    }
+
+    func testLegacyDirectoryUsesManagerScopedHistoryAndKeepsTotals() async throws {
+        let (client, transport) = client([], [
+            (200, #"{"todos":[{"id":"a"}],"counts":{"open":1},"closed_has_more":true,"closed_next_cursor":"a+b"}"#),
+            (200, #"{"todos":[{"id":"a"},{"id":"b"}],"has_more":false}"#),
+        ])
+        let result = try object(try await client.get("/api/v1/tasks", manager: "work"))
+        XCTAssertEqual((result["tasks"] as? [[String: String]])?.compactMap { $0["id"] }, ["a", "b"])
+        XCTAssertNotNil(result["counts"])
+        XCTAssertNil(result["closed_next_cursor"])
+        XCTAssertEqual(transport.requests.map { $0.url?.query }, ["closed_limit=50", "limit=200&cursor=a%2Bb"])
+        XCTAssertEqual(transport.requests.map { $0.value(forHTTPHeaderField: "X-Persona-Manager") }, ["work", "work"])
     }
 
     func testLegacyRepliesConvertToCanonicalRecordKeys() async throws {

@@ -6,11 +6,33 @@ import (
 )
 
 func TestRuntimeInterruptParams(t *testing.T) {
-	if got := InterruptParams("agy-1", true); got["session_id"] != "agy-1" || got["interactive"] != true {
+	if got := InterruptParams("agy-1", true); got["session_id"] != "agy-1" || got["interactive"] != true || got["source"] != nil || got["reason"] != nil {
 		t.Fatalf("interactive params = %v", got)
 	}
-	if got := InterruptParams("agy-1", false); got["session_id"] != "agy-1" || got["interactive"] != nil {
-		t.Fatalf("programmatic params = %v, want no interactive field", got)
+	if got := InterruptParams("agy-1", false); got["session_id"] != "agy-1" || got["interactive"] != nil || got["source"] != nil || got["reason"] != nil {
+		t.Fatalf("programmatic params = %v, want no interactive/source/reason fields", got)
+	}
+	got := InterruptParams("agy-1", true, "user_interrupt", "interactive stop\ninjected")
+	if got["source"] != "user_interrupt" || got["reason"] != "interactive_stop_injected" {
+		t.Fatalf("annotated params = %v", got)
+	}
+}
+
+func TestResolveCancelAndInterruptMeta(t *testing.T) {
+	if s, r := ResolveInterruptMeta(true); s != "user_interrupt" || r != "interactive_stop" {
+		t.Fatalf("interactive defaults = (%q, %q)", s, r)
+	}
+	if s, r := ResolveInterruptMeta(false); s != "rpc_interrupt" || r != "interrupt" {
+		t.Fatalf("programmatic defaults = (%q, %q)", s, r)
+	}
+	if s, r := ResolveInterruptMeta(false, " steer ", "line1\nline2"); s != "steer" || r != "line1_line2" {
+		t.Fatalf("sanitized override = (%q, %q)", s, r)
+	}
+	if got := DefaultSourceReason(nil, "assistant_interrupt", "stop"); len(got) != 2 || got[0] != "assistant_interrupt" || got[1] != "stop" {
+		t.Fatalf("DefaultSourceReason(nil) = %v", got)
+	}
+	if got := DefaultSourceReason([]string{"a2a_urgent", "urgent_delivery"}, "assistant_interrupt", "stop"); len(got) != 2 || got[0] != "a2a_urgent" {
+		t.Fatalf("DefaultSourceReason(explicit) = %v", got)
 	}
 }
 

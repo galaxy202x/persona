@@ -167,9 +167,16 @@ export function useStageScale({
   useEffect(() => {
     const el = stageViewportRef.current;
     if (!el) return;
+    let width = -1;
+    let windowHeight = -1;
     const measure = () => {
       const w = el.clientWidth;
       const h = el.clientHeight;
+      // Only the window, the side panel, the device or fullscreen refit the canvas. The panel and the page beside it
+      // change its width; a height change on its own is a neighbouring row, and the zoom must not follow it (#42754).
+      if (w === width && window.innerHeight === windowHeight) return;
+      width = w;
+      windowHeight = window.innerHeight;
       if (w > 0 || h > 0) {
         setStageBox((prev) => {
           const nextW = w > 0 ? w : prev.width;

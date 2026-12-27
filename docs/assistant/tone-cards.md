@@ -431,15 +431,20 @@ eight lines with Show All opening the whole text; the web shows it with the whol
 as it is), so the summary is everything the owner's Allow commits, in the owner's language, with nothing cut or folded
 away. Its first line is the server's own outline: the extension and how many cards are added, changed and removed and
 how many bindings change, those at places that write as the owner counted apart, so a list row that shows only the
-first lines shows what changes, never the proposer's words. Then come the conversation it is about when it names one,
-whether it is a rollback, the extension's reason as its own statement ("<extension> says: …"), each card added or
-changed with its name, version, every line of its rules, every example with its language and its voice, each card
-retired, and every binding added, pointed at another card or removed, one line each. A change whose summary would
-pass 30,000 characters in any language is refused with `tone_too_large`. The card's stored input is the set the change
+first lines shows what changes, never the proposer's words. Then come the conversation it is about when it names one:
+the manager resolves a Persona session id from its stored title records, or a `<channel>:<chat id>` reference through
+the connector's read-only chat-title lookup. The card shows that verified title under "Only for this conversation"; if
+the reference is absent from session storage, unknown to the connector, unsupported, or resolves only to the raw id, it
+shows "unknown conversation reference" and never echoes the proposal's raw reference. Then come whether it is a rollback,
+the extension's reason as its own statement ("<extension> says: …"), each card added or changed with its name, version,
+every line of its rules, every example with its language and its voice, each card retired, and every binding added,
+pointed at another card or removed, one line each. A change whose summary would pass 30,000 characters in any language
+is refused with `tone_too_large`. The card's stored input is the set the change
 saves and the revision it was planned on, not the base set. It reuses the outward-settings card (reserved prefix
 `ix_tone_proposal_`): its decision class is outward when the change reaches a surface that writes as the owner, and the
-owner-knows class otherwise. It is never approved by autonomy or by an extension: only the owner's own answer resolves
-it. Allow saves the change as the next revision, recorded with the card's id; if another change was saved first, the
+owner-knows class otherwise. The manager marks this card `requires_review:true`; clients must open the complete card
+before offering Allow from a list row, notification or other quick path. It is never approved by autonomy or by an
+extension: only the owner's own answer resolves it. Allow saves the change as the next revision, recorded with the card's id; if another change was saved first, the
 card fails and `style.proposal` says why. Whether a proposal was applied is read by that id, never by content, so a
 declined proposal never reads as applied because the same change was saved another way. A change saved by its card
 whose card was not finished (an Allow at the last moment, a failed write) reads as applied, and the card then finishes

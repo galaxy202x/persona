@@ -252,6 +252,7 @@ func InputOrchCards(d InputOrchDeps, ctx context.Context) []proto.Interaction {
 	if runtime.GOOS == "windows" { // agy's environment cannot be read there, so no answer could reach a task
 		return nil
 	}
+	snapGen := d.Store.snapshotGen()
 	now := time.Now()
 	var cards []proto.Interaction
 	for _, p := range inputorchPanes(d) {
@@ -259,7 +260,7 @@ func InputOrchCards(d InputOrchDeps, ctx context.Context) []proto.Interaction {
 			cards = append(cards, inputorchCard(d, p, w, now))
 		}
 	}
-	d.Store.prune(now)
+	d.Store.pruneAt(now, snapGen)
 	return cards
 }
 

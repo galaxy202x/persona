@@ -130,6 +130,9 @@ type Request struct {
 	// WriteBoundary: a PreToolUse hook of a conversation started with the main conversation's write boundary
 	// (PERSONA_MAIN_WRITE_BOUNDARY): a node that cannot check one of its writes refuses it. Older nodes ignore it.
 	WriteBoundary bool `json:"write_boundary,omitempty"`
+	// CategoriesFile: a SessionStart hook that made the Assistant's Bash commands read PERSONA_CATEGORIES from this file
+	// when each starts (CategoriesFileEnv). Older hooks omit it, and the node then restarts the process for a change.
+	CategoriesFile string `json:"categories_file,omitempty"`
 	// DispatchReadonly: a PreToolUse hook of a Claude session started with read-only dispatch enforcement
 	// (PERSONA_DISPATCH_READONLY=1 or --dispatch-readonly): routes PowerShell to the node and fails closed if away.
 	DispatchReadonly bool `json:"dispatch_readonly,omitempty"`

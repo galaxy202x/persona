@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { connectModuleHub, registerModule, resetModulesForTest } from "../core/module-host";
 import { t } from "../i18n";
 import { lazyPage } from "../lib/lazy-page";
@@ -9,7 +9,11 @@ import { MANAGER_HEADER, chooseManager, resetManagerChoice } from "../lib/manage
 import { currentRoster, onRoster, resetRoster, setRoster } from "../lib/managers";
 import { navigate, routePath, useRoute } from "../lib/router";
 import { getState, subscribe } from "../lib/store";
-import { PersonalTodosGate, TodosSplitGate } from "./TodosSplitGate";
+import { PersonalTodosGate, preloadTodosSplitGate, TodosSplitGate } from "./TodosSplitGate";
+
+beforeAll(async () => {
+  await Promise.all([preloadTodosSplitGate(), import("./TodosLinkPages")]);
+}, 60_000);
 
 vi.mock("./PersonalTodosStarting", () => ({
   PersonalTodosStarting: ({ targetManager }: { targetManager: string }) => <p>Set up calendar for {targetManager}</p>,
@@ -269,4 +273,36 @@ describe("saved conversation links read the Core task domain (#34745)", () => {
     expect(todoReads).toHaveLength(1);
     expect(new URL(todoReads[0]![0], location.origin).searchParams.get("related_conversation_id")).toBe("side-chat");
   });
+});
+
+it("reads legacy history only on demand and pins the owner on every page", async () => {
+  let reachEnd: (() => void) | undefined;
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      if (target.tagName === "LI") reachEnd = () => this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    }
+    disconnect() {}
+  });
+  const pages: string[] = [];
+  fetchFor((url, manager) => {
+    if (url === "/api/v1/tasks/revision") return Response.json({ code: "tasks_contracts_unavailable" }, { status: 409 });
+    if (url === "/api/v1/assistant") return Response.json({ tasks_kernel: false });
+    expect(manager).toBe(legacy.id);
+    const query = new URL(url, location.origin).searchParams;
+    expect(query.get("fields")).toBe("list");
+    expect(query.get("limit")).toBe("50");
+    pages.push(query.get("cursor") ?? "");
+    return Response.json(query.has("cursor") ? { todos: [{ id: "b", title: "Older row" }] }
+      : { todos: [{ id: "a", title: "Newest row" }], next_cursor: "more+1" });
+  });
+  await mount("/todos?manager=older");
+  expect(pages).toEqual([""]);
+  expect(host.textContent).toContain("Newest row");
+  expect(reachEnd).toBeDefined();
+  await act(async () => { reachEnd?.(); reachEnd?.(); });
+  await settle();
+  expect(pages).toEqual(["", "more+1"]);
+  expect(host.textContent).toContain("Older row");
+  expect(host.textContent).toContain("Newest row");
 });

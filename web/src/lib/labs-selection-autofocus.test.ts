@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { t } from "../i18n";
 import { type ConfigurationDocument } from "./configuration/contract";
-import { SELECTION_AUTOFOCUS_KEY, selectionAutofocusLab } from "./labs";
+import { SELECTION_AUTOFOCUS_KEY, selectionAutofocusLab } from "./selection-autofocus";
 import { selectionAutofocusLabsSource } from "./labs-selection-autofocus";
 
 afterEach(() => {

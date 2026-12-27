@@ -127,11 +127,12 @@ enum HubTodoRoutePolicy {
         }
 
         if segments.count == 7, segments[0].isEmpty, segments[1] == "api", segments[2] == "v1",
-           segments[3] == "tasks", segments[5] == "pipeline", segments[6] == "hot-swap" {
+           segments[3] == "tasks", segments[5] == "pipeline",
+           ["hot-swap", "recover", "cancel", "resume"].contains(segments[6]) {
             let id = segments[4]
             guard method == .post else { return direct(pathOnly, query: query) }
             return taskWrite(canonical: withQuery(pathOnly),
-                             legacy: withQuery(legacyTodos + "/" + id + "/pipeline/hot-swap"),
+                             legacy: withQuery(legacyTodos + "/" + id + "/pipeline/" + segments[6]),
                              legacyShape: .none, features: features)
         }
 

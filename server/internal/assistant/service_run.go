@@ -29,6 +29,7 @@ func (s *Service) Run(ctx context.Context) {
 	go placementusage.Retain(ctx, s.managerIdentity(), func() any { return s.store() })
 	migration, cancelMigration := context.WithTimeout(ctx, 30*time.Second)
 	s.migrateSupervisors(migration)
+	s.MigrateRoutineRelayPushQuiet(migration)
 	cancelMigration()
 	s.retireModelLedPolicy(ctx) // before any loop reads the tier (orchestration_policy.go)
 	recovered := make(chan struct{})
@@ -50,7 +51,7 @@ func (s *Service) Run(ctx context.Context) {
 	unsubSendFacts := s.approvalDurable().SubscribeSendFacts(s.handleSettledSendFact)
 	defer unsubSendFacts()
 	s.fleet.mcpOps.Start(ctx, mcpdedup.StoreOf(s.store()), s.logf)
-	s.main.startOps.Start(ctx, startops.StoreOf(s.store()), s.logf)
+	s.startingAssistants.Receipts().Start(ctx, startops.StoreOf(s.store()), s.logf)
 	if !s.schedule().RestoreDelayedWaits(ctx) {
 		go s.schedule().DelayedWaitsRecoveryLoop(ctx) // usage-limit retries, pending dispatches and task receipt rechecks left by the previous manager
 	}
@@ -67,12 +68,13 @@ func (s *Service) Run(ctx context.Context) {
 	close(recovered)                       // the Core reminder loop can now start
 	go s.attentionLoop(ctx)                // the attention mode's end (attention.go)
 	go s.channelLoop(ctx)                  // the channels' runs that lost their watcher (channels.go)
-	go s.mainAutoRotateLoop(ctx)           // archiving idle main chats with a summary handoff, off by default
-	go s.viewsComp().ViewActionLoop(ctx)   // durable card reply outbox
-	go s.viewsComp().PagesLoop(ctx)        // the taps on pages and the pages' upkeep (views/pages_actions.go)
-	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
-	go s.admissionQueueLoop(ctx)           // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
-	go s.placementFallbackLoop(ctx)        // plan tasks waiting for automatic machine placement (placement_queue.go)
+	// archiving idle main chats with a summary handoff, off by default
+	go s.mainConversation().RotateLoop(ctx)
+	go s.viewsComp().ViewActionLoop(ctx) // durable card reply outbox
+	go s.viewsComp().PagesLoop(ctx)      // the taps on pages and the pages' upkeep (views/pages_actions.go)
+	go s.acceptLoop(ctx)                 // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
+	go s.admissionQueueLoop(ctx)         // plan tasks the admission gate parked: timed retries until they start or time out (task_queue.go)
+	go s.placementFallbackLoop(ctx)      // plan tasks waiting for automatic machine placement (placement_queue.go)
 	// The leaders' tasks that got stuck (leader_reports.go).
 	go s.leaderReportsLoop(ctx)
 	go s.models().UpkeepLoop(ctx)                                                  // launchers' health, reference prices (models)
@@ -99,11 +101,11 @@ func (s *Service) Run(ctx context.Context) {
 	shutdown(s, s.shutdownDrainBudget())
 }
 
-// Close stops background timers and drains in-flight work for callers/tests that did not drive Run: the supervision
-// of tasks stops for good first, and the drain waits with a timeout for receipt rechecks, settle timers and reports.
+// Close stops task supervision and timers, then joins card deliveries even if the producer drain times out.
 func (s *Service) Close() {
 	stopTasks(s)
 	shutdown(s, 2*time.Second)
+	s.notifs.pushes.Drain(context.Background(), true)
 	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }
 

@@ -59,6 +59,8 @@ but can enter the computer's network through a proxy), or you don't want the com
 Where to get a pairing link: from **Machines › Add Computer** in the signed-in web app or the iPhone and Android apps. It provides a full copyable command or link for the selected OS;
 after the computer connects, confirm **This is my computer** on the same screen ("[Connecting a computer](#connecting-a-computer-mac-example)" below). The admin interface and command-line steps on the hub machine are in that section's "Advanced" subsection.
 
+**HarmonyOS PC**: [Install and pair Link in HiShell](harmonyos.md). Run the node and Link in the foreground because HiShell has no systemd user service.
+
 **Linux** (one command, the "node" role in `scripts/deploy/install.sh`):
 
 ```sh

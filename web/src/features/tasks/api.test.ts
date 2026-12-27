@@ -763,6 +763,7 @@ describe("Core Task Kernel API client & capability negotiation", () => {
     expect(urls[1]).toContain("filter=needs_you");
     expect(urls[2]).toContain("filter=closed");
     expect(urls[3]).not.toContain("filter=");
+    expect(urls.every((url) => !url.includes("include="))).toBe(true);
 
     const openRow: TaskSummary = {
       id: taskID("t_open"),

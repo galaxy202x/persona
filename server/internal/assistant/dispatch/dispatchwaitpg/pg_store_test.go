@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchwait"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func TestMain(m *testing.M) { os.Exit(dbtest.Main(m)) }
@@ -53,7 +54,7 @@ func openPG(t *testing.T) *pgEnv {
 func pgReq(suffix string, trigger, target string) dispatchwait.RegisterRequest {
 	now := time.Now().UTC()
 	return dispatchwait.RegisterRequest{
-		TodoID:        dispatchwait.TodoID("todo-pg-" + suffix),
+		TodoID:        wireids.TodoID("todo-pg-" + suffix),
 		Revision:      "rev-1",
 		ActionKey:     "ak-" + suffix,
 		AttemptID:     dispatchwait.AttemptID("att-1"),
@@ -287,7 +288,7 @@ func TestPGBackgroundCompletionCallbackEndToEnd(t *testing.T) {
 		t.Fatal(err)
 	}
 	completion := dispatchwait.BackgroundCompletion{
-		TaskID: dispatchwait.TaskID(taskID), TodoID: req.TodoID, Generation: 1,
+		TaskID: taskID, TodoID: req.TodoID, Generation: 1,
 		SourceEventID: dispatchwait.EventID("completion-1"), State: "completed", Cursor: "cur-final",
 	}
 	first, err := HandleBackgroundCompletion(ctx, svc, e.store, completion)

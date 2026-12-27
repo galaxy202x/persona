@@ -3,7 +3,6 @@ package hostproc
 import (
 	"encoding/binary"
 	"errors"
-	"path/filepath"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -51,7 +50,10 @@ func (p WinProc) EnvComplete() bool { return p.envComplete }
 
 // ImageName is an executable's name as scans compare it: base name, lower case, without ".exe".
 func ImageName(path string) string {
-	return strings.TrimSuffix(strings.ToLower(filepath.Base(path)), ".exe")
+	if i := strings.LastIndexAny(path, `\/`); i >= 0 {
+		path = path[i+1:]
+	}
+	return strings.TrimSuffix(strings.ToLower(path), ".exe")
 }
 
 // utf16Bytes decodes little-endian UTF-16 bytes.
@@ -63,11 +65,42 @@ func utf16Bytes(b []byte) string {
 	return string(utf16.Decode(u))
 }
 
+// readProcEnv reads up to maxSize bytes of a Windows UTF-16 environment block via read.
+// It reports complete=false whenever envSize is 0, exceeds maxSize (truncated), or the read fails.
+// When truncated, any trailing unterminated entry is discarded before extracting keys.
+func readProcEnv(read func(uintptr, uintptr) ([]byte, error), addr, envSize, maxSize uintptr, keys []string) (map[string]string, bool) {
+	if envSize == 0 || maxSize == 0 {
+		return nil, false
+	}
+	truncated := false
+	readSize := envSize
+	if readSize > maxSize {
+		truncated = true
+		readSize = maxSize
+	}
+	block, err := read(addr, readSize)
+	if err != nil || uintptr(len(block)) != readSize {
+		return nil, false
+	}
+	decoded := utf16Bytes(block)
+	if truncated {
+		if lastNul := strings.LastIndexByte(decoded, 0); lastNul < 0 {
+			decoded = ""
+		} else {
+			decoded = decoded[:lastNul+1]
+		}
+	}
+	return PickEnv(decoded, keys), !truncated
+}
+
 // PickEnv takes the variables named in keys (compared without case, as Windows does) out of an
-// environment block (NAME=value strings separated by NULs).
+// environment block (NAME=value strings separated by NULs and ended by an empty entry / double NUL).
 func PickEnv(block string, keys []string) map[string]string {
 	out := map[string]string{}
 	for kv := range strings.SplitSeq(block, "\x00") {
+		if kv == "" {
+			break
+		}
 		name, value, ok := strings.Cut(kv, "=")
 		if !ok || name == "" { // "=C:=C:\…": the per-drive directories start with "="
 			continue

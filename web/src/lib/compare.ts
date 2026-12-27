@@ -40,7 +40,12 @@ export function pairRows(ops: Op[]): (Op | RowChange)[] {
     const dels = ops.slice(i, d);
     const adds = ops.slice(d, a);
     // pair the k-th removed line with the k-th added one when both are rows of the same width, preserving order
-    const isRowPair = (k: number) => k < adds.length && dels[k].text.includes(ROW_SEP) && dels[k].text.split(ROW_SEP).length === adds[k].text.split(ROW_SEP).length;
+    const isRowPair = (k: number) =>
+      k < adds.length &&
+      !dels[k].text.startsWith(HEADER) &&
+      !adds[k].text.startsWith(HEADER) &&
+      dels[k].text.includes(ROW_SEP) &&
+      dels[k].text.split(ROW_SEP).length === adds[k].text.split(ROW_SEP).length;
     let pendingDels: Op[] = [];
     let pendingAdds: Op[] = [];
     const flushPending = () => {
@@ -261,7 +266,17 @@ export async function pptxUnits(zip: DocumentParts, parse: ParseXML, signal?: Ab
         const para = p.runs.map((r) => (r.br ? "\n" : r.text)).join("");
         lines.push(...linesOf(para).map((l) => "  ".repeat(p.level) + l));
       }
-      for (const row of sh.table?.rows ?? []) lines.push(row.cells.filter((c) => !c.hidden).map((c) => c.paras.map((p) => p.runs.map((r) => r.text).join("")).join(" ")).join(" | "));
+      for (const row of sh.table?.rows ?? []) {
+        const cells = row.cells
+          .filter((c) => !c.hidden)
+          .map((c) =>
+            c.paras
+              .map((p) => p.runs.map((r) => (r.br ? " " : r.text)).join("").trim())
+              .filter(Boolean)
+              .join(" "),
+          );
+        if (cells.some(Boolean)) lines.push(cells.join(ROW_SEP));
+      }
       if (sh.chart) lines.push(`[${sh.chart.title ? t("lib-compare.chart_titled", { title: sh.chart.title }) : t("lib-compare.chart")}] ${sh.chart.series.map((x) => `${x.name} = ${x.values.map((v) => v ?? "").join(", ")}`).join(t("lib-compare.series_separator"))}`);
     }
     if (s.notes) lines.push(t("lib-compare.notes"), ...linesOf(s.notes));

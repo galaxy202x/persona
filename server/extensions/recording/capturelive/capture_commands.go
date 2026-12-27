@@ -3,6 +3,7 @@ package capturelive
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,8 +32,29 @@ type cardDocWriter interface {
 	UpdateCaptureCard(ctx context.Context, id, messageID, chatID string) error
 }
 
-type liveProjectionDocWriter interface {
-	SaveLiveProjection(ctx context.Context, id string, segs []docwriter.Segment) error
+// liveLogDocWriter keeps a recording's live log and the hub's own sentences.
+// Every write starts from what is stored, never from this process's memory,
+// which is empty after a restart.
+type liveLogDocWriter interface {
+	ReadLiveDoc(ctx context.Context, id string) (docwriter.Live, error)
+	UpdateLive(ctx context.Context, id string, fn func(*docwriter.Live) (bool, error)) (docwriter.Live, error)
+	AppendHubLive(ctx context.Context, id string, sg docwriter.LiveSegment, exact bool) (l docwriter.Live, at int, back bool, err error)
+	SetLiveProblem(ctx context.Context, id, code string) error
+	StartLiveFallback(ctx context.Context, id string) (on bool, err error)
+	FillLiveFromDevice(ctx context.Context, id string) (l docwriter.Live, added int, err error)
+}
+
+// liveDocs is the store of the live log, nil without a document writer (pure
+// projection mode: tests and standalone snapshots).
+func (s *Service) liveDocs() (liveLogDocWriter, error) {
+	if s.docs == nil {
+		return nil, nil
+	}
+	docs, ok := s.docs.(liveLogDocWriter)
+	if !ok {
+		return nil, newWireError(http.StatusNotImplemented, codeCapabilityDisabled, "live persistence is not configured")
+	}
+	return docs, nil
 }
 
 func commandNotConfigured(w http.ResponseWriter, operation string) {
@@ -107,9 +129,9 @@ func (s *Service) handleStop(w http.ResponseWriter, r *http.Request, id string) 
 	st.updatedAt = now
 	s.recMu.Unlock()
 
-	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-	_ = s.CloseLiveTranscription(closeCtx, id)
-	closeCancel()
+	// The answer does not wait for the last sentences, which need the document
+	// lock held here. A drain finds the run and closes it.
+	go func() { _ = s.CloseLiveTranscription(context.WithoutCancel(r.Context()), id) }()
 
 	state := "ended"
 	if !already && s.hasActiveFeed(id) {
@@ -296,92 +318,90 @@ func (s *Service) handleLive(w http.ResponseWriter, r *http.Request, id string) 
 	unlock := s.lockRecording(id)
 	defer unlock()
 
-	// Build the complete positional log first, persist it, and only then
-	// publish it to readers. A failed live-log write leaves the old projection.
-	s.recMu.RLock()
-	var current []liveSegment
-	if st := s.recs[id]; st != nil {
-		current = append([]liveSegment(nil), st.live...)
-	}
-	s.recMu.RUnlock()
-	next := applyLiveAppend(current, req.From, req.Segs)
-	if err := s.saveLiveProjection(r.Context(), id, next); err != nil {
+	lines, err := s.appendLive(r.Context(), id, req.From, req.Segs)
+	if err != nil {
 		writeWireError(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, appendLiveResponse{Next: len(lines)})
+}
 
-	now := time.Now().UTC()
-	s.recMu.Lock()
-	st := s.getLocked(id, true, now)
-	st.live = next
-	st.liveNext = len(next)
-	st.updatedAt = now
-	s.recMu.Unlock()
-	writeJSON(w, http.StatusOK, appendLiveResponse{Next: len(next)})
+// appendLive adds segs at position from of the stored live log and publishes
+// what is stored then. A failed write leaves the readers' view as it was.
+func (s *Service) appendLive(ctx context.Context, id string, from int, segs []liveSegment) ([]liveSegment, error) {
+	docs, err := s.liveDocs()
+	if err != nil {
+		return nil, err
+	}
+	var l docwriter.Live
+	if docs == nil {
+		l.Segments = applyLiveAppend(toStored(s.liveLines(id)), from, toStored(segs))
+	} else if l, err = docs.UpdateLive(ctx, id, func(l *docwriter.Live) (bool, error) {
+		had := len(l.Segments)
+		l.Segments = applyLiveAppend(l.Segments, from, toStored(segs))
+		return len(l.Segments) > had, nil
+	}); err != nil {
+		return nil, mapDocError(err)
+	}
+	return s.publishLive(id, l), nil
 }
 
 // applyLiveAppend mirrors the Core positional live-log append: a gap before
-// from is filled with empty placeholders, existing positions are replaced and
-// trailing segments extend the log.
-func applyLiveAppend(current []liveSegment, from int, segs []liveSegment) []liveSegment {
-	next := append([]liveSegment(nil), current...)
+// from is filled with empty placeholders, positions held already are kept (a
+// replay stores nothing twice) and the rest extend the log.
+func applyLiveAppend(current []docwriter.LiveSegment, from int, segs []docwriter.LiveSegment) []docwriter.LiveSegment {
+	next := slices.Clone(current)
 	for len(next) < from {
-		next = append(next, liveSegment{})
+		next = append(next, docwriter.LiveSegment{})
 	}
-	if from == len(next) {
-		next = append(next, segs...)
-		return next
-	}
-	for i, sg := range segs {
-		pos := from + i
-		if pos < len(next) {
-			next[pos] = sg
-		} else {
-			next = append(next, sg)
-		}
-	}
-	return next
+	return append(next, segs[min(len(next)-from, len(segs)):]...)
 }
 
-// saveLiveProjection persists the whole live log when a document writer is
-// configured. Pure projection mode (no writer) remains supported for tests and
-// standalone snapshots.
-func (s *Service) saveLiveProjection(ctx context.Context, id string, lines []liveSegment) error {
-	if s.docs == nil {
-		return nil
+// sourceDevice marks a line of the live log that the phone's text filled.
+const sourceDevice = "device"
+
+func toStored(segs []liveSegment) []docwriter.LiveSegment {
+	out := make([]docwriter.LiveSegment, len(segs))
+	for i, sg := range segs {
+		out[i] = docwriter.LiveSegment(sg)
 	}
-	dw, ok := s.docs.(liveProjectionDocWriter)
-	if !ok {
-		return newWireError(http.StatusNotImplemented, codeCapabilityDisabled, "live persistence is not configured")
+	return out
+}
+
+// publishLive makes l, the live log as it is stored, what readers see.
+func (s *Service) publishLive(id string, l docwriter.Live) []liveSegment {
+	lines := make([]liveSegment, len(l.Segments))
+	for i, sg := range l.Segments {
+		lines[i] = liveSegment(sg)
 	}
-	segs := make([]docwriter.Segment, len(lines))
-	for i, sg := range lines {
-		segs[i] = docwriter.Segment{
-			Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source, N: i + 1,
-		}
-	}
-	if err := dw.SaveLiveProjection(ctx, id, segs); err != nil {
-		return mapDocError(err)
+	now := time.Now().UTC()
+	s.recMu.Lock()
+	defer s.recMu.Unlock()
+	st := s.getLocked(id, true, now)
+	st.live, st.updatedAt = lines, now
+	return lines
+}
+
+// liveLines is the live log as this process last saw it.
+func (s *Service) liveLines(id string) []liveSegment {
+	s.recMu.RLock()
+	defer s.recMu.RUnlock()
+	if st := s.recs[id]; st != nil {
+		return slices.Clone(st.live)
 	}
 	return nil
 }
 
-// persistLiveProjectionAtEnd serializes a final live-log snapshot with other
-// recording mutations.
-func (s *Service) persistLiveProjectionAtEnd(ctx context.Context, id string) error {
-	unlock := s.lockRecording(id)
-	defer unlock()
-	return s.persistLiveProjection(ctx, id)
-}
-
-// persistLiveProjection saves the current projection at a phone/feed end.
-// Callers that mutate the live log hold the per-recording id lock.
-func (s *Service) persistLiveProjection(ctx context.Context, id string) error {
-	s.recMu.RLock()
-	var lines []liveSegment
-	if st := s.recs[id]; st != nil {
-		lines = append([]liveSegment(nil), st.live...)
+// storedLive is the live log as it is stored; what this process last saw when it
+// cannot be read.
+func (s *Service) storedLive(ctx context.Context, id string) []liveSegment {
+	docs, err := s.liveDocs()
+	if docs == nil || err != nil {
+		return s.liveLines(id)
 	}
-	s.recMu.RUnlock()
-	return s.saveLiveProjection(ctx, id, lines)
+	l, err := docs.ReadLiveDoc(ctx, id)
+	if err != nil {
+		return s.liveLines(id)
+	}
+	return s.publishLive(id, l)
 }

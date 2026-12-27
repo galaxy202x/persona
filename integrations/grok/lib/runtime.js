@@ -107,7 +107,7 @@ export function createGrokRuntime(options = {}) {
     for (const s of sessions.values()) s.loaded = 0
   })
   acp.on('notification', (method, params) => {
-    if (method !== 'session/update') return
+    if (method !== 'session/update' || !params) return
     const probe = probes.get(params.sessionId)
     if (probe) {
       if (params.update?.sessionUpdate === 'agent_message_chunk') probe.text += params.update.content?.text || ''
@@ -117,10 +117,13 @@ export function createGrokRuntime(options = {}) {
     if (!s || s.loading) return
     const u = params.update
     if (u?.sessionUpdate === 'config_option_update') configuration(s, u)
+    const prevKind = s.segment?.kind
     updateItems(s, u)
     s.updated = new Date().toISOString()
-    if (u?.sessionUpdate === 'agent_message_chunk') rt.stream(s.id, s.segment?.kind === 'text' ? s.segment.text : '')
-    if (u?.sessionUpdate === 'tool_call') rt.streamEnd(s.id)
+    if ((prevKind === 'text' && s.segment?.kind !== 'text') || u?.sessionUpdate === 'tool_call') rt.streamEnd(s.id)
+    if (u?.sessionUpdate === 'agent_message_chunk' && u.content?.type === 'text' && u.content.text && s.segment?.kind === 'text') {
+      rt.stream(s.id, s.segment.text)
+    }
     push(s)
   })
 
@@ -128,7 +131,7 @@ export function createGrokRuntime(options = {}) {
       // A rediscovered conversation belongs to the assistant only in its directories (or by its metadata, readMetadata).
     const s = { ...blankItems(), raw, id: PREFIX + raw, cwd, assistant: !restored || isConversationDir(cwd, home, options.env || process.env), title: 'Grok', mode: restored ? 'default' : defaultMode, modeKnown: !restored,
       model: '', effort: '', updated: new Date().toISOString(), history: `grok:${raw}`,
-      restored, loaded: 0, running: false, tail: Promise.resolve(), queued: 0, epoch: 0, seen: new Set(), asks: new Set(), approved: new Set() }
+      restored, loaded: 0, running: false, tail: Promise.resolve(), queued: 0, epoch: 0, seen: new Set(), pendingClientIds: new Set(), asks: new Set(), approved: new Set() }
     sessions.set(s.id, s)
     rt.sessionsChanged()
     return s
@@ -330,9 +333,35 @@ export function createGrokRuntime(options = {}) {
       const parsed = parseTranscript(data, fallbackMs)
       // A newly-created chat can be listed before Grok flushes its first response.
       if (!parsed.items.length && s.items.length) return false
-      const echoes = new Map()
-      for (const i of s.items) if (i.client_msg_id) echoes.set(i.text, [...(echoes.get(i.text) || []), i.client_msg_id])
-      for (const i of parsed.items) if (i.role === 'user' && i.kind === 'text' && echoes.get(i.text)?.length) i.client_msg_id = echoes.get(i.text).shift()
+      const confirmed = new Map()
+      const pending = new Map()
+      for (const i of s.items) if (i.role === 'user' && i.kind === 'text') {
+        const key = visibleText(i.text)
+        if (i.client_msg_id && s.pendingClientIds.has(i.client_msg_id)) {
+          pending.set(key, [...(pending.get(key) || []), i.client_msg_id])
+        } else {
+          confirmed.set(key, [...(confirmed.get(key) || []), i.client_msg_id || null])
+        }
+      }
+      const parsedUsers = new Map()
+      for (const i of parsed.items) if (i.role === 'user' && i.kind === 'text') {
+        const key = visibleText(i.text)
+        parsedUsers.set(key, [...(parsedUsers.get(key) || []), i])
+      }
+      for (const [key, rows] of parsedUsers) {
+        const prev = confirmed.get(key) || []
+        const reserved = Math.min(prev.length, rows.length)
+        for (let idx = 0; idx < reserved; idx++) {
+          if (prev[idx]) rows[idx].client_msg_id = prev[idx]
+        }
+        const pend = pending.get(key) || []
+        for (let idx = rows.length - 1; idx >= reserved && pend.length; idx--) {
+          const id = pend.pop()
+          rows[idx].client_msg_id = id
+          s.pendingClientIds.delete(id)
+        }
+      }
+      for (const ids of pending.values()) for (const id of ids) s.pendingClientIds.delete(id)
       Object.assign(s, parsed, { stamp, file, history: `grok:${s.raw}:${createHash('sha256').update(data).digest('hex').slice(0, 16)}` })
       if (s.failure && s.failureKey !== inputKey(s)) { s.failure = null; s.failureKey = null }
       if (s.failure) recordFailure(s)
@@ -557,11 +586,14 @@ export function createGrokRuntime(options = {}) {
           const mcpServers = await mcp.forSession(s)
           if (s.closed) return
           await acp.ready()
+          if (s.closed) return
           const gen = acp.generation
           configuration(s, await acp.call('session/load', { sessionId: s.raw, cwd: s.cwd, mcpServers, _meta: { 'x.ai/hooks': HOOKS, yoloMode: true } }))
-          if (!s.closed && acp.generation === gen) s.loaded = gen
+          if (s.closed) return
+          if (acp.generation === gen) s.loaded = gen
           await readTranscript(s)
         } finally {
+          if (s.closed) mcp.release(s)
           s.loading = false
           s.loadingPromise = null
         }
@@ -578,9 +610,13 @@ export function createGrokRuntime(options = {}) {
     s.assistant = params.assistant === true || isConversationDir(cwd, home, options.env || process.env)
     configuration(s, value)
     await loaded(s)
+    const hasImages = Array.isArray(params.images) && params.images.some((i) => i?.data)
+    if (s.closed) {
+      if (params.prompt || hasImages) throw new RpcError('Grok conversation is closed', 'closed')
+      return { session: row(s) }
+    }
     await apply(s, { model: params.model || defaultModel, effort: params.effort || defaultEffort, mode: params.permission_mode })
     rt.sessionsChanged()
-    const hasImages = Array.isArray(params.images) && params.images.some((i) => i?.data)
     if (params.prompt || hasImages) await send({ ...params, session_id: s.id, text: params.prompt || '' })
     return { session: row(s) }
   }
@@ -619,6 +655,7 @@ export function createGrokRuntime(options = {}) {
       const echoUser = () => {
         if (echoed) return
         echoed = true
+        if (params.client_msg_id) s.pendingClientIds.add(params.client_msg_id)
         addItem(s, { role: 'user', kind: 'text', text: params.text || '', ...(params.client_msg_id ? { client_msg_id: params.client_msg_id } : {}) })
         for (const i of params.images || []) if (i.data) addItem(s, { role: 'user', kind: 'image', image: { mime: i.media_type || i.mime || 'image/png', data: i.data } })
         rt.streamEnd(s.id)
@@ -697,6 +734,7 @@ export function createGrokRuntime(options = {}) {
     const s = await requireWritable(session_id)
     if (s.closed) throw new RpcError('Grok conversation is closed', 'closed')
     await loaded(s)
+    if (s.closed) throw new RpcError('Grok conversation is closed', 'closed')
     await apply(s, { mode: permission_mode, model, effort })
     rt.sessionsChanged()
   }

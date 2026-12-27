@@ -106,6 +106,10 @@ class CoreOnlySmokeDiscoveryTests(unittest.TestCase):
         self.assertIn("imessage", compiled)
         self.assertIn("volc", compiled)
 
+    def test_module_e2e_health_reflects_retired_builtin_module(self):
+        self.assertEqual(module_e2e.SERVER["health"], {})
+        self.assertNotIn("health", module_e2e.WEB)
+
     def test_standard_modules_rejects_unparsed_register_standard_call(self):
         with tempfile.TemporaryDirectory() as work:
             server = Path(work)

@@ -36,7 +36,6 @@
   "internal/assistant/schedule/schedule_push.go": 3,
   "internal/assistant/service.go": 1,
   "internal/assistant/settings_tool.go": 16,
-  "internal/assistant/start.go": 2,
   "internal/assistant/supervise.go": 9,
   "internal/assistant/supervise_digest.go": 1,
   "internal/assistant/supervise_duplicates.go": 2,

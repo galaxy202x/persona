@@ -62,20 +62,32 @@ func NewExecutableBook(missTTL, retryAfter, timeout time.Duration) *ExecutableBo
 // answered: two reads that look at once never let the older answer replace the newer one.
 func (b *ExecutableBook) Find(bin string, listed Listed, now time.Time,
 	lookup func(context.Context, string) (path string, settled bool)) string {
+	if b == nil {
+		return ""
+	}
 	b.mu.Lock()
 	last, known := b.entries[bin]
 	b.mu.Unlock()
 	if known && last.path != "" && isExecutable(last.path) {
 		return last.path
 	}
-	if known && last.path == "" && last.listed == listed && now.Sub(last.at) < last.ttl {
+	if known && last.path == "" && last.listed == listed {
+		if elapsed := now.Sub(last.at); elapsed >= 0 && elapsed < last.ttl {
+			return ""
+		}
+	}
+	if lookup == nil {
 		return ""
 	}
 	b.mu.Lock()
 	b.started++
 	seq := b.started
 	b.mu.Unlock()
-	ctx, cancel := context.WithTimeout(context.Background(), b.timeout)
+	ctx := context.Background()
+	cancel := func() {}
+	if b.timeout > 0 {
+		ctx, cancel = context.WithTimeout(ctx, b.timeout)
+	}
 	defer cancel()
 	path, settled := lookup(ctx, bin)
 	if path != "" && !isExecutable(path) {
@@ -93,12 +105,18 @@ func (b *ExecutableBook) Find(bin string, listed Listed, now time.Time,
 		}
 		return path
 	}
+	if b.entries == nil {
+		b.entries = map[string]executableEntry{}
+	}
 	b.entries[bin] = executableEntry{path: path, at: now, ttl: ttl, listed: listed, seq: seq}
 	return path
 }
 
 // Forget drops what the book knows of bin.
 func (b *ExecutableBook) Forget(bin string) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	delete(b.entries, bin)
 	b.mu.Unlock()

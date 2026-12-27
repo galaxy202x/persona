@@ -39,19 +39,6 @@ export function useUILab(id: UILabId, manager?: string) {
   return saved ?? local ?? channel ?? false;
 }
 
-/**
- * The derived-sidebar row click keeps opening its popover by default; the new
- * `sidebar_derived_click_popover` lab only adds an explicit opt-out. The manager's saved choice wins, then this
- * browser's, and an unset choice is on. Older managers omit the field entirely, so the browser choice still applies.
- */
-export function useSidebarDerivedClickPopover(manager?: string): boolean {
-  const saved = useStore(({ assistant }) => sameManager(assistant?.manager, manager) ? assistant?.sidebar_derived_click_popover : undefined);
-  const subscribe = useCallback((changed: () => void) => subscribeLocalUILab("sidebar_derived_click_popover", changed), []);
-  const local = useSyncExternalStore(subscribe, () => localUILabChoice("sidebar_derived_click_popover"), () => null);
-  if (saved !== undefined) return saved ?? local ?? true;
-  return local ?? true;
-}
-
 // Some features read their preference outside React, including sidebar navigation.
 export function uiLabPreference(id: UILabId) {
   const read = () => {

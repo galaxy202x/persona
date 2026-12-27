@@ -3,7 +3,10 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"net"
 	"os"
+	"runtime"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
@@ -15,9 +18,9 @@ import (
 
 func readonlyReportArgs(binary string) []string { return readonlyreport.Args(binary) }
 
-func (n *Node) readonlyReportsReasonOn(goos, launcher string, argv []string, mode string) string {
+func (n *Node) readonlyReportsReasonOn(goos, launcher string, argv []string, mode string, enforced bool) string {
 	managed, _ := n.managedLauncher(launcher)
-	return readonlyreport.UnavailableReason(goos, codexModeIsReadOnly(mode), n.bin,
+	return readonlyreport.UnavailableReason(goos, codexModeIsReadOnly(mode) || enforced, n.bin,
 		codexOnRemote(argv) || n.codexScriptRemote(launcher, argv), codexOnRemote(managed.Args), launchhook.Configured(os.Environ()))
 }
 
@@ -27,6 +30,18 @@ func (n *Node) readonlyRegistryLocked() *readonlyreport.Registry {
 	}
 	return n.readonlyReports
 }
+
+// paneGrants is the grant registry as the pane book takes it: made when the book first binds or ends a grant, not on
+// every hook, since a node that never made one answers an old token differently.
+type paneGrants func() *readonlyreport.Registry
+
+func (n *Node) paneGrantsLocked() paneGrants { return n.readonlyRegistryLocked }
+
+func (g paneGrants) Bind(token, pane, session string, waiting bool) bool {
+	return g().Bind(token, pane, session, waiting)
+}
+func (g paneGrants) RebindPane(pane, from, to string) { g().RebindPane(pane, from, to) }
+func (g paneGrants) RevokePane(pane string)           { g().RevokePane(pane) }
 
 func (n *Node) readonlyRegistry() *readonlyreport.Registry {
 	n.mu.Lock()
@@ -39,14 +54,15 @@ func (n *Node) codexPublicForPane(pane, raw string) string {
 }
 
 func (n *Node) readonlyPresenceLocked() readonlyreport.Presence {
-	return readonlyreport.BuildPresenceWithWaiting(n.panes, n.agents, n.codexStarting, func(pane string) string {
-		w := n.codexWaiting[pane]
+	waiting, starting := n.panes.Counts()
+	return readonlyreport.BuildPresenceWithWaiting(n.panes.Session, n.agents, n.panes.Starting, func(pane string) string {
+		w := n.panes.Wait(pane)
 		if w == nil {
 			return ""
 		}
-		return w.id
+		return w.ID()
 	}, false).WithNodeReadiness(n.state != nil && n.state.isLoading(), n.stateReady, n.agentsCommitted,
-		len(n.codexWaiting), len(n.codexStarting), n.hostAgents, n.hosts).
+		waiting, starting, n.hostAgents, n.hosts).
 		WithCodexIdentity(func(id string, a host.Agent) string {
 			return readonlyreport.ResolveCodexSession(id, a, func(pub, raw string) bool { src, ok := n.codexSource(pub); return ok && src.thread == raw }, n.codexPublicForPane)
 		})
@@ -61,10 +77,29 @@ func (n *Node) issueReadonlyReports() (string, error) {
 func (n *Node) bindReadonlyReports(token, pane, session string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if token == "" || pane == "" || session == "" || n.panes[pane] != session {
-		return
+	n.panes.BindGrant(n.paneGrantsLocked(), token, pane, session)
+}
+
+func (n *Node) reissueReadonlyReportsFor(ctx context.Context, c net.Conn, req sockRequest) map[string]any {
+	if n.guestOrUnloadedAssistantSockCaller(ctx, c) {
+		return map[string]any{"error": asideScriptRefusal}
 	}
-	n.readonlyRegistryLocked().Bind(token, pane, session, n.codexWaiting[pane] != nil)
+	if refused := n.launchKeyRefusal(req); refused != nil {
+		return refused
+	}
+	var st sessionState
+	var ok bool
+	if n.state != nil {
+		st, ok = n.state.get(req.SessionID)
+	}
+	argv, _ := n.codexArgv(st.Launcher)
+	target := readonlyreport.NewReissueTarget(st.Pane, st.Visitor,
+		n.readonlyReportsReasonOn(runtime.GOOS, st.Launcher, argv, st.AppMode, st.DispatchReadonly), n.bin)
+	return readonlyreport.HandleHerdrReissue(req.SessionID, n.ownPane(req.Pane), ok, target, n.issueReadonlyReports,
+		func(token, pane, session string, grace time.Duration) {
+			n.bindPane(pane, session)
+			n.readonlyRegistry().BindWithGrace(token, pane, session, false, grace)
+		})
 }
 
 func (n *Node) releaseReadonlyReports() {
@@ -93,43 +128,36 @@ func (n *Node) readonlyReportSocketRPC(ctx context.Context, req sockRequest, pee
 func (n *Node) readonlyReportRPC(ctx context.Context, req sockRequest) any {
 	return readonlyreport.HandleRPC(ctx,
 		readonlyreport.NewRPCRequest(req.Kind, req.Name, req.ReadonlyReportToken, req.Args, req.Input, req.Guest, req.OpID),
-		readonlyReportHost{n})
-}
-
-type readonlyReportHost struct{ n *Node }
-
-func (h readonlyReportHost) Check(token, kind string) (readonlyreport.GrantView, string, string) {
-	n := h.n
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if n.readonlyReports == nil {
-		return readonlyreport.GrantView{}, readonlyreport.StatusMissing, "invalid read-only report grant"
-	}
-	return n.readonlyReports.Access(token, n.readonlyPresenceLocked(), kind)
-}
-
-func (h readonlyReportHost) Discover(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error) {
-	params := localext.Query(input, session, false, guest)
-	params.ToolSet = assistantwire.ReadonlyReportsToolSet
-	return h.n.discoverMCP(ctx, params)
-}
-
-func (h readonlyReportHost) GuestOf(session string) bool { return h.n.guestOf(session) != nil }
-
-func (h readonlyReportHost) AcceptReport(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any {
-	if guest {
-		return reportRefused()
-	}
-	return h.n.acceptWorkerReport(ctx, session, pane, "", opID, args)
-}
-
-func (h readonlyReportHost) CallTool(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult {
-	var res proto.ToolResult
-	params := map[string]any{"name": name, "args": args, "session_id": session, "assistant": false, "guest": guest}
-	tvOwner := h.n.captureToolViewOwner(session)
-	if err := h.n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
-		return proto.TextResult("Persona hub error: "+err.Error(), true)
-	}
-	h.n.stripToolViewsForOwner(tvOwner, name, &res)
-	return res
+		readonlyreport.NewHost(
+			func(token, kind string) (readonlyreport.GrantView, string, string) {
+				n.mu.Lock()
+				defer n.mu.Unlock()
+				if n.readonlyReports == nil {
+					return readonlyreport.GrantView{}, readonlyreport.StatusMissing, "invalid read-only report grant"
+				}
+				return n.readonlyReports.Access(token, n.readonlyPresenceLocked(), kind)
+			},
+			func(token string) { n.readonlyRegistry().MarkVerified(token) },
+			func(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error) {
+				params := localext.Query(input, session, false, guest)
+				params.ToolSet = assistantwire.ReadonlyReportsToolSet
+				return n.discoverMCP(ctx, params)
+			},
+			func(session string) bool { return n.guestOf(session) != nil },
+			func(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any {
+				if guest {
+					return reportRefused()
+				}
+				return n.acceptWorkerReport(ctx, session, pane, "", opID, args)
+			},
+			func(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult {
+				var res proto.ToolResult
+				tvOwner := n.captureToolViewOwner(session)
+				if err := n.peer.Call(ctx, "mcp.call", map[string]any{"name": name, "args": args, "session_id": session, "assistant": false, "guest": guest}, &res); err != nil {
+					return proto.TextResult("Persona hub error: "+err.Error(), true)
+				}
+				n.stripToolViewsForOwner(tvOwner, name, &res)
+				return res
+			},
+		))
 }

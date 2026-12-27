@@ -72,16 +72,14 @@ func TestAskTodoBookRetentionUsesLiveOpenState(t *testing.T) {
 	}
 }
 
-// The snapshot's needs-recheck marker only covers the 24h-48h window after asking.
-func TestSnapshotNeedsRecheckWindow(t *testing.T) {
+func TestSnapshotNeedsRecheckSurvivesDemotion(t *testing.T) {
 	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
-	if !SnapshotNeedsRecheck(db.ItemLifecycleNeedsRecheck, now.Add(-30*time.Hour), now) {
-		t.Fatal("30h needs_recheck was not marked")
+	for _, age := range []time.Duration{30 * time.Hour, 48 * time.Hour, 49 * time.Hour, 8 * 24 * time.Hour} {
+		if !SnapshotNeedsRecheck(db.ItemLifecycleNeedsRecheck, time.Time{}, now.Add(-age), now) {
+			t.Fatalf("unverified ask lost recheck at %s", age)
+		}
 	}
-	if SnapshotNeedsRecheck(db.ItemLifecycleNeedsRecheck, now.Add(-49*time.Hour), now) {
-		t.Fatal("49h needs_recheck was marked")
-	}
-	if SnapshotNeedsRecheck(db.ItemLifecycleActive, now.Add(-30*time.Hour), now) {
+	if SnapshotNeedsRecheck(db.ItemLifecycleActive, time.Time{}, now.Add(-30*time.Hour), now) {
 		t.Fatal("active item was marked")
 	}
 }
@@ -115,5 +113,55 @@ func TestWhyOwnerOfTheCardSource(t *testing.T) {
 		if got := (AskTodo{CardSource: src}).WhyOwner(); got != want {
 			t.Errorf("WhyOwner of %q = %q, want %q", src, got, want)
 		}
+	}
+}
+
+func TestSourceCheckPersistsButNeverAgesOutOfRotation(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	rec := AskTodo{TodoID: "todo_ask_wait", MachineID: "m", SessionID: "s", AskedAt: now.Add(-8 * 24 * time.Hour), Questions: []string{"Choose?"}}
+	h := &askBookHost{store: &platformtest.MemStore{}}
+	b := &AskTodoBook{loaded: true, list: []AskTodo{rec}}
+	changed := false
+	if _, err := RecordCheck(t.Context(), h, b, "m", "s", string(rec.TodoID), []byte(`{"id":"todo_ask_wait","ask_valid":"source still asks"}`), now, func() { changed = true }, nil); err != nil || !changed {
+		t.Fatalf("save: %v, changed=%v", err, changed)
+	}
+	b = &AskTodoBook{}
+	if !LoadAskTodos(t.Context(), h, b) {
+		t.Fatal("reload failed")
+	}
+	a := b.list[0]
+	if a.recheckDue(now.Add(23*time.Hour)) || !a.recheckDue(now.Add(24*time.Hour)) || a.CheckNote("other", "s", false) != "" || a.CheckNote("m", "s", true) != "" {
+		t.Fatalf("reloaded check: %+v", a.Recheck)
+	}
+	b.list[0].AskerClosedAt = now
+	if _, err := RecordCheck(t.Context(), h, b, "m", "s", string(rec.TodoID), []byte(`{"id":"todo_ask_wait","ask_unknown":"not reachable"}`), now.Add(25*time.Hour), func() {}, nil); err == nil {
+		t.Fatal("recorded a check on an owner-reopened ask")
+	}
+}
+
+func TestRoutineReportBoundToOriginalAsk(t *testing.T) {
+	now := time.Now()
+	row := AskTodo{TodoID: "todo_ask_old", MachineID: "m", SessionID: "old", AskedAt: now.Add(-8 * 24 * time.Hour)}
+	h := &askBookHost{store: &platformtest.MemStore{}}
+	b := &AskTodoBook{loaded: true, list: []AskTodo{row}}
+	report := func(prior *AskTodo) error {
+		_, err := RecordCheck(t.Context(), h, b, "m", "next", string(row.TodoID), []byte(`{"id":"todo_ask_old","ask_unknown":"source unavailable"}`), now, func() {}, prior)
+		return err
+	}
+	reused := row
+	reused.AskedAt = now.Add(-time.Hour)
+	if report(nil) == nil || report(&reused) == nil {
+		t.Fatal("unrelated or stale report accepted")
+	}
+	if err := report(&row); err != nil {
+		t.Fatal(err)
+	}
+	if report(&row) == nil {
+		t.Fatal("stale report overwrote a fresh result")
+	}
+	after, ok := FindAskTodoRecord(t.Context(), h, &AskTodoBook{}, string(row.TodoID))
+	if !ok || after.Recheck == nil || after.SessionID != row.SessionID || !after.AnsweredAt.IsZero() || !after.AskerClosedAt.IsZero() ||
+		after.CheckNote("m", "next", false) != "" {
+		t.Fatal("handoff changed ownership, exposed a note, or lost the result")
 	}
 }

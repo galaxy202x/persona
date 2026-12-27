@@ -28,6 +28,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel/featurechanneladapt"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
@@ -260,9 +261,9 @@ type Settings struct {
 	// (the default); only the owner changes it (a device with full access).
 	Dashboards *bool `json:"dashboards,omitempty"`
 	// MainBackgroundFolded folds main-chat background rounds (#4314); nil is on.
-	MainBackgroundFolded *bool `json:"main_background_folded,omitempty"`
-	// FoldRoutineRelayReplies opts the main chat into quiet completed relay reports when its background rounds fold.
-	FoldRoutineRelayReplies *bool `json:"fold_routine_relay_replies,omitempty"`
+	MainBackgroundFolded    *bool `json:"main_background_folded,omitempty"`
+	FoldRoutineRelayReplies *bool `json:"fold_routine_relay_replies,omitempty"` // quiet routine relay reports in main chat
+	RoutineRelayPushQuiet   *bool `json:"routine_relay_push_quiet,omitempty"`   // internal decoupled push flag (#37328); nil falls back to legacy coupled condition until migrated
 	// MainBackgroundHoldsTurn holds routine main-chat background messages until the owner's next message; nil is off.
 	MainBackgroundHoldsTurn *bool `json:"main_background_holds_turn,omitempty"`
 	// MainBackgroundToNotifications routes routine main-chat background rounds and routine scheduled conclusions out of main chat (#24004); nil is off.
@@ -435,6 +436,8 @@ type Settings struct {
 	InboxTranslateEnabled *bool `json:"inbox_translate_enabled,omitempty"`
 	// SchedulesPaused stops automatic due-task dispatch while keeping the stored schedule and its state. nil is off.
 	SchedulesPaused *bool `json:"schedules_paused,omitempty"`
+	// RuleSuggestionsEnabled: cards may suggest a standing rule (rule_suggest.go). nil is on; rules already made hold either way.
+	RuleSuggestionsEnabled *bool `json:"rule_suggestions_enabled,omitempty"`
 
 	// InboxSignals: new Inbox messages the judge links to a supervised task reach its supervisor as the signal inbox
 	// (#4293, supervise_inbox.go). nil is off (the default): each one is a supervisor turn.
@@ -758,9 +761,7 @@ func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings
 		if err := fn(v, write); err != nil {
 			return err
 		}
-		if edit.selectMain || previous.Main != v.Main || previous.MainMachineID != v.MainMachineID {
-			v.MainSelection = rand.Text()
-		}
+		v.setMain(v.mainSelection().Renewed(previous.mainSelection(), edit.selectMain, rand.Text()))
 		if edit.leaders != nil {
 			if err := edit.leaders(&v.Leaders, write); err != nil {
 				return err
@@ -1215,7 +1216,7 @@ func (s *Service) minutesDaysNow() int {
 func (s *Service) kbTopics(ctx context.Context) bool { return quietOn(s.settings(ctx).KBTopics) }
 
 func (s *Service) mainBackgroundFolded(ctx context.Context) bool {
-	return quietOn(s.settings(ctx).MainBackgroundFolded)
+	return s.resolvedMainBackgroundFolded(ctx, quietOn(s.settings(ctx).MainBackgroundFolded))
 }
 func (v Settings) foldRoutineRelayReplies() bool { return settings.BoolOn(v.FoldRoutineRelayReplies) }
 func (v Settings) mainBackgroundHoldsTurn() bool { return settings.BoolOn(v.MainBackgroundHoldsTurn) }
@@ -1224,6 +1225,18 @@ func (v Settings) mainBackgroundToNotifications() bool {
 }
 func (s *Service) recentTaskChats(ctx context.Context) bool {
 	return settings.BoolOn(s.settings(ctx).RecentTaskChats)
+}
+
+// MigrateRoutineRelayPushQuiet snapshots legacy routine relay push eligibility once on startup (#37328).
+func (s *Service) MigrateRoutineRelayPushQuiet(ctx context.Context) {
+	s.prefs.profileFlight.Invalidate()
+	s.prefs.change.Lock()
+	defer func() { s.prefs.profileFlight.Invalidate(); s.prefs.change.Unlock() }()
+	settings.MigrateRoutineRelayPushQuiet(ctx, &s.prefs.profile, s.store(), withProfileDigest,
+		func(v Settings) (*bool, *bool, *bool) {
+			return v.RoutineRelayPushQuiet, v.FoldRoutineRelayReplies, v.MainBackgroundFolded
+		},
+		func(v *Settings, quiet bool) { v.RoutineRelayPushQuiet = new(quiet) }, errAssistantSettingsUnread, s.logf)
 }
 
 // kbTopicsNow is kbTopics for the knowledge base loop, from the last settings read well: a database that does not
@@ -1282,7 +1295,7 @@ func (s *Service) profile(ctx context.Context, tasks []TaskView, todos *TodoRepo
 			if d := s.logicalHistory().PhysicalDevices(); d != nil {
 				canon = d.Canonical
 			}
-			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), convs, placed), rows, s.isArchived, canon)
+			p.Keep = logicalrow.ResolveKeep(keptSessions(v, tasks, todos.Links, s.leadSessions(ctx, v), convs, placed), rows, s.archive().Has, canon)
 		}
 	}
 	return p
@@ -1354,6 +1367,7 @@ func (s *Service) settingsChanged(ctx context.Context) {
 	s.revalidateFailedStartDeferrals(ctx)
 	s.todos.workCache.Invalidate() // the Can wait SLA may have changed how long held decisions stay held (#39237)
 	s.syncInboxMainHandoff(ctx)
+	s.ruleCardsChanged(ctx) // pending cards lose their suggested rule once the owner switches suggestions off
 	s.publish(ctx)
 }
 
@@ -1549,9 +1563,10 @@ type assistantView struct {
 	AgentAutoNamingMax           int    `json:"agent_auto_naming_max"`
 	AgentAutoNamingIntervalHours int    `json:"agent_auto_naming_interval_hours"`
 
-	InboxTriageEnabled    bool `json:"inbox_triage_enabled"`
-	InboxTranslateEnabled bool `json:"inbox_translate_enabled"`
-	SchedulesPaused       bool `json:"schedules_paused"`
+	InboxTriageEnabled     bool `json:"inbox_triage_enabled"`
+	InboxTranslateEnabled  bool `json:"inbox_translate_enabled"`
+	SchedulesPaused        bool `json:"schedules_paused"`
+	RuleSuggestionsEnabled bool `json:"rule_suggestions_enabled"`
 
 	// InboxSignals is in effect, like DoneNeedsDelivery.
 	InboxSignals bool `json:"inbox_signals"`
@@ -1615,8 +1630,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		v.OwnerWordsTriageEnabled = moduleValue(setting.Value(json.RawMessage(v.OwnerWordsTriageEnabled)))
 	}
 	v.Leaders = s.listedDirectionLeaders(ctx, v.Leaders)
-	v.PinnedDirectionsMigrated = false
-	v.MainSelection = ""
+	v.PinnedDirectionsMigrated, v.MainSelection, v.RoutineRelayPushQuiet = false, "", nil
 	sp := ""
 	if len(space) > 0 {
 		sp = space[0]
@@ -1624,10 +1638,10 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 	meetingReady, dictationReady := s.readTranscriptionReady(v)
 	v.MeetingTranscriptionInstall = nil // the hub's own, never shown
 	v.DictationTranscriptionInstall = nil
-	// The retired v2 boolean shells stay in storage for binary rollback, but the
-	// protocol-2 wire projection must never emit them. Clear the promoted copies
-	// so the embedded Settings cannot serialize the rollback values.
-	v.TodosV2, v.IntegrationsV2, v.SettingsV2 = nil, nil, labsPreference{}
+	// Keep the retired Labs values in storage for binary rollback, but omit them from the protocol-2 wire copy.
+	v.TodosV2 = nil
+	v.IntegrationsV2 = nil
+	v.SettingsV2 = labsPreference{}
 	if sp == "" {
 		v.MainMachineID = s.confirmedMainMachine(ctx, v)
 	} else {
@@ -1685,7 +1699,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		PrioritizeOwnerRequests:         prioritizeOwnerRequestsOf(v),
 		SwitchReferenceHandoff:          settings.BoolOn(v.SwitchReferenceHandoff),
 		CoveredByTask:                   coveredByTaskOn(v),
-		MainBackgroundFolded:            quietOn(v.MainBackgroundFolded),
+		MainBackgroundFolded:            s.resolvedMainBackgroundFolded(ctx, quietOn(v.MainBackgroundFolded)),
 		FoldRoutineRelayReplies:         v.foldRoutineRelayReplies(),
 		MainBackgroundHoldsTurn:         v.mainBackgroundHoldsTurn(),
 		MainBackgroundToNotifications:   v.mainBackgroundToNotifications(),
@@ -1756,6 +1770,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		InboxTriageEnabled:             inboxTriageEnabledOf(v),
 		InboxTranslateEnabled:          inboxTranslateEnabledOf(v),
 		SchedulesPaused:                schedulesPausedOf(v),
+		RuleSuggestionsEnabled:         quietOn(v.RuleSuggestionsEnabled),
 		InboxSignals:                   v.InboxSignals != nil && *v.InboxSignals,
 		InboxTodoForward:               v.InboxTodoForward != nil && *v.InboxTodoForward,
 		PREventsRouteToAgent:           autonomy.BoolSetting(v.OrchestrationPolicy, "assistant.pr_events_route_to_agent", v.PREventsRouteToAgent),
@@ -1877,10 +1892,10 @@ func (s *Service) preserveOfflineConversations(ctx context.Context, v Settings, 
 			return deleted, err
 		},
 		func(ctx context.Context) (map[string]bool, error) {
-			rows, err := s.archiveSnapshot(ctx)
-			archived := make(map[string]bool, len(rows))
-			for id, row := range rows {
-				archived[id] = row != nil
+			now, err := s.archive().Snapshot(ctx)
+			archived := map[string]bool{}
+			for id := range now.Machines() {
+				archived[id] = true
 			}
 			return archived, err
 		},
@@ -1931,7 +1946,7 @@ func (s *Service) preserveOfflineConversations(ctx context.Context, v Settings, 
 func (s *Service) profileRoutes() {
 	s.handle("GET /api/v1/assistant", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("view") == "main-runtime" {
-			apierr.WriteJSON(w, s.mainExecution(r.Context()))
+			apierr.WriteJSON(w, s.mainConversation().Execution(r.Context()))
 			return
 		}
 		archived := r.URL.Query().Get("archived")
@@ -1970,6 +1985,7 @@ func (s *Service) profileRoutes() {
 				return
 			}
 			ctx := withCachedDevices(r.Context())
+			ctx = fleetinventory.ProfileSeedContext(ctx, fullRole(r), r.Header.Get(assistantwire.ExtensionHeader), space)
 			if !fullRole(r) || r.Header.Get(assistantwire.ExtensionHeader) != "" || space != "" {
 				cfg.PinnedConversations = nil
 			} else {
@@ -2074,9 +2090,7 @@ func (s *Service) warm(launcher string) {
 			machine = cfg.mainRouteMachine()
 		}
 	default: // after /clear: the next main conversation starts on the assistant's machine with the carried pick
-		if h := s.loadHandoff(ctx); h.Pick != nil {
-			pick, picked = *h.Pick, true
-		}
+		pick, picked = s.mainConversation().CarriedPick(ctx)
 	}
 	if proto.IsExternalLauncher(launcher) || picked && proto.IsExternalLauncher(pick.Launcher) {
 		return // no real session exists for a prewarm's external scope

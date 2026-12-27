@@ -339,6 +339,25 @@ func TestFoldGroupVocabularyAlignedWithPrompt(t *testing.T) {
 	if foldGroup("browser_run") != "browser" || foldGroup("browser_look") != "browser" {
 		t.Fatal("browser tools must group under browser")
 	}
+	for _, tc := range []struct {
+		tool, want string
+	}{
+		{"repositories_list", "repositories"},
+		{"repository_get", "repositories"},
+		{"repository_add", "repositories"},
+		{"todo_repositories_get", "repositories"},
+		{"todo_repositories_set", "repositories"},
+		{"todo_repository_links_add", "repositories"},
+		{"todo_repository_links_set", "repositories"},
+		{"delete_routine", "schedule"},
+		{"voice_schedule_list", "voice"},
+		{"voice_todo_list", "voice"},
+		{"voice_get_status", "voice"},
+	} {
+		if got := foldGroup(tc.tool); got != tc.want {
+			t.Errorf("foldGroup(%q) = %q, want %q", tc.tool, got, tc.want)
+		}
+	}
 }
 
 func TestAssistantFoldedGroupHintForBrowser(t *testing.T) {

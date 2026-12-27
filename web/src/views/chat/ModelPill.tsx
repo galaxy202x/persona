@@ -19,6 +19,7 @@ import { safeguardsError } from "../../lib/api-errors";
 import { agentName } from "../../lib/agent-kind";
 import { onModelPicker, requestModelPicker, sessionLauncher, type ModelPickerIntent } from "../../lib/model-switch";
 import { effortVariantBase, withoutEffortQualifier } from "../../lib/launcher-model-reads";
+import { modelCompactDisplayName } from "../../lib/model-display";
 import { effortTitle } from "../../lib/session-actions";
 import { dropPick, launcherOffered, pickServiceTier, usePickedEffort, usePickedLauncher, usePickedModel, usePickedServiceTier, usePickedStartMachine } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
@@ -89,6 +90,69 @@ export function pillModelOnlyName(name: string, engine: string): string {
   return short;
 }
 
+/** Adaptive model label for the composer pill: measures whether the full (or narrow-qualified) name overflows its
+ *  container and switches to the shared compact display name (`modelCompactDisplayName`) only while it overflows.
+ *  Falls back to trailing ellipsis only if the compact name still overflows. Display only; `title` keeps the full name. */
+function PillModelLabel({ name, short, modelOnly, engine, className }: {
+  name: string;
+  short: string;
+  modelOnly: boolean;
+  engine: string;
+  className: string;
+}) {
+  const fullText = modelOnly ? pillModelOnlyName(name, engine) : name;
+  const compactText = modelCompactDisplayName(name);
+  const canCompact = Boolean(compactText) && compactText !== fullText && compactText !== short;
+  const containerRef = useRef<HTMLSpanElement>(null);
+  const fullMeasureRef = useRef<HTMLSpanElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+
+  useLayoutEffect(() => {
+    if (!canCompact) {
+      setOverflowing(false);
+      return;
+    }
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const available = el.clientWidth;
+      if (available <= 0) return;
+      const probe = fullMeasureRef.current;
+      const needed = probe && probe.scrollWidth > 0 ? probe.scrollWidth : el.scrollWidth;
+      setOverflowing(needed > available + 0.5);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [canCompact, fullText, short, compactText]);
+
+  const showCompact = canCompact && overflowing;
+  return (
+    <span ref={containerRef} title={name} className={className} data-pill-model={showCompact ? "compact" : "full"}>
+      {canCompact && (
+        <span
+          ref={fullMeasureRef}
+          aria-hidden
+          data-pill-full-measure
+          className="pointer-events-none invisible fixed -left-[9999px] top-0 whitespace-nowrap"
+        >
+          {short}
+        </span>
+      )}
+      {showCompact ? (
+        <span data-pill-compact>{compactText}</span>
+      ) : modelOnly || short === name ? fullText : (
+        <>
+          <span className="@max-[600px]/composer:hidden">{name}</span>
+          <span data-pill-short className="hidden @max-[600px]/composer:inline">{short}</span>
+        </>
+      )}
+    </span>
+  );
+}
+
 export function ModelPill({
   current,
   variant: previewVariant,
@@ -146,7 +210,6 @@ export function ModelPill({
     ? t(pending.queued ? "chat-modelpill.current_and_queued" : "chat-modelpill.current_and_next", { current: describe(current), next: describe(pending) })
     : [describe(current), failed && !unknown ? t("chat-modelpill.failed") : ""].filter(Boolean).join(" · ");
   const short = pillShortName(name);
-  const modelText = modelOnly ? pillModelOnlyName(name, shown.engine) : name;
   const effort = effortTitle(shown.effort);
   // An explicit Agent launcher matches the panel even across engines; other pills keep the existing pending label.
   const target = launcher || (pending && !pending.queued ? (pending.engine !== current.engine ? agentName(pending.engine, pending.engineLabel) : pending.provider) : "");
@@ -179,14 +242,15 @@ export function ModelPill({
       )}
       {/* the name gives way first (a far larger shrink than the effort's): narrow, the effort truncates only once the
           name has no room left */}
-      {!compact && <span title={name} className={cx("min-w-0 shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", ULTRA_HIDDEN)}>
-        {modelOnly || short === name ? modelText : (
-          <>
-            <span className="@max-[600px]/composer:hidden">{name}</span>
-            <span data-pill-short className="hidden @max-[600px]/composer:inline">{short}</span>
-          </>
-        )}
-      </span>}
+      {!compact && (
+        <PillModelLabel
+          name={name}
+          short={short}
+          modelOnly={modelOnly}
+          engine={shown.engine}
+          className={cx("min-w-0 shrink-[1000] truncate text-ink @max-[600px]/composer:max-w-[108px]", ULTRA_HIDDEN)}
+        />
+      )}
       {direct && (
         <span data-effort-picker data-pill-effort title={effortControl?.error || t("ui-modelpanel.desc_effort", { level })}
           className={cx("flex h-full shrink-0 items-center gap-1 rounded-full px-1.5 whitespace-nowrap hover:bg-hover @max-md/composer:px-1", ULTRA_HIDDEN, effortControl?.error ? "text-red" : "text-ink")}>

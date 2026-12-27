@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 
+	"github.com/nwverse/persona-extensions/extensions/spaces/internal/travel"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -320,11 +321,11 @@ func (c *ctx) typeDelete(t *kernel.Type) wire.Component {
 // cardSummary is the card in words: its lead, its pills and its progress; "按默认" when none is set.
 func (c *ctx) cardSummary(t *kernel.Type) string {
 	var parts []string
-	if t.Card.Lead != "" {
+	if t.Card.Lead != "" && !travel.HiddenField(c.sp, t, t.Card.Lead) {
 		parts = append(parts, "下面一行 "+c.fieldName(t, t.Card.Lead))
 	}
-	if len(t.Card.Pills) > 0 {
-		parts = append(parts, "旁边 "+c.pillNames(t, t.Card.Pills))
+	if pills := c.pillNames(t, t.Card.Pills); pills != "" {
+		parts = append(parts, "旁边 "+pills)
 	}
 	if pr := t.Card.Progress; pr != nil {
 		s := "进度条 " + c.fieldName(t, pr.Of)
@@ -342,7 +343,7 @@ func (c *ctx) cardSummary(t *kernel.Type) string {
 // viewSummary is a view's kind and its group, as in 看板 · 按 状态 分组.
 func (c *ctx) viewSummary(t *kernel.Type, v kernel.View) string {
 	s := textOr(viewLabels[v.Kind], v.Kind)
-	if v.Group != "" {
+	if v.Group != "" && !travel.HiddenField(c.sp, t, v.Group) {
 		s += " · 按 " + c.fieldName(t, v.Group) + " 分组"
 	}
 	return s
@@ -382,7 +383,7 @@ func (c *ctx) fieldChoices(t *kernel.Type) []wire.Choice {
 	return out
 }
 
-// fieldsOf are the fields of the type: the built-in fields, then the declared properties.
+// fieldsOf are the user-facing fields of the type: the built-in fields, then non-hidden declared properties.
 func (c *ctx) fieldsOf(t *kernel.Type) []kernel.Prop {
 	var out []kernel.Prop
 	for _, key := range builtinKeys {
@@ -390,7 +391,13 @@ func (c *ctx) fieldsOf(t *kernel.Type) []kernel.Prop {
 			out = append(out, p)
 		}
 	}
-	return append(out, t.Props...)
+	for _, p := range t.Props {
+		if travel.HiddenField(c.sp, t, p.Key) {
+			continue
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // fieldName is the name of a field of the type, or the key when there is none.
@@ -401,16 +408,21 @@ func (c *ctx) fieldName(t *kernel.Type, key string) string {
 	return key
 }
 
-// pillNames are the names of the pills' fields, separated by 、.
+// pillNames are the names of the user-facing pills' fields, separated by 、.
 func (c *ctx) pillNames(t *kernel.Type, keys []string) string {
 	names := make([]string, 0, len(keys))
 	for _, key := range keys {
+		if travel.HiddenField(c.sp, t, key) {
+			continue
+		}
 		names = append(names, c.fieldName(t, key))
 	}
 	return strings.Join(names, "、")
 }
 
-// pillKeys are the keys of the fields named by a text separated by 、; a name that is no field of the type is refused.
+// pillKeys are the keys of the fields named by a text separated by 、; a name that is no user-facing field of the type
+// is refused, while a hidden bookkeeping field already present in t.Card.Pills is dropped silently so an unchanged
+// submission never blocks saving lead or progress edits.
 func (c *ctx) pillKeys(t *kernel.Type, raw string) ([]string, error) {
 	var out []string
 	for _, name := range splitList(raw) {
@@ -422,11 +434,24 @@ func (c *ctx) pillKeys(t *kernel.Type, raw string) ([]string, error) {
 			}
 		}
 		if key == "" {
+			if c.existingHiddenPill(t, name) {
+				continue
+			}
 			return nil, fmt.Errorf("没有叫「%s」的填写项。请写这个分类里已有的名称，用、分隔", name)
 		}
 		out = append(out, key)
 	}
 	return out, nil
+}
+
+// existingHiddenPill reports whether name refers to a hidden bookkeeping field already configured on t.Card.Pills.
+func (c *ctx) existingHiddenPill(t *kernel.Type, name string) bool {
+	for _, key := range t.Card.Pills {
+		if travel.HiddenField(c.sp, t, key) && c.fieldName(t, key) == name {
+			return true
+		}
+	}
+	return false
 }
 
 // typeChoices are the types of the space as choices.
@@ -1024,13 +1049,23 @@ func actCardSave(c *ctx, _ string) (*wire.ActionResult, error) {
 		return nil, err
 	}
 	nt := cloneType(t)
-	nt.Card.Lead = c.choiceOr("c_lead", t.Card.Lead)
+	if travel.HiddenField(c.sp, t, nt.Card.Lead) {
+		nt.Card.Lead = ""
+	}
+	nt.Card.Lead = c.choiceOr("c_lead", nt.Card.Lead)
 	if raw, ok := c.r.Values["c_pills"]; ok {
 		pills, err := c.pillKeys(t, raw)
 		if err != nil {
 			return nil, err
 		}
 		nt.Card.Pills = pills
+	} else if len(nt.Card.Pills) > 0 {
+		nt.Card.Pills = slices.DeleteFunc(nt.Card.Pills, func(key string) bool {
+			return travel.HiddenField(c.sp, t, key)
+		})
+		if len(nt.Card.Pills) == 0 {
+			nt.Card.Pills = nil
+		}
 	}
 	of, over := "", ""
 	if t.Card.Progress != nil {
@@ -1062,6 +1097,8 @@ func actViewSave(c *ctx, arg string) (*wire.ActionResult, error) {
 	var old kernel.View
 	if i >= 0 {
 		old = t.Views[i]
+	} else {
+		old.Kind = viewOrder[0]
 	}
 	sortBy, desc := "", false
 	if len(old.Sort) > 0 {

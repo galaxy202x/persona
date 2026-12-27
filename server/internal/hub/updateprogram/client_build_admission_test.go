@@ -19,7 +19,7 @@ func TestClientIncompatibilityInt64AndChannelFloors(t *testing.T) {
 
 	evaluate := func(info BuildInfo) string {
 		t.Helper()
-		code, err := ClientIncompatibilityForPolicy(policy, info)
+		code, err := ClientIncompatibility(policy, info)
 		if err != nil && code == "" {
 			t.Fatalf("error without code: %v", err)
 		}
@@ -77,18 +77,17 @@ func TestClientIncompatibilityInt64AndChannelFloors(t *testing.T) {
 	}
 }
 
-// TestClientIncompatibilityLegacyScalarProjection keeps the existing scalar
-// entry point and wording mapping stable for callers that only know the global
-// floor.
-func TestClientIncompatibilityLegacyScalarProjection(t *testing.T) {
+// TestClientIncompatibilityGlobalFloor keeps the verdict and wording of a policy that declares only the global floor.
+func TestClientIncompatibilityGlobalFloor(t *testing.T) {
+	policy := installupgrade.HubPolicy{}.WithClientFloors(10, proto.MinClientProtocol)
 	info := BuildInfo{Platform: "android", Build: 9, ClientProtocol: proto.MinClientProtocol, MinHubProtocol: 1}
-	code, err := ClientIncompatibility(10, proto.MinClientProtocol, info)
+	code, err := ClientIncompatibility(policy, info)
 	if code != "app_too_old" || err == nil {
 		t.Fatalf("got code=%q err=%v; want app_too_old with a message", code, err)
 	}
 
 	info.Build = 10
-	if code, err := ClientIncompatibility(10, proto.MinClientProtocol, info); code != "" || err != nil {
+	if code, err := ClientIncompatibility(policy, info); code != "" || err != nil {
 		t.Fatalf("matching floor: code=%q err=%v", code, err)
 	}
 }

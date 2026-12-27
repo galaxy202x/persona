@@ -139,7 +139,7 @@ func TestFullAccessSpaceReadHook(t *testing.T) {
 			for _, sub := range []string{"+cells-get", "+csv-get"} {
 				cmd := "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '" + sub + "', '--range', 'A1:B3'])\nPY"
 				in := hookInput{HookEventName: "PreToolUse", SessionID: testThread, ToolName: "Bash", PermissionMode: proto.ModeBypass, Cwd: cwd, ToolInput: hookwire.Payload(mustRaw(map[string]string{"command": cmd}))}
-				out, err := n.larkGateWithEdit(context.Background(), in, proto.Interaction{SessionID: testThread})
+				out, err := preToolOutput(n.larkGateWithEdit(context.Background(), in, proto.Interaction{SessionID: testThread}))
 				if err != nil || len(fh.interactions()) != 0 {
 					t.Fatalf("%s unexpected card or error: %d, %v", sub, len(fh.interactions()), err)
 				}

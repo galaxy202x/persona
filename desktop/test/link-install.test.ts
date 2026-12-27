@@ -427,3 +427,30 @@ test("runPersonaLink reports timeout failure when helper traps SIGTERM and exits
     rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test("runPersonaLink and linkStatus resolve CommandResult when spawn throws synchronously", async () => {
+  const emptyExec = await runPersonaLink({ action: "status" }, "", {});
+  assert.equal(emptyExec.ok, false);
+  assert.equal(emptyExec.stdout, "");
+  assert.ok(emptyExec.stderr.length > 0);
+
+  const nulExec = await runPersonaLink({ action: "status" }, "/tmp/persona-link\u0000bad", {});
+  assert.equal(nulExec.ok, false);
+  assert.equal(nulExec.stdout, "");
+  assert.ok(nulExec.stderr.length > 0);
+
+  const nulEnv = await runPersonaLink({ action: "status" }, process.execPath, { BAD_VAR: "a\u0000b" });
+  assert.equal(nulEnv.ok, false);
+  assert.equal(nulEnv.stdout, "");
+  assert.ok(nulEnv.stderr.length > 0);
+
+  const status = await linkStatus("/Users/example", {
+    platform: "linux",
+    env: { BAD_VAR: "a\u0000b" },
+    exists: () => true,
+  });
+  assert.equal(status.available, false);
+  assert.equal(status.healthy, false);
+  assert.equal(typeof status.detail, "string");
+  assert.ok((status.detail as string).length > 0);
+});

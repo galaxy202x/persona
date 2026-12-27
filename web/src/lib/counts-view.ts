@@ -43,12 +43,9 @@ export function reduceCountsViews(kept: KeptCountsViews, event: CountsViewEvent)
 
 /** A badge for one assistant or every installed assistant. Pending means the roster or a capable manager's first
  *  view is still due. Undefined means this scope cannot supply the count. */
-export function agentsNeedsYouCountState(
-  kept: KeptCountsViews,
-  hub: string,
-  features: readonly string[],
-  roster: { managers: readonly CountsManager[] } | null,
-  manager?: string,
+function needsYouCountState(
+  key: "agents_needs_you" | "todos_needs_you",
+  ...[kept, hub, features, roster, manager]: CountScope
 ): number | "pending" | undefined {
   if (!features.includes("counts_view")) return undefined;
   if (!roster) return "pending";
@@ -65,11 +62,22 @@ export function agentsNeedsYouCountState(
       pending = true;
       continue;
     }
-    const n = view?.counts.agents_needs_you?.n;
+    const n = view?.counts[key]?.n;
     if (n === undefined || !Number.isSafeInteger(n) || n < 0) return undefined;
     total += n;
   }
   return pending ? "pending" : total;
+}
+
+type CountScope = [kept: KeptCountsViews, hub: string, features: readonly string[], roster: { managers: readonly CountsManager[] } | null, manager?: string];
+
+export function agentsNeedsYouCountState(...scope: CountScope) {
+  return needsYouCountState("agents_needs_you", ...scope);
+}
+
+export function todosNeedsYouCount(...scope: CountScope): number | undefined {
+  const count = needsYouCountState("todos_needs_you", ...scope);
+  return typeof count === "number" ? count : undefined;
 }
 
 /** The canonical number when ready, for callers that already have rows for their local fallback. */
@@ -89,6 +97,8 @@ export function parseCountsView(value: unknown): CountsView | undefined {
   const agents = value.counts.agents_needs_you;
   if (agents !== undefined && (!object(agents) || !Number.isSafeInteger(agents.n) || (agents.n as number) < 0
     || (agents.bot_homes !== undefined && (!Number.isSafeInteger(agents.bot_homes) || (agents.bot_homes as number) < 0)))) return undefined;
+  const todos = value.counts.todos_needs_you;
+  if (todos !== undefined && (!object(todos) || !Number.isSafeInteger(todos.n) || (todos.n as number) < 0)) return undefined;
   return value as unknown as CountsView;
 }
 

@@ -54,14 +54,6 @@
       "main" : 1
     }
   },
-  "apple/Persona/PhoneTools/PhotosTool.swift" : {
-    "image-decode" : {
-      "main" : 1
-    },
-    "photos-fetch" : {
-      "main" : 2
-    }
-  },
   "apple/Persona/PhoneTools/WorkoutReports.swift" : {
     "file-read" : {
       "main" : 1

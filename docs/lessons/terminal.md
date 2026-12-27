@@ -133,6 +133,23 @@ a wrapped line or pasted lines keep their other rows. Offer a clear only for a d
 draft gives each row, a wrapped one's too, a line of its own), and confirm the box empty or showing only the suggestion
 before typing after it (#19340, [orca.md](../integrations/orca.md), "Clearing a draft (#19340)").
 
+## Orca project groups and worktree identity (#43704)
+
+Two projects can have the same label and several standalone folders can have one synthetic repository ID.
+Use the group and project IDs for placement and the individual folder ID for a standalone folder. A child
+can have an explicit parent in a different group. A partial list proves nothing about a missing target, and
+the same checkout path may be reused between lookup and removal. Carry the instance selector through dispatch.
+
+The prefix `folder:` alone is ambiguous (#43832). A repository called `folder` has checkout IDs beginning with
+`folder::`. Look for the project separator before choosing the standalone folder API. When Git makes the checkout
+and Orca registers it later, retain the parent selector from before creation. A fresh lookup by path could attach
+the child to a replacement workspace.
+
+Orca 1.4.323 can accept a missing parent on group creation and silently ungroup a project moved to an unknown
+destination (#43899). Confirm both IDs against the host's complete current lists. Deleting a group can also
+drop descendant groups and standalone folder registrations. An empty worktree list cannot prove a group is
+empty. Keep the delete decision and membership count together on the host adapter.
+
 ## Orca's schema is not its behavior: fences, folders and tab names (#17043)
 
 On Orca 1.4.277's local socket, `terminal.split` and `terminal.closeTab` accept `expectedIncarnationId` but do not

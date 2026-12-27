@@ -117,6 +117,8 @@ export function withRuntimeConversations(profile: AssistantInfo, conversations: 
       && row.manager === before.manager && row.assistant === before.assistant && row.origin === before.origin
       && row.archived === before.archived && row.deleted === before.deleted
       && row.listed_in_agents === before.listed_in_agents && row.unlisted === before.unlisted && row.space === before.space
+      && row.agent_introduced === before.agent_introduced && row.is_subagent === before.is_subagent
+      && row.continued_from === before.continued_from
       && sameTags(row.tags, before.tags));
   })) return keepGroupSnapshot(profile, next);
   return next;

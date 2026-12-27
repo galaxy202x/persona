@@ -37,7 +37,9 @@ const (
 func (b *Bridge) answerItem(ctx context.Context, key string, a *orcaItemAsk, it proto.OrcaBotItem, card, answer string) {
 	lang := orcaItemLang(it, answer)
 	m := orcawire.BotAnswer{Card: card, Lang: string(lang)}
-	b.holdAnswer(key, a, m, time.Time{})
+	if !b.holdAnswer(key, a, m, time.Time{}) {
+		return
+	}
 	if !b.takesNoComment() {
 		// The card's id is the request's: an answer sent again lands once in Orca.
 		err := b.c.AnswerBotItem(ctx, it.ItemID, it.Question.EventID, answer, card)
@@ -73,7 +75,9 @@ func (b *Bridge) answerItem(ctx context.Context, key string, a *orcaItemAsk, it 
 // sendItemMessage sends m and settles a with what became of it. While Orca does not say whether it took it, the next
 // read of the items sends the same operation again (offerItem) instead of asking the owner again.
 func (b *Bridge) sendItemMessage(ctx context.Context, key string, a *orcaItemAsk, m orcawire.BotAnswer) {
-	b.holdAnswer(key, a, m, time.Time{})
+	if !b.holdAnswer(key, a, m, time.Time{}) {
+		return // the item may have moved on while Orca was refusing the comment
+	}
 	err := b.postItemMessage(ctx, m)
 	if ctx.Err() != nil {
 		return // the next bridge sends what was kept, as the same operation
@@ -171,13 +175,13 @@ func (b *Bridge) settleItem(key string, a *orcaItemAsk, failed string) {
 }
 
 // holdAnswer keeps m, the owner's answer to a, until it is known what became of it. The next read from at on sends it
-// again; at zero, it is being sent now.
-func (b *Bridge) holdAnswer(key string, a *orcaItemAsk, m orcawire.BotAnswer, at time.Time) {
-	b.changeItem(key, a, func() { a.answer, a.retryAt = &m, at })
+// again; at zero, it is being sent now. False means the question is gone and the send must not start.
+func (b *Bridge) holdAnswer(key string, a *orcaItemAsk, m orcawire.BotAnswer, at time.Time) bool {
+	return b.changeItem(key, a, func() { a.answer, a.retryAt = &m, at })
 }
 
-// changeItem changes a, unless its item stopped waiting on the question meanwhile, and has the node keep it.
-func (b *Bridge) changeItem(key string, a *orcaItemAsk, change func()) {
+// changeItem reports whether a was still current and the change was applied and kept.
+func (b *Bridge) changeItem(key string, a *orcaItemAsk, change func()) bool {
 	b.bots.keeping.Lock()
 	defer b.bots.keeping.Unlock()
 	b.bots.mu.Lock()
@@ -189,6 +193,7 @@ func (b *Bridge) changeItem(key string, a *orcaItemAsk, change func()) {
 	if known {
 		b.keepItemsLocked()
 	}
+	return known
 }
 
 // keepItems has the node keep what is known of the questions. One put on the phone once and not answered yet needs

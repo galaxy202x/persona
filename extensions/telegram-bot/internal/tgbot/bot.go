@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -57,9 +58,10 @@ func Channel() wire.ChannelItem {
 	}
 }
 
-// Hub delivers owner messages to Persona via channel.receive.
+// Hub delivers owner messages (channel.receive) and button presses (channel.press) to Persona.
 type Hub interface {
 	Receive(ctx context.Context, m wire.ChannelMessage) error
+	Press(ctx context.Context, p wire.ChannelPressParams) (wire.ChannelPressResult, error)
 }
 
 // Secrets loads, saves, and deletes the hub-encrypted connector secret.
@@ -71,8 +73,10 @@ type Secrets interface {
 
 // Options configures a Bot instance.
 type Options struct {
-	Hub       Hub
-	Lang      string
+	Hub  Hub
+	Lang string
+	// Buttons: the channel declares asks: buttons, so questions come with buttons and their presses are asked for.
+	Buttons   bool
 	BaseURL   string
 	NewClient func(token, proxy string) (*Client, error)
 	Now       func() time.Time
@@ -99,6 +103,8 @@ type Bot struct {
 	opt     Options
 	secrets Secrets
 
+	// Lock ordering: pendingPair.mu -> secretMu -> mu.
+	secretMu   sync.Mutex
 	mu         sync.Mutex
 	st         state
 	loaded     bool
@@ -107,6 +113,8 @@ type Bot struct {
 	pair       *pendingPair
 	wake       chan struct{}
 	pollCancel context.CancelFunc
+	pollID     uint64
+	runCtx     context.Context
 	sessionGen uint64
 	typing     *typingLoop
 	replied    map[int64]time.Time
@@ -147,9 +155,51 @@ func (b *Bot) Status(context.Context) wire.ConnectorStatus {
 	return b.status
 }
 
-func (b *Bot) setStatus(s wire.ConnectorStatus) {
+func (b *Bot) isLoaded() bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.loaded
+}
+
+func sameCreds(a, b *credentials) bool {
+	return a != nil && b != nil &&
+		a.Token == b.Token &&
+		a.ChatID == b.ChatID &&
+		a.OwnerID == b.OwnerID
+}
+
+func (b *Bot) setStatusForSession(gen uint64, creds *credentials, s wire.ConnectorStatus) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sessionGen != gen || !sameCreds(b.st.Creds, creds) {
+		return false
+	}
+	if s.LastEvent.IsZero() {
+		s.LastEvent = b.status.LastEvent
+	}
+	b.status = s
+	return true
+}
+
+func (b *Bot) setStatusIfUnbound(gen uint64, s wire.ConnectorStatus) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.sessionGen != gen || (b.st.Creds != nil && b.st.Creds.Token != "" && b.st.Creds.ChatID != 0) {
+		return false
+	}
+	if s.LastEvent.IsZero() {
+		s.LastEvent = b.status.LastEvent
+	}
+	b.status = s
+	return true
+}
+
+func (b *Bot) setStatusIfNotLoaded(s wire.ConnectorStatus) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.loaded {
+		return
+	}
 	if s.LastEvent.IsZero() {
 		s.LastEvent = b.status.LastEvent
 	}
@@ -164,6 +214,20 @@ func (b *Bot) kick() {
 }
 
 func (b *Bot) load(ctx context.Context) error {
+	b.mu.Lock()
+	if b.loaded {
+		b.mu.Unlock()
+		return nil
+	}
+	b.mu.Unlock()
+	if b.secrets == nil {
+		b.mu.Lock()
+		b.loaded = true
+		b.mu.Unlock()
+		return nil
+	}
+	b.secretMu.Lock()
+	defer b.secretMu.Unlock()
 	b.mu.Lock()
 	if b.loaded {
 		b.mu.Unlock()
@@ -189,14 +253,23 @@ func (b *Bot) load(ctx context.Context) error {
 	return nil
 }
 
-func (b *Bot) saveLocked(ctx context.Context) {
+func (b *Bot) persistState(ctx context.Context, gen uint64) error {
+	if b.secrets == nil {
+		return nil
+	}
+	b.secretMu.Lock()
+	defer b.secretMu.Unlock()
+	b.mu.Lock()
+	if b.sessionGen != gen || b.st.Creds == nil {
+		b.mu.Unlock()
+		return nil
+	}
 	data, err := json.Marshal(b.st)
-	if err == nil {
-		err = b.secrets.Save(ctx, data)
-	}
+	b.mu.Unlock()
 	if err != nil {
-		log.Printf("telegram-bot: save secret: %v", err)
+		return err
 	}
+	return b.secrets.Save(ctx, data)
 }
 
 func (b *Bot) cancelPollLocked() {
@@ -209,22 +282,50 @@ func (b *Bot) cancelPollLocked() {
 func (b *Bot) isCurrentSession(gen uint64, creds *credentials) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.sessionGen == gen && b.st.Creds != nil && b.st.Creds.Token == creds.Token && b.st.Creds.ChatID == creds.ChatID && b.st.Creds.OwnerID == creds.OwnerID
+	return b.sessionGen == gen && sameCreds(b.st.Creds, creds)
+}
+
+// kinds are the updates the bot asks for besides messages.
+func (b *Bot) kinds() []string {
+	if b.opt.Buttons {
+		return []string{"callback_query"}
+	}
+	return nil
 }
 
 // Run polls Telegram updates whenever a bound bot token is present.
 func (b *Bot) Run(ctx context.Context) {
-	if err := b.load(ctx); err != nil {
-		b.setStatus(wire.ConnectorStatus{
-			State: wire.ConnectorStateError,
-			Error: t(b.lang(), "bot.cannot_load", "error", err.Error()),
-		})
-		return
+	if ctx == nil {
+		ctx = context.Background()
 	}
+	b.mu.Lock()
+	b.runCtx = ctx
+	b.mu.Unlock()
+	defer b.stopTyping()
+
 	backoff := 2 * time.Second
 	for {
 		if ctx.Err() != nil {
 			return
+		}
+		if !b.isLoaded() {
+			if err := b.load(ctx); err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				b.setStatusIfNotLoaded(wire.ConnectorStatus{
+					State: wire.ConnectorStateError,
+					Error: t(b.lang(), "bot.cannot_load", "error", err.Error()),
+				})
+				if !sleep(ctx, b.wake, backoff) {
+					return
+				}
+				if backoff < 30*time.Second {
+					backoff *= 2
+				}
+				continue
+			}
+			backoff = 2 * time.Second
 		}
 		b.mu.Lock()
 		creds := b.st.Creds
@@ -234,10 +335,12 @@ func (b *Bot) Run(ctx context.Context) {
 		b.mu.Unlock()
 
 		if creds == nil || creds.Token == "" || creds.ChatID == 0 {
-			b.setStatus(wire.ConnectorStatus{
+			if !b.setStatusIfUnbound(gen, wire.ConnectorStatus{
 				State: wire.ConnectorStateNotSignedIn,
 				Error: t(b.lang(), "bot.not_bound"),
-			})
+			}) {
+				continue
+			}
 			select {
 			case <-ctx.Done():
 				return
@@ -255,61 +358,65 @@ func (b *Bot) Run(ctx context.Context) {
 
 		c, err := b.ensureClient(creds)
 		if err != nil {
-			if b.isCurrentSession(gen, creds) {
-				b.setStatus(wire.ConnectorStatus{
-					State: wire.ConnectorStateError,
-					Error: t(b.lang(), "bot.bad_config", "error", err.Error()),
-				})
-			}
+			b.setStatusForSession(gen, creds, wire.ConnectorStatus{
+				State: wire.ConnectorStateError,
+				Error: t(b.lang(), "bot.bad_config", "error", err.Error()),
+			})
 			if !sleep(ctx, b.wake, 15*time.Second) {
 				return
 			}
 			continue
 		}
 
-		if b.isCurrentSession(gen, creds) {
-			b.setStatus(wire.ConnectorStatus{
-				State:   wire.ConnectorStateOk,
-				Account: accountLabel(b.lang(), creds),
-				Via:     t(b.lang(), "bot.via"),
-			})
+		if !b.setStatusForSession(gen, creds, wire.ConnectorStatus{
+			State:   wire.ConnectorStateOk,
+			Account: accountLabel(b.lang(), creds),
+			Via:     t(b.lang(), "bot.via"),
+		}) {
+			continue
 		}
 
-		pollCtx, pollCancel := context.WithCancel(ctx)
+		cycleCtx, cycleCancel := context.WithCancel(ctx)
 		b.mu.Lock()
-		if b.sessionGen != gen || b.st.Creds == nil || b.pair != nil {
+		if b.sessionGen != gen || !sameCreds(b.st.Creds, creds) || b.pair != nil {
 			b.mu.Unlock()
-			pollCancel()
+			cycleCancel()
 			continue
 		}
-		b.pollCancel = pollCancel
+		b.pollID++
+		myPollID := b.pollID
+		b.pollCancel = cycleCancel
 		b.mu.Unlock()
 
-		updates, err := c.GetUpdates(pollCtx, offset, 25)
-		pollCancel()
-		b.mu.Lock()
-		if b.sessionGen == gen {
-			b.pollCancel = nil
-		}
-		still := b.sessionGen == gen && b.st.Creds != nil && b.st.Creds.Token == creds.Token && b.st.Creds.ChatID == creds.ChatID && b.st.Creds.OwnerID == creds.OwnerID
-		b.mu.Unlock()
-		if !still {
-			continue
+		endCycle := func() {
+			cycleCancel()
+			b.mu.Lock()
+			if b.pollID == myPollID {
+				b.pollCancel = nil
+			}
+			b.mu.Unlock()
 		}
 
+		updates, err := c.GetUpdates(cycleCtx, offset, 25, b.kinds()...)
 		if err != nil {
+			endCycle()
 			if ctx.Err() != nil {
 				return
 			}
-			if pollCtx.Err() != nil {
+			if cycleCtx.Err() != nil {
+				continue
+			}
+			if !b.isCurrentSession(gen, creds) {
 				continue
 			}
 			var ae *APIError
 			if errors.As(err, &ae) && ae.Unauthorized() {
-				b.setStatus(wire.ConnectorStatus{
+				if !b.setStatusForSession(gen, creds, wire.ConnectorStatus{
 					State: wire.ConnectorStateNotSignedIn,
 					Error: t(b.lang(), "bot.revoked"),
-				})
+				}) {
+					continue
+				}
 				select {
 				case <-ctx.Done():
 					return
@@ -317,11 +424,13 @@ func (b *Bot) Run(ctx context.Context) {
 				}
 				continue
 			}
-			b.setStatus(wire.ConnectorStatus{
+			if !b.setStatusForSession(gen, creds, wire.ConnectorStatus{
 				State:   wire.ConnectorStateError,
 				Account: accountLabel(b.lang(), creds),
 				Error:   t(b.lang(), "bot.retrying", "error", err.Error()),
-			})
+			}) {
+				continue
+			}
 			if !sleep(ctx, b.wake, backoff) {
 				return
 			}
@@ -333,13 +442,27 @@ func (b *Bot) Run(ctx context.Context) {
 
 		backoff = 2 * time.Second
 		for _, upd := range updates {
-			if !b.advanceOffset(ctx, gen, upd.UpdateID+1) {
+			if cycleCtx.Err() != nil {
+				break
+			}
+			next := int64(math.MaxInt64)
+			if upd.UpdateID < math.MaxInt64 {
+				next = upd.UpdateID + 1
+			}
+			if !b.advanceOffset(cycleCtx, gen, next) {
 				break
 			}
 			if upd.Message != nil {
-				b.handleMessage(ctx, c, *creds, *upd.Message)
+				b.handleMessageInSession(cycleCtx, c, gen, *creds, *upd.Message)
+			}
+			if cycleCtx.Err() != nil {
+				break
+			}
+			if b.opt.Buttons && upd.CallbackQuery != nil {
+				b.handleCallbackInSession(cycleCtx, c, gen, *creds, *upd.CallbackQuery)
 			}
 		}
+		endCycle()
 	}
 }
 
@@ -365,14 +488,23 @@ func (b *Bot) ensureClient(creds *credentials) (*Client, error) {
 }
 
 func (b *Bot) advanceOffset(ctx context.Context, gen uint64, next int64) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.sessionGen != gen || b.st.Creds == nil {
+	if ctx.Err() != nil {
 		return false
 	}
-	if next > b.st.Offset {
+	b.mu.Lock()
+	if b.sessionGen != gen || b.st.Creds == nil {
+		b.mu.Unlock()
+		return false
+	}
+	changed := next > b.st.Offset
+	if changed {
 		b.st.Offset = next
-		b.saveLocked(ctx)
+	}
+	b.mu.Unlock()
+	if changed {
+		if err := b.persistState(ctx, gen); err != nil && ctx.Err() == nil {
+			log.Printf("telegram-bot: save secret: %v", err)
+		}
 	}
 	return true
 }
@@ -380,6 +512,8 @@ func (b *Bot) advanceOffset(ctx context.Context, gen uint64, next int64) bool {
 // Logout clears all stored credentials and runtime state.
 func (b *Bot) Logout(ctx context.Context) error {
 	b.stopTyping()
+	b.secretMu.Lock()
+	defer b.secretMu.Unlock()
 	b.mu.Lock()
 	b.sessionGen++
 	b.cancelPollLocked()
@@ -394,7 +528,10 @@ func (b *Bot) Logout(ctx context.Context) error {
 		Error: t(b.lang(), "bot.not_bound"),
 	}
 	b.mu.Unlock()
-	err := b.secrets.Delete(ctx)
+	var err error
+	if b.secrets != nil {
+		err = b.secrets.Delete(ctx)
+	}
 	b.kick()
 	return err
 }

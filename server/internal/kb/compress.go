@@ -2,6 +2,7 @@ package kb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/aiwire"
@@ -51,10 +52,17 @@ const (
 const (
 	compressRetry    = 10 * time.Minute
 	compressRetryMax = 6 * time.Hour
-	// compressBackoffRev is bumped when a fix resolves systemic truncation failures so prior persisted backoffs
-	// clear once on startup without discarding future non-truncation backoffs.
-	compressBackoffRev    = 1
+	// Deterministic JSON/format decode failures use a bounded short retry window so a bad reply does not spam every
+	// round, yet never enters multi-hour exponential backoff.
+	compressFormatRetry    = 5 * time.Minute
+	compressFormatRetryMax = 30 * time.Minute
+	// compressBackoffRev is bumped when a fix resolves systemic compression failures so prior persisted backoffs
+	// clear once on startup without discarding future unrelated backoffs.
+	// 1: systemic truncation failures (thinking budget);
+	// 2: non-string importance decode errors and format-error backoff classification.
+	compressBackoffRev    = 2
 	compressFailTruncated = "truncated"
+	compressFailFormat    = "format"
 )
 
 // retryWait is how long work waits after its failures-th failure in a row: compressRetry, doubled per further failure,
@@ -69,14 +77,58 @@ func retryWait(failures int) time.Duration {
 	return compressRetryMax
 }
 
+func compressRetryWait(failures int, reason string) time.Duration {
+	if reason == compressFailFormat {
+		if n := failures - 1; n >= 0 && n < 16 {
+			return min(compressFormatRetry<<n, compressFormatRetryMax)
+		}
+		if failures <= 0 {
+			return compressFormatRetry
+		}
+		return compressFormatRetryMax
+	}
+	return retryWait(failures)
+}
+
+func classifyCompressFailure(err error) string {
+	if errors.Is(err, ai.ErrTruncated) {
+		return compressFailTruncated
+	}
+	if isCompressFormatError(err) {
+		return compressFailFormat
+	}
+	return ""
+}
+
+func isCompressFormatError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, ai.ErrNoObject) || errors.Is(err, ai.ErrUnterminated) {
+		return true
+	}
+	var typeErr *json.UnmarshalTypeError
+	var syntaxErr *json.SyntaxError
+	return errors.As(err, &typeErr) || errors.As(err, &syntaxErr)
+}
+
+func shouldClearCompressBackoff(c *Chat) bool {
+	if c.Pending == 0 || (c.CompressFailures == 0 && c.CompressRetryAt.IsZero()) {
+		return false
+	}
+	return c.CompressBackoffRev < compressBackoffRev ||
+		c.CompressFailReason == compressFailTruncated ||
+		c.CompressFailReason == compressFailFormat
+}
+
 var importanceRe = lazyre.New(`^P[0-3]$`)
 
 type chatDigest struct {
-	Summary    string     `json:"summary"`
-	OneLine    string     `json:"one_line"`
-	Importance string     `json:"importance"`
-	Relevance  modelScore `json:"relevance"`
-	Tags       []string   `json:"tags"`
+	Summary    string          `json:"summary"`
+	OneLine    string          `json:"one_line"`
+	Importance modelImportance `json:"importance"`
+	Relevance  modelScore      `json:"relevance"`
+	Tags       []string        `json:"tags"`
 	Projects   []struct {
 		Name    string   `json:"name"`
 		Kind    string   `json:"kind"`
@@ -181,14 +233,11 @@ func (e *Engine) compressFailed(ctx context.Context, c *Chat, w compressWindow, 
 		return fmt.Errorf("%w: skipped its messages up to %s", err, c.LastAt.UTC().Format(time.RFC3339))
 	}
 	current.CompressFailures++
-	wait := retryWait(current.CompressFailures)
+	reason := classifyCompressFailure(err)
+	wait := compressRetryWait(current.CompressFailures, reason)
 	current.CompressRetryAt = e.now().Add(wait)
 	current.CompressBackoffRev = compressBackoffRev
-	if errors.Is(err, ai.ErrTruncated) {
-		current.CompressFailReason = compressFailTruncated
-	} else {
-		current.CompressFailReason = ""
-	}
+	current.CompressFailReason = reason
 	if perr := e.Store.PutChat(current); perr != nil {
 		return perr
 	}
@@ -196,17 +245,15 @@ func (e *Engine) compressFailed(ctx context.Context, c *Chat, w compressWindow, 
 }
 
 // ClearStaleCompressBackoff clears persisted compression backoff once on startup for pending chats whose backoff
-// predates compressBackoffRev or was caused by output truncation, so backlog chats re-run immediately after a fix.
+// predates compressBackoffRev or was caused by output truncation or a JSON/format decode failure, so backlog chats
+// re-run immediately after a fix or restart.
 func (e *Engine) ClearStaleCompressBackoff() int {
 	if e.Store.ReadOnly() {
 		return 0
 	}
 	var ids []string
 	for _, c := range e.Store.Chats() {
-		if c.Pending == 0 || (c.CompressFailures == 0 && c.CompressRetryAt.IsZero()) {
-			continue
-		}
-		if c.CompressBackoffRev < compressBackoffRev || c.CompressFailReason == compressFailTruncated {
+		if shouldClearCompressBackoff(c) {
 			ids = append(ids, c.ID)
 		}
 	}
@@ -218,8 +265,7 @@ func (e *Engine) ClearStaleCompressBackoff() int {
 			continue
 		}
 		cur, ok := e.Store.Chat(id)
-		if !ok || cur.Pending == 0 || (cur.CompressFailures == 0 && cur.CompressRetryAt.IsZero()) ||
-			(cur.CompressBackoffRev >= compressBackoffRev && cur.CompressFailReason != compressFailTruncated) {
+		if !ok || !shouldClearCompressBackoff(cur) {
 			e.Store.chatMu.Unlock()
 			continue
 		}
@@ -344,7 +390,7 @@ func (e *Engine) Compress(ctx context.Context, c *Chat) error {
 		}
 	}
 	c.OneLine = oneLine(d.OneLine)
-	imp, rel := calibrateChatScore(c, d.Importance, int(d.Relevance), now)
+	imp, rel := calibrateChatScore(c, d.Importance.String(), int(d.Relevance), now)
 	applyTags(&c.Tagging, imp, rel, d.Tags, now)
 	dirtyPeople := map[string]bool{}
 	projectLinked := map[string]bool{}

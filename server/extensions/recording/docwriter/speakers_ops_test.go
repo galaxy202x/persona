@@ -368,3 +368,61 @@ func TestSpeakerEditAfterTrimRefusesImport(t *testing.T) {
 		t.Fatalf("import after trim = %v, want ErrTranscriptExpired", err)
 	}
 }
+
+// The timeline of the final pass comes with labels of its own. The names the owner gave and the speakers they merged
+// stay, and two voices never become one speaker.
+func TestFinalPassTimelineKeepsNamesAndMerges(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t)
+	seedHubSpeakerMeeting(t, st, ctx, svc, hubSpeakerID, standardSpeakerLines())
+	first := standardImport("run-first")
+	first.Turns[2].Cluster = "c3"
+	if _, err := svc.ImportSpeakerTurns(ctx, hubSpeakerID, first); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.EditSpeakers(ctx, hubSpeakerID, docwriter.SpeakerEditRequest{Rev: 1, Ops: []docwriter.SpeakerEditOp{
+		{Op: "name", ID: "s1", Name: "Ada"}, {Op: "merge", From: "s3", Into: "s1"},
+	}}, ""); err != nil {
+		t.Fatal(err)
+	}
+	final := standardImport("final 1")
+	final.Turns = []docwriter.RawSpeakerTurn{
+		{Start: 0, End: 34, Cluster: "1-1:0"}, {Start: 36, End: 72, Cluster: "1-1:1"}, // one try
+		{Start: 73, End: 90, Cluster: "2-1:0"}, {Start: 91, End: 110, Cluster: "2-1:1"}, // and the next
+	}
+	if _, err := svc.ImportSpeakerTurns(ctx, hubSpeakerID, final); err != nil {
+		t.Fatal(err)
+	}
+	d, err := svc.SpeakerDetail(ctx, hubSpeakerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.People) != 4 || d.People[0].Name != "Ada" || d.People[2].ID != "s3" || d.People[2].MergedInto != "s1" || d.People[3].Name != "" {
+		t.Fatalf("people = %+v", d.People)
+	}
+	seen := map[docwriter.SpeakerID]bool{}
+	for _, turn := range d.Spans {
+		if seen[turn.Speaker] {
+			t.Fatalf("two voices became %s: %+v", turn.Speaker, d.Spans)
+		}
+		seen[turn.Speaker] = true
+	}
+}
+
+func TestRecordingStateSaysTheSpeakersWereDeleted(t *testing.T) {
+	ctx := context.Background()
+	st, svc := newMemService(t)
+	seedHubSpeakerMeeting(t, st, ctx, svc, hubSpeakerID, standardSpeakerLines())
+	if _, err := svc.ImportSpeakerTurns(ctx, hubSpeakerID, standardImport("run")); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []bool{false, true} {
+		if state, err := svc.ReadRecordingState(ctx, hubSpeakerID); err != nil || state.SpeakersCleared != want || !state.SpeakerSupported {
+			t.Fatalf("state = %+v, %v, want speakers deleted %v", state, err, want)
+		}
+		if _, err := svc.EditSpeakers(ctx, hubSpeakerID, docwriter.SpeakerEditRequest{
+			Rev: pairRev(t, svc, hubSpeakerID), Ops: []docwriter.SpeakerEditOp{{Op: "clear"}}}, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

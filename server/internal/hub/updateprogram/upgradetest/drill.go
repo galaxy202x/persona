@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
+	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/update"
@@ -75,6 +76,17 @@ func Database(t *testing.T, base string, set db.Sets, options ...db.OpenOption) 
 		t.Fatal(err)
 	}
 	return dsn, identity
+}
+
+// OwnManager creates a Manager database at the published layout and records it as the Manager's own in the installation
+// at dir. It returns the database's URL.
+func OwnManager(t *testing.T, base, dir string) string {
+	t.Helper()
+	url, _ := Database(t, base, db.ManagerSet)
+	if err := managerconf.WriteOwnDatabase(dir, managerconf.OwnDatabase{URL: url, Container: "fixture", Moved: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	return url
 }
 
 func ReadManifest(t *testing.T, root string) (drillManifest, string) {
@@ -177,6 +189,18 @@ func Restore(t *testing.T, base, root, target, destination string, m drillManife
 			t.Fatal(err)
 		}
 	}
+}
+
+// OpenManager opens the drill's Manager database. The candidate's step is registered only in the drill, so db.Open, which
+// knows the published catalog, refuses its receipt. The candidate checks its window and attaches instead.
+func OpenManager(ctx context.Context, url string, policy db.CompatibilityPolicy, candidate bool) (*db.DB, error) {
+	if !candidate {
+		return db.Open(ctx, url, db.ManagerSet, db.WithMigrationCompatibility(policy))
+	}
+	if err := db.RequireMigrationCompatibility(ctx, url, policy); err != nil {
+		return nil, err
+	}
+	return db.Attach(ctx, url, db.ManagerSet)
 }
 
 func CheckOldRows(t *testing.T, managerURL string) {

@@ -49,7 +49,7 @@ func TestLayerForwardsTheOutboundPort(t *testing.T) {
 	})
 	f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) { return nil, errors.New("refused") })
 	h := &outboundHost{Service: newTestService(t, f)}
-	l := New(h)
+	l := New(h, given(h))
 	ctx := context.Background()
 	card := &botcard.Card{}
 	to := assistantwire.ChannelTarget{ChatID: "oc_1", InThread: true, NoDetour: true}

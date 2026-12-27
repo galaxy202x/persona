@@ -133,6 +133,30 @@ test("setup input detection preserves subpaths, gates HTTP-to-TLS upgrade on val
   const trailingPair = detect(`persona://pair/?url=https%3A%2F%2Fhub.example%2Fpersona&token=jp_1&fp=${validFP}`);
   assert.equal(trailingPair.kind, "pair");
   assert.equal(trailingPair.hasPin, true);
+
+  // Pasted POST /api/v1/auth/pair-codes JSON replies are detected as pair (with fallback to pair_url), while
+  // computer-pairing JSON replies stay link (or non-pair when machine is set without pair_url).
+  const pairJSON = detect(JSON.stringify({
+    token: "",
+    url: "",
+    fp: "",
+    pair_url: `persona://pair?url=http%3A%2F%2F192.0.2.10%3A18660&token=jp_json&fp=${validFP}&tls=18662`,
+  }));
+  assert.equal(pairJSON.kind, "pair");
+  assert.equal(pairJSON.hasPin, true);
+
+  const directPairJSON = detect(`'${JSON.stringify({ token: "jp_plain", url: "https://hub.example.com" })}'`);
+  assert.equal(directPairJSON.kind, "pair");
+  assert.equal(directPairJSON.hasPin, false);
+
+  const machineJSON = detect(JSON.stringify({ token: "jp_machine", url: "https://hub.example.com", machine: "laptop" }));
+  assert.equal(machineJSON.kind, "hub");
+
+  const escapedLinkJSON = detect(
+    `{"pair_url":"persona:\\/\\/link?url=http%3A%2F%2F192.0.2.10%3A18660&tls=18662&fp=${validFP}&token=jp_1"}`,
+  );
+  assert.equal(escapedLinkJSON.kind, "link");
+  assert.equal(escapedLinkJSON.suggestedHub, "https://192.0.2.10:18662/");
 });
 
 test("first-run onboarding keeps the no-hub guidance inside the collapsed help region with keyboard-accessible disclosure", async () => {

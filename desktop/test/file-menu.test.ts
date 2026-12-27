@@ -166,3 +166,71 @@ test("the Mac file menu leaves right-click alone until enabled and does not disp
   assert.equal(f.probes(), 1);
   assert.equal(f.intercepted(), 1);
 });
+
+test("a newer context menu supersedes an older slow isLocal probe (both resolve and reject) and guards a destroyed nativeWindow", async () => {
+  const entries = new EntryPreferences("darwin", { update: async () => {} }, { fileMenu: true });
+  const frame = {};
+  const contents = Object.assign(new EventEmitter(), { mainFrame: frame, getURL: () => pageURL, isDestroyed: () => false });
+  const window = { webContents: contents, isDestroyed: () => false } as unknown as BrowserWindow;
+  let nativeDestroyed = false;
+  const nativeWindow = { isDestroyed: () => nativeDestroyed } as unknown as import("electron").BaseWindow;
+  const popups: string[] = [];
+  const errors: string[] = [];
+  const deferreds: Array<{ resolve: (v: boolean) => void; reject: (e: Error) => void }> = [];
+  const native = {
+    Menu: {
+      buildFromTemplate: (template: MenuItemConstructorOptions[]) => ({
+        popup: () => { popups.push(String(template[0]?.label ?? "")); },
+      }),
+    },
+    shell: {
+      openPath: async () => "",
+      openExternal: async () => {},
+      showItemInFolder: () => {},
+    },
+    dialog: {
+      showMessageBox: (_win: unknown, opts: { detail?: string }) => { errors.push(String(opts.detail ?? "")); },
+    },
+  };
+  installFileMenu(
+    window,
+    () => hub,
+    { file_play_browser: "Browser", file_play_default: "Player", file_show_finder: "Finder", file_open_failed: "Failed" },
+    native as unknown as Parameters<typeof installFileMenu>[3],
+    entries,
+    () => new Promise<boolean>((resolve, reject) => { deferreds.push({ resolve, reject }); }),
+    nativeWindow,
+  );
+
+  const fileA = { mediaType: "none", linkURL: hub.url.href + "file?machine=mac&path=%2Ftmp%2Ffirst.mp4&inline=1", srcURL: "" };
+  const fileB = { mediaType: "none", linkURL: hub.url.href + "file?machine=mac&path=%2Ftmp%2Fsecond.mp4&inline=1", srcURL: "" };
+  const plain = { mediaType: "none", linkURL: "", srcURL: "" };
+
+  // 1. Right-click file A (slow), then file B (resolves first): late A resolution must not pop up over B.
+  contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...fileA });
+  contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...fileB });
+  assert.equal(deferreds.length, 2);
+  deferreds[1]!.resolve(true);
+  await turn();
+  assert.deepEqual(popups, ["second.mp4"]);
+  deferreds[0]!.resolve(true);
+  await turn();
+  assert.deepEqual(popups, ["second.mp4"]);
+
+  // 2. Right-click file A (slow), then a non-file element: late A rejection must not show an error dialog.
+  contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...fileA });
+  contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...plain });
+  assert.equal(deferreds.length, 3);
+  deferreds[2]!.reject(new Error("probe failed"));
+  await turn();
+  assert.deepEqual(popups, ["second.mp4"]);
+  assert.deepEqual(errors, []);
+
+  // 3. Destroying a distinct nativeWindow before probe resolution suppresses popup.
+  contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...fileA });
+  assert.equal(deferreds.length, 4);
+  nativeDestroyed = true;
+  deferreds[3]!.resolve(true);
+  await turn();
+  assert.deepEqual(popups, ["second.mp4"]);
+});

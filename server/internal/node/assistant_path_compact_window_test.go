@@ -83,11 +83,11 @@ func writePathLauncher(t *testing.T, name, body string) string {
 	t.Helper()
 	path := filepath.Join(os.Getenv("HOME"), "bin", name)
 	if strings.HasPrefix(body, "#!") {
-		return fakeexe.WriteMode(t, path, body, 0o700) // <name>.exe on Windows (#32726)
-	}
-	if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+		path = fakeexe.WriteMode(t, path, body, 0o700) // <name>.exe on Windows (#32726)
+	} else if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	settleFile(t, path)
 	return path
 }
 
@@ -113,7 +113,9 @@ func TestAssistantPathLauncherCompactWindowPolicy(t *testing.T) {
 	// where it is installed and a ~/.zshrc exists, as here, unless the login shell is bash on macOS; else bash).
 	shellFunction := "function shellcodex { command codex \"$@\"; }\n"
 	writeFile(t, filepath.Join(home, ".bashrc"), shellFunction)
+	settleFile(t, filepath.Join(home, ".bashrc"))
 	writeFile(t, filepath.Join(home, ".zshrc"), shellFunction)
+	settleFile(t, filepath.Join(home, ".zshrc"))
 
 	n := codexTestNode(t)
 	n.dir = t.TempDir()

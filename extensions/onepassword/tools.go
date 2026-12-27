@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 )
@@ -43,37 +44,51 @@ var readTools = []tool{
 }
 
 func decode(raw json.RawMessage, out any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage(`{}`)
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte("{}")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	if err := checkStrictJSON(trimmed, maxToolArgBytes, true); err != nil {
+		return errors.New("invalid arguments")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
-	if dec.More() {
+	if err := dec.Decode(new(struct{})); err != io.EOF {
 		return errors.New("invalid arguments: trailing JSON value")
 	}
 	return nil
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	var in struct {
-		Query   string `json:"query"`
-		Tag     string `json:"tag"`
-		Website string `json:"website"`
-		Vault   string `json:"vault"`
-		Item    string `json:"item"`
-	}
-	if err := decode(raw, &in); err != nil {
-		return "", err
-	}
 	switch name {
 	case "onepassword_vaults":
+		var in struct{}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
 		return a.vaultsTool(ctx)
 	case "onepassword_search":
+		var in struct {
+			Query   string `json:"query"`
+			Tag     string `json:"tag"`
+			Website string `json:"website"`
+			Vault   string `json:"vault"`
+		}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
 		return a.searchTool(ctx, strings.TrimSpace(in.Query), strings.TrimSpace(in.Tag), strings.TrimSpace(in.Website), strings.TrimSpace(in.Vault))
 	case "onepassword_item":
+		var in struct {
+			Vault string `json:"vault"`
+			Item  string `json:"item"`
+		}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
 		return a.itemTool(ctx, strings.TrimSpace(in.Vault), strings.TrimSpace(in.Item))
 	}
 	return "", fmt.Errorf("no tool %s", name)

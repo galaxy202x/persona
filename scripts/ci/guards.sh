@@ -1,6 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
+# Every guard runs even when another fails, so one failure never hides the next; the script fails if any did.
+failed=()
+ci_run() { ci_run_step "$@" || failed+=("$1"); }
+trap 'exit 130' INT
 # The full-tree scan grows with the tracked tree (60,423 files measured clean in
 # 628s on the 0.25.0-beta.3 source in the Android release lane; ~61.9k by
 # 2026-12-23) and the old 180s cap kills it deterministically (issue #39447).
@@ -56,3 +60,8 @@ ci_run 'Generated wire types' 120 python3 scripts/test/test_wire_schema.py
 # Standalone extensions under extensions/<id>/ may only depend on sdk/go, sdk/ts, and pluginkit —
 # never outer repository directories or sibling extensions.
 ci_run 'Extension import isolation' 60 python3 scripts/extensions/check-isolation.py
+if [ "${#failed[@]}" -gt 0 ]; then
+  printf '\nRepository guards: %d failed\n' "${#failed[@]}"
+  printf '  %s\n' "${failed[@]}"
+  exit 1
+fi

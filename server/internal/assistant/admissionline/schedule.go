@@ -2,7 +2,6 @@ package admissionline
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -21,12 +20,25 @@ const MaxWindowsPerLevel = 16
 
 var clockTime = lazyre.New(`^(?:[01][0-9]|2[0-3]):[0-5][0-9]$`)
 
+// loadIANALocation loads a named IANA zone, rejecting Go's "Local" sentinel so machine-local
+// time never slips past explicit timezone validation or evaluation.
+func loadIANALocation(tz string) (*time.Location, bool) {
+	if strings.TrimSpace(tz) == "" || strings.EqualFold(strings.TrimSpace(tz), "local") {
+		return nil, false
+	}
+	loc, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, false
+	}
+	return loc, true
+}
+
 // ValidateTimezone accepts an empty value or an IANA zone this machine knows.
 func ValidateTimezone(tz, field string) error {
 	if strings.TrimSpace(tz) == "" {
 		return nil
 	}
-	if _, err := time.LoadLocation(tz); err != nil {
+	if _, ok := loadIANALocation(tz); !ok {
 		return fmt.Errorf("%s: %q is not an IANA time zone", field, tz)
 	}
 	return nil
@@ -98,23 +110,116 @@ func windowLabel(w *assistantwire.AdmissionWindow, i int) string {
 	return fmt.Sprintf("#%d", i)
 }
 
-// overlapWeeks are the reference weeks overlap detection scans, at one-minute granularity: one in each hemisphere's
-// daylight-saving season, so a pair that overlaps only while a zone is offset by an hour is still caught.
-var overlapWeeks = []time.Time{
-	time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC),
-	time.Date(2026, time.July, 6, 0, 0, 0, 0, time.UTC),
+const weekMinutes = 7 * 24 * 60
+
+var (
+	overlapYearStart = time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	overlapYearEnd   = time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+)
+
+type windowSpec struct {
+	start, end int
+	days       uint8 // bitmask indexed by ISO weekday 1..7
+	valid      bool
 }
 
-// WindowsOverlap reports whether a and b are both active at any minute of the reference weeks. Both windows are
-// evaluated in their own zones (an empty zone follows UTC here), which is what two windows of one level may name.
-func WindowsOverlap(a, b *assistantwire.AdmissionWindow) bool {
-	for _, week := range overlapWeeks {
-		for i := 0; i < 7*24*60; i++ {
-			at := week.Add(time.Duration(i) * time.Minute)
-			if windowMatches(a, at, time.UTC) && windowMatches(b, at, time.UTC) {
-				return true
+func parseWindowSpec(w *assistantwire.AdmissionWindow) windowSpec {
+	if w == nil || !clockTime.MatchString(w.Start) || !clockTime.MatchString(w.End) || w.Start == w.End {
+		return windowSpec{}
+	}
+	var days uint8
+	if len(w.Days) == 0 {
+		days = 0b11111110 // bits 1..7
+	} else {
+		for _, d := range w.Days {
+			if d >= 1 && d <= 7 {
+				days |= 1 << d
 			}
 		}
+	}
+	return windowSpec{
+		start: clockMinutes(w.Start),
+		end:   clockMinutes(w.End),
+		days:  days,
+		valid: true,
+	}
+}
+
+func (s windowSpec) matches(day, minutes int) bool {
+	if !s.valid {
+		return false
+	}
+	if s.start < s.end {
+		return s.days&(1<<day) != 0 && minutes >= s.start && minutes < s.end
+	}
+	if s.days&(1<<day) != 0 && minutes >= s.start {
+		return true
+	}
+	return s.days&(1<<prevWeekday(day)) != 0 && minutes < s.end
+}
+
+func (s windowSpec) matchesTime(now time.Time, loc *time.Location) bool {
+	local := now.In(loc)
+	return s.matches(isoWeekday(local), local.Hour()*60+local.Minute())
+}
+
+// WindowsOverlap reports whether a and b are both active at any minute of the reference year. Both windows are
+// evaluated in their own zones (an empty zone follows UTC here), stepping across every ZoneBounds transition so
+// seasonal DST-gap overlaps are detected without reloading tzdata on every minute.
+func WindowsOverlap(a, b *assistantwire.AdmissionWindow) bool {
+	specA, specB := parseWindowSpec(a), parseWindowSpec(b)
+	if !specA.valid || !specB.valid {
+		return false
+	}
+	locA, ok := loadIANALocation(a.Timezone)
+	if !ok {
+		locA = time.UTC
+	}
+	locB, ok := loadIANALocation(b.Timezone)
+	if !ok {
+		locB = time.UTC
+	}
+	seenDelta := make(map[int]bool, 4)
+	for t := overlapYearStart; t.Before(overlapYearEnd); {
+		aAt := t.In(locA)
+		bAt := t.In(locB)
+		_, offA := aAt.Zone()
+		_, endA := aAt.ZoneBounds()
+		_, offB := bAt.Zone()
+		_, endB := bAt.ZoneBounds()
+
+		segEnd := overlapYearEnd
+		if !endA.IsZero() && endA.Before(segEnd) {
+			segEnd = endA
+		}
+		if !endB.IsZero() && endB.Before(segEnd) {
+			segEnd = endB
+		}
+		if !segEnd.After(t) {
+			break
+		}
+		if segEnd.Sub(t) >= 7*24*time.Hour && offA%60 == 0 && offB%60 == 0 {
+			delta := ((offB-offA)/60%weekMinutes + weekMinutes) % weekMinutes
+			if !seenDelta[delta] {
+				seenDelta[delta] = true
+				for mA := range weekMinutes {
+					mB := mA + delta
+					if mB >= weekMinutes {
+						mB -= weekMinutes
+					}
+					if specA.matches(mA/1440+1, mA%1440) && specB.matches(mB/1440+1, mB%1440) {
+						return true
+					}
+				}
+			}
+		} else {
+			for cur := t; cur.Before(segEnd); cur = cur.Add(time.Minute) {
+				if specA.matchesTime(cur, locA) && specB.matchesTime(cur, locB) {
+					return true
+				}
+			}
+		}
+		t = segEnd
 	}
 	return false
 }
@@ -136,25 +241,18 @@ func MatchWindow(windows []assistantwire.AdmissionWindow, now time.Time, fallbac
 // windowMatches reports whether w is active at now. The window belongs to the day it starts on: a window that wraps
 // over midnight is active after Start on one of its Days, or before End on the day after one of them.
 func windowMatches(w *assistantwire.AdmissionWindow, now time.Time, fallbackLoc *time.Location) bool {
+	spec := parseWindowSpec(w)
+	if !spec.valid {
+		return false
+	}
 	loc := fallbackLoc
-	if strings.TrimSpace(w.Timezone) != "" {
-		if named, err := time.LoadLocation(w.Timezone); err == nil {
-			loc = named
-		}
+	if named, ok := loadIANALocation(w.Timezone); ok {
+		loc = named
 	}
-	local := now.In(loc)
-	day := isoWeekday(local)
-	minutes := local.Hour()*60 + local.Minute()
-	start, end := clockMinutes(w.Start), clockMinutes(w.End)
-	on := func(d int) bool { return len(w.Days) == 0 || slices.Contains(w.Days, d) }
-	if start < end {
-		return on(day) && minutes >= start && minutes < end
+	if loc == nil {
+		loc = time.UTC
 	}
-	// Wrapping: after the start on one of its days, or before the end on the day after one of them.
-	if on(day) && minutes >= start {
-		return true
-	}
-	return on(prevWeekday(day)) && minutes < end
+	return spec.matchesTime(now, loc)
 }
 
 func isoWeekday(t time.Time) int {
@@ -199,7 +297,7 @@ func ResolveLocation(windowTZ, machineTZ, nodeTZ, cfgTZ string, assistant *time.
 		if strings.TrimSpace(named.tz) == "" {
 			continue
 		}
-		if loc, err := time.LoadLocation(named.tz); err == nil {
+		if loc, ok := loadIANALocation(named.tz); ok {
 			return loc, named.source
 		}
 	}

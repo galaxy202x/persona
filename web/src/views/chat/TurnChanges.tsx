@@ -4,7 +4,7 @@
 // Persona conversation, never while the turn runs. cindy's Undo and Reapply are not here: nothing in Persona applies
 // or reverts a turn's patch.
 import { memo, useState } from "react";
-import { below } from "../../lib/files";
+import { below } from "../../lib/file-links";
 import { openPanel } from "../../lib/panel";
 import { hubHas, useStore } from "../../lib/store";
 import { VISIBLE_FILES, turnChangesHeight, type ChangedFile, type TurnChangeSet } from "../../lib/turn-changes";

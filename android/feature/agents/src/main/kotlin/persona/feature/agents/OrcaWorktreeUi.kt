@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import persona.core.moduleapi.SecondaryAction.*
+import persona.core.moduleapi.SecondaryAction
 import persona.core.moduleapi.SecondaryPlacement
 import persona.core.moduleapi.SecondaryPlacementRegion
 import persona.core.moduleapi.rememberSecondaryPlacement
@@ -42,6 +43,7 @@ import persona.core.contracts.api.WorktreeManagement
 import persona.core.contracts.api.WorktreePrepare
 import persona.core.designsystem.JAction
 import persona.core.designsystem.JActionSheet
+import persona.core.designsystem.JActionSheetEntry
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
 import persona.core.designsystem.JButtonSize
@@ -65,6 +67,9 @@ import persona.core.designsystem.text
 import persona.core.domain.engines.Engines
 import persona.core.domain.engines.HostAbilitiesSnapshot
 import persona.core.domain.sort.AgentListGroup
+import persona.core.domain.sort.WorkspaceProject
+import persona.core.domain.sort.groupedProject
+import persona.core.domain.sort.isGroupedOrcaWorktree
 import persona.core.domain.sort.isPinnedOrcaWorktree
 import persona.feature.chat.LocalHostAbilities
 
@@ -72,6 +77,7 @@ import persona.feature.chat.LocalHostAbilities
 internal sealed interface WorktreeDialog {
     val target: WorktreeTarget
     data class Create(override val target: WorktreeTarget) : WorktreeDialog
+    data class Groups(override val target: WorktreeTarget) : WorktreeDialog
     data class Rename(override val target: WorktreeTarget) : WorktreeDialog
     data class Delete(override val target: WorktreeTarget) : WorktreeDialog
 }
@@ -106,11 +112,18 @@ internal class OrcaWorktreeActions(val api: WorktreeManagement, val registry: Wo
     /** The worktree [sessions] all run in, when the catalog lists it. */
     fun targetOf(sessions: List<persona.core.contracts.Session>): WorktreeTarget? = WorktreeGates.targetOf(sessions, rows)
 
-    /** An empty pinned worktree must still match the live catalog by identity and folder. */
+    /** An empty worktree must still match the live catalog by identity and folder. */
     fun targetOf(group: AgentListGroup): WorktreeTarget? {
-        val pin = group.worktree?.emptyPin ?: return targetOf(group.rows.map { it.session })
-        val target = WorktreeTarget.of(pin)
-        return target.takeIf { group.rows.isEmpty() && gate(it).workspace?.isPinnedOrcaWorktree == true }
+        val pin = group.worktree?.emptyPin
+        if (pin != null) {
+            val target = WorktreeTarget.of(pin)
+            return target.takeIf { group.rows.isEmpty() && gate(it).workspace?.isPinnedOrcaWorktree == true }
+        }
+        val grouped = group.worktree?.emptyGrouped ?: return targetOf(group.rows.map { it.session })
+        val target = WorktreeTarget.of(grouped)
+        val current = gate(target).workspace ?: return null
+        return target.takeIf { group.rows.isEmpty() && current.isGroupedOrcaWorktree &&
+            !current.isPinnedOrcaWorktree && current.projectGroupId == grouped.projectGroupId }
     }
 
     fun mutation(target: WorktreeTarget): WorktreeMutation = registry.mutation(api, target) { gate(target) }.also { mutation ->
@@ -162,7 +175,7 @@ internal fun OrcaWorktreeActions.offersMenu(target: WorktreeTarget, placement: S
  * disabled; [note] says why. [section] titles them when they follow other actions.
  */
 @Composable
-internal fun OrcaWorktreeActions.menuActions(target: WorktreeTarget, section: Boolean = false): List<JAction> {
+internal fun OrcaWorktreeActions.menuActions(target: WorktreeTarget, section: Boolean = false): List<JActionSheetEntry> {
     LaunchedEffect(api, target.machineId) { registry.ensureAccess(api, target.machineId) }
     val gate = gate(target)
     val dispatched = target.key in this.dispatched
@@ -170,8 +183,13 @@ internal fun OrcaWorktreeActions.menuActions(target: WorktreeTarget, section: Bo
     val name = gate.workspace?.label ?: target.label
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentWorktree)
     val label = stringResource(R.string.agents_worktree_section)
-    val actions = placement.menu(buildList {
+    val actions = placement.menu(buildList<Pair<SecondaryAction?, JActionSheetEntry>> {
         add(WorktreeNewChild to JAction(stringResource(R.string.agents_worktree_new_child), PersonaIcons.gitBranch, enabled = gate.canCreate) { dialog = WorktreeDialog.Create(target) })
+        val workspace = gate.workspace
+        if (!dispatched && workspace?.source == ORCA_KIND) add(placement.bind(WorktreeProjectGroups,
+            JActionSheetEntry.Detail(stringResource(R.string.agents_groups_manage),
+                workspace.projectContext(stringResource(R.string.agents_new_recent_separator)) ?: workspace.projectName,
+                PersonaIcons.folder, enabled = gate.writable) { dialog = WorktreeDialog.Groups(target) }))
         if (!dispatched) add(WorktreeRename to JAction(stringResource(R.string.agents_worktree_rename), PersonaIcons.compose, enabled = gate.canRename) {
             dialog = WorktreeDialog.Rename(target)
         })
@@ -184,7 +202,7 @@ internal fun OrcaWorktreeActions.menuActions(target: WorktreeTarget, section: Bo
             dialog = WorktreeDialog.Delete(target)
         })
     })
-    return if (!section || actions.isEmpty()) actions else listOf(actions.first().copy(section = label)) + actions.drop(1)
+    return if (!section || actions.isEmpty()) actions else listOf(actions.first().inSection(label)) + actions.drop(1)
 }
 
 /**
@@ -208,6 +226,17 @@ internal fun OrcaWorktreeActions.newWorktreeAction(target: WorktreeTarget): JAct
     }
 }
 
+/** A collapsed repository supplies its own rows with the projected worktree section already in place. */
+@Composable
+internal fun WorktreeMenuSheet(
+    owner: OrcaWorktreeActions?, target: WorktreeTarget?, title: String,
+    entries: List<JActionSheetEntry>? = null, onDismiss: () -> Unit,
+) {
+    val actions = entries ?: if (owner != null && target != null) owner.menuActions(target) else emptyList()
+    val explanation = if (owner != null && target != null) owner.note(target) else null
+    JActionSheet(actions, onDismiss, title = title, note = explanation)
+}
+
 /** The open worktree dialog, if any. */
 @Composable
 internal fun OrcaWorktreeDialogs(actions: OrcaWorktreeActions?) {
@@ -215,31 +244,51 @@ internal fun OrcaWorktreeDialogs(actions: OrcaWorktreeActions?) {
     val close = { actions.dialog = null }
     when (dialog) {
         is WorktreeDialog.Create -> NewWorktreeSheet(actions.creation(dialog.target), actions.gate(dialog.target), actions.rows, close)
+        is WorktreeDialog.Groups -> {
+            val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentWorktree)
+            if (placement.shown(WorktreeProjectGroups)) ProjectGroupSheet(actions, dialog.target, close)
+            else LaunchedEffect(dialog) { close() }
+        }
         is WorktreeDialog.Rename -> {
             val mutation = remember(dialog) { actions.mutation(dialog.target) }
             DisposableEffect(mutation) { onDispose { actions.registry.release(mutation) } }
-            RenameWorktreeDialog(mutation, actions.gate(dialog.target).workspace?.label ?: dialog.target.label, close)
+            RenameWorktreeDialog(mutation, actions.gate(dialog.target).workspace, close)
         }
         is WorktreeDialog.Delete -> {
             val mutation = remember(dialog) { actions.mutation(dialog.target) }
             DisposableEffect(mutation) { onDispose { actions.registry.release(mutation) } }
             val gate = actions.gate(dialog.target)
-            DeleteWorktreeDialog(mutation, gate.workspace?.label ?: dialog.target.label, gate.machine?.displayName, close)
+            DeleteWorktreeDialog(mutation, gate.workspace, gate.machine?.displayName, close)
         }
+    }
+}
+
+/** Group names disambiguate similar projects. Actions still address the exact workspace and directory. */
+private fun AgentWorkspace.projectContext(separator: String): String? {
+    val group = groupedProject?.group ?: return null
+    val project = projectName?.takeIf { workspaceKind == "git" && it.isNotBlank() && it != label }
+    return listOfNotNull(group.name, project).joinToString(separator)
+}
+
+@Composable
+private fun WorktreeProject(row: AgentWorkspace?) {
+    row?.projectContext(stringResource(R.string.agents_new_recent_separator))?.let {
+        Text(it, style = PersonaTheme.type.caption, color = PersonaTheme.palette.detailInk)
     }
 }
 
 /** Renames the worktree's display name in Orca (`worktree/rename`); its branch, folder and Agents keep theirs. */
 @Composable
-internal fun RenameWorktreeDialog(mutation: WorktreeMutation, name: String, onDismiss: () -> Unit) {
+internal fun RenameWorktreeDialog(mutation: WorktreeMutation, workspace: AgentWorkspace?, onDismiss: () -> Unit) {
     val state by mutation.state.collectAsState()
-    var typed by rememberSaveable(mutation.target.key) { mutableStateOf(name) }
+    var typed by rememberSaveable(mutation.target.key) { mutableStateOf(workspace?.label ?: mutation.target.label) }
     val busy = state.phase == WorktreePhase.Renaming
     val palette = PersonaTheme.palette
     JDialog(onDismiss = { if (!busy) onDismiss() }, title = stringResource(R.string.agents_worktree_rename_title),
         confirm = stringResource(R.string.agents_dialog_save) to { mutation.rename(typed) },
         confirmEnabled = typed.isNotBlank() && state.phase != WorktreePhase.Invalid, confirmLoading = busy) {
         Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+            WorktreeProject(workspace)
             Text(mutation.target.cwd, style = PersonaTheme.type.codeSmall, color = palette.ink2)
             JTextField(typed, { typed = it }, Modifier.fillMaxWidth().testTag("worktree-name"), singleLine = true,
                 label = stringResource(R.string.agents_worktree_name), enabled = !busy && state.phase != WorktreePhase.Invalid,
@@ -256,7 +305,7 @@ internal fun RenameWorktreeDialog(mutation: WorktreeMutation, name: String, onDi
  * only way on is Check status: the deletion is never sent again from here.
  */
 @Composable
-internal fun DeleteWorktreeDialog(mutation: WorktreeMutation, name: String, machineName: String?, onDismiss: () -> Unit) {
+internal fun DeleteWorktreeDialog(mutation: WorktreeMutation, workspace: AgentWorkspace?, machineName: String?, onDismiss: () -> Unit) {
     val state by mutation.state.collectAsState()
     var discard by rememberSaveable(mutation.target.key) { mutableStateOf(false) }
     var deleteBranch by rememberSaveable(mutation.target.key) { mutableStateOf(false) }
@@ -282,7 +331,8 @@ internal fun DeleteWorktreeDialog(mutation: WorktreeMutation, name: String, mach
     ) {
         Column(Modifier.testTag("worktree-delete"), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
             Column(Modifier.fillMaxWidth().padding(bottom = Tokens.Space.xs), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
-                Text(name, style = type.bodyStrong, color = palette.ink)
+                Text(workspace?.label ?: mutation.target.label, style = type.bodyStrong, color = palette.ink)
+                WorktreeProject(workspace)
                 Text(listOf(machineName ?: stringResource(R.string.agents_worktree_computer), Engines.displayName(ORCA_KIND))
                     .joinToString(" · "), style = type.caption, color = palette.ink2)
                 Text(info?.path ?: mutation.target.cwd, style = type.codeSmall, color = palette.ink2)
@@ -342,7 +392,7 @@ private fun Disclosure(title: String, open: Boolean, onToggle: () -> Unit) {
 }
 
 /** What a picker row opens: the options with the chosen one ticked. */
-private data class WorktreePick(val title: String, val actions: List<JAction>)
+private data class WorktreePick(val title: String, val actions: List<JAction>, val multiline: Boolean = false)
 
 /**
  * New worktree (the web's `NewWorktree`), from [creation]'s source worktree: Orca's composer where the computer has it
@@ -366,6 +416,7 @@ internal fun NewWorktreeSheet(creation: WorktreeCreation, gate: WorktreeGate, ro
             Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
                 Text(gate.workspace?.label ?: creation.target.label, style = type.bodyStrong, color = palette.ink, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
+                WorktreeProject(gate.workspace)
                 Text(creation.target.cwd, style = type.codeSmall, color = palette.ink2)
             }
             if (created != null) {
@@ -405,7 +456,8 @@ internal fun NewWorktreeSheet(creation: WorktreeCreation, gate: WorktreeGate, ro
             }
         }
     }
-    pick?.let { shown -> JActionSheet(shown.actions.map { action -> action.copy(onClick = { action.onClick(); pick = null }) }, { pick = null }, title = shown.title) }
+    pick?.let { shown -> JActionSheet(shown.actions.map { action -> action.copy(onClick = { action.onClick(); pick = null }) },
+        { pick = null }, title = shown.title, multilineActions = shown.multiline) }
 }
 
 /** Orca's composer fields. */
@@ -524,6 +576,23 @@ private fun BasicFields(creation: WorktreeCreation, state: CreationState, info: 
     Text(stringResource(R.string.agents_worktree_form_note), style = type.caption, color = palette.ink2)
 }
 
+/** Action sheets display only the label. Include the directory when even the project context cannot tell two rows apart. */
+internal fun parentChoices(
+    rows: List<AgentWorkspace>, target: WorktreeTarget, folders: Boolean, separator: String,
+): List<WorktreeParent.Workspace> {
+    val candidates = rows.filter { it.machineId == target.machineId && it.source == ORCA_KIND && it.sourceId != target.workspaceId }
+        .groupBy { it.sourceId }.values.mapNotNull { it.singleOrNull() }
+        .filter { it.available != false && it.online != false && it.sourceId.isNotBlank() && it.cwd.isNotBlank() &&
+            (folders || NewAgentWorkspaces.kind(it) != NewAgentWorkspaceKind.Folder) }
+        .sortedWith(compareBy(WorkspaceProject.groupedFirst) { it.groupedProject })
+    val labels = candidates.associateWith { row -> listOfNotNull(row.projectContext(separator), row.label).joinToString(separator) }
+    val counts = labels.values.groupingBy { it }.eachCount()
+    return labels.map { (row, name) ->
+        val label = if (counts[name] == 1) name else listOf(name, row.cwd).joinToString(separator)
+        WorktreeParent.Workspace(row.sourceId, label)
+    }
+}
+
 /** The parent a new worktree sits under in Orca's sidebar: the source (the default), none, or another of this computer's. */
 @Composable
 private fun ParentRow(creation: WorktreeCreation, state: CreationState, rows: List<AgentWorkspace>, folders: Boolean, onPick: (WorktreePick) -> Unit) {
@@ -532,8 +601,8 @@ private fun ParentRow(creation: WorktreeCreation, state: CreationState, rows: Li
     val sourceLabel = stringResource(R.string.agents_worktree_source_parent)
     val noneLabel = stringResource(R.string.agents_worktree_no_parent)
     val parent = state.draft.parent
-    val choices = rows.filter { it.machineId == target.machineId && it.source == ORCA_KIND && it.sourceId != target.workspaceId &&
-        (folders || it.workspaceKind.let { kind -> kind != "folder" && kind != "folder-workspace" }) }
+    val separator = stringResource(R.string.agents_new_recent_separator)
+    val choices = remember(rows, target, folders, separator) { parentChoices(rows, target, folders, separator) }
     JRow(title, value = when (parent) {
         WorktreeParent.Source -> sourceLabel
         WorktreeParent.None -> noneLabel
@@ -542,10 +611,10 @@ private fun ParentRow(creation: WorktreeCreation, state: CreationState, rows: Li
         onPick(WorktreePick(title, listOf(
             JAction(sourceLabel, checked = parent == WorktreeParent.Source) { creation.update { it.copy(parent = WorktreeParent.Source) } },
             JAction(noneLabel, checked = parent == WorktreeParent.None) { creation.update { it.copy(parent = WorktreeParent.None) } },
-        ) + choices.map { row ->
-            JAction(row.label, subtitle = row.cwd, checked = (parent as? WorktreeParent.Workspace)?.id == row.sourceId) {
-                creation.update { it.copy(parent = WorktreeParent.Workspace(row.sourceId, row.label)) }
+        ) + choices.map { choice ->
+            JAction(choice.label, checked = (parent as? WorktreeParent.Workspace)?.id == choice.id) {
+                creation.update { it.copy(parent = choice) }
             }
-        }))
+        }, multiline = true))
     })
 }

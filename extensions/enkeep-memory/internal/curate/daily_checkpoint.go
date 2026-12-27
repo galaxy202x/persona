@@ -1472,6 +1472,7 @@ type DailyCheckpointStatus struct {
 	Resumes          int                                  `json:"resumes,omitempty"`
 	Replayed         int                                  `json:"replayed,omitempty"`
 	ReplayedUnits    int                                  `json:"replayed_units,omitempty"`
+	StopReason       string                               `json:"stop_reason,omitempty"`
 	LastError        string                               `json:"last_error,omitempty"`
 	RecordingByKind  map[string]*store.RecordingKindStats `json:"recording_by_kind,omitempty"`
 }
@@ -1524,7 +1525,7 @@ func ReadDailyProbe(dataDir string) DailyProbe {
 		st := DailyCheckpointStatus{Day: day, Stage: m.Stage, CompletedStages: slices.Clone(m.CompletedStages), Done: m.Done, Total: m.Total,
 			Pending: !m.HasCompleted(DailyStageS6), GracefulStop: m.GracefulStop, Committing: m.Committing,
 			LastCheckpointAt: m.UpdatedAt, CheckpointBytes: dirBytes(dir), StateFileBytes: p.StateFileBytes,
-			Resumes: m.Resumes, Replayed: m.Replayed, ReplayedUnits: m.ReplayedUnits, LastError: m.LastError,
+			Resumes: m.Resumes, Replayed: m.Replayed, ReplayedUnits: m.ReplayedUnits, StopReason: m.StopReason, LastError: m.LastError,
 			RecordingByKind: store.CloneRecordingByKind(m.RecordingByKind)}
 		if m.Running && !pidAlive(m.PID) {
 			// The process that ran it is gone (a crash or a kill): nothing is running, the checkpoint waits to resume.

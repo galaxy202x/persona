@@ -56,7 +56,7 @@ func (n *Node) piSession(a host.Agent) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.panes[a.PaneID]
+	return n.panes.Session(a.PaneID)
 }
 
 func (n *Node) mergePiRow(s *proto.Session) {

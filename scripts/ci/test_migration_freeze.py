@@ -409,6 +409,30 @@ class GitFreezeTests(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertIn(CATALOG, err)
 
+    def test_a_joining_steps_lower_bound_is_literal_and_frozen(self):
+        source, entries = self.publish_step()
+        cutoff = "CutoffVersion:  20261213201708,"
+        self.assertIn(cutoff, source)
+        # Adding a bound to a published step is an edit wherever the field is written.
+        for edited in (source.replace(cutoff, cutoff + "\n\t\tJoinsFrom: 1,"),
+                       source.replace(cutoff, cutoff + "\n\t\tRequiredMigrations: nil,\n\t\tJoinsFrom: 1,")):
+            self.write(STEP, edited)
+            code, err = self.run_check_err()
+            self.assertEqual(1, code)
+            self.assertIn(STEP, err)
+        self.write(STEP, source)
+
+        joining = "server/internal/db/step_hub_g0002_to_g0005_join.go"
+        body = (source.replace("RetireWebBundleReviews", "Join").replace("retire-web-bundle-reviews", "join")
+                .replace("FromGeneration: 1", "FromGeneration: 4"))
+        self.write(CATALOG, entries.replace("RetireWebBundleReviews(),", "RetireWebBundleReviews(),\n\t\t\tJoin(),"))
+        self.write(joining, body.replace(cutoff, cutoff + "\n\t\tJoinsFrom: lowest,"))
+        code, err = self.run_check_err()
+        self.assertEqual(1, code)
+        self.assertIn("JoinsFrom as a literal", err)
+        self.write(joining, body.replace(cutoff, cutoff + "\n\t\tJoinsFrom: 2,"))
+        self.assertEqual(0, self.run_check())
+
     def test_appending_a_step_leaves_its_predecessor_frozen(self):
         source, entries = self.publish_step()
         next_step = "server/internal/db/step_hub_g0002_to_g0003_next.go"

@@ -860,7 +860,7 @@ func TestFeishuSensitiveAssistantApprovalDoesNotUseDirectChat(t *testing.T) {
 	ft.f.mu.Lock()
 	ft.f.infoTag = `{"categories":["finance"]}`
 	ft.f.mu.Unlock()
-	if policy := ft.s.exitPolicy(ctx, interactionText(ix), ix.SessionID, ft.s.ixSpace(ctx, ix)); !policy.Redact {
+	if policy := ft.s.exitPolicy(ctx, interactionText(ix), ix.SessionID, ft.s.ixSpace(ctx, ix)); !policy.Redacts() {
 		t.Fatal("the fixture was not classified as sensitive")
 	}
 	if ft.s.feishuCardWanted(ctx, ix) {

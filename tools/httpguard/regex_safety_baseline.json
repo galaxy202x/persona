@@ -1,0 +1,8 @@
+{
+  "description": "Shrink-only baseline of regexp calls in extensions/ non-test Go code. regexguard_dynamic_must_compile: regexp.MustCompile/MustCompilePOSIX receives an argument that is neither a compile-time constant string nor a template made only of constants and regexp.QuoteMeta values; such a pattern can panic at runtime. regexguard_loop_compile: a static pattern is compiled repeatedly inside a for/range loop; hoist it to a package-level *regexp.Regexp. Counts may stay the same or decrease, never increase; files not listed allow 0. sync.Once.Do one-time initializers and function literals that are only defined are not loop findings.",
+  "files": {
+    "extensions/avatar2d/internal/store/import.go": 1,
+    "extensions/enkeep-memory/internal/opsterms/opsterms.go": 1,
+    "extensions/voice/internal/lazyre/lazyre.go": 1
+  }
+}

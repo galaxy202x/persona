@@ -95,3 +95,11 @@ func RunSessionSpace(list []proto.Session, sid string) (string, bool) {
 	}
 	return "", false
 }
+
+// ManagedBy says whether session c is manager's: one that names no manager is the asking one's.
+func ManagedBy(c proto.Session, manager string) bool { return c.Manager == "" || c.Manager == manager }
+
+// LiveAssistant says whether c is a visible conversation of manager's assistant, neither deleted nor hidden.
+func LiveAssistant(c proto.Session, manager string) bool {
+	return c.Assistant && !c.IsDeleted() && !c.HiddenByDirectory() && ManagedBy(c, manager)
+}

@@ -271,6 +271,7 @@ func TestTokenDue(t *testing.T) {
 
 func TestGeminiOfProc(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "work")
+	spacedHome := filepath.Join(t.TempDir(), "Jane Doe", "agy work")
 	env := func(kv ...string) []byte { return []byte(strings.Join(kv, "\x00")) }
 	for _, c := range []struct {
 		name      string
@@ -278,12 +279,19 @@ func TestGeminiOfProc(t *testing.T) {
 		want      string
 	}{
 		{"HOME", nil, env("PATH=/bin", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"HOME with spaces", nil, env("PATH=/bin", "HOME="+spacedHome), filepath.Join(spacedHome, ".gemini")},
+		{"embedded HOME in other var", nil, env("CMD=env HOME=/tmp/wrong agy", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"embedded config dir in other var", nil, env("NOTE=unset ANTIGRAVITY_CLI_CONFIG_DIR=/old", "HOME="+home), filepath.Join(home, ".gemini")},
+		{"empty config dir variable", nil, env("ANTIGRAVITY_CLI_CONFIG_DIR=", "HOME="+home), filepath.Join(home, ".gemini")},
 		{"no HOME", nil, env("PATH=/bin"), ""},
 		{"relative HOME", nil, env("HOME=work"), ""},
 		{"config dir variable", nil, env("HOME="+home, "ANTIGRAVITY_CLI_CONFIG_DIR=/elsewhere"), ""},
 		{"gemini_dir flag", env("agy", "--gemini_dir", "/elsewhere", "acp"), env("HOME=" + home), ""},
 		{"app-data-dir flag", env("agy", "acp", "--app-data-dir=x"), env("HOME=" + home), ""},
 		{"ps -E listing", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + home), filepath.Join(home, ".gemini")},
+		{"ps -E listing with spaces", nil, []byte("agy acp --log-file /tmp/x/native.log PATH=/bin HOME=" + spacedHome + " TERM=xterm\n"), filepath.Join(spacedHome, ".gemini")},
+		{"ps -E listing with tabs", nil, []byte("agy\tHOME=" + spacedHome + "\tTERM=xterm\n"), filepath.Join(spacedHome, ".gemini")},
+		{"ps -E config dir variable", nil, []byte("agy acp ANTIGRAVITY_CLI_CONFIG_DIR=/elsewhere HOME=" + home + "\n"), ""},
 		{"no environment", nil, nil, ""},
 	} {
 		if got := GeminiOfProc(c.args, c.env); got != c.want {
@@ -454,5 +462,100 @@ func TestGeminiBelow(t *testing.T) {
 	}
 	if got := GeminiBelow(2, parents, names, read(args), read(env), 0); got != "" {
 		t.Errorf("max 0 walked %q", got)
+	}
+}
+
+func TestGeminiBelowDeterministicAtMaxCap(t *testing.T) {
+	parents := map[int]int{1: 0}
+	names := map[int]string{1: "sh"}
+	envMap := map[int]string{}
+	for p := 2; p <= 11; p++ {
+		parents[p] = 1
+		names[p] = "agy"
+		envMap[p] = "HOME=/home/first"
+	}
+	for p := 12; p <= 21; p++ {
+		parents[p] = 1
+		names[p] = "agy"
+		envMap[p] = "HOME=/home/second"
+	}
+	readEnv := func(p int) []byte { return []byte(envMap[p]) }
+	readArgs := func(int) []byte { return nil }
+	// max=5 visits root pid 1 plus the 4 lowest-numbered children (2..5), all under /home/first.
+	want := filepath.Join("/home/first", ".gemini")
+	for i := range 64 {
+		if got := GeminiBelow(1, parents, names, readArgs, readEnv, 5); got != want {
+			t.Fatalf("run %d: GeminiBelow = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestGeminiBelowNilCallbacks(t *testing.T) {
+	parents := map[int]int{1: 0, 2: 1}
+	names := map[int]string{1: "sh", 2: "agy"}
+	envFn := func(p int) []byte {
+		if p == 2 {
+			return []byte("HOME=/home/work")
+		}
+		return nil
+	}
+	argsFn := func(int) []byte { return []byte("agy") }
+	want := filepath.Join("/home/work", ".gemini")
+	if got := GeminiBelow(1, parents, names, nil, envFn, 16); got != want {
+		t.Fatalf("GeminiBelow with nil args = %q, want %q", got, want)
+	}
+	if got := GeminiBelow(1, parents, names, argsFn, nil, 16); got != "" {
+		t.Fatalf("GeminiBelow with nil env = %q, want empty", got)
+	}
+	if got := GeminiBelow(1, parents, names, nil, nil, 16); got != "" {
+		t.Fatalf("GeminiBelow with nil args and env = %q, want empty", got)
+	}
+}
+
+func TestSweepRecoversOnBackwardClockJump(t *testing.T) {
+	skipWithoutSymlinks(t)
+	locks.Lock()
+	locks.swept = time.Time{}
+	locks.Unlock()
+	t.Cleanup(func() {
+		locks.Lock()
+		locks.swept = time.Time{}
+		locks.Unlock()
+	})
+
+	root := filepath.Join(t.TempDir(), Folder)
+	t0 := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+
+	gone1 := sourceFixture(t, t0.Add(time.Hour))
+	goneDir1 := Prepare(root, gone1)
+	if err := os.RemoveAll(filepath.Join(gone1, "antigravity-cli")); err != nil {
+		t.Fatal(err)
+	}
+	Sweep(root, t0)
+	assertMissing(t, goneDir1)
+
+	gone2 := sourceFixture(t, t0.Add(time.Hour))
+	goneDir2 := Prepare(root, gone2)
+	if err := os.RemoveAll(filepath.Join(gone2, "antigravity-cli")); err != nil {
+		t.Fatal(err)
+	}
+	// Forward step within SweepEvery stays throttled.
+	Sweep(root, t0.Add(10*time.Minute))
+	if _, err := os.Stat(goneDir2); err != nil {
+		t.Fatalf("expected Sweep within SweepEvery to remain throttled: %v", err)
+	}
+	// Backward clock jump must run Sweep and re-anchor locks.swept.
+	Sweep(root, t0.Add(-5*time.Minute))
+	assertMissing(t, goneDir2)
+
+	// Immediately after re-anchoring to t0-5m, a small forward step stays throttled.
+	gone3 := sourceFixture(t, t0.Add(time.Hour))
+	goneDir3 := Prepare(root, gone3)
+	if err := os.RemoveAll(filepath.Join(gone3, "antigravity-cli")); err != nil {
+		t.Fatal(err)
+	}
+	Sweep(root, t0.Add(-4*time.Minute))
+	if _, err := os.Stat(goneDir3); err != nil {
+		t.Fatalf("expected Sweep after re-anchor to stay throttled within SweepEvery: %v", err)
 	}
 }

@@ -3,6 +3,7 @@ import type { TodoWaitWatch, TodoWaitWatchObservation } from "./todo-wait-wire";
 import type { CriterionArtifact } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import type { Todo } from "./todos";
+import type { TodoStoryVerification } from "./task-story-journey";
 import type { Interaction } from "./types";
 
 // A task the main conversation supervises (#3124, docs/assistant/unified-entry.md "Supervision"): what done means, where its review
@@ -136,6 +137,7 @@ export interface Supervision {
 
 export type { CriterionArtifact } from "./criterion-evidence-wire";
 export interface CriterionStatus {
+  verification?: TodoStoryVerification;
   evidence_at?: string;
   return_reason?: string;
   criterion: string;
@@ -230,6 +232,7 @@ export function decisionDismissed(todo: Pick<Todo, "decision_review"> & { superv
 export type CheckMark = "met" | "missing" | "open" | "unchecked" | "stale";
 
 export interface ChecklistEntry {
+  verification?: TodoStoryVerification;
   return_reason?: string;
   criterion: string;
   mark: CheckMark;

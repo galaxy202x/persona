@@ -80,7 +80,7 @@ func TestRapidVersionSWRReadTransitions(t *testing.T) {
 
 		steps := rapid.IntRange(1, 40).Draw(rt, "steps")
 		for range steps {
-			now = now.Add(time.Duration(rapid.Int64Range(0, 500).Draw(rt, "jump-ms")) * time.Millisecond)
+			now = now.Add(time.Duration(rapid.Int64Range(-150, 500).Draw(rt, "jump-ms")) * time.Millisecond)
 			kind := rapid.IntRange(0, 3).Draw(rt, "kind")
 			ctx := context.Background()
 			var runErr error
@@ -128,6 +128,68 @@ func TestRapidVersionSWRReadTransitions(t *testing.T) {
 		}
 		if runs != 1 {
 			t.Fatalf("fresh window ran runner %d times, want 1", runs)
+		}
+
+		// Backward clock step must invalidate a failed entry's retry backoff immediately.
+		failNow := now
+		failRuns := 0
+		failOnceLocal := true
+		fs := NewVersionSWR(
+			WithSWRClock(func() time.Time { return failNow }),
+			WithSWRWindows(ttl, retry, time.Second),
+			WithSWRStat(func(string) (os.FileInfo, error) { return swrMemInfo{mod: now}, nil }),
+			WithSWRRunner(func(context.Context, string) ([]byte, error) {
+				failRuns++
+				if failOnceLocal {
+					failOnceLocal = false
+					return nil, errors.New("boom")
+				}
+				return []byte("codex-cli 0.167.0\n"), nil
+			}),
+		)
+		if v := fs.Version(context.Background(), "/usr/bin/codex"); v != "" {
+			rt.Fatalf("expected failed version empty, got %q", v)
+		}
+		failNow = failNow.Add(-retry)
+		if v := fs.Version(context.Background(), "/usr/bin/codex"); v != "0.167.0" || failRuns != 2 {
+			rt.Fatalf("backward step retry got (%q, runs=%d), want (0.167.0, 2)", v, failRuns)
+		}
+	})
+}
+
+// TestRapidMissingGateClockOracle drives MissingGate across forward/backward clock steps,
+// MarkMissing, Expire, and Reset, verifying Missing() against an independent [at, until) oracle.
+func TestRapidMissingGateClockOracle(t *testing.T) {
+	t.Setenv("RAPID_CHECKS", "80")
+	rapid.Check(t, func(rt *rapid.T) {
+		retry := time.Duration(rapid.Int64Range(1, 200).Draw(rt, "retry-ms")) * time.Millisecond
+		now := time.Unix(1_700_000_000, 0)
+		g := NewMissingGate(retry, func() time.Time { return now })
+
+		var mAt, mUntil time.Time
+		steps := rapid.IntRange(10, 50).Draw(rt, "steps")
+		for range steps {
+			switch rapid.IntRange(0, 4).Draw(rt, "op") {
+			case 0: // MarkMissing
+				g.MarkMissing()
+				mAt, mUntil = now, now.Add(retry)
+			case 1: // Expire
+				g.Expire()
+				mAt, mUntil = time.Time{}, time.Time{}
+			case 2: // Reset
+				g.Reset()
+				mAt, mUntil = time.Time{}, time.Time{}
+			case 3: // Forward or backward clock step
+				now = now.Add(time.Duration(rapid.Int64Range(-retry.Milliseconds()*2, retry.Milliseconds()*2).Draw(rt, "delta-ms")) * time.Millisecond)
+			case 4: // Exact boundary step
+				if !mUntil.IsZero() {
+					now = rapid.SampledFrom([]time.Time{mAt.Add(-time.Nanosecond), mAt, mUntil.Add(-time.Nanosecond), mUntil}).Draw(rt, "boundary")
+				}
+			}
+			want := !mUntil.IsZero() && !now.Before(mAt) && now.Before(mUntil)
+			if got := g.Missing(); got != want {
+				rt.Fatalf("Missing() = %v, want %v (now=%v at=%v until=%v)", got, want, now, mAt, mUntil)
+			}
 		}
 	})
 }

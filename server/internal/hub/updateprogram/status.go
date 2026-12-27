@@ -83,6 +83,9 @@ type latestView struct {
 	Newer     bool       `json:"newer"`
 	Bad       bool       `json:"bad"`
 	Held      string     `json:"held,omitempty"`
+	// BuiltinExtensions are the standard extensions this newer release still carries (update.Manifest); absent when it
+	// does not say. The app asks the manager which features in use that leaves out.
+	BuiltinExtensions []string `json:"builtin_extensions,omitzero"`
 }
 
 // DevelopmentView is the web-development source section of the status view.

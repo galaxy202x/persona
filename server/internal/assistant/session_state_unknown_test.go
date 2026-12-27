@@ -435,28 +435,10 @@ func TestTaskPlanContinuesAndManualRetryRefuseWhenAgentStateUnknown(t *testing.T
 		ft.d.mu.Unlock()
 		ft.d.setSessions("mac", nil)
 
-		doneAt := time.Now().UTC().Add(-time.Minute)
-		cur := Todo{
-			ID:     "todo_retry_unlisted",
-			Title:  "Retry worktree task",
-			DoneAt: &doneAt,
-		}
-		task := PlanTask{
-			TodoID:    cur.ID,
-			Title:     cur.Title,
-			Machine:   "mac",
-			Cwd:       "/wt/dedicated-branch",
-			Workspace: &TaskWorkspace{Mode: workspaceNew},
-		}
-		_, reconciled, err := ft.s.reconcileBeforeManualRetry(
-			context.Background(),
-			"plan_retry",
-			0,
-			cur,
-			task,
-			Device{ID: "mac", Name: "Mac", Online: true, Reachable: true},
-			retryWith{},
-		)
+		cur := Todo{ID: "todo_retry_unlisted", Title: "Retry worktree task", DoneAt: new(time.Now().UTC().Add(-time.Minute))}
+		task := PlanTask{TodoID: cur.ID, Title: cur.Title, Machine: "mac", Cwd: "/wt/dedicated-branch", Workspace: &TaskWorkspace{Mode: workspaceNew}}
+		_, reconciled, err := ft.s.reconcileBeforeManualRetry(context.Background(), "plan_retry", 0, cur, &task,
+			Device{ID: "mac", Name: "Mac", Online: true, Reachable: true}, retryWith{})
 		if reconciled {
 			t.Fatal("expected reconciled=false when machine list is unlisted")
 		}

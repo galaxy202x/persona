@@ -10,7 +10,7 @@ import "strings"
 // an independent review and a secret's run or hand-off answer only with their own choices, and one another app takes
 // the answer of (AnsweredElsewhere) has none; a kind the hub draws no card for (a module's) has no card.
 func (ix Interaction) card() *PendingCard {
-	c := &PendingCard{CardClass: ix.cardClass()}
+	c := &PendingCard{CardClass: ix.cardClass(), RequiresReview: ix.RequiresReview}
 	question := ix.Kind == IxQuestion
 	toolLoop := question && ix.ToolName == "persona_tool_loop"
 	switch {

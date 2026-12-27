@@ -36,7 +36,7 @@ vi.mock("./card-tap-guard", () => ({
   useChatCardTapGuard: mocks.useChatCardTapGuard,
 }));
 
-const { CommandScreenCard } = await import("./CommandScreenCard");
+const { CommandScreenCard, ScreenWarning } = await import("./CommandScreenCard");
 const { t } = await import("../../i18n");
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -303,5 +303,21 @@ describe("CommandScreenCard default compatibility", () => {
     await flush();
     expect(mocks.resolve).toHaveBeenCalledTimes(3);
     expect(mocks.resolve).toHaveBeenLastCalledWith(ix, { dismiss: true });
+  });
+});
+
+describe("ScreenWarning with no warning (#43954 P3)", () => {
+  it("renders no empty flex item, so the parent gap is not doubled", async () => {
+    await act(async () => root.render(<ScreenWarning ask={{ deadlineAllows: false }} />));
+    await flush();
+    // an empty <div className="flex flex-col"> used to stay mounted as a flex child, adding one 8px gap
+    expect(host.children).toHaveLength(0);
+    expect(host.querySelector("div")).toBeNull();
+  });
+
+  it("still renders the risk line and original when a warning is present", async () => {
+    await act(async () => root.render(<ScreenWarning ask={{ warning: "Dangerous rm operation", risk: "delete", deadlineAllows: false }} />));
+    await flush();
+    expect(host.querySelector("[data-screen-risk]")?.textContent).toBe(t("chat-commandask.risk_delete"));
   });
 });

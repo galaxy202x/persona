@@ -33,8 +33,8 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	}}
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionTestBatch([]wire.MemoryEntriesResult{page})}
 	got := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-main", Query: "帮我看一下 acme-gateway 和甲某最近的安排"}).Text // i18n-ignore: test fixture
-	if !strings.Contains(got, "qa: acme-gateway runs on port 8443") || !strings.Contains(got, "qa: 甲某负责发布评审") {                    // i18n-ignore: test fixture
-		t.Fatalf("main context missing entity entries:\n%s", got)
+	if strings.Contains(got, "qa: acme-gateway runs on port 8443") || strings.Contains(got, "qa: 甲某负责发布评审") {                      // i18n-ignore: test fixture
+		t.Fatalf("main context unexpectedly included legacy entity entries:\n%s", got)
 	}
 	if strings.Count(got, "qa: standing rule for acme-gateway") != 1 || strings.Contains(got, "private billing account") {
 		t.Fatalf("main dedup/sensitive wrong:\n%s", got)
@@ -49,8 +49,8 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	}
 	on := true
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"qa-leader"}; v.MemoryEntityNonMain = &on })
-	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); !strings.Contains(sec, "qa: acme-gateway runs on port 8443") || strings.Contains(sec, "private billing account") {
-		t.Fatalf("entity recall on ordinary session: %q", sec)
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); strings.Contains(sec, "qa: acme-gateway runs on port 8443") || strings.Contains(sec, "private billing account") {
+		t.Fatalf("legacy entity recall on ordinary session: %q", sec)
 	}
 	if space := s.Context(ctx, ContextParams{MachineID: "qa-machine", SessionID: "qa-plain-1", Query: "acme-gateway"}).Text; !strings.Contains(space, "qa: acme-gateway runs on port 8443") {
 		t.Fatalf("space Context missing entity section:\n%s", space)
@@ -65,7 +65,7 @@ func TestMainEntityMemoryTriggersAndGuards(t *testing.T) {
 	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-side", "acme-gateway"); sec != "" {
 		t.Fatalf("rollback (unset) off: %q", sec)
 	}
-	raw, _ := json.Marshal(map[string]any{"session_id": "qa-main", "query": "check org/acme-gateway"})
+	raw, _ := json.Marshal(map[string]any{"session_id": "qa-plain-1", "query": "check org/acme-gateway"})
 	out, handled, err := s.nodeAnswer(ctx, "qa-machine", "assistant.context", raw)
 	if err != nil || !handled || !strings.Contains(out.(ContextResult).Text, "qa: acme-gateway runs on port 8443") {
 		t.Fatalf("nodeAnswer forwarding: handled=%v err=%v", handled, err)
@@ -80,16 +80,10 @@ func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 
 	var entries []wire.MemoryEntry
 	for i := 0; i < 12; i++ {
-		entries = append(entries, wire.MemoryEntry{
-			ID:       fmt.Sprintf("qa-b-%d", i),
-			Text:     fmt.Sprintf("qa: buildbox rule %02d %s", i, strings.Repeat("a", 220)),
-			Subjects: []string{"buildbox"},
-			Rank:     900 - i,
-			Status:   "active",
-		})
+		entries = append(entries, wire.MemoryEntry{ID: fmt.Sprintf("qa-b-%d", i), Domain: "work", Text: fmt.Sprintf("qa: buildbox rule %02d %s", i, strings.Repeat("a", 220)), Subjects: []string{"buildbox"}, Rank: 900 - i, Status: "active"})
 	}
 	s.memoryExtension = &memExtensionSource{batch: memoryExtensionTestBatch([]wire.MemoryEntriesResult{{Tagged: true, Entries: entries}})}
-	section := s.entityMemorySection(ctx, "qa-machine", "qa-main", "check buildbox status")
+	section := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "check buildbox status")
 	if section == "" {
 		t.Fatal("expected entity memory section")
 	}
@@ -100,8 +94,8 @@ func TestMainEntityMemoryRespectsBudget(t *testing.T) {
 			payloadBytes += len(body)
 		}
 	}
-	if payloadBytes == 0 || payloadBytes > memoryMainEntityMax {
-		t.Fatalf("payloadBytes = %d, want (0, %d]", payloadBytes, memoryMainEntityMax)
+	if payloadBytes == 0 || payloadBytes > 2560 {
+		t.Fatalf("payloadBytes = %d, want (0, %d]", payloadBytes, 2560)
 	}
 }
 
@@ -469,14 +463,14 @@ func TestEntityProvenanceTailAndWholeLineBudget(t *testing.T) {
 	where := &wire.MemoryWhere{Mode: "unstated", Places: []wire.MemoryPlaceRef{{Kind: "project", ID: "qa-origin", Name: "QA Origin"}}}
 	setEntry := func(text string) {
 		s.memoryExtension = &memExtensionSource{batch: memoryExtensionTestBatch([]wire.MemoryEntriesResult{{Tagged: true,
-			Entries: []wire.MemoryEntry{{ID: "qa-tail", Text: text, Subjects: []string{"qa-origin"}, Status: "active", Where: where}}}})}
+			Entries: []wire.MemoryEntry{{ID: "qa-tail", Domain: "work", Text: text, Subjects: []string{"qa-origin"}, Status: "active", Where: where}}}})}
 	}
 	setEntry("qa origin rule")
-	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-main", "qa-origin"); !strings.Contains(sec, "qa origin rule") || !strings.Contains(sec, "QA Origin") {
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "qa-origin"); !strings.Contains(sec, "qa origin rule") || !strings.Contains(sec, "QA Origin") {
 		t.Fatalf("entity provenance tail missing: %q", sec)
 	}
-	setEntry(strings.Repeat("x", 1520))
-	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-main", "qa-origin"); strings.Contains(sec, "xxxx") || strings.Contains(sec, "QA Origin") {
+	setEntry(strings.Repeat("x", 2550))
+	if sec := s.entityMemorySection(ctx, "qa-machine", "qa-plain-1", "qa-origin"); strings.Contains(sec, "xxxx") || strings.Contains(sec, "QA Origin") {
 		t.Fatalf("over-budget entity line was clipped or carried: %q", sec)
 	}
 }

@@ -136,3 +136,32 @@ func TestOwnerQuestionRechecksAfterConcurrentTakeover(t *testing.T) {
 		}
 	})
 }
+
+func TestOwnerQuestionChecksLivenessOnBackwardClockStep(t *testing.T) {
+	now := time.Unix(10000, 0)
+	live := false
+	checked := 0
+	g := NewOwnerQuestionGate(func() time.Time { return now }, isOwnerAsk, func(string) bool {
+		checked++
+		return live
+	})
+	if !g.Take(ownerAsk("q1", "", "Which branch should we use?")) {
+		t.Fatal("first question was suppressed")
+	}
+
+	// Step wall clock backward by 1 hour.
+	now = now.Add(-time.Hour)
+	// When the previous card is still live, still hold without double-ringing.
+	live = true
+	if g.Take(ownerAsk("q2", "", "Which branch should we use?")) {
+		t.Fatal("live question should remain suppressed on backward clock step")
+	}
+	if checked == 0 {
+		t.Fatal("expected backward clock step to check pending liveness instead of blindly holding")
+	}
+	// Once the previous card is gone, allow the new question to ring instead of suppressing for 1h+2m.
+	live = false
+	if !g.Take(ownerAsk("q3", "", "Which branch should we use?")) {
+		t.Fatal("new question after finished card was suppressed across backward clock step")
+	}
+}

@@ -1712,6 +1712,10 @@ export class InboxWorkspace {
     const current = (): boolean => request === this.listRequest && this.owns(owner, false);
     this.loading = true; this.error = '';
     try {
+      // An explicit refresh supersedes a still-running list read. Detach its dedupe
+      // entry so the new request is issued independently; the old promise remains
+      // fenced by `current()` and cannot settle the newer workspace state.
+      owner.repo.invalidateInFlightGets('/api/v1/inbox');
       const result = await owner.repo.call('/api/v1/inbox' + managerQuery(owner.managerId, Wire.payload(['sources'], ['all'])));
       if (!current()) return;
       this.listAsOf = Wire.text(result, 'as_of') || new Date().toISOString();
@@ -3350,7 +3354,7 @@ export class InboxWorkspace {
       const result = await owner.repo.call('/api/v1/translate/mail' + managerQuery(owner.managerId), 'POST', Wire.payload(['account_id', 'uid', 'mailbox', 'target'], [message.accountId, message.uid, message.mailbox, this.translationTarget]));
       if (!this.owns(owner)) return;
       this.mailTranslation = result; this.translatedMailUid = message.uid; this.showOriginal = false;
-    } catch (error) { if (this.owns(owner)) { this.mailTranslation = {}; this.showOriginal = true; this.translationError = this.errorCode(error as Error); } }
+    } catch (error) { if (this.owns(owner)) { this.mailTranslation = {}; this.showOriginal = true; this.translationError = error instanceof HttpFailure && error.code === 'model_switched_off' ? 'reply_translate_switched_off' : this.errorCode(error as Error); } }
     finally { if (this.owns(owner)) this.translationBusy = false; }
   }
   toggleOriginal(): void { if (Object.keys(this.mailTranslation).length) this.showOriginal = !this.showOriginal; }

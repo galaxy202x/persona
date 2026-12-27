@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/docwriter"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo/wire"
 	minutesalgo "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/minutesalgo"
@@ -22,12 +23,13 @@ func contextBody(s string) string {
 	return strings.NewReplacer("<", "&lt;").Replace(s)
 }
 
-// buildMinutesLines turns the stored segments, photos and artifacts into the
-// ordered citation lines the minutes model reads. It mirrors writeMinutes'
-// line assembly: echo segments are excluded (Persona's own voice stays out of
-// the meeting transcript), positions index the stored segments, photo and
-// artifact word-lines are interleaved by time.
-func buildMinutesLines(segs []wire.RecordingSegment, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) (lines []minutesalgo.Line, materialsTruncated bool) {
+// buildMinutesLines turns the stored segments, what Persona said, photos and
+// artifacts into the ordered citation lines the minutes model reads. It mirrors
+// writeMinutes' line assembly: echo segments are excluded (what the microphone
+// heard of Persona), positions index the stored segments, and Persona's own words
+// (numbered after the segments), photo and artifact word-lines are interleaved by
+// time. timing is how far the times of the hub's sentences can be relied on.
+func buildMinutesLines(segs []wire.RecordingSegment, timing string, spoken []docwriter.SpokenSpan, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) (lines []minutesalgo.Line, materialsTruncated bool) {
 	lines = make([]minutesalgo.Line, 0, len(segs))
 	for i, sg := range segs {
 		if sg.Echo {
@@ -48,7 +50,17 @@ func buildMinutesLines(segs []wire.RecordingSegment, photos *materialalgo.PhotoB
 			Text:    clipRunes(t, materialalgo.MinutesLineRunes),
 			Speaker: string(sg.Speaker),
 			Unsure:  sg.SpeakerUnsure,
+
+			UnreliableTiming: sg.Source == "hub" && timing == "spread",
 		})
+	}
+	n := len(segs)
+	for _, sp := range spoken {
+		if t := strings.Join(strings.Fields(sp.Text), " "); t != "" {
+			n++
+			lines = append(lines, minutesalgo.Line{N: n, At: sp.Start, End: max(sp.Start, sp.End),
+				Text: clipRunes(t, materialalgo.MinutesLineRunes), Persona: true})
+		}
 	}
 	if photos != nil {
 		for _, p := range photos.Photos {

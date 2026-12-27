@@ -52,7 +52,8 @@ CONTROLLED_PATH = re.compile(r"^server/internal/db/migrations/(hub|manager)/cont
 STEP_HEADER = re.compile(
     r'^func (\w+)\(\) ControlledMigration \{\s+return ControlledMigration\{\s+'
     r'Track:\s*(Hub|Manager)MigrationTrack\(\),\s+ID:\s*("[^"]+"),\s+'
-    r'FromGeneration:\s*([0-9]+),\s+CutoffVersion:\s*([0-9]+),', re.M)
+    r'FromGeneration:\s*([0-9]+),\s+CutoffVersion:\s*([0-9]+),'
+    r'(?:\s+JoinsFrom:\s*([0-9]+),)?', re.M)
 TRACK_ENTRIES = re.compile(r'case (Hub|Manager)MigrationTrack\(\):\s+return \[\]ControlledMigration\{([^}]*)\}')
 NUMBERED_NAME = re.compile(r"^([0-9]{4})_")
 VERSIONED_NAME = re.compile(r"^([0-9]{4}|[0-9]{14})_")
@@ -253,6 +254,8 @@ def new_step_problems(base, view):
         header = STEP_HEADER.search(view[path])
         if not header:
             yield f"migration freeze: {path} must declare Track, ID, FromGeneration and CutoffVersion as literals"
+        elif "JoinsFrom" in view[path] and header[6] is None:
+            yield f"migration freeze: {path} must declare JoinsFrom as a literal right after CutoffVersion"
         elif header[1] + "()" not in catalog.get(header[2], []):
             yield f"migration freeze: register {path} on the {header[2]} track in {CATALOG}"
 
@@ -265,7 +268,8 @@ def unchanged(path, before, after):
         return all(new.get(track, [])[:len(steps)] == steps for track, steps in old.items())
     if STEP_PATH.match(path):
         old, new = STEP_HEADER.search(before), STEP_HEADER.search(after)
-        return old is not None and new is not None and old.groups() == new.groups()
+        return old is not None and new is not None and old.groups() == new.groups() and \
+            ("JoinsFrom" in before) == ("JoinsFrom" in after)
     return before == after
 
 

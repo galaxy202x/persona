@@ -159,6 +159,7 @@ func (f *fixtureStore) SaveClassification(_ context.Context, scope Scope, id Cap
 	if notify && row.Status == StatusNew {
 		row.Notice = &Notice{}
 	}
+	result.Categories = mergeCategories(row.Classification.Categories, result.Categories)
 	row.Classification = cloneClassification(result)
 	row.Status = StatusSorted
 	row.UpdatedAt = at
@@ -178,11 +179,45 @@ func (f *fixtureStore) FailClassification(_ context.Context, scope Scope, id Cap
 	if !exists {
 		return ErrCaptureNotFound
 	}
+	if row.Status != StatusNew {
+		return nil
+	}
 	row.Attempts++
 	if row.Attempts >= maxSortAttempts {
 		row.Status = StatusFailed
 	}
 	row.UpdatedAt = at
+	f.records[keyOf(scope)][id] = row
+	return nil
+}
+
+func (f *fixtureStore) PendingFilings(_ context.Context, scope Scope, limit int) ([]Capture, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var rows []Capture
+	for _, capture := range f.records[keyOf(scope)] {
+		if needsFiling(capture) && len(rows) < limit {
+			rows = append(rows, cloneCapture(capture))
+		}
+	}
+	return rows, nil
+}
+
+func (f *fixtureStore) SettleFiling(_ context.Context, scope Scope, id CaptureID, to *FiledTo, at time.Time) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	row, exists := f.records[keyOf(scope)][id]
+	if !exists {
+		return ErrCaptureNotFound
+	}
+	if row.Status != StatusSorted {
+		return nil
+	}
+	if to == nil {
+		row.FileAttempts++
+	} else {
+		row.Status, row.FiledTo, row.UpdatedAt = StatusFiled, to, at
+	}
 	f.records[keyOf(scope)][id] = row
 	return nil
 }

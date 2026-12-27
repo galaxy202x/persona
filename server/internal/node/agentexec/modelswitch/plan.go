@@ -255,10 +255,100 @@ func AgyCwd(h PlanHost, id string, a host.Agent) string {
 	return a.Cwd
 }
 
+func isExcludedAgyPrefix(pfx string) bool {
+	return pfx == "agy-remote" || pfx == "antigravity-desktop" || pfx == "desktop-agy"
+}
+
+// AgySessionConversation extracts the native conversation UUID from a local
+// Antigravity session ID ("agy-<uuid>" or "<managed-profile>-<uuid>"),
+// rejecting remote and desktop runtime/session IDs.
+func AgySessionConversation(id string) (string, bool) {
+	if conv, ok := strings.CutPrefix(id, agyAgent+"-"); ok && plannerUUIDRe.MatchString(conv) {
+		return conv, true
+	}
+	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
+		pfx, tail := id[:len(id)-37], id[len(id)-36:]
+		if pfx != "" && !isExcludedAgyPrefix(pfx) &&
+			!strings.ContainsAny(pfx, "@/\\ \t") && !strings.Contains(pfx, "..") && plannerUUIDRe.MatchString(tail) {
+			return tail, true
+		}
+	}
+	return "", false
+}
+
+// AgyResumeConversation strips the local Antigravity runtime prefix (default or
+// managed profile) from a parked session ID, preserving the raw fallback.
+func AgyResumeConversation(id string) string {
+	if conv, ok := AgySessionConversation(id); ok {
+		return conv
+	}
+	return strings.TrimPrefix(id, agyAgent+"-")
+}
+
+// AgyManagedConversation extracts the conversation UUID only when id is a
+// default "agy-<uuid>" or belongs to a known local Antigravity runtime/profile.
+func AgyManagedConversation(id, ownerRuntime, stateLauncher string, isManaged func(string) bool) (string, bool) {
+	if conv, ok := strings.CutPrefix(id, agyAgent+"-"); ok && plannerUUIDRe.MatchString(conv) {
+		return conv, true
+	}
+	if ownerRuntime != "" && !isExcludedAgyPrefix(ownerRuntime) {
+		if conv, ok := strings.CutPrefix(id, ownerRuntime+"-"); ok && plannerUUIDRe.MatchString(conv) {
+			return conv, true
+		}
+	}
+	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
+		pfx, tail := id[:len(id)-37], id[len(id)-36:]
+		if pfx != "" && !isExcludedAgyPrefix(pfx) && plannerUUIDRe.MatchString(tail) {
+			if (isManaged != nil && isManaged(pfx)) ||
+				(stateLauncher != "" && (stateLauncher == agyAgent || (isManaged != nil && isManaged(stateLauncher)))) {
+				return tail, true
+			}
+		}
+	}
+	return "", false
+}
+
+// AgyHandoffTranscriptSession preserves a managed profile session ID
+// ("<profile>-<conv>" / "<profile>_<conv>") while canonicalizing pane session IDs to "agy-<conv>".
+func AgyHandoffTranscriptSession(sessionID, conv string) string {
+	if conv == "" {
+		return sessionID
+	}
+	if got, ok := AgySessionConversation(sessionID); ok && got == conv {
+		return sessionID
+	}
+	return agyAgent + "-" + conv
+}
+
+// PickHandoffItems selects up to limit items within (after, until], oldest first.
+func PickHandoffItems(items []proto.Item, after, until time.Time, limit int) []proto.Item {
+	var picked []proto.Item
+	var newer time.Time
+	for i := len(items) - 1; i >= 0; i-- {
+		at := items[i].TS
+		if at.IsZero() {
+			at = newer
+		} else {
+			newer = at
+		}
+		if !until.IsZero() && (at.IsZero() || at.After(until)) {
+			continue
+		}
+		if !after.IsZero() && !at.IsZero() && !at.After(after) {
+			break
+		}
+		if picked = append(picked, items[i]); len(picked) == limit {
+			break
+		}
+	}
+	slices.Reverse(picked)
+	return picked
+}
+
 // AgyParked decides whether a parked Antigravity leg can be resumed.
 func AgyParked(h PlanHost, id, fallbackCwd string) (cwd, why string) {
-	conv, ok := strings.CutPrefix(id, agyAgent+"-")
-	if !ok || !plannerUUIDRe.MatchString(conv) {
+	conv, ok := AgySessionConversation(id)
+	if !ok {
 		return "", "not an Antigravity conversation"
 	}
 	dir := h.AgyRootFor(conv)

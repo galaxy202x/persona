@@ -373,6 +373,7 @@ func ApplyRuntimeRowCapabilities(s *proto.Session, rt, agent, cursorAgent, paseo
 		return &sharedFalseBool
 	}
 	agy := agent == agyAgentID && s.Agent == agyAgentID && !daemon
+	localAgy := agy && !remoteAgent && rt != AgyDesktopRuntimeID && rt != "desktop-agy" && rt != "agy-remote"
 	rowCaps := proto.SessionCapabilities{
 		Read:              true,
 		Send:              canSend,
@@ -392,7 +393,7 @@ func ApplyRuntimeRowCapabilities(s *proto.Session, rt, agent, cursorAgent, paseo
 		QueueSendNow:      capBool(queueSendNow && !sub && keeps(own.QueueSendNow)),
 		Model:             capBool(model),
 		ModelQueue:        model && own.ModelQueue,
-		IdleCompactIfFull: own.IdleCompactIfFull && agy && rt == agyAgentID && !remoteAgent && canSend &&
+		IdleCompactIfFull: own.IdleCompactIfFull && localAgy && canSend &&
 			!sub && s.PaneID == "" && !s.Archived && !s.Starting &&
 			(s.Status == proto.StatusIdle || s.Status == proto.StatusDone),
 		PermissionModes: permissionModes,

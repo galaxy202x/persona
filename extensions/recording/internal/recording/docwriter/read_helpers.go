@@ -2,7 +2,6 @@ package docwriter
 
 import (
 	"context"
-	"time"
 )
 
 // ReadMeta reads recording id's meta.json.
@@ -37,12 +36,4 @@ func NameSourceOf(m *Meta) string {
 		return ""
 	}
 	return nameSource(m)
-}
-
-// RecordingName derives the display name for meta in zone.
-func RecordingName(m *Meta, zone *time.Location) string {
-	if m == nil {
-		return ""
-	}
-	return recordingName(m, zone)
 }

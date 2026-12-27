@@ -21,7 +21,7 @@ sdk/go/mailwire/types.go Mailbox MailboxRole MailboxRole.Valid MessageIDs MoveRe
 sdk/go/mailwire/types.go MoveResult OAuthClientID OAuthClientID.String OAuthCreds ProviderFeishu ProviderGmail
 sdk/go/mailwire/types.go ProviderIMAP RoleArchive RoleDrafts RoleInbox RoleJunk RoleSent
 sdk/go/mailwire/types.go RoleTrash SendRequest SetFlagsRequest
-server/internal/assistant/lifecycle/source_todos.go PlannedTodo SourceTodoHandler SourceTodoScope ValidateSourceTodo sourceTodoStore.CreateSourceTodo sourceTodoStore.SettingsReader
+server/internal/assistant/lifecycle/source_todos.go PlannedTodo SourceTodoHandler SourceTodoScope ValidateSourceTodo
 server/internal/assistantwire/source_todos.go RouteSourceTodo SourceTodoReply SourceTodoRequest
 server/internal/extension/lark_token_providers.go LarkTokenProvider LarkTokenProvider.Contribution LarkTokenProvider.Extension LarkTokenProvider.ID LarkTokenProvider.Name LarkTokenProvider.Supplies
 server/internal/extension/lark_token_providers.go Registry.LarkTokenProviderFor Registry.LarkTokenProviders

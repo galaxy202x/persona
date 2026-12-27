@@ -46,25 +46,36 @@ export struct TableFileView {
   @Local private scrollX: number = 0;
 
   private hScroller: Scroller = new Scroller();
-  private lastParsedSignature: string = '';
+  private hasParsedSource: boolean = false;
+  private lastParsedText: string = '';
+  private lastParsedFileName: string = '';
+  private lastParsedHasMore: boolean = false;
 
   aboutToAppear(): void {
     this.rebuildSheet();
   }
 
-  @Monitor('text', 'fileName')
+  @Monitor('text', 'fileName', 'hasMore')
   sourceChanged(): void {
     this.rebuildSheet();
   }
 
   private rebuildSheet(): void {
-    const sig = this.fileName + '\u0000' + String(this.text.length) + '\u0000' + this.text.slice(0, 128);
-    if (sig === this.lastParsedSignature && this.text.length > 0) return;
-    this.lastParsedSignature = sig;
+    if (
+      this.hasParsedSource &&
+      this.text === this.lastParsedText &&
+      this.fileName === this.lastParsedFileName &&
+      this.hasMore === this.lastParsedHasMore
+    ) {
+      return;
+    }
+    const fileChanged = this.hasParsedSource && this.fileName !== this.lastParsedFileName;
+    this.hasParsedSource = true;
+    this.lastParsedText = this.text;
+    this.lastParsedFileName = this.fileName;
+    this.lastParsedHasMore = this.hasMore;
 
-    const firstBreak = this.text.indexOf('\n');
-    const firstLine = firstBreak >= 0 ? this.text.slice(0, firstBreak) : this.text.slice(0, 4096);
-    const delimiter = detectTableDelimiter(this.fileName, firstLine);
+    const delimiter = detectTableDelimiter(this.fileName, this.text);
     const parser = new DelimitedTableParser(delimiter);
     const parsedRows = parser.feed(this.text, !this.hasMore);
     const nextSheet = createTableSheet(this.fileName);
@@ -72,6 +83,10 @@ export struct TableFileView {
     this.sheet = nextSheet;
     this.columnWidths = estimateColumnWidths(nextSheet);
     this.selectedCell = undefined;
+    if (fileChanged || this.sortColumn >= nextSheet.columns) {
+      this.sortColumn = -1;
+      this.sortDirection = 'asc';
+    }
     this.recomputeVisibleRows();
   }
 

@@ -23,6 +23,8 @@ final class TasksStore {
     private(set) var plans: [String: TaskPlan] = [:]
     /// Conversation id → its feed, oldest first.
     private(set) var feeds: [String: [FeedItem]] = [:]
+    /// Conversation id → its live task cards (`task_cards` on the feed response), oldest first.
+    private(set) var taskCards: [String: [FeedTaskCard]] = [:]
     /// Conversation id → the task the next message goes straight to (Message “xx”), set by @ or Message.
     var routes: [String: String] = [:]
     /// The task whose detail sheet is open, and whether the board is.
@@ -300,6 +302,7 @@ final class TasksStore {
 
     private func resetFeedContents(_ conversation: String, group: String) {
         feeds[conversation] = []
+        taskCards[conversation] = nil
         earlierFeeds[conversation] = nil
         feedTimelineEntries[conversation] = nil
         feedTimelineEntriesVersion[conversation, default: 0] &+= 1
@@ -342,7 +345,33 @@ final class TasksStore {
 
     nonisolated private enum EarlierFeedError: Error { case windowChanged, incomplete }
 
+    /// Mirrors Web `upsertTaskCards`: newest update per card id, kept in card time order.
+    nonisolated static func upsertTaskCards(_ previous: [FeedTaskCard], _ incoming: [FeedTaskCard]) -> [FeedTaskCard] {
+        guard !incoming.isEmpty else { return previous }
+        var byID = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        for card in incoming {
+            if let old = byID[card.id] {
+                let oldAt = old.updatedAt ?? .distantPast
+                let newAt = card.updatedAt ?? .distantPast
+                guard newAt >= oldAt else { continue }
+                var merged = card
+                if merged.at == nil { merged.at = old.at }
+                byID[card.id] = merged
+            } else {
+                byID[card.id] = card
+            }
+        }
+        return byID.values.sorted { a, b in
+            let atA = a.at ?? .distantPast
+            let atB = b.at ?? .distantPast
+            return atA != atB ? atA < atB : a.id < b.id
+        }
+    }
+
     private func receiveSnapshot(_ res: APIClient.FeedResponse, conversation: String, group: String) {
+        if let cards = res.taskCards, !cards.isEmpty {
+            taskCards[conversation] = Self.upsertTaskCards(taskCards[conversation] ?? [], cards)
+        }
         viewStore.receive(res.views ?? [:], conversation: conversation, group: group)
         viewStore.receiveActions(res.viewActions ?? [:], conversation: conversation, group: group)
         viewStore.receiveBlocks(res.viewBlocks ?? [], conversation: conversation, group: group)
@@ -833,7 +862,8 @@ final class TasksStore {
     /// Whether Needs You leaves this decision out: put off, or dismissed (here, or elsewhere: the hub's `dismissal_id`).
     func decisionHidden(_ todo: TodoItem) -> Bool {
         let key = Self.laterKey(todo)
-        return laterDecisions.contains(key) || dismissedDecisions[key] != nil || todo.decisionDismissed
+        return laterDecisions.contains(key) || dismissedDecisions[key] != nil || todo.decisionDismissed ||
+            todo.activeDecisionLater != nil
     }
 
     /// Don't handle: the hub keeps the round dismissed and the task open (`POST /todos/{id}/decision-dismiss`); a toast

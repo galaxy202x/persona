@@ -16,9 +16,13 @@ type command[T any] struct {
 	size  int
 }
 
-// Push appends value when frame and byte bounds both have room.
+// Push appends value when frame and byte bounds both have room, or when the
+// buffer is empty so a single oversized command cannot deadlock Send.
 func (q *CommandBuffer[T]) Push(value T, size, maxFrames, maxBytes int) bool {
-	if len(q.pending) >= maxFrames || q.bytes+size > maxBytes {
+	if size < 0 {
+		size = 0
+	}
+	if maxFrames <= 0 || (len(q.pending) > 0 && (len(q.pending) >= maxFrames || q.bytes+size > maxBytes)) {
 		return false
 	}
 	q.pending = append(q.pending, command[T]{value: value, size: size})
@@ -81,6 +85,9 @@ func (q *CommandBuffer[T]) Pop() (T, bool) {
 	var zero command[T]
 	q.pending[0] = zero
 	q.pending = q.pending[1:]
+	if len(q.pending) == 0 {
+		q.pending = nil
+	}
 	q.bytes -= cmd.size
 	q.Wake()
 	return cmd.value, true

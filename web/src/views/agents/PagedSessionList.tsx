@@ -22,7 +22,7 @@ import { StatusMark } from "../../ui/StatusMark";
 import { shortPath } from "../../lib/format";
 import { removeStoredValue, storedValue, storeValue } from "../../lib/compatibility";
 import { ACTIVE_WINDOWS, activeWindow, splitByActivity, windowStart, type ActiveWindow } from "../../lib/session-activity";
-import { useHeldOrder } from "../../lib/sidebar-engaged";
+import { useHeldOrder } from "../../lib/held-order";
 import { useSidebarTimeSort, useStabilizedTimeOrder } from "../../lib/sidebar-time-sort";
 import { useFolded } from "../../lib/use-folded";
 import { nestUnderParents, type StableRowOrder } from "../../lib/side-sessions";

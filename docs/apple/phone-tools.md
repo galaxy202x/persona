@@ -134,8 +134,17 @@ See `docs/android/android.md` ("App shell and direct page entry," the Integratio
 | `phone_health_sources {type?, days?}` | Health (read) | No | The apps (bundle id / package) and, for one type, the devices that saved health data |
 | `phone_health_request_access {types}` | Health (asks) | No (system sheet) | Asks read access for the types not asked yet; needs Persona on screen, else `status: needs_foreground` |
 | `phone_health_watch {types, stop?}` | Health (read) | No | iPhone only. Keeps an on-device snapshot of these types current (observer queries, background delivery), so locked-phone calls still answer |
-| `phone_photos_recent {limit?, days?, screenshots_only?}` | Photos (read) | No | Recent photo/video metadata: local id, time, type, dimensions, screenshot/favorite flags, duration, latitude/longitude |
-| `phone_photo_get {id, max_size?}` | Photos (read) | No | Returns the JPEG image itself (default longest edge 1280, quality 0.7) + metadata |
+| `phone_photos_recent {limit?, offset?, days?, screenshots_only?, album_id?, media_type?, favorites_only?, from?, to?, include_size?}` | Photos (read) | No | Recent photo/video metadata (newest first) with date window (`from`/`to`), media type, screenshot/favorite, and album filters, optional `include_size` (`file_bytes`), and offset pagination: local id, time, type, dimensions, screenshot/favorite flags, duration, latitude/longitude |
+| `phone_photo_get {id, max_size?}` | Photos (read) | No | Returns the JPEG image itself (default longest edge 1280, quality 0.7) + metadata; for videos, extracts a JPEG poster frame |
+| `phone_photos_albums {}` | Photos (read) | No | Lists user Photo Library albums and key smart albums (Favorites, Screenshots, Videos, Recently Added) with id, title, kind, and asset count |
+| `phone_photos_contact_sheet {ids, tile_size?, columns?}` | Photos (read) | No | Renders a numbered JPEG contact sheet grid for 1–25 photo/video ids plus JSON mapping each tile to its asset id and metadata |
+| `phone_photos_favorite {ids, favorite?}` | Photos (read/write) | **Yes** | Sets or clears the favorite flag on 1–50 assets after owner confirmation on the phone (never autonomous) |
+| `phone_photos_album_create {title}` | Photos (read/write) | **Yes** | Creates a new user album in the Photo Library after owner confirmation on the phone (never autonomous) |
+| `phone_photos_album_add {album_id, ids}` | Photos (read/write) | **Yes** | Adds 1–100 assets to an existing user album after owner confirmation on the phone (never autonomous) |
+| `phone_photos_album_remove {album_id, ids}` | Photos (read/write) | **Yes** | Removes 1–100 assets from a user album (without deleting them from the library) after owner confirmation on the phone (never autonomous) |
+| `phone_photos_delete {ids}` | Photos (read/write) | **Yes** | Moves 1–50 assets to Recently Deleted in Photos after owner confirmation on the phone and iOS's system deletion prompt (never autonomous) |
+| `phone_photos_review_create {title?, summary?, groups}` | Photos (read) | No (local draft only) | Creates an on-device visual review draft grouping candidate photos for owner inspection inside Persona (`persona://open/photos-review/<id>`); performs no PhotoKit mutation or deletion, and stays blocked from Inbox direct calls and autonomous bypass |
+| `phone_photos_review_status {review_id?, limit?}` | Photos (read) | No | Reads the status and owner decisions of an on-device photo review draft (or lists recent review drafts when `review_id` is omitted) |
 | `phone_device_info {}` | None | No | Model identifier, iOS version, battery and charging state, Low Power Mode, storage, network type, time zone, language, thermal state, the app's `app_version`, `app_build` and `app_channel` (`debug` / `release`); on iOS also `build` (`commit`, `dirty`, `branch`, `built_at`, `builder`, `xcode`, `swift`, `configuration`, `bundle_id`: a Debug build has them all, a Release build the commit) and `runtime` (`hub_host`, `hub_version`, `hub_connection`, `launched_at`). `build` and `runtime` are `AppDebugInfo` (`apple/Persona/App/BuildInfo.swift`), the same value Settings › About › Debug Info shows and copies (#12926); any field may be missing (older apps, Android), and the hub relays the result as it is |
 | `phone_clipboard_get {}` | None (foreground; system paste prompt) | No | Reads clipboard text |
 | `phone_clipboard_set {text}` or `{file, trim?}` | None (foreground) | No | Replaces clipboard text; `file` copies a text file from the agent's computer without the model reading it (see "Copying a file to the clipboard") |
@@ -257,6 +266,16 @@ For the iPhone acceptance steps using 薄荷健康, see `docs/assistant/health.m
   only HealthKit's own error text). The tools sit in the Health source, which the owner can switch off, and the inbox treats the three
   reads as read-only (`inboxReadOnlyPhoneTools`).
 
+### Photos and on-device visual review (#42945)
+
+Photos tools support browsing, batch visual inspection, owner-confirmed library organization, and an on-device visual review workflow:
+
+- **Extended browsing and video frames**: `phone_photos_recent` supports date-window, media-type, screenshot/favorite, and album filters plus offset pagination; `phone_photos_albums` lists albums; `phone_photo_get` returns a JPEG image for photos or an extracted JPEG frame for videos.
+- **Batch visual inspection**: `phone_photos_contact_sheet` renders a numbered JPEG contact sheet grid alongside JSON tile-to-asset mappings (`ToolContent.image` + `ToolContent.text`). In Code Mode (`server/internal/toolfold/code_primary.go`), `phone_photos_contact_sheet` stays directly callable alongside `phone_photo_get`.
+- **Confirmed library writes (never autonomous)**: `phone_photos_favorite`, `phone_photos_album_create`, `phone_photos_album_add`, `phone_photos_album_remove`, and `phone_photos_delete` are registered in `phonefallback.ConfirmedTools` (`server/internal/hub/taskcaps/phonefallback/fallback.go`) so the hub grants them the 30-minute `phoneConfirmWait` window and `queue_if_offline` semantics. Both `EvaluatePhoneWrite` (`server/internal/assistant/autonomy/redact.go`) and `AutonomousEligible` (`server/internal/hub/taskcaps/phonefallback/fallback.go`) explicitly deny autonomous approval for every `phone_photos_*` write/delete tool, so photo mutations and deletions always stay owner-confirmed.
+- **On-device visual review flow**: `phone_photos_review_create` creates a local review draft on the phone (grouping candidate items for visual review in Persona) without mutating or deleting anything in PhotoKit, and `phone_photos_review_status` reads back the draft's state and owner decisions.
+- **Inbox and autonomy read-only boundaries**: `phone_photos_albums`, `phone_photos_contact_sheet`, and `phone_photos_review_status` join `phone_photos_recent` and `phone_photo_get` in `inboxReadOnlyPhoneTools` (`server/internal/assistant/inbox_policy.go`) and `phoneReadOnlyTools` (`server/internal/assistant/autonomy/redact.go`). All photo write/delete tools and `phone_photos_review_create` stay fail-closed behind owner confirmation / `inbox_suggest` and never bypass confirmation under autonomous mode.
+
 ### Reminders by place (#6564)
 
 "Remind me to buy milk on the way home": the assistant writes a reminder with a location alarm (`EKAlarm.structuredLocation` and `proximity`), and iOS watches the circle itself, like a reminder made in the Reminders app. Persona needs no background location and no "Always" permission; the alarm goes off on the phone and the watch even when Persona is closed. A location alarm goes off once.
@@ -314,7 +333,7 @@ Code: `CalendarTool`, `RemindersTool`, `ContactsTool` (changes), `MapsTool`, `Al
 - **Share Extension** (#2282): Share › Persona from any app (Safari pages as title and link, Photos pictures, Files and other apps' files, text) is a separate path from these tools and from the composer's photo, camera and file pickers; it is described in `docs/apple/ios.md` ("Share to Persona (#4586, #1460)").
 
 Results are consistently pretty-printed JSON text (`ToolContent.text`), with all timestamps in ISO 8601 including the local time-zone offset; date fields use
-`yyyy-MM-dd`. `phone_photo_get` also includes a `ToolContent.image`.
+`yyyy-MM-dd`. `phone_photo_get` and `phone_photos_contact_sheet` also include a `ToolContent.image`.
 
 ### Alarms and timers page
 
@@ -341,8 +360,8 @@ anyone who asked the assistant for one.
 
 ## Confirmation flow
 
-Writes (create / change / delete event, create / change / complete / delete reminder, write health data, create / change contact, alarms and timers,
-calls, allowing a shortcut, Home changes and scenes) carry a `confirmation` closure; before execution, the app shows a confirmation card with a summary such as "Create event ‘…’ 14:00 → 15:00"
+Writes (create / change / delete event, create / change / complete / delete reminder, write health data, create / change contact, photo library
+favorite / album / delete changes, alarms and timers, calls, allowing a shortcut, Home changes and scenes) carry a `confirmation` closure; before execution, the app shows a confirmation card with a summary such as "Create event ‘…’ 14:00 → 15:00"
 or "Write health: weight 72.5 kg". Android uses the same per-call confirmation for its calendar / contact writes and calls. If the user denies, the tool returns `isError=true` with `The user declined on the phone.`. Confirmation covers only one call;
 if Claude calls again, it asks again.
 
@@ -363,7 +382,7 @@ if Claude calls again, it asks again.
   permission, foreground and same-`call_id` checks still apply. On iOS the call queues no card in `phoneConfirmations`, so it never
   waits behind another write's card, and iOS's own permission dialog still shows on a source's first use; iOS also asks for a home
   control with no readable `control`. Health access requests, clipboard writes with a `file`,
-  and lock, door, garage door or security system controls always ask. Without the flag (or with any value but a JSON `true`) the card
+  lock, door, garage door or security system controls, and photo library mutations/cleanup (`phone_photos_*`) always ask. Without the flag (or with any value but a JSON `true`) the card
   is shown as before.
 - **A result while the socket is down** (#4456, `ToolResultOutbox`): Allow tapped just as the app comes back from the background can land before the socket
   has reconnected. The result is kept (only tool results, at most 16 per hub group) and sent once that group connects again; the hub matches it to the call
@@ -375,9 +394,9 @@ Reads do not interrupt the user, but every call leaves a `tool_call` / `tool_res
 
 ## Offline write queue
 
-A caller can opt into hub storage by adding `"queue_if_offline": true` to one of the six confirmed writes:
-`phone_calendar_create_event`, `phone_reminders_create`, `phone_reminders_update`, `phone_reminders_complete`,
-`phone_reminders_delete`, or `phone_health_write_sample`. The hub adds the optional boolean and its description to the
+A caller can opt into hub storage by adding `"queue_if_offline": true` to any confirmed write in `phonefallback.ConfirmedTools`
+(including calendar, reminder, health, contact, alarm, home, shortcut, call, message, and photo library writes: `phone_photos_favorite`,
+`phone_photos_album_create`, `phone_photos_album_add`, `phone_photos_album_remove`, and `phone_photos_delete`). The hub adds the optional boolean and its description to the
 registered schema, then removes it before forwarding arguments to the app, so existing apps need no update.
 Read tools, `phone_clipboard_set`, and `phone_notify` cannot be queued. A write must also appear in a retained phone
 registration; the hub refuses tools that no registered phone offers.

@@ -53,8 +53,8 @@ func (p personalTodoPort) Handoff(ctx context.Context, id modapi.PersonalTodoID,
 	if err != nil {
 		return modapi.PersonalTodoHandoffResult{}, err
 	}
-	store, ok := p.s.store().(personalTodoStore)
-	if !ok {
+	store := p.s.personalStore()
+	if store == nil {
 		return modapi.PersonalTodoHandoffResult{}, modapi.ErrPersonalTodoUnavailable
 	}
 
@@ -87,7 +87,7 @@ func personalTodoHandoffInput(id modapi.PersonalTodoID, in modapi.PersonalTodoHa
 	return text, to, namedClientID("personal todo handoff\n" + string(id) + "\n" + key), nil
 }
 
-func (p personalTodoPort) deliverHandoff(ctx context.Context, store personalTodoStore, item modapi.PersonalTodo, text string, to db.PersonalTodoHandoff, op string) (modapi.PersonalTodoHandoffResult, error) {
+func (p personalTodoPort) deliverHandoff(ctx context.Context, store db.PersonalTodoStore, item modapi.PersonalTodo, text string, to db.PersonalTodoHandoff, op string) (modapi.PersonalTodoHandoffResult, error) {
 	id := string(item.ID)
 	receipt, err := store.PersonalTodoHandoffReceipt(ctx, id, op)
 	if err != nil {

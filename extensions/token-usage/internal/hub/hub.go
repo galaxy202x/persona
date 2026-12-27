@@ -254,12 +254,24 @@ func (c *Client) Machines(ctx context.Context) ([]Machine, error) {
 	return out.Machines, nil
 }
 
+// maxStepSeconds bounds a series point step so a malformed response cannot force bucketsOf to expand one point into
+// unbounded minute buckets. Hub ranges use 60s (1h), 600s (24h), and 3600s (7d); 86400s (24h) leaves generous headroom.
+const maxStepSeconds = 24 * 60 * 60
+
 // Usage reads one machine's usage over a range (1h, 24h or 7d). model and launcher narrow it; launcher "-" is the
 // usage with no launcher.
 func (c *Client) Usage(ctx context.Context, id, rng, model, launcher string) (Series, error) {
-	q := url.Values{"range": {rng}}
+	var modelFilter *string
 	if model != "" {
-		q.Set("model", model)
+		modelFilter = &model
+	}
+	return c.usage(ctx, id, rng, modelFilter, launcher)
+}
+
+func (c *Client) usage(ctx context.Context, id, rng string, model *string, launcher string) (Series, error) {
+	q := url.Values{"range": {rng}}
+	if model != nil {
+		q.Set("model", *model)
 	}
 	if launcher != "" {
 		q.Set("launcher", launcher)
@@ -268,10 +280,21 @@ func (c *Client) Usage(ctx context.Context, id, rng, model, launcher string) (Se
 		Usage Series `json:"usage"`
 	}
 	err := c.get(ctx, "/api/v1/machines/"+url.PathEscape(id)+"/usage?"+q.Encode(), &out)
+	if err != nil {
+		return out.Usage, err
+	}
+	if out.Usage.Step < 0 || out.Usage.Step > maxStepSeconds {
+		return Series{}, &Error{
+			Kind:    ErrKindBadAnswer,
+			Status:  http.StatusOK,
+			Message: msgBadAnswer,
+			Detail:  fmt.Sprintf("invalid series step %d", out.Usage.Step),
+		}
+	}
 	for i := range out.Usage.Points {
 		out.Usage.Points[i].Step = out.Usage.Step
 	}
-	return out.Usage, err
+	return out.Usage, nil
 }
 
 // Shares reads one machine's per-model and per-launcher sums over a range.
@@ -308,7 +331,8 @@ func (c *Client) Pull(ctx context.Context, id, rng string) ([]store.Bucket, erro
 			if launcher == "" {
 				launcher = "-"
 			}
-			s, err := c.Usage(ctx, id, rng, m.Name, launcher)
+			model := m.Name
+			s, err := c.usage(ctx, id, rng, &model, launcher)
 			if err != nil {
 				return nil, err
 			}
@@ -383,13 +407,16 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if err != nil {
 		return &Error{Kind: ErrKindCutOff, Status: resp.StatusCode, Message: msgCutOff, Detail: "read body: " + err.Error()}
 	}
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return statusError(resp.StatusCode, clipBytes(strings.TrimSpace(string(raw)), 200))
 	}
 	if len(raw) > maxBody {
 		return &Error{Kind: ErrKindBadAnswer, Status: resp.StatusCode, Message: msgBadAnswer, Detail: "response too large (>8 MiB)"}
 	}
-	if out != nil && len(raw) > 0 {
+	if out != nil {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return &Error{Kind: ErrKindBadAnswer, Status: resp.StatusCode, Message: msgBadAnswer, Detail: "empty response body"}
+		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return &Error{Kind: ErrKindBadAnswer, Status: resp.StatusCode, Message: msgBadAnswer,
 				Detail: "decode answer: " + err.Error() + "：" + clipBytes(strings.TrimSpace(string(raw)), 200)}
@@ -412,10 +439,12 @@ func bucketsOf(s Series, model, launcher string, zeros bool) []store.Bucket {
 		minutes := p.Step / 60
 		if minutes < 1 {
 			minutes = 1
+		} else if minutes > maxStepSeconds/60 {
+			minutes = maxStepSeconds / 60
 		}
 		for k := 0; k < minutes; k++ {
 			b := store.Bucket{
-				Minute:     p.T + int64(k*60),
+				Minute:     p.T + int64(k)*60,
 				Model:      model,
 				Launcher:   launcher,
 				Input:      part(p.In, minutes, k),

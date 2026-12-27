@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 )
 
 type ctxKey struct{}
@@ -44,19 +45,50 @@ func (r *Request) decode(raw []byte) error {
 	return nil
 }
 
-func (r *Request) OwnerID() string    { return r.ownerID }
-func (r *Request) After() string      { return r.after }
-func (r *Request) Checkpoint() int64  { return r.checkpoint }
-func (r *Request) OwnerHash() []byte  { return r.ownerHash }
-func (r *Request) ClaimToken() string { return r.claimToken }
+func (r *Request) OwnerID() string {
+	if r == nil {
+		return ""
+	}
+	return r.ownerID
+}
+func (r *Request) After() string {
+	if r == nil {
+		return ""
+	}
+	return r.after
+}
+func (r *Request) Checkpoint() int64 {
+	if r == nil {
+		return 0
+	}
+	return r.checkpoint
+}
+func (r *Request) OwnerHash() []byte {
+	if r == nil {
+		return nil
+	}
+	return slices.Clone(r.ownerHash)
+}
+func (r *Request) ClaimToken() string {
+	if r == nil {
+		return ""
+	}
+	return r.claimToken
+}
 
 // With stores the request on ctx.
 func With(ctx context.Context, r *Request) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return context.WithValue(ctx, ctxKey{}, r)
 }
 
 // From returns the fenced request, or nil.
 func From(ctx context.Context) *Request {
+	if ctx == nil {
+		return nil
+	}
 	r, _ := ctx.Value(ctxKey{}).(*Request)
 	return r
 }

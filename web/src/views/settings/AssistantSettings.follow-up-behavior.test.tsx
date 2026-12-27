@@ -15,6 +15,9 @@ vi.mock("../../lib/managers", () => ({
 vi.mock("../../lib/ui-placements-client", () => ({
   usePublicUIPlacements: () => undefined,
 }));
+vi.mock("../../lib/ui-placements-plan", () => ({
+  usePublicUIPlacementsCapabilities: () => ({ planV1: false, timelineV2: false }),
+}));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
 vi.mock("../../ui/atoms", async (original) => ({ ...await original<typeof import("../../ui/atoms")>(), toast: vi.fn() }));

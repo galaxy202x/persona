@@ -30,7 +30,7 @@ func (d *DB) InboxTodoLinks(ctx context.Context, ids []string) ([]InboxTodoLink,
 	rows, err := d.pool.Query(ctx, `
 		SELECT btrim(t.inbox_item), t.id, ''::text, true, p.todo_id IS NOT NULL,
 		       'confirmed'::text, 'plan'::text, ''::text, NULL::timestamptz
-		FROM todos t LEFT JOIN pt_items p ON p.todo_id = t.id
+		FROM `+todosTable+` t LEFT JOIN pt_items p ON p.todo_id = t.id
 		WHERE btrim(t.inbox_item) <> '' AND btrim(t.inbox_item) = ANY($1)
 		UNION ALL
 		SELECT `+linkItemExpr+`, task_id, id, false, false,

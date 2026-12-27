@@ -5,8 +5,11 @@ import { shownManager, useLinkManager } from "./manager-choice";
 import { keepTranslation, keptTranslation } from "./reply-translation-memory";
 import type { ReplyTranslationMode } from "./reply-translation-mode";
 import type { BilingualOverride, ReplyTranslationEntry } from "./reply-translation-stream";
+import { useTranslationOff } from "./translation-switch";
 
 export interface ReplyTranslation {
+  /** The owner switched translation off: nothing offers a new one, one on screen can still be put away. */
+  off: boolean;
   /** The translation is on screen (the button is pressed). */
   shown: boolean;
   /** Loading what translating needs, or asking the hub: the button waits. */
@@ -59,6 +62,7 @@ function keepDrawn(key: string, entry: ReplyTranslationEntry) {
  *  again when the reply is drawn again, and Show original forgets it. Without one nothing is remembered. */
 export function useReplyTranslation(text: string, source?: ReplyTranslationSource, id?: string): ReplyTranslation {
   const manager = useLinkManager() ?? shownManager();
+  const off = useTranslationOff(manager);
   const target = currentLanguage();
   const owner = typeof window === "undefined" ? "" : credentialOwner();
   const key = JSON.stringify([owner, manager, target, source ? [source.key] : text]);
@@ -121,6 +125,7 @@ export function useReplyTranslation(text: string, source?: ReplyTranslationSourc
     // Once per reply and language: `start` is this render's.
   }, [key, kept]);
   return {
+    off,
     entry,
     copy: entry && (() => entry.copied()),
     inPlace: Boolean(entry?.inPlace),

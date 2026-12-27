@@ -215,10 +215,10 @@ def partition_tag_listings(package, listings, *, partitions=None, race=False, cp
 
     partitions is the total process budget for the package (by default partition_count for the combined test count).
     Non-empty groups receive at least one partition and the remaining budget is distributed by largest remainder in
-    proportion to their effective test counts. An explicit budget and every non-race budget are hard limits that fail
-    closed; only an implicit race budget may grow to the group/argument-size minimum, because --max-procs controls
-    simultaneous processes. select_name, when given, filters every effective group after subtraction (for example a
-    later tag-specific -run regex).
+    proportion to their effective test counts. An explicit budget and every uncapped non-race budget are hard limits
+    that fail closed; only an implicit race budget, or an implicit one under PERSONA_GO_TEST_PARTITIONS_MAX, may grow to
+    the group/argument-size minimum, because --max-procs controls simultaneous processes. select_name, when given,
+    filters every effective group after subtraction (for example a later tag-specific -run regex).
     """
     if not listings:
         raise ValueError(f"{package}: no tag-group listings to partition")
@@ -254,11 +254,11 @@ def partition_tag_listings(package, listings, *, partitions=None, race=False, cp
         budget = partitions
     if not isinstance(budget, int) or budget <= 0:
         raise ValueError(f"{package}: invalid partition budget {budget!r}")
-    # An explicit budget and every non-race budget are hard limits: failing closed tells the caller to adjust the
-    # group constant or the budget. An implicit -race budget is only a scaling target; different tag sets cannot be
-    # merged into one test binary, so it may grow to cover each non-empty group (run_commands' --max-procs still
-    # bounds simultaneous test processes).
-    strict_budget = partitions is not None or not race
+    # An explicit budget and every uncapped non-race budget are hard limits: failing closed tells the caller to adjust
+    # the group constant or the budget. An implicit -race budget, or a machine's cap, is only a scaling target;
+    # different tag sets cannot be merged into one test binary, so it may grow to cover each non-empty group
+    # (run_commands' --max-procs still bounds simultaneous test processes).
+    strict_budget = partitions is not None or (not race and partitions_max() is None)
     if strict_budget and budget < len(active):
         raise ValueError(f"{package}: partition budget {budget} is smaller than its {len(active)} non-empty tag "
                          "groups; refusing to leave a group unrun")
@@ -340,17 +340,29 @@ def usable_cpus():
         return os.cpu_count() or 1
 
 
+def partitions_max():
+    """The machine's or the caller's cap on a package's partitions (PERSONA_GO_TEST_PARTITIONS_MAX), None without one."""
+    raw = os.environ.get("PERSONA_GO_TEST_PARTITIONS_MAX", "").strip()
+    if not raw:
+        return None
+    if not raw.isdigit() or int(raw) < 1:
+        raise ValueError("PERSONA_GO_TEST_PARTITIONS_MAX must be a positive whole number, not %r" % raw)
+    return int(raw)
+
+
 def partition_count(package, test_count, *, race=False, cpus=None):
     """Number of -run partitions for package. Non-race runs: PACKAGES[package], or for a package in UP_TO as many as
     the usable CPUs up to UP_TO[package] when that is more. -race runs scale with test_count and available CPUs so no
-    single process runs more than ~RACE_TESTS_PER_PARTITION serial tests under -race."""
+    single process runs more than ~RACE_TESTS_PER_PARTITION serial tests under -race. PERSONA_GO_TEST_PARTITIONS_MAX
+    caps both."""
     base = PACKAGES[package]
     avail = cpus if cpus is not None else usable_cpus()
-    if not race:
-        return max(base, min(UP_TO.get(package, base), avail))
-    cap = max(base, min(RACE_MAX_PARTITIONS, avail))
-    needed = max(base, math.ceil(test_count / RACE_TESTS_PER_PARTITION))
-    return min(needed, cap)
+    if race:
+        cap = max(base, min(RACE_MAX_PARTITIONS, avail))
+        count = min(max(base, math.ceil(test_count / RACE_TESTS_PER_PARTITION)), cap)
+    else:
+        count = max(base, min(UP_TO.get(package, base), avail))
+    return min(count, partitions_max() or count)
 
 
 def list_names(cwd, package, env=None, prefix=(), flags=(), run_listing=None, extra_tags=()):
@@ -378,7 +390,11 @@ def list_patterns(cwd, package, env=None, prefix=(), flags=(), partitions=None, 
     """
     test_names = list_names(cwd, package, env=env, prefix=prefix, flags=flags, run_listing=run_listing,
                             extra_tags=extra_tags)
-    count = partitions if partitions is not None else partition_count(package, len(test_names), race=has_race_flag(flags))
+    count = partitions
+    if count is None:
+        # A cap below what the names fit in would leave the package unsplit; PACKAGES' own count is never raised here.
+        count = max(partition_count(package, len(test_names), race=has_race_flag(flags)),
+                    min(PACKAGES[package], _minimum_pattern_partitions(test_names, package)))
     return patterns(test_names, count, package)
 
 

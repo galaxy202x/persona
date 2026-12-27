@@ -31,7 +31,7 @@ func PlanEdit(keep []int, expected []string) (EditSelection, bool) {
 // the chosen target is a safe text-only withdrawal. It returns false (queue
 // changed) when the snapshot drifted.
 func VerifyEditEntries(entries []QueueItem, expected []string, target int) (changed bool, unsupported bool) {
-	if len(entries) != len(expected) {
+	if len(entries) != len(expected) || target < 0 || target >= len(entries) {
 		return true, false
 	}
 	entry := entries[target]
@@ -50,7 +50,9 @@ func VerifyEditEntries(entries []QueueItem, expected []string, target int) (chan
 func RemainingEditTexts(expected []string, keep []int) []string {
 	remaining := make([]string, 0, len(keep))
 	for _, idx := range keep {
-		remaining = append(remaining, expected[idx])
+		if idx >= 0 && idx < len(expected) {
+			remaining = append(remaining, expected[idx])
+		}
 	}
 	return remaining
 }

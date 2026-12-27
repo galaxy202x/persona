@@ -32,6 +32,15 @@ export const TASK_OUTCOMES_FILTER_OPEN = "core/usage.task-outcomes.filter-open" 
 export const TASK_OUTCOMES_NATURE = "core/usage.task-outcomes.nature-filter" satisfies WebUIPlacementEntryID;
 export const TASK_OUTCOMES_TYPE_FILTER = "core/usage.task-outcomes.type-filter" satisfies WebUIPlacementEntryID;
 export const TASK_OUTCOMES_OPEN_DETAIL = "core/usage.task-outcomes.open-detail" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_PROJECT = "core/usage.task-outcomes.project" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_MODEL = "core/usage.task-outcomes.model" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_SORT = "core/usage.task-outcomes.sort" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_FOCUS = "core/usage.task-outcomes.focus" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_SEARCH = "core/usage.task-outcomes.search" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_REWORK = "core/usage.task-outcomes.rework" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_ORDER = "core/usage.task-outcomes.order" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_RESET = "core/usage.task-outcomes.reset" satisfies WebUIPlacementEntryID;
+export const TASK_OUTCOMES_ORIGINAL = "core/usage.task-outcomes.original" satisfies WebUIPlacementEntryID;
 
 export const taskOutcomesPlacementBinding = {
   region: TASK_OUTCOMES_REGION,
@@ -43,6 +52,15 @@ export const taskOutcomesPlacementBinding = {
     [TASK_OUTCOMES_NATURE]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [TASK_OUTCOMES_TYPE_FILTER]: { defaultVisibility: "hidden" as UIPlacementVisibility },
     [TASK_OUTCOMES_OPEN_DETAIL]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_PROJECT]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_MODEL]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_SORT]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_FOCUS]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_SEARCH]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_REWORK]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_ORDER]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_RESET]: { defaultVisibility: "hidden" as UIPlacementVisibility },
+    [TASK_OUTCOMES_ORIGINAL]: { defaultVisibility: "hidden" as UIPlacementVisibility },
   },
 } as const;
 
@@ -54,6 +72,15 @@ export interface ProjectedTaskOutcomes {
   natureVisible: boolean;
   typeFilterVisible: boolean;
   openDetailVisible: boolean;
+  projectVisible: boolean;
+  modelVisible: boolean;
+  sortVisible: boolean;
+  focusVisible: boolean;
+  searchVisible: boolean;
+  reworkVisible: boolean;
+  orderVisible: boolean;
+  resetVisible: boolean;
+  originalVisible: boolean;
 }
 
 const ALL_FIELDS: readonly (keyof ProjectedTaskOutcomes)[] = [
@@ -64,6 +91,15 @@ const ALL_FIELDS: readonly (keyof ProjectedTaskOutcomes)[] = [
   "natureVisible",
   "typeFilterVisible",
   "openDetailVisible",
+  "projectVisible",
+  "modelVisible",
+  "sortVisible",
+  "focusVisible",
+  "searchVisible",
+  "reworkVisible",
+  "orderVisible",
+  "resetVisible",
+  "originalVisible",
 ];
 
 // Before the placement snapshot exists the hidden factory default wins: no control is
@@ -77,6 +113,15 @@ export const HIDDEN_TASK_OUTCOMES: ProjectedTaskOutcomes = {
   natureVisible: false,
   typeFilterVisible: false,
   openDetailVisible: false,
+  projectVisible: false,
+  modelVisible: false,
+  sortVisible: false,
+  focusVisible: false,
+  searchVisible: false,
+  reworkVisible: false,
+  orderVisible: false,
+  resetVisible: false,
+  originalVisible: false,
 };
 
 export function projectTaskOutcomes(
@@ -102,6 +147,15 @@ export function projectTaskOutcomes(
     TASK_OUTCOMES_NATURE,
     TASK_OUTCOMES_TYPE_FILTER,
     TASK_OUTCOMES_OPEN_DETAIL,
+    TASK_OUTCOMES_PROJECT,
+    TASK_OUTCOMES_MODEL,
+    TASK_OUTCOMES_SORT,
+    TASK_OUTCOMES_FOCUS,
+    TASK_OUTCOMES_SEARCH,
+    TASK_OUTCOMES_REWORK,
+    TASK_OUTCOMES_ORDER,
+    TASK_OUTCOMES_RESET,
+    TASK_OUTCOMES_ORIGINAL,
   ] as const;
   const visById = new Map<string, UIPlacementVisibility>(KNOWN_IDS.map((id) => [id, "hidden" as const]));
   for (const entry of bucket.entries ?? []) {
@@ -117,6 +171,15 @@ export function projectTaskOutcomes(
     natureVisible: visById.get(TASK_OUTCOMES_NATURE) !== "hidden",
     typeFilterVisible: visById.get(TASK_OUTCOMES_TYPE_FILTER) !== "hidden",
     openDetailVisible: visById.get(TASK_OUTCOMES_OPEN_DETAIL) !== "hidden",
+    projectVisible: visById.get(TASK_OUTCOMES_PROJECT) !== "hidden",
+    modelVisible: visById.get(TASK_OUTCOMES_MODEL) !== "hidden",
+    sortVisible: visById.get(TASK_OUTCOMES_SORT) !== "hidden",
+    focusVisible: visById.get(TASK_OUTCOMES_FOCUS) !== "hidden",
+    searchVisible: visById.get(TASK_OUTCOMES_SEARCH) !== "hidden",
+    reworkVisible: visById.get(TASK_OUTCOMES_REWORK) !== "hidden",
+    orderVisible: visById.get(TASK_OUTCOMES_ORDER) !== "hidden",
+    resetVisible: visById.get(TASK_OUTCOMES_RESET) !== "hidden",
+    originalVisible: visById.get(TASK_OUTCOMES_ORIGINAL) !== "hidden",
   };
 }
 
@@ -129,6 +192,15 @@ export function taskOutcomesFieldForEntry(entry: string): keyof ProjectedTaskOut
     case TASK_OUTCOMES_NATURE: return "natureVisible";
     case TASK_OUTCOMES_TYPE_FILTER: return "typeFilterVisible";
     case TASK_OUTCOMES_OPEN_DETAIL: return "openDetailVisible";
+    case TASK_OUTCOMES_PROJECT: return "projectVisible";
+    case TASK_OUTCOMES_MODEL: return "modelVisible";
+    case TASK_OUTCOMES_SORT: return "sortVisible";
+    case TASK_OUTCOMES_FOCUS: return "focusVisible";
+    case TASK_OUTCOMES_SEARCH: return "searchVisible";
+    case TASK_OUTCOMES_REWORK: return "reworkVisible";
+    case TASK_OUTCOMES_ORDER: return "orderVisible";
+    case TASK_OUTCOMES_RESET: return "resetVisible";
+    case TASK_OUTCOMES_ORIGINAL: return "originalVisible";
     default: return null;
   }
 }

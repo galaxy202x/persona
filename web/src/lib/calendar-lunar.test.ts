@@ -40,4 +40,38 @@ describe("the Chinese calendar's days", () => {
     expect(chineseCalendar(() => { throw new RangeError("no calendar"); })).toBeNull();
     expect(lunarDay(Date.now(), null)).toBeUndefined();
   });
+
+  it("returns undefined for non-finite or out-of-range timestamps without throwing", () => {
+    const f = chineseCalendar();
+    let calls = 0;
+    const spy: LunarFormatter = {
+      formatToParts(date) {
+        calls += 1;
+        return f ? f.formatToParts(date) : [];
+      },
+    };
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 1e20, -1e20]) {
+      expect(lunarDay(bad, spy)).toBeUndefined();
+      if (f) expect(lunarDay(bad, f)).toBeUndefined();
+    }
+    expect(calls).toBe(0);
+  });
+
+  it("preserves years 0-99 instead of shifting them into the 1900s", () => {
+    let seenYear: number | undefined;
+    const spy: LunarFormatter = {
+      formatToParts(date) {
+        seenYear = (date instanceof Date ? date : new Date(date ?? NaN)).getFullYear();
+        return [
+          { type: "month", value: "正月" }, // i18n-ignore: the Chinese calendar's month
+          { type: "day", value: "2" },
+        ];
+      },
+    };
+    const year50 = new Date(0);
+    year50.setFullYear(50, 5, 15);
+    year50.setHours(0, 0, 0, 0);
+    expect(lunarDay(year50.getTime(), spy)).toBe("初二"); // i18n-ignore: the Chinese calendar's day
+    expect(seenYear).toBe(50);
+  });
 });

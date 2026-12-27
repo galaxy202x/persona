@@ -259,3 +259,53 @@ func TestResumeReceiptReleasesOnlyConfirmedPreflightRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestResumeNilLaunchDoesNotWedgeReceiptFinishAndStatusNilGuards(t *testing.T) {
+	ctx, dir := t.Context(), t.TempDir()
+	key := proto.NewStartIdempotencyKey(time.Now())
+	raw, _ := json.Marshal(map[string]any{"resume_key": key, "resume_session_id": "s1", "resume_automatic": true})
+
+	// Nil launch must fail before persisting resumeDispatching so a later valid call succeeds.
+	if _, err := (&Store{}).Resume(ctx, dir, raw, nil); err == nil {
+		t.Fatal("Resume(nil launch) returned nil error")
+	}
+	wakes := 0
+	got, err := (&Store{}).Resume(ctx, dir, raw, func(json.RawMessage) (any, error) {
+		wakes++
+		return map[string]any{"session": proto.Session{SessionID: "s1"}}, nil
+	})
+	if err != nil || got == nil || wakes != 1 {
+		t.Fatalf("Resume after nil-launch rejection failed: got=%v wakes=%d err=%v", got, wakes, err)
+	}
+
+	// Finish with nil logf must still convert save failure into UnknownOutcome without panicking.
+	var out any = "ok"
+	var callErr error
+	Finish(func(any, *error) error { return errors.New("disk full") }, &out, &callErr, nil)
+	if out != nil {
+		t.Fatalf("Finish did not clear out on save failure: %v", out)
+	}
+	if re, ok := errors.AsType[*rpc.Error](callErr); !ok || re.Code != proto.CodeStartOutcomeUnknown {
+		t.Fatalf("Finish error = %v, want UnknownOutcome", callErr)
+	}
+	Finish(nil, &out, &callErr, nil)
+
+	// Status with nil opened callback must not panic.
+	unknownKey := proto.NewStartIdempotencyKey(time.Now())
+	st, err := (&Store{}).Status(ctx, dir, unknownKey, nil)
+	if err != nil || st.State != proto.StartStatusUnknown {
+		t.Fatalf("Status(nil opened) = (%+v, %v), want unknown", st, err)
+	}
+
+	// Nil Store receiver must return errors rather than panicking.
+	var nilStore *Store
+	if _, _, err := nilStore.Begin(ctx, dir, unknownKey); err == nil {
+		t.Fatal("nil Store.Begin returned nil error")
+	}
+	if _, err := nilStore.Resume(ctx, dir, raw, func(json.RawMessage) (any, error) { return nil, nil }); err == nil {
+		t.Fatal("nil Store.Resume returned nil error")
+	}
+	if _, err := nilStore.Status(ctx, dir, unknownKey, nil); err == nil {
+		t.Fatal("nil Store.Status returned nil error")
+	}
+}

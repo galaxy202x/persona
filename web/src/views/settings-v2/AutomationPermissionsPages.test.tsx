@@ -173,6 +173,7 @@ const fullAssistantProfile = {
   readonly_mode: "sandbox",
   approval_mirror_main: true,
   approval_inline_preview: true,
+  rule_suggestions_enabled: true,
   approval_inline_preview_max_chars: 8000,
   approval_plain_explain: true,
   owner_reply_approval: false,
@@ -1285,6 +1286,27 @@ describe("Settings v2 PermissionsPage", () => {
     await flush();
     expect(puts).toContainEqual({ approval_inline_preview: false });
     expect(host.querySelector('[data-settings-row="approval-inline-preview-max-chars"]')).toBeNull();
+  });
+
+  it("switches suggested rules off from the Permissions page, and hides the row for an older manager", async () => {
+    const puts: Record<string, unknown>[] = [];
+    installApiMock((_url, body) => { puts.push(body); return undefined; });
+    history.replaceState(null, "", "/settings?tab=safety");
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    const row = () => host.querySelector<HTMLButtonElement>('[data-settings-row="rule-suggestions"] [role="switch"]');
+    expect(row()!.getAttribute("aria-checked")).toBe("true");
+    await act(async () => row()!.click());
+    await flush();
+    expect(puts).toEqual([{ rule_suggestions_enabled: false }]);
+    expect(row()!.getAttribute("aria-checked")).toBe("false");
+
+    await act(async () => root.render(<div />));
+    installApiMock(undefined, { profile: { ...fullAssistantProfile, rule_suggestions_enabled: undefined } });
+    await act(async () => root.render(<SettingsV2Shell onToggleSidebar={() => {}} />));
+    await flush();
+    expect(host.querySelector('[data-settings-row="approval-mirror-main"]')).not.toBeNull();
+    expect(row()).toBeNull();
   });
 
   it("renders github_auth_status next to delivery_gate across missing, error, ready, and absent states on AutomationPage", async () => {

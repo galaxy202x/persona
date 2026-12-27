@@ -57,24 +57,8 @@ func TestGuestRuntimeGuardsOnModesDirectSendAndFork(t *testing.T) {
 		if !n.roomCwd(cwd) {
 			t.Fatalf("expected roomCwd(%q) == true", cwd)
 		}
-		n.state.put(sid, sessionState{
-			Launcher:         agyAgent,
-			Cwd:              cwd,
-			AppMode:          proto.ModeDefault,
-			RuntimeAssistant: true,
-			Guest:            []string{"agent_read", "kb_search"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-guest-guard-1",
-		})
-		n.runtimes.setSessions(conn, []proto.Session{{
-			SessionID:      sid,
-			Agent:          agyAgent,
-			Cwd:            cwd,
-			Status:         proto.StatusIdle,
-			PermissionMode: proto.ModeDefault,
-			SourceKind:     proto.SourceRuntime,
-			Capabilities:   &proto.SessionCapabilities{Fork: true},
-		}})
+		n.state.put(sid, sessionState{Launcher: agyAgent, Cwd: cwd, AppMode: proto.ModeDefault, RuntimeAssistant: true, Guest: []string{"agent_read", "kb_search"}, GuestKind: guestMeeting, GuestRoomID: "room-guest-guard-1"})
+		n.runtimes.setSessions(conn, []proto.Session{{SessionID: sid, Agent: agyAgent, Cwd: cwd, Status: proto.StatusIdle, PermissionMode: proto.ModeDefault, SourceKind: proto.SourceRuntime, Capabilities: &proto.SessionCapabilities{Fork: true}}})
 		return n, fr, conn, sid, cwd
 	}
 
@@ -436,12 +420,7 @@ func TestGuestRuntimeGuardsOnModesDirectSendAndFork(t *testing.T) {
 		if err := os.MkdirAll(guestCwd, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		n.state.put(claudeGuestID, sessionState{
-			Launcher: "claude",
-			Cwd:      guestCwd,
-			AppMode:  proto.ModeDefault,
-			Guest:    []string{"kb_search"},
-		})
+		n.state.put(claudeGuestID, sessionState{Launcher: "claude", Cwd: guestCwd, AppMode: proto.ModeDefault, Guest: []string{"kb_search"}})
 		if err := n.setModes(context.Background(), claudeGuestID, proto.ModeBypass, ""); err == nil || !strings.Contains(strings.ToLower(err.Error()), "guest") {
 			t.Fatalf("setModes(bypassPermissions) on stopped Claude guest err = %v, want guest refusal", err)
 		}
@@ -1115,11 +1094,7 @@ func TestGuestRuntimeGuardsRound7Regressions(t *testing.T) {
 		saved, _, err := n.saveStoppedClaudeSettings(context.Background(), loadingClaudeID, "", proto.ModeBypass, "")
 		saveDone <- saveRes{saved: saved, err: err}
 	}()
-	n.state.put(loadingClaudeID, sessionState{
-		Launcher: "claude",
-		Cwd:      filepath.Join(home, "custom-ext-guest"),
-		Guest:    []string{"meeting_say"},
-	})
+	n.state.put(loadingClaudeID, sessionState{Launcher: "claude", Cwd: filepath.Join(home, "custom-ext-guest"), Guest: []string{"meeting_say"}})
 	n.state.endLoad()
 	sr := <-saveDone
 	if sr.err != nil || sr.saved {
@@ -1135,11 +1110,7 @@ func TestGuestRuntimeGuardsRound7Regressions(t *testing.T) {
 		persistedMu.Unlock()
 	}
 	const revokedID = "agy-revoked-ext-1"
-	n.state.put(revokedID, sessionState{
-		Launcher: agyAgent,
-		Cwd:      filepath.Join(home, "custom-ext-guest"),
-		Guest:    []string{"agent_read"},
-	})
+	n.state.put(revokedID, sessionState{Launcher: agyAgent, Cwd: filepath.Join(home, "custom-ext-guest"), Guest: []string{"agent_read"}})
 	n.state.revokeGuest(revokedID, "")
 	if _, ok := n.state.get(revokedID); ok {
 		t.Fatalf("revoked guest %q still present in n.state.Sessions", revokedID)
@@ -1156,13 +1127,7 @@ func TestGuestRuntimeGuardsRound7Regressions(t *testing.T) {
 
 	// P1-4: GuestRoomID collision is caught by guestSessionInfo (even with empty Guest slice).
 	const roomUUID = "33333333-3333-3333-3333-333333333333"
-	n.state.put("agy-room-collision-1", sessionState{
-		Launcher:    agyAgent,
-		Cwd:         filepath.Join(home, ".persona", "guest-meeting", roomUUID),
-		Guest:       []string{},
-		GuestKind:   guestMeeting,
-		GuestRoomID: roomUUID,
-	})
+	n.state.put("agy-room-collision-1", sessionState{Launcher: agyAgent, Cwd: filepath.Join(home, ".persona", "guest-meeting", roomUUID), Guest: []string{}, GuestKind: guestMeeting, GuestRoomID: roomUUID})
 	if isGuest, isRoom, _, tools, _ := n.guestSessionInfo(roomUUID, filepath.Join(home, "other")); !isGuest || !isRoom || len(tools) != 0 {
 		t.Fatalf("guestSessionInfo(roomUUID collision) = (isGuest=%v, isRoom=%v, tools=%v), want (true, true, nil)", isGuest, isRoom, tools)
 	}
@@ -1226,12 +1191,7 @@ func TestGuestRuntimeGuardsRound8Regressions(t *testing.T) {
 		persistedMu.Unlock()
 	}
 	const extID = "agy-r8-revoked-ext"
-	n.state.put(extID, sessionState{
-		Launcher:         agyAgent,
-		Cwd:              filepath.Join(home, "custom-ext-guest"),
-		RuntimeAssistant: true,
-		Guest:            []string{"agent_read"},
-	})
+	n.state.put(extID, sessionState{Launcher: agyAgent, Cwd: filepath.Join(home, "custom-ext-guest"), RuntimeAssistant: true, Guest: []string{"agent_read"}})
 	n.state.revokeGuest(extID, "")
 	persistedMu.Lock()
 	wire1 := append([]byte(nil), persistedRaw...)
@@ -1341,17 +1301,8 @@ func TestGuestRuntimeGuardsRound8Regressions(t *testing.T) {
 
 	// P2-2: hasGuestRoomID still catches collision even when a non-guest sessionState record exists under roomUUID.
 	const roomUUID2 = "77777777-7777-7777-7777-777777777777"
-	n.state.put("agy-room-owner-2", sessionState{
-		Launcher:    agyAgent,
-		Cwd:         filepath.Join(home, ".persona", "guest-meeting", roomUUID2),
-		Guest:       []string{"meeting_say"},
-		GuestKind:   guestMeeting,
-		GuestRoomID: roomUUID2,
-	})
-	n.state.put(roomUUID2, sessionState{
-		Launcher: agyAgent,
-		Cwd:      filepath.Join(home, "non-guest-dir"),
-	})
+	n.state.put("agy-room-owner-2", sessionState{Launcher: agyAgent, Cwd: filepath.Join(home, ".persona", "guest-meeting", roomUUID2), Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: roomUUID2})
+	n.state.put(roomUUID2, sessionState{Launcher: agyAgent, Cwd: filepath.Join(home, "non-guest-dir")})
 	if isGuest, isRoom, _, tools, _ := n.guestSessionInfo(roomUUID2, ""); !isGuest || !isRoom || len(tools) != 0 {
 		t.Fatalf("guestSessionInfo(roomUUID2 with non-guest state) = (isGuest=%v, isRoom=%v, tools=%v), want (true, true, nil)", isGuest, isRoom, tools)
 	}
@@ -1873,13 +1824,7 @@ func TestGuestRuntimeGuardsRound11Regressions(t *testing.T) {
 	t.Run("P1-4 launcher and secret endpoints refuse guest and closed runtime workers", func(t *testing.T) {
 		n, _ := runtimeNode(t)
 		const guestID = "agy-r11-sock-guest"
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			Cwd:              filepath.Join(n.home, ".persona", "guest"),
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, Cwd: filepath.Join(n.home, ".persona", "guest")})
 		h := &runtimeConn{
 			serial:        1,
 			ready:         true,
@@ -2269,18 +2214,8 @@ func TestGuestRuntimeGuardsRound13Regressions(t *testing.T) {
 		const ownerID = "agy-r13-p1-1-owner"
 		ownerCwd := filepath.Join(n.home, ".persona", "assistant")
 		guestCwd := filepath.Join(n.home, ".persona", "guest")
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			Cwd:              guestCwd,
-		})
-		n.state.put(ownerID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Cwd:              ownerCwd,
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, Cwd: guestCwd})
+		n.state.put(ownerID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: ownerCwd})
 
 		// Spawn a real second descendant process so both os.Getpid() and child PID are live descendants of os.Getppid().
 		child := exec.Command("sleep", "30")
@@ -2444,14 +2379,7 @@ func TestGuestRuntimeGuardsRound13Regressions(t *testing.T) {
 		n.runtimeHost = nil
 		const guestID = "agy-r13-p1-3-existing"
 		guestCwd := filepath.Join(n.home, ".persona", "guest")
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-keep-alive",
-			Cwd:              guestCwd,
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-keep-alive", Cwd: guestCwd})
 		h := &runtimeConn{
 			serial:     1,
 			ready:      true,
@@ -2515,14 +2443,7 @@ func TestGuestRuntimeGuardsRound14Regressions(t *testing.T) {
 		n, _ := runtimeNode(t)
 		guestID := "agy-r14-room-1"
 		guestCwd := filepath.Join(n.home, ".persona", "guest-meeting", "r14-room-1")
-		n.state.put(guestID, sessionState{
-			Cwd:              guestCwd,
-			Launcher:         "runtime",
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-r14-1",
-		})
+		n.state.put(guestID, sessionState{Cwd: guestCwd, Launcher: "runtime", RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r14-1"})
 		n.runtimeHost.agy().mu.Lock()
 		n.runtimeHost.agy().instance = "inst-r14"
 		n.runtimeHost.agy().mu.Unlock()
@@ -2588,10 +2509,7 @@ func TestGuestRuntimeGuardsRound14Regressions(t *testing.T) {
 		}
 		// Non-runtime session ID must also be rejected on guest fallback.
 		claudeGuestID := "11111111-2222-3333-4444-555555555555"
-		n.state.put(claudeGuestID, sessionState{
-			Guest:     []string{"meeting_say"},
-			GuestKind: guestMeeting,
-		})
+		n.state.put(claudeGuestID, sessionState{Guest: []string{"meeting_say"}, GuestKind: guestMeeting})
 		if n.runtimeWorkerBoundToSession(h1, claudeGuestID) {
 			t.Fatal("runtimeWorkerBoundToSession matched non-runtime Claude guest UUID")
 		}
@@ -2626,14 +2544,7 @@ func TestGuestRuntimeGuardsRound14Regressions(t *testing.T) {
 		n.runtimes.known[roomID] = knownSession{runtime: h.hello.Runtime, at: time.Now()}
 		n.runtimes.mu.Unlock()
 
-		n.state.put(roomID, sessionState{
-			Cwd:              roomDir,
-			Launcher:         "runtime",
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-del-1",
-		})
+		n.state.put(roomID, sessionState{Cwd: roomDir, Launcher: "runtime", RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-del-1"})
 
 		delParams, _ := json.Marshal(map[string]string{"dir": roomRel, "session_id": roomID})
 		if _, err := n.assistantGuestDelete(delParams); err != nil {
@@ -2671,14 +2582,7 @@ func TestGuestRuntimeGuardsRound14Regressions(t *testing.T) {
 		n.runtimes.owner[escID] = h
 		n.runtimes.known[escID] = knownSession{runtime: h.hello.Runtime, at: time.Now()}
 		n.runtimes.mu.Unlock()
-		n.state.put(escID, sessionState{
-			Cwd:              escDir,
-			Launcher:         "runtime",
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-esc-1",
-		})
+		n.state.put(escID, sessionState{Cwd: escDir, Launcher: "runtime", RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-esc-1"})
 		// Mode escalation revokes guest in-process before sweep calls assistant.guest_delete.
 		n.state.revokeGuest(escID, guestMeeting)
 		escParams, _ := json.Marshal(map[string]string{"dir": escRel, "session_id": escID})
@@ -2702,14 +2606,7 @@ func TestGuestRuntimeGuardsRound15Regressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		guestID := "agy-r15-room-1"
-		n.state.put(guestID, sessionState{
-			Cwd:              roomDir,
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-r15-1",
-		})
+		n.state.put(guestID, sessionState{Cwd: roomDir, Launcher: agyAgent, RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r15-1"})
 
 		n.runtimeHost.agy().mu.Lock()
 		n.runtimeHost.agy().instance = "inst-r15-1"
@@ -2807,14 +2704,7 @@ func TestGuestRuntimeGuardsRound15Regressions(t *testing.T) {
 			t.Fatal(err)
 		}
 		guestID := "agy-r15-room-2"
-		n.state.put(guestID, sessionState{
-			Cwd:              roomDir,
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Guest:            []string{"meeting_say"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-r15-2",
-		})
+		n.state.put(guestID, sessionState{Cwd: roomDir, Launcher: agyAgent, RuntimeAssistant: true, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r15-2"})
 		var hubToolCalls int
 		fh.answer = func(method string, _ json.RawMessage) (any, error, bool) {
 			switch method {
@@ -2980,14 +2870,7 @@ func TestGuestRuntimeGuardsRound16Regressions(t *testing.T) {
 		const guestID = "agy-r16-p11-guest"
 		const roomUUID = "room-r16-p11"
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", roomUUID))
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Cwd:              roomDir,
-			Guest:            []string{"meeting_lines"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      roomUUID,
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_lines"}, GuestKind: guestMeeting, GuestRoomID: roomUUID})
 		hBuiltin := &runtimeConn{
 			serial: 1, ready: true, builtinAgy: true,
 			hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent, Instance: "inst-r16-p11"},
@@ -3130,14 +3013,7 @@ func TestGuestRuntimeGuardsRound16Regressions(t *testing.T) {
 		ownerCwd := filepath.Join(n.home, ".persona", "assistant")
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", "room-r16-p12"))
 		n.state.put(ownerID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: ownerCwd})
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Cwd:              roomDir,
-			Guest:            []string{"meeting_lines"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      "room-r16-p12",
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_lines"}, GuestKind: guestMeeting, GuestRoomID: "room-r16-p12"})
 
 		const rtPID, workerPID, childPID = 9100, 9101, 9102
 		parent := func(pid int) (int, error) {
@@ -3216,14 +3092,7 @@ func TestGuestRuntimeGuardsRound16Regressions(t *testing.T) {
 		const guestID = "agy-r16-p13-guest"
 		const roomUUID = "room-r16-p13-uuid"
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", roomUUID))
-		n.state.put(guestID, sessionState{
-			Launcher:         agyAgent,
-			RuntimeAssistant: true,
-			Cwd:              roomDir,
-			Guest:            []string{"meeting_lines"},
-			GuestKind:        guestMeeting,
-			GuestRoomID:      roomUUID,
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_lines"}, GuestKind: guestMeeting, GuestRoomID: roomUUID})
 		// Revoke the guest session (simulating mode escalation / delete / abort).
 		n.state.revokeGuestWithCwd(guestID, guestMeeting, roomDir)
 
@@ -3326,10 +3195,7 @@ func TestGuestRuntimeGuardsRound17Regressions(t *testing.T) {
 		ownerCwd := n.assistantDirOf("owner-r17")
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", "r17-p11"))
 		n.state.put(ownerID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: ownerCwd})
-		n.state.put(guestID, sessionState{
-			Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir,
-			Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r17-p11",
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r17-p11"})
 		parent := func(pid int) (int, error) {
 			switch pid {
 			case peerPIDVal:
@@ -3404,10 +3270,7 @@ func TestGuestRuntimeGuardsRound17Regressions(t *testing.T) {
 		n, _ := runtimeNode(t)
 		const guestID = "agy-r17-idle-guest"
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", "r17-p12"))
-		n.state.put(guestID, sessionState{
-			Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir,
-			Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r17-p12",
-		})
+		n.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_say"}, GuestKind: guestMeeting, GuestRoomID: "room-r17-p12"})
 		h := &runtimeConn{
 			serial: 1, ready: true, builtinAgy: true,
 			hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent, Instance: "inst-r17-p12"},
@@ -3460,10 +3323,7 @@ func TestGuestRuntimeGuardsRound17Regressions(t *testing.T) {
 		const claudeGuestUUID = "11111111-2222-3333-4444-555555555555"
 		const unattestedAgyID = "agy-r17-transcript-borrow"
 		roomDir := n.assistantDirOf(filepath.Join(".persona", "guest-meeting", "r17-p13"))
-		n.state.put(claudeGuestUUID, sessionState{
-			Launcher: "claude", Cwd: roomDir,
-			Guest: []string{"lark_agent_reply", "meeting_say"}, GuestKind: guestMeeting,
-		})
+		n.state.put(claudeGuestUUID, sessionState{Launcher: "claude", Cwd: roomDir, Guest: []string{"lark_agent_reply", "meeting_say"}, GuestKind: guestMeeting})
 		hBuiltin := &runtimeConn{
 			serial: 1, ready: true, builtinAgy: true,
 			hello: runtimeHello{Runtime: agyRuntimeID, Agent: agyAgent, Instance: "inst-r17-p13"},
@@ -3523,10 +3383,7 @@ func TestGuestRuntimeGuardsRound17Regressions(t *testing.T) {
 		const guestID = "agy-r17-p14-guest"
 		const roomUUID = "66666666-7777-8888-9999-aaaaaaaaaaaa"
 		roomDir := n1.assistantDirOf(filepath.Join(".persona", "guest-meeting", roomUUID))
-		n1.state.put(guestID, sessionState{
-			Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir,
-			Guest: []string{"meeting_lines"}, GuestKind: guestMeeting, GuestRoomID: roomUUID,
-		})
+		n1.state.put(guestID, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: roomDir, Guest: []string{"meeting_lines"}, GuestKind: guestMeeting, GuestRoomID: roomUUID})
 		n1.state.revokeGuestWithCwd(guestID, guestMeeting, roomDir)
 
 		pv, ok := persisted[guestID]
@@ -3633,10 +3490,7 @@ func TestGuestRuntimeGuardsRound18Regressions(t *testing.T) {
 		close(n.stateReady)
 
 		guestDir := n.assistantDirOf(filepath.Join(".persona", "guest", "ext-r18"))
-		n.state.put(sid, sessionState{
-			Launcher: agyAgent, RuntimeAssistant: true, Cwd: guestDir,
-			Guest: []string{"agent_read"}, GuestKind: "ext",
-		})
+		n.state.put(sid, sessionState{Launcher: agyAgent, RuntimeAssistant: true, Cwd: guestDir, Guest: []string{"agent_read"}, GuestKind: "ext"})
 		if n.agySessionSafeIdleCheck(h, row, false) {
 			t.Fatal("agySessionSafeIdleCheck returned true for guest session after state load")
 		}

@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"sort"
-	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	livealgo "github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 	minutesalgo "github.com/nwverse/persona/server/extensions/recording/minutesalgo"
@@ -45,19 +45,6 @@ func sortDueNewest(todo []dueItem) {
 	sort.SliceStable(todo, func(i, j int) bool {
 		return todo[i].m.StartedAt.After(todo[j].m.StartedAt)
 	})
-}
-
-// recordingEndTime mirrors recordingwire.RecordingEnd: EndedAt when later than
-// start+duration, else start+duration (at least a minute).
-func recordingEndTime(m *Meta) time.Time {
-	end := m.StartedAt.Add(time.Duration(m.Duration * float64(time.Second)))
-	if !m.EndedAt.IsZero() && m.EndedAt.After(end) {
-		end = m.EndedAt
-	}
-	if end.Before(m.StartedAt.Add(time.Minute)) {
-		end = m.StartedAt.Add(time.Minute)
-	}
-	return end
 }
 
 func calendarTitle(m *Meta) string {
@@ -98,48 +85,25 @@ func (s *Service) recordingTitle(m *Meta) string {
 	return calendarTitle(m)
 }
 
-// deriveName recomputes meta.name with the docwriter precedence.
-func deriveName(m *Meta, zone *time.Location) string {
-	switch {
-	case m.Renamed != "":
-		return m.Renamed
-	case m.Title != "":
-		if m.Calendar != nil && m.Calendar.Title == m.Title {
-			return calendarTitle(m)
-		}
-		return m.Title
-	case m.Kind == KindDay:
-		return "全天录音 " + m.Day
-	case calendarTitle(m) != "":
-		return calendarTitle(m)
-	case m.AITitle != "":
-		return m.AITitle
-	}
-	if m.Kind == KindDay {
-		return "全天录音 " + m.Day
-	}
-	return "录音 " + m.StartedAt.In(zone).Format("2006-01-02 15:04")
+// nameOf is what m is called now, by the rule and in the words of the writer of uploads.
+func (s *Service) nameOf(m *Meta) string {
+	return docwriter.RecordingName(m, s.zoneFor(m), s.owner().Language)
 }
 
 func (s *Service) promptOwner(m *Meta, lang string, photos *materialalgo.PhotoBook, arts *materialalgo.ArtifactBook) swprompt.Owner {
 	return swprompt.Owner{
-		Owner:        s.ownerNameOrDefault(),
-		Language:     languagePromptName(s.languageOf(m)),
-		Artifacts:    arts != nil && len(arts.Artifacts) > 0,
-		Online:       m.Device == "lark",
-		PersonaSpoke: false,
+		Owner:     s.ownerNameOrDefault(),
+		Language:  languagePromptName(s.languageOf(m)),
+		Artifacts: arts != nil && len(arts.Artifacts) > 0,
+		Online:    m.Device == "lark",
 	}
 }
 
-func minutesPeople(m *Meta) ([]string, bool) {
-	var people []string
-	if m.Calendar != nil {
-		people = append(people, m.Calendar.Attendees...)
-	}
-	if m.Meeting != nil && m.Meeting.Name != "" {
-		// The matched meeting reference is a name hint, not an attendee list.
-	}
-	return people, false
+// minutesPeople is who attended: the people the meeting platform says joined, else the calendar's attendees; joined
+// says which.
+func minutesPeople(st *docwriter.RecordingState) (people []string, joined bool) {
+	return minutesalgo.MinutesPeople(minutesalgo.PeopleInput{CaptureParticipants: st.Joined(),
+		HasCalendar: st.Meta.Calendar != nil, CalendarAttendees: calendarAttendees(st.Meta)})
 }
 
 func referenceSources(arts *materialalgo.ArtifactBook) []minutesalgo.ReferenceSource {
@@ -210,49 +174,6 @@ func keepTodosOnBuilt(built *minutesalgo.Minutes, old *minutesDoc) []string {
 }
 
 func livealgoTitleLine(s string) string { return livealgo.TitleLine(s) }
-
-// mergeMinutes runs the long-meeting merge call and the cover/join fallbacks.
-func (s *Service) mergeMinutes(
-	ctx context.Context,
-	owner swprompt.Owner,
-	meeting swprompt.MeetingInput,
-	collected []collectedPart,
-	start time.Time,
-	zone *time.Location,
-	m *Meta,
-) (minutesalgo.Answer, []minutesalgo.Line, error) {
-	build := func(each int) (swprompt.MinutesMergeInput, []minutesalgo.Line) {
-		merge := swprompt.MinutesMergeInput{Meeting: meeting}
-		merge.Meeting.Transcript = ""
-		var allRead []minutesalgo.Line
-		debateLimit := max(2, minutesMergeDebate/len(collected))
-		for idx, ca := range collected {
-			allRead = append(allRead, ca.lines...)
-			part := minutesalgo.NotesForMerge(idx+1, ca.answer, ca.lines, start, zone, each)
-			if len(part.Debates) > debateLimit {
-				part.Debates = part.Debates[:debateLimit]
-			}
-			merge.Parts = append(merge.Parts, mergePartToPrompt(part))
-		}
-		return merge, minutesalgo.NotedLines(allRead, mergePartsToAlgo(merge.Parts))
-	}
-	each := max(2, minutesMergeItems/len(collected))
-	mergeInput, mergedRead := build(each)
-	raw, err := s.completeJSON(ctx, PurposeMeetingMinutes, swprompt.MinutesMergeSystem(owner), swprompt.MinutesMergeUser(mergeInput), minutesMergeTokens)
-	if err != nil {
-		return minutesalgo.Answer{}, nil, err
-	}
-	merged, err := decodeMinutesAnswer(raw)
-	if err != nil {
-		return minutesalgo.Answer{}, nil, err
-	}
-	// Zero citations in the merge means unusable.
-	if at, _ := minutesalgo.TimesOf(mergedRead).Cited(merged); len(at) == 0 {
-		return minutesalgo.Answer{}, nil, minutesalgo.ErrMinutesUnusable
-	}
-	merged, mergedRead, _ = minutesalgo.CoverParts(merged, mergedRead, algoParts(collected))
-	return merged, mergedRead, nil
-}
 
 func mergePartToPrompt(p minutesalgo.MergePart) swprompt.MinutesPart {
 	out := swprompt.MinutesPart{Part: p.Part, From: p.From, To: p.To, Where: p.Where, Attendees: p.Attendees}
@@ -349,7 +270,7 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 	}
 	var updated minutesDoc
 	_, err = s.commit(ctx, "", func(attempt int) (kbdoc.Commit, error) {
-		_, curRev, exists, rerr := s.loadMeta(ctx, did)
+		cur, curRev, exists, rerr := s.loadMeta(ctx, did)
 		if rerr != nil {
 			return kbdoc.Commit{}, rerr
 		}
@@ -389,16 +310,21 @@ func (s *Service) SetMinutesTodos(ctx context.Context, id string, version int, t
 		if !changed {
 			return kbdoc.Commit{}, errMinutesTodosNoop
 		}
-		// Re-render is not needed for todo ids; commit the updated minutes doc
-		// against the current record revision.
+		// Re-render is not needed for todo ids. meta.json goes with the minutes:
+		// it moves the record's number, so that a change of the speakers that read
+		// them before is saved over them with the to-dos, not without.
 		docRaw, eerr := encodeDoc(&doc)
+		if eerr != nil {
+			return kbdoc.Commit{}, eerr
+		}
+		metaRaw, eerr := encodeMeta(cur)
 		if eerr != nil {
 			return kbdoc.Commit{}, eerr
 		}
 		return kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: curRev,
-			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMinutes, Content: docRaw}},
+			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMinutes, Content: docRaw}, {Kind: kbdoc.DocMeta, Content: metaRaw}},
 		}, nil
 	})
 	if err != nil && !errors.Is(err, errMinutesTodosNoop) {

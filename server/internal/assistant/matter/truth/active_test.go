@@ -80,3 +80,94 @@ func TestAgentLiveRejectsStoppedRows(t *testing.T) {
 		}
 	}
 }
+
+func TestStartupGraceActive(t *testing.T) {
+	base := time.Date(2026, 12, 26, 18, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name           string
+		createdAt, now time.Time
+		grace          time.Duration
+		hasAgents      bool
+		startErr       bool
+		hasReview      bool
+		want           bool
+	}{
+		{name: "fresh task within grace", createdAt: base, now: base.Add(15 * time.Second), grace: StartupGrace, want: true},
+		{name: "just before grace boundary", createdAt: base, now: base.Add(StartupGrace - time.Nanosecond), grace: StartupGrace, want: true},
+		{name: "at exact grace boundary", createdAt: base, now: base.Add(StartupGrace), grace: StartupGrace, want: false},
+		{name: "past grace", createdAt: base, now: base.Add(StartupGrace + time.Minute), grace: StartupGrace, want: false},
+		{name: "tiny clock skew", createdAt: base.Add(50 * time.Millisecond), now: base, grace: StartupGrace, want: true},
+		{name: "far future createdAt rejected", createdAt: base.Add(5 * time.Minute), now: base, grace: StartupGrace, want: false},
+		{name: "zero createdAt", createdAt: time.Time{}, now: base, grace: StartupGrace, want: false},
+		{name: "non-positive grace", createdAt: base, now: base.Add(time.Second), grace: 0, want: false},
+		{name: "linked agent gets no grace", createdAt: base, now: base.Add(10 * time.Second), grace: StartupGrace, hasAgents: true, want: false},
+		{name: "start error gets no grace", createdAt: base, now: base.Add(10 * time.Second), grace: StartupGrace, startErr: true, want: false},
+		{name: "post-launch supervision state gets no grace", createdAt: base, now: base.Add(10 * time.Second), grace: StartupGrace, hasReview: true, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := StartupGraceActive(tc.createdAt, tc.now, tc.grace, tc.hasAgents, tc.startErr, tc.hasReview)
+			if got != tc.want {
+				t.Fatalf("StartupGraceActive = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReviewActive(t *testing.T) {
+	now := time.Date(2026, 12, 26, 18, 0, 0, 0, time.UTC)
+	settle, rework := 10*time.Minute, 30*time.Minute
+	if !ReviewActive(true, false, false, false, "", time.Time{}, time.Time{}, now, settle, rework) {
+		t.Fatal("autoReview must stay active")
+	}
+	if !ReviewActive(false, true, false, false, "", time.Time{}, time.Time{}, now, settle, rework) {
+		t.Fatal("waitActive must stay active")
+	}
+	if !ReviewActive(false, false, true, false, "", time.Time{}, time.Time{}, now, settle, rework) {
+		t.Fatal("decidedParkUntold must stay active")
+	}
+	if !ReviewActive(false, false, false, true, "", time.Time{}, time.Time{}, now, settle, rework) {
+		t.Fatal("legacyPriorityOpen must stay active")
+	}
+	if !ReviewActive(false, false, false, false, "pending_review", now.Add(-5*time.Minute), time.Time{}, now, settle, rework) {
+		t.Fatal("pending_review inside settle must stay active")
+	}
+	if ReviewActive(false, false, false, false, "pending_review", now.Add(-10*time.Minute), time.Time{}, now, settle, rework) {
+		t.Fatal("pending_review at settle boundary must not stay active")
+	}
+	if !ReviewActive(false, false, false, false, "rework", time.Time{}, now.Add(-15*time.Minute), now, settle, rework) {
+		t.Fatal("rework inside grace must stay active")
+	}
+	if ReviewActive(false, false, false, false, "rework", time.Time{}, now.Add(-30*time.Minute), now, settle, rework) {
+		t.Fatal("rework at grace boundary must not stay active")
+	}
+	if ReviewActive(false, false, false, false, "", time.Time{}, now, now, settle, rework) {
+		t.Fatal("empty state with no flags must not stay active")
+	}
+}
+
+func TestQueuedLaunchActive(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		key     string
+		skipped bool
+		taskErr string
+		want    bool
+	}{
+		{name: "pending placement", key: "pending_placement", want: true},
+		{name: "workspace queue", key: "workspace_busy", want: true},
+		{name: "admission retry", key: "admission_load", want: true},
+		{name: "reconnect wait", key: "reconnect", want: true},
+		{name: "empty key", key: "", want: true},
+		{name: "todo blockers deferred to dependency logic", key: "todo_blockers", want: false},
+		{name: "request prerequisites deferred to dependency logic", key: "request_prerequisites", want: false},
+		{name: "workflow budget pause", key: "workflow_budget_paused", want: false},
+		{name: "skipped task", key: "pending_placement", skipped: true, want: false},
+		{name: "errored task", key: "pending_placement", taskErr: "failed", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := QueuedLaunchActive(tc.key, tc.skipped, tc.taskErr); got != tc.want {
+				t.Fatalf("QueuedLaunchActive(%q, %v, %q) = %v, want %v", tc.key, tc.skipped, tc.taskErr, got, tc.want)
+			}
+		})
+	}
+}

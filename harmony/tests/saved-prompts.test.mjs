@@ -304,7 +304,7 @@ test('SavedPromptsStore fallback and draft insertion', async t => {
 
   registerHooks({
     resolve(spec, ctx, next) {
-      if (spec.startsWith('.') && ['/SavedPromptPlacements.ts', '/UIPlacementProjection.ts'].some(
+      if (spec.startsWith('.') && ['/SavedPromptPlacements.ts', '/UIPlacementProjection.ts', '/UIPlacementResolve.ts'].some(
         path => ctx.parentURL?.endsWith(path))) {
         return resolveArkTSImport(spec, ctx.parentURL);
       }

@@ -3,10 +3,21 @@ import {
   computeParallelGroupProgress,
   computeRolePipelineProgress,
   projectRolePipelineRowDetail,
+  rolePipelineAttentionLine,
+  rolePipelineCanCancel,
+  rolePipelineCanResume,
+  rolePipelinePrimaryReason,
+  rolePipelineRecoveryActionAfterConfirmation,
   rolePipelineReceiptVerdictKey,
-  rolePipelineStopState
+  rolePipelineRecoveryLabelKey,
+  rolePipelineResumeLabelKey,
+  rolePipelineStateLabelKey,
+  rolePipelineStoppedStateFromSummary,
+  rolePipelineSuggestedActions,
+  rolePipelineTechnicalDetail
 } from '../core/TasksKernel';
 import type {
+  RolePipelineAttentionLineView,
   RolePipelineAttempt,
   RolePipelineDocument,
   RolePipelineRework,
@@ -20,6 +31,7 @@ import type { PersonaStatusTone } from '../design/NormalizedPrimitives';
 import { PhoneStyle } from '../design/PhoneStyle';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
+import { Haptics } from '../platform/Haptics';
 import { Disclosure } from './Disclosure';
 
 @ComponentV2
@@ -28,12 +40,17 @@ export struct RolePipelineWorkflowCard {
   @Param summary: RolePipelineSummaryView | undefined = undefined;
   @Param taskRawPhase: string = '';
   @Param compact: boolean = true;
+  @Event onRecover: (action: string) => void = () => {};
+  @Event onCancel: () => void = () => {};
+  @Event onResume: () => void = () => {};
   @Local private selectedRowKey: string | undefined = undefined;
   @Local private receiptsExpanded: boolean = false;
+  @Local private detailsExpanded: boolean = false;
 
   @Monitor('pipeline')
   onPipelineChanged(): void {
     this.receiptsExpanded = false;
+    this.detailsExpanded = false;
   }
 
   private pillTone(tone: string): PersonaStatusTone {
@@ -45,8 +62,70 @@ export struct RolePipelineWorkflowCard {
   }
 
   private rowList(): RolePipelineWorkflowRow[] {
-    const stop = rolePipelineStopState(this.pipeline.state, this.taskRawPhase);
-    return buildRolePipelineWorkflowRows(this.pipeline, this.summary, stop);
+    const stop = rolePipelineStoppedStateFromSummary(this.summary, this.taskRawPhase);
+    const effective = this.summary && this.summary.effective_state
+      ? this.summary.effective_state
+      : this.pipeline.state;
+    return buildRolePipelineWorkflowRows(this.pipeline, this.summary, stop, effective);
+  }
+
+  private attention(): RolePipelineAttentionLineView | undefined {
+    if (!this.summary) return undefined;
+    return rolePipelineAttentionLine(this.summary, rolePipelineStoppedStateFromSummary(this.summary, this.taskRawPhase));
+  }
+
+  private attentionText(): string {
+    const line = this.attention();
+    if (!line || !line.show) return '';
+    const parts: string[] = [];
+    if (line.wordKey) parts.push(tr(line.wordKey));
+    if (line.handlerKey) {
+      const handler = tr(line.handlerKey).replace('{role}', line.handlerRole);
+      parts.push(line.retryKey
+        ? handler + ' · ' + tr(line.retryKey).replace('{count}', String(line.retryCount)).replace('{max}', String(line.retryMax))
+        : handler);
+    }
+    return parts.join(' · ');
+  }
+
+  private primaryReason(): string {
+    const reason = rolePipelinePrimaryReason(this.summary);
+    if (reason) return reason;
+    if (!this.summary) return '';
+    const stop = rolePipelineStoppedStateFromSummary(this.summary, this.taskRawPhase);
+    const key = rolePipelineStateLabelKey(this.summary, stop);
+    return key === 'workflow_stage_unknown' ? '' : tr(key);
+  }
+
+  private recover(action: string): void {
+    Haptics.tap();
+    if (!rolePipelineRecoveryActionAfterConfirmation(action, false)) {
+      this.getUIContext().showAlertDialog({
+        title: tr('role_pipeline_recovery_skip_title'),
+        message: tr('role_pipeline_recovery_skip_message'),
+        primaryButton: { value: tr('cancel'), action: () => {} },
+        secondaryButton: {
+          value: tr('role_pipeline_recovery_skip_confirm'),
+          fontColor: Colors.danger,
+          action: () => {
+            const confirmed = rolePipelineRecoveryActionAfterConfirmation(action, true);
+            if (confirmed) this.onRecover(confirmed);
+          }
+        }
+      });
+      return;
+    }
+    this.onRecover(action);
+  }
+
+  private cancel(): void {
+    Haptics.tap();
+    this.onCancel();
+  }
+
+  private retry(): void {
+    Haptics.tap();
+    this.onResume();
   }
 
   private chosenRow(list: readonly RolePipelineWorkflowRow[]): RolePipelineWorkflowRow | undefined {
@@ -176,6 +255,39 @@ export struct RolePipelineWorkflowCard {
             .fontColor(Colors.secondary)
         }
       }.width('100%').alignItems(VerticalAlign.Center)
+
+      if (this.attentionText()) {
+        Row({ space: Tokens.spaceXs }) {
+          Text(this.attentionText())
+            .fontSize(Tokens.typeSize('caption', this.compact))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.attention() && this.attention()!.attention === 'owner_action_required' ? Colors.needs : Colors.secondary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1)
+          if (this.attention() && this.attention()!.total > 0) {
+            Text(String(this.attention()!.step) + '/' + String(this.attention()!.total))
+              .fontSize(Tokens.typeSize('caption', this.compact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontFeature(Tokens.tabularNumerals)
+              .fontColor(Colors.secondary)
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+          .id('core_tasks.workflow.attention')
+      }
+
+      if (this.primaryReason()) {
+        Text(this.primaryReason())
+          .fontSize(Tokens.typeSize('secondary', this.compact))
+          .minFontScale(Tokens.typeMinScale('secondary'))
+          .maxFontScale(Tokens.typeMaxScale('secondary'))
+          .fontColor(Colors.ink)
+          .width('100%')
+          .id('core_tasks.workflow.reason')
+      }
 
       ForEach(this.rowList(), (row: RolePipelineWorkflowRow) => {
         Column({ space: Tokens.spaceXs }) {
@@ -319,6 +431,96 @@ export struct RolePipelineWorkflowCard {
         .padding({ left: row.seat ? Tokens.spaceM : 0 })
         .alignItems(HorizontalAlign.Start)
       }, (row: RolePipelineWorkflowRow) => row.rowKey + '|' + row.statusKey)
+
+      if (this.summary && rolePipelineTechnicalDetail(this.summary)) {
+        Column({ space: Tokens.spaceXs }) {
+          Disclosure({
+            open: this.detailsExpanded,
+            label: tr('role_pipeline_technical_details'),
+            fullWidth: true,
+            compact: this.compact,
+            viewId: 'core_tasks.workflow.technical.toggle',
+            onToggle: () => { this.detailsExpanded = !this.detailsExpanded; }
+          })
+          if (this.detailsExpanded) {
+            Text(rolePipelineTechnicalDetail(this.summary))
+              .fontSize(Tokens.typeSize('caption', this.compact))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(Colors.secondary)
+              .wordBreak(WordBreak.BREAK_ALL)
+              .copyOption(CopyOptions.LocalDevice)
+              .width('100%')
+              .padding(Tokens.spaceS)
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .id('core_tasks.workflow.technical.detail')
+          }
+        }.width('100%').alignItems(HorizontalAlign.Start)
+      }
+
+      if (this.summary && rolePipelineSuggestedActions(this.summary).length > 0) {
+        Column({ space: Tokens.spaceXs }) {
+          Text(tr('role_pipeline_recovery_title'))
+            .fontSize(Tokens.typeSize('caption', this.compact))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontWeight(FontWeight.Medium)
+            .fontColor(Colors.secondary)
+            .width('100%')
+          Row({ space: Tokens.spaceXs }) {
+            ForEach(rolePipelineSuggestedActions(this.summary), (action: string) => {
+              Button({ type: ButtonType.Capsule }) {
+                Text(tr(rolePipelineRecoveryLabelKey(action)))
+                  .fontSize(Tokens.typeSize('caption', this.compact))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(Colors.ink)
+                  .maxLines(1)
+              }
+              .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+              .backgroundColor(Colors.control)
+              .id('core_tasks.workflow.recover.' + action)
+              .onClick(() => { this.recover(action); })
+            }, (action: string) => action)
+          }.width('100%').alignItems(VerticalAlign.Center)
+        }.width('100%').alignItems(HorizontalAlign.Start)
+          .id('core_tasks.workflow.recovery')
+      }
+
+      if (this.summary && (rolePipelineCanCancel(this.summary) || rolePipelineCanResume(this.summary))) {
+        Row({ space: Tokens.spaceXs }) {
+          if (rolePipelineCanCancel(this.summary)) {
+            Button({ type: ButtonType.Capsule }) {
+              Text(tr('cancel'))
+                .fontSize(Tokens.typeSize('caption', this.compact))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+            }
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .backgroundColor(Colors.control)
+            .id('core_tasks.workflow.cancel')
+            .onClick(() => { this.cancel(); })
+          }
+          if (rolePipelineCanResume(this.summary) && this.summary) {
+            Button({ type: ButtonType.Capsule }) {
+              Text(tr(rolePipelineResumeLabelKey(this.summary)))
+                .fontSize(Tokens.typeSize('caption', this.compact))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.ink)
+                .maxLines(1)
+            }
+            .padding({ left: Tokens.spaceM, right: Tokens.spaceM })
+            .backgroundColor(Colors.control)
+            .id('core_tasks.workflow.resume')
+            .onClick(() => { this.retry(); })
+          }
+        }.width('100%').alignItems(VerticalAlign.Center)
+      }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)

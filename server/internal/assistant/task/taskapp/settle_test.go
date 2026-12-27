@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -751,6 +752,34 @@ func TestDistinctActiveAgentCount(t *testing.T) {
 	}
 	if got := DistinctSessionCount(sessions); got != 2 {
 		t.Fatalf("DistinctSessionCount = %d, want 2", got)
+	}
+}
+
+func TestDeferredStartPreservesNewSettleTimer(t *testing.T) {
+	var timers SettleTimers[string]
+	defer timers.Stop()
+	start := time.Now()
+	arm := func(end time.Time) {
+		timers.Arm(t.Context(), "agent", end, end.Add(time.Hour), time.Hour, nil, func(context.Context, string) {
+			t.Error("unexpected settle callback")
+		})
+	}
+	arm(start.Add(-time.Second))
+	timers.CancelBefore("agent", start)
+	if _, _, _, ok := timers.Lookup("agent"); ok {
+		t.Fatal("the previous turn's timer survived a new start")
+	}
+	// A deferred start has just seen an empty slot. Its turn ends before it can cancel.
+	for _, end := range []time.Time{start, start.Add(time.Second)} {
+		arm(end)
+		timers.CancelBefore("agent", start)
+		if _, got, _, ok := timers.Lookup("agent"); !ok || !got.Equal(end) {
+			t.Fatalf("lost the settle timer for the turn ending at %v", end)
+		}
+	}
+	timers.Cancel("agent")
+	if _, _, _, ok := timers.Lookup("agent"); ok {
+		t.Fatal("unconditional cancellation left a pending timer")
 	}
 }
 

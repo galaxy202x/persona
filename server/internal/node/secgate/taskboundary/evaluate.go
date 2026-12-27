@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -199,11 +200,18 @@ func extractShellCommand(raw json.RawMessage) (string, bool) {
 	if json.Unmarshal(raw, &fields) != nil {
 		return "", false
 	}
-	for _, key := range []string{"command", "cmd", "CommandLine", "script"} {
+	for _, key := range []string{"command", "cmd", "CommandLine", "command_line", "commandLine", "script"} {
 		if val, ok := fields[key]; ok {
 			var s string
 			if json.Unmarshal(val, &s) == nil && strings.TrimSpace(s) != "" {
 				return s, true
+			}
+			var argv []string
+			if json.Unmarshal(val, &argv) == nil && len(argv) == 3 && (argv[1] == "-c" || argv[1] == "-lc") && strings.TrimSpace(argv[2]) != "" {
+				switch path.Base(argv[0]) {
+				case "sh", "bash", "zsh":
+					return argv[2], true
+				}
 			}
 		}
 	}
@@ -249,34 +257,32 @@ func resolveConfiguredRoots(roots []string, home, sessionCwd string) ([]string, 
 	if len(roots) == 0 {
 		return nil, false
 	}
-	resolved := make([]string, 0, len(roots))
+	canonical := make([]string, 0, len(roots))
 	for _, root := range roots {
+		var entry string
 		switch {
 		case filepath.IsAbs(root) || strings.HasPrefix(root, "~/"):
-			resolved = append(resolved, root)
+			entry = root
 		default:
 			if !filepath.IsAbs(sessionCwd) {
 				return nil, false
 			}
 			if root == "." {
-				resolved = append(resolved, sessionCwd)
+				entry = sessionCwd
 			} else {
-				resolved = append(resolved, filepath.Join(sessionCwd, filepath.FromSlash(root)))
+				entry = filepath.Join(sessionCwd, filepath.FromSlash(root))
 			}
 		}
+		resolved := writeboundary.CanonicalRoots(home, []string{entry})
+		if len(resolved) != 1 {
+			// Fail closed if any individual configured root cannot be canonicalized to a valid directory.
+			return nil, false
+		}
+		if !slices.Contains(canonical, resolved[0]) {
+			canonical = append(canonical, resolved[0])
+		}
 	}
-	canonical := writeboundary.CanonicalRoots(home, resolved)
-	if len(canonical) == 0 || len(canonical) < len(uniqueStrings(resolved)) {
-		// Fail closed if any configured root could not be canonicalized to a valid directory.
-		return nil, false
-	}
-	return resolved, true
-}
-
-func uniqueStrings(in []string) []string {
-	cp := slices.Clone(in)
-	slices.Sort(cp)
-	return slices.Compact(cp)
+	return canonical, len(canonical) > 0
 }
 
 func checkWritableRoots(
@@ -376,7 +382,7 @@ func collectToolPaths(input map[string]json.RawMessage, paths *[]string, depth i
 		return false
 	}
 	for _, field := range []string{
-		"file_path", "filePath", "path", "notebook_path", "notebookPath",
+		"file_path", "filePath", "FilePath", "path", "Path", "notebook_path", "notebookPath", "NotebookPath",
 		"absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile",
 		"destination", "dest", "to", "source", "from",
 	} {

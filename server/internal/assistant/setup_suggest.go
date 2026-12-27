@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/deeplink"
@@ -220,7 +221,7 @@ func setupCount(ctx context.Context, ev setupEvidence, since, now time.Time) map
 		}
 	}
 	for card, rows := range answers {
-		if len(rows) == 1 && in(rows[0].CreatedAt) && ruleSameAnswer(rows[0].Choice, passed[card].recommend) {
+		if len(rows) == 1 && in(rows[0].CreatedAt) && cardpolicy.RuleSameAnswer(rows[0].Choice, passed[card].recommend) {
 			add(setupDelegate, 0)
 		}
 	}
@@ -384,7 +385,7 @@ func (s *Service) setupRead(ctx context.Context, now time.Time) (setupEvidence, 
 		}
 		return s.ruleTodoScope(ctx, t, seen)
 	}
-	ev.health = availability.MemoizeConversationFlag(func(conversation string) bool { return s.selfPolicy(ctx, conversation).ConfirmOutbound })
+	ev.health = availability.MemoizeConversationFlag(func(conversation string) bool { return s.selfPolicy(ctx, conversation).ConfirmsOutbound() })
 	return ev, nil
 }
 

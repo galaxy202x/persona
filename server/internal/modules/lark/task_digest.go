@@ -429,7 +429,7 @@ func (c *keyedCoalescer[E]) retryUnposted(key string, windowOpened time.Time, ge
 	}
 }
 
-// armFlush schedules a debounced trailing summary for messageID. Host.PostLater has no cancel handle,
+// armFlush schedules a debounced trailing summary for messageID. Start.PostLater has no cancel handle,
 // so each arm increments flushGen and superseded callbacks exit as no-ops. Caller must hold w.postMu.
 func (c *keyedCoalescer[E]) armFlush(w *digestWindowState[E], windowOpened time.Time, messageID string) {
 	if messageID == "" {

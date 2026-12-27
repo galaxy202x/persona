@@ -117,6 +117,43 @@ describe("readPptx", () => {
     expect(d.slides[0].shapes[0].image).toMatch(/^data:image\/png;base64,/);
     expect(d.slides[0].notes).toBe("Speaker note");
   });
+
+  it("resolves each slide master's own theme without locking to the default scheme after an unthemed slide", async () => {
+    const z = new JSZip();
+    z.file(
+      "ppt/presentation.xml",
+      `<p:presentation ${NS}><p:sldIdLst><p:sldId id="256" r:id="rId1"/><p:sldId id="257" r:id="rId2"/><p:sldId id="258" r:id="rId3"/></p:sldIdLst></p:presentation>`,
+    );
+    z.file(
+      "ppt/_rels/presentation.xml.rels",
+      rels([["rId1", "slide", "slides/slide1.xml"], ["rId2", "slide", "slides/slide2.xml"], ["rId3", "slide", "slides/slide3.xml"]]),
+    );
+    const accentSlide = `<p:sld ${NS}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="box"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></p:spPr></p:sp></p:spTree></p:cSld></p:sld>`;
+    const emptyLayout = `<p:sldLayout ${NS}><p:cSld><p:spTree/></p:cSld></p:sldLayout>`;
+    const emptyMaster = `<p:sldMaster ${NS}><p:cSld><p:spTree/></p:cSld></p:sldMaster>`;
+    const themeWith = (accent1: string) =>
+      `<a:theme ${NS}><a:themeElements><a:clrScheme name="t"><a:accent1><a:srgbClr val="${accent1}"/></a:accent1></a:clrScheme></a:themeElements></a:theme>`;
+
+    // Slide 1 has no layout/master; Slide 2 uses master1/theme1; Slide 3 uses master2/theme2.
+    z.file("ppt/slides/slide1.xml", accentSlide);
+    z.file("ppt/slides/slide2.xml", accentSlide);
+    z.file("ppt/slides/slide3.xml", accentSlide);
+    z.file("ppt/slides/_rels/slide2.xml.rels", rels([["rId1", "slideLayout", "../slideLayouts/slideLayout1.xml"]]));
+    z.file("ppt/slides/_rels/slide3.xml.rels", rels([["rId1", "slideLayout", "../slideLayouts/slideLayout2.xml"]]));
+    z.file("ppt/slideLayouts/slideLayout1.xml", emptyLayout);
+    z.file("ppt/slideLayouts/slideLayout2.xml", emptyLayout);
+    z.file("ppt/slideLayouts/_rels/slideLayout1.xml.rels", rels([["rId1", "slideMaster", "../slideMasters/slideMaster1.xml"]]));
+    z.file("ppt/slideLayouts/_rels/slideLayout2.xml.rels", rels([["rId1", "slideMaster", "../slideMasters/slideMaster2.xml"]]));
+    z.file("ppt/slideMasters/slideMaster1.xml", emptyMaster);
+    z.file("ppt/slideMasters/slideMaster2.xml", emptyMaster);
+    z.file("ppt/slideMasters/_rels/slideMaster1.xml.rels", rels([["rId1", "theme", "../theme/theme1.xml"]]));
+    z.file("ppt/slideMasters/_rels/slideMaster2.xml.rels", rels([["rId1", "theme", "../theme/theme2.xml"]]));
+    z.file("ppt/theme/theme1.xml", themeWith("11AA22"));
+    z.file("ppt/theme/theme2.xml", themeWith("CC3344"));
+
+    const d = await readPptx(await new JSZip().loadAsync(await z.generateAsync({ type: "uint8array" })), parse);
+    expect(d.slides.map((s) => s.shapes[0].fill)).toEqual(["#4472c4", "#11aa22", "#cc3344"]);
+  });
 });
 
 describe("helpers", () => {
@@ -134,6 +171,16 @@ describe("helpers", () => {
     expect(colorOf(el(`<a:srgbClr val="FF0000"><a:shade val="50000"/></a:srgbClr>`), {})).toBe("#800000");
     expect(colorOf(el(`<a:schemeClr val="bg1"/>`), { lt1: "#fafafa" })).toBe("#fafafa");
     expect(colorOf(el(`<a:srgbClr val="not-hex"/>`), {})).toBeUndefined();
+  });
+
+  it("clamps HSL lightness and intermediate channels across chained lumMod/lumOff modifiers", () => {
+    const el = (xml: string) => parse(`<f xmlns:a="a">${xml}</f>`).documentElement;
+    // lumMod pushing l > 1 must clamp to white before shade (50% gray, not cyan).
+    expect(colorOf(el(`<a:srgbClr val="FF8080"><a:lumMod val="200000"/><a:shade val="50000"/></a:srgbClr>`), {})).toBe("#808080");
+    // Negative lumOff pushing l < 0 must clamp to black before tint (50% gray, not teal).
+    expect(colorOf(el(`<a:srgbClr val="FF0000"><a:lumOff val="-80000"/><a:tint val="50000"/></a:srgbClr>`), {})).toBe("#808080");
+    // Standard negative lumOff darkens cleanly.
+    expect(colorOf(el(`<a:srgbClr val="808080"><a:lumOff val="-20000"/></a:srgbClr>`), {})).toBe("#4d4d4d");
   });
 });
 
@@ -191,5 +238,67 @@ describe("charts", () => {
     const emptyBar = chartSVG({ kind: "bar", cats: [], series: [{ name: "S1", values: [], color: "#1f6feb" }] }, 300, 200);
     expect(emptyBar).not.toContain("NaN");
     expect(emptyBar).not.toContain("Infinity");
+  });
+
+  it("reads cell-linked strRef chart titles instead of dropping or overwriting them", () => {
+    const multi = readChart(
+      chartDoc(
+        `<c:barChart><c:barDir val="col"/>${ser("S1", ["Q1"], [10])}${ser("S2", ["Q1"], [20])}</c:barChart>`,
+        `<c:title><c:tx>${strs(["Quarterly Revenue"])}</c:tx></c:title>`,
+      ),
+      scheme,
+    )!;
+    expect(multi.title).toBe("Quarterly Revenue");
+
+    const single = readChart(
+      chartDoc(
+        `<c:barChart><c:barDir val="col"/>${ser("Series A", ["Q1"], [10])}</c:barChart>`,
+        `<c:title><c:tx>${strs(["Linked Title"])}</c:tx></c:title>`,
+      ),
+      scheme,
+    )!;
+    expect(single.title).toBe("Linked Title");
+  });
+
+  it("stacks negative values below zero in stacked column and bar charts", () => {
+    const stackedCol = {
+      kind: "col" as const,
+      stacked: true,
+      cats: ["Q1", "Q2"],
+      series: [
+        { name: "Gain", values: [60, -20], color: "#1f6feb" },
+        { name: "Adj", values: [40, -30], color: "#c00000" },
+      ],
+    };
+    const colSvg = chartSVG(stackedCol, 400, 300);
+    // Axis must include negative tick labels below 0 for the -50 negative stack.
+    expect(colSvg).toMatch(/>-\d+</);
+    // Extract the 4 data rects (skip the 2 legend swatches which have rx="2").
+    const colRects = [...colSvg.matchAll(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" fill="([^"]+)"\/>/g)].map((m) => ({
+      x: Number(m[1]),
+      y: Number(m[2]),
+      w: Number(m[3]),
+      h: Number(m[4]),
+      fill: m[5],
+    }));
+    expect(colRects).toHaveLength(4);
+    const [q1Pos1, q1Pos2, q2Neg1, q2Neg2] = colRects;
+    expect(q1Pos1.h).toBeGreaterThan(0);
+    expect(q1Pos2.h).toBeGreaterThan(0);
+    expect(q2Neg1.h).toBeGreaterThan(0);
+    expect(q2Neg2.h).toBeGreaterThan(0);
+    // Negative bars in Q2 sit below positive bars in Q1 and stack downward without overlapping.
+    expect(q2Neg1.y).toBeGreaterThanOrEqual(q1Pos1.y + q1Pos1.h - 0.5);
+    expect(q2Neg2.y).toBeGreaterThanOrEqual(q2Neg1.y + q2Neg1.h - 0.5);
+
+    const barSvg = chartSVG({ ...stackedCol, kind: "bar" }, 400, 300);
+    const barRects = [...barSvg.matchAll(/<rect x="([^"]+)" y="([^"]+)" width="([^"]+)" height="([^"]+)" fill="([^"]+)"\/>/g)].map((m) => ({
+      x: Number(m[1]),
+      w: Number(m[3]),
+    }));
+    expect(barRects).toHaveLength(4);
+    expect(barRects[2].w).toBeGreaterThan(0);
+    expect(barRects[3].w).toBeGreaterThan(0);
+    expect(barRects[3].x + barRects[3].w).toBeLessThanOrEqual(barRects[2].x + 0.5);
   });
 });

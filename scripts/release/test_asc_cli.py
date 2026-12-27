@@ -82,6 +82,12 @@ class AscCliTests(unittest.TestCase):
         self.key.chmod(0o644)
         self.assertIn("chmod 600", self.run_cli("check").stdout)
 
+    def test_check_rejects_directory_as_asc_bin(self):
+        self.write_config(key_id="KEY1234", issuer_id="i", key_path=str(self.key))
+        result = self.run_cli("check", ASC_BIN=str(self.tmp))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not an executable file", result.stderr)
+
     def test_runs_asc_with_the_config_key_and_telemetry_off(self):
         self.write_config(key_id="KEY1234", issuer_id="issuer", key_path=str(self.key), app_id="123456")
         result = self.run_cli("builds", "list", "--output", "table", ASC_BIN=str(self.fake),
@@ -146,6 +152,18 @@ class InstallTests(unittest.TestCase):
                          f"{asc_cli.RELEASES}/{asc_cli.VERSION}/asc_{asc_cli.VERSION}_macOS_arm64")
         self.assertTrue(os.access(path, os.X_OK))
         self.assertIn(os.path.join("persona", "asc", asc_cli.VERSION), path)
+
+    def test_failed_install_cleans_up_temp_file(self):
+        data = b"asc build"
+        pins = {"macOS_arm64": hashlib.sha256(data).hexdigest()}
+        with mock.patch.object(asc_cli, "fetch", return_value=data), \
+                mock.patch.object(asc_cli, "target", return_value="macOS_arm64"), \
+                mock.patch.object(asc_cli, "SHA256", pins), \
+                mock.patch.object(asc_cli.os, "replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                asc_cli.install()
+        target_dir = os.path.dirname(asc_cli.cached())
+        self.assertEqual(os.listdir(target_dir), [])
 
 
 if __name__ == "__main__":

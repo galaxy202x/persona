@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
@@ -29,26 +30,17 @@ func (s *Service) escalateStaleSupervisorRelays(ctx context.Context, now time.Ti
 		return
 	}
 	var stale []staleSupervisorRelay
-	for to, queue := range b.st.Queue {
-		if to == here.Main || to == here.BackgroundSupervisor || b.draining[to] || b.replacingLocked(to) {
-			continue
-		}
-		for _, msg := range queue {
-			if msg.Tool != superviseTool || msg.Withdrawn || !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() || msg.Looks != 0 || !msg.LookAfter.IsZero() || msg.Due.After(now) || !b.doubted[relayMsgID(to, msg)].IsZero() {
-				continue
-			}
-			signals, structured := decodeDigestSignals(msg.Signals)
-			if !structured || len(signals) == 0 || !slices.ContainsFunc(signals, func(g superviseSignal) bool { return g.waitsOnDecision() }) {
+	for msg, signals := range b.queuedSupervision() {
+		if to := msg.to; to != here.Main && to != here.BackgroundSupervisor && !b.draining[to] && !b.replacingLocked(to) {
+			if msg.Withdrawn || !msg.TriedAt.IsZero() || !msg.DoubtedAt.IsZero() || msg.Looks != 0 || !msg.LookAfter.IsZero() || msg.Due.After(now) || !b.doubted[relayMsgID(to, msg.relayMsg)].IsZero() ||
+				!slices.ContainsFunc(signals, func(g superviseSignal) bool { return g.waitsOnDecision() }) {
 				continue // informational-only messages never become a new decision for main
 			}
-			queuedAt := msg.QueuedAt
-			if queuedAt.IsZero() {
-				queuedAt = msg.At // queues written before QueuedAt was persisted still have their original timestamp
-			}
+			queuedAt := cmp.Or(msg.QueuedAt, msg.At) // queues written before QueuedAt was persisted still have their original timestamp
 			if queuedAt.IsZero() || now.Sub(queuedAt) < supervisorRelayEscalateAfter {
 				continue
 			}
-			stale = append(stale, staleSupervisorRelay{to: to, msg: msg})
+			stale = append(stale, staleSupervisorRelay{to: to, msg: msg.relayMsg})
 		}
 	}
 	b.mu.Unlock()

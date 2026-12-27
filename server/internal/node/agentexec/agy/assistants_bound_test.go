@@ -68,3 +68,15 @@ func TestBoundQuietAgyAssistants(t *testing.T) {
 		}
 	}
 }
+
+func TestQuietAssistantRowAndBoundNilGuards(t *testing.T) {
+	if agy.QuietAssistantRow(nil) {
+		t.Fatal("QuietAssistantRow(nil) = true, want false")
+	}
+	now := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	rows := []proto.Session{{SessionID: "agy-1", Agent: "agy", Status: proto.StatusIdle, UpdatedAt: now.Add(-48 * time.Hour)}}
+	got := agy.BoundQuietAssistants(rows, now, "agy", time.Hour, 0, nil, nil)
+	if len(got) != 1 || got[0].SessionID != "agy-1" {
+		t.Fatalf("BoundQuietAssistants with nil isEligible = %+v, want unchanged", got)
+	}
+}

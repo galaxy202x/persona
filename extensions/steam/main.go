@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"net/http"
 	"os"
 	"slices"
@@ -16,7 +17,6 @@ import (
 
 const (
 	extensionID = "steam"
-	version     = "0.3.43"
 	summaryID   = "steam-summary"
 )
 
@@ -24,6 +24,17 @@ const (
 var authorManifest []byte
 
 var manifest = pluginkit.PackagedManifest(authorManifest)
+
+// version is the embedded manifest's: an automatic patch release changes only that file.
+var version = func() string {
+	var m struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		panic("invalid embedded persona-extension.json")
+	}
+	return m.Version
+}()
 
 type app struct {
 	*steamData

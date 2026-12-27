@@ -1063,7 +1063,7 @@ func TestExtensionEventRejectsIneligibleAndInvalidConversationID(t *testing.T) {
 		proto.Session{SessionID: "room-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 		proto.Session{SessionID: "bg-sup-1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
 	)
-	if _, err := s.setArchived(ctx, "server", "conv-archived-store", true, "user"); err != nil {
+	if _, err := s.archive().Set(ctx, "server", "conv-archived-store", true, "user"); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.guestSet(ctx, "server", "guest-1", []string{"example_tool"}); err != nil {

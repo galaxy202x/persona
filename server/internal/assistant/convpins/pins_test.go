@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -283,7 +284,7 @@ func TestApplyLeadersAutoPinsNewDirectionsRespectingOrthogonalityAndLimit(t *tes
 
 	t.Run("capacity limit never blocks leader updates and fills only remaining slots", func(t *testing.T) {
 		store := new(grouptest.Store)
-		if err := store.PutSetting(ctx, ArchiveKey, map[string]any{"archived-pin": map[string]string{"machine_id": "mac"}}); err != nil {
+		if err := store.PutSetting(ctx, archive.Key, map[string]any{"archived-pin": map[string]string{"machine_id": "mac"}}); err != nil {
 			t.Fatal(err)
 		}
 		write, _, err := settings.ReadForEdit(ctx, store, &struct{}{})
@@ -319,7 +320,7 @@ func TestApplyLeadersAutoPinsNewDirectionsRespectingOrthogonalityAndLimit(t *tes
 
 	t.Run("archived or deleted leader fails atomically without mutating state", func(t *testing.T) {
 		store := new(grouptest.Store)
-		if err := store.PutSetting(ctx, ArchiveKey, map[string]any{"arch-1": map[string]string{"machine_id": "mac"}}); err != nil {
+		if err := store.PutSetting(ctx, archive.Key, map[string]any{"arch-1": map[string]string{"machine_id": "mac"}}); err != nil {
 			t.Fatal(err)
 		}
 		if err := store.PutSetting(ctx, db.ConversationDeletionsKey, map[string]any{

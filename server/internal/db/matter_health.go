@@ -10,7 +10,7 @@ import (
 
 // A closed step can still connect an open descendant to the root. Filter
 // eligibility only after traversing the hierarchy, including the closing step.
-const matterNodes = `SELECT id,part_of,done_at FROM todos WHERE kind <> 'concern' AND item_type IS DISTINCT FROM 'personal'
+const matterNodes = `SELECT id,part_of,done_at FROM ` + todosTable + ` WHERE kind <> 'concern' AND item_type IS DISTINCT FROM 'personal'
  AND NOT starts_with(id,'todo_ask_') AND NOT starts_with(id,'todo_od_')`
 
 const openMatterNodes = matterNodes + ` AND done_at IS NULL`
@@ -121,7 +121,7 @@ func (d *DB) MatterWakeDetails(ctx context.Context, id, owner string, at time.Ti
   + GREATEST(0,FLOOR(EXTRACT(EPOCH FROM (now()-m.updated_at))/60))::int) AS minutes,
  s.done_when
  FROM matter_contracts m JOIN nodes n ON n.id=m.todo_id AND n.part_of=''
- JOIN todos t ON t.id=n.id
+ JOIN `+todosTable+` t ON t.id=n.id
  JOIN todo_supervision s ON s.todo_id=m.todo_id AND s.supervisor<>''
  WHERE m.updated_at=$3 AND (($1='' AND m.invariant_state='escalated')
  OR (m.todo_id=$1 AND s.supervisor=$2 AND m.invariant_state='violation'))
@@ -153,16 +153,16 @@ type MatterHealthRow struct {
 func (d *DB) MatterHealth(ctx context.Context, overdue time.Time) ([]MatterHealthRow, error) {
 	rows, err := d.pool.Query(ctx, `WITH nodes AS (`+openMatterNodes+`)
  SELECT 'matter' AS kind,t.id,s.supervisor,t.origin,'' AS destination,t.title,m.invariant_state,'' AS reason,m.updated_at
- FROM nodes n JOIN todos t USING(id) JOIN matter_contracts m ON m.todo_id=n.id
+ FROM nodes n JOIN `+todosTable+` t USING(id) JOIN matter_contracts m ON m.todo_id=n.id
  JOIN todo_supervision s ON s.todo_id=n.id AND s.supervisor<>''
  WHERE n.part_of='' AND m.invariant_state<>'closed'
  UNION ALL SELECT 'handoff',t.id,h.from_conversation,t.origin,h.to_conversation,t.title,'overdue','',h.updated_at
- FROM matter_handoffs h JOIN nodes n ON n.id=h.todo_id JOIN todos t ON t.id=n.id
+ FROM matter_handoffs h JOIN nodes n ON n.id=h.todo_id JOIN `+todosTable+` t ON t.id=n.id
  WHERE h.acked_at IS NULL AND h.updated_at <= $1
  UNION ALL SELECT 'job',j.id,j.supervisor_id,coalesce(t.origin,''),coalesce(s.supervisor,''),j.title,
  CASE WHEN `+activeJob+` THEN 'ok' WHEN j.alert_state='healthy' THEN j.observed_state ELSE j.alert_state END,
  coalesce(nullif(j.latest_reason_code,''),j.reason_code),coalesce(j.stopped_at,j.incident_opened_at,j.last_progress_at,j.updated_at)
- FROM supervised_jobs j LEFT JOIN todos t ON t.id=j.todo_id LEFT JOIN todo_supervision s ON s.todo_id=t.id
+ FROM supervised_jobs j LEFT JOIN `+todosTable+` t ON t.id=j.todo_id LEFT JOIN todo_supervision s ON s.todo_id=t.id
  WHERE j.enabled AND NOT j.shadow AND j.observed_state<>'completed' AND j.alert_state<>'completed'
  AND NOT (j.alert_state='healthy' AND j.reason_code='intentional_stop')
  ORDER BY 9,2`, overdue)

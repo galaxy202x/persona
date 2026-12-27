@@ -136,9 +136,44 @@ function extractLinkInfo(raw) {
   }
 }
 
+function parseOptionalPairURLParams(raw) {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!/^(?:persona|jarvis):\/\/pair(?:[/?#]|$)/i.test(trimmed)) return null;
+  if (/[\u0000-\u001f\u007f\s]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if ((parsed.pathname && parsed.pathname !== "/") || parsed.username || parsed.password || parsed.port || parsed.hash) {
+      return null;
+    }
+    return parsed.searchParams;
+  } catch {
+    return null;
+  }
+}
+
+function detectPairJSON(cleaned) {
+  if (!cleaned.startsWith("{") || !cleaned.endsWith("}") || cleaned.length > 32768) return null;
+  let obj;
+  try { obj = JSON.parse(cleaned); } catch { return null; }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  const pairURL = typeof obj.pair_url === "string" ? obj.pair_url.trim() : "";
+  const linkInfo = pairURL ? extractLinkInfo(pairURL) : null;
+  if (linkInfo) return { kind: "link", ...linkInfo };
+  if (typeof obj.machine === "string" && obj.machine.trim()) return { kind: "hub" };
+  const fallbackParams = parseOptionalPairURLParams(pairURL);
+  const token = (typeof obj.token === "string" ? obj.token.trim() : "") || (fallbackParams?.get("token")?.trim() ?? "");
+  const url = (typeof obj.url === "string" ? obj.url.trim() : "") || (fallbackParams?.get("url")?.trim() ?? "");
+  if (!token || !url || token.length > 2048 || /[\u0000-\u0020\u007f]/.test(token)) return { kind: "hub" };
+  const fp = (typeof obj.fp === "string" ? obj.fp.trim() : "") || (fallbackParams?.get("fp")?.trim() ?? "");
+  return { kind: "pair", hasPin: validPin(fp) };
+}
+
 function detectInputKind(raw) {
   const cleaned = stripQuotes(raw);
   if (!cleaned) return { kind: "empty" };
+  const jsonDetected = detectPairJSON(cleaned);
+  if (jsonDetected) return jsonDetected;
   const linkInfo = extractLinkInfo(cleaned);
   if (linkInfo) return { kind: "link", ...linkInfo };
   if (/^(?:persona|jarvis):\/\/pair\/?\?/i.test(cleaned)) {

@@ -66,16 +66,18 @@ func FastModel(model, version string, fastUnavailable, vertex bool) bool {
 	}
 }
 
-// VersionAtLeast says whether version v ("2.1.318", "2.1.0-beta") is min or
-// later; false when it is not one.
+// VersionAtLeast says whether version v ("2.1.318", "2.1.0-beta", "2.1.0+build")
+// is min or later; false when it is not one.
 func VersionAtLeast(v string, min [3]int) bool {
-	parts := strings.SplitN(strings.SplitN(v, "-", 2)[0], ".", 3)
+	core, _, _ := strings.Cut(v, "-")
+	core, _, _ = strings.Cut(core, "+")
+	parts := strings.SplitN(core, ".", 3)
 	if len(parts) != 3 {
 		return false
 	}
 	for i, p := range parts {
 		n, err := strconv.Atoi(p)
-		if err != nil {
+		if err != nil || n < 0 {
 			return false
 		}
 		if n != min[i] {
@@ -88,6 +90,9 @@ func VersionAtLeast(v string, min [3]int) bool {
 // speedRecorded reports whether the trailing transcript suffix records an
 // applied speed change for tier at or after started.
 func speedRecorded(path string, size int64, tier string, started time.Time) bool {
+	if size <= 0 {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return false
@@ -100,12 +105,14 @@ func speedRecorded(path string, size int64, tier string, started time.Time) bool
 	}
 	for {
 		line, err := r.ReadBytes('\n')
+		if len(line) > 0 {
+			s := transcript.SessionSpeed(line)
+			if s.Applied && s.Tier == tier && !s.At.Before(started.Truncate(time.Millisecond)) {
+				return true
+			}
+		}
 		if err != nil {
 			return false
-		}
-		s := transcript.SessionSpeed(line)
-		if s.Applied && s.Tier == tier && !s.At.Before(started.Truncate(time.Millisecond)) {
-			return true
 		}
 	}
 }
@@ -203,7 +210,11 @@ func SetClaudeSpeed(d ClaudeSpeedDeps, ctx context.Context, id, pane, tier strin
 	d.Typed(pane, cmd)
 	wait, cancel := context.WithTimeout(ctx, d.WaitTimeout())
 	defer cancel()
-	tick := time.NewTicker(d.PollInterval())
+	poll := d.PollInterval()
+	if poll <= 0 {
+		poll = 50 * time.Millisecond
+	}
+	tick := time.NewTicker(poll)
 	defer tick.Stop()
 	for {
 		if now, err := os.Stat(path); err == nil && (now.Size() != st.Size() || !now.ModTime().Equal(st.ModTime())) {

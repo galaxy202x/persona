@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -94,6 +95,47 @@ func CloseFailed(ctx context.Context, start AbandonedStart, p CleanupPorts) erro
 	}
 }
 
+// ErrUsed: the session that a failed start made is somebody's by now, or that cannot be told. It is left alone.
+var ErrUsed = errors.New("the session has been used since, or that could not be checked")
+
+// unusedArchiveWait is how long Codex is asked to archive the empty thread of a failed start, whose connection may be the
+// very thing that failed.
+const unusedArchiveWait = 3 * time.Second
+
+// CloseUnused is CloseFailed for a session whose first message never went in, for as long as nobody has used it: used is
+// asked before the pane is closed and before the thread is archived, and a turn that runs there is never stopped. Once
+// the pane is closed nothing runs, so an empty thread that Codex does not archive keeps nobody from starting again.
+func CloseUnused(ctx context.Context, start AbandonedStart, p CleanupPorts, used func() bool) error {
+	if used() {
+		return ErrUsed
+	}
+	var end time.Time
+	var kept error
+	archive := p.NativeArchive
+	p.Interrupt = func(context.Context, string) error { return nil }
+	p.NativeArchive = func(ctx context.Context, id string) error {
+		if end.IsZero() {
+			end = time.Now().Add(unusedArchiveWait)
+		}
+		if used() {
+			kept = ErrUsed
+			return nil
+		}
+		ctx, cancel := context.WithDeadline(ctx, end)
+		defer cancel()
+		err := archive(ctx, id)
+		if err != nil && !time.Now().Before(end) {
+			p.Logf("codex %s: the empty thread of a failed start stays in Codex's list: %v", id, err)
+			return nil
+		}
+		return err
+	}
+	if err := CloseFailed(ctx, start, p); err != nil {
+		return err
+	}
+	return kept
+}
+
 // CloseStart stops one abandoned start independently of other starts in the
 // same directory, mapping herdr pane/tab errors to the stalled refusal. gone
 // proves a tab/workspace-not-found pane is absent from a fresh layout; message
@@ -136,4 +178,18 @@ func CloseStart(ctx context.Context, start AbandonedStart, gone func(ctx context
 func PaneGone(layoutPanes, layoutAgents []host.Agent, paneID string) bool {
 	matches := func(a host.Agent) bool { return a.PaneID == paneID }
 	return !slices.ContainsFunc(layoutPanes, matches) && !slices.ContainsFunc(layoutAgents, matches)
+}
+
+// CleanupFailedMessage says that a failed start's pane could not be closed.
+func CleanupFailedMessage(lang i18n.Lang) func(pane, reason string) string {
+	return func(pane, reason string) string {
+		return i18n.T(lang, "node-codex-start.cleanup_failed", i18n.Args{"pane": pane, "reason": reason})
+	}
+}
+
+// CleanupTimeoutMessage says that a failed start's session could not be put away.
+func CleanupTimeoutMessage(lang i18n.Lang) func(reason string) string {
+	return func(reason string) string {
+		return i18n.T(lang, "node-codex-start.session_cleanup_failed", i18n.Args{"reason": reason})
+	}
 }

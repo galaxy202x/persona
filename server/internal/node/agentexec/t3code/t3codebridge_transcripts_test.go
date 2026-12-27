@@ -149,3 +149,33 @@ func TestT3CodeClaudeSessionsFromTheStateDatabase(t *testing.T) {
 		t.Fatalf("no database known: %v", got)
 	}
 }
+
+// A custom-named provider instance running the Codex driver (even one whose name mentions another agent)
+// is still stamped agent="codex" once the state database reports its Codex provider thread.
+func TestT3CodeCustomCodexProviderStampsCodexAgent(t *testing.T) {
+	sqlite3WithJSON(t)
+	const codexThread = "019ae000-0000-7000-8000-0000000000c1"
+	f := newFakeT3Code(t)
+	f.threads = []map[string]any{{
+		"threadId": "thr-custom", "projectId": "proj-1", "title": "Custom Codex",
+		"providerInstanceId": "claude-relay", "status": "idle", "latestRunId": "r1",
+		"itemCount": 2, "updatedAt": "2026-12-04T10:00:00.000Z",
+	}}
+	h := startBridgeHost(t, f, nil)
+	waitFor(t, "initial thread listed", func() bool {
+		_, ok := h.sessions()["t3code-thr-custom"]
+		return ok
+	})
+	st, ok := t3codeServerOf(t3codeHome())
+	if !ok {
+		t.Fatal("fake T3 Code server state not found")
+	}
+	sqliteWrite(t, st.stateDB, t3codeProviderThreadsTable)
+	t3codeProviderThread(t, st.stateDB, "thr-custom", "codex", "claude-relay", codexThread, 1, 1)
+	f.mu.Lock()
+	f.threads[0]["latestRunId"] = "r2"
+	f.mu.Unlock()
+	waitFor(t, "custom Codex provider row stamped as codex", func() bool {
+		return h.sessions()["t3code-thr-custom"].Agent == "codex"
+	})
+}

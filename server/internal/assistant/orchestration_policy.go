@@ -251,7 +251,7 @@ func (s *Service) trustedSupervisedTaskChain(ctx context.Context, eff Settings, 
 }
 
 func (s *Service) isPrivacySpaceOutbound(ctx context.Context, ix proto.Interaction) bool {
-	return s.ixPolicy(ctx, ix).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, ix.MachineID, ix.SessionID)
+	return s.ixPolicy(ctx, ix).ConfirmsOutbound() || s.sessionSpacePolicyBlocked(ctx, ix.MachineID, ix.SessionID)
 }
 
 func (s *Service) tryAutonomousPreparedCard(ctx context.Context, ix *proto.Interaction, operation *approvalops.Operation) (approvalops.Outcome, bool, error) {
@@ -299,7 +299,7 @@ func (s *Service) tryAutonomousPhoneWrite(ctx context.Context, machine, session,
 		return nil, false
 	}
 	return autonomy.PhoneAudit(s.autonomousCaller(ctx, machine, session), name, args, func() bool {
-		return s.selfPolicy(ctx, session).ConfirmOutbound || s.sessionSpacePolicyBlocked(ctx, machine, session)
+		return s.selfPolicy(ctx, session).ConfirmsOutbound() || s.sessionSpacePolicyBlocked(ctx, machine, session)
 	})
 }
 

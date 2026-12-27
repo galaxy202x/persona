@@ -105,12 +105,22 @@ func Received(r *http.Request, log *log.Logger, clientMsgID string, start time.T
 }
 
 // Start is when the hub received the message, from a client operation's admission on: the latencies count from it.
-func (t *Timing) Start() time.Time { return t.start }
+func (t *Timing) Start() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.start
+}
 
 // Sent is when the send handler took the message (send.go's started, however long an admission took before it):
 // uncertain delivery's recovery compares the transcript's lines with it. For a send that was no client operation's
 // message it is Start.
-func (t *Timing) Sent() time.Time { return t.sent }
+func (t *Timing) Sent() time.Time {
+	if t == nil {
+		return time.Time{}
+	}
+	return t.sent
+}
 
 type timingKey struct{}
 

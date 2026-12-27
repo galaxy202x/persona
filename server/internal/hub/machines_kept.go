@@ -449,6 +449,7 @@ func (h *Hub) machineGone(mid string) {
 	h.fleet.mu.Unlock()
 	h.connectionEnded(m, "removed")
 	h.broadcastMachines()
+	h.featuresChanged() // an offline owner withheld its features from all while it had this machine (archiveManagers)
 	h.meshTouch()
 }
 

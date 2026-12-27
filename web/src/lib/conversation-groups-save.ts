@@ -3,15 +3,14 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { ApiError, enc, errorText } from "./api";
-import { isConversationPinned } from "./assistant-conversation-pins";
 import { isBackgroundSupervisor } from "./background-supervisor";
 import { availableConversation } from "./conversation-deleted";
 import { conversationGroups, groupPreview, groupsSupported, nextGroupColor, previewGroupWrite, sameGroups, sameTags, type GroupTagChange } from "./conversation-groups";
 import { movedTags } from "./conversation-group-actions";
 import { groupHoldText } from "./conversation-group-hold";
-import { captureGroupWrite, groupHold, groupWriteCurrent, scopeCurrent, type GroupHold, type GroupWriteContext, type GroupWriteScope } from "./conversation-groups-scope";
-import { isAside } from "./conversation-origin-reads";
-import { MANAGER_HEADER } from "./manager-choice";
+import { captureGroupWrite, groupHold, groupWriteCurrent, sameGroupChat, scopeCurrent, structuralGroupHold, type GroupHold, type GroupWriteContext, type GroupWriteScope, type SidebarGroupHoldOptions } from "./conversation-groups-scope";
+import { autoOrigin, isAside, isContinuation } from "./conversation-origin-reads";
+import { MANAGER_HEADER, sameManager } from "./manager-choice";
 import { isNetworkFailure } from "./network-failure";
 import { apiOp } from "./ops";
 import { liveAssistantProfile, refreshAssistant } from "./store";
@@ -106,23 +105,19 @@ export function moveToGroup(action: GroupWriteContext, chat: Pick<Session, "sess
   });
 }
 
-const sameGroupChat = (
-  a: Pick<Session, "session_id" | "machine_id">,
-  b: Pick<Session, "session_id" | "machine_id">,
-  profile: AssistantInfo | null,
-) => a.session_id === b.session_id
-  && (a.machine_id?.trim() || profile?.machine_id?.trim() || "") === (b.machine_id?.trim() || profile?.machine_id?.trim() || "");
-
 export interface MenuGroupState {
   profile: AssistantInfo | null;
   groups: readonly ConversationGroup[];
   chats: readonly Session[];
+  /** Optional render-snapshot structural-hold hook; never evaluated on live-profile rebind (`liveProfile !== profile`). */
   inNoGroup?: (s: Session) => GroupHold | undefined;
+  /** Layout-scoped options used to re-evaluate structural holds directly against `liveProfile` on rebind. */
+  holdOptions?: SidebarGroupHoldOptions;
 }
 
 /** Resolves a sidebar row-menu group choice right before dispatch (after a lazy import or background revision bump):
  *  reuses `action` while still current, or safely rebinds within the same press-bound scope to the latest live profile
- *  and group list — rejecting stale scopes, offline/saving holds, structural holds, removed/ungroupable chats, and
+ *  and group list — rejecting stale scopes, offline/saving holds, live structural holds, removed/ungroupable chats, and
  *  deleted or renamed target groups. */
 export function resolveMenuGroupAction(
   action: GroupWriteContext,
@@ -141,31 +136,52 @@ export function resolveMenuGroupAction(
 
   const storeAhead = liveProfile !== null && liveProfile !== now.profile;
   let liveChat = now.chats.find((c) => sameGroupChat(c, chat, now.profile));
+  let target: Session = liveChat ?? chat;
   if (storeAhead) {
     const freshRow = liveProfile.conversations.find((c) => sameGroupChat(c, chat, liveProfile));
     const listedBefore = Boolean(now.profile?.conversations.some((c) => sameGroupChat(c, chat, now.profile)));
     const candidate = freshRow ?? (!listedBefore && liveProfile.conversations === now.profile?.conversations ? liveChat : undefined);
+    const isLeader = Boolean(liveProfile.leaders?.includes(candidate?.session_id ?? ""));
+    const derivedNonMine = Boolean(
+      now.holdOptions?.derived
+      && candidate
+      && ((!isLeader && autoOrigin(candidate, liveProfile.background_supervisor, now.holdOptions.taskChats) !== undefined)
+        || isContinuation(candidate)),
+    );
     if (
       !candidate
       || !availableConversation(candidate)
+      || candidate.assistant === false
       || candidate.archived
       || candidate.listed_in_agents
       || candidate.unlisted
       || candidate.space
+      || candidate.agent_introduced
+      || candidate.is_subagent
+      || (candidate.manager && liveProfile.manager && !sameManager(candidate.manager, liveProfile.manager))
       || isAside(candidate)
       || candidate.session_id === liveProfile.main
       || isBackgroundSupervisor(liveProfile, candidate.session_id)
-      || (!liveProfile.conversation_pins_orthogonal && liveProfile.leaders?.includes(candidate.session_id))
+      || (!liveProfile.conversation_pins_orthogonal && isLeader)
+      || derivedNonMine
     ) {
       return { hold: "changed" };
     }
-    const newlyPinned = isConversationPinned(liveProfile, candidate.session_id)
-      && (!now.profile || !isConversationPinned(now.profile, candidate.session_id));
-    if (newlyPinned) return { hold: "pinned" };
+    target = candidate;
     liveChat = liveChat ? candidate : undefined;
   }
 
-  const structuralHold = now.inNoGroup?.(liveChat ?? chat);
+  // On live-profile rebind (`storeAhead`), never evaluate stale `now.inNoGroup` or stale `displayedPins` closures
+  // captured at menu render; re-evaluate structural holds (`task` / `pinned`) directly against `liveProfile`.
+  const liveHoldOptions = {
+    taskChats: now.holdOptions?.taskChats,
+    showPinnedSection: now.holdOptions?.showPinnedSection,
+    checkTaskHold: !now.holdOptions?.derived,
+    ...(storeAhead ? {} : { displayedPins: now.holdOptions?.displayedPins }),
+  };
+  const structuralHold = storeAhead
+    ? structuralGroupHold(target, profile, liveHoldOptions)
+    : (now.inNoGroup?.(target) ?? structuralGroupHold(target, profile, liveHoldOptions));
   if (structuralHold) return { hold: structuralHold };
   if (!liveChat) return { hold: "changed" };
 

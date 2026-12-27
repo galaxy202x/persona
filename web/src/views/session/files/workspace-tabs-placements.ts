@@ -57,10 +57,9 @@ export const workspaceTabsPlacementBinding = {
   entries: WORKSPACE_TABS_DEFAULTS,
 } as const;
 
-const KNOWN_IDS = new Set<string>(WORKSPACE_TABS_ENTRY_IDS);
+const KNOWN_IDS = /* @__PURE__ */ new Set<string>(WORKSPACE_TABS_ENTRY_IDS);
 
 export interface ProjectedWorkspaceTabs {
-  live: boolean;
   order: readonly WorkspaceTabsEntryID[];
   visibility: Readonly<Record<WorkspaceTabsEntryID, UIPlacementVisibility>>;
   pinned: readonly WorkspaceTabsEntryID[];
@@ -70,7 +69,6 @@ export interface ProjectedWorkspaceTabs {
 }
 
 function buildProjected(
-  live: boolean,
   order: readonly WorkspaceTabsEntryID[],
   visibility: Readonly<Record<WorkspaceTabsEntryID, UIPlacementVisibility>>,
   limit?: number,
@@ -84,10 +82,10 @@ function buildProjected(
     else if (vis === "more") more.push(id);
     else hidden.add(id);
   }
-  return { live, order, visibility, pinned, more, hidden, limit };
+  return { order, visibility, pinned, more, hidden, limit };
 }
 
-const BUNDLED_FALLBACK = buildProjected(false, WORKSPACE_TABS_ENTRY_IDS, WORKSPACE_TABS_DEFAULTS);
+const BUNDLED_FALLBACK = /* @__PURE__ */ buildProjected(WORKSPACE_TABS_ENTRY_IDS, WORKSPACE_TABS_DEFAULTS);
 
 export function releasedWorkspaceTabsSpec(): ReleasedRegionSpec<WorkspaceTabsEntryID> {
   return releasedSpecFromDefaults(
@@ -105,7 +103,7 @@ export function projectWorkspaceTabs(
 ): ProjectedWorkspaceTabs {
   if (!placements) return BUNDLED_FALLBACK;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedWorkspaceTabsSpec());
-  if (!resolved.fromServerResolved && !resolved.live) return BUNDLED_FALLBACK;
+  if (!resolved.live) return BUNDLED_FALLBACK;
 
   const liveById = new Map<WorkspaceTabsEntryID, UIPlacementVisibility>();
   const liveOrder: WorkspaceTabsEntryID[] = [];
@@ -154,5 +152,5 @@ export function projectWorkspaceTabs(
     }
   }
 
-  return buildProjected(true, order, visibility, resolved.limit);
+  return buildProjected(order, visibility, resolved.limit);
 }

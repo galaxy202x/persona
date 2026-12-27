@@ -351,3 +351,133 @@ func TestWeeklyReviewSkipsHealthInTheKnowledgeBase(test *testing.T) {
 		test.Fatal("permission denied treated as empty")
 	}
 }
+
+func TestDigestsAcrossMidnightDSTNoDriftOrSkip(test *testing.T) {
+	havana, err := time.LoadLocation("America/Havana")
+	must(test, err)
+	cairo, err := time.LoadLocation("Africa/Cairo")
+	must(test, err)
+
+	for _, tc := range []struct {
+		name      string
+		loc       *time.Location
+		end       time.Time
+		dstDate   string
+		dstHours  time.Duration
+		nextStart string
+	}{
+		{"Havana", havana, time.Date(2026, 3, 13, 17, 0, 0, 0, havana), "2026-03-08", 23 * time.Hour, "2026-03-09T00:00:00-04:00"},
+		{"Cairo", cairo, time.Date(2026, 4, 29, 17, 0, 0, 0, cairo), "2026-04-24", 23 * time.Hour, "2026-04-25T00:00:00+03:00"},
+	} {
+		test.Run(tc.name, func(test *testing.T) {
+			fixture := testService(test, tc.end)
+			ctx := test.Context()
+			var windows []wire.ActivityReadParams
+			answer(fixture.host, "activity.read", func(query wire.ActivityReadParams) (wire.ActivityReadResult, error) {
+				windows = append(windows, query)
+				return activityResult(query), nil
+			})
+			from, to, _, _ := windowAt(tc.end, tc.loc)
+			digests, err := fixture.weekDigests(ctx, contentOn{conversations: true}, "en", tc.loc, from, to)
+			must(test, err)
+			if len(digests) != 7 || len(windows) != 7 {
+				test.Fatalf("got %d digests, %d windows, want 7", len(digests), len(windows))
+			}
+			seen := map[string]bool{}
+			for i, d := range digests {
+				if seen[d.Date] {
+					test.Fatalf("duplicate digest date %s: %+v", d.Date, digests)
+				}
+				seen[d.Date] = true
+				w := windows[i]
+				if d.Date == tc.dstDate && w.To.Sub(w.From) != tc.dstHours {
+					test.Fatalf("DST day %s span = %v, want %v (%s..%s)", d.Date, w.To.Sub(w.From), tc.dstHours, w.From.Format(time.RFC3339), w.To.Format(time.RFC3339))
+				}
+				if i > 0 && !w.From.Equal(windows[i-1].To) {
+					test.Fatalf("gap or overlap between day %d (%s) and day %d (%s)", i-1, windows[i-1].To.Format(time.RFC3339), i, w.From.Format(time.RFC3339))
+				}
+			}
+			if !seen[tc.dstDate] {
+				test.Fatalf("DST day %s skipped: %+v", tc.dstDate, digests)
+			}
+			if got := windows[2].From.In(tc.loc).Format(time.RFC3339); got != tc.nextStart {
+				test.Fatalf("day after DST drifted to %s, want %s", got, tc.nextStart)
+			}
+		})
+	}
+
+	// digestDaily on Havana's spring-forward morning must digest yesterday (2026-03-07), not 2026-03-06 23:00.
+	morning := time.Date(2026, 3, 8, 5, 0, 0, 0, havana)
+	fixture := testService(test, morning)
+	ctx := test.Context()
+	settings := defaultSettings()
+	settings.Enabled = true
+	settings.Sources = reviewSettingsSources{Conversations: true}
+	must(test, fixture.save(ctx, settingKey, settings, ""))
+	var asked wire.ActivityReadParams
+	answer(fixture.host, "activity.read", func(query wire.ActivityReadParams) (wire.ActivityReadResult, error) {
+		asked = query
+		return activityResult(query), nil
+	})
+	fixture.digestDaily(ctx)
+	if asked.From.In(havana).Format(time.RFC3339) != "2026-03-07T00:00:00-05:00" || asked.To.In(havana).Format(time.RFC3339) != "2026-03-08T01:00:00-04:00" {
+		test.Fatalf("digestDaily window = %s..%s", asked.From.In(havana).Format(time.RFC3339), asked.To.In(havana).Format(time.RFC3339))
+	}
+	if _, rev, err := fixture.load(ctx, "digest.2026-03-07"); err != nil || rev == "" {
+		test.Fatalf("expected digest.2026-03-07 cached, rev=%q err=%v", rev, err)
+	}
+}
+
+func TestNonMidnightDigestDoesNotPoisonCache(test *testing.T) {
+	shanghai, err := time.LoadLocation("Asia/Shanghai")
+	must(test, err)
+	// Simulates a review begun in UTC (2026-11-28T00:00:00Z .. 2026-12-04T17:00:00Z)
+	// whose preparation runs after switching timezone to Asia/Shanghai (+08:00).
+	fromUTC := time.Date(2026, 11, 28, 0, 0, 0, 0, time.UTC)
+	toUTC := time.Date(2026, 12, 4, 17, 0, 0, 0, time.UTC)
+	fixture := testService(test, toUTC.In(shanghai))
+	ctx := test.Context()
+
+	// Seed a canonical Asia/Shanghai whole-day digest for 2026-11-28; it must not be reused
+	// for the shifted 08:00..24:00 span nor overwritten by it.
+	canonical := digest{
+		Timezone: "Asia/Shanghai", Language: "en", Date: "2026-11-28", Read: "c",
+		Text: "Canonical full day", Words: 99,
+	}
+	must(test, fixture.save(ctx, "digest.2026-11-28", canonical, ""))
+
+	var windows []wire.ActivityReadParams
+	answer(fixture.host, "activity.read", func(query wire.ActivityReadParams) (wire.ActivityReadResult, error) {
+		windows = append(windows, query)
+		return activityResult(query), nil
+	})
+	digests, err := fixture.weekDigests(ctx, contentOn{conversations: true}, "en", shanghai, fromUTC, toUTC)
+	must(test, err)
+	if len(digests) != 8 || len(windows) != 8 {
+		test.Fatalf("got %d digests, %d windows, want 8", len(digests), len(windows))
+	}
+	// First window must cover only 08:00..24:00 on 2026-11-28, never reusing Words=99.
+	if windows[0].From.In(shanghai).Format(time.RFC3339) != "2026-11-28T08:00:00+08:00" ||
+		windows[0].To.In(shanghai).Format(time.RFC3339) != "2026-11-29T00:00:00+08:00" {
+		test.Fatalf("shifted first window = %s..%s", windows[0].From.In(shanghai).Format(time.RFC3339), windows[0].To.In(shanghai).Format(time.RFC3339))
+	}
+	if digests[0].Words != 0 {
+		test.Fatalf("shifted partial day reused canonical cache: %+v", digests[0])
+	}
+	// Second window must realign to local midnight 2026-11-29 00:00+08:00.
+	if windows[1].From.In(shanghai).Format(time.RFC3339) != "2026-11-29T00:00:00+08:00" ||
+		windows[1].To.In(shanghai).Format(time.RFC3339) != "2026-11-30T00:00:00+08:00" {
+		test.Fatalf("second window did not realign: %s..%s", windows[1].From.In(shanghai).Format(time.RFC3339), windows[1].To.In(shanghai).Format(time.RFC3339))
+	}
+	// Existing canonical 2026-11-28 cache entry must remain untouched.
+	var stored digest
+	_, err = fixture.read(ctx, "digest.2026-11-28", &stored)
+	must(test, err)
+	if stored.Text != canonical.Text || stored.Words != canonical.Words {
+		test.Fatalf("canonical cache overwritten: %+v", stored)
+	}
+	// Partial last day (2026-12-05 00:00..01:00) must not be cached.
+	if _, rev, err := fixture.load(ctx, "digest.2026-12-05"); err != nil || rev != "" {
+		test.Fatalf("partial final day cached: rev=%q err=%v", rev, err)
+	}
+}

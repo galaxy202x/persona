@@ -11,7 +11,7 @@ import { t } from "../../i18n";
 import { Button, Dialog, Spinner } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { Empty } from "../assistant/empty";
-import { composing } from "../../lib/send-history";
+import { useComposition } from "../../lib/ime";
 import { useFoldSearch } from "./useFoldSearch";
 
 /** The wait after the last key before searching (Android's 200 ms). */
@@ -90,6 +90,7 @@ export function ChatSearch({
   onStopLoadEarlier,
 }: ChatSearchProps) {
   const hasControlledResults = controlledResults !== undefined;
+  const ime = useComposition();
   const [settledQuery, setSettledQuery] = useState(query);
   useEffect(() => {
     if (hasControlledResults || settleMs <= 0) return;
@@ -212,8 +213,10 @@ export function ChatSearch({
             autoFocus
             value={query}
             onChange={(e) => onQuery(e.target.value)}
+            {...ime.handlers}
+            onBlur={ime.onBlur}
             onKeyDown={(e) => {
-              if (e.key !== "Enter" || composing(e.nativeEvent)) return;
+              if (e.key !== "Enter" || ime.busy(e.nativeEvent)) return;
               const first = results.hits[0];
               if (first && !searching) {
                 e.preventDefault();

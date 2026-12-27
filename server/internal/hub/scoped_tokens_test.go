@@ -13,6 +13,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -157,7 +158,7 @@ func TestScopedDeviceToken(t *testing.T) {
 				ID string `json:"id"`
 			} `json:"items"`
 		}
-		if json.Unmarshal(raw, &event) != nil || !scopedSocketEvent(event.Type) || strings.Contains(string(raw), "owner push") ||
+		if json.Unmarshal(raw, &event) != nil || !httpauth.ScopedSocketEvent(event.Type) || strings.Contains(string(raw), "owner push") ||
 			strings.Contains(string(raw), `"health"`) || strings.Contains(string(raw), "/private-dir") {
 			t.Fatalf("unexpected event: %s", raw)
 		}

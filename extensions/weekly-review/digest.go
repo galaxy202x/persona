@@ -77,7 +77,7 @@ func (svc *service) weekDigests(ctx context.Context, on contentOn, lang string, 
 	from, until = from.In(loc), until.In(loc)
 	var out []digest
 	var incomplete error
-	for day := from; day.Before(until); day = day.AddDate(0, 0, 1) {
+	for day := from; day.Before(until); {
 		if ctx.Err() != nil {
 			return out, ctx.Err()
 		}
@@ -85,9 +85,10 @@ func (svc *service) weekDigests(ctx context.Context, on contentOn, lang string, 
 		if err != nil {
 			log.Printf("digest %s: %v", day.Format(time.DateOnly), err)
 			incomplete = errors.Join(incomplete, err)
-			continue
+		} else {
+			out = append(out, entry)
 		}
-		out = append(out, entry)
+		day = dayStart(day.Year(), day.Month(), day.Day()+1, loc)
 	}
 	return out, incomplete
 }
@@ -96,8 +97,9 @@ func (svc *service) digestFor(ctx context.Context, on contentOn, lang string, lo
 	loc = zoneOrUTC(loc)
 	day, until = day.In(loc), until.In(loc)
 	date := day.Format(time.DateOnly)
-	end := day.AddDate(0, 0, 1)
-	whole := !end.After(until)
+	canonicalStart := dayStart(day.Year(), day.Month(), day.Day(), loc)
+	end := dayStart(day.Year(), day.Month(), day.Day()+1, loc)
+	whole := day.Equal(canonicalStart) && !end.After(until) && loc.String() != ""
 	if whole {
 		if raw, _, err := svc.load(ctx, digestKey+date); err == nil && len(raw) > 0 && string(raw) != "null" {
 			var kept digest
@@ -105,7 +107,8 @@ func (svc *service) digestFor(ctx context.Context, on contentOn, lang string, lo
 				return kept, nil
 			}
 		}
-	} else {
+	}
+	if end.After(until) {
 		end = until
 	}
 	ev, entry, err := svc.evidence(ctx, on, day, end)
@@ -142,11 +145,11 @@ func (svc *service) digestDaily(ctx context.Context) {
 	if !set.Enabled || !on.any() {
 		return
 	}
-	loc := svc.loc
+	loc := zoneOrUTC(svc.loc)
 	now := svc.now()
 	local := now.In(loc)
-	today := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
-	day := today.AddDate(0, 0, -1)
+	today := dayStart(local.Year(), local.Month(), local.Day(), loc)
+	day := dayStart(local.Year(), local.Month(), local.Day()-1, loc)
 	date := day.Format(time.DateOnly)
 	key := date + on.key() + ":" + loc.String() + ":" + svc.lang
 	if now.Sub(today) < digestAfter || svc.digested == key || now.Before(svc.digestRetryAt) {

@@ -30,11 +30,11 @@ func (d *DB) BindMatterSteps(ctx context.Context, root string) error {
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO matter_contracts(todo_id,self_contained)
- SELECT t.id,false FROM todos t
+ SELECT t.id,false FROM `+todosTable+` t
  WHERE t.id=$1 AND t.part_of='' AND t.done_at IS NULL AND t.kind<>'concern'
  AND NOT starts_with(t.id,'todo_ask_') AND NOT starts_with(t.id,'todo_od_')
  AND t.item_type IS DISTINCT FROM 'personal'
- AND EXISTS (SELECT 1 FROM todos c WHERE c.part_of=t.id AND c.done_at IS NULL)
+ AND EXISTS (SELECT 1 FROM `+todosTable+` c WHERE c.part_of=t.id AND c.done_at IS NULL)
  ON CONFLICT (todo_id) DO UPDATE SET self_contained=false,updated_at=CASE WHEN matter_contracts.invariant_state IN ('violation','escalated') THEN matter_contracts.updated_at ELSE now() END
  WHERE matter_contracts.invariant_state<>'closed'`, root)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -53,7 +53,7 @@ func (d *DB) RegisterMatterHandoff(ctx context.Context, step, from, to string) e
 			return err
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO matter_handoffs (todo_id,from_conversation,to_conversation)
- SELECT id,$2,$3 FROM todos WHERE id=$1 AND part_of<>'' AND done_at IS NULL AND $2<>'' AND $3<>'' AND $2<>$3
+ SELECT id,$2,$3 FROM `+todosTable+` WHERE id=$1 AND part_of<>'' AND done_at IS NULL AND $2<>'' AND $3<>'' AND $2<>$3
  ON CONFLICT (todo_id) DO UPDATE SET from_conversation=$2,to_conversation=$3,updated_at=now(),
  acked_at=CASE WHEN matter_handoffs.from_conversation=$2 AND matter_handoffs.to_conversation=$3 THEN matter_handoffs.acked_at END`, step, from, to)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -72,7 +72,7 @@ func (d *DB) AckMatterHandoff(ctx context.Context, step, to string, at time.Time
 		}
 		tag, err := tx.Exec(ctx, `UPDATE matter_handoffs SET acked_at=COALESCE(acked_at,$3),updated_at=now()
  WHERE todo_id=$1 AND to_conversation=$2 AND to_conversation<>''
- AND EXISTS (SELECT 1 FROM todos WHERE id=$1 AND part_of<>'' AND done_at IS NULL)`, step, to, at)
+ AND EXISTS (SELECT 1 FROM `+todosTable+` WHERE id=$1 AND part_of<>'' AND done_at IS NULL)`, step, to, at)
 		if err == nil && tag.RowsAffected() == 0 {
 			return ErrTodoNotFound
 		}
@@ -108,7 +108,7 @@ func projectMatterTx(ctx context.Context, tx pgx.Tx, t TodoRow, creating bool) e
 		due = t.DueAt
 	}
 	_, err := tx.Exec(ctx, `INSERT INTO matter_contracts(todo_id,self_contained,owner_due_at)
- VALUES ($1,NOT EXISTS(SELECT 1 FROM todos WHERE part_of=$1),$2)
+ VALUES ($1,NOT EXISTS(SELECT 1 FROM `+todosTable+` WHERE part_of=$1),$2)
  ON CONFLICT (todo_id) DO UPDATE SET invariant_state='ok',updated_at=now()
  WHERE matter_contracts.invariant_state='closed'`, t.ID, due)
 	return err
@@ -138,6 +138,6 @@ func projectMatterReviewTx(ctx context.Context, tx pgx.Tx, id string, closed boo
 	}
 	_, err := tx.Exec(ctx, `UPDATE matter_contracts SET invariant_state=CASE WHEN invariant_state='closed' THEN 'ok' ELSE invariant_state END,
  park_streak=$2,updated_at=CASE WHEN invariant_state IN ('violation','escalated') THEN updated_at ELSE now() END WHERE todo_id=$1 AND (invariant_state='closed' OR park_streak<>$2)
- AND EXISTS (SELECT 1 FROM todos WHERE id=$1 AND part_of='' AND item_type IS DISTINCT FROM 'personal')`, id, streak)
+ AND EXISTS (SELECT 1 FROM `+todosTable+` WHERE id=$1 AND part_of='' AND item_type IS DISTINCT FROM 'personal')`, id, streak)
 	return err
 }

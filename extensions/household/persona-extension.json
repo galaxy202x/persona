@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "household",
   "name": "家庭管家",
-  "version": "0.3.0",
+  "version": "0.4.1",
   "icon": "assets/icon.png",
   "description": "管家里的库存、采购、家务和餐食：物品少了、快过期或用完时提醒，一键补货，家务到期提醒，按库存推荐今天吃什么。页面和总览卡片在 Persona 里直接用；助手可以查库存、记用量、补货、完成家务和排餐食；把小票、冰箱照片、订单截图或一段文字发给助手，它会整理成一份待确认的导入，你点头后才写进去，记错了可以撤销。页面上也能直接粘贴清单。每天按库存、过期日和家务给出今天的建议：先吃什么、能做什么菜、该买什么、哪些家务到期，每条都写明原因。",
   "publisher": "nwverse",
@@ -56,18 +56,32 @@
       },
       {
         "id": "household_meal_suggest",
-        "description": "按手上有的食材推荐菜谱，列出缺的食材和应该先用掉的食材。",
+        "description": "Suggest recipes from stock, missing items and what to use first. For a preview, pass exactly one of recipe_id for ingredient amounts, days for a shopping forecast or meal_id for cooking today. Pending purchases do not supply stock. Explain missing amounts, expiry and gaps before proposing household_meal_update.",
         "access": "read",
         "input_schema": {
-          "type": "object",
           "additionalProperties": false,
           "properties": {
+            "days": {
+              "description": "Forecast 1 to 14 calendar days including today.",
+              "maximum": 14,
+              "minimum": 1,
+              "type": "integer"
+            },
             "limit": {
-              "type": "integer",
+              "description": "最多给几道菜；不填或为 0 时全部给出",
               "minimum": 0,
-              "description": "最多给几道菜；不填或为 0 时全部给出"
+              "type": "integer"
+            },
+            "meal_id": {
+              "description": "Preview cooking one meal planned for today. Omit other fields.",
+              "type": "string"
+            },
+            "recipe_id": {
+              "description": "Read amounts and units for a saved recipe. Omit other fields.",
+              "type": "string"
             }
-          }
+          },
+          "type": "object"
         }
       },
       {
@@ -402,6 +416,80 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {}
+        }
+      },
+      {
+        "id": "household_meal_update",
+        "description": "Use only after household_meal_suggest and an explicit owner request. set_amounts needs recipe_id and all ingredient quantities supplied by the owner. shop needs days and can_shop true. It adds outstanding items to the shopping list without placing an order. cook needs meal_id and can_cook true. It deducts ingredients and marks that meal cooked. Pass the matching revision with exactly one action.",
+        "access": "write",
+        "sensitivity": "normal",
+        "input_schema": {
+          "additionalProperties": false,
+          "properties": {
+            "action": {
+              "description": "Choose one action from the matching household_meal_suggest preview.",
+              "enum": [
+                "set_amounts",
+                "shop",
+                "cook"
+              ],
+              "type": "string"
+            },
+            "days": {
+              "description": "Forecast 1 to 14 calendar days including today.",
+              "maximum": 14,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ingredients": {
+              "description": "For set_amounts only. One amount per ingredient. Replaces all amounts for one preparation.",
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "description": "Amount for one preparation, up to three decimal places.",
+                    "maximum": 1000000,
+                    "minimum": 0.001,
+                    "type": "number"
+                  },
+                  "item_id": {
+                    "description": "Exact ingredient ID from the recipe.",
+                    "type": "string"
+                  },
+                  "unit": {
+                    "description": "Exact stock unit for this item.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "item_id",
+                  "unit",
+                  "amount"
+                ],
+                "type": "object"
+              },
+              "maxItems": 24,
+              "minItems": 1,
+              "type": "array"
+            },
+            "meal_id": {
+              "description": "Planned meal ID for cook only.",
+              "type": "string"
+            },
+            "recipe_id": {
+              "description": "Saved recipe ID for set_amounts only.",
+              "type": "string"
+            },
+            "revision": {
+              "description": "Copy the revision from the matching preview.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "action",
+            "revision"
+          ],
+          "type": "object"
         }
       }
     ]

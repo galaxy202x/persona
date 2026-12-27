@@ -88,7 +88,7 @@ func TestCollectClientPreflightFiltersAndSorts(t *testing.T) {
 		t.Fatalf("findings = %+v, want dev-old and pair_abc only", got.findings)
 	}
 	// Most recent first: pair_abc (30m) before dev-old (2h).
-	if got.findings[0].platform != "ios" || got.findings[0].name != "" {
+	if got.findings[0].app.Platform != "ios" || got.findings[0].name != "" {
 		t.Errorf("first finding = %+v, want unnamed pair ios row", got.findings[0])
 	}
 	if got.findings[1].name != "Old Phone" {
@@ -194,14 +194,11 @@ func TestCollectClientPreflightOtherErrorsPropagate(t *testing.T) {
 func TestRenderClientPreflightEscapesUnsafeDeviceFields(t *testing.T) {
 	// A malicious device name and app-reported fields carry ESC/CR/LF injection; rendering must neutralize every
 	// control sequence so it cannot rewrite the terminal or break the one-line-per-device layout.
-	p := &ClientPreflight{findings: []clientFinding{{
-		name:           "evil\x1b[2JPhone\nnext-line",
-		platform:       "ios\x1b[31m",
-		version:        "1.0\r\nFAKE",
-		build:          "10\x07",
-		clientProtocol: 1,
-		lastSeen:       time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC),
-		reason:         ClientTooOld(),
+	p := &ClientPreflight{findings: []ClientVerdict{{
+		name: "evil\x1b[2JPhone\nnext-line",
+		app: assistantwire.ClientApp{Platform: "ios\x1b[31m", Version: "1.0\r\nFAKE", Build: "10\x07", ClientProtocol: 1,
+			SeenAt: time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)},
+		reason: ClientTooOld(),
 	}}}
 	out := p.Render(i18n.En)
 	if strings.Contains(out, "\x1b") {
@@ -233,9 +230,10 @@ func TestRenderClientPreflightEscapesUnsafeDeviceFields(t *testing.T) {
 
 func TestRenderClientPreflightLocalized(t *testing.T) {
 	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
-	p := &ClientPreflight{findings: []clientFinding{{
-		name: "Phone", platform: "ios", version: "1.0", build: "10", clientProtocol: 1,
-		lastSeen: now, reason: ClientTooOld(),
+	p := &ClientPreflight{findings: []ClientVerdict{{
+		name:   "Phone",
+		app:    assistantwire.ClientApp{Platform: "ios", Version: "1.0", Build: "10", ClientProtocol: 1, SeenAt: now},
+		reason: ClientTooOld(),
 	}}}
 	out := p.Render(i18n.En)
 	for _, want := range []string{"One registered device", "Phone", "ios", "1.0", "10", "Update the Persona app", "--allow-client-incompat"} {

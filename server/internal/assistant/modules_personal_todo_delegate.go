@@ -16,8 +16,8 @@ func (p personalTodoPort) Delegate(ctx context.Context, id modapi.PersonalTodoID
 	if err := p.load(ctx); err != nil {
 		return modapi.PersonalTodoDelegation{}, err
 	}
-	store, ok := p.s.store().(personalTodoStore)
-	if !ok {
+	store := p.s.personalStore()
+	if store == nil {
 		return modapi.PersonalTodoDelegation{}, modapi.ErrPersonalTodoUnavailable
 	}
 	s := p.s
@@ -31,7 +31,7 @@ func (p personalTodoPort) Delegate(ctx context.Context, id modapi.PersonalTodoID
 	return result, err
 }
 
-func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodoStore, id modapi.PersonalTodoID) (result modapi.PersonalTodoDelegation, created bool, err error) {
+func (p personalTodoPort) delegateLocked(ctx context.Context, store db.PersonalTodoStore, id modapi.PersonalTodoID) (result modapi.PersonalTodoDelegation, created bool, err error) {
 	s := p.s
 	current, ok := s.todoNow(string(id))
 	if !ok {
@@ -55,7 +55,7 @@ func (p personalTodoPort) delegateLocked(ctx context.Context, store personalTodo
 	scope := todohandoff.NewDelegationScope(personalTodoLinkKind, item.ID, "")
 	err = store.Transaction(ctx, func(tx pgx.Tx) error {
 		var err error
-		result, created, err = taskapp.DelegatePersonalTodo(ctx, tx, id, scope, &task)
+		result, created, err = taskapp.DelegatePersonalTodo(ctx, store, tx, id, scope, &task)
 		return err
 	})
 	if err != nil {

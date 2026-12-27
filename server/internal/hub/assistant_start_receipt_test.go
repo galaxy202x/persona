@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 )
 
 // startRequest posts a new conversation's start (its first message), with op as X-Persona-Op-Id when set.
@@ -162,40 +163,47 @@ func TestAssistantStartOfflineKeepsNoReceipt(t *testing.T) {
 	}
 }
 
-// Upgrading after a lost legacy reply cannot make the original start safe to repeat.
-func TestAssistantStartCutOffStaysUnknown(t *testing.T) {
-	h := newTestHub(t)
-	store := newReceiptSentStore()
-	h.store = store
-	manager, link := connectInboxManager(t, h)
-	manager.mu.Lock()
-	manager.http = func(ctx context.Context, _ assistantwire.HTTPRequest) (any, error) {
-		_ = link.ws.CloseNow()
-		return nil, ctx.Err()
-	}
-	manager.mu.Unlock()
-	mux := h.routes()
-	const op = "00000000-0000-4000-8000-000000001351"
-	check := func() {
-		t.Helper()
-		if code, out := startRequest(t, t.Context(), mux, h.cfg.Token, op); code != 502 || out["code"] != assistantwire.CodeAssistantInDoubt || out["delivered"] != "unknown" {
-			t.Fatalf("cut off: %d %v", code, out)
+// #42570, with the lost legacy reply that no upgrade makes safe to repeat: the cases are in clientoptest.
+func TestAssistantStartAskedAgain(t *testing.T) {
+	clientoptest.CheckStartAskedAgain(t, func(t *testing.T) clientoptest.StartAgainHub {
+		h := newTestHub(t)
+		store := newReceiptSentStore()
+		h.store, h.bus.idents = store, &memIdents{}
+		mux, srv := h.routes(), serveTestBusHub(t, h)
+		var link *rawBus
+		leave := func() {
+			if link != nil {
+				_ = link.ws.CloseNow()
+				eventually(t, 5*time.Second, "the manager left", func() bool { return h.busConnOf(assistantwire.AssistantID) == nil })
+			}
+			link = nil
 		}
-	}
-	check()
-	if got, _ := store.ClientOp(t.Context(), op); got == nil || got.State != "unknown" {
-		t.Fatalf("receipt = %v", got)
-	}
-	replacement, peer := connectInboxManager(t, h)
-	replacement.mu.Lock()
-	replacement.http = func(context.Context, assistantwire.HTTPRequest) (any, error) {
-		t.Error("repeated a legacy start")
-		return startedSession("second"), nil
-	}
-	replacement.mu.Unlock()
-	check()
-	enableStartOps(t, peer)
-	check()
+		return clientoptest.StartAgainHub{
+			Post: func(op string) (int, map[string]any) {
+				return startRequest(t, context.Background(), mux, h.cfg.Token, op)
+			},
+			Connect: func(dedup bool, serve func(string) *assistantwire.HTTPResponse) {
+				leave()
+				m := &inboxFakeManager{}
+				mine := helloAssistant(t, h, srv, m.handle)
+				if link = mine; dedup {
+					enableStartOps(t, mine)
+				}
+				m.setHTTP(func(ctx context.Context, r assistantwire.HTTPRequest) (any, error) {
+					if res := serve(http.Header(r.Header).Get("X-Persona-Op-Id")); res != nil {
+						return *res, nil
+					}
+					_ = mine.ws.CloseNow()
+					return nil, ctx.Err()
+				})
+			},
+			Disconnect:   leave,
+			Receipt:      func(op string) *db.ClientOp { got, _ := store.ClientOp(context.Background(), op); return got },
+			Put:          func(op db.ClientOp) { store.ops.mu.Lock(); store.ops.ops[op.ID] = op; store.ops.mu.Unlock() },
+			HoldTakeBack: func(hold func()) { store.beforeReopen = hold },
+			Close:        leave,
+		}
+	})
 }
 
 // #13360: retry when the node received nothing, but keep non-retryable refusals.
@@ -261,18 +269,6 @@ func TestAssistantStartNodeUnreachableKeepsNoReceipt(t *testing.T) {
 	}
 }
 
-type startReceiptStore struct {
-	*receiptSentStore
-	beforeReopen func()
-}
-
-func (s *startReceiptStore) ReopenClientOp(ctx context.Context, id, state string) (bool, error) {
-	if s.beforeReopen != nil {
-		s.beforeReopen()
-	}
-	return s.receiptSentStore.ReopenClientOp(ctx, id, state)
-}
-
 // A retry may consult only the manager that took the first request, on a connection that still deduplicates it.
 func TestAssistantStartCutOffReconcilesWhenManagerSupportsOpID(t *testing.T) {
 	const owner, team = assistantwire.AssistantID, "m-44a001"
@@ -283,7 +279,7 @@ func TestAssistantStartCutOffReconcilesWhenManagerSupportsOpID(t *testing.T) {
 	} {
 		t.Run(caller.Role, func(t *testing.T) {
 			h := newTestHub(t)
-			store := &startReceiptStore{receiptSentStore: newReceiptSentStore()}
+			store := newReceiptSentStore()
 			h.store, h.bus.idents = store, newMemManagerStore()
 			other := connectFakeManager(t, h, serveTestBusHub(t, h), team, assistantwire.CapabilityAssistantStartOpID)
 			start, requestID := h.startConversationOnce(), op

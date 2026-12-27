@@ -12,20 +12,32 @@ func ForwardedModel(agent string, args []string, model string) error {
 		return nil // app-server's thread/turn fields override the CLI default.
 	}
 	matches := 0
-	for i, arg := range args {
-		if arg == "--model" || arg == "-m" {
-			if i+1 < len(args) && args[i+1] == model {
-				matches++
-			} else {
-				return errors.New("启动器固定了模型参数，不能覆盖具体模型")
-			}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
 		}
-		if strings.HasPrefix(arg, "--model=") {
-			if strings.TrimPrefix(arg, "--model=") == model {
+		if arg == "--model" || arg == "-m" {
+			if i+1 < len(args) && args[i+1] != "--" && args[i+1] == model {
 				matches++
-			} else {
-				return errors.New("启动器固定了模型参数，不能覆盖具体模型")
+				i++
+				continue
 			}
+			return errors.New("启动器固定了模型参数，不能覆盖具体模型")
+		}
+		if val, ok := strings.CutPrefix(arg, "--model="); ok {
+			if val == model {
+				matches++
+				continue
+			}
+			return errors.New("启动器固定了模型参数，不能覆盖具体模型")
+		}
+		if val, ok := strings.CutPrefix(arg, "-m="); ok {
+			if val == model {
+				matches++
+				continue
+			}
+			return errors.New("启动器固定了模型参数，不能覆盖具体模型")
 		}
 	}
 	if matches == 0 {

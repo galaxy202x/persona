@@ -98,8 +98,9 @@ belongs in a standalone extension under top-level `extensions/<id>/`. Apply this
 If a PR adds a vertical feature to Core that an existing or new standalone extension can deliver—whether as a
 new vertical package under `server/internal/` or by smuggling vertical/single-channel/vendor logic, routes,
 tools, or feature toggles into existing Core packages or files—report P1 and explicitly recommend either
-extending the matching `extensions/<id>/` or creating a new `extensions/<id>/`. Bundling is not a shortcut
-around this first choice.
+extending the matching `extensions/<id>/` or creating a new `extensions/<id>/`. Neither bundling nor a built-in
+module is a shortcut around this first choice; a new package under `server/internal/modules/` is judged by
+"Built-in module" below.
 
 ### Rung 2: the thinnest domain-neutral Core seam plus standalone extension
 
@@ -126,6 +127,14 @@ and its `builtin_standard` allowlist entry. It uses the same public SDK as an in
 production nor test code may import `server/internal`. Check the approved registration contract in
 `docs/architecture/core-and-modules.md`. Never add a temporary Core implementation: `internal_temp` can only
 shrink. Missing hard evidence/approval/registration, internal imports, or inventory growth is P1.
+
+### Built-in module: after rung 3, before rung 4 (three conditions)
+
+Allow a new `server/internal/modules/<id>` only when all three conditions in
+`docs/architecture/core-and-modules.md`, "How to add a module", hold. They are the same for a new feature and for
+one moved out of Core. Check each against the code, not only the PR text. A condition that does not hold, or a PR
+that does not name its condition 1 reason, is P1. Registering a module changes tier-core paths, so rung 4's
+`core-change` label, Core owners' review and Q1–Q3 answers still apply to that PR.
 
 ### Rung 4: Persona Core change (last resort)
 
@@ -168,7 +177,7 @@ A label or persuasive prose cannot make a misplaced vertical implementation admi
   manufactured allowance or exemption rows, and raised baselines. Use
   `server/internal/archguard/assistant_root_test.go`, `server/internal/archguard/root_size_test.go` and
   `scripts/ci/merge_assistant_root.py`; prefer a component package for admissible domain-neutral work, never
-  a new internal vertical package.
+  a new internal vertical package other than an admitted built-in module.
 - Reject Core/Panel references to modules outside declared composition/registration boundaries; use
   `schema/module-classification.txt` and `scripts/test/test_core_references_no_module.py`.
 - Reject parallel configuration or switches that conflict with existing ownership, defaults, or behavior.
@@ -212,6 +221,7 @@ routes, tools, toggles, or workflows), begin `overall_explanation` with an expli
 verdict before other commentary:
 
 - `Extension-First: Core primitive — <short reason why no existing or new extensions/<id>/ fits>.`
+- `Extension-First: Built-in module — <condition 1 reason, and the evidence for conditions 2 and 3>.`
 - `Extension-First: Extend existing extensions/<id>/ (P1) — <target extension and why it belongs there>.`
 - `Extension-First: Create new extensions/<id>/ (P1) — <why it belongs in a new standalone extension or thin seam + new extension>.`
 

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "health",
   "name": "Health",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "icon": "assets/icon.png",
   "description": "A home for health intake, strength training, archived records and authorized phone sync.",
   "publisher": "nwverse",

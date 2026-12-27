@@ -276,6 +276,11 @@ func (s *tieredScan) scanOverflow(files []*dirEnt, words []string, mode int) []t
 	s.buckets = make(map[bucketKey]*searchBucket)
 	var days, other []*dirEnt
 	for _, d := range files {
+		if s.req.directory != nil && s.filter != nil && s.req.snap == s.filter.snap && !recordingViewFile(d.rel) {
+			if st := s.req.snap.stamp(d.rel); st.ok && s.filter.skip(d.rel, st) {
+				continue
+			}
+		}
 		if d.day {
 			days = append(days, d)
 		} else {

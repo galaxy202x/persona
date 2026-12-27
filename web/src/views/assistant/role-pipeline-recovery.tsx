@@ -27,11 +27,15 @@ export function rolePipelineRecoveryLabel(action: RolePipelineRecoveryKind): str
 }
 
 /** Friendly error text for a recovery refusal: never the raw internal error. A 409 or stale revision also asks the
- *  caller to refresh the pipeline, so the next attempt uses the new revision. */
+ *  caller to refresh the pipeline, so the next attempt uses the new revision. A stage that could not start is the one
+ *  refusal the server words for the reader: why, and that trying again gives the same answer. */
 export function rolePipelineRecoveryError(error: unknown): { text: string; refresh: boolean } {
   const status = error instanceof ApiError || (typeof error === "object" && error !== null && "status" in error)
     ? Number((error as { status?: number }).status) : 0;
-  if (status === 409) return { text: t("role-pipeline.recovery_err_refresh"), refresh: true };
+  if (status === 409) {
+    const said = error instanceof ApiError && error.code === "pipeline_stage_not_started" ? error.message.trim() : "";
+    return { text: said || t("role-pipeline.recovery_err_refresh"), refresh: true };
+  }
   if (status === 400 || status === 403 || status === 404 || status === 405) {
     return { text: t("role-pipeline.recovery_err_not_allowed"), refresh: true };
   }

@@ -1222,3 +1222,132 @@ func TestHandleCloseSettlesActiveTurnAndForgetsAliasedThread(t *testing.T) {
 		t.Fatal("handleClose did not resolve and forget aliased thread when sessionState was absent")
 	}
 }
+
+// The app-server accepts an interrupt that names no turn, and a session the plugin does not track may run in another
+// terminal. Neither shows that a turn ended, so the answer must leave settled out.
+func TestHandleInterruptWithoutKnownTurnClaimsNoSettlement(t *testing.T) {
+	home := t.TempDir()
+	d, err := New(Config{
+		Home: home,
+		NewAppServer: func(ctx context.Context, events appserver.EventHandler, approval appserver.ApprovalHandler) (*apprun.Server, error) {
+			return startTestFakeApp(t, ctx, home, events, approval)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	const external = "34343434-3434-4343-8343-343434343434"
+	writeHandlerRollout(t, home, external, []string{metaLine(external), msgLine("user", "started in another terminal")}, time.Time{})
+	sessions, err := d.store.Scan()
+	if err != nil {
+		t.Fatalf("Scan: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	d.tailDisk(ctx, sessions)
+	if st := d.resolveState(external); st == nil || st.turnID != "" {
+		t.Fatalf("discovered session state = %+v, want one without a turn", st)
+	}
+
+	for name, sid := range map[string]string{"no turn id": external, "no state": "untracked-session"} {
+		t.Run(name, func(t *testing.T) {
+			res, err := d.handleInterrupt(ctx, runtimesdk.MethodSessionInterrupt, mustJSON(map[string]any{"session_id": sid}))
+			if err != nil {
+				t.Fatalf("handleInterrupt: %v", err)
+			}
+			if got := string(mustJSON(res)); got != `{"ok":true}` {
+				t.Fatalf("answer = %s, want ok alone", got)
+			}
+		})
+	}
+}
+
+// Only a turn that is still running when the interrupt arrives can be confirmed as stopped. A finished turn's id says
+// nothing about what the session is doing now, which may be a turn started in another terminal.
+func TestHandleInterruptConfirmsOnlyARunningTurn(t *testing.T) {
+	home := t.TempDir()
+	d, err := New(Config{
+		Home: home,
+		NewAppServer: func(ctx context.Context, events appserver.EventHandler, approval appserver.ApprovalHandler) (*apprun.Server, error) {
+			return startTestFakeApp(t, ctx, home, events, approval)
+		},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	// start runs the session's first turn and returns its thread and the turn id recorded for it.
+	start := func(t *testing.T, sid, prompt string) (threadID, turnID string) {
+		t.Helper()
+		if _, err := d.handleStart(ctx, runtimesdk.MethodSessionStart, mustJSON(map[string]any{
+			"session_id": sid, "cwd": home, "prompt": prompt,
+		})); err != nil {
+			t.Fatalf("handleStart: %v", err)
+		}
+		st := d.resolveState(sid)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return st.AppThread, st.turnID
+	}
+	complete := func(threadID, turnID string) {
+		d.handleAppEvent(appserver.NotifyTurnCompleted, &appserver.EventParams{ThreadID: threadID, TurnID: turnID})
+	}
+	interrupt := func(sid string) string {
+		res, err := d.handleInterrupt(ctx, runtimesdk.MethodSessionInterrupt, mustJSON(map[string]any{"session_id": sid}))
+		if err != nil {
+			return err.Error()
+		}
+		return string(mustJSON(res))
+	}
+	const unconfirmed = `{"ok":true}`
+
+	t.Run("completed after turn/start returned", func(t *testing.T) {
+		threadID, turnID := start(t, "late-completion", "no-settle")
+		if turnID == "" {
+			t.Fatal("running turn was not recorded")
+		}
+		complete(threadID, turnID)
+		if got := interrupt("late-completion"); got != unconfirmed {
+			t.Fatalf("answer = %s, want %s", got, unconfirmed)
+		}
+	})
+
+	t.Run("completed before turn/start returned", func(t *testing.T) {
+		start(t, "early-completion", "complete-before-reply")
+		if got := interrupt("early-completion"); got != unconfirmed {
+			t.Fatalf("answer = %s, want %s", got, unconfirmed)
+		}
+	})
+
+	t.Run("running until completed", func(t *testing.T) {
+		threadID, turnID := start(t, "running", "no-settle")
+		complete(threadID, "another-turn")
+		answer := make(chan string, 1)
+		go func() { answer <- interrupt("running") }()
+		select {
+		case got := <-answer:
+			t.Fatalf("answered %s before the turn completed", got)
+		case <-time.After(200 * time.Millisecond):
+		}
+		complete(threadID, turnID)
+		if got, want := <-answer, `{"ok":true,"settled":true}`; got != want {
+			t.Fatalf("answer = %s, want %s", got, want)
+		}
+	})
+
+	// Last: it takes down the app-server the other cases share.
+	t.Run("app-server exited", func(t *testing.T) {
+		start(t, "exited", "no-settle")
+		if err := d.currentApp().Close(); err != nil {
+			t.Fatalf("app-server Close: %v", err)
+		}
+		if got := interrupt("exited"); got != unconfirmed {
+			t.Fatalf("answer = %s, want %s", got, unconfirmed)
+		}
+	})
+}

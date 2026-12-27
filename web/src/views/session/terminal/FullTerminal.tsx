@@ -168,7 +168,7 @@ export function FullTerminal({
     openFind();
   };
 
-  // ── right-click: herdr's own menus (pane, space) win; Persona's menu is Shift + right click (lib/terminal-conflicts.ts) ──
+  // ── right-click: herdr's own menus (pane, space) win; Persona's menu is Shift + right click (lib/terminal-clicks.ts) ──
   const onContextMenu = (e: React.MouseEvent) => {
     const route = feed ? feed.rightClick(e, (e.nativeEvent as PointerEvent).pointerType) : "menu";
     if (route === "browser") return;

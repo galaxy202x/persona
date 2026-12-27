@@ -20,7 +20,7 @@ func pendingManualNudge(p *assistantwire.RolePipeline) bool {
 }
 
 func manualNudgeStage(p *assistantwire.RolePipeline) bool {
-	if !currentBoundStage(p) || p.Delivery != nil || p.HandedOffToSupervisor || !p.ArchivedAt.IsZero() || parallelStageOf(p) {
+	if !currentBoundStage(p) || p.Delivery != nil || p.HandedOffToSupervisor || !p.ArchivedAt.IsZero() || parallelStageOf(p) || needsStageHandoff(p) {
 		return false
 	}
 	if p.State == assistantwire.RolePipelineRunning || p.State == assistantwire.RolePipelineStateRework {

@@ -121,7 +121,6 @@
     <string name="chat_agent_share_coverage">Persona couldn\'t read the whole conversation. Check again before sharing.</string>
     <string name="chat_agent_share_tools">Include work details</string>
     <string name="chat_agent_share_tools_help">Tool calls and the steps between replies, folded for readers.</string>
-    <string name="chat_agent_share_tools_help_conversation">Tools Persona used and the steps between replies, folded for readers.</string>
     <string name="chat_agent_share_future">Keep adding new messages</string>
     <string name="chat_agent_share_future_help">Later messages appear on the link too, until it expires.</string>
     <string name="chat_agent_share_link_settings">Link settings</string>

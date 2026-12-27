@@ -1,6 +1,7 @@
 package exttest_test
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"testing"
@@ -66,6 +67,49 @@ func TestAChannelWrittenWithTheSDK(t *testing.T) {
 	}
 	if len(b.sent) != 1 {
 		t.Fatalf("sent %v: the same ref goes out once", b.sent)
+	}
+}
+
+// A channel that declares asks: buttons is held to a question with buttons and to taking it down.
+func TestAChannelWithButtons(t *testing.T) {
+	manifest := bytes.Replace(channelManifest, []byte(`"asks": "text"`), []byte(`"asks": "buttons"`), 1)
+	b := &exampleBot{sent: map[string]wire.ChannelSendResult{}}
+	p := b.program()
+	p.Manifest = manifest
+	methods := ext.Methods{}
+	var asked []wire.ChannelAsk
+	var edited []wire.ChannelEditParams
+	methods["send"] = ext.Method(func(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelSendResult, error) {
+		if p.Ref == "" {
+			return wire.ChannelSendResult{}, &ext.Error{Message: "channel.send without a ref"}
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if r, ok := b.sent[p.Ref]; ok {
+			return r, nil
+		}
+		if p.Ask != nil {
+			asked = append(asked, *p.Ask)
+		}
+		b.sent[p.Ref] = wire.ChannelSendResult{MessageID: "out_" + p.Ref}
+		return b.sent[p.Ref], nil
+	})
+	methods["typing"] = ext.Method(func(context.Context, wire.ChannelTypingParams) (ext.Empty, error) { return ext.Empty{}, nil })
+	methods["edit"] = ext.Method(func(_ context.Context, p wire.ChannelEditParams) (ext.Empty, error) {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		edited = append(edited, p)
+		return ext.Empty{}, nil
+	})
+	p.Namespaces = map[string]ext.Handler{ext.ChannelNamespace: methods.For("examplebot")}
+	exttest.CheckChannels(t, manifest, exttest.Serve(t, p))
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(asked) != 1 || asked[0].Token == "" || len(asked[0].Actions) == 0 {
+		t.Fatalf("asked %+v: want one question with buttons, sent once", asked)
+	}
+	if len(edited) != 1 || edited[0].MessageID != "out_exttest-ask" || edited[0].Text == "" {
+		t.Fatalf("edited %+v: want the question taken down once", edited)
 	}
 }
 

@@ -102,6 +102,14 @@ func TestModelCandidatesMoveOnForEachFailure(t *testing.T) {
 	if !strings.Contains(res.Attempts[0].Message, "synthetic failure") || !strings.Contains(res.Attempts[3].Message, "offers it") {
 		t.Fatalf("attempt messages %+v", res.Attempts)
 	}
+	if res.Attempts[0].HTTPStatus != http.StatusBadRequest {
+		t.Fatalf("failed HTTP attempt = %+v, want http_status 400", res.Attempts[0])
+	}
+	for _, i := range []int{1, 2, 3} { // timeout, empty reply and unavailable carried no upstream HTTP status
+		if res.Attempts[i].HTTPStatus != 0 {
+			t.Fatalf("attempt %d acquired http_status %d: %+v", i, res.Attempts[i].HTTPStatus, res.Attempts[i])
+		}
+	}
 	if res.Usage.Requests < 2 || res.Usage.InputTokens < 200 {
 		t.Fatalf("usage of every attempt: %+v", res.Usage)
 	}
@@ -152,6 +160,10 @@ func TestModelCandidatesAllFailing(t *testing.T) {
 	}
 	if got := attemptCodes(data.Attempts); !slices.Equal(got, []string{"m-fail=model_failed", "m-empty=model_failed", "m-nowhere=model_unavailable"}) {
 		t.Fatalf("data %v", got)
+	}
+	if data.Attempts[0].HTTPStatus != http.StatusBadRequest || data.Attempts[1].HTTPStatus != 0 || data.Attempts[2].HTTPStatus != 0 {
+		t.Fatalf("attempt http_status values = %d, %d, %d; want 400, 0, 0",
+			data.Attempts[0].HTTPStatus, data.Attempts[1].HTTPStatus, data.Attempts[2].HTTPStatus)
 	}
 	if data.Usage.Requests == 0 {
 		t.Fatalf("usage %+v", data.Usage)

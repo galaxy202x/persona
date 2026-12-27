@@ -314,6 +314,7 @@ jobs:
             scripts/test
             docs/server
             extensions
+            spec/fixtures/meeting-echo
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod

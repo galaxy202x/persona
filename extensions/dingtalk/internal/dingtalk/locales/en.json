@@ -1,8 +1,12 @@
 {
+  "button.confirm": "Tap again: {title}",
+  "button.yes": "Yes",
+  "chat.card_stuck": "DingTalk didn't update the card, so nothing was decided. Tap the button again.",
   "chat.code_void": "Too many wrong codes. Start binding again in Persona to get a new code.",
   "chat.hub_error": "Didn't reach Persona: something went wrong on the hub. Send it again in a bit.",
   "chat.not_paired": "This robot isn't paired yet. In Persona, open Settings › Channels › DingTalk, bind it, and send the code shown there to this chat.",
   "chat.paired": "Paired. What you send here now goes to Persona.",
+  "chat.press_failed": "Persona didn't answer, so it isn't clear whether this counted. Check the app before you tap again.",
   "chat.send_failed": "DingTalk didn't take this message",
   "chat.send_uncertain": "DingTalk didn't confirm this message; it may have arrived, so it isn't sent again",
   "chat.stranger": "This robot only works for the person who paired it.",

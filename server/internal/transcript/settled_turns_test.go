@@ -3,6 +3,7 @@ package transcript
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -229,6 +230,64 @@ func TestSettledTurnMaskAndActiveTurnStartSeq(t *testing.T) {
 		}
 		if got := SettledTurnMask(queuedWake); !slices.Equal(got, []bool{false, false, false}) {
 			t.Fatalf("queuedWake mask = %v, want [false false false]", got)
+		}
+	})
+
+	t.Run("turn_duration naming mid-turn queued user input closes the turn across all helpers", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+		open := []proto.Item{
+			{ID: "u1#0", Seq: 1, TS: t0, Role: "user", Kind: proto.KindText, Text: "turn 1"},
+			{ID: "a1#0", Seq: 2, TS: t0.Add(time.Second), Role: "assistant", Kind: proto.KindText, Text: "working"},
+			{ID: "q1#0", Seq: 3, TS: t0.Add(2 * time.Second), Role: "user", Kind: proto.KindText, Queued: true, Text: "mid-turn steer"},
+			{ID: "a1b#0", Seq: 4, TS: t0.Add(3 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "done with steer"},
+		}
+		// While open, the mid-turn queued steer must not settle earlier items.
+		if got := SettledTurnMask(open); !slices.Equal(got, []bool{false, false, false, false}) {
+			t.Fatalf("open mask = %v, want [false false false false]", got)
+		}
+		if beforeSeq, throughSeq, ok := ActiveTurnStartSeq(open); !ok || beforeSeq != 1 || throughSeq != 0 {
+			t.Fatalf("ActiveTurnStartSeq(open) = (%d, %d, %v), want (1, 0, true)", beforeSeq, throughSeq, ok)
+		}
+
+		// Once turn_duration closes the turn by naming the mid-turn queued user item,
+		// SettledTurnMask, ActiveTurnStartSeq, WithoutEarlierTurnEnds, and TurnsBegunBy must all recognize it.
+		closed := append(slices.Clone(open), proto.Item{
+			ID: "d1#0", Seq: 5, TS: t0.Add(4 * time.Second), Role: "system", Kind: "turn_duration",
+			TurnDuration: &proto.TurnDuration{UserItemID: "q1#0"},
+		})
+		if got := WithoutEarlierTurnEnds(closed); len(got) != len(closed) {
+			t.Fatalf("WithoutEarlierTurnEnds dropped valid queued-input turn_duration: len=%d, want %d", len(got), len(closed))
+		}
+		if got := SettledTurnMask(closed); !slices.Equal(got, []bool{true, true, true, true, false}) {
+			t.Fatalf("closed mask = %v, want [true true true true false]", got)
+		}
+		if beforeSeq, throughSeq, ok := ActiveTurnStartSeq(closed); !ok || beforeSeq != 0 || throughSeq != 5 {
+			t.Fatalf("ActiveTurnStartSeq(closed) = (%d, %d, %v), want (0, 5, true)", beforeSeq, throughSeq, ok)
+		}
+
+		// An autonomous follow-up reply after the closed turn and after cutoff must be trimmed by TurnsBegunBy.
+		withAutonomousAfter := append(slices.Clone(closed), proto.Item{
+			ID: "a2#0", Seq: 6, TS: t0.Add(10 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "autonomous follow-up",
+		})
+		begun, later := TurnsBegunBy(withAutonomousAfter, t0.Add(5*time.Second))
+		if !later || len(begun) != len(closed) {
+			t.Fatalf("TurnsBegunBy = (len=%d, later=%v), want (len=%d, true)", len(begun), later, len(closed))
+		}
+
+		// A late turn_duration naming turn 1's queued steer arriving after turn 2 starts must still be ignored.
+		lateInTurn2 := append(slices.Clone(open),
+			proto.Item{ID: "u2#0", Seq: 5, TS: t0.Add(5 * time.Second), Role: "user", Kind: proto.KindText, Text: "turn 2"},
+			proto.Item{ID: "a2#0", Seq: 6, TS: t0.Add(6 * time.Second), Role: "assistant", Kind: proto.KindText, Text: "streaming 2"},
+			proto.Item{
+				ID: "d1-late#0", Seq: 7, TS: t0.Add(7 * time.Second), Role: "system", Kind: "turn_duration",
+				TurnDuration: &proto.TurnDuration{UserItemID: "q1#0"},
+			},
+		)
+		if got := SettledTurnMask(lateInTurn2); !slices.Equal(got, []bool{true, true, true, true, false, false, false}) {
+			t.Fatalf("lateInTurn2 mask = %v, want [true true true true false false false]", got)
+		}
+		if beforeSeq, throughSeq, ok := ActiveTurnStartSeq(lateInTurn2); !ok || beforeSeq != 5 || throughSeq != 0 {
+			t.Fatalf("ActiveTurnStartSeq(lateInTurn2) = (%d, %d, %v), want (5, 0, true)", beforeSeq, throughSeq, ok)
 		}
 	})
 }

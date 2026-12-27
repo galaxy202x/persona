@@ -393,6 +393,9 @@ type cacheEntry struct {
 type snapshot struct {
 	binding binding
 	result  *result
+	// members holds the frozen matching records for delta cursor snapshots (Since != ""),
+	// where result.events contains only changed/removed items rather than full membership.
+	members map[string]*record
 	expires time.Time
 	ended   bool // before its time (EndCursors)
 }

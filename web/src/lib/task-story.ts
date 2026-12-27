@@ -74,7 +74,7 @@ export interface TaskStoryInput {
   merges?: readonly PRFacts[];
 }
 
-function instant(value: string | undefined): number {
+function instant(value: string | null | undefined): number {
   const parsed = Date.parse(value ?? "");
   return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
 }
@@ -92,12 +92,10 @@ function evidenceTextURL(value: string | undefined): string | undefined {
   return undefined;
 }
 
-function confidenceOf(by: string | undefined, observed = false): StoryConfidence {
-  if (observed) return "verified";
+function confidenceOf(by: string | undefined): StoryConfidence {
   const source = by?.trim() ?? "";
-  if (source.startsWith("agent:")) return "reported";
-  if (source === "judge" || source === "user" || source === "reviewer" || source.startsWith("supervisor:")) return "verified";
-  return "unknown";
+  if (source === "judge" || source === "owner" || source === "user" || source.startsWith("supervisor:")) return "verified";
+  return source ? "reported" : "unknown";
 }
 
 type StoryArtifact = NonNullable<ChecklistEntry["artifacts"]>[number];
@@ -124,17 +122,19 @@ function supportingDeployArtifacts(entry: StoryCriterionEntry, now: number): Sto
   return deploys;
 }
 
-export function taskStoryCriterionConfidence(entry: ChecklistEntry, now: number): StoryConfidence {
-  if (contradictoryArtifacts(entry)) return entry.by?.trim().startsWith("agent:") ? "reported" : "unknown";
-  return confidenceOf(entry.by, supportingDeployArtifacts(entry, now).length > 0);
+export function taskStoryCriterionConfidence(entry: ChecklistEntry): StoryConfidence {
+  if (entry.verification) return servedConfidence(entry.verification);
+  if (entry.mark === "open" || entry.mark === "unchecked") return "unknown";
+  const confidence = confidenceOf(entry.by);
+  return confidence === "verified" && contradictoryArtifacts(entry) ? "unknown" : confidence;
 }
 
-function storyCriteria(todo: Todo, now: number): StoryCriterion[] {
+function storyCriteria(todo: Todo): StoryCriterion[] {
   const ledger = checklist(todo.supervision);
   if (ledger.length > 0) {
     return ledger.map((entry) => ({
       entry,
-      confidence: taskStoryCriterionConfidence(entry, now),
+      confidence: taskStoryCriterionConfidence(entry),
     }));
   }
   const result = resultOf(todo);
@@ -171,18 +171,27 @@ function mergedChange(id: string, title: string | undefined, at: string | undefi
   };
 }
 
-function latestChange(todo: Todo, criteria: StoryCriterion[], journey: TodoJourney | null | undefined, now: number): StoryClaim | undefined {
+function summaryClaim(todo: Todo): StoryClaim | undefined {
+  const progress = todo.story_progress;
+  if (!progress || !progress.criterion.trim() || instant(progress.at) <= instant(todo.reopened_at)) return;
+  const { criterion, verification, at } = progress;
+  if (verification !== "verified" && verification !== "reported") return;
+  return {
+    id: `criterion:${at}:${criterion}`,
+    text: verification === "verified" ? t("task-story.criterion_verified", { criterion }) : criterion,
+    confidence: verification, verification, at,
+  };
+}
+
+function criterionChanges(criteria: StoryCriterion[], now: number, reopenedAt?: string | null): StoryClaim[] {
   const candidates: StoryClaim[] = [];
-  const prs = [todo.pr_status, ...(todo.other_prs ?? [])].filter((pr): pr is PRFacts => pr !== undefined);
-  for (const pr of prs) {
-    if (pr.state === "merged") candidates.push(mergedChange(`pr:${pr.url}`, pr.title, pr.checked_at, pr.url, todo));
-  }
   for (const [index, criterion] of criteria.entries()) {
     const { entry } = criterion;
-    if (entry.mark !== "met" || criterion.confidence !== "verified") continue;
+    if (entry.mark !== "met") continue;
+    if (reopenedAt && instant(entry.at) <= instant(reopenedAt)) continue;
     const deployArtifacts = supportingDeployArtifacts(entry, now);
     const artifact = deployArtifacts.find((item) => storyEvidenceURL(item.url)) ?? entry.artifacts?.find((item) => storyEvidenceURL(item.url));
-    candidates.push({
+    if (criterion.confidence === "verified") candidates.push({
       id: `criterion:${index}:${entry.criterion}`,
       text: t("task-story.criterion_verified", { criterion: entry.criterion }),
       confidence: "verified",
@@ -193,14 +202,29 @@ function latestChange(todo: Todo, criteria: StoryCriterion[], journey: TodoJourn
     for (const artifact of deployArtifacts) {
       candidates.push({
         id: `deploy:${index}:${artifact.url ?? artifact.build ?? entry.criterion}`,
-        text: t("task-story.deploy_verified", { label: artifact.label?.trim() || entry.criterion }),
+        text: artifact.label?.trim() ? t("task-story.deploy_verified", { label: artifact.label.trim() }) : t("task-story.deploy_verified_short"),
         confidence: "verified",
         at: artifact.observed_at,
         url: storyEvidenceURL(artifact.url),
-        evidence: entry.evidence,
       });
     }
   }
+  return candidates;
+}
+
+function newestVerified(candidates: StoryClaim[]): StoryClaim | undefined {
+  return candidates.sort((a, b) => instant(b.at) - instant(a.at) || Number(b.id.startsWith("deploy:")) - Number(a.id.startsWith("deploy:")))[0];
+}
+
+function latestChange(todo: Todo, criteria: StoryCriterion[], journey: TodoJourney | null | undefined, now: number): StoryClaim | undefined {
+  const candidates: StoryClaim[] = [];
+  const progress = summaryClaim(todo);
+  if (progress?.confidence === "verified") candidates.push(progress);
+  const prs = [todo.pr_status, ...(todo.other_prs ?? [])].filter((pr): pr is PRFacts => pr !== undefined);
+  for (const pr of prs) {
+    if (pr.state === "merged") candidates.push(mergedChange(`pr:${pr.url}`, pr.title, pr.checked_at, pr.url, todo));
+  }
+  candidates.push(...criterionChanges(criteria, now, todo.reopened_at));
   for (const [index, review] of (todo.supervision?.reviews ?? []).entries()) {
     if (review.verdict !== "accepted") continue;
     candidates.push({
@@ -235,7 +259,7 @@ function latestChange(todo: Todo, criteria: StoryCriterion[], journey: TodoJourn
       });
     }
   }
-  return candidates.sort((a, b) => instant(b.at) - instant(a.at) || Number(b.id.startsWith("deploy:")) - Number(a.id.startsWith("deploy:")))[0];
+  return newestVerified(candidates);
 }
 
 function progressEvidence(detail: string | undefined, displayed: string): string | undefined {
@@ -278,6 +302,8 @@ function claimedResult(todo: Todo): StoryClaim | undefined {
 }
 
 function latestReported(todo: Todo, claimed: StoryClaim | undefined, journey: TodoJourney | null | undefined): StoryClaim | undefined {
+  const summary = summaryClaim(todo);
+  if (summary?.confidence === "reported" && instant(summary.at) >= Math.max(instant(claimed?.at), instant(todo.supervision?.progress?.at))) return summary;
   if (claimed?.confidence === "reported") return claimed;
   const progress = todo.supervision?.progress;
   if (progress && (progress.line?.trim() || progress.text.trim())) {
@@ -416,10 +442,11 @@ function servedPriorDecisions(story: TodoServedStory): TodoJourneyEvent[] {
 
 function servedTaskStory(todo: Todo, glance: TaskGlance | undefined, journey: TodoJourney, story: TodoServedStory, now: number, asOf?: string, merges?: readonly PRFacts[]): TaskStory {
   const change = story.latest_change ? servedChangeClaim(story.latest_change, story.current.delivery_state) : undefined;
-  const latestChange = change?.confidence === "verified" ? change : latestVerifiedJourneyChange(journey.events, story.current.delivery_state);
+  const criteria = servedCriteria(story);
+  const verified = change?.confidence === "verified" ? change : latestVerifiedJourneyChange(journey.events, story.current.delivery_state);
+  const latestChange = verified ?? newestVerified(criterionChanges(criteria, now));
   const latestReported = change?.confidence === "reported" ? change : undefined;
   const latestRecorded = change?.verification === "recorded" && change.confidence !== "reported" ? change : undefined;
-  const criteria = servedCriteria(story);
   const pending = story.pending_decision ?? undefined;
   const ask = pending ? {
     ...pending.ask,
@@ -475,7 +502,7 @@ export function taskStory({ todo, glance, journey, now, asOf, merges }: TaskStor
   if (journey?.story) return servedTaskStory(todo, glance, journey, journey.story, now, asOf, merges);
   const ask = openAsk(todo);
   const decision = ask?.outcome === "decide" || reviewState(todo) === "needs_user" ? ask : undefined;
-  const criteria = storyCriteria(todo, now);
+  const criteria = storyCriteria(todo);
   const claimed = claimedResult(todo);
   const events = journey?.events ?? [];
   return {

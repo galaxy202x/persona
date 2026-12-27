@@ -75,8 +75,16 @@ func CopyTranscriptUntil(src, dst, oldID, newID, uuid, title string, snapshot os
 	var offset, settled, targetEnd int64
 	var hasPrompt bool
 	queued, replied := int64(-1), false
-	oldKey := regexp.MustCompile(`("sessionId"[ \t]*:[ \t]*)"` + regexp.QuoteMeta(oldID) + `"`)
-	newKey := []byte(`${1}"` + newID + `"`)
+	oldJSON, err := json.Marshal(oldID)
+	if err != nil {
+		return false, err
+	}
+	newJSON, err := json.Marshal(newID)
+	if err != nil {
+		return false, err
+	}
+	oldKey := regexp.MustCompile(`("sessionId"[ \t]*:[ \t]*)` + regexp.QuoteMeta(string(oldJSON)))
+	newKey := append([]byte("${1}"), bytes.ReplaceAll(newJSON, []byte("$"), []byte("$$"))...)
 	whole := true
 	for {
 		line, err := r.ReadBytes('\n')
@@ -95,7 +103,8 @@ func CopyTranscriptUntil(src, dst, oldID, newID, uuid, title string, snapshot os
 			whole = false
 			break
 		}
-		match := !found && string(e["uuid"]) == `"`+uuid+`"`
+		var gotUUID string
+		match := !found && uuid != "" && json.Unmarshal(e["uuid"], &gotUUID) == nil && gotUUID == uuid
 		if match {
 			found = true
 		}
@@ -235,7 +244,7 @@ func StartFailureReason(text, id, scriptPrefix string) string {
 	seen := map[string]bool{}
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
-		if line == "" || seen[line] || strings.Contains(line, scriptPrefix) ||
+		if line == "" || seen[line] || (scriptPrefix != "" && strings.Contains(line, scriptPrefix)) ||
 			id != "" && strings.Contains(id, line) {
 			continue
 		}

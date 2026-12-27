@@ -35,3 +35,18 @@ func TestSessionVersionCache(t *testing.T) {
 		t.Fatalf("empty result cached; reader called %d times, want 2", emptyReads)
 	}
 }
+
+func TestSessionVersionCacheZeroValue(t *testing.T) {
+	var cache codexdiscovery.SessionVersionCache
+	reads := 0
+	read := func(string) string {
+		reads++
+		return "0.175.0"
+	}
+	if v := cache.Version("rollout-z", read); v != "0.175.0" {
+		t.Fatalf("zero-value Version = %q, want 0.175.0", v)
+	}
+	if v := cache.Version("rollout-z", read); v != "0.175.0" || reads != 1 {
+		t.Fatalf("second lookup = (%q, reads=%d), want (0.175.0, 1)", v, reads)
+	}
+}

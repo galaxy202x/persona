@@ -107,6 +107,11 @@
       },
       "required": ["contribution", "canonical_url"]
     },
+    "RepoPRReadiness": {
+      "description": "Whether an open pull request is still a draft or ready to be reviewed and merged.",
+      "type": "string",
+      "enum": ["draft", "ready"]
+    },
     "RepoPRStatusResult": {
       "description": "The pull request's state; the rest when the source says it. A value that breaks its rule is dropped, a state outside the enum fails the answer.",
       "type": "object",
@@ -117,7 +122,9 @@
         "head_ref": {"type": "string", "maxLength": 255, "description": "Its source branch."},
         "base_ref": {"type": "string", "maxLength": 255, "description": "Its target branch."},
         "author": {"type": "string", "maxLength": 255, "description": "Who opened it, as the source names accounts."},
-        "viewer_is_author": {"type": "boolean", "x-go-pointer": true, "description": "Whether the account the program uses opened it; left out when it cannot tell."}
+        "viewer_is_author": {"type": "boolean", "x-go-pointer": true, "description": "Whether the account the program uses opened it; left out when it cannot tell."},
+        "readiness": {"$ref": "#/$defs/RepoPRReadiness", "description": "Whether an open request is a draft; left out when the source does not say, which leaves it unknown. Dropped on one that is closed or merged."},
+        "merged_at": {"type": "string", "maxLength": 64, "description": "When it merged, an RFC 3339 time (merged only)."}
       },
       "required": ["state"]
     }

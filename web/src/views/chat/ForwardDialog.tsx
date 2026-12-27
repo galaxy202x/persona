@@ -11,6 +11,7 @@
 // one card, and each goes as a block of its own, in the chat's order, each cut at its share (forward-block.ts forwardLimit).
 import { useEffect, useMemo, useState } from "react";
 import { t } from "../../i18n";
+import { useComposition } from "../../lib/ime";
 import { useCanPickMessages } from "../shell/chat/message-action-model";
 import { errorText, fullItem, imageURL } from "../../lib/api";
 import { fetchWithAuth } from "../../lib/url-sign";
@@ -188,6 +189,7 @@ function StartNow({ batch, onClose }: { batch: ForwardBatch; onClose: () => void
 
 function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: boolean; onClose: () => void }) {
   const [query, setQuery] = useState("");
+  const ime = useComposition();
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const drafts = useMemo(() => batch.drafts ?? batch.from?.picks.map((p) => forwardDraftOf(batch.from!.chat, p)) ?? [], [batch]);
@@ -247,18 +249,20 @@ function ForwardPicker({ batch, open, onClose }: { batch: ForwardBatch; open: bo
   return (
     <Dialog open={open} onClose={onClose} title={t("chat-forwardto.title")} width={480}>
       <div className="flex flex-col gap-2.5" data-forward-dialog aria-busy={Boolean(busy) || undefined}>
-        <SearchField
-          autoFocus={hasFinePointer()}
-          value={query}
-          onChange={setQuery}
-          placeholder={t("chat-forwardto.search")}
-          tone="inset"
-          onKeyDown={(e) => {
-            if (e.key !== "Enter" || e.nativeEvent.isComposing || !first) return;
-            e.preventDefault();
-            void pick(first);
-          }}
-        />
+        <div className="contents" {...ime.handlers} onBlur={ime.onBlur}>
+          <SearchField
+            autoFocus={hasFinePointer()}
+            value={query}
+            onChange={setQuery}
+            placeholder={t("chat-forwardto.search")}
+            tone="inset"
+            onKeyDown={(e) => {
+              if (e.key !== "Enter" || ime.busy(e.nativeEvent) || !first) return;
+              e.preventDefault();
+              void pick(first);
+            }}
+          />
+        </div>
         <div aria-label={t("chat-forwardto.preview")} role="group" className="flex flex-col gap-1.5">
           {preview.map((g) => (g.length > 1 ? <ForwardGroupBar key={g[0].id} forwards={g} /> : <ForwardBar key={g[0].id} forward={g[0]} />))}
         </div>

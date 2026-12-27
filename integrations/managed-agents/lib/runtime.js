@@ -9,7 +9,7 @@ import { createRuntime, interactionId, light, page, RpcError } from '../../runti
 import { ApiError, createClient } from './client.js'
 import { defaultConfigPath, loadConfig, RUNTIME_ID, RUNTIME_NAME } from './config.js'
 import { answerOf, cardOf, deltaText, eventItems, lastText, logStatus, pendingAsks } from './map.js'
-import { createSecrets } from './secrets.js'
+import { createSecrets, SecretError } from './secrets.js'
 
 const LIST_EVERY_MS = 30_000
 const CONFIG_EVERY_MS = 10_000
@@ -97,7 +97,7 @@ export function createManagedAgentsRuntime(o = {}) {
       launcher: sdkOptions.launcher,
       log: say,
       onHub: (connected) => {
-        if (rt?.connected) for (const s of sessions.values()) if (s.loaded) reconcileAsks(s)
+        if (connected && rt?.connected) for (const s of sessions.values()) if (s.loaded) reconcileAsks(s)
         o.runtimeOptions?.onHub?.(connected)
       },
     })
@@ -143,7 +143,7 @@ export function createManagedAgentsRuntime(o = {}) {
           }
           if (s.deltas.size > 0) {
             s.deltas.clear()
-            if (!p.stream) rt?.streamEnd(s.key)
+            if (!stopped) rt?.streamEnd(s.key)
           }
           if (s.watched && p.stream && !stopped && !(rtStarted && identityChanged)) openStream(s)
         }
@@ -238,7 +238,10 @@ export function createManagedAgentsRuntime(o = {}) {
     s.dropCtl?.abort()
     s.stream?.abort()
     s.stream = undefined
-    s.deltas.clear()
+    if (s.deltas.size > 0) {
+      s.deltas.clear()
+      if (!stopped) rt?.streamEnd(s.key)
+    }
     for (const a of s.asking.values()) a.abort()
     s.asking.clear()
     sessions.delete(key)
@@ -322,16 +325,18 @@ export function createManagedAgentsRuntime(o = {}) {
       if (s.asking.has(id) || s.dismissed.has(id)) continue
       const ctl = new AbortController()
       s.asking.set(id, ctl)
-      const card = { ...cardOf(ask), id: interactionId(config.runtime, s.key, ask.kind, id), session_id: s.key }
+      const card = { ...cardOf(ask), id: interactionId(sdkOptions.runtime, s.key, ask.kind, id), session_id: s.key }
       rt.ask(card, { signal: ctl.signal })
         .then(async (resolution) => {
-          if (ctl.signal.aborted) return
+          if (ctl.signal.aborted || stopped || sessions.get(s.key) !== s) return
+          if (resolution?.unavailable) return
           const answer = answerOf(ask, resolution)
           if (!answer) {
             s.dismissed.add(id) // handed back: answered in the Managed Agents console, not asked again here
             return
           }
           await s.client.sendEvents(s.maId, [answer])
+          if (ctl.signal.aborted || stopped || sessions.get(s.key) !== s) return
           s.active = Date.now()
           await sync(s)
         })
@@ -340,7 +345,7 @@ export function createManagedAgentsRuntime(o = {}) {
         })
         .finally(() => {
           if (s.asking.get(id) === ctl) s.asking.delete(id)
-          rt.sessionsChanged(50)
+          if (!stopped && sessions.get(s.key) === s) sessionsChanged(50)
         })
     }
   }
@@ -359,17 +364,30 @@ export function createManagedAgentsRuntime(o = {}) {
     return 'done'
   }
 
+  function validTimestamp(raw) {
+    if (typeof raw !== 'string' || !raw.trim()) return undefined
+    const ms = Date.parse(raw)
+    return Number.isFinite(ms) ? { raw, ms } : undefined
+  }
+
+  function latestUpdatedAt(s, meta) {
+    const lastEvent = s?.events.at(-1)
+    const ev = validTimestamp(lastEvent?.processed_at) ?? validTimestamp(lastEvent?.created_at)
+    const mt = validTimestamp(meta?.updatedAt)
+    if (ev && (!mt || ev.ms >= mt.ms)) return ev.raw
+    if (mt) return mt.raw
+    return new Date(0).toISOString()
+  }
+
   function rowOf(pr, meta) {
     const s = sessions.get(keyOf(pr.profile.id, meta.id))
     const many = config.profiles.length > 1
     const agentName = meta.agentName || meta.agentId || 'Managed Agents'
-    const lastEvent = s?.events.at(-1)
-    const updated = lastEvent?.processed_at ?? lastEvent?.created_at ?? meta.updatedAt
     return {
       session_id: keyOf(pr.profile.id, meta.id),
       title: meta.title || agentName,
       status: statusOf(s, meta),
-      updated_at: updated || new Date(0).toISOString(),
+      updated_at: latestUpdatedAt(s, meta),
       started_at: meta.createdAt || undefined,
       rev: s?.loaded ? s.events.length : Math.floor((Date.parse(meta.updatedAt) || 0) / 1000),
       last_text: s?.loaded ? lastText(s.events) : '',
@@ -553,7 +571,10 @@ export function createManagedAgentsRuntime(o = {}) {
           warnOnce(`streamerr:${s.key}`, `${s.key}: ${err.message}`)
           backoff = Math.min(backoff * 2, 30_000)
         } finally {
-          if (s.stream === ctl) s.deltas.clear()
+          if (s.stream === ctl && s.deltas.size > 0) {
+            s.deltas.clear()
+            if (!stopped) rt?.streamEnd(s.key)
+          }
         }
         if (!s.watched || ctl.signal.aborted || stopped) break
         await sleepAbortable(backoff, ctl.signal)
@@ -570,7 +591,7 @@ export function createManagedAgentsRuntime(o = {}) {
       if (frame.event_type === 'agent.thinking' || frame.delta?.type === 'thinking') return
       const id = frame.event_id ?? frame.id
       const chunk = deltaText(frame)
-      if (!id || !chunk) return
+      if (!id || !chunk || s.ids.has(id)) return
       const text = (s.deltas.get(id) ?? '') + chunk
       s.deltas.set(id, text)
       rt.stream(s.key, text)
@@ -660,12 +681,12 @@ export function createManagedAgentsRuntime(o = {}) {
   /** A history row: the live row's mapping with the persisted last-activity time and the archived flag preserved. */
   function historyRowOf(pr, meta) {
     const row = rowOf(pr, meta)
-    const metaMs = Date.parse(meta.updatedAt ?? '')
+    const mt = validTimestamp(meta.updatedAt)
     const s = sessions.get(keyOf(pr.profile.id, meta.id))
     const lastEvent = s?.events.at(-1)
-    const eventMs = Date.parse(lastEvent?.processed_at ?? lastEvent?.created_at ?? '')
-    const activeMs = Number.isFinite(eventMs) && (!Number.isFinite(metaMs) || eventMs > metaMs) ? eventMs : metaMs
-    if (Number.isFinite(activeMs)) row.active_at = new Date(activeMs).toISOString()
+    const ev = validTimestamp(lastEvent?.processed_at) ?? validTimestamp(lastEvent?.created_at)
+    const activeMs = ev && (!mt || ev.ms > mt.ms) ? ev.ms : mt?.ms
+    if (activeMs !== undefined) row.active_at = new Date(activeMs).toISOString()
     if (meta.archived) row.archived = true
     return row
   }
@@ -741,7 +762,8 @@ export function createManagedAgentsRuntime(o = {}) {
         await s.client.sendEvents(s.maId, [{ type: 'user.message', content }])
       } catch (err) {
         if (err.status === 404 && !s.loaded) dropSession(s.key)
-        throw new RpcError(err.message, err.status === 404 ? 'not_found' : 'send_failed', { delivered: err.status >= 400 && err.status < 500 ? 'none' : 'unknown' })
+        const notSent = err instanceof SecretError || (err.status >= 400 && err.status < 500)
+        throw new RpcError(err.message, err.status === 404 ? 'not_found' : 'send_failed', { delivered: notSent ? 'none' : 'unknown' })
       }
       s.active = Date.now()
       void sync(s).catch(() => {})

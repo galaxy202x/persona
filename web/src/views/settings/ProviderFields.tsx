@@ -12,7 +12,7 @@ import { referenceState, type SecretReference } from "../../lib/secret-reference
 export const INPUT = inputClass;
 /** A field the form can't go on with (aria-invalid) has a red edge in place of its inset, as other settings forms draw
  *  one (the inset would win over an added edge); focused, it has the focus edge. */
-const ringed = (base: string, error?: string) => (error ? base.replace("shadow-inset-field", "shadow-[inset_0_0_0_1px_var(--red)]") : base);
+export const ringed = (base: string, error?: string) => (error ? base.replace("shadow-inset-field", "shadow-[inset_0_0_0_1px_var(--red)]") : base);
 /** How long typed text has to stay the same before it is checked (a gateway's address and key) or read (a pasted
  *  configuration) on its own. */
 export const AUTO_TEST_MS = 700;

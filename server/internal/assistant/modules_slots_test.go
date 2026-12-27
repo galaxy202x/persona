@@ -217,7 +217,7 @@ func TestModuleSwitchSettingChangeAfterApproval(t *testing.T) {
 		f.hello.Locale = "en"
 		return withSettings(t, f, New(Options{Hub: f, Store: func() Store { return st }, Logf: testLogf(t), Modules: []modapi.Module{m}, ModulesOff: off}))
 	}
-	s := newService()
+	s := newService(ReadModuleSwitch(ctx, st, t.Logf)...)
 	set := func(s *Service, value string, restartRequired bool) {
 		t.Helper()
 		summary, out := approveModuleSwitch(t, s, value)

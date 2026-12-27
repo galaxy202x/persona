@@ -1,4 +1,4 @@
-import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "../../../lib/labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "../../../lib/terminal-output-preference";
 import { onHubEvent } from "../../../lib/store";
 import type { TerminalFrame } from "../../../lib/terminal";
 import { desktopTerminalLocal, isTerminalOutputSecret, type TerminalLocalBridge } from "./local-bridge";

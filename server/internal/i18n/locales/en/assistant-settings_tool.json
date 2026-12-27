@@ -900,6 +900,8 @@
   "change_inbox_translate_enabled": "Automatic Inbox translation: {before} → {after}",
   "title_schedules_paused": "Pause scheduled tasks",
   "change_schedules_paused": "Pause scheduled tasks: {before} → {after}",
+  "title_rule_suggestions_enabled": "Suggest rules on cards",
+  "change_rule_suggestions_enabled": "Suggest rules on cards: {before} → {after}",
   "title_supervision_digest_enabled": "Unified supervision digest",
   "change_supervision_digest_enabled": "Unified supervision digest: {before} → {after}",
   "title_supervision_direction_denoise": "Denoise parallel direction notices",

@@ -256,6 +256,7 @@ func (h *Hub) machineHandedOver(mid, to string) {
 		h.sessionsChanged(m)
 	}
 	h.devicesConfigChanged()
+	h.featuresChanged() // its new manager counts for the features every manager must have (archiveManagers)
 	h.fleetClientsRefresh()
 }
 

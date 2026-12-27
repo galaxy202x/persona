@@ -2,10 +2,8 @@ package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"maps"
-	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -103,7 +101,7 @@ func (u *updater) developmentRequestConfig() *update.DevelopmentConfig {
 func (u *updater) developmentLocked() bool { return u.settings.Source == "web-dev" }
 
 func (u *updater) adoptionUnresolved() bool {
-	return updateprogram.AdoptionUnresolved(u.dir)
+	return update.AdoptionUnresolved(u.dir)
 }
 
 func (u *updater) autoLocked() bool {
@@ -312,66 +310,14 @@ func (u *updater) developmentComputerPlatforms(allOwners bool) []string {
 	return slices.Compact(platforms)
 }
 
-func (u *updater) buildDevelopment(ctx context.Context, r *update.Published) error {
-	operation, firstStep, lastStep := "build", "fetch", "manifest"
-	if r.Development.BackupID != "" {
-		operation, firstStep, lastStep = "prepare_backup", "verify_snapshot", "prepare_artifacts"
-	}
-	u.startDevelopmentPhase(update.DevelopmentStep(operation, firstStep), "web/hub/node")
-	var built struct {
-		Artifacts           string          `json:"artifacts"`
-		Ancestors           []string        `json:"ancestors"`
-		Preflight           json.RawMessage `json:"hub_preflight"`
-		BackupPolicyVersion int             `json:"backup_policy_version"`
-	}
+// developmentReleaseURL is the release source a development build goes on with.
+func (u *updater) developmentReleaseURL() string {
 	source := u.h.updateSource()
-	releaseURL := source.URL
-	if releaseURL == "" && source.URLErr == nil && !u.h.cfg.Security.PrivateNetworkOnly {
+	if source.URL == "" && source.URLErr == nil && !u.h.cfg.Security.PrivateNetworkOnly {
 		// The first Web development build can also start from a hub with no release source.
-		releaseURL = officialReleaseUpdateURL
+		return officialReleaseUpdateURL
 	}
-	input := map[string]any{
-		"candidate": r.Development, "version": r.Manifest.Version, "build": r.Manifest.Build,
-		"backup_id": r.Development.BackupID, "runtime": u.h.cfg.dir,
-		"platform": runtime.GOOS + "-" + runtime.GOARCH, "release_url": releaseURL}
-	if operation == "build" {
-		managers, err := u.developmentManagerPlatforms(ctx)
-		if err != nil {
-			return err
-		}
-		input["platforms"] = u.developmentComputerPlatforms(true)
-		input["manager_platforms"] = managers
-	} else if u.nodesEnabled() {
-		input["platforms"] = u.developmentComputerPlatforms(false)
-	} else {
-		input["platforms"] = []string{runtime.GOOS + "-" + runtime.GOARCH}
-	}
-	if operation == "build" && runtime.GOOS == "darwin" {
-		target, err := u.target()
-		if err != nil {
-			return err
-		}
-		input["installed_hub_binary"] = target
-	}
-	err := u.runDevelopment(ctx, operation, input, &built, nil)
-	if err != nil {
-		return err
-	}
-	if operation == "prepare_backup" {
-		dev := *r.Development
-		dev.BackupPolicyVersion = built.BackupPolicyVersion
-		r.Development = &dev
-	}
-	r.Source = (&url.URL{Scheme: "file", Path: built.Artifacts}).String()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	m, err := updateprogram.FinalizeDevelopmentManifest(operation, built.Artifacts, built.Ancestors, built.Preflight, r.Manifest)
-	if err != nil {
-		return updateprogram.DevelopmentPhaseError(operation, lastStep)
-	}
-	r.Manifest = m
-	return nil
+	return source.URL
 }
 
 func (u *updater) preflightDevelopment(ctx context.Context) error {

@@ -230,7 +230,7 @@ func (x *extension) start(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[
 		}
 	}
 	x.app.Store(ui.New(st, func() *time.Location { return loc }, changed).UseImports(imp))
-	x.tools.Store(mcp.NewExtHandler(dir, st, imp, loc, changed))
+	x.tools.Store(mcp.NewExtHandler(dir, st, imp, loc, changed).WithLocale(in.Hub.Locale))
 	go run(ctx, watched{Storage: st, imp: imp}, hub, rem, loc, kick, firstRoundAfter, checkEvery, remindEvery)
 	return nil, nil
 }

@@ -121,7 +121,7 @@ func assertTerminalOwnTools(t *testing.T, prompt string) {
 func TestTaskHandoffCLIProductionEntrypoints(t *testing.T) {
 	for _, tc := range []struct{ agent, engine, tool string }{
 		{"codex", "", "task_plan"}, {"codex", "", "agent_start"},
-		{"claude", proto.EngineT3Code, "task_plan"}, {"claude", proto.EngineT3Code, "agent_start"},
+		{"claude", proto.EngineT3Code, "task_plan"}, {"claude", proto.EngineT3Code, "agent_start"}, {"codex", proto.EngineT3Code, "task_plan"}, {"codex", proto.EngineT3Code, "agent_start"},
 	} {
 		t.Run(tc.agent+"/"+tc.tool, func(t *testing.T) {
 			s, f, h := taskHandoffTestFixture(t, tc.agent)

@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
 	"github.com/nwverse/persona/server/internal/assistant/fleetview"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -26,8 +27,8 @@ func isGenericInteractionTitle(title string) bool {
 		strings.EqualFold(t, "assistant")
 }
 
-func interactionTrackPolicyBlocked(pol TrackPolicy) bool {
-	return pol.Redact || pol.DenyMainRead || pol.ConfirmOutbound
+func interactionTrackPolicyBlocked(pol sceneuse.TrackPolicy) bool {
+	return pol.Redacts() || pol.DeniesMainRead() || pol.ConfirmsOutbound()
 }
 
 type cachedAgentDirs interface {
@@ -163,7 +164,7 @@ func (s *Service) cachedSpaceBlocked(space string) bool {
 	return true
 }
 
-// interactionSpacePolicyBlocked checks canonicalized cross-machine session space policy (health.go sessionSpacePolicyBlocked
+// interactionSpacePolicyBlocked checks canonicalized cross-machine session space policy (track_registry.go sessionSpacePolicyBlocked
 // plus DenyMainRead and directory-hidden checks). Returns (blocked, verified), where verified is true only when a concrete
 // space or non-empty Cwd was observed on a matching session (preventing empty stubs from bypassing space checks).
 func (s *Service) interactionSpacePolicyBlocked(ctx context.Context, hintMachine, sid string) (blocked, verified bool) {

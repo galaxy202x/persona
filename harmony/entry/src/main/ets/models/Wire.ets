@@ -352,7 +352,10 @@ export class ResourceRow {
     row.machine = Wire.text(data, 'machine_id', Wire.text(data, 'machine'));
     row.session = Wire.text(data, 'session_id', kind === 'session' ? row.id : '');
     row.path = Wire.text(data, 'cwd', Wire.text(data, 'path'));
-    row.raw = JSON.stringify(data);
+    const raw = JSON.stringify(data);
+    row.raw = raw;
+    const parsed = cloneJsonRecord(Wire.record(data));
+    parsedRowCache.set(row, new ParsedRowCache(raw, parsed));
     return row;
   }
   isInstallingManager(): boolean {

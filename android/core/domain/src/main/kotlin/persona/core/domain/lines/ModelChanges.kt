@@ -43,7 +43,8 @@ object ModelChanges {
     /**
      * A model id without what only says where it runs or which snapshot it is, its case kept: a gateway's vendor path
      * ("vendor/glm-5.1"), Bedrock's region and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's
-     * "@<date>", a trailing "-YYYYMMDD". A context-size suffix ("[1m]") stays for canonical comparison.
+     * "@<date>", a trailing "-YYYYMMDD" or valid "-YYMMDD" (with optional "-N" build counter). A context-size suffix
+     * ("[1m]") stays for canonical comparison.
      */
     fun bareModel(id: String): String {
         val trimmed = id.trim()
@@ -51,7 +52,7 @@ object ModelChanges {
         s = s.replace(bedrock, "")
         s = s.replace(vertex, "")
         s = s.replace(bedrockVersion, "")
-        s = s.replace(snapshot, "")
+        s = snapshot.replace(s) { m -> if (m.range.first > 0) "" else m.value }
         return s.ifEmpty { trimmed }
     }
 
@@ -159,6 +160,35 @@ object ModelChanges {
      * - `off = true` when [ModelNames.same] disagrees (with Orchestrator attribution staying quiet unless explicit
      *   refusal fallback evidence exists).
      */
+    private val replyWindowSuffix = Regex("""\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$""", RegexOption.IGNORE_CASE)
+
+    fun expectedReportedModel(pick: String?, reportedModels: Map<String, String>?): String? {
+        if (reportedModels.isNullOrEmpty()) return null
+        val clean = ModelNames.clean(pick)
+        if (clean.isEmpty()) return null
+        val base = replyWindowSuffix.replace(clean, "").trim()
+        reportedModels[clean]?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        if (base.isNotEmpty() && base != clean) {
+            reportedModels[base]?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+        }
+        val cleanLower = clean.lowercase()
+        val baseLower = base.lowercase()
+        for ((k, v) in reportedModels) {
+            val key = k.trim().lowercase()
+            val value = v.trim()
+            if (value.isNotEmpty() && (key == cleanLower || (baseLower.isNotEmpty() && key == baseLower))) {
+                return value
+            }
+        }
+        return null
+    }
+
+    private fun matchesPickedModel(pick: String, answered: String, reportedModels: Map<String, String>?): Boolean {
+        if (ModelNames.same(pick, answered)) return true
+        val expected = expectedReportedModel(pick, reportedModels) ?: return false
+        return ModelNames.same(expected, answered)
+    }
+
     fun markReplyModels(
         lines: List<ChatLine>,
         asked: String? = null,
@@ -166,6 +196,7 @@ object ModelChanges {
         activeModelFallback: ModelRefusal? = null,
         stale: Boolean = false,
         collaborationRoles: Boolean = false,
+        reportedModels: Map<String, String>? = null,
     ): ReplyModelProjection {
         val cleaned = ArrayList<ChatLine>(lines.size)
         val hiddenIndices = HashSet<Int>()
@@ -308,7 +339,7 @@ object ModelChanges {
             val pick = m.turnModel ?: era.pick ?: if (!era.marked && m === latest) (fallbackAsk ?: orchestratorAsk) else null
             val orchestrated = isOrchestratorPick(era.agent, pick)
             val off = pick != null &&
-                !ModelNames.same(pick, m.answered) &&
+                !matchesPickedModel(pick, m.answered, reportedModels) &&
                 (!orchestrated || m.fallback || (m === latest && currentFallback != null))
             byId[m.anchorId] = ReplyModel(
                 answered = m.answered,
@@ -473,6 +504,6 @@ object ModelChanges {
     private val vertex = Regex("""@[^@]*$""")
     // only with the colon: "deepseek-v3" is a model
     private val bedrockVersion = Regex("""-v\d+:\d+(?=(?:\[[^\]]*])?$)""", RegexOption.IGNORE_CASE)
-    private val snapshot = Regex("""-\d{8}(?=(?:\[[^\]]*])?$)""")
-    private val claudeId = Regex("""^claude-([a-z]+)((?:-\d{1,2})*)(?:-\d{8})?(\[1m])?$""", RegexOption.IGNORE_CASE)
+    private val snapshot = Regex("""-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?(?=(?:\[[^\]]*])?$)""")
+    private val claudeId = Regex("""^claude-([a-z]+)((?:-\d{1,2})*)(?:-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?)?(\[1m])?$""", RegexOption.IGNORE_CASE)
 }

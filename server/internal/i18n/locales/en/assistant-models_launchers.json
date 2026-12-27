@@ -51,6 +51,7 @@
   "err_model_output_negative": "The output limit of model {model} can’t be negative",
   "err_model_effort_empty": "Model {model} has an empty thinking effort",
   "err_model_default_effort_unlisted": "The default thinking effort of model {model} isn’t one it supports",
+  "err_model_reported_invalid": "The upstream reported model ID of model {model} can be at most {max} characters, with no line breaks or control characters",
   "err_timeout_negative": "Timeout can’t be negative",
   "err_compact_window_negative": "Compaction window can’t be negative",
   "err_max_context_negative": "Max context can’t be negative",

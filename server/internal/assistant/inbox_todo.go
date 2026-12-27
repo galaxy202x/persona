@@ -145,7 +145,7 @@ func (s *Service) addInboxTodos(ctx context.Context, targets []inboxTodoTarget, 
 
 func (s *Service) rollbackTodos(ctx context.Context, made map[string]Todo) {
 	for _, td := range made {
-		if err := s.deleteTodo(context.WithoutCancel(ctx), td.ID); err != nil {
+		if err := s.deleteTodoIn(context.WithoutCancel(ctx), s.personalStore(), td.ID, nil); err != nil {
 			s.logf("inbox: to-do %s made for a row not kept, not deleted: %v", td.ID, err)
 		}
 	}
@@ -308,13 +308,7 @@ func (s *Service) createTodoForInbox(ctx context.Context, inboxID, title, notes 
 			return Todo{}, false, i18n.Err("assistant-owner_promise.covered")
 		}
 	}
-	var td Todo
-	var err error
-	if store, ok := s.store().(personalTodoCreator); ok {
-		td, err = s.putPersonalTodo(ctx, store, row, fields)
-	} else {
-		td, err = s.putNewTodo(ctx, row)
-	}
+	td, err := s.putPersonalTodo(ctx, s.personalStore(), row, &fields)
 	s.todos.writing.Unlock()
 	if err == nil {
 		s.categoryAfterTodoWrite(ctx, td.ID)

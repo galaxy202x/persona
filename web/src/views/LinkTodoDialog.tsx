@@ -7,17 +7,8 @@ import { useAgentSessions } from "../lib/sessions";
 import { refresh, refreshTodos, setSpacesSupported, useStore } from "../lib/store";
 import { projectNames, useTodoProjects, type TodoProject } from "../lib/todo-projects";
 import { createTodo } from "../lib/todo-writes";
-import {
-  isLegacySpacesRouteError,
-  linkAgentToTodo,
-  linkSpaceToTodo,
-  makeSessionLookup,
-  todoStatus,
-  TODO_TONE_CLASS,
-  unlinkAgentFromTodo,
-  unlinkSpaceFromTodo,
-  type Todo,
-} from "../lib/todos";
+import { makeSessionLookup, todoStatus, TODO_TONE_CLASS, unlinkAgentFromTodo, type Todo } from "../lib/todos";
+import { isLegacySpacesRouteError, linkAgentToTodo, linkSpaceToTodo, unlinkSpaceFromTodo } from "../lib/todo-links";
 import { resolveLinkCurrentTodoId } from "../lib/todo-details";
 import { todoLook, waitOf } from "../lib/todo-wait-reason";
 import type { Session } from "../lib/types";

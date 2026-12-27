@@ -26,6 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.PicoTheme
@@ -66,6 +69,7 @@ fun SpatialDeskPresetsSection(
     state: SpatialUiState,
     actions: DeskPresetsActions,
     modifier: Modifier = Modifier,
+    onExpanded: () -> Unit = {},
 ) {
     if (state.workspaceMode == WorkspaceMode.Unpaired) return
     val palette = LocalSpatialPalette.current
@@ -107,26 +111,30 @@ fun SpatialDeskPresetsSection(
         modifier = modifier
             .fillMaxWidth()
             .readingSurface(fill = palette.readingInset, radius = SpatialTokens.ControlRadius)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(SpatialTokens.GapMin),
+        verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
+        val sectionState = stringResource(if (expanded) R.string.spacepro_state_expanded else R.string.spacepro_state_collapsed)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
-                .spatialCompactHitTarget()
+                .spatialHitTarget()
                 .spatialAdaptiveHover()
-                .clickable {
+                .semantics { stateDescription = sectionState }
+                .clickable(role = Role.Button) {
                     expanded = !expanded
-                    if (!expanded) {
+                    if (expanded) {
+                        onExpanded()
+                    } else {
                         pendingDeleteId = null
                         pendingOverwriteName = null
                         customNoticeRes = null
                     }
                 }
-                .padding(vertical = 4.dp),
+                .padding(vertical = SpatialTokens.TightGap),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -157,60 +165,12 @@ fun SpatialDeskPresetsSection(
         }
 
         if (expanded) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SpatialDeskPresetKind.entries.forEach { preset ->
-                    val isActive = state.activeDeskPreset == preset
-                    val rowFill = if (isActive) palette.accentFill else palette.cardSurface
-                    val titleInk = if (isActive) palette.onAccent else PicoTheme.colorScheme.labelPrimary
-                    val subtitleInk = if (isActive) palette.onAccent.copy(alpha = 0.86f) else PicoTheme.colorScheme.labelSecondary
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
-                            .background(rowFill)
-                            .border(
-                                width = 1.dp,
-                                color = if (isActive) rowFill else palette.subtleBorder,
-                                shape = RoundedCornerShape(SpatialTokens.ControlRadius),
-                            )
-                            .spatialCompactHitTarget()
-                            .spatialAdaptiveHover()
-                            .clickable {
-                                justSaved = false
-                                pendingDeleteId = null
-                                pendingOverwriteName = null
-                                customNoticeRes = null
-                                actions.onApplyPreset(preset, hubGen)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = presetLabel(preset),
-                                style = spatialBodyStyle(),
-                                color = titleInk,
-                                maxLines = 1,
-                            )
-                            Text(
-                                text = presetDescription(preset),
-                                style = spatialMetaStyle(),
-                                color = subtitleInk,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        if (isActive) {
-                            Text(
-                                text = stringResource(R.string.spacepro_desk_preset_active),
-                                style = spatialMetaStyle(),
-                                color = palette.onAccent,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                }
+            SpatialDeskChoices(state) { preset ->
+                justSaved = false
+                pendingDeleteId = null
+                pendingOverwriteName = null
+                customNoticeRes = null
+                actions.onApplyPreset(preset, hubGen)
             }
 
             FlowRow(
@@ -609,11 +569,4 @@ internal fun presetLabel(preset: SpatialDeskPresetKind): String = when (preset) 
     SpatialDeskPresetKind.Focus -> stringResource(R.string.spacepro_desk_preset_focus)
     SpatialDeskPresetKind.DualReview -> stringResource(R.string.spacepro_desk_preset_dual_review)
     SpatialDeskPresetKind.MultiAgentCommand -> stringResource(R.string.spacepro_desk_preset_multi_agent)
-}
-
-@Composable
-private fun presetDescription(preset: SpatialDeskPresetKind): String = when (preset) {
-    SpatialDeskPresetKind.Focus -> stringResource(R.string.spacepro_desk_preset_focus_desc)
-    SpatialDeskPresetKind.DualReview -> stringResource(R.string.spacepro_desk_preset_dual_review_desc)
-    SpatialDeskPresetKind.MultiAgentCommand -> stringResource(R.string.spacepro_desk_preset_multi_agent_desc)
 }

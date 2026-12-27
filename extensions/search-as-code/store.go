@@ -442,11 +442,38 @@ func splitDirs(raw string) []string {
 
 // store persists State in <dir>/search_as_code_state.json with flock synchronization.
 type store struct {
-	mu   sync.Mutex
-	dir  string
-	mem  []byte
-	seen stamp
-	now  func() time.Time
+	mu          sync.Mutex
+	dir         string
+	mem         []byte
+	seen        stamp
+	now         func() time.Time
+	machines    []string
+	hasMachines bool
+}
+
+func (s *store) setMachinesLocked(ids []string) {
+	s.machines = cleanMachines(ids)
+	s.hasMachines = true
+}
+
+// machinesAllowedLocked verifies (while s.mu is held) that every remote machine in runs is still selected.
+// If the fleet that executed the search was detached by a re-init, it checks the latest configured machine list.
+func (s *store) machinesAllowedLocked(f *fleet, runs []MachineRun) bool {
+	for _, m := range runs {
+		if m.ID == "" {
+			continue
+		}
+		if f == nil || f.isDetached() {
+			if !s.hasMachines || !slices.Contains(s.machines, m.ID) {
+				return false
+			}
+			continue
+		}
+		if !f.isSelected(m.ID) {
+			return false
+		}
+	}
+	return true
 }
 
 type stamp struct {
@@ -534,6 +561,10 @@ func (s *store) load() (*State, error) {
 		if err := json.Unmarshal(raw, st); err != nil {
 			return nil, fmt.Errorf("%s 无法读取（文件保持原样）：%v", s.path(), err)
 		}
+	}
+	st.Recipes = slices.DeleteFunc(st.Recipes, func(r *Recipe) bool { return r == nil })
+	if st.LastRun != nil {
+		st.LastRun.Hits = slices.DeleteFunc(st.LastRun.Hits, func(h *SearchHit) bool { return h == nil })
 	}
 	if !isValidScope(st.DefaultScope) {
 		st.DefaultScope = "conversation"

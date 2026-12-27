@@ -52,7 +52,7 @@ func TestConversationStartExecutionSpec(t *testing.T) {
 				s.devs = spaceDevs{fleetDevs: fd} // the fixture announces support for track spaces and SPACE.md
 			}
 			if tc.carried {
-				if err := s.saveHandoff(t.Context(), mainHandoff{Pick: &models.ModelPick{Launcher: "claude", Model: "carried-model"}}); err != nil {
+				if err := leaveMainHandoff(t.Context(), s, mainHandoff{Pick: &models.ModelPick{Launcher: "claude", Model: "carried-model"}}); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -2,20 +2,15 @@ package extmgr
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"slices"
-	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -42,107 +37,7 @@ const inboundMost = 500
 // inbound is what waits for the assistant, and the owner actions handed over.
 type inbound struct {
 	waiting atomic.Int32
-	mu      sync.Mutex
-	actions map[string]ownerAction
-}
-
-// ownerAction is an owner's press or message the hub handed the assistant: what it may answer with it. It answers
-// only in the channel it came from: a card's press that card alone, of any kind; a message (no card) only a card of
-// one of kinds, those the channel takes a typed answer for.
-type ownerAction struct {
-	channel     string
-	interaction string   // a card's press: that card only ("" for a message)
-	kinds       []string // a message: the kinds of card it may answer (none: no card at all)
-	approval    *assistantwire.OwnerApprovalProof
-	expires     time.Time
-}
-
-const ownerActionFor = 10 * time.Minute
-
-// issueOwnerAction records the owner's press on interaction's card in channel and returns its id for the assistant.
-func (h *Manager) issueOwnerAction(channel, interaction string) string {
-	return h.recordOwnerAction(ownerAction{channel: channel, interaction: interaction})
-}
-
-// issueMessageAction records one of the owner's messages in channel and returns its id for the assistant: it answers
-// a card of one of kinds, the channel's typed answers (it can't know which card the message answers).
-func (h *Manager) issueMessageAction(channel string, kinds ...string) string {
-	return h.recordOwnerAction(ownerAction{channel: channel, kinds: kinds})
-}
-
-// issueOwnerReplyAction retains the ordinary question-answer capability and
-// independently vouches for this exact owner message's text and direct-parent
-// location. It does not name an interaction: the assistant must find the
-// pending proposal whose posted card is ParentID, then present that target here.
-func (h *Manager) issueOwnerReplyAction(channel string, proof assistantwire.OwnerApprovalProof) string {
-	return h.recordOwnerAction(ownerAction{channel: channel, kinds: []string{proto.IxQuestion}, approval: &proof})
-}
-
-func (h *Manager) recordOwnerAction(a ownerAction) string {
-	var b [12]byte
-	_, _ = rand.Read(b[:])
-	id := "oa_" + hex.EncodeToString(b[:])
-	in := &h.chans.in
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	now := time.Now()
-	for k, a := range in.actions {
-		if now.After(a.expires) {
-			delete(in.actions, k)
-		}
-	}
-	if in.actions == nil {
-		in.actions = map[string]ownerAction{}
-	}
-	a.expires = now.Add(ownerActionFor)
-	in.actions[id] = a
-	return id
-}
-
-// errNoOwnerAction: an answer to a card from a channel without the owner's action behind it.
-var errNoOwnerAction = i18n.Err("hub-assistant_inbound.no_owner_action")
-
-// takeOwnerAction uses up the owner action id for an answer in channel to interaction, a card of kind (once). The
-// action must be one issued in that channel, and be that card's press or a message that answers its kind; anything
-// else is refused, and the action stays unused.
-func (h *Manager) takeOwnerAction(id, channel, interaction, kind string) error {
-	in := &h.chans.in
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	a, ok := in.actions[id]
-	if !ok || id == "" || time.Now().After(a.expires) || !a.answers(channel, interaction, kind) {
-		return errNoOwnerAction
-	}
-	delete(in.actions, id)
-	return nil
-}
-
-// takeOwnerApproval is the strict permission-reply counterpart of
-// takeOwnerAction. The expected proof comes from the event and the assistant's
-// direct-parent card lookup; every field must equal the hub-issued original.
-func (h *Manager) takeOwnerApproval(id, channel, interaction, kind string, expected assistantwire.OwnerApprovalProof) (assistantwire.OwnerApprovalProof, error) {
-	in := &h.chans.in
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	a, ok := in.actions[id]
-	if !ok || id == "" || time.Now().After(a.expires) || a.channel == "" || a.channel != channel ||
-		interaction == "" || kind != proto.IxPermission || a.approval == nil || *a.approval != expected ||
-		expected.MessageID == "" || expected.ParentID == "" || expected.ChatID == "" {
-		return assistantwire.OwnerApprovalProof{}, errNoOwnerAction
-	}
-	delete(in.actions, id)
-	return *a.approval, nil
-}
-
-// answers: the action may answer interaction, a card of kind, in channel.
-func (a ownerAction) answers(channel, interaction, kind string) bool {
-	switch {
-	case channel == "" || a.channel != channel || interaction == "":
-		return false
-	case a.interaction != "":
-		return a.interaction == interaction
-	}
-	return kind != "" && slices.Contains(a.kinds, kind)
+	actions owneraction.Ledger
 }
 
 // toAssistant hands one of the owner's messages to the assistant (method, params): it waits for the assistant up to
@@ -192,14 +87,15 @@ func assistantCallInDoubt(err error) bool {
 
 // callAssistantWaiting calls the assistant until deadline: while it is not connected it waits, and a call that
 // was not delivered retries within the remaining budget (never exceeding deadline). Idempotent methods also retry
-// after an in-flight cut-off or timeout; non-idempotent feishu.card_action and guest-starting larkx.guest never
-// blind-retry once dispatched, and deterministic application errors are returned immediately without retrying.
+// after an in-flight cut-off or timeout; non-idempotent feishu.card_action and channels.press and guest-starting
+// larkx.guest never blind-retry once dispatched, and deterministic application errors are returned immediately without
+// retrying.
 func (h *Manager) callAssistantWaiting(method string, params, out any, deadline time.Time, per time.Duration) error {
 	return h.callAssistantWaitingCtx(context.Background(), method, params, out, deadline, per)
 }
 
 func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, params, out any, deadline time.Time, per time.Duration) error {
-	retryInDoubt := method != assistantwire.MethodFeishuAction && method != assistantwire.MethodLarkxDMGuest && method != assistantwire.MethodGuardedGuest
+	retryInDoubt := method != assistantwire.MethodFeishuAction && method != assistantwire.MethodChannelPress && method != assistantwire.MethodLarkxDMGuest && method != assistantwire.MethodGuardedGuest
 	waitSleep := func(d time.Duration) error {
 		timer := time.NewTimer(d)
 		defer timer.Stop()

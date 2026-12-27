@@ -27,7 +27,8 @@ function heldCopy() {
   cpSync(PACKAGE, copy, { recursive: true, filter: (path) => !['node_modules', 'test', 'src'].includes(basename(path)) })
   symlinkSync(join(PACKAGE, '../runtime-sdk'), join(copies, 'runtime-sdk'), process.platform === 'win32' ? 'junction' : 'dir')
   renameSync(join(copy, 'lib/turn-end.js'), join(copy, 'lib/turn-end-itself.js'))
-  writeFileSync(join(copy, 'lib/turn-end.js'), `import { lookAtTurnEnd, workWithoutReply } from './turn-end-itself.js'
+  writeFileSync(join(copy, 'lib/turn-end.js'), `export * from './turn-end-itself.js'
+    import { lookAtTurnEnd, workWithoutReply } from './turn-end-itself.js'
     export function noteTurnEnd(turn, end, waitMs, log) {
       const work = workWithoutReply(turn, end.stop)
       if (work) globalThis.heldLooks.set(end.brainDir, { end, look: async () => log(await lookAtTurnEnd(work, end)) })

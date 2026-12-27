@@ -73,6 +73,15 @@ const PO_IDS = [
   "core/usage.task-outcomes.nature-filter",
   "core/usage.task-outcomes.type-filter",
   "core/usage.task-outcomes.open-detail",
+  "core/usage.task-outcomes.project",
+  "core/usage.task-outcomes.model",
+  "core/usage.task-outcomes.sort",
+  "core/usage.task-outcomes.focus",
+  "core/usage.task-outcomes.search",
+  "core/usage.task-outcomes.rework",
+  "core/usage.task-outcomes.order",
+  "core/usage.task-outcomes.reset",
+  "core/usage.task-outcomes.original",
 ];
 function enabledSnapshot() {
   return {
@@ -97,6 +106,15 @@ const placement = vi.hoisted(() => {
     "core/usage.task-outcomes.nature-filter",
     "core/usage.task-outcomes.type-filter",
     "core/usage.task-outcomes.open-detail",
+    "core/usage.task-outcomes.project",
+    "core/usage.task-outcomes.model",
+    "core/usage.task-outcomes.sort",
+    "core/usage.task-outcomes.focus",
+    "core/usage.task-outcomes.search",
+    "core/usage.task-outcomes.rework",
+    "core/usage.task-outcomes.order",
+    "core/usage.task-outcomes.reset",
+    "core/usage.task-outcomes.original",
   ];
   const entries = (visibility: string) => ids.map((id) => ({ id, visibility, binding: { hosts: ["web"] } }));
   return {
@@ -255,10 +273,10 @@ describe("TaskOutcomesSection on", () => {
     expect(text).toContain("60%"); // 3/5 first pass
     expect(host.querySelector('[data-metric="选路兑现率"]')?.textContent).toContain("80%");
     expect(text).toContain("不可计算"); // 0/0 rework
-    expect(text).toContain("已证实");
+    expect(host.querySelector("[data-task-row=t_2]")).toBeNull();
     // task type and agent kind are distinct labels
     expect(text).toContain("复杂架构");
-    expect(text).toContain("前端");
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("样本少");
     expect(host.querySelector("[data-evidence=unknown]")).toBeNull();
     expect(host.querySelector("[data-coverage-line]")).toBeNull();
   });
@@ -266,7 +284,7 @@ describe("TaskOutcomesSection on", () => {
   it.each([
     { value: 0, numerator: 0, denominator: 0 },
     { value: null, numerator: 2, denominator: 3 },
-  ])("shows four metrics when route fulfillment is unavailable (%j) and wait reliability is null", async (routeRate) => {
+  ])("shows three secondary metrics when route fulfillment is unavailable (%j) and wait reliability is null", async (routeRate) => {
     hub.fixture = {
       ...OUTCOMES_FIXTURE,
       rates: { ...OUTCOMES_FIXTURE.rates, route_fulfillment_rate: routeRate, wait_reliability: null },
@@ -274,12 +292,12 @@ describe("TaskOutcomesSection on", () => {
     await show(<TaskOutcomesSection range={2} />);
     const metrics = [...host.querySelectorAll("[data-metric]")];
     expect(metrics.map((metric) => metric.getAttribute("data-metric"))).toEqual([
-      "首次通过率", "质量返工率", "升级后解决率", "用时 P50 / P95",
+      "首次通过率", "质量返工率", "升级后解决率",
     ]);
     expect(host.querySelector("[data-reconcile=ok]")?.nextElementSibling).toBe(metrics[0].parentElement);
   });
 
-  it("shows a measured zero route fulfillment and only shows wait reliability when provided", async () => {
+  it("keeps a measured zero as a fraction and drops the wait placeholder", async () => {
     hub.fixture = {
       ...OUTCOMES_FIXTURE,
       rates: {
@@ -290,9 +308,9 @@ describe("TaskOutcomesSection on", () => {
     };
     await show(<TaskOutcomesSection range={2} />);
     const route = host.querySelector('[data-metric="选路兑现率"]');
-    expect(route?.textContent).toContain("0%");
+    expect(route?.textContent).not.toContain("%");
     expect(route?.textContent).toContain("0 / 3");
-    expect(host.querySelector('[data-metric="等待可靠性"]')).not.toBeNull();
+    expect(host.querySelector('[data-metric="等待可靠性"]')).toBeNull();
   });
 
   it("uses net-new tokens as the row headline, keeps the total in the tooltip and shows column headers", async () => {
@@ -303,7 +321,7 @@ describe("TaskOutcomesSection on", () => {
     expect(head).not.toBeNull();
     expect(head?.textContent).toContain("任务");
     expect(head?.textContent).toContain("净消耗");
-    expect(head?.textContent).toContain("缓存命中");
+    expect(head?.textContent).not.toContain("缓存命中");
     // t_1: in 12000 + cache_write 2000 + out 4000 = 18K net; cache_read 90000 is excluded from the headline.
     const row = host.querySelector<HTMLButtonElement>("[data-task-row=t_1]")!;
     expect(row.textContent).toContain("18K");
@@ -338,7 +356,7 @@ describe("TaskOutcomesSection on", () => {
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-row=t_long_model]")).not.toBeNull());
     const row = host.querySelector("[data-task-row=t_long_model]")!;
-    expect(row.textContent).toContain("seed-serving-dev");
+    expect(row.textContent).toContain("Seed Serving Dev");
     expect(row.textContent).not.toContain("relay/model_api");
     const modelLabel = [...row.querySelectorAll<HTMLElement>("[title]")].find((el) =>
       el.getAttribute("title")?.includes("relay/model_api/seed-serving-dev-test-20261128"));
@@ -355,6 +373,9 @@ describe("TaskOutcomesSection on", () => {
     expect(dlg).toContain("gemini-4-neon-xhigh");
     expect(dlg).toContain("r_safe_1");
     expect(dlg).toContain("质量返工");
+    const link = document.querySelector<HTMLAnchorElement>('[role=dialog] [data-ui-placement$=".original"]');
+    expect(link?.href).toMatch(/\/todos\/t_1$/);
+    expect(link?.textContent).toBe("打开原任务");
   });
 
   it("fixes dialog title, 1-indexed ordinal, shard retention, duration label, legend and enums", async () => {
@@ -436,10 +457,11 @@ describe("TaskOutcomesSection on", () => {
   it("filters to drills and open tasks", async () => {
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-row=t_1]")).not.toBeNull());
-    const openChip = [...host.querySelectorAll<HTMLButtonElement>("[data-filter]")].find((b) => b.dataset.filter === "open")!;
+    const openChip = [...host.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find(b => b.textContent?.includes("未决"))!;
     await act(async () => openChip.click());
     expect(host.querySelector("[data-task-row=t_1]")).toBeNull();
     expect(host.querySelector("[data-task-row=t_2]")).not.toBeNull();
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("1 个任务缺少验收记录");
   });
 
   it("clears old tasks, metrics, gaps and the open detail when a window reload returns 403", async () => {
@@ -533,14 +555,32 @@ describe("TaskOutcomesSection placement layout states", () => {
     // filter/detail controls are not shown until the hidden default is overridden.
     expect(host.querySelector('[data-filter="all"]')).toBeNull();
     expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.open-detail"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.project"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.model"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.sort"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.focus"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.search"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.rework"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.order"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.reset"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.original"]')).toBeNull();
   });
 
   it("fresh initialized all-hidden factory baseline keeps filter/detail hidden", async () => {
     placement.snapshot = hiddenBaselineSnapshot();
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-outcomes]")).not.toBeNull());
-    expect(host.querySelector('[data-filter="open"]')).toBeNull();
+    expect([...host.querySelectorAll('[role="radio"]')].find(b => b.textContent?.includes("未决")) ?? null).toBeNull();
     expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.open-detail"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.project"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.model"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.sort"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.focus"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.search"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.rework"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.order"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.reset"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/usage.task-outcomes.original"]')).toBeNull();
   });
 
   it("old hub layout missing the region keeps controls hidden until explicit enablement", async () => {
@@ -557,7 +597,7 @@ describe("TaskOutcomesSection placement layout states", () => {
     placement.snapshot = enabledSnapshot();
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-row=t_1]")).not.toBeNull());
-    expect(host.querySelector('[data-filter="open"]')).not.toBeNull();
+    expect([...host.querySelectorAll('[role="radio"]')].find(b => b.textContent?.includes("未决")) ?? null).not.toBeNull();
     const row = host.querySelector<HTMLButtonElement>("[data-task-row=t_1]")!;
     expect(row.getAttribute("data-ui-placement")).toBe("core/usage.task-outcomes.open-detail");
     await act(async () => row.click());
@@ -572,7 +612,7 @@ describe("TaskOutcomesSection placement layout states", () => {
     ]);
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-row=t_1]")).not.toBeNull());
-    expect(host.querySelector('[data-filter="open"]')).toBeNull();
+    expect([...host.querySelectorAll('[role="radio"]')].find(b => b.textContent?.includes("未决")) ?? null).toBeNull();
     expect(host.querySelector('[data-filter="all"]')).not.toBeNull();
     // Hiding open-detail removes the drill-down button but the row stays fully readable:
     // never an aria-hidden empty shell (owner enabled the feature switch but left the
@@ -582,7 +622,7 @@ describe("TaskOutcomesSection placement layout states", () => {
     expect(row.getAttribute("data-ui-placement")).toBeNull();
     expect(row.getAttribute("aria-hidden")).toBeNull();
     expect(row.textContent).toContain("Complex architecture task");
-    expect(row.textContent).toContain("gemini-4-neon-xhigh");
+    expect(row.textContent).toContain("Gemini 4 Neon Xhigh");
     expect(row.querySelector("button")).toBeNull();
   });
 });
@@ -641,7 +681,7 @@ describe("TaskOutcomesSection unattributed breakdown", () => {
     expect(coverage?.textContent).toContain("覆盖缺口说明");
     expect(coverage?.textContent).toContain("条数待统计");
     expect(coverage?.textContent).toContain("6 条缺少实际模型回执");
-    expect(coverage?.textContent).toContain("不与 Token 总量叠加");
+    expect(coverage?.textContent).toContain("不与 token 总量叠加");
     expect(host.querySelector("[data-reconcile=ok]")?.textContent).toBe(formula);
     await act(async () => toggle.click());
     expect(host.querySelector("[data-coverage-line]")).toBeNull();
@@ -678,7 +718,7 @@ describe("TaskOutcomesSection real-hub row fidelity", () => {
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-task-row=t_reported]")).not.toBeNull());
     const row = host.querySelector("[data-task-row=t_reported]")!;
-    expect(row.textContent).toContain("agy-neon-medium");
+    expect(row.textContent).toContain("Agy Neon Medium");
     expect(row.textContent).not.toContain("未知模型");
     expect(row.querySelector("[data-evidence]")).toBeNull();
     await act(async () => host.querySelector<HTMLButtonElement>("[data-filter=unknown]")!.click());
@@ -717,12 +757,12 @@ describe("TaskOutcomesSection list preview", () => {
     };
   }
 
-  it("shows only the first 10 rows with an expand-all control, then expands and collapses", async () => {
+  it("shows only the first 10 rows with a batch control, then expands and collapses", async () => {
     hub.fixture = manyTasks(12);
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelectorAll("[data-task-row]").length).toBe(10));
     const toggle = host.querySelector<HTMLButtonElement>("[data-task-list-toggle]")!;
-    expect(toggle.textContent).toContain("展开全部 12 条任务");
+    expect(toggle.textContent).toContain("查看更多（剩余 2 个）");
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     expect(host.querySelector("[data-task-row=t_bulk_10]")).toBeNull();
 
@@ -784,7 +824,7 @@ describe("TaskOutcomesSection primary-model comparison", () => {
     };
   }
 
-  it("renders the read-only comparison table sorted by net use and keeps rows net-sorted", async () => {
+  it("renders the interactive comparison table sorted by net use and keeps rows net-sorted", async () => {
     hub.fixture = modelFixture();
     await show(<TaskOutcomesSection range={2} />);
     await vi.waitFor(() => expect(host.querySelector("[data-model-compare]")).not.toBeNull());
@@ -792,14 +832,14 @@ describe("TaskOutcomesSection primary-model comparison", () => {
     expect(rows.map((r) => r.getAttribute("data-model-compare-row"))).toEqual(["model-beta", "model-alpha"]);
     const alpha = rows[1].textContent ?? "";
     expect(alpha).toContain("2"); // tasks
-    expect(alpha).toContain("50%"); // 1/2 first pass
+    expect(alpha).not.toContain("50%"); // 1/2 first pass
     expect(alpha).toContain("1 / 2"); // numerator / denominator
     expect(alpha).toContain("样本过少"); // judged 2 < 5
-    expect(alpha).toContain("1 单 · 3 次"); // compact rework aggregation
+    expect(alpha).toContain("1 个任务"); // compact rework aggregation
     // The full wording and quality-only scope live in the cell tooltip, never truncated in the cell.
     const reworkCell = rows[1].querySelector("[data-rework-cell]");
-    expect(reworkCell?.getAttribute("title")).toContain("1 个任务 / 3 次");
-    expect(reworkCell?.getAttribute("title")).toContain("质量返工");
+    expect(reworkCell?.getAttribute("title")).toContain("1 个任务共返工 3 次");
+    expect(reworkCell?.textContent).not.toContain("3 次");
     expect(alpha).toContain("400"); // net 100 + 300 (formatted compact)
     const beta = rows[0].textContent ?? "";
     expect(beta).toContain("9K"); // net
@@ -809,12 +849,152 @@ describe("TaskOutcomesSection primary-model comparison", () => {
     expect(taskRows.indexOf("t_a2")).toBeLessThan(taskRows.indexOf("t_a1"));
   });
 
-  it("shows phone compact cards without horizontal overflow structure", async () => {
-    // jsdom reports the desktop default; the phone branch is selected through the media query mock is not
-    // available here, so assert the shared block exists and the desktop table carries the overflow wrapper.
+  it("drills into one model, filters rework and returns to the complete task list", async () => {
     hub.fixture = modelFixture();
     await show(<TaskOutcomesSection range={2} />);
-    expect(host.querySelector("[data-model-compare] .overflow-x-auto")).not.toBeNull();
+    const click = (selector: string) => act(async () => host.querySelector<HTMLButtonElement>(selector)!.click());
+    await click("[data-model-compare-row=model-alpha]");
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(2);
+    expect(host.querySelector("[data-task-row=t_high]")).toBeNull();
+    await click("[data-filter=rework]");
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(1);
+    expect(host.querySelector("[data-task-row=t_a2]")).not.toBeNull();
+    await click('[data-ui-placement$=".reset"]');
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(3);
+  });
+
+  it("connects the project, sort, search and original task controls", async () => {
+    const fixture = modelFixture();
+    hub.fixture = { ...fixture, tasks: fixture.tasks.map((task, i) => ({ ...task, project_name: i === 2 ? "Docs" : "Web" })) };
+    await show(<TaskOutcomesSection range={2} />);
+    const change = async (suffix: string, value: string) => {
+      const select = host.querySelector<HTMLSelectElement>(`select[data-ui-placement$=".${suffix}"]`)!;
+      await act(async () => {
+        select.value = value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await change("sort", "rework");
+    expect(host.querySelector("[data-model-compare-row]")?.getAttribute("data-model-compare-row")).toBe("model-alpha");
+    await change("order", "time");
+    expect(host.querySelector("[data-task-row]")?.getAttribute("data-task-row")).toBe("t_a2");
+    await change("project", "name:Web");
+    expect(host.querySelectorAll("[data-model-compare-row]")).toHaveLength(1);
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(2);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-model-compare-row=model-alpha]")!.click());
+    expect(host.textContent).toContain("1 个任务共返工 3 次");
+    const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "no match");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelector("[data-task-row]")).toBeNull();
+    expect(host.textContent).not.toContain("1 个任务共返工 3 次");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-ui-placement$=".reset"]')!.click());
+    await change("order", "time");
+    await act(async () => root.render(<TaskOutcomesSection range={0} />));
+    await vi.waitFor(() => expect(host.querySelectorAll("[data-task-row]")).toHaveLength(3));
+    for (const suffix of ["sort", "order"]) {
+      expect(host.querySelector<HTMLSelectElement>(`select[data-ui-placement$=".${suffix}"]`)?.value).toBe("net");
+    }
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-task-row=t_a2]")!.click());
+    expect(document.querySelector<HTMLAnchorElement>('[role="dialog"] a')?.href).toMatch(/\/todos\/t_a2$/);
+  });
+
+  it("links a dynamic headline to reworked tasks and excludes pending usage", async () => {
+    const [first, second, other] = modelFixture().tasks;
+    hub.fixture = { ...OUTCOMES_FIXTURE, tasks: [
+      ...Array.from({ length: 4 }, (_, i) => ({ ...first, todo_id: "first_" + i })),
+      second, { ...other, duration_seconds: 88 * 3600 },
+    ] };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("3.1%");
+    expect(host.textContent).toContain("Model Alpha 组有 1 个");
+    expect(host.textContent).toContain("3 天 16 小时");
+    expect(host.textContent).toContain("用量低不代表更省钱");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-ui-placement$=".focus"]')!.click());
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(1);
+    expect(host.querySelector("[data-task-row=t_a2]")).not.toBeNull();
+  });
+
+  it("requires explicit zeros for a no-rework headline", async () => {
+    hub.fixture = { ...modelFixture(), tasks: [modelFixture().tasks[0]] };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("这批任务都没有返工");
+    expect(host.querySelector('[data-ui-placement$=".focus"]')).toBeNull();
+    expect(host.querySelector("[data-model-compare-row]")?.textContent).not.toContain("100%");
+  });
+
+  it("reports missing rework for both absent outcomes and null counts", async () => {
+    const [a, b] = modelFixture().tasks;
+    hub.fixture = { ...modelFixture(), tasks: [
+      { ...a, outcome: null }, { ...b, outcome: { quality_reworks: null } },
+    ] };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("2 个任务缺少验收记录");
+    expect(host.querySelector("[data-rework-cell]")?.textContent).toBe("2 个无记录");
+    expect(host.querySelector<HTMLElement>("[data-rework-cell]")?.title).not.toContain("返工 0 次");
+  });
+
+  it("reports missing rework alongside an explicit zero", async () => {
+    const [a, b] = modelFixture().tasks;
+    hub.fixture = { ...modelFixture(), tasks: [a, { ...b, outcome: null }] };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toContain("1 个任务缺少验收记录");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-model-compare-row]")!.click());
+    expect(host.querySelector('[tabindex="-1"] h3')?.parentElement?.textContent).toContain("1 个任务缺少验收记录");
+    expect(host.textContent).not.toContain("返工 0 次");
+  });
+
+  it("shows a lower bound and confirmed model with sufficient partial records", async () => {
+    const [passed, reworked] = modelFixture().tasks;
+    const other = { ...passed, models: [{ requested_model: "model-beta", tokens: { input: 100 } }] };
+    hub.fixture = { ...modelFixture(), tasks: [
+      ...Array.from({ length: 3 }, (_, i) => ({ ...passed, todo_id: "passed_" + i })),
+      reworked, { ...reworked, todo_id: "another_rework" },
+      ...Array.from({ length: 7 }, (_, i) => ({ ...other, todo_id: "other_" + i })),
+      { ...other, todo_id: "missing", outcome: null },
+    ] };
+    await show(<TaskOutcomesSection range={2} />);
+    // 600 / 1700 includes the missing task in the denominator. Never round a lower bound up.
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toBe("已确认 2 个任务有返工，至少占已交付任务净用量的 35.2%。另有 1 个任务缺少验收记录。");
+    expect(host.textContent).toContain("已确认有返工的任务中，Model Alpha 组有 2 个");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-ui-placement$=".focus"]')!.click());
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(2);
+    expect(host.querySelector("[data-task-row=missing]")).toBeNull();
+  });
+
+  it("keeps confirmed rework separate from missing records when filtering", async () => {
+    const [a, b, c] = modelFixture().tasks;
+    hub.fixture = { ...modelFixture(), tasks: [a, b, { ...c, outcome: null }] };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-outcome-headline]")?.textContent).toBe("已确认 1 个任务有返工，另有 1 个任务缺少验收记录");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-filter=rework]")!.click());
+    expect(host.querySelectorAll("[data-task-row]")).toHaveLength(1);
+    expect(host.querySelector("[data-task-row=t_a2]")).not.toBeNull();
+  });
+
+  it("sorts missing rework after confirmed zeros in tasks and models", async () => {
+    const [a, , c] = modelFixture().tasks;
+    hub.fixture = { ...modelFixture(), tasks: [{ ...c, outcome: null }, a] };
+    await show(<TaskOutcomesSection range={2} />);
+    for (const suffix of ["order", "sort"]) {
+      const select = host.querySelector<HTMLSelectElement>(`select[data-ui-placement$=".${suffix}"]`)!;
+      await act(async () => {
+        select.value = "rework";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    }
+    expect(host.querySelector("[data-task-row]")?.getAttribute("data-task-row")).toBe("t_a1");
+    expect(host.querySelector("[data-model-compare-row]")?.getAttribute("data-model-compare-row")).toBe("model-alpha");
+  });
+
+  it("suppresses usage comparisons on a reconciliation mismatch", async () => {
+    hub.fixture = { ...modelFixture(), reconciliation: { ...OUTCOMES_FIXTURE.reconciliation, reconciled: false } };
+    await show(<TaskOutcomesSection range={2} />);
+    expect(host.querySelector("[data-reconcile=diff]")).not.toBeNull();
+    expect(host.querySelector("[data-model-compare]")?.textContent).not.toContain("9K");
+    expect(host.querySelector("[data-task-row=t_high]")?.textContent).not.toContain("9K");
   });
 
   it("does not render the block when there are no model summaries", async () => {
@@ -824,7 +1004,7 @@ describe("TaskOutcomesSection primary-model comparison", () => {
     expect(host.querySelector("[data-model-compare]")).toBeNull();
   });
 
-  it("renders stacked compact cards on a 390px-class phone and separates the status word from the cache hint", async () => {
+  it("renders stacked compact cards on a 390px-class phone and keeps cache detail off the row", async () => {
     const original = globalThis.matchMedia;
     globalThis.matchMedia = ((query: string) => ({
       matches: query.includes("639px"),
@@ -844,10 +1024,11 @@ describe("TaskOutcomesSection primary-model comparison", () => {
       // total/cache hint is its own right-aligned line (the 390px "Firs..." truncation fix).
       const statusLine = host.querySelector("[data-task-row=t_a1] .flex.items-baseline.justify-between");
       expect(statusLine).not.toBeNull();
+      expect(host.querySelector("[data-task-row=t_a1] .wrap-anywhere")?.textContent).toBe("t_a1");
       expect(statusLine?.textContent).toContain("首次通过");
       expect(statusLine?.textContent).toContain("100");
       const hintLine = host.querySelector("[data-task-row=t_a1] .truncate.text-right");
-      expect(hintLine?.textContent).toContain("含缓存读总量");
+      expect(hintLine).toBeNull();
     } finally {
       if (original) globalThis.matchMedia = original;
       else delete (globalThis as Partial<typeof globalThis>).matchMedia;
@@ -873,32 +1054,19 @@ describe("TaskOutcomesSection primary-model comparison", () => {
       const alphaCard = host.querySelector('[data-model-compare-card="model-alpha"]');
       expect(alphaCard).not.toBeNull();
       const firstPass = alphaCard?.querySelector("[data-phone-first-pass]");
-      expect(firstPass?.className).toContain("col-span-2");
-      expect(firstPass?.textContent).toContain("50%");
+      expect(firstPass?.textContent).not.toContain("50%");
       expect(firstPass?.textContent).toContain("1 / 2");
       expect(firstPass?.textContent).toContain("样本过少");
-
-      const rework = alphaCard?.querySelector("[data-phone-rework]");
-      expect(rework?.className).toContain("col-span-2");
-      const value = rework?.querySelector("dd");
-      // The composite value must wrap as units; a blanket nowrap here is what overflowed onto Cache hit.
-      expect(value?.className).toContain("flex-wrap");
-      expect(value?.className).not.toContain("whitespace-nowrap");
-      expect(value?.textContent).toContain("1 单");
-      expect(value?.textContent).toContain("3 次");
-      // Each unit stays intact internally (no mid-word break) while the row as a whole can wrap.
-      const units = value?.querySelectorAll("span.whitespace-nowrap");
-      expect(units?.length).toBeGreaterThanOrEqual(2);
-      // The tooltip still carries the full wording and the quality-only scope.
-      expect(value?.getAttribute("title")).toContain("1 个任务 / 3 次");
-      expect(value?.getAttribute("title")).toContain("质量返工");
+      const value = alphaCard?.querySelector("[data-phone-rework] [data-rework-cell]");
+      expect(value?.textContent).toContain("1 个任务");
+      expect(value?.getAttribute("title")).toContain("1 个任务共返工 3 次");
     } finally {
       if (original) globalThis.matchMedia = original;
       else delete (globalThis as Partial<typeof globalThis>).matchMedia;
     }
   });
 
-  it("pluralizes English phone rework units independently for 1 task and 1 rework", async () => {
+  it("keeps a single reworked task singular in English", async () => {
     const { initI18n } = await import("../../i18n");
     await initI18n("en");
     const original = globalThis.matchMedia;
@@ -927,12 +1095,9 @@ describe("TaskOutcomesSection primary-model comparison", () => {
       };
       await show(<TaskOutcomesSection range={2} />);
       await vi.waitFor(() => expect(host.querySelector("[data-model-compare-cards]")).not.toBeNull());
-      const value = host.querySelector("[data-phone-rework] dd");
-      expect(value?.textContent).toContain("1 task");
-      expect(value?.textContent).toContain("1 rework");
-      expect(value?.textContent).not.toContain("1 tasks");
-      expect(value?.textContent).not.toContain("1 reworks");
-      expect(value?.getAttribute("title")).toContain("1 task / 1 rework");
+      const value = host.querySelector("[data-phone-rework] [data-rework-cell]");
+      expect(value?.textContent).toBe("1 task");
+      expect(value?.getAttribute("title")).toContain("Total reworks: 1");
     } finally {
       if (original) globalThis.matchMedia = original;
       else delete (globalThis as Partial<typeof globalThis>).matchMedia;

@@ -15,9 +15,12 @@ import kotlinx.coroutines.launch
 import persona.core.contracts.GroupKeys
 import persona.core.contracts.Machine
 import persona.core.contracts.TraeCliDisplayName
+import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.HubLauncher
 import persona.core.contracts.api.LauncherCheck
 import persona.core.contracts.api.LauncherImportResult
+import persona.core.contracts.api.ModelConfiguration
+import persona.core.contracts.api.PermissionTier
 import persona.core.contracts.api.ProviderSetup
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.*
@@ -188,13 +191,18 @@ internal fun ProviderDetailPage(
     machines: List<Machine>,
     onBack: () -> Unit,
     onEditInChannels: ((String) -> Unit)? = null,
+    assistantManagement: AssistantManagement? = null,
+    models: ModelConfiguration? = null,
+    onOpenPermissions: (() -> Unit)? = null,
 ) {
     val fallbackTitle = if (isTraeCliId(name)) TraeCliDisplayName else name
     if (providers == null) {
         JListPage(title = fallbackTitle, onBack = onBack) { item { JNotice(stringResource(R.string.settings_providers_demo)) } }
         return
     }
-    val model = remember(providers, name) { ProviderDetailModel(providers, name) }
+    val model = remember(providers, name, assistantManagement, models) {
+        ProviderDetailModel(providers, name, assistantManagement, models)
+    }
     val state by model.state.collectAsState()
     val scope = rememberCoroutineScope()
     val res = LocalResources.current
@@ -232,36 +240,81 @@ internal fun ProviderDetailPage(
             l == null -> item("loading") { JLoading() }
             else -> {
                 item("facts-header") { JSectionHeader(stringResource(R.string.settings_providers_settings)) }
-                facts.forEachIndexed { index, (title, value, mono) ->
+                facts.forEachIndexed { index, fact ->
                     item("fact-$index") {
                         JGroupItem(GroupPosition.of(index, facts.size)) {
-                            JRow(title, trailing = {
-                                Text(value, Modifier.widthIn(max = Tokens.Space.xxl * 6), style = if (mono) PersonaTheme.type.code else PersonaTheme.type.callout,
-                                    color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            })
+                            if (fact.machineUrls.isNotEmpty()) {
+                                JRow(modifier = Modifier.testTag("provider-detail-machine-base-urls")) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Tokens.Space.xs)) {
+                                        Text(fact.title, style = PersonaTheme.type.body, color = PersonaTheme.palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        fact.machineUrls.forEach { (computer, url) ->
+                                            Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.xxs)) {
+                                                Text(computer, style = PersonaTheme.type.caption, color = PersonaTheme.palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                Text(url, style = PersonaTheme.type.code, color = PersonaTheme.palette.ink2)
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                JRow(fact.title, trailing = {
+                                    Text(fact.value, Modifier.widthIn(max = Tokens.Space.xxl * 6), style = if (fact.mono) PersonaTheme.type.code else PersonaTheme.type.callout,
+                                        color = PersonaTheme.palette.ink2, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                })
+                            }
                         }
                     }
                 }
                 if (l.agent == "cursor" || l.name == "cursor") {
-                    val currentMode = l.defaultPermissionMode?.takeIf(String::isNotBlank) ?: "bypassPermissions"
+                    val authoritativeTier = state.authoritativeUnifiedPermissionTier
                     item("cursor-perm-header") { JSectionHeader(stringResource(R.string.settings_cursor_default_permission_mode_title)) }
-                    item("cursor-perm-row") {
-                        JGroupItem(GroupPosition.Single) {
-                            JRow(
-                                title = stringResource(R.string.settings_cursor_default_permission_mode_label),
-                                value = permissionModeDisplayLabel(res, currentMode),
-                                chevron = true,
-                                enabled = !state.savingDefaultPermissionMode,
-                                modifier = Modifier.testTag("cursor-default-permission-mode"),
-                                onClick = { choosingDefaultPermissionMode = true },
+                    if (authoritativeTier != null) {
+                        val effectiveMode = l.defaultPermissionMode?.takeIf(String::isNotBlank)
+                            ?.let(PermissionTier::fromWire)
+                            ?: authoritativeTier
+                        item("cursor-perm-row") {
+                            JGroupItem(GroupPosition.Single) {
+                                JRow(
+                                    title = stringResource(R.string.settings_cursor_default_permission_mode_label),
+                                    value = unifiedPermissionTierLabel(effectiveMode, res),
+                                    subtitle = stringResource(R.string.settings_agent_perm_unified_cursor_hint),
+                                    subtitleLines = Int.MAX_VALUE,
+                                    titleLines = 2,
+                                    chevron = onOpenPermissions != null,
+                                    modifier = Modifier.testTag("cursor-default-permission-mode-managed"),
+                                    onClick = onOpenPermissions,
+                                )
+                            }
+                        }
+                        if (onOpenPermissions != null) {
+                            item("cursor-perm-open") {
+                                Box(Modifier.padding(top = Tokens.Space.s)) {
+                                    Action(
+                                        stringResource(R.string.settings_agent_perm_unified_open_permissions),
+                                        onClick = onOpenPermissions,
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val currentMode = l.defaultPermissionMode?.takeIf(String::isNotBlank) ?: "bypassPermissions"
+                        item("cursor-perm-row") {
+                            JGroupItem(GroupPosition.Single) {
+                                JRow(
+                                    title = stringResource(R.string.settings_cursor_default_permission_mode_label),
+                                    value = permissionModeDisplayLabel(res, currentMode),
+                                    chevron = true,
+                                    enabled = !state.savingDefaultPermissionMode,
+                                    modifier = Modifier.testTag("cursor-default-permission-mode"),
+                                    onClick = { choosingDefaultPermissionMode = true },
+                                )
+                            }
+                        }
+                        item("cursor-perm-hint") {
+                            SettingsCaption(
+                                stringResource(R.string.settings_cursor_default_permission_mode_hint),
+                                Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s),
                             )
                         }
-                    }
-                    item("cursor-perm-hint") {
-                        SettingsCaption(
-                            stringResource(R.string.settings_cursor_default_permission_mode_hint),
-                            Modifier.padding(horizontal = Tokens.Space.xs, vertical = Tokens.Space.s),
-                        )
                     }
                 }
                 if (l.hasScope) {
@@ -342,7 +395,9 @@ internal fun ProviderDetailPage(
         }
     }
     val l = state.launcher
-    if (choosingDefaultPermissionMode && l != null && (l.agent == "cursor" || l.name == "cursor")) {
+    if (choosingDefaultPermissionMode && state.authoritativeUnifiedPermissionTier == null &&
+        l != null && (l.agent == "cursor" || l.name == "cursor")
+    ) {
         val currentMode = l.defaultPermissionMode?.takeIf(String::isNotBlank) ?: "bypassPermissions"
         val modes = listOf("bypassPermissions", "acceptEdits", "plan", "default")
         JActionSheet(
@@ -363,33 +418,52 @@ internal fun ProviderDetailPage(
         confirm = stringResource(if (l.managed) R.string.settings_providers_delete else R.string.settings_providers_hide) to { confirm = false; scope.launch { model.remove() }; Unit })
 }
 
+private data class ProviderFact(
+    val title: String,
+    val value: String,
+    val mono: Boolean,
+    val machineUrls: List<Pair<String, String>> = emptyList(),
+)
+
 /** The provider's settings as label and value, in iOS's order; what it does not set is left out. */
 @Composable
-private fun providerFacts(l: HubLauncher, machineName: (String) -> String): List<Triple<String, String, Boolean>> = buildList<Pair<String, String>> {
-    add(stringResource(R.string.settings_providers_source) to stringResource(when {
-        l.managed -> R.string.settings_providers_source_managed
-        l.pathScript -> R.string.settings_providers_source_path
-        else -> R.string.settings_providers_source_zshrc
-    }))
-    if (l.isApi) add(stringResource(R.string.settings_providers_kind) to stringResource(R.string.settings_providers_kind_api, if (l.api == "responses") "Responses" else "Messages"))
-    l.baseUrl?.takeIf { it.isNotBlank() }?.let { add("Base URL" to it) }
-    l.model?.takeIf { it.isNotBlank() }?.let { add(stringResource(R.string.settings_providers_model) to it) }
-    l.smallModel?.takeIf { it.isNotBlank() }?.let { add(stringResource(R.string.settings_providers_small_model) to it) }
-    l.subagentModel?.takeIf { it.isNotBlank() }?.let { add(stringResource(R.string.settings_providers_subagent_model) to it) }
-    l.customModel?.takeIf { it.isNotBlank() }?.let { add(stringResource(R.string.settings_providers_custom_model) to it) }
-    l.origin?.takeIf { it.startsWith("zshrc:") }?.let { add(stringResource(R.string.settings_providers_origin) to "~/.zshrc · " + it.removePrefix("zshrc:")) }
-    if (l.models.size > 1) add(stringResource(R.string.settings_providers_models) to l.models.joinToString(stringResource(R.string.settings_providers_list_sep)) { it.id })
-    if (l.hasHeaders) add(stringResource(R.string.settings_providers_headers) to stringResource(R.string.settings_providers_set_hidden))
-    if (l.hasEnv) add(stringResource(R.string.settings_providers_env) to stringResource(R.string.settings_providers_set_hidden))
-    if (l.managed) add("API Key" to (l.keyReference?.let { providerReferenceState(LocalResources.current, it) }
-        ?: stringResource(if (l.hasKey) R.string.settings_providers_set_hidden else R.string.settings_providers_unset)))
-    if (l.managed && l.api != "responses") add(stringResource(R.string.settings_providers_auth) to if (l.auth == "bearer") "Bearer" else "x-api-key")
-    if (l.args.isNotEmpty()) add(stringResource(R.string.settings_providers_args) to l.args.joinToString(" "))
-    if (l.machines.isNotEmpty()) add(stringResource(R.string.settings_providers_machines) to l.machines.joinToString(stringResource(R.string.settings_providers_list_sep), transform = machineName))
-}.map { (title, value) ->
-    // Addresses, model ids and arguments read as code; the words ("Source", "Set") do not.
-    Triple(title, value, value.startsWith("http") || value == l.model || value == l.smallModel || value == l.subagentModel ||
-        value == l.customModel || l.args.isNotEmpty() && value == l.args.joinToString(" ") || title == "Base URL")
+private fun providerFacts(l: HubLauncher, machineName: (String) -> String): List<ProviderFact> {
+    val remoteLabel = stringResource(R.string.settings_providers_remote_base_url)
+    val machineUrlsLabel = stringResource(R.string.settings_providers_machine_base_urls)
+    val machineUrls = l.machineBaseUrls.entries
+        .filter { (_, url) -> url.isNotBlank() }
+        .sortedBy { it.key }
+        .map { (id, url) -> machineName(id) to url }
+    return buildList {
+        fun addText(title: String, value: String, mono: Boolean = false) {
+            val isMono = mono || value.startsWith("http") || value == l.model || value == l.smallModel ||
+                value == l.subagentModel || value == l.customModel ||
+                (l.args.isNotEmpty() && value == l.args.joinToString(" ")) || title == "Base URL" || title == remoteLabel
+            add(ProviderFact(title, value, isMono))
+        }
+        addText(stringResource(R.string.settings_providers_source), stringResource(when {
+            l.managed -> R.string.settings_providers_source_managed
+            l.pathScript -> R.string.settings_providers_source_path
+            else -> R.string.settings_providers_source_zshrc
+        }))
+        if (l.isApi) addText(stringResource(R.string.settings_providers_kind), stringResource(R.string.settings_providers_kind_api, if (l.api == "responses") "Responses" else "Messages"))
+        l.baseUrl?.takeIf { it.isNotBlank() }?.let { addText("Base URL", it, mono = true) }
+        l.remoteBaseUrl?.takeIf { it.isNotBlank() }?.let { addText(remoteLabel, it, mono = true) }
+        if (machineUrls.isNotEmpty()) add(ProviderFact(machineUrlsLabel, "", mono = true, machineUrls = machineUrls))
+        l.model?.takeIf { it.isNotBlank() }?.let { addText(stringResource(R.string.settings_providers_model), it) }
+        l.smallModel?.takeIf { it.isNotBlank() }?.let { addText(stringResource(R.string.settings_providers_small_model), it) }
+        l.subagentModel?.takeIf { it.isNotBlank() }?.let { addText(stringResource(R.string.settings_providers_subagent_model), it) }
+        l.customModel?.takeIf { it.isNotBlank() }?.let { addText(stringResource(R.string.settings_providers_custom_model), it) }
+        l.origin?.takeIf { it.startsWith("zshrc:") }?.let { addText(stringResource(R.string.settings_providers_origin), "~/.zshrc · " + it.removePrefix("zshrc:")) }
+        if (l.models.size > 1) addText(stringResource(R.string.settings_providers_models), l.models.joinToString(stringResource(R.string.settings_providers_list_sep)) { it.id })
+        if (l.hasHeaders) addText(stringResource(R.string.settings_providers_headers), stringResource(R.string.settings_providers_set_hidden))
+        if (l.hasEnv) addText(stringResource(R.string.settings_providers_env), stringResource(R.string.settings_providers_set_hidden))
+        if (l.managed) addText("API Key", l.keyReference?.let { providerReferenceState(LocalResources.current, it) }
+            ?: stringResource(if (l.hasKey) R.string.settings_providers_set_hidden else R.string.settings_providers_unset))
+        if (l.managed && l.api != "responses") addText(stringResource(R.string.settings_providers_auth), if (l.auth == "bearer") "Bearer" else "x-api-key")
+        if (l.args.isNotEmpty()) addText(stringResource(R.string.settings_providers_args), l.args.joinToString(" "))
+        if (l.machines.isNotEmpty()) addText(stringResource(R.string.settings_providers_machines), l.machines.joinToString(stringResource(R.string.settings_providers_list_sep), transform = machineName))
+    }
 }
 
 /** One machine's "Test availability": not run, running, or the answer (or why it failed). */

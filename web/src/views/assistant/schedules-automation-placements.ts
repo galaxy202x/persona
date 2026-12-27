@@ -99,7 +99,9 @@ const BUNDLED_VISIBILITY: Readonly<Record<SchedulesAutomationToolbarEntryID, UIP
   [SCHEDULES_USAGE_TASK_OUTCOMES]: "hidden",
 };
 
-const EMPTY_HIDDEN: ReadonlySet<SchedulesAutomationToolbarEntryID> = new Set<SchedulesAutomationToolbarEntryID>();
+const BUNDLED_HIDDEN: ReadonlySet<SchedulesAutomationToolbarEntryID> = new Set<SchedulesAutomationToolbarEntryID>([
+  SCHEDULES_USAGE_TASK_OUTCOMES,
+]);
 
 export interface ProjectedSchedulesAutomationToolbar {
   pinned: readonly SchedulesAutomationToolbarEntryID[];
@@ -114,7 +116,7 @@ export interface ProjectedSchedulesAutomationToolbar {
 const BUNDLED_RESULT: ProjectedSchedulesAutomationToolbar = {
   pinned: BUNDLED_PINNED,
   more: BUNDLED_MORE,
-  hidden: EMPTY_HIDDEN,
+  hidden: BUNDLED_HIDDEN,
   visibility: BUNDLED_VISIBILITY,
   routineRowPinned: BUNDLED_ROUTINE_ROW_PINNED,
   routineRowMore: BUNDLED_ROUTINE_ROW_MORE,
@@ -135,7 +137,7 @@ export function projectSchedulesAutomationToolbar(
 ): ProjectedSchedulesAutomationToolbar {
   if (!placements) return BUNDLED_RESULT;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedSchedulesAutomationToolbarSpec());
-  if (!resolved.fromServerResolved && !resolved.hasBucket) return BUNDLED_RESULT;
+  if (!resolved.live) return BUNDLED_RESULT;
 
   const rawPinned: SchedulesAutomationToolbarEntryID[] = [];
   const rawMore: SchedulesAutomationToolbarEntryID[] = [];
@@ -191,7 +193,7 @@ export function projectUsageTaskOutcomesRow(
 ): ProjectedUsageTaskOutcomesRow {
   if (!placements) return { usageTaskOutcomesRowVisible: false };
   const resolved = resolveRegionPlacements(placements, formFactor, releasedSchedulesAutomationToolbarSpec());
-  if (!resolved.fromServerResolved && !resolved.hasBucket) return { usageTaskOutcomesRowVisible: false };
+  if (!resolved.live) return { usageTaskOutcomesRowVisible: false };
   const visById = new Map<string, UIPlacementVisibility>();
   for (const entry of resolved.entries) {
     visById.set(entry.id, entry.visibility);

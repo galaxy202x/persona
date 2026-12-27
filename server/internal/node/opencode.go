@@ -36,7 +36,7 @@ func (n *Node) opencodeSession(a host.Agent) string {
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	return n.panes[a.PaneID]
+	return n.panes.Session(a.PaneID)
 }
 
 // mergeOpencodeRow completes a herdr opencode row with what the plugin lists for the same session.
@@ -53,8 +53,7 @@ func (n *Node) mergeOpencodeRow(s *proto.Session) {
 const opencodeNoPlugin = "这个 opencode 没有装 Persona 的插件：手机上只能看终端。把插件装进 opencode（见 docs/integrations/opencode.md）并重启 opencode 服务，就能看对话、发消息"
 
 // otherAgent: an agent herdr reports that no branch of setAgents reads (gemini, amp…): listed with its terminal only.
-// A work agent is read elsewhere (pi through its extension, cursor and agy through the pane herdr drives), so it is not
-// one of these.
+// A work agent (pi through its extension, cursor and agy through the pane herdr drives) is read elsewhere, so not here.
 func otherAgent(a host.Agent) bool {
 	switch a.Agent {
 	case "", "claude", "codex", traexAgent, piAgent, ompAgent, opencodeAgent, cursorAgent, agyAgent:
@@ -104,7 +103,8 @@ func (n *Node) terminalOnlyCalls(ctx context.Context, method, id string, r termi
 		return nil, refusal(r.code, r.notice+"。这次没有发送。", nil), true
 	case "session.interrupt":
 		a, _ := n.agent(id)
-		return okResult(n.sendKeys(ctx, a.PaneID, "escape")), nil, true
+		err := n.sendKeys(ctx, a.PaneID, "escape")
+		return okResult(err), err, true
 	case "session.modes", "session.queue.edit", "session.queue.send_now":
 		return nil, refusal("unsupported", r.kind+" 没有这个操作", nil), true
 	}

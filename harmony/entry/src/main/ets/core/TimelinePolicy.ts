@@ -124,7 +124,8 @@ export function resolveTimelinePolicy(bucket: UIPlacementTimelineBucket | undefi
       if (!value || !nonEmptyString(value['class_id'])) continue;
       const classId = value['class_id'];
       const position = value['position'];
-      if (position === 'inside' || position === 'outside') positions.set(classId, position);
+      if (position === 'inside') positions.set(classId, 'inside');
+      else if (position === 'outside') positions.set(classId, 'outside');
       else positions.set(classId, 'invalid');
     }
   }

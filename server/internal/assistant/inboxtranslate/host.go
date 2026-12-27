@@ -34,7 +34,7 @@ type Host interface {
 	// Models is Service.models (2 uses).
 	Models() *models.Component
 	// StoredMailTranslation is the root host's translation an inbox item keeps of this mail, made by the model
-	// fingerprint names (1 uses).
+	// fingerprint names; any model's when that is empty (1 uses).
 	StoredMailTranslation(ctx context.Context, ref assistantwire.InboxMailRef, target string, fingerprint string) (MailTranslation, bool)
 }
 

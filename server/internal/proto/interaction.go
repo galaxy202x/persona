@@ -469,6 +469,9 @@ type Interaction struct {
 	// CanClarify advertises an assistant-owned prepared approval whose owner may ask a question without resolving it.
 	// Only the authoritative creation path sets it; older clients ignore it and keep their existing Allow/Deny behavior.
 	CanClarify bool `json:"can_clarify,omitempty"`
+	// RequiresReview marks a manager-owned approval whose complete card must be opened before a quick Allow action.
+	// Older clients ignore the additive field and keep their existing behavior.
+	RequiresReview bool `json:"requires_review,omitempty"`
 	// NoHandBack marks a card that has no interactive computer terminal or UI to hand back to (manager-owned approvals,
 	// headless assistant conversations and command gates, and headless ACP companions such as Antigravity (agy),
 	// Grok (grok / grok-chat), and the builtin OpenCode companion (opencode, distinct from the opencode-<pid> TUI

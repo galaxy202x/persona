@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -606,17 +607,17 @@ func TestBotCardPressGoesToTheAssistantWithTheOwnersAction(t *testing.T) {
 		_ = json.Unmarshal(out, &res)
 		return res, err
 	}
-	if _, err := resolve(""); !errors.Is(err, errNoOwnerAction) {
+	if _, err := resolve(""); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("no owner action: %v", err)
 	}
 	// The press's own action is taken once (the assistant answers the card in its queue then, as the owner).
 	if _, err := resolve(a.Action); err != nil {
 		t.Fatalf("the press's action: %v", err)
 	}
-	if _, err := resolve(a.Action); !errors.Is(err, errNoOwnerAction) {
+	if _, err := resolve(a.Action); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("used twice: %v", err)
 	}
-	if _, err := resolve(a.Action); !errors.Is(err, errNoOwnerAction) {
+	if _, err := resolve(a.Action); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("an owner action used twice: %v", err)
 	}
 }
@@ -838,17 +839,17 @@ func TestChannelAnswersNeedTheOwnersAction(t *testing.T) {
 			Method: assistantwire.InteractionsOwnerAction, Params: p})
 		return err
 	}
-	if err := resolve(""); !errors.Is(err, errNoOwnerAction) {
+	if err := resolve(""); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("no owner action: %v", err)
 	}
-	if err := resolve(h.issueOwnerAction(channel.Feishu, "ix_other")); !errors.Is(err, errNoOwnerAction) {
+	if err := resolve(h.chans.in.actions.Press(channel.Feishu, "ix_other")); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("another card's press: %v", err)
 	}
-	a := h.issueOwnerAction(channel.Feishu, "ix_plan")
+	a := h.chans.in.actions.Press(channel.Feishu, "ix_plan")
 	if err := resolve(a); err != nil {
 		t.Fatal(err)
 	}
-	if err := resolve(a); !errors.Is(err, errNoOwnerAction) {
+	if err := resolve(a); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("an owner action used twice: %v", err)
 	}
 }

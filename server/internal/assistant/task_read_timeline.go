@@ -19,10 +19,11 @@ import (
 
 func (s *Service) readTaskTimeline(w http.ResponseWriter, r *http.Request) {
 	ctx, id := r.Context(), r.PathValue("id")
-	if !s.todosReadable(ctx, w) {
+	t, found, err := s.todo(ctx, id)
+	if err != nil {
+		apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 		return
 	}
-	t, found := s.todoNow(id)
 	if !found {
 		writeTaskNotFound(w)
 		return

@@ -31,20 +31,24 @@ type PersonalTodoFieldsEdit struct {
 	MaterialReceipts json.RawMessage
 }
 
-// CreatePersonalTodo commits the to-do and its personal checklist details together.
-func (d *DB) CreatePersonalTodo(ctx context.Context, t TodoRow, edit PersonalTodoFieldsEdit) error {
+// CreatePersonalTodo commits the to-do and its personal checklist details together. Nil details leave it without a
+// details row, as an imported one is: the row alone makes a to-do personal to the reads that classify it.
+func (d *DB) CreatePersonalTodo(ctx context.Context, t TodoRow, details *PersonalTodoFieldsEdit) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
 		if err := CreateTodoTx(ctx, tx, t); err != nil {
 			return err
 		}
-		return upsertPersonalTodoFieldsTx(ctx, tx, t.ID, edit)
+		if details == nil {
+			return nil
+		}
+		return upsertPersonalTodoFieldsTx(ctx, tx, t.ID, *details)
 	})
 }
 
 // upsertPersonalTodoFieldsTx saves the supplied details, creating membership for an eligible legacy to-do.
 func upsertPersonalTodoFieldsTx(ctx context.Context, tx pgx.Tx, id string, edit PersonalTodoFieldsEdit) error {
 	if edit.MaterialReceipts != nil {
-		stored, err := PersonalTodoMaterialReceiptsTx(ctx, tx, id)
+		stored, err := personalTodoMaterialReceiptsTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
@@ -452,8 +456,8 @@ func (d *DB) PersonalTodoDetails(ctx context.Context, ids []string) (map[string]
 	return out, rows.Err()
 }
 
-// PersonalTodoMaterialReceiptsTx reads the evidence attached to a source to-do in the caller's transaction.
-func PersonalTodoMaterialReceiptsTx(ctx context.Context, tx pgx.Tx, id string) (json.RawMessage, error) {
+// personalTodoMaterialReceiptsTx reads the evidence attached to a source to-do in the caller's transaction.
+func personalTodoMaterialReceiptsTx(ctx context.Context, tx pgx.Tx, id string) (json.RawMessage, error) {
 	var raw json.RawMessage
 	err := tx.QueryRow(ctx, `SELECT material_receipts FROM pt_items WHERE todo_id = $1`, id).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -556,4 +560,14 @@ func (d *DB) RecordPersonalTodoHandoff(ctx context.Context, id, op string, at ti
 		return err
 	})
 	return recorded && err == nil, err
+}
+
+// LockPersonalTodoDueTx locks an open personal to-do that has a due time and no origin, and returns that time.
+func (d *DB) LockPersonalTodoDueTx(ctx context.Context, tx pgx.Tx, id string) (due time.Time, err error) {
+	err = tx.QueryRow(ctx, `SELECT due_at FROM `+todosTable+` WHERE id=$1 AND done_at IS NULL AND due_at IS NOT NULL
+		AND item_type='personal' AND origin='' FOR UPDATE`, id).Scan(&due)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrTodoNotFound
+	}
+	return due, err
 }

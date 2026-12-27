@@ -157,6 +157,7 @@ class CheckFastCallerTests(ScriptsRepoTestCase):
             "scripts/test/test_check_fast.py": everything,
             "scripts/ci/check_fast_map.py": everything,  # the table check-fast plans from (#11535)
             "scripts/ci/check_fast_compare.py": everything,  # a failure's rerun and the merge base's verdict (#12733)
+            "scripts/ci/base_results.py": everything,  # the merge base's answers it shares between worktrees (#42752)
             "scripts/test/go_test_partitioned.py": everything,  # every Go group runs through it (#12765)
             "scripts/test/go_partitions.py": everything,  # what it splits
             # test_android_sh.py runs android.sh with it (#11250).

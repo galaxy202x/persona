@@ -33,6 +33,18 @@ func TestClassifyLookingTurnErrorAndSweepHelpers(t *testing.T) {
 		{"empty error idle", proto.Session{Status: proto.StatusIdle}, inboxreconcile.SweepNoDraft()},
 		{"ordinary reply without suggestion", proto.Session{Status: proto.StatusIdle, LastText: "Checked the logs; nothing urgent."}, inboxreconcile.SweepNoDraft()},
 
+		{"runtime stopped recovery", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "NOT_FOUND (code 404): Requested entity was not found.",
+			TurnErrorKind: proto.TurnErrorTransient,
+			TurnErrorCode: proto.TurnErrorRuntimeRetryStopped,
+		}, inboxreconcile.SweepTurnFailed()},
+		{"unhandled transient failure", proto.Session{
+			Status:        proto.StatusIdle,
+			TurnError:     "NOT_FOUND (code 404): Requested entity was not found.",
+			TurnErrorKind: proto.TurnErrorTransient,
+		}, inboxreconcile.SweepRetryTurn()},
+
 		// Recoverable runtime worker interruptions -> SweepRetryTurn.
 		{"sign_in_changed stopped kind", proto.Session{
 			Status:        proto.StatusIdle,

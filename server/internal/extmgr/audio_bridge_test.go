@@ -161,21 +161,19 @@ func TestAudioBridgeValidation(t *testing.T) {
 		t.Fatalf("odd PCM: code %d body %s, want 400", code, body)
 	}
 
-	// Append frame over 64 KiB.
-	big := make([]byte, audioBridgeFrameMost+2)
-	if code, _, _ := h.unixHTTP(http.MethodPost, "/audio/append?id="+audioBridgeTestID+"&from=0", auth, big, nil); code != http.StatusRequestEntityTooLarge {
+	// Append frame over 64 KiB and PutRange body over 10 MiB.
+	if code, _, _ := h.unixHTTP(http.MethodPost, "/audio/append?id="+audioBridgeTestID+"&from=0", auth, make([]byte, audioBridgeFrameMost+2), nil); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized append: code %d, want 413", code)
 	}
-
-	// PutRange body over 10 MiB.
-	huge := make([]byte, audioBridgePutMost+2)
-	if code, _, _ := h.unixHTTP(http.MethodPost, "/audio/put-range?id="+audioBridgeTestID+"&from=0", auth, huge, nil); code != http.StatusRequestEntityTooLarge {
+	if code, _, _ := h.unixHTTP(http.MethodPost, "/audio/put-range?id="+audioBridgeTestID+"&from=0", auth, make([]byte, audioBridgePutMost+2), nil); code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized put: code %d, want 413", code)
 	}
 
-	// Bad read limit.
-	if code, _, _ := h.unixHTTP(http.MethodGet, "/audio/read?id="+audioBridgeTestID+"&from=0&max_bytes=0", auth, nil, nil); code != http.StatusBadRequest {
-		t.Fatalf("max_bytes=0: code %d, want 400", code)
+	// Bad read limit (0 or sub-sample 1 byte).
+	for _, lim := range []string{"0", "1"} {
+		if code, _, _ := h.unixHTTP(http.MethodGet, "/audio/read?id="+audioBridgeTestID+"&from=0&max_bytes="+lim, auth, nil, nil); code != http.StatusBadRequest {
+			t.Fatalf("max_bytes=%s: code %d, want 400", lim, code)
+		}
 	}
 }
 

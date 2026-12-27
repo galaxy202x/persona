@@ -6,19 +6,11 @@
 // category) stay the assistant root package's, in its track_kinds.go, which checks each rule against them when a kind
 // or a track is saved. Usage reads them from the Tables the root builds from those same maps (NewTables), so a name
 // the check accepts is never one the rules ignore. The root keeps its own names for these types and constants as
-// aliases (in the root's track_kinds.go), which the comments in usage.go use, beside the extensions' grant, which is
-// a Grant in extension_trust.go.
+// aliases (in the root's track_kinds.go), which the comments in usage.go use. What an extension was granted is a value
+// of this package (Grant, grant.go), which the root builds from the trust the store holds and which decides here.
 //
 //persona:layer library
 package sceneuse
-
-// Grant is what an extension may read (SceneExtension): Covers says whether it may read info, which BaseUsage asks
-// only of sensitive information. The root's extensionGrant is one: an extension the user owns reads everything; a
-// third-party one reads the sensitive categories the user granted it. A nil Grant covers nothing, as the root's zero
-// grant covers no sensitive information.
-type Grant interface {
-	Covers(info InfoUse) bool
-}
 
 // Tables are the wire names Usage reads a track's rules by: its scenes', its rules', and all, the category a rule
 // names to cover every category. They are the root's (track_kinds.go), shared and never copied (the package doc). The

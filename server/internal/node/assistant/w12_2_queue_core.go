@@ -78,7 +78,7 @@ type W122QueueDeps interface {
 	W122QueueProc(id string) (W122QueueProc, error)
 	W122Process(id string) (any, bool)
 	W122ProcFor(process any) W122QueueProc
-	W122CodexEdit(ctx context.Context, process any, keep []int) (proto.QueueEdit, error)
+	W122CodexEdit(ctx context.Context, process any, keep []int, expected []string) (proto.QueueEdit, error)
 	W122WriteAgain(ctx context.Context, process any, item W122QueueItem) error
 	W122NotifySessions()
 	W122Logf(format string, args ...any)
@@ -105,8 +105,19 @@ func w122QueueHasImages(images [][]proto.Image) bool {
 	return false
 }
 
-// W122QueueEdit leaves the listed indexes queued in order and cancels the rest.
-func W122QueueEdit(d W122QueueDeps, ctx context.Context, id string, keep []int) (proto.QueueEdit, error) {
+// QueueChanged says that keep was chosen on another queue than now. An app that names none (nil) is not checked.
+func QueueChanged(expected, now []string) bool {
+	return expected != nil && !slices.Equal(expected, now)
+}
+
+// QueueChangedRefusal answers an edit chosen on another queue. The hub words it by its reason.
+func QueueChangedRefusal() error {
+	return queueRefusal("queue_changed", "the queue changed meanwhile: look again", map[string]any{"reason": "queue_changed"})
+}
+
+// W122QueueEdit leaves the listed indexes queued in order and cancels the rest. The queue is read, compared with
+// expected and edited under the lock a message goes in with.
+func W122QueueEdit(d W122QueueDeps, ctx context.Context, id string, keep []int, expected []string) (proto.QueueEdit, error) {
 	defer d.W122WritesTake(id)() // not while a message is on its way in
 	// Nor while the process is taken or let go (assistantLife: a round's process retiring, assistant_round.go
 	// roundSettled): between the last cancel and the first write again nothing is queued and it may look settled, and
@@ -117,7 +128,7 @@ func W122QueueEdit(d W122QueueDeps, ctx context.Context, id string, keep []int) 
 		return proto.QueueEdit{}, err
 	}
 	if p.Agent() == "codex" {
-		return d.W122CodexEdit(ctx, p.Raw(), keep)
+		return d.W122CodexEdit(ctx, p.Raw(), keep, expected)
 	}
 	queue := p.Queued()
 	if len(queue) == 0 {
@@ -129,6 +140,9 @@ func W122QueueEdit(d W122QueueDeps, ctx context.Context, id string, keep []int) 
 	}
 	if !w122QueueHasImages(answer.Images) {
 		answer.Images = nil
+	}
+	if QueueChanged(expected, answer.Queue) {
+		return answer, QueueChangedRefusal()
 	}
 	seen := map[int]bool{}
 	for _, k := range keep {

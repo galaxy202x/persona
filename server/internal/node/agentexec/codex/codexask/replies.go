@@ -49,15 +49,21 @@ func UserInputDecision(r *RemoteRequest, kind string, res proto.Resolution) (Use
 		a := res.Values[q.ID]
 		if !q.IsSecret {
 			if kind == proto.IxElicitation {
-				a, _ = res.Content[q.ID].(string)
+				if contentVal, ok := res.Content[q.ID].(string); ok && contentVal != "" {
+					a = contentVal
+				}
 			} else if kind == proto.IxQuestion {
 				a = firstNonEmpty(a, res.Answers[q.ID], res.Answers[q.Question.Question])
 			}
 		}
-		values := []string{a}
+		var opts []string
+		if len(r.Questions) == 1 && len(q.Options) > 0 && !q.IsSecret && len(res.Options) > 0 {
+			opts = compactTrimmedValues(res.Options)
+		}
+		var values []string
 		switch {
-		case len(r.Questions) == 1 && len(q.Options) > 0 && !q.IsSecret && len(res.Options) > 0:
-			values = res.Options
+		case len(opts) > 0:
+			values = opts
 		case a == "":
 			if q.IsOther && (q.IsSecret || len(q.Options) == 0) {
 				continue
@@ -65,10 +71,15 @@ func UserInputDecision(r *RemoteRequest, kind string, res proto.Resolution) (Use
 			return UserInputAnswers{}, false
 		case !q.IsSecret && (q.MultiSelect || q.Question.MultiSelect) &&
 			!slices.ContainsFunc(q.Options, func(o proto.QuestionOption) bool { return o.Label == a }):
-			values = strings.FieldsFunc(a, func(ch rune) bool { return ch == ',' || ch == '\n' })
-			for i := range values {
-				values[i] = strings.TrimSpace(values[i])
+			values = compactTrimmedValues(strings.FieldsFunc(a, func(ch rune) bool { return ch == ',' || ch == '\n' }))
+			if len(values) == 0 {
+				if q.IsOther && (q.IsSecret || len(q.Options) == 0) {
+					continue
+				}
+				return UserInputAnswers{}, false
 			}
+		default:
+			values = []string{a}
 		}
 		answers[q.ID] = AnswerValues{Answers: values}
 	}
@@ -99,6 +110,16 @@ func ElicitationDecision(res proto.Resolution) (ElicitationReply, bool) {
 		return ElicitationReply{}, false
 	}
 	return ElicitationReply{Meta: nil, Action: action, Content: content}, true
+}
+
+func compactTrimmedValues(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	for _, v := range raw {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
 }
 
 func firstNonEmpty(values ...string) string {

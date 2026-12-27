@@ -240,6 +240,7 @@ struct ExtensionMarkdown: View {
             .markdownTheme(picture ? .card : .persona)
             .markdownImageProvider(NoImages())
             .markdownInlineImageProvider(NoImages())
+            .environment(\.inlineFormulaRenderer, nil)
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .environment(\.openURL, OpenURLAction { url in

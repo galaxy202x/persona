@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "./ui-placements-client";
-import type { PlacementsWithResolved } from "./ui-placements-resolve";
 import {
   uIPlacementEntryVariantID,
   uIPlacementID,
@@ -170,7 +169,7 @@ function makeWithResolved(
   scope: "web:regular" | "web:compact",
   entries: ReadonlyArray<{ id: string; visibility: UIPlacementVisibility; variant?: string }>,
   limit?: number,
-): PlacementsWithResolved {
+): PublicPlacements {
   return {
     layout: {
       owner: OWNER,
@@ -184,12 +183,12 @@ function makeWithResolved(
     },
     effective: [],
     resolved: [{
-      scope,
-      region_id: regionId,
+      scope: uIPlacementScope(scope),
+      region_id: uIPlacementRegionID(regionId),
       count_rule: "overflow",
       ...(limit !== undefined ? { limit } : {}),
       entries: entries.map((e) => ({
-        id: e.id,
+        id: uIPlacementID(e.id),
         visibility: e.visibility,
         ...(e.variant ? { variant: uIPlacementEntryVariantID(e.variant) } : {}),
         source: "override" as const,
@@ -306,7 +305,6 @@ describe("Limit-only overflow runtime parity across 10 Web regions", () => {
 
   it("core/files.workspace-tabs honors limit-only cap by spilling pinned entries to more", () => {
     const res = projectWorkspaceTabs(makeLimitOnly(WORKSPACE_TABS_REGION, "web:regular", 2), "regular");
-    expect(res.live).toBe(true);
     expect(res.pinned).toEqual([WORKSPACE_BROWSER, WORKSPACE_GIT]);
     expect(res.visibility[WORKSPACE_CHANGES]).toBe("more");
     expect(res.more).toContain(WORKSPACE_CHANGES);
@@ -316,7 +314,6 @@ describe("Limit-only overflow runtime parity across 10 Web regions", () => {
 
   it("core/terminal.history-and-pane-actions honors limit-only cap by spilling pinned entries to more", () => {
     const res = projectTerminalActions(makeLimitOnly(TERMINAL_ACTIONS_REGION, "web:regular", 1), "regular");
-    expect(res.live).toBe(true);
     expect(res.pinned).toEqual([TERMINAL_NEW]);
     expect(res.visibility[TERMINAL_HISTORY]).toBe("more");
     expect(res.visibility[TERMINAL_SHORTCUTS]).toBe("more");

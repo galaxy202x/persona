@@ -52,6 +52,9 @@ const step = (u: Item, r?: Item): ToolStep => ({ kind: "tool", id: u.id, use: u,
 const render = (s: ToolStep) => act(() => root.render(<ActionRow step={s} mid="m" sid="s" />));
 const openRow = () => act(() => host.querySelector<HTMLButtonElement>("[data-action-row] > button")!.click());
 
+// Plans, questions and diffs have files of their own (StepDetail.lazy.test.tsx, ActionRow.lazy.test.tsx): in before a row draws them.
+beforeAll(() => loadPages(), 60_000);
+
 beforeEach(() => {
   forgetExpanded(); // every row here has the same id
   full.calls = [];
@@ -141,10 +144,6 @@ describe("a cut reply (G002)", () => {
 });
 
 describe("plans and questions (G017)", () => {
-  // StepDetail is a chunk of its own (StepDetail.lazy.test.tsx): in before these draw it synchronously.
-  beforeAll(async () => {
-    await loadPages();
-  });
   it("draws a plan as Markdown, not JSON", () => {
     render(step(use("ExitPlanMode", { plan: "## 计划\n\n- 第一步" }), result("User has approved your plan.")));
     openRow();

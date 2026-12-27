@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -31,18 +32,12 @@ func Images(images []proto.Image) ([]string, error) {
 	pruneOlder(dir, imageKeep)
 	var paths []string
 	for _, img := range images {
-		data := img.Data
-		if _, after, ok := strings.Cut(data, ";base64,"); ok {
-			data = after
-		}
+		data := stripDataURLBase64(img.Data)
 		raw, err := base64.StdEncoding.DecodeString(data)
 		if err != nil {
 			return nil, fmt.Errorf("image: %w", err)
 		}
-		ext := map[string]string{"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}[img.Mime]
-		if ext == "" {
-			ext = ".png"
-		}
+		ext := imageExtForMime(img.Mime)
 		sum := sha256.Sum256(raw)
 		p := filepath.Join(dir, hex.EncodeToString(sum[:12])+ext)
 		if err := os.WriteFile(p, raw, 0o600); err != nil {
@@ -51,6 +46,43 @@ func Images(images []proto.Image) ([]string, error) {
 		paths = append(paths, p)
 	}
 	return paths, nil
+}
+
+// stripDataURLBase64 strips a short case-insensitive ";base64," data-URL header
+// without scanning or allocating a copy of the base64 payload.
+func stripDataURLBase64(data string) string {
+	const marker = ";base64,"
+	limit := min(len(data), 256)
+	comma := strings.IndexByte(data[:limit], ',')
+	if comma < len(marker)-1 {
+		return data
+	}
+	start := comma - (len(marker) - 1)
+	if strings.EqualFold(data[start:comma+1], marker) {
+		return data[comma+1:]
+	}
+	return data
+}
+
+func imageExtForMime(rawMime string) string {
+	mediaType, _, err := mime.ParseMediaType(rawMime)
+	if err != nil {
+		mediaType = strings.ToLower(strings.TrimSpace(rawMime))
+	}
+	switch mediaType {
+	case "image/jpeg":
+		return ".jpg"
+	case "image/gif":
+		return ".gif"
+	case "image/webp":
+		return ".webp"
+	case "image/heic":
+		return ".heic"
+	case "image/heif":
+		return ".heif"
+	default:
+		return ".png"
+	}
 }
 
 // pictureMax bounds a picture Pictures reads back.
@@ -68,12 +100,15 @@ func Pictures(paths []string) []proto.Image {
 		if err != nil {
 			continue
 		}
-		mime := http.DetectContentType(raw)
-		if strings.EqualFold(filepath.Ext(path), ".heic") {
-			mime = "image/heic" // which the content does not tell here
+		mimeType := http.DetectContentType(raw)
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".heic":
+			mimeType = "image/heic" // which the content does not tell here
+		case ".heif":
+			mimeType = "image/heif"
 		}
-		if strings.HasPrefix(mime, "image/") {
-			out = append(out, proto.Image{Mime: mime, Data: base64.StdEncoding.EncodeToString(raw)})
+		if strings.HasPrefix(mimeType, "image/") {
+			out = append(out, proto.Image{Mime: mimeType, Data: base64.StdEncoding.EncodeToString(raw)})
 		}
 	}
 	return out

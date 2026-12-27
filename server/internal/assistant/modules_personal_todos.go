@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
@@ -20,26 +19,13 @@ import (
 // personalTodoPort exposes checklist operations on the shared to-do book.
 type personalTodoPort struct{ s *Service }
 
-type personalTodoCreator interface {
-	CreatePersonalTodo(ctx context.Context, row db.TodoRow, edit db.PersonalTodoFieldsEdit) error
-}
-
-type personalTodoLinkReader interface {
-	PersonalTodoTaskIDs(ctx context.Context, ids []string) (map[string][]string, error)
-}
-
-type personalTodoStore interface {
-	personalTodoCreator
-	personalTodoLinkReader
-	PersonalTodoDetails(ctx context.Context, ids []string) (map[string]db.PersonalTodoFields, error)
-	PersonalTodoHandoffReceipt(ctx context.Context, id, op string) (*db.PersonalTodoHandoff, error)
-	ReservePersonalTodoHandoff(ctx context.Context, id, op string, to db.PersonalTodoHandoff) (*db.PersonalTodoHandoff, error)
-	RecordPersonalTodoHandoff(ctx context.Context, id, op string, at time.Time, limit int) (bool, error)
-	Transaction(context.Context, func(pgx.Tx) error) error
-}
-
 var _ modapi.PersonalTodoPort = personalTodoPort{}
-var _ personalTodoStore = (*db.DB)(nil)
+
+// personalStore is where personal to-dos are kept; nil without a database, when all to-dos are in memory only.
+func (s *Service) personalStore() db.PersonalTodoStore {
+	st, _ := s.store().(db.PersonalTodoStore)
+	return st
+}
 
 func (p personalTodoPort) load(ctx context.Context) error {
 	if err := p.s.ensureTodosLoaded(ctx); err != nil {
@@ -144,7 +130,7 @@ func (p personalTodoPort) project(ctx context.Context, rows []Todo) ([]modapi.Pe
 	}
 	st := p.s.store()
 	var details map[string]db.PersonalTodoFields
-	if store, ok := st.(personalTodoStore); ok {
+	if store := p.s.personalStore(); store != nil {
 		var err error
 		details, err = store.PersonalTodoDetails(ctx, ids)
 		if err != nil {
@@ -180,8 +166,8 @@ func personalTodoMember(t Todo, task, captured bool) bool {
 
 // addLinkedTasks projects just the linked tasks in one pass through the Core Task read model.
 func (p personalTodoPort) addLinkedTasks(ctx context.Context, items []modapi.PersonalTodo) error {
-	store, ok := p.s.store().(personalTodoLinkReader)
-	if !ok || len(items) == 0 {
+	store := p.s.personalStore()
+	if store == nil || len(items) == 0 {
 		return nil
 	}
 	ids := modapi.PersonalTodoIDs(items)
@@ -254,11 +240,11 @@ func (p personalTodoPort) Create(ctx context.Context, title, notes string, plan 
 	if err := p.load(ctx); err != nil {
 		return modapi.PersonalTodo{}, err
 	}
-	store, ok := p.s.store().(personalTodoStore)
-	if !ok {
+	store := p.s.personalStore()
+	if store == nil {
 		return modapi.PersonalTodo{}, modapi.ErrPersonalTodoUnavailable
 	}
-	t, err := p.s.putPersonalTodo(ctx, store, newPlannedTodo(title, notes, edit), fields)
+	t, err := p.s.putPersonalTodo(ctx, store, newPlannedTodo(title, notes, edit), &fields)
 	if err != nil {
 		return modapi.PersonalTodo{}, err
 	}
@@ -303,9 +289,13 @@ func (s *Service) publishSourceTodo(ctx context.Context, row db.TodoRow) error {
 	return nil
 }
 
-func (s *Service) putPersonalTodo(ctx context.Context, store personalTodoCreator, row db.TodoRow, fields db.PersonalTodoFieldsEdit) (Todo, error) {
+// putPersonalTodo is putNewTodo for a to-do known to be personal. Nil details store no details row.
+func (s *Service) putPersonalTodo(ctx context.Context, store db.PersonalTodoStore, row db.TodoRow, details *db.PersonalTodoFieldsEdit) (Todo, error) {
+	if store == nil {
+		return s.putNewTodo(ctx, row)
+	}
 	s.setCreatedDirection(ctx, &row)
-	if err := store.CreatePersonalTodo(ctx, row, fields); err != nil {
+	if err := store.CreatePersonalTodo(ctx, row, details); err != nil {
 		return Todo{}, err
 	}
 	s.todos.mu.Lock()
@@ -347,12 +337,12 @@ func (p personalTodoPort) Edit(ctx context.Context, id modapi.PersonalTodoID, in
 		return nil
 	}
 	if hasDetails {
-		if _, ok := p.s.store().(personalTodoStore); !ok {
+		if p.s.personalStore() == nil {
 			return modapi.PersonalTodo{}, modapi.ErrPersonalTodoUnavailable
 		}
 		edit.PersonalFields = &fields
 	}
-	if _, err := p.s.editTodoChecked(ctx, string(id), edit, false, nil, check); err != nil {
+	if _, err := p.s.editTodoIn(ctx, p.s.personalStore(), string(id), edit, false, nil, check); err != nil {
 		return modapi.PersonalTodo{}, personalTodoError(err)
 	}
 	return p.Get(ctx, id)
@@ -362,7 +352,7 @@ func (p personalTodoPort) Delete(ctx context.Context, id modapi.PersonalTodoID) 
 	if err := p.load(ctx); err != nil {
 		return err
 	}
-	err := p.s.deleteTodoChecked(ctx, string(id), func(t Todo) error {
+	err := p.s.deleteTodoIn(ctx, p.s.personalStore(), string(id), func(t Todo) error {
 		item, err := p.projectOne(ctx, t)
 		if err == nil && item.ScheduleOnly {
 			return modapi.ErrPersonalTodoConflict
@@ -391,7 +381,7 @@ func (p personalTodoPort) setSomeday(ctx context.Context, id modapi.PersonalTodo
 	if _, err := p.getItem(ctx, id); err != nil {
 		return modapi.PersonalTodo{}, err
 	}
-	if _, err := p.s.setTodoSomeday(ctx, string(id), until); err != nil {
+	if _, err := p.s.setTodoSomedayIn(ctx, p.s.personalStore(), string(id), until); err != nil {
 		return modapi.PersonalTodo{}, personalTodoError(err)
 	}
 	return p.Get(ctx, id)
@@ -401,7 +391,7 @@ func (p personalTodoPort) Restore(ctx context.Context, id modapi.PersonalTodoID)
 	if _, err := p.getItem(ctx, id); err != nil {
 		return modapi.PersonalTodo{}, err
 	}
-	if _, err := p.s.restoreTodo(ctx, string(id)); err != nil {
+	if _, err := p.s.restoreTodoIn(ctx, p.s.personalStore(), string(id)); err != nil {
 		return modapi.PersonalTodo{}, personalTodoError(err)
 	}
 	return p.Get(ctx, id)

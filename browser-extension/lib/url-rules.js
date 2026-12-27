@@ -39,13 +39,84 @@
   }
 
   function withoutHash(u) {
-    const href = u.href;
-    const hashAt = href.indexOf("#");
-    return hashAt >= 0 ? href.slice(0, hashAt) : href;
+    return `${u.origin}${u.pathname}${u.search}`;
+  }
+
+  function splitHostPort(hostPort) {
+    if (hostPort.startsWith("[")) {
+      const close = hostPort.indexOf("]");
+      if (close >= 0) {
+        const rest = hostPort.slice(close + 1);
+        if (/^:(?:\d+|\*)$/.test(rest)) {
+          return { host: hostPort.slice(0, close + 1), port: rest };
+        }
+      }
+      return { host: hostPort, port: "" };
+    }
+    const match = /^(.*)(:(?:\d+|\*))$/.exec(hostPort);
+    return match ? { host: match[1], port: match[2] } : { host: hostPort, port: "" };
+  }
+
+  function normalizeHost(host) {
+    if (host.startsWith("[") && host.endsWith("]") && !host.includes("*")) {
+      try {
+        return new URL(`http://${host}`).hostname || host;
+      } catch {
+        return host;
+      }
+    }
+    if (!/[^\x00-\x7f]/.test(host)) return host;
+    const dotted = host.replace(/[\u3002\uff0e\uff61]/g, ".");
+    if (!dotted.includes("*")) {
+      try {
+        return new URL(`http://${dotted}`).hostname || dotted;
+      } catch {
+        return dotted;
+      }
+    }
+    return dotted
+      .split(".")
+      .map((label) => {
+        if (!label || label.includes("*") || !/[^\x00-\x7f]/.test(label)) return label;
+        try {
+          return new URL(`http://${label}`).hostname || label;
+        } catch {
+          return label;
+        }
+      })
+      .join(".");
+  }
+
+  function encodeUrlChars(text, extraChars) {
+    let out = "";
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      if (cp <= 0x1f || cp >= 0x7f || extraChars.includes(ch)) {
+        if (ch === "'") {
+          out += "%27";
+        } else {
+          try {
+            out += encodeURIComponent(ch);
+          } catch {
+            out += "%EF%BF%BD";
+          }
+        }
+      } else {
+        out += ch;
+      }
+    }
+    return out;
+  }
+
+  function normalizePathPart(pathPart) {
+    const queryAt = pathPart.indexOf("?");
+    const rawPath = queryAt >= 0 ? pathPart.slice(0, queryAt) : pathPart;
+    const rawQuery = queryAt >= 0 ? pathPart.slice(queryAt) : "";
+    return encodeUrlChars(rawPath, ' "<>`{}') + (rawQuery ? encodeUrlChars(rawQuery, ' "<>\'') : "");
   }
 
   // Compiles one rule into an anchored RegExp tested against the normalized URL
-  // (always http/https, trailing "/" present, hash removed). Returns null when empty.
+  // (always http/https, trailing "/" present, credentials and hash removed). Returns null when empty.
   //
   // Accepted forms ("*" is the only wildcard):
   //   example.com                 host itself + every subdomain, any port/path
@@ -55,6 +126,8 @@
   //   https://example.com/x       explicit scheme (http:// or https://)
   function compileRule(ruleRaw) {
     let rule = String(ruleRaw ?? "").trim();
+    const hashAt = rule.indexOf("#");
+    if (hashAt >= 0) rule = rule.slice(0, hashAt).trim();
     if (!rule) return null;
 
     let schemeSource = "https?";
@@ -68,30 +141,51 @@
     }
 
     const slash = rule.indexOf("/");
-    const hostPort = slash === -1 ? rule : rule.slice(0, slash);
-    const pathPart = slash === -1 ? "" : rule.slice(slash); // begins with "/"
+    const query = rule.indexOf("?");
+    const sep = slash >= 0 && (query < 0 || slash < query) ? slash : query;
+    const hostPort = sep === -1 ? rule : rule.slice(0, sep);
+    let pathPart = sep === -1 ? "" : rule.slice(sep);
+    if (pathPart.startsWith("?")) pathPart = `/${pathPart}`;
     if (!hostPort) return null;
 
-    // Wildcards in the HOST must never cross a path separator: compiling them to ".*"
-    // let "*.example.com" match "https://evil.net/path/allowed.example.com" because the
-    // wildcard swallowed "/path/allowed". "[^/]*" still permits dots (multi-level
-    // subdomains such as "a.b.example.com") but cannot leave the host segment.
-    const hostHasWildcard = hostPort.includes("*");
-    let hostPattern = escapeRegExp(hostPort).replace(/\\\*/g, "[^/]*");
+    const { host, port } = splitHostPort(hostPort);
+    if (!host) return null;
+    const normalizedHost = normalizeHost(host);
+
+    // Wildcards in the HOST must never cross a path separator or port delimiter:
+    // compiling them to ".*" let "*.example.com" match "https://evil.net/path/allowed.example.com"
+    // and "[^/]*" let "https://api.*:443/docs/*" swallow ":8443".
+    const isBracketedIpv6 = normalizedHost.startsWith("[") && normalizedHost.endsWith("]");
+    const hostHasWildcard = host.includes("*");
+    const hostWildcardClass = isBracketedIpv6 ? "[^/\\]]*" : "[^/:]*";
+    let hostPattern = escapeRegExp(normalizedHost).replace(/\\\*/g, hostWildcardClass);
     // A bare name without wildcards ("example.com") covers the host itself and every
     // subdomain ("www.example.com", "a.b.example.com") but not "evilexample.com":
     // the optional prefix must end in a dot.
-    if (slash === -1 && !hostHasWildcard) {
+    if (sep === -1 && !hostHasWildcard && !isBracketedIpv6) {
       hostPattern = `(?:[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.)?${hostPattern}`;
     }
 
-    let source = `^${schemeSource}://`;
-    source += hostPattern;
-    source += "(?::\\d+)?";
-    if (slash === -1) {
+    let originPattern;
+    if (!port || port === ":*") {
+      originPattern = `${schemeSource}://${hostPattern}(?::\\d+)?`;
+    } else if (schemeSource === "https" && port === ":443") {
+      originPattern = `https://${hostPattern}`;
+    } else if (schemeSource === "http" && port === ":80") {
+      originPattern = `http://${hostPattern}`;
+    } else if (schemeSource === "https?" && port === ":443") {
+      originPattern = `(?:https://${hostPattern}|http://${hostPattern}:443)`;
+    } else if (schemeSource === "https?" && port === ":80") {
+      originPattern = `(?:http://${hostPattern}|https://${hostPattern}:80)`;
+    } else {
+      originPattern = `${schemeSource}://${hostPattern}${escapeRegExp(port)}`;
+    }
+
+    let source = `^${originPattern}`;
+    if (sep === -1) {
       source += "(?:[/?].*)?$";
     } else {
-      source += escapeRegExp(pathPart).replace(/\\\*/g, ".*") + "$";
+      source += escapeRegExp(normalizePathPart(pathPart)).replace(/\\\*/g, ".*") + "$";
     }
 
     try {

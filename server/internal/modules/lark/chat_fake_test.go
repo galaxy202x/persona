@@ -1,6 +1,7 @@
 package lark
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The fake core's side of the chat (chat.go): the settings row the chat's state is kept in, the chat's clock, and what
@@ -51,6 +53,7 @@ type chatData struct {
 	direct         func(ix proto.Interaction) bool
 	personaStarted func(ix proto.Interaction) bool
 	state          func(id string) (ended, pending bool)
+	stateFor       func(ix proto.Interaction) (ended, pending bool)
 	pendingIx      func(id string) (proto.Interaction, bool)
 	deadline       func(ix proto.Interaction) (time.Time, bool)
 	gone           func(ix proto.Interaction) bool
@@ -89,7 +92,7 @@ type startedRun struct {
 	ext       map[string]string
 }
 
-// resolvedAnswer is an interaction the chat answered (Host.ResolveInteraction).
+// resolvedAnswer is an interaction the chat answered (Host.ResolveInteractionAt).
 type resolvedAnswer struct {
 	id       string
 	r        proto.Resolution
@@ -242,15 +245,11 @@ func (s *Service) PVactKey(context.Context) []byte { return testPVactKey }
 // testPVactKey is a 32-byte key shared by the lark pvact tests.
 var testPVactKey = []byte("0123456789abcdef0123456789abcdef")
 
-func (s *Service) Hello(context.Context) assistantwire.Hello { return s.ch().hello }
-
-// AnswerLanguage is the core's answerLanguage: "" for Chinese and for none.
-func (s *Service) AnswerLanguage(locale string) string {
-	l := i18n.Lang(locale)
-	if !i18n.Valid(l) || l == i18n.ZhHans {
-		return ""
-	}
-	return l.Name()
+// Hello is the test's (hello), with its language (lang) and web address (wbData.web) when it sets those instead.
+func (s *Service) Hello(context.Context) assistantwire.Hello {
+	h := s.ch().hello
+	h.Locale, h.PublicURL = cmp.Or(h.Locale, s.lang), cmp.Or(h.PublicURL, s.wb().web)
+	return h
 }
 
 func (s *Service) ReminderTodo(context.Context, string) *prompts.BotTodo { return nil }
@@ -344,12 +343,6 @@ func (s *Service) UseHerdrTabName(context.Context) bool { return false }
 
 func (s *Service) SessionNamesAs(sess proto.Session, _ bool) (string, string) { return sess.Title, "" }
 
-func (s *Service) OpenLinkButton(context.Context, string) botcard.Button { return nil }
-
-func (s *Service) SessionLink(web, machine, session string, _ bool) string {
-	return web + "/s/" + machine + "/" + session
-}
-
 func (s *Service) FeishuRuns() int                     { return s.ch().runs }
 func (s *Service) VisiblePending() []proto.Interaction { return s.ch().pending }
 
@@ -407,7 +400,7 @@ func (s *Service) AskView(_ context.Context, ix proto.Interaction) assistantwire
 	if f := s.ch().view; f != nil {
 		return f(ix)
 	}
-	v := assistantwire.AskView{Agent: ix.SessionTitle, Tool: s.IxToolName(ix)}
+	v := assistantwire.AskView{Agent: ix.SessionTitle, Tool: textfmt.ToolName(ix)}
 	if v.Agent == "" {
 		v.Agent = "Persona"
 	}
@@ -445,15 +438,16 @@ func (s *Service) AskPersonaStarted(_ context.Context, ix proto.Interaction) boo
 
 func (s *Service) SameMachine(a, b string) bool { return a == b }
 
-// AskState is the core's record of interaction id: the test's (state), else not ended and up.
-func (s *Service) AskState(id string) (ended, pending bool) {
+// AskStateFor is the core's record of ix: the test's (stateFor, or state by its id), else not ended and up.
+func (s *Service) AskStateFor(ix proto.Interaction) (ended, pending bool) {
+	if f := s.ch().stateFor; f != nil {
+		return f(ix)
+	}
 	if f := s.ch().state; f != nil {
-		return f(id)
+		return f(ix.ID)
 	}
 	return false, true
 }
-
-func (s *Service) AskStateFor(ix proto.Interaction) (ended, pending bool) { return s.AskState(ix.ID) }
 
 // AskPending is the interaction up under id: the test's (pendingIx), else none.
 func (s *Service) AskPending(id string) (proto.Interaction, bool) {
@@ -461,11 +455,6 @@ func (s *Service) AskPending(id string) (proto.Interaction, bool) {
 		return f(id)
 	}
 	return proto.Interaction{}, false
-}
-
-func (s *Service) ResolveInteraction(ctx context.Context, id string, r proto.Resolution, action string) (bool, error) {
-	receipt, err := s.ResolveInteractionAt(ctx, id, r, action, nil)
-	return receipt.OK, err
 }
 
 func (s *Service) ResolveInteractionAt(_ context.Context, id string, r proto.Resolution, action string, expected *time.Time) (assistantwire.InteractionResolveReceipt, error) {
@@ -486,10 +475,6 @@ func (s *Service) ResolveInteractionAt(_ context.Context, id string, r proto.Res
 
 func (s *Service) ValidateClarifyQuestion(string) error { return nil }
 
-func (s *Service) ClarifyInteraction(context.Context, string, string, string, string, string, string) (bool, error) {
-	return true, nil
-}
-
 func (s *Service) ClarifyInteractionAt(context.Context, string, string, string, string, string, string, *time.Time) (bool, error) {
 	return true, nil
 }
@@ -508,7 +493,6 @@ func (s *Service) BatchDecisionAction(ctx context.Context, a *botcard.CardAction
 	return toast("info", "batch decided")
 }
 func (s *Service) LaterHandled(context.Context, string) (bool, error)       { return true, nil }
-func (s *Service) TabName(context.Context, string) string                   { return "" }
 func (s *Service) ApplyModel(context.Context, string, map[string]any) error { return nil }
 func (s *Service) StartAgent(context.Context, string, map[string]any) (proto.Session, error) {
 	return proto.Session{}, nil
@@ -529,14 +513,6 @@ func (s *Service) ApprovalNudgeDeadline(ix proto.Interaction) (time.Time, bool) 
 	return ix.ExpiresAt, !ix.ExpiresAt.IsZero()
 }
 
-func (s *Service) IxToolName(ix proto.Interaction) string {
-	if ix.ToolTitle != "" {
-		return ix.ToolTitle
-	}
-	return ix.ToolName
-}
-
-func (s *Service) SourceChannels() []string                { return []string{channel.Feishu} }
 func (s *Service) EnsureTodosLoaded(context.Context) error { return nil }
 
 func (s *Service) TodoOfThread(chat, thread string) (assistantwire.ChatTodo, bool) {

@@ -12,6 +12,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // Apple RoomPlan USDZ reader (#936): reads an ASCII USD (.usda) export from a zip archive into plan coordinates
@@ -170,20 +172,12 @@ func readRoomPlan(raw []byte) (*scan, error) {
 		if f.UncompressedSize64 > usdaBytesMost {
 			return nil, fmt.Errorf("%s is %d bytes, max %d", clean, f.UncompressedSize64, usdaBytesMost)
 		}
-		rc, err := f.Open()
+		data, err := pluginkit.ReadZipFileBounded(f, usdaBytesMost)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", clean, err)
-		}
-		data, err := io.ReadAll(io.LimitReader(rc, usdaBytesMost+1))
-		rc.Close()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", clean, err)
+			return nil, mapUSDAReadError(clean, err)
 		}
 		if bytes.HasPrefix(data, []byte(usdcMagic)) {
 			return nil, errBinaryUSD
-		}
-		if len(data) > usdaBytesMost {
-			return nil, fmt.Errorf("%s exceeds %d bytes", clean, usdaBytesMost)
 		}
 		totalRead += len(data)
 		if totalRead > usdzBytesMost*2 {
@@ -234,6 +228,15 @@ func readRoomPlan(raw []byte) (*scan, error) {
 
 	sc.Floor = cleanFloorPolygon(floorPts)
 	return sc, nil
+}
+
+// mapUSDAReadError preserves the extension's per-entry limit wording for an
+// oversized member and names the entry for open/read/close failures.
+func mapUSDAReadError(clean string, err error) error {
+	if errors.Is(err, pluginkit.ErrDecompressedTooLarge) {
+		return fmt.Errorf("%s exceeds %d bytes", clean, usdaBytesMost)
+	}
+	return fmt.Errorf("%s: %w", clean, err)
 }
 
 // categoryFromAssetPath extracts <Category> from assets/Mesh/<Category>/<Name>.usda as a fallback.

@@ -83,6 +83,54 @@ func LocalCatalog(roots []Root) ([]Entry, error) {
 	return out, nil
 }
 
+// ModelCatalog lists the skills directly in root that a model may use on its own, sorted by directory name: unlike
+// LocalCatalog (the skills a person picks from), one marked user-invocable: false is in it and one marked
+// disable-model-invocation: true is not. A file that cannot be read as a skill is left out, and so is a link that leads
+// out of workspace, as Antigravity does.
+func ModelCatalog(root, workspace string) ([]Entry, error) {
+	dirs, err := os.ReadDir(root)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if real, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspace = real
+	}
+	var out []Entry
+	for _, dir := range dirs {
+		real, err := filepath.EvalSymlinks(filepath.Join(root, dir.Name()))
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(workspace, real); err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		header := headerOf(filepath.Join(root, dir.Name(), "SKILL.md"))
+		if header == "" || strings.HasPrefix(dir.Name(), ".") || HeaderValue(header, "disable-model-invocation") == "true" {
+			continue
+		}
+		name := HeaderValue(header, "name")
+		if name == "" {
+			name = dir.Name()
+		}
+		out = append(out, Entry{Name: name, Description: description(header), Directory: filepath.Join(root, dir.Name())})
+	}
+	return out, nil
+}
+
+// headerOf is a skill file's frontmatter, "" when it has none or cannot be read.
+func headerOf(file string) string {
+	if st, err := os.Stat(file); err != nil || !st.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(file)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	header, _ := readHeader(f)
+	return header
+}
+
 func readHeader(r io.Reader) (string, error) {
 	sc := bufio.NewScanner(io.LimitReader(r, 16<<10))
 	if !sc.Scan() || strings.TrimSpace(sc.Text()) != "---" {

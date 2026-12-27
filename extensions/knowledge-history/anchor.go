@@ -1707,6 +1707,7 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	var parsed []history.SourceMessage
 	var pos []int64
 	msgByPos := map[int64]history.SourceMessage{}
+	checkedMention := false
 	for _, m := range page.Messages {
 		p, err := strconv.ParseInt(m.Position, 10, 64)
 		if err != nil || p < 0 {
@@ -1721,7 +1722,10 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 			continue
 		}
 		if i := slices.IndexFunc(ps.Anchors, func(x history.PositionAnchor) bool { return x.Pos == p }); i >= 0 {
-			ps.Anchors[i].Mine = ps.Anchors[i].Mine || mine
+			if !ps.Anchors[i].Mine && mine {
+				ps.Anchors[i].Mine = true
+				checkedMention = checkedMention || q.Around == m.Position
+			}
 		} else {
 			ps.Anchors = append(ps.Anchors, history.PositionAnchor{Pos: p, At: m.At, Mine: mine})
 		}
@@ -1736,7 +1740,6 @@ func (d *historyDriver) stepPositionalMode(ctx context.Context, e Assets, w hist
 	// pages that omit sender_type or mention flags fail open.
 	// droppedMentionAnchors is read again by the progress check below.
 	var droppedMentionAnchors []int64
-	checkedMention := false
 	for i, a := range ps.Anchors {
 		if a.Mine {
 			continue
@@ -2076,34 +2079,55 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 	}
 	q := history.HistoryAnchorsQuery{Chat: w.chat.ID, Since: first, Until: last.Add(time.Second)}
 	var fresh history.HistoryAnchors
-	c, err := d.callWithDetails(ctx, d.remotePacer, "history_anchors", w.chat.FiledAs, w.chat.ID, false, callDetails{anchors: &fresh}, func(ctx context.Context) (int, string, string, error) {
-		q.Limit = d.remotePacer.pace.PageLimit
-		a, err := d.src.Anchors(ctx, d.source, q)
-		fresh = a
-		return len(a.Anchors), "refresh", paceText(a.Pace), err
-	})
-	if err != nil {
-		return err
-	}
-	if err := d.after(ctx, c); err != nil {
-		return err
-	}
-	if c.err != nil {
-		outcome, code := c.Classify()
-		switch outcome {
-		case historyStopIt:
-			return HaltWhy(true, c.stopWhy(code))
-		case historyPauseIt:
-			return d.pause(ctx, d.pauseWait(code), pauseFor(code))
+	var c Call
+	for {
+		fresh = history.HistoryAnchors{}
+		var err error
+		c, err = d.callWithDetails(ctx, d.remotePacer, "history_anchors", w.chat.FiledAs, w.chat.ID, false, callDetails{anchors: &fresh}, func(ctx context.Context) (int, string, string, error) {
+			q.Limit = d.remotePacer.pace.PageLimit
+			a, err := d.src.Anchors(ctx, d.source, q)
+			fresh = a
+			res := "refresh"
+			if a.Pace != nil {
+				res = "paced"
+			}
+			return len(a.Anchors), res, paceText(a.Pace), err
+		})
+		if err != nil {
+			return err
 		}
-		return nil
-	}
-	if p := fresh.Pace; p != nil {
-		if p.Stop {
-			return historySourceStop(p)
+		if c.err != nil && ctx.Err() != nil {
+			return ctx.Err()
 		}
-		code := paceText(p)
-		return d.pause(ctx, d.pauseWait(code), pauseFor(code))
+		if c.err != nil {
+			outcome, code := c.Classify()
+			switch outcome {
+			case historyStopIt:
+				return HaltWhy(true, c.stopWhy(code))
+			case historyPauseIt:
+				if c.stop != nil {
+					return c.stop
+				}
+				if err := d.pause(ctx, d.pauseWait(code), pauseFor(code)); err != nil {
+					return err
+				}
+				if err := d.after(ctx, c); err != nil {
+					return err
+				}
+				continue
+			}
+			return d.after(ctx, c)
+		}
+		if p := fresh.Pace; p != nil {
+			if p.Stop {
+				return historySourceStop(p)
+			}
+			if err := d.anchorPaced(ctx, c, &fresh); err != nil {
+				return err
+			}
+			continue
+		}
+		break
 	}
 	cut := e.CutoffFor(w.need.Days)
 	rules := e.Selection().Anchors(d.source, w.chat.FiledAs)
@@ -2140,7 +2164,10 @@ func (d *historyDriver) refreshAnchorHits(ctx context.Context, e Assets, w histo
 		seen[k] = true
 		msgs = append(msgs, m)
 	}
-	return d.writeAnchorHits(ctx, e, w, st, msgs, nearMine)
+	if err := d.writeAnchorHits(ctx, e, w, st, msgs, nearMine); err != nil {
+		return err
+	}
+	return d.after(ctx, c)
 }
 
 func (d *historyDriver) writeAnchorHits(ctx context.Context, e Assets, w historyWork, st *history.HistoryState, msgs []history.SourceMessage, nearMine map[string]bool) error {
@@ -2268,10 +2295,15 @@ func (d *historyDriver) stepFallback(ctx context.Context, e Assets, w historyWor
 	cut := e.CutoffFor(w.need.Days)
 	var in []history.SourceMessage
 	older := false
+	olderInRetention := false
 	for _, m := range msgs {
 		switch {
-		case m.At.Before(start) || m.At.Before(cut):
+		case m.At.IsZero():
+		case m.At.Before(cut):
 			older = true
+		case m.At.Before(start):
+			older = true
+			olderInRetention = true
 		case m.At.Before(end):
 			in = append(in, m)
 		}
@@ -2287,7 +2319,7 @@ func (d *historyDriver) stepFallback(ctx context.Context, e Assets, w historyWor
 	switch {
 	case yearDone: // the year is read; the next one starts from this page again (or nothing is older)
 		ps.Year, st.Filter = 0, nil
-		if atStart {
+		if atStart && !olderInRetention {
 			ps.Fallback, st.Cursor = nil, ""
 		}
 	default:

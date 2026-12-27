@@ -11,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
 	"github.com/nwverse/persona/server/internal/assistant/views"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -542,32 +543,29 @@ func (d *usageDevs) UsageAccounts(context.Context) []proto.UsageAccount {
 	return d.accounts
 }
 
-// The snapshot reads the merged accounts once per read and fills the line in at the message's own time; a slow
-// usage refresh never holds the read up, and the last accounts read stay in the line meanwhile.
+// The snapshot reads the accounts once per read and fills the line in at the message's own time, one Antigravity
+// allowance in one row (#44062); a slow usage refresh never holds the read up: the last accounts stay, folded as well.
 func TestSnapshotQuotaFromDevices(t *testing.T) {
 	f := newFakeHub()
 	f.settings = &Settings{Timezone: "UTC"}
 	s := newStorelessService(t, f)
 	resets := time.Now().Add(3 * time.Hour)
-	devs := &usageDevs{fakeDevices: &fakeDevices{}, accounts: []proto.UsageAccount{{ID: "c", Name: "Claude", SampledAt: time.Now(),
-		Windows: []proto.UsageWindow{{Label: "5h", UsedPercent: 50, ResetsAt: &resets}}}}}
+	devs := &usageDevs{fakeDevices: &fakeDevices{}, accounts: append(snapshottest.AntigravityUsage(time.Now(), resets), proto.UsageAccount{
+		ID: "c", Name: "Claude", SampledAt: time.Now(), Windows: []proto.UsageWindow{{Label: "5h", UsedPercent: 50, ResetsAt: &resets}}})}
 	s.devs = devs
-
-	done := make(chan struct{})
-	s.takeSnapshot(done)
-	<-done
-	got := s.contextSnapshot(context.Background(), "", false, nil)
-	if !strings.Contains(got, "- Model allowances (") || !strings.Contains(got, "Claude 5h 50%, resets ") {
-		t.Fatalf("no allowance line:\n%s", got)
+	check := func(read string) {
+		start, done := time.Now(), make(chan struct{})
+		s.takeSnapshot(done)
+		if d := time.Since(start); d > snapshotQuotaWait+500*time.Millisecond {
+			t.Fatalf("%s: waited %v for the usage accounts", read, d)
+		}
+		got := s.contextSnapshot(context.Background(), "", false, nil)
+		if !strings.Contains(got, "Claude 5h 50%, resets ") || strings.Count(got, "Antigravity") != 1 {
+			t.Fatalf("%s: want Claude and one Antigravity row:\n%s", read, got)
+		}
 	}
-
+	check("live")
 	devs.wait = make(chan struct{})
 	t.Cleanup(func() { close(devs.wait) })
-	start := time.Now()
-	if accounts := s.snapshotUsage(context.Background()); len(accounts) != 1 || accounts[0].Name != "Claude" {
-		t.Fatalf("slow refresh lost the last accounts: %+v", accounts)
-	}
-	if d := time.Since(start); d > snapshotQuotaWait+500*time.Millisecond {
-		t.Fatalf("waited %v for a slow usage refresh", d)
-	}
+	check("cached")
 }

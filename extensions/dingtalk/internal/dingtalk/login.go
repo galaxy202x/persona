@@ -155,6 +155,7 @@ func (b *Bot) Logout(ctx context.Context) error {
 	b.st, b.pairing, b.problem, b.live, b.unreadable, b.last = state{}, nil, "", false, false, time.Time{}
 	clear(b.replied)
 	clear(b.hubErrorTold)
+	clear(b.cards)
 	b.reconnectLocked()
 	return b.secrets.Delete(ctx)
 }

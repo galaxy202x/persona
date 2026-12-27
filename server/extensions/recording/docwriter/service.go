@@ -19,6 +19,14 @@ type Service struct {
 	zoneFrom    func() *time.Location
 	casAttempts int
 	repairDay   DayRepair
+	// remakeMinutes has a record's minutes made again (WithMinutesRemake).
+	remakeMinutes func(*Meta)
+	updateMinutes MinutesUpdate // WithMinutesUpdate
+	// What the host says when it is asked (upload_rules.go), and the owner's language (naming.go).
+	textDays     func(context.Context) int
+	hubReady     func(context.Context) bool
+	audioEnd     func(ctx context.Context, id string) float64
+	languageFrom func() string
 }
 
 // Option configures a Service.

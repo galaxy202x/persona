@@ -68,7 +68,17 @@ func (i *Index) Query(options Options) (Page, error) {
 			if len(i.snapshots) == maxSnapshots {
 				i.dropOldestSnapshot()
 			}
-			i.snapshots[id] = &snapshot{binding: o.binding(), result: r, expires: i.now().Add(snapshotTTL)}
+			var members map[string]*record
+			if o.Since != "" {
+				f := o.filters()
+				members = make(map[string]*record, r.counts.Total)
+				for itemID, rec := range i.items {
+					if f.matches(rec) {
+						members[itemID] = rec
+					}
+				}
+			}
+			i.snapshots[id] = &snapshot{binding: o.binding(), result: r, members: members, expires: i.now().Add(snapshotTTL)}
 			i.snapshotOrder = append(i.snapshotOrder, id)
 		}
 	}
@@ -174,6 +184,17 @@ func (i *Index) CountMatchingStateWithBotHomes(options Options, state string, id
 		if err != nil {
 			return 0, 0, err
 		}
+		if s.members != nil {
+			for id := range want {
+				if r := s.members[id]; r != nil && stateOf(r.item, f.Roots, f.CrossMachineHierarchy) == state {
+					total++
+					if r.item.botHome() {
+						botHomes++
+					}
+				}
+			}
+			return total, botHomes, nil
+		}
 		for _, e := range s.result.events {
 			if e.value != nil && want[e.value.item.ID] && f.matches(e.value) && stateOf(e.value.item, f.Roots, f.CrossMachineHierarchy) == state {
 				total++
@@ -183,6 +204,11 @@ func (i *Index) CountMatchingStateWithBotHomes(options Options, state string, id
 			}
 		}
 		return total, botHomes, nil
+	}
+	if o.Since != "" {
+		if _, err := i.sinceRevision(o.Since); err != nil {
+			return 0, 0, err
+		}
 	}
 	for id := range want {
 		if r := i.items[id]; r != nil && f.matches(r) && stateOf(r.item, f.Roots, f.CrossMachineHierarchy) == state {

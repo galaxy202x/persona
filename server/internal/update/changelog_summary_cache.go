@@ -47,7 +47,7 @@ func (c *ChangelogSummaryCache) Lookup(path string, changes int, start bool, ctx
 	if c.running[path] {
 		return assistantwire.ChangelogSummaryDraft{}, true
 	}
-	if !start || ctx == nil || ctx.Err() != nil || len(c.running) >= changelogWorkers || time.Now().Before(c.retry[path]) {
+	if !start || ctx == nil || ctx.Err() != nil || summarize == nil || len(c.running) >= changelogWorkers || time.Now().Before(c.retry[path]) {
 		return assistantwire.ChangelogSummaryDraft{}, false
 	}
 	if c.running == nil {
@@ -71,19 +71,33 @@ func (c *ChangelogSummaryCache) generate(ctx context.Context, path string, chang
 		delete(c.retry, path)
 		return
 	}
+	now := time.Now()
 	if c.retry == nil {
 		c.retry = make(map[string]time.Time)
 	}
-	if len(c.retry) >= changelogRetryKeys {
-		var oldest string
+	if _, exists := c.retry[path]; !exists && len(c.retry) >= changelogRetryKeys {
 		for candidate, until := range c.retry {
-			if oldest == "" || until.Before(c.retry[oldest]) {
-				oldest = candidate
+			if !now.Before(until) {
+				delete(c.retry, candidate)
 			}
 		}
-		delete(c.retry, oldest)
+		if len(c.retry) >= changelogRetryKeys {
+			var oldest string
+			var oldestUntil time.Time
+			hasOldest := false
+			for candidate, until := range c.retry {
+				if !hasOldest || until.Before(oldestUntil) {
+					oldest = candidate
+					oldestUntil = until
+					hasOldest = true
+				}
+			}
+			if hasOldest {
+				delete(c.retry, oldest)
+			}
+		}
 	}
-	c.retry[path] = time.Now().Add(changelogRetryAfter)
+	c.retry[path] = now.Add(changelogRetryAfter)
 }
 
 func validChangelogDraft(draft assistantwire.ChangelogSummaryDraft, changes int) bool {

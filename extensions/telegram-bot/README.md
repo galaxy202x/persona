@@ -8,6 +8,12 @@ A personal Telegram Bot API channel for Persona. Create your own bot with `@BotF
 - **Rich round-trip**: Text, quoted replies, photos (`<= 5 MiB`), files (`<= 10 MiB`), typing indicators, proactive pushes, and chunked plain-text replies (`4,000` characters).
 - **Independent Go binary**: Uses the official Go extension SDK and standard library only (`api.telegram.org`), with credentials stored encrypted in the hub's connector secrets.
 
+## Enabling buttons
+
+**Not enabled yet.** Questions, approvals and plans are answered by typing (`asks: text`). The code that puts buttons under them, takes taps, asks for a second tap where a choice needs confirming, and replaces the buttons with the result is here, but the bot neither asks Telegram for taps nor draws buttons until the channel declares `asks: buttons`.
+
+A later version enables it in both `persona-extension.json` and `Channel()`, once an official Persona build has `channel.press`, and names the first such build in `engines.persona`: an older server sends no questions to a channel that declares `buttons`. The buttons have not been tried with a real bot yet.
+
 ## Development
 
 ```sh

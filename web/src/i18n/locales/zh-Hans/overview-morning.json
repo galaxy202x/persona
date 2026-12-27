@@ -16,7 +16,7 @@
   "open_session": "打开会话",
   "decision_recheck_title": "待复核 / 可能已失效",
   "decision_recheck_other": "{count} 项可能已失效，待复核",
-  "decision_recheck_hint": "这些决定可能已过期：原问题无人应答而失效、接收方已失效，或已等待 14 天以上。打开条目核对后再处理；不会自动关闭任何事项。",
+  "decision_recheck_hint": "这些请求已等待较久，或可能已失效。请先打开核对，再决定是否处理。系统不会自动关闭。",
   "yesterday": "昨天",
   "from_brief": "来自今早的早报",
   "yesterday_empty": "昨天没有记录完成的事。",

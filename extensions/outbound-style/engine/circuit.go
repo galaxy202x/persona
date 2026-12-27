@@ -163,7 +163,7 @@ func (b *CircuitBreaker) RecordSuccess(wasProbe bool) {
 	defer b.mu.Unlock()
 	now := b.now()
 	if wasProbe {
-		if !b.halfOpen {
+		if !b.halfOpen || !b.probeInFlight {
 			return
 		}
 		b.open = false
@@ -191,7 +191,7 @@ func (b *CircuitBreaker) RecordFallback(wasProbe bool) {
 	defer b.mu.Unlock()
 	now := b.now()
 	if wasProbe {
-		if !b.halfOpen {
+		if !b.halfOpen || !b.probeInFlight {
 			return
 		}
 		b.open = true

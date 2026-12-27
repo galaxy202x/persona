@@ -18,7 +18,7 @@ func northStarWeeklySchema(ctx context.Context, d *DB, table string, columns ...
 // NorthStarWeeklyFinishedTodos lists the non-cancelled to-dos closed in [since, until), excluding failed starts.
 // The ids stay inside the command's aggregation; its JSON contains counts only.
 func (d *DB) NorthStarWeeklyFinishedTodos(ctx context.Context, since, until time.Time) ([]string, bool, error) {
-	ready, err := northStarWeeklySchema(ctx, d, "todos", "id", "done_at", "start_error", "done_by")
+	ready, err := northStarWeeklySchema(ctx, d, todosTable, "id", "done_at", "start_error", "done_by")
 	if err != nil || !ready {
 		return nil, ready, err
 	}
@@ -26,7 +26,7 @@ func (d *DB) NorthStarWeeklyFinishedTodos(ctx context.Context, since, until time
 	if err != nil || !ready {
 		return nil, ready, err
 	}
-	rows, err := d.pool.Query(ctx, `SELECT t.id FROM todos t
+	rows, err := d.pool.Query(ctx, `SELECT t.id FROM `+todosTable+` t
 		LEFT JOIN todo_supervision s ON s.todo_id = t.id
 		WHERE t.done_at >= $1 AND t.done_at < $2
 		AND coalesce(t.start_error, '') = ''

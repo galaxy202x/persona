@@ -1917,20 +1917,92 @@ extension ChatLines {
         "\(msg.createdAt?.timeIntervalSince1970 ?? 0)|\(msg.text)"
     }
 
-    /// When a line was written, for `placeFailed`: a message the user sent (this phone's time for one sent from it), a
-    /// day's header, a feed card; nil for every other line.
+    /// Where server-kept `Session.undelivered` messages belong in the timeline (#38509): terminal failures
+    /// (`state == "failed"`, including `reason == "receipt_expired"`) with a meaningful timestamp `at` sit right before
+    /// the first later line (using `placeTime`, matching `placeFailed`), sorted by `(at, inputIndex)` so equal
+    /// timestamps keep server order. Active `waiting` entries, missing or unparseable timestamps (`!at.isMeaningful`),
+    /// and failures with no later line stay anchored at the newest end in `rest`, preserving their input order.
+    static func placeUndelivered(
+        _ lines: [ChatLine],
+        _ kept: [UndeliveredMessage],
+        writtenAt: [String: Date] = [:]
+    ) -> (before: [String: [UndeliveredMessage]], rest: [UndeliveredMessage]) {
+        guard kept.contains(where: { $0.gaveUp && $0.at.isMeaningful }) else { return ([:], kept) }
+        let after = lines.compactMap { line in placeTime(line, writtenAt).map { (id: line.id, at: $0) } }
+        guard !after.isEmpty else { return ([:], kept) }
+        let terminal = kept.enumerated().compactMap { index, msg -> (index: Int, at: Date, msg: UndeliveredMessage)? in
+            guard msg.gaveUp, msg.at.isMeaningful else { return nil }
+            return (index, msg.at, msg)
+        }.sorted { a, b in
+            a.at != b.at ? a.at < b.at : a.index < b.index
+        }
+        var before: [String: [UndeliveredMessage]] = [:]
+        var placedIndexes = Set<Int>()
+        for entry in terminal {
+            guard let next = after.first(where: { $0.at > entry.at }) else { continue }
+            before[next.id, default: []].append(entry.msg)
+            placedIndexes.insert(entry.index)
+        }
+        let rest = kept.enumerated().compactMap { placedIndexes.contains($0.offset) ? nil : $0.element }
+        return (before, rest)
+    }
+
+    /// Server-kept undelivered messages while the chat is frozen (`ChatView.Frozen`), keeping each previously placed
+    /// failed message before its frozen anchor line (`at`, by `frozenKey`) and leaving all others at the newest end.
+    static func placeFrozenUndelivered(
+        _ lines: [ChatLine],
+        _ kept: [UndeliveredMessage],
+        at: [String: String]
+    ) -> (before: [String: [UndeliveredMessage]], rest: [UndeliveredMessage]) {
+        guard !at.isEmpty else { return ([:], kept) }
+        let drawn = Set(at.values).intersection(lines.map(\.id))
+        guard !drawn.isEmpty else { return ([:], kept) }
+        var before: [String: [UndeliveredMessage]] = [:]
+        var placedIndexes = Set<Int>()
+        let pinned = kept.enumerated().compactMap { index, msg -> (index: Int, at: Date, line: String, msg: UndeliveredMessage)? in
+            guard let line = at[frozenKey(msg)], drawn.contains(line) else { return nil }
+            return (index, msg.at.isMeaningful ? msg.at : .distantPast, line, msg)
+        }.sorted { a, b in
+            a.at != b.at ? a.at < b.at : a.index < b.index
+        }
+        for entry in pinned {
+            before[entry.line, default: []].append(entry.msg)
+            placedIndexes.insert(entry.index)
+        }
+        let rest = kept.enumerated().compactMap { placedIndexes.contains($0.offset) ? nil : $0.element }
+        return (before, rest)
+    }
+
+    /// `placeUndelivered`'s `before` as `placeFrozenUndelivered` takes it: the line each failed kept message goes before.
+    static func failedUndeliveredLines(_ before: [String: [UndeliveredMessage]]) -> [String: String] {
+        before.reduce(into: [:]) { out, entry in
+            for msg in entry.value { out[frozenKey(msg)] = entry.key }
+        }
+    }
+
+    /// Stable identity of a server-kept undelivered message through a freeze (retried entries keep the same hub `id`).
+    static func frozenKey(_ msg: UndeliveredMessage) -> String {
+        "undelivered-" + msg.id
+    }
+
+    /// When a line was written, for `placeFailed` and `placeUndelivered`: a top-level message the user sent (this
+    /// phone's time for one sent from it), a day's header, a feed card, or a mode change; nil for folded-round
+    /// children, non-meaningful sentinel timestamps (Go zero / epoch / pre-2000), and every other line so failed
+    /// bubbles never split a folded block or anchor on sentinel dates.
     private static func placeTime(_ line: ChatLine, _ writtenAt: [String: Date]) -> Date? {
+        guard !line.inFoldedRound else { return nil }
         func sent(_ i: Item) -> Date? {
-            if let id = i.clientMsgID?.uppercased(), let at = writtenAt[id] { return at }
-            return i.ts?.addingTimeInterval(-120)
+            if let id = i.clientMsgID?.uppercased(), let at = writtenAt[id] { return at.isMeaningful ? at : nil }
+            guard let ts = i.ts, ts.isMeaningful else { return nil }
+            return ts.addingTimeInterval(-120)
         }
         switch line.content {
         case .row(.user(let i)): return sent(i)
         case .row(.image(let i)) where i.role == "user": return sent(i)
-        case .userImages(_, let items): return items.first.flatMap(sent)
-        case .day(let d): return d
-        case .feed(let f): return f.at
-        case .modeChange(_, let c): return c.at
+        case .userImages(_, let items): return items.lazy.compactMap(sent).first
+        case .day(let d): return d.isMeaningful ? d : nil
+        case .feed(let f): return f.at.isMeaningful ? f.at : nil
+        case .modeChange(_, let c): return c.at.isMeaningful ? c.at : nil
         default: return nil
         }
     }
@@ -1962,34 +2034,124 @@ extension ChatLines {
 
     // MARK: Flipped LazyVStack row assembly & visibility invariants
 
-    /// Flattens newest-first `placed.rest`, `kept` undelivered messages, and `lines` (with any failed messages placed
-    /// visually above a line in `placed.before`) into one direct row sequence for the flipped `LazyVStack`.
+    /// Merges local failed `pending` and server failed `undelivered` messages sharing one anchor line into chronological
+    /// order (oldest first). Equal timestamps order server `undelivered` before local `pending` (matching the bottom
+    /// anchor convention where `kept` precedes `placed.rest` chronologically) while preserving each list's internal
+    /// deterministic order.
+    private static func mergedBeforeRows(
+        pending: [PendingMessage],
+        undelivered: [UndeliveredMessage]
+    ) -> [ChatStackRow] {
+        if undelivered.isEmpty { return pending.map(ChatStackRow.pending) }
+        if pending.isEmpty { return undelivered.map(ChatStackRow.undelivered) }
+        var out: [ChatStackRow] = []
+        out.reserveCapacity(pending.count + undelivered.count)
+        var pi = 0
+        var ui = 0
+        while pi < pending.count && ui < undelivered.count {
+            let pAt = pending[pi].createdAt ?? .distantPast
+            let uAt = undelivered[ui].at.isMeaningful ? undelivered[ui].at : .distantPast
+            if uAt <= pAt {
+                out.append(.undelivered(undelivered[ui]))
+                ui += 1
+            } else {
+                out.append(.pending(pending[pi]))
+                pi += 1
+            }
+        }
+        while ui < undelivered.count {
+            out.append(.undelivered(undelivered[ui]))
+            ui += 1
+        }
+        while pi < pending.count {
+            out.append(.pending(pending[pi]))
+            pi += 1
+        }
+        return out
+    }
+
+    /// Flattens newest-first `placed.rest`, `undelivered.rest`, and `lines` (with any failed local pending and terminal
+    /// undelivered messages placed visually above their anchor line in chronological order) into one direct row sequence
+    /// for the flipped `LazyVStack`.
     static func stackRows(
         lines: [ChatLine],
         placed: (before: [String: [PendingMessage]], rest: [PendingMessage]),
-        kept: [UndeliveredMessage],
+        undelivered: (before: [String: [UndeliveredMessage]], rest: [UndeliveredMessage]),
         leading: [ChatStackRow] = [],
         liveBefore: String? = nil
     ) -> [ChatStackRow] {
         let inlineLive = liveBefore != nil && leading.first?.id == "live"
         var out = inlineLive ? Array(leading.dropFirst()) : leading
-        out.reserveCapacity(leading.count + placed.rest.count + kept.count + lines.count)
-        for msg in placed.rest.reversed() {
+        let placedPendingCount = placed.before.values.reduce(0) { $0 + $1.count }
+        let placedUndeliveredCount = undelivered.before.values.reduce(0) { $0 + $1.count }
+        out.reserveCapacity(leading.count + placed.rest.count + undelivered.rest.count + lines.count + placedPendingCount + placedUndeliveredCount)
+        let orphanPending: [PendingMessage]
+        let orphanUndelivered: [UndeliveredMessage]
+        if placedPendingCount > 0 || placedUndeliveredCount > 0 {
+            let drawnIDs = Set(lines.map(\.id))
+            orphanPending = placed.before.filter { !drawnIDs.contains($0.key) }.values.flatMap { $0 }
+                .sorted { a, b in
+                    let x = a.createdAt ?? .distantPast, y = b.createdAt ?? .distantPast
+                    return x != y ? x < y : a.id.uuidString < b.id.uuidString
+                }
+            orphanUndelivered = undelivered.before.filter { !drawnIDs.contains($0.key) }.values.flatMap { $0 }
+                .sorted { a, b in
+                    let x = a.at.isMeaningful ? a.at : .distantPast, y = b.at.isMeaningful ? b.at : .distantPast
+                    return x != y ? x < y : a.id < b.id
+                }
+        } else {
+            orphanPending = []
+            orphanUndelivered = []
+        }
+        for msg in (placed.rest + orphanPending).reversed() {
             out.append(.pending(msg))
         }
-        for m in kept.reversed() {
+        for m in (undelivered.rest + orphanUndelivered).reversed() {
             out.append(.undelivered(m))
         }
         for line in lines.reversed() {
             out.append(.line(line))
-            if let failed = placed.before[line.id], !failed.isEmpty {
-                for msg in failed.reversed() {
-                    out.append(.pending(msg))
+            let failedPending = placed.before[line.id] ?? []
+            let failedUndelivered = undelivered.before[line.id] ?? []
+            if !failedPending.isEmpty || !failedUndelivered.isEmpty {
+                for row in mergedBeforeRows(pending: failedPending, undelivered: failedUndelivered).reversed() {
+                    out.append(row)
                 }
             }
             if inlineLive, line.id == liveBefore { out.append(.live) }
         }
         return out
+    }
+
+    /// Flattens newest-first `placed.rest`, `kept` undelivered messages (placing terminal failures in the timeline),
+    /// and `lines` into one direct row sequence for the flipped `LazyVStack`.
+    static func stackRows(
+        lines: [ChatLine],
+        placed: (before: [String: [PendingMessage]], rest: [PendingMessage]),
+        kept: [UndeliveredMessage],
+        writtenAt: [String: Date] = [:],
+        leading: [ChatStackRow] = [],
+        liveBefore: String? = nil
+    ) -> [ChatStackRow] {
+        stackRows(
+            lines: lines,
+            placed: placed,
+            undelivered: placeUndelivered(lines, kept, writtenAt: writtenAt),
+            leading: leading,
+            liveBefore: liveBefore
+        )
+    }
+
+    /// Whether `newestLineID` sits directly after the end sentinel with nothing drawn before it in `rows` or ahead of
+    /// `stackRows` (so `isStartMisplaced` still catches blank gaps below `newestLine` when historical failed pending or
+    /// undelivered bubbles sit earlier in the timeline).
+    static func isNewestAlone(
+        in rows: [ChatStackRow],
+        newestLineID: String?,
+        nothingBeforeStackRows: Bool
+    ) -> Bool {
+        guard nothingBeforeStackRows, let newestLineID else { return false }
+        return rows.first?.id == newestLineID
     }
 
     /// The ID of the pending or undelivered row that sits immediately before the newest transcript line in `rows`

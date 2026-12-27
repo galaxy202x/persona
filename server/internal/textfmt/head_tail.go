@@ -279,10 +279,12 @@ func FormatAgentsListPage(rows []string, footer string, limit, offset, maxBytes 
 
 	// Preserve at least 1 head row (clipped if a single row exceeds budget).
 	var headRows []string
+	clippedFirst := false
 	if headEnd == 0 {
-		headRows = append(headRows, ClipBytes(window[0], budget-markerReserve)+"\n")
+		headRows = append(headRows, ClipBytes(window[0], max(budget-markerReserve-1, 0))+"\n")
 		headEnd = 1
 		used = len(headRows[0])
+		clippedFirst = true
 	} else {
 		headRows = window[:headEnd]
 	}
@@ -291,13 +293,20 @@ func FormatAgentsListPage(rows []string, footer string, limit, offset, maxBytes 
 	var tailRows []string
 	tailStart := len(window)
 	remainingBudget := (budget - markerReserve) - used
-	// If head took almost all budget and there are multiple rows, trade 1 head row for the last tail row.
-	if len(headRows) > 2 && remainingBudget < len(window[len(window)-1]) && len(window[len(window)-1]) <= (budget-markerReserve)/3 {
-		for len(headRows) > 1 && remainingBudget < len(window[len(window)-1]) {
-			dropped := headRows[len(headRows)-1]
-			headRows = headRows[:len(headRows)-1]
-			headEnd--
-			used -= len(dropped)
+	// If head took almost all budget and there are multiple rows, trade trailing head rows for the last
+	// tail row only when dropping them actually frees enough space to fit it.
+	lastRow := window[len(window)-1]
+	if len(headRows) > 2 && remainingBudget < len(lastRow) && len(lastRow) <= (budget-markerReserve)/3 {
+		candEnd := headEnd
+		candUsed := used
+		for candEnd > 1 && (budget-markerReserve)-candUsed < len(lastRow) {
+			candEnd--
+			candUsed -= len(headRows[candEnd])
+		}
+		if (budget-markerReserve)-candUsed >= len(lastRow) {
+			headRows = headRows[:candEnd]
+			headEnd = candEnd
+			used = candUsed
 			remainingBudget = (budget - markerReserve) - used
 		}
 	}
@@ -311,7 +320,11 @@ func FormatAgentsListPage(rows []string, footer string, limit, offset, maxBytes 
 
 	omittedInWindow := tailStart - headEnd
 	omittedAfterWindow := total - pageEnd
+	totalOmitted := omittedInWindow + omittedAfterWindow
 	nextOffset := offset + headEnd
+	if omittedInWindow == 0 {
+		nextOffset = pageEnd
+	}
 
 	var b strings.Builder
 	for _, r := range headRows {
@@ -321,8 +334,15 @@ func FormatAgentsListPage(rows []string, footer string, limit, offset, maxBytes 
 	if len(tailRows) > 0 {
 		fmt.Fprintf(&b, " and %d-%d", offset+tailStart+1, pageEnd)
 	}
-	fmt.Fprintf(&b, " of %d agents; %d omitted; pass offset=%d or filter by state/machine/query, or increase max_bytes)\n",
-		total, omittedInWindow+omittedAfterWindow, nextOffset)
+	fmt.Fprintf(&b, " of %d agents", total)
+	if totalOmitted > 0 {
+		fmt.Fprintf(&b, "; %d omitted; pass offset=%d or filter by state/machine/query, or increase max_bytes)\n",
+			totalOmitted, nextOffset)
+	} else if clippedFirst {
+		b.WriteString("; row truncated; increase max_bytes)\n")
+	} else {
+		b.WriteString(")\n")
+	}
 	for _, r := range tailRows {
 		b.WriteString(r)
 	}

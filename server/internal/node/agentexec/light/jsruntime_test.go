@@ -156,3 +156,29 @@ func TestCommonNodePathsOrder(t *testing.T) {
 		t.Fatalf("CommonNodePaths:\n got %v\nwant %v", got, wantPrefix)
 	}
 }
+
+func TestCommonNodePathsSemverAndGlobMeta(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "user[1]")
+	for _, ver := range []string{"v9.11.2", "v22.9.0", "v22.15.0", "v20.10.0"} {
+		p := filepath.Join(home, ".nvm", "versions", "node", ver, "bin", "node")
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := CommonNodePaths(nil, "/usr/bin", home, nil)
+	want := []string{
+		filepath.Join("/usr/bin", "node"),
+		filepath.Join(home, ".volta", "bin", "node"),
+		filepath.Join(home, ".local", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "v22.15.0", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "v22.9.0", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "v20.10.0", "bin", "node"),
+		filepath.Join(home, ".nvm", "versions", "node", "v9.11.2", "bin", "node"),
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("CommonNodePaths(semver + glob meta):\n got %v\nwant %v", got, want)
+	}
+}

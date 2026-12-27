@@ -15,6 +15,7 @@ export function normalizeTurnUsageVariant(variant?: string): TurnUsageVariant {
 }
 
 export const MESSAGE_FOOTER_REGION = uIPlacementRegionID("core/message.footer" satisfies MessageActionRegion);
+export const MESSAGE_TURN_USAGE: MessageFooterEntryID = "core/message.turn-usage";
 
 export type MessageFooterEntryID = MessageActionID<"core/message.footer">;
 
@@ -143,15 +144,57 @@ export function resolveMessageFooterPlacements(
       : { ...BUNDLED_FALLBACK, overflowByMount };
   }
 
+  const limit = resolved.limit !== undefined && resolved.limit >= 0 ? resolved.limit : undefined;
+  let visibility: Readonly<Record<MessageFooterEntryID, UIPlacementVisibility>> = resolved.visibility;
+  let pinned: readonly MessageFooterEntryID[] = resolved.pinned;
+  let more: readonly MessageFooterEntryID[] = resolved.more;
+
+  if (limit !== undefined && resolved.countRule === "overflow") {
+    // ReplyBar renders TurnUsage as a readout only when pinned (never in More),
+    // so it neither spills to more nor spends a numeric limit slot.
+    const nextVisibility = {} as Record<MessageFooterEntryID, UIPlacementVisibility>;
+    const nextPinned: MessageFooterEntryID[] = [];
+    const spilled: MessageFooterEntryID[] = [];
+    const explicitMore: MessageFooterEntryID[] = [];
+    let kept = 0;
+    for (const entry of resolved.entries) {
+      const vis = entry.visibility;
+      if (entry.id === MESSAGE_TURN_USAGE) {
+        nextVisibility[entry.id] = vis;
+        if (vis === "pinned") nextPinned.push(entry.id);
+        else if (vis === "more") explicitMore.push(entry.id);
+        continue;
+      }
+      if (vis === "pinned") {
+        if (kept < limit) {
+          nextVisibility[entry.id] = "pinned";
+          nextPinned.push(entry.id);
+          kept++;
+        } else {
+          nextVisibility[entry.id] = "more";
+          spilled.push(entry.id);
+        }
+      } else if (vis === "more") {
+        nextVisibility[entry.id] = "more";
+        explicitMore.push(entry.id);
+      } else {
+        nextVisibility[entry.id] = "hidden";
+      }
+    }
+    visibility = nextVisibility;
+    pinned = nextPinned;
+    more = [...spilled, ...explicitMore];
+  }
+
   return {
     live: true,
     overflow,
     overflowByMount,
     adopted: resolved.adopted,
-    visibility: resolved.visibility,
+    visibility,
     order: resolved.order,
-    pinned: resolved.pinned,
-    more: resolved.more,
-    turnUsageVariant: normalizeTurnUsageVariant(resolved.byId.get("core/message.turn-usage")?.variant),
+    pinned,
+    more,
+    turnUsageVariant: normalizeTurnUsageVariant(resolved.byId.get(MESSAGE_TURN_USAGE)?.variant),
   };
 }

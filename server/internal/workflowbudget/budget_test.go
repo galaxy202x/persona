@@ -375,6 +375,76 @@ func TestDigestFailClosedOrderingCapAndNilSafety(t *testing.T) {
 	}
 }
 
+type hookDigestStore struct {
+	mu       sync.Mutex
+	last     string
+	onPut    func()
+	putCalls int
+}
+
+func (s *hookDigestStore) Setting(_ context.Context, _ string, out any) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last == "" {
+		return false, nil
+	}
+	if p, ok := out.(*string); ok {
+		*p = s.last
+	}
+	return true, nil
+}
+
+func (s *hookDigestStore) PutSetting(_ context.Context, _ string, v any) error {
+	s.mu.Lock()
+	s.putCalls++
+	if str, ok := v.(string); ok {
+		s.last = str
+	}
+	cb := s.onPut
+	s.onPut = nil
+	s.mu.Unlock()
+	if cb != nil {
+		cb()
+	}
+	return nil
+}
+
+func TestDigestBackwardClockAndConcurrentSameTimestampRecord(t *testing.T) {
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+
+	// 1. Backward wall-clock step must not stall FlushDue for the backward offset + interval.
+	st := &hookDigestStore{}
+	d := workflowbudget.NewDigest(st, time.Hour)
+	d.Record(workflowbudget.ModeEnforce, workflowbudget.NewDigestEntry("wf-1", workflowbudget.DimTokens, "first", t0))
+	if entries, ok := d.FlushDue(ctx, t0); !ok || len(entries) != 1 {
+		t.Fatalf("initial flush = (%d, %v), want (1, true)", len(entries), ok)
+	}
+	steppedBack := t0.Add(-2 * time.Hour)
+	d.Record(workflowbudget.ModeEnforce, workflowbudget.NewDigestEntry("wf-2", workflowbudget.DimCostUSD, "after-back", steppedBack))
+	if entries, ok := d.FlushDue(ctx, steppedBack); !ok || len(entries) != 1 || entries[0].WorkflowID() != "wf-2" {
+		t.Fatalf("flush after backward clock step = (%+v, %v), want 1 entry for wf-2", entries, ok)
+	}
+
+	// 2. A concurrent Record for the same workflow with the same (or earlier) timestamp
+	// arriving while PutSetting is in flight must not be deleted by FlushDue.
+	st2 := &hookDigestStore{}
+	d2 := workflowbudget.NewDigest(st2, time.Hour)
+	d2.Record(workflowbudget.ModeEnforce, workflowbudget.NewDigestEntry("wf-race", workflowbudget.DimTokens, "v1", t0))
+	st2.onPut = func() {
+		d2.Record(workflowbudget.ModeEnforce, workflowbudget.NewDigestEntry("wf-race", workflowbudget.DimCostUSD, "v2-same-ts", t0))
+	}
+	if entries, ok := d2.FlushDue(ctx, t0); !ok || len(entries) != 1 || entries[0].Reason() != "v1" {
+		t.Fatalf("first flush = (%+v, %v), want v1", entries, ok)
+	}
+	if d2.PendingCount() != 1 {
+		t.Fatalf("concurrent same-timestamp Record was dropped during FlushDue: pending = %d, want 1", d2.PendingCount())
+	}
+	if entries, ok := d2.FlushDue(ctx, t0.Add(time.Hour)); !ok || len(entries) != 1 || entries[0].Reason() != "v2-same-ts" {
+		t.Fatalf("second flush = (%+v, %v), want v2-same-ts", entries, ok)
+	}
+}
+
 type fakeBreakerStore struct{}
 
 func (fakeBreakerStore) ReserveWorkflowBudget(_ context.Context, p db.WorkflowBudgetReserveParams) (db.WorkflowBudgetResult, error) {

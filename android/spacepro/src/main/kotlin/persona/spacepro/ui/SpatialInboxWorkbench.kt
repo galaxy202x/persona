@@ -73,12 +73,13 @@ internal fun SpatialInboxWorkbench(
     onReply: (itemId: String, feedId: String?, text: String) -> Unit,
     onLoadDoneHistory: () -> Unit,
     modifier: Modifier = Modifier,
+    focusItemId: String? = null,
 ) {
     val palette = LocalSpatialPalette.current
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
     var filter by rememberSaveable { mutableStateOf(InboxWorkbenchFilter.Open) }
-    var expandedId by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedId by rememberSaveable(hubGeneration, focusItemId) { mutableStateOf(focusItemId) }
     val replyDrafts = remember(hubGeneration) { mutableStateMapOf<String, String>() }
     val appliedDraftEpochs = remember(hubGeneration) { mutableStateMapOf<String, Long>() }
     val mergedItems = remember(items, doneHistory, filter) {
@@ -92,8 +93,14 @@ internal fun SpatialInboxWorkbench(
         SpatialInboxModel.mergedFolders(inboxState.folders, mergedItems)
     }
     val statusFiltered = remember(mergedItems, filter) { SpatialWorkbenchModel.filterInbox(mergedItems, filter) }
-    val visible = remember(statusFiltered, inboxState.folderFilter) {
-        SpatialInboxModel.filterByFolder(statusFiltered, inboxState.folderFilter)
+    // A direct link may point outside the selected folder. Scope the reveal to this visit.
+    var revealOutsideFolder by remember(hubGeneration, focusItemId) {
+        mutableStateOf(focusItemId != null && inboxState.folderFilter.isNotEmpty() &&
+            SpatialInboxModel.filterByFolder(statusFiltered, inboxState.folderFilter).none { it.id == focusItemId })
+    }
+    val effectiveFolder = if (revealOutsideFolder) "" else inboxState.folderFilter
+    val visible = remember(statusFiltered, effectiveFolder) {
+        SpatialInboxModel.filterByFolder(statusFiltered, effectiveFolder)
     }
     val openVisibleIds = remember(visible) {
         visible.asSequence().filterNot { it.done }.map { it.id }.toList()
@@ -110,8 +117,14 @@ internal fun SpatialInboxWorkbench(
         }
     }
 
-    LaunchedEffect(filter, inboxState.folderFilter) {
-        listState.scrollToItem(0)
+    LaunchedEffect(filter, effectiveFolder, hubGeneration, focusItemId) {
+        val index = visible.indexOfFirst { it.id == focusItemId && expandedId == focusItemId }
+        listState.scrollToItem(index.coerceAtLeast(0))
+    }
+    LaunchedEffect(hubGeneration, focusItemId) {
+        visible.firstOrNull { it.id == focusItemId && expandedId == focusItemId }?.let {
+            onLoadThread(it.id, it.feedId)
+        }
     }
 
     LaunchedEffect(hubGeneration, inboxState.draftsByItemId) {
@@ -157,11 +170,16 @@ internal fun SpatialInboxWorkbench(
         }
 
         SpatialInboxHeaderControls(
-            inboxState = inboxState,
+            inboxState = if (effectiveFolder == inboxState.folderFilter) inboxState else inboxState.copy(folderFilter = effectiveFolder),
             folders = folders,
             openVisibleIds = openVisibleIds,
             filter = filter,
-            callbacks = deepCallbacks,
+            callbacks = if (revealOutsideFolder) deepCallbacks.copy(
+                onSelectFolderFilter = { selected ->
+                    revealOutsideFolder = false
+                    deepCallbacks.onSelectFolderFilter(selected)
+                },
+            ) else deepCallbacks,
         )
 
         if (inboxState.feedback != null || inboxState.pendingBulkUndo != null) {
@@ -177,7 +195,7 @@ internal fun SpatialInboxWorkbench(
         if (visible.isEmpty()) {
             WorkbenchEmptyCard(
                 message = stringResource(
-                    if (inboxState.folderFilter.isNotEmpty()) R.string.spacepro_inbox_empty_folder
+                    if (effectiveFolder.isNotEmpty()) R.string.spacepro_inbox_empty_folder
                     else if (filter == InboxWorkbenchFilter.Done) R.string.spacepro_inbox_empty_done
                     else R.string.spacepro_inbox_empty_open,
                 ),

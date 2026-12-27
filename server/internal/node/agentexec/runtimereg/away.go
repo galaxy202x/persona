@@ -83,12 +83,32 @@ func BuildAway(daemon string, sessions []proto.Session, transcripts map[string]s
 	return a, true
 }
 
+// withinRetention reports whether gone is at or before now and within keep.
+// Negative elapsed durations (backward wall-clock steps) are treated as expired.
+func withinRetention(gone, now time.Time, keep time.Duration) bool {
+	elapsed := now.Sub(gone)
+	return elapsed >= 0 && elapsed <= keep
+}
+
+// activeAwayIDs returns the runtimes that left within keep, id-sorted, without
+// mutating away.
+func activeAwayIDs(away map[string]Away, now time.Time, keep time.Duration) []string {
+	ids := make([]string, 0, len(away))
+	for id, a := range away {
+		if withinRetention(a.Gone, now, keep) {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // awayIDs returns the runtimes that left within keep, id-sorted, and drops
 // those past the window.
 func awayIDs(away map[string]Away, now time.Time, keep time.Duration) []string {
 	ids := make([]string, 0, len(away))
 	for id, a := range away {
-		if now.Sub(a.Gone) > keep {
+		if !withinRetention(a.Gone, now, keep) {
 			delete(away, id)
 			continue
 		}
@@ -122,10 +142,12 @@ func AppendAway(dst []proto.Session, away map[string]Away, owned func(string) bo
 }
 
 // AwayEarlier returns the earlier sessions of id when it is a transcript row
-// of a runtime that left within keep.
+// of a runtime that left within keep, using the same runtime-id order as
+// AppendAway.
 func AwayEarlier(away map[string]Away, id string, now time.Time, keep time.Duration) []string {
-	for _, a := range away {
-		if a.Transcripts[id] != "" && now.Sub(a.Gone) <= keep {
+	for _, rtID := range activeAwayIDs(away, now, keep) {
+		a := away[rtID]
+		if a.Transcripts[id] != "" {
 			return a.Earlier[id]
 		}
 	}
@@ -133,10 +155,11 @@ func AwayEarlier(away map[string]Away, id string, now time.Time, keep time.Durat
 }
 
 // AwayTranscript returns the transcript of id when it is a row of a runtime
-// that left within keep, "" otherwise.
+// that left within keep, "" otherwise, using the same runtime-id order as
+// AppendAway.
 func AwayTranscript(away map[string]Away, id string, now time.Time, keep time.Duration) string {
-	for _, a := range away { // rarely more than one: order matters only for an id two runtimes listed
-		if t := a.Transcripts[id]; t != "" && now.Sub(a.Gone) <= keep {
+	for _, rtID := range activeAwayIDs(away, now, keep) {
+		if t := away[rtID].Transcripts[id]; t != "" {
 			return t
 		}
 	}
@@ -175,7 +198,7 @@ func NamesNativeThread(id, thread string, claims, transcripts map[string]string)
 // AwayHoldsThread includes a disconnected runtime until its retention window expires.
 func AwayHoldsThread(away map[string]Away, id, thread string, now time.Time, keep time.Duration) bool {
 	for _, a := range away {
-		if now.Sub(a.Gone) <= keep && (a.CodexThreads[thread] || NamesNativeThread(id, thread, nil, a.Transcripts)) {
+		if withinRetention(a.Gone, now, keep) && (a.CodexThreads[thread] || NamesNativeThread(id, thread, nil, a.Transcripts)) {
 			return true
 		}
 	}

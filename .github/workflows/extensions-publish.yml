@@ -353,8 +353,7 @@ jobs:
             exit 1
           fi
           key_file="$RUNNER_TEMP/deploy_key"
-          cleanup() { rm -f "$key_file"; }
-          trap cleanup EXIT
+          trap 'rm -f "$key_file"' EXIT
           printf '%s\n' "$EXTENSION_INDEX_DEPLOY_KEY" > "$key_file"
           chmod 600 "$key_file"
           export GIT_SSH_COMMAND="ssh -i $key_file -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"

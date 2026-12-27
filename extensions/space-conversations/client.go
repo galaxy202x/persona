@@ -32,6 +32,8 @@ type Track struct {
 			Group string `json:"group"`
 			Icon  string `json:"icon"`
 		} `json:"sidebar"`
+		Dispatch json.RawMessage `json:"dispatch,omitempty"`
+		Usage    json.RawMessage `json:"usage,omitempty"`
 	} `json:"config"`
 }
 
@@ -96,6 +98,29 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string {
 	return fmt.Sprintf("Hub 返回 HTTP %d：%s", e.Status, e.Message)
+}
+
+// notASpace reports the Hub's 404 from /tracks/{slug}/conversations when a track is hidden from
+// extensions, archived, deleted, or not a space (as opposed to an older Hub without the route).
+func notASpace(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusNotFound && strings.Contains(he.Message, "is not a space")
+}
+
+// spaceAccessDenied reports a Hub refusal indicating the space is inaccessible to this extension
+// (hidden/deleted/archived 404 or explicit scope-refused 403).
+func spaceAccessDenied(err error) bool {
+	if notASpace(err) {
+		return true
+	}
+	var he *HTTPError
+	return errors.As(err, &he) && he.Status == http.StatusForbidden && he.Scope != ""
+}
+
+// spaceMDGone reports a Hub refusal on /tracks/{slug}/space-md (404 missing/hidden/archived or 403 denied).
+func spaceMDGone(err error) bool {
+	var he *HTTPError
+	return errors.As(err, &he) && (he.Status == http.StatusNotFound || he.Status == http.StatusForbidden)
 }
 
 // missingRoute reports whether err is a hub that does not have the route: the hub refuses an extension's call to a
@@ -164,7 +189,7 @@ func (c *Client) call(ctx context.Context, method, path string, in, out any) err
 	if len(raw) > maxResponseBytes {
 		return errors.New("空间对话：Hub 返回数据过大")
 	}
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		var e struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
@@ -193,13 +218,31 @@ func (c *Client) Tracks(ctx context.Context) ([]Track, error) {
 	return out.Tracks, nil
 }
 
+func filterSpaceConversations(slug string, list []Conversation) ([]Conversation, bool) {
+	if len(list) == 0 {
+		return list, false
+	}
+	out := make([]Conversation, 0, len(list))
+	dropped := false
+	for _, conv := range list {
+		s := strings.TrimSpace(conv.Space)
+		if s != "" && s != slug {
+			dropped = true
+			continue
+		}
+		out = append(out, conv)
+	}
+	return out, dropped
+}
+
 func (c *Client) Conversations(ctx context.Context, slug string) (string, []Conversation, error) {
 	var out struct {
 		MachineID     string         `json:"machine_id"`
 		Conversations []Conversation `json:"conversations"`
 	}
 	err := c.call(ctx, http.MethodGet, "/api/v1/assistant?space="+url.QueryEscape(slug), nil, &out)
-	return out.MachineID, out.Conversations, err
+	filtered, _ := filterSpaceConversations(slug, out.Conversations)
+	return out.MachineID, filtered, err
 }
 
 // SpaceConversations lists a space's open conversations, newest first, with how many it has before limit. A hub
@@ -215,7 +258,7 @@ func (c *Client) SpaceConversations(ctx context.Context, slug string, limit int)
 		path += "?limit=" + strconv.Itoa(limit)
 	}
 	err := c.call(ctx, http.MethodGet, path, nil, &out)
-	if missingRoute(err) {
+	if !notASpace(err) && missingRoute(err) {
 		machine, list, err := c.Conversations(ctx, slug)
 		if err != nil {
 			return "", 0, nil, err
@@ -230,8 +273,13 @@ func (c *Client) SpaceConversations(ctx context.Context, slug string, limit int)
 	if err != nil {
 		return "", 0, nil, err
 	}
-	sortNewestFirst(out.Conversations)
-	return out.MachineID, max(out.Total, len(out.Conversations)), out.Conversations, nil
+	filtered, dropped := filterSpaceConversations(slug, out.Conversations)
+	sortNewestFirst(filtered)
+	total := max(out.Total, len(filtered))
+	if dropped {
+		total = len(filtered)
+	}
+	return out.MachineID, total, filtered, nil
 }
 
 // Updated is when the conversation last changed; the zero time when the hub did not say or wrote it otherwise.
@@ -254,8 +302,10 @@ func (c *Client) SpaceMD(ctx context.Context, slug string) (SpaceMD, error) {
 	return out, err
 }
 
-func (c *Client) PutSpaceMD(ctx context.Context, slug, content, digest string) error {
-	return c.call(ctx, http.MethodPut, "/api/v1/assistant/tracks/"+url.PathEscape(slug)+"/space-md", map[string]string{"content": content, "base_digest": digest}, nil)
+func (c *Client) PutSpaceMD(ctx context.Context, slug, content, digest string) (SpaceMD, error) {
+	var out SpaceMD
+	err := c.call(ctx, http.MethodPut, "/api/v1/assistant/tracks/"+url.PathEscape(slug)+"/space-md", map[string]string{"content": content, "base_digest": digest}, &out)
+	return out, err
 }
 
 func (c *Client) Create(ctx context.Context, title, slug, description string, categories []string) (Track, error) {
@@ -271,10 +321,15 @@ func (c *Client) Archive(ctx context.Context, track Track, archived bool) error 
 }
 
 // TrackLaunchers reads the healthy assistant launchers available for starting a space conversation.
+// Passing the space slug lets the Hub apply per-space external-adapter policy; older hubs ignore the query.
 // Older hubs that do not have the route answer 403/404/405; callers treat that as no choices.
-func (c *Client) TrackLaunchers(ctx context.Context) (TrackLaunchers, error) {
+func (c *Client) TrackLaunchers(ctx context.Context, slug string) (TrackLaunchers, error) {
 	var out TrackLaunchers
-	err := c.call(ctx, http.MethodGet, "/api/v1/assistant/tracks/launchers", nil, &out)
+	path := "/api/v1/assistant/tracks/launchers"
+	if s := strings.TrimSpace(slug); s != "" {
+		path += "?space=" + url.QueryEscape(s)
+	}
+	err := c.call(ctx, http.MethodGet, path, nil, &out)
 	return out, err
 }
 

@@ -100,7 +100,7 @@ func applyPreferenceEvidence(before string, claims []preferenceEvidenceClaim, so
 	var ids []string
 	seen := map[string]bool{}
 	for _, claim := range claims {
-		if !validPreferenceClaim(claim, originals, ambiguous, before) {
+		if !validPreferenceClaim(claim, originals, ambiguous, after) {
 			continue
 		}
 		next, changed := applyPreferenceClaim(after, claim)
@@ -164,7 +164,12 @@ func applyPreferenceClaim(before string, claim preferenceEvidenceClaim) (string,
 				if claim.Preference == line {
 					return before, false
 				}
-				lines[i] = claim.Preference
+				if hasPreferenceLine(before, claim.Preference) {
+					// Remove the old line and keep the existing destination in place.
+					lines = append(lines[:i], lines[i+1:]...)
+				} else {
+					lines[i] = claim.Preference
+				}
 				return strings.Join(lines, "\n"), true
 			}
 		}
@@ -173,7 +178,7 @@ func applyPreferenceClaim(before string, claim preferenceEvidenceClaim) (string,
 	if hasPreferenceLine(before, claim.Preference) {
 		return before, false
 	}
-	if before == "" {
+	if strings.TrimSpace(before) == "" {
 		return claim.Preference, true
 	}
 	if !strings.HasSuffix(before, "\n") {

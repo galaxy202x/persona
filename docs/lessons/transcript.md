@@ -127,7 +127,7 @@ Use synthetic conversations for screenshots, not the user's real main conversati
   extraction cannot remove a reply already copied from a frozen segment's tail.
 - Codex commentary is assistant text, not `Reasoning` (#5853). Keep an internal-only `Narration` marker so folding can handle completed narration without exposing a new wire kind or counting it as thinking. Only the latest page leaves the newest commentary visible until a final answer follows; a historical page may end before a final answer stored on the next page. Changing only the item kind let 110 commentary rows escape the fold and broke the long-session 40-item / 32 KB budget; cover real running pages, completed folds, expansion merging and golden output together.
 - The App requests `fold_work`. Pages read backward from the end replace each work segment with one `kind: fold` entry (counts and ranges only). Expanding a work row fetches it with `from_seq` / `through_seq`
-  (`docs/protocol/protocol.md`, "Folded work"). `after_seq` catch-up and live pushes are not folded. Neither are tool_use entries still running or tool_result entries whose other half is outside the page, or they cannot be paired.
+  (`docs/protocol/protocol.md`, "Folded work"). Live pushes and a chat's `after_seq` catch-up are not folded; an `after_seq` read that itself asks for `fold_work` is, with all commentary kept, and never enters the hub's chat cache. Also not folded are tool_use entries still running or tool_result entries whose other half is outside the page, or they cannot be paired.
 - Claude Code writes `&gt;`, `&lt;`, and `&amp;` itself into the summary / event / result of background task notifications (`<task-notification>`); decode them during parsing. For background commands without a description,
   the summary is the whole command (a heredoc can span dozens of lines). Do not use the summary as notice text: the node parses it into `Item.task`, and the App renders a single tool-style row (`TaskNoteRow`).
   Monitor events carry only task-id; map them back to the call using the tool_result `Monitor started (task <id>` (`TaskIndex`).
@@ -418,7 +418,7 @@ A view that fetches once per id cannot recover when the store puts the same id b
 
 ## The background scan never sees a long line (2026-11-13, #6003)
 
-- The node's background scan (`node/bgscan.go`) parses only lines of at most 64 KiB that name a marker: request blobs
+- The node's background scan (`node/assistant/background_scan.go`) parses only lines of at most 64 KiB that name a marker: request blobs
   repeat the whole conversation, markers included, and are 100–500 KB each. Lines over its 256 KiB buffer come in
   pieces and are skipped too. Anything the session list needs from that scan has to be readable from a short line.
 - A Workflow call carries its script inline (`input.script`), so the call is as long as the script: a 42 KB script
@@ -574,6 +574,16 @@ after the input. The CLI shows `⚠ <message>` and `Error ID: <conversation>-<st
 503 capacity retries are exported as `API error (attempt N)` steps. A turn with nothing after its input is therefore not
 proof that the model returned nothing: read the screen's `Error ID` block before calling it empty, and accept it only for
 the pane's own conversation and an index after the input.
+
+## A message missing from Antigravity's export can still be in the conversation (#42471)
+
+A message that is cut within some 20 ms of being sent never gets into `transcript.jsonl` or `transcript_full.jsonl`, and its
+request is answered `cancelled`. It looks as if Antigravity never took it. It did: `conversations/<id>.db` has it as a step
+(`step_type` 14), the export skips that step number, and the next request to the model carries it. Sending it again makes the
+model read it twice. So never conclude from the export alone that a message was not read, and check such a rule against the
+real program: a fake that writes only what the test tells it to agrees with any theory. The CLI runs without a sign-in and
+without a network: an empty `HOME` with `{"modelProvider":"gemini"}` in `.gemini/antigravity-cli/settings.json`, any
+`GEMINI_API_KEY`, `GOOGLE_GEMINI_BASE_URL` at a small local stand-in for the model, all under `sandbox-exec`.
 
 ## Antigravity's live steps and its export do not line up step for step (#35542)
 

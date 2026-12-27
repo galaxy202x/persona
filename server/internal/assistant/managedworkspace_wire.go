@@ -165,7 +165,7 @@ func (s *Service) toolTodoWorkspace(ctx context.Context, machine, self string, a
 			i18n.T(s.lang(ctx), key, i18n.Args{"operation": operation}))
 	}
 	if in.Action != "inspect" {
-		if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "todo_workspace", "", todo.Title, args); err != nil || !ok {
+		if ok, outcome, err := s.outboundGate().Confirm(ctx, machine, self, "todo_workspace", "", todo.Title, args); err != nil || !ok {
 			return todoNotAllowed(outcome, err)
 		}
 		if !workspacenaming.ValidOperationID(in.OperationID) {

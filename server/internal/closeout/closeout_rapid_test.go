@@ -1143,3 +1143,77 @@ func TestRapidCloseoutReplyFilePaths(t *testing.T) {
 		}
 	}
 }
+
+func TestRapidDeliveryBlockFencesAndExplicitlyNA(t *testing.T) {
+	const realBlock = "<closeout status=\"done\" merged=\"yes\" deployed=\"yes\">\ndid: applied fix\n</closeout>"
+	rapid.Check(t, func(t *rapid.T) {
+		ch := rapid.SampledFrom([]string{"`", "~"}).Draw(t, "fence_char")
+		n := rapid.IntRange(3, 5).Draw(t, "fence_len")
+		fence := strings.Repeat(ch, n)
+		indent := strings.Repeat(" ", rapid.IntRange(0, 3).Draw(t, "open_indent"))
+		eol := rapid.SampledFrom([]string{"\n", "\r\n"}).Draw(t, "eol")
+
+		switch rapid.IntRange(0, 3).Draw(t, "scenario") {
+		case 0:
+			// Inline multi-backtick code span or indented code fence before a real closeout must never hide it.
+			prefix := rapid.SampledFrom([]string{
+				"```go test``` passed.",
+				"    ```xml\n    <tag/>",
+				"\t~~~txt\n\tline",
+			}).Draw(t, "prefix")
+			text := strings.ReplaceAll(prefix+"\n\n"+realBlock, "\n", eol)
+			if got := DeliveryBlock(text); got != realBlock {
+				t.Fatalf("DeliveryBlock lost real closeout after %q: got %q", prefix, got)
+			}
+		case 1:
+			// An indented closing fence inside an open fence must never leak a fenced closeout example.
+			badClose := rapid.SampledFrom([]string{"    " + fence, "\t" + fence}).Draw(t, "bad_close")
+			text := strings.ReplaceAll(indent+fence+"md\n"+badClose+"\n"+realBlock+"\n"+fence, "\n", eol)
+			if got := DeliveryBlock(text); got != "" {
+				t.Fatalf("DeliveryBlock leaked fenced closeout: got %q", got)
+			}
+		case 2:
+			// Stray prose closeout line or standalone indented (4-column tab-stop) example must never leak.
+			ind := rapid.SampledFrom([]string{"    ", "\t", " \t", "  \t", "   \t"}).Draw(t, "example_indent")
+			fenced := rapid.Bool().Draw(t, "example_fenced")
+			stray := rapid.SampledFrom([]string{
+				"",
+				`<closeout bad="1"> prose`,
+				`<closeout status="done"> prose`,
+			}).Draw(t, "stray")
+			indentedExample := ind + strings.ReplaceAll(realBlock, "\n", "\n"+ind)
+			if fenced {
+				indentedExample = ind + fence + "xml\n" + indentedExample + "\n" + ind + fence
+			}
+			body := indentedExample
+			if stray != "" {
+				body = stray + "\n\n" + indentedExample
+			}
+			text := strings.ReplaceAll(body, "\n", eol)
+			if got := DeliveryBlock(text); got != "" {
+				t.Fatalf("DeliveryBlock leaked indented example (ind=%q fenced=%v stray=%q): got %q", ind, fenced, stray, got)
+			}
+		case 3:
+			// ExplicitlyNA must accept trimmed n/a pairs and reject missing, duplicate, non-n/a, or invalid attrs.
+			merged := rapid.SampledFrom([]string{"n/a", " N/A ", "yes", "no", ""}).Draw(t, "merged")
+			deployed := rapid.SampledFrom([]string{"n/a", " n/a ", "yes", "no", ""}).Draw(t, "deployed")
+			dup := rapid.Bool().Draw(t, "dup")
+			var b strings.Builder
+			b.WriteString(`<closeout status="done"`)
+			if merged != "" {
+				b.WriteString(` merged="` + merged + `"`)
+			}
+			if deployed != "" {
+				b.WriteString(` deployed="` + deployed + `"`)
+			}
+			if dup && merged != "" {
+				b.WriteString(` merged="n/a"`)
+			}
+			b.WriteString(">\ndid: x\n</closeout>")
+			want := !(dup && merged != "") && strings.EqualFold(strings.TrimSpace(merged), "n/a") && strings.EqualFold(strings.TrimSpace(deployed), "n/a")
+			if got := ExplicitlyNA(b.String()); got != want {
+				t.Fatalf("ExplicitlyNA(%q) = %v, want %v", b.String(), got, want)
+			}
+		}
+	})
+}

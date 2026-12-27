@@ -19,7 +19,7 @@ var (
 	pyReadOnlyReachRe      = lazyre.New(`\b(?:os|posix|nt|modules|system|popen\w*|spawn\w*|exec\w*|fork\w*|eval|` +
 		`compile|getattr|setattr|delattr|attrgetter|itemgetter|methodcaller|vars|globals|locals|breakpoint|help|pty|ctypes|importlib|runpy|pickle|marshal|` +
 		`Formatter|get_field|get_value|posix_spawn\w*|environ|putenv|unsetenv|get_type_hints|ForwardRef|_eval_type|create_subprocess_shell)\b|(?:^|[^\w])_+[A-Za-z]`)
-	pyAssignListRe = lazyre.New(`(?m)^([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\[`)
+	pyAssignListRe = lazyre.New(`(?m)^[ \t]*([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*\[`)
 	pyNameRe       = lazyre.New(`\b[A-Za-z_]\w*\b`)
 	pyIdentRe      = lazyre.New(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
@@ -153,14 +153,16 @@ func ReadOnlyLarkCLIPythonCalls(words []string, gates []proto.CommandGate, risk 
 		if !ok || !validReadOnlySubprocessRestArgs(restArgs) {
 			return nil, false
 		}
-		trimmed := strings.TrimSpace(firstArg)
+		maskedFirst := maskPythonComments(firstArg)
+		trimmed := strings.TrimSpace(maskedFirst)
 		var listText string
 		var span [2]int
 		switch {
 		case strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]"):
-			listText = trimmed
-			argOffset := openParen + 1 + strings.Index(argsBody, trimmed)
-			span = [2]int{argOffset, argOffset + len(trimmed)}
+			relStart := strings.Index(maskedFirst, trimmed)
+			relEnd := relStart + len(trimmed)
+			listText = firstArg[relStart:relEnd]
+			span = [2]int{openParen + 1 + relStart, openParen + 1 + relEnd}
 		case pyIdentRe.MatchString(trimmed):
 			entry, exists := assignedLists[trimmed]
 			if !exists || entry.span[1] > loc[0] {
@@ -390,21 +392,21 @@ func parsePythonReadOnlyLarkList(listText string, risk LarkRisk, opts LarkDownlo
 	if !ok || len(elems) < 2 {
 		return LarkCall{}, false
 	}
-	// Strip trailing empty element from trailing comma `[a, b,]`.
-	if len(elems) > 0 && strings.TrimSpace(elems[len(elems)-1]) == "" {
+	// Strip trailing empty/comment-only element from trailing comma `[a, b, # note]`.
+	if len(elems) > 0 && strings.TrimSpace(maskPythonComments(elems[len(elems)-1])) == "" {
 		elems = elems[:len(elems)-1]
 	}
 	if len(elems) < 2 {
 		return LarkCall{}, false
 	}
-	exe, ok := unquotePythonPlainString(elems[0])
+	exe, ok := unquotePythonPlainString(maskPythonComments(elems[0]))
 	if !ok || !IsLarkCLI(exe) {
 		return LarkCall{}, false
 	}
 	args := make([]string, 0, len(elems)-1)
 	prevFlag := ""
 	for i := 1; i < len(elems); i++ {
-		raw := strings.TrimSpace(elems[i])
+		raw := strings.TrimSpace(maskPythonComments(elems[i]))
 		if raw == "" {
 			return LarkCall{}, false
 		}

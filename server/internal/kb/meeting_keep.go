@@ -48,7 +48,12 @@ func (s *Store) putMeeting(id string, m *Meeting) (bool, error) {
 	if _, err := os.Stat(s.path(KindRecording, id)); err != nil {
 		return false, nil
 	}
-	return true, writeRecordingFile(s.path(KindRecording, id, meetingFile), append(raw, '\n'))
+	if err := writeRecordingFile(s.path(KindRecording, id, meetingFile), append(raw, '\n')); err != nil {
+		return true, err
+	}
+	s.bumpMutationVersion()
+	s.bumpCountsVersion()
+	return true, nil
 }
 
 // The rules of meeting.json's parts and revisions, which the upload (the recording module's) applies too

@@ -139,4 +139,9 @@ data class PendingCard(
      * a hub before #24104.
      */
     val actions: List<PendingCardAction>? = null,
+    /**
+     * The manager requires the owner to open the complete card before Allow is offered. Absent or false: quick Allow
+     * paths keep their existing behavior.
+     */
+    @SerialName("requires_review") val requiresReview: Boolean? = null,
 )

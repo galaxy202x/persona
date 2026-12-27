@@ -1185,3 +1185,197 @@ func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
 		})
 	}
 }
+
+func TestRestartInterruptedNoticeRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		row, end proto.StopCause
+		state    string
+		sends    int
+	}{
+		{"restart", proto.StopRestart, proto.StopRestart, db.TurnResuming, 1},
+		{"end before history", proto.StopUnknown, proto.StopRestart, db.TurnResuming, 1},
+		{"history only", proto.StopRestart, proto.StopUnknown, db.TurnResuming, 1},
+		{"stop generation", proto.StopRestart, proto.StopRestart, db.TurnCancelled, 0},
+		{"user stop", proto.StopUser, proto.StopRestart, db.TurnCancelled, 0},
+		{"user end", proto.StopRestart, proto.StopUser, db.TurnCancelled, 0},
+		{"exit", proto.StopRestart, proto.StopExit, db.TurnCancelled, 0},
+		{"unknown", proto.StopUnknown, proto.StopUnknown, db.TurnCancelled, 0},
+		{"earlier stop", proto.StopRestart, proto.StopRestart, db.TurnCancelled, 0},
+		{"new input", proto.StopRestart, proto.StopRestart, db.TurnCancelled, 0},
+		{"answered", proto.StopRestart, proto.StopRestart, db.TurnDone, 0},
+		{"unsafe tool", proto.StopRestart, proto.StopRestart, db.TurnNeedsManual, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			h.fh.historyOK = true
+			h.fh.historyRow = proto.Session{SessionID: "s1", Agent: "codex", Capabilities: &proto.SessionCapabilities{StopCause: tc.row}}
+			h.fh.execution.Harness = "codex"
+			notice := proto.Item{ID: "abort", Seq: 14, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice}
+			switch tc.name {
+			case "stop generation":
+				h.fs.stopGen++
+			case "earlier stop":
+				old := notice
+				old.ID, old.Seq = "old", 13
+				h.fh.items = append(h.fh.items, old)
+			case "answered":
+				h.fh.items = append(h.fh.items, proto.Item{ID: "answer", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "All done."})
+			case "unsafe tool":
+				h.fh.items = append(h.fh.items, proto.Item{ID: "write", Seq: 13, Role: "assistant", Kind: proto.KindToolUse, ToolName: "Write", ToolUseID: "w"})
+			}
+			h.fh.items = append(h.fh.items, notice)
+			if tc.name == "new input" {
+				h.fh.items = append(h.fh.items, proto.Item{ID: "new", Seq: 15, Role: "user", Kind: proto.KindText, ClientMsgID: "other", Text: "New question"})
+			}
+			end := h.fh.historyRow
+			end.Capabilities = &proto.SessionCapabilities{StopCause: tc.end}
+			h.comp.SettleLedger(t.Context(), "m1", end)
+			if h.sends() != 0 || tc.sends == 1 && h.row().State != db.TurnPending {
+				t.Fatalf("end: state=%s sends=%d", h.row().State, h.sends())
+			}
+			if tc.name == "end before history" {
+				h.fh.historyRow.Capabilities = end.Capabilities
+			}
+			for range 2 {
+				h.comp.Sweep(t.Context(), time.Now())
+			}
+			if h.row().State != tc.state || h.sends() != tc.sends {
+				t.Fatalf("state=%s sends=%d reason=%s", h.row().State, h.sends(), h.row().Reason)
+			}
+		})
+	}
+}
+
+func TestSweepNativeRestartBeforeHistoryRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		listed, probe proto.StopCause
+		state         string
+		sends         int
+	}{
+		{"abort before list", proto.StopUnknown, proto.StopRestart, db.TurnResuming, 1},
+		{"maintenance tail", proto.StopUnknown, proto.StopRestart, db.TurnResuming, 1},
+		{"hard stop without abort", proto.StopRestart, proto.StopRestart, db.TurnResuming, 1},
+		{"late user stop", proto.StopRestart, proto.StopUser, db.TurnCancelled, 0},
+		{"late exit", proto.StopRestart, proto.StopExit, db.TurnCancelled, 0},
+		{"user stop in list", proto.StopUser, proto.StopRestart, db.TurnCancelled, 0},
+		{"ordinary interruption", proto.StopUnknown, proto.StopUnknown, db.TurnCancelled, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			h.fh.execution.StopCause = tc.probe
+			h.fh.historyOK = tc.listed != proto.StopUnknown
+			h.fh.historyRow = proto.Session{SessionID: "s1", Capabilities: &proto.SessionCapabilities{StopCause: tc.listed}}
+			if tc.name != "hard stop without abort" {
+				h.fh.items = append(h.fh.items, proto.Item{ID: "abort", Seq: 13, Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice})
+			}
+			if tc.name == "maintenance tail" {
+				h.fh.items = append(h.fh.items, proto.Item{ID: "meta", Seq: 14, Role: "system", Kind: proto.KindNotice, Text: transcript.CompactedNotice})
+			}
+			for range 2 {
+				h.comp.Sweep(t.Context(), time.Now())
+			}
+			if row := h.row(); row.State != tc.state || h.sends() != tc.sends || tc.name == "maintenance tail" && row.CheckpointSeq != 13 {
+				t.Fatalf("state=%s reason=%s checkpoint=%d sends=%d", row.State, row.Reason, row.CheckpointSeq, h.sends())
+			}
+		})
+	}
+}
+
+func TestLateCodexTaskCompleteSettlesOnlyVerifiedAnswer(t *testing.T) {
+	h := newResumeHarness()
+	row := proto.Session{SessionID: "s1", Assistant: true, Status: proto.StatusDone}
+	before := h.row().State
+	h.comp.CheckAnswer(t.Context(), "m1", row)
+	if h.row().State != before || h.sends() != 0 {
+		t.Fatal("tool output settled or resumed a turn")
+	}
+	var meta transcript.Meta
+	for i, line := range []string{
+		`{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"AgentMessage","id":"answer","phase":"final_answer","content":[{"type":"text","text":"All checks passed."}]}}}`,
+		`{"type":"event_msg","payload":{"type":"task_complete","turn_id":"turn","duration_ms":42}}`,
+	} {
+		h.fh.items = append(h.fh.items, transcript.ParseLine(13+i, []byte(line), &meta)...)
+	}
+	if meta.CodexClosedTurnID != "turn" {
+		t.Fatal("missing completion boundary")
+	}
+	h.comp.CheckAnswer(t.Context(), "m1", row)
+	if h.row().State != db.TurnDone || h.sends() != 0 {
+		t.Fatalf("state=%s sends=%d", h.row().State, h.sends())
+	}
+}
+
+// movedTurnStore distinguishes a projected root from its active physical segment.
+type movedTurnStore struct {
+	*rapidFenceLedger
+	physicalReads, scans int
+}
+
+func (s *movedTurnStore) LogicalConversation(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	if machine == s.conv.MachineID && session == s.conv.SessionID {
+		return s.conv, nil
+	}
+	return nil, nil
+}
+
+func (s *movedTurnStore) LogicalConversationForPhysicalSession(_ context.Context, machine, session string) (*db.LogicalConversation, error) {
+	s.physicalReads++
+	active, _ := s.conv.Active()
+	if machine == active.MachineID && session == active.SessionID {
+		return s.conv, nil
+	}
+	return nil, nil
+}
+
+func (s *movedTurnStore) LogicalConversations(ctx context.Context) ([]db.LogicalConversation, error) {
+	s.scans++
+	return s.fakeTurnStore.LogicalConversations(ctx)
+}
+
+type movedTurnHost struct {
+	*rapidFenceHost
+	store                    *movedTurnStore
+	readMachine, readSession string
+}
+
+func (h *movedTurnHost) Store() platform.Store { return h.store }
+
+func (h *movedTurnHost) ReadOnlyPhysical(ctx context.Context, machine, method string, params any) (json.RawMessage, error) {
+	if method == assistantwire.DeviceSessionItems {
+		h.readMachine = machine
+		h.readSession, _ = params.(map[string]any)["session_id"].(string)
+	}
+	return h.fakeTurnHost.ReadOnlyPhysical(ctx, machine, method, params)
+}
+
+func TestCheckAnswerAcrossSegments(t *testing.T) {
+	for _, tc := range []struct {
+		name, machine, session string
+		physicalReads          int
+	}{
+		{"logical root", "m1", "s1", 0},
+		{"physical segment", "m2", "s2", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newResumeHarness()
+			h.conv.Segments[0].State = "closed"
+			h.conv.Epoch++
+			active := logwire.Segment{ID: "seg-2", MachineID: "m2", SessionID: "s2", State: "active", Engine: "codex", Launcher: "codex"}
+			h.conv.Segments = append(h.conv.Segments, active)
+			row := h.fs.rows[rapidOwnerID]
+			row.Epoch, row.SegmentID, row.SegmentMachine, row.SegmentSession = h.conv.Epoch, active.ID, active.MachineID, active.SessionID
+			h.fh.items = append(h.fh.items, proto.Item{ID: "answer", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "Finished"})
+			st := &movedTurnStore{rapidFenceLedger: h.led}
+			host := &movedTurnHost{rapidFenceHost: h.host, store: st}
+			New(host).CheckAnswer(t.Context(), tc.machine, proto.Session{SessionID: tc.session, Assistant: true, Status: proto.StatusDone})
+			if row.State != db.TurnDone || h.sends() != 0 || st.claimCalls != 0 || st.scans != 0 || st.physicalReads != tc.physicalReads {
+				t.Fatalf("state=%s sends=%d claims=%d scans=%d physical=%d", row.State, h.sends(), st.claimCalls, st.scans, st.physicalReads)
+			}
+			if host.readMachine != active.MachineID || host.readSession != active.SessionID {
+				t.Fatalf("read transcript on %s/%s", host.readMachine, host.readSession)
+			}
+		})
+	}
+}

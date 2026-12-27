@@ -28,7 +28,11 @@ func TestRapidCatalogRefreshCadence(t *testing.T) {
 		var loads atomic.Int64
 		var failOnce atomic.Bool
 		var lastFailed atomic.Bool
-		var stamp int64
+		stampVal := ""
+		if !rapid.Bool().Draw(rt, "start-empty-stamp") {
+			stampVal = "sa"
+		}
+		var stampSeq int64
 
 		cat := appdb.NewCatalog(ttl, func() time.Time { return now },
 			func(context.Context, string) (appdb.Snapshot, error) {
@@ -40,20 +44,27 @@ func TestRapidCatalogRefreshCadence(t *testing.T) {
 				lastFailed.Store(false)
 				return appdb.Snapshot{}, nil
 			},
-			func(string) string { return "s" + string(rune('a'+stamp%26)) })
+			func(string) string { return stampVal })
 
 		// Independent model of the entry's last attempt.
+		mLoaded := false
 		mStamp := ""
-		mAt := now.Add(-time.Hour)
-		mErr := true // before the first load there is no healthy snapshot
+		mAt := time.Time{}
+		mErr := false
 		var mLoads int64
 
 		decision := func() bool {
-			curStamp := "s" + string(rune('a'+stamp%26))
-			// Same predicate as appdb.Catalog.Get: a matching stamp serves the
-			// cached value when the last read succeeded or its error is inside
-			// the retry window.
-			return !(curStamp == mStamp && (!mErr || now.Sub(mAt) < ttl))
+			if !mLoaded || stampVal != mStamp {
+				return true
+			}
+			if !mErr {
+				return false
+			}
+			if mAt.IsZero() {
+				return true
+			}
+			age := now.Sub(mAt)
+			return age < 0 || age >= ttl
 		}
 		get := func() {
 			wantLoad := decision()
@@ -61,12 +72,13 @@ func TestRapidCatalogRefreshCadence(t *testing.T) {
 			_, _ = cat.Get(context.Background(), home)
 			gotLoad := loads.Load() == before+1
 			if gotLoad != wantLoad {
-				rt.Fatalf("load decision mismatch: got load=%v want=%v (stamp=%q mStamp=%q err=%v age=%v ttl=%v)",
-					gotLoad, wantLoad, "s"+string(rune('a'+stamp%26)), mStamp, mErr, now.Sub(mAt), ttl)
+				rt.Fatalf("load decision mismatch: got load=%v want=%v (loaded=%v stamp=%q mStamp=%q err=%v mAt=%v age=%v ttl=%v)",
+					gotLoad, wantLoad, mLoaded, stampVal, mStamp, mErr, mAt, now.Sub(mAt), ttl)
 			}
 			if wantLoad {
+				mLoaded = true
 				mLoads++
-				mStamp = "s" + string(rune('a'+stamp%26))
+				mStamp = stampVal
 				mAt = now
 				mErr = lastFailed.Load()
 			}
@@ -77,11 +89,16 @@ func TestRapidCatalogRefreshCadence(t *testing.T) {
 
 		steps := rapid.IntRange(20, 80).Draw(rt, "steps")
 		for range steps {
-			switch rapid.IntRange(0, 5).Draw(rt, "action") {
+			switch rapid.IntRange(0, 7).Draw(rt, "action") {
 			case 0:
 				now = now.Add(time.Duration(rapid.Int64Range(1, ttl.Milliseconds()*4+5).Draw(rt, "jump-ms")) * time.Millisecond)
 			case 1:
-				stamp++
+				stampSeq++
+				if rapid.Bool().Draw(rt, "empty-stamp") {
+					stampVal = ""
+				} else {
+					stampVal = "s" + string(rune('a'+stampSeq%26))
+				}
 			case 2:
 				failOnce.Store(true)
 			case 3:
@@ -101,6 +118,15 @@ func TestRapidCatalogRefreshCadence(t *testing.T) {
 				continue
 			case 5:
 				now = now.Add(time.Duration(rapid.Int64Range(0, 50).Draw(rt, "tiny-ms")) * time.Millisecond)
+			case 6:
+				// Backward wall-clock step (NTP / VM resume).
+				now = now.Add(-time.Duration(rapid.Int64Range(1, ttl.Milliseconds()*3+5).Draw(rt, "back-ms")) * time.Millisecond)
+			case 7:
+				// Exact TTL boundary step (ttl-1ms, ttl, or ttl+1ms from last attempt when non-zero).
+				if !mAt.IsZero() {
+					delta := rapid.SampledFrom([]time.Duration{ttl - time.Millisecond, ttl, ttl + time.Millisecond}).Draw(rt, "boundary-delta")
+					now = mAt.Add(delta)
+				}
 			}
 			get()
 		}

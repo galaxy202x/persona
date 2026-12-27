@@ -18,13 +18,10 @@ func TestCodexWriterBackoffSurvivesFleetRefresh(t *testing.T) {
 	const base = 30 * time.Second
 	var tracker supervisequeue.SetupTracker
 	now := time.Now()
-	limit := supervisequeue.SetupBackoffMaxFor(code, time.Hour)
+	const limit = 5 * time.Minute
 	for i, want := range []time.Duration{base, time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
 		if got := tracker.Record("chat", "machine", code, base, limit, now); got != want {
 			t.Errorf("conflict %d: delay %v, want %v", i+1, got, want)
-		}
-		if supervisequeue.SetupNoticeDue(code, i+1) {
-			t.Errorf("conflict %d would report a launcher problem", i+1)
 		}
 		now = now.Add(want)
 	}
@@ -51,7 +48,7 @@ func TestCodexWriterBackoffRequiresRefusal(t *testing.T) {
 		&rpc.Error{Code: "internal", Message: legacy, Data: json.RawMessage(`{"delivered":"unknown"}`)},
 		fmt.Errorf("%s: %w", legacy, context.DeadlineExceeded),
 	} {
-		if got := supervisequeue.WithWriterRefusal(err); got != err || supervisequeue.UsesSetupBackoff(supervisequeue.FailureNotNow, got) {
+		if got := supervisequeue.WithWriterRefusal(err); got != err {
 			t.Fatalf("treated %v as a confirmed writer refusal", err)
 		}
 	}

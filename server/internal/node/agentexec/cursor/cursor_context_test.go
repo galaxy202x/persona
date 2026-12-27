@@ -2,14 +2,17 @@ package cursor
 
 import (
 	"encoding/json"
+	"math"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestPreCompactStoreParsePersistReloadAndCompactionCount(t *testing.T) {
@@ -112,6 +115,11 @@ func TestCursorContextConcurrentAccess(t *testing.T) {
 	snap, ok := store.Get(path, conv)
 	if !ok || snap.compactions != 8 {
 		t.Fatalf("concurrent compactions = %d (ok=%v), want 8", snap.compactions, ok)
+	}
+	var reloaded PreCompactStore
+	diskSnap, diskOK := reloaded.Get(path, conv)
+	if !diskOK || diskSnap.compactions != 8 || diskSnap.calibrationRatio != 1.25 {
+		t.Fatalf("reloaded concurrent snapshot = (%+v, %v), want compactions=8 calibrationRatio=1.25", diskSnap, diskOK)
 	}
 }
 
@@ -283,4 +291,226 @@ func TestCursorACPPreCompactRoutesToLiveSessionCalibratesAndResetsWarning(t *tes
 	if !warned2 || !strings.Contains(warn2.Text, "90%") {
 		t.Fatalf("expected fresh warning after compaction reset, got warned=%v item=%+v", warned2, warn2)
 	}
+}
+
+func TestPreCompactStoreWindowCarryForwardAndNonFinitePercent(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run", PreCompactSnapshotsFile)
+	conv := "11111111-2222-4333-8444-555555555555"
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	var store PreCompactStore
+	snap1 := store.Record(path, conv, newPreCompactReport("auto", nil, 180_000, 200_000, 30, 20, nil), now, nil)
+	if snap1.contextUsagePercent != 90 || snap1.contextWindowSize != 200_000 || !snap1.isFirstCompaction {
+		t.Fatalf("snap1 = %+v, want 90%% / 200000 / first=true", snap1)
+	}
+
+	// Second compaction omits context_window_size and context_usage_percent: must carry forward 200k AND derive 80%.
+	snap2 := store.Record(path, conv, newPreCompactReport("manual", nil, 160_000, 0, 40, 25, nil), now.Add(time.Minute), nil)
+	if snap2.contextWindowSize != 200_000 || snap2.contextUsagePercent != 80 || snap2.compactions != 2 || snap2.isFirstCompaction {
+		t.Fatalf("snap2 = %+v, want 80%% / 200000 / compactions=2 / first=false", snap2)
+	}
+
+	// Non-finite explicit percent must not poison JSON persistence; falls back to derived percent.
+	nan := math.NaN()
+	snap3 := store.Record(path, conv, newPreCompactReport("auto", &nan, 100_000, 0, 50, 30, nil), now.Add(2*time.Minute), nil)
+	if math.IsNaN(snap3.contextUsagePercent) || snap3.contextUsagePercent != 50 {
+		t.Fatalf("snap3 = %+v, want derived 50%% on NaN input", snap3)
+	}
+	var reloaded PreCompactStore
+	got, ok := reloaded.Get(path, conv)
+	if !ok || got.compactions != 3 || got.contextUsagePercent != 50 || got.contextWindowSize != 200_000 {
+		t.Fatalf("reloaded = (%+v, %v), want compactions=3 pct=50 win=200000", got, ok)
+	}
+}
+
+func TestPreCompactStorePathSwitchIsolatesMemoryAndDisk(t *testing.T) {
+	dir := t.TempDir()
+	path1 := filepath.Join(dir, "node1", PreCompactSnapshotsFile)
+	path2 := filepath.Join(dir, "node2", PreCompactSnapshotsFile)
+	convA := "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	convB := "11111111-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	// Pre-populate path2 with convA (tokens=50k) and convB.
+	var seed PreCompactStore
+	seed.Record(path2, convA, newPreCompactReport("auto", nil, 50_000, 200_000, 10, 5, nil), now, nil)
+	seed.Record(path2, convB, newPreCompactReport("auto", nil, 70_000, 200_000, 12, 6, nil), now.Add(time.Second), nil)
+
+	// Single store instance records convA on path1 (tokens=180k), then switches to path2.
+	var store PreCompactStore
+	store.Record(path1, convA, newPreCompactReport("auto", nil, 180_000, 200_000, 30, 20, nil), now.Add(time.Minute), nil)
+
+	gotA, ok := store.Get(path2, convA)
+	if !ok || gotA.contextTokens != 50_000 {
+		t.Fatalf("path2 Get(convA) = (%+v, %v), want path2 record with 50000 tokens (not stale path1 180000)", gotA, ok)
+	}
+
+	// Switch to an empty path3: convA and convB must NOT leak into path3.
+	path3 := filepath.Join(dir, "node3", PreCompactSnapshotsFile)
+	if stale, ok := store.Get(path3, convA); ok {
+		t.Fatalf("path3 leaked convA from earlier path: %+v", stale)
+	}
+	store.Record(path3, convB, newPreCompactReport("manual", nil, 90_000, 200_000, 15, 7, nil), now.Add(2*time.Minute), nil)
+	var fresh3 PreCompactStore
+	if _, leaked := fresh3.Get(path3, convA); leaked {
+		t.Fatalf("path3 persisted leaked convA from earlier path")
+	}
+}
+
+func TestPreCompactStoreRejectsInvalidConversationID(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "run", PreCompactSnapshotsFile)
+	now := time.Date(2026, 12, 26, 10, 0, 0, 0, time.UTC)
+
+	var store PreCompactStore
+	snap := store.Record(path, "not-a-uuid", newPreCompactReport("auto", nil, 100_000, 200_000, 10, 5, nil), now, nil)
+	if snap.compactions != 0 || snap.conversationID != "" {
+		t.Fatalf("invalid UUID Record returned %+v, want zero snapshot", snap)
+	}
+	store.mu.Lock()
+	n := len(store.byConv)
+	store.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("invalid UUID polluted byConv with %d entries", n)
+	}
+	if store.setCalibration(path, "not-a-uuid", 1.25) {
+		t.Fatal("setCalibration accepted invalid UUID")
+	}
+	validConv := "22222222-3333-4444-8555-666666666666"
+	store.Record(path, validConv, newPreCompactReport("auto", nil, 100_000, 200_000, 10, 5, nil), now, nil)
+	if store.setCalibration(path, validConv, 100.0) {
+		t.Fatal("setCalibration accepted out-of-range ratio")
+	}
+	if !store.setCalibration(path, validConv, 1.25) {
+		t.Fatal("setCalibration rejected valid ratio")
+	}
+}
+
+func TestRapidPreCompactStoreOracle(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := t.TempDir()
+		paths := []string{
+			filepath.Join(dir, "p0", PreCompactSnapshotsFile),
+			filepath.Join(dir, "p1", PreCompactSnapshotsFile),
+		}
+		convs := []string{
+			"00000000-0000-4000-8000-000000000001",
+			"00000000-0000-4000-8000-000000000002",
+			"00000000-0000-4000-8000-000000000003",
+			"not-a-uuid",
+		}
+		type modelRec struct {
+			tokens      int
+			window      int
+			pct         float64
+			compactions int
+			first       bool
+			ratio       float64
+			observedAt  time.Time
+		}
+		models := []map[string]modelRec{{}, {}}
+		var store PreCompactStore
+		base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+
+		steps := rapid.IntRange(1, 30).Draw(rt, "steps")
+		for step := 0; step < steps; step++ {
+			pi := rapid.IntRange(0, 1).Draw(rt, "pathIdx")
+			path := paths[pi]
+			conv := rapid.SampledFrom(convs).Draw(rt, "conv")
+			op := rapid.IntRange(0, 2).Draw(rt, "op")
+			ts := base.Add(time.Duration(step) * time.Second)
+
+			switch op {
+			case 0: // Record
+				tokens := rapid.IntRange(0, 250_000).Draw(rt, "tokens")
+				win := rapid.SampledFrom([]int{0, 100_000, 200_000}).Draw(rt, "win")
+				var pctPtr *float64
+				switch rapid.IntRange(0, 2).Draw(rt, "pctMode") {
+				case 1:
+					v := float64(rapid.IntRange(0, 100).Draw(rt, "pct"))
+					pctPtr = &v
+				case 2:
+					v := math.NaN()
+					pctPtr = &v
+				}
+				got := store.Record(path, conv, newPreCompactReport("auto", pctPtr, tokens, win, 10, 5, nil), ts, nil)
+				if !cursorUUID.MatchString(conv) {
+					if got.compactions != 0 {
+						rt.Fatalf("invalid conv %q returned compactions=%d", conv, got.compactions)
+					}
+					continue
+				}
+				prev := models[pi][conv]
+				effWin := win
+				if effWin <= 0 && prev.window > 0 {
+					effWin = prev.window
+				}
+				var effPct float64
+				if pctPtr != nil && !math.IsNaN(*pctPtr) && !math.IsInf(*pctPtr, 0) {
+					effPct = *pctPtr
+				} else if tokens > 0 && effWin > 0 {
+					effPct = float64(tokens) * 100 / float64(effWin)
+				}
+				next := modelRec{
+					tokens:      tokens,
+					window:      effWin,
+					pct:         effPct,
+					compactions: prev.compactions + 1,
+					first:       prev.compactions+1 == 1,
+					ratio:       prev.ratio,
+					observedAt:  ts,
+				}
+				models[pi][conv] = next
+				if got.contextWindowSize != next.window || got.contextUsagePercent != next.pct || got.compactions != next.compactions || got.isFirstCompaction != next.first {
+					rt.Fatalf("Record(%s) = %+v, want %+v", conv, got, next)
+				}
+			case 1: // setCalibration
+				ratio := rapid.SampledFrom([]float64{0.1, 0.5, 1.25, 2.5, 5.0, math.NaN()}).Draw(rt, "ratio")
+				store.setCalibration(path, conv, ratio)
+				if cursorUUID.MatchString(conv) && ratio >= calibrationMinRatio && ratio <= calibrationMaxRatio && !math.IsNaN(ratio) && !math.IsInf(ratio, 0) {
+					if rec, ok := models[pi][conv]; ok {
+						rec.ratio = ratio
+						models[pi][conv] = rec
+					}
+				}
+			case 2: // Get + fresh disk reload check
+				got, ok := store.Get(path, conv)
+				want, wantOK := models[pi][conv]
+				if ok != wantOK {
+					rt.Fatalf("Get(p%d, %s) ok=%v, want %v", pi, conv, ok, wantOK)
+				}
+				if ok && (got.contextWindowSize != want.window || got.contextUsagePercent != want.pct || got.compactions != want.compactions || got.calibrationRatio != want.ratio) {
+					rt.Fatalf("Get(p%d, %s) = %+v, want %+v", pi, conv, got, want)
+				}
+			}
+		}
+
+		// Verify fresh reload from disk for both paths matches model exactly.
+		for pi, path := range paths {
+			var fresh PreCompactStore
+			keys := make([]string, 0, len(models[pi]))
+			for k := range models[pi] {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, conv := range keys {
+				want := models[pi][conv]
+				got, ok := fresh.Get(path, conv)
+				if !ok {
+					rt.Fatalf("fresh reload missing p%d %s (want %+v)", pi, conv, want)
+				}
+				if got.contextWindowSize != want.window || got.contextUsagePercent != want.pct || got.compactions != want.compactions || got.calibrationRatio != want.ratio {
+					rt.Fatalf("fresh reload p%d %s = %+v, want %+v", pi, conv, got, want)
+				}
+			}
+			for _, conv := range convs {
+				if _, exists := models[pi][conv]; !exists {
+					if got, ok := fresh.Get(path, conv); ok {
+						rt.Fatalf("fresh reload p%d unexpected %s = %+v", pi, conv, got)
+					}
+				}
+			}
+		}
+	})
 }

@@ -76,4 +76,9 @@ export interface PendingCard {
    * hub before #24104.
    */
   actions?: PendingCardAction[];
+  /**
+   * The manager requires the owner to open the complete card before Allow is offered. Absent or false: quick Allow
+   * paths keep their existing behavior.
+   */
+  requires_review?: boolean;
 }

@@ -1,7 +1,7 @@
 import type { EntryPreferences } from "./entry-preferences.js";
 import { lstat, realpath } from "node:fs/promises";
 import { basename, posix } from "node:path";
-import type { BrowserWindow, ContextMenuParams, MenuItemConstructorOptions } from "electron";
+import type { BaseWindow, BrowserWindow, ContextMenuParams, MenuItemConstructorOptions } from "electron";
 import { FILE } from "./shell-actions.js";
 import type { DesktopStrings } from "./strings.js";
 import { localNodeMachineId } from "./terminal-local.js";
@@ -69,9 +69,12 @@ export function installFileMenu(
   { Menu, shell, dialog }: Native,
   entries: EntryPreferences,
   isLocal = localFile,
+  nativeWindow: BaseWindow = window,
 ): void {
   const contents = window.webContents;
+  let menuGeneration = 0;
   contents.on("context-menu", (event, params) => {
+    const generation = ++menuGeneration;
     if (!entries.enabled("fileMenu")) return;
     const hub = currentHub();
     const frame = params.frame;
@@ -79,10 +82,10 @@ export function installFileMenu(
     const target = fileMenuTarget(hub, params);
     if (!target) return;
     event.preventDefault();
-    const current = () => entries.enabled("fileMenu") && !window.isDestroyed() && !contents.isDestroyed() && currentHub() === hub &&
+    const current = () => generation === menuGeneration && entries.enabled("fileMenu") && !window.isDestroyed() && !nativeWindow.isDestroyed() && !contents.isDestroyed() && currentHub() === hub &&
       contents.mainFrame === frame && contents.getURL() === params.pageURL;
     const failed = () => {
-      if (current()) void dialog.showMessageBox(window, { type: "error", message: strings.file_open_failed!, detail: basename(target.path) });
+      if (current()) void dialog.showMessageBox(nativeWindow, { type: "error", message: strings.file_open_failed!, detail: basename(target.path) });
     };
     void isLocal(target).then(local => {
       if (!current()) return;
@@ -104,7 +107,7 @@ export function installFileMenu(
       }
       if (!items.length) return;
       items.unshift({ label: basename(target.path), enabled: false }, { type: "separator" });
-      Menu.buildFromTemplate(items).popup({ window, x: params.x, y: params.y });
+      Menu.buildFromTemplate(items).popup({ window: nativeWindow, x: params.x, y: params.y });
     }).catch(failed);
   });
 }

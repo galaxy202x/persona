@@ -187,7 +187,7 @@ func isSafeAwkProgram(prog string) bool {
 			}
 			ident := prog[start:i]
 			switch ident {
-			case "system", "getline", "ENVIRON", "close":
+			case "system", "getline", "ENVIRON", "ARGV", "ARGC", "PROCINFO", "SYMTAB", "FUNCTAB", "close":
 				return false
 			case "print", "printf":
 				inPrint = true
@@ -612,33 +612,79 @@ func stdinAwk(args []string) bool { return awkReadArgs(args, false) }
 // AwkReads reports whether awk args run a safe print-only program over stdin or file operands.
 func AwkReads(args []string) bool { return awkReadArgs(args, true) }
 
+func isValidAwkAssign(s string) bool {
+	if strings.ContainsRune(s, 0) {
+		return false
+	}
+	name, _, ok := strings.Cut(s, "=")
+	if !ok || name == "" || !isJqIdentStart(name[0]) {
+		return false
+	}
+	for i := 1; i < len(name); i++ {
+		if !isJqIdentPart(name[i]) {
+			return false
+		}
+	}
+	switch name {
+	case "ENVIRON", "ARGV", "ARGC", "PROCINFO", "SYMTAB", "FUNCTAB":
+		return false
+	}
+	return true
+}
+
 func awkReadArgs(args []string, allowFiles bool) bool {
 	if len(args) == 0 {
 		return false
 	}
-	switch {
-	case args[0] == "-F" || args[0] == "--field-separator":
-		if len(args) < 3 || args[1] == "" || strings.ContainsRune(args[1], 0) {
-			return false
-		}
-		args = args[2:]
-	case strings.HasPrefix(args[0], "-F") && len(args[0]) > 2:
-		if strings.ContainsRune(args[0][2:], 0) {
-			return false
-		}
-		args = args[1:]
-	case strings.HasPrefix(args[0], "--field-separator="):
-		sep := strings.TrimPrefix(args[0], "--field-separator=")
-		if sep == "" || strings.ContainsRune(sep, 0) {
-			return false
-		}
-		args = args[1:]
-	}
 	afterEnd := false
-	if len(args) > 0 && args[0] == "--" {
-		afterEnd = true
-		args = args[1:]
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		switch {
+		case a == "--":
+			afterEnd = true
+			i++
+		case a == "-F" || a == "--field-separator":
+			if i+1 >= len(args) || args[i+1] == "" || strings.ContainsRune(args[i+1], 0) {
+				return false
+			}
+			i += 2
+			continue
+		case strings.HasPrefix(a, "-F") && len(a) > 2:
+			if strings.ContainsRune(a[2:], 0) {
+				return false
+			}
+			i++
+			continue
+		case strings.HasPrefix(a, "--field-separator="):
+			sep := strings.TrimPrefix(a, "--field-separator=")
+			if sep == "" || strings.ContainsRune(sep, 0) {
+				return false
+			}
+			i++
+			continue
+		case a == "-v" || a == "--assign":
+			if i+1 >= len(args) || !isValidAwkAssign(args[i+1]) {
+				return false
+			}
+			i += 2
+			continue
+		case strings.HasPrefix(a, "-v") && len(a) > 2:
+			if !isValidAwkAssign(a[2:]) {
+				return false
+			}
+			i++
+			continue
+		case strings.HasPrefix(a, "--assign="):
+			if !isValidAwkAssign(strings.TrimPrefix(a, "--assign=")) {
+				return false
+			}
+			i++
+			continue
+		}
+		break
 	}
+	args = args[i:]
 	if len(args) == 0 || (!afterEnd && strings.HasPrefix(args[0], "-")) || !isSafeAwkProgram(args[0]) {
 		return false
 	}
@@ -751,7 +797,7 @@ func sedReadArgs(args []string, allowFiles bool) bool {
 }
 
 func isSafeSedFilterScript(s string) bool {
-	if strings.ContainsAny(s, "\r\n\x00") {
+	if strings.ContainsAny(s, "\r\x00") {
 		return false
 	}
 	skipWS := func(i int) int {
@@ -771,10 +817,12 @@ func isSafeSedFilterScript(s string) bool {
 		for j < len(s) {
 			switch s[j] {
 			case '\\':
-				if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == delim {
+				if j+1 >= len(s) || s[j+1] == ']' || s[j+1] == delim || s[j+1] == '\n' {
 					return len(s), false
 				}
 				j += 2
+			case '\n':
+				return len(s), false
 			case '[':
 				if j+1 < len(s) && (s[j+1] == ':' || s[j+1] == '.' || s[j+1] == '=') {
 					if s[j+1] != ':' {
@@ -818,10 +866,12 @@ func isSafeSedFilterScript(s string) bool {
 		for i := start; i < len(s); i++ {
 			switch s[i] {
 			case '\\':
-				if i+1 >= len(s) {
+				if i+1 >= len(s) || s[i+1] == '\n' {
 					return len(s), false
 				}
 				i++
+			case '\n':
+				return len(s), false
 			case '[':
 				if regex {
 					next, ok := scanBracket(i, delim)
@@ -871,7 +921,7 @@ func isSafeSedFilterScript(s string) bool {
 			}
 			return next, true
 		case s[i] == '\\':
-			if i+1 >= len(s) || strings.IndexByte("|#@:,", s[i+1]) < 0 {
+			if i+1 >= len(s) || strings.IndexByte("|#@:,%!~^=", s[i+1]) < 0 {
 				return len(s), false
 			}
 			next, ok := scanSection(i+2, s[i+1], true)
@@ -888,9 +938,31 @@ func isSafeSedFilterScript(s string) bool {
 	}
 
 	depth, cmdCount := 0, 0
+	lineStart := true
 	for i := 0; i < len(s); {
-		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == ';') {
-			i++
+		for i < len(s) {
+			switch s[i] {
+			case ' ', '\t':
+				i++
+				continue
+			case '\n':
+				lineStart = true
+				i++
+				continue
+			case ';':
+				lineStart = false
+				i++
+				continue
+			case '#':
+				if !lineStart {
+					return false
+				}
+				for i < len(s) && s[i] != '\n' {
+					i++
+				}
+				continue
+			}
+			break
 		}
 		if i >= len(s) {
 			break
@@ -900,9 +972,11 @@ func isSafeSedFilterScript(s string) bool {
 				return false
 			}
 			depth--
+			lineStart = false
 			i++
 			continue
 		}
+		lineStart = false
 		hasAddr := false
 		if next, ok := scanAddr(i); ok {
 			hasAddr = true
@@ -943,7 +1017,7 @@ func isSafeSedFilterScript(s string) bool {
 		case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 			cmdCount++
 			i = skipWS(i + 1)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 'q', 'Q':
@@ -953,11 +1027,11 @@ func isSafeSedFilterScript(s string) bool {
 				i++
 			}
 			i = skipWS(i)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 's':
-			if i+1 >= len(s) || strings.IndexByte("/|#@:,", s[i+1]) < 0 {
+			if i+1 >= len(s) || strings.IndexByte("/|#@:,%!~^=", s[i+1]) < 0 {
 				return false
 			}
 			delim := s[i+1]
@@ -980,11 +1054,11 @@ func isSafeSedFilterScript(s string) bool {
 			}
 			cmdCount++
 			i = skipWS(i)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		case 'y':
-			if i+1 >= len(s) || strings.IndexByte("/|#@:,", s[i+1]) < 0 {
+			if i+1 >= len(s) || strings.IndexByte("/|#@:,%!~^=", s[i+1]) < 0 {
 				return false
 			}
 			delim := s[i+1]
@@ -998,7 +1072,7 @@ func isSafeSedFilterScript(s string) bool {
 			}
 			cmdCount++
 			i = skipWS(next)
-			if i < len(s) && s[i] != ';' && s[i] != '}' {
+			if i < len(s) && s[i] != ';' && s[i] != '}' && s[i] != '\n' {
 				return false
 			}
 		default:

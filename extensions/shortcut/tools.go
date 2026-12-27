@@ -6,9 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 )
+
+const maxArgsBytes = 128 << 10
 
 type tool struct {
 	Name        string         `json:"name"`
@@ -39,36 +42,40 @@ var actionTools = []tool{
 }
 
 func decode(raw json.RawMessage, out any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage(`{}`)
+	if len(raw) > maxArgsBytes {
+		return errors.New("invalid arguments: payload exceeds limit")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte(`{}`)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("invalid arguments: %w", err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("invalid arguments: trailing JSON value")
 	}
 	return nil
 }
 
 func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (string, error) {
-	var in struct {
-		StoryID int64  `json:"story_id"`
-		Next    string `json:"next"`
-	}
-	if err := decode(raw, &in); err != nil {
-		return "", err
-	}
+	cl, _, _ := a.snapshot()
 	switch name {
 	case "shortcut_stories":
-		me, err := a.client.member(ctx)
+		var in struct {
+			Next string `json:"next"`
+		}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
+		me, err := cl.member(ctx)
 		if err != nil {
 			a.record(err)
 			return "", err
 		}
-		page, err := a.client.stories(ctx, me.MentionName, in.Next)
+		page, err := cl.stories(ctx, me.MentionName, in.Next)
 		a.record(err)
 		if err != nil {
 			return "", err
@@ -80,19 +87,29 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		if len(page.Data) == 0 {
 			b.WriteString("No incomplete stories owned by you.\n")
 		}
-		if page.Next != "" {
+		if page.Next != "" && validNext(page.Next) == nil {
 			fmt.Fprintf(&b, "Next link: %s\n", page.Next)
 		}
 		return clipText(b.String(), 90000), nil
 	case "shortcut_story":
-		item, err := a.client.story(ctx, in.StoryID)
+		var in struct {
+			StoryID int64 `json:"story_id"`
+		}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
+		item, err := cl.story(ctx, in.StoryID)
 		a.record(err)
 		if err != nil {
 			return "", err
 		}
 		return clipText(formatStory(item, true), 90000), nil
 	case "shortcut_workflows":
-		workflows, err := a.client.workflows(ctx)
+		var in struct{}
+		if err := decode(raw, &in); err != nil {
+			return "", err
+		}
+		workflows, err := cl.workflows(ctx)
 		a.record(err)
 		if err != nil {
 			return "", err

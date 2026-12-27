@@ -130,5 +130,24 @@ describe("pool-slots registry", () => {
     await loadPoolSlotSources();
     expect(okLoader).toHaveBeenCalledTimes(1);
     expect(badLoader).toHaveBeenCalledTimes(1);
+
+    // Adding another source later must only load the new source, never re-invoke already-loaded sources.
+    const lateLoader = vi.fn(async () => undefined);
+    addPoolSlotSource(lateLoader);
+    await loadPoolSlotSources();
+    expect(okLoader).toHaveBeenCalledTimes(1);
+    expect(badLoader).toHaveBeenCalledTimes(1);
+    expect(lateLoader).toHaveBeenCalledTimes(1);
+
+    // A synchronous throw in one source must not abort loading subsequent sources.
+    const syncThrowLoader = vi.fn(() => {
+      throw new Error("sync boom");
+    });
+    const afterThrowLoader = vi.fn(async () => undefined);
+    addPoolSlotSource(syncThrowLoader);
+    addPoolSlotSource(afterThrowLoader);
+    await expect(loadPoolSlotSources()).resolves.toBeUndefined();
+    expect(syncThrowLoader).toHaveBeenCalledTimes(1);
+    expect(afterThrowLoader).toHaveBeenCalledTimes(1);
   });
 });

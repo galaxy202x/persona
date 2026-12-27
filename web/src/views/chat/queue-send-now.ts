@@ -10,27 +10,30 @@ import { upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
 import { askConfirm } from "../../ui/confirm";
 
-/** Fetches the authoritative complete session row after `nothing_queued` so phantom queued rows and stale
- *  background-wait indicators clear immediately instead of staying pinned under an error toast (#33727).
- *  Leaves local state untouched if the refresh itself fails. */
-async function reconcileAfterNothingQueued(mid: string, sid: string, manager?: string): Promise<void> {
+/** A complete queue for this exact conversation. Older hubs may only support the list route.
+ * A missing or unavailable detail never means an empty queue. */
+export async function readQueueSession(mid: string, sid: string, manager?: string, withdrawal?: AbortSignal): Promise<Session | undefined> {
   try {
-    const row = await exactSession(mid, sid, undefined, manager);
-    if (row) upsertSession(row);
-    return;
+    // A shared GET may have started before the message was accepted.
+    return await exactSession(mid, sid, withdrawal, manager, withdrawal ? "delivery" : "detail");
   } catch (err) {
-    if (!(err instanceof UnsupportedSessionLookup)) return;
+    if (!(err instanceof UnsupportedSessionLookup)) return undefined;
   }
   try {
     const res = await api<{ sessions?: Session[] }>(
       "/sessions",
-      { dedupe: false, ...(manager ? { headers: { [MANAGER_HEADER]: manager } } : {}) },
+      { signal: withdrawal, dedupe: false, ...(manager ? { headers: { [MANAGER_HEADER]: manager } } : {}) },
     );
-    const row = res?.sessions?.find((s) => s.machine_id === mid && s.session_id === sid && typeof s.waiting !== "boolean");
-    if (row) upsertSession(row);
+    return res?.sessions?.find((s) => s.machine_id === mid && s.session_id === sid && typeof s.waiting !== "boolean");
   } catch {
-    // Keep the original nothing_queued error and never fabricate session state on refresh failure.
+    return undefined;
   }
+}
+
+/** Clear phantom rows after nothing_queued without masking the original error (#33727). */
+async function reconcileAfterNothingQueued(mid: string, sid: string, manager?: string): Promise<void> {
+  const row = await readQueueSession(mid, sid, manager);
+  if (row) upsertSession(row);
 }
 
 /** Sends the queue's head now. When background work holds it back, asks whether to stop that work and send; false

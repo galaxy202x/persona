@@ -212,3 +212,76 @@ func TestHistoryImageStagingReleasedForCrossFiledChat(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadMediaStagingRejectsDisallowedOversizedAndSymlinkEntries(t *testing.T) {
+	t.Run("disallowed_mime_misses_and_refetches_cleanly", func(t *testing.T) {
+		msgs := historyConv("a", 5, recentStart(5, time.Hour), time.Hour)
+		msgs[2].Type, msgs[2].Media = "IMAGE", []string{"img-corrupt"}
+		fetched := 0
+		src := &fakeHistory{
+			info:  history.ArchiveSource{ID: testSource, History: true, Media: true},
+			chats: []history.HistoryChat{{ID: "a", Kind: "dm"}},
+			convs: map[string][]history.SourceMessage{"a": msgs},
+			media: func(ref string) (history.Media, error) {
+				fetched++
+				return history.Media{Mime: "image/png", Data: []byte("valid-png")}, nil
+			},
+		}
+		ht := newHistoryTest(t, src)
+		ht.e.AttachmentDaysBySource = map[string]int{testSource: 3650}
+		ht.plan(true, nil)
+
+		// Plant a corrupt staging entry with valid JSON but a non-image MIME type.
+		badPath := mediaStagingPath(ht.data, testSource, "a", "img-corrupt")
+		if err := writeFileAtomic(badPath, []byte(`{"mime":"text/plain","data":"YWJj","saved_at_unix":1}`)); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := loadMediaStaging(ht.data, testSource, "a", "img-corrupt"); ok {
+			t.Fatal("loadMediaStaging accepted disallowed text/plain entry")
+		}
+		ht.run()
+		if stop, stopped := readStop(ht.e); stopped {
+			t.Fatalf("corrupt staging entry triggered STOP: %+v", stop)
+		}
+		if fetched != 1 {
+			t.Fatalf("media fetches = %d, want 1 after cache miss", fetched)
+		}
+		if st := ht.state("a"); st.State != history.HistoryDone {
+			t.Fatalf("state = %q, want done", st.State)
+		}
+	})
+
+	t.Run("oversized_and_symlink_entries_miss", func(t *testing.T) {
+		data := t.TempDir()
+		if err := os.MkdirAll(mediaStagingDir(data), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// Sparse file larger than maxMediaStagingFileBytes must be rejected via Lstat without reading.
+		overPath := mediaStagingPath(data, testSource, "a", "img-huge")
+		f, err := os.OpenFile(overPath, os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(maxMediaStagingFileBytes + 1); err != nil {
+			f.Close()
+			t.Fatal(err)
+		}
+		f.Close()
+		if _, ok := loadMediaStaging(data, testSource, "a", "img-huge"); ok {
+			t.Fatal("loadMediaStaging accepted oversized staging entry")
+		}
+
+		// Symlink pointing outside staging dir must be rejected.
+		outside := filepath.Join(t.TempDir(), "outside.json")
+		if err := os.WriteFile(outside, []byte(`{"mime":"image/png","data":"cG5n","saved_at_unix":1}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		symPath := mediaStagingPath(data, testSource, "a", "img-sym")
+		if err := os.Symlink(outside, symPath); err != nil {
+			t.Skipf("symlink unsupported: %v", err)
+		}
+		if _, ok := loadMediaStaging(data, testSource, "a", "img-sym"); ok {
+			t.Fatal("loadMediaStaging followed symlink")
+		}
+	})
+}

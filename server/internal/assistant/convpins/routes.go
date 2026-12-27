@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -20,10 +21,7 @@ func Capabilities(req *http.Request, conditional bool) assistantwire.Conversatio
 	return assistantwire.ConversationPinCapabilities{ConversationPinsSupported: supported, ConversationPinsOrthogonal: supported}
 }
 
-var ErrArchiveMain = i18n.Err("assistant-conversations.archive_main")
-var ErrArchiveBackground = i18n.Err("assistant-conversations.archive_background_supervisor")
-
-func ArchiveRoutes(handle func(string, http.HandlerFunc), valid func(string) bool, archive func(context.Context, string, bool) error) {
+func ArchiveRoutes(handle func(string, http.HandlerFunc), valid func(string) bool, set func(context.Context, string, bool) error) {
 	for path, on := range map[string]bool{"archive": true, "unarchive": false} {
 		handle("POST /api/v1/assistant/conversations/{id}/"+path, func(writer http.ResponseWriter, req *http.Request) {
 			id := req.PathValue("id")
@@ -31,13 +29,13 @@ func ArchiveRoutes(handle func(string, http.HandlerFunc), valid func(string) boo
 				apierr.Write(writer, http.StatusBadRequest, i18n.Err("assistant-conversation_delete.invalid"))
 				return
 			}
-			err := archive(req.Context(), id, on)
+			err := set(req.Context(), id, on)
 			switch {
 			case err == nil:
 				apierr.WriteJSON(writer, map[string]any{"ok": true, "archived": on})
 			case errors.Is(err, settings.ErrProfileConflict), errors.Is(err, ErrDeleted):
 				writeError(writer, err)
-			case errors.Is(err, ErrArchiveMain), errors.Is(err, ErrArchiveBackground):
+			case errors.Is(err, archive.ErrMain), errors.Is(err, archive.ErrBackground):
 				apierr.Write(writer, http.StatusBadRequest, err)
 			default:
 				apierr.Write(writer, http.StatusInternalServerError, err)

@@ -72,15 +72,35 @@ func MarkItem(ctx context.Context, machineID, sessionID string, item proto.Item,
 	return item
 }
 
+// MarkPage is MarkSettled for one HTTP page. A catch-up page can start after the user's message; the placeholder's
+// owner is then looked up on the latest turn, so that filling a gap cannot undo an interruption already shown.
+func MarkPage(ctx context.Context, machineID, sessionID string, items []proto.Item, nodeCall NodeCall, call ManagerCall) []proto.Item {
+	marked := MarkSettled(ctx, machineID, sessionID, items, call)
+	last := candidateIndex(marked)
+	if last < 0 {
+		return marked
+	}
+	if _, ok := ownerBeforeCandidate(marked, last); ok {
+		return marked // judged by its own owner
+	}
+	found := MarkItem(ctx, machineID, sessionID, marked[last], nodeCall, call)
+	if found.Kind == marked[last].Kind {
+		return marked
+	}
+	out := slices.Clone(marked)
+	out[last] = found
+	return out
+}
+
 // RefreshPage emits only the placeholder changed by a recovery notice. Replaying the
 // node's entire turn would replace a subscriber's folded work with raw tool rows.
+// The update covers that item's line and nothing else: the page's to_seq would tell a client that is still missing
+// rows that it has them all, and no span at all has the phone apps take the item's seq as covered.
 func RefreshPage(ctx context.Context, machineID, sessionID string, raw []byte, call ManagerCall) ([]byte, bool) {
-	var payload map[string]json.RawMessage
-	if json.Unmarshal(raw, &payload) != nil {
-		return nil, false
-	}
 	var page struct {
-		Items []proto.Item `json:"items"`
+		History       string       `json:"history"`
+		ClearFloorSeq *int         `json:"clear_floor_seq"`
+		Items         []proto.Item `json:"items"`
 	}
 	if json.Unmarshal(raw, &page) != nil || len(page.Items) == 0 {
 		return nil, false
@@ -96,16 +116,15 @@ func RefreshPage(ctx context.Context, machineID, sessionID string, raw []byte, c
 	if changed < 0 {
 		return nil, false
 	}
-	encoded, err := json.Marshal(items[changed : changed+1])
-	if err != nil {
-		return nil, false
-	}
-	sessionIDJSON, err := json.Marshal(sessionID)
-	if err != nil {
-		return nil, false
-	}
-	payload["session_id"], payload["items"] = sessionIDJSON, encoded
-	out, err := json.Marshal(payload)
+	seq := items[changed].Seq
+	out, err := json.Marshal(struct {
+		SessionID     string       `json:"session_id"`
+		History       string       `json:"history,omitempty"`
+		ClearFloorSeq *int         `json:"clear_floor_seq,omitempty"`
+		FromSeq       int          `json:"from_seq"`
+		ToSeq         int          `json:"to_seq"`
+		Items         []proto.Item `json:"items"`
+	}{sessionID, page.History, page.ClearFloorSeq, seq - 1, seq, items[changed : changed+1]})
 	if err != nil {
 		return nil, false
 	}

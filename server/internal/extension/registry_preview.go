@@ -301,7 +301,7 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 		if len(m.WebBundleItems()) > 0 || len(m.WebSurfaces()) > 0 {
 			return nil, i18n.Err("extension-web.package_required")
 		}
-		if err := r.checkTriageRules(m, src, verifiedOfficial); err != nil {
+		if err := r.checkAdmission(m, src, verifiedOfficial); err != nil {
 			return nil, err
 		}
 	} else {
@@ -325,7 +325,7 @@ func (r *Registry) previewIdentity(ctx context.Context, src Source, upgrade, ren
 			pv.webBundles, err = verifyWebPackage(ctx, m, root, r.platform)
 		}
 		if err == nil {
-			err = r.checkTriageRules(m, src, verifiedOfficial)
+			err = r.checkAdmission(m, src, verifiedOfficial)
 		}
 		if err != nil {
 			_ = os.RemoveAll(pv.staging)
@@ -577,13 +577,27 @@ func (r *Registry) conflictsCandidates(m *Manifest, candidates []*Manifest) erro
 		}
 	}
 	errs = append(errs, claimClashes(m, owners)...)
+	held := repositoryHostsOf(r.extensions)
+	saved := func(id string) json.RawMessage { // an installed one keeps its settings through an upgrade
+		if p := r.extensions[id]; p != nil {
+			return p.Record.Config
+		}
+		return nil
+	}
+	for _, candidate := range candidates {
+		held[candidate.ID] = candidate.repositoryHostsWith(saved(candidate.ID))
+	}
+	if err := checkRepositoryHostClash(m, saved(m.ID), held); err != nil {
+		errs = append(errs, err)
+	}
 	errs = append(errs, r.mcpToolFamilyClashes(m)...)
 	return errors.Join(errs...)
 }
 
 // claimClashes are what m claims that only one installed extension may, and another of owners (installed manifests by
-// extension id) already does: a secret reference scheme (a reference names its provider by it) and a repository host
-// (an address on it goes to its provider). An extension that is off, has a problem or has the contribution switched off
+// extension id) already does: a secret reference scheme (a reference names its provider by it) and a deployment
+// scope. A repository host (an address on it goes to its provider) depends on settings too: checkRepositoryHostClash,
+// asked beside this. An extension that is off, has a problem or has the contribution switched off
 // keeps its claims. Preview, rollback and dev install ask through conflictsCandidates; validatePlan asks again when the
 // plan commits, so a claim made between the preview and the commit, or by another package of the plan, is refused too.
 func claimClashes(m *Manifest, owners map[string]*Manifest) []error {
@@ -593,13 +607,6 @@ func claimClashes(m *Manifest, owners map[string]*Manifest) []error {
 		for _, otherID := range ids {
 			if other := owners[otherID]; otherID != m.ID && other != nil && slices.Contains(other.Schemes(), scheme) {
 				errs = append(errs, fmt.Errorf("secret_providers: the scheme %q is already extension %s's", scheme, otherID))
-			}
-		}
-	}
-	for _, host := range m.RepositoryHosts() {
-		for _, otherID := range ids {
-			if other := owners[otherID]; otherID != m.ID && other != nil && slices.Contains(other.RepositoryHosts(), host) {
-				errs = append(errs, fmt.Errorf("repository_providers: the host %q is already extension %s's", host, otherID))
 			}
 		}
 	}

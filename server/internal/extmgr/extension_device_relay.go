@@ -46,9 +46,6 @@ func (ps *extensions) extensionDeviceRelayCall(ctx context.Context, id, method s
 	if snapshot == nil || !snapshot.Record.Enabled || snapshot.Problem != "" || !slices.Contains(snapshot.Record.Granted.Hub, scope) {
 		return nil, deviceRelayScopeError(method, scope)
 	}
-	if !ps.h.moduleCallAllowed(ctx, snapshot, true) {
-		return nil, deviceRelayScopeError(method, scope)
-	}
 	var hubMethod string
 	switch method {
 	case "device.relay.devices":
@@ -62,6 +59,9 @@ func (ps *extensions) extensionDeviceRelayCall(ctx context.Context, id, method s
 	}
 	if ps.h == nil {
 		return nil, &rpc.Error{Code: assistantwire.CodeAssistantOffline, Message: errAssistantOffline.Error()}
+	}
+	if !ps.h.moduleCallAllowed(ctx, snapshot, true) {
+		return nil, deviceRelayScopeError(method, scope)
 	}
 
 	var deviceID wireids.DeviceID

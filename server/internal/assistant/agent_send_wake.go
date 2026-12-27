@@ -785,7 +785,7 @@ func (s *Service) agentSendReplyStillValid(g superviseSignal, triedQueued bool) 
 	w := &s.tasks.agentSendWaits
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if !triedQueued {
+	if !triedQueued && g.Rewound.IsZero() {
 		if w.handled.IsRetracted(g.id(), g.Key) {
 			return superviseSignal{}, false
 		}

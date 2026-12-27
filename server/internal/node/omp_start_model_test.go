@@ -168,25 +168,6 @@ func TestOmpModelPickerLocksUnsupportedLaunch(t *testing.T) {
 	}
 }
 
-func TestOmpStartModelCapabilityIsOptionalOnTheWire(t *testing.T) {
-	for _, tc := range []struct {
-		wire      string
-		supported bool
-	}{
-		{`{"agent":"omp","models":[]}`, false},
-		{`{"agent":"omp","models":[],"supports_start_model":true}`, true},
-	} {
-		var response proto.LauncherModels
-		if err := json.Unmarshal([]byte(tc.wire), &response); err != nil || response.SupportsStartModel != tc.supported {
-			t.Fatalf("decoded %s as %+v: %v", tc.wire, response, err)
-		}
-		encoded, err := json.Marshal(response)
-		if err != nil || string(encoded) != tc.wire {
-			t.Fatalf("encoded %+v as %s: %v", response, encoded, err)
-		}
-	}
-}
-
 func TestOmpRuntimeKeepsItsOwnModelCatalog(t *testing.T) {
 	fakeCLIHome(t)
 	n, _ := runtimeNode(t)

@@ -8,20 +8,30 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// SnapshotNeedsRecheck reports whether an open ask in lifecycle state should carry the snapshot's
-// needs-recheck marker: only in the 24h-48h window after asking, so an aged ask is demoted to
-// Recheck instead of nagging the asker every turn forever.
-func SnapshotNeedsRecheck(state string, askedAt, now time.Time) bool {
-	return state == db.ItemLifecycleNeedsRecheck && now.Sub(askedAt) < 2*24*time.Hour
+// OpenLifecycle reads the same live sweep data as the overview. The to-do
+// inventory caches ordinary edits; a lifecycle sweep need not change them.
+func OpenLifecycle(ctx context.Context, h Host) map[string]overviewdigest.LifecycleSignals {
+	reader, _ := h.Store().(overviewdigest.LifecycleReader)
+	return overviewdigest.LifecycleRows(ctx, reader)
+}
+
+// SnapshotNeedsRecheck keeps the asking conversation's work eligible after the
+// owner-facing card has moved to Recheck. A sweep is not a source check.
+func SnapshotNeedsRecheck(state string, expiresAt, askedAt, now time.Time) bool {
+	group, _ := (assistantwire.DecisionCheck{}).DecisionFreshness(assistantwire.OverviewLifecycleState(state), expiresAt, askedAt, true, now)
+	return state == db.ItemLifecycleNeedsRecheck || group == assistantwire.TodoFreshnessRecheck
 }
 
 // SnapshotAskTodoBook reads the book under its lock and returns its snapshot lines and total.
 func SnapshotAskTodoBook(ctx context.Context, h Host, b *AskTodoBook, loc *time.Location, now time.Time, max int,
-	open func(id string) bool, userSince func(a AskTodo) bool, needsRecheck func(a AskTodo) bool) ([]prompts.SnapshotAsked, int) {
+	open func(id string) bool, userSince func(a AskTodo) bool, withChecks bool) ([]prompts.SnapshotAsked, int) {
 	b.Lock()
 	if !LoadAskTodos(ctx, h, b) {
 		b.Unlock()
@@ -29,6 +39,14 @@ func SnapshotAskTodoBook(ctx context.Context, h Host, b *AskTodoBook, loc *time.
 	}
 	list := slices.Clone(b.List())
 	b.Unlock()
+	var needsRecheck func(AskTodo) bool
+	if withChecks && len(list) > 0 {
+		rows := OpenLifecycle(ctx, h)
+		needsRecheck = func(a AskTodo) bool {
+			row := rows[string(a.TodoID)]
+			return SnapshotNeedsRecheck(row.State(), overviewdigest.TimeValue(row.ExpiresAt()), a.AskedAt, now)
+		}
+	}
 	return snapshotLines(list, loc, now, max, open, userSince, needsRecheck)
 }
 
@@ -77,7 +95,7 @@ func TodoListLifecycleNote(id, state string) string {
 }
 
 // AskTodoGetText renders the ask metadata lines of todo_get for a question to-do.
-func AskTodoGetText(a AskTodo, found bool, lifecycle string, expiresAt time.Time, loc *time.Location, layout string) string {
+func AskTodoGetText(a AskTodo, found bool, row overviewdigest.LifecycleSignals, loc *time.Location, layout string) string {
 	var b strings.Builder
 	if found {
 		fmt.Fprintf(&b, "ask conversation: %s (machine %s), asked %s\n", a.SessionID, a.MachineID, a.AskedAt.In(loc).Format(layout))
@@ -91,10 +109,10 @@ func AskTodoGetText(a AskTodo, found bool, lifecycle string, expiresAt time.Time
 			b.WriteString("ask protection: outward; direct close requires a reason and 24h wait\n")
 		}
 	}
-	if lifecycle != "" {
+	if lifecycle := row.State(); lifecycle != "" {
 		fmt.Fprintf(&b, "lifecycle_state: %s\n", lifecycle)
 	}
-	if !expiresAt.IsZero() {
+	if expiresAt := overviewdigest.TimeValue(row.ExpiresAt()); !expiresAt.IsZero() {
 		fmt.Fprintf(&b, "expires_at: %s\n", expiresAt.In(loc).Format(layout))
 	}
 	return b.String()
@@ -103,4 +121,26 @@ func AskTodoGetText(a AskTodo, found bool, lifecycle string, expiresAt time.Time
 // AskTodoMatchesConversation reports whether a question to-do belongs to the asking conversation.
 func AskTodoMatchesConversation(a AskTodo, convID string) bool {
 	return string(a.SessionID) == convID
+}
+
+// Decision keeps the original question and round identity independent of
+// source checks. The caller has already filtered empty question records.
+func (a AskTodo) Decision(questions []proto.Question) assistantwire.TodoDecisionAsk {
+	ask := assistantwire.TodoDecisionAsk{Outcome: "decide", Verdict: strings.Join(a.Questions, " / "), Question: a.Questions[0], AskedAt: a.AskedAt, WhyOwner: a.WhyOwner()}
+	ask.Deadline, ask.Default = ExpiredQuestionDeadline(a)
+	// Legacy rows mark their first option as recommended. Only use that contract for a real recommendation;
+	// the questions above always retain the original order and choices without inventing one.
+	if len(questions) == 1 && !questions[0].MultiSelect {
+		q := questions[0]
+		if i := slices.IndexFunc(q.Options, func(o proto.QuestionOption) bool { return o.Label == q.Recommend }); i >= 0 {
+			ask.Recommend = q.Recommend
+			ask.Options = append(ask.Options, assistantwire.TodoDecisionOption{Label: q.Options[i].Label, LeadsTo: q.Options[i].Description})
+			for j, o := range q.Options {
+				if j != i {
+					ask.Options = append(ask.Options, assistantwire.TodoDecisionOption{Label: o.Label, LeadsTo: o.Description})
+				}
+			}
+		}
+	}
+	return ask
 }

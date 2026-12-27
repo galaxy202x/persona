@@ -65,6 +65,18 @@ func InteractionID(in hookwire.Input, attempt string) string {
 	return "ix_" + hex.EncodeToString(sum[:])[:16]
 }
 
+// SecondCard is ix as the second confirmation of one tool call: a Bash command can need the owner's answer on content
+// taint and another on the write boundary. The hub takes a card with the id and creation time of an earlier one for
+// that card asked again, and gives its answer, so the second has an id of its own. It is made from the first's, the
+// same on every attempt, whether or not the first was asked. Without an id, the gate that asks makes one.
+func SecondCard(ix proto.Interaction) proto.Interaction {
+	if ix.ID != "" {
+		sum := sha256.Sum256([]byte(ix.ID + "\x00second"))
+		ix.ID = "ix_" + hex.EncodeToString(sum[:])[:16]
+	}
+	return ix
+}
+
 type TerminalDecision = atomic.Bool
 type TerminalKey struct{}
 
@@ -83,14 +95,14 @@ func Withdraw(peer *rpc.Peer, ix proto.Interaction) error {
 // waiting is a card whose ask can go on under the next hub connection or the next node (resident.CardTimes). up is
 // called before the hub hears of it, over once Authorize finishes (err is ErrDisconnected when the ask was cut off).
 type waiting struct {
-	up   func()
+	up   func(proto.Interaction)
 	over func(answered bool, err error)
 }
 
 type waitingKey struct{}
 
 // WithWaiting gives the ask under ctx callbacks for when the card goes up and when Authorize finishes.
-func WithWaiting(ctx context.Context, up func(), over func(answered bool, err error)) context.Context {
+func WithWaiting(ctx context.Context, up func(proto.Interaction), over func(answered bool, err error)) context.Context {
 	return context.WithValue(ctx, waitingKey{}, waiting{up: up, over: over})
 }
 
@@ -112,7 +124,7 @@ func nodeLifeOver(ctx context.Context) bool {
 func (a *Authorizer) Authorize(ctx context.Context, peer *rpc.Peer, ix proto.Interaction, origin string) (proto.Resolution, bool, error) {
 	card, waits := ctx.Value(waitingKey{}).(waiting)
 	if waits && peer != nil && card.up != nil {
-		card.up()
+		card.up(ix)
 	}
 	res, answered, err := a.authorize(ctx, peer, ix, origin)
 	if waits && card.over != nil {

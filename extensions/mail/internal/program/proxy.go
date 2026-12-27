@@ -2,11 +2,13 @@ package program
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/tls"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -68,6 +70,20 @@ func serverAddr(host string, port int) string {
 	return net.JoinHostPort(strings.TrimSuffix(strings.TrimPrefix(host, "["), "]"), strconv.Itoa(port))
 }
 
+const maxProxyConnectResponseBytes = 64 << 10
+
+func validConnectTarget(addr string) bool {
+	if addr == "" {
+		return false
+	}
+	for i := 0; i < len(addr); i++ {
+		if addr[i] <= 0x20 || addr[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
 // dialTCP connects to addr directly, through an HTTP CONNECT tunnel, or through a SOCKS5 proxy (socks5://, which
 // resolves addr's name at the proxy).
 func dialTCP(ctx context.Context, proxy *url.URL, addr string) (net.Conn, error) {
@@ -76,6 +92,9 @@ func dialTCP(ctx context.Context, proxy *url.URL, addr string) (net.Conn, error)
 	}
 	if proxy.Scheme == "socks5" {
 		return dialSOCKS5(ctx, proxy, addr)
+	}
+	if !validConnectTarget(addr) {
+		return nil, &proxyError{proxy: proxy.Host, err: errors.New("invalid target address")}
 	}
 	c, err := netDialer.DialContext(ctx, "tcp", proxy.Host)
 	if err != nil {
@@ -98,15 +117,19 @@ func dialTCP(ctx context.Context, proxy *url.URL, addr string) (net.Conn, error)
 		}
 		return nil, &proxyError{proxy: proxy.Host, err: err}
 	}
-	// bufio reads ahead (16 bytes at the least, whatever size is asked): bytes of the tunnelled stream that came in
-	// with the reply stay in br, so the returned conn reads them first.
-	br := bufio.NewReader(c)
+	// Bound the CONNECT header read while preserving any tunnelled bytes that
+	// arrived in the same packet as the 200 reply.
+	lr := &io.LimitedReader{R: c, N: maxProxyConnectResponseBytes}
+	br := bufio.NewReader(lr)
 	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
 	if err != nil {
 		stopped := stop()
 		c.Close()
 		if !stopped {
 			return nil, &proxyError{proxy: proxy.Host, err: ctx.Err()}
+		}
+		if lr.N == 0 {
+			return nil, &proxyError{proxy: proxy.Host, addr: addr, err: errors.New("proxy CONNECT response too large")}
 		}
 		return nil, &proxyError{proxy: proxy.Host, err: err}
 	}
@@ -116,13 +139,18 @@ func dialTCP(ctx context.Context, proxy *url.URL, addr string) (net.Conn, error)
 		c.Close()
 		return nil, &proxyError{proxy: proxy.Host, addr: addr, err: errors.New(resp.Status)}
 	}
+	var extra []byte
+	if n := br.Buffered(); n > 0 {
+		peeked, _ := br.Peek(n)
+		extra = bytes.Clone(peeked)
+	}
 	if !stop() {
 		c.Close()
 		return nil, &proxyError{proxy: proxy.Host, err: ctx.Err()}
 	}
 	c.SetDeadline(time.Time{})
-	if br.Buffered() > 0 {
-		return &bufferedConn{Conn: c, r: br}, nil
+	if len(extra) > 0 {
+		return &bufferedConn{Conn: c, r: io.MultiReader(bytes.NewReader(extra), c)}, nil
 	}
 	return c, nil
 }
@@ -130,7 +158,7 @@ func dialTCP(ctx context.Context, proxy *url.URL, addr string) (net.Conn, error)
 // bufferedConn is a net.Conn whose reads go through r, a reader on the Conn holding bytes already read off it.
 type bufferedConn struct {
 	net.Conn
-	r *bufio.Reader
+	r io.Reader
 }
 
 func (b *bufferedConn) Read(p []byte) (int, error) { return b.r.Read(p) }

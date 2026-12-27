@@ -77,12 +77,13 @@ type testHost struct {
 	reusableChecks  []string
 	lang            i18n.Lang
 	locale          string
+	knowledgeDir    string
 	unrestricted    bool
 }
 
 func (h *testHost) Store() Store                     { return h.store }
 func (h *testHost) MachineID(context.Context) string { return "mac" }
-func (h *testHost) KnowledgeDir() string             { return "" }
+func (h *testHost) KnowledgeDir() string             { return h.knowledgeDir }
 func (h *testHost) MemoryContents(context.Context, []string) (map[string]string, error) {
 	return map[string]string{"MEMORY.md": "PRIVATE INDEX"}, nil
 }

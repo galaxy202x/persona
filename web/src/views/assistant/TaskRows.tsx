@@ -18,7 +18,8 @@ import { field, hasDeferredPlanTasks, startFailure, useFeed, type FeedItem, type
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { type BackgroundWork } from "../../lib/background-work";
 import { backgroundWorkLine } from "../../lib/background-work-line";
-import { acceptedAtRest, askOptions, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, type SessionLookup, todoSupervisorLabel, TODO_STATUS_INFO, waitingLine, type Todo, type TodoStatus } from "../../lib/todos";
+import { acceptedAtRest, askOptions, awaitsReview, dockAgents, type DockAgent, heldDelivery, mostUrgentAgent, openAsk, type SessionLookup, todoSupervisorLabel, TODO_STATUS_INFO, type Todo, type TodoStatus } from "../../lib/todos";
+import { isRemovable, orphanedLine, waitingLine } from "../../lib/todo-lines";
 import { personalVerificationAsk, stoppedReason } from "../../lib/todos-ask";
 import { updateTodo, updateTodoReply } from "../../lib/todo-writes";
 import { sayStillRunning } from "../../lib/still-running";

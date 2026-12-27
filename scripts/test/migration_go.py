@@ -21,7 +21,7 @@ def fixture_toolchain(bootstrap, server, isolated_environment):
     if not cache or not Path(cache).is_absolute():
         raise ValueError('Go returned an invalid module cache')
     # Let Go interpret both go and toolchain directives, including future versions.
-    # Selection shares only the compiler cache; the fixture HOME remains isolated.
+    # Selection shares the module cache; the fixture HOME remains isolated.
     environment = dict(isolated_environment, GOMODCACHE=cache, GOTOOLCHAIN='auto',
                        GO111MODULE='on', GOWORK='off')
     result = subprocess.run([bootstrap, 'env', '-json', 'GOROOT'], cwd=server, env=environment,
@@ -41,7 +41,28 @@ def fixture_toolchain(bootstrap, server, isolated_environment):
     directives = f'go {version}\n'
     if module.get('Toolchain'):
         directives += f'toolchain {module["Toolchain"]}\n'
-    return str(go), directives
+    return str(go), directives, module, cache
+
+
+def external_requirements(module, imports):
+    """Required module versions for external imports reached by the copied sources.
+
+    Selecting only the modules in the import closure keeps the isolated build from fetching the server's unrelated
+    requirements. The server module itself and the separately replaced SDK are supplied by the fixture.
+    """
+    versions = {item['Path']: item.get('Version', '') for item in module.get('Require', [])}
+    own = (SERVER_MODULE, 'github.com/nwverse/persona/sdk/go')
+    selected = {}
+    for path in imports:
+        first = path.split('/', 1)[0]
+        if '.' not in first or any(path == prefix or path.startswith(prefix + '/') for prefix in own):
+            continue
+        candidates = [name for name in versions if path == name or path.startswith(name + '/')]
+        if not candidates:
+            raise ValueError(f'{path} is imported by the fixture but is not declared in server/go.mod')
+        name = max(candidates, key=len)
+        selected[name] = versions[name]
+    return sorted(selected.items())
 
 
 def _imports(text):

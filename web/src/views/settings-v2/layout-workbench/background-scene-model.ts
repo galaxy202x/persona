@@ -14,6 +14,7 @@ import {
   type TimelineProjectionInput,
 } from "../../../lib/timeline-projection";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
+import type { UIPlacementEdit } from "../../../lib/ui-placements-edits";
 import { scopeLayers } from "../../../lib/ui-placements-projection";
 import {
   uIPlacementScope,
@@ -677,4 +678,84 @@ export function buildTimelinePreviewProjection(
   );
 
   return projectTimeline(inputs, state.effectiveBucket);
+}
+
+/**
+ * Simulate the timeline state that will take effect after `take_over_timeline` with the selected
+ * `keepInactiveChoices` option plus any pending initial timeline edits.
+ */
+export function buildTakeoverPreviewState(
+  snapshot: PublicPlacements | undefined,
+  scope: UIPlacementScope,
+  keepInactiveChoices: boolean,
+  pendingOps: readonly UIPlacementEdit[],
+): ResolvedTimelineWorkbenchState {
+  const rec = snapshot?.recommendation.timeline;
+  if (!snapshot || !rec) {
+    return resolveTimelineWorkbenchState(snapshot, scope);
+  }
+  const overrides: UIPlacementTimelineBucket[] = keepInactiveChoices
+    ? (snapshot.layout.timeline?.overrides ?? []).map((bucket) => ({
+        ...bucket,
+        ...(bucket.entries ? { entries: bucket.entries.map((entry) => ({ ...entry })) } : {}),
+      }))
+    : [];
+
+  const ensureBucket = (targetScope: UIPlacementScope): UIPlacementTimelineBucket => {
+    let bucket = overrides.find((item) => item.scope === targetScope);
+    if (!bucket) {
+      bucket = { scope: targetScope };
+      overrides.push(bucket);
+    }
+    return bucket;
+  };
+
+  for (const op of pendingOps) {
+    if (op.op === "set_timeline_position") {
+      const targetScope = op.scope ?? scope;
+      const bucket = ensureBucket(targetScope);
+      bucket.entries ??= [];
+      const existing = bucket.entries.find((entry) => entry.class_id === op.class_id);
+      if (existing) existing.position = op.position;
+      else bucket.entries.push({ class_id: op.class_id, position: op.position });
+    } else if (op.op === "set_timeline_scene") {
+      const targetScope = op.scope ?? scope;
+      const bucket = ensureBucket(targetScope);
+      if (op.initial_disclosure !== undefined) bucket.initial_disclosure = op.initial_disclosure;
+      if (op.grouping !== undefined) bucket.grouping = op.grouping;
+      if (op.style !== undefined) bucket.style = op.style;
+    } else if (op.op === "clear_timeline_override") {
+      const targetScope = op.scope ?? scope;
+      const bucket = overrides.find((item) => item.scope === targetScope);
+      if (bucket) {
+        if (op.leaf === "position" && op.class_id && bucket.entries) {
+          bucket.entries = bucket.entries.filter((entry) => entry.class_id !== op.class_id);
+        } else if (op.leaf === "initial_disclosure") {
+          delete bucket.initial_disclosure;
+        } else if (op.leaf === "grouping") {
+          delete bucket.grouping;
+        } else if (op.leaf === "style") {
+          delete bucket.style;
+        }
+      }
+    }
+  }
+
+  const simulated: PublicPlacements = {
+    ...snapshot,
+    layout: {
+      ...snapshot.layout,
+      timeline: {
+        adopted: true,
+        baseline: rec.baseline.map((bucket) => ({
+          ...bucket,
+          ...(bucket.entries ? { entries: bucket.entries.map((entry) => ({ ...entry })) } : {}),
+        })),
+        overrides,
+      },
+    },
+    // Omit stale server effective_timeline so resolveTimelineWorkbenchState computes fresh effective values from simulated layers.
+    effective_timeline: undefined,
+  };
+  return resolveTimelineWorkbenchState(simulated, scope);
 }

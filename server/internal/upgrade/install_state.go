@@ -456,13 +456,13 @@ func (s InstallState) MarkQuiesced(id AttemptID) error {
 // Compare the complete intent after waiting for the journal lock. A supervisor
 // may have claimed rollback or rewritten the record while the dump was running.
 // manifest is the paired recovery checklist built from the verified backup; it is
-// persisted in the same locked write that crosses the commit fence.
-func (s InstallState) markCutoverMayCommit(ctx context.Context, expected InstallStatus, manifest *recoveryManifest) error {
+// persisted in the same locked write that crosses the commit fence. budget is the time the selected steps still need.
+func (s InstallState) markCutoverMayCommit(ctx context.Context, expected InstallStatus, manifest *recoveryManifest, budget time.Duration) error {
 	return s.withAttempt(expected.AttemptID(), func(r installRecord) error {
 		if r.Phase != quiesced || !reflect.DeepEqual(r.installMaterial, expected.record.installMaterial) {
 			return ErrInstallTransition
 		}
-		if err := checkCommitBudget(ctx); err != nil {
+		if err := checkCommitBudget(ctx, budget); err != nil {
 			return err
 		}
 		if manifest != nil {

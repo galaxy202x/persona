@@ -428,9 +428,9 @@ func TestArchivedSessionIsAtLeastRead(t *testing.T) {
 		t.Fatalf("newer turn did not become unread: %+v", got)
 	}
 	// Archiving an assistant conversation also records durable seen_at.
-	ft.s.afterConversationArchived(context.Background(), "mac", "conv-1")
+	ft.s.archive().Archived(context.Background(), "mac", "conv-1")
 	if st, _ := ft.st.SeenTimes(context.Background()); st[[2]string{"mac", "conv-1"}].IsZero() {
-		t.Fatal("afterConversationArchived did not record seen_at")
+		t.Fatal("Archived did not record seen_at")
 	}
 	// A downstream-archived node row (Archived=true, no Persona archive record) never keeps AwaitsReply or UnseenResult.
 	ft2 := newFleetTest(t)

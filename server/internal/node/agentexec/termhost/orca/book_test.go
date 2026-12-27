@@ -415,3 +415,22 @@ func mustEntry(t *testing.T, b *Book, orca string) Entry {
 	}
 	return e
 }
+
+func TestBookFlushOnBackwardClockJump(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "chats.json")
+	b := OpenBook(path)
+	t0 := time.Unix(1_700_000_000, 0)
+	b.Note(Entry{Orca: "oc-1", Agent: "claude", Title: "v1"}, t0)
+	b.Flush(t0, false)
+
+	// Wall clock steps backward by 30 seconds while a new change becomes dirty.
+	tBack := t0.Add(-30 * time.Second)
+	b.Note(Entry{Orca: "oc-1", Agent: "claude", Title: "v2"}, tBack)
+	b.Flush(tBack, false)
+
+	reloaded := OpenBook(path)
+	got := mustEntry(t, reloaded, "oc-1")
+	if got.Title != "v2" {
+		t.Fatalf("reloaded title after backward clock flush = %q, want v2", got.Title)
+	}
+}

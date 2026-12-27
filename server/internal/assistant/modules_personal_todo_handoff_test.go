@@ -49,9 +49,6 @@ func TestPersonalTodoHandoffOffers(t *testing.T) {
 	setSettings(t, e.s, func(cfg *Settings) {
 		cfg.Main, cfg.MainMachineID, cfg.BackgroundSupervisor = "main", "server", "supervisor"
 	})
-	e.s.archived.mu.Lock()
-	e.s.archived.loaded = true
-	e.s.archived.mu.Unlock()
 	path := personalItems + "/" + e.create("Try the options").ID + "/handoff"
 	asks := map[string]bool{}
 	for _, lang := range []string{"en", "zh-Hans", "ja"} {

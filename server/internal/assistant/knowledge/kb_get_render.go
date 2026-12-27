@@ -74,7 +74,7 @@ func RenderKBGet(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 ) string {
-	return renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, nil)
+	return renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, nil, nil)
 }
 
 func renderSection(
@@ -91,6 +91,7 @@ func renderSection(
 	recordingsAt func(kind, id string) string,
 	restricted bool,
 	scopeHidden func(kind, id string) bool,
+	chatDay *chatDayView,
 	priority ...[]string,
 ) string {
 	prefix := ""
@@ -110,11 +111,11 @@ func renderSection(
 	case "memory":
 		return FitKBGet(renderKBGetMemory(e, kind, d, limit, offset, loc), d.Path)
 	case "messages":
-		return FitKBGet(prefix+renderKBGetMessages(kind, d, limit, offset, loc), d.Path)
+		return FitKBGet(prefix+renderKBGetMessages(kind, d, limit, offset, loc, chatDay), d.Path)
 	case "compact":
 		return FitKBGet(prefix+renderKBGetCompact(e, kind, d, limit, loc, reviewText, minutesActions, recapActions, restricted, scopeHidden, priority...), d.Path)
 	default:
-		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, priority...), d.Path)
+		return FitKBGet(renderKBGetFullRaw(e, kind, d, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, restricted, scopeHidden, chatDay, priority...), d.Path)
 	}
 }
 
@@ -209,7 +210,7 @@ func RenderKBGetOutward(
 	if kind == kb.KindRecording {
 		d = restrictedRecording(d)
 	}
-	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, true, nil)
+	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, true, nil, nil)
 }
 
 // RenderKBGetBounded combines sectioned/compact rendering (#26414) with bounded head+tail output
@@ -231,7 +232,7 @@ func RenderKBGetBounded(
 	recapActions func(id string, rc *kb.DayRecap) string,
 	recordingsAt func(kind, id string) string,
 ) string {
-	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, nil)
+	return renderKBGetBoundedWithPath(e, kind, d, section, limit, maxBytes, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, false, nil, nil)
 }
 
 func renderKBGetBoundedWithPath(
@@ -248,6 +249,7 @@ func renderKBGetBoundedWithPath(
 	recordingsAt func(kind, id string) string,
 	hideLocalPath bool,
 	scopeHidden func(kind, id string) bool,
+	chatDay *chatDayView,
 	priority ...[]string,
 ) string {
 	displayPath := d.Path
@@ -255,13 +257,13 @@ func renderKBGetBoundedWithPath(
 		displayPath = ""
 	}
 	if (section == "" || section == "all") && limit == 0 {
-		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, priority...)
+		raw := renderKBGetFullRaw(e, kind, d, 0, 0, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, chatDay, priority...)
 		if hideLocalPath {
 			raw = stripKBGetPathHeader(raw, d.Path)
 		}
 		return FitKBGetBounded(raw, displayPath, maxBytes, offset)
 	}
-	out := renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, priority...)
+	out := renderSection(e, kind, d, section, limit, offset, loc, lang, reviewText, minutesActions, recapActions, recordingsAt, hideLocalPath, scopeHidden, chatDay, priority...)
 	if hideLocalPath {
 		out = stripKBGetPathHeader(out, d.Path)
 	}
@@ -295,6 +297,7 @@ func renderKBGetFullRaw(
 	recordingsAt func(kind, id string) string,
 	restricted bool,
 	scopeHidden func(kind, id string) bool,
+	chatDay *chatDayView,
 	priority ...[]string,
 ) string {
 	meta, folded := formatMetaJSON(kind, d, restricted, true, priority...)
@@ -308,7 +311,11 @@ func renderKBGetFullRaw(
 		b.WriteString("\n\n")
 		review = ""
 	}
-	fmt.Fprintf(&b, "Path: %s\n\nmeta.json:\n%s%s\n", d.Path, meta, folded)
+	fmt.Fprintf(&b, "Path: %s\n", d.Path)
+	if chatDay != nil {
+		fmt.Fprintf(&b, "Day: %s%s\n", chatDay.day, formatChatDayNav(chatDay))
+	}
+	fmt.Fprintf(&b, "\nmeta.json:\n%s%s\n", meta, folded)
 	b.WriteString(projectTreeTextFor(e, kind, d.ID, restricted, scopeHidden))
 	if d.Summary != "" {
 		fmt.Fprintf(&b, "\nsummary.md:\n%s\n", d.Summary)
@@ -358,11 +365,26 @@ func renderKBGetFullRaw(
 	}
 	writeTrimmedRecordingNote(&b, kind, d, loc)
 	writeChatReactionRefs(&b, kind, d.Meta, restricted, loc, 0)
-	recent := d.Recent
+	recent, recentNote := d.Recent, ""
 	if recent != "" && (limit > 0 || offset > 0) {
-		recent, _ = paginateTextLines(recent, limit, offset)
+		recent, recentNote = paginateTextLines(recent, limit, offset)
 	}
 	switch {
+	case chatDay != nil:
+		fmt.Fprintf(&b, "\n%s\n", formatChatDayHeader(chatDay))
+		switch {
+		case chatDay.empty:
+			fmt.Fprintf(&b, "(no messages on %s)\n", chatDay.day)
+		case recent != "":
+			fmt.Fprintf(&b, "%s\n", recent)
+			if recentNote != "" {
+				b.WriteString(recentNote + "\n")
+			}
+		case recentNote != "":
+			b.WriteString(recentNote + "\n")
+		default:
+			b.WriteString("(messages omitted by recent_chars=0)\n")
+		}
 	case recent != "" && kind == kb.KindRecording:
 		fmt.Fprintf(&b, "\ntranscript.md:\n%s\n", recent)
 	case recent != "":
@@ -576,10 +598,46 @@ func clipMemoryEntryText(text string) string {
 	return string(runes[:kbGetMemoryTextRunes]) + "…"
 }
 
-func renderKBGetMessages(kind string, d *kb.Detail, limit, offset int, loc *time.Location) string {
+func formatChatDayNav(v *chatDayView) string {
+	switch {
+	case v.prev != "" && v.next != "":
+		return fmt.Sprintf(" (prev: %s, next: %s)", v.prev, v.next)
+	case v.prev != "":
+		return fmt.Sprintf(" (prev: %s)", v.prev)
+	case v.next != "":
+		return fmt.Sprintf(" (next: %s)", v.next)
+	default:
+		return ""
+	}
+}
+
+func formatChatDayHeader(v *chatDayView) string {
+	return fmt.Sprintf("Messages on %s%s:", v.day, formatChatDayNav(v))
+}
+
+func renderKBGetMessages(kind string, d *kb.Detail, limit, offset int, loc *time.Location, chatDay *chatDayView) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Path: %s\n", d.Path)
 	writeTrimmedRecordingNote(&b, kind, d, loc)
+	if chatDay != nil {
+		fmt.Fprintf(&b, "\n%s\n", formatChatDayHeader(chatDay))
+		if chatDay.empty {
+			fmt.Fprintf(&b, "(no messages on %s)\n", chatDay.day)
+			return b.String()
+		}
+		if d.Recent == "" {
+			b.WriteString("(messages omitted by recent_chars=0)\n")
+			return b.String()
+		}
+		body, note := paginateTextLines(d.Recent, limit, offset)
+		if body != "" {
+			fmt.Fprintf(&b, "%s\n", body)
+		}
+		if note != "" {
+			b.WriteString(note + "\n")
+		}
+		return b.String()
+	}
 	if d.Recent == "" {
 		if kind == kb.KindRecording {
 			b.WriteString("\n(no transcript available)\n")

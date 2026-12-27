@@ -3,7 +3,6 @@
 package assistant
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +11,23 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// mainExecutionView is the main-runtime view as the apps read it.
+type mainExecutionView struct {
+	SessionID string `json:"session_id"`
+	MachineID string `json:"machine_id"`
+	Proxy     string `json:"proxy"`
+	proto.AssistantExecution
+}
+
+func mainExecutionOf(t *testing.T, s *Service) (got mainExecutionView) {
+	t.Helper()
+	w := serve(s, http.MethodGet, "/api/v1/assistant?view=main-runtime", "")
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
+		t.Fatalf("runtime response: %d %s", w.Code, w.Body)
+	}
+	return got
+}
 
 func TestMainExecutionKeepsRouteAndLastObservation(t *testing.T) {
 	const main = "main-example"
@@ -33,15 +49,6 @@ func TestMainExecutionKeepsRouteAndLastObservation(t *testing.T) {
 				Location: &proto.ExecutionLocation{Host: "execution-host"}}, nil
 		},
 	}
-	runtime := func(s *Service) mainExecutionView {
-		t.Helper()
-		w := serve(s, http.MethodGet, "/api/v1/assistant?view=main-runtime", "")
-		var got mainExecutionView
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &got) != nil {
-			t.Fatalf("runtime response: %d %s", w.Code, w.Body)
-		}
-		return got
-	}
 	// Change the default before the first runtime fetch. The exact old assistant row
 	// already proves which routing node owns the main, even on a legacy settings record.
 	w := serve(s, http.MethodPut, "/api/v1/assistant", `{"machine_id":"other"}`)
@@ -52,7 +59,7 @@ func TestMainExecutionKeepsRouteAndLastObservation(t *testing.T) {
 	if view.MachineID != "other" || view.MainMachineID != "server" || view.Main != main {
 		t.Fatalf("default change retargeted main: %+v", view.Settings)
 	}
-	if got := runtime(s); got.State != proto.ExecutionRunning || got.Proxy != "" ||
+	if got := mainExecutionOf(t, s); got.State != proto.ExecutionRunning || got.Proxy != "" ||
 		got.Harness != "codex" || got.Location == nil || got.Location.Host != "execution-host" {
 		t.Fatalf("running report: %+v", got)
 	}
@@ -65,7 +72,7 @@ func TestMainExecutionKeepsRouteAndLastObservation(t *testing.T) {
 		return nil, errors.New("offline")
 	}
 	s = newServiceOn(t, f, store)
-	if got := runtime(s); got.State != proto.ExecutionOffline || got.MachineID != "server" ||
+	if got := mainExecutionOf(t, s); got.State != proto.ExecutionOffline || got.MachineID != "server" ||
 		got.Harness != "codex" || got.Location == nil || got.Location.Host != "execution-host" {
 		t.Fatalf("offline report: %+v", got)
 	}
@@ -76,7 +83,7 @@ func TestMainExecutionKeepsRouteAndLastObservation(t *testing.T) {
 	f.nodes[assistantwire.DeviceAssistantExecution] = func(string, json.RawMessage) (any, error) {
 		return nil, errors.New("unknown method assistant.execution")
 	}
-	if got := runtime(s); got.State != proto.ExecutionUnknown || got.Location != nil || got.Harness != "" {
+	if got := mainExecutionOf(t, s); got.State != proto.ExecutionUnknown || got.Location != nil || got.Harness != "" {
 		t.Fatalf("legacy node report: %+v", got)
 	}
 }
@@ -87,17 +94,16 @@ func TestMainExecutionDoesNotInventLocationOrUseAnotherDevice(t *testing.T) {
 	f.sessions["server"] = []proto.Session{{SessionID: "missing", MachineID: "server"}} // ordinary, not assistant
 	f.devices = []Device{{ID: "server", Name: "relay-node", Online: true}}
 	s := newTestService(t, f)
-	ctx := context.Background()
 	f.nodes = map[string]nodeAnswer{
 		assistantwire.DeviceAssistantExecution: func(string, json.RawMessage) (any, error) {
 			return proto.AssistantExecution{State: proto.ExecutionRunning, Source: "runtime", Harness: "example"}, nil
 		},
 	}
-	if got := s.mainExecution(ctx); got.SessionID != "missing" || got.MachineID != "" || got.State != proto.ExecutionUnknown || got.Location != nil {
+	if got := mainExecutionOf(t, s); got.SessionID != "missing" || got.MachineID != "" || got.State != proto.ExecutionUnknown || got.Location != nil {
 		t.Fatalf("missing assistant: %+v", got)
 	}
 	setSettings(t, s, func(v *Settings) { v.Main, v.MainMachineID = "main", "server" })
-	if got := s.mainExecution(ctx); got.Proxy != "relay-node" || got.Location != nil || got.Harness != "example" {
+	if got := mainExecutionOf(t, s); got.Proxy != "relay-node" || got.Location != nil || got.Harness != "example" {
 		t.Fatalf("proxy must not become a location: %+v", got)
 	}
 
@@ -107,7 +113,7 @@ func TestMainExecutionDoesNotInventLocationOrUseAnotherDevice(t *testing.T) {
 		t.Error("queried device outside this manager's fleet")
 		return nil, nil
 	}
-	if got := s.mainExecution(ctx); got.MachineID != "" || got.Proxy != "" || got.Location != nil || got.State != proto.ExecutionUnknown {
+	if got := mainExecutionOf(t, s); got.MachineID != "" || got.Proxy != "" || got.Location != nil || got.State != proto.ExecutionUnknown {
 		t.Fatalf("out-of-scope device: %+v", got)
 	}
 }
@@ -126,7 +132,7 @@ func TestMainExecutionKeepsUnobservedLegacyRouteOnDefaultChange(t *testing.T) {
 	if view.MachineID != "other" || view.MainMachineID != "server" || view.Main != "missing" {
 		t.Fatalf("legacy route was moved: %+v", view.Settings)
 	}
-	got := s.mainExecution(context.Background())
+	got := mainExecutionOf(t, s)
 	if got.State != proto.ExecutionUnknown || got.Location != nil || got.Harness != "" {
 		t.Fatalf("legacy route is not execution evidence: %+v", got)
 	}

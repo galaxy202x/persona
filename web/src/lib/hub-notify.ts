@@ -63,7 +63,8 @@ export function hubNotice(msg: Record<string, unknown>, followed: (key: string) 
     if (occurrence && ix?.created_at && ix.created_at !== occurrence) return undefined;
     const key = ix ? homeKey(ix) : `${mid}/${sid}`;
     if (followed(key)) return undefined;
-    return { ...words, tag: `${key}#needs`, key, card: ixId || undefined, ...(occurrence ? { created_at: occurrence } : {}), path: at || "/", needs: true, hush: true, manager: ix?.manager };
+    const path = at ? `${at}?view=chat` : "/";
+    return { ...words, tag: `${key}#needs`, key, card: ixId || undefined, ...(occurrence ? { created_at: occurrence } : {}), path, needs: true, hush: true, manager: ix?.manager };
   }
   if (kind !== "assistant" && kind !== "alert") return undefined;
   const todo = msg.todo && typeof msg.todo === "object" ? (msg.todo as Record<string, unknown>) : undefined;

@@ -461,7 +461,7 @@ export default function PinnedMessagePanel({ panel, onClose }: PinnedMessagePane
         actions={
           <div className="flex shrink-0 items-center gap-1">
             {showSwitcher && (
-              // switches between messages in the pins panel
+              // Opening the menu keeps the current message in view.
               <button
                 type="button"
                 data-pinned-panel-switcher

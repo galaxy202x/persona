@@ -108,7 +108,7 @@ func TestCommittedReleaseResumesConfirmationOnRestart(t *testing.T) {
 				synctest.Wait()
 				status, err = installState(dir).Inspect()
 				id, _ := installupgrade.ParseAttemptID(p.ControlledAttempt)
-				if err != nil || !status.Resolved(id) || !u.view().Confirmed || updateprogram.AdoptionUnresolved(dir) || update.HasPendingRecovery(dir) {
+				if err != nil || !status.Resolved(id) || !u.view().Confirmed || update.AdoptionUnresolved(dir) || update.HasPendingRecovery(dir) {
 					t.Fatalf("confirmation failed after the Manager handshake: %v, %v", status.Phase(), err)
 				}
 			})

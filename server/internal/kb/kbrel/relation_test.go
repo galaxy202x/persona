@@ -265,3 +265,51 @@ func TestKeyPeopleOrderingAndLimit(t *testing.T) {
 		t.Fatalf("hidden person affected ranking: %v", got)
 	}
 }
+
+func TestTraverseSelectsSharedFrontierEdgeWhenLaterFrontierHasBudget(t *testing.T) {
+	root := "projects/p"
+	edgeAC := testRelation("people/a", kbwire.RelationReportsTo, "people/c")
+	edgeAC.Weight = 10
+	edgeAB := testRelation("people/a", kbwire.RelationReportsTo, "people/b")
+	edgeAB.Weight = 1
+	edges := []kbwire.Relation{
+		testRelation("people/a", kbwire.RelationOwns, root),
+		testRelation("people/b", kbwire.RelationOwns, root),
+		edgeAC,
+		edgeAB,
+	}
+	got := Traverse(edges, root, 2, Visible(nil), nil, Options{FirstHop: 10, PerNode: 1, Total: 10})
+	if len(got.Second) != 2 {
+		t.Fatalf("second = %+v, want both shared frontier edge and higher-priority edge", got.Second)
+	}
+	if got.Second[0].Key() != edgeAC.Key() || got.Second[1].Key() != edgeAB.Key() {
+		t.Fatalf("second = %+v, want [%+v %+v]", got.Second, edgeAC, edgeAB)
+	}
+	if got.More != 0 || got.Truncated {
+		t.Fatalf("more=%d truncated=%v, want 0/false when both frontier nodes have budget", got.More, got.Truncated)
+	}
+}
+
+func TestTraverseCountsSharedOmittedFrontierEdgeOnce(t *testing.T) {
+	root := "projects/p"
+	edgeAC := testRelation("people/a", kbwire.RelationReportsTo, "people/c")
+	edgeAC.Weight = 10
+	edgeBD := testRelation("people/b", kbwire.RelationReportsTo, "people/d")
+	edgeBD.Weight = 10
+	edgeAB := testRelation("people/a", kbwire.RelationReportsTo, "people/b")
+	edgeAB.Weight = 1
+	edges := []kbwire.Relation{
+		testRelation("people/a", kbwire.RelationOwns, root),
+		testRelation("people/b", kbwire.RelationOwns, root),
+		edgeAC,
+		edgeBD,
+		edgeAB,
+	}
+	got := Traverse(edges, root, 2, Visible(nil), nil, Options{FirstHop: 10, PerNode: 1, Total: 10})
+	if len(got.Second) != 2 {
+		t.Fatalf("second = %+v, want 2 edges", got.Second)
+	}
+	if got.More != 1 || !got.Truncated {
+		t.Fatalf("more=%d truncated=%v, want 1/true (shared omitted edge counted once)", got.More, got.Truncated)
+	}
+}

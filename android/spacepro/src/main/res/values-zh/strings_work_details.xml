@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="spacepro_work_steps">
+        <item quantity="other">%1$d 个步骤</item>
+    </plurals>
+    <string name="spacepro_work_running">处理中 · %1$s</string>
+    <string name="spacepro_work_action">操作</string>
+    <string name="spacepro_work_result">结果</string>
+    <string name="spacepro_work_thought">思考</string>
+    <string name="spacepro_work_image">图片</string>
+    <string name="spacepro_work_update">进展</string>
+    <string name="spacepro_work_failed">失败</string>
+    <string name="spacepro_work_loading">正在加载详情…</string>
+    <string name="spacepro_work_unavailable">暂时无法加载这些详情。</string>
+    <string name="spacepro_work_full">查看完整内容</string>
+    <string name="spacepro_work_more">查看更多步骤</string>
+</resources>

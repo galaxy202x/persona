@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 const (
@@ -265,6 +266,136 @@ func TestCursorHookSanitizeForeignPathsAndCommand(t *testing.T) {
 	if got := SanitizeHookTranscriptPath(home, testPaneConv, testPaneConv+".jsonl"); got != "" {
 		t.Fatalf("relative path accepted: %q", got)
 	}
+}
+
+func TestSanitizeHookTranscriptPathCaseAndBasename(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("PERSONA_CURSOR_HOME", "")
+
+	upperConv := strings.ToUpper(testPaneConv)
+	validLower := filepath.Join(home, ".cursor", "projects", "work", "agent-transcripts", testPaneConv, testPaneConv+".jsonl")
+	validUpper := filepath.Join(home, ".cursor", "projects", "work", "agent-transcripts", upperConv, upperConv+".JSONL")
+	if got := SanitizeHookTranscriptPath(home, upperConv, validLower); got != validLower {
+		t.Fatalf("mixed-case conv rejected valid lower path: got %q, want %q", got, validLower)
+	}
+	if got := SanitizeHookTranscriptPath(home, testPaneConv, validUpper); got != validUpper {
+		t.Fatalf("lower conv rejected valid upper path: got %q, want %q", got, validUpper)
+	}
+
+	prefixCollision := filepath.Join(home, ".cursor", "projects", "work", "agent-transcripts", "other-"+testPaneConv+".jsonl")
+	if got := SanitizeHookTranscriptPath(home, testPaneConv, prefixCollision); got != "" {
+		t.Fatalf("basename prefix collision accepted: %q", got)
+	}
+	if got := SanitizeHookTranscriptPath(home, "", filepath.Join(home, ".cursor", "anything.jsonl")); got != "" {
+		t.Fatalf("empty conv accepted path: %q", got)
+	}
+	if got := SanitizeHookTranscriptPath(home, "sub/"+testPaneConv, validLower); got != "" {
+		t.Fatalf("conv with path separator accepted: %q", got)
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		conv := rapid.StringMatching(`[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}`).Draw(rt, "conv")
+		prefix := rapid.StringMatching(`[a-z]{1,6}-`).Draw(rt, "prefix")
+		exact := filepath.Join(home, ".cursor", "projects", "p", strings.ToLower(conv)+".jsonl")
+		if got := SanitizeHookTranscriptPath(home, conv, exact); got != exact {
+			rt.Fatalf("exact case-variant path rejected: conv=%q path=%q", conv, exact)
+		}
+		colliding := filepath.Join(home, ".cursor", "projects", "p", prefix+strings.ToLower(conv)+".jsonl")
+		if got := SanitizeHookTranscriptPath(home, conv, colliding); got != "" {
+			rt.Fatalf("prefixed basename accepted: conv=%q path=%q", conv, colliding)
+		}
+	})
+}
+
+func TestReadTranscriptEndedCRLFAndShrunkFile(t *testing.T) {
+	dir := t.TempDir()
+
+	// Trailing CRLF blank lines must not hide the final turn_ended record.
+	crlfPath := filepath.Join(dir, "crlf.jsonl")
+	crlfData := "{\"type\":\"assistant\"}\r\n" + testTurnEnded + "\r\n\r\n"
+	if err := os.WriteFile(crlfPath, []byte(crlfData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ended, ok := readTranscriptEnded(crlfPath, int64(len(crlfData))); !ok || !ended {
+		t.Fatalf("CRLF trailing blank line = (%v, %v), want (true, true)", ended, ok)
+	}
+
+	// File that shrunk after Stat (size > actual file length) must not leave NUL padding in buf.
+	shrunkPath := filepath.Join(dir, "shrunk.jsonl")
+	shrunkData := testTurnEnded + "\n"
+	if err := os.WriteFile(shrunkPath, []byte(shrunkData), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if ended, ok := readTranscriptEnded(shrunkPath, int64(len(shrunkData)+128)); !ok || !ended {
+		t.Fatalf("shrunk file = (%v, %v), want (true, true)", ended, ok)
+	}
+
+	// Non-positive size must not panic; missing file still returns ok=false.
+	if ended, ok := readTranscriptEnded(shrunkPath, -1); !ok || ended {
+		t.Fatalf("negative size on existing file = (%v, %v), want (false, true)", ended, ok)
+	}
+	if ended, ok := readTranscriptEnded(filepath.Join(dir, "missing.jsonl"), 0); ok || ended {
+		t.Fatalf("missing file = (%v, %v), want (false, false)", ended, ok)
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		eol := rapid.SampledFrom([]string{"\n", "\r\n"}).Draw(rt, "eol")
+		prefixCount := rapid.IntRange(0, 5).Draw(rt, "prefixCount")
+		largePrefix := rapid.Bool().Draw(rt, "largePrefix")
+		finalKind := rapid.SampledFrom([]string{"turn_ended", "assistant", "user", "truncated"}).Draw(rt, "finalKind")
+		trailingCount := rapid.IntRange(0, 4).Draw(rt, "trailingCount")
+		staleDelta := rapid.IntRange(0, 256).Draw(rt, "staleDelta")
+
+		var b strings.Builder
+		if largePrefix {
+			b.WriteString(`{"type":"assistant","text":"`)
+			b.WriteString(strings.Repeat("x", 9000))
+			b.WriteString(`"}`)
+			b.WriteString(eol)
+		}
+		for range prefixCount {
+			rec := rapid.SampledFrom([]string{
+				testTurnEnded,
+				`{"type":"assistant","text":"working"}`,
+				`{"type":"user","text":"hello"}`,
+			}).Draw(rt, "prefixRec")
+			b.WriteString(rec)
+			b.WriteString(eol)
+		}
+		var finalRec string
+		switch finalKind {
+		case "turn_ended":
+			finalRec = `{"type":"turn_ended","seq":1}`
+		case "assistant":
+			finalRec = `{"type":"assistant","text":"still running"}`
+		case "user":
+			finalRec = `{"type":"user","text":"next prompt"}`
+		case "truncated":
+			finalRec = `{"type":"turn_end`
+		}
+		b.WriteString(finalRec)
+		for range trailingCount {
+			b.WriteString(rapid.SampledFrom([]string{" ", "\t", "\r", "\n", "\r\n"}).Draw(rt, "trail"))
+		}
+
+		data := b.String()
+		p := filepath.Join(dir, "prop.jsonl")
+		if err := os.WriteFile(p, []byte(data), 0o600); err != nil {
+			rt.Fatal(err)
+		}
+		wantEnded := finalKind == "turn_ended"
+		// Exact size and moderately larger stale size (file shrunk after Stat while still within the tail window).
+		for _, sz := range []int64{int64(len(data)), int64(len(data) + staleDelta)} {
+			if ended, ok := readTranscriptEnded(p, sz); !ok || ended != wantEnded {
+				rt.Fatalf("readTranscriptEnded(size=%d, len=%d, final=%s) = (%v, %v), want (%v, true)",
+					sz, len(data), finalKind, ended, ok, wantEnded)
+			}
+		}
+		// Severely shrunk file (stale size more than tail window past EOF) must not panic and reports not ended.
+		if ended, ok := readTranscriptEnded(p, int64(len(data)+16<<10)); !ok || ended {
+			rt.Fatalf("severely shrunk readTranscriptEnded = (%v, %v), want (false, true)", ended, ok)
+		}
+	})
 }
 
 func TestNormalizeDefaultModeAndHasACPDiskSession(t *testing.T) {

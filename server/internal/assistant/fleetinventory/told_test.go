@@ -104,12 +104,12 @@ func (m *toldManager) Evidence(ids []string, e *fleetinventory.ToldEvidence) {
 	}
 }
 
-func (m *toldManager) Dirs(sessions map[string]bool) map[string][]string {
+func (m *toldManager) Dirs(sessions map[string]bool) (map[string][]string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	out := maps.Clone(m.dirs)
 	maps.DeleteFunc(out, func(session string, _ []string) bool { return !sessions[session] })
-	return out
+	return out, nil
 }
 
 func (m *toldManager) History(_ context.Context, ids []string) (map[string][]string, error) {

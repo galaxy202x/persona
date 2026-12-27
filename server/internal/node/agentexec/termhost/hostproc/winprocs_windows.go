@@ -94,17 +94,13 @@ func ReadWinProc(pid uint32, keys []string) (WinProc, error) {
 	}
 	p.cwd = TrimDirSep(cwd)
 	if len(keys) > 0 {
-		size := WinWord(params, unsafe.Offsetof(rp.EnvironmentSize))
-		if size > maxProcEnv {
-			p.envComplete = false
-			size = maxProcEnv
-		}
-		if size == 0 {
-			p.envComplete = false
-		} else if block, err := readMem(h, WinWord(params, unsafe.Offsetof(rp.Environment)), size); err == nil && uintptr(len(block)) == size {
-			p.env = PickEnv(utf16Bytes(block), keys)
-			p.envComplete = true
-		}
+		p.env, p.envComplete = readProcEnv(
+			func(addr, n uintptr) ([]byte, error) { return readMem(h, addr, n) },
+			WinWord(params, unsafe.Offsetof(rp.Environment)),
+			WinWord(params, unsafe.Offsetof(rp.EnvironmentSize)),
+			maxProcEnv,
+			keys,
+		)
 	}
 	return p, nil
 }

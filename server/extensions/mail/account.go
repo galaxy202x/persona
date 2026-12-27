@@ -21,7 +21,12 @@ func (accounts Accounts) List(health map[string]string) []MailAccount {
 		}
 		out = append(out, *cp)
 	}
-	slices.SortFunc(out, func(a, b MailAccount) int { return strings.Compare(strings.ToLower(a.Email), strings.ToLower(b.Email)) })
+	slices.SortFunc(out, func(a, b MailAccount) int {
+		if c := strings.Compare(strings.ToLower(a.Email), strings.ToLower(b.Email)); c != 0 {
+			return c
+		}
+		return strings.Compare(a.ID.String(), b.ID.String())
+	})
 	return out
 }
 
@@ -48,6 +53,7 @@ func (accounts Accounts) Snapshot() []*MailAccount {
 	for _, a := range accounts {
 		out = append(out, CloneAccount(a))
 	}
+	slices.SortFunc(out, func(a, b *MailAccount) int { return strings.Compare(a.ID.String(), b.ID.String()) })
 	return out
 }
 
@@ -61,6 +67,7 @@ func (accounts Accounts) With(id string, a *MailAccount) []*MailAccount {
 	if a != nil {
 		out = append(out, CloneAccount(a))
 	}
+	slices.SortFunc(out, func(a, b *MailAccount) int { return strings.Compare(a.ID.String(), b.ID.String()) })
 	return out
 }
 
@@ -119,12 +126,45 @@ func normalizeEmail(s string) string {
 	return strings.ToLower(strings.TrimSpace(s))
 }
 
+func hasControl(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+func validHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	for i := 0; i < len(host); i++ {
+		if host[i] <= 0x20 || host[i] == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func validSecurity(sec string) bool {
+	switch sec {
+	case "", "tls", "starttls", "none":
+		return true
+	default:
+		return false
+	}
+}
+
 // BuildAccount normalizes a request, applying the domain preset for any field
 // the request leaves empty.
 func BuildAccount(req AddAccountRequest) (*MailAccount, error) {
 	email := normalizeEmail(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		return nil, errors.New("email is required")
+	}
+	if hasControl(email) {
+		return nil, errors.New("invalid email")
 	}
 	a := &MailAccount{
 		ID:           newAccountID(),
@@ -140,6 +180,12 @@ func BuildAccount(req AddAccountRequest) (*MailAccount, error) {
 		Password:     req.Password,
 		Status:       MailAccountStatusOK,
 	}
+	if hasControl(a.Name) {
+		return nil, errors.New("invalid name")
+	}
+	if hasControl(a.Username) {
+		return nil, errors.New("invalid username")
+	}
 	if a.Name == "" {
 		a.Name = email
 	}
@@ -151,7 +197,7 @@ func BuildAccount(req AddAccountRequest) (*MailAccount, error) {
 	// Providers with fixed servers (Feishu) win over the email domain, which is the company's own.
 	if req.Provider == ProviderFeishu {
 		preset = FeishuServers()[0]
-		a.IMAPHost, a.IMAPPort, a.SMTPHost, a.SMTPPort, a.SMTPSecurity = "", 0, "", 0, ""
+		a.IMAPHost, a.IMAPPort, a.IMAPSecurity, a.SMTPHost, a.SMTPPort, a.SMTPSecurity = "", 0, "", "", 0, ""
 	}
 	// A verified Google Workspace address can have a custom domain.
 	if req.Auth == AuthOAuth2 && req.Provider == ProviderGmail {
@@ -206,11 +252,30 @@ func BuildAccount(req AddAccountRequest) (*MailAccount, error) {
 		return nil, fmt.Errorf("invalid auth %q", a.Auth)
 	}
 
+	if !validSecurity(a.IMAPSecurity) {
+		return nil, fmt.Errorf("invalid imap_security %q", a.IMAPSecurity)
+	}
+	if !validSecurity(a.SMTPSecurity) {
+		return nil, fmt.Errorf("invalid smtp_security %q", a.SMTPSecurity)
+	}
+
 	if a.IMAPHost == "" || a.IMAPPort == 0 {
 		return nil, fmt.Errorf("unknown mail provider for %s: provide imap_host and imap_port", email)
 	}
+	if !validHost(a.IMAPHost) {
+		return nil, errors.New("invalid imap_host")
+	}
+	if a.IMAPPort < 1 || a.IMAPPort > 65535 {
+		return nil, fmt.Errorf("invalid imap_port %d", a.IMAPPort)
+	}
 	if a.SMTPHost == "" || a.SMTPPort == 0 {
 		return nil, fmt.Errorf("unknown mail provider for %s: provide smtp_host and smtp_port", email)
+	}
+	if !validHost(a.SMTPHost) {
+		return nil, errors.New("invalid smtp_host")
+	}
+	if a.SMTPPort < 1 || a.SMTPPort > 65535 {
+		return nil, fmt.Errorf("invalid smtp_port %d", a.SMTPPort)
 	}
 	if a.SMTPSecurity == "" {
 		switch a.SMTPPort {

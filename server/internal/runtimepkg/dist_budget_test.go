@@ -861,7 +861,9 @@ func TestDistBudget(t *testing.T) {
 	// One archive for all packages instead of one for each directory (#42188): 516,024 B on main at 389c298b2d become
 	// 492,348 B. The ceiling is that, the 449 B #41407 adds, and 2,048 B so that a small fix does not stop the next release,
 	// as it did when the ceiling was the measured size (#41900). It only goes down.
-	const budget = 494_845
+	// Joining the lines of the runtime scripts (`jscomments.go`, #42431): 493,168 B on main at 00f201efde become 487,001 B.
+	// The ceiling leaves 4,042 B, of which a fix that waits for it needs 2,430.
+	const budget = 491_043
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)
 	if err != nil {

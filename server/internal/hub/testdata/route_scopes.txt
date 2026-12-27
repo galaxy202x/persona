@@ -138,6 +138,7 @@ inbox.write          DELETE /api/v1/inbox/mutes/{id}
 inbox.write          DELETE /api/v1/inbox/policies/{id}
 -                    DELETE /api/v1/kb/projects/{id}
 -                    DELETE /api/v1/kb/projects/{id}/lessons/{lesson}
+-                    DELETE /api/v1/kb/projects/{id}/memory/{record}
 -                    DELETE /api/v1/kb/recordings/{id}
 -                    DELETE /api/v1/launchers/{name}
 -                    DELETE /api/v1/looks/uploads/{id}
@@ -284,6 +285,7 @@ assistant.ask        GET /api/v1/assistant/capabilities
 -                    GET /api/v1/assistant/capabilities/{kind}/{id}
 -                    GET /api/v1/assistant/capability-matrix
 -                    GET /api/v1/assistant/captures
+-                    GET /api/v1/assistant/captures/export
 -                    GET /api/v1/assistant/cli-capabilities
 -                    GET /api/v1/assistant/collaboration-roles
 -                    GET /api/v1/assistant/conversation-projects
@@ -467,6 +469,9 @@ machines.read        GET /api/v1/execution/topology
 -                    GET /api/v1/extensions/{id}/-/nav-icon
 -                    GET /api/v1/extensions/{id}/-/offload/{cid}/inventory
 -                    GET /api/v1/extensions/{id}/-/offload/{cid}/jobs/{job}
+-                    GET /api/v1/extensions/{id}/-/storage/records
+-                    GET /api/v1/extensions/{id}/-/storage/records/{space}
+-                    GET /api/v1/extensions/{id}/-/storage/records/{space}/export
 -                    GET /api/v1/extensions/{id}/-/storage/retained
 -                    GET /api/v1/extensions/{id}/-/web-bundles/{page}
 -                    GET /api/v1/extensions/{id}/-/web-surfaces/{surface}
@@ -514,6 +519,7 @@ kb.read              GET /api/v1/kb/chats/{id}/days/{day}
 kb.read              GET /api/v1/kb/moments/{id}
 -                    GET /api/v1/kb/organizing/settings
 -                    GET /api/v1/kb/projects/{id}/lessons
+-                    GET /api/v1/kb/projects/{id}/memory
 -                    GET /api/v1/kb/selection
 -                    GET /api/v1/kb/selection/candidates
 -                    GET /api/v1/kb/selection/sources
@@ -672,6 +678,7 @@ todos.read           GET /api/v1/modules/personal-todos/items
 -                    GET /api/v1/mutes
 -                    GET /api/v1/navigation
 -                    GET /api/v1/navigation/placements
+-                    GET /api/v1/navigation/placements/plan
 -                    GET /api/v1/navigation/placements/usage
 -                    GET /api/v1/ops/{id}
 -                    GET /api/v1/overview/attention-metrics
@@ -1261,6 +1268,7 @@ agents.control       POST /api/v1/interactions/{id}/resolve
 -                    POST /api/v1/machines/{mid}/worktree/delete
 -                    POST /api/v1/machines/{mid}/worktree/prepare
 -                    POST /api/v1/machines/{mid}/worktree/preset
+-                    POST /api/v1/machines/{mid}/worktree/project-groups
 -                    POST /api/v1/machines/{mid}/worktree/remove
 -                    POST /api/v1/machines/{mid}/worktree/rename
 -                    POST /api/v1/machines/{mid}/worktree/source
@@ -1294,6 +1302,8 @@ todos.write          POST /api/v1/modules/personal-todos/items
 -                    POST /api/v1/modules/task-workspace/directions
 -                    POST /api/v1/modules/task-workspace/directions/{id}/end
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/artifacts
+-                    POST /api/v1/modules/task-workspace/okr/directions/{id}/collection/authorize
+-                    POST /api/v1/modules/task-workspace/okr/directions/{id}/collection/run
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles/{cycle_id}/rollover
 -                    POST /api/v1/modules/task-workspace/okr/directions/{id}/guidance
@@ -1382,6 +1392,7 @@ agents.permission_mode POST /api/v1/sessions/{mid}/{sid}/modes
 -                    POST /api/v1/sessions/{mid}/{sid}/question-reads
 agents.control       POST /api/v1/sessions/{mid}/{sid}/queue
 agents.control       POST /api/v1/sessions/{mid}/{sid}/queue/send-now
+-                    POST /api/v1/sessions/{mid}/{sid}/queue/withdraw
 agents.control       POST /api/v1/sessions/{mid}/{sid}/rename
 -                    POST /api/v1/sessions/{mid}/{sid}/restore-model
 -                    POST /api/v1/sessions/{mid}/{sid}/review

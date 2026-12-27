@@ -23,6 +23,9 @@ type AgyMetaDirs [5]os.FileInfo
 
 // Matches reports whether d and previous share identical directory inodes, modes, and ctimes.
 func (d AgyMetaDirs) Matches(previous AgyMetaDirs, fileChangeTime func(os.FileInfo) time.Time) bool {
+	if fileChangeTime == nil {
+		return false
+	}
 	for i, info := range d {
 		old := previous[i]
 		if info == nil || old == nil || !os.SameFile(info, old) || info.Mode() != old.Mode() ||
@@ -54,7 +57,7 @@ func (f AgyMetaFiles) ConversationMissing() bool { return f.conversationMissing 
 
 // Matches reports whether f's probed file matches path and info.
 func (f AgyMetaFiles) Matches(path string, info os.FileInfo, sameFile func(os.FileInfo, os.FileInfo) bool) bool {
-	return f.file != nil && f.path == path && sameFile(f.file, info)
+	return f.file != nil && info != nil && sameFile != nil && f.path == path && sameFile(f.file, info)
 }
 
 // AgyOtherTranscriptPath toggles between compact and full Antigravity transcript paths.
@@ -67,7 +70,9 @@ func AgyOtherTranscriptPath(path, compactPath, fullPath string) string {
 
 // ProbeAgyMetaFiles performs a symlink-safe directory-chain stat probe for fast metadata revalidation.
 func ProbeAgyMetaFiles(dir, conversation, preferred, compactPath, fullPath string, fileChangeTime func(os.FileInfo) time.Time) AgyMetaFiles {
-	if (runtime.GOOS != "darwin" && runtime.GOOS != "linux") || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir ||
+	if fileChangeTime == nil || conversation == "" || conversation == "." || conversation == ".." ||
+		strings.ContainsAny(conversation, "/\\") ||
+		(runtime.GOOS != "darwin" && runtime.GOOS != "linux") || !filepath.IsAbs(dir) || filepath.Clean(dir) != dir ||
 		(preferred != compactPath && preferred != fullPath) {
 		return AgyMetaFiles{}
 	}

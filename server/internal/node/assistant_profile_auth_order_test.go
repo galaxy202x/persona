@@ -29,9 +29,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+cli), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, cli)
 	n := f.n
 	n.home = os.Getenv("HOME")
 	n.dir = filepath.Join(n.home, ".persona")

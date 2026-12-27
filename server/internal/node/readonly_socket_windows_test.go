@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -119,7 +120,7 @@ func TestReadonlyToolSocketKeepsAgentScope(t *testing.T) {
 	n.codices = newCodexRegistry()
 	n.codices.threads[public] = codexSource{thread: thread, home: t.TempDir()}
 	n.codices.byPanePID, n.codices.byPanePIDStart = map[string]int{"w:p1": os.Getpid()}, map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
-	n.panes = map[string]string{"w:p1": public}
+	n.panes = boundPanes(map[string]string{"w:p1": public})
 	ln, err := net.Listen("unix", filepath.Join(readonlySocketTestDir(t), "test.sock"))
 	if err != nil {
 		t.Fatal(err)
@@ -167,7 +168,7 @@ func TestReadonlyToolProcessBindingRejectsSpoofedAndReusedIdentity(t *testing.T)
 	publicA, publicB := "c0de-10000000000000000000000000000001", "c0de-20000000000000000000000000000002"
 	n.codices.threads[publicA], n.codices.threads[publicB] = codexSource{thread: threadA}, codexSource{thread: threadB}
 	n.codices.byPanePID, n.codices.byPanePIDStart = map[string]int{"w:p1": os.Getpid()}, map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
-	n.panes = map[string]string{"w:p1": publicA, "w:p2": publicB}
+	n.panes = boundPanes(map[string]string{"w:p1": publicA, "w:p2": publicB})
 	if got := n.readonlyAgentCaller(os.Getpid(), sockRequest{CodexThreadID: threadA}); got != publicA {
 		t.Fatalf("own session denied: %q", got)
 	}
@@ -273,7 +274,7 @@ func TestReadonlyToolAuthenticatesRealWindowsDescendant(t *testing.T) {
 	n.codices.threads[public] = codexSource{thread: thread}
 	n.codices.byPanePID = map[string]int{"w:p1": os.Getpid()}
 	n.codices.byPanePIDStart = map[string]string{"w:p1": procStartMarkOf(os.Getpid())}
-	n.panes = map[string]string{"w:p1": public}
+	n.panes = boundPanes(map[string]string{"w:p1": public})
 	cmd := exec.CommandContext(t.Context(), filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-Command", "Start-Sleep -Seconds 20")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -329,7 +330,7 @@ func TestWindowsReadonlyClearKeepsFreshLazyThreadBinding(t *testing.T) {
 		t.Fatalf("clear did not create a fresh waiting identity: %+v", reply)
 	}
 	w := n.codexWaitByID(id)
-	if w == nil || w.pane != clearPaneID || w.excluded != sidB {
+	if w == nil || w.Pane() != clearPaneID || w.Excluded() != sidB {
 		t.Fatalf("clear lost its previous-thread exclusion: %+v", w)
 	}
 	if n.attachCodexWait(t.Context(), w, sidB, "stale report") {
@@ -365,7 +366,7 @@ func TestWindowsReadonlyClearKeepsFreshLazyThreadBinding(t *testing.T) {
 	writeThread(t, home, switchedThread, cwd, "")
 	f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", switchedThread, proto.StatusIdle, clearPaneID, "w1:t1", "w1", cwd, "")}, nil))
 	_ = listSessions(t, n)
-	n.lookForCodexThreadsOnce(t.Context(), []*codexWait{w}, true)
+	n.lookForCodexThreadsOnce(t.Context(), []*panes.Wait{w}, true)
 	if got := n.codexAttachedThread(id); got != switchedThread {
 		t.Fatalf("discovery did not replace the waiting identity: %q", got)
 	}

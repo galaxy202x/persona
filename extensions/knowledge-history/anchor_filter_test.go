@@ -452,6 +452,36 @@ func TestAnchorFilterAsymmetricSpansGapsAndWindows(t *testing.T) {
 				}
 				out = append(out, f.Flush()...)
 				gotKept, gotGaps := parseFilterOutput(t, msgs[0].At, out)
+				mineW := max(mineSpan, 0)
+				if mineSpan == 0 {
+					mineW = AnchorSpan
+				}
+				wantSet := make([]bool, n)
+				for k, m := range msgs {
+					if useMine && m.Mine {
+						for j := max(0, k-mineW); j <= min(n-1, k+mineW); j++ {
+							wantSet[j] = true
+						}
+					}
+					if m.Mentioned {
+						for j := max(0, k-mentionSpan); j <= min(n-1, k+mentionSpan); j++ {
+							wantSet[j] = true
+						}
+					}
+					if useKeep && reacted(m) {
+						wantSet[k] = true
+					}
+				}
+				var wantKept []int
+				for k, ok := range wantSet {
+					if ok {
+						wantKept = append(wantKept, k)
+					}
+				}
+				if !slices.Equal(gotKept, wantKept) {
+					t.Fatalf("case %d n=%d useMine=%v useKeep=%v mineSpan=%d mentionSpan=%d resume=%v:\nkept=%v\nwant=%v",
+						i, n, useMine, useKeep, mineSpan, mentionSpan, resume, gotKept, wantKept)
+				}
 				// Every emitted non-omission message must be unique, and gotGaps must be the exact
 				// maximal contiguous omitted intervals partitioning [0..n-1] \ gotKept.
 				keepSet := make([]bool, n)

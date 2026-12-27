@@ -2,7 +2,9 @@ package remoteimage
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -183,7 +185,9 @@ func (c *diskCache) size() int64 {
 // directory, so files removed by hand or another process are not counted twice).
 func (c *diskCache) trim() {
 	files := c.list()
-	slices.SortFunc(files, func(a, b cached) int { return a.used.Compare(b.used) })
+	slices.SortFunc(files, func(a, b cached) int {
+		return cmp.Or(a.used.Compare(b.used), strings.Compare(a.name, b.name))
+	})
 	var total int64
 	for _, f := range files {
 		total += f.size
@@ -208,13 +212,16 @@ const (
 // limiter allows each caller n events per window, as a bucket that refills evenly; callers not seen for a window are
 // forgotten, and tracked caller keys are bounded by limiterMaxBuckets.
 type limiter struct {
-	n      float64
-	window time.Duration
-	now    func() time.Time
+	n          float64
+	window     time.Duration
+	now        func() time.Time
+	sweepAbove int
+	maxBuckets int
 
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	swept   time.Time
+	mu         sync.Mutex
+	buckets    map[string]*bucket
+	swept      time.Time
+	nextExpiry time.Time // conservative lower bound on earliest bucket expiry (min(v.at) + window)
 }
 
 type bucket struct {
@@ -223,7 +230,14 @@ type bucket struct {
 }
 
 func newLimiter(n int, window time.Duration, now func() time.Time) *limiter {
-	return &limiter{n: float64(n), window: window, now: now, buckets: map[string]*bucket{}}
+	return &limiter{
+		n:          float64(n),
+		window:     window,
+		now:        now,
+		sweepAbove: limiterSweepAbove,
+		maxBuckets: limiterMaxBuckets,
+		buckets:    map[string]*bucket{},
+	}
 }
 
 // take spends one of caller's events: false, with how long until the next, when none is left.
@@ -232,37 +246,67 @@ func (l *limiter) take(caller string) (time.Duration, bool) {
 	defer l.mu.Unlock()
 	now := l.now()
 	rate := l.n / l.window.Seconds() // per second
+	sweepAbove := l.sweepAbove
+	if sweepAbove <= 0 {
+		sweepAbove = limiterSweepAbove
+	}
+	maxBuckets := l.maxBuckets
+	if maxBuckets <= 0 {
+		maxBuckets = limiterMaxBuckets
+	}
 	b := l.buckets[caller]
 	if b == nil {
-		if len(l.buckets) > limiterSweepAbove || len(l.buckets) >= limiterMaxBuckets {
-			if !l.swept.IsZero() && now.Before(l.swept) {
+		atCap := len(l.buckets) >= maxBuckets
+		if len(l.buckets) > sweepAbove || atCap {
+			steppedBack := !l.swept.IsZero() && now.Before(l.swept)
+			needSweep := l.swept.IsZero() || now.Sub(l.swept) >= l.window || steppedBack ||
+				(atCap && (l.nextExpiry.IsZero() || now.After(l.nextExpiry)))
+			if needSweep {
 				l.swept = now
-			}
-			if l.swept.IsZero() || now.Sub(l.swept) >= l.window {
-				l.swept = now
+				var minAt time.Time
 				for k, v := range l.buckets {
 					if now.Sub(v.at) > l.window {
 						delete(l.buckets, k)
-					} else if now.Before(v.at) {
+						continue
+					}
+					if now.Before(v.at) {
 						v.at = now
 					}
+					if minAt.IsZero() || v.at.Before(minAt) {
+						minAt = v.at
+					}
+				}
+				if minAt.IsZero() {
+					l.nextExpiry = time.Time{}
+				} else {
+					l.nextExpiry = minAt.Add(l.window)
 				}
 			}
 		}
-		if len(l.buckets) >= limiterMaxBuckets {
+		if len(l.buckets) >= maxBuckets {
 			return max(time.Second, time.Duration(float64(time.Second)/rate)), false
 		}
 		b = &bucket{tokens: l.n, at: now}
 		l.buckets[caller] = b
+		if exp := now.Add(l.window); l.nextExpiry.IsZero() || exp.Before(l.nextExpiry) {
+			l.nextExpiry = exp
+		}
 	}
 	if elapsed := now.Sub(b.at); elapsed > 0 {
 		b.tokens = min(l.n, b.tokens+elapsed.Seconds()*rate)
 		b.at = now
 	} else if elapsed < 0 {
 		b.at = now
+		if exp := now.Add(l.window); l.nextExpiry.IsZero() || exp.Before(l.nextExpiry) {
+			l.nextExpiry = exp
+		}
 	}
 	if b.tokens < 1 {
-		return time.Duration((1 - b.tokens) / rate * float64(time.Second)), false
+		wait := time.Duration(math.Ceil((1 - b.tokens) / rate * float64(time.Second)))
+		if wait <= 0 {
+			wait = time.Nanosecond
+		}
+		return wait, false
 	}
 	b.tokens--
 	return 0, true

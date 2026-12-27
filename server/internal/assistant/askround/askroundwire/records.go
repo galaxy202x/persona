@@ -18,6 +18,21 @@ type AskLater struct {
 	SpokeAt time.Time `json:"spoke_at,omitzero"`
 }
 
+// AskRecheck is the last source check reported by the asking conversation.
+// Neither outcome is a decision or permission to act.
+type AskRecheck struct {
+	At      time.Time      `json:"at"`
+	Outcome RecheckOutcome `json:"outcome"`
+	Basis   string         `json:"basis"`
+}
+
+type RecheckOutcome string
+
+const (
+	RecheckValid   RecheckOutcome = "valid"
+	RecheckUnknown RecheckOutcome = "unknown"
+)
+
 // AskTodo is the record of a question that became a to-do.
 type AskTodo struct {
 	TodoID      wireids.TodoID    `json:"todo_id"`
@@ -28,6 +43,7 @@ type AskTodo struct {
 	Questions       []string         `json:"questions"`
 	QuestionDetails []proto.Question `json:"question_details,omitempty"`
 	AskedAt         time.Time        `json:"asked_at"`
+	Recheck         *AskRecheck      `json:"recheck,omitempty"`
 	// ClaimedAt is when the owner's call was claimed for the conversation and is being sent; AnsweredAt when it went,
 	// DroppedAt when closing the to-do without one was told: each is told once. Zero until then.
 	ClaimedAt  time.Time              `json:"claimed_at,omitzero"`

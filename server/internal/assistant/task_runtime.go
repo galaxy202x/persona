@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -396,7 +397,7 @@ func (s *Service) keepTodoStageWithClaimLocked(ctx context.Context, id string, s
 	if store := s.store(); store != nil {
 		err := s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { // the gate of task supervision's writes (putStages)
 			if claim == nil {
-				return store.PutSetting(ctx, reportStagesKey, next)
+				return records.SaveStage(ctx, store, id, next, nil)
 			}
 			return putPRStatusClaim(ctx, store, *claim, next)
 		})

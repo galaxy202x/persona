@@ -573,10 +573,17 @@ func executeRollback(ctx context.Context, p rollbackPayload, h RollbackHooks) (s
 		}
 		edit, err := h.layout.PrepareRestore(ctx, p.BeforeRaw)
 		if err != nil {
+			if errors.Is(err, uiplacementshttp.ErrLayoutChanged) {
+				return "", ErrRollbackConflict
+			}
 			return "", err
 		}
 		if p.TargetKind == rollbackTargetLayout {
-			return edit.Apply(ctx)
+			text, err := edit.Apply(ctx)
+			if errors.Is(err, uiplacementshttp.ErrLayoutChanged) {
+				return "", ErrRollbackConflict
+			}
+			return text, err
 		}
 		if h.restoreSettings == nil || p.TrustChange && h.trustMu == nil {
 			return "", ErrRollbackUnavailable

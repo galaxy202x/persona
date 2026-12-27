@@ -9,8 +9,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
 )
@@ -98,6 +100,27 @@ func TestAssetLimitIsEnforcedBeforeBridgeCall(t *testing.T) {
 	}
 	if after := calls.Load(); after != before {
 		t.Fatalf("bridge calls = %d after oversized asset, want no request", after-before)
+	}
+}
+
+func TestCalendarEntriesSendsTheSpanAndDecodesEntries(t *testing.T) {
+	from := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	client, _ := newTestBridge(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var in struct{ From, To time.Time }
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil || r.URL.Path != pathCalendar || !in.From.Equal(from) || !in.To.Equal(from.Add(time.Hour)) {
+			writeBridgeError(w, http.StatusBadRequest, "invalid_params", r.URL.Path)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"entries":[{"kind":"events","id":"e1","title":"Sync","at":"2026-12-01T09:00:00Z","end_at":"2026-12-01T09:30:00Z"},{"kind":"meetings","id":"m1","title":"Call","at":"2026-12-01T09:01:00Z","folded":true}]}`))
+	}))
+	got, err := client.CalendarEntries(context.Background(), from, from.Add(time.Hour))
+	want := []CalendarEntry{
+		{Kind: "events", ID: "e1", Title: "Sync", At: from, EndAt: from.Add(30 * time.Minute)},
+		{Kind: "meetings", ID: "m1", Title: "Call", At: from.Add(time.Minute), Folded: true},
+	}
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("CalendarEntries = %+v, %v; want %+v", got, err, want)
 	}
 }
 

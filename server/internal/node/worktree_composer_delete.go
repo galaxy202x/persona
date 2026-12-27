@@ -116,9 +116,15 @@ func (n *Node) worktreeDelete(ctx context.Context, kind, id string, raw json.Raw
 			ws.HarvestWorktreeTargetCache(ctx, w.Path)
 			removedCommonDir, _, _ = localws.ResolveWorktreeGitInfo(ctx, w.Path)
 			seeded := localws.PrepareSeededWorktreeRemoval(w.Path)
-			clearSeeded = func() bool { return localws.RemoveSeededPaths(seeded) }
+			clearSeeded = func() bool {
+				if len(seeded) == 0 || o.ReconcileDeletion(ctx, w).State != proto.WorktreeDeleteResultStatePresent {
+					return false
+				}
+				latest, err := localws.InspectWorktreeDeletion(ctx, w.Path, orcahost.FolderWorkspace(w))
+				return err == nil && current.SameCheckout(latest) && localws.RemoveSeededPaths(seeded)
+			}
 		}
-		result, err := o.DeleteWorkspace(ctx, id, folder, in.DeleteBranch, in.Force, clearSeeded)
+		result, err := o.DeleteWorkspace(ctx, w, folder, in.DeleteBranch, in.Force, clearSeeded)
 		if err != nil {
 			return nil, err
 		}

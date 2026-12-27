@@ -1,0 +1,964 @@
+{
+  "name": "InboxReconcileU1",
+  "spec": "InboxReconcileU1.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "TypeOK",
+    "GroupSafe",
+    "GuardResultSafe",
+    "GuardStateSafe",
+    "FilingSafe",
+    "SendSettleSafe",
+    "OwnershipSafe",
+    "HandoffSafe",
+    "CursorHoldsSafe",
+    "CursorAliasSafe",
+    "BookSafe",
+    "RowsSafe",
+    "ReviewSafe"
+  ],
+  "required_actions": [
+    "EvalGroupRead",
+    "EvalGroupReplied",
+    "EvalFollowClear",
+    "EvalSuggestionClear",
+    "EvalSelfReply",
+    "GuardDoneAllow",
+    "GuardDoneRefuse",
+    "GuardAlreadyDone",
+    "GuardUndoAllowWithID",
+    "GuardUndoAllowNoID",
+    "GuardUndoRefuse",
+    "GuardAlreadyOpen",
+    "GuardNewMessage",
+    "GuardUserClose",
+    "EvalFilingMatch",
+    "EvalFilingDoneBy",
+    "EvalFilingResult",
+    "EvalLatestDone",
+    "EvalDecode",
+    "EvalSendFact",
+    "EvalSendPoll",
+    "EvalOwnership",
+    "EvalHandoff",
+    "EvalHolds",
+    "EvalCanAlias",
+    "ApplyCursorAlias",
+    "BookBegin",
+    "BookSettle",
+    "BookSaveOK",
+    "BookSaveFail",
+    "BookConcurrentMove",
+    "BookSaveFailConcurrent",
+    "BookConcurrentSaveOK",
+    "BookNewBegin",
+    "BookNewSaveFail",
+    "BookRoundRetake",
+    "PutRowsRollback",
+    "PutReview"
+  ],
+  "probes": [
+    {
+      "name": "GroupReadOwn",
+      "cfg": "cfg/probe_GroupReadOwn.cfg",
+      "invariant": "ProbeGroupReadOwn",
+      "target": {
+        "component": "group",
+        "groupKind": "read",
+        "groupCase": "own_action",
+        "readAction": "record_only"
+      }
+    },
+    {
+      "name": "GroupReadFileFYI",
+      "cfg": "cfg/probe_GroupReadFileFYI.cfg",
+      "invariant": "ProbeGroupReadFileFYI",
+      "target": {
+        "component": "group",
+        "groupKind": "read",
+        "groupCase": "fyi_with_conv",
+        "readAction": "file"
+      }
+    },
+    {
+      "name": "GroupReadWakeAction",
+      "cfg": "cfg/probe_GroupReadWakeAction.cfg",
+      "invariant": "ProbeGroupReadWakeAction",
+      "target": {
+        "component": "group",
+        "groupKind": "read",
+        "groupCase": "action_with_conv_twin",
+        "readAction": "wake"
+      }
+    },
+    {
+      "name": "GroupRepliedReplaceable",
+      "cfg": "cfg/probe_GroupRepliedReplaceable.cfg",
+      "invariant": "ProbeGroupRepliedReplaceable",
+      "target": {
+        "component": "group",
+        "groupKind": "replied",
+        "groupCase": "replaceable_reply_done",
+        "repliedClear": true,
+        "repliedFollow": true,
+        "repliedWaiting": true,
+        "repliedKeep": false,
+        "repliedDisarm": false
+      }
+    },
+    {
+      "name": "GroupRepliedNonReplaceableAgent",
+      "cfg": "cfg/probe_GroupRepliedNonReplaceableAgent.cfg",
+      "invariant": "ProbeGroupRepliedNonReplaceableAgent",
+      "target": {
+        "component": "group",
+        "groupKind": "replied",
+        "groupCase": "non_replaceable_agent",
+        "repliedClear": false,
+        "repliedFollow": false,
+        "repliedWaiting": false,
+        "repliedKeep": true,
+        "repliedDisarm": true
+      }
+    },
+    {
+      "name": "GroupFollowClears",
+      "cfg": "cfg/probe_GroupFollowClears.cfg",
+      "invariant": "ProbeGroupFollowClears",
+      "target": {
+        "component": "group",
+        "groupKind": "follow",
+        "groupCase": "conclusion_done_clears",
+        "followClear": true
+      }
+    },
+    {
+      "name": "GroupSuggestionHandbackKept",
+      "cfg": "cfg/probe_GroupSuggestionHandbackKept.cfg",
+      "invariant": "ProbeGroupSuggestionHandbackKept",
+      "target": {
+        "component": "group",
+        "groupKind": "suggest",
+        "groupCase": "conclusion_handback_kept",
+        "suggestClear": false
+      }
+    },
+    {
+      "name": "GroupSelfReplyChain",
+      "cfg": "cfg/probe_GroupSelfReplyChain.cfg",
+      "invariant": "ProbeGroupSelfReplyChain",
+      "target": {
+        "component": "group",
+        "groupKind": "selfreply",
+        "groupCase": "chain_match",
+        "selfReply": true
+      }
+    },
+    {
+      "name": "GuardDoneAllowed",
+      "cfg": "cfg/probe_GuardDoneAllowed.cfg",
+      "invariant": "ProbeGuardDoneAllowed",
+      "target": {
+        "component": "guard",
+        "guardKind": "done",
+        "guardCase": "done_allow",
+        "guardResult": "allow",
+        "guardOpen": false,
+        "guardDoneBy": "manager",
+        "guardReconcileID": "r1"
+      }
+    },
+    {
+      "name": "GuardAlreadyDone",
+      "cfg": "cfg/probe_GuardAlreadyDone.cfg",
+      "invariant": "ProbeGuardAlreadyDone",
+      "target": {
+        "component": "guard",
+        "guardKind": "done",
+        "guardCase": "already_done",
+        "guardResult": "already_done",
+        "guardOpen": false,
+        "guardDoneBy": "manager",
+        "guardReconcileID": "r1"
+      }
+    },
+    {
+      "name": "GuardUndoReopened",
+      "cfg": "cfg/probe_GuardUndoReopened.cfg",
+      "invariant": "ProbeGuardUndoReopened",
+      "target": {
+        "component": "guard",
+        "guardKind": "undo",
+        "guardCase": "undo_allow_with_id",
+        "guardResult": "allow",
+        "guardOpen": true,
+        "guardDoneBy": "none",
+        "guardReconcileID": "none",
+        "guardPrevDoneBy": "manager",
+        "guardPrevReconcileID": "r1"
+      }
+    },
+    {
+      "name": "GuardUserClosed",
+      "cfg": "cfg/probe_GuardUserClosed.cfg",
+      "invariant": "ProbeGuardUserClosed",
+      "target": {
+        "component": "guard",
+        "guardKind": "done",
+        "guardCase": "user_close",
+        "guardResult": "allow",
+        "guardOpen": false,
+        "guardDoneBy": "user",
+        "guardReconcileID": "none"
+      }
+    },
+    {
+      "name": "GuardNewMessageBumped",
+      "cfg": "cfg/probe_GuardNewMessageBumped.cfg",
+      "invariant": "ProbeGuardNewMessageBumped",
+      "target": {
+        "component": "guard",
+        "guardKind": "newmsg",
+        "guardCase": "new_message",
+        "guardResult": "none",
+        "guardVersion": 2,
+        "guardPrevVersion": 1
+      }
+    },
+    {
+      "name": "GuardUndoMismatchRefused",
+      "cfg": "cfg/probe_GuardUndoMismatchRefused.cfg",
+      "invariant": "ProbeGuardUndoMismatchRefused",
+      "target": {
+        "component": "guard",
+        "guardKind": "undo",
+        "guardCase": "reconcile_mismatch",
+        "guardResult": "reconcile_mismatch"
+      }
+    },
+    {
+      "name": "FilingMatchOpen",
+      "cfg": "cfg/probe_FilingMatchOpen.cfg",
+      "invariant": "ProbeFilingMatchOpen",
+      "target": {
+        "component": "filing",
+        "filingKind": "match",
+        "filingCase": "all_filters_match",
+        "filingMatch": true
+      }
+    },
+    {
+      "name": "FilingMatchClosedNo",
+      "cfg": "cfg/probe_FilingMatchClosedNo.cfg",
+      "invariant": "ProbeFilingMatchClosedNo",
+      "target": {
+        "component": "filing",
+        "filingKind": "match",
+        "filingCase": "closed_all_filters",
+        "filingMatch": false
+      }
+    },
+    {
+      "name": "FilingDoneByDismiss",
+      "cfg": "cfg/probe_FilingDoneByDismiss.cfg",
+      "invariant": "ProbeFilingDoneByDismiss",
+      "target": {
+        "component": "filing",
+        "filingKind": "doneby",
+        "filingCase": "action_dismiss",
+        "filingDoneBy": "dismissed"
+      }
+    },
+    {
+      "name": "FilingDoneChangedUndo",
+      "cfg": "cfg/probe_FilingDoneChangedUndo.cfg",
+      "invariant": "ProbeFilingDoneChangedUndo",
+      "target": {
+        "component": "filing",
+        "filingKind": "result",
+        "filingCase": "done_changed_url_undo",
+        "filingResultAction": "done",
+        "filingChanged": true,
+        "filingHasUndo": true,
+        "filingDone": true,
+        "filingEvidence": "url"
+      }
+    },
+    {
+      "name": "FilingUndoNoUndo",
+      "cfg": "cfg/probe_FilingUndoNoUndo.cfg",
+      "invariant": "ProbeFilingUndoNoUndo",
+      "target": {
+        "component": "filing",
+        "filingKind": "result",
+        "filingCase": "undo_changed",
+        "filingResultAction": "undo",
+        "filingChanged": true,
+        "filingHasUndo": false,
+        "filingDone": false,
+        "filingEvidence": "none"
+      }
+    },
+    {
+      "name": "FilingLatestMismatch",
+      "cfg": "cfg/probe_FilingLatestMismatch.cfg",
+      "invariant": "ProbeFilingLatestMismatch",
+      "target": {
+        "component": "filing",
+        "filingKind": "latest",
+        "filingCase": "latest_mismatch",
+        "filingLatestMatches": false
+      }
+    },
+    {
+      "name": "FilingDecodeRejectsReopenFilter",
+      "cfg": "cfg/probe_FilingDecodeRejectsReopenFilter.cfg",
+      "invariant": "ProbeFilingDecodeRejectsReopenFilter",
+      "target": {
+        "component": "filing",
+        "filingKind": "decode",
+        "filingCase": "decode_filter_reopen",
+        "filingDecodeOK": false
+      }
+    },
+    {
+      "name": "SendFactAdvance",
+      "cfg": "cfg/probe_SendFactAdvance.cfg",
+      "invariant": "ProbeSendFactAdvance",
+      "target": {
+        "component": "send",
+        "sendKind": "fact",
+        "sendCase": "fact_advance_ok",
+        "sendClear": true,
+        "sendAdvance": true,
+        "sendFollow": true,
+        "sendKeep": false,
+        "sendDisarm": false,
+        "sendAnnotate": true
+      }
+    },
+    {
+      "name": "SendFactNewerInbound",
+      "cfg": "cfg/probe_SendFactNewerInbound.cfg",
+      "invariant": "ProbeSendFactNewerInbound",
+      "target": {
+        "component": "send",
+        "sendKind": "fact",
+        "sendCase": "fact_clear_newer_inbound",
+        "sendClear": true,
+        "sendAdvance": false,
+        "sendFollow": false,
+        "sendAnnotate": true
+      }
+    },
+    {
+      "name": "SendFactBotAnnotate",
+      "cfg": "cfg/probe_SendFactBotAnnotate.cfg",
+      "invariant": "ProbeSendFactBotAnnotate",
+      "target": {
+        "component": "send",
+        "sendKind": "fact",
+        "sendCase": "fact_annotate_bot_identity",
+        "sendClear": false,
+        "sendAdvance": false,
+        "sendAnnotate": true
+      }
+    },
+    {
+      "name": "SendPollReplaceableAgent",
+      "cfg": "cfg/probe_SendPollReplaceableAgent.cfg",
+      "invariant": "ProbeSendPollReplaceableAgent",
+      "target": {
+        "component": "send",
+        "sendKind": "poll",
+        "sendCase": "poll_replaceable_agent",
+        "sendClear": true,
+        "sendAdvance": false,
+        "sendFollow": true,
+        "sendKeep": true,
+        "sendDisarm": false,
+        "sendAnnotate": true
+      }
+    },
+    {
+      "name": "SendPollNonReplaceableDisarm",
+      "cfg": "cfg/probe_SendPollNonReplaceableDisarm.cfg",
+      "invariant": "ProbeSendPollNonReplaceableDisarm",
+      "target": {
+        "component": "send",
+        "sendKind": "poll",
+        "sendCase": "poll_non_replaceable",
+        "sendClear": false,
+        "sendAdvance": false,
+        "sendFollow": false,
+        "sendKeep": true,
+        "sendDisarm": true,
+        "sendAnnotate": true
+      }
+    },
+    {
+      "name": "OwnershipOpenLooking",
+      "cfg": "cfg/probe_OwnershipOpenLooking.cfg",
+      "invariant": "ProbeOwnershipOpenLooking",
+      "target": {
+        "component": "ownership",
+        "ownCase": "open_agent_looking",
+        "ownOpen": true,
+        "ownLooking": true,
+        "ownFailed": false,
+        "ownPending": false,
+        "ownDetached": false
+      }
+    },
+    {
+      "name": "OwnershipPendingHandoff",
+      "cfg": "cfg/probe_OwnershipPendingHandoff.cfg",
+      "invariant": "ProbeOwnershipPendingHandoff",
+      "target": {
+        "component": "ownership",
+        "ownCase": "open_pending_handoff",
+        "ownOpen": false,
+        "ownLooking": false,
+        "ownFailed": false,
+        "ownPending": true,
+        "ownDetached": false
+      }
+    },
+    {
+      "name": "OwnershipResolvedDetached",
+      "cfg": "cfg/probe_OwnershipResolvedDetached.cfg",
+      "invariant": "ProbeOwnershipResolvedDetached",
+      "target": {
+        "component": "ownership",
+        "ownCase": "resolved_handoff_detached",
+        "ownOpen": false,
+        "ownPending": false,
+        "ownDetached": true
+      }
+    },
+    {
+      "name": "OwnershipClosedPendingDetached",
+      "cfg": "cfg/probe_OwnershipClosedPendingDetached.cfg",
+      "invariant": "ProbeOwnershipClosedPendingDetached",
+      "target": {
+        "component": "ownership",
+        "ownCase": "closed_pending_handoff_detached",
+        "ownOpen": false,
+        "ownPending": false,
+        "ownDetached": true
+      }
+    },
+    {
+      "name": "HandoffSendOK",
+      "cfg": "cfg/probe_HandoffSendOK.cfg",
+      "invariant": "ProbeHandoffSendOK",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "send_ok",
+        "handoffSend": true,
+        "handoffReason": "none"
+      }
+    },
+    {
+      "name": "HandoffArchived",
+      "cfg": "cfg/probe_HandoffArchived.cfg",
+      "invariant": "ProbeHandoffArchived",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "archived",
+        "handoffSend": false,
+        "handoffReason": "archived"
+      }
+    },
+    {
+      "name": "HandoffStopped",
+      "cfg": "cfg/probe_HandoffStopped.cfg",
+      "invariant": "ProbeHandoffStopped",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "stopped",
+        "handoffSend": false,
+        "handoffReason": "stopped"
+      }
+    },
+    {
+      "name": "HandoffReadOnly",
+      "cfg": "cfg/probe_HandoffReadOnly.cfg",
+      "invariant": "ProbeHandoffReadOnly",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "read_only",
+        "handoffSend": false,
+        "handoffReason": "read_only"
+      }
+    },
+    {
+      "name": "HandoffGuestMissing",
+      "cfg": "cfg/probe_HandoffGuestMissing.cfg",
+      "invariant": "ProbeHandoffGuestMissing",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "guest",
+        "handoffSend": false,
+        "handoffReason": "missing"
+      }
+    },
+    {
+      "name": "HandoffOfflineResumable",
+      "cfg": "cfg/probe_HandoffOfflineResumable.cfg",
+      "invariant": "ProbeHandoffOfflineResumable",
+      "target": {
+        "component": "handoff",
+        "handoffCase": "offline_resumable_ok",
+        "handoffSend": true,
+        "handoffReason": "none"
+      }
+    },
+    {
+      "name": "CursorHoldsEqual",
+      "cfg": "cfg/probe_CursorHoldsEqual.cfg",
+      "invariant": "ProbeCursorHoldsEqual",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "holds",
+        "cursorCase": "equal",
+        "holdsLast": true
+      }
+    },
+    {
+      "name": "CursorHoldsAlias",
+      "cfg": "cfg/probe_CursorHoldsAlias.cfg",
+      "invariant": "ProbeCursorHoldsAlias",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "holds",
+        "cursorCase": "alias_match",
+        "holdsLast": true
+      }
+    },
+    {
+      "name": "CursorHoldsMismatch",
+      "cfg": "cfg/probe_CursorHoldsMismatch.cfg",
+      "invariant": "ProbeCursorHoldsMismatch",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "holds",
+        "cursorCase": "mismatch",
+        "holdsLast": false
+      }
+    },
+    {
+      "name": "CursorAliasAccepted",
+      "cfg": "cfg/probe_CursorAliasAccepted.cfg",
+      "invariant": "ProbeCursorAliasAccepted",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "alias",
+        "cursorCase": "valid_same_time",
+        "canAlias": true
+      }
+    },
+    {
+      "name": "CursorAliasRefusedScoped",
+      "cfg": "cfg/probe_CursorAliasRefusedScoped.cfg",
+      "invariant": "ProbeCursorAliasRefusedScoped",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "alias",
+        "cursorCase": "scoped",
+        "canAlias": false
+      }
+    },
+    {
+      "name": "CursorAliasApplied",
+      "cfg": "cfg/probe_CursorAliasApplied.cfg",
+      "invariant": "ProbeCursorAliasApplied",
+      "target": {
+        "component": "cursor",
+        "cursorKind": "apply",
+        "cursorCase": "applied",
+        "curLast": "new",
+        "curAlias": "legacy",
+        "curThingLast": "new",
+        "curAdvanced": true,
+        "holdsLast": false,
+        "canAlias": true
+      }
+    },
+    {
+      "name": "BookSaved",
+      "cfg": "cfg/probe_BookSaved.cfg",
+      "invariant": "ProbeBookSaved",
+      "target": {
+        "component": "book",
+        "bookPhase": "saved",
+        "bookMem": "changed",
+        "bookDB": "changed",
+        "bookGen": 1,
+        "bookWriteGen": 1
+      }
+    },
+    {
+      "name": "BookRestored",
+      "cfg": "cfg/probe_BookRestored.cfg",
+      "invariant": "ProbeBookRestored",
+      "target": {
+        "component": "book",
+        "bookPhase": "restored",
+        "bookMem": "prev",
+        "bookDB": "prev",
+        "bookGen": 1,
+        "bookWriteGen": 1,
+        "bookHeld": true,
+        "bookUndone": true,
+        "bookConcurrent": false
+      }
+    },
+    {
+      "name": "BookUnpublished",
+      "cfg": "cfg/probe_BookUnpublished.cfg",
+      "invariant": "ProbeBookUnpublished",
+      "target": {
+        "component": "book",
+        "bookPhase": "unpublished",
+        "bookMem": "none",
+        "bookDB": "none",
+        "bookCreated": true,
+        "bookUndone": true,
+        "bookGen": 1,
+        "bookWriteGen": 1
+      }
+    },
+    {
+      "name": "BookConcurrentWins",
+      "cfg": "cfg/probe_BookConcurrentWins.cfg",
+      "invariant": "ProbeBookConcurrentWins",
+      "target": {
+        "component": "book",
+        "bookPhase": "concurrent",
+        "bookMem": "concurrent",
+        "bookDB": "prev",
+        "bookConcurrent": true,
+        "bookGen": 2,
+        "bookWriteGen": 1,
+        "bookUndone": false
+      }
+    },
+    {
+      "name": "BookRoundRetaken",
+      "cfg": "cfg/probe_BookRoundRetaken.cfg",
+      "invariant": "ProbeBookRoundRetaken",
+      "target": {
+        "component": "book",
+        "bookPhase": "round_retaken",
+        "bookMem": "changed",
+        "bookDB": "prev",
+        "bookGen": 1,
+        "bookWriteGen": 1,
+        "bookConcurrent": false
+      }
+    },
+    {
+      "name": "RowsBatchOK",
+      "cfg": "cfg/probe_RowsBatchOK.cfg",
+      "invariant": "ProbeRowsBatchOK",
+      "target": {
+        "component": "rows",
+        "rowsKind": "result",
+        "rowsCase": "batch_ok",
+        "rowsStore": "batch",
+        "rowsRollback": true,
+        "rowsN": 2,
+        "rowsNewInDB": 2,
+        "rowsFailed": 0,
+        "rowsRestored": 0,
+        "rowsOutcome": "ok",
+        "rowsDowngraded": false
+      }
+    },
+    {
+      "name": "RowsBatchFail",
+      "cfg": "cfg/probe_RowsBatchFail.cfg",
+      "invariant": "ProbeRowsBatchFail",
+      "target": {
+        "component": "rows",
+        "rowsKind": "result",
+        "rowsCase": "batch_fail",
+        "rowsStore": "batch",
+        "rowsRollback": true,
+        "rowsN": 2,
+        "rowsNewInDB": 0,
+        "rowsFailed": 2,
+        "rowsRestored": 0,
+        "rowsOutcome": "failed",
+        "rowsDowngraded": false
+      }
+    },
+    {
+      "name": "RowsSingleFailRestored",
+      "cfg": "cfg/probe_RowsSingleFailRestored.cfg",
+      "invariant": "ProbeRowsSingleFailRestored",
+      "target": {
+        "component": "rows",
+        "rowsKind": "result",
+        "rowsCase": "single_fail_at_2",
+        "rowsStore": "single",
+        "rowsRollback": true,
+        "rowsN": 3,
+        "rowsFailAt": 2,
+        "rowsNewInDB": 0,
+        "rowsRestored": 2,
+        "rowsFailed": 3,
+        "rowsOutcome": "failed",
+        "rowsWroteAfterFail": false
+      }
+    },
+    {
+      "name": "RowsPostFail",
+      "cfg": "cfg/probe_RowsPostFail.cfg",
+      "invariant": "ProbeRowsPostFail",
+      "target": {
+        "component": "rows",
+        "rowsKind": "result",
+        "rowsCase": "post_fail",
+        "rowsStore": "post",
+        "rowsRollback": true,
+        "rowsN": 1,
+        "rowsNewInDB": 0,
+        "rowsFailed": 1,
+        "rowsRestored": 0,
+        "rowsOutcome": "failed"
+      }
+    },
+    {
+      "name": "ReviewSaved",
+      "cfg": "cfg/probe_ReviewSaved.cfg",
+      "invariant": "ProbeReviewSaved",
+      "target": {
+        "component": "review",
+        "reviewKind": "result",
+        "reviewCase": "save_ok",
+        "reviewBefore": "b0",
+        "reviewStore": "b0",
+        "reviewFailed": false,
+        "reviewSuperseded": false,
+        "reviewOutcome": "saved"
+      }
+    },
+    {
+      "name": "ReviewConflict",
+      "cfg": "cfg/probe_ReviewConflict.cfg",
+      "invariant": "ProbeReviewConflict",
+      "target": {
+        "component": "review",
+        "reviewKind": "result",
+        "reviewCase": "conflict",
+        "reviewBefore": "b1",
+        "reviewStore": "b1",
+        "reviewFailed": true,
+        "reviewSuperseded": true,
+        "reviewOutcome": "failed"
+      }
+    },
+    {
+      "name": "ReviewError",
+      "cfg": "cfg/probe_ReviewError.cfg",
+      "invariant": "ProbeReviewError",
+      "target": {
+        "component": "review",
+        "reviewKind": "result",
+        "reviewCase": "db_error",
+        "reviewBefore": "b0",
+        "reviewStore": "b1",
+        "reviewFailed": true,
+        "reviewSuperseded": false,
+        "reviewOutcome": "failed"
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_group_read_wrong",
+      "old": "  /\\ GroupSet(\"read\", c, GroupReadResult(c), \\* read action result",
+      "new": "  /\\ GroupSet(\"read\", c, \"wake\", \\* read action result",
+      "target": "GroupSafe"
+    },
+    {
+      "id": "M2_group_replied_clears_nonreplaceable",
+      "old": "              GroupRepliedClear(c), GroupRepliedClear(c), \\* replied clears suggestion",
+      "new": "              TRUE, TRUE, \\* replied clears suggestion",
+      "target": "GroupSafe"
+    },
+    {
+      "id": "M3_group_follow_always_clears",
+      "old": "              FollowClearSpec(c), FALSE, FALSE) \\* follow clear rule",
+      "new": "              TRUE, FALSE, FALSE) \\* follow clear rule",
+      "target": "GroupSafe"
+    },
+    {
+      "id": "M4_group_selfreply_always",
+      "old": "              FALSE, FALSE, SelfReplySpec(c)) \\* self reply detection",
+      "new": "              FALSE, FALSE, TRUE) \\* self reply detection",
+      "target": "GroupSafe"
+    },
+    {
+      "id": "M5_guard_refuse_result_allow",
+      "old": "  /\\ GuardSet(\"done\", c, GuardDoneRefuseResult(c), \\* done refusal result",
+      "new": "  /\\ GuardSet(\"done\", c, \"allow\", \\* done refusal result",
+      "target": "GuardResultSafe"
+    },
+    {
+      "id": "M6_guard_user_close_keeps_open",
+      "old": "              FALSE, \"user\", \"none\", guardVersion) \\* user closure clears open",
+      "new": "              guardOpen, \"user\", \"none\", guardVersion) \\* user closure clears open",
+      "target": "GuardStateSafe"
+    },
+    {
+      "id": "M7_guard_newmsg_no_bump",
+      "old": "              guardOpen, guardDoneBy, guardReconcileID, 2) \\* new message bumps version",
+      "new": "              guardOpen, guardDoneBy, guardReconcileID, guardVersion) \\* new message bumps version",
+      "target": "GuardStateSafe"
+    },
+    {
+      "id": "M8_filing_match_always",
+      "old": "  /\\ FilingSet(\"match\", c, FilingMatchSpec(c), \\* bulk filter match",
+      "new": "  /\\ FilingSet(\"match\", c, TRUE, \\* bulk filter match",
+      "target": "FilingSafe"
+    },
+    {
+      "id": "M9_filing_doneby_user",
+      "old": "  /\\ FilingSet(\"doneby\", c, FALSE, FilingDoneBySpec(c), \\* bulk action done_by",
+      "new": "  /\\ FilingSet(\"doneby\", c, FALSE, \"user\", \\* bulk action done_by",
+      "target": "FilingSafe"
+    },
+    {
+      "id": "M10_filing_result_always_undo",
+      "old": "               FilingResultUndoSpec(c), FilingResultDoneSpec(c), \\* changed done result carries undo handle",
+      "new": "               TRUE, FilingResultDoneSpec(c), \\* changed done result carries undo handle",
+      "target": "FilingSafe"
+    },
+    {
+      "id": "M11_filing_decode_always_ok",
+      "old": "               FALSE, FALSE, FALSE, \"none\", FALSE, FilingDecodeSpec(c)) \\* decode validation",
+      "new": "               FALSE, FALSE, FALSE, \"none\", FALSE, TRUE) \\* decode validation",
+      "target": "FilingSafe"
+    },
+    {
+      "id": "M12_send_fact_always_advances",
+      "old": "             SendClearSpec(c), SendAdvanceSpec(c), SendFollowSpec(c), \\* send fact decision",
+      "new": "             SendClearSpec(c), TRUE, SendFollowSpec(c), \\* send fact decision",
+      "target": "SendSettleSafe"
+    },
+    {
+      "id": "M13_send_disarm_always",
+      "old": "SendDisarmSpec(c) == c \\in SendDisarmCases \\* disarm only non-replaceable poll",
+      "new": "SendDisarmSpec(c) == TRUE \\* disarm only non-replaceable poll",
+      "target": "SendSettleSafe"
+    },
+    {
+      "id": "M14_ownership_looking_dropped",
+      "old": "  /\\ OwnershipSet(c, OwnOpenSpec(c), OwnLookingSpec(c), \\* ownership classification",
+      "new": "  /\\ OwnershipSet(c, OwnOpenSpec(c), FALSE, \\* ownership classification",
+      "target": "OwnershipSafe"
+    },
+    {
+      "id": "M15_ownership_pending_dropped",
+      "old": "                  OwnFailedSpec(c), OwnPendingSpec(c), OwnDetachedSpec(c)) \\* pending handoff and detached",
+      "new": "                  OwnFailedSpec(c), FALSE, OwnDetachedSpec(c)) \\* pending handoff and detached",
+      "target": "OwnershipSafe"
+    },
+    {
+      "id": "M16_handoff_send_always",
+      "old": "  /\\ HandoffSet(c, HandoffSendSpec(c), HandoffReasonSpec(c)) \\* handoff destination gate",
+      "new": "  /\\ HandoffSet(c, TRUE, HandoffReasonSpec(c)) \\* handoff destination gate",
+      "target": "HandoffSafe"
+    },
+    {
+      "id": "M17_handoff_reason_archived",
+      "old": "  /\\ HandoffSet(c, HandoffSendSpec(c), HandoffReasonSpec(c)) \\* handoff destination gate",
+      "new": "  /\\ HandoffSet(c, HandoffSendSpec(c), \"archived\") \\* handoff destination gate",
+      "target": "HandoffSafe"
+    },
+    {
+      "id": "M18_cursor_holds_always_false",
+      "old": "               FALSE, FALSE, FALSE, FALSE, HoldsSpec(c), FALSE) \\* HoldsLast result",
+      "new": "               FALSE, FALSE, FALSE, FALSE, FALSE, FALSE) \\* HoldsLast result",
+      "target": "CursorHoldsSafe"
+    },
+    {
+      "id": "M19_cursor_alias_always_true",
+      "old": "               AliasDoneSpec(c), FALSE, FALSE, AliasCanSpec(c)) \\* CanAliasLast result",
+      "new": "               AliasDoneSpec(c), FALSE, FALSE, TRUE) \\* CanAliasLast result",
+      "target": "CursorAliasSafe"
+    },
+    {
+      "id": "M20_cursor_alias_rewinds_tick",
+      "old": "               curAtTick, curUpdatedTick, curScoped, curMerged, curDone, \\* alias keeps timestamp order",
+      "new": "               2, curUpdatedTick, curScoped, curMerged, curDone, \\* alias keeps timestamp order",
+      "target": "CursorAliasSafe"
+    },
+    {
+      "id": "M21_book_restore_ignores_concurrent",
+      "old": "  /\\ ~bookConcurrent /\\ ~bookCreated \\* restore requires holds",
+      "new": "  /\\ ~bookCreated \\* restore requires holds",
+      "target": "BookSafe"
+    },
+    {
+      "id": "M22_book_new_fail_keeps_mem",
+      "old": "  /\\ BookSet(\"unpublished\", \"none\", \"none\", bookGen, bookWriteGen, \\* created item unpublish",
+      "new": "  /\\ BookSet(\"unpublished\", \"changed\", \"none\", bookGen, bookWriteGen, \\* created item unpublish",
+      "target": "BookSafe"
+    },
+    {
+      "id": "M23_rows_skip_restore",
+      "old": "             RowsFailAtSpec(c), RowsNewDBSpec(c), RowsRestoredSpec(c), \\* rollback restores prior rows",
+      "new": "             RowsFailAtSpec(c), RowsNewDBSpec(c), 0, \\* rollback restores prior rows",
+      "target": "RowsSafe"
+    },
+    {
+      "id": "M24_rows_downgraded_true",
+      "old": "             RowsFailedSpec(c), RowsDowngradedSpec(c), \\* batch rejection is never downgraded",
+      "new": "             RowsFailedSpec(c), TRUE, \\* batch rejection is never downgraded",
+      "target": "RowsSafe"
+    },
+    {
+      "id": "M25_review_conflict_keeps_before",
+      "old": "  /\\ ReviewSet(\"result\", c, ReviewBeforeSpec(c), ReviewStoreSpec(c), \\* conflict replaces rollback snapshot",
+      "new": "  /\\ ReviewSet(\"result\", c, \"b0\", ReviewStoreSpec(c), \\* conflict replaces rollback snapshot",
+      "target": "ReviewSafe"
+    }
+  ],
+  "traces": [
+    "traces/group_read_decisions.jsonl",
+    "traces/group_replied_follow_selfreply.jsonl",
+    "traces/reconcile_done_and_undo.jsonl",
+    "traces/reconcile_contention.jsonl",
+    "traces/filing_match.jsonl",
+    "traces/filing_results_and_decode.jsonl",
+    "traces/send_settle_fact.jsonl",
+    "traces/send_settle_poll.jsonl",
+    "traces/ownership_classification.jsonl",
+    "traces/handoff_destination.jsonl",
+    "traces/cursor_holds.jsonl",
+    "traces/cursor_alias_apply.jsonl",
+    "traces/cursor_alias_refused.jsonl",
+    "traces/rollback_putrows.jsonl",
+    "traces/rollback_putreview.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

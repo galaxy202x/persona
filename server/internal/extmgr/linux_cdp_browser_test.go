@@ -117,7 +117,7 @@ func TestLinuxCDPVisibilityScreenPathAndJobs(t *testing.T) {
 
 	// Pre-probe / unconfigured enabled Linux machine must still report Installed+SetUp true (never Mac install card),
 	// and disabling it via PUT must return a non-null JSON object (never 200 null).
-	if err := h.setExtensionMachine(ctx, egoExtensionID, "linux-plain", true); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(ctx, "machines", "linux-plain", true); err != nil {
 		t.Fatal(err)
 	}
 	if pre := h.browserOf(unconfigured); pre == nil || pre.Backend != CDPBrowserBackend || !pre.Installed || !pre.SetUp || pre.Ready || pre.Note == "" {
@@ -179,7 +179,7 @@ func TestLinuxCDPVisibilityScreenPathAndJobs(t *testing.T) {
 	}
 
 	// Pre-probe unconfigured enabled Linux status note and unreachable CDP probe note are localized across all 3 locales.
-	if err := h.setExtensionMachine(ctx, egoExtensionID, "linux-plain", true); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(ctx, "machines", "linux-plain", true); err != nil {
 		t.Fatal(err)
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
@@ -189,7 +189,7 @@ func TestLinuxCDPVisibilityScreenPathAndJobs(t *testing.T) {
 			t.Fatalf("Linux pre-probe GET /browser (%s) = %d %+v, want 200 note %q", lang, code, out, want)
 		}
 	}
-	if err := h.setExtensionMachine(ctx, egoExtensionID, "linux-plain", false); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(ctx, "machines", "linux-plain", false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -201,7 +201,7 @@ func TestLinuxCDPVisibilityScreenPathAndJobs(t *testing.T) {
 		Ready:     false,
 		Note:      "Local Chromium CDP at http://127.0.0.1:9222 is unreachable (dial tcp 127.0.0.1:9222: connect: connection refused). Start Chromium with --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1 and recheck.",
 	}, nil)
-	if err := h.setExtensionMachine(ctx, egoExtensionID, unreachable.cfg.ID, true); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(ctx, "machines", unreachable.cfg.ID, true); err != nil {
 		t.Fatal(err)
 	}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

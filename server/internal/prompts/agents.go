@@ -525,6 +525,9 @@ type TaskHandoff struct {
 // tools, which win when both are known (agents/task_handoff).
 func (h TaskHandoff) Terminal() bool { return !h.MCP && h.Executable != "" }
 
+// VerifiedEntry reports whether this handoff has a verified scoped tool entry (MCP or terminal executable).
+func (h TaskHandoff) VerifiedEntry() bool { return h.MCP || h.Executable != "" }
+
 func RenderTaskHandoff(h TaskHandoff) string { return render("agents/task_handoff", h) }
 
 type SlimTaskHandoff struct {

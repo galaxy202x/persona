@@ -5,9 +5,16 @@ import (
 	"encoding/json"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/compat"
+	"github.com/nwverse/persona/server/internal/lazyre"
 	agytext "github.com/nwverse/persona/server/internal/node/agentexec/agy/agyfulltext"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyplan"
 	"github.com/nwverse/persona/server/internal/transcript"
+)
+
+var (
+	personaMCPServerRe = lazyre.New(`^persona(?:_[0-9a-fA-F]{8,16})?$`)
+	bareMCPToolNameRe  = lazyre.New(`^[a-z][a-z0-9_]*$`)
 )
 
 // ToolInput normalizes an Antigravity tool call name and arguments the same way as the companion projection.
@@ -284,6 +291,84 @@ func normalizeMultiEditArgs(args map[string]json.RawMessage) {
 	}
 }
 
+func marshalCanonicalArgs(args map[string]json.RawMessage) json.RawMessage {
+	canonical := make(map[string]json.RawMessage, len(args))
+	for k, v := range args {
+		if c, ok := canonicalRaw(v); ok {
+			canonical[k] = c
+		} else {
+			canonical[k] = v
+		}
+	}
+	encoded, _ := json.Marshal(canonical)
+	return transcript.ClipToolInput(encoded)
+}
+
+func isFoldPersonaTool(name string) bool {
+	return name == "mcp__persona__"+compat.FoldCallAlias || name == "mcp__persona__"+compat.FoldCallTool
+}
+
+func decodeObjectArg(raw json.RawMessage, present bool) (map[string]json.RawMessage, bool) {
+	if !present || isNullToken(raw) {
+		return map[string]json.RawMessage{}, true
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil, false
+	}
+	var out map[string]json.RawMessage
+	if json.Unmarshal(trimmed, &out) != nil || out == nil {
+		return nil, false
+	}
+	return out, true
+}
+
+func unwrapPersonaCall(mapped string, args map[string]json.RawMessage) (string, json.RawMessage, bool) {
+	if !isFoldPersonaTool(mapped) || args == nil {
+		return "", nil, false
+	}
+	rawTarget, ok := stringToken(args["name"])
+	if !ok {
+		return "", nil, false
+	}
+	target := strings.TrimSpace(rawTarget)
+	if !bareMCPToolNameRe.MatchString(target) || isFoldPersonaTool("mcp__persona__"+target) {
+		return "", nil, false
+	}
+	rawInner, hasInner := args["arguments"]
+	innerMap, ok := decodeObjectArg(rawInner, hasInner)
+	if !ok {
+		return "", nil, false
+	}
+	return "mcp__persona__" + target, marshalCanonicalArgs(innerMap), true
+}
+
+func unwrapCallMcpArgs(args map[string]json.RawMessage, truncated bool) (string, json.RawMessage, bool) {
+	if args == nil {
+		return "", nil, false
+	}
+	server, ok := stringToken(args["ServerName"])
+	if !ok || !personaMCPServerRe.MatchString(server) {
+		return "", nil, false
+	}
+	toolName, ok := stringToken(args["ToolName"])
+	if !ok || !bareMCPToolNameRe.MatchString(toolName) {
+		return "", nil, false
+	}
+	rawInner, hasInner := args["Arguments"]
+	innerMap, ok := decodeObjectArg(rawInner, hasInner)
+	if !ok {
+		return "", nil, false
+	}
+	directName := "mcp__persona__" + toolName
+	if !truncated {
+		if unwrappedName, unwrappedArgs, ok := unwrapPersonaCall(directName, innerMap); ok {
+			return unwrappedName, unwrappedArgs, true
+		}
+	}
+	return directName, marshalCanonicalArgs(innerMap), true
+}
+
 func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.RawMessage) {
 	if name == "" {
 		name = "tool"
@@ -291,7 +376,11 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 	base := strings.TrimPrefix(strings.TrimSpace(name), "default_api:")
 	appName := toolNames[base]
 	if appName == "" {
-		appName = name
+		if canon := compat.CanonicalMCPToolName(name); canon != name {
+			appName = canon
+		} else {
+			appName = name
+		}
 	}
 	if raw = bytes.TrimSpace(raw); len(raw) > 0 && raw[0] == '[' {
 		// Kept as an array, as the companion does; one too long to send is bounded like any other input, under "args".
@@ -312,6 +401,16 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 	} else if truncated {
 		if preview, ok := normalizeArgMap(args, true, false); ok {
 			args = preview
+		}
+	}
+	if base == "call_mcp_tool" {
+		if unwrappedName, unwrappedArgs, ok := unwrapCallMcpArgs(args, truncated); ok {
+			return unwrappedName, unwrappedArgs
+		}
+	}
+	if !truncated {
+		if unwrappedName, unwrappedArgs, ok := unwrapPersonaCall(appName, args); ok {
+			return unwrappedName, unwrappedArgs
 		}
 	}
 	if mappedName, mappedArgs, ok := agyplan.MapTool(name, args); ok {
@@ -403,14 +502,5 @@ func ToolInput(name string, raw json.RawMessage, truncated bool) (string, json.R
 		}
 		args["description"], args["prompt"] = description, prompt
 	}
-	canonical := make(map[string]json.RawMessage, len(args))
-	for k, v := range args {
-		if c, ok := canonicalRaw(v); ok {
-			canonical[k] = c
-		} else {
-			canonical[k] = v
-		}
-	}
-	encoded, _ := json.Marshal(canonical)
-	return appName, transcript.ClipToolInput(encoded)
+	return appName, marshalCanonicalArgs(args)
 }

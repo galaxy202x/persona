@@ -17,6 +17,7 @@ import { api, ApiError, credentialOwner, errorText, onCredentialChange } from ".
 import { stampedHeaders } from "./manager-choice";
 
 import { defaultReplyMode, type ReplyTranslationMode } from "./reply-translation-mode";
+import { noteTranslationOff, TRANSLATION_OFF } from "./translation-switch";
 
 export type { ReplyTranslationMode } from "./reply-translation-mode";
 
@@ -87,6 +88,8 @@ export class ReplyTranslationEntry {
   shown = false;
   mode: ReplyTranslationMode = "bilingual";
   private everShown = false;
+  /** Shown as a reply was drawn again (left showing before), not by a press of Translate. */
+  private restored = false;
   private readonly listeners = new Set<Listener>();
   private views = 0;
   private stopping?: ReturnType<typeof setTimeout>;
@@ -168,6 +171,7 @@ export class ReplyTranslationEntry {
    *  left showing, lib/reply-translation-memory.ts), else the default way. */
   show(mode?: ReplyTranslationMode) {
     if (!this.everShown) this.mode = mode ?? defaultReplyMode();
+    this.restored = mode !== undefined;
     this.everShown = this.shown = true;
     this.error = undefined;
     if (this.phase !== "done" && !this.running) this.start();
@@ -367,6 +371,17 @@ export class ReplyTranslationEntry {
       return;
     }
     this.dropPartial();
+    if (ev.code === TRANSLATION_OFF) {
+      noteTranslationOff(this.manager, true);
+      if (this.restored && !this.hasText) { // nobody pressed Translate: the original, without an error under it
+        if (this.run === run) this.run = undefined;
+        this.shown = false;
+        this.phase = "stopped";
+        this.notice = undefined;
+        this.changed();
+        return;
+      }
+    }
     const wait = ev.code === "model_busy" ? ev.retry_after : undefined;
     if (wait !== undefined && Number.isFinite(wait) && wait >= 0 && wait <= BUSY_RETRY_MOST && !this.busyRetried) {
       this.busyRetried = true;

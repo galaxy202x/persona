@@ -3,11 +3,15 @@ package persona.feature.chat
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.res.stringResource
 import kotlinx.coroutines.CancellationException
@@ -22,6 +26,7 @@ import persona.core.contracts.api.ReplyTranslationAnswer
 import persona.core.contracts.api.ReplyTranslationBlock
 import persona.core.contracts.api.ReplyTranslationEvent
 import persona.core.contracts.api.ReplyTranslationMode
+import persona.core.contracts.api.TranslationSwitchedOffCode
 import persona.core.contracts.api.TranslationTransport
 import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.currentLocale
@@ -117,6 +122,21 @@ internal class ReplyTranslationManager(
 ) {
     private val states = mutableStateMapOf<String, ReplyTranslationUiState>()
     private val runs = HashMap<String, ActiveRun>()
+
+    /** The owner switched translation off: no reply offers one, and one already on a reply can still be put away. */
+    var switchedOff by mutableStateOf(false)
+        private set
+
+    /** Reads the switch; when the hub does not answer, Translate stays and a press says why it is refused. */
+    suspend fun readSwitch() {
+        switchedOff = try {
+            transport.switchedOff()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Throwable) {
+            return
+        }
+    }
 
     private class ActiveRun(
         var hubId: String? = null,
@@ -424,6 +444,7 @@ internal class ReplyTranslationManager(
             }
             return
         }
+        if (ev.code == TranslationSwitchedOffCode) switchedOff = true
         val waitSec = if (ev.code == CODE_MODEL_BUSY) ev.retryAfter else null
         if (waitSec != null && waitSec in 0..BUSY_RETRY_MAX_SECONDS && !run.busyRetried) {
             run.busyRetried = true
@@ -513,8 +534,11 @@ internal class ReplyTranslationHost(
 
     fun visibleItemIds(): Set<String> = manager.visibleItemIds(target)
 
+    /** Whether a reply has Translate at all: not while the owner keeps translation switched off, unless one is on it. */
+    fun offered(itemId: String): Boolean = !manager.switchedOff || stateOf(itemId)?.activeForFooter == true
+
     fun offersInlineButton(item: Item): Boolean =
-        ReplyLanguage.offersTranslation(item.textLang, uiLocaleTag) || stateOf(item.id)?.activeForFooter == true
+        offered(item.id) && ReplyLanguage.offersTranslation(item.textLang, uiLocaleTag) || stateOf(item.id)?.activeForFooter == true
 
     fun toggle(item: Item, targetMessage: MessageTarget, fullTextLoader: (suspend (Item) -> String)?) {
         val loader: (suspend () -> String)? = if (item.fullSize != null && fullTextLoader != null) {
@@ -563,6 +587,7 @@ internal fun rememberReplyTranslationHost(
             onModeChanged = { latestOnModeChanged.value?.invoke(it) },
         )
     }
+    LaunchedEffect(manager) { manager.readSwitch() }
     DisposableEffect(manager) {
         onDispose { manager.cancelAll() }
     }

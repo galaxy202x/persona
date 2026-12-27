@@ -79,8 +79,14 @@ func MeetingNoFromURL(raw string) (string, bool) {
 	if !strings.Contains(s, "/j/") {
 		return "", false
 	}
-	if !strings.Contains(s, "://") {
-		s = "https://" + s
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	} else {
+		sep := strings.Index(s, "://")
+		first := strings.IndexAny(s, "/?#")
+		if sep < 0 || (first >= 0 && sep > first) {
+			s = "https://" + s
+		}
 	}
 	u, err := url.Parse(s)
 	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || !larkMeetingHost(u.Hostname()) {

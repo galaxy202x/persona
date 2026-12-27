@@ -184,24 +184,14 @@ func testSOTAThroughAntigravityProxy(t *testing.T, scene toolfold.Scene, lang st
 		names = append(names, tool.Name)
 	}
 	core := toolfold.SOTACoreForScene(scene)
-	// The fixed startup budget (MainSOTABudget, a pinned baseline) admits the core in admission
-	// order. The structured boundary_constraints field added to task_plan in #41147 consumed the
-	// remaining slack, so Main's last core entry stays fold-discoverable rather than advertised;
-	// the set is still byte-for-byte static for the whole session (#41245).
-	budgetFolded := map[toolfold.Scene]map[string]bool{
-		toolfold.SceneMain: {"list_followups": true},
-	}
-	wantCore := slices.DeleteFunc(slices.Clone(core), func(name string) bool {
-		return budgetFolded[scene][name]
-	})
-	slices.Sort(wantCore)
-	wantNames := append(slices.Clone(wantCore), "persona_tools_search", "persona_tool_call")
+	slices.Sort(core)
+	wantNames := append(slices.Clone(core), "persona_tools_search", "persona_tool_call")
 	if total > toolfold.MainSOTABudget || !list.Result.Meta["persona/toolBudgetApplied"] || slices.Contains(names, "task_plan") ||
 		!slices.Equal(names, wantNames) {
 		t.Fatalf("initial budget/list: %d B, got %v, want %v", total, names, wantNames)
 	}
 	for _, name := range core {
-		if !slices.Contains(names, name) && !budgetFolded[scene][name] {
+		if !slices.Contains(names, name) {
 			t.Fatalf("proxy lost core declaration %q", name)
 		}
 	}
@@ -210,8 +200,7 @@ func testSOTAThroughAntigravityProxy(t *testing.T, scene toolfold.Scene, lang st
 			t.Fatalf("default list eagerly loaded %q", name)
 		}
 	}
-	t.Logf("Antigravity startup %d weighted B, %d/%d core + 2 meta, %d budget-folded", total,
-		len(wantCore), len(core), len(core)-len(wantCore))
+	t.Logf("Antigravity startup %d weighted B, %d core + 2 meta", total, len(core))
 	if oversizedPin {
 		send(`{"jsonrpc":"2.0","method":"tools/call","id":9,"params":{"name":"persona_tools_search","arguments":{"names":["fixture_oversized_pin"],"compact":true}}}`)
 		result := read()

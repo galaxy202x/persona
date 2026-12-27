@@ -58,6 +58,18 @@ func (u *Unavailable) Event(runtime string, space bool) string {
 		runtime, space, u.reason, strings.Join(u.missing, ","), u.detail)
 }
 
+// rpcError logs the structured unavailability event and encodes the pre-delivery RPC refusal.
+func (u *Unavailable) rpcError(ctx context.Context, runtime string, space bool, logf func(string, ...any)) *rpc.Error {
+	if logf != nil {
+		logf("%s", u.Event(runtime, space))
+	}
+	// Nothing was sent, so the Hub and scheduler may retry when the failure is transient.
+	retryable := u.reason == "startup_timeout" || u.reason == "startup_failed"
+	data, _ := json.Marshal(map[string]any{"delivered": deliveredNone, "retryable": retryable, "reason": u.reason, "missing": u.missing})
+	return &rpc.Error{Code: "persona_tools_" + u.reason, Data: data,
+		Message: i18n.T(i18n.From(ctx), "node-codex-assistant.persona_tools_unavailable", i18n.Args{"reason": u.Error()})}
+}
+
 // Caller sends one request to the Codex app-server.
 type Caller func(ctx context.Context, method string, params, out any) error
 
@@ -98,14 +110,7 @@ func (s *CodexStartup) StartTurn(ctx context.Context, thread string, call Caller
 		s.mu.Lock()
 		space, logf := s.space, s.logf
 		s.mu.Unlock()
-		if logf != nil {
-			logf("%s", u.Event("codex", space))
-		}
-		// Nothing was sent, so the Hub may offer the message again when the failure is transient.
-		retryable := u.reason == "startup_timeout" || u.reason == "startup_failed"
-		data, _ := json.Marshal(map[string]any{"delivered": deliveredNone, "retryable": retryable, "reason": u.reason, "missing": u.missing})
-		return time.Time{}, &rpc.Error{Code: "persona_tools_" + u.reason, Data: data,
-			Message: i18n.T(i18n.From(ctx), "node-codex-assistant.persona_tools_unavailable", i18n.Args{"reason": u.Error()})}
+		return time.Time{}, u.rpcError(ctx, "codex", space, logf)
 	}
 	sentAt := time.Now()
 	return sentAt, call(ctx, "turn/start", params, out)

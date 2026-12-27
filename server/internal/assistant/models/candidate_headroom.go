@@ -265,7 +265,7 @@ func (c *Component) candidateHeadroom(ctx context.Context, accounts []proto.Usag
 	accounts, provider, pool, pooled := sel.accounts, sel.provider, sel.pool, sel.pooled
 	h := headroomOfFor(accounts, provider, sel.model, now, policy)
 	if !h.exhaustedUntil.IsZero() && (!sel.attributed || pooled && c.host.DeviceLayer() != nil &&
-		!poolWindowsCoverInventory(accounts, c.host.DeviceLayer().UsageGatewayAccounts(), pool)) {
+		(!poolWindowsCoverInventory(accounts, c.host.DeviceLayer().UsageGatewayAccounts(), pool) || c.poolAccountsAgedOut(pool, now))) {
 		h.exhaustedUntil = time.Time{}
 	}
 	if h.Known || h.Stale || c.host.DeviceLayer() == nil {
@@ -540,6 +540,15 @@ func (c *Component) resolvePoolProvider(ctx context.Context, machine, launcher, 
 
 func poolWindowsCoverInventory(accounts []proto.UsageAccount, inventory proto.GatewayAccounts, pool GatewayQuotaPool) bool {
 	return headroom.PoolWindowsCoverInventory(accounts, inventory, pool.Source, pool.Provider)
+}
+
+// poolAccountsAgedOut reports whether an extension pool has an account whose reading is too old to be among the usage
+// accounts. The read is optional and asked of the physical devices, as quotaSnapshots' is.
+func (c *Component) poolAccountsAgedOut(pool GatewayQuotaPool, now time.Time) bool {
+	reader, ok := c.host.PhysicalDeviceLayer().(interface {
+		UsageAccountsAgedOut(source, provider string, now time.Time) bool
+	})
+	return ok && reader.UsageAccountsAgedOut(pool.Source, pool.Provider, now)
 }
 
 var noReadingHeadroom = headroom.NoReadingHeadroom

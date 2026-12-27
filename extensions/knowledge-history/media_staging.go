@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -31,6 +32,9 @@ import (
 const (
 	MediaStagingDirName = "media-staging"
 	mediaStagingTTL     = 24 * time.Hour
+	// maxMediaStagingFileBytes bounds one staged JSON envelope read from disk: base64 of ArchiveMediaMost
+	// (20 MiB) plus envelope metadata. Larger or non-regular files are treated as cache misses.
+	maxMediaStagingFileBytes int64 = ((history.ArchiveMediaMost+2)/3)*4 + 4096
 )
 
 // mediaStagingMaxBytes bounds the cache across aborted pages; one media payload is at most
@@ -70,18 +74,35 @@ func storeMediaStaging(data, source, chat, ref string, m history.Media, now time
 	return writeFileAtomic(mediaStagingPath(data, source, chat, ref), raw)
 }
 
-// loadMediaStaging returns the staged media for a reference. A missing or unreadable entry is a cache miss: the
-// caller fetches from the source as usual.
+// loadMediaStaging returns the staged media for a reference. A missing, oversized, non-regular, unreadable,
+// or disallowed entry is a cache miss: the caller fetches from the source as usual.
 func loadMediaStaging(data, source, chat, ref string) (history.Media, bool) {
-	raw, err := os.ReadFile(mediaStagingPath(data, source, chat, ref))
+	path := mediaStagingPath(data, source, chat, ref)
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxMediaStagingFileBytes {
+		return history.Media{}, false
+	}
+	f, err := os.Open(path)
 	if err != nil {
 		return history.Media{}, false
 	}
-	var env mediaStagingEnvelope
-	if err := json.Unmarshal(raw, &env); err != nil || len(env.Data) == 0 {
+	defer f.Close()
+	if finfo, err := f.Stat(); err != nil || !finfo.Mode().IsRegular() || finfo.Size() <= 0 || finfo.Size() > maxMediaStagingFileBytes {
 		return history.Media{}, false
 	}
-	return history.Media{Mime: env.Mime, Data: env.Data}, true
+	raw, err := io.ReadAll(io.LimitReader(f, maxMediaStagingFileBytes+1))
+	if err != nil || int64(len(raw)) > maxMediaStagingFileBytes {
+		return history.Media{}, false
+	}
+	var env mediaStagingEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return history.Media{}, false
+	}
+	m := history.Media{Mime: env.Mime, Data: env.Data}
+	if !history.HistoryImageAllowed(m) {
+		return history.Media{}, false
+	}
+	return m, true
 }
 
 // removeMediaStaging drops one entry after its page was written; a missing entry is not an error.

@@ -2,7 +2,6 @@ package parkwatch
 
 import (
 	"encoding/json"
-	"fmt"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -24,6 +23,18 @@ func ExistingAnswer(id string, until time.Time, recheck bool) string {
 	if recheck {
 		return RecheckAnswer(id, until, assistantwire.WaitRecheckAlreadyWaiting, "This recheck is already registered. End this turn.")
 	}
-	return fmt.Sprintf(`{"ok":true,"todo_id":%q,"until":%q,"state":"already_waiting","instruction":"This wait is already registered. End this turn; do not poll."}`,
-		id, until.Format(time.RFC3339))
+	result, _ := json.Marshal(struct {
+		OK          bool   `json:"ok"`
+		TodoID      string `json:"todo_id"`
+		Until       string `json:"until"`
+		State       string `json:"state"`
+		Instruction string `json:"instruction"`
+	}{
+		OK:          true,
+		TodoID:      id,
+		Until:       until.Format(time.RFC3339),
+		State:       "already_waiting",
+		Instruction: "This wait is already registered. End this turn; do not poll.",
+	})
+	return string(result)
 }

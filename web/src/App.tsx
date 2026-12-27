@@ -32,7 +32,7 @@ import { askSide } from "./lib/side-panel";
 import { resolveSessionLink, sessionLinkRoute, type SessionLink } from "./lib/session-link";
 import { engineSwitchHome } from "./lib/engine-switch";
 import { askSubagentPanel, followChildSession, splitSubagentLink } from "./lib/subagent-link";
-import { href, inWorkView, navigate, onLinkClick, type Route, routePath, stripExtensionState, useRoute, withWorkView } from "./lib/router";
+import { href, inWorkView, navigate, onLinkClick, type Route, routePath, stripExtensionState, useRoute, withSessionView, withWorkView } from "./lib/router";
 import { endSplitDrag, readSplitDragPayload, useActiveSplitDrag } from "./lib/split-drag";
 import { agentChatKey, noteChatShown, personaChatKey } from "./lib/recent-chats";
 import { ago, sessionTitle, shortPath } from "./lib/format";
@@ -418,22 +418,24 @@ interface PageTarget {
 
 /** A side session's link (#7944), or a link to a row of a side's own (`folded_side`): the parent's page, its Side
  *  sessions panel on the side; undefined when `row` is neither. */
-function sideTarget(rows: Session[], mid: string, row: Session | undefined, view: boolean): PageTarget | undefined {
+function sideTarget(rows: Session[], mid: string, row: Session | undefined, work: boolean, view?: "chat" | "term"): PageTarget | undefined {
   if (!row) return undefined;
   const side = isSide(row) ? row.session_id : sideFoldOn() && row.folded_side ? row.folded_side : undefined;
   const parent = side ? row.folded_under : undefined;
   if (!side || !parent || parent === row.session_id) return undefined;
   const parentRow = rows.find((r) => r.session_id === parent);
-  const to = routePath(withWorkView(parentRow ? paneRoute(parentRow) : { name: "session", mid, sid: parent }, view));
+  const dest = withSessionView(withWorkView(parentRow ? paneRoute(parentRow) : { name: "session", mid, sid: parent }, work), view);
+  const to = routePath(dest);
   return { link: undefined, to, mid, sid: undefined, parent, side, child: side === row.session_id ? undefined : row.session_id };
 }
 
 /** A worker's link (#5180): the lead's page, its Team panel on the worker; undefined when `row` is not a worker. */
-function workerTarget(rows: Session[], mid: string, row: Session | undefined, view: boolean): PageTarget | undefined {
+function workerTarget(rows: Session[], mid: string, row: Session | undefined, work: boolean, view?: "chat" | "term"): PageTarget | undefined {
   const lead = row && isWorker(row) && row.folded_under && row.folded_under !== row.session_id ? row.folded_under : undefined;
   if (!lead || !row) return undefined;
   const leadRow = rows.find((r) => r.session_id === lead);
-  const to = routePath(withWorkView(leadRow ? paneRoute(leadRow) : { name: "session", mid, sid: lead }, view));
+  const dest = withSessionView(withWorkView(leadRow ? paneRoute(leadRow) : { name: "session", mid, sid: lead }, work), view);
+  const to = routePath(dest);
   return { link: undefined, to, mid, sid: undefined, parent: lead, worker: row.session_id };
 }
 
@@ -444,7 +446,7 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
     const rows = pageRows(s, route.mid);
     const at = resolveTab(rows, route);
     // a link naming a worker: the lead's chat at once (the tab is the lead's too), its panel on the worker
-    const named = at && route.sid === at.session_id ? workerTarget(rows, route.mid, at, inWorkView(route)) : undefined;
+    const named = at && route.sid === at.session_id ? workerTarget(rows, route.mid, at, inWorkView(route), route.view) : undefined;
     if (named) return { ...named, sid: named.parent };
     // a tab opened without a pane whose most urgent one is a worker: its lead, the panel left as the lead's page has it
     const lead = at && isWorker(at) && !named ? rows.find((r) => r.session_id === at.folded_under) : undefined;
@@ -465,19 +467,19 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
     // A stored Health parent whose module is off opens its read-only archive even for a message or standalone link:
     // the subagent panel has no writer to embed there.
     if (parentRow?.assistant && parentRow.space && healthReadOnly(parentRow.space)) return go(routePath(spacePage(parentRow.space, sub.parent, route.at)));
-    // Cold start with the module off: wait for the parent row rather than mount the writer chat on a full-UUID link.
-    if (!parentRow && !s.loaded && healthModuleOff(true)) return go("");
+    // Cold start: wait for the parent row rather than mount the writer chat on a full-UUID link.
+    if (!parentRow && !s.loaded && healthModuleOff()) return go("");
     if (route.at || route.standalone) return exact();
-    const dest = parentRow?.assistant
+    const dest = withSessionView(parentRow?.assistant
       ? conversationRoute(route.mid, sub.parent, s.sessions, s.assistant, parentRow)
-      : { ...route, sid: sub.parent };
+      : { ...route, sid: sub.parent }, route.view);
     return { ...go(routePath(dest)), parent: sub.parent, subagent: { mid: route.mid, sid: route.sid } };
   }
   const rows = pageRows(s, route.mid);
   const row = rows.find((r) => r.session_id === route.sid);
-  // Cold start with the Health module off: a full-UUID link settles "exact" below and would mount the writer chat
+  // Cold start: a full-UUID link settles "exact" below and would mount the writer chat
   // before the row that proves it a stored Health conversation arrives. Wait for the rows first (#13403).
-  if (!row && !s.loaded && healthModuleOff(true)) return go("");
+  if (!row && !s.loaded && healthModuleOff()) return go("");
   // a Persona conversation's side chat (lib/side-chat.ts): the conversation it was asked from, the side in its Side
   // sessions panel (landed at a message link's message), as an Agent's side session opens (sideTarget)
   const asideParent = row && isAside(row) && !route.standalone ? row.folded_under || row.origin_ref : undefined;
@@ -490,10 +492,10 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
   // move for a message link too: the read-only archive opens at that message, never the writer chat.
   if (row?.assistant && (!route.at || (row.space && healthReadOnly(row.space)))) return go(routePath(route.at && row.space ? spacePage(row.space, route.sid, route.at) : conversationRoute(route.mid, route.sid, s.sessions, s.assistant, row)));
   // a lead's worker's (#5180): the lead's page, the worker in its Team panel
-  const worker = workerTarget(rows, route.mid, row, inWorkView(route));
+  const worker = workerTarget(rows, route.mid, row, inWorkView(route), route.view);
   if (worker && !route.standalone) return worker;
   // a side session's (#7944): its parent's page, the side in its Side sessions panel
-  const side = sideTarget(rows, route.mid, row, inWorkView(route));
+  const side = sideTarget(rows, route.mid, row, inWorkView(route), route.view);
   if (side && !route.standalone) return route.at && side.child ? exact() : side;
   // a child session's (#5120, #14323): open its parent's page + subagent detail panel unless opened standalone
   const parent = row ? foldsUnder(row) : undefined;
@@ -502,17 +504,17 @@ function pageTarget(s: State, route: Route): PageTarget | undefined {
     const parentRow = pageRows(s, parentMid).find((r) => r.session_id === parent);
     // A Health parent whose module is off keeps the read-only archive even through a folded child's message link.
     if (parentRow?.assistant && parentRow.space && healthReadOnly(parentRow.space)) return go(routePath(spacePage(parentRow.space, parent, route.at)), parentMid);
-    if (!parentRow && !s.loaded && healthModuleOff(true)) return go("");
+    if (!parentRow && !s.loaded && healthModuleOff()) return go("");
     if (route.at || route.standalone) return exact();
-    const dest = parentRow?.assistant
+    const dest = withSessionView(parentRow?.assistant
       ? conversationRoute(parentMid, parent, s.sessions, s.assistant, parentRow)
-      : withWorkView({ name: "session", mid: parentMid, sid: parent }, inWorkView(route));
+      : withWorkView({ name: "session", mid: parentMid, sid: parent }, inWorkView(route)), route.view);
     return { ...go(routePath(dest), parentMid), parent, subagent: { mid: route.mid, sid: route.sid } };
   }
   // an earlier session of a conversation that moved between Claude Code and Codex (#5054): the conversation's own row,
   // whose chat reads that session's stretch in its place
   const home = engineSwitchHome(rows, route.sid);
-  if (home) return route.at ? exact() : go(routePath(withWorkView({ name: "session", mid: route.mid, sid: home.session_id }, inWorkView(route))));
+  if (home) return route.at ? exact() : go(routePath(withSessionView(withWorkView({ name: "session", mid: route.mid, sid: home.session_id }, inWorkView(route)), route.view)));
   // an old `/s/…` link of a pane in a tab becomes that tab's `/t/…`
   const tab = tabOfSessionLink(rows, route);
   // a `/s/…` link with only the front of an id (the 8-character ones shown everywhere, #2464): the whole id's link;

@@ -290,7 +290,13 @@ describe("presentation rules", () => {
 
   it("matches requested to served after model folding and detects effort downgrade", () => {
     expect(evidenceState({ requestedModel: "openai/gpt-6.2-sol-max", requestedEffort: "max", servedModel: "gpt-6.2-sol-max", servedEffort: "max", evidence: "header" })).toBe("verified");
+    expect(evidenceState({ requestedModel: "gemini-4-neon", requestedEffort: "high", servedModel: "vendor/gemini-4-neon-261118", servedEffort: "high", evidence: "header" })).toBe("verified");
+    expect(evidenceState({ requestedModel: "seed-lite", requestedEffort: null, servedModel: "vendor/seed-lite-261124-1", servedEffort: null, evidence: "header" })).toBe("verified");
+    expect(evidenceState({ requestedModel: "model", requestedEffort: null, servedModel: "model-999999", servedEffort: null, evidence: "header" })).toBe("downgraded");
     expect(evidenceState({ requestedModel: "gemini-4-neon-xhigh", requestedEffort: "xhigh", servedModel: "gemini-4-neon-high", servedEffort: "high", evidence: "header" })).toBe("downgraded");
+    expect(shortModelName("vendor/gemini-4-neon-261118")).toBe("gemini-4-neon");
+    expect(shortModelName("vendor/model-alpha-261124-1")).toBe("model-alpha");
+    expect(shortModelName("model-123456")).toBe("model-123456");
     expect(bareModel("anthropic/claude-opus-5.5")).toBe("claude-opus-5.5");
   });
 

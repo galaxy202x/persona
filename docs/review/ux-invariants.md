@@ -101,6 +101,41 @@ fixed or stopped for maintainers, never waived. The super rules in `docs/SUPER_R
   back safely without fabricated anchors, and historical branch `after_item_id` semantics are
   unchanged. `U7-OUT-OF-BAND-SEPARATION`: Dock, Tray, Decision and fixed Plan surfaces do not prove
   inline order, and each feed ID occupies at most one inline position.
+- **U8 [P1] Needs-you / owner-attention cross-surface conservation.** One server-canonical
+  projection decides which owner-attention requests exist and how every surface counts them; the
+  shared cross-client contract data is `spec/fixtures/needs-you/u8/README.md` and the bounded L1
+  model is `spec/formal/ux/needs-you/NeedsYouU8.tla`. Let `R(t)` be the server-canonical
+  owner-visible requests, `x[r, s]` the 0/1 count of request `r` on surface `s`, and `main` and
+  `d1` disjoint count scopes whose partitioned surfaces are `main_tray`/`main_badge` and
+  `d1_tree`. `U8-CONSERVATION`: at convergence every active owner-visible `r in R(t)` satisfies
+  `exists s: x[r, s] == 1`, and an unknown server count stays `unknown` rather than silently
+  collapsing to `0`. `U8-EXCLUSIVITY`: for every request and count scope `sum_s x[r, s] <= 1`
+  always and `== 1` at convergence for an active owner-visible request; a suppressed request
+  satisfies `sum_s x[r, s] == 0`. `U8-SUPPRESSED-ZERO`: `deferred`, `dismissed`, `briefing_held`,
+  `can_wait`, `parked` without escalation, `superseded`, `supervisor_held` and `resolved`
+  requests count nowhere on owner-attention surfaces; count suppression for `can_wait` and
+  `briefing_held` never hides their row. `U8-PARENT-CHILD-ONCE`: a visible waiting
+  parent carries its child's action and the pair counts once; a parked parent counts nowhere
+  while the child action counts once on its own surface. `U8-PIPELINE-ONCE`: a cardless
+  `role_pipeline` `owner_action_required` request counts once, and a pipeline dock is either the
+  owning surface or a view of the same slot, never an additive second count.
+  `U8-SCOPE-DISJOINT`: a request never counts on a surface outside its owner scope.
+  `U8-SINGLE-SOURCE`: counts derive from one canonical server projection `P(t) = (R, owner,
+  phase, suppression, request_id, revision/generation)`; clients compute
+  `Policy_s(P, localInteraction)` without inventing owner requests, and Core task summary and
+  legacy direction-tree counts must agree at convergence/reconciliation (transient drift before
+  reconciliation is allowed). `U8-CONVERGENCE`: bounded reconciliation from
+  any local action, snapshot read, push or handoff with generation fencing never lets an older
+  snapshot resurrect answered, dismissed, deferred or handed-off items.
+  `U8-LISTED-NOT-COUNTED`: listing is decoupled from the active phase and listing without
+  counting is explicit via `listed_not_counted` for every documented reason: muted rows, quiet
+  tasks' rows, `can_wait` decisions folded at the foot of Needs you and `briefing_held` decisions
+  or held questions stay listed while counting nowhere; `deferred`, `dismissed`, `parked`,
+  `superseded`, `supervisor_held` and `resolved` rows are not listed; archived rows are neither
+  listed nor counted; overflow-hidden rows are not listed and not counted by the visible section
+  header; a bot Home Chat stays listed and counted once with `bot_homes` reporting it. `U8-UNKNOWN-NOT-ZERO`: an unknown count is reported as
+  `unknown`, and an absent optional counts-view field never withholds an available required
+  count.
 
 ### Performance budgets
 
@@ -141,4 +176,8 @@ verification design are recorded in
 invariant gains or loses coverage. For U7 the Wave 5 PR 1 evidence is the shared contract fixture
 corpus `spec/fixtures/chat-timeline/` with `scripts/test/test_chat_timeline_fixtures.py` and the
 bounded L1 model `spec/formal/ux/chat-timeline/ChatTimelineU7.tla` with its reference traces;
-production Server and client adoption and production trace emitters follow in Wave 5 PR 2-6.
+production Server and client adoption and production trace emitters follow in Wave 5 PR 2-6. For U8
+the Wave U8 PR 1 evidence is the shared contract fixture corpus `spec/fixtures/needs-you/u8/` with
+`scripts/test/test_needs_you_u8_fixtures.py` and the bounded L1 model
+`spec/formal/ux/needs-you/NeedsYouU8.tla` with its configs and reachability probes; production
+Server and client fixes follow in later U8 waves.

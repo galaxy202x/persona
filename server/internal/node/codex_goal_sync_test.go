@@ -126,7 +126,7 @@ func TestCodexGoalWakeCheckRefusesTerminalDialogsWithoutTyping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n, f, _ := cxTerminalNode(t, proto.StatusIdle, "0.172.0", "gpt-a", "medium")
 			n.mu.Lock()
-			n.panes[cxPane] = cxID
+			n.panes.Bind(n.paneGrantsLocked(), cxPane, cxID)
 			n.mu.Unlock()
 			f.setScreen(cxPane, tc.screen)
 			reply, err := n.codexGoalSync(context.Background(), assistantwire.GoalSyncParams{

@@ -24,11 +24,9 @@ type (
 	Record               = dispatchwaitwire.Record
 	KeyMaterial          = dispatchwaitwire.KeyMaterial
 	BackgroundCompletion = dispatchwaitwire.BackgroundCompletion
-	TodoID               = dispatchwaitwire.TodoID
 	WaitID               = dispatchwaitwire.WaitID
 	AttemptID            = dispatchwaitwire.AttemptID
 	EventID              = dispatchwaitwire.EventID
-	TaskID               = dispatchwaitwire.TaskID
 )
 
 // Stable code and outcome aliases.

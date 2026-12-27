@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/tododir"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -29,61 +30,12 @@ const (
 	importExternalIDMax = 512  // characters of an item's id
 )
 
-// todoImportStore keeps the links between imported items and their to-dos (db/todo_imports.go).
-type todoImportStore interface {
-	GetTodoImport(ctx context.Context, source, externalID string) (db.TodoImport, bool, error)
-	InsertTodoImport(ctx context.Context, in db.TodoImport, at time.Time) (bool, error)
-	SetTodoImportFingerprint(ctx context.Context, source, externalID, fingerprint string, at time.Time) error
-}
-
-var _ todoImportStore = (*db.DB)(nil)
-
-// todoImports are the links: in the store when there is one, otherwise in memory (tests, a store-less assistant).
-// Both are used under s.todos.importing only.
-type todoImports struct {
-	st  todoImportStore
-	mem map[[2]string]db.TodoImport
-}
-
-func (s *Service) todoImportLinks() todoImports {
-	if st, ok := s.store().(todoImportStore); ok && s.todoDB() != nil {
-		return todoImports{st: st}
-	}
-	if s.todos.imports == nil { // made and used under s.todos.importing
+// todoImportLinks are used under s.todos.importing only.
+func (s *Service) todoImportLinks() lifecycle.ImportLinks {
+	if s.todos.imports == nil {
 		s.todos.imports = map[[2]string]db.TodoImport{}
 	}
-	return todoImports{mem: s.todos.imports}
-}
-
-func (l todoImports) get(ctx context.Context, source, id string) (db.TodoImport, bool, error) {
-	if l.st != nil {
-		return l.st.GetTodoImport(ctx, source, id)
-	}
-	in, ok := l.mem[[2]string{source, id}]
-	return in, ok, nil
-}
-
-func (l todoImports) insert(ctx context.Context, in db.TodoImport, at time.Time) (bool, error) {
-	if l.st != nil {
-		return l.st.InsertTodoImport(ctx, in, at)
-	}
-	k := [2]string{in.Source, in.ExternalID}
-	if _, ok := l.mem[k]; ok {
-		return false, nil
-	}
-	l.mem[k] = in
-	return true, nil
-}
-
-func (l todoImports) setFingerprint(ctx context.Context, source, id, fp string, at time.Time) error {
-	if l.st != nil {
-		return l.st.SetTodoImportFingerprint(ctx, source, id, fp, at)
-	}
-	k := [2]string{source, id}
-	in := l.mem[k]
-	in.Fingerprint = fp
-	l.mem[k] = in
-	return nil
+	return lifecycle.NewImportLinks(s.personalStore(), s.todos.imports)
 }
 
 // importedReminder is one reminder as the phone sends it.
@@ -176,6 +128,23 @@ func readReminder(in importedReminder) (id string, f importFields, skip bool, er
 	return id, f, f.title == "", nil
 }
 
+// createImportedTodo makes the to-do of a reminder. It has no details row, so what it is stays open: later work can
+// still make it a task.
+func (s *Service) createImportedTodo(ctx context.Context, f importFields) (Todo, error) {
+	if err := s.ensureTodosLoaded(ctx); err != nil {
+		return Todo{}, err
+	}
+	row := newPlannedTodo(f.title, f.notes, f.due)
+	row = lifecycle.CreationDefaults(ctx, s.store(), row, row.LifecycleProtected)
+	t, err := s.putPersonalTodo(ctx, s.personalStore(), row, nil)
+	if err != nil {
+		return Todo{}, err
+	}
+	s.categoryAfterTodoWrite(ctx, t.ID)
+	s.todosChangedImmediate(ctx)
+	return t, nil
+}
+
 // importReminders takes a batch, one item at a time; the first error stops it (what was done stays done, and the next
 // import picks up the rest).
 func (s *Service) importReminders(ctx context.Context, items []importedReminder) (ImportResult, error) {
@@ -200,7 +169,7 @@ func (s *Service) importReminders(ctx context.Context, items []importedReminder)
 	const src = db.TodoImportSourceReminders
 	for _, it := range read {
 		now := time.Now().UTC()
-		link, seen, err := links.get(ctx, src, it.id)
+		link, seen, err := links.Get(ctx, src, it.id)
 		if err != nil {
 			return res, err
 		}
@@ -208,13 +177,13 @@ func (s *Service) importReminders(ctx context.Context, items []importedReminder)
 		case it.noName:
 			res.Skipped++
 		case !seen:
-			t, err := s.createPlainTodo(ctx, it.f.title, it.f.notes, it.f.due)
+			t, err := s.createImportedTodo(ctx, it.f)
 			if err != nil {
 				return res, err
 			}
-			ok, err := links.insert(ctx, db.TodoImport{Source: src, ExternalID: it.id, TodoID: t.ID, Fingerprint: it.f.fingerprint()}, now)
+			ok, err := links.Insert(ctx, db.TodoImport{Source: src, ExternalID: it.id, TodoID: t.ID, Fingerprint: it.f.fingerprint()}, now)
 			if err != nil || !ok {
-				_ = s.removeTodo(ctx, t.ID) // another manager imported it first: keep theirs
+				_ = s.removeTodoIn(ctx, s.personalStore(), t.ID, nil, true) // another manager imported it first: keep theirs
 				if err != nil {
 					return res, err
 				}
@@ -232,13 +201,13 @@ func (s *Service) importReminders(ctx context.Context, items []importedReminder)
 				res.Unchanged++
 				continue
 			}
-			if _, err := s.editTodo(ctx, link.TodoID, e); errors.Is(err, db.ErrTodoNotFound) {
+			if _, err := s.editTodoIn(ctx, s.personalStore(), link.TodoID, e, false, nil, nil); errors.Is(err, db.ErrTodoNotFound) {
 				res.Skipped++
 				continue
 			} else if err != nil {
 				return res, err
 			}
-			if err := links.setFingerprint(ctx, src, it.id, it.f.fingerprint(), now); err != nil {
+			if err := links.SetFingerprint(ctx, src, it.id, it.f.fingerprint(), now); err != nil {
 				return res, err
 			}
 			res.Updated++

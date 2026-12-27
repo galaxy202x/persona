@@ -2,7 +2,7 @@
 
 [English](README.md) · [扩展开发](../../docs/development.md) · [安装](../../docs/installation.md)
 
-把 Markdown、JSON、CSV 写成 Word、PowerPoint、Excel 文件，也能看一个 Office 文件里有什么，就在干活的那台电脑上做：那台电脑不需要 Office、Python 或 Node。这是 `personad office` 背后的生成器和 hub 内置 skill `persona-office` 的官方扩展包（nwverse/persona#16265）：skill 名字、说明和程序都与内置相同，只是程序由 skill 自己带着，不再调用 `personad`。
+官方扩展提供 `persona-office` 技能，可将 Markdown、JSON 和 CSV 生成为 Word、PowerPoint 和 Excel 文件，也能检查已有的 Office 文件。程序随技能提供，在本机运行，无需安装 Office、Python 或 Node。
 
 | 扩展点 | 贡献 | 行为 |
 | --- | --- | --- |
@@ -35,6 +35,18 @@
 
 不写 `-o` 时输出放在输入文件旁边。写完打印 JSON：`file`（绝对路径）、`bytes` 和 `check`。它从不覆盖输入，`-o` 只能是同类文件，写失败时原来的文件保持不变。退出码：0 成功，1 失败（stderr 一行原因），2 用法错误。Markdown、JSON、CSV 能写什么见 `SKILL.md`。
 
+## 检查 Excel 文件中已保存的错误
+
+从 Office 扩展 1.1.0 起，`office xlsx` 会在 `check.sheets` 中报告保存的错误。对工作簿运行 `office check`，也能在 `sheets` 里看到相同的信息。假设一张工作表只有 B2 出现除零错误，报告会多出以下字段。
+
+```json
+{"error_count": 1, "error_samples": [{"cell": "B2", "code": "#DIV/0!"}]}
+```
+
+只统计 Excel 标记为错误且保存了非空结果的单元格，即使它没有公式。每张表按文件顺序最多列出 5 个示例，遇到未知错误码只列地址。普通文本 `#N/A` 不计入。未发现错误的工作表省略这两个字段。
+
+检查不会重新计算公式或修改工作簿。文件保存的结果可能已过时或缺失。命令执行成功也不能保证所有公式都正确。旧版程序和内置命令可能没有这两个字段。
+
 ## 大小和平台
 
 每个平台的程序约 4.5 MB。包里有六份（macOS、Linux、Windows，各有 amd64 和 arm64），每台电脑只拿到自己平台的那份，放在 skill 的 `bin/office`。Windows 版是交叉编译的，还没在 Windows 上运行过；如果 Claude Code 匹配不上 Windows 的放行规则，这条命令会和其他命令一样弹审批卡。
@@ -45,7 +57,7 @@
 
 ## 移植保真
 
-程序就是 hub 的生成器，没有改动。`internal/office` 是 hub 的 `server/internal/modules/office/office`，`internal/lazyre` 是 hub 的 `server/internal/lazyre`，取自 `port.json` 里记录的 Persona 提交，逐字节复制，只有 `check.go` 对 `lazyre` 的 import 改成本模块的副本。`port.json` 列出每个复制的文件，它们的测试原样带过来，另有一个一致性测试用 `testdata/parity` 里的样例，对照那个提交的 `personad office` 检查本程序。
+`port.json` 记录了最初移植时的版本。`testdata/parity` 中的样例用于检查与当时 `personad office` 的兼容性。独立扩展还会报告 Excel 文件中已保存的错误。
 
 ## 开发
 

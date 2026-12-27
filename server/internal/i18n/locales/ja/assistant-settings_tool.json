@@ -900,6 +900,8 @@
   "change_inbox_translate_enabled": "受信トレイの自動翻訳：{before} → {after}",
   "title_schedules_paused": "定期タスクを一時停止",
   "change_schedules_paused": "定期タスクの一時停止：{before} → {after}",
+  "title_rule_suggestions_enabled": "カードでルールを提案",
+  "change_rule_suggestions_enabled": "カードでルールを提案：{before} → {after}",
   "title_supervision_digest_enabled": "統合監督ダイジェスト",
   "change_supervision_digest_enabled": "統合監督ダイジェスト：{before} → {after}",
   "title_supervision_direction_denoise": "同一方向の重複通知をまとめる",

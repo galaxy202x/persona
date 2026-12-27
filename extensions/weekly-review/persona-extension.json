@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "weekly-review",
   "name": "Weekly review",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "icon": "assets/icon.png",
   "description": "Review your last seven days: what got done, what has not moved, where the work went, and when you were active, with an optional review meeting with Persona.",
   "publisher": "nwverse",
@@ -64,6 +64,23 @@
   },
   "contributes": {
     "mcp_tools": [
+      {
+        "id": "weeklyreview_projects",
+        "description": "Compare project workload in saved reviews. Compare the last two weeks or specify end_week and either an earlier against week or 2–12 consecutive weeks. Counts refer to tasks worked on, not hours. Keep grouped or ambiguous names separate. Set show_projects only when the owner asks to see project names. Names stay in the optional client view.",
+        "access": "read",
+        "sensitivity": "high",
+        "external_data": true,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "end_week": {"type": "string", "description": "Later ISO week, such as 2027-W03."},
+            "against": {"type": "string", "description": "Earlier ISO week for a two-period comparison. Omit when using weeks."},
+            "weeks": {"type": "integer", "minimum": 2, "maximum": 12, "description": "Compare the first and last weeks and calculate earlier medians. Defaults to two."},
+            "show_projects": {"type": "boolean", "description": "Display project names to the owner in an uncached client view. Defaults to false."}
+          }
+        }
+      },
       {
         "id": "weeklyreview_compare",
         "description": "Compare two saved weekly reviews. Defaults to the latest indexed ISO week and its previous week. Returns measured task and activity totals, missing coverage and changes only when their actual local windows align. No new review is prepared.",

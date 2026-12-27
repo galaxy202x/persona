@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // env is what the commands that look after persona-link (install, status, logs, uninstall) need from this computer;
@@ -21,6 +22,7 @@ import (
 type env struct {
 	home, goos, user string
 	uid              int
+	harmony          bool
 	stdin            io.Reader
 	stdout, stderr   io.Writer
 	terminal         bool // stdin is a terminal
@@ -47,7 +49,7 @@ type env struct {
 
 func newEnv() *env {
 	home, _ := os.UserHomeDir()
-	e := &env{home: home, goos: runtime.GOOS, uid: os.Getuid(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
+	e := &env{home: home, goos: runtime.GOOS, harmony: osproc.IsHarmonyOS(), uid: os.Getuid(), stdin: os.Stdin, stdout: os.Stdout, stderr: os.Stderr,
 		getenv: identity.Getenv, exe: os.Executable, lookPath: exec.LookPath, now: time.Now, sleep: time.Sleep,
 		exists: func(p string) bool { _, err := os.Stat(p); return err == nil }, wait: 20 * time.Second, tray: systemTray()}
 	if u, err := user.Current(); err == nil {

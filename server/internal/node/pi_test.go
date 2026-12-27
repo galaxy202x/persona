@@ -520,11 +520,8 @@ func TestResumeInTerminalPreLaunchFailureClosesTabAndLeavesNoBinding(t *testing.
 			if len(closed) != 1 || !strings.Contains(closed[0], `"tab_id":"w1:t2"`) {
 				t.Fatalf("fresh tab w1:t2 was not closed on failure: tab.close=%v", closed)
 			}
-			n.mu.Lock()
-			bound := n.panes["w1:p2"]
-			n.mu.Unlock()
-			if bound != "" {
-				t.Fatalf("n.panes[w1:p2] = %q, want empty after failed resume", bound)
+			if bound := boundTo(n, "w1:p2"); bound != "" {
+				t.Fatalf("pane w1:p2 is bound to %q, want none after a failed resume", bound)
 			}
 			if stored := n.state.panes()["w1:p2"]; stored != "" {
 				t.Fatalf("state.panes()[w1:p2] = %q, want empty after failed resume", stored)

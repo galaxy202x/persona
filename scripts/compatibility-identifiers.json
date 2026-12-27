@@ -1018,6 +1018,7 @@
     "scripts/test/test_server_test_env.py": {
       "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
       "tokens": [
+        "JARVIS_HEAVY_SLOTS",
         "JARVIS_SLOW_TESTS",
         "JARVIS_TEST_DATABASE_URL",
         "jarvis",
@@ -1047,6 +1048,18 @@
         "JARVIS_PLUGIN_CONFIG",
         "JARVIS_PLUGIN_ID",
         "JARVIS_PLUGIN_SECRETS"
+      ],
+      "path_tokens": [],
+      "external_refs": []
+    },
+    "sdk/go/ext/env_test.go": {
+      "reason": "Baseline regression fixture or exact compatibility assertion for a persisted contract.",
+      "tokens": [
+        "JARVIS_EXTENSION_",
+        "JARVIS_HUB_",
+        "JARVIS_HUB_TOKEN",
+        "JARVIS_HUB_URL",
+        "JARVIS_PLUGIN_"
       ],
       "path_tokens": [],
       "external_refs": []

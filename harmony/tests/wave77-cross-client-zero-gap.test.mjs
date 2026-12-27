@@ -365,15 +365,17 @@ const SUPPLEMENTAL_HARMONY_EVIDENCE = new Map([
   ]]
 ]);
 
-test('Wave 77 evidence-path audit covers all 67 spec/cross-client-tracking.yaml items with existing Harmony implementation files', () => {
+test('Wave 77 evidence-path audit covers all 75 spec/cross-client-tracking.yaml items with existing Harmony implementation files', () => {
   const raw = readFileSync(path.join(REPO_ROOT, 'spec/cross-client-tracking.yaml'), 'utf8').replace(/\r\n/g, '\n');
   const chunks = raw.split('\n  - id: ');
-  assert.ok(chunks.length >= 68, `expected >= 67 items, got ${chunks.length - 1}`);
+  assert.equal(chunks.length - 1, 75, 'cross-client tracking item count changed; update the frozen audit expectation deliberately');
   const missing = [];
+  const knownGaps = [];
   const missingFiles = [];
   for (let i = 1; i < chunks.length; i++) {
     const chunk = chunks[i];
     const id = chunk.split('\n')[0].trim();
+    const harmonyStatus = chunk.match(/^\s+harmony:\n\s+status:\s*(\w+)/m)?.[1];
     const yamlPaths = Array.from(chunk.matchAll(/-\s+(harmony\/[^\s]+)/g)).map((m) => m[1]);
     let extraPaths = SUPPLEMENTAL_HARMONY_EVIDENCE.get(id) || [];
     if (id === 'voice-playout-reports' && yamlPaths.length === 0) {
@@ -386,6 +388,12 @@ test('Wave 77 evidence-path audit covers all 67 spec/cross-client-tracking.yaml 
     }
     const combined = Array.from(new Set([...yamlPaths, ...extraPaths]));
     if (combined.length === 0) {
+      if (harmonyStatus === 'gap') {
+        const note = chunk.match(/^\s+note:\s*(.+)$/m)?.[1]?.trim();
+        assert.ok(note, `${id}: explicit Harmony gap must state its limitation`);
+        knownGaps.push(id);
+        continue;
+      }
       missing.push(id);
       continue;
     }
@@ -403,6 +411,13 @@ test('Wave 77 evidence-path audit covers all 67 spec/cross-client-tracking.yaml 
   }
   assert.deepEqual(missing, [], `unmapped tracking items: ${missing.join(', ')}`);
   assert.deepEqual(missingFiles, [], `items with no existing Harmony evidence files: ${JSON.stringify(missingFiles)}`);
+  // The audit tracks deliberate Harmony gaps separately. They must remain explicit in
+  // the cross-client matrix and must not be disguised with implementation paths.
+  assert.deepEqual(knownGaps.sort(), [
+    'machine-op-guard-switch',
+    'orca-bot-rows',
+    'rewind-any-point'
+  ]);
 });
 
 // ---------------------------------------------------------------------------

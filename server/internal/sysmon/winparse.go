@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 )
 
 // The Windows readings' parsers (windows.go reads them): plain functions over the bytes the system returns, so they are
@@ -41,7 +42,7 @@ func parsePagefiles(b []byte, page uint64) (used, total int64) {
 		next := binary.LittleEndian.Uint32(b[off:])
 		total += int64(uint64(binary.LittleEndian.Uint32(b[off+4:])) * page)
 		used += int64(uint64(binary.LittleEndian.Uint32(b[off+8:])) * page)
-		if next == 0 {
+		if next == 0 || next < 16 || uint64(next) > uint64(len(b)-off) {
 			break
 		}
 		off += int(next)
@@ -113,13 +114,10 @@ func parseDriveStrings(u []uint16) []string {
 		if c != 0 {
 			continue
 		}
-		if i > start {
-			r := make([]rune, 0, i-start)
-			for _, c := range u[start:i] {
-				r = append(r, rune(c))
-			}
-			roots = append(roots, string(r))
+		if i == start {
+			break
 		}
+		roots = append(roots, string(utf16.Decode(u[start:i])))
 		start = i + 1
 	}
 	return roots

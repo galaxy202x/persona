@@ -1,9 +1,12 @@
 package larkgate
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestReadOnlyLarkCLIPythonCalls(t *testing.T) {
@@ -185,6 +188,11 @@ func TestPythonReadOnlyArgvBinding(t *testing.T) {
 		{"use_before_definition", use + "\n" + literal, false},
 		{"shadowed", literal + "\ndef reader(cmd):\n    " + use, false},
 		{"text_only", "note = \"\"\"\n" + literal + "\n\"\"\"\n" + use, false},
+		{"indented_loop_binding", "for rng in ['A1:B2', 'C1:D2']:\n    cmd = ['lark-cli', 'sheets', '+cells-get', '--range', rng]\n    subprocess.check_output(cmd, text=True)", true},
+		{"indented_func_binding", "def fetch(doc_id):\n    cmd = ['lark-cli', 'docs', '+fetch', '--doc-id', doc_id]\n    return subprocess.check_output(cmd, text=True)\nfetch('dox1')", true},
+		{"indented_rebound_adversarial", "for rng in ['A1:B2']:\n    cmd = ['lark-cli', 'sheets', '+cells-get', '--range', rng]\n    cmd = ['lark-cli', 'im', '+messages-send']\n    subprocess.run(cmd)", false},
+		{"indented_mutated_adversarial", "for rng in ['A1:B2']:\n    cmd = ['lark-cli', 'sheets', '+cells-get', '--range', rng]\n    cmd.append('--as')\n    subprocess.run(cmd)", false},
+		{"indented_docstring_adversarial", "note = \"\"\"\n    cmd = ['lark-cli', 'sheets', '+cells-get']\n\"\"\"\nsubprocess.run(cmd)", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			script := "python3 - <<'PY'\nimport subprocess\n" + tc.code + "\nPY"
@@ -197,4 +205,129 @@ func TestPythonReadOnlyArgvBinding(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestReadOnlyLarkCLIPythonCommentsInAndAroundArgv(t *testing.T) {
+	noRisk := func([]string) string { return "" }
+	allowed := []struct {
+		name string
+		code string
+	}{
+		{
+			name: "comments_inside_argv_list_and_trailing_comma",
+			code: "import subprocess\n" +
+				"out = subprocess.check_output([\n" +
+				"    # binary\n" +
+				"    'lark-cli', # cli\n" +
+				"    'sheets', '+cells-get',\n" +
+				"    '--spreadsheet-token', 'shtcn#123', # hash inside string stays intact\n" +
+				"    '--range', 'Sheet1!A1:D10', # trailing comment after comma\n" +
+				"], text=True)\n",
+		},
+		{
+			name: "comment_before_and_after_first_arg_list",
+			code: "import subprocess\n" +
+				"out = subprocess.run(\n" +
+				"    # read-only doc fetch\n" +
+				"    ['lark-cli', 'docs', '+fetch', '--doc-id', 'doxcn1'] # argv\n" +
+				"    , capture_output=True, text=True,\n" +
+				")\n",
+		},
+		{
+			name: "comment_around_indented_bound_var",
+			code: "import subprocess\n" +
+				"for doc_id in ['d1', 'd2']:\n" +
+				"    cmd = [\n" +
+				"        'lark-cli', 'docs', '+fetch', # subcommand\n" +
+				"        '--doc-id', doc_id, # loop var\n" +
+				"    ]\n" +
+				"    subprocess.run(\n" +
+				"        # invoke\n" +
+				"        cmd, # verified binding\n" +
+				"        text=True,\n" +
+				"    )\n",
+		},
+	}
+	for _, tc := range allowed {
+		t.Run(tc.name, func(t *testing.T) {
+			script := "python3 - <<'PY'\n" + tc.code + "PY"
+			v := ClassifyLarkAt(script, nil, "/tmp", noRisk, nil, 0, false, true, LarkDownloadOpts{})
+			if v.Deny != "" || v.Unknown || v.CliWrite || v.Unparsed || v.Unsure || v.Dynamic {
+				t.Fatalf("%s: expected verified read-only Python verdict, got %+v", tc.name, v)
+			}
+			if len(v.Calls) != 1 || !v.Calls[0].CLI || !v.Calls[0].CliRead() {
+				t.Fatalf("%s: v.Calls = %+v, want 1 read call", tc.name, v.Calls)
+			}
+		})
+	}
+}
+
+func TestRapidReadOnlyLarkCLIPythonCommentsAndIndentation(t *testing.T) {
+	noRisk := func([]string) string { return "" }
+	rapid.Check(t, func(rt *rapid.T) {
+		indent := rapid.SampledFrom([]string{"", "    ", "\t"}).Draw(rt, "indent")
+		useVar := rapid.Bool().Draw(rt, "useVar")
+		leadComment := rapid.Bool().Draw(rt, "leadComment")
+		elemComment := rapid.Bool().Draw(rt, "elemComment")
+		tailComma := rapid.Bool().Draw(rt, "tailComma")
+		isWrite := rapid.Bool().Draw(rt, "isWrite")
+
+		sub := "+cells-get"
+		flag := "--range"
+		if isWrite {
+			sub = "+cells-put"
+		}
+		var listLines []string
+		listLines = append(listLines, "[")
+		if elemComment {
+			listLines = append(listLines, indent+"    # bin")
+		}
+		listLines = append(listLines, indent+"    'lark-cli',")
+		listLines = append(listLines, fmt.Sprintf("%s    'sheets', '%s',", indent, sub))
+		if elemComment {
+			listLines = append(listLines, fmt.Sprintf("%s    '%s', 'Sheet1!A1:B2' # range", indent, flag))
+		} else if tailComma {
+			listLines = append(listLines, fmt.Sprintf("%s    '%s', 'Sheet1!A1:B2',", indent, flag))
+		} else {
+			listLines = append(listLines, fmt.Sprintf("%s    '%s', 'Sheet1!A1:B2'", indent, flag))
+		}
+		listLines = append(listLines, indent+"]")
+		listLiteral := strings.Join(listLines, "\n")
+
+		var body strings.Builder
+		body.WriteString("import subprocess\n")
+		if indent != "" {
+			body.WriteString("for idx in [1]:\n")
+		}
+		if useVar {
+			body.WriteString(indent + "cmd = " + listLiteral + "\n")
+			body.WriteString(indent + "subprocess.run(\n")
+			if leadComment {
+				body.WriteString(indent + "    # run cmd\n")
+			}
+			body.WriteString(indent + "    cmd,\n")
+			body.WriteString(indent + "    text=True,\n")
+			body.WriteString(indent + ")\n")
+		} else {
+			body.WriteString(indent + "subprocess.run(\n")
+			if leadComment {
+				body.WriteString(indent + "    # run inline\n")
+			}
+			body.WriteString(indent + "    " + listLiteral + ",\n")
+			body.WriteString(indent + "    text=True,\n")
+			body.WriteString(indent + ")\n")
+		}
+
+		script := "python3 - <<'PY'\n" + body.String() + "PY"
+		v := ClassifyLarkAt(script, nil, "/tmp", noRisk, nil, 0, false, true, LarkDownloadOpts{})
+		if isWrite {
+			if !v.Unknown {
+				rt.Fatalf("write script must fail closed (v.Unknown=true), got %+v\n%s", v, body.String())
+			}
+		} else {
+			if v.Unknown || v.Deny != "" || v.CliWrite || len(v.Calls) != 1 || !v.Calls[0].CliRead() {
+				rt.Fatalf("read script falsely rejected: %+v\n%s", v, body.String())
+			}
+		}
+	})
 }

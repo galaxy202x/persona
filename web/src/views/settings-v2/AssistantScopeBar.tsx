@@ -7,6 +7,8 @@ import { t } from "../../i18n";
 import { api, ApiError, errorText } from "../../lib/api";
 import { chooseManager, MANAGER_HEADER, useShownManager } from "../../lib/manager-choice";
 import { multiManager, statusLine, useRoster, type Manager } from "../../lib/managers";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { usePublicUIPlacementsCapabilities } from "../../lib/ui-placements-plan";
 import { AssistantAvatar } from "../../ui/AssistantAvatar";
 import { Button, Dialog, Loading, Pill, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -166,7 +168,18 @@ function SettingsCopyDialog({
   defaultManagerId?: string;
   onClose: () => void;
 }) {
-  const [selectedKeys, setSelectedKeys] = useState<PortableCopyKey[]>(() => [...PORTABLE_COPY_KEYS]);
+  const publicPlacements = usePublicUIPlacements();
+  const placementCapabilities = usePublicUIPlacementsCapabilities();
+  const timelineTakenOver = placementCapabilities.timelineV2 && Boolean(publicPlacements?.layout.timeline?.adopted);
+  const availableKeys = useMemo<readonly PortableCopyKey[]>(
+    () => (timelineTakenOver ? PORTABLE_COPY_KEYS.filter((k) => k !== "main_background_folded") : PORTABLE_COPY_KEYS),
+    [timelineTakenOver],
+  );
+  const [selectedKeys, setSelectedKeys] = useState<PortableCopyKey[]>(() => [...availableKeys]);
+  const effectiveSelectedKeys = useMemo(
+    () => selectedKeys.filter((k) => availableKeys.includes(k)),
+    [availableKeys, selectedKeys],
+  );
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [preview, setPreview] = useState<SettingsCopyResult | null>(null);
   const [sourceValues, setSourceValues] = useState<Partial<Record<PortableCopyKey, boolean>>>({});
@@ -247,13 +260,14 @@ function SettingsCopyDialog({
   );
 
   useEffect(() => {
-    void runPreview(selectedKeys, false);
+    void runPreview(effectiveSelectedKeys, false);
     return () => {
       abortRef.current?.abort();
     };
-    // Initial preview on mount; subsequent updates trigger via toggleKey / refresh.
+    // Initial preview on mount (and if timeline takeover hides main_background_folded while open);
+    // subsequent key edits trigger via toggleKey / refresh.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [runPreview]);
+  }, [runPreview, timelineTakenOver]);
 
   const previewByTarget = useMemo(() => {
     const map = new Map<string, SettingsCopyTargetResult>();
@@ -275,9 +289,9 @@ function SettingsCopyDialog({
   }, [preview]);
 
   const toggleKey = (key: PortableCopyKey) => {
-    const next = selectedKeys.includes(key)
-      ? selectedKeys.filter((k) => k !== key)
-      : PORTABLE_COPY_KEYS.filter((k) => k === key || selectedKeys.includes(k));
+    const next = effectiveSelectedKeys.includes(key)
+      ? effectiveSelectedKeys.filter((k) => k !== key)
+      : availableKeys.filter((k) => k === key || effectiveSelectedKeys.includes(k));
     setSelectedKeys(next);
     setReceipts(null);
     setApplyError("");
@@ -291,7 +305,7 @@ function SettingsCopyDialog({
   };
 
   const runApply = async () => {
-    if (!preview || previewLoading || applying || selectedKeys.length === 0 || selectedTargets.length === 0) return;
+    if (!preview || previewLoading || applying || effectiveSelectedKeys.length === 0 || selectedTargets.length === 0) return;
     setApplying(true);
     setApplyError("");
     setReceipts(null);
@@ -306,7 +320,7 @@ function SettingsCopyDialog({
         method: "POST",
         headers: { [MANAGER_HEADER]: source.id },
         json: {
-          keys: selectedKeys,
+          keys: effectiveSelectedKeys,
           source_revision: preview.source_revision,
           targets: requestTargets,
         },
@@ -344,7 +358,7 @@ function SettingsCopyDialog({
     !previewLoading &&
     !applying &&
     preview !== null &&
-    selectedKeys.length > 0 &&
+    effectiveSelectedKeys.length > 0 &&
     selectedTargets.length > 0;
 
   return (
@@ -364,7 +378,7 @@ function SettingsCopyDialog({
               disabled={previewLoading || applying}
               onClick={() => {
                 setReceipts(null);
-                void runPreview(selectedKeys, false);
+                void runPreview(effectiveSelectedKeys, false);
               }}
             >
               {t("settings-v2.copy_refresh_preview")}
@@ -394,7 +408,7 @@ function SettingsCopyDialog({
                 size="sm"
                 tone="secondary"
                 icon="retry"
-                onClick={() => void runPreview(selectedKeys, true)}
+                onClick={() => void runPreview(effectiveSelectedKeys, true)}
               >
                 {t("settings-hubsettings.retry")}
               </Button>
@@ -408,8 +422,8 @@ function SettingsCopyDialog({
             {previewLoading && <span className="text-submeta text-ink-3">{t("settings-v2.copy_previewing")}</span>}
           </div>
           <div className="sv2-copy-list" data-settings-copy-keys="">
-            {PORTABLE_COPY_KEYS.map((key) => {
-              const checked = selectedKeys.includes(key);
+            {availableKeys.map((key) => {
+              const checked = effectiveSelectedKeys.includes(key);
               const val = sourceValues[key];
               const diffCount = checked ? (diffCountByKey.get(key) ?? 0) : 0;
               return (

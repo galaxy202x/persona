@@ -271,7 +271,7 @@ func InsertTodoDecisionTx(ctx context.Context, tx pgx.Tx, r TodoDecisionRow) (bo
 		return false, errors.New("a report is written by ReportConcern")
 	}
 	var one int
-	err := tx.QueryRow(ctx, `SELECT 1 FROM todos WHERE id = $1 FOR UPDATE`, r.TodoID).Scan(&one)
+	err := tx.QueryRow(ctx, `SELECT 1 FROM `+todosTable+` WHERE id = $1 FOR UPDATE`, r.TodoID).Scan(&one)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, ErrTodoNotFound
 	}
@@ -287,7 +287,7 @@ func InsertTodoDecisionTx(ctx context.Context, tx pgx.Tx, r TodoDecisionRow) (bo
 	if err != nil || !inserted {
 		return false, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, r.TodoID, r.CreatedAt)
+	_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, r.TodoID, r.CreatedAt)
 	return err == nil, err
 }
 
@@ -363,7 +363,7 @@ func (d *DB) ReportConcern(ctx context.Context, r TodoDecisionRow, reason string
 			}
 		} else {
 			cur.UpdatedAt = at
-			if _, err := tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, cur.ID, at); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, cur.ID, at); err != nil {
 				return err
 			}
 		}
@@ -400,7 +400,7 @@ func (d *DB) SetTodoDecisionSupersedes(ctx context.Context, todoID, id, supersed
 		if _, err := tx.Exec(ctx, `UPDATE todo_decisions SET supersedes_id = NULLIF($2, '') WHERE id = $1`, id, supersedesID); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, todoID, at)
+		_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, todoID, at)
 		return err
 	})
 	if err != nil {

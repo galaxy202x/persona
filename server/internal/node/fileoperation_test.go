@@ -37,17 +37,10 @@ func TestFileCopyOperationReportsCompletion(t *testing.T) {
 	}
 }
 
-func TestFileCopyOperationCancelRemovesPartialFile(t *testing.T) {
-	f := newUploadRPCFixture(t)
-	f.peer.Cancels = map[string]bool{"file.copy": true}
-	home := f.n.home
-	data := bytes.Repeat([]byte("x"), 4<<20)
-	if err := os.WriteFile(filepath.Join(home, "a.txt"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(filepath.Join(home, "dest"), 0o755); err != nil {
-		t.Fatal(err)
-	}
+// startHeld starts a file operation and returns once its first write waits for unblock.
+func (f *uploadRPCFixture) startHeld(t *testing.T, method string, args map[string]any) (context.CancelFunc, chan error, func()) {
+	t.Helper()
+	f.peer.Cancels = map[string]bool{method: true}
 	started, release := make(chan struct{}), make(chan struct{})
 	var startedOnce, releaseOnce sync.Once
 	unblock := func() { releaseOnce.Do(func() { close(release) }) }
@@ -56,19 +49,28 @@ func TestFileCopyOperationCancelRemovesPartialFile(t *testing.T) {
 		<-release
 	}
 	t.Cleanup(func() { f.n.fileOps.afterWrite = nil; unblock() })
-
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() {
-		done <- f.peer.Call(ctx, "file.copy", map[string]any{"operation_id": "op-copy-cancel", "paths": []string{"~/a.txt"}, "dir": "~/dest"}, nil)
-	}()
+	go func() { done <- f.peer.Call(ctx, method, args, nil) }()
 	select {
 	case <-started:
 	case err := <-done:
-		t.Fatalf("copy ended before its first write: %v", err)
+		t.Fatalf("%s ended before its first write: %v", method, err)
 	case <-time.After(5 * time.Second):
-		t.Fatal("copy did not reach its first write")
+		t.Fatalf("%s did not reach its first write", method)
 	}
+	return cancel, done, unblock
+}
+
+func TestFileCopyOperationCancelRemovesPartialFile(t *testing.T) {
+	f := newUploadRPCFixture(t)
+	home := f.n.home
+	data := bytes.Repeat([]byte("x"), 4<<20)
+	makeFile(t, filepath.Join(home, "a.txt"), string(data))
+	if err := os.Mkdir(filepath.Join(home, "dest"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cancel, done, unblock := f.startHeld(t, "file.copy", map[string]any{"operation_id": "op-copy-cancel", "paths": []string{"~/a.txt"}, "dir": "~/dest"})
 	var op proto.FileOperation
 	statusCtx, statusCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer statusCancel()
@@ -105,39 +107,14 @@ func TestFileCopyOperationCancelRemovesPartialFile(t *testing.T) {
 func TestFileCopyOperationCancelRestoresReplacedFile(t *testing.T) {
 	skipOnRecycleBin(t)
 	f := newUploadRPCFixture(t)
-	f.peer.Cancels = map[string]bool{"file.copy": true}
 	home := f.n.home
 	data := bytes.Repeat([]byte("x"), 4<<20)
-	if err := os.WriteFile(filepath.Join(home, "a.txt"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	makeFile(t, filepath.Join(home, "a.txt"), string(data))
 	if err := os.Mkdir(filepath.Join(home, "dest"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(home, "dest", "a.txt"), []byte("original"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	started, release := make(chan struct{}), make(chan struct{})
-	var startedOnce, releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	f.n.fileOps.afterWrite = func() {
-		startedOnce.Do(func() { close(started) })
-		<-release
-	}
-	t.Cleanup(func() { f.n.fileOps.afterWrite = nil; unblock() })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- f.peer.Call(ctx, "file.copy", map[string]any{"operation_id": "op-copy-replace-cancel", "paths": []string{"~/a.txt"}, "dir": "~/dest", "conflict": "replace"}, nil)
-	}()
-	select {
-	case <-started:
-	case err := <-done:
-		t.Fatalf("copy ended before its first write: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("copy did not reach its first write")
-	}
+	makeFile(t, filepath.Join(home, "dest", "a.txt"), "original")
+	cancel, done, unblock := f.startHeld(t, "file.copy", map[string]any{"operation_id": "op-copy-replace-cancel", "paths": []string{"~/a.txt"}, "dir": "~/dest", "conflict": "replace"})
 	cancel()
 	if err := awaitUpload(t, done); err == nil {
 		t.Fatal("cancelled replacement succeeded")
@@ -185,33 +162,10 @@ func TestFileZipOperationReportsCompletion(t *testing.T) {
 
 func TestFileZipOperationCancelRemovesPartialFile(t *testing.T) {
 	f := newUploadRPCFixture(t)
-	f.peer.Cancels = map[string]bool{"file.zip": true}
 	home := f.n.home
 	data := bytes.Repeat([]byte("z"), 4<<20)
-	if err := os.WriteFile(filepath.Join(home, "a.txt"), data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	started, release := make(chan struct{}), make(chan struct{})
-	var startedOnce, releaseOnce sync.Once
-	unblock := func() { releaseOnce.Do(func() { close(release) }) }
-	f.n.fileOps.afterWrite = func() {
-		startedOnce.Do(func() { close(started) })
-		<-release
-	}
-	t.Cleanup(func() { f.n.fileOps.afterWrite = nil; unblock() })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan error, 1)
-	go func() {
-		done <- f.peer.Call(ctx, "file.zip", map[string]any{"operation_id": "op-zip-cancel", "paths": []string{"~/a.txt"}, "dir": "~", "name": "out.zip"}, nil)
-	}()
-	select {
-	case <-started:
-	case err := <-done:
-		t.Fatalf("zip ended before its first write: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("zip did not reach its first write")
-	}
+	makeFile(t, filepath.Join(home, "a.txt"), string(data))
+	cancel, done, unblock := f.startHeld(t, "file.zip", map[string]any{"operation_id": "op-zip-cancel", "paths": []string{"~/a.txt"}, "dir": "~", "name": "out.zip"})
 	var op proto.FileOperation
 	statusCtx, statusCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer statusCancel()

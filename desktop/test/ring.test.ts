@@ -27,6 +27,19 @@ test("what the page sends is kept to the bridge's shape", () => {
   assert.equal(parseRing({ ...ring, id: "../x" }), undefined);
   assert.equal(parseRing({ ...ring, answer: "" }), undefined);
   assert.equal(parseRing("ring"), undefined);
+
+  // Truncation must not split surrogate pairs at field boundaries.
+  const emojiRing = parseRing({
+    ...ring,
+    title: `${"t".repeat(199)}📞extra`,
+    body: `${"b".repeat(499)}🔔extra`,
+    answer: `${"a".repeat(39)}✅extra`,
+    decline: `${"d".repeat(39)}🚫extra`,
+  });
+  assert.equal(emojiRing?.title, `${"t".repeat(199)}📞`);
+  assert.equal(emojiRing?.body, `${"b".repeat(499)}🔔`);
+  assert.equal(emojiRing?.answer, `${"a".repeat(39)}✅`);
+  assert.equal(emojiRing?.decline, `${"d".repeat(39)}🚫`);
 });
 
 test("a ring shows the notification, asks for attention and shows the window without the keyboard", () => {

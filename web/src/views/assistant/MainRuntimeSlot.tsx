@@ -3,8 +3,10 @@ import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { activityOf } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
+import { useProjectWorkspace } from "../../lib/project-workspace";
 import type { Session } from "../../lib/types";
 import { useStore } from "../../lib/store";
+import { Icon } from "../../ui/icons";
 
 // Keep the execution query and tooltip out of the shared startup bundle.
 const Badge = lazy(() => import("./MainRuntimeBadge").then((m) => ({ default: m.MainRuntimeBadge })));
@@ -38,13 +40,29 @@ export function MainRotationSlot({ sid, manager, section }: { sid?: string; mana
 export function PersistentAssistantStatus({ sid, manager, direction, section, showRuntime, runtimePortal }: {
   sid: string; manager?: string; direction?: Session; section?: number; showRuntime: boolean; runtimePortal?: Element | null;
 }) {
+  const trial = useProjectWorkspace();
   if (!direction) return <MainRotationSlot sid={sid} manager={manager} />;
   if (direction.session_id !== sid) return null;
-  const runtime = showRuntime && directionRuntimeSummary(direction);
-  if (!runtime && !section) return null;
+  // A stopped direction is still a direction. Preserve its precise state in the tooltip.
+  const state = activityOf(direction);
+  const idleMark = showRuntime && trial && !direction.starting && (state === "idle" || state === "offline");
+  const runtime = !showRuntime || idleMark ? "" : !trial ? directionRuntimeSummary(direction)
+    : direction.starting ? t("chat-chatview.starting_agent") : state === "unknown" ? "" : stateName(state);
+  if (!runtime && !idleMark && !section) return null;
   const inlineMode = runtimePortal !== undefined;
-  const inlineRuntime = inlineMode && runtime && runtimePortal
-    ? createPortal(<Suspense fallback={null}><StatusPill summary={runtime} inline /></Suspense>, runtimePortal)
+  const mark = idleMark ? (
+    <span
+      data-direction-idle-icon
+      role="img"
+      aria-label={t("sidebar.direction_badge")}
+      title={directionRuntimeSummary(direction)}
+      className="ml-1 inline-flex shrink-0 items-center text-ink-3"
+    >
+      <Icon name="target" size={13} stroke={2} />
+    </span>
+  ) : null;
+  const inlineRuntime = inlineMode && runtimePortal && (mark || runtime)
+    ? createPortal(mark ?? <Suspense fallback={null}><StatusPill summary={runtime} inline /></Suspense>, runtimePortal)
     : null;
   if (inlineMode && !section) return inlineRuntime;
   return (
@@ -52,6 +70,7 @@ export function PersistentAssistantStatus({ sid, manager, direction, section, sh
       {inlineRuntime}
       <div role="status" className="flex shrink-0 flex-wrap items-center justify-end gap-x-4 px-4 py-1 text-xs text-ink-2">
         {section && <MainRotationSlot sid={sid} manager={manager} section={section} />}
+        {!inlineMode && mark}
         {!inlineMode && runtime && <span data-main-runtime>{runtime}</span>}
       </div>
     </>

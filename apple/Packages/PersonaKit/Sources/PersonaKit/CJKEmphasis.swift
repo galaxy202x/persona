@@ -356,7 +356,7 @@ public nonisolated enum CJKEmphasis {
 
     /// What follows a list item's marker ("- item", "* item", "+ item", "3. item", "3) item"), trimmed; nil when the
     /// line is no list item.
-    private static func listContent(_ trimmed: String) -> String? {
+    static func listContent(_ trimmed: String) -> String? {
         var rest = Substring(trimmed)
         if let first = rest.first, "-*+".contains(first) {
             rest = rest.dropFirst()
@@ -373,7 +373,7 @@ public nonisolated enum CJKEmphasis {
     }
 
     /// How many quote markers (`>`) start the trimmed line, at most `limit`, and what follows them, trimmed.
-    private static func unquoted(_ trimmed: String, upTo limit: Int = .max) -> (Int, String) {
+    static func unquoted(_ trimmed: String, upTo limit: Int = .max) -> (Int, String) {
         var depth = 0
         var rest = Substring(trimmed)
         while depth < limit, rest.first == ">" {

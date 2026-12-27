@@ -123,6 +123,7 @@
     { "name": "machine_engine_saved", "value": "エンジンを更新しました" },
     { "name": "machine_engine_stopped", "value": "インストール済み・停止中" },
     { "name": "machine_engine_title", "value": "エンジン" },
+    { "name": "computer_screen_module_off", "value": "Persona サーバーで画面共有がオフになっています" },
     { "name": "phone_screen_err_busy", "value": "別の端末がこの Mac のスマホ画面モードを使用中です。" },
     { "name": "phone_screen_err_failed", "value": "スマホ画面モードを開始できませんでした。" },
     { "name": "phone_screen_err_not_responding", "value": "そのアプリは応答していません。別のウィンドウを選んでください。" },

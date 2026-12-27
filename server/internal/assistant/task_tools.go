@@ -94,8 +94,7 @@ func (s *Service) toolTaskList(ctx context.Context, args json.RawMessage) (strin
 			result.Tasks = append(result.Tasks, summary)
 		}
 	}
-	result.Tasks, result.NextCursor = page.Slice(result.Tasks, false)
-	return taskview.ReplyJSON(result, nil)
+	return taskview.TaskListReply(page, result)
 }
 
 func (s *Service) toolTaskGet(ctx context.Context, self string, args json.RawMessage) (string, error) {
@@ -155,7 +154,7 @@ func (s *Service) toolTaskCreate(ctx context.Context, machine, self string, args
 	if err != nil || title == "" {
 		return "", cmp.Or(err, errors.New("title is required"))
 	}
-	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, "task_create", title+"\n"+in.Notes, title, args); err != nil || !ok {
+	if ok, outcome, err := s.outboundGate().Confirm(ctx, machine, self, "task_create", title+"\n"+in.Notes, title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
 	row := s.newTaskTodoRow(ctx, "todo_"+randomHex(8), title, in.Notes, self, "", "", "", "", "")
@@ -182,7 +181,7 @@ func (s *Service) toolTaskUpdate(ctx context.Context, machine, self string, args
 	if err != nil {
 		return "", err
 	}
-	if ok, outcome, err := s.confirmOutbound(ctx, machine, self, ownercard.TaskUpdateTool, string(args), task.Title, args); err != nil || !ok {
+	if ok, outcome, err := s.outboundGate().Confirm(ctx, machine, self, ownercard.TaskUpdateTool, string(args), task.Title, args); err != nil || !ok {
 		return todoNotAllowed(outcome, err)
 	}
 	if edit.WaitingKind != nil && *edit.WaitingKind == db.WaitingKindExternal && len(task.Agents) == 0 && task.Origin == "" && task.ConversationID == "" {

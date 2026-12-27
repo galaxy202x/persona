@@ -507,6 +507,7 @@ class VerifyDualTrackRunnerTests(unittest.TestCase):
             "server/internal/upgrade/cutover_trace_drill_test.go",
             "server/internal/update/state.go",
             "server/internal/hub/selfupdate_linux.go",
+            "server/internal/hub/updateprogram/boot.go",
             "server/internal/hubcli/apply.go",
             "server/internal/managerupdate/manager.go",
             "server/go.mod",

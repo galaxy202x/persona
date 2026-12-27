@@ -6,8 +6,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -363,9 +361,7 @@ while IFS= read -r line; do
   esac
 done
 `
-			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			replaceFakeClaude(t, script)
 			models, send, probe := assistantRecoveryModels, assistantRecoverySend, assistantModelProbe
 			t.Cleanup(func() { assistantRecoveryModels, assistantRecoverySend, assistantModelProbe = models, send, probe })
 			assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
@@ -449,9 +445,7 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		replaceFakeClaude(t, script)
 		models, send, probe := assistantRecoveryModels, assistantRecoverySend, assistantModelProbe
 		t.Cleanup(func() { assistantRecoveryModels, assistantRecoverySend, assistantModelProbe = models, send, probe })
 		// Both models were used by the older chain. Its next step must exhaust, never wrap to primary or retry fallback.

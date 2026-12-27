@@ -168,12 +168,10 @@ internal fun AgentHandoffCard(handoff: AgentHandoff, host: AssistantTaskHost, mo
                 if (host.collaborationRolesEnabled) HandoffBindingLine(handoff, session)
                 HandoffMeta(handoff, session, agent, closed)
                 if (rolePipeline != null) {
-                    val pipelineStopped = todo?.let { current ->
-                        MainPipelineDockLogic.stoppedState(
-                            rolePipeline.state,
-                            current.triageStatus({ key -> host.sessions.firstOrNull { s -> s.key == key } }),
-                        )
-                    }
+                    val pipelineStopped = MainPipelineDockLogic.stoppedState(
+                        rolePipeline,
+                        todo?.triageStatus({ key -> host.sessions.firstOrNull { s -> s.key == key } }),
+                    )
                     PipelineLaunchReceipt(rolePipeline, pipelineStopped)
                 }
             }

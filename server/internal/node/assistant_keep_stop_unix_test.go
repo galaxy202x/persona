@@ -31,19 +31,11 @@ func TestStopAllKillsAConversationThatIgnoresTerm(t *testing.T) {
 	polite := keptShell(t, k, "11111111-2222-3333-4444-000000000022", `echo ready; exec cat`)
 
 	k.stopAll()
-	for _, p := range []*assistantProc{stubborn, polite} {
-		select {
-		case <-p.exited:
-		default:
-			t.Fatalf("stopAll returned with %s still running", p.id)
-		}
-	}
+	w63Check(t, !stubborn.alive() && !polite.alive(), "stopAll returned before exit")
 	if sig := exitSignal(t, stubborn); sig != syscall.SIGKILL {
 		t.Fatalf("the conversation ignoring SIGTERM ended by %v, want SIGKILL", sig)
 	}
-	if sig := exitSignal(t, polite); sig == syscall.SIGKILL {
-		t.Fatal("a conversation that ends on SIGTERM was killed")
-	}
+	w63Check(t, exitSignal(t, polite) != syscall.SIGKILL, "a conversation that ends on SIGTERM was killed")
 }
 
 // Conversations that end when asked are waited for, not killed: stopAll returns once they have exited, without
@@ -62,16 +54,10 @@ func TestStopAllReturnsOnceConversationsEnd(t *testing.T) {
 		t.Fatalf("stopAll took %s: it waited out its grace", d)
 	}
 	for _, p := range ps {
-		select {
-		case <-p.exited:
-		default:
-			t.Fatalf("stopAll returned before %s exited", p.id)
-		}
+		w63Check(t, !p.alive(), "stopAll returned before exit")
 		if sig := exitSignal(t, p); sig == syscall.SIGKILL {
 			t.Fatalf("%s was killed although it ended when asked", p.id)
 		}
 	}
-	if k.sessions.Len() != 0 {
-		t.Fatal("stopAll left conversations in the keeper")
-	}
+	w63Check(t, k.sessions.Len() == 0, "stopAll left conversations in the keeper")
 }

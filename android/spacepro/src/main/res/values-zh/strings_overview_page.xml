@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_overview_float">总览小窗</string>
+    <string name="spacepro_overview_late">晚上好</string>
+    <string name="spacepro_overview_morning">早上好</string>
+    <string name="spacepro_overview_noon">中午好</string>
+    <string name="spacepro_overview_afternoon">下午好</string>
+    <string name="spacepro_overview_evening">晚上好</string>
+    <string name="spacepro_overview_day">今日待办</string>
+    <string name="spacepro_overview_all_tasks">全部待办</string>
+    <string name="spacepro_overview_today_usage">今日用量</string>
+    <string name="spacepro_overview_open_usage">查看用量</string>
+    <string name="spacepro_overview_week">近 7 天</string>
+    <string name="spacepro_overview_knowledge_open">浏览资料</string>
+    <string name="spacepro_overview_knowledge_scope">%1$s · %2$d 条</string>
+    <string name="spacepro_overview_knowledge_filtered">筛选结果</string>
+    <string name="spacepro_overview_attention">待查看的会话</string>
+    <string name="spacepro_overview_partial">部分数据未更新</string>
+    <string name="spacepro_overview_due_count">%1$d 项</string>
+    <string name="spacepro_overview_due_none">无到期事项</string>
+    <string name="spacepro_overview_tasks">待办事项</string>
+    <string name="spacepro_overview_agenda">今天与接下来</string>
+    <string name="spacepro_overview_decisions">待你决定</string>
+    <string name="spacepro_overview_unread">未读动态</string>
+    <string name="spacepro_overview_active">进行中</string>
+    <string name="spacepro_overview_done">已完成</string>
+    <string name="spacepro_overview_step_progress">已完成 %1$d / %2$d 步</string>
+    <string name="spacepro_overview_agent">Agent 会话</string>
+    <string name="spacepro_overview_no_active">当前没有进行中的工作</string>
+    <string name="spacepro_overview_no_unread">没有未读动态</string>
+    <string name="spacepro_overview_no_schedule">近期没有到期事项</string>
+    <string name="spacepro_overview_loading">正在更新总览…</string>
+    <string name="spacepro_overview_offline_saved">离线中，显示上次同步的内容</string>
+    <string name="spacepro_overview_unavailable">重新连接后即可查看总览。</string>
+    <string name="spacepro_overview_hidden_request">打开后查看详情</string>
+    <string name="spacepro_overview_board_more">查看更多（%1$d）</string>
+    <string name="spacepro_overview_mail_unread">收件箱未读</string>
+    <string name="spacepro_overview_go_to_todo">查看待办详情</string>
+    <string name="spacepro_overview_late_tasks">查看逾期待办</string>
+    <string name="spacepro_overview_no_data">等待数据</string>
+</resources>

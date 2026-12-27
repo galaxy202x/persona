@@ -253,7 +253,7 @@ func (n *Node) taskTerminalLocallyIdle(target devicewire.TaskTerminal, agent hos
 		}
 	}
 	_, kept := n.keptStarts[pane]
-	return !n.driving[id] && n.panes[pane] == id && !kept && n.codexWaiting[pane] == nil &&
+	return !n.driving[id] && n.panes.Session(pane) == id && !kept && n.panes.Wait(pane) == nil &&
 		n.terms[id] == nil && n.terms[panePrefix+pane] == nil
 }
 

@@ -1,6 +1,8 @@
 package persona.spacepro
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.Density
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
@@ -9,6 +11,7 @@ import persona.spacepro.state.SpatialAppearance
 import persona.spacepro.ui.SpatialPalette
 import persona.spacepro.ui.SpatialPalettes
 import persona.spacepro.ui.SpatialTerminalAnsiTokens
+import persona.spacepro.ui.spatialInterfaceDensity
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -21,6 +24,19 @@ class SpaceProCloudCrystalTokensTest {
 
     private val lightSpatialBackdrop = Color(0xFFDCE4EC)
     private val darkSpatialBackdrop = Color(0xFF0E1014)
+
+    @Test
+    fun navigationKeepsDefaultDensityAndCapsOnlyTheLargestInterfaceText() {
+        for (scale in listOf(1f, 1.35f)) {
+            val original = Density(2f, scale)
+            assertSame(original, original.spatialInterfaceDensity())
+        }
+        val reading = Density(2.5f, 2f)
+        val controls = reading.spatialInterfaceDensity()
+        assertEquals(1.35f, controls.fontScale, 0f)
+        assertEquals(2f, reading.fontScale, 0f)
+        assertEquals(reading.density, controls.density, 0f)
+    }
 
     @Test
     fun resolveHonorsManualLightAndDarkOverridesIndependentlyOfSystemTheme() {

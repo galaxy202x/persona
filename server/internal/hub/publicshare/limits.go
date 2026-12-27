@@ -39,17 +39,23 @@ func (l *limiter) allow(key string, rate, burst float64, now time.Time) bool {
 	b, ok := l.buckets[key]
 	if !ok {
 		if len(l.buckets) >= 4096 {
-			oldest, at := "", now
+			var oldest string
+			var at time.Time
+			found := false
 			for k, v := range l.buckets {
-				if !v.seen.After(at) {
-					oldest, at = k, v.seen
+				if !found || v.seen.Before(at) {
+					oldest, at, found = k, v.seen, true
 				}
 			}
-			delete(l.buckets, oldest)
+			if found {
+				delete(l.buckets, oldest)
+			}
 		}
 		b = bucket{credit: burst, at: now}
 	}
-	b.credit = min(burst, b.credit+now.Sub(b.at).Seconds()*rate)
+	if elapsed := now.Sub(b.at); elapsed > 0 && rate > 0 {
+		b.credit = min(burst, b.credit+elapsed.Seconds()*rate)
+	}
 	b.at, b.seen = now, now
 	if b.credit < 1 {
 		l.buckets[key] = b

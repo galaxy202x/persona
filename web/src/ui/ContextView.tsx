@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { isObject } from "../lib/extension-ui-read";
+import { isObject } from "../lib/is-object";
 import { onDemand } from "../lib/on-demand";
 import { useStore } from "../lib/store";
 import { cx } from "./atoms";

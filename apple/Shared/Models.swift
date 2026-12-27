@@ -1896,6 +1896,9 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
     /// The model the session was last asked to run (`requested_model`, #26373): what it was started with, or picked in
     /// the app since; "" for its launcher's default. Nil from an older node and for an observed session.
     var requestedModel: String? = nil
+    /// Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195).
+    /// Nil when none is configured or from an older hub.
+    var reportedModels: [String: String]? = nil
     /// Claude Code's permission mode and effort level right now (`SessionModes`); nil while unknown and for Codex
     /// (a Codex thread the hub drives through its app-server has an effort, never a mode).
     var permissionMode: String? = nil
@@ -2607,6 +2610,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         case listBackgroundTasksCount = "background_tasks_count", listWorkflowProgress = "workflow_progress"
         case title, cwd, status, launcher, model, agent, effort, efforts, capabilities, attached
         case requestedModel = "requested_model"
+        case reportedModels = "reported_models"
         case workspaceCWD = "workspace_cwd"
         case pendingEffort = "pending_effort", effortChangeFailed = "effort_change_failed"
         case hiddenByDirectory = "hidden_by_directory"
@@ -2698,6 +2702,7 @@ nonisolated struct Session: Codable, Identifiable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         // Another type reads as absent and never drops the session; "" stays: it names the launcher's default.
         requestedModel = (try? c.decodeIfPresent(String.self, forKey: .requestedModel)).flatMap { $0 }
+        reportedModels = (try? c.decodeIfPresent([String: String].self, forKey: .reportedModels)).flatMap { $0.isEmpty ? nil : $0 }
         permissionMode = try c.decodeIfPresent(String.self, forKey: .permissionMode)
         pendingPermissionMode = Self.lenientText(c, .pendingPermissionMode)
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -3030,7 +3035,7 @@ nonisolated struct UndeliveredMessage: Codable, Hashable, Sendable, Identifiable
         id = try c.decode(String.self, forKey: .id)
         text = try c.decode(String.self, forKey: .text)
         images = try? c.decodeIfPresent(Int.self, forKey: .images)
-        at = try c.decode(Date.self, forKey: .at)
+        at = (try? c.decodeIfPresent(Date.self, forKey: .at)) ?? .distantPast
         state = try c.decode(String.self, forKey: .state)
         attempts = try? c.decodeIfPresent(Int.self, forKey: .attempts)
         nextAt = try? c.decodeIfPresent(Date.self, forKey: .nextAt)
@@ -5969,6 +5974,67 @@ nonisolated struct ScreenDialog: Codable, Hashable, Sendable {
         case deadlineAction = "deadline_action", deadlineAt = "deadline_at", held
     }
 
+    init(header: String? = nil, question: String, detail: String? = nil, options: [Option], rev: String,
+         multi: Bool? = nil, submit: String? = nil, steps: [Step]? = nil, review: Bool? = nil, incomplete: Bool? = nil,
+         command: String? = nil, commandDescription: String? = nil, warning: String? = nil, risk: String? = nil,
+         deadline: String? = nil, deadlineAction: String? = nil, deadlineAt: Date? = nil, held: Held? = nil) {
+        self.header = header
+        self.question = question
+        self.detail = detail
+        self.options = options
+        self.rev = rev
+        self.multi = multi
+        self.submit = submit
+        self.steps = steps
+        self.review = review
+        self.incomplete = incomplete
+        self.command = command
+        self.commandDescription = commandDescription
+        self.warning = warning
+        self.risk = risk
+        self.deadline = deadline
+        self.deadlineAction = deadlineAction
+        self.deadlineAt = deadlineAt
+        self.held = held
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        header = try c.decodeIfPresent(String.self, forKey: .header)
+        question = try c.decode(String.self, forKey: .question)
+        detail = try c.decodeIfPresent(String.self, forKey: .detail)
+        options = try c.decode([Option].self, forKey: .options)
+        rev = try c.decode(String.self, forKey: .rev)
+        multi = try c.decodeIfPresent(Bool.self, forKey: .multi)
+        submit = try c.decodeIfPresent(String.self, forKey: .submit)
+        steps = try c.decodeIfPresent([Step].self, forKey: .steps)
+        review = try c.decodeIfPresent(Bool.self, forKey: .review)
+        incomplete = try c.decodeIfPresent(Bool.self, forKey: .incomplete)
+        command = try c.decodeIfPresent(String.self, forKey: .command)
+        commandDescription = try c.decodeIfPresent(String.self, forKey: .commandDescription)
+        warning = try c.decodeIfPresent(String.self, forKey: .warning)
+        risk = try c.decodeIfPresent(String.self, forKey: .risk)
+        deadline = try c.decodeIfPresent(String.self, forKey: .deadline)
+        deadlineAction = try c.decodeIfPresent(String.self, forKey: .deadlineAction)
+        deadlineAt = Self.decodeDeadlineAt(in: c)
+        held = try c.decodeIfPresent(Held.self, forKey: .held)
+    }
+
+    /// Empty, unparseable, or placeholder timestamps decode as nil rather than failing the dialog or falling back to
+    /// the 1970 epoch (`JSON.decoder`'s default for bad dates), so a bad `deadline_at` never shows an expired clock.
+    private static func decodeDeadlineAt(in c: KeyedDecodingContainer<CodingKeys>) -> Date? {
+        guard c.contains(.deadlineAt), (try? c.decodeNil(forKey: .deadlineAt)) != true else { return nil }
+        if let raw = try? c.decode(String.self, forKey: .deadlineAt) {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, let date = JSON.parseDate(trimmed), date.isMeaningful else { return nil }
+            return date
+        }
+        if let date = try? c.decode(Date.self, forKey: .deadlineAt), date.isMeaningful {
+            return date
+        }
+        return nil
+    }
+
     var parsed: ScreenParser.Dialog {
         var d = ScreenParser.Dialog(
             header: header.flatMap { $0.isEmpty ? nil : $0 }, question: question, detail: detail.flatMap { $0.isEmpty ? nil : $0 },
@@ -5982,6 +6048,8 @@ nonisolated struct ScreenDialog: Codable, Hashable, Sendable {
         d.submit = submit
         d.review = review ?? false
         d.incomplete = incomplete ?? false
+        d.notice = ScreenNotice(warning: warning, risk: risk, deadline: deadline,
+                                deadlineAction: deadlineAction, deadlineAt: deadlineAt)
         d.commandAsk = CommandAsk(command: command, description: commandDescription, warning: warning, risk: risk,
                                   deadline: deadline, deadlineAction: deadlineAction, deadlineAt: deadlineAt)
         return d

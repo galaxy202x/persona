@@ -12,6 +12,7 @@ type fakeBackgroundWriters struct {
 	minutesStarted chan struct{}
 	minutesGate    chan struct{}
 	roundDone      chan struct{}
+	titled         chan struct{} // one for each round of titles
 
 	mu      sync.Mutex
 	maxima  map[string]int
@@ -23,6 +24,7 @@ func newFakeBackgroundWriters() *fakeBackgroundWriters {
 		minutesStarted: make(chan struct{}, 8),
 		minutesGate:    make(chan struct{}, 8),
 		roundDone:      make(chan struct{}, 8),
+		titled:         make(chan struct{}, 200),
 		maxima:         make(map[string]int),
 	}
 }
@@ -49,6 +51,7 @@ func (f *fakeBackgroundWriters) WriteMinutes(ctx context.Context, max int) (int,
 
 func (f *fakeBackgroundWriters) TitleRecordings(_ context.Context, max int) (int, error) {
 	f.lane("titles", max)
+	f.titled <- struct{}{}
 	return 0, nil
 }
 
@@ -103,6 +106,7 @@ func TestBackgroundCoalescesChangesAndUsesBatchLimits(t *testing.T) {
 	writers.minutesGate <- struct{}{}
 	waitBackgroundSignal(t, writers.roundDone, "second round completion")
 
+	waitBackgroundSignal(t, writers.titled, "titles")
 	want := map[string]int{"minutes": 2, "titles": 2, "write_recaps": 1, "push_recaps": 1}
 	got := writers.batchLimits()
 	for lane, limit := range want {
@@ -112,6 +116,13 @@ func TestBackgroundCoalescesChangesAndUsesBatchLimits(t *testing.T) {
 	}
 }
 
+// waitTitlesOver waits until the round of minutes is the only one left.
+func waitTitlesOver(t *testing.T, runner *backgroundRunner, writers *fakeBackgroundWriters) {
+	t.Helper()
+	waitBackgroundSignal(t, writers.titled, "titles")
+	within(t, "the end of the titles", func() bool { _, active := runner.status(); return active == 1 })
+}
+
 func TestBackgroundDrainCancelAndResume(t *testing.T) {
 	writers := newFakeBackgroundWriters()
 	runner := newBackgroundRunner(writers, nil)
@@ -119,6 +130,7 @@ func TestBackgroundDrainCancelAndResume(t *testing.T) {
 	defer cancel()
 	runner.start(ctx)
 	waitBackgroundSignal(t, writers.minutesStarted, "initial scan")
+	waitTitlesOver(t, runner, writers)
 
 	canceled, cancelDrain := context.WithCancel(context.Background())
 	cancelDrain()
@@ -149,10 +161,36 @@ func TestBackgroundDrainCancelAndResume(t *testing.T) {
 
 	runner.resume()
 	waitBackgroundSignal(t, writers.minutesStarted, "resumed scan")
+	waitTitlesOver(t, runner, writers)
 	paused, active = runner.status()
 	if paused || active != 1 {
 		t.Fatalf("status after resume = paused %v active %d, want false/1", paused, active)
 	}
 	writers.minutesGate <- struct{}{}
 	waitBackgroundSignal(t, writers.roundDone, "resumed round completion")
+}
+
+// A long meeting's minutes hold up neither the titles asked for meanwhile nor the ones the clock comes round to.
+func TestTitlesDoNotWaitForMinutes(t *testing.T) {
+	writers := newFakeBackgroundWriters()
+	ticks := make(chan time.Time)
+	runner := newBackgroundRunner(writers, ticks)
+	runner.start(t.Context())
+	waitBackgroundSignal(t, writers.minutesStarted, "the minutes")
+	waitBackgroundSignal(t, writers.titled, "the first titles")
+	runner.wakeUp()
+	waitBackgroundSignal(t, writers.titled, "titles after a change")
+	for range 2 {
+		select {
+		case ticks <- time.Now():
+		case <-time.After(5 * time.Second):
+			t.Fatal("nobody reads the clock while minutes are written")
+		}
+		waitBackgroundSignal(t, writers.titled, "titles at the next poll")
+	}
+	writers.mu.Lock()
+	defer writers.mu.Unlock()
+	if writers.minutes != 1 {
+		t.Errorf("%d rounds of minutes at once, want one", writers.minutes)
+	}
 }

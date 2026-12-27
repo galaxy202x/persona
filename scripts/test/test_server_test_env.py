@@ -57,6 +57,15 @@ class ServerTestEnvironmentTests(unittest.TestCase):
         self.assertEqual(set(child), {"PATH", "PERSONA_SLOW_TESTS"})
         self.assertNotIn("PERSONA_SLOW_TESTS", ISOLATION.clean_environment({"PATH": "/usr/bin"}))
 
+    def test_the_heavy_slot_settings_and_the_partition_cap_pass_through(self):
+        kept = {"PATH": "/usr/bin", "PERSONA_HEAVY_SLOTS": "1", "PERSONA_HEAVY_SLOTS_GO": "2",
+                "PERSONA_HEAVY_SLOTS_TOTAL": "3", "PERSONA_HEAVY_SLOT_DIR": "/example/slots",
+                "PERSONA_HEAVY_SLOT_TIMEOUT": "60", "PERSONA_HEAVY_SLOT_HELD": "go:123",
+                "PERSONA_GO_TEST_PARTITIONS_MAX": "3"}
+        parent = {**kept, "PERSONA_GO_TEST_PARTITIONS_MAX_EXTRA": "1", "PERSONA_HEAVY": "1",
+                  "JARVIS_HEAVY_SLOTS": "1"}
+        self.assertEqual(ISOLATION.clean_environment(parent), kept)
+
     def test_database_url_targets_only_the_dedicated_test_database(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "hub.json"
@@ -324,6 +333,11 @@ class ServerTestEnvironmentTests(unittest.TestCase):
             runner_files = ("go_partitions.py", "go_test_partitioned.py")
             for name in runner_files:
                 shutil.copy2(ROOT / "scripts/test" / name, checkout / "scripts/test" / name)
+            shutil.copy2(ROOT / "scripts/heavy_slot.py", checkout / "scripts/heavy_slot.py")
+            # The hub's own slots: one go slot, and its partition cap.
+            slots = remote / "slots"
+            slots.mkdir()
+            (slots / "config.json").write_text('{"go": 1, "go_partitions_max": 2}\n')
             remote_checkout = remote / ".cache/persona-test-checkout"
             (checkout / "scripts/persona_config.py").write_text("print('export PERSONA_HUB_SSH=fake-hub')\n")
             identity_calls = root / "identity-calls.jsonl"
@@ -343,7 +357,8 @@ class ServerTestEnvironmentTests(unittest.TestCase):
                 path.chmod(0o755)
 
             tool("ssh", "import os,subprocess,sys\n"
-                 f"env=os.environ.copy(); env['HOME']={str(remote)!r}\n"
+                 f"env=os.environ.copy(); env['HOME']={str(remote)!r}; env['PERSONA_HEAVY_SLOT_DIR']={str(slots)!r}\n"
+                 "env.pop('PERSONA_HEAVY_SLOTS',None)\n"  # a local variable does not travel over ssh
                  "command=' '.join(sys.argv[2:])\n"
                  # Map the remote toolchain directory to the synthetic tool directory, not the host's real Go.
                  f"command=command.replace('/usr/local/go/bin', {str(tools)!r})\n"
@@ -435,22 +450,23 @@ class ServerTestEnvironmentTests(unittest.TestCase):
                 "PGPASSFILE": str(profile / "passwords"), "PGOPTIONS": "synthetic", "PG_FUTURE_SETTING": "synthetic",
             }
             # The whole module runs through the staged go_test_partitioned.py: the other packages in one go test and
-            # internal/node in go_partitions.py's -run partitions (as many as this machine's CPUs give, #26368). A -run
-            # passes through unchanged.
+            # internal/node in go_partitions.py's -run partitions, as many as the hub's cap allows while the run holds
+            # a go slot, all of them with the slots off. A -run passes through unchanged.
             flags = ["test", "-count=1", "-p", "1"]
             # A listing call's -list pattern is the runner's choice; compare it by its shape.
             is_listing = lambda call: call[:1] == ["list"] or call[:2] == ["test", "-list"]
             shape = lambda call: ["test", "-list", NODE] if call[:2] == ["test", "-list"] else call
             listing = [["list", RUNNER.WHOLE_MODULE], ["test", "-list", NODE]]
-            whole = [[*flags, packages[0]]] + [[*flags, "-run", pattern, NODE]
-                                               for pattern in PARTITIONS.patterns(
-                                                   node_tests, PARTITIONS.partition_count(NODE, len(node_tests)))]
+            whole = lambda count: [[*flags, packages[0]]] + [[*flags, "-run", pattern, NODE]
+                                                             for pattern in PARTITIONS.patterns(node_tests, count)]
             for index, (args, expected, expected_listing, extra) in enumerate((
-                ([], whole, listing, {}),
+                ([], whole(2), listing, {}),
                 # the slow tests run unless the caller turns them off
                 (["-run", "TestFixture", "./internal/example"],
                  [[*flags, "-run", "TestFixture", "./internal/example"]], [], {"PERSONA_SLOW_TESTS": "0"}),
-                ([], whole, listing, {"FAKE_GO_EXIT": "19"}),
+                ([], whole(2), listing, {"FAKE_GO_EXIT": "19"}),
+                # CI and the watchers turn the slots off: no slot, no queue, no cap from the hub's config
+                ([], whole(PARTITIONS.PACKAGES[NODE]), listing, {"PERSONA_HEAVY_SLOTS": "0"}),
             )):
                 runs = root / f"go-runs-{index}"
                 runs.mkdir()
@@ -477,6 +493,9 @@ class ServerTestEnvironmentTests(unittest.TestCase):
                     for name in runner_files:
                         self.assertEqual((remote_checkout / name).read_bytes(),
                                          (ROOT / "scripts/test" / name).read_bytes())
+                    self.assertEqual((remote_checkout / "heavy_slot.py").read_bytes(),
+                                     (ROOT / "scripts/heavy_slot.py").read_bytes())
+                    slots_off = extra.get("PERSONA_HEAVY_SLOTS") == "0"
                     records = [json.loads(path.read_text()) for path in runs.iterdir()]
                     tests = [record for record in records if not is_listing(record["args"])]
                     self.assertCountEqual([record["args"] for record in tests], expected)
@@ -513,7 +532,12 @@ class ServerTestEnvironmentTests(unittest.TestCase):
                         # the pinned Bun lives in the hub user's ~/.local/bin, which a non-interactive shell may lack (#1947)
                         self.assertIn(str(remote / ".local/bin"), child["PATH"].split(os.pathsep))
                         self.assertEqual({key for key in child if key.startswith(("PERSONA_"))},
-                                         {"PERSONA_TEST_DATABASE_URL", "PERSONA_SLOW_TESTS"})
+                                         {"PERSONA_TEST_DATABASE_URL", "PERSONA_SLOW_TESTS", "PERSONA_HEAVY_SLOTS",
+                                          "PERSONA_HEAVY_SLOT_DIR"} |
+                                         (set() if slots_off else {"PERSONA_HEAVY_SLOT_HELD",
+                                                                   "PERSONA_GO_TEST_PARTITIONS_MAX"}))
+                        # the slot is one of the hub's, taken outside the run's temporary HOME
+                        self.assertRegex(child.get("PERSONA_HEAVY_SLOT_HELD", ""), r"^$" if slots_off else r"^go:\d+$")
                         # the hub's whole suite includes the slow tests (testkit.Slow) by default
                         self.assertEqual(child["PERSONA_SLOW_TESTS"], extra.get("PERSONA_SLOW_TESTS", "1"))
                         self.assertEqual(urlsplit(child["PERSONA_TEST_DATABASE_URL"]).path, "/persona_test")
@@ -525,7 +549,7 @@ class ServerTestEnvironmentTests(unittest.TestCase):
                         self.assertFalse(Path(child["HOME"]).exists())
                         self.assertFalse(any(str(profile) in value for value in child.values()))
                     cache_env = json.loads(cache_capture.read_text())
-                    self.assertFalse(any(key.startswith(("PERSONA_", "PG")) and key not in ISOLATION.TEST_SWITCHES
+                    self.assertFalse(any(key.startswith(("PERSONA_", "PG")) and not ISOLATION.is_test_switch(key)
                                          for key in cache_env))
                     self.assertNotIn("synthetic-live-token", result.stdout + result.stderr)
                     self.assertNotIn("synthetic-live-password", result.stdout + result.stderr)

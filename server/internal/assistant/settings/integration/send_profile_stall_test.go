@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,6 +11,7 @@ import (
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	w "github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -90,4 +92,71 @@ func TestSendReturnsWithinItsDeadlineWhileTheProfileReadIsStuck(t *testing.T) {
 func TestSendReturnsWithinItsDeadlineWhenTheFirstProfileReadIsStuck(t *testing.T) {
 	s, _ := stalledService(t, false)
 	sendsWithinItsDeadline(t, s)
+}
+
+// snapshotStallHub takes no snapshot while armed until released or the caller's context ends: a publish holds the
+// build lock across that call, as one stuck on a stale profile read in the store does.
+type snapshotStallHub struct {
+	*g.Node
+	armed   atomic.Bool
+	entered chan struct{} // closed when the first armed snapshot is taken: the build lock is held from then on
+	once    sync.Once
+	release chan struct{}
+}
+
+func (h *snapshotStallHub) Snapshot(ctx context.Context, s w.Snapshot) (w.SnapshotResult, error) {
+	if h.armed.Load() {
+		h.once.Do(func() { close(h.entered) })
+		select {
+		case <-h.release:
+		case <-ctx.Done():
+			return w.SnapshotResult{}, ctx.Err()
+		}
+	}
+	return h.Node.Snapshot(ctx, s)
+}
+
+// A send that releases its conversation's supervision hold publishes on its way (releasePushes). While a background
+// publish holds the build lock, the send still returns within its own deadline and the hold is released: the release
+// asks for a publish instead of waiting on that lock (#42478).
+func TestASendThatReleasesAHoldDoesNotWaitBehindAStuckPublish(t *testing.T) {
+	st := platformtest.NewBase(t).MemStore()
+	holds := map[string]map[string]any{"conv": {"at": time.Now().UTC(), "machine": "server", "relay_id": "relay-1"}}
+	if err := st.PutSetting(t.Context(), "assistant.supervision_holds", holds); err != nil {
+		t.Fatal(err)
+	}
+	hub := &snapshotStallHub{Node: &g.Node{Machine: "server", Cards: make(chan proto.Interaction, 16), Rows: []proto.Session{{
+		MachineID: "server", SessionID: "conv", Cwd: "/home/u/.persona/assistant", Assistant: true, Status: proto.StatusIdle}}},
+		entered: make(chan struct{}), release: make(chan struct{})}
+	s := assistant.New(assistant.Options{Store: func() assistant.Store { return st }, Hub: hub, Devices: hub.Fleet(),
+		Logf: func(string, ...any) {}})
+	t.Cleanup(s.Close)
+	t.Cleanup(func() { close(hub.release) })
+	hub.armed.Store(true)
+	go s.Resync(context.Background()) // the background publisher: no deadline, holding the build lock
+	select {
+	case <-hub.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the background publish never reached the hub")
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.SendParams(ctx, assistant.SendParams{MachineID: "server", SessionID: "conv",
+			Params: map[string]any{"text": "hi", "client_msg_id": "hold-1"}})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("the send failed, so it never released the hold: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the send waited on the build lock a background publish holds")
+	}
+	var got map[string]map[string]any
+	if _, err := st.Setting(t.Context(), "assistant.supervision_holds", &got); err != nil || got["conv"]["push_released"] != true {
+		t.Fatalf("the send did not release the conversation's hold: %v %v", got, err)
+	}
 }

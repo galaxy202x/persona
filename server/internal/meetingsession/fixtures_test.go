@@ -48,8 +48,8 @@ func fixedJustMe(t *testing.T, d time.Duration) meetingsession.JustMe {
 
 // turnParts is the typed data a Turn visitor collects for exact-value assertions.
 type turnParts struct {
-	machine meetingsession.MachineID
-	session meetingsession.SessionID
+	machine meetingsession.MeetingMachineID
+	session meetingsession.MeetingSessionID
 	domain  meetingsession.DomainID
 	sentAt  instant.Instant
 	started bool
@@ -83,7 +83,7 @@ func (v turnVisitor) VisitTurnAudience(a meetingsession.Audience) { v.p.persona 
 
 type refPartsVisitor struct{ p *turnParts }
 
-func (v refPartsVisitor) VisitRef(m meetingsession.MachineID, s meetingsession.SessionID) {
+func (v refPartsVisitor) VisitRef(m meetingsession.MeetingMachineID, s meetingsession.MeetingSessionID) {
 	v.p.machine = m
 	v.p.session = s
 }

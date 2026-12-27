@@ -154,13 +154,31 @@ it("toggles active browser-local lab device.labs.terminal_local_output and keeps
   expect(localStorage.getItem("persona.labs.staged_new_agent")).toBeNull();
 });
 
+it("keeps withdrawn browser-local Health labs readable as off without touching storage", () => {
+  const { receive, send } = client();
+  for (const key of ["device.labs.health_workspace", "device.labs.health_dashboard"] as const) {
+    receive(command(key));
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "off", default: "off" });
+    receive(command(key, { before: "off", after: "off" }));
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "ok", value: "off" });
+    receive(command(key, { before: "on", after: "off" }));
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "conflict" });
+    receive(command(key, { before: "off", after: "on" }));
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "unconfirmed" });
+    receive({ ...command(key), query: { key, change: { before: "off", after: "bogus" } } });
+    expect(send.mock.lastCall?.[0].result).toEqual({ status: "invalid" });
+  }
+  expect(localStorage.getItem("persona.labs.health_workspace")).toBeNull();
+  expect(localStorage.getItem("persona.labs.health_dashboard")).toBeNull();
+});
+
 it("round-trips representative local labs and settings with exact storage formats", () => {
   const { receive, send } = client();
 
-  receive(command("device.labs.health_dashboard", { before: "off", after: "on" }));
-  expect(localStorage.getItem("persona.labs.health_dashboard")).toBe("1");
-  receive(command("device.labs.health_dashboard", { before: "on", after: "off" }));
-  expect(localStorage.getItem("persona.labs.health_dashboard")).toBe("0");
+  receive(command("device.labs.selection_autofocus", { before: "off", after: "on" }));
+  expect(localStorage.getItem("persona.labs.selection_autofocus")).toBe("1");
+  receive(command("device.labs.selection_autofocus", { before: "on", after: "off" }));
+  expect(localStorage.getItem("persona.labs.selection_autofocus")).toBe("0");
 
   receive(command("device.tray_height", { before: "pct70", after: "pct80" }));
   expect(localStorage.getItem("persona.tray-height")).toBe("80");

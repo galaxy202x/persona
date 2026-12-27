@@ -237,6 +237,21 @@ func (n *nodeWorker) probeLauncher(ctx context.Context, p probeLauncherParams) (
 	return res, nil
 }
 
+// newModelsProbeClient builds the bounded client used for the read-only models
+// probe. The handshake timeout protects against a half-open TLS handshake; the
+// whole-request timeout bounds the short probe itself.
+func newModelsProbeClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout: timeout,
+		Transport: &http.Transport{
+			DisableKeepAlives:   true,
+			TLSHandshakeTimeout: 10 * time.Second,
+		},
+		// Probe credentials are sent only to the configured gateway.
+		CheckRedirect: hubCheckRedirect,
+	}
+}
+
 func (n *nodeWorker) probeLauncherModels(ctx context.Context, baseURL *url.URL, authToken, apiKey string) ([]string, bool) {
 	path := "v1/models"
 	if strings.HasSuffix(strings.TrimRight(baseURL.Path, "/"), "/v1") {
@@ -262,12 +277,7 @@ func (n *nodeWorker) probeLauncherModels(ctx context.Context, baseURL *url.URL, 
 			req.Header.Set("Authorization", "Bearer "+apiKey)
 		}
 	}
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: &http.Transport{DisableKeepAlives: true},
-		// Probe credentials are sent only to the configured gateway.
-		CheckRedirect: hubCheckRedirect,
-	}
+	client := newModelsProbeClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, false

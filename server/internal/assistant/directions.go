@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
@@ -176,6 +177,9 @@ type directionBook struct {
 	ownerSeen map[string][]string
 	namedOn   uint64
 	handoffs  convpins.DirectionHandoff
+	// projects: the knowledge-base project of each conversation (#31854), which a direction record's own one goes before.
+	// It has its own lock.
+	projects convproject.Book
 }
 
 // clock is now on b's clock; b.mu is held.

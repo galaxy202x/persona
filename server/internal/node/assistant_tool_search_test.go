@@ -190,6 +190,7 @@ function own { ( export ANTHROPIC_BASE_URL=http://127.0.0.1:9 ENABLE_TOOL_SEARCH
 		t.Run(tc.launcher, func(t *testing.T) {
 			f := cliTest(t)
 			writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), rc)
+			settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 			writeFile(t, filepath.Join(os.Getenv("HOME"), "gw-settings.json"), `{"env":{"ANTHROPIC_BASE_URL":"http://127.0.0.1:9"}}`)
 			if tc.managed != nil {
 				f.fakeLaunch(t)

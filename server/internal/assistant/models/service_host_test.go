@@ -1593,8 +1593,17 @@ func (st *providerReadFailureStore) Setting(ctx context.Context, key string, out
 }
 
 func (st *providerReadFailureStore) PutSetting(ctx context.Context, key string, value any) error {
-	err := st.MemStore.PutSetting(ctx, key, value)
-	if err == nil && key == LaunchersManagedKey {
+	return st.written(st.MemStore.PutSetting(ctx, key, value), key == LaunchersManagedKey)
+}
+
+// PutSettings is how a deletion writes: the providers, and the record of what was deleted, in one transaction.
+func (st *providerReadFailureStore) PutSettings(ctx context.Context, values map[string]any) error {
+	_, managed := values[LaunchersManagedKey]
+	return st.written(st.MemStore.PutSettings(ctx, values), managed)
+}
+
+func (st *providerReadFailureStore) written(err error, managed bool) error {
+	if err == nil && managed {
 		st.faultMu.Lock()
 		st.wrote = true
 		st.faultMu.Unlock()

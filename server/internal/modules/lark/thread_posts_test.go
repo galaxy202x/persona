@@ -121,3 +121,83 @@ func TestThreadPostReportsPermanentRecipientFailure(t *testing.T) {
 		t.Fatalf("recipient reports = %+v", s.recipientInvalid)
 	}
 }
+
+// When the primary topic anchor is withdrawn (230011), deleted (230110), or invisible (230050), threadFlush
+// promotes the next visible anchor in the same topic and retries once in-thread with a derived idempotency key.
+func TestThreadPostFallsBackToVisibleAnchor(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  string
+	}{
+		{"recalled_230011", "feishu reply: 230011 The message has been withdrawn"},
+		{"deleted_230110", "feishu reply: 230110 The message was deleted"},
+		{"invisible_230050", "feishu reply: 230050 The message is invisible to the operator"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, _ := feishuHub("ou_a", time.Unix(100, 0))
+			f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+				return FeishuStatus{Ready: true, Enabled: true, Chats: []string{testChat}}, nil
+			})
+			f.answerApp(AppFeishu, FeishuText, func(raw json.RawMessage) (any, error) {
+				var p struct {
+					ReplyTo string `json:"reply_to"`
+				}
+				_ = json.Unmarshal(raw, &p)
+				if p.ReplyTo == "om_bad" {
+					return nil, fmt.Errorf("%s", tc.err)
+				}
+				return map[string]any{"message_id": "om_line"}, nil
+			})
+			s := newTestService(t, f)
+			s.th().bound["todo_1"] = [2]string{testChat, testThread}
+			ctx := context.Background()
+			s.chat().rememberTopicMessage(ctx, testChat, testThread, "om_visible")
+			s.chat().rememberTopicMessage(ctx, testChat, testThread, "om_bad")
+			s.layer.ThreadPost("todo_1", assistantwire.ThreadEvent{Kind: assistantwire.ThreadTodoDone})
+			s.fireLater()
+
+			lines := f.appParams(AppFeishu, FeishuText)
+			if len(lines) != 2 {
+				t.Fatalf("FeishuText calls = %d, want 2 (%+v)", len(lines), lines)
+			}
+			firstUUID, _ := lines[0]["uuid"].(string)
+			secondUUID, _ := lines[1]["uuid"].(string)
+			if lines[0]["reply_to"] != "om_bad" || lines[1]["reply_to"] != "om_visible" {
+				t.Fatalf("reply targets = %v -> %v", lines[0]["reply_to"], lines[1]["reply_to"])
+			}
+			if lines[1]["chat_id"] != testChat || lines[1]["in_thread"] != true || lines[1]["no_detour"] != true {
+				t.Fatalf("fallback escaped thread: %+v", lines[1])
+			}
+			if secondUUID != firstUUID+":fb" || len(secondUUID) > 50 {
+				t.Fatalf("derived uuid = %q (base %q)", secondUUID, firstUUID)
+			}
+			if got := s.chat().topicMessage(ctx, testChat, testThread); got != "om_visible" {
+				t.Fatalf("promoted anchor = %q, want om_visible", got)
+			}
+		})
+	}
+
+	t.Run("non_anchor_error_230002_does_not_retry", func(t *testing.T) {
+		f, _ := feishuHub("ou_a", time.Unix(100, 0))
+		f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
+			return FeishuStatus{Ready: true, Enabled: true, Chats: []string{testChat}}, nil
+		})
+		f.answerApp(AppFeishu, FeishuText, func(json.RawMessage) (any, error) {
+			return nil, fmt.Errorf("feishu reply: 230002 bot is not in chat")
+		})
+		s := newTestService(t, f)
+		s.th().bound["todo_1"] = [2]string{testChat, testThread}
+		ctx := context.Background()
+		s.chat().rememberTopicMessage(ctx, testChat, testThread, "om_visible")
+		s.chat().rememberTopicMessage(ctx, testChat, testThread, "om_latest")
+		s.layer.ThreadPost("todo_1", assistantwire.ThreadEvent{Kind: assistantwire.ThreadTodoDone})
+		s.fireLater()
+
+		if lines := f.appParams(AppFeishu, FeishuText); len(lines) != 1 {
+			t.Fatalf("FeishuText calls = %d, want 1 on 230002", len(lines))
+		}
+		if got := s.chat().topicMessage(ctx, testChat, testThread); got != "om_latest" {
+			t.Fatalf("anchor altered on 230002: %q", got)
+		}
+	})
+}

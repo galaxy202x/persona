@@ -411,6 +411,7 @@ type MeetingRecord struct {
 	MeetingNo      string    `json:"meeting_no,omitempty"`
 	Topic          string    `json:"topic,omitempty"`
 	Status         string    `json:"status"` // joining | active | ended | failed
+	EndReason      string    `json:"end_reason,omitempty"`
 	JoinedAt       time.Time `json:"joined_at,omitzero"`
 	EndedAt        time.Time `json:"ended_at,omitzero"`
 	LastActivityAt time.Time `json:"last_activity_at,omitzero"`
@@ -433,6 +434,12 @@ func (m MeetingRecord) Public() MeetingRecord {
 		cp.Error = pageTokenParamRe.ReplaceAllString(cp.Error, "${1}[REDACTED]")
 		if rawCursor != "" {
 			cp.Error = strings.ReplaceAll(cp.Error, rawCursor, "[REDACTED]")
+		}
+	}
+	if cp.EndReason != "" {
+		cp.EndReason = pageTokenParamRe.ReplaceAllString(cp.EndReason, "${1}[REDACTED]")
+		if rawCursor != "" {
+			cp.EndReason = strings.ReplaceAll(cp.EndReason, rawCursor, "[REDACTED]")
 		}
 	}
 	return cp

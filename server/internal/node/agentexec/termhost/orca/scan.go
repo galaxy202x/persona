@@ -3,6 +3,7 @@ package orca
 import (
 	"context"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"runtime"
@@ -143,29 +144,72 @@ func ParsePSArgs(s string, now time.Time) map[int]Proc {
 	return out
 }
 
-// ParseEtime reads ps's elapsed time, [[dd-]hh:]mm:ss.
-func ParseEtime(s string) (time.Duration, bool) {
-	var days int
-	if d, rest, ok := strings.Cut(s, "-"); ok {
-		n, err := strconv.Atoi(d)
-		if err != nil {
-			return 0, false
-		}
-		days, s = n, rest
-	}
-	parts := strings.Split(s, ":")
-	if len(parts) < 2 || len(parts) > 3 {
+func parseUnsignedInt64(s string) (int64, bool) {
+	if s == "" {
 		return 0, false
 	}
-	total := 0
-	for _, p := range parts {
-		n, err := strconv.Atoi(p)
-		if err != nil {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return 0, false
 		}
-		total = total*60 + n
 	}
-	return time.Duration(days)*24*time.Hour + time.Duration(total)*time.Second, true
+	n, err := strconv.ParseInt(s, 10, 64)
+	return n, err == nil
+}
+
+// ParseEtime reads ps's elapsed time, [[dd-]hh:]mm:ss.
+func ParseEtime(s string) (time.Duration, bool) {
+	var days int64
+	hasDays := false
+	if d, rest, ok := strings.Cut(s, "-"); ok {
+		n, ok := parseUnsignedInt64(d)
+		if !ok {
+			return 0, false
+		}
+		days, s, hasDays = n, rest, true
+	}
+	parts := strings.Split(s, ":")
+	if hasDays {
+		if len(parts) != 3 {
+			return 0, false
+		}
+	} else if len(parts) < 2 || len(parts) > 3 {
+		return 0, false
+	}
+	var hours, mins, secs int64
+	var ok bool
+	if len(parts) == 3 {
+		if hours, ok = parseUnsignedInt64(parts[0]); !ok || (hasDays && hours >= 24) {
+			return 0, false
+		}
+		if mins, ok = parseUnsignedInt64(parts[1]); !ok || mins >= 60 {
+			return 0, false
+		}
+		if secs, ok = parseUnsignedInt64(parts[2]); !ok || secs >= 60 {
+			return 0, false
+		}
+	} else {
+		if mins, ok = parseUnsignedInt64(parts[0]); !ok || mins >= 60 {
+			return 0, false
+		}
+		if secs, ok = parseUnsignedInt64(parts[1]); !ok || secs >= 60 {
+			return 0, false
+		}
+	}
+	const maxSec = math.MaxInt64 / int64(time.Second)
+	if days > maxSec/86400 {
+		return 0, false
+	}
+	total := days * 86400
+	if hours > (maxSec-total)/3600 {
+		return 0, false
+	}
+	total += hours * 3600
+	rem := mins*60 + secs
+	if rem > maxSec-total {
+		return 0, false
+	}
+	return time.Duration(total+rem) * time.Second, true
 }
 
 // ParsePSEnv reads `ps -E -o pid=,command=` of the candidates and their pty owners (the command line followed by the

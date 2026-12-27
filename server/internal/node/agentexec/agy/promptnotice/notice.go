@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"math"
 	"os"
 	"strings"
@@ -58,22 +59,52 @@ type Error struct {
 }
 
 // TurnError returns the persisted turn error text.
-func (e *Error) TurnError() string { return e.turnError }
+func (e *Error) TurnError() string {
+	if e == nil {
+		return ""
+	}
+	return e.turnError
+}
 
 // TurnErrorKind returns the turn error classification.
-func (e *Error) TurnErrorKind() string { return e.turnErrorKind }
+func (e *Error) TurnErrorKind() string {
+	if e == nil {
+		return ""
+	}
+	return e.turnErrorKind
+}
 
 // TurnErrorCode returns the turn error code.
-func (e *Error) TurnErrorCode() string { return e.turnErrorCode }
+func (e *Error) TurnErrorCode() string {
+	if e == nil {
+		return ""
+	}
+	return e.turnErrorCode
+}
 
 // TurnErrorResetsAt returns the reset time text, if any.
-func (e *Error) TurnErrorResetsAt() string { return e.turnErrorResetsAt }
+func (e *Error) TurnErrorResetsAt() string {
+	if e == nil {
+		return ""
+	}
+	return e.turnErrorResetsAt
+}
 
 // TurnErrorAfterWork reports whether the error happened after tool or reply activity.
-func (e *Error) TurnErrorAfterWork() bool { return e.turnErrorAfterWork }
+func (e *Error) TurnErrorAfterWork() bool {
+	if e == nil {
+		return false
+	}
+	return e.turnErrorAfterWork
+}
 
 // TurnErrorResumes reports whether the error resumes automatically.
-func (e *Error) TurnErrorResumes() bool { return e.turnErrorResumes }
+func (e *Error) TurnErrorResumes() bool {
+	if e == nil {
+		return false
+	}
+	return e.turnErrorResumes
+}
 
 type errorWire struct {
 	TurnError          string `json:"turn_error"`
@@ -115,13 +146,28 @@ type Notice struct {
 }
 
 // Text returns the notice wording shown in the transcript.
-func (n *Notice) Text() string { return n.text }
+func (n *Notice) Text() string {
+	if n == nil {
+		return ""
+	}
+	return n.text
+}
 
 // TS returns the notice timestamp text.
-func (n *Notice) TS() string { return n.ts }
+func (n *Notice) TS() string {
+	if n == nil {
+		return ""
+	}
+	return n.ts
+}
 
 // Err returns the persisted turn error fields, if any.
-func (n *Notice) Err() *Error { return n.err }
+func (n *Notice) Err() *Error {
+	if n == nil {
+		return nil
+	}
+	return n.err
+}
 
 type noticeWire struct {
 	Text  string `json:"text"`
@@ -172,17 +218,23 @@ func cancelledStatus(status string) bool {
 	}
 }
 
+func normalizedStepType(stepType string) string {
+	return strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(stepType)), "CORTEX_STEP_TYPE_")
+}
+
 // CancelledErrorStep reports a cancelled ERROR_MESSAGE or PLANNER_RESPONSE step.
 func CancelledErrorStep(stepType, status string) bool {
-	if stepType != "ERROR_MESSAGE" && stepType != "PLANNER_RESPONSE" {
+	switch normalizedStepType(stepType) {
+	case "ERROR_MESSAGE", "PLANNER_RESPONSE":
+		return cancelledStatus(status)
+	default:
 		return false
 	}
-	return cancelledStatus(status)
 }
 
 // InterruptedErrorStep reports an interrupted ERROR_MESSAGE step.
 func InterruptedErrorStep(stepType, status, errorText, content string) bool {
-	if stepType != "ERROR_MESSAGE" {
+	if normalizedStepType(stepType) != "ERROR_MESSAGE" {
 		return false
 	}
 	text := errorText
@@ -321,6 +373,10 @@ func (idx *Index) Match(inputOrdinal int, createdAt, comparableText string) *Not
 		return nil
 	}
 	notice := receipt.notice
+	if notice.err != nil {
+		cp := *notice.err
+		notice.err = &cp
+	}
 	return &notice
 }
 
@@ -352,7 +408,16 @@ func Read(root *os.Root) []Receipt {
 	if info == nil || info.Size() <= 0 || info.Size() > maxFileBytes {
 		return nil
 	}
-	raw, err := root.ReadFile(FileName)
+	f, err := root.Open(FileName)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	fdInfo, err := f.Stat()
+	if err != nil || !fdInfo.Mode().IsRegular() || fdInfo.Size() <= 0 || fdInfo.Size() > maxFileBytes {
+		return nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil || len(raw) == 0 || len(raw) > maxFileBytes {
 		return nil
 	}
@@ -384,7 +449,7 @@ func Read(root *os.Root) []Receipt {
 			parsed.Notice.TS == "" || len(parsed.Notice.TS) > maxTS {
 			continue
 		}
-		if _, err := time.Parse(time.RFC3339Nano, parsed.Notice.TS); err != nil {
+		if ts, err := time.Parse(time.RFC3339Nano, parsed.Notice.TS); err != nil || ts.IsZero() {
 			continue
 		}
 		out = append(out, Receipt{input: *parsed.Input, startedAt: *parsed.StartedAt, textHash: hash,

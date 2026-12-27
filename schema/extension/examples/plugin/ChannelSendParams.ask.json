@@ -1,0 +1,1 @@
+{"contribution": "examplechat", "ref": "ask:ix_example", "text": "The agent asks: Which branch?\n\n1. main\n2. release", "kind": "ask", "ask": {"token": "example-card-token-00001", "actions": [{"id": "o0", "title": "main"}, {"id": "o1", "title": "release", "destructive": true, "confirm": "Use the release branch?"}]}}

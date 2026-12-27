@@ -11,7 +11,7 @@ import { Collapse, cx } from "../../ui/atoms";
 import { DisclosureChevron } from "../../ui/Disclosure";
 import { Icon } from "../../ui/icons";
 import { scrollBehavior } from "../../ui/stream/motion";
-import { PathText } from "../../ui/PathLinks";
+import { PathTextOnDemand } from "../../ui/PathTextOnDemand";
 import { t } from "../../i18n";
 
 /** Scroll the chat to the card a reply answered (its `data-card-key`); false when it is not on the page. */
@@ -35,7 +35,7 @@ export function CardReplyNote({ reply, attached, loaded, mid, sid }: {
   const detail = (
     <Collapse open={open} lazy>
       <div id={panel} className={cx("mt-1 flex max-w-full flex-col gap-1.5 rounded-card border border-line bg-inset/60 px-3 py-2 text-meta leading-[1.5] text-ink", attached ? "self-start" : "self-end")} data-card-reply-detail>
-        {reply.text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]"><PathText text={reply.text} mid={mid} cwd={getSession(mid, sid)?.cwd} /></div>}
+        {reply.text && <div className="whitespace-pre-wrap [overflow-wrap:anywhere]"><PathTextOnDemand text={reply.text} mid={mid} cwd={getSession(mid, sid)?.cwd} /></div>}
         {values.length > 0 && (
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 border-t border-line pt-1.5 text-label" data-card-reply-values>
             {values.map(([name, value]) => (

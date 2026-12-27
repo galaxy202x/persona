@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -83,9 +84,13 @@ func TestKBExtReadCacheHitWriteInvalidationAndCloneIsolation(t *testing.T) {
 	if g1.(assistantwire.KBGetResult).Detail == nil {
 		t.Fatal("first kb.get returned nil detail")
 	}
+	g1.(assistantwire.KBGetResult).Detail.Meta[0] = '!'
 	g2, ok, err := s.Request(ctx, assistantwire.MethodKBGet, getParams)
 	if !ok || err != nil || g2.(assistantwire.KBGetResult).Detail == nil {
 		t.Fatalf("second kb.get: ok=%v err=%v", ok, err)
+	}
+	if !json.Valid(g2.(assistantwire.KBGetResult).Detail.Meta) {
+		t.Fatal("caller changed cached metadata")
 	}
 	if s.extReads.hits.Load() != 2 {
 		t.Fatalf("expected kb.get cache hit, hits=%d", s.extReads.hits.Load())
@@ -294,8 +299,11 @@ func TestKBExtReadCacheByteBoundEvictsLRU(t *testing.T) {
 	}
 	r.put(k3, 1, now.Add(time.Minute), 500, "v3")
 
-	if r.bytes > r.maxBytes {
-		t.Fatalf("cache bytes %d exceeded cap %d", r.bytes, r.maxBytes)
+	r.mu.Lock()
+	retained := r.bytes
+	r.mu.Unlock()
+	if retained > r.maxBytes {
+		t.Fatalf("cache bytes %d exceeded cap %d", retained, r.maxBytes)
 	}
 	if _, ok := r.get(k2, 1, now); ok {
 		t.Fatal("expected LRU entry k2 to be evicted")
@@ -553,6 +561,88 @@ func BenchmarkKBExtReadProjectListCachedVsUncached(b *testing.B) {
 			if _, _, err := s.Request(extCtx, assistantwire.MethodKBList, params); err != nil {
 				b.Fatal(err)
 			}
+		}
+	})
+}
+
+func TestKBGetRetainsOnlyChargedJSONAndExpiresWhileIdle(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var r kbExtReadCache
+		key := kbExtReadKey{method: "kb.get", params: "document"}
+		data := make(kbGetCached, 0, 4096)
+		data = append(data, `{"detail":{"kind":"docs","meta":{"title":"Notes"}}}`...)
+		shared := cloneKBGetCached(&data)
+		if shared != &data || costKBGetCached(shared) != kbExtReadEntryFixedBytes+4096 {
+			t.Fatal("cache must share one immutable payload and charge its full capacity")
+		}
+		want := costKBGetCached(shared) + int64(len(key.method)+len(key.params))
+		r.maxBytes = want - 1
+		r.put(key, 1, time.Now().Add(kbExtReadCacheTTL), costKBGetCached(shared), shared)
+		r.mu.Lock()
+		count := len(r.entries)
+		r.mu.Unlock()
+		if count != 0 {
+			t.Fatal("oversized buffer admitted")
+		}
+		r.maxBytes = want
+		r.put(key, 1, time.Now().Add(kbExtReadCacheTTL), costKBGetCached(shared), shared)
+		r.mu.Lock()
+		entry := r.entries[key]
+		retained := r.bytes == want && entry != nil && entry.value == shared
+		r.mu.Unlock()
+		if !retained {
+			t.Fatal("retained value or charge differs from the shared payload")
+		}
+		<-time.After(kbExtReadCacheTTL)
+		synctest.Wait()
+		r.mu.Lock()
+		released := r.bytes == 0 && r.entries == nil && r.expiry == nil
+		r.mu.Unlock()
+		if !released {
+			t.Fatal("expired data or timer retained without readers")
+		}
+	})
+}
+
+func TestKBExtReadCacheCloseStopsExpiryAndRejectsLateResults(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c Component
+		r := &c.extReads
+		key := kbExtReadKey{method: "kb.get", params: "notes"}
+		deadline := time.Now().Add(kbExtReadCacheTTL)
+		r.put(key, 1, deadline, 512, "original")
+		r.mu.Lock()
+		timer := r.expiry
+		r.mu.Unlock()
+		if timer == nil {
+			t.Fatal("expected an active expiry timer")
+		}
+		c.Close()
+		r.mu.Lock()
+		cleared := r.entries == nil && r.order == nil && r.expiry == nil && r.bytes == 0
+		r.mu.Unlock()
+		if !cleared || timer.Stop() {
+			t.Fatal("close must release entries and stop the timer immediately")
+		}
+
+		// The old reader may still finish after the same directory reopens.
+		r.put(key, 1, deadline, 512, "late")
+		if _, ok := r.get(key, 1, time.Now()); ok {
+			t.Fatal("result from the closed store was admitted")
+		}
+		next := key
+		next.epoch = r.epoch.Load()
+		r.put(next, 1, deadline, 512, "reopened")
+		r.expire(key.epoch)
+		if value, ok := r.get(next, 1, time.Now()); !ok || value != "reopened" {
+			t.Fatal("reopened cache did not retain its own result")
+		}
+		<-time.After(kbExtReadCacheTTL)
+		synctest.Wait()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.entries != nil || r.expiry != nil || r.bytes != 0 {
+			t.Fatal("reopened cache did not expire")
 		}
 	})
 }

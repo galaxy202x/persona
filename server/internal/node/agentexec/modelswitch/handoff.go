@@ -251,12 +251,28 @@ type handoffWork struct {
 	failed   []prompts.EngineHandoffCommand
 }
 
-// The tools that write files (Claude Code's, and Codex's as its own names; Persona's transcripts give a Codex file
-// change as Edit with file_path) and those that run commands (a Codex command is Bash there).
+// The tools that write files (normalized lowercase, default_api: stripped, `-` mapped to `_`) and those that run
+// commands across Claude Code, Codex, Antigravity, Cursor, OpenCode, and Pi transcripts.
 var (
-	handoffFileTools = map[string]bool{"Edit": true, "Write": true, "MultiEdit": true, "NotebookEdit": true,
-		"apply_patch": true, "str_replace_editor": true}
-	handoffCommandTools = map[string]bool{"Bash": true, "shell": true, "exec_command": true, "local_shell": true}
+	handoffFileTools = map[string]bool{
+		"edit": true, "write": true, "multiedit": true, "multi_edit": true,
+		"notebookedit": true, "notebook_edit": true,
+		"apply_patch": true, "str_replace_editor": true,
+		"write_file": true, "edit_file": true, "write_to_file": true,
+		"replace_file_content": true, "multi_replace_file_content": true,
+	}
+	handoffCommandTools = map[string]bool{
+		"bash": true, "shell": true, "shell_command": true,
+		"exec_command": true, "execute_command": true, "local_shell": true,
+		"run_command": true, "powershell": true,
+	}
+	handoffPathKeys = []string{
+		"file_path", "filePath", "FilePath",
+		"path", "Path",
+		"notebook_path", "notebookPath", "NotebookPath",
+		"target_file", "targetFile", "TargetFile",
+		"absolute_path", "absolutePath", "AbsolutePath",
+	}
 	// handoffPatchFileRe is a file an apply_patch names ("*** Update File: path", "*** Move to: path").
 	handoffPatchFileRe = lazyre.New(`(?m)^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$`)
 	handoffExitRe      = lazyre.New(`(?i)\bexit(?:ed)?(?:\s+code)?[:\s]+(-?\d+)`)
@@ -264,6 +280,57 @@ var (
 	handoffFailLineRe  = lazyre.New(`\bFAIL\s+(\S+)`)
 	handoffTestFileRe  = lazyre.New(`(\S+\.(?:test|spec)\.\w+)`)
 )
+
+func handoffCanonicalToolName(name string) string {
+	s := strings.ToLower(strings.TrimSpace(name))
+	s = strings.TrimPrefix(s, "default_api:")
+	return strings.ReplaceAll(s, "-", "_")
+}
+
+func appendHandoffDirectPaths(dst []string, input map[string]json.RawMessage) []string {
+	for _, key := range handoffPathKeys {
+		if p := rawJSONString(input[key]); strings.TrimSpace(p) != "" {
+			dst = append(dst, p)
+		}
+	}
+	return dst
+}
+
+func handoffFilePaths(tool string, input map[string]json.RawMessage) []string {
+	paths := appendHandoffDirectPaths(nil, input)
+	for _, key := range []string{"files", "paths", "changes"} {
+		raw, ok := input[key]
+		if !ok || len(raw) == 0 || string(raw) == "null" {
+			continue
+		}
+		var entries []json.RawMessage
+		if json.Unmarshal(raw, &entries) != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if p := rawJSONString(entry); strings.TrimSpace(p) != "" {
+				paths = append(paths, p)
+				continue
+			}
+			var obj map[string]json.RawMessage
+			if json.Unmarshal(entry, &obj) == nil {
+				paths = appendHandoffDirectPaths(paths, obj)
+			}
+		}
+	}
+	if tool == "apply_patch" { // the patch, under whatever key: in key order, the same every time
+		for _, key := range slices.Sorted(maps.Keys(input)) {
+			if s := rawJSONString(input[key]); s != "" {
+				for _, m := range handoffPatchFileRe.FindAllStringSubmatch(s, -1) {
+					if p := strings.TrimSpace(m[1]); p != "" {
+						paths = append(paths, p)
+					}
+				}
+			}
+		}
+	}
+	return paths
+}
 
 // handoffLedger reads the work ledger off the calls (cindy's extractWorkState): a command's outcome from its result,
 // and for a failed one the failing tests its output names, else the command itself.
@@ -273,33 +340,22 @@ func handoffLedger(items []proto.Item) handoffWork {
 	commandOf := map[string]int{}
 	for _, it := range items {
 		switch {
-		case it.Role == "assistant" && it.Kind == proto.KindToolUse && (handoffFileTools[it.ToolName] || handoffCommandTools[it.ToolName]):
+		case it.Role == "assistant" && it.Kind == proto.KindToolUse:
+			tool := handoffCanonicalToolName(it.ToolName)
+			if !handoffFileTools[tool] && !handoffCommandTools[tool] {
+				continue
+			}
 			var input map[string]json.RawMessage // decoded for these calls only: most are reads/searches
 			_ = json.Unmarshal(it.ToolInput, &input)
 			switch {
-			case handoffFileTools[it.ToolName]:
-				var paths []string
-				for _, key := range []string{"file_path", "path", "notebook_path"} {
-					if p := rawJSONString(input[key]); p != "" {
-						paths = append(paths, p)
-					}
-				}
-				if it.ToolName == "apply_patch" { // the patch, under whatever key: in key order, the same every time
-					for _, key := range slices.Sorted(maps.Keys(input)) {
-						if s := rawJSONString(input[key]); s != "" {
-							for _, m := range handoffPatchFileRe.FindAllStringSubmatch(s, -1) {
-								paths = append(paths, strings.TrimSpace(m[1]))
-							}
-						}
-					}
-				}
-				for _, p := range paths {
+			case handoffFileTools[tool]:
+				for _, p := range handoffFilePaths(tool, input) {
 					if !seen[p] {
 						seen[p] = true
 						w.files = append(w.files, p)
 					}
 				}
-			case handoffCommandTools[it.ToolName]:
+			case handoffCommandTools[tool]:
 				cmd := handoffCommand(input)
 				if cmd == "" {
 					continue
@@ -338,17 +394,20 @@ func handoffLedger(items []proto.Item) handoffWork {
 // handoffCommand is the command line a call's input runs: a string, or an argv (Codex's shell runs
 // ["bash", "-lc", "<command>"]).
 func handoffCommand(input map[string]json.RawMessage) string {
-	for _, key := range []string{"command", "cmd"} {
+	for _, key := range []string{"command", "cmd", "CommandLine", "command_line", "commandLine"} {
 		raw, ok := input[key]
 		if !ok || len(raw) == 0 || string(raw) == "null" {
 			continue
 		}
 		var asString string
 		if json.Unmarshal(raw, &asString) == nil {
-			return asString
+			if strings.TrimSpace(asString) != "" {
+				return asString
+			}
+			continue
 		}
 		var argv []string
-		if json.Unmarshal(raw, &argv) == nil {
+		if json.Unmarshal(raw, &argv) == nil && len(argv) > 0 {
 			if len(argv) == 3 && (argv[1] == "-lc" || argv[1] == "-c") {
 				return argv[2]
 			}

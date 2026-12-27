@@ -1413,6 +1413,9 @@ func findDecisionsMissingRationale(norm string) []string {
 					break
 				}
 				nextTrim := strings.TrimSpace(next)
+				if inDecisionSec && strings.HasPrefix(nextTrim, "|") && strings.Count(nextTrim, "|") >= 2 {
+					break
+				}
 				if nextTrim == "" {
 					// Peek ahead: if next non-empty line is more indented, keep consuming.
 					if j+1 < len(lines) && leadingIndentWidth(lines[j+1]) > indent && strings.TrimSpace(lines[j+1]) != "" {

@@ -275,8 +275,11 @@ type RoomArtifact struct {
 // contract field is named ID.
 type ActionID string
 
-// TodoID is a confirmed to-do id an action keeps.
-type TodoID string
+// ActionTodoID is a confirmed to-do id an action keeps.
+type ActionTodoID string
+
+// TodoID preserves the algorithm wire's existing name.
+type TodoID = ActionTodoID
 
 // Point is one minutes point or decision; Who only when the transcript or
 // calendar names the person. Photo/Artifact cite the shared material it came

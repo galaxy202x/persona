@@ -101,5 +101,19 @@ describe("deadline calendar download", () => {
 
     const directInvalidStart = [{ ...missingBoth[0], dueDate: "2026-11-01", start: Number.NaN }];
     expect(deadlineCalendar(directInvalidStart, source)).toContain("DTSTAMP:19700101T000000Z\r\n");
+
+    // Non-finite or out-of-range start without dueDate, or malformed/injected dueDate, must never throw or emit invalid ICS.
+    const malformed = [
+      { ...missingBoth[0], id: "todo:nan", dueDate: undefined, start: Number.NaN },
+      { ...missingBoth[0], id: "todo:oob", dueDate: undefined, start: 1e20 },
+      { ...missingBoth[0], id: "todo:rollover", dueDate: "2026-02-31", start: Number.NaN },
+      { ...missingBoth[0], id: "todo:injected", dueDate: "2026-11-01\r\nLOCATION:evil", start: Number.NaN },
+      { ...missingBoth[0], id: "todo:valid", title: "Valid entry" },
+    ];
+    const exported = deadlineCalendar(malformed, source);
+    expect(exported.match(/BEGIN:VEVENT/g)).toHaveLength(1);
+    expect(exported).toContain("SUMMARY:Valid entry\r\n");
+    expect(exported).not.toContain("20260231");
+    expect(exported).not.toContain("LOCATION:evil");
   });
 });

@@ -159,6 +159,9 @@ func ResolveCodexCommand(ctx context.Context, bin string, argv, env []string, di
 		return nil, err
 	}
 	argv, env = ports.applyModelSource(argv, env, dir, home)
+	if len(argv) == 0 {
+		return nil, errors.New("model.run: empty Codex argv")
+	}
 	cmd := exec.CommandContext(ctx, bin, argv[1:]...)
 	cmd.Dir, cmd.Stdin, cmd.Env = dir, input, env
 	return cmd, nil

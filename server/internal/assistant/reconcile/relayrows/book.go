@@ -82,6 +82,7 @@ type Book struct {
 	migrated      bool // head holds no per-conversation section
 	version       int64
 	commitGen     int64
+	rowCommitGen  map[string]int64 // successful row writes by settings key, including head
 	epoch         int64
 	invalidateGen int64
 	rows          map[string]row  // by settings key, head included
@@ -520,20 +521,36 @@ func (b *Book) CompareSettingRevision(ctx context.Context, head string, rev int6
 	return done(revs), true, nil
 }
 
+// Row commits do not advance commitGen: an unrelated row still needs its rollback.
+// Callers hold b.mu.
+func (b *Book) recordRowCommitLocked(key string) {
+	if b.rowCommitGen == nil {
+		b.rowCommitGen = make(map[string]int64)
+	}
+	b.rowCommitGen[key]++
+}
+
+// The stripe stays locked during notification. Release b.mu before taking the caller lock.
+type flushCommit func(epoch, version int64, convRaw, headRaw json.RawMessage)
+
 // Flush writes one conversation's row without blocking any other conversation.
 // snapshot returns the current in-memory section; it is read again after the write
 // until the row matches it, so a slower write never leaves an older row behind.
 func (b *Book) Flush(ctx context.Context, conv string, snapshot func() (json.RawMessage, bool)) error {
+	return b.flush(ctx, conv, nil, snapshot)
+}
+
+func (b *Book) flush(ctx context.Context, conv string, committed flushCommit, snapshot func() (json.RawMessage, bool)) error {
 	b.mu.Lock()
 	key := b.head + rowInfix + conv
 	b.mu.Unlock()
 	lock := b.lockFor(key)
 	lock.Lock()
 	defer lock.Unlock()
-	return b.flushLocked(ctx, key, snapshot)
+	return b.flushLocked(ctx, key, committed, snapshot)
 }
 
-func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (json.RawMessage, bool)) error {
+func (b *Book) flushLocked(ctx context.Context, key string, committed flushCommit, snapshot func() (json.RawMessage, bool)) error {
 	for attempt := range attempts {
 		raw, ok := snapshot()
 		if !ok {
@@ -544,7 +561,7 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 		s := b.store
 		old, found := b.rows[key]
 		ready := s != nil && b.split && b.migrated
-		ioEpoch, ioInvGen := b.epoch, b.invalidateGen
+		ioEpoch, ioInvGen, ioVersion := b.epoch, b.invalidateGen, b.commitGen
 		b.mu.Unlock()
 		if !ready {
 			return ErrNotReady
@@ -566,6 +583,9 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 		updated := false
 		b.mu.Lock()
 		if b.epoch == ioEpoch && b.invalidateGen == ioInvGen {
+			if saved && b.commitGen == ioVersion {
+				b.recordRowCommitLocked(key)
+			}
 			updated = true
 			if !saved && next == 0 {
 				if b.rows[key].rev == old.rev {
@@ -578,6 +598,9 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 			}
 		}
 		b.mu.Unlock()
+		if saved && updated && committed != nil {
+			committed(ioEpoch, ioVersion, val, nil)
+		}
 		if saved && attempt == attempts-1 && updated {
 			// A commit on the final attempt still has to observe the current
 			// snapshot; check it without spending another compare-and-set.
@@ -595,7 +618,7 @@ func (b *Book) flushLocked(ctx context.Context, key string, snapshot func() (jso
 
 // flushScopedLocked flushes headKey and convKey atomically while the caller holds their
 // stripe locks, rereading on revision conflict until both rows match snapshot.
-func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, snapshot func() (headRaw, convRaw json.RawMessage, ok bool)) error {
+func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, committed flushCommit, snapshot func() (headRaw, convRaw json.RawMessage, ok bool)) error {
 	for attempt := range attempts {
 		headRaw, convRaw, ok := snapshot()
 		if !ok {
@@ -607,7 +630,7 @@ func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, s
 		oldHead, foundHead := b.rows[headKey]
 		oldConv, foundConv := b.rows[convKey]
 		ready := s != nil && b.split && b.migrated
-		ioEpoch, ioInvGen := b.epoch, b.invalidateGen
+		ioEpoch, ioInvGen, ioVersion := b.epoch, b.invalidateGen, b.commitGen
 		b.mu.Unlock()
 		if !ready {
 			return ErrNotReady
@@ -677,10 +700,16 @@ func (b *Book) flushScopedLocked(ctx context.Context, headKey, convKey string, s
 		if b.epoch == ioEpoch && b.invalidateGen == ioInvGen {
 			updated = true
 			for k, v := range canonVals {
+				if b.commitGen == ioVersion {
+					b.recordRowCommitLocked(k)
+				}
 				b.keep(k, makeRow(revs[k], v))
 			}
 		}
 		b.mu.Unlock()
+		if updated && committed != nil {
+			committed(ioEpoch, ioVersion, canonVals[convKey], canonVals[headKey])
+		}
 		if saved && attempt == attempts-1 && updated {
 			// A commit on the final attempt still has to observe the current
 			// snapshot; check it without spending another compare-and-set.

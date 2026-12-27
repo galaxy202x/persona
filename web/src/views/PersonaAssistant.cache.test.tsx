@@ -164,7 +164,10 @@ it("does not attach the first-screen signal when the main conversation is opened
 });
 
 it("loads an explicit conversation over HTTP before the socket reconnects", async () => {
-  const fetcher = vi.fn((_input: RequestInfo | URL) => Promise.resolve(Response.json({ machine_id: "hub", conversations: [] })));
+  const fetcher = vi.fn((_input: RequestInfo | URL) => Promise.resolve(Response.json({
+    machine_id: "hub",
+    conversations: [{ machine_id: "hub", session_id: "restored-chat", assistant: true }],
+  })));
   vi.stubGlobal("fetch", fetcher);
   await act(async () => render({ sid: "restored-chat" }));
   expect(fetcher).toHaveBeenCalledTimes(1);
@@ -184,7 +187,7 @@ it("does not reuse the cache for another conversation, a new chat, or a differen
 });
 
 it("passes the unified multi-session cache to every Assistant conversation, not only main", () => {
-  Object.assign(getState(), { assistant: { machine_id: "hub", main: "main-chat", conversations: [] } });
+  Object.assign(getState(), { loaded: true, assistant: { machine_id: "hub", main: "main-chat", conversations: [] } });
   for (const sid of ["pinned-chat", "direction-chat", "recent-chat"]) {
     render({ sid });
     const chat = host.querySelector(`[data-chat="hub/${sid}"]`);

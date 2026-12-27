@@ -105,11 +105,12 @@ func (d *DB) withWriterLeaseConn(ctx context.Context, op string, run func(contex
 // ManagerWriterLease identifies the active single-writer lease a manager holds over its database.
 // Epoch increases strictly monotonically across acquisitions, handovers, and takeovers (the row is kept on release).
 type ManagerWriterLease struct {
-	Holder    string
-	Token     string
-	Epoch     int64
-	ExpiresAt time.Time
-	Probation bool
+	Holder       string
+	Token        string
+	Epoch        int64
+	ExpiresAt    time.Time
+	Probation    bool
+	takeBackFrom int64 // Only the original parent can resume pending writes after a verified rollback.
 }
 
 const (
@@ -139,6 +140,15 @@ func (d *DB) SetWriterLease(l *ManagerWriterLease) {
 	}
 	cp := *l
 	d.writerLease.Store(&cp)
+	if cp.takeBackFrom != 0 {
+		d.signalWriterRenewal()
+	}
+}
+
+func (d *DB) signalWriterRenewal() {
+	if ch := d.writerRenewed.Swap(nil); ch != nil {
+		close(*ch)
+	}
 }
 
 // WriterLease returns a copy of the active single-writer lease bound to this pool, or nil.
@@ -401,6 +411,9 @@ func (d *DB) extendManagerWriterLease(ctx context.Context, l *ManagerWriterLease
 		// Probation transitions monotonically true -> false; an in-flight Renew must never flip it back to true.
 		next.Probation = cur.Probation && probation
 		if d.writerLease.CompareAndSwap(cur, &next) {
+			if !next.Probation {
+				d.signalWriterRenewal()
+			}
 			break
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -580,7 +581,16 @@ func (h directionHandoffHost) ValidateSource(ctx context.Context, oldID string) 
 }
 
 func (h directionHandoffHost) ReadContext(ctx context.Context, machine, oldID string) (string, []prompts.HandoffTurn, error) {
-	raw, err := h.s.prepareMainHandoff(ctx, machine, oldID)
+	s := h.s
+	read, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	params := map[string]any{"session_id": oldID}
+	if s.settings(ctx).MainHandoffSkipsBackground {
+		params["skip_background"] = true // a node from before it ignores the flag and hands over every round
+	}
+	var raw mainHandoff
+	err := s.call(read, machine, DeviceAssistantHandoff, params, &raw)
+	raw = boundLogicalHandoff(raw, true)
 	return raw.Summary, convpins.HandoffTurns(len(raw.Recent), func(i int) (string, string) { return raw.Recent[i].Role, raw.Recent[i].Text }), err
 }
 
@@ -613,7 +623,7 @@ func (h directionHandoffHost) StartReplacement(ctx context.Context, machine, tex
 func (h directionHandoffHost) CommitSwap(ctx context.Context, oldID, oldMachine, newID, newMachine string, now time.Time, archiveOld bool, swap convpins.Swap) (string, string, bool, error) {
 	s := h.s
 	var dirName, project string
-	var nextArchives map[string]*convArchived
+	var filed archive.Edit // none while the old conversation is kept
 	_, err := s.updateProfile(context.WithoutCancel(ctx), func(v *Settings, write settings.ProfileEdit) error {
 		if err := swap.Guard(write); err != nil {
 			return err
@@ -627,14 +637,10 @@ func (h directionHandoffHost) CommitSwap(ctx context.Context, oldID, oldMachine,
 		if !archiveOld {
 			return nil
 		}
-		rows, err := convpins.Archives[convArchived](ctx, write, oldMachine, oldID, s.sameMachine)
-		if err != nil && !errors.Is(err, convpins.ErrArchived) {
-			return err
-		}
-		nextArchives = rows
 		convpins.DropPin(&v.PinnedConversations, oldID)
-		nextArchives[oldID] = &convArchived{MachineID: oldMachine, At: now, By: titleByUser}
-		return nil
+		var err error
+		filed, err = s.archive().StageEntry(ctx, write, archive.NewEntry(oldMachine, oldID, now, titleByUser))
+		return err
 	}, profileEditOptions{
 		leaders: func(leaders *[]string, _ settings.ProfileEdit) error { return convpins.Replace(leaders, oldID, newID) },
 		save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
@@ -682,24 +688,18 @@ func (h directionHandoffHost) CommitSwap(ctx context.Context, oldID, oldMachine,
 			}
 			nextDirs[oldID], nextDirs[newID] = &oldCopy, newDir
 			updates := map[string]any{settings.ProfileKey: profile, directionsKey: nextDirs}
-			if archiveOld {
-				updates[convpins.ArchiveKey] = nextArchives
-			}
-			if err := swap.Save(ctx, w, newID, func(pending convpins.Pending) error {
-				if pending != nil {
-					updates[convpins.DirectionHandoffsKey] = pending
-				}
-				return w.Put(ctx, updates)
+			if err := filed.Save(updates, func(rows map[string]any) error {
+				return swap.Save(ctx, w, newID, func(pending convpins.Pending) error {
+					if pending != nil {
+						rows[convpins.DirectionHandoffsKey] = pending
+					}
+					return w.Put(ctx, rows)
+				})
 			}); err != nil {
 				return err
 			}
 			b.m, b.loaded = nil, false
 			b.seats.Invalidate()
-			if archiveOld {
-				s.archived.mu.Lock()
-				s.archived.m, s.archived.loaded = nextArchives, true
-				s.archived.mu.Unlock()
-			}
 			dirName, project = newDir.Name, newDir.Project
 			return nil
 		},
@@ -711,12 +711,7 @@ func (h directionHandoffHost) CommitSwap(ctx context.Context, oldID, oldMachine,
 		s.logf("direction handoff %s -> %s: migrate model pin: %v", short(oldID), short(newID), err)
 	}
 	if archiveOld {
-		recordSessionSeenAt(s, ctx, oldMachine, oldID, time.Time{})
-		_ = s.call(ctx, oldMachine, "assistant.cache_clear", map[string]any{"session_id": oldID}, nil)
-		if database, ok := s.store().(*db.DB); ok {
-			_, _ = database.PauseConversationShares(context.WithoutCancel(ctx), oldMachine, oldID, "conversation_archived")
-		}
-		s.invalidateSpaceCatalog()
+		s.archive().Replaced(ctx, oldMachine, oldID)
 	}
 	return dirName, project, archiveOld, nil
 }

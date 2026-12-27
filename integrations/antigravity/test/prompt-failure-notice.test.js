@@ -208,3 +208,14 @@ test('prompt retry markers persist atomically and bound their size without accep
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('retry records keep legacy inputs and reject unknown recovery modes', () => {
+  const legacy = { base: -1, inputCount: 1, text: 'Read.', startedAt: 1, retriedAt: 2, endedAt: 3 }
+  const markers = [legacy, ...['replay', 'continue', 'stop'].map(recovery => ({ ...legacy, recovery }))]
+  const invalid = { ...legacy, recovery: 'unknown' }
+  const raw = serializePromptRetries([...markers, invalid])
+  assert.deepEqual(parsePromptRetries(raw), markers)
+  assert.deepEqual(parsePromptRetries(JSON.stringify({ version: 1, retries: [invalid, legacy] })), [legacy])
+  assert.deepEqual(parsePromptNotices(raw), new Map())
+  assert.deepEqual(parsePromptRetries(serializePromptNotices(new Map())), [])
+})

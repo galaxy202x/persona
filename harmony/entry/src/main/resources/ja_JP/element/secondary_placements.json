@@ -20,6 +20,6 @@
     {"name": "conversation_layout_restore_group", "value": "グループの既定値に戻す"},
     {"name": "conversation_layout_sidebar_mode", "value": "サイドバーレイアウト"},
     {"name": "conversation_layout_sidebar_mode_default", "value": "標準1列"},
-    {"name": "conversation_layout_sidebar_mode_three_column", "value": "3タブ"}
+    {"name": "conversation_layout_sidebar_mode_three_column", "value": "タブ"}
   ]
 }

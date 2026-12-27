@@ -16,6 +16,11 @@
 // registration, catalog freeze, multi-hop planning and fresh versus upgraded
 // schemas. Leave hub-preflight.json and minimum generations unchanged.
 //
+// JoinsFrom lets one step start from a range of generations. It is a lower
+// bound, not a branch: databases in the range all take the same step, and only
+// an exact Health claim may start above it. Add a Precheck for data the step
+// cannot convert and a MinCommitBudget measured in a rehearsal.
+//
 // # Deprecate an API or field
 //
 // Add a stable ID to testdata/retirements.json. Mark just the legacy adapter

@@ -2,6 +2,7 @@
 // cursor codes are CSI, titles, hyperlinks and shell integration are OSC, DCS / SOS / PM / APC carry other payloads, and
 // the rest are two-byte ESC sequences. The C1 forms (U+0080–U+009F) exist too. Everything but LF and TAB goes, and CR or
 // CRLF becomes LF. Pure.
+import { hasAnsi } from "./ansi-escape";
 
 // OSC: ends at BEL, ST (ESC \ or U+009C) or, unterminated, the end of the line or text.
 const OSC = /\u001b\][^\n]*?(?:\u0007|\u001b\\|\u009c|(?=\n)|$)/g;
@@ -55,8 +56,6 @@ export interface AnsiRun {
 }
 
 // eslint-disable-next-line no-control-regex
-const HAS_ANSI_ESCAPE = /[\u001b\u0090\u0098\u009b-\u009f]/;
-// eslint-disable-next-line no-control-regex
 const PARSE_CSI_RE = /(?:\u001b\[|\u009b)([0-9:;<=>?]*)([ -/]*)([@-~])|(?:\u001b\[|\u009b)[0-9:;<=>?]*[ -/]*|\u001b[ -/]*[0-~]/g;
 
 const FG_COLOR: Record<number, string> = {
@@ -80,7 +79,7 @@ const FG_COLOR: Record<number, string> = {
 
 /** Parse ANSI SGR escapes into styled runs. Returns null if `text` contains no terminal escape byte. */
 export function parseAnsi(text: string): AnsiRun[] | null {
-  if (!HAS_ANSI_ESCAPE.test(text)) return null;
+  if (!hasAnsi(text)) return null;
   const cleaned = text
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n")

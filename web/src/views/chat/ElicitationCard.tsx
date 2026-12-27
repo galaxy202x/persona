@@ -8,7 +8,7 @@ import { offersHandBack } from "../../lib/card-actions";
 import type { Interaction } from "../../lib/types";
 import { defaults, elicitationDraft, elicitationResolution, elicitationSource, fields, numberInputMode, saveElicitationDraft, urlHost, urlTarget, validate, type ElicitationAction, type Field, type Values } from "../../lib/elicitation";
 import { interactionCanAnswer } from "../../lib/answer-target";
-import { mcpServerLabel } from "../../lib/turns";
+import { mcpServerLabel } from "../../lib/turn-words";
 import { getSession, useStore } from "../../lib/store";
 import { Button, cx, SECRET_INPUT } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

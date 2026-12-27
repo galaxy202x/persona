@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"math/big"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 )
@@ -47,9 +48,24 @@ func checkRefs(root map[string]any, node any, depth int) error {
 				return err
 			}
 		}
-		for _, v := range n {
-			if err := checkRefs(root, v, depth+1); err != nil {
-				return err
+		for k, v := range n {
+			switch k {
+			case "const", "enum", "default", "examples":
+				// Literal JSON values, not subschemas.
+				continue
+			case "properties", "$defs", "definitions", "patternProperties", "dependentSchemas":
+				// Map of user-chosen keys -> subschemas; keys themselves are not schema keywords.
+				if submap, ok := v.(map[string]any); ok {
+					for _, sub := range submap {
+						if err := checkRefs(root, sub, depth+1); err != nil {
+							return err
+						}
+					}
+				}
+			default:
+				if err := checkRefs(root, v, depth+1); err != nil {
+					return err
+				}
 			}
 		}
 	case []any:
@@ -62,7 +78,7 @@ func checkRefs(root map[string]any, node any, depth int) error {
 	return nil
 }
 
-func resolveRef(root map[string]any, ref string) (map[string]any, error) {
+func resolveRef(root map[string]any, ref string) (any, error) {
 	if ref == "#" {
 		return root, nil
 	}
@@ -73,19 +89,41 @@ func resolveRef(root map[string]any, ref string) (map[string]any, error) {
 	var cur any = root
 	for _, part := range strings.Split(path, "/") {
 		part = strings.ReplaceAll(strings.ReplaceAll(part, "~1", "/"), "~0", "~")
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("json_schema: $ref %q does not resolve", ref)
-		}
-		if cur, ok = m[part]; !ok {
+		switch container := cur.(type) {
+		case map[string]any:
+			cur, ok = container[part]
+			if !ok {
+				return nil, fmt.Errorf("json_schema: $ref %q does not resolve", ref)
+			}
+		case []any:
+			idx, valid := parsePointerIndex(part, len(container))
+			if !valid {
+				return nil, fmt.Errorf("json_schema: $ref %q does not resolve", ref)
+			}
+			cur = container[idx]
+		default:
 			return nil, fmt.Errorf("json_schema: $ref %q does not resolve", ref)
 		}
 	}
-	m, ok := cur.(map[string]any)
-	if !ok {
+	switch cur.(type) {
+	case map[string]any, bool:
+		return cur, nil
+	default:
 		return nil, fmt.Errorf("json_schema: $ref %q is not a schema", ref)
 	}
-	return m, nil
+}
+
+func parsePointerIndex(part string, n int) (int, bool) {
+	if part == "" || (len(part) > 1 && part[0] == '0') {
+		return 0, false
+	}
+	for i := 0; i < len(part); i++ {
+		if part[i] < '0' || part[i] > '9' {
+			return 0, false
+		}
+	}
+	idx, err := strconv.Atoi(part)
+	return idx, err == nil && idx >= 0 && idx < n
 }
 
 // Decode reads one JSON value with its numbers as json.Number, as Validate expects them.
@@ -119,7 +157,7 @@ func ValidateAt(root, schema map[string]any, v any, at string, depth int) string
 		if err != nil {
 			return err.Error()
 		}
-		if p := ValidateAt(root, target, v, at, depth+1); p != "" {
+		if p := validateSub(root, target, v, at, depth+1); p != "" {
 			return p
 		}
 	}
@@ -342,21 +380,155 @@ func number(v any) (float64, bool) {
 	return f, err == nil && !math.IsNaN(f) && !math.IsInf(f, 0)
 }
 
+// jsonDecimal is a finite JSON number normalized into canonical scientific form:
+// (-1)^neg * digits[0].digits[1:] * 10^exp, with no leading or trailing '0' in digits ("" iff zero).
+// Representing the exponent directly avoids materializing 10^|exp| for tiny subnormals or huge negative exponents.
+type jsonDecimal struct {
+	neg    bool
+	digits string
+	exp    big.Int
+}
+
+func parseJSONDecimal(s string) (jsonDecimal, bool) {
+	if s == "" {
+		return jsonDecimal{}, false
+	}
+	i := 0
+	neg := false
+	if s[i] == '-' {
+		neg = true
+		i++
+	}
+	intStart := i
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == intStart {
+		return jsonDecimal{}, false
+	}
+	intPart := s[intStart:i]
+
+	var fracPart string
+	if i < len(s) && s[i] == '.' {
+		i++
+		fracStart := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == fracStart {
+			return jsonDecimal{}, false
+		}
+		fracPart = s[fracStart:i]
+	}
+
+	var expStr string
+	if i < len(s) && (s[i] == 'e' || s[i] == 'E') {
+		i++
+		expSign := ""
+		if i < len(s) && (s[i] == '+' || s[i] == '-') {
+			if s[i] == '-' {
+				expSign = "-"
+			}
+			i++
+		}
+		expStart := i
+		for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+			i++
+		}
+		if i == expStart {
+			return jsonDecimal{}, false
+		}
+		expStr = expSign + s[expStart:i]
+	}
+	if i != len(s) {
+		return jsonDecimal{}, false
+	}
+
+	var rawDigits string
+	var shift int64
+	found := false
+	for k := 0; k < len(intPart); k++ {
+		if intPart[k] != '0' {
+			rawDigits = intPart[k:] + fracPart
+			shift = int64(len(intPart) - 1 - k)
+			found = true
+			break
+		}
+	}
+	if !found {
+		for k := 0; k < len(fracPart); k++ {
+			if fracPart[k] != '0' {
+				rawDigits = fracPart[k:]
+				shift = -int64(k + 1)
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return jsonDecimal{}, true
+	}
+
+	rawDigits = strings.TrimRight(rawDigits, "0")
+	dec := jsonDecimal{neg: neg, digits: rawDigits}
+	if expStr != "" {
+		if _, ok := dec.exp.SetString(expStr, 10); !ok {
+			return jsonDecimal{}, false
+		}
+	}
+	dec.exp.Add(&dec.exp, big.NewInt(shift))
+	return dec, true
+}
+
+func (d jsonDecimal) isInt() bool {
+	if d.digits == "" {
+		return true
+	}
+	return d.exp.Cmp(big.NewInt(int64(len(d.digits)-1))) >= 0
+}
+
+func compareDecimal(a, b jsonDecimal) int {
+	if a.digits == "" && b.digits == "" {
+		return 0
+	}
+	if a.digits == "" {
+		if b.neg {
+			return 1
+		}
+		return -1
+	}
+	if b.digits == "" {
+		if a.neg {
+			return -1
+		}
+		return 1
+	}
+	if a.neg != b.neg {
+		if a.neg {
+			return -1
+		}
+		return 1
+	}
+	c := a.exp.Cmp(&b.exp)
+	if c == 0 {
+		c = cmp.Compare(a.digits, b.digits)
+	}
+	if a.neg {
+		return -c
+	}
+	return c
+}
+
 func isInteger(v any) bool {
 	n, ok := v.(json.Number)
 	if !ok {
 		return false
 	}
-	f, ok := number(n)
-	if !ok {
+	if _, ok := number(n); !ok {
 		return false
 	}
-	if len(n) <= 512 {
-		if r, ok := new(big.Rat).SetString(string(n)); ok {
-			return r.IsInt()
-		}
-	}
-	return f == math.Trunc(f)
+	d, ok := parseJSONDecimal(string(n))
+	return ok && d.isInt()
 }
 
 func compareBound(x json.Number, bound any) (string, int, bool) {
@@ -364,38 +536,30 @@ func compareBound(x json.Number, bound any) (string, int, bool) {
 	if !ok {
 		return "", 0, false
 	}
-	fx, ok1 := number(x)
-	fm, ok2 := number(m)
+	if _, ok := number(x); !ok {
+		return "", 0, false
+	}
+	if _, ok := number(m); !ok {
+		return "", 0, false
+	}
+	dx, ok1 := parseJSONDecimal(string(x))
+	dm, ok2 := parseJSONDecimal(string(m))
 	if !ok1 || !ok2 {
 		return "", 0, false
 	}
-	if len(x) <= 512 && len(m) <= 512 {
-		rx, ok1 := new(big.Rat).SetString(string(x))
-		rm, ok2 := new(big.Rat).SetString(string(m))
-		if ok1 && ok2 {
-			return string(m), rx.Cmp(rm), true
-		}
-	}
-	return string(m), cmp.Compare(fx, fm), true
+	return string(m), compareDecimal(dx, dm), true
 }
 
 func numberEqual(x, y json.Number) bool {
-	fx, ok1 := number(x)
-	fy, ok2 := number(y)
-	if !ok1 || !ok2 || fx != fy {
+	if _, ok := number(x); !ok {
 		return false
 	}
-	if fx == 0 {
-		return true
+	if _, ok := number(y); !ok {
+		return false
 	}
-	if len(x) <= 512 && len(y) <= 512 {
-		rx, ok1 := new(big.Rat).SetString(string(x))
-		ry, ok2 := new(big.Rat).SetString(string(y))
-		if ok1 && ok2 {
-			return rx.Cmp(ry) == 0
-		}
-	}
-	return string(x) == string(y)
+	dx, ok1 := parseJSONDecimal(string(x))
+	dy, ok2 := parseJSONDecimal(string(y))
+	return ok1 && ok2 && compareDecimal(dx, dy) == 0
 }
 
 func schemaEqual(a, b any) bool {

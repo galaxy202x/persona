@@ -75,12 +75,7 @@ func decodeTodoRepositories(id string, revision int64, raw []byte) (repository.T
 }
 
 func (d *Store) TodoRepositories(ctx context.Context, id string) (repository.TaskSet, error) {
-	var revision int64
-	var raw []byte
-	err := d.QueryRow(ctx, `SELECT COALESCE(r.revision,0), r.repositories FROM todos t LEFT JOIN todo_repository_sets r ON r.todo_id=t.id WHERE t.id=$1`, id).Scan(&revision, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return repository.TaskSet{}, db.ErrTodoNotFound
-	}
+	revision, raw, err := d.TodoRepositorySet(ctx, id)
 	if err != nil {
 		return repository.TaskSet{}, err
 	}
@@ -124,11 +119,7 @@ func (d *Store) ListTodoRepositories(ctx context.Context, ids []string) (map[str
 // Transactions needing both locks take the Todo before the catalog; ordinary EditTodo
 // takes only the Todo lock, and catalog CAS updates never lock a Todo.
 func ReadTodoRepositoriesTx(ctx context.Context, tx pgx.Tx, id string, expected *int64) (repository.TaskSet, error) {
-	var todo string
-	if err := tx.QueryRow(ctx, `SELECT id FROM todos WHERE id=$1 FOR UPDATE`, id).Scan(&todo); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return repository.TaskSet{}, db.ErrTodoNotFound
-		}
+	if _, err := db.LockTodoDoneAtTx(ctx, tx, id); err != nil {
 		return repository.TaskSet{}, err
 	}
 	var revision int64
@@ -482,9 +473,8 @@ func ImportTodoRepositoryLinkDetailsTx(ctx context.Context, tx pgx.Tx, id string
 	}
 	out = cur
 	if report {
-		var open bool
-		if err := tx.QueryRow(ctx, `SELECT done_at IS NULL AND done_by <> $2 FROM todos WHERE id=$1`,
-			id, db.DoneByCancelled).Scan(&open); err != nil {
+		open, err := db.TodoOpenTx(ctx, tx, id)
+		if err != nil {
 			return out, false, err
 		}
 		if !open {
@@ -593,18 +583,5 @@ func reportedDeliveryPRClaimed(ctx context.Context, tx pgx.Tx, id, canonicalURL 
 	if err != nil {
 		return false, err
 	}
-	var claimed bool
-	// Use the GIN index for URL candidates, then require the delivery role on the same link.
-	// Old records omit role for delivery. Older empty repository rows can have null links.
-	err = tx.QueryRow(ctx, `SELECT EXISTS (
-		SELECT 1 FROM todo_repository_sets r JOIN todos t ON t.id=r.todo_id
-		WHERE r.todo_id<>$1 AND t.done_at IS NULL AND t.done_by<>$3 AND r.repositories @> $2::jsonb
-		AND EXISTS (
-			SELECT 1 FROM jsonb_array_elements(r.repositories) AS repo
-			CROSS JOIN LATERAL jsonb_array_elements(NULLIF(repo->'links', 'null'::jsonb)) AS link
-			WHERE link->>'canonical_url'=$4 AND link->>'kind'='pull_request'
-			AND COALESCE(link->>'role', '') IN ('', 'delivery')
-		)
-	)`, id, match, db.DoneByCancelled, canonicalURL).Scan(&claimed)
-	return claimed, err
+	return db.OtherOpenTodoDeliversPRTx(ctx, tx, id, match, canonicalURL)
 }

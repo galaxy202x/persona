@@ -16,6 +16,7 @@
   "reason": "Why: {reason}",
   "reason_by_extension": "{extension} says: {reason}",
   "conversation": "Only for this conversation: {conversation}",
+  "conversation_unknown": "Only for this conversation: unknown conversation reference",
   "rollback": "Go back to your tone cards as they were in revision {revision}.",
   "card_added": "New card “{name}” (version {version})",
   "card_changed": "Changed card “{name}” (version {from} → {to})",

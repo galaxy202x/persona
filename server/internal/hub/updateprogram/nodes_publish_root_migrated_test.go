@@ -1,6 +1,7 @@
 package updateprogram_test
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -149,5 +150,88 @@ func TestDevelopmentRejectsUnrebuiltPackagesThatCannotBeSetAside(t *testing.T) {
 	}
 	if err := publishNodesForTest(t, nodes, t.TempDir(), "previous-version", "v2", false, &update.DevelopmentCandidate{}); err == nil {
 		t.Fatal("accepted stale packages that still claim the new version")
+	}
+}
+
+func TestDevelopmentBackupKeepsUnstagedPackageIdentity(t *testing.T) {
+	for _, broken := range []bool{false, true} {
+		t.Run(fmt.Sprint(broken), func(t *testing.T) {
+			dir, staged := t.TempDir(), t.TempDir()
+			write := func(path, data string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(filepath.Join(dir, "personad-linux-arm64"), "retained unlabelled")
+			write(filepath.Join(dir, "personad-windows-amd64"), "retained labelled")
+			write(filepath.Join(dir, "personad-windows-amd64.version"), "explicit-old-version\n")
+			write(filepath.Join(staged, "personad-linux-amd64"), "saved package")
+			if broken {
+				write(filepath.Join(dir, "personad-linux-arm64.version"), "")
+			}
+			err := publishNodesForTest(t, dir, staged, "before-rollback", "saved-hub-version", false, &update.DevelopmentCandidate{BackupID: "snapshot-fixture"})
+			if broken {
+				if err == nil {
+					t.Fatal("accepted an unknown retained version")
+				}
+				if _, err := os.Stat(filepath.Join(staged, "personad-linux-amd64")); err != nil {
+					t.Fatal("lost staging", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for name, want := range map[string]string{
+				"personad-linux-arm64":           "retained unlabelled",
+				"personad-linux-arm64.version":   "before-rollback\n",
+				"personad-windows-amd64":         "retained labelled",
+				"personad-windows-amd64.version": "explicit-old-version\n",
+				"personad-linux-amd64":           "saved package",
+			} {
+				if got, err := os.ReadFile(filepath.Join(dir, name)); err != nil || string(got) != want {
+					t.Fatal(name, string(got), err)
+				}
+			}
+		})
+	}
+}
+
+func TestNodePolicyPreservesManagedReleaseTrees(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(map[bool]string{false: "disabled", true: "enabled"}[enabled], func(t *testing.T) {
+			root, staged := t.TempDir(), t.TempDir()
+			old := filepath.Join(root, "release-old")
+			if err := os.Mkdir(old, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			name := "personad-linux-amd64"
+			for _, suffix := range []string{"", ".version", ".prev", ".gz"} {
+				if err := os.WriteFile(filepath.Join(old, name+suffix), []byte("immutable"+suffix), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link := filepath.Join(root, "nodes")
+			if err := os.Symlink(old, link); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(staged, name), []byte("new release"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_ = publishNodesForTest(t, link, staged, "old", "new", enabled, nil)
+			for _, suffix := range []string{"", ".version", ".prev", ".gz"} {
+				got, err := os.ReadFile(filepath.Join(old, name+suffix))
+				if err != nil || string(got) != "immutable"+suffix {
+					t.Fatalf("release changed: %s %s %v", suffix, got, err)
+				}
+			}
+			if got, err := os.Readlink(link); err != nil || got != old {
+				t.Fatalf("pointer changed: %s %v", got, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(staged, name)); err != nil || string(got) != "new release" {
+				t.Fatal("candidate changed", err)
+			}
+		})
 	}
 }

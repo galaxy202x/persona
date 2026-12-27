@@ -10,9 +10,11 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // apiBase is the only origin the API key is ever sent to.
@@ -21,8 +23,11 @@ const apiBase = "https://api.cursor.com"
 // maxBody bounds every response read from the API.
 const maxBody = 4 << 20
 
+const maxProxyLen = 1024
+
 var (
 	errNoKey       = errors.New("the Cursor API key is not configured; add it in Settings › Extensions › Cursor Cloud Agents")
+	errBadKey      = errors.New("the Cursor API key contains whitespace or control characters; re-copy it in Settings › Extensions › Cursor Cloud Agents")
 	errToken       = errors.New("Cursor rejected the API key (401): it is invalid or revoked; replace it in the extension settings")
 	errForbidden   = errors.New("Cursor refused the request (403): the API key lacks permission (a fine-grained key needs Cloud Agents API access), or the plan or feature is not available")
 	errNotFound    = errors.New("Cursor could not find that agent or run")
@@ -49,44 +54,132 @@ func newClient(base, key, proxy string) *client {
 		panic("invalid Cursor API base")
 	}
 	c := &client{base: u, key: strings.TrimSpace(key)}
-	t := http.DefaultTransport.(*http.Transport).Clone()
+	t := cloneDefaultTransport()
 	t.Proxy = http.ProxyFromEnvironment
-	if p, perr := parseProxy(proxy); perr != nil {
-		c.err = perr
-	} else if p != nil {
-		t.Proxy = http.ProxyURL(p)
-		if p.User != nil {
-			c.secrets = append(c.secrets, p.User.String())
-			if pw, ok := p.User.Password(); ok && pw != "" {
-				c.secrets = append(c.secrets, pw)
-			}
+	if c.key != "" {
+		appendSecrets(&c.secrets, "Bearer "+c.key, c.key, basicToken(c.key))
+		if err := validAPIKey(c.key); err != nil {
+			c.err = err
 		}
 	}
-	if c.key != "" {
-		c.secrets = append(c.secrets, "Bearer "+c.key, c.key, basicToken(c.key))
+	if p, perr := parseProxy(proxy); perr != nil {
+		if c.err == nil {
+			c.err = perr
+		}
+		if raw := strings.TrimSpace(proxy); raw != "" {
+			if parsed, err := url.Parse(raw); err == nil && parsed != nil {
+				addProxySecrets(&c.secrets, parsed)
+			}
+		}
+	} else if p != nil {
+		t.Proxy = http.ProxyURL(p)
+		addProxySecrets(&c.secrets, p)
+	} else if envProxy, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && envProxy != nil {
+		addProxySecrets(&c.secrets, envProxy)
 	}
+	// Redact longer forms (Bearer <key>, user:pass) before shorter substrings.
+	slices.SortFunc(c.secrets, func(a, b string) int { return len(b) - len(a) })
 	c.http = &http.Client{Timeout: 60 * time.Second, Transport: t,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return errRedirect }}
 	return c
 }
 
+func cloneDefaultTransport() *http.Transport {
+	if t, ok := http.DefaultTransport.(*http.Transport); ok && t != nil {
+		return t.Clone()
+	}
+	return &http.Transport{}
+}
+
+func (c *client) close() {
+	if c == nil || c.http == nil {
+		return
+	}
+	if t, ok := c.http.Transport.(*http.Transport); ok && t != nil {
+		t.CloseIdleConnections()
+	}
+}
+
+func validAPIKey(key string) error {
+	if strings.IndexFunc(key, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return errBadKey
+	}
+	return nil
+}
+
+func appendSecrets(dst *[]string, values ...string) {
+	for _, v := range values {
+		if v == "" || slices.Contains(*dst, v) {
+			continue
+		}
+		*dst = append(*dst, v)
+	}
+}
+
+func addProxySecrets(dst *[]string, p *url.URL) {
+	if p == nil || p.User == nil {
+		return
+	}
+	user := p.User.Username()
+	pw, hasPW := p.User.Password()
+	appendSecrets(dst, p.User.String())
+	if hasPW && pw != "" {
+		appendSecrets(dst,
+			pw,
+			url.PathEscape(pw),
+			url.QueryEscape(pw),
+			user+":"+pw,
+			base64.StdEncoding.EncodeToString([]byte(user+":"+pw)),
+		)
+		if user != "" {
+			appendSecrets(dst, user+":", url.PathEscape(user)+":")
+		}
+		return
+	}
+	// Token-as-username proxy credentials (no password): scrub the username itself.
+	if user != "" {
+		appendSecrets(dst,
+			user,
+			url.PathEscape(user),
+			url.QueryEscape(user),
+			base64.StdEncoding.EncodeToString([]byte(user+":")),
+		)
+	}
+}
+
 // basicToken is the key's HTTP Basic form. v1 accepts Basic too; it is never sent, only redacted wherever it appears.
 func basicToken(key string) string { return base64.StdEncoding.EncodeToString([]byte(key + ":")) }
 
-// parseProxy reads an http:// or https:// proxy with optional user:pass@; blank is none. Errors never show the
-// credentials.
+// parseProxy reads an http:// or https:// proxy with optional user:pass@; blank is none. Errors never echo the
+// input URL or its username/password.
 func parseProxy(raw string) (*url.URL, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return nil, nil
 	}
 	const want = "proxy must be http://[user:pass@]host:port or https://[user:pass@]host:port"
+	if len(raw) > maxProxyLen || strings.IndexFunc(raw, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		return nil, errors.New(want)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return nil, errors.New(want)
 	}
-	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.Fragment != "" {
-		return nil, fmt.Errorf("%s, got %q", want, u.Redacted())
+	if (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Hostname() == "" ||
+		strings.HasSuffix(u.Host, ":") ||
+		(u.Path != "" && u.Path != "/") ||
+		u.RawQuery != "" ||
+		u.ForceQuery ||
+		u.Fragment != "" ||
+		strings.Contains(raw, "#") {
+		return nil, errors.New(want)
+	}
+	if port := u.Port(); port != "" {
+		n, perr := strconv.Atoi(port)
+		if perr != nil || n < 1 || n > 65535 {
+			return nil, errors.New(want)
+		}
 	}
 	return u, nil
 }
@@ -159,8 +252,11 @@ func (c *client) send(ctx context.Context, method, path string, query url.Values
 		if errors.Is(err, errRedirect) {
 			return nil, errRedirect
 		}
-		if ctx.Err() != nil {
-			return nil, fmt.Errorf("%w: %s", errUnavailable, ctx.Err())
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, fmt.Errorf("%w: %w", errUnavailable, cerr)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
 		}
 		return nil, fmt.Errorf("%w: %s", errUnavailable, clipText(c.redact(err.Error()), 300))
 	}
@@ -180,6 +276,12 @@ func (c *client) do(ctx context.Context, method, path string, query url.Values, 
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, maxBody+1))
 	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return fmt.Errorf("%w: %w", errUnavailable, cerr)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("%w: %w", errUnavailable, context.DeadlineExceeded)
+		}
 		return errUnavailable
 	}
 	if len(data) > maxBody {

@@ -141,6 +141,15 @@ describe("multi-session IndexedDB transcript cache", () => {
     expect(record?.history).toBe("h1");
   });
 
+  it("a page tells whether it is whole, and one from before does not", async () => {
+    const sync = await import("../../lib/feed-cache-sync"), idb = await import("../../lib/feed-cache-idb");
+    const scope = feedCacheScope()!, page = { machineID: "m", sessionID: "agent", items: [item("q", 1, "user"), item("a", 2)], hasMore: false, history: "h1", coveredSeq: 2 };
+    for (const whole of [undefined, true]) {
+      expect(await idb.writeFeedCachePage(scope, { ...page, whole })).toBe(true);
+      expect((await sync.hydrateCachedFeedPage(scope, "m", "agent"))?.whole).toBe(whole);
+    }
+  });
+
   it("wipes the cached page on a history reset and falls back to a full page read", async () => {
     await render("agent");
     await waitFor(() => calls.length === 1);

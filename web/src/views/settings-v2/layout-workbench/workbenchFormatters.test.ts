@@ -1,7 +1,13 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from "vitest";
 import { initI18n, t } from "../../../i18n";
-import { getWorkbenchRegion, type WorkbenchManagementLink } from "../interface-layout-catalog";
+import {
+  WORKBENCH_REGIONS,
+  getWorkbenchRegion,
+  limitConfigForScope,
+  type WorkbenchManagementLink,
+  type WorkbenchPlatform,
+} from "../interface-layout-catalog";
 import type { LayoutHistoryEntry } from "../interface-layout-history";
 import {
   formatClients,
@@ -53,6 +59,53 @@ describe("workbenchFormatters", () => {
     for (const id of ["core/agents.history-actions", "core/agents.workspace-board-toolbar"]) {
       expect(getWorkbenchRegion(id)?.limitConfig, id).toBeUndefined();
     }
+  });
+
+  it("exposes limit controls only on platforms that actually enforce numeric limits", () => {
+    for (const id of [
+      "core/conversation.task-tray",
+      "core/overview.header",
+      "core/inbox.list-toolbar",
+      "core/tasks.board-toolbar",
+    ]) {
+      const region = getWorkbenchRegion(id)!;
+      for (const scope of [
+        "web:regular", "web:compact",
+        "ios:compact", "ios:regular", "macos:regular",
+        "android:compact", "android:regular",
+        "harmony:compact", "harmony:regular",
+      ]) {
+        expect(limitConfigForScope(region, scope), `${id}@${scope}`).toBeUndefined();
+      }
+    }
+
+    // Native scopes only expose limits on the audited regions that enforce them:
+    // iOS/macOS -> core/navigation.sidebar-conversations; Android/HarmonyOS -> core/conversation.header.
+    const expectedNativeLimits: Record<Exclude<WorkbenchPlatform, "web">, readonly string[]> = {
+      ios: ["core/navigation.sidebar-conversations"],
+      macos: ["core/navigation.sidebar-conversations"],
+      android: ["core/conversation.header"],
+      harmony: ["core/conversation.header"],
+    };
+    const nativeScopes: Record<Exclude<WorkbenchPlatform, "web">, readonly string[]> = {
+      ios: ["ios:compact", "ios:regular"],
+      macos: ["macos:regular"],
+      android: ["android:compact", "android:regular"],
+      harmony: ["harmony:compact", "harmony:regular"],
+    };
+    for (const platform of ["ios", "macos", "android", "harmony"] as const) {
+      for (const scope of nativeScopes[platform]) {
+        const regionsWithLimit = WORKBENCH_REGIONS
+          .filter((region) => Boolean(limitConfigForScope(region, scope)))
+          .map((region) => region.id)
+          .sort();
+        expect(regionsWithLimit, `native limit regions at ${scope}`).toEqual([...expectedNativeLimits[platform]].sort());
+      }
+    }
+
+    const agentsDir = getWorkbenchRegion("core/agents.directory-actions")!;
+    expect(limitConfigForScope(agentsDir, "web:regular")).toBeDefined();
+    expect(limitConfigForScope(agentsDir, "web:compact")).toBeDefined();
   });
 
   it("formats history relative times, reasons, and multi-source summaries", () => {

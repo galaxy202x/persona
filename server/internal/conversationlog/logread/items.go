@@ -4,8 +4,10 @@
 package logread
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/nwverse/persona/server/internal/conversationlog"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -36,6 +38,7 @@ func Bound(it proto.Item) (logwire.Item, error) {
 		ToolUseID: prefix(it.ToolUseID, 512), ClientMsgID: prefix(it.ClientMsgID, 512),
 		IsError: it.IsError, Queued: it.Queued, Wake: it.Wake,
 		FullSize: max(it.FullSize, len(it.Text))}
+	row.Item.SourceFingerprint = boundedSourceFingerprint(it.ID, it.SourceFingerprint)
 	row.Item.From = prefix(it.From, 512)
 	if it.Source != nil {
 		row.Item.Source = &proto.MessageSource{
@@ -78,4 +81,24 @@ func Bound(it proto.Item) (logwire.Item, error) {
 		}
 	}
 	return row, nil
+}
+
+// A proof cannot be clipped. Its only variable-length part must match the
+// segment prefix of the already bounded item ID, including case.
+func boundedSourceFingerprint(id, fingerprint string) string {
+	if fingerprint == "" || !proto.PositionalItemID(id) {
+		return ""
+	}
+	prefix := ""
+	if segment, _, ok := proto.ParseSegmentItemID(id); ok {
+		prefix = proto.SegmentItemID(segment, "")
+	}
+	digest, ok := strings.CutPrefix(fingerprint, prefix)
+	if !ok || len(digest) != 32 {
+		return ""
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return ""
+	}
+	return fingerprint
 }

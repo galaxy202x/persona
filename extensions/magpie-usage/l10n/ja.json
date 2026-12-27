@@ -1,0 +1,47 @@
+{
+  "name": "Magpie サブスク利用状況",
+  "description": "Magpie アカウントのサブスクリプション利用枠の期間（許容量ウィンドウ）を Persona に表示します。",
+  "tags": ["Magpie", "サブスク", "利用枠"],
+  "configuration": {
+    "local_address": {
+      "title": "ローカルの Magpie アドレス",
+      "description": "Persona マネージャーが動作するコンピューター上のアドレスです。通常は初期値のままで使えます。"
+    },
+    "remote_address": {
+      "title": "リモートの Magpie HTTPS アドレス（任意）",
+      "description": "空欄の場合はローカルの Magpie を読み取ります。このアドレスを保存してから、専用の読み取り専用 Magpie 利用枠キーを設定してください。"
+    },
+    "include_providers": {
+      "title": "同期するプロバイダー（任意）",
+      "description": "空欄の場合は、期間ごとの利用枠を返すすべての Magpie サブスクリプションプロバイダーを同期します。例：claude、antigravity。"
+    },
+    "exclude_providers": {
+      "title": "除外するプロバイダー（任意）",
+      "description": "指定した Magpie プロバイダーを除外します。例：Persona がローカルの Codex 利用状況をすでに読み取っている場合は codex。"
+    },
+    "provider_mappings": {
+      "title": "プロバイダーの対応付け（任意）",
+      "description": "Magpie プロバイダーを Persona のプロバイダー名で表示します。指定のないプロバイダーは現在の名前のままです。",
+      "properties": {
+        "magpie_provider": {
+          "title": "Magpie プロバイダー",
+          "description": "Magpie が返す識別子を、大文字と小文字も含めて正確に入力します。例：my-remote/claude。"
+        },
+        "persona_provider": {
+          "title": "Persona プロバイダー",
+          "description": "小文字の英字、数字、ハイフン、アンダースコアを使い、32 文字以内で入力します。例：claude。"
+        }
+      }
+    },
+    "anonymous_names": {
+      "title": "アカウント名を隠す（匿名モード）",
+      "description": "Persona では、Magpie アカウントの別名やユーザー名の代わりに匿名の名前を表示します。"
+    }
+  },
+  "secrets": {
+    "magpie_quota_key": {
+      "title": "リモートの Magpie 利用枠キー",
+      "description": "利用枠を読み取れる専用の読み取り専用 Magpie キーです。ローカルのアドレスには送信されません。"
+    }
+  }
+}

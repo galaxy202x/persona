@@ -65,7 +65,7 @@ func setDeletedFollowUpAbandonmentsLocked(ctx context.Context, s *Service, child
 			var mutated bool
 			for i := range v.Investigation.Items {
 				if f := &v.Investigation.Items[i]; slices.Contains(f.Disposition.followUpIDs(), child.ID) {
-					did, aerr := taskapp.UpdateDeletedOwnerAbandonment(&f.DeletedAbandonments, child.ID, mark, f.OwnerAbandonments[child.ID], f.ReportedAt, child.ReopenedAt, findingActionMet(child.Supervision, f.Next) || followUpFact(parentTodo, child).CompletedMet(f.Next), load)
+					did, aerr := taskapp.UpdateDeletedOwnerAbandonment(&f.DeletedAbandonments, child.ID, mark, f.OwnerAbandonments[child.ID], f.ReportedAt, child.ReopenedAt, findingActionMet(child.Supervision, f.Next) || followUpFact(s, parentTodo, child).CompletedMet(f.Next), load)
 					if aerr != nil {
 						verifyErr = aerr
 						return false

@@ -9,8 +9,6 @@ package proxmox
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -93,7 +91,7 @@ func New(cfg Config) (core.Adapter, error) {
 	client := cfg.HTTP
 	if client == nil {
 		pin := strings.TrimSpace(cfg.PinSHA256)
-		if pin != "" && !validPin(pin) {
+		if pin != "" && !core.ValidPin(pin) {
 			return nil, core.Failed("The certificate pin is not a SHA-256 fingerprint (64 hex digits).")
 		}
 		client = core.NewHTTPClient(core.HTTPOptions{PinSHA256: pin})
@@ -107,15 +105,6 @@ func New(cfg Config) (core.Adapter, error) {
 		a.byName[acc.name] = acc
 	}
 	return a, nil
-}
-
-func validPin(s string) bool {
-	s = strings.ToLower(strings.NewReplacer(":", "", " ", "", "sha256", "", "=", "").Replace(s))
-	if len(s) != sha256.Size*2 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }
 
 // parseTokens reads the secret. A line is "name=user@realm!tokenid=secret" when what follows the first "=" still

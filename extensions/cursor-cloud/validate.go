@@ -5,14 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 const (
-	maxPrompt = 100000
-	maxURL    = 2048
+	maxPrompt    = 100000
+	maxURL       = 2048
+	maxArgsBytes = 2 << 20
 )
 
 var (
@@ -22,17 +27,25 @@ var (
 	cursorPattern = regexp.MustCompile(`^[A-Za-z0-9._~:/+=-]{1,512}$`)
 )
 
-// decode reads tool arguments strictly: unknown fields and trailing values are errors.
+// decode reads tool arguments strictly: unknown fields, non-object JSON, oversized payloads and trailing tokens are
+// errors.
 func decode(raw json.RawMessage, out any) error {
-	if len(raw) == 0 || string(raw) == "null" {
-		raw = json.RawMessage(`{}`)
+	if len(raw) > maxArgsBytes {
+		return errors.New("invalid arguments: payload too large")
 	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		trimmed = []byte("{}")
+	}
+	if trimmed[0] != '{' {
+		return errors.New("invalid arguments: expected JSON object")
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("invalid arguments: %s", clipText(err.Error(), 200))
 	}
-	if dec.More() {
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("invalid arguments: trailing JSON value")
 	}
 	return nil
@@ -70,13 +83,21 @@ func validRef(ref, what string) error {
 	return nil
 }
 
+func isBidiControl(r rune) bool {
+	return (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c
+}
+
+func hasInvalidURLRune(r rune) bool {
+	return r <= 0x20 || r == 0x7f || unicode.IsControl(r) || unicode.IsSpace(r) || isBidiControl(r)
+}
+
 // validHTTPS checks a public https URL without credentials, query or fragment.
 func validHTTPS(raw, what string) (*url.URL, error) {
-	if raw == "" || len(raw) > maxURL || strings.ContainsAny(raw, " \t\r\n\x00") {
+	if raw == "" || len(raw) > maxURL || strings.IndexFunc(raw, hasInvalidURLRune) >= 0 || strings.ContainsAny(raw, "?#\\") {
 		return nil, fmt.Errorf("invalid %s", what)
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return nil, fmt.Errorf("%s must be an https URL without credentials", what)
 	}
 	return u, nil
@@ -87,8 +108,15 @@ func validRepository(raw string) error {
 	if err != nil {
 		return err
 	}
-	if parts := strings.Split(strings.Trim(u.Path, "/"), "/"); len(parts) < 2 || parts[0] == "" || parts[1] == "" {
-		return errors.New("repository must look like https://github.com/<owner>/<repo>")
+	const want = "repository must look like https://github.com/<owner>/<repo>"
+	parts := strings.Split(strings.TrimSuffix(u.Path, "/"), "/")
+	if len(parts) != 3 || parts[0] != "" || parts[1] == "" || parts[2] == "" {
+		return errors.New(want)
+	}
+	for _, p := range parts[1:3] {
+		if p == "." || p == ".." || strings.ContainsAny(p, "%\\") {
+			return errors.New(want)
+		}
 	}
 	return nil
 }
@@ -138,7 +166,7 @@ func validPrompt(text string) error {
 		return fmt.Errorf("prompt is longer than %d characters", maxPrompt)
 	}
 	for _, r := range text {
-		if r == 0 || (r < 32 && r != '\n' && r != '\t' && r != '\r') {
+		if r == 0 || (unicode.IsControl(r) && r != '\n' && r != '\t' && r != '\r') {
 			return errors.New("prompt contains control characters")
 		}
 	}
@@ -171,13 +199,23 @@ func validCursor(cursor string) error {
 	return nil
 }
 
-// safeLink returns raw when it is an https link the apps may open, else "".
+// safeLink returns a canonical https link that satisfies wire.CheckView, else "".
 func safeLink(raw string) string {
-	if raw == "" || len(raw) > maxURL || strings.ContainsAny(raw, " \t\r\n\x00") {
+	if raw == "" || len(raw) > wire.StringMost || strings.IndexFunc(raw, hasInvalidURLRune) >= 0 || strings.Contains(raw, "\\") {
 		return ""
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "https://") {
+		const prefix = "https://"
+		if len(raw) < len(prefix) || !strings.EqualFold(raw[:len(prefix)], prefix) {
+			return ""
+		}
+		raw = prefix + raw[len(prefix):]
+	}
+	if wire.CheckHTTPS(raw, "link") != nil {
 		return ""
 	}
 	return raw

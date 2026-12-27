@@ -43,6 +43,7 @@ type itemMetaEntry struct {
 }
 
 type itemMetaShard struct {
+	charge  cacheCharge
 	mu      sync.RWMutex
 	entries map[string]*itemMetaEntry
 	order   *list.List // paths, newest first; the back is the oldest insertion
@@ -197,6 +198,11 @@ func (c *itemMetaCache) put(path string, st metaStamp, it *Item) {
 	if old := sh.entries[path]; old != nil {
 		c.removeLocked(sh, path, old)
 	}
+	maxBytes = sh.charge.resize(min(maxBytes, sh.bytes+size))
+	defer func() { sh.charge.resize(sh.bytes) }()
+	if size > maxBytes {
+		return
+	}
 	for sh.order.Len() > 0 && (len(sh.entries) >= maxEntries || sh.bytes+size > maxBytes) {
 		oldest := sh.order.Back()
 		key := oldest.Value.(string)
@@ -212,6 +218,7 @@ func (c *itemMetaCache) drop(path string) {
 	sh.mu.Lock()
 	if sh.entries != nil {
 		c.removeLocked(sh, path, sh.entries[path])
+		sh.charge.resize(sh.bytes)
 	}
 	sh.mu.Unlock()
 }

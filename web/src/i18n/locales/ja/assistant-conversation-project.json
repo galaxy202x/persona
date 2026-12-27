@@ -7,6 +7,7 @@
   "none": "プロジェクトが見つかりません",
   "suggested": "おすすめ",
   "current": "現在",
+  "open_project": "ナレッジベースで「{name}」を開く",
   "remove": "プロジェクトから外す",
   "saved": "{name} に入れました",
   "cleared": "プロジェクトから外しました",

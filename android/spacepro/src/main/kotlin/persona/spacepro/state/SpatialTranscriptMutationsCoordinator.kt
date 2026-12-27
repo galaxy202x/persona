@@ -45,6 +45,7 @@ internal class SpatialTranscriptMutationsCoordinator(
     private val demoBranchTitleFormatter: (String) -> String = { title -> "$title (branch)" },
     private val legacyClaudeRewindSettleMillis: Long = LEGACY_CLAUDE_REWIND_SETTLE_MILLIS,
     private val clientIdGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val onWithdrawalConfirmedLocked: (SessionKey, String) -> Unit = { _, _ -> },
 ) {
     /** Optional test override for deterministic JVM unit tests without live HTTP. */
     @Volatile
@@ -258,7 +259,7 @@ internal class SpatialTranscriptMutationsCoordinator(
                 updateDemoSessionLocked(ctx) { s ->
                     s.copy(undelivered = s.undelivered.orEmpty().filterNot { it.id == messageId }.ifEmpty { null })
                 }
-                finishSuccess(ctx, SpatialTranscriptMutationNoticeKind.UndeliveredDeleted)
+                finishSuccess(ctx, SpatialTranscriptMutationNoticeKind.UndeliveredDeleted, withdrawnId = target.id)
                 return@launchMutation
             }
             val api = ctx.chatActions ?: run {
@@ -266,7 +267,7 @@ internal class SpatialTranscriptMutationsCoordinator(
                 return@launchMutation
             }
             api.deleteUndelivered(ctx.session, messageId)
-            finishSuccess(ctx, SpatialTranscriptMutationNoticeKind.UndeliveredDeleted)
+            finishSuccess(ctx, SpatialTranscriptMutationNoticeKind.UndeliveredDeleted, withdrawnId = target.id)
             onRefreshSessionsAndItems(sessionKey, ctx.hubGen)
         }
     }
@@ -616,8 +617,8 @@ internal class SpatialTranscriptMutationsCoordinator(
             val rawItems = curState.itemsBySession[sessionKey].orEmpty()
             val expectedHistory = curState.itemsLoadBySession[sessionKey]?.historyToken
             val optimistic = curState.optimisticMessages[sessionKey].orEmpty()
-            val hasLocalSending = optimistic.any { it.status == OptimisticStatus.Processing }
-            val hasLocalQueued = optimistic.any { it.status == OptimisticStatus.Held }
+            val hasLocalSending = optimistic.any { it.status.inFlight }
+            val hasLocalQueued = optimistic.any { it.status.queued }
             val overrideApi = chatActionsOverride
             val demoMode = overrideApi == null && activeDemoHubLocked() != null
             val chatApi = overrideApi ?: activeLiveConnectionLocked()?.let(::HttpChatActions)
@@ -690,13 +691,28 @@ internal class SpatialTranscriptMutationsCoordinator(
         kind: SpatialTranscriptMutationNoticeKind,
         detail: String? = null,
         clearPendingEdit: Boolean = false,
+        withdrawnId: String? = null,
     ) {
         synchronized(hubStorageLock) {
             if (currentGenLocked() != ctx.hubGen || seqBySession[ctx.sessionKey] != ctx.seq) return
+            // The hub's undelivered.id is the client operation ID. Only an explicit, confirmed deletion
+            // retires a local bubble. Ordinary dequeue must keep it visible until the transcript echo.
+            val localId = withdrawnId?.let { id ->
+                state.value.optimisticMessages[ctx.sessionKey]?.firstOrNull {
+                    it.status != OptimisticStatus.Delivered && it.clientMessageId.equals(id, ignoreCase = true)
+                }?.clientMessageId
+            }
+            if (localId != null) onWithdrawalConfirmedLocked(ctx.sessionKey, localId)
             val nonce = ++feedbackCounter
             state.update { cur ->
                 val prev = cur.transcriptMutationsBySession[ctx.sessionKey] ?: SpatialTranscriptMutationState()
+                val optimistic = if (localId == null) cur.optimisticMessages else {
+                    val remaining = cur.optimisticMessages[ctx.sessionKey].orEmpty().filterNot { it.clientMessageId == localId }
+                    if (remaining.isEmpty()) cur.optimisticMessages - ctx.sessionKey
+                    else cur.optimisticMessages + (ctx.sessionKey to remaining)
+                }
                 cur.copy(
+                    optimisticMessages = optimistic,
                     transcriptMutationsBySession = cur.transcriptMutationsBySession + (
                         ctx.sessionKey to prev.copy(
                             busy = false,

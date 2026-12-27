@@ -49,6 +49,9 @@ type workingWorker struct {
 // AddWorking adds the working workers of each row's Swarm to the row as background work, up to most tasks a row. tasks
 // are a row's workers. The tasks go into a new slice: a runtime's row shares its own.
 func AddWorking(list []proto.Session, most int, tasks func(proto.Session) []proto.BackgroundTask) {
+	if tasks == nil {
+		return
+	}
 	for i := range list {
 		s := &list[i]
 		add := tasks(*s)
@@ -67,7 +70,7 @@ func AddWorking(list []proto.Session, most int, tasks func(proto.Session) []prot
 // one counts. dataDirs, when given, are the other data directories a worker's database can be in (wroteSince). A
 // conversation with no Swarm costs one lstat, an unchanged roster is not read again.
 func (w *Working) Tasks(root, conversation string, now time.Time, ended func() bool, dataDirs func() []string) []proto.BackgroundTask {
-	if root == "" || !ValidConversationID(conversation) {
+	if w == nil || root == "" || !ValidConversationID(conversation) {
 		return nil
 	}
 	var tasks []proto.BackgroundTask

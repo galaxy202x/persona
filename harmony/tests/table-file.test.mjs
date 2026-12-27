@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   DelimitedTableParser,
   detectTableDelimiter,
@@ -42,6 +43,28 @@ test('detectTableDelimiter ignores quoted delimiters and detects tab-delimited C
   assert.equal(detectTableDelimiter('eu.csv', 'name;"a,b,c,d"'), ';');
   assert.equal(detectTableDelimiter('pasted.csv', 'id\tname\tscore'), '\t');
   assert.equal(detectTableDelimiter('plain.csv', 'a,b,c'), ',');
+  // Mid-field literal quotes must not open quote mode and hide following delimiters.
+  assert.equal(detectTableDelimiter('items.csv', '27" Monitor;Price;Qty'), ';');
+  assert.equal(detectTableDelimiter('pipes.csv', '5" pipe\t10\t20'), '\t');
+  // Leading UTF-8 BOM before a quoted field must still enter quoted mode at field start.
+  assert.equal(detectTableDelimiter('bom.csv', '\ufeff"a,b,c";x;y'), ';');
+  // Multiline quoted headers and CR-only rows scan through the full first logical record.
+  assert.equal(detectTableDelimiter('multi.csv', '"Col\n1";Col2;Col3\n"a,b,c";1;2'), ';');
+  assert.equal(detectTableDelimiter('cr.csv', '"Col\r1";Col2;Col3\r"a,b,c";1;2'), ';');
+  // Punctuation in subsequent data rows must not override the header row's delimiter.
+  assert.equal(detectTableDelimiter('notes.csv', 'name,notes\nAlice,one;two;three;four\nBob,a;b;c'), ',');
+  assert.equal(detectTableDelimiter('tabbed.csv', 'id\tnotes\n1\ta,b,c,d,e\n2\tx,y,z'), '\t');
+  // Leading empty lines are skipped before inspecting the first non-empty record.
+  assert.equal(detectTableDelimiter('leading-blank.csv', '\r\n\nname;score\nAlice;10'), ';');
+});
+
+test('TableFileView monitors hasMore, compares exact source inputs, and resets out-of-range sortColumn', () => {
+  const viewSrc = readFileSync(new URL('../entry/src/main/ets/components/TableFileView.ets', import.meta.url), 'utf8');
+  assert.match(viewSrc, /@Monitor\('text',\s*'fileName',\s*'hasMore'\)/);
+  assert.doesNotMatch(viewSrc, /lastParsedSignature/);
+  assert.doesNotMatch(viewSrc, /indexOf\('\\n'\)/);
+  assert.match(viewSrc, /detectTableDelimiter\(this\.fileName,\s*this\.text\)/);
+  assert.match(viewSrc, /this\.sortColumn >= nextSheet\.columns/);
 });
 
 test('TableFile rejects non-thousands comma strings as numeric and keeps mixed-type sort transitive', () => {

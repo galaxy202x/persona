@@ -62,7 +62,23 @@ describe("the screen meter", () => {
     const m = new ScreenMeter(0, true);
     m.received(-10);
     m.received(0);
+    m.received(Number.NaN);
+    m.received(Number.POSITIVE_INFINITY);
     expect(m.read(1000).bitrateMbps).toBe(0);
+  });
+
+  it("resets the window on backward clock steps and drops non-finite or future round-trip timestamps", () => {
+    const m = new ScreenMeter(5_000, true);
+    m.received(100_000);
+    m.drew();
+    m.roundTrip(20, Number.NaN);
+    m.roundTrip(25, 6_000);
+    // Clock steps backward: reset window and drop future sample instead of starving future readings
+    expect(m.read(2_000)).toEqual({ mode: "vnc", path: "relay" });
+    m.received(125_000);
+    for (let i = 0; i < 10; i++) m.drew();
+    expect(m.read(3_000)).toEqual({ mode: "vnc", path: "relay", bitrateMbps: 1, fps: 10 });
+    expect(m.read(Number.NaN)).toEqual({ mode: "vnc", path: "relay" });
   });
 });
 
@@ -72,6 +88,9 @@ describe("mbpsText", () => {
     expect(mbpsText(1)).toBe("1.0");
     expect(mbpsText(0.034)).toBe("0.03");
     expect(mbpsText(0)).toBe("0.00");
+    expect(mbpsText(-0.5)).toBe("0.00");
+    expect(mbpsText(Number.NaN)).toBe("0.00");
+    expect(mbpsText(Number.POSITIVE_INFINITY)).toBe("0.00");
   });
 });
 

@@ -76,6 +76,9 @@ type PendingCard struct {
 	// The card's secondary actions in the order a client draws them; one not listed is not offered. Absent: none, or a
 	// hub before #24104.
 	Actions []PendingCardAction `json:"actions,omitempty"`
+	// The manager requires the owner to open the complete card before Allow is offered. Absent or false: quick Allow
+	// paths keep their existing behavior.
+	RequiresReview bool `json:"requires_review,omitempty"`
 }
 
 // cardActionsDefs makes a value of each definition, for tests that read examples by definition name.

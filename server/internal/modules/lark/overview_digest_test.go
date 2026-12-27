@@ -12,7 +12,7 @@ import (
 func TestStandingCardUsesOverviewDigestPort(t *testing.T) {
 	s := newTestService(t, newFakeHub())
 	s.wb().web = "https://hub.example"
-	s.charts = true
+	_ = s.PutSetting(t.Context(), assistantwire.FeishuCardChartsSetting, true)
 	s.overview = assistantwire.OverviewDigest{
 		TopN: []assistantwire.OverviewPriorityItem{{
 			ID: "todo_review", Kind: assistantwire.OverviewDigestKindDecision, Title: "Review standing item", Score: 10,
@@ -36,7 +36,7 @@ func TestStandingCardUsesOverviewDigestPort(t *testing.T) {
 		t.Fatalf("fallback/signature missing digest: fallback=%q said=%q", fallback, said)
 	}
 
-	s.charts = false
+	_ = s.PutSetting(t.Context(), assistantwire.FeishuCardChartsSetting, false)
 	card, _, changed := s.sink().s.standingCard(context.Background())
 	if strings.Contains(card.JSON(), `"tag":"chart"`) {
 		t.Fatalf("standing card ignored chart kill switch: %s", card.JSON())

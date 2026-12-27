@@ -48,6 +48,10 @@ func (r *Registry[R]) Table() map[string]R { return r.table }
 
 // Lookup returns id's entry, or the zero value of R (nil for a pointer type) when absent.
 func (r *Registry[R]) Lookup(id string) R {
+	var zero R
+	if r == nil {
+		return zero
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.table[id]
@@ -55,6 +59,10 @@ func (r *Registry[R]) Lookup(id string) R {
 
 // Get returns the entry for id and whether it is present.
 func (r *Registry[R]) Get(id string) (R, bool) {
+	var zero R
+	if r == nil {
+		return zero, false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.table[id]
@@ -63,13 +71,22 @@ func (r *Registry[R]) Get(id string) (R, bool) {
 
 // Set stores id's entry.
 func (r *Registry[R]) Set(id string, v R) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
+	if r.table == nil {
+		r.table = make(map[string]R)
+	}
 	r.table[id] = v
 	r.mu.Unlock()
 }
 
 // Delete removes id's entry.
 func (r *Registry[R]) Delete(id string) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	delete(r.table, id)
 	r.mu.Unlock()
@@ -77,6 +94,10 @@ func (r *Registry[R]) Delete(id string) {
 
 // Pop removes and returns id's entry (and whether it was present).
 func (r *Registry[R]) Pop(id string) (R, bool) {
+	var zero R
+	if r == nil {
+		return zero, false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.table[id]
@@ -89,6 +110,9 @@ func (r *Registry[R]) Pop(id string) (R, bool) {
 // DeleteIf removes id atomically when present and match(v) holds. If mutate is non-nil it runs on v under the same
 // lock before deletion, so a compare-mutate-delete sequence is one critical section.
 func (r *Registry[R]) DeleteIf(id string, match func(R) bool, mutate func(R)) bool {
+	if r == nil || match == nil {
+		return false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	v, ok := r.table[id]
@@ -104,6 +128,9 @@ func (r *Registry[R]) DeleteIf(id string, match func(R) bool, mutate func(R)) bo
 
 // Len reports the number of entries.
 func (r *Registry[R]) Len() int {
+	if r == nil {
+		return 0
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return len(r.table)
@@ -112,6 +139,9 @@ func (r *Registry[R]) Len() int {
 // Range visits every entry while holding the lock. fn must not re-enter the Registry or call into the node; return
 // false to stop early.
 func (r *Registry[R]) Range(fn func(id string, v R) bool) {
+	if r == nil || fn == nil {
+		return
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for id, v := range r.table {
@@ -123,6 +153,9 @@ func (r *Registry[R]) Range(fn func(id string, v R) bool) {
 
 // Clone returns a shallow copy of the table.
 func (r *Registry[R]) Clone() map[string]R {
+	if r == nil {
+		return map[string]R{}
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make(map[string]R, len(r.table))
@@ -135,6 +168,9 @@ func (r *Registry[R]) Clone() map[string]R {
 // Replace installs m as the table and returns the previous one. It is for deterministic test setup only; production
 // code mutates the live table under Lock.
 func (r *Registry[R]) Replace(m map[string]R) map[string]R {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	old := r.table

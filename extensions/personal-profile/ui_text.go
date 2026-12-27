@@ -418,7 +418,7 @@ func (l uiLang) fieldPlaceholder(key string) string {
 }
 
 func (l uiLang) fieldDetail(spec vault.FieldSpec) string {
-	if spec.ExpiryAlert || spec.Key == "expiry_date" {
+	if spec.ExpiryAlert {
 		return l.t("填写后将在到期前 90 天自动提醒。", "Enables a 90-day reminder before expiry.")
 	}
 	return ""

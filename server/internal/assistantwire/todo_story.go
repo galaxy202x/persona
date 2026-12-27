@@ -102,6 +102,19 @@ const (
 	TodoStoryCriterionDropped   TodoStoryCriterionState = "dropped"
 )
 
+// TodoListCriterion is the legacy compact checklist. Keep the lookup key whole
+// (#22450), but leave the author's identity and raw evidence on the detail.
+type TodoListCriterion struct {
+	Criterion    string                  `json:"criterion"`
+	State        TodoStoryCriterionState `json:"state"`
+	Artifacts    []TodoListArtifact      `json:"artifacts,omitempty"`
+	Verification TodoStoryVerification   `json:"verification,omitempty"`
+}
+
+type TodoListArtifact struct {
+	Stale bool `json:"stale"`
+}
+
 // TodoStoryCriterion preserves the recorded criterion state separately from who supplied it. An Agent's met state remains reported.
 type TodoStoryCriterion struct {
 	Criterion    string                  `json:"criterion"`

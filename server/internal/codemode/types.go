@@ -332,6 +332,7 @@ type config struct {
 	writeHook       WriteHook
 	planHook        PlanHook
 	maxWrites       int
+	maxWritesSet    bool
 	maxInputBytes   int
 	extraBlocked    map[string]struct{}
 	writeTargets    targetSet
@@ -343,23 +344,21 @@ type config struct {
 type Option func(*config)
 
 // WithWriteHook installs a single-write interception hook (P2 approval passthrough).
-// By default maxWrites is 1 when a non-nil hook is installed; use WithMaxWrites to override.
+// By default maxWrites is 1 when a non-nil write or plan hook is installed; use WithMaxWrites to override.
 func WithWriteHook(hook WriteHook) Option {
 	return func(c *config) {
 		c.writeHook = hook
-		if hook != nil && c.maxWrites <= 0 {
-			c.maxWrites = 1
-		}
 	}
 }
 
 // WithPlanHook installs the host's exact-card plan preparation boundary.
+// By default maxWrites is 1 when a non-nil write or plan hook is installed; use WithMaxWrites to override.
 func WithPlanHook(hook PlanHook) Option {
 	return func(c *config) { c.planHook = hook }
 }
 
-// WithMaxWrites overrides the maximum number of write requests allowed per Execute call
-// when a WriteHook is installed (clamped to [0, MaxWritesCap]).
+// WithMaxWrites overrides the maximum number of write/plan requests allowed per Execute call
+// when a WriteHook or PlanHook is installed (clamped to [0, MaxWritesCap]).
 func WithMaxWrites(n int) Option {
 	return func(c *config) {
 		if n < 0 {
@@ -369,6 +368,7 @@ func WithMaxWrites(n int) Option {
 			n = MaxWritesCap
 		}
 		c.maxWrites = n
+		c.maxWritesSet = true
 	}
 }
 

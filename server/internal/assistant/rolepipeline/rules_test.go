@@ -404,6 +404,47 @@ func TestHandoffDraftPreservesBypassAcrossReadonlyRework(t *testing.T) {
 	}
 }
 
+func TestHandoffDraftInitialWriterAfterReadonlyStage(t *testing.T) {
+	p := testPipeline(t, 1)
+	p.Current = 1
+	p.StageSessions = []assistantwire.RolePipelineStageSession{
+		{StageIndex: 0, MachineID: "box", SessionID: "investigate-1", Cwd: "/code/task-1", ReadOnly: true},
+	}
+	prev := p.StageSessions[0]
+	lookup := func(machine, session string) (assistantwire.ResolvedLaunchWire, bool) {
+		return assistantwire.ResolvedLaunchWire{
+			Machine: "box", Runtime: "claude", Todo: string(p.TodoID), Workdir: "/code/task-1",
+			Capability: "readonly", LegacyMode: "plan",
+		}, true
+	}
+
+	// Global full access granted by ConfirmedFn -> full / bypassPermissions.
+	fullDraft, _, _ := HandoffDraft(p, p.Stages[1], prev, "bypassPermissions", "full", lookup)
+	if fullDraft.Capability != "full" || fullDraft.LegacyPermissionMode != "bypassPermissions" {
+		t.Fatalf("full access handoff draft = %+v, want full/bypassPermissions", fullDraft)
+	}
+
+	// Restricted context / non-full tier returns ("", "workspace") -> stays workspace-bound.
+	restrictedDraft, _, _ := HandoffDraft(p, p.Stages[1], prev, "", "workspace", lookup)
+	if restrictedDraft.Capability != "workspace" || restrictedDraft.LegacyPermissionMode != "" {
+		t.Fatalf("restricted handoff draft = %+v, want workspace/empty", restrictedDraft)
+	}
+
+	// Explicit role lower mode returns ("", "") with no prior writer -> leaves Capability unset so role preset wins.
+	roleBoundDraft, _, _ := HandoffDraft(p, p.Stages[1], prev, "", "", lookup)
+	if roleBoundDraft.Capability != "" || roleBoundDraft.LegacyPermissionMode != "" {
+		t.Fatalf("role-bound handoff draft = %+v, want empty/empty", roleBoundDraft)
+	}
+
+	// WorkerDraft itself no longer hardcodes workspace for writable stages while keeping readonly/plan for readonly stages.
+	if w := WorkerDraft(p, p.Stages[1], "box", "/code/task-1"); w.Capability != "" || w.LegacyPermissionMode != "" {
+		t.Fatalf("writable WorkerDraft = %+v, want unset capability and mode", w)
+	}
+	if ro := WorkerDraft(p, p.Stages[0], "box", "/code/task-1"); !ro.ReadonlyWork || ro.Capability != "readonly" || ro.LegacyPermissionMode != "plan" {
+		t.Fatalf("readonly WorkerDraft = %+v, want readonly/plan", ro)
+	}
+}
+
 func TestIsReleasedReadonlyStageCandidate(t *testing.T) {
 	p := testPipeline(t, 2)
 	p.StageSessions = []assistantwire.RolePipelineStageSession{
@@ -545,6 +586,21 @@ func TestStageMessageNotesTruncationAndReworkChecklist(t *testing.T) {
 	roMsg := StageMessage(ro, 0, "en", "Audit", "notes")
 	if strings.Contains(roMsg, "combined boundary regression test") {
 		t.Fatalf("read-only stage rework prompt must not demand regression tests, got:\n%s", roMsg)
+	}
+}
+
+func TestStageMessageNilAndOutOfRangeSafe(t *testing.T) {
+	if got := StageMessage(nil, 0, "en", "Task", "notes"); got != "" {
+		t.Fatalf("StageMessage(nil, ...) = %q, want empty string", got)
+	}
+	p := testPipeline(t, 1)
+	for _, idx := range []int{-1, len(p.Stages), len(p.Stages) + 5} {
+		if got := StageMessage(p, idx, "en", "Task", "notes"); got != "" {
+			t.Fatalf("StageMessage(p, %d, ...) = %q, want empty string", idx, got)
+		}
+	}
+	if got := StageMessage(&assistantwire.RolePipeline{}, 0, "en", "Task", "notes"); got != "" {
+		t.Fatalf("StageMessage(empty, 0, ...) = %q, want empty string", got)
 	}
 }
 

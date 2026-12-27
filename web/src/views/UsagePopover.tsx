@@ -1,6 +1,6 @@
 // The account windows and error details behind a click on the sidebar's usage bars (#10082): these are not needed
 // for the cold first screen, so the overlay, its CSS transitions, and its long strings load on intent.
-import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { formatDate, t as tr } from "../i18n";
 import { api, credentialOwner, subscribeCredentialOwner } from "../lib/api";
@@ -15,7 +15,7 @@ import { useUsageAlertAt } from "../lib/sidebar-usage";
 import { refreshUsageWindows } from "../lib/usage-refresh";
 import { AGY_QUOTA_COOLDOWN_MS, checkAGYQuota, readUsageWindows } from "../lib/manual-quota";
 import { accountPace } from "../lib/usage-pace";
-import { accountUseLine, groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
+import { accountUseLine, formatPlanLabel, groupByProvider, planNote, popoverResetLabel as resetLabel, providerTitle, remainingText, TIMELINE_CAP_MS, TIMELINE_TICKS_HOURS, timelinePosition, type PopoverAccount, type ProviderGroup } from "../lib/usage-popover";
 import {
   buildUsageTable,
   createUsageAliasStore,
@@ -24,11 +24,13 @@ import {
   groupAccountWindows,
   nextTimelineReset,
   setUsageTimelineOpen,
+  setUsageUnconnectedOpen,
   setUsageViewMode,
   shouldMergeSingleAccountHeader,
   shortPoolLabel,
   tableWindowSubLabel,
   useUsageTimelineOpen,
+  useUsageUnconnectedOpen,
   useUsageViewMode,
   windowRowDisplay,
   type UsageTableSort,
@@ -41,7 +43,7 @@ import { mediaMatches, NARROW } from "../lib/viewport";
 import { AgentMark } from "../ui/AgentMark";
 import { Collapse, cx, IconButton } from "../ui/atoms";
 import { InlineRename } from "../ui/InlineRename";
-import { DisclosureSection } from "../ui/DisclosureSection";
+import { DisclosureBody, DisclosureHeader, DisclosureSection } from "../ui/DisclosureSection";
 import { Icon } from "../ui/icons";
 import { reducedMotion } from "../ui/motion";
 import { NARROW_QUERY, returnFocus, useMedia } from "../ui/overlay";
@@ -60,6 +62,7 @@ import {
   USAGE_SCALE_TOGGLE,
   USAGE_UNCONNECTED,
   USAGE_VIEW_TOGGLE,
+  type ProjectedUsagePopover,
 } from "./usage-popover-placements";
 import "./usage-popover.css";
 
@@ -623,6 +626,15 @@ function refreshText(status: RefreshStatus | undefined, accounts: UsageAccount[]
   return "";
 }
 
+/** An isolated preview can set its own initial fold without writing the browser's preference. */
+function useUsageDisclosure(persisted: boolean, save: (open: boolean) => void, initial?: boolean) {
+  const [local, setLocal] = useState(initial);
+  const open = initial === undefined ? persisted : (local ?? initial);
+  const setOpen = initial === undefined ? save : setLocal;
+  const toggle = useCallback(() => setOpen(!open), [open, setOpen]);
+  return [open, toggle] as const;
+}
+
 /** Every live account, grouped by provider with Cards/Table view toggle, collapsible unified reset timeline,
  *  and active providers without usage data yet. */
 export function UsagePopover({
@@ -650,9 +662,8 @@ export function UsagePopover({
   defaultViewMode?: UsageViewMode;
   /** Optional initial percent scale override (for isolated previews / tests); when omitted, reads browser-local preference (default "remaining"). */
   defaultPercentScale?: UsagePercentScale;
-  /** Optional initial timeline fold override (for isolated previews / tests); when omitted, reads browser-local preference (default collapsed). */
+  /** Initial fold overrides for isolated previews and tests. Otherwise the browser remembers each choice. */
   defaultTimelineOpen?: boolean;
-  /** Optional initial unconnected-section fold override when connected accounts exist (default collapsed). */
   defaultUnconnectedOpen?: boolean;
   /** Whether the hub answers Refresh now (its usage answer said `can_refresh`); a prop for isolated previews / tests. */
   refreshable?: boolean;
@@ -678,6 +689,7 @@ export function UsagePopover({
   });
   useUsageAlertAt(); // the bars' tones follow the alert level (lib/sidebar-usage.ts)
   const dialogRef = useRef<HTMLDivElement>(null);
+  const sortDescriptionId = useId();
   const narrow = useMedia(NARROW_QUERY);
   const publicPlacements = usePublicUIPlacements();
   const usagePlacement = useMemo(
@@ -742,17 +754,9 @@ export function UsagePopover({
     [defaultPercentScale],
   );
 
-  const persistedTimelineOpen = useUsageTimelineOpen();
-  const [localTimelineOpen, setLocalTimelineOpen] = useState<boolean | undefined>(defaultTimelineOpen);
-  const timelineOpen = defaultTimelineOpen !== undefined ? (localTimelineOpen ?? defaultTimelineOpen) : persistedTimelineOpen;
-  const toggleTimeline = useCallback(() => {
-    const next = !timelineOpen;
-    if (defaultTimelineOpen !== undefined) setLocalTimelineOpen(next);
-    else setUsageTimelineOpen(next);
-  }, [defaultTimelineOpen, timelineOpen]);
-
-  const [unconnectedOpen, setUnconnectedOpen] = useState<boolean>(defaultUnconnectedOpen ?? false);
-  const toggleUnconnected = useCallback(() => setUnconnectedOpen((v) => !v), []);
+  const openByDefault = fitAnchor || narrow;
+  const [timelineOpen, toggleTimeline] = useUsageDisclosure(useUsageTimelineOpen(openByDefault), setUsageTimelineOpen, defaultTimelineOpen);
+  const [unconnectedOpen, toggleUnconnected] = useUsageDisclosure(useUsageUnconnectedOpen(openByDefault), setUsageUnconnectedOpen, defaultUnconnectedOpen);
 
   const [tableSort, setTableSort] = useState<UsageTableSort | null>(null);
 
@@ -882,6 +886,74 @@ export function UsagePopover({
     if (!onStarter) navigate("/persona/new");
   };
   const flushCards = Boolean(fitAnchor && effectiveViewMode !== "table");
+  const compact = flushCards || narrow;
+  const closeButton = fitAnchor && onClose && (
+    <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
+  );
+  const headerActions = (
+    <div data-usage-header-actions className="flex shrink-0 flex-wrap items-center gap-1 empty:hidden" title={compact && hasAnyWindows ? sortSubtitle : undefined}>
+      {usagePlacement.headerActionOrder.map((id) => {
+        switch (id) {
+          case USAGE_REFRESH:
+            return usagePlacement.showRefresh && ((accounts.length > 0 && refreshable) || hasAGY) ? (
+              <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
+                <IconButton data-ui-placement={USAGE_REFRESH} icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
+              </span>
+            ) : null;
+          case USAGE_SCALE_TOGGLE:
+            return usagePlacement.showScaleToggle && hasAnyScaleData ? (
+              <UsageScaleToggle key={id} placementId={USAGE_SCALE_TOGGLE} scale={percentScale} onPick={pickPercentScale} />
+            ) : null;
+          case USAGE_VIEW_TOGGLE:
+            return usagePlacement.showViewToggle && accounts.length > 0 ? (
+              <UsageViewToggle key={id} placementId={USAGE_VIEW_TOGGLE} viewMode={viewMode} onPick={pickViewMode} compact={compact} />
+            ) : null;
+        }
+      })}
+      {!compact && closeButton}
+    </div>
+  );
+  const pinnedSummary = livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback");
+  const pinnedBar = usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
+    <div
+      data-usage-pinned-bar
+      data-ui-placement={USAGE_PINNED_BAR}
+      className={cx("flex items-center text-submeta", compact
+        ? "shrink-0 gap-1 rounded-control bg-inset pl-1.5"
+        : "usage-popover-span usage-popover-pinned justify-between gap-2 border-b border-line pb-2")}
+      title={compact ? pinnedSummary : undefined}
+    >
+      <span className={compact ? "sr-only" : "min-w-0 truncate text-ink-3"}>{pinnedSummary}</span>
+      {compact && (
+        <span aria-hidden className="inline-flex items-center gap-1 tabular-nums text-ink-3">
+          <Icon name="pin" size={11} />
+          {livePinnedCount || "–"}
+        </span>
+      )}
+      <button
+        type="button"
+        data-usage-reset-pins
+        aria-label={compact ? tr("usage.reset_pinned") : undefined}
+        title={compact ? tr("usage.reset_pinned") : undefined}
+        onClick={resetPinnedUsageAccounts}
+        className={cx("shrink-0 text-accent-ink", compact
+          ? "flex size-6 items-center justify-center rounded-control hover:bg-hover"
+          : "whitespace-nowrap font-medium hover:underline")}
+      >
+        {compact ? <Icon name="undo" size={12} /> : tr("usage.reset_pinned")}
+      </button>
+    </div>
+  );
+  const feedback = (
+    <>
+      <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
+        {refreshText(refreshStatus, accounts)}
+      </p>
+      {accounts.length > 0 && detailsUnavailable && (
+        <p data-usage-details-unavailable className="text-submeta text-ink-3">{tr("usage.details_unavailable")}</p>
+      )}
+    </>
+  );
   const bodyStyle = {
     "--usage-cols": String(layout.cols),
     "--usage-col-w": `${layout.colWidth}px`,
@@ -902,6 +974,7 @@ export function UsagePopover({
       data-view={viewMode}
       data-scale={percentScale}
       data-fit-anchor={flushCards ? "true" : undefined}
+      data-usage-compact={compact || undefined}
       className="usage-popover fixed z-50 rounded-card bg-surface shadow-overlay outline-none"
       style={{ left: `${layout.left}px`, bottom: `${layout.bottom}px`, width: `${layout.width}px` }}
       onAnimationEnd={(e) => {
@@ -926,102 +999,37 @@ export function UsagePopover({
           }}
         >
           <div ref={bodyRef} className="usage-popover-body" data-cols={layout.cols} style={bodyStyle}>
-            {accounts.length > 0 ? (
-              <header data-usage-header className="usage-popover-span usage-popover-header flex flex-col gap-1.5 border-b border-line pb-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
-                    <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
-                    {!flushCards && hasAnyWindows && (
-                      <p data-usage-sort-subtitle className="mt-0.5 truncate text-submeta text-ink-3" title={sortSubtitle}>
-                        {sortSubtitle}
-                      </p>
-                    )}
-                    <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
-                      {refreshText(refreshStatus, accounts)}
-                    </p>
-                    {detailsUnavailable && (
-                      <p data-usage-details-unavailable className="text-submeta text-ink-3">
-                        {tr("usage.details_unavailable")}
-                      </p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {usagePlacement.headerActionOrder.map((id) => {
-                      if (id === USAGE_REFRESH) {
-                        return refreshable || hasAGY ? (
-                          <span key={id} data-usage-refresh data-ui-placement={id} className="shrink-0">
-                            <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-                          </span>
-                        ) : null;
-                      }
-                      if (id === USAGE_SCALE_TOGGLE) {
-                        return !flushCards && hasAnyScaleData ? (
-                          <UsageScaleToggle key={id} placementId={id} scale={percentScale} onPick={pickPercentScale} />
-                        ) : null;
-                      }
-                      if (id === USAGE_VIEW_TOGGLE) {
-                        return <UsageViewToggle key={id} placementId={id} viewMode={viewMode} onPick={pickViewMode} />;
-                      }
-                      return null;
-                    })}
-                    {fitAnchor && onClose && (
-                      <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
-                    )}
-                  </div>
-                </div>
-                {flushCards && (hasAnyWindows || (usagePlacement.showScaleToggle && hasAnyScaleData)) && (
-                  <div className="flex items-center justify-between gap-2">
-                    {hasAnyWindows ? (
-                      <p data-usage-sort-subtitle className="min-w-0 flex-1 truncate text-submeta text-ink-3" title={sortSubtitle}>
-                        {sortSubtitle}
-                      </p>
-                    ) : (
-                      <span className="flex-1" />
-                    )}
-                    {usagePlacement.showScaleToggle && hasAnyScaleData && (
-                      <UsageScaleToggle placementId={USAGE_SCALE_TOGGLE} scale={percentScale} onPick={pickPercentScale} />
-                    )}
-                  </div>
-                )}
-              </header>
-            ) : unconnected.length > 0 ? (
+            {(accounts.length > 0 || unconnected.length > 0) && (
               <header data-usage-header className="usage-popover-span usage-popover-header flex flex-col gap-1 border-b border-line pb-2">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-baseline gap-2">
-                    <h2 className="truncate text-meta font-semibold text-ink">{tr("usage.title")}</h2>
-                    <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tr("usage.unconnected_title")}</span>
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    {usagePlacement.showRefresh && hasAGY && (
-                      <span data-usage-refresh data-ui-placement={USAGE_REFRESH} className="shrink-0">
-                        <IconButton icon="retry" size={24} iconSize={13} label={tr("usage.refresh_now")} active={refreshStatus === "loading"} onClick={refreshNow} />
-                      </span>
+                <div className={cx("flex min-w-0 gap-1.5", compact ? "items-center" : "items-start justify-between")}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-baseline gap-2">
+                      <h2
+                        className="min-w-0 text-meta font-semibold text-ink"
+                        aria-describedby={compact && hasAnyWindows ? sortDescriptionId : undefined}
+                        title={compact && hasAnyWindows ? sortSubtitle : undefined}
+                      >
+                        {tr(compact ? "usage.compact_title" : "usage.title")}
+                      </h2>
+                      {!compact && accounts.length === 0 && (
+                        <span className="text-submeta text-ink-3">{tr("usage.unconnected_title")}</span>
+                      )}
+                    </div>
+                    {hasAnyWindows && (
+                      <p id={sortDescriptionId} data-usage-sort-subtitle className={compact ? "sr-only" : "mt-0.5 truncate text-submeta text-ink-3"} title={sortSubtitle}>
+                        {sortSubtitle}
+                      </p>
                     )}
-                    {fitAnchor && onClose && (
-                      <IconButton icon="x" size={24} iconSize={13} label={tr("ui-atoms.close")} onClick={close} />
-                    )}
+                    {!compact && feedback}
                   </div>
+                  {compact ? pinnedBar : headerActions}
+                  {compact && closeButton}
                 </div>
-                <p role="status" aria-live="polite" data-usage-refresh-status={refreshStatus} className={cx("text-submeta empty:hidden", refreshStatus === "error" || refreshStatus === "partial" ? "text-orange" : "text-ink-3")}>
-                  {refreshText(refreshStatus, accounts)}
-                </p>
+                {compact && headerActions}
+                {compact && feedback}
               </header>
-            ) : null}
-            {usagePlacement.showPinnedBar && pinnedIds.length > 0 && (accounts.length > 0 || unconnected.length > 0) && (
-              <div data-usage-pinned-bar data-ui-placement={USAGE_PINNED_BAR} className="usage-popover-span usage-popover-pinned flex items-center justify-between gap-2 border-b border-line pb-2 text-submeta">
-                <span className="min-w-0 truncate text-ink-3">
-                  {livePinnedCount > 0 ? tr("usage.pinned_summary", { count: livePinnedCount }) : tr("usage.pinned_fallback")}
-                </span>
-                <button
-                  type="button"
-                  data-usage-reset-pins
-                  onClick={() => resetPinnedUsageAccounts()}
-                  className="shrink-0 font-medium whitespace-nowrap text-accent-ink hover:underline"
-                >
-                  {tr("usage.reset_pinned")}
-                </button>
-              </div>
             )}
+            {!compact && pinnedBar}
             {viewMode === "table" && tableModel ? (
               <>
                 {tableModel.rows.length > 0 && (
@@ -1031,17 +1039,13 @@ export function UsagePopover({
               </>
             ) : (
               groups.map((g) => (
-                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} scale={percentScale} compact={flushCards} />
+                <ProviderCard key={g.provider} g={g} now={now} pinnedSet={pinnedSet} overlaps={overlaps} onEditAlias={editAlias} scale={percentScale} compact={compact} />
               ))
             )}
             {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
               <div className={cx("usage-popover-span flex flex-col gap-0.5", accounts.length > 0 && "usage-popover-footer")}>
-                {usagePlacement.showResetTimeline && (
-                  <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={flushCards} />
-                )}
-                {usagePlacement.showUnconnected && (
-                  <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
-                )}
+                <UnifiedTimelineSection usagePlacement={usagePlacement} groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} compact={compact} />
+                <UnconnectedSection usagePlacement={usagePlacement} providers={unconnected} collapsible={openByDefault || accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} compact={compact} />
               </div>
             )}
             {accounts.length > 0 && (
@@ -1100,7 +1104,7 @@ function UsageScaleToggle({ scale, onPick, placementId }: { scale: UsagePercentS
   );
 }
 
-function UsageViewToggle({ viewMode, onPick, placementId }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void; placementId?: string }) {
+function UsageViewToggle({ viewMode, onPick, placementId, compact = false }: { viewMode: UsageViewMode; onPick: (mode: UsageViewMode) => void; placementId?: string; compact?: boolean }) {
   return (
     <div
       role="group"
@@ -1111,16 +1115,19 @@ function UsageViewToggle({ viewMode, onPick, placementId }: { viewMode: UsageVie
     >
       {(["cards", "table"] as const).map((mode) => {
         const active = viewMode === mode;
+        const label = mode === "cards" ? tr("usage.view_cards") : tr("usage.view_table");
         return (
           <button
             key={mode}
             type="button"
             data-usage-view={mode}
             aria-pressed={active}
+            aria-label={compact ? label : undefined}
+            title={compact ? label : undefined}
             onClick={() => onPick(mode)}
             className={usageSegmentOptionClass(active)}
           >
-            {mode === "cards" ? tr("usage.view_cards") : tr("usage.view_table")}
+            {compact ? <Icon name={mode === "cards" ? "layout-grid" : "sheet"} size={13} /> : label}
           </button>
         );
       })}
@@ -1149,9 +1156,11 @@ function ProviderCard({
 }) {
   const title = providerTitle(g.provider);
   const headerAge = g.sampledAt ? sampleAge(g.sampledAt, now) : "";
-  const mergedSingle = shouldMergeSingleAccountHeader(g, title);
+  const compactPlan = compact ? formatPlanLabel(g.accounts[0]?.plan) : "";
+  const mergedPlan = Boolean(compactPlan) && shouldMergeSingleAccountHeader(g, `${title} ${compactPlan}`);
+  const mergedSingle = mergedPlan || shouldMergeSingleAccountHeader(g, title);
   const singleAcct = mergedSingle ? g.accounts[0] : undefined;
-  const singlePlan = singleAcct ? planNote(singleAcct) : "";
+  const singlePlan = mergedPlan ? compactPlan : singleAcct ? planNote(singleAcct) : "";
   const singlePinned = singleAcct ? pinnedSet.has(singleAcct.id) : false;
   const singleShowPin = singleAcct ? (isPinnableUsageAccount(singleAcct) || singlePinned) : false;
   const singleHeaderAge = singleAcct?.stale
@@ -1187,7 +1196,7 @@ function ProviderCard({
           <AgentMark agent={g.provider} label={title} size={14} decorative className="text-ink" />
           <AliasName account={singleAcct} name={title}><h3 className="truncate text-meta font-semibold text-ink">{title}</h3></AliasName>
           {mergedSingle && singlePlan && (
-            <span data-usage-plan className="max-w-36 shrink-0 truncate whitespace-nowrap rounded-chip bg-inset px-1.5 py-px text-submeta font-medium text-ink-2" title={singlePlan}>
+            <span data-usage-plan className={cx("truncate whitespace-nowrap rounded-chip bg-inset px-1.5 py-px text-submeta font-medium text-ink-2", compact ? "max-w-1/2" : "max-w-36 shrink-0")} title={singlePlan}>
               {singlePlan}
             </span>
           )}
@@ -1195,13 +1204,17 @@ function ProviderCard({
             <span className="shrink-0 whitespace-nowrap text-submeta text-ink-3">{tr("usage.provider_accounts", { count: g.accounts.length })}</span>
           )}
         </span>
-        {singleHeaderAge && (
+        {singleHeaderAge && (!compact || singleAcct?.stale) && (
           <span data-usage-card-age className="shrink-0 whitespace-nowrap text-submeta text-ink-3">
             {singleHeaderAge}
           </span>
         )}
         {singleAcct && (canAliasUsageAccount(singleAcct) || (mergedSingle && singleShowPin)) && (
-          <span className="usage-acct-actions flex shrink-0 items-center gap-0.5" data-has-pinned={singlePinned ? "true" : "false"}>
+          <span
+            className="usage-acct-actions flex shrink-0 items-center gap-0.5"
+            data-has-pinned={singlePinned ? "true" : "false"}
+            data-usage-actions-inline={(compact && Boolean(singlePlan)) || undefined}
+          >
             <AliasButton account={singleAcct} onEdit={onEditAlias} size={20} iconSize={11} className="usage-row-action" />
             {mergedSingle && singleShowPin && (
               <PinToggle
@@ -1228,6 +1241,7 @@ function ProviderCard({
             scale={scale}
             align={cardAlign}
             usedAccounts={g.accounts.filter((x) => x.use).length}
+            compact={compact}
           />
         </div>
       ))}
@@ -1314,17 +1328,8 @@ export function UsagePanel({
     [defaultPercentScale],
   );
 
-  const persistedTimelineOpen = useUsageTimelineOpen();
-  const [localTimelineOpen, setLocalTimelineOpen] = useState<boolean | undefined>(defaultTimelineOpen);
-  const timelineOpen = defaultTimelineOpen !== undefined ? (localTimelineOpen ?? defaultTimelineOpen) : persistedTimelineOpen;
-  const toggleTimeline = useCallback(() => {
-    const next = !timelineOpen;
-    if (defaultTimelineOpen !== undefined) setLocalTimelineOpen(next);
-    else setUsageTimelineOpen(next);
-  }, [defaultTimelineOpen, timelineOpen]);
-
-  const [unconnectedOpen, setUnconnectedOpen] = useState<boolean>(defaultUnconnectedOpen ?? false);
-  const toggleUnconnected = useCallback(() => setUnconnectedOpen((v) => !v), []);
+  const [timelineOpen, toggleTimeline] = useUsageDisclosure(useUsageTimelineOpen(), setUsageTimelineOpen, defaultTimelineOpen);
+  const [unconnectedOpen, toggleUnconnected] = useUsageDisclosure(useUsageUnconnectedOpen(), setUsageUnconnectedOpen, defaultUnconnectedOpen);
   const [tableSort, setTableSort] = useState<UsageTableSort | null>(null);
 
   const hub = here();
@@ -1444,12 +1449,8 @@ export function UsagePanel({
           ) : null}
           {((usagePlacement.showResetTimeline && timelineRows.length > 0) || (usagePlacement.showUnconnected && unconnected.length > 0)) && (
             <div className="flex flex-col gap-0.5">
-              {usagePlacement.showResetTimeline && (
-                <UnifiedTimelineSection groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
-              )}
-              {usagePlacement.showUnconnected && (
-                <UnconnectedSection providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
-              )}
+              <UnifiedTimelineSection usagePlacement={usagePlacement} groups={groups} rows={timelineRows} open={timelineOpen} onToggle={toggleTimeline} now={now} />
+              <UnconnectedSection usagePlacement={usagePlacement} providers={unconnected} collapsible={accounts.length > 0} open={unconnectedOpen} onToggle={toggleUnconnected} onConnect={askAssistant} />
             </div>
           )}
         </div>
@@ -1622,6 +1623,7 @@ function AccountSection({
   scale = "remaining",
   align,
   usedAccounts = 0,
+  compact = false,
 }: {
   a: PopoverAccount;
   onEditAlias: (a: PopoverAccount) => void;
@@ -1634,8 +1636,10 @@ function AccountSection({
   align: CardWindowAlign;
   /** How many of the card's accounts the hub reported a use for (accountUseLine). */
   usedAccounts?: number;
+  compact?: boolean;
 }) {
   const [staleOverlapOpen, setStaleOverlapOpen] = useState(false);
+  const detailsId = useId();
   const name = a.alias ?? a.name;
   const from = sourceNames(a);
   const plan = planNote(a);
@@ -1651,7 +1655,7 @@ function AccountSection({
   const useLine = use && (
     <div data-usage-account-use={use.state} className="flex min-w-0 items-center gap-1.5 text-submeta leading-snug text-ink-2">
       <span aria-hidden className={cx("size-1.5 shrink-0 rounded-full", use.state === "active" ? "bg-green" : use.state === "cooling" ? "bg-orange" : "bg-ink-3")} />
-      <span className="min-w-0 truncate" title={use.text}>{use.text}</span>
+      <span className={cx("min-w-0", compact ? "usage-wrap" : "truncate")} title={use.text}>{use.text}</span>
     </div>
   );
 
@@ -1790,7 +1794,8 @@ function AccountSection({
     );
   }
 
-  const hasSubMeta = from.length > 0 || showAge || Boolean(useLine || a.account_label || overlapWith || problem || a.headline?.trim() || a.notice?.trim());
+  const hasDetails = Boolean(from.length || use || a.account_label || (compact ? acctAge : showAge));
+  const hasSubMeta = hasDetails || Boolean(overlapWith || problem || a.headline?.trim() || a.notice?.trim());
   return (
     <section
       aria-label={name}
@@ -1808,7 +1813,7 @@ function AccountSection({
                 </h3>
               </AliasName>
               {plan && (
-                <span data-usage-plan className="max-w-36 shrink-0 truncate whitespace-nowrap rounded-chip bg-inset px-1.5 py-px text-submeta font-medium text-ink-2" title={plan}>
+                <span data-usage-plan className={cx("truncate whitespace-nowrap rounded-chip bg-inset px-1.5 py-px text-submeta font-medium text-ink-2", compact ? "max-w-1/2" : "max-w-36 shrink-0")} title={plan}>
                   {plan}
                 </span>
               )}
@@ -1828,22 +1833,41 @@ function AccountSection({
               )}
             </div>
           )}
-          {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
-          {(from.length > 0 || showAge) && (
-            <div className="flex min-w-0 items-baseline justify-between gap-2 text-submeta text-ink-3">
-              {from.length > 0 ? (
-                <span data-usage-source className="min-w-0 truncate" title={tr("usage.sources_title", { sources: from.join(" · ") })}>
-                  {from.join(" · ")}
-                </span>
-              ) : (
-                <span aria-hidden />
+          {compact ? hasDetails && (
+            <DisclosureSection
+              data-usage-account-details
+              lazy
+              bodyId={detailsId}
+              headerClassName="flex w-full min-w-0 items-center gap-1 rounded-control py-0.5 text-submeta text-ink-3 hover:text-ink"
+              bodyClassName="usage-wrap flex flex-col gap-0.5 pb-1 text-submeta leading-snug text-ink-3"
+              chevronSize={10}
+              header={<span title={a.account_label || undefined}>{tr("usage.account_details")}</span>}
+            >
+              {a.account_label && <span data-usage-account-label className="text-ink-2">{a.account_label}</span>}
+              {from.length > 0 && <span data-usage-source>{tr("usage.sources_title", { sources: from.join(" · ") })}</span>}
+              {acctAge && <span data-usage-account-age>{a.stale ? tr("usage.stale_age", { age: acctAge }) : acctAge}</span>}
+              {useLine}
+            </DisclosureSection>
+          ) : (
+            <>
+              {a.account_label && <div data-usage-account-label className="truncate text-submeta text-ink-2" title={a.account_label}>{a.account_label}</div>}
+              {(from.length > 0 || showAge) && (
+                <div className="flex min-w-0 items-baseline justify-between gap-2 text-submeta text-ink-3">
+                  {from.length > 0 ? (
+                    <span data-usage-source className="min-w-0 truncate" title={tr("usage.sources_title", { sources: from.join(" · ") })}>
+                      {from.join(" · ")}
+                    </span>
+                  ) : (
+                    <span aria-hidden />
+                  )}
+                  {showAge && (
+                    <span data-usage-account-age className="shrink-0 whitespace-nowrap">
+                      {a.stale ? tr("usage.stale_age", { age: acctAge }) : acctAge}
+                    </span>
+                  )}
+                </div>
               )}
-              {showAge && (
-                <span data-usage-account-age className="shrink-0 whitespace-nowrap">
-                  {a.stale ? tr("usage.stale_age", { age: acctAge }) : acctAge}
-                </span>
-              )}
-            </div>
+            </>
           )}
           {overlapWith && (
             <div
@@ -1855,7 +1879,7 @@ function AccountSection({
               <span className="min-w-0 truncate">{tr("usage.overlap_hint", { name: overlapWith })}</span>
             </div>
           )}
-          {useLine}
+          {!compact && useLine}
           {problem && <div className="text-submeta leading-snug text-orange">{problem}</div>}
           {a.headline?.trim() && <div data-usage-headline className="text-submeta leading-snug text-ink-2">{a.headline.trim()}</div>}
           {a.notice?.trim() && <div data-usage-notice className="text-submeta leading-snug text-ink-3">{a.notice.trim()}</div>}
@@ -2311,9 +2335,9 @@ function formatLaneSummary(l: TimelineLane, now: number): string {
   return `${l.label}${paused} · ${resetLabel(l.resetsAt, now)}`;
 }
 
-/** Collapsible reset-timeline footer: defaults to a compact one-line next-reset summary and opens the full
- *  UnifiedTimeline on click so multi-account timelines never dominate the popover unprompted. */
+/** A collapsed reset timeline still shows the next reset. */
 function UnifiedTimelineSection({
+  usagePlacement,
   groups,
   rows,
   open,
@@ -2321,6 +2345,7 @@ function UnifiedTimelineSection({
   now,
   compact = false,
 }: {
+  usagePlacement: ProjectedUsagePopover;
   groups: readonly ProviderGroup[];
   rows: readonly UnifiedTimelineRow[];
   open: boolean;
@@ -2328,16 +2353,21 @@ function UnifiedTimelineSection({
   now: number;
   compact?: boolean;
 }) {
+  const bodyId = useId();
   if (!rows.length) return null;
   const next = nextTimelineReset(rows);
-  return (
-    <div data-usage-timeline-section data-ui-placement={USAGE_RESET_TIMELINE} className="usage-popover-span">
-      <button
-        type="button"
+  return usagePlacement.showResetTimeline && (
+    <div data-usage-timeline-section className="usage-popover-span">
+      <DisclosureHeader
+        data-ui-placement={USAGE_RESET_TIMELINE}
         data-usage-timeline-toggle
-        aria-expanded={open}
         aria-label={open ? tr("usage.timeline_toggle_hide") : tr("usage.timeline_toggle_show")}
-        onClick={onToggle}
+        open={open}
+        onToggle={onToggle}
+        controls={bodyId}
+        chevron="end"
+        chevronSize={10}
+        chevronClassName="ml-auto text-ink-3"
         className="flex w-full items-center gap-1.5 rounded-control px-1.5 py-1.5 text-left text-submeta transition-colors hover:bg-hover/60"
       >
         <span className="inline-flex shrink-0 items-center gap-1 font-medium text-ink-2">
@@ -2352,20 +2382,15 @@ function UnifiedTimelineSection({
           >
             {!compact && <span className="shrink-0 whitespace-nowrap">{tr("usage.timeline_next_prefix")}</span>}
             <span data-usage-timeline-next-name className={compact ? "sr-only" : "min-w-0 truncate"}>{next.accountName}</span>
-            <span data-usage-timeline-next-time className="shrink-0 whitespace-nowrap tabular-nums text-ink-2">
+            <span data-usage-timeline-next-time className={cx("tabular-nums text-ink-2", compact ? "usage-wrap min-w-0 text-right" : "shrink-0 whitespace-nowrap")}>
               {compact ? `${next.label} · ${compactResetText(next.resetsAt, now)}` : `· ${next.label} · ${compactResetText(next.resetsAt, now)}`}
             </span>
           </span>
-        ) : (
-          <span className="flex-1" />
-        )}
-        <span aria-hidden className={cx("inline-flex shrink-0 items-center text-ink-3 transition-transform", open ? "rotate-180" : "-rotate-90")}>
-          <Icon name="chevron" size={10} />
-        </span>
-      </button>
-      <Collapse open={open} lazy>
-        <UnifiedTimeline groups={groups} rows={rows} now={now} embedded />
-      </Collapse>
+        ) : null}
+      </DisclosureHeader>
+      <DisclosureBody id={bodyId} open={open} lazy>
+        <UnifiedTimeline groups={groups} rows={rows} now={now} embedded compact={compact} />
+      </DisclosureBody>
     </div>
   );
 }
@@ -2373,18 +2398,23 @@ function UnifiedTimelineSection({
 /** Deduplicated unconnected-provider list: renders shared explanations once per group, and folds into a single
  *  compact disclosure row when connected accounts already occupy the popover. */
 function UnconnectedSection({
+  usagePlacement,
   providers,
   collapsible,
   open,
   onToggle,
   onConnect,
+  compact = false,
 }: {
+  usagePlacement: ProjectedUsagePopover;
   providers: readonly UnconnectedProvider[];
   collapsible: boolean;
   open: boolean;
   onToggle: () => void;
   onConnect: (p: UnconnectedProvider) => void;
+  compact?: boolean;
 }) {
+  const bodyId = useId();
   if (!providers.length) return null;
   const groups = groupUnconnectedProviders(providers);
   const orderedProviders = groups.flatMap((g) => g.providers);
@@ -2397,46 +2427,52 @@ function UnconnectedSection({
   const list = (
     <div data-usage-unconnected-list className={cx("flex flex-col gap-2", collapsible && "px-1 pt-1.5 pb-0.5")}>
       {groups.map((g, idx) => (
-        <div key={`ug:${idx}`} className="overflow-hidden rounded-control border border-line bg-surface">
+        <div key={`ug:${idx}`} className={compact ? "border-t border-line" : "overflow-hidden rounded-control border border-line bg-surface"}>
           <div className="divide-y divide-line/70">
             {g.providers.map((p) => (
               <section
                 key={`provider:${p.id}`}
                 data-usage-unconnected-card={p.id}
                 aria-label={p.title}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5"
+                className={cx("flex items-center justify-between gap-2 py-1.5", compact ? "px-1.5" : "px-2.5")}
               >
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-ink-3/50" />
-                  <h3 className="min-w-0 flex-1 truncate text-label font-medium text-ink" title={p.title}>{p.title}</h3>
+                  <h3 className={cx("min-w-0 flex-1 font-medium text-ink", compact ? "usage-wrap text-submeta" : "truncate text-label")} title={p.title}>{p.title}</h3>
                 </span>
                 <button
                   type="button"
                   data-usage-connect={p.id}
                   onClick={() => onConnect(p)}
+                  aria-label={compact ? tr("usage.connect_action") : undefined}
+                  title={compact ? tr("usage.connect_action") : undefined}
                   className="shrink-0 rounded-chip px-2 py-0.5 text-submeta font-medium whitespace-nowrap text-accent-ink transition-colors hover:bg-hover"
                 >
-                  {tr("usage.connect_action")}
+                  {tr(compact ? "usage.connect_action_short" : "usage.connect_action")}
                 </button>
               </section>
             ))}
           </div>
-          <p className="border-t border-line/70 bg-inset/65 px-2.5 py-1.5 text-submeta leading-snug text-ink-3">{g.hint}</p>
+          <p className={cx("text-submeta leading-snug text-ink-3", compact ? "px-1.5 pb-1" : "border-t border-line/70 bg-inset/65 px-2.5 py-1.5")}>{g.hint}</p>
         </div>
       ))}
     </div>
   );
 
-  if (!collapsible) return <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">{list}</div>;
+  if (!collapsible) return usagePlacement.showUnconnected && <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">{list}</div>;
 
-  return (
-    <div data-usage-unconnected-section data-ui-placement={USAGE_UNCONNECTED} className="usage-popover-span">
-      <button
-        type="button"
+  return usagePlacement.showUnconnected && (
+    <div data-usage-unconnected-section className="usage-popover-span">
+      <DisclosureHeader
+        data-ui-placement={USAGE_UNCONNECTED}
         data-usage-unconnected-toggle
-        aria-expanded={open}
         aria-label={open ? tr("usage.unconnected_toggle_hide", { count: providers.length }) : tr("usage.unconnected_toggle_show", { count: providers.length })}
-        onClick={onToggle}
+        open={open}
+        onToggle={onToggle}
+        controls={bodyId}
+        chevron="end"
+        chevronSize={10}
+        chevronClassName="ml-auto text-ink-3"
         className="flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left text-submeta transition-colors hover:bg-hover/60"
       >
         <span className="inline-flex shrink-0 items-center gap-1.5 font-medium text-ink-2">
@@ -2450,16 +2486,11 @@ function UnconnectedSection({
           <span data-usage-unconnected-summary className="min-w-0 flex-1 truncate text-right text-ink-3" title={fullNames}>
             {preview}
           </span>
-        ) : (
-          <span className="flex-1" />
-        )}
-        <span aria-hidden className={cx("inline-flex shrink-0 items-center text-ink-3 transition-transform", open ? "rotate-180" : "-rotate-90")}>
-          <Icon name="chevron" size={10} />
-        </span>
-      </button>
-      <Collapse open={open} lazy>
+        ) : null}
+      </DisclosureHeader>
+      <DisclosureBody id={bodyId} open={open} lazy>
         {list}
-      </Collapse>
+      </DisclosureBody>
     </div>
   );
 }
@@ -2470,11 +2501,13 @@ export function UnifiedTimeline({
   rows: precomputed,
   now,
   embedded = false,
+  compact = false,
 }: {
   groups: readonly ProviderGroup[];
   rows?: readonly UnifiedTimelineRow[];
   now: number;
   embedded?: boolean;
+  compact?: boolean;
 }) {
   const rows = precomputed ?? unifiedTimeline(groups, now);
   const [axisRef, axisWidth] = useAxisWidth();
@@ -2485,7 +2518,7 @@ export function UnifiedTimeline({
   return (
     <div
       data-usage-timeline
-      className={cx(!embedded && "usage-popover-span border-t border-line pt-2.5", embedded && "pt-1.5")}
+      className={cx(!embedded && "usage-popover-span border-t border-line pt-2.5", embedded && "pt-1.5", compact && "usage-timeline-compact")}
       role="group"
       aria-label={tr("usage.timeline_title")}
     >
@@ -2526,6 +2559,8 @@ export function UnifiedTimeline({
           const poolName = r.pool ? r.pool.name || tr("usage.table_plan_window") : "";
           const plan = planNote(r.account);
           const name = r.account.alias ?? r.account.name;
+          const accountLabel = r.account.account_label;
+          const labelFit = compact ? "usage-wrap" : "truncate";
           const shaded = i % 2 === 0;
           return (
             <div
@@ -2544,10 +2579,12 @@ export function UnifiedTimeline({
                   <>
                     <span className="flex min-w-0 items-center gap-1.5" title={name}>
                       <span aria-hidden data-timeline-provider-dot={r.provider} className="size-1.5 shrink-0 rounded-full" style={{ background: providerHue(r.provider) }} />
-                      <span data-timeline-account-name className="min-w-0 truncate">{r.displayName}</span>
+                      <span data-timeline-account-name className={cx("min-w-0", labelFit)}>{r.displayName}</span>
                     </span>
-                    {r.account.account_label && <small data-usage-account-label className="truncate pl-3 text-ink-2" title={r.account.account_label}>{r.account.account_label}</small>}
-                    {plan && <small className="truncate pl-3 text-ink-3">{plan}</small>}
+                    {accountLabel && (!compact || accountLabel !== r.displayName) && (
+                      <small data-usage-account-label className={cx("pl-3 text-ink-2", labelFit)} title={accountLabel}>{accountLabel}</small>
+                    )}
+                    {plan && <small className={cx("pl-3 text-ink-3", labelFit)}>{plan}</small>}
                   </>
                 )}
                 {r.pool && <span data-timeline-pool className="break-words pl-3" title={poolName}>{shortPoolLabel(poolName)}</span>}

@@ -252,7 +252,7 @@ async _start(startupSignal) {
     } catch (error) { fail(error); }
   });
 }
-notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: sending session/cancel for ${params?.sessionId} (path=${path||"unspecified"})`);for(const attempt of this.promptAttempts)attempt.sessionId===params?.sessionId&&(attempt.cancelled=true);const paths=this.proc&&this.nativeLogs.get(this.proc);if(paths&&params?.sessionId)(paths.stuckCancelAt??=new Map).set(String(params.sessionId).toLowerCase(),Date.now())}if(!this.proc||!this.proc.stdin.writable)return!1;try{return this._send({jsonrpc:"2.0",method,params}),!0}catch(err){return this.log(`agy acp: could not send ${method}: ${err.message}`),!1}}async call(method, params, timeoutMs = 6e4, opts = {}) {
+notify(method,params,path="",meta){if(method==="session/cancel"){this.log(`agy acp: sending session/cancel for ${params?.sessionId} (${formatCancelLogMeta(path,meta)})`);for(const attempt of this.promptAttempts)attempt.sessionId===params?.sessionId&&(attempt.cancelled=true);const paths=this.proc&&this.nativeLogs.get(this.proc);if(paths&&params?.sessionId)(paths.stuckCancelAt??=new Map).set(String(params.sessionId).toLowerCase(),Date.now())}if(!this.proc||!this.proc.stdin.writable)return!1;try{return this._send({jsonrpc:"2.0",method,params}),!0}catch(err){return this.log(`agy acp: could not send ${method}: ${err.message}`),!1}}async call(method, params, timeoutMs = 6e4, opts = {}) {
   const signal = opts?.signal;
   const checkCancelled = () => { if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal); };
   checkCancelled();
@@ -1261,7 +1261,10 @@ async _ensureSessionLoadedAttempt(sessionId, cwd, mcpServers = [], additionalDir
   }
 }
 async setModel(sessionId,modelId,timeoutMs=15e3,opts={}){if(modelId)return this.call("session/set_model",{sessionId,modelId},timeoutMs,opts)}async setMode(sessionId,modeId,timeoutMs=15e3,opts={}){if(modeId)try{return await this.call("session/set_mode",{sessionId,modeId},timeoutMs,opts)}catch(err){if(opts?.signal?.aborted)throw err;if(err?.code!==-32601&&!/method not found/i.test(err?.message||""))throw err;if(modeId==="default")return;throw Object.assign(new Error(`This Antigravity CLI (agy) is too old to switch to the "${modeId}" mode: it has no session/set_mode. Please update agy.`),{code:err.code,modeUnsupported:!0})}}async setConfigOption(sessionId,configId,value,opts={}){if(!(!configId||value===void 0||value===""))return this.call("session/set_config_option",{sessionId,configId,value},15e3,opts)}
+// A cut that Antigravity gets just as the turn ends hits the request it is sent next, within some 10 ms.
 async prompt(sessionId, promptBlocks, opts) {
+  const quiet = this.cuts?.get(sessionId);
+  if (quiet) await quiet.done; // one promise for all that wait, so they go out in their order
   if (this.verifyPersonaMcp) {
     if (opts?.signal?.aborted || opts?.cancelled?.()) throw abortError(opts?.signal);
     if (!this.proc) throw this._mcpUnavailable("session/prompt", "session_changed");
@@ -1269,7 +1272,7 @@ async prompt(sessionId, promptBlocks, opts) {
   }
   return this.call("session/prompt", { sessionId, prompt: promptBlocks }, 0, opts);
 }
-async cancel(sessionId,path="cancel"){this.notify("session/cancel",{sessionId},path)}async closeSession(sessionId, { noSpawn = false } = {}) {
+async cancel(sessionId,path="cancel",meta){const cuts=this.cuts??=new Map,open=cuts.get(sessionId);if(open)open.timer.refresh();else{const quiet={};quiet.done=new Promise(resolve=>{quiet.timer=setTimeout(()=>{cuts.delete(sessionId);resolve()},100)});cuts.set(sessionId,quiet)}this.notify("session/cancel",{sessionId},path,meta)}async closeSession(sessionId, { noSpawn = false } = {}) {
   this.evictSession(sessionId);
   if (noSpawn ? (!this.proc || this.closed) : ((this.inbox || this.guest) && !this.proc)) return {};
   try {
@@ -1279,6 +1282,8 @@ async cancel(sessionId,path="cancel"){this.notify("session/cancel",{sessionId},p
     return {};
   }
 }recycle(reason="agy acp recycled",quiet=!1,killReason){const child=this.proc,err=reason instanceof Error?reason:new Error(reason);return child&&(this.recycledChildren??=new WeakSet).add(child),!child||!this._forget(child,err)?Promise.resolve():(quiet||this.log(`agy acp: replacing the process (${err.message})`),this._kill(child,killReason??reason))}stop(err,reason){if(!this.closeError&&err)this.closeError=err;const stopErr=this.closeError||stoppedError();this.closeError?this.startAbort.abort(this.closeError):this.startAbort.abort();this.closed=!0;const child=this.proc;return child&&(this._forget(child,stopErr),this._kill(child,reason??(err?`error:${formatKillReason(err)}`:"shutdown"))),Promise.all([...this.dying,...[...this.startFlights].map(f=>f.catch(()=>{}))]).then(()=>{for(const c of[...this.nativeLogs.keys()])isChildExited(c)&&this._removeNativeLog(c)})}}function stoppedError(){return new Error("agy acp client stopped")}
+function sanitizeCancelToken(v,fb=""){return typeof v=="string"&&v.trim().replace(/[^\w.:/-]/g,"_").slice(0,64)||fb}
+function formatCancelLogMeta(path,m){const p=[`path=${sanitizeCancelToken(path,"unspecified")}`];if(m&&typeof m=="object"){const s=sanitizeCancelToken(m.source),r=sanitizeCancelToken(m.reason);s&&p.push(`source=${s}`);r&&p.push(`reason=${r}`);Number.isFinite(m.tools)&&m.tools>=0&&p.push(`tools=${Math.trunc(m.tools)}`);Number.isFinite(m.replyChars)&&m.replyChars>=0&&p.push(`reply_chars=${Math.trunc(m.replyChars)}`)}return p.join(", ")}
 const LAUNCH_PREFIX = "persona-agy-", OWNER_FILE = ".persona-owner", LEGACY_ORPHAN_MAX_AGE_MS = 7 * 864e5, DEFAULT_ORPHAN_SCAN_LIMIT = 256;
 const activeLaunchDirs = new Map, activeLaunchIds = new Set;
 let exitHookRegistered = false;
@@ -1558,4 +1563,4 @@ function mergeSandboxLaunch(launch) {
   merged[i + 2] = `${rest[i + 2]}\n${outer}`;
   return { bin: merged[0], args: merged.slice(1), env: launch.env };
 }
-export{AgyAcpClient,OWNER_FILE,isPidDead,mergeSandboxLaunch,sweepOrphanLaunchDirs};
+export{AgyAcpClient,OWNER_FILE,isPidDead,mergeSandboxLaunch,sanitizeCancelToken,sweepOrphanLaunchDirs};

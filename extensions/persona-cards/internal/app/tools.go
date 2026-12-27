@@ -208,22 +208,34 @@ func (p *Plugin) toolScan(ctx context.Context, s state, raw json.RawMessage, _ s
 	if a.Months > 0 {
 		months = min(a.Months, 6)
 	}
-	p.mu.Lock()
-	job := p.job
-	p.mu.Unlock()
+	var job *scanJob
 	if action == "start" {
-		job = p.startScan(s, months, keys)
+		var err error
+		job, err = p.startScan(s, months, keys)
+		if err != nil {
+			return "", err
+		}
+	} else {
+		p.mu.Lock()
+		job = p.job
+		p.mu.Unlock()
 	}
 	if job == nil {
 		var rep scanReport
 		if err := s.st.Load(store.Scan, &rep); err != nil || rep.Started.IsZero() {
 			return s.t("scan_none"), nil
 		}
-		return p.scanResult(s, rep, nil), nil
+		var err error
+		if rep.Phase == "failed" {
+			err = errors.New(rep.Error)
+		}
+		return p.scanResult(s, rep, err), nil
 	}
+	timer := time.NewTimer(scanWait)
+	defer timer.Stop()
 	select {
 	case <-job.done:
-	case <-time.After(scanWait):
+	case <-timer.C:
 	case <-ctx.Done():
 	}
 	rep, err, done := job.snapshot()

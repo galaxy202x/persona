@@ -382,7 +382,9 @@ var phoneReadOnlyTools = map[string]bool{
 	"phone_location_current": true, "phone_location_search": true, "phone_maps_search_nearby": true, "phone_maps_route": true,
 	"phone_health_summary": true, "phone_workouts_recent": true, "phone_workout_detail": true,
 	"phone_health_types": true, "phone_health_samples": true, "phone_health_sources": true,
-	"phone_photos_recent": true, "phone_photo_get": true, "phone_device_info": true, "phone_clipboard_get": true,
+	"phone_photos_recent": true, "phone_photo_get": true, "phone_photos_albums": true,
+	"phone_photos_contact_sheet": true, "phone_photos_review_status": true,
+	"phone_device_info": true, "phone_clipboard_get": true,
 	"phone_alarms_list": true, "phone_shortcuts_list": true, "phone_music_snapshot": true, "phone_home_list": true,
 	"phone_notifications_list": true, "phone_write_queue_list": true, "phone_notify": true,
 }
@@ -395,8 +397,8 @@ func IsPhoneWriteTool(name string) bool {
 
 // EvaluatePhoneWrite decides whether a mutating phone_* tool call may carry autonomous approval
 // under autonomous mode. OS permission sheets, secret clipboard files, physical home locks/security
-// systems, and privacy-space boundaries always stay owner-confirmed. privacySpaceOutbound is asked as
-// EvaluatePreparedCard asks it.
+// systems, photo library mutations/cleanup, and privacy-space boundaries always stay owner-confirmed.
+// privacySpaceOutbound is asked as EvaluatePreparedCard asks it.
 func EvaluatePhoneWrite(caller TrustDecision, name string, args json.RawMessage, privacySpaceOutbound func() bool) GateDecision {
 	if !caller.Allowed() {
 		return denyGate(caller.Reason())
@@ -410,6 +412,15 @@ func EvaluatePhoneWrite(caller TrustDecision, name string, args json.RawMessage,
 	}
 	if name == "phone_health_request_access" {
 		return denyGate("phone_os_permission_protected")
+	}
+	switch name {
+	case "phone_photos_delete", "phone_photos_favorite",
+		"phone_photos_album_create", "phone_photos_album_add", "phone_photos_album_remove",
+		"phone_photos_review_create":
+		return denyGate("phone_photos_write_protected")
+	}
+	if strings.HasPrefix(name, "phone_photos_") {
+		return denyGate("phone_photos_write_protected")
 	}
 	if name == "phone_clipboard_set" {
 		trimmed := bytes.TrimSpace(args)

@@ -9,8 +9,8 @@ import (
 )
 
 // WithoutModelArgs leaves one unambiguous model flag: the purpose-specific
-// caller's. It drops every --model/-m/--model= flag and its value, stopping at
-// the `--` separator so prompt words after it are untouched.
+// caller's. It drops every --model/-m/--model=/-m= flag and its value, stopping
+// at the `--` separator so prompt words after it are untouched.
 func WithoutModelArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
@@ -20,12 +20,12 @@ func WithoutModelArgs(args []string) []string {
 			break
 		}
 		if arg == "--model" || arg == "-m" {
-			if i+1 < len(args) {
+			if i+1 < len(args) && args[i+1] != "--" {
 				i++
 			}
 			continue
 		}
-		if strings.HasPrefix(arg, "--model=") {
+		if strings.HasPrefix(arg, "--model=") || strings.HasPrefix(arg, "-m=") {
 			continue
 		}
 		out = append(out, arg)

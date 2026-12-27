@@ -77,6 +77,16 @@ func (r *WatchRetry) Schedule(parent context.Context, id string, done <-chan str
 	}
 	r.mu.Unlock()
 
+	if done != nil {
+		go func() {
+			select {
+			case <-done:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
+
 	go func() {
 		defer func() {
 			cancel()

@@ -41,9 +41,9 @@ func TestLiveTranscriberCloseFailureCanBeRetriedAndCancelsRead(t *testing.T) {
 	ctx, cancel := withTimeout(t)
 	defer cancel()
 
-	lt, err := svc.StartLiveTranscription(ctx, "close-retry")
+	lt, err := svc.startLiveRun(ctx, "close-retry", 0)
 	if err != nil {
-		t.Fatalf("StartLiveTranscription: %v", err)
+		t.Fatalf("startLiveRun: %v", err)
 	}
 	select {
 	case <-sess.readStarted:

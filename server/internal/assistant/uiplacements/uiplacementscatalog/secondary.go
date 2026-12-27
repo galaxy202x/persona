@@ -41,7 +41,10 @@ func inboxListRegionDecls() []regionDecl {
 				hostedEntry("core/inbox.source-scopes", pinned, "web", "android", "harmony", "ios"),
 				hostedEntry("core/inbox.history", pinned, "web", "harmony", "ios", "macos"),
 				hostedEntry("core/inbox.history-refresh", pinned, "web", "harmony"),
-				hostedEntry("core/inbox.selection-actions", pinned, "web", "android", "harmony", "ios"),
+				// iPhone phoneToolbar places selection-actions in moreMenu by default (InboxView.swift);
+				// iPad ordinaryToolbar keeps it pinned.
+				hostedEntry("core/inbox.selection-actions", pinned, "web", "android", "harmony", "ios").
+					scopePreAdoption("ios:compact", more),
 				hostedEntry("core/inbox.collaboration-groups", hidden, "android"),
 			},
 		},

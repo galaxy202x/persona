@@ -1,6 +1,9 @@
 package resident
 
-import "slices"
+import (
+	"cmp"
+	"slices"
+)
 
 // askToolName is Claude Code's AskUserQuestion tool name. It is duplicated here
 // from the node root package so the process-long ledger stays node-free; the
@@ -22,8 +25,19 @@ func validPermReqID(id string) bool {
 	return true
 }
 
-// sortPermsByCreated orders matched receipts oldest first, matching the former
-// registry completion ordering.
+// sortPermsByCreated orders matched receipts oldest first, breaking equal-time
+// ties deterministically by PermID so map iteration order never leaks out.
 func sortPermsByCreated(perms []*Perm) {
-	slices.SortFunc(perms, func(a, b *Perm) int { return a.createdAt.Compare(b.createdAt) })
+	slices.SortFunc(perms, func(a, b *Perm) int {
+		if c := a.createdAt.Compare(b.createdAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.id.sessionID, b.id.sessionID); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.id.pid, b.id.pid); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.id.reqID, b.id.reqID)
+	})
 }

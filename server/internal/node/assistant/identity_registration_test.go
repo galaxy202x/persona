@@ -30,10 +30,10 @@ func TestFirstRegistrationBaseline(t *testing.T) {
 }
 
 func TestDeferredPolicyNotice(t *testing.T) {
-	if got := DeferredPolicyNotice(true, assistantwire.SupervisionRoleMain); !strings.Contains(got, "revised for the same role") || !strings.Contains(got, "main") {
+	if got := DeferredPolicyNotice(true, assistantwire.SupervisionRoleMain, assistantwire.SupervisionRoleMain); !strings.Contains(got, "revised for the same role") || !strings.Contains(got, "main") {
 		t.Fatalf("revision notice = %q", got)
 	}
-	if got := DeferredPolicyNotice(false, assistantwire.SupervisionRoleLeader); !strings.Contains(got, "first supervision identity") || !strings.Contains(got, "leader") {
+	if got := DeferredPolicyNotice(false, assistantwire.SupervisionRoleSide, assistantwire.SupervisionRoleLeader); !strings.Contains(got, `role changed ("side" to `) || !strings.Contains(got, "leader") {
 		t.Fatalf("registration notice = %q", got)
 	}
 }

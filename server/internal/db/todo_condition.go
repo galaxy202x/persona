@@ -45,7 +45,7 @@ func (d *DB) PutTodoCondition(ctx context.Context, todoID string, condition assi
 	}
 	defer tx.Rollback(ctx)
 	var id string
-	if err := tx.QueryRow(ctx, "SELECT id FROM todos WHERE id=$1 AND done_at IS NULL FOR UPDATE", todoID).Scan(&id); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT id FROM "+todosTable+" WHERE id=$1 AND done_at IS NULL FOR UPDATE", todoID).Scan(&id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrTodoNotFound
 		}
@@ -78,7 +78,7 @@ func (d *DB) CommitTodoCondition(ctx context.Context, before, after assistantwir
 	}
 	defer tx.Rollback(ctx)
 	var liveReopenedAt *time.Time
-	if err := tx.QueryRow(ctx, "SELECT reopened_at FROM todos WHERE id=$1 AND done_at IS NULL FOR UPDATE", before.TodoID).Scan(&liveReopenedAt); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT reopened_at FROM "+todosTable+" WHERE id=$1 AND done_at IS NULL FOR UPDATE", before.TodoID).Scan(&liveReopenedAt); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTodoNotFound
 		}
@@ -109,7 +109,7 @@ func (d *DB) CommitTodoCondition(ctx context.Context, before, after assistantwir
 
 func (d *DB) ListClearedTodoConditions(ctx context.Context) ([]assistantwire.TodoConditionBrief, error) {
 	rows, err := d.pool.Query(ctx, `SELECT t.id,t.title,p.payload->>'summary' FROM todo_conditions c
- JOIN todos t ON t.id=c.todo_id JOIN todo_reconcile_proposals p ON p.id=c.proposal_id AND p.todo_id=t.id
+ JOIN `+todosTable+` t ON t.id=c.todo_id JOIN todo_reconcile_proposals p ON p.id=c.proposal_id AND p.todo_id=t.id
  WHERE t.done_at IS NULL AND c.state='cleared' AND p.state='proposed' ORDER BY p.created_at,t.id LIMIT 50`)
 	if err != nil {
 		return nil, err

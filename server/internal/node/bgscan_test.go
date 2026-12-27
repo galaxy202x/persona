@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
@@ -139,7 +140,7 @@ func TestBackgroundTasksStreamed(t *testing.T) {
 		lines := bytes.Split(bytes.TrimRight(src, "\n"), []byte("\n"))
 		var want transcript.Meta
 		for _, l := range lines {
-			if len(l) <= 64<<10 && containsAny(l, bgMarkers) {
+			if len(l) <= 64<<10 && nodeassistant.ContainsAny(l, nodeassistant.BackgroundMarkers) {
 				transcript.ParseLine(0, l, &want)
 			}
 		}
@@ -274,7 +275,7 @@ func TestBackgroundTasksBigFirstReadIsAsync(t *testing.T) {
 	}
 	var want transcript.Meta
 	for _, l := range bytes.Split(bytes.TrimRight(src, "\n"), []byte("\n")) {
-		if len(l) <= 64<<10 && containsAny(l, bgMarkers) {
+		if len(l) <= 64<<10 && nodeassistant.ContainsAny(l, nodeassistant.BackgroundMarkers) {
 			transcript.ParseLine(0, l, &want)
 		}
 	}
@@ -429,7 +430,7 @@ func TestBackgroundTasksReadPowerShellAsBash(t *testing.T) {
 	scan := func(tool string) []proto.BackgroundTask {
 		t.Helper()
 		foreground := call(tool, "tu-fg", `{"command":"go vet ./...","description":"Vet"}`)
-		if bgMatch().Match([]byte(foreground)) {
+		if nodeassistant.BackgroundMatch().Match([]byte(foreground)) {
 			t.Fatalf("%s: a foreground call is read by the background scan", tool)
 		}
 		lines := []string{

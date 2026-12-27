@@ -260,6 +260,7 @@ func (h *Hub) managersChanged() {
 // tellManagers is managersChanged's push alone: what the roster says of a manager moved (its inbox's "Needs you"
 // count), not who is in it or which is the default, so nothing kept of those is forgotten.
 func (h *Hub) tellManagers() {
+	h.featuresChanged() // what a manager offers is part of the hello's features (hello.go)
 	b := []byte(`{"type":"managers"}`)
 	h.mu.Lock()
 	defer h.mu.Unlock()

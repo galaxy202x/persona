@@ -33,9 +33,17 @@ func (a historyAssets) ReadStop() (assistantwire.KBHistoryStop, bool) {
 	return ReadHistoryStop(a.DataDir())
 }
 func (a historyAssets) WriteStop(st assistantwire.KBHistoryStop) error {
+	if a.ReadOnly() {
+		return ErrReadOnly
+	}
 	return WriteHistoryStop(a.DataDir(), st)
 }
-func (a historyAssets) RemoveStop() error         { return RemoveHistoryStop(a.DataDir()) }
+func (a historyAssets) RemoveStop() error {
+	if a.ReadOnly() {
+		return ErrReadOnly
+	}
+	return RemoveHistoryStop(a.DataDir())
+}
 func (a historyAssets) HasArchive(id string) bool { _, ok := a.e.Store.Chat(id); return ok }
 func (a historyAssets) HistoryState(id string) (HistoryState, bool, error) {
 	return a.e.Store.HistoryState(id)
@@ -82,16 +90,25 @@ func (l historyListing) Regenerate(chats []connectorwire.HistoryChat, now time.T
 	return l.p.Regenerate(chats, now)
 }
 func (l historyListing) RecordChats(chats []connectorwire.HistoryChat, now time.Time) error {
+	if l.e.Store.ReadOnly() {
+		return ErrReadOnly
+	}
 	return l.p.RecordChats(l.e.Store.Dir, chats, now)
 }
 func (l historyListing) Check() (assistantwire.KBHistoryWidening, error) {
 	return l.p.Check(l.e.HistorySelection())
 }
 func (l historyListing) RevokeIfWidened() (int, error) {
+	if l.e.Store.ReadOnly() {
+		return 0, ErrReadOnly
+	}
 	s, r := l.e.HistorySelection()
 	return l.p.RevokeIfWidened(l.e.Store.Dir, s, r)
 }
 func (l historyListing) Review(refreshed bool) (int, error) {
+	if l.e.Store.ReadOnly() {
+		return 0, ErrReadOnly
+	}
 	s, r := l.e.HistorySelection()
 	return l.p.Review(l.e.Store.Dir, s, r, refreshed)
 }

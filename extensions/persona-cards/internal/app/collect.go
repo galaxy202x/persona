@@ -281,11 +281,12 @@ func kbListChats(ctx context.Context, h caller, since time.Time, want, keepRejec
 // readChat walks one chat's days back from its last message to floor (exclusive when incremental), at most
 // maxChatDays days, and keeps the owner's own lines. ownerDays is how many of the last 30 days the owner wrote there.
 func readChat(ctx context.Context, s state, c wire.KBEntry, kind, floor string, incremental bool, rep *scanReport) (lines []ownerLine, newest string, ownerDays int) {
-	day := s.day(c.Updated)
-	if c.Updated.IsZero() {
-		day = s.day(time.Now())
+	anchor := c.Updated
+	if anchor.IsZero() {
+		anchor = s.nowTime()
 	}
-	recent := s.day(c.Updated.AddDate(0, 0, -30))
+	day := s.day(anchor)
+	recent := s.day(anchor.AddDate(0, 0, -30))
 	written := map[string]bool{}
 	for n := 0; n < maxChatDays && day != "" && (day > floor || !incremental && day == floor); n++ {
 		res, err := kbDay(ctx, s.hub, c.ID, day)

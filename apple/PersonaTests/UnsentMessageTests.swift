@@ -121,6 +121,68 @@ struct UnsentMessageTests {
         #expect(next.chat(key).pending.map(\.state) == [.sent])
     }
 
+    /// How a message comes to wait: written offline, handed over from the Inbox (written before its request, as before), handed
+    /// over while an effort change is under way (it never gets as far as a request), deleted and brought back.
+    enum Waits: CaseIterable { case written, handedOver, heldForEffort, broughtBack }
+
+    /// Killed the moment after, before a save that waits for more changes would run: the next launch has the message and sends
+    /// it, once.
+    @Test(arguments: Waits.allCases) func aMessageIsKeptFromTheMomentItWaits(_ how: Waits) async throws {
+        let chat = Transcript(), hub = hub(chat), first = try app(hub)
+        if how == .heldForEffort { first.effortRequests[key] = "high" }
+        switch how {
+        case .written: #expect(first.sendNow(key, text: "继续"))
+        case .handedOver, .heldForEffort:
+            let sending = Task { await first.sendForHandOff(key, text: "继续") }
+            defer { sending.cancel() }
+            while first.chat(key).pending.isEmpty { await Task.yield() }
+            if how == .heldForEffort { try await until { first.chat(key).pending.first?.state == .waiting } }
+        case .broughtBack:
+            #expect(first.sendNow(key, text: "继续"))
+            try await until { first.chat(key).pending.first?.state == .waiting }
+            let message = try #require(first.chat(key).pending.first)
+            first.discard(key, message)
+            first.outboxWriter.flush() // the deletion is on disk when Undo is tapped
+            first.undoDiscard(key, message, at: 0)
+        }
+        let written = try #require(first.chat(key).pending.first)
+        await CacheWrites.drain() // what was handed to the disk by now, and nothing a timer would still add
+
+        let next = try app(hub)
+        defer { finish(first, next) }
+        next.restoreOutbox()
+        try #require(next.chat(key).pending.map(\.id) == [written.id], "killed right after, the app lost the message")
+        guard how != .heldForEffort else { return } // it goes once the effort is confirmed (`OutboxFlushTests`)
+        first.outboxRetry.values.forEach { $0.cancel() }
+        try await reconnect(next, hub)
+        #expect(hub.sent("POST", messages).count == 1 && next.chat(key).pending.map(\.state) == [.sent])
+    }
+
+    /// Connected, or in the moments after the connection dropped, a message leaves at once, but its request starts in a later
+    /// turn of the main thread, after the screen was drawn anew. It is on its way to the disk before this one ends.
+    @Test func oneThatLeavesAtOnceIsOnItsWayToTheDiskInTheSameTurn() async throws {
+        let hub = hub(Transcript()), model = AppModel(stateFolder: folder), socket = SyncSocket()
+        model.forgetRestoredForTests()
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { socket })
+        model.connectOnly(.demo)
+        let row = #"{"machine_id":"m","session_id":"unsent","title":"t","cwd":"/tmp/p","status":"idle","state":"idle"}"#
+        model.applySessions([key.machineRef: [try JSON.decoder.decode(Session.self, from: Data(row.utf8))]])
+        socket.deliver?(Data(#"{"type":"hello","features":[]}"#.utf8))
+        try #require(model.socket(key.group)?.takesWrites == true)
+
+        let folder = folder, then = folder.appendingPathExtension("then")
+        #expect(model.sendNow(key, text: "继续"))
+        CacheWrites.enqueue { try? FileManager.default.copyItem(at: folder, to: then) } // the disk with what Send itself handed over, and no more
+        await CacheWrites.drain()
+
+        let next = AppModel(stateFolder: then)
+        next.forgetRestoredForTests()
+        defer { finish(model, next); try? FileManager.default.removeItem(at: then) }
+        next.restoreOutbox()
+        #expect(next.chat(key).pending.map(\.text) == ["继续"], "killed while the screen was being drawn, the app lost the message")
+        #expect(next.chat(key).pending.first?.dispatched == false, "no request had left: it goes by itself")
+    }
+
     /// The chat is open: its backlog comes before the outbox goes (`ConnectionStatus.onCaughtUp`).
     @Test(arguments: [false, true]) func anOpenChatsBacklogDoesNotTakeIt(killed: Bool) async throws {
         let shown = #"{"from":"user","text":"Plan a weekend trip.","state":"shown"},{"from":"agent","text":"Saturday hike, Sunday museum."}"#

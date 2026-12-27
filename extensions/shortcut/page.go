@@ -9,10 +9,14 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
+
+const maxDraftIDBytes = maxRequestIDBytes - len("ui-create:")
 
 type pageState struct {
 	Mode            string `json:"m,omitempty"`
@@ -35,9 +39,57 @@ func validMode(mode string) bool {
 	}
 }
 
+func validDraftID(id string) error {
+	if len(id) == 0 || len(id) > maxDraftIDBytes || strings.TrimSpace(id) == "" {
+		return errors.New("invalid draft ID")
+	}
+	return validRequestID("ui-create:" + id)
+}
+
+func stateForMode(st pageState) pageState {
+	switch st.Mode {
+	case "":
+		return pageState{Next: st.Next}
+	case "detail":
+		return pageState{Mode: "detail", StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID}
+	case "edit", "review-edit":
+		return pageState{Mode: st.Mode, StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID, WorkflowStateID: st.WorkflowStateID}
+	case "create", "review-create":
+		return pageState{
+			Mode:            st.Mode,
+			Next:            st.Next,
+			DraftID:         st.DraftID,
+			Name:            st.Name,
+			Description:     st.Description,
+			WorkflowStateID: st.WorkflowStateID,
+			StoryType:       st.StoryType,
+			Deadline:        st.Deadline,
+		}
+	default:
+		return pageState{}
+	}
+}
+
+func encodePageState(st pageState) (string, error) {
+	encoded := ext.EncodeState(stateForMode(st))
+	if len(encoded) > wire.StateMost {
+		return "", errors.New("page state exceeds limit")
+	}
+	return encoded, nil
+}
+
 func readState(r *ext.UIRequest) (pageState, error) {
+	if len(r.State) > wire.StateMost {
+		return pageState{}, errors.New("invalid page state")
+	}
 	var st pageState
-	if err := r.DecodeState(&st); err != nil || !validMode(st.Mode) || st.StoryID < 0 || st.WorkflowStateID < 0 || len(st.DraftID) > 128 || len([]rune(st.Name)) > maxNameChars || len([]rune(st.Description)) > maxDescriptionChars || len(st.Next) > 2048 || len(st.StoryType) > 32 || len(st.Deadline) > 32 {
+	if err := r.DecodeState(&st); err != nil || !validMode(st.Mode) || st.StoryID < 0 || st.WorkflowStateID < 0 || utf8.RuneCountInString(st.Name) > maxNameChars || utf8.RuneCountInString(st.Description) > maxDescriptionChars || len(st.Next) > 2048 || len(st.StoryType) > 32 || len(st.Deadline) > 32 {
+		return pageState{}, errors.New("invalid page state")
+	}
+	if st.DraftID != "" && validDraftID(st.DraftID) != nil {
+		return pageState{}, errors.New("invalid page state")
+	}
+	if st.Next != "" && validNext(st.Next) != nil {
 		return pageState{}, errors.New("invalid page state")
 	}
 	return st, nil
@@ -48,6 +100,8 @@ func (a *app) render(ctx context.Context, r *ext.UIRequest) (*wire.View, error) 
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	return a.page(ctx, r, st)
 }
 
@@ -56,18 +110,30 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	switch r.Action {
 	case "more":
-		if err := validNext(r.Values["next"]); err != nil || r.Values["next"] == "" || r.Values["next"] == st.Next || len([]rune(r.Values["next"])) > wire.StringMost {
+		nextRaw := r.Values["next"]
+		if nextRaw == "" || utf8.RuneCountInString(nextRaw) > wire.StringMost {
 			return nil, errors.New("invalid next token")
 		}
-		st.Next = r.Values["next"]
+		tok, err := nextToken(nextRaw)
+		if err != nil {
+			return nil, errors.New("invalid next token")
+		}
+		if st.Next != "" {
+			if prevTok, err := nextToken(st.Next); err == nil && prevTok == tok {
+				return nil, errors.New("invalid next token")
+			}
+		}
+		st = pageState{Next: nextRaw}
 	case "detail":
 		id, err := strconv.ParseInt(r.Values["id"], 10, 64)
 		if err != nil || id <= 0 {
 			return nil, errors.New("invalid story ID")
 		}
-		st.Mode, st.StoryID = "detail", id
+		st = pageState{Mode: "detail", StoryID: id, Next: st.Next}
 	case "create":
 		if st.Mode != "review-create" {
 			st = pageState{Mode: "create", DraftID: randomID()}
@@ -75,14 +141,12 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			st.Mode = "create"
 		}
 	case "edit":
-		st.Mode = "edit"
+		st = pageState{Mode: "edit", StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID, WorkflowStateID: st.WorkflowStateID}
 		if st.DraftID == "" {
 			st.DraftID = randomID()
 		}
 	case "back":
-		st.Mode, st.StoryID, st.DraftID = "", 0, ""
-		st.Name, st.Description, st.StoryType, st.Deadline = "", "", "", ""
-		st.WorkflowStateID = 0
+		st = pageState{Next: st.Next}
 	case "review-create":
 		in := createArgs{Name: r.Values["name"], Description: r.Values["description"], StoryType: r.Values["story_type"], Deadline: r.Values["deadline"]}
 		in.WorkflowStateID, err = strconv.ParseInt(r.Values["state_id"], 10, 64)
@@ -92,42 +156,54 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if err := in.validate(); err != nil {
 			return nil, err
 		}
+		if st.DraftID == "" {
+			st.DraftID = randomID()
+		}
 		st.Name, st.Description, st.WorkflowStateID, st.StoryType, st.Deadline = in.Name, in.Description, in.WorkflowStateID, in.StoryType, in.Deadline
 		st.Mode = "review-create"
-		if len(ext.EncodeState(st)) > wire.StateMost {
+		if _, err := encodePageState(st); err != nil {
 			return nil, errors.New("story draft exceeds page state limit")
 		}
 	case "review-edit":
-		st.WorkflowStateID, err = strconv.ParseInt(r.Values["state_id"], 10, 64)
-		if err != nil || st.WorkflowStateID <= 0 {
+		stateID, err := strconv.ParseInt(r.Values["state_id"], 10, 64)
+		if err != nil || stateID <= 0 {
 			return nil, errors.New("invalid workflow state")
 		}
-		st.Mode = "review-edit"
-		if len(ext.EncodeState(st)) > wire.StateMost {
+		st = pageState{Mode: "review-edit", StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID, WorkflowStateID: stateID}
+		if st.DraftID == "" {
+			st.DraftID = randomID()
+		}
+		if _, err := encodePageState(st); err != nil {
 			return nil, errors.New("state draft exceeds page state limit")
 		}
 	case "confirm-create":
-		if strings.TrimSpace(st.DraftID) == "" {
-			return nil, errors.New("missing draft ID")
+		if err := validDraftID(st.DraftID); err != nil {
+			return nil, errors.New("missing or invalid draft ID")
 		}
 		in := createArgs{Name: st.Name, Description: st.Description, WorkflowStateID: st.WorkflowStateID, StoryType: st.StoryType, Deadline: st.Deadline}
-		raw, _ := json.Marshal(in)
-		out, err := a.doAction(ctx, "ui-create:"+st.DraftID, "shortcut_create_story", raw)
+		raw, err := json.Marshal(in)
 		if err != nil {
 			return nil, err
 		}
-		return &wire.ActionResult{Toast: out["text"].(string), Pop: true}, nil
+		text, err := a.doActionText(ctx, "ui-create:"+st.DraftID, "shortcut_create_story", raw)
+		if err != nil {
+			return nil, err
+		}
+		return &wire.ActionResult{Toast: text, Pop: true}, nil
 	case "confirm-edit":
-		if strings.TrimSpace(st.DraftID) == "" {
-			return nil, errors.New("missing draft ID")
+		if err := validDraftID(st.DraftID); err != nil {
+			return nil, errors.New("missing or invalid draft ID")
 		}
 		in := updateArgs{StoryID: st.StoryID, WorkflowStateID: st.WorkflowStateID}
-		raw, _ := json.Marshal(in)
-		out, err := a.doAction(ctx, "ui-edit:"+st.DraftID, "shortcut_update_story_state", raw)
+		raw, err := json.Marshal(in)
 		if err != nil {
 			return nil, err
 		}
-		return &wire.ActionResult{Toast: out["text"].(string), Pop: true}, nil
+		text, err := a.doActionText(ctx, "ui-edit:"+st.DraftID, "shortcut_update_story_state", raw)
+		if err != nil {
+			return nil, err
+		}
+		return &wire.ActionResult{Toast: text, Pop: true}, nil
 	default:
 		return nil, fmt.Errorf("unknown page action %q", r.Action)
 	}
@@ -137,7 +213,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 
 func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
-	if a.client.token == "" {
+	cl, _, _ := a.snapshot()
+	if cl.token == "" {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.missingConfig}}}}}, nil
 	}
 	switch st.Mode {
@@ -149,12 +226,12 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		return a.createView(ctx, r, st)
 	}
 	if st.Mode == "" {
-		me, err := a.client.member(ctx)
+		me, err := cl.member(ctx)
 		if err != nil {
 			a.record(err)
 			return nil, err
 		}
-		page, err := a.client.stories(ctx, me.MentionName, st.Next)
+		page, err := cl.stories(ctx, me.MentionName, st.Next)
 		a.record(err)
 		if err != nil {
 			return nil, err
@@ -174,10 +251,20 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		if len(section.Items) == 0 {
 			section.Items = append(section.Items, wire.Component{Type: wire.ComponentEmpty, Title: t.noStories})
 		}
-		if validNext(page.Next) == nil && page.Next != "" && page.Next != st.Next && len([]rune(page.Next)) <= wire.StringMost {
-			section.More = &wire.More{Title: t.more, Action: wire.Action{ID: "more", Values: map[string]string{"next": page.Next}}}
+		currentNextToken := ""
+		if st.Next != "" {
+			currentNextToken, _ = nextToken(st.Next)
 		}
-		v := &wire.View{Title: t.stories, State: ext.EncodeState(st), Sections: []wire.Section{section, {Title: t.stories, Items: []wire.Component{
+		if page.Next != "" && utf8.RuneCountInString(page.Next) <= wire.StringMost {
+			if tok, err := nextToken(page.Next); err == nil && tok != currentNextToken {
+				section.More = &wire.More{Title: t.more, Action: wire.Action{ID: "more", Values: map[string]string{"next": page.Next}}}
+			}
+		}
+		encoded, err := encodePageState(st)
+		if err != nil {
+			return nil, err
+		}
+		v := &wire.View{Title: t.stories, State: encoded, Sections: []wire.Section{section, {Title: t.stories, Items: []wire.Component{
 			{Type: wire.ComponentButton, Title: t.create, Action: &wire.Action{ID: "create", Push: &wire.Push{Title: t.create, State: ext.EncodeState(pageState{Mode: "create", DraftID: randomID()})}}},
 		}}}}
 		return v, nil
@@ -185,12 +272,13 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 	if st.StoryID <= 0 {
 		return nil, errors.New("story ID is required")
 	}
-	item, err := a.client.story(ctx, st.StoryID)
+	item, err := cl.story(ctx, st.StoryID)
 	a.record(err)
 	if err != nil {
 		return nil, err
 	}
-	workflows, err := a.client.workflows(ctx)
+	workflows, err := cl.workflows(ctx)
+	a.record(err)
 	if err != nil {
 		return nil, err
 	}
@@ -198,14 +286,27 @@ func (a *app) page(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.V
 		if st.Mode == "edit" && st.WorkflowStateID == 0 {
 			st.WorkflowStateID = item.WorkflowStateID
 		}
+		if st.Mode == "review-edit" && (item.WorkflowID <= 0 || !validState(workflows, item.WorkflowID, st.WorkflowStateID)) {
+			return nil, errors.New("state must belong to the story's current workflow")
+		}
+		if _, err := encodePageState(st); err != nil {
+			return nil, err
+		}
 		return editView(r, st, item, workflows), nil
 	}
 	st.DraftID = randomID()
+	if _, err := encodePageState(st); err != nil {
+		return nil, err
+	}
 	return detailView(r, st, item, workflows), nil
 }
 
 func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState) (*wire.View, error) {
 	t := textsFor(r.Locale)
+	encoded, err := encodePageState(st)
+	if err != nil {
+		return nil, err
+	}
 	if st.Mode == "review-create" {
 		in := createArgs{Name: st.Name, Description: st.Description, WorkflowStateID: st.WorkflowStateID, StoryType: st.StoryType, Deadline: st.Deadline}
 		if err := in.validate(); err != nil {
@@ -216,9 +317,11 @@ func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState) (*
 			items = append(items, capComponents(textComponents(st.Description), maxViewItems-4)...)
 		}
 		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipText(joinNonEmpty(fmt.Sprintf("%s: %d", t.state, st.WorkflowStateID), metaField(t.deadline, st.Deadline)), 1800)}, wire.Component{Type: wire.ComponentButton, Title: t.create, Action: &wire.Action{ID: "confirm-create", Confirm: clipText(t.create+"\n"+st.Name, wire.StringMost)}}, wire.Component{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "create"}})
-		return &wire.View{Title: t.review, State: ext.EncodeState(st), Sections: []wire.Section{{Title: t.create, Items: items}}}, nil
+		return &wire.View{Title: t.review, State: encoded, Sections: []wire.Section{{Title: t.create, Items: items}}}, nil
 	}
-	workflows, err := a.client.workflows(ctx)
+	cl, _, _ := a.snapshot()
+	workflows, err := cl.workflows(ctx)
+	a.record(err)
 	if err != nil {
 		return nil, err
 	}
@@ -235,29 +338,42 @@ func (a *app) createView(ctx context.Context, r *ext.UIRequest, st pageState) (*
 		{Type: wire.ComponentButton, Title: t.review, Action: &wire.Action{ID: "review-create", Submit: true}},
 		{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}},
 	}
-	return &wire.View{Title: t.create, State: ext.EncodeState(st), Sections: []wire.Section{{Items: items}}}, nil
+	return &wire.View{Title: t.create, State: encoded, Sections: []wire.Section{{Items: items}}}, nil
+}
+
+func workflowStateLabel(workflows []workflow, workflowID, stateID int64) string {
+	for _, workflow := range workflows {
+		if workflow.ID != workflowID {
+			continue
+		}
+		for _, state := range workflow.States {
+			if state.ID == stateID {
+				return clipText(joinNonEmpty(workflow.Name, state.Name), 100)
+			}
+		}
+	}
+	return ""
 }
 
 func editView(r *ext.UIRequest, st pageState, item story, workflows []workflow) *wire.View {
 	t := textsFor(r.Locale)
+	if item.WorkflowID <= 0 {
+		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.state}}}}}
+	}
 	choices := stateChoices(workflows, item.WorkflowID)
 	if len(choices) == 0 {
 		return &wire.View{Sections: []wire.Section{{Items: []wire.Component{{Type: wire.ComponentEmpty, Title: t.state}}}}}
 	}
+	encoded := ext.EncodeState(pageState{Mode: st.Mode, StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID, WorkflowStateID: st.WorkflowStateID})
 	if st.Mode == "review-edit" {
-		stateName := ""
-		for _, choice := range choices {
-			if choice.Value == fmt.Sprint(st.WorkflowStateID) {
-				stateName = choice.Title
-			}
-		}
-		return &wire.View{Title: t.review, State: ext.EncodeState(st), Sections: []wire.Section{{Items: []wire.Component{
+		stateName := workflowStateLabel(workflows, item.WorkflowID, st.WorkflowStateID)
+		return &wire.View{Title: t.review, State: encoded, Sections: []wire.Section{{Items: []wire.Component{
 			{Type: wire.ComponentText, Text: clipText(t.state+": "+stateName, 1800)},
 			{Type: wire.ComponentButton, Title: t.save, Action: &wire.Action{ID: "confirm-edit", Confirm: clipText(t.save+"\n"+item.Name+"\n"+t.state+": "+stateName, wire.StringMost)}},
 			{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "edit"}},
 		}}}}
 	}
-	return &wire.View{Title: t.edit, State: ext.EncodeState(st), Sections: []wire.Section{{Items: []wire.Component{
+	return &wire.View{Title: t.edit, State: encoded, Sections: []wire.Section{{Items: []wire.Component{
 		{Type: wire.ComponentField, Kind: "choice", Name: "state_id", Label: t.state, Value: selectedState(st.WorkflowStateID, choices), Choices: choices},
 		{Type: wire.ComponentButton, Title: t.review, Action: &wire.Action{ID: "review-edit", Submit: true}},
 		{Type: wire.ComponentButton, Title: t.back, Action: &wire.Action{ID: "back"}},
@@ -296,13 +412,17 @@ func detailView(r *ext.UIRequest, st pageState, item story, workflows []workflow
 		sections = append(sections, wire.Section{Title: t.description, Items: description})
 	}
 	comments := wire.Section{Title: t.comments}
+	commentLimit := maxViewItems - used
 	for _, comment := range item.Comments {
 		if comment.Deleted || comment.Text == "" {
 			continue
 		}
 		comments.Items = append(comments.Items, textComponents(clipText(comment.Text, 12000))...)
+		if len(comments.Items) > commentLimit {
+			break
+		}
 	}
-	comments.Items = capComponents(comments.Items, maxViewItems-used)
+	comments.Items = capComponents(comments.Items, commentLimit)
 	if len(comments.Items) == 0 {
 		comments.Items = append(comments.Items, wire.Component{Type: wire.ComponentText, Text: t.noComments, Style: wire.TextStyleSecondary})
 	}
@@ -311,7 +431,7 @@ func detailView(r *ext.UIRequest, st pageState, item story, workflows []workflow
 	if title == "" {
 		title = fmt.Sprintf("#%d", item.ID)
 	}
-	return &wire.View{Title: title, State: ext.EncodeState(st), Sections: sections}
+	return &wire.View{Title: title, State: ext.EncodeState(pageState{Mode: st.Mode, StoryID: st.StoryID, Next: st.Next, DraftID: st.DraftID}), Sections: sections}
 }
 
 const (
@@ -323,6 +443,9 @@ const (
 
 // capComponents keeps the first n components and shows the cut on the last one.
 func capComponents(items []wire.Component, n int) []wire.Component {
+	if n <= 0 {
+		return nil
+	}
 	if len(items) <= n {
 		return items
 	}
@@ -339,7 +462,7 @@ func stateChoices(workflows []workflow, workflowID int64) []wire.Choice {
 			continue
 		}
 		for _, state := range workflow.States {
-			if state.ID > 0 && state.Name != "" && !seen[state.ID] && len(out) < 50 {
+			if state.ID > 0 && strings.TrimSpace(state.Name) != "" && !seen[state.ID] && len(out) < 50 {
 				seen[state.ID] = true
 				out = append(out, wire.Choice{Value: fmt.Sprint(state.ID), Title: clipText(joinNonEmpty(workflow.Name, state.Name), 100)})
 			}

@@ -113,7 +113,7 @@ func (s *Service) anchorContext(ctx context.Context, slug string) string {
 	spaces := make([]spaceanchor.Space, 0)
 	for _, e := range s.tracks(ctx) {
 		spaces = append(spaces, spaceprofileadapt.AnchorSpace(e.Slug, cmp.Or(e.Title, e.Slug), e.DirName,
-			e.Config, e.Archived, e.Builtin, e.policy().DenyMainRead))
+			e.Config, e.Archived, e.Builtin, e.policy().DeniesMainRead()))
 	}
 	var engines spaceanchor.EngineSource
 	if s.knowledge != nil {

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/osproc/sandboxinit"
 )
 
@@ -186,6 +187,10 @@ func Probe() Support {
 
 func probe() Support {
 	s := Support{OS: runtime.GOOS}
+	if osproc.IsHarmonyOS() {
+		s.setReason("extension-status.sandbox_harmony", nil)
+		return s
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), probeTime)
 	defer cancel()
 	switch runtime.GOOS {

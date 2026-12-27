@@ -16,7 +16,7 @@ import (
 // on its stale reported thread: that would list two different conversations under the same current title.
 func TestCodexPaneTitleAlreadyClaimedDoesNotKeepStaleThread(t *testing.T) {
 	n, home := testNode(t)
-	n.metas, n.bgScans, n.panes, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]string{}, map[string]panePID{}
+	n.metas, n.bgScans, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]panePID{}
 	const (
 		reported = "0a000000-0000-4000-8000-000000000051"
 		claimed  = "0a000000-0000-4000-8000-000000000052"

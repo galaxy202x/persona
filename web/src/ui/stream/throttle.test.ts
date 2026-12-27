@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createTextThrottle, throttleInterval, THROTTLE_BASE_MS, THROTTLE_MAX_MS, type ThrottleClock } from "./throttle";
+import { createTextThrottle, throttleInterval, THROTTLE_MAX_MS, type ThrottleClock } from "./throttle";
+import { THROTTLE_BASE_MS } from "./throttled-text";
 
 describe("throttleInterval", () => {
   it("grows with the text and stops at 400 ms", () => {

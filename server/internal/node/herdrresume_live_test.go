@@ -112,7 +112,7 @@ func TestLiveHerdrResumesThroughTheLauncher(t *testing.T) {
 		a.pane = tab.RootPane.ID
 	}
 	own := n.agentMCPConfig()
-	n.panes = map[string]string{}
+	n.panes = boundPanes(nil)
 	for _, a := range agents {
 		a.id = newUUID()
 		line := n.agentCommand(withHerdrAgent("claude", n.claudeCommandLine(a.spec, "--session-id "+a.id, shellQuote)), shellQuote, herdrPaneShell())
@@ -218,7 +218,7 @@ func TestLiveHerdrResumesThroughTheLauncher(t *testing.T) {
 		list := make([]host.Agent, len(agents))
 		n.mu.Lock()
 		for i, a := range agents {
-			n.panes[a.pane] = a.id
+			n.panes.Bind(n.paneGrantsLocked(), a.pane, a.id)
 			list[i] = host.Agent{Agent: "claude", PaneID: a.pane}
 		}
 		n.mu.Unlock()

@@ -179,7 +179,7 @@ func TestCodexAssistantAtRestIsListed(t *testing.T) {
 		if err := os.Chtimes(p, c.at, c.at); err != nil {
 			t.Fatal(err)
 		}
-		n.state.Sessions[id] = sessionState{Cwd: c.cwd, Launcher: "codex", StartedAt: time.Now()}
+		n.state.Sessions[id] = sessionState{Cwd: c.cwd, Launcher: "codex", StartedAt: time.Now(), StopCause: proto.StopRestart}
 		if c.kept {
 			kept = append(kept, id)
 		}
@@ -191,6 +191,9 @@ func TestCodexAssistantAtRestIsListed(t *testing.T) {
 	for _, s := range n.sessionList(context.Background(), false) {
 		if s.SessionID == "0e000000-0000-4000-8000-0000000000d1" {
 			count++
+			if s.Capabilities == nil || s.Capabilities.StopCause != proto.StopRestart || n.assistantExecution(t.Context(), s.SessionID).StopCause != proto.StopRestart {
+				t.Fatal("restart missing from listing or execution probe")
+			}
 		}
 	}
 	if count != 1 {

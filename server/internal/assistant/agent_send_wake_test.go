@@ -43,7 +43,7 @@ func TestAgentSendReplyBatchWaitsForEveryTarget(t *testing.T) {
 		}
 	}
 	g := expectAgentSendWake(t, s, "conv1", todo.ID, "Auditor (box/agent-a): replied", "Builder (box/agent-b): replied", "Checker (box/agent-c): replied")
-	if !g.userLevel() || !g.immediate() {
+	if !g.immediate() {
 		t.Fatalf("reply wake did not bypass routine batching: %+v", g)
 	}
 	s.noteAgentSendReplyObserved("box", rows[2], sentAt.Add(time.Minute))

@@ -96,7 +96,8 @@ if [ "$lane" = all ] || [ "$lane" = node ]; then
   # Meeting recording (docs/architecture/core-and-modules.md "Recording"): left out, the server builds and the core's
   # tests of where it meets the extension pass (routes, capabilities and room tools absent; Core KB history reads stay).
   if [ -d server/extensions/recording ]; then
-    GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the recording module' 900 bash -c 'cd server && for t in persona_without_recording; do go build -tags "$t" ./... && go test -tags "$t" -count=1 -timeout=6m ./internal/modules/all/... ./internal/assistant/meetingbook/... && go test -tags "$t" -count=1 -timeout=8m -run "Recording|Meeting|DayRecap|Evening|Minutes|Transcription|JustMe|Attendee|Bus|StartPath" ./internal/assistant/ ./internal/assistant/exttranscribe/ || exit 1; done'
+    ci_run 'Server build without the recording module' 600 bash -c 'cd server && go build -tags persona_without_recording ./...'
+    GOFLAGS="$TEST_GOFLAGS" ci_run 'Builds without the recording module' 900 bash -c 'cd server && for t in persona_without_recording; do go test -tags "$t" -count=1 -timeout=6m ./internal/modules/all/... ./internal/assistant/meetingbook/... && go test -tags "$t" -count=1 -timeout=8m -run "Recording|Meeting|DayRecap|Evening|Minutes|Transcription|JustMe|Attendee|Bus|StartPath" ./internal/assistant/ ./internal/assistant/exttranscribe/ || exit 1; done'
   fi
   # Quick capture (#35361, docs/architecture/core-and-modules.md "The switch"): with the write module left out the
   # server builds, the captureshost seam and the Core read plane (GET list, BriefLines, storage CHECK hooks) still

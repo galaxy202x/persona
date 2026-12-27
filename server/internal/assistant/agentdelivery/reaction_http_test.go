@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -74,5 +75,29 @@ func TestReactionHTTPAndToolRealPostgres(t *testing.T) {
 	var after db.ReactionPage
 	if err = json.Unmarshal(call("GET", "full", "", 200), &after); err != nil || !after.CanWrite || len(after.Items) != 1 || after.Items[0].Actor != "assistant" || events != 3 {
 		t.Fatal(after, events, err)
+	}
+
+	// A background rotation bypasses the write handler. Exercise the WS
+	// broadcast loop and the same GET an invalidated client issues.
+	p.ExpectedHistory, p.History = p.History, "replacement"
+	if err = d.PutConversationPage(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	if err = d.ObserveConversationSource(ctx, "test", "chat", p.History); err != nil {
+		t.Fatal(err)
+	}
+	call("PUT", "full", put, 409)
+	run, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	var notice db.ReactionInvalidation
+	service.Broadcast = func(_ context.Context, m, s, h string, revision int64) {
+		notice = db.ReactionInvalidation{Machine: m, Session: s, History: h, Revision: revision}
+		cancel()
+	}
+	service.Log = t.Logf
+	service.Run(run)
+	var fresh db.ReactionPage
+	if err = json.Unmarshal(call("GET", "full", "", 200), &fresh); err != nil || notice.Machine != "test" || notice.Session != "chat" || notice.History != fresh.History || notice.Revision != fresh.Revision || fresh.History == after.History || fresh.Revision <= after.Revision || len(fresh.Items) != 1 || fresh.Items[0] != after.Items[0] {
+		t.Fatal(notice, fresh, err)
 	}
 }

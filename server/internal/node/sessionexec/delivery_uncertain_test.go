@@ -60,3 +60,27 @@ func TestOncePreservesCodedFailureOnCachedRetry(t *testing.T) {
 		t.Fatalf("cached retry error = %+v, want coded unknown", retry)
 	}
 }
+
+func TestOnceQueuedBusyRequiresDeliveryEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		data  string
+		retry bool
+	}{
+		{`{"delivered":"none","retryable":true}`, true},
+		{`{"delivered":"unknown","retryable":true}`, false},
+		{`{"delivered":"yes"}`, false},
+		{"", false},
+	} {
+		var log Deliveries
+		first := &rpc.Error{Code: "busy", Data: json.RawMessage(tc.data)}
+		_, err := log.OnceQueued("same-id", func() (QueueReceipt, error) { return QueueReceipt{}, first })
+		prior, _ := log.Completed("same-id")
+		if err == nil || ConfirmedNotDelivered(err) != tc.retry || (prior == nil) != tc.retry {
+			t.Fatalf("busy %q: err=%v receipt=%v", tc.data, err, prior)
+		}
+		q, retryErr := log.OnceQueued("same-id", func() (QueueReceipt, error) { return QueueReceipt{}, nil })
+		if q.Replayed() == tc.retry || (retryErr == nil) != tc.retry {
+			t.Fatalf("busy %q: replay=%v err=%v", tc.data, q.Replayed(), retryErr)
+		}
+	}
+}

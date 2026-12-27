@@ -145,5 +145,10 @@ func (s *Store) initializeUserPerson(person *Person, hashes []string) error {
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		return fmt.Errorf("kb_update: cannot initialize existing people path for %q", person.ID)
 	}
-	return os.Rename(stage, target)
+	if err := os.Rename(stage, target); err != nil {
+		return err
+	}
+	s.bumpMutationVersion()
+	s.bumpCountsVersion()
+	return nil
 }

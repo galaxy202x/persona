@@ -61,16 +61,25 @@ func ActivityWords(name string, input json.RawMessage) (line, words string) {
 	return clipActivity(s), words
 }
 
+// displayPathBase returns the final path segment for both POSIX and Windows paths.
+func displayPathBase(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if b := path.Base(strings.ReplaceAll(p, "\\", "/")); b != "." && b != "/" {
+		return b
+	}
+	return ""
+}
+
 // activityLine is Activity's line before it is clipped to activityLen.
 func activityLine(name string, input json.RawMessage) string {
 	var in map[string]any
 	_ = json.Unmarshal(input, &in)
 	str := func(k string) string { v, _ := in[k].(string); return strings.TrimSpace(v) }
 	base := func(k string) string {
-		if p := str(k); p != "" {
-			return path.Base(p)
-		}
-		return ""
+		return displayPathBase(str(k))
 	}
 	var s string
 	switch name {

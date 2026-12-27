@@ -94,6 +94,9 @@ func foldGroup(name string) string {
 		return "imessage"
 	case strings.HasPrefix(name, "kb_"):
 		return "knowledge"
+	case strings.HasPrefix(name, "repository") || strings.HasPrefix(name, "repositories_") ||
+		strings.HasPrefix(name, "todo_repository") || strings.HasPrefix(name, "todo_repositories"):
+		return "repositories"
 	case strings.HasPrefix(name, "personal_todo_") || strings.HasPrefix(name, "todo_") || name == "concern_report":
 		return "todo"
 	case strings.HasPrefix(name, "task_"):
@@ -103,14 +106,12 @@ func foldGroup(name string) string {
 	case strings.HasPrefix(name, "conversation"):
 		return "conversations"
 	case strings.HasPrefix(name, "schedule_") || strings.HasSuffix(name, "_followup") ||
-		name == "list_followups" || name == "cancel_followup":
+		name == "list_followups" || name == "cancel_followup" || name == "delete_routine":
 		return "schedule"
 	case strings.HasPrefix(name, "a2a_"):
 		return "a2a"
 	case strings.HasPrefix(name, "resource_"):
 		return "resources"
-	case strings.HasPrefix(name, "repository") || strings.HasPrefix(name, "todo_repository"):
-		return "repositories"
 	case strings.HasPrefix(name, "agent"):
 		return "agents"
 	case strings.HasPrefix(name, "dispatch_"):
@@ -148,7 +149,7 @@ func foldGroup(name string) string {
 		name == "propose_external_actions" || name == "ask_user" || name == "ask_user_withdraw" || name == "notify_user" || name == "ask_escalate" ||
 		name == "bot_group_reply" || name == "expand_event":
 		return "assistant"
-	case name == "search_knowledge" || name == "list_agents" || name == "send_to_agent" ||
+	case strings.HasPrefix(name, "voice_") || name == "search_knowledge" || name == "list_agents" || name == "send_to_agent" ||
 		name == "ask_persona" || name == "delegate_task":
 		return "voice"
 	default:
@@ -417,7 +418,7 @@ func foldSearchRoute(ctx context.Context, rawArgs json.RawMessage, alias bool) f
 	}
 	searched := st
 	if len(in.Names) > 0 || strings.TrimSpace(in.Query) != "" {
-		searched = withSearchableCore(st, snap.Tools)
+		searched = withSearchableCore(st, snap.direct())
 	}
 	result := renderFoldSearch(searched, in.Query, in.Names, in.Limit, compact)
 	stageSearch(ctx, result, snap.SOTA != nil)
@@ -695,7 +696,7 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 				inner+" is a discovery or dispatch meta-tool and cannot be invoked through persona_tool_call; call it directly.", true))}
 		}
 		if hasAdvertisedTool(snap.Tools, inner) {
-			return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.Tools, inner), via: assistantwire.MCPCallViaFold,
+			return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.direct(), inner), via: assistantwire.MCPCallViaFold,
 				compactSurface: snap.SOTA != nil}
 		}
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
@@ -704,7 +705,7 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 	if inner == "" {
 		searched := st
 		if strings.TrimSpace(env.Query) != "" {
-			searched = withSearchableCore(st, snap.Tools)
+			searched = withSearchableCore(st, snap.direct())
 		}
 		result := renderFoldSearch(searched, env.Query, nil, 0, true)
 		stageSearch(ctx, result, snap.SOTA != nil)
@@ -722,7 +723,7 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 			inner+" is a core tool advertised directly in tools/list; call "+inner+" directly instead of through persona_tool_call. "+
 				"Search results mark it \"direct\": true; a wrapper retry is refused again.", true))}
 	} else if st.core[inner] {
-		return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.Tools, inner), via: assistantwire.MCPCallViaFold,
+		return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.direct(), inner), via: assistantwire.MCPCallViaFold,
 			compactSurface: snap.SOTA != nil}
 	}
 	// ③ The inner name must be in this session's permitted folded set.

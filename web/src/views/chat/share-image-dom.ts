@@ -551,33 +551,149 @@ function buildSectionsFromDeletedRoot(
   return sections;
 }
 
-/** Rewrites SVG element IDs and internal url(#…)/href="#…" references inside a cloned subtree so they never collide
- *  with the offscreen staging tree (fixes <PersonaAvatar>, <SessionMark>, and Mermaid SVGs in live preview). */
+const SVG_URL_REF_RE = /url\(\s*(['"]?)#([^)\s'"]+)\1\s*\)/gi;
+const SVG_URL_PREFIX_RE = /^url\(\s*(['"]?)#([^)\s'"]+)\1\s*\)/i;
+const CSS_ID_IDENT_RE = /^[A-Za-z0-9_\-\u0080-\uFFFF]+/;
+const GROUP_AT_RULE_RE = /^@(?:media|supports|layer|container|scope|document|starting-style)\b/i;
+const SVG_IDREF_LIST_ATTRS = new Set(["aria-labelledby", "aria-describedby"]);
+
+function rewriteSvgUrls(val: string, map: ReadonlyMap<string, string>): string {
+  return val.replace(SVG_URL_REF_RE, (m, quote: string, id: string) => {
+    const next = map.get(id);
+    return next ? `url(${quote}#${next}${quote})` : m;
+  });
+}
+
+function rewriteSvgStyle(css: string, map: ReadonlyMap<string, string>): string {
+  let rewritten = "";
+  const blocks: ("group" | "decl")[] = [];
+  let prelude = "";
+  let i = 0;
+
+  while (i < css.length) {
+    const ch = css[i]!;
+    if (ch === "/" && css[i + 1] === "*") {
+      const end = css.indexOf("*/", i + 2);
+      const stop = end === -1 ? css.length : end + 2;
+      rewritten += css.slice(i, stop);
+      i = stop;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      let j = i + 1;
+      while (j < css.length) {
+        if (css[j] === "\\") j += 2;
+        else if (css[j] === ch) {
+          j += 1;
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      const lit = css.slice(i, j);
+      rewritten += lit;
+      if (blocks.length === 0 || blocks[blocks.length - 1] === "group") prelude += lit;
+      i = j;
+      continue;
+    }
+
+    const inDecl = blocks.length > 0 && blocks[blocks.length - 1] === "decl";
+    if (inDecl) {
+      if (ch === "u" || ch === "U") {
+        const m = SVG_URL_PREFIX_RE.exec(css.slice(i));
+        if (m) {
+          const quote = m[1] ?? "";
+          const next = map.get(m[2]!);
+          rewritten += next ? `url(${quote}#${next}${quote})` : m[0];
+          i += m[0].length;
+          continue;
+        }
+      }
+      if (ch === "{") {
+        blocks.push("decl");
+      } else if (ch === "}") {
+        blocks.pop();
+        prelude = "";
+      }
+      rewritten += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "#") {
+      const m = CSS_ID_IDENT_RE.exec(css.slice(i + 1));
+      if (m) {
+        const ident = m[0];
+        const next = map.get(ident);
+        const token = `#${next ?? ident}`;
+        rewritten += token;
+        prelude += token;
+        i += 1 + ident.length;
+        continue;
+      }
+    }
+    if (ch === "{") {
+      blocks.push(GROUP_AT_RULE_RE.test(prelude.trimStart()) ? "group" : "decl");
+      prelude = "";
+    } else if (ch === "}") {
+      if (blocks.length > 0) blocks.pop();
+      prelude = "";
+    } else if (ch === ";") {
+      prelude = "";
+    } else {
+      prelude += ch;
+    }
+    rewritten += ch;
+    i += 1;
+  }
+
+  return rewritten;
+}
+
+function isNestedSvg(svg: Element, root: HTMLElement): boolean {
+  for (let p = svg.parentElement; p && p !== root; p = p.parentElement) {
+    if (p.tagName.toLowerCase() === "svg") return true;
+  }
+  return false;
+}
+
+/** Rewrites SVG element IDs, internal url(#…)/href="#…"/aria IDREF references, and embedded <style> rules inside each
+ *  top-level cloned SVG subtree so they never collide with the offscreen staging tree (fixes <PersonaAvatar>,
+ *  <SessionMark>, and Mermaid SVGs in live preview). */
 function dedupeSvgIds(root: HTMLElement): void {
-  root.querySelectorAll("svg").forEach((svg, svgIdx) => {
+  let svgIdx = 0;
+  root.querySelectorAll("svg").forEach((svg) => {
+    if (isNestedSvg(svg, root)) return;
+    const suffix = `-pv${svgIdx++}`;
     const map = new Map<string, string>();
-    svg.querySelectorAll("[id]").forEach((el) => {
+    const idEls = svg.hasAttribute("id") ? [svg, ...Array.from(svg.querySelectorAll("[id]"))] : Array.from(svg.querySelectorAll("[id]"));
+    idEls.forEach((el) => {
       const oldId = el.getAttribute("id");
       if (!oldId) return;
-      const newId = `${oldId}-pv${svgIdx}`;
+      const newId = `${oldId}${suffix}`;
       map.set(oldId, newId);
       el.setAttribute("id", newId);
     });
     if (map.size === 0) return;
-    const rewrite = (val: string) => val.replace(/url\(\s*#([^)\s'"]+)\s*\)/g, (m, id: string) => {
-      const next = map.get(id);
-      return next ? `url(#${next})` : m;
-    });
     for (const el of [svg, ...Array.from(svg.querySelectorAll("*"))]) {
       for (const attr of Array.from(el.attributes)) {
         if ((attr.name === "href" || attr.name === "xlink:href") && attr.value.startsWith("#")) {
           const next = map.get(attr.value.slice(1));
           if (next) el.setAttribute(attr.name, `#${next}`);
-        } else if (attr.value.includes("url(#")) {
-          const next = rewrite(attr.value);
+        } else if (SVG_IDREF_LIST_ATTRS.has(attr.name)) {
+          const next = attr.value.replace(/\S+/g, (tok) => map.get(tok) ?? tok);
+          if (next !== attr.value) el.setAttribute(attr.name, next);
+        } else if (/url\(/i.test(attr.value)) {
+          const next = rewriteSvgUrls(attr.value, map);
           if (next !== attr.value) el.setAttribute(attr.name, next);
         }
       }
+    }
+    for (const styleEl of Array.from(svg.querySelectorAll("style"))) {
+      const text = styleEl.textContent;
+      if (!text) continue;
+      const next = rewriteSvgStyle(text, map);
+      if (next !== text) styleEl.textContent = next;
     }
   });
 }

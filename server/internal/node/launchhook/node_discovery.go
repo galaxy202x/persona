@@ -62,23 +62,54 @@ func FnmVersionsDirs(home string) []string {
 	return out
 }
 
+func versionedBinPaths(versionsDir string, rel ...string) []string {
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		return nil
+	}
+	type verPath struct {
+		ver  string
+		path string
+	}
+	var items []verPath
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		parts := make([]string, 0, 2+len(rel))
+		parts = append(parts, versionsDir, name)
+		parts = append(parts, rel...)
+		p := filepath.Join(parts...)
+		if _, err := os.Lstat(p); err == nil {
+			items = append(items, verPath{ver: name, path: p})
+		}
+	}
+	slices.SortFunc(items, func(a, b verPath) int {
+		return machineprobe.CompareVersionNames(b.ver, a.ver)
+	})
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.path
+	}
+	return out
+}
+
+// NvmBinPaths returns binaries installed under an nvm node versions directory, newest version first.
+func NvmBinPaths(versionsDir, bin string) []string {
+	return versionedBinPaths(versionsDir, "bin", bin)
+}
+
 // FnmNodePaths returns Node.js binaries installed by fnm, newest version first within each fnm directory.
 func FnmNodePaths(home string) []string {
-	relGlob := filepath.Join("*", "installation", "bin", "node")
+	rel := []string{"installation", "bin", "node"}
 	if runtime.GOOS == "windows" {
-		relGlob = filepath.Join("*", "installation", "node.exe")
+		rel = []string{"installation", "node.exe"}
 	}
 	var out []string
 	seen := map[string]bool{}
 	for _, dir := range FnmVersionsDirs(home) {
-		paths, _ := filepath.Glob(filepath.Join(dir, relGlob))
-		prefix := dir + string(filepath.Separator)
-		slices.SortFunc(paths, func(a, b string) int {
-			va, _, _ := strings.Cut(strings.TrimPrefix(a, prefix), string(filepath.Separator))
-			vb, _, _ := strings.Cut(strings.TrimPrefix(b, prefix), string(filepath.Separator))
-			return machineprobe.CompareVersionNames(vb, va)
-		})
-		for _, p := range paths {
+		for _, p := range versionedBinPaths(dir, rel...) {
 			if !seen[p] {
 				seen[p] = true
 				out = append(out, p)

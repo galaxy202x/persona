@@ -120,3 +120,11 @@ func DecorateAwaits(sess *proto.Session, asks AskTextProvider) {
 	}
 	sess.AwaitsReply = AwaitsReply(*sess)
 }
+
+// LateAnswer covers a completed turn whose working row was coalesced away,
+// or whose final transcript revision arrived after the first stopped row.
+func LateAnswer(row proto.Session, previous string, revision int64) bool {
+	return previous != "" && row.Assistant && !row.Starting && !row.IsDeleted() &&
+		(row.Status == proto.StatusDone || row.Status == proto.StatusIdle) &&
+		row.Rev > revision && row.LastText != "" && row.TurnError == ""
+}

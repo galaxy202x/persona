@@ -26,7 +26,10 @@ type sotaConnection struct {
 	mu       sync.Mutex
 	base     toolSnapshot
 	visible  toolSnapshot
-	binding  uint64 // first generation of this resolved session and surface mode
+	// pinned is the frozen document this connection advertises (opening_list.go); base stays the live catalog.
+	pinned       string
+	instructions string // what initialize answered
+	binding      uint64 // first generation of this resolved session and surface mode
 }
 
 func (s *sotaConnection) initializeBudget(name string, budget int) {
@@ -155,5 +158,11 @@ func (s *sotaConnection) accept(generation uint64, next toolSnapshot) (toolSnaps
 	}
 	s.base = next
 	s.visible = next
+	if s.pinned == "" && keepsOpeningList() {
+		s.pinned = next.openingList
+	}
+	if s.pinned != "" {
+		s.visible = next.pinnedTo(s.pinned)
+	}
 	return s.visible, nil
 }

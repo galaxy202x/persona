@@ -765,6 +765,12 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	}
 	now := s.scheduleNow()
 	run.At = cmp.Or(run.At, d.RunAt, d.StartedAt, w.At)
+	// The dispatch record names the state this run may replace. A record rebuilt here, or written before the claim
+	// existed, takes it from there, so the run can still save its state once this watch is gone (#42882).
+	if d.StateRunKey != "" && task.Repeat != RepeatOnce && !run.StateClaim.Bound {
+		run.StateClaim = runStateClaim{Bound: true, Base: d.StateRevision}
+		s.bindRunStateClaim(run.ID, run.StateClaim)
+	}
 	capAt := s.runWatchCapAt(run.At, now)
 	if !now.Before(capAt) || run.MachineID == "" || run.SessionID == "" {
 		if err := s.recordScheduledWatchUnknown(ctx, task, run, &dev); err != nil {
@@ -786,7 +792,8 @@ func (s *Component) recoverScheduledDispatchWatch(ctx context.Context, w Delayed
 	// notify_user recognize the surviving turn across a restart while task_plan still asks for approval.
 	s.noteRunRound(run.MachineID, run.SessionID, task.ID, "", run.ID, openedAt)
 	// Keep the run key as prompt/terminal identity even when an externally advanced revision makes its old draft
-	// ineligible. ToolScheduleStateSet still refuses the absent draft; FinishTaskState recognizes the advanced revision.
+	// ineligible. ToolScheduleStateSet finds no draft and refuses the run by its claim's revision; FinishTaskState
+	// recognizes the advanced revision.
 	task.StateRunKey = d.StateRunKey
 	if d.StateRunKey != "" && task.Repeat != RepeatOnce && task.StateNote.Rev() == d.StateRevision {
 		s.restoreTaskStateDraft(d.StateRunKey, task.ID, run.ID, capAt)

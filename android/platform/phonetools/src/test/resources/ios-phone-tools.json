@@ -737,7 +737,7 @@
   "source": "notifications"
  },
  "phone_photo_get": {
-  "description": "Get one photo as an image so you can look at it (read a screenshot, describe a photo, transcribe a whiteboard). Pass the id from phone_photos_recent. The image is JPEG, at most max_size pixels on the long edge (default 1280, max 2048), quality 0.7. Returns the image plus a short text description.",
+  "description": "Get one photo or a video's poster (first/representative) frame as a JPEG image so you can inspect it closely. Pass the id from phone_photos_recent. The image is JPEG, at most max_size pixels on the long edge (default 1280, max 2048), quality 0.7. Returns metadata JSON plus the image.",
   "properties": {
    "id": {
     "description": "Photos local identifier from phone_photos_recent.",
@@ -756,23 +756,56 @@
   "source": "photos"
  },
  "phone_photos_recent": {
-  "description": "List recent photos and videos, newest first. Each row has the Photos local identifier, creation date (ISO 8601), media type (image/video), pixel width and height, whether it is a screenshot, whether it is a favorite, duration in seconds for videos, and the latitude/longitude where the photo was taken when it is geotagged. Pass an id to phone_photo_get to actually see the image.",
+  "description": "List recent photos and videos, newest first, with optional pagination and filters. Supports limit (default 20, max 100), offset (>= 0), days, screenshots_only, album_id, media_type (image/video), favorites_only, from/to (ISO 8601), and include_size (adds file_bytes). Returns count, total_count, offset, has_more, optional next_offset, access, and assets. Pass ids to phone_photos_contact_sheet or phone_photo_get to inspect images.",
   "properties": {
+   "album_id": {
+    "description": "Filter to a specific PHAssetCollection localIdentifier from phone_photos_albums.",
+    "type": "string"
+   },
    "days": {
     "description": "Only assets from the last N days. Default: no limit.",
     "maximum": 3650,
     "minimum": 1,
     "type": "integer"
    },
+   "favorites_only": {
+    "description": "Only favorited assets. Default false.",
+    "type": "boolean"
+   },
+   "from": {
+    "description": "Earliest creation date inclusive, ISO 8601.",
+    "type": "string"
+   },
+   "include_size": {
+    "description": "Include estimated file_bytes from PHAssetResource. Default false.",
+    "type": "boolean"
+   },
    "limit": {
-    "description": "Maximum number of assets, default 20, max 100.",
+    "description": "Maximum number of assets per page, default 20, max 100.",
     "maximum": 100,
     "minimum": 1,
+    "type": "integer"
+   },
+   "media_type": {
+    "description": "Filter by media type: image or video.",
+    "enum": [
+     "image",
+     "video"
+    ],
+    "type": "string"
+   },
+   "offset": {
+    "description": "Pagination offset (>= 0), default 0.",
+    "minimum": 0,
     "type": "integer"
    },
    "screenshots_only": {
     "description": "Only screenshots. Default false.",
     "type": "boolean"
+   },
+   "to": {
+    "description": "Latest creation date inclusive, ISO 8601.",
+    "type": "string"
    }
   },
   "required": [],

@@ -210,10 +210,10 @@ describe("ChatView U7 timeline convergence", () => {
     const a1 = assistantText("a1", 2, "U7 old reply", "2026-12-20T10:00:02Z", 1);
     const u2 = userItem("u2", 3, "U7 kept question", "2026-12-20T10:00:05Z", 2);
     const oldCard = notice("f-old", sid, "2026-12-20T10:00:01.500Z", "U7 old card", {
-      after_item_id: "u1", causal_seq: 1, causal_epoch: 1,
+      after_item_id: "u1", causal_seq: 1, causal_epoch: 2,
     });
     const keptCard = notice("f-kept", sid, "2026-12-20T10:00:04Z", "U7 kept card", {
-      after_item_id: "u2", causal_seq: 2, causal_epoch: 1,
+      after_item_id: "u2", causal_seq: 2, causal_epoch: 2,
     });
     feedState.setFor(sid, [oldCard, keptCard]);
     transcriptState.reset({ items: [u1, a1, u2], hasMore: false, loading: false, firstRead: true });

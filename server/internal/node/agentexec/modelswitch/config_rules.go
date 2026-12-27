@@ -311,6 +311,8 @@ func DecodeAssistantModel(raw json.RawMessage, resolveRuntime func(launcher, run
 		SystemPrompt            *string                        `json:"system_prompt"`
 		ClaudeInteractive       bool                           `json:"claude_interactive"`
 		TUISubmitConfirm        *bool                          `json:"tui_submit_confirm"`
+		Categories              *[]string                      `json:"categories"`
+		CategoriesUnknown       bool                           `json:"categories_unknown"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return "", Execution{}, err
@@ -332,6 +334,7 @@ func DecodeAssistantModel(raw json.RawMessage, resolveRuntime func(launcher, run
 		InboxPermissionMode: res.InboxPermissionMode, DefaultPermissionMode: res.DefaultPermissionMode,
 		PermissionModeExplicit: res.PermissionModeExplicit, Interactive: res.ClaudeInteractive,
 		TUISubmitConfirm: res.TUISubmitConfirm,
+		Categories:       res.Categories, CategoriesUnknown: res.CategoriesUnknown,
 	}.WithSupervision(res.SupervisionInstructions).WithSupervisionRole(res.SupervisionRole).WithDirectLeader(res.DirectLeader).WithStyle(res.StyleInstructions).WithSessionProfile(res.SessionProfile).WithSystemPrompt(res.SystemPrompt)
 	return res.Launcher, exec, nil
 }

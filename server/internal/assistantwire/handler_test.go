@@ -74,3 +74,17 @@ func TestHandoffApproverScopeAndValidDevice(t *testing.T) {
 		})
 	}
 }
+
+func TestCutOffBareNotFound(t *testing.T) {
+	const warning = "⚠ NOT_FOUND (code 404): Requested entity was not found."
+	for _, s := range []string{warning, "\n" + warning + "\n"} {
+		if !CutOff(s) {
+			t.Errorf("missed terminal warning %q", s)
+		}
+	}
+	for _, s := range []string{"Log:\n" + warning, warning + "\nTry again.", "⚠ Low battery", "⚠ OK (code 200): Done."} {
+		if CutOff(s) {
+			t.Errorf("cut off prose %q", s)
+		}
+	}
+}

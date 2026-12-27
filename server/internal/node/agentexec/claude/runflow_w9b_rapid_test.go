@@ -264,6 +264,41 @@ func TestRunflowEditSettingJSONTable(t *testing.T) {
 			t.Fatalf("empty input: %v", raw)
 		}
 	})
+
+	t.Run("utf8 bom and whitespace-only files parse cleanly", func(t *testing.T) {
+		raw := edit(t, "\xef\xbb\xbf{\"hooks\":{\"Stop\":[]}}", "language", "en")
+		if string(raw["language"]) != `"en"` || len(raw["hooks"]) == 0 {
+			t.Fatalf("BOM edit = %v", raw)
+		}
+		for _, blank := range []string{"  \r\n\t ", "\xef\xbb\xbf", "\xef\xbb\xbf \n"} {
+			raw := edit(t, blank, "language", "en")
+			if string(raw["language"]) != `"en"` {
+				t.Fatalf("blank %q edit = %v", blank, raw)
+			}
+		}
+	})
+
+	t.Run("json null document edits and removes without nil-map panic", func(t *testing.T) {
+		for _, doc := range []string{"null", " null\n", "\xef\xbb\xbfnull"} {
+			raw := edit(t, doc, "language", "en")
+			if string(raw["language"]) != `"en"` {
+				t.Fatalf("null flat set (%q) = %v", doc, raw)
+			}
+			raw = edit(t, doc, "permissions.defaultMode", "plan")
+			var perms map[string]any
+			if err := json.Unmarshal(raw["permissions"], &perms); err != nil || perms["defaultMode"] != "plan" {
+				t.Fatalf("null dotted set (%q) = %v", doc, raw)
+			}
+			raw = edit(t, doc, "language", nil)
+			if raw == nil || len(raw) != 0 {
+				t.Fatalf("null flat remove (%q) = %v, want empty object", doc, raw)
+			}
+			raw = edit(t, doc, "permissions.defaultMode", nil)
+			if raw == nil || len(raw) != 0 {
+				t.Fatalf("null dotted remove (%q) = %v, want empty object", doc, raw)
+			}
+		}
+	})
 }
 
 func TestRunflowValidateSettingValueTable(t *testing.T) {
@@ -351,4 +386,62 @@ func jsonEqual(a, b any) bool {
 	ab, _ := json.Marshal(a)
 	bb, _ := json.Marshal(b)
 	return string(ab) == string(bb)
+}
+
+func TestRapidSettingsBOMWhitespaceAndNullInvariant(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		prefix := rapid.SampledFrom([]string{"", "\xef\xbb\xbf", "\xef\xbb\xbf \n", " \r\n\t"}).Draw(rt, "prefix")
+		body := rapid.SampledFrom([]string{"", "null", "{}", `{"hooks":{"Stop":[]}}`}).Draw(rt, "body")
+		suffix := rapid.SampledFrom([]string{"", "\n", "  \r\n"}).Draw(rt, "suffix")
+		doc := []byte(prefix + body + suffix)
+
+		views, err := SettingViews(doc, "")
+		if err != nil || len(views) == 0 {
+			rt.Fatalf("SettingViews(%q) = (%d views, %v)", doc, len(views), err)
+		}
+
+		key := rapid.SampledFrom([]string{"language", "awaySummaryEnabled", "permissions.defaultMode"}).Draw(rt, "key")
+		remove := rapid.Bool().Draw(rt, "remove")
+		var val any
+		if !remove {
+			switch key {
+			case "language":
+				val = rapid.SampledFrom([]string{"en", "ja"}).Draw(rt, "lang")
+			case "awaySummaryEnabled":
+				val = rapid.Bool().Draw(rt, "bool")
+			default:
+				val = rapid.SampledFrom([]string{"default", "plan", "auto"}).Draw(rt, "mode")
+			}
+		}
+
+		out, err := EditSettingJSON("/p/settings.json", doc, key, val)
+		if err != nil {
+			rt.Fatalf("EditSettingJSON(%q, %q, %v): %v", doc, key, val, err)
+		}
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(out, &raw); err != nil || raw == nil {
+			rt.Fatalf("EditSettingJSON output not a JSON object: %q (err=%v)", out, err)
+		}
+		if body == `{"hooks":{"Stop":[]}}` {
+			if _, ok := raw["hooks"]; !ok {
+				rt.Fatalf("unrelated hooks key lost in %s", out)
+			}
+		}
+		afterViews, err := SettingViews(out, "")
+		if err != nil {
+			rt.Fatalf("SettingViews(after): %v", err)
+		}
+		for _, v := range afterViews {
+			if v.Key() != key {
+				continue
+			}
+			if remove {
+				if v.Value() != nil {
+					rt.Fatalf("removed %s still has value %v", key, v.Value())
+				}
+			} else if !jsonEqual(v.Value(), val) {
+				rt.Fatalf("key %s = %v, want %v", key, v.Value(), val)
+			}
+		}
+	})
 }

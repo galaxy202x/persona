@@ -24,7 +24,7 @@ type ShortcutRequest struct {
 
 // Widget says whether r draws a widget (placement widget); Family is then which (small, medium, large,
 // accessory_circular, accessory_rectangular, accessory_inline): draw less for the small ones, nothing to tap.
-func (r *UIRequest) Widget() bool { return r.Placement == wire.PlacementWidget }
+func (r *UIRequest) Widget() bool { return r != nil && r.Placement == wire.PlacementWidget }
 
 // Family is the widget family r draws ("" when it is not a widget).
 func (r *UIRequest) Family() string {
@@ -80,7 +80,7 @@ func (s *server) shortcut(ctx context.Context, method string, raw json.RawMessag
 		return nil, &Error{Code: "invalid", Message: err.Error()}
 	}
 	run, ok := s.prog.Shortcuts[r.Contribution]
-	if !ok {
+	if !ok || run == nil {
 		return nil, NoContribution(r.Contribution)
 	}
 	if r.Values == nil {

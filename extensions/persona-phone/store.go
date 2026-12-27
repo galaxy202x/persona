@@ -4,16 +4,62 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	maxReceiptKeyLen  = 256
-	maxReceiptEntries = 512
+	// Covers maximum valid deviceID (128) + ":" + maximum request_id (128).
+	maxReceiptKeyLen      = 257
+	maxReceiptEntries     = 512
+	maxWriteReceiptsBytes = 2 << 20
 )
+
+var errFileTooLarge = errors.New("file exceeds maximum allowed size")
+
+// readBoundedRegularFile reads a local state file safely: it rejects symlinks,
+// directories, FIFOs, and device nodes before opening, re-verifies the opened
+// descriptor against the Lstat identity, and enforces a strict byte cap so an
+// oversized or special file can never cause OOM or block indefinitely.
+func readBoundedRegularFile(path string, maxBytes int64) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return nil, errors.New("refusing to read symlink state file")
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, errors.New("refusing to read non-regular state file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fstat, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fstat.Mode().IsRegular() || !os.SameFile(fi, fstat) {
+		return nil, errors.New("state file changed or is not a regular file")
+	}
+	if fstat.Size() > maxBytes {
+		return nil, errFileTooLarge
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxBytes {
+		return nil, errFileTooLarge
+	}
+	return data, nil
+}
 
 type writeReceipt struct {
 	Key       string    `json:"key"`
@@ -40,6 +86,7 @@ func newWriteStore(path string) *writeStore {
 }
 
 func openWriteStore(dir string) (*writeStore, error) {
+	dir = strings.TrimSpace(dir)
 	if dir == "" {
 		return newWriteStore(""), nil
 	}
@@ -47,18 +94,21 @@ func openWriteStore(dir string) (*writeStore, error) {
 		return nil, err
 	}
 	s := newWriteStore(filepath.Join(dir, "write-receipts.json"))
-	data, err := os.ReadFile(s.path)
+	data, err := readBoundedRegularFile(s.path, maxWriteReceiptsBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			return nil, errors.New("Persona Phone write receipts are invalid")
+		}
 		return nil, err
 	}
-	if len(data) > 2<<20 || json.Unmarshal(data, &s.entries) != nil || s.entries == nil {
+	if json.Unmarshal(data, &s.entries) != nil || s.entries == nil {
 		return nil, errors.New("Persona Phone write receipts are invalid")
 	}
 	for id, r := range s.entries {
-		if len(id) == 0 || len(id) > maxReceiptKeyLen || (r.Status != "pending" && r.Status != "done") {
+		if len(id) == 0 || len(id) > maxReceiptKeyLen || r.Key == "" || (r.Status != "pending" && r.Status != "done") {
 			return nil, errors.New("invalid Persona Phone write receipt")
 		}
 	}
@@ -66,9 +116,28 @@ func openWriteStore(dir string) (*writeStore, error) {
 }
 
 func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, error) {
+	if s == nil {
+		return "", errors.New("Persona Phone write store is unavailable")
+	}
+	if len(id) == 0 || len(id) > maxReceiptKeyLen {
+		return "", fmt.Errorf("%w: write receipt key must be nonempty and at most %d bytes", errInvalidArgument, maxReceiptKeyLen)
+	}
+	if key == "" {
+		return "", fmt.Errorf("%w: write receipt parameters key is required", errInvalidArgument)
+	}
+	if fn == nil {
+		return "", errors.New("Persona Phone write action callback is missing")
+	}
+
+	// Phase 1: check idempotency and persist pending receipt under lock, then
+	// release the lock before executing fn so unrelated write actions never
+	// block behind slow remote calls and duplicate retries fail fast.
 	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.entries == nil {
+		s.entries = map[string]writeReceipt{}
+	}
 	if old, ok := s.entries[id]; ok {
+		s.mu.Unlock()
 		if old.Key != key {
 			return "", errors.New("request_id was already used for different Persona Phone parameters")
 		}
@@ -78,24 +147,39 @@ func (s *writeStore) commit(id, key string, fn func() (string, error)) (string, 
 		return "", errors.New("the previous Persona Phone action has an unknown outcome; inspect task status before retrying")
 	}
 	if len(s.entries) >= maxReceiptEntries {
+		s.mu.Unlock()
 		return "", errors.New("Persona Phone write receipt history is full; preserve it before more actions")
 	}
-	s.entries[id] = writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
+	pending := writeReceipt{Key: key, Status: "pending", StartedAt: time.Now().UTC()}
+	s.entries[id] = pending
 	if err := s.write(); err != nil {
 		delete(s.entries, id)
+		s.mu.Unlock()
 		return "", err
 	}
+	s.mu.Unlock()
+
+	// Phase 2: execute the write action without holding the store mutex.
 	text, err := fn()
+
+	// Phase 3: reconcile receipt state and keep in-memory state consistent with
+	// what was durably persisted.
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err != nil {
 		if isDefiniteRefusal(err) {
 			delete(s.entries, id)
-			_ = s.write()
+			if werr := s.write(); werr != nil {
+				s.entries[id] = pending
+				return "", fmt.Errorf("Persona Phone action refused but receipt rollback failed: %w", err)
+			}
 			return "", err
 		}
 		return "", fmt.Errorf("Persona Phone action outcome is unknown; inspect task status before retrying: %w", err)
 	}
-	s.entries[id] = writeReceipt{Key: key, Status: "done", StartedAt: time.Now().UTC(), Text: text}
+	s.entries[id] = writeReceipt{Key: key, Status: "done", StartedAt: pending.StartedAt, Text: text}
 	if err := s.write(); err != nil {
+		s.entries[id] = pending
 		return "", fmt.Errorf("the Persona Phone action may have completed; inspect task status before retrying: %w", err)
 	}
 	return text, nil

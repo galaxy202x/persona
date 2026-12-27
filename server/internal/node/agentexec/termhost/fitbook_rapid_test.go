@@ -143,3 +143,25 @@ func TestFitBookPersistReload(t *testing.T) {
 		t.Fatalf("reloaded record should be Still (unheld)")
 	}
 }
+
+func TestFitBookLeftIsSortedByPane(t *testing.T) {
+	b := &FitBook{}
+	panes := []string{"pane:e", "pane:b", "pane:d", "pane:a", "pane:c"}
+	for i, p := range panes {
+		id := string(rune('0' + i))
+		_ = b.Keep(fitRecord{ID: id, Pane: p, Kind: "orca"})
+		b.Orphan(id)
+	}
+	want := []string{"pane:a", "pane:b", "pane:c", "pane:d", "pane:e"}
+	for range 20 {
+		left := b.Left()
+		if len(left) != len(want) {
+			t.Fatalf("len(Left) = %d, want %d", len(left), len(want))
+		}
+		for i, w := range want {
+			if left[i].Pane != w {
+				t.Fatalf("Left[%d].Pane = %q, want %q (all=%+v)", i, left[i].Pane, w, left)
+			}
+		}
+	}
+}

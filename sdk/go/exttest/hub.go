@@ -2,12 +2,15 @@ package exttest
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +21,12 @@ import (
 
 // sentTargetKeys is the most keys of a sent.record target the hub keeps.
 const sentTargetKeys = 20
+
+const (
+	managedSecretMost    = 16 << 10
+	storageKeyMost       = 128
+	recordCollectionMost = 64
+)
 
 // hub is the hub's side of the protocol, enough to check a program: it calls, and answers the program's calls to
 // the hub as the real one would: it refuses what the manifest does not let the program ask (refuses), keeps a
@@ -139,6 +148,9 @@ func (h *hub) result(method string, params json.RawMessage) (any, error) {
 		if ns == ext.ConnectorNamespace || ns == ext.ChannelNamespace || ns == "kb" {
 			return nil, ext.UnknownMethod(method)
 		}
+		if err := refuses(m, config, method, params); err != nil {
+			return nil, err
+		}
 		if f != nil {
 			return f(params)
 		}
@@ -175,6 +187,8 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 		h.mu.Lock()
 		h.received = append(h.received, p)
 		h.mu.Unlock()
+	case ext.ChannelNamespace + ".press": // nothing asked here: a test answers it with Host.Answer
+		return wire.ChannelPressResult{Status: wire.ChannelPressStatusOver, Text: "exttest: no question here"}, nil
 	case ext.SentNamespace + ".record":
 		var p wire.ConnectorSentRecordParams
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -218,6 +232,10 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 		h.mu.Lock()
 		delete(h.secrets, c)
 		h.mu.Unlock()
+	case "style.current": // empty revision-0 set before any save; a test overrides with Host.Answer
+		return defaultStyleCurrent(params)
+	case "style.resolve": // no-card resolution for the empty revision-0 set; a test overrides with Host.Answer
+		return defaultStyleResolve(params)
 	}
 	switch {
 	case method == "review.run":
@@ -234,11 +252,114 @@ func (h *hub) answerOf(f func(json.RawMessage) (any, error), method string, para
 	return struct{}{}, nil
 }
 
-// refuses is the real hub's refusal of a program's call, or nil: a connector or channel the extension does not
-// contribute (no_contribution), a knowledge-base call, an assistant.event or a gh token without the permission granted
-// (permission_denied, data {scope}), a sent.record for a connector that does not declare sends_as_user
-// (permission_denied) or with a target that is not an object or no text (invalid_params), the knowledge base's connector calls of a connector without archive
-// (no_capability).
+func decodeStrictStyleParams(method string, params json.RawMessage, out any) error {
+	raw := bytes.TrimSpace(params)
+	if len(raw) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(out); err != nil {
+		return &ext.Error{Code: "invalid_params", Message: method + ": " + err.Error()}
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return &ext.Error{Code: "invalid_params", Message: method + ": params hold more than one value"}
+	}
+	return nil
+}
+
+func defaultStyleCurrent(params json.RawMessage) (any, error) {
+	var q wire.StyleCurrentQuery
+	if err := decodeStrictStyleParams("style.current", params, &q); err != nil {
+		return nil, err
+	}
+	if q.Revision < 0 {
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "revision must not be negative"}
+	}
+	if q.Revision > 0 {
+		return nil, &ext.Error{
+			Code:    wire.StyleErrorCodeNotFound,
+			Message: fmt.Sprintf("exttest: no tone card revision %d (answer style.current with Host.Answer)", q.Revision),
+		}
+	}
+	return wire.StyleSet{
+		Revision: 0,
+		Cards:    []wire.StyleCard{},
+		Bindings: []wire.StyleBinding{},
+	}, nil
+}
+
+func defaultStyleResolve(params json.RawMessage) (any, error) {
+	var p wire.StylePlace
+	if err := decodeStrictStyleParams("style.resolve", params, &p); err != nil {
+		return nil, err
+	}
+	switch {
+	case !p.Surface.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown surface " + strconv.Quote(string(p.Surface))}
+	case p.Audience != "" && !p.Audience.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown audience " + strconv.Quote(string(p.Audience))}
+	case p.Setting != "" && !p.Setting.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown setting " + strconv.Quote(string(p.Setting))}
+	case p.Lang != "" && !p.Lang.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown lang " + strconv.Quote(string(p.Lang))}
+	case p.Signals != nil && p.Signals.Chat != "" && !p.Signals.Chat.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown chat " + strconv.Quote(string(p.Signals.Chat))}
+	case p.Signals != nil && p.Signals.Reach != "" && !p.Signals.Reach.Valid():
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "unknown reach " + strconv.Quote(string(p.Signals.Reach))}
+	case p.Signals != nil && ((p.Signals.Members != nil && *p.Signals.Members < 0) || (p.Signals.OwnerDays != nil && *p.Signals.OwnerDays < 0)):
+		return nil, &ext.Error{Code: wire.StyleErrorCodeToneInvalid, Message: "members and owner_days must be zero or more"}
+	}
+	speaker := wire.StyleSpeakerPersonaToOwner
+	switch p.Surface {
+	case wire.StyleSurfaceInboxDraft, wire.StyleSurfaceToneAdapt, wire.StyleSurfaceChannelReply:
+		speaker = wire.StyleSpeakerAsOwner
+	}
+	var setting wire.StyleSetting
+	switch p.Audience {
+	case wire.StyleAudienceOwner, wire.StyleAudienceAgent:
+	case wire.StyleAudienceContact, wire.StyleAudienceGroup:
+		if p.Setting != "" {
+			setting = p.Setting
+		} else {
+			setting = deriveStyleSetting(p.Signals)
+		}
+	default:
+		setting = p.Setting
+	}
+	return wire.StyleResolution{
+		Revision: 0,
+		Surface:  string(p.Surface),
+		Speaker:  string(speaker),
+		Audience: p.Audience,
+		Setting:  setting,
+		Level:    wire.StyleLevelNone,
+	}, nil
+}
+
+func deriveStyleSetting(sig *wire.StyleSignals) wire.StyleSetting {
+	if sig == nil ||
+		sig.Chat == wire.StyleChatShapeAnnouncement ||
+		sig.Chat == wire.StyleChatShapeBroadcast ||
+		sig.Reach != wire.StyleReachInternal ||
+		sig.Chat == "" {
+		return wire.StyleSettingPublicProfessional
+	}
+	if (sig.Chat == wire.StyleChatShapeGroup || sig.Chat == wire.StyleChatShapeTopic) &&
+		(sig.Members == nil || *sig.Members < 0 || *sig.Members > 10) {
+		return wire.StyleSettingLargeGroup
+	}
+	if sig.OwnerDays != nil && *sig.OwnerDays >= 3 && *sig.OwnerDays <= 30 {
+		return wire.StyleSettingFamiliar
+	}
+	return wire.StyleSettingLargeGroup
+}
+
+// refuses is the real hub's default-deny refusal of a program's call, or nil: undeclared hub scopes (named-only or
+// legacy full-hub according to the host's InEveryScope rules), undeclared managed secrets or storage keys/collections/
+// queues/blobs, missing launcher_keys/usage_gateways/gh_login flags, missing node or host_integrations declarations,
+// another extension's connector or channel (no_contribution), missing connector capabilities (no_capability), or
+// malformed scope-bearing parameters (invalid_params / unsupported).
 func refuses(m *wire.Manifest, config json.RawMessage, method string, params json.RawMessage) error {
 	if m == nil {
 		return nil
@@ -252,22 +373,106 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 	if m.Contributes != nil {
 		connectors, channels = m.Contributes.Connectors, m.Contributes.Channel
 	}
+	// hub_api is the legacy full grant only when no explicit permissions.hub scopes are declared (the hub's FullHub).
+	fullHub := perms.HubAPI && len(perms.Hub) == 0
+	hasScope := func(scope string, legacyAllowed bool) bool {
+		return (legacyAllowed && fullHub) || slices.Contains(perms.Hub, scope)
+	}
 	denied := func(scope string) error {
 		data, _ := json.Marshal(map[string]string{"scope": scope})
 		return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires " + scope, Data: data}
 	}
 	c := ext.Contribution(params)
 	switch ns, rest, _ := strings.Cut(method, "."); ns {
+	case "secrets":
+		switch rest {
+		case "get", "put", "delete", "list":
+			if perms.Secrets == nil || len(perms.Secrets.Keys) == 0 {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires permissions.secrets"}
+			}
+			var input wire.SecretsPutParams
+			if json.Unmarshal(params, &input) != nil || (rest == "put" && len(input.Value) > managedSecretMost) {
+				return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+			}
+			if rest != "list" && !secretsAllows(perms.Secrets, input.Key) {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": key is not declared in permissions.secrets"}
+			}
+		}
+	case "storage":
+		return refusesStorage(perms.Storage, method, rest, params)
+	case "browser":
+		if (rest == "machines" || rest == "run") && !hasScope("browser.run", false) {
+			return denied("browser.run")
+		}
+	case "appointments":
+		var scope string
+		switch rest {
+		case "availability":
+			scope = "appointments.read"
+		case "book", "cancel", "finish":
+			scope = "appointments.manage"
+		case "ring", "status":
+			scope = "appointments.call"
+		}
+		if scope != "" && !hasScope(scope, false) {
+			return denied(scope)
+		}
+	case "device":
+		if rest == "relay.devices" || rest == "relay.call" || rest == "relay.cancel" {
+			var target struct {
+				Channel string `json:"channel"`
+			}
+			if len(bytes.TrimSpace(params)) == 0 {
+				return &ext.Error{Code: "invalid_params", Message: method + ": params must be a JSON object with channel"}
+			}
+			if err := json.Unmarshal(params, &target); err != nil {
+				return &ext.Error{Code: "invalid_params", Message: method + ": " + err.Error()}
+			}
+			if !validExtensionID(target.Channel) {
+				return &ext.Error{Code: "invalid_params", Message: method + ": invalid channel"}
+			}
+			scope := "device.relay:" + target.Channel
+			if !hasScope(scope, false) {
+				return denied(scope)
+			}
+		}
+	case "model":
+		if rest == "complete" && !hasScope("models", false) {
+			return denied("models")
+		}
+	case "style":
+		switch rest {
+		case "resolve":
+			if !hasScope("style.read", true) {
+				return denied("style.read")
+			}
+		case "current":
+			if !hasScope("style.read", false) {
+				return denied("style.read")
+			}
+		case "propose", "proposal":
+			if !hasScope("style.write", false) {
+				return denied("style.write")
+			}
+		}
+	case "transcription":
+		switch rest {
+		case "start", "audio", "finish", "cancel":
+			if !hasScope("transcription", false) {
+				return denied("transcription")
+			}
+		}
 	case "review":
 		var request wire.ReviewRunParams
 		if rest != "run" || len(params) > 64<<10 || wire.ValidateParams(method, params) != nil || json.Unmarshal(params, &request) != nil || len(request.Instructions) > 8192 || strings.TrimSpace(request.Instructions) == "" {
 			return &ext.Error{Code: "invalid_params", Message: "invalid review request"}
 		}
-		if !slices.Contains(perms.Hub, "review.run") {
+		if !hasScope("review.run", false) {
 			return denied("review.run")
 		}
 	case "machines":
-		if rest == "usage_snapshot" {
+		switch rest {
+		case "usage_snapshot":
 			var request wire.MachineUsageParams
 			if len(params) > 256 || wire.ValidateParams(method, params) != nil || json.Unmarshal(params, &request) != nil {
 				return &ext.Error{Code: "invalid_params", Message: "invalid machine usage request"}
@@ -275,8 +480,20 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 			var settings struct {
 				Machine wire.UsageMachineID `json:"usage_machine"`
 			}
-			if !slices.Contains(perms.Hub, "machines.usage.read") || json.Unmarshal(config, &settings) != nil || settings.Machine != request.MachineID {
+			if !hasScope("machines.usage.read", false) || json.Unmarshal(config, &settings) != nil || settings.Machine != request.MachineID {
 				return denied("machines.usage.read")
+			}
+		case "pair_link":
+			if !hasScope("machines.pair", false) {
+				return denied("machines.pair")
+			}
+		case "status":
+			if !hasScope("machines.read", true) && !hasScope("machines.pair", false) {
+				return denied("machines.read")
+			}
+		case "exec":
+			if !hasScope("machines.exec", false) {
+				return denied("machines.exec")
 			}
 		}
 	case "activity":
@@ -284,29 +501,83 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 		if rest != "read" || json.Unmarshal(params, &request) != nil || !request.Selector.Valid() {
 			return &ext.Error{Code: "invalid_params", Message: "invalid activity request"}
 		}
-		if scope := "activity.read:" + string(request.Selector); !slices.Contains(perms.Hub, scope) {
+		if scope := "activity.read:" + string(request.Selector); !hasScope(scope, false) {
 			return denied(scope)
 		}
 	case "kb":
-		scope := "kb.read"
-		namedOnly := false
 		switch rest {
-		case "update", "put_recording", "put_doc":
-			scope = "kb.write"
-		case "put_speaker_turns", "read_recording_audio", "ack_recording_audio", "regenerate_recap":
-			// These scopes have the same name as their RPC and are never implied by the legacy grant.
-			scope, namedOnly = method, true
-		}
-		// hub_api is the legacy full grant only without scopes (the hub's FullHub); named-only scopes still need
-		// their exact permission.
-		legacyFull := perms.HubAPI && len(perms.Hub) == 0 && !namedOnly
-		if !legacyFull && !slices.Contains(perms.Hub, scope) {
-			return denied(scope)
+		case "import_checkpoint":
+			if !hasScope("kb.import_status", false) {
+				return denied("kb.import_status")
+			}
+		case "sent_markers":
+			if !hasScope("kb.import_status", false) {
+				return denied("kb.import_status")
+			}
+			if !hasScope("sent.read", false) {
+				return denied("sent.read")
+			}
+		default:
+			scope := "kb.read"
+			legacyAllowed := true
+			switch rest {
+			case "update", "put_recording", "put_doc":
+				scope = "kb.write"
+			case "put_speaker_turns", "read_recording_audio", "ack_recording_audio", "regenerate_recap":
+				// These scopes have the same name as their RPC and are never implied by the legacy grant.
+				scope, legacyAllowed = method, false
+			}
+			if !hasScope(scope, legacyAllowed) {
+				return denied(scope)
+			}
 		}
 	case "assistant":
-		// assistant.event needs assistant.events (the hub's grant check; hub_api is the legacy full grant only without scopes).
-		if rest == "event" && !(perms.HubAPI && len(perms.Hub) == 0) && !slices.Contains(perms.Hub, "assistant.events") {
-			return denied("assistant.events")
+		switch rest {
+		case "conversations", "messages", "session_places":
+			if !hasScope("assistant.read", true) {
+				return denied("assistant.read")
+			}
+		case "memory":
+			if !hasScope("assistant.memory.read", true) {
+				return denied("assistant.memory.read")
+			}
+		case "entries.list", "rulebooks.list", "memory_deliveries.list":
+			if !hasScope("assistant.entries.read", true) {
+				return denied("assistant.entries.read")
+			}
+		case "entries.write", "entries.withdraw":
+			if !hasScope("assistant.entries.write", false) {
+				return denied("assistant.entries.write")
+			}
+		case "event":
+			if !hasScope("assistant.events", true) {
+				return denied("assistant.events")
+			}
+		}
+	case "gateway":
+		if (rest == "launchers" || rest == "open") && !perms.LauncherKeys {
+			return denied("launcher_keys")
+		}
+	case "usage":
+		if rest == "gateway_accounts" && !perms.UsageGateways {
+			return denied("usage_gateways")
+		}
+	case "cli":
+		if rest == "call" && len(m.HostIntegrations) != 1 {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: "host CLI: no declared integration"}
+		}
+	case "nodes":
+		if rest == "call" {
+			var p struct {
+				Machine string `json:"machine"`
+				Method  string `json:"method"`
+			}
+			if json.Unmarshal(params, &p) != nil || p.Machine == "" || p.Method == "" {
+				return &ext.Error{Code: wire.ErrorCodeUnsupported, Message: "nodes.call: machine and method"}
+			}
+			if m.Node == nil {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: "nodes.call: the plugin has no program on computers"}
+			}
 		}
 	case ext.SentNamespace:
 		// Only a connector of its own that declares sends_as_user (the hub's registry check), with a target that is an
@@ -339,12 +610,188 @@ func refuses(m *wire.Manifest, config json.RawMessage, method string, params jso
 		switch {
 		case rest == "credentials.gh_token" && !perms.GhLogin:
 			return denied("gh_login")
+		case rest == "items.put" && !slices.Contains(connectors[i].Capabilities, wire.ConnectorCapabilityItems):
+			return &ext.Error{Code: wire.ErrorCodeNoCapability, Message: c + " does not declare items"}
 		case (strings.HasPrefix(rest, "posts.") || rest == "archive.chats") &&
 			!slices.Contains(connectors[i].Capabilities, wire.ConnectorCapabilityArchive):
 			return &ext.Error{Code: wire.ErrorCodeNoCapability, Message: c + " does not declare an archive"}
 		}
 	}
 	return nil
+}
+
+func refusesStorage(grant *wire.StoragePermission, method, rest string, params json.RawMessage) error {
+	switch rest {
+	case "request", "get", "list", "transaction",
+		"queue.list", "queue.enqueue", "queue.claim", "queue.renew", "queue.ack", "queue.forget", "queue.retry",
+		"blob.create", "blob.write", "blob.finish", "blob.delete", "blob.read",
+		"records.get", "records.scan", "records.commit":
+	default:
+		return nil
+	}
+	if grant == nil {
+		return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires permissions.storage"}
+	}
+	switch rest {
+	case "request", "list":
+		return nil
+	case "get":
+		var in wire.StorageKeyParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		if !storageAllowsKey(grant, in.Key) {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": key is not declared in permissions.storage"}
+		}
+	case "transaction":
+		var in wire.StorageTransactionParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		for _, op := range in.Operations {
+			if !storageAllowsKey(grant, op.Key) {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": key is not declared in permissions.storage"}
+			}
+			if (op.Kind == "enqueue" || op.Kind == "ack") && !grant.Queues {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires permissions.storage.queues"}
+			}
+		}
+	case "queue.list", "queue.enqueue", "queue.claim", "queue.renew", "queue.ack", "queue.forget", "queue.retry":
+		if !grant.Queues {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires permissions.storage.queues"}
+		}
+		var in wire.StorageKeyParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		if !storageAllowsKey(grant, in.Key) {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": key is not declared in permissions.storage"}
+		}
+	case "blob.create", "blob.write", "blob.finish", "blob.delete", "blob.read":
+		if !grant.Blobs {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": requires permissions.storage.blobs"}
+		}
+		var in wire.StorageKeyParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		if !storageAllowsKey(grant, in.Key) {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": key is not declared in permissions.storage"}
+		}
+	case "records.get":
+		var in wire.RecordsGetParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		if !storageAllowsRecord(grant, in.Collection) {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": collection is not declared in permissions.storage.records"}
+		}
+	case "records.scan":
+		var in wire.RecordsScanParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		if !storageAllowsRecord(grant, in.Collection) {
+			return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": collection is not declared in permissions.storage.records"}
+		}
+	case "records.commit":
+		var in wire.RecordsCommitParams
+		if json.Unmarshal(params, &in) != nil {
+			return &ext.Error{Code: "invalid_params", Message: method + ": invalid params"}
+		}
+		for _, op := range in.Ops {
+			if !storageAllowsRecord(grant, op.Collection) {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": collection is not declared in permissions.storage.records"}
+			}
+		}
+		for _, guard := range in.Guards {
+			if !storageAllowsRecord(grant, guard.Collection) {
+				return &ext.Error{Code: wire.ErrorCodePermissionDenied, Message: method + ": collection is not declared in permissions.storage.records"}
+			}
+		}
+	}
+	return nil
+}
+
+func validExtensionID(id string) bool {
+	if len(id) < 1 || len(id) > 32 {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		c := id[i]
+		isAlphaNum := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+		if i == 0 && !isAlphaNum {
+			return false
+		}
+		if !isAlphaNum && c != '_' && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validStorageKey(key string) bool {
+	if key == "" || len(key) > storageKeyMost || strings.HasPrefix(key, "/") || strings.HasSuffix(key, "/") {
+		return false
+	}
+	for _, part := range strings.Split(key, "/") {
+		if part == "" || part == "." || part == ".." {
+			return false
+		}
+	}
+	for _, c := range key {
+		if (c < 'a' || c > 'z') && (c < 'A' || c > 'Z') && (c < '0' || c > '9') && c != '-' && c != '_' && c != '.' && c != '/' {
+			return false
+		}
+	}
+	return true
+}
+
+func storagePrefix(pattern string) (string, bool) {
+	prefix, ok := strings.CutSuffix(pattern, "*")
+	if !ok || prefix == "" || len(pattern) > storageKeyMost || strings.Contains(prefix, "*") {
+		return "", false
+	}
+	if !validStorageKey(strings.TrimSuffix(prefix, "/")) {
+		return "", false
+	}
+	return prefix, true
+}
+
+func secretsAllows(grant *wire.SecretsPermission, key string) bool {
+	return grant != nil && validStorageKey(key) && slices.Contains(grant.Keys, key)
+}
+
+func storageAllowsKey(grant *wire.StoragePermission, key string) bool {
+	if grant == nil || !validStorageKey(key) {
+		return false
+	}
+	if slices.Contains(grant.Keys, key) {
+		return true
+	}
+	for _, pattern := range grant.Patterns {
+		if prefix, ok := storagePrefix(pattern); ok && strings.HasPrefix(key, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func validRecordCollection(s string) bool {
+	if len(s) < 1 || len(s) > recordCollectionMost || !(s[0] >= 'a' && s[0] <= 'z') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		ch := s[i]
+		if (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '.' && ch != '_' && ch != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func storageAllowsRecord(grant *wire.StoragePermission, collection string) bool {
+	return grant != nil && validRecordCollection(collection) && slices.Contains(grant.Records, collection)
 }
 
 // holds notes a message that does not hold to its schema.

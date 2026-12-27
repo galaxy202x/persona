@@ -89,8 +89,10 @@ internal object PhoneToolCatalog {
         put("type", "string"); put("description", description)
         if (values.isNotEmpty()) put("enum", JsonArray(values.map(::JsonPrimitive)))
     }
-    private fun integer(description: String, min: Int, max: Int) = buildJsonObject {
-        put("type", "integer"); put("description", description); put("minimum", min); put("maximum", max)
+    private fun integer(description: String, min: Int? = null, max: Int? = null) = buildJsonObject {
+        put("type", "integer"); put("description", description)
+        min?.let { put("minimum", it) }
+        max?.let { put("maximum", it) }
     }
     private fun number(description: String) = buildJsonObject { put("type", "number"); put("description", description) }
     private fun boolean(description: String) = buildJsonObject { put("type", "boolean"); put("description", description) }
@@ -319,19 +321,27 @@ internal object PhoneToolCatalog {
                 "types" to array("Type names from phone_health_types, or [\"all\"].", string("One type name.")),
             ), listOf("types")),
         tool("phone_photos_recent",
-            "List recent photos and videos, newest first. Each row has the Photos local identifier, creation date (ISO " +
-                "8601), media type (image/video), pixel width and height, whether it is a screenshot, whether it is a " +
-                "favorite, duration in seconds for videos, and the latitude/longitude where the photo was taken when it is " +
-                "geotagged. Pass an id to phone_photo_get to actually see the image.",
+            "List recent photos and videos, newest first, with optional pagination and filters. Supports limit (default 20, " +
+                "max 100), offset (>= 0), days, screenshots_only, album_id, media_type (image/video), favorites_only, " +
+                "from/to (ISO 8601), and include_size (adds file_bytes). Returns count, total_count, offset, has_more, " +
+                "optional next_offset, access, and assets. Pass ids to phone_photos_contact_sheet or phone_photo_get to " +
+                "inspect images.",
             PhoneSource.Photos, mapOf(
-                "limit" to integer("Maximum number of assets, default 20, max 100.", 1, 100),
+                "limit" to integer("Maximum number of assets per page, default 20, max 100.", 1, 100),
+                "offset" to integer("Pagination offset (>= 0), default 0.", min = 0),
                 "days" to integer("Only assets from the last N days. Default: no limit.", 1, 3650),
                 "screenshots_only" to boolean("Only screenshots. Default false."),
+                "album_id" to string("Filter to a specific PHAssetCollection localIdentifier from phone_photos_albums."),
+                "media_type" to string("Filter by media type: image or video.", listOf("image", "video")),
+                "favorites_only" to boolean("Only favorited assets. Default false."),
+                "from" to string("Earliest creation date inclusive, ISO 8601."),
+                "to" to string("Latest creation date inclusive, ISO 8601."),
+                "include_size" to boolean("Include estimated file_bytes from PHAssetResource. Default false."),
             )),
         tool("phone_photo_get",
-            "Get one photo as an image so you can look at it (read a screenshot, describe a photo, transcribe a " +
-                "whiteboard). Pass the id from phone_photos_recent. The image is JPEG, at most max_size pixels on the long " +
-                "edge (default 1280, max 2048), quality 0.7. Returns the image plus a short text description.",
+            "Get one photo or a video's poster (first/representative) frame as a JPEG image so you can inspect it closely. " +
+                "Pass the id from phone_photos_recent. The image is JPEG, at most max_size pixels on the long edge " +
+                "(default 1280, max 2048), quality 0.7. Returns metadata JSON plus the image.",
             PhoneSource.Photos, mapOf(
                 "id" to string("Photos local identifier from phone_photos_recent."),
                 "max_size" to integer("Longest edge in pixels, default 1280, max 2048.", 256, 2048),

@@ -16,9 +16,7 @@ import (
 // A worker can hold the fallback that answered. Main and supervisor conversations keep their configured model (#12169).
 func TestAssistantStaysOnTheFallbackThatAnswered(t *testing.T) {
 	f := cliTestBash(t) // without zsh it would skip, which is how its counts went stale
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+claudeLikeCLI), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, claudeLikeCLI)
 	configured := modelExecution{Model: "primary-model", Fingerprint: "fp-main"}
 	cwd := t.TempDir()
 	id, err := f.n.assistantSend(context.Background(), "", cwd, "claude", "original request", nil, "", "", configured)

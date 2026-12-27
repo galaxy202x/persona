@@ -133,12 +133,12 @@ func (r *snapshotReader) read(ctx context.Context, session string, work bool) (c
 		if err != nil {
 			return conversation{}, err
 		}
+		if err := end.validate(0); err != nil {
+			return conversation{}, err
+		}
 		head := sources[id].head
 		if changed(head, end) {
 			return conversation{}, errChanged
-		}
-		if err := end.validate(0); err != nil {
-			return conversation{}, err
 		}
 	}
 	final, err := r.session(ctx, session)

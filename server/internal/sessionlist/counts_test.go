@@ -213,3 +213,51 @@ func TestWaitingAndExcludedOrigin(t *testing.T) {
 		}
 	}
 }
+
+func TestCountMatchingStateWithBotHomesOnDeltaCursorMatchesFrozenCounts(t *testing.T) {
+	var index Index
+	held := testItem("held", 1)
+	held.State = "needs_you"
+	held.Fold = &Fold{BotHome: true}
+	other1 := testItem("other-1", 2)
+	other2 := testItem("other-2", 3)
+	index.Replace("demo", []Item{held, other1, other2})
+	baseline := index.Revision()
+
+	// Mutate only other-1 and other-2 so held is unchanged and absent from the delta events.
+	other1.Full = testPayload{ID: other1.ID, Title: "updated-1"}
+	other2.Full = testPayload{ID: other2.ID, Title: "updated-2"}
+	index.Replace("demo", []Item{held, other1, other2})
+
+	page := mustQuery(t, &index, Options{Since: baseline, Limit: 1})
+	if !page.HasMore || page.NextCursor == "" {
+		t.Fatalf("expected multi-page delta cursor, got %+v", page)
+	}
+
+	// Mutate held after the snapshot is taken; the cursor view must remain frozen at snapshot revision.
+	heldAfter := held
+	heldAfter.State = "idle"
+	heldAfter.Full = testPayload{ID: held.ID, Title: "resolved-later"}
+	index.Replace("demo", []Item{heldAfter, other1, other2})
+
+	cursorOpts := Options{Since: baseline, Cursor: page.NextCursor}
+	counts, err := index.Counts(cursorOpts)
+	if err != nil {
+		t.Fatalf("Counts on delta cursor: %v", err)
+	}
+	if counts.State["needs_you"] != 1 || counts.BotHomes == nil || counts.BotHomes.State["needs_you"] != 1 {
+		t.Fatalf("unexpected frozen counts: %+v", counts)
+	}
+	total, botHomes, err := index.CountMatchingStateWithBotHomes(cursorOpts, "needs_you", []string{"held"})
+	if err != nil {
+		t.Fatalf("CountMatchingStateWithBotHomes on delta cursor: %v", err)
+	}
+	if total != 1 || botHomes != 1 {
+		t.Fatalf("delta cursor CountMatchingStateWithBotHomes = (%d, %d), want (1, 1)", total, botHomes)
+	}
+
+	// Non-cursor calls with invalid Since must reject consistently with Counts.
+	if _, _, err := index.CountMatchingStateWithBotHomes(Options{Since: "not-a-revision"}, "needs_you", []string{"held"}); err == nil {
+		t.Fatal("expected invalid Since to fail on CountMatchingStateWithBotHomes")
+	}
+}

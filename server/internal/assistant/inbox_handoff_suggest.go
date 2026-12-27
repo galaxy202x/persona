@@ -125,7 +125,7 @@ func (s *Service) deviceByMachine(devices []Device, id string) (Device, bool) {
 // inboxHandoffTargets returns active, non-archived, non-deleted eligible conversations on this manager (without s.inbox.mu).
 func (s *Service) inboxHandoffTargets(ctx context.Context, todoID, selfSid string) []inboxHandoffTarget {
 	candidates := s.handoffCandidates(ctx, s.settings(ctx), todoID)
-	archived, archOK := s.archivedSet()
+	archived, archOK := s.archive().Machines()
 	if len(candidates) == 0 || !archOK {
 		return nil
 	}
@@ -167,7 +167,7 @@ func (s *Service) validateHandoffTarget(ctx context.Context, todoID, selfSid, ra
 			return m.ID, ok
 		},
 		func(m, sid string) bool { return s.conversationAvailable(ctx, m, sid) == nil },
-		s.archivedSet,
+		s.archive().Machines,
 		func(m, sid string) (proto.Session, bool) { return s.session(ctx, m, sid) },
 		func(m string, c proto.Session) bool { return s.sessionEligibleForHandoff(ctx, m, c) })
 	if reason != "" {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/volc-video/internal/ark"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // historyFile is where the recent tasks are kept in the extension's data directory.
@@ -139,9 +140,7 @@ func (h *history) save() {
 	if err != nil {
 		return
 	}
-	tmp := h.path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o600) != nil {
+	if err := pluginkit.WriteFileAtomic(h.path, raw, 0o600); err != nil {
 		return
 	}
-	_ = os.Rename(tmp, h.path)
 }

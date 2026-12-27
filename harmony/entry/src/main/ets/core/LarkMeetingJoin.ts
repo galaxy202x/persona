@@ -12,9 +12,9 @@ export const LARK_MEETING_CONFIGURE_PERMISSIONS_PATH: string = '/api/v1/bots/fei
 export const LARK_MEETING_POLL_INTERVAL_MS: number = 15000;
 export const LARK_MEETING_PASSWORD_MAX_LENGTH: number = 64;
 
-export type LarkMeetingJoinState = 'joined' | 'waiting' | 'failed' | 'cancelled' | 'unknown';
+export type LarkMeetingJoinStateView = 'joined' | 'waiting' | 'failed' | 'cancelled' | 'unknown';
 
-export type LarkMeetingJoinReason =
+export type LarkMeetingJoinReasonView =
   | 'not_started'
   | 'meeting_not_found'
   | 'bot_busy'
@@ -34,11 +34,11 @@ export type LarkMeetingJoinReason =
   | 'join_failed'
   | 'unknown';
 
-export type LarkCalendarAccess = 'ready' | 'needs_grant' | 'unavailable' | 'unknown';
+export type LarkCalendarAccessView = 'ready' | 'needs_grant' | 'unavailable' | 'unknown';
 
-export type LarkMeetingJoinAction = 'none' | 'password' | 'enable_permissions';
+export type LarkMeetingJoinActionView = 'none' | 'password' | 'enable_permissions';
 
-export type LarkMeetingJoinErrorCode =
+export type LarkMeetingJoinErrorCodeView =
   | 'invalid_meeting_no'
   | 'forbidden'
   | 'lark_meeting_join_off'
@@ -49,15 +49,15 @@ export type LarkMeetingJoinErrorCode =
 
 export interface LarkMeetingJoinResult {
   readonly recordingId: string;
-  readonly state: LarkMeetingJoinState;
-  readonly reason: LarkMeetingJoinReason | '';
+  readonly state: LarkMeetingJoinStateView;
+  readonly reason: LarkMeetingJoinReasonView | '';
   readonly message: string;
   readonly giveUpAt: string;
   readonly retryable: boolean;
-  readonly action: LarkMeetingJoinAction;
+  readonly action: LarkMeetingJoinActionView;
 }
 
-export interface LarkUpcomingMeeting {
+export interface LarkUpcomingMeetingView {
   readonly eventId: string;
   readonly title: string;
   readonly start: string;
@@ -69,9 +69,18 @@ export interface LarkUpcomingMeeting {
   readonly isPrivate: boolean;
 }
 
+export type {
+  LarkMeetingJoinStateView as LarkMeetingJoinState,
+  LarkMeetingJoinReasonView as LarkMeetingJoinReason,
+  LarkCalendarAccessView as LarkCalendarAccess,
+  LarkMeetingJoinActionView as LarkMeetingJoinAction,
+  LarkMeetingJoinErrorCodeView as LarkMeetingJoinErrorCode,
+  LarkUpcomingMeetingView as LarkUpcomingMeeting
+};
+
 export interface LarkUpcomingMeetingsResult {
-  readonly calendar: LarkCalendarAccess;
-  readonly events: readonly LarkUpcomingMeeting[];
+  readonly calendar: LarkCalendarAccessView;
+  readonly events: readonly LarkUpcomingMeetingView[];
   readonly grantPending: boolean;
   readonly grantLink: string;
 }
@@ -82,12 +91,12 @@ export interface PersistedLarkMeetingJoin {
   readonly recordingId: string;
   readonly meetingNo: string;
   readonly title: string;
-  readonly state: LarkMeetingJoinState;
+  readonly state: LarkMeetingJoinStateView;
   readonly giveUpAt: string;
 }
 
-const KNOWN_STATES: readonly LarkMeetingJoinState[] = ['joined', 'waiting', 'failed', 'cancelled'];
-const KNOWN_REASONS: readonly LarkMeetingJoinReason[] = [
+const KNOWN_STATES: readonly LarkMeetingJoinStateView[] = ['joined', 'waiting', 'failed', 'cancelled'];
+const KNOWN_REASONS: readonly LarkMeetingJoinReasonView[] = [
   'not_started',
   'meeting_not_found',
   'bot_busy',
@@ -106,8 +115,8 @@ const KNOWN_REASONS: readonly LarkMeetingJoinReason[] = [
   'not_started_timeout',
   'join_failed'
 ];
-const KNOWN_CALENDAR: readonly LarkCalendarAccess[] = ['ready', 'needs_grant', 'unavailable'];
-const KNOWN_ERROR_CODES: readonly LarkMeetingJoinErrorCode[] = [
+const KNOWN_CALENDAR: readonly LarkCalendarAccessView[] = ['ready', 'needs_grant', 'unavailable'];
+const KNOWN_ERROR_CODES: readonly LarkMeetingJoinErrorCodeView[] = [
   'invalid_meeting_no',
   'forbidden',
   'lark_meeting_join_off',
@@ -172,14 +181,14 @@ export function buildLarkMeetingJoinRequest(
   return body;
 }
 
-function decodeState(raw: string): LarkMeetingJoinState {
+function decodeState(raw: string): LarkMeetingJoinStateView {
   for (let i = 0; i < KNOWN_STATES.length; i += 1) {
     if (KNOWN_STATES[i] === raw) return KNOWN_STATES[i];
   }
   return 'unknown';
 }
 
-function decodeReason(raw: string): LarkMeetingJoinReason | '' {
+function decodeReason(raw: string): LarkMeetingJoinReasonView | '' {
   if (!raw) return '';
   for (let i = 0; i < KNOWN_REASONS.length; i += 1) {
     if (KNOWN_REASONS[i] === raw) return KNOWN_REASONS[i];
@@ -187,7 +196,7 @@ function decodeReason(raw: string): LarkMeetingJoinReason | '' {
   return 'unknown';
 }
 
-function decodeAction(raw: string): LarkMeetingJoinAction {
+function decodeAction(raw: string): LarkMeetingJoinActionView {
   if (raw === 'password' || raw === 'enable_permissions') return raw;
   return 'none';
 }
@@ -282,14 +291,14 @@ function encodeSafeRecordingIdSegment(recordingId: string): string {
 export function parseLarkUpcomingMeetings(raw: Object | undefined | null): LarkUpcomingMeetingsResult {
   const rec = asRecord(raw);
   const rawCalendar = readText(rec, 'calendar');
-  let calendar: LarkCalendarAccess = 'unknown';
+  let calendar: LarkCalendarAccessView = 'unknown';
   for (let i = 0; i < KNOWN_CALENDAR.length; i += 1) {
     if (KNOWN_CALENDAR[i] === rawCalendar) {
       calendar = KNOWN_CALENDAR[i];
       break;
     }
   }
-  const events: LarkUpcomingMeeting[] = [];
+  const events: LarkUpcomingMeetingView[] = [];
   if (rec && Array.isArray(rec['events'])) {
     const items = rec['events'] as Object[];
     for (let i = 0; i < items.length; i += 1) {
@@ -320,7 +329,7 @@ export function parseLarkUpcomingMeetings(raw: Object | undefined | null): LarkU
   };
 }
 
-export function decodeLarkMeetingJoinErrorCode(raw: string): LarkMeetingJoinErrorCode {
+export function decodeLarkMeetingJoinErrorCode(raw: string): LarkMeetingJoinErrorCodeView {
   const clean = (raw || '').trim();
   for (let i = 0; i < KNOWN_ERROR_CODES.length; i += 1) {
     if (KNOWN_ERROR_CODES[i] === clean) return KNOWN_ERROR_CODES[i];
@@ -328,7 +337,7 @@ export function decodeLarkMeetingJoinErrorCode(raw: string): LarkMeetingJoinErro
   return 'unknown';
 }
 
-export function shouldHideLarkMeetingJoinForError(code: LarkMeetingJoinErrorCode): boolean {
+export function shouldHideLarkMeetingJoinForError(code: LarkMeetingJoinErrorCodeView): boolean {
   return code === 'forbidden' || code === 'lark_meeting_join_off';
 }
 

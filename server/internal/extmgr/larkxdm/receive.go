@@ -49,7 +49,8 @@ func parseConfig(raw json.RawMessage) config {
 		}
 	}
 	c := config{policy: in.guestPolicy, enabled: in.Enabled, mode: in.Mode, senders: map[string]bool{}, chats: map[string]bool{},
-		projects: in.Projects, topics: in.Topics, memory: in.Memory, mainSummaries: in.MainSummaries,
+		projects: normalizeSummarySlugs(in.Projects), topics: normalizeSummarySlugs(in.Topics),
+		memory: in.Memory, mainSummaries: in.MainSummaries,
 		ownerNote: in.OwnerNote, visitorRules: normalizeVisitorRules(in.VisitorRules),
 		readonlyTools: in.ReadOnlyTools, fullSession: in.FullSession,
 		review: in.Review, reviewError: in.ReviewError, reviewPrompt: strings.TrimSpace(in.ReviewPrompt),
@@ -95,6 +96,32 @@ func parseConfig(raw json.RawMessage) config {
 		c.idleHours = defaultIdleHours
 	}
 	return c
+}
+
+// normalizeSummarySlugs trims entries, drops blanks and duplicates while preserving order, and enforces maxSummarySlugs.
+// Returning a fresh slice (or nil when empty) avoids sharing backing arrays with decoded config input.
+func normalizeSummarySlugs(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	limit := min(len(in), maxSummarySlugs)
+	seen := make(map[string]bool, limit)
+	out := make([]string, 0, limit)
+	for _, s := range in {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+		if len(out) == maxSummarySlugs {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // normalizeVisitorRules drops empty rules and trims the ids; malformed entries are ignored rather than widening access.
@@ -382,27 +409,7 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 	}
 	defer s.Done(key)
 	expiresAt := time.Now().Add(30 * time.Minute)
-	// Phase one stops injecting the hand-written project/topic summary lists: the read-only tool tier lets the
-	// visitor query the live knowledge base. The old keys stay parsed for config compatibility but are not injected.
-	visitorRules := cfg.rulesFor(m.Guest.SenderID, m.ChatID)
-	turn := assistantwire.LarkxDMGuestTurn{
-		RequestID: assistantwire.LarkxDMRequestID(m.ID), MessageID: assistantwire.LarkxDMRequestID(m.ID),
-		ChatID: assistantwire.LarkxDMRequestChatID(m.ChatID), SenderID: assistantwire.LarkxDMSenderID(m.Guest.SenderID),
-		Question: strings.TrimSpace(m.Text), Mode: cfg.mode, TopicRoot: strings.TrimSpace(m.TopicRoot),
-		MemoryFiles: cfg.memory, MainSummaries: cfg.mainSummaries, OwnerNote: cfg.ownerNote,
-		VisitorRules: visitorRules, ReadOnlyTools: cfg.readonlyTools, FullSession: cfg.fullSession,
-		Review:        cfg.review,
-		OnReviewError: cfg.reviewError, ReviewPrompt: cfg.reviewPrompt,
-		GuestPrompt: cfg.guestPrompt, HoldNotice: cfg.holdNotice,
-		MaxAnswer: cfg.answerMax, IdleHours: cfg.idleHours, ExpiresAt: expiresAt,
-	}
-	// New triggers never inherit a full session or a direct-chat workspace grant.
-	turn.Group = m.ChatKind == string(channel.ChatKindGroup)
-	turn.TopicAllow, turn.TopicDeny = cfg.policy.topics(m.Guest.SenderID)
-	turn.Guarded = turn.Group || m.Guest.Trigger == "plain" || turn.TopicAllow != "" || turn.TopicDeny != ""
-	if turn.Group {
-		turn.MemoryFiles, turn.MainSummaries = nil, nil
-	}
+	turn := cfg.guestTurn(m, expiresAt)
 	if turn.Group || m.Guest.Trigger == "plain" {
 		turn.FullSession = false
 	} else if wh, ok := h.(WorkspaceHost); ok {
@@ -443,6 +450,32 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 	// The assistant accepted the request. Keep the id as admitted so a retried receipt is idempotent.
 	s.MarkAdmitted(m.ID)
 	return true, nil
+}
+
+// guestTurn builds one admitted turn with defensively cloned slices. Owner-selected direct-DM project/topic
+// summaries stay as a bounded deterministic baseline alongside the read-only tool tier, and are omitted in groups.
+func (c config) guestTurn(m message, expiresAt time.Time) assistantwire.LarkxDMGuestTurn {
+	turn := assistantwire.LarkxDMGuestTurn{
+		RequestID: assistantwire.LarkxDMRequestID(m.ID), MessageID: assistantwire.LarkxDMRequestID(m.ID),
+		ChatID: assistantwire.LarkxDMRequestChatID(m.ChatID), SenderID: assistantwire.LarkxDMSenderID(m.Guest.SenderID),
+		Question: strings.TrimSpace(m.Text), Mode: c.mode, TopicRoot: strings.TrimSpace(m.TopicRoot),
+		ProjectSlugs: slices.Clone(c.projects), TopicSlugs: slices.Clone(c.topics),
+		MemoryFiles: slices.Clone(c.memory), MainSummaries: slices.Clone(c.mainSummaries), OwnerNote: c.ownerNote,
+		VisitorRules: c.rulesFor(m.Guest.SenderID, m.ChatID), ReadOnlyTools: c.readonlyTools, FullSession: c.fullSession,
+		Review:        c.review,
+		OnReviewError: c.reviewError, ReviewPrompt: c.reviewPrompt,
+		GuestPrompt: c.guestPrompt, HoldNotice: c.holdNotice,
+		MaxAnswer: c.answerMax, IdleHours: c.idleHours, ExpiresAt: expiresAt,
+	}
+	// New triggers never inherit a full session or a direct-chat workspace grant.
+	turn.Group = m.ChatKind == string(channel.ChatKindGroup)
+	turn.TopicAllow, turn.TopicDeny = c.policy.topics(m.Guest.SenderID)
+	turn.Guarded = turn.Group || m.Guest.Trigger == "plain" || turn.TopicAllow != "" || turn.TopicDeny != ""
+	if turn.Group {
+		turn.ProjectSlugs, turn.TopicSlugs = nil, nil
+		turn.MemoryFiles, turn.MainSummaries = nil, nil
+	}
+	return turn
 }
 
 // Audit forwards assistant metadata with the fixed larkx_dm_ prefix. No question or draft is accepted.

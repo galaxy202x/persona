@@ -13,10 +13,7 @@ package captures
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
@@ -45,42 +42,46 @@ func captureStrings[T ~string](values ...T) []string {
 	return out
 }
 
-// Routes registers GET /api/v1/assistant/captures, bound once to c. The POST write route is registered by the
+// Routes registers GET /api/v1/assistant/captures and its export, bound once to c. The POST write route is registered by the
 // optional captures module through captureshost.Layer.Routes.
 func (c *Component) Routes() {
 	c.host.Handle("GET /api/v1/assistant/captures", c.captureList)
+	c.host.Handle("GET /api/v1/assistant/captures/export", c.captureExport)
 }
 
 func (c *Component) captureList(w http.ResponseWriter, r *http.Request) {
-	if !c.host.UserOnly(w, r) {
-		return
-	}
-	st, ok := c.host.Store().(captureswire.Reader)
+	st, f, ok := c.historyRequest(w, r)
 	if !ok {
-		apierr.Write(w, http.StatusServiceUnavailable, errors.New("capture store unavailable"))
 		return
 	}
-	var f captureswire.Filter
-	if status := r.URL.Query().Get("status"); status != "" {
-		if !assistantwire.CaptureStatus(status).Valid() {
-			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("status: one of %s", strings.Join(captureStatuses, ", ")))
-			return
-		}
-		f.Statuses = []assistantwire.CaptureStatus{assistantwire.CaptureStatus(status)}
+	paged, err := pageRequest(r.URL.Query(), &f)
+	if err != nil {
+		apierr.Write(w, http.StatusBadRequest, err)
+		return
 	}
-	f.Limit = captureListMax
 	ctx := r.Context()
-	rows, err := st.Captures(ctx, f)
+	var rows []captureswire.Capture
+	var next string
+	if paged {
+		rows, next, err = readPage(ctx, st, f)
+	} else {
+		rows, err = st.Captures(ctx, f)
+	}
 	if err != nil {
 		apierr.Write(w, http.StatusInternalServerError, err)
 		return
 	}
+	apierr.WriteJSON(w, assistantwire.Captures{Captures: c.wireCaptures(ctx, rows), Next: next})
+}
+
+// wireCaptures are rows as the apps see them, with their categories.
+func (c *Component) wireCaptures(ctx context.Context, rows []captureswire.Capture) []assistantwire.Capture {
 	cats := c.captureCategories(ctx, rows)
-	out := assistantwire.Captures{Captures: []assistantwire.Capture{}}
+	out := make([]assistantwire.Capture, 0, len(rows))
 	for _, row := range rows {
-		out.Captures = append(out.Captures, wireCapture(row, cats[string(row.ID)]))
+		out = append(out, wireCapture(row, cats[string(row.ID)]))
 	}
-	apierr.WriteJSON(w, out)
+	return out
 }
 
 // captureCategories are the categories of captures rows, by id (capturetext.Cats{} for one never tagged or unreadable).

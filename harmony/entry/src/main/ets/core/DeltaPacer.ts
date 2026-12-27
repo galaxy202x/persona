@@ -22,11 +22,16 @@ export class DeltaPacer {
     this.windowMs = Number.isFinite(windowMs) && windowMs >= 0 ? windowMs : DELTA_PACER_WINDOW_MS;
   }
 
+  private normalizeNow(nowMs: number): number {
+    return Number.isFinite(nowMs) ? nowMs : Date.now();
+  }
+
   /** Offer the latest cumulative delta text for `key` at `nowMs`. */
   offer(key: string, text: string, nowMs: number = Date.now()): DeltaPacerDecision {
+    const now = this.normalizeNow(nowMs);
     if (text === '') {
       this.pending.delete(key);
-      this.drawnAt.set(key, nowMs);
+      this.drawnAt.set(key, now);
       return { kind: 'draw', text: '', waitMs: 0 };
     }
     if (this.pending.has(key)) {
@@ -34,13 +39,13 @@ export class DeltaPacer {
       return { kind: 'kept', text: text, waitMs: 0 };
     }
     const last = this.drawnAt.get(key);
-    const elapsed = last !== undefined ? nowMs - last : this.windowMs;
-    if (this.windowMs === 0 || elapsed >= this.windowMs) {
-      this.drawnAt.set(key, nowMs);
+    const elapsed = last !== undefined ? now - last : this.windowMs;
+    if (this.windowMs === 0 || elapsed < 0 || elapsed >= this.windowMs) {
+      this.drawnAt.set(key, now);
       return { kind: 'draw', text: text, waitMs: 0 };
     }
     this.pending.set(key, text);
-    return { kind: 'later', text: text, waitMs: Math.max(1, this.windowMs - elapsed) };
+    return { kind: 'later', text: text, waitMs: Math.max(1, Math.min(this.windowMs, this.windowMs - elapsed)) };
   }
 
   /** Consume and return the coalesced text when the scheduled timer fires. */
@@ -48,7 +53,7 @@ export class DeltaPacer {
     const text = this.pending.get(key);
     if (text === undefined) return undefined;
     this.pending.delete(key);
-    this.drawnAt.set(key, nowMs);
+    this.drawnAt.set(key, this.normalizeNow(nowMs));
     return text;
   }
 

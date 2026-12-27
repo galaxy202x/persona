@@ -426,3 +426,47 @@ func TestWorkflowBudgetChildRelativeDeadlineUncappedAndCompletedResume(t *testin
 		t.Fatalf("completed workflow must return ErrWorkflowBudgetCompleted without resurrecting: ok=%v state=%q err=%v", ok, snap.State, err)
 	}
 }
+
+func TestSpendCapWriterRenewalAndEpochPin(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	l, err := d.AcquireManagerWriterLease(ctx, "first", 100*time.Millisecond)
+	if err != nil || l == nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	d.SetWriterLease(l)
+	epoch, _, expiry, signal := d.SpendCapWriter()
+	waitForWriterLeaseExpiry(t, ctx, d, expiry)
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	u := assistantwire.SpendingCapWindowUsage{Window: assistantwire.SpendingCapWindowDaily, PeriodStart: start, ResetsAt: start.AddDate(0, 0, 1), Calls: 2}
+	if err := d.UpsertSpendCapWindowAtEpoch(ctx, u, epoch); !errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("expired write: %v", err)
+	}
+	if err := d.ReclaimManagerWriterLease(ctx, l, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-signal:
+	default:
+		t.Fatal("missing renewal signal")
+	}
+	if err := d.UpsertSpendCapWindowAtEpoch(ctx, u, epoch); err != nil {
+		t.Fatal(err)
+	}
+	next, err := d.TakeoverManagerWriterLease(ctx, "second", time.Minute)
+	if err != nil || next == nil {
+		t.Fatalf("takeover: %v", err)
+	}
+	d.SetWriterLease(next)
+	if _, from, _, _ := d.SpendCapWriter(); from != 0 {
+		t.Fatal("ordinary takeover must not resume the prior writer")
+	}
+	u.Calls = 1
+	if err := d.UpsertSpendCapWindowAtEpoch(ctx, u, epoch); !errors.Is(err, ErrWriterLeaseLost) {
+		t.Fatalf("stale epoch write: %v", err)
+	}
+	got, _, ok, err := d.LoadSpendCapWindow(ctx, u.Window, start)
+	if err != nil || !ok || got.Calls != 2 {
+		t.Fatalf("stored totals after takeover: %+v, %v", got, err)
+	}
+}

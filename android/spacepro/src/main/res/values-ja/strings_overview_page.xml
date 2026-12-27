@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_overview_float">別ウィンドウで表示</string>
+    <string name="spacepro_overview_late">こんばんは</string>
+    <string name="spacepro_overview_morning">おはようございます</string>
+    <string name="spacepro_overview_noon">こんにちは</string>
+    <string name="spacepro_overview_afternoon">こんにちは</string>
+    <string name="spacepro_overview_evening">こんばんは</string>
+    <string name="spacepro_overview_day">今日のタスク</string>
+    <string name="spacepro_overview_all_tasks">すべてのタスク</string>
+    <string name="spacepro_overview_today_usage">今日の使用量</string>
+    <string name="spacepro_overview_open_usage">使用量を見る</string>
+    <string name="spacepro_overview_week">過去 7 日間</string>
+    <string name="spacepro_overview_knowledge_open">資料を見る</string>
+    <string name="spacepro_overview_knowledge_scope">%1$s %2$d</string>
+    <string name="spacepro_overview_knowledge_filtered">絞り込み結果</string>
+    <string name="spacepro_overview_attention">確認が必要な会話</string>
+    <string name="spacepro_overview_partial">一部の情報は未更新です</string>
+    <string name="spacepro_overview_due_count">%1$d 件</string>
+    <string name="spacepro_overview_due_none">期限なし</string>
+    <string name="spacepro_overview_tasks">やること</string>
+    <string name="spacepro_overview_agenda">今日と今後の予定</string>
+    <string name="spacepro_overview_decisions">判断が必要</string>
+    <string name="spacepro_overview_unread">未読の更新</string>
+    <string name="spacepro_overview_active">進行中</string>
+    <string name="spacepro_overview_done">完了</string>
+    <string name="spacepro_overview_step_progress">%2$d ステップ中 %1$d 件完了</string>
+    <string name="spacepro_overview_agent">エージェントの会話</string>
+    <string name="spacepro_overview_no_active">進行中の作業はありません</string>
+    <string name="spacepro_overview_no_unread">未読の更新はありません</string>
+    <string name="spacepro_overview_no_schedule">期限の近い項目はありません</string>
+    <string name="spacepro_overview_loading">概要を更新中…</string>
+    <string name="spacepro_overview_offline_saved">オフライン · 前回の情報を表示中</string>
+    <string name="spacepro_overview_unavailable">再接続すると概要を表示できます。</string>
+    <string name="spacepro_overview_hidden_request">開いて詳細を確認してください</string>
+    <string name="spacepro_overview_board_more">さらに表示（%1$d）</string>
+    <string name="spacepro_overview_mail_unread">受信トレイの未読</string>
+    <string name="spacepro_overview_go_to_todo">やることの詳細</string>
+    <string name="spacepro_overview_late_tasks">期限切れの項目を開く</string>
+    <string name="spacepro_overview_no_data">データ待ち</string>
+</resources>

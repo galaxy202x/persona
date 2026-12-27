@@ -239,7 +239,9 @@ func (ps *extensions) agentSkills(platform string, specOf func(id string) (strin
 		return v, ok
 	}
 	taken := map[string]string{}
-	for _, p := range ps.reg.List() {
+	// A config save can replace record fields during the walk or before files are requested.
+	// Keep the same snapshot for admission, the digest and the deferred file loader.
+	for _, p := range ps.reg.Snapshots() {
 		if !p.Record.Enabled || p.Problem != "" || p.Dir == "" || len(p.Manifest.AgentSkills()) == 0 {
 			continue
 		}

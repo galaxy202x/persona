@@ -25,7 +25,7 @@ import (
 const liveRounds = 40
 
 func latencyNode(home string, hs ...host.Host) *Node {
-	n := &Node{home: home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
+	n := &Node{home: home, paths: map[string]string{}, agents: map[string]host.Agent{},
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(hs...)
 	return n

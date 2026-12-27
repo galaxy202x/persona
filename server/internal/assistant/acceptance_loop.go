@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/lifecycle"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/larkhost"
@@ -138,6 +139,18 @@ func (s *Service) reportTodoRecipientInvalid(ctx context.Context, todoID string,
 	}
 }
 
+// On a failed lookup the caller skips cleanup.
+// A persistent round stays available for reconciliation. Only a memory-only
+// book has no durable history to retain after the round ends.
+// A confirmed missing task or obsolete round releases its card in both books.
+func (s *Service) finishAskSweepLocked(ctx context.Context, id string) {
+	b := &s.accept
+	delete(b.asks, id)
+	s.saveAcceptLocked(ctx)
+	b.mu.Unlock()
+	s.boardChanged()
+}
+
 // retryAcceptance posts unanswered ask cards and daily reminders. Save failures wait for the next tick; stale, ended, offline, quiet-held or expired rounds gain no card, and the existing round keys prevent duplicate sends.
 func (s *Service) retryAcceptance(now time.Time) {
 	s.tasks.turns.judging.RunTimeout(context.Background(), "", time.Minute, func(ctx context.Context) {
@@ -147,24 +160,19 @@ func (s *Service) retryAcceptance(now time.Time) {
 			b.mu.Unlock()
 			return
 		}
-		var due []string
-		seen := map[string]time.Time{} // each due ask's AskedAt: the round the sweep judges
-		for id, a := range b.asks {
-			if acceptCardDue(a) {
-				due = append(due, id)
-				seen[id] = a.AskedAt
-			}
-		}
+		due, seen := records.DueRounds(b.asks, acceptCardDue, func(a *acceptAsk) time.Time { return a.AskedAt }) // each due ask's AskedAt: the round the sweep judges
 		b.mu.Unlock()
 		if len(due) == 0 {
 			return // nothing waits: the bot's status is not even asked for
 		}
-		slices.Sort(due)
 		st, stErr := s.chat().Status(ctx)
 		quiet, policy := s.quietModeOn(ctx), s.settings(ctx).OrchestrationPolicy
 		quietHolds := func(a *acceptAsk) bool { return quiet && !decideAsk(a) } // as quietHoldsAsk, read once for the sweep
 		for _, id := range due {
-			t, ok := s.todoNow(id)
+			t, ok, readErr := s.todo(ctx, id)
+			if readErr != nil {
+				continue
+			}
 			if f := s.acceptSweepHook; f != nil {
 				f(id)
 			}
@@ -182,10 +190,7 @@ func (s *Service) retryAcceptance(now time.Time) {
 			}
 			if !ok || acceptAskEndedForPolicy(a, t, policy) || acceptAskStale(a, t) {
 				// Gone, ended, or stale: drop without posting (as remindAcceptance does).
-				delete(b.asks, id)
-				s.saveAcceptLocked(ctx)
-				b.mu.Unlock()
-				s.boardChanged()
+				s.finishAskSweepLocked(ctx, id)
 				continue
 			}
 			late := now.Sub(maxTime(a.AskedAt, a.PushedAt)) > acceptPostWindow // PushedAt: held for a briefing first (decision_wait.go)
@@ -277,16 +282,11 @@ func (s *Service) remindAcceptance(now time.Time) {
 			b.mu.Unlock()
 			return
 		}
-		var due []string
-		seen := map[string]time.Time{} // each due card's AskedAt: the round the sweep judges
-		for id, a := range b.asks {
+		due, seen := records.DueRounds(b.asks, func(a *acceptAsk) bool {
 			// A card again only for an ask that has a card; a card-less one (NoCard) is listed by the briefing and the board,
 			// and so is a conclusion: it was pushed once, and the next pushes are the briefing's (#1226).
-			if acceptReminderDue(a, today) {
-				due = append(due, id)
-				seen[id] = a.AskedAt
-			}
-		}
+			return acceptReminderDue(a, today)
+		}, func(a *acceptAsk) time.Time { return a.AskedAt }) // each due card's AskedAt: the round the sweep judges
 		b.mu.Unlock()
 		if len(due) == 0 {
 			return
@@ -300,9 +300,11 @@ func (s *Service) remindAcceptance(now time.Time) {
 			return
 		}
 		policy := s.settings(ctx).OrchestrationPolicy
-		slices.Sort(due)
 		for _, id := range due {
-			t, ok := s.todoNow(id)
+			t, ok, readErr := s.todo(ctx, id)
+			if readErr != nil {
+				continue
+			}
 			if f := s.acceptSweepHook; f != nil {
 				f(id)
 			}
@@ -315,10 +317,7 @@ func (s *Service) remindAcceptance(now time.Time) {
 			}
 			if !ok || acceptAskEndedForPolicy(a, t, policy) || acceptAskStale(a, t) {
 				// Gone, ended, or stale: stop asking and drop it.
-				delete(b.asks, id)
-				s.saveAcceptLocked(ctx)
-				b.mu.Unlock()
-				s.boardChanged()
+				s.finishAskSweepLocked(ctx, id)
 				continue
 			}
 			cp := copyAcceptAsk(a)

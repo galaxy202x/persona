@@ -119,6 +119,7 @@
   "tray_hang_up": "Hang Up",
   "tray_recording": "Recording “{name}”",
   "tray_stop_recording": "Stop Recording",
+  "island_counts": "{needsYou} need you, {working} working, {unread} unread",
   "island_pause": "Pause",
   "island_resume": "Resume",
   "island_recording": "Recording",

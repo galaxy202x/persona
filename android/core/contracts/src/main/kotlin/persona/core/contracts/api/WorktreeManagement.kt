@@ -2,6 +2,8 @@ package persona.core.contracts.api
 
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import persona.core.contracts.generated.ProjectGroupsResult
+import persona.core.contracts.generated.ProjectGroupWorkspaceID
 
 /**
  * Creating, renaming and deleting an engine's worktrees (Orca's, #17054): the hub's full-device node actions under
@@ -43,6 +45,11 @@ interface WorktreeManagement {
 
     /** Confirms a previewed deletion, or checks it with [WorktreeDeletion.reconcile] after an uncertain answer. */
     suspend fun deleteWorktree(machineId: String, deletion: WorktreeDeletion): WorktreeDeletionResult
+
+    /** A read when [change] is absent. Every confirmed edit returns a fresh catalog for this computer. */
+    suspend fun projectGroups(
+        machineId: String, workspaceId: ProjectGroupWorkspaceID, change: ProjectGroupChange? = null,
+    ): ProjectGroupsResult = throw UnsupportedOperationException()
 }
 
 /** A sparse checkout preset of the repository (`{id, name?, directories}`). */
@@ -202,4 +209,6 @@ fun routedWorktreeManagement(route: (machineId: String) -> Pair<WorktreeManageme
             route(machineId).let { (to, id) -> to.previewWorktreeDeletion(id, workspaceId, kind) }
         override suspend fun deleteWorktree(machineId: String, deletion: WorktreeDeletion) =
             route(machineId).let { (to, id) -> to.deleteWorktree(id, deletion) }
+        override suspend fun projectGroups(machineId: String, workspaceId: ProjectGroupWorkspaceID, change: ProjectGroupChange?) =
+            route(machineId).let { (to, id) -> to.projectGroups(id, workspaceId, change) }
     }

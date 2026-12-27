@@ -198,6 +198,33 @@ struct DirectionOKRViewTests {
         #expect(DirectionOKRFormat.clampedProgress(for: valid) == 0.5)
     }
 
+    @Test(arguments: [
+        // current, target, unit, status, shown
+        (99.86, 99.9, "%", "not_achieved", "99.86%"),
+        (99.96, 100, "%", "not_achieved", "99.96%"),
+        (1800.4, 1800, "ms", "not_achieved", "1,800.4 ms"),
+        (4.996, 5, "h", "not_achieved", "4.996 h"),
+        (0.004, 0, "%", "not_achieved", "0.004%"),
+        (-0.0001, 0, "%", "not_achieved", "0%"),
+        // Reached, or told apart already: as before.
+        (99.92, 99.9, "%", "achieved", "99.9%"),
+        (99.86, 99.9, "%", "incomparable", "99.9%"),
+        (99.4, 99.9, "%", "not_achieved", "99.4%"),
+        (1890, 1800, "ms", "not_achieved", "1,890 ms"),
+        // One more decimal and no further: still the target's text.
+        (99.996, 100, "%", "not_achieved", "100%"),
+    ])
+    func aValueShortOfItsTargetIsNotShownAsTheTarget(
+        current: Double, target: Double, unit: String, status: String, shown: String
+    ) throws {
+        let json = """
+        {"series": {"id": "s1"}, "current": \(current), "measurement_trust": "trusted", "target_status": "\(status)"}
+        """
+        let series = try JSONDecoder().decode(DirectionOKRSeriesState.self, from: Data(json.utf8))
+        #expect(DirectionOKRFormat.currentValue(for: series, unit: unit, target: target) == shown)
+        #expect(DirectionOKRFormat.currentValue(for: series, unit: unit) == DirectionOKRFormat.value(current, unit: unit))
+    }
+
     @Test func validatedPresentationRendersThroughExistingExtensionEvidenceView() throws {
         let json = #"""
         {
@@ -383,7 +410,7 @@ struct DirectionOKRViewTests {
         await mock.enqueue(json: #"{"default":"assistant","managers":[{"id":"assistant","online":true,"tasks_contracts_v1":true,"module_features":["modules","module.task-workspace"]}]}"#)
         await mock.enqueue(json: #"{"tasks":[],"counts":{"open":0,"closed":0,"needs_you":0}}"#)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in mock.makeTransport() }, toast: { _ in }))
 
         let scopeA = TasksKernelScopeKey(

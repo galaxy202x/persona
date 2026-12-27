@@ -701,6 +701,12 @@ private fun SettingsPageContent(
                             provider = null
                             open(SettingsPage.ModelConfig)
                         }
+                    },
+                    assistantManagement = mine.assistantManagement.takeUnless { services.demo },
+                    models = mine.models.takeUnless { services.demo },
+                    onOpenPermissions = {
+                        provider = null
+                        open(SettingsPage.StandingAuthorizations)
                     })
                 else -> ProvidersPage(providerService, machines, back,
                     onOpen = { name -> onNavigate?.invoke(persona.core.navigation.ModelProviderRoute(name)) ?: run { provider = name } },

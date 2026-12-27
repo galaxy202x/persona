@@ -7,7 +7,15 @@ description: 用户的家庭管家：家里的库存（食材、调味、日用�
 
 家里的东西分四块：库存（物品放在哪个位置、还剩多少、什么时候过期）、采购（待买的东西）、家务（谁什么时候做）和餐食（菜谱和排好的几顿饭）。页面和总览卡片读的是同一份记录，你改的东西用户在页面上马上能看到。
 
-工具有十五个，安装扩展后直接可用，无需额外配置外部命令。`household_status`、`household_list`、`household_meal_suggest`、`household_import_preview`、`household_import_list`、`household_advise` 为只读工具，可以直接调用（其中 `household_import_preview` 只写入 24 小时临时导入草稿、不改正式记录，页面上会即时显示待确认草稿）；其余九个会改动数据，每次调用 Persona 都会先展示确认卡，用户确认后才执行。
+The sixteen tools are available after installation. `household_status`, `household_list`, `household_meal_suggest`, `household_import_preview`, `household_import_list` and `household_advise` are reads. Import preview holds a temporary draft for 24 hours and keeps formal records unchanged. Persona shows a confirmation card before each of the ten writes.
+
+### Grocery planning and cooking
+
+- Reply in the owner's language. For general suggestions use `household_meal_suggest` with no arguments or `limit`. For planning, choose exactly one of `recipe_id`, `days` and `meal_id`.
+- Read `recipe_id` to check the amounts for one preparation. Never infer quantities or convert units. To record amounts the owner supplied, call `household_meal_update` with `action` set to `set_amounts`, the recipe ID, the returned `revision` and all ingredients as `item_id`, `unit` and `amount`.
+- Read `days` for 1–14 days including today. Explain stock already allocated, expiry dates, missing data and pending purchases. Use each grocery's `add` as the outstanding amount. Never count an open purchase as available food. If the owner requests shopping additions and `can_shop` is true, use `shop` with the same `days` and `revision`. This only adds entries to the list.
+- For an explicit request to record cooking today, read the selected `meal_id` alone. Show the amounts used and remaining. Only when `can_cook` is true propose `cook` with the same `meal_id` and `revision`. Do not make separate use or close calls for that meal.
+- If a preview is stale, read it again and explain what changed. Never carry approval to a new revision.
 
 ## 工作顺序
 

@@ -1753,3 +1753,60 @@ func TestIdleCompactorWarmBeforeInputGuardsAndBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleCompactorExplicitCompactManagedProfile(t *testing.T) {
+	base := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	var c IdleCompactor
+	c.SetClock(func() time.Time { return base })
+	host := newFakeCompactHost()
+
+	managedRT := newFakeIdleHost("agy-work")
+	managedID := "agy-work-11111111-2222-4333-8444-555555555501"
+	managedRow := proto.Session{
+		SessionID: managedID, Status: proto.StatusIdle, Rev: 1, UpdatedAt: base,
+		ContextTokens: 90_000, ContextWindow: 100_000,
+		Capabilities: &proto.SessionCapabilities{Send: true, IdleCompactIfFull: true},
+	}
+	managedRT.setRow(managedRow)
+	managedRT.closeGen[managedID] = 4
+	host.managed[managedID] = true
+	host.owners[managedID] = managedRT
+	host.liveGen[managedID] = 2
+
+	remoteRT := newFakeIdleHost("agy-remote")
+	remoteRT.localCompaction = false
+	remoteID := "agy-remote-11111111-2222-4333-8444-555555555502"
+	remoteRow := proto.Session{
+		SessionID: remoteID, Status: proto.StatusIdle, Rev: 1, UpdatedAt: base,
+		ContextTokens: 90_000, ContextWindow: 100_000,
+		Capabilities: &proto.SessionCapabilities{Send: true, IdleCompactIfFull: true},
+	}
+	remoteRT.setRow(remoteRow)
+	remoteRT.closeGen[remoteID] = 4
+	host.managed[remoteID] = true
+	host.owners[remoteID] = remoteRT
+	host.liveGen[remoteID] = 2
+
+	if !c.EligibleExplicitCompact(host, managedRT, managedRow) {
+		t.Fatal("EligibleExplicitCompact returned false for local managed profile agy-work")
+	}
+	if c.EligibleExplicitCompact(host, remoteRT, remoteRow) {
+		t.Fatal("EligibleExplicitCompact unexpectedly returned true for non-local runtime")
+	}
+
+	host.startFn = func(_ context.Context, h IdleHost, id string, _, silent, onlyRunning bool) (IdleCompaction, error) {
+		if h.ID() != "agy-work" || id != managedID || !silent || !onlyRunning {
+			t.Fatalf("unexpected start args: rt=%q id=%q silent=%v onlyRunning=%v", h.ID(), id, silent, onlyRunning)
+		}
+		comp := newFakeIdleCompaction(true, "gen-managed")
+		comp.finish(nil)
+		return comp, nil
+	}
+	gen, err := c.CompactIdleTask(context.Background(), host, managedRT, managedID, 2, 4)
+	if err != nil || gen != "gen-managed" {
+		t.Fatalf("CompactIdleTask(managed) = (%q, %v), want (gen-managed, nil)", gen, err)
+	}
+	if _, err := c.CompactIdleTask(context.Background(), host, remoteRT, remoteID, 2, 4); err == nil {
+		t.Fatal("CompactIdleTask unexpectedly succeeded for non-local runtime")
+	}
+}

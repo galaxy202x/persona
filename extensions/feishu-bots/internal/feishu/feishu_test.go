@@ -167,6 +167,30 @@ func TestParseMeetingActivityEvent(t *testing.T) {
 		if !endEv.IsEnded {
 			t.Fatalf("expected IsEnded=true, got %+v", endEv)
 		}
+
+		// Non-meeting sub-feature ended events (e.g. recording_ended, breakout_ended) must NOT mark the meeting ended.
+		for _, nonMeetingEnd := range []string{"recording_ended", "share_screen_ended", "breakout_room_ended", "extended"} {
+			raw := []byte(`{"meeting_id": "mt_300", "activity_event_type": "` + nonMeetingEnd + `"}`)
+			ev, err := ParseMeetingActivityEvent("hdr_sub", raw)
+			if err != nil {
+				t.Fatalf("ParseMeetingActivityEvent(%s) failed: %v", nonMeetingEnd, err)
+			}
+			if ev.IsEnded {
+				t.Fatalf("expected %q not to classify as meeting ended, got %+v", nonMeetingEnd, ev)
+			}
+		}
+
+		// Ambiguous substrings like "pending" or "overtime" must NOT classify as ended meeting status.
+		for _, liveOrAmbig := range []string{"pending", "attending", "overtime", "ongoing", "2", ""} {
+			if IsEndedMeetingStatus(liveOrAmbig) {
+				t.Fatalf("expected IsEndedMeetingStatus(%q) == false", liveOrAmbig)
+			}
+		}
+		for _, endedStatus := range []string{"3", "ended", "finished", "meeting_ended", "end", "over"} {
+			if !IsEndedMeetingStatus(endedStatus) {
+				t.Fatalf("expected IsEndedMeetingStatus(%q) == true", endedStatus)
+			}
+		}
 	})
 
 	t.Run("polled MeetingEvent normalization", func(t *testing.T) {

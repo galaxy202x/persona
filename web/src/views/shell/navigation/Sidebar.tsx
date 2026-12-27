@@ -50,7 +50,7 @@ import { backgroundWaiting, baseName, sessionTitle, stateOf, tabLabel } from "..
 import { cardState } from "../../../lib/card-focus";
 import { agentKey, isSpacePinned, pinnedSessions } from "../../../lib/pins";
 import { firstAndCurrent } from "../../../lib/persona-nav";
-import { autoOrigin, isAside } from "../../../lib/conversation-origin-reads";
+import { isAside } from "../../../lib/conversation-origin-reads";
 import { availableConversation } from "../../../lib/conversation-deleted";
 import { groupsSupported, useGroupPreview } from "../../../lib/conversation-groups";
 import { isBackgroundSupervisor } from "../../../lib/background-supervisor";
@@ -474,13 +474,11 @@ function SidebarDefault({ route, onSearch: rawOnSearch, onNewAgent, onNavigate, 
       matchesDisplayedPinnedConversation(filed, pinnedChats, assistantMachine),
     [pinnedChats, assistantMachine],
   );
-  const inNoGroup = (c: Session) =>
-    !assistant?.recent_task_chats && autoOrigin(c, assistant?.background_supervisor, taskChats) === "task"
-      ? "task"
-      : pinnedChats.some((p) => p.session_id === c.session_id && p.machine_id === c.machine_id)
-        ? "pinned"
-        : undefined;
-  const groups = useSidebarGroups(assistant, groupList, groupableChats, undefined, inNoGroup);
+  const groups = useSidebarGroups(assistant, groupList, groupableChats, undefined, {
+    taskChats,
+    showPinnedSection: convPlacement.showPinnedSection,
+    displayedPins: pinnedChats,
+  });
   // The groups a drag can reach are the ones drawn in this block. Recent sorted by time keeps its order but still gives and
   // takes chats; under their projects in the Agents block, chats only change places.
   const dropsInGroups = canGroup && convPlacement.showTagGroups && pinnedTagGroups.length > 0;
@@ -2399,7 +2397,10 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const parts = chatListParts.useModule(chatList || facetsWanted);
   const facets = useMemo(() => (parts && facetsWanted && (loaded || !pagedTransport || snapshot) ? parts.buildAgentFacets(listed, currentMachines, pins) : undefined), [parts, facetsWanted, loaded, pagedTransport, snapshot, listed, currentMachines, pins]);
   const clock = useNow(60_000, dimActive);
-  const evalCtx = useMemo(() => ({ machines: currentMachines, pins, interactions, now: Date.now() }), [listed, dimFilters, currentMachines, pins, interactions, clock]);
+  const evalCtx = useMemo(() => ({
+    machines: currentMachines, pins, interactions, now: Date.now(),
+    repositoryText: !chatList && agentRepos.mod ? (s: Session) => agentRepos.mod?.repositorySearchText(s, catalog) : undefined,
+  }), [listed, dimFilters, currentMachines, pins, interactions, clock, chatList, agentRepos.mod, catalog]);
   const { sessions: dimFiltered, plan: searchPlan } = useMemo(
     () => (parts && dimActive ? parts.applyDimensionFilters(listed, dimFilters, evalCtx, facets) : { sessions: [...listed], plan: undefined }),
     [parts, dimActive, listed, dimFilters, evalCtx, facets],
@@ -2526,7 +2527,8 @@ function LegacyAgentsBlock({ reg, hover, activeKey, go, onNewAgent, onNavigate, 
   const repoMachines = useMemo(() => {
     if (shownGrouping !== "repo" || !agentRepos.mod) return [];
     const built = agentRepos.mod.buildRepoMachineTree(unpinned, machines, { ...catalog, hiddenSources: botmuxHidden ? ["botmux"] : undefined, navigationSessions: [...shown, ...pinnedAgents.filter((p) => !shown.includes(p))], hideEmpty: filtered, showEmptyWorkspaces, compareSessions: rowOrder });
-    return byUpdate ? activity.repoMachinesByUpdate(built) : smartTrees ? smartTrees.repoMachines(built) : priority ? priority.repoMachines(built) : built;
+    const sorted = byUpdate ? activity.repoMachinesByUpdate(built) : smartTrees ? smartTrees.repoMachines(built) : priority ? priority.repoMachines(built) : built;
+    return agentRepos.mod.groupRepoProjects(sorted, !byUpdate && !smartTrees && !priority);
   }, [unpinned, machines, shownGrouping, agentRepos.mod, catalog, shown, pinnedAgents, filtered, showEmptyWorkspaces, botmuxHidden, rowOrder, byUpdate, activity, smartTrees, priority]);
   const codeProjectsReady = !listNote && todosLoaded;
   // A failed refresh may leave older cached task links. They are not evidence of a current relation, so fail closed

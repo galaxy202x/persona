@@ -44,6 +44,10 @@ type RecordStore interface {
 	// FailClassification records one failed attempt. The store marks a row failed at maxSortAttempts and otherwise
 	// leaves it new so a later worker can retry.
 	FailClassification(ctx context.Context, scope Scope, id CaptureID, at time.Time) error
+	// PendingFilings returns sorted captures with fewer than maxFileAttempts failed filings, oldest first.
+	PendingFilings(ctx context.Context, scope Scope, limit int) ([]Capture, error)
+	// SettleFiling makes a sorted capture filed at to. A nil to counts one failed try and leaves it sorted.
+	SettleFiling(ctx context.Context, scope Scope, id CaptureID, to *FiledTo, at time.Time) error
 	// PendingNotices returns the captures whose Notice is still to be sent, oldest first.
 	PendingNotices(ctx context.Context, scope Scope, limit int) ([]Capture, error)
 	// SettleNotice clears a Notice that was accepted. One that was not is counted, and cleared at maxNoticeAttempts.

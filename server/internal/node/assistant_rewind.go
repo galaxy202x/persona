@@ -222,7 +222,7 @@ func (n *Node) rewindClaudeAssistant(ctx context.Context, id string, o rewindOpt
 				return nil, err
 			}
 		}
-		n.rememberTasks(id, nil)
+		n.clearTasks(id)
 		shown := plan
 		if _, _, err = f.RefreshSpan(); err != nil {
 			err = rewindError(rewindFailed, "Could not read the conversation history: %v", err)
@@ -341,7 +341,7 @@ func (n *Node) prepareClaudePendingRewind(ctx context.Context, id string, p *ass
 		if !n.stopSettled(ctx, p) {
 			return spawnRound{}, false, "", "", rewindError(rewindBusy, "Wait for the session to become idle before continuing.")
 		}
-		n.rememberTasks(id, nil)
+		n.clearTasks(id)
 	}
 	n.forgetCacheWarm(id)
 	n.mu.Lock()
@@ -471,6 +471,9 @@ func (n *Node) assistantRewindCaps(s *proto.Session, st sessionState, pass *code
 	}
 	if s.Capabilities == nil {
 		s.Capabilities = &proto.SessionCapabilities{Read: true, Send: true, Interrupt: true, Approve: true}
+	}
+	if s.Status == proto.StatusOffline || s.Status == proto.StatusInterrupted {
+		s.Capabilities.StopCause = st.StopCause
 	}
 	s.Capabilities.RewindCode = proto.Bool(false)
 	mode, effort, failed := n.assistantExec().PendingModes(s.SessionID)

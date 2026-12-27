@@ -1,0 +1,10 @@
+{
+  "description": "Shrink-only baseline of unsafe cross-origin handling in extensions/ non-test Go code: gorilla websocket.Upgrader CheckOrigin callbacks that unconditionally allow every origin, coder/nhooyr websocket AcceptOptions with InsecureSkipVerify=true or a wildcard OriginPatterns entry, and CORS handlers that combine Access-Control-Allow-Credentials with a wildcard Access-Control-Allow-Origin or reflect the request Origin without same-origin, allowlist or loopback validation. Static wildcard origins without credentials, literal false verification and explicit origin allowlists are allowed. Entries here are deliberately retained for avoided directories or open-PR collisions. Counts may stay the same or decrease, never increase; files not listed allow 0.",
+  "files": {
+    "extensions/recording/internal/recording/capturelive/audio_ws.go": 1,
+    "extensions/recording/internal/recording/capturelive/capture_feed.go": 1,
+    "extensions/recording/internal/recording/http_audio.go": 1,
+    "extensions/voice/internal/voice/plugin.go": 2,
+    "extensions/voice/internal/voice/transcribe.go": 1
+  }
+}

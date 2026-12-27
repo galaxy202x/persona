@@ -260,7 +260,7 @@ func (s *Service) directionPrompt(ctx context.Context, id string) prompts.Direct
 	}
 	out.Notes = d.Notes
 	out.Name = s.leaderNames(ctx, []string{id})[id]
-	project := cmp.Or(d.Project, s.archived.projects.Project(ctx, s.store(), id))
+	project := cmp.Or(d.Project, s.directions.projects.Project(ctx, s.store(), id))
 	if project != "" {
 		if e, err := s.knowledge.Get(ctx); err == nil && e != nil {
 			if p, ok := kbProjectBySlug(e, project); ok {
@@ -836,7 +836,7 @@ func (s *Service) directionContext(ctx context.Context, lead string, slugs []str
 		if s.directionsLocked(ctx) {
 			var more []string
 			for id, d := range b.m {
-				proj := cmp.Or(d.Project, s.archived.projects.Project(ctx, s.store(), id))
+				proj := cmp.Or(d.Project, s.directions.projects.Project(ctx, s.store(), id))
 				if d.EndedAt == nil && d.Notes != "" && proj != "" && slices.Contains(slugs, proj) && !slices.Contains(ids, id) {
 					more = append(more, id)
 				}

@@ -45,6 +45,12 @@ func (g *settledInputGroup) observe(it proto.Item) bool {
 	return false
 }
 
+func (g *settledInputGroup) observeQueued(it proto.Item) {
+	if it.Queued && it.Role == "user" && it.ToolUseID == "" && it.Task == nil && it.ID != "" && !slices.Contains(g.ids, it.ID) {
+		g.ids = append(g.ids, it.ID)
+	}
+}
+
 func (g *settledInputGroup) matches(userItemID string) bool {
 	return userItemID != "" && slices.Contains(g.ids, userItemID)
 }
@@ -102,9 +108,7 @@ func WithoutEarlierTurnEnds(items []proto.Item) []proto.Item {
 			continue
 		default:
 			input.active = false
-			if it.Queued && it.Role == "user" && it.ID != "" {
-				input.ids = append(input.ids, it.ID)
-			}
+			input.observeQueued(it)
 		}
 		out = append(out, it)
 	}
@@ -134,6 +138,7 @@ func TurnsBegunBy(items []proto.Item, at time.Time) (begun []proto.Item, later b
 			ended = false
 		}
 		input.active = false
+		input.observeQueued(it)
 	}
 	return items, false
 }
@@ -187,6 +192,7 @@ func SettledTurnMask(items []proto.Item) []bool {
 			}
 		default:
 			input.active = false
+			input.observeQueued(it)
 		}
 	}
 	for i, it := range items {
@@ -247,6 +253,7 @@ func ActiveTurnStartSeq(items []proto.Item) (beforeSeq int, throughSeq int, ok b
 			}
 		case isActiveTurnContent(it):
 			input.active = false
+			input.observeQueued(it)
 			closedTrailing = false
 		default:
 			input.active = false

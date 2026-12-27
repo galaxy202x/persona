@@ -76,6 +76,15 @@ func TestCodexRolloutItemsReadAsARollout(t *testing.T) {
 	}
 }
 
+func projectedItemFields(t *testing.T, kind, raw string, recordedTime bool) map[string]any {
+	t.Helper()
+	var fields map[string]any
+	if err := json.Unmarshal(ProjectCodexAppItem(kind, []byte(raw), recordedTime), &fields); err != nil {
+		t.Fatal(err)
+	}
+	return fields
+}
+
 func TestCodexRolloutCollaborationAndPlanItems(t *testing.T) {
 	for _, tc := range []struct{ kind, raw, want string }{
 		{"collabAgentToolCall", `{"id":"c1","tool":"wait","status":"completed","senderThreadId":"parent","receiverThreadIds":["child"],"receiverAgents":[],"agentsStates":{"child":{"status":"running"}}}`, `{"id":"c1","type":"CollabAgentToolCall","tool":"wait","status":"completed","sender_thread_id":"parent","receiver_thread_ids":["child"],"receiver_agents":[],"agents_states":{"child":{"status":"running"}}}`},
@@ -86,18 +95,18 @@ func TestCodexRolloutCollaborationAndPlanItems(t *testing.T) {
 		if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
 			t.Fatal(err)
 		}
-		if got := ProjectCodexAppItem(tc.kind, []byte(tc.raw), false); !reflect.DeepEqual(got, want) {
+		if got := projectedItemFields(t, tc.kind, tc.raw, false); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s = %#v, want %#v", tc.kind, got, want)
 		}
 	}
 }
 
 func TestCodexAppHistoryKeepsAsyncQuestionFields(t *testing.T) {
-	item := ProjectCodexAppItem("agentMessage", []byte(`{"id":"example-ask","text":"Choose a color","delivery":"async","questions":[{"title":"Choose a color","options":["Blue","Green"]}]}`), true)
+	item := projectedItemFields(t, "agentMessage", `{"id":"example-ask","text":"Choose a color","delivery":"async","questions":[{"title":"Choose a color","options":["Blue","Green"]}]}`, true)
 	if item["delivery"] != "async" || item["questions"] == nil || item["timestamp_recorded"] != true {
 		t.Fatalf("history conversion lost the structured question: %+v", item)
 	}
-	withoutTime := ProjectCodexAppItem("agentMessage", []byte(`{"id":"example-ask","delivery":"async","questions":[{"title":"Choose a color"}]}`), false)
+	withoutTime := projectedItemFields(t, "agentMessage", `{"id":"example-ask","delivery":"async","questions":[{"title":"Choose a color"}]}`, false)
 	if _, ok := withoutTime["timestamp_recorded"]; ok {
 		t.Fatalf("inherited display time was marked as recorded: %+v", withoutTime)
 	}

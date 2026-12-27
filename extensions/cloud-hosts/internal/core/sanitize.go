@@ -145,7 +145,7 @@ func (p *Provider) cleanInstance(in wire.CloudInstance) wire.CloudInstance {
 		}
 	}
 	out.ConsoleURL = HTTPSURL(in.ConsoleURL, maxConsoleURL)
-	if p.redact.Redact(out.ConsoleURL) != out.ConsoleURL {
+	if p.redact.carriesSecret(out.ConsoleURL) {
 		out.ConsoleURL = ""
 	}
 	out.Actions = nil
@@ -228,7 +228,7 @@ func (p *Provider) cleanResult(in wire.CloudActionResult) wire.CloudActionResult
 	// A console link may be signed, so it is the one answer allowed to carry a short-lived token of the vendor's; the
 	// user's own credentials still never appear in it.
 	out.URL = HTTPSURL(in.URL, maxActionURL)
-	if p.redact.Redact(out.URL) != out.URL {
+	if p.redact.carriesSecret(out.URL) {
 		out.URL = ""
 	}
 	out.ExpiresAt = wireTime(in.ExpiresAt)

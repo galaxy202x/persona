@@ -127,6 +127,17 @@ export function delimitedSheet(name: string, text: string): Sheet {
   return { name: "", rows, cols, merges: [], widths: [], cut };
 }
 
+function slicePrefix(text: string, limit: number): string {
+  if (limit <= 0) return "";
+  let end = Math.min(text.length, limit);
+  if (end > 0 && end < text.length) {
+    const hi = text.charCodeAt(end - 1);
+    const lo = text.charCodeAt(end);
+    if (hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff) end--;
+  }
+  return text.slice(0, end);
+}
+
 /** A parsed workbook's sheets as display text (each cell's formatted value, as the spreadsheet app shows it). */
 export function workbookSheets(XLSX: typeof import("xlsx"), wb: WorkBook): Sheet[] {
   const out: Sheet[] = [];
@@ -157,20 +168,24 @@ export function workbookSheets(XLSX: typeof import("xlsx"), wb: WorkBook): Sheet
         const text = cell ? (cell.w ?? (cell.v == null ? "" : String(cell.v))) : "";
         const available = DOCUMENT_TEXT_CHARS - chars;
         textCut = text.length > available;
-        const shown = textCut ? text.slice(0, available) : text;
+        const shown = textCut ? slicePrefix(text, available) : text;
         chars += shown.length;
         line.push(shown);
         if (shown !== "") last = c;
         if (textCut) break;
       }
       line.length = last + 1;
-      rows.push(line);
+      if (!textCut || last >= 0) rows.push(line);
     }
     cells += rows.length * cols;
     const allMerges = ws["!merges"] ?? [];
     const merges = allMerges.slice(0, 2048).filter(m => m.s.r < rows.length && m.s.c < cols)
       .map(m => ({ r0: m.s.r, c0: m.s.c, r1: Math.min(m.e.r, rows.length - 1), c1: Math.min(m.e.c, cols - 1) }));
-    const widths = (ws["!cols"] ?? []).slice(0, cols).map((c) => (c?.wpx ? c.wpx : c?.wch ? Math.round(c.wch * 7 + 10) : undefined));
+    const widths = (ws["!cols"] ?? []).slice(0, cols).map((c) => {
+      if (typeof c?.wpx === "number" && Number.isFinite(c.wpx) && c.wpx > 0) return c.wpx;
+      if (typeof c?.wch === "number" && Number.isFinite(c.wch) && c.wch > 0) return Math.round(c.wch * 7 + 10);
+      return undefined;
+    });
     const cut = omittedSheets || textCut || keep < all || cols <= range.e.c || allMerges.length > 2048 || Boolean(ws["!fullref"] && ws["!fullref"] !== ref);
     out.push({ name, rows, cols, merges, widths, cut });
   }
@@ -208,11 +223,12 @@ const CELL_PAD = 20;
 export function columnWidths(sheet: Sheet, sample = 300): number[] {
   const out: number[] = [];
   for (let c = 0; c < sheet.cols; c++) {
-    const set = sheet.widths[c] ?? 0;
+    const rawSet = sheet.widths[c];
+    const set = typeof rawSet === "number" && Number.isFinite(rawSet) && rawSet > 0 ? rawSet : 0;
     let w = textColumns(columnName(c));
     for (let r = 0; r < Math.min(sample, sheet.rows.length); r++) {
       const t = sheet.rows[r][c];
-      if (t) w = Math.max(w, textColumns(t.length > 80 ? t.slice(0, 80) : t));
+      if (t) w = Math.max(w, textColumns(t.length > 80 ? slicePrefix(t, 80) : t));
     }
     out.push(Math.max(MIN_COL, Math.min(MAX_COL, Math.round(w * CHAR_PX + CELL_PAD)), Math.min(MAX_COL * 2, set)));
   }
@@ -239,7 +255,8 @@ export function columnAt(offsets: number[], x: number): number {
   return lo;
 }
 
-const NUMERIC_RE = /^(?:[-+]?[$¥€£]?\s?\d[\d,]*(\.\d+)?([eE][-+]?\d+)?%?|\([$¥€£]?\s?\d[\d,]*(\.\d+)?([eE][-+]?\d+)?%?\))$/;
+const NUM_CORE = "(?:(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?|\\.\\d+)(?:[eE][-+]?\\d+)?%?";
+const NUMERIC_RE = new RegExp(`^(?:(?:[-+]?[$¥€£]?|[$¥€£]\\s?[-+])\\s?${NUM_CORE}|\\([$¥€£]?\\s?${NUM_CORE}\\))$`);
 
 /** A cell that reads as a number (right-aligned, like spreadsheets do): 1,234.5 · -3 · 12% · $4 · ¥4 · 1e5. */
 export function looksNumeric(s: string): boolean {
@@ -302,16 +319,21 @@ export function rangeSummary(rows: string[][], r: Range): { count: number; sum?:
       if (v === "") continue;
       count++;
       if (looksNumeric(v)) {
-        const neg = /^\(.*\)$/.test(v.trim()) || v.trim().startsWith("-");
-        const x = parseFloat(v.replace(/[^\d.eE+-]/g, "").replace(/^[-+]/, ""));
+        const trimmed = v.trim();
+        const neg = trimmed.startsWith("(") || /^[$¥€£]?\s*-/.test(trimmed);
+        const pct = (trimmed.startsWith("(") ? trimmed.slice(1, -1) : trimmed).endsWith("%");
+        const x = parseFloat(trimmed.replace(/[^\d.eE+-]/g, "").replace(/^[-+]/, ""));
         if (Number.isFinite(x)) {
-          sum += (neg ? -x : x) / (v.trim().replace(/^\((.*)\)$/, "$1").endsWith("%") ? 100 : 1);
+          sum += (neg ? -x : x) / (pct ? 100 : 1);
           nums++;
         }
       }
     }
   }
-  return nums > 1 ? { count, sum, avg: sum / nums } : { count };
+  if (nums <= 1 || !Number.isFinite(sum)) return { count };
+  const normalizedSum = sum === 0 ? 0 : sum;
+  const avg = normalizedSum / nums;
+  return { count, sum: normalizedSum, avg: avg === 0 ? 0 : avg };
 }
 
 /** Merged blocks by the cells they cover (but not their top-left cell), to skip those when drawing. */

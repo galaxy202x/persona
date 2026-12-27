@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { alwaysScope, offersAlways } from "./always-scope";
-import { cardToolName, toolDisplayName } from "./turns";
+import { toolDisplayName } from "./turns";
+import { cardToolName } from "./turn-words";
 import { t } from "../i18n";
 
 describe("always permission scope", () => {

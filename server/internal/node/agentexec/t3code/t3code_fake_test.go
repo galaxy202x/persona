@@ -288,9 +288,10 @@ type fakeT3Code struct {
 	noPairing     bool     // `t3 auth pairing create` is not there (a T3 Code without the sign-in for MCP clients)
 
 	// Steer sends through MCP t3_thread_send (t3codebridge_calls.go).
-	mcpSends          []string // "<mcp|full> <thread> <mode> <message>"
-	threadSendHandler func(w http.ResponseWriter, id json.RawMessage, args map[string]any, fullAccess bool) bool
-	pictureStatus     string // status answered by t3_thread_send_attachments ("starting" when "")
+	mcpSends            []string // "<mcp|full> <thread> <mode> <message>"
+	threadSendHandler   func(w http.ResponseWriter, id json.RawMessage, args map[string]any, fullAccess bool) bool
+	threadLaunchHandler func(w http.ResponseWriter, id json.RawMessage, args map[string]any, fullAccess bool) bool
+	pictureStatus       string // status answered by t3_thread_send_attachments ("starting" when "")
 
 	// Titles (t3codebridge_titles.go).
 	namesNot bool              // t3_thread_launch takes no generateTitle and `t3 thread start` no --generate-title (T3 Code 0.1.11)
@@ -778,6 +779,9 @@ func (f *fakeT3Code) pictureTool(w http.ResponseWriter, id json.RawMessage, tool
 			writeT3Tool(w, id, map[string]any{"threadId": tid, "messageId": "msg-1", "runId": "run-3", "status": cmp.Or(f.pictureStatus, "starting")})
 		}
 	case "t3_thread_launch":
+		if h := f.threadLaunchHandler; h != nil && h(w, id, args, fullAccess) {
+			return
+		}
 		// As T3 Code: a thread starts in the mode asked, else the project's default (full access) held to the caller's
 		// ceiling; a mode above that ceiling is refused, as is one the provider does not run.
 		var pics []string

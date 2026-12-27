@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentswitch"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -81,10 +82,10 @@ func (h agentSwitchHost) SessionUnresolvedApproval(c proto.Session) bool {
 	return h.s.sessionUnresolvedApproval(c)
 }
 func (h agentSwitchHost) ConfirmOutbound(ctx context.Context, machine, self, tool, text, summary string, input json.RawMessage) (bool, string, error) {
-	return h.s.confirmOutbound(ctx, machine, self, tool, text, summary, input)
+	return h.s.outboundGate().Confirm(ctx, machine, self, tool, text, summary, input)
 }
 func (h agentSwitchHost) OutboundNotDone(outcome, declined, nothing string) string {
-	return outboundNotDone(outcome, declined, nothing)
+	return outboundonce.NotDone(outcome, declined, nothing)
 }
 func (h agentSwitchHost) SendParams(session, text string, dismissNotice bool) map[string]any {
 	return sendParams(session, text, dismissNotice)

@@ -22,7 +22,7 @@ func Program() ext.Program {
 	h := &styleHandler{stats: newStats(), composer: newEngineComposer(completer)}
 	return ext.Program{
 		ID:       extensionID,
-		Version:  extensionVersion,
+		Version:  version,
 		Manifest: manifest,
 		// Init receives the hub handle; only then can the engine call
 		// model.complete. Until then the completer fails open as unconfigured.

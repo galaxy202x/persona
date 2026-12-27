@@ -28,11 +28,11 @@ func TestSupervisorSensitiveHandoffStillChecksPrivacyBoundary(t *testing.T) {
 	})
 	f.setSessions("qa-machine", proto.Session{SessionID: "qa-health-1", MachineID: "qa-machine", Assistant: true, Space: SpaceHealth},
 		proto.Session{SessionID: "qa-main-chat", MachineID: "qa-machine", Assistant: true})
-	if !s.selfPolicy(ctx, "qa-health-1").ConfirmOutbound {
+	if !s.selfPolicy(ctx, "qa-health-1").ConfirmsOutbound() {
 		t.Fatal("the fixture did not install the isolated track policy")
 	}
 	answerOutboundIn(t, s, "qa-health-1", "agent_send", "summary", "", false)
-	ok, _, err := s.confirmOutbound(ctx, "qa-machine", "qa-health-1", "agent_send", "qa: placeholder health data", "summary", nil)
+	ok, _, err := s.outboundGate().Confirm(ctx, "qa-machine", "qa-health-1", "agent_send", "qa: placeholder health data", "summary", nil)
 	if err != nil || ok {
 		t.Fatalf("isolated track bypassed owner boundary: %v %v", ok, err)
 	}

@@ -42,7 +42,7 @@ func (n *Node) setBlockedHerdrSessions(names []string) {
 				n.herdrBlockedIDs[sid] = sess
 			}
 		}
-		for pane, sid := range n.panes {
+		for pane, sid := range n.panes.All() {
 			if sess := n.paneHerdrSession(pane); newlyBlocked[sess] && sid != "" {
 				n.herdrBlockedIDs[sid] = sess
 			}

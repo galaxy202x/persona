@@ -43,23 +43,15 @@ func testHealthFirstDiscovery(t *testing.T, directoryEvidence bool) {
 				}
 			}
 			s.hub = &hubOver{Hub: hub, deviceCall: func(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
-				if p.Method == DeviceAssistantPrepare {
-					var in struct {
-						Dir string `json:"dir"`
-					}
-					if err := json.Unmarshal(p.Params, &in); err != nil {
-						return nil, err
-					}
-					return json.Marshal(map[string]any{"cwd": hub.devices[0].Home + "/" + in.Dir})
-				}
-				if p.Method != DeviceAssistantSend {
+				if p.Method != DeviceAssistantPrepare && p.Method != DeviceAssistantSend {
 					return hub.DeviceCall(ctx, p)
 				}
-				var in struct {
-					Cwd string `json:"cwd"`
-				}
+				var in struct{ Dir, Cwd string }
 				if err := json.Unmarshal(p.Params, &in); err != nil {
 					return nil, err
+				}
+				if p.Method == DeviceAssistantPrepare {
+					return json.Marshal(map[string]any{"cwd": hub.devices[0].Home + "/" + in.Dir})
 				}
 				cwd, queried = in.Cwd, true
 				if _, ok := s.session(ctx, "server", sid); ok {
@@ -97,7 +89,7 @@ func testHealthFirstDiscovery(t *testing.T, directoryEvidence bool) {
 					if denied == want {
 						t.Fatalf("%s Health caller boundary: %+v", name, result)
 					}
-					if want && strings.Contains(result.Content[0].Text, "unknown tool") {
+					if want && result.Content[0].Text != "missing tool action" {
 						t.Fatalf("listed %s did not reach its handler: %+v", name, result)
 					}
 				}

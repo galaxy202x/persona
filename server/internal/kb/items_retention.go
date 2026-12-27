@@ -82,6 +82,7 @@ func (s *Store) removeExpiredDoc(id string, now time.Time, days int) bool {
 	removed := ok && docExpired(it, now, days) && os.Remove(path) == nil
 	if removed {
 		s.itemMeta.drop(path)
+		s.bumpCountsVersion()
 	}
 	s.metaMu.Unlock()
 	if removed {

@@ -141,7 +141,7 @@ func (a *app) view(ctx context.Context, r *ext.UIRequest) *wire.View {
 		vaults, err = a.readVaults(ctx, true) // the page asks afresh (cache.go), unless the rate limit holds
 	}
 	if err != nil {
-		title, guide, says := t.unreachable, unreachableGuide, fmt.Sprintf(t.says, clip(err.Error(), 300))
+		title, guide, says := t.unreachable, unreachableGuide, fmt.Sprintf(t.says, oneLine(redact(err.Error(), token), 300))
 		opTitle, opGuide, onOp := opWords(t, err)
 		switch {
 		case errors.Is(err, context.DeadlineExceeded) && machine != "": // most likely op waiting for the user to approve it
@@ -194,14 +194,14 @@ func (a *app) view(ctx context.Context, r *ext.UIRequest) *wire.View {
 			list.Items = append(list.Items, wire.Component{Type: wire.ComponentText, Text: fmt.Sprintf(t.moreVaults, len(vaults)-mostVaultRows), Style: wire.TextStyleSecondary})
 			break
 		}
-		title := strings.TrimSpace(redact(vault.Title, token))
+		title := oneLine(redact(vault.Title, token), 200)
 		if title == "" {
-			title = strings.TrimSpace(redact(vault.ID, token))
+			title = oneLine(redact(vault.ID, token), 200)
 		}
 		if title == "" {
 			title = "-"
 		}
-		row := wire.Component{Type: wire.ComponentRow, Title: clip(title, 200), Icon: "folder"}
+		row := wire.Component{Type: wire.ComponentRow, Title: title, Icon: "folder"}
 		if vault.Items >= 0 { // op on a computer may not say
 			row.Subtitle = fmt.Sprintf(t.items, vault.Items)
 		}
@@ -227,17 +227,20 @@ func (a *app) usesSection(t *texts, tz string) wire.Section {
 	token := a.token
 	a.mu.Unlock()
 	for _, u := range a.recentUses() {
-		parts := []string{purposeText(t, u.Purpose)}
+		var parts []string
+		if p := oneLine(purposeText(t, u.Purpose), 300); p != "" {
+			parts = append(parts, p)
+		}
 		if by := approvedText(t, u.ApprovedBy); by != "" {
 			parts = append(parts, by)
 		}
 		parts = append(parts, u.At.In(loc).Format("2006-01-02 15:04"))
-		refTitle := strings.TrimSpace(redact(u.Reference, token))
+		refTitle := oneLine(redact(u.Reference, token), 120)
 		if refTitle == "" {
 			refTitle = "-"
 		}
-		sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentRow, Title: clip(refTitle, 120),
-			Subtitle: clip(redact(strings.Join(parts, " · "), token), 600), Icon: "lock"})
+		sec.Items = append(sec.Items, wire.Component{Type: wire.ComponentRow, Title: refTitle,
+			Subtitle: oneLine(redact(strings.Join(parts, " · "), token), 600), Icon: "lock"})
 	}
 	if len(sec.Items) == 0 {
 		sec.Items = []wire.Component{{Type: wire.ComponentEmpty, Title: t.noUses, Detail: t.noUsesDetail, Icon: "lock"}}

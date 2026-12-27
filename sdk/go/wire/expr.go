@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"reflect"
 	"slices"
@@ -74,6 +75,24 @@ func CheckDataModel(m *DataModel) error {
 	return CheckDataModelJSON(raw)
 }
 
+// decodeSingleJSON decodes exactly one JSON value using json.Number and rejects trailing tokens.
+func decodeSingleJSON(trimmed []byte) (any, error) {
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var doc any
+	if err := dec.Decode(&doc); err != nil {
+		return nil, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("unexpected trailing JSON data")
+		}
+		return nil, err
+	}
+	return doc, nil
+}
+
 // CheckDataModelJSON validates raw JSON bytes as a UI v14 bounded DataModel.
 func CheckDataModelJSON(raw []byte) error {
 	trimmed := bytes.TrimSpace(raw)
@@ -83,10 +102,8 @@ func CheckDataModelJSON(raw []byte) error {
 	if len(trimmed) > DataModelBytesMost {
 		return fmt.Errorf("model: serialized size %d exceeds %d bytes", len(trimmed), DataModelBytesMost)
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := decodeSingleJSON(trimmed)
+	if err != nil {
 		return fmt.Errorf("model: invalid JSON: %w", err)
 	}
 	root, ok := doc.(map[string]any)
@@ -174,10 +191,8 @@ func parseExprCall(raw json.RawMessage) ([]any, error) {
 	if len(trimmed) == 0 {
 		return nil, errors.New("expr: empty expression")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := decodeSingleJSON(trimmed)
+	if err != nil {
 		return nil, fmt.Errorf("expr: invalid JSON: %w", err)
 	}
 	obj, ok := doc.(map[string]any)
@@ -200,10 +215,8 @@ func CheckExprNode(raw json.RawMessage) error {
 	if len(trimmed) == 0 {
 		return errors.New("expr: empty node")
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := decodeSingleJSON(trimmed)
+	if err != nil {
 		return fmt.Errorf("expr: invalid JSON: %w", err)
 	}
 	nodes := 0
@@ -316,10 +329,8 @@ func EvalExpr(raw json.RawMessage, model map[string]any) (any, error) {
 	if err := CheckExprNode(raw); err != nil {
 		return nil, err
 	}
-	dec := json.NewDecoder(bytes.NewReader(bytes.TrimSpace(raw)))
-	dec.UseNumber()
-	var doc any
-	if err := dec.Decode(&doc); err != nil {
+	doc, err := decodeSingleJSON(bytes.TrimSpace(raw))
+	if err != nil {
 		return nil, err
 	}
 	budget := ExprNodesMost * 4
@@ -750,14 +761,21 @@ func evalCall(arr []any, model map[string]any, item any, depth int, budget *int)
 }
 
 func normalizeExprNumber(v any) any {
-	if num, ok := v.(json.Number); ok {
-		f, ok := toNumber(num)
+	switch x := v.(type) {
+	case json.Number:
+		f, ok := toNumber(x)
 		if !ok {
 			return nil
 		}
 		return f
+	case float64:
+		if math.IsNaN(x) || math.IsInf(x, 0) {
+			return nil
+		}
+		return x
+	default:
+		return v
 	}
-	return v
 }
 
 func truthy(v any) bool {

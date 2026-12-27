@@ -487,6 +487,12 @@ stopped. The formal Darwin guardian also checks the prerequisites before it
 unloads the original launchd job and waits for that same durable acknowledgement before installing the candidate.
 An older launcher that cannot acknowledge a stop needs an ordinary update first.
 
+The launcher (the supervisor or the guardian) waits up to 10 minutes for a controlled candidate to become ready, as the
+Hub does. The candidate gives its own backup and migration 4 minutes 30 seconds. The candidate's limit is shorter because the
+launcher that times it can come from an earlier release that waits only 5 minutes. A longer limit could let that launcher
+give up on a candidate that has already passed its commit boundary. Raise the limit only in a release that no 5-minute
+launcher can start.
+
 The candidate takes a stopped backup and runs the declared migration in one transaction with its generation
 receipt. Before `may_commit`, the local supervisor can claim rollback and restore the previous program. At or
 after `may_commit`, startup or readiness failure keeps the previous program fenced out and preserves the database

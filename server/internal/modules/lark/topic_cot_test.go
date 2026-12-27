@@ -303,7 +303,7 @@ func TestFeishuTopicWaitPastGraceAndCheckingPostProgressCard(t *testing.T) {
 
 	t.Run("checking state posts immediately while CoT is open", func(t *testing.T) {
 		s, posts, _ := cotHub(t, false)
-		s.layer = New(&waitingProgressHost{Host: s, waiting: "checking"})
+		s.layer = New(&waitingProgressHost{Host: s, waiting: "checking"}, given(s))
 		s.layer.turns.board.now = s.clock
 		r, _ := topicCotRun(s)
 		withCot(s, r)

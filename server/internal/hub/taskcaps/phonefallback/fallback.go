@@ -264,6 +264,11 @@ var ConfirmedTools = map[string]bool{
 	"phone_home_run_scene":        true,
 	"phone_contacts_create":       true,
 	"phone_contacts_update":       true,
+	"phone_photos_favorite":       true,
+	"phone_photos_album_create":   true,
+	"phone_photos_album_add":      true,
+	"phone_photos_album_remove":   true,
+	"phone_photos_delete":         true,
 }
 
 // OnScreenTools work only while Persona is in the foreground on the phone (never woken by silent push).
@@ -284,7 +289,13 @@ const NotConnectedMessage = "The user's iPhone is not connected and did not wake
 func AutonomousEligible(name string, args json.RawMessage, confirmedTools map[string]bool) bool {
 	read := func(in any) bool { return len(args) == 0 || json.Unmarshal(args, in) == nil }
 	switch name {
-	case "phone_health_request_access":
+	case "phone_health_request_access",
+		"phone_photos_favorite",
+		"phone_photos_album_create",
+		"phone_photos_album_add",
+		"phone_photos_album_remove",
+		"phone_photos_delete",
+		"phone_photos_review_create":
 		return false
 	case "phone_clipboard_set":
 		var in struct{ File string }
@@ -293,6 +304,9 @@ func AutonomousEligible(name string, args json.RawMessage, confirmedTools map[st
 		var in struct{ Control string }
 		guarded := []string{"lock", "door", "garage_door", "security_system"}
 		return read(&in) && !slices.Contains(guarded, strings.ToLower(strings.TrimSpace(in.Control)))
+	}
+	if strings.HasPrefix(name, "phone_photos_") {
+		return false
 	}
 	return confirmedTools[name]
 }

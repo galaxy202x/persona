@@ -180,7 +180,7 @@ func (s *Service) toolConversationTagsSet(ctx context.Context, self string, args
 		return "", err
 	}
 	if a.Project != nil {
-		line, err := s.archived.projects.Tool(ctx, convProjectHost{s}, c.MachineID, c.SessionID, a.Project, func(p string) error {
+		line, err := s.directions.projects.Tool(ctx, convProjectHost{s}, c.MachineID, c.SessionID, a.Project, func(p string) error {
 			return s.confirmCrossSpaceMutation(ctx, self, c, "conversation_tags_set", p, "project of "+conversationName(c, s.settings(ctx).Main), args, "nothing changed")
 		})
 		if err != nil || a.Tags == nil {
@@ -231,7 +231,7 @@ func (h convProjectHost) Conversation(ctx context.Context, id string) (string, [
 // A stale default must not prevent an otherwise valid task from being created.
 func (s *Service) inheritedProject(ctx context.Context, id, given string) string {
 	h := convProjectHost{s}
-	if v := s.archived.projects.Inherited(ctx, h, id, given); v != "" {
+	if v := s.directions.projects.Inherited(ctx, h, id, given); v != "" {
 		return v
 	}
 	slug, known := s.conversationSpace(ctx, id)

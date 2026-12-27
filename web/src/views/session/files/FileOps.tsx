@@ -854,7 +854,6 @@ function UploadTray({ uploads, operations, onCancel, onCancelRemote, onRetry }: 
                 <IconButton icon="retry" label={t("files-ops.upload_retry", { name: u.file.name })} onClick={() => onRetry(u)} size={26} iconSize={13} />
               )}
               {u.state !== "done" && (
-                // cancels active upload inside progress tray
                 <IconButton icon="x" label={t("files-ops.upload_cancel", { name: u.file.name })} onClick={() => onCancel(u)} size={26} iconSize={13} />
               )}
             </li>
@@ -950,7 +949,6 @@ function PanelNotice({ notice, onDone }: { notice: Notice | null; onDone: (id: n
               {notice.action.label}
             </Button>
           )}
-          {/* dismisses panel status notice */}
           <IconButton icon="x" label={t("files-ops.dismiss")} onClick={() => onDone(notice.id)} size={24} iconSize={12} />
         </div>
       )}

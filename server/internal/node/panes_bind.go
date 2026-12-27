@@ -180,20 +180,7 @@ func (n *Node) bindPane(pane, id string) {
 		return
 	}
 	n.mu.Lock()
-	if n.panes == nil {
-		n.panes = map[string]string{}
-	}
-	previous := n.panes[pane]
-	if previous != id {
-		n.readonlyRegistryLocked().RevokePane(pane)
-	}
-	for oldPane, oldID := range n.panes {
-		if oldPane != pane && oldID == id {
-			delete(n.panes, oldPane)
-			n.readonlyRegistryLocked().RevokePane(oldPane)
-		}
-	}
-	n.panes[pane] = id
+	previous := n.panes.Bind(n.paneGrantsLocked(), pane, id)
 	if mark := n.agentTerms[pane]; previous != "" && previous != id && mark == previous && host.ParsePane(pane).Kind == host.Orca {
 		delete(n.agentTerms, pane)
 	}
@@ -227,8 +214,7 @@ func (n *Node) forgetPane(pane string) {
 		return
 	}
 	n.mu.Lock()
-	delete(n.panes, pane)
-	n.readonlyRegistryLocked().RevokePane(pane)
+	n.panes.Forget(n.paneGrantsLocked(), pane)
 	n.mu.Unlock()
 	if n.state != nil {
 		n.state.forgetPane(pane)

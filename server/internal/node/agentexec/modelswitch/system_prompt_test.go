@@ -144,3 +144,49 @@ func TestUnknownSessionProfileFailsClosedOnNodeRecovery(t *testing.T) {
 		t.Fatalf("ordinary session = (%v, %v), want (false, nil)", router, err)
 	}
 }
+
+func TestDecodeAssistantModelCategories(t *testing.T) {
+	t.Run("attested categories", func(t *testing.T) {
+		raw := json.RawMessage(`{"launcher":"claude","origin_known":true,"categories":["health","finance"]}`)
+		_, exec, err := DecodeAssistantModel(raw, nil)
+		if err != nil {
+			t.Fatalf("DecodeAssistantModel: %v", err)
+		}
+		if exec.Categories == nil || len(*exec.Categories) != 2 || (*exec.Categories)[0] != "health" || (*exec.Categories)[1] != "finance" || exec.CategoriesUnknown {
+			t.Fatalf("categories = %v unknown=%v, want [health finance] false", exec.Categories, exec.CategoriesUnknown)
+		}
+	})
+
+	t.Run("empty categories list is explicit general", func(t *testing.T) {
+		raw := json.RawMessage(`{"launcher":"claude","origin_known":true,"categories":[]}`)
+		_, exec, err := DecodeAssistantModel(raw, nil)
+		if err != nil {
+			t.Fatalf("DecodeAssistantModel: %v", err)
+		}
+		if exec.Categories == nil || len(*exec.Categories) != 0 || exec.CategoriesUnknown {
+			t.Fatalf("categories = %v unknown=%v, want non-nil empty slice false", exec.Categories, exec.CategoriesUnknown)
+		}
+	})
+
+	t.Run("categories_unknown", func(t *testing.T) {
+		raw := json.RawMessage(`{"launcher":"claude","origin_known":true,"categories_unknown":true}`)
+		_, exec, err := DecodeAssistantModel(raw, nil)
+		if err != nil {
+			t.Fatalf("DecodeAssistantModel: %v", err)
+		}
+		if exec.Categories != nil || !exec.CategoriesUnknown {
+			t.Fatalf("categories = %v unknown=%v, want nil true", exec.Categories, exec.CategoriesUnknown)
+		}
+	})
+
+	t.Run("empty reply leaves categories nil and not unknown", func(t *testing.T) {
+		raw := json.RawMessage(`{}`)
+		_, exec, err := DecodeAssistantModel(raw, nil)
+		if err != nil {
+			t.Fatalf("DecodeAssistantModel: %v", err)
+		}
+		if exec.Categories != nil || exec.CategoriesUnknown {
+			t.Fatalf("categories = %v unknown=%v, want nil false", exec.Categories, exec.CategoriesUnknown)
+		}
+	})
+}

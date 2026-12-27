@@ -55,6 +55,30 @@ export function markdownWorkerSupported(): boolean {
   return !workerFailed && typeof Worker !== "undefined";
 }
 
+function failWorker(): void {
+  workerFailed = true;
+  const failed = worker;
+  worker = null;
+  failed?.terminate();
+  void fallBackPending();
+}
+
+function postToWorker(message: MarkdownWorkerRequest): void {
+  try {
+    worker!.postMessage(message);
+  } catch {
+    failWorker();
+  }
+}
+
+function postOptional(message: MarkdownWorkerRequest): void {
+  try {
+    worker?.postMessage(message);
+  } catch {
+    // Ignore control messages sent after the worker has failed or detached.
+  }
+}
+
 function spawnWorker(): Worker | null {
   if (!markdownWorkerSupported()) return null;
   if (worker) return worker;
@@ -63,18 +87,10 @@ function spawnWorker(): Worker | null {
     worker.onmessage = (event: MessageEvent<MarkdownWorkerReply>) => receive(event.data);
     worker.onerror = (event) => {
       event.preventDefault?.();
-      workerFailed = true;
-      const failed = worker;
-      worker = null;
-      failed?.terminate();
-      void fallBackPending();
+      failWorker();
     };
     worker.onmessageerror = () => {
-      workerFailed = true;
-      const failed = worker;
-      worker = null;
-      failed?.terminate();
-      void fallBackPending();
+      failWorker();
     };
     return worker;
   } catch {
@@ -96,7 +112,7 @@ async function highlightOnMainThread(entry: HighlightEntry): Promise<HighlightIr
   const chunks = splitHighlightIr(result, Number.MAX_SAFE_INTEGER);
   for (const chunk of chunks) {
     if (entry.signal?.aborted) throw abortError();
-    entry.onProgress?.({ className: chunk.className, children: chunk.children ?? [] });
+    entry.onProgress?.(chunk.children ? { className: chunk.className, children: chunk.children } : { className: chunk.className });
   }
   return result;
 }
@@ -165,11 +181,15 @@ function receive(reply: MarkdownWorkerReply): void {
       entry.chunks ??= [];
       entry.chunks.push({ className: reply.className, children: reply.tokens });
       const partial = entry.chunks.flatMap((chunk) => chunk.children ?? []);
-      entry.onProgress?.({ className: reply.className, children: partial });
-      if (entry.chunks.length >= reply.total) {
+      const done = entry.chunks.length >= reply.total;
+      if (done) {
         pending.delete(reply.id);
         entry.cleanup();
-        entry.resolve({ className: reply.className, children: partial });
+      }
+      entry.onProgress?.({ className: reply.className, children: partial });
+      if (done) {
+        if (entry.signal?.aborted) entry.reject(abortError());
+        else entry.resolve({ className: reply.className, children: partial });
       }
       return;
     }
@@ -189,7 +209,7 @@ export function compileInWorker(request: MarkdownCompileRequest, signal?: AbortS
     const onAbort = () => {
       if (!pending.delete(id)) return;
       cleanup();
-      worker?.postMessage({ kind: "cancel", id } satisfies MarkdownWorkerRequest);
+      postOptional({ kind: "cancel", id });
       reject(abortError());
     };
     const entry: CompileEntry = {
@@ -200,11 +220,11 @@ export function compileInWorker(request: MarkdownCompileRequest, signal?: AbortS
       resolve,
       reject,
       cleanup,
-      sendCancel: () => worker?.postMessage({ kind: "cancel", id } satisfies MarkdownWorkerRequest),
+      sendCancel: () => postOptional({ kind: "cancel", id }),
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     pending.set(id, entry);
-    worker!.postMessage(encoded);
+    postToWorker(encoded);
   });
 }
 
@@ -215,7 +235,7 @@ export function warmupMarkdownWorker(): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     const entry: WarmupEntry = { kind: "warmup", id, resolve, reject, cleanup: () => {} };
     pending.set(id, entry);
-    worker!.postMessage({ kind: "warmup", id } satisfies MarkdownWorkerRequest);
+    postToWorker({ kind: "warmup", id });
   });
 }
 
@@ -251,7 +271,7 @@ export function requestHighlight(options: {
     const onAbort = () => {
       if (!pending.delete(id)) return;
       cleanup();
-      worker?.postMessage({ kind: "cancel", id } satisfies MarkdownWorkerRequest);
+      postOptional({ kind: "cancel", id });
       rejectDone(abortError());
     };
     const entry: HighlightEntry = {
@@ -265,18 +285,18 @@ export function requestHighlight(options: {
       resolve: resolveDone,
       reject: rejectDone,
       cleanup,
-      sendCancel: () => worker?.postMessage({ kind: "cancel", id } satisfies MarkdownWorkerRequest),
+      sendCancel: () => postOptional({ kind: "cancel", id }),
     };
     signal?.addEventListener("abort", onAbort, { once: true });
     pending.set(id, entry);
-    worker!.postMessage({ kind: "highlight", id, className, text, priority } satisfies MarkdownWorkerRequest);
+    postToWorker({ kind: "highlight", id, className, text, priority });
     return {
       done,
       setPriority(next: HighlightPriority) {
         if (next === currentPriority) return;
         currentPriority = next;
         if (pending.get(id)?.kind === "highlight") {
-          worker?.postMessage({ kind: "priority", id, priority: next } satisfies MarkdownWorkerRequest);
+          postOptional({ kind: "priority", id, priority: next });
         }
       },
     };

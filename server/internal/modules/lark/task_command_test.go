@@ -50,7 +50,7 @@ func TestBareTaskCommandSurvivesLayerReloadAndKeepsOldRepliesSeparate(t *testing
 	if handled, _ := s.chat().botCommand(context.Background(), FeishuFeatures{Main: true}, "om_new", "/new --task", "", ""); !handled {
 		t.Fatal("bare task command was not handled")
 	}
-	s.layer = New(s)
+	s.layer = New(s, given(s))
 	if got := s.layer.Route("", ""); !got.Task || got.SessionID != "" {
 		t.Fatalf("new task intent did not survive reload: %+v", got)
 	}

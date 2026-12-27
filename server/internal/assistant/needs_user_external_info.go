@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -267,15 +269,16 @@ func (s *Service) maybeWakeNeedsUserForPR(ctx context.Context, t Todo, prev *Tod
 // needsUserAgentTurn wakes t's supervisor when one of t's agents ended a turn while t still waits on an open owner
 // decision (#14899): the agent may have gone on (the supervisor sent it more, or it went on by itself) and found what
 // answers or replaces the question. The turn that raised the decision is no news, nor is one its review came after.
-// Nothing is changed on the task or its card; the supervisor decides as for any external information (#13112).
-func (s *Service) needsUserAgentTurn(ctx context.Context, t Todo, c taskDoneCheck, err error) {
+// Nothing is changed on the task or its card; the supervisor decides as for any external information (#13112). followed
+// false: the message waits in this manager's memory alone, since it could not be saved.
+func (s *Service) needsUserAgentTurn(ctx context.Context, t Todo, c taskDoneCheck, err error) (followed bool) {
 	e, ok := s.turnOf(ctx, t.ID)
 	if !ok || e.Session == "" || e.At.IsZero() {
-		return
+		return true
 	}
 	turnAt := cmp.Or(e.RecoveredEndAt, e.At)
 	if r := triageLatestReview(t.Supervision); r != nil && r.Verdict == reviewNeedsUser && !turnAt.After(r.At) {
-		return
+		return true
 	}
 	summary := c.Reason
 	if err != nil && summary == "" {
@@ -291,5 +294,12 @@ func (s *Service) needsUserAgentTurn(ctx context.Context, t Todo, c taskDoneChec
 	}
 	if s.emitNeedsUserExternalInfo(ctx, t, source, summary, key, c.unlinked...) {
 		s.logf("task %s: agent turn while the owner decides: supervisor told", t.ID)
+		return true
 	}
+	b := &s.supervise
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !slices.ContainsFunc(slices.Collect(maps.Values(b.pending)), func(g superviseSignal) bool {
+		return g.Todo == t.ID && g.Kind == sigNeedsUserExternalInfo && strings.HasPrefix(g.Key, key) // raised again, it is saved again
+	})
 }

@@ -56,7 +56,7 @@ func TestNewMainConversationTakesOverOpenTasks(t *testing.T) {
 	// The former main can already have been told this very review.
 	s.sendDigest(ctx)
 	waitFor(t, "the review told to the former main", func() bool { return reviewsTold(f, "conv1", todo.ID) == 1 })
-	if old, _, err := s.newMain(ctx, false, "conv1"); err != nil || old != "conv1" {
+	if old, _, err := s.mainConversation().Renew(ctx, false, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("new main: %q %v", old, err)
 	}
 	first := time.Now()
@@ -269,7 +269,7 @@ func TestNewMainConversationHandsOverScheduledFollowups(t *testing.T) {
 		schedule.Task{ID: "fu_leader", Title: "Leader follow-up", Prompt: "lead", Repeat: schedule.RepeatOnce, At: now.Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "lead1"},
 	)
 
-	if old, _, err := s.newMain(ctx, false, "conv1"); err != nil || old != "conv1" {
+	if old, _, err := s.mainConversation().Renew(ctx, false, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("newMain: %q %v", old, err)
 	}
 	// Simulate migrating the new main conversation to another machine/engine before starting it.
@@ -315,7 +315,7 @@ func TestClearMainHandsOverScheduledFollowupsOnNextStart(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "server" })
 	setTasks(s, schedule.Task{ID: "fu_clear", Title: "After clear", Prompt: "check", Repeat: schedule.RepeatOnce, At: time.Now().UTC().Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "conv1"})
 
-	if old, err := s.clearMain(ctx, "conv1"); err != nil || old != "conv1" {
+	if old, err := s.mainConversation().Clear(ctx, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("clearMain: %q %v", old, err)
 	}
 	sess, err := s.start(ctx, StartParams{Main: true})
@@ -360,7 +360,7 @@ func TestRunTaskDoesNotResurrectArchivedFormerMainBeforeNewMainStarts(t *testing
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "server" })
 	setTasks(s, schedule.Task{ID: "fu_gap", Title: "Due during gap", Prompt: "check", Repeat: schedule.RepeatOnce, At: time.Now().UTC().Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "conv1"})
 
-	if old, _, err := s.newMain(ctx, false, "conv1"); err != nil || old != "conv1" {
+	if old, _, err := s.mainConversation().Renew(ctx, false, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("newMain: %q %v", old, err)
 	}
 	ran, err := runNow(t, s, "fu_gap")
@@ -463,7 +463,7 @@ func TestFormerMainGapDoesNotMarkIsolatedTasksSourceUnavailable(t *testing.T) {
 			MachineID: "server", SessionID: "conv1"},
 	)
 
-	if old, _, err := s.newMain(ctx, false, "conv1"); err != nil || old != "conv1" {
+	if old, _, err := s.mainConversation().Renew(ctx, false, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("newMain: %q %v", old, err)
 	}
 	if ran, err := runNow(t, s, "patrol_legacy"); err != nil || ran.SessionID != "own-1" {
@@ -504,7 +504,7 @@ func TestSettingsMainAfterClearAndPendingOneOffRetryHandOver(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.Main = "conv1"; v.MainMachineID = "server" })
 	setTasks(s, schedule.Task{ID: "fu_after_clear", Title: "After clear", Prompt: "check", Repeat: schedule.RepeatOnce, At: now.Add(time.Hour), Enabled: true, MachineID: "server", SessionID: "conv1"})
 
-	if old, err := s.clearMain(ctx, "conv1"); err != nil || old != "conv1" {
+	if old, err := s.mainConversation().Clear(ctx, "conv1"); err != nil || old != "conv1" {
 		t.Fatalf("clearMain: %q %v", old, err)
 	}
 	w, view := permissionSettingsRequest(t, s, "PUT", "/api/v1/assistant", "", "full", `{"main":"conv2"}`)

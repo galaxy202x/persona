@@ -9,129 +9,15 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// An owner action answers only in the channel it was issued in: a card's press that card alone, a message only a
-// kind of card the channel takes a typed answer for; once, within its time (#5011).
-func TestOwnerActionIsBoundToItsCardAndChannel(t *testing.T) {
-	const plugin = "ext-chat"
-	press := func(h *Manager) string { return h.issueOwnerAction(channel.Feishu, "ix_card") }
-	feishuMessage := func(h *Manager) string { return h.issueMessageAction(channel.Feishu, proto.IxQuestion) }
-	pluginMessage := func(h *Manager) string { return h.issueMessageAction(plugin, channel.TypedAnswerKinds...) }
-	type take struct{ channel, interaction, kind string }
-	cases := []struct {
-		name  string
-		issue func(*Manager) string
-		take  take
-		ok    bool
-	}{
-		{"the press, its card", press, take{channel.Feishu, "ix_card", proto.IxPlan}, true},
-		{"the press, another card", press, take{channel.Feishu, "ix_other", proto.IxPlan}, false},
-		{"the press, another channel", press, take{plugin, "ix_card", proto.IxPlan}, false},
-		{"the press, no channel", press, take{"", "ix_card", proto.IxPlan}, false},
-		{"a Feishu message, a question", feishuMessage, take{channel.Feishu, "ix_q", proto.IxQuestion}, true},
-		{"a Feishu message, a plan", feishuMessage, take{channel.Feishu, "ix_plan", proto.IxPlan}, false},
-		{"a Feishu message, a permission", feishuMessage, take{channel.Feishu, "ix_perm", proto.IxPermission}, false},
-		{"a Feishu message, a terminal", feishuMessage, take{channel.Feishu, "ix_screen", proto.IxScreen}, false},
-		{"a Feishu message, no kind", feishuMessage, take{channel.Feishu, "ix_q", ""}, false},
-		{"a Feishu message, no card", feishuMessage, take{channel.Feishu, "", proto.IxQuestion}, false},
-		{"a Feishu message, another channel", feishuMessage, take{plugin, "ix_q", proto.IxQuestion}, false},
-		{"a plugin message, a plan", pluginMessage, take{plugin, "ix_plan", proto.IxPlan}, true},
-		{"a plugin message, a form", pluginMessage, take{plugin, "ix_form", proto.IxElicitation}, false},
-		{"a plugin message, in Feishu", pluginMessage, take{channel.Feishu, "ix_plan", proto.IxPlan}, false},
-	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			h := newTestManager(t)
-			a := c.issue(h)
-			err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind)
-			if c.ok != (err == nil) || err != nil && !errors.Is(err, errNoOwnerAction) {
-				t.Fatalf("take %+v: %v", c.take, err)
-			}
-			if !c.ok {
-				return
-			}
-			if err := h.takeOwnerAction(a, c.take.channel, c.take.interaction, c.take.kind); !errors.Is(err, errNoOwnerAction) {
-				t.Fatalf("used twice: %v", err)
-			}
-		})
-	}
-	t.Run("expired", func(t *testing.T) {
-		h := newTestManager(t)
-		a := press(h)
-		in := &h.chans.in
-		in.mu.Lock()
-		x := in.actions[a]
-		x.expires = time.Now().Add(-time.Second)
-		in.actions[a] = x
-		in.mu.Unlock()
-		if err := h.takeOwnerAction(a, channel.Feishu, "ix_card", proto.IxPlan); !errors.Is(err, errNoOwnerAction) {
-			t.Fatalf("an expired action: %v", err)
-		}
-	})
-	t.Run("unknown", func(t *testing.T) {
-		h := newTestManager(t)
-		if err := h.takeOwnerAction("oa_000000000000000000000000", channel.Feishu, "ix_card", proto.IxPlan); !errors.Is(err, errNoOwnerAction) {
-			t.Fatalf("an action never issued: %v", err)
-		}
-	})
-}
-
-// The strict proof exchange returns the authenticated event once, while the
-// legacy question capability still cannot resolve a permission card.
-func TestOwnerApprovalProofIsExactAndOneUse(t *testing.T) {
-	original := assistantwire.OwnerApprovalProof{MessageID: "om_reply", ParentID: "om_card", ChatID: "oc_owner", Text: "发"}
-	for _, tc := range []struct {
-		name        string
-		channel     string
-		interaction string
-		kind        string
-		mutate      func(*assistantwire.OwnerApprovalProof)
-	}{
-		{name: "valid", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission},
-		{name: "wrong channel", channel: "ext-chat", interaction: "ix_perm", kind: proto.IxPermission},
-		{name: "legacy question kind", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxQuestion},
-		{name: "message", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission, mutate: func(p *assistantwire.OwnerApprovalProof) { p.MessageID = "om_other" }},
-		{name: "parent", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission, mutate: func(p *assistantwire.OwnerApprovalProof) { p.ParentID = "om_other" }},
-		{name: "chat", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission, mutate: func(p *assistantwire.OwnerApprovalProof) { p.ChatID = "oc_other" }},
-		{name: "text", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission, mutate: func(p *assistantwire.OwnerApprovalProof) { p.Text = "同意" }},
-		{name: "missing parent", channel: channel.Feishu, interaction: "ix_perm", kind: proto.IxPermission, mutate: func(p *assistantwire.OwnerApprovalProof) { p.ParentID = "" }},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newTestManager(t)
-			action := h.issueOwnerReplyAction(channel.Feishu, original)
-			expected := original
-			if tc.mutate != nil {
-				tc.mutate(&expected)
-			}
-			proof, err := h.takeOwnerApproval(action, tc.channel, tc.interaction, tc.kind, expected)
-			wantOK := tc.name == "valid"
-			if wantOK {
-				if err != nil || proof != original {
-					t.Fatalf("valid proof = %+v, %v", proof, err)
-				}
-				if _, err := h.takeOwnerApproval(action, tc.channel, tc.interaction, tc.kind, expected); !errors.Is(err, errNoOwnerAction) {
-					t.Fatalf("proof used twice: %v", err)
-				}
-				return
-			}
-			if !errors.Is(err, errNoOwnerAction) {
-				t.Fatalf("mismatched proof: %v", err)
-			}
-			// A failed comparison does not consume the owner's action.
-			if proof, err := h.takeOwnerApproval(action, channel.Feishu, "ix_perm", proto.IxPermission, original); err != nil || proof != original {
-				t.Fatalf("original proof after rejection = %+v, %v", proof, err)
-			}
-		})
-	}
-}
 
 func TestOwnerApprovalProofWireIsSeparateFromLegacyAnswers(t *testing.T) {
 	h := newTestManager(t)
 	original := assistantwire.OwnerApprovalProof{MessageID: "om_reply", ParentID: "om_card", ChatID: "oc_owner", Text: "同意"}
-	action := h.issueOwnerReplyAction(channel.Feishu, original)
-	if err := h.takeOwnerAction(action, channel.Feishu, "ix_perm", proto.IxPermission); !errors.Is(err, errNoOwnerAction) {
+	action := h.chans.in.actions.Reply(channel.Feishu, original)
+	if err := h.chans.in.actions.Take(action, channel.Feishu, "ix_perm", proto.IxPermission, time.Time{}); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("legacy typed-answer path gained permission approval: %v", err)
 	}
 	params, _ := json.Marshal(map[string]any{
@@ -152,7 +38,7 @@ func TestOwnerApprovalProofWireIsSeparateFromLegacyAnswers(t *testing.T) {
 	}
 	_, _, err = h.AppCall(context.Background(), assistantwire.AppCall{AppID: assistantwire.AppInteractions,
 		Method: assistantwire.InteractionsOwnerAction, Params: params})
-	if !errors.Is(err, errNoOwnerAction) {
+	if !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("wire proof replay: %v", err)
 	}
 }
@@ -167,11 +53,53 @@ func TestOwnerActionCallNeedsChannelAndKind(t *testing.T) {
 			Method: assistantwire.InteractionsOwnerAction, Params: p})
 		return err
 	}
-	a := h.issueMessageAction(channel.Feishu, proto.IxQuestion)
-	if err := call(map[string]any{"interaction_id": "ix_q", "action": a}); !errors.Is(err, errNoOwnerAction) {
+	a := h.chans.in.actions.Message(channel.Feishu, proto.IxQuestion)
+	if err := call(map[string]any{"interaction_id": "ix_q", "action": a}); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("without channel and kind: %v", err)
 	}
 	if err := call(map[string]any{"interaction_id": "ix_q", "action": a, "channel": channel.Feishu, "kind": proto.IxQuestion}); err != nil {
 		t.Fatalf("with them: %v", err)
+	}
+}
+
+// End to end through a plugin channel's real inbound path: the owner action handed over with a received message
+// (channels_extension.go issues it for the channel's typed-answer kinds) approves the plan and permission asked in
+// that same channel, answers a question there, cannot be spent through Feishu, and is single use. The unit-level
+// card/channel/kind matrix is owneraction/ledger_test.go's; this guards the issuance half of the extension-channel
+// text-approval chain (docs/extensions/channels.md"Questions and approvals"), which #5011's tightening must not break.
+func TestExtensionChannelTextApprovalEndToEnd(t *testing.T) {
+	w := newChannelWorld(t)
+	// A message in the plugin channel: the action the hub hands the assistant with it.
+	actionFor := func(text string) string {
+		before := len(w.received())
+		w.receive(t, "m_"+text, text)
+		eventually(t, 5*time.Second, "the message handed to the assistant", func() bool { return len(w.received()) > before })
+		return w.received()[before].Action
+	}
+	ownerAction := func(action, kind, ch string) error {
+		p, _ := json.Marshal(map[string]any{"interaction_id": "ix_card", "action": action, "kind": kind, "channel": ch})
+		_, _, err := w.h.AppCall(context.Background(), assistantwire.AppCall{AppID: assistantwire.AppInteractions,
+			Method: assistantwire.InteractionsOwnerAction, Params: p})
+		return err
+	}
+	if err := ownerAction(actionFor("批准"), proto.IxPlan, "examplechat"); err != nil {
+		t.Fatalf("the channel's plan approval refused: %v", err)
+	}
+	if err := ownerAction(actionFor("允许"), proto.IxPermission, "examplechat"); err != nil {
+		t.Fatalf("the channel's permission approval refused: %v", err)
+	}
+	if err := ownerAction(actionFor("北京"), proto.IxQuestion, "examplechat"); err != nil {
+		t.Fatalf("the channel's question answer refused: %v", err)
+	}
+	// The same message action cannot answer a card through another channel, even for a kind that channel takes.
+	if err := ownerAction(actionFor("1"), proto.IxPlan, channel.Feishu); !errors.Is(err, owneraction.ErrNone) {
+		t.Fatalf("the channel's action spent through Feishu: %v", err)
+	}
+	last := actionFor("2")
+	if err := ownerAction(last, proto.IxPlan, "examplechat"); err != nil {
+		t.Fatalf("spend: %v", err)
+	}
+	if err := ownerAction(last, proto.IxPlan, "examplechat"); !errors.Is(err, owneraction.ErrNone) {
+		t.Fatalf("spent twice: %v", err)
 	}
 }

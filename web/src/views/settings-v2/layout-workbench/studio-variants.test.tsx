@@ -727,7 +727,7 @@ describe("Phase 12-8C: End-to-end Studio controls, optimistic preview, rollback 
     expect(inspector().querySelector('[data-three-column-only-badge="true"]')).not.toBeNull();
     expect(inspector().querySelector('[data-three-column-only-note="true"]')).not.toBeNull();
 
-    // 3. Click Three-tab in PreviewSidebar top switcher -> writes set_variant, updates preview & Inspector bidirectionally, clears single-column notice.
+    // 3. Click Tabs in PreviewSidebar top switcher -> writes set_variant, updates preview & Inspector bidirectionally, clears single-column notice.
     const fsSwitcher = () => document.body.querySelector<HTMLElement>('[data-testid="uil-sidebar-variant-switcher"]')!;
     await act(async () => {
       fsSwitcher().querySelector<HTMLButtonElement>('[data-preview-conv-variant-btn="three-column"]')!.click();

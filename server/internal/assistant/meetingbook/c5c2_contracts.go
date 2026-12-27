@@ -1,6 +1,7 @@
 package meetingbook
 
 import (
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -34,7 +35,7 @@ type sessionRef struct {
 type SessionRef = sessionRef
 
 // Bound session modes. Anything else is refused before a backend call. "main" starts or sends to the owner's main
-// conversation; "room" is a bound meeting room; "followup" is the recording's bound follow-up; "agent" is a session the
+// conversation; "room" is a bound meeting room (sends only: EnsureRoom makes it); "followup" is the recording's bound follow-up; "agent" is a session the
 // owner selected for this action and therefore also needs an opaque OwnerActionRef.
 const (
 	BoundModeMain     = "main"
@@ -42,6 +43,10 @@ const (
 	BoundModeFollowup = "followup"
 	BoundModeAgent    = "agent"
 )
+
+// BoundSourceMeeting is the source of a message that holds other people's words, or the host's about the meeting: only
+// into its room, and never taken for the owner's. A message without a source is the owner's own.
+const BoundSourceMeeting = "meeting"
 
 // Resolve states: found gives the current Session; absent is a confirmed no-session answer; unknown means the host
 // could not read the authoritative answer and the caller must keep any pending record.
@@ -131,6 +136,7 @@ type sendBoundRequest struct {
 	DomainRef       DomainRef     `json:"domain_ref"`
 	Target          SessionRef    `json:"target"`
 	Mode            string        `json:"mode"`
+	Source          string        `json:"source,omitempty"` // BoundSourceMeeting, or the owner's
 	ClientMessageID string        `json:"client_message_id"`
 	Text            string        `json:"text"`
 	Images          []proto.Image `json:"images,omitempty"`
@@ -148,6 +154,75 @@ type boundSendResult struct {
 // BoundSendResult is the exported alias of a send result.
 type BoundSendResult = boundSendResult
 
+// Room states of EnsureRoom and RoomStatus.
+const (
+	RoomReady       = "ready"
+	RoomUnavailable = "unavailable"
+
+	RoomStateIdle    = "idle"    // it can take a message
+	RoomStateBusy    = "busy"    // a turn or a compaction runs, or something waits on it
+	RoomStateOffline = "offline" // its computer cannot be reached
+	RoomStateGone    = "gone"    // its computer lists no such session
+)
+
+// What came of asking for a compaction. Refused may be asked again later, unsupported never; unknown may run.
+const (
+	RoomCompactStarted     = "started"
+	RoomCompactNotRunning  = "not_running"
+	RoomCompactRefused     = "refused"
+	RoomCompactUnsupported = "unsupported"
+	RoomCompactUnknown     = "unknown"
+)
+
+// ensureRoomResult is the recording's room, or why it has none now (a recordingwire.Room* problem).
+type ensureRoomResult struct {
+	State   string      `json:"state"`
+	Problem string      `json:"problem,omitempty"`
+	Session *SessionRef `json:"session,omitempty"`
+}
+
+// EnsureRoomResult is the exported alias of what EnsureRoom answers.
+type EnsureRoomResult = ensureRoomResult
+
+// roomRequest names a recording's room.
+type roomRequest struct {
+	DomainRef DomainRef  `json:"domain_ref"`
+	Target    SessionRef `json:"target"`
+}
+
+// RoomRequest is the exported alias of a request about a room.
+type RoomRequest = roomRequest
+
+// roomCompaction is the room's last compaction, as its computer says it.
+type roomCompaction struct {
+	State     string    `json:"state"` // running, done or failed
+	Error     string    `json:"error,omitempty"`
+	StartedAt time.Time `json:"started_at"`
+}
+
+// RoomCompaction is the exported alias of a room's compaction.
+type RoomCompaction = roomCompaction
+
+// roomStatusResult is how a room is now.
+type roomStatusResult struct {
+	State         string          `json:"state"`
+	Running       bool            `json:"running,omitempty"` // its process runs
+	UpdatedAt     time.Time       `json:"updated_at,omitzero"`
+	ContextTokens int32           `json:"context_tokens,omitempty"`
+	Compaction    *RoomCompaction `json:"compaction,omitempty"`
+}
+
+// RoomStatusResult is the exported alias of a room's status.
+type RoomStatusResult = roomStatusResult
+
+// compactRoomResult says whether a compaction was started.
+type compactRoomResult struct {
+	State string `json:"state"`
+}
+
+// CompactRoomResult is the exported alias of what CompactRoom answers.
+type CompactRoomResult = compactRoomResult
+
 // roomTurnRequest identifies one sent room message, never the room's latest turn.
 type roomTurnRequest struct {
 	DomainRef       DomainRef  `json:"domain_ref"`
@@ -164,6 +239,9 @@ type roomTurnSource struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	When string `json:"when,omitempty"`
+	// Start and End are the earlier meeting's span (recordingwire.AskSource).
+	Start time.Time `json:"start,omitzero"`
+	End   time.Time `json:"end,omitzero"`
 }
 
 // RoomTurnSource is the exported alias of a room answer source.
@@ -290,10 +368,11 @@ type policySnapshot struct {
 // ownerSnapshot is what the recording rules need to know of the owner: whose times, words and evening they go by. A
 // field the host cannot tell is empty.
 type ownerSnapshot struct {
-	Zone     string `json:"zone,omitempty"`     // IANA name, or Local: this computer's
-	Name     string `json:"name,omitempty"`     // as the prompts call the owner
-	Language string `json:"language,omitempty"` // of a recording that says none
-	Evening  string `json:"evening,omitempty"`  // HH:MM, the evening routine's time, on or off
+	Zone     string `json:"zone,omitempty"`      // IANA name, or Local: this computer's
+	Name     string `json:"name,omitempty"`      // as the prompts call the owner
+	Language string `json:"language,omitempty"`  // of a recording that says none
+	Evening  string `json:"evening,omitempty"`   // HH:MM, the evening routine's time, on or off
+	TextDays int    `json:"text_days,omitempty"` // how many days a recording's text is kept, absent for ever
 }
 
 // OwnerSnapshot is the exported alias of the owner's part of the policy read.
@@ -356,3 +435,74 @@ type deliverResult struct {
 
 // DeliverResult is the exported alias of a delivery receipt.
 type DeliverResult = deliverResult
+
+// Bounds of what the extension sends, in bytes.
+const (
+	refMost       = 256
+	boundTextMost = 32 << 10
+	// A batch of a meeting holds up to 12,000 characters of its lines (livealgo.FeedBatchRunes), four bytes each at
+	// most, and as much again for their times, the questions answered and the lists.
+	roomTextMost    = 2 * 4 * 12000
+	boundImagesMost = 8
+)
+
+func validRef(s string) bool {
+	return strings.TrimSpace(s) != "" && len(s) <= refMost && !strings.ContainsRune(s, 0)
+}
+
+// Valid: r names a recording.
+func (r domainRef) Valid() bool { return validRef(r.RecordingID) }
+
+// Valid: r names a session on a machine.
+func (r sessionRef) Valid() bool { return validRef(r.MachineID) && validRef(r.SessionID) }
+
+// Valid: r names a recording and a session.
+func (r roomRequest) Valid() bool { return r.DomainRef.Valid() && r.Target.Valid() }
+
+// Refused is why r is malformed, as a code and words; "" when it is not.
+func (r startBoundRequest) Refused() (code, why string) {
+	switch {
+	case !r.DomainRef.Valid():
+		return "invalid_request", "domain_ref.recording_id is required and bounded"
+	case r.Mode == BoundModeRoom || !validBoundMode(r.Mode, r.OwnerActionRef):
+		return "invalid_mode", "mode must be main, followup or agent; agent needs owner_action_ref and other modes reject it"
+	case !validBoundMessage(r.Text, r.ClientMessageID, len(r.Images), boundTextMost):
+		return "invalid_request", "text or images and a bounded client_message_id are required"
+	}
+	return "", ""
+}
+
+// Refused is why r is malformed, as a code and words; "" when it is not.
+func (r sendBoundRequest) Refused() (code, why string) {
+	most := boundTextMost
+	if r.Mode == BoundModeRoom {
+		most = roomTextMost
+	}
+	switch {
+	case !r.DomainRef.Valid() || !r.Target.Valid():
+		return "invalid_request", "domain_ref and target machine_id/session_id are required and bounded"
+	case !validBoundMode(r.Mode, r.OwnerActionRef):
+		return "invalid_mode", "mode must be main, room, followup or agent; agent needs owner_action_ref and other modes reject it"
+	case r.Source != "" && (r.Source != BoundSourceMeeting || r.Mode != BoundModeRoom):
+		return "invalid_request", "source is meeting, only into a room, or absent"
+	case !validBoundMessage(r.Text, r.ClientMessageID, len(r.Images), most):
+		return "invalid_request", "text or images and a bounded client_message_id are required"
+	}
+	return "", ""
+}
+
+// validBoundMode applies the closed mode set and the owner-action requirement for an arbitrary selected Agent.
+func validBoundMode(mode, ownerActionRef string) bool {
+	switch mode {
+	case BoundModeMain, BoundModeRoom, BoundModeFollowup:
+		return ownerActionRef == ""
+	case BoundModeAgent:
+		return validRef(ownerActionRef)
+	}
+	return false
+}
+
+func validBoundMessage(text, clientMessageID string, images, textMost int) bool {
+	return validRef(clientMessageID) && len(text) <= textMost && !strings.ContainsRune(text, 0) &&
+		images <= boundImagesMost && (images > 0 || strings.TrimSpace(text) != "")
+}

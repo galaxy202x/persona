@@ -177,8 +177,10 @@ func (app *vaultApp) bundleQuery(_ context.Context, r *ext.QueryRequest) (*wire.
 		return nil, err
 	}
 	// Background queries must not extend the idle unlock window.
-	if current, _ := app.snapshot(); current.service != open.service {
-		return nil, bundleError(store.ErrLocked)
+	if open.service != nil {
+		if current, _ := app.snapshot(); current.service != open.service {
+			return nil, bundleError(store.ErrLocked)
+		}
 	}
 	return &wire.UIQueryResult{Data: data}, nil
 }

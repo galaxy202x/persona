@@ -26,6 +26,7 @@
   "not_started": "Couldn't start a new chat: ",
   "answer_not_sent": "Your last reply didn't go through: {error}\nIt's still waiting for your reply — just send the same answer again.",
   "answered_elsewhere": "This was already handled elsewhere.",
+  "earlier_waits": "An earlier question still waits for you. Your next reply answers this one:\n\n{question}",
   "more_waiting_one": "{count} more waiting for your reply; the latest is the second-to-last message above.",
   "more_waiting_other": "{count} more waiting for your reply; the latest is the second-to-last message above.",
   "scheduled_task": "Scheduled task “{task}”",

@@ -21,17 +21,18 @@ export function assertValidSessionId(id) {
 function withinRealDir(dir, target) {
   const rel = relative(dir, target)
   if (rel === '') return true
-  return !rel.startsWith('..') && !isAbsolute(rel)
+  return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 // Pi computes the native JSONL path during RPC handshake but only creates the
 // file on the first append. Accept that prospective path only when its parent
 // is a plain directory inside sessions/<id>/ (or, when the parent does not
-// exist yet, the normalized path stays inside that id directory); once the
-// file exists the full lstat/header validation applies on later resolves.
-// Returns the normalized prospective path, or '' for a non-absolute value that
-// can never be a managed session file. Throws RpcError bad_request on any
-// symlink, traversal, or stat failure other than the file's own ENOENT.
+// exist yet, the canonicalized existing ancestor plus missing suffix stays
+// inside that id directory without crossing any symlink inside sessionsRoot);
+// once the file exists the full lstat/header validation applies on later
+// resolves. Returns the canonical prospective path, or '' for a non-absolute
+// value that can never be a managed session file. Throws RpcError bad_request
+// on any symlink, traversal, or stat failure other than ENOENT.
 function resolvePendingSessionFile(id, file, sessionsRoot) {
   if (!isAbsolute(file)) return ''
   const resolved = resolve(file)
@@ -39,7 +40,6 @@ function resolvePendingSessionFile(id, file, sessionsRoot) {
   if (!base || base === '.' || base === '..') {
     throw new RpcError('invalid session file path', 'bad_request')
   }
-  const parent = dirname(resolved)
   let realSessionsRoot
   try {
     realSessionsRoot = fs.realpathSync(sessionsRoot)
@@ -48,34 +48,88 @@ function resolvePendingSessionFile(id, file, sessionsRoot) {
   }
   const idDir = join(realSessionsRoot, id)
 
-  let parentLst
-  try {
-    parentLst = fs.lstatSync(parent)
-  } catch (err) {
-    if (err?.code === 'ENOENT') {
-      // The parent is not created yet (Pi/store create it on first append).
-      // No symlink can be checked, so enforce containment on the normalized
-      // prospective path; anything outside sessions/<id>/ is rejected.
-      if (!withinRealDir(idDir, resolved)) {
-        throw new RpcError('session file escapes the session directory', 'bad_request')
+  let cursor = dirname(resolved)
+  const missingSegments = []
+  let cursorLst
+  while (true) {
+    try {
+      cursorLst = fs.lstatSync(cursor)
+      break
+    } catch (err) {
+      if (err?.code === 'ENOENT') {
+        const up = dirname(cursor)
+        if (up === cursor) {
+          throw new RpcError('session file escapes the session directory', 'bad_request')
+        }
+        missingSegments.unshift(basename(cursor))
+        cursor = up
+        continue
       }
-      return resolved
+      throw new RpcError(`invalid session file: ${err?.message || err}`, 'bad_request')
     }
-    throw new RpcError(`invalid session file: ${err?.message || err}`, 'bad_request')
   }
-  if (parentLst.isSymbolicLink() || !parentLst.isDirectory()) {
-    throw new RpcError('invalid session file: session directory is not a real directory', 'bad_request')
-  }
-  let realParent
+
+  let realCursor
   try {
-    realParent = fs.realpathSync(parent)
+    realCursor = fs.realpathSync(cursor)
   } catch (err) {
     throw new RpcError(`invalid session file path: ${err?.message || err}`, 'bad_request')
   }
-  if (!withinRealDir(idDir, realParent)) {
+
+  if (cursorLst.isSymbolicLink()) {
+    let realCursorParent = ''
+    try {
+      realCursorParent = fs.realpathSync(dirname(cursor))
+    } catch {
+      realCursorParent = ''
+    }
+    if (realCursorParent && withinRealDir(realSessionsRoot, realCursorParent)) {
+      throw new RpcError('invalid session file: session directory is not a real directory', 'bad_request')
+    }
+    let targetStat
+    try {
+      targetStat = fs.statSync(cursor)
+    } catch (err) {
+      throw new RpcError(`invalid session file: ${err?.message || err}`, 'bad_request')
+    }
+    if (!targetStat.isDirectory()) {
+      throw new RpcError('invalid session file: session directory is not a real directory', 'bad_request')
+    }
+  } else if (!cursorLst.isDirectory()) {
+    throw new RpcError('invalid session file: session directory is not a real directory', 'bad_request')
+  }
+
+  if (withinRealDir(realSessionsRoot, realCursor) && realCursor !== realSessionsRoot) {
+    let walk = cursor
+    while (true) {
+      let walkLst
+      try {
+        walkLst = fs.lstatSync(walk)
+      } catch (err) {
+        throw new RpcError(`invalid session file: ${err?.message || err}`, 'bad_request')
+      }
+      let walkReal
+      try {
+        walkReal = fs.realpathSync(walk)
+      } catch (err) {
+        throw new RpcError(`invalid session file path: ${err?.message || err}`, 'bad_request')
+      }
+      if (walkReal === realSessionsRoot) break
+      if (walkLst.isSymbolicLink() || !walkLst.isDirectory()) {
+        throw new RpcError('invalid session file: session directory is not a real directory', 'bad_request')
+      }
+      const up = dirname(walk)
+      if (up === walk) break
+      walk = up
+    }
+  }
+
+  const canonicalParent = join(realCursor, ...missingSegments)
+  const canonicalFile = join(canonicalParent, base)
+  if (!withinRealDir(idDir, canonicalParent) || !withinRealDir(idDir, canonicalFile)) {
     throw new RpcError('session file escapes the session directory', 'bad_request')
   }
-  return resolved
+  return canonicalFile
 }
 
 // structured bounded header scan. Reads only the first

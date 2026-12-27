@@ -482,8 +482,9 @@ export type UIPlacementOp =
   | UIPlacementClearTimelineOverride
   | UIPlacementUndoGroupedAdoption
   | UIPlacementApplyPlan
-  | UIPlacementTakeOverTimeline;
-export const UIPLACEMENT_OP_OPS: readonly string[] = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline"];
+  | UIPlacementTakeOverTimeline
+  | UIPlacementSwitchTemplate;
+export const UIPLACEMENT_OP_OPS: readonly string[] = ["set_visibility", "move_before", "set_limit", "set_variant", "set_slot", "set_entry_variant", "set_indent", "clear_override", "adopt_recommendation", "adopt_timeline_baseline", "set_timeline_position", "set_timeline_scene", "clear_timeline_override", "undo_grouped_adoption", "apply_plan", "take_over_timeline", "switch_template"];
 
 /**
  * Set visibility on an accepted entry. A newly available binding can be added by confirming it in an adoption.
@@ -837,6 +838,50 @@ export interface UIPlacementTakeOverTimeline {
   revision: UIPlacementRevision;
   recommendation_digest: string;
   keep_inactive_choices?: boolean;
+}
+
+/**
+ * Which arrangement Web shows: one of the two built-in templates, or the owner's own choices.
+ */
+export type UIPlacementTemplate = "standard" | "compact" | "custom";
+export const UIPLACEMENT_TEMPLATES: readonly UIPlacementTemplate[] = ["standard", "compact", "custom"];
+
+/** A UIPlacementTemplate this app does not know, kept as it came. */
+export interface UnknownUIPlacementTemplate {
+  unknown: string;
+}
+
+/** A raw UIPlacementTemplate: one this app knows, or UnknownUIPlacementTemplate with the raw value. */
+export function parseUIPlacementTemplate(raw: string): UIPlacementTemplate | UnknownUIPlacementTemplate {
+  const known = UIPLACEMENT_TEMPLATES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownUIPlacementTemplate = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * Batch-exclusive operation choosing the Web arrangement for every browser of this owner. The stored choices stay in
+ * place behind a template and come back with custom, which is refused when there are none. Other hosts are
+ * unaffected.
+ */
+export interface UIPlacementSwitchTemplate {
+  op: "switch_template";
+  revision: UIPlacementRevision;
+  template: UIPlacementTemplate;
+}
+
+/**
+ * The Web arrangement in effect. Present only on a read that negotiates ui_placements_templates_v1. standard and
+ * compact are the effective Web layouts of the two templates, returned when the read asks for them.
+ */
+export interface UIPlacementTemplateState {
+  mode: UIPlacementTemplate;
+  /** Whether the owner's own choices differ from both templates, so custom can be chosen. */
+  has_custom: boolean;
+  standard?: UIPlacementResolvedBucket[];
+  compact?: UIPlacementResolvedBucket[];
 }
 
 export interface UIPlacementPatch {

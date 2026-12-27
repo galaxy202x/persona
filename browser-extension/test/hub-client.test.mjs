@@ -340,3 +340,26 @@ test("buildAuthorizeBrowserUrl formats fragment route with only the public reque
   assert.equal(buildAuthorizeBrowserUrl("ftp://invalid", "req-1"), "");
   assert.equal(buildAuthorizeBrowserUrl("https://hub.example.com", " "), "");
 });
+
+test("browser-login helpers reject invalid hubUrl with 400 HubRequestError without calling fetch", async () => {
+  let called = 0;
+  const fetchFn = async (url) => {
+    called += 1;
+    throw new Error(`unexpected fetch(${url})`);
+  };
+  for (const invalidUrl of ["", "   ", "not-a-url", "ftp://hub.example.com", "https://user:pass@hub.example.com"]) {
+    await assert.rejects(
+      () => startBrowserLogin(invalidUrl, { name: "Persona Ext" }, { fetchFn }),
+      (err) => err instanceof HubRequestError && err.status === 400 && err.message === "Invalid server address",
+    );
+    await assert.rejects(
+      () => pollBrowserLogin(invalidUrl, { id: "req1", secret: "sec1" }, { fetchFn }),
+      (err) => err instanceof HubRequestError && err.status === 400 && err.message === "Invalid server address",
+    );
+    await assert.rejects(
+      () => confirmBrowserLogin(invalidUrl, { id: "req1", secret: "sec1", number: "42" }, { fetchFn }),
+      (err) => err instanceof HubRequestError && err.status === 400 && err.message === "Invalid server address",
+    );
+  }
+  assert.equal(called, 0);
+});

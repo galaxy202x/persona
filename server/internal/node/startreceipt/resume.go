@@ -3,6 +3,7 @@ package startreceipt
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"time"
@@ -47,6 +48,12 @@ func (r *reservation) submitResume(ctx context.Context, key proto.StartIdempoten
 func (s *Store) Resume(ctx context.Context, dir string, raw json.RawMessage,
 	launch func(json.RawMessage) (any, error),
 ) (out any, err error) {
+	if s == nil {
+		return nil, errors.New("start receipt store unavailable")
+	}
+	if launch == nil {
+		return nil, errors.New("resume launcher unavailable")
+	}
 	var p struct {
 		Key          proto.ResumeIdempotencyKey `json:"resume_key"`
 		Session      string                     `json:"resume_session_id"`
@@ -97,8 +104,13 @@ func (s *Store) Resume(ctx context.Context, dir string, raw json.RawMessage,
 
 // Finish reports an unknown outcome when the node cannot persist its reply.
 func Finish(finish func(any, *error) error, out *any, err *error, logf func(string, ...any)) {
+	if finish == nil || out == nil || err == nil {
+		return
+	}
 	if saveErr := finish(*out, err); saveErr != nil {
-		logf("could not finalize Agent start receipt: %v", saveErr)
+		if logf != nil {
+			logf("could not finalize Agent start receipt: %v", saveErr)
+		}
 		*out, *err = nil, UnknownOutcome()
 	}
 }

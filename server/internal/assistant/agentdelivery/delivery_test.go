@@ -2,6 +2,7 @@ package agentdelivery_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestWakeIdentity(t *testing.T) {
@@ -237,6 +239,107 @@ func TestDeliverWakeLostAckReplay(t *testing.T) {
 				t.Fatalf("replay changed identity: %v", attempts)
 			}
 		})
+	}
+}
+
+func TestDeliverWakeDeadTerminalRefusalDisarmsRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"agent exited", &rpc.Error{Code: "not_running", Message: "the agent already exited", Data: json.RawMessage(`{"reason":"agent_exited"}`)}},
+		{"terminal finished", &rpc.Error{Code: "not_delivered", Message: "the terminal finished", Data: json.RawMessage(`{"reason":"terminal_finished"}`)}},
+	} {
+		for _, kind := range wakeKinds {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				e := wakeFixture(kind)
+				m := &memoryWake{row: e}
+				calls := 0
+				send := func(context.Context, string) error {
+					calls++
+					return tc.err
+				}
+				attempt, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, send)
+				if attempt != 1 || delivered || !errors.Is(err, tc.err) {
+					t.Fatalf("delivery = attempt %d, delivered %v, err %v", attempt, delivered, err)
+				}
+				row := m.row
+				if row.WakeAt != nil || !row.Work.WakeAt.IsZero() {
+					t.Fatalf("dead-terminal refusal rearmed the wake: WakeAt=%v Work.WakeAt=%v", row.WakeAt, row.Work.WakeAt)
+				}
+				if row.Wakes != e.Wakes || row.Retries != e.Retries {
+					t.Fatalf("attempt counters rolled back: wakes %d→%d retries %d→%d", e.Wakes, row.Wakes, e.Retries, row.Retries)
+				}
+				if m.saves != 1 {
+					t.Fatalf("settlement saves = %d, want 1", m.saves)
+				}
+				if _, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, time.Now(), false, "", m.current, m.update, send); delivered || err != nil {
+					t.Fatalf("disarmed wake replay = delivered %v, err %v", delivered, err)
+				}
+				if calls != 1 {
+					t.Fatalf("dead-terminal wake was sent %d times", calls)
+				}
+			})
+		}
+	}
+}
+
+func TestDeliverWakeTransientFailureKeepsTwoMinuteRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"network", errors.New("connection reset by peer")},
+		{"resume timeout", &rpc.Error{Code: "not_running", Message: "resume timed out", Data: json.RawMessage(`{"reason":"resume_timeout"}`)}},
+		{"bare not running", &rpc.Error{Code: "not_running", Message: "not_running: handover timed out"}},
+	} {
+		for _, kind := range wakeKinds {
+			t.Run(tc.name+"/"+kind, func(t *testing.T) {
+				e := wakeFixture(kind)
+				m := &memoryWake{row: e}
+				now := time.Now()
+				_, delivered, err := agentdelivery.DeliverWake(context.Background(), e, kind, now, false, "", m.current, m.update,
+					func(context.Context, string) error { return tc.err })
+				if err == nil || delivered {
+					t.Fatalf("transient failure = delivered %v, err %v", delivered, err)
+				}
+				want := now.Add(2 * time.Minute).UTC()
+				row := m.row
+				if row.WakeAt == nil || !row.WakeAt.Equal(want) || !row.Work.WakeAt.Equal(want) {
+					t.Fatalf("transient retry not scheduled for %s: WakeAt=%v Work.WakeAt=%v", want, row.WakeAt, row.Work.WakeAt)
+				}
+				if kind == "woke" {
+					if row.Wakes != e.Wakes-1 {
+						t.Fatalf("wakes = %d, want rollback to %d", row.Wakes, e.Wakes-1)
+					}
+				} else if row.Retries != e.Retries-1 {
+					t.Fatalf("retries = %d, want rollback to %d", row.Retries, e.Retries-1)
+				}
+			})
+		}
+	}
+}
+
+func TestDeliverWakeDeadTerminalFailureLeavesConcurrentCancellationUntouched(t *testing.T) {
+	e := wakeFixture("woke")
+	m := &memoryWake{row: e}
+	send := func(context.Context, string) error {
+		// The user cancels/retires the turn while the send is in flight.
+		m.mu.Lock()
+		m.row.Work.RetiredAt = time.Now().UTC()
+		m.row.Work.RetiredTurnAt = e.TurnAt
+		m.row.WakeAt, m.row.Work.WakeAt = nil, time.Time{}
+		m.mu.Unlock()
+		return &rpc.Error{Code: "not_running", Message: "agent exited", Data: json.RawMessage(`{"reason":"agent_exited"}`)}
+	}
+	if _, _, err := agentdelivery.DeliverWake(context.Background(), e, "woke", time.Now(), false, "", m.current, m.update, send); err == nil {
+		t.Fatal("dead-terminal failure was not returned")
+	}
+	if m.saves != 0 {
+		t.Fatalf("stale failure saved %d rows after concurrent cancellation", m.saves)
+	}
+	if m.row.Work.RetiredAt.IsZero() || m.row.Work.RetiredTurnAt != e.TurnAt {
+		t.Fatalf("concurrent retirement was overwritten: %+v", m.row.Work)
 	}
 }
 

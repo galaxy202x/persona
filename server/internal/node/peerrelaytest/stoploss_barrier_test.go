@@ -53,9 +53,7 @@ func seedStopLossSpool(t *testing.T, dataDir string, sessionIDs ...string) {
 }
 
 func TestStopLossOfflineReconnectBarrierBlocksUntilControlSyncAndFiltersCancelled(t *testing.T) {
-	origRetry := hooks.ReplayRetryAfter
-	hooks.ReplayRetryAfter = []time.Duration{25 * time.Millisecond}
-	t.Cleanup(func() { hooks.ReplayRetryAfter = origRetry })
+	t.Cleanup(hooks.OverrideReplayRetryAfterForTest(25 * time.Millisecond))
 
 	home, err := os.MkdirTemp("/tmp", "slb-*")
 	if err != nil {
@@ -208,9 +206,7 @@ func TestStopLossOfflineReconnectBarrierBlocksUntilControlSyncAndFiltersCancelle
 }
 
 func TestStopLossOfflineReconnectLegacyNMinus1ManagerNoDeadlock(t *testing.T) {
-	origRetry := hooks.ReplayRetryAfter
-	hooks.ReplayRetryAfter = []time.Duration{25 * time.Millisecond}
-	t.Cleanup(func() { hooks.ReplayRetryAfter = origRetry })
+	t.Cleanup(hooks.OverrideReplayRetryAfterForTest(25 * time.Millisecond))
 
 	home, err := os.MkdirTemp("/tmp", "slleg-*")
 	if err != nil {

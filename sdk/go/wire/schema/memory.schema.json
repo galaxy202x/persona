@@ -13,6 +13,12 @@
       "type": "string",
       "enum": ["not_ready", "failed"]
     },
+    "MemoryCallerScene": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["owner_main", "owner_leader", "owner_private_space", "work_space", "dev_agent_handoff", "outward", "lockscreen_push", "third_party_ext"],
+      "description": "The authoritative platform caller scene controlling access to life and health memories. Empty or unrecognized scenes fail closed to work_space."
+    },
     "MemoryEntriesParams": {
       "description": "memory.entries: one page of the contribution's entries, most important first (standing ones first, then by rank, then newest). Read-only: answering changes nothing in the program's state.",
       "type": "object",
@@ -24,6 +30,8 @@
         "query": {"type": "string"},
         "projects": {"type": "array", "items": {"type": "string"}},
         "layers": {"type": "array", "items": {"type": "string", "enum": ["interaction_rule", "domain_principle", "stance", "portrait", "fact"]}},
+        "caller_scene": {"$ref": "#/$defs/MemoryCallerScene", "description": "The authoritative platform caller scene for scene-scoped reads; omitted for unfiltered full-pool sync."},
+        "authorized_tiers": {"type": "array", "maxItems": 8, "items": {"type": "string", "enum": ["life", "health"]}, "description": "Optional explicit privacy tiers granted when caller_scene is third_party_ext; ignored for other scenes."},
         "after": {"type": "string", "maxLength": 512, "description": "The previous page's after, to read on; empty for the first page."}
       },
       "required": ["contribution", "limit"]
@@ -489,6 +497,8 @@
         "domain": {"$ref": "#/$defs/MemoryBriefDomain"},
         "space": {"type": "string", "maxLength": 128},
         "is_owner_private_space": {"type": "boolean"},
+        "caller_scene": {"$ref": "#/$defs/MemoryCallerScene", "description": "The authoritative platform caller scene controlling access to life and health memories."},
+        "authorized_tiers": {"type": "array", "maxItems": 8, "items": {"type": "string", "enum": ["life", "health"]}, "description": "Optional explicit privacy tiers granted when caller_scene is third_party_ext; ignored for other scenes."},
         "projects": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
         "query": {"type": "string", "maxLength": 1024},
         "task_type": {"$ref": "#/$defs/MemoryRecallTaskType"},

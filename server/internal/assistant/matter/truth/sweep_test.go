@@ -134,3 +134,23 @@ func TestParkDueActive(t *testing.T) {
 		t.Fatal("expired resend window must not stay active")
 	}
 }
+
+func TestSweepTreatsLaunchingAsLiveAndBusy(t *testing.T) {
+	now := time.Now()
+	p := Read(t.Context(), scan(func(p *Projection) {
+		p.Launching("launching")
+	}))
+	s := NewSweep(p, now)
+	s.Observe("launching", false, time.Time{}, nil)
+	s.Observe("idle", false, time.Time{}, nil)
+	var got capture
+	if err := s.Apply(t.Context(), &got, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if !got.complete || !slices.Equal(got.live, []string{"launching"}) {
+		t.Fatalf("ReconcileMatters got complete=%v live=%v, want complete=true live=[launching]", got.complete, got.live)
+	}
+	if !slices.Equal(s.busy, []string{"launching"}) {
+		t.Fatalf("sweep busy=%v, want [launching]", s.busy)
+	}
+}

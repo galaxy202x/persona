@@ -27,11 +27,17 @@ func DecodeAnswerAgain(raw json.RawMessage, sessionID, newSessionID string) (str
 
 // WithAnswerAgain stores the validated after-id on ctx.
 func WithAnswerAgain(ctx context.Context, after string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return context.WithValue(ctx, answerAgainKey{}, after)
 }
 
 // AnswerAgainFrom returns the guarded after-id, or "".
 func AnswerAgainFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
 	after, _ := ctx.Value(answerAgainKey{}).(string)
 	return after
 }

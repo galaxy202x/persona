@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -14,14 +15,39 @@ import (
 
 // Request returns a copy so automatic layer selection never excludes unlayered
 // records in the full pool. Explicit queries use only the requested layers.
+// CallerScene is always normalized (empty/unknown fails closed to work_space).
 func (s Scene) Request(auto bool) wire.MemoryEntriesParams {
 	p := s.params
+	p.CallerScene = sceneuse.NormalizeCallerScene(p.CallerScene)
+	p.AuthorizedTiers = sceneuse.NormalizeAuthorizedTiers(p.CallerScene, p.AuthorizedTiers)
 	p.Projects = slices.Clone(p.Projects)
 	p.Layers = slices.Clone(p.Layers)
 	if auto {
 		p.Layers = []string{"domain_principle", "stance"}
 	}
 	return p
+}
+
+// Combine prefers a provider's current scene records while keeping only entries
+// permitted by s.Includes from both scene and pool, never mutating pool.
+func (s Scene) Combine(scene, pool []Entry) []Entry {
+	out := make([]Entry, 0, len(scene)+len(pool))
+	seen := make(map[string]bool, len(scene))
+	for _, e := range scene {
+		if seen[e.record.ID] || !s.Includes(e) {
+			continue
+		}
+		seen[e.record.ID] = true
+		out = append(out, e)
+	}
+	for _, e := range pool {
+		if seen[e.record.ID] || !s.Includes(e) {
+			continue
+		}
+		seen[e.record.ID] = true
+		out = append(out, e)
+	}
+	return out
 }
 
 // Combine prefers a provider's current scene records. Keep the rest of the

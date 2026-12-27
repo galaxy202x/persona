@@ -1,6 +1,7 @@
 package triagepace
 
 import (
+	"math"
 	"sync/atomic"
 	"time"
 
@@ -34,14 +35,32 @@ const (
 // most. jitter in [0, 1) spreads it over a tenth either way (0.5 is none); at the cap it spreads it over the tenth
 // below most, so the retries of failures that came together do not all land on the cap together.
 func Backoff(fails int, least, most time.Duration, jitter float64) time.Duration {
+	if least <= 0 || most <= 0 {
+		return 0
+	}
+	if math.IsNaN(jitter) {
+		jitter = 0.5
+	} else if jitter < 0 {
+		jitter = 0
+	} else if jitter > 1 {
+		jitter = 1
+	}
 	wait := least
 	for n := 1; n < fails && wait < most; n++ {
+		if wait > most/2 {
+			wait = most
+			break
+		}
 		wait *= 2
 	}
 	if wait >= most {
 		return most - time.Duration(jitter*0.1*float64(most))
 	}
-	return min(wait+time.Duration((jitter-0.5)*0.2*float64(wait)), most)
+	delta := time.Duration((jitter - 0.5) * 0.2 * float64(wait))
+	if delta > 0 && wait > most-delta {
+		return most
+	}
+	return max(wait+delta, 0)
 }
 
 // unpaced turns the admission and routing backoffs off (Unpace).
@@ -58,10 +77,13 @@ func Unpace() (restore func()) {
 // AdmitHeld says whether held-back new item id still waits out the backoff of its failed asks at now, with the last
 // failure's state and words, which the hub keeps showing for it (GET /api/v1/inbox triage) meanwhile.
 func (b *Book) AdmitHeld(id string, now time.Time) (state, why string, held bool) {
+	if b == nil {
+		return "", "", false
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	h, ok := b.held.get(id)
-	if !ok || !now.Before(h.until) || unpaced.Load() {
+	if !ok || !now.Before(h.until) || h.until.Sub(now) > AdmitMost || unpaced.Load() {
 		return "", "", false
 	}
 	return h.state, h.why, true
@@ -72,7 +94,7 @@ func (b *Book) AdmitHeld(id string, now time.Time) (state, why string, held bool
 // (inboxcontext.TriageFailed, TriageTimeout): it is asked again the next round the first time in a row, then waits
 // AdmitLeast, doubling up to AdmitMost. Only an item that is held back counts: one a rule tier let in is not.
 func (b *Book) Held(id, state, why string, asked bool, now time.Time) {
-	if !asked || state != inboxcontext.TriageFailed && state != inboxcontext.TriageTimeout {
+	if b == nil || !asked || state != inboxcontext.TriageFailed && state != inboxcontext.TriageTimeout {
 		return
 	}
 	b.mu.Lock()
@@ -90,6 +112,9 @@ func (b *Book) Held(id, state, why string, asked bool, now time.Time) {
 // model answered about seen, what it was shown: Saw) that is its first sort (Sort). Admitted by a rule tier or
 // unsorted, it records no sort.
 func (b *Book) Admitted(id string, seen Seen, sorted bool) (commit func()) {
+	if b == nil {
+		return func() {}
+	}
 	sort := b.Sort(id, seen)
 	return func() {
 		b.mu.Lock()
@@ -109,10 +134,12 @@ func (b *Book) Admitted(id string, seen Seen, sorted bool) (commit func()) {
 // waits RouteLeast without counting.
 func (b *Book) Route(key, stage string, err error, now time.Time) (retry time.Time, _ error) {
 	if err == nil {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if h, ok := b.routed.get(key); ok && h.stage == stage {
-			b.routed.del(key)
+		if b != nil {
+			b.mu.Lock()
+			if h, ok := b.routed.get(key); ok && h.stage == stage {
+				b.routed.del(key)
+			}
+			b.mu.Unlock()
 		}
 		return time.Time{}, nil
 	}
@@ -121,6 +148,9 @@ func (b *Book) Route(key, stage string, err error, now time.Time) (retry time.Ti
 
 // RouteRetry is Route for a failure: when external routing event key is tried again after err at now in stage.
 func (b *Book) RouteRetry(key, stage string, err error, now time.Time) time.Time {
+	if b == nil {
+		return now.Add(RouteLeast)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if ai.IsNotConfigured(err) || ai.IsPaused(err) || unpaced.Load() {
@@ -147,6 +177,9 @@ type readTo struct {
 // batches come in: a batch the rules related at or before one the model did leaves everything up to it unread by the
 // model, and one with no position everything up to the model's next batch.
 func (b *Book) Related(connector, thread, last string, byModel bool) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	key := connector + "\x00" + thread
@@ -181,6 +214,9 @@ func newest(a, b string) string {
 // it is at or before the model's last batch and after any batch the rules related before that. A message newer than
 // the model's last batch, in a batch the rules related, or at an unreadable position was not read by it.
 func (b *Book) ModelRead(connector, thread string) func(pos string) bool {
+	if b == nil {
+		return func(string) bool { return false }
+	}
 	b.mu.Lock()
 	r, _ := b.groups.get(connector + "\x00" + thread)
 	b.mu.Unlock()
@@ -191,9 +227,10 @@ func (b *Book) ModelRead(connector, thread string) func(pos string) bool {
 }
 
 // fail is h after one more failure at now in stage, whose wait the caller sets. A run whose last wait ended more than
-// most ago, or whose failures were in another stage, is over: this failure is the first of a new one.
+// most ago, whose deadline sits further ahead than most after a backward clock step, or whose failures were in another
+// stage, is over: this failure is the first of a new one.
 func fail(h hold, now time.Time, most time.Duration, stage, state, why string) hold {
-	if h.stage != stage || !h.until.IsZero() && now.Sub(h.until) > most {
+	if h.stage != stage || !h.until.IsZero() && (now.Sub(h.until) > most || h.until.Sub(now) > most) {
 		h = hold{}
 	}
 	h.fails++
@@ -203,6 +240,9 @@ func fail(h hold, now time.Time, most time.Duration, stage, state, why string) h
 
 // RuledAnswered says the model answered: the rule-tiered items' turn is the next pass.
 func (b *Book) RuledAnswered() {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	b.ruled = hold{}
 	b.mu.Unlock()
@@ -210,8 +250,13 @@ func (b *Book) RuledAnswered() {
 
 // DeferRuled puts the rule-tiered items' next retry at least RuledLeast after a failure at now.
 func (b *Book) DeferRuled(now time.Time) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
-	if at := now.Add(RuledLeast); at.After(b.ruled.until) {
+	if !b.ruled.until.IsZero() && b.ruled.until.Sub(now) > RuledMost {
+		b.ruled.until = now.Add(RuledLeast)
+	} else if at := now.Add(RuledLeast); at.After(b.ruled.until) {
 		b.ruled.until = at
 	}
 	b.mu.Unlock()
@@ -220,8 +265,15 @@ func (b *Book) DeferRuled(now time.Time) {
 // RuledDue is the rule-tiered items one pass asks the model about again: none before their backoff is over, else the
 // newest PerPass by updatedAt; the next ones wait twice as long as these did, unless the model answers meanwhile.
 func RuledDue[T any](b *Book, ruled []T, now time.Time, updatedAt func(T) time.Time) []T {
+	if b == nil {
+		batch, _, _ := inboxcontext.RuledDueBatch(ruled, now, time.Time{}, 0, RuledLeast, RuledMost, PerPass, updatedAt)
+		return batch
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !b.ruled.until.IsZero() && b.ruled.until.Sub(now) > RuledMost {
+		b.ruled.until = time.Time{}
+	}
 	var batch []T
 	batch, b.ruled.fails, b.ruled.until = inboxcontext.RuledDueBatch(ruled, now, b.ruled.until, b.ruled.fails, RuledLeast,
 		RuledMost, PerPass, updatedAt)
@@ -231,13 +283,22 @@ func RuledDue[T any](b *Book, ruled []T, now time.Time, updatedAt func(T) time.T
 // RuledWait is how long the rule-tiered items still wait at now (zero or less: the next pass retries them), and how
 // many passes in a row their retries got no answer.
 func (b *Book) RuledWait(now time.Time) (time.Duration, int) {
+	if b == nil {
+		return 0, 0
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.ruled.until.IsZero() || b.ruled.until.Sub(now) > RuledMost {
+		return 0, b.ruled.fails
+	}
 	return b.ruled.until.Sub(now), b.ruled.fails
 }
 
 // EndRuledWait lets the next pass retry the rule-tiered items now; the count of failed passes stays.
 func (b *Book) EndRuledWait() {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	b.ruled.until = time.Time{}
 	b.mu.Unlock()

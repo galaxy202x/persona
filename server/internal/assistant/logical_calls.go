@@ -948,10 +948,6 @@ func logicalNotTaken(err error) bool { return logicalhistory.LogicalNotTaken(err
 
 // A switched conversation has an explicit execution choice. Global new-chat
 // defaults cannot silently select its retired engine on the next internal send.
-func (s *Service) logicalSendModel(ctx context.Context, machine, session string, p map[string]any) (bool, error) {
-	return s.resolveLogicalSendModel(ctx, machine, session, p, i18n.From(ctx), false, false)
-}
-
 func (s *Service) resolveLogicalSendModel(ctx context.Context, machine, session string, p map[string]any, lang i18n.Lang, supervisor, followsSetting bool) (bool, error) {
 	st, ok := s.store().(logicalhistory.LogicalConversationStore)
 	if !ok {
@@ -986,7 +982,7 @@ func (s *Service) resolveLogicalSendModel(ctx context.Context, machine, session 
 				}
 			}
 		}
-		if follows && !hasLeadPin && (strings.TrimSpace(a.Model) == "" || s.models().FollowsDefaults(ctx, machine, session)) {
+		if follows && !hasLeadPin && !models.Relaying(ctx) && (strings.TrimSpace(a.Model) == "" || s.models().FollowsDefaults(ctx, machine, session)) {
 			_ = s.followHandoff(ctx, machine, session, p)
 		}
 	}

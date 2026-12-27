@@ -607,4 +607,34 @@ func TestCredentialsInIdentifiersAreRejected(t *testing.T) {
 			t.Fatalf("a short value redacted an ordinary id: %+v", l2.Instances)
 		}
 	})
+
+	t.Run("console URLs carrying case-folded or lowercase-percent-encoded secrets are dropped", func(t *testing.T) {
+		slashSecret := "abc/def+ghi=123"
+		cases := []string{
+			"https://console.example.com/vm?k=abc%2fdef%2bghi%3d123",
+			"https://console.example.com/vm?k=" + strings.ToUpper(slashSecret),
+			"https://console.example.com/vm?k=ABC%2fDEF%2bGHI%3d123",
+		}
+		for _, badURL := range cases {
+			in := inst(refA, "192.0.2.10")
+			in.ConsoleURL = badURL
+			p := newProvider(&fake{list: []wire.CloudInstance{in}}, newClock(), customs, slashSecret)
+			got, err := p.Instance(ctx, wire.CloudInstanceParams{Instance: refA})
+			if err != nil {
+				t.Fatalf("%q: %v", badURL, err)
+			}
+			if got.ConsoleURL != "" || Offers(got.Actions, wire.CloudActionKindConsole) {
+				t.Fatalf("%q survived cleanInstance: %+v", badURL, got)
+			}
+			c := &consoleFake{fake: &fake{}, console: func(wire.CloudInstanceRef, string) (wire.CloudActionResult, error) {
+				return wire.CloudActionResult{URL: badURL}, nil
+			}}
+			pc := newProvider(c, newClock(), customs, slashSecret)
+			res, err := pc.Action(ctx, actParams(refA, wire.CloudActionKindConsole, "c-case"))
+			if err == nil || res.URL != "" {
+				t.Fatalf("%q survived console action: %+v %v", badURL, res, err)
+			}
+			wantCode(t, err, wire.CloudErrorCodeUnsupported)
+		}
+	})
 }

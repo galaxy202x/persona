@@ -1,0 +1,18 @@
+{
+  "minutes_ready_title": "会议纪要整理好了",
+  "minutes_ready_body": "{name} · 决定 {decisions} 条 · 建议待办 {actions} 条",
+  "minutes_failed_title": "会议纪要生成失败",
+  "minutes_failed_body": "{name} · {reason}，可在录音详情页重新生成。",
+  "minutes_failed_reason_truncated": "模型输出超出长度上限",
+  "minutes_failed_reason_timeout": "模型多次响应超时",
+  "minutes_failed_reason_refused": "模型拒绝生成纪要",
+  "minutes_failed_reason_unusable": "模型返回内容无法整理为纪要",
+  "recap_ready_title": "今天的全天回顾整理好了",
+  "recap_ready_body": "{day} · 会议 {meetings} 场 · 建议待办 {actions} 条",
+  "reminder_title": "会议还在录",
+  "reminder_quiet": "「{name}」还在录，已经 {minutes} 分钟没人说话了。要结束吗？",
+  "reminder_long": "「{name}」已经录了 {duration}。要结束吗？",
+  "reminder_duration_minutes_other": "{count} 分钟",
+  "reminder_duration_hours_other": "{count} 小时",
+  "reminder_duration_hours_minutes": "{hours} 小时 {minutes} 分钟"
+}

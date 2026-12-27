@@ -192,6 +192,14 @@
       "license_url": "https://raw.githubusercontent.com/riba2534/hpc-mail/c8ddfdfb6e0f94e44113608c2c606a57e8a78094/LICENSE",
       "license_file": "assets/LICENSE",
       "attribution": "riba2534 / HPC Mail. Official HPC Mail logo asset from apps/web/public/logo.png, with the upstream MIT license notice preserved in each package. Trademark rights are separate from copyright licensing."
+    },
+    "graft-original": {
+      "repository": "https://github.com/nwverse/persona",
+      "revision": "main",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/nwverse/persona/main/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original geometric artwork drawn for Graft Conflict Radar."
     }
   },
   "icons": {
@@ -1832,6 +1840,17 @@
       "height": 1024,
       "trademark_owner": "Persona / nwverse",
       "usage": "Official Persona app branding for the Persona-native Meeting recording extension, not the logo of an external data provider."
+    },
+    "graft": {
+      "path": "assets/icon.svg",
+      "source_id": "graft-original",
+      "source_url": "https://github.com/nwverse/persona/blob/main/extensions/graft/assets/icon.svg",
+      "sha256": "66ccbe149dbbf089a1cb8dc65652d4413d9119150131e91a353db0b4ec56e0f4",
+      "format": "svg",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "None",
+      "usage": "Original branching merge-radar icon for Graft Conflict Radar."
     }
   }
 }

@@ -868,6 +868,40 @@ for (const loss of ['hub', 'node']) {
   })
 }
 
+// The node may have no card up when a request is cancelled: it still checks the call, or the owner has answered the
+// first of its two cards. The notice that takes a card down then finds none, so the request itself has to end.
+for (const [gap, firstCard] of [['before its first card is up', false], ['between its two cards', true]]) {
+  test(`an ask aborted ${gap} puts no card up afterwards`, async (t) => {
+    const n = await startFakeNode(t)
+    const rt = createRuntime(minimal(), { runtime: 'toy-cancel-gap', socketPath: n.path, retryMs: 20, pushDelayMs: 5 })
+    t.after(() => rt.stop())
+    rt.start()
+    await n.ready
+    await until('listed', () => n.last('runtime.sessions'))
+    const cards = [] // that went up, in order
+    const inGap = Promise.withResolvers()
+    const goOn = Promise.withResolvers()
+    const ended = Promise.withResolvers()
+    n.resolve = async (ix, signal) => {
+      if (firstCard) cards.push('first') // answered at once
+      inGap.resolve()
+      await goOn.promise
+      if (!signal.aborted) cards.push('late')
+      ended.resolve()
+      return { dismiss: true }
+    }
+    const ac = new AbortController()
+    const asking = rt.ask({ id: 'cancel-in-gap', kind: 'permission', session_id: 's1', tool_name: 'Bash' }, { signal: ac.signal })
+    await inGap.promise
+    ac.abort(new Error('turn stopped'))
+    await assert.rejects(asking, /turn stopped/)
+    await until('the notice for nodes that go by it alone', () => n.last('interaction.cancel')?.id === 'cancel-in-gap')
+    goOn.resolve()
+    await ended.promise
+    assert.deepEqual(cards, firstCard ? ['first'] : [])
+  })
+}
+
 test('an aborted ask retains its cancel when the peer has just closed', async (t) => {
   const n = await startFakeNode(t)
   const rt = createRuntime(minimal(), { runtime: 'toy-cancel-closing', socketPath: n.path, retryMs: 200, pushDelayMs: 5, resumeWaitMs: 5000 })
@@ -1895,6 +1929,21 @@ test('supervision_policy and assistant_environment are explicit assistant-only c
   assert.equal(noSend.hello.caps.standing_memory, undefined)
   assert.equal(noSend.hello.caps.supervision_policy, undefined, 'never advertised when start/send are incomplete')
   assert.equal(noSend.hello.caps.assistant_environment, undefined)
+})
+
+test('opening_record is advertised only beside supervision_policy', async (t) => {
+  const hello = async (options) => {
+    const node = await startFakeNode(t)
+    const rt = createRuntime(minimal({ start: async () => ({ session: { session_id: 's1', status: 'idle' } }), send: async () => {} }),
+      { runtime: 'opening', socketPath: node.path, retryMs: 20, ...options })
+    t.after(() => rt.stop())
+    rt.start()
+    await node.ready
+    return node.hello.caps
+  }
+  assert.equal((await hello({ assistant: true, supervisionPolicy: true, openingRecord: true })).opening_record, true)
+  assert.equal((await hello({ assistant: true, supervisionPolicy: true })).opening_record, undefined, 'absent unless opted in')
+  assert.equal((await hello({ assistant: true, openingRecord: true })).opening_record, undefined, 'never without a policy channel')
 })
 
 test('session.send passes on context_reset, queued and the timing marks, and nothing else the driver returns', async (t) => {

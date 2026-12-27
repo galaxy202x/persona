@@ -1143,3 +1143,45 @@ test('R3 regressions: fail-closed launch codes, 409 epoch validation, uncertaint
   fh.workbenchTabChanged();
   assert.equal(fh.embeddedToolsTab, 0);
 });
+
+test('WithdrawnMessages ignores tool_result/tool-image/wake items after withdrawn sends, excludes wake from edit-last, and prefers in-memory sends in adoptJson', () => {
+  const withdrawnMsg = { id: 'u1#0', seq: 10, role: 'user', kind: 'text', text: 'follow-up', client_msg_id: 'w-1', withdrawn: true };
+  // Trailing tool_result, tool-attached image, and background wake lines (all role: 'user') must NOT block restore.
+  const withToolAndWake = [
+    withdrawnMsg,
+    { id: 'tr#0', seq: 11, role: 'user', kind: 'tool_result', tool_use_id: 'call-1', text: 'ok' },
+    { id: 'ti#0', seq: 12, role: 'user', kind: 'image', tool_use_id: 'call-1', text: '' },
+    { id: 'wk#0', seq: 13, role: 'user', kind: 'text', wake: true, text: 'Background job finished' }
+  ];
+  assert.equal(withdrawnMod.isNewestWithdrawnMessage(withToolAndWake, 'w-1', [], 1000), true);
+
+  // A real user image (without tool_use_id) or real user text still supersedes the withdrawn message.
+  assert.equal(
+    withdrawnMod.isNewestWithdrawnMessage(
+      withToolAndWake.concat([{ id: 'u2#0', seq: 14, role: 'user', kind: 'image', text: '' }]),
+      'w-1',
+      [],
+      1000
+    ),
+    false
+  );
+
+  // Background wake lines are not owner-typed editable last messages.
+  assert.equal(
+    withdrawnMod.isEditableLastUserItem({ id: 'wk#0', seq: 13, role: 'user', kind: 'text', wake: true, text: 'Background job finished' }),
+    false
+  );
+
+  // adoptJson must preserve fresher in-memory sends when stale persisted JSON carries the same (target, id).
+  const stale = new withdrawnMod.OwnSendsBook();
+  stale.noteSend('m/s', 'dup-1', 'stale persisted draft', 0, [], '', 100);
+  const rawStale = stale.exportJson();
+
+  const live = new withdrawnMod.OwnSendsBook();
+  live.noteSend('m/s', 'dup-1', 'fresh in-memory draft', 0, [], '', 200);
+  live.adoptJson(rawStale);
+  const taken = live.takeSend('m/s', 'dup-1');
+  assert.ok(taken);
+  assert.equal(taken.text, 'fresh in-memory draft');
+  assert.equal(taken.at, 200);
+});

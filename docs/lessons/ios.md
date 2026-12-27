@@ -3990,3 +3990,10 @@ cards' sandbox puts first. Its body then fills the window: a page of 310 px in a
 empty half. A table's text also falls back to 16 px. `SandboxedHTMLView(standards: true)` puts a doctype before the policy; the
 height is then the root element's, which has the body's margins in it. A web view's process can also take seconds to start (18 on
 a hosted simulator): count what a page should do in time from `onStart`, not from when the view is made.
+
+## A layout owner that leaves takes its capabilities with it (#28869)
+
+When the assistant that keeps the public layout goes away, `features_changed` (or a hello) still names it as the owner but
+lists none of its `ui_placements_*` features. `UIPlacementReader` must not take that as a different view: it keeps the last
+layout on screen, read-only, and compares the view again when the owner is back. Test it with every placement feature, not
+only `ui_placements_v1`: with that one alone nothing about the view changes, and the reset does not show.

@@ -116,7 +116,7 @@ export function bareDiagnosticModelId(raw: string): string {
   s = s.replace(/^(?:[a-z]+\.)?anthropic\./i, '');
   s = s.replace(/@[^@]*$/, '');
   s = s.replace(/-v\d+:\d+(?=(?:\[[^\]]*\])?$)/i, '');
-  s = s.replace(/-\d{8}(?=(?:\[[^\]]*\])?$)/, '');
+  s = s.replace(/-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?(?=(?:\[[^\]]*\])?$)/, (m: string, offset: number) => (offset > 0 ? '' : m));
   return s || trimmed;
 }
 

@@ -57,7 +57,35 @@ func (b *Bridge) Run(ctx context.Context, version string) error { return b.run(c
 // LaunchedClaude accepts direct children and one T3 process launcher. A grandparent match or argv alone
 // would let an unrelated child of the server stand in for that launcher.
 func (s ServerState) LaunchedClaude(pid int, parent func(int) (int, error), argv func(int) ([]string, error), executable func(int) string) bool {
+	return s.launchedChild(pid, parent, argv, executable)
+}
+
+// LaunchedCodex reports whether lineage line descends from a Codex app-server
+// started by this T3 server directly or through its process launcher. Matching
+// the launched Codex ancestor (not just any server descendant) keeps unrelated
+// T3 children such as Claude threads or integrated terminals from spoofing
+// CODEX_THREAD_ID.
+func (s ServerState) LaunchedCodex(line []int, parent func(int) (int, error), argv func(int) ([]string, error), executable func(int) string, isCodex func([]string, string) bool) bool {
+	if s.PID <= 1 || isCodex == nil {
+		return false
+	}
+	for _, pid := range line {
+		if pid <= 1 || pid == s.PID || !s.launchedChild(pid, parent, argv, executable) {
+			continue
+		}
+		args, err := argv(pid)
+		if err == nil && len(args) > 0 && isCodex(args, executable(pid)) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s ServerState) launchedChild(pid int, parent func(int) (int, error), argv func(int) ([]string, error), executable func(int) string) bool {
 	server := s.PID
+	if server <= 1 {
+		return false
+	}
 	p, err := parent(pid)
 	if err != nil || p <= 1 {
 		return false

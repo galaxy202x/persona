@@ -166,6 +166,15 @@ type approvalDecisionWire struct {
 	Decision any `json:"decision"`
 }
 
+// NormalizeAdvertisedDecisions drops the experimental decision list from
+// methods whose protocol does not define it. Modern command and file-change
+// approvals both carry authoritative availableDecisions.
+func (r *remoteRequest) NormalizeAdvertisedDecisions(method string) {
+	if method != "item/commandExecution/requestApproval" && method != "item/fileChange/requestApproval" {
+		r.AvailableDecisions = nil
+	}
+}
+
 // NewRemoteAskArgs builds the private interaction.create payload. Supervisor
 // route facts stay outside Resolution and are interpreted only by the Hub.
 func NewRemoteAskArgs(ix proto.Interaction, origin, parent string, answers, decline bool) any {

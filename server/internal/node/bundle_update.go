@@ -224,7 +224,7 @@ func (r *ResidentReload) CommitBundleExit(token string) (func(), error) {
 			r.bundleParkTimer.Stop()
 			r.bundleParkTimer = nil
 		}
-	} else if r.preparing || r.active > 0 || len(busyAssistants()) > 0 {
+	} else if r.preparing || r.active > 0 || AssistantsBusy() {
 		r.mu.Unlock()
 		return nil, errors.New("node is busy; call bundle_update.prepare first")
 	}

@@ -27,11 +27,17 @@ type RecordID string
 // at.
 type MeetingRefID string
 
-// MachineID identifies a machine in an attendance session reference.
-type MachineID string
+// AttendanceMachineID identifies a machine in an attendance session reference.
+type AttendanceMachineID string
 
-// SessionID identifies a chat session in an attendance reference.
-type SessionID string
+// MachineID preserves the attendance reference's existing name.
+type MachineID = AttendanceMachineID
+
+// AttendanceSessionID identifies a chat session in an attendance reference.
+type AttendanceSessionID string
+
+// SessionID preserves the attendance reference's existing name.
+type SessionID = AttendanceSessionID
 
 // SpeakerID is the canonical speaker handle ("s1", "s2", ...).
 type SpeakerID string
@@ -96,6 +102,17 @@ type MeetingRef struct {
 	Kind MeetingRefKind `json:"kind"`
 	ID   MeetingRefID   `json:"id"`
 	Name string         `json:"name"`
+}
+
+// CalendarEntry is a calendar event or an imported meeting of the knowledge base, as the private KB bridge returns it.
+// Folded: another join entry of a meeting that is listed already; it is matched as any other and left out of lists.
+type CalendarEntry struct {
+	Kind   MeetingRefKind `json:"kind"`
+	ID     MeetingRefID   `json:"id"`
+	Title  string         `json:"title"`
+	At     time.Time      `json:"at"`
+	EndAt  time.Time      `json:"end_at,omitzero"`
+	Folded bool           `json:"folded,omitempty"`
 }
 
 // SessionRef identifies the chat session an attendance binding belongs to.
@@ -207,6 +224,7 @@ type Recording struct {
 	ImportedMeeting   *MeetingRef  `json:"imported_meeting,omitempty"`
 	Items             []string     `json:"items,omitempty"`
 	MatchedRev        int64        `json:"matched_rev,omitempty"`
+	MatchVersion      int          `json:"match_version,omitempty"`
 	MinutesState      MinutesState `json:"minutes_state,omitempty"`
 	MinutesAsked      bool         `json:"minutes_asked,omitempty"`
 	MinutesRev        int64        `json:"minutes_rev,omitempty"`

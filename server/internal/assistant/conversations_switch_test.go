@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -586,7 +587,7 @@ func TestConversationSwitchRestoreUsesRecordedItemMachine(t *testing.T) {
 			t.Fatalf("MCP restore preview on non-default machine: %q %v", text, err)
 		}
 
-		execText, execErr := r.s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(`{"restore_batch_id":"`+started.BatchID+`"}`))
+		execText, execErr := r.s.runTool(outboundonce.WithOwnerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(`{"restore_batch_id":"`+started.BatchID+`"}`))
 		if execErr != nil {
 			t.Fatalf("MCP restore execution error: %v", execErr)
 		}

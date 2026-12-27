@@ -30,14 +30,30 @@ extension AppModel {
     /// The same for conversation `key`: another assistant's conversation opened from elsewhere names its own.
     func assistantTitleName(in key: SessionKey?) -> String { key.flatMap { otherAssistant(of: $0) }?.name ?? assistantTitleName }
 
+    /// Reserves a roster read sequence synchronously so a queued task (`hello`, `managers` push, pull-to-refresh)
+    /// cannot steal a newer sequence from a `refreshManagerRoster` call started before the task executes.
+    @discardableResult
+    func scheduleManagerRosterRefresh(_ group: String) -> Task<Void, Never> {
+        let read = managerRosterReads[group, default: 0] + 1
+        managerRosterReads[group] = read
+        return Task { await refreshManagerRoster(group, scheduledRead: read) }
+    }
+
     /// Reads group's roster again. A hub without one (404) has none; one that can't be read now keeps the last.
-    func refreshManagerRoster(_ group: String) async {
+    func refreshManagerRoster(_ group: String, scheduledRead: Int? = nil) async {
+        let read: Int
+        if let scheduledRead {
+            guard scheduledRead == managerRosterReads[group] else { return }
+            read = scheduledRead
+        } else {
+            guard api(group) != nil else { return }
+            read = managerRosterReads[group, default: 0] + 1
+            managerRosterReads[group] = read
+        }
         guard let api = api(group) else { return }
         let connection = link(group)
         let generation = connection?.live.generation
         let countsKey = connection.flatMap { self.countsKey(for: $0) }
-        let read = managerRosterReads[group, default: 0] + 1
-        managerRosterReads[group] = read
         let answer = await ManagerRoster.ask(api)
         guard read == managerRosterReads[group], connection === link(group), generation == connection?.live.generation else { return }
         #if os(iOS)
@@ -155,10 +171,12 @@ extension AppModel {
     /// No roster or no installed current assistant keeps the old Persona header.
     var showsAssistantHeader: Bool { managerRoster != nil && currentAssistant != nil }
 
-    /// Whether that header opens the assistant list. One installed assistant is a static title; a second installed one
-    /// reveals the switcher. Adding another stays in Settings › Assistants. Behavior gates (filtering, badges, extra
-    /// requests, and manager request parameters) also remain controlled by `ManagerRoster.isMulti`.
-    var showsAssistantSwitcher: Bool { showsAssistantHeader && managerRoster?.isMulti == true }
+    /// Whether that header opens the assistant list. On a single hub, one installed assistant stays a static title and a
+    /// second installed one reveals the switcher (adding another stays in Settings › Assistants). With several hubs, the
+    /// switcher always opens so the user can jump straight to any hub's assistants in one step. Behavior gates
+    /// (filtering, badges on a single hub, extra requests, manager request parameters, and default-chip marking) remain
+    /// controlled by `ManagerRoster.isMulti`.
+    var showsAssistantSwitcher: Bool { showsAssistantHeader && (managerRoster?.isMulti == true || isMultiHub) }
 
     /// `assistantManagerID` for group's Persona page.
     func assistantPick(in group: String) -> String? {

@@ -64,10 +64,7 @@ func TestOmpFallbackToSessionKeepsRestore(t *testing.T) {
 	ompExtension(t, rh, "omp-r", map[string]any{"session_id": id, "status": "idle", "pane_id": "w1:p10", "cwd": cwd})
 	onlyRow(t, listSessions(t, n), id)
 
-	n.mu.Lock()
-	pane := n.panes["w1:p10"]
-	n.mu.Unlock()
-	if pane != id {
+	if pane := boundTo(n, "w1:p10"); pane != id {
 		t.Fatalf("the pane is still %q", pane)
 	}
 	argv, ok := n.agentResumeArgv(agentLaunch{Agent: ompAgent, Launcher: ompAgent, ID: id}, id)

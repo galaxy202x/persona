@@ -123,6 +123,7 @@
     { "name": "machine_engine_saved", "value": "Engine updated" },
     { "name": "machine_engine_stopped", "value": "Installed, not running" },
     { "name": "machine_engine_title", "value": "Engine" },
+    { "name": "computer_screen_module_off", "value": "Screen sharing is turned off on the Persona server" },
     { "name": "phone_screen_err_busy", "value": "Another device is using this Mac's Phone Screen." },
     { "name": "phone_screen_err_failed", "value": "The Mac couldn't set up Phone Screen." },
     { "name": "phone_screen_err_not_responding", "value": "That app isn't responding. Pick another window." },

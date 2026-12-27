@@ -40,6 +40,9 @@ func listingSettled(mod time.Time, now time.Time) bool {
 // file and the same mode, size and modification time. It mirrors node/nodekit.SameFileRead for the
 // cache core, which cannot import the node root.
 func SameFileIdentity(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return false
+	}
 	return os.SameFile(a, b) && a.Mode() == b.Mode() && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
@@ -57,6 +60,9 @@ func sessionFileCacheable(st, handleInfo os.FileInfo) bool {
 // file ID lazily after another file is renamed onto that path, so the open handle's stat is kept
 // only when the file is older than FileRacyWindow and matches st.
 func ReadSessionFileBytes(path string, st os.FileInfo) (data []byte, handleInfo os.FileInfo, cacheable bool, ok bool) {
+	if st == nil {
+		return nil, nil, false, false
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, nil, false, false
@@ -95,6 +101,9 @@ func (c *DirListingCache) JSONNames(dir string) []string {
 // JSONNamesSettled returns JSONNames together with whether dir's listing is settled past
 // FileRacyWindow (or, when dir is absent, whether its parent directory is settled).
 func (c *DirListingCache) JSONNamesSettled(dir string) ([]string, bool) {
+	if c == nil {
+		return nil, false
+	}
 	st, err := os.Stat(dir)
 	if err != nil || !st.IsDir() {
 		c.mu.Lock()
@@ -107,7 +116,7 @@ func (c *DirListingCache) JSONNamesSettled(dir string) ([]string, bool) {
 	l, hit := c.lists[dir]
 	c.mu.Unlock()
 	if hit && l.mod.Equal(st.ModTime()) {
-		return l.names, true
+		return slices.Clone(l.names), true
 	}
 	f, err := os.Open(dir)
 	if err != nil {
@@ -125,7 +134,7 @@ func (c *DirListingCache) JSONNamesSettled(dir string) ([]string, bool) {
 		c.lists = map[string]dirListing{}
 	}
 	if settled {
-		c.lists[dir] = dirListing{mod: st.ModTime(), names: names}
+		c.lists[dir] = dirListing{mod: st.ModTime(), names: slices.Clone(names)}
 	} else {
 		delete(c.lists, dir)
 	}

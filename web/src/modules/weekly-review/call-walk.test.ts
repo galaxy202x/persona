@@ -42,6 +42,18 @@ describe("what the owner says in a pause", () => {
     expect(commandOf("knows")).toEqual({ kind: "question", text: "knows" }); // "no" and "now" are whole words only
   });
 
+  it("recognizes English commands with typographic punctuation and irregular spacing", () => {
+    expect(commandOf("That’s enough")).toEqual({ kind: "stop" });
+    expect(commandOf("That’s all.")).toEqual({ kind: "stop" });
+    expect(commandOf("Say that again…")).toEqual({ kind: "again" });
+    expect(commandOf("Go  back—")).toEqual({ kind: "back" });
+    expect(commandOf("Move\u00a0on…")).toEqual({ kind: "next" });
+    expect(commandOf("What’s next on the release schedule?")).toEqual({
+      kind: "question",
+      text: "What’s next on the release schedule?",
+    });
+  });
+
   it("reads a page's script, else its title and lead as sentences", () => {
     expect(lineOf(review.pages![0]!, "en")).toBe("Twelve to-dos got done.");
     expect(lineOf(review.pages![1]!, "en")).toBe("Done. The export shipped.");
@@ -160,6 +172,32 @@ describe("the walk", () => {
     expect(secondFinish).toBeGreaterThan(firstFinish);
     expect(said[secondFinish + 1]).toBe("Next week: the beta.");
     expect(said.at(-1)).toBe(t("weekly-review.call_goodbye"));
+    expect(walk.ended).toBe(true);
+  });
+
+  it("ignores non-integer page turns without corrupting index or cutting voice", async () => {
+    const { v, said } = voice([]);
+    const walk = new CallWalk(review, v, "en");
+    const onChange = vi.fn();
+    walk.subscribe(onChange);
+
+    for (const invalid of [Number.NaN, 1.5, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      walk.turn(invalid);
+    }
+    expect(walk.index).toBe(0);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(v.cut).not.toHaveBeenCalled();
+
+    v.say.mockImplementation(async (text: string) => {
+      said.push(text);
+      if (text === "Twelve to-dos got done.") {
+        walk.turn(Number.NaN);
+        walk.turn(1.5);
+      }
+    });
+    await walk.run();
+    expect(v.cut).not.toHaveBeenCalled();
+    expect(said).toEqual([...pageLines(), t("weekly-review.call_last_questions"), t("weekly-review.call_goodbye")]);
     expect(walk.ended).toBe(true);
   });
 });

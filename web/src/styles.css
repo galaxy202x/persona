@@ -486,6 +486,8 @@
   --font-mono: "JetBrains Mono", "JetBrains Mono Fallback", "SF Mono", "DejaVu Sans Mono", "Liberation Mono", ui-monospace, Menlo, Consolas, monospace;
 }
 
+:root { --font-literary: "LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif; }
+
 .fold-open { transition-duration: var(--sidebar-fold-open); transition-timing-function: var(--sidebar-fold-open-ease); }
 .fold-close { transition-duration: var(--sidebar-fold-close); transition-timing-function: var(--sidebar-fold-close-ease); }
 
@@ -500,11 +502,15 @@ body, .font-sans {
 .font-mono, code, pre, kbd, samp, .state-tally > span {
   font-feature-settings: "liga" 0, "calt" 0;
 }
+/* Strict CJK breaks belong to prose, not code tokens or keyboard hints. */
+code, pre, kbd, samp { line-break: auto; }
 
 body {
   background: var(--page);
   color: var(--ink);
   font-family: var(--font-sans);
+  font-synthesis: style;
+  line-break: strict;
   font-optical-sizing: auto;
   font-kerning: normal;
   -webkit-font-smoothing: antialiased;
@@ -1306,6 +1312,8 @@ button:disabled { cursor: default; }
   &:not(:has(.code-block, pre, .md-table, .md-table-wrap, table, .katex-display, img, .card-ui)) {
     max-width: 65ch;
     &:where([data-chat-scroll] [data-answer] > .prose-j:lang(zh) *) { max-width: 42ic; }
+    /* Wide is an explicit choice to use the whole column. */
+    &:where(:root[data-chat-width="wide"] [data-chat-scroll] *) { max-width: none; }
   }
 }
 .prose-j :is(h1, h2, h3, h4) { font-weight: 600; }
@@ -1467,6 +1475,38 @@ a.path-link { text-decoration-color: transparent; }
   box-shadow: none;
 }
 .prose-j .code-block > pre { margin: 0; border: 0; background: none; border-radius: 0; box-shadow: none; }
+/* Fenced verse keeps its copy/wrap head but reads as literature: Kai faces and open leading. */
+.prose-j .code-block:has(> pre > code:is(.language-poetry, .language-poem)),
+.prose-j pre:has(> code:is(.language-poetry, .language-poem)) {
+  border-left: 3px solid var(--accent);
+}
+.prose-j .code-block:has(> pre > code:is(.language-poetry, .language-poem)) > pre { border-left: 0; }
+.prose-j pre:has(> code:is(.language-poetry, .language-poem)) { font-size: 1em; line-height: 2.1; }
+.prose-j pre code.language-poetry,
+.prose-j pre code.language-poem,
+.prose-j.prose-j pre code.language-poetry,
+.prose-j.prose-j pre code.language-poem {
+  font-family: var(--font-literary);
+  font-size: 1em;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  line-height: 2.1;
+  line-break: strict;
+  hanging-punctuation: allow-end;
+  font-feature-settings: "halt" 1;
+}
+/* A bare verse <pre> has no Wrap button, so it keeps wrapping here. A pre whose parent is .code-block is excluded:
+   its [data-wrap="true"] state owns white-space and overflow-wrap, and the button must turn them off. The first pair
+   covers a pre directly under .prose-j (the second pair's :not matches descendants, not .prose-j itself). */
+.prose-j:not(.code-block) > pre code.language-poetry,
+.prose-j:not(.code-block) > pre code.language-poem,
+.prose-j :not(.code-block) > pre code.language-poetry,
+.prose-j :not(.code-block) > pre code.language-poem {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.prose-j pre code.language-poetry :is(strong, b, .hljs-strong),
+.prose-j pre code.language-poem :is(strong, b, .hljs-strong) { font-weight: 400; }
 /* Its head (the bar, and Put in terminal's notice under it) stays at the top of the area that scrolls while a long block
    passes under it, and leaves with the block's bottom edge (#25133). The block clips rather than hides its overflow: a box
    that hides it is a scroll box, the one a sticky child would stick to. The head is filled with the block's own color, so

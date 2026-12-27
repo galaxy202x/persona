@@ -236,9 +236,19 @@ func NewCircuit(managerID string, cfg Config, autoRestart func() bool, onDump fu
 	}
 }
 
+func (c *Circuit) isAutoRestart() bool {
+	if c.autoRestart != nil {
+		return c.autoRestart()
+	}
+	return AutoRestartEnabled()
+}
+
 // Evaluate advances the circuit with sample s. All callbacks (onDump, onRestart, logf) execute
 // strictly outside c.mu so network RPCs never block readiness reads.
 func (c *Circuit) Evaluate(s Sample) State {
+	if c == nil {
+		return State{}
+	}
 	now := s.now
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -247,7 +257,7 @@ func (c *Circuit) Evaluate(s Sample) State {
 	var logMsg string
 
 	c.mu.Lock()
-	autoOn := c.autoRestart()
+	autoOn := c.isAutoRestart()
 	if !s.hubPGReachable {
 		c.ready, c.stage, c.reason = false, "postgres_unreachable", "postgres_unreachable"
 		c.unhealthySince, c.consecutiveBad, c.consecutiveGood = time.Time{}, 0, 0
@@ -272,6 +282,8 @@ func (c *Circuit) Evaluate(s Sample) State {
 	c.consecutiveBad++
 	if c.unhealthySince.IsZero() {
 		c.unhealthySince, c.warnedThisEpisode, c.dumpedEpisode = now, false, false
+	} else if now.Before(c.unhealthySince) {
+		c.unhealthySince = now
 	}
 	elapsed := now.Sub(c.unhealthySince)
 	c.reason = s.reason
@@ -375,14 +387,14 @@ func (c *Circuit) Evaluate(s Sample) State {
 }
 
 func (c *Circuit) canRestartLocked(now time.Time) bool {
-	if !c.lastRestartAt.IsZero() && now.Sub(c.lastRestartAt) < c.cfg.restartCooldown {
+	if !c.lastRestartAt.IsZero() && !now.Before(c.lastRestartAt) && now.Sub(c.lastRestartAt) < c.cfg.restartCooldown {
 		return false
 	}
 	if c.cfg.maxRestartsInWindow > 0 && c.cfg.restartWindow > 0 {
 		cutoff := now.Add(-c.cfg.restartWindow)
 		kept := c.restartHistory[:0]
 		for _, ts := range c.restartHistory {
-			if ts.After(cutoff) {
+			if ts.After(cutoff) && !ts.After(now) {
 				kept = append(kept, ts)
 			}
 		}
@@ -405,13 +417,19 @@ func (c *Circuit) snapshotLocked(autoOn bool) State {
 
 // State returns the circuit's current snapshot without advancing thresholds.
 func (c *Circuit) State() State {
+	if c == nil {
+		return State{}
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.snapshotLocked(c.autoRestart())
+	return c.snapshotLocked(c.isAutoRestart())
 }
 
 // LastStackDump returns the most recent successful remote goroutine stack dump text.
 func (c *Circuit) LastStackDump() string {
+	if c == nil {
+		return ""
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastStackDump
@@ -430,6 +448,9 @@ type Registry struct {
 
 // Get returns the circuit for id, creating it via build when absent.
 func (r *Registry) Get(id string, build func() *Circuit) *Circuit {
+	if r == nil {
+		return nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.circuits == nil {
@@ -438,17 +459,27 @@ func (r *Registry) Get(id string, build func() *Circuit) *Circuit {
 	if c := r.circuits[id]; c != nil {
 		return c
 	}
+	if build == nil {
+		return nil
+	}
 	c := build()
-	r.circuits[id] = c
+	if c != nil {
+		r.circuits[id] = c
+	}
 	return c
 }
 
 // Snapshots returns every registered manager's current circuit state without holding r.mu during State reads.
 func (r *Registry) Snapshots() map[string]State {
+	if r == nil {
+		return map[string]State{}
+	}
 	r.mu.Lock()
 	items := make(map[string]*Circuit, len(r.circuits))
 	for id, c := range r.circuits {
-		items[id] = c
+		if c != nil {
+			items[id] = c
+		}
 	}
 	r.mu.Unlock()
 	out := make(map[string]State, len(items))
@@ -460,6 +491,9 @@ func (r *Registry) Snapshots() map[string]State {
 
 // PruneExcept removes disconnected external manager circuits while keeping keepID and connected IDs.
 func (r *Registry) PruneExcept(keepID string, connected map[string]bool) {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	for id := range r.circuits {
 		if id != keepID && id != HubLockCircuitID && !connected[id] {

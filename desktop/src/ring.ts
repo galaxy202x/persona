@@ -8,7 +8,9 @@ import type { DesktopRing, DesktopRingAction } from "../../spec/desktop-bridge.j
 const ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 function text(value: unknown, most: number): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, most) : "";
+  if (typeof value !== "string") return "";
+  const clean = value.replace(/\s+/g, " ").trim();
+  return clean.length <= most ? clean : [...clean.slice(0, most * 2)].slice(0, most).join("");
 }
 
 /** What the page sent, kept to the bridge's shape; undefined when it is not a ring this app can show. */

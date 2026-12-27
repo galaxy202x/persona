@@ -1,7 +1,7 @@
 // Pure helpers shared by extension views, loaded with them. The tones the first screen reads are in extension-tone.ts.
 import { t } from "../i18n";
 import { colorOf, hue } from "./extension-ui-colors";
-import { isHttps } from "./extension-ui-read";
+import { isHttps } from "./https-url";
 import { TONES, toneOf } from "./extension-tone";
 import { characters, firstCharacter } from "./first-character";
 import type { UITone } from "./extension-ui-slots";
@@ -63,8 +63,24 @@ export interface AreaBand {
   missing?: boolean;
 }
 
+function maxSeriesPoints(series: readonly ChartSeries[]): number {
+  let n = 0;
+  for (const s of series) if (s.points.length > n) n = s.points.length;
+  return n;
+}
+
+/** One x-axis label per index across all series, preserving points past `series[0].points.length` in ragged charts. */
+export function chartLabels(series: readonly ChartSeries[]): string[] {
+  const n = maxSeriesPoints(series);
+  return Array.from({ length: n }, (_, i) => {
+    for (const s of series) if (i < s.points.length && s.points[i].label) return s.points[i].label;
+    for (const s of series) if (i < s.points.length) return s.points[i].label;
+    return "";
+  });
+}
+
 export function areaBands(series: readonly ChartSeries[], stacked: boolean): AreaBand[][] {
-  const n = series[0]?.points.length ?? 0;
+  const n = maxSeriesPoints(series);
   const acc = new Array<number>(n).fill(0);
   return series.map((s) =>
     Array.from({ length: n }, (_, i) => {
@@ -92,7 +108,8 @@ export function compactNumber(v: number): string {
   for (const [n, u] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
     if (a >= n * 0.9995) return sign + short(a / n) + u;
   }
-  return sign + short(a);
+  const formatted = short(a);
+  return formatted === "0" ? "0" : sign + formatted;
 }
 
 /** A point's value as the chart writes it: a gap is a dash, else the extension's display or a short number with the unit. */
@@ -115,7 +132,7 @@ export function niceTicks(min: number, max: number, count = 4, zero = true): { l
   if (hi === lo) hi = lo + 1;
   const raw = (hi - lo) / Math.max(1, count);
   const mag = 10 ** Math.floor(Math.log10(raw));
-  const step = ([1, 2, 2.5, 5, 10].find((m) => m * mag >= raw - 1e-12) ?? 10) * mag;
+  const step = ([1, 2, 2.5, 5, 10].find((m) => m * mag >= raw * (1 - 1e-9)) ?? 10) * mag;
   lo = Math.floor(lo / step + 1e-9) * step;
   hi = Math.ceil(hi / step - 1e-9) * step;
   // fall back when the step overflows/underflows, rounding overflows, or step falls below the ulp at lo/hi
@@ -163,7 +180,7 @@ export interface BarSpan {
 }
 
 export function barSpans(series: ChartSeries[], stacked: boolean): BarSpan[][] {
-  const n = series[0]?.points.length ?? 0;
+  const n = maxSeriesPoints(series);
   const out: BarSpan[][] = [];
   for (let i = 0; i < n; i++) {
     const col: BarSpan[] = [];

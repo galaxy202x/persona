@@ -323,8 +323,8 @@ func (s *Service) handoffMainConversation(ctx context.Context, firstText string,
 	if to := mainHandoffTarget(s.settings(ctx)); to != (SessionRef{}) {
 		return to, false, nil
 	}
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
+	held := s.mainConversation().Hold()
+	defer held.Release()
 	if to := mainHandoffTarget(s.settings(ctx)); to != (SessionRef{}) {
 		return to, false, nil
 	}
@@ -332,7 +332,7 @@ func (s *Service) handoffMainConversation(ctx context.Context, firstText string,
 	if firstText != "" {
 		params.Text = s.withWorkspaces(ctx, firstText) // as SendParams does for follow-up messages
 	}
-	sess, err := s.startUserWith(ctx, params, s.startMainLocked)
+	sess, err := s.startUserWith(ctx, params, held.Start)
 	return SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, err == nil, err
 }
 
@@ -428,7 +428,7 @@ func handoffTo(it *InboxItem, sid string) *InboxHandoff {
 }
 
 func (it *InboxItem) currentHandoffs() []InboxHandoff {
-	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.hasExternalReviewHistory(), it.ExternalReviewGen)
+	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.ExternalReviewGen > 0, it.ExternalReviewGen)
 }
 
 // Under b.mu, resolve inbox_suggest to its processing agent (nil ref) or a current handoff.
@@ -881,7 +881,7 @@ func (s *Service) postHandoffCard(ctx context.Context, to SessionRef, itemID str
 
 // The Inbox detail and the worker both evaluate the owning manager's current view.
 func (s *Service) handoffView(ctx context.Context, cfg Settings) inboxreconcile.HandoffView {
-	return inboxreconcile.NewHandoffView(s.devs, s.archivedSet, s.guestOf, func(machine string) func(*proto.Session) bool {
+	return inboxreconcile.NewHandoffView(s.devs, s.archive().Machines, s.guestOf, func(machine string) func(*proto.Session) bool {
 		background := s.backgroundMatcher(ctx, machine)
 		return func(row *proto.Session) bool {
 			return row.SessionID == cfg.Main || row.SessionID == cfg.BackgroundSupervisor || background.matches(row) ||

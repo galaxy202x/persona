@@ -625,10 +625,6 @@ func (s *Service) writeInboxSince(w http.ResponseWriter, r *http.Request, shape 
 	shape.read.Answer(w, &s.inbox.snapshots, shape.view(), since, ids, raws, asOf, s.inboxTriageJSON(), presence)
 }
 
-// inboxSendFailure is the root rendering view of one coded send failure. The table
-// and classification live in inboxsend; this type keeps the HTTP layer's field names.
-type inboxSendFailure = inboxsend.Failure
-
 // inboxSendFailures is the shared typed table (see inboxsend.Failures).
 var inboxSendFailures = inboxsend.Failures
 

@@ -796,3 +796,104 @@ func TestStoreGateSplitsColdAuthorizationFromLock(t *testing.T) {
 		}
 	})
 }
+
+func TestDesktopStoreRejectsAliasedDuplicateFieldEdits(t *testing.T) {
+	existing := `{"id":"` + fixItem + `","title":"Synthetic","category":"LOGIN","vault":{"id":"` + fixVault + `"},"version":2,"fields":[{"id":"seed","label":"token","type":"STRING","value":"original"}]}`
+	writes := 0
+	n := authorizedStoreTestNode(&nodeApp{
+		run: func(context.Context, ...string) ([]byte, error) { return []byte(existing), nil },
+		write: func(_ context.Context, input []byte, _ ...string) ([]byte, error) {
+			writes++
+			return input, nil
+		},
+	})
+	target := wire.SecretStoreTarget{
+		Operation: "edit",
+		Vault:     fixVault,
+		Item:      fixItem,
+		Title:     "Synthetic",
+		Fields: []wire.SecretStoreField{
+			{Name: "seed", Type: "STRING"},
+			{Name: "token", Type: "STRING"},
+		},
+	}
+	out, err := n.writeStore(context.Background(), target, []storeValue{
+		{Name: "seed", Value: []byte("first-value")},
+		{Name: "token", Value: []byte("second-value")},
+	})
+	if err == nil || out != nil || writes != 0 {
+		t.Fatalf("aliased duplicate field edit was accepted: out=%+v err=%v writes=%d", out, err, writes)
+	}
+}
+
+func TestDesktopStoreIdentityEditabilityAndUncertainCommitCacheClear(t *testing.T) {
+	t.Run("describe_refuses_secret_or_token_title_and_redacts_vault", func(t *testing.T) {
+		cli := newFakeCLI()
+		cli.answers["vault list --format json"] = `[{"id":"` + fixVault + `","name":"Vault ` + testToken + `","items":1}]`
+		cli.answers["item get "+fixItem+" --vault "+fixVault+" --format json"] = `{"id":"` + fixItem + `","title":"Title ` + testToken + `","category":"LOGIN","vault":{"id":"` + fixVault + `"},"fields":[{"id":"pw","label":"pw","type":"CONCEALED","value":"secret-1234"}]}`
+		n := authorizedStoreTestNode(&nodeApp{run: cli.run, whoami: whoamiUnsupported})
+		target := wire.SecretStoreTarget{
+			Operation: "edit", Vault: fixVault, Item: fixItem,
+			Fields: []wire.SecretStoreField{{Name: "pw", Type: "CONCEALED"}},
+		}
+		gotTarget, vaultName, err := n.describeStore(context.Background(), target)
+		if opCode(err) != codeRefused || strings.Contains(gotTarget.Title, testToken) || strings.Contains(vaultName, testToken) {
+			t.Fatalf("unsafe desktop describe accepted: target=%+v vault=%q err=%v", gotTarget, vaultName, err)
+		}
+	})
+
+	t.Run("edit_refuses_wrong_vault_or_mismatched_saved_id", func(t *testing.T) {
+		wrongVault := `{"id":"` + fixItem + `","title":"Synthetic","category":"LOGIN","vault":{"id":"w` + strings.Repeat("z", 25) + `"},"fields":[{"id":"pw","label":"pw","type":"CONCEALED","value":"old"}]}`
+		writes := 0
+		n := authorizedStoreTestNode(&nodeApp{
+			run:   func(context.Context, ...string) ([]byte, error) { return []byte(wrongVault), nil },
+			write: func(_ context.Context, in []byte, _ ...string) ([]byte, error) { writes++; return in, nil },
+		})
+		target := wire.SecretStoreTarget{
+			Operation: "edit", Vault: fixVault, Item: fixItem, Title: "Synthetic",
+			Fields: []wire.SecretStoreField{{Name: "pw", Type: "CONCEALED"}},
+		}
+		if _, err := n.writeStore(context.Background(), target, []storeValue{{Name: "pw", Value: []byte("new")}}); err == nil || writes != 0 {
+			t.Fatalf("wrong vault edit accepted: err=%v writes=%d", err, writes)
+		}
+
+		// Mismatched saved item ID on edit.
+		rightVault := `{"id":"` + fixItem + `","title":"Synthetic","category":"LOGIN","vault":{"id":"` + fixVault + `"},"fields":[{"id":"pw","label":"pw","type":"CONCEALED","value":"old"}]}`
+		otherItem := "i" + strings.Repeat("z", 25)
+		n2 := authorizedStoreTestNode(&nodeApp{
+			run: func(context.Context, ...string) ([]byte, error) { return []byte(rightVault), nil },
+			write: func(_ context.Context, _ []byte, _ ...string) ([]byte, error) {
+				return []byte(`{"id":"` + otherItem + `","title":"Synthetic","category":"LOGIN","vault":{"id":"` + fixVault + `"},"fields":[{"id":"pw","label":"pw","type":"CONCEALED","value":"new"}]}`), nil
+			},
+		})
+		if _, err := n2.writeStore(context.Background(), target, []storeValue{{Name: "pw", Value: []byte("new")}}); err == nil {
+			t.Fatal("mismatched saved item ID on edit was accepted")
+		}
+	})
+
+	t.Run("uncertain_desktop_commit_clears_metadata_cache_and_snapshot", func(t *testing.T) {
+		cli := newFakeCLI()
+		a, _ := onComputer(t, cli)
+		slot := &memoryMetadata{}
+		restoreMetadata(t, a, slot, metadataSource("m1", ""))
+		if _, err := a.listVaults(context.Background()); err != nil || len(slot.bytes()) == 0 {
+			t.Fatalf("warm cache failed: %v", err)
+		}
+		a.nodes = func(context.Context, string, string, any, any) error {
+			return storeOTPFailure()
+		}
+		raw, _ := json.Marshal(wire.SecretStoreParams{
+			Phase: "commit", Machine: "src", Session: "s1", KeyID: "k1", Sealed: "abc",
+			Target: storeTarget(),
+		})
+		if _, err := a.store(context.Background(), raw); opCode(err) != codeFailed {
+			t.Fatalf("expected codeFailed, got %v", err)
+		}
+		a.metaMu.Lock()
+		hasVaults := a.meta.vaults != nil
+		a.metaMu.Unlock()
+		if hasVaults || len(slot.bytes()) != 0 {
+			t.Fatal("uncertain desktop commit failure left stale metadata in memory or Hub snapshot")
+		}
+	})
+}

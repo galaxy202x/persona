@@ -172,7 +172,7 @@ func Document(item sessionlist.Item) (sessionlist.SearchDocument, error) {
 	errors := []string{row.StartError, row.TurnError, failure, row.AttentionReason}
 	work := ""
 	if row.Work != nil {
-		if row.State != "working" && row.Work.Phase != "working" {
+		if d.State != "working" && row.Work.Phase != "working" {
 			work = row.Work.Line
 			if work == "" && row.Work.Closeout != nil {
 				switch row.Work.Closeout.Status {

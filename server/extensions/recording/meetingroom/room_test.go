@@ -63,38 +63,6 @@ func TestRoleMessageID(t *testing.T) {
 	}
 }
 
-func TestDecideRoomLookTransitions(t *testing.T) {
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
-	if d := DecideRoomLook(roomLookInput{State: RoomNone, Attending: true, Now: now}, time.Time{}); !d.Start || d.NextState != RoomStarting {
-		t.Fatalf("none->start = %+v", d)
-	}
-	if d := DecideRoomLook(roomLookInput{State: RoomNone, Attending: false, Now: now}, time.Time{}); d.Start {
-		t.Fatal("not attending must not start")
-	}
-	starting := roomLookInput{State: RoomStarting, StartingAt: now.Add(-RoomStartWithin), Now: now}
-	if d := DecideRoomLook(starting, time.Time{}); d.NextState != RoomUnavailable || d.Delay != RoomRetry {
-		t.Fatalf("start timeout = %+v", d)
-	}
-	young := roomLookInput{State: RoomStarting, StartingAt: now.Add(-time.Minute), Now: now}
-	if d := DecideRoomLook(young, time.Time{}); !d.Start {
-		t.Fatal("young starting should keep calling start")
-	}
-	retryFuture := now.Add(time.Minute)
-	unavail := roomLookInput{State: RoomUnavailable, Now: now}
-	if d := DecideRoomLook(unavail, retryFuture); d.NextState != RoomUnavailable || d.Delay <= 0 {
-		t.Fatalf("unavailable wait = %+v", d)
-	}
-	if d := DecideRoomLook(unavail, now.Add(-time.Second)); !d.Start {
-		t.Fatal("retry due should restart")
-	}
-	if d := DecideRoomLook(roomLookInput{State: RoomReady, Ended: true, Now: now}, time.Time{}); d.NextState != RoomEnded {
-		t.Fatalf("ready ended = %+v", d)
-	}
-	if d := DecideRoomLook(roomLookInput{State: RoomDeleted, Now: now}, time.Time{}); d.NextState != RoomDeleted {
-		t.Fatal("deleted is terminal")
-	}
-}
-
 func TestRoomStartToolNames(t *testing.T) {
 	// Legacy node: six core tools without read_doc + legacy work tools up to 8.
 	legacy := RoomStartToolNames(0, []roomWorkTool{{Name: "wt1", Legacy: true}, {Name: "wt2", Legacy: true}, {Name: "wt3", Legacy: true}})

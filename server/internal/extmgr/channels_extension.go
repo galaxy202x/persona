@@ -9,9 +9,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/extmgr/channelcall"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -23,41 +25,10 @@ import (
 // to the assistant (channels.receive), and sends what the assistant gives it (channels.send → channel.send). Commands,
 // where a message goes, the turn, what is asked in text, pushes and the sync mirror are the assistant's.
 
-// channelSendTries: a send that fails (not cannot_send) goes again after 1, 2, 4 s, with the same ref.
-var channelSendTries = []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}
-
-// errCannotSend: the channel has nowhere to send to yet (WeChat before the owner's first message).
-var errCannotSend = errors.New("cannot send yet")
-
-type cannotSendError struct {
-	msg string
-}
-
-func (e cannotSendError) Error() string {
-	if e.msg != "" {
-		return e.msg
-	}
-	return errCannotSend.Error()
-}
-
-func (e cannotSendError) Unwrap() error { return errCannotSend }
-
 // extensionCall calls channel id's program.
 func (h *Manager) extensionCall(ctx context.Context, id, method string, params, out any) error {
 	if call := h.channels.call; call != nil { // tests: a program of their own
-		err := call(ctx, id, method, params, out)
-		if errors.Is(err, channel.ErrCannotSend) {
-			msg := strings.TrimSpace(err.Error())
-			if msg == channel.ErrCannotSend.Error() {
-				msg = ""
-			}
-			return cannotSendError{msg: msg}
-		}
-		var re *rpc.Error
-		if errors.As(err, &re) && re.Code == channel.CodeCannotSend {
-			return cannotSendError{msg: strings.TrimSpace(re.Message)}
-		}
-		return err
+		return channelcall.Failure(call(ctx, id, method, params, out))
 	}
 	pc, ok := h.extensionChannel(id)
 	if !ok || h.extensions == nil {
@@ -71,12 +42,14 @@ func (h *Manager) extensionCall(ctx context.Context, id, method string, params, 
 	if err != nil {
 		return err
 	}
-	err = hp.proc.Call(ctx, channel.InPlugin(method), p, out)
-	var re *rpc.Error
-	if errors.As(err, &re) && re.Code == channel.CodeCannotSend {
-		return cannotSendError{msg: strings.TrimSpace(re.Message)}
+	return channelcall.Failure(hp.proc.Call(ctx, channel.InPlugin(method), p, out))
+}
+
+// channelProgram calls channel id's program for channelcall.
+func (h *Manager) channelProgram(id string) channelcall.Program {
+	return func(ctx context.Context, method string, params, result any) error {
+		return h.extensionCall(ctx, id, method, params, result)
 	}
-	return err
 }
 
 // channelSendPiece sends one piece to channel id's owner (channels.send): again on a failure, with the same ref. card is
@@ -86,30 +59,22 @@ func (h *Manager) channelSendPiece(ctx context.Context, id string, p channel.Sen
 	if !ok && h.channels.call == nil {
 		return channel.SendResult{}, fmt.Errorf("no channel %s", id)
 	}
-	if ok && !pc.item.Capabilities.ImagesOut {
-		p.Images = nil // only a channel that says it sends pictures gets them (#11986)
-	}
-	p.Contribution = ""
-	var out channel.SendResult
-	var err error
-	for attempt := 0; ; attempt++ {
-		out = channel.SendResult{}
-		if err = h.extensionCall(ctx, id, channel.MSend, p, &out); err == nil || errors.Is(err, errCannotSend) || attempt >= len(channelSendTries) {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return out, ctx.Err()
-		case <-time.After(channelSendTries[attempt]):
-		}
-	}
-	if errors.Is(err, errCannotSend) {
+	out, err := channelcall.Send(ctx, h.channelProgram(id), pc.item.Capabilities, p)
+	if errors.Is(err, channelcall.ErrCannotSend) {
 		return out, &rpc.Error{Code: assistantwire.CodeCannotSend, Message: err.Error()}
 	}
 	if err == nil && ok && pc.item.Kind == channel.KindMention {
 		h.recordMentionSent(ctx, pc, p, out, card) // a mention channel answers as the owner (#28305)
 	}
 	return out, err
+}
+
+// handPress hands the owner's press of a button to the assistant (channelcall.Hand).
+func (h *Manager) handPress(p assistantwire.ChannelPress, out *wire.ChannelPressResult) (undelivered, inDoubt bool, err error) {
+	if err = h.callAssistantWaiting(assistantwire.MethodChannelPress, p, out, time.Now().Add(channelcall.PressWait), channelcall.PressWait); err != nil {
+		h.logf("channels: %s: hand the press to the assistant: %v", p.Channel, err)
+	}
+	return assistantCallNotDelivered(err), assistantCallInDoubt(err), err
 }
 
 // channelTell sends a line to channel id's owner, logging a failure (never the text): what the hub says itself.
@@ -160,6 +125,8 @@ func (h *Manager) extensionChannelCall(extensionID, method string, params json.R
 			return nil, err
 		}
 		return struct{}{}, nil
+	case channel.MPress:
+		return channelcall.Press(items[i], params, &h.chans.in.actions, h.handPress, h.userLang())
 	case channel.MStatus:
 		var in channel.StatusParams
 		if err := json.Unmarshal(params, &in); err != nil {
@@ -211,7 +178,7 @@ func (h *Manager) channelReceive(id string, m channel.Message) error {
 	}
 	// The owner wrote it (the channel's program only hands over the owner's): what it answers, it answers once, in
 	// this channel, and only a card the channel takes a typed answer for.
-	action := h.issueMessageAction(id, channel.TypedAnswerKinds...)
+	action := h.chans.in.actions.Message(id, channel.TypedAnswerKinds...)
 	err = h.toAssistant(assistantwire.MethodChannelReceive, assistantwire.ChannelReceive{Channel: id, Message: raw, Action: action})
 	if err == nil {
 		return nil

@@ -47,6 +47,57 @@ func (s *modelScore) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// modelImportance is a P0–P3 importance tier as a model writes it in its JSON. Models sometimes write a lowercase or
+// whitespace-padded string ("p1", " P2 "), or a JSON number instead of a string (0–3 or "0"–"3"). Recognized inputs
+// normalize to "P0"–"P3"; anything else (null, an out-of-range number such as 80, a fractional number, an unknown
+// word, an object or array) reads as "" with a nil error, which applyTags ignores so the chat, project, recording or
+// item keeps the importance it had instead of failing the whole digest.
+// Defined as a single-field struct rather than a named primitive to stay within the package's domain-layer ratchet.
+type modelImportance struct {
+	value string
+}
+
+func (m modelImportance) String() string { return m.value }
+
+func (m modelImportance) MarshalJSON() ([]byte, error) { return json.Marshal(m.value) }
+
+func (m *modelImportance) UnmarshalJSON(data []byte) error {
+	*m = modelImportance{}
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 || bytes.Equal(data, []byte("null")) {
+		return nil
+	}
+	text := string(data)
+	if data[0] == '"' {
+		if json.Unmarshal(data, &text) != nil {
+			return nil
+		}
+	}
+	m.value = parseModelImportance(text)
+	return nil
+}
+
+func parseModelImportance(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	upper := strings.ToUpper(s)
+	if importanceRe.MatchString(upper) {
+		return upper
+	}
+	if strings.HasPrefix(s, "-") || strings.HasPrefix(s, "+") || strings.ContainsAny(s, "_xX") {
+		return ""
+	}
+	if n, err := strconv.Atoi(s); err == nil && n >= 0 && n <= 3 {
+		return "P" + strconv.Itoa(n)
+	}
+	if f, err := strconv.ParseFloat(s, 64); err == nil && !math.IsNaN(f) && !math.IsInf(f, 0) && f == math.Trunc(f) && f >= 0 && f <= 3 {
+		return "P" + strconv.Itoa(int(f))
+	}
+	return ""
+}
+
 // chatStaleAfter is the inactivity threshold beyond which an unlocked chat's P0/P1 importance steps down one tier.
 const chatStaleAfter = 30 * 24 * time.Hour
 

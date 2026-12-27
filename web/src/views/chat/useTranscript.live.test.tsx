@@ -303,6 +303,7 @@ describe("the assistant's live text", () => {
     apiOverride = () => Promise.resolve({ items: [...earlierTurns, latest], to_seq: 141, history: "h1" });
     act(() => root.unmount());
     await mount();
+    await act(async () => { await vi.dynamicImportSettled(); }); // the rule that cuts a followed chat
     following = true;
 
     const reply = "The final reply is still on its way to the transcript.";

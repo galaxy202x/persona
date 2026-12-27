@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/binary"
@@ -22,7 +23,12 @@ const (
 	recordCollectionPending    = "pending"
 	recordCollectionFiled      = "filed"
 
-	recordScanPage = 256
+	recordScanPage  = 256
+	maxScanAttempts = 3
+
+	// Leave headroom inside the 96 KiB record value limit so classification, filing,
+	// and notice metadata can always be committed onto an inserted capture.
+	maxInitialRecordBytes = ext.RecordValueBytes - 16<<10
 )
 
 func recordContainsStatus(statuses []Status, status Status) bool {
@@ -88,33 +94,43 @@ func (s *hubRecordStore) Insert(ctx context.Context, scope Scope, capture Captur
 	}
 
 	createdSort := captureSortKey(capture.CreatedAt)
-	encoded, err := json.Marshal(capture)
+	encoded, err := marshalRecordJSON(capture)
 	if err != nil {
 		return Capture{}, false, err
 	}
-	link, err := json.Marshal(operationLink{CaptureID: capture.ID})
+	if len(encoded) > maxInitialRecordBytes {
+		return Capture{}, false, invalidCapture("text")
+	}
+	link, err := marshalRecordJSON(operationLink{CaptureID: capture.ID})
 	if err != nil {
 		return Capture{}, false, err
 	}
 	ops := make([]wire.RecordOperation, 0, 4)
-	put := func(collection string, key string, data []byte) error {
-		op, err := ext.RecordPut(collection, key, 0, createdSort, data)
+	put := func(collection string, key string, sortKey, data []byte) error {
+		op, err := ext.RecordPut(collection, key, 0, sortKey, data)
 		if err == nil {
 			ops = append(ops, op)
 		}
 		return err
 	}
-	if err := put(recordCollectionCaptures, string(capture.ID), encoded); err != nil {
+	if err := put(recordCollectionCaptures, string(capture.ID), createdSort, encoded); err != nil {
 		return Capture{}, false, err
 	}
-	if err := put(recordCollectionOperations, string(capture.ClientOperationID), link); err != nil {
+	if err := put(recordCollectionOperations, string(capture.ClientOperationID), createdSort, link); err != nil {
 		return Capture{}, false, err
 	}
-	if err := put(recordCollectionActive, string(capture.ID), encoded); err != nil {
-		return Capture{}, false, err
+	if activeStatus(capture.Status) {
+		if err := put(recordCollectionActive, string(capture.ID), createdSort, encoded); err != nil {
+			return Capture{}, false, err
+		}
 	}
-	if needsSorting(capture) {
-		if err := put(recordCollectionPending, string(capture.ID), encoded); err != nil {
+	if needsSorting(capture) || needsNotice(capture) {
+		if err := put(recordCollectionPending, string(capture.ID), createdSort, encoded); err != nil {
+			return Capture{}, false, err
+		}
+	}
+	if capture.Status == StatusFiled {
+		if err := put(recordCollectionFiled, string(capture.ID), captureSortKey(capture.UpdatedAt), encoded); err != nil {
 			return Capture{}, false, err
 		}
 	}
@@ -146,8 +162,11 @@ func (s *hubRecordStore) GetByOperation(ctx context.Context, scope Scope, operat
 	if err != nil {
 		return Capture{}, false, err
 	}
-	if err := json.Unmarshal(data, &link); err != nil || link.CaptureID == "" {
+	if err := json.Unmarshal(data, &link); err != nil {
 		return Capture{}, false, fmt.Errorf("capture operation index is corrupt: %w", err)
+	}
+	if link.CaptureID == "" {
+		return Capture{}, false, errors.New("capture operation index is corrupt: missing capture_id")
 	}
 	captureRecord, found, err := s.get(ctx, recordCollectionCaptures, string(link.CaptureID))
 	if err != nil {
@@ -201,9 +220,9 @@ func (s *hubRecordStore) List(ctx context.Context, scope Scope, filter Filter) (
 	if err != nil {
 		return nil, err
 	}
-	if collection == recordCollectionFiled && stop == 0 && filter.Limit > 0 {
+	if collection == recordCollectionFiled {
 		sortCapturesCreated(rows)
-		if len(rows) > filter.Limit {
+		if filter.Limit > 0 && len(rows) > filter.Limit {
 			rows = rows[:filter.Limit]
 		}
 	}
@@ -211,23 +230,32 @@ func (s *hubRecordStore) List(ctx context.Context, scope Scope, filter Filter) (
 }
 
 func (s *hubRecordStore) Pending(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
-	return s.work(ctx, scope, limit, needsSorting)
+	return s.work(ctx, scope, recordCollectionPending, limit, needsSorting)
+}
+
+// PendingFilings reads the active index: it also has the captures that were sorted before filing was allowed.
+func (s *hubRecordStore) PendingFilings(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
+	return s.work(ctx, scope, recordCollectionActive, limit, needsFiling)
 }
 
 func (s *hubRecordStore) PendingNotices(ctx context.Context, scope Scope, limit int) ([]Capture, error) {
-	return s.work(ctx, scope, limit, needsNotice)
+	return s.work(ctx, scope, recordCollectionPending, limit, needsNotice)
 }
 
 // The pending collection is the index of captures with work left: sorting, or a notice to send. Both kinds share it, so
 // notices need no further record permission.
 func needsSorting(c Capture) bool { return c.Status == StatusNew && c.Attempts < maxSortAttempts }
 func needsNotice(c Capture) bool  { return c.Notice != nil }
+func needsFiling(c Capture) bool  { return c.Status == StatusSorted && c.FileAttempts < maxFileAttempts }
 
-func (s *hubRecordStore) work(ctx context.Context, scope Scope, limit int, match func(Capture) bool) ([]Capture, error) {
+func (s *hubRecordStore) work(ctx context.Context, scope Scope, collection string, limit int, match func(Capture) bool) ([]Capture, error) {
 	if err := s.checkScope(scope); err != nil {
 		return nil, err
 	}
-	return s.scan(ctx, recordCollectionPending, "sort_asc", nil, match, limit)
+	if limit <= 0 {
+		return nil, nil
+	}
+	return s.scan(ctx, collection, "sort_asc", nil, match, limit)
 }
 
 func (s *hubRecordStore) SaveClassification(ctx context.Context, scope Scope, id CaptureID, result Classification, notify bool, at time.Time) (bool, error) {
@@ -238,6 +266,7 @@ func (s *hubRecordStore) SaveClassification(ctx context.Context, scope Scope, id
 		if notify && capture.Status == StatusNew {
 			capture.Notice = &Notice{}
 		}
+		result.Categories = mergeCategories(capture.Classification.Categories, result.Categories)
 		capture.Classification, capture.Status, capture.UpdatedAt = result, StatusSorted, at
 		return true
 	})
@@ -253,6 +282,21 @@ func (s *hubRecordStore) FailClassification(ctx context.Context, scope Scope, id
 		if capture.Attempts >= maxSortAttempts {
 			capture.Status = StatusFailed
 		}
+		return true
+	})
+	return err
+}
+
+func (s *hubRecordStore) SettleFiling(ctx context.Context, scope Scope, id CaptureID, to *FiledTo, at time.Time) error {
+	_, err := s.update(ctx, scope, id, func(capture *Capture) bool {
+		if capture.Status != StatusSorted {
+			return false
+		}
+		if to == nil {
+			capture.FileAttempts++
+			return true
+		}
+		capture.Status, capture.FiledTo, capture.UpdatedAt = StatusFiled, to, at
 		return true
 	})
 	return err
@@ -282,6 +326,9 @@ func (s *hubRecordStore) update(ctx context.Context, scope Scope, id CaptureID, 
 	}
 	var conflict error
 	for range 3 {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
 		changed, err := s.updateOnce(ctx, id, change)
 		if !isRecordConflict(err) {
 			return changed, err
@@ -306,18 +353,25 @@ func (s *hubRecordStore) updateOnce(ctx context.Context, id CaptureID, change fu
 	if !change(&capture) {
 		return false, nil
 	}
-	encoded, err := json.Marshal(capture)
+	encoded, err := marshalRecordJSON(capture)
 	if err != nil {
 		return false, err
 	}
 	createdSort := captureSortKey(capture.CreatedAt)
-	ops := []wire.RecordOperation{mustRecordPut(recordCollectionCaptures, id, main, createdSort, encoded)}
+	mainOp, err := recordPut(recordCollectionCaptures, id, main, true, createdSort, encoded)
+	if err != nil {
+		return false, err
+	}
+	ops := make([]wire.RecordOperation, 0, 4)
+	ops = append(ops, mainOp)
 	for _, index := range []struct {
 		collection string
 		keep       bool
+		sortKey    []byte
 	}{
-		{recordCollectionActive, activeStatus(capture.Status)},
-		{recordCollectionPending, needsSorting(capture) || needsNotice(capture)},
+		{recordCollectionActive, activeStatus(capture.Status), createdSort},
+		{recordCollectionPending, needsSorting(capture) || needsNotice(capture), createdSort},
+		{recordCollectionFiled, capture.Status == StatusFiled, captureSortKey(capture.UpdatedAt)},
 	} {
 		current, found, err := s.get(ctx, index.collection, string(id))
 		if err != nil {
@@ -325,9 +379,17 @@ func (s *hubRecordStore) updateOnce(ctx context.Context, id CaptureID, change fu
 		}
 		switch {
 		case index.keep: // a missing index row is repaired: its expected revision is then zero
-			ops = append(ops, mustRecordPut(index.collection, id, current, createdSort, encoded))
+			op, err := recordPut(index.collection, id, current, found, index.sortKey, encoded)
+			if err != nil {
+				return false, err
+			}
+			ops = append(ops, op)
 		case found:
-			ops = append(ops, ext.RecordRemove(index.collection, string(id), recordRevision(current)))
+			rev, err := parseRecordRevision(current)
+			if err != nil {
+				return false, err
+			}
+			ops = append(ops, ext.RecordRemove(index.collection, string(id), rev))
 		}
 	}
 	if err := s.commit(ctx, nil, ops); err != nil {
@@ -345,8 +407,11 @@ func (s *hubRecordStore) get(ctx context.Context, collection, key string) (wire.
 		return wire.StorageRecord{}, false, errors.New("capture record read returned an incomplete result")
 	}
 	lookup := result.Results[0]
-	if !lookup.Found || lookup.Record == nil {
+	if !lookup.Found {
 		return wire.StorageRecord{}, false, nil
+	}
+	if lookup.Record == nil || lookup.Record.Key != key {
+		return wire.StorageRecord{}, false, errors.New("capture record read returned a corrupt lookup")
 	}
 	return *lookup.Record, true, nil
 }
@@ -358,35 +423,64 @@ func (s *hubRecordStore) scan(
 	match func(Capture) bool,
 	stop int,
 ) ([]Capture, error) {
+	var conflict error
+	for range maxScanAttempts {
+		rows, retry, err := s.scanOnce(ctx, collection, order, lower, match, stop)
+		if !retry {
+			return rows, err
+		}
+		conflict = err
+	}
+	return nil, fmt.Errorf("capture record scan kept conflicting with concurrent updates: %w", conflict)
+}
+
+func (s *hubRecordStore) scanOnce(
+	ctx context.Context,
+	collection, order string,
+	lower []byte,
+	match func(Capture) bool,
+	stop int,
+) ([]Capture, bool, error) {
 	params := wire.RecordsScanParams{Collection: collection, Order: order, Limit: recordScanPage}
 	if lower != nil {
 		params.LowerB64 = base64.StdEncoding.EncodeToString(lower)
 	}
+	seenCursors := make(map[string]struct{})
 	var rows []Capture
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
 		page, err := s.hub.RecordsScan(ctx, params)
 		if err != nil {
-			return nil, err
+			if params.Cursor != "" && isRecordConflict(err) {
+				return nil, true, err
+			}
+			return nil, false, err
 		}
 		for _, record := range page.Records {
 			capture, err := decodeCapture(record)
 			if err != nil {
-				return nil, err
+				return nil, false, err
 			}
 			if !match(capture) {
 				continue
 			}
 			rows = append(rows, capture)
 			if stop > 0 && len(rows) >= stop {
-				return rows, nil
+				return rows, false, nil
 			}
 		}
 		if !page.HasMore {
-			return rows, nil
+			return rows, false, nil
 		}
 		if page.NextCursor == "" {
-			return nil, errors.New("capture record scan has more rows without a cursor")
+			return nil, false, errors.New("capture record scan has more rows without a cursor")
 		}
+		if _, seen := seenCursors[page.NextCursor]; seen {
+			return nil, false, errors.New("capture record scan repeated a cursor")
+		}
+		seenCursors[page.NextCursor] = struct{}{}
 		params.Cursor = page.NextCursor
 	}
 }
@@ -406,24 +500,34 @@ func (s *hubRecordStore) commit(ctx context.Context, guards []wire.RecordGuard, 
 	return nil
 }
 
-func mustRecordPut(collection string, id CaptureID, current wire.StorageRecord, sortKey, data []byte) wire.RecordOperation {
-	expected := int64(0)
-	if current.Key != "" {
-		expected = recordRevision(current)
+func marshalRecordJSON(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(v); err != nil {
+		return nil, err
 	}
-	op, err := ext.RecordPut(collection, string(id), expected, sortKey, data)
-	if err != nil {
-		panic(err) // The fixed collection/key and bounded JSON were validated before this helper.
-	}
-	return op
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-func recordRevision(record wire.StorageRecord) int64 {
+func recordPut(collection string, id CaptureID, current wire.StorageRecord, found bool, sortKey, data []byte) (wire.RecordOperation, error) {
+	expected := int64(0)
+	if found {
+		rev, err := parseRecordRevision(current)
+		if err != nil {
+			return wire.RecordOperation{}, err
+		}
+		expected = rev
+	}
+	return ext.RecordPut(collection, string(id), expected, sortKey, data)
+}
+
+func parseRecordRevision(record wire.StorageRecord) (int64, error) {
 	value, err := strconv.ParseInt(record.Revision, 10, 64)
 	if err != nil || value <= 0 {
-		panic("capture record has an invalid revision")
+		return 0, fmt.Errorf("capture record %q has an invalid revision %q", record.Key, record.Revision)
 	}
-	return value
+	return value, nil
 }
 
 func decodeRecordData(record wire.StorageRecord) ([]byte, error) {
@@ -440,8 +544,11 @@ func decodeCapture(record wire.StorageRecord) (Capture, error) {
 		return Capture{}, err
 	}
 	var capture Capture
-	if err := json.Unmarshal(data, &capture); err != nil || capture.ID == "" {
+	if err := json.Unmarshal(data, &capture); err != nil {
 		return Capture{}, fmt.Errorf("capture record is corrupt: %w", err)
+	}
+	if capture.ID == "" {
+		return Capture{}, errors.New("capture record is corrupt: missing id")
 	}
 	return capture, nil
 }

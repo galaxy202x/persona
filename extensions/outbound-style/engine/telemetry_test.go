@@ -148,3 +148,47 @@ func TestComposeOutcomeTelemetryZeroPII(t *testing.T) {
 			out.ActionHash(), out.AccountScopeHash(), out.TargetScopeHash())
 	}
 }
+
+func TestParseChannelAndOriginPreventLogInjection(t *testing.T) {
+	if got := ParseChannel("  code_review  ").String(); got != "code_review" {
+		t.Fatalf("valid channel = %q, want code_review", got)
+	}
+	if got := ParseOrigin("inbox_agent").String(); got != "inbox_agent" {
+		t.Fatalf("valid origin = %q, want inbox_agent", got)
+	}
+
+	malformed := []string{
+		"im\nmode=enforce",
+		"im fake=1",
+		"im\u202e",
+		"im\x1b[31m",
+		strings.Repeat("a", 65),
+	}
+	for _, raw := range malformed {
+		if got := ParseChannel(raw).String(); got != "" {
+			t.Errorf("ParseChannel(%q) = %q, want empty fail-closed", raw, got)
+		}
+		if got := ParseOrigin(raw).String(); got != "" {
+			t.Errorf("ParseOrigin(%q) = %q, want empty fail-closed", raw, got)
+		}
+	}
+
+	sink := &recordingSink{}
+	comp := NewComposer(stubCompleter{
+		fn: func(ctx context.Context, req CompletionRequest) (CompletionResponse, error) {
+			return NewCompletionResponse("Please confirm the rollout window before Friday.", "model-1", 10, 10), nil
+		},
+	}, WithTelemetrySink(sink))
+	m := NewMessage("Please confirm rollout window before Friday.",
+		WithMessagePurpose(PurposeInform),
+		WithMessageChannel(ParseChannel("im\ninjected=true")),
+		WithMessageOrigin(ParseOrigin("main\rinjected=1")),
+		WithMessageScope(PrivacyExternalShared),
+		WithMessageRegister(RegisterEngineer),
+	)
+	res := comp.Compose(context.Background(), m, ContextPack{})
+	logLine := res.Outcome().FormatLogFields()
+	if strings.ContainsAny(logLine, "\n\r") || strings.Contains(logLine, "injected") {
+		t.Fatalf("telemetry log line suffered injection: %q", logLine)
+	}
+}

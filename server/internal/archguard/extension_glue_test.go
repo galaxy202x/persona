@@ -15,8 +15,24 @@ import (
 	"testing"
 )
 
+const extmgrPath = "server/internal/extmgr/"
+
 type extensionGlue struct {
 	names, standard, ports, references, businessFiles []string
+}
+
+// extmgrBusinessFile reports whether a file name marks host code that serves one extension. "recording", "session_c5"
+// and "_bridge" cover the private host bridges that only the recording extension may use. The match is on names only:
+// it misses a single-extension bridge under a neutral name and code added to a file that is already there (the root
+// size limits bound the latter). Host code for several extensions needs a name without "_bridge".
+func extmgrBusinessFile(base string) bool {
+	for _, prefix := range []string{"cache_monitor", "github", "imessage", "iphone", "lark", "mail", "recording",
+		"session_c5", "voice", "volc"} {
+		if strings.HasPrefix(base, prefix) {
+			return true
+		}
+	}
+	return strings.Contains(base, "_bridge")
 }
 
 func scanExtensionGlue(t *testing.T, pkg string, files map[string][]byte) extensionGlue {
@@ -39,13 +55,8 @@ func scanExtensionGlue(t *testing.T, pkg string, files map[string][]byte) extens
 			// moved out of builtin_market_upgrade.go (#38966), not a new runtime
 			// integration. Keep this exception exact: every other business-prefixed
 			// file remains on the frozen list that may only shrink.
-			if name != "github_handoff.go" {
-				for _, prefix := range []string{"cache_monitor", "github", "imessage", "iphone", "lark", "mail", "voice", "volc"} {
-					if strings.HasPrefix(filepath.Base(name), prefix) {
-						glue.businessFiles = append(glue.businessFiles, name)
-						break
-					}
-				}
+			if name != "github_handoff.go" && extmgrBusinessFile(filepath.Base(name)) {
+				glue.businessFiles = append(glue.businessFiles, name)
 			}
 			if count := legacyBuiltinextRefs(t, name, file); count > 0 {
 				glue.references = append(glue.references, fmt.Sprintf("%s %d", name, count))
@@ -263,6 +274,15 @@ func extensionGlueAdded(t *testing.T, baseline string, now, base []string) []str
 	return added
 }
 
+// addedBusinessFiles drops the rows whose file the merge base already has. Listing such a file registers code the
+// guard has only now learned to recognize; a new or renamed file stays an addition.
+func addedBusinessFiles(rows []string, atBase map[string]string) []string {
+	return slices.DeleteFunc(slices.Clone(rows), func(name string) bool {
+		_, ok := atBase[extmgrPath+name]
+		return ok
+	})
+}
+
 func scanExtensionPackage(t *testing.T, root, pkg string) extensionGlue {
 	t.Helper()
 	dir := filepath.Join(root, pkg)
@@ -307,7 +327,15 @@ func TestExtensionGlueOnlyShrinks(t *testing.T) {
 					"Remove the obsolete entry so it cannot return"))
 			}
 			if base, ok := testdataAtBase(t, mergeBase, guard.baseline); ok {
-				if added := extensionGlueAdded(t, guard.baseline, allowed, listLines(base)); len(added) > 0 {
+				added := extensionGlueAdded(t, guard.baseline, allowed, listLines(base))
+				if guard.baseline == "extmgr_business_files.txt" {
+					var paths []string
+					for _, name := range added {
+						paths = append(paths, extmgrPath+name)
+					}
+					added = addedBusinessFiles(added, gitBlobs(t, mergeBase, paths))
+				}
+				if len(added) > 0 {
 					t.Error(guardDiagnostic(t.Name(), fmt.Sprintf("testdata/%s adds %q", guard.baseline, added),
 						"Revert new allowances and use the public SDK"))
 				}
@@ -330,6 +358,67 @@ func TestExtensionGlueMovedBusinessFile(t *testing.T) {
 	if added := missing(got.businessFiles, []string{name}); !slices.Equal(added, []string{"nested/" + name}) {
 		t.Fatalf("business file moved into a subpackage: got %q", added)
 	}
+}
+
+func TestExtensionGlueSingleExtensionBridges(t *testing.T) {
+	const baseline = "extmgr_business_files.txt"
+	scan := func(names ...string) []string {
+		files := map[string][]byte{}
+		for _, name := range names {
+			files[name] = []byte("package extmgr")
+		}
+		return scanExtensionGlue(t, "extmgr", files).businessFiles
+	}
+	listed := []string{"audio_bridge.go", "recording_bridge.go", "session_c5c2.go"}
+
+	t.Run("shared host code is not listed", func(t *testing.T) {
+		got := scan(append([]string{"manager.go", "meeting_audio.go", "meetings_api.go", "meetings_tools.go"}, listed...)...)
+		if !slices.Equal(got, listed) {
+			t.Fatalf("got %q, want %q", got, listed)
+		}
+	})
+	t.Run("a new unlisted bridge fails", func(t *testing.T) {
+		added := []string{"nested/audio_bridge.go", "notes_bridge_unix.go", "recording_new.go", "session_c5f.go"}
+		if got := missing(scan(append(added, listed...)...), listed); !slices.Equal(got, added) {
+			t.Fatalf("got %q, want %q", got, added)
+		}
+	})
+	t.Run("a removed bridge must leave the list", func(t *testing.T) {
+		if got := missing(listed, scan(listed[1:]...)); !slices.Equal(got, listed[:1]) {
+			t.Fatalf("got %q, want %q", got, listed[:1])
+		}
+	})
+	// Rows compared with the merge base: only a file that exists there may be listed late.
+	atBase := map[string]string{extmgrPath + "audio_bridge.go": "", extmgrPath + "voice.go": ""}
+	for _, test := range []struct {
+		name            string
+		base, now, want []string
+	}{
+		{"listing a file the merge base has passes", []string{"voice.go"}, []string{"audio_bridge.go", "voice.go"}, nil},
+		{"listing a new file fails", []string{"voice.go"}, []string{"recording_new.go", "voice.go"}, []string{"recording_new.go"}},
+		{"listing a moved file fails", []string{"voice.go"}, []string{"nested/audio_bridge.go", "voice.go"}, []string{"nested/audio_bridge.go"}},
+		{"removing a row passes", []string{"audio_bridge.go", "voice.go"}, []string{"voice.go"}, nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := addedBusinessFiles(extensionGlueAdded(t, baseline, test.now, test.base), atBase)
+			if !slices.Equal(got, test.want) {
+				t.Fatalf("got %q, want %q", got, test.want)
+			}
+		})
+	}
+	t.Run("new extension code in a listed file fails", func(t *testing.T) {
+		const file = extmgrPath + "recording_bridge.go"
+		scan := func(src string) []string {
+			tree := newSourceTree(map[string]string{strings.TrimPrefix(file, "server/"): src})
+			return tree.businessGlue(t, file, parseGo(t, src), businessIDs(t))
+		}
+		before := scan("package extmgr; func startBridges() {}")
+		after := scan("package extmgr; import _ \"github.com/nwverse/persona/server/extensions/recording\"; func startBridges() {}; func StartRecordingExport() {}")
+		want := []string{file + " import:server/extensions/recording", file + " StartRecordingExport"}
+		if got := missing(after, before); !slices.Equal(got, want) {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	})
 }
 
 func TestGenericModapiRecordsSlotIsNarrow(t *testing.T) {

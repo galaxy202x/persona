@@ -8551,7 +8551,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -8559,7 +8564,12 @@
             },
             "ios:regular": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -10553,7 +10563,16 @@
               "core/usage.task-outcomes.filter-open",
               "core/usage.task-outcomes.nature-filter",
               "core/usage.task-outcomes.type-filter",
-              "core/usage.task-outcomes.open-detail"
+              "core/usage.task-outcomes.open-detail",
+              "core/usage.task-outcomes.project",
+              "core/usage.task-outcomes.model",
+              "core/usage.task-outcomes.sort",
+              "core/usage.task-outcomes.focus",
+              "core/usage.task-outcomes.search",
+              "core/usage.task-outcomes.rework",
+              "core/usage.task-outcomes.order",
+              "core/usage.task-outcomes.reset",
+              "core/usage.task-outcomes.original"
             ]
           },
           "recommended": {
@@ -10565,7 +10584,16 @@
               "core/usage.task-outcomes.filter-open",
               "core/usage.task-outcomes.nature-filter",
               "core/usage.task-outcomes.type-filter",
-              "core/usage.task-outcomes.open-detail"
+              "core/usage.task-outcomes.open-detail",
+              "core/usage.task-outcomes.project",
+              "core/usage.task-outcomes.model",
+              "core/usage.task-outcomes.sort",
+              "core/usage.task-outcomes.focus",
+              "core/usage.task-outcomes.search",
+              "core/usage.task-outcomes.rework",
+              "core/usage.task-outcomes.order",
+              "core/usage.task-outcomes.reset",
+              "core/usage.task-outcomes.original"
             ]
           }
         },
@@ -10579,7 +10607,16 @@
               "core/usage.task-outcomes.filter-open",
               "core/usage.task-outcomes.nature-filter",
               "core/usage.task-outcomes.type-filter",
-              "core/usage.task-outcomes.open-detail"
+              "core/usage.task-outcomes.open-detail",
+              "core/usage.task-outcomes.project",
+              "core/usage.task-outcomes.model",
+              "core/usage.task-outcomes.sort",
+              "core/usage.task-outcomes.focus",
+              "core/usage.task-outcomes.search",
+              "core/usage.task-outcomes.rework",
+              "core/usage.task-outcomes.order",
+              "core/usage.task-outcomes.reset",
+              "core/usage.task-outcomes.original"
             ]
           },
           "recommended": {
@@ -10591,7 +10628,16 @@
               "core/usage.task-outcomes.filter-open",
               "core/usage.task-outcomes.nature-filter",
               "core/usage.task-outcomes.type-filter",
-              "core/usage.task-outcomes.open-detail"
+              "core/usage.task-outcomes.open-detail",
+              "core/usage.task-outcomes.project",
+              "core/usage.task-outcomes.model",
+              "core/usage.task-outcomes.sort",
+              "core/usage.task-outcomes.focus",
+              "core/usage.task-outcomes.search",
+              "core/usage.task-outcomes.rework",
+              "core/usage.task-outcomes.order",
+              "core/usage.task-outcomes.reset",
+              "core/usage.task-outcomes.original"
             ]
           }
         }
@@ -10725,6 +10771,195 @@
         },
         {
           "id": "core/usage.task-outcomes.open-detail",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.project",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.model",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.sort",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.focus",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.search",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.rework",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.order",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.reset",
+          "scopes": {
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/usage.task-outcomes.original",
           "scopes": {
             "web:compact": {
               "released": {
@@ -11524,7 +11759,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "pinned"
+                "visibility": "pinned",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "more"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "pinned"
@@ -11766,8 +12006,8 @@
           "released": {
             "count_rule": "overflow",
             "order": [
-              "core/agents.directory-search",
-              "core/agents.directory-filters"
+              "core/agents.directory-filters",
+              "core/agents.directory-search"
             ]
           },
           "recommended": {
@@ -12889,7 +13129,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -12897,7 +13142,12 @@
             },
             "ios:regular": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13074,7 +13324,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13082,7 +13337,12 @@
             },
             "ios:regular": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13164,7 +13424,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13172,7 +13437,12 @@
             },
             "ios:regular": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13641,7 +13911,12 @@
             },
             "ios:compact": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13649,7 +13924,12 @@
             },
             "ios:regular": {
               "released": {
-                "visibility": "more"
+                "visibility": "more",
+                "mounts": {
+                  "pre_adoption": {
+                    "visibility": "pinned"
+                  }
+                }
               },
               "recommended": {
                 "visibility": "more"
@@ -13816,6 +14096,7 @@
             "count_rule": "overflow",
             "order": [
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -13826,6 +14107,7 @@
             "count_rule": "overflow",
             "order": [
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -13838,6 +14120,7 @@
             "count_rule": "overflow",
             "order": [
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -13848,6 +14131,7 @@
             "count_rule": "overflow",
             "order": [
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -13978,6 +14262,7 @@
               "core/agents.worktree-open",
               "core/agents.worktree-new-agent",
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -13993,6 +14278,7 @@
               "core/agents.worktree-open",
               "core/agents.worktree-new-agent",
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -14010,6 +14296,7 @@
               "core/agents.worktree-open",
               "core/agents.worktree-new-agent",
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -14025,6 +14312,7 @@
               "core/agents.worktree-open",
               "core/agents.worktree-new-agent",
               "core/agents.worktree-new-child",
+              "core/agents.worktree-project-groups",
               "core/agents.worktree-rename",
               "core/agents.worktree-copy-name",
               "core/agents.worktree-copy-path",
@@ -14208,6 +14496,43 @@
               },
               "recommended": {
                 "visibility": "more"
+              }
+            }
+          }
+        },
+        {
+          "id": "core/agents.worktree-project-groups",
+          "scopes": {
+            "android:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "android:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:compact": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
+              }
+            },
+            "web:regular": {
+              "released": {
+                "visibility": "hidden"
+              },
+              "recommended": {
+                "visibility": "hidden"
               }
             }
           }

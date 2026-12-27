@@ -49,6 +49,9 @@ func newWrite(it *InboxItem) *inboxWrite { return &inboxWrite{it: it} }
 
 // settle records what the change left and stamps the item. Under b.mu, right after the change.
 func (b *inboxBook) settle(w *inboxWrite) {
+	if !w.open && w.it.DoneAt == nil && b.filing[w.it.ID] == nil {
+		b.cardFiling.ObservePrevJSON(w.it.ID, w.prev)
+	}
 	if it := w.it; w.open && !it.open() && it.Agent != nil && b.filing[it.ID] == nil {
 		if b.closing.Decision(it) == nil {
 			it.retireTurn(false)

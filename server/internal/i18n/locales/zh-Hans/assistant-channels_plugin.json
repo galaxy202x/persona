@@ -26,6 +26,7 @@
   "not_started": "没开成新对话：",
   "answer_not_sent": "刚那条没交上去：{error}\n它还在等你回复，把答案原样再发一次就行。",
   "answered_elsewhere": "这个已经在别处处理过了。",
+  "earlier_waits": "前面还有一个问题在等你。下一条回复会算作回答它：\n\n{question}",
   "more_waiting_one": "还有 {count} 个在等你回复，最近的那个是上面倒数第二条。",
   "more_waiting_other": "还有 {count} 个在等你回复，最近的那个是上面倒数第二条。",
   "scheduled_task": "定时任务「{task}」",

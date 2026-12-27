@@ -42,7 +42,7 @@ func putWindowTestRecording(t *testing.T, e *kb.Engine, start time.Time, segment
 
 func renderWindowTestTool(e *kb.Engine, section, from, to string, recent *int, limit, maxBytes, offset int) (string, error) {
 	return RenderKBGetTool(
-		e, kb.KindRecording, windowTestRecordingID, section, from, to, recent,
+		e, kb.KindRecording, windowTestRecordingID, section, "", from, to, recent,
 		limit, maxBytes, offset, false, nil, time.UTC, i18n.En, nil, nil, nil,
 	)
 }
@@ -106,7 +106,7 @@ func TestKBGetRecordingWindowFiltersAndPaginates(t *testing.T) {
 	if _, err := renderWindowTestTool(e, "", "noon", "", nil, 0, 0, 0); err == nil || !strings.Contains(err.Error(), "from: invalid clock time") {
 		t.Fatalf("invalid from error = %v", err)
 	}
-	if _, err := RenderKBGetTool(e, kb.KindChat, "any-chat", "", "11:00", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "supported only for") {
+	if _, err := RenderKBGetTool(e, kb.KindChat, "any-chat", "", "", "11:00", "", nil, 0, 0, 0, false, nil, time.UTC, i18n.En, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "supported only for") {
 		t.Fatalf("non-recording window error = %v", err)
 	}
 }
@@ -224,7 +224,7 @@ func TestKBGetRecordingWindowAccessAndBytePages(t *testing.T) {
 	})
 	read := func(section, from string, offset int, allow func(string) bool) (string, error) {
 		return RenderKBGetTool(e, kb.KindRecording, kb.KindRecording+"/"+windowTestRecordingID, section,
-			from, "", nil, 0, 1024, offset, true, allow, time.UTC, i18n.En, nil, nil, nil)
+			"", from, "", nil, 0, 1024, offset, true, allow, time.UTC, i18n.En, nil, nil, nil)
 	}
 	denied, err := read("", "11:00", 0, func(id string) bool { return id != windowTestRecordingID })
 	if denied != "" || !errors.Is(err, kb.ErrNotFound) {

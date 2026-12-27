@@ -52,6 +52,26 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 		}
 		return textResult(strings.TrimSpace(b.String()), false)
 
+	case ToolMailboxes:
+		var req struct {
+			AccountID string `json:"account_id"`
+		}
+		if err := json.Unmarshal(args, &req); err != nil || strings.TrimSpace(req.AccountID) == "" {
+			return textResult("account_id is required", true)
+		}
+		boxes, err := s.Mailboxes(ctx, req.AccountID)
+		if err != nil {
+			return textResult(toolError(ctx, err), true)
+		}
+		if len(boxes) == 0 {
+			return textResult("No selectable mailboxes.", false)
+		}
+		var b strings.Builder
+		for _, box := range boxes {
+			fmt.Fprintf(&b, "- mailbox=%q role=%q unseen=%d total=%d\n", box.Name, box.Role, box.Unseen, box.Total)
+		}
+		return textResult(b.String(), false)
+
 	case ToolSearch:
 		res, err := s.search(ctx, args)
 		if err != nil {
@@ -85,8 +105,7 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 			fmt.Fprintf(&b, "uid_validity=%d\n", res.UIDValidity)
 		}
 		if res.HeadersOnly {
-			b.WriteString("(The server's search found nothing for this query (some servers, such as NetEase 163, do not search " +
-				"at all), so subjects, senders and recipients were matched here instead; that does not look into message bodies.)\n")
+			b.WriteString("(For at least one mailbox, subjects, senders and recipients were matched here. This does not look into message bodies.)\n")
 		}
 		return textResult(b.String(), false)
 
@@ -95,43 +114,23 @@ func (s *Service) Call(ctx context.Context, name string, args json.RawMessage, a
 			AccountID string `json:"account_id"`
 			UID       uint32 `json:"uid"`
 			Mailbox   string `json:"mailbox"`
+			Part      string `json:"part"`
+			Offset    int    `json:"offset"`
 		}
 		if err := json.Unmarshal(args, &req); err != nil {
 			return textResult("invalid arguments: "+err.Error(), true)
+		}
+		if req.UID == 0 || strings.TrimSpace(req.AccountID) == "" {
+			return textResult("account_id and a positive uid are required", true)
+		}
+		if req.Part != "" && req.Part != "text" && req.Part != "html" {
+			return textResult("part must be text or html", true)
 		}
 		msg, err := s.GetMessage(ctx, req.AccountID, req.UID, req.Mailbox)
 		if err != nil {
 			return textResult(toolError(ctx, err), true)
 		}
-		var b strings.Builder
-		fmt.Fprintf(&b, "From: %s <%s>\n", msg.From.Name, msg.From.Email)
-		fmt.Fprintf(&b, "To: %s\n", formatAddresses(msg.To))
-		if len(msg.Cc) > 0 {
-			fmt.Fprintf(&b, "Cc: %s\n", formatAddresses(msg.Cc))
-		}
-		fmt.Fprintf(&b, "Date: %s\nSubject: %s\nMessage-ID: <%s>\n", msg.Date, msg.Subject, msg.MessageID)
-		if msg.InReplyTo != "" {
-			fmt.Fprintf(&b, "In-Reply-To: <%s>\n", msg.InReplyTo)
-		}
-		if len(msg.References) > 0 {
-			fmt.Fprintf(&b, "References: %s\n", strings.Join(wrapIDs(msg.References), " "))
-		}
-		if len(msg.Attachments) > 0 {
-			b.WriteString("Attachments:\n")
-			for _, att := range msg.Attachments {
-				fmt.Fprintf(&b, "- %s (%s, %d bytes) id=%s\n", att.Filename, att.Mime, att.Size, att.ID)
-			}
-		}
-		b.WriteString("\n")
-		body := msg.Text
-		if strings.TrimSpace(body) == "" {
-			body = stripHTML(msg.HTML)
-		}
-		b.WriteString(strings.TrimSpace(body))
-		if msg.HTML != "" && msg.Text != "" {
-			b.WriteString("\n\n[An HTML version of this message also exists.]")
-		}
-		return textResult(b.String(), false)
+		return readMessage(msg, req.Part, req.Offset)
 
 	case ToolSaveAttachment:
 		// Only a caller with no node of its own gets here (the node on the agent's machine answers it otherwise).

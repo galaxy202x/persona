@@ -148,38 +148,6 @@ func TestSweepAssistantsDropsExitedProcessesAndTheirKeys(t *testing.T) {
 	}
 }
 
-func TestOtherAssistantWorker(t *testing.T) {
-	rt, otherRT := &runtimeConn{}, &runtimeConn{}
-	workers := []runtimeAssistantWorker{
-		{host: rt, pid: 10, session: "session-a"},
-		{host: rt, pid: 20, session: "session-b"},
-		{host: otherRT, pid: 30, session: "session-c"},
-	}
-	same := func(session string) func(string) bool {
-		return func(worker string) bool { return worker == session || strings.TrimSuffix(worker, "-round") == session }
-	}
-	for _, c := range []struct {
-		name    string
-		session string
-		line    []int
-		want    bool
-	}{
-		{"its own worker", "session-a", []int{99, 10, 5}, false},
-		{"another conversation's worker", "session-a", []int{99, 20, 5}, true},
-		{"no reported worker above it", "session-a", []int{99, 7, 5}, false},
-		{"another runtime's worker", "session-a", []int{99, 30}, false},
-		{"its own worker under another's", "session-a", []int{99, 10, 20}, false},
-		{"a round of its own conversation", "session-b", []int{99, 20}, false},
-	} {
-		if c.name == "a round of its own conversation" {
-			workers[1].session = "session-b-round"
-		}
-		if got := otherAssistantWorker(workers, rt, c.session, c.line, same(c.session)); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
-		}
-	}
-}
-
 // Helper process for TestRuntimeMCPCallFromAnotherWorkerIsRefused: a runtime assistant worker whose descendants (here itself) make MCP calls on the hook socket; it relays each stdin JSON line to the socket and prints the answer.
 func TestRuntimeWorkerHelperProcess(t *testing.T) {
 	sock := os.Getenv("PERSONA_TEST_WORKER_SOCK")

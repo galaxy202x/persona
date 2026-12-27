@@ -2057,7 +2057,6 @@ export function TaskDetailView({
   </>;
 
   const notesToggle = notesOverflow && !editingNotes && (
-    // expands or collapses long markdown task notes
     <button type="button" data-testid="task-notes-toggle" aria-expanded={notesExpanded}
       aria-controls={notesContentId} onClick={() => setNotesExpanded((v) => !v)} className="task-detail-notes-toggle">
       <Icon name="chevron" size={12} stroke={2.2} className={cx("task-detail-notes-chevron", notesExpanded && "rotate-180")} />
@@ -2592,7 +2591,7 @@ export function TaskDetailView({
                             <Button tone="primary" size="sm" icon="send" busy={busyAction === `opt:${kept}`} onClick={() => answerAskOption({ option: kept })}>
                               {t("todos.ask_resend")}
                             </Button>
-                            {/* dismisses a blocked ask option answer */}
+                            {/* Dismiss sends a decline for a blocked answer. */}
                             <Button tone="quiet" size="sm" busy={busyAction === "dismiss"} onClick={handBlockedAnswer}>
                               {t("tasks-core.ask_dismiss")}
                             </Button>
@@ -2605,7 +2604,7 @@ export function TaskDetailView({
                           const permission = execution.choiceFor(opt, index);
                           const isRec = opt === recommendedOption;
                           const action = (
-                            // selects an ask option button in task detail body
+                            // Choosing an option submits the answer immediately.
                             <Button
                               key={opt.label}
                               tone={isRec || opt === primaryExecution ? "primary" : "secondary"}
@@ -3008,7 +3007,7 @@ export function TaskDetailView({
                                       );
                                     })()}
                                     {canWrite && !item.bindingOnly && (
-                                      // removes an external repository link row
+                                      // In both lists, use the Inbox item ID for Inbox links and the link ID for other sources.
                                       <IconButton
                                         icon="x"
                                         size={24}
@@ -3234,7 +3233,6 @@ export function TaskDetailView({
                                 </>
                               )}
                               {canWrite && !item.bindingOnly && (
-                                // removes an external source link row
                                 <IconButton
                                   icon="x"
                                   size={24}
@@ -3473,7 +3471,6 @@ export function TaskDetailView({
 
                 {historyAgents.length > 0 && (
                   <div className="flex flex-col gap-1.5">
-                    {/* expands or collapses past linked agent sessions */}
                     <button
                       type="button"
                       data-testid="task-agents-history-toggle"
@@ -3514,12 +3511,10 @@ export function TaskDetailView({
                   <span>{t("tasks-core.section_external_run")}</span>
                   {canWrite && (
                     <div className="flex items-center gap-1.5">
-                      {/* opens inline external run editor in task body */}
                       <Button tone="quiet" size="sm" icon="pencil" onClick={openExternalRunEditor}>
                         {t("tasks-core.external_run_edit")}
                       </Button>
                       {task.external_run && (
-                        // clears external run metadata in task body
                         <Button
                           tone="quiet"
                           size="sm"
@@ -3643,7 +3638,6 @@ export function TaskDetailView({
                     )}
                   </span>
                   {canWrite && (
-                    // toggles inline record-decision form in task body
                     <Button tone="quiet" size="sm" icon="plus" onClick={() => setDecisionFormOpen((v) => !v)}>
                       {t("tasks-core.decision_add")}
                     </Button>
@@ -3758,7 +3752,6 @@ export function TaskDetailView({
                       })}
                     </ul>
                     {hasMoreDecisions && (
-                      // expands or collapses extra recorded decisions in task body
                       <button
                         type="button"
                         data-testid="task-decisions-toggle"
@@ -3829,7 +3822,6 @@ export function TaskDetailView({
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-submeta text-ink-3">
                         <span>{t("tasks-core.notes_edit_hint")}</span>
                         <div className="flex shrink-0 items-center gap-1.5" onMouseDown={(e) => e.preventDefault()}>
-                          {/* cancels inline task notes editing */}
                           <Button
                             tone="quiet"
                             size="sm"
@@ -3838,7 +3830,6 @@ export function TaskDetailView({
                           >
                             {t("tasks-core.cancel")}
                           </Button>
-                          {/* saves inline task notes editing */}
                           <Button
                             tone="primary"
                             size="sm"

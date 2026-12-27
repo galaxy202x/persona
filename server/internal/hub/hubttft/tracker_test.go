@@ -249,3 +249,25 @@ func TestConcurrentFirstTokenOutcome(t *testing.T) {
 		t.Fatalf("got %d outcomes", n)
 	}
 }
+
+func TestTrackerNilReceiverCompletedAndDeterministicEviction(t *testing.T) {
+	var nilTracker *Tracker
+	nilTracker.Completed("m1", "s1")
+
+	t0 := time.Date(2026, 12, 27, 1, 0, 0, 0, time.UTC)
+	for iter := range 16 {
+		var tr Tracker
+		for i := range MaxSessions {
+			tr.Arm("m1", fmt.Sprintf("s-%03d", i), t0)
+		}
+		// All MaxSessions entries share identical touchedAt=t0; inserting one more must
+		// deterministically evict the lexicographically smallest key ("m1", "s-000").
+		tr.Arm("m1", "s-extra", t0)
+		if _, ok := tr.FirstToken("m1", "s-000", t0.Add(time.Millisecond)); ok {
+			t.Fatalf("iter %d: expected lexicographically smallest tied session s-000 to be evicted", iter)
+		}
+		if _, ok := tr.FirstToken("m1", "s-001", t0.Add(time.Millisecond)); !ok {
+			t.Fatalf("iter %d: expected non-smallest tied session s-001 to remain armed", iter)
+		}
+	}
+}

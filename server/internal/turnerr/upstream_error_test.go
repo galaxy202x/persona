@@ -268,3 +268,34 @@ func TestTransientWithoutErrorText(t *testing.T) {
 		}
 	})
 }
+
+func TestBareNotFoundRecovery(t *testing.T) {
+	const bare = "NOT_FOUND (code 404): Requested entity was not found."
+	for _, text := range []string{bare, "⚠ " + bare, "API Error: " + bare} {
+		if !modelretry.Temporary(text) || modelretry.Permanent(text) || !turnerr.TurnErrorTransient(proto.Session{TurnError: text, TurnErrorKind: proto.TurnErrorTransient}) {
+			t.Errorf("transient error blocked: %q", text)
+		}
+		if turnerr.TurnErrorTransient(proto.Session{TurnError: text, TurnErrorKind: proto.TurnErrorUser}) {
+			t.Errorf("explicit user error retried: %q", text)
+		}
+	}
+	for _, text := range []string{bare + " (MODEL_NOT_FOUND)", "404 not found", "HTTP 401\n" + bare, "⚠ NOT_FOUND (code 404): Model not available.", bare + "\n403 forbidden"} {
+		if modelretry.Temporary(text) || !modelretry.Permanent(text) || turnerr.TurnErrorTransient(proto.Session{TurnError: text, TurnErrorKind: proto.TurnErrorTransient}) {
+			t.Errorf("permanent evidence ignored: %q", text)
+		}
+	}
+}
+
+func TestRuntimeRetryStopped(t *testing.T) {
+	for _, after := range []bool{false, true} {
+		c := proto.Session{TurnError: "NOT_FOUND (code 404): Requested entity was not found.",
+			TurnErrorKind: proto.TurnErrorTransient, TurnErrorCode: proto.TurnErrorRuntimeRetryStopped, TurnErrorAfterWork: after}
+		if turnerr.TurnErrorTransient(c) {
+			t.Errorf("manager may continue after runtime stopped recovery (after work = %v)", after)
+		}
+		c.TurnErrorCode = turnerr.SessionTurnErrorCode(c)
+		if c.TurnErrorCode != proto.TurnErrorRuntimeRetryStopped || turnerr.TurnErrorTransient(c) {
+			t.Error("session decoration lost the runtime's final decision")
+		}
+	}
+}

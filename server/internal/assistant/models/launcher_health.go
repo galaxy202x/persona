@@ -1063,7 +1063,7 @@ func nativeChannelUnexposedOnOnlineMachine(rec LauncherHealth, dev assistantwire
 	if rec.ChannelKind != proto.ChannelNative || (!dev.Online && !dev.Reachable) {
 		return false
 	}
-	if !hasZ || (len(z.Launchers) == 0 && z.Sync.SyncedAt == nil) {
+	if !hasZ || z.Partial || (len(z.Launchers) == 0 && z.Sync.SyncedAt == nil) {
 		return false
 	}
 	rt, ok := proto.NativeChannelRuntime(rec.Channel)

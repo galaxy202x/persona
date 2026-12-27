@@ -177,6 +177,10 @@ function makeHarness(options = {}) {
       if (headers) call.headers = headers;
       state.calls.push(call);
       if (state.request) return state.request(call, state);
+      if (path.startsWith('/api/v1/todos/') && method === 'GET') {
+        const id = decodeURIComponent(path.split('/')[4].split('?')[0]);
+        return { todo: structuredClone(state.todos.find(row => row.id === id)) };
+      }
       if (path.split('?')[0] === '/api/v1/todos' && method === 'GET') return { todos: structuredClone(state.todos) };
       if (path.split('?')[0] === '/api/v1/todos' && method === 'POST') {
         const item = todo('created-1', { ...body, created_at: '2026-11-11T10:00:00Z' });
@@ -408,7 +412,7 @@ test('Workspace follows the selected Manager when the task contract changes', as
   await workspace.open(client);
   assert.equal(workspace.source, 'legacy');
   assert.equal(workspace.items[0].id, 'todo_old');
-  assert.equal(state.calls.at(-1).path, '/api/v1/todos?manager=work');
+  assert.equal(state.calls.at(-1).path, '/api/v1/todos?manager=work&closed_limit=20');
 
   state.managers = [coreManager];
   state.features = [];
@@ -536,7 +540,7 @@ test('a calendar move reads the owner again, shows a provisional position, chang
   const original=todo('a',{due_date:'2026-11-22',notes:'retain me'}),e=await opened({todos:[original]});
   const before=deferred(), allow=deferred(), requests=[];
   e.state.request=async ({method,path,body},s)=>{
-    if (method==='GET') { before.resolve(); await allow.promise; return {todos:structuredClone(s.todos)}; }
+    if (method==='GET') { before.resolve(); await allow.promise; return {todo:structuredClone(s.todos[0])}; }
     requests.push({path,body});
     Object.assign(s.todos[0],{due_at:null,due_date:null},body);
     return {todo:structuredClone(s.todos[0])};
@@ -579,7 +583,7 @@ test('a narrow TaskWritten ack cannot validate a due move; item writes stay on t
   // makes reschedule() report request_updated (the #34604 P1 failure mode).
   const e = await opened({ todos: [todo('n1', { due_date: '2026-11-22' })] });
   e.state.request = async ({ method, path: reqPath, body }, state) => {
-    if (method === 'GET') return { todos: structuredClone(state.todos) };
+    if (method === 'GET') return { todo: structuredClone(state.todos[0]) };
     if (Object.prototype.hasOwnProperty.call(body, 'due_at')) { state.todos[0].due_at = body.due_at; state.todos[0].due_date = ''; }
     if (Object.prototype.hasOwnProperty.call(body, 'due_date')) { state.todos[0].due_date = body.due_date; state.todos[0].due_at = ''; }
     Object.assign(state.todos[0], body);
@@ -596,7 +600,7 @@ test('a narrow TaskWritten ack cannot validate a due move; item writes stay on t
   // request_updated rather than silently losing the deadline (proves the validator still guards).
   const narrowEnv = await opened({ todos: [todo('n2', { due_date: '2026-11-22' })] });
   narrowEnv.state.request = async ({ method, body }, state) => {
-    if (method === 'GET') return { todos: structuredClone(state.todos) };
+    if (method === 'GET') return { todo: structuredClone(state.todos[0]) };
     Object.assign(state.todos[0], body);
     return { task: narrowTaskWritten(state.todos[0]) };
   };
@@ -608,8 +612,8 @@ test('a narrow TaskWritten ack cannot validate a due move; item writes stay on t
 test('read-only, stale or changed-owner calendar gestures preserve the deadline and never submit a second move',async()=>{
   const next={day:'2026-11-28',at:''}, e=await opened({todos:[todo('a',{due_date:'2026-11-22'})]});
   const permission=deferred();
-  e.state.request=async ({method},s)=>{
-    if (method==='GET') return {todos:structuredClone(s.todos)};
+  e.state.request=async ({method,path},s)=>{
+    if (method==='GET') return path.includes("/todos?") ? {todos:structuredClone(s.todos)} : {todo:structuredClone(s.todos[0])};
     await permission.promise;
     throw new HttpFailure(403,'forbidden');
   };
@@ -632,7 +636,7 @@ test('two managers using the same to-do id keep independent deadline rows and un
   const [other,own]=e.workspace.items;
   assert.equal(e.workspace.canMove(other),false);
   e.state.request=async({method,body},s)=>{
-    if (method==='GET') return {todos:structuredClone(s.todos)};
+    if (method==='GET') return {todo:structuredClone(s.todos[1])};
     Object.assign(s.todos[1],body);return {todo:structuredClone(s.todos[1])};
   };
   assert.equal(await e.workspace.reschedule(own,{at:'',day:'2026-11-25'}),true);
@@ -697,7 +701,7 @@ test('Hub opt-in files by the authenticated snapshot, ranks distinct rows and us
   assert.deepEqual(workspace.sections().map(s => s.key), ['needs_you'], 'search crosses section choices');
   workspace.setSearch('');
   assert.deepEqual(workspace.sections().map(s => s.key), ['working','just_finished']);
-  assert.deepEqual(state.calls.map(call => [call.path, call.method]), [['/api/v1/todos?manager=work','GET']]);
+  assert.deepEqual(state.calls.map(call => [call.path, call.method]), [['/api/v1/todos?manager=work&closed_limit=20','GET']]);
   workspace.close();
 });
 

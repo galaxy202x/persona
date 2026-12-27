@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "spaces",
   "name": "空间",
-  "version": "0.5.0",
+  "version": "0.8.0",
   "icon": "assets/icon.png",
   "description": "自己搭几个小本子，把想记的事分门别类记下来：读书清单、订阅和续费日期、家里的东西放在哪……选个模板就能用，也可以让助手帮你记。",
   "publisher": "nwverse",
@@ -23,7 +23,7 @@
     "skills": [{"id": "spaces", "dir": "skills/spaces"}],
     "mcp_servers": [{
       "id": "spaces", "command": "spaces", "env": "PERSONA_SPACES_BIN",
-      "args": ["mcp"], "requires": ["mcp"], "allow": ["schema", "query", "trip_report", "trip_calendar", "trip_preview"]
+      "args": ["mcp"], "requires": ["mcp"], "allow": ["schema", "query", "trip_report", "trip_calendar", "trip_preview", "trip_import_preview", "trip_canceled", "trip_expenses", "trip_split_preview", "trip_statement"]
     }]
   }
 }

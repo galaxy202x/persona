@@ -1,3 +1,4 @@
+import CoreTransferable
 import Foundation
 import Testing
 @testable import Persona
@@ -463,5 +464,12 @@ struct HealthReadOnlyHistoryTests {
         delayPreview = false
         await model.loadReportSummary(report)
         #expect(model.reportPreviews[report.id] == "All normal")
+    }
+
+    /// The share button asks for the file's name as the page is drawn: it is the dataset's. Asked through the system's property of the
+    /// same name it called itself until the app ended.
+    @Test(arguments: HealthHistory.Dataset.allCases) func theExportHasTheDatasetsName(dataset: HealthHistory.Dataset) {
+        let file: any Transferable = HealthHistoryExportFile(dataset: dataset, api: FakeHub().client, query: .init())
+        #expect(file.suggestedFilename == dataset.fallbackExportFilename)
     }
 }

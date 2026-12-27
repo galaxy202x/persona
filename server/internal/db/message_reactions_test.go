@@ -143,7 +143,17 @@ func TestReactionSnapshotAndHistoryInvalidation(t *testing.T) {
 	if err = d.ObserveConversationSource(ctx, "m", "s", "replacement"); err != nil {
 		t.Fatal(err)
 	}
-	checkReactionRows(t, d, 0, 0, 0, 0)
+	// A generation notice alone cannot prove deletion. Keep the slot and
+	// delivery private until the replacement source verifies them.
+	checkReactionRows(t, d, 1, 0, 1, 0)
+	pending, err := d.Reactions(ctx, "m", "s", "", nil)
+	if err != nil || pending.History == "h" || len(pending.Items) != 0 {
+		t.Fatal(pending, err)
+	}
+	reactionSQL(t, d, `UPDATE assistant_message_reaction_deliveries SET not_before=now()`)
+	if l, err := d.ClaimReaction(ctx, "auto", "", "", false); err != nil || l.Token != "" {
+		t.Fatal(l, err)
+	}
 	if _, err = d.WriteReaction(ctx, "m", "s", w); !errors.Is(err, ErrReactionConflict) {
 		t.Fatal(err)
 	}
@@ -349,11 +359,19 @@ func TestReactionPhysicalRewriteLockFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustReact(t, d, w)
+	reactionSQL(t, d, `UPDATE assistant_message_reaction_deliveries SET not_before=now()`)
+	lease, err := d.ClaimReaction(ctx, "auto", "", "", false)
+	if err != nil || lease.Token == "" {
+		t.Fatal(lease, err)
+	}
 	p.History = "replaced"
 	if err = d.PutConversationPage(ctx, p); err != nil {
 		t.Fatal(err)
 	}
-	checkReactionRows(t, d, 0, 0, 0, 0)
+	checkReactionRows(t, d, 1, 1, 1, 0)
+	if err = d.StartReaction(ctx, lease, "stale", "body", ""); !errors.Is(err, ErrReactionConflict) {
+		t.Fatal("stale lease", err)
+	}
 	if _, err = d.WriteReaction(ctx, "m", "s", w); !errors.Is(err, ErrReactionConflict) {
 		t.Fatal(err)
 	}

@@ -268,7 +268,7 @@ What switched off means, by seam (each port follows `Set.On`; a build without th
 | Kernel slots (`settings`, `feature`, `hub_routes`, `mcp_tools`, `background_jobs`, `record_collections`, module schedules) | every module | Not loaded: no setting, route, tool, job, schedule registration or record access, and its `module.<id>` flag is gone from the hello |
 | `server/internal/builtinext` (`RegisterStandard`, `ProvideVoice`) | `volc`, `voice` | The built-in extension is not registered or started; no meeting transcribes with it |
 | `server/internal/builtinext` (`AddProgram`) | `volc`, `voice` | The extension host starts no `personad volc` / `personad voice`, a `hub.json` entry's included (`ProgramOff`: it fails as the unknown subcommand would). The subcommand stays in the binary |
-| `server/internal/builtinext` (`RegisterBuiltinProgramModulePresent`) | `computer-use` | The extension manager withdraws the programs the module owns (`ego`, `cua`): their tools and surfaces go, as in a build without the module, where the tag-free ownership finds no provider present |
+| `server/internal/builtinext` (`RegisterBuiltinProgramModulePresent`) | `computer-use`, `phone-extra` | The extension manager withdraws the programs the module owns (`ego` and `cua`; `iphone`, whose stored consents can still be withdrawn): their tools and surfaces go, as in a build without the module, where the tag-free ownership finds no provider present |
 | `server/internal/botport` | `lark` | No bot client is made: the bot cannot be bound, registered or started |
 | `server/internal/botport` (`MeetingService.MeetingProvider`, the core's `meetingwire.Provider` seam) | `lark` | No meeting provider: the meetings routes (`/api/v1/meetings/`) answer `meetings_off`, `meetings_join` is gone from the hello, and the kept bookings stay untouched until the module returns |
 | `server/internal/cliport` | `lark` | `lark.cli` is not read (logged at start), the extension host's lark-cli integration is off and the knowledge base's Lark import (`kb.lark_minutes`) logs that and skips its runs |
@@ -540,9 +540,12 @@ platform compiles cannot hide a violation (`TestModuleGuardsSeeEveryBuild` prove
 - **`TestExtensionGlueOnlyShrinks`**: remove retired `modapi.Host` methods and `builtinext` package exports from the
   corresponding lists in `server/internal/archguard/testdata` in the same change. Only the generic `Program` API and
   `StandardExtension`, `RegisterStandard` and `StandardExtensions` are exempt. Use these instead of a module-specific port.
-- **`TestRootPackageSizeOnlyShrinks`**: the hub and node root packages each have separate limits for source files,
+  `extmgr_business_files.txt` lists the `extmgr` files that serve one extension. The guard recognizes them by file name
+  (`extmgrBusinessFile`), so it does not see a single-extension bridge under a neutral name. A row may be added only for
+  a file that already exists at the merge base, when the guard learns to recognize it.
+- **`TestRootPackageSizeOnlyShrinks`**: the hub, node and extmgr root packages each have separate limits for source files,
   test files, source lines and test lines. Subpackages do not count. Move code into its component and run
-  `python3 scripts/ci/lower_baselines.py --only hub-root,node-root` to lower the limits.
+  `python3 scripts/ci/lower_baselines.py --only hub-root,node-root,extmgr-root` to lower the limits.
 - **`TestCoreImportsNoModule`**: no package outside `internal/modules` imports `internal/modules/…`, except the composition
   roots listed in `testdata/module_roots.txt`, which import only a list: `internal/modules/all` (the manager's) or
   `internal/modules/all/node` (the node's, imported by `internal/nodecmd`). A core package's tests may
@@ -829,8 +832,8 @@ and explicitly claimed by the owner (X5-A).
   `healthhost.Provide`/`Layer`/`Host` seam has been removed. `server/internal/modules/all/health.go` retains only thin
   opt-in catalog metadata under `!persona_without_health && !persona_core_only`.
 - **Shared with the core**: the legacy tables and read-only/migration adapters stay in `server/internal/db`; the tool
-  descriptions stay in `server/internal/prompts/mcp/health`. The Health *space* (its conversations' directory, policies
-  and outbound confirmation, `server/internal/assistant/health.go`), Tell Health host bridge
+  descriptions stay in `server/internal/prompts/mcp/health`. The Health *space* (its conversations' directory and its
+  notice, `server/internal/assistant/health.go`; what may leave it is `server/internal/assistant/outboundonce`'s), Tell Health host bridge
   (`server/internal/assistant/healthtell`), and workout upload validation/task scheduling
   (`server/internal/assistant/workouts`) stay in Core and activate only for a verified CLAIMED `extensions/health/`
   provider (`server/internal/assistant/health_layer.go`).
@@ -892,7 +895,9 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   chat thread; the core writes the text). Its values are the contract's (`assistantwire.ChannelTarget`,
   `assistantwire.ThreadEvent`) and `internal/botcard`'s. `Layer` (core -> module) embeds the port and grows with each
   move; `Host` (module -> core) is what the moved code reads of the assistant. The module declares its own `Host`
-  with the same methods (`server/internal/modules/lark/layer.go`), so it imports no core service, and
+  with the same methods (`server/internal/modules/lark/layer.go`), so it imports no core service. `Start` is what the
+  module gets once, when its layer is made: the log, the clocks, its times and the offline error. Languages, links and
+  error kinds it works out itself. `TestHostOnlyShrinks` keeps `Host` from growing, and
   `server/internal/modules/all/lark.go` provides its layer under `!persona_without_lark && !persona_core_only`.
 - **The core asks the port**, `s.chat()` (`server/internal/assistant/lark.go`), never a `feishu*.go` function: a
   core file that posts to the chat calls the port. The transport that posts and edits cards (`feishu_transport.go`) still
@@ -909,7 +914,7 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   notes (`Host.RunProgress`, `assistantwire.RunProgress`). The progress card, the folded process panel, the pieces note
   and the answer's cards are the module's (`progress.go`, `answer.go`); the core's pushes and mirrors ask the layer for
   the answer's cards and the note (`larkhost.Cards`: none without the module). The module's times (`timings.go`) come through
-  `Host.Timings` from `assistant.Options.LarkTimings` and `LarkTimingLists`, a test and tuning knob as recording's;
+  `Start.Timings` from `assistant.Options.LarkTimings` and `LarkTimingLists`, a test and tuning knob as recording's;
   `Layer.Wait` waits for the agent messages' workers (the service waits for them when its connection ends).
 - **The workbench is the module's** (`server/internal/modules/lark/workbench.go`): `/home`, `/today` and `/inbox`,
   their buttons and the home card, reached through `larkhost.Workbench`. The core gives it what it shows, in the
@@ -922,8 +927,7 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   minute at most, what came meanwhile joined), the wording and the post under the topic's latest message. The module
   implements the port's `ThreadPost`, so the host no longer serves it. It reads the to-do's Feishu thread, the bot's
   status, the topic anchors (kept with the chat's state, `server/internal/modules/lark/chat_state.go`),
-  the to-do's link, and the core's clock and timer (`PostNow`, `PostLater`, which a to-do's source report waits on
-  too).
+  and the core's clock and timer (`Start.PostNow`, `Start.PostLater`, which a to-do's source report waits on too).
 - **The chat is the module's** (`server/internal/modules/lark/chat_state.go`, `message.go`, `commands.go`,
   `card_actions.go`, `text_answer.go`, `read.go`, `models.go`, `elsewhere.go`, `thread.go`, `thread_open.go`,
   `nudge.go`): its state (the settings row `bots.feishu.state`, read and written through the host's `Setting` and
@@ -950,8 +954,8 @@ workbench, topics and pushes, about 10k lines) is moving into the `lark` module 
   its direction, the conversation's page, the core's wording of the interaction; built in
   `server/internal/assistant/ask_view.go`), `Host.AskRoute` (`assistantwire.AskRoute`: the runs of the chat on the
   conversation, from the channels' runs), `Host.AskSensitive` (the exit policy of its words, asked only for a card the
-  chat does not drive with "all cards" on, since it may wait for the text to be tagged) and `Host.AskState` (the
-  core's live record: ended, still up). The module reads nothing else of the core for a card.
+  chat does not drive with "all cards" on, since it may wait for the text to be tagged) and `Host.AskStateFor` (the
+  core's live record of this asking: ended, still up). The module reads nothing else of the core for a card.
 - **The standing board, the pinned workbench and the companion bots are the module's**
   (`server/internal/modules/lark/board.go`, `workbench_pin.go`, `companions.go`): when the "waiting for you" card is
   edited (the settle timer and its lock), how it is sent and replaced, the workbench's pin, its loop and the button
@@ -1012,6 +1016,26 @@ serves the two archive reads after uninstall when the owner keeps the data. Only
 that history available to the next installation.
 
 ### How to add a module
+
+A built-in module may be added when it meets all three conditions below. They are the same for a new feature and for one
+moved out of the core. This is the only full statement of them; other documents link here.
+
+1. **A marketplace extension cannot do it.** The PR says which reason applies: it must write in the same transaction as
+   core tables; it must decide synchronously during dispatch; it must be compiled into the program; or it needs a
+   permission that is explicitly not open to extensions. A costly migration or a smaller diff is not a reason.
+2. **It can be removed.** It can be switched off at run time and left out at build time, the core does not reference it,
+   and its existing data stays readable while it is off.
+3. **Its boundary is clear.** Each dataset has exactly one writer.
+
+New business features, channels and vendor integrations still go to `extensions/<id>/` by default
+([Extension admission](../extensions/extensions.md#extension-admission)). The `internal_temp` inventory only shrinks,
+unrelated features do not go into an existing module, and the isolation rules, guards and baselines stay as they are.
+Which features are meant to move, and where, is in
+[the feature placement plan](../plans/plan-feature-placement.md).
+
+Registering a module (step 3) changes Core paths, so the PR carries `core-change`, answers Q1–Q3 and gets the Core
+owners' review. Q1 names the condition 1 reason; Q3 shows that Core gains only the registration and any domain-neutral
+port, not the module's own logic.
 
 These steps move a feature of this repository into an in-tree module, and step 3 changes Core paths (the
 registration in `server/internal/modules/all`, a `module <id>` line in `schema/module-classification.txt`). To add a

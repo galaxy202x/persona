@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"maps"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
@@ -54,17 +53,35 @@ const (
 	hostWidthGood = "server/internal/assistant/agentdays/agentdays.go (a Host of one method over platform.Base)"
 )
 
-// The rules the ratchet names, so a failure says which one broke.
-const (
-	hostWidthRule     = "assistant-host-width"    // an interface the baseline knows, above its line
-	hostWidthNewRule  = "assistant-host-new"      // one the baseline does not know, above hostWidthCap
-	hostWidthPortRule = "assistant-host-port"     // an embedded interface no line caps
-	hostWidthListRule = "assistant-host-baseline" // the baseline file itself
-)
+// A widthRatchet is one tree of interfaces held to a baseline of widths: the assistant's here, the node's in
+// node_interface_test.go. rule prefixes the rules it names, so a failure says which one broke: <rule>-width is an
+// interface the baseline knows, above its line; <rule>-new one it does not know, above cap; <rule>-port an embedded
+// interface no line caps; <rule>-baseline the baseline file itself.
+type widthRatchet struct {
+	dir, baseline       string
+	update, lower       string // the variable that lowers the baseline to the widths now, and the command that sets it
+	measure             func(files map[string][]byte) ([]hostSurface, error)
+	cap                 int    // what an interface the baseline does not know takes
+	newcomer            string // what the messages call one: "a component"
+	rule                string
+	why, fix, good, doc string
+	subject             func(key string) string // an interface as a message says it
+	key                 *regexp.Regexp          // a line's key
+	keyIs               string                  // what a key is, for a line that is none
+	line                *regexp.Regexp          // a line's key and number for the update, leaving its spacing and comment alone
+}
 
-func hostWidthMessage(rule, what, fix string) string {
-	return "RULE " + rule + " " + what + ". WHY " + hostWidthWhy + ". FIX " + fix + ". GOOD " + hostWidthGood +
-		". " + hostWidthDoc
+var assistantHostWidths = widthRatchet{
+	dir: hostWidthDir, baseline: hostWidthBaseline, update: hostWidthUpdate, lower: hostWidthLower,
+	measure: measureHostWidths, cap: hostWidthCap, newcomer: "a component",
+	rule: "assistant-host", why: hostWidthWhy, fix: hostWidthFix, good: hostWidthGood, doc: hostWidthDoc,
+	subject: hostWidthSubject, key: hostWidthKey, line: hostWidthLine,
+	keyIs: "a component's package path under internal/assistant or platform.<Name>",
+}
+
+func (r widthRatchet) message(rule, what, fix string) string {
+	return "RULE " + r.rule + "-" + rule + " " + what + ". WHY " + r.why + ". FIX " + fix + ". GOOD " + r.good +
+		". " + r.doc
 }
 
 // hostWidthSubject names an interface as a message says it: a component's Host, or the platform interface itself.
@@ -179,7 +196,9 @@ type hostWidthList struct {
 }
 
 // parseHostWidths reads the baseline's text; problems are the lines that are not what they should be, as failures.
-func parseHostWidths(text string) (hostWidthList, []string) {
+func parseHostWidths(text string) (hostWidthList, []string) { return assistantHostWidths.parse(text) }
+
+func (r widthRatchet) parse(text string) (hostWidthList, []string) {
 	list := hostWidthList{widths: map[string]int{}, embeds: map[string][]string{}}
 	var problems []string
 	for _, raw := range strings.Split(text, "\n") {
@@ -189,20 +208,19 @@ func parseHostWidths(text string) (hostWidthList, []string) {
 			continue
 		}
 		n, err := strconv.Atoi(f[len(f)-1])
-		if len(f) != 2 || !hostWidthKey.MatchString(f[0]) || err != nil || n < 0 {
-			problems = append(problems, fmt.Sprintf("testdata/%s: %q is not \"<key> <methods>\", the key a "+
-				"component's package path under internal/assistant or platform.<Name>", hostWidthBaseline,
-				strings.Join(f, " ")))
+		if len(f) != 2 || !r.key.MatchString(f[0]) || err != nil || n < 0 {
+			problems = append(problems, fmt.Sprintf("testdata/%s: %q is not \"<key> <methods>\", the key %s",
+				r.baseline, strings.Join(f, " "), r.keyIs))
 			continue
 		}
 		if _, dup := list.widths[f[0]]; dup {
-			problems = append(problems, fmt.Sprintf("testdata/%s: %s is there twice", hostWidthBaseline, f[0]))
+			problems = append(problems, fmt.Sprintf("testdata/%s: %s is there twice", r.baseline, f[0]))
 		}
 		list.widths[f[0]] = n
 		named, ok := parseHostEmbeds(comment)
 		if !ok {
 			problems = append(problems, fmt.Sprintf("testdata/%s: %s's comment %q is not \"embeds <interface>, "+
-				"<interface>\" or \"embeds nothing\"", hostWidthBaseline, f[0], strings.TrimSpace(comment)))
+				"<interface>\" or \"embeds nothing\"", r.baseline, f[0], strings.TrimSpace(comment)))
 			continue
 		}
 		list.embeds[f[0]] = named
@@ -247,6 +265,10 @@ type hostWidthVerdict struct{ summary, notices, failures []string }
 // embedded interface no line caps fails: its methods would be part of the component's surface and counted nowhere.
 // With the merge base's baseline the numbers only go down, and a line it lacks gives no more room than the cap.
 func judgeHostWidths(now []hostSurface, list hostWidthList, base *hostWidthBase) hostWidthVerdict {
+	return assistantHostWidths.judge(now, list, base)
+}
+
+func (r widthRatchet) judge(now []hostSurface, list hostWidthList, base *hostWidthBase) hostWidthVerdict {
 	var v hostWidthVerdict
 	capped := make([]string, len(now))
 	for i, s := range now {
@@ -255,12 +277,12 @@ func judgeHostWidths(now []hostSurface, list hostWidthList, base *hostWidthBase)
 	for _, s := range now {
 		width := len(s.methods)
 		baseline, known := list.widths[s.key]
-		rule, allowed := hostWidthRule, baseline
+		rule, allowed := "width", baseline
 		why := fmt.Sprintf("baseline %d", baseline)
 		if !known {
-			rule, allowed = hostWidthNewRule, hostWidthCap
-			why = fmt.Sprintf("no line in testdata/%s, so the %d a component it does not know takes",
-				hostWidthBaseline, hostWidthCap)
+			rule, allowed = "new", r.cap
+			why = fmt.Sprintf("no line in testdata/%s, so the %d %s it does not know takes", r.baseline, r.cap,
+				r.newcomer)
 		}
 		line := fmt.Sprintf("%s %d (%s", s.key, width, why)
 		if base == nil {
@@ -283,12 +305,12 @@ func judgeHostWidths(now []hostSurface, list hostWidthList, base *hostWidthBase)
 		}
 		v.summary = append(v.summary, line)
 		if width > allowed {
-			v.failures = append(v.failures, hostWidthMessage(rule, fmt.Sprintf("%s declares %d methods, above the %d "+
-				"it may (%s)", hostWidthSubject(s.key), width, allowed, why), hostWidthFix))
+			v.failures = append(v.failures, r.message(rule, fmt.Sprintf("%s declares %d methods, above the %d "+
+				"it may (%s)", r.subject(s.key), width, allowed, why), r.fix))
 		}
 		if known && width < baseline {
 			v.notices = append(v.notices, fmt.Sprintf("%s declares %d methods, under its baseline %d: %s lowers it",
-				hostWidthSubject(s.key), width, baseline, hostWidthLower))
+				r.subject(s.key), width, baseline, r.lower))
 		}
 		var named []string
 		for _, e := range s.embeds {
@@ -299,28 +321,28 @@ func judgeHostWidths(now []hostSurface, list hostWidthList, base *hostWidthBase)
 				named = append(named, e)
 				continue
 			}
-			v.failures = append(v.failures, hostWidthMessage(hostWidthPortRule, fmt.Sprintf("%s embeds %s, which no "+
+			v.failures = append(v.failures, r.message("port", fmt.Sprintf("%s embeds %s, which no "+
 				"line of testdata/%s caps: its methods would be part of the component's surface and counted nowhere",
-				hostWidthSubject(s.key), e, hostWidthBaseline), "declare the methods on the Host itself, where this "+
+				r.subject(s.key), e, r.baseline), "declare the methods on the Host itself, where this "+
 				"ratchet counts them, or put the port in internal/assistant/"+hostWidthPlatform+" and give it a line "+
-				"in testdata/"+hostWidthBaseline))
+				"in testdata/"+r.baseline))
 		}
 		if len(named) > 0 {
 			v.notices = append(v.notices, fmt.Sprintf("testdata/%s names %s beside %s's number: the methods behind "+
-				"them are part of the component's surface and counted nowhere", hostWidthBaseline,
+				"them are part of the component's surface and counted nowhere", r.baseline,
 				strings.Join(named, ", "), s.key))
 		}
 		for _, e := range list.embeds[s.key] {
 			if !slices.Contains(s.embeds, e) {
 				v.notices = append(v.notices, fmt.Sprintf("testdata/%s still names %s's embedded %s, which it no "+
-					"longer embeds: drop it from the line", hostWidthBaseline, s.key, e))
+					"longer embeds: drop it from the line", r.baseline, s.key, e))
 			}
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(list.widths)) {
 		if !slices.Contains(capped, key) {
 			v.notices = append(v.notices, fmt.Sprintf("testdata/%s has a line for %s, which declares no interface of "+
-				"that name now: %s drops it", hostWidthBaseline, key, hostWidthLower))
+				"that name now: %s drops it", r.baseline, key, r.lower))
 		}
 	}
 	if base == nil || base.list == nil {
@@ -331,13 +353,13 @@ func judgeHostWidths(now []hostSurface, list hostWidthList, base *hostWidthBase)
 		was, had := base.list.widths[key]
 		switch {
 		case had && cur > was:
-			v.failures = append(v.failures, hostWidthMessage(hostWidthListRule, fmt.Sprintf("testdata/%s raises %s "+
-				"from %d to %d: the baseline only goes down", hostWidthBaseline, key, was, cur),
+			v.failures = append(v.failures, r.message("baseline", fmt.Sprintf("testdata/%s raises %s "+
+				"from %d to %d: the baseline only goes down", r.baseline, key, was, cur),
 				"narrow the interface instead; a width that has to rise is the owners' call, not a line edit"))
-		case !had && cur > hostWidthCap:
-			v.failures = append(v.failures, hostWidthMessage(hostWidthListRule, fmt.Sprintf("testdata/%s adds the "+
-				"line %q, above the %d a component it does not know takes: a line the merge base lacks gives no more "+
-				"room than that", hostWidthBaseline, key+" "+strconv.Itoa(cur), hostWidthCap), hostWidthFix))
+		case !had && cur > r.cap:
+			v.failures = append(v.failures, r.message("baseline", fmt.Sprintf("testdata/%s adds the "+
+				"line %q, above the %d %s it does not know takes: a line the merge base lacks gives no more "+
+				"room than that", r.baseline, key+" "+strconv.Itoa(cur), r.cap, r.newcomer), r.fix))
 		}
 	}
 	return v
@@ -372,13 +394,17 @@ func hostWidthCapped(embed string, keys []string) bool {
 // lines of interfaces that are gone; comments and layout stay. It adds no line: a component the baseline does not
 // know is held to hostWidthCap until a change gives it one, which is a review's business, not tidying's.
 func lowerHostWidths(text string, now []hostSurface) string {
+	return assistantHostWidths.lowered(text, now)
+}
+
+func (r widthRatchet) lowered(text string, now []hostSurface) string {
 	widths := map[string]int{}
 	for _, s := range now {
 		widths[s.key] = len(s.methods)
 	}
 	var out []string
 	for _, raw := range strings.Split(text, "\n") {
-		sub := hostWidthLine.FindStringSubmatch(raw)
+		sub := r.line.FindStringSubmatch(raw)
 		if sub == nil {
 			out = append(out, raw)
 			continue
@@ -435,21 +461,20 @@ func readHostWidthFiles(t *testing.T, dir string) map[string][]byte {
 	return files
 }
 
-// hostWidthAt is the merge base's surfaces and baseline. The surfaces are the files now with every .go file under
-// internal/assistant the change touched since mergeBase (committed or not, untracked included) put back as it was
-// there, so only the change's own files are read from git.
-func hostWidthAt(t *testing.T, mergeBase, dir string) *hostWidthBase {
+// subpackageFilesAt is files, what readHostWidthFiles reads under dir (a path under server/), with every .go file there
+// the change touched since mergeBase (committed or not, untracked included) put back as it was, so only the change's
+// own files are read from git.
+func subpackageFilesAt(t *testing.T, mergeBase, dir string, files map[string][]byte) map[string][]byte {
 	t.Helper()
-	files := readHostWidthFiles(t, dir)
-	prefix := "server/" + hostWidthDir + "/"
+	files = maps.Clone(files)
+	prefix := "server/" + dir + "/"
 	inTree := func(p string) (string, bool) {
 		name, ok := strings.CutPrefix(p, prefix)
 		return name, ok && strings.Contains(name, "/") && strings.HasSuffix(name, ".go") &&
-			!strings.HasSuffix(name, "_test.go")
+			!strings.HasSuffix(name, "_test.go") && !strings.Contains("/"+name, "/testdata/")
 	}
-	touched := strings.Fields(domainGit(t, "diff", "--name-only", "--no-renames", mergeBase, "--", hostWidthDir))
-	untracked := strings.Fields(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "--",
-		hostWidthDir))
+	touched := strings.Fields(domainGit(t, "diff", "--name-only", "--no-renames", mergeBase, "--", dir))
+	untracked := strings.Fields(domainGit(t, "ls-files", "--others", "--exclude-standard", "--full-name", "--", dir))
 	var tracked []string
 	for _, p := range touched {
 		if _, ok := inTree(p); ok {
@@ -470,20 +495,25 @@ func hostWidthAt(t *testing.T, mergeBase, dir string) *hostWidthBase {
 			delete(files, name) // the change added it
 		}
 	}
-	surfaces, err := measureHostWidths(files)
+	return files
+}
+
+// at is the merge base's surfaces and baseline, given the files now.
+func (r widthRatchet) at(t *testing.T, mergeBase string, files map[string][]byte) *hostWidthBase {
+	t.Helper()
+	surfaces, err := r.measure(subpackageFilesAt(t, mergeBase, r.dir, files))
 	if err != nil {
-		t.Fatalf("the components at the merge base %s: %v", mergeBase, err)
+		t.Fatalf("%s at the merge base %s: %v", r.dir, mergeBase, err)
 	}
 	base := &hostWidthBase{surfaces: map[string]hostSurface{}}
 	for _, s := range surfaces {
 		base.surfaces[s.key] = s
 	}
-	out, err := exec.Command("git", "-C", serverDir, "show",
-		mergeBase+":server/internal/archguard/testdata/"+hostWidthBaseline).Output()
-	if err != nil {
+	text, ok := testdataAtBase(t, mergeBase, r.baseline)
+	if !ok {
 		return base // the change that adds the ratchet is held to its own baseline
 	}
-	list, problems := parseHostWidths(string(out))
+	list, problems := r.parse(text)
 	if len(problems) > 0 {
 		t.Fatalf("the baseline at the merge base %s does not read: %s", mergeBase, strings.Join(problems, "; "))
 	}
@@ -491,49 +521,55 @@ func hostWidthAt(t *testing.T, mergeBase, dir string) *hostWidthBase {
 	return base
 }
 
-// TestAssistantHostWidthOnlyShrinks holds every component's Host and the platform's own interfaces to their widths
-// (judgeHostWidths). With ASSISTANT_HOST_WIDTH_UPDATE set it first lowers the baseline to the widths now, never
-// raising a number.
-func TestAssistantHostWidthOnlyShrinks(t *testing.T) {
-	dir := filepath.Join(serverDir, filepath.FromSlash(hostWidthDir))
-	now, err := measureHostWidths(readHostWidthFiles(t, dir))
+// check holds the tree to the baseline (judge). With the update variable set it first lowers the baseline to the
+// widths now, never raising a number.
+func (r widthRatchet) check(t *testing.T, fix string) {
+	t.Helper()
+	dir := filepath.Join(serverDir, filepath.FromSlash(r.dir))
+	files := readHostWidthFiles(t, dir)
+	now, err := r.measure(files)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(now) == 0 {
-		t.Fatalf("found no Host interface under %s", dir)
+		t.Fatalf("found no interface to hold under %s", dir)
 	}
-	text := readTestdata(t, hostWidthBaseline)
-	list, problems := parseHostWidths(text)
+	text := readTestdata(t, r.baseline)
+	list, problems := r.parse(text)
 	for _, p := range problems {
 		t.Error(p)
 	}
 	if len(problems) > 0 {
 		return
 	}
-	if os.Getenv(hostWidthUpdate) != "" {
-		if lowered := lowerHostWidths(text, now); lowered != text {
-			if err := os.WriteFile(filepath.Join("testdata", hostWidthBaseline), []byte(lowered), 0o644); err != nil {
+	if os.Getenv(r.update) != "" {
+		if lowered := r.lowered(text, now); lowered != text {
+			if err := os.WriteFile(filepath.Join("testdata", r.baseline), []byte(lowered), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			t.Logf("lowered testdata/%s to the widths now", hostWidthBaseline)
-			list, _ = parseHostWidths(lowered)
+			t.Logf("lowered testdata/%s to the widths now", r.baseline)
+			list, _ = r.parse(lowered)
 		}
 	}
 	var base *hostWidthBase
 	if mergeBase := domainMergeBase(t); mergeBase != "" {
-		base = hostWidthAt(t, mergeBase, dir)
+		base = r.at(t, mergeBase, files)
 	}
-	v := judgeHostWidths(now, list, base)
+	v := r.judge(now, list, base)
 	for _, s := range v.summary {
-		t.Log("host width: " + s)
+		t.Log("width: " + s)
 	}
 	for _, n := range v.notices {
 		t.Log("notice: " + n)
 	}
 	for _, f := range v.failures {
-		t.Error(guardDiagnostic(t.Name(), f, "Narrow the component Host interface"))
+		t.Error(guardDiagnostic(t.Name(), f, fix))
 	}
+}
+
+// TestAssistantHostWidthOnlyShrinks holds every component's Host and the platform's own interfaces to their widths.
+func TestAssistantHostWidthOnlyShrinks(t *testing.T) {
+	assistantHostWidths.check(t, "Narrow the component Host interface")
 }
 
 // TestAssistantHostWidthGoodPathExists keeps the GOOD example a message names from going stale.

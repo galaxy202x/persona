@@ -18,7 +18,7 @@ import (
 )
 
 func isDateSpec(spec vault.FieldSpec) bool {
-	return spec.Widget == vault.WidgetDate || spec.Key == "issue_date" || spec.Key == "expiry_date" || spec.Key == "birthday"
+	return spec.Widget == vault.WidgetDate
 }
 
 func templateDisplayName(id string, customTypes []vault.CustomType, l uiLang) string {
@@ -149,12 +149,30 @@ func renderMyCardForm(request *ext.UIRequest, card vault.MyCard, st *pageState, 
 	displayVal := card.DisplayName
 	phoneVal := card.Phone
 	emailVal := card.Email
-	if request != nil && request.Action == "save_mycard" {
-		nameVal = strings.TrimSpace(request.Values["name"])
+	isRetry := request != nil && request.Action == "save_mycard"
+	if isRetry {
+		nameVal = clipText(strings.TrimSpace(request.Values["name"]), wire.StringMost)
 		genderVal = strings.TrimSpace(request.Values["gender"])
-		displayVal = strings.TrimSpace(request.Values["display_name"])
-		phoneVal = strings.TrimSpace(request.Values["phone"])
-		emailVal = strings.TrimSpace(request.Values["email"])
+		displayVal = clipText(strings.TrimSpace(request.Values["display_name"]), wire.StringMost)
+		phoneVal = clipText(strings.TrimSpace(request.Values["phone"]), wire.StringMost)
+		emailVal = clipText(strings.TrimSpace(request.Values["email"]), wire.StringMost)
+	} else if !emptyCard {
+		for _, v := range []string{nameVal, displayVal, phoneVal, emailVal} {
+			if utf8.RuneCountInString(v) > wire.StringMost {
+				return l.t("我的名片", "My Card"), []wire.Section{{
+					Key:  "mc-edit-too-long",
+					Pane: wire.PaneMain,
+					Link: &wire.SectionLink{Title: l.t("返回名片", "Back"), Action: wire.Action{ID: "back:mycard"}},
+					Items: []wire.Component{{
+						Type:     wire.ComponentHeader,
+						Key:      "mc-edit-too-long-head",
+						Title:    l.t("包含超长字段，请使用完整工作台编辑", "Field exceeds declarative editor limit"),
+						Subtitle: l.t("为避免截断已有资料，超过 2000 字的字段请在主导航「个人档案」完整页面中编辑。", "To prevent truncating existing content, edit fields longer than 2000 characters in the full Personal Profile page."),
+						Badges:   []wire.Badge{{Text: l.t("已防截断", "Protected"), Tone: wire.ToneCaution}},
+					}},
+				}}
+			}
+		}
 	}
 	if genderVal != "male" && genderVal != "female" {
 		genderVal = unsetChoice
@@ -599,11 +617,11 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 	isRetry := request != nil && request.Action == "save_record"
 	presetValues := make(map[string]string)
 	if isRetry {
-		titleVal = strings.TrimSpace(request.Values["title"])
+		titleVal = clipText(strings.TrimSpace(request.Values["title"]), wire.StringMost)
 		if rawKw, hasKw := request.Values["keywords"]; hasKw {
-			keywordsVal = strings.TrimSpace(rawKw)
+			keywordsVal = clipText(strings.TrimSpace(rawKw), wire.StringMost)
 		} else {
-			keywordsVal = joinKeywords(request.Values["alias"], parseTags(request.Values["tags"]))
+			keywordsVal = clipText(joinKeywords(request.Values["alias"], parseTags(request.Values["tags"])), wire.StringMost)
 		}
 		pinnedVal = request.Values["pinned"] == "true"
 		if s := strings.TrimSpace(request.Values["subject_id"]); s != "" {
@@ -613,7 +631,7 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 			if spec.Widget == vault.WidgetSelect && spec.AllowCustom {
 				choice, custom := readPresetSubmission(request.Values, "f_"+spec.Key, spec.LocalizedOptions(l.localeCode()))
 				presetValues[spec.Key] = choice
-				fieldValues[spec.Key] = custom
+				fieldValues[spec.Key] = clipText(custom, wire.StringMost)
 				continue
 			}
 			val := strings.TrimSpace(request.Values["f_"+spec.Key])
@@ -625,25 +643,61 @@ func renderRecordForm(svc *vault.Service, request *ext.UIRequest, owner vault.Ow
 					val = ""
 				}
 			}
-			fieldValues[spec.Key] = val
+			fieldValues[spec.Key] = clipText(val, wire.StringMost)
 		}
-	} else if !editing && isTrustedDevice(string(request.ViewerDeviceID)) {
+	} else if editing {
+		tooLong := utf8.RuneCountInString(titleVal) > wire.StringMost || utf8.RuneCountInString(keywordsVal) > wire.StringMost
+		if !tooLong && tmpl.ID == "custom" {
+			tooLong = utf8.RuneCountInString(fieldValues["category"]) > wire.StringMost ||
+				utf8.RuneCountInString(legacyCustomEntries(fieldValues)) > wire.StringMost
+		}
+		if !tooLong && tmpl.ID != "custom" {
+			for _, spec := range tmpl.Fields {
+				if utf8.RuneCountInString(fieldValues[spec.Key]) > wire.StringMost {
+					tooLong = true
+					break
+				}
+			}
+		}
+		if tooLong {
+			return title, []wire.Section{{
+				Key:  "edit-too-long",
+				Pane: wire.PaneMain,
+				Link: &wire.SectionLink{Title: l.t("返回记录", "Back"), Action: wire.Action{ID: "back:record:" + st.ID}},
+				Items: []wire.Component{{
+					Type:     wire.ComponentHeader,
+					Key:      "edit-too-long-head",
+					Title:    l.t("包含超长字段，请使用完整工作台编辑", "Field exceeds declarative editor limit"),
+					Subtitle: l.t("为避免截断已有资料，超过 2000 字的记录请在主导航「个人档案」完整页面中编辑。", "To prevent truncating existing content, edit records with fields longer than 2000 characters in the full Personal Profile page."),
+					Badges:   []wire.Badge{{Text: l.t("已防截断", "Protected"), Tone: wire.ToneCaution}},
+				}},
+			}}
+		}
+	} else if isTrustedDevice(string(request.ViewerDeviceID)) {
 		// Smart prefills from My Card on create (never overwriting existing or user-entered values).
+		cardName := card.Name
+		if utf8.RuneCountInString(cardName) > wire.StringMost {
+			cardName = ""
+		}
+		cardPhone := card.Phone
+		if utf8.RuneCountInString(cardPhone) > wire.StringMost {
+			cardPhone = ""
+		}
 		switch tmpl.ID {
 		case "address":
-			if fieldValues["recipient"] == "" && card.Name != "" {
-				fieldValues["recipient"] = card.Name
+			if fieldValues["recipient"] == "" && cardName != "" {
+				fieldValues["recipient"] = cardName
 			}
-			if fieldValues["phone"] == "" && card.Phone != "" {
-				fieldValues["phone"] = card.Phone
+			if fieldValues["phone"] == "" && cardPhone != "" {
+				fieldValues["phone"] = cardPhone
 			}
 		case "bank_card", "document":
-			if fieldValues["holder_name"] == "" && card.Name != "" {
-				fieldValues["holder_name"] = card.Name
+			if fieldValues["holder_name"] == "" && cardName != "" {
+				fieldValues["holder_name"] = cardName
 			}
 		case "insurance":
-			if fieldValues["insured_person"] == "" && card.Name != "" {
-				fieldValues["insured_person"] = card.Name
+			if fieldValues["insured_person"] == "" && cardName != "" {
+				fieldValues["insured_person"] = cardName
 			}
 		}
 	}
@@ -1010,36 +1064,9 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 		return ""
 	}
 
-	version := st.Version
 	subjectID := strings.TrimSpace(request.Values["subject_id"])
-	if subjectID == "" || subjectID == autoSelfSubjectID {
-		if err := loadOwner(); err != nil {
-			applyWriteError(err, st, l)
-			return ""
-		}
-		if len(owner.Subjects) > 0 {
-			subjectID = owner.Subjects[0].ID
-			for _, s := range owner.Subjects {
-				if s.ID == "subj_self" {
-					subjectID = s.ID
-					break
-				}
-			}
-		} else {
-			subjectID = "subj_self"
-			var err error
-			version, err = svc.Save(vault.ActorOwnerUI, version, vault.Change{
-				Subject: &vault.Subject{
-					ID:    subjectID,
-					Kind:  vault.Person,
-					Title: l.t("本人", "Myself"),
-				},
-			})
-			if err != nil {
-				applyWriteError(err, st, l)
-				return ""
-			}
-		}
+	if subjectID == autoSelfSubjectID {
+		subjectID = ""
 	}
 
 	var alias string
@@ -1065,7 +1092,7 @@ func (app *vaultApp) handleSaveRecord(svc *vault.Service, request *ext.UIRequest
 		Pinned:     request.Values["pinned"] == "true",
 		Fields:     fields,
 	}
-	newVer, err := svc.Save(vault.ActorOwnerUI, version, vault.Change{Record: &rec})
+	newVer, err := svc.SaveRecord(vault.ActorOwnerUI, st.Version, rec, l.t("本人", "Myself"))
 	if err != nil {
 		applyWriteError(err, st, l)
 		return ""

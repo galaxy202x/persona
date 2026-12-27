@@ -198,6 +198,8 @@
   "launchers_failed": "プロバイダーの一覧を取得できませんでした：{error}",
   "devices": "コンピューター",
   "machine_keys": "個別のキー",
+  "remote_base_url": "ほかのコンピューター",
+  "machine_base_urls": "コンピューター別アドレス",
   "search_settings": "設定を検索",
   "search_in_page": "このページ内",
   "search_no_results": "一致する設定がありません",

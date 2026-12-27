@@ -6,10 +6,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import persona.core.contracts.api.AssistantManagement
 import persona.core.contracts.api.HubLauncher
 import persona.core.contracts.api.ImportedProvider
 import persona.core.contracts.api.LauncherCheck
 import persona.core.contracts.api.LauncherImportResult
+import persona.core.contracts.api.ModelConfiguration
+import persona.core.contracts.api.PermissionTier
 import persona.core.contracts.api.ProviderSetup
 import persona.core.contracts.isTraeCliId
 import persona.core.designsystem.UiText
@@ -25,7 +28,10 @@ internal data class ProviderGroups(val managed: List<HubLauncher>, val zshrc: Li
         fun of(list: List<HubLauncher>, query: String = "", machineName: (String) -> String = { it }): ProviderGroups {
             val q = query.trim()
             val shown = if (q.isEmpty()) list else list.filter { l ->
-                (listOfNotNull(l.name, l.settingsTitle, l.model, l.smallModel, l.baseUrl) + l.machines.map(machineName)).any { it.contains(q, ignoreCase = true) }
+                (listOfNotNull(l.name, l.settingsTitle, l.model, l.smallModel, l.baseUrl, l.remoteBaseUrl) +
+                    l.machines.map(machineName) +
+                    l.machineBaseUrls.keys.map(machineName) +
+                    l.machineBaseUrls.values).any { it.contains(q, ignoreCase = true) }
             }
             return ProviderGroups(shown.filter { it.managed }, shown.filter { !it.managed && !it.hidden }, shown.filter { !it.managed && it.hidden })
         }
@@ -95,6 +101,11 @@ internal data class ProviderDetailUiState(
     val error: ResText? = null,
     val busy: Boolean = false,
     val savingDefaultPermissionMode: Boolean = false,
+    /**
+     * Authoritative persisted global `permission_tier` governing Cursor when set (null on older managers or
+     * unpersisted fresh installs so legacy Cursor defaults stay truthful).
+     */
+    val authoritativeUnifiedPermissionTier: PermissionTier? = null,
     /** "Test availability" by machine id ("" for a direct API, the hub's machine when none was picked): null while it runs. */
     val checks: Map<String, LauncherCheck?> = emptyMap(),
     /** Why a machine's check did not come back, in the page's language (keyed like [checks]). */
@@ -106,14 +117,72 @@ internal data class ProviderDetailUiState(
 )
 
 /** One provider: its settings, "Test availability" on each machine, and hide / restore / delete. */
-internal class ProviderDetailModel(private val api: ProviderSetup, private val name: String) {
+internal class ProviderDetailModel(
+    private val api: ProviderSetup,
+    private val name: String,
+    private val assistant: AssistantManagement? = null,
+    private val models: ModelConfiguration? = null,
+) {
     private val mutable = MutableStateFlow(ProviderDetailUiState())
     val state = mutable.asStateFlow()
 
     suspend fun load() {
-        try { mutable.update { it.copy(launcher = api.launcher(name), error = null) } }
+        try {
+            val launcher = api.launcher(name)
+            val authoritativeTier = if (launcher.agent == "cursor" || launcher.name == "cursor") {
+                resolveAuthoritativePermissionTier()
+            } else {
+                null
+            }
+            mutable.update {
+                it.copy(
+                    launcher = launcher,
+                    authoritativeUnifiedPermissionTier = authoritativeTier,
+                    error = null,
+                )
+            }
+        }
         catch (cancelled: CancellationException) { throw cancelled }
         catch (error: Exception) { mutable.update { it.copy(error = ResText.of(R.string.settings_providers_load_failed, failureReasonText(error))) } }
+    }
+
+    /**
+     * Matches Web `ModelProviders.tsx` (#41567 / #41590):
+     * - When `/assistant` reports `permission_tier_explicit == true`, `permission_tier` is authoritative.
+     * - When `/assistant` reports `permission_tier` without `permission_tier_explicit == true` (for example an
+     *   older 3-tier manager that omits `permission_tier_explicit`), `/model-config` only projects `permission_tier`
+     *   when explicitly persisted, distinguishing configured managers from unpersisted fresh installs.
+     */
+    private suspend fun resolveAuthoritativePermissionTier(): PermissionTier? {
+        val cfg = assistant?.let {
+            try {
+                it.config()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val assistantTier = cfg?.effectivePermissionTier
+        if (cfg?.permissionTierExplicit == true && assistantTier != null) {
+            return assistantTier
+        }
+        if (cfg?.permissionTierExplicit == false) {
+            return null
+        }
+        if (assistantTier != null || cfg == null) {
+            val modelTier = models?.let {
+                try {
+                    it.catalog().permissionTier?.takeUnless { tier -> tier.wire.isBlank() }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (modelTier != null) return modelTier
+        }
+        return null
     }
 
     /**
@@ -145,7 +214,7 @@ internal class ProviderDetailModel(private val api: ProviderSetup, private val n
     }
 
     suspend fun setDefaultPermissionMode(mode: String): Boolean {
-        if (state.value.savingDefaultPermissionMode) return false
+        if (state.value.savingDefaultPermissionMode || state.value.authoritativeUnifiedPermissionTier != null) return false
         mutable.update { it.copy(savingDefaultPermissionMode = true, notice = null, savedNotice = null) }
         return try {
             val updated = api.setDefaultPermissionMode(name, mode)

@@ -2,7 +2,8 @@
 // idempotent clientId, marked read on open; re-pulled when the hub broadcasts {"type":"agents"}.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AgentAvatar, type AvatarSession } from "./AgentAvatar";
-import { arrangeSessions, togglePin, updateAgentPrefs, useAgentPrefs, pendingOutgoing, providerLabel, useAgentList, type AgentMessage, type Outgoing } from "../../lib/agents";
+import { arrangeSessions, togglePin, updateAgentPrefs, useAgentPrefs, providerLabel, useAgentList, type AgentMessage, type Outgoing } from "../../lib/agents";
+import { pendingOutgoing } from "../../lib/agent-outgoing";
 import { fetchMessages, pageRows, personalAgentDraftKey, fetchAgentOutbox, markRead, mergeMessages, onAgentsChanged, sendMessage, setLocalRead, type PageRow } from "../../lib/agent-more";
 import { agentRoute, takeDraftAlong } from "../../lib/agent-bot";
 import {

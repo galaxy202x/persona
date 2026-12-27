@@ -1,3 +1,5 @@
+import { useProjectWorkspace } from "../../lib/project-workspace";
+import { useConversationProjectBinding } from "../../lib/conversation-project";
 // What a Persona conversation adds to the chat page (the app's AssistantTopBar): the persona's dot in the header,
 // moving with the conversation's state; the header menu's "Details" / "Knowledge" / "Back to main chat" / "Copy info"; the
 // conversation's "Compact context", the main conversation's "New main chat", and the strip while it compacts (#1727). Its
@@ -55,7 +57,7 @@ const NewSegmentDialog = lazyDialog(() => import("./NewSegmentDialog").then((m) 
 const NewMainDialog = lazyDialog(() => import("./NewMainDialog").then((m) => m.NewMainDialog));
 const ConversationProjectDialog = lazyDialog(() => import("./ConversationProjectDialog").then((m) => m.ConversationProjectDialog));
 
-export function useAssistantMenu(session: Session | undefined, row?: { scope: number; onClose: () => void }): {
+export function useAssistantMenu(session: Session | undefined, row?: { scope: number; onClose: () => void }, direction = false): {
   items: MenuItem[];
   dialogs: React.ReactNode;
   dialogOpen?: boolean;
@@ -86,13 +88,15 @@ export function useAssistantMenu(session: Session | undefined, row?: { scope: nu
   const [projectEpoch, setProjectEpoch] = useState<number | null>(null);
   const projectOpen = projectEpoch === mainEpoch;
   const setProjectOpen = (open: boolean) => setProjectEpoch(open ? mainEpoch : null);
+  const trial = useProjectWorkspace();
+  const binding = useConversationProjectBinding(session?.session_id, trial && direction);
   if (!session) return { items: [], dialogs: null };
   const launcher = effectiveLauncher({ isMain, picked: session.model_pick?.launcher || picked, session: session.launcher, config: assistant?.launcher });
   const cwd = session.cwd || assistant?.cwd || "~/.persona/assistant";
   const title = !isMain && session.title && session.title !== "Claude Code" ? session.title : undefined;
   const items: MenuItem[] = [
     { key: "profile", label: t("assistant-assistantchat.details"), icon: "person", onSelect: () => navigate({ name: "profile" }) } satisfies HeaderMenuItem<"profile">,
-    { key: "kb", label: t("assistant-assistantchat.knowledge"), icon: "book", onSelect: () => navigate({ name: "kb" }) },
+    { key: "kb", label: t("assistant-assistantchat.knowledge"), icon: "book", onSelect: () => navigate(binding?.project ? { name: "kb", kind: "projects", id: binding.project } : { name: "kb" }) },
     ...(assistant?.main && !isMain ? [{ key: "main", label: t("assistant-assistantchat.back_to_main"), icon: "home" as const, onSelect: () => navigate(conversationPage(assistant.main!, assistant.machine_id, shownManager())) } satisfies HeaderMenuItem<"main">] : []),
     ...(!isMain && !isBackgroundSupervisor(assistant, session.session_id) ? [conversationArchiveItem(session)] : []),
     // The knowledge-base project its new tasks go into (#31854); the main chat hands out every kind of work, so it has none.

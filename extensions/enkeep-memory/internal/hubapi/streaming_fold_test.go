@@ -229,8 +229,8 @@ func TestHTTPItemsPagedStreamingFoldEquivalence(t *testing.T) {
 	//     (incl. Edit empty tool_input Text fallback /orchard/fallback.go), 10 capped tools
 	// [2] i20 agent text
 	// [3] i21 notice (source:supervision)
-	// [4] i22 server KindFold (seq 22..24, stays separate from trailing raw work)
-	// [5] fold:i25 trailing raw work (seq 25..27): 1 call, 1 error, ["Bash"]
+	// [4] i22 server KindFold (seq 22..24: 2 calls, 1 error) joined with the raw work
+	//     right after it (seq 25..27: 1 call, 1 error, ["Bash"])
 	wantAll := []Item{
 		{ID: "i1", Seq: 1, At: ts(1), Kind: KindUser, Text: "Check orchard irrigation valves"},
 		{ID: "fold:i2-think", Seq: 2, At: ts(2), Kind: KindFold, Fold: &Fold{
@@ -241,13 +241,9 @@ func TestHTTPItemsPagedStreamingFoldEquivalence(t *testing.T) {
 		{ID: "i20", Seq: 20, At: ts(20), Kind: KindAgent, Text: "Valves checked and shed.go updated."},
 		{ID: "i21", Seq: 21, At: ts(21), Kind: KindNotice, Text: "Relayed reminder", Notice: "source:supervision"},
 		{ID: "i22", Seq: 22, At: ts(22), Kind: KindFold, Fold: &Fold{
-			From: 22, To: 24, Calls: 2, Errors: 1, Known: true,
+			From: 22, To: 27, Calls: 3, Errors: 2, Known: true,
 			Files: []string{"/bakery/oven.go"},
 			Tools: []string{"Bash", "Edit"},
-		}},
-		{ID: "fold:i25", Seq: 25, At: ts(25), Kind: KindFold, Fold: &Fold{
-			From: 25, To: 27, Calls: 1, Errors: 1, Known: true,
-			Tools: []string{"Bash"},
 		}},
 	}
 	// Hand-written partial expectation for all[:8] (seq 1..8, error on page 3 at pageSize=4).

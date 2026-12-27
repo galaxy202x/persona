@@ -169,6 +169,7 @@
         "web/src/views/shell/navigation/SidebarRail.tsx": {"containers": ["SidebarRail"]},
         "web/src/views/SidebarPageList.tsx": {"containers": ["SidebarPageList"], "builders": ["openPageMenu", "groupMenu"]},
         "web/src/views/SidebarParts.tsx": {"builders": ["morePagesMenu"]},
+        "web/src/views/shell/overlays/MacChrome.tsx": {"containers": ["MacBayTools"]},
         "web/src/views/shell/overlays/Palette.tsx": {"containers": ["PaletteView"], "builders": ["commands", "extra"]},
         "web/src/views/palette/TerminalPlaces.ts": {"builders": ["terminalCommands"]},
         "web/src/views/palette/ExtensionDiscoverSection.tsx": {"bindings": ["ExtensionOfferResultRow"]},
@@ -777,6 +778,7 @@
         },
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsDirectoryBar.kt": {"builders": ["agentsDirectoryBarItem"], "bindings": ["AgentsDirectoryBar"]},
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsBots.kt": {"builders": ["agentsBotsItems"], "bindings": ["BotRow"]},
+        "android/feature/agents/src/main/kotlin/persona/feature/agents/OrcaWorktreeUi.kt": {"builders": ["menuActions"], "bindings": ["WorktreeMenuSheet", "OrcaWorktreeDialogs"]},
         "android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsScreen.kt": {"builders": ["AgentsListSettingsMenu"]}
       }
     },

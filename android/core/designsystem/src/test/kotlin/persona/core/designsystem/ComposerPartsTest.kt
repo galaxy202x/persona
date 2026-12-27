@@ -36,8 +36,13 @@ class ComposerPartsTest {
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
                 androidx.compose.ui.unit.Density(density.density, scale)) {
                 PersonaTheme(style = AppStyle.Glass, reduceMotion = true) {
-                    assertEquals(androidx.compose.ui.unit.TextUnit.Unspecified, PersonaTheme.type.body.lineHeight)
-                    ComposerTextField("First\nSecond\nThird\nFourth\nFifth\nSixth\nSeventh", {}, "")
+                    val unspecifiedBody = PersonaTheme.type.copy(
+                        body = PersonaTheme.type.body.copy(lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified),
+                    )
+                    androidx.compose.runtime.CompositionLocalProvider(LocalType provides unspecifiedBody) {
+                        assertEquals(androidx.compose.ui.unit.TextUnit.Unspecified, PersonaTheme.type.body.lineHeight)
+                        ComposerTextField("First\nSecond\nThird\nFourth\nFifth\nSixth\nSeventh", {}, "")
+                    }
                 }
             }
         }

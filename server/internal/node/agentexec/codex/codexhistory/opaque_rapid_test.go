@@ -122,22 +122,24 @@ func (m *opaqueModel) resolve(id string) string {
 func (m *opaqueModel) resolveWithCache(id string, cacheEnabled bool) string {
 	key := OpaqueHomeKey(m.legacy, []string{m.home})
 	stamp := m.stamp()
-	if e, ok := m.cache[id]; cacheEnabled && ok && e.key == key && m.fs.now.Sub(e.at) < m.ttl && slices.Equal(e.stamp, stamp) {
-		if e.paths == nil {
-			return ""
-		}
-		var live []string
-		for _, p := range e.paths {
-			if _, err := m.fs.stat(p); err == nil {
-				live = append(live, p)
+	if e, ok := m.cache[id]; cacheEnabled && ok && e.key == key && slices.Equal(e.stamp, stamp) {
+		if age := m.fs.now.Sub(e.at); age >= 0 && age < m.ttl {
+			if e.paths == nil {
+				return ""
 			}
-		}
-		if len(live) > 0 {
-			// Same deterministic tie-break as the production newestFirst: the
-			// cached paths retain glob order, and the stable sort only moves
-			// strictly newer mtimes ahead.
-			sort.SliceStable(live, func(i, j int) bool { return m.fs.files[live[i]].After(m.fs.files[live[j]]) })
-			return live[0]
+			var live []string
+			for _, p := range e.paths {
+				if _, err := m.fs.stat(p); err == nil {
+					live = append(live, p)
+				}
+			}
+			if len(live) > 0 {
+				// Same deterministic tie-break as the production newestFirst: the
+				// cached paths retain glob order, and the stable sort only moves
+				// strictly newer mtimes ahead.
+				sort.SliceStable(live, func(i, j int) bool { return m.fs.files[live[i]].After(m.fs.files[live[j]]) })
+				return live[0]
+			}
 		}
 	}
 	m.scans++
@@ -225,7 +227,7 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 		steps := rapid.IntRange(1, 24).Draw(rt, "steps")
 		for range steps {
 			action := rapid.IntRange(0, 5).Draw(rt, "action")
-			jump := time.Duration(rapid.Int64Range(0, 400).Draw(rt, "jump-ms")) * time.Millisecond
+			jump := time.Duration(rapid.Int64Range(-150, 400).Draw(rt, "jump-ms")) * time.Millisecond
 			cacheEnabled := rapid.IntRange(0, 1).Draw(rt, "cache-enabled") == 1
 			fs.now = fs.now.Add(jump)
 			switch action {
@@ -255,26 +257,31 @@ func TestRapidOpaqueTranscriptCacheOracle(t *testing.T) {
 			case 5: // look up the unknown id
 				got := resolveProd(unknownID, cacheEnabled)
 				want := model.resolveWithCache(unknownID, cacheEnabled)
-				if got != want {
-					rt.Fatalf("unknown lookup = %q want %q at %s", got, want, fs.now)
+				if got != want || scanCalls != model.scans {
+					rt.Fatalf("unknown lookup = %q (scans=%d) want %q (scans=%d) at %s", got, scanCalls, want, model.scans, fs.now)
 				}
 				continue
 			}
 			got := resolveProd(id, cacheEnabled)
 			want := model.resolveWithCache(id, cacheEnabled)
-			if got != want {
-				rt.Fatalf("lookup = %q want %q at %s action=%d files=%v cache=%+v", got, want, fs.now, action, fs.files, model.cache[id])
+			if got != want || scanCalls != model.scans {
+				rt.Fatalf("lookup = %q (scans=%d) want %q (scans=%d) at %s action=%d files=%v cache=%+v", got, scanCalls, want, model.scans, fs.now, action, fs.files, model.cache[id])
 			}
 		}
 
 		// Invariant: after a settle call, one more back-to-back lookup with no
 		// clock move and no mutation must not scan again (the cache bounds
-		// repeated scans).
+		// repeated scans), while a backward clock step must force a rescan.
 		resolveProd(id, true)
 		settled := scanCalls
 		resolveProd(id, true)
 		if scanCalls != settled {
-			t.Fatalf("a fresh back-to-back lookup scanned again: %d -> %d", settled, scanCalls)
+			rt.Fatalf("a fresh back-to-back lookup scanned again: %d -> %d", settled, scanCalls)
+		}
+		fs.now = fs.now.Add(-ttl)
+		resolveProd(id, true)
+		if scanCalls != settled+1 {
+			rt.Fatalf("a backward clock step did not invalidate cache: %d -> %d", settled, scanCalls)
 		}
 	})
 }

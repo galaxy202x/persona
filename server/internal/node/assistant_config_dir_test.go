@@ -44,6 +44,7 @@ func TestAssistantProfileCompatibility(t *testing.T) {
 				n.claudeStartDir.Store(&other)
 			case "new-shell-default":
 				writeFile(t, filepath.Join(n.home, ".zshrc"), "export CLAUDE_CONFIG_DIR="+shellQuote(other)+"\n")
+				settleFile(t, filepath.Join(n.home, ".zshrc"))
 			case "old-service", "old-missing":
 				want, profile = service, service
 			case "old-home":
@@ -56,6 +57,7 @@ func TestAssistantProfileCompatibility(t *testing.T) {
 				want, profile = other, other
 			case "old-shell-default":
 				writeFile(t, filepath.Join(n.home, ".zshrc"), "export CLAUDE_CONFIG_DIR="+shellQuote(other)+"\n")
+				settleFile(t, filepath.Join(n.home, ".zshrc"))
 				want, profile = other, other
 			case "old-discovered", "old-recorded":
 				want, profile = other, other
@@ -203,6 +205,7 @@ func TestAssistantNewProfileAuthFailsOpen(t *testing.T) {
 			if tc.wrapper != "" {
 				selected = tc.wrapper
 				writeFile(t, filepath.Join(n.home, ".zshrc"), `function work { CLAUDE_CONFIG_DIR=`+shellQuote(tc.wrapper)+` command claude "$@"; }`+"\n")
+				settleFile(t, filepath.Join(n.home, ".zshrc"))
 			}
 			if err := n.assistantNewProfileAuth(context.Background(), tc.launcher, "", selected); err != nil {
 				t.Fatalf("start refused: %v", err)
@@ -235,6 +238,7 @@ func TestAssistantProfileSelectionBoundaries(t *testing.T) {
 		f := cliTest(t)
 		profile := t.TempDir()
 		writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), `function work { CLAUDE_CONFIG_DIR=`+shellQuote(profile)+` command claude "$@"; }`+"\n")
+		settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 		if got, err := f.n.assistantProfileSelection(context.Background(), "", "work", "", false); err != nil || got != profile {
 			t.Fatalf("wrapper default=%q: %v", got, err)
 		}
@@ -288,9 +292,7 @@ done
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTest(t)
-			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+cli), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			replaceFakeClaude(t, cli)
 			n := f.n
 			n.home = os.Getenv("HOME")
 			n.dir = filepath.Join(n.home, ".persona")

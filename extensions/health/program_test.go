@@ -76,7 +76,7 @@ func TestManifestContributionsAndReadOnlyPackaging(t *testing.T) {
 	if err := json.Unmarshal(manifest, &program); err != nil {
 		t.Fatal(err)
 	}
-	if program.ID != "health" || program.Version != "0.1.2" {
+	if program.ID != "health" || program.Version != "0.1.3" {
 		t.Fatalf("program identity %+v", program)
 	}
 }

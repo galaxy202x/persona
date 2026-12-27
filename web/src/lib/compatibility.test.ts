@@ -7,7 +7,8 @@ import { contextBody } from "./context-body";
 import { openTarget } from "./assistant-blocks";
 import { parse as route } from "./router";
 import { linkRoute } from "./links";
-import { isPersonaTool, mcpServerLabel, parseUserText, personaToolVerb } from "./turns";
+import { isPersonaTool, parseUserText, personaToolVerb } from "./turns";
+import { mcpServerLabel } from "./turn-words";
 import { builtinForHub, canonicalBuiltin, compatibleEnvelope, managedProvider, messageForHub, setCompatibilityFeatures } from "./compatibility";
 
 // Request and message spellings captured from baseline 39a706a338, not renamed current-version fixtures.

@@ -250,6 +250,9 @@ func (a *app) recentGuide(ref, key string, now time.Time) *Guide {
 // otherwise the model writes one. When there is no model, or it fails, the cards of the knowledge point become a
 // plain lesson, so the page still has something to walk through; a text without a model is an error.
 func (a *app) guide(ctx context.Context, topic, text, title string) (Guide, error) {
+	if err := ctx.Err(); err != nil {
+		return Guide{}, err
+	}
 	topic, text = cleanTopic(topic), strings.TrimSpace(text)
 	title = clip(strings.Join(strings.Fields(title), " "), maxGuideTitle)
 	if topic == "" && text == "" {
@@ -301,6 +304,9 @@ func (a *app) guide(ctx context.Context, topic, text, title string) (Guide, erro
 		}
 	}
 	if err != nil {
+		if ctx.Err() != nil {
+			return Guide{}, ctx.Err()
+		}
 		if fallback != nil {
 			return *fallback, nil // the plain lesson made earlier is as good as a new plain one
 		}
@@ -308,6 +314,9 @@ func (a *app) guide(ctx context.Context, topic, text, title string) (Guide, erro
 			return Guide{}, err
 		}
 		g.Plain = true
+	}
+	if err := ctx.Err(); err != nil {
+		return Guide{}, err
 	}
 	if g.Title == "" && !g.Plain {
 		g.Title = clip(strings.Join(strings.Fields(out.Title), " "), maxGuideTitle)
@@ -322,6 +331,9 @@ func (a *app) guide(ctx context.Context, topic, text, title string) (Guide, erro
 
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Guide{}, err
+	}
 	if err := a.update(func(s *state) error { s.putGuide(g); return nil }); err != nil {
 		return Guide{}, err
 	}

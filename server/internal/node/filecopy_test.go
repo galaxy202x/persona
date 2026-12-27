@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -120,55 +122,34 @@ func TestCopyAndMoveSameInodeCaseInsensitiveSelfGuards(t *testing.T) {
 	}
 
 	// 1. file.copy must refuse copying ~/caseproj into ~/CaseProj/Sub (descendant with different casing).
-	if _, err := makeCall(t, n, "file.copy", map[string]any{
-		"paths": []string{"~/caseproj"},
-		"dir":   "~/CaseProj/Sub",
-	}); err == nil || !strings.Contains(err.Error(), "can't be copied into itself") {
+	if _, err := makeCall(t, n, "file.copy", map[string]any{"paths": []string{"~/caseproj"}, "dir": "~/CaseProj/Sub"}); err == nil || !strings.Contains(err.Error(), "can't be copied into itself") {
 		t.Fatalf("expected self-copy refusal for case-mismatched descendant, got: %v", err)
 	}
 
 	// 2. file.copy must refuse copying ~/caseproj into ~/CaseProj (same dir with different casing, even with conflict=keep).
-	if _, err := makeCall(t, n, "file.copy", map[string]any{
-		"paths":    []string{"~/caseproj"},
-		"dir":      "~/CaseProj",
-		"conflict": proto.UploadConflictKeep,
-	}); err == nil || !strings.Contains(err.Error(), "can't be copied into itself") {
+	if _, err := makeCall(t, n, "file.copy", map[string]any{"paths": []string{"~/caseproj"}, "dir": "~/CaseProj", "conflict": proto.UploadConflictKeep}); err == nil || !strings.Contains(err.Error(), "can't be copied into itself") {
 		t.Fatalf("expected self-copy refusal for case-mismatched same dir, got: %v", err)
 	}
 
 	// 3. file.copy with conflict=replace on ~/CaseProj/Sub/a.txt into ~/caseproj/sub must return CodeExists
 	// without trashing or disturbing the source file.
-	_, err := makeCall(t, n, "file.copy", map[string]any{
-		"paths":    []string{"~/CaseProj/Sub/a.txt"},
-		"dir":      "~/caseproj/sub",
-		"conflict": proto.UploadConflictReplace,
-	})
+	_, err := makeCall(t, n, "file.copy", map[string]any{"paths": []string{"~/CaseProj/Sub/a.txt"}, "dir": "~/caseproj/sub", "conflict": proto.UploadConflictReplace})
 	wantCode(t, err, proto.CodeExists)
 	if got, rerr := os.ReadFile(filepath.Join(upperDir, "Sub", "a.txt")); rerr != nil || string(got) != "hello" {
 		t.Fatalf("self-replace copy damaged source file: got=%q err=%v", string(got), rerr)
 	}
 
 	// 4. file.move must refuse moving ~/caseproj into ~/CaseProj/Sub (descendant with different casing).
-	if _, err := editCall(t, n, "file.move", map[string]any{
-		"paths": []string{"~/caseproj"},
-		"dir":   "~/CaseProj/Sub",
-	}); err == nil || !strings.Contains(err.Error(), "can't be moved into itself") {
+	if _, err := editCall(t, n, "file.move", map[string]any{"paths": []string{"~/caseproj"}, "dir": "~/CaseProj/Sub"}); err == nil || !strings.Contains(err.Error(), "can't be moved into itself") {
 		t.Fatalf("expected self-move refusal for case-mismatched descendant, got: %v", err)
 	}
 
 	// 5. file.move of ~/CaseProj/Sub/a.txt into ~/caseproj/sub (same directory with different casing)
 	// must be treated as an already-there no-op for both default conflict and conflict=replace.
-	if _, err := editCall(t, n, "file.move", map[string]any{
-		"paths": []string{"~/CaseProj/Sub/a.txt"},
-		"dir":   "~/caseproj/sub",
-	}); err != nil {
+	if _, err := editCall(t, n, "file.move", map[string]any{"paths": []string{"~/CaseProj/Sub/a.txt"}, "dir": "~/caseproj/sub"}); err != nil {
 		t.Fatalf("same-dir case-mismatched move (default conflict) failed: %v", err)
 	}
-	if _, err := editCall(t, n, "file.move", map[string]any{
-		"paths":    []string{"~/CaseProj/Sub/a.txt"},
-		"dir":      "~/caseproj/sub",
-		"conflict": proto.UploadConflictReplace,
-	}); err != nil {
+	if _, err := editCall(t, n, "file.move", map[string]any{"paths": []string{"~/CaseProj/Sub/a.txt"}, "dir": "~/caseproj/sub", "conflict": proto.UploadConflictReplace}); err != nil {
 		t.Fatalf("same-dir case-mismatched move (conflict=replace) failed: %v", err)
 	}
 	if got, rerr := os.ReadFile(filepath.Join(upperDir, "Sub", "a.txt")); rerr != nil || string(got) != "hello" {
@@ -192,11 +173,7 @@ func TestCopyCrossDirHardLinkReplaceAllowed(t *testing.T) {
 	if err := os.Link(src, dst); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := makeCall(t, n, "file.copy", map[string]any{
-		"paths":    []string{"~/dirA/shared.txt"},
-		"dir":      "~/dirB",
-		"conflict": proto.UploadConflictReplace,
-	}); err != nil {
+	if _, err := makeCall(t, n, "file.copy", map[string]any{"paths": []string{"~/dirA/shared.txt"}, "dir": "~/dirB", "conflict": proto.UploadConflictReplace}); err != nil {
 		t.Fatalf("cross-directory hard-link replace copy unexpectedly failed: %v", err)
 	}
 	if got, rerr := os.ReadFile(dst); rerr != nil || string(got) != "hardlink-body" {
@@ -204,5 +181,38 @@ func TestCopyCrossDirHardLinkReplaceAllowed(t *testing.T) {
 	}
 	if got, rerr := os.ReadFile(src); rerr != nil || string(got) != "hardlink-body" {
 		t.Fatalf("source hard-link damaged: got=%q err=%v", string(got), rerr)
+	}
+}
+
+// New builds both engines, so concurrent first requests only read them.
+func TestConcurrentFirstCopyAndZipShareTheEngines(t *testing.T) {
+	home := shortTempDir(t)
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", os.Getenv("PATH")) // New puts ~/.local/bin and the like in front
+	n, err := New("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	copyEng, zipEng := n.copyEng, n.zipEng
+	makeFile(t, filepath.Join(home, "proj", "a.txt"), "a")
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := range 8 {
+		dir := "~/dest" + strconv.Itoa(i)
+		makeFile(t, filepath.Join(home, dir[2:], ".keep"), "")
+		for _, method := range []string{"file.copy", "file.zip"} {
+			wg.Go(func() {
+				<-start
+				if _, err := makeCall(t, n, method, map[string]any{"paths": []string{"~/proj/a.txt"}, "dir": dir, "name": "a"}); err != nil {
+					t.Errorf("%s into %s: %v", method, dir, err)
+				}
+			})
+		}
+	}
+	close(start)
+	wg.Wait()
+	if copyEng == nil || zipEng == nil || n.copyEng != copyEng || n.zipEng != zipEng {
+		t.Fatalf("engines were made on first use: copy %p -> %p, zip %p -> %p", copyEng, n.copyEng, zipEng, n.zipEng)
 	}
 }

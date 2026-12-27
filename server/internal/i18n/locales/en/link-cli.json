@@ -78,6 +78,8 @@
   "node_hub_requires_personad": "This computer runs a hub or manager, whose node must run personad: {path} is persona-node. Install personad (with the install command's --hub option, or the manager's install command)",
   "node_install_failed_output": "The resident node was not installed: {error}",
   "node_no_systemd": "No systemd user service ({error}): nohup {binary} node --attach >> {log} 2>&1 &",
+  "hishell_link": "No systemd user service on this HarmonyOS PC. Run {binary} run in a separate HiShell window. Press Ctrl+C to stop.",
+  "hishell_node": "Start {binary} node --attach in HiShell and keep it open.",
   "node_nohup": "Likewise for the resident node: nohup {binary} node --attach >> {log} 2>&1 &",
   "node_offline": "Local node: the hub cannot connect ({error}){hint}",
   "node_online": "Local node: online",

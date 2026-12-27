@@ -7,6 +7,7 @@ import persona.core.contracts.MetricSample
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.Todo
+import persona.core.contracts.api.ConnectionState
 import persona.spacepro.photo.PendingPhoto
 import persona.spacepro.photo.PhotoFailure
 import persona.spacepro.voice.VoiceOrbState as RecognitionState
@@ -33,6 +34,9 @@ internal data class OverviewWindowSlice(
     val selectedLanguageTag: String,
     val overviewFocusEpoch: Long = 0L,
     val focusExcluded: Boolean = false,
+    val review: GlanceReview? = null,
+    val connectionState: ConnectionState? = null,
+    val hubGeneration: Long = 0L,
 )
 
 internal fun SpatialUiState.toOverviewWindowSlice(): OverviewWindowSlice =
@@ -54,6 +58,9 @@ internal fun SpatialUiState.toOverviewWindowSlice(launchFocusEpoch: Long?): Over
         selectedLanguageTag = selectedLanguageTag,
         overviewFocusEpoch = overviewFocusEpoch,
         focusExcluded = excluded,
+        review = if (excluded) null else glanceReview(),
+        connectionState = if (excluded) null else (workspaceMode as? WorkspaceMode.Live)?.connectionState,
+        hubGeneration = machineTelemetry.hubGeneration,
     )
 }
 

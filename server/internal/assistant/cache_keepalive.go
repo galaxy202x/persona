@@ -23,7 +23,7 @@ func (s *Service) putCacheKeepalive(ctx context.Context, machine, id string, mai
 		if id == v.BackgroundSupervisor {
 			return
 		}
-		if archived, known := s.archivedSet(); !known || archived[id] != "" {
+		if archived, known := s.archive().Machines(); !known || archived[id] != "" {
 			return
 		}
 		// Eligibility must not add an RPC to every send or background read. The

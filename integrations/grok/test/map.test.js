@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { blankItems, modelOptions, parseTranscript, updateItems } from '../lib/map.js'
+import { blankItems, modelOptions, parseTranscript, parseTsMs, updateItems } from '../lib/map.js'
 
 test('parseTranscript skips null and non-object JSONL records instead of throwing', () => {
   const data = [
@@ -118,4 +118,18 @@ test('tool_call_update preserves prior rawInput, title, kind, and nested x.ai/to
   assert.deepEqual(afterNull.rawInput, { command: 'rm -rf /tmp/demo' })
   assert.equal(afterNull._meta?.['x.ai/tool']?.name, 'run_terminal_command')
   assert.equal(afterNull._meta?.['x.ai/tool']?.read_only, false)
+})
+
+test('parseTsMs rejects out-of-range Date timestamps and updateItems deduplicates whitespace-padded echoes', () => {
+  assert.ok(Number.isNaN(parseTsMs(1.7e16)), 'microsecond-scale numbers exceed Date range and must return NaN')
+  assert.ok(Number.isNaN(parseTsMs('99999999999999999')), 'out-of-range numeric strings must return NaN')
+  assert.ok(Number.isNaN(parseTsMs(-9e15)), 'negative out-of-range timestamps must return NaN')
+  assert.equal(parseTsMs(1700000000), 1700000000000)
+
+  const state = { ...blankItems(), echo: { text: '  hello world\n', id: 'm1' } }
+  updateItems(state, {
+    sessionUpdate: 'user_message_chunk',
+    content: { type: 'text', text: '<persona-context>ctx</persona-context>\n\n  hello world\n' },
+  })
+  assert.equal(state.items.length, 0, 'live echo matching visibleText(state.echo.text) must not duplicate user message')
 })

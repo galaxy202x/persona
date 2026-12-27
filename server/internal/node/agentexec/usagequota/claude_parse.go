@@ -213,8 +213,15 @@ func parseClaudeRateLimitsPayload(rl *claudeRateLimitsPayload, now time.Time) []
 	seen := map[slot]bool{}
 	var wins []proto.UsageWindow
 	add := func(minutes int, model string, pct *float64, rawResets json.RawMessage) {
-		if pct == nil || minutes <= 0 {
+		if pct == nil || math.IsNaN(*pct) || math.IsInf(*pct, 0) || minutes <= 0 {
 			return
+		}
+		var resetsAt *time.Time
+		if t, ok := transcript.ParseResetsAt(rawResets); ok {
+			if !t.After(now) {
+				return
+			}
+			resetsAt = &t
 		}
 		model = strings.TrimSpace(model)
 		k := slot{minutes, strings.ToLower(model)}
@@ -222,16 +229,13 @@ func parseClaudeRateLimitsPayload(rl *claudeRateLimitsPayload, now time.Time) []
 			return
 		}
 		seen[k] = true
-		w := proto.UsageWindow{
+		wins = append(wins, proto.UsageWindow{
 			Label:         proto.WindowLabel(minutes),
 			WindowMinutes: minutes,
 			UsedPercent:   ClampPercent(*pct),
 			Model:         model,
-		}
-		if t, ok := transcript.ParseResetsAt(rawResets); ok {
-			w.ResetsAt = &t
-		}
-		wins = append(wins, w)
+			ResetsAt:      resetsAt,
+		})
 	}
 
 	if rl.FiveHour != nil {
@@ -424,7 +428,7 @@ func parseClaudeUsageText(text string, now time.Time) (proto.UsageAccount, bool)
 			continue
 		}
 		used, err := strconv.ParseFloat(m[3], 64)
-		if err != nil {
+		if err != nil || math.IsNaN(used) || math.IsInf(used, 0) {
 			continue
 		}
 		minutes := 5 * 60
@@ -434,29 +438,33 @@ func parseClaudeUsageText(text string, now time.Time) (proto.UsageAccount, bool)
 			minutes = 7 * 24 * 60
 			span = 7 * 24 * time.Hour
 			scope := strings.TrimSpace(m[2])
-			if cut, ok := strings.CutSuffix(strings.ToLower(scope), " only"); ok && cut != "" {
-				scope = strings.TrimSpace(scope[:len(cut)])
+			if len(scope) > len(" only") && strings.EqualFold(scope[len(scope)-len(" only"):], " only") {
+				scope = strings.TrimSpace(scope[:len(scope)-len(" only")])
 			}
 			if scope != "" && !strings.EqualFold(scope, "all models") {
 				model = scope
 			}
+		}
+		var resetsAt *time.Time
+		if t, ok := parseClaudeResetTime(m[4], now, span); ok {
+			u := t.UTC()
+			if !u.After(now) {
+				continue
+			}
+			resetsAt = &u
 		}
 		k := slot{minutes, strings.ToLower(model)}
 		if seen[k] {
 			continue
 		}
 		seen[k] = true
-		w := proto.UsageWindow{
+		wins = append(wins, proto.UsageWindow{
 			Label:         proto.WindowLabel(minutes),
 			WindowMinutes: minutes,
 			UsedPercent:   ClampPercent(used),
 			Model:         model,
-		}
-		if t, ok := parseClaudeResetTime(m[4], now, span); ok {
-			u := t.UTC()
-			w.ResetsAt = &u
-		}
-		wins = append(wins, w)
+			ResetsAt:      resetsAt,
+		})
 	}
 	wins = LiveWindows(wins, now)
 	if len(wins) == 0 {
@@ -510,6 +518,9 @@ func parseClaudeResetTime(s string, now time.Time, span time.Duration) (time.Tim
 		var past time.Time
 		for y := ref.Year() - 1; y <= ref.Year()+1; y++ {
 			d := time.Date(y, t.Month(), t.Day(), t.Hour(), t.Minute(), 0, 0, loc)
+			if d.Month() != t.Month() || d.Day() != t.Day() {
+				continue
+			}
 			if !d.Before(ref.Add(-24*time.Hour)) && !d.After(latest) {
 				return d, true
 			}

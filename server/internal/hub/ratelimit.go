@@ -80,7 +80,7 @@ func maskedSource(r *http.Request) string {
 }
 
 func (l *authLimiter) sweep(now time.Time) {
-	if now.Before(l.nextSweep) {
+	if !l.nextSweep.IsZero() && now.Before(l.nextSweep) && l.nextSweep.Sub(now) <= time.Minute {
 		return
 	}
 	for key, b := range l.buckets {
@@ -102,7 +102,14 @@ func (l *authLimiter) retry(key string, now time.Time, cfg SecurityConfig) time.
 		if !now.Before(b.until) {
 			delete(l.buckets, key)
 		} else if b.blocked {
+			if maxBlock := cfg.block(); b.until.Sub(now) > maxBlock {
+				b.until = now.Add(maxBlock)
+				l.buckets[key] = b
+			}
 			return b.until.Sub(now)
+		} else if maxWin := cfg.window(); b.until.Sub(now) > maxWin {
+			b.until = now.Add(maxWin)
+			l.buckets[key] = b
 		}
 	}
 	return 0
@@ -128,16 +135,23 @@ func (l *authLimiter) fail(key string, now time.Time, cfg SecurityConfig) int {
 	if l.buckets == nil {
 		l.buckets = map[string]authBucket{}
 	}
+	maxSources := cfg.maxSources()
 	b, exists := l.buckets[key]
-	if !exists && len(l.buckets) >= cfg.maxSources() {
+	if !exists && len(l.buckets) >= maxSources {
 		l.nextSweep = time.Time{}
 		l.sweep(now)
-		if len(l.buckets) >= cfg.maxSources() {
+		for len(l.buckets) >= maxSources && len(l.buckets) > 0 {
 			l.evict()
 		}
 	}
 	if !now.Before(b.until) {
 		b = authBucket{until: now.Add(cfg.window())}
+	} else if !b.blocked {
+		if maxWin := cfg.window(); b.until.Sub(now) > maxWin {
+			b.until = now.Add(maxWin)
+		}
+	} else if maxBlock := cfg.block(); b.until.Sub(now) > maxBlock {
+		b.until = now.Add(maxBlock)
 	}
 	b.failures++
 	if b.failures >= cfg.failures() && !b.blocked {
@@ -169,12 +183,17 @@ func (v *vouchedTokens) add(cred string, now, expires time.Time) {
 	if !expires.IsZero() && expires.Before(until) {
 		until = expires
 	}
+	hash := hashToken(cred)
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if !now.Before(until) {
+		delete(v.until, hash)
+		return
+	}
 	if v.until == nil {
 		v.until = map[string]time.Time{}
 	}
-	if len(v.until) >= vouchedLimit {
+	if _, exists := v.until[hash]; !exists && len(v.until) >= vouchedLimit {
 		first, at := "", time.Time{}
 		for k, t := range v.until {
 			if !now.Before(t) {
@@ -187,7 +206,7 @@ func (v *vouchedTokens) add(cred string, now, expires time.Time) {
 			delete(v.until, first) // the one that ends first
 		}
 	}
-	v.until[hashToken(cred)] = until
+	v.until[hash] = until
 }
 
 func (v *vouchedTokens) has(cred string, now time.Time) bool {
@@ -217,11 +236,12 @@ func (h *Hub) securityError(w http.ResponseWriter, r *http.Request, status int, 
 	}
 	l := &h.devtok.failures
 	now := time.Now()
+	interval := h.cfg.Security.logInterval()
 	l.mu.Lock()
-	log := !now.Before(l.nextLog)
+	log := l.nextLog.IsZero() || !now.Before(l.nextLog) || l.nextLog.Sub(now) > interval
 	suppressed := l.suppressed
 	if log {
-		l.nextLog, l.suppressed = now.Add(h.cfg.Security.logInterval()), 0
+		l.nextLog, l.suppressed = now.Add(interval), 0
 	} else {
 		l.suppressed++
 	}

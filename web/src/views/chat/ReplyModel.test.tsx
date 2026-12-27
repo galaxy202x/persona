@@ -51,6 +51,14 @@ describe("the reply's model label", () => {
     expect(html).not.toContain("text-orange");
   });
 
+  it("names a 6-digit dated snapshot quietly without a false mismatch warning while keeping raw id on hover", () => {
+    const dated = "gemini-4-neon-261118";
+    const html = draw(exchange(1, dated), "gemini-4-neon");
+    expect(html).toContain("Gemini 4 Neon");
+    expect(html).toContain(`title="${dated}"`);
+    expect(html).not.toContain('data-reply-model="off"');
+  });
+
   it("says plainly when the model that answered is not the one picked", () => {
     const model = { answered: ROUTED, picked: "seed-ultrafast[1m]", off: true };
     expect(replyModelText(model)).toBe(t("chat-lines.reply_off", { answered: "Seed Serving Dev Test", picked: "Seed Ultrafast" }));
@@ -310,4 +318,49 @@ describe("Antigravity folded variant reply attribution", () => {
     ]);
     expect(draw(exchange(1, HYDROGEN_LOW), asked, "agy")).toContain('data-reply-model="off"');
   });
+
+  it("suppresses false-positive warning for configured gateway alias -> reported_model while keeping real downgrades orange and raw IDs in detail popover (#43195)", async () => {
+    const ALIAS = "gateway/team-model-alpha-cc[1m]";
+    const REPORTED = "model-alpha-20261118";
+    const DOWNGRADE = "model-beta-20261118";
+    const reportedModels = { "gateway/team-model-alpha-cc": REPORTED };
+
+    // Expected alias match stays quiet and keeps both original IDs intact.
+    const [matched] = replyModels(exchange(1, REPORTED), { asked: ALIAS, reportedModels });
+    expect(matched).toEqual({ answered: REPORTED, picked: ALIAS });
+    expect(matched.off).toBeUndefined();
+
+    // Detail popover still shows both raw IDs and copy button when opened.
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      await act(async () => {
+        root.render(<ReplyModelLabel model={matched} />);
+      });
+      const trigger = host.querySelector<HTMLButtonElement>("button")!;
+      expect(trigger.getAttribute("title")).toBe(REPORTED);
+      await act(async () => {
+        trigger.click();
+        await Promise.resolve();
+      });
+      // Allow lazy ReplyModelDetail to resolve.
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 20));
+      });
+      const detail = document.body.querySelector("[data-reply-model-detail]");
+      expect(detail?.textContent).toContain(REPORTED);
+      expect(detail?.textContent).toContain(ALIAS);
+      expect(detail?.querySelector('button[aria-label]')).not.toBeNull();
+    } finally {
+      await act(async () => { root.unmount(); });
+      host.remove();
+    }
+
+    // Real downgrade still renders the orange warning note.
+    const [downgraded] = replyModels(exchange(1, DOWNGRADE), { asked: ALIAS, reportedModels });
+    expect(downgraded).toEqual({ answered: DOWNGRADE, picked: ALIAS, off: true });
+    expect(renderToStaticMarkup(<ReplyModelLabel model={downgraded} />)).toContain('data-reply-model="off"');
+  });
 });
+

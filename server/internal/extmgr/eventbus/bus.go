@@ -49,8 +49,9 @@ var (
 // GapError is the explicit signal that events were not retained for a
 // subscriber. From and To are delivery sequence numbers, both inclusive.
 type GapError struct {
-	from, to uint64
-	topics   []string
+	from, to      uint64
+	topics        []string
+	unknownTopics bool
 }
 
 // From is the first sequence number that is no longer retained.
@@ -73,11 +74,17 @@ func (e *GapError) clone() *GapError {
 	if e == nil {
 		return nil
 	}
-	return &GapError{from: e.from, to: e.to, topics: append([]string(nil), e.topics...)}
+	return &GapError{
+		from:          e.from,
+		to:            e.to,
+		topics:        append([]string(nil), e.topics...),
+		unknownTopics: e.unknownTopics,
+	}
 }
 
 func (e *GapError) addTopic(topic string) {
 	if topic == "" {
+		e.unknownTopics = true
 		return
 	}
 	for _, existing := range e.topics {
@@ -329,6 +336,9 @@ func (st *startingSub) drainLocked() int {
 		moved++
 	}
 	if st.dropped > 0 && s.gap != nil {
+		if len(st.topics) == 0 {
+			s.gap.unknownTopics = true
+		}
 		for _, topic := range st.topics {
 			s.gap.addTopic(topic)
 		}
@@ -560,7 +570,7 @@ func (s *subscription) rebuildGap() {
 		i++
 	}
 	if start <= s.floor {
-		s.gap = &GapError{from: start, to: s.floor}
+		s.gap = &GapError{from: start, to: s.floor, unknownTopics: true}
 	}
 }
 
@@ -795,6 +805,11 @@ func (b *Bus) run(s *subscription) {
 				activateErr := s.cfg.activate(b.ctx)
 				switch {
 				case activateErr == nil:
+					if b.guard(s, rec.topic) != nil || !b.generationAllowed(s) {
+						s.drop(rec.seq)
+						b.persist(s, "a dropped event")
+						continue
+					}
 					err = s.cfg.notify(b.ctx, eventName(rec.topic), decode(rec.payload))
 				case errors.Is(activateErr, ErrRevoked), errors.Is(activateErr, ErrStaleGeneration):
 					s.drop(rec.seq)
@@ -826,12 +841,32 @@ func (b *Bus) persist(s *subscription, what string) {
 }
 
 func (b *Bus) deliverGap(s *subscription, gap *GapError) bool {
-	params := map[string]any{"from": int(gap.from), "to": int(gap.to)}
-	if len(gap.topics) > 0 {
-		params["topics"] = gap.topics
-	}
 	for {
-		if err := s.cfg.notify(b.ctx, "event.gap", params); err == nil {
+		topics, allowed := b.gapTopicsAllowed(s, gap)
+		if !allowed || !b.gapGenerationAllowed(s) {
+			s.ackGap(gap.to)
+			b.persist(s, "a dropped gap")
+			return true
+		}
+		err := s.cfg.notify(b.ctx, "event.gap", gapParams(gap, topics))
+		if err != nil && s.cfg.activate != nil && b.ctx.Err() == nil {
+			activateErr := s.cfg.activate(b.ctx)
+			switch {
+			case activateErr == nil:
+				topics, allowed = b.gapTopicsAllowed(s, gap)
+				if !allowed || !b.gapGenerationAllowed(s) {
+					s.ackGap(gap.to)
+					b.persist(s, "a dropped gap")
+					return true
+				}
+				err = s.cfg.notify(b.ctx, "event.gap", gapParams(gap, topics))
+			case errors.Is(activateErr, ErrRevoked), errors.Is(activateErr, ErrStaleGeneration):
+				s.ackGap(gap.to)
+				b.persist(s, "a dropped gap")
+				return true
+			}
+		}
+		if err == nil {
 			break
 		}
 		select {
@@ -843,6 +878,64 @@ func (b *Bus) deliverGap(s *subscription, gap *GapError) bool {
 	s.ackGap(gap.to)
 	b.persist(s, "the gap offset")
 	return true
+}
+
+func gapParams(gap *GapError, topics []string) map[string]any {
+	params := map[string]any{"from": int(gap.from), "to": int(gap.to)}
+	if len(topics) > 0 {
+		params["topics"] = topics
+	}
+	return params
+}
+
+// gapTopicsAllowed filters gap.topics through the subscription guard and reports
+// whether any relevant topic remains permitted for delivery. When part of the
+// gap has unknown topics (for example a range reconstructed after a restart and
+// widened by over-capacity pending evictions), revoking only the known topics
+// falls back to checking all configured topics so allowed missing events still
+// trigger resynchronization without leaking revoked topic names.
+func (b *Bus) gapTopicsAllowed(s *subscription, gap *GapError) ([]string, bool) {
+	if s.cfg.guard == nil {
+		return gap.topics, true
+	}
+	var allowed []string
+	for _, topic := range gap.topics {
+		if b.guard(s, topic) == nil {
+			allowed = append(allowed, topic)
+		}
+	}
+	if len(allowed) > 0 {
+		return allowed, true
+	}
+	if len(gap.topics) > 0 && !gap.unknownTopics {
+		return nil, false
+	}
+	if len(s.cfg.topics) == 0 {
+		return nil, b.guard(s, "") == nil
+	}
+	for _, topic := range s.cfg.topics {
+		if b.guard(s, topic) == nil {
+			return nil, true
+		}
+	}
+	return nil, false
+}
+
+// gapGenerationAllowed checks whether the current process generation is still
+// compatible with an already-bound generation without latching a new generation
+// on event.gap (preserving DeliverGapStart's unchanged-gen invariant).
+func (b *Bus) gapGenerationAllowed(s *subscription) bool {
+	if s.cfg.generation == nil {
+		return true
+	}
+	current := s.cfg.generation()
+	if current == 0 {
+		return s.cfg.activate != nil
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	return gen == 0 || gen == current
 }
 
 func (b *Bus) guard(s *subscription, topic string) error {

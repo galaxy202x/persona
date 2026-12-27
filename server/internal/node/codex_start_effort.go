@@ -49,7 +49,7 @@ func (n *Node) codexStartCLI(ctx context.Context, words, pane, assignments []str
 		ShellProgram:   codexStartShellProgram,
 		ShellFlag:      shellFlag,
 		Command:        exec.CommandContext,
-		KillGroup:      killGroupOnCancel,
+		OneShot:        oneShot,
 		CodexHome:      n.codexHome,
 		Marker:         codexStartMarker,
 		ResolveTimeout: 2 * time.Second,

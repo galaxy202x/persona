@@ -126,7 +126,7 @@ func (s *Service) normalizeDispatchWorkspace(ctx context.Context, hintMachine, s
 		legacyWork := slices.ContainsFunc(s.hello(ctx).Assistant.WorkMachines, func(id string) bool {
 			return s.sameMachine(id, m.ID)
 		})
-		return spacework.RemoteHostAllowed(caller, s.trackPolicy(ctx, caller).DenyMainRead, caller == SpaceHealth,
+		return spacework.RemoteHostAllowed(caller, s.trackPolicy(ctx, caller).DeniesMainRead(), caller == SpaceHealth,
 			m.Online, s.machinePending(ctx, m.ID), legacyWork, documentFleet{s}.Announced(m.ID))
 	}
 	bindSpace := func(w *TaskWorkspace) error {

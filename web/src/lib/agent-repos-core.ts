@@ -2,6 +2,7 @@ import { baseName, pathSlashes } from "./format";
 import type { ChildStates } from "./herdr-tree";
 import type { Machine, Session } from "./types";
 import type { HostWorkspace, WorkspaceTarget } from "./workspace-catalog";
+import type { ProjectSection } from "./workspace-projects";
 
 export { showsWorktreeLevel } from "./agent-repos-level";
 
@@ -60,6 +61,8 @@ export interface RepoMachine {
   machine: Machine;
   foldKey: string;
   repos: RepoTree[];
+  /** Visible, ordered repositories partitioned for presentation when the host names project groups. */
+  projectSections?: ProjectSection<RepoTree>[];
   ats?: Session[];
   sessions: Session[];
   needs: number;

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -359,18 +360,20 @@ func timestamp(raw json.RawMessage, fallback time.Time) time.Time {
 	return fallback.UTC()
 }
 
-// numericSeconds parses a non-negative decimal integer string.
+// numericSeconds parses a non-negative decimal integer string without overflowing int64.
 func numericSeconds(s string) (int64, bool) {
 	s = strings.TrimSpace(s)
 	if s == "" {
 		return 0, false
 	}
-	var n int64
-	for _, r := range s {
-		if r < '0' || r > '9' {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return 0, false
 		}
-		n = n*10 + int64(r-'0')
+	}
+	n, err := strconv.ParseInt(s, 10, 64)
+	if err != nil {
+		return 0, false
 	}
 	return n, true
 }

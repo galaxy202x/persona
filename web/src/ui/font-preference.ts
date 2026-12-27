@@ -9,7 +9,7 @@ export const FONT_PRESETS = {
 export type FontKind = keyof typeof FONT_PRESETS;
 export interface FontChoice { preset: string; family?: string }
 export interface FontPreference { sans: FontChoice; mono: FontChoice }
-export const FONT_SERIF = 'Georgia, "Songti SC", "Hiragino Mincho ProN", "Noto Serif CJK SC", "Source Han Serif SC", SimSun, serif';
+export const FONT_SERIF = 'Georgia, "Songti SC", "Hiragino Mincho ProN", "Noto Serif CJK SC", "Source Han Serif SC", serif';
 const DEFAULT: FontChoice = { preset: "default" };
 // index.html's before-paint copy is checked against this implementation by font-preference.test.ts.
 export const FONT_FALLBACKS = {

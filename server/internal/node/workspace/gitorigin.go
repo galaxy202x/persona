@@ -43,7 +43,10 @@ func CanonicalGitOrigin(remote, root string) string {
 		return ""
 	}
 	if u.Scheme == "file" {
-		if u.Host != "" && u.Host != "localhost" {
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return ""
+		}
+		if u.Path == "" {
 			return ""
 		}
 		return "file:" + localpath.ResolveExisting(u.Path, filepath.EvalSymlinks)
@@ -55,6 +58,8 @@ func CanonicalGitOrigin(remote, root string) string {
 	port := u.Port()
 	if port != "" && !(u.Scheme == "ssh" && port == "22") && !(u.Scheme == "https" && port == "443") && !(u.Scheme == "http" && port == "80") && !(u.Scheme == "git" && port == "9418") {
 		host = net.JoinHostPort(host, port)
+	} else if strings.Contains(host, ":") {
+		host = "[" + host + "]"
 	}
 	user := ""
 	if u.Scheme == "ssh" && u.User != nil {
@@ -66,8 +71,11 @@ func CanonicalGitOrigin(remote, root string) string {
 // GitNetworkOrigin canonicalizes a network git host/path and digests a custom SSH account.
 func GitNetworkOrigin(host, repository, user string) string {
 	host = strings.ToLower(host)
-	repository = strings.TrimSuffix(strings.TrimSuffix(strings.Trim(repository, "/"), "/"), ".git")
-	if host == "" || repository == "" || path.Clean(repository) != repository || strings.ContainsAny(host+repository, "\r\n\x00?#") {
+	repository = strings.Trim(repository, "/")
+	if len(repository) >= 4 && strings.EqualFold(repository[len(repository)-4:], ".git") {
+		repository = repository[:len(repository)-4]
+	}
+	if host == "" || repository == "" || repository == "." || repository == ".." || strings.HasPrefix(repository, "../") || path.Clean(repository) != repository || strings.ContainsAny(host+repository, "\r\n\x00?#") {
 		return ""
 	}
 	principal := ""

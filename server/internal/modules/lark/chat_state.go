@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -106,7 +107,7 @@ type feishuBook struct {
 	ended    map[string]endedCard
 	status   *FeishuStatus
 	statusAt time.Time
-	now      func() time.Time     // the chat's clock (Host.ChatNow)
+	now      func() time.Time     // the chat's clock (Start.ChatNow)
 	pressAt  map[string]time.Time // recent one-shot card presses (the /start card and the start form), for one press one thing (card_actions.go)
 	// line is closed when the last message taken is through (FeishuMessage): the chat's messages are handled one at
 	// a time, in the order they came.
@@ -147,18 +148,8 @@ func (s core) noteRecalled(id string) {
 	}
 }
 
-// rememberFor puts id in seen as of now, and drops the ones in it for longer than keep.
 func rememberFor(seen map[string]time.Time, id string, now time.Time, keep time.Duration) map[string]time.Time {
-	for old, at := range seen {
-		if now.Sub(at) > keep {
-			delete(seen, old)
-		}
-	}
-	if seen == nil {
-		seen = map[string]time.Time{}
-	}
-	seen[id] = now
-	return seen
+	return formats.RememberFor(seen, id, now, keep)
 }
 
 // botRecalled says whether the owner recalled message id.
@@ -181,7 +172,7 @@ type feishuTurn struct {
 	prev, done chan struct{}
 	wait       time.Duration
 	since      time.Time        // when it came
-	now        func() time.Time // the chat's clock (Host.ChatNow)
+	now        func() time.Time // the chat's clock (Start.ChatNow)
 	once       sync.Once
 }
 
@@ -261,30 +252,13 @@ func (s core) loadBotLocked(ctx context.Context) {
 	}
 }
 
-// trimBotCardsLocked keeps the cards' records small: none older than botCardsDays (long over, or Feishu no longer
-// lets them be changed), at most botCardsKeep, the newest; b.mu is held.
+// trimBotCardsLocked keeps card records bounded by age and count while preserving unanswered proposals; b.mu is held.
 func (s core) trimBotCardsLocked() {
 	b := s.fbot()
-	for id, ref := range b.st.Cards {
-		if ref == nil || !(ref.OwnerProposal && ref.NoExpiry) && b.clock().Sub(ref.At) > botCardsDays*24*time.Hour {
-			delete(b.st.Cards, id)
-		}
-	}
-	for len(b.st.Cards) > botCardsKeep {
-		oldest := ""
-		for id, ref := range b.st.Cards {
-			if ref != nil && ref.OwnerProposal && ref.NoExpiry {
-				continue // an unanswered reconstructable proposal has no age or count eviction
-			}
-			if oldest == "" || ref.At.Before(b.st.Cards[oldest].At) {
-				oldest = id
-			}
-		}
-		if oldest == "" {
-			break
-		}
-		delete(b.st.Cards, oldest)
-	}
+	formats.PruneTimeBoundedExempt(b.st.Cards, b.clock(), botCardsDays*24*time.Hour, botCardsKeep, false,
+		func(ref *botCardRef) time.Time { return ref.At },
+		func(ref *botCardRef) bool { return ref.OwnerProposal && ref.NoExpiry },
+	)
 }
 
 // keepBotCardLocked records (or, card empty, forgets) the card asking interaction id, in memory and in the chat's
@@ -346,18 +320,7 @@ func (s core) saveBotStateLocked() {
 // pruneBotThreads drops the threads older than botThreadsKeepFor, then the oldest beyond botThreadsKeep. A thread
 // without a time (a state written by hand or by a test) is not judged by age; it counts as the oldest for the cap.
 func pruneBotThreads(threads map[string]*botThread, now time.Time) {
-	for id, t := range threads {
-		if t == nil || !t.At.IsZero() && now.Sub(t.At) > botThreadsKeepFor {
-			delete(threads, id)
-		}
-	}
-	if len(threads) <= botThreadsKeep {
-		return
-	}
-	ids := slices.SortedFunc(maps.Keys(threads), func(a, b string) int { return threads[a].At.Compare(threads[b].At) })
-	for _, id := range ids[:len(ids)-botThreadsKeep] {
-		delete(threads, id)
-	}
+	formats.PruneTimeBounded(threads, now, botThreadsKeepFor, botThreadsKeep, true, func(t *botThread) time.Time { return t.At })
 }
 
 // feishuStatus is the bot as the hub has it now (feishu.status): on and paired, its switches.
@@ -676,22 +639,16 @@ func (s core) feishuCardsWaiting() int {
 	return len(b.cards)
 }
 
-// topicAnchorsKeep and topicAnchorsKeepFor bound the topic messages remembered to reply to.
-const (
-	topicAnchorsKeep    = 200
-	topicAnchorsKeepFor = 30 * 24 * time.Hour
-)
-
-// topicAnchor is a message of the topic the bot can reply into it with: the latest one the owner said there.
-// Feishu replies into a thread by a message in it; the todo only keeps the thread's id.
+// topicAnchor holds the latest visible message of a topic (owner or bot) plus bounded fallbacks for replies.
 type topicAnchor struct {
 	MessageID string    `json:"message_id"`
+	Fallbacks []string  `json:"fallbacks,omitempty"`
 	At        time.Time `json:"at"`
 }
 
-// rememberTopicMessage notes message id as the latest of the topic, kept with the chat's state (a restart does not
-// lose where to reply).
+// rememberTopicMessage records id (owner or bot message) as the latest visible anchor of the topic.
 func (s core) rememberTopicMessage(ctx context.Context, chatID, threadID, id string) {
+	id = strings.TrimSpace(id)
 	if chatID == "" || threadID == "" || id == "" {
 		return
 	}
@@ -705,41 +662,42 @@ func (s core) rememberTopicMessage(ctx context.Context, chatID, threadID, id str
 	if b.st.Topics == nil {
 		b.st.Topics = map[string]*topicAnchor{}
 	}
-	b.st.Topics[chatID+"/"+threadID] = &topicAnchor{MessageID: id, At: b.clock()}
+	key := chatID + "/" + threadID
+	var primary string
+	var fallbacks []string
+	if prev := b.st.Topics[key]; prev != nil {
+		primary, fallbacks = prev.MessageID, prev.Fallbacks
+	}
+	primary, fallbacks = formats.PushTopicAnchor(primary, fallbacks, id)
+	b.st.Topics[key] = &topicAnchor{MessageID: primary, Fallbacks: fallbacks, At: b.clock()}
 	s.saveBotStateLocked()
 }
 
 // topicMessage is the message to reply to in the topic, "" when none is known.
 func (s core) topicMessage(ctx context.Context, chatID, threadID string) string {
+	return s.nextTopicAnchor(ctx, chatID, threadID, "")
+}
+
+// nextTopicAnchor returns the newest visible anchor for the topic other than excludeID, "" when none is known.
+func (s core) nextTopicAnchor(ctx context.Context, chatID, threadID, excludeID string) string {
+	if chatID == "" || threadID == "" {
+		return ""
+	}
 	b := s.fbot()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.loadBotLocked(ctx)
 	if a := b.st.Topics[chatID+"/"+threadID]; a != nil {
-		return a.MessageID
+		return formats.NextTopicAnchor(a.MessageID, a.Fallbacks, excludeID)
 	}
 	return ""
 }
 
-// pruneTopicAnchors drops the anchors older than topicAnchorsKeepFor, then the oldest beyond topicAnchorsKeep.
 func pruneTopicAnchors(m map[string]*topicAnchor, now time.Time) {
-	for k, a := range m {
-		if a == nil || now.Sub(a.At) > topicAnchorsKeepFor {
-			delete(m, k)
-		}
-	}
-	for len(m) > topicAnchorsKeep {
-		oldest := ""
-		for k, a := range m {
-			if oldest == "" || a.At.Before(m[oldest].At) {
-				oldest = k
-			}
-		}
-		delete(m, oldest)
-	}
+	formats.PruneTopicAnchors(m, now, func(a *topicAnchor) time.Time { return a.At })
 }
 
-// forgetTopicMessage drops the anchor of the topic when it is still the one given (a newer message may have come).
+// forgetTopicMessage drops id from the topic's anchors and promotes the next visible fallback when available.
 func (s core) forgetTopicMessage(ctx context.Context, chatID, threadID, id string) {
 	b := s.fbot()
 	b.mu.Lock()
@@ -748,10 +706,23 @@ func (s core) forgetTopicMessage(ctx context.Context, chatID, threadID, id strin
 	if threadID == "" && id != "" {
 		delete(b.st.TopicSessions, chatID+"/"+id) // a withdrawn top-level result has no topic ID yet
 		s.saveBotStateLocked()
-	} else if a := b.st.Topics[chatID+"/"+threadID]; a != nil && a.MessageID == id {
-		delete(b.st.Topics, chatID+"/"+threadID)
-		s.saveBotStateLocked()
+		return
 	}
+	key := chatID + "/" + threadID
+	a := b.st.Topics[key]
+	if a == nil {
+		return
+	}
+	next, fallbacks, changed := formats.DropTopicAnchor(a.MessageID, a.Fallbacks, id)
+	if !changed {
+		return
+	}
+	if next == "" {
+		delete(b.st.Topics, key)
+	} else {
+		a.MessageID, a.Fallbacks = next, fallbacks
+	}
+	s.saveBotStateLocked()
 }
 
 // rememberTopicSession binds a group chat topic to a conversation target so follow-up replies in that topic route back to it.

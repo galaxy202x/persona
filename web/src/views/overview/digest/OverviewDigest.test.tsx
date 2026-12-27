@@ -105,6 +105,11 @@ describe("OverviewDigest", () => {
     expect(old.getAttribute("data-digest-recheck-row")).toBe("true");
     expect(old.querySelector("[data-digest-recheck]")?.textContent).toContain("可能已过时");
     expect(old.querySelector("[data-digest-owner]")).toBeNull();
+    expect(old.closest("ol")).toBeNull();
+    expect(old.closest("[data-digest-rechecks]")).not.toBeNull();
+    expect(old.querySelector("[data-digest-status]")).toBeNull();
+    expect(host.querySelector("ol")?.textContent).not.toContain("Old approval");
+    expect(host.querySelector(`[title="${t("overview-digest.title")}: 1"]`)).not.toBeNull();
     // the server's order is kept: the stale card stays reachable after the current one
     const order = [...host.querySelectorAll("[data-digest-item]")].map((el) => el.getAttribute("data-digest-item"));
     expect(order).toEqual(["todo_live", "todo_old"]);

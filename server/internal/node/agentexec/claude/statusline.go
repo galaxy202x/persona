@@ -116,10 +116,22 @@ func parseDuration(s string) (int, bool) {
 	if m == nil || m[1]+m[2]+m[3] == "" {
 		return 0, false
 	}
-	h, _ := strconv.Atoi(m[1])
-	mi, _ := strconv.Atoi(m[2])
-	sec, _ := strconv.Atoi(m[3])
-	return h*3600 + mi*60 + sec, true
+	var total int
+	for i, scale := range [3]int{3600, 60, 1} {
+		if m[i+1] == "" {
+			continue
+		}
+		v, err := strconv.Atoi(m[i+1])
+		if err != nil || v < 0 || v > math.MaxInt/scale {
+			return 0, false
+		}
+		term := v * scale
+		if total > math.MaxInt-term {
+			return 0, false
+		}
+		total += term
+	}
+	return total, true
 }
 
 // parseCount reads "22.8" "k" as 22800 ("1,234" as 1234).
@@ -134,7 +146,11 @@ func parseCount(num, unit string) int {
 	case "m", "M":
 		f *= 1e6
 	}
-	return int(math.Round(f))
+	r := math.Round(f)
+	if math.IsNaN(r) || math.IsInf(r, 0) || r < 0 || r >= float64(uint64(math.MaxInt)+1) {
+		return 0
+	}
+	return int(r)
 }
 
 // SameLive compares two status lines without when they were read.

@@ -75,3 +75,29 @@ func TestClaudeDesktopDirectoriesDoNotUseAnotherHomesEnvironment(t *testing.T) {
 		t.Fatal("Windows desktop directories are missing")
 	}
 }
+
+func TestDesktopDirsOverrideDuringIndexRead(t *testing.T) {
+	home, first, third := t.TempDir(), t.TempDir(), t.TempDir()
+	const id = "eeeeeeee-0000-4000-8000-000000000001"
+	writeIndexEntryFixture(t, first, "s", id, false, nil, "")
+	t.Cleanup(OverrideDirsForTest(func(string) []string { return []string{first} }))
+
+	// A background refresh can see either resolver. Both include the first app.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if dirs := DefaultDirs(home); len(dirs) == 0 || dirs[0] != first {
+			t.Errorf("background directories = %v", dirs)
+		}
+		if !ReadIndex(home).Listed(id) {
+			t.Error("background index lost the first app's session")
+		}
+	}()
+	restore := OverrideDirsForTest(func(string) []string { return []string{first, third} })
+	got := DefaultDirs(home)
+	restore()
+	<-done
+	if !slices.Equal(got, []string{first, third}) || !slices.Equal(DefaultDirs(home), []string{first}) {
+		t.Errorf("override = %v, restored = %v", got, DefaultDirs(home))
+	}
+}

@@ -468,3 +468,100 @@ func TestAcquireIDCollisionBeforeJoinOrCacheAndOutcomeIsolation(t *testing.T) {
 		t.Fatalf("stored released Outcome aliased caller pointer: %+v", relRows[0].Outcome)
 	}
 }
+
+func TestExpireZeroCapsMatchMutate(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	holder := Holder{Machine: "computer-a", Session: "one"}
+
+	rows := []Lease{
+		{ID: "granted-uncapped", State: "granted", Token: 1, Holder: holder, HeartbeatUntil: now.Add(time.Minute)},
+		{ID: "queued-uncapped-hb", State: "queued", Holder: holder, HeartbeatUntil: now.Add(time.Minute)},
+		{ID: "queued-uncapped-nohb", State: "queued", Holder: holder},
+	}
+	Expire(rows, now)
+	if rows[0].State != "granted" {
+		t.Fatalf("granted lease with zero HoldUntil expired: %+v", rows[0])
+	}
+	if rows[1].State != "queued" {
+		t.Fatalf("queued lease with zero WaitUntil changed state: %+v", rows[1])
+	}
+	if rows[2].State != "queued" {
+		t.Fatalf("queued lease with zero WaitUntil and HeartbeatUntil changed state: %+v", rows[2])
+	}
+	if rep, err := Mutate(rows, Request{Action: "renew", ID: "granted-uncapped", Token: 1, Holder: holder}, now); err != nil || rep.Status != "granted" {
+		t.Fatalf("renew granted-uncapped: %+v %v", rep, err)
+	}
+	if rep, err := Mutate(rows, Request{Action: "cancel", ID: "queued-uncapped-nohb", Holder: holder}, now); err != nil || rep.Status != "cancelled" {
+		t.Fatalf("cancel queued-uncapped-nohb: %+v %v", rep, err)
+	}
+
+	// Once HeartbeatUntil elapses, both granted and queued leases with heartbeats still expire.
+	Expire(rows, now.Add(2*time.Minute))
+	if rows[0].State != "expired" || rows[1].State != "expired" {
+		t.Fatalf("leases did not expire after HeartbeatUntil: %+v", rows)
+	}
+}
+
+func TestAcquireActiveIDReplayAndCachedHitBypassQueueLimit(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	holderA := Holder{Machine: "computer-a", Session: "one"}
+	runner := Holder{Machine: "runner-a", Session: "runner:ext-1"}
+	commitA := strings.Repeat("a", 40)
+	commitB := strings.Repeat("b", 40)
+	commitC := strings.Repeat("c", 40)
+	commitD := strings.Repeat("d", 40)
+	keyA, err := Key("example", commitA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Replaying an active request ID must return the caller's own lease even when an earlier active lease shares the key.
+	rows := []Lease{
+		{ID: "ext-1", Resource: "ci.example", Key: keyA, State: "granted", External: true, Holder: runner, HeartbeatUntil: now.Add(time.Minute), HoldUntil: now.Add(time.Hour)},
+		{ID: "req-1", Resource: "ci.example", Key: keyA, State: "queued", Holder: holderA, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+	}
+	rep, err := Acquire(&rows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "req-1", Holder: holderA}, now, "unused", 3)
+	if err != nil || rep.Status != "queued" || rep.Lease == nil || rep.Lease.ID != "req-1" {
+		t.Fatalf("active ID replay shadowed by earlier same-key row: %+v %v", rep, err)
+	}
+	if len(rows[0].Joiners) != 0 {
+		t.Fatalf("active ID replay mutated earlier row's Joiners: %+v", rows[0].Joiners)
+	}
+
+	// A holder with 2 queued leases must still receive a valid in.Cached hit instead of being refused.
+	qrows := []Lease{}
+	if _, err := Acquire(&qrows, Request{Resource: "ci.example", Project: "example", Commit: commitA, ID: "q1", Holder: holderA}, now, "unused", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Acquire(&qrows, Request{Resource: "ci.example", Project: "example", Commit: commitB, ID: "q2", Holder: holderA}, now, "unused", 2); err != nil {
+		t.Fatal(err)
+	}
+	cached := &Outcome{Exit: 0, Run: "run-c", FinishedAt: now.Add(-time.Minute)}
+	rep, err = Acquire(&qrows, Request{Resource: "ci.example", Project: "example", Commit: commitC, ID: "c1", Holder: holderA, Cached: cached}, now, "unused", 3)
+	if err != nil || rep.Status != "cached" || rep.Lease == nil || rep.Lease.State != "released" {
+		t.Fatalf("valid in.Cached refused under 2 queued leases: %+v %v", rep, err)
+	}
+	rep, err = Acquire(&qrows, Request{Resource: "ci.example", Project: "example", Commit: commitD, ID: "q3", Holder: holderA}, now, "unused", 4)
+	if err != nil || rep.Status != "refused" {
+		t.Fatalf("uncached 3rd queued lease should still be refused: %+v %v", rep, err)
+	}
+}
+
+func TestAdvanceClampsNegativeExternalSlots(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	rows := []Lease{
+		{ID: "q1", State: "queued", Seq: 1, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+		{ID: "q2", State: "queued", Seq: 2, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+		{ID: "q3", State: "queued", Seq: 3, HeartbeatUntil: now.Add(time.Minute), WaitUntil: now.Add(time.Hour)},
+	}
+	Advance(rows, 2, -5, now)
+	granted := 0
+	for _, l := range rows {
+		if l.State == "granted" {
+			granted++
+		}
+	}
+	if granted != 2 {
+		t.Fatalf("Advance(capacity=2, external=-5) granted %d leases, want 2: %+v", granted, rows)
+	}
+}

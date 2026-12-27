@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
 
@@ -18,12 +19,8 @@ func (d *Store) WorkspaceStorageTask(ctx context.Context, todo, op string) (task
 		if err != nil || r == nil {
 			return err
 		}
-		var closed *time.Time
-		var title string
-		var reopenEpoch int64
-		err = tx.QueryRow(ctx, `SELECT title, done_at, reopen_epoch FROM todos WHERE id=$1`, todo).
-			Scan(&title, &closed, &reopenEpoch)
-		if errors.Is(err, pgx.ErrNoRows) {
+		title, closed, reopenEpoch, err := db.TodoClosureTx(ctx, tx, todo)
+		if errors.Is(err, db.ErrTodoNotFound) {
 			return nil
 		}
 		if err != nil {

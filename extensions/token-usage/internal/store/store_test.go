@@ -438,3 +438,54 @@ func TestResolveAndZone(t *testing.T) {
 		t.Fatal("a directory without a zone file should use the local zone")
 	}
 }
+
+func TestMergeDeduplicatesMinuteAcrossTimezoneShift(t *testing.T) {
+	west := time.FixedZone("UTC-8", -8*3600)
+	east := time.FixedZone("UTC+8", 8*3600)
+	// 2026-11-13 22:00 UTC-8 == 2026-11-14 06:00 UTC == 2026-11-14 14:00 UTC+8.
+	minute := time.Date(2026, time.November, 13, 22, 0, 0, 0, west).Unix()
+	bucket := bkt(minute, "alpha", "cli", 1000, 0)
+
+	s := Open("")
+	if n, err := s.Merge("m1", []Bucket{bucket}, west); err != nil || n != 1 {
+		t.Fatalf("initial merge: changed=%d err=%v", n, err)
+	}
+	// After switching to UTC+8, re-merging the same minute must move it to 2026-11-14
+	// instead of keeping duplicate copies on both 2026-11-13 and 2026-11-14.
+	if n, err := s.Merge("m1", []Bucket{bucket}, east); err != nil || n != 1 {
+		t.Fatalf("shifted merge: changed=%d err=%v, want 1", n, err)
+	}
+	var total int64
+	var dates []string
+	if err := s.View(func(st *State) error {
+		for _, d := range st.Days {
+			dates = append(dates, d.Date)
+			for _, b := range d.Buckets {
+				total += b.Total()
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if total != 1000 || !slices.Equal(dates, []string{"2026-11-14"}) {
+		t.Fatalf("after timezone shift: total=%d dates=%v, want total=1000 dates=[2026-11-14]", total, dates)
+	}
+	// Re-merging unchanged in the new timezone must be a no-op.
+	if n, err := s.Merge("m1", []Bucket{bucket}, east); err != nil || n != 0 {
+		t.Fatalf("repeat merge in new timezone: changed=%d err=%v, want 0", n, err)
+	}
+
+	// Zero correction after a timezone shift back to UTC-8 must remove the stale copy from 2026-11-14.
+	if n, err := s.Merge("m1", []Bucket{{Minute: minute, Model: "alpha", Launcher: "cli"}}, west); err != nil || n != 1 {
+		t.Fatalf("zero correction across shift: changed=%d err=%v, want 1", n, err)
+	}
+	if err := s.View(func(st *State) error {
+		if len(st.Days) != 0 {
+			t.Fatalf("zero correction left days behind: %+v", st.Days)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}

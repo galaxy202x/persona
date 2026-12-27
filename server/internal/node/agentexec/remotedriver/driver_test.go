@@ -104,8 +104,8 @@ func TestDriverForwardsTypedCalls(t *testing.T) {
 	if status, err := d.Send(ctx, testBinding(), agentexec.Delivery{Text: "go"}); err != nil || status != proto.MessageSendDelivered {
 		t.Fatalf("Send = %q, %v", status, err)
 	}
-	if err := d.Interrupt(ctx, testBinding()); err != nil {
-		t.Fatalf("Interrupt: %v", err)
+	if got, err := d.Interrupt(ctx, testBinding(), agentexec.InterruptRequest{}); err != nil || got != agentexec.InterruptCancelling {
+		t.Fatalf("Interrupt = %v, %v", got, err)
 	}
 	if err := d.Stop(ctx, testBinding()); err != nil {
 		t.Fatalf("Stop: %v", err)
@@ -176,7 +176,8 @@ func TestDriverDiscoverServesEventCacheWithoutRPC(t *testing.T) {
 }
 
 // TestDriverMissingCapabilityUnsupported proves the local gate fails closed
-// before touching the Conn and yields the typed unsupported code.
+// before touching the Conn and yields the typed unsupported code. Interrupt has
+// no gate of its own (TestDriverInterrupt).
 func TestDriverMissingCapabilityUnsupported(t *testing.T) {
 	conn := newFakeConn()
 	d := New(conn, Capabilities{}) // every bit false
@@ -188,7 +189,6 @@ func TestDriverMissingCapabilityUnsupported(t *testing.T) {
 	}{
 		{"start", func() error { _, e := d.Start(ctx, agentexec.LaunchPlan{}, agentexec.StartParams{}); return e }},
 		{"send", func() error { _, e := d.Send(ctx, testBinding(), agentexec.Delivery{}); return e }},
-		{"interrupt", func() error { return d.Interrupt(ctx, testBinding()) }},
 		{"stop", func() error { return d.Stop(ctx, testBinding()) }},
 		{"discover", func() error { _, e := d.Discover(ctx); return e }},
 		{"invoke", func() error { _, e := d.Invoke(ctx, agentexec.ModelInvokeRequest{}); return e }},

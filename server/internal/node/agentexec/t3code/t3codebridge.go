@@ -439,6 +439,7 @@ func (b *t3codeBridge) refresh(ctx context.Context) error {
 				row["background_held"] = held
 			}
 		} else if c.codex != "" { // …or that Codex thread (runtimecodex.go)
+			row["agent"] = "codex" // The native driver is known even when the provider has a custom name.
 			row["codex_thread"] = c.codex
 		}
 		if q := b.queues[th.ThreadID].texts; len(q) > 0 { // T3 Code's queue: messages that wait for a turn (t3codebridge_queue.go)

@@ -10,7 +10,6 @@ import (
 
 	livealgo "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/livealgo"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/livealgo/wire"
-	matwire "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo/wire"
 	swprompt "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/summarywriter/prompts"
 	"github.com/nwverse/persona/sdk/go/kbdoc"
 )
@@ -86,15 +85,9 @@ func (s *Service) TitleRecordings(ctx context.Context, max int) (int, error) {
 }
 
 func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Meta, now time.Time) (bool, error) {
-	segRaw, err := s.loadPart(ctx, did, kbdoc.DocSegments)
+	segs, err := s.docs.TranscriptOfRecord(ctx, string(did))
 	if err != nil {
 		return false, err
-	}
-	var segs []matwire.RecordingSegment
-	if len(segRaw) > 0 {
-		if err := json.Unmarshal(segRaw, &segs); err != nil {
-			return false, err
-		}
 	}
 	var text []string
 	for _, sg := range segs {
@@ -150,7 +143,7 @@ func (s *Service) titleRecording(ctx context.Context, did kbdoc.DomainID, m *Met
 		named := cur.Title != "" || cur.Renamed != "" || calendarTitle(cur) != ""
 		if !settled && !named && title != "" && !(out.Keep && cur.AITitleFrom == "live" && cur.AITitle != "") {
 			cur.AITitle, cur.AITitleFrom = title, "live"
-			cur.Name = deriveName(cur, s.zoneFor(cur))
+			cur.Name = s.nameOf(cur)
 			cur.Updated = now.UTC()
 		}
 		rawMeta, merr := encodeMeta(cur)

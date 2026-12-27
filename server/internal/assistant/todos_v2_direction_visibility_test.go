@@ -597,7 +597,7 @@ func healthLeadEnv(t *testing.T) (*Service, *fakeHub, Todo) {
 	f.setSessions("qa-machine", proto.Session{SessionID: "qa-health-1", MachineID: "qa-machine", Assistant: true, Space: SpaceHealth},
 		proto.Session{SessionID: "qa-lead-2", MachineID: "qa-machine", Assistant: true},
 		proto.Session{SessionID: "qa-main-chat", MachineID: "qa-machine", Assistant: true})
-	if !s.selfPolicy(ctx, "qa-health-1").ConfirmOutbound {
+	if !s.selfPolicy(ctx, "qa-health-1").ConfirmsOutbound() {
 		t.Fatal("fixture did not install isolated track policy")
 	}
 	todo := mustTodoFrom(t, s, "Sample follow-up", "qa-health-1")

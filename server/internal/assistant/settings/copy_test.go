@@ -110,3 +110,61 @@ func TestSettingsCopyTargetRechecksSavedValues(t *testing.T) {
 		t.Fatalf("retry = %+v, writes = %d", out, h.writes)
 	}
 }
+
+func TestSettingsCopyDefaultOmitsFoldWhileExplicitLegacyRequestStillWorks(t *testing.T) {
+	if slices.Contains(defaultPortableKeys[:], assistantwire.CopyMainBackgroundFolded) {
+		t.Fatal("defaultPortableKeys must omit main_background_folded after timeline takeover")
+	}
+	if !slices.Contains(portableKeys[:], assistantwire.CopyMainBackgroundFolded) {
+		t.Fatal("portableKeys must keep main_background_folded for explicit legacy copy requests")
+	}
+
+	// Verify ApplyCopyWithFold routes a changed main_background_folded through applyFold and skips on same value.
+	type sampleSettings struct {
+		MainTasksQuiet       *bool
+		MainBackgroundFolded *bool
+	}
+	curFold := true
+	state := sampleSettings{MainBackgroundFolded: &curFold}
+	var applyCalls, publishCalls int
+	runCopy := func(targetFold bool) {
+		t.Helper()
+		err := ApplyCopyWithFold(t.Context(),
+			func(ctx context.Context, fn func(*sampleSettings, ProfileEdit) error) error {
+				return fn(&state, ProfileEdit{})
+			},
+			func(v *sampleSettings) **bool { return &v.MainBackgroundFolded },
+			func(context.Context, *bool) bool {
+				return state.MainBackgroundFolded == nil || *state.MainBackgroundFolded
+			},
+			func(v *sampleSettings, resolved bool) CopyPreferences {
+				return CopyPreferences{assistantwire.CopyMainBackgroundFolded: BindCopyPreference(&v.MainBackgroundFolded, resolved)}
+			},
+			func(_ context.Context, v *sampleSettings, _ ProfileEdit, target *bool) (func(context.Context), error) {
+				applyCalls++
+				v.MainBackgroundFolded = target
+				return func(context.Context) { publishCalls++ }, nil
+			},
+			func(prefs CopyPreferences) error {
+				p := prefs[assistantwire.CopyMainBackgroundFolded]
+				if p.resolved != targetFold {
+					*p.saved = new(targetFold)
+				}
+				return nil
+			},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Same value (true) does not invoke applyFold.
+	runCopy(true)
+	if applyCalls != 0 || publishCalls != 0 {
+		t.Fatalf("same-value copy invoked apply=%d publish=%d", applyCalls, publishCalls)
+	}
+	// Different value (false) invokes applyFold and post-commit publish.
+	runCopy(false)
+	if applyCalls != 1 || publishCalls != 1 || state.MainBackgroundFolded == nil || *state.MainBackgroundFolded != false {
+		t.Fatalf("different-value copy: apply=%d publish=%d state=%v", applyCalls, publishCalls, state.MainBackgroundFolded)
+	}
+}

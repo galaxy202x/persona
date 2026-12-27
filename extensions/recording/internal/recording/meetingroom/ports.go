@@ -78,17 +78,14 @@ type Image = imageInput
 // startRequest is the strong-typed main-chat/room start command. There is no
 // untyped params map.
 type startRequest struct {
-	Main          bool
-	Text          string
-	Images        []imageInput
-	NewSessionID  string
-	ClientMsgID   string
-	Machine       string
-	Room          bool
-	GuestTools    []string
-	MessageSource string
-	SourceTitle   string
-	CWD           string
+	Main         bool
+	Text         string
+	Images       []imageInput
+	NewSessionID string
+	ClientMsgID  string
+	Machine      string
+	GuestTools   []string
+	CWD          string
 	// Mode and DomainRef select the host's bound-session contract when the
 	// AgentPort is backed by the private session UDS (main, followup, room,
 	// agent).
@@ -110,16 +107,14 @@ type StartResult = startResult
 
 // sendRequest is a turn sent into an existing session.
 type sendRequest struct {
-	Machine       string
-	Session       string
-	Text          string
-	Images        []imageInput
-	ClientMsgID   string
-	ResumeOnly    bool
-	MessageSource string
-	SourceTitle   string
-	Mode          string
-	DomainRef     string
+	Machine     string
+	Session     string
+	Text        string
+	Images      []imageInput
+	ClientMsgID string
+	ResumeOnly  bool
+	Mode        string
+	DomainRef   string
 }
 
 // SendRequest is the exported alias of the send command.

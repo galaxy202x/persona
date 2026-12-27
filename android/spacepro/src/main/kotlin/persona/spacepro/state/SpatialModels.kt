@@ -60,6 +60,7 @@ import persona.core.contracts.api.WorktreePrepare
 import persona.core.contracts.api.WorktreeSource
 import persona.core.contracts.parseTime
 import persona.core.contracts.state
+import persona.core.domain.WithdrawnMessages
 import persona.spacepro.photo.PendingPhoto
 import persona.spacepro.photo.PhotoFailure
 import persona.spacepro.photo.PhotoMessage
@@ -85,6 +86,8 @@ enum class HubWebDestination(val routePath: String) {
     Machines("/machines"),
     Extensions("/settings?tab=extensions"),
     TokenUsage("/overview"),
+    // The web fallback already shares this path with Usage. The headset keeps two distinct native pages.
+    Overview("/overview"),
     Settings("/settings"),
 }
 
@@ -94,6 +97,7 @@ sealed interface SubwindowMode {
         val sessionKey: SessionKey,
         val tab: SubwindowTab = SubwindowTab.Terminal,
         val returnWebDestination: HubWebDestination? = null,
+        val returnPrimaryDestination: PrimaryDestination = PrimaryDestination.Assistant,
     ) : SubwindowMode
     data class TerminalPane(
         val paneKey: SessionKey,
@@ -118,7 +122,14 @@ sealed interface WorkspaceMode {
     ) : WorkspaceMode
 }
 
-enum class OptimisticStatus { Processing, Held, Delivered, Failed }
+enum class OptimisticStatus {
+    Sending, Processing, Held, Kept, Delivered, Failed;
+
+    val inFlight: Boolean get() = this == Sending || this == Processing
+    val queued: Boolean get() = this == Held || this == Kept
+    // A kept message is now owned by the server. It cannot be resubmitted as a failed draft.
+    val acceptedByServer: Boolean get() = this == Kept || this == Delivered
+}
 
 data class OptimisticMessage(
     val clientMessageId: String,
@@ -126,6 +137,7 @@ data class OptimisticMessage(
     val status: OptimisticStatus,
     val error: String? = null,
     val photoPaths: List<String> = emptyList(),
+    val refusedByServer: Boolean = false,
 ) {
     override fun toString(): String =
         "OptimisticMessage(status=$status, hasError=${error != null}, photoCount=${photoPaths.size}, clientMessageId=<redacted>, text=<redacted>)"
@@ -263,7 +275,11 @@ data class VoiceOrbState(
     val inputRouteLabel: String = "",
     val captureToken: Long = 0L,
     val stateSeq: Long = 0L,
+    /** The standalone orb keeps the conversation selected when its microphone opened, even across window recreation. */
+    val orbRecipient: SessionKey? = null,
 ) {
+    override fun toString(): String = "VoiceOrbState(status=$status, isListening=$isListening, engineSource=$engineSource)"
+
     val activeTranscript: String
         get() = listOf(finalTranscript.trim(), partialTranscript.trim())
             .filter(String::isNotEmpty)
@@ -283,6 +299,10 @@ internal fun SpatialUiState.withVoiceCapture(capture: VoiceOrbState): SpatialUiS
     voiceState = capture,
     voiceOrb = capture.recognitionState(),
     voiceListening = capture.isListening,
+    bannerNotice = bannerNotice?.takeUnless {
+        it == ORB_REVIEW_PENDING_NOTICE && (capture.captureToken != voiceState.captureToken ||
+            (capture.status != VoiceCaptureStatus.Processing && capture.activeTranscript.isBlank()))
+    },
 )
 
 /** One mute option advertised by an Inbox item (`mutes[]`: `repo`, `chat`, or `sender`). */
@@ -421,7 +441,13 @@ data class TokenUsageSummary(
     val activeWindowsCount: Int = 0,
     val hourlyUsage: UsageHours? = null,
     val projectUsage: UsageProjects? = null,
-)
+) {
+    /** A missing local day is different from a measured zero, even if an older sample is available. */
+    internal fun sampleOn(day: java.time.LocalDate = java.time.LocalDate.now()): UsageDay? {
+        val date = day.toString()
+        return recentDays.lastOrNull { it.date == date }
+    }
+}
 
 data class HubParitySnapshot(
     val inboxItems: List<InboxItemSummary> = emptyList(),
@@ -440,6 +466,7 @@ data class HubParitySnapshot(
     val machineLoads: Map<String, MetricSample> = emptyMap(),
     val machineMetrics: Map<String, persona.core.contracts.MachineMetrics> = emptyMap(),
     val loading: Boolean = false,
+    val overviewData: OverviewData = OverviewData.Awaiting,
 ) {
     val openInboxCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) { inboxItems.count { !it.done } }
     val openTodosCount: Int by lazy(LazyThreadSafetyMode.PUBLICATION) { todos.count { it.doneAt.isNullOrBlank() } }
@@ -548,12 +575,17 @@ sealed interface TranscriptRow {
         val sourceFingerprint: String? = null,
         val fullSize: Int? = null,
         val starEligible: Boolean = false,
+        val deliveryUnconfirmed: Boolean = false,
     ) : TranscriptRow
 
     data class ToolGroupRow(
         override val stableId: String,
         val steps: List<ToolStepSummary>,
-    ) : TranscriptRow
+    ) : TranscriptRow {
+        // The hub's item count already includes calls, results and thoughts. Never allocate a row per count.
+        val stepCount: Int = steps.sumOf { (it.record?.fold?.items ?: 1).coerceAtLeast(1).toLong() }
+            .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    }
 }
 
 data class ToolStepSummary(
@@ -561,7 +593,10 @@ data class ToolStepSummary(
     val name: String,
     val detail: String,
     val isError: Boolean = false,
-)
+    val record: Item? = null,
+) {
+    override fun toString(): String = "ToolStepSummary(isError=$isError, record=<redacted>)"
+}
 
 /** Per-session `/items` tail-load, older-history paging, and full-item expansion state (#22336, Wave 37). */
 data class SessionItemsLoadState(
@@ -1315,6 +1350,7 @@ data class SpatialUiState(
     val remoteScreenRouteEpoch: Long = 0L,
     val hubWebAccess: HubWebAccess? = null,
     val activeWebDestination: HubWebDestination? = null,
+    val overviewLink: SpatialOverviewLink? = null,
     val forceWebParity: Boolean = false,
     val localHubProbe: LocalHubProbeState = LocalHubProbeState(),
     val autoPairingInProgress: Boolean = false,
@@ -1525,6 +1561,15 @@ data class SpatialUiState(
     /** Authoritative pending interactions sorted oldest-first (reused across high-frequency copies). */
     val actionableInteractions: List<Interaction>
         get() = projectionMemo.actionable(sessions, pendingInteractions).sorted
+
+    /** Both the floating preview and the cockpit advance through the same oldest-first list. */
+    internal val nextReviewRequest: Interaction?
+        get() {
+            val queue = projectionMemo.actionable(sessions, pendingInteractions)
+            val current = (subwindowMode as? SubwindowMode.NeedsYouReviewer)?.interactionId
+            val index = current?.let(queue.positionById::get) ?: -1
+            return queue.sorted.getOrNull(index + 1) ?: queue.sorted.firstOrNull()
+        }
 
     /** Authoritative pending interactions grouped per session key in oldest-first order (O(1) lookup). */
     val actionableBySession: Map<SessionKey, List<Interaction>>
@@ -1798,6 +1843,7 @@ class SpatialUiProjectionMemo {
         val pendingSize: Int,
         val rawPendingSessionKeys: Set<SessionKey>,
         val sorted: List<Interaction>,
+        val positionById: Map<String, Int>,
         val bySession: Map<SessionKey, List<Interaction>>,
         val countBySession: Map<SessionKey, Int>,
         val countByMachine: Map<String, Int>,
@@ -2111,7 +2157,9 @@ class SpatialUiProjectionMemo {
         var assistantCount = 0
         var agentCount = 0
         val assistantKeys = sIdx.assistantKeys
-        for (interaction in sorted) {
+        val positionById = HashMap<String, Int>(sorted.size)
+        for ((index, interaction) in sorted.withIndex()) {
+            val _ = positionById.putIfAbsent(interaction.id, index)
             bySession.getOrPut(interaction.sessionKey) { ArrayList(2) }.add(interaction)
             val machineId = interaction.sessionKey.machineId
             countByMachine[machineId] = (countByMachine[machineId] ?: 0) + 1
@@ -2129,6 +2177,7 @@ class SpatialUiProjectionMemo {
             pendingSize = pendingSize,
             rawPendingSessionKeys = java.util.Collections.unmodifiableSet(rawPendingKeys),
             sorted = sorted,
+            positionById = positionById,
             bySession = immutableBySession,
             countBySession = countBySession,
             countByMachine = countByMachine,
@@ -2465,7 +2514,9 @@ private fun collectAttachedUserPhotos(sorted: List<Item>, index: Int, raw: Strin
     if (paths.isEmpty() && !PhotoMessage.hasImageBlock(raw)) {
         return AttachedUserPhotos(0, emptyList(), emptyMap(), emptyList())
     }
-    fun isUserImage(i: Int) = sorted.getOrNull(i)?.let { it.role == "user" && it.kind == "image" } == true
+    fun isUserImage(i: Int) = sorted.getOrNull(i)?.let {
+        it.role == "user" && it.kind == "image" && it.toolUseId == null
+    } == true
     val indices = mutableListOf<Int>()
     var before = index - 1
     while (isUserImage(before)) { indices += before; before-- }
@@ -2483,13 +2534,6 @@ private fun collectAttachedUserPhotos(sorted: List<Item>, index: Int, raw: Strin
     )
 }
 
-private fun isSeqSorted(items: List<Item>): Boolean {
-    for (i in 1 until items.size) {
-        if (items[i].seq < items[i - 1].seq) return false
-    }
-    return true
-}
-
 /**
  * Projects raw wire items + optimistic local bubbles into UI rows while enforcing Super Rule 2:
  * tool calls, thinking, and folded runs collapse into a single summary row by default.
@@ -2504,11 +2548,17 @@ fun projectTranscriptRows(
 
     fun flushTools() {
         if (pendingSteps.isEmpty()) return
-        rows += TranscriptRow.ToolGroupRow(stableId = "tools-${pendingSteps.first().id}", steps = pendingSteps.toList())
+        // A folded replay uses fold:<first item id>. Keep the same disclosure while the live turn settles.
+        val first = pendingSteps.first()
+        val anchor = if (first.record?.kind == "fold") first.id.removePrefix("fold:") else first.id
+        rows += TranscriptRow.ToolGroupRow(stableId = "tools-$anchor", steps = pendingSteps.toList())
         pendingSteps.clear()
     }
 
-    val sorted = if (isSeqSorted(items)) items else items.sortedBy { it.seq }
+    // Keep withdrawn entries for echo reconciliation below, never for rendering, starring or photo grouping.
+    val hidden = WithdrawnMessages.hiddenItemIds(items)
+    val visible = if (hidden.isEmpty()) items else items.filterNot { it.id in hidden }
+    val sorted = withoutFoldedCopies(inTranscriptOrder(visible))
     val attachedPhotosByTextIndex = HashMap<Int, AttachedUserPhotos>()
     val absorbedImageIndices = HashSet<Int>()
     for (index in sorted.indices) {
@@ -2524,29 +2574,16 @@ fun projectTranscriptRows(
 
     for (index in sorted.indices) {
         val item = sorted[index]
+        // A public update without any adjacent work is a reply in its own right. A later action will
+        // fold it into the disclosure, and the star eligibility rule below still excludes narration.
+        val publicUpdate = item.kind == "text" && item.role == "assistant" && item.narration == true &&
+            item.codexHeartbeatQuiet != true && pendingSteps.isEmpty() &&
+            sorted.getOrNull(index + 1).let { it == null || it.kind == "notice" || it.role == "user" && it.kind == "text" }
+        if (!publicUpdate && item.isSpatialWork()) {
+            item.spatialWorkStep()?.let(pendingSteps::add)
+            continue
+        }
         when (item.kind) {
-            "tool_use", "tool_result", "thinking", "fold" -> {
-                val count = item.fold?.let { maxOf(1, it.tools + it.thoughts + it.items) } ?: 1
-                val stepName = item.toolName?.takeIf(String::isNotBlank) ?: item.kind
-                val stepDetail = item.text?.trim()?.take(180).orEmpty()
-                if (item.kind == "fold" && count > 1) {
-                    repeat(count) { idx ->
-                        pendingSteps += ToolStepSummary(
-                            id = "${item.id}-$idx",
-                            name = stepName,
-                            detail = if (idx == 0) stepDetail else "",
-                            isError = item.isError == true,
-                        )
-                    }
-                } else {
-                    pendingSteps += ToolStepSummary(
-                        id = item.id,
-                        name = stepName,
-                        detail = stepDetail,
-                        isError = item.isError == true,
-                    )
-                }
-            }
             "text", "notice", "recap" -> {
                 val isUser = item.role == "user"
                 val raw = item.text.orEmpty()
@@ -2609,6 +2646,7 @@ fun projectTranscriptRows(
                 isUser = true,
                 text = msg.text,
                 optimisticStatus = msg.status,
+                deliveryUnconfirmed = msg.error == "no_receipt",
                 imageCount = msg.photoPaths.size,
             )
         }

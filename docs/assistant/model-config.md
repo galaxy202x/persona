@@ -792,6 +792,15 @@ with no migration of the usage table and nothing new for clients to learn. The f
     it is (no lease, no failure counted), so switched back on, sessions are named as before, and a requested name
     answers 409 `model_switched_off`.
 
+  Translation (`translate`) is a category of its own rather than one of Sorting's operations, and can be switched off
+  the same way. It is the master switch: the background pass over new mail does not start (one under way ends before
+  its next mail), and `/api/v1/translate`, `/translate/message` (streamed or not) and `/translate/mail` answer 409
+  `model_switched_off`. Translations made before are still read: from memory, and the one an Inbox item keeps,
+  whichever model made it. `inbox_translate_enabled` keeps its meaning, the background pass alone, and applies only
+  while translation is on. Apps read `can_disable` and `disabled` from
+  `GET /api/v1/model-config/purposes/translate` to hide their Translate buttons; an app from before shows the 409's
+  sentence.
+
   Sorting one item cannot be switched off: it is what the Inbox is for, and without it a connector's item with no rule
   fallback would wait for a model on every round. Routing cannot either: external updates would wait to be routed and
   never reach the Inbox or the Agents watching them. `disabled: true` on these or any other purpose answers 400;
@@ -1055,7 +1064,7 @@ Advanced per-machine `machines[].launcher_recovery` in `hub.json` configures the
 - A direction lead's pin comes first: a pinned managed launcher that can't run on the computer is refused in its own words, without a substitute.
 - A switched conversation follows the default when it is the main chat, a direction lead without a pin, the background supervisor, a task's or one Switch all models made follow, and its segment has no model of its own. A follow-up of a task with a model or tier of its own does not. While the default itself is what can't run there (not listed, over its limit, or a composite's failing member), a message goes to the default's backup, role fallback or other member, as in a conversation that never switched. When the segment runs another launcher, which the owner may have picked, that one's wait and substitutes come first, and the default takes the message only when there are none (with a `launcher_note`). Either way for that message only.
 - Clearing the pick of such a conversation writes the default as it is set (a composite as the member it runs now, an execution pool as its candidate), never the backup of the moment. When that can't take the conversation right now, its launcher stays.
-- Deleting a managed launcher or a channel (#42076) records its launchers (`launchers.removed`, written with the deletion: name, time, and what could resume the private profile their conversations live in; the newest 200, for a year). With a record the default may take the conversation's messages, without the wait, on the same terms whether the deletion moves a switched conversation or a later message asks (`models/launcher_removed.go`, `defaultFor`). Two limits: while the default is over its limit, one that asks later goes to its backup, but one that was moved stays when the default is a gateway with a private profile, or the message a follow-up that keeps its task's model. And a switched conversation that the deletion did not move (its computer was offline, the default could not take it then, or its launcher has substitutes) is not moved later: each message the owner sends finds its launcher as described here, but what is relayed to the conversation (supervision, notices) can wait or fail until a launcher is picked there.
+- Deleting a managed launcher or a channel (#42076) records its launchers (`launchers.removed`, written with the deletion: name, time, and what could resume the private profile their conversations live in; the newest 200, for a year). With a record the default may take the conversation's messages, without the wait, on the same terms whether the deletion moves a switched conversation or a later message asks (`models/launcher_removed.go`, `defaultFor`). Two limits: while the default is over its limit, one that asks later goes to its backup, but one that was moved stays when the default is a gateway with a private profile, or the message a follow-up that keeps its task's model. And a switched conversation that the deletion did not move (its computer was offline, the default could not take it then, or its launcher has substitutes) is not moved later: each message finds its launcher as described here, also one that is relayed to the conversation (supervision, notices, another conversation's message; `models/relay.go`, `Relay`, #42355). Where the owner's message would be refused, or would hand the conversation over to another agent, a relayed one that is queued waits with the growing gap of any setup problem. The owner is told once until one is delivered there, and so is each conversation that sent one.
   - A conversation that follows the default (here also one with a model of its own or a pin, which the deletion clears, and a follow-up that keeps its task's model) goes to a default of the same engine, or to what stands in for it now, before any substitute. Only a private profile that holds a sign-in keeps it: the computer resumes that on nothing else. A visitor's conversation never goes to the default; it is refused unless a substitute takes it.
   - Any other goes to the substitutes the owner configured for the launcher, and to the default only without any. Its private profile counts as if the launcher were still there: from a gateway on an API key only to another one on a key.
   - When only the private profile is against it, the message is refused and names the conversation's model panel. A pick the owner makes there may leave the profile; out of one that holds a sign-in it asks for a switch, as it does while the gateway is there.
@@ -1087,9 +1096,11 @@ model is chosen and scanned by a name for people; the name a gateway or runtime 
 
 - **One formatter**: `server/internal/modelname` (`Display`, `ContextSize`, `Same`) and its web twin
   `web/src/lib/model-display.ts`, both pinned by `spec/fixtures/model-names/names.json`. A name leaves out where the model
-  runs (a gateway's route `vendor/model`, Bedrock's region and vendor, Vertex's `@date`, a snapshot's date stamp) and its
+  runs (a gateway's route `vendor/model`, Bedrock's region and vendor, Vertex's `@date`, a snapshot's 8-digit `-YYYYMMDD`
+  or valid 6-digit `-YYMMDD` date stamp, each with optional `-N` build counter) and its
   context-window marker (`[1m]`, said as "1M context" on the picker row instead): `seed-ultrafast[1m]` is "Seed
-  Ultrafast", `claude-opus-5-5` "Opus 5.5", `gpt-6.2-sol` "GPT-6.2 Sol". A name a list gives that is not its id stays as
+  Ultrafast", `claude-opus-5-5` "Opus 5.5", `gpt-6.2-sol` "GPT-6.2 Sol". Six-digit stamps require a non-empty model
+  prefix plus valid month (`01`..`12`) and day (`01`..`31`), leaving non-date 6-digit suffixes untouched. A name a list gives that is not its id stays as
   the list wrote it. Requests always carry the raw id; a name never flows back. A model written as a name rather than
   an id (Claude Code's "Set model to `Opus 5.5` and saved as your default for new sessions", a stored "`seed Lite`") is
   read without its Markdown, quotes, terminal styling and that tail (`Clean`), and its lower-case words as a name's

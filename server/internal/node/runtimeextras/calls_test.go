@@ -76,3 +76,43 @@ func TestSendSeenChecksTurn(t *testing.T) {
 		t.Fatalf("sent %+v", sent)
 	}
 }
+
+func TestCancelMetaCloseAndSendNowParams(t *testing.T) {
+	if s, r := CloseCancelMeta(false, false, false, "", ""); s != "session_close" || r != "close" {
+		t.Fatalf("default close = (%q, %q)", s, r)
+	}
+	if s, r := CloseCancelMeta(true, false, false, "", ""); s != "session_close" || r != "force_close" {
+		t.Fatalf("force close = (%q, %q)", s, r)
+	}
+	if s, r := CloseCancelMeta(false, true, true, "", ""); s != "session_close" || r != "idle_retire" {
+		t.Fatalf("idle retire close = (%q, %q)", s, r)
+	}
+	if s, r := CloseCancelMeta(false, true, false, "", ""); s != "session_close" || r != "close" {
+		t.Fatalf("unallowed idle retire close = (%q, %q)", s, r)
+	}
+	if s, r := CloseCancelMeta(false, false, false, "startup_rollback", "unattested\nsession"); s != "startup_rollback" || r != "unattested_session" {
+		t.Fatalf("custom close = (%q, %q)", s, r)
+	}
+
+	legacyClose := RuntimeCloseParams("agy-1", false, false, false, nil, "", "", nil)
+	if legacyClose["source"] != nil || legacyClose["reason"] != nil {
+		t.Fatalf("legacy close params should omit source/reason: %v", legacyClose)
+	}
+	taggedClose := RuntimeCloseParams("agy-1", false, false, false, nil, "", "", nil, "startup_rollback", "unattested_session")
+	if taggedClose["source"] != "startup_rollback" || taggedClose["reason"] != "unattested_session" {
+		t.Fatalf("tagged close params = %v", taggedClose)
+	}
+
+	stopBg, s1, r1 := RuntimeSendNowParams("agy-1", true, "", "")
+	if s1 != "send_now_stop_background" || r1 != "stop_background" || stopBg["source"] != s1 || stopBg["reason"] != r1 || stopBg["stop_background"] != true {
+		t.Fatalf("stop_background send_now = %v (%q, %q)", stopBg, s1, r1)
+	}
+	promote, s2, r2 := RuntimeSendNowParams("agy-1", false, "", "")
+	if s2 != "send_now" || r2 != "promote_queued" || promote["source"] != s2 || promote["reason"] != r2 || promote["stop_background"] != false {
+		t.Fatalf("promote send_now = %v (%q, %q)", promote, s2, r2)
+	}
+	custom, s3, r3 := RuntimeSendNowParams("agy-1", false, "agy_resume_observe", "resume queued")
+	if s3 != "agy_resume_observe" || r3 != "resume_queued" || custom["source"] != s3 || custom["reason"] != r3 {
+		t.Fatalf("custom send_now = %v (%q, %q)", custom, s3, r3)
+	}
+}

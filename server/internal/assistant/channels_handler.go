@@ -37,9 +37,6 @@ func (h handlerHost) TodoReport(ctx context.Context) *TodoReport { return h.s.to
 func (h handlerHost) Reannounce(ctx context.Context, ix proto.Interaction) {
 	h.s.InteractionAnnounced(ctx, InteractionAnnounced{Interaction: ix})
 }
-func (h handlerHost) CloseInteraction(ix proto.Interaction) {
-	h.s.channelInteractionEnded(ix, false)
-}
 func (h handlerHost) AsksCatchUp(ctx context.Context, p map[string]proto.Interaction) {
 	h.s.larkModule().AsksCatchUp(ctx, p)
 }
@@ -59,8 +56,8 @@ func (h handlerHost) ResolutionHow(l i18n.Lang, ix proto.Interaction, r proto.Re
 func (h handlerHost) EndedLark(ix proto.Interaction, how string, inChat bool) {
 	h.s.larkModule().AskEnded(ix, how, inChat)
 }
-func (h handlerHost) EndedChannel(ix proto.Interaction, inChat bool) {
-	h.s.channelInteractionEnded(ix, inChat)
+func (h handlerHost) EndedChannel(ix proto.Interaction, how string, inChat bool) {
+	h.s.channelInteractionEnded(ix, how, inChat)
 }
 func (h handlerHost) AwayChannel(ix proto.Interaction) {
 	channelpace.InteractionAway(context.Background(), channelPorts{h.s}, ix)

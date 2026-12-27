@@ -134,9 +134,9 @@ func TestAgentInterruptOwnedFollowUpRechecksBoundary(t *testing.T) {
 					targetGets++
 					n := targetGets
 					hookMu.Unlock()
-					// Let the initial ownedAgentFollowUp target read authorize the follow-up, then change its boundary
+					// Let the initial OwnFollowUp target read authorize the follow-up, then change its boundary
 					// right before ownedInterruptTarget revalidates it. Keying on target reads avoids coupling to how
-					// many source/origin session reads internalAgentSendSafe or todoPolicyBlocked performs.
+					// many source/origin session reads the outbound gate or todoPolicyBlocked performs.
 					if n != 2 || !mutated.CompareAndSwap(false, true) {
 						return
 					}
@@ -206,8 +206,8 @@ func TestAgentInterruptBoundaryChangeDuringInitialCheckRequiresOwnerCard(t *test
 				if machine != agent.MachineID || sessionID != agent.SessionID || !mutated.CompareAndSwap(false, true) {
 					return
 				}
-				// Change the boundary before the initial ownedAgentFollowUp target read: it must fall back to
-				// owner confirmation instead of bypassing confirmOutbound.
+				// Change the boundary before the initial OwnFollowUp target read: it must fall back to
+				// owner confirmation instead of bypassing the outbound gate.
 				if tc.transfer {
 					if err := s.superviseTodo(ctx, todo.ID, "another-supervisor", nil, 0); err != nil {
 						t.Error(err)

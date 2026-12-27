@@ -144,7 +144,7 @@ func (d *DB) RecentParkWatchHit(ctx context.Context, machine, session string, no
 	err := d.pool.QueryRow(ctx, `SELECT EXISTS(
 		SELECT 1
 		FROM park_watches pw
-		JOIN todos t ON t.id = pw.todo_id
+		JOIN `+todosTable+` t ON t.id = pw.todo_id
 		WHERE t.done_at IS NULL
 		  AND COALESCE(pw.wake_key, '') <> ''
 		  AND `+episodeAt+` IS NOT NULL

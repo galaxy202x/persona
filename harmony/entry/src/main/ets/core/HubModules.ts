@@ -7,6 +7,7 @@ export const HUB_MODULE_PREFIX: string = 'module.';
 export const MAIL_MODULE_FEATURE: string = 'module.mail';
 export const LARK_MODULE_FEATURE: string = 'module.lark';
 export const RECORDING_MODULE_FEATURE: string = 'module.recording';
+export const SCREEN_SHARE_MODULE_FEATURE: string = 'module.screen-share';
 export const HEALTH_MODULE_FEATURE: string = 'module.health';
 export const EXTERNAL_REVIEW_MODULE_FEATURE: string = 'module.external-review';
 export const WEEKLY_REVIEW_MODULE_FEATURE: string = 'module.weekly-review';

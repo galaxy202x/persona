@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -29,12 +30,6 @@ const (
 	relayFailedRefused = supervisequeue.FailureRefused
 )
 
-var (
-	relayBusyCodes         = supervisequeue.RelayBusyCodes
-	relayAdapterSetupCodes = supervisequeue.RelayAdapterSetupCodes
-	relaySetupCodes        = supervisequeue.RelaySetupCodes
-)
-
 func relayFailureOf(err error) relayFailure {
 	code, coded := relayErrCode(err)
 	return relayFailure(supervisequeue.ClassifyRelayFailure(err, code, coded, logicalSwitchingReason, CodeMachineOffline, CodeNodeClosed))
@@ -48,7 +43,7 @@ func sendNotTaken(err error) bool {
 	return supervisequeue.SendNotTaken(err, int(relayFailureOf(err)), code, CodeMachineOffline)
 }
 
-var relayErrCode = supervisequeue.ErrorCode
+var relayErrCode, relayBusyCodes, relaySetupCodes = supervisequeue.ErrorCode, supervisequeue.RelayBusyCodes, supervisequeue.RelaySetupCodes
 
 func viewActionRetryable(lang i18n.Lang, err error) (bool, string) {
 	return undeliveredbg.ViewActionRetryable(lang, err, ErrNoDevice, relayErrCode, logicalSwitchingReason, CodeMachineOffline, time.Now().UTC())
@@ -62,7 +57,6 @@ func roleChangeBusy(err error) bool { return supervisequeue.IsConversationBusy(e
 func refusedForGood(err error) bool {
 	return err != nil && relayFailureOf(err) == relayFailedRefused
 }
-func relayPermanentRPCError(err error) (string, bool) { return supervisequeue.PermanentRPCError(err) }
 
 // approvalResultFrom starts the From of an approval result's relay message (approval_journal.go), which is otherwise a
 const approvalResultFrom = "approval-result-"
@@ -137,7 +131,7 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 	case msg.Tool == "conversation_send" || msg.Tool == "conversation_new":
 		what = "its sender is told"
 		s.handovers.Ended(msg.Handover, code) // a hand-over of the owner's words it carried (relayfold/handover.go)
-		return false, func(ctx context.Context) { s.tellRelayRefused(ctx, machine, to, msg, code) }
+		return false, func(ctx context.Context) { s.tellRelayRefused(ctx, machine, to, msg, prompts.RelayRefused{Code: code}) }
 	case msg.Tool == noticeTool && strings.HasPrefix(msg.From, coordWakeFrom):
 		what = "it leaves the queue; silent coordination wake does not push"
 		return false, nil
@@ -190,8 +184,9 @@ func (s *Service) moveRelay(to string, msg relayMsg) bool {
 
 // reportRelayRefused pushes the owner that conversation to refused a message of kind tool for good (code): it was not
 func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, code string) {
+	on := s.logicalExecutionMachine(ctx, machine, to)
 	s.relays.mu.Lock()
-	due := s.relays.setup.RefusalNoticeDue(to, code) // a conversation that refuses every message is pushed once (#36759)
+	due := s.relays.setup.RefusalNoticeDue(on, to, code, s.relays.clock()) // a conversation that refuses every message is pushed once (#36759)
 	s.relays.mu.Unlock()
 	if !due {
 		s.logf("relay to %s: refused for good again (%s); the owner was already told", short(to), code)
@@ -204,12 +199,12 @@ func (s *Service) reportRelayRefused(ctx context.Context, machine, to, tool, cod
 	if supervisionRefusalCode(code) {
 		args = s.supervisionLauncherArgs(ctx, machine, lang)
 	}
-	s.push(withCard(ctx, cardRelayRefusal), Notification{DeviceID: machine, SessionID: to, Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"), Body: i18n.T(lang, relayRefusedBody(tool, code), args)})
+	s.push(withCard(ctx, cardRelayRefusal), Notification{DeviceID: machine, SessionID: to, Title: i18n.T(lang, "assistant-conversations.relay_delivery_failed"), Body: i18n.T(lang, supervisequeue.RefusedBodyKey(tool, superviseTool, code, supervisionRefusalCode(code)), args)})
 }
 
-// reportRelaySetupHeld notifies the owner once per (conversation, code) that queued messages are held until the
-// setup is fixed, or that one may not have gone in (supervisequeue.InputUnconfirmed).
-func (s *Service) reportRelaySetupHeld(ctx context.Context, machine, to, code string, err error) {
+// reportRelaySetupHeld notifies the owner that messages queued for conversation to, which runs on computer on, are held until
+// the setup there is fixed, or that one may not have gone in (supervisequeue.InputUnconfirmed).
+func (s *Service) reportRelaySetupHeld(ctx context.Context, machine, on, to, code string, err error) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	lang, launcher := s.lang(ctx), supervisequeue.ExtractMissingLauncher(err, code)
@@ -223,7 +218,7 @@ func (s *Service) reportRelaySetupHeld(ctx context.Context, machine, to, code st
 			launcher = strings.TrimSpace(pick.Launcher)
 		}
 	}
-	s.push(withCard(ctx, cardRelayRefusal), supervisequeue.SetupHeldNotice(lang, machine, to, name, code, launcher))
+	s.push(withCard(ctx, cardRelayRefusal), supervisequeue.SetupHeldNotice(lang, machine, to, name, code, launcher, on))
 }
 
 // supervisionUnconfirmedTarget is who hears that a supervision send could not be confirmed. It reuses
@@ -291,7 +286,7 @@ func (s *Service) tellRefusal(machine, id string) {
 	b.st.SetupNotified = next
 	s.saveRelayBestEffortLocked()
 	go func() {
-		s.reportRelaySetupHeld(s.runCtx(), machine, id, safetyrefusal.NoticeCode, nil)
+		s.reportRelaySetupHeld(s.runCtx(), machine, machine, id, safetyrefusal.NoticeCode, nil)
 		s.publish(s.runCtx())
 	}()
 }
@@ -300,15 +295,12 @@ func (s *Service) tellRefusal(machine, id string) {
 func (msg relayMsg) fromPerson() bool {
 	return msg.Quote != nil || msg.Tool == askAnswerTool && safetyrefusal.FromPerson(msg.ApprovalResultMarker, msg.Text)
 }
-func relayRefusedBody(tool, code string) string {
-	return supervisequeue.RefusedBodyKey(tool, superviseTool, code, supervisionRefusalCode(code))
-}
 
 // relayRefusedTool marks the line that tells a conversation its message was refused for good (relayMsg.Tool);
 const relayRefusedTool = "relay_refused"
 
 // tellRelayRefused gives msg's sender one line saying its message to conversation to was not delivered and will not
-func (s *Service) tellRelayRefused(ctx context.Context, machine, to string, msg relayMsg, code string) {
+func (s *Service) tellRelayRefused(ctx context.Context, machine, to string, msg relayMsg, about prompts.RelayRefused) {
 	if msg.From == "" || msg.From == to {
 		return
 	}
@@ -316,9 +308,25 @@ func (s *Service) tellRelayRefused(ctx context.Context, machine, to string, msg 
 	if c, ok := s.session(ctx, machine, to); ok {
 		name = conversationName(c, s.settings(ctx).Main)
 	}
-	text := prompts.RenderRelayRefused(prompts.RelayRefused{Language: answerLanguage(s.hello(ctx).Locale), Tool: msg.Tool, ID: to, Title: name, Code: code, Excerpt: clip(oneLine(msg.Text), 120)})
-	s.relayOrQueue(ctx, msg.From, relayMsg{From: to, FromTitle: "对话「" + name + "」", Tool: relayRefusedTool, Text: text, // i18n-ignore: the queue's label, as the task notices'
+	about.Language, about.Tool, about.ID, about.Title, about.Excerpt = answerLanguage(s.hello(ctx).Locale), msg.Tool, to, name, clip(oneLine(msg.Text), 120)
+	s.relayOrQueue(ctx, msg.From, relayMsg{From: to, FromTitle: "对话「" + name + "」", Tool: relayRefusedTool, State: supervisequeue.NoticeState(about), Text: prompts.RenderRelayRefused(about), // i18n-ignore: the queue's label, as the task notices'
 		At: time.Now().UTC()})
+}
+
+// behindHeld is what conversation from is told of a hold on what waits for conversation to, where it just queued a message.
+func (s *Service) behindHeld(to, from string) string {
+	s.relays.mu.Lock()
+	defer s.relays.mu.Unlock()
+	return s.relays.holdsLocked(&s.relays.st).Behind(to, from, s.relays.clock(), func() { s.saveRelayRowsLocked(to) })
+}
+
+// tellRelayResumed tells the conversations in told that what they sent conversation to goes in again, for their next turn.
+func (s *Service) tellRelayResumed(ctx context.Context, to string, told []string) {
+	for _, from := range told {
+		c, _ := s.session(ctx, s.conversationMachine(ctx, to, ""), to)
+		name := cmp.Or(conversationName(c, s.settings(ctx).Main), short(to))
+		s.keepRelayLater(from, relayMsg{From: to, FromTitle: name, Tool: relayRefusedTool, OnceID: "relay-resumed-" + to, Text: prompts.RenderRelayResumed(prompts.RelayResumed{ID: to, Title: name}), At: time.Now().UTC(), Internal: true})
+	}
 }
 
 // quietNoticeRefused: the conversation refused quiet task msg.From's notice for good, so the push the notice stood

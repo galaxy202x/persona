@@ -7,11 +7,10 @@
     "go": "server/internal/meetingwire/meetings_gen.go",
     "ts": "web/src/lib/meetings-wire.ts",
     "swift": "apple/Packages/PersonaWire/Sources/PersonaWire/MeetingsWire.swift",
-    "arkts": "harmony/entry/src/main/ets/models/MeetingsWire.ets"
+    "arkts": "harmony/entry/src/main/ets/models/MeetingsWire.ets",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/MeetingsWire.kt"
   },
-  "x-guard": [
-    "kotlin"
-  ],
+  "x-guard": [],
   "$defs": {
     "MeetingProviderID": {
       "type": "string",
@@ -524,6 +523,22 @@
         },
         "code": {
           "$ref": "#/$defs/MeetingsErrorCode"
+        },
+        "manual": {
+          "type": "boolean",
+          "description": "True only on a 503 calendar_grant_unavailable refusal when the provider could not register the OAuth redirect automatically: the owner must add redirect_uri to the app's allowed redirect URLs in console_url before opening authorize_url. Absent on every other refusal."
+        },
+        "redirect_uri": {
+          "type": "string",
+          "description": "The OAuth callback URL the owner must register in the provider console when manual is true. Absent otherwise."
+        },
+        "console_url": {
+          "type": "string",
+          "description": "The provider developer-console page where redirect_uri is added when manual is true. Absent when the hub knows no console URL."
+        },
+        "authorize_url": {
+          "type": "string",
+          "description": "The browser OAuth URL the owner opens after registering redirect_uri when manual is true; it carries a one-time OAuth state, and the hub never logs it. Absent otherwise."
         }
       }
     }

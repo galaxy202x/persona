@@ -45,7 +45,7 @@ export function RegionQuickPopover({ controller, effectiveScale }: RegionQuickPo
     regionPopoverRef,
     focusRegion,
   } = navigation;
-  const { assistantName, regionsById, privateResolved } = layout;
+  const { assistantName, shownRegionsById: regionsById, privateResolved } = layout;
   const { navArrangement, navGroupOptions, navPageGroupOf, handlePlaceNavPage } = sidebar;
   const { canWritePlacements, canWritePrivate, canResetRegion, canResetEntry, canResetPrivate } = status;
   const {

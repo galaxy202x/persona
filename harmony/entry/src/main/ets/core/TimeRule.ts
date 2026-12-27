@@ -77,7 +77,8 @@ function getExactFormatter(localeTag: string, timeZone?: string, hour12?: boolea
       hour: 'numeric',
       minute: '2-digit'
     };
-    if (hour12 !== undefined) options.hour12 = hour12;
+    if (hour12 === false) options.hourCycle = 'h23';
+    else if (hour12 === true) options.hour12 = true;
     if (tzKey) options.timeZone = tzKey;
     cached = new Intl.DateTimeFormat(localeTag, options);
     exactFormatterCache.set(cacheKey, cached);
@@ -111,10 +112,13 @@ export const CLOCK_TIME_EXCEPTION_KINDS: readonly TimeRuleClockExceptionKind[] =
   'inbox_processing_chain'
 ];
 
+/** Maximum magnitude of an ECMAScript representable Date timestamp (±8.64e15 ms). */
+const MAX_DATE_MS: number = 8_640_000_000_000_000;
+
 /** Parse ISO-8601 string or epoch milliseconds into finite UTC epoch milliseconds. */
 export function parseTimeMs(value: string | number | undefined | null): number {
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? value : Number.NaN;
+    return Number.isFinite(value) && Math.abs(value) <= MAX_DATE_MS ? value : Number.NaN;
   }
   if (typeof value !== 'string') return Number.NaN;
   const trimmed = value.trim();
@@ -155,6 +159,7 @@ export function calendarDayInZone(isoOrMs: string | number, timeZone?: string): 
   const ms = parseTimeMs(isoOrMs);
   if (!Number.isFinite(ms)) return null;
   const date = new Date(ms);
+  if (!Number.isFinite(date.getTime())) return null;
   try {
     const parts = getDayFormatter(timeZone).formatToParts(date);
     let year = 0;
@@ -324,7 +329,8 @@ export function formatWhenExact(
         else if (parts[i].type === 'minute') minute = parts[i].value;
       }
       if (hour && minute) {
-        return `${day.year}年${day.month}月${day.day}日 ${hour.padStart(2, '0')}:${minute.padStart(2, '0')}`;
+        const hh = hour === '24' ? '00' : hour.padStart(2, '0');
+        return `${day.year}年${day.month}月${day.day}日 ${hh}:${minute.padStart(2, '0')}`;
       }
     } catch {
       // Fallback below uses local time components.
@@ -354,8 +360,10 @@ export function whenAheadForm(
   if (!Number.isFinite(atMs) || !Number.isFinite(nowMs) || atMs <= nowMs) return null;
   const seconds = Math.max(1, Math.round((atMs - nowMs) / 1000));
   if (seconds < 60) return { unit: 'seconds', count: seconds };
-  if (seconds < 3600) return { unit: 'minutes', count: Math.max(1, Math.round(seconds / 60)) };
-  if (seconds < 86400) return { unit: 'hours', count: Math.max(1, Math.round(seconds / 3600)) };
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return { unit: 'minutes', count: Math.max(1, minutes) };
+  const hours = Math.round(seconds / 3600);
+  if (hours < 24) return { unit: 'hours', count: Math.max(1, hours) };
   return { unit: 'days', count: Math.max(1, Math.round(seconds / 86400)) };
 }
 

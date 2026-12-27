@@ -4,6 +4,7 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"go.mau.fi/whatsmeow/proto/waAdv"
 	"go.mau.fi/whatsmeow/types"
@@ -135,5 +136,34 @@ func TestDeviceVaultRoundTripInHubSecrets(t *testing.T) {
 	}
 	if v2.HasPairedDevice(ctx) {
 		t.Fatal("vault should be unpaired after Clear")
+	}
+}
+
+// TestRunFlusherStopsOnCancel drives the debounce loop with a pending timer
+// and cancels it; the loop must return promptly and the deferred cleanup must
+// stop the loop-carried timer. A vault without a secrets store flushes as a
+// no-op, so the test needs no external state.
+func TestRunFlusherStopsOnCancel(t *testing.T) {
+	v := &DeviceVault{notify: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		v.RunFlusher(ctx, time.Hour)
+	}()
+
+	select {
+	case v.notify <- struct{}{}:
+	case <-time.After(time.Second):
+		t.Fatal("notify signal was not accepted")
+	}
+	// Let the loop consume the notification and create the debounce timer.
+	time.Sleep(20 * time.Millisecond)
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RunFlusher did not return promptly after context cancel")
 	}
 }

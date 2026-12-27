@@ -113,6 +113,16 @@ func itemOf(h *inboxHub, source, thread string) *InboxItem {
 	return nil
 }
 
+// cameIn counts the things listed as FYI, the tier the triage model gave them.
+func cameIn(h *inboxHub, things []connector.InboxThing) (in int) {
+	for _, th := range things {
+		if it := itemOf(h, "example", th.Thread); it != nil && it.Tier == TierFYI {
+			in++
+		}
+	}
+	return in
+}
+
 // inboxTriageOf is GET /api/v1/inbox?sources=all: the items and the triage status.
 func inboxTriageOf(t *testing.T, h *inboxHub) ([]any, InboxTriage) {
 	t.Helper()
@@ -228,12 +238,7 @@ func TestInboxTriageRecoversInTheRoundAfterAnOutage(t *testing.T) {
 	// Healthy again: one round, and all seven are in.
 	model.mode.Store("ok")
 	collectAndAdmit(h)
-	in := 0
-	for _, th := range things {
-		if it := itemOf(h, "example", th.Thread); it != nil && it.Tier == TierFYI {
-			in++
-		}
-	}
+	in := cameIn(h, things)
 	_, status := inboxTriageOf(t, h)
 	if in != len(things) || status.State != "ok" || status.Waiting != 0 || len(status.Sources) != 0 {
 		t.Fatalf("the round after the model is healthy: %d of %d in, triage %+v, held %+v", in, len(things), status, ai.Held(client.Config()))
@@ -285,12 +290,7 @@ func TestInboxTriageIsBusyWhileTheModelIs(t *testing.T) {
 	model.mode.Store("ok")
 	admitTimeout = 10 * time.Second
 	collectAndAdmit(h)
-	in := 0
-	for _, th := range things {
-		if itemOf(h, "example", th.Thread) != nil {
-			in++
-		}
-	}
+	in := cameIn(h, things)
 	if _, status := inboxTriageOf(t, h); in != len(things) || status.State != "ok" || status.Waiting != 0 {
 		t.Fatalf("after the request finished: %d of %d in, triage %+v", in, len(things), status)
 	}
@@ -336,12 +336,7 @@ func TestInboxTriageRecoversAfterAPanicOnItsConnection(t *testing.T) {
 
 	before := len(model.asked())
 	collectAndAdmit(h)
-	in := 0
-	for _, th := range things {
-		if it := itemOf(h, "example", th.Thread); it != nil && it.Tier == TierFYI {
-			in++
-		}
-	}
+	in := cameIn(h, things)
 	_, status := inboxTriageOf(t, h)
 	if in != len(things) || status.State != "ok" || status.Waiting != 0 {
 		t.Fatalf("the round after the panic: %d of %d in, %d asked about, triage %+v, held %+v",
@@ -448,13 +443,20 @@ func TestInboxConnectorItemIsNotSilentlyNoise(t *testing.T) {
 	}
 }
 
-// With no model set up, an item without a fallback waits and the status says why.
+// With no model set up, or one too slow to answer, an item without a fallback waits and the status says why.
 func TestInboxTriageUnconfigured(t *testing.T) {
+	timeout := admitTimeout
+	admitTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { admitTimeout = timeout })
+	model, slow := newTriageModel(t, "slow", `{"tier":"fyi","summary":"示例","reason":"示例"}`)
+	model.delay = 300 * time.Millisecond
 	th := genericThing("example-org/example-repo#6", "a", "示例")
-	h, _ := admitHub(t, nil, &inboxConnector{things: []connector.InboxThing{th}})
-	collectAndAdmit(h)
-	if _, status := inboxTriageOf(t, h); status.State != triageUnconfigured || status.Reason != "没有配置分拣模型" || status.Waiting != 1 {
-		t.Fatalf("triage %+v", status)
+	for want, client := range map[[2]string]*ai.Client{{triageUnconfigured, "没有配置分拣模型"}: nil, {triageTimeout, "模型太慢"}: slow} {
+		h, _ := admitHub(t, client, &inboxConnector{things: []connector.InboxThing{th}})
+		collectAndAdmit(h)
+		if _, st := inboxTriageOf(t, h); st.State != want[0] || st.Reason != want[1] || st.Waiting != 1 || itemOf(h, "example", th.Thread) != nil {
+			t.Fatalf("triage %+v, want %v", st, want)
+		}
 	}
 }
 
@@ -502,12 +504,7 @@ func TestInboxAdmitWindow(t *testing.T) {
 	if n := len(model.asked()); n != triageConcurrency {
 		t.Fatalf("%d asked in the window", n)
 	}
-	in := 0
-	for _, th := range things {
-		if itemOf(h, "example", th.Thread) != nil {
-			in++
-		}
-	}
+	in := cameIn(h, things)
 	if _, status := inboxTriageOf(t, h); in != triageConcurrency || status.State != triageBehind || status.Waiting != len(things)-in {
 		t.Fatalf("%d in, triage %+v", in, status)
 	}

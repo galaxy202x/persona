@@ -21,7 +21,7 @@ import { computerSections, groupMachines, holdsPlace, JUST_FINISHED_KEY, type Co
 import { onShownHint } from "../../lib/shown-hints";
 import { useFolded } from "../../lib/use-folded";
 import { nestUnderParents, type StableRowOrder } from "../../lib/side-sessions";
-import { useHeldOrder } from "../../lib/sidebar-engaged";
+import { useHeldOrder } from "../../lib/held-order";
 import { useSidebarTimeSort, useStabilizedTimeOrder } from "../../lib/sidebar-time-sort";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { PHONE, useMedia } from "../../lib/viewport";

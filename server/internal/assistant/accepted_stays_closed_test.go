@@ -136,7 +136,7 @@ func judgedAndTold(t *testing.T, judge string) (*Service, *fakeHub, Todo) {
 func TestAcceptedPlanTaskStaysClosedOnALateDoneTurn(t *testing.T) {
 	s, f, todo := doneAndReviewed(t)
 	accepted := reviewAndWait(t, s, todo.ID, reviewAccepted)
-	if accepted.DoneBy != db.DoneByReview || accepted.PlanID == "" {
+	if accepted.DoneBy != db.DoneByReview || accepted.PlanID == "" || accepted.ItemType != db.ItemTypeTask {
 		t.Fatalf("not a plan task accepted by its review: %+v", accepted)
 	}
 	before, judged, receipted := supervisionOf(s, f, todo.ID), judgeCalls(f), receiptCount(t, s)

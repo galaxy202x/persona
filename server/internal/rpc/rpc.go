@@ -429,7 +429,6 @@ func (p *Peer) finishRequest(id string, req *incomingRequest) {
 		}
 	}
 	p.mu.Unlock()
-	req.cancel()
 }
 
 func (p *Peer) handle(ctx context.Context, m message) {
@@ -441,6 +440,7 @@ func (p *Peer) handle(ctx context.Context, m message) {
 		defer func() { hooks.finish(writeErr) }()
 	}
 	if req != nil {
+		defer req.cancel() // after the reply write: context.AfterFunc users read the end as "answered"
 		defer p.finishRequest(string(m.ID), req)
 	}
 	ctx = p.withCallerEpoch(p.withCallerTrace(ctx, m), m)

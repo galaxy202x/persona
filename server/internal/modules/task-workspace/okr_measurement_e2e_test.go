@@ -695,7 +695,7 @@ func sampleRolloverMeasurementDef() *okrwire.MeasurementDefinition {
 	return &okrwire.MeasurementDefinition{
 		Version:           "rollover-measure-v1",
 		ExpectedCadence:   24 * time.Hour,
-		DeclaredReadScope: []string{"schema/module-classification.txt"},
+		DeclaredReadScope: []string{"inputs/module-classification.json"},
 		Script: okrwire.MeasurementScript{
 			Interpreter:    "/bin/sh",
 			Source:         "#!/bin/sh\nprintf '{\"version\":1,\"payload\":{}}'\n",

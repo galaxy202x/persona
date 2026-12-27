@@ -224,6 +224,21 @@ test('Wave42C Area 2: TimeRule & PhoneDate enforce 2020 meaningful-time floor an
   assert.equal(timeRule.isMeaningfulTime('2026-12-08T12:00:30Z', nowMs), true);
   assert.equal(timeRule.formatWhen('2026-12-08T12:00:30Z', nowMs, 'en', 'UTC'), 'Just now');
 
+  // Out-of-range numeric timestamps past JS Date bounds (±8.64e15 ms) must fail closed without NaN strings or RangeError
+  for (const overflow of [1e16, -1e16, Number.MAX_VALUE]) {
+    assert.equal(Number.isNaN(timeRule.parseTimeMs(overflow)), true, `Expected NaN parseTimeMs for ${String(overflow)}`);
+    assert.equal(timeRule.isMeaningfulTime(overflow, nowMs, true), false);
+    assert.equal(timeRule.isMeaningfulTime(overflow, overflow), false);
+    assert.equal(timeRule.calendarDayInZone(overflow, 'UTC'), null);
+    assert.equal(timeRule.localCalendarDayKey(overflow, 'UTC'), '');
+    assert.equal(timeRule.formatWhenDate(overflow, true, 'zh-Hans', 'UTC'), '');
+    assert.equal(timeRule.formatClockTimeIfMeaningful(overflow, overflow), '');
+    assert.equal(timeRule.formatDayHeading(overflow, overflow, 'en', 'Today', 'UTC'), '');
+    assert.equal(timeRule.formatWhenExact(overflow, 'en', undefined, overflow), '');
+    assert.equal(timeRule.whenForm(overflow, overflow, 'UTC'), null);
+    assert.equal(timeRule.whenAheadForm(overflow, nowMs), null);
+  }
+
   // Three clock-time exceptions documented explicitly (#25807)
   assert.deepEqual(Array.from(timeRule.CLOCK_TIME_EXCEPTION_KINDS), [
     'chat_separator',

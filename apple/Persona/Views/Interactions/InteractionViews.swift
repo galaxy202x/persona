@@ -2162,6 +2162,9 @@ struct ScreenForm: View {
                     CardCode(text: detail, title: d.question.isEmpty ? panelTitle : d.question, box: .well, secondary: true,
                              id: "screen-detail")
                 }
+                if let notice = d.notice {
+                    ScreenNoticeBody(notice: notice)
+                }
             }
             if d.review && d.incomplete {
                 Label("Some questions are unanswered", systemImage: Theme.Icon.error)
@@ -3253,10 +3256,15 @@ struct BUIScreenForm: View {
                 }
                 if let ask = d.commandAsk {
                     ScreenCommandAskBody(ask: ask, agent: model.session(interaction.sessionKey)?.agentLabel ?? "Claude", compact: true)
-                } else if let detail = d.detail {
-                    // A long one folded, as the command is (#6605): Send stays in the panel's view.
-                    CardCode(text: detail, title: d.question.isEmpty ? (d.header ?? "") : d.question,
-                             lines: CommandAsk.compactFoldedLines, secondary: true, id: "screen-detail")
+                } else {
+                    if let detail = d.detail {
+                        // A long one folded, as the command is (#6605): Send stays in the panel's view.
+                        CardCode(text: detail, title: d.question.isEmpty ? (d.header ?? "") : d.question,
+                                 lines: CommandAsk.compactFoldedLines, secondary: true, id: "screen-detail")
+                    }
+                    if let notice = d.notice {
+                        ScreenNoticeBody(notice: notice, compact: true)
+                    }
                 }
             }
     }

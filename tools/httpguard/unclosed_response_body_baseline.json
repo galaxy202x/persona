@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of *http.Response bodies returned by net/http.Get/Head/Post/PostForm or (*http.Client).Do that are not closed in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Close every body with defer resp.Body.Close() after the transport error, or transfer ownership to a closing helper. Entries here are extensions deliberately left untouched (avoided directories or open-PR collisions).",
+  "files": {}
+}

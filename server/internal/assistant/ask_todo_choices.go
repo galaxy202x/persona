@@ -65,24 +65,8 @@ func (s *Service) addExpiredQuestionAsks(ctx context.Context, ids map[string]boo
 			continue
 		}
 		questions := s.askTodoQuestions(ctx, a)
-		ask := todoAsk{TodoDecisionAsk: assistantwire.TodoDecisionAsk{Outcome: outcomeDecide, Verdict: strings.Join(a.Questions, " / "),
-			Question: a.Questions[0], AskedAt: a.AskedAt, WhyOwner: a.WhyOwner()}, Questions: questions,
+		ask := todoAsk{TodoDecisionAsk: a.Decision(questions), Questions: questions, SourceCheck: a.SourceCheck(t.ReopenedAt),
 			AskConversation: string(a.SessionID)} // homes it in the asking conversation's Needs-you tray (#1617)
-		ask.Deadline, ask.Default = askround.ExpiredQuestionDeadline(a)
-		// Legacy rows mark their first option as recommended. Only use that contract for a real recommendation;
-		// the questions above always retain the original order and choices without inventing one.
-		if len(questions) == 1 && !questions[0].MultiSelect {
-			q := questions[0]
-			if i := slices.IndexFunc(q.Options, func(o proto.QuestionOption) bool { return o.Label == q.Recommend }); i >= 0 {
-				ask.Recommend = q.Recommend
-				ask.Options = append(ask.Options, DecisionOption{Label: q.Options[i].Label, LeadsTo: q.Options[i].Description})
-				for j, o := range q.Options {
-					if j != i {
-						ask.Options = append(ask.Options, DecisionOption{Label: o.Label, LeadsTo: o.Description})
-					}
-				}
-			}
-		}
 		out[string(a.TodoID)] = ask
 	}
 }

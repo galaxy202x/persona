@@ -138,6 +138,12 @@ data class AgentWorkspace(
      * Orca's, which keep no time, alike. Null from an older hub or for an unpinned workspace.
      */
     @SerialName("pin_order") val pinOrder: Int? = null,
+    /** Host project hierarchy. Both orders start at one. The group name includes its ancestors. */
+    @SerialName("project_group_id") val projectGroupId: String? = null,
+    @SerialName("project_group_name") val projectGroupName: String? = null,
+    @SerialName("project_group_order") val projectGroupOrder: Int? = null,
+    @SerialName("project_order") val projectOrder: Int? = null,
+    @SerialName("hidden_by_directory") val hiddenByDirectory: Boolean = false,
 )
 
 /**

@@ -28,7 +28,7 @@ func (d ReturnDecision) Rewind() bool { return d.rewind }
 // original full identity still matches. Boundary comparisons use the injected now.
 func NaturalExpiry(askedModel, currentModel, from string, holdExpired bool, at, now time.Time, sticky time.Duration) bool {
 	sameRequest := askedModel == from && currentModel == from
-	return sameRequest && (holdExpired || !at.IsZero() && now.Sub(at) >= sticky)
+	return sameRequest && (holdExpired || (!at.IsZero() && (now.Sub(at) >= sticky || now.Before(at))))
 }
 
 // ConfirmedReturn reports whether the marker itself already proves the configured model is back: it is marked

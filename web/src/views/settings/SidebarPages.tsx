@@ -5,9 +5,9 @@
 // extensions' groups come in by themselves; removing one gives its pages back to Pages.
 import { useState } from "react";
 import { t } from "../../i18n";
-import { arrangeSections, EXTENSION_CAP, getSidebarPrefs, ordered, pageGroups, placePage, removePageGroup, setPageGroup, setPageShown, useSidebarPrefs, chosen } from "../../lib/sidebar-pages";
+import { arrangeSections, EXTENSION_CAP, getSidebarPrefs, ordered, pageGroups, placePage, projectLegacyHealthPrefs, removePageGroup, setPageGroup, setPageShown, useSidebarPrefs, chosen } from "../../lib/sidebar-pages";
 import { addPageGroup, inList, movePageGroup, renamePageGroup, restoreSidebarPrefs, setPageOrder } from "../../lib/sidebar-page-more";
-import { useStartPageSynced } from "../../lib/start-page";
+import { useStartPageSynced } from "../../lib/start-page-choice";
 import { Button, cx, IconButton, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { useNavPages } from "../SidebarParts";
@@ -39,14 +39,15 @@ function NameField({ initial, label, onDone, onCancel }: { initial: string; labe
 export function SidebarPagesGroup() {
   const { all } = useNavPages();
   const prefs = useSidebarPrefs();
+  const effectivePrefs = projectLegacyHealthPrefs(all.map((p) => p.k), prefs);
   const synced = useStartPageSynced() !== false;
-  const keys = ordered(all.map((p) => p.k), prefs.order);
+  const keys = ordered(all.map((p) => p.k), effectivePrefs.order);
   const byKey = new Map(all.map((p) => [p.k, p]));
-  const listed = inList(keys.map((k) => byKey.get(k)!), prefs);
-  const groups = pageGroups(all, prefs);
+  const listed = inList(keys.map((k) => byKey.get(k)!), effectivePrefs);
+  const groups = pageGroups(all, effectivePrefs);
   const ids = groups.map((g) => g.id);
   // every page in its group, put away or not, in the order of the list
-  const { sections } = arrangeSections(all.map((p) => ({ ...p })), { ...prefs, hidden: [], shown: keys });
+  const { sections } = arrangeSections(all.map((p) => ({ ...p })), { ...effectivePrefs, hidden: [], shown: keys });
   const groupOf = new Map(sections.flatMap((s) => s.pages.map((p) => [p.k, s.id] as const)));
   const name = (id: string) => groups.find((g) => g.id === id)?.title ?? t("sidebar.pages");
   const [dragging, setDragging] = useState<string | null>(null);

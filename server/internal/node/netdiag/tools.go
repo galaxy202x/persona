@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -84,11 +85,19 @@ func newToolProber() *toolProber {
 func (t *toolProber) list(ctx context.Context) []proto.DiagnosedTool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.got != nil && t.now().Sub(t.at) < toolsFresh {
-		return t.got
+	if t.got != nil {
+		if elapsed := t.now().Sub(t.at); elapsed >= 0 && elapsed < toolsFresh {
+			return slices.Clone(t.got)
+		}
 	}
-	t.got, t.at = t.probe(ctx), t.now()
-	return t.got
+	if ctx.Err() != nil {
+		return []proto.DiagnosedTool{}
+	}
+	got := t.probe(ctx)
+	if ctx.Err() == nil {
+		t.got, t.at = got, t.now()
+	}
+	return slices.Clone(got)
 }
 
 func (t *toolProber) probe(ctx context.Context) []proto.DiagnosedTool {

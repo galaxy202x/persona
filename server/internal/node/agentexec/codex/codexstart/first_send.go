@@ -19,8 +19,9 @@ func SetFirstSendWaitForTest(t interface{ Cleanup(func()) }, d time.Duration) {
 
 // firstSendAnswerBy is when, counted from the beginning of a start, its first message is refused rather than waited for:
 // before whoever has the least patience (the hub, for somebody's own new session) gives the start up and can no longer
-// tell whether it ran. The node is not told how long the caller waits, and the caller's clock runs a little ahead.
-const firstSendAnswerBy = (nodeproto.DirectStartSeconds - 20) * time.Second
+// tell whether it ran. The node is not told how long the caller waits, whose clock runs ahead by what it did before it
+// asked, and a refused start still closes what it opened.
+const firstSendAnswerBy = (nodeproto.DirectStartSeconds - 45) * time.Second
 
 // SendFirst sends a new thread its first message, of a start that began at began. It is tried again while there is nobody
 // to take it, so that nothing was sent; any other answer, whatever it says, ends it.

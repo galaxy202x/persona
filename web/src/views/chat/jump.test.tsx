@@ -4,7 +4,7 @@
 // The exchange is made up (a Bash run in the background, its notice in a later exchange).
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
 });
@@ -15,6 +15,9 @@ import { ChatContext } from "./chat-context";
 import { openToCall } from "./jump";
 import { seekCall } from "./jump-to-call";
 import { SegmentView } from "./SegmentView";
+import { preloadWorkDetails } from "./WorkGroup";
+
+beforeAll(() => preloadWorkDetails());
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

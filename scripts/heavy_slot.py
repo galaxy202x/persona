@@ -11,13 +11,23 @@ wait, one when it gets a slot and one when it gives up. status lists every kind'
   PERSONA_HEAVY_SLOTS=0           off: run execs the command, so it runs exactly as without the helper
   PERSONA_HEAVY_SLOTS_<KIND>=<n>  that kind's slot count (0: no limit for that kind); the default comes from the
                                   core count (CORES_PER_SLOT: 14 cores give xcode 2, gradle 2, go 3, web 3)
+  PERSONA_HEAVY_SLOTS_TOTAL=<n>   the slots of all kinds together (default 0: no limit across kinds)
   PERSONA_HEAVY_SLOT_TIMEOUT=<s>  the longest wait in seconds (default 2700, 45 minutes)
   PERSONA_HEAVY_SLOT_DIR=<dir>    the lock files' directory (default ~/Library/Caches/persona/slots on macOS, else
                                   $XDG_CACHE_HOME/persona/slots or ~/.cache/persona/slots)
 
+<dir>/config.json, when it exists, holds this machine's own defaults, for callers whose PERSONA_* variables were
+stripped; a variable that is set wins. Every field is optional, a whole number, 0 for no limit:
+
+  {"total": 4, "go": 2, "web": 2, "gradle": 1, "xcode": 1, "go_partitions_max": 6}
+
+go_partitions_max reaches a command in a go slot as PERSONA_GO_TEST_PARTITIONS_MAX (scripts/test/go_partitions.py).
+
 A call inside a held slot never waits (PERSONA_HEAVY_SLOT_HELD names the held kinds and their holders' pids): of the
 same kind it runs at once, the outer slot covers it; of another kind it takes a free slot of that kind if there is one
-and runs anyway if not. No process holds one slot while it waits for another, so slots cannot deadlock.
+and runs anyway if not. It never counts against the total: the outer call does. A call that needs both a slot of its
+kind and one of the total takes both or neither, so no process holds one slot while it waits for another and slots
+cannot deadlock.
 
 The child is in the helper's process group and gets the helper's signal dispositions. TERM, HUP, INT, QUIT, USR1 and
 USR2 sent to the helper are passed on to the child, except a signal the caller had ignored (it stays ignored, as it
@@ -53,6 +63,9 @@ ARTICLE = {"xcode": "an", "gradle": "a", "go": "a", "web": "a"}
 DEFAULT_TIMEOUT = 45 * 60
 POLL_SECONDS = 0.25
 HELD = "PERSONA_HEAVY_SLOT_HELD"
+PARTITIONS_MAX = "PERSONA_GO_TEST_PARTITIONS_MAX"
+TOTAL = "total"
+CONFIG_FIELDS = (TOTAL, *CORES_PER_SLOT, "go_partitions_max")
 FORWARDED = ("SIGTERM", "SIGHUP", "SIGINT", "SIGQUIT", "SIGUSR1", "SIGUSR2")
 # Signals whose default action dumps core: the helper exits with 128 + n for them instead of raising one on itself.
 CORE_SIGNALS = ("SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGFPE", "SIGBUS", "SIGSEGV", "SIGSYS", "SIGXCPU",
@@ -100,11 +113,32 @@ def enabled(env):
     raise SettingError(f"PERSONA_HEAVY_SLOTS must be 0 (off) or 1 (on), not {raw!r}")
 
 
-def slot_count(kind, env):
+def host_config(directory):
+    """This machine's settings in <directory>/config.json; none without the file. Unknown fields are left alone: the
+    worktrees sharing the file may hold different versions of this script."""
+    path = os.path.join(directory, "config.json")
+    try:
+        with open(path, encoding="utf-8") as source:
+            config = json.load(source)
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except (OSError, ValueError) as error:
+        raise SettingError(f"cannot read {path}: {error}")
+    if not isinstance(config, dict):
+        raise SettingError(f"{path} must hold a JSON object")
+    for field in CONFIG_FIELDS:
+        value = config.get(field, 0)
+        if type(value) is not int or value < 0:  # not isinstance: true is an int to Python
+            raise SettingError(f"{path}: {field} must be a whole number (0: no limit), not {json.dumps(value)}")
+    return config
+
+
+def slot_count(kind, env, config):
+    """How many slots a kind, or TOTAL, has: its variable, else the machine's config, else the default."""
     name = f"PERSONA_HEAVY_SLOTS_{kind.upper()}"
     raw = env.get(name, "").strip()
     if not raw:
-        return default_count(kind)
+        return config.get(kind, 0 if kind == TOTAL else default_count(kind))
     if not raw.isdigit():
         raise SettingError(f"{name} must be a whole number of slots (0: no limit), not {raw!r}")
     return int(raw)
@@ -174,31 +208,44 @@ def try_lock(fd):
     return True
 
 
-def acquire(directory, kind, count, timeout):
-    """(descriptor, seconds waited) of a slot of the kind, or (None, seconds waited) when none came free in time."""
-    fds = [os.open(slot_path(directory, kind, index), os.O_RDWR | os.O_CREAT, 0o600) for index in range(count)]
+def acquire(directory, kind, limits, timeout):
+    """(descriptors, seconds waited, None) with one slot of every limit ({name: slot count}) held, or (None, seconds
+    waited, the name of the limit that was full) when they did not all come free in time."""
+    slots = {name: [] for name in limits}
+    held = []
     start = time.monotonic()
     announced = False
     try:
+        for name, count in limits.items():
+            for index in range(count):
+                slots[name].append(os.open(slot_path(directory, name, index), os.O_RDWR | os.O_CREAT, 0o600))
         while True:
-            for fd in fds:
-                if try_lock(fd):
-                    for other in fds:
-                        if other != fd:
-                            os.close(other)
-                    fds = []
-                    return fd, (time.monotonic() - start if announced else 0.0)
+            taken, full = [], None
+            for name, fds in slots.items():
+                fd = next((fd for fd in fds if try_lock(fd)), None)
+                if fd is None:
+                    full = name
+                    break
+                taken.append(fd)
+            if full is None:
+                held = taken
+                return held, (time.monotonic() - start if announced else 0.0), None
+            for fd in taken:  # all or nothing: waiting with one slot held could deadlock
+                fcntl.flock(fd, fcntl.LOCK_UN)
             left = start + timeout - time.monotonic()
             if left <= 0:
-                return None, time.monotonic() - start
+                return None, time.monotonic() - start, full
             if not announced:
-                note(f"waiting for {ARTICLE[kind]} {kind} slot ({count} busy, up to {duration(timeout)})")
+                # check-fast.sh matches this line (SLOT_WAITING), whichever limit is full.
+                note(f"waiting for {ARTICLE[kind]} {kind} slot ({limits[full]} busy, up to {duration(timeout)})")
                 announced = True
             # Jitter keeps waiters that started together from polling in step.
             time.sleep(min(left, POLL_SECONDS * random.uniform(0.8, 1.2)))
     finally:
-        for fd in fds:
-            os.close(fd)
+        for fds in slots.values():
+            for fd in fds:
+                if fd not in held:
+                    os.close(fd)
 
 
 def record_holder(fd, kind, command):
@@ -282,8 +329,8 @@ def die_like(signum):
     return 128 + signum
 
 
-def supervise(command, env, fd):
-    """Run the command as a child while this process holds the slot descriptor; return the child's exit status."""
+def supervise(command, env, fds):
+    """Run the command as a child while this process holds the slot descriptors; return the child's exit status."""
     state = {"child": None, "pending": []}
 
     def forward(signum, _frame):
@@ -310,7 +357,7 @@ def supervise(command, env, fd):
         signal.signal(number, forward)
     try:
         try:
-            # close_fds (the default) keeps the slot descriptor out of the child; restore_signals (the default) gives
+            # close_fds (the default) keeps the slot descriptors out of the child; restore_signals (the default) gives
             # it the SIGPIPE and SIGXFSZ actions Python changed for itself.
             child = subprocess.Popen(command, env=env)
         except FileNotFoundError:
@@ -327,7 +374,8 @@ def supervise(command, env, fd):
                 pass
         returncode = child.wait()
     finally:
-        os.close(fd)  # gives the slot back
+        for fd in fds:
+            os.close(fd)  # gives the slot back
         for number, handler in previous.items():
             signal.signal(number, handler)
     if returncode < 0:
@@ -339,36 +387,43 @@ def run(kind, command, env=None):
     env = dict(os.environ if env is None else env)
     if not enabled(env):
         return exec_command(command)
-    count = slot_count(kind, env)
+    directory = slot_dir(env)
+    config = host_config(directory)
+    held = held_kinds(env)
+    # The kind first: a call its own kind holds up then never touches the total, which every kind waits on.
+    counts = {kind: slot_count(kind, env, config), TOTAL: 0 if held else slot_count(TOTAL, env, config)}
+    limits = {name: count for name, count in counts.items() if count}
     timeout = wait_timeout(env)
-    if count == 0:
+    if not limits:
         return exec_command(command)
     if fcntl is None:
         note("this platform has no fcntl (Windows): running without a slot")
         return spawn_unsupervised(command)
-    held = held_kinds(env)
     if kind in held:
         return exec_command(command)  # the caller's slot of this kind covers it
-    directory = slot_dir(env)
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        fd, waited = acquire(directory, kind, count, 0 if held else timeout)
+        fds, waited, full = acquire(directory, kind, limits, 0 if held else timeout)
     except OSError as error:
         note(f"cannot use the slot directory {directory} ({error.strerror}): running without a slot")
         return exec_command(command)
-    if fd is None:
+    if fds is None:
         if held:
             outer = ", ".join(f"{name} (pid {pid})" for name, pid in sorted(held.items()))
             note(f"no free {kind} slot: running anyway inside the {outer} slot it was called from "
                  "(a nested call never waits)")
             return exec_command(command)
-        note(f"timed out after {duration(waited)} waiting for {ARTICLE[kind]} {kind} slot ({count} busy); "
+        busy = f"{limits[full]} busy" + (" across all kinds" if full == TOTAL else "")
+        note(f"timed out after {duration(waited)} waiting for {ARTICLE[kind]} {kind} slot ({busy}); "
              f"did not run {command[0]} (PERSONA_HEAVY_SLOT_TIMEOUT sets the wait)")
         return EXIT_TIMEOUT
     if waited:
         note(f"got {ARTICLE[kind]} {kind} slot after {duration(waited)}")
-    record_holder(fd, kind, command)
-    return supervise(command, with_held(env, kind), fd)
+    for fd in fds:
+        record_holder(fd, kind, command)
+    if kind == "go" and config.get("go_partitions_max") and not env.get(PARTITIONS_MAX, "").strip():
+        env[PARTITIONS_MAX] = str(config["go_partitions_max"])
+    return supervise(command, with_held(env, kind), fds)
 
 
 def status(env=None):
@@ -380,11 +435,13 @@ def status(env=None):
         print("heavy build slots need fcntl, which this platform (Windows) does not have")
         return 0
     directory = slot_dir(env)
+    config = host_config(directory)
     print(f"slots in {directory} ({cores()} cores)")
-    for kind in CORES_PER_SLOT:
-        count = slot_count(kind, env)
+    for kind in (TOTAL, *CORES_PER_SLOT):
+        count = slot_count(kind, env, config)
         if count == 0:
-            print(f"{kind}: no limit (PERSONA_HEAVY_SLOTS_{kind.upper()}=0)")
+            if kind != TOTAL:
+                print(f"{kind}: no limit (its slot count is 0)")
             continue
         holders = []
         for index in range(count):

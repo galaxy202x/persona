@@ -2,6 +2,8 @@ package capturelive
 
 import (
 	"context"
+	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -23,10 +25,10 @@ func (r *recordingFinalRunner) RunAt(_ context.Context, _ string, fromSamples in
 // and merges against the persisted hub_segments reference rather than an
 // in-memory live projection.
 func TestFinalReplayFromPersistentPCMAndHubSegments(t *testing.T) {
-	loader := func(context.Context, string) ([]livealgo.TranscriptSegment, error) {
+	loader := func(context.Context, string) ([]livealgo.TranscriptSegment, livealgo.TranscriptTiming, error) {
 		return []livealgo.TranscriptSegment{
 			{Start: 2.2, End: 2.8, Text: "hub ref", Source: "hub"},
-		}, nil
+		}, livealgo.TranscriptExact, nil
 	}
 	s, audio, _ := newTestService(t, WithHubSegments(loader))
 	audio.data["rec-final"] = map[int64][]byte{
@@ -103,7 +105,7 @@ func TestIngestPhoneAudioBroadcastsLineAndInterim(t *testing.T) {
 		}
 	})
 	defer unsub()
-	s.IngestPhoneAudio(context.Background(), "rec-phone", make([]byte, 3200))
+	s.IngestPhoneAudio(context.Background(), "rec-phone", 0, make([]byte, 3200))
 	deadline := time.After(5 * time.Second)
 	sawLine, sawInterim := false, false
 	for !sawLine || !sawInterim {
@@ -132,3 +134,109 @@ func TestIngestPhoneAudioBroadcastsLineAndInterim(t *testing.T) {
 
 func floatPtr2(v float64) *float64 { return &v }
 func strPtr2(v string) *string     { return &v }
+
+// spanAudio is an audio store holding one span of silence of the given samples.
+type spanAudio struct {
+	AudioStore
+	samples int64
+}
+
+func (a spanAudio) State(context.Context, string) (audioState, error) {
+	return audioState{spans: [][2]int64{{0, a.samples}}, confirmedTo: a.samples}, nil
+}
+
+func (a spanAudio) ReadRange(_ context.Context, _ string, from, maxBytes int64) (audioRange, error) {
+	next := min(a.samples, from+maxBytes/2)
+	return audioRange{pcm: make([]byte, 2*(next-from)), from: from, next: next}, nil
+}
+
+// progressRunner keeps a pass's progress and fails the run at sample failAt, once.
+type progressRunner struct {
+	windows []livealgo.FinalWindow
+	done    int64
+	froms   []int64
+	failAt  int64
+	left    time.Duration // until the pass's limit, at its first run
+}
+
+var errRun = errors.New("run failed")
+
+func (r *progressRunner) RunAt(ctx context.Context, _ string, from int64, pcm []byte) ([]livealgo.FinalWindow, error) {
+	if len(r.froms) == 0 {
+		limit, _ := ctx.Deadline()
+		r.left = time.Until(limit)
+	}
+	r.froms = append(r.froms, from)
+	if from == r.failAt {
+		r.failAt = -1
+		return nil, errRun
+	}
+	to := from + int64(len(pcm)/2)
+	return []livealgo.FinalWindow{{From: float64(from) / audioRate, To: float64(to) / audioRate}}, nil
+}
+
+func (r *progressRunner) FinalProgress(context.Context, string) ([]livealgo.FinalWindow, int64, error) {
+	return slices.Clone(r.windows), r.done, nil
+}
+
+func (r *progressRunner) SaveFinalProgress(_ context.Context, _ string, windows []livealgo.FinalWindow, done int64) error {
+	r.windows, r.done = slices.Clone(windows), done
+	return nil
+}
+
+// TestFinalPassLimitGrowsWithTheAudio: a replay at four times real time needs
+// 22.5 minutes for 90 minutes of audio, far past the fixed five it once had.
+func TestFinalPassLimitGrowsWithTheAudio(t *testing.T) {
+	const samples = 90 * 60 * audioRate
+	s, _, _ := newTestService(t, WithAudioStore(spanAudio{samples: samples}))
+	runner := &progressRunner{failAt: samples / 2 / (1 << 19) * (1 << 19)}
+	if _, err := s.RunFinalPass(context.Background(), "long", runner); !errors.Is(err, errRun) {
+		t.Fatalf("err = %v, want the run's", err)
+	}
+	if runner.left < 90*time.Minute || runner.left > 95*time.Minute {
+		t.Fatalf("limit = %v, want the audio's length and five minutes", runner.left)
+	}
+	failed := runner.froms[len(runner.froms)-1]
+	runner.froms = nil
+	res, err := s.RunFinalPass(context.Background(), "long", runner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runner.froms[0] != failed {
+		t.Fatalf("second try started at %d, want %d", runner.froms[0], failed)
+	}
+	if runner.left > 51*time.Minute {
+		t.Fatalf("second limit = %v, want only what the audio left needs", runner.left)
+	}
+	end := 0.0
+	for i, w := range res.Windows {
+		if w.From != end {
+			t.Fatalf("window %d starts at %v, want %v", i, w.From, end)
+		}
+		end = w.To
+	}
+	if end != 90*60 {
+		t.Fatalf("windows end at %v, want the whole recording", end)
+	}
+}
+
+// Live sentences the pass keeps come from the stored transcript. When it cannot be read the pass has no result: one
+// without them would be stored in their place. Sentences only this process has say nothing of their times.
+func TestFinalPassLiveTextUnreadOrOnlyInMemory(t *testing.T) {
+	unread := errors.New("the store is away")
+	for name, loadErr := range map[string]error{"unread": unread, "only in memory": nil} {
+		s, _, _ := newTestService(t, WithHubSegments(func(context.Context, string) ([]livealgo.TranscriptSegment, livealgo.TranscriptTiming, error) {
+			return nil, "", loadErr
+		}))
+		s.recMu.Lock()
+		s.getLocked("rec-final", true, time.Now().UTC()).live = []liveSegment{{Start: 0.2, End: 0.8, Text: "in-memory live"}}
+		s.recMu.Unlock()
+		res, err := s.RunFinalPass(t.Context(), "rec-final", &recordingFinalRunner{})
+		if !errors.Is(err, loadErr) || (res == nil) != (loadErr != nil) {
+			t.Fatalf("%s: %+v, %v", name, res, err)
+		}
+		if res != nil && (len(res.Segments) != 1 || res.Timing != livealgo.TranscriptSpread) {
+			t.Fatalf("%s: %+v, want the sentence with estimated times", name, res)
+		}
+	}
+}

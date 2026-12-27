@@ -65,7 +65,7 @@ func (s *Service) estimateNewPlanTask(ctx context.Context, conversation string, 
 	evidence := TaskEstimateEvidence{Minutes: defaultTaskEstimateMinutes, Cohort: estimateUnavailable}
 	t.EstimateEvidence = &evidence
 	store := s.taskEstimateDB()
-	if store == nil || s.selfPolicy(ctx, conversation).NoKBWrite {
+	if store == nil || s.selfPolicy(ctx, conversation).DeniesKBWrite() {
 		return
 	}
 	cohort := s.taskEstimateCohort(*t)
@@ -138,7 +138,7 @@ func chooseTaskEstimate(cohort db.TaskEstimateCohort, samples []db.TaskEstimateS
 // event reached the brief store. There is no reconstruction for legacy rounds.
 func (s *Service) estimateDispatch(ctx context.Context, p *TaskPlan, t *PlanTask, todo, brief, round string, at time.Time) {
 	store := s.taskEstimateDB()
-	if store == nil || s.selfPolicy(ctx, p.Conversation).NoKBWrite {
+	if store == nil || s.selfPolicy(ctx, p.Conversation).DeniesKBWrite() {
 		return
 	}
 	if err := store.CreateTaskEstimateRound(ctx, db.TaskEstimateRound{

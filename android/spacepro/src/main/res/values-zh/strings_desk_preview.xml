@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_desk_current">当前焦点</string>
+    <string name="spacepro_desk_current_description">当前焦点，%1$s</string>
+    <string name="spacepro_desk_after">应用后</string>
+    <string name="spacepro_desk_focus_effect">打开助手，收起侧栏并关闭附属窗口。</string>
+    <string name="spacepro_desk_no_sidebar">侧栏已收起</string>
+    <string name="spacepro_desk_remote">远程桌面</string>
+    <string name="spacepro_desk_no_agent">在线电脑上有可用的 Agent 会话时，才能打开独立窗口。</string>
+    <string name="spacepro_desk_no_screen">需要有电脑在线才能打开远程桌面。</string>
+    <string name="spacepro_desk_no_companions">需要有电脑在线才能打开 Agent 窗口和远程桌面。</string>
+    <plurals name="spacepro_desk_agent_windows">
+        <item quantity="other">%1$d 个 Agent 窗口</item>
+    </plurals>
+</resources>

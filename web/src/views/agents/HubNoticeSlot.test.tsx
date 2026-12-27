@@ -14,6 +14,7 @@ vi.mock("../../lib/hub-update", async (original) => ({
   hubUpdate: hub.read,
   startHubUpdate: hub.start,
 }));
+vi.mock("../../lib/update-pauses", () => ({ pausedByLatest: async () => [] })); // nothing pauses (HubNoticeView.pauses.test.tsx)
 vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
   onHubEvent: () => () => {},
@@ -72,6 +73,7 @@ describe("the sidebar hub notice slot", () => {
     const update = host.querySelector<HTMLButtonElement>('[data-testid="hub-notice-update"]');
     expect(update).not.toBeNull();
     await act(async () => update!.click());
+    await act(() => vi.dynamicImportSettled());
     expect(hub.start).toHaveBeenCalledWith(false);
     expect(host.querySelector('[data-testid="hub-notice"]')?.getAttribute("data-kind")).toBe("updating");
   });

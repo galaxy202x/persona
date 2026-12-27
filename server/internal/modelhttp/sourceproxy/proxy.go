@@ -249,7 +249,8 @@ func (p *Proxy) AcquireWithProxyEnv(upstream string, source modelhttp.Source, pr
 			closeTrs = append(closeTrs, tr)
 		}
 	}
-	rt := p.roundTripperLocked(key.proxyKey, resolved)
+	rt, evictedTrs := p.roundTripperLocked(key.proxyKey, resolved)
+	closeTrs = append(closeTrs, evictedTrs...)
 	l := p.newLease(key, token, u, safe, rt, now)
 	p.byKey[key] = l
 	p.byToken[token] = l
@@ -288,6 +289,9 @@ func (p *Proxy) RebindSession(scope, sessionID string) bool {
 	updated := cur
 	updated.Session = sessionID
 	updated = updated.Safe()
+	if updated.Session == "" {
+		return false
+	}
 	newKey := l.key
 	newKey.source = updated
 	if p.byKey[l.key] == l {
@@ -379,12 +383,25 @@ func (p *Proxy) leaseURL(token string) string {
 	return "http://" + p.addr + prefixPath + token
 }
 
-func (p *Proxy) roundTripperLocked(proxyKey string, resolved resolvedProxy) http.RoundTripper {
+func (p *Proxy) roundTripperLocked(proxyKey string, resolved resolvedProxy) (http.RoundTripper, []*http.Transport) {
 	if p.transport != nil {
-		return p.transport
+		return p.transport, nil
 	}
 	if tr, ok := p.transports[proxyKey]; ok && tr != nil {
-		return tr
+		return tr, nil
+	}
+	var evicted []*http.Transport
+	if len(p.transports) >= maxCachedTransports {
+		for k, tr := range p.transports {
+			if p.transportRefs[k] <= 0 {
+				delete(p.transports, k)
+				delete(p.transportRefs, k)
+				evicted = append(evicted, tr)
+				if len(p.transports) < maxCachedTransports {
+					break
+				}
+			}
+		}
 	}
 	var tr *http.Transport
 	if base, ok := http.DefaultTransport.(*http.Transport); ok {
@@ -394,7 +411,7 @@ func (p *Proxy) roundTripperLocked(proxyKey string, resolved resolvedProxy) http
 	}
 	tr.Proxy = resolved.proxyFunc()
 	p.transports[proxyKey] = tr
-	return tr
+	return tr, evicted
 }
 
 func (p *Proxy) pushFrontLocked(l *lease) {
@@ -491,7 +508,13 @@ func (p *Proxy) newLease(key leaseKey, token string, target *url.URL, safe model
 	l.source.Store(&srcCopy)
 
 	prefix := prefixPath + token
-	basePath := strings.TrimRight(targetCopy.Path, "/")
+	rawBase := targetCopy.EscapedPath()
+	escapedBasePath := strings.TrimRight(rawBase, "/")
+	trimmedSlashes := len(rawBase) - len(escapedBasePath)
+	basePath := targetCopy.Path
+	if trimmedSlashes > 0 && trimmedSlashes <= len(basePath) {
+		basePath = basePath[:len(basePath)-trimmedSlashes]
+	}
 	rp := &httputil.ReverseProxy{
 		FlushInterval: -1,
 		Transport:     rt,
@@ -508,7 +531,13 @@ func (p *Proxy) newLease(key leaseKey, token string, target *url.URL, safe model
 			pr.Out.URL.Host = targetCopy.Host
 			pr.Out.URL.Path = outPath
 			if rawRest != "" {
-				pr.Out.URL.RawPath = basePath + rawRest
+				pr.Out.URL.RawPath = escapedBasePath + rawRest
+			} else if escapedBasePath != basePath {
+				outRaw := escapedBasePath + (&url.URL{Path: cleanRest}).EscapedPath()
+				if outRaw == "" {
+					outRaw = "/"
+				}
+				pr.Out.URL.RawPath = outRaw
 			} else {
 				pr.Out.URL.RawPath = ""
 			}

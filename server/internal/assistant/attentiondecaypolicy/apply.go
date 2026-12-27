@@ -68,9 +68,12 @@ func (a Applier) Evaluate(ctx context.Context, notice assistantwire.AttentionDec
 	if err != nil {
 		return none, err
 	}
-	result := a.policy.decide(notice, stats)
+	result, stat := a.policy.decide(notice, stats)
 	if result.Action == assistantwire.AttentionDecayPolicyNone || result.Action == assistantwire.AttentionDecayPolicyActionSuggest {
 		return result, nil
+	}
+	if stat.IgnoreRate == nil {
+		return none, nil
 	}
 	restored, err := a.audits.Restored(ctx, notice.SourceKey, notice.Kind)
 	if err != nil {
@@ -78,13 +81,6 @@ func (a Applier) Evaluate(ctx context.Context, notice assistantwire.AttentionDec
 	}
 	if restored {
 		return none, nil
-	}
-	var stat assistantwire.AttentionDecayStats
-	for _, candidate := range stats {
-		if candidate.SourceKey == notice.SourceKey && candidate.Kind == notice.Kind {
-			stat = candidate
-			break
-		}
 	}
 	var idBytes [16]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {

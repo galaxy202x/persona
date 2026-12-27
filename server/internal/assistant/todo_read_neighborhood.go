@@ -3,6 +3,7 @@ package assistant
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 )
 
@@ -10,20 +11,11 @@ import (
 type todoMembership map[string]map[string]struct{}
 
 func (m *todoMembership) add(key, id string) {
-	if *m == nil {
-		*m = make(todoMembership)
-	}
-	if (*m)[key] == nil {
-		(*m)[key] = make(map[string]struct{})
-	}
-	(*m)[key][id] = struct{}{}
+	records.Membership((*map[string]map[string]struct{})(m), key, id, true)
 }
 
 func (m todoMembership) remove(key, id string) {
-	delete(m[key], id)
-	if len(m[key]) == 0 {
-		delete(m, key)
-	}
+	records.Membership((*map[string]map[string]struct{})(&m), key, id, false)
 }
 
 // indexTodoLocked records or removes the indexed facts of a to-do. The book lock is held.
@@ -51,14 +43,7 @@ func (b *todoBook) indexTodoLocked(t *Todo, add bool) {
 
 // todoNeighborIDsLocked selects the row, its known parent and its immediate children.
 func (b *todoBook) todoNeighborIDsLocked(t *Todo) map[string]bool {
-	ids := map[string]bool{t.ID: true}
-	for child := range b.childrenByTodo[t.ID] {
-		ids[child] = true
-	}
-	if t.PartOf != "" && b.todos[t.PartOf] != nil {
-		ids[t.PartOf] = true
-	}
-	return ids
+	return records.Neighbors(b.todos, t.ID, t.PartOf, b.childrenByTodo[t.ID])
 }
 
 func todoWorkIdentityKeys(t *Todo) []string {
@@ -92,32 +77,8 @@ func (s *Service) todoSupersededFor(rows []listedTodo, now time.Time) map[string
 
 func (b *todoBook) collectRelatedLocked(t *Todo, visit func(*Todo)) {
 	added := map[string]bool{t.ID: true}
-	collect := func(idx todoMembership, keysOf func(*Todo) []string) {
-		seen, visited := make(map[string]bool), map[string]bool{t.ID: true}
-		for keys := keysOf(t); len(keys) > 0; {
-			key := keys[len(keys)-1]
-			keys = keys[:len(keys)-1]
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			for id := range idx[key] {
-				if visited[id] {
-					continue
-				}
-				visited[id] = true
-				if rel := b.todos[id]; rel != nil {
-					if !added[id] {
-						added[id] = true
-						visit(rel)
-					}
-					keys = append(keys, keysOf(rel)...)
-				}
-			}
-		}
-	}
-	collect(b.byWorkIdentity, todoWorkIdentityKeys)
+	records.Related(b.todos, b.byWorkIdentity, t.ID, t, todoWorkIdentityKeys, added, visit)
 	if t.DoneAt != nil {
-		collect(b.closedByRelation, todoRelatedKeys)
+		records.Related(b.todos, b.closedByRelation, t.ID, t, todoRelatedKeys, added, visit)
 	}
 }

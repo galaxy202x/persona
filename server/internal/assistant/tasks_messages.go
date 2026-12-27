@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -93,26 +94,7 @@ func (s *Service) markCardsSent(ctx context.Context, itemID string, at time.Time
 	var out []FeedItem
 	if st := s.store(); st == nil {
 		s.tasks.mu.Lock()
-		for c, list := range s.tasks.feed {
-			for i, it := range list {
-				if it.Kind != feedMessage || it.Ref != itemID || it.At.After(at) || cardSentAt(it) != nil {
-					continue
-				}
-				var body map[string]json.RawMessage
-				_ = json.Unmarshal(it.Body, &body)
-				if body == nil {
-					body = map[string]json.RawMessage{}
-				}
-				var p map[string]json.RawMessage
-				_ = json.Unmarshal(patch, &p)
-				for k, v := range p {
-					body[k] = v
-				}
-				it.Body, _ = json.Marshal(body)
-				s.tasks.feed[c][i] = it
-				out = append(out, it)
-			}
-		}
+		out = feed.MarkMemoryMessageCardsSent(s.tasks.feed, itemID, at, patch)
 		s.tasks.mu.Unlock()
 		if tell {
 			for _, it := range out {
@@ -130,71 +112,27 @@ func (s *Service) markCardsSent(ctx context.Context, itemID string, at time.Time
 }
 
 // cardSentAt is when a message card's reply went out; nil while it has not.
-func cardSentAt(it FeedItem) *time.Time {
-	var b struct {
-		SentAt *time.Time `json:"sent_at"`
-	}
-	_ = json.Unmarshal(it.Body, &b)
-	return b.SentAt
-}
+func cardSentAt(it FeedItem) *time.Time { return feed.CardSentAt(it) }
 
 // settleCards restores a missing send time from the Inbox's send record. A source reply only files the draft.
 func (s *Service) settleCards(ctx context.Context, items []FeedItem) {
-	var ids []string
-	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
-			ids = append(ids, it.Ref)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	sent := s.inboxSentAt(ctx, ids)
-	for _, it := range items {
-		if it.Kind != feedMessage || cardSentAt(it) != nil {
-			continue
-		}
-		at, ok := sent[it.Ref]
-		if !ok || at.Before(it.At) {
-			continue
-		}
-		for _, m := range s.markCardsSent(ctx, it.Ref, at, "", false) {
-			for j := range items {
-				if items[j].ID == m.ID {
-					items[j] = m
-				}
-			}
-		}
-	}
+	feed.SettleMessageCards(ctx, items, s.inboxSentAt, func(ctx context.Context, ref string, at time.Time) []FeedItem {
+		return s.markCardsSent(ctx, ref, at, "", false)
+	})
 }
 
-// fileCards adds filed_at to the cards among items that do not say sent_at and whose item is filed (Done, Dismiss, read
-// elsewhere, archived: not open), as of when it was filed: Send on them is refused (inbox_item_done), so the apps
-// hide it. It is worked out on each read and not stored: moved back to the inbox, the item is open and the card
-// offers Send again.
+// fileCards adds filed_at to unsent message cards whose inbox item is filed (projected on read, never stored).
 func (s *Service) fileCards(ctx context.Context, items []FeedItem) {
-	var ids []string
-	for _, it := range items {
-		if it.Kind == feedMessage && cardSentAt(it) == nil && !slices.Contains(ids, it.Ref) {
-			ids = append(ids, it.Ref)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	filed := s.inboxFiledAt(ctx, ids)
-	for i, it := range items {
-		at, ok := filed[it.Ref]
-		if it.Kind != feedMessage || !ok || cardSentAt(it) != nil {
-			continue
-		}
-		var body map[string]json.RawMessage
-		_ = json.Unmarshal(it.Body, &body)
-		if body == nil {
-			body = map[string]json.RawMessage{}
-		}
-		body["filed_at"], _ = json.Marshal(at.UTC())
-		items[i].Body, _ = json.Marshal(body)
+	feed.FileMessageCards(ctx, items, s.inboxFiledAt)
+}
+
+func (s *Service) broadcastFiledMessageCards(ctx context.Context, updates feed.FilingUpdate) {
+	if err := feed.BroadcastFiledMessageCards(ctx, s.store(), updates, func(refs []string) []FeedItem {
+		s.tasks.mu.Lock()
+		defer s.tasks.mu.Unlock()
+		return feed.UnsentMemoryMessageCards(s.tasks.feed, refs)
+	}, s.broadcastFeedItem); err != nil {
+		s.logf("inbox: broadcast filed message cards: %v", err)
 	}
 }
 

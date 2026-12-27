@@ -58,15 +58,15 @@ func delegateBlockedInteraction(ix proto.Interaction) bool {
 }
 
 func (s *Service) delegatePolicyBlocked(ctx context.Context, ix proto.Interaction, session *proto.Session) bool {
-	if pol := s.ixPolicy(ctx, ix); pol.ConfirmOutbound || pol.Redact {
+	if pol := s.ixPolicy(ctx, ix); pol.ConfirmsOutbound() || pol.Redacts() {
 		return true
 	}
 	if session != nil {
-		if pol := s.trackPolicy(ctx, runSpace(*session)); pol.ConfirmOutbound || pol.Redact {
+		if pol := s.trackPolicy(ctx, runSpace(*session)); pol.ConfirmsOutbound() || pol.Redacts() {
 			return true
 		}
 		if session.Assistant {
-			if pol := s.selfPolicy(ctx, session.SessionID); pol.ConfirmOutbound || pol.Redact {
+			if pol := s.selfPolicy(ctx, session.SessionID); pol.ConfirmsOutbound() || pol.Redacts() {
 				return true
 			}
 		}
@@ -77,7 +77,7 @@ func (s *Service) delegatePolicyBlocked(ctx context.Context, ix proto.Interactio
 			return true
 		}
 		if sp := noted[ix.SessionID]; sp != "" {
-			if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+			if pol := s.trackPolicy(ctx, sp); pol.ConfirmsOutbound() || pol.Redacts() {
 				return true
 			}
 		}

@@ -354,6 +354,10 @@ type AssistantEntry struct {
 	// It is assembly-only provenance for the delivery journal and is never part
 	// of the ledger wire (the custom marshal and json tag both omit it).
 	MemoryExtension string `json:"-"`
+	// MemoryDomain is the structured domain carried by a memory-source entry
+	// (such as "work", "life", "health", "general"). Assembly-only provenance,
+	// never part of the ledger wire.
+	MemoryDomain string `json:"-"`
 }
 
 // MarshalJSON keeps the ledger entry's original wire bytes: every field in

@@ -22,15 +22,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import persona.core.contracts.ModelNames
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
@@ -211,11 +217,16 @@ fun JModelPill(
                         color = if (content.pending) palette.ink3 else palette.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (content.model != null) Text("·", style = text, color = palette.ink3, maxLines = 1)
                 }
-                content.model?.let {
-                    // the name gives way first: at most this much below the widest composer
-                    Text(it, Modifier.weight(1f, fill = false).widthIn(max = if (width == ModelPillWidth.Wide) Tokens.Size.box150 * 2 else Tokens.Size.box120),
+                content.model?.let { fullModel ->
+                    // the name gives way first: at most this much below the widest composer; when the full name
+                    // overflows the measured slot width, fall back to the shared compact display name before ellipsizing.
+                    AdaptiveModelNameText(
+                        full = fullModel,
                         style = if (agentComposer) text.copy(fontWeight = FontWeight.SemiBold) else text,
-                        color = palette.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        color = palette.ink,
+                        modifier = Modifier.weight(1f, fill = false)
+                            .widthIn(max = if (width == ModelPillWidth.Wide) Tokens.Size.box150 * 2 else Tokens.Size.box120),
+                    )
                 }
                 if (!agentComposer || content.pendingEngine && content.runtime.isNullOrBlank()) content.engine?.let { JAgentMark(it, size = Tokens.Size.markXS) }
                 content.effort?.let { Text(it, style = text, color = if (agentComposer) palette.ink2 else palette.ink, maxLines = 1, softWrap = false) }
@@ -227,6 +238,48 @@ fun JModelPill(
         }
         if (!agentComposer || content.model == null && content.loading == null)
             JIcon(PhIcons.CaretDown, null, size = chevron, tint = palette.ink2)
+    }
+}
+
+/**
+ * Displays [full] when it fits inside the available width, otherwise switches to [ModelNames.compactDisplay]
+ * (display-only) and falls back to trailing ellipsis only if the compact name still overflows.
+ */
+@Composable
+internal fun AdaptiveModelNameText(
+    full: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    val compact = ModelNames.compactDisplay(full)
+    if (compact.isEmpty() || compact == full) {
+        Text(full, modifier = modifier.testTag("model-pill-name"), style = style, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        return
+    }
+    val textMeasurer = rememberTextMeasurer()
+    SubcomposeLayout(modifier) { constraints ->
+        val fullWidth = textMeasurer.measure(
+            text = AnnotatedString(full),
+            style = style,
+            maxLines = 1,
+            softWrap = false,
+        ).size.width
+        val fitsFull = constraints.maxWidth == Constraints.Infinity || fullWidth <= constraints.maxWidth
+        val chosen = if (fitsFull) full else compact
+        val placeable = subcompose(if (fitsFull) "full" else "compact") {
+            Text(
+                chosen,
+                modifier = Modifier.testTag("model-pill-name"),
+                style = style,
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }.single().measure(constraints)
+        layout(placeable.width, placeable.height) {
+            placeable.placeRelative(0, 0)
+        }
     }
 }
 

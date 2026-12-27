@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AUDIO_EXTS, VIDEO_EXTS } from "../../../lib/file-panels";
-import { OFFICE_CONVERTED, OFFICE_RENDERED } from "../../../lib/files";
+import { OFFICE_CONVERTED, OFFICE_RENDERED } from "../../../lib/file-links";
 import { BY_EXT } from "../../../lib/files-syntax";
 import { BY_EXT as KNOWN, fileKind } from "./file-kinds";
 import shared from "../../../../../spec/fixtures/file-kinds/kinds.json";

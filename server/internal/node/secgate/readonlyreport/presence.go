@@ -10,27 +10,26 @@ import (
 )
 
 // Presence is one Node generation's host state a bound grant is checked
-// against. It holds read-only references owned by the caller; BuildPresence
-// only copies the waiting map.
+// against. It holds read-only references owned by the caller.
 type Presence struct {
-	panes         map[string]string
+	bound         func(pane string) string
 	waiting       map[string]string
 	waitingFn     func(string) string
 	agents        map[string]host.Agent
-	starting      map[string]bool
+	starting      func(pane string) bool
 	ready         bool
 	hostReady     func(pane string) bool
 	codexIdentity func(id string, a host.Agent) string
 }
 
 func BuildPresence(panes map[string]string, waiting map[string]string, agents map[string]host.Agent, starting map[string]bool, ready bool) Presence {
-	return Presence{panes: panes, waiting: waiting, agents: agents, starting: starting, ready: ready}
+	return Presence{bound: func(pane string) string { return panes[pane] }, waiting: waiting, agents: agents, starting: func(pane string) bool { return starting[pane] }, ready: ready}
 }
 
-// BuildPresenceWithWaiting builds a presence whose waiting row lookup reads
-// the caller's codexWaiting map while the caller's Node lock is held.
-func BuildPresenceWithWaiting(panes map[string]string, agents map[string]host.Agent, starting map[string]bool, waiting func(string) string, ready bool) Presence {
-	return Presence{panes: panes, agents: agents, starting: starting, waitingFn: waiting, ready: ready}
+// BuildPresenceWithWaiting builds a presence whose binding, waiting row and
+// start lookups read the caller's state while the caller's Node lock is held.
+func BuildPresenceWithWaiting(bound func(pane string) string, agents map[string]host.Agent, starting func(pane string) bool, waiting func(string) string, ready bool) Presence {
+	return Presence{bound: bound, agents: agents, starting: starting, waitingFn: waiting, ready: ready}
 }
 
 // WithHostReadiness makes readiness depend on the terminal host owning a pane,
@@ -76,7 +75,7 @@ func PresenceReady(stateLoading bool, stateReady <-chan struct{}, agentsCommitte
 // (or an explicitly allowed still-unidentified startup window). A different
 // identified Codex session in the pane is never live for the old grant.
 func SessionLive(session, pane string, p Presence) bool {
-	if session == "" || pane == "" || p.panes[pane] != session {
+	if session == "" || pane == "" || p.bound(pane) != session {
 		return false
 	}
 	if p.waitingFn != nil {
@@ -109,7 +108,7 @@ func SessionLive(session, pane string, p Presence) bool {
 	if matched {
 		return true
 	}
-	return p.starting[pane]
+	return p.starting != nil && p.starting(pane)
 }
 
 func identifiedCodexSession(id string, a host.Agent, resolve func(string, host.Agent) string) string {

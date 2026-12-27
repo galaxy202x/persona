@@ -31,7 +31,7 @@ func (h *Host) AgentWorktreeSource(ctx context.Context, root string, linked bool
 		if err != nil {
 			return nil, RuntimeError(err)
 		}
-		return h.gitWorktreeAt(trees, root), nil
+		return h.gitWorktreeAt(ctx, trees, root)
 	}
 	w, err := find()
 	if err != nil || w != nil || linked || h.local.BackendLaunch(ctx) || !h.canAutoRegister(root) {
@@ -47,33 +47,44 @@ func (h *Host) AgentWorktreeSource(ctx context.Context, root string, linked bool
 // none: its id is Orca's "<repo id>::<path>". A folder workspace has no repository for worktree.create, a
 // directory-level workspace in a checkout (orcaDirectoryWorkspace's "…::workspace:<uuid>") is not the checkout, and
 // one on an SSH target is that machine's.
-func (h *Host) gitWorktreeAt(trees []orcart.Worktree, path string) *orcart.Worktree {
+func (h *Host) gitWorktreeAt(ctx context.Context, trees []orcart.Worktree, path string) (*orcart.Worktree, error) {
 	want := h.local.RealPath(filepath.Clean(path))
+	var found *orcart.Worktree
 	for i := range trees {
 		w := &trees[i]
-		if !localWorkspace(*w) || w.WorkspaceKind == "folder" || w.WorkspaceKind == "folder-workspace" || w.Path == "" || w.Removing ||
+		if !localWorkspace(*w) || FolderWorkspace(*w) || w.Path == "" ||
 			!strings.HasSuffix(w.WorktreeID, "::"+w.Path) {
 			continue
 		}
 		if h.local.RealPath(filepath.Clean(w.Path)) == want {
-			return w
+			if found != nil {
+				return nil, composerError(ctx, "workspace_ambiguous")
+			}
+			if _, err := mutationSelector(ctx, *w); err != nil {
+				return nil, err
+			}
+			found = w
 		}
 	}
-	return nil
+	return found, nil
 }
 
 // AgentWorktreeAt is the Orca worktree a closed Agent's checkout at path is, when it is one Persona may take away
 // through Orca: local, a linked worktree (not the project's main checkout), wherever Orca's workspace folder is. nil
-// when Orca does not list it (or cannot be asked): worktreeStatus then judges by the checkouts folder alone, as before.
-func (h *Host) AgentWorktreeAt(ctx context.Context, path string) *orcart.Worktree {
+// when Orca does not list it. A failed inventory must not authorize a fallback to direct Git removal.
+func (h *Host) AgentWorktreeAt(ctx context.Context, path string) (*orcart.Worktree, error) {
 	trees, _, _, err := h.c.Worktrees(ctx, "")
 	if err != nil {
-		return nil
+		return nil, RuntimeError(err)
 	}
-	if w := h.gitWorktreeAt(trees, path); w != nil && w.IsMain != nil && !*w.IsMain {
-		return w
+	w, err := h.gitWorktreeAt(ctx, trees, path)
+	if err != nil || w == nil {
+		return nil, err
 	}
-	return nil
+	if w.IsMain == nil || *w.IsMain {
+		return nil, composerError(ctx, "main_workspace")
+	}
+	return w, nil
 }
 
 // ProjectRootAt is the id of the Orca project whose own folder w is, when w is a linked worktree Orca holds as a Git
@@ -103,7 +114,10 @@ func (h *Host) ProjectRootAt(ctx context.Context, w *orcart.Worktree) string {
 func (h *Host) RemoveAgentWorktree(ctx context.Context, w *orcart.Worktree, deleteBranch, force bool, refresh func()) (proto.WorktreeRemoved, bool, error) {
 	var res proto.WorktreeRemoved
 	st, err := h.c.Probe(ctx)
-	if err != nil || st == nil || !slices.Contains(st.Capabilities, RemoveBranchPolicy) {
+	if err != nil {
+		return res, true, RuntimeError(err)
+	}
+	if !slices.Contains(st.Capabilities, RemoveBranchPolicy) {
 		return res, false, nil
 	}
 	if len(w.ChildWorktreeIDs) > 0 {
@@ -114,7 +128,11 @@ func (h *Host) RemoveAgentWorktree(ctx context.Context, w *orcart.Worktree, dele
 		Removing      bool `json:"removing"`
 		BranchDeleted bool `json:"branchDeleted"`
 	}
-	err = h.c.Call(ctx, 2*time.Minute, "worktree.rm", worktreeRmParams{Worktree: "id:" + w.WorktreeID, HostID: "local",
+	selector, err := mutationSelector(ctx, *w)
+	if err != nil {
+		return res, true, err
+	}
+	err = h.c.Call(ctx, 2*time.Minute, "worktree.rm", worktreeRmParams{Worktree: selector, HostID: "local",
 		DeleteBranch: deleteBranch, Force: force, RunHooks: true, WaitForBackgroundRemoval: true}, &result)
 	if err != nil {
 		return res, true, h.local.Refusal("worktree_failed", RuntimeError(err).Error(), nil)

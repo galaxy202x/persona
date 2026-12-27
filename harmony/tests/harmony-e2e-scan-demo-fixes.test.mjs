@@ -183,7 +183,7 @@ test('Demo exit, tlsPort/viaPins persistence, scanner lifecycle, and refresh saf
   assert.ok(indexSrc.includes("this.openSheet('connect', this.model.demo ? 'scan' : 'password')"));
 
   const storeSrc = readFileSync(new URL('../entry/src/main/ets/models/ClientSessionStore.ets', import.meta.url), 'utf8');
-  assert.ok(storeSrc.includes('minIntervalMs = 800'));
+  assert.match(storeSrc, /const minIntervalMs = this\.backgroundBurstCount >= 6 \? 5000 : this\.backgroundBurstCount >= 3 \? 2500 : 800;/);
   assert.ok(storeSrc.includes('shouldRefreshTodo'));
   assert.ok(storeSrc.includes('allowSnapshotWrite'));
   assert.ok(storeSrc.includes('if (shouldFetchRoster) this.rosterRefreshDirty = false;'));

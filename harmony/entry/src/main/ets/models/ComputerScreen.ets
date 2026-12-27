@@ -56,6 +56,7 @@ const KEY_BATCH_SIZE: number = 256;
 // macOS Screen Sharing accepts pointer events before it reliably accepts keys after sign-in.
 const KEYBOARD_SETTLE_MS: number = 3500;
 const UNLOCK_WAKE_PAUSE_MS: number = 800;
+const MODULE_OFF_MESSAGE: string = 'computer_screen_module_off';
 const MAX_PRELUDE_BYTES: number = 2 * 1024 * 1024;
 const SCREEN_RESPONSE_TIMEOUT_MS: number = 20000;
 const FRAME_INTERVAL_MS: number = 16;
@@ -207,6 +208,10 @@ export class ComputerScreen {
       if (!this.parentCurrent(attempt) || !owner.connected || owner.demo ||
         (row.group && owner.profile.id !== row.group) || (row.manager && owner.profile.manager !== row.manager)) {
         this.fail(attempt, 'computer_screen_screen_unavailable');
+        return;
+      }
+      if (!owner.screenShareModuleAllowed()) {
+        this.fail(attempt, MODULE_OFF_MESSAGE);
         return;
       }
       const machine: ResourceRow | undefined = ResourceRow.ownedMachine(owner.machines, row.id, owner.profile.id, owner.profile.manager);
@@ -481,6 +486,26 @@ export class ComputerScreen {
   defaultAccount(): string {
     if (!this.row || this.isLinuxDesktop) return '';
     return defaultScreenAccount(Wire.text(this.row.data(), 'home'));
+  }
+
+  /** The screen ended, or never started, because its hub has screen sharing switched off. */
+  moduleOff(): boolean { return this.phase === 'failed' && this.messageKey === MODULE_OFF_MESSAGE; }
+
+  /** Ends a shown screen once its hub has screen sharing switched off. True while that is why it is ended. */
+  endIfModuleOff(): boolean {
+    const owner: ClientModel | undefined = this.owner;
+    if (!this.visible) return false;
+    if (owner && !this.moduleOff() && !owner.screenShareModuleAllowed()) this.fail(this.attempt, MODULE_OFF_MESSAGE);
+    return this.moduleOff();
+  }
+
+  /** Once its hub allows screen sharing again, an ended screen can be connected anew. Only the user's press does. */
+  offerAfterModuleOn(): void {
+    const parent: ClientModel | undefined = this.parent, row: ResourceRow | undefined = this.row;
+    if (!this.visible || !parent || !row || !this.moduleOff()) return;
+    // A screen opened while the module was off never got an owner.
+    const allowed: boolean = this.owner ? this.owner.screenShareModuleAllowed() : parent.screenShareAllowedFor(row);
+    if (allowed) this.messageKey = 'computer_screen_connection_lost';
   }
 
   validateOwner(): boolean {

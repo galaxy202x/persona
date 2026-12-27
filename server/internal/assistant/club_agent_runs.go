@@ -241,9 +241,9 @@ func (s *Service) clubAgentRunLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			s.pollClubAgentRuns(ctx, time.Now())
-			s.pollPersonalStages(ctx)
-			s.pollRoleDeliveries(ctx)
+			rolepipeline.StartPoll(ctx, &s.rolePipelines, rolepipeline.PollRunKey("club-agent-runs"), func(c context.Context) { s.pollClubAgentRuns(c, time.Now()) })
+			rolepipeline.StartPoll(ctx, &s.rolePipelines, rolepipeline.PollRunKey("personal-stages"), s.pollPersonalStages)
+			rolepipeline.Go(ctx, s.pollRoleDeliveries)
 		}
 	}
 }

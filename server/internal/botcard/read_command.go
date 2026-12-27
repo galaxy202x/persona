@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // readCommandNames are the names "/read" goes by (#11803): the English one and its Chinese alias, matched whatever
@@ -79,11 +80,18 @@ func ParseCommand(text string) (cmd, rest string, ok bool) {
 
 // NewTaskWords recognizes the explicit task option without changing ordinary /new messages.
 func NewTaskWords(rest string) (string, bool) {
-	fields := strings.Fields(rest)
-	if len(fields) == 0 || fields[0] != "--task" {
+	trimmed := strings.TrimLeftFunc(rest, unicode.IsSpace)
+	after, ok := strings.CutPrefix(trimmed, "--task")
+	if !ok {
 		return rest, false
 	}
-	return strings.TrimSpace(rest[len("--task"):]), true
+	if after != "" {
+		r, _ := utf8.DecodeRuneInString(after)
+		if !unicode.IsSpace(r) {
+			return rest, false
+		}
+	}
+	return strings.TrimSpace(after), true
 }
 
 // botCommandNames are the bot's own commands a typo is matched against (the Chinese ones are too short to mistype).
@@ -262,18 +270,33 @@ func CommandAgentListed(sess proto.Session, machine, q string) bool {
 	if sess.State == proto.StateIdle && time.Since(sess.UpdatedAt) > 48*time.Hour {
 		return false
 	}
-	if q != "" && !strings.Contains(strings.ToLower(sess.Title+" "+sess.Cwd+" "+sess.SpaceName+" "+sess.SlotName+" "+machine), q) {
+	if q != "" && !strings.Contains(strings.ToLower(sess.Title+" "+sess.Cwd+" "+sess.SpaceName+" "+sess.SlotName+" "+machine), strings.ToLower(q)) {
 		return false
 	}
 
 	return true
 }
 
+func commandAgentStateRank(state string) int {
+	switch state {
+	case proto.StateNeedsYou:
+		return 0
+	case proto.StateWorking:
+		return 1
+	case proto.StateUnread:
+		return 2
+	case proto.StateIdle:
+		return 3
+	default:
+		return 4
+	}
+}
+
 // CommandAgentBefore orders agents by the owner's next action, then recency.
 func CommandAgentBefore(a, b proto.Session) bool {
-	order := map[string]int{proto.StateNeedsYou: 0, proto.StateWorking: 1, proto.StateUnread: 2, proto.StateIdle: 3}
-	if order[a.State] != order[b.State] {
-		return order[a.State] < order[b.State]
+	ra, rb := commandAgentStateRank(a.State), commandAgentStateRank(b.State)
+	if ra != rb {
+		return ra < rb
 	}
 	return a.UpdatedAt.After(b.UpdatedAt)
 }

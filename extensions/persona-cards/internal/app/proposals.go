@@ -27,7 +27,21 @@ func (p *Plugin) weekly(ctx context.Context, _ *ext.Hub, params wire.ScheduleRun
 	if err != nil {
 		return wire.ScheduleRunResult{}, err
 	}
+	p.mu.Lock()
+	if jobRunning(p.job) || jobRunning(p.refresh) {
+		p.mu.Unlock()
+		p.logf("weekly: skipped while another scan or refresh is running")
+		return wire.ScheduleRunResult{}, nil
+	}
+	job := &scanJob{done: make(chan struct{})}
+	p.refresh = job
+	p.mu.Unlock()
+	defer close(job.done)
 	n, err := p.findProposals(ctx, s)
+	job.mu.Lock()
+	job.added = n
+	job.err = err
+	job.mu.Unlock()
 	if err != nil {
 		p.logf("weekly: %v", err)
 		return wire.ScheduleRunResult{}, err
@@ -81,6 +95,8 @@ func currentRules(ctx context.Context, s state, key string) ([]string, *cards.Dr
 }
 
 // findProposals is one incremental pass over new history (at most a third of the first scan's batches).
+// Proposals and watermarks are merged atomically into the latest on-disk state after each completed source so
+// concurrent decline/accept/applied transitions are never clobbered and partial failures never duplicate evidence.
 func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 	if !baseline(s.st) || !s.granted["models"] {
 		return 0, nil
@@ -89,14 +105,14 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 	wm := loadWatermarks(s.st)
 	rep := &scanReport{}
 	scrub := scrubberFor(ctx, s)
-	all := loadProposals(s.st)
 	added := 0
-	since := wm.LastScan
-	if since.IsZero() {
-		since = now.AddDate(0, -1, 0)
-	}
 	if s.granted["assistant.read"] {
-		msgs, err := collectToOwner(ctx, s, since, &wm, true, rep)
+		assistantSince := wm.assistantSince(now)
+		assistantWM := watermarks{Assistant: make(map[string]time.Time, len(wm.Assistant))}
+		for id, at := range wm.Assistant {
+			assistantWM.Assistant[id] = at
+		}
+		msgs, err := collectToOwner(ctx, s, assistantSince, &assistantWM, true, rep)
 		if err != nil {
 			return 0, err
 		}
@@ -117,6 +133,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 				old = append(old, it)
 			}
 		}
+		var incoming []proposal
 		if hasStyle(items) {
 			existing, _, _ := currentRules(ctx, s, cards.ToOwner)
 			groups, _, _, err := group(ctx, s, scrub, append(old, items...), existing, "")
@@ -135,24 +152,56 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 				case r.Against >= 0 && r.Against < len(existing):
 					pr.Kind, pr.Replaces = "change", existing[r.Against]
 				}
-				if addProposal(&all, pr, now) {
-					added++
-				}
+				incoming = append(incoming, pr)
 			}
 		}
-		ev.Items = trimItems(append(old, items...))
+		ev.Items = trimItems(append(items, old...))
 		if err := s.st.Save(store.Evidence(cards.ToOwner), ev); err != nil {
 			return added, err
 		}
+		n, err := p.mergeProposals(s.st, incoming, now)
+		added += n
+		if err != nil {
+			return added, err
+		}
+		if err := p.mergeWatermarks(s.st, func(cur *watermarks) {
+			for id, at := range assistantWM.Assistant {
+				if at.After(cur.Assistant[id]) {
+					cur.Assistant[id] = at
+				}
+			}
+		}); err != nil {
+			return added, err
+		}
 	}
-	if s.cfg.readChats() && s.granted["kb.read"] && s.granted["sent.read"] {
-		lines, err := collectAsOwner(ctx, s, since, &wm, true, rep)
+	draftedSettings := make(map[string]bool, len(cards.Outward))
+	for _, key := range cards.Outward {
+		if d, _ := loadDraft(s.st, key); d != nil {
+			draftedSettings[cards.TierOf(key)] = true
+		}
+	}
+	if len(draftedSettings) > 0 && s.cfg.readChats() && s.granted["kb.read"] && s.granted["sent.read"] {
+		chatSince := wm.chatsSince(now)
+		chatWM := watermarks{Chats: make(map[string]string, len(wm.Chats))}
+		for id, day := range wm.Chats {
+			chatWM.Chats[id] = day
+		}
+		lines, err := collectAsOwner(ctx, s, chatSince, &chatWM, true, rep)
 		if err != nil {
 			return added, err
 		}
 		bySetting, _ := sampleLines(scrub, lines)
+		var incoming []proposal
+		type outwardEv struct {
+			key string
+			ev  asOwnerEvidence
+		}
+		var evUpdates []outwardEv
 		for _, key := range cards.Outward {
 			tier := cards.TierOf(key)
+			if !draftedSettings[tier] {
+				continue // this setting's card was never drafted
+			}
 			sample := bySetting[tier]
 			if len(sample) < minNewLines {
 				continue
@@ -161,7 +210,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 			if d == nil {
 				continue // this setting's card was never drafted
 			}
-			out, _, err := describeVoice(ctx, s, tier, stratified(sample), profilesOf(sample), existing)
+			out, _, err := describeVoice(ctx, s, scrub, tier, stratified(sample), profilesOf(sample), existing)
 			if err != nil {
 				return added, err
 			}
@@ -170,9 +219,7 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 				if r.Days < 2 || saysAlready(existing, r.Text) {
 					continue // a new trait needs quotes from two different days
 				}
-				if addProposal(&all, proposal{Card: key, Kind: "add", Rule: r, Created: now, Status: "pending"}, now) {
-					added++
-				}
+				incoming = append(incoming, proposal{Card: key, Kind: "add", Rule: r, Created: now, Status: "pending"})
 			}
 			var ev asOwnerEvidence
 			_ = s.st.Load(store.Evidence(key), &ev)
@@ -181,14 +228,61 @@ func (p *Plugin) findProposals(ctx context.Context, s state) (int, error) {
 				ev.Lines = ev.Lines[:maxSampleLines]
 			}
 			ev.Profiles = profilesOf(ev.Lines)
-			_ = s.st.Save(store.Evidence(key), ev)
+			evUpdates = append(evUpdates, outwardEv{key: key, ev: ev})
+		}
+		for _, u := range evUpdates {
+			if err := s.st.Save(store.Evidence(u.key), u.ev); err != nil {
+				return added, err
+			}
+		}
+		n, err := p.mergeProposals(s.st, incoming, now)
+		added += n
+		if err != nil {
+			return added, err
+		}
+		committedChats := chatWM.Chats
+		if len(draftedSettings) < len(cards.Outward) {
+			committedChats = chatsForSettings(lines, chatWM.Chats, draftedSettings)
+		}
+		if err := p.mergeWatermarks(s.st, func(cur *watermarks) {
+			for id, day := range committedChats {
+				if day > cur.Chats[id] {
+					cur.Chats[id] = day
+				}
+			}
+		}); err != nil {
+			return added, err
 		}
 	}
-	wm.LastWeekly = now
-	if err := s.st.Save(store.Watermarks, wm); err != nil {
+	if err := p.mergeWatermarks(s.st, func(cur *watermarks) {
+		if now.After(cur.LastWeekly) {
+			cur.LastWeekly = now
+		}
+	}); err != nil {
 		return added, err
 	}
-	return added, s.st.Save(store.Proposals, all)
+	return added, nil
+}
+
+// mergeProposals appends incoming proposals into the latest proposals.json under propMu without clobbering
+// concurrent user decisions (decline/accept/applied).
+func (p *Plugin) mergeProposals(st *store.Store, incoming []proposal, now time.Time) (int, error) {
+	if len(incoming) == 0 {
+		return 0, nil
+	}
+	p.propMu.Lock()
+	defer p.propMu.Unlock()
+	all := loadProposals(st)
+	added := 0
+	for _, pr := range incoming {
+		if addProposal(&all, pr, now) {
+			added++
+		}
+	}
+	if added == 0 {
+		return 0, nil
+	}
+	return added, st.Save(store.Proposals, all)
 }
 
 func hasStyle(items []weigh.Item) bool {
@@ -232,6 +326,9 @@ func addProposal(all *proposals, pr proposal, now time.Time) bool {
 		}
 	}
 	pr.ID = "p" + shortHash(pr.Key + now.Format(time.RFC3339Nano))[:8]
+	for seq := 1; slices.ContainsFunc(all.Items, func(x proposal) bool { return x.ID == pr.ID }); seq++ {
+		pr.ID = "p" + shortHash(fmt.Sprintf("%s|%s|%d", pr.Key, now.Format(time.RFC3339Nano), seq))[:8]
+	}
 	all.Items = append(all.Items, pr)
 	if len(all.Items) > 200 {
 		all.Items = all.Items[len(all.Items)-200:]
@@ -250,17 +347,23 @@ func pendingProposals(all proposals) []proposal {
 }
 
 // reopenProposals puts the proposals of a save the owner did not allow back to pending.
-func reopenProposals(st *store.Store, ids []string) {
+func (p *Plugin) reopenProposals(st *store.Store, ids []string) {
 	if len(ids) == 0 {
 		return
 	}
+	p.propMu.Lock()
+	defer p.propMu.Unlock()
 	all := loadProposals(st)
+	changed := false
 	for i := range all.Items {
 		if slices.Contains(ids, all.Items[i].ID) && all.Items[i].Status == "accepted" {
 			all.Items[i].Status, all.Items[i].ApprovalID = "pending", ""
+			changed = true
 		}
 	}
-	_ = st.Save(store.Proposals, all)
+	if changed {
+		_ = st.Save(store.Proposals, all)
+	}
 }
 
 type proposalsArgs struct {
@@ -297,32 +400,35 @@ func (p *Plugin) toolProposals(ctx context.Context, s state, raw json.RawMessage
 // appear in the next list.
 func (p *Plugin) refreshNow(ctx context.Context, s state) (int, error) {
 	p.mu.Lock()
-	if p.refresh != nil {
-		select {
-		case <-p.refresh.done:
-			p.refresh = nil
-		default:
-			p.mu.Unlock()
-			return 0, coded("busy", s.t("refresh_running"))
-		}
+	if jobRunning(p.refresh) {
+		p.mu.Unlock()
+		return 0, coded("busy", s.t("refresh_running"))
+	}
+	if jobRunning(p.job) {
+		rep, _, _ := p.job.snapshot()
+		p.mu.Unlock()
+		return 0, coded("busy", s.t("scan_running", i18n.Args{"phase": word(s.lang, "phase_", rep.Phase)}))
 	}
 	job := &scanJob{done: make(chan struct{})}
 	p.refresh = job
 	p.mu.Unlock()
-	var n int
 	go func() {
 		defer close(job.done)
-		var err error
-		n, err = p.findProposals(s.ctx, s)
+		n, err := p.findProposals(s.ctx, s)
 		job.mu.Lock()
+		job.added = n
 		job.err = err
 		job.mu.Unlock()
 	}()
+	timer := time.NewTimer(scanWait)
+	defer timer.Stop()
 	select {
 	case <-job.done:
-		_, err, _ := job.snapshot()
+		job.mu.Lock()
+		n, err := job.added, job.err
+		job.mu.Unlock()
 		return n, err
-	case <-time.After(scanWait):
+	case <-timer.C:
 		return 0, nil
 	case <-ctx.Done():
 		return 0, ctx.Err()
@@ -355,6 +461,10 @@ func declineProposals(p *Plugin, s state, ids []string) (string, error) {
 	if len(ids) == 0 {
 		return "", coded("invalid_params", "ids are required")
 	}
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	p.propMu.Lock()
+	defer p.propMu.Unlock()
 	all := loadProposals(s.st)
 	n := 0
 	for i := range all.Items {
@@ -370,15 +480,26 @@ func declineProposals(p *Plugin, s state, ids []string) (string, error) {
 }
 
 // acceptProposals writes the accepted rules into each card's text (a new line, or the line it replaces) and asks the
-// owner to allow the new versions with one style.propose.
+// owner to allow the new versions with one style.propose. Holding pendingMu across picking, style.propose and marking
+// proposals accepted prevents duplicate confirmation cards and races with refreshPending reopening declined saves.
 func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, scope string) (string, error) {
 	if len(ids) == 0 {
 		return "", coded("invalid_params", "ids are required")
 	}
-	if !s.styleOK || !s.granted["style.write"] {
+	if !s.styleOK || !s.granted["style.read"] || !s.granted["style.write"] {
 		return "", coded("unsupported", s.t("no_style"))
 	}
+	p.pendingMu.Lock()
+	defer p.pendingMu.Unlock()
+	callCtx, cancel := context.WithTimeout(ctx, saveTimeout)
+	defer cancel()
+	p.refreshPendingLocked(callCtx, s)
+	if n := len(waiting(loadPending(s.st))); n >= maxWaiting {
+		return "", coded("tone_busy", s.t("save_busy"))
+	}
+	p.propMu.Lock()
 	all := loadProposals(s.st)
+	p.propMu.Unlock()
 	var picked []proposal
 	for _, pr := range all.Items {
 		if slices.Contains(ids, pr.ID) && pr.Status == "pending" {
@@ -388,12 +509,13 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 	if len(picked) == 0 {
 		return "", coded("not_found", s.t("proposals_unknown"))
 	}
-	scope = strings.TrimSpace(scope)
+	scope = cards.VisibleLine(scope)
 	var edits []cardEdit
 	var summary []string
+	var acceptedIDs []string
 	acceptedRules := map[string]string{}
 	for _, key := range cards.Keys {
-		lines, d, sid := currentRules(ctx, s, key)
+		lines, d, sid := currentRules(callCtx, s, key)
 		if d == nil {
 			continue
 		}
@@ -408,6 +530,7 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 			}
 			lines = placeRule(s.lang, lines, line, pr.Replaces)
 			summary = append(summary, clean.Clip(pr.Rule.Text, 60))
+			acceptedIDs = append(acceptedIDs, pr.ID)
 			touched = true
 		}
 		if !touched {
@@ -432,29 +555,28 @@ func (p *Plugin) acceptProposals(ctx context.Context, s state, ids []string, sco
 		return "", coded("not_found", s.t("proposals_no_card"))
 	}
 	reason := s.t("proposal_reason", i18n.Args{"rules": strings.Join(summary, s.t("list_sep"))})
-	pickedIDs := make([]string, 0, len(picked))
-	for _, pr := range picked {
-		pickedIDs = append(pickedIDs, pr.ID)
-	}
-	text, approvalID, err := p.proposeSave(ctx, s, saveArgs{Cards: edits, Reason: clean.Clip(reason, 500)}, pickedIDs)
+	text, _, err := p.proposeSaveLocked(callCtx, s, saveArgs{Cards: edits, Reason: clean.Clip(reason, 500)}, acceptedIDs, func(approvalID string) {
+		for key, rules := range acceptedRules {
+			if d, _ := loadDraft(s.st, key); d != nil {
+				if trimmed := strings.TrimSpace(rules); d.RulesText != trimmed {
+					d.RulesText = trimmed
+					_ = s.st.Save(store.Card(key), d)
+				}
+			}
+		}
+		p.propMu.Lock()
+		latest := loadProposals(s.st)
+		for i := range latest.Items {
+			if slices.Contains(acceptedIDs, latest.Items[i].ID) && latest.Items[i].Status == "pending" {
+				latest.Items[i].Status, latest.Items[i].ApprovalID, latest.Items[i].Decided = "accepted", approvalID, p.now()
+			}
+		}
+		_ = s.st.Save(store.Proposals, latest)
+		p.propMu.Unlock()
+	})
 	if err != nil {
 		return "", err
 	}
-	for key, rules := range acceptedRules {
-		if d, _ := loadDraft(s.st, key); d != nil {
-			if trimmed := strings.TrimSpace(rules); d.RulesText != trimmed {
-				d.RulesText = trimmed
-				_ = s.st.Save(store.Card(key), d)
-			}
-		}
-	}
-	all = loadProposals(s.st)
-	for i := range all.Items {
-		if slices.Contains(pickedIDs, all.Items[i].ID) && all.Items[i].Status == "pending" {
-			all.Items[i].Status, all.Items[i].ApprovalID, all.Items[i].Decided = "accepted", approvalID, p.now()
-		}
-	}
-	_ = s.st.Save(store.Proposals, all)
 	return text, nil
 }
 

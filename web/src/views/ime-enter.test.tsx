@@ -30,8 +30,8 @@ vi.mock("../lib/todo-writes", async (orig) => ({
   ...(await orig<typeof import("../lib/todo-writes")>()),
   createTodo: (title: string) => createTodo(title),
 }));
-vi.mock("../lib/todos", async (orig) => ({
-  ...(await orig<typeof import("../lib/todos")>()),
+vi.mock("../lib/todo-links", async (orig) => ({
+  ...(await orig<typeof import("../lib/todo-links")>()),
   linkAgentToTodo: vi.fn(async () => {}),
 }));
 

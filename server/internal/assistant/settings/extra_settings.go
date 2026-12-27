@@ -36,6 +36,7 @@ const (
 	InboxTriageEnabledKey             = "assistant.inbox_triage_enabled"
 	InboxTranslateEnabledKey          = "assistant.inbox_translate_enabled"
 	SchedulesPausedKey                = "assistant.schedules_paused"
+	RuleSuggestionsEnabledKey         = "assistant.rule_suggestions_enabled"
 	SupervisionDigestEnabledKey       = "assistant.supervision_digest_enabled"
 	SupervisionDirectionDenoiseKey    = "assistant.supervision_direction_denoise"
 	SpendingCapSettingToolKey         = "assistant.spending_cap"
@@ -86,6 +87,7 @@ func BindAllLabsAndExtra[P, C, T any](
 		c.profileBoolEntry(InboxTriageEnabledKey, "inbox_triage_enabled", b("inbox_triage_enabled"), true),
 		c.profileBoolEntry(InboxTranslateEnabledKey, "inbox_translate_enabled", b("inbox_translate_enabled"), true),
 		c.profileBoolEntry(SchedulesPausedKey, "schedules_paused", b("schedules_paused"), false),
+		c.profileBoolEntry(RuleSuggestionsEnabledKey, "rule_suggestions_enabled", b("rule_suggestions_enabled"), true),
 		c.profileBoolEntry(SupervisionDigestEnabledKey, "supervision_digest_enabled", b("supervision_digest_enabled"), false),
 		c.profileBoolEntry(SupervisionDirectionDenoiseKey, "supervision_direction_denoise", b("supervision_direction_denoise"), false),
 	)

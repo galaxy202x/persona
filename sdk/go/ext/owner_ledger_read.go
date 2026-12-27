@@ -49,6 +49,9 @@ type OwnerLedgerSource struct {
 // handle. A pre-handler-absent personal-todos route degrades to Tasks-only; any
 // other error is returned.
 func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedgerOptions) (OwnerLedgerResult, error) {
+	if src.Tasks == nil {
+		return OwnerLedgerResult{}, errors.New("ext: owner ledger tasks source is required")
+	}
 	limit := opts.PageLimit
 	if limit <= 0 {
 		limit = 200
@@ -81,6 +84,9 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 		seenCursors[page.NextCursor] = struct{}{}
 		cursor = page.NextCursor
 	}
+	if src.Personal == nil {
+		return OwnerLedgerResult{Rows: MergeOwnerLedger(tasks, nil), Dual: true}, nil
+	}
 	personal, err := src.Personal(ctx)
 	if err != nil {
 		if !IsPreHandlerRouteAbsent(err) {
@@ -96,6 +102,9 @@ func ReadOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedge
 func legacyOwnerLedger(ctx context.Context, src OwnerLedgerSource, opts OwnerLedgerOptions) (OwnerLedgerResult, error) {
 	if !opts.LegacyFallback {
 		return OwnerLedgerResult{}, nil
+	}
+	if src.Todos == nil {
+		return OwnerLedgerResult{}, errors.New("ext: owner ledger legacy todos source is required")
 	}
 	page, err := src.Todos(ctx, ListTodosOptions{ClosedLimit: opts.LegacyClosedLimit})
 	if err != nil {

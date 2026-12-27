@@ -19,6 +19,12 @@ func (ReleasedSource) ReleasedForHost(host assistantwire.UIPlacementHost) []assi
 	return ReleasedForHost(host)
 }
 
+// OrderGroups returns the declared disjoint co-orderable entry groups per region (shared by server-resolved
+// reads and diff planning).
+func (ReleasedSource) OrderGroups() map[assistantwire.UIPlacementRegionID][][]assistantwire.UIPlacementID {
+	return OrderGroups()
+}
+
 // PresetGlobalEntries returns the entry IDs that remain global when applying presetID.
 func (ReleasedSource) PresetGlobalEntries(presetID assistantwire.UIPlacementPresetID) []assistantwire.UIPlacementID {
 	return PresetGlobalEntries(presetID)
@@ -188,6 +194,26 @@ func ReleasedForHost(host assistantwire.UIPlacementHost) []assistantwire.UIPlace
 		}
 	}
 	return buckets
+}
+
+// OrderGroups returns the declared disjoint co-orderable entry groups for every region that defines explicit
+// order groups. Regions absent from the returned map permute as a single region-wide group. Within a region
+// present in the map, each listed group permutes only within its own slots while entries absent from all
+// listed groups stay fixed in their released slots.
+func OrderGroups() map[assistantwire.UIPlacementRegionID][][]assistantwire.UIPlacementID {
+	cat := PublicCatalog()
+	var out map[assistantwire.UIPlacementRegionID][][]assistantwire.UIPlacementID
+	for _, region := range cat.regions {
+		groups := region.OrderGroups()
+		if len(groups) == 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[assistantwire.UIPlacementRegionID][][]assistantwire.UIPlacementID)
+		}
+		out[region.regionID] = groups
+	}
+	return out
 }
 
 // PresetGlobalEntries returns the entry IDs that remain global when applying presetID (for example,

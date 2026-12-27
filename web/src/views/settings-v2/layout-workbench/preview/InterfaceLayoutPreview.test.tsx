@@ -12,7 +12,8 @@ import {
 } from "../../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_ENTRY_IDS } from "../../../chat/composer-actions-placements";
 import {
-  CONVERSATION_FILES, CONVERSATION_FIND, CONVERSATION_HEADER_REGION, CONVERSATION_SHARE, CONVERSATION_TASKS,
+  CONVERSATION_FILES, CONVERSATION_FIND, CONVERSATION_HEADER_REGION, CONVERSATION_LOCATE_IN_SIDEBAR,
+  CONVERSATION_NEW_CHAT, CONVERSATION_SESSION_OVERVIEW, CONVERSATION_SHARE, CONVERSATION_TASKS,
   conversationHeaderPlacementBinding, projectConversationHeaderPlacements, resolveConversationHeaderPlacements,
   type PlacementID,
 } from "../../../chat/conversation-header-placements";
@@ -121,8 +122,17 @@ describe("sidebar conversation placement fidelity", () => {
     expect(runtime.sectionOrder).toEqual(sections);
     expect(rows.filter(({ source }) => source === "adoptable").map(({ item }) => item.id))
       .toEqual(all.filter((id) => !adopted.includes(id)));
+    // Unadopted opt-in hidden entries (`conversation-row-machine`, `conversation-create-direction`)
+    // stay hidden per WEB_UI_PLACEMENTS_RELEASED even when the test recommendation lists them pinned.
     expect(rows.filter(({ visibility }) => visibility !== "hidden").map(({ item }) => item.id)).toEqual([
-      "protected/sidebar.main-chat", ...runtime.actions, ...all.slice(2, 5), ...runtime.sectionOrder, ...all.slice(9),
+      "protected/sidebar.main-chat",
+      ...runtime.actions,
+      ...all.slice(2, 5),
+      ...runtime.sectionOrder,
+      ...all.slice(9).filter((id) =>
+        adopted.includes(id) ||
+        (id !== "core/navigation.conversation-row-machine" && id !== "core/navigation.conversation-create-direction"),
+      ),
     ]);
 
     act(() => root.render(
@@ -355,14 +365,49 @@ describe("chat placement fidelity", () => {
       ],
     }], [], "regular", 996, true);
     const header = host.querySelector<HTMLElement>('[data-testid="uil-preview-chat-header"]')!;
-    expect(header.dataset.headerExposedIds?.split(",")).not.toContain(CONVERSATION_SHARE);
-    expect(header.dataset.headerOverflowIds?.split(",").slice(0, 2)).toEqual([CONVERSATION_TASKS, CONVERSATION_SHARE]);
+    const exposedIds = header.dataset.headerExposedIds ? header.dataset.headerExposedIds.split(",") : [];
+    const overflowIds = header.dataset.headerOverflowIds ? header.dataset.headerOverflowIds.split(",") : [];
+    expect(exposedIds).toEqual([]);
+    expect(exposedIds).not.toContain(CONVERSATION_SHARE);
+    expect(exposedIds).not.toContain(CONVERSATION_FILES);
+    const expectedOverflowOrder: PlacementID[] = [
+      CONVERSATION_LOCATE_IN_SIDEBAR,
+      CONVERSATION_SESSION_OVERVIEW,
+      CONVERSATION_TASKS,
+      CONVERSATION_NEW_CHAT,
+      CONVERSATION_SHARE,
+      CONVERSATION_FIND,
+      "core/conversation.knowledge",
+      "core/conversation.ask-on-side",
+      "core/conversation.rename",
+      "core/conversation.export",
+      "core/conversation.archive",
+      "core/conversation.terminal",
+      "core/conversation.compact",
+      "core/conversation.new-segment",
+      "core/conversation.clear",
+      "core/conversation.new-main",
+      "core/conversation.pin",
+      "core/conversation.mute",
+      "core/conversation.git",
+      "core/conversation.review-changes",
+      "core/conversation.copy-session-id",
+      "core/conversation.delete",
+      "core/conversation.move-direction",
+      "core/conversation.background-activity",
+    ];
+    expect(overflowIds).toEqual(expectedOverflowOrder);
     expect(header.querySelector(`[data-ui-placement="${CONVERSATION_FILES}"][data-ui-ghost]`)).not.toBeNull();
-    expect(header.dataset.headerExposedIds).not.toContain(CONVERSATION_FILES);
     const more = header.querySelector<HTMLButtonElement>('[data-ui-placement="protected/header.more"] button')!;
     await act(async () => more.click());
-    await act(async () => document.querySelector<HTMLElement>('[role="menuitem"]')!.click());
-    expect(onSelectItem).toHaveBeenCalledWith(CONVERSATION_HEADER_REGION, CONVERSATION_TASKS, more);
+    const menuRows = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const headerCatalogItems = WORKBENCH_REGIONS.find((r) => r.id === CONVERSATION_HEADER_REGION)!.items;
+    const expectedMenuLabels = expectedOverflowOrder.map((id) =>
+      t(headerCatalogItems.find((item) => item.id === id)!.titleKey),
+    );
+    expect(menuRows.map((row) => row.textContent)).toEqual(expectedMenuLabels);
+    await act(async () => menuRows[0]!.click());
+    expect(onSelectItem).toHaveBeenCalledWith(CONVERSATION_HEADER_REGION, CONVERSATION_LOCATE_IN_SIDEBAR, more);
   });
 
   it.each(["core/composer.model", "core/composer.permission-mode"])("offers %s only through + with all other actions hidden", async (control) => {

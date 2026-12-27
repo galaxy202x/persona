@@ -2,7 +2,8 @@ import { Component, useMemo, useState, type RefObject } from "react";
 import { fieldValues, type UIItem, type UIView } from "../../lib/extension-ui";
 import { wideView } from "../../lib/code-view";
 import type { ControlBarComponent } from "../../lib/extension-wire";
-import { applySetAction, isForbiddenProtoKey, resolveItemBindings, validateDataModel, type DataModelMap } from "../../lib/view-expr";
+import { isForbiddenProtoKey, type DataModelMap } from "../../lib/view-expr";
+import { applySetAction, resolveItemBindings, validateDataModel } from "../../lib/view-expr-data";
 
 /** True when a view is a single-column/multi-column form stack that benefits from a restrained reading width. */
 export function isFormStackView(view: UIView | null | undefined): boolean {

@@ -248,7 +248,7 @@ func (s core) homeCard(ctx context.Context, f assistantwire.FeishuFeatures) (car
 	}
 	said = card.JSON()
 	card.Note(wbT(l, "home_note_pinned", i18n.Args{"time": now.In(loc).Format("15:04")}))
-	return card, s.h.ClipFallback(strings.TrimSpace(fb.String())), said
+	return card, clip(strings.TrimSpace(fb.String()), 1500), said // the runes of the core's own cards' fallbacks (reportFallbackMax)
 }
 
 func wbWho(it assistantwire.WorkbenchItem) string {

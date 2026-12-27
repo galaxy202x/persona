@@ -1752,4 +1752,100 @@ describe("PersonalTodosPage", () => {
     await settle();
     expect(host.querySelector('[data-testid="board-col-add-input"][data-section="Inbox"]')).toBeNull();
   });
+
+  it("preserves rapid queued checklist edits and truncates sections by Unicode runes without splitting surrogates", async () => {
+    let serverItem = makeItem({
+      id: "todo_q1",
+      title: "Launch checklist",
+      section: "Ops",
+      checklist: [
+        { id: "s1", title: "Step one", done: false },
+        { id: "s2", title: "Step two", done: false },
+        { id: "s3", title: "Step three", done: false },
+      ],
+    });
+    const pendingPatches: Array<{ body: Record<string, unknown>; resolve: () => void }> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const path = new URL(String(input), location.origin).pathname;
+      if (path.endsWith("/handoff")) return Response.json(makeOffers());
+      if (init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body ?? "{}")) as Record<string, unknown>;
+        return await new Promise<Response>((resolveResponse) => {
+          pendingPatches.push({
+            body,
+            resolve: () => {
+              if (Array.isArray(body.checklist)) {
+                serverItem = { ...serverItem, checklist: body.checklist as PersonalTodo["checklist"] };
+              }
+              if (typeof body.section === "string") {
+                serverItem = { ...serverItem, section: body.section || undefined };
+              }
+              resolveResponse(Response.json({ item: serverItem }));
+            },
+          });
+        });
+      }
+      return Response.json({ items: [serverItem] });
+    });
+
+    await act(async () => root.render(<PersonalTodosPage path={["items", "todo_q1"]} />));
+    await settle();
+
+    const drawer = host.querySelector<HTMLElement>('[data-testid="personal-todo-drawer"]')!;
+    const toggles = () => [...drawer.querySelectorAll<HTMLButtonElement>('[data-testid="drawer-checklist-step-toggle"]')];
+
+    // 1. Toggle s1 and s2 rapidly inside the same tick before a re-render.
+    act(() => {
+      toggles()[0]!.click();
+      toggles()[1]!.click();
+    });
+    await settle();
+    expect(pendingPatches).toHaveLength(1);
+    expect((pendingPatches[0]!.body.checklist as PersonalTodo["checklist"])?.map((s) => s.done)).toEqual([true, false, false]);
+    expect(drawer.querySelector('[data-testid="drawer-checklist-progress"]')?.textContent).toBe("2/3");
+
+    // 2. Resolving PATCH 1 while PATCH 2 is still queued must not revert UI to 1/3 or lose s2 when s3 is toggled next.
+    await act(async () => {
+      pendingPatches[0]!.resolve();
+    });
+    await settle();
+    expect(pendingPatches).toHaveLength(2);
+    expect((pendingPatches[1]!.body.checklist as PersonalTodo["checklist"])?.map((s) => s.done)).toEqual([true, true, false]);
+    expect(drawer.querySelector('[data-testid="drawer-checklist-progress"]')?.textContent).toBe("2/3");
+
+    act(() => {
+      toggles()[2]!.click();
+    });
+    await settle();
+    await act(async () => {
+      pendingPatches[1]!.resolve();
+    });
+    await settle();
+    expect(pendingPatches).toHaveLength(3);
+    expect((pendingPatches[2]!.body.checklist as PersonalTodo["checklist"])?.map((s) => s.done)).toEqual([true, true, true]);
+    await act(async () => {
+      pendingPatches[2]!.resolve();
+    });
+    await settle();
+    expect(drawer.querySelector('[data-testid="drawer-checklist-progress"]')?.textContent).toBe("3/3");
+
+    // 3. Section truncation counts Unicode runes rather than UTF-16 code units (never splits surrogate pairs).
+    const sectionBtn = drawer.querySelector<HTMLButtonElement>('[data-testid="drawer-section-chip"] button')!;
+    act(() => sectionBtn.click());
+    await settle();
+    const sectionInput = drawer.querySelector<HTMLInputElement>('[data-testid="drawer-section-input"]')!;
+    const atBoundary = `${"a".repeat(63)}🚀`;
+    act(() => {
+      setControlValue(sectionInput, `${atBoundary}extra`);
+      sectionInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    await settle();
+    expect(pendingPatches).toHaveLength(4);
+    expect(pendingPatches[3]!.body.section).toBe(atBoundary);
+    expect(runeCount(String(pendingPatches[3]!.body.section))).toBe(64);
+    await act(async () => {
+      pendingPatches[3]!.resolve();
+    });
+    await settle();
+  });
 });

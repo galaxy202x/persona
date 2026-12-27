@@ -177,7 +177,16 @@ export function knowledgeMapStats(mode:string, roots:KnowledgeMapNode[], summary
 }
 
 export function formatMapDay(date:Date,locale:string):string {
+  if (!Number.isFinite(date.getTime())) return '';
   const options:Intl.DateTimeFormatOptions={month:'short',day:'numeric'};
   if(date.getFullYear()!==new Date().getFullYear())options.year='numeric';
-  return new Intl.DateTimeFormat(locale || undefined,options).format(date);
+  const tag = locale.trim().replace(/_/g, '-');
+  if (tag) {
+    try {
+      return new Intl.DateTimeFormat(tag,options).format(date);
+    } catch {
+      // Fall back to the runtime default locale when a malformed tag is supplied.
+    }
+  }
+  return new Intl.DateTimeFormat(undefined,options).format(date);
 }

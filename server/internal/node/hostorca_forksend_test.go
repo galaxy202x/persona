@@ -54,7 +54,7 @@ func TestOrcaForkAndResumeStayOnTheProcessSession(t *testing.T) {
 	stubOrcaPaneEnv(t, pid, "tab1:leaf1")
 	writeTranscript(t, home, orcaCwd, sidB, time.Now(), `{"type":"custom-title","customTitle":"parent"}`)
 	n.mu.Lock()
-	n.panes[pane] = sidB // the start/hook binding still names the parent
+	n.panes.Bind(n.paneGrantsLocked(), pane, sidB) // the start/hook binding still names the parent
 	n.mu.Unlock()
 
 	listed := byID(listSessions(t, n))
@@ -106,7 +106,7 @@ func TestOrcaSendTypesIntoTheDrivenPane(t *testing.T) {
 	n.agents = map[string]host.Agent{}
 	n.hostAgents = nil
 	n.processSessions = nil
-	n.panes[pane] = sidB
+	n.panes.Bind(n.paneGrantsLocked(), pane, sidB)
 	n.panePIDs[pane] = panePID{pid: 0, checked: time.Now()}
 	n.mu.Unlock()
 

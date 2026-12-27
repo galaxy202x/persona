@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -64,19 +65,30 @@ func report(procs []process) proto.ProcessReport {
 			byName[p.name] = g
 		}
 		g.Count++
-		g.RSS += p.rss
-		if p.cpu != nil {
+		if g.RSS > math.MaxInt64-p.rss {
+			g.RSS = math.MaxInt64
+		} else {
+			g.RSS += p.rss
+		}
+		if p.cpu != nil && !math.IsNaN(*p.cpu) && !math.IsInf(*p.cpu, 0) && *p.cpu >= 0 {
 			v := *p.cpu
 			if g.CPU != nil {
 				v += *g.CPU
 			}
-			g.CPU = &v
+			if !math.IsInf(v, 0) && !math.IsNaN(v) {
+				g.CPU = &v
+			} else {
+				g.CPU = nil
+			}
 		}
 	}
 	groups := make([]proto.ProcessGroup, 0, len(byName))
 	for _, g := range byName {
 		if g.CPU != nil {
 			v := math.Round(*g.CPU*10) / 10
+			if math.IsInf(v, 0) || math.IsNaN(v) {
+				v = *g.CPU
+			}
 			g.CPU = &v
 		}
 		groups = append(groups, *g)
@@ -158,22 +170,43 @@ func parsePS(b []byte) []process {
 			continue
 		}
 		kib, err1 := strconv.ParseInt(f[1], 10, 64)
-		cpu, err2 := strconv.ParseFloat(strings.Replace(f[2], ",", ".", 1), 64)
-		if err1 != nil || err2 != nil {
+		if err1 != nil {
 			continue
+		}
+		var cpuPtr *float64
+		if cpu, err2 := strconv.ParseFloat(strings.Replace(f[2], ",", ".", 1), 64); err2 == nil && !math.IsNaN(cpu) && !math.IsInf(cpu, 0) && cpu >= 0 {
+			cpuPtr = &cpu
 		}
 		// The comm column starts after the third field's text.
 		rest := line
+		ok := true
 		for range 3 {
-			rest = strings.TrimLeft(rest, " \t")
-			rest = rest[strings.IndexAny(rest, " \t"):]
+			rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+			idx := strings.IndexFunc(rest, unicode.IsSpace)
+			if idx < 0 {
+				ok = false
+				break
+			}
+			rest = rest[idx:]
+		}
+		if !ok {
+			continue
 		}
 		// A login shell's comm starts with "-" ("-zsh").
 		name := strings.TrimPrefix(path.Base(strings.TrimSpace(rest)), "-")
 		if name == "" || name == "." || name == "/" {
 			continue
 		}
-		out = append(out, process{name: name, rss: kib << 10, cpu: &cpu})
+		var rss int64
+		switch {
+		case kib <= 0:
+			rss = 0
+		case kib > math.MaxInt64>>10:
+			rss = math.MaxInt64
+		default:
+			rss = kib << 10
+		}
+		out = append(out, process{name: name, rss: rss, cpu: cpuPtr})
 	}
 	return out
 }
@@ -186,10 +219,21 @@ const clockTicks = 100
 func sampleCPU(first, second map[int]procStat, dt time.Duration, pageSize int) []process {
 	out := make([]process, 0, len(second))
 	for pid, st := range second {
-		p := process{name: st.name, rss: st.rssPages * int64(pageSize)}
+		var rss int64
+		if pageSize > 0 && st.rssPages > 0 {
+			ps := int64(pageSize)
+			if st.rssPages > math.MaxInt64/ps {
+				rss = math.MaxInt64
+			} else {
+				rss = st.rssPages * ps
+			}
+		}
+		p := process{name: st.name, rss: rss}
 		if before, ok := first[pid]; ok && before.name == st.name && st.ticks >= before.ticks && dt > 0 {
 			v := float64(st.ticks-before.ticks) / clockTicks / dt.Seconds() * 100
-			p.cpu = &v
+			if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+				p.cpu = &v
+			}
 		}
 		out = append(out, p)
 	}

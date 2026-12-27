@@ -6,7 +6,7 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api } from "./api";
-import { agentPath, changedListeners, emit, hideSession, list, personalAgentDraftKey, refreshAgentSessions, unhideSession, viewOf } from "./agents";
+import { changedListeners, emit, list, personalAgentDraftKey, refreshAgentSessions, viewOf } from "./agents";
 import type {
   AgentBlock, AgentListView, AgentMessage, AgentOutboxEntry, AgentPrefs, AgentQuota, AgentSession, GroupBy, HideDeps,
   MessagePage, QuotaGauge, QuotaTone, SendResult, ShowMode, SortBy,
@@ -273,4 +273,16 @@ export function setView(p: AgentPrefs, patch: AgentListView): AgentPrefs {
 export function toggleProvider(p: AgentPrefs, provider: string): AgentPrefs {
   const cur = viewOf(p).providers;
   return setView(p, { providers: cur.includes(provider) ? cur.filter((x) => x !== provider) : [...cur, provider] });
+}
+
+export const agentPath = (id: string) => `/agents/sessions/${encodeURIComponent(id)}`;
+
+// "Remove from list" (POST …/hide): the conversation stays in its source and comes back by itself when it gets a new
+// message; …/unhide brings it back by hand. Hidden ones are left out of the list and its counts by the hub.
+export function hideSession(id: string) {
+  return api(`${agentPath(id)}/hide`, { method: "POST" });
+}
+
+export function unhideSession(id: string) {
+  return api(`${agentPath(id)}/unhide`, { method: "POST" });
 }

@@ -12,7 +12,7 @@ func CodePrimaryDirect(name string) bool {
 		"supervision_finish", "task_review", "task_decided", "report_to_supervisor", "leader_progress", "wait_until",
 		"conversation_send", "agent_send", "agent_send_advanced", "a2a_send", "task_plan", "task_plan_withdraw",
 		"agent_start", "agent_interrupt", "agent_switch", "agent_modes", "task_spawn", "task_dispatch", "task_external_run",
-		"page", "owner_action_prepare", "file_transfer", "todo_visual", "lark_image", "phone_photo_get",
+		"page", "owner_action_prepare", "file_transfer", "todo_visual", "lark_image", "phone_photo_get", "phone_photos_contact_sheet",
 		"mail_save_attachment", "meeting_artifacts", "meeting_photo_note", "computer_state", "computer_run", "browser_look":
 		return true
 	}

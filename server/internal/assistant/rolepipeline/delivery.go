@@ -216,6 +216,7 @@ func claimStageDelivery(ctx context.Context, h DeliveryHost, p *assistantwire.Ro
 	if deliveryKey == "" {
 		deliveryKey = proto.NewStartIdempotencyKey(now)
 	}
+	next.HandoffPending = false
 	next.Delivery = &assistantwire.RoleStageDelivery{Key: deliveryKey, PriorState: p.State, Target: target, Previous: previous, HotSwapKey: pendingHotSwapKey(next, target.StageIndex)}
 	if recovery := deliveryRecovery(next, deliveryKey); recovery != nil {
 		if !recovery.Pending || recovery.DeliveryTarget != nil || !recoveryTargetMatches(next, *recovery) {
@@ -246,6 +247,7 @@ func PrepareDelivery(next *assistantwire.RolePipeline, target assistantwire.Role
 		return ErrConflict
 	}
 	target.At = now
+	next.HandoffPending = false
 	next.Delivery = &assistantwire.RoleStageDelivery{Key: proto.NewStartIdempotencyKey(now), PriorState: next.State, Target: target, Previous: previous, HotSwapKey: pendingHotSwapKey(next, target.StageIndex)}
 	return nil
 }
@@ -290,10 +292,11 @@ func FinishDelivery(ctx context.Context, h DeliveryHost, op *assistantwire.RoleS
 		return ErrConflict
 	}
 	if refusal != nil {
-		in := assistantwire.RolePipelineReceipt{StageIndex: p.Current, Kind: assistantwire.RoleReceiptBlocked, Summary: refusal.Error(),
-			NotStarted: assistantwire.RolePipelineStartRefused}
+		in := assistantwire.RolePipelineReceipt{StageIndex: p.Current, Kind: assistantwire.RoleReceiptBlocked, Summary: refusal.Error()}
 		if session != "" || target.SessionID != "" {
 			in.NotStarted = assistantwire.RolePipelineAgentNotTaken
+		} else {
+			in.NotStarted, in.StartRefusal = notStartedKind(refusal)
 		}
 		_, err = Decide(p, in, now)
 		if err != nil {
@@ -321,7 +324,11 @@ func FinishDelivery(ctx context.Context, h DeliveryHost, op *assistantwire.RoleS
 			return err
 		}
 	}
-	BindStageSession(p, target, now)
+	bindAt := now
+	if floor := stageEnteredAt(p); bindAt.Before(floor) {
+		bindAt = floor
+	}
+	BindStageSession(p, target, bindAt)
 	if recovery := deliveryRecovery(p, op.Key); recovery != nil {
 		// Commit the dispatch kind and receipt in the same CAS as the stage
 		// binding. A crash before recovery settlement cannot turn a start
@@ -360,6 +367,9 @@ func ReconcileDelivery(ctx context.Context, h RecoveryHost, p *assistantwire.Rol
 		return nil
 	}
 	if p.Delivery == nil {
+		if needsStageHandoff(p) {
+			return reconcilePendingHandoff(ctx, h, p, managers...)
+		}
 		if NeedsReceiptWatch(p) || automaticNudgeNeedsProbe(p) {
 			return SelfHealReceiptMissing(ctx, h, p, now)
 		}
@@ -618,11 +628,61 @@ func handleUnlinkedStageDelivery(ctx context.Context, h DeliveryHost, loaded *as
 	return ErrConflict
 }
 
+// needsStageHandoff reports whether an active non-parallel stage owes its initial
+// handoff or role-swap dispatch before an Agent is bound for this round.
+func needsStageHandoff(p *assistantwire.RolePipeline) bool {
+	if !delivering(p) || p.Delivery != nil || parallelStageOf(p) {
+		return false
+	}
+	if PersonalStage(p) {
+		if p.PersonalTurn != nil {
+			return false
+		}
+		return p.HandoffPending || p.Current > 0 || len(p.Reworks) > 0
+	}
+	if p.HandoffPending {
+		return true
+	}
+	if swap := pendingHotSwap(p, p.Current); swap != nil {
+		ss, ok := StageSessionFor(p, p.Current)
+		if !ok || !ss.At.After(swap.At) {
+			return true
+		}
+	}
+	if p.Current > 0 || p.State == assistantwire.RolePipelineStateRework && len(p.Reworks) > 0 {
+		return !boundThisRound(p)
+	}
+	return false
+}
+
+func reconcilePendingHandoff(ctx context.Context, h RecoveryHost, p *assistantwire.RolePipeline, managers ...ManagerHost) error {
+	if len(managers) == 0 || hasPendingRecovery(p) || factsBlockAuto(taskFactsOf(h, ctx)) {
+		return nil
+	}
+	cur, err := h.Load(ctx)
+	if err != nil {
+		return err
+	}
+	if cur == nil || !sameStageRound(p, cur) || !needsStageHandoff(cur) || hasPendingRecovery(cur) {
+		return nil
+	}
+	if factsBlockAuto(taskFactsOf(h, ctx)) {
+		return nil
+	}
+	err = DispatchStage(ctx, managers[0], string(cur.TodoID), cur)
+	if errors.Is(err, ErrConflict) {
+		if latest, lerr := h.Load(ctx); lerr == nil && (latest == nil || !sameStageRound(cur, latest) || !needsStageHandoff(latest)) {
+			return nil
+		}
+	}
+	return err
+}
+
 // Outstanding snapshots only unresolved deliveries while the manager holds its cache lock.
 func Outstanding(byTodo map[string]*assistantwire.RolePipeline) map[string]*assistantwire.RolePipeline {
 	var out map[string]*assistantwire.RolePipeline
 	for id, p := range byTodo {
-		if p != nil && (p.Delivery != nil || NeedsReceiptWatch(p) || automaticNudgeNeedsProbe(p) || hasPendingRecovery(p) || PendingParallelStarts(p)) {
+		if p != nil && (p.Delivery != nil || needsStageHandoff(p) || NeedsReceiptWatch(p) || automaticNudgeNeedsProbe(p) || hasPendingRecovery(p) || PendingParallelStarts(p) || mayHandOver(p)) {
 			if out == nil {
 				out = map[string]*assistantwire.RolePipeline{}
 			}

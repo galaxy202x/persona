@@ -46,7 +46,7 @@ func TestScopedGrant(t *testing.T) {
 		g.caller = EvaluateCallerTrust(bad)
 		deny(g)
 	}
-	for _, key := range []string{settings.DeliveryGateKey, settings.DoneNeedsDeliveryKey, settings.ParkWatchAutoApproveKey, settings.OrchestrationPolicyKey, settings.CrossSpaceBorrowKey, settings.DiscoveredOptInKey, settings.AutoApproveReversibleSettingsKey, "assistant.outbound_privacy", "assistant.outbound_identity", "assistant.agent_communication", "assistant.standing_authorizations", "assistant.modules", "assistant.recording_audio_days", "assistant.recording_text_days", "assistant.minutes_days", "assistant.recording_days", "mail.accounts", "assistant.password"} {
+	for _, key := range []string{settings.DeliveryGateKey, settings.DoneNeedsDeliveryKey, settings.ParkWatchAutoApproveKey, settings.OrchestrationPolicyKey, settings.CrossSpaceBorrowKey, settings.DiscoveredOptInKey, settings.AutoApproveReversibleSettingsKey, "assistant.outbound_privacy", "assistant.outbound_identity", "assistant.agent_communication", "assistant.standing_authorizations", "assistant.modules", "assistant.recording_audio_days", "assistant.recording_text_days", "assistant.minutes_days", "assistant.recording_days", "mail.accounts", "assistant.password", "extension.example.skip_write_approval"} {
 		g := grant
 		g.key = key
 		if settings.SettingRiskTier(key, "set", false, true) != Tier3HardRedLine || g.eligible() {

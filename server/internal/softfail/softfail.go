@@ -419,9 +419,11 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 		sig, reason, streak, freshSignal = SignalToolLoop, toolReason, toolStreak, true
 	}
 	zeroExempt := !obs.actor.IsWorker() || obs.readOnly || hasOutput
-	if !hasError {
+	if hasMutating {
+		e.zeroProgress = 0
+	} else if !hasError {
 		switch {
-		case zeroExempt || hasMutating:
+		case zeroExempt:
 			e.zeroProgress = 0
 		case obs.skipZeroProgress:
 		default:
@@ -489,9 +491,22 @@ func resetToolLoop(e *sessionEntry) {
 func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped bool, reason string, streak int, hasOutput, hasMutating bool) {
 	hasMutating = callerDiff
 	erroredTool := map[string]bool{}
+	diffTool := map[string]bool{}
+	toolUseInTurn := map[string]bool{}
 	for _, it := range items {
-		if it.Kind == proto.KindToolResult && it.ToolUseID != "" {
-			erroredTool[it.ToolUseID] = erroredTool[it.ToolUseID] || it.IsError || (it.Outcome != nil && it.Outcome.Status != "" && it.Outcome.Status != proto.OutcomeOK)
+		switch it.Kind {
+		case proto.KindToolUse:
+			if it.ToolUseID != "" {
+				toolUseInTurn[it.ToolUseID] = true
+			}
+		case proto.KindToolResult:
+			if it.ToolUseID != "" {
+				failed := it.IsError || (it.Outcome != nil && it.Outcome.Status != "" && it.Outcome.Status != proto.OutcomeOK)
+				erroredTool[it.ToolUseID] = erroredTool[it.ToolUseID] || failed
+				if !it.IsError && outcomeHasDiff(it.Outcome) {
+					diffTool[it.ToolUseID] = true
+				}
+			}
 		}
 	}
 	for _, it := range items {
@@ -511,9 +526,18 @@ func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped 
 				looped, reason, streak = false, "", 0
 			}
 		case it.Kind == proto.KindToolResult && !it.IsError && outcomeHasDiff(it.Outcome):
+			if it.ToolUseID != "" && erroredTool[it.ToolUseID] {
+				continue
+			}
 			hasMutating = true
-			resetToolLoop(e)
-			looped, reason, streak = false, "", 0
+			// A diff-bearing result paired with a KindToolUse in this turn is
+			// evaluated at the KindToolUse site so distinct calls break prior loops
+			// without erasing their own hash and identical repeated calls still
+			// trip SignalToolLoop.
+			if it.ToolUseID == "" || !toolUseInTurn[it.ToolUseID] {
+				resetToolLoop(e)
+				looped, reason, streak = false, "", 0
+			}
 		case it.Kind == proto.KindToolUse:
 			hash := CanonicalToolHash(it.ToolName, it.ToolInput)
 			failed, completed := erroredTool[it.ToolUseID]
@@ -521,9 +545,9 @@ func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped 
 				name, _ := transcript.PersonaToolCall(it)
 				hasOutput = name == "report_to_supervisor"
 			}
-			if isMutatingTool(it.ToolName) && !failed {
+			if !failed && (isMutatingTool(it.ToolName) || (it.ToolUseID != "" && diffTool[it.ToolUseID])) {
 				hasMutating = true
-				// A distinct successful mutating edit breaks prior read/test polling loops while identical repeated edits still trip SignalToolLoop.
+				// A distinct successful mutating edit or diff-producing tool call breaks prior read/test polling loops while identical repeated calls still trip SignalToolLoop.
 				if hash != e.lastToolHash && countInSlice(e.toolWindow, hash) == 0 {
 					resetToolLoop(e)
 					looped, reason, streak = false, "", 0

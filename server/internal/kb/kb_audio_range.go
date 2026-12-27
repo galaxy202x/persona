@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -57,7 +58,7 @@ var (
 	ErrAudioRangeAlignment  = recordingwire.ErrBadAudio
 	ErrAudioRangeFrameLarge = errors.New("audio range: append frame exceeds 64 KiB")
 	ErrAudioRangePutLarge   = errors.New("audio range: gap backfill exceeds 10 MiB")
-	ErrAudioRangeReadLimit  = errors.New("audio range: read limit must be positive")
+	ErrAudioRangeReadLimit  = errors.New("audio range: read limit must be at least 2 bytes")
 	ErrAudioRangeTooFar     = recordingwire.ErrAudioFull
 	ErrAudioRangeFinal      = recordingwire.ErrTranscriptionFinal
 	ErrAudioRangeExpired    = recordingwire.ErrTranscriptExpired
@@ -598,7 +599,9 @@ func (r *audioRangeRec) syncPendingLocked(s *Store, id string) error {
 		if r.f != nil && r.fFrom == from {
 			continue // the open handle above already confirmed this chunk
 		}
-		f, err := os.Open(s.audioRangePath(id, recordingwire.AudioChunkName(from)))
+		// Reopen with write access because Windows FlushFileBuffers requires
+		// GENERIC_WRITE and fails with ERROR_ACCESS_DENIED on O_RDONLY handles.
+		f, err := os.OpenFile(s.audioRangePath(id, recordingwire.AudioChunkName(from)), os.O_RDWR, 0)
 		if err != nil {
 			return err // stays pending for the next retry
 		}
@@ -717,6 +720,17 @@ func (s *Store) syncAudioRangePCM(f *os.File) error {
 func (s *Store) syncAudioRangeDir(dir string) error {
 	if s.audioRangeSyncDir != nil {
 		return s.audioRangeSyncDir(dir)
+	}
+	return syncAudioRangeDirForOS(runtime.GOOS, dir)
+}
+
+// syncAudioRangeDirForOS fsyncs dir on platforms that support syncing directory
+// handles. Windows rejects FlushFileBuffers on directories unconditionally, so
+// directory sync is skipped there while Unix platforms propagate open/sync/close
+// errors.
+func syncAudioRangeDirForOS(goos, dir string) error {
+	if goos == "windows" {
+		return nil
 	}
 	d, err := os.Open(dir)
 	if err != nil {
@@ -934,7 +948,7 @@ func (s *Store) AudioReadRange(id string, from, maxBytes int64) (AudioRangeRead,
 	if from < 0 {
 		return AudioRangeRead{}, ErrAudioRangeOffset
 	}
-	if maxBytes <= 0 {
+	if maxBytes < 2 {
 		return AudioRangeRead{}, ErrAudioRangeReadLimit
 	}
 	if maxBytes > audioRangeReadMost {
@@ -965,7 +979,7 @@ func (s *Store) AudioReadRange(id string, from, maxBytes int64) (AudioRangeRead,
 		return AudioRangeRead{from: from, next: from, eof: true}, nil
 	}
 	want := maxBytes / 2
-	buf := make([]byte, maxBytes)
+	buf := make([]byte, want*2)
 	read, at := int64(0), from
 	for read < want {
 		i := slices.IndexFunc(rec.chunks, func(c audioChunk) bool { return c.From <= at && at < c.From+c.N })

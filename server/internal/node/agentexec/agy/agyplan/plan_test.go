@@ -282,6 +282,24 @@ func TestStepPairingSnapshotsPlanInfoAndErrors(t *testing.T) {
 	if gotID, gotSnap := p.Resolve(12, idx(11), "orphan", "", "DONE", "OK", t4); gotID != "call_10_1" || gotSnap == nil || gotSnap.Current != "Real" {
 		t.Fatalf("sibling slot result = (%q, %+v), want call_10_1/Real", gotID, gotSnap)
 	}
+
+	// CORTEX_STEP_TYPE_* step types must reset/preserve slot tracking identically to short names.
+	p.Reset()
+	p.StartPlanner(20, idx(19), 2)
+	p.Record(1, "call_20_1", "update_steps", json.RawMessage(`{"steps":[{"title":"Prefixed","status":"in_progress"}]}`), t4)
+	p.ObserveType("CORTEX_STEP_TYPE_GENERIC")
+	if gotID, _ := p.Resolve(21, idx(20), "orphan", "", "CORTEX_STEP_STATUS_FINISHED", "OK", t4); gotID != "orphan" {
+		t.Fatalf("CORTEX_STEP_TYPE_GENERIC should preserve offset indexing without shifting slot 1 onto seq 21: got %q", gotID)
+	}
+	if gotID, gotSnap := p.Resolve(22, idx(21), "orphan", "", "CORTEX_STEP_STATUS_FINISHED", "OK", t4); gotID != "call_20_1" || gotSnap == nil || gotSnap.Current != "Prefixed" {
+		t.Fatalf("CORTEX_STEP_TYPE_GENERIC offset pairing = (%q, %+v), want call_20_1/Prefixed", gotID, gotSnap)
+	}
+	p.StartPlanner(30, idx(29), 1)
+	p.Record(0, "call_30_0", "update_steps", json.RawMessage(`{"steps":[{"title":"Reset","status":"pending"}]}`), t4)
+	p.ObserveType("CORTEX_STEP_TYPE_USER_INPUT")
+	if gotID, _ := p.Resolve(31, idx(30), "fallback", "", "DONE", "OK", t4); gotID != "fallback" {
+		t.Fatalf("CORTEX_STEP_TYPE_USER_INPUT should reset pending slots, got %q", gotID)
+	}
 }
 
 func TestSnapshotAndLineBounds(t *testing.T) {

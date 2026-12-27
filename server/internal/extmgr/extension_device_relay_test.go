@@ -170,10 +170,24 @@ func TestExtensionDeviceRelayOfflineHub(t *testing.T) {
 	if err := ps.reg.AddBuiltin(m, t.TempDir(), true); err != nil {
 		t.Fatal(err)
 	}
-	_, err := ps.extensionDeviceRelayCall(context.Background(), "relay-offline", "device.relay.devices", json.RawMessage(`{"channel":"alpha_ch"}`))
-	var re *rpc.Error
-	if !errors.As(err, &re) || re.Code != assistantwire.CodeAssistantOffline {
-		t.Fatalf("offline hub err = %v, want %s", err, assistantwire.CodeAssistantOffline)
+	disabled := *m
+	disabled.ID = "relay-disabled"
+	if err := ps.reg.AddBuiltin(&disabled, t.TempDir(), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ id, method, channel, want string }{
+		{m.ID, "device.relay.devices", "alpha_ch", assistantwire.CodeAssistantOffline},
+		{m.ID, "device.relay.call", "alpha_ch", assistantwire.CodeAssistantOffline},
+		{m.ID, "device.relay.cancel", "alpha_ch", assistantwire.CodeAssistantOffline},
+		{m.ID, "device.relay.unknown", "alpha_ch", extension.CodeUnknownMethod},
+		{m.ID, "device.relay.devices", "beta-ch", extension.CodePermissionDenied},
+		{disabled.ID, "device.relay.devices", "alpha_ch", extension.CodePermissionDenied},
+	} {
+		params, _ := json.Marshal(map[string]string{"channel": tc.channel})
+		_, err := ps.extensionDeviceRelayCall(t.Context(), tc.id, tc.method, params)
+		if rpcCode(err) != tc.want {
+			t.Errorf("%s %s %s: got %v, want %s", tc.id, tc.method, tc.channel, err, tc.want)
+		}
 	}
 }
 

@@ -255,7 +255,7 @@ func TestAgyPaneSessionTokensAndInfo(t *testing.T) {
 
 func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 	resetAgyModelWindowCache(t)
-	n, _ := runtimeNode(t)
+	n, hub := runtimeNode(t)
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", "")
 	t.Cleanup(freshOffline)
 
@@ -306,8 +306,7 @@ func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 		{ID: "4@c#0", Seq: 4, TS: now, Role: "user", Kind: proto.KindToolResult, ToolUseID: "c1", Text: "ok"},
 		{ID: "5@d#0", Seq: 5, TS: now, Role: "assistant", Kind: proto.KindText, Text: "Done.", Model: "claude-opus-5-5-high", Usage: wantStep5Usage},
 	}
-	rt.mu.Lock()
-	rt.answer = func(method string, raw json.RawMessage) (any, error) {
+	setRuntimeAnswer(rt, func(method string, raw json.RawMessage) (any, error) {
 		switch method {
 		case "session.items":
 			return map[string]any{"items": projectedItems, "has_more": false, "to_seq": 5, "history": "agy:test:auto-refusal:0"}, nil
@@ -324,8 +323,7 @@ func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 			return nil, os.ErrNotExist
 		}
 		return nil, nil
-	}
-	rt.mu.Unlock()
+	})
 
 	_ = rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{
 		{
@@ -368,7 +366,7 @@ func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session.items: %v", err)
 	}
-	var page struct {
+	var page, foldedPage, push struct {
 		Items []proto.Item `json:"items"`
 	}
 	if err := json.Unmarshal(rawPage, &page); err != nil {
@@ -388,9 +386,6 @@ func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 	rawFolded, err := nodeCall(t, n, "session.items", map[string]any{"session_id": claudeSID, "fold_work": true})
 	if err != nil {
 		t.Fatalf("session.items fold_work: %v", err)
-	}
-	var foldedPage struct {
-		Items []proto.Item `json:"items"`
 	}
 	if err := json.Unmarshal(rawFolded, &foldedPage); err != nil {
 		t.Fatal(err)
@@ -418,14 +413,18 @@ func TestAgyRuntimeSessionTokensItemsAndInfo(t *testing.T) {
 	}
 
 	// Verify live pushed session.items from the runtime preserve companion-projected usage untouched.
-	hub := withHub(t, n)
 	_ = rt.peer.Notify("session.items", map[string]any{
 		"session_id": claudeSID, "from_seq": 4, "to_seq": 5, "history": "agy:test:auto-refusal:0",
 		"items": []proto.Item{{ID: "5@d#0", Seq: 5, TS: now, Role: "assistant", Kind: proto.KindText, Text: "Done.", Model: "claude-opus-5-5-high", Usage: wantStep5Usage}},
 	})
-	waitFor(t, "projected live push reaches hub", func() bool { return len(hub.got()) > 0 })
-	if pushed := hub.got()[0]; !reflect.DeepEqual(pushed.Usage, wantStep5Usage) || pushed.Model != "claude-opus-5-5-high" {
-		t.Fatalf("pushed runtime item = %+v", pushed)
+	waitFor(t, "projected live push reaches hub", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return len(hub.items) > 0 && json.Unmarshal(hub.items[0], &push) == nil
+	})
+	if len(push.Items) != 1 || push.Items[0].ID != "5@d#0" ||
+		!reflect.DeepEqual(push.Items[0].Usage, wantStep5Usage) || push.Items[0].Model != "claude-opus-5-5-high" {
+		t.Fatalf("pushed runtime items = %+v", push.Items)
 	}
 
 	// Verify session.info uses the companion's projected row totals and never resurrects rewound disk transcripts.

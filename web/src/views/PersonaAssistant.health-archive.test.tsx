@@ -77,6 +77,20 @@ const open = async (sid: string, at?: string) => {
 const chat = () => host.querySelector<HTMLElement>("[data-chat]");
 
 describe("a Health conversation's /persona link with the module off", () => {
+  it("waits through a cold start without any Health module descriptor registered (permanent archive mode)", async () => {
+    resetModulesForTest();
+    await open("health-c1", "u1#0");
+    expect(getState().loaded).toBe(false);
+    expect(chat()).toBeNull();
+    expect(location.pathname).toBe("/persona/health-c1");
+    act(() => upsertSession(healthRow));
+    act(() => Object.assign(getState(), { loaded: true }));
+    await flush();
+    expect(location.pathname).toBe("/tracks/health/health-c1");
+    expect(location.search).toBe("?at=u1%230");
+    expect(chat()).toBeNull();
+  });
+
   it("waits through a cold start without the writer chat, then moves to the archive keeping ?at=", async () => {
     setModuleSwitchedOff("health", true);
     await open("health-c1", "u1#0");

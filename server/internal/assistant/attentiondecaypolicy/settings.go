@@ -146,13 +146,30 @@ func (s Settings) Action(stat assistantwire.AttentionDecayStats) assistantwire.A
 	if !s.enabled || stat.IgnoreRate == nil {
 		return assistantwire.AttentionDecayPolicyNone
 	}
+	if stat.Acted < 0 || stat.Dismissed < 0 || stat.Timeout < 0 {
+		return assistantwire.AttentionDecayPolicyNone
+	}
+	mode := s.mode
+	if mode == "" {
+		mode = assistantwire.AttentionDecayPolicyModeSuggest
+	}
+	if !mode.Valid() {
+		return assistantwire.AttentionDecayPolicyNone
+	}
+	delivery := s.delivery
+	if delivery == "" {
+		delivery = assistantwire.AttentionDecayPolicyHeld
+	}
+	if delivery != assistantwire.AttentionDecayPolicyHeld && delivery != assistantwire.AttentionDecayPolicySilent {
+		return assistantwire.AttentionDecayPolicyNone
+	}
 	rate := *stat.IgnoreRate
 	resolved := stat.Acted + stat.Dismissed + stat.Timeout
 	if resolved < DefaultMinResolved || math.IsNaN(rate) || math.IsInf(rate, 0) || rate < DefaultIgnoreThreshold || rate > 1 {
 		return assistantwire.AttentionDecayPolicyNone
 	}
-	if s.mode == assistantwire.AttentionDecayPolicyModeSuggest {
+	if mode == assistantwire.AttentionDecayPolicyModeSuggest {
 		return assistantwire.AttentionDecayPolicyActionSuggest
 	}
-	return s.delivery
+	return delivery
 }

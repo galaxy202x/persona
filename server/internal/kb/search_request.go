@@ -31,10 +31,12 @@ type searchRequest struct {
 	messages   bool
 	skipPath   func(string) bool
 
-	ready    bool
-	mutation uint64
-	snap     *searchSnap
-	gen      uint64
+	directory *searchDirectory
+	dirty     map[string]bool
+	ready     bool
+	mutation  uint64
+	snap      *searchSnap
+	gen       uint64
 
 	order        searchOrder
 	fileStates   []searchFileState
@@ -68,7 +70,7 @@ func (r *searchRequest) prepare(filter *searchFilter) {
 	if r.engine.Store != nil {
 		mutation = r.engine.Store.MutationVersion()
 	}
-	if r.ready && mutation == r.mutation && snap == r.snap {
+	if r.ready && r.directory == nil && mutation == r.mutation && snap == r.snap {
 		r.didWalk = false
 		r.walkDuration = 0
 		r.recDuration = 0
@@ -76,9 +78,12 @@ func (r *searchRequest) prepare(filter *searchFilter) {
 	}
 
 	walkStart := time.Now()
-	r.order = r.engine.rankedFilesContext(r.ctx, r.kindFilter, r.messages)
+	r.directory, r.dirty = nil, nil
+	if !r.indexedOrder(filter) {
+		r.order = r.engine.rankedFilesContext(r.ctx, r.kindFilter, r.messages)
+	}
 	r.walkDuration = time.Since(walkStart)
-	r.didWalk = true
+	r.didWalk = r.directory == nil
 
 	r.fileStates = make([]searchFileState, len(r.order.files))
 	r.dayStates = make([]searchFileState, len(r.order.days))
@@ -120,6 +125,7 @@ func (r *searchRequest) prepare(filter *searchFilter) {
 	if r.kindFilter == "" || r.kindFilter == KindRecording {
 		recStart := time.Now()
 		r.recording = r.engine.Store.recordingSearchSourceContext(r.ctx)
+		r.recording.shared = &r.engine.find
 		r.recDuration = time.Since(recStart)
 	} else {
 		r.recording = nil

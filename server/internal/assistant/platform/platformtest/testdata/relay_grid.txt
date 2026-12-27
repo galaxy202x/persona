@@ -1,0 +1,91 @@
+== every fact readable
+1 talk:main
+2 talk:peer
+3 talk:health
+4 talk:guest
+5 talk:foreign
+6 talk:child
+7 send:child
+8 send:healthchild
+9 send:taskchild
+10 send:stranger
+11 send:worker
+12 a2a:stranger
+13 a2a:noted
+14 a2a:hub
+15 a2a:new
+16 start:here
+17 start:box
+18 start:hub
+19 start:unsaid
+20 task:new
+21 task:main
+22 task:plain
+23 task:health
+24 task:gone
+25 page
+main, no machine         AAAAAAAA.A..A....AA..AAAA follow:oii-- plan:.A. cards:5b7cc0c7a57d
+main, wrong machine      AAAAAAAA.A.AA..AAAAAAAAAA follow:----- plan:AAA cards:2bf0211e8a09
+main, outward call       AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:bfe0139c2148
+plain, no machine        .AAAA..AAAAAAA...AA.A.AAA follow:----- plan:.A. cards:42a4b85bd4f3
+plain, outward call      AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:72ac5d482ac5
+no conversation          AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:6ca71c737a0a
+qa-main                  AAAAAAAA.A..A....AA..AAAA follow:oii-- plan:.A. cards:c04799abd620
+qa-plain-1               .AAAA..AAAAAAA...AA.A.AAA follow:----- plan:.A. cards:62bd9ff0c9fc
+qa-health-1              SSSSSSSSSSSSSSSSSSSSSSSSS follow:----- plan:AAA cards:743f50cb2b03
+confirm                  SSSSSSSSSSSSSSSSSSSSSSSSS follow:----- plan:AAA cards:b5acc623346e
+redact                   AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:c32117faea3b
+restricted               AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:21b318824558
+unregistered             UUUUUUUUUUUUUUUUUUUUUUUUU follow:----- plan:AAA cards:a8f288b80845
+missing-source           UUUUUUUUUUUUUU.UUUUUUUUUU follow:----- plan:AAA cards:29e5b602160a
+guest                    AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:ca061d835924
+guest-source             AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:35881bf4740e
+outward                  AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:35dc7c3e73f7
+outward-source           AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:d0cc7a5132b1
+private                  AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:109ddf7e6054
+private-source           AAAAAAAAAAAAAAAAAAAAAAAAA follow:----- plan:AAA cards:f31aa0ff0288
+noted                    AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:dbd96ed38a86
+noted-health-source      AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:cddc558f8336
+noted-restricted-source  AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:5b2f2ac91f49
+noted-plain-source       AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:9edb53868898
+foreign                  AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:768f41c04271
+foreign-source           AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:de226c655f7a
+agent-source             AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:07ff821155a2
+deleted-source           AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:f95e9a625640
+hidden-source            AAAAAAAAAAAAAA.AAAAAAAAAA follow:----- plan:AAA cards:ed85ae10f4af
+task-parent              AAAAAAAAAAAAAA...AA.AAAAA follow:----- plan:.A. cards:e3fdc6fac52f
+sender-health            AAAAAAAAAAAAAA...AA.AAAAA follow:----- plan:.A. cards:8b1d2df6b9be
+sender-ordinary          .AAAAAAAAAAAAA...AA.AAAAA follow:----- plan:.A. cards:630b96d1490d
+
+== to-dos unreadable
+1 talk:main
+2 talk:peer
+3 talk:health
+4 talk:guest
+5 talk:foreign
+6 talk:child
+7 send:child
+8 send:healthchild
+9 send:taskchild
+10 send:stranger
+11 send:worker
+12 a2a:stranger
+13 a2a:noted
+14 a2a:hub
+15 a2a:new
+16 start:here
+17 start:box
+18 start:hub
+19 start:unsaid
+20 task:new
+21 task:main
+22 task:plain
+23 task:health
+24 task:gone
+25 page
+qa-main                  AAAAAAAA.A.AA....AA.AAAAA follow:----- plan:.A. cards:94299c239eec
+qa-plain-1               AAAAA..AAAAAAA...AA.AAAAA follow:----- plan:.A. cards:b9b052647ea6
+qa-health-1              SSSSSSSSSSSSSSSSSSSSSSSSS follow:----- plan:AAA cards:2c19dbb4eda8
+missing-source           UUUUUUUUUUUUUU.UUUUUUUUUU follow:----- plan:AAA cards:2ab1f30ca92e
+task-parent              AAAAAAAAAAAAAA...AA.AAAAA follow:----- plan:.A. cards:8ff22146c6d5
+sender-ordinary          AAAAAAAAAAAAAA...AA.AAAAA follow:----- plan:.A. cards:f1c327a5fdfa

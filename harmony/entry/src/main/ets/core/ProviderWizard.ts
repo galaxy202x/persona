@@ -118,6 +118,7 @@ export interface LauncherView {
   readonly machine_key_references?: Record<string, SecretReference>;
   readonly legacy_scope?: boolean;
   readonly via_machine?: string;
+  readonly default_permission_mode?: string;
 }
 
 export interface LauncherSync {
@@ -1286,7 +1287,8 @@ export function parseLauncherView(raw: Object | undefined): LauncherView | undef
     key_reference: parseSecretReference(rec['key_reference']),
     machine_key_references: machineKeyRefs,
     legacy_scope: optBool(rec, 'legacy_scope'),
-    via_machine: optStr(rec, 'via_machine')
+    via_machine: optStr(rec, 'via_machine'),
+    default_permission_mode: optStr(rec, 'default_permission_mode')
   };
 }
 

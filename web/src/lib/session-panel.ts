@@ -9,14 +9,14 @@
 // engine needs a new conversation, and an agent that can't change its model while it runs (a Codex thread) keeps its
 // effort and speed only. Loaded with the panel, not with the composer.
 import { t } from "../i18n";
-import { activityOf, isStoppedAgent, sessionCan } from "./format";
-import { agentId, agentName, providerAgent } from "./agent-kind";
+import { activityOf, isStoppedAgent, sessionCan, backgroundWaiting } from "./format";
+import { agentId, agentName, providerAgent, sessionAgent } from "./agent-kind";
 import { ALL_EFFORTS, defaultModel, effortVariantBase, launcherAgent, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
 import { isLauncherNotLoggedIn, launcherBlock } from "./launcher-health";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
-import { canSwitchModel, isCurrentModel, modelBusy, modelQueuedNow, sessionLauncher, stoppedClaudeModes } from "./model-switch";
+import { canSwitchModel, isCurrentModel, sessionLauncher, stoppedClaudeModes } from "./model-switch";
 import { launcherTitle } from "./provider-titles";
 import { modelQuotaReason } from "./quota";
 import { currentModelRow, defaultRunsName, modelLabel, pendingEngine, pillModel, sessionDisplayModel, sessionEngine, sessionSwitches, type ModelList } from "./session-models";
@@ -293,4 +293,24 @@ export function speedStep(s: Session, speed: string | undefined, always = false)
   const tier = speedTier(s, speed);
   if (!tier || (!always && speedId(s.service_tier ?? "") === speed)) return undefined;
   return { service_tier: tier };
+}
+
+/** Whether a model picked while `s` works waits for its turn to end (`capabilities.model_queue`: a Claude Code terminal,
+ *  an Antigravity conversation, docs/protocol/protocol.md "Queuing a model change"). */
+export const queuesModel = (s: Session): boolean => s.capabilities?.model_queue === true;
+
+/** Whether a model picked now waits (queuesModel, and the session works or asks). */
+export function modelQueuedNow(s: Session): boolean {
+  const st = activityOf(s);
+  return queuesModel(s) && ((st === "working" && !backgroundWaiting(s)) || st === "needs_you");
+}
+
+/** Why the model cannot be switched right now, "" when it can (the node refuses the same cases). Codex applies model
+ *  and effort changes to the next turn without interrupting a running one; a session that queues a model takes the
+ *  pick for after its turn. */
+export function modelBusy(s: Session): string {
+  if (agentId(sessionAgent(s).agent) === "codex" || queuesModel(s)) return "";
+  if (s.capabilities?.model && !s.pane_id && (s.source_kind === "claude_desktop" || s.capabilities.plugin_input)) return "";
+  const st = activityOf(s);
+  return (st === "working" && !backgroundWaiting(s)) || st === "needs_you" ? t("composer.busy") : "";
 }

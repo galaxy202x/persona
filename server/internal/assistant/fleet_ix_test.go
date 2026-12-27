@@ -107,8 +107,7 @@ func TestWaitInteractionResolved(t *testing.T) {
 	if !ft.hubCards()[ix.ID] || len(ft.toldOf(assistantwire.EventFleetResolved)) != 0 {
 		t.Fatalf("expected the Hub to hold %s before answering, told %s", ix.ID, ft.toldText())
 	}
-	allow := true
-	if err := s.resolve("ix_1", proto.Resolution{Allow: &allow}); err != nil {
+	if err := s.resolve("ix_1", proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatalf("resolve: %v", err)
 	}
 	select {
@@ -445,8 +444,7 @@ func TestConcurrentFirstCreatesShareOneAdmission(t *testing.T) {
 	}
 	release()
 	ft.waitPending(1)
-	allow := true
-	if err := ft.s.resolve(ix.ID, proto.Resolution{Allow: &allow}); err != nil {
+	if err := ft.s.resolve(ix.ID, proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -477,8 +475,7 @@ func TestResumableSurvivesNodeRestart(t *testing.T) {
 	go func() { r, _ := s.waitInteraction(context.Background(), resumable("ix_r")); second <- r }()
 	time.Sleep(20 * time.Millisecond)
 	ft.waitPending(1) // the same card, not a second one
-	yes := true
-	if err := s.resolve("ix_r", proto.Resolution{Allow: &yes}); err != nil {
+	if err := s.resolve("ix_r", proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -495,24 +492,34 @@ func TestResumableSurvivesNodeRestart(t *testing.T) {
 	}
 }
 
-// Answered while no node was there: the hook that comes back reads the answer.
+// Answered while no node was there: the hook that comes back reads the answer. A second card of the same tool call has
+// the same creation time: under the same id it is given that answer too, under its own it waits for its own.
 func TestResumableAnsweredDuringGap(t *testing.T) {
-	ft := newFleetTest(t)
-	s := ft.s
+	ft, ix := newFleetTest(t), resumable("ix_g")
+	ix.CreatedAt = time.Now().UTC()
 	ctx, nodeGone := context.WithCancel(context.Background())
 	done := make(chan struct{})
-	go func() { _, _ = s.waitInteraction(ctx, resumable("ix_g")); close(done) }()
+	go func() { _, _ = ft.s.waitInteraction(ctx, ix); close(done) }()
 	ft.waitPending(1)
 	nodeGone()
 	<-done
-	no := false
-	if err := s.resolve("ix_g", proto.Resolution{Allow: &no, Message: "不行"}); err != nil {
+	if err := ft.s.resolve(ix.ID, proto.Resolution{Allow: proto.Bool(true), Message: "可以"}); err != nil {
 		t.Fatal(err)
 	}
 	ft.waitPending(0)
-	r, err := s.waitInteraction(context.Background(), resumable("ix_g"))
-	if err != nil || r.Allow == nil || *r.Allow || r.Message != "不行" {
+	ix.Summary = "another question about the same call"
+	if r, err := ft.s.waitInteraction(context.Background(), ix); err != nil || r.Allow == nil || !*r.Allow || r.Message != "可以" {
 		t.Fatalf("got %+v %v", r, err)
+	}
+	ix.ID = "ix_g_second"
+	own := make(chan proto.Resolution, 1)
+	go func() { r, _ := ft.s.waitInteraction(context.Background(), ix); own <- r }()
+	ft.waitPending(1)
+	if err := ft.s.resolve(ix.ID, proto.Resolution{Allow: proto.Bool(false)}); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-own; r.Allow == nil || *r.Allow {
+		t.Fatalf("the second card got %+v, want its own refusal", r)
 	}
 }
 
@@ -539,8 +546,7 @@ func TestResumableReusedIDDoesNotInheritAnotherOccurrence(t *testing.T) {
 				ft.s.record(old)
 			case "resolved":
 				ft.s.record(old)
-				allow := true
-				if err := ft.st.FinishInteraction(context.Background(), old.ID, "resolved", &proto.Resolution{Allow: &allow}); err != nil {
+				if err := ft.st.FinishInteraction(context.Background(), old.ID, "resolved", &proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -598,8 +604,7 @@ func TestNodeLifecycleEventRejectsDifferentOccurrence(t *testing.T) {
 				t.Fatalf("the original waiter ended on another occurrence's %s: %+v", event, got)
 			default:
 			}
-			deny := false
-			if err := ft.s.resolve(original.ID, proto.Resolution{Allow: &deny}); err != nil {
+			if err := ft.s.resolve(original.ID, proto.Resolution{Allow: proto.Bool(false)}); err != nil {
 				t.Fatal(err)
 			}
 			select {
@@ -678,8 +683,7 @@ func TestOldLocalCompletionCannotFinalizeReplacement(t *testing.T) {
 	ft.s.fleet.mu.Lock()
 	ft.s.ixMapLocked()[original.ID] = p
 	ft.s.fleet.mu.Unlock()
-	allow := true
-	if err := ft.s.resolve(original.ID, proto.Resolution{Allow: &allow}); err != nil {
+	if err := ft.s.resolve(original.ID, proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	rec, err := ft.st.InteractionRecord(context.Background(), replacement.ID)
@@ -842,8 +846,7 @@ func TestResumableSurvivesAManagerRestart(t *testing.T) {
 	second := make(chan proto.Resolution, 1)
 	go func() { r, _ := s2.waitInteraction(context.Background(), resumable("ix_m")); second <- r }()
 	time.Sleep(50 * time.Millisecond)
-	yes := true
-	if err := s2.resolve("ix_m", proto.Resolution{Allow: &yes}); err != nil {
+	if err := s2.resolve("ix_m", proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	if r := <-second; r.Allow == nil || !*r.Allow {
@@ -986,8 +989,7 @@ func TestNodeRequestResumes(t *testing.T) {
 	ft.waitPending(1)
 	second := ask(context.Background())
 	time.Sleep(20 * time.Millisecond)
-	yes := true
-	if err := ft.s.resolve("ix_b", proto.Resolution{Allow: &yes}); err != nil {
+	if err := ft.s.resolve("ix_b", proto.Resolution{Allow: proto.Bool(true)}); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -1039,8 +1041,7 @@ func TestResumableReclaimedAsTheGraceEnds(t *testing.T) {
 	}
 	back := make(chan proto.Resolution, 1)
 	go func() { r, _ := s.waitInteraction(context.Background(), resumable("ix_e")); back <- r }()
-	yes := true
-	if err := s.resolve("ix_e", proto.Resolution{Allow: &yes}); !errors.Is(err, errNotPending) {
+	if err := s.resolve("ix_e", proto.Resolution{Allow: proto.Bool(true)}); !errors.Is(err, errNotPending) {
 		t.Fatalf("an answer while the grace end is written: %v", err)
 	}
 	time.Sleep(50 * time.Millisecond) // the hook is back before the write returns
@@ -1315,8 +1316,7 @@ func TestCommandInputCardInTheOwnersLanguage(t *testing.T) {
 func TestCommandInputAnswerGoesToTheNode(t *testing.T) {
 	ft, n := newCardFleet(t, false)
 	listCodex(ft.s, commandInputCardOf("ci_0123456789abcdef"))
-	yes := true
-	if err := ft.s.resolve("ci_0123456789abcdef", proto.Resolution{Allow: &yes,
+	if err := ft.s.resolve("ci_0123456789abcdef", proto.Resolution{Allow: proto.Bool(true),
 		Values: map[string]string{proto.CommandInputField: "test-code-123"}}); err != nil {
 		t.Fatal(err)
 	}

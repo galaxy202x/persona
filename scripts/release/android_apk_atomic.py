@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import zlib
 
 MAX_VERSION_CODE = 2100000000
 
@@ -41,7 +42,7 @@ def gzip_matches_apk(gz_path, sha256):
         with gzip.open(gz_path, "rb") as unpacked:
             for chunk in iter(lambda: unpacked.read(1024 * 1024), b""):
                 decoded.update(chunk)
-    except (OSError, EOFError):
+    except (OSError, EOFError, zlib.error):
         return False
     return decoded.hexdigest() == sha256
 
@@ -53,20 +54,43 @@ def gzip_copy(apk, sha256):
     is checked to decode to the APK and flushed before publish() renames it into place.
     """
     copy = apk.with_name(apk.name + ".gz")
-    with apk.open("rb") as source, copy.open("wb") as raw:
-        # No name and a fixed time in the header: the same APK always gives the same bytes.
-        with gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=raw, mtime=0) as packed:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                packed.write(chunk)
-        raw.flush()
-        os.fsync(raw.fileno())
-    decoded = hashlib.sha256()
-    with gzip.open(copy, "rb") as unpacked:
-        for chunk in iter(lambda: unpacked.read(1024 * 1024), b""):
-            decoded.update(chunk)
-    if decoded.hexdigest() != sha256:
-        raise ValueError("gzip copy does not decode to the APK")
-    return copy
+    if copy.is_symlink() or (copy.exists() and not copy.is_file()):
+        raise ValueError("staged gzip path is not a regular file")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    created = False
+    try:
+        with apk.open("rb") as source:
+            fd = os.open(copy, flags, 0o644)
+            created = True
+            try:
+                raw = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with raw:
+                # No name and a fixed time in the header: the same APK always gives the same bytes.
+                with gzip.GzipFile(filename="", mode="wb", compresslevel=6, fileobj=raw, mtime=0) as packed:
+                    for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                        packed.write(chunk)
+                raw.flush()
+                os.fsync(raw.fileno())
+        decoded = hashlib.sha256()
+        try:
+            with gzip.open(copy, "rb") as unpacked:
+                for chunk in iter(lambda: unpacked.read(1024 * 1024), b""):
+                    decoded.update(chunk)
+        except (EOFError, zlib.error) as error:
+            raise ValueError("gzip copy does not decode to the APK") from error
+        if decoded.hexdigest() != sha256:
+            raise ValueError("gzip copy does not decode to the APK")
+        return copy
+    except BaseException:
+        if created:
+            try:
+                copy.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def sync_directory(directory):
@@ -79,15 +103,22 @@ def sync_directory(directory):
 
 def publish(directory, stage):
     directory, stage = Path(directory), Path(stage)
-    release = json.loads((stage / "latest.json").read_text())
+    staged_manifest = stage / "latest.json"
+    if staged_manifest.is_symlink() or not staged_manifest.is_file():
+        raise ValueError("staged manifest is missing or not a regular file")
+    release = json.loads(staged_manifest.read_text())
     validate_release(release)
     apk = stage / (release["sha256"] + ".apk")
+    if apk.is_symlink() or not apk.is_file():
+        raise ValueError("staged APK is missing or not a regular file")
     if apk.stat().st_size != release["size"] or digest_file(apk) != release["sha256"]:
         raise ValueError("uploaded APK hash or size mismatch")
     directory.mkdir(parents=True, exist_ok=True)
     with (directory / ".publish.lock").open("a") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         manifest = directory / "latest.json"
+        if manifest.is_symlink() or (manifest.exists() and not manifest.is_file()):
+            raise ValueError("published manifest is not a regular file")
         if manifest.exists():
             current = json.loads(manifest.read_text())
             validate_release(current)

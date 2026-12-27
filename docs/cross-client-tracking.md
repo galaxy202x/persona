@@ -19,6 +19,7 @@
 
 | Item | Priority | Kind | Server | Web | iOS | Android | Harmony |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| [workspace-project-groups](#workspace-project-groups) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [orca-bot-rows](#orca-bot-rows) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `gap` |
 | [reply-visualizations](#reply-visualizations) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `shipped` | `gap` |
 | [rewind-any-point](#rewind-any-point) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
@@ -55,6 +56,7 @@
 | [extension-compose-handoff](#extension-compose-handoff) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [new-agent-pin-default-model](#new-agent-pin-default-model) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [reply-language-translate-button](#reply-language-translate-button) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [translation-switched-off](#translation-switched-off) | `P2` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [voice-playout-reports](#voice-playout-reports) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [main-accept-all-verifications](#main-accept-all-verifications) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
@@ -96,6 +98,27 @@
 
 ## Item profiles
 
+### workspace-project-groups
+
+**Title:** Preserve native project groups when choosing an Agent workspace · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Read the optional project group ID, display path and both host ranks from the workspace catalog.
+   - Use the group to find a project and to distinguish similar worktree targets. Keep pins and workspace identities intact.
+   - Offer project group management as a hidden worktree action. Read a fresh catalog and confirm the impact before deletion.
+2. **Impact**: People who group projects on their computer can find the same projects in Agents.
+3. **Rollout**: Older clients ignore the placement. Group management requires a successful list from a supporting host and explicit opt-in.
+4. **Client status**:
+   - **Server** (`shipped`): The node joins membership to the catalog and verifies group mutations against fresh host state.
+   - **Web** (`shipped`): By repo, workspace search and New Agent show groups. Worktree actions can open the group manager.
+   - **iOS** (`gap`): The workspace list shows individual projects without native group headings.
+   - **Android** (`shipped`): The Agents list and picker support group search. The worktree menu can open the group manager.
+   - **Harmony** (`gap`): The project directory still groups by project alone.
+5. **Exit bar**: All clients preserve native groups and target the selected workspace by identity.
+6. **Evidence**:
+   - Issues: [#43704](https://github.com/nwverse/persona/issues/43704), [#43899](https://github.com/nwverse/persona/issues/43899), [#44000](https://github.com/nwverse/persona/issues/44000)
+   - Paths: `server/internal/proto/workspaces.go`, `schema/wire/project-groups.schema.json`, `server/internal/proto/project_groups_gen.go`, `server/internal/node/agentexec/termhost/orcahost/project_groups.go`, `web/src/lib/workspace-projects.ts`, `android/core/domain/src/main/kotlin/persona/core/domain/sort/WorkspaceProject.kt`
+
 ### orca-bot-rows
 
 **Title:** Say on a bot's row what it is doing and needs, and open its own chat · **Priority:** `P2` · **Kind:** `feature`
@@ -110,7 +133,7 @@
    - **Server** (`shipped`): Rows are made from the roster the manager read last, so a list asks no computer.
    - **Web** (`shipped`): The sidebar and the page `/a` (#41197). An old link to a bot turns into its chat.
    - **iOS** (`shipped`): The Bots page (#41199). A tap opens the bot's chat, also from the Messages page, Spotlight and the Open Personal Agent intent.
-   - **Android** (`shipped`): A Bots section on top of the Agents list (#41195), hidden by default (Settings › Appearance › Interface layout); when shown, covered `bot.home` chats leave the Agents list, and when hidden they carry a Bot mark (#42034).
+   - **Android** (`shipped`): A Bots section on top of the Agents list (#41195), shown by default while a computer lists a bot's chat (#42489) and switched in Settings › Appearance › Interface layout; when shown, covered `bot.home` chats leave the Agents list, and when hidden they carry a Bot mark (#42034).
    - **Harmony** (`gap`): No Bots list yet; lists personal Agent rows in the Personal Agents sheet and opens their own messages without reading `bot`.
 5. **Exit bar**: Every client says the status, shows the newest question and opens the bot's own chat.
 6. **Evidence**:
@@ -827,6 +850,27 @@
 6. **Evidence**:
    - Issues: [#21695](https://github.com/nwverse/persona/issues/21695), [#21713](https://github.com/nwverse/persona/issues/21713)
    - Paths: `server/internal/textlang/textlang.go`, `server/internal/node/text_lang.go`, `web/src/lib/reply-translation.ts`, `apple/Persona/Views/Chat/ReplyUsage.swift`, `android/core/domain/src/main/kotlin/persona/core/domain/translate/ReplyLanguage.kt`, `android/core/domain/src/test/kotlin/persona/core/domain/translate/ReplyLanguageFixtureTest.kt`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt`, `harmony/entry/src/main/ets/core/ReplyTranslation.ts`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/tests/reply-translation-protocol.test.mjs`, `spec/fixtures/reply-language/cases.json`
+
+### translation-switched-off
+
+**Title:** No Translate while the owner keeps translation switched off · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - Read `disabled` from `GET /api/v1/model-config/purposes/translate` (absent means on, also from an older hub) as a chat opens or on connect.
+   - While it is true, offer no Translate under a reply or in its menu; keep the button of a translation already running or shown, so it can be put away.
+   - Show the sentence of a 409 `model_switched_off` where someone pressed Translate, and the original without an error where a mail was to be translated by itself.
+2. **Impact**: Without it, a client keeps a Translate button whose press only answers that translation is switched off.
+3. **Rollout**: A client from before shows the 409 as an error. An older hub has no switch and never sends it.
+4. **Client status**:
+   - **Server** (`shipped`): `translate` is one of the purposes `PurposeCanDisable` names; the routes answer 409 `model_switched_off` and what was translated before is still read (#42561).
+   - **Web** (`shipped`): Allow translation in Settings › General and Settings › Background AI; `lib/translation-switch.ts` hides Translate under replies, in their menus and on selected words (#42561).
+   - **iOS** (`gap`): `TranslationSwitch` hides Translate under replies and in the long press (#42561); written without an Xcode build, so compile, tests and screenshots remain. The switch itself is on the web.
+   - **Android** (`gap`): `ReplyTranslationManager.readSwitch` hides Translate in the footer and the menu (#42561); written without a Gradle build, so compile, tests and screenshots remain. The switch itself is on the web, and SpacePro still offers Translate.
+   - **Harmony** (`gap`): `ReplyTranslationStore.readSwitch` and `ConversationMessages.offersTranslation` hide Translate in the footer and the menu (#42561), host-tested; an ArkTS build remains. The mail page keeps its Translate button and says it is switched off. The switch itself is on the web.
+5. **Exit bar**: Every client hides Translate while it is switched off and shows the hub's sentence when a press is refused.
+6. **Evidence**:
+   - Issues: [#42561](https://github.com/nwverse/persona/issues/42561)
+   - Paths: `server/internal/assistant/inboxtranslate/switch_off_test.go`, `web/src/lib/translation-switch.ts`, `web/src/views/chat/MessageActions.translation.test.tsx`, `apple/Persona/App/ReplyTranslation.swift`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt`, `harmony/entry/src/main/ets/models/ReplyTranslationStore.ets`, `harmony/tests/reply-translation-prefs-race.test.mjs`
 
 ### voice-playout-reports
 

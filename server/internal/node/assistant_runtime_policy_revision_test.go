@@ -4,15 +4,15 @@ package node
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/prompts"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// Same-role wording revisions (#29571) go in on the running policy and persist once idle; a changed role waits, and a runtime refusing the revision as busy while its row says otherwise gets it on current policy.
 
 const revisionSession = "agy-21111111-2222-4333-8444-555555555555"
 
@@ -22,23 +22,18 @@ type revisionRuntime struct {
 	host          *fakeRuntime
 	dir           string
 	mu            sync.Mutex
+	sentPolicies  []string
+	receipt       json.RawMessage
 	refuseRevised string // the policy text session.send refuses as busy, "" for none
 }
 
-func newRevisionRuntime(t *testing.T) *revisionRuntime {
+func newRevisionRuntime(t *testing.T, policy, role string) *revisionRuntime {
+	t.Helper()
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
 	host := dialRuntime(t, n, map[string]any{
-		"runtime":  "agy",
-		"name":     "Antigravity",
-		"launcher": "agy",
-		"caps": map[string]any{
-			"start":              true,
-			"send":               true,
-			"interrupt":          true,
-			"assistant":          true,
-			"supervision_policy": true,
-		},
+		"runtime": "agy", "name": "Antigravity", "launcher": "agy",
+		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "assistant": true, "supervision_policy": true},
 	})
 	r := &revisionRuntime{t: t, n: n, host: host, dir: filepath.Join(n.home, ".persona", "assistant")}
 	host.answer = func(method string, params json.RawMessage) (any, error) {
@@ -49,28 +44,40 @@ func newRevisionRuntime(t *testing.T) *revisionRuntime {
 			var p struct {
 				SupervisionInstructions string `json:"supervision_instructions"`
 			}
-			_ = json.Unmarshal(params, &p)
-			r.mu.Lock()
-			refuse := r.refuseRevised != "" && p.SupervisionInstructions == r.refuseRevised
-			r.mu.Unlock()
-			if refuse {
-				return nil, &rpc.Error{Code: "busy", Message: "Wait for the current turn to finish before changing supervision policy"}
+			if err := json.Unmarshal(params, &p); err != nil {
+				return nil, err
 			}
-			return map[string]any{"ok": true}, nil
+			r.mu.Lock()
+			defer r.mu.Unlock()
+			r.sentPolicies = append(r.sentPolicies, p.SupervisionInstructions)
+			if r.refuseRevised != "" && p.SupervisionInstructions == r.refuseRevised {
+				return nil, &rpc.Error{Code: "busy", Data: r.receipt, Message: "Wait for the current turn to finish before changing supervision policy"}
+			}
 		}
 		return map[string]any{"ok": true}, nil
 	}
+	_, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"launcher": "agy", "cwd": r.dir, "text": "Start", "supervision_instructions": policy, "supervision_role": role,
+	})
+	st, _ := n.state.get(revisionSession)
+	if err != nil || st.SupervisionInstructions != policy || string(st.SupervisionRole) != role {
+		t.Fatalf("start: %v, stored %q / %q", err, st.SupervisionInstructions, st.SupervisionRole)
+	}
+	// A frozen opening becomes eligible for refresh after compaction.
+	n.contextCompacted(revisionSession)
 	return r
 }
 
-func (r *revisionRuntime) send(text, policy, role string) error {
-	r.t.Helper()
-	p := map[string]any{"launcher": "agy", "cwd": r.dir, "text": text, "supervision_instructions": policy, "supervision_role": role}
-	if _, ok := r.n.state.get(revisionSession); ok {
-		p["session_id"] = revisionSession
-	}
-	_, err := nodeCall(r.t, r.n, "assistant.send", p)
-	return err
+func (r *revisionRuntime) refuse(policy, receipt string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.refuseRevised, r.receipt = policy, json.RawMessage(receipt)
+}
+
+func (r *revisionRuntime) sent() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.sentPolicies)
 }
 
 func (r *revisionRuntime) status(s string) {
@@ -81,125 +88,124 @@ func (r *revisionRuntime) status(s string) {
 	waitFor(r.t, "session "+s, func() bool { return listed(r.t, r.n)[revisionSession].Status == s })
 }
 
-// sent is the supervision policy each session.send carried, in order.
-func (r *revisionRuntime) sent() []string {
-	r.t.Helper()
-	var out []string
-	for _, raw := range r.host.got("session.send") {
-		var p struct {
-			SupervisionInstructions string `json:"supervision_instructions"`
+// #29571 and #41245: both a working row and a stale idle row must
+// deliver on the running opening and leave the refresh for the next idle send.
+func checkOpeningRefresh(t *testing.T, field, before, initialRole, role, status string) {
+	t.Helper()
+	r := newRevisionRuntime(t, before, initialRole)
+	r.status(status)
+	p := map[string]any{"launcher": "agy", "session_id": revisionSession, "cwd": r.dir, "text": "Refresh"}
+	const update = "New opening"
+	if field == "fixed" {
+		if err := os.MkdirAll(r.dir, 0700); err != nil {
+			t.Fatal(err)
 		}
-		if err := json.Unmarshal(raw, &p); err != nil {
-			r.t.Fatal(err)
+		if err := nodeassistant.WritePreparedInstructions(r.dir, "", update); err != nil {
+			t.Fatal(err)
 		}
-		out = append(out, p.SupervisionInstructions)
+	} else {
+		p[field] = update
 	}
-	return out
-}
-
-func (r *revisionRuntime) stored() (string, string) {
+	p["supervision_role"] = role
+	want := []string{before}
+	if status == "idle" {
+		receipts := map[string]string{"style_instructions": `{"delivered":"none","retryable":true}`}
+		r.refuse(update, receipts[field])
+		want = append(want, update)
+	}
+	send := func() error {
+		_, err := nodeCall(t, r.n, "assistant.send", p)
+		return err
+	}
+	want = append(want, before)
+	if err := send(); err != nil || !slices.Equal(r.sent(), want) {
+		t.Fatalf("busy: %v, sends %q, want %q", err, r.sent(), want)
+	}
 	st, _ := r.n.state.get(revisionSession)
-	return st.SupervisionInstructions, string(st.SupervisionRole)
+	if !st.Opening.NeedsRefresh() || string(st.SupervisionRole) != initialRole || st.StyleInstructions != "" || st.SystemPrompt != "" || st.SupervisionInstructions != before {
+		t.Fatal("fallback advanced the opening")
+	}
+	if initialRole != "" && status == "working" {
+		// A follow-up delivery for another role waits; an ordinary message goes in on the running opening.
+		p["supervision_role"], p["message_source"] = "leader", map[string]any{"kind": "supervision"}
+		if err := send(); refusalCode(err) != "busy" || !slices.Equal(r.sent(), want) {
+			t.Fatalf("role change: %v, sends %q", err, r.sent())
+		}
+		delete(p, "message_source")
+		want = append(want, before)
+		if err := send(); err != nil || !slices.Equal(r.sent(), want) {
+			t.Fatalf("message after a role change: %v, sends %q", err, r.sent())
+		}
+		p["supervision_role"] = role
+	}
+	r.refuse("", "")
+	r.status("idle")
+	if err := send(); err != nil || !slices.Equal(r.sent(), append(want, update)) {
+		t.Fatalf("idle: %v, sends %q", err, r.sent())
+	}
+	st, _ = r.n.state.get(revisionSession)
+	if st.Opening.NeedsRefresh() || role != "" && (st.SupervisionInstructions != update || string(st.SupervisionRole) != role) {
+		t.Fatalf("idle stored %q / %q", st.SupervisionInstructions, st.SupervisionRole)
+	}
 }
 
 func TestRuntimeSamePolicyRoleRevisionGoesInWhileWorking(t *testing.T) {
-	r := newRevisionRuntime(t)
-	policy := prompts.RenderSupervisionInstructions()
-	revised := policy + "\n\nRevised wording for the same role."
-	if err := r.send("Start", policy, "main"); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	if got, role := r.stored(); got != policy || role != "main" {
-		t.Fatalf("stored after start = %q / %q, want the policy and role main", got, role)
-	}
-	r.status("working")
-	if err := r.send("While it works", revised, "main"); err != nil {
-		t.Fatalf("same-role revision while working = %v, want delivered", err)
-	}
-	sent := r.sent()
-	if len(sent) != 2 || sent[1] != policy {
-		t.Fatalf("sends carried %d policies, last %q; want 2, the last on the policy the runtime runs", len(sent), sent[len(sent)-1])
-	}
-	if got, role := r.stored(); got != policy || role != "main" {
-		t.Fatalf("stored after a deferred revision = %q / %q, want the running policy kept", got, role)
-	}
-	// A changed role still waits for the current work, and never reaches the runtime.
-	if err := r.send("Role changed", revised, "leader"); refusalCode(err) != "busy" {
-		t.Fatalf("role change while working = %v, want busy", err)
-	}
-	if got := len(r.sent()); got != 2 {
-		t.Fatalf("a role change while working reached the runtime: %d sends", got)
-	}
-	// Once idle, the first message carries the new wording, and it is stored.
-	r.status("idle")
-	if err := r.send("Once idle", revised, "main"); err != nil {
-		t.Fatalf("send once idle: %v", err)
-	}
-	if sent := r.sent(); len(sent) != 3 || sent[2] != revised {
-		t.Fatalf("the first send once idle carried %q, want the revised policy", sent[len(sent)-1])
-	}
-	if got, role := r.stored(); got != revised || role != "main" {
-		t.Fatalf("stored once idle = %q / %q, want the revised policy and role main", got, role)
-	}
+	checkOpeningRefresh(t, "supervision_instructions", "Original", "main", "main", "working")
 }
 
 func TestRuntimeRefusingSameRoleRevisionGetsMessageOnCurrentPolicy(t *testing.T) {
-	r := newRevisionRuntime(t)
-	policy := prompts.RenderSupervisionInstructions()
-	revised := policy + "\n\nRevised wording for the same role."
-	if err := r.send("Start", policy, "main"); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	// The row says idle but the runtime refuses the revision as busy: resend on the policy it runs.
-	r.status("idle")
-	r.mu.Lock()
-	r.refuseRevised = revised
-	r.mu.Unlock()
-	if err := r.send("Row says idle", revised, "main"); err != nil {
-		t.Fatalf("same-role revision refused by the runtime = %v, want delivered on the current policy", err)
-	}
-	sent := r.sent()
-	if len(sent) != 3 || sent[1] != revised || sent[2] != policy {
-		t.Fatalf("sends = %d (%q), want the revision tried, then the current policy", len(sent), sent)
-	}
-	if got, _ := r.stored(); got != policy {
-		t.Fatalf("stored = %q, want the running policy kept", got)
-	}
-	// A changed role is not retried on the old policy: the runtime's refusal stands.
-	r.status("idle")
-	r.mu.Lock()
-	r.refuseRevised = policy + "\n\nAnother role."
-	r.mu.Unlock()
-	if err := r.send("Role changed", policy+"\n\nAnother role.", "leader"); refusalCode(err) != "busy" {
-		t.Fatalf("role change refused by the runtime = %v, want busy", err)
-	}
-	if got := len(r.sent()); got != 4 {
-		t.Fatalf("a refused role change was sent %d times in all, want one try", got-3)
+	checkOpeningRefresh(t, "supervision_instructions", "Original", "main", "main", "idle")
+}
+
+func TestRuntimeFirstIdentityRegistrationWhileWorking(t *testing.T) {
+	for _, role := range []string{"main", "leader"} {
+		for _, status := range []string{"working", "idle"} {
+			t.Run(role+"/"+status, func(t *testing.T) { checkOpeningRefresh(t, "supervision_instructions", "", "", role, status) })
+		}
 	}
 }
 
-// #41245: empty-baseline first registration while working; registered-role changes wait (see TestRuntimeSamePolicyRoleRevisionGoesInWhileWorking).
-func TestRuntimeFirstIdentityRegistrationWhileWorking(t *testing.T) {
-	for _, role := range []string{"main", "leader"} {
-		t.Run(role, func(t *testing.T) {
-			r := newRevisionRuntime(t)
-			policy := prompts.RenderSupervisionInstructions()
-			if err := r.send("Start ordinary", "", ""); err != nil {
-				t.Fatal(err)
-			}
-			r.status("working")
-			if err := r.send("Register identity", policy, role); err != nil {
-				t.Fatalf("first %s registration while working: %v", role, err)
-			}
-			if sent := r.sent(); len(sent) != 2 || sent[1] != "" {
-				t.Fatalf("registration carried %q, want the running empty policy", sent)
-			}
+func TestRuntimeBusyOpeningRefresh(t *testing.T) {
+	for _, field := range []string{"fixed", "style_instructions", "system_prompt"} {
+		for _, status := range []string{"working", "idle"} {
+			t.Run(field+"/"+status, func(t *testing.T) { checkOpeningRefresh(t, field, "", "", "", status) })
+		}
+	}
+}
+
+func TestRuntimeBusyRetryPreservesDeliveryEvidence(t *testing.T) {
+	for _, tc := range []struct{ method, role, receipt string }{
+		{"assistant.send", "leader", ""},
+		{"session.send", "leader", ""},
+		{"assistant.send", "main", `{"delivered":"unknown"}`},
+		{"session.send", "main", `{"delivered":"unknown"}`},
+		{"assistant.send", "main", `{"delivered":"yes"}`},
+	} {
+		t.Run(tc.method+"/receipt="+tc.receipt, func(t *testing.T) {
+			r := newRevisionRuntime(t, "Original", "main")
 			r.status("idle")
-			if err := r.send("Settle identity", policy, role); err != nil {
-				t.Fatal(err)
+			r.refuse("Update", tc.receipt)
+			// A follow-up delivery for another role must wait for idle. A same-role revision
+			// with uncertain delivery must never trigger an immediate resend.
+			p := map[string]any{
+				"launcher": "agy", "session_id": revisionSession, "cwd": r.dir, "text": "Follow up",
+				"client_msg_id": "same-id", "supervision_instructions": "Update", "supervision_role": tc.role,
 			}
-			if got, stored := r.stored(); got != policy || stored != role {
-				t.Fatalf("stored after idle = %q / %q, want %q / %q", got, stored, policy, role)
+			if tc.role == "leader" {
+				p["message_source"] = map[string]any{"kind": "supervision"}
+			}
+			if _, err := nodeCall(t, r.n, tc.method, p); refusalCode(err) != "busy" || len(r.sent()) != 2 {
+				t.Fatalf("expected one busy refusal, err=%v sends=%q", err, r.sent())
+			}
+			r.refuse("", "")
+			r.status("idle")
+			_, err := nodeCall(t, r.n, tc.method, p)
+			if tc.receipt == "" {
+				if err != nil || len(r.sent()) != 3 {
+					t.Fatalf("idle retry err=%v sends=%q", err, r.sent())
+				}
+			} else if err == nil || len(r.sent()) != 2 {
+				t.Fatalf("possible duplicate: err=%v sends=%q", err, r.sent())
 			}
 		})
 	}

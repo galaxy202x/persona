@@ -50,7 +50,7 @@ func TestAssistantSessionsIncludeNativeSubagents(t *testing.T) {
 	writeSubagent(t, dir, "a1", `{"agentType":"general-purpose","description":"scan documents","requestShape":"background","finished":false}`, time.Minute)
 	n.paths[id] = path
 	p := &assistantProc{id: id, agent: "claude", launcher: "claude", cwd: cwd, lastActive: time.Now()}
-	if _, _, err := p.recordBackgroundTasksChanged(json.RawMessage(`[{"task_id":"agent-1","task_type":"local_agent","description":"scan documents"}]`)); err != nil {
+	if _, _, err := p.recordBackgroundTasksChanged(n, json.RawMessage(`[{"task_id":"agent-1","task_type":"local_agent","description":"scan documents"}]`)); err != nil {
 		t.Fatal(err)
 	}
 	n.processes.Register(id, "", p)

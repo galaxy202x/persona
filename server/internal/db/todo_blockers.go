@@ -66,7 +66,7 @@ const availableTodoPrerequisite = `t.start_error = '' AND t.execution_state IS D
 // TodoPrerequisiteAvailableTx checks the outcome of an upstream row the caller locked.
 func TodoPrerequisiteAvailableTx(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
 	var available bool
-	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos t WHERE t.id = $1 AND `+
+	err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+todosTable+` t WHERE t.id = $1 AND `+
 		availableTodoPrerequisite+`)`, id).Scan(&available)
 	return available, err
 }
@@ -86,7 +86,7 @@ func (d *DB) TodoDispatchBlockers(ctx context.Context, todoID string, gate TodoD
 func lockTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate TodoDispatchGate) ([]TodoBlockerRow, error) {
 	// Use the same ID order as topology writes. Check the graph in a fresh statement
 	// after locking so a reopen that committed while waiting is visible.
-	rows, err := tx.Query(ctx, `SELECT id FROM todos
+	rows, err := tx.Query(ctx, `SELECT id FROM `+todosTable+`
 		WHERE id = $1 OR id = NULLIF($3, '') OR id IN (
 			SELECT target_ref FROM todo_blockers WHERE todo_id = $1 AND kind = 'todo_done'
 			  AND state <> 'cancelled' AND (NOT legacy_after OR $2)
@@ -116,7 +116,7 @@ func lockTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate TodoDi
 	rows, err = tx.Query(ctx, `SELECT `+TodoBlockerColumns+` FROM todo_blockers b
 		WHERE b.todo_id = $1 AND b.state <> 'cancelled' AND (NOT b.legacy_after OR $2)
 		  AND (b.state = 'active' OR (b.kind = 'todo_done' AND NOT EXISTS (
-			SELECT 1 FROM todos t WHERE t.id = b.target_ref AND t.id = ANY($3)
+			SELECT 1 FROM `+todosTable+` t WHERE t.id = b.target_ref AND t.id = ANY($3)
 			  AND ($4 = '' OR NOT b.legacy_after OR (t.part_of = $4 AND t.done_at IS NOT NULL AND t.done_by = 'review'))
 			  AND `+
 		availableTodoPrerequisite+`
@@ -137,7 +137,7 @@ func canClaimTodoDispatch(ctx context.Context, tx pgx.Tx, todoID string, gate To
 		return false, err
 	}
 	var putOff bool
-	err = tx.QueryRow(ctx, `SELECT COALESCE(someday_until > now(), false) FROM todos WHERE id = $1`, todoID).Scan(&putOff)
+	err = tx.QueryRow(ctx, `SELECT COALESCE(someday_until > now(), false) FROM `+todosTable+` WHERE id = $1`, todoID).Scan(&putOff)
 	return err == nil && !putOff, err
 }
 
@@ -269,11 +269,13 @@ func ListTodoIncomingBlockersTx(ctx context.Context, tx pgx.Tx, target string) (
 	return scanTodoBlockerRows(rows)
 }
 
+const pendingWakeSQL = `SELECT DISTINCT ON (todo_id) ` + TodoBlockerColumns + `
+		FROM todo_blockers WHERE wake_pending AND state <> 'active'
+		ORDER BY todo_id, resolved_at DESC, id DESC`
+
 // PendingTodoBlockerWakes returns the newest live receipt per to-do.
 func (d *DB) PendingTodoBlockerWakes(ctx context.Context) ([]TodoBlockerRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT DISTINCT ON (todo_id) `+TodoBlockerColumns+`
-		FROM todo_blockers WHERE wake_pending
-		ORDER BY todo_id, resolved_at DESC, id DESC`)
+	rows, err := d.pool.Query(ctx, pendingWakeSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -304,7 +306,7 @@ func reactivateSatisfiedTodoDoneDependentsTx(ctx context.Context, tx pgx.Tx, pre
 	rows, err := tx.Query(ctx, `UPDATE todo_blockers AS b
 		SET state = $4, edge_epoch = b.edge_epoch + 1, updated_at = $2,
 		    observed_at = NULL, resolved_at = NULL, wake_pending = false
-		FROM todos AS t
+		FROM `+todosTable+` AS t
 		WHERE b.todo_id = t.id AND b.target_ref = $1 AND b.kind = 'todo_done' AND b.state IN ($3, 'resolved')
 		  AND ($5::text[] IS NULL OR b.todo_id = ANY($5))
 		  AND (t.done_at IS NULL OR t.start_error <> '') AND t.done_by <> 'cancelled'

@@ -296,7 +296,10 @@ internal object SpatialParityCodecs {
         val doneAt = (obj["done_at"] as? JsonPrimitive)?.contentOrNull
         val done = (obj["done"] as? JsonPrimitive)?.booleanOrNull == true ||
             persona.core.domain.inbox.isInboxItemDone(doneAt, event.now)
-        val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull ?: !done
+        // An item read elsewhere can still be open for a decision.
+        val unread = (obj["unread"] as? JsonPrimitive)?.booleanOrNull
+            ?: (obj["read"] as? JsonPrimitive)?.booleanOrNull?.not()
+            ?: !done
         val rawManager = (obj["manager"] as? JsonPrimitive)?.contentOrNull?.trim()
             ?.takeIf { it.isNotEmpty() && it != persona.core.contracts.api.ManagerRoster.ASSISTANT_MANAGER }
             ?: fallbackManager?.trim()

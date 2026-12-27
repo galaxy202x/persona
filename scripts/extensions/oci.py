@@ -23,6 +23,34 @@ EMPTY_CONFIG = b"{}"
 SOURCE = "https://github.com/nwverse/persona-extensions"
 PREFIX = "nwverse/persona-extensions/"
 MAX_BLOB = catalog.PACKAGE_MOST
+_DNS_LABEL_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_TRUSTED_BLOB_SUFFIXES = (".blob.core.windows.net", ".githubusercontent.com")
+
+
+def _has_control_chars(value):
+    return any(ord(c) < 0x20 or 0x7f <= ord(c) <= 0x9f for c in value)
+
+
+def _is_trusted_blob_host(host):
+    if not isinstance(host, str) or not host or len(host) > 253:
+        return False
+    if not all(_DNS_LABEL_RE.fullmatch(label) for label in host.split(".")):
+        return False
+    return any(host.endswith(suffix) and len(host) > len(suffix) for suffix in _TRUSTED_BLOB_SUFFIXES)
+
+
+def _validate_blob_redirect(target):
+    if not isinstance(target, str) or not target or _has_control_chars(target):
+        raise ValueError("untrusted OCI blob redirect")
+    try:
+        parsed = urllib.parse.urlsplit(target)
+        port = parsed.port
+    except ValueError:
+        raise ValueError("untrusted OCI blob redirect") from None
+    if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None or
+            "@" in parsed.netloc or port not in (None, 443) or parsed.fragment != "" or
+            "#" in target or not _is_trusted_blob_host(parsed.hostname)):
+        raise ValueError("untrusted OCI blob redirect")
 
 
 def digest(data):
@@ -39,7 +67,7 @@ def filename(extension_id, version, platform="any"):
     repository(extension_id)
     if not catalog.valid_version(version):
         raise ValueError("unsafe version (SemVer without build metadata, at most 96 characters)")
-    if not re.fullmatch(r"any|(?:linux|darwin|windows)-(?:amd64|arm64)", platform):
+    if not isinstance(platform, str) or not re.fullmatch(r"any|(?:linux|darwin|windows)-(?:amd64|arm64)", platform):
         raise ValueError("unsafe platform")
     # Underscores are outside the version domain, so a prerelease cannot mimic this suffix.
     suffix = "" if platform == "any" else "__" + platform
@@ -52,7 +80,8 @@ def version_tag(version, platform="any"):
 
 
 def manifest(extension_id, version, archive_digest, size, platform="any"):
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", archive_digest) or type(size) is not int or not 0 < size <= MAX_BLOB:
+    if (not isinstance(archive_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", archive_digest) or
+            type(size) is not int or not 0 < size <= MAX_BLOB):
         raise ValueError("invalid archive descriptor")
     title = filename(extension_id, version, platform)
     return {"schemaVersion": 2, "mediaType": MANIFEST_TYPE, "artifactType": ARTIFACT_TYPE,
@@ -96,11 +125,17 @@ def fetch(method, url, headers=None, data=None, limit=MAX_BLOB):
     except (urllib.error.URLError, TimeoutError, OSError):
         raise ValueError("OCI transport failed") from None
     with response:
-        declared = response.headers.get("Content-Length")
         if method == "HEAD":
             return response.status, dict(response.headers), b""
-        if declared and int(declared) > limit:
-            raise ValueError("OCI response exceeds size limit")
+        declared_values = [v for k, v in response.headers.items() if k.lower() == "content-length"]
+        if len(declared_values) > 1:
+            raise ValueError("invalid OCI Content-Length")
+        declared = declared_values[0] if declared_values else None
+        if declared is not None:
+            if not isinstance(declared, str) or not re.fullmatch(r"[0-9]+", declared):
+                raise ValueError("invalid OCI Content-Length")
+            if int(declared) > limit:
+                raise ValueError("OCI response exceeds size limit")
         body = response.read(limit + 1)
         if len(body) > limit:
             raise ValueError("OCI response exceeds size limit")
@@ -113,13 +148,23 @@ def header(headers, key):
 
 class Registry:
     def __init__(self, path, credential=None, username=None, transport=fetch, sleeper=time.sleep):
-        if not path.startswith(PREFIX) or repository(path[len(PREFIX):]) != path:
+        if not isinstance(path, str) or not path.startswith(PREFIX) or repository(path[len(PREFIX):]) != path:
             raise ValueError("registry path is outside official namespace")
+        if credential is not None:
+            if not isinstance(credential, str) or not credential or _has_control_chars(credential):
+                raise ValueError("invalid registry credential")
+            if not isinstance(username, str) or not username:
+                raise ValueError("registry username is required")
+            if ":" in username or _has_control_chars(username):
+                raise ValueError("invalid registry username")
         self.path, self.credential, self.username, self.transport = path, credential, username, transport
         self.sleeper = sleeper
         self.token = None
-        if credential and not username:
-            raise ValueError("registry username is required")
+
+    def _http_error(self, action, status):
+        if not self.credential and status in (401, 403):
+            return ValueError("%s (HTTP %s: package may be private or not yet public)" % (action, status))
+        return ValueError("%s (HTTP %s)" % (action, status))
 
     def authorize(self):
         # Fixed HTTPS endpoint and exact scope, not a server-supplied challenge/realm.
@@ -131,10 +176,16 @@ class Registry:
             headers["Authorization"] = "Basic " + basic
         status, _, body = self.transport("GET", url, headers, limit=1024 * 1024)
         if status != 200:
-            raise ValueError("OCI token request failed (HTTP %s)" % status)
-        self.token = catalog.loads(body).get("token")
-        if not isinstance(self.token, str) or not self.token:
+            raise self._http_error("OCI token request failed", status)
+        payload = catalog.loads(body)
+        if not isinstance(payload, dict):
+            raise ValueError("OCI token response must be a JSON object")
+        token = payload.get("token")
+        if not isinstance(token, str) or not token:
             raise ValueError("OCI token response is missing token")
+        if any(ord(c) <= 0x20 or ord(c) >= 0x7f for c in token):
+            raise ValueError("OCI token contains invalid characters")
+        self.token = token
 
     def request(self, method, endpoint, data=None, content_type=None, limit=MAX_BLOB):
         if self.token is None:
@@ -149,22 +200,18 @@ class Registry:
             headers["Authorization"] = "Bearer " + self.token
             status, response_headers, body = self.transport(method, url, headers, data, limit=limit)
         if method == "GET" and endpoint.startswith("blobs/") and status in (302, 303, 307, 308):
-            target = header(response_headers, "Location") or ""
-            parsed = urllib.parse.urlsplit(target)
-            host = parsed.hostname or ""
-            if parsed.scheme != "https" or parsed.username or parsed.password or parsed.port not in (None, 443) or not (
-                    host.endswith(".blob.core.windows.net") or host.endswith(".githubusercontent.com")):
-                raise ValueError("untrusted OCI blob redirect")
+            target = header(response_headers, "Location")
+            _validate_blob_redirect(target)
             # Never forward registry credentials to blob storage, even for an authenticated read.
             status, response_headers, body = self.transport("GET", target, {}, limit=limit)
         if status == 404:
             raise Missing()
         if status not in (200, 201, 202, 204):
-            raise ValueError("OCI %s failed (HTTP %s)" % (method, status))
+            raise self._http_error("OCI %s failed" % method, status)
         return response_headers, body
 
     def read_manifest(self, ref):
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", ref):
+        if not isinstance(ref, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}|[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", ref):
             raise ValueError("unsafe manifest reference")
         headers, body = self.request("GET", "manifests/" + ref, limit=2 * 1024 * 1024)
         actual = digest(body)
@@ -176,7 +223,8 @@ class Registry:
         return actual, body
 
     def read_blob(self, expected_digest, size):
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest) or not 0 < size <= MAX_BLOB:
+        if (not isinstance(expected_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", expected_digest) or
+                type(size) is not int or not 0 < size <= MAX_BLOB):
             raise ValueError("invalid blob descriptor")
         _, body = self.request("GET", "blobs/" + expected_digest, limit=size)
         if len(body) != size or digest(body) != expected_digest:
@@ -191,18 +239,24 @@ class Registry:
         except Missing:
             pass
         headers, _ = self.request("POST", "blobs/uploads/", b"", limit=1024 * 1024)
-        location = urllib.parse.urljoin("https://ghcr.io/", header(headers, "Location") or "")
-        parsed = urllib.parse.urlsplit(location)
+        raw_location = header(headers, "Location")
+        if not isinstance(raw_location, str) or not raw_location or _has_control_chars(raw_location):
+            raise ValueError("untrusted OCI upload location")
+        try:
+            location = urllib.parse.urljoin("https://ghcr.io/", raw_location)
+            parsed = urllib.parse.urlsplit(location)
+        except ValueError:
+            raise ValueError("untrusted OCI upload location") from None
         # The distribution spec leaves the session path to the registry: GHCR answers /blobs/upload/<session>
         # (singular), others /blobs/uploads/<session>. Either way it must stay on GHCR and in this repository.
         base = "/v2/" + self.path + "/blobs/"
         session = next((parsed.path[len(base + kind):] for kind in ("uploads/", "upload/")
                         if parsed.path.startswith(base + kind)), None)
-        if (parsed.scheme != "https" or parsed.netloc != "ghcr.io" or parsed.fragment or
-                not session or not re.fullmatch(r"[A-Za-z0-9._=-]+", session)):
+        if (parsed.scheme != "https" or parsed.netloc != "ghcr.io" or parsed.fragment or "#" in raw_location or
+                not session or session in (".", "..") or not re.fullmatch(r"[A-Za-z0-9._=-]+", session)):
             raise ValueError("untrusted OCI upload location")
-        query = urllib.parse.parse_qsl(parsed.query)
-        if any(k == "digest" for k, _ in query):
+        query = urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+        if any(k.lower() == "digest" for k, _ in query):
             raise ValueError("upload location already has digest")
         endpoint = parsed.path[len("/v2/" + self.path + "/"):] + "?" + urllib.parse.urlencode(query + [("digest", expected)])
         headers, _ = self.request("PUT", endpoint, data, "application/octet-stream", limit=1024 * 1024)
@@ -215,7 +269,7 @@ class Registry:
             actual, body = self.read_manifest(tag)
         except Missing:
             return None
-        if catalog.loads(body) != obj:
+        if catalog.canonical_json(catalog.loads(body)) != catalog.canonical_json(obj):
             raise ValueError("existing version tag metadata conflicts; bump version, never overwrite")
         self.read_blob(obj["config"]["digest"], obj["config"]["size"])
         layer = obj["layers"][0]
@@ -257,7 +311,7 @@ class Registry:
 
 
 def package_url(extension_id, manifest_digest):
-    if not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_digest):
+    if not isinstance(manifest_digest, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", manifest_digest):
         raise ValueError("invalid OCI manifest digest")
     return "oci:ghcr.io/" + repository(extension_id) + "@" + manifest_digest
 
@@ -275,9 +329,12 @@ def parse_url(url, extension_id):
 def verify_package(registry, extension_id, version, package, archive_validator=None):
     ref = parse_url(package["url"], extension_id)
     actual, body = registry.read_manifest(ref)
-    expected = manifest(extension_id, version, "sha256:" + package["sha256"], package["size"],
+    sha256 = package["sha256"]
+    if not isinstance(sha256, str):
+        raise ValueError("invalid archive descriptor")
+    expected = manifest(extension_id, version, "sha256:" + sha256, package["size"],
                         catalog.package_platform(package))
-    if catalog.loads(body) != expected:
+    if catalog.canonical_json(catalog.loads(body)) != catalog.canonical_json(expected):
         raise ValueError("OCI manifest does not match catalog archive descriptor and metadata")
     registry.read_blob(expected["config"]["digest"], expected["config"]["size"])
     archive = registry.read_blob("sha256:" + package["sha256"], package["size"])

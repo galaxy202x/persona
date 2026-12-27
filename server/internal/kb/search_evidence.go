@@ -174,7 +174,19 @@ func (v searchEvidence) freshnessVisible(p *Project, chats map[string]*Chat) boo
 		}
 	}
 	dir := KindProject + "/" + p.Slug + "/"
-	return v.text(dir+"summary.md") && v.text(dir+"log.md")
+	if !v.text(dir+"summary.md") || !v.text(dir+"log.md") {
+		return false
+	}
+	shards, err := v.e.Store.projectLogShardPaths(p.Slug)
+	if err != nil {
+		return false
+	}
+	for _, shard := range shards {
+		if !v.text(dir + projectLogArchiveDir + "/" + filepath.Base(shard)) {
+			return false
+		}
+	}
+	return true
 }
 
 // A missing optional file contributes no evidence. A denied or unreadable

@@ -33,7 +33,9 @@ internal data class TreeMachineEntry(val machine: AgentMachineGroup, val first: 
  * heading, a working tree one step further in. Quiet spaces (every agent finished and seen)
  * come after the active ones of their computer, folded by default and drawn weaker.
  */
-internal data class TreeGroupEntry(val group: AgentListGroup, val space: Boolean, val depth: Int, val first: Boolean) : AgentTreeEntry {
+internal data class TreeGroupEntry(
+    val group: AgentListGroup, val space: Boolean, val depth: Int, val first: Boolean, val startsProjectGroup: Boolean = false,
+) : AgentTreeEntry {
     val quiet: Boolean get() = group.parent == QUIET
     override val key: String get() = "group:${group.id}"
 }
@@ -132,8 +134,8 @@ internal fun agentTreeEntries(
     follows: Boolean = false,
 ): List<AgentTreeEntry> {
     val entries = mutableListOf<AgentTreeEntry>()
-    fun group(group: AgentListGroup, space: Boolean, depth: Int, first: Boolean) {
-        entries += TreeGroupEntry(group, space, depth, first)
+    fun group(group: AgentListGroup, space: Boolean, depth: Int, first: Boolean, startsProjectGroup: Boolean = false) {
+        entries += TreeGroupEntry(group, space, depth, first, startsProjectGroup)
         if (group.folded) return
         val byTab = if (tabs && space) agentTabs(group.rows, mutes) else emptyMap()
         // each line is a row of its own or a tab of several, in the group's order
@@ -196,11 +198,19 @@ internal fun agentTreeEntries(
         val groups = machine.groups.mapNotNull(byId::get)
         // The idle repositories come last, under their heading.
         val firstIdle = if (idleRepos) groups.indexOfFirst { it.isIdleRepository } else -1
+        var current: WorkspaceProject.Group? = null
         groups.forEachIndexed { index, it ->
             // A working tree sits in its repository, gone while the repository is folded.
             if (it.under != null && byId[it.under]?.folded != false) return@forEachIndexed
-            if (index == firstIdle) entries += TreeIdleReposEntry(machine.id, groups.count { g -> g.isIdleRepository })
-            group(it, space = true, depth = (if (headed) 1 else 0) + (if (it.under != null) 1 else 0), first = index == 0)
+            if (index == firstIdle) {
+                entries += TreeIdleReposEntry(machine.id, groups.count { g -> g.isIdleRepository })
+                current = null
+            }
+            val top = it.under == null && !it.id.startsWith("history/")
+            val starts = top && it.workspaceProject?.group != current
+            if (top) current = it.workspaceProject?.group
+            group(it, space = true, depth = (if (headed) 1 else 0) + (if (it.under != null) 1 else 0),
+                first = index == 0, startsProjectGroup = starts)
         }
     }
     // Sections outside the computer tree; one [AgentListGroup.under] another ("By to-do"'s todos under their project, #3156)
@@ -257,7 +267,7 @@ internal fun repoCardSlots(entries: List<AgentTreeEntry>): Map<String, RepoCardS
         }
         if (group != null && repo == RepoLevel.Repository) {
             // The next idle repository is a further row of the same card.
-            val joins = idleCard && group.isIdleRepository && lastKey != null
+            val joins = idleCard && group.isIdleRepository && lastKey != null && !entry.startsProjectGroup
             if (!group.isIdleRepository) idleCard = false
             if (!joins) close()
             first = !joins

@@ -80,9 +80,15 @@ export class TransportBackpressureQueue {
     hardCeiling: number = TRANSPORT_HARD_CEILING_FRAMES,
     defaultByteLimit: number = TRANSPORT_DEFAULT_BYTE_LIMIT
   ) {
-    this.softWatermark = Math.max(1, Math.floor(softWatermark));
-    this.hardCeiling = Math.max(this.softWatermark, Math.floor(hardCeiling));
-    this.defaultByteLimit = Math.max(1024, Math.floor(defaultByteLimit));
+    this.softWatermark = Number.isFinite(softWatermark)
+      ? Math.max(1, Math.floor(softWatermark))
+      : TRANSPORT_SOFT_WATERMARK_FRAMES;
+    this.hardCeiling = Number.isFinite(hardCeiling)
+      ? Math.max(this.softWatermark, Math.floor(hardCeiling))
+      : Math.max(this.softWatermark, TRANSPORT_HARD_CEILING_FRAMES);
+    this.defaultByteLimit = Number.isFinite(defaultByteLimit)
+      ? Math.max(1024, Math.floor(defaultByteLimit))
+      : TRANSPORT_DEFAULT_BYTE_LIMIT;
   }
 
   get queuedFrames(): number {
@@ -97,12 +103,40 @@ export class TransportBackpressureQueue {
     input: OutboundFrameAdmissionInput,
     byteLimitOverride?: number
   ): OutboundAdmissionResult {
-    const byteLength = Math.max(0, Math.floor(input.byteLength));
     const byteLimit = byteLimitOverride !== undefined && Number.isFinite(byteLimitOverride) && byteLimitOverride > 0
       ? Math.floor(byteLimitOverride)
       : this.defaultByteLimit;
+    const rawByteLength = input.byteLength;
+    const byteLength = rawByteLength === Number.POSITIVE_INFINITY
+      ? byteLimit + 1
+      : (Number.isFinite(rawByteLength) ? Math.max(0, Math.floor(rawByteLength)) : 0);
     const category: OutboundFrameReplaceCategory = input.category || (input.opcode === 9 ? 'ping' : 'generic');
     const evictedFrameIds: number[] = [];
+
+    // A single frame larger than the byte budget can never fit even in an empty queue;
+    // drop or reject immediately without evicting already queued replaceable frames.
+    if (byteLength > byteLimit) {
+      if (input.replaceable) {
+        this.droppedCount++;
+        return {
+          action: 'drop_incoming',
+          frameId: 0,
+          coalescedFrameId: 0,
+          evictedFrameIds,
+          queuedFrames: this.entries.length,
+          queuedBytes: this.totalBytes
+        };
+      }
+      this.rejectedCount++;
+      return {
+        action: 'reject_full',
+        frameId: 0,
+        coalescedFrameId: 0,
+        evictedFrameIds,
+        queuedFrames: this.entries.length,
+        queuedBytes: this.totalBytes
+      };
+    }
 
     if (input.replaceable) {
       // Consecutive unsent replaceable frame of the same kind & opcode: coalesce at tail immediately.
@@ -177,9 +211,29 @@ export class TransportBackpressureQueue {
       }
     }
 
-    // Non-replaceable frame (or replaceable below soft watermark): if at soft watermark or byte ceiling,
+    // Non-replaceable frame: if at soft watermark or byte ceiling,
     // evict oldest waiting replaceable frames first to preserve connection stability for critical frames.
-    if (this.entries.length >= this.softWatermark || this.totalBytes + byteLength > byteLimit) {
+    if (!input.replaceable && (this.entries.length >= this.softWatermark || this.totalBytes + byteLength > byteLimit)) {
+      let evictableBytes = 0;
+      let evictableCount = 0;
+      for (let i = 0; i < this.entries.length; i++) {
+        const slot = this.entries[i];
+        if (!slot.inFlight && slot.replaceable) {
+          evictableBytes += slot.byteLength;
+          evictableCount++;
+        }
+      }
+      if (this.entries.length - evictableCount >= this.hardCeiling || this.totalBytes - evictableBytes + byteLength > byteLimit) {
+        this.rejectedCount++;
+        return {
+          action: 'reject_full',
+          frameId: 0,
+          coalescedFrameId: 0,
+          evictedFrameIds,
+          queuedFrames: this.entries.length,
+          queuedBytes: this.totalBytes
+        };
+      }
       while (
         (this.entries.length >= this.softWatermark || this.totalBytes + byteLength > byteLimit)
       ) {

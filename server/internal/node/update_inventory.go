@@ -229,9 +229,9 @@ func (n *Node) updateSourceCoverage(ctx context.Context, processes []*assistantP
 	}
 	n.starts.mu.Unlock()
 	n.mu.Lock()
-	codexStarting := len(n.codexStarting) > 0
+	_, codexStarting := n.panes.Counts()
 	n.mu.Unlock()
-	if starting || codexStarting {
+	if starting || codexStarting > 0 {
 		return errors.New("session launch is pending or unresolved")
 	}
 	if n.runtimes == nil {

@@ -33,8 +33,8 @@ func NormalizeProgress(a assistantwire.LeaderProgressInput, at time.Time) (assis
 	p := assistantwire.LeaderProgressSnapshot{Reached: textfmt.Clip(textfmt.OneLine(a.Reached), progressPartMost), Doing: textfmt.Clip(textfmt.OneLine(a.Doing), progressPartMost),
 		NeedsYou: textfmt.Clip(textfmt.OneLine(a.NeedsYou), progressPartMost), At: at}
 	for _, l := range a.Links {
-		if l = strings.TrimSpace(l); l != "" && !slices.Contains(p.Links, l) && len(p.Links) < progressLinksMost {
-			p.Links = append(p.Links, textfmt.Clip(l, 500))
+		if l = textfmt.Clip(strings.TrimSpace(l), 500); l != "" && !slices.Contains(p.Links, l) && len(p.Links) < progressLinksMost {
+			p.Links = append(p.Links, l)
 		}
 	}
 	if p.Reached == "" && p.Doing == "" && p.NeedsYou == "" {

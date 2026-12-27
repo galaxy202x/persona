@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +28,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,11 +45,13 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsPropertyReceiver
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -62,7 +64,6 @@ import com.pico.spatial.ui.design.ButtonDefaults
 import com.pico.spatial.ui.design.Icon
 import com.pico.spatial.ui.design.PicoTheme
 import com.pico.spatial.ui.design.Text
-import com.pico.spatial.ui.foundation.hover.spatialHoverEffect
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import persona.core.contracts.AgentState
@@ -70,6 +71,7 @@ import persona.core.contracts.Machine
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantSearchResult
+import persona.core.domain.sort.shareTitle
 import persona.spacepro.R
 import persona.spacepro.state.HubWebDestination
 import persona.spacepro.state.SpatialUiState
@@ -110,6 +112,10 @@ object SpatialQuickSwitcherModel {
         mainChatTitle: String = "Main chat",
         restoreTitle: String = "Restore spatial workspace",
         restoreSubtitle: String = "Reopen your previous companion windows",
+        untitledChat: String = "",
+        untitledSession: String = "",
+        unnamedComputer: String = "",
+        workbenchDetail: (HubWebDestination) -> String = { "" },
         workbenchTitle: (HubWebDestination) -> String = { it.name },
     ): List<QuickSwitchEntry> {
         val entries = mutableListOf<QuickSwitchEntry>()
@@ -127,17 +133,18 @@ object SpatialQuickSwitcherModel {
             )
         }
 
+        fun computerName(machine: Machine?): String =
+            machine?.let { computer -> computer.name.trim().takeUnless { it == computer.id } }.orEmpty().ifBlank { unnamedComputer }
+
+        fun Session.safeTitle(fallback: String): String =
+            shareTitle().takeUnless { it == sessionId }.orEmpty().ifBlank { fallback }
+
         state.agentSessions.forEach { session ->
-            val machineName = machinesById[session.machineId]?.displayName ?: session.machineId
-            val subtitle = listOfNotNull(
-                machineName.takeIf(String::isNotBlank),
-                session.agentLabel.takeIf(String::isNotBlank),
-                session.branch?.takeIf(String::isNotBlank),
-            ).joinToString(" · ")
+            val machineName = computerName(machinesById[session.machineId])
             entries += QuickSwitchEntry(
                 id = "agent:${session.key.path}",
-                title = session.displayTitle,
-                subtitle = subtitle,
+                title = session.safeTitle(untitledSession),
+                subtitle = machineName,
                 target = QuickSwitchTarget.AgentSession(session, machineName),
                 badgeCount = actionable[session.key] ?: 0,
                 priority = when {
@@ -152,7 +159,7 @@ object SpatialQuickSwitcherModel {
             val isMain = session.sessionId == state.mainAssistantSessionId
             entries += QuickSwitchEntry(
                 id = "assistant:${session.key.path}",
-                title = if (isMain) mainChatTitle else session.displayTitle,
+                title = if (isMain) mainChatTitle else session.safeTitle(untitledChat),
                 subtitle = session.lastText?.trim()?.take(80).orEmpty(),
                 target = QuickSwitchTarget.AssistantChat(session, isMain),
                 badgeCount = actionable[session.key] ?: 0,
@@ -170,7 +177,7 @@ object SpatialQuickSwitcherModel {
             entries += QuickSwitchEntry(
                 id = "wb:${dest.name}",
                 title = workbenchTitle(dest),
-                subtitle = dest.routePath,
+                subtitle = workbenchDetail(dest),
                 target = QuickSwitchTarget.Workbench(dest),
                 badgeCount = count,
                 priority = 6,
@@ -180,7 +187,7 @@ object SpatialQuickSwitcherModel {
         state.onlineMachines.forEach { machine ->
             entries += QuickSwitchEntry(
                 id = "screen:${machine.id}",
-                title = machine.displayName,
+                title = computerName(machine),
                 subtitle = machine.os.orEmpty(),
                 target = QuickSwitchTarget.RemoteScreen(machine),
                 priority = 7,
@@ -212,7 +219,17 @@ object SpatialQuickSwitcherModel {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) return entries
         return entries.mapNotNull { entry ->
-            val score = matchScore(entry.title, entry.subtitle, needle) ?: return@mapNotNull null
+            // People can still find a familiar branch, engine or route without those values appearing in speech.
+            val score = matchScore(entry.title, entry.subtitle, needle)
+                ?: when (val target = entry.target) {
+                    is QuickSwitchTarget.AgentSession -> with(target.session) {
+                        matchScore(displayTitle, listOfNotNull(machineId, agentLabel, branch).joinToString(" "), needle)
+                    }
+                    is QuickSwitchTarget.AssistantChat -> matchScore(target.session.displayTitle, "", needle)
+                    is QuickSwitchTarget.RemoteScreen -> matchScore(target.machine.displayName, "", needle)
+                    is QuickSwitchTarget.Workbench -> matchScore("", target.destination.routePath, needle)
+                    else -> null
+                } ?: return@mapNotNull null
             entry to score
         }.sortedWith(
             compareBy<Pair<QuickSwitchEntry, Int>>({ it.second }, { it.first.priority }, { it.first.title.lowercase() }),
@@ -236,6 +253,8 @@ object SpatialQuickSwitcherModel {
         remoteHits: List<AssistantSearchResult>,
         mainChatTitle: String = "Main chat",
         limit: Int = MAX_VISIBLE_ENTRIES,
+        untitledChat: String = "",
+        highlightedId: String? = null,
     ): List<QuickSwitchEntry> {
         val cap = limit.coerceIn(0, MAX_VISIBLE_ENTRIES)
         if (cap == 0) return emptyList()
@@ -262,10 +281,10 @@ object SpatialQuickSwitcherModel {
                 if (snippet.isNotEmpty()) snippetByKey[key] = snippet
                 return@forEach
             }
-            val title = if (hit.main) mainChatTitle else hit.title.trim().ifEmpty { s }
+            val title = if (hit.main) mainChatTitle else hit.title.trim().takeUnless { it == s }.orEmpty()
             unseenRemote += QuickSwitchEntry(
                 id = "remote-chat:${key.path}",
-                title = title,
+                title = title.ifBlank { untitledChat },
                 subtitle = snippet,
                 target = QuickSwitchTarget.RemoteChatHit(
                     sessionKey = key,
@@ -282,8 +301,24 @@ object SpatialQuickSwitcherModel {
             val snippet = snippetByKey[target.session.key] ?: return@map entry
             entry.copy(subtitle = snippet)
         }
-        return (enrichedLocal + unseenRemote).take(cap)
+        if (unseenRemote.isEmpty()) return enrichedLocal.take(cap)
+        // Preserve local rank and server order. Keep a history hit in the first viewport even on busy desks.
+        // Up to one third of a full list goes to history. Either source can fill any remaining places.
+        val reserved = minOf(unseenRemote.size, (cap / 3).coerceAtLeast(1), (cap - 1).coerceAtLeast(0))
+        val localCount = minOf(enrichedLocal.size, cap - reserved)
+        val local = enrichedLocal.take(localCount).toMutableList()
+        if (highlightedId != null && local.isNotEmpty() && local.none { it.id == highlightedId }) {
+            enrichedLocal.firstOrNull { it.id == highlightedId }?.let { local[local.lastIndex] = it }
+        }
+        val history = unseenRemote.take(cap - local.size)
+        if (history.isEmpty()) return local
+        val prefix = minOf(2, local.size)
+        return local.take(prefix) + history.first() + local.drop(prefix) + history.drop(1)
     }
+
+    /** An asynchronous result or a changing badge must not redirect Enter to the row at the old index. */
+    internal fun highlightIndex(entries: List<QuickSwitchEntry>, highlightedId: String?): Int =
+        if (highlightedId == null) 0 else entries.indexOfFirst { it.id == highlightedId }.coerceAtLeast(0)
 
     /** Advances [current] by [delta] strictly within `0 until visibleCount` (or returns 0 when empty). */
     fun stepHighlight(current: Int, delta: Int, visibleCount: Int): Int {
@@ -324,13 +359,14 @@ fun SpatialQuickSwitcherOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     onSearchChats: (suspend (String) -> List<AssistantSearchResult>)? = null,
+    focusSearch: Boolean = false,
 ) {
     val palette = LocalSpatialPalette.current
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
     val switcherHubGen = state.machineTelemetry.hubGeneration
     var query by remember(switcherHubGen) { mutableStateOf("") }
-    var highlightedIndex by remember(switcherHubGen) { mutableIntStateOf(0) }
+    var highlightedId by remember(switcherHubGen, query) { mutableStateOf<String?>(null) }
     var remoteHits by remember(switcherHubGen) { mutableStateOf<List<AssistantSearchResult>>(emptyList()) }
     var remoteHitsQuery by remember(switcherHubGen) { mutableStateOf("") }
     val queryFocusRequester = remember { FocusRequester() }
@@ -362,25 +398,31 @@ fun SpatialQuickSwitcherOverlay(
     val mainChatTitle = stringResource(R.string.spacepro_main_chat)
     val restoreTitle = stringResource(R.string.spacepro_quick_switcher_restore_workspace)
     val restoreSubtitle = stringResource(R.string.spacepro_quick_switcher_restore_desc)
-    val inboxLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.Inbox))
-    val todosLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.Todos))
-    val machinesLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.Machines))
-    val usageLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.TokenUsage))
-    val kbLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.Knowledge))
-    val extLabel = stringResource(hubWebDestinationTitleRes(HubWebDestination.Extensions))
+    val untitledChat = stringResource(R.string.spacepro_untitled_chat)
+    val untitledSession = stringResource(R.string.spacepro_untitled_session)
+    val unnamedComputer = stringResource(R.string.spacepro_switch_unnamed_computer)
+    val destinations = SpatialEntries.workbenches.associateWith { dest ->
+        stringResource(hubWebDestinationTitleRes(dest)) to stringResource(
+            when (dest) {
+                HubWebDestination.Inbox -> R.string.spacepro_switch_inbox
+                HubWebDestination.Todos -> R.string.spacepro_switch_todos
+                HubWebDestination.Machines -> R.string.spacepro_switch_computers
+                HubWebDestination.Overview -> R.string.spacepro_overview_title
+                HubWebDestination.TokenUsage -> R.string.spacepro_switch_usage
+                HubWebDestination.Knowledge -> R.string.spacepro_switch_knowledge
+                HubWebDestination.Extensions -> R.string.spacepro_switch_extensions
+                HubWebDestination.Settings -> R.string.spacepro_nav_settings
+            },
+        )
+    }
 
+    // Transcript deltas, dictation and unrelated panels do not change the switcher's search index.
     val allEntries = remember(
-        state,
-        savedWorkspace,
-        mainChatTitle,
-        restoreTitle,
-        restoreSubtitle,
-        inboxLabel,
-        todosLabel,
-        machinesLabel,
-        usageLabel,
-        kbLabel,
-        extLabel,
+        switcherHubGen, state.workspaceMode, state.sessions, state.agentSessions, state.assistantSessions,
+        state.machineById, state.onlineMachines, state.actionableCountBySession, state.mainAssistantSessionId,
+        state.agentLifecycle.pendingRemovals, state.starredMessages.snapshots, state.hubParity.openInboxCount,
+        state.hubParity.openTodosCount, state.onlineMachineCount, savedWorkspace, mainChatTitle, restoreTitle,
+        restoreSubtitle, untitledChat, untitledSession, unnamedComputer, destinations,
     ) {
         SpatialQuickSwitcherModel.buildEntries(
             state = state,
@@ -388,21 +430,16 @@ fun SpatialQuickSwitcherOverlay(
             mainChatTitle = mainChatTitle,
             restoreTitle = restoreTitle,
             restoreSubtitle = restoreSubtitle,
-            workbenchTitle = { dest ->
-                when (dest) {
-                    HubWebDestination.Inbox -> inboxLabel
-                    HubWebDestination.Todos -> todosLabel
-                    HubWebDestination.Machines -> machinesLabel
-                    HubWebDestination.TokenUsage -> usageLabel
-                    HubWebDestination.Knowledge -> kbLabel
-                    HubWebDestination.Extensions -> extLabel
-                    HubWebDestination.Settings -> extLabel
-                }
-            },
+            untitledChat = untitledChat,
+            untitledSession = untitledSession,
+            unnamedComputer = unnamedComputer,
+            workbenchTitle = { destinations.getValue(it).first },
+            workbenchDetail = { destinations.getValue(it).second },
         )
     }
-    val visibleMatches = remember(allEntries, query, remoteHits, remoteHitsQuery, mainChatTitle) {
-        val local = SpatialQuickSwitcherModel.visibleEntries(allEntries, query)
+    val local = remember(allEntries, query) { SpatialQuickSwitcherModel.visibleEntries(allEntries, query) }
+    val searchingHistory = onSearchChats != null && query.trim().length >= 2 && remoteHitsQuery != query.trim()
+    val visibleMatches = remember(local, query, remoteHits, remoteHitsQuery, mainChatTitle, untitledChat, highlightedId) {
         val trimmed = query.trim()
         if (trimmed.length < 2 || remoteHits.isEmpty() || remoteHitsQuery != trimmed) {
             local
@@ -411,24 +448,32 @@ fun SpatialQuickSwitcherOverlay(
                 localEntries = local,
                 remoteHits = remoteHits,
                 mainChatTitle = mainChatTitle,
+                untitledChat = untitledChat,
+                highlightedId = highlightedId,
             )
         }
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(Unit) {
-        queryFocusRequester.requestFocus()
+    val overlayFocus = remember { FocusRequester() }
+    LaunchedEffect(focusSearch) {
+        // Opening by pinch should not summon the system IME over the first match.
+        if (focusSearch) queryFocusRequester.requestFocus() else overlayFocus.requestFocus()
     }
-    LaunchedEffect(visibleMatches.size) {
-        highlightedIndex = highlightedIndex.coerceIn(0, (visibleMatches.size - 1).coerceAtLeast(0))
+    val highlightedIndex = SpatialQuickSwitcherModel.highlightIndex(visibleMatches, highlightedId)
+    val selectedId = visibleMatches.getOrNull(highlightedIndex)?.id
+    LaunchedEffect(query, highlightedIndex, selectedId) {
+        highlightedId = selectedId
+        if (selectedId != null) listState.scrollToItem(highlightedIndex)
     }
-    LaunchedEffect(highlightedIndex, visibleMatches) {
-        if (highlightedIndex in visibleMatches.indices) {
-            listState.scrollToItem(highlightedIndex)
-        }
+    fun step(delta: Int) {
+        val current = SpatialQuickSwitcherModel.highlightIndex(visibleMatches, highlightedId)
+        val next = SpatialQuickSwitcherModel.stepHighlight(current, delta, visibleMatches.size)
+        highlightedId = visibleMatches.getOrNull(next)?.id
     }
 
     val activateHighlighted: () -> Unit = {
-        visibleMatches.getOrNull(highlightedIndex)?.let { entry ->
+        val current = SpatialQuickSwitcherModel.highlightIndex(visibleMatches, highlightedId)
+        visibleMatches.getOrNull(current)?.let { entry ->
             confirmHaptic()
             playSound(SpatialSoundCue.Success)
             onSelect(entry.target)
@@ -455,11 +500,11 @@ fun SpatialQuickSwitcherOverlay(
                         true
                     }
                     android.view.KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        highlightedIndex = SpatialQuickSwitcherModel.stepHighlight(highlightedIndex, +1, visibleMatches.size)
+                        step(+1)
                         true
                     }
                     android.view.KeyEvent.KEYCODE_DPAD_UP -> {
-                        highlightedIndex = SpatialQuickSwitcherModel.stepHighlight(highlightedIndex, -1, visibleMatches.size)
+                        step(-1)
                         true
                     }
                     android.view.KeyEvent.KEYCODE_ENTER -> {
@@ -469,6 +514,8 @@ fun SpatialQuickSwitcherOverlay(
                     else -> false
                 }
             }
+            .focusRequester(overlayFocus)
+            .focusable()
             .padding(top = 72.dp, start = 28.dp, end = 28.dp, bottom = 28.dp),
         contentAlignment = Alignment.TopCenter,
     ) {
@@ -515,14 +562,11 @@ fun SpatialQuickSwitcherOverlay(
                     }
                     BasicTextField(
                         value = query,
-                        onValueChange = {
-                            query = it
-                            highlightedIndex = 0
-                        },
+                        onValueChange = { query = it },
                         singleLine = true,
                         textStyle = spatialBodyStyle().copy(color = PicoTheme.colorScheme.labelPrimary),
                         cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, showKeyboardOnFocus = false),
                         keyboardActions = KeyboardActions(onGo = { activateHighlighted() }),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -551,7 +595,10 @@ fun SpatialQuickSwitcherOverlay(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = stringResource(R.string.spacepro_quick_switcher_empty),
+                        text = stringResource(
+                            if (searchingHistory) R.string.spacepro_switch_searching else R.string.spacepro_quick_switcher_empty,
+                        ),
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         style = spatialBodyStyle(),
                         color = PicoTheme.colorScheme.labelSecondary,
                     )
@@ -561,7 +608,7 @@ fun SpatialQuickSwitcherOverlay(
                     state = listState,
                     modifier = Modifier.weight(1f, fill = false).fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
                 ) {
                     itemsIndexed(visibleMatches, key = { _, e -> e.id }) { index, entry ->
                         val selected = index == highlightedIndex
@@ -624,24 +671,23 @@ private fun QuickSwitchRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = SpatialTokens.CompactHitMin)
+            .defaultMinSize(minHeight = SpatialTokens.HitMin)
             .clip(RoundedCornerShape(SpatialTokens.ControlRadius))
             .background(if (selected) palette.selectedSurface else palette.readingInset)
-            .spatialControlFocus()
-            .then(if (palette.isDark) Modifier else Modifier.spatialHoverEffect())
+            .spatialAdaptiveHover()
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { quickSwitchResult(entry, kind, selected) }
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = SpatialTokens.GapMin, vertical = SpatialTokens.GapCozy),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy),
     ) {
         Icon(
             painter = painterResource(iconRes),
             contentDescription = null,
-            tint = if (selected) palette.accent else palette.secondaryInk,
-            modifier = Modifier.size(20.dp),
+            tint = if (selected) palette.strongAccentInk else palette.secondaryInk,
+            modifier = Modifier.size(SpatialTokens.SmallIcon),
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(SpatialTokens.MicroGap)) {
             Text(
                 text = entry.title,
                 style = spatialBodyStyle().copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
@@ -660,12 +706,12 @@ private fun QuickSwitchRow(
             }
         }
         if (entry.badgeCount > 0) {
-            CountPill(count = entry.badgeCount, accent = palette.needsYouText)
+            CountPill(count = entry.badgeCount, accent = palette.strongAccentInk)
         }
         Text(
             text = kind,
             style = spatialMetaStyle(),
-            color = PicoTheme.colorScheme.labelTertiary,
+            color = palette.secondaryInk,
             maxLines = 1,
         )
     }

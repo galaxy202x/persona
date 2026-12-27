@@ -1,7 +1,5 @@
 // @vitest-environment jsdom
-// The detail contract returns requested/served evidence only; dispatch advice is not part
-// of this response. The runs section states that once at list level, without repeating it
-// on every attempt and without treating missing served receipts as advice data.
+// Keep missing advice quiet without losing the individual attempt receipts.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -63,22 +61,19 @@ afterEach(() => {
 });
 
 describe("TaskDetailBody dispatch advice note", () => {
-  it("shows the unavailable-advice note once for the runs list and keeps served evidence per attempt", async () => {
+  it("omits unavailable advice and keeps served evidence per attempt", async () => {
     await act(async () => {
       root.render(<TaskDetailBody todoId="t_multi" days={1} />);
     });
-    await vi.waitFor(() => expect(host.querySelector("[data-dispatch-advice-note]")).not.toBeNull());
+    await vi.waitFor(() => expect(host.querySelector("[data-task-detail]")).not.toBeNull());
 
-    const notes = host.querySelectorAll("[data-dispatch-advice-note]");
-    expect(notes).toHaveLength(1);
-    expect(notes[0].textContent).toBe("调度建议：当前详情未提供建议数据");
+    expect(host.querySelector("[data-dispatch-advice-note]")).toBeNull();
 
     // Two attempts remain independently visible: one missing receipt, one verified serve.
     expect(host.querySelectorAll("[data-attempt]")).toHaveLength(2);
     const text = host.textContent ?? "";
     expect(text).toContain("未知（缺服务端回执）");
     expect(text).toContain("agy-neon-medium");
-    // The note is a list-level line, not a per-card claim about empty/not-executed advice.
     expect(text).not.toContain("暂无调度建议记录");
     expect(text).not.toContain("仅观察 · 未执行");
   });

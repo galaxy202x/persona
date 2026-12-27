@@ -42,11 +42,14 @@ type VersionStat func(path string) (os.FileInfo, error)
 // are unexported so the library adds no exported record. White-box tests live
 // in package codexdiscovery.
 type VersionSWR struct {
-	mu      sync.Mutex
-	stamp   string
-	version string
-	read    bool // version is what codex said, not a failed run's ""
-	until   time.Time
+	mu           sync.Mutex
+	stamp        string
+	version      string
+	read         bool // version is what codex said, not a failed run's ""
+	at           time.Time
+	until        time.Time
+	seq          uint64
+	committedSeq uint64
 
 	ttl     time.Duration
 	retry   time.Duration
@@ -124,14 +127,20 @@ func VersionStamp(exe string, st os.FileInfo) string {
 // string is "" when exe cannot be stated, fails, times out, or prints no
 // version.
 func (v *VersionSWR) Version(ctx context.Context, exe string) string {
-	st, err := v.stat(exe)
+	stat := v.stat
+	if stat == nil {
+		stat = os.Stat
+	}
+	st, err := stat(exe)
 	if err != nil {
 		return ""
 	}
 	stamp := VersionStamp(exe, st)
+	now := v.clock()
 	v.mu.Lock()
 	same := v.stamp == stamp
-	version, read, fresh := v.version, v.read, v.clock().Before(v.until)
+	version, read := v.version, v.read
+	fresh := !v.until.IsZero() && !now.Before(v.at) && now.Before(v.until)
 	v.mu.Unlock()
 	switch {
 	case same && fresh:
@@ -151,37 +160,67 @@ func (v *VersionSWR) Version(ctx context.Context, exe string) string {
 // TTL, a failed run for Retry (a version read before for stamp stays meanwhile).
 // A run cut short by ctx keeps nothing: the caller gave up, codex said nothing.
 func (v *VersionSWR) Read(ctx context.Context, exe, stamp string) string {
-	if v.run == nil {
-		v.run = DefaultVersionRunner
+	v.mu.Lock()
+	v.seq++
+	seq := v.seq
+	run := v.run
+	timeout := v.timeout
+	ttl := v.ttl
+	retry := v.retry
+	v.mu.Unlock()
+	if run == nil {
+		run = DefaultVersionRunner
 	}
-	runCtx, cancel := context.WithTimeout(ctx, v.timeout)
+	if timeout <= 0 {
+		timeout = VersionSWRTimeout
+	}
+	if ttl <= 0 {
+		ttl = VersionSWRTTL
+	}
+	if retry <= 0 {
+		retry = VersionSWRRetry
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out, err := v.run(runCtx, exe)
+	out, err := run(runCtx, exe)
 	if err != nil && ctx.Err() != nil {
 		return ""
 	}
 	now := v.clock()
 	v.mu.Lock()
 	defer v.mu.Unlock()
+	if seq < v.committedSeq {
+		if err != nil {
+			if v.stamp == stamp && v.read {
+				return v.version
+			}
+			return ""
+		}
+		return codexmodel.ParseVersion(string(out))
+	}
+	v.committedSeq = seq
 	if err != nil {
 		if v.stamp == stamp && v.read {
-			v.until = now.Add(v.retry)
+			v.at, v.until = now, now.Add(retry)
 			return v.version
 		}
 		v.stamp, v.version, v.read = stamp, "", false
-		v.until = now.Add(v.retry)
+		v.at, v.until = now, now.Add(retry)
 		return ""
 	}
 	version := codexmodel.ParseVersion(string(out))
 	v.stamp, v.version, v.read = stamp, version, true
-	v.until = now.Add(v.ttl)
+	v.at, v.until = now, now.Add(ttl)
 	return version
 }
 
-// Reset drops every cached slot.
+// Reset drops every cached slot and invalidates any in-flight reads.
 func (v *VersionSWR) Reset() {
 	v.mu.Lock()
-	v.stamp, v.version, v.read, v.until = "", "", false, time.Time{}
+	v.seq++
+	v.committedSeq = v.seq
+	v.stamp, v.version, v.read = "", "", false
+	v.at, v.until = time.Time{}, time.Time{}
 	v.mu.Unlock()
 }
 
@@ -274,6 +313,7 @@ func (p *CodexProbe) Reset() {
 // the resolution on every start.
 type MissingGate struct {
 	mu    sync.Mutex
+	at    time.Time
 	until time.Time
 	retry time.Duration
 	now   func() time.Time
@@ -290,30 +330,43 @@ func NewMissingGate(retry time.Duration, now func() time.Time) *MissingGate {
 	return &MissingGate{retry: retry, now: now}
 }
 
+func (g *MissingGate) clock() time.Time {
+	if g.now != nil {
+		return g.now()
+	}
+	return time.Now()
+}
+
 // Missing reports whether a missing codex verdict is still fresh.
 func (g *MissingGate) Missing() bool {
+	now := g.clock()
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.now().Before(g.until)
+	return !g.until.IsZero() && !now.Before(g.at) && now.Before(g.until)
 }
 
 // MarkMissing records a fresh absent verdict.
 func (g *MissingGate) MarkMissing() {
+	now := g.clock()
 	g.mu.Lock()
-	g.until = g.now().Add(g.retry)
+	retry := g.retry
+	if retry <= 0 {
+		retry = VersionSWRRetry
+	}
+	g.at, g.until = now, now.Add(retry)
 	g.mu.Unlock()
 }
 
-// Expire moves the verdict into the past (white-box retry).
+// Expire clears the verdict (white-box retry).
 func (g *MissingGate) Expire() {
 	g.mu.Lock()
-	g.until = g.now().Add(-time.Second)
+	g.at, g.until = time.Time{}, time.Time{}
 	g.mu.Unlock()
 }
 
 // Reset clears the verdict.
 func (g *MissingGate) Reset() {
 	g.mu.Lock()
-	g.until = time.Time{}
+	g.at, g.until = time.Time{}, time.Time{}
 	g.mu.Unlock()
 }

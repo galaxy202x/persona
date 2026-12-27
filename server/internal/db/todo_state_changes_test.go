@@ -131,3 +131,41 @@ func TestTodoStateVersion(t *testing.T) {
 		t.Errorf("a role that sees no server process got version %q", v)
 	}
 }
+
+// EXPLAIN may repeat a child's expressions in the parent output. Check
+// for a single basis projection below the comparisons, not text occurrences.
+func TestTodoStateBasisProjectedOnce(t *testing.T) {
+	d, ids := stateChangesFixture(t)
+	type node struct {
+		Kind   string `json:"Node Type"`
+		Output []string
+		Plans  []node
+	}
+	var projections func(node) int
+	projections = func(n node) int {
+		count := 0
+		if n.Kind == "Result" && len(n.Output) == 1 && strings.HasPrefix(strings.TrimLeft(n.Output[0], "("), "jsonb_build_array(") {
+			count++
+		}
+		for _, child := range n.Plans {
+			count += projections(child)
+		}
+		return count
+	}
+	for name, query := range map[string]string{
+		"list":   todoStateChanges,
+		"direct": todoStateSelect + " WHERE t.id = ANY($1)",
+	} {
+		args := []any{ids}
+		if name == "list" {
+			args = append(args, []string{}, []string{})
+		}
+		var plan []struct{ Plan node }
+		if err := d.pool.QueryRow(t.Context(), "EXPLAIN (VERBOSE, FORMAT JSON) "+query, args...).Scan(&plan); err != nil {
+			t.Fatal(err)
+		}
+		if len(plan) != 1 || projections(plan[0].Plan) != 1 {
+			t.Errorf("%s: expected one independent basis projection", name)
+		}
+	}
+}

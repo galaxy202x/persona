@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { flattenMap, initialMapExpansion, knowledgeMapStats, pointSources, projectOutline, topicOutline } from '../entry/src/main/ets/core/KnowledgeMapOutline.ts';
+import { flattenMap, formatMapDay, initialMapExpansion, knowledgeMapStats, pointSources, projectOutline, topicOutline } from '../entry/src/main/ets/core/KnowledgeMapOutline.ts';
 
 const t = key => key;
 test('projects group real entries by status and rank, with independent target and folding actions', () => {
@@ -33,4 +33,17 @@ test('topics retain nested paths, point kinds, source names, loose-point cutoff 
   const nested=main.children[0].children[0];assert.equal(nested.point.why,'Repeatability');assert.deepEqual(nested.crumbs,['Topic 6','Rollout']);
   assert.deepEqual(pointSources(nested).map(r=>r.name),['Actual weather project']);
   assert.deepEqual(knowledgeMapStats('topics',roots,'map_summary').map(x=>x.count),[7,5,2]);
+});
+
+test('formatMapDay normalizes underscore locales, falls back on malformed tags, and rejects invalid dates', () => {
+  const sample = new Date(2026, 10, 23, 12, 0, 0);
+  assert.equal(formatMapDay(sample, 'zh_CN'), formatMapDay(sample, 'zh-CN'));
+  assert.equal(formatMapDay(sample, ' en_US '), formatMapDay(sample, 'en-US'));
+  assert.equal(formatMapDay(sample, 'ja_JP'), formatMapDay(sample, 'ja-JP'));
+  assert.ok(formatMapDay(sample, '').length > 0);
+  assert.ok(formatMapDay(sample, '   ').length > 0);
+  assert.ok(formatMapDay(sample, 'bad!locale').length > 0);
+  assert.ok(formatMapDay(sample, 'en--US').length > 0);
+  assert.equal(formatMapDay(new Date(Number.NaN), 'en-US'), '');
+  assert.equal(formatMapDay(new Date(1e16), 'zh_CN'), '');
 });

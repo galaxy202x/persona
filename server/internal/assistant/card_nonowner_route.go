@@ -951,7 +951,7 @@ func (s *Service) outboundCardTarget(ctx context.Context, ix proto.Interaction, 
 	if !open {
 		return target
 	}
-	if space, known := s.selfSpace(ctx, todo.Origin); !known || s.trackPolicy(ctx, space).ConfirmOutbound {
+	if space, known := s.selfSpace(ctx, todo.Origin); !known || s.trackPolicy(ctx, space).ConfirmsOutbound() {
 		return target
 	}
 	supervisor := supervisorOf(todo)

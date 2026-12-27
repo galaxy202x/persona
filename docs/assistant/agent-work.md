@@ -427,6 +427,9 @@ later without sending.
 - Automatic continuation is on by default, independent of the main switch, and uses no triage model (`transient_retry`, #3208).
   With the main switch off, the lists still show pending and stopped automatic retries.
 - Assistant conversations and managed Agents share the manager's durable retry scheduler (Refs #10444). Temporary network failures, timeouts, throttling and recoverable server errors allow up to four consecutive automatic continuations by default. Set a positive `agents.triage.max_retries` to change that limit. A launcher that health checks mark unusable stops the retries early. Authentication, permissions, invalid requests, missing models, usage limits, user decisions and repeated-tool-loop stops never enter this outage retry loop. Existing bounded unavailable-model, safeguards-refusal, gateway-quota and tool-search recovery keeps its own behavior.
+- A runtime that already spent its retry budget or could not verify tool completion reports
+  `turn_error_code: "runtime_retry_stopped"` on the transient failure (#19451). The manager leaves that turn for
+  the user to resume. Scheduled runs and Inbox honor the same decision, including after a restart.
 - For people running or supervising coding Agents, repeated rate limits without a known reset have a shorter budget
   (#20987). Persona uses the existing throttling backoff and sends at most two automatic continuations in a row on the
   same launcher. A smaller configured generic budget still applies. Other transient failures count toward the generic

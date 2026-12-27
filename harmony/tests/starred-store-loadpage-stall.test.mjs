@@ -200,3 +200,32 @@ test('StarredStore.remove completing during initial loadPage reloads the page in
   );
   store.stopReading();
 });
+
+test('StarredStore.verifyOriginal enforces exact segment prefix case and hex-normalized digest on segmented positional items', async () => {
+  const store = new StarredStore();
+  const segItem = 'segment:Part2:line12#0';
+  const digest = 'a'.repeat(32);
+  const segLower = 'segment:Part2:' + digest;
+  const segUpper = 'segment:Part2:' + digest.toUpperCase();
+  const segWrongCase = 'segment:part2:' + digest;
+
+  let fullReply = { id: segItem, source_fingerprint: segUpper };
+  const model = makeModel(async (path, method = 'GET') => {
+    if (method === 'GET' && path.endsWith('/full')) return fullReply;
+    return {};
+  });
+  store.configure(model);
+
+  const saved = {
+    ...makeStar('star-seg', segItem, 'Segmented reply'),
+    source_fingerprint: segLower
+  };
+
+  assert.equal(await store.verifyOriginal(model, saved), 'verified');
+
+  fullReply = { id: segItem, source_fingerprint: segWrongCase };
+  assert.equal(await store.verifyOriginal(model, saved), 'unavailable');
+
+  fullReply = { id: segItem, source_fingerprint: segUpper };
+  assert.equal(await store.verifyOriginal(model, { ...saved, source_fingerprint: segWrongCase }), 'unavailable');
+});

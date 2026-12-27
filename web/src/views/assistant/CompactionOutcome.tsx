@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { browserStorage } from "../../lib/compatibility";
-import { compactionView } from "../../lib/compaction";
+import { compactionView } from "../../lib/compaction-outcome";
 import type { Compaction } from "../../lib/types";
 import { IconButton } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";

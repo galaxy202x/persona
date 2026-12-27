@@ -282,7 +282,7 @@ func (b *Bridge) refresh(ctx context.Context) {
 	b.mu.Lock()
 	after := b.treesID
 	b.mu.Unlock()
-	trees, id, unchanged, err := b.c.Worktrees(ctx, after)
+	trees, id, unchanged, err := displayWorktrees(ctx, b.c, after)
 	running := !errors.Is(err, orcart.ErrNotRunning)
 	b.mu.Lock()
 	switch {
@@ -820,6 +820,13 @@ func (b *Bridge) ask(ctx context.Context, key string, mine *orcaAsk, persona str
 		}
 		from := ""
 		b.mu.Lock()
+		// Another card may have taught us who takes answers since this one went up.
+		// Let prompts replace it with a card to read if Orca is still waiting.
+		if b.answers.inOrca && b.answers.runtime == b.c.RuntimeID() {
+			b.mu.Unlock()
+			again(func(a *orcaAsk) { a.failed, a.attempt, a.retryAt = "", a.attempt+1, b.now() })
+			return
+		}
 		if head := b.heads[orca]; head != nil {
 			from = orcaRowMode(head.opts)
 		}

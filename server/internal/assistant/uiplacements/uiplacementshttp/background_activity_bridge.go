@@ -138,8 +138,9 @@ func (b *BackgroundActivityBridge) Reconcile(ctx context.Context, state *assista
 	return nil
 }
 
-// ReconcileBackgroundActivityState projects the canonical fold value onto both the server-projected effective buckets
-// and the layout override view the Web client projects itself. It mutates only the response, never the stored row.
+// ReconcileBackgroundActivityState projects the canonical fold value onto the server-projected effective buckets,
+// the server-resolved buckets, and the layout override view the Web client projects itself. It mutates only the
+// response, never the stored row.
 func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, folded bool) {
 	if state == nil {
 		return
@@ -149,6 +150,11 @@ func ReconcileBackgroundActivityState(state *assistantwire.UIPlacementState, fol
 	// append it, since an absent leaf means this host does not bind it.
 	for i := range state.Effective {
 		setExistingWireEntryVisibility(&state.Effective[i], messageProcessBlocks, messageBackgroundActivity, visibility)
+	}
+	// Resolved covers every scope of the requested host: rewrite only where the entry is already present (never
+	// append) and mark source=override when the canonical switch diverges from the released folded default.
+	for i := range state.Resolved {
+		setExistingResolvedEntryVisibility(&state.Resolved[i], messageProcessBlocks, messageBackgroundActivity, visibility)
 	}
 	// The fold toggle is one global product decision, so every scope sheet carrying a stored leaf must agree with
 	// the canonical value. Track whether the global sheet itself carries the leaf: a legacy narrower-only override
@@ -183,6 +189,21 @@ func setExistingWireEntryVisibility(bucket *assistantwire.UIPlacementBucket, reg
 	}
 	for i := range bucket.Entries {
 		if bucket.Entries[i].ID == id {
+			bucket.Entries[i].Visibility = visibility
+			return
+		}
+	}
+}
+
+func setExistingResolvedEntryVisibility(bucket *assistantwire.UIPlacementResolvedBucket, region assistantwire.UIPlacementRegionID, id assistantwire.UIPlacementID, visibility assistantwire.UIPlacementVisibility) {
+	if bucket == nil || bucket.RegionID != region {
+		return
+	}
+	for i := range bucket.Entries {
+		if bucket.Entries[i].ID == id {
+			if bucket.Entries[i].Visibility != visibility || visibility != BackgroundActivityVisibility(true) {
+				bucket.Entries[i].Source = assistantwire.UIPlacementResolvedSourceOverride
+			}
 			bucket.Entries[i].Visibility = visibility
 			return
 		}

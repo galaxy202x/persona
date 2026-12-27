@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "office",
   "name": "Office 文件",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "nwverse",
   "icon": "assets/icon.png",
   "description": "把 Markdown、JSON、CSV 写成 Word、PowerPoint、Excel 文件，也能看一个 Office 文件里有什么。助手和你电脑上的 Agent 都能用，不需要 Office、Python 或 Node。",

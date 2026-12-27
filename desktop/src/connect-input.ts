@@ -311,6 +311,17 @@ function parseLinkPairResult(linkURL: string): Extract<ParsedConnectInput, { kin
   };
 }
 
+function nonEmptyString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function tlsPortString(value: unknown): string {
+  if (typeof value === "number") {
+    return Number.isInteger(value) && value >= 1 && value <= 65535 ? String(value) : "";
+  }
+  return nonEmptyString(value);
+}
+
 function stringList(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === "string");
@@ -364,31 +375,24 @@ export function parsePairCodeReply(
   }
 
   const fallbackParams = parseOptionalPairURLParams(pairURLString);
-  const rawToken = typeof obj.token === "string" ? obj.token.trim() : (fallbackParams?.get("token")?.trim() ?? "");
+  const rawToken = nonEmptyString(obj.token) || (fallbackParams?.get("token")?.trim() ?? "");
   if (!rawToken || rawToken.length > 2048 || /[\u0000-\u0020\u007f]/.test(rawToken)) {
     throw new Error("This pairing link is missing its token.");
   }
 
-  const rawURL = typeof obj.url === "string" ? obj.url.trim() : (fallbackParams?.get("url")?.trim() ?? "");
+  const rawURL = nonEmptyString(obj.url) || (fallbackParams?.get("url")?.trim() ?? "");
   if (!rawURL) {
     throw new Error("This pairing link is missing the Hub address.");
   }
 
-  const rawFP = typeof obj.fp === "string" ? obj.fp.trim() : (fallbackParams?.get("fp")?.trim() ?? "");
-  let rawTLS = "";
-  if (typeof obj.tls_port === "number" && Number.isInteger(obj.tls_port) && obj.tls_port >= 1 && obj.tls_port <= 65535) {
-    rawTLS = String(obj.tls_port);
-  } else if (typeof obj.tls_port === "string") {
-    rawTLS = obj.tls_port.trim();
-  } else if (typeof obj.tls === "string") {
-    rawTLS = obj.tls.trim();
-  } else {
-    rawTLS = fallbackParams?.get("tls")?.trim() ?? "";
-  }
+  const rawFP = nonEmptyString(obj.fp) || (fallbackParams?.get("fp")?.trim() ?? "");
+  const rawTLS = tlsPortString(obj.tls_port)
+    || tlsPortString(obj.tls)
+    || (fallbackParams?.get("tls")?.trim() ?? "");
 
-  const rawHubId = typeof obj.hub_id === "string"
-    ? obj.hub_id.trim()
-    : (typeof obj.hub === "string" ? obj.hub.trim() : (fallbackParams?.get("hub")?.trim() ?? ""));
+  const rawHubId = nonEmptyString(obj.hub_id)
+    || nonEmptyString(obj.hub)
+    || (fallbackParams?.get("hub")?.trim() ?? "");
 
   const primaryParams = new URLSearchParams({ url: rawURL });
   if (rawFP) primaryParams.set("fp", rawFP);
@@ -434,13 +438,16 @@ export function parsePairCodeReply(
  */
 export function parseConnectInput(raw: string, options?: ParseConnectOptions): ParsedConnectInput {
   const trimmed = raw.trim();
-  const isJSON = trimmed.startsWith("{") && trimmed.endsWith("}");
-  if (!trimmed || trimmed.length > (isJSON ? MAX_JSON_INPUT_LENGTH : MAX_PLAIN_INPUT_LENGTH)) {
+  if (!trimmed || trimmed.length > MAX_JSON_INPUT_LENGTH) {
     throw new Error("Enter a Hub address or pairing link.");
   }
   const unquoted = stripOuterQuotes(trimmed);
+  const isJSON = unquoted.startsWith("{") && unquoted.endsWith("}");
+  if (!unquoted || (!isJSON && trimmed.length > MAX_PLAIN_INPUT_LENGTH)) {
+    throw new Error("Enter a Hub address or pairing link.");
+  }
 
-  if (unquoted.startsWith("{") && unquoted.endsWith("}")) {
+  if (isJSON) {
     return parsePairCodeReply(unquoted, options);
   }
 

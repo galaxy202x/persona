@@ -276,8 +276,8 @@ func appendLines(t *testing.T, path string, lines ...string) {
 	}
 }
 
-// fixedBins are the bin directories launcherScript looks for codex, traex and omp in besides the PATH and
-// ~/.local/bin. They are this machine's, not the test's: asNode leaves them out (#5547).
+// fixedBins are launcherScript's machine-wide search directories. asNode strips
+// these but keeps directories under the test's own HOME (#5547).
 const fixedBins = ":/opt/homebrew/bin:/usr/local/bin"
 
 type manualDeadlineContext struct {

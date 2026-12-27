@@ -74,7 +74,10 @@ const (
 	maxDepth       = 16
 	maxPathLen     = 4096 // schema DiagramNode.d maxLength
 	maxCoordAbs    = 1_000_000
+	minViewBoxDim  = 1e-3
 	maxStrokeWidth = 64
+	maxFontPx      = 512
+	maxDrawCoordPx = 1 << 20
 )
 
 // safePathRE mirrors the web client's SAFE_SVG_PATH_RE: only path command
@@ -189,7 +192,7 @@ func RenderPNG(d *wire.Component, opts Options) ([]byte, error) {
 	if opts.MaxHeight <= 0 {
 		opts.MaxHeight = DefaultMaxHeight
 	}
-	if opts.DefaultFontSize <= 0 {
+	if !isFinite(opts.DefaultFontSize) || opts.DefaultFontSize <= 0 {
 		opts.DefaultFontSize = DefaultFontUnits
 	}
 	if opts.MaxPNGBytes <= 0 {
@@ -197,17 +200,30 @@ func RenderPNG(d *wire.Component, opts Options) ([]byte, error) {
 	}
 
 	scale := float64(opts.TargetWidth) / vb.w
-	if h := vb.h * scale; h > float64(opts.MaxHeight) {
+	if h := vb.h * scale; !isFinite(h) || h > float64(opts.MaxHeight) {
 		scale = float64(opts.MaxHeight) / vb.h
 	}
-	wPx := max(1, int(math.Round(vb.w*scale)))
-	hPx := max(1, int(math.Round(vb.h*scale)))
+	if !isFinite(scale) || scale <= 0 {
+		return nil, fmt.Errorf("%w: non-finite render scale", ErrInvalidDiagram)
+	}
+	wPx := opts.TargetWidth
+	if wf := math.Round(vb.w * scale); isFinite(wf) && wf < float64(opts.TargetWidth) {
+		wPx = max(1, int(wf))
+	}
+	hPx := opts.MaxHeight
+	if hf := math.Round(vb.h * scale); isFinite(hf) && hf < float64(opts.MaxHeight) {
+		hPx = max(1, int(hf))
+	}
 
 	fontPath := opts.FontPath
 	if fontPath == "" {
 		fontPath = FindFont()
 	}
-	face, fontOK := loadFace(fontPath, opts.DefaultFontSize*scale)
+	fontPx := opts.DefaultFontSize * scale
+	if !isFinite(fontPx) || fontPx > maxFontPx {
+		fontPx = maxFontPx
+	}
+	face, fontOK := loadFace(fontPath, fontPx)
 	if !fontOK {
 		if opts.RequireFont {
 			return nil, fmt.Errorf("%w: %s", ErrNoFont, fontPath)
@@ -314,6 +330,9 @@ func parseViewBox(v []float64) (viewBox, error) {
 	}
 	if v[2] <= 0 || v[3] <= 0 {
 		return viewBox{}, fmt.Errorf("%w: view_box width/height must be positive", ErrInvalidDiagram)
+	}
+	if v[2] < minViewBoxDim || v[3] < minViewBoxDim {
+		return viewBox{}, fmt.Errorf("%w: view_box width/height must be at least %g", ErrInvalidDiagram, minViewBoxDim)
 	}
 	return viewBox{x: v[0], y: v[1], w: v[2], h: v[3]}, nil
 }
@@ -678,6 +697,10 @@ func drawTexts(canvas *image.NRGBA, texts []textOp, vb viewBox, scale float64, f
 	lineHeight := size * 1.22
 	d := &font.Drawer{Dst: canvas, Face: face}
 	for _, t := range texts {
+		px := (t.x - vb.x) * scale
+		if !isFinite(px) || math.Abs(px) > maxDrawCoordPx {
+			continue
+		}
 		lines := strings.Split(t.text, "\n")
 		baselineY := (t.y - vb.y) * scale
 		for li, line := range lines {
@@ -686,8 +709,10 @@ func drawTexts(canvas *image.NRGBA, texts []textOp, vb viewBox, scale float64, f
 				// do not also advance baselineY (that double-counts it).
 				continue
 			}
-			px := (t.x - vb.x) * scale
 			dy := baselineY + float64(li)*lineHeight
+			if !isFinite(dy) || math.Abs(dy) > maxDrawCoordPx {
+				continue
+			}
 			d.Dot = fixed.Point26_6{X: fixed.Int26_6(math.Round(px * 64)), Y: fixed.Int26_6(math.Round(dy * 64))}
 			w := d.MeasureString(line)
 			switch t.anchor {
@@ -755,7 +780,7 @@ func clamp01(v float64) float64 {
 }
 
 func num(v float64) string {
-	if math.IsNaN(v) {
+	if !isFinite(v) {
 		return "0"
 	}
 	return strconv.FormatFloat(v, 'f', -1, 64)

@@ -3,9 +3,25 @@ package uiplacementshttp
 import (
 	"context"
 	"encoding/json"
+	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/uiplacements/uiplacementsadapt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+// PublicTimelineRecommendation returns the public entry-presentation recommendation with the timeline catalog attached.
+// The assistant composition root shares this with the HTTP and settings tool paths so derived fold evaluation uses one catalog.
+func PublicTimelineRecommendation() assistantwire.UIPlacementRecommendation {
+	return timelineRecommendation(presentationRecommendation(publicRecommendation(), true))
+}
+
+// SettingKey returns the settings row key for one placement owner.
+func SettingKey(owner assistantwire.UIPlacementOwnerRef) string {
+	return settingKey(owner)
+}
+
+// timelineCatalogHosts lists every host that supports public timeline placement settings.
+var timelineCatalogHosts = []string{"web", "ios", "macos", "android", "harmony"}
 
 // timelineRecommendation adds the negotiated timeline catalog and baseline to a copy of the selected legacy
 // recommendation. The digest is then recomputed over the complete payload; old requests never receive this copy.
@@ -17,7 +33,7 @@ func timelineRecommendation(base assistantwire.UIPlacementRecommendation) assist
 		position := defaultTimelinePosition(class)
 		entries = append(entries, assistantwire.UIPlacementTimelineEntry{ClassID: class, Position: position})
 		catalog = append(catalog, assistantwire.UIPlacementTimelineCatalogEntry{
-			ClassID: class, Hosts: []string{"web"}, DefaultPosition: position,
+			ClassID: class, Hosts: slices.Clone(timelineCatalogHosts), DefaultPosition: position,
 		})
 	}
 	rec.Timeline = &assistantwire.UIPlacementTimelineRecommendation{
@@ -58,6 +74,7 @@ func hasTimelineOperations(operations []assistantwire.UIPlacementOp) bool {
 	for _, op := range operations {
 		switch op.Op {
 		case assistantwire.UIPlacementOpAdoptTimelineBaseline,
+			assistantwire.UIPlacementOpTakeOverTimeline,
 			assistantwire.UIPlacementOpSetTimelinePosition,
 			assistantwire.UIPlacementOpSetTimelineScene,
 			assistantwire.UIPlacementOpClearTimelineOverride:
@@ -69,7 +86,7 @@ func hasTimelineOperations(operations []assistantwire.UIPlacementOp) bool {
 
 func hasTimelineAdoption(operations []assistantwire.UIPlacementOp) bool {
 	for _, op := range operations {
-		if op.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline {
+		if op.Op == assistantwire.UIPlacementOpAdoptTimelineBaseline || op.Op == assistantwire.UIPlacementOpTakeOverTimeline {
 			return true
 		}
 	}
@@ -111,4 +128,50 @@ func (h handler) readTimelineFold(ctx context.Context, raw json.RawMessage, fold
 		return nil, err
 	}
 	return &value, nil
+}
+
+func timelineRecommendationForView(view placementView) assistantwire.UIPlacementRecommendation {
+	if view.timeline && view.recommendation.Timeline != nil {
+		return view.recommendation
+	}
+	return timelineRecommendation(view.recommendation)
+}
+
+// timelineIsAdopted reports whether raw carries a valid timeline section with adopted=true.
+func timelineIsAdopted(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var row struct {
+		Timeline struct {
+			Adopted bool `json:"adopted"`
+		} `json:"timeline"`
+	}
+	return json.Unmarshal(raw, &row) == nil && row.Timeline.Adopted
+}
+
+// recommendationWithTimeline attaches the timeline catalog/baseline to a copy of view.recommendation when attach is
+// true and the view did not negotiate timeline=1, preserving view.recommendation.Digest so legacy adoption/plan digests
+// keep matching while adopted timeline evaluation still sees the full timeline catalog.
+func recommendationWithTimeline(view placementView, attach bool) assistantwire.UIPlacementRecommendation {
+	rec := view.recommendation
+	if attach && rec.Timeline == nil {
+		rec.Timeline = timelineRecommendationForView(view).Timeline
+	}
+	return rec
+}
+
+// reconcileReadWithFold resolves adopted timeline rollback divergence (mirrored_fold != profileFold) and returns
+// the read record to project plus the effective fold boolean (derived from timeline once adopted, or profileFold before).
+func reconcileReadWithFold(raw json.RawMessage, view placementView, profileFold bool) (uiplacementsadapt.Record, bool, bool, error) {
+	record := view.record(raw)
+	reconciled, err := uiplacementsadapt.ReconcileTimelineFold(record, timelineRecommendationForView(view), profileFold)
+	if err != nil {
+		return record, profileFold, false, err
+	}
+	effectiveFold := profileFold
+	if reconciled.TargetFold != nil {
+		effectiveFold = *reconciled.TargetFold
+	}
+	return reconciled, effectiveFold, reconciled.TimelineAdopted, nil
 }

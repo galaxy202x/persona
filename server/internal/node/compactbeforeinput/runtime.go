@@ -27,7 +27,7 @@ func NewRuntimeSettlement(row proto.Session, silent bool, generation string) *Ru
 // Notify accepts a companion's final result. A tagged prompt needs positive
 // proof even when the companion saw no error.
 func (s *RuntimeSettlement) Notify(generation, failure string, checkpoint bool) bool {
-	if s.generation != generation {
+	if s == nil || s.generation != generation {
 		return false
 	}
 	if generation != "" && failure == "" && !checkpoint {
@@ -39,6 +39,9 @@ func (s *RuntimeSettlement) Notify(generation, failure string, checkpoint bool) 
 
 // Settle records the first terminal result with its original classification.
 func (s *RuntimeSettlement) Settle(message, kind string) {
+	if s == nil || s.settled == nil {
+		return
+	}
 	var failure error
 	if message != "" {
 		failure = &rpc.Error{Code: kind, Message: message}
@@ -52,7 +55,7 @@ func (s *RuntimeSettlement) Settle(message, kind string) {
 // Observe supports untagged prompts. A revision change alone cannot prove
 // a checkpoint on a tagged send.
 func (s *RuntimeSettlement) Observe(row proto.Session) {
-	if s.generation != "" {
+	if s == nil || s.generation != "" {
 		return
 	}
 	switch row.Status {
@@ -69,6 +72,9 @@ func (s *RuntimeSettlement) Observe(row proto.Session) {
 }
 
 func (s *RuntimeSettlement) Await(disconnected <-chan struct{}, timeout time.Duration, lang i18n.Lang) error {
+	if s == nil || s.settled == nil {
+		return errors.New(i18n.T(lang, "rpc-errors.unreachable"))
+	}
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
@@ -84,12 +90,20 @@ func (s *RuntimeSettlement) Await(disconnected <-chan struct{}, timeout time.Dur
 // WaitInput keeps the slot until the prompt is finished, even after the
 // caller has left. Only ordinary idle maintenance admits input at a checkpoint.
 func WaitInput(ctx context.Context, done, checkpoint <-chan struct{}, finish func() error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	select {
 	case <-done:
+		if finish == nil {
+			return nil
+		}
 		return finish()
 	case <-checkpoint:
 	case <-ctx.Done():
 	}
-	go func() { <-done; finish() }()
+	if done != nil && finish != nil {
+		go func() { <-done; _ = finish() }()
+	}
 	return ctx.Err()
 }

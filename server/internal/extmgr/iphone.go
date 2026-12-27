@@ -4,7 +4,9 @@ package extmgr
 // RemotePairing (#3452, docs/extensions/iphone.md). The built-in extension iphone is off until the user turns it on,
 // then computer by computer, and an iPhone is operated only once it consented from its own app (fail-closed: an iPhone that never said yes
 // is never operated). While it is off no node is asked about iPhones, the assistant has no iphone_* tools and the
-// machines carry no IPhone. Like the extensions cua and ego (computer.go, browser.go), whose switch it shares.
+// machines carry no IPhone. Like the extensions cua and ego (computer.go, browser.go), whose switch it shares. The module
+// that owns the program switched off, or not in this build, is the same as the extension off (iphone); what is stored
+// stays, and a consent can still be taken back.
 
 import (
 	"bytes"
@@ -87,16 +89,11 @@ type iphoneSettings struct {
 	Confirm   bool     `json:"confirm"`
 }
 
+// iphone is the extension's state now: the zero value while the extension or the module that owns its program is off.
+// What is stored is read and changed without it (deviceSettings), so it outlives both switches.
 func (h *Manager) iphone() iphoneSettings {
-	if h.extensions == nil || h.extensions.reg == nil {
-		return iphoneSettings{}
-	}
-	p := h.extensions.reg.Snapshot(iphoneExtensionID) // a copy, as machineExtension reads it
-	if p == nil || !p.Record.Enabled {
-		return iphoneSettings{}
-	}
-	s := iphoneSettings{On: true}
-	_ = json.Unmarshal(h.extensions.reg.Config(p), &s)
+	var s iphoneSettings
+	s.On = h.programModuleOn(iphoneExtensionID) && h.deviceSettings(iphoneExtensionID).read(&s)
 	return s
 }
 
@@ -120,15 +117,7 @@ func (h *Manager) keepIPhonePhones(p *extension.Extension, raw json.RawMessage) 
 			return raw, nil // not an object: the schema check refuses it as it is
 		}
 	}
-	stored := map[string]json.RawMessage{}
-	_ = json.Unmarshal(h.extensions.reg.Config(p), &stored)
-	for _, f := range iphoneOwnFields {
-		if v, ok := stored[f]; ok {
-			next[f] = v
-		} else {
-			delete(next, f)
-		}
-	}
+	h.deviceSettings(iphoneExtensionID).keep(p, next, iphoneOwnFields)
 	return json.Marshal(next)
 }
 
@@ -143,7 +132,8 @@ func withoutIPhonePhones(p *extension.Extension, form *extension.Schema) *extens
 	return &out
 }
 
-// iphoneOf is m's proto.Machine.IPhone: nil unless the extension is on and m is a system the bridge runs on; else the
+// iphoneOf is m's proto.Machine.IPhone: nil unless the extension and its module are on, m is a system the bridge runs on
+// and its node has the program (nodeAdvertisesBuiltin, as computerOf: a node too old to list its programs may); else the
 // last devices its node gave (every such computer's while it is on, so the iPhone's own app can find itself before
 // the computer is turned on), with Enabled when it is on for m and each device's Allowed when also that iPhone consented.
 func (h *Manager) iphoneOf(m *Machine) *proto.IPhone {
@@ -151,7 +141,7 @@ func (h *Manager) iphoneOf(m *Machine) *proto.IPhone {
 	m.mu.Lock()
 	system, last := m.info.OS, m.iphone
 	m.mu.Unlock()
-	if !s.On || !slices.Contains(iphoneSystems, system) {
+	if !s.On || !slices.Contains(iphoneSystems, system) || !h.nodeAdvertisesBuiltin(m, iphoneExtensionID) {
 		return nil
 	}
 	p := proto.IPhone{}
@@ -388,7 +378,7 @@ func (h *Manager) iphoneChanged(ctx context.Context) {
 
 // getIPhone: GET /api/v1/machines/{mid}/iphone, the iPhones this computer reaches now (its page asks when it opens).
 // Pass ?fresh=1 (or ?fresh=true) to wake parked or backed-off sessions; polled reads without fresh stay passive.
-// 404 while the extension is off or the bridge does not run there.
+// 404 while the extension or its module is off, or the bridge does not run there.
 func (h *Manager) getIPhone(w http.ResponseWriter, r *http.Request, m *Machine) {
 	var p *proto.IPhone
 	if requestIPhoneFresh(r) {
@@ -420,7 +410,7 @@ func (h *Manager) putIPhone(w http.ResponseWriter, r *http.Request, m *Machine) 
 		writeErr(w, http.StatusNotFound, i18n.Err("hub-iphone.err_off"))
 		return
 	}
-	if err := h.setExtensionMachine(r.Context(), iphoneExtensionID, m.cfg.ID, *in.Enabled); err != nil {
+	if err := h.deviceSettings(iphoneExtensionID).put(r.Context(), "machines", m.cfg.ID, *in.Enabled); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -552,8 +542,8 @@ type iphoneSeenMac struct {
 	Enabled bool   `json:"enabled"`
 }
 
-// iphoneList is GET /api/v1/iphone: whether the extension is on and every iPhone the Macs reach (each once, with the
-// Macs that reach it), for Settings › Devices & Persona Server › This iPhone.
+// iphoneList is GET /api/v1/iphone: whether phone control (the extension and its module) is on and every iPhone the
+// Macs reach (each once, with the Macs that reach it), for Settings › Devices & Persona Server › This iPhone.
 type iphoneList struct {
 	On      bool         `json:"on"`
 	Devices []iphoneSeen `json:"devices"`
@@ -630,12 +620,8 @@ func (h *Manager) getIPhoneList(w http.ResponseWriter, r *http.Request) {
 
 // iphoneOwn is field (self_apps, self_names) as stored, whether the extension is on or not.
 func (h *Manager) iphoneOwn(field string) []string {
-	p := h.extensions.reg.Snapshot(iphoneExtensionID)
-	if p == nil {
-		return nil
-	}
 	cfg := map[string][]string{}
-	_ = json.Unmarshal(h.extensions.reg.Config(p), &cfg)
+	h.deviceSettings(iphoneExtensionID).stored(&cfg)
 	return cfg[field]
 }
 
@@ -661,7 +647,7 @@ func (h *Manager) putIPhoneConsent(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, i18n.Err("hub-iphone.err_consent_device"))
 		return
 	}
-	if !h.iphone().On && in.Allowed { // taking it back always works: the consent must not wait for the extension
+	if !h.iphone().On && in.Allowed { // taking it back always works: it waits for neither the extension nor its module
 		writeErr(w, http.StatusNotFound, i18n.Err("hub-iphone.err_off"))
 		return
 	}
@@ -673,12 +659,12 @@ func (h *Manager) putIPhoneConsent(w http.ResponseWriter, r *http.Request) {
 		if v == "" || len(v) > 200 || slices.Contains(h.iphoneOwn(field), v) {
 			continue
 		}
-		if err := h.setExtensionList(r.Context(), iphoneExtensionID, field, v, true); err != nil {
+		if err := h.deviceSettings(iphoneExtensionID).put(r.Context(), field, v, true); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
-	if err := h.setExtensionList(r.Context(), iphoneExtensionID, "phones", in.Device, in.Allowed); err != nil {
+	if err := h.deviceSettings(iphoneExtensionID).put(r.Context(), iphonePhonesField, in.Device, in.Allowed); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -733,6 +719,9 @@ func (h *Manager) callIPhoneToolFrom(ctx context.Context, callerMachine, session
 		if err := json.Unmarshal(args, &a); err != nil {
 			return proto.TextResult("bad arguments: "+err.Error(), true)
 		}
+	}
+	if !h.programModuleOn(iphoneExtensionID) { // a turn that still has the tools: no guided setup turns this on
+		return proto.TextResult(iphoneModuleOff+" (nothing was sent to the iPhone)", true)
 	}
 	session := "persona-" + convID(sessionID)
 	if name == "iphone_status" {
@@ -1010,8 +999,11 @@ const (
 	iphoneTimeoutSlack   = 5 * time.Second
 )
 
-// iphoneNotSent is a call that never left the manager: the extension off, the computer not on or offline, the iPhone
-// not allowed there, the node too old. Safe to try again once that changed.
+// iphoneModuleOff is what a tool says while the module that owns the program is switched off or not in this build.
+const iphoneModuleOff = "phone control is switched off on the user's Persona server: only the user can switch it on, in the server's module settings"
+
+// iphoneNotSent is a call that never left the manager: the extension or its module off, the computer not on or offline,
+// the iPhone not allowed there, the node too old. Safe to try again once that changed.
 func iphoneNotSent(code, format string, args ...any) error {
 	return &rpc.Error{Code: code, Message: fmt.Sprintf(format, args...), Data: iphoneSentData(proto.IPhoneNotSent)}
 }
@@ -1030,6 +1022,8 @@ func (h *Manager) iphoneCall(ctx context.Context, m *Machine, call proto.IPhoneC
 	var res proto.IPhoneResult
 	p := h.iphoneOf(m)
 	switch {
+	case !h.programModuleOn(iphoneExtensionID):
+		return res, iphoneNotSent("module_off", iphoneModuleOff)
 	case p == nil:
 		return res, iphoneNotSent("iphone_off", "the phone control extension is off, or %s cannot reach iPhones", m.cfg.ID)
 	case !p.Enabled:
@@ -1108,6 +1102,12 @@ var iphoneSetupCodes = map[string]bool{
 
 // iphoneSetupUnfinished says whether a device's state is one the guided setup finishes (iphone_status).
 func iphoneSetupUnfinished(d iphoneSeen) bool { return !d.Allowed || iphoneSetupCodes[d.Code] }
+
+// iphoneNeedsSetup says whether the guided setup is what is missing: no iPhone is allowed, and the module is on (with
+// it off the setup cannot finish).
+func (h *Manager) iphoneNeedsSetup() bool {
+	return h.programModuleOn(iphoneExtensionID) && !h.iphoneSomeAllowed()
+}
 
 // iphoneSomeAllowed says whether some iPhone is allowed now: the assistant can operate it.
 func (h *Manager) iphoneSomeAllowed() bool {

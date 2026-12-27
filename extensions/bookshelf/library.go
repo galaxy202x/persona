@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/user"
@@ -165,14 +166,16 @@ func (l *Library) meta(e Entry) (string, string) {
 	title, author := fileTitle(e), ""
 	switch e.Format {
 	case "epub":
-		if f, err := os.Open(e.Path); err == nil {
-			if t, a, err := EpubMeta(f, e.Size); err == nil {
-				if t != "" {
-					title = t
+		if e.Size <= maxBookBytes {
+			if f, err := os.Open(e.Path); err == nil {
+				if t, a, err := EpubMeta(f, e.Size); err == nil {
+					if t != "" {
+						title = t
+					}
+					author = a
 				}
-				author = a
+				f.Close()
 			}
-			f.Close()
 		}
 	case "txt":
 		if f, err := os.Open(e.Path); err == nil {
@@ -226,7 +229,10 @@ func (l *Library) Open(e Entry) (*Book, error) {
 		b, err = ParseEPUB(f, e.Size)
 	case "txt":
 		var raw []byte
-		raw, err = os.ReadFile(e.Path)
+		raw, err = io.ReadAll(io.LimitReader(f, maxBookBytes+1))
+		if err == nil && int64(len(raw)) > maxBookBytes {
+			err = fmt.Errorf("file too large (%d MB); books up to %d MB open", len(raw)>>20, maxBookBytes>>20)
+		}
 		if err == nil {
 			b, err = ParseTXT(e.Path, raw)
 		}

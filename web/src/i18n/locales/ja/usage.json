@@ -1,6 +1,8 @@
 {
   "remaining_quota": "残りの利用枠",
   "title": "サブスクリプションの利用上限",
+  "compact_title": "利用上限",
+  "account_details": "アカウントの詳細",
   "settings_hint": "サイドバーのカードが隠れていても、すべてのアカウントと利用枠を確認できます。",
   "view_all": "利用状況を見る",
   "edit_alias": "「{name}」の別名を編集",
@@ -44,6 +46,7 @@
   "unconnected_toggle_show": "未連携の {count} 件のプロバイダーを表示",
   "unconnected_toggle_hide": "未連携の {count} 件のプロバイダーを非表示",
   "connect_action": "アシスタントで設定",
+  "connect_action_short": "設定",
   "connect_hint_claude": "Claude Code の利用量はまだ読み取れていません。アシスタントに設定を頼めます",
   "connect_hint_pending": "{name} の利用量はまだ読み取れていません。アシスタントに原因を確認してもらえます",
   "connect_hint_other": "このプロバイダーの利用量は Persona だけでは読み取れません。中継サービスが利用量を提供していれば、アシスタントに接続を頼めます",

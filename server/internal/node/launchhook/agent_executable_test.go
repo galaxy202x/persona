@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // countingLookup is a login-shell lookup that settles every lookup with answer() and counts its calls.
@@ -254,4 +256,60 @@ func TestThePOSIXAgentPathScriptRuns(t *testing.T) {
 	if path, settled := ParseAgentPath(run("exit 0\n" + missing)); path != "" || settled {
 		t.Errorf("stopped first: %q settled=%v, want unsettled", path, settled)
 	}
+}
+
+func TestExecutableBookBackwardClockZeroValueNilAndCommandPrefix(t *testing.T) {
+	// Backward clock jump must expire a cached miss instead of pinning it until clock catches up.
+	b := NewExecutableBook(10*time.Minute, time.Minute, time.Second)
+	lookup, calls := countingLookup(func() string { return "" })
+	t0 := time.Unix(1_700_000_000, 0)
+	listed := ListedAs(1, 0)
+	if got := b.Find("codex", listed, t0, lookup); got != "" || calls.Load() != 1 {
+		t.Fatalf("initial Find = (%q, calls=%d), want (\"\", 1)", got, calls.Load())
+	}
+	if got := b.Find("codex", listed, t0.Add(-time.Second), lookup); got != "" || calls.Load() != 2 {
+		t.Fatalf("backward clock Find = (%q, calls=%d), want re-lookup (calls=2)", got, calls.Load())
+	}
+
+	// Zero-value ExecutableBook must work without panicking on nil entries map.
+	var zero ExecutableBook
+	if got := zero.Find("codex", listed, t0, lookup); got != "" || calls.Load() != 3 {
+		t.Fatalf("zero-value Find = (%q, calls=%d), want (\"\", 3)", got, calls.Load())
+	}
+	// Nil lookup must return "" without panicking.
+	if got := zero.Find("codex", listed, t0.Add(time.Second), nil); got != "" {
+		t.Fatalf("nil lookup Find = %q, want empty", got)
+	}
+	// Nil receiver must not panic.
+	var nilBook *ExecutableBook
+	if got := nilBook.Find("codex", listed, t0, lookup); got != "" {
+		t.Fatalf("nil receiver Find = %q, want empty", got)
+	}
+	nilBook.Forget("codex")
+
+	// CommandPrefix with nil quoter must return "" without panicking even when hook is configured.
+	t.Setenv(EnvVar, "/usr/local/bin/hook")
+	if got := CommandPrefix(nil); got != "" {
+		t.Fatalf("CommandPrefix(nil) = %q, want empty", got)
+	}
+}
+
+func TestRapidExecutableBookMissWindow(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ttl := time.Duration(rapid.IntRange(1, 60_000).Draw(rt, "ttlMS")) * time.Millisecond
+		delta := time.Duration(rapid.IntRange(-30_000, 90_000).Draw(rt, "deltaMS")) * time.Millisecond
+		b := NewExecutableBook(ttl, ttl, time.Second)
+		lookup, calls := countingLookup(func() string { return "" })
+		base := time.Unix(1_700_000_000, 0)
+		listed := ListedAs(1, 0)
+		b.Find("codex", listed, base, lookup)
+		b.Find("codex", listed, base.Add(delta), lookup)
+		wantCalls := int32(2)
+		if delta >= 0 && delta < ttl {
+			wantCalls = 1
+		}
+		if got := calls.Load(); got != wantCalls {
+			rt.Fatalf("Find(delta=%s, ttl=%s) calls=%d, want %d", delta, ttl, got, wantCalls)
+		}
+	})
 }

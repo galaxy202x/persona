@@ -1302,6 +1302,9 @@ internal class SpatialParityCoordinator(
                     machineLoads = mergedLoads,
                     machineMetrics = mergedMetrics,
                     loading = false,
+                    overviewData = if (todos != null && inboxItems != null && usage != null) {
+                        OverviewData.Current
+                    } else OverviewData.Incomplete,
                 ),
                 todosWorkbench = if (nextHistoryTodos !== current.todosWorkbench.historyTodos) {
                     current.todosWorkbench.copy(historyTodos = nextHistoryTodos)
@@ -1654,7 +1657,7 @@ internal class SpatialParityCoordinator(
     }
 
     /** Starts a fresh Assistant conversation via the Hub (or DemoHub) and switches straight into it. */
-    fun createNewAssistantChat() {
+    fun createNewAssistantChat(expectedHubGen: Long? = null) {
         val hubGen: Long
         val inbox: InboxAssistantTransport?
         val demo: DemoHub?
@@ -1663,6 +1666,7 @@ internal class SpatialParityCoordinator(
         synchronized(hubStorageLock) {
             if (state.value.creatingAssistantChat) return
             hubGen = currentGenLocked()
+            if (expectedHubGen != null && hubGen != expectedHubGen) return
             inbox = activeInboxTransportLocked()
             demo = activeDemoHubLocked()
             chatTransport = activeChatTransportLocked()
@@ -1807,7 +1811,7 @@ internal class SpatialParityCoordinator(
     }
 
     /** Loads recent messages and checked mail reply metadata for an expanded Inbox item, fenced by per-item sequence. */
-    fun loadInboxThread(itemId: String, feedId: String? = null) {
+    fun loadInboxThread(itemId: String, feedId: String? = null, expectedHubGen: Long? = null) {
         if (itemId.isBlank()) return
         val hubGen: Long
         val transport: InboxAssistantTransport?
@@ -1817,6 +1821,7 @@ internal class SpatialParityCoordinator(
         val seq: Long
         synchronized(hubStorageLock) {
             hubGen = currentGenLocked()
+            if (expectedHubGen != null && hubGen != expectedHubGen) return
             transport = activeInboxTransportLocked()
             isDemo = activeDemoHubLocked() != null && activeLiveConnectionLocked() == null
             activeScope = activeScopeLocked() ?: defaultScope

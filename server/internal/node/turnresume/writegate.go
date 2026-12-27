@@ -2,6 +2,7 @@ package turnresume
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"time"
 
@@ -27,9 +28,15 @@ type WriteGateDeps interface {
 func BeforeWrite(ctx context.Context, d WriteGateDeps, id string, req *Request) func() error {
 	var attempted atomic.Bool
 	return func() error {
+		if d == nil {
+			return errors.New("turn resume write gate dependencies unavailable")
+		}
 		changed := func(reason string) error { return d.Refusal(assistantwire.CodeAnswerAgainChanged, reason) }
 		if !attempted.CompareAndSwap(false, true) {
 			return changed("this continuation was already attempted")
+		}
+		if req == nil || req.OwnerID() == "" || req.ClaimToken() == "" {
+			return changed("incomplete automatic resume fence")
 		}
 		if cause := d.StopCause(id); cause == proto.StopUser || cause == proto.StopExit {
 			return changed("the owner stopped the turn")
@@ -38,7 +45,11 @@ func BeforeWrite(ctx context.Context, d WriteGateDeps, id string, req *Request) 
 		if peer == nil {
 			return changed("the manager fence is unavailable")
 		}
-		checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		parent := ctx
+		if parent == nil {
+			parent = context.Background()
+		}
+		checkCtx, cancel := context.WithTimeout(parent, 5*time.Second)
 		defer cancel()
 		var out struct {
 			Allowed bool `json:"allowed"`

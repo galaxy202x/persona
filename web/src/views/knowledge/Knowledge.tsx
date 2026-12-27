@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from "react";
 import { kindOf, type KBEntry, type KBKind } from "../../lib/kb";
 import { navigate } from "../../lib/router";
 import { ONE_PANE, useMedia } from "../../lib/viewport";
+import { useProjectWorkspace } from "../../lib/project-workspace";
 import { cx } from "../../ui/atoms";
 import { remember, searches } from "./cache";
 import { EmptyDetail, EntryDetail } from "./KBDetail";
@@ -15,6 +16,8 @@ import { ListPane } from "./KBList";
 import { KnowledgeMap } from "./KnowledgeMap";
 
 export function Knowledge({ kind, id, onToggleSidebar }: { kind?: string; id?: string; onToggleSidebar: () => void }) {
+  const pilot = useProjectWorkspace();
+  const [collapsed, setCollapsed] = useState(false);
   const detailOpen = Boolean(kind && id);
   // The list keeps its kind while an entry of another kind is open (a related person from a project).
   const [listKind, setListKind] = useState(() => kindOf(kind));
@@ -54,8 +57,10 @@ export function Knowledge({ kind, id, onToggleSidebar }: { kind?: string; id?: s
   const shown = detailOpen ? { kind: kind!, id: id! } : split ? fallback : undefined;
   const shownKey = shown ? `${shown.kind}/${shown.id}` : "";
 
+  const canCollapse = pilot && shown?.kind === "projects";
   return (
     <div className="@container flex h-full min-w-0">
+      <div className={cx("contents", canCollapse && collapsed && "@3xl:hidden")}>
       <ListPane
         kind={listKind}
         selected={detailOpen ? { kind: kind!, id: id! } : undefined}
@@ -65,10 +70,13 @@ export function Knowledge({ kind, id, onToggleSidebar }: { kind?: string; id?: s
         onOpen={open}
         onFirst={setFirst}
       />
+      </div>
       <section className={cx("min-h-0 min-w-0 flex-1 flex-col", detailOpen ? "flex" : "hidden @3xl:flex")}>
         {shown ? (
           <EntryDetail
             key={shownKey}
+            listCollapsed={collapsed}
+            onToggleList={canCollapse ? () => setCollapsed((value) => !value) : undefined}
             kind={shown.kind}
             id={shown.id}
             query={detailOpen && from?.key === shownKey ? from.q : undefined}

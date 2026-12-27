@@ -125,7 +125,7 @@ func Traverse(
 		frontier = append(frontier, ref)
 	}
 	sort.Strings(frontier)
-	consideredSecond := map[kbwire.RelationKey]bool{}
+	omittedSecond := map[kbwire.RelationKey]bool{}
 	for _, node := range frontier {
 		atNode := 0
 		for _, edge := range adjacency[node] {
@@ -133,17 +133,18 @@ func Traverse(
 				continue
 			}
 			key := edge.Key()
-			if selected[key] || consideredSecond[key] {
+			if selected[key] {
 				continue
 			}
-			consideredSecond[key] = true
 			if atNode >= o.PerNode || !add(edge, true) {
-				result.More++
+				omittedSecond[key] = true
 				continue
 			}
+			delete(omittedSecond, key)
 			atNode++
 		}
 	}
+	result.More += len(omittedSecond)
 	finishNodes(&result)
 	return result
 }

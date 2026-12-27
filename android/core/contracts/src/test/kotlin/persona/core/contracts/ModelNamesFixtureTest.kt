@@ -47,6 +47,18 @@ class ModelNamesFixtureTest {
         }
     }
 
+    @Test fun everyFixtureCompactCaseMatchesExactly() {
+        val root = Json.parseToJsonElement(fixtureFile.readText()).jsonObject
+        val compactCases = root.getValue("compact").jsonArray
+        assertTrue("expected non-empty compact fixture list", compactCases.isNotEmpty())
+        for (entry in compactCases) {
+            val arr = entry.jsonArray
+            val input = arr[0].jsonPrimitive.content
+            val expected = arr[1].jsonPrimitive.content
+            assertEquals("compactDisplay($input)", expected, ModelNames.compactDisplay(input))
+        }
+    }
+
     @Test fun cleansMarkdownAnsiQuotesAndClaudeCodeSavedDefaultSuffix() {
         assertEquals("Opus 5.5", ModelNames.clean("`Opus 5.5` and saved as your default for new sessions"))
         assertEquals("seed Lite", ModelNames.clean("\u001B[1m\"**seed Lite**\"\u001B[0m"))

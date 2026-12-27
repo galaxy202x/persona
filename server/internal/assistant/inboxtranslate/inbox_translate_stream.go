@@ -232,12 +232,16 @@ func (c *Component) startTranslation(w http.ResponseWriter, r *http.Request, in 
 		apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish("inbox-errors.translation_target", i18n.Args{"target": strconv.Quote(in.Target)}))
 		return
 	}
-	fingerprint, err := c.Fingerprint(r.Context())
+	fingerprint, err := c.fingerprint(r.Context())
 	if err != nil {
 		c.writeTranslateError(w, "message", err)
 		return
 	}
 	reply := segmentReply(in.Text, in.Target)
+	if c.off(r.Context()) && !c.segmentsKept(reply.blocks, fingerprint, in.Target) {
+		c.writeTranslateError(w, "message", models.ErrPurposeDisabled)
+		return
+	}
 	// The translation outlives this request (the client polls for it) but not the manager.
 	words := i18n.From(r.Context()).Or(c.host.Lang(r.Context()))
 	ctx, cancel := context.WithTimeout(i18n.With(c.host.RunCtx(), words), replyTranslationTime)
@@ -348,6 +352,16 @@ func (c *Component) cachedSegments(j *replyTranslation, blocks []segBlock, finge
 		todo = append(todo, b)
 	}
 	return todo
+}
+
+// segmentsKept says whether every block was translated before.
+func (c *Component) segmentsKept(blocks []segBlock, fingerprint, target string) bool {
+	for _, b := range blocks {
+		if _, ok := c.translations.get(segmentKey(fingerprint, target, b)); !ok {
+			return false
+		}
+	}
+	return true
 }
 
 // segEnd is a block's end with its finished translation.
@@ -660,6 +674,8 @@ func translateFailureOf(err error) translateFailure {
 	switch {
 	case errors.As(err, &failure):
 		return translateFailure{status: failure.HTTPStatus(), code: failure.Code(), words: failure}
+	case models.IsPurposeDisabled(err):
+		return translateFailure{status: http.StatusConflict, code: CodeModelSwitchedOff, words: i18n.ErrEnglish("inbox-errors.translation_off")}
 	case errors.Is(err, ai.ErrRefused):
 		return translateFailure{status: http.StatusUnprocessableEntity, code: assistantwire.CodeModelRefused, words: i18n.ErrEnglish("inbox-errors.translation_refused")}
 	case errors.As(err, &quota):

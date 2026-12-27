@@ -156,6 +156,7 @@ type busState struct {
 	handover       bus.HandoverHold
 	childProbation hubedge.ChildProbationTracker
 	moduleHold     taskcaps.ModuleHold
+	features       taskcaps.FeatureNotifier // tells the apps of features other than their hello's (hello.go)
 }
 
 // busConn is one service connection.
@@ -1001,7 +1002,9 @@ func (h *Hub) busEnded(c *busConn) {
 	if current {
 		delete(h.bus.current, c.ident.ID)
 		if c.ident.Role == bus.RoleManager && !c.tokenRevoked.Load() {
-			h.bus.moduleHold.Hold(c.ident.ID, c.presence.Features)
+			if kept := h.bus.moduleHold.Hold(c.ident.ID, c.presence.Features); kept > 0 {
+				time.AfterFunc(kept, h.featuresChanged) // the hello leaves them out from then on
+			}
 		}
 	}
 	if h.bus.probation[c.ident.ID] == c {

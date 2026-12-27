@@ -48,6 +48,9 @@ func (c *CandidateCache) Put(path string, st os.FileInfo, id, title, cwd string,
 		return
 	}
 	c.mu.Lock()
+	if c.byPath == nil {
+		c.byPath = map[string]candidateCacheEntry{}
+	}
 	c.byPath[path] = candidateCacheEntry{
 		size:     st.Size(),
 		mtime:    st.ModTime(),

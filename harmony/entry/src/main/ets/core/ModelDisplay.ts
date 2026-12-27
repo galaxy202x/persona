@@ -16,6 +16,8 @@ export function modelContextSize(raw: string): string {
   return match && match.index > 0 ? (match[1] || match[2]).toUpperCase() : '';
 }
 
+const snapshotDateSuffix = /-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/;
+
 function core(value: string): string {
   if (!value || (value.startsWith('<') && value.endsWith('>'))) return '';
   let name = value.replace(windowSuffix, '').trim().replace(/\/+$/, '');
@@ -23,7 +25,7 @@ function core(value: string): string {
   const vertex = name.lastIndexOf('@');
   if (vertex > 0) name = name.slice(0, vertex);
   name = name.replace(/-v\d+:\d+$/i, '');
-  return name.replace(/-\d{8}(?:-\d{1,2})?$/, '') || name;
+  return name.replace(snapshotDateSuffix, (m: string, offset: number) => (offset > 0 ? '' : m)) || name;
 }
 
 function upperFirst(value: string): string {
@@ -63,6 +65,75 @@ function friendly(name: string): string {
 
 export function modelDisplayName(id: string): string {
   return friendly(core(cleanModelRef(id)));
+}
+
+const geminiTiers: string[] = ['flash', 'pro', 'ultra', 'nano', 'lite', 'thinking', 'exp', 'preview', 'experimental'];
+const compactQualifier = /^(.*?)\s*[(（\[]([^()（）\[\]]*)[)）\]]\s*$/;
+const compactSize = /^(\d+(?:\.\d+)?)\s*([km])(?:\s*(?:context|ctx|tokens?|上下文|コンテキスト))?$/i;
+
+function isVerToken(value: string): boolean {
+  return /^\d[\d.]*$/.test(value);
+}
+
+function isAlphaWord(value: string): boolean {
+  return /^[a-z]+$/i.test(value);
+}
+
+function compactCore(words: string[]): string {
+  if (!words.length) return '';
+  if (words.length === 1) {
+    return words[0].toLowerCase().startsWith('minimax-') && words[0].length > 8 ? words[0].slice(8) : words[0];
+  }
+  const first = words[0].toLowerCase();
+  const rest = words.slice(1);
+  if (first === 'claude' && tiers.includes(rest[0].toLowerCase())) return rest.join(' ');
+  if (first === 'gemini') {
+    if (rest.length >= 2 && rest[0].toLowerCase() === 'pro' && rest[1].toLowerCase() === 'orchestrator') return rest.slice(1).join(' ');
+    if (rest[0].toLowerCase() === 'orchestrator') return rest.join(' ');
+    if (rest.length >= 2 && isVerToken(rest[0])) {
+      if (rest.length === 2 && isAlphaWord(rest[1]) && !geminiTiers.includes(rest[1].toLowerCase())) return rest[1];
+      return rest.join(' ');
+    }
+  }
+  if (first === 'doubao' && rest[0].toLowerCase() === 'seed') {
+    return (rest.length >= 3 && rest[rest.length - 1].toLowerCase() === 'thinking' ? rest.slice(0, -1) : rest).join(' ');
+  }
+  if (first === 'deepseek') return 'DS ' + rest.join(' ');
+  if (first === 'kimi') {
+    return (rest.length >= 2 && rest[rest.length - 1].toLowerCase() === 'thinking' ? rest.slice(0, -1) : rest).join(' ');
+  }
+  if (first === 'minimax') {
+    return (rest.length >= 2 && rest[rest.length - 1].toLowerCase() === 'highspeed' ? rest.slice(0, -1) : rest).join(' ');
+  }
+  if (first === 'qwen' && rest.length >= 2 && rest.some(isAlphaWord)) return rest.join(' ');
+  if (first.startsWith('gpt-') && words[0].length > 4 && rest.some(isAlphaWord)) {
+    return words[0].slice(4) + ' ' + rest.join(' ');
+  }
+  return words.join(' ');
+}
+
+/** Deterministic, display-only shortened model name for narrow mobile pills when the full name overflows. */
+export function modelCompactDisplayName(id: string): string {
+  const cleaned = cleanModelRef(id);
+  if (!cleaned || (cleaned.startsWith('<') && cleaned.endsWith('>'))) return '';
+  let size = modelContextSize(cleaned);
+  const base = cleaned.replace(windowSuffix, '').trim();
+  let name = /\s/.test(base)
+    ? base.split(/\s+/).map((w: string) => /^[a-z0-9.]+$/.test(w) ? word(w) : w).join(' ')
+    : modelDisplayName(base);
+  if (!name) return '';
+  const q = compactQualifier.exec(name);
+  if (q && q[1].trim()) {
+    const qSize = compactSize.exec(q[2].trim());
+    if (!size && qSize) size = qSize[1] + qSize[2].toUpperCase();
+    name = q[1].trim();
+  }
+  const words = name.split(/\s+/).filter((p: string) => !!p);
+  if (!size && words.length > 1 && /^\d+(?:\.\d+)?[km]$/i.test(words[words.length - 1])) {
+    size = words.pop()!.toUpperCase();
+  }
+  const short = compactCore(words);
+  return size && short ? short + ' ' + size : short;
 }
 
 function tierOrRoute(short: string, long: string): boolean {

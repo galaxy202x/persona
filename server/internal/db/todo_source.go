@@ -36,7 +36,7 @@ type TodoSource struct {
 
 // ListTodoSources returns the sources of all todos that have one, by todo id.
 func (d *DB) ListTodoSources(ctx context.Context) (map[string]TodoSource, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id, source FROM todos WHERE source IS NOT NULL`)
+	rows, err := d.pool.Query(ctx, `SELECT id, source FROM `+todosTable+` WHERE source IS NOT NULL AND ($1::text[] IS NULL OR id=ANY($1))`, selectedTodos(ctx).ids)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +64,7 @@ func (d *DB) SetTodoSource(ctx context.Context, todoID string, src TodoSource) e
 	if err != nil {
 		return err
 	}
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET source = $2 WHERE id = $1`, todoID, raw)
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET source = $2 WHERE id = $1`, todoID, raw)
 	if err != nil {
 		return err
 	}
@@ -77,7 +77,7 @@ func (d *DB) SetTodoSource(ctx context.Context, todoID string, src TodoSource) e
 // StopTodoSourceReport records the owner's "don't report back" on todo todoID; changed is false when it has no source or
 // already had that. ErrTodoNotFound when the todo is gone.
 func (d *DB) StopTodoSourceReport(ctx context.Context, todoID string, at time.Time) (changed bool, err error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET source = source || '{"no_report": true}'::jsonb, updated_at = $2
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET source = source || '{"no_report": true}'::jsonb, updated_at = $2
 		WHERE id = $1 AND source IS NOT NULL AND NOT COALESCE((source ->> 'no_report')::boolean, false)`, todoID, at)
 	if err != nil {
 		return false, err
@@ -86,7 +86,7 @@ func (d *DB) StopTodoSourceReport(ctx context.Context, todoID string, at time.Ti
 		return true, nil
 	}
 	var exists bool
-	if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos WHERE id = $1)`, todoID).Scan(&exists); err != nil {
+	if err := d.pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+todosTable+` WHERE id = $1)`, todoID).Scan(&exists); err != nil {
 		return false, err
 	}
 	if !exists {
@@ -98,7 +98,7 @@ func (d *DB) StopTodoSourceReport(ctx context.Context, todoID string, at time.Ti
 // PlanTodoSourceReport records what will be told for todo todoID and when: false for a todo with no source, one the owner
 // stopped, one already told, and one already planned (the caller that wins is the one that shows the topic the plan).
 func (d *DB) PlanTodoSourceReport(ctx context.Context, todoID, text string, due time.Time, fullReply bool, doneAt *time.Time) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET source = source || jsonb_build_object('report_text', $2::text, 'report_due_at', $3::text, 'report_full_reply', $4::boolean)
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET source = source || jsonb_build_object('report_text', $2::text, 'report_due_at', $3::text, 'report_full_reply', $4::boolean)
 		WHERE id = $1 AND source IS NOT NULL AND done_at IS NOT DISTINCT FROM $5::timestamptz
 		  AND NOT COALESCE((source ->> 'no_report')::boolean, false) AND COALESCE(source ->> 'reported_at', '') = ''
 		  AND COALESCE(source ->> 'report_due_at', '') = ''`,
@@ -115,7 +115,7 @@ func (d *DB) PlanTodoSourceReport(ctx context.Context, todoID, text string, due 
 // not planned, one whose planned time (in the store) is after now, and one that has used its maxAttempts. The claim is the
 // guard against telling twice and too early, so it is made before the report is sent; now is also when the claim is written.
 func (d *DB) ClaimTodoSourceReport(ctx context.Context, todoID string, now time.Time, maxAttempts int) (attempts int, text string, fullReply, ok bool, err error) {
-	err = d.pool.QueryRow(ctx, `UPDATE todos SET source = source || jsonb_build_object('reported_at', $2::text,
+	err = d.pool.QueryRow(ctx, `UPDATE `+todosTable+` SET source = source || jsonb_build_object('reported_at', $2::text,
 			'attempts', COALESCE((source ->> 'attempts')::int, 0) + 1)
 		WHERE id = $1 AND source IS NOT NULL
 		  AND NOT COALESCE((source ->> 'no_report')::boolean, false) AND COALESCE(source ->> 'reported_at', '') = ''
@@ -132,7 +132,7 @@ func (d *DB) ClaimTodoSourceReport(ctx context.Context, todoID string, now time.
 // ClearTodoSourcePlan drops the plan of todo todoID (its text and time) when it has not been told yet: it was reopened, so what
 // was planned may no longer be what it came to. changed is false when there was no plan, or it was told already.
 func (d *DB) ClearTodoSourcePlan(ctx context.Context, todoID string) (changed bool, err error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET source = source - 'report_text' - 'report_due_at' - 'report_full_reply'
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET source = source - 'report_text' - 'report_due_at' - 'report_full_reply'
 		WHERE id = $1 AND source IS NOT NULL AND COALESCE(source ->> 'reported_at', '') = ''
 		  AND COALESCE(source ->> 'report_due_at', '') <> ''`, todoID)
 	return tag.RowsAffected() > 0, err
@@ -140,6 +140,6 @@ func (d *DB) ClearTodoSourcePlan(ctx context.Context, todoID string) (changed bo
 
 // ReleaseTodoSourceReport takes a claim back, for a report the hub refused outright (nothing was sent).
 func (d *DB) ReleaseTodoSourceReport(ctx context.Context, todoID string) error {
-	_, err := d.pool.Exec(ctx, `UPDATE todos SET source = source - 'reported_at' WHERE id = $1 AND source IS NOT NULL`, todoID)
+	_, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET source = source - 'reported_at' WHERE id = $1 AND source IS NOT NULL`, todoID)
 	return err
 }

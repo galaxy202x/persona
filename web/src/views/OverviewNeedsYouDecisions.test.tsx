@@ -341,6 +341,23 @@ describe("OverviewNeedsYouDecisions", () => {
     toastSpy.mockRestore();
   });
 
+  it("shows the source report time separately from the ask round and keeps unknown checks out of quick picks", () => {
+    const checkedAt = "2026-12-04T11:00:00Z";
+    const todo: Todo = {
+      id: "todo_ask_checked", title: "Send the draft?", created_at: at, updated_at: at,
+      ask: { outcome: "decide", asked_at: at, verdict: "Send the draft?", options: [{ label: "Send now", leads_to: "" }] },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      freshness: "current", freshness_reason: "source_valid", freshness_checked_at: checkedAt,
+    };
+    act(() => root.render(<OverviewNeedsYouDecisions todos={[todo]} />));
+    expect(host.querySelector("[data-overview-decision-age]")?.getAttribute("title")).toBe(at);
+    expect(host.querySelector("[data-overview-decision-check]")?.textContent).toContain(t("assistant-decisionrow.still_needed"));
+    expect(host.querySelector("[data-overview-decision-check] time")?.getAttribute("datetime")).toBe(checkedAt);
+    act(() => root.render(<DecisionRevalidationGroup todos={[{ ...todo, freshness: "recheck", freshness_reason: "source_unknown" }]} />));
+    expect(host.querySelector("[data-overview-decision-check]")?.textContent).toContain(t("assistant-decisionrow.could_not_verify"));
+    expect(host.textContent).not.toContain("Send now");
+  });
+
   it("renders the revalidation group collapsed with a separate count and keeps each row link reachable", async () => {
     const stale: Todo = {
       id: "todo_recheck_one",
@@ -349,7 +366,7 @@ describe("OverviewNeedsYouDecisions", () => {
       updated_at: at,
       lifecycle_state: "expired",
       supervision: { supervisor: "dir-ops", state: "needs_user" },
-      ask: { outcome: "decide", asked_at: at, verdict: "Delete logs?" },
+      ask: { outcome: "decide", asked_at: at, verdict: "Delete logs?", options: [{ label: "Delete now", leads_to: "" }] },
       view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
     };
     act(() => root.render(<DecisionRevalidationGroup todos={[stale]} />));
@@ -367,6 +384,8 @@ describe("OverviewNeedsYouDecisions", () => {
 
     await act(async () => toggle.click());
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(row.textContent).not.toContain("Delete now");
+    expect(row.textContent).toContain(t("approval-impact.review"));
   });
 
   it("renders nothing for an empty revalidation group", () => {

@@ -99,8 +99,23 @@ func combine(id string, prior record, fresh sections) string {
 			fresh.Open = prior.Open
 		}
 	}
-	data := fresh.encode(maxBlock)
-	if len(data) == 0 || prior.Revision == math.MaxInt64 {
+	if prior.Revision == math.MaxInt64 {
+		return ""
+	}
+	header, err := json.Marshal(struct {
+		Version  int    `json:"version"`
+		Session  string `json:"session"`
+		Revision int64  `json:"revision,omitempty"`
+	}{Version: 1, Session: id, Revision: prior.Revision + 1})
+	if err != nil {
+		return ""
+	}
+	budget := assistantwire.DiscussionProfile().Budget()
+	// Account for the record envelope so a long or escaped session ID shrinks sections
+	// instead of overflowing budget after encode returns.
+	limit := min(maxBlock, budget-(len(header)-1)+len(prefix)+len(suffix))
+	data := fresh.encode(limit, true)
+	if len(data) == 0 {
 		return ""
 	}
 	revision := prior.Revision
@@ -108,7 +123,7 @@ func combine(id string, prior record, fresh sections) string {
 		revision++
 	}
 	encoded, err := json.Marshal(record{Version: 1, Session: id, Revision: revision, sections: fresh})
-	if err != nil || len(encoded) > assistantwire.DiscussionProfile().Budget() {
+	if err != nil || len(encoded) > budget {
 		return ""
 	}
 	return string(encoded)

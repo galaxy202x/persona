@@ -32,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices/maintenance"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
@@ -280,6 +281,7 @@ type Devices struct {
 	// with singleflight coalescing (usage_task_cache.go). Checked only after
 	// usageTaskOutcomesEnabled succeeds.
 	usageTaskCache usageTaskCache
+	tidy           maintenance.Gate
 
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)

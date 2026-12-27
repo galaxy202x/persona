@@ -70,8 +70,8 @@ func (h quietServiceHost) Session(ctx context.Context, machine, targetID string)
 	return h.s.session(ctx, machine, targetID)
 }
 func (h quietServiceHost) IsArchived(ctx context.Context, targetID string) (bool, error) {
-	archives, err := h.s.archiveSnapshot(ctx)
-	return archives[targetID] != nil, err
+	archives, err := h.s.archive().Snapshot(ctx)
+	return archives.Has(targetID), err
 }
 func (h quietServiceHost) IsDeleted(ctx context.Context, machine, targetID string) (bool, error) {
 	_, deleted, err := h.s.deletedConversation(ctx, machine, targetID)
@@ -142,7 +142,7 @@ func (s *Service) resumeUpdates(ctx context.Context, id string) (int, error) {
 // deliverKeptRelays moves a snapshot as one owner-requested notice, preserving the kept provenance block.
 func (s *Service) deliverKeptRelays(ctx context.Context, id string) (int, error) {
 	machine, c, ok := s.findQuietTargetSession(ctx, id, s.settings(ctx).mainRouteMachine())
-	if !ok || machine == "" || !c.Assistant || c.PaneID != "" || c.IsDeleted() || c.Archived || s.isArchived(id) {
+	if !ok || machine == "" || !c.Assistant || c.PaneID != "" || c.IsDeleted() || c.Archived || s.archive().Has(id) {
 		return 0, &rpc.Error{Code: "not_found", Message: "conversation not found"}
 	}
 	if _, guest, err := s.guestOf(ctx, machine, id); err != nil || guest {

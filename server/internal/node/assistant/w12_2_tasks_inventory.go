@@ -285,51 +285,51 @@ func CommitTaskSync(d TaskInventoryDeps, revision uint64, tasks []string, err er
 	}
 }
 
-// RecordBackgroundTasks preserves the difference between an explicit empty
-// runtime event and an absent, null or malformed list. Unknown evidence keeps
-// existing task descriptions, so it cannot erase visible active work.
-func RecordBackgroundTasks(d TaskInventoryDeps, raw json.RawMessage) ([]string, error) {
-	tasks, _, err := RecordBackgroundTasksChanged(d, raw)
-	return tasks, err
-}
-
 // RecordBackgroundTasksChanged applies a snapshot and reports whether the
-// task descriptions changed.
-func RecordBackgroundTasksChanged(d TaskInventoryDeps, raw json.RawMessage) ([]string, bool, error) {
+// task descriptions changed. It preserves the difference between an explicit
+// empty runtime event and an absent, null or malformed list. Unknown evidence
+// keeps existing task descriptions, so it cannot erase visible active work.
+// The process takes the list even when its conversation has gone on without
+// it; only the current process's list is recorded.
+func RecordBackgroundTasksChanged(d TaskInventoryDeps, raw json.RawMessage) (tasks []string, changed bool, err error) {
 	now := time.Now().UTC()
-	d.ProcLock()
-	tasks, incoming, err := d.Tracker().ApplySnapshot(raw, d.TaskDetails(), now)
-	if err != nil {
-		InvalidateUpdateTasksLocked(d)
-		d.ProcUnlock()
-		return nil, false, err
-	}
-	changed := !slices.Equal(d.Tasks(), tasks)
-	d.SetTasks(tasks)
-	d.SetTaskDetails(incoming)
-	d.SetTasksObserved(true)
-	d.BumpTasksRevision()
-	d.SetLastActive(now)
-	d.ProcUnlock()
-	return tasks, changed, nil
+	d.UpdateInventory(func(current, _ bool) bool {
+		var incoming []proto.BackgroundTask
+		tasks, incoming, err = d.Tracker().ApplySnapshot(raw, d.TaskDetails(), now)
+		if err != nil {
+			InvalidateUpdateTasksLocked(d)
+			return false
+		}
+		changed = !slices.Equal(d.Tasks(), tasks)
+		d.SetTasks(tasks)
+		d.SetTaskDetails(incoming)
+		d.SetTasksObserved(true)
+		d.BumpTasksRevision()
+		d.SetLastActive(now)
+		return current
+	})
+	return tasks, changed, err
 }
 
 // RecordStreamTaskEvent updates live background-task tracking from
-// task_started, task_updated and task_notification stream events (#29494).
-func RecordStreamTaskEvent(d TaskInventoryDeps, subtype string, line []byte) ([]string, bool, bool) {
+// task_started, task_updated and task_notification stream events (#29494),
+// under the same ownership rule as RecordBackgroundTasksChanged.
+func RecordStreamTaskEvent(d TaskInventoryDeps, subtype string, line []byte) (handled, changed bool) {
 	now := time.Now().UTC()
-	d.ProcLock()
-	tasks, details, handled, changed := d.Tracker().ApplyStreamEvent(subtype, line, BackgroundTaskDetailsLocked(d), now)
-	if !handled {
-		d.ProcUnlock()
-		return nil, false, false
-	}
-	d.SetTasks(tasks)
-	d.SetTaskDetails(details)
-	d.BumpTasksRevision()
-	d.SetLastActive(now)
-	d.ProcUnlock()
-	return tasks, true, changed
+	d.UpdateInventory(func(current, _ bool) bool {
+		var tasks []string
+		var details []proto.BackgroundTask
+		tasks, details, handled, changed = d.Tracker().ApplyStreamEvent(subtype, line, BackgroundTaskDetailsLocked(d), now)
+		if !handled {
+			return false
+		}
+		d.SetTasks(tasks)
+		d.SetTaskDetails(details)
+		d.BumpTasksRevision()
+		d.SetLastActive(now)
+		return current
+	})
+	return handled, changed
 }
 
 // SyncClaudeTasks asks a running Claude process for its background tasks when

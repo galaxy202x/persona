@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/roundread"
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1166,7 +1167,7 @@ func newTreeBuild(s *Service, main string, leads []string, all []listedTodo, lis
 
 // treeGoing: a Codex sub-agent session not finished (working, or waiting for the owner).
 func treeGoing(c proto.Session) bool {
-	st := triageStateOf(c)
+	st := todoruntime.ShownState(c)
 	return st == proto.StateWorking || st == proto.StateNeedsYou
 }
 
@@ -1448,7 +1449,7 @@ func (tb *treeBuild) agents(id string, seen map[[2]string]bool) []treeAgent {
 func (tb *treeBuild) sessionNode(machine, id, title, agent string) treeAgent {
 	n := treeAgent{MachineID: machine, SessionID: id, Title: title, Agent: agent}
 	if c, ok := tb.sessions[[2]string{machine, id}]; ok {
-		st := triageStateOf(c)
+		st := todoruntime.ShownState(c)
 		if st == proto.StateNeedsYou && tb.heldOnly[[2]string{tb.s.canonical(machine), id}] {
 			st = proto.StateWorking
 		}

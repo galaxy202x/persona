@@ -11,8 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
@@ -33,11 +36,19 @@ const (
 	FindingSeverityBlocking      = "blocking"
 	FindingSeverityConcern       = "concern"
 	FindingSeverityNote          = "note"
+
+	maxToolArgsBytes    = 64 << 10
+	maxReviewIDBytes    = 128
+	maxContextFiles     = 8
+	maxContextFileBytes = 512
 )
 
 // errUnusableReply marks a model reply that is not a complete review (cut off at its output limit, or not the
 // review JSON). The HTTP route answers it with 422 so the host can tell it from an unavailable reviewer (#34734).
-var errUnusableReply = errors.New("reviewer reply is not a complete review")
+var (
+	errUnusableReply  = errors.New("reviewer reply is not a complete review")
+	errTruncatedReply = fmt.Errorf("%w: reply reached its output limit", errUnusableReply)
+)
 
 type request struct {
 	Kind         string   `json:"kind"`
@@ -48,8 +59,35 @@ type request struct {
 	ForceRefresh bool     `json:"force_refresh,omitempty"`
 }
 
+func validReviewID(id string) bool {
+	return len(id) > 0 && len(id) <= maxReviewIDBytes && strings.TrimSpace(id) != "" && !strings.ContainsAny(id, "\x00\r\n")
+}
+
+func validContextFiles(paths []string) bool {
+	if len(paths) > maxContextFiles {
+		return false
+	}
+	for i, path := range paths {
+		if len(path) == 0 || len(path) > maxContextFileBytes || !fs.ValidPath(path) || path == "." ||
+			strings.ContainsAny(path, "\x00\r\n\\:") || slices.Contains(paths[:i], path) {
+			return false
+		}
+	}
+	return true
+}
+
 func (input request) valid() bool {
-	return len(input.ContextFiles) <= 8 && (input.Kind == "plan" && input.PlanID != "" && input.TodoID == "" || input.Kind == "decision" && input.TodoID != "" && input.PlanID == "")
+	if !validContextFiles(input.ContextFiles) {
+		return false
+	}
+	switch input.Kind {
+	case "plan":
+		return validReviewID(input.PlanID) && input.TodoID == ""
+	case "decision":
+		return validReviewID(input.TodoID) && input.PlanID == ""
+	default:
+		return false
+	}
 }
 
 type quota struct {
@@ -78,11 +116,12 @@ type response struct {
 }
 
 func (input request) report(result wire.ReviewRunResult, lang string) (response, error) {
-	if string(result.Snapshot.Kind) != input.Kind || result.Snapshot.ContentHash == "" {
+	lang = language(lang)
+	if string(result.Snapshot.Kind) != input.Kind || strings.TrimSpace(result.Snapshot.ContentHash) == "" {
 		return response{}, errors.New("incomplete review")
 	}
 	if result.Truncated {
-		return response{}, fmt.Errorf("%w: reply reached its output limit", errUnusableReply)
+		return response{}, errTruncatedReply
 	}
 	outcome, summary, findings, uncovered, err := parseModelReview(result.Text, lang)
 	if err != nil {
@@ -105,41 +144,116 @@ type service struct {
 }
 
 func (svc *service) call(ctx context.Context, call wire.MCPToolCallParams) (wire.MCPToolCallResult, error) {
+	if len(call.Args) > maxToolArgsBytes {
+		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid_params", Message: "invalid review request"}
+	}
 	var input request
 	decoder := json.NewDecoder(bytes.NewReader(call.Args))
 	decoder.DisallowUnknownFields()
 	if call.Contribution != tool || decoder.Decode(&input) != nil || decoder.Decode(new(any)) != io.EOF || !input.valid() {
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "invalid_params", Message: "invalid review request"}
 	}
-	if call.ReviewTicket == "" || svc.hub == nil {
+	if strings.TrimSpace(string(call.ReviewTicket)) == "" || svc.hub == nil {
 		return wire.MCPToolCallResult{}, &ext.Error{Code: "permission_denied", Message: "review requires a live, authorized request"}
 	}
-	lang := svc.lang
+	if err := ctx.Err(); err != nil {
+		return wire.MCPToolCallResult{}, err
+	}
+	lang := language(svc.lang)
 	if info, err := svc.hub.RuntimeInfo(ctx); err == nil {
-		lang = language(info.Locale)
+		if live, ok := explicitLanguage(info.Locale); ok {
+			lang = live
+		}
+	} else if ctx.Err() != nil {
+		return wire.MCPToolCallResult{}, ctx.Err()
 	}
 	instructions := buildSystemPrompt(input.Kind, lang)
 	result, err := svc.hub.RunReview(ctx, wire.ReviewRunParams{Ticket: call.ReviewTicket, Instructions: instructions, MaxOutputTokens: 16384})
 	if err != nil {
-		return wire.MCPToolCallResult{}, err
+		return wire.MCPToolCallResult{}, redactTicketError(err, string(call.ReviewTicket))
 	}
 	report, err := input.report(result, lang)
 	if err != nil {
-		return wire.MCPToolCallResult{}, err
+		return wire.MCPToolCallResult{}, reportRPCError(err)
 	}
 	raw, err := json.Marshal(report)
 	return wire.MCPToolCallResult{Text: string(raw)}, err
+}
+
+func reportRPCError(err error) error {
+	switch {
+	case errors.Is(err, errTruncatedReply):
+		return &ext.Error{Code: "review_truncated", Message: err.Error()}
+	case errors.Is(err, errUnusableReply):
+		return &ext.Error{Code: "review_incomplete", Message: err.Error()}
+	default:
+		return &ext.Error{Code: "review_unavailable", Message: err.Error()}
+	}
+}
+
+func redactTicketError(err error, ticket string) error {
+	if err == nil || ticket == "" {
+		return err
+	}
+	var rpcErr *ext.Error
+	if errors.As(err, &rpcErr) {
+		msgHas := strings.Contains(rpcErr.Message, ticket)
+		dataHas := bytes.Contains(rpcErr.Data, []byte(ticket))
+		if !msgHas && !dataHas {
+			return err
+		}
+		sanitized := &ext.Error{
+			Code:    rpcErr.Code,
+			Message: strings.ReplaceAll(rpcErr.Message, ticket, "[redacted]"),
+		}
+		if len(rpcErr.Data) > 0 {
+			if dataHas {
+				replaced := bytes.ReplaceAll(rpcErr.Data, []byte(ticket), []byte("[redacted]"))
+				if json.Valid(replaced) {
+					sanitized.Data = replaced
+				}
+			} else {
+				sanitized.Data = bytes.Clone(rpcErr.Data)
+			}
+		}
+		return sanitized
+	}
+	if strings.Contains(err.Error(), ticket) {
+		return errors.New(strings.ReplaceAll(err.Error(), ticket, "[redacted]"))
+	}
+	return err
 }
 
 func Program() ext.Program {
 	svc := new(service)
 	return ext.Program{ID: "second-opinion", Version: "1.0.0", Manifest: Manifest, HTTP: routes(),
 		Init: func(_ context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
-			svc.hub, svc.lang = hub, language(init.Hub.Locale)
+			var locale string
+			if init != nil {
+				locale = init.Hub.Locale
+			}
+			svc.hub, svc.lang = hub, language(locale)
 			return nil, nil
 		},
 		Namespaces: map[string]ext.Handler{ext.MCPToolsNamespace: ext.Methods{"call": ext.Method(svc.call)}.For(tool)},
 	}
+}
+
+func removeStaleSocket(socket string) error {
+	info, err := os.Lstat(socket)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("extension HTTP socket path %q is not a socket", socket)
+	}
+	if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func Run(ctx context.Context, _ string) error {
@@ -151,27 +265,58 @@ func Run(ctx context.Context, _ string) error {
 	if socket == "" {
 		return errors.New("missing extension HTTP socket")
 	}
-	program := Program()
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	// Keep signal trapping active until HTTP shutdown drain finishes; only cancel the child context on shutdown.
+	sigCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	serveHTTP, err := ext.BindHTTP(ctx, socket, program.HTTP)
+	return run(sigCtx, os.Stdin, os.Stdout, socket, Program())
+}
+
+func run(ctx context.Context, in io.Reader, out io.Writer, socket string, program ext.Program) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := removeStaleSocket(socket); err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	serveHTTP, err := ext.BindHTTP(runCtx, socket, program.HTTP)
 	if err != nil {
 		return err
 	}
+	return coordinateRun(runCtx, cancel, serveHTTP, func(ctx context.Context) error {
+		return ext.Serve(ctx, in, out, program)
+	})
+}
+
+func coordinateRun(runCtx context.Context, cancel context.CancelFunc, serveHTTP func() error, serveRPC func(context.Context) error) error {
 	httpDone := make(chan error, 1)
 	go func() {
 		httpDone <- serveHTTP()
-		stop()
+		cancel()
 	}()
 	rpcDone := make(chan error, 1)
-	go func() { rpcDone <- ext.Serve(ctx, os.Stdin, os.Stdout, program) }()
+	go func() {
+		rpcDone <- serveRPC(runCtx)
+	}()
+	var rpcErr error
 	select {
-	case <-ctx.Done():
-	case err = <-rpcDone:
-		if errors.Is(err, io.EOF) {
-			err = nil
+	case <-runCtx.Done():
+	case rpcErr = <-rpcDone:
+		if errors.Is(rpcErr, io.EOF) {
+			rpcErr = nil
 		}
 	}
-	stop()
-	return errors.Join(err, <-httpDone)
+	cancel()
+	httpErr := <-httpDone
+	if rpcErr == nil {
+		select {
+		case err := <-rpcDone:
+			if !errors.Is(err, io.EOF) {
+				rpcErr = err
+			}
+		default:
+		}
+	}
+	return errors.Join(rpcErr, httpErr)
 }

@@ -124,7 +124,7 @@ func TestArchivedSideHandoverWaitsForOriginRecovery(t *testing.T) {
 	s.origins.mu.Lock()
 	s.origins.loaded, s.origins.m = false, nil
 	s.origins.mu.Unlock()
-	changed, err := s.setArchived(ctx, "server", "side1", true, titleByUser)
+	changed, err := s.archive().Set(ctx, "server", "side1", true, titleByUser)
 	if err != nil || !changed {
 		t.Fatalf("archive side conversation: changed=%v err=%v", changed, err)
 	}

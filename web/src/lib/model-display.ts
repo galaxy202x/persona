@@ -66,6 +66,8 @@ const named = (id: string | undefined) => joined(modelDisplayName(id).toLowerCas
 
 const joined = (s: string, seps: RegExp) => s.split(seps).filter(Boolean).join("-");
 
+const SNAPSHOT_DATE = /-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/;
+
 function core(id: string): string {
   let s = cutWindow(id)[0];
   s = s.slice(s.lastIndexOf("/") + 1);
@@ -75,7 +77,7 @@ function core(id: string): string {
   const vertex = s.lastIndexOf("@");
   if (vertex > 0) s = s.slice(0, vertex);
   s = s.replace(/-v\d+:\d+$/, "");
-  return s.replace(/-\d{8}(?:-\d{1,2})?$/, (m, offset: number) => (offset > 0 ? "" : m));
+  return s.replace(SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m));
 }
 
 function cutWindow(s: string): [string, string] {
@@ -133,4 +135,66 @@ export function withoutContextQualifier(name: string): [string, string] {
   const m = QUALIFIER.exec(name);
   const size = m && m[1].trim() ? SIZE.exec(m[2].trim()) : null;
   return size ? [m![1].trim(), `${size[1]}${size[2].toUpperCase()}`] : [name, ""];
+}
+
+const GEMINI_TIERS = new Set(["flash", "pro", "ultra", "nano", "lite", "thinking", "exp", "preview", "experimental"]);
+const isVer = (s: string) => /^\d[\d.]*$/.test(s);
+const isAlphaWord = (s: string) => /^[a-z]+$/i.test(s);
+
+/** Deterministic, display-only shortened model name for narrow mobile pills when the full name overflows
+ *  ("Gemini 4 Neon" → "Neon", "Gemini 3.8 Flash" → "3.8 Flash", "GPT-6.2 Sol" → "6.2 Sol", "DeepSeek V4" → "DS V4",
+ *  "Opus 5.5 (1M context)" → "Opus 5.5 1M"). Unmatched names fall back to their full display name. Display only. */
+export function modelCompactDisplayName(id: string | undefined): string {
+  const s = cleanModelRef(id);
+  if (!s || placeholder(s)) return "";
+  let [base, size] = cutWindow(s);
+  let name = /\s/.test(base)
+    ? base.split(/\s+/).map((w) => (/^[a-z0-9.]+$/.test(w) ? word(w) : w)).join(" ")
+    : modelDisplayName(base);
+  if (!name) return "";
+  const q = QUALIFIER.exec(name);
+  if (q && q[1].trim()) {
+    const qSize = SIZE.exec(q[2].trim());
+    if (!size && qSize) size = `${qSize[1]}${qSize[2].toUpperCase()}`;
+    name = q[1].trim();
+  }
+  const words = name.split(/\s+/).filter(Boolean);
+  if (!size && words.length > 1 && /^\d+(?:\.\d+)?[km]$/i.test(words[words.length - 1])) {
+    size = words.pop()!.toUpperCase();
+  }
+  const short = compactCore(words);
+  return size && short ? `${short} ${size}` : short;
+}
+
+function compactCore(words: string[]): string {
+  if (!words.length) return "";
+  if (words.length === 1) {
+    return words[0].toLowerCase().startsWith("minimax-") && words[0].length > 8 ? words[0].slice(8) : words[0];
+  }
+  const first = words[0].toLowerCase();
+  const rest = words.slice(1);
+  if (first === "claude" && TIERS.has(rest[0].toLowerCase())) return rest.join(" ");
+  if (first === "gemini") {
+    if (rest.length >= 2 && rest[0].toLowerCase() === "pro" && rest[1].toLowerCase() === "orchestrator") return rest.slice(1).join(" ");
+    if (rest[0].toLowerCase() === "orchestrator") return rest.join(" ");
+    if (rest.length >= 2 && isVer(rest[0])) {
+      if (rest.length === 2 && isAlphaWord(rest[1]) && !GEMINI_TIERS.has(rest[1].toLowerCase())) return rest[1];
+      return rest.join(" ");
+    }
+  }
+  if (first === "doubao" && rest[0].toLowerCase() === "seed") {
+    return (rest.length >= 3 && rest[rest.length - 1].toLowerCase() === "thinking" ? rest.slice(0, -1) : rest).join(" ");
+  }
+  if (first === "deepseek") return `DS ${rest.join(" ")}`;
+  if (first === "kimi") {
+    return (rest.length >= 2 && rest[rest.length - 1].toLowerCase() === "thinking" ? rest.slice(0, -1) : rest).join(" ");
+  }
+  if (first === "minimax") {
+    return (rest.length >= 2 && rest[rest.length - 1].toLowerCase() === "highspeed" ? rest.slice(0, -1) : rest).join(" ");
+  }
+  if (first === "qwen" && rest.length >= 2 && rest.some(isAlphaWord)) return rest.join(" ");
+  if (first.startsWith("gpt-") && words[0].length > 4 && rest.some(isAlphaWord)) {
+    return `${words[0].slice(4)} ${rest.join(" ")}`;
+  }
+  return words.join(" ");
 }

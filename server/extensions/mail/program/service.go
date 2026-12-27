@@ -125,6 +125,18 @@ func Open(dataDir string, recs Records, box portable.Box) (*Service, error) {
 // SetGoogleClientID enables "Sign in with Google" for Gmail with an iOS OAuth client ID.
 func (s *Service) SetGoogleClientID(id string) { s.oauth.SetGoogleClientID(id) }
 
+func (s *Service) closedLocked() bool {
+	if s.stop == nil {
+		return false
+	}
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
+}
+
 // Close closes every cached connection and stops the idle sweeper.
 func (s *Service) Close() error {
 	s.stopOnce.Do(func() {
@@ -139,6 +151,9 @@ func (s *Service) Close() error {
 	}
 	clear(s.access)
 	clear(s.accts)
+	clear(s.intake)
+	clear(s.loginErr)
+	s.rotation.clear()
 	conns := s.conns
 	s.conns = make(map[string]*conn)
 	s.mu.Unlock()

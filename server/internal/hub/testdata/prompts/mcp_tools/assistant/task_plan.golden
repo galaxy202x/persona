@@ -1,6 +1,6 @@
 {
   "name": "task_plan",
-  "description": "Main/lead,readonly,user_requested,preapproved start now; others/owner_step need 开始. Queued≠started. Edits:readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply",
+  "description": "Main/lead,readonly,user_requested,preapproved start now; else/owner_step need 开始. Queued!=started. Edits:readonly=false. Org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.\n\nwait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answer questions, accept tasks, resend/cancel. task_review still supervises. Older nodes time out, no wrong reply",
   "input_schema": {
     "type": "object",
     "required": [
@@ -78,7 +78,7 @@
             },
             "title": {
               "type": "string",
-              "description": "Chinese ≤19 chars"
+              "description": "Chinese \u003c20 chars"
             },
             "context": {
               "type": "string"
@@ -311,7 +311,8 @@
                 "plan",
                 "workspace",
                 "full"
-              ]
+              ],
+              "description": "Omit to inherit global tier; workspace=acceptEdits"
             },
             "launcher": {
               "type": "string"
@@ -405,7 +406,7 @@
             },
             "goal": {
               "type": "string",
-              "description": "Chinese outcome; readonly"
+              "description": "Chinese; readonly"
             },
             "out_of_bounds": {
               "type": "array",
@@ -413,12 +414,11 @@
               "items": {
                 "type": "string"
               },
-              "description": "Advisory prompt-only Chinese; enforce via boundary_constraints"
+              "description": "Prompt-only Chinese; enforce via boundary_constraints"
             },
             "boundary_constraints": {
               "type": "object",
               "additionalProperties": false,
-              "description": "Enforced runtime bounds",
               "properties": {
                 "no_file_writes": {
                   "type": "boolean"

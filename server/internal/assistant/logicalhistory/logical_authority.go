@@ -281,7 +281,7 @@ func (c *Component) AnswerNode(ctx context.Context, machine, method string, para
 		return c.NodeRequest(ctx, machine, method, params)
 	}
 	if method == assistantwire.MethodContext {
-		return c.contexts.Answer(ctx, machine, params, c.host.Logf, answer)
+		return c.contexts.Answer(db.Send(ctx), machine, params, c.host.Logf, answer)
 	}
 	return answer(ctx)
 }

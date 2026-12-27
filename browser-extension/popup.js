@@ -29,7 +29,7 @@ import {
   saveAnnotateEnabled,
   saveInPageHotkeys,
   saveContextMenusEnabled,
-  saveUrlRules,
+  saveUrlRules as persistUrlRules,
 } from "./lib/storage.js";
 
 function msg(key, substitutions) {
@@ -92,12 +92,30 @@ let state = null;
 let activeChallenge = null;
 let activeHubMeta = null;
 let pollTimer = null;
+let urlRulesSaveTimer = null;
+let urlRulesSavedTimer = null;
 let flowSeq = 0;
 let forceLocalSignOut = false;
 
 function stopPolling() {
   clearTimeout(pollTimer);
   pollTimer = null;
+}
+
+function cancelPendingUrlRulesSave() {
+  clearTimeout(urlRulesSaveTimer);
+  urlRulesSaveTimer = null;
+}
+
+function saveUrlRules(patch) {
+  if (patch.rulesText !== undefined) cancelPendingUrlRulesSave();
+  return persistUrlRules(patch);
+}
+
+function clearUrlRulesTimers() {
+  cancelPendingUrlRulesSave();
+  clearTimeout(urlRulesSavedTimer);
+  urlRulesSavedTimer = null;
 }
 
 function stopLoginForUpgrade(messageKey) {
@@ -129,6 +147,9 @@ function showView(name) {
   if (name !== "connected") {
     destinationPicker?.dispose();
     destinationPicker = null;
+    stopPickerRetry();
+    clearUrlRulesTimers();
+    if (urlRulesSaved) urlRulesSaved.hidden = true;
   }
   viewSetup.hidden = name !== "setup";
   viewQr.hidden = name !== "qr";
@@ -334,18 +355,37 @@ function openWebAuthTab(hubUrl, requestId) {
 }
 
 async function completeSignIn(credential) {
+  // Advance flowSeq synchronously so any concurrent poll or confirmation for this
+  // challenge cannot error out, restart polling, or double-complete while saving.
+  const seq = ++flowSeq;
   stopPolling();
+  activeChallenge = null;
   const hubUrl = activeHubMeta?.hubUrl || state?.hubUrl || "";
   const hubName = activeHubMeta?.hubName || "";
-  await savePairing({
-    hubUrl,
-    hubName,
-    token: credential.token,
-    deviceId: credential.id,
-  });
-  activeChallenge = null;
-  const updated = await readState();
-  renderConnected(updated);
+  try {
+    await savePairing({
+      hubUrl,
+      hubName,
+      token: credential.token,
+      deviceId: credential.id,
+    });
+    if (seq !== flowSeq) return;
+    const updated = await readState();
+    if (seq !== flowSeq) return;
+    renderConnected(updated);
+  } catch (err) {
+    if (seq !== flowSeq) return;
+    // The challenge was already consumed on approval; end the QR/confirm controls
+    // and surface the persistence failure while this sequence is still current.
+    qrBox.hidden = true;
+    qrWebAuthBtn.hidden = true;
+    confirmForm.hidden = true;
+    confirmBtn.disabled = false;
+    confirmBtn.textContent = msg("popupQrConfirm");
+    qrStatus.textContent = "";
+    showQrError(err?.message || msg("errorContextInvalidated"));
+    void clearPendingPairing().catch(() => {});
+  }
 }
 
 async function pollOnce(seq) {
@@ -367,11 +407,12 @@ async function pollOnce(seq) {
       return;
     }
     if (res.state === "confirm") {
+      const enteringConfirm = confirmForm.hidden;
       qrBox.hidden = true;
       qrWebAuthBtn.hidden = true;
       confirmForm.hidden = false;
       qrStatus.textContent = "";
-      confirmNumber.focus();
+      if (enteringConfirm) confirmNumber.focus();
       schedulePoll(seq);
       return;
     }
@@ -425,8 +466,10 @@ async function beginAuthFlow(rawUrl, { openWebAuth = false } = {}) {
     }
 
     await saveHubUrl(health.hubUrl);
+    if (seq !== flowSeq) return;
     activeHubMeta = health;
     const latest = await readState();
+    if (seq !== flowSeq) return;
     const challenge = await startBrowserLogin(health.hubUrl, {
       name: msg("popupDeviceName"),
       replaces: latest.unrevokedDeviceId || "",
@@ -477,11 +520,14 @@ qrWebAuthBtn.addEventListener("click", () => {
 });
 
 qrBackBtn.addEventListener("click", async () => {
-  flowSeq++;
+  const seq = ++flowSeq;
   stopPolling();
   activeChallenge = null;
   await clearPendingPairing();
-  renderSetup(await readState());
+  if (seq !== flowSeq) return;
+  const latest = await readState();
+  if (seq !== flowSeq) return;
+  renderSetup(latest);
 });
 
 qrRefreshBtn.addEventListener("click", () => {
@@ -571,6 +617,14 @@ toggleInPageHotkeys.addEventListener("change", async () => {
 });
 
 let pickerTargetTabId = null;
+let pickerTimer = null;
+let pickerSeq = 0;
+
+function stopPickerRetry() {
+  pickerSeq++;
+  clearTimeout(pickerTimer);
+  pickerTimer = null;
+}
 
 function showPickerStatus(messageKey, { retry = false } = {}) {
   pickElementStatusText.textContent = msg(messageKey);
@@ -579,18 +633,24 @@ function showPickerStatus(messageKey, { retry = false } = {}) {
 }
 
 function hidePickerStatus() {
+  stopPickerRetry();
   if (pickElementStatus) pickElementStatus.hidden = true;
   if (pickElementRetry) pickElementRetry.hidden = true;
 }
 
-function sendPickerStart(tabId, attempt = 0) {
-  if (!toggleAnnotateBtn.checked) return;
+function sendPickerStart(tabId, attempt = 0, seq = pickerSeq) {
+  if (seq !== pickerSeq || !toggleAnnotateBtn.checked) return;
   chrome.tabs.sendMessage(tabId, { type: popup.pickElementBtn.message }, (res) => {
+    if (seq !== pickerSeq || !toggleAnnotateBtn.checked) return;
     const err = chrome.runtime?.lastError;
     if (err || !res) {
       // Right after a reload the content script is not listening yet; retry briefly.
       if (attempt < 12) {
-        setTimeout(() => sendPickerStart(tabId, attempt + 1), 250);
+        clearTimeout(pickerTimer);
+        pickerTimer = setTimeout(() => {
+          pickerTimer = null;
+          sendPickerStart(tabId, attempt + 1, seq);
+        }, 250);
         return;
       }
       showPickerStatus("popupPickElementStaleHint", { retry: true });
@@ -614,8 +674,10 @@ function sendPickerStart(tabId, attempt = 0) {
 function launchPickerForActiveTab() {
   hidePickerStatus();
   if (!toggleAnnotateBtn.checked) return;
+  const seq = pickerSeq;
   try {
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      if (seq !== pickerSeq || !toggleAnnotateBtn.checked) return;
       const tab = tabs?.[0];
       if (!tab?.id) {
         showPickerStatus("popupPickElementNoTab");
@@ -626,7 +688,7 @@ function launchPickerForActiveTab() {
         return;
       }
       pickerTargetTabId = tab.id;
-      sendPickerStart(tab.id);
+      sendPickerStart(tab.id, 0, seq);
     });
   } catch {
     showPickerStatus("popupPickElementStaleHint", { retry: true });
@@ -642,14 +704,20 @@ if (pickElementRetry) {
     const tabId = pickerTargetTabId;
     if (!tabId) return;
     hidePickerStatus();
+    if (!toggleAnnotateBtn.checked) return;
+    const seq = pickerSeq;
     try {
       chrome.tabs.reload(tabId, () => {
+        if (seq !== pickerSeq || !toggleAnnotateBtn.checked) return;
         if (chrome.runtime?.lastError) {
           showPickerStatus("popupPickElementStaleHint", { retry: true });
           return;
         }
         // Give the reloaded document time to reach document_idle, then poll.
-        setTimeout(() => sendPickerStart(tabId), 700);
+        pickerTimer = setTimeout(() => {
+          pickerTimer = null;
+          sendPickerStart(tabId, 0, seq);
+        }, 700);
       });
     } catch {
       showPickerStatus("popupPickElementStaleHint", { retry: true });
@@ -657,8 +725,6 @@ if (pickElementRetry) {
   });
 }
 
-let urlRulesSaveTimer = null;
-let urlRulesSavedTimer = null;
 function flashUrlRulesSaved() {
   if (!urlRulesSaved) return;
   urlRulesSaved.hidden = false;
@@ -676,7 +742,7 @@ urlRulesMode.addEventListener("change", async () => {
 
 urlRulesList.addEventListener("input", () => {
   renderRuleChips(urlRulesList.value);
-  clearTimeout(urlRulesSaveTimer);
+  cancelPendingUrlRulesSave();
   urlRulesSaveTimer = setTimeout(async () => {
     urlRulesSaveTimer = null;
     await saveUrlRules({ rulesText: urlRulesList.value });
@@ -743,6 +809,8 @@ window.addEventListener("unload", () => {
   destinationPicker?.dispose();
   flowSeq++;
   stopPolling();
+  stopPickerRetry();
+  clearUrlRulesTimers();
 });
 
 globalThis.PersonaExtensionTheme.apply(document, destinationCss);

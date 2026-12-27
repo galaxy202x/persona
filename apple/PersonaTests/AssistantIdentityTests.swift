@@ -79,6 +79,41 @@ struct AssistantIdentityTests {
         #expect(model.managerRoster?.isMulti == false, "an installing assistant is not a second installed assistant")
     }
 
+    @Test func multiHubWithSingleAssistantOpensSwitcherWithoutEnablingMultiManagerProtocol() throws {
+        let hub = FakeHub()
+        let suite = "assistant-identity-multihub-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = AppModel(
+            stateFolder: FileManager.default.temporaryDirectory.appending(path: "assistant-identity-" + UUID().uuidString),
+            hubSelectionDefaults: defaults
+        )
+        model.linkHooksForTests = (transport: try #require(hub.client.transport), socket: { SyncSocket() })
+        model.registry = HubRegistry(hubs: [
+            PairedHub(id: "h1", config: ServerConfig(url: URL(string: "http://127.0.0.1:1")!, token: "t1"), group: "", hubID: "H1", hubName: "Persona Hub"),
+            PairedHub(id: "h2", config: ServerConfig(url: URL(string: "http://127.0.0.1:2")!, token: "t2"), group: "g1", hubID: "H2", hubName: "devbox"),
+        ])
+        model.buildLinks()
+        defer { for link in model.links { link.live.disconnect() } }
+        model.managerRosters[""] = ManagerRoster(managers: [assistant()], defaultID: "assistant")
+        model.managerRosters["g1"] = nil
+
+        #expect(model.isMultiHub)
+        #expect(model.hub?.group == "")
+        #expect(model.showsAssistantHeader)
+        #expect(model.showsAssistantSwitcher, "multi-hub opens the grouped switcher even on a single-assistant hub")
+        #expect(model.managerRoster?.isMulti == false, "single-assistant hub protocol gates stay off")
+        #expect(model.assistantManagerID == nil)
+        #expect(model.assistantManager == nil)
+        #expect(model.assistantScope == nil)
+        #expect(model.api?.shownManager == nil)
+
+        model.selectHub("g1")
+        #expect(!model.showsAssistantHeader, "a hub without a roster still falls back to the plain header + HubSwitcher")
+        #expect(!model.showsAssistantSwitcher)
+        #expect(model.currentAssistant == nil)
+    }
+
     @Test func staticHeaderHasAFlexibleLargeTextFallback() throws {
         let apple = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let source = try String(contentsOf: apple.appending(path: "Persona/Views/Assistant/AssistantSwitcher.swift"), encoding: .utf8)

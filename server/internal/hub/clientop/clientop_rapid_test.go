@@ -273,6 +273,7 @@ func TestRapidPrepareIdentityAndDigest(t *testing.T) {
 func rapidOracleState(kind string, status int, body []byte) string {
 	var reply struct {
 		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
 	}
 	_ = json.Unmarshal(body, &reply)
 	if reply.Delivered == "unknown" || (reply.Delivered == "yes" && status >= 400) {
@@ -285,6 +286,9 @@ func rapidOracleState(kind string, status int, body []byte) string {
 	if status == http.StatusBadRequest || status == http.StatusConflict ||
 		(group && (status == http.StatusNotFound || status == http.StatusGone)) {
 		return "failed"
+	}
+	if kind == "assistant_start" && reply.Delivered == "none" && !reply.Retryable {
+		return "failed" // #42570: a start that started nothing failed, whatever its status
 	}
 	return "unknown"
 }
@@ -332,6 +336,9 @@ func rapidCheckReceiptClassification(t *testing.T, hits map[string]int, kind str
 		t.Fatalf("State(%q,%d,%s) = %q, oracle %q", kind, status, body, gotState, wantState)
 	}
 	hits["state:"+gotState]++
+	if kind == "assistant_start" && status != http.StatusBadRequest && status != http.StatusConflict {
+		hits["state:"+gotState+"_start"]++
+	}
 	if kind == "conversation_groups" || kind == "conversation_group" || kind == "conversation_group_rename" {
 		if status == http.StatusNotFound || status == http.StatusGone {
 			hits["state:failed_group"]++
@@ -409,7 +416,7 @@ func rapidCheckReceiptClassification(t *testing.T, hits map[string]int, kind str
 
 func TestRapidReceiptStateAndSendResultClassification(t *testing.T) {
 	required := []string{
-		"state:done", "state:failed", "state:unknown", "state:failed_group",
+		"state:done", "state:failed", "state:unknown", "state:failed_group", "state:failed_start", "state:unknown_start",
 		"delivered:unknown", "delivered:yes", "delivered:none", "delivered:later", "delivered:empty",
 		"result:delivered", "result:kept", "result:unknown", "result:failed",
 		"forget:true", "forget:false", "typed_nothing:true", "typed_nothing:false", "unknown_default",
@@ -434,6 +441,11 @@ func TestRapidReceiptStateAndSendResultClassification(t *testing.T) {
 		{"conversation_group", 410, `{}`},
 		{"message", 503, `{"delivered":"later"}`},
 		{"message", 409, `{"delivered":"none"}`},
+		{"assistant_start", 503, `{"delivered":"none","retryable":false}`},
+		{"assistant_start", 502, `{"code":"launcher_missing","delivered":"none"}`},
+		{"assistant_start", 503, `{"delivered":"none","retryable":true}`},
+		{"assistant_start", 503, `{"error":"x"}`},
+		{"message", 503, `{"delivered":"none","retryable":false}`},
 	}
 	witnessHits := map[string]int{}
 	for _, fx := range fixtures {
@@ -448,7 +460,7 @@ func TestRapidReceiptStateAndSendResultClassification(t *testing.T) {
 			lb := func(name string) string { return rapidLabel(name, i) }
 			caseID := rapid.IntRange(0, len(fixtures)-1).Draw(rt, lb("case"))
 			fx := fixtures[caseID]
-			if caseID == 5 || caseID == 6 || caseID == 7 || caseID == 8 {
+			if caseID == 5 || caseID == 6 || caseID == 7 || caseID == 8 || caseID == 17 {
 				fx.body = strings.Replace(fx.body, "x", rapidString(rt, lb("note"), 6), 1)
 			}
 			rapidCheckReceiptClassification(t, genHits, fx.kind, fx.status, fx.body)

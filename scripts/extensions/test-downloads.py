@@ -363,6 +363,274 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(len(direct_sleeps), downloads.MAX_ATTEMPTS - 1)
         self.assertTrue(all(d == 3.0 for d in direct_sleeps))
 
+    def _github_response(self, body, headers=None):
+        class FakeResponse:
+            status = 200
+            url = downloads.package_url("demo")
+
+            def __init__(self):
+                self.headers = headers
+                self.body = body
+                self.read_calls = 0
+                self.closed = False
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                self.closed = True
+                return False
+
+            def read(self, _limit):
+                self.read_calls += 1
+                return self.body
+
+        return FakeResponse()
+
+    def test_redirect_guard_blocks_untrusted_targets_before_next_request(self):
+        import email.message
+        import urllib.request
+
+        handler = downloads.RestrictedRedirectHandler()
+        base = downloads.package_url("demo")
+        blocked_locations = (
+            "https://example.invalid/other",
+            "https://github.com.evil.example.invalid/",
+            "http://github.com/nwverse/persona-extensions",
+            "https://github.com:8443/nwverse/persona-extensions",
+            "https://user:secret@github.com/nwverse/persona-extensions",
+            "https://github.com@evil.example.invalid/",
+            "https://@github.com/nwverse/persona-extensions",
+            "https://github.com/\x00control",
+            "https://github.com/%00control",
+            "https://github.com/%0d%0aSet-Cookie:%20synthetic=1",
+            "ftp://github.com/nwverse/persona-extensions",
+        )
+        for location in blocked_locations:
+            with self.subTest(location=location):
+                req = urllib.request.Request(base)
+                response_fp = mock.Mock()
+                with self.assertRaises(ValueError):
+                    handler.redirect_request(
+                        req, response_fp, 302, "Found", email.message.Message(), location
+                    )
+                # The next request must never be issued; the current response is closed.
+                response_fp.close.assert_called_once_with()
+
+    def test_redirect_guard_allows_same_origin_https_and_counts_hops(self):
+        import email.message
+        import urllib.parse
+        import urllib.request
+
+        handler = downloads.RestrictedRedirectHandler()
+        base = downloads.package_url("demo")
+        allowed_locations = (
+            "/nwverse/persona-extensions/pkgs/container/persona-extensions%2Fdemo",
+            "https://github.com/nwverse/persona-extensions/pkgs/container/persona-extensions%2Fdemo",
+            "https://github.com:443/nwverse/persona-extensions/pkgs/container/persona-extensions%2Fdemo",
+        )
+        for location in allowed_locations:
+            with self.subTest(location=location):
+                req = urllib.request.Request(base)
+                next_request = handler.redirect_request(
+                    req, None, 302, "Found", email.message.Message(), location
+                )
+                target = urllib.parse.urlsplit(next_request.full_url)
+                self.assertEqual(target.scheme, "https")
+                self.assertEqual(target.hostname, "github.com")
+                self.assertEqual(next_request._downloads_redirect_hops, 1)
+
+    def test_redirect_guard_allows_five_hops_and_blocks_the_sixth_before_request(self):
+        import email.message
+        import urllib.request
+
+        handler = downloads.RestrictedRedirectHandler()
+        request = urllib.request.Request("https://github.com/start")
+        for hop in range(downloads.MAX_REDIRECTS):
+            next_request = handler.redirect_request(
+                request,
+                None,
+                302,
+                "Found",
+                email.message.Message(),
+                f"https://github.com/redirect/step-{hop + 1}",
+            )
+            self.assertEqual(next_request._downloads_redirect_hops, hop + 1)
+            request = next_request
+
+        response_fp = mock.Mock()
+        with self.assertRaisesRegex(ValueError, "5 hops"):
+            handler.redirect_request(
+                request,
+                response_fp,
+                302,
+                "Found",
+                email.message.Message(),
+                "https://github.com/redirect/step-six",
+            )
+        response_fp.close.assert_called_once_with()
+
+    def test_global_urlopen_opener_installs_restricted_handler_without_default_redirect(self):
+        import urllib.request
+
+        handlers = downloads.urllib.request._opener.handlers
+        self.assertEqual(
+            sum(isinstance(handler, downloads.RestrictedRedirectHandler) for handler in handlers),
+            1,
+        )
+        self.assertFalse(
+            any(type(handler) is urllib.request.HTTPRedirectHandler for handler in handlers)
+        )
+
+    def test_bare_h3_title_attribute_raises_value_error_not_type_error(self):
+        with self.assertRaisesRegex(ValueError, "exact integer"):
+            downloads.parse_downloads(
+                '<span>Total downloads</span><h3 title>12</h3>'
+            )
+        with self.assertRaisesRegex(ValueError, "exact integer"):
+            downloads.parse_downloads(
+                '<span>Total downloads</span><h3 title="">12</h3>'
+            )
+
+    def test_parse_retry_after_rejects_infinite_nan_and_non_strings(self):
+        for bad_value in (
+            "inf",
+            "-inf",
+            "Infinity",
+            "-Infinity",
+            "nan",
+            "NaN",
+            None,
+            123,
+            7.0,
+            True,
+            b"7",
+            ["7"],
+        ):
+            with self.subTest(value=bad_value):
+                self.assertIsNone(downloads.parse_retry_after(bad_value))
+        self.assertEqual(downloads.parse_retry_after("9"), 9.0)
+
+    def test_package_url_rejects_non_string_and_overlong_ids(self):
+        for bad_id in (None, 123, True, b"demo", ["demo"], ("demo",)):
+            with self.subTest(extension_id=bad_id):
+                with self.assertRaises(ValueError):
+                    downloads.package_url(bad_id)
+        with self.assertRaises(ValueError):
+            downloads.package_url("a" * 33)
+        boundary_id = "a" * 32
+        self.assertIn(boundary_id, downloads.package_url(boundary_id))
+
+    def test_non_utf8_page_raises_a_clear_value_error(self):
+        response = self._github_response(b"\xff\xfe\x00\x00not-utf8-bytes")
+        with mock.patch.object(
+            downloads.urllib.request, "urlopen", return_value=response
+        ):
+            with self.assertRaisesRegex(ValueError, "valid UTF-8"):
+                downloads.read_downloads("demo", sleeper=lambda _: None)
+        self.assertTrue(response.closed)
+
+    def test_content_length_is_validated_before_reading_body(self):
+        import email.message
+
+        success_body = b'<span>Total downloads</span><h3 title="3">3</h3>'
+
+        def headers_with(values):
+            headers = email.message.Message()
+            for value in values:
+                headers.add_header("Content-Length", value)
+            return headers
+
+        for declared in ("not-an-integer", "-1", "1.5", "+3"):
+            response = self._github_response(success_body, headers_with([declared]))
+            with mock.patch.object(
+                downloads.urllib.request, "urlopen", return_value=response
+            ):
+                with self.assertRaisesRegex(ValueError, "Content-Length"):
+                    downloads.read_downloads("demo", sleeper=lambda _: None)
+            self.assertEqual(response.read_calls, 0)
+
+        oversized = self._github_response(
+            success_body,
+            headers_with([str(downloads.MAX_PAGE_BYTES + 1)]),
+        )
+        with mock.patch.object(
+            downloads.urllib.request, "urlopen", return_value=oversized
+        ):
+            with self.assertRaisesRegex(ValueError, "size limit"):
+                downloads.read_downloads("demo", sleeper=lambda _: None)
+        self.assertEqual(oversized.read_calls, 0)
+
+        duplicated = self._github_response(
+            success_body, headers_with(["3", "3"])
+        )
+        with mock.patch.object(
+            downloads.urllib.request, "urlopen", return_value=duplicated
+        ):
+            with self.assertRaisesRegex(ValueError, "Content-Length"):
+                downloads.read_downloads("demo", sleeper=lambda _: None)
+
+        valid = self._github_response(success_body, headers_with(["3"]))
+        with mock.patch.object(
+            downloads.urllib.request, "urlopen", return_value=valid
+        ):
+            self.assertEqual(
+                downloads.read_downloads("demo", sleeper=lambda _: None), 3
+            )
+        self.assertEqual(valid.read_calls, 1)
+
+    def test_http_error_body_is_closed_on_terminal_and_retry_paths(self):
+        import email.message
+        import io
+        import urllib.error
+
+        for code in (404, 403):
+            error = urllib.error.HTTPError(
+                downloads.package_url("demo"), code, "synthetic", None, io.BytesIO(b"")
+            )
+            with mock.patch.object(error, "close") as close_mock, \
+                    mock.patch.object(
+                        downloads.urllib.request, "urlopen", side_effect=[error]
+                    ):
+                with self.assertRaises(ValueError):
+                    downloads.read_downloads("demo", sleeper=lambda _: None)
+            close_mock.assert_called_once_with()
+
+        retry_headers = email.message.Message()
+        retry_headers["Retry-After"] = "0"
+        retry_error = urllib.error.HTTPError(
+            downloads.package_url("demo"),
+            429,
+            "Too Many Requests",
+            retry_headers,
+            io.BytesIO(b""),
+        )
+        success_body = b'<span>Total downloads</span><h3 title="42">42</h3>'
+        success = self._github_response(success_body)
+        with mock.patch.object(retry_error, "close") as close_mock, \
+                mock.patch.object(
+                    downloads.urllib.request,
+                    "urlopen",
+                    side_effect=[retry_error, success],
+                ):
+            count = downloads.read_downloads("demo", sleeper=lambda _: None)
+        self.assertEqual(count, 42)
+        close_mock.assert_called_once_with()
+
+        exhausted = [
+            urllib.error.HTTPError(
+                downloads.package_url("demo"), 500, "synthetic", None, io.BytesIO(b"")
+            )
+            for _ in range(downloads.MAX_ATTEMPTS)
+        ]
+        with mock.patch.object(urllib.error.HTTPError, "close") as close_mock, \
+                mock.patch.object(
+                    downloads.urllib.request, "urlopen", side_effect=exhausted
+                ):
+            with self.assertRaises(ValueError):
+                downloads.read_downloads("demo", sleeper=lambda _: None)
+        self.assertEqual(close_mock.call_count, downloads.MAX_ATTEMPTS)
+
     def test_sorting_is_numeric_descending_with_deterministic_ties(self):
         body = {"extensions": [{"manifest": {"id": name}} for name in ["a", "c", "b"]]}
         downloads.apply(body, {"downloads_updated_at": "2026-01-02T03:04:05Z", "downloads": {"a": 9, "b": 100, "c": 100}})

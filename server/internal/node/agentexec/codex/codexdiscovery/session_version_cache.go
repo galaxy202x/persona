@@ -28,7 +28,7 @@ func (c *SessionVersionCache) Version(path string, read func(path string) string
 	}
 	if v = read(path); v != "" {
 		c.mu.Lock()
-		if len(c.byPath) >= 1024 {
+		if c.byPath == nil || len(c.byPath) >= 1024 {
 			c.byPath = map[string]string{}
 		}
 		c.byPath[path] = v

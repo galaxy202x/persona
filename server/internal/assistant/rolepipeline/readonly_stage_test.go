@@ -2,7 +2,10 @@ package rolepipeline
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -107,28 +110,44 @@ func TestOnlyAStageOfItsOwnRunsElsewhere(t *testing.T) {
 	}
 }
 
-// A review that nothing on the computer can run read-only is blocked with that said, not as a decision to make. What an
-// Agent reports as blocked, or any other failure to start, reads as before.
-func TestReviewWithoutAReadonlyAgentSaysSo(t *testing.T) {
-	refused := &rpc.Error{Code: "readonly_unsupported", Message: "Antigravity cannot enforce read-only access on box."}
-	none := &assistantwire.NoReadonlyAgentError{Refusal: refused}
+// A review that no Agent could be held to read-only for says so on the card and to whoever asked for it, and never in the
+// refusal's own words, which are for an Agent that plans tasks. That trying again gives the same answer is said only when
+// it is so: not for a time limit or a used up quota, which pass by themselves. What an Agent reports as blocked reads as
+// before.
+func TestReviewThatCouldNotStartSaysWhy(t *testing.T) {
+	refused := &rpc.Error{Code: "readonly_unsupported", Message: "Antigravity cannot enforce read-only access on box. Plan the task writable (readonly false)."}
+	const needsYou, again = "is blocked and needs your decision", "Trying again gives the same answer"
+	start := func(refusal error) func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
+		return func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
+			h.refusal = refusal
+			return HandoffStage(t.Context(), h, "t1", p, 2)
+		}
+	}
+	// the computer answers only once the stage is on its way there
+	delivered := func(session assistantwire.RolePipelineSessionID) func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
+		return func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
+			if err := PrepareDelivery(p, assistantwire.RolePipelineStageSession{StageIndex: 2, MachineID: "box", ReadOnly: true}, "", time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			h.pipeline = p
+			return errors.Join(refused, FinishDelivery(t.Context(), h.Delivery("t1"), p.Delivery, session, "", fmt.Errorf("start: %w", refused), time.Now()))
+		}
+	}
 	for _, tc := range []struct {
-		name, want string
-		stop       func(h *reviewStartHost, p *assistantwire.RolePipeline) error
+		name, want, kind string
+		status           int
+		lasting          bool
+		stop             func(h *reviewStartHost, p *assistantwire.RolePipeline) error
 	}{
-		{"no Agent can", "@review needs an Agent that can be held to read-only", func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
-			h.refusal = none
-			return HandoffStage(t.Context(), h, "t1", p, 2)
-		}},
-		{"the Agent chosen for it cannot", "is blocked and needs your decision", func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
-			h.refusal = refused
-			return HandoffStage(t.Context(), h, "t1", p, 2)
-		}},
-		{"another failure", "is blocked and needs your decision", func(h *reviewStartHost, p *assistantwire.RolePipeline) error {
-			h.refusal = errors.New("the computer is offline")
-			return HandoffStage(t.Context(), h, "t1", p, 2)
-		}},
-		{"the reviewer reports it", "is blocked and needs your decision", func(h *reviewStartHost, _ *assistantwire.RolePipeline) error {
+		{"no Agent can, some for a used up quota", "@review needs an Agent that can be held to read-only", "no_readonly_agent", 409, false, start(&assistantwire.NoReadonlyAgentError{Refusal: refused})},
+		{"the Agent chosen for it cannot", "the Agent chosen for @review cannot be held to read-only", "start_refused", 409, true, start(fmt.Errorf("choose the Agent: %w", refused))},
+		{"reading the launchers took too long", needsYou, "start_refused", 503, false, start(&assistantwire.ReadonlySearchCutError{Refusal: refused})},
+		{"its launcher is over its limit", needsYou, "start_refused", 503, false, start(&assistantwire.LaunchRefusalError{Code: assistantwire.LaunchFailChannelUnavailable, Message: "over its limit"})},
+		{"a failure that may pass", needsYou, "start_refused", 503, false, start(errors.New("dial /secret/path: timeout"))},
+		{"another Agent refusal", needsYou, "start_refused", 503, false, start(&rpc.Error{Code: "adapter_busy", Message: "busy"})},
+		{"the computer refuses it as it starts", "the Agent chosen for @review cannot be held to read-only", "start_refused", 0, true, delivered("")},
+		{"an Agent that started is refused", needsYou, assistantwire.RolePipelineAgentNotTaken, 0, false, delivered("s_new")},
+		{"the reviewer reports it", needsYou, "", 0, false, func(h *reviewStartHost, _ *assistantwire.RolePipeline) error {
 			_, _, err := h.ApplyReceipt(t.Context(), "t1", assistantwire.RolePipelineReceipt{StageIndex: 2, Kind: assistantwire.RoleReceiptBlocked, Summary: refused.Message}, 0, time.Now())
 			return errors.Join(err, errors.New("reported"))
 		}},
@@ -136,20 +155,66 @@ func TestReviewWithoutAReadonlyAgentSaysSo(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := atReview(t)
 			p, _ := h.snapshot()
-			if err := tc.stop(h, p); err == nil {
+			err := tc.stop(h, p)
+			if err == nil {
 				t.Fatal("the stage went on")
 			}
 			p, _ = h.snapshot()
 			if p.State != assistantwire.RolePipelineNeedsUser || h.startCalls != 0 {
 				t.Fatalf("state %s, %d started", p.State, h.startCalls)
 			}
-			if got := reason(p); !strings.Contains(got, tc.want) || p.Attempts[len(p.Attempts)-1].Reason != "blocked" {
-				t.Fatalf("reason = %q, want %q", got, tc.want)
+			last := p.Attempts[len(p.Attempts)-1]
+			got := reason(p)
+			if !strings.Contains(got, tc.want) || strings.Contains(got, again) != tc.lasting || strings.Contains(got, "readonly false") || last.Reason != "blocked" || last.NotStarted != tc.kind || (last.StartRefusal == assistantwire.RolePipelineStartRefusalAgentNotReadonly) != tc.lasting {
+				t.Fatalf("reason = %q (%s), want %q (%s)", got, last.NotStarted, tc.want, tc.kind)
+			}
+			if tc.kind != "" && stageNotStarted(p) != (tc.kind != assistantwire.RolePipelineAgentNotTaken) {
+				t.Fatalf("its supervisor can hand in the result: %v", stageNotStarted(p))
+			}
+			if tc.status != 0 {
+				rec := httptest.NewRecorder()
+				WriteHTTPError(rec, err, "en")
+				var body struct{ Code, Error string }
+				if e := json.Unmarshal(rec.Body.Bytes(), &body); e != nil || rec.Code != tc.status {
+					t.Fatalf("answered %d %s, %v", rec.Code, rec.Body, e)
+				}
+				if told := body.Code == "pipeline_stage_not_started" && body.Error == got; told != (tc.status == 409) || strings.Contains(body.Error, "/secret/path") {
+					t.Fatalf("answered %+v, the card says %q", body, got)
+				}
+				rec = httptest.NewRecorder()
+				WriteHTTPError(rec, err, "zh-Hans")
+				if zh := rec.Body.String(); strings.Contains(zh, "阶段 3 没有开始") != (tc.status == 409) || strings.Contains(zh, "再试还会一样") != tc.lasting {
+					t.Fatalf("answered %s", zh)
+				}
+			}
+			raw, _ := json.Marshal(p) // as a newer manager may write it
+			newer := func(detail string) *assistantwire.RolePipeline {
+				doc := strings.ReplaceAll(string(raw), `"start_refusal":"agent_not_readonly"`, `"start_refusal":`+detail)
+				if !tc.lasting {
+					doc = strings.ReplaceAll(doc, `"not_started":"`, `"start_refusal":`+detail+`,"not_started":"`)
+				}
+				read := new(assistantwire.RolePipeline)
+				if err := json.Unmarshal([]byte(doc), read); err != nil {
+					t.Fatalf("start_refusal %s makes the pipeline unreadable: %v", detail, err)
+				}
+				return read
+			}
+			for _, detail := range []string{`7`, `{"why":"x"}`, `["x"]`, `true`} {
+				if got := newer(detail).Attempts[len(p.Attempts)-1].StartRefusal; tc.kind != "" && got != assistantwire.RolePipelineStartRefusalUnknown {
+					t.Fatalf("start_refusal %s is read as %q", detail, got)
+				}
+			}
+			unknown := newer(`"a_reason_of_tomorrow"`)
+			if got := unknown.Attempts[len(unknown.Attempts)-1].StartRefusal; tc.kind != "" && got != assistantwire.RolePipelineStartRefusalUnknown {
+				t.Fatalf("a refusal this version does not know is read as %q", got)
+			}
+			if got := reason(unknown); tc.kind != "no_readonly_agent" && !strings.Contains(got, needsYou) || tc.status != 0 && !stageNotStarted(unknown) {
+				t.Fatalf("a refusal this version does not know reads %q", got)
 			}
 			// Blocked again without an attempt of its own: a start that nothing answered.
 			later := Clone(p)
 			later.BlockedAt = later.BlockedAt.Add(time.Minute)
-			if got := reason(later); !strings.Contains(got, "is blocked and needs your decision") {
+			if got := reason(later); !strings.Contains(got, needsYou) {
 				t.Fatalf("the reason outlived its attempt: %q", got)
 			}
 			if _, err := PrepareResume(p, time.Now()); err != nil {

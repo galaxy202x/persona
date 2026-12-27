@@ -477,7 +477,13 @@ export function RepoMachineSection({ m, flat, machines, reg, hover, activeKey, g
   const arrange = { arrangeConversationDown, preloadConversationArrange };
   const [folded, toggle] = useFolded(m.foldKey, !online, { holds: Boolean(m.ats?.some((s) => rowKey(s) === activeKey)) || m.repos.some((r) => holdsConversation(repoConversations(r.key), activeKey) || r.worktrees.some((w) => holdsRow(w.navigationTree ?? w.tree, activeKey) || holdsWorkspace(w, selected))) });
   const atsBlock = m.ats && m.ats.length > 0 ? <AtsSidebarSessions rows={m.ats} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} /> : null;
-  const repos = m.repos.map((tree) => <RepoSection key={tree.key} tree={tree} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} selected={selected} conversations={repoConversations(tree.key)} renderConversation={renderConversation} {...arrange} {...actions} onSelectWorkspace={onSelectWorkspace} />);
+  const renderRepo = (tree: RepoTree) => <RepoSection key={tree.key} tree={tree} reg={reg} hover={hover} activeKey={activeKey} go={go} onRowMenu={onRowMenu} selected={selected} conversations={repoConversations(tree.key)} renderConversation={renderConversation} {...arrange} {...actions} onSelectWorkspace={onSelectWorkspace} />;
+  const repos = m.projectSections ? m.projectSections.map(({ key, name, items }) => name ? (
+    <div key={key} role="group" aria-label={name} className="mt-3 min-w-0">
+      <h3 title={name} className="truncate px-2 text-label font-semibold text-ink-2">{name}</h3>
+      <div className="ml-2 border-l sidebar-guide pl-1">{items.map(renderRepo)}</div>
+    </div>
+  ) : renderRepo(items[0])) : m.repos.map(renderRepo);
   if (flat) return <>{atsBlock}{repos}</>;
   return (
     <SidebarGroup className="mt-3" heading={
@@ -584,9 +590,9 @@ function RepoWorktreeRows({ w, repo, row, activeKey, go, selected, ...actions }:
   const mutes = useStore((st) => st.mutes);
   const heldOrder = useHeldSeenOrder();
   const running = w.sessions.filter((s) => !isQuiet(s, mutes, heldOrder)).length;
-  const title = [w.workspace?.project_name, w.name, w.branch, w.path, w.workspace?.source].filter(Boolean).join(" · ");
+  const title = [w.workspace?.project_group_name, w.workspace?.project_name, w.name, w.branch, w.path, w.workspace?.source].filter(Boolean).join(" · ");
   const label = <><span className="min-w-0 truncate">{w.name}</span>{w.workspace?.project_name && w.workspace.project_name !== repo && <span className="min-w-0 max-w-24 truncate text-ink-3">{w.workspace.project_name}</span>}</>;
-  const showWorktreeKind = !w.main && (!w.workspace || (w.workspace.is_main === false && w.workspace.workspace_kind !== "folder"));
+  const showWorktreeKind = !w.main && (!w.workspace || (w.workspace.is_main === false && w.workspace.workspace_kind !== "folder" && w.workspace.workspace_kind !== "folder-workspace"));
   return (
     <div ref={selectedRow} className="mt-px" data-workspace-key={w.workspace ? w.key : undefined}>
       <div className={cx("group/sec relative z-10 flex w-full min-w-0 items-center gap-1.5 whitespace-nowrap rounded-control py-1 pl-3 pr-2 text-left text-[11.5px] text-ink-2 hover:bg-hover", selected === w.key && "bg-hover")} {...(w.target && actions.onWorkspaceMenu ? contextMenuProps((at, anchor) => actions.onWorkspaceMenu!(w.target!, anchor, at)) : {})}>

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_switch_unnamed_computer">未命名电脑</string>
+    <string name="spacepro_switch_inbox">查看和回复消息</string>
+    <string name="spacepro_switch_todos">查看任务和待确认事项</string>
+    <string name="spacepro_switch_computers">查看连接状态和会话</string>
+    <string name="spacepro_switch_usage">查看用量和趋势</string>
+    <string name="spacepro_switch_knowledge">查找笔记和文档</string>
+    <string name="spacepro_switch_extensions">管理已安装的扩展</string>
+    <string name="spacepro_switch_searching">正在搜索对话…</string>
+</resources>

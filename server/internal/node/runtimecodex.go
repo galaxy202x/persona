@@ -3,6 +3,7 @@ package node
 import (
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -90,4 +91,28 @@ func (b *runtimeRegistry) codexThreads() map[string]codexClaim {
 		h.mu.Unlock()
 	}
 	return out
+}
+
+// t3codeCodexThreadOf resolves raw Codex thread to its unique non-assistant T3 Code bridge session when line descends
+// from the running T3 server's Codex app-server (directly or through t3 __process-launcher). inT3 is true whenever
+// line belongs to T3 Code's Codex app-server, so callers never fall back to a raw Codex session id on ambiguity or mismatch.
+func (n *Node) t3codeCodexThreadOf(thread string, line []int, parent func(int) (int, error)) (session string, inT3 bool) {
+	st, ok := t3codeServerOf(t3codeHome())
+	if !ok || !st.LaunchedCodex(line, parent, processArgv, processExecutable, codexdiscovery.IsAppServerProcess) {
+		return "", false
+	}
+	row, _ := n.t3codeCodexRowOf(thread)
+	return row, true
+}
+
+// t3codeCodexRowOf returns the unique non-assistant local T3 Code bridge row claiming raw Codex thread ("" when none or ambiguous).
+func (n *Node) t3codeCodexRowOf(thread string) (row string, claimed bool) {
+	if !validID(thread) {
+		return "", false
+	}
+	row, claimed = n.t3codeRowMatching(func(h *runtimeConn, id string) bool { return h.codexThreads[id] == thread })
+	if row != "" && (n.isAssistantSession(row) || n.runtimeAssistant(row)) {
+		return "", true
+	}
+	return row, claimed
 }

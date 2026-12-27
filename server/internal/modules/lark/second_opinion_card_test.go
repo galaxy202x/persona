@@ -127,7 +127,7 @@ func TestStampSecondOpinionDecisionButton(t *testing.T) {
 
 		var posted *botcard.Card
 		h := &outboundHost{Service: s}
-		l := New(h)
+		l := New(h, given(h))
 		card := samplePendingDecisionCard(i18n.En, "todo_layer_post")
 		if _, err := l.Post(ctx, assistantwire.ChannelTarget{}, "", card, "fb", "k1"); err != nil {
 			t.Fatalf("Layer.Post: %v", err)
@@ -283,7 +283,7 @@ func TestStampSecondOpinionDecisionButton(t *testing.T) {
 		s.setSecondOpinion(port)
 
 		h := &outboundHost{Service: s}
-		l := New(h)
+		l := New(h, given(h))
 
 		// Closed Grey decision redraw must bypass stamping without calling Available(ctx).
 		closed := botcard.NewCard("Decision: Roll out v2", botcard.Grey, "Taken").

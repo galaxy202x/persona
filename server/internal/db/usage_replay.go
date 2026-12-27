@@ -195,6 +195,9 @@ func (old usageCredit) reconcileWithShards(
 		return owner
 	}
 	remTotal := total
+	activeShards := 0
+	var singleSID string
+	var singleTokens devicewire.UsageTokens
 	for sid, c := range newShards {
 		t := devicewire.UsageTokens(c)
 		if sid == "" && t != (devicewire.UsageTokens{}) {
@@ -202,6 +205,10 @@ func (old usageCredit) reconcileWithShards(
 		}
 		if !remTotal.Take(t) {
 			return old.reconcile(total, incoming, true)
+		}
+		if t != (devicewire.UsageTokens{}) {
+			activeShards++
+			singleSID, singleTokens = sid, t
 		}
 	}
 	if remTotal != (devicewire.UsageTokens{}) {
@@ -230,6 +237,7 @@ func (old usageCredit) reconcileWithShards(
 		return old.reconcile(total, incoming, true)
 	}
 	if len(old.parts) == 0 {
+		mixed := activeShards > 1
 		var parts []devicewire.UsageAllocation
 		for _, sid := range slices.Sorted(maps.Keys(newShards)) {
 			t := devicewire.UsageTokens(newShards[sid])
@@ -238,8 +246,8 @@ func (old usageCredit) reconcileWithShards(
 			}
 			owner := resolveOwner(sid)
 			parts = mergeUsageAllocation(parts, devicewire.UsageAllocation{
-				UsageOwner: owner, UsageTokens: t, Mixed: len(newShards) > 1,
-				Locked: len(newShards) > 1 && owner.DirectionID == devicewire.UsageUnassigned && owner.Role == devicewire.UsageUnknown,
+				UsageOwner: owner, UsageTokens: t, Mixed: mixed,
+				Locked: mixed && owner.DirectionID == devicewire.UsageUnassigned && owner.Role == devicewire.UsageUnknown,
 			})
 		}
 		return parts
@@ -281,12 +289,8 @@ func (old usageCredit) reconcileWithShards(
 		}
 	}
 	if len(old.parts) == 1 && old.parts[0].DirectionID == devicewire.UsageUnassigned &&
-		old.parts[0].Role == devicewire.UsageUnknown && !old.parts[0].Locked && len(newShards) == 1 {
-		for sid, c := range newShards {
-			if sid != "" {
-				return []devicewire.UsageAllocation{{UsageOwner: resolveOwner(sid), UsageTokens: devicewire.UsageTokens(c)}}
-			}
-		}
+		old.parts[0].Role == devicewire.UsageUnknown && !old.parts[0].Locked && activeShards == 1 && singleSID != "" {
+		return []devicewire.UsageAllocation{{UsageOwner: resolveOwner(singleSID), UsageTokens: singleTokens}}
 	}
 	remDelta := expectedDelta
 	keep := slices.Clone(old.parts)

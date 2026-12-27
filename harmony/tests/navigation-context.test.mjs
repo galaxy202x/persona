@@ -218,7 +218,7 @@ test('the session and tools menus each expose one terminal and one desktop entry
   const foreign = local.copy('other-hub');
   Object.assign(owner, { connected: true, demo: false, profile: { id: 'chosen-hub', manager: 'chosen-manager' },
     machines: [foreign, local], selected: row('session', 'chosen-manager', 'session'), mainId: '', messages: [],
-    isChat: () => true, canStop: () => false, canAutoRenameAgent: () => false, scope: () => 'chosen', connectionGeneration: () => 3,
+    screenShareModuleAllowed: () => true, isChat: () => true, canStop: () => false, canAutoRenameAgent: () => false, scope: () => 'chosen', connectionGeneration: () => 3,
     owns: () => true, target: () => 'sample-chat', selectWorkspaceTab: index => tabs.push(index) });
   Object.assign(menu, { detailModel: owner, model: { mainActivityRow: () => undefined }, targetReady: () => true,
     wide: () => false, mainDestination: () => false, hideChatTitle: () => false, chatMenuRevision: 0,

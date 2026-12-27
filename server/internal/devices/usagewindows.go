@@ -2173,7 +2173,7 @@ func usageWindowsAnswer(accounts []proto.UsageAccount, hidden []string, now time
 		accounts = []proto.UsageAccount{}
 	}
 	// can_refresh announces Refresh now (POST /api/v1/usage/windows/refresh): a manager from before it says nothing.
-	out := map[string]any{"accounts": publicUsageAccounts(reconcileAntigravityUsage(accounts, now)), "checked_at": now.UTC(), "can_refresh": true}
+	out := map[string]any{"accounts": publicUsageAccounts(DisplayUsageAccounts(accounts, now)), "checked_at": now.UTC(), "can_refresh": true}
 	if len(hidden) > 0 {
 		out["hidden_providers"] = hidden
 	}

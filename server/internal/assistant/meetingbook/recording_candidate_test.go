@@ -66,7 +66,7 @@ func TestCandidateRoomSendErrorWhenTheGuestBookCannotBeRead(t *testing.T) {
 		{"unreadable book: not listed, cannot tell", unreadable, "o2", unlisted, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := CandidateRoomSendError(ctx, tc.rooms, false, "mac", tc.session, i18n.En, tc.listed)
+			err := CandidateRoomSendError(ctx, tc.rooms, false, "mac", tc.session, i18n.En, tc.listed, nil)
 			if !tc.refuse {
 				if err != nil {
 					t.Fatalf("refused: %v", err)
@@ -78,8 +78,8 @@ func TestCandidateRoomSendErrorWhenTheGuestBookCannotBeRead(t *testing.T) {
 			}
 		})
 	}
-	if err := CandidateRoomSendError(ctx, unreadable, true, "mac", "room1", i18n.En, unlisted); err != nil {
-		t.Fatalf("a ready candidate decides itself, got %v", err)
+	if err := CandidateRoomSendError(ctx, unreadable, true, "mac", "room1", i18n.En, unlisted, nil); err != nil {
+		t.Fatalf("ready, and the book cannot say whether it is a room: %v", err)
 	}
 }
 
@@ -111,7 +111,7 @@ func TestCandidateRoomSendErrorProperty(t *testing.T) {
 		if bookReadable {
 			rooms, want = readable, session == "room1"
 		}
-		err := CandidateRoomSendError(ctx, rooms, false, "mac", session, i18n.En, row)
+		err := CandidateRoomSendError(ctx, rooms, false, "mac", session, i18n.En, row, nil)
 		if bookReadable && asked {
 			t.Fatal("the session list was read while the guest book was readable")
 		}

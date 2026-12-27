@@ -28,7 +28,7 @@ var todoStateChanges = `SELECT t.id, v.version, k.id IS NULL, f.*
 	LEFT JOIN unnest($2::text[], $3::text[]) AS k(id, version) ON k.id = t.id AND k.version = v.version
 	LEFT JOIN LATERAL (SELECT ` + todoStateColumns + `
 		FROM (SELECT s.reviews->-1 AS value WHERE k.id IS NULL OFFSET 0) last_review
-		CROSS JOIN LATERAL (SELECT ` + todoStateBasis + ` AS value) basis) f ON true
+		` + todoStateBasisJoin + `) f ON true
 	WHERE t.id = ANY($1)`
 
 // ListTodoStateChanges is ListTodoStates for a caller that kept rows: known has the version each was read at, by id. It

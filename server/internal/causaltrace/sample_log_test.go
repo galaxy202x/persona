@@ -123,3 +123,43 @@ func TestSampleLogConcurrentAndUnavailable(t *testing.T) {
 		}
 	}
 }
+
+func TestEnableSampleLogNilIdempotentAndReplace(t *testing.T) {
+	dir := t.TempDir()
+	var nilRing *causaltrace.Ring
+	nilStop := nilRing.EnableSampleLog(filepath.Join(dir, "nil.jsonl"), causaltrace.ProcessHub)
+	nilStop()
+	nilStop()
+
+	r := causaltrace.NewRing(4)
+	path1 := filepath.Join(dir, "first.jsonl")
+	path2 := filepath.Join(dir, "second.jsonl")
+	now := time.Now().UTC()
+
+	stop1 := r.EnableSampleLog(path1, causaltrace.ProcessHub)
+	r.Record(traceSample(1, now, "bus", "first_err", 1, causaltrace.StatusError))
+
+	// Replacing the attached writer must drain and close the previous writer cleanly.
+	stop2 := r.EnableSampleLog(path2, causaltrace.ProcessHub)
+	if data, err := os.ReadFile(path1); err != nil || !bytes.Contains(data, []byte("first_err")) {
+		t.Fatalf("replaced sample log was not drained: %q %v", data, err)
+	}
+
+	// Stopping the replaced handle after replacement must be a safe no-op.
+	stop1()
+	stop1()
+
+	r.Record(traceSample(2, now.Add(time.Second), "bus", "second_err", 1, causaltrace.StatusError))
+
+	// Calling the active stop handle concurrently and repeatedly must be idempotent.
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() { stop2() })
+	}
+	wg.Wait()
+	stop2()
+
+	if data, err := os.ReadFile(path2); err != nil || !bytes.Contains(data, []byte("second_err")) {
+		t.Fatalf("replacement sample log missing span: %q %v", data, err)
+	}
+}

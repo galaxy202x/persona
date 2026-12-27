@@ -416,7 +416,7 @@ func (b *Bridge) startedRows(taken map[string]string, now time.Time) (rows []*or
 // folder in a Git repository Orca does not have (not the home folder, the root or a temporary folder), the repository
 // added to Orca (repo.add), as a terminal start adds it. Never an unrelated one: a folder no worktree holds is refused.
 func (b *Bridge) chatWorktree(ctx context.Context, cwd string) (*orcart.Worktree, error) {
-	trees, _, _, err := b.c.Worktrees(ctx, "")
+	trees, _, _, err := displayWorktrees(ctx, b.c, "")
 	if err != nil {
 		return nil, orcaWriteErr(err)
 	}
@@ -426,7 +426,7 @@ func (b *Bridge) chatWorktree(ctx context.Context, cwd string) (*orcart.Worktree
 	}
 	if strings.TrimSpace(cwd) != "" && CanAutoRegister(path, b.local.RealPath) {
 		if root, err := FindGitRoot(path); err == nil && root != "" && b.c.RepoAdd(ctx, root, "git") == nil {
-			if trees, _, _, err = b.c.Worktrees(ctx, ""); err == nil {
+			if trees, _, _, err = displayWorktrees(ctx, b.c, ""); err == nil {
 				if w := orcaDeepest(trees, path); w != nil {
 					return w, nil
 				}

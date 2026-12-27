@@ -1,0 +1,6 @@
+{
+  "description": "Shrink-only baseline of unbounded archive decompression calls in extensions/ non-test Go code: gzip/zlib/flate NewReader and archive/zip (*zip.File).Open readers passed unbound to io.ReadAll, io.Copy or io.CopyBuffer. Counts may stay the same or decrease, never increase; files not listed allow 0. Bound the stream with io.LimitReader, io.CopyN, ext.ReadBounded, or the pluginkit GunzipBytesBounded/GunzipBounded/ReadZipFileBounded helpers.",
+  "files": {
+    "extensions/enkeep-memory/internal/store/tiering.go": 1
+  }
+}

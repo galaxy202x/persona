@@ -20,13 +20,19 @@ import (
 
 // doAsCaller is w.do as the caller p, as the hub's auth found it.
 func (w *botWorld) doAsCaller(t *testing.T, p principal, method, path, body string) (int, map[string]any) {
+	code, raw := w.doAsCallerRaw(t, p, method, path, body)
+	out := map[string]any{}
+	_ = json.Unmarshal(raw, &out)
+	return code, out
+}
+
+// doAsCallerRaw returns the status and the raw response body bytes, for assertions on the exact JSON keys.
+func (w *botWorld) doAsCallerRaw(t *testing.T, p principal, method, path, body string) (int, []byte) {
 	t.Helper()
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	w.mux.ServeHTTP(rec, req.WithContext(withPrincipal(req.Context(), p)))
-	out := map[string]any{}
-	_ = json.Unmarshal(rec.Body.Bytes(), &out)
-	return rec.Code, out
+	return rec.Code, rec.Body.Bytes()
 }
 
 var ownApp = principal{Role: roleFull, ID: "dev_phone", Name: "iPhone"}
@@ -464,13 +470,16 @@ func TestCalendarGrantRoutesManualAndTransientErrors(t *testing.T) {
 		ConsoleURL:   "https://open.feishu.cn/app/cli_test/safe",
 		AuthorizeURL: "https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=secret-state-xyz",
 	}
+	manualGrant := grantErr.(*larksyncwire.ManualRedirectError)
 	for _, tc := range []struct {
 		path, body, wantCode string
 	}{
 		{"/api/v1/meetings/calendar-grant", `{"provider":"feishu","redirect_uri":"https://hub.example.com/lark-oauth"}`, codeMeetingsGrantUnavailable},
 		{"/api/v1/meetings/lark/calendar-grant", `{"redirect_uri":"https://hub.example.com/lark-oauth"}`, codeLarkCalendarGrantOff},
 	} {
-		code, out := w.doAsCaller(t, ownApp, "POST", tc.path, tc.body)
+		code, raw := w.doAsCallerRaw(t, ownApp, "POST", tc.path, tc.body)
+		out := map[string]any{}
+		_ = json.Unmarshal(raw, &out)
 		if code != http.StatusServiceUnavailable || out["code"] != tc.wantCode {
 			t.Fatalf("%s manual: %d %v, want 503 %s", tc.path, code, out, tc.wantCode)
 		}
@@ -481,6 +490,35 @@ func TestCalendarGrantRoutesManualAndTransientErrors(t *testing.T) {
 		}
 		if errText, _ := out["error"].(string); !strings.Contains(errText, "https://open.feishu.cn/app/cli_test/safe") || !strings.Contains(errText, "https://hub.example.com/lark-oauth") {
 			t.Fatalf("%s manual error text = %q, want console_url and redirect_uri", tc.path, errText)
+		}
+		// The body decodes into the generated shared wire type with every manual field populated.
+		switch tc.path {
+		case "/api/v1/meetings/calendar-grant":
+			var got meetingwire.MeetingsError
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("%s decode MeetingsError: %v", tc.path, err)
+			}
+			if got.Code != meetingwire.MeetingsErrorCodeCalendarGrantUnavailable || !got.Manual ||
+				got.RedirectUri != manualGrant.RedirectURI ||
+				got.ConsoleURL != manualGrant.ConsoleURL ||
+				got.AuthorizeURL != manualGrant.AuthorizeURL ||
+				got.Message != out["error"] {
+				t.Fatalf("%s structured MeetingsError = %+v", tc.path, got)
+			}
+		case "/api/v1/meetings/lark/calendar-grant":
+			var got larkmeetingwire.LarkMeetingJoinError
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("%s decode LarkMeetingJoinError: %v", tc.path, err)
+			}
+			if got.Code != larkmeetingwire.LarkMeetingJoinErrorCodeLarkCalendarGrantUnavailable || !got.Manual ||
+				got.RedirectUri != manualGrant.RedirectURI ||
+				got.ConsoleURL != manualGrant.ConsoleURL ||
+				got.AuthorizeURL != manualGrant.AuthorizeURL ||
+				got.Message != out["error"] {
+				t.Fatalf("%s structured LarkMeetingJoinError = %+v", tc.path, got)
+			}
+		default:
+			t.Fatalf("unexpected path %s", tc.path)
 		}
 	}
 	logMu.Lock()
@@ -498,9 +536,39 @@ func TestCalendarGrantRoutesManualAndTransientErrors(t *testing.T) {
 		{"/api/v1/meetings/calendar-grant", `{"provider":"feishu","redirect_uri":"https://hub.example.com/lark-oauth"}`, codeMeetingsUnavailable},
 		{"/api/v1/meetings/lark/calendar-grant", `{"redirect_uri":"https://hub.example.com/lark-oauth"}`, codeLarkCalendarFailed},
 	} {
-		code, out := w.doAsCaller(t, ownApp, "POST", tc.path, tc.body)
+		code, raw := w.doAsCallerRaw(t, ownApp, "POST", tc.path, tc.body)
+		out := map[string]any{}
+		_ = json.Unmarshal(raw, &out)
 		if code != http.StatusServiceUnavailable || out["code"] != tc.wantCode || out["manual"] != nil {
 			t.Fatalf("%s transient: %d %v, want 503 %s without manual", tc.path, code, out, tc.wantCode)
+		}
+		for _, key := range []string{"manual", "redirect_uri", "console_url", "authorize_url"} {
+			if _, present := out[key]; present {
+				t.Fatalf("%s transient body unexpectedly carries %s: %s", tc.path, key, raw)
+			}
+		}
+		// Decoding into the generated type leaves the optional fields at their zero values, and re-encoding omits them.
+		switch tc.path {
+		case "/api/v1/meetings/calendar-grant":
+			var got meetingwire.MeetingsError
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("%s decode MeetingsError: %v", tc.path, err)
+			}
+			if got.Manual || got.RedirectUri != "" || got.ConsoleURL != "" || got.AuthorizeURL != "" {
+				t.Fatalf("%s MeetingsError optional fields not zero: %+v", tc.path, got)
+			}
+			reencoded, _ := json.Marshal(got)
+			if strings.Contains(string(reencoded), "manual") || strings.Contains(string(reencoded), "authorize_url") {
+				t.Fatalf("%s re-encoded body leaks optional fields: %s", tc.path, reencoded)
+			}
+		case "/api/v1/meetings/lark/calendar-grant":
+			var got larkmeetingwire.LarkMeetingJoinError
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatalf("%s decode LarkMeetingJoinError: %v", tc.path, err)
+			}
+			if got.Manual || got.RedirectUri != "" || got.ConsoleURL != "" || got.AuthorizeURL != "" {
+				t.Fatalf("%s LarkMeetingJoinError optional fields not zero: %+v", tc.path, got)
+			}
 		}
 	}
 }

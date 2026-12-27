@@ -25,6 +25,7 @@ type supervisorHost struct {
 	dispatched  int
 	reviews     int
 	dispatchErr error
+	reviewErr   error
 	facts       TaskFacts
 	sessions    []proto.Session
 	unlisted    bool // the computer does not answer
@@ -73,7 +74,7 @@ func (h *supervisorHost) MarkReviewState(context.Context, string, *assistantwire
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.reviews++
-	return nil
+	return h.reviewErr
 }
 func (h *supervisorHost) Delivery(string) DeliveryHost { return supervisorDelivery{h: h} }
 
@@ -364,6 +365,57 @@ func TestSupervisorResultWaitsForTheOwner(t *testing.T) {
 	h.sessions = []proto.Session{{MachineID: "box", SessionID: "s_dev", State: proto.StateWorking}}
 	if _, err := h.hand(pass()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// The last stage passed, but the task could not be put up for its review: the same result again tries that, and nothing else.
+func TestSupervisorRetriesTheReviewOfAPassedPipeline(t *testing.T) {
+	h := newSupervisorHost(reviewNotStarted(t))
+	h.reviewErr = errors.New("the store did not answer")
+	for try := 1; try <= 2; try++ {
+		if note, err := h.hand(pass()); err != nil || !strings.Contains(note, "the store did not answer") || !strings.Contains(note, "same result again") || h.reviews != try {
+			t.Fatalf("try %d: %q, %v, asked for the review %d times", try, note, err, h.reviews)
+		}
+	}
+	h.reviewErr = nil
+	revision := h.doc(t).Revision
+	if note, err := h.hand(pass()); err != nil || !strings.Contains(note, "recorded already") || h.reviews != 3 {
+		t.Fatalf("%q, %v, asked for the review %d times", note, err, h.reviews)
+	}
+	if p := h.doc(t); p.Revision != revision || h.dispatched != 0 || p.State != assistantwire.RolePipelinePendingReview {
+		t.Fatalf("%+v, dispatched %d", p, h.dispatched)
+	}
+	// An earlier stage's result sent again has nothing to do with the review.
+	earlier := assistantwire.RolePipelineStageResult{StageIndex: 1, Round: 1, Verdict: "pass", Reviewed: "built it", Head: devHead}
+	h.testCASStore.doc.Attempts = append([]assistantwire.RolePipelineAttempt{{StageIndex: 1, Round: 1, Kind: assistantwire.RoleReceiptDone, Accepted: true,
+		Supervisor: supervisorID, Summary: "built it", Head: devHead}}, h.testCASStore.doc.Attempts...)
+	if note, err := h.hand(earlier); err != nil || !strings.Contains(note, "recorded already") || h.reviews != 3 {
+		t.Fatalf("%q, %v, asked for the review %d times", note, err, h.reviews)
+	}
+	for name, facts := range map[string]TaskFacts{"parked": {Waiting: true}, "closed": {Closed: true}, "held": {OwnerHeld: true}, "deciding": {DecisionOpen: true}} {
+		h.facts = facts // a review asked for now would end it
+		if note, err := h.hand(pass()); err != nil || !strings.Contains(note, "recorded already") || !strings.Contains(note, "asked for no review") || h.reviews != 3 {
+			t.Fatalf("%s: %q, %v, asked for the review %d times", name, note, err, h.reviews)
+		}
+	}
+	h.facts, h.reviewErr = TaskFacts{}, ErrConflict // another write came first, twice
+	for try := 4; try <= 5; try++ {
+		if note, err := h.hand(pass()); err != nil || !strings.Contains(note, "asked for no review") || !strings.Contains(note, "same result again") || h.reviews != try {
+			t.Fatalf("conflict: %q, %v, asked for the review %d times", note, err, h.reviews)
+		}
+	}
+	h.reviewErr = nil
+	if note, err := h.hand(pass()); err != nil || strings.Contains(note, "no review") || h.reviews != 6 {
+		t.Fatalf("after the conflict: %q, %v, asked for the review %d times", note, err, h.reviews)
+	}
+	h.facts = TaskFacts{ReadFailed: true}
+	if note, err := h.hand(pass()); err != nil || !strings.Contains(note, "same result again") || h.reviews != 6 {
+		t.Fatalf("unread: %q, %v, asked for the review %d times", note, err, h.reviews)
+	}
+	h.facts = TaskFacts{}
+	h.replaced = true // somebody else's task by now
+	if _, err := h.hand(pass()); !errors.Is(err, ErrNotAllowed) || h.reviews != 6 {
+		t.Fatalf("%v, asked for the review %d times", err, h.reviews)
 	}
 }
 

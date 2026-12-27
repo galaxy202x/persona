@@ -7,7 +7,6 @@ import (
 	"io"
 	"regexp"
 	"strings"
-	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -76,19 +75,15 @@ func dropSplitRune(s string) string {
 	return s
 }
 
-func lazyRegexp(pattern string) func() *regexp.Regexp {
-	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(pattern) })
-}
-
 // splitReference is the start of an HTML character reference at the end of a text: its "&" and what of the name or
 // number follows, without the ";" that would end it.
-var splitReference = lazyRegexp(`&(?:#[0-9]{0,7}|#[xX][0-9a-fA-F]{0,6}|[A-Za-z][A-Za-z0-9]{0,31})?$`)
+var splitReference = regexp.MustCompile(`&(?:#[0-9]{0,7}|#[xX][0-9a-fA-F]{0,6}|[A-Za-z][A-Za-z0-9]{0,31})?$`)
 
 // dropSplitReference drops a character reference a byte cut left unfinished at the end of s: html.UnescapeString would
 // leave "&nb" as it is, and read "&#82", the start of "&#8212;", as an "R".
 func dropSplitReference(s string) string {
 	if i := strings.LastIndexByte(s, '&'); i >= 0 && len(s)-i <= 34 {
-		if loc := splitReference().FindStringIndex(s[i:]); loc != nil {
+		if loc := splitReference.FindStringIndex(s[i:]); loc != nil {
 			return s[:i]
 		}
 	}
@@ -107,7 +102,7 @@ func TextFromRaw(raw []byte) string {
 
 // Require both a delimiter line (RFC 2046 section 5.1.1) and a part
 // header. A signature, a dashed separator or a mention of MIME is text.
-var partStart = lazyRegexp(`(?i)^--([a-z0-9'()+_,./:=? -]{1,70})[ \t]*\r?\n(?:content-(?:type|transfer-encoding|disposition)|mime-version)[ \t]*:`)
+var partStart = regexp.MustCompile(`(?i)^--([a-z0-9'()+_,./:=? -]{1,70})[ \t]*\r?\n(?:content-(?:type|transfer-encoding|disposition)|mime-version)[ \t]*:`)
 
 // recoverMultipart gives both body walkers the same view of a part whose
 // enclosing Content-Type is missing, mislabeled or has a broken boundary.
@@ -125,7 +120,7 @@ func recoverMultipart(e *gomessage.Entity, scanLeft *int, cut bool) *gomessage.E
 	if !bytes.HasPrefix(prefix, []byte("--")) {
 		return e
 	}
-	match := partStart().FindSubmatch(prefix)
+	match := partStart.FindSubmatch(prefix)
 	if match == nil {
 		return e
 	}
@@ -435,21 +430,21 @@ func TruncateRunes(s string, n int) string {
 func PlainText(html string) string { return strings.Join(strings.Fields(StripHTML(html)), " ") }
 
 var (
-	blockTag   = lazyRegexp(`(?i)<\s*(br|/p|/div|/ul|/ol|/tr|/h[1-6]|/blockquote|/table)\b[^>]*>`)
-	listItem   = lazyRegexp(`(?i)<\s*li\b[^>]*>`)
-	spaces     = lazyRegexp(`[ \t\x{00a0}]+`)
-	blankLines = lazyRegexp(`\n{3,}`)
+	blockTag   = regexp.MustCompile(`(?i)<\s*(br|/p|/div|/ul|/ol|/tr|/h[1-6]|/blockquote|/table)\b[^>]*>`)
+	listItem   = regexp.MustCompile(`(?i)<\s*li\b[^>]*>`)
+	spaces     = regexp.MustCompile(`[ \t\x{00a0}]+`)
+	blankLines = regexp.MustCompile(`\n{3,}`)
 )
 
 // ReadableText is an HTML mail as text that keeps its paragraphs and list items (PlainText flattens everything onto
 // one line, fine for a preview but not for reading or translating).
 func ReadableText(h string) string {
 	h = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(h) // line breaks in the source are only spaces
-	h = blockTag().ReplaceAllString(h, "\n$0")
-	h = listItem().ReplaceAllString(h, "\n• $0")
+	h = blockTag.ReplaceAllString(h, "\n$0")
+	h = listItem.ReplaceAllString(h, "\n• $0")
 	var lines []string
 	for _, l := range strings.Split(strings.ReplaceAll(StripHTML(h), "\r", ""), "\n") {
-		lines = append(lines, strings.TrimSpace(spaces().ReplaceAllString(l, " ")))
+		lines = append(lines, strings.TrimSpace(spaces.ReplaceAllString(l, " ")))
 	}
-	return strings.TrimSpace(blankLines().ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
+	return strings.TrimSpace(blankLines.ReplaceAllString(strings.Join(lines, "\n"), "\n\n"))
 }

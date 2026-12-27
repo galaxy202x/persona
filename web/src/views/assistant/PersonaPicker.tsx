@@ -2,10 +2,8 @@
 // Kept separate from Persona.tsx so the picker, its dialogs, look-upload.ts and its copy stay off the cold first screen.
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../lib/api";
-import {
-  BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, PERSONA_STATES, usablePersonas,
-  type LookCurrent, type LookView, type PersonaInfo,
-} from "../../lib/persona";
+import { BUILTIN_PERSONA, isBuiltinPersona, localized, lookPackages, normalizePersonaChoice, usablePersonas, type LookCurrent, type LookView, type PersonaInfo } from "../../lib/persona";
+import { PERSONA_STATES } from "../../lib/persona-states";
 import { hubHas, useStore } from "../../lib/store";
 import { deleteUploadedLook, LOOK_UPLOADS_FEATURE, LOOK_UPLOADS_STATES_FEATURE, refusalText, type UploadAnswer } from "../../lib/look-upload";
 import { Button, cx, Dialog, IconButton } from "../../ui/atoms";

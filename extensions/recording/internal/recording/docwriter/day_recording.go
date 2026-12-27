@@ -45,7 +45,7 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		if !exists {
 			return kbdoc.Commit{}, ErrNotFound
 		}
-		if cur.Trimmed() {
+		if cur.Trimmed() || s.pastTextDays(ctx, cur.StartedAt, now) {
 			out.Status = StatusExpired
 			out.Revision = baseRev
 			out.MetaRevision = cur.Revision
@@ -169,7 +169,7 @@ func (s *Service) AppendDay(ctx context.Context, req AppendDayRequest) (*WriteOu
 		if !m.Complete {
 			m.RecapComplete = false
 		}
-		m.Name = recordingName(&m, s.zoneFor(&m))
+		m.Name = s.name(&m)
 		m.Updated = now
 
 		metaRaw, err := encodeMeta(&m)

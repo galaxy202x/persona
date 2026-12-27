@@ -163,7 +163,13 @@ internal fun providerDraftOf(l: HubLauncher): NewProviderDraft {
     val mode = proxyModeOf(l.proxy.orEmpty(), noProxy, gatewayHost(url))
     return NewProviderDraft(
         name = l.name, displayName = l.displayName, kind = if (l.isApi) "api" else "launcher", api = l.api?.takeIf { it.isNotBlank() } ?: "messages",
-        baseUrl = url, auth = if (l.auth == "bearer") "bearer" else "api_key", model = model,
+        baseUrl = url,
+        remoteBaseUrl = l.remoteBaseUrl.orEmpty(),
+        machineBaseUrls = l.machineBaseUrls.entries
+            .filter { (_, value) -> value.isNotBlank() }
+            .sortedBy { it.key }
+            .map { (machineId, value) -> MachineBaseUrlRow(machineId = machineId, url = value) },
+        auth = if (l.auth == "bearer") "bearer" else "api_key", model = model,
         smallModel = l.smallModel.orEmpty(), subagentModel = l.subagentModel.orEmpty(), args = l.args.joinToString(" "),
         agent = l.agent?.takeIf { it.isNotBlank() } ?: "claude", models = models,
         opusModel = l.opusModel.orEmpty(), sonnetModel = l.sonnetModel.orEmpty(), haikuModel = l.haikuModel.orEmpty(), fableModel = l.fableModel.orEmpty(),
@@ -212,6 +218,10 @@ internal fun providerUpdate(d: NewProviderDraft, old: HubLauncher, scope: ScopeF
     val now = d.extras()
     val before = providerDraftOf(old).extras()
     fun <T> changed(pick: (Extras) -> T): T? = pick(now).takeIf { !d.chat && it != pick(before) }
+    val nextRemote = d.remoteBaseUrl.trim()
+    val prevRemote = old.remoteBaseUrl.orEmpty().trim()
+    val remoteBaseUrlOut = nextRemote.takeIf { it != prevRemote }
+    val machineBaseUrlsOut = machineBaseUrlPatch(d.machineBaseUrls, old)
     return ProviderUpdate(
         name = old.name, kind = d.kind, api = if (api) d.api else "messages", baseUrl = d.baseUrl.trim(), model = d.model.trim(),
         smallModel = if (api) "" else d.smallModel.trim(), subagentModel = if (api) "" else d.subagentModel.trim(),
@@ -233,6 +243,8 @@ internal fun providerUpdate(d: NewProviderDraft, old: HubLauncher, scope: ScopeF
         share = scope.share, scopeMachines = scope.scopeMachines, delivery = scope.delivery, ownService = scope.ownService,
         machineKeys = scope.machineKeys, machineKeyReferences = scope.machineKeyReferences,
         viaMachine = d.viaMachine.takeIf { api && it != old.viaMachine.orEmpty() },
+        remoteBaseUrl = remoteBaseUrlOut,
+        machineBaseUrls = machineBaseUrlsOut,
     )
 }
 
@@ -257,6 +269,8 @@ internal fun NewProvider.withExtras(d: NewProviderDraft, scope: ScopeFields): Ne
         effort = e.effort.set().takeIf { launch },
         share = scope.share, scopeMachines = scope.scopeMachines, delivery = scope.delivery, ownService = scope.ownService,
         machineKeys = scope.machineKeys, machineKeyReferences = scope.machineKeyReferences,
+        remoteBaseUrl = d.remoteBaseUrl.trim().set(),
+        machineBaseUrls = machineBaseUrlCreateMap(d.machineBaseUrls),
     )
 }
 

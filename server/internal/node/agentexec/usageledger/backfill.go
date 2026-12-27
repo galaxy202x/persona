@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -175,7 +176,15 @@ type limiter struct {
 
 // Wait accounts for n bytes and waits until they fit the rate.
 func (l *Limiter) Wait(ctx context.Context, n int) error {
-	l.Read += int64(n)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if l == nil || l.Rate <= 0 || math.IsNaN(l.Rate) || math.IsInf(l.Rate, 0) {
+		return ctx.Err()
+	}
+	if n > 0 {
+		l.Read += int64(n)
+	}
 	ahead := time.Duration(float64(l.Read)/l.Rate*float64(time.Second)) - time.Since(l.Start)
 	if ahead <= 0 {
 		return ctx.Err()

@@ -1,5 +1,6 @@
 """go_partitions: internal/node's and internal/assistant's tests split into exact, disjoint -run patterns (CI shards,
 release build, test-server.sh)."""
+import os
 from pathlib import Path
 import re
 import unittest
@@ -19,7 +20,18 @@ ok  \texample/server/internal/node\t0.123s
 """
 
 
+def without_cap(test):
+    """Leave the caller's own PERSONA_GO_TEST_PARTITIONS_MAX out of the test's environment; a test may set its own."""
+    patcher = mock.patch.dict(os.environ)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    os.environ.pop("PERSONA_GO_TEST_PARTITIONS_MAX", None)
+
+
 class PartitionTests(unittest.TestCase):
+    def setUp(self):
+        without_cap(self)
+
     def test_names_keep_runnable_tests_and_drop_benchmarks_and_the_summary(self):
         self.assertEqual(gp.names(LISTING), ["TestAlpha", "TestBeta", "ExampleDelta", "FuzzEpsilon", "TestZeta"])
 
@@ -119,6 +131,28 @@ class PartitionTests(unittest.TestCase):
         self.assertEqual(gp.partition_count("./internal/devices", 600, race=True, cpus=64), 4)
         self.assertEqual(gp.partition_count("./internal/node", 4400, race=True, cpus=64), 16)
 
+    def test_the_cap_lowers_the_count_with_and_without_race(self):
+        for cap, race, want in (("3", False, 3), ("3", True, 3), ("1", False, 1), ("64", False, 16), ("64", True, 32),
+                                ("", False, 16), (" ", True, 32)):
+            with self.subTest(cap=cap, race=race):
+                os.environ["PERSONA_GO_TEST_PARTITIONS_MAX"] = cap
+                self.assertEqual(gp.partition_count("./internal/assistant", 9000, race=race, cpus=64), want)
+        for cap in ("0", "-1", "two", "1.5"):
+            with self.subTest(cap=cap):
+                os.environ["PERSONA_GO_TEST_PARTITIONS_MAX"] = cap
+                with self.assertRaisesRegex(ValueError, "PERSONA_GO_TEST_PARTITIONS_MAX"):
+                    gp.partition_count("./internal/assistant", 9000)
+
+    def test_a_cap_keeps_enough_partitions_for_every_name_to_fit(self):
+        # 6,000 names of 50 bytes are 306,000 with their separators: four arguments of at most MAX_PATTERN. Fewer would
+        # fail the split, and go_test_partitioned.py would then run the package whole, past Go's timeout.
+        names = ["Test%046d" % i for i in range(6000)]
+        listing = "\n".join(names) + "\nok  \texample\t0.1s\n"
+        with mock.patch.object(gp.subprocess, "check_output", return_value=listing):
+            for cap, want in (("1", 4), ("5", 5)):
+                os.environ["PERSONA_GO_TEST_PARTITIONS_MAX"] = cap
+                self.assertEqual(len(gp.list_patterns("/server", "./internal/assistant")), want)
+
     def test_list_patterns_auto_scales_partitions_when_race_flag_is_passed(self):
         listing = "\n".join("Test%04d" % i for i in range(9000)) + "\nok  \texample\t0.1s\n"
         with mock.patch.object(gp.subprocess, "check_output", return_value=listing), \
@@ -140,6 +174,9 @@ def group_listings_from_counts(counts):
 
 
 class AssistantTagGroupTests(unittest.TestCase):
+    def setUp(self):
+        without_cap(self)
+
     def test_default_five_groups_cover_the_fourteen_guard_clusters_exactly_once(self):
         clusters = gp.parse_shard_clusters(gp.ASSISTANT_SHARD_SOURCE.read_text(encoding="utf-8"))
         self.assertEqual(len(clusters), 14)
@@ -266,6 +303,15 @@ class AssistantTagGroupTests(unittest.TestCase):
         real = gp.partition_tag_listings(gp.ASSISTANT_PACKAGE, listings, race=True, cpus=4)
         self.assertEqual(len(real), 6)
         self.assertTrue(all(group.patterns for group in real))
+
+    def test_a_capped_budget_grows_to_cover_every_nonempty_group(self):
+        # The cap lowers what runs at once; it must not make the tag groups unrunnable. An explicit budget stays strict.
+        listings = group_listings_from_counts([20] * 6)
+        os.environ["PERSONA_GO_TEST_PARTITIONS_MAX"] = "3"
+        groups = gp.partition_tag_listings(gp.ASSISTANT_PACKAGE, listings, cpus=64)
+        self.assertEqual([len(group.patterns) for group in groups], [1] * 6)
+        with self.assertRaisesRegex(ValueError, "smaller than its 6 non-empty tag groups"):
+            gp.partition_tag_listings(gp.ASSISTANT_PACKAGE, listings, partitions=3)
 
     def test_explicit_race_and_non_race_budgets_still_fail_closed_below_group_count(self):
         listings = group_listings_from_counts([20] * 6)

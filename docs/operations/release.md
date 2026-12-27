@@ -37,18 +37,28 @@ This configuration only selects existing resources; it does not modify Bundle ID
    Put the App ID in the config's `app_store.app_id`.
 4. `python3 scripts/release/asc_testflight.py setup`: creates the internal group `Internal` (`hasAccessToAllBuilds`) and adds the configured testers.
 5. `NO_UPLOAD=1 ./scripts/release/release.sh` to verify archive + export (works without an app record).
-6. `./scripts/release/release.sh` uploads the first build → `python3 scripts/release/asc_testflight.py wait` waits for processing and adds it to Internal automatically.
+6. For the first upload, follow [Every release](#every-release) using the build number printed by `release.sh`.
 
 Without `app_store.app_id`, `scripts/release/asc_testflight.py` fails right away with a hint.
 
 ## Every release
 
-```sh
-./scripts/release/release.sh                      # build number = yyyymmddHHMM; archive, check, upload, tag testflight/<build number>
-python3 scripts/release/asc_testflight.py status  # recent builds and their processing state
-python3 scripts/release/asc_testflight.py info "What to Test for this build"
-git push --tags
-```
+1. **Upload.** `./scripts/release/release.sh` archives, checks and uploads the build. Keep the printed build number.
+   If `publish.site_url` is configured, the script can also publish `personad`. Use `NO_PUBLISH=1` for TestFlight only.
+   To check the archive and export without uploading, use `NO_UPLOAD=1` as in first-time setup. This can still create or
+   move the local build tag. Skip distribution and tag publication for this check.
+2. **Wait for that build.** Set the shell variable `build` to the printed number and run
+   `python3 scripts/release/asc_testflight.py wait 45 "${build:?}"`. Once that build is valid, this writes the default
+   What to Test text, makes it available to Internal and attempts [external testing](#external-testing-public-link) when configured.
+3. **Verify before reporting.** Check Internal access for that build, then check its external group and Beta App Review
+   status in App Store Connect. A successful `wait` alone does not establish that the build was submitted for review.
+4. **Publish the release tag.** Check that `refs/tags/testflight/$build` points to the released commit.
+   When authorized to publish, push only this tag to the intended remote. Pushing all tags can publish unrelated releases.
+
+`python3 scripts/release/asc_testflight.py status` lists recent builds and their processing states without changing them.
+For custom notes, set `notes` to the intended text. `python3 scripts/release/asc_testflight.py info "${notes:?}"` updates the **newest valid build**
+for the selected platform. It also makes that build available to Internal and attempts external sharing when configured.
+Use it only if that is the intended build. A new upload may still be processing while a previous build is valid.
 
 The build number can also be given by hand: `./scripts/release/release.sh 42`.
 
@@ -75,7 +85,7 @@ What `release.sh` does:
 6. `scripts/release/entitlements.py check`: in the archive (plus the exported ipa with `NO_UPLOAD=1`), every bundle carries its target's keychain groups, and the group name in Info.plist is among them; see "entitlements" below. It also fails when any binary in the app links CallKit; see "No CallKit" below.
 7. `scripts/release/check_mac_imports.py` checks the archived iPhone executable's strong imports against MacOSX.sdk TBD exports, preferring each framework's `System/iOSSupport` copy. An iPhone app on an Apple silicon Mac must not bind a symbol the Mac lacks: dyld otherwise ends its launch before app code. Weak imports pass; libraries with neither a Mac nor an iOS-support stub are outside this comparison. Run it by hand with `python3 scripts/release/check_mac_imports.py <path to Persona.app>/Persona`; findings are printed, a clean check prints nothing.
 8. `scripts/release/upload_symbols.py` uploads the archive's dSYMs to a Sentry-compatible backend when the releasing machine's environment names one (see "Debug symbols"); not with `NO_UPLOAD=1`, and a failed upload is reported without stopping the release.
-9. `git tag -f testflight/<build number>`.
+9. Attempts to create or update the local `testflight/<build number>` tag. A tag failure does not fail the upload.
 
 A build shows up in TestFlight about 10–30 minutes after archiving. `asc_testflight.py wait [minutes] [build number]` checks every 30 seconds until
 `processingState=VALID`, then writes the default What to Test and adds it to the `Internal` group; `INVALID` / `FAILED` exits with an error
@@ -183,14 +193,15 @@ The key is the same config as the release scripts above, so configure it once an
    The repo's `.gitignore` ignores `*.p8` and `.asc/`.
 2. **Check**: `python3 scripts/release/asc_cli.py check`. It only reads config locally and sends no requests: lists asc's version and location, the last four characters of the Key ID, the key file and its permissions, and the App ID; the last line is `ok`.
    Anything missing is reported with the environment variable name and config key. To confirm the key is valid on Apple's side, run `python3 scripts/release/asc_cli.py auth status --validate` (sends a request).
-3. **Use**:
-   ```sh
-   UPLOADER=asc ./scripts/release/release.sh                         # archive, export, check the ipa, upload to TestFlight with asc
-   python3 scripts/release/asc_testflight.py wait 45 <build number>           # then as before: into the Internal group, write What to Test, attach the external group
-   python3 scripts/release/asc_cli.py review submit --version <version> --build-number <build number> --dry-run   # before submitting, see which steps it would take; changes nothing
-   python3 scripts/release/asc_cli.py review submit --version <version> --build-number <build number> --confirm   # attach the uploaded build to the App Store version and submit for review
-   python3 scripts/release/asc_cli.py <any asc command>                 # e.g. builds list --output table, review status, validate --version <version>
-   ```
+3. **Upload with asc.** For TestFlight, use `UPLOADER=asc ./scripts/release/release.sh` and follow
+   [Every release](#every-release) with the printed build number.
+
+   App Store review is separate from TestFlight Beta App Review. For a preview, use
+   `python3 scripts/release/asc_cli.py review submit --version "${version:?}" --build-number "${build:?}" --dry-run`
+   with `version` set to the App Store version and `build` set to the uploaded build number.
+   Replacing `--dry-run` with `--confirm` attaches that build to the App Store version and submits it for review.
+   The wrapper also accepts other asc commands such as `builds list --output table` and `review status`.
+
    `UPLOADER=asc` goes through the `NO_UPLOAD=1` export and ipa checks (`aps-environment` is `production`, entitlements), then uploads with `asc builds upload`; when unset, `xcodebuild` still uploads directly at export.
    asc's own help: `python3 scripts/release/asc_cli.py --help`, `… <command> --help` (no key needed).
 
@@ -364,8 +375,10 @@ python3 scripts/release/asc_testflight.py external   # create the group, enable/
 - **Public link = anyone with the link can install**: builds must contain nothing personal (hub address, hostname, email, paths…). Before uploading, `release.sh` runs
   `scripts/release/check_bundle_privacy.py <Persona.app>` (using the same sensitive-word list as `privacy_check.py`, checking binary strings, plists and lzfse metadata;
   bundle ids, team ids and signing data are inherent to every build and don't count). Custom release scripts must run it before uploading too.
-- **No separate command needed for each release**: with `app_store.external` configured, after attaching Internal, `wait` and `info` also attach this build to Friends
-  and submit for review (inviting listed testers if any). A failure here only prints one line (with the retry command `external`) and doesn't fail the release.
+- With `app_store.external` configured, `wait` and `info` attempt to attach their selected build to Friends and
+  submit it for review, inviting listed testers after submission. Missing review contact details can leave it attached
+  but unsubmitted. API errors here print a warning without failing the release. Check before retrying with `external`.
+  It selects the newest valid build and writes the default What to Test text, which can overwrite custom notes.
 - **A new build can't be submitted while another build of the same version is in review** (422 `ANOTHER_BUILD_IN_REVIEW`, "submit after review finishes"), and nothing used to submit it later:
   while Mac 110 was in review, 111–127 were all attached to Friends but stuck in `READY_FOR_BETA_SUBMISSION`; external testers never got them (2026-11-03, #792).
   `asc_testflight.py [--platform mac] catch-up`: if the latest VALID build hasn't been submitted, attach it to Friends and submit (without changing its What to Test);

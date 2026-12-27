@@ -15,11 +15,14 @@ export class TranscriptPaginationGuard {
   private key: string = '';
   private pending?: EarlierPage;
   private stalledAt?: number;
+  private stalledBefore?: number;
   private retryAfter: number = 0;
 
   reset(): void {
     this.pending = undefined;
     this.stalledAt = undefined;
+    this.stalledBefore = undefined;
+    this.retryAfter = 0;
     this.budget.reset();
   }
 
@@ -30,6 +33,11 @@ export class TranscriptPaginationGuard {
     if (Number.isFinite(offset) && offset < 0) this.budget.reset();
   }
 
+  private isStalledCursor(before: number): boolean {
+    if (Date.now() >= this.retryAfter) return false;
+    return this.stalledAt === before || this.stalledBefore === before;
+  }
+
   begin(key: string, before: number, manual: boolean = false, hasFeed: boolean = false): EarlierPage | undefined {
     if (key !== this.key) {
       this.reset();
@@ -37,8 +45,7 @@ export class TranscriptPaginationGuard {
     }
     if (this.pending) return undefined;
     if (manual) this.reset();
-    const readItems = Number.isSafeInteger(before) && before > 0 &&
-      (this.stalledAt !== before || Date.now() >= this.retryAfter);
+    const readItems = Number.isSafeInteger(before) && before > 0 && !this.isStalledCursor(before);
     if (!readItems && !hasFeed) return undefined;
     if (!manual && !this.budget.allowAutoFill()) return undefined;
     const page: EarlierPage = { before: before, readItems: readItems };
@@ -54,10 +61,18 @@ export class TranscriptPaginationGuard {
     if (this.pending !== page) return false;
     this.pending = undefined;
     if (!page.readItems) return true;
-    const moved = Number.isSafeInteger(next) && next > 0 && next < page.before;
+    const validNext = Number.isSafeInteger(next) && next > 0;
+    const moved = validNext && next < page.before;
     const stalled = hasMore && (!moved || !addedOlder);
-    this.stalledAt = stalled ? next : undefined;
-    if (stalled) this.retryAfter = Date.now() + historyRetryMs;
+    if (stalled) {
+      this.stalledBefore = page.before;
+      this.stalledAt = validNext ? next : page.before;
+      this.retryAfter = Date.now() + historyRetryMs;
+    } else {
+      this.stalledBefore = undefined;
+      this.stalledAt = undefined;
+      this.retryAfter = 0;
+    }
     return !stalled;
   }
 }

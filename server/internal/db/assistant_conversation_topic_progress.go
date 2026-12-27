@@ -207,7 +207,7 @@ func (d *DB) AssistantConversationTopicProgressForBriefing(ctx context.Context, 
 		JOIN assistant_conversation_topic_boards b ON b.logical_conversation_id=p.logical_conversation_id
 		JOIN assistant_conversation_topics t ON t.logical_conversation_id=p.logical_conversation_id AND t.id=p.topic_id
 		JOIN logical_conversations c ON c.machine_id=b.machine_id AND c.session_id=b.logical_conversation_id
-		LEFT JOIN todos td ON td.id=t.todo_id
+		LEFT JOIN `+todosTable+` td ON td.id=t.todo_id
 		WHERE b.space=$1 AND b.freshness IN ('fresh','incomplete') AND b.version=p.board_version
 		AND b.history=p.history AND b.epoch=p.epoch AND b.projection_version=p.projection_version
 		AND c.deleted_at IS NULL AND t.deleted_at IS NULL AND t.user_override=false

@@ -98,7 +98,6 @@ func TestPlanThenOfAndFlags(t *testing.T) {
 
 func TestDispatchReadonlyPreToolExecutionGuard(t *testing.T) {
 	n := codexTestNode(t)
-	n.state.put("ro-1", sessionState{Launcher: "claude", Cwd: "/work/repo", DispatchReadonly: true})
 	for _, tc := range []struct {
 		tool, cmd string
 		ro, want  bool
@@ -106,7 +105,8 @@ func TestDispatchReadonlyPreToolExecutionGuard(t *testing.T) {
 		{"Bash", "echo x > /work/repo/out.txt", true, true}, {"Bash", "git status", true, false},
 		{"Write", "", true, true}, {"ExitPlanMode", "", true, true}, {"Bash", "echo x > /work/repo/out.txt", false, false},
 	} {
-		n.state.update("ro-1", func(v *sessionState) bool { v.DispatchReadonly = tc.ro; return true })
+		n.state.delete("ro-1") // a record stays read-only while it lasts
+		n.state.put("ro-1", sessionState{Launcher: "claude", Cwd: "/work/repo", DispatchReadonly: tc.ro})
 		raw, _ := json.Marshal(map[string]any{"command": tc.cmd})
 		if dec, blocked := n.dispatchReadonlyDecision(context.Background(), sockRequest{}, hookInput{HookEventName: "PreToolUse", SessionID: "ro-1", ToolName: tc.tool, Cwd: "/work/repo", ToolInput: raw}); blocked != tc.want || (blocked && dec == nil) {
 			t.Fatalf("%+v blocked=%v dec=%v", tc, blocked, dec)

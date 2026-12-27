@@ -7,6 +7,7 @@ package pluginkit
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -110,8 +111,14 @@ type Hub struct {
 
 // Notify sends the hub a one-way event ({"event", "params"}): connector.changed, api.broadcast.
 func (h *Hub) Notify(event string, params any) error {
+	if h == nil {
+		return Errorf(CodeNotInitialized, "no hub to notify %s", event)
+	}
 	if h.ext != nil {
 		return h.ext.Notify(event, params)
+	}
+	if h.w == nil {
+		return Errorf(CodeNotInitialized, "no hub writer to notify %s", event)
 	}
 	raw, err := json.Marshal(params)
 	if err != nil {
@@ -132,11 +139,12 @@ func (h *Hub) Notify(event string, params any) error {
 
 // Call calls a hub method and decodes its result into out. A coded error of the hub's is an *Error.
 func (h *Hub) Call(ctx context.Context, method string, params, out any) error {
-	if h.ext == nil {
+	if h == nil || h.ext == nil {
 		return Errorf(CodeUnknownMethod, "no hub to call %s", method)
 	}
 	err := h.ext.Call(ctx, method, params, out)
-	if e, ok := err.(*ext.Error); ok {
+	var e *ext.Error
+	if errors.As(err, &e) {
 		return &Error{Message: e.Message, Code: e.Code}
 	}
 	return err

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"testing"
@@ -855,4 +856,214 @@ func TestUnreadableAnchorHitsPreserveOwnerReacted(t *testing.T) {
 			t.Fatalf("state = %s, want done", st.State)
 		}
 	})
+}
+
+// A transient error or retry_after pace during refreshAnchorHits must pause and retry the
+// chat-scoped search instead of returning nil and permanently marking the chat unreadable
+// with zero recovered messages. A timed-out call must stop immediately without resting first.
+func TestUnreadableRefreshAnchorRetriesTransientAndStopsOnTimeout(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		firstAns  history.HistoryAnchors
+		firstErr  error
+		wantCalls int
+	}{
+		{
+			name:      "transient_error_retries_and_recovers",
+			firstErr:  &testWireError{Code: "RATE_LIMITED"},
+			wantCalls: 2,
+		},
+		{
+			name:      "pace_retry_after_retries_and_recovers",
+			firstAns:  history.HistoryAnchors{Pace: &history.Pace{RetryAfterMS: 30_000}},
+			wantCalls: 2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msgs := historyConv("g", 20, recentStart(20, time.Minute), time.Minute, 10)
+			src := positionalSource("g", msgs, 10)
+			src.hook = func(_ int, _ history.HistoryQuery) (history.HistoryPage, error, bool) {
+				return history.HistoryPage{Unreadable: true}, nil, true
+			}
+			hit := history.HistoryAnchor{Chat: "g", Position: msgs[10].Position, At: msgs[10].At, Mine: true, Message: &msgs[10]}
+			refreshCalls := 0
+			src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+				if q.Chat != "g" {
+					return history.HistoryAnchors{}, nil, false
+				}
+				refreshCalls++
+				if refreshCalls == 1 {
+					return tc.firstAns, tc.firstErr, true
+				}
+				return history.HistoryAnchors{Anchors: []history.HistoryAnchor{hit}}, nil, true
+			}
+			ht := newHistoryTest(t, src)
+			resumeAnchorSearch(t, ht, hit)
+
+			if refreshCalls != tc.wantCalls {
+				t.Fatalf("refresh anchor calls = %d, want %d", refreshCalls, tc.wantCalls)
+			}
+			if got := ht.kept("g"); !slices.Equal(got, []int{10}) {
+				t.Fatalf("recovered hits = %v, want [10]", got)
+			}
+			if st := ht.state("g"); st.State != history.HistoryUnreadable {
+				t.Fatalf("state = %q, want unreadable", st.State)
+			}
+		})
+	}
+
+	t.Run("timeout_stops_immediately_without_very_slow_rest", func(t *testing.T) {
+		ht, w, st := proofFixture(t)
+		ht.src.took = 3 * time.Minute // exceeds VerySlow (5s), which produces a 30m slow rest
+		ht.src.anchorHook = func(q history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+			if q.Chat != "g" {
+				return history.HistoryAnchors{}, nil, false
+			}
+			return history.HistoryAnchors{}, context.DeadlineExceeded, true
+		}
+		start := ht.clock.Now()
+		err := ht.d.refreshAnchorHits(context.Background(), ht.e, w, st)
+		var h *Halt
+		if !errors.As(err, &h) || !h.stop || h.why.Code != "call_timeout" {
+			t.Fatalf("err = %v, want Halt(stop=true, call_timeout)", err)
+		}
+		if elapsed := ht.clock.Now().Sub(start); elapsed >= historyVerySlowRest {
+			t.Fatalf("timed-out refreshAnchorHits rested %v before stopping (want < %v)", elapsed, historyVerySlowRest)
+		}
+	})
+}
+
+// When checkQuery reads an already-covered mention anchor and the full message turns out to be
+// the owner's own message (upgrading Mine from false to true), stepPositional must count the
+// upgrade as progress rather than deferring the chat with history_around_incomplete.
+func TestHistoryPositionalCheckQueryUpgradingMentionToMineDoesNotDefer(t *testing.T) {
+	ht, w, st := proofFixture(t)
+	configureAnchorSpans(t, ht, false, 10, 20)
+	ht.plan(true, nil)
+	w.need = Need(ht.e.Selection(), testSource, w.chat)
+	st.Plan = &w.need
+
+	msgs := ht.src.convs["g"]
+	msgs[105].Mine = true
+	msgs[105].Mentioned = true
+
+	// Position 105 is already inside Have [90,110] and arrives as an unchecked mention hit
+	// whose ±20 mention window leaves [111,125] uncovered, triggering checkQuery(Around: 105, Limit: 1).
+	st.Positions.Have = [][2]int64{{90, 110}}
+	st.Positions.Anchors = []history.PositionAnchor{
+		{Pos: 100, At: msgs[100].At, Mine: true},
+		{Pos: 105, At: msgs[105].At, Mine: false, MentionChecked: false},
+	}
+	ht.src.hook = func(_ int, q history.HistoryQuery) (history.HistoryPage, error, bool) {
+		if q.Around == "105" && q.Limit == 1 {
+			return history.HistoryPage{
+				Messages: []history.SourceMessage{msgs[105]},
+				More:     true,
+				Older:    "105",
+				Newer:    "105",
+			}, nil, true
+		}
+		return history.HistoryPage{}, nil, false
+	}
+
+	if _, err := ht.d.stepPositional(context.Background(), ht.e, w, st); err != nil {
+		t.Fatalf("checkQuery step: %v", err)
+	}
+	if st.State != history.HistoryRunning {
+		t.Fatalf("state = %q (reason=%q), want running without false history_around_incomplete deferral", st.State, st.DeferredReason)
+	}
+	idx := slices.IndexFunc(st.Positions.Anchors, func(a history.PositionAnchor) bool { return a.Pos == 105 })
+	if idx < 0 || !st.Positions.Anchors[idx].Mine {
+		t.Fatalf("anchor 105 was not upgraded to Mine: %+v", st.Positions.Anchors)
+	}
+	for i := 0; i < 20 && !st.Positions.WindowsDone; i++ {
+		if _, err := ht.d.stepPositional(context.Background(), ht.e, w, st); err != nil {
+			t.Fatalf("follow-up step %d: %v", i, err)
+		}
+	}
+	if !st.Positions.WindowsDone || st.State != history.HistoryDone {
+		t.Fatalf("did not finish after Mine upgrade: state=%q windowsDone=%v", st.State, st.Positions.WindowsDone)
+	}
+	got := ht.kept("g")
+	want := append([]int{105}, span(111, 115)...)
+	if !slices.Equal(got, want) {
+		t.Fatalf("kept = %v, want %v (check center 105 plus newly uncovered mine context 111..115)", got, want)
+	}
+}
+
+// A message with a zero timestamp in stepFallback must not trigger older=true, which would
+// otherwise terminate the current fallback year without advancing st.Cursor and cascade across
+// every remaining uncovered year.
+func TestHistoryStepFallbackIgnoresZeroTimestampMessages(t *testing.T) {
+	now := time.Now().UTC()
+	y1, y2 := now.Year()-1, now.Year()-2
+	tY1 := time.Date(y1, 6, 15, 12, 0, 0, 0, time.UTC)
+	tY2 := time.Date(y2, 6, 15, 12, 0, 0, 0, time.UTC)
+
+	pages := map[string]history.HistoryPage{
+		"": {
+			Messages: []history.SourceMessage{
+				{ID: "m-zero", Position: "30", SenderID: "u1", SenderName: "Alice", Type: "TEXT", Text: "undated system note"},
+				{ID: "m-y1-new", Position: "31", SenderID: "u1", SenderName: "Alice", Type: "TEXT", Text: "plain y1", At: tY1.Add(time.Hour)},
+			},
+			More:  true,
+			Older: "30",
+		},
+		"30": {
+			Messages: []history.SourceMessage{
+				{ID: "m-y1-mine", Position: "20", SenderID: "me", SenderName: "Me", Type: "TEXT", Text: "mine y1 #20.", Mine: true, At: tY1},
+			},
+			More:  true,
+			Older: "20",
+		},
+		"20": {
+			Messages: []history.SourceMessage{
+				{ID: "m-y2-mine", Position: "10", SenderID: "me", SenderName: "Me", Type: "TEXT", Text: "mine y2 #10.", Mine: true, At: tY2},
+			},
+			More: false,
+		},
+	}
+
+	src := &fakeHistory{
+		info:  history.ArchiveSource{ID: testSource, History: true, HistoryAnchors: true},
+		chats: groupChat("g"),
+		convs: map[string][]history.SourceMessage{"g": {}},
+		hook: func(_ int, q history.HistoryQuery) (history.HistoryPage, error, bool) {
+			p, ok := pages[q.Before]
+			if !ok {
+				t.Fatalf("unexpected fallback cursor %q", q.Before)
+			}
+			return p, nil, true
+		},
+	}
+	ht := newHistoryTest(t, src)
+	ht.plan(true, nil)
+	sel := ht.e.Selection()
+	chat := planChat{ID: "g", Name: "Group g", Kind: "group", FiledAs: testSource}
+	w := historyWork{chat: chat, id: archiveID(testSource, "g"), need: Need(sel, testSource, chat)}
+	ht.d.source, ht.d.info = testSource, src.info
+	ht.d.remotePacer = newHistoryPacer(PaceFor(ht.cfg.Sources[0]), ht.d.rng, time.UTC, ht.clock.Now(), time.Time{})
+
+	st := &history.HistoryState{
+		Source: testSource,
+		Mode:   history.HistoryAnchorMode,
+		State:  history.HistoryRunning,
+		Plan:   &w.need,
+		Positions: &history.PositionState{
+			WindowsDone: true,
+			Probed:      true,
+			Fallback:    []int{y1, y2},
+		},
+	}
+	for i := 0; i < 10 && st.State != history.HistoryDone; i++ {
+		if _, err := ht.d.stepFallback(context.Background(), ht.e, w, st); err != nil {
+			t.Fatalf("stepFallback %d: %v", i, err)
+		}
+	}
+	if st.State != history.HistoryDone {
+		t.Fatalf("fallback did not finish: %+v", st)
+	}
+	if got := ht.kept("g"); !slices.Equal(got, []int{10, 20}) {
+		t.Fatalf("fallback archived %v, want [10 20] across both uncovered years", got)
+	}
 }

@@ -317,12 +317,18 @@ func (r *PluginRegistry) MoveQueuedSettings(oldID, newID string) {
 	r.Queued[newID] = q
 }
 
+// handOverStep is the polling interval HandOver uses while waiting for a poll.
+var handOverStep = 50 * time.Millisecond
+
 // Expect makes room for the plugin's word on item mid.
 func (r *PluginRegistry) Expect(id, mid string) chan PluginAck {
 	r.Mu.Lock()
 	defer r.Mu.Unlock()
 	ch := make(chan PluginAck, 1)
 	if s := r.Sessions[id]; s != nil {
+		if s.Acks == nil {
+			s.Acks = map[string]chan PluginAck{}
+		}
 		s.Acks[mid] = ch
 	}
 	return ch
@@ -362,6 +368,12 @@ func (r *PluginRegistry) HandOver(ctx context.Context, id string, pid int, d Plu
 		d.Messages = []PluginMessage{}
 	}
 	deadline := time.Now().Add(wait)
+	var timer *time.Timer
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
 	for {
 		r.Mu.Lock()
 		s := r.Sessions[id]
@@ -372,13 +384,23 @@ func (r *PluginRegistry) HandOver(ctx context.Context, id string, pid int, d Plu
 			return true
 		}
 		r.Mu.Unlock()
-		if time.Now().After(deadline) {
+		if ctx.Err() != nil {
 			return false
+		}
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return false
+		}
+		step := min(handOverStep, rem)
+		if timer == nil {
+			timer = time.NewTimer(step)
+		} else {
+			timer.Reset(step)
 		}
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(50 * time.Millisecond):
+		case <-timer.C:
 		}
 	}
 }

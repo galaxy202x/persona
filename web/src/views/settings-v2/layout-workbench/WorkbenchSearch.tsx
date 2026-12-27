@@ -7,7 +7,7 @@ import { DEFAULT_ROW_DISPLAY } from "../../../lib/sidebar-display";
 import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import { Icon, type IconName } from "../../../ui/icons";
 import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-placements";
-import { WORKBENCH_DOMAINS, type WorkbenchPlatform, type WorkbenchScene } from "../interface-layout-catalog";
+import { isAdvancedItem, isAdvancedRegion, WORKBENCH_DOMAINS, type WorkbenchPlatform, type WorkbenchScene } from "../interface-layout-catalog";
 import { navPagePlacementId } from "./preview/previewShared";
 import type { WorkbenchController } from "./useWorkbenchController";
 import type { PreviewHost } from "./useWorkbenchNavigation";
@@ -27,6 +27,7 @@ interface SearchEntry {
   scene: WorkbenchScene;
   icon: IconName;
   status: SearchStatus;
+  advanced?: boolean;
   supportedHosts: readonly WorkbenchPlatform[];
   supportedOnPreviewHost: boolean;
   searchText: string;
@@ -155,8 +156,8 @@ export interface WorkbenchSearchProps {
 
 export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
   const { navigation, layout, sidebar } = controller;
-  const { previewHost, locateTarget, focusRegion } = navigation;
-  const { snapshot, activeRegion, visibleRegions, privateResolved, assistantName } = layout;
+  const { previewHost, locateTarget, focusRegion, advancedOptions } = navigation;
+  const { snapshot, activeRegion, searchableRegions, visibleRegions, privateResolved, assistantName } = layout;
   const {
     purePages,
     navArrangement,
@@ -190,7 +191,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
     const hostSupported = (hosts: readonly WorkbenchPlatform[], host: PreviewHost) => hosts.includes(host);
 
     // 1. Public controls + regions
-    for (const resolved of visibleRegions) {
+    for (const resolved of searchableRegions) {
       const { region, items } = resolved;
       const regionTitle = t(region.titleKey);
       const sceneLabel = t(`settings-ui-layout.scene_${region.scene}`);
@@ -206,7 +207,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
       const regionHosts: readonly WorkbenchPlatform[] =
         regionHostSet.size > 0 ? KNOWN_HOSTS.filter((h) => regionHostSet.has(h)) : region.clients;
 
-      const regionHasHidden = items.some((e) => e.visibility === "hidden");
+      const regionHasHidden = items.some((e) => e.visibility === "hidden" && (advancedOptions || !isAdvancedItem(e.item)));
       list.push({
         key: `region:${region.id}`,
         kind: "region",
@@ -216,6 +217,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
         scene: region.scene,
         icon: region.icon,
         status: regionHasHidden ? "hidden" : "visible",
+        advanced: isAdvancedRegion(region),
         supportedHosts: regionHosts,
         supportedOnPreviewHost: hostSupported(regionHosts, previewHost),
         aliasText: regionAliases.toLowerCase(),
@@ -254,6 +256,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
           scene: region.scene,
           icon: item.icon,
           status,
+          advanced: isAdvancedRegion(region) || isAdvancedItem(item),
           supportedHosts,
           supportedOnPreviewHost: hostSupported(supportedHosts, previewHost),
           aliasText: `${aliases}${hiddenWords}`.toLowerCase(),
@@ -341,6 +344,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
 
     return list;
   }, [
+    advancedOptions,
     assistantName,
     localHiddenPageEntries,
     localRowDisplay,
@@ -348,22 +352,29 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
     previewHost,
     privateResolved.items,
     purePages,
+    searchableRegions,
     serverHostsByEntry,
     sharedOmittedEntries,
-    visibleRegions,
   ]);
+
+  // Typing finds every control. The lists and counts shown before that follow the advanced options.
+  const listedEntries = useMemo(
+    () => (advancedOptions ? entries : entries.filter((e) => !e.advanced)),
+    [advancedOptions, entries],
+  );
 
   const hiddenEntriesCount = useMemo(
     () =>
-      entries.filter((e) => e.kind !== "region" && (e.status === "hidden" || e.status === "local_hidden")).length,
-    [entries],
+      listedEntries.filter((e) => e.kind !== "region" && (e.status === "hidden" || e.status === "local_hidden")).length,
+    [listedEntries],
   );
 
   const results = useMemo<SearchEntry[]>(() => {
     const trimmed = query.trim().toLowerCase();
+    const pool = trimmed ? entries : listedEntries;
     const base = onlyHidden
-      ? entries.filter((e) => e.kind !== "region" && (e.status === "hidden" || e.status === "local_hidden"))
-      : entries;
+      ? pool.filter((e) => e.kind !== "region" && (e.status === "hidden" || e.status === "local_hidden"))
+      : pool;
 
     if (!trimmed) {
       // Show helpful quick-jump set: hidden items first if any, then high-frequency controls.
@@ -390,7 +401,7 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
     }
     scored.sort((a, b) => b.score - a.score || a.entry.title.localeCompare(b.entry.title));
     return scored.slice(0, 16).map((row) => row.entry);
-  }, [entries, onlyHidden, query]);
+  }, [entries, listedEntries, onlyHidden, query]);
 
   useEffect(() => {
     setActiveIndex(0);
@@ -677,6 +688,11 @@ export function WorkbenchSearch({ controller }: WorkbenchSearchProps) {
                         {badge && (
                           <span className="uil-search-pill" data-tone={badge.tone}>
                             {badge.label}
+                          </span>
+                        )}
+                        {entry.advanced && (
+                          <span className="uil-search-pill" data-tone="muted" data-search-advanced="true">
+                            {t("settings-ui-layout.advanced_badge")}
                           </span>
                         )}
                       </span>

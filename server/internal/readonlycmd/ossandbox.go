@@ -27,10 +27,28 @@ func EvaluateOSSandboxBash(toolInput json.RawMessage, cwd string, stateDirs ...s
 	if shellread.PersonadJSONRPCBypass(line) {
 		return Verdict{Code: "deny_shell_syntax", Subject: "personad"}
 	}
+	// Commands already proven read-only by the AST-verified static classifier (with shell
+	// globs disabled so unquoted globs on non-file utilities still hit the path scanner)
+	// understand argument roles (jq field paths, search patterns, regexes, --grep) and
+	// validate every actual file/redirect operand against protected and credential paths.
+	if evaluateStaticForOSSandbox(toolInput, cwd, stateDirs...).Allowed {
+		return Verdict{Allowed: true}
+	}
 	if osSandboxCommandTouchesProtected(line, cwd, stateDirs...) {
 		return Verdict{Code: "deny_protected_path", Subject: "Bash"}
 	}
 	return Verdict{Allowed: true}
+}
+
+func evaluateStaticForOSSandbox(toolInput json.RawMessage, cwd string, stateDirs ...string) Verdict {
+	policy, ok := localScope(cwd, stateDirs...)
+	if !ok {
+		return Verdict{Code: "deny_protected_path", Subject: "Bash"}
+	}
+	policy.logicalRoot = cwd
+	return policy.evaluatePathsWithGlob(toolInput, policy.root, nil, func(file string) bool {
+		return workspaceFile(file, policy.root)
+	}, false)
 }
 
 func isHarmlessDevicePath(p string) bool {

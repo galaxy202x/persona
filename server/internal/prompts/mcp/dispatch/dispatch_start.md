@@ -47,7 +47,7 @@ Give `worktree.branch` when the work needs a branch and checkout of its own on t
     "capability": {
       "type": "string",
       "enum": ["readonly", "plan", "workspace", "full"],
-      "description": "capability ceiling (capped at your own level)"
+      "description": "optional capability ceiling (capped at your own level); omit on routine writable tasks to inherit your/global permission tier; workspace explicitly narrows to acceptEdits"
     },
     "tier": {
       "type": "string",

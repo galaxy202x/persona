@@ -14,6 +14,7 @@ import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import org.intellij.markdown.parser.CancellationToken
 import org.intellij.markdown.parser.MarkdownParser
 import persona.core.designsystem.Fence
+import persona.core.designsystem.MarkdownProse
 import persona.core.designsystem.MarkdownRenderer.Kind
 import persona.core.designsystem.PersonaGfmFlavourDescriptor
 import persona.core.designsystem.renderedFence
@@ -36,6 +37,7 @@ internal data class ChatMarkdownBlock(
     val content: ChatMarkdownBlockContent,
     val leadingSpacers: Int = 0,
     val trailingSpacers: Int = 0,
+    val headingLevel: Int = 0,
 ) {
     val fence: AssistantFence? get() = (content as? ChatMarkdownBlockContent.Card)?.fence
     val estimatedBytes: Long = 64 + content.estimatedBytes
@@ -278,5 +280,5 @@ private fun compileMarkdownBlock(node: ASTNode, source: String, references: Refe
             }
         }
     }
-    return ChatMarkdownBlock(node.startOffset, type, payload)
+    return ChatMarkdownBlock(node.startOffset, type, payload, headingLevel = MarkdownProse.headingLevel(node.type))
 }

@@ -26,7 +26,11 @@ var (
 )
 
 func fillTestItem(ref string) (string, []string, bool) {
-	parts := strings.Split(strings.TrimPrefix(ref, "exv://"), "/")
+	_, rest, ok := strings.Cut(ref, "://")
+	if !ok {
+		return "", nil, false
+	}
+	parts := strings.Split(rest, "/")
 	if len(parts) != 3 {
 		return "", nil, false
 	}
@@ -74,7 +78,12 @@ type fillHarness struct {
 }
 
 func newFillHarness(t *testing.T) *fillHarness {
+	return newFillHarnessWithDevices(t, nil)
+}
+
+func newFillHarnessWithDevices(t *testing.T, devs Devices) *fillHarness {
 	h, _ := extensionTestHub(t)
+	h.opts.Devices = devs
 	f := &fillHarness{t: t, h: h, probe: "https://login.example.com/signin?next=%2F",
 		approve: func(proto.SecretHandoffInput) (string, string) { return "device:phone-1", "" }}
 	logf := h.opts.Logf
@@ -127,7 +136,7 @@ func newFillHarness(t *testing.T) *fillHarness {
 		}
 		return nil, nil
 	})
-	if err := h.setExtensionMachine(ctx, egoExtensionID, "mac", true); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(ctx, "machines", "mac", true); err != nil {
 		t.Fatal(err)
 	}
 	h.opts.SecretFillReady = func(context.Context, string) error { return f.ready }

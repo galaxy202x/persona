@@ -26,8 +26,9 @@ body:
         `github:nwverse/persona-extensions`). If an extension point is missing, Core only adds the thinnest generic or
         explicitly experimental seam and the business stays in `extensions/<id>/`.
         Bundling a plugin under `server/extensions/<id>` is an exception for a hard offline-first, startup-before-install or
-        existing-install migration constraint, requires Core approval and a `builtin_standard` entry. Changing Persona Core is
-        the last resort. See `docs/extensions/extensions.md#extension-admission`.
+        existing-install migration constraint, requires Core approval and a `builtin_standard` entry. A built-in module under
+        `server/internal/modules/<id>` must meet the three conditions in `docs/architecture/core-and-modules.md`,
+        "How to add a module". Changing Persona Core is the last resort. See `docs/extensions/extensions.md#extension-admission`.
   - type: dropdown
     id: implementation_surface
     attributes:
@@ -37,7 +38,8 @@ body:
         - "Standalone extension under extensions/<id>/ (recommended default)"
         - "Thin Core seam + standalone extension under extensions/<id>/"
         - "Bundled server/extensions/<id> (exception: hard offline/startup/migration constraint + builtin_standard approval)"
-        - "Persona Core change (must justify why the first three cannot work)"
+        - "Built-in module server/internal/modules/<id> (exception: all three conditions in How to add a module)"
+        - "Persona Core change (must justify why none of the above can work)"
     validations:
       required: true
   - type: checkboxes

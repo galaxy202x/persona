@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 
 	"github.com/nwverse/persona-extensions/extensions/spaces/internal/templates"
+	"github.com/nwverse/persona-extensions/extensions/spaces/internal/travel"
 	"github.com/nwverse/persona-extensions/pluginkit/spaces/kernel"
 )
 
@@ -333,7 +334,7 @@ func (c *ctx) open(sp *kernel.Space) {
 		return
 	}
 	c.st.S = sp.ID
-	c.w = kernel.Open(sp)
+	c.w = kernel.Open(travel.PublicSpace(sp))
 }
 
 // pickSpace is the space the state names, else the first space; nil when there is none.

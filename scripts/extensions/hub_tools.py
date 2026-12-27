@@ -34,6 +34,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 PATH = os.path.join(ROOT, "scripts", "extensions", "hub-tools.json")
@@ -45,23 +46,62 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROMPTS_MCP = os.path.join("server", "internal", "prompts", "mcp")
 
 
+def _reject_duplicate_keys(pairs):
+    # A repeated key is an error, not last-one-wins: a copy could silently overwrite the reserved tool list or a
+    # host owner's names, and the hub (Go's encoding/json) keeps the first or last depending on the decoder.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key %r" % key)
+        result[key] = value
+    return result
+
+
+def _reject_json_constant(value):
+    raise ValueError("non-standard JSON constant %s" % value)
+
+
+def _load_json_strict(path, label):
+    """Read label as UTF-8 JSON, refusing duplicate keys and the NaN/Infinity/-Infinity constants."""
+    with open(path, "rb") as f:
+        raw = f.read()
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError("%s is not valid UTF-8" % label) from None
+    try:
+        return json.loads(text, object_pairs_hook=_reject_duplicate_keys,
+                         parse_constant=_reject_json_constant)
+    except ValueError as error:
+        raise ValueError("%s: %s" % (label, error)) from None
+
+
+def _require_nonempty_string(value, what):
+    if not isinstance(value, str) or not value:
+        raise ValueError("%s must be a non-empty string" % what)
+    return value
+
+
 def family(name):
     """The hub's MCPToolFamily: the name up to and including its first "_", or the name plus "_" without one."""
+    _require_nonempty_string(name, "tool name")
     before, sep, _ = name.partition("_")
     return before + "_" if sep else name + "_"
 
 
 def prefix(extension_id):
     """The hub's MCPToolPrefix: what each of an extension's tool names starts with."""
+    _require_nonempty_string(extension_id, "extension id")
     return extension_id.replace("-", "") + "_"
 
 
 def load(path=None):
     """The hub's tool names from scripts/hub-tools.json, checked: sorted, unique, each a name the hub could have."""
-    with open(path or PATH, encoding="utf-8") as f:
-        data = json.load(f)
+    data = _load_json_strict(path or PATH, "hub-tools.json")
     if not isinstance(data, dict) or set(data) != {"source", "revision", "tools"}:
         raise ValueError("hub-tools.json: want exactly source, revision and tools")
+    if not isinstance(data["source"], str) or not data["source"].strip():
+        raise ValueError("hub-tools.json: source must name where the names come from")
     if not isinstance(data["revision"], str) or not re.fullmatch(r"[0-9a-f]{40}", data["revision"]):
         raise ValueError("hub-tools.json: revision is the nwverse/persona commit the names were read at")
     tools = data["tools"]
@@ -82,8 +122,7 @@ def load_host_tools(path=None):
     This mirrors the HostManagedTool ownership callback a hub installs on its registry: only the names the hub itself
     offers for that extension are exempt from the reserved-family rule.
     """
-    with open(path or HOST_TOOLS_PATH, encoding="utf-8") as f:
-        data = json.load(f)
+    data = _load_json_strict(path or HOST_TOOLS_PATH, "hub-host-tools.json")
     if not isinstance(data, dict) or set(data) != {"source", "owners"}:
         raise ValueError("hub-host-tools.json: want exactly source and owners")
     if not isinstance(data["source"], str) or not data["source"].strip():
@@ -126,6 +165,7 @@ def check_manifest(extension_id, m, tools, host_owners=None):
     share a reserved family, because the hub deduplicates the manifest declarations against its own HostTools offer.
     A name the hub does not offer stays refused.
     """
+    _require_nonempty_string(extension_id, "extension id")
     contributes = m.get("contributes") if isinstance(m, dict) else None
     items = contributes.get("mcp_tools") if isinstance(contributes, dict) else None
     if not isinstance(items, list):
@@ -147,6 +187,11 @@ def check_manifest(extension_id, m, tools, host_owners=None):
         if not name.startswith(want) or name == want:
             bad.append("%s: %r must start with the extension prefix %s and have at least one more character"
                        % (where, name, want))
+            if not name:
+                # An empty id has no family to classify; record the prefix problem and keep checking the other
+                # items so one malformed entry does not abort the whole-repo manifest pass (the schema check also
+                # names the empty id).
+                continue
         clash = families.get(family(name))
         if clash and name not in owned:
             bad.append("%s: %r starts like the hub's own tools (%s): the hub refuses the %s family at install"
@@ -157,15 +202,28 @@ def check_manifest(extension_id, m, tools, host_owners=None):
 def scan(persona):
     """The hub's tool names in a checkout of nwverse/persona: every internal/prompts/mcp/**/<name>.md, as loadMCP walks
     them. A name defined twice is refused, as the hub refuses it."""
+    if not isinstance(persona, str) or not persona:
+        raise ValueError("persona must be a non-empty path to a nwverse/persona checkout")
     top = os.path.join(persona, PROMPTS_MCP)
+    if os.path.islink(top):
+        raise ValueError("%s: the mcp directory itself is a symlink" % os.path.relpath(top, persona))
     if not os.path.isdir(top):
         raise ValueError("%s is not a checkout of nwverse/persona (no %s)" % (persona, PROMPTS_MCP))
     names = {}
-    for dirpath, _, files in os.walk(top):
+    for dirpath, dirnames, files in os.walk(top):
+        if os.path.islink(dirpath):
+            raise ValueError("%s: a tool directory is a symlink" % os.path.relpath(dirpath, persona))
+        for dirname in dirnames:
+            full_dir = os.path.join(dirpath, dirname)
+            if os.path.islink(full_dir):
+                raise ValueError("%s: a tool directory is a symlink" % os.path.relpath(full_dir, persona))
         for f in files:
             if not f.endswith(".md"):
                 continue
-            name, rel = f[:-3], os.path.relpath(os.path.join(dirpath, f), persona)
+            full_path = os.path.join(dirpath, f)
+            if os.path.islink(full_path):
+                raise ValueError("%s: a tool file is a symlink" % os.path.relpath(full_path, persona))
+            name, rel = f[:-3], os.path.relpath(full_path, persona)
             if name in names:
                 raise ValueError("%s: tool %s defined twice (also %s)" % (rel, name, names[name]))
             names[name] = rel
@@ -183,17 +241,53 @@ def dumps(revision, tools):
 
 def update(persona):
     tools = scan(persona)
-    r = subprocess.run(["git", "-C", persona, "rev-parse", "HEAD"], capture_output=True, text=True)
+    try:
+        r = subprocess.run(["git", "-C", persona, "rev-parse", "HEAD"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ValueError("git could not read the checkout's commit: %s" % error) from None
     if r.returncode != 0:
-        raise ValueError("git could not read the checkout's commit: %s" % (r.stderr.strip() or "git gave no error"))
+        raise ValueError("git could not read the checkout's commit: %s"
+                         % (r.stderr.strip() or "git gave no error"))
+    revision = r.stdout.strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("git returned an invalid commit %r for %s" % (revision, persona))
     try:
         before = load()
     except (OSError, ValueError):
         before = []
-    with open(PATH, "w", encoding="utf-8") as f:
-        f.write(dumps(r.stdout.strip(), tools))
+    directory = os.path.dirname(PATH)
+    try:
+        mode = os.stat(PATH).st_mode & 0o777
+    except OSError:
+        mode = 0o644
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory,
+                                         prefix=".hub-tools.", suffix=".tmp", delete=False) as tmp:
+            tmp_path = tmp.name
+            if hasattr(os, "fchmod"):
+                os.fchmod(tmp.fileno(), mode)
+            tmp.write(dumps(revision, tools))
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        if not hasattr(os, "fchmod") and hasattr(os, "chmod"):
+            # Windows has no fchmod; apply the mode by path after the file is closed and before the replace.
+            try:
+                os.chmod(tmp_path, mode)
+            except OSError:
+                pass
+        os.replace(tmp_path, PATH)
+        tmp_path = None
+    except BaseException:
+        if tmp_path is not None:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+        raise
     added, gone = sorted(set(tools) - set(before)), sorted(set(before) - set(tools))
-    print("hub-tools.json: %d tools at %s (+%d, -%d)" % (len(tools), r.stdout.strip(), len(added), len(gone)))
+    print("hub-tools.json: %d tools at %s (+%d, -%d)" % (len(tools), revision, len(added), len(gone)))
 
 
 def check_all():

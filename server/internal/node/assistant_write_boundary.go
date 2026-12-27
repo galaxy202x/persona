@@ -11,6 +11,7 @@ import (
 	"time"
 
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
@@ -61,18 +62,19 @@ func (n *Node) fileBoundaryDecision(ctx context.Context, session, cwd, tool stri
 	})
 }
 
-func (n *Node) hookWriteBoundary(ctx context.Context, in hookInput, ix proto.Interaction, raw json.RawMessage) (any, bool, error) {
+// hookWriteBoundary is zero when the write boundary has no say. A card that could not be asked is a refusal with the error.
+func (n *Node) hookWriteBoundary(ctx context.Context, in hookInput, ix proto.Interaction, raw json.RawMessage) (hooks.Decision, error) {
 	d := n.fileBoundaryDecision(ctx, string(in.SessionID), in.Cwd, in.ToolName, raw, nil)
 	if res, handled, err := n.resolveWriteBoundary(ctx, ix, d); handled || err != nil {
 		if res.Allow != nil && *res.Allow && in.PermissionMode != proto.ModePlan {
-			return preToolDecision("allow", ""), true, nil
+			return hooks.Allow(""), nil
 		}
-		return preToolDecision("deny", res.Message), true, err
+		return hooks.Deny(res.Message), err
 	}
 	if d.Action() == writeboundary.Allow && in.PermissionMode != proto.ModePlan {
-		return preToolDecision("allow", ""), true, nil
+		return hooks.Allow(""), nil
 	}
-	return nil, false, nil
+	return hooks.Decision{}, nil
 }
 
 func (n *Node) resolveWriteBoundary(ctx context.Context, ix proto.Interaction, decision writeboundary.Decision) (proto.Resolution, bool, error) {

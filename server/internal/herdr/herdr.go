@@ -124,7 +124,7 @@ func (c *Client) ReloadConfig(ctx context.Context) error {
 // %APPDATA%\herdr on Windows; another session's is sessions/<name> below it). On Windows the socket is a named pipe
 // named after this path (dialSocket); the path itself is not a file.
 func SocketPath() string {
-	if p := os.Getenv("HERDR_SOCKET_PATH"); p != "" {
+	if p := socketOverride(); p != "" {
 		return p
 	}
 	return sessionSocket(Session())

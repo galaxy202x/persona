@@ -187,3 +187,24 @@ func TestTodosBusiness404DoesNotFallback(t *testing.T) {
 		t.Fatalf("want business error, got %v", err)
 	}
 }
+
+func TestWeeklyLegacyPages(t *testing.T) {
+	svc := dualTestService(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/todos" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.URL.Query().Get("limit") != "200" {
+			t.Error("unbounded legacy read")
+		}
+		if r.URL.Query().Get("cursor") == "" {
+			writeDualJSON(t, w, map[string]any{"todos": []any{map[string]string{"id": "first"}}, "has_more": true, "next_cursor": "next"})
+			return
+		}
+		writeDualJSON(t, w, map[string]any{"todos": []any{map[string]string{"id": "second"}}, "has_more": false})
+	})
+	rows, err := svc.todos(t.Context())
+	if err != nil || len(rows) != 2 {
+		t.Fatal(rows, err)
+	}
+}

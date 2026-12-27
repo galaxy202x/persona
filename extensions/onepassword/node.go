@@ -206,7 +206,7 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	}
 	var in nodeParams
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
+		if err := decodeStrictEnvelope(raw, &in, maxRPCParamBytes); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid op parameters"}
 		}
 	}
@@ -220,7 +220,15 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	}
 	if limit <= 0 {
 		if method == "authorize" {
-			res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "no_time_left", false)
+			// Never overwrite connState without n.mu or without attempting a prompt: an already authorized
+			// resident process stays authorized.
+			res := authorizeResult{
+				State:   authStateAwaitingApproval,
+				Code:    codeLocked,
+				Reason:  "no_time_left",
+				Prompt:  false,
+				Message: authorizeWords(authStateAwaitingApproval),
+			}
 			n.logAuthorize(start, res)
 			return res, nil
 		}
@@ -236,9 +244,12 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 	defer n.mu.Unlock()
 	if ctx.Err() != nil { // waited behind another op call until the caller gave up
 		if method == "authorize" {
-			res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "busy_timeout", false)
-			n.logAuthorize(start, res)
-			return res, nil
+			res, err := n.authorize(ctx, start)
+			return res, err
+		}
+		if errors.Is(ctx.Err(), context.Canceled) {
+			log.Printf("op.%s quiet=%t failed code=%s reason=canceled elapsed_ms=%d", method, in.Quiet, codeFailed, time.Since(start).Milliseconds())
+			return nil, &ext.Error{Code: codeFailed, Message: "op request was canceled"}
 		}
 		log.Printf("op.%s quiet=%t failed code=%s reason=busy_timeout elapsed_ms=%d", method, in.Quiet, codeLocked, time.Since(start).Milliseconds())
 		return nil, &ext.Error{Code: codeLocked, Message: "op was busy with an earlier request that waited for the 1Password app"}
@@ -286,7 +297,9 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 			err = &ext.Error{Code: codeRefused, Message: "this field's value is not text"}
 			break
 		}
-		res = map[string]string{"value": string(out)}
+		val := string(out)
+		clear(out)
+		res = map[string]string{"value": val}
 	default:
 		return nil, ext.UnknownMethod("op." + method)
 	}
@@ -304,12 +317,48 @@ func (n *nodeApp) handle(ctx context.Context, method string, raw json.RawMessage
 // seeding a lease; later quiet/store gates still fail closed.
 func (n *nodeApp) authorize(ctx context.Context, start time.Time) (authorizeResult, error) {
 	if n.authValid(n.clock()) && !n.keepaliveBlocked {
-		res := n.authorizeResult(authStateAuthorized, "", "lease_valid", false)
-		n.logAuthorize(start, res)
-		return res, nil
+		if n.whoami != whoamiSupported {
+			res := n.authorizeResult(authStateAuthorized, "", "lease_valid", false)
+			n.logAuthorize(start, res)
+			return res, nil
+		}
+		// On CLIs where `op whoami` reflects desktop authorization, confirm non-promptingly before claiming
+		// the lease is still valid: the desktop app may have locked inside the 9-minute idle window.
+		if ctx.Err() == nil {
+			c, cancel := context.WithTimeout(ctx, authorizedTimeout)
+			out, werr := n.run(c, "whoami", "--format", "json")
+			clear(out)
+			cancel()
+			if werr == nil {
+				res := n.authorizeResult(authStateAuthorized, "", "lease_valid", false)
+				n.logAuthorize(start, res)
+				return res, nil
+			}
+			if errors.Is(werr, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+				return authorizeResult{}, &ext.Error{Code: codeFailed, Message: "op request was canceled"}
+			}
+			if opCode(werr) == codeMissing {
+				n.keepaliveBlocked = true
+				n.keepaliveFailureCode = codeMissing
+				res := n.authorizeResult(authStateAbsent, codeMissing, "missing", false)
+				n.logAuthorize(start, res)
+				return res, nil
+			}
+			n.keepaliveBlocked = true
+			n.keepaliveFailureCode = codeLocked
+		}
 	}
 	if ctx.Err() != nil {
-		res := n.authorizeResult(authStateAwaitingApproval, codeLocked, "no_time_left", false)
+		if errors.Is(ctx.Err(), context.Canceled) {
+			return authorizeResult{}, &ext.Error{Code: codeFailed, Message: "op request was canceled"}
+		}
+		res := authorizeResult{
+			State:   authStateAwaitingApproval,
+			Code:    codeLocked,
+			Reason:  "busy_timeout",
+			Prompt:  false,
+			Message: authorizeWords(authStateAwaitingApproval),
+		}
 		n.logAuthorize(start, res)
 		return res, nil
 	}
@@ -320,6 +369,9 @@ func (n *nodeApp) authorize(ctx context.Context, start time.Time) (authorizeResu
 		res := n.authorizeResult(authStateAuthorized, "", "authorized", true)
 		n.logAuthorize(start, res)
 		return res, nil
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return authorizeResult{}, &ext.Error{Code: codeFailed, Message: "op request was canceled"}
 	}
 	code := opCode(err)
 	if ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
@@ -377,15 +429,19 @@ func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
 		n.setConnState(authStateAuthorized)
 		return nil, nil
 	}
+	if errors.Is(cause, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return &ext.Error{Code: codeFailed, Message: "op request was canceled"}, cause
+	}
 	if opCode(cause) == codeMissing {
 		n.keepaliveBlocked = true
 		n.keepaliveFailureCode = codeMissing
 		n.setConnState(authStateAbsent)
 		return cause, cause
 	}
-	if opCode(cause) == codeLocked {
-		// A whoami-level lock/dismissal is concrete; the desktop-integration false negative is not, so a
-		// not_signed_in whoami on a fresh/unknown CLI stays a cold lease rather than a sign-out verdict.
+	if opCode(cause) == codeLocked || n.whoami == whoamiSupported {
+		// A whoami-level lock/dismissal is concrete, and on a CLI where whoami was already confirmed to reflect
+		// desktop authorization any whoami failure invalidates the lease. On a fresh/unknown CLI, a not_signed_in
+		// whoami stays a cold lease rather than a sign-out verdict.
 		n.keepaliveBlocked = true
 		n.keepaliveFailureCode = codeLocked
 	}
@@ -399,14 +455,20 @@ func (n *nodeApp) checkAuthorized(ctx context.Context) (err, cause error) {
 	return &ext.Error{Code: codeLocked, Message: "1Password CLI (op) is not authorized for this process yet (locked, lapsed, or restarted); no desktop prompt was triggered"}, cause
 }
 
-// safeLogReason strips quoted names and op:// references from an error message so node logs stay diagnostic without
-// leaking item/vault names or secret references.
+var (
+	quotedOnly = regexp.MustCompile("\"[^\"]*\"|'[^']*'|“[^”]*”|`[^`]*`")
+	opRefInLog = regexp.MustCompile(`op://[^\r\n:"'` + "`" + `]*`)
+)
+
+// safeLogReason strips quoted names, op:// references (including ones with spaces) and token shapes
+// from an error message so node logs stay diagnostic without leaking item/vault names or credentials.
 func safeLogReason(err error) string {
 	if err == nil {
 		return ""
 	}
-	s := quoted.ReplaceAllString(err.Error(), `""`)
-	return oneLine(s, 160)
+	s := quotedOnly.ReplaceAllString(err.Error(), `""`)
+	s = opRefInLog.ReplaceAllString(s, `""`)
+	return oneLine(redact(s, ""), 160)
 }
 
 // authorizedTimeout bounds op whoami (it answers in milliseconds: it asks the app nothing the user sees).
@@ -621,7 +683,7 @@ func cliValue(raw json.RawMessage) (string, []string) {
 func scrubItem(it op.Item, extra ...string) op.Item {
 	values := append([]string{it.Notes}, extra...)
 	for _, f := range it.Fields {
-		values = append(values, f.Value)
+		collectFieldSecrets(f, &values)
 	}
 	s := newScrubber(values)
 	out := op.Item{ID: it.ID, Title: s.clean(it.Title), Category: it.Category, VaultID: it.VaultID, Version: it.Version,
@@ -762,6 +824,15 @@ func runOpInput(ctx context.Context, input []byte, args ...string) ([]byte, erro
 	}
 	clear(stdout.Bytes())
 	if ctx.Err() != nil {
+		if errors.Is(ctx.Err(), context.Canceled) {
+			if input != nil {
+				return nil, storeFailure()
+			}
+			return nil, &ext.Error{Code: codeFailed, Message: "op request was canceled"}
+		}
+		if input != nil {
+			return nil, storeError(&ext.Error{Code: codeLocked})
+		}
 		return nil, &ext.Error{Code: codeLocked, Message: "op got no answer from the 1Password app in time (authorization prompt timed out or app locked)"}
 	}
 	if input != nil {
@@ -833,7 +904,7 @@ var errorPrefix = regexp.MustCompile(`^\[ERROR\]\s+\d{4}/\d{2}/\d{2}\s+\d{2}:\d{
 
 // quoted is what op's messages name in quotes, and references: an item called "Rate limit key" or "Google
 // Authentication" must not decide what kind of error it is.
-var quoted = regexp.MustCompile(`"[^"]*"|'[^']*'|“[^”]*”|op://\S+`)
+var quoted = regexp.MustCompile("\"[^\"]*\"|'[^']*'|“[^”]*”|`[^`]*`|op://\\S+")
 
 // opError is what op wrote to stderr as an error with a code the hub program reads: its last message, one line. The
 // code comes from op's own fixed words, with whatever it quotes left out, not-found ones first.
@@ -847,7 +918,7 @@ func opError(stderr string) error {
 	if msg == "" {
 		msg = "op failed without saying why"
 	}
-	msg = oneLine(msg, 300)
+	msg = oneLine(redact(msg, ""), 300)
 	low := strings.ToLower(quoted.ReplaceAllString(msg, `""`))
 	has := func(words ...string) bool {
 		for _, w := range words {

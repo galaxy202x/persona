@@ -117,7 +117,9 @@ export const ISLAND_ROWS = 5;
 const CATEGORIES: readonly IslandCategory[] = ["needs_you", "working", "unread"];
 
 function text(value: unknown, maximum: number): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, maximum) : "";
+  if (typeof value !== "string") return "";
+  const clean = value.replace(/\s+/g, " ").trim();
+  return clean.length <= maximum ? clean : [...clean.slice(0, maximum * 2)].slice(0, maximum).join("");
 }
 
 function count(value: unknown): number {

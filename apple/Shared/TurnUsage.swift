@@ -786,7 +786,7 @@ final class PriceBook: @unchecked Sendable {
 nonisolated private let bareAnthropicRegex = try! NSRegularExpression(pattern: #"^(?:[a-z]+\.)?anthropic\."#, options: .caseInsensitive)
 nonisolated private let bareVertexRegex = try! NSRegularExpression(pattern: #"@[^@]*$"#)
 nonisolated private let bareBedrockVersionRegex = try! NSRegularExpression(pattern: #"-v\d+:\d+(?=(?:\[[^\]]*])?$)"#, options: .caseInsensitive)
-nonisolated private let bareDateRegex = try! NSRegularExpression(pattern: #"-\d{8}(?=(?:\[[^\]]*])?$)"#)
+nonisolated private let bareDateRegex = try! NSRegularExpression(pattern: #"(?<=.)-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?(?=(?:\[[^\]]*])?$)"#)
 
 /// A model id without the gateway prefix or the snapshot date, as the web compares it.
 nonisolated func bareModel(_ id: String) -> String {

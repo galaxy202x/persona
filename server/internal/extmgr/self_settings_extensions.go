@@ -31,12 +31,13 @@ import (
 // is not listed.
 
 const (
-	extensionSettingPrefix = "extension."
-	extensionEnabledSuffix = ".enabled"
+	extensionSettingPrefix           = "extension."
+	extensionEnabledSuffix           = ".enabled"
+	extensionSkipWriteApprovalSuffix = ".skip_write_approval"
 )
 
-// extensionSettings is one enable/disable entry per switchable extension and one form entry per configurable extension
-// with a form.
+// extensionSettings is one enable/disable entry per switchable extension, one write-approval entry per eligible
+// extension with non-outward write tools, and one form entry per configurable extension with a form.
 func (h *Manager) extensionSettings() []selfSetting {
 	if h.extensions == nil || h.extensions.reg == nil {
 		return nil
@@ -61,6 +62,21 @@ func (h *Manager) extensionSettings() []selfSetting {
 				return h.setExtensionEnabled(ctx, id, enabledTitle, v)
 			},
 		})
+		if hasSkippableWriteTools(p) {
+			writeApprovalTitle := i18n.T(l, "hub-self_settings_extensions.write_approval_title", i18n.Args{"name": name})
+			out = append(out, selfSetting{
+				key:   extensionSettingPrefix + id + extensionSkipWriteApprovalSuffix,
+				title: writeApprovalTitle,
+				about: fmt.Sprintf("whether non-outward write tools of %s (%s) skip per-call approval cards, as in Settings › Extensions › %s; "+
+					"tools that send messages to other people (audience: human_external) still ask for confirmation every time; "+
+					"changing this switch always requires explicit owner approval on a card", name, id, name),
+				value: `true or false (true skips per-call approval cards for non-outward write tools; false requires approval every time)`,
+				get:   func(ctx context.Context) (string, error) { return h.extensionWriteApprovalText(ctx, id) },
+				set: func(ctx context.Context, v json.RawMessage) (*selfChange, error) {
+					return h.setExtensionWriteApproval(ctx, id, writeApprovalTitle, v)
+				},
+			})
+		}
 		if p.Schema == nil || len(assistantExtensionFields(p.Schema.Fields)) == 0 {
 			continue
 		}
@@ -299,6 +315,108 @@ func (h *Manager) setExtensionEnabled(ctx context.Context, id, title string, v j
 				out += " Warning: " + w
 			}
 			return out, nil
+		},
+	}, nil
+}
+
+func extensionWriteApprovalStateText(l i18n.Lang, skip bool) string {
+	if skip {
+		return i18n.T(l, "hub-self_settings_extensions.write_approval_skip")
+	}
+	return i18n.T(l, "hub-self_settings_extensions.write_approval_ask")
+}
+
+func parseExtensionBoolValue(v json.RawMessage) (bool, error) {
+	const usage = `value must be true or false`
+	trimmed := bytes.TrimSpace(v)
+	if len(trimmed) == 0 || (trimmed[0] != 't' && trimmed[0] != 'f') {
+		return false, errors.New(usage)
+	}
+	var b bool
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	if err := dec.Decode(&b); err != nil {
+		return false, errors.New(usage)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return false, errors.New(usage)
+	}
+	return b, nil
+}
+
+// extensionWriteApprovalText is get's answer for extension.<id>.skip_write_approval.
+func (h *Manager) extensionWriteApprovalText(ctx context.Context, id string) (string, error) {
+	p := h.extensions.reg.Snapshot(id)
+	if p == nil {
+		return "", fmt.Errorf("no extension %s", id)
+	}
+	if !hasSkippableWriteTools(p) {
+		return "", fmt.Errorf("%s has no write tools that can skip approval", id)
+	}
+	skip := h.extensions.skipWriteApproval(ctx, p)
+	state := "false (ask for approval each time)"
+	if skip {
+		state = "true (skip approval for non-outward write tools)"
+	}
+	return fmt.Sprintf("Extension %s (%s) skip_write_approval: %s.\n"+
+		"This switch applies only to non-outward write tools; tools that send messages to other people (audience: human_external) still ask for your confirmation every time.",
+		extensionDisplayName(p), p.Record.ID, state), nil
+}
+
+// setExtensionWriteApproval validates a skip_write_approval toggle before showing an owner-only confirmation card,
+// and persists the choice through setWriteApprovalForGeneration with assistant audit attribution after explicit owner approval.
+func (h *Manager) setExtensionWriteApproval(ctx context.Context, id, title string, v json.RawMessage) (*selfChange, error) {
+	skip, err := parseExtensionBoolValue(v)
+	if err != nil {
+		return nil, err
+	}
+	p := h.extensions.reg.Snapshot(id)
+	if p == nil {
+		return nil, fmt.Errorf("no extension %s", id)
+	}
+	if p.ReadOnly() {
+		return nil, fmt.Errorf("%s is set in manager.json: change it there (or in the admin page)", id)
+	}
+	if p.Record.Source == extension.SourceDev {
+		return nil, fmt.Errorf("%s is running in dev mode: stop or edit it there", id)
+	}
+	if !hasSkippableWriteTools(p) {
+		return nil, fmt.Errorf("%s has no write tools that can skip approval", id)
+	}
+	l := h.userLang()
+	before := h.extensions.skipWriteApproval(ctx, p)
+	if before == skip {
+		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
+	}
+	beforeText := extensionWriteApprovalStateText(l, before)
+	afterText := extensionWriteApprovalStateText(l, skip)
+	noteKey := "hub-self_settings_extensions.write_approval_note_off"
+	if skip {
+		noteKey = "hub-self_settings_extensions.write_approval_note_on"
+	}
+	note := i18n.T(l, noteKey)
+	lines := []string{changeSummary(l, title, beforeText, afterText), note}
+	name := extensionDisplayName(p)
+	key := extensionSettingPrefix + id + extensionSkipWriteApprovalSuffix
+	expectedGeneration := writeApprovalInstallGeneration(p)
+	return &selfChange{
+		ownerOnly: true,
+		summary:   strings.Join(lines, "\n"),
+		preview:   &settingPreview{before: beforeText, after: afterText, note: note},
+		proposalDigest: settingProposalDigest(
+			key,
+			"set",
+			expectedGeneration+"|"+strconv.FormatBool(before),
+			expectedGeneration+"|"+strconv.FormatBool(skip),
+		),
+		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if err := h.extensions.setWriteApprovalForGeneration(ctx, id, expectedGeneration, before, skip, actorAssistant, key); err != nil {
+				return "", err
+			}
+			if skip {
+				return fmt.Sprintf("%s (%s): non-outward write tools now skip per-call approval cards. Outward tools (audience: human_external) still ask for confirmation every time.", name, id), nil
+			}
+			return fmt.Sprintf("%s (%s): write tools now require per-call approval cards again.", name, id), nil
 		},
 	}, nil
 }
@@ -569,6 +687,9 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 	if len(lines) == 0 {
 		return &selfChange{summary: ss(l, "no_change", i18n.Args{"title": title})}, nil
 	}
+	if h.extensions.reg.RepositoryAddressMoves(context.Background(), p, raw) { // said before it is approved, not only after
+		lines = append(lines, i18n.T(l, "extension-status.repository_address_warning"))
+	}
 	patchedBefore := map[string]json.RawMessage{}
 	patchedAfter := map[string]json.RawMessage{}
 	for k := range patch {
@@ -626,6 +747,9 @@ func (h *Manager) setExtensionSettings(id, title string, v json.RawMessage) (*se
 				return "", settingsError(err)
 			}
 			out := title + " updated; " + extensionDisplayName(p) + " restarts with them."
+			if now := reg.Snapshot(id); p.Record.Enabled && now != nil && !now.Record.Enabled {
+				out = title + " updated; " + extensionDisplayName(p) + " is switched off because its repository address changed. The user enters the secret for the new address, checks the permissions and switches it on in Settings › Extensions."
+			}
 			if len(cleared) > 0 {
 				out += " Secrets bound to the old settings were deleted: " + strings.Join(cleared, ", ") + "."
 			}

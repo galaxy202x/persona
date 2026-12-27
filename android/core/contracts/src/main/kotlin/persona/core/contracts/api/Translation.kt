@@ -119,6 +119,9 @@ data class ReplyTranslationAnswer(
     val text: String? = null,
 )
 
+/** The hub's 409 for a translation it refuses because the owner switched translation off. */
+const val TranslationSwitchedOffCode = "model_switched_off"
+
 /** The manager's translations (`server/internal/assistant/inboxtranslate/inbox_translate.go`), relayed by the hub. */
 interface TranslationTransport {
     /** `POST /api/v1/translate {texts, target}`: short texts in order, "" where the model gave nothing. */
@@ -139,4 +142,10 @@ interface TranslationTransport {
     suspend fun cancelReplyTranslation(id: String) {
         throw UnsupportedOperationException("cancelReplyTranslation is not supported")
     }
+
+    /**
+     * `disabled` on `GET /api/v1/model-config/purposes/translate`: the owner switched translation off, so nothing
+     * offers one. False on a hub that cannot switch it off.
+     */
+    suspend fun switchedOff(): Boolean = false
 }

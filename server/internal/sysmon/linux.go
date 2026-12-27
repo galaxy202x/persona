@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -24,6 +25,9 @@ func ReadSystem(ctx context.Context) proto.System {
 		osr, _ = os.ReadFile("/usr/lib/os-release")
 	}
 	s := linuxSystem(parseOSRelease(osr))
+	if osproc.IsHarmonyOS() {
+		s.Distro, s.Name = "harmonyos", "HarmonyOS"
+	}
 	s.Arch, s.Cores = runtime.GOARCH, runtime.NumCPU()
 	s.Timezone = LocalTimezone()
 	if b, err := os.ReadFile("/proc/sys/kernel/osrelease"); err == nil {

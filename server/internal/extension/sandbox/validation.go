@@ -25,7 +25,7 @@ const ValidationRunCommand = sandboxinit.ValidationRunCommand
 // child environment variables and source/manifest data cannot select it.
 // The caller owns stdin/stdout, cancellation, reaping and the returned disposal.
 func ValidationProcess(ctx context.Context, self, command string, args []string, memoryMB, cpuPercent int) (*exec.Cmd, func(), error) {
-	if runtime.GOOS != "linux" || memoryMB <= 0 || cpuPercent <= 0 {
+	if runtime.GOOS != "linux" || osproc.IsHarmonyOS() || memoryMB <= 0 || cpuPercent <= 0 {
 		return nil, nil, errors.New("independent validator resources unavailable")
 	}
 	if os.Getenv(DevelopmentResourceEnv) == "1" {

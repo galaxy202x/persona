@@ -223,7 +223,8 @@ export function extractArchiveSnippet(
 ): ArchiveSnippetResult {
   const clean = (text || '').replace(/\s+/g, ' ').trim();
   if (!clean) return { snippet: '', ranges: [] };
-  const cap = Math.max(40, Math.floor(maxLen));
+  const safeMaxLen = Number.isFinite(maxLen) ? maxLen : 140;
+  const cap = Math.max(40, Math.floor(safeMaxLen));
   if (clean.length <= cap) {
     return {
       snippet: clean,
@@ -275,13 +276,22 @@ export function scoreArchiveCandidate(
   kind: ArchiveSearchKind = 'message'
 ): number {
   if (tokens.length === 0) return 0;
+  const normalizedTokens: string[] = [];
+  const seenTokens = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = (tokens[i] || '').trim().toLowerCase();
+    if (!tok || seenTokens.has(tok)) continue;
+    seenTokens.add(tok);
+    normalizedTokens.push(tok);
+  }
+  if (normalizedTokens.length === 0) return 0;
   const lowTitle = (title || '').toLowerCase();
   const lowBody = (body || '').toLowerCase();
   let matchedCount = 0;
   let score = 0;
 
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
+  for (let i = 0; i < normalizedTokens.length; i++) {
+    const tok = normalizedTokens[i];
     const inTitle = lowTitle.includes(tok);
     const inBody = lowBody.includes(tok);
     if (!inTitle && !inBody) continue;
@@ -295,13 +305,13 @@ export function scoreArchiveCandidate(
   }
 
   if (matchedCount === 0) return 0;
-  if (matchedCount === tokens.length) {
+  if (matchedCount === normalizedTokens.length) {
     score += 25;
   }
   if (kind === 'conversation') score += 6;
   else if (kind === 'knowledge') score += 4;
 
-  if (Number.isFinite(timestamp) && timestamp > 0) {
+  if (Number.isFinite(timestamp) && timestamp > 0 && Number.isFinite(nowMs)) {
     const ageDays = Math.max(0, (nowMs - timestamp) / 86400000);
     const recencyBoost = Math.max(0, 10 - Math.min(10, ageDays * 0.5));
     score += recencyBoost;

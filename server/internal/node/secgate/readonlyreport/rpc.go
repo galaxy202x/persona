@@ -31,6 +31,43 @@ type Host interface {
 	CallTool(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult
 }
 
+type funcHost struct {
+	check        func(token, kind string) (GrantView, string, string)
+	markVerified func(token string)
+	discover     func(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error)
+	guestOf      func(session string) bool
+	acceptReport func(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any
+	callTool     func(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult
+}
+
+func NewHost(
+	check func(token, kind string) (GrantView, string, string),
+	markVerified func(token string),
+	discover func(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error),
+	guestOf func(session string) bool,
+	acceptReport func(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any,
+	callTool func(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult,
+) Host {
+	return funcHost{check: check, markVerified: markVerified, discover: discover, guestOf: guestOf, acceptReport: acceptReport, callTool: callTool}
+}
+
+func (h funcHost) Check(token, kind string) (GrantView, string, string) { return h.check(token, kind) }
+func (h funcHost) MarkVerified(token string) {
+	if h.markVerified != nil {
+		h.markVerified(token)
+	}
+}
+func (h funcHost) Discover(ctx context.Context, input json.RawMessage, session string, guest bool) (assistantwire.MCPToolsReply, error) {
+	return h.discover(ctx, input, session, guest)
+}
+func (h funcHost) GuestOf(session string) bool { return h.guestOf(session) }
+func (h funcHost) AcceptReport(ctx context.Context, session, pane, opID string, args json.RawMessage, guest bool) any {
+	return h.acceptReport(ctx, session, pane, opID, args, guest)
+}
+func (h funcHost) CallTool(ctx context.Context, name, session string, guest bool, args json.RawMessage) proto.ToolResult {
+	return h.callTool(ctx, name, session, guest, args)
+}
+
 // FailureResult builds the socket reply for a refused reporting request.
 func FailureResult(kind, msg string) any {
 	if kind == "mcp.tools" {
@@ -52,6 +89,20 @@ func HandleRPC(ctx context.Context, req RPCRequest, host Host) any {
 			res.Error = assistantwire.MCPDiscoveryFailure(err.Error())
 		}
 		res.Tools = FilterTools(res.Tools)
+		if err == nil && res.Error == "" {
+			if v, ok := host.(interface{ MarkVerified(string) }); ok {
+				if missingRequiredReportTool(func(name string) bool {
+					for _, tool := range res.Tools {
+						if compat.MCPToolIdentity(tool.Name) == name {
+							return true
+						}
+					}
+					return false
+				}) == "" {
+					v.MarkVerified(req.token)
+				}
+			}
+		}
 		res.Folding = false
 		res.SOTASurface = false
 		res.SOTAScene = ""

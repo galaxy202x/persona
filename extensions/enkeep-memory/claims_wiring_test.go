@@ -136,12 +136,12 @@ func TestAppClaimsReadHotReloadAndCacheIsolation(t *testing.T) {
 		t.Fatalf("off correctionLogStat = (%d, %d), want (0, 0)", sz, mod)
 	}
 
-	// 2. Hot-reload to "shadow": byte-identical to "off", portraitSnap cleared.
+	// 2. Hot-reload to "shadow": byte-identical to "off", portraitSnap retained for the pending rebuild.
 	if err := a.UpdateConfig(json.RawMessage(`{"claims_read":"shadow"}`)); err != nil {
 		t.Fatalf("UpdateConfig(shadow): %v", err)
 	}
-	if a.portraitLoadedSnapshot() != nil {
-		t.Fatal("UpdateConfig changing claims_read must drop cached portraitSnap")
+	if a.portraitLoadedSnapshot() == nil {
+		t.Fatal("UpdateConfig changing claims_read must retain the cached portraitSnap until rebuild")
 	}
 	shadowRes, _, err := a.memoryPage(pageParams)
 	if err != nil {

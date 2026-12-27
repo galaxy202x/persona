@@ -69,6 +69,8 @@ export interface AgentCardInput {
   readonly noHandBack?: boolean;
   readonly canHandBackLegacy?: boolean;
   readonly canApprove?: boolean;
+  readonly terminalOnly?: boolean;
+  readonly answerIn?: string;
 }
 
 export interface DecisionCardInput {
@@ -263,6 +265,16 @@ export function resolveAgentCardActions(input: AgentCardInput): AgentCardActions
       handBack: undefined,
       writeOther: undefined,
       isReadOnlyHeld: false
+    };
+  }
+  // Another app (for example the terminal's own chat) owns the answer. The
+  // card remains readable in Persona but must not offer local answer actions.
+  if (input.terminalOnly === true && (input.answerIn || '').trim().length > 0) {
+    return {
+      skip: undefined,
+      handBack: undefined,
+      writeOther: undefined,
+      isReadOnlyHeld: true
     };
   }
   const localOnly = input.localOnly === true;
@@ -1053,6 +1065,8 @@ export function projectFixtureCase(input: CardFixtureProjectionInput): Projected
   const held = readBool(ix, 'delegating');
   const noHandBack = readBool(ix, 'no_hand_back') || (ix && ix['can_hand_back'] === false);
   const canCancel = readBool(ix, 'can_cancel');
+  const terminalOnly = readBool(ix, 'terminal_only');
+  const answerIn = readStr(ix, 'answer_in');
   if (kind === 'call_screen') {
     return { cardClass: undefined, actions: [] };
   }
@@ -1075,7 +1089,9 @@ export function projectFixtureCase(input: CardFixtureProjectionInput): Projected
     localOnly,
     canCancel,
     noHandBack,
-    canApprove
+    canApprove,
+    terminalOnly,
+    answerIn
   });
 
   const list: ProjectedPendingCardAction[] = [];

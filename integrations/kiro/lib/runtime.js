@@ -1587,7 +1587,57 @@ export function createKiroRuntime({
 
   // Kiro lists a session under the `title` at the top of its session file, and a process holding the session writes
   // its own copy back with each save (kiro-cli 3.14.0), so a rename is written only while no worker holds it. Only that
-  // string is replaced: the rest of the file stays exactly as Kiro wrote it.
+  // top-level value is replaced: the rest of the file stays exactly as Kiro wrote it.
+  function replaceTopLevelTitle(text, encodedTitle) {
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('unexpected session file layout')
+    const ws = (i) => {
+      while (i < text.length && ' \t\r\n'.includes(text[i])) i++
+      return i
+    }
+    const strEnd = (i) => {
+      for (i++; i < text.length; i++) {
+        if (text[i] === '\\') i++
+        else if (text[i] === '"') return i + 1
+      }
+      throw new Error('unexpected session file layout')
+    }
+    const valEnd = (i) => {
+      if (text[i] === '"') return strEnd(i)
+      if (text[i] === '{' || text[i] === '[') {
+        let depth = 0
+        for (; i < text.length; i++) {
+          if (text[i] === '"') i = strEnd(i) - 1
+          else if (text[i] === '{' || text[i] === '[') depth++
+          else if ((text[i] === '}' || text[i] === ']') && --depth === 0) return i + 1
+        }
+        throw new Error('unexpected session file layout')
+      }
+      while (i < text.length && !' \t\r\n,}]'.includes(text[i])) i++
+      return i
+    }
+    let i = ws(0)
+    if (text[i] !== '{') throw new Error('unexpected session file layout')
+    const open = i + 1
+    i = ws(open)
+    if (text[i] === '}') return `${text.slice(0, open)}"title":${encodedTitle}${text.slice(open)}`
+    let span
+    while (i < text.length && text[i] !== '}') {
+      const keyEnd = strEnd(i)
+      const key = JSON.parse(text.slice(i, keyEnd))
+      i = ws(keyEnd)
+      if (text[i] !== ':') throw new Error('unexpected session file layout')
+      const start = ws(i + 1)
+      const end = valEnd(start)
+      if (key === 'title') span = [start, end]
+      i = ws(end)
+      if (text[i] === ',') i = ws(i + 1)
+    }
+    return span
+      ? `${text.slice(0, span[0])}${encodedTitle}${text.slice(span[1])}`
+      : `${text.slice(0, open)}"title":${encodedTitle},${text.slice(open)}`
+  }
+
   function saveTitle(s) {
     if (!s.titleUnsaved || s.acp || s.loading) return s.titleSaving ?? Promise.resolve()
     s.titleUnsaved = false
@@ -1596,10 +1646,7 @@ export function createKiroRuntime({
       const title = JSON.stringify(s.manualTitle)
       try {
         const text = await readFile(file, 'utf8')
-        const old = JSON.parse(text).title
-        const next = typeof old === 'string'
-          ? text.replace(new RegExp('("title"\\s*:\\s*)' + JSON.stringify(old).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), (_, key) => key + title)
-          : text.replace(/^\s*\{/, () => `{"title":${title},`)
+        const next = replaceTopLevelTitle(text, title)
         if (JSON.parse(next).title !== s.manualTitle) throw new Error('unexpected session file layout')
         const temporary = file + '.' + randomUUID() + '.tmp'
         try {

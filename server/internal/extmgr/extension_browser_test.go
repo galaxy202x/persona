@@ -200,7 +200,9 @@ func TestExtensionBrowserSitesReachTheNode(t *testing.T) {
 		t.Fatalf("browser.call params = %+v", call)
 	}
 
+	mac.mu.Lock()
 	mac.info.Capabilities = nil
+	mac.mu.Unlock()
 	_, err = granted.Handle(context.Background(), "browser.run", json.RawMessage(`{"machine_id":"mac","slot":"club","script":"return 1"}`))
 	if !errors.As(err, &coded) || coded.Code != extension.CodeBrowserSiteGuardUnavailable {
 		t.Fatalf("old node = %v, want browser_site_guard_unavailable", err)

@@ -278,6 +278,13 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 		return
 	}
 	s.accept.mu.Unlock()
+	var queued map[string]*PlanTask
+	if slices.ContainsFunc(h.todos, func(t Todo) bool { return t.DoneAt == nil && t.CancelledAt == nil }) {
+		var err error
+		if queued, err = s.queuedTodoTasks(ctx); err != nil {
+			p.MissingLaunch()
+		}
+	}
 	for _, t := range h.todos {
 		if ctx.Err() != nil {
 			return
@@ -292,6 +299,9 @@ func (h waitHost) ReadWaits(ctx context.Context, p *truth.Projection) {
 		}
 		if t.DoneAt != nil {
 			continue
+		}
+		if s.taskStartInFlight(t.ID) || queued[t.ID] != nil && todoWaitsForStart(t, queued[t.ID].Queue.QueuedAt) && truth.QueuedLaunchActive(queued[t.ID].Queue.Key, queued[t.ID].Skipped, queued[t.ID].Error) {
+			p.Launching(t.ID)
 		}
 		if t.Origin != "" && currentDelivery(t).waitsForOwner() {
 			p.Approval(t.ID)

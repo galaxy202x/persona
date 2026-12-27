@@ -87,7 +87,7 @@ func (s *Service) toolInboxPost(ctx context.Context, machine, self string, args 
 	default:
 		return "", fmt.Errorf("tier %q: use \"action\" (needs the user) or \"fyi\" (worth knowing)", a.Tier)
 	}
-	if pol := s.selfPolicy(ctx, self); s.meetingHooks().JustMeNow(machine, self) || pol.Redact || pol.HideFromExtensions {
+	if pol := s.selfPolicy(ctx, self); s.meetingHooks().JustMeNow(machine, self) || pol.Redacts() || pol.HidesFromExtensions() {
 		// Like notify_user: a meeting's side turn and a conversation of a private space put nothing where the lists
 		// (and the extensions that read them) can show it.
 		return "", errors.New("this conversation can't be put into the Inbox")

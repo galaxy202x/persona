@@ -820,3 +820,119 @@ func TestEverydayOneTimePlaintext(t *testing.T) {
 		t.Fatal("lookup changed encrypted state")
 	}
 }
+
+func TestDraftPostalPrefillRespectsL1AddressesAndCustomTypes(t *testing.T) {
+	dir := t.TempDir()
+	owner, version := seedLookup(t, dir, testVaultKey)
+	// Raise existing address (which has no postal_code) to L1.
+	version, err := owner.SetSensitivity(vault.ActorOwnerUI, version, vault.SensitivityChange{
+		RecordID: "office", Level: vault.L1, ConfirmedChatDisclosure: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Add a custom type with a "city" field.
+	ct := vault.CustomType{
+		ID: "ct_trip", Name: "Trip Log",
+		Fields: []vault.CustomFieldSpec{
+			{Key: "city", Label: "City", Widget: vault.WidgetText, DefaultSensitivity: vault.L1},
+		},
+	}
+	version, err = owner.SaveCustomType(vault.ActorOwnerUI, version, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err = owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "trip1", SubjectID: "self", TemplateID: ct.ID, Title: "Summer",
+		Fields: map[string]string{"city": "北京市"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := lookupHost(t, dir, testVaultKey)
+	// Updating city on an L1 address without supplying postal_code must succeed without injecting L2 postal_code.
+	args, id := prepare(t, host, `{"record_id":"office","fields":{"city":"杭州市"}}`, version)
+	if id != "office" {
+		t.Fatalf("unexpected record id: %s", id)
+	}
+	draftRPC(t, host, "describe", commitTool, args, "", "")
+	draftRPC(t, host, "do", commitTool, args, "mt_l1_city", "")
+	if got := lookupCall(t, host, `{"record_id":"office","fields":["city"]}`, ""); got != "杭州市" {
+		t.Fatalf("expected updated L1 city, got %q", got)
+	}
+	// postal_code must not have been silently injected into the L1 address.
+	lookupCall(t, host, `{"record_id":"office","fields":["postal_code"]}`, "invalid_params")
+
+	// Updating city on a custom type record must return forbidden (owner-only), not invalid_params.
+	draftRPC(t, host, "call", prepareTool, `{"record_id":"trip1","fields":{"city":"杭州市"}}`, "", "forbidden")
+}
+
+func TestDescribeDraftAndPlaintextStayWithinWireSummaryLimit(t *testing.T) {
+	dir := t.TempDir()
+	owner, version := seedLookup(t, dir, testVaultKey)
+	longTitle := strings.Repeat("长标题", 700) // 2100 runes > wire.StringMost
+	version, err := owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "long_rec", SubjectID: "self", TemplateID: "contact", Title: longTitle,
+		Fields: map[string]string{"phone": "13812345678"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct := vault.CustomType{
+		ID: "ct_warranty", Name: "设备保修",
+		Fields: []vault.CustomFieldSpec{
+			{Key: "model", Label: "型号", Widget: vault.WidgetText, DefaultSensitivity: vault.L2},
+			{Key: "serial", Label: "序列号", Widget: vault.WidgetText, DefaultSensitivity: vault.L3},
+		},
+	}
+	version, err = owner.SaveCustomType(vault.ActorOwnerUI, version, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version, err = owner.Save(vault.ActorOwnerUI, version, vault.Change{Record: &vault.Record{
+		ID: "ct_rec", SubjectID: "self", TemplateID: ct.ID, Title: "Private Serial SN999999",
+		Fields: map[string]string{"model": "Pro-14", "serial": "SN999999"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	host := lookupHost(t, dir, testVaultKey)
+
+	// 1. Large custom entries draft (Preview > 2000 runes) must still produce a schema-valid describe summary.
+	var lines []string
+	for i := 1; i <= 160; i++ {
+		lines = append(lines, fmt.Sprintf("LongFieldLabel_%03d: SecretValue_%03d", i, i))
+	}
+	payload, err := json.Marshal(map[string]any{
+		"template_id": "custom",
+		"title":       "Bulk",
+		"fields":      map[string]string{"entries": strings.Join(lines, "\n")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, _ := prepare(t, host, string(payload), version)
+	summary := draftRPC(t, host, "describe", commitTool, args, "", "")
+	if len([]rune(summary)) > wire.StringMost {
+		t.Fatalf("draft describe summary exceeded limit: %d runes", len([]rune(summary)))
+	}
+	for _, want := range []string{fmt.Sprintf("当前版本 %d", version), "L1 字段可在聊天中显示原文"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("draft describe summary lost tail %q: %q", want, summary)
+		}
+	}
+
+	// 2. Plaintext describe on a >2000-rune title must stay within wire.StringMost and keep security suffix.
+	ptSummary := draftRPC(t, host, "describe", plaintextTool, `{"record_id":"long_rec","fields":["phone"]}`, "", "")
+	if len([]rune(ptSummary)) > wire.StringMost || !strings.Contains(ptSummary, "仅本次查看明文，不修改密级") {
+		t.Fatalf("plaintext describe invalid: len=%d summary=%q", len([]rune(ptSummary)), ptSummary)
+	}
+
+	// 3. Plaintext describe on a custom type with L3 max sensitivity must use custom type Name, not raw ct_* ID.
+	ctSummary := draftRPC(t, host, "describe", plaintextTool, `{"record_id":"ct_rec","fields":["model"]}`, "", "")
+	if !strings.Contains(ctSummary, "设备保修") || strings.Contains(ctSummary, "ct_warranty") || strings.Contains(ctSummary, "SN999999") {
+		t.Fatalf("custom type plaintext describe leaked or exposed raw ID: %q", ctSummary)
+	}
+}

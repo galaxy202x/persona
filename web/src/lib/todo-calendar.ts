@@ -3,7 +3,8 @@
 // events can be another later (an entry with an end), and nothing here needs to change for it. iOS / Mac:
 // apple/Shared/TodoCalendar.swift, the same rules.
 import { formatDate, formatLocale } from "../i18n";
-import { isCancelled, isOverdue, todoDueDay, todoStatus, type SessionLookup, type Todo, type TodoRepoGateLook, type TodoStatus, type TodoTone } from "./todos";
+import { isCancelled, todoStatus, type SessionLookup, type Todo, type TodoRepoGateLook, type TodoStatus, type TodoTone } from "./todos";
+import { isOverdue } from "./todo-lines";
 import { todoLook, waitOf } from "./todo-wait-reason";
 
 export type CalendarMode = "day" | "week" | "month" | "year";
@@ -40,7 +41,7 @@ export interface CalendarEntry {
 /** A to-do on the calendar: at its due moment, or all day on its due day; undefined without either. */
 export function todoEntry(todo: Todo, lookup?: SessionLookup, now = Date.now(), repoGateLook?: TodoRepoGateLook): CalendarEntry | undefined {
   const at = todo.due_at ? Date.parse(todo.due_at) : NaN;
-  const day = todoDueDay(todo);
+  const day = parseDayKey(todo.due_date);
   const allDay = Number.isNaN(at);
   const start = allDay ? day : at;
   if (start === undefined) return undefined;
@@ -88,21 +89,31 @@ export function undatedCount(todos: readonly Todo[], now = Date.now()): number {
     if (t.done_at || isCancelled(t)) return false;
     if (t.view?.section === "someday") return false;
     if (t.someday_until && Date.parse(t.someday_until) > now) return false;
-    return !(t.due_at && !Number.isNaN(Date.parse(t.due_at))) && todoDueDay(t) === undefined;
+    return !(t.due_at && !Number.isNaN(Date.parse(t.due_at))) && parseDayKey(t.due_date) === undefined;
   }).length;
 }
 
 // ---- days ----
 
+function localDate(year: number, month: number, day: number, hour = 0, minute = 0, second = 0): Date {
+  if (year >= 0 && year < 100) {
+    const d = new Date(0);
+    d.setFullYear(year, month, day);
+    d.setHours(hour, minute, second, 0);
+    return d;
+  }
+  return new Date(year, month, day, hour, minute, second);
+}
+
 export function startOfDay(ms: number): number {
   const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  return localDate(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
 }
 
 /** The local day `n` days after ms's (a calendar day: across a daylight-saving change too). */
 export function addDays(ms: number, n: number): number {
   const d = new Date(ms);
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes()).getTime();
+  return localDate(d.getFullYear(), d.getMonth(), d.getDate() + n, d.getHours(), d.getMinutes()).getTime();
 }
 
 export function sameDay(a: number, b: number): boolean {
@@ -152,7 +163,7 @@ export function regionWeekStart(region: string | undefined): number {
 export function startOfWeek(ms: number, first: number): number {
   const d = new Date(ms);
   const back = (d.getDay() - first + 7) % 7;
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
+  return localDate(d.getFullYear(), d.getMonth(), d.getDate() - back).getTime();
 }
 
 /** The days a mode shows around anchor: the day; its week; the weeks its month touches, whole; its year's days. */
@@ -160,17 +171,17 @@ export function calendarDays(mode: CalendarMode, anchor: number, first: number):
   const day = startOfDay(anchor);
   const run = (from: number, n: number) => {
     const s = new Date(from);
-    return Array.from({ length: n }, (_, i) => new Date(s.getFullYear(), s.getMonth(), s.getDate() + i).getTime());
+    return Array.from({ length: n }, (_, i) => localDate(s.getFullYear(), s.getMonth(), s.getDate() + i).getTime());
   };
   if (mode === "day") return [day];
   if (mode === "week") return run(startOfWeek(day, first), 7);
   const d = new Date(day);
   if (mode === "year") {
-    const from = new Date(d.getFullYear(), 0, 1).getTime();
-    return run(from, Math.round((new Date(d.getFullYear() + 1, 0, 1).getTime() - from) / 86_400_000));
+    const from = localDate(d.getFullYear(), 0, 1).getTime();
+    return run(from, Math.round((localDate(d.getFullYear() + 1, 0, 1).getTime() - from) / 86_400_000));
   }
-  const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-  const monthLast = new Date(d.getFullYear(), d.getMonth() + 1, 0).getTime();
+  const monthStart = localDate(d.getFullYear(), d.getMonth(), 1).getTime();
+  const monthLast = localDate(d.getFullYear(), d.getMonth() + 1, 0).getTime();
   const from = startOfWeek(monthStart, first);
   const weeks = Math.round((startOfWeek(monthLast, first) - from) / 86_400_000 / 7) + 1;
   return run(from, weeks * 7);
@@ -190,8 +201,8 @@ export function stepAnchor(anchor: number, mode: CalendarMode, n: number): numbe
   if (mode === "week") return addDays(anchor, 7 * n);
   const months = mode === "year" ? 12 * n : n;
   const d = new Date(anchor);
-  const last = new Date(d.getFullYear(), d.getMonth() + months + 1, 0).getDate();
-  return new Date(d.getFullYear(), d.getMonth() + months, Math.min(d.getDate(), last), d.getHours(), d.getMinutes()).getTime();
+  const last = localDate(d.getFullYear(), d.getMonth() + months + 1, 0).getDate();
+  return localDate(d.getFullYear(), d.getMonth() + months, Math.min(d.getDate(), last), d.getHours(), d.getMinutes()).getTime();
 }
 
 /** All-day first, then by time; at one time open before done, then by title. */
@@ -404,7 +415,7 @@ export function slotAt(day: number, minutes: number, snap = 30): number {
   const clamped = Math.min(Math.max(minutes, 0), 24 * 60 - snap);
   const snapped = Math.floor(clamped / snap) * snap;
   const d = new Date(startOfDay(day));
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(snapped / 60), snapped % 60).getTime();
+  return localDate(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(snapped / 60), snapped % 60).getTime();
 }
 
 // ---- moving a to-do (#2045) ----
@@ -423,7 +434,7 @@ export function dropOnAxis(day: number, minutes: number, snap = DROP_SNAP): Cale
   const clamped = Math.min(Math.max(minutes, 0), 24 * 60 - snap);
   const snapped = Math.round(clamped / snap) * snap;
   const d = new Date(startOfDay(day));
-  return { day: d.getTime(), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(snapped / 60), snapped % 60).getTime() };
+  return { day: d.getTime(), at: localDate(d.getFullYear(), d.getMonth(), d.getDate(), Math.floor(snapped / 60), snapped % 60).getTime() };
 }
 
 /** e dropped on day as a whole: at the same time of day there (the month), or all day there (the All day row, or one
@@ -432,7 +443,7 @@ export function dropOnDay(e: CalendarEntry, day: number, allDay = e.allDay): Cal
   const d = new Date(startOfDay(day));
   if (allDay) return { day: d.getTime() };
   const t = new Date(e.start);
-  return { day: d.getTime(), at: new Date(d.getFullYear(), d.getMonth(), d.getDate(), t.getHours(), t.getMinutes(), t.getSeconds()).getTime() };
+  return { day: d.getTime(), at: localDate(d.getFullYear(), d.getMonth(), d.getDate(), t.getHours(), t.getMinutes(), t.getSeconds()).getTime() };
 }
 
 /** What a move is as PATCH /api/v1/todos/{id} takes it (either due field replaces the other); none when e would land
@@ -479,7 +490,7 @@ export function fitDay<T>(entries: readonly T[], lines: number): { shown: T[]; m
 /** The first day of each month of anchor's year. */
 export function yearMonths(anchor: number): number[] {
   const y = new Date(anchor).getFullYear();
-  return Array.from({ length: 12 }, (_, m) => new Date(y, m, 1).getTime());
+  return Array.from({ length: 12 }, (_, m) => localDate(y, m, 1).getTime());
 }
 
 /** The days (their local midnights) with an open to-do among entries: the year's dots. */
@@ -519,8 +530,14 @@ export function dayKey(ms: number): string {
 export function parseDayKey(s: string | null | undefined): number | undefined {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(s ?? "");
   if (!m) return undefined;
-  const ms = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
-  return Number.isNaN(ms) ? undefined : ms;
+  const year = Number(m[1]);
+  const month = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const d = localDate(year, month, day);
+  if (Number.isNaN(d.getTime()) || d.getFullYear() !== year || d.getMonth() !== month || d.getDate() !== day) {
+    return undefined;
+  }
+  return d.getTime();
 }
 
 export function isCalendarMode(s: string | null | undefined): s is CalendarMode {

@@ -121,16 +121,22 @@ func voicePackageDir(t *testing.T, version string, runs, events bool) string {
 }
 
 // stageOfficialVoice puts the package of dir in the test's official market and answers the market's id.
-func stageOfficialVoice(t *testing.T, h *Manager, phone, dir string) string {
+func stageOfficialVoice(t *testing.T, h *Manager, phone, dir string, others ...string) string {
 	t.Helper()
 	pkg := tarDir(t, dir)
 	key := newMarketKey(t)
 	useOfficialMarket(t, "github:example/plugins", key.text)
-	ix, err := json.Marshal(map[string]any{"market_version": 1, "name": "Official", "extensions": []any{marketEntry(t, dir, "release:v1/voice.tar.gz", pkg)}})
+	entries, assets := []any{marketEntry(t, dir, "release:v1/voice.tar.gz", pkg)}, map[string][]byte{"voice.tar.gz": pkg}
+	for i, other := range others {
+		name := fmt.Sprintf("other-%d.tar.gz", i)
+		assets[name] = tarDir(t, other)
+		entries = append(entries, marketEntry(t, other, "release:v1/"+name, assets[name]))
+	}
+	ix, err := json.Marshal(map[string]any{"market_version": 1, "name": "Official", "extensions": entries})
 	if err != nil {
 		t.Fatal(err)
 	}
-	gh := &fakeGitHub{release: "v1", files: map[string][]byte{extension.IndexFile: key.sign(ix)}, assets: map[string][]byte{"voice.tar.gz": pkg}}
+	gh := &fakeGitHub{release: "v1", files: map[string][]byte{extension.IndexFile: key.sign(ix)}, assets: assets}
 	srv := httptest.NewTLSServer(gh)
 	t.Cleanup(srv.Close)
 	gh.storage = srv.URL

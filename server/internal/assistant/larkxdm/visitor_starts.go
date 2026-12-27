@@ -260,7 +260,7 @@ func startIDField(method string) (key string, agentStart bool) {
 //
 // While whose tree it is cannot be told (root Unsure: the books cannot be read), a start that comes from somewhere
 // (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, and
-// VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing started, as does one that
+// requestrole.VisitorTree walks on to it once the books read; one from nowhere waits, refused with nothing started, as does one that
 // would not run under the id it is given: an owner's too, until the books read again.
 //
 // A visitor's start also takes what the hub knows of machine's sessions before it is sent (before: listed, noted,
@@ -856,26 +856,6 @@ func EndorseAgentResume(params map[string]any, resume string, visitorOf func(str
 	return nil
 }
 
-// ValidateGuestTools validates guest.tools: one to maxTools trimmed non-empty unique names, each passing allowed.
-func ValidateGuestTools(tools []string, maxTools int, allowed func(name string) bool) error {
-	if len(tools) == 0 || len(tools) > maxTools {
-		return fmt.Errorf("guest.tools: 1 to %d connector tools", maxTools)
-	}
-	seen := map[string]bool{}
-	for i, name := range tools {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] {
-			return fmt.Errorf("guest.tools[%d]: empty or repeated", i)
-		}
-		seen[name] = true
-		if !allowed(name) {
-			return fmt.Errorf("guest.tools[%d]: %q is not a connector's tool", i, name)
-		}
-		tools[i] = name
-	}
-	return nil
-}
-
 // RunStartGuest executes the private-DM visitor start sequence (full session or narrow guest with pre-registration,
 // rollback on start error, and session-ID verification). A verified guest-isolated runtime may return its own runtime
 // session ID (such as agy-...) once durably adopted onto expectID in the guest ledger (GuestRuntimeAdopted); any
@@ -964,6 +944,16 @@ func (s *Service) VisitorKept(ctx context.Context, session string) (string, erro
 		return kept, nil
 	}
 	return "", fullErr
+}
+
+// VisitorSource is VisitorKept for the walk to a visitor's root (requestrole.VisitorTree): the root, or else the session
+// it came from while that could not be told.
+func (s *Service) VisitorSource(ctx context.Context, session string) (root, from string, err error) {
+	kept, err := s.VisitorKept(ctx, session)
+	if came, ok := strings.CutPrefix(kept, startedFrom); ok {
+		return "", came, err
+	}
+	return kept, "", err
 }
 
 // keepStart keeps session as root's for good; what is saved is what holds.

@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { requestRoute } from "../../lib/card-focus";
+import { requestRoute } from "../../lib/request-route";
 import {
   annotateCollabMessage,
   collabGroup,

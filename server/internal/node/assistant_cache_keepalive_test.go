@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 const cacheFixtureBody = `{"model":"example-model","system":[{"type":"text","text":"fixture prompt","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"fixture"}],"max_tokens":100,"stream":true}`
@@ -60,7 +59,7 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 			}
 			writeFile(t, filepath.Join(f.dir, "cache-wire.py"), cacheWirePython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire.py\" \"$@\"", 1)
-			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			replaceFakeClaude(t, script)
 			var requests atomic.Int32
 			var marked atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -96,7 +95,9 @@ func TestAssistantCacheProxyScopeAndLauncherPrecedence(t *testing.T) {
 					rc = fmt.Sprintf("gw() { command claude \"$@\" --settings %q; }\n", file)
 				}
 				writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), rc)
+				settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 				writeFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"), rc)
+				settleFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"))
 			}
 			e := cliExec()
 			e.Model = "example-model"
@@ -462,7 +463,9 @@ func TestAssistantCacheProxyMergesLoopbackNoProxy(t *testing.T) {
 		cwd := t.TempDir()
 		rc := fmt.Sprintf("export ALL_PROXY=%q\ngw() { export ANTHROPIC_BASE_URL=%q; command claude \"$@\"; }\n", proxyAddr, gateway)
 		writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), rc)
+		settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 		writeFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"), rc)
+		settleFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"))
 		writeFile(t, filepath.Join(f.n.home, ".claude", "settings.json"), `{"env":{"no_proxy":".corp.example,localhost"}}`)
 		writeFile(t, filepath.Join(cwd, ".claude", "settings.json"), `{"env":{"NO_PROXY":".proj.example"}}`)
 
@@ -531,7 +534,7 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 			t.Setenv("CACHE_FIXTURE_BODY", cacheFixtureBody)
 			writeFile(t, filepath.Join(f.dir, "cache-wire-proxy.py"), cacheWireProxyPython)
 			script := strings.Replace(fakeCLI, `*'"type":"user"'*)`, `*'"type":"user"'*)`+"\n      python3 \"$CLI_FAKE_DIR/cache-wire-proxy.py\" \"$@\"", 1)
-			fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+script, 0o700)
+			replaceFakeClaude(t, script)
 
 			var loopback503 atomic.Int32
 			var normalViaProxy atomic.Int32
@@ -569,7 +572,9 @@ func TestAssistantCacheProxyEndToEndLoopbackBypassAndUpstreamProxy(t *testing.T)
 			} else {
 				rc := fmt.Sprintf("gw() { export ANTHROPIC_BASE_URL=%q HTTP_PROXY=%q NO_PROXY=.corp.example; command claude \"$@\"; }\n", upstreamBase, fakeProxy.URL)
 				writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), rc)
+				settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 				writeFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"), rc)
+				settleFile(t, filepath.Join(os.Getenv("HOME"), ".bashrc"))
 			}
 
 			policy := &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24}

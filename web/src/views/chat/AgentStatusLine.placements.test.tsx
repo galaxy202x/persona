@@ -598,7 +598,7 @@ describe("core/composer.status-bar placements (#28869 Phase 8-2)", () => {
     writeLocalUILab("session_insights", true);
     const source = makeStatusSnapshot();
     source.effective = [{
-      region_id: COMPOSER_ACTIONS_REGION,
+      region_id: uIPlacementRegionID("core/composer.trailing-actions"),
       scope: uIPlacementScope("web:regular"),
       entries: [{
         ...webEntry(COMPOSER_VOICE_CALL, "pinned"),

@@ -93,7 +93,6 @@
 /server/internal/modules/computer-use/
 /server/internal/modules/engines-extra/
 /server/internal/modules/execution-pools/
-/server/internal/modules/health/
 /server/internal/modules/lark/
 /server/internal/modules/office/
 /server/internal/modules/personal-todos/

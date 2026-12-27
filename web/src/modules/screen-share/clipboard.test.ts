@@ -246,4 +246,74 @@ describe("pull on coming back", () => {
     await echo.sync.pull();
     expect(echo.rfb.pasted).toEqual([]);
   });
+
+  it("ignores stale remote write failures/resolutions when the same text is copied again", async () => {
+    const writes: Array<{ text: string; resolve: () => void; reject: (err: Error) => void }> = [];
+    const write = vi.fn(
+      (text: string) =>
+        new Promise<void>((resolve, reject) => {
+          writes.push({ text, resolve, reject });
+        }),
+    );
+    const { rfb, sync, last } = setup({ write });
+
+    // First remote copy of "A" stays pending while "B" and a fresh "A" succeed.
+    rfb.copy("A");
+    rfb.copy("B");
+    writes[1]!.resolve();
+    rfb.copy("A");
+    writes[2]!.resolve();
+    await flush();
+    expect(last()).toMatchObject({ remote: "A", copied: true });
+
+    // Stale first write("A") now rejects: it must not re-arm pending or trigger a gesture overwrite.
+    writes[0]!.reject(new Error("stale refusal"));
+    await flush();
+    sync.gesture();
+    await flush();
+    expect(write).toHaveBeenCalledTimes(3);
+
+    // Stale gesture write must not mark a newer uncopied remote copy of the same text as copied.
+    rfb.copy("C");
+    writes[3]!.reject(new Error("no gesture"));
+    await flush();
+    sync.gesture(); // writes[4] pending for first "C"
+    rfb.copy("D");
+    writes[5]!.resolve();
+    rfb.copy("C"); // writes[6] still pending
+    await flush();
+    expect(last()).toMatchObject({ remote: "C", copied: false });
+    writes[4]!.resolve();
+    await flush();
+    expect(last()).toMatchObject({ remote: "C", copied: false });
+  });
+
+  it("does not invoke local.read() if stopped or switched view-only while awaiting catchPaste or readAllowed", async () => {
+    const read = vi.fn(async () => "secret");
+    let resolveCatch!: (value: string | null) => void;
+    const { rfb, sync, setControl } = setup(
+      { read },
+      { catchPaste: () => new Promise<string | null>((r) => { resolveCatch = r; }) },
+    );
+    expect(sync.key(keydown({ ctrlKey: true }))).toBe("native");
+    setControl(false);
+    resolveCatch(null);
+    await flush();
+    expect(read).not.toHaveBeenCalled();
+    expect(rfb.pasted).toEqual([]);
+    expect(rfb.keys).toEqual([]);
+
+    const read2 = vi.fn(async () => "secret");
+    let resolveAllowed!: (value: boolean) => void;
+    const pulled = setup({
+      read: read2,
+      readAllowed: () => new Promise<boolean>((r) => { resolveAllowed = r; }),
+    });
+    const pendingPull = pulled.sync.pull();
+    pulled.sync.stop();
+    resolveAllowed(true);
+    await pendingPull;
+    expect(read2).not.toHaveBeenCalled();
+    expect(pulled.rfb.pasted).toEqual([]);
+  });
 });

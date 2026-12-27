@@ -141,7 +141,15 @@ describe("Mermaid zoom", () => {
       stage.dispatchEvent(event);
       return event;
     };
-    return { stage, drawing, view, wheel };
+    const drag = (dx: number, dy: number) => {
+      const pointer = (type: string, clientX: number, clientY: number) =>
+        stage.dispatchEvent(new PointerEvent(type, { pointerId: 1, button: 0, clientX, clientY, bubbles: true }));
+      stage.setPointerCapture = () => {};
+      pointer("pointerdown", 400, 300);
+      pointer("pointermove", 400 + dx, 300 + dy);
+      pointer("pointerup", 400 + dx, 300 + dy);
+    };
+    return { stage, drawing, view, wheel, drag };
   }
 
   it.each(["ctrlKey", "metaKey"] as const)("keeps an off-center drawing point under the pointer while zooming with %s", (key) => {
@@ -246,10 +254,65 @@ describe("Mermaid zoom", () => {
     expect(wheel({ deltaY: -80 }).defaultPrevented).toBe(true);
     expect(view(), "already at its top").toEqual(top);
     expect(wheel({ deltaX: 30, deltaY: 120 }).defaultPrevented).toBe(true);
-    // it fits sideways, so it only goes down; the size stays
-    expect(view()).toEqual({ x: 0, y: top.y - 120, zoom: 1 });
+    // it fits sideways, so the horizontal scroll uses the free space; vertical goes down; the size stays
+    expect(view()).toEqual({ x: -30, y: top.y - 120, zoom: 1 });
     expect(wheel({ deltaY: 50_000 }).defaultPrevented).toBe(true);
-    expect(view()).toEqual({ x: 0, y: -top.y, zoom: 1 });
+    expect(view()).toEqual({ x: -30, y: -top.y, zoom: 1 });
+  });
+
+  it("pans a portrait diagram within the free horizontal space and clamps the overflowing vertical axis", () => {
+    const { view, drag } = openStage(300, 3000);
+    expect(view()).toEqual({ x: 0, y: 1216, zoom: 1 });
+    // 234 px of free space on each side: a 230 px right drag, 90 px up as in the issue
+    drag(230, -90);
+    expect(view()).toEqual({ x: 230, y: 1126, zoom: 1 });
+    // keyboard pans the fitting axis too
+    dialog()!.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(view().x).toBeCloseTo(182);
+    // beyond the free space, and back the other way
+    drag(200, 0);
+    expect(view().x).toBeCloseTo(234);
+    drag(-500, 0);
+    expect(view().x).toBeCloseTo(-234);
+    // the overflowing axis stays bounded: back to the top edge, then to the bottom edge
+    drag(0, 5000);
+    expect(view().y).toBeCloseTo(1216);
+    drag(0, -5000);
+    expect(view().y).toBeCloseTo(-1216);
+  });
+
+  it("pans a landscape diagram on its fitting vertical axis and bounds it after zooming past the width", () => {
+    const { view, drag } = openStage(3000, 400);
+    expect(view()).toEqual({ x: 0, y: 0, zoom: 0.256 });
+    // the width exactly fills the stage: horizontal drag has no room, vertical free space does
+    drag(300, 120);
+    expect(view()).toEqual({ x: 0, y: 120, zoom: 0.256 });
+    drag(0, 5000);
+    expect(view().y).toBeCloseTo(232.8);
+    drag(0, -5000);
+    expect(view().y).toBeCloseTo(-232.8);
+    // zoom in one step: the wide axis now overflows and is bounded, the short axis still has room
+    press(t("ui-mermaid.zoom_in"));
+    const zoomed = view();
+    expect(zoomed.zoom).toBeCloseTo(0.32);
+    const widthLimit = (3000 * zoomed.zoom - 800) / 2 + 16;
+    const heightLimit = Math.abs((400 * zoomed.zoom - 600) / 2 + 16);
+    expect(widthLimit).toBeGreaterThan(0);
+    drag(500, 0);
+    expect(view().x).toBeCloseTo(widthLimit);
+    drag(-1000, 0);
+    expect(view().x).toBeCloseTo(-widthLimit);
+    drag(0, 5000);
+    expect(view().y).toBeCloseTo(heightLimit);
+  });
+
+  it("fits a portrait diagram again after panning on both axes", () => {
+    const { view, drag } = openStage(300, 3000);
+    drag(230, -90);
+    expect(view().x).not.toBe(0);
+    expect(view().y).not.toBe(1216);
+    press(t("ui-mermaid.fit"));
+    expect(view()).toEqual({ x: 0, y: 0, zoom: 568 / 3000 });
   });
 
   it("never zooms the drawing out of the window, however far beside it the pointer is", () => {

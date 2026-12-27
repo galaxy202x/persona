@@ -12,7 +12,8 @@ func PluginAskBeginAllowed(busy bool, currentRev, rev string, at, now time.Time)
 	if busy {
 		return false
 	}
-	return !(currentRev == rev && now.Sub(at) < PluginAskAgain)
+	elapsed := now.Sub(at)
+	return !(currentRev == rev && elapsed >= 0 && elapsed < PluginAskAgain)
 }
 
 // PluginAskEndChanged reports whether recording rev/why differs from the
@@ -24,12 +25,18 @@ func PluginAskEndChanged(currentRev, currentWhy, rev, why string) bool {
 // PluginAskDueAllowed is the pure due transition: a lone screen read may start
 // only when no read is looking and the previous one is at least `every` old.
 func PluginAskDueAllowed(looking bool, looked, now time.Time, every time.Duration) bool {
-	return !looking && now.Sub(looked) >= every
+	elapsed := now.Sub(looked)
+	return !looking && (elapsed < 0 || elapsed >= every)
 }
 
 // PluginAskPaneEvictable reports whether an idle pane (not busy answering and
 // not looking for a question) whose last touch is older than PluginAskForget
-// may be evicted. The caller excludes the pane being touched this pass.
+// (or in the future after a backward wall-clock step) may be evicted. The
+// caller excludes the pane being touched this pass.
 func PluginAskPaneEvictable(busy, looking bool, touched, now time.Time) bool {
-	return !busy && !looking && now.Sub(touched) > PluginAskForget
+	if busy || looking {
+		return false
+	}
+	elapsed := now.Sub(touched)
+	return elapsed < 0 || elapsed > PluginAskForget
 }

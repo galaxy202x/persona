@@ -55,7 +55,7 @@ func (r *Redactor) Add(values ...string) {
 		if strings.Contains(v, "-----BEGIN") {
 			for _, line := range strings.FieldsFunc(v, func(c rune) bool { return c == '\n' || c == '\r' }) {
 				if line = strings.TrimSpace(line); !strings.HasPrefix(line, "-----") {
-					add(line)
+					forms(line)
 				}
 			}
 		}

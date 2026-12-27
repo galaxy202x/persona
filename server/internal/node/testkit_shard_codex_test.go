@@ -259,9 +259,7 @@ func (c *taskInventoryWaitContext) Done() <-chan struct{} {
 func resetTUICooldown(t *testing.T) {
 	t.Helper()
 	reset := func() {
-		tuiCooldown.Lock()
-		tuiCooldown.until, tuiCooldown.reason = time.Time{}, ""
-		tuiCooldown.Unlock()
+		tuiCooldown.Hold("", time.Time{})
 	}
 	reset()
 	t.Cleanup(reset)

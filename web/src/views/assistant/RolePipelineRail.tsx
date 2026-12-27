@@ -364,7 +364,7 @@ export default function RolePipelineRail({ todoId, manager, title, mid, sid, wor
       {!workflow && (attentionFinding || attentionHead) && (
         <div data-role-pipeline-findings className="flex min-w-0 items-center gap-1.5 px-4 pb-1.5 text-xs text-orange">
           {attentionHead && <span className="shrink-0 font-mono text-ink-3">{attentionHead}</span>}
-          {attentionFinding && <span className="min-w-0 truncate">{attentionFinding}</span>}
+          {attentionFinding && <span className="min-w-0 [overflow-wrap:anywhere]">{attentionFinding}</span>}
         </div>
       )}
       {details && (

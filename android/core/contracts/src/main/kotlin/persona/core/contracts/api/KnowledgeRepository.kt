@@ -10,6 +10,18 @@ import persona.core.contracts.generated.LarkJoinRecordingID
 import persona.core.contracts.generated.LarkMeetingJoin
 import persona.core.contracts.generated.LarkMeetingJoinRequest
 import persona.core.contracts.generated.LarkUpcomingMeetings
+import persona.core.contracts.generated.MeetingBooking
+import persona.core.contracts.generated.MeetingBookingID
+import persona.core.contracts.generated.MeetingBookingRepeat
+import persona.core.contracts.generated.MeetingBookingRequest
+import persona.core.contracts.generated.MeetingBookings
+import persona.core.contracts.generated.MeetingCalendarGrant
+import persona.core.contracts.generated.MeetingEventID
+import persona.core.contracts.generated.MeetingJoin
+import persona.core.contracts.generated.MeetingJoinID
+import persona.core.contracts.generated.MeetingJoinRequest
+import persona.core.contracts.generated.MeetingProviderID
+import persona.core.contracts.generated.MeetingsUpcoming
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -642,6 +654,44 @@ interface KnowledgeRepository {
     /** Enables meeting permissions on the paired Feishu bot (`POST /api/v1/bots/feishu/meetings/configure`, #32149). */
     suspend fun configureFeishuMeetingPermissions(): FeishuMeetingConfigureResponse =
         throw UnsupportedOperationException("Feishu meeting permissions unavailable")
+
+    // --- Provider-neutral meetings API (#33038, docs/protocol/protocol.md "Meetings: joining and booking ahead") ---
+
+    /** Reads upcoming online meetings across every provider with a ready calendar (`GET /api/v1/meetings/upcoming`). */
+    suspend fun meetingsUpcoming(days: Int = 14, from: String? = null): MeetingsUpcoming =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Starts one-tap calendar authorization for a provider (`POST /api/v1/meetings/calendar-grant`). */
+    suspend fun meetingsCalendarGrant(provider: MeetingProviderID): MeetingCalendarGrant =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Sends the assistant into a meeting now (`POST /api/v1/meetings/join`). */
+    suspend fun meetingsJoin(request: MeetingJoinRequest): MeetingJoin =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Reads one join (`GET /api/v1/meetings/joins/{id}`). */
+    suspend fun meetingsJoinStatus(id: MeetingJoinID): MeetingJoin =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Stops a waiting join (`DELETE /api/v1/meetings/joins/{id}`). */
+    suspend fun meetingsCancelJoin(id: MeetingJoinID): MeetingJoin =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Reads every booking (`GET /api/v1/meetings/bookings`). */
+    suspend fun meetingsBookings(): MeetingBookings =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Books the assistant into a meeting ahead (`POST /api/v1/meetings/bookings`). */
+    suspend fun meetingsBook(request: MeetingBookingRequest): MeetingBooking =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Skips the next (or a named) occurrence of a series booking (`POST /api/v1/meetings/bookings/{id}/skip`). */
+    suspend fun meetingsSkipBooking(id: MeetingBookingID, eventId: MeetingEventID? = null): MeetingBooking =
+        throw UnsupportedOperationException("Meetings unavailable")
+
+    /** Cancels a booking, naming what the owner saw (`DELETE /api/v1/meetings/bookings/{id}?repeat=`). */
+    suspend fun meetingsCancelBooking(id: MeetingBookingID, repeat: MeetingBookingRepeat): MeetingBookings =
+        throw UnsupportedOperationException("Meetings unavailable")
 }
 
 /** The composition root clears this before disposing a pairing's HTTP client. */

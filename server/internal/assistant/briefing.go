@@ -22,7 +22,7 @@ type (
 func (s *Service) briefTaskInfo(ctx context.Context, t schedule.Task) modapi.BriefTaskInfo {
 	label := t.Label()
 	fallbackLabel := label
-	if s.exitPolicy(ctx, label, t.SessionID, t.Space).Redact {
+	if s.exitPolicy(ctx, label, t.SessionID, t.Space).Redacts() {
 		fallbackLabel, _ = s.redactedNotice(ctx, s.lang(ctx), t.Space)
 	}
 	return modapi.BriefTaskInfo{

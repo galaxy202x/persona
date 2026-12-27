@@ -38,6 +38,7 @@ type routeHostAdapter struct {
 	RedispatchFn         func(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error
 	RedispatchKeyedFn    func(ctx context.Context, todoID string, p *assistantwire.RolePipeline, key string, now time.Time) error
 	NudgeReceiptFn       func(ctx context.Context, todoID string, op assistantwire.RolePipelineRecoveryOp, now time.Time) error
+	SupervisorFn         func(ctx context.Context, todoID string) (supervisor, title string, reachable bool)
 	NotifySupervisorFn   func(ctx context.Context, todoID string, p *assistantwire.RolePipeline, key, note string, now time.Time) error
 	SkipReviewFn         func(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error
 }
@@ -152,6 +153,12 @@ func (h *routeHostAdapter) RedispatchWithKey(ctx context.Context, todoID string,
 func (h *routeHostAdapter) NudgeReceipt(ctx context.Context, todoID string, op assistantwire.RolePipelineRecoveryOp, now time.Time) error {
 	return h.NudgeReceiptFn(ctx, todoID, op, now)
 }
+func (h *routeHostAdapter) Supervisor(ctx context.Context, todoID string) string {
+	if supervisor, _, reachable := h.SupervisorFn(ctx, todoID); reachable {
+		return supervisor
+	}
+	return ""
+}
 func (h *routeHostAdapter) NotifySupervisor(ctx context.Context, todoID string, p *assistantwire.RolePipeline, key, note string, now time.Time) error {
 	return h.NotifySupervisorFn(ctx, todoID, p, key, note, now)
 }
@@ -238,13 +245,24 @@ func NudgeReceiptFor(ctx context.Context, id string, op assistantwire.RolePipeli
 	return nil
 }
 
+// SendOnce sends a message unless it is there already. send says whether the message was held back, which is not sent.
+func SendOnce(there func() (bool, error), send func() (held bool, err error)) error {
+	if sent, _ := there(); sent {
+		return nil
+	}
+	if held, err := send(); err != nil || !held {
+		return err
+	}
+	return ErrSupervisorNotify
+}
+
 // NotifySupervisorFor validates the recipient and sends the idempotent handoff signal.
 // The sender must confirm receipt before returning success.
-func NotifySupervisorFor(ctx context.Context, id string, p *assistantwire.RolePipeline, key, note string, now time.Time, lang string, recipient func(string) (supervisor, title string), signal func(id, key, detail string, at time.Time) error) error {
+func NotifySupervisorFor(ctx context.Context, id string, p *assistantwire.RolePipeline, key, note string, now time.Time, lang string, recipient func(context.Context, string) (supervisor, title string, reachable bool), signal func(id, key, detail string, at time.Time) error) error {
 	if p == nil || p.Current < 0 || p.Current >= len(p.Stages) {
 		return actionNotAllowedErr(lang)
 	}
-	sup, title := recipient(id)
+	sup, title, _ := recipient(ctx, id)
 	if sup == "" || sup != p.Supervisor {
 		return localizedErr(ErrNotAllowed, lang, "assistant-role_pipeline.err_no_supervisor")
 	}

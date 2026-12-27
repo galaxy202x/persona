@@ -84,6 +84,20 @@ class NewAgentWorkspacesTest {
         assertSame(sections, NewAgentWorkspaces.search(sections, "   "))
     }
 
+    @Test fun groupedChoicesUseHostOrderAndKeepFoldersWithTheSamePlaceholderProjectDistinct() {
+        val git = ws("release", source = "orca", project = "git", name = "Alpha").copy(projectGroupId = "g",
+            projectGroupName = "Summer / Travel", projectGroupOrder = 2, projectOrder = 1)
+        val first = git.copy(sourceId = "folder:first", workspaceKind = "folder", projectId = "folders", cwd = "/notes",
+            title = "Journal", projectGroupId = "a", projectGroupName = "Writing", projectGroupOrder = 1)
+        val second = first.copy(sourceId = "folder:second", workspaceKind = "folder-workspace", title = "Diary",
+            projectGroupId = "g", projectGroupName = "Summer / Travel", projectGroupOrder = 2, projectOrder = 2)
+        val sections = NewAgentWorkspaces.sections(listOf(second, git, first, ws("plain", project = "beta", name = "Beta")), "laptop")
+        assertEquals(listOf("Journal", "Alpha", "Diary", "Beta"), sections.map { it.heading })
+        assertSame(second, NewAgentWorkspaces.search(sections, "TRAVEL diary").single().rows.single().workspace)
+        assertEquals(listOf(git, second), NewAgentWorkspaces.search(sections, "summer").flatMap { it.rows }.map { it.workspace })
+        assertTrue(NewAgentWorkspaces.search(sections, "writing release").isEmpty())
+    }
+
     @Test fun scopedFailuresOnlyHideTheAffectedSourcesAndUnscopedFailuresStayClosed() {
         val orca = ws("work", source = "orca")
         val paseo = ws("work")

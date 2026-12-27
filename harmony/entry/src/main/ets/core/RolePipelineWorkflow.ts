@@ -144,8 +144,23 @@ export interface RolePipelineSummaryStageView {
   readonly verify_seats: readonly RolePipelineSummarySeatView[];
 }
 
+export interface RolePipelineSummaryHandlerView {
+  readonly kind: string;
+  readonly role: string;
+  readonly retry_count: number;
+  readonly max_retries: number;
+}
+
+export interface RolePipelineSummarySwapView {
+  readonly from_role: string;
+  readonly to_role: string;
+}
+
 export interface RolePipelineSummaryView {
   readonly state: string;
+  /** Authoritative server effective state; '' when an older manager omits it. */
+  readonly effective_state: string;
+  readonly revision: number;
   readonly current: number;
   readonly total: number;
   readonly rework_rounds: number;
@@ -154,7 +169,42 @@ export interface RolePipelineSummaryView {
   readonly last_head: string;
   readonly last_artifact: string;
   readonly last_finding: string;
+  readonly last_swap?: RolePipelineSummarySwapView;
   readonly updated_at: string;
+  /** Authoritative dock visibility; undefined when an older manager omits it. */
+  readonly visible_in_dock?: boolean;
+  /** Authoritative attention category; '' when an older manager omits it. */
+  readonly attention_state: string;
+  /** True when the owner must act; undefined when an older manager omits it. */
+  readonly owner_action_required?: boolean;
+  readonly handler?: RolePipelineSummaryHandlerView;
+  readonly human_reason: string;
+  readonly suggested_actions: readonly string[];
+  readonly technical_detail: string;
+}
+
+/** Task-side facts the pure dock/attention helpers read without a detail fetch. */
+export interface RolePipelineTaskFacts {
+  readonly id?: string;
+  readonly manager?: string;
+  readonly done_at?: string;
+  readonly cancelled_at?: string;
+  readonly phase?: string;
+  readonly failed_start_superseded?: boolean;
+  readonly wait_kind?: string;
+  readonly supervision_state?: string;
+  readonly view_section?: string;
+  readonly ask_for_briefing?: boolean;
+  readonly decision_dismissal_id?: string;
+  readonly decision_review_at?: string;
+  readonly supervision_last_review_at?: string;
+  readonly decision_deferred?: boolean;
+  readonly ask_asked_at?: string;
+  readonly decision_later_round_at?: string;
+  readonly origin?: string;
+  readonly supervisor?: string;
+  readonly effective_direction_id?: string;
+  readonly direction_id?: string;
 }
 
 export type RolePipelineWorkflowTone = 'teal' | 'working' | 'needs' | 'danger' | 'neutral';
@@ -192,6 +242,12 @@ export interface RolePipelineRowDetailProjection {
   readonly deliveryUnconfirmed: boolean;
   readonly sessionMachineId: string;
   readonly sessionId: string;
+}
+
+function asOptBool(obj: Record<string, Object> | undefined, key: string): boolean | undefined {
+  if (!obj) return undefined;
+  const v = obj[key];
+  return typeof v === 'boolean' ? v : undefined;
 }
 
 function asRec(raw: Object | undefined | null): Record<string, Object> | undefined {
@@ -275,8 +331,26 @@ export function parseRolePipelineSummary(raw: Object | undefined | null): RolePi
       verify_seats: seats
     });
   }
+  const swapObj = asRec(obj['last_swap']);
+  const fromRole = asString(swapObj, 'from_role').trim();
+  const toRole = asString(swapObj, 'to_role').trim();
+  const lastSwap: RolePipelineSummarySwapView | undefined = fromRole || toRole
+    ? { from_role: fromRole, to_role: toRole }
+    : undefined;
+  const handlerObj = asRec(obj['handler']);
+  const handlerKind = asString(handlerObj, 'kind').trim();
+  const handler: RolePipelineSummaryHandlerView | undefined = handlerObj && handlerKind
+    ? {
+        kind: handlerKind,
+        role: asString(handlerObj, 'role').trim(),
+        retry_count: asInt(handlerObj, 'retry_count', 0),
+        max_retries: asInt(handlerObj, 'max_retries', 0)
+      }
+    : undefined;
   return {
     state,
+    effective_state: asString(obj, 'effective_state').trim(),
+    revision: asInt(obj, 'revision', 0),
     current: asInt(obj, 'current', 0),
     total: asInt(obj, 'total', stages.length),
     rework_rounds: asInt(obj, 'rework_rounds', 0),
@@ -285,7 +359,15 @@ export function parseRolePipelineSummary(raw: Object | undefined | null): RolePi
     last_head: asString(obj, 'last_head').trim(),
     last_artifact: asString(obj, 'last_artifact').trim(),
     last_finding: asString(obj, 'last_finding').trim(),
-    updated_at: asString(obj, 'updated_at').trim()
+    last_swap: lastSwap,
+    updated_at: asString(obj, 'updated_at').trim(),
+    visible_in_dock: asOptBool(obj, 'visible_in_dock'),
+    attention_state: asString(obj, 'attention_state').trim(),
+    owner_action_required: asOptBool(obj, 'owner_action_required'),
+    handler,
+    human_reason: asString(obj, 'human_reason').trim(),
+    suggested_actions: asStrArray(obj, 'suggested_actions'),
+    technical_detail: asString(obj, 'technical_detail').trim()
   };
 }
 
@@ -476,7 +558,7 @@ export function computeRolePipelineProgress(
   return { done: doneCount, total: matched.total };
 }
 
-export type RolePipelineStopReason = 'interrupted' | 'usage_limit' | 'failed';
+export type RolePipelineStopReason = 'interrupted' | 'usage_limit' | 'failed' | 'receipt_missing';
 
 /**
  * Surfaces the task's active stop state (`interrupted` / `usage_limit` / `failed`) when a
@@ -494,6 +576,421 @@ export function rolePipelineStopState(
     return clean;
   }
   return undefined;
+}
+
+export function rolePipelineStopStateFromEffective(effectiveState: string): RolePipelineStopReason | undefined {
+  const clean = effectiveState.trim();
+  if (clean === 'receipt_missing' || clean === 'interrupted' || clean === 'usage_limit' || clean === 'failed') {
+    return clean;
+  }
+  return undefined;
+}
+
+/**
+ * With a server effective_state it is authoritative and no client-side task-status guessing runs; only an older
+ * summary without effective_state falls back to the task's own status (#33033).
+ */
+export function rolePipelineStoppedStateFromSummary(
+  summary: RolePipelineSummaryView | undefined,
+  taskStatusOrIdleReason: string
+): RolePipelineStopReason | undefined {
+  if (!summary) return undefined;
+  if (summary.effective_state) return rolePipelineStopStateFromEffective(summary.effective_state);
+  return rolePipelineStopState(summary.state, taskStatusOrIdleReason);
+}
+
+/** The task ids a conversation's own records name: its task cards, its feed's task items and its plans' tasks.
+ *  Mirrors Web `conversationHandedOutIds`. */
+export interface RolePipelineTaskCardFact {
+  readonly todo_id?: string;
+}
+
+export interface RolePipelineFeedFact {
+  readonly kind?: string;
+  readonly ref?: string;
+}
+
+export interface RolePipelinePlanFact {
+  readonly conversation?: string;
+  readonly tasks?: readonly { readonly todo_id?: string }[];
+}
+
+export function rolePipelineHandedOutIds(
+  conversation: string,
+  cards: readonly RolePipelineTaskCardFact[],
+  feed: readonly RolePipelineFeedFact[],
+  plans: Record<string, RolePipelinePlanFact>
+): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const card of cards) {
+    const id = (card.todo_id || '').trim();
+    if (id) ids.add(id);
+  }
+  for (const item of feed) {
+    const kind = item.kind || '';
+    if (kind !== 'task' && kind !== 'receipt' && kind !== 'review' && kind !== 'report') continue;
+    const ref = (item.ref || '').trim();
+    if (ref) ids.add(ref);
+  }
+  for (const planId of Object.keys(plans)) {
+    const plan = plans[planId];
+    if ((plan.conversation || '').trim() !== conversation) continue;
+    for (const task of plan.tasks || []) {
+      const id = (task.todo_id || '').trim();
+      if (id) ids.add(id);
+    }
+  }
+  return ids;
+}
+
+/** Server-attributed conversation membership with the supervisor taking precedence over origin and direction. */
+export function rolePipelineTaskInConversation(
+  task: RolePipelineTaskFacts,
+  conversation: string,
+  isMain: boolean,
+  handedOut?: ReadonlySet<string>,
+  manager?: string
+): boolean {
+  const owner = (manager || '').trim();
+  if (owner && (task.manager || '').trim() && (task.manager || '').trim() !== owner) return false;
+  if (isMain) return true;
+  const target = (conversation || '').trim();
+  if (!target) return false;
+  const named = !!task.id && !!handedOut && handedOut.has(task.id);
+  const supervisor = (task.supervisor || '').trim();
+  if (supervisor) return supervisor === target || named;
+  return (task.origin || '').trim() === target ||
+    (task.effective_direction_id || '').trim() === target ||
+    (task.direction_id || '').trim() === target ||
+    named;
+}
+
+export type RolePipelineAttentionValue = 'owner_action_required' | 'auto_processing' | 'terminal';
+
+export const ROLE_PIPELINE_ACTIVE_EFFECTIVE_STATES: readonly string[] = [
+  'ready',
+  'running',
+  'rework',
+  'pending_review',
+  'needs_user',
+  'blocked',
+  'receipt_missing',
+  'interrupted',
+  'usage_limit',
+  'failed'
+];
+
+/** The server's effective state for a summary, or the raw state for an older manager that omits it. */
+export function rolePipelineEffectiveState(summary: RolePipelineSummaryView | undefined): string {
+  if (!summary) return '';
+  return summary.effective_state || summary.state;
+}
+
+export function rolePipelineIsOpenEffectiveState(state: string): boolean {
+  return !!state && state !== 'completed' && state !== 'cancelled' &&
+    state !== 'task_waiting' && state !== 'closed';
+}
+
+/**
+ * The single authoritative attention category of a pipeline summary. Newer managers project attention_state and
+ * owner_action_required; an older manager falls back to the same rules from effective_state and the stopped stage.
+ */
+export function rolePipelineAttention(
+  summary: RolePipelineSummaryView | undefined,
+  stopped?: RolePipelineStopReason
+): RolePipelineAttentionValue {
+  if (!summary) return 'terminal';
+  if (summary.attention_state === 'owner_action_required' ||
+    summary.attention_state === 'auto_processing' ||
+    summary.attention_state === 'terminal') {
+    return summary.attention_state;
+  }
+  const state = rolePipelineEffectiveState(summary);
+  if (state === 'completed' || state === 'cancelled' || state === 'closed' || state === 'task_waiting') {
+    return 'terminal';
+  }
+  if (typeof summary.owner_action_required === 'boolean') {
+    return summary.owner_action_required ? 'owner_action_required' : 'auto_processing';
+  }
+  if (!summary.effective_state && (stopped === 'interrupted' || stopped === 'failed')) {
+    return 'owner_action_required';
+  }
+  if (state === 'needs_user' || state === 'blocked' || state === 'failed' || state === 'interrupted') {
+    return 'owner_action_required';
+  }
+  return 'auto_processing';
+}
+
+/** A parked or externally waiting pipeline is handled outside the dock's "needs you" count. */
+export function rolePipelineParked(task: RolePipelineTaskFacts): boolean {
+  if ((task.supervision_state || '').trim() === 'parked') return true;
+  if ((task.view_section || '').trim() === 'can_wait') return true;
+  if (task.ask_for_briefing === true) return true;
+  const waitKind = (task.wait_kind || '').trim();
+  return waitKind !== '' && (task.supervision_state || '').trim() !== 'needs_user';
+}
+
+/**
+ * Whether the dock shows this pipeline. The server's visible_in_dock is authoritative; closed, cancelled,
+ * superseded and completed tasks never show. An older manager falls back to its effective state and the task's
+ * own closure clocks, keeping only a real failed start that closed on launch.
+ */
+export function rolePipelineVisibleInDock(
+  summary: RolePipelineSummaryView | undefined,
+  task: RolePipelineTaskFacts
+): boolean {
+  if (!summary) return false;
+  if ((task.cancelled_at || '').trim() !== '') return false;
+  if (task.failed_start_superseded === true) return false;
+  const phase = (task.phase || '').trim();
+  if (phase === 'done' || phase === 'cancelled') return false;
+  const state = rolePipelineEffectiveState(summary);
+  if ((task.done_at || '').trim() !== '' && state !== 'failed') return false;
+  if (!rolePipelineIsOpenEffectiveState(state)) return false;
+  if (typeof summary.visible_in_dock === 'boolean') return summary.visible_in_dock;
+  return true;
+}
+
+/** Whether this pipeline belongs in the owner's "needs you" count. */
+export function rolePipelineNeedsOwner(
+  summary: RolePipelineSummaryView | undefined,
+  task: RolePipelineTaskFacts,
+  stopped?: RolePipelineStopReason
+): boolean {
+  if (!summary || !rolePipelineVisibleInDock(summary, task)) return false;
+  if (rolePipelineAttention(summary, stopped) !== 'owner_action_required') return false;
+  if (rolePipelineParked(task)) return false;
+  if (!summary.attention_state && typeof summary.owner_action_required !== 'boolean' &&
+    rolePipelineEffectiveState(summary) === 'needs_user' && (task.supervision_state || '').trim() === 'needs_user') {
+    const reviewAt = (task.decision_review_at || '').trim();
+    const dismissal = (task.decision_dismissal_id || '').trim();
+    if (dismissal) {
+      const latest = (task.supervision_last_review_at || '').trim() || reviewAt;
+      if (reviewAt === latest) return false;
+    }
+    const askAt = (task.ask_asked_at || '').trim();
+    const round = askAt || reviewAt;
+    const laterRound = (task.decision_later_round_at || '').trim();
+    const serverDeferred = !dismissal && !!laterRound && laterRound === round;
+    if (task.decision_deferred === true || serverDeferred) return false;
+  }
+  return true;
+}
+
+/** Whether the pipeline is handled automatically (Persona, a stage Agent or the supervisor), not by the owner. */
+export function rolePipelineAutoProcessing(
+  summary: RolePipelineSummaryView | undefined,
+  task: RolePipelineTaskFacts,
+  stopped?: RolePipelineStopReason
+): boolean {
+  return !!summary && rolePipelineVisibleInDock(summary, task) &&
+    rolePipelineAttention(summary, stopped) === 'auto_processing';
+}
+
+/** Urgency order: stopped/needs-owner > rework > running > pending_review > other active > parked > terminal. */
+export function rolePipelineUrgencyRank(
+  summary: RolePipelineSummaryView | undefined,
+  task: RolePipelineTaskFacts,
+  stopped?: RolePipelineStopReason
+): number {
+  const attention = rolePipelineAttention(summary, stopped);
+  if (attention === 'terminal') return 7;
+  const state = rolePipelineEffectiveState(summary);
+  if (state === 'task_waiting' || state === 'closed') return 7;
+  if (rolePipelineParked(task)) return 6;
+  if (attention === 'owner_action_required') {
+    return stopped === 'interrupted' || stopped === 'failed' ? 0 : 1;
+  }
+  if (state === 'rework') return 2;
+  if (state === 'running') return 3;
+  if (state === 'pending_review') return 4;
+  return 5;
+}
+
+/** Hot swap is offered only while the effective state accepts it; task_waiting and closed refuse it. */
+export function rolePipelineCanHotSwap(
+  summary: RolePipelineSummaryView | undefined,
+  stopped?: RolePipelineStopReason
+): boolean {
+  if (!summary) return false;
+  const state = rolePipelineEffectiveState(summary);
+  if (state === 'task_waiting' || state === 'closed') return false;
+  const storedActive = summary.state === 'ready' || summary.state === 'running' || summary.state === 'rework';
+  const eligible = state === 'ready' || state === 'running' || state === 'rework' || (!!stopped && storedActive);
+  if (!eligible) return false;
+  const stage = summary.stages[Math.min(Math.max(summary.current, 0), Math.max(summary.stages.length - 1, 0))];
+  return !stage || !stage.verify_seats || stage.verify_seats.length === 0;
+}
+
+export function rolePipelineCanCancel(summary: RolePipelineSummaryView | undefined): boolean {
+  if (!summary) return false;
+  const state = rolePipelineEffectiveState(summary);
+  return state !== 'pending_review' && state !== 'completed' && state !== 'cancelled' &&
+    state !== 'task_waiting' && state !== 'closed';
+}
+
+export function rolePipelineCanResume(summary: RolePipelineSummaryView | undefined): boolean {
+  if (!summary) return false;
+  return rolePipelineEffectiveState(summary) === 'blocked' && summary.suggested_actions.length === 0;
+}
+
+export function rolePipelineResumeLabelKey(summary: RolePipelineSummaryView): string {
+  const stage = summary.stages[Math.min(Math.max(summary.current, 0), Math.max(summary.stages.length - 1, 0))];
+  const verdict = !!stage && (stage.kind === 'review' || stage.kind === 'verify');
+  return verdict && summary.rework_rounds >= summary.max_rework_rounds
+    ? 'role_pipeline_resume_rework'
+    : 'role_pipeline_resume_stage';
+}
+
+export interface RolePipelineAttentionLineView {
+  readonly attention: RolePipelineAttentionValue;
+  readonly wordKey: string;
+  readonly handlerKey: string;
+  readonly handlerRole: string;
+  readonly retryKey: string;
+  readonly retryCount: number;
+  readonly retryMax: number;
+  readonly step: number;
+  readonly total: number;
+  readonly show: boolean;
+}
+
+function rolePipelineHandle(role: string): string {
+  const clean = (role || '').trim();
+  if (!clean) return '';
+  return clean.startsWith('@') ? clean : '@' + clean;
+}
+
+/** The server-recommended attention category and current handler/progress line shared by pipeline surfaces. */
+export function rolePipelineAttentionLine(
+  summary: RolePipelineSummaryView,
+  stopped?: RolePipelineStopReason
+): RolePipelineAttentionLineView {
+  const attention = rolePipelineAttention(summary, stopped);
+  const wordKey = attention === 'owner_action_required'
+    ? 'role_pipeline_attention_needs_owner'
+    : attention === 'auto_processing'
+      ? 'role_pipeline_attention_auto'
+      : '';
+  const handler = summary.handler;
+  let handlerKey = '';
+  let handlerRole = '';
+  if (handler) {
+    if (handler.kind === 'stage_agent') {
+      if (handler.role) {
+        handlerKey = 'role_pipeline_handler_stage_agent';
+        handlerRole = rolePipelineHandle(handler.role);
+      } else {
+        handlerKey = 'role_pipeline_handler_stage_agent_plain';
+      }
+    } else if (handler.kind === 'supervisor') {
+      handlerKey = 'role_pipeline_handler_supervisor';
+    } else if (handler.kind === 'external_wait') {
+      handlerKey = 'role_pipeline_handler_external_wait';
+    } else if (handler.kind === 'owner') {
+      handlerKey = 'role_pipeline_handler_owner';
+    }
+  }
+  if (!handlerKey) {
+    if (attention === 'owner_action_required') {
+      handlerKey = 'role_pipeline_handler_owner';
+    } else {
+      const stage = summary.stages[Math.min(Math.max(summary.current, 0), Math.max(summary.stages.length - 1, 0))];
+      if (stage && stage.role) {
+        handlerKey = 'role_pipeline_handler_stage_agent';
+        handlerRole = rolePipelineHandle(stage.role);
+      } else {
+        handlerKey = 'role_pipeline_handler_stage_agent_plain';
+      }
+    }
+  }
+  const retryKey = handler && handler.max_retries > 0 ? 'role_pipeline_handler_retry' : '';
+  const total = summary.total || summary.stages.length;
+  const step = Math.min(Math.max(total, 1), Math.max(1, summary.current + 1));
+  return {
+    attention,
+    wordKey,
+    handlerKey,
+    handlerRole,
+    retryKey,
+    retryCount: handler ? handler.retry_count : 0,
+    retryMax: handler ? handler.max_retries : 0,
+    step,
+    total,
+    show: attention !== 'terminal'
+  };
+}
+
+export const ROLE_PIPELINE_RECOVERY_ACTION_LIST: readonly string[] = [
+  'retry_stage',
+  'retry_start',
+  'nudge_receipt',
+  'unblock',
+  'skip_review',
+  'handoff_supervisor',
+  'archive'
+];
+
+/** The recovery action a control may send: `skip_review` is gated behind an explicit confirmation. */
+export function rolePipelineRecoveryActionAfterConfirmation(action: string, confirmed: boolean): string {
+  if (action === 'skip_review' && !confirmed) return '';
+  return action;
+}
+
+export function rolePipelineSuggestedActions(summary: RolePipelineSummaryView | undefined): string[] {
+  if (!summary) return [];
+  return summary.suggested_actions.filter((action: string): boolean => ROLE_PIPELINE_RECOVERY_ACTION_LIST.includes(action));
+}
+
+export function rolePipelineRecoveryLabelKey(action: string): string {
+  switch (action) {
+    case 'retry_stage': return 'role_pipeline_recovery_retry_stage';
+    case 'retry_start': return 'role_pipeline_recovery_retry_start';
+    case 'nudge_receipt': return 'role_pipeline_recovery_nudge_receipt';
+    case 'unblock': return 'role_pipeline_recovery_unblock';
+    case 'skip_review': return 'role_pipeline_recovery_skip_review';
+    case 'handoff_supervisor': return 'role_pipeline_recovery_handoff_supervisor';
+    case 'archive': return 'role_pipeline_recovery_archive';
+    default: return '';
+  }
+}
+
+/** Friendly recovery refusal copy: never the raw internal error. A conflict or stale revision also refreshes. */
+export function rolePipelineRecoveryErrorKey(status: number | undefined): { key: string; refresh: boolean } {
+  if (status === 409) return { key: 'role_pipeline_recovery_err_refresh', refresh: true };
+  if (status === 400 || status === 403 || status === 404 || status === 405) {
+    return { key: 'role_pipeline_recovery_err_not_allowed', refresh: true };
+  }
+  return { key: 'role_pipeline_recovery_err_failed', refresh: false };
+}
+
+/** Plain-language reason shown on the main row; raw evidence never appears here. */
+export function rolePipelinePrimaryReason(summary: RolePipelineSummaryView | undefined): string {
+  return (summary?.human_reason || '').trim();
+}
+
+/** Raw diagnostics for the folded technical-details view: technical_detail plus legacy evidence fields. */
+export function rolePipelineTechnicalDetail(summary: RolePipelineSummaryView | undefined): string {
+  if (!summary) return '';
+  const parts: string[] = [];
+  const detail = (summary.technical_detail || '').trim();
+  if (detail) parts.push(detail);
+  const head = (summary.last_head || '').trim();
+  if (head) parts.push('last_head=' + head);
+  const artifact = (summary.last_artifact || '').trim();
+  if (artifact) parts.push('last_artifact=' + artifact);
+  const finding = (summary.last_finding || '').trim();
+  if (finding) parts.push('last_finding=' + finding);
+  return parts.join('\n');
+}
+
+/** The stored state label key, preferring the server effective state when present. */
+export function rolePipelineStateLabelKey(
+  summary: RolePipelineSummaryView | undefined,
+  stopped?: RolePipelineStopReason
+): string {
+  if (stopped) return rolePipelineStateKey(stopped);
+  return rolePipelineStateKey(rolePipelineEffectiveState(summary));
 }
 
 export function rolePipelineSeatStateKey(state: string): string {
@@ -528,6 +1025,13 @@ export function rolePipelineStateKey(state: string): string {
     case 'completed': return 'workflow_state_completed';
     case 'needs_user': return 'workflow_state_needs_user';
     case 'cancelled': return 'workflow_state_cancelled';
+    case 'blocked': return 'workflow_state_blocked';
+    case 'receipt_missing': return 'workflow_state_receipt_missing';
+    case 'interrupted': return 'workflow_state_interrupted';
+    case 'usage_limit': return 'workflow_state_usage_limit';
+    case 'failed': return 'workflow_state_failed';
+    case 'task_waiting': return 'workflow_state_task_waiting';
+    case 'closed': return 'workflow_state_closed';
     default: return 'workflow_stage_unknown';
   }
 }
@@ -570,9 +1074,11 @@ function seatTone(state: string): RolePipelineWorkflowTone {
 export function buildRolePipelineWorkflowRows(
   pipeline: RolePipelineDocument,
   summary: RolePipelineSummaryView | undefined,
-  stopState?: RolePipelineStopReason
+  stopState?: RolePipelineStopReason,
+  effectiveState?: string
 ): RolePipelineWorkflowRow[] {
   const matched = matchingRolePipelineSummary(pipeline, summary);
+  const state = effectiveState || pipeline.state;
   const rows: RolePipelineWorkflowRow[] = [];
 
   for (let index = 0; index < pipeline.stages.length; index++) {
@@ -593,22 +1099,24 @@ export function buildRolePipelineWorkflowRows(
         ? 'core_tasks_phase_interrupted'
         : stopState === 'usage_limit'
           ? 'core_tasks_wait_usage_limit'
-          : 'failed';
-      tone = stopState === 'usage_limit' ? 'needs' : 'danger';
-    } else if (isCurrent && (pipeline.state === 'needs_user' || pipeline.personal_turn?.waiting)) {
-      statusKey = 'workflow_awaiting_agent';
+          : stopState === 'receipt_missing'
+            ? 'workflow_state_receipt_missing'
+            : 'failed';
+      tone = stopState === 'usage_limit' || stopState === 'receipt_missing' ? 'needs' : 'danger';
+    } else if (isCurrent && (state === 'needs_user' || state === 'blocked' || pipeline.personal_turn?.waiting)) {
+      statusKey = state === 'blocked' ? 'workflow_state_blocked' : 'workflow_awaiting_agent';
       tone = 'needs';
-    } else if (isCurrent && (pipeline.state === 'running' || pipeline.state === 'ready' || pipeline.state === 'rework')) {
-      statusKey = rolePipelineStateKey(pipeline.state);
-      tone = pipeline.state === 'rework' ? 'needs' : 'working';
+    } else if (isCurrent && (state === 'running' || state === 'ready' || state === 'rework')) {
+      statusKey = rolePipelineStateKey(state);
+      tone = state === 'rework' ? 'needs' : 'working';
     } else if (projection?.sent_back) {
       statusKey = 'workflow_seat_changes';
       tone = 'needs';
     } else if (matched && projection?.done && canShowPipelineStageDone(matched, index)) {
       statusKey = 'workflow_state_completed';
       tone = 'teal';
-    } else if (isCurrent && pipeline.state === 'cancelled') {
-      statusKey = 'workflow_state_cancelled';
+    } else if (isCurrent && (state === 'cancelled' || state === 'closed' || state === 'task_waiting')) {
+      statusKey = rolePipelineStateKey(state);
       tone = 'neutral';
     }
 

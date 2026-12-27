@@ -239,7 +239,7 @@ func tracedDB(t *testing.T, url string) (*DB, *statementLog) {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
-	return &DB{pool: wrapPool(pool)}, log
+	return &DB{pool: wrapPool(pool), stepCatalog: MigrationSteps}, log
 }
 
 // The first read seeds the default board; later reads are one SELECT and leave the row alone (the web board polls

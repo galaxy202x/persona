@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
@@ -17,14 +18,14 @@ func (s *Service) inactiveDirectionLeaders(ctx context.Context, leaders []string
 	if err != nil {
 		return nil, err
 	}
-	archived, err := s.archiveSnapshot(ctx)
+	archived, err := s.archive().Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return s.inactiveLeaders(ctx, leaders, archived, deleted)
 }
 
-func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archived map[string]*convArchived, deleted map[string]deletedConversation) ([]string, error) {
+func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archived archive.Snapshot, deleted map[string]deletedConversation) ([]string, error) {
 	gone := map[string][]string{}
 	for _, row := range deleted {
 		if !row.Hidden && slices.Contains(leaders, row.ID) {
@@ -33,7 +34,7 @@ func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archive
 	}
 	var inactive []string
 	for _, id := range leaders {
-		if archived[id] == nil && len(gone[id]) == 0 {
+		if !archived.Has(id) && len(gone[id]) == 0 {
 			continue
 		}
 		d, _, loaded := s.directionSnapshot(ctx, id)
@@ -45,7 +46,7 @@ func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archive
 		}
 		// Archives are keyed by conversation ID; deletion tombstones also name a computer.
 		host := d.MachineID
-		if archived[id] == nil && host == "" {
+		if !archived.Has(id) && host == "" {
 			cfg := s.settings(ctx)
 			// A computer-specific tombstone cannot evict a member with no recorded host.
 			if slices.Contains(cfg.Leaders, id) {
@@ -58,7 +59,7 @@ func (s *Service) inactiveLeaders(ctx context.Context, leaders []string, archive
 				continue
 			}
 		}
-		if archived[id] != nil || slices.ContainsFunc(gone[id], func(machine string) bool {
+		if archived.Has(id) || slices.ContainsFunc(gone[id], func(machine string) bool {
 			return s.sameMachine(machine, host)
 		}) {
 			inactive = append(inactive, id)
@@ -76,9 +77,9 @@ func (s *Service) repairDirectionLeaders(ctx context.Context) error {
 	}
 	changed := false
 	_, err = s.updateProfile(ctx, func(v *Settings, write settings.ProfileEdit) error {
-		var archived map[string]*convArchived
 		var deleted map[string]deletedConversation
-		if err := write.ReadGuarded(ctx, archivedKey, &archived); err != nil {
+		archived, err := archive.Read(ctx, write.ReadGuarded)
+		if err != nil {
 			return err
 		}
 		if err := write.ReadGuarded(ctx, deletedConversationsKey, &deleted); err != nil {

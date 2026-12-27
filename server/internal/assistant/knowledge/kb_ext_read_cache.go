@@ -3,7 +3,6 @@ package knowledge
 import (
 	"container/list"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -28,8 +27,8 @@ import (
 const (
 	kbExtReadCacheTTL        = 5 * time.Second
 	kbExtReadCacheMaxEntries = 256
-	kbExtReadCacheMaxBytes   = int64(16 << 20)
-	kbExtReadEntryFixedBytes = int64(256)
+	kbExtReadCacheMaxBytes   = int64(8 << 20)
+	kbExtReadEntryFixedBytes = int64(384) // entry, map slot, list node, boxed key and value
 
 	kbExtReadSlotsNormal = 2
 	kbExtReadSlotsBusy   = 1
@@ -38,6 +37,7 @@ const (
 )
 
 type kbExtReadKey struct {
+	epoch     uint64
 	dir       string
 	method    string
 	reader    string
@@ -66,10 +66,12 @@ type kbExtReadFlight struct {
 
 type kbExtReadCache struct {
 	mu       sync.Mutex
+	epoch    atomic.Uint64 // separates flights across close and reopen
 	entries  map[kbExtReadKey]*kbExtReadEntry
 	order    *list.List // kbExtReadKey, most recently used first
 	bytes    int64
 	inFlight map[kbExtReadFlightKey]*kbExtReadFlight
+	expiry   *time.Timer
 
 	// Concurrency gate for in-flight extension read cache misses.
 	gateMu      sync.Mutex
@@ -166,11 +168,15 @@ func (r *kbExtReadCache) put(k kbExtReadKey, version uint64, expiresAt time.Time
 	if size <= 0 {
 		size = kbExtReadEntryFixedBytes
 	}
+	size += int64(len(k.dir) + len(k.method) + len(k.reader) + len(k.params))
 	if size > maxBytes {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if k.epoch != r.epoch.Load() {
+		return // an in-flight read finished after the component closed
+	}
 	if r.entries == nil {
 		r.entries = make(map[kbExtReadKey]*kbExtReadEntry)
 		r.order = list.New()
@@ -194,6 +200,49 @@ func (r *kbExtReadCache) put(k kbExtReadKey, version uint64, expiresAt time.Time
 		elem:      elem,
 	}
 	r.bytes += size
+	if r.expiry == nil {
+		epoch := k.epoch
+		r.expiry = kb.NewCacheExpiryTimer(r, r.cacheTTL(), func(cache *kbExtReadCache) {
+			cache.expire(epoch)
+		})
+	}
+}
+
+// Let existing callers finish, but do not let a reopened component join
+// their flights or accept results from the previous store.
+func (r *kbExtReadCache) clear() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.epoch.Add(1)
+	if r.expiry != nil {
+		r.expiry.Stop()
+	}
+	r.entries, r.order, r.expiry, r.inFlight = nil, nil, nil, nil
+	r.bytes = 0
+}
+
+// Hits change LRU order without extending TTL. Sweep the bounded map even
+// when reads stop, then sleep until the next deadline or stop when empty.
+func (r *kbExtReadCache) expire(epoch uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if epoch != r.epoch.Load() {
+		return // Stop can race with a callback already waiting for the lock
+	}
+	now := r.now()
+	var next time.Time
+	for key, e := range r.entries {
+		if !now.Before(e.expiresAt) {
+			r.removeLocked(key)
+		} else if next.IsZero() || e.expiresAt.Before(next) {
+			next = e.expiresAt
+		}
+	}
+	if next.IsZero() {
+		r.entries, r.order, r.expiry = nil, nil, nil
+		return
+	}
+	r.expiry.Reset(next.Sub(now))
 }
 
 func (r *kbExtReadCache) acquireSlot(ctx context.Context, limitFn func() int) (func(), error) {
@@ -326,6 +375,7 @@ func doExtRead[T any](
 	}
 	r := &c.extReads
 	key := kbExtReadKey{
+		epoch:     r.epoch.Load(),
 		dir:       e.Store.Dir,
 		method:    method,
 		reader:    reader,
@@ -535,44 +585,17 @@ func costKBRecentResult(in *assistantwire.KBRecentResult) int64 {
 	return kbExtReadEntryFixedBytes + entriesCostBytes(in.Items)
 }
 
-// kbGetCached wraps KBGetResult with a marshaled copy for Detail so every nested slice/map/RawMessage is isolated.
-type kbGetCached struct {
-	raw    []byte
-	result *assistantwire.KBGetResult
-}
+// Only immutable JSON crosses the cache and flight boundary. Each reader
+// decodes its own nested slices, maps and raw messages.
+type kbGetCached []byte
 
-func cloneKBGetCached(in *kbGetCached) *kbGetCached {
-	if in == nil {
-		return nil
-	}
-	if len(in.raw) > 0 {
-		var out assistantwire.KBGetResult
-		_ = json.Unmarshal(in.raw, &out)
-		return &kbGetCached{raw: in.raw, result: &out}
-	}
-	if in.result == nil {
-		return &kbGetCached{}
-	}
-	cp := *in.result
-	cp.Documents = slices.Clone(in.result.Documents)
-	return &kbGetCached{result: &cp}
-}
+func cloneKBGetCached(in *kbGetCached) *kbGetCached { return in }
 
 func costKBGetCached(in *kbGetCached) int64 {
 	if in == nil {
 		return kbExtReadEntryFixedBytes
 	}
-	if len(in.raw) > 0 {
-		return kbExtReadEntryFixedBytes + int64(len(in.raw))
-	}
-	n := kbExtReadEntryFixedBytes
-	if in.result != nil {
-		for i := range in.result.Documents {
-			d := &in.result.Documents[i]
-			n += 96 + int64(len(d.ID)+len(d.Status)+len(d.Title)+len(d.Body))
-		}
-	}
-	return n
+	return kbExtReadEntryFixedBytes + int64(cap(*in))
 }
 
 func cloneKBDayResult(in *assistantwire.KBDayResult) *assistantwire.KBDayResult {

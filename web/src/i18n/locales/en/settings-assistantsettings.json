@@ -79,6 +79,8 @@
   "approval_inline_preview_max_chars": "Preview body max characters",
   "approval_inline_preview_max_chars_hint": "Maximum characters shown in the inline preview body (200–16000; default 8000). Longer bodies are marked truncated.",
   "approval_inline_preview_max_chars_invalid": "Enter a whole number between 200 and 16000.",
+  "rule_suggestions": "Suggest rules on cards",
+  "rule_suggestions_hint": "After you give the same answer three times in a row, a card offers Always so you aren't asked again. Turn this off and cards stop offering it. Authorizations and rules you already made keep working.",
   "start_title": "Starting tasks",
   "start_requested": "Start what I asked for in the chat right away",
   "trust_title": "Remembered auto-start rules",

@@ -70,12 +70,23 @@ func CleanErrorText(s string) string {
 // ClipText trims s and bounds it to maxBytes, adding an ellipsis when it is cut at a rune boundary.
 func ClipText(s string, maxBytes int) string {
 	s = strings.TrimSpace(s)
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
-	cut := maxBytes
+	const ellipsis = "…"
+	if maxBytes <= len(ellipsis) {
+		cut := maxBytes
+		for cut > 0 && !utf8.RuneStart(s[cut]) {
+			cut--
+		}
+		return s[:cut]
+	}
+	cut := maxBytes - len(ellipsis)
 	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
-	return s[:cut] + "…"
+	return s[:cut] + ellipsis
 }

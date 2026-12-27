@@ -105,7 +105,7 @@ func (s *Component) Tool(ctx context.Context, machine, self string, args json.Ra
 	if s.host.JustMeNow(machine, self) {
 		return justMeNotice(s.host.Lang(ctx)), nil
 	}
-	// The lock screen hears there is news, not what it is, when what it would say is redacted (health.go).
+	// The lock screen hears there is news, not what it is, when what it would say is redacted (info_use.go).
 	if space, _ := s.host.SelfSpace(ctx, self); s.host.ExitRedacts(ctx, a.Title+"\n"+a.Body, self, space) {
 		if !s.host.TrackRedacts(ctx, space) {
 			a.matter = urgentMatter(a)

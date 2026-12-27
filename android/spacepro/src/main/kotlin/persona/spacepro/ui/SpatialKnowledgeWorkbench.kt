@@ -916,7 +916,7 @@ private fun SpatialKnowledgeDetailPane(
 }
 
 @Composable
-private fun knowledgeKindLabel(kind: KnowledgeKind): String = stringResource(
+internal fun knowledgeKindLabel(kind: KnowledgeKind): String = stringResource(
     when (kind) {
         KnowledgeKind.Projects -> R.string.spacepro_knowledge_kind_projects
         KnowledgeKind.Chats -> R.string.spacepro_knowledge_kind_chats

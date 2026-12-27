@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_answer_queued">回答已排队，等待送达。</string>
+    <string name="spacepro_answer_unconfirmed">尚未确认回答是否送达。请先在电脑上核对。</string>
+    <string name="spacepro_answer_sending">正在发送回答…</string>
+    <string name="spacepro_answer_on_computer">请在电脑上处理此请求。</string>
+    <string name="spacepro_answer_position">第 %1$d 题，共 %2$d 题</string>
+    <string name="spacepro_answer_type">输入回答</string>
+    <string name="spacepro_answer_other">或输入其他回答</string>
+    <string name="spacepro_answer_multiple">可选择多项</string>
+    <string name="spacepro_answer_submit">发送回答</string>
+    <string name="spacepro_answer_recommended">推荐</string>
+</resources>

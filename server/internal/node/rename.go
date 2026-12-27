@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -193,11 +194,12 @@ func (n *Node) renameNativeTitle(ctx context.Context, id, title string, a host.A
 	}
 	if a.Agent == agyAgent {
 		conversation := n.agyConversation(id, a.PaneID)
-		h := n.runtimes.agyPaneRenameConn(conversation, n.agyRootKnownFor(conversation), n.agyDataRoot())
+		rootDir := n.agyRootKnownFor(conversation)
+		h := n.runtimes.agyPaneRenameConn(conversation, rootDir, n.agyDataRoot())
 		if h == nil || h.peer == nil {
 			return fmt.Errorf("%w: Antigravity rename requires a linked conversation and companion", host.ErrUnsupported)
 		}
-		runtimeID := agyAgent + "-" + conversation
+		runtimeID := cmp.Or(n.agyPrefixForRoot(rootDir), agyAgent+"-") + conversation
 		callCtx, cancel := context.WithTimeout(ctx, runtimeCallTimeout)
 		defer cancel()
 		var out json.RawMessage

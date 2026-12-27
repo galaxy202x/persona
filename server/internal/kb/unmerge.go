@@ -346,9 +346,10 @@ func (m *ProjectMerge) joined() []*[]string {
 	return []*[]string{&m.People, &m.Chats, &m.Items, &m.Dirs, &m.Keywords, &m.Moments, &m.Moved}
 }
 
-// unmergeLogs takes drop's lines out of keep's timeline, where mergeLogs put them. A line both had before the merge
-// (same minute, source and text) goes too; drop's timeline keeps it. A line one of others (projects still merged into
-// keep) has too stays.
+// unmergeLogs takes drop's lines out of keep's active log.md, where mergeLogs put them. Historical archive shards
+// under keep/logs/*.md stay untouched so shard entries are neither duplicated into log.md nor lost on unmerge.
+// A line both had in active log.md before the merge (same minute, source and text) goes too; drop's timeline keeps it.
+// A line one of others (projects still merged into keep) has too stays.
 func (e *Engine) unmergeLogs(keepSlug, dropSlug string, others []string) error {
 	theirs := map[string]bool{}
 	for _, l := range e.Store.projectLog(dropSlug, math.MaxInt) {
@@ -362,7 +363,7 @@ func (e *Engine) unmergeLogs(keepSlug, dropSlug string, others []string) error {
 	if len(theirs) == 0 {
 		return nil
 	}
-	lines := e.Store.projectLog(keepSlug, math.MaxInt)
+	lines := e.Store.projectActiveLog(keepSlug)
 	kept := slices.DeleteFunc(slices.Clone(lines), func(l string) bool { return theirs[l] })
 	if len(kept) == len(lines) {
 		return nil

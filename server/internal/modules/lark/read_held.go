@@ -192,7 +192,7 @@ func (s core) holdRead(ctx context.Context, r *channel.Run, cards []*botcard.Car
 		}
 		mid, err := s.botPostTo(ctx, feishuTarget{}, "", c, p.Fallback, readHeldPrivateKey(p.Key, "card"))
 		if err != nil {
-			if i == 0 && s.unreachable(err) {
+			if i == 0 && s.h.Unreachable(err) {
 				return err // nothing went out: the answer is tried again, under the same keys
 			}
 			s.logf("bots: a held /read answer's card: %v", err)
@@ -440,7 +440,7 @@ func (s core) readHeldWhy(l i18n.Lang, err error) (why string, final bool) {
 		return i18n.T(l, "assistant-feishu.read_held_denied"), true
 	case botcard.MessageGone(err):
 		return i18n.T(l, "assistant-feishu.read_held_gone"), true
-	case s.unreachable(err) || botcard.RateLimited(err):
+	case s.h.Unreachable(err) || botcard.RateLimited(err):
 		return i18n.T(l, "assistant-feishu.read_held_unreachable"), false
 	case botcard.Refused(err):
 		return clip(oneLine(err.Error()), 120), true

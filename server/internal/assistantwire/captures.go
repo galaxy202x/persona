@@ -7,6 +7,7 @@ import "time"
 // full-access client (the user's own devices) adds to it or reads it.
 var captureRoutes = []string{
 	"GET /api/v1/assistant/captures",
+	"GET /api/v1/assistant/captures/export",
 	"POST /api/v1/assistant/captures",
 }
 
@@ -155,7 +156,9 @@ type Capture struct {
 	Tagged     bool            `json:"tagged"`
 }
 
-// Captures is GET /api/v1/assistant/captures[?status=]: the newest first.
+// Captures is GET /api/v1/assistant/captures[?status=][&limit=][&before=]: the newest first. Next is set only for a
+// request with limit or before, while older captures follow: it is the before of the next page, opaque to clients.
 type Captures struct {
 	Captures []Capture `json:"captures"`
+	Next     string    `json:"next,omitempty"`
 }

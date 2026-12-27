@@ -94,7 +94,7 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, sett
       {visible.map((e) => {
         const confirming = outdated(e) || Boolean(e.unconfirmedEcho && e.restored && !e.delivered && !e.checkFailed && !e.autoCheckStopped);
         const waiting = !confirming && waits(e) && (e.delivered || e.acceptedAt !== undefined);
-        const canResend = Boolean(((e.autoCheckStopped && !heldOnComputer(e)) || (e.unconfirmedEcho && !confirming && !waits(e) && e.asked?.ok !== false)) && canRetry && !e.lostImages);
+        const canResend = Boolean(e.inDoubt && ((e.autoCheckStopped && !heldOnComputer(e)) || (e.unconfirmedEcho && !confirming && !waits(e) && e.asked?.ok !== false)) && canRetry && !e.lostImages);
         const canUseCurrent = hasCurrentTerminal && (!e.dialogMachine || e.dialogMachine === mid) && (!e.dialogSession || e.dialogSession === sid);
         const target = e.dialogMachine && e.dialogSession
           ? { mid: e.dialogMachine, sid: e.dialogSession }

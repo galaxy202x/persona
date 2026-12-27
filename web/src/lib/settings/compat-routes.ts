@@ -51,7 +51,7 @@ const LEGACY_TABS = new Map<string, SettingsV2Route>(Object.entries({
 // Fragments that identify a page on their own, including sections moved out of General, Advanced or Persona.
 // Other fragments keep their original spelling and use the destination of their tab.
 const ANCHORED_CATEGORIES = {
-  general: ["settings-translation", "translate-auto", "translate-model", "translate-reply-display", "templates", "template-default", "template-import", "about-persona"],
+  general: ["settings-translation", "translate-allow", "translate-auto", "translate-model", "translate-reply-display", "templates", "template-default", "template-import", "about-persona"],
   appearance: [
     "appearance", "theme", "text-size", "chat-width", "chat-composer-width", "surface-style", "glass-translucency", "theme-color", "extension-theme",
     "typography", "font", "icons-nav", "agent-icon-backdrop", "agent-engine-badge", "sidebar-icons", "sidebar-pages",
@@ -85,7 +85,7 @@ const ANCHORED_CATEGORIES = {
     "triage-wake", "triage-tool-loop", "triage-closeout", "triage-closeout-ask", "triage-reply-reminder",
   ],
   safety: [
-    "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "owner-reply-approval",
+    "default-permissions", "outward-confirmation", "readonly-mode", "approval-mirror-main", "rule-suggestions", "owner-reply-approval",
     "standing-authorizations", "assistant-write-boundary", "coding-agent-permission", "coding-agent-role-permissions", "agent-approval-routing",
   ],
   "background-ai": [],

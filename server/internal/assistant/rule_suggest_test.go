@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -556,6 +557,59 @@ func TestRuleSuggestionIsTakenOffPendingCards(t *testing.T) {
 	}
 	if got := shown(); !got["ix1"] || !got["ix2"] {
 		t.Fatalf("the apps were not shown the cards without the line: %v", got)
+	}
+}
+
+// The owner's switch (rule_suggestions_enabled, on until they turn it off) takes the line off every kind of card, the
+// pending ones included, and leaves the rules already made alone; switched on again, the line is back.
+func TestRuleSuggestionsSwitch(t *testing.T) {
+	ctx := context.Background()
+	s, ev := newRuleService(t)
+	ruleMergeAnswers(s, ev, 3)
+	open := rulePlan("open", planOpen, 0, false)
+	ev.plans = []*TaskPlan{rulePlan("p1", planStarted, 5, true), rulePlan("p2", planStarted, 4, true), rulePlan("p3", planStarted, 1, true)}
+	made := &ruleCandidate{id: "rs_x", kind: ruleKindStanding, count: 3, machineID: "box", directory: "/code/other", action: "merge", quote: "Merge"}
+	if _, err := s.ruleGrant(ctx, made, i18n.En); err != nil {
+		t.Fatal(err)
+	}
+	s.trustKinds(ctx, []PlanTask{{Machine: "box", Cwd: "/code/kept"}})
+	s.fleet.mu.Lock()
+	s.fleet.interactions = map[string]*pending{"ix": {told: true, ix: proto.Interaction{ID: "ix", Kind: proto.IxQuestion, MachineID: "box",
+		SessionID: "s1", CreatedAt: time.Now(), Suggestion: &proto.RuleSuggestion{ID: "rs_shown", Kind: ruleKindDelegate},
+		Questions: []proto.Question{{Question: "Which cache?", Options: []proto.QuestionOption{{Label: "Redis"}}}}}}}
+	s.fleet.mu.Unlock()
+	suggested := func() [2]bool {
+		return [2]bool{s.planWithSuggestion(ctx, open, i18n.En).Suggestion != nil, s.askSuggestion(ctx, "todo1", ruleDecision(""), i18n.En) != nil}
+	}
+	set := func(on bool) {
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/assistant", strings.NewReader(fmt.Sprintf(`{"rule_suggestions_enabled":%t}`, on))))
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), fmt.Sprintf(`"rule_suggestions_enabled":%t`, on)) {
+			t.Fatalf("switch %t: %d %s", on, w.Code, w.Body)
+		}
+	}
+	if got := suggested(); got != [2]bool{true, true} {
+		t.Fatalf("suggested with nothing saved: %v", got)
+	}
+	set(false)
+	if got := suggested(); got != [2]bool{} {
+		t.Fatalf("suggested while off: %v", got)
+	}
+	s.fleet.mu.Lock()
+	left := s.fleet.interactions["ix"].ix.Suggestion
+	s.fleet.mu.Unlock()
+	if left != nil {
+		t.Fatalf("a pending card kept its suggestion: %+v", left)
+	}
+	if list, err := s.standingAuthorizations(ctx); err != nil || !ruleCovered(list, "box", "/code/other", "merge") {
+		t.Fatalf("the authorization already made: %+v %v", list, err)
+	}
+	if have := s.trustedKinds(ctx); !have[trustKey(PlanTask{Machine: "box", Cwd: "/code/kept"})] {
+		t.Fatalf("the kind already remembered: %v", have)
+	}
+	set(true)
+	if got := suggested(); got != [2]bool{true, true} {
+		t.Fatalf("suggested after switching on again: %v", got)
 	}
 }
 

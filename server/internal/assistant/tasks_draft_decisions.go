@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -19,21 +20,9 @@ var (
 )
 
 // cardDismissalID belongs to this card, never to every future draft for its inbox ref.
-func cardDismissalID(it FeedItem) string {
-	var b struct {
-		ID string `json:"dismissal_id"`
-	}
-	_ = json.Unmarshal(it.Body, &b)
-	return b.ID
-}
+func cardDismissalID(it FeedItem) string { return feed.CardDismissalID(it) }
 
-func cardChangedAt(it FeedItem) *time.Time {
-	var b struct {
-		At *time.Time `json:"dismissal_updated_at"`
-	}
-	_ = json.Unmarshal(it.Body, &b)
-	return b.At
-}
+func cardChangedAt(it FeedItem) *time.Time { return feed.CardChangedAt(it) }
 
 func (s *Service) draftDecisionRoutes() {
 	for _, undo := range []bool{false, true} {
@@ -68,7 +57,7 @@ func (s *Service) draftDecisionRoutes() {
 			case errors.Is(err, errDraftNotFound), errors.Is(err, db.ErrTodoNotFound):
 				apierr.Write(w, http.StatusNotFound, err)
 			case errors.Is(err, errDraftStale):
-				apierr.WriteBody(w, http.StatusConflict, map[string]any{"code": "task_draft_stale", "error": i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_changed")})
+				apierr.WriteBody(w, http.StatusConflict, feed.StaleDraftConflictBody(i18n.T(i18n.OfWriter(w), "assistant-tasks.draft_changed"), item))
 			case err != nil:
 				apierr.Write(w, http.StatusServiceUnavailable, err)
 			default:
@@ -105,20 +94,19 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 		if b.TodoID == "" {
 			return FeedItem{}, errDraftNotFound
 		}
+		projected := feed.PresentMessageCards(ctx, []FeedItem{*card}, s.inboxCardDoneAt)[0]
 		if draft != nil && *draft != b.Draft {
-			return FeedItem{}, errDraftStale
+			return projected, errDraftStale
+		}
+		if feed.CardClosed(projected) {
+			return projected, errDraftStale
 		}
 		s.inbox.mu.Lock()
-		it := s.inbox.items[card.Ref]
-		filed := it != nil && !it.open()
 		messageVersion := ""
-		if it != nil {
+		if it := s.inbox.items[card.Ref]; it != nil {
 			messageVersion = it.Last
 		}
 		s.inbox.mu.Unlock()
-		if cardSentAt(*card) != nil || filed {
-			return FeedItem{}, errDraftStale
-		}
 		var body map[string]json.RawMessage
 		if err := json.Unmarshal(card.Body, &body); err != nil {
 			return FeedItem{}, err
@@ -128,7 +116,7 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 			return *card, nil
 		}
 		if undoID != "" && active != undoID {
-			return FeedItem{}, errDraftStale
+			return projected, errDraftStale
 		}
 		at := decisionNow()
 		todo, ok, err := s.todo(ctx, b.TodoID)
@@ -177,6 +165,9 @@ func (s *Service) decideDraft(ctx context.Context, id string, draft *string, und
 		s.broadcastFeedItem(ctx, card.Conversation, *card)
 		s.decisionsChanged(ctx, b.TodoID, at)
 		return *card, nil
+	}
+	if latest, err := s.feedItem(ctx, id); err == nil && latest != nil && latest.Kind == feedMessage {
+		return feed.PresentMessageCards(ctx, []FeedItem{*latest}, s.inboxCardDoneAt)[0], errDraftStale
 	}
 	return FeedItem{}, errDraftStale
 }

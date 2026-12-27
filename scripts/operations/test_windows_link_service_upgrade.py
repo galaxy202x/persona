@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import windows_link_service_upgrade as upg
@@ -320,6 +323,87 @@ class WindowsLinkServiceUpgradeTests(unittest.TestCase):
             self.assertTrue(rolled_back.rollback_verified)
             self.assertEqual(rolled_back.final_sha256, old_sha)
             self.assertEqual(target.read_bytes(), old_bytes)
+
+    def test_swap_stages_before_retiring_live_binary_and_cleans_stage_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="win-link-swap-") as tmp:
+            root = Path(tmp)
+            target = root / "persona-link-service.exe"
+            candidate = root / "candidate.exe"
+            target.write_bytes(b"live-binary")
+            candidate.write_bytes(b"new-binary")
+
+            # 1. Partial copy failure must leave target untouched (never retired) and unlink staged file.
+            replace_calls: list[tuple[Path, Path]] = []
+            real_replace = os.replace
+
+            def failing_copy(src: Path, dst: Path) -> None:
+                Path(dst).write_bytes(b"partial")
+                raise OSError("disk full")
+
+            def recording_replace(src: Path, dst: Path) -> None:
+                replace_calls.append((Path(src), Path(dst)))
+                real_replace(src, dst)
+
+            with (
+                mock.patch.object(upg.shutil, "copy2", side_effect=failing_copy),
+                mock.patch.object(upg.os, "replace", side_effect=recording_replace),
+                self.assertRaises(OSError),
+            ):
+                upg.swap_binary_with_retire(candidate, target)
+
+            self.assertEqual(replace_calls, [], "live binary must not be retired before staging finishes")
+            self.assertEqual(target.read_bytes(), b"live-binary")
+            self.assertEqual([p.name for p in root.iterdir() if ".stage-" in p.name or ".retired-" in p.name], [])
+
+            # 2. Failure during final staged->target replace must restore retired live binary and unlink staged file.
+            def fail_final_replace(src: Path, dst: Path) -> None:
+                if ".stage-" in Path(src).name and Path(dst) == target:
+                    raise OSError("rename blocked")
+                real_replace(src, dst)
+
+            with (
+                mock.patch.object(upg.os, "replace", side_effect=fail_final_replace),
+                self.assertRaises(OSError),
+            ):
+                upg.swap_binary_with_retire(candidate, target)
+
+            self.assertEqual(target.read_bytes(), b"live-binary")
+            self.assertEqual([p.name for p in root.iterdir() if ".stage-" in p.name or ".retired-" in p.name], [])
+
+    def test_convert_gui_and_write_journal_clean_tmp_files_on_replace_error(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="win-link-tmp-") as tmp:
+            root = Path(tmp)
+            console = root / "console.exe"
+            gui_out = root / "gui.exe"
+            journal = root / "upgrade.journal.json"
+            console.write_bytes(upg.build_synthetic_pe(b"console", subsystem=upg.PE_SUBSYSTEM_CONSOLE))
+
+            with mock.patch.object(upg.os, "replace", side_effect=OSError("replace denied")):
+                with self.assertRaises(OSError):
+                    upg.convert_console_to_gui_pe(console, gui_out)
+                with self.assertRaises(OSError):
+                    upg.write_journal(journal, {"schema": 1})
+
+            self.assertFalse(gui_out.with_name(gui_out.name + ".tmp").exists())
+            self.assertFalse(journal.with_name(journal.name + ".tmp").exists())
+
+    def test_status_and_job_limit_parsers_reject_boolean_ints(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="win-link-bool-") as tmp:
+            root = Path(tmp)
+            status_path = root / "link.status.json"
+            status_path.write_text(
+                json.dumps({"state": "connected", "node": "online", "pid": True, "updated_at": ""}),
+                encoding="utf-8",
+            )
+            snap = upg.read_link_status(status_path)
+            self.assertIsNotNone(snap)
+            assert snap is not None
+            self.assertEqual(snap.pid, 0)
+
+            ctrl = upg.WindowsServiceController(breakaway_probe_cmd=["probe"])
+            fake_proc = subprocess.CompletedProcess(["probe"], 0, stdout='{"limit_flags": true}\n', stderr="")
+            with mock.patch.object(ctrl, "_run", return_value=fake_proc):
+                self.assertIsNone(ctrl.query_job_limit_flags(root / "persona-link-service.exe"))
 
 
 if __name__ == "__main__":

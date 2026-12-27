@@ -2,11 +2,11 @@ package persona.spacepro.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -26,6 +26,7 @@ import persona.spacepro.state.SpatialTypographyScale
  * lets headset users tune spatial reading density (`Compact` / `Standard` / `Comfortable`) across
  * all 5 spatial windows with an immediate inline reading preview.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun SpatialTypographyScaleSection(
     selectedScale: SpatialTypographyScale,
@@ -49,9 +50,9 @@ internal fun SpatialTypographyScaleSection(
                 color = PicoTheme.colorScheme.labelSecondary,
             )
         }
-        Row(
+        FlowRow(
             horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
         ) {
             SpatialTypographyScale.entries.forEach { scale ->
                 val isSelected = selectedScale == scale
@@ -70,8 +71,8 @@ internal fun SpatialTypographyScaleSection(
                             role = Role.RadioButton
                         },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isSelected) palette.accent else palette.controlFill,
-                        contentColor = if (isSelected) PicoTheme.colorScheme.labelPrimaryLight else palette.primaryInk,
+                        containerColor = if (isSelected) palette.accentFill else palette.controlFill,
+                        contentColor = if (isSelected) palette.onAccent else palette.primaryInk,
                     ),
                 ) {
                     Text(

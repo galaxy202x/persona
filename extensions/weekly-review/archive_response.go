@@ -164,14 +164,24 @@ func (w *historyWriter) followups(points []reviewPoint, show, views bool) []wire
 		return nil
 	}
 	if len(sections) > 0 {
-		view := wire.View{Title: w.label("followups"), Fallback: w.label("fallback"), Sections: sections}
-		if wire.CheckAssistantView(&view) == nil {
+		if view, ok := w.privateView("followups", sections); ok {
 			w.line(w.label("titles_attached"))
 			return []wire.View{view}
 		}
 	}
 	w.line(w.label("titles_unavailable"))
 	return nil
+}
+
+// Private labels belong in an explicitly requested, display-only view.
+// Keep the fallback generic and make the client caching policy part of
+// construction, including when a different report reuses this renderer.
+func (w *historyWriter) privateView(titleKey string, sections []wire.Section) (wire.View, bool) {
+	view := wire.View{Title: w.label(titleKey), Fallback: w.label("fallback"), Sections: sections, NoCache: true}
+	if len(sections) == 0 || len(wire.Actions(&view)) != 0 || wire.CheckAssistantView(&view) != nil {
+		return wire.View{}, false
+	}
+	return view, true
 }
 
 func renderHistory(lang string, tool historyTool, points []reviewPoint, show, views bool) wire.MCPToolCallResult {
@@ -187,6 +197,8 @@ func renderHistory(lang string, tool historyTool, points []reviewPoint, show, vi
 		w.trends(points)
 	case followupTool:
 		cards = w.followups(points, show, views)
+	case projectTool:
+		cards = w.projectFocus(points, show, views)
 	}
 	return wire.MCPToolCallResult{Text: w.body.String(), Views: cards}
 }

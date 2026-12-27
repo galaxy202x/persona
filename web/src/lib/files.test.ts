@@ -3,20 +3,8 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  below,
-  dirName,
-  fileName,
-  isMachineRef,
-  joinPath,
-  linkLine,
-  parseDiff,
-  resolveRef,
-  toolFile,
-  type FileContent,
-  type GitFile,
-  type GitStatus,
-} from "./files";
+import { dirName, fileName, isMachineRef, joinPath, parseDiff, resolveRef, toolFile, type FileContent, type GitFile, type GitStatus } from "./files";
+import { below, linkLine } from "./file-links";
 import { inlineHTML, markdownChunks, simplifyHTML } from "./markdown-doc";
 import {
   columns,
@@ -53,6 +41,24 @@ describe("paths", () => {
     expect(below("/u/code/weather", "/u/code/weather/Sources/App")).toEqual(["Sources", "App"]);
     expect(below("/u/code/weather", "/u/code/weather/")).toEqual([]);
     expect(below("/u/code/weather", "/u/code/weatherman")).toBeNull();
+    expect(below("/home/me", "/home/me/odd\\name")).toEqual(["odd\\name"]);
+    expect(below("C:\\Users\\me\\repo", "C:\\Users\\me\\repo\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("c:/Users/me/repo/", "C:\\Users\\me\\repo\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("C:\\", "C:\\Sources\\App")).toEqual(["Sources", "App"]);
+    expect(below("C:\\", "c:/")).toEqual([]);
+    expect(below("C:\\Users\\me\\repo", "C:\\Users\\me\\repo2\\App")).toBeNull();
+    expect(below("C:\\Users\\me\\repo", "D:\\Users\\me\\repo\\App")).toBeNull();
+    expect(below("C:\\Code\\App", "c:\\code\\app\\Src\\Main.ts")).toEqual(["Src", "Main.ts"]);
+    expect(below("C:\\Code\\App", "c:/code/app/")).toEqual([]);
+    expect(below("\\\\server\\share\\repo", "\\\\SERVER\\SHARE\\repo\\src\\a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("\\\\server\\share\\Code\\App", "\\\\SERVER\\SHARE\\code\\app\\Src\\a.ts")).toEqual(["Src", "a.ts"]);
+    expect(below("//server/share/repo", "\\\\SERVER\\SHARE\\Repo\\src\\a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("\\\\server\\share\\repo", "//server/share/repo/src/a.ts")).toEqual(["src", "a.ts"]);
+    expect(below("//server/share", "//SERVER/SHARE/")).toEqual([]);
+    expect(below("//server/share", "//server/share2/a.ts")).toBeNull();
+    expect(below("\\\\server\\share", "\\\\server\\share2\\a.ts")).toBeNull();
+    expect(below("///var/repo", "///VAR/repo/a.ts")).toBeNull();
+    expect(below("/u/Code/App", "/u/code/app/a.ts")).toBeNull();
   });
 
   it("resolves what a Markdown file refers to against its folder", () => {
@@ -331,6 +337,12 @@ describe("viewer", () => {
     expect(viewKind(file("a.csv", { text: "a,b", mime: "text/csv" }))).toBe("sheet");
     expect(viewKind(file("a.tsv", { text: "a\tb" }))).toBe("sheet");
     expect(viewKind(file("export", { text: "a,b", mime: "text/csv" }))).toBe("sheet");
+    expect(viewKind(file("export", { text: "a,b", mime: "text/csv; charset=utf-8" }))).toBe("sheet");
+    expect(viewKind(file("export", { text: "a\tb", mime: "TEXT/TAB-SEPARATED-VALUES; charset=utf-8" }))).toBe("sheet");
+    expect(viewKind(file("notes.txt", { text: "# hi", mime: "text/markdown; charset=utf-8" }))).toBe("markdown");
+    expect(viewKind(file("report", { data: "AA==", mime: "application/pdf; name=report.pdf" }))).toBe("pdf");
+    expect(viewKind(file("events", { text: "{}\n{}", mime: "application/x-ndjson; charset=utf-8" }))).toBe("code");
+    expect(viewKind(file("payload", { text: "{}", mime: "application/json; charset=utf-8" }))).toBe("json");
     expect(viewKind(file("Book.xlsx", { stream: true, mime: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }))).toBe("workbook");
     expect(viewKind(file("old.xls", { data: "AA==" }))).toBe("workbook");
     expect(viewKind(file("clip.mp4", { stream: true, mime: "video/mp4" }))).toBe("video");
@@ -509,6 +521,79 @@ describe("markdown", () => {
       expect((c.match(/\\\[/g) ?? []).length).toBe((c.match(/\\\]/g) ?? []).length);
     }
     expect(chunks.some((c) => c.includes("$$\na\n\nb\n\nc\n$$"))).toBe(true);
+  });
+
+  it("ignores inline backtick spans and 4-space indented fences in simplifyHTML and markdownChunks", () => {
+    const inlineSpan = "```inline```\n<p><b>after</b></p>";
+    expect(simplifyHTML(inlineSpan)).toBe("```inline```\nafter");
+
+    const indentedOpener = "    ```html\n<p><b>after</b></p>";
+    expect(simplifyHTML(indentedOpener)).toBe("    ```html\nafter");
+
+    const indentedCloser = "```html\n    ```\n<b>keep</b>\n```\n<p><b>outside</b></p>";
+    expect(simplifyHTML(indentedCloser)).toBe("```html\n    ```\n<b>keep</b>\n```\noutside");
+
+    const para = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+    const longInline = `\`\`\`inline\`\`\`\n\n${para(5)}\n\n${para(5)}`;
+    expect(markdownChunks(longInline, 4).length).toBeGreaterThan(1);
+
+    const longIndented = `    \`\`\`\n\n${para(5)}\n\n${para(5)}`;
+    expect(markdownChunks(longIndented, 4).length).toBeGreaterThan(1);
+
+    const fencedIndentedClose = `${para(5)}\n\n\`\`\`\n    \`\`\`\n\n${para(5)}\n\`\`\`\n\n${para(5)}`;
+    const chunks = markdownChunks(fencedIndentedClose, 4);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      expect((c.match(/^ {0,3}```/gm) ?? []).length % 2).toBe(0);
+    }
+  });
+
+  it("preserves fenced code blocks nested inside list items with column >= 4", () => {
+    const ordered = "10. item\n\n    ```html\n    <b>keep</b>\n    ```\n\n<p><b>after</b></p>";
+    expect(simplifyHTML(ordered)).toBe("10. item\n\n    ```html\n    <b>keep</b>\n    ```\n\nafter");
+
+    const tightOrdered = "10. item\n    ```html\n        ```\n    <b>keep</b>\n    ```\n<p><b>after</b></p>";
+    expect(simplifyHTML(tightOrdered)).toBe("10. item\n    ```html\n        ```\n    <b>keep</b>\n    ```\nafter");
+
+    const onMarkerLine = "10. ```html\n    <b>keep</b>\n    ```\n<p><b>after</b></p>";
+    expect(simplifyHTML(onMarkerLine)).toBe("10. ```html\n    <b>keep</b>\n    ```\nafter");
+
+    const nestedBullets = "- outer\n  - inner\n    ```html\n    <b>keep</b>\n    ```\n<p><b>after</b></p>";
+    expect(simplifyHTML(nestedBullets)).toBe("- outer\n  - inner\n    ```html\n    <b>keep</b>\n    ```\nafter");
+
+    const outdentedClose = "10. item\n\n    ```html\n    <b>keep</b>\n\n<p><b>outside</b></p>";
+    expect(simplifyHTML(outdentedClose)).toBe("10. item\n\n    ```html\n    <b>keep</b>\n\noutside");
+
+    const listIndentedCode = "10. item\n\n        ```html\n\n<p><b>after</b></p>";
+    expect(simplifyHTML(listIndentedCode)).toBe("10. item\n\n        ```html\n\nafter");
+
+    const thematicBreak = "- - -\n\n    ```html\n<p><b>after</b></p>";
+    expect(simplifyHTML(thematicBreak)).toBe("- - -\n\n    ```html\nafter");
+
+    const para = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+    const longListFence = `${para(5)}\n\n10. item\n\n    \`\`\`md\n    [fenced]: https://example.com/fenced\n\n    still fenced\n    \`\`\`\n\n${para(5)}\n\n[real]: https://example.com/real`;
+    const chunks = markdownChunks(longListFence, 4);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.some((c) => c.includes("    ```md\n    [fenced]: https://example.com/fenced\n\n    still fenced\n    ```"))).toBe(true);
+    for (const c of chunks) {
+      expect(c.endsWith("[real]: https://example.com/real")).toBe(true);
+      expect(c.split("\n\n").at(-1)).not.toContain("[fenced]:");
+    }
+  });
+
+  it("pairs quotes and ignores prefixed attributes in inlineHTML, and skips fenced link defs in markdownChunks", () => {
+    expect(inlineHTML('<img data-src="lazy.png" src="real.png" alt="User\'s guide">')).toBe("![User's guide](real.png)");
+    expect(inlineHTML(`<img src='real.png' alt='Say "hi"'>`)).toBe('![Say "hi"](real.png)');
+    expect(inlineHTML('<a data-href="wrong.example" href="https://example.com">link</a>')).toBe("[link](https://example.com)");
+
+    const para = (n: number) => Array.from({ length: n }, (_, i) => `line ${i}`).join("\n");
+    const md = `${para(5)}\n\n\`\`\`md\n[fenced]: https://example.com/fenced\n\`\`\`\n\n${para(5)}\n\n[real]: https://example.com/real`;
+    const chunks = markdownChunks(md, 4);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const c of chunks) {
+      expect(c.endsWith("[real]: https://example.com/real")).toBe(true);
+      expect(c.split("\n\n").at(-1)).not.toContain("[fenced]:");
+    }
   });
 });
 

@@ -96,14 +96,33 @@ func newApp(ep endpoints) *App {
 	}
 }
 
-// followRedirects is the stdlib default redirect policy (at most ten hops) made explicit
-// for the unauthenticated CDN download client. net/http still strips sensitive headers on
-// cross-origin hops before invoking it.
-func followRedirects(_ *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return errors.New("stopped after 10 redirects")
+// errRedirectTooMany keeps the historical ten-hop error for the unauthenticated CDN client.
+var errRedirectTooMany = errors.New("stopped after 10 redirects")
+
+// cdnRedirectCheck is the shared platform policy for unauthenticated CDN package downloads.
+// Cross-origin GET/HEAD redirects are allowed because the package CDN is a different origin, but
+// Authorization/Cookie/Proxy-Authorization and the signed-URL Referer are stripped there; HTTPS
+// downgrade, write-method replay and userinfo are refused with http.ErrUseLastResponse so the
+// caller receives the 3xx response instead of a transport error.
+var cdnRedirectCheck = ext.NewRedirectCheck(ext.RedirectPolicy{
+	MaxRedirects:         10,
+	AllowCrossOrigin:     true,
+	AllowCrossOriginHead: true,
+	ErrorOnReject:        http.ErrUseLastResponse,
+	ErrorOnTooMany:       errRedirectTooMany,
+})
+
+// followRedirects delegates to the shared policy. net/http never invokes CheckRedirect with a nil
+// request, but tests and the outbound guard probe the installed function as CheckRedirect(nil, nil),
+// which historically returned nil; keep that compatibility and the ten-hop cap.
+func followRedirects(req *http.Request, via []*http.Request) error {
+	if req == nil {
+		if len(via) >= 10 {
+			return errRedirectTooMany
+		}
+		return nil
 	}
-	return nil
+	return cdnRedirectCheck(req, via)
 }
 
 // authHTTP is a shallow copy of the shared client for requests that carry the sign-in

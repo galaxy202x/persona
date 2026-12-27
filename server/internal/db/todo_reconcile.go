@@ -116,7 +116,7 @@ func (d *DB) ReadTodoReconcileProtectionTx(ctx context.Context, tx pgx.Tx, todoI
 	if err = lockAcceptanceTx(ctx, tx); err != nil {
 		return snapshot, nil, err
 	}
-	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM todos WHERE part_of = $1 AND done_at IS NULL)`, todoID).
+	if err = tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM `+todosTable+` WHERE part_of = $1 AND done_at IS NULL)`, todoID).
 		Scan(&snapshot.OpenChildren); err != nil {
 		return snapshot, nil, err
 	}
@@ -284,7 +284,7 @@ func (d *DB) DecideTodoReconcileProposal(ctx context.Context, todoID, id, from, 
 // MarkTodoRecipientInvalid records a permanent recipient failure without closing or touching the business update
 // clock. Repeated events are no-ops. The lifecycle sweep's sticky-state rule preserves this observation on renewal.
 func (d *DB) MarkTodoRecipientInvalid(ctx context.Context, id string, at time.Time) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET lifecycle_state = $2, last_reviewed_at = $3
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET lifecycle_state = $2, last_reviewed_at = $3
 		WHERE id = $1 AND done_at IS NULL AND lifecycle_state <> $2`, id, ItemLifecycleRecipientInvalid, at.UTC())
 	return tag.RowsAffected() == 1, err
 }

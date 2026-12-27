@@ -274,6 +274,7 @@ func (s *Service) restoreInbox(ctx context.Context, ids []string) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	var restored []*InboxItem
 	for _, raw := range rows {
 		var it InboxItem
 		if json.Unmarshal(raw, &it) != nil || it.ID == "" || it.DoneAt == nil || b.has(it.ID) {
@@ -281,5 +282,9 @@ func (s *Service) restoreInbox(ctx context.Context, ids []string) {
 		}
 		b.stored(&it)
 		b.publishItem(it.ID, &it)
+		restored = append(restored, &it)
+	}
+	for _, it := range restored {
+		b.observeCardFiling(it)
 	}
 }

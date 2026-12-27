@@ -13,15 +13,17 @@ describe("pushedNotification (#7459)", () => {
     expect(n.options.body).toBe("Fix the login · Laptop\nBash: npm test");
     expect(n.options.tag).toBe("laptop/s 1#needs"); // the page's tag for the same agent
     expect(n.options.silent).toBe(false);
-    expect(n.options.data).toEqual({ url: "https://hub.example/s/laptop/s%201", pushed: true, kind: "interaction" });
+    expect(n.options.data).toEqual({ url: "https://hub.example/s/laptop/s%201?view=chat", pushed: true, kind: "interaction" });
     expect(n.options.icon).toBe("https://hub.example/app-icon-192.png");
   });
 
   it("tags each kind as the page does, and opens what it is about", () => {
     const cases: [Record<string, unknown>, string | undefined, string][] = [
       [{ kind: "done", machine_id: "m", session_id: "s" }, "m/s#finished", "https://hub.example/s/m/s"],
-      [{ kind: "reply", machine_id: "m", session_id: "s" }, "m/s#needs", "https://hub.example/s/m/s"],
+      [{ kind: "done", machine_id: "m", session_id: "s", interaction_id: "ix1" }, "m/s#finished", "https://hub.example/s/m/s"],
+      [{ kind: "reply", machine_id: "m", session_id: "s" }, "m/s#needs", "https://hub.example/s/m/s?view=chat"],
       [{ kind: "interaction", interaction_id: "ix/2" }, "card:ix/2#needs", "https://hub.example/requests/ix%2F2"],
+      [{ kind: "interaction", machine_id: "m", session_id: "s", interaction_id: "ix1" }, "m/s#needs", "https://hub.example/s/m/s?view=chat"],
       [{ kind: "assistant", todo_id: "td1" }, "todo:td1", "https://hub.example/todos/td1"],
       [{ kind: "alert", id: "a1" }, "alert:a1", "https://hub.example/"],
       [{ kind: "alert" }, undefined, "https://hub.example/"],
@@ -32,6 +34,7 @@ describe("pushedNotification (#7459)", () => {
       expect(pushUrl(readPushMessage(msg), scope)).toBe(url);
     }
     expect(pushUrl(readPushMessage({ machine_id: "m", session_id: "s" }), "https://hub.example")).toBe("https://hub.example/s/m/s");
+    expect(pushUrl(readPushMessage({ kind: "reply", machine_id: "m", session_id: "s", link: "/reviews/reply" }), scope)).toBe("https://hub.example/reviews/reply");
   });
 
   it("opens the page a push names, and nothing but an app path (#19126)", () => {

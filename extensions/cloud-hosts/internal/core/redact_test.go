@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 	"testing"
@@ -82,6 +83,18 @@ func TestRedactorPEMLines(t *testing.T) {
 	// The armour lines are not secrets.
 	if got := r.Redact(lines[0]); got != lines[0] {
 		t.Fatalf("the header was redacted: %q", got)
+	}
+	// Escaped forms of PEM lines (which commonly carry '+', '/', '=') must be redacted too.
+	for _, l := range body {
+		if len(l) < minSecret || !strings.ContainsAny(l, "+/=") {
+			continue
+		}
+		for _, esc := range []string{url.QueryEscape(l), url.PathEscape(l)} {
+			if got := r.Redact("echo " + esc + " end"); strings.Contains(got, esc) {
+				t.Fatalf("escaped PEM line leaked: %q", got)
+			}
+		}
+		break
 	}
 }
 

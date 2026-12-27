@@ -8,26 +8,50 @@ export type SheetReply<T = Sheet> = { sheets: T[] } | { error: string } | { limi
 /** Parses a table file in a worker: workbook bytes or delimited text. */
 export function workerSheets<T = Sheet>(w: Worker, req: SheetRequest, signal: AbortSignal): Promise<T[]> {
   return new Promise((resolve, reject) => {
-    const abort = () => {
-      done();
-      reject(new DOMException("aborted", "AbortError"));
-    };
-    const done = () => {
-      w.terminate();
+    let settled = false;
+    const done = (): boolean => {
+      if (settled) return false;
+      settled = true;
+      w.onmessage = null;
+      w.onerror = null;
+      w.onmessageerror = null;
       signal.removeEventListener("abort", abort);
+      w.terminate();
+      return true;
+    };
+    const abort = () => {
+      if (!done()) return;
+      reject(new DOMException("aborted", "AbortError"));
     };
     if (signal.aborted) return abort();
     signal.addEventListener("abort", abort);
     w.onmessage = (e: MessageEvent<SheetReply<T>>) => {
-      done();
-      if ("limited" in e.data) reject(new DocumentPreviewLimit());
-      else if ("error" in e.data) reject(new Error(e.data.error));
-      else resolve(e.data.sheets);
+      if (!done()) return;
+      const data = e.data as unknown;
+      if (!data || typeof data !== "object") {
+        reject(new Error(t("session-files-fileview.sheet_parse_failed")));
+      } else if ((data as { limited?: unknown }).limited === true) {
+        reject(new DocumentPreviewLimit());
+      } else if ("error" in data && typeof (data as { error: unknown }).error === "string") {
+        reject(new Error((data as { error: string }).error || t("session-files-fileview.sheet_parse_failed")));
+      } else if ("sheets" in data && Array.isArray((data as { sheets: unknown }).sheets)) {
+        resolve((data as { sheets: T[] }).sheets);
+      } else {
+        reject(new Error(t("session-files-fileview.sheet_parse_failed")));
+      }
     };
     w.onerror = (e) => {
-      done();
+      if (!done()) return;
       reject(new Error(e.message || t("session-files-fileview.sheet_parse_failed")));
     };
-    w.postMessage(req, "bytes" in req ? [req.bytes] : []);
+    w.onmessageerror = () => {
+      if (!done()) return;
+      reject(new Error(t("session-files-fileview.sheet_parse_failed")));
+    };
+    try {
+      w.postMessage(req, "bytes" in req ? [req.bytes] : []);
+    } catch (err) {
+      if (done()) reject(err);
+    }
   });
 }

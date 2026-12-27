@@ -42,7 +42,7 @@ CONSTANTS MaxCrashes,      \* Injected crash budget (0 normal; 3 crash/deadlock)
 VARIABLES site,
           phase,     \* install journal phase (upgrade/install_state.go:64-71)
           marker,    \* pending.json / .watch / rollback markers (update/install.go:240, update/watch.go:98)
-          image,     \* program group on disk old|partial|new (hub/selfupdate_install.go swap)
+          image,     \* program group on disk old|partial|new (hub/updateprogram/switch_txn.go replace)
           oldW,      \* tracks whose OLD writer process is still up
           newW,      \* tracks whose NEW writer process is up
           work,      \* candidate work point (backup / sql / restored)
@@ -143,7 +143,7 @@ Applied ==
                  run, guardPrev, receipt, evidence, crashes>>
 
 \* Replace program files in two steps so the mid-swap crash window is visible
-\* (hub/selfupdate_install.go swap before stop).
+\* (hub/updateprogram/switch_txn.go replaces before the stop).
 SwapPartial ==
   /\ run = "up" /\ phase = "prepared" /\ image = "old"
   /\ image' = "partial"

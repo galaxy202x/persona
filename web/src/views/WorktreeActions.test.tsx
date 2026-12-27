@@ -75,8 +75,11 @@ beforeEach(async () => {
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it("hands off from the real menu to worktree rename, serializes Enter and restores the original opener", async () => {
+  Object.assign(mock.catalog.workspaces[0], { project_id: "app", project_group_id: "g", project_group_name: "Studio", project_name: "Editor" });
   await open(); await click(item("Rename worktree"));
   const input = document.querySelector<HTMLInputElement>("[role=dialog] input")!;
+  expect(body()).toContain("Studio › Editor");
+  expect(input.value).toBe("Readable worktree");
   expect(document.activeElement).toBe(input); expect(body()).toContain("Agent names stay the same");
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "New workspace label"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await act(async () => document.querySelector("form")!.requestSubmit()); await act(async () => document.querySelector("form")!.requestSubmit());
@@ -88,7 +91,9 @@ it("hands off from the real menu to worktree rename, serializes Enter and restor
   expect(mock.refresh).toHaveBeenCalledTimes(1); expect(document.querySelector("[role=dialog]")).toBeNull(); expect(document.activeElement?.id).toBe("opener");
 });
 it("requires the real dirty checkbox and retains an uncertain deletion across close/reopen", async () => {
+  Object.assign(mock.catalog.workspaces[0], { project_id: "app", project_group_id: "g", project_group_name: "Studio", project_name: "Editor" });
   dirty = 2; await open(); await click(item("Delete worktree"));
+  expect(body()).toContain("Studio › Editor");
   expect(button("Delete worktree").disabled).toBe(true);
   const choices = document.querySelectorAll<HTMLInputElement>("input[type=checkbox]"); expect(choices).toHaveLength(2); expect(choices[1].checked).toBe(false);
   await click(choices[0]); await click(button("Delete worktree"));

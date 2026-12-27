@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/i18n"
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/lazyre"
 	"github.com/nwverse/persona-extensions/extensions/voice/internal/prompts"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // modeCall is start.mode for an answered outbound proactive call (docs/assistant/urgent-call.md).
@@ -218,20 +219,16 @@ func pathWithinWorkspace(cwd, target string) bool {
 	if target == "" || strings.HasPrefix(target, "~") || strings.HasPrefix(target, "$") || strings.ContainsRune(target, '\x00') {
 		return false
 	}
-	cleanTarget := filepath.Clean(target)
-	if cwd == "" {
-		return !filepath.IsAbs(cleanTarget) && cleanTarget != ".." && !strings.HasPrefix(cleanTarget, ".."+string(filepath.Separator))
+	// The shared primitive treats backslashes as separators too; fold them to
+	// slashes before the lexical fallback so its checks match the path it opens.
+	normalized := strings.ReplaceAll(target, `\`, "/")
+	if strings.TrimSpace(cwd) == "" {
+		cleanTarget := filepath.Clean(normalized)
+		return !filepath.IsAbs(cleanTarget) && cleanTarget != ".." &&
+			!strings.HasPrefix(cleanTarget, ".."+string(filepath.Separator))
 	}
-	cleanCwd := filepath.Clean(cwd)
-	resolved := cleanTarget
-	if !filepath.IsAbs(resolved) {
-		resolved = filepath.Join(cleanCwd, resolved)
-	}
-	rel, err := filepath.Rel(cleanCwd, resolved)
-	if err != nil {
-		return false
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	_, err := pluginkit.ResolveUnder(cwd, normalized)
+	return err == nil
 }
 
 // isSafeWorkspaceWritePath rejects workspace escapes, any dot-prefixed path segment
@@ -241,7 +238,7 @@ func isSafeWorkspaceWritePath(cwd, target string) bool {
 	if !pathWithinWorkspace(cwd, target) {
 		return false
 	}
-	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	cleanTarget := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"))
 	rel := cleanTarget
 	if cwd != "" {
 		cleanCwd := filepath.Clean(cwd)
@@ -273,7 +270,7 @@ func isSafeWorkspaceWritePath(cwd, target string) bool {
 }
 
 func hasDotSegment(cwd, target string) bool {
-	cleanTarget := filepath.Clean(strings.TrimSpace(target))
+	cleanTarget := filepath.Clean(strings.ReplaceAll(strings.TrimSpace(target), `\`, "/"))
 	rel := cleanTarget
 	if cwd != "" {
 		cleanCwd := filepath.Clean(cwd)

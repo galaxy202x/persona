@@ -15,9 +15,22 @@ import zlib
 
 MAX_BYTES = 2 * 1024 * 1024
 MAX_DIMENSION = 4096
+MAX_SVG_ELEMENTS = 2000
+MAX_SVG_DEPTH = 32
+MAX_SVG_EXPANDED_ELEMENTS = 4096
 ICON_PATH = re.compile(r"assets/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.(?:png|svg)\Z")
 SVG_TAGS = set("svg g defs path rect circle ellipse line polyline polygon use symbol clipPath mask linearGradient radialGradient stop title desc".split())
 SVG_NS = "http://www.w3.org/2000/svg"
+XLINK_HREF = "{http://www.w3.org/1999/xlink}href"
+SVG_UNSAFE_TOKENS = ("\\", "/*", "@", "expression", "javascript:", "data:", "http:", "https:", "//")
+
+
+def _read_bounded(file, message):
+    with file.open("rb") as f:
+        data = f.read(MAX_BYTES + 1)
+    if not 0 < len(data) <= MAX_BYTES:
+        raise ValueError(message)
+    return data
 
 
 def valid_path(path):
@@ -44,6 +57,7 @@ def png_size(data, square=True):
         raise ValueError("invalid PNG signature")
     offset, chunks, compressed = 8, [], bytearray()
     width = height = depth = color = interlace = None
+    saw_plte = saw_idat = idat_ended = False
     while offset < len(data):
         if offset + 12 > len(data):
             raise ValueError("truncated PNG chunk")
@@ -67,19 +81,36 @@ def png_size(data, square=True):
                 raise ValueError("PNG dimensions must be positive and bounded")
             if square and not 256 <= width == height:
                 raise ValueError("PNG must be square and 256..4096 pixels")
+        elif kind == b"PLTE":
+            if saw_plte or saw_idat or color in (0, 4):
+                raise ValueError("invalid PNG palette placement")
+            max_palette = (1 << depth) * 3 if color == 3 else 768
+            if not 3 <= length <= max_palette or length % 3:
+                raise ValueError("invalid PNG palette length")
+            saw_plte = True
         elif kind == b"IDAT":
+            if idat_ended:
+                raise ValueError("PNG IDAT chunks must be consecutive")
+            if color == 3 and not saw_plte:
+                raise ValueError("indexed-color PNG requires a PLTE chunk before IDAT")
+            saw_idat = True
             compressed.extend(payload)
         elif kind == b"IEND":
             if length or end != len(data) or not compressed:
                 raise ValueError("invalid PNG end")
             chunks.append(kind)
             break
-        elif kind[0] & 32 == 0 and kind != b"PLTE":
-            raise ValueError("unsupported critical PNG chunk")
+        else:
+            if saw_idat:
+                idat_ended = True
+            if kind[0] & 32 == 0:
+                raise ValueError("unsupported critical PNG chunk")
         chunks.append(kind)
         offset = end
     if not chunks or chunks[-1] != b"IEND":
         raise ValueError("PNG has no IEND")
+    if color == 3 and not saw_plte:
+        raise ValueError("indexed-color PNG requires a PLTE chunk before IDAT")
     channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[color]
     # Adam7 has seven reduced images, each with a filter byte per scanline.
     passes = [(0, 0, 1, 1)] if not interlace else [(0, 0, 8, 8), (4, 0, 8, 8), (0, 4, 4, 8), (2, 0, 4, 4), (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)]
@@ -120,23 +151,98 @@ def svg_size(data, square=True):
         raise ValueError("invalid SVG XML") from e
     if root.tag != "{%s}svg" % SVG_NS:
         raise ValueError("SVG root must use the SVG namespace")
-    for element in root.iter():
-        if not element.tag.startswith("{%s}" % SVG_NS) or element.tag.split("}")[-1] not in SVG_TAGS:
+    element_count = 0
+    by_id = {}
+    use_refs = {}
+    walk = [(root, 1)]
+    while walk:
+        element, depth = walk.pop()
+        element_count += 1
+        if element_count > MAX_SVG_ELEMENTS:
+            raise ValueError("SVG element count exceeds limit")
+        if depth > MAX_SVG_DEPTH:
+            raise ValueError("SVG nesting depth exceeds limit")
+        if not element.tag.startswith("{%s}" % SVG_NS):
             raise ValueError("SVG contains forbidden elements")
+        tag = element.tag.split("}")[-1]
+        if tag not in SVG_TAGS:
+            raise ValueError("SVG contains forbidden elements")
+        refs = []
         for key, value in element.attrib.items():
             local = key.split("}")[-1]
-            if key.startswith("{") and key != "{http://www.w3.org/1999/xlink}href":
+            local_lower = local.lower()
+            if key.startswith("{") and key != XLINK_HREF:
                 raise ValueError("SVG contains a forbidden attribute namespace")
-            if local.lower().startswith("on") or local in ("src", "base"):
+            if local_lower.startswith("on") or local_lower in ("src", "base"):
                 raise ValueError("SVG contains active attributes")
-            if local == "href" and not re.fullmatch(r"#[A-Za-z_][\w.-]*", value):
-                raise ValueError("SVG href must reference a local fragment")
-            # Reject escapes/comments that can disguise CSS URLs, imports or executable values.
-            if any(s in value.lower() for s in ("\\", "/*", "@", "expression", "javascript:", "data:", "http:", "https:", "//")):
+            if local_lower == "href":
+                if local != "href" or not re.fullmatch(r"#[A-Za-z_][\w.-]*", value):
+                    raise ValueError("SVG href must reference a local fragment")
+                if tag == "use":
+                    refs.append(value[1:])
+            if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u200b-\u200d\ufeff\u00ad]", value):
                 raise ValueError("SVG contains unsafe attribute values")
-            cleaned = re.sub(r"url\(\s*['\"]?#[A-Za-z_][\w.-]*['\"]?\s*\)", "", value, flags=re.I)
-            if re.search(r"url\s*\(", cleaned, re.I):
+            # Reject escapes/comments/whitespace-split tokens that can disguise CSS URLs, imports or executable values.
+            lowered = value.lower()
+            compact = re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", "", lowered)
+            if any(s in lowered or s in compact for s in SVG_UNSAFE_TOKENS):
+                raise ValueError("SVG contains unsafe attribute values")
+            cleaned = re.sub(
+                r"url\([ \t\r\n]*(?:'#[A-Za-z_][\w.-]*'|\"#[A-Za-z_][\w.-]*\"|#[A-Za-z_][\w.-]*)[ \t\r\n]*\)",
+                "",
+                value,
+                flags=re.I,
+            )
+            cleaned_compact = re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", "", cleaned).lower()
+            if re.search(r"url\s*\(", cleaned, re.I) or "url(" in cleaned_compact:
                 raise ValueError("SVG URLs must reference local fragments")
+        elem_id = element.attrib.get("id")
+        if elem_id:
+            by_id.setdefault(elem_id, []).append(element)
+        if refs:
+            use_refs[id(element)] = list(dict.fromkeys(refs))
+        for child in reversed(list(element)):
+            walk.append((child, depth + 1))
+    if use_refs:
+        state = {}
+        memo = {}
+        def _neighbors(el):
+            targets = list(el)
+            for ref in use_refs.get(id(el), ()):
+                targets.extend(by_id.get(ref, ()))
+            return targets
+        state[id(root)] = 1
+        dfs = [(root, _neighbors(root), 0)]
+        while dfs:
+            el, adj, idx = dfs[-1]
+            if idx < len(adj):
+                dfs[-1] = (el, adj, idx + 1)
+                nxt = adj[idx]
+                nxt_id = id(nxt)
+                nxt_state = state.get(nxt_id, 0)
+                if nxt_state == 1:
+                    raise ValueError("SVG contains cyclic <use> reference")
+                if nxt_state == 0:
+                    if len(dfs) + 1 > MAX_SVG_DEPTH:
+                        raise ValueError("SVG nesting depth exceeds limit")
+                    state[nxt_id] = 1
+                    dfs.append((nxt, _neighbors(nxt), 0))
+            else:
+                dfs.pop()
+                total_size = 1
+                max_child_depth = 0
+                for nxt in adj:
+                    s, d = memo[id(nxt)]
+                    total_size += s
+                    if total_size > MAX_SVG_EXPANDED_ELEMENTS:
+                        raise ValueError("SVG <use> expansion exceeds limit")
+                    if d > max_child_depth:
+                        max_child_depth = d
+                total_depth = 1 + max_child_depth
+                if total_depth > MAX_SVG_DEPTH:
+                    raise ValueError("SVG nesting depth exceeds limit")
+                memo[id(el)] = (total_size, total_depth)
+                state[id(el)] = 2
     def dimension(value):
         if not re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)(?:px)?", value):
             raise ValueError("SVG dimensions must be numeric or px")
@@ -178,9 +284,7 @@ def validate_icon(root, path):
     if not valid_path(path):
         raise ValueError("icon must be a clean assets/ PNG or SVG path (at most 240 characters)")
     file = contained_file(root, path)
-    if not 0 < file.stat().st_size <= MAX_BYTES:
-        raise ValueError("icon must be nonempty and at most 2 MiB")
-    data = file.read_bytes()
+    data = _read_bounded(file, "icon must be nonempty and at most 2 MiB")
     width, height = validate_image(data, path)
     return {"path": path, "sha256": hashlib.sha256(data).hexdigest(), "format": file.suffix[1:], "width": width, "height": height}
 
@@ -242,9 +346,7 @@ def validate_registry(root, manifests):
         original = root / "extensions" / id / source_path
         if original.exists() or original.is_symlink() or "source_sha256" in record or "source_path" in record:
             original = contained_file(root / "extensions" / id, source_path)
-            if not 0 < original.stat().st_size <= MAX_BYTES:
-                raise ValueError("source image must be nonempty and at most 2 MiB")
-            original_data = original.read_bytes()
+            original_data = _read_bounded(original, "source image must be nonempty and at most 2 MiB")
             if source_path.endswith(".svg"):
                 svg_size(original_data, square=False)
             else:
@@ -272,7 +374,6 @@ def validate_registry(root, manifests):
         if not isinstance(license_file, str) or not re.fullmatch(r"assets/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*LICENSE(?:\.[A-Za-z0-9_-]+)?", license_file):
             raise ValueError("icon license_file must be a clean assets/ LICENSE path")
         license_path = contained_file(root / "extensions" / id, license_file)
-        if not 0 < license_path.stat().st_size <= MAX_BYTES:
-            raise ValueError("icon license file must be nonempty and bounded")
+        _read_bounded(license_path, "icon license file must be nonempty and bounded")
     if used != set(sources):
         raise ValueError("icon registry contains unused sources")

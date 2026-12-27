@@ -27,9 +27,13 @@ export function languageOf(classes: string[]): string | false | undefined {
   return name;
 }
 
+function classTokens(className: string): string[] {
+  return className.trim().split(/\s+/).filter(Boolean);
+}
+
 /** Whether a block with these classes is highlighted at all (a named language, not no-highlight). */
 export function wantsLanguage(className: string | undefined): boolean {
-  return !!className && !!languageOf(className.split(" "));
+  return !!className && !!languageOf(classTokens(className));
 }
 
 function toTokens(nodes: ElementContent[]): HighlightToken[] {
@@ -51,7 +55,7 @@ function toTokens(nodes: ElementContent[]): HighlightToken[] {
 /** What rehype-highlight 7 makes of a <code className={className}> holding `text` inside a <pre>. Null: left as it is. */
 export function highlightTree(lowlight: Lowlight, className: string | undefined, text: string): HighlightIr | null {
   if (!className) return null;
-  const classes = className.split(" ");
+  const classes = classTokens(className);
   const lang = languageOf(classes);
   if (!lang) return null;
   const highlightClass = (classes.includes("hljs") ? classes : ["hljs", ...classes]).join(" ");
@@ -110,10 +114,14 @@ function textLength(tokens: HighlightToken[]): number {
   return n;
 }
 
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
 /** Splits a highlighted result into chunks of at most about `maxChars` characters, at line boundaries where possible,
  *  keeping every token's classes and all text in order. Small results are returned untouched as one chunk. */
 export function splitHighlightIr(ir: HighlightIr, maxChars: number): HighlightIr[] {
-  if (ir.children === undefined || textLength(ir.children) <= maxChars) return [ir];
+  const limit = Number.isFinite(maxChars) ? Math.floor(maxChars) : Number.POSITIVE_INFINITY;
+  if (limit <= 0 || ir.children === undefined || textLength(ir.children) <= limit) return [ir];
   const runs: Run[] = [];
   flatten(ir.children, [], runs);
   // Break runs into line pieces (a newline ends a line and stays in the text of the line it ends).
@@ -136,19 +144,23 @@ export function splitHighlightIr(ir: HighlightIr, maxChars: number): HighlightIr
   };
   for (const line of lines) {
     let length = line.reduce((n, run) => n + run.text.length, 0);
-    if (chars && chars + length > maxChars) flush();
+    if (chars && chars + length > limit) flush();
     for (const run of line) {
       // A single line longer than a chunk is split at character boundaries; its classes stay on each piece.
       let text = run.text;
-      while (text.length > maxChars) {
+      while (text.length > limit) {
         if (chars) flush();
-        const head = text.slice(0, maxChars);
+        let cut = limit;
+        if (cut < text.length && isHighSurrogate(text.charCodeAt(cut - 1)) && isLowSurrogate(text.charCodeAt(cut))) {
+          cut = cut > 1 ? cut - 1 : 2;
+        }
+        const head = text.slice(0, cut);
         chunks.push([{ text: head, path: run.path }]);
-        text = text.slice(maxChars);
+        text = text.slice(cut);
         length -= head.length;
       }
       if (!text) continue;
-      if (chars && chars + text.length > maxChars) flush();
+      if (chars && chars + text.length > limit) flush();
       current.push({ text, path: run.path });
       chars += text.length;
     }

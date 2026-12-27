@@ -58,7 +58,11 @@ func (p *assistantProc) control(ctx context.Context, request map[string]any) err
 // controlAnswer is control with the answer Claude gave, null when it gave none.
 func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]any) (json.RawMessage, error) {
 	started := time.Now()
-	wait := assistantControlTimeout
+	baseWait := assistantControlTimeout
+	if d, ok := ctx.Deadline(); ok && (request["subtype"] == "mcp_reconnect" || request["subtype"] == "mcp_status") {
+		baseWait = max(baseWait, time.Until(d))
+	}
+	wait := baseWait
 	var ready <-chan struct{}
 	if !p.hasStarted() && !p.born.IsZero() {
 		// Do not wait for stdout before writing: some CLIs emit nothing until
@@ -66,7 +70,7 @@ func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]an
 		ready = p.ready
 		// A dormant warm spare may legitimately emit nothing until its first
 		// request, long after creation. It still gets the ordinary response budget.
-		wait = max(assistantControlTimeout, time.Until(p.born.Add(assistantStartupTimeout)))
+		wait = max(baseWait, time.Until(p.born.Add(assistantStartupTimeout)))
 	}
 	stage := "control_write_timeout"
 	timedOut := func() error {
@@ -130,7 +134,7 @@ func (p *assistantProc) controlAnswer(ctx context.Context, request map[string]an
 			ready = nil
 			// The assistant is now servicing its protocol. Give this request
 			// the full normal response budget, regardless of shell startup time.
-			timer.Reset(assistantControlTimeout)
+			timer.Reset(baseWait)
 		case <-timer.C:
 			return nil, timedOut()
 		case <-ctx.Done():

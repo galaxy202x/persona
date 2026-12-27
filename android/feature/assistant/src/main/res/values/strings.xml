@@ -232,6 +232,7 @@
     <string name="assistant_settings_permission_full">Full access</string>
     <string name="assistant_settings_permission_failed">Could not save the permission default</string>
     <string name="assistant_settings_permission_unavailable">Unavailable until this assistant can confirm support for permission defaults. Other settings remain available.</string>
+    <string name="assistant_settings_permission_unified_managed_hint">Managed by Permission level in Settings → Permissions</string>
     <string name="assistant_health">Health</string>
     <string name="assistant_health_title">Ask about your health</string>
     <string name="assistant_health_lead">Sleep, steps, heart rate, weight and diet, answered from the health data on your phone. Chats and memory here are kept apart from your other chats.</string>

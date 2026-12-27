@@ -14,7 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/kbwire"
 )
 
-func TestFindCacheTextScanResistantBoundAndConcurrency(t *testing.T) {
+func TestFindCacheTextLRUBoundAndConcurrency(t *testing.T) {
 	st, err := NewStore(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -52,9 +52,18 @@ func TestFindCacheTextScanResistantBoundAndConcurrency(t *testing.T) {
 	if _, _, ok := e.find.text(paths[1], 1); !ok {
 		t.Fatal("failed to read file 1")
 	}
-	// Scanning file 2 and file 3 must not evict already-cached files 0 and 1 (scan-resistant admit-until-full).
+	// Promote file 0. Each subsequent first touch must evict the cold tail.
+	if _, _, ok := e.find.text(paths[0], 2); !ok {
+		t.Fatal("failed to promote file 0")
+	}
 	if _, _, ok := e.find.text(paths[2], 2); !ok {
 		t.Fatal("failed to read file 2")
+	}
+	e.find.mu.Lock()
+	replacedLRU := e.find.texts[paths[0]] != nil && e.find.texts[paths[1]] == nil && e.find.texts[paths[2]] != nil
+	e.find.mu.Unlock()
+	if !replacedLRU {
+		t.Fatal("admission did not replace the least recently used file")
 	}
 	if _, _, ok := e.find.text(paths[3], 2); !ok {
 		t.Fatal("failed to read file 3")
@@ -63,22 +72,23 @@ func TestFindCacheTextScanResistantBoundAndConcurrency(t *testing.T) {
 	_, has0 := e.find.texts[paths[0]]
 	_, has1 := e.find.texts[paths[1]]
 	_, has2 := e.find.texts[paths[2]]
+	_, has3 := e.find.texts[paths[3]]
 	curBytes := int64(e.find.bytes)
 	e.find.mu.Unlock()
-	if !has0 || !has1 || has2 {
-		t.Fatalf("expected scan-resistant retention of [0,1] without admitting 2: has0=%v has1=%v has2=%v", has0, has1, has2)
+	if has0 || has1 || !has2 || !has3 {
+		t.Fatalf("expected the most recent files [2,3]: has0=%v has1=%v has2=%v has3=%v", has0, has1, has2, has3)
 	}
 	if curBytes > limit {
 		t.Fatalf("text cache bytes %d exceeded cap %d", curBytes, limit)
 	}
 
-	// Re-reading file 0 hits cache without disk read.
+	// Re-reading file 2 hits cache without disk read.
 	readsBefore := e.find.reads.Load()
-	if _, _, ok := e.find.text(paths[0], 3); !ok {
-		t.Fatal("failed to re-read file 0")
+	if _, _, ok := e.find.text(paths[2], 3); !ok {
+		t.Fatal("failed to re-read file 2")
 	}
 	if e.find.reads.Load() != readsBefore {
-		t.Fatal("expected cache hit on file 0")
+		t.Fatal("expected cache hit on file 2")
 	}
 
 	// Lowering the cap trims cached bytes immediately.

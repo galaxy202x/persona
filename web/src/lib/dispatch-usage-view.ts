@@ -21,6 +21,9 @@ export function rateSample(rate: Rate | null | undefined): string {
 export function durationText(seconds: number | null | undefined): string {
   if (seconds === null || seconds === undefined) return t("dispatch.tasks.unknown");
   if (seconds < 60) return `${Math.round(seconds)}s`;
+  if (seconds > 48 * 3600) {
+    return t("dispatch.review.days", { days: Math.floor(seconds / 86400), hours: Math.floor(seconds / 3600) % 24 });
+  }
   const minutes = Math.round(seconds / 60);
   if (minutes < 60) return `${minutes}m`;
   const h = Math.floor(minutes / 60);
@@ -84,7 +87,7 @@ export function primaryModelOf(task: OutcomeTask): { short: string; technicalIds
 export const SMALL_SAMPLE_DENOMINATOR = 5;
 
 /** Median (nearest-rank P50, same rule as the page latency metric) of positive durations; null without evidence. */
-function medianSeconds(xs: number[]): number | null {
+export function medianSeconds(xs: number[]): number | null {
   const sorted = xs.filter((x) => x > 0).sort((a, b) => a - b);
   if (!sorted.length) return null;
   return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(0.5 * sorted.length) - 1))] ?? null;
@@ -101,9 +104,11 @@ export interface PrimaryModelSummary {
   firstPass: Rate | null;
   /** 0 < judged < 5: the rate is too small to read as a verdict. */
   smallSample: boolean;
+  missingRework: number;
   /** Tasks carrying at least one quality rework. */
   reworkTasks: number;
-  /** Sum of quality rework counts across tasks. */
+  /** Entire usage of tasks with quality rework, including the initial work. */
+  reworkTokens: number;
   reworkCount: number;
   netTokens: number;
   /** Aggregated cache-read hit rate across the bucket's task-level prompt tokens; undefined without a denominator. */
@@ -122,7 +127,9 @@ export function summarizeByPrimaryModel(tasks: OutcomeTask[]): PrimaryModelSumma
     tasks: number;
     judged: number;
     passed: number;
+    missingRework: number;
     reworkTasks: number;
+    reworkTokens: number;
     reworkCount: number;
     netTokens: number;
     promptTokens: number;
@@ -136,7 +143,7 @@ export function summarizeByPrimaryModel(tasks: OutcomeTask[]): PrimaryModelSumma
     if (!b) {
       b = {
         model: primary.short, technicalIds: [], tasks: 0, judged: 0, passed: 0,
-        reworkTasks: 0, reworkCount: 0, netTokens: 0, promptTokens: 0, cacheReadTokens: 0, durations: [],
+        missingRework: 0, reworkTasks: 0, reworkTokens: 0, reworkCount: 0, netTokens: 0, promptTokens: 0, cacheReadTokens: 0, durations: [],
       };
       buckets.set(key, b);
     }
@@ -149,10 +156,12 @@ export function summarizeByPrimaryModel(tasks: OutcomeTask[]): PrimaryModelSumma
       b.judged += 1;
       if (firstPass) b.passed += 1;
     }
-    const reworks = task.outcome?.qualityReworks ?? 0;
-    if (reworks > 0) {
+    const reworks = task.outcome?.qualityReworks;
+    if (reworks == null) b.missingRework += 1;
+    else if (reworks > 0) {
       b.reworkTasks += 1;
       b.reworkCount += reworks;
+      b.reworkTokens += taskNetTokens(task);
     }
     b.netTokens += taskNetTokens(task);
     const tok = task.tokens;
@@ -174,8 +183,10 @@ export function summarizeByPrimaryModel(tasks: OutcomeTask[]): PrimaryModelSumma
         judged: b.judged,
         firstPass,
         smallSample: denominator > 0 && denominator < SMALL_SAMPLE_DENOMINATOR,
+        missingRework: b.missingRework,
         reworkTasks: b.reworkTasks,
         reworkCount: b.reworkCount,
+        reworkTokens: b.reworkTokens,
         netTokens: b.netTokens,
         cacheHit: b.promptTokens > 0 ? b.cacheReadTokens / b.promptTokens : undefined,
         p50Seconds: medianSeconds(b.durations),
@@ -197,18 +208,27 @@ export function sortTasksByNet(tasks: OutcomeTask[]): OutcomeTask[] {
   });
 }
 
+const DISPATCH_SNAPSHOT_DATE = /(?:[-_]?\d{8}|[-_]\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/i;
+
 /**
  * Short human-readable model label for dense rows: strip provider/relay prefixes (`relay/model_api/`, `codex/`,
- * `ade/`, `relay/ark/`), a trailing YYYYMMDD date stamp and the trailing `-test` environment tag. The full wire
- * id is retained in the row's `title` tooltip and the detail dialog. Examples:
+ * `ade/`, `relay/ark/`), a trailing YYYYMMDD or valid YYMMDD date stamp and the trailing `-test` environment tag. The
+ * full wire id is retained in the row's `title` tooltip and the detail dialog. Examples:
  * `relay/model_api/seed-serving-dev-test-20261128` → `seed-serving-dev`; `codex/gpt-6.3-astra` → `gpt-6.3-astra`.
  */
 export function shortModelName(model: string): string {
   const last = model.split("/").pop() ?? model;
   return last
-    .replace(/[-_]?\d{8}(?:-\d+)?$/i, "")
+    .replace(DISPATCH_SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m))
     .replace(/[-_](?:test|testing)$/i, "")
     .trim() || last;
+}
+
+/** Presentation only. Keep the primary key intact for filtering and preserve variant suffixes. */
+export function outcomeModelLabel(key: string): string {
+  return key.replace(/[-_](?:test[-_])?\d{8}(?=[-_])/gi, "")
+    .replace(/^(claude-)?(opus|sonnet|haiku)-(\d+)-(\d+)/i, "$2 $3.$4")
+    .split(/[-_ ]/).map(part => /^gpt$/i.test(part) ? "GPT" : part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
 }
 
 /** Compact short labels for every distinct route in a task, preserving first-seen order. */
@@ -268,7 +288,10 @@ function servedMatchesRequest(requested: string, served: string): boolean {
   const b = bareModel(served);
   if (a === b) return true;
   // The hub folds date suffixes and a served provider may carry a variant suffix.
-  const stem = (s: string) => s.replace(/[-_]?\d{8}(-\d+)?$/, "").replace(/[-_]?(latest|preview|experimental)$/, "");
+  const stem = (s: string) =>
+    s
+      .replace(DISPATCH_SNAPSHOT_DATE, (m, offset: number) => (offset > 0 ? "" : m))
+      .replace(/[-_]?(latest|preview|experimental)$/, "");
   return stem(a) === stem(b);
 }
 

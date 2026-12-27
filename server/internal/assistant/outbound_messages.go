@@ -86,16 +86,16 @@ func (h outboundComposeHost) ActiveTodoContext(ctx context.Context, machine, ses
 	return outboundcomposeadapt.NewTodoContext(t.ID, t.Title, t.Notes, t.Project, h.s.todoRestrictedForOutbound(ctx, machine, t)), true
 }
 func (s *Service) todoRestrictedForOutbound(ctx context.Context, machine string, t Todo) bool {
-	if s.ownerStyleTodoBlocked(ctx, t) || s.todoPolicyBlocked(ctx, machine, t) || s.todoPolicy(ctx, t).strictness() > 0 || (t.Origin != "" && s.selfPolicy(ctx, t.Origin).strictness() > 0) {
+	if s.ownerStyleTodoBlocked(ctx, t) || s.todoPolicyBlocked(ctx, machine, t) || s.todoPolicy(ctx, t).Strictness() > 0 || (t.Origin != "" && s.selfPolicy(ctx, t.Origin).Strictness() > 0) {
 		return true
 	}
 	for _, sp := range t.Spaces {
-		if s.trackPolicy(ctx, sp.Space).strictness() > 0 || (identity.SpaceAt(sp.Space) != "" && s.trackPolicy(ctx, identity.SpaceAt(sp.Space)).strictness() > 0) {
+		if s.trackPolicy(ctx, sp.Space).Strictness() > 0 || (identity.SpaceAt(sp.Space) != "" && s.trackPolicy(ctx, identity.SpaceAt(sp.Space)).Strictness() > 0) {
 			return true
 		}
 	}
 	for _, ag := range t.Agents {
-		if (ag.Cwd != "" && identity.SpaceAt(ag.Cwd) != "" && s.trackPolicy(ctx, identity.SpaceAt(ag.Cwd)).strictness() > 0) || (ag.SessionID != "" && s.selfPolicy(ctx, ag.SessionID).strictness() > 0) || (ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID)) {
+		if (ag.Cwd != "" && identity.SpaceAt(ag.Cwd) != "" && s.trackPolicy(ctx, identity.SpaceAt(ag.Cwd)).Strictness() > 0) || (ag.SessionID != "" && s.selfPolicy(ctx, ag.SessionID).Strictness() > 0) || (ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID)) {
 			return true
 		}
 	}
@@ -123,10 +123,10 @@ func (s *Service) outboundSessionRestricted(ctx context.Context, machine, sessio
 	if session == "" {
 		return false
 	}
-	if s.meetingHooks().JustMeNow(machine, session) || s.selfPolicy(ctx, session).strictness() > 0 || s.outboundSendBlocked(ctx, machine, session) {
+	if s.meetingHooks().JustMeNow(machine, session) || s.selfPolicy(ctx, session).Strictness() > 0 || s.outboundSendBlocked(ctx, machine, session) {
 		return true
 	}
-	if c, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(c)).strictness() > 0 {
+	if c, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(c)).Strictness() > 0 {
 		return true
 	}
 	t, open := s.openTodoOfAgent(machine, session)
@@ -483,7 +483,7 @@ func (s *Service) verifyOutboundReplyTarget(ctx context.Context, channel, identi
 }
 
 func (s *Service) outboundSendBlocked(ctx context.Context, machine, session string) bool {
-	if s.selfPolicy(ctx, session).ConfirmOutbound || s.meetingHooks().JustMeNow(machine, session) {
+	if s.selfPolicy(ctx, session).ConfirmsOutbound() || s.meetingHooks().JustMeNow(machine, session) {
 		return true
 	}
 	if t, open := s.openTodoOfAgent(machine, session); open && s.todoPolicyBlocked(ctx, machine, t) {
@@ -603,9 +603,9 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		if s.knowledge != nil {
 			eng, _ = s.knowledge.Get(ctx)
 		}
-		restricted := isOutwardReader(ctx) || s.selfPolicy(ctx, session).strictness() > 0 || s.meetingHooks().JustMeNow(machine, session)
+		restricted := isOutwardReader(ctx) || s.selfPolicy(ctx, session).Strictness() > 0 || s.meetingHooks().JustMeNow(machine, session)
 		if !restricted && session != "" {
-			if sess, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(sess)).strictness() > 0 {
+			if sess, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(sess)).Strictness() > 0 {
 				restricted = true
 			}
 		}

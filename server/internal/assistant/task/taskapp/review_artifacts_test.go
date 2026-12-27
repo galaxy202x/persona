@@ -1,6 +1,7 @@
 package taskapp
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -360,10 +361,37 @@ func TestCleanCriterionReportsNormalizationAndErrors(t *testing.T) {
 	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met", Evidence: "ok"}}, nil); err == nil || !strings.Contains(err.Error(), "no done_when") {
 		t.Fatalf("empty done_when err = %v", err)
 	}
-	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 3, State: "met", Evidence: "ok"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "between 1 and 2") {
+	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 3, State: "met", Evidence: "ok"}}, doneWhen); err == nil ||
+		!strings.Contains(err.Error(), "between 1 and 2") || !strings.Contains(err.Error(), "criteria[1]") {
 		t.Fatalf("out-of-range err = %v", err)
 	}
 	if _, err := CleanCriterionReports([]assistantwire.CriterionReport{{Number: 1, State: "met"}}, doneWhen); err == nil || !strings.Contains(err.Error(), "needs evidence") {
 		t.Fatalf("missing evidence err = %v", err)
+	}
+}
+
+// TestCleanCriterionArtifactsPRBindLocator pins the criterion artifact index wrapped around
+// PR binder failures (the binder owns observed-head facts and its "head_oid required" message).
+func TestCleanCriterionArtifactsPRBindLocator(t *testing.T) {
+	linkedTrue := func(wireids.MachineID) bool { return true }
+	headless := errors.New("head_oid required when no PR head has been observed")
+	_, err := CleanCriterionArtifactsWithBase(
+		[]assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/o/r/pull/1"}},
+		"", "", func(*assistantwire.CriterionArtifact) error { return headless }, linkedTrue,
+	)
+	if err == nil || !strings.Contains(err.Error(), "artifacts[0] (pr): head_oid required") {
+		t.Fatalf("expected located PR bind error, got %v", err)
+	}
+
+	// Normal control: the binder fills an observed head and cleaning preserves it.
+	got, err := CleanCriterionArtifactsWithBase(
+		[]assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindPr, URL: "https://github.com/o/r/pull/1"}},
+		"", "", func(a *assistantwire.CriterionArtifact) error {
+			a.HeadOid = "0123456789abcdef0123456789abcdef01234567"
+			return nil
+		}, linkedTrue,
+	)
+	if err != nil || len(got) != 1 || got[0].HeadOid != "0123456789abcdef0123456789abcdef01234567" {
+		t.Fatalf("observed head should be preserved: %+v, %v", got, err)
 	}
 }

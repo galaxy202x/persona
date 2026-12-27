@@ -12,7 +12,6 @@ import { useEscapeClose } from "../../ui/overlay";
 import { inputClass } from "../../views/assistant/parts";
 import {
   PERSONAL_TODO_CHECKLIST_MAX,
-  PERSONAL_TODO_SECTION_MAX,
   buildDueFields,
   checklistProgress,
   clearPersonalTodoSomeday,
@@ -38,6 +37,7 @@ import {
 } from "./api";
 import { handoffRecordLabel, handoffRecordRoute } from "./handoff";
 import { PersonalTodoHandOffBar } from "./PersonalTodoHandOff";
+import { clampSectionName } from "./sections";
 
 type SaveState = "idle" | "saving" | "saved" | "error";
 
@@ -190,10 +190,16 @@ function PersonalTodoDrawerContent({
   const [saveError, setSaveError] = useState("");
   const inFlightRef = useRef(0);
   const writeQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const writeSeqRef = useRef(0);
+  const pendingRefreshCalendarRef = useRef(false);
   const savedTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const mountedRef = useRef(true);
   const latestItemRef = useRef(item);
-  latestItemRef.current = item;
+  const confirmedItemRef = useRef(item);
+  if (inFlightRef.current === 0) {
+    latestItemRef.current = item;
+    confirmedItemRef.current = item;
+  }
 
   const notesInputRef = useRef<HTMLTextAreaElement>(null);
   const sectionInputRef = useRef<HTMLInputElement>(null);
@@ -297,21 +303,32 @@ function PersonalTodoDrawerContent({
     ) => {
       const targetId = latestItemRef.current.id;
       const before = latestItemRef.current;
+      const seq = ++writeSeqRef.current;
+      if (opts?.refreshCalendar) pendingRefreshCalendarRef.current = true;
       if (optimistic) {
         const next = optimistic(before);
         latestItemRef.current = next;
         onItemChange(next, { refreshCalendar: false });
       }
       if (mountedRef.current) markSaving();
+      else inFlightRef.current += 1;
       writeQueueRef.current = writeQueueRef.current.then(async () => {
         try {
           const saved = await editPersonalTodo(targetId, patch, manager);
-          latestItemRef.current = saved;
-          onItemChange(saved, opts);
-          if (mountedRef.current) markSaved();
+          confirmedItemRef.current = saved;
+          if (seq === writeSeqRef.current) {
+            latestItemRef.current = saved;
+            const refreshCalendar = pendingRefreshCalendarRef.current;
+            pendingRefreshCalendarRef.current = false;
+            onItemChange(saved, refreshCalendar ? { refreshCalendar: true } : opts);
+          }
+          markSaved();
         } catch (err) {
-          latestItemRef.current = before;
-          onItemChange(before, { refreshCalendar: false });
+          if (seq === writeSeqRef.current) {
+            pendingRefreshCalendarRef.current = false;
+            latestItemRef.current = confirmedItemRef.current;
+            onItemChange(confirmedItemRef.current, { refreshCalendar: false });
+          }
           markError(err);
         }
       });
@@ -349,7 +366,7 @@ function PersonalTodoDrawerContent({
     setSectionEditing(false);
     const cur = latestItemRef.current;
     if (cur.schedule_only) return;
-    const trimmed = rawValue.trim().slice(0, PERSONAL_TODO_SECTION_MAX);
+    const trimmed = clampSectionName(rawValue);
     const prev = cur.section ?? "";
     setSectionDraft(trimmed);
     if (trimmed === prev) return;
@@ -357,26 +374,36 @@ function PersonalTodoDrawerContent({
   };
 
   const commitPriority = (next: PersonalTodoPriority) => {
-    const curPriority = (item.priority as PersonalTodoPriority) || "";
+    const cur = latestItemRef.current;
+    if (cur.schedule_only) return;
+    const curPriority = (cur.priority as PersonalTodoPriority) || "";
     if (next === curPriority) return;
-    commitPatch({ priority: next }, (cur) => ({ ...cur, priority: next || undefined }));
+    commitPatch({ priority: next }, (existing) => ({ ...existing, priority: next || undefined }));
   };
 
   const handleToggleSomeday = () => {
     const targetId = latestItemRef.current.id;
     const currentlySomeday = isItemSomeday(latestItemRef.current, now);
+    const seq = ++writeSeqRef.current;
+    pendingRefreshCalendarRef.current = true;
     markSaving();
     writeQueueRef.current = writeQueueRef.current.then(async () => {
       try {
         const saved = currentlySomeday
           ? await clearPersonalTodoSomeday(targetId, manager)
           : await markPersonalTodoSomeday(targetId, undefined, manager);
-        if (!mountedRef.current) return;
-        latestItemRef.current = saved;
-        onItemChange(saved, { refreshCalendar: true });
+        confirmedItemRef.current = saved;
+        if (seq === writeSeqRef.current) {
+          latestItemRef.current = saved;
+          pendingRefreshCalendarRef.current = false;
+          onItemChange(saved, { refreshCalendar: true });
+        }
         markSaved();
-        toast(currentlySomeday ? t("personal-todos.someday_cleared_toast") : t("personal-todos.someday_toast"));
+        if (mountedRef.current) {
+          toast(currentlySomeday ? t("personal-todos.someday_cleared_toast") : t("personal-todos.someday_toast"));
+        }
       } catch (err) {
+        if (seq === writeSeqRef.current) pendingRefreshCalendarRef.current = false;
         markError(err);
       }
     });
@@ -509,16 +536,18 @@ function PersonalTodoDrawerContent({
   const progress = checklistProgress(steps);
 
   const commitChecklist = (nextSteps: PersonalTodoStep[]) => {
-    if (item.schedule_only) return;
+    if (latestItemRef.current.schedule_only) return;
     commitPatch({ checklist: nextSteps }, (cur) => ({ ...cur, checklist: nextSteps }));
   };
 
   const handleAddStep = () => {
-    if (item.schedule_only) return;
+    const cur = latestItemRef.current;
+    if (cur.schedule_only) return;
+    const curSteps = cur.checklist ?? [];
     const trimmed = newStepTitle.trim();
-    if (!trimmed || steps.length >= PERSONAL_TODO_CHECKLIST_MAX) return;
+    if (!trimmed || curSteps.length >= PERSONAL_TODO_CHECKLIST_MAX) return;
     const nextSteps: PersonalTodoStep[] = [
-      ...steps,
+      ...curSteps,
       { id: createChecklistStepId(), title: trimmed, done: false },
     ];
     setNewStepTitle("");
@@ -527,14 +556,18 @@ function PersonalTodoDrawerContent({
   };
 
   const handleToggleStep = (stepId: string) => {
-    if (item.schedule_only) return;
-    const nextSteps = steps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
+    const cur = latestItemRef.current;
+    if (cur.schedule_only) return;
+    const curSteps = cur.checklist ?? [];
+    const nextSteps = curSteps.map((s) => (s.id === stepId ? { ...s, done: !s.done } : s));
     commitChecklist(nextSteps);
   };
 
   const handleDeleteStep = (stepId: string) => {
-    if (item.schedule_only) return;
-    const nextSteps = steps.filter((s) => s.id !== stepId);
+    const cur = latestItemRef.current;
+    if (cur.schedule_only) return;
+    const curSteps = cur.checklist ?? [];
+    const nextSteps = curSteps.filter((s) => s.id !== stepId);
     if (editingStepId === stepId) setEditingStepId(null);
     commitChecklist(nextSteps);
   };
@@ -759,7 +792,6 @@ function PersonalTodoDrawerContent({
                       <input
                         ref={sectionInputRef}
                         type="text"
-                        maxLength={PERSONAL_TODO_SECTION_MAX}
                         value={sectionDraft}
                         placeholder={t("personal-todos.section_placeholder")}
                         aria-label={t("personal-todos.section_label")}

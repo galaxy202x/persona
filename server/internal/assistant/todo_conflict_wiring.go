@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/conflict"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // planWriteScope is the scope explicitly declared on task_plan and retained on the saved plan.
@@ -239,7 +239,7 @@ func (s *Service) recheckWriteConflict(ctx context.Context, g superviseSignal) (
 
 func plannedTaskRepoKey(t PlanTask) string {
 	if strings.TrimSpace(t.Repo) != "" {
-		if key := normalizeConflictRepoPathKey(t.Machine, t.Repo); key != "" {
+		if key := taskapp.RepoPathKey(t.Machine, t.Repo); key != "" {
 			return key
 		}
 	}
@@ -248,30 +248,14 @@ func plannedTaskRepoKey(t PlanTask) string {
 		if strings.TrimSpace(machine) == "" {
 			machine = t.Machine
 		}
-		if key := normalizeConflictRepoPathKey(machine, t.WorkspaceResolved.Path); key != "" {
+		if key := taskapp.RepoPathKey(machine, t.WorkspaceResolved.Path); key != "" {
 			return key
 		}
 	}
 	if dir := strings.TrimSpace(taskRunDir(t)); dir != "" {
-		if key := normalizeConflictRepoPathKey(t.Machine, dir); key != "" {
+		if key := taskapp.RepoPathKey(t.Machine, dir); key != "" {
 			return key
 		}
 	}
 	return ""
-}
-
-func normalizeConflictRepoPathKey(machine, dir string) string {
-	dir = strings.TrimSpace(dir)
-	if dir == "" {
-		return ""
-	}
-	cleaned := proto.NodeClean(dir)
-	if cleaned == "" || cleaned == "." {
-		return ""
-	}
-	machine = strings.ToLower(strings.TrimSpace(machine))
-	if machine == "" {
-		return cleaned
-	}
-	return machine + ":" + cleaned
 }

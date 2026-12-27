@@ -1,8 +1,11 @@
 package assistantrecovery
 
 import (
+	"context"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // These boundary tests pin the timing comparisons to the injected clock. They never sleep: the old implementation
@@ -158,4 +161,85 @@ func TestDecideReturnBranches(t *testing.T) {
 	if d.ColdSwitch() || d.Restore() || d.Expire() || d.Rewind() {
 		t.Fatalf("execution on To must not rewrite again: %+v", d)
 	}
+}
+
+func TestBackwardClockAndNilGuards(t *testing.T) {
+	base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	from := NewChoice("configured", "high", true, "fp")
+	h := NewHold("launcher", from, base, base.Add(HoldDuration))
+
+	// Backward clock jump before h.At() must age/expire/delete the hold instead of pinning the fallback.
+	d := ClassifyHold(h, "launcher", from, base.Add(-time.Second))
+	if !d.Aged() || !d.DeleteHold() || !d.NaturalExpiry() || d.UseFallback() {
+		t.Fatalf("backward clock ClassifyHold = %+v, want aged+delete+expiry", d)
+	}
+	if !NaturalExpiry("configured", "configured", "configured", false, base, base.Add(-time.Second), RefusalSticky) {
+		t.Fatal("backward clock NaturalExpiry = false, want true")
+	}
+
+	// Zero-value Registry must support Set, nil match/fn, and nil receiver without panicking.
+	var zero Registry[int]
+	zero.Set("a", 7)
+	if got, ok := zero.Get("a"); !ok || got != 7 {
+		t.Fatalf("zero Registry.Get = (%d, %v), want (7, true)", got, ok)
+	}
+	if zero.DeleteIf("a", nil, nil) {
+		t.Fatal("DeleteIf(nil match) returned true")
+	}
+	zero.Range(nil)
+
+	var nilReg *Registry[int]
+	nilReg.Set("a", 1)
+	if got := nilReg.Lookup("a"); got != 0 {
+		t.Fatalf("nil Registry.Lookup = %d, want 0", got)
+	}
+	if _, ok := nilReg.Get("a"); ok {
+		t.Fatal("nil Registry.Get returned true")
+	}
+	nilReg.Delete("a")
+	if _, ok := nilReg.Pop("a"); ok {
+		t.Fatal("nil Registry.Pop returned true")
+	}
+	if nilReg.DeleteIf("a", func(int) bool { return true }, nil) {
+		t.Fatal("nil Registry.DeleteIf returned true")
+	}
+	if nilReg.Len() != 0 {
+		t.Fatalf("nil Registry.Len = %d, want 0", nilReg.Len())
+	}
+	nilReg.Range(func(string, int) bool { return true })
+	if m := nilReg.Clone(); len(m) != 0 {
+		t.Fatalf("nil Registry.Clone = %v, want empty", m)
+	}
+
+	// Nil retry budgets and nil PersistedModelAvailable callbacks must not panic.
+	if SameModelRetry(nil, "m1") {
+		t.Fatal("SameModelRetry(nil) returned true")
+	}
+	SpendRetry(nil, "m1")
+	if ToolSearchRetry(nil) {
+		t.Fatal("ToolSearchRetry(nil) returned true")
+	}
+	if PersistedModelAvailable(context.Background(), "claude", "claude-sonnet-4-6", true, nil, nil, nil, nil) {
+		t.Fatal("PersistedModelAvailable(requireKnown=true, all nil) returned true")
+	}
+	if !PersistedModelAvailable(context.Background(), "claude", "claude-sonnet-4-6", false, nil, nil, nil, nil) {
+		t.Fatal("PersistedModelAvailable(requireKnown=false, all nil) returned false")
+	}
+}
+
+func TestRapidClassifyHoldWindowAndBackwardClock(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		base := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+		from := NewChoice("configured", "high", true, "fp")
+		h := NewHold("launcher", from, base, base.Add(HoldDuration))
+		deltaSec := rapid.IntRange(-7200, int(RefusalSticky/time.Second)+3600).Draw(rt, "deltaSec")
+		now := base.Add(time.Duration(deltaSec) * time.Second)
+
+		d := ClassifyHold(h, "launcher", from, now)
+		wantAged := deltaSec < 0 || time.Duration(deltaSec)*time.Second >= RefusalSticky
+		wantLive := deltaSec >= 0 && time.Duration(deltaSec)*time.Second < HoldDuration
+		if d.Aged() != wantAged || d.UseFallback() != wantLive {
+			rt.Fatalf("ClassifyHold(delta=%ds) = (aged=%v, use=%v), want (%v, %v)", deltaSec, d.Aged(), d.UseFallback(), wantAged, wantLive)
+		}
+	})
 }

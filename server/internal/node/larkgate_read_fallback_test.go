@@ -61,7 +61,7 @@ func TestLarkReadFallbackDefaultMode(t *testing.T) {
 		n.noteModes(testThread, "default", "")
 		fh.answer = func(proto.Interaction) proto.Resolution { no := false; return proto.Resolution{Allow: &no} }
 		raw, _ := json.Marshal(map[string]string{"command": command})
-		out, err := n.larkGate(context.Background(), hookInput{SessionID: testThread, Cwd: cwd, ToolInput: raw}, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
+		out, err := preToolOutput(n.larkGate(context.Background(), hookInput{SessionID: testThread, Cwd: cwd, ToolInput: raw}, command, proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)}))
 		if err != nil {
 			t.Fatal(err)
 		}

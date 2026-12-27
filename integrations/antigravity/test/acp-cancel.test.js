@@ -377,7 +377,7 @@ test('queue edits preserve photos and send-now cancels just the active prompt', 
 })
 
 for (const failPreparation of [false, true]) {
-  test(`send-now skips a preparing turn and ${failPreparation ? 'reports a successor preparation error' : 'starts the queued prompt'}`, async (t) => {
+  test(`send-now goes ahead of a preparing turn and ${failPreparation ? 'reports a successor preparation error' : 'starts the queued prompt, then the one it cut'}`, async (t) => {
     const { n, record, start } = await agyRuntime(t)
     const session_id = await start()
     const gate = Promise.withResolvers()
@@ -401,16 +401,39 @@ for (const failPreparation of [false, true]) {
     }
 
     const row = () => n.last('runtime.sessions')?.sessions.find((session) => session.session_id === session_id)
+    const prompts = () => received(record).filter((call) => call.method === 'session/prompt').map((call) => call.params.prompt[0].text)
     if (failPreparation) {
       await until('successor preparation error published', () => row()?.turn_error === 'Queued turn could not load its session', SLOW)
+      assert.deepEqual(row().queued, ['reply', 'hold'])
     } else {
-      await until('queued prompt completes', () => row()?.last_text === 'Finished.', SLOW)
+      await until('the prompt that was cut before it was written follows', () => prompts().length === 2, SLOW)
     }
-    assert.equal(loads, 2)
-    const prompts = received(record).filter((call) => call.method === 'session/prompt')
-    assert.deepEqual(prompts.map((call) => call.params.prompt), failPreparation ? [] : [[{ type: 'text', text: 'reply' }]])
+    assert.equal(loads, failPreparation ? 2 : 3)
+    assert.deepEqual(prompts(), failPreparation ? [] : ['reply', 'hold'])
   })
 }
+
+test('requests that wait after a cut go out in their order', async () => {
+  const client = new AgyAcpClient({ agyBin: '/usr/bin/false', log() {} })
+  const sent = new Map()
+  client.notify = () => {}
+  client.call = async (_, { sessionId, prompt }) => { sent.set(sessionId, (sent.get(sessionId) ?? '') + prompt) }
+  await Promise.all(Array.from({ length: 300 }, async (_, i) => {
+    const id = `s${i}`, waits = [], later = ms => new Promise(resolve => setTimeout(resolve, ms)), at = performance.now()
+    client.cancel(id)
+    if (i % 3 === 0) setTimeout(() => client.cancel(id), i % 50)
+    for (const text of ['A', 'B', 'C', 'D']) {
+      waits.push(client.prompt(id, text))
+      await later((i * 7) % 45)
+    }
+    await Promise.all(waits)
+    assert.equal(sent.get(id), 'ABCD')
+    assert.ok(performance.now() - at >= 95)
+  }))
+  const at = performance.now()
+  await client.prompt('never cut', 'A')
+  assert.ok(performance.now() - at < 50)
+})
 
 test('start with empty image entries opens an idle session without prompting', async (t) => {
   const { n, record, idle } = await agyRuntime(t)

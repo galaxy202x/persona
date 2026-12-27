@@ -43,7 +43,7 @@ func TestOrcaLiveReadOnly(t *testing.T) {
 	t.Logf("Orca %s, runtime protocol %d (client floor %d)", st.AppVersion, st.RuntimeProtocolVersion,
 		st.MinCompatibleRuntimeClientVersion)
 	h := newOrcaHost(c)
-	n := &Node{home: home, paths: map[string]string{}, agents: map[string]host.Agent{}, panes: map[string]string{},
+	n := &Node{home: home, paths: map[string]string{}, agents: map[string]host.Agent{},
 		panePIDs: map[string]panePID{}, state: newState(), cdirs: newClaudeDirs()}
 	n.hosts = host.NewRegistry(h)
 	start := time.Now()

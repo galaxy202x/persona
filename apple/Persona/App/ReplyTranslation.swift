@@ -81,6 +81,32 @@ nonisolated struct ReplyTranslationClient: Sendable {
     var poll: @Sendable (_ id: String, _ after: Int) async throws -> ReplyTranslationAnswer
     var cancel: @Sendable (_ id: String) async -> Void
     var sleep: @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    /// The hub refused because the owner switched translation off.
+    var refusedOff: @Sendable @MainActor () -> Void = {}
+}
+
+/// Which groups' owners switched translation off (`disabled` on the model purpose `translate`, docs/assistant/model-config.md
+/// "Switching off"): their replies offer no Translate; one already on a reply can still be put away. On until told.
+@MainActor @Observable
+final class TranslationSwitch {
+    static let shared = TranslationSwitch()
+    nonisolated static let refusal = "model_switched_off"
+
+    private var off: Set<String> = []
+
+    func isOff(_ group: String) -> Bool { off.contains(group) }
+
+    func note(_ group: String, off isOff: Bool) {
+        guard off.contains(group) != isOff else { return }
+        if isOff { off.insert(group) } else { off.remove(group) }
+    }
+
+    /// Reads it from the group's hub, on connect and on coming back to the app. No answer leaves it as it was: a press
+    /// on Translate then says why it is refused.
+    func read(_ api: APIClient) async {
+        guard let purpose = try? await api.modelPurpose("translate").purpose else { return }
+        note(api.group, off: purpose.disabled == true)
+    }
 }
 
 extension ReplyTranslationClient {
@@ -88,7 +114,8 @@ extension ReplyTranslationClient {
     static func hub(_ api: APIClient) -> Self {
         .init(start: { try await api.translateReply($0, to: $1) },
               poll: { try await api.pollReplyTranslation($0, after: $1) },
-              cancel: { try? await api.cancelReplyTranslation($0) })
+              cancel: { try? await api.cancelReplyTranslation($0) },
+              refusedOff: { TranslationSwitch.shared.note(api.group, off: true) })
     }
 }
 
@@ -598,6 +625,7 @@ final class ReplyTranslationEntry {
     private func failed(_ current: Run, _ ev: ReplyTranslationEvent) async {
         if ev.code == "cancelled" { return }
         dropPartial()
+        if ev.code == TranslationSwitch.refusal { client.refusedOff() }
         if ev.code == "model_busy", let wait = ev.retryAfter, wait <= Self.busyRetryMost, !busyRetried {
             busyRetried = true
             notice = ev.error

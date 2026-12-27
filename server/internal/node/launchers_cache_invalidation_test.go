@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -310,7 +311,8 @@ func TestLaunchersListAnswersAnExpiredListWhileItIsReadAgain(t *testing.T) {
 	next <- struct{}{}
 	list("read-5", nil) // the same list, read again for the rc edit
 	missed(2)
-	// A failed read past its retry is answered at once and read again in the background; a refresh joins that read.
+	// A failed read past its retry is answered at once and read again in the background; a forced refresh arriving
+	// after that retry already started waits for it and runs a fresh scan of its own.
 	expire(launcherRetry+time.Second, true)
 	list("read-5", nil)
 	waitFor(t, "the background retry", func() bool { return scans.Load() == 8 })
@@ -321,19 +323,99 @@ func TestLaunchersListAnswersAnExpiredListWhileItIsReadAgain(t *testing.T) {
 	}()
 	<-joined
 	next <- struct{}{}
+	next <- struct{}{}
 	if ls := <-refreshed; len(ls) != 1 || ls[0].Name != "read-5" {
-		t.Fatalf("a refresh joining the background retry = %+v, want read-5", ls)
+		t.Fatalf("a refresh after the background retry started = %+v, want read-5", ls)
 	}
-	idle(8)
+	idle(9)
 	missed(3)
 	expire(launcherListTTL+time.Minute, false)
 	list("read-5", map[string]any{"cache_only": true})
 	launcherCache.Lock()
 	fetching := launcherCache.fetching
 	launcherCache.Unlock()
-	if got, changed := scans.Load(), changes(); got != 8 || changed != 1 || fetching {
-		t.Fatalf("%d scans (one in flight: %t) and %d launchers.changed, want 8, none and 1: one changed background read (the "+
+	if got, changed := scans.Load(), changes(); got != 9 || changed != 1 || fetching {
+		t.Fatalf("%d scans (one in flight: %t) and %d launchers.changed, want 9, none and 1: one changed background read (the "+
 			"only change notified), a refresh, an invalidation, two rc edits, an unchanged background read, an rc edit of an "+
-			"unchanged list, a background retry a refresh shared, and no read for cache_only", got, fetching, changed)
+			"unchanged list, a background retry followed by a fresh forced refresh scan, and no read for cache_only", got, fetching, changed)
+	}
+}
+
+func TestForcedRefreshDoesNotReusePreExistingInFlightScan(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
+	launcherCache.Lock()
+	launcherCache.at, launcherCache.list = time.Now().Add(-launcherListTTL-time.Minute), []proto.Launcher{{Name: "initial"}}
+	launcherCache.Unlock()
+	scan1Started, releaseScan1 := make(chan struct{}), make(chan struct{})
+	unlockScan1 := sync.OnceFunc(func() { close(releaseScan1) })
+	t.Cleanup(unlockScan1)
+	var installed atomic.Bool
+	var scans atomic.Int32
+	scanLaunchersFunc = func(context.Context) ([]byte, error) {
+		if scans.Add(1) == 1 {
+			close(scan1Started)
+			<-releaseScan1
+			return fakeLauncherScanOutput("claude"), nil
+		}
+		if installed.Load() {
+			return fakeLauncherScanOutput("claude", "codex"), nil
+		}
+		return fakeLauncherScanOutput("claude"), nil
+	}
+	n := &Node{home: t.TempDir()}
+	type answer struct {
+		list []proto.Launcher
+		err  error
+	}
+	call := func(ctx context.Context, forced bool, onJoin func()) chan answer {
+		done := make(chan answer, 1)
+		go func() {
+			if onJoin != nil {
+				ctx = context.WithValue(ctx, launcherFetchObserverKey{}, onJoin)
+			}
+			ls, err := n.launchers(ctx, forced)
+			done <- answer{ls, err}
+		}()
+		return done
+	}
+	bgDone := call(context.Background(), false, nil)
+	<-scan1Started
+	// Install codex after scan #1 has begun: ordinary reads share scan #1, concurrent forced refreshes
+	// coalesce into one new scan #2, and a canceled forced refresh returns without triggering a rescan.
+	installed.Store(true)
+	ordinaryJoined := make(chan struct{})
+	ordinaryDone := call(context.Background(), false, func() { close(ordinaryJoined) })
+	<-ordinaryJoined
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	canceledJoined := make(chan struct{})
+	canceledDone := call(cancelCtx, true, func() { close(canceledJoined) })
+	<-canceledJoined
+	cancel()
+	if got := <-canceledDone; !errors.Is(got.err, context.Canceled) {
+		t.Fatalf("canceled forced refresh = %v, %v; want context.Canceled", got.list, got.err)
+	}
+	forcedJoined := make(chan struct{}, 2)
+	forcedDones := []chan answer{
+		call(context.Background(), true, func() { forcedJoined <- struct{}{} }),
+		call(context.Background(), true, func() { forcedJoined <- struct{}{} }),
+	}
+	<-forcedJoined
+	<-forcedJoined
+	unlockScan1()
+	hasCodex := func(ls []proto.Launcher) bool {
+		return slices.ContainsFunc(ls, func(l proto.Launcher) bool { return l.Name == "codex" })
+	}
+	for name, ch := range map[string]chan answer{"background": bgDone, "ordinary": ordinaryDone} {
+		if got := <-ch; got.err != nil || hasCodex(got.list) {
+			t.Fatalf("%s scan = %v, %v; want pre-install list", name, got.list, got.err)
+		}
+	}
+	for i, ch := range forcedDones {
+		if got := <-ch; got.err != nil || !hasCodex(got.list) {
+			t.Fatalf("forced refresh %d returned stale pre-install list: %v, err=%v", i, got.list, got.err)
+		}
+	}
+	if got := scans.Load(); got != 2 {
+		t.Fatalf("scan count = %d, want 2 (pre-existing scan + single coalesced rescan)", got)
 	}
 }

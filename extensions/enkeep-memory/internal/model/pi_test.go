@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,5 +59,23 @@ func TestRateLimited(t *testing.T) {
 		if got := rateLimited(out); got != want {
 			t.Errorf("rateLimited(%q) = %v, want %v", out, got, want)
 		}
+	}
+}
+
+func TestPiRateLimitReturnsTypedError(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "pi")
+	body := "#!/bin/sh\necho '429 {\"error\":{\"code\":\"rate_limit_error\",\"message\":\"capacity exhausted\"}}' >&2\nexit 1\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := Pi{Command: script, Models: map[Tier]string{Small: "m-small"}}
+	_, err := p.Complete(context.Background(), Request{Step: "daily", Tier: Small, System: "SYS", User: "INPUT"})
+	var rle *RateLimitError
+	if !errors.As(err, &rle) || !errors.Is(err, ErrRateLimited) || !errors.Is(err, ErrUnavailable) || rle.StatusCode != 429 {
+		t.Fatalf("pi 429 error = %v, want *RateLimitError(429) unwrapping ErrRateLimited+ErrUnavailable", err)
+	}
+	if _, ok := SplitCauseOf(err); ok {
+		t.Fatalf("pi 429 error must not trigger SplitCauseOf: %v", err)
 	}
 }

@@ -43,11 +43,12 @@ var launcherCache struct {
 	rcAt        time.Time // the read rc belongs to: compared only while at is still that read's
 	rcChecked   time.Time // when rc was last compared with the files
 	list        []proto.Launcher
-	generation  uint64             // incremented whenever a discovery publishes a new list
-	lookups     uint64             // incremented by a changed list, a re-read of a wrong one and a refresh: agentExecutable's misses stand while it does
-	invalidated uint64             // incremented when local PATH/config changes invalidate cached discovery
-	fetch       singleflight.Group // concurrent asks share the login shell's result, including failure
-	fetching    bool               // a background refresh (cachedLaunchers) is running
+	generation  uint64                      // incremented whenever a discovery publishes a new list
+	refreshGate nodekit.LauncherRefreshGate // orders scan starts so refresh:true never reuses a pre-existing scan
+	lookups     uint64                      // incremented by a changed list, a re-read of a wrong one and a refresh: agentExecutable's misses stand while it does
+	invalidated uint64                      // incremented when local PATH/config changes invalidate cached discovery
+	fetch       singleflight.Group          // concurrent asks share the login shell's result, including failure
+	fetching    bool                        // a background refresh (cachedLaunchers) is running
 	// codex: how each Codex launcher runs (codex_start.go), its words as the shell would run them.
 	codex map[string][]string
 	// codexAliases distinguishes configured aliases from the plain PATH/bundled launchers, even when their argv matches.
@@ -128,7 +129,7 @@ elif [ -n "$BASH_VERSION" ]; then
   alias -p
 fi
 printf '\035'
-PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$HOME/.harmonybrew/bin:$HOME/.harmonybrew/sbin"
 if [ -n "$ZSH_VERSION" ]; then whence -p codex 2>/dev/null; elif [ -n "$BASH_VERSION" ]; then builtin type -P codex 2>/dev/null; else command -v codex 2>/dev/null; fi
 printf '\035'
 if [ -n "$ZSH_VERSION" ]; then whence -p traex 2>/dev/null; else command -v traex 2>/dev/null; fi
@@ -174,8 +175,8 @@ type launcherFetchObserverKey struct{}
 // launchers lists the launchers of this machine's login shell: the `_claude_launchers` helper's (claude wrapper
 // functions), then every alias that runs claude (`alias dmcc="ANTHROPIC_BASE_URL=… claude …"`), by name. A name
 // the helper lists is not repeated. With no configured launcher, plain claude is listed when installed.
-// A forced refresh requires a discovery newer than the one visible when the request arrived, and reports
-// a failed scan even when an older list exists.
+// A forced refresh requires a discovery started after the request arrived, and reports a failed scan even when
+// an older list exists.
 func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
 	list, err := n.shellLaunchers(ctx, refresh...)
 	return n.withAgyProfileLaunchers(list), err
@@ -184,7 +185,7 @@ func (n *Node) launchers(ctx context.Context, refresh ...bool) ([]proto.Launcher
 func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Launcher, error) {
 	forced := len(refresh) > 0 && refresh[0]
 	launcherCache.Lock()
-	observed := launcherCache.generation
+	ticket := launcherCache.refreshGate.Observe(launcherCache.generation)
 	cached := launcherCache.list
 	fresh := launcherListFreshLocked(time.Now())
 	launcherCache.Unlock()
@@ -195,6 +196,7 @@ func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Lau
 	type discovery struct {
 		list        []proto.Launcher
 		generation  uint64
+		scanSeq     uint64
 		invalidated uint64
 		published   bool
 	}
@@ -202,16 +204,25 @@ func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Lau
 		// A scan may have completed between the initial cache read and entry into the group.
 		launcherCache.Lock()
 		inv := launcherCache.invalidated
-		current := discovery{list: launcherCache.list, generation: launcherCache.generation, invalidated: inv, published: true}
+		current := discovery{
+			list:        launcherCache.list,
+			generation:  launcherCache.generation,
+			scanSeq:     launcherCache.refreshGate.PublishedScan(),
+			invalidated: inv,
+			published:   true,
+		}
 		fresh := launcherListFreshLocked(time.Now())
 		wrong := launcherCache.at.IsZero() // invalidated or made wrong by an rc edit: the login shell may now find more
-		launcherCache.Unlock()
-		if current.list != nil && fresh && (current.generation != observed || !forced) {
+		if current.list != nil && fresh && launcherCache.refreshGate.Accepts(ticket, forced, current.generation, current.scanSeq) {
+			launcherCache.Unlock()
 			return current, nil
 		}
 		if err := ctx.Err(); err != nil {
+			launcherCache.Unlock()
 			return nil, err
 		}
+		scanSeq := launcherCache.refreshGate.BeginScan()
+		launcherCache.Unlock()
 		// Only a scan that has started outlives its caller. It can still populate the cache for a later ask.
 		scanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 		defer cancel()
@@ -249,8 +260,9 @@ func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Lau
 			launcherCache.agyEnvs = agyEnvs
 			launcherCache.agyBin = discoveredAgyBin(string(out))
 			launcherCache.generation++
+			launcherCache.refreshGate.MarkPublished(scanSeq)
 		}
-		current = discovery{list: list, generation: launcherCache.generation, invalidated: inv, published: published}
+		current = discovery{list: list, generation: launcherCache.generation, scanSeq: scanSeq, invalidated: inv, published: published}
 		launcherCache.Unlock()
 		if published && len(evictProbe) > 0 {
 			probeCache.Lock()
@@ -262,42 +274,26 @@ func (n *Node) shellLaunchers(ctx context.Context, refresh ...bool) ([]proto.Lau
 		return current, nil
 	}
 	entered, _ := ctx.Value(launcherFetchObserverKey{}).(func())
-	for {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		result := launcherCache.fetch.DoChan("shell", read)
-		if entered != nil {
-			entered()
-			entered = nil
-		}
-		shared := <-result
-		if err := shared.Err; err != nil {
-			if canceled := ctx.Err(); canceled != nil {
-				return nil, canceled
-			}
-			if err == context.Canceled || err == context.DeadlineExceeded {
-				// The group's leader was canceled before starting a scan. A live caller can still start one.
-				continue
-			}
+	return nodekit.WaitSingleflightRefresh(ctx, &launcherCache.fetch, "shell", entered, read,
+		func(err error) ([]proto.Launcher, error, bool) {
 			if forced {
-				return nil, err
+				return nil, err, false
 			}
-			return lastLaunchers(err)
-		}
-		got := shared.Val.(discovery)
-		// An invalidation that raced with the shared scan makes pre-invalidation output stale, and an ordinary cache hit
-		// shared through the group cannot satisfy a forced request for newer data: both read again.
-		launcherCache.Lock()
-		accept := got.published && got.invalidated == launcherCache.invalidated && (!forced || got.generation != observed)
-		if accept && forced { // a refresh looks again for what the login shell missed, also through another's read
-			launcherCache.lookups++
-		}
-		launcherCache.Unlock()
-		if accept {
-			return got.list, nil
-		}
-	}
+			list, outErr := lastLaunchers(err)
+			return list, outErr, false
+		},
+		func(v any) ([]proto.Launcher, bool) {
+			got := v.(discovery)
+			launcherCache.Lock()
+			accept := got.published && got.invalidated == launcherCache.invalidated &&
+				launcherCache.refreshGate.Accepts(ticket, forced, got.generation, got.scanSeq)
+			if accept && forced { // a refresh looks again for what the login shell missed, also through another's read
+				launcherCache.lookups++
+			}
+			launcherCache.Unlock()
+			return got.list, accept
+		},
+	)
 }
 
 var scanLaunchersFunc = func(ctx context.Context) ([]byte, error) {
@@ -326,8 +322,7 @@ func launcherShellOutput(ctx context.Context, script string, env ...string) ([]b
 	cmd := loginShell(ctx, script)
 	cmd.Env = append(cmd.Environ(), env...)
 	// A shell's children can hold stdout open after it dies. Bound the group and the pipe wait (#10952).
-	killGroupOnCancel(cmd)
-	return cmd.Output()
+	return oneShot(cmd).Output()
 }
 
 // lastLaunchers answers a failed read of the login shell (launchers): the last list, kept for launcherRetry so the

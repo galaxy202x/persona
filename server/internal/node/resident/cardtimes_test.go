@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
 
 // When the hub answers a waiting card but the reply cannot be written to the runtime (its connection broke before it
@@ -701,4 +703,189 @@ func TestCardTimesDamagedCancelsFileAndExpiry(t *testing.T) {
 	if err != nil || json.Unmarshal(raw, &kept) != nil || len(kept) != 0 {
 		t.Fatalf("after expiry compaction, runtime-card-cancels.json = %q (%v), want empty map", raw, err)
 	}
+}
+
+// A request can need two cards (hooks.SecondCard). When the second waits and a retry through the next node settles
+// without asking for it again, that card is withdrawn, under the id the hub has for it, and no other is.
+func TestCardTimesWithdrawsTheSecondCard(t *testing.T) {
+	t1 := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	first := proto.Interaction{ID: "ix-two", SessionID: "s1", Kind: proto.IxPermission, ToolName: "Bash",
+		ToolInput: json.RawMessage(`{"command":"make"}`), Resumable: true, ExpiresAt: time.Now().Add(time.Hour)}
+	secondID := hooks.SecondCard(first).ID
+	for _, tc := range []struct {
+		name string
+		asks []string // the cards the runtime's retry asks the hub for
+		want []string
+	}{
+		{"settled with no card", nil, []string{secondID}},
+		{"only the first asked again", []string{"ix-two"}, []string{secondID}},
+		{"both asked again", []string{"ix-two", secondID}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			hubEnd, linkEnd := net.Pipe()
+			hub, link := rpc.New("h", hubEnd), rpc.New("l", linkEnd)
+			var mu sync.Mutex
+			var cancels []string
+			hub.OnRequest = func(context.Context, string, json.RawMessage) (any, error) {
+				return proto.Resolution{Allow: proto.Bool(true)}, nil
+			}
+			hub.OnEvent = func(_ string, params json.RawMessage) {
+				var ix proto.Interaction
+				_ = json.Unmarshal(params, &ix)
+				mu.Lock()
+				defer mu.Unlock()
+				if ix.ID == secondID && !ix.CreatedAt.Equal(t1) {
+					t.Errorf("the second card was withdrawn as of %s, want %s", ix.CreatedAt, t1)
+				}
+				cancels = append(cancels, ix.ID)
+			}
+			var served sync.WaitGroup
+			served.Go(func() { _ = hub.Serve(context.Background(), hubEnd) })
+			served.Go(func() { _ = link.Serve(context.Background(), linkEnd) })
+			defer func() { _ = hubEnd.Close(); _ = linkEnd.Close(); served.Wait() }()
+
+			request := func(times *CardTimes, at time.Time, cutOff bool, ids ...string) {
+				ix := first
+				ctx, done := times.Ask(context.Background(), link, "example", &ix, at, nil)
+				defer done()
+				if !ix.CreatedAt.Equal(t1) {
+					t.Errorf("asked as of %s, want %s", ix.CreatedAt, t1)
+				}
+				for i, id := range ids {
+					card := ix
+					card.ID = id
+					peer := link
+					if cutOff && i == len(ids)-1 { // it went up, and then its hub went away
+						peer = rpc.New("gone", nil)
+						peer.Close(rpc.ErrClosed)
+					}
+					if _, _, err := (&hooks.Authorizer{}).Authorize(ctx, peer, card, ""); (err != nil) != (peer != link) {
+						t.Errorf("ask %s: %v", id, err)
+					}
+				}
+			}
+			request(NewCardTimes(dir), t1, true, "ix-two", secondID)
+			request(NewCardTimes(dir), t1.Add(time.Second), false, tc.asks...) // through the next node
+			_ = link.Call(context.Background(), "ping", nil, nil)              // every notice sent before it has arrived
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(cancels, tc.want) {
+				t.Fatalf("withdrew %v, want %v", cancels, tc.want)
+			}
+			if kept := NewCardTimes(dir).first.snapshot(); len(kept) != 0 {
+				t.Fatalf("%d times are kept after the request ended", len(kept))
+			}
+		})
+	}
+}
+
+func TestOccurrenceStoreTieEvictionNilClockSortPermsAndBoundedFoundDirs(t *testing.T) {
+	// newOccurrenceStore with nil clock must default to time.Now without panicking.
+	sNilClock := newOccurrenceStore("", time.Hour, nil)
+	sNilClock.remember("k1", time.Now())
+	if _, ok := sNilClock.recall("k1"); !ok {
+		t.Fatal("newOccurrenceStore(nil clock) failed to recall remembered entry")
+	}
+
+	// Nil *occurrenceStore methods must be safe no-ops.
+	var nilStore *occurrenceStore
+	if _, ok := nilStore.recall("k1"); ok {
+		t.Fatal("nil occurrenceStore.recall returned true")
+	}
+	nilStore.remember("k1", time.Now())
+	nilStore.forget("k1")
+	nilStore.forgetAt("k1", time.Now())
+	if snap := nilStore.snapshot(); len(snap) != 0 {
+		t.Fatalf("nil occurrenceStore.snapshot = %v, want empty", snap)
+	}
+
+	// Eviction at occurrenceMax with tied timestamps must deterministically drop the lexicographically smallest key.
+	t0 := time.Unix(1_700_000_000, 0)
+	for iter := 0; iter < 8; iter++ {
+		s := newOccurrenceStore("", time.Hour, func() time.Time { return t0 })
+		for i := 0; i < occurrenceMax; i++ {
+			s.mem[fmt.Sprintf("k-%04d", i)] = t0
+		}
+		s.remember("k-9999", t0)
+		if _, ok := s.mem["k-0000"]; ok {
+			t.Fatalf("iteration %d: occurrenceStore did not deterministically evict k-0000 on tied timestamps", iter)
+		}
+	}
+
+	// sortPermsByCreated must produce identical deterministic order for tied timestamps regardless of input order.
+	p1 := &Perm{id: NewPermID("s1", 10, "a"), createdAt: t0}
+	p2 := &Perm{id: NewPermID("s1", 10, "b"), createdAt: t0}
+	p3 := &Perm{id: NewPermID("s2", 5, "a"), createdAt: t0}
+	listA := []*Perm{p3, p2, p1}
+	listB := []*Perm{p1, p3, p2}
+	sortPermsByCreated(listA)
+	sortPermsByCreated(listB)
+	for i := range listA {
+		if listA[i].id != listB[i].id {
+			t.Fatalf("sortPermsByCreated non-deterministic at %d: %+v vs %+v", i, listA[i].id, listB[i].id)
+		}
+	}
+
+	// RecordFoundClaudeDirs must shift in-place at maxFoundDirs without reallocating the backing array.
+	sd := NewStateDirty()
+	for i := 0; i < maxFoundDirs; i++ {
+		sd.RecordFoundClaudeDirs([]string{fmt.Sprintf("/dir/%04d", i)})
+	}
+	firstElemPtr := &sd.dirs[0]
+	for i := maxFoundDirs; i < maxFoundDirs*2; i++ {
+		sd.RecordFoundClaudeDirs([]string{fmt.Sprintf("/dir/%04d", i)})
+	}
+	if len(sd.dirs) != maxFoundDirs {
+		t.Fatalf("len(dirs) = %d, want %d", len(sd.dirs), maxFoundDirs)
+	}
+	if &sd.dirs[0] != firstElemPtr {
+		t.Fatal("RecordFoundClaudeDirs shifted slice header instead of shifting in place")
+	}
+}
+
+func TestRapidOccurrenceStoreAndPermSortDeterminism(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	rapid.Check(t, func(rt *rapid.T) {
+		// Perm sorting across shuffled copies with duplicate timestamps must always match.
+		n := rapid.IntRange(2, 12).Draw(rt, "n")
+		base := make([]*Perm, n)
+		for i := range base {
+			off := time.Duration(rapid.IntRange(0, 2).Draw(rt, fmt.Sprintf("ts-%d", i))) * time.Second
+			sid := rapid.SampledFrom([]string{"s1", "s2"}).Draw(rt, fmt.Sprintf("sid-%d", i))
+			pid := rapid.IntRange(1, 3).Draw(rt, fmt.Sprintf("pid-%d", i))
+			req := fmt.Sprintf("r-%02d", i)
+			base[i] = &Perm{id: NewPermID(sid, pid, req), createdAt: t0.Add(off)}
+		}
+		a := slices.Clone(base)
+		b := slices.Clone(base)
+		slices.Reverse(b)
+		sortPermsByCreated(a)
+		sortPermsByCreated(b)
+		for i := range a {
+			if a[i].id != b[i].id {
+				rt.Fatalf("sortPermsByCreated order mismatch at %d: %+v vs %+v", i, a[i].id, b[i].id)
+			}
+		}
+	})
+
+	rapid.Check(t, func(rt *rapid.T) {
+		extra := rapid.IntRange(1, 5).Draw(rt, "extra")
+		s := newOccurrenceStore("", time.Hour, func() time.Time { return t0 })
+		for i := 0; i < occurrenceMax; i++ {
+			s.mem[fmt.Sprintf("k-%04d", i)] = t0
+		}
+		for i := 0; i < extra; i++ {
+			s.remember(fmt.Sprintf("z-%04d", i), t0)
+		}
+		if len(s.mem) != occurrenceMax {
+			rt.Fatalf("len(mem) = %d, want %d", len(s.mem), occurrenceMax)
+		}
+		for i := 0; i < extra; i++ {
+			evicted := fmt.Sprintf("k-%04d", i)
+			if _, ok := s.mem[evicted]; ok {
+				rt.Fatalf("expected smallest tied key %s to be evicted", evicted)
+			}
+		}
+	})
 }

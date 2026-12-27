@@ -113,7 +113,7 @@ func (s *Submitter) skipStopped(line []byte) bool {
 // ForwardFallback hands the print process pending messages first, except those stopped before they reached it.
 func (s *Submitter) ForwardFallback(ctx context.Context, w io.WriteCloser, pending [][]byte, lines <-chan []byte) {
 	write := func(l []byte) error {
-		if s.skipStopped(l) {
+		if !s.waiting.take(l) || s.skipStopped(l) {
 			return nil
 		}
 		ReleaseInput(s.file, l) // it tracks none

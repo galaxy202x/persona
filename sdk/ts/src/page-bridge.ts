@@ -59,9 +59,10 @@ function pageResult(value: unknown): Readonly<UIStreamActionResult> {
     ancestors.add(item);
     try {
       if (Array.isArray(item)) {
-        if (item.length > RESULT_NODES_MOST - nodes) throw new Error("page result structure limit");
+        const length = item.length;
+        if (length > RESULT_NODES_MOST - nodes) throw new Error("page result structure limit");
         const out: unknown[] = [];
-        for (let i = 0; i < item.length; i++) out.push(copy(item[i], depth + 1));
+        for (let i = 0; i < length; i++) out.push(copy(item[i], depth + 1));
         return Object.freeze(out);
       }
       if (Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) throw new Error("page results require plain JSON");
@@ -102,9 +103,24 @@ async function active<T>(work: Promise<T> | T, signal: AbortSignal): Promise<T> 
   finally { signal.removeEventListener("abort", abort); }
 }
 
+/** Recognizes Object.prototype in any JS realm via inert descriptors, without triggering getters. */
+export function isObjectPrototype(cur: object): boolean {
+  if (cur === Object.prototype) return true;
+  if (Object.getPrototypeOf(cur) !== null) return false;
+  const ctorDesc = Object.getOwnPropertyDescriptor(cur, "constructor");
+  if (!ctorDesc || !Object.hasOwn(ctorDesc, "value") || ctorDesc.enumerable || typeof ctorDesc.value !== "function") return false;
+  const protoDesc = Object.getOwnPropertyDescriptor(ctorDesc.value, "prototype");
+  if (!protoDesc || !Object.hasOwn(protoDesc, "value") || protoDesc.value !== cur) return false;
+  const isIntrinsicMethod = (name: string) => {
+    const desc = Object.getOwnPropertyDescriptor(cur, name);
+    return !!desc && Object.hasOwn(desc, "value") && !desc.enumerable && typeof desc.value === "function";
+  };
+  return isIntrinsicMethod("hasOwnProperty") && isIntrinsicMethod("toString") && isIntrinsicMethod("valueOf");
+}
+
 function lookupPage(pages: Record<string, unknown>, key: unknown): unknown {
   if (!pages || typeof key !== "string" || !key) return undefined;
-  for (let cur: object | null = pages; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+  for (let cur: object | null = pages; cur && !isObjectPrototype(cur); cur = Object.getPrototypeOf(cur)) {
     const desc = Object.getOwnPropertyDescriptor(cur, key);
     if (!desc) continue;
     if (cur !== pages && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
@@ -166,6 +182,7 @@ export class PageBridge {
         const root = await active(page.root({ ...params.params, hub: this.hub, transport, signal }), signal);
         if (signal.aborted || this.sessions.get(id) !== entry) throw new Error("page operation canceled");
         renderer.mount(root);
+        if (signal.aborted || renderer.suspended || renderer.disposed || this.sessions.get(id) !== entry) throw new Error("page operation canceled");
         const snapshot = transport === "snapshot" ? await this.snapshot(entry) : renderer.current();
         entry.busy = false;
         return snapshot;
@@ -215,7 +232,8 @@ export class PageBridge {
         };
         // Install readiness before the callback's first asynchronous turn. Otherwise
         // self-invalidating finite effects can starve the timer before the guard exists.
-        const ready = entry.transport === "snapshot" ? this.snapshot(entry) : undefined;
+        // Older bundles without snapshot readiness settle via callback completion instead of reading a stale pre-event snapshot.
+        const ready = entry.transport === "snapshot" && entry.readiness ? this.snapshot(entry) : undefined;
         // Observe both outcomes even when active() detaches an uncooperative callback.
         void work.then(finished, finished);
         const callback = active(work, entry.controller.signal).then(value => { result = value; }, () => { status = "ambiguous"; })

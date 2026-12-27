@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { t } from "../../i18n";
 import type { ReplyTranslationMode } from "../../lib/reply-translation-mode";
 import { Button } from "../../ui/atoms";
-import { useReplyMotion } from "../../ui/stream/motion";
+import { useReplyMotion } from "../../ui/stream/reply-motion";
 import "../../ui/stream/stream.css";
 
 const surface = "mx-4 mb-2.5 rounded-control border border-line bg-inset px-2.5 py-2 text-submeta leading-snug text-ink";

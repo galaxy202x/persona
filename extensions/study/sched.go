@@ -66,9 +66,19 @@ func ratingKey(r fsrs.Rating) string {
 	return ""
 }
 
+func safeLoc(loc *time.Location) *time.Location {
+	if loc == nil {
+		return time.UTC
+	}
+	return loc
+}
+
 // preview is the next due time for each rating, for the four answer buttons.
 func (s scheduler) preview(c *Card, now time.Time) map[fsrs.Rating]time.Time {
 	out := map[fsrs.Rating]time.Time{}
+	if s.f == nil || c == nil {
+		return out
+	}
 	log, err := s.f.Repeat(c.FSRS, now.UTC())
 	if err != nil {
 		return out
@@ -81,6 +91,9 @@ func (s scheduler) preview(c *Card, now time.Time) map[fsrs.Rating]time.Time {
 
 // grade applies one review to the card and logs it.
 func (s scheduler) grade(st *state, id string, r fsrs.Rating, now time.Time) (*Card, error) {
+	if s.f == nil {
+		return nil, errors.New("没能排下一次复习：调度器未初始化")
+	}
 	c := st.Cards[id]
 	if c == nil {
 		return nil, errors.New("没有这张卡片")
@@ -129,15 +142,11 @@ func queue(st state, now time.Time, loc *time.Location, newPerDay int) []*Card {
 }
 
 func newStartedOn(st state, now time.Time, loc *time.Location) int {
+	loc = safeLoc(loc)
 	today := now.In(loc).Format(time.DateOnly)
 	n := 0
-	for i := len(st.Reviews) - 1; i >= 0; i-- {
-		r := st.Reviews[i]
-		d := r.At.In(loc).Format(time.DateOnly)
-		if d < today {
-			break
-		}
-		if d == today && r.WasNew {
+	for _, r := range st.Reviews {
+		if r.WasNew && r.At.In(loc).Format(time.DateOnly) == today {
 			n++
 		}
 	}
@@ -153,6 +162,7 @@ type stats struct {
 }
 
 func computeStats(st state, now time.Time, loc *time.Location, newPerDay int) stats {
+	loc = safeLoc(loc)
 	out := stats{Total: len(st.Cards), Drafts: len(st.Drafts), Due: len(queue(st, now, loc, newPerDay))}
 	for _, c := range st.Cards {
 		switch {
@@ -166,7 +176,8 @@ func computeStats(st state, now time.Time, loc *time.Location, newPerDay int) st
 			out.Learning++
 		}
 	}
-	today := now.In(loc).Format(time.DateOnly)
+	local := now.In(loc)
+	today := local.Format(time.DateOnly)
 	since := now.AddDate(0, 0, -30)
 	days := map[string]bool{}
 	good := 0
@@ -189,7 +200,8 @@ func computeStats(st state, now time.Time, loc *time.Location, newPerDay int) st
 	if out.RetentionN > 0 {
 		out.Retention = float64(good) / float64(out.RetentionN)
 	}
-	day := now.In(loc)
+	// Step civil dates in UTC so skipped local calendar dates (such as a timezone date-line jump) cannot loop.
+	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
 	if !days[day.Format(time.DateOnly)] {
 		day = day.AddDate(0, 0, -1)
 	}

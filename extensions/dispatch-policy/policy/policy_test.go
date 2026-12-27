@@ -2,6 +2,9 @@ package policy
 
 import (
 	"context"
+	"math/rand"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -665,4 +668,252 @@ func TestTimeoutAndCancellationFallback(t *testing.T) {
 			t.Fatalf("background ctx should route, got %+v", got)
 		}
 	})
+}
+
+// TestOutOfPhaseExecutionSignalsAllFailClosed verifies that every execution-phase
+// signal (not only quality/stalled, but also progress/external/decision) fails
+// closed on initial and review phases instead of proposing a first-dispatch route.
+func TestOutOfPhaseExecutionSignalsAllFailClosed(t *testing.T) {
+	execSignals := []string{SignalQuality, SignalStalled, SignalProgress, SignalExternal, SignalDecision}
+	for _, phase := range []string{PhaseInitial, PhaseReview} {
+		for _, signal := range execSignals {
+			t.Run(phase+"/"+signal, func(t *testing.T) {
+				req := baseReq()
+				req.Phase = phase
+				req.Signal = signal
+				req.TaskType = TypeArchitecture
+				got := Decide(req)
+				if got.Action != ActionKeep || got.Route != "" || got.Reason != ReasonExecutionSignalOutOfPhase {
+					t.Fatalf("phase=%s signal=%s: got %+v, want keep/%s", phase, signal, got, ReasonExecutionSignalOutOfPhase)
+				}
+			})
+		}
+		for _, signal := range []string{"", SignalNone} {
+			t.Run(phase+"/allowed_signal_"+signal, func(t *testing.T) {
+				req := baseReq()
+				req.Phase = phase
+				req.Signal = signal
+				req.TaskType = TypeArchitecture
+				got := Decide(req)
+				if got.Action != ActionRoute || got.Route != RouteNeonXHigh {
+					t.Fatalf("phase=%s signal=%q: got %+v, want route %s", phase, signal, got, RouteNeonXHigh)
+				}
+			})
+		}
+	}
+}
+
+// TestWhitespaceExecutionIdentityFailsClosed verifies that blank or whitespace-only
+// trigger_id / failure_id values cannot satisfy execution identity checks for
+// retry or handoff.
+func TestWhitespaceExecutionIdentityFailsClosed(t *testing.T) {
+	cases := []struct {
+		name      string
+		triggerID string
+		failureID string
+		failures  int
+	}{
+		{"retry blank trigger", "   ", "defect-1", 1},
+		{"retry blank failure", "event-1", "\t\n", 1},
+		{"retry both blank", " \t ", "\r\n", 1},
+		{"handoff blank trigger", "   ", "defect-1", 2},
+		{"handoff blank failure", "event-1", "\t\n", 2},
+		{"handoff both blank", " \t ", "\r\n", 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := baseReq()
+			req.Phase = PhaseExecution
+			req.Signal = SignalQuality
+			req.TaskType = TypeDevelopment
+			req.CurrentRoute = RouteSeed
+			req.QualityFailures = intPtr(tc.failures)
+			req.TriggerID = tc.triggerID
+			req.FailureID = tc.failureID
+			got := Decide(req)
+			if got.Action != ActionKeep || got.Route != "" || got.Reason != ReasonExecutionIdentityMissing {
+				t.Fatalf("%s: got %+v, want keep/%s", tc.name, got, ReasonExecutionIdentityMissing)
+			}
+		})
+	}
+}
+
+// TestPolicyInvariantsSeededProperty exercises Decide over deterministic seeded
+// request combinations to verify fail-closed and contract invariants with
+// anti-vacuity coverage counters.
+func TestPolicyInvariantsSeededProperty(t *testing.T) {
+	rng := rand.New(rand.NewSource(20261227))
+	schemas := []int{0, 1, 1, 1, 1, 2}
+	phases := []string{"", PhaseInitial, PhaseReview, PhaseExecution, PhaseExecution, "live"}
+	signals := []string{"", SignalNone, SignalProgress, SignalExternal, SignalDecision, SignalStalled, SignalQuality, SignalQuality, "weird"}
+	taskTypes := []string{
+		"", TypeArchitecture, TypeComplexPlan, TypePlan, TypeResearch,
+		TypeDevelopment, TypeFrontend, TypeReview, TypeVisual, TypeDiagnose,
+		TypeUnknown, "invalid_type",
+	}
+	allRoutes := []string{RouteSeed, RouteSolMax, RouteNeonMedium, RouteNeonHigh, RouteNeonXHigh, RouteAstra, RouteOpus55}
+	currentRoutes := append([]string{"", "", "unknown_route", " seed "}, allRoutes...)
+	ids := []string{"", "   ", "\t\n", "id-1", "id-1", "id-1"}
+	counts := []*int{nil, intPtr(-1), intPtr(0), intPtr(1), intPtr(2), intPtr(2), intPtr(3)}
+
+	var (
+		seenKeep            int
+		seenRoute           int
+		seenRetry           int
+		seenHandoff         int
+		seenLegacyHandoff   int
+		seenOutOfPhaseNonQS int
+		seenBlankIdentity   int
+		seenStalled         int
+		seenLocked          int
+		seenInvalidAlias    int
+		seenInvalidTaskType int
+	)
+
+	const iterations = 6000
+	for i := 0; i < iterations; i++ {
+		var allowedRoutes []string
+		switch rng.Intn(7) {
+		case 0:
+			allowedRoutes = nil
+		case 1:
+			allowedRoutes = []string{}
+		case 2:
+			allowedRoutes = []string{allRoutes[rng.Intn(len(allRoutes))], "bad_alias"}
+		case 3:
+			// Exercise legacy sol_max whitelist without astra.
+			allowedRoutes = []string{RouteSeed, RouteNeonMedium, RouteNeonXHigh, RouteSolMax}
+		default:
+			k := 2 + rng.Intn(len(allRoutes)-1)
+			allowedRoutes = make([]string, k)
+			for j := range allowedRoutes {
+				allowedRoutes[j] = allRoutes[rng.Intn(len(allRoutes))]
+			}
+		}
+
+		req := Request{
+			SchemaVersion:   schemas[rng.Intn(len(schemas))],
+			ActionKey:       "ak-prop",
+			Revision:        "rev-prop",
+			PolicyVersion:   "pv-prop",
+			Phase:           phases[rng.Intn(len(phases))],
+			TaskType:        taskTypes[rng.Intn(len(taskTypes))],
+			Signal:          signals[rng.Intn(len(signals))],
+			AllowedRoutes:   allowedRoutes,
+			CurrentRoute:    currentRoutes[rng.Intn(len(currentRoutes))],
+			Locked:          rng.Intn(5) == 0,
+			QualityFailures: counts[rng.Intn(len(counts))],
+			StallConfirmed:  rng.Intn(2) == 0,
+			TriggerID:       ids[rng.Intn(len(ids))],
+			FailureID:       ids[rng.Intn(len(ids))],
+		}
+
+		got := Decide(req)
+
+		if got.SchemaVersion != SchemaVersion {
+			t.Fatalf("iter %d: schema_version=%d", i, got.SchemaVersion)
+		}
+		if got.ActionKey != req.ActionKey || got.Revision != req.Revision || got.PolicyVersion != req.PolicyVersion {
+			t.Fatalf("iter %d: correlation echo mismatch: got=%+v req=%+v", i, got, req)
+		}
+		if got.Reason == "" || len(got.Reason) > 80 || Explain(got.Reason) == "unknown policy reason" {
+			t.Fatalf("iter %d: unexplained or invalid reason %q", i, got.Reason)
+		}
+
+		switch got.Action {
+		case ActionKeep:
+			seenKeep++
+			if got.Route != "" {
+				t.Fatalf("iter %d: keep response carried route %q", i, got.Route)
+			}
+		case ActionRoute:
+			seenRoute++
+			if req.SchemaVersion != SchemaVersion || req.Locked {
+				t.Fatalf("iter %d: route emitted under invalid schema or lock: req=%+v got=%+v", i, req, got)
+			}
+			if req.Phase != PhaseInitial && req.Phase != PhaseReview {
+				t.Fatalf("iter %d: route emitted outside initial/review: req=%+v got=%+v", i, req, got)
+			}
+			if req.Signal != "" && req.Signal != SignalNone {
+				t.Fatalf("iter %d: route emitted with execution signal %q: got=%+v", i, req.Signal, got)
+			}
+			if got.Route == "" || !knownRoutes[got.Route] || !slices.Contains(req.AllowedRoutes, got.Route) {
+				t.Fatalf("iter %d: route %q not whitelisted in %v", i, got.Route, req.AllowedRoutes)
+			}
+		case ActionRetry:
+			seenRetry++
+			if req.SchemaVersion != SchemaVersion || req.Locked || req.Phase != PhaseExecution || req.Signal != SignalQuality {
+				t.Fatalf("iter %d: retry emitted out of contract: req=%+v got=%+v", i, req, got)
+			}
+			if req.QualityFailures == nil || *req.QualityFailures != 1 || got.Route != "" {
+				t.Fatalf("iter %d: retry requires failures=1 and empty route: req=%+v got=%+v", i, req, got)
+			}
+			if strings.TrimSpace(req.TriggerID) == "" || strings.TrimSpace(req.FailureID) == "" {
+				t.Fatalf("iter %d: retry emitted with blank execution identity: req=%+v got=%+v", i, req, got)
+			}
+			if req.TaskType != "" && !knownTaskTypes[req.TaskType] {
+				t.Fatalf("iter %d: retry emitted for invalid task type %q", i, req.TaskType)
+			}
+		case ActionHandoff:
+			seenHandoff++
+			if got.Route == RouteSolMax {
+				seenLegacyHandoff++
+			}
+			if req.SchemaVersion != SchemaVersion || req.Locked || req.Phase != PhaseExecution || req.Signal != SignalQuality {
+				t.Fatalf("iter %d: handoff emitted out of contract: req=%+v got=%+v", i, req, got)
+			}
+			if req.QualityFailures == nil || *req.QualityFailures != 2 {
+				t.Fatalf("iter %d: handoff requires failures=2: req=%+v got=%+v", i, req, got)
+			}
+			if strings.TrimSpace(req.TriggerID) == "" || strings.TrimSpace(req.FailureID) == "" {
+				t.Fatalf("iter %d: handoff emitted with blank execution identity: req=%+v got=%+v", i, req, got)
+			}
+			if !knownTaskTypes[req.TaskType] || got.Route == "" || got.Route == req.CurrentRoute || !knownRoutes[got.Route] || !slices.Contains(req.AllowedRoutes, got.Route) {
+				t.Fatalf("iter %d: illegal handoff route %q: req=%+v got=%+v", i, got.Route, req, got)
+			}
+		default:
+			t.Fatalf("iter %d: unexpected action %q", i, got.Action)
+		}
+
+		if req.SchemaVersion == SchemaVersion && !req.Locked && req.Signal == SignalStalled && got.Action != ActionKeep {
+			t.Fatalf("iter %d: stalled signal must never leave keep: req=%+v got=%+v", i, req, got)
+		}
+		if got.Reason == ReasonLockedKeep {
+			seenLocked++
+		}
+		if got.Reason == ReasonStalledObservationOnly {
+			seenStalled++
+		}
+		if got.Reason == ReasonInvalidRouteAlias {
+			seenInvalidAlias++
+		}
+		if got.Reason == ReasonInvalidTaskType {
+			seenInvalidTaskType++
+		}
+		if got.Reason == ReasonExecutionSignalOutOfPhase && (req.Signal == SignalProgress || req.Signal == SignalExternal || req.Signal == SignalDecision) {
+			seenOutOfPhaseNonQS++
+		}
+		if got.Reason == ReasonExecutionIdentityMissing && ((req.TriggerID != "" && strings.TrimSpace(req.TriggerID) == "") || (req.FailureID != "" && strings.TrimSpace(req.FailureID) == "")) {
+			seenBlankIdentity++
+		}
+	}
+
+	// Anti-vacuity checks: every outcome and guard branch must be exercised.
+	for name, count := range map[string]int{
+		"keep":                      seenKeep,
+		"route":                     seenRoute,
+		"retry":                     seenRetry,
+		"handoff":                   seenHandoff,
+		"legacy_sol_max_handoff":    seenLegacyHandoff,
+		"locked":                    seenLocked,
+		"stalled":                   seenStalled,
+		"invalid_route_alias":       seenInvalidAlias,
+		"invalid_task_type":         seenInvalidTaskType,
+		"out_of_phase_progress_ext": seenOutOfPhaseNonQS,
+		"blank_execution_identity":  seenBlankIdentity,
+	} {
+		if count == 0 {
+			t.Fatalf("anti-vacuity failure: property test never hit %s", name)
+		}
+	}
 }

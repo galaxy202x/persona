@@ -20,18 +20,18 @@ type CodexEditQueueDeps interface {
 
 // CodexEditQueue lists the queue, validates keep and applies the edit,
 // returning the projected answer and a coded refusal or wire error.
-func CodexEditQueue(ctx context.Context, call CodexQueueCallFunc, d CodexEditQueueDeps, thread string, keep []int, newID func() string) (proto.QueueEdit, error) {
+func CodexEditQueue(ctx context.Context, call CodexQueueCallFunc, d CodexEditQueueDeps, thread string, keep []int, expected []string, newID func() string) (proto.QueueEdit, error) {
 	entries, err := ListCodexQueue(ctx, call, thread)
 	if err != nil {
 		return proto.QueueEdit{}, queueRefusal("codex_read_only", "Persona could not read Codex's queue: "+err.Error(), nil)
 	}
-	if len(entries) == 0 {
+	texts, images, drop, again, planOK := PlanCodexQueueEdit(entries, keep)
+	if len(texts) == 0 {
 		return proto.QueueEdit{}, queueRefusal("nothing_queued", "nothing is queued for the conversation any more", nil)
 	}
-	texts, images, drop, again, planOK := PlanCodexQueueEdit(entries, keep)
 	answer := proto.QueueEdit{Queue: texts, Images: images}
-	if !planOK {
-		return answer, queueRefusal("queue_changed", "the queue changed meanwhile: look again", nil)
+	if !planOK || QueueChanged(expected, texts) {
+		return answer, QueueChangedRefusal()
 	}
 	deleted := map[int]bool{}
 	for _, i := range drop {

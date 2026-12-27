@@ -40,7 +40,7 @@ func migratedStandingSelection(entries []proto.AssistantEntry, budget int) []pro
 		WithSource("", true, nil, false).
 		WithBudget(budget, false)
 	rule := func(info sceneuse.InfoUse, scene sceneuse.Scene) sceneuse.UsageRule {
-		return sceneuse.BaseUsage(info, scene, nil)
+		return sceneuse.BaseUsage(info, scene, sceneuse.Grant{})
 	}
 	selected, _ := memoryapp.SelectEntries(entries, f, migratedKnownGeneral, rule)
 	return selected

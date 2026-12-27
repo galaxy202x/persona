@@ -18,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -27,7 +28,7 @@ import (
 
 func freshSegmentSwitchToolCall(t *testing.T, s *Service, arguments string) convswitch.ConversationSwitchReport {
 	t.Helper()
-	text, err := s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(arguments))
+	text, err := s.runTool(outboundonce.WithOwnerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(arguments))
 	mustDo(t, err)
 	var report convswitch.ConversationSwitchReport
 	mustDo(t, json.Unmarshal([]byte(text), &report))
@@ -321,7 +322,7 @@ func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 	t.Run("in-place switch omits summary_source and summary_fallback for backward compatibility", func(t *testing.T) {
 		r := newConversationSwitchTestRig(t)
 		r.setTurn(proto.StatusIdle)
-		text, err := r.s.runTool(ownerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(`{"conversation_ids":["fresh-chat"],"launcher":"sub","model":"old-model","effort":"high"}`))
+		text, err := r.s.runTool(outboundonce.WithOwnerConfirmed(context.Background()), "server", "main-chat", "conversations_switch", json.RawMessage(`{"conversation_ids":["fresh-chat"],"launcher":"sub","model":"old-model","effort":"high"}`))
 		mustDo(t, err)
 		if strings.Contains(text, `"summary_source"`) || strings.Contains(text, `"summary_fallback"`) {
 			t.Fatalf("in-place switch must omit handoff summary fields: %s", text)

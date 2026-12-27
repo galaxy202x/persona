@@ -30,7 +30,7 @@ import { atNewest, firstAtOrAfter, historyProblem, type HistoryProblem, latestOf
 import { initialCursor, LarkReadTracker } from "../../lib/lark-read";
 import { clickLink, linkHref, prefetchLink } from "../../lib/link-more";
 import { isResumed } from "../../lib/reconnect";
-import { adoptConversation } from "../../lib/outbox";
+import { adoptConversation } from "../../lib/outbox-ask";
 import { conversationPage } from "../../lib/conversation-page";
 import { navigate } from "../../lib/router";
 import { getState, onHubEvent, useStore } from "../../lib/store";

@@ -79,6 +79,13 @@ func TestSafeJqFilterExprAllowed(t *testing.T) {
 		`select(.name != "")`,
 		`has("")`,
 
+		// yq file-loader names remain usable as field accesses and object keys
+		`.load_str`,
+		`.load_props`,
+		`.load_xml`,
+		`{load_str: .a}`,
+		`{load_base64: .load_str}`,
+
 		// Quoted object keys
 		`."dev-dependencies"`,
 		`.pkg."dev-dependencies"."ts-node"`,
@@ -149,6 +156,22 @@ func TestSafeJqFilterExprRejected(t *testing.T) {
 		`(.a // env)`,
 		`.a..b`,
 		`load("secret.yaml")`,
+		`load_str("secret.yaml")`,
+		`loadstr("secret.yaml")`,
+		`str_load("secret.yaml")`,
+		`strload("secret.yaml")`,
+		`load_xml("secret.xml")`,
+		`loadxml("secret.xml")`,
+		`xml_load("secret.xml")`,
+		`xmlload("secret.xml")`,
+		`load_props(".env")`,
+		`loadprops(".env")`,
+		`load_base64("secret.txt")`,
+		`loadbase64("secret.txt")`,
+		`.a | load_str(".env")`,
+		`[load_str(".env")]`,
+		`{a: load_props(".env")}`,
+		`select(load_xml("secret.xml"))`,
 		`eval(.x)`,
 
 		// Unsafe string interpolation, quotes, unterminated strings
@@ -244,5 +267,107 @@ func TestStreamFilterAndGitHubQueryJqProjections(t *testing.T) {
 	}
 	if YqQuery([]string{"yq", "-r", `.a = "x"`}) {
 		t.Error("YqQuery(assignment) = true, want false")
+	}
+}
+
+func TestYqProjectionsAndInterpolatedStrings(t *testing.T) {
+	allowedYqQuery := [][]string{
+		{"yq", `[.items[].name]`},
+		{"yq", "-o=json", `[.[] | select(.active == true) | .id]`},
+		{"yq", `{name: .metadata.name, replicas: .spec.replicas}`},
+		{"yq", "-r", `{id: .id, count: (.items | length)}`},
+		{"yq", `(.items | length)`},
+		{"yq", `(.a // .b)`},
+		{"yq", ` .metadata.name `},
+		{"yq", "\t[.a, .b]\n"},
+		{"yq", `-r`, `(.items[] | "\(.name)=\(.value // "k=v")")`},
+		{"yq", `["\(.a // "x=1")"]`},
+		{"yq", `{label: "\(.k // "a=b"): \(.v // "c=d")"}`},
+		{"yq", `(.items[] | "\("prefix=\(.a // "k=v")")")`},
+		{"yq", `(.a == "x=1" and .b != "y=2")`},
+		// Field accesses and object keys named like yq file loaders stay allowed.
+		{"yq", `.load_str`},
+		{"yq", `{load_str: .load_props}`},
+	}
+	for _, w := range allowedYqQuery {
+		if !YqQuery(w) {
+			t.Errorf("YqQuery(%q) = false, want true", w)
+		}
+		if !YqReads(append(append([]string{}, w[1:]...), "config.yaml")) {
+			t.Errorf("YqReads(%q + config.yaml) = false, want true", w[1:])
+		}
+	}
+
+	refusedYqQuery := [][]string{
+		// Guarded dotfiles remain refused even with surrounding whitespace.
+		{"yq", " .env "},
+		{"yq", "-p=props", " .env.local\t"},
+		{"yq", "-o=json", " .claude.json "},
+		// Bare file paths and bare identifiers remain refused as yq filters.
+		{"yq", "config.yaml"},
+		{"yq", "secrets"},
+		{"yq", "/etc/passwd"},
+		{"yq", "../secret.yaml"},
+		// Assignments inside projections and inside string interpolations remain refused.
+		{"yq", `[.a = 1]`},
+		{"yq", `{a: (.b |= . + 1)}`},
+		{"yq", `(.a += 1)`},
+		{"yq", `(.a //= "x")`},
+		{"yq", `(.a === 1)`},
+		{"yq", `(.a |== 1)`},
+		{"yq", `["\(.a = "x")"]`},
+		{"yq", `("\(.a |= . + 1)")`},
+		{"yq", `("\("prefix=\(.a = "x")")")`},
+		// Blocked identifiers remain refused inside array/object/parenthesized projections.
+		{"yq", `[env(SECRET)]`},
+		{"yq", `{k: load("secret.yaml")}`},
+		{"yq", `(strenv(TOKEN))`},
+		{"yq", `["\(env)"]`},
+		// Every yq file-loading operator spelling is refused inside projections.
+		{"yq", `[load_str(".env")]`},
+		{"yq", `[loadstr(".env")]`},
+		{"yq", `[str_load(".env")]`},
+		{"yq", `[strload(".env")]`},
+		{"yq", `[load_xml(".env")]`},
+		{"yq", `[loadxml(".env")]`},
+		{"yq", `[xml_load(".env")]`},
+		{"yq", `[xmlload(".env")]`},
+		{"yq", `[load_props(".env")]`},
+		{"yq", `[loadprops(".env")]`},
+		{"yq", `[load_base64(".env")]`},
+		{"yq", `[loadbase64(".env")]`},
+		{"yq", `.a | load_str(".env")`},
+		{"yq", `{k: load_props(".env")}`},
+	}
+	for _, w := range refusedYqQuery {
+		if YqQuery(w) {
+			t.Errorf("YqQuery(%q) = true, want false", w)
+		}
+		if YqReads(append(append([]string{}, w[1:]...), "config.yaml")) {
+			t.Errorf("YqReads(%q + config.yaml) = true, want false", w[1:])
+		}
+	}
+
+	// Direct isSafeYqFilterExpr interpolation checks.
+	for _, expr := range []string{
+		`"\(.a // "x=1")"`,
+		`"\("k=\(.a // "v=2")")"`,
+		`.a == "x=1"`,
+		`.a <= 10 and .b >= 2 and .c != 0`,
+	} {
+		if !isSafeYqFilterExpr(expr) {
+			t.Errorf("isSafeYqFilterExpr(%q) = false, want true", expr)
+		}
+	}
+	for _, expr := range []string{
+		`"\(.a = "x")"`,
+		`"\(.a |= . + 1)"`,
+		`"\("k=\(.a = "v")")"`,
+		`.a === 1`,
+		`.a |== 1`,
+	} {
+		if isSafeYqFilterExpr(expr) {
+			t.Errorf("isSafeYqFilterExpr(%q) = true, want false", expr)
+		}
 	}
 }

@@ -822,7 +822,7 @@ test('ClientModel + HubTransport: advertises counts_view, ingests WS counts/push
     throw new Error('stop_after_capture');
   };
   await assert.rejects(transport.connect(() => {}), /stop_after_capture/);
-  assert.equal(connectedPath, '/api/v1/ws?features=sessions_list,counts_view');
+  assert.equal(connectedPath, '/api/v1/ws?features=sessions_list,counts_view,features_changed');
 
   const model = new ClientModel();
   stopClientTimers(model);

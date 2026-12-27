@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { currentLanguage, initI18n } from "../i18n";
-import {
-  archivedMainTitle, COMMAND_TEXT, COMPACTED_TEXT, compactBody, compactionLabel, compactionNoteText, compactionView, compactPath, CONTINUED_TEXT, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions,
-  isCompaction, newMainBody, NEW_MAIN_PATH,
-} from "./compaction";
+import { COMMAND_TEXT, COMPACTED_TEXT, compactBody, compactionLabel, compactionNoteText, compactPath, CONTINUED_TEXT, DONE_RECENT_MS, FAILED_RECENT_MS, foldCompactions, isCompaction } from "./compaction";
+import { archivedMainTitle, compactionView, newMainBody, NEW_MAIN_PATH } from "./compaction-outcome";
 import { formatTokens } from "./tokens";
 import { chatLines } from "./turns";
 import type { Compaction, Item } from "./types";

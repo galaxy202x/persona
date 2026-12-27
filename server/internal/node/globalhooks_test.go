@@ -479,10 +479,7 @@ func TestReportOnlyReportsAndNeverAsks(t *testing.T) {
 	if path != "/work/t.jsonl" {
 		t.Errorf("transcript path = %q", path)
 	}
-	n.mu.Lock()
-	bound := len(n.panes)
-	n.mu.Unlock()
-	if bound != 0 {
+	if boundTo(n, "p_1") != "" {
 		t.Error("a report-only hook bound a pane to the session")
 	}
 }

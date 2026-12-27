@@ -865,6 +865,70 @@ class DeferredFailureContinuityRegressions(CatalogFixture, unittest.TestCase):
         entries = [{"manifest": {"id": "renamed"}, "replaces": "demo"}, {"manifest": {"id": "fresh"}}]
         self.assertEqual(publisher.first_release_ids(entries, body), {"fresh"})
 
+    def test_anonymous_oci_gate_aggregates_multi_package_failures_and_fails_closed(self):
+        # 1) generate_payload path via catalog_phase: demo has a corrupted archive blob while other is private (403).
+        head = self.add_source_change("demo", "demo = 1\n")
+        plan, _, _ = self.push_run(1, self.initial_catalog, head)
+        plan_path = self.directory / "push-1" / "plan.json"
+        before = plan_path.read_bytes()
+        demo_blob_digest = "sha256:" + plan["entries"][0]["packages"][0]["sha256"]
+        self.server.blobs[demo_blob_digest] = b"corrupted"
+
+        def mixed_transport(method, url, headers=None, data=None, limit=oci.MAX_BLOB):
+            if "/nwverse/persona-extensions/other/" in url:
+                return 403, {}, b""
+            return self.server(method, url, headers, data, limit)
+
+        output = self.directory / "unsigned-oci-multi"
+        args = self.run_args(output, self.initial_catalog, head, "101")
+        args.plan, args.refresh_metadata = str(plan_path), False
+        real_snapshot = publisher.downloads.snapshot
+        with mock.patch.object(publisher, "cutover_gate"), \
+                mock.patch.object(publisher.catalog_l10n, "load_registry", return_value={}), \
+                mock.patch.object(publisher.catalog_l10n, "check_present"), \
+                mock.patch.object(publisher.catalog_l10n, "check_tag_coverage"), \
+                mock.patch.object(publisher.downloads, "snapshot",
+                                  side_effect=lambda ids, **kwargs: real_snapshot(
+                                      ids, reader=lambda ext_id, pacer=None: 7, **kwargs)):
+            with self.assertRaises(ValueError) as caught:
+                publisher.catalog_phase(args, lambda path: oci.Registry(path, transport=mixed_transport))
+        self.assertEqual(
+            str(caught.exception),
+            "anonymous OCI verification failed for 2 extensions: "
+            "demo (archive blob checksum or size mismatch); "
+            "other (OCI GET failed (HTTP 403: package may be private or not yet public))",
+        )
+        self.assertFalse((output / "payload.json").exists())
+        self.assertEqual(plan_path.read_bytes(), before)
+
+        # 2) unchanged_catalog path via catalog_phase: two private packages fail together in sorted order.
+        unchanged_plan, _, _ = self.push_run(2, self.initial_catalog, self.initial_sha)
+        self.assertIs(unchanged_plan["catalog_update_required"], False)
+        unchanged_plan_path = self.directory / "push-2" / "plan.json"
+        unchanged_output = self.directory / "unsigned-oci-unchanged"
+        unchanged_args = self.run_args(unchanged_output, self.initial_catalog, self.initial_sha, "102")
+        unchanged_args.plan, unchanged_args.refresh_metadata = str(unchanged_plan_path), False
+
+        def both_private_transport(method, url, headers=None, data=None, limit=oci.MAX_BLOB):
+            if "/nwverse/persona-extensions/demo/" in url:
+                return 401, {}, b""
+            if "/nwverse/persona-extensions/other/" in url:
+                return 403, {}, b""
+            return self.server(method, url, headers, data, limit)
+
+        with mock.patch.object(publisher, "cutover_gate"):
+            with self.assertRaises(ValueError) as unchanged_caught:
+                publisher.catalog_phase(
+                    unchanged_args, lambda path: oci.Registry(path, transport=both_private_transport))
+        self.assertEqual(
+            str(unchanged_caught.exception),
+            "anonymous OCI verification failed for 2 extensions: "
+            "demo (OCI GET failed (HTTP 401: package may be private or not yet public)); "
+            "other (OCI GET failed (HTTP 403: package may be private or not yet public))",
+        )
+        self.assertFalse((unchanged_output / "catalog.json").exists())
+        self.assertFalse((unchanged_output / "payload.json").exists())
+
 
 class FrozenArchiveRegressions(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PERSONA_FROZEN_ARCHIVE_AUDIT"), "optional frozen archive evidence is not supplied")

@@ -26,7 +26,11 @@ import {
   buildCoreTaskDoneCheckRequest,
   buildCoreTaskEditRequest,
   buildCoreTaskHandOffMessage,
+  buildCoreTaskPipelineCancelRequest,
+  buildCoreTaskPipelineRecoverRequest,
   buildCoreTaskPipelineRequest,
+  buildCoreTaskPipelineResumeRequest,
+  rolePipelineRecoveryErrorKey,
   buildCoreTaskQuietRequest,
   buildCoreTaskRemoveGateRequest,
   buildCoreTaskRetryRequest,
@@ -87,6 +91,7 @@ import type {
   TasksKernelDetailResponse,
   TasksKernelGateItem,
   TasksKernelGateKind,
+  TasksKernelHttpRequest,
   TasksKernelItemSummary,
   TasksKernelLinkItem,
   TasksKernelWaitPrerequisite
@@ -1149,6 +1154,78 @@ export struct CoreTasksView {
       if (this.mounted && expectedDetailSeq === this.detailSeq && owner === this.model && owner.owns(gen, scope)) {
         this.rolePipeline = undefined;
       }
+    }
+  }
+
+  private async recoverPipeline(detail: TasksKernelDetailResponse, action: string): Promise<void> {
+    const t = detail.task;
+    const revision = t.role_pipeline && t.role_pipeline.revision > 0
+      ? t.role_pipeline.revision
+      : (this.rolePipeline ? this.rolePipeline.revision : undefined);
+    const req = buildCoreTaskPipelineRecoverRequest(
+      t.id,
+      t.manager,
+      action,
+      revision,
+      util.generateRandomUUID()
+    );
+    await this.runPipelineAction(req, t.id, t.manager, 'role_pipeline_recovery_done');
+  }
+
+  private async cancelPipeline(detail: TasksKernelDetailResponse): Promise<void> {
+    const t = detail.task;
+    const revision = t.role_pipeline && t.role_pipeline.revision > 0
+      ? t.role_pipeline.revision
+      : (this.rolePipeline ? this.rolePipeline.revision : undefined);
+    const req = buildCoreTaskPipelineCancelRequest(t.id, t.manager, revision, util.generateRandomUUID());
+    await this.runPipelineAction(req, t.id, t.manager, '');
+  }
+
+  private async resumePipeline(detail: TasksKernelDetailResponse): Promise<void> {
+    const t = detail.task;
+    const req = buildCoreTaskPipelineResumeRequest(t.id, t.manager);
+    await this.runPipelineAction(req, t.id, t.manager, '');
+  }
+
+  private async runPipelineAction(
+    req: TasksKernelHttpRequest,
+    taskId: string,
+    manager: string,
+    successToastKey: string
+  ): Promise<void> {
+    const selection = this.selectionRevision;
+    if (this.actionBusy || !this.matchesSelection(taskId, manager, selection) || !this.canWriteTasks(manager)) return;
+    const owner = this.model;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    this.actionBusy = true;
+    Haptics.tap();
+    try {
+      const admit = (): boolean => this.mounted && owner === this.model && owner.owns(gen, scope) &&
+        this.matchesSelection(taskId, manager, selection);
+      await owner.repo().call(req.path, req.method, req.body || {}, '', admit, false, undefined, false, undefined, req.headers);
+      if (!this.mounted || owner !== this.model || !owner.owns(gen, scope)) return;
+      Haptics.success();
+      if (successToastKey) toastCenter.success(tr(successToastKey));
+      await Promise.all([
+        this.loadList(true),
+        this.loadTaskDetail(taskId, manager)
+      ]);
+    } catch (err) {
+      if (this.mounted && owner === this.model && owner.owns(gen, scope) && selection === this.selectionRevision) {
+        Haptics.error();
+        const status = err instanceof HttpFailure ? err.status : undefined;
+        const failure = rolePipelineRecoveryErrorKey(status);
+        toastCenter.error(tr(failure.key));
+        if (failure.refresh) {
+          await Promise.all([
+            this.loadList(true),
+            this.loadTaskDetail(taskId, manager)
+          ]);
+        }
+      }
+    } finally {
+      if (this.mounted && owner === this.model && owner.owns(gen, scope)) this.actionBusy = false;
     }
   }
 
@@ -2335,7 +2412,10 @@ export struct CoreTasksView {
             pipeline: this.rolePipeline,
             summary: d.task.role_pipeline,
             taskRawPhase: d.task.rawPhase,
-            compact: this.isCompact
+            compact: this.isCompact,
+            onRecover: (action: string) => { void this.recoverPipeline(d, action); },
+            onCancel: () => { void this.cancelPipeline(d); },
+            onResume: () => { void this.resumePipeline(d); }
           })
         }
 

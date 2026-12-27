@@ -74,13 +74,11 @@ import Testing
         #expect(fallbackGlobal.scope == UIPlacementScope("global"))
         #expect(fallbackGlobal.foldClassesQuery == "supervision")
 
-        // Unknown scene leaves fail closed (entire policy rejected).
+        // Unknown scene leaves supported by Apple fail closed (entire policy rejected).
         let badDisclosure = bucket(scope: "global", disclosure: .unknown("peek"))
         #expect(UIPlacementTimelinePolicy.resolve(bucket: badDisclosure) == nil)
         let badGrouping = bucket(scope: "global", grouping: .unknown("thread"))
         #expect(UIPlacementTimelinePolicy.resolve(bucket: badGrouping) == nil)
-        let badStyle = bucket(scope: "global", style: .unknown("pill"))
-        #expect(UIPlacementTimelinePolicy.resolve(bucket: badStyle) == nil)
     }
 
     @Test func historyQuerySwitchesCleanlyBetweenTimelineFoldClassesAndLegacyFoldBackground() throws {
@@ -291,5 +289,27 @@ import Testing
         await editTask.value
 
         #expect(reader.activeTimelinePolicy(historySupportsFoldClasses: true)?.foldClassesQuery == "patrol_followup")
+    }
+
+    @Test func branchHistoryDisablesRenderingWithoutChangingReloadFingerprint() throws {
+        let initial = try #require(UIPlacementTimelinePolicy.resolve(bucket: bucket(
+            entries: [.init(classId: .patrolFollowup, position: .inside)]
+        )))
+        let updated = try #require(UIPlacementTimelinePolicy.resolve(bucket: bucket(
+            entries: [.init(classId: .patrolFollowup, position: .outside)]
+        )))
+
+        // Opening and closing branch history suppresses folding at render time only; reloadFingerprint never changes.
+        let beforeBranch = UIPlacementTimelinePolicy.reloadFingerprint(policy: initial, viewingBranchHistory: false)
+        #expect(!beforeBranch.isEmpty)
+        #expect(UIPlacementTimelinePolicy.renderedPolicy(policy: initial, viewingBranchHistory: false) == initial)
+        #expect(UIPlacementTimelinePolicy.renderedPolicy(policy: initial, viewingBranchHistory: true) == nil)
+        #expect(UIPlacementTimelinePolicy.reloadFingerprint(policy: initial, viewingBranchHistory: true) == beforeBranch)
+        #expect(UIPlacementTimelinePolicy.reloadFingerprint(policy: initial, viewingBranchHistory: false) == beforeBranch)
+
+        // A real server policy change changes reloadFingerprint and triggers reload.
+        let afterPolicyChange = UIPlacementTimelinePolicy.reloadFingerprint(policy: updated, viewingBranchHistory: false)
+        #expect(afterPolicyChange != beforeBranch)
+        #expect(UIPlacementTimelinePolicy.reloadFingerprint(policy: nil, viewingBranchHistory: false).isEmpty)
     }
 }

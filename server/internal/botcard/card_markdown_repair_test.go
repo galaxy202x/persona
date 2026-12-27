@@ -3,6 +3,8 @@ package botcard
 import (
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func TestRepairStrongPunctuation(t *testing.T) {
@@ -354,4 +356,286 @@ func TestCardMarkdownAndRenderAnswerIntegration(t *testing.T) {
 	if !strings.Contains(prose, "https://example.com/docs/my_guide_%28v2%29") {
 		t.Fatalf("RenderAnswer prose missing protected bare URL: %q", prose)
 	}
+}
+
+func TestRewriteExternalMarkdownImages(t *testing.T) {
+	cases := []struct {
+		name               string
+		in                 string
+		want               string
+		skipCardIdempotent bool // CardMarkdown escapes raw <font>/<at>/<text_tag> to &#60;..., so Feishu-tag skip only applies directly to rewriteExternalMarkdownImages.
+	}{
+		{
+			name: "external https image with alt becomes explicit link",
+			in:   "See ![Architecture](https://example.com/arch.png) for details.",
+			want: "See [Architecture](https://example.com/arch.png) for details.",
+		},
+		{
+			name: "external http image with empty alt uses short url label",
+			in:   "![](http://example.com/assets/my_pic.png)",
+			want: "[example.com/assets/my&#95;pic.png](http://example.com/assets/my_pic.png)",
+		},
+		{
+			name: "external image with whitespace-only alt uses short url label",
+			in:   "![   ](https://example.com/logo.svg)",
+			want: "[example.com/logo.svg](https://example.com/logo.svg)",
+		},
+		{
+			name: "external image with title and balanced parens encodes parens and drops title",
+			in:   `![Diagram](https://example.com/my_arch_(v2).png "System (v2)")`,
+			want: "[Diagram](https://example.com/my_arch_%28v2%29.png)",
+		},
+		{
+			name: "external image with single-quoted title",
+			in:   `![Chart](https://example.com/chart.png 'Q4 Chart')`,
+			want: "[Chart](https://example.com/chart.png)",
+		},
+		{
+			name: "external image with parenthesized title",
+			in:   `![Chart](https://example.com/chart.png (Q4 Chart))`,
+			want: "[Chart](https://example.com/chart.png)",
+		},
+		{
+			name: "external image with angle-bracket url containing parens and spaces",
+			in:   `![Flow](<https://example.com/my flow_(1).png> "Flow")`,
+			want: "[Flow](https://example.com/my%20flow_%281%29.png)",
+		},
+		{
+			name: "external image with backslash-escaped parens in url",
+			in:   `![Flow](https://example.com/a_\(1\).png)`,
+			want: "[Flow](https://example.com/a_%281%29.png)",
+		},
+		{
+			name: "external ipv6 url preserves host brackets and encodes path brackets",
+			in:   "![Local](http://[::1]:8080/~user/pic_[1].png)",
+			want: "[Local](http://[::1]:8080/~user/pic_%5B1%5D.png)",
+		},
+		{
+			name: "escapes markdown and table characters in alt text",
+			in:   `![my_arch [v2] *draft* <tag> a\|b](https://example.com/a.png)`,
+			want: "[my&#95;arch &#91;v2&#93; &#42;draft&#42; &#60;tag&#62; a&#124;b](https://example.com/a.png)",
+		},
+		{
+			name: "escapes autolink inside alt text to prevent nested link in proseText",
+			in:   "![<https://example.com>](https://example.com/a.png)",
+			want: "[&#60;https://example.com&#62;](https://example.com/a.png)",
+		},
+		{
+			name: "badge image inside explicit link keeps alt only",
+			in:   "[![CI](https://img.shields.io/badge/ci-pass-green)](https://github.com/org/repo/actions)",
+			want: "[CI](https://github.com/org/repo/actions)",
+		},
+		{
+			name: "empty-alt badge image inside explicit link uses short url label",
+			in:   "[![](https://img.shields.io/badge/ci-pass-green.svg)](https://github.com/org/repo/actions)",
+			want: "[img.shields.io/badge/ci-pass-green.svg](https://github.com/org/repo/actions)",
+		},
+		{
+			name: "mixed text and images inside explicit link",
+			in:   "[See ![icon](https://example.com/i.png) docs](https://example.com/docs)",
+			want: "[See icon docs](https://example.com/docs)",
+		},
+		{
+			name: "multiple badge links on same line",
+			in:   "[![CI](https://img.example/ci.svg)](https://ci.example) [![Docs](https://img.example/docs.svg)](https://docs.example)",
+			want: "[CI](https://ci.example) [Docs](https://docs.example)",
+		},
+		{
+			name: "badge image inside reference link",
+			in:   "[![CI](https://img.example/ci.svg)][ci-ref]",
+			want: "[CI][ci-ref]",
+		},
+		{
+			name: "local empty-alt image inside explicit link uses basename",
+			in:   "[![](/tmp/assets/diagram.png)](https://example.com/docs)",
+			want: "[diagram.png](https://example.com/docs)",
+		},
+		{
+			name: "data uri empty-alt image inside explicit link uses plain image label",
+			in:   "[![](data:image/png;base64,iVBOR)](https://example.com/docs)",
+			want: "[image](https://example.com/docs)",
+		},
+		{
+			name: "preserves feishu hosted image keys",
+			in:   "![Chart](img_v3_0212a_abc) and ![](img_v2_abc-123_DEF)",
+			want: "![Chart](img_v3_0212a_abc) and ![](img_v2_abc-123_DEF)",
+		},
+		{
+			name: "preserves feishu hosted image key inside link",
+			in:   "[![Chart](img_v3_0212a_abc)](https://example.com/report)",
+			want: "[![Chart](img_v3_0212a_abc)](https://example.com/report)",
+		},
+		{
+			name: "non-matching image key shapes are not treated as hosted",
+			in:   "![a](img_v_abc) ![b](img_v3_) ![c](img_123) ![d](img_v3_abc.png)",
+			want: "a b c d",
+		},
+		{
+			name: "local paths and data uris degrade to escaped alt or [image]",
+			in:   "![Shot](/tmp/a.png) ![](/tmp/b.png) ![Inline](data:image/png;base64,abc) ![](data:image/png;base64,abc)",
+			want: "Shot [image] Inline [image]",
+		},
+		{
+			name: "other non-http schemes and empty dest degrade safely",
+			in:   "![File](file:///tmp/a.png) ![](javascript:alert(1)) ![Empty]() ![]() ![Bad](https://)",
+			want: "File [image] Empty [image] Bad",
+		},
+		{
+			name: "escaped bang is not an image while escaped backslash before image is rewritten",
+			in:   `\![alt](https://example.com/a.png) and \\![alt](https://example.com/b.png)`,
+			want: `\![alt](https://example.com/a.png) and \\[alt](https://example.com/b.png)`,
+		},
+		{
+			name: "skips fenced code, indented code, inline code, and ref defs",
+			in: strings.Join([]string{
+				"```md",
+				"![fence](https://example.com/a.png)",
+				"```",
+				"~~~",
+				"![tilde](https://example.com/b.png)",
+				"~~~",
+				"",
+				"    ![indented](https://example.com/c.png)",
+				"",
+				"inline `![code](https://example.com/d.png)` and ``![code2](https://example.com/e.png)``",
+				`[imgref]: https://example.com/f.png "![ref](https://example.com/g.png)"`,
+			}, "\n"),
+			want: strings.Join([]string{
+				"```md",
+				"![fence](https://example.com/a.png)",
+				"```",
+				"~~~",
+				"![tilde](https://example.com/b.png)",
+				"~~~",
+				"",
+				"    ![indented](https://example.com/c.png)",
+				"",
+				"inline `![code](https://example.com/d.png)` and ``![code2](https://example.com/e.png)``",
+				`[imgref]: https://example.com/f.png "![ref](https://example.com/g.png)"`,
+			}, "\n"),
+		},
+		{
+			name:               "skips feishu tags",
+			skipCardIdempotent: true,
+			in: strings.Join([]string{
+				"<font color='grey'>![tag](https://example.com/h.png)</font>",
+				"<at id=ou_1>![at](https://example.com/i.png)</at>",
+				"<text_tag color='blue'>![tt](https://example.com/j.png)</text_tag>",
+			}, "\n"),
+			want: strings.Join([]string{
+				"<font color='grey'>![tag](https://example.com/h.png)</font>",
+				"<at id=ou_1>![at](https://example.com/i.png)</at>",
+				"<text_tag color='blue'>![tt](https://example.com/j.png)</text_tag>",
+			}, "\n"),
+		},
+		{
+			name: "rewrites image inside list item and skips list-nested fenced code",
+			in: strings.Join([]string{
+				"- ![item](https://example.com/item.png)",
+				"  ```md",
+				"  ![code](https://example.com/code.png)",
+				"  ```",
+				"  - ![sub](https://example.com/sub.png)",
+			}, "\n"),
+			want: strings.Join([]string{
+				"- [item](https://example.com/item.png)",
+				"  ```md",
+				"  ![code](https://example.com/code.png)",
+				"  ```",
+				"  - [sub](https://example.com/sub.png)",
+			}, "\n"),
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := rewriteExternalMarkdownImages(tc.in)
+			if got != tc.want {
+				t.Fatalf("rewriteExternalMarkdownImages(%q)\ngot  %q\nwant %q", tc.in, got, tc.want)
+			}
+			if again := rewriteExternalMarkdownImages(got); again != got {
+				t.Fatalf("rewriteExternalMarkdownImages not idempotent:\nfirst  %q\nsecond %q", got, again)
+			}
+			if strings.Contains(got, "%5F") || strings.Contains(got, "%5f") || strings.Contains(got, "%7E") || strings.Contains(got, "%7e") {
+				t.Fatalf("RFC 3986 unreserved char was percent-encoded: %q", got)
+			}
+			if !tc.skipCardIdempotent {
+				cm1 := CardMarkdown(tc.in)
+				if cm2 := CardMarkdown(cm1); cm2 != cm1 {
+					t.Fatalf("CardMarkdown not idempotent on %q:\nfirst  %q\nsecond %q", tc.in, cm1, cm2)
+				}
+			}
+		})
+	}
+}
+
+func TestCardMarkdownRewritesExternalImagesAndStaysIdempotent(t *testing.T) {
+	in := strings.Join([]string{
+		"> [!NOTE] [![CI](https://img.shields.io/badge/ci-pass-green)](https://github.com/org/repo/actions_(v2))",
+		"- ![系统架构](https://example.com/arch_(v1).png \"arch\")",
+		"  - ![](https://example.com/my_chart.png)",
+		"  - ![Hosted](img_v3_0212a_abc)",
+		"  - ![Local](/tmp/shot.png) and ![](data:image/png;base64,abc)",
+		"```md",
+		"![KeepInCode](https://example.com/code.png)",
+		"```",
+	}, "\n")
+
+	got := CardMarkdown(in)
+	for _, want := range []string{
+		"> **Note:** [CI](https://github.com/org/repo/actions_%28v2%29)",
+		"- [系统架构](https://example.com/arch_%28v1%29.png)",
+		"    - [example.com/my&#95;chart.png](https://example.com/my_chart.png)",
+		"    - ![Hosted](img_v3_0212a_abc)",
+		"    - Local and [image]",
+		"![KeepInCode](https://example.com/code.png)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("CardMarkdown missing %q in:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "![系统架构]") || strings.Contains(got, "![CI]") || strings.Contains(got, "![Local]") || strings.Contains(got, "![](data:") {
+		t.Fatalf("CardMarkdown left external/local image unrewritten:\n%s", got)
+	}
+	if again := CardMarkdown(got); again != got {
+		t.Fatalf("CardMarkdown not idempotent:\nfirst:\n%s\nsecond:\n%s", got, again)
+	}
+}
+
+func TestCardMarkdownExternalImagesRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		alt := rapid.SampledFrom([]string{"", "CI", "my_arch [v2]", "a|b", "<tag>", "中文图"}).Draw(t, "alt")
+		dest := rapid.SampledFrom([]string{
+			"https://example.com/pic.png",
+			"https://example.com/my_pic_(1).png",
+			"http://[::1]:8080/a_[1].png",
+			"<https://example.com/my pic_(2).png>",
+			"/tmp/local.png",
+			"data:image/png;base64,abc",
+			"img_v3_0212a_abc",
+		}).Draw(t, "dest")
+		title := rapid.SampledFrom([]string{"", ` "Title"`, ` 't'`}).Draw(t, "title")
+		inLink := rapid.Bool().Draw(t, "inLink")
+
+		img := "![" + alt + "](" + dest + title + ")"
+		doc := img
+		if inLink {
+			doc = "[" + img + "](https://target.example/p_(1))"
+		}
+
+		once := CardMarkdown(doc)
+		twice := CardMarkdown(once)
+		if twice != once {
+			t.Fatalf("CardMarkdown not idempotent on %q:\nfirst  %q\nsecond %q", doc, once, twice)
+		}
+		if dest == "img_v3_0212a_abc" {
+			if !strings.Contains(once, "img_v3_0212a_abc") {
+				t.Fatalf("hosted Feishu image key lost: %q -> %q", doc, once)
+			}
+		} else {
+			if strings.Contains(once, "![") {
+				t.Fatalf("non-hosted image survived CardMarkdown: %q -> %q", doc, once)
+			}
+		}
+	})
 }

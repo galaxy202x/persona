@@ -26,5 +26,7 @@ export function renderQrSvg(rows, { size = 184, label = "QR code" } = {}) {
     }
   }
   const viewBox = `0 0 ${n + quiet * 2} ${n + quiet * 2}`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXmlAttr(label)}" width="${Number(size) || 184}" height="${Number(size) || 184}" viewBox="${viewBox}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="${cells.join("")}" fill="#000000"/></svg>`;
+  const parsedSize = Number(size);
+  const px = Number.isFinite(parsedSize) && parsedSize > 0 ? parsedSize : 184;
+  return `<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${escapeXmlAttr(label)}" width="${px}" height="${px}" viewBox="${viewBox}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#ffffff"/><path d="${cells.join("")}" fill="#000000"/></svg>`;
 }

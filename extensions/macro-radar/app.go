@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -216,12 +217,7 @@ func loadOrCreateToken(dir string) (string, error) {
 		return "", err
 	}
 	tok := hex.EncodeToString(b)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, []byte(tok+"\n"), 0o600); err != nil {
-		return "", err
-	}
-	if err := os.Rename(tmp, p); err != nil {
-		_ = os.Remove(tmp)
+	if err := pluginkit.WriteFileAtomic(p, []byte(tok+"\n"), 0o600); err != nil {
 		return "", err
 	}
 	return tok, nil

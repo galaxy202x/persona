@@ -65,6 +65,12 @@ func (s *Service) dayCutoff(m *Meta) time.Time {
 
 // recordedWithin: what m holds as of now overlaps from–to. A day still being recorded reaches now, at most its midnight.
 func (s *Service) recordedWithin(m *Meta, now, from, to time.Time) bool {
+	end := s.daySpanEnd(m, now)
+	return m.StartedAt.Before(to) && (end.After(from) || !m.StartedAt.Before(from))
+}
+
+// daySpanEnd is until when day recording m has recorded, as of now.
+func (s *Service) daySpanEnd(m *Meta, now time.Time) time.Time {
 	end := m.StartedAt.Add(time.Duration(coverageTo(m) * float64(time.Second)))
 	switch {
 	case !m.EndedAt.IsZero():
@@ -77,7 +83,7 @@ func (s *Service) recordedWithin(m *Meta, now, from, to time.Time) bool {
 			end = latest(end, midnight)
 		}
 	}
-	return m.StartedAt.Before(to) && (end.After(from) || !m.StartedAt.Before(from))
+	return end
 }
 
 func latest(a, b time.Time) time.Time {

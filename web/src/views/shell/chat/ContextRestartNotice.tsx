@@ -8,7 +8,7 @@ import { chosenManager, defaultManager } from "../../../lib/manager-choice";
 import { NEW_MAIN_FEATURE } from "../../../lib/compaction";
 import { conversationPage } from "../../../lib/conversation-page";
 import { uuid } from "../../../lib/format";
-import { adoptConversation } from "../../../lib/outbox";
+import { adoptConversation } from "../../../lib/outbox-ask";
 import { apiOp } from "../../../lib/ops";
 import { navigate, parse, showsSession } from "../../../lib/router";
 import { hubHas, upsertSession, useStore } from "../../../lib/store";

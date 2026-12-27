@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { accountAvatar, accountGroup, agentPath, arrangeSessions, dateBucket, emptyPrefs, isDefaultView, normalizePrefs, pendingOutgoing, providerLabel, providerMarkAgent, removeSection, setupHints, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { accountAvatar, accountGroup, arrangeSessions, dateBucket, emptyPrefs, isDefaultView, normalizePrefs, providerLabel, providerMarkAgent, removeSection, setupHints, togglePin, totalUnread, viewOf, type AgentMessage, type AgentSession, type AgentSourceStatus, type Outgoing } from "./agents";
+import { pendingOutgoing } from "./agent-outgoing";
+import { agentPath } from "./agent-more";
 import { addSection, assignSection, attachmentName, blockView, isImageAttachmentKind, pageRows, safeAttachmentURL, mergeMessages, resetView, setView, toggleProvider, type WorkStep } from "./agent-more";
 import { agentLetter, markId } from "./agent-kind";
 

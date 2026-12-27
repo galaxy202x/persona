@@ -1,6 +1,7 @@
 package todolist_test
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/http/httptest"
@@ -106,5 +107,42 @@ func TestOnceElsewhereIsTheWork(t *testing.T) {
 	})
 	if err != nil || got != 2 {
 		t.Errorf("two names worked out %d times, %v", got, err)
+	}
+}
+
+func TestOversizedListRevalidatesWithinCacheBudget(t *testing.T) {
+	version := projectionVersion("1")
+	source := todolist.NewSource(&version, false, time.Now, func() todolist.Version { return todolist.NewVersion(1, 1, 1, "") })
+	var replies todolist.FlightCache[string]
+	body := bytes.Repeat([]byte("x"), todolist.MaxResponseBytes+1)
+	builds := 0
+	read := func(tag string, want int) string {
+		t.Helper()
+		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+		if tag != "" {
+			r.Header.Set("If-None-Match", tag)
+		}
+		w := httptest.NewRecorder()
+		source.Serve(w, r, "full", true, replies.Stats(), t.Logf,
+			func(ctx context.Context) (*todolist.Reply, func(*todolist.Reply)) { return replies.Begin(ctx, "all") },
+			func(w http.ResponseWriter, _ context.Context) { builds++; _, _ = w.Write(body) })
+		if w.Code != want || (want == 200 && !bytes.Equal(body, w.Body.Bytes())) || (want == 304 && w.Body.Len() != 0) {
+			t.Fatalf("response %d, %d bytes", w.Code, w.Body.Len())
+		}
+		return w.Header().Get("ETag")
+	}
+	tag := read("", 200)
+	if tag != todolist.ETag(body) {
+		t.Fatal("missing validator for compressible list")
+	}
+	read("", 200)
+	read(tag, 304)
+	if builds != 1 {
+		t.Fatalf("built %d times", builds)
+	}
+	version = "2"
+	body[0] = 'y'
+	if read(tag, 200) == tag || builds != 2 {
+		t.Fatal("stale oversized reply")
 	}
 }

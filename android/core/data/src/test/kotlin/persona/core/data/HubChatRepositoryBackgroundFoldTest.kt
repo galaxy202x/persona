@@ -292,6 +292,240 @@ class HubChatRepositoryBackgroundFoldTest {
     }
 
     @Test
+    fun coldOpenOfflineShowsCachedSnapshotAndFirstNetworkPageReplacesOldFoldGroupingWithoutMerging() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val cachedLegacyFold = Item(
+            "bgfold-legacy-old#0", 3, role = "assistant", kind = "fold",
+            fold = Fold(
+                throughSeq = 10, scope = "background", rounds = 2,
+                categories = listOf(FoldCategoryCount("patrol", 2)),
+            ),
+        )
+        val cachedItems = listOf(
+            Item("u1", 1, role = "user", kind = "text", text = "hi"),
+            cachedLegacyFold,
+            Item("a11", 11, role = "assistant", kind = "text", text = "latest"),
+        )
+        val newTimelineFold = Item(
+            "bgfold-timeline-new#0", 3, role = "assistant", kind = "fold",
+            fold = Fold(
+                throughSeq = 10, scope = "background", rounds = 1,
+                categories = listOf(FoldCategoryCount("patrol", 1)),
+            ),
+        )
+        val networkGate = CompletableDeferred<Boolean>()
+        var failNetwork = true
+        val transport = FakeChatTransport().apply {
+            fetch = {
+                if (failNetwork) throw java.io.IOException("offline")
+                ItemsResponse(
+                    items = listOf(
+                        Item("u1", 1, role = "user", kind = "text", text = "hi"),
+                        newTimelineFold,
+                        Item("a11", 11, role = "assistant", kind = "text", text = "latest"),
+                    ),
+                    hasMore = false,
+                    toSeq = 11,
+                )
+            }
+        }
+        val repo = HubChatRepository(
+            transport = transport,
+            connection = FakeConnection(),
+            cache = FakeItemsCache(CachedChat(items = cachedItems, covered = 11, hasMore = false)),
+            sessions = FakeSessions(),
+            scope = scope,
+        )
+        val snapshots = CopyOnWriteArrayList<ChatSnapshot>()
+        val observer: Job = scope.launch { repo.observe(key).collect { snapshots += it } }
+        try {
+            // Cold open while offline must display the cached snapshot immediately (never blank).
+            awaitUntil { snapshots.any { it.items.any { item -> item.id == cachedLegacyFold.id } } }
+            assertFalse(snapshots.last().items.isEmpty())
+
+            // Switching fold policy while still offline keeps the cached snapshot visible (never blank).
+            repo.setBackgroundFoldPolicy(
+                key,
+                persona.core.contracts.api.BackgroundFoldRequest.Timeline(
+                    setOf(persona.core.contracts.generated.TimelineEntryClass.PatrolFollowup),
+                ),
+            )
+            delay(100)
+            assertTrue(snapshots.last().items.any { it.id == cachedLegacyFold.id })
+            assertTrue(snapshots.none { it.items.isEmpty() && snapshots.indexOf(it) > 0 })
+
+            // Once network returns, the first authoritative page replaces the whole cached grouping cleanly:
+            // old legacy fold placeholder is gone and never merged alongside the new timeline fold placeholder.
+            failNetwork = false
+            networkGate.complete(true)
+            repo.retryLatest(key)
+            awaitUntil {
+                snapshots.lastOrNull()?.let { snap ->
+                    snap.items.any { it.id == newTimelineFold.id } &&
+                        snap.items.none { it.id == cachedLegacyFold.id }
+                } == true
+            }
+            assertEquals(listOf("u1", newTimelineFold.id, "a11"), snapshots.last().items.map { it.id })
+        } finally {
+            observer.cancelAndJoin()
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun coldOpenCachedUnfoldedUserItemsAreReplacedWholeWhenTimelinePageFoldsThem() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val cachedUnfolded = listOf(
+            Item("u1", 1, role = "user", kind = "text", text = "hi"),
+            Item("bg-user-3", 3, role = "user", kind = "text", text = "patrol prompt"),
+            Item("bg-assistant-4", 4, role = "assistant", kind = "text", text = "patrol ok"),
+            Item("a5", 5, role = "assistant", kind = "text", text = "summary"),
+        )
+        val foldedPlaceholder = Item(
+            "bgfold-timeline#0", 3, role = "assistant", kind = "fold",
+            fold = Fold(throughSeq = 4, scope = "background", rounds = 1),
+        )
+        val transport = FakeChatTransport().apply {
+            fetch = {
+                ItemsResponse(
+                    items = listOf(
+                        Item("u1", 1, role = "user", kind = "text", text = "hi"),
+                        foldedPlaceholder,
+                        Item("a5", 5, role = "assistant", kind = "text", text = "summary"),
+                    ),
+                    hasMore = false,
+                    toSeq = 5,
+                )
+            }
+        }
+        val repo = HubChatRepository(
+            transport = transport,
+            connection = FakeConnection(),
+            cache = FakeItemsCache(CachedChat(items = cachedUnfolded, covered = 5, hasMore = false)),
+            sessions = FakeSessions(),
+            scope = scope,
+        )
+        repo.setBackgroundFoldPolicy(
+            key,
+            persona.core.contracts.api.BackgroundFoldRequest.Timeline(
+                setOf(persona.core.contracts.generated.TimelineEntryClass.PatrolFollowup),
+            ),
+        )
+        val snapshots = CopyOnWriteArrayList<ChatSnapshot>()
+        val observer: Job = scope.launch { repo.observe(key).collect { snapshots += it } }
+        try {
+            awaitUntil {
+                snapshots.lastOrNull()?.let { snap ->
+                    snap.items.any { it.id == foldedPlaceholder.id }
+                } == true
+            }
+            // Cached unfolded background user item must NOT remain merged beside the new fold placeholder.
+            assertEquals(listOf("u1", foldedPlaceholder.id, "a5"), snapshots.last().items.map { it.id })
+        } finally {
+            observer.cancelAndJoin()
+            job.cancel()
+        }
+    }
+
+    @Test
+    fun coldOpenCachedRestoreReplacesWholeWindowAndTimelineMetadataAtomically() = runBlocking {
+        val job = SupervisorJob()
+        val scope = CoroutineScope(job + Dispatchers.Default)
+        val cachedUnfolded = listOf(
+            Item("u1", 1, role = "user", kind = "text", text = "hi"),
+            Item("bg-user-3", 3, role = "user", kind = "text", text = "patrol prompt"),
+            Item("bg-assistant-4", 4, role = "assistant", kind = "text", text = "patrol ok"),
+            Item("a5", 5, role = "assistant", kind = "text", text = "summary"),
+        )
+        val foldedPlaceholder = Item(
+            "bgfold-timeline#0", 3, role = "assistant", kind = "fold",
+            fold = Fold(throughSeq = 4, scope = "background", rounds = 1),
+        )
+        val pageMeta = persona.core.contracts.generated.TimelineEntryMeta(
+            id = persona.core.contracts.generated.TimelineEntryID("transcript:round:a5"),
+            classId = persona.core.contracts.generated.TimelineEntryClass.Supervision,
+            eligibility = persona.core.contracts.generated.TimelineEligibility.Movable,
+            anchor = persona.core.contracts.generated.TimelineAnchor(
+                sourceKind = persona.core.contracts.generated.TimelineSourceKind.Transcript,
+                seq = 5L, throughSeq = 5L,
+            ),
+        )
+        val releaseNetwork = CompletableDeferred<Unit>()
+        val transport = FakeChatTransport().apply {
+            fetch = { query ->
+                if (query.afterSeq != null) {
+                    ItemsResponse(
+                        items = emptyList(),
+                        fromSeq = query.afterSeq, toSeq = query.afterSeq, history = "hist-1", moreAfter = false,
+                    )
+                } else {
+                    releaseNetwork.await()
+                    ItemsResponse(
+                        items = listOf(
+                            Item("u1", 1, role = "user", kind = "text", text = "hi"),
+                            foldedPlaceholder,
+                            Item("a5", 5, role = "assistant", kind = "text", text = "summary"),
+                        ),
+                        hasMore = false,
+                        fromSeq = 1,
+                        toSeq = 5,
+                        history = "hist-1",
+                        timelineEntries = listOf(pageMeta),
+                    )
+                }
+            }
+        }
+        val repo = HubChatRepository(
+            transport = transport,
+            connection = FakeConnection(),
+            cache = FakeItemsCache(CachedChat(items = cachedUnfolded, history = "hist-1", covered = 5, hasMore = false)),
+            sessions = FakeSessions(),
+            scope = scope,
+            continuityFactory = { chat, applied -> AsyncTestContinuityAdapter(chat, applied) },
+        )
+        repo.setBackgroundFoldPolicy(
+            key,
+            persona.core.contracts.api.BackgroundFoldRequest.Timeline(
+                setOf(persona.core.contracts.generated.TimelineEntryClass.PatrolFollowup),
+            ),
+        )
+        val snapshots = CopyOnWriteArrayList<ChatSnapshot>()
+        val observer: Job = scope.launch(Dispatchers.Unconfined) { repo.observe(key).collect { snapshots += it } }
+        try {
+            // Restored cache renders first while network is still pending.
+            awaitUntil { snapshots.any { it.items.any { item -> item.id == "bg-user-3" } } }
+            releaseNetwork.complete(Unit)
+            awaitUntil { snapshots.any { it.items.any { item -> item.id == foldedPlaceholder.id } } }
+
+            var sawCache = false
+            snapshots.forEachIndexed { index, snapshot ->
+                val itemIds = snapshot.items.map { it.id }.toSet()
+                val metaIds = snapshot.timelineEntries.map { it.id.raw }.toSet()
+                if ("bg-user-3" in itemIds) sawCache = true
+                if (sawCache) {
+                    assertTrue("snapshot[$index] must never blank after cache restore", itemIds.isNotEmpty())
+                }
+                assertFalse(
+                    "snapshot[$index] must never merge cached unfolded items with new fold placeholder: $itemIds",
+                    "bg-user-3" in itemIds && foldedPlaceholder.id in itemIds,
+                )
+                assertEquals(
+                    "snapshot[$index] must publish replaced window and timeline metadata atomically: items=$itemIds, meta=$metaIds",
+                    foldedPlaceholder.id in itemIds,
+                    "transcript:round:a5" in metaIds,
+                )
+            }
+            assertEquals(listOf("u1", foldedPlaceholder.id, "a5"), snapshots.last().items.map { it.id })
+            assertEquals(listOf("transcript:round:a5"), snapshots.last().timelineEntries.map { it.id.raw })
+        } finally {
+            observer.cancelAndJoin()
+            job.cancel()
+        }
+    }
+
+    @Test
     fun olderPageTimelineMetadataIsDiscardedWhenHistoryGenerationChangesInFlight() = runBlocking {
         val job = SupervisorJob()
         val scope = CoroutineScope(job + Dispatchers.Default)

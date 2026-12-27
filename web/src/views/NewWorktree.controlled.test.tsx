@@ -247,6 +247,32 @@ afterEach(() => {
 });
 
 describe("NewWorktree controlled mode", () => {
+  it("shows grouped project and parent labels while selecting by the original ids", async () => {
+    const request = makeRequest();
+    const session = makeMemorySession(request);
+    const catalog = { ...sampleCatalog, workspaces: sampleWorkspaces.map((w, i) => ({
+      ...w, project_id: w.source_id, project_group_id: i ? "studio" : "home",
+      project_group_name: i ? "Studio" : "Home", project_group_order: i ? 1 : 2, project_order: 1,
+    })) };
+    catalog.workspaces.push({ ...catalog.workspaces[0], id: "q-c", project_id: "source-c", source_id: "source-c",
+      cwd: "/projects/demo-c", project_order: 2 });
+    const onPrepare = vi.fn().mockResolvedValue({ ...advancedPrepare, choose_parent: true });
+    await act(async () => root.render(
+      <NewWorktree request={request} session={session} onClose={onClose} owner={OWNER} catalog={catalog}
+        machines={sampleMachines} isAdmitted={() => true} onPrepare={onPrepare} />,
+    ));
+    await flush();
+    const select = (key: string) => field(t(`worktree-composer.${key}`)) as unknown as HTMLSelectElement;
+    expect([...select("project").options].map((o) => o.text)).toEqual([
+      "Studio › Demo", "Home › Demo · /projects/demo", "Home › Demo · /projects/demo-c",
+    ]);
+    await setField(t("worktree-composer.project"), "source-b");
+    expect(session.getSnapshot().draft.source.workspaceId).toBe("source-b");
+    expect([...select("parent").options].find((o) => o.value === "parent:source-a")?.text).toBe("Home › Demo › Main checkout · /projects/demo");
+    await setField(t("worktree-composer.parent"), "parent:source-a");
+    expect(session.getSnapshot().draft.parent?.workspaceId).toBe("source-a");
+  });
+
   it("runs prepare, provider search, preset save, create, openCreated, startAgent and create-another with zero default singletons", async () => {
     const request = makeRequest();
     const created: WorktreeCreated = { workspace_id: "new-wt", path: "/worktrees/new-wt", branch: "feat/new", terminal: "pane:p1" };

@@ -26,16 +26,25 @@ func (b HomeBlocker) Blocked(raw, canon, def, legacy string, patterns []string) 
 	if len(patterns) == 0 || (raw == "" && canon == "") {
 		return false
 	}
+	canonOf := func(p string) string {
+		if b.canonicalize != nil {
+			return b.canonicalize(p)
+		}
+		return p
+	}
 	if canon == "" {
-		canon = b.canonicalize(raw)
+		canon = canonOf(raw)
 	}
 	if IsDefaultHome(canon, def, legacy) {
 		return false
 	}
-	if raw != "" && IsDefaultHome(b.canonicalize(raw), def, legacy) {
+	if raw != "" && IsDefaultHome(canonOf(raw), def, legacy) {
 		return false
 	}
-	real := b.realHome()
+	real := b.home
+	if b.realHome != nil {
+		real = b.realHome()
+	}
 	if raw != "" && proto.DirPatternMatchedOn(raw, b.home, real, patterns) != "" {
 		return true
 	}

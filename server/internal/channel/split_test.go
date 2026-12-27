@@ -3,6 +3,8 @@ package channel
 import (
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 // assertFencesBalanced replays Split's fence rule over one piece: every piece must leave every block closed.
@@ -475,4 +477,135 @@ func TestSplitStraddlingBacktickOpenerKeptIntact(t *testing.T) {
 	if pending != 4 || len(open) != 1 || open[0].start != 0 || open[0].length != 6 {
 		t.Fatalf("scanSpans with prefixRun: open=%+v pending=%d, want open=[{0 6}] pending=4", open, pending)
 	}
+}
+
+func TestSplitUnmatchedDelimitersAndNestedSpans(t *testing.T) {
+	link := "[docs guide](https://example.com/a/guide)"
+	parenLink := "[Go](https://en.wikipedia.org/wiki/Go_(programming_language))"
+	badgeLink := "[![ci](https://img.example/ci.svg)](https://example.com/ci)"
+	code := "`short code span`"
+	doubleCode := "``double code``"
+
+	cases := []struct {
+		name string
+		text string
+		n    int
+		keep string
+	}{
+		{
+			name: "bare less-than before link",
+			text: "check a < b " + strings.Repeat("x", 32) + " " + link + " tail\nend",
+			n:    60,
+			keep: link,
+		},
+		{
+			name: "unclosed bracket before inline code",
+			text: "note [todo " + strings.Repeat("x", 34) + code + " tail\nend",
+			n:    60,
+			keep: code,
+		},
+		{
+			name: "unmatched single backtick before double-backtick code and link",
+			text: "don`t skip " + strings.Repeat("x", 16) + doubleCode + " " + link + " tail\nend",
+			n:    60,
+			keep: link,
+		},
+		{
+			name: "unmatched single backtick does not break later double-backtick code",
+			text: "don`t skip " + strings.Repeat("x", 35) + doubleCode + " tail\nend",
+			n:    60,
+			keep: doubleCode,
+		},
+		{
+			name: "nested inline code inside over-long link stays intact",
+			text: "[very long label " + strings.Repeat("x", 26) + code + " end](https://example.com/" + strings.Repeat("p", 40) + ")\nend",
+			n:    60,
+			keep: code,
+		},
+		{
+			name: "link with balanced parentheses in destination stays intact",
+			text: strings.Repeat("a", 12) + parenLink + " tail\nend",
+			n:    80,
+			keep: parenLink,
+		},
+		{
+			name: "linked badge with nested brackets stays intact",
+			text: strings.Repeat("a", 30) + badgeLink + " tail\nend",
+			n:    80,
+			keep: badgeLink,
+		},
+		{
+			name: "multi-piece backtick opener accumulates prefixRun",
+			text: "aaaaaa" + strings.Repeat("`", 12) + "x`y" + strings.Repeat("`", 12) + "aaaa[a](b)z`\nend",
+			n:    16,
+			keep: "[a](b)",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			parts := Split(tc.text, tc.n)
+			if len(parts) < 2 {
+				t.Fatalf("got %d pieces, want >= 2", len(parts))
+			}
+			if strings.ReplaceAll(strings.Join(parts, ""), "\n", "") != strings.ReplaceAll(tc.text, "\n", "") {
+				t.Fatalf("pieces do not reassemble source: %q", parts)
+			}
+			found := false
+			for i, p := range parts {
+				if l := len([]rune(p)); l > tc.n {
+					t.Fatalf("piece %d has %d runes, limit is %d", i, l, tc.n)
+				}
+				if strings.Contains(p, tc.keep) {
+					found = true
+				}
+			}
+			if !found {
+				t.Fatalf("span %q was split across pieces: %q", tc.keep, parts)
+			}
+		})
+	}
+}
+
+func TestSplitInlineSpansRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(48, 80).Draw(t, "n")
+		prefixTokens := rapid.SliceOfN(rapid.SampledFrom([]string{
+			"word ", "a < b ", "note [open ", "don`t ", "alpha ", "beta, ", "汉字。", "``` ",
+		}), 4, 14).Draw(t, "prefix")
+		target := rapid.SampledFrom([]string{
+			"[Go](https://en.wikipedia.org/wiki/Go_(programming_language))",
+			"[![ci](https://img.example/ci.svg)](https://example.com/ci)",
+			"``double code``",
+			"<https://example.com/path/to/item>",
+			"&hellip;",
+		}).Draw(t, "target")
+		// Keep any stray backtick run in prefix strictly unmatched so target stays outside any code span.
+		prefix := strings.Join(prefixTokens, "")
+		prefix = strings.ReplaceAll(prefix, "```", " ")
+		if strings.Count(prefix, "`") > 1 {
+			// Leave at most one stray single backtick so two stray backticks cannot pair around target.
+			first := strings.IndexByte(prefix, '`')
+			prefix = prefix[:first+1] + strings.ReplaceAll(prefix[first+1:], "`", "")
+		}
+		tail := strings.Repeat("tail ", rapid.IntRange(4, 12).Draw(t, "tail"))
+		text := prefix + target + " " + tail
+
+		parts := Split(text, n)
+		if strings.ReplaceAll(strings.Join(parts, ""), "\n", "") != strings.ReplaceAll(text, "\n", "") {
+			t.Fatalf("reassembly mismatch: %q", parts)
+		}
+		found := false
+		for i, p := range parts {
+			if l := len([]rune(p)); l == 0 || l > n {
+				t.Fatalf("piece %d has %d runes, want 1..%d", i, l, n)
+			}
+			if strings.Contains(p, target) {
+				found = true
+			}
+		}
+		if len([]rune(target)) <= n-8 && !found {
+			t.Fatalf("target %q was split across pieces for n=%d: %q", target, n, parts)
+		}
+	})
 }

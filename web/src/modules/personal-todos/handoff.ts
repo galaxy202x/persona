@@ -18,14 +18,8 @@ import { ownerHeaders } from "../../lib/manager-choice";
 import { machineWithHub } from "../../lib/mesh";
 import { openNewAgent } from "../../lib/new-agent";
 import { isTransient } from "../../lib/ops";
-import {
-  adoptConversation,
-  entryReason,
-  noteSent,
-  outboxEntry,
-  queueToSession,
-  retryOutboxEntry,
-} from "../../lib/outbox";
+import { entryReason, outboxEntry, outboxWentIn, retryOutboxEntry } from "../../lib/outbox";
+import { adoptConversation, noteSent, queueToSession } from "../../lib/outbox-ask";
 import { navigate, type Route } from "../../lib/router";
 import { getState, refreshAssistant } from "../../lib/store";
 import { byTime } from "../../lib/times";
@@ -190,7 +184,7 @@ async function deliver(job: HandOffJob<PersonalTodoHandOffPayload>): Promise<voi
     const existing = prior ? outboxEntry(target.machine_id, target.session_id, prior) : undefined;
     if (existing?.state !== "sent") {
       let entry;
-      if (prior && existing) {
+      if (prior && (existing || outboxWentIn(prior))) {
         entry = retryOutboxEntry(target.machine_id, target.session_id, prior);
       } else {
         const text = personalTodoHandoffMessage(item, askText);

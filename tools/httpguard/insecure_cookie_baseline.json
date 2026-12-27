@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of insecure cookie attributes in extensions/ non-test Go code: http.SetCookie cookies missing HttpOnly for credential/session names or explicitly setting HttpOnly:false, missing or default SameSite (and SameSite=None without Secure), and direct Set-Cookie response headers for session/auth cookies missing HttpOnly or SameSite. Pure UI preference/readable-theme cookies and JavaScript-readable CSRF double-submit cookies are exempt from the HttpOnly rule; deletion cookies (MaxAge<0, expired) are ignored. Entries here are retained for avoided directories or open-PR collisions. Counts may stay the same or decrease, never increase; files not listed allow 0.",
+  "files": {}
+}

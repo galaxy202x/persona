@@ -1465,6 +1465,27 @@ class HubChatRepository(
         allowWatchOnNotLoaded: Boolean = initial,
     ) = latestPage(entry, initial = initial, allowWatchOnNotLoaded = allowWatchOnNotLoaded, silentOnError = false)
 
+    /**
+     * When cold-opening a session restored from disk cache, background fold grouping may differ between the cached
+     * snapshot and the first network page (for example, legacy fold vs adopted timeline `fold_classes`, or a policy
+     * updated while offline). In that case replace the whole window cleanly via [Input.Reload] once the first network
+     * page arrives so two groupings are never merged, while keeping the cached snapshot visible until then.
+     */
+    private fun shouldReplaceRestoredCache(entry: Entry, page: ItemsResponse): Boolean {
+        if (!entry.restoredFromCache) return false
+        val policyFolds = when (val policy = backgroundFoldPolicy[entry.key]) {
+            is persona.core.contracts.api.BackgroundFoldRequest.Timeline -> true
+            is persona.core.contracts.api.BackgroundFoldRequest.Legacy -> policy.enabled
+            null -> false
+        }
+        val cachedHasBackgroundFold = entry.reducer.items.any {
+            it.kind == "fold" && it.fold?.scope == "background"
+        }
+        val pageHasTimelineOrBackgroundFold = page.timelineEntries.isNotEmpty() ||
+            page.items.any { it.kind == "fold" && it.fold?.scope == "background" }
+        return policyFolds || cachedHasBackgroundFold || pageHasTimelineOrBackgroundFold
+    }
+
     private suspend fun latestPage(
         entry: Entry,
         initial: Boolean = false,
@@ -1502,7 +1523,8 @@ class HubChatRepository(
                         publish(entry, verified = false)
                     } else {
                         val previousHistory = entry.reducer.history
-                        val result = if (initial) entry.continuity.accept(Input.Latest(Batch(page.items, page.history,
+                        val replaceCache = initial && shouldReplaceRestoredCache(entry, page)
+                        val result = if (initial && !replaceCache) entry.continuity.accept(Input.Latest(Batch(page.items, page.history,
                             toSeq = page.toSeq, hasMore = page.hasMore, committedToSeq = page.committedToSeq)))!!
                         else entry.continuity.accept(Input.Reload(page.items, page.history, page.toSeq, page.hasMore,
                             committedToSeq = page.committedToSeq))!!
@@ -1564,7 +1586,8 @@ class HubChatRepository(
                 }
                 return@withLock false
             }
-            val input = if (initial) Input.Latest(Batch(page.items, page.history, toSeq = page.toSeq,
+            val replaceCache = initial && entry.lock.withLock { shouldReplaceRestoredCache(entry, page) }
+            val input = if (initial && !replaceCache) Input.Latest(Batch(page.items, page.history, toSeq = page.toSeq,
                 hasMore = page.hasMore, committedToSeq = page.committedToSeq))
                 else Input.Reload(page.items, page.history, page.toSeq, page.hasMore, committedToSeq = page.committedToSeq)
             val result = queuePageAsync(entry, stamp, page, input, reloadOrLatest = true) { ownsTransfer = false }

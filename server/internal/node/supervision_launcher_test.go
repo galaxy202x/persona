@@ -37,15 +37,10 @@ func TestRuntimeLauncherReportsVerifiedSupervisionChannel(t *testing.T) {
 }
 
 func TestSupervisionRefusalListsSnapshotWithoutStartingDiscovery(t *testing.T) {
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
 	launcherCache.at, launcherCache.list = time.Time{}, []proto.Launcher{{Name: "local-cc", Source: "zshrc"}, {Name: "grok", Source: "grok", Assistant: true}}
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
 	n := &Node{}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		err := n.supervisionRuntimeRefusal(i18n.With(context.Background(), lang)).(*rpc.Error)

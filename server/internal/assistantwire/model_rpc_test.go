@@ -76,6 +76,56 @@ func TestModelCandidateEffortLegacyBytes(t *testing.T) {
 	}
 }
 
+func TestModelFailedHTTPStatusWire(t *testing.T) {
+	failed := ModelFailed{HTTPStatus: 429}
+	raw, err := json.Marshal(failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"http_status":429}` {
+		t.Fatalf("ModelFailed bytes = %s", raw)
+	}
+	if err := wire.ValidateJSON("ModelFailed", raw); err != nil {
+		t.Fatalf("schema rejected ModelFailed: %v", err)
+	}
+	var sdkFailed wire.ModelFailed
+	if err := json.Unmarshal(raw, &sdkFailed); err != nil || sdkFailed.HTTPStatus != 429 {
+		t.Fatalf("SDK decoded %s as %+v: %v", raw, sdkFailed, err)
+	}
+	if raw, err := json.Marshal(ModelFailed{}); err != nil || string(raw) != `{}` {
+		t.Fatalf("empty ModelFailed = %s, %v; http_status must stay omitted", raw, err)
+	}
+
+	attempt := ModelAttempt{Model: "a", Code: CodeModelFailed, Message: "upstream", HTTPStatus: 503, Seconds: 1}
+	raw, err = json.Marshal(attempt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := wire.ValidateJSON("ModelAttempt", raw); err != nil {
+		t.Fatalf("schema rejected ModelAttempt: %v", err)
+	}
+	var sdkAttempt wire.ModelAttempt
+	if err := json.Unmarshal(raw, &sdkAttempt); err != nil || sdkAttempt.HTTPStatus != 503 {
+		t.Fatalf("SDK decoded %s as %+v: %v", raw, sdkAttempt, err)
+	}
+	var mirror ModelAttempt
+	if err := json.Unmarshal(raw, &mirror); err != nil || mirror.HTTPStatus != 503 {
+		t.Fatalf("assistant decoded %s as %+v: %v", raw, mirror, err)
+	}
+
+	// A zero status is absent, so old attempt payloads keep their exact bytes on both sides.
+	const legacy = `{"model":"a","code":"model_failed","message":"empty","seconds":1,"usage":{"input_tokens":0,"output_tokens":0,"requests":0}}`
+	for _, target := range []any{new(ModelAttempt), new(wire.ModelAttempt)} {
+		if err := json.Unmarshal([]byte(legacy), target); err != nil {
+			t.Fatal(err)
+		}
+		got, err := json.Marshal(target)
+		if err != nil || string(got) != legacy {
+			t.Fatalf("%T changed legacy bytes to %s: %v", target, got, err)
+		}
+	}
+}
+
 func TestModelCacheSystemWire(t *testing.T) {
 	const base = `"messages":[{"role":"user","content":"hello"}]`
 	for _, enabled := range []bool{false, true} {

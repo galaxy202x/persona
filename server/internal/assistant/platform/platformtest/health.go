@@ -138,6 +138,17 @@ func (e *ClaimedHealthCompatExt) ServeInternalHTTP(w http.ResponseWriter, r *htt
 		clone.URL.Path = "/api/v1/assistant/health/tell"
 		e.TellMux.ServeHTTP(w, clone)
 		return nil
+	case r.Method == http.MethodPost && (path == "/__health_compat/v1/tools/intake" || path == "/__health_compat/v1/tools/strength"):
+		var req struct {
+			Action string `json:"action"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Action) == "" {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":"invalid_params","error":"missing tool action"}`))
+			return nil
+		}
+		fallthrough
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true}`))

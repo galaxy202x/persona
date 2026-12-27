@@ -116,9 +116,11 @@ def dumps(m):
 
 def git(*args):
     """Run git in ROOT, capturing text output. Callers interpret the status; every caller must distinguish a name
-    git does not know from git itself failing (issue #100)."""
+    git does not know from git itself failing (issue #100). A bounded timeout keeps a hung git from wedging CI."""
     try:
-        return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True)
+        return subprocess.run(["git", "-C", ROOT, *args], capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        sys.exit("git timed out after 60 seconds: %s" % " ".join(args))
     except OSError as e:
         sys.exit("could not run git: %s" % e)
 
@@ -249,35 +251,94 @@ def referenced(m):
     """The package paths a manifest references, as (what, path, kind): kind "skill" is a directory with SKILL.md,
     "file" a file. The hub refuses a package without them at install (nwverse/persona server/internal/extension).
     A skill or instructions with "source": "data" lives in the extension's data directory, which the extension
-    writes at run time, so the package does not carry it."""
-    c = m.get("contributes") or {}
+    writes at run time, so the package does not carry it.
+
+    Malformed nodes (a non-dict contributes object or a non-list/non-dict child) are skipped rather than raising
+    AttributeError here: the schema checks name the shape, while this function only ever reads paths."""
+    if not isinstance(m, dict):
+        return []
+    c = m.get("contributes")
+    c = c if isinstance(c, dict) else {}
     out = []
     if "icon" in m:
         out.append(("icon", m["icon"], "icon"))
-    for s in c.get("skills") or []:
-        if s.get("source") != "data":
-            out.append(("skills %s: dir" % s.get("id"), s.get("dir"), "skill"))
-    for p in c.get("prompts") or []:
-        if p.get("kind") == "instructions" and p.get("source") != "data":
-            out.append(("prompts %s: file" % p.get("id"), p.get("file"), "file"))
-    for a in c.get("assistant") or []:
-        for sk in a.get("skills") or []:
-            out.append(("assistant %s: skills" % a.get("id"), sk, "skill"))
-        for key in ("instructions", "gate"):
-            if a.get(key):
-                out.append(("assistant %s: %s" % (a.get("id"), key), a.get(key), "file"))
-    for look in c.get("looks") or []:
-        for size, p in sorted(((look.get("avatar") or {}).get("sizes") or {}).items()):
-            out.append(("looks %s: avatar %s" % (look.get("id"), size), p, "file"))
-        for state, s in sorted(((look.get("dot") or {}).get("states") or {}).items()):
-            out.append(("looks %s: dot %s" % (look.get("id"), state), (s or {}).get("file"), "file"))
+    skills = c.get("skills")
+    if isinstance(skills, list):
+        for s in skills:
+            if isinstance(s, dict) and s.get("source") != "data":
+                out.append(("skills %s: dir" % s.get("id"), s.get("dir"), "skill"))
+    prompts = c.get("prompts")
+    if isinstance(prompts, list):
+        for p in prompts:
+            if isinstance(p, dict) and p.get("kind") == "instructions" and p.get("source") != "data":
+                out.append(("prompts %s: file" % p.get("id"), p.get("file"), "file"))
+    assistants = c.get("assistant")
+    if isinstance(assistants, list):
+        for a in assistants:
+            if not isinstance(a, dict):
+                continue
+            assistant_skills = a.get("skills")
+            if isinstance(assistant_skills, list):
+                for sk in assistant_skills:
+                    out.append(("assistant %s: skills" % a.get("id"), sk, "skill"))
+            for key in ("instructions", "gate"):
+                if a.get(key):
+                    out.append(("assistant %s: %s" % (a.get("id"), key), a.get(key), "file"))
+    looks = c.get("looks")
+    if isinstance(looks, list):
+        for look in looks:
+            if not isinstance(look, dict):
+                continue
+            avatar = look.get("avatar")
+            if isinstance(avatar, dict):
+                sizes = avatar.get("sizes")
+                if isinstance(sizes, dict):
+                    for size, p in sorted(sizes.items()):
+                        out.append(("looks %s: avatar %s" % (look.get("id"), size), p, "file"))
+            dot = look.get("dot")
+            if isinstance(dot, dict):
+                states = dot.get("states")
+                if isinstance(states, dict):
+                    for state, s in sorted(states.items()):
+                        if isinstance(s, dict):
+                            out.append(("looks %s: dot %s" % (look.get("id"), state), s.get("file"), "file"))
     return out
 
 
 def inside(p):
-    """A clean relative path inside the package, as the hub takes one (its checkPackagePath)."""
+    """A clean relative path inside the package, as the hub takes one (its checkPackagePath). Control bytes
+    (including NUL) are rejected up front: handing a NUL path to os.path.isfile raises an uncaught ValueError."""
     return isinstance(p, str) and p not in ("", ".", "..") and not p.startswith(("/", "../")) and "\\" not in p \
-        and posixpath.normpath(p) == p
+        and posixpath.normpath(p) == p and not any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in p)
+
+
+def _packaged_file_problem(root, rel):
+    """Validate root/<rel> as a packaged file without following symlinks, matching icons.contained_file.
+
+    Every segment, including the final file, must not be a symlink (even one resolving back inside the
+    extension), so a symlinked parent directory cannot smuggle a reference out of the package. The target
+    must then be a regular file whose resolved path stays under root. Returns None when safe, otherwise one
+    of "missing", "symlink" or "escape"; callers own the user-facing wording. Never raises on a broken link
+    or a path that does not exist."""
+    if os.path.islink(root):
+        return "symlink"
+    current = root
+    for part in rel.split("/"):
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            return "symlink"
+    if not os.path.isfile(current):
+        return "missing"
+    try:
+        root_real = os.path.realpath(root)
+        target_real = os.path.realpath(current)
+    except OSError:
+        return "escape"
+    try:
+        inside_real = os.path.commonpath([root_real, target_real]) == root_real
+    except ValueError:
+        inside_real = False
+    return None if inside_real else "escape"
 
 
 def check_files(id, m):
@@ -296,10 +357,23 @@ def check_files(id, m):
                 icons.validate_icon(root, p)
             except (ValueError, OSError) as e:
                 bad.append("%s: %s" % (where, e))
-        elif kind == "skill" and not os.path.isfile(os.path.join(root, p, "SKILL.md")):
-            bad.append("%s has no SKILL.md" % where)
-        elif kind == "file" and not os.path.isfile(os.path.join(root, p)):
-            bad.append("%s is not a file in the extension" % where)
+        elif kind == "skill":
+            problem = _packaged_file_problem(root, posixpath.join(p, "SKILL.md"))
+            if problem == "missing":
+                bad.append("%s has no SKILL.md" % where)
+            elif problem == "symlink":
+                bad.append("%s reaches SKILL.md through a symlink path component; the skill directory and SKILL.md "
+                           "must be real files inside the extension" % where)
+            elif problem == "escape":
+                bad.append("%s resolves outside the extension directory" % where)
+        elif kind == "file":
+            problem = _packaged_file_problem(root, p)
+            if problem == "missing":
+                bad.append("%s is not a file in the extension" % where)
+            elif problem == "symlink":
+                bad.append("%s is a symlink; referenced files must be real files inside the extension" % where)
+            elif problem == "escape":
+                bad.append("%s resolves outside the extension directory" % where)
     return bad
 
 
@@ -679,7 +753,7 @@ def check_junk(id):
     def raise_error(e):
         raise e  # an unreadable tree must fail the check, not scan as clean
 
-    for d in PACKAGED_DIRS:
+    for d in (*PACKAGED_DIRS, "l10n"):
         top = os.path.join(root, d)
         if not os.path.isdir(top):
             continue  # most extensions have neither directory; os.walk's NotFound is not junk to report
@@ -731,14 +805,22 @@ def check():
         try:
             entry = catalog.source_entry(m)
             inventory.append(entry)
+            catalog.check_repository_hosts_floor(m)  # needs no published catalog, so it holds in every PR
             if catalog.CATALOG.exists():
                 prior_entry = previous.get(id)
                 try:
                     # Validate the deterministic target the publisher will use: an automatic patch
                     # keeps the tracked version, so the source version alone can be older than the
-                    # published one. History is not needed for the schema/floor checks here.
+                    # published one. When unchanged, validate the effective published version so an
+                    # automatic-patched compatibility release does not fail against its own baseline.
                     resolved = catalog.resolve_release(entry, prior_entry, None)
-                    target = resolved[1] if resolved is not None else entry["manifest"]
+                    if resolved is not None:
+                        target = resolved[1]
+                    elif prior_entry is not None:
+                        target = dict(entry["manifest"],
+                                      version=catalog.current_release(prior_entry)["manifest"]["version"])
+                    else:
+                        target = entry["manifest"]
                     catalog.check_source_release(target, prior_entry)
                 except ValueError as e:
                     bad.append("extensions/%s: %s" % (id, e))

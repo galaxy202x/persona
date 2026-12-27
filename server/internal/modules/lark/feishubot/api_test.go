@@ -717,3 +717,232 @@ func TestChatKindReadsTheChat(t *testing.T) {
 		t.Fatal("an error answer came back as a kind")
 	}
 }
+
+// Monthly quota exhaustion (99991403) pauses subsequent calls on the 1h -> 2h -> 4h -> 6h ladder with zero
+// outbound traffic during the pause window, logs once per entered window, and clears on the first successful probe.
+func TestClientMonthlyQuotaPauseAndRecovery(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusTooManyRequests} {
+		t.Run("http_"+strconv.Itoa(status), func(t *testing.T) {
+			var quotaExceeded atomic.Bool
+			quotaExceeded.Store(true)
+			c, _, hits, _ := retryAPIClient(t, func(w http.ResponseWriter, r *http.Request, _ *atomic.Int32) {
+				if quotaExceeded.Load() {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(status)
+					okJSON(w, map[string]any{"code": 99991403, "msg": "monthly api call quota exceeded"})
+					return
+				}
+				okJSON(w, map[string]any{"code": 0, "data": map[string]any{"message_id": "om_ok"}})
+			})
+			now := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+			var logs []string
+			c.WithNow(func() time.Time { return now }).WithLogf(func(format string, args ...any) {
+				logs = append(logs, strings.TrimSpace(strconv.Itoa(len(logs))+":"+format))
+			})
+
+			ctx := context.Background()
+			// First call hits 99991403: must NOT retry (hits == 1), logs once, and opens a 1h pause.
+			_, err := c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("hi"), "uuid-1")
+			var apiErr *APIError
+			if !errors.As(err, &apiErr) || apiErr.Code != 99991403 || hits.Load() != 1 {
+				t.Fatalf("first call err=%v hits=%d", err, hits.Load())
+			}
+			if RateLimited(err) || Transient(err) {
+				t.Fatalf("99991403 must not be classified as short-term RateLimited/Transient: %v", err)
+			}
+			if len(logs) != 1 {
+				t.Fatalf("logs=%d, want 1", len(logs))
+			}
+
+			// Subsequent calls during the 1h window make zero network hits and return *QuotaPausedError.
+			for name, call := range map[string]func() error{
+				"send":        func() error { _, e := c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("hi"), "uuid-2"); return e },
+				"update_card": func() error { return c.UpdateCard(ctx, "om_1", `{"elements":[]}`) },
+				"react":       func() error { _, e := c.React(ctx, "om_1", "OK"); return e },
+				"bot_info":    func() error { _, e := c.BotInfo(ctx); return e },
+				"resource":    func() error { _, _, e := downloadOnce(ctx, c); return e },
+			} {
+				err := call()
+				var paused *QuotaPausedError
+				if !errors.As(err, &paused) || paused.Code() != 99991403 || !paused.ResumeAt().Equal(now.Add(time.Hour)) {
+					t.Fatalf("%s during pause: err=%v", name, err)
+				}
+				if ErrorCode(err) != 99991403 || RateLimited(err) || Transient(err) {
+					t.Fatalf("%s classification: code=%d rateLimited=%v transient=%v", name, ErrorCode(err), RateLimited(err), Transient(err))
+				}
+			}
+			if hits.Load() != 1 || len(logs) != 1 {
+				t.Fatalf("during pause hits=%d logs=%d, want 1/1", hits.Load(), len(logs))
+			}
+
+			// Advance 1h: probe goes through and fails again -> escalates to 2h pause, logs once for the new window.
+			now = now.Add(time.Hour)
+			_, err = c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("probe"), "uuid-3")
+			if !errors.As(err, &apiErr) || apiErr.Code != 99991403 || hits.Load() != 2 || len(logs) != 2 {
+				t.Fatalf("probe fail: err=%v hits=%d logs=%d", err, hits.Load(), len(logs))
+			}
+			// Still paused 90m later (2h window).
+			now = now.Add(90 * time.Minute)
+			_, err = c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("still paused"), "uuid-4")
+			var paused *QuotaPausedError
+			if !errors.As(err, &paused) || hits.Load() != 2 {
+				t.Fatalf("90m into 2h window: err=%v hits=%d", err, hits.Load())
+			}
+
+			// Advance past 2h window: probe succeeds and resets the backoff ladder to 1h.
+			now = now.Add(30 * time.Minute)
+			quotaExceeded.Store(false)
+			id, err := c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("recovered"), "uuid-5")
+			if err != nil || id != "om_ok" || hits.Load() != 3 {
+				t.Fatalf("probe recovery: id=%q err=%v hits=%d", id, err, hits.Load())
+			}
+			// A later 99991403 starts back at 1h.
+			quotaExceeded.Store(true)
+			_, _ = c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("again"), "uuid-6")
+			_, err = c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("check"), "uuid-7")
+			if !errors.As(err, &paused) || !paused.ResumeAt().Equal(now.Add(time.Hour)) {
+				t.Fatalf("post-recovery ladder reset: err=%v want resumeAt=%v", err, now.Add(time.Hour))
+			}
+		})
+	}
+}
+
+// 230049 (message is being sent) is retried with short backoff on idempotent POSTs that carry a uuid (preserving the
+// original uuid), and never retried on uuid-less POSTs or non-POST calls.
+func TestMessageBeingSentRetryPolicy(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name      string
+		uuid      string
+		do        func(c *Client) (string, error)
+		wantHits  int32
+		wantRetry bool
+	}{
+		{
+			name: "keyed send retries with same uuid",
+			uuid: "send:oc_1:turn1",
+			do: func(c *Client) (string, error) {
+				return c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("hi"), "send:oc_1:turn1")
+			},
+			wantHits:  2,
+			wantRetry: true,
+		},
+		{
+			name: "keyed send_user retries with same uuid",
+			uuid: "senduser:ou_1:turn1",
+			do: func(c *Client) (string, error) {
+				id, _, err := c.SendUser(ctx, "ou_1", TypeText, TextContent("hi"), "senduser:ou_1:turn1")
+				return id, err
+			},
+			wantHits:  2,
+			wantRetry: true,
+		},
+		{
+			name: "keyed reply retries with same uuid",
+			uuid: "reply:om_1:turn1",
+			do: func(c *Client) (string, error) {
+				return c.Reply(ctx, "om_1", TypeText, TextContent("hi"), "reply:om_1:turn1", true)
+			},
+			wantHits:  2,
+			wantRetry: true,
+		},
+		{
+			name: "unkeyed send never retries 230049",
+			uuid: "",
+			do: func(c *Client) (string, error) {
+				return c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("hi"), "")
+			},
+			wantHits:  1,
+			wantRetry: false,
+		},
+		{
+			name:      "unkeyed reply never retries 230049",
+			uuid:      "",
+			do:        func(c *Client) (string, error) { return c.Reply(ctx, "om_1", TypeText, TextContent("hi"), "", false) },
+			wantHits:  1,
+			wantRetry: false,
+		},
+		{
+			name:      "patch update never retries 230049",
+			uuid:      "",
+			do:        func(c *Client) (string, error) { return "", c.UpdateCard(ctx, "om_1", `{"elements":[]}`) },
+			wantHits:  1,
+			wantRetry: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var seenUUIDs []string
+			c, _, hits, _ := retryAPIClient(t, func(w http.ResponseWriter, r *http.Request, n *atomic.Int32) {
+				var in map[string]any
+				body, _ := io.ReadAll(r.Body)
+				_ = json.Unmarshal(body, &in)
+				if u, ok := in["uuid"].(string); ok {
+					seenUUIDs = append(seenUUIDs, u)
+				}
+				if n.Load() == 1 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					okJSON(w, map[string]any{"code": codeMessageBeingSent, "msg": "The message is being sent."})
+					return
+				}
+				okJSON(w, map[string]any{"code": 0, "data": map[string]any{"message_id": "om_converged", "chat_id": "oc_1"}})
+			})
+			slept := recordSleeps()
+			id, err := tc.do(c)
+			if hits.Load() != tc.wantHits {
+				t.Fatalf("hits=%d want %d (err=%v)", hits.Load(), tc.wantHits, err)
+			}
+			if !tc.wantRetry {
+				var apiErr *APIError
+				if !errors.As(err, &apiErr) || apiErr.Code != codeMessageBeingSent || len(*slept) != 0 {
+					t.Fatalf("err=%v sleeps=%v, want 230049 with 0 sleeps", err, *slept)
+				}
+				return
+			}
+			if err != nil || id != "om_converged" || len(*slept) != 1 || (*slept)[0] > callBackoff[0]*5/4 {
+				t.Fatalf("id=%q err=%v sleeps=%v", id, err, *slept)
+			}
+			if len(seenUUIDs) != 2 || seenUUIDs[0] != tc.uuid || seenUUIDs[1] != tc.uuid {
+				t.Fatalf("seenUUIDs=%v, want two copies of %q", seenUUIDs, tc.uuid)
+			}
+		})
+	}
+}
+
+// WritePacer throttles outbound write methods (POST/PATCH/PUT/DELETE) while leaving GET calls unpaced and honoring
+// context cancellation.
+func TestClientWritePacerAndDisable(t *testing.T) {
+	c, _, hits, _ := retryAPIClient(t, func(w http.ResponseWriter, r *http.Request, _ *atomic.Int32) {
+		if r.Method == http.MethodGet {
+			botInfoOK(w)
+			return
+		}
+		okJSON(w, map[string]any{"code": 0, "data": map[string]any{"message_id": "om_1"}})
+	})
+	c.WithWriteRate(0.1, 1)
+
+	ctx := context.Background()
+	// First write consumes the burst token immediately.
+	if _, err := c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("first"), "u1"); err != nil {
+		t.Fatalf("first send: %v", err)
+	}
+	// Second write blocks on the pacer and aborts on context timeout with no extra HTTP hit.
+	shortCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	if _, err := c.Send(shortCtx, "chat_id", "oc_1", TypeText, TextContent("second"), "u2"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("paced send err=%v, want DeadlineExceeded", err)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("hits=%d, want 1", hits.Load())
+	}
+	// Read calls (GET) are not gated by the write pacer.
+	if info, err := c.BotInfo(ctx); err != nil || info.OpenID != "o1" || hits.Load() != 2 {
+		t.Fatalf("GET while write-paced: info=%+v err=%v hits=%d", info, err, hits.Load())
+	}
+	// Disabling the pacer lets rapid writes through immediately.
+	c.WithWriteRate(0, 0)
+	if _, err := c.Send(ctx, "chat_id", "oc_1", TypeText, TextContent("third"), "u3"); err != nil || hits.Load() != 3 {
+		t.Fatalf("disabled pacer send: err=%v hits=%d", err, hits.Load())
+	}
+}

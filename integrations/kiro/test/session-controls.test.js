@@ -187,3 +187,45 @@ test('a rename into a session file without a title keeps $ patterns literally', 
   assert.equal(await f.savedTitle(raw), title)
   assert.equal((await f.rowOf(id)).title, title)
 })
+
+test('a rename replaces a null top-level title instead of prepending a shadowed duplicate key', async (t) => {
+  const f = await setup(t)
+  const { session } = await f.call('session.start', { cwd: f.cwd })
+  const id = session.session_id
+  const raw = await f.rawOf(id)
+  await f.call('session.close', { session_id: id })
+  const filePath = join(f.storage, raw + '.json')
+  await writeFile(filePath, JSON.stringify({ id: raw, history: [{ role: 'user' }], title: null }))
+  await f.call('session.rename', { session_id: id, title: 'Renamed from null' })
+  const saved = JSON.parse(await readFile(filePath, 'utf8'))
+  assert.equal(saved.title, 'Renamed from null')
+  assert.deepEqual(saved.history, [{ role: 'user' }])
+  assert.equal((await f.rowOf(id)).title, 'Renamed from null')
+})
+
+test('a rename updates only the top-level title when nested titles match or escapes are non-canonical', async (t) => {
+  const f = await setup(t)
+  const { session } = await f.call('session.start', { cwd: f.cwd })
+  const id = session.session_id
+  const raw = await f.rawOf(id)
+  await f.call('session.close', { session_id: id })
+  const filePath = join(f.storage, raw + '.json')
+  await writeFile(filePath, '{"nested":{"title":"Old/Title"},"title":"Old\\/Title"}')
+  await f.call('session.rename', { session_id: id, title: 'Fresh Title' })
+  const saved = JSON.parse(await readFile(filePath, 'utf8'))
+  assert.equal(saved.title, 'Fresh Title')
+  assert.equal(saved.nested.title, 'Old/Title')
+})
+
+test('a rename inserts a valid title into an empty session JSON object', async (t) => {
+  const f = await setup(t)
+  const { session } = await f.call('session.start', { cwd: f.cwd })
+  const id = session.session_id
+  const raw = await f.rawOf(id)
+  await f.call('session.close', { session_id: id })
+  const filePath = join(f.storage, raw + '.json')
+  await writeFile(filePath, ' { } ')
+  await f.call('session.rename', { session_id: id, title: 'From Empty' })
+  const saved = JSON.parse(await readFile(filePath, 'utf8'))
+  assert.deepEqual(saved, { title: 'From Empty' })
+})

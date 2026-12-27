@@ -1,7 +1,7 @@
 // Settings › Labs › Selected words (#34290). Only the browser that handles the selection owns this choice.
 import { t } from "../i18n";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource, type ConfigurationUpdate } from "./configuration/contract";
-import { selectionAutofocusLab, subscribeSelectionAutofocusLab, writeSelectionAutofocusLab } from "./labs";
+import { selectionAutofocusLab, subscribeSelectionAutofocusLab, writeSelectionAutofocusLab } from "./selection-autofocus";
 
 export const SELECTION_AUTOFOCUS_ID = "selection-autofocus";
 const FIELD = "selection_autofocus";

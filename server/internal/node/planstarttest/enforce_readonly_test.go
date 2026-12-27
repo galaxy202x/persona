@@ -6959,3 +6959,78 @@ func TestExternalEnforcedReadonlyDelayedPlanModeSetRaceNoLeak(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyEnforceReadonlyRequiresNegotiatedHello(t *testing.T) {
+	supported := atomic.Bool{}
+	restore := ossandbox.SetSupportedForTest(func() bool { return supported.Load() })
+	defer restore()
+
+	h := newVisitorNodeHarness(t, "", nil)
+	// Connect while OS sandbox is unavailable so runtime.hello omits enforce_readonly and readonly_sandbox.
+	unnegotiated := connectRORuntime(t, h, "agy", "agy", "agy", roCaps(true, true, true, true, false))
+	if unnegotiated.hasFeature("enforce_readonly") {
+		t.Fatalf("hello without sandbox must omit enforce_readonly: %#v", unnegotiated.hello)
+	}
+
+	// Even if OS sandbox support becomes true later, the existing connection never negotiated enforce_readonly.
+	supported.Store(true)
+	checkList := func(want bool) {
+		t.Helper()
+		raw, err := h.call("launchers.list", map[string]any{})
+		if err != nil {
+			t.Fatalf("launchers.list: %v", err)
+		}
+		var list struct {
+			Launchers []proto.Launcher `json:"launchers"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range list.Launchers {
+			if l.Name == "agy" && l.Source == proto.HostAgy {
+				if l.EnforceReadonly != want {
+					t.Fatalf("agy EnforceReadonly = %v, want %v", l.EnforceReadonly, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("agy companion missing from launchers.list: %s", string(raw))
+	}
+	checkList(false)
+
+	if _, _, err := roStart(t, h, "agy", "agy-unnegotiated-ro", map[string]any{
+		"host":             proto.HostAgy,
+		"permission_mode":  proto.ModePlan,
+		"enforce_readonly": true,
+	}); err == nil {
+		t.Fatal("enforced read-only start on unnegotiated agy connection unexpectedly succeeded")
+	} else {
+		var re *rpc.Error
+		if !errors.As(err, &re) || re.Code != "readonly_unsupported" {
+			t.Fatalf("unnegotiated agy start err = %v, want readonly_unsupported", err)
+		}
+	}
+	if unnegotiated.lastStart() != nil {
+		t.Fatalf("node forwarded doomed enforce_readonly start to unnegotiated companion: %#v", unnegotiated.lastStart())
+	}
+
+	// Reconnecting once OS sandbox is supported negotiates enforce_readonly and restores compatible starts.
+	_ = unnegotiated.conn.Close()
+	<-unnegotiated.peer.Done()
+	negotiated := connectRORuntime(t, h, "agy", "agy", "agy", roCaps(true, true, true, true, false))
+	if !negotiated.hasFeature("enforce_readonly") {
+		t.Fatalf("reconnected agy hello missing enforce_readonly: %#v", negotiated.hello)
+	}
+	checkList(true)
+
+	if _, raw, err := roStart(t, h, "agy", "agy-negotiated-ro", map[string]any{
+		"host":             proto.HostAgy,
+		"permission_mode":  proto.ModePlan,
+		"enforce_readonly": true,
+	}); err != nil {
+		t.Fatalf("negotiated agy read-only start failed: %v raw=%s", err, raw)
+	}
+	if startReq := negotiated.lastStart(); startReq == nil || startReq["enforce_readonly"] != true {
+		t.Fatalf("negotiated agy start missing enforce_readonly: %#v", startReq)
+	}
+}

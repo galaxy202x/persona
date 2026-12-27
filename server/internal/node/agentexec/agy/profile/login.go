@@ -201,12 +201,13 @@ func (w *agyLoginOutput) Write(data []byte) (int, error) {
 	return size, nil
 }
 
-var agyLoginURL = lazyre.New(`https://accounts\.google\.com/o/oauth2/(?:v2/)?auth\?[^\s<>"']+`)
+var agyLoginURL = lazyre.New(`https://accounts\.google\.com/o/oauth2/(?:v2/)?auth\?[^\x00-\x20\x7f<>"']+`)
 
 func (w *agyLoginOutput) flush() {
 	if !w.shown && !w.discard {
 		for _, raw := range agyLoginURL.FindAll(w.line, -1) {
-			if href := agyOAuthAuthorizationURL(string(raw)); href != "" {
+			candidate := strings.TrimRight(string(raw), ".,;)]}")
+			if href := agyOAuthAuthorizationURL(candidate); href != "" {
 				fmt.Fprintln(w.out, "Open this Google authorization URL. If Google provides a verification code, paste it here.")
 				fmt.Fprintln(w.out, href)
 				w.shown = true
@@ -218,9 +219,19 @@ func (w *agyLoginOutput) flush() {
 	w.discard = false
 }
 
+func hasASCIIControlByte(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
 func agyOAuthAuthorizationURL(raw string) string {
 	href, err := url.Parse(raw)
-	if err != nil || href.Fragment != "" || href.User != nil || href.Host != "accounts.google.com" {
+	if err != nil || href.Scheme != "https" || href.Fragment != "" || href.User != nil ||
+		href.Host != "accounts.google.com" || (href.Path != "/o/oauth2/auth" && href.Path != "/o/oauth2/v2/auth") {
 		return ""
 	}
 	values, err := url.ParseQuery(href.RawQuery)
@@ -229,7 +240,7 @@ func agyOAuthAuthorizationURL(raw string) string {
 		return ""
 	}
 	for key, value := range values {
-		if len(value) != 1 || strings.ContainsAny(value[0], "\r\n\x00") {
+		if len(value) != 1 || hasASCIIControlByte(value[0]) {
 			return ""
 		}
 		switch key {

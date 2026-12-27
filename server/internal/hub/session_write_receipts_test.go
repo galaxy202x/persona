@@ -36,18 +36,18 @@ var sessionWritesWithReceipts = []string{
 }
 
 var sessionWritesWithoutReceipts = map[string]string{
-	"POST /api/v1/sessions/{mid}/{sid}/attach":        "focuses the session's pane: done twice, the same pane has focus",
-	"POST /api/v1/sessions/{mid}/{sid}/queue":         "replaces the queue with the list it carries: done twice, the same list",
-	"DELETE /api/v1/sessions/{mid}/{sid}":             "records the deletion time: done twice, the session stays deleted",
-	"POST /api/v1/machines/{mid}/spaces/{wid}/rename": "sets the name it carries: done twice, the same name",
-	"POST /api/v1/sessions/{mid}/{sid}/screen/before": "reads the scrollback above an anchor; changes nothing",
-	"POST /api/v1/sessions/{mid}/{sid}/focus":         "controls the private outbox: a repeat with the same id and revision keeps its state",
+	"POST /api/v1/sessions/{mid}/{sid}/attach":         "focuses the session's pane: done twice, the same pane has focus",
+	"POST /api/v1/sessions/{mid}/{sid}/queue":          "replaces the queue with the list it carries: done twice, the same list",
+	"POST /api/v1/sessions/{mid}/{sid}/queue/withdraw": "takes back the message it names: done twice, the second is refused",
+	"DELETE /api/v1/sessions/{mid}/{sid}":              "records the deletion time: done twice, the session stays deleted",
+	"POST /api/v1/machines/{mid}/spaces/{wid}/rename":  "sets the name it carries: done twice, the same name",
+	"POST /api/v1/sessions/{mid}/{sid}/screen/before":  "reads the scrollback above an anchor; changes nothing",
+	"POST /api/v1/sessions/{mid}/{sid}/focus":          "controls the private outbox: a repeat with the same id and revision keeps its state",
 }
 
 var sessionWriteRoute = regexp.MustCompile(`api\.HandleFunc\("((?:POST|PUT|PATCH|DELETE) [^"]+)"`)
 
-// sessionWriteRoutes are the write routes session_routes.go registers, read from its source: a route is listed even
-// when its handler is wrapped in something the mux does not show.
+// sessionWriteRoutes are the write routes in session_routes.go, read from its source, also those with a wrapped handler.
 func sessionWriteRoutes(t *testing.T) []string {
 	t.Helper()
 	src, err := os.ReadFile("httpauth/session_routes.go")

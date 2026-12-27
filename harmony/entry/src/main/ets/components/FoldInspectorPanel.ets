@@ -106,6 +106,7 @@ export struct FoldInspectorPanel {
   @Param codeWindowPoppedOut: boolean = false;
   @Param screenWindowPoppedOut: boolean = false;
   @Param screenWindowMachineId: string = '';
+  @Param screenWindowScope: string = '';
   @Param showShortcutHints: boolean = false;
   @Param paneFocused: boolean = false;
   @Param isTriFold: boolean = false;
@@ -688,6 +689,12 @@ export struct FoldInspectorPanel {
     return this.model.directoryReady && this.model.directoryMachines.length
       ? this.model.directoryMachines
       : this.model.machines;
+  }
+
+  /** The open screen window is this computer's: same hub, assistant and id, with the owner togglePopOutWindow would use. */
+  private screenWindowIsFor(machine: ResourceRow): boolean {
+    const owner = this.model.directoryOwnerFor(machine) || this.detailModel || this.model;
+    return this.screenWindowPoppedOut && this.screenWindowMachineId === machine.id && this.screenWindowScope === owner.scope();
   }
 
   private machineSummary(machine: ResourceRow): MachineSessionSummary {
@@ -1932,6 +1939,8 @@ export struct FoldInspectorPanel {
                         Haptics.selection();
                         this.onPopOutScreenWindow(machine);
                       })
+                      .visibility(this.model.screenShareAllowedFor(machine) || this.screenWindowIsFor(machine)
+                        ? Visibility.Visible : Visibility.None)
                       .id('fold.workbench.machine.popout.' + machine.id)
                     }
                   }.width('100%').alignItems(VerticalAlign.Center)

@@ -476,7 +476,7 @@ func TestFleetUndeliveredBroadcast(t *testing.T) {
 // A refusal for good (the manager's own, or a node's with a code) is no passing failure: conversation_send fails and
 // nothing is queued.
 func TestConversationSendRefusedForGoodIsNotQueued(t *testing.T) {
-	for _, refusal := range []error{errors.New("the picked model is gone"), &rpc.Error{Code: "launcher_missing", Message: "no launcher"}} {
+	for _, refusal := range []error{errors.New("the picked model is gone"), &rpc.Error{Code: "conversation_deleted", Message: "deleted"}} {
 		s, f := newQuietService(t)
 		f.mu.Lock()
 		f.failAssistant = refusal

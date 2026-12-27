@@ -279,7 +279,7 @@ func userTriggers(ctx context.Context, tx pgx.Tx, tables []string, action string
 	return nil
 }
 
-// The copy knows the additive table set. A controlled cutover can change which tables hold manager data.
+// The copy knows the first generation's layout. A controlled cutover can change which tables hold manager data.
 func requireBaselineManagerData(ctx context.Context, tx pgx.Tx) error {
 	var changed bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT FROM schema_migrations WHERE part = $1)`,
@@ -580,32 +580,36 @@ func (d *DB) DataDirectory(ctx context.Context) (string, bool) {
 	return dir, true
 }
 
-// HubTables are the tables the hub's set makes (its migrations' CREATE TABLE, and RENAME TO): what a database the hub
-// shared with the default manager keeps of its own once the manager's tables are dropped there.
+// HubTables are the tables the hub's set makes (CREATE TABLE and RENAME TO in its ordinary and controlled migrations):
+// what a database the hub shared with the default manager keeps of its own once the manager's tables are dropped there.
 func HubTables() []string { return tablesOfSet("hub") }
 
 // ManagerTables are the tables the manager's set makes: what CopyTables copies.
 func ManagerTables() []string { return tablesOfSet("manager") }
 
+// tableSources are the migrations tablesOfSet reads.
+var tableSources = []fs.FS{migrations, controlledMigrations}
+
 func tablesOfSet(set string) []string {
-	files, err := fs.Glob(migrations, "migrations/"+set+"/*.sql")
-	if err != nil {
-		return nil
-	}
 	create := regexp.MustCompile(`(?i)CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?"?([a-z_][a-z0-9_]*)`)
 	rename := regexp.MustCompile(`(?i)RENAME\s+TO\s+"?([a-z_][a-z0-9_]*)`)
 	seen := map[string]bool{}
 	var out []string
-	for _, f := range files {
-		b, err := fs.ReadFile(migrations, f)
-		if err != nil {
-			continue
-		}
-		for _, re := range []*regexp.Regexp{create, rename} {
-			for _, m := range re.FindAllStringSubmatch(string(b), -1) {
-				if t := strings.ToLower(m[1]); !seen[t] {
-					seen[t] = true
-					out = append(out, t)
+	for _, source := range tableSources {
+		// Glob fails only on a malformed pattern.
+		ordinary, _ := fs.Glob(source, "migrations/"+set+"/*.sql")
+		controlled, _ := fs.Glob(source, "migrations/"+set+"/controlled/*.sql")
+		for _, f := range append(ordinary, controlled...) {
+			b, err := fs.ReadFile(source, f)
+			if err != nil {
+				continue
+			}
+			for _, re := range []*regexp.Regexp{create, rename} {
+				for _, m := range re.FindAllStringSubmatch(string(b), -1) {
+					if t := strings.ToLower(m[1]); !seen[t] {
+						seen[t] = true
+						out = append(out, t)
+					}
 				}
 			}
 		}

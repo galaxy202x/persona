@@ -24,15 +24,19 @@ type checkedSettingsStore interface {
 // revision check and becomes the usual 409; only an independent profile edit can let the same request commit.
 const backgroundPatchAttempts = 8
 
-// patchChecked commits the public layout row and, when the batch moves the managed fold leaf, the canonical profile
-// field in one checked settings transaction. Notifications run only after that transaction commits.
+// patchChecked commits the public layout row and, when the batch moves the managed fold leaf or changes an adopted
+// timeline's derived fold (or undoes first takeover), the canonical profile field in one checked settings transaction.
+// Notifications run only after that transaction commits.
 func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st checkedSettingsStore, owner assistantwire.UIPlacementOwnerRef,
 	view placementView, req assistantwire.UIPlacementPatch) {
 	layoutKey := settingKey(owner)
-	var timelineFold *bool
 	for attempt := 1; ; attempt++ {
-		var beforeRaw json.RawMessage
-		revisions, err := st.SettingsWithRevisions(ctx, map[string]any{layoutKey: &beforeRaw})
+		var beforeRaw, profileRaw json.RawMessage
+		readMap := map[string]any{layoutKey: &beforeRaw}
+		if h.backgroundActivity != nil {
+			readMap[backgroundActivityProfileKey] = &profileRaw
+		}
+		revisions, err := st.SettingsWithRevisions(ctx, readMap)
 		if err != nil {
 			unavailable(w)
 			return
@@ -49,16 +53,22 @@ func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st che
 			return
 		}
 
-		if hasTimelineAdoption(req.Operations) {
-			timelineFold, err = h.readTimelineFold(ctx, beforeRaw, timelineFold)
-			if err != nil {
-				unavailable(w)
-				return
-			}
+		profileFold := BackgroundFoldedFromProfileJSON(profileRaw)
+		reconciled, _, beforeAdopted, err := reconcileReadWithFold(beforeRaw, view, profileFold)
+		if err != nil {
+			unavailable(w)
+			return
 		}
-		record := view.record(beforeRaw)
-		record.TimelineFold = timelineFold
-		update, err := uiplacementsadapt.Patch(record, view.recommendation, req, newRevision())
+		workingRaw := beforeRaw
+		if reconciled.TimelineDiverged {
+			workingRaw = reconciled.Stored
+		}
+		record := view.record(workingRaw)
+		if hasTimelineAdoption(req.Operations) || beforeAdopted {
+			fold := profileFold
+			record.TimelineFold = &fold
+		}
+		update, err := uiplacementsadapt.Patch(record, recommendationWithTimeline(view, beforeAdopted), req, newRevision())
 		if err != nil {
 			unavailable(w)
 			return
@@ -72,34 +82,45 @@ func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st che
 			return
 		}
 
-		targetVis, sync := backgroundCommittedSync(beforeRaw, update.Stored, view, req.Operations)
-		requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
-		writeFold := !update.TimelineOnly && (sync || explicitSet)
 		values := map[string]any{layoutKey: update.Stored}
 		expected := map[string]int64{layoutKey: revisions[layoutKey]}
-		if writeFold {
-			visibility := requestedVis
-			if sync {
-				visibility = targetVis
+		writeProfile := false
+		var writeFoldValue bool
+		if h.backgroundActivity != nil {
+			if update.TargetFold != nil {
+				// Adopted timeline or first-takeover undo: fence the profile row against concurrent edits and
+				// write the profile row atomically whenever its resolved fold differs from TargetFold.
+				expected[backgroundActivityProfileKey] = revisions[backgroundActivityProfileKey]
+				if *update.TargetFold != profileFold {
+					writeProfile = true
+					writeFoldValue = *update.TargetFold
+				}
+			} else if !update.TimelineOnly {
+				targetVis, sync := backgroundCommittedSync(beforeRaw, update.Stored, view, req.Operations)
+				requestedVis, explicitSet := backgroundActivityVisibility(req.Operations)
+				if sync || explicitSet {
+					visibility := requestedVis
+					if sync {
+						visibility = targetVis
+					}
+					folded, supported := BackgroundActivityFolded(visibility)
+					if !supported {
+						unavailable(w)
+						return
+					}
+					expected[backgroundActivityProfileKey] = revisions[backgroundActivityProfileKey]
+					writeProfile = true
+					writeFoldValue = folded
+				}
 			}
-			folded, supported := BackgroundActivityFolded(visibility)
-			if !supported {
-				unavailable(w)
-				return
-			}
-			var profileRaw json.RawMessage
-			profileRevisions, err := st.SettingsWithRevisions(ctx, map[string]any{backgroundActivityProfileKey: &profileRaw})
-			if err != nil {
-				unavailable(w)
-				return
-			}
-			nextProfile, err := mergeBackgroundActivityFold(profileRaw, folded)
+		}
+		if writeProfile {
+			nextProfile, err := mergeBackgroundActivityFold(profileRaw, writeFoldValue)
 			if err != nil {
 				unavailable(w)
 				return
 			}
 			values[backgroundActivityProfileKey] = nextProfile
-			expected[backgroundActivityProfileKey] = profileRevisions[backgroundActivityProfileKey]
 		}
 
 		_, saved, err := st.CompareSettingsRevisions(ctx, expected, values)
@@ -115,7 +136,7 @@ func (h handler) patchChecked(w http.ResponseWriter, ctx context.Context, st che
 			continue
 		}
 
-		if writeFold {
+		if writeProfile {
 			h.backgroundActivity.profileCommitted(ctx)
 		}
 		scopes := update.Scopes

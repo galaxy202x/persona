@@ -2,8 +2,6 @@ package kb
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -181,8 +179,8 @@ func ScrubDetailForScope(d *Detail, allow func(kind, id string) bool) {
 	d.Speakers = nil
 	d.Recent = ""
 	if d.Kind == KindProject && d.Path != "" {
-		if raw, err := os.ReadFile(filepath.Join(d.Path, "log.md")); err == nil {
-			lines := ScrubGuestLogLines(strings.Split(strings.TrimRight(string(raw), "\n"), "\n"))
+		if rawLines, ok := readProjectLogLinesFromDir(d.Path); ok {
+			lines := ScrubGuestLogLines(rawLines)
 			if len(lines) > 30 {
 				lines = lines[len(lines)-30:]
 			}
@@ -227,7 +225,7 @@ func ScrubSearchText(rel, raw string, allow func(kind, id string) bool) string {
 		}
 		return string(ScrubGuestJSON(kind, []byte(raw), allow))
 	}
-	if strings.HasSuffix(rel, "/log.md") {
+	if strings.HasSuffix(rel, "/log.md") || isProjectLogShardRel(rel) {
 		return ScrubGuestLogText(raw)
 	}
 	return raw

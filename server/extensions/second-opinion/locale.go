@@ -29,16 +29,25 @@ var messages = func() map[string]map[string]string {
 	return result
 }()
 
-func language(locale string) string {
+func explicitLanguage(locale string) (string, bool) {
 	first, _, _ := strings.Cut(locale, ",")
 	first, _, _ = strings.Cut(first, ";")
 	base, _, _ := strings.Cut(strings.ReplaceAll(strings.ToLower(strings.TrimSpace(first)), "_", "-"), "-")
 	switch base {
-	case "zh", "", "*":
-		return "zh-Hans"
+	case "", "*":
+		return "", false
+	case "zh":
+		return "zh-Hans", true
 	case "ja":
-		return "ja"
+		return "ja", true
 	default:
-		return "en"
+		return "en", true
 	}
+}
+
+func language(locale string) string {
+	if resolved, ok := explicitLanguage(locale); ok {
+		return resolved
+	}
+	return "zh-Hans"
 }

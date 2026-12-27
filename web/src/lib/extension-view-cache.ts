@@ -6,7 +6,7 @@
 // recently drawn goes first. A secret field's value, a view holding the sign-in token and one over the size are not kept.
 import { containsCredential, feedCacheScope, fingerprint, scopedKey } from "./feed-cache";
 import { readView, type UIView } from "./extension-ui";
-import { isObject } from "./extension-ui-read";
+import { isObject } from "./is-object";
 
 export const VIEW_MAX_BYTES = 64 * 1024;
 export const VIEW_MAX_ENTRIES = 24;

@@ -686,6 +686,14 @@ func lastTurnStart(items []proto.Item) int {
 	return start
 }
 
+func isQueuedTurnInput(it proto.Item) bool {
+	if !it.Queued || it.Role != "user" || it.ToolUseID != "" || it.Task != nil || it.ID == "" {
+		return false
+	}
+	src := prompts.ItemSource(it)
+	return src == nil || src.Kind != proto.SourceSupervision
+}
+
 // lastTurnCompleted reports whether the last answered turn in items has a closing turn_duration marker belonging to
 // that turn. Durations from earlier turns or injected supervision turns do not count.
 func lastTurnCompleted(items []proto.Item) bool {
@@ -712,13 +720,18 @@ func lastTurnCompleted(items []proto.Item) bool {
 	if lastText < 0 {
 		return false
 	}
+	var queuedIDs []string
 	for i, it := range turn {
+		if isQueuedTurnInput(it) && !slices.Contains(queuedIDs, it.ID) {
+			queuedIDs = append(queuedIDs, it.ID)
+			continue
+		}
 		if !isTurnDuration(it) {
 			continue
 		}
 		if it.TurnDuration != nil && it.TurnDuration.UserItemID != "" {
 			if len(opening) > 0 {
-				if matchesTurnInputID(opening, it.TurnDuration.UserItemID) {
+				if matchesTurnInputID(opening, it.TurnDuration.UserItemID) || slices.Contains(queuedIDs, it.TurnDuration.UserItemID) {
 					return true
 				}
 				continue

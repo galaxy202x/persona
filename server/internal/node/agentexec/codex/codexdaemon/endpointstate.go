@@ -38,6 +38,9 @@ func NewRejectLog() *RejectLog { return &RejectLog{} }
 // NoteRejected records that a handshake to endpoint was refused with status at
 // at, and returns the lines to log.
 func (l *RejectLog) NoteRejected(endpoint string, status int, at time.Time) []string {
+	if l == nil {
+		return nil
+	}
 	if l.entries == nil {
 		l.entries = map[string]*rejectEntry{}
 	}
@@ -55,7 +58,7 @@ func (l *RejectLog) NoteRejected(endpoint string, status int, at time.Time) []st
 	}
 	k.count++
 	k.lastAt = at
-	if at.Sub(k.lastLine) >= RejectEvery {
+	if at.Before(k.lastLine) || at.Sub(k.lastLine) >= RejectEvery {
 		lines = append(lines, RejectLine(endpoint, status, k.count, at))
 		k.count, k.lastLine = 0, at
 	}
@@ -63,10 +66,18 @@ func (l *RejectLog) NoteRejected(endpoint string, status int, at time.Time) []st
 }
 
 // NoteReached forgets endpoint's refusals: its handshake went through.
-func (l *RejectLog) NoteReached(endpoint string) { delete(l.entries, endpoint) }
+func (l *RejectLog) NoteReached(endpoint string) {
+	if l == nil {
+		return
+	}
+	delete(l.entries, endpoint)
+}
 
 // PendingCount reports the number of refusals awaiting the next log line.
 func (l *RejectLog) PendingCount(endpoint string) int {
+	if l == nil {
+		return 0
+	}
 	if k := l.entries[endpoint]; k != nil {
 		return k.count
 	}
@@ -75,6 +86,9 @@ func (l *RejectLog) PendingCount(endpoint string) int {
 
 // LastAt reports when the newest counted refusal returned.
 func (l *RejectLog) LastAt(endpoint string) (time.Time, bool) {
+	if l == nil {
+		return time.Time{}, false
+	}
 	k, ok := l.entries[endpoint]
 	if !ok {
 		return time.Time{}, false
@@ -109,18 +123,24 @@ func NewRetryBook() *RetryBook { return &RetryBook{} }
 
 // Due reports whether id may be dialled at now for spec whose socket looks
 // like print. A missing entry, a zero failure count, a changed spec or socket
-// print, or an empty print makes the endpoint due immediately.
+// print, an empty print, or a backward wall-clock step makes the endpoint due immediately.
 func (b *RetryBook) Due(id string, spec proto.CodexServer, now time.Time, print string) bool {
+	if b == nil {
+		return true
+	}
 	e, ok := b.entries[id]
 	if !ok || e.fails == 0 || e.spec != spec || print == "" || print != e.print {
 		return true
 	}
-	return now.Sub(e.at) >= codex.RetryWait(e.fails)-codex.RetrySlack
+	return now.Before(e.at) || now.Sub(e.at) >= codex.RetryWait(e.fails)-codex.RetrySlack
 }
 
 // Begin records that id is being dialled from now, its socket looking like
 // print.
 func (b *RetryBook) Begin(id string, spec proto.CodexServer, now time.Time, print string) {
+	if b == nil {
+		return
+	}
 	e := b.entries[id]
 	if e.spec != spec {
 		e = RetryEntry{spec: spec}
@@ -135,6 +155,9 @@ func (b *RetryBook) Begin(id string, spec proto.CodexServer, now time.Time, prin
 // End records that id's connection ended; reached means its handshake went
 // through.
 func (b *RetryBook) End(id string, spec proto.CodexServer, reached bool) {
+	if b == nil {
+		return
+	}
 	e, ok := b.entries[id]
 	if !ok || e.spec != spec {
 		return
@@ -148,28 +171,52 @@ func (b *RetryBook) End(id string, spec proto.CodexServer, reached bool) {
 }
 
 // Forget drops id's bookkeeping (inventory removal, socket change elsewhere).
-func (b *RetryBook) Forget(id string) { delete(b.entries, id) }
+func (b *RetryBook) Forget(id string) {
+	if b == nil {
+		return
+	}
+	delete(b.entries, id)
+}
 
 // Has reports whether id has a retry entry.
 func (b *RetryBook) Has(id string) bool {
+	if b == nil {
+		return false
+	}
 	_, ok := b.entries[id]
 	return ok
 }
 
 // Fails reports the consecutive failed-attempt count for id.
-func (b *RetryBook) Fails(id string) int { return b.entries[id].fails }
+func (b *RetryBook) Fails(id string) int {
+	if b == nil {
+		return 0
+	}
+	return b.entries[id].fails
+}
 
 // At reports when id's last attempt started.
 func (b *RetryBook) At(id string) (time.Time, bool) {
+	if b == nil {
+		return time.Time{}, false
+	}
 	e, ok := b.entries[id]
 	return e.at, ok
 }
 
 // Print reports the socket print recorded for id.
-func (b *RetryBook) Print(id string) string { return b.entries[id].print }
+func (b *RetryBook) Print(id string) string {
+	if b == nil {
+		return ""
+	}
+	return b.entries[id].print
+}
 
 // Spec reports the spec recorded for id.
 func (b *RetryBook) Spec(id string) (proto.CodexServer, bool) {
+	if b == nil {
+		return proto.CodexServer{}, false
+	}
 	e, ok := b.entries[id]
 	return e.spec, ok
 }

@@ -106,9 +106,7 @@ func shellEnvProbe(ctx context.Context) (Probe, error) {
 	if runtime.GOOS == "windows" {
 		script = hostproc.PowerShellProbeEnvironment
 	}
-	cmd := loginShell(ctx, script)
-	killGroupOnCancel(cmd)
-	out, err := cmd.Output()
+	out, err := oneShot(loginShell(ctx, script)).Output()
 	if err != nil {
 		return Probe{}, errors.Join(ctx.Err(), err)
 	}
@@ -212,9 +210,7 @@ func (n *Node) launcherProbe(ctx context.Context, name string, args ...string) (
 	}
 	ctx, cancel := context.WithTimeout(ctx, launcherProbeTimeout)
 	defer cancel()
-	cmd := loginShell(ctx, probeScript(name, args...))
-	killGroupOnCancel(cmd)
-	out, err := cmd.Output()
+	out, err := oneShot(loginShell(ctx, probeScript(name, args...))).Output()
 	if err != nil {
 		return Probe{}, errors.Join(ctx.Err(), err)
 	}
@@ -414,20 +410,16 @@ func indexOf(list []string, want ...string) int {
 	return -1
 }
 
-// killGroupOnCancel: on timeout kill everything the shell started (a token script, a hung network call) and stop
-// waiting for its output soon after; killing only the shell left Output() waiting on the children's open pipe. Its own
-// session, not just its own group: an interactive login shell under a node with a terminal (personad node in the
-// foreground, go test in a terminal) was stopped for good reaching for that terminal (#3265).
+// killGroupOnCancel is osproc.KillGroupOnCancel; on Windows the child gets no console window either.
 func killGroupOnCancel(cmd *exec.Cmd) {
-	cmd.SysProcAttr = osproc.SessionGroupAttr()
-	cmd.Cancel = func() error {
-		if cmd.Process == nil {
-			return nil
-		}
-		return osproc.StopGroup(cmd.Process.Pid, true)
-	}
-	cmd.WaitDelay = 2 * time.Second
-	if runtime.GOOS == "windows" {
-		prepareDesktopChild(cmd)
-	}
+	osproc.KillGroupOnCancel(cmd)
+	prepareDesktopChild(cmd)
+}
+
+// oneShot runs a read-only command and leaves nothing it started running (osproc.OneShot, #42682). A launcher that runs
+// a model stays on killGroupOnCancel: it may have started a proxy other sessions share.
+func oneShot(cmd *exec.Cmd) osproc.OneShot {
+	run := osproc.NewOneShot(cmd)
+	prepareDesktopChild(cmd)
+	return run
 }

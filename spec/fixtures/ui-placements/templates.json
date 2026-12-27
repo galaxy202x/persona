@@ -1,0 +1,126 @@
+{
+  "cases": [
+    {
+      "name": "switch_to_compact_keeps_custom",
+      "input": {
+        "patch": {
+          "owner": {
+            "kind": "hub_public",
+            "hub_scope": "example-hub",
+            "manager_id": "layout-manager"
+          },
+          "revision": "r1",
+          "operations": [
+            {
+              "op": "switch_template",
+              "revision": "r1",
+              "template": "compact"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "web_template": {
+          "mode": "compact",
+          "has_custom": true,
+          "standard": [
+            {
+              "scope": "web:regular",
+              "region_id": "core/navigation.sidebar-conversations",
+              "count_rule": "content",
+              "limit": 5,
+              "variant": "default",
+              "entries": [
+                {
+                  "id": "core/navigation.conversation-hover-card",
+                  "visibility": "pinned",
+                  "source": "released"
+                }
+              ]
+            }
+          ],
+          "compact": [
+            {
+              "scope": "web:regular",
+              "region_id": "core/navigation.sidebar-conversations",
+              "count_rule": "content",
+              "limit": 3,
+              "variant": "compact",
+              "entries": [
+                {
+                  "id": "core/navigation.conversation-hover-card",
+                  "visibility": "hidden",
+                  "source": "override"
+                }
+              ]
+            }
+          ]
+        },
+        "rejection": {
+          "code": "revision_conflict",
+          "reread": true
+        }
+      }
+    },
+    {
+      "name": "switch_to_standard_without_custom",
+      "input": {
+        "patch": {
+          "owner": {
+            "kind": "hub_public",
+            "hub_scope": "example-hub",
+            "manager_id": "layout-manager"
+          },
+          "revision": "r2",
+          "operations": [
+            {
+              "op": "switch_template",
+              "revision": "r2",
+              "template": "standard"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "web_template": {
+          "mode": "standard",
+          "has_custom": false
+        },
+        "rejection": {
+          "code": "revision_conflict",
+          "reread": true
+        }
+      }
+    },
+    {
+      "name": "custom_needs_a_custom_arrangement",
+      "input": {
+        "patch": {
+          "owner": {
+            "kind": "hub_public",
+            "hub_scope": "example-hub",
+            "manager_id": "layout-manager"
+          },
+          "revision": "r3",
+          "operations": [
+            {
+              "op": "switch_template",
+              "revision": "r3",
+              "template": "custom"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "web_template": {
+          "mode": "standard",
+          "has_custom": false
+        },
+        "rejection": {
+          "code": "invalid_operation",
+          "reread": false
+        }
+      }
+    }
+  ]
+}

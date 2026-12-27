@@ -343,7 +343,6 @@ export function PreviewPanel({ mid, sid, cwd, port, path, onClose }: { mid: stri
             <div className="flex items-center gap-2">
               <Spinner />
               {phase.terminal && (
-                // opens terminal showing starting dev server
                 <Button tone="quiet" icon="terminal" onClick={() => navigate({ name: "terminal", mid, id: phase.terminal })}>
                   {t("preview.show_terminal")}
                 </Button>
@@ -452,10 +451,9 @@ function Choose({ servers, options, canStart, onShow, onStart, onOther }: {
               </div>
             </div>
             {o.listening ? (
-              // opens running dev server row
               <Button onClick={() => onShow(o)}>{t("preview.open")}</Button>
             ) : o.command && canStart ? (
-              // starts stopped dev server row
+              // The parent asks for confirmation before starting the server.
               <Button icon="play" onClick={() => onStart(o)}>
                 {t("preview.start_short")}
               </Button>
@@ -1356,7 +1354,6 @@ function PreviewView({ mid, sid, cwd, port, path, machineName, hostnames, canDir
         <IconButton icon={phone ? "phone" : "monitor"} label={phone ? t("preview.size_phone") : t("preview.size_desktop")} active={phone} onClick={() => { dismissSelect(true, false); setPhone(!phone); keepPreview(mid, sid, { port, phone: !phone }); }} />
         {/* toggles element picker for preview comments */}
         <IconButton icon="target" label={t("preview.pick")} active={!direct && picking} onClick={() => togglePick(!picking)} disabled={!direct && (conn.kind !== "open" || (temporaryAction !== null && !picking))} />
-        {/* opens preview screenshot capture menu */}
         <IconButton icon="image" label={t("preview.screenshot")} onClick={shotMenu.open} disabled={temporaryAction !== null || (!direct && conn.kind !== "open")} />
         {shotMenu.anchor && (
           // screenshot capture menu
@@ -1663,7 +1660,6 @@ function PreviewBar({ bar, onClose, send }: { bar: Bar; onClose: () => void; sen
             {t("preview.open_tab")}
           </a>
         )}
-        {/* dismisses external link notice bar */}
         <IconButton icon="x" label={t("preview.dismiss")} size={24} iconSize={13} onClick={onClose} />
       </div>
     );
@@ -1740,7 +1736,6 @@ function PreviewBar({ bar, onClose, send }: { bar: Bar; onClose: () => void; sen
           {t("preview.reload")}
         </button>
       )}
-      {/* dismisses preview error banner */}
       <IconButton icon="x" label={t("preview.dismiss")} size={24} iconSize={13} onClick={onClose} />
     </div>
   );

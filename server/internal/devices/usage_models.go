@@ -18,8 +18,9 @@ import (
 
 // usageModelKey is a model's id without what only says where it runs or which snapshot it is, its case kept, as the
 // web's bareModel (web/src/lib/model-change.ts) has it: a gateway's vendor path ("vendor/glm-5.1"), Bedrock's region
-// and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's "@<date>", a trailing "-YYYYMMDD". A
-// context-size suffix ("[1m]") stays: the apps name it as another model.
+// and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's "@<date>", a trailing "-YYYYMMDD" or valid
+// "-YYMMDD" snapshot date (with optional "-N" build counter). A context-size suffix ("[1m]") stays: the apps name it
+// as another model.
 func usageModelKey(id string) string {
 	whole := strings.TrimSpace(id)
 	s := whole[strings.LastIndex(whole, "/")+1:]
@@ -41,13 +42,38 @@ func usageModelKey(id string) string {
 			s = s[:i]
 		}
 	}
-	if n := len(s); n > 9 && s[n-9] == '-' && isDigits(s[n-8:]) {
-		s = s[:n-9]
-	}
+	s = cutUsageSnapshotDate(s)
 	if s == "" {
 		return whole
 	}
 	return s + tail
+}
+
+func cutUsageSnapshotDate(s string) string {
+	if i := strings.LastIndexByte(s, '-'); i > 0 && len(s)-i-1 <= 2 && isDigits(s[i+1:]) {
+		if j := strings.LastIndexByte(s[:i], '-'); j > 0 && isUsageSnapshotDate(s[j+1:i]) {
+			return s[:j]
+		}
+	}
+	if i := strings.LastIndexByte(s, '-'); i > 0 && isUsageSnapshotDate(s[i+1:]) {
+		return s[:i]
+	}
+	return s
+}
+
+func isUsageSnapshotDate(s string) bool {
+	if !isDigits(s) {
+		return false
+	}
+	if len(s) == 8 {
+		return true
+	}
+	if len(s) != 6 {
+		return false
+	}
+	month := int(s[2]-'0')*10 + int(s[3]-'0')
+	day := int(s[4]-'0')*10 + int(s[5]-'0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31
 }
 
 func isDigits(s string) bool {

@@ -128,7 +128,7 @@ func (h *mcpDiscoveryHost) watchTrack(ctx context.Context, machine, session stri
 		view := s.mcpDiscoveryContext(ctx, machine, session, true)
 		// An archive is itself a reason to retract the old tools.
 		now, ok := s.trackEntryOf(view, slug)
-		return ok && now.DirName == e.DirName && !now.policy().HideFromExtensions && h.verifiedTrack(view, machine, session) == slug
+		return ok && now.DirName == e.DirName && !now.policy().HidesFromExtensions() && h.verifiedTrack(view, machine, session) == slug
 	})
 }
 

@@ -1186,8 +1186,8 @@ export function formatModelDisplayName(rawKey: string, unknownLabel: string = ''
   if (!trimmed) return unknownLabel;
   const slash = trimmed.lastIndexOf('/');
   const leaf = slash >= 0 && slash < trimmed.length - 1 ? trimmed.slice(slash + 1) : trimmed;
-  // Strip trailing YYYYMMDD release stamp (e.g., claude-sonnet-4-5-20250929 -> claude-sonnet-4-5).
-  return leaf.replace(/-\d{8}$/, '');
+  // Strip trailing YYYYMMDD or valid YYMMDD release stamp (with optional -N build counter).
+  return leaf.replace(/-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?$/, (m: string, offset: number) => (offset > 0 ? '' : m));
 }
 
 export function summarizeUsageModels(

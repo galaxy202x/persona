@@ -27,6 +27,8 @@ import persona.core.contracts.SessionKey
 import persona.spacepro.R
 import persona.spacepro.state.SessionItemsLoadState
 import persona.spacepro.state.SpatialTranscriptPagingModel
+import persona.spacepro.state.SpatialWorkPage
+import persona.spacepro.state.SpatialWorkRead
 
 internal const val SPATIAL_OLDER_HISTORY_HEADER_KEY = "__spatial_older_history_header__"
 
@@ -34,6 +36,7 @@ internal const val SPATIAL_OLDER_HISTORY_HEADER_KEY = "__spatial_older_history_h
 class TranscriptPagingActions(
     val onLoadOlder: (SessionKey) -> Unit,
     val onExpandFullItem: (SessionKey, String) -> Unit,
+    val onWorkPage: (suspend (SessionKey, SpatialWorkRead) -> SpatialWorkPage?)? = null,
 )
 
 /** Top-of-timeline Cloud Crystal header for fetching older transcript pages (`beforeSeq`). */

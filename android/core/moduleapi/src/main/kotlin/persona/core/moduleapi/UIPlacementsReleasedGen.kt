@@ -314,6 +314,7 @@ object UIPlacementsReleasedGen {
                 countRule = UIPlacementCountRule.Overflow,
                 entries = listOf(
                     UIPlacementReleasedEntry(id = "core/agents.worktree-new-child", visibility = UIPlacementVisibility.More),
+                    UIPlacementReleasedEntry(id = "core/agents.worktree-project-groups", visibility = UIPlacementVisibility.Hidden),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-rename", visibility = UIPlacementVisibility.More),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-copy-name", visibility = UIPlacementVisibility.More),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-copy-path", visibility = UIPlacementVisibility.More),
@@ -326,6 +327,7 @@ object UIPlacementsReleasedGen {
                 countRule = UIPlacementCountRule.Overflow,
                 entries = listOf(
                     UIPlacementReleasedEntry(id = "core/agents.worktree-new-child", visibility = UIPlacementVisibility.More),
+                    UIPlacementReleasedEntry(id = "core/agents.worktree-project-groups", visibility = UIPlacementVisibility.Hidden),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-rename", visibility = UIPlacementVisibility.More),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-copy-name", visibility = UIPlacementVisibility.More),
                     UIPlacementReleasedEntry(id = "core/agents.worktree-copy-path", visibility = UIPlacementVisibility.More),

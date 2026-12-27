@@ -1,4 +1,9 @@
 {
+  "group_unsupported": "Update Orca to manage project groups from Persona.",
+  "group_changed": "Projects or groups changed. Refresh the list before trying again.",
+  "group_protected": "This group has other workspaces, subgroups or settings. Review it in Orca before deleting it.",
+  "group_unconfirmed": "Persona couldn’t confirm the change. Refresh the list to see what Orca saved before trying again.",
+  "group_invalid": "Check the group name, project and destination, then try again.",
   "workspace_required": "An Orca workspace is required",
   "unavailable": "Orca is not available",
   "workspace_missing": "The workspace is no longer available in Orca",
@@ -21,6 +26,7 @@
   "main_checkout": "The repository's main checkout cannot be deleted",
   "children": "Move or delete this workspace's children before deleting it",
   "update_delete": "Update Orca before deleting workspaces so branches and archive hooks are protected",
+  "update_folder_rename": "Update Orca to rename folder workspaces from Persona, or rename this one in Orca.",
   "deleting": "Orca is still deleting this worktree; refresh to check its status",
   "source_changed": "The selected GitHub source changed; select it again",
   "branch_taken": "Branch {branch} is already checked out at {path}",

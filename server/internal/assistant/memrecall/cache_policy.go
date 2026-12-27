@@ -15,9 +15,9 @@ func cacheCommitGuardEnabled() bool {
 }
 
 const (
-	// CacheFresh is how long a healthy memory-extension batch is reused before a
-	// background refresh runs.
-	CacheFresh = time.Minute
+	// CacheFresh is the fallback periodic refresh window for a healthy memory-extension
+	// batch when no live memory.changed event arrives. Normal updates are event-driven.
+	CacheFresh = 15 * time.Minute
 	// CacheRetryBase is the initial retry interval after a failed memory-extension read.
 	CacheRetryBase = 10 * time.Second
 	// CacheRetryMax caps the exponential retry backoff (10s -> 20s -> 30s).
@@ -25,6 +25,16 @@ const (
 	// CacheStaleMax is the longest a previous good batch is served stale while refresh
 	// reads continue to fail on the same generation.
 	CacheStaleMax = 15 * time.Minute
+)
+
+// Cache refresh trigger reasons attached to BatchCache reads for observability.
+const (
+	CacheRefreshCold              = "cold"
+	CacheRefreshEvent             = "event"
+	CacheRefreshGenerationChanged = "generation_changed"
+	CacheRefreshFallbackTTL       = "fallback_ttl"
+	CacheRefreshDayRollover       = "day_rollover"
+	CacheRefreshRetry             = "retry"
 )
 
 // RetryBackoff returns the bounded exponential retry interval for consecutive failures:
@@ -49,14 +59,48 @@ func CacheRefreshWindow(failed bool, failures int) time.Duration {
 	return RetryBackoff(failures)
 }
 
-// CacheShouldKeepStale reports whether a failed read on generation gen should keep the
-// existing non-empty good batch instead of overwriting it with an empty/partial batch.
-func CacheShouldKeepStale(sameGen, hasPrevBatch bool, goodAt, now time.Time) bool {
-	return sameGen && hasPrevBatch && !goodAt.IsZero() && now.Sub(goodAt) <= CacheStaleMax
+// CacheShouldKeepStale reports whether a complete outage can reuse the previous non-empty batch.
+func CacheShouldKeepStale(sameGen, hasPrevBatch bool, staleSince, now time.Time) bool {
+	return sameGen && hasPrevBatch && !staleSince.IsZero() && now.Sub(staleSince) <= CacheStaleMax
 }
 
 // CacheStaleExpired reports whether a retained batch during ongoing failures has exceeded
-// CacheStaleMax since goodAt and must be cleared to avoid unbounded staleness.
-func CacheStaleExpired(failed bool, goodAt, now time.Time) bool {
-	return failed && !goodAt.IsZero() && now.Sub(goodAt) > CacheStaleMax
+// CacheStaleMax since staleSince and must be cleared to avoid unbounded staleness.
+func CacheStaleExpired(failed bool, staleSince, now time.Time) bool {
+	return failed && !staleSince.IsZero() && now.Sub(staleSince) > CacheStaleMax
+}
+
+// CacheDayRolledOver reports whether now falls on a later calendar day than at in
+// now's location, ensuring date-sensitive memory views refresh once across midnight.
+func CacheDayRolledOver(at, now time.Time) bool {
+	if at.IsZero() || now.IsZero() || !now.After(at) {
+		return false
+	}
+	ay, am, ad := at.In(now.Location()).Date()
+	ny, nm, nd := now.Date()
+	return ay != ny || am != nm || ad != nd
+}
+
+// CacheRefreshReason returns why a BatchCache needs a refresh at now, or "" when the
+// cached batch is still fresh and may be reused directly.
+func CacheRefreshReason(at time.Time, sameGen, invFresh, failed bool, failures int, now time.Time) string {
+	switch {
+	case at.IsZero():
+		return CacheRefreshCold
+	case !sameGen:
+		return CacheRefreshGenerationChanged
+	case !invFresh:
+		return CacheRefreshEvent
+	case failed:
+		if now.Sub(at) >= CacheRefreshWindow(true, failures) {
+			return CacheRefreshRetry
+		}
+		return ""
+	case CacheDayRolledOver(at, now):
+		return CacheRefreshDayRollover
+	case now.Sub(at) >= CacheRefreshWindow(false, failures):
+		return CacheRefreshFallbackTTL
+	default:
+		return ""
+	}
 }

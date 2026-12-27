@@ -124,6 +124,8 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
     def closed_enum(d: Def) -> list[str]:
         name = kname(d.name)
         cases = [(v, kt_case(v)) for v in d.values]
+        # An operation called "list" declares an object named List in this very scope.
+        list_type = "kotlin.collections.List" if any(c == "List" for _, c in cases) else "List"
         lines = kdoc((d.doc or f"{d.name}: a closed set of values.") + " A value this app does not know decodes to "
                      "Unknown with the raw value, and encodes back as it came.")
         lines += [f"@Serializable(with = {name}Serializer::class)", f"sealed interface {name} {{", "    val raw: String", ""]
@@ -131,7 +133,7 @@ def gen_kotlin(defs: dict[str, Def], *, header: list[str] | None = None, prefix:
         lines += ["", "    /** A value this app does not know, kept as it came. */",
                   f"    data class Unknown(override val raw: String) : {name}", "",
                   "    companion object {",
-                  f"        val ALL: List<{name}> = listOf({', '.join(name + '.' + c for _, c in cases)})", "",
+                  f"        val ALL: {list_type}<{name}> = listOf({', '.join(name + '.' + c for _, c in cases)})", "",
                   f"        fun of(raw: String): {name} = when (raw) {{"]
         lines += [f"            {kt_str(v)} -> {name}.{c}" for v, c in cases]
         lines += [f"            else -> {name}.Unknown(raw)", "        }", "    }", "}", "",

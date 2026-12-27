@@ -149,7 +149,7 @@ func (s *Service) inboxtranslate() *inboxtranslate.Component {
 }
 
 // storedMailTranslation returns the translation the matching inbox item keeps for this mail UID, made by the model
-// fingerprint names. It reads the inbox book under its lock.
+// fingerprint names ("": any). It reads the inbox book under its lock.
 func (s *Service) storedMailTranslation(ctx context.Context, ref assistantwire.InboxMailRef, target, fingerprint string) (inboxtranslate.MailTranslation, bool) {
 	if s.inboxReady(ctx) != nil {
 		return inboxtranslate.MailTranslation{}, false
@@ -160,8 +160,8 @@ func (s *Service) storedMailTranslation(ctx context.Context, ref assistantwire.I
 	for _, it := range b.items {
 		m := it.Mail
 		if t := it.Translations[target]; m != nil && m.folderKey() == assistantwire.MailFolderKey(ref.AccountID, ref.Mailbox) && len(m.UIDs) > 0 &&
-			m.UIDs[len(m.UIDs)-1] == ref.UID && t != nil && t.Of == it.Last && t.Text != "" && t.ModelFingerprint == fingerprint {
-			return inboxtranslate.MailTranslation{Subject: t.Subject, Text: t.Text, Clipped: t.Clipped, ModelFingerprint: fingerprint}, true
+			m.UIDs[len(m.UIDs)-1] == ref.UID && t != nil && t.Of == it.Last && t.Text != "" && (fingerprint == "" || t.ModelFingerprint == fingerprint) {
+			return inboxtranslate.MailTranslation{Subject: t.Subject, Text: t.Text, Clipped: t.Clipped, ModelFingerprint: t.ModelFingerprint}, true
 		}
 	}
 	return inboxtranslate.MailTranslation{}, false

@@ -291,4 +291,24 @@ describe("core/usage.popover placements", () => {
     expect(host.querySelector(`[data-ui-placement="${USAGE_RESET_TIMELINE}"]`)).toBeNull();
     expect(host.querySelector(`[data-ui-placement="${USAGE_UNCONNECTED}"]`)).toBeNull();
   });
+
+  it("keeps all six sidebar placements and the complete action order in the compact toolbar", () => {
+    const headerOrder = [USAGE_VIEW_TOGGLE, USAGE_SCALE_TOGGLE, USAGE_REFRESH];
+    usagePlacementsState.narrow = true;
+    usagePlacementsState.value = makeUsageSnapshot([
+      {
+        scope: uIPlacementScope("web:compact"),
+        region_id: uIPlacementRegionID(USAGE_POPOVER_REGION),
+        order: headerOrder.map(uIPlacementID),
+      },
+    ]);
+    act(() => root.render(<UsagePopover fitAnchor accounts={sampleAccounts} unconnected={sampleUnconnected} now={NOW} refreshable />));
+
+    const placements = (selector: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>(selector), (el) => el.dataset.uiPlacement);
+    expect(placements("[data-usage-header-actions] [data-ui-placement]")).toEqual(headerOrder);
+    expect(placements("[data-usage-popover] [data-ui-placement]").sort()).toEqual(
+      [...headerOrder, USAGE_PINNED_BAR, USAGE_RESET_TIMELINE, USAGE_UNCONNECTED].sort(),
+    );
+  });
 });

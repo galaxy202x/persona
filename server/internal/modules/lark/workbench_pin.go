@@ -211,7 +211,7 @@ func (s core) workbenchBringCard(ctx context.Context, id string) {
 			break
 		}
 	}
-	if ended, _ := s.h.AskState(id); !found || ended || ix.Private {
+	if !found || ix.Private || s.interactionEnded(ix) { // this asking of it: one asked again under the same ID is still up
 		return
 	}
 	var oldCard botCard

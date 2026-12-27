@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // hotPathBenchmarkSize reads an optional per-path size override. The shared small scale keeps a targeted benchmark
@@ -111,4 +113,22 @@ func BenchmarkHotPathScaleViews(b *testing.B) {
 			b.Fatalf("projection returned %d views, %d waits, open=%d", len(views), len(waits), counts.Open)
 		}
 	}
+}
+
+func BenchmarkSparseReadRows(b *testing.B) {
+	now := time.Unix(1700000000, 0).UTC()
+	list := make([]Facts, 10000)
+	for i := range list {
+		list[i] = Facts{ID: strconv.Itoa(i), Title: "demo", CreatedAt: now, UpdatedAt: now}
+	}
+	visit := func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, string, assistantwire.TodoBlockerID) {}
+	run := func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			VisitReadRows(list, now, false, visit, visit)
+		}
+	}
+	b.Run("flat", run)
+	list[1].PartOf = list[0].ID
+	b.Run("one-child", run)
 }

@@ -160,3 +160,64 @@ func TestXcodeWithDeveloperTools(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 }
+
+func TestToolsCanceledDoesNotPoisonCache(t *testing.T) {
+	now := time.Unix(1794000000, 0)
+	f := &fakeTools{installed: map[string]string{
+		"/usr/bin/git": "git version 2.43.0",
+	}}
+	p := f.prober("linux", &now)
+
+	// Pre-canceled context on cold cache must neither run commands nor cache an empty slice.
+	canceled, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := p.list(canceled); got == nil || len(got) != 0 {
+		t.Fatalf("pre-canceled list = %#v, want empty non-nil slice", got)
+	}
+	if len(f.ran) != 0 {
+		t.Fatalf("pre-canceled list ran commands: %v", f.ran)
+	}
+
+	// Context canceled mid-probe must not poison cache with partial/empty versions.
+	midCtx, midCancel := context.WithCancel(context.Background())
+	baseRun := p.run
+	p.run = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		midCancel()
+		return []byte("canceled"), context.Canceled
+	}
+	partial := p.list(midCtx)
+	if len(partial) != 1 || partial[0].Version != "" {
+		t.Fatalf("mid-canceled probe = %#v, want git with empty version", partial)
+	}
+
+	// Next healthy caller at the same timestamp must probe fresh and get the real version.
+	p.run = baseRun
+	got := toolMap(p.list(context.Background()))
+	if got["git"] != "2.43.0" {
+		t.Fatalf("after canceled probe, got %v, want git 2.43.0", got)
+	}
+}
+
+func TestToolsCacheClonesSliceAndRefreshesOnClockStepBack(t *testing.T) {
+	f := &fakeTools{installed: map[string]string{"/usr/bin/git": "git version 2.43.0"}}
+	now := time.Unix(1794000000, 0)
+	p := f.prober("linux", &now)
+
+	first := p.list(context.Background())
+	if len(first) != 1 || first[0].Version != "2.43.0" {
+		t.Fatalf("first = %#v", first)
+	}
+	first[0].Version = "mutated"
+
+	second := p.list(context.Background())
+	if len(second) != 1 || second[0].Version != "2.43.0" {
+		t.Fatalf("cached entry mutated by caller: %#v", second)
+	}
+
+	runs := len(f.ran)
+	now = now.Add(-time.Minute)
+	p.list(context.Background())
+	if len(f.ran) != runs+1 {
+		t.Fatalf("backward clock step did not refresh cache: ran %d times, want %d", len(f.ran), runs+1)
+	}
+}

@@ -675,9 +675,8 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 	statuses, err := a.bf.Statuses(st, now, loc)
 	items := []wire.Component{}
 	if err != nil {
-		items = append(items, wire.Component{Type: wire.ComponentText, Text: tr.budgetsReadErr + err.Error()})
-	}
-	if len(statuses) == 0 {
+		items = append(items, wire.Component{Type: wire.ComponentText, Text: clipRunes(tr.budgetsReadErr+err.Error(), wire.StringMost)})
+	} else if len(statuses) == 0 {
 		items = append(items, wire.Component{Type: wire.ComponentEmpty, Icon: "money", Title: tr.noBudgetsTitle,
 			Detail: tr.noBudgetsDetail})
 	}
@@ -700,11 +699,13 @@ func (a *App) budgets(st *store.State, ps pageState, now time.Time, loc *time.Lo
 			Type: wire.ComponentProgress, Label: span + " · " + who, Tone: tone,
 			Detail: tr.budgetProgressDetail(s.Used, s.Budget.Limit, text), Ratio: &ratio,
 		})
-		items = append(items, wire.Component{
-			Type: wire.ComponentButton, Title: tr.deletePrefix + who, Role: "destructive",
-			Action: &wire.Action{ID: "budget-delete", Confirm: tr.deleteConfirm,
-				Values: map[string]string{"span": s.Budget.Span, "model": s.Budget.Model}},
-		})
+		if utf8.RuneCountInString(s.Budget.Model) <= wire.StringMost && utf8.RuneCountInString(s.Budget.Span) <= wire.StringMost {
+			items = append(items, wire.Component{
+				Type: wire.ComponentButton, Title: tr.deletePrefix + who, Role: "destructive",
+				Action: &wire.Action{ID: "budget-delete", Confirm: tr.deleteConfirm,
+					Values: map[string]string{"span": s.Budget.Span, "model": s.Budget.Model}},
+			})
+		}
 	}
 	if len(statuses) > budgetsMost {
 		items = append(items, wire.Component{

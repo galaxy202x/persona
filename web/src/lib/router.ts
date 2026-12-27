@@ -487,6 +487,11 @@ export function withWorkView(r: Route, work: boolean): Route {
   return work && (r.name === "session" || r.name === "tab") ? { ...r, work: true } : r;
 }
 
+/** Keep the explicit middle view when one agent address settles or redirects to another session. */
+export function withSessionView(r: Route, view: SessionView | undefined): Route {
+  return view && (r.name === "session" || r.name === "tab") ? { ...r, view } : r;
+}
+
 const listeners = new Set<() => void>();
 // A replace can change a page's history state without changing its address (#12055): route readers still draw again.
 let revision = 0;

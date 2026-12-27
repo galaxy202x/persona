@@ -40,7 +40,9 @@ func (d *DB) EnableProbationOverlay(allowedKeys ...string) {
 	}
 	allowed := make(map[string]struct{}, len(allowedKeys))
 	for _, k := range allowedKeys {
-		if k != "" && k != ManagerWriterLeaseKey && !isHubKey(k) {
+		// TodoStagesKey must never be buffered. Selected reads and fenced
+		// writes with companion keys share the durable stage map.
+		if k != "" && k != ManagerWriterLeaseKey && k != TodoStagesKey && !isHubKey(k) {
 			allowed[k] = struct{}{}
 		}
 	}

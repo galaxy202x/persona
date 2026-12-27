@@ -175,9 +175,12 @@ func (e TomlEntry) Key() string { return e.key }
 // Value is the decoded string or bool scalar.
 func (e TomlEntry) Value() any { return e.value }
 
+const utf8BOM = "\ufeff"
+
 // TomlTopLevelEntries reads the top-level key/value lines (before the first
 // table) whose value is a string or bool, in file order.
 func TomlTopLevelEntries(text string) []TomlEntry {
+	text = strings.TrimPrefix(text, utf8BOM)
 	var out []TomlEntry
 	for _, l := range scanTopLevel(strings.Split(text, "\n")) {
 		if l.header {
@@ -198,6 +201,33 @@ func TomlTopLevelEntries(text string) []TomlEntry {
 // the execution payload guard has no map-any edge.
 func TomlTopLevel(text string) []TomlEntry { return TomlTopLevelEntries(text) }
 
+func hasValidTomlTrailing(rest string) bool {
+	rest = strings.TrimSpace(rest)
+	return rest == "" || strings.HasPrefix(rest, "#")
+}
+
+func isInvalidTomlStringByte(c byte) bool {
+	return (c < 0x20 && c != '\t') || c == 0x7f
+}
+
+func parseHexScalar(s string, digits int) (rune, bool) {
+	if len(s) < digits {
+		return 0, false
+	}
+	for i := 0; i < digits; i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return 0, false
+		}
+	}
+	v, err := strconv.ParseUint(s[:digits], 16, 32)
+	if err != nil || v > 0x10FFFF || (v >= 0xD800 && v <= 0xDFFF) {
+		return 0, false
+	}
+	return rune(v), true
+}
+
 // TomlScalar parses a basic or literal string or a bool, with an optional
 // trailing comment.
 func TomlScalar(raw string) (any, bool) {
@@ -210,22 +240,51 @@ func TomlScalar(raw string) (any, bool) {
 		var b strings.Builder
 		for i := 1; i < len(raw); i++ {
 			c := raw[i]
-			if c == '\\' && i+1 < len(raw) {
+			if c == '\\' {
+				if i+1 >= len(raw) {
+					return nil, false
+				}
 				i++
 				switch raw[i] {
+				case '"', '\\':
+					b.WriteByte(raw[i])
+				case 'b':
+					b.WriteByte('\b')
+				case 'f':
+					b.WriteByte('\f')
 				case 'n':
 					b.WriteByte('\n')
-				case 't':
-					b.WriteByte('\t')
 				case 'r':
 					b.WriteByte('\r')
+				case 't':
+					b.WriteByte('\t')
+				case 'u':
+					r, ok := parseHexScalar(raw[i+1:], 4)
+					if !ok {
+						return nil, false
+					}
+					b.WriteRune(r)
+					i += 4
+				case 'U':
+					r, ok := parseHexScalar(raw[i+1:], 8)
+					if !ok {
+						return nil, false
+					}
+					b.WriteRune(r)
+					i += 8
 				default:
-					b.WriteByte(raw[i])
+					return nil, false
 				}
 				continue
 			}
 			if c == '"' {
+				if !hasValidTomlTrailing(raw[i+1:]) {
+					return nil, false
+				}
 				return b.String(), true
+			}
+			if isInvalidTomlStringByte(c) {
+				return nil, false
 			}
 			b.WriteByte(c)
 		}
@@ -234,8 +293,17 @@ func TomlScalar(raw string) (any, bool) {
 		if strings.HasPrefix(raw, `'''`) {
 			return nil, false
 		}
-		if j := strings.Index(raw[1:], `'`); j >= 0 {
-			return raw[1 : 1+j], true
+		if j := strings.IndexByte(raw[1:], '\''); j >= 0 {
+			val := raw[1 : 1+j]
+			for i := 0; i < len(val); i++ {
+				if isInvalidTomlStringByte(val[i]) {
+					return nil, false
+				}
+			}
+			if !hasValidTomlTrailing(raw[1+j+1:]) {
+				return nil, false
+			}
+			return val, true
 		}
 		return nil, false
 	}
@@ -252,8 +320,36 @@ func TomlValue(v any) string {
 	case bool:
 		return strconv.FormatBool(x)
 	case string:
-		r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\t", `\t`, "\r", `\r`)
-		return `"` + r.Replace(x) + `"`
+		var b strings.Builder
+		b.Grow(len(x) + 2)
+		b.WriteByte('"')
+		for i := 0; i < len(x); i++ {
+			c := x[i]
+			switch c {
+			case '\\':
+				b.WriteString(`\\`)
+			case '"':
+				b.WriteString(`\"`)
+			case '\b':
+				b.WriteString(`\b`)
+			case '\t':
+				b.WriteString(`\t`)
+			case '\n':
+				b.WriteString(`\n`)
+			case '\f':
+				b.WriteString(`\f`)
+			case '\r':
+				b.WriteString(`\r`)
+			default:
+				if c < 0x20 || c == 0x7f {
+					fmt.Fprintf(&b, `\u%04X`, c)
+				} else {
+					b.WriteByte(c)
+				}
+			}
+		}
+		b.WriteByte('"')
+		return b.String()
 	}
 	return fmt.Sprint(v)
 }
@@ -262,6 +358,12 @@ func TomlValue(v any) string {
 // replaced in place, or a new line goes after the last top-level line, before
 // the first table.
 func TomlSet(text, key string, value any) string {
+	bom := ""
+	if strings.HasPrefix(text, utf8BOM) {
+		bom = utf8BOM
+		text = strings.TrimPrefix(text, utf8BOM)
+	}
+	useCRLF := strings.Contains(text, "\r\n")
 	lines := strings.Split(text, "\n")
 	scan := scanTopLevel(lines)
 	end := len(lines) // first table header
@@ -281,13 +383,22 @@ func TomlSet(text, key string, value any) string {
 			valEnd++
 		}
 		if remove {
-			return strings.Join(append(lines[:i:i], lines[valEnd:]...), "\n")
+			out := append([]string{}, lines[:i]...)
+			out = append(out, lines[valEnd:]...)
+			if valEnd == len(lines) && len(out) > 0 && !strings.HasSuffix(lines[valEnd-1], "\r") {
+				out[len(out)-1] = strings.TrimSuffix(out[len(out)-1], "\r")
+			}
+			return bom + strings.Join(out, "\n")
 		}
-		out := append(append(append([]string{}, lines[:i]...), key+" = "+TomlValue(value)), lines[valEnd:]...)
-		return strings.Join(out, "\n")
+		suffix := ""
+		if strings.HasSuffix(lines[valEnd-1], "\r") {
+			suffix = "\r"
+		}
+		out := append(append(append([]string{}, lines[:i]...), key+" = "+TomlValue(value)+suffix), lines[valEnd:]...)
+		return bom + strings.Join(out, "\n")
 	}
 	if remove {
-		return text
+		return bom + text
 	}
 	at := end // after the last non-blank top-level line, so a blank line before the first table stays
 	for at > 0 && strings.TrimSpace(lines[at-1]) == "" && !scan[at-1].inner {
@@ -295,8 +406,17 @@ func TomlSet(text, key string, value any) string {
 	}
 	line := key + " = " + TomlValue(value)
 	if text == "" {
-		return line + "\n"
+		return bom + line + "\n"
 	}
-	out := append(append(append([]string{}, lines[:at]...), line), lines[at:]...)
-	return strings.Join(out, "\n")
+	out := append([]string{}, lines[:at]...)
+	if at < len(lines) {
+		if useCRLF {
+			line += "\r"
+		}
+	} else if useCRLF && len(out) > 0 && !strings.HasSuffix(out[len(out)-1], "\r") {
+		out[len(out)-1] += "\r"
+	}
+	out = append(out, line)
+	out = append(out, lines[at:]...)
+	return bom + strings.Join(out, "\n")
 }

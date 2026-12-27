@@ -121,9 +121,11 @@ const { toast } = await import("../../ui/atoms");
 const { t } = await import("../../i18n");
 const { applyCompleteSessions, getSession, getState, onHubEvent, send, setOutbox, subscribe } = await import("../../lib/store");
 const { setRoute } = await import("../../lib/feed");
-const { acceptOutgoing, checkOutbox, FAILED_RETENTION_MS, keepFailed, keepOutgoing, outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, sendToSession, SENT_GRACE_MS, startOutboxRechecks } = await import("../../lib/outbox");
+const { acceptOutgoing, checkOutbox, FAILED_RETENTION_MS, keepFailed, keepOutgoing, outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, SENT_GRACE_MS, startOutboxRechecks } = await import("../../lib/outbox");
+const { sendToSession } = await import("../../lib/outbox-ask");
 const { setToken } = await import("../../lib/api");
 const { ApiError, credentialOwner } = await import("../../lib/api");
+const { chooseManager } = await import("../../lib/manager-choice");
 const { configureMessageFeedback, receiveMessageSend, resetMessageFeedback } = await import("../../lib/message-send");
 configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllowed: () => true }); // injected trusted transport
 const { SESSIONS_LOOKUP_FEATURE } = await import("../../lib/runtime-list");
@@ -337,6 +339,9 @@ describe("the working chat's outgoing queue", () => {
       if (String(input).endsWith("/messages")) {
         bodies.push(JSON.parse(String(init?.body)));
         return new Promise<Response>((resolve) => replies.push(resolve));
+      }
+      if (String(input).includes("/sessions?")) {
+        return Promise.resolve(json({ sessions: [captured.session], remove: [], total: 1, has_more: false, revision: "fresh" }));
       }
       if (String(input).endsWith("/queue")) return Promise.resolve(editQueue(JSON.parse(String(init?.body)).keep));
       return Promise.resolve(json({}));
@@ -627,7 +632,7 @@ describe("the working chat's outgoing queue", () => {
     expect(host.querySelector("[data-user-bubble]")).toBeNull();
   });
 
-  it("pulls a local follow-up back to the draft before its POST starts", async () => {
+  it.each(["edit", "delete"])("takes a local follow-up out before its POST starts, for good (%s)", async (how) => {
     await open();
     const { onDraftEvent } = await import("../../lib/drafts");
     const restore = vi.fn();
@@ -636,9 +641,9 @@ describe("the working chat's outgoing queue", () => {
     const second = sendFromBox({ text: "Pull this back", images: [photos[0]] });
     try {
       await flush();
-      act(() => rows()[1].querySelector<HTMLButtonElement>("[data-queue-edit]")!.click()); await flush();
+      act(() => rows()[1].querySelector<HTMLButtonElement>(`[data-queue-${how}]`)!.click()); await flush();
       expect(rows()).toHaveLength(1);
-      expect(restore.mock.calls.map(([event]) => event)).toEqual([
+      expect(restore.mock.calls.map(([event]) => event)).toEqual(how === "delete" ? [] : [
         { type: "append", text: "Pull this back" },
         { type: "image", image: { name: "photo-1.png", ...photos[0] } },
       ]);
@@ -646,6 +651,8 @@ describe("the working chat's outgoing queue", () => {
       await act(async () => { await second; });
       expect(bodies.map((b) => b.text)).toEqual(["First"]);
       expect(editQueue).not.toHaveBeenCalled();
+      await flush();
+      expect(host.querySelector("[data-outbox]")).toBeNull();
     } finally {
       off();
     }
@@ -665,6 +672,60 @@ describe("the working chat's outgoing queue", () => {
     expect(rows()).toEqual([]);
     expect(host.querySelector("[data-user-bubble], [data-outbox]")).toBeNull();
     expect(localStorage.getItem(`outbox-msg:hub/c1/${bodies[0].client_msg_id}`)).toBeNull();
+  });
+
+  it.each(["delete", "edit"])("honors %s pressed during a POST though another assistant is chosen before its answer", async (how) => {
+    await open();
+    editQueue.mockReturnValue(json({ queue: ["Remove this"] }));
+    const sent = sendFromBox({ text: "Remove this", images: [] });
+    await flush();
+    act(() => rows()[0].querySelector<HTMLButtonElement>(`[data-queue-${how}]`)!.click()); await flush();
+    try {
+      act(() => chooseManager("another")); await flush();
+      await finish(0, sent, json({ ok: true, queued: true }));
+      await pushQueue(["Remove this"]);
+      expect(editQueue).toHaveBeenCalledExactlyOnceWith([]);
+      await pushQueue([]);
+      expect(rows()).toEqual([]);
+      expect(host.querySelector("[data-user-bubble], [data-outbox]")).toBeNull();
+    } finally {
+      act(() => chooseManager(null));
+    }
+  });
+
+  // The queue update can come later than the 4 s the panel waits for it. Then nobody asked the server for anything.
+  it.each((["stays", "another assistant is chosen"] as const).flatMap((who) => ["delete", "edit"].map((how) => [who, how] as const)))(
+    "never says that a queued message was taken back when nothing was asked of the server (%s, %s)", async (who, how) => {
+    await open();
+    const sent = sendFromBox({ text: "Remove this", images: [] });
+    await flush();
+    vi.mocked(toast).mockClear();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      if (who !== "stays") await act(async () => { chooseManager("another"); await vi.advanceTimersByTimeAsync(10); });
+      await act(async () => { replies[0](json({ ok: true, queued: true })); await vi.advanceTimersByTimeAsync(50); await sent; });
+      await act(async () => { rows()[0].querySelector<HTMLButtonElement>(`[data-queue-${how}]`)!.click(); await vi.advanceTimersByTimeAsync(5_000); });
+      expect(editQueue).not.toHaveBeenCalled();
+      expect(toast).toHaveBeenLastCalledWith(t("chat-queuepanel.withdraw_retry"), "error");
+      expect(rows()).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      act(() => chooseManager(null));
+    }
+  });
+
+  it("shows a queued message that was refused after another assistant was chosen", async () => {
+    await open();
+    const sent = sendFromBox({ text: "Queue this", images: [] });
+    await flush();
+    try {
+      act(() => chooseManager("another")); await flush();
+      await finish(0, sent, json({ error: "Refused", delivered: "none" }, 400));
+      expect(rows()).toEqual([]);
+      expect(host.querySelector("[data-outbox]")?.textContent).toContain("Queue this");
+    } finally {
+      act(() => chooseManager(null));
+    }
   });
 
   it.each(["idle", "send now", "Codex steer"])("keeps direct sends in the transcript (%s)", async (mode) => {
@@ -702,6 +763,49 @@ describe("the working chat's outgoing queue", () => {
     expect(rows()).toEqual([]);
     expect(host.querySelector("[data-outbox]")).toBeNull();
     expect(host.querySelector('[data-user-bubble][data-send-state="failed"]')?.textContent).toContain(text);
+  });
+
+  it("deletes two identical queued messages with a late old-queue push and restores no ghost bubble on reload", async () => {
+    await open({ ...working, capabilities: { send: true, queue_edit: true } });
+    editQueue.mockImplementation(() => json({ queue: captured.session!.queued }));
+    const ids: string[] = [];
+    for (let i = 0; i < 2; i++) {
+      const sent = sendFromBox({ text: "SS", images: [] });
+      await flush();
+      await finish(i, sent, json({ ok: true, queued: true }));
+      ids.push(bodies[i].client_msg_id);
+    }
+    await pushQueue(["SS", "SS"]);
+    expect(rows()).toHaveLength(2);
+
+    const deleteAt = async (i: number) => {
+      const btn = rows()[i].querySelector<HTMLButtonElement>("[data-queue-delete]")!;
+      expect(btn.disabled).toBe(false);
+      act(() => btn.click());
+      await flush();
+    };
+    await deleteAt(1); // second identical row
+    await pushQueue(["SS"]); // edit push
+    await pushQueue(["SS", "SS"]); // late copy of the pre-edit shape
+    await pushQueue(["SS"]); // confirmed shape restores the surviving row id
+    expect(rows()).toHaveLength(1);
+    await deleteAt(0); // surviving row, must carry its real client id
+    await pushQueue([]);
+    const keptKeys = Object.keys(localStorage).filter((k) => k.startsWith("outbox-msg:"));
+    expect(keptKeys).toHaveLength(0);
+    expect(rows()).toHaveLength(0);
+    expect(getState().outbox[outboxKey("hub", "c1")] ?? []).toEqual([]);
+
+    // Reload: a fresh ChatView remount restores durable outbox entries; both ids were discarded.
+    act(() => root.unmount());
+    const host2 = document.createElement("div");
+    document.body.append(host2);
+    root = createRoot(host2);
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    expect(host2.querySelectorAll("[data-outbox]")).toHaveLength(0);
+    expect(host2.querySelector("[data-queue-panel]")).toBeNull();
+    host2.remove();
   });
 });
 
@@ -996,7 +1100,7 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     expect(bodies).toHaveLength(1);
   });
 
-  it("shows as sent once its line reaches the transcript, without the hub tying it, so nothing asks to send it again", async () => {
+  it("shows as sent once the hub ties its line to it, so nothing asks to send it again; the same words alone leave it", async () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     let sending!: Promise<boolean>;
@@ -1007,7 +1111,12 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     await flush();
     expect(failed()?.textContent).toContain("前端页面上也有多次显示发送失败"); // in doubt, until the transcript says
 
-    transcript.items = [{ id: "line-1", seq: 1, role: "user", kind: "text", text: bodies[0].text, ts: new Date().toISOString() }];
+    const line = { id: "line-1", seq: 1, role: "user", kind: "text", text: bodies[0].text, ts: new Date().toISOString() };
+    transcript.items = [line]; // it may as well have been typed at the computer
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    expect(failed()).not.toBeNull();
+    transcript.items = [{ ...line, client_msg_id: bodies[0].client_msg_id }];
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     expect(failed()).toBeNull();
@@ -1017,7 +1126,7 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     expect(bodies).toHaveLength(1);
   });
 
-  it("shows as sent when its line arrived before the answer did", async () => {
+  it("shows as sent when its line arrived before the answer did, once the receipt says it went in", async () => {
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
     let sending!: Promise<boolean>;
@@ -1029,6 +1138,11 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
 
     answer(inDoubt());
     await act(async () => void (await sending));
+    await flush();
+    expect(failed()).not.toBeNull();
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => Promise.resolve(String(input).includes("/ops/")
+      ? json({ id: bodies[0].client_msg_id, kind: "message", target: { path: "/api/v1/sessions/hub/c1/messages" }, state: "done" }) : json({}))));
+    await returnToTab();
     await flush();
     expect(failed()).toBeNull();
     expect(host.querySelectorAll("[data-user-bubble]")).toHaveLength(1);
@@ -1064,10 +1178,25 @@ describe("a send whose answer came back in doubt (the hub stopped waiting, the m
     expect(toast).toHaveBeenCalledWith(t("lib-outbox.still_held"), "info");
     expect(bodies).toHaveLength(1);
 
-    // approved there: its line reaches the transcript and the bubble goes, nothing sent again
-    transcript.items = [{ id: "line-held", seq: 1, role: "user", kind: "text", text: bodies[0].text, ts: new Date().toISOString() }];
+    // the same words typed at the computer are not it: still waiting, and nowhere else says so
+    const typed = { id: "line-typed", seq: 1, role: "user", kind: "text", text: bodies[0].text, ts: new Date().toISOString() };
+    transcript.items = [typed];
     act(() => root.render(<ChatView mid="hub" sid="c1" />));
     await flush();
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    await flush();
+    expect(toast).toHaveBeenLastCalledWith(t("lib-outbox.still_held"), "info");
+    expect(failed()).not.toBeNull();
+
+    // approved there, too late for the hub to tie the line (two hours): it is signed as Persona's. Check says it is
+    // delivered and the bubble goes, nothing sent again
+    transcript.items = [typed, { ...typed, id: "line-held", seq: 2, from: "Persona", ts: new Date(Date.now() + 3 * 3_600_000).toISOString() }];
+    act(() => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    expect(failed()).not.toBeNull();
+    await act(async () => action(t("chat-outboxbubbles.check"))!.click());
+    await flush();
+    expect(toast).toHaveBeenLastCalledWith(t("lib-answered.held_delivered"), "ok");
     expect(failed()).toBeNull();
     expect(bodies).toHaveLength(1);
   });
@@ -2631,5 +2760,295 @@ describe("a queued message restored after reload", () => {
       expect(failure()).toBeNull();
       expect(bubble()?.textContent).toContain(t("chat-outboxbubbles.check"));
     });
+  });
+});
+
+describe("timeline placement of terminal failed Session.undelivered (#38509 Web Phase 1)", () => {
+  const prevItems = transcript.items;
+  const prevHasMore = transcript.hasMore;
+  afterEach(() => {
+    transcript.items = prevItems;
+    transcript.hasMore = prevHasMore;
+  });
+
+  const timelineOrder = () =>
+    [...host.querySelectorAll<HTMLElement>("[data-user-bubble], [data-undelivered], [data-outbox], [data-flow-row]")]
+      .map((el) => {
+        if (el.hasAttribute("data-undelivered")) return `undelivered:${el.getAttribute("data-undelivered")}`;
+        if (el.hasAttribute("data-outbox")) return `outbox:${el.getAttribute("data-outbox")}`;
+        return null;
+      })
+      .filter((x): x is string => x !== null);
+
+  const rowContaining = (text: string) =>
+    [...host.querySelectorAll<HTMLElement>("[data-line]")].find((el) => el.textContent?.includes(text)) ?? null;
+
+  const isBefore = (a: Element | null, b: Element | null) =>
+    Boolean(a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING));
+
+  it.each([true, false])("places historical failed undelivered (including receipt_expired) before newer turns while keeping active waiting at the bottom (assistant=%s)", async (assistant) => {
+    transcript.items = [
+      { id: "u1", seq: 1, role: "user", kind: "text", text: "First turn prompt", ts: "2026-12-24T10:00:00Z" },
+      { id: "a1", seq: 2, role: "assistant", kind: "text", text: "First turn reply", ts: "2026-12-24T10:01:00Z" },
+      { id: "u2", seq: 3, role: "user", kind: "text", text: "Second turn prompt", ts: "2026-12-24T10:20:00Z" },
+      { id: "a2", seq: 4, role: "assistant", kind: "text", text: "Second turn reply", ts: "2026-12-24T10:21:00Z" },
+    ];
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      state: "idle",
+      status: "idle",
+      assistant,
+      undelivered: [
+        { id: "f_hist", text: "Historical failed kept", at: "2026-12-24T10:05:00Z", state: "failed", error: "delivery timed out" },
+        { id: "f_exp", text: "Historical expired kept", at: "2026-12-24T10:08:00Z", state: "failed", reason: "receipt_expired", error: "not confirmed" },
+        { id: "w_active", text: "Active waiting kept", at: "2026-12-24T10:02:00Z", state: "waiting", error: "retrying" },
+      ],
+    } as Session;
+    await letKeptChunkIn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant={assistant} />)); await flush();
+
+    const firstRow = rowContaining("First turn prompt");
+    const secondRow = rowContaining("Second turn prompt");
+    const failedHist = host.querySelector('[data-undelivered="f_hist"]');
+    const failedExp = host.querySelector('[data-undelivered="f_exp"]');
+    const waitingActive = host.querySelector('[data-undelivered="w_active"]');
+
+    expect(firstRow).not.toBeNull();
+    expect(secondRow).not.toBeNull();
+    expect(failedHist).not.toBeNull();
+    expect(failedExp).not.toBeNull();
+    expect(waitingActive).not.toBeNull();
+
+    // Terminal failed bubbles sit between turn 1 and turn 2 in chronological order.
+    expect(isBefore(firstRow, failedHist)).toBe(true);
+    expect(isBefore(failedHist, failedExp)).toBe(true);
+    expect(isBefore(failedExp, secondRow)).toBe(true);
+    // Active waiting bubble stays anchored below the newest completed turn.
+    expect(isBefore(secondRow, waitingActive)).toBe(true);
+
+    // Inline Retry and Delete remain wired and functional on placed failed bubbles.
+    const buttons = [...failedHist!.querySelectorAll<HTMLButtonElement>('[role="alert"] button')];
+    expect(buttons.map((b) => b.textContent)).toEqual([t("chat-outboxbubbles.retry"), t("chat-outboxbubbles.delete")]);
+    await act(async () => buttons[0].click()); await flush();
+    expect(vi.mocked(fetch).mock.calls.some(([input, init]) =>
+      String(input).includes("/undelivered/f_hist/retry") && (init?.method ?? "GET").toUpperCase() === "POST",
+    )).toBe(true);
+    await act(async () => buttons[1].click()); await flush();
+    expect(vi.mocked(fetch).mock.calls.some(([input, init]) =>
+      String(input).includes("/undelivered/f_hist") && (init?.method ?? "GET").toUpperCase() === "DELETE",
+    )).toBe(true);
+  });
+
+  it("interleaves local failed outbox and server failed undelivered chronologically before the same anchor turn", async () => {
+    transcript.items = [
+      { id: "u1", seq: 1, role: "user", kind: "text", text: "Earlier turn", ts: "2026-12-24T10:00:00Z" },
+      { id: "u2", seq: 2, role: "user", kind: "text", text: "Later turn", ts: "2026-12-24T10:20:00Z" },
+    ];
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      state: "idle",
+      status: "idle",
+      assistant: true,
+      undelivered: [
+        { id: "u_mid", text: "Server failed middle", at: "2026-12-24T10:06:00Z", state: "failed", error: "server failed" },
+      ],
+    } as Session;
+    setOutbox(outboxKey("hub", "c1"), [
+      { id: "o_first", text: "Local failed first", images: [], at: Date.parse("2026-12-24T10:04:00Z"), state: "failed", error: "offline" },
+      { id: "o_last", text: "Local failed third", images: [], at: Date.parse("2026-12-24T10:08:00Z"), state: "failed", error: "offline" },
+    ]);
+    await letKeptChunkIn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+
+    expect(timelineOrder()).toEqual(["outbox:o_first", "undelivered:u_mid", "outbox:o_last"]);
+    const secondRow = rowContaining("Later turn");
+    const lastFailed = host.querySelector('[data-outbox="o_last"]');
+    expect(isBefore(lastFailed, secondRow)).toBe(true);
+  });
+
+  it("breaks consecutive background fold groups at a placed failed undelivered anchor so the bubble is not swallowed or reordered", async () => {
+    transcript.items = [
+      { id: "bf1", seq: 1, role: "system", kind: "fold", ts: "2026-12-24T10:00:00Z", fold: { scope: "background", count: 2, through_seq: 1 } },
+      { id: "bf2", seq: 2, role: "system", kind: "fold", ts: "2026-12-24T10:20:00Z", fold: { scope: "background", count: 2, through_seq: 2 } },
+    ];
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      state: "idle",
+      status: "idle",
+      assistant: true,
+      undelivered: [
+        { id: "f_between", text: "Failed between background folds", at: "2026-12-24T10:10:00Z", state: "failed", error: "timed out" },
+      ],
+    } as Session;
+    await letKeptChunkIn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+
+    const row1 = host.querySelector('[data-flow-row="bf1"]');
+    const row2 = host.querySelector('[data-flow-row="bf2"]');
+    const between = host.querySelector('[data-undelivered="f_between"]');
+    expect(row1).not.toBeNull();
+    expect(row2).not.toBeNull();
+    expect(between).not.toBeNull();
+    expect(isBefore(row1, between)).toBe(true);
+    expect(isBefore(between, row2)).toBe(true);
+  });
+
+  it("omits historical failed undelivered older than historyFrom while hasMore is true, and reveals it once older history loads", async () => {
+    transcript.items = [
+      { id: "u2", seq: 10, role: "user", kind: "text", text: "Loaded oldest", ts: "2026-12-24T10:00:00Z" },
+      { id: "u3", seq: 11, role: "user", kind: "text", text: "Loaded newest", ts: "2026-12-24T10:20:00Z" },
+    ];
+    transcript.hasMore = true;
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      state: "idle",
+      status: "idle",
+      assistant: true,
+      undelivered: [
+        { id: "f_older_page", text: "Very old failed", at: "2026-12-20T10:00:00Z", state: "failed", error: "old failure" },
+        { id: "w_active", text: "Still waiting", at: "2026-12-20T10:00:00Z", state: "waiting", error: "retrying" },
+      ],
+    } as Session;
+    await letKeptChunkIn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+
+    expect(host.querySelector('[data-undelivered="f_older_page"]')).toBeNull();
+    expect(host.querySelector('[data-undelivered="w_active"]')).not.toBeNull();
+
+    // Once older history finishes loading (hasMore = false), the old failure appears before u2.
+    transcript.hasMore = false;
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+
+    const oldBubble = host.querySelector('[data-undelivered="f_older_page"]');
+    const oldestRow = rowContaining("Loaded oldest");
+    expect(oldBubble).not.toBeNull();
+    expect(isBefore(oldBubble, oldestRow)).toBe(true);
+  });
+
+  it("keeps failed undelivered with Retry/Delete when the oldest loaded item carries a far-future sentinel time", async () => {
+    transcript.items = [
+      { id: "u_sentinel", seq: 1, role: "user", kind: "text", text: "Sentinel oldest", ts: "9999-12-31T23:59:59Z" },
+      { id: "u_new", seq: 2, role: "user", kind: "text", text: "Real newest turn", ts: "2026-12-24T10:20:00Z" },
+    ];
+    transcript.hasMore = true;
+    captured.session = {
+      machine_id: "hub",
+      session_id: "c1",
+      title: "Conversation",
+      cwd: "/code",
+      state: "idle",
+      status: "idle",
+      assistant: true,
+      undelivered: [
+        { id: "f_keep", text: "Real failed kept", at: "2026-12-24T10:05:00Z", state: "failed", error: "delivery timed out" },
+      ],
+    } as Session;
+    await letKeptChunkIn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+
+    const bubble = host.querySelector('[data-undelivered="f_keep"]');
+    const newestRow = rowContaining("Real newest turn");
+    expect(bubble).not.toBeNull();
+    expect(newestRow).not.toBeNull();
+    expect(isBefore(bubble, newestRow)).toBe(true);
+
+    const buttons = [...bubble!.querySelectorAll<HTMLButtonElement>('[role="alert"] button')];
+    expect(buttons.map((b) => b.textContent)).toEqual([t("chat-outboxbubbles.retry"), t("chat-outboxbubbles.delete")]);
+    await act(async () => buttons[0].click()); await flush();
+    expect(vi.mocked(fetch).mock.calls.some(([input, init]) =>
+      String(input).includes("/undelivered/f_keep/retry") && (init?.method ?? "GET").toUpperCase() === "POST",
+    )).toBe(true);
+  });
+
+  it("keeps failed undelivered visible when a collapsed manual fresh-session hides its earlier anchor", async () => {
+    await import("./AutoFreshSegmentNotice");
+    const prevFeatures = captured.features;
+    const prevAssistant = captured.assistant;
+    captured.features = ["assistant_new_segment"];
+    captured.assistant = { main: "main-other", manager: "personal", machines: [], dirs: [] } as unknown as AssistantInfo;
+    try {
+      transcript.items = [
+        { id: "u1", seq: 1, role: "user", kind: "text", text: "Earlier turn one", ts: "2026-12-24T10:00:00Z" },
+        { id: "a1", seq: 2, role: "assistant", kind: "text", text: "Earlier reply one", ts: "2026-12-24T10:01:00Z" },
+        { id: "u2", seq: 3, role: "user", kind: "text", text: "Earlier turn two", ts: "2026-12-24T10:20:00Z" },
+        { id: "a2", seq: 4, role: "assistant", kind: "text", text: "Earlier reply two", ts: "2026-12-24T10:21:00Z" },
+      ];
+      captured.session = {
+        machine_id: "hub",
+        session_id: "c1",
+        title: "Conversation",
+        cwd: "/code",
+        state: "idle",
+        status: "idle",
+        assistant: true,
+        undelivered: [
+          { id: "f_earlier", text: "Earlier failed kept", at: "2026-12-24T10:05:00Z", state: "failed", error: "delivery timed out" },
+        ],
+      } as Session;
+      vi.mocked(fetch).mockImplementation(async (input) => {
+        if (String(input).includes("/segments?")) {
+          return json({
+            enabled: true,
+            epoch: 2,
+            fresh_sessions: [{ ordinal: 2, after_seq: 4, kind: "none", started_at: "2026-12-24T10:30:00Z" }],
+          });
+        }
+        return reply();
+      });
+      await letKeptChunkIn();
+      act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+      await flush();
+
+      // Earlier turns before the manual boundary are collapsed, yet the failed undelivered bubble and its Retry/Delete stay visible.
+      expect(rowContaining("Earlier turn two")).toBeNull();
+      const collapsedBubble = host.querySelector('[data-undelivered="f_earlier"]');
+      expect(collapsedBubble).not.toBeNull();
+      expect([...collapsedBubble!.querySelectorAll<HTMLButtonElement>('[role="alert"] button')].map((b) => b.textContent)).toEqual([
+        t("chat-outboxbubbles.retry"),
+        t("chat-outboxbubbles.delete"),
+      ]);
+
+      // When a new turn exists after the collapsed boundary, the earlier failed bubble stays visible above the new turn.
+      transcript.items = [
+        ...transcript.items,
+        { id: "u3", seq: 5, role: "user", kind: "text", text: "Fresh session turn", ts: "2026-12-24T10:35:00Z" },
+        { id: "a3", seq: 6, role: "assistant", kind: "text", text: "Fresh session reply", ts: "2026-12-24T10:36:00Z" },
+      ];
+      act(() => root.render(<ChatView mid="hub" sid="c1" assistant />)); await flush();
+      const freshRow = rowContaining("Fresh session turn");
+      const bubbleWithFresh = host.querySelector('[data-undelivered="f_earlier"]');
+      expect(rowContaining("Earlier turn two")).toBeNull();
+      expect(freshRow).not.toBeNull();
+      expect(bubbleWithFresh).not.toBeNull();
+      expect(isBefore(bubbleWithFresh, freshRow)).toBe(true);
+
+      // Expanding the earlier section returns the failed bubble to its original slot between turn one and turn two.
+      const toggle = host.querySelector<HTMLButtonElement>("[data-earlier-sessions-toggle]");
+      expect(toggle).not.toBeNull();
+      await act(async () => toggle!.click()); await flush();
+      const earlierOne = rowContaining("Earlier turn one");
+      const earlierTwo = rowContaining("Earlier turn two");
+      const expandedBubble = host.querySelector('[data-undelivered="f_earlier"]');
+      expect(earlierOne).not.toBeNull();
+      expect(earlierTwo).not.toBeNull();
+      expect(expandedBubble).not.toBeNull();
+      expect(isBefore(earlierOne, expandedBubble)).toBe(true);
+      expect(isBefore(expandedBubble, earlierTwo)).toBe(true);
+    } finally {
+      captured.features = prevFeatures;
+      captured.assistant = prevAssistant;
+    }
   });
 });

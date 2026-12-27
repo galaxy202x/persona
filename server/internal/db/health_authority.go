@@ -764,16 +764,19 @@ const HealthAuthorityRollbackReceipt = "health-authority-claimed"
 
 const healthAuthorityReceiptName = upgradePrefix + HealthAuthorityRollbackReceipt
 
-// healthAuthorityClaimed permits the exact Health generation-3 receipt, optionally after the independent
-// Manager-database cutover's generation-2 receipt. Unknown receipts still keep the ordinary compatibility window.
+// healthAuthorityClaimed permits the exact Health generation-3 receipt, optionally beside the independent
+// Manager-database cutover's generation-2 receipt and the to-do split's generation-4 receipt. The split can commit
+// before or after the claim and leaves the same receipts. Unknown receipts still keep the ordinary compatibility window.
 func healthAuthorityClaimed(ledger MigrationLedger) bool {
 	found := false
 	for _, receipt := range ledger.Receipts(ManagerMigrationTrack()) {
 		switch {
 		case receipt.UnitID == HealthAuthorityRollbackReceipt && receipt.Generation == HealthAuthorityDataGeneration:
 			found = true
-		case receipt.UnitID == "manager-cutover" && receipt.Generation == 2:
+		case receipt.UnitID == managerCutoverReceipt && receipt.Generation == 2:
 			// A permitted predecessor; it does not by itself enable generation 3.
+		case receipt == todosSplit():
+			// Says nothing about the claim. The layout verdict checks it against the tables.
 		default:
 			return false
 		}
@@ -781,18 +784,19 @@ func healthAuthorityClaimed(ledger MigrationLedger) bool {
 	return found
 }
 
-// HealthAuthorityClaimedReceipts reports whether an upgrade snapshot contains the exact Health receipt and only the
-// known Manager-cutover predecessor. It lets preflight treat this owner-confirmed data state as terminal rather than
-// an unregistered installer step.
+// HealthAuthorityClaimedReceipts reports whether an upgrade snapshot contains the exact Health receipt and only
+// receipts known to stand beside it. It lets preflight treat this owner-confirmed data state as history rather than an
+// unregistered installer step.
 func HealthAuthorityClaimedReceipts(receipts []MigrationReceipt) bool {
 	ledger := MigrationLedger{receipts: map[MigrationTrack][]MigrationReceipt{ManagerMigrationTrack(): receipts}}
 	return healthAuthorityClaimed(ledger)
 }
 
-// HealthAuthorityCompatibility widens only the exact Health-claimed state's write window.
+// HealthAuthorityCompatibility widens only the exact Health-claimed state's window, up to the claim's generation. A build
+// that already supports later generations keeps its own limit, and a minimum never moves.
 func HealthAuthorityCompatibility(policy CompatibilityPolicy) CompatibilityPolicy {
-	policy.Read.Max = HealthAuthorityDataGeneration
-	policy.Write.Max = HealthAuthorityDataGeneration
+	policy.Read.Max = max(policy.Read.Max, HealthAuthorityDataGeneration)
+	policy.Write.Max = max(policy.Write.Max, HealthAuthorityDataGeneration)
 	return policy
 }
 

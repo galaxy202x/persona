@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of unbounded io.Copy/io.CopyBuffer calls on HTTP request/response bodies in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Bound the source with io.CopyN, io.LimitReader, or http.MaxBytesReader before copying.",
+  "files": {}
+}

@@ -29,6 +29,8 @@ func defaultPoolSessionTimeouts(role PoolRole) PoolSessionTimeouts {
 		return PoolSessionTimeouts{Statement: 5 * time.Minute, IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}
 	case PoolControl, PoolLease:
 		return PoolSessionTimeouts{Statement: 10 * time.Second, IdleInTx: 10 * time.Second, LockTimeout: 5 * time.Second}
+	case PoolSend:
+		return PoolSessionTimeouts{Statement: 10 * time.Second, IdleInTx: 10 * time.Second, LockTimeout: 3 * time.Second}
 	default:
 		// PoolPrimary (hub or single-pool callers).
 		return PoolSessionTimeouts{Statement: 2 * time.Minute, IdleInTx: 60 * time.Second, LockTimeout: 30 * time.Second}

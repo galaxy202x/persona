@@ -38,7 +38,7 @@ func ReplayFrames(currentEpoch, epoch string, after int, frames []Frame) []Frame
 	if len(frames) == 0 {
 		return nil
 	}
-	if epoch == currentEpoch && after >= frames[0].Seq {
+	if epoch == currentEpoch && after >= frames[0].Seq && after <= frames[len(frames)-1].Seq {
 		for i, f := range frames {
 			if f.Seq > after {
 				return frames[i:]

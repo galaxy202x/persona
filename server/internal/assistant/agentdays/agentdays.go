@@ -183,7 +183,7 @@ func (r *Reader) read(ctx context.Context, machine, session string, from time.Ti
 		pages = append(pages, page.Items)
 		first, reached := 0, false
 		for _, it := range page.Items {
-			if first == 0 || it.Seq < first {
+			if it.Seq > 0 && (first == 0 || it.Seq < first) {
 				first = it.Seq
 			}
 			if !it.TS.IsZero() && it.TS.Before(from) {
@@ -233,7 +233,7 @@ func turnsOf(items []proto.Item, from, to time.Time, idle bool) []turn {
 		switch {
 		case it.Kind == turnEndKind:
 			end(it.TS)
-		case it.Role == "user" && it.Kind == proto.KindText && (reply != nil || narration != nil):
+		case it.Role == "user" && it.Kind == proto.KindText && !it.Queued && it.ToolUseID == "" && (it.Task == nil || it.Wake) && (reply != nil || narration != nil):
 			if reply != nil {
 				end(reply.TS)
 			} else {

@@ -1,9 +1,16 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
+	"iter"
 	"maps"
 	"slices"
 	"strings"
@@ -14,6 +21,24 @@ func encodeDigestSignals(list []superviseSignal) string { return supervisequeue.
 
 func decodeDigestSignals(raw string) ([]superviseSignal, bool) {
 	return supervisequeue.DecodeSignals[superviseSignal](raw)
+}
+
+type queuedMsg struct {
+	relayMsg
+	to string
+}
+
+// queuedSupervision yields the queued supervision messages with their signals, also ones on their way. b.mu is held.
+func (b *relayBook) queuedSupervision() iter.Seq2[queuedMsg, []superviseSignal] {
+	return func(yield func(queuedMsg, []superviseSignal) bool) {
+		for to, queue := range b.st.Queue {
+			for _, msg := range queue {
+				if signals, _ := decodeDigestSignals(msg.Signals); msg.Tool == superviseTool && !yield(queuedMsg{msg, to}, signals) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // Outside directions never appear in a session listing to drain a digest queued by an older manager.
@@ -394,12 +419,8 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		}
 		var e prompts.SuperviseEntry
 		var ok, retry bool
-		if g.Kind == sigAdmissionWait {
-			e, ok, retry = s.admissionWaitDigestEntry(ctx, g, web)
-		} else if g.matterWake() || g.BgJob != nil {
+		if g.Kind == sigAdmissionWait || g.matterWake() || g.BgJob != nil || g.todoV2Wake() {
 			e, ok, retry = s.digestEntryForCurrentSignal(ctx, g, web)
-		} else if g.todoV2Wake() {
-			e, ok, retry = s.todoV2WakeDigestEntry(ctx, g, web)
 		} else {
 			if g.Kind == sigCardlessWait && s.cardlessDigestShouldRetry(g) {
 				return msg, false, true, false
@@ -615,7 +636,7 @@ func (s *Service) recheckQueuedDigestAtDetailed(ctx context.Context, to string, 
 		}
 	}
 	// A crash after the rewrite must leave every deferred signal in the durable outbox.
-	state.SupervisePending, deferred = supervisequeue.WithDeferred(state.SupervisePending, deferred, superviseSignal.id)
+	state.SupervisePending, deferred = supervisequeue.WithDeferred(state.SupervisePending, deferred, superviseSignal.id, superviseSignal.over)
 	// Save moves and the corresponding source removal together, before anything can send the new payload.
 	if _, err := s.commitRelayLocked(ctx, state); err != nil {
 		b.mu.Unlock()
@@ -731,4 +752,91 @@ func (s *Service) queuedDigestSignals(to string) []superviseSignal {
 		return legacy
 	}
 	return nil
+}
+
+// noteToldSignals keeps what supervision message msg told, for raiseRewound: without the words, which may be what the model refused.
+func (s *Service) noteToldSignals(ctx context.Context, to string, msg relayMsg, signals []superviseSignal) {
+	told := map[string]json.RawMessage{}
+	for _, g := range signals {
+		g.Detail, g.Ask, g.DriftCheck, g.ExternalSource, g.BreakerNote, g.TaskResultID = "", "", "", "", "", ""
+		g.Evidence, g.Cards, g.Decision, g.Breaker, g.Deliveries, g.Rewound, g.Untold = nil, nil, nil, nil, nil, time.Time{}, false
+		if in := g.Inbox; in != nil {
+			g.Inbox = &prompts.SuperviseInbox{Item: in.Item, URL: in.URL, ToAgent: in.ToAgent, AfterAcceptance: in.AfterAcceptance, PRs: in.PRs}
+		}
+		told[g.own()], _ = json.Marshal(g) // one Agent's does not take the place of another's
+	}
+	s.logicalHistory().NoteTold(ctx, to, relayMsgID(to, msg), cmp.Or(msg.TriedAt, msg.At), told)
+}
+
+// raiseRewound raises signal raw again: a rewind took out the message that told it. While one of its task and kind waits anywhere, it
+// says false and is asked again: by then that one was told, or was held back as told before. So it does while the computer of the Agent
+// it names does not answer, as nobody knows then whether it still stands. digestMu is held.
+func (s *Service) raiseRewound(ctx context.Context, _ string, raw json.RawMessage, told time.Time) bool {
+	var g superviseSignal
+	err := json.Unmarshal(raw, &g)
+	g.Rewound, g.Untold = told, true
+	if _, valid := s.agentSendReplyStillValid(g, false); err != nil || !valid || !s.supervisionAllowed(ctx, g) {
+		return true
+	}
+	if t, _ := s.todoNow(g.Todo); s.agentAway(ctx, t, g) {
+		return false
+	}
+	s.restoreSupervisePending(ctx)
+	r := &s.relays
+	r.mu.Lock()
+	loaded := s.relayLocked(ctx)
+	_, waits := r.st.SupervisePending[g.id()]
+	for _, signals := range r.queuedSupervision() {
+		waits = waits || slices.ContainsFunc(signals, func(q superviseSignal) bool { return q.id() == g.id() })
+	}
+	r.mu.Unlock()
+	return loaded && !waits && s.signalReplacing(nil, g)
+}
+
+// agentAway says the Agent g names is still one of t's, and its computer does not answer. What was listed before it went off is no answer.
+func (s *Service) agentAway(ctx context.Context, t Todo, g superviseSignal) bool {
+	if !slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && a.SessionID == g.Session }) {
+		return false
+	}
+	list, _, complete, err := s.sessionsMutedWithCompleteness(ctx, g.Machine)
+	return !complete && !errors.Is(err, ErrNoDevice) && !slices.ContainsFunc(list, func(c proto.Session) bool {
+		return c.SessionID == g.Session && c.Status != proto.StatusUnknown && c.Status != proto.StatusOffline
+	})
+}
+
+// rewoundEntry is a signal whose message was rewound away, while it stands: the task's title, the signal and the link.
+func (s *Service) rewoundEntry(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
+	t, _ := s.todoNow(g.Todo)
+	agents := s.taskAgents(ctx, t)
+	agents = currentTaskAgents(agents, supersededAgents(t, agents))
+	if g.Todo == "" { // it is about a direction's own conversation
+		if closed, known := (&directionIdleHost{Base: s, s: s}).Closed(ctx, g.RaisedBy); closed || !known {
+			return prompts.SuperviseEntry{}, false, !known
+		}
+		lead, _ := s.session(ctx, cmp.Or(g.Machine, s.directionMachineNow(ctx, g.RaisedBy)), cmp.Or(g.Session, g.RaisedBy))
+		agents = []proto.Session{lead}
+	}
+	agents = supervisequeue.TurnsOnly(agents, roundbind.IsStandaloneCompactionRow)
+	by := supervisequeue.SettledBy(g.Kind, g.Kind == sigIdle && g.Handoff || g.Unreachable || strings.HasPrefix(g.Key, nodeRecoveryKeyPrefix),
+		g.inboxForwardFailed() || g.Kind == sigInbox && g.Inbox != nil && g.Inbox.ToAgent == "unhandled")
+	v := cmp.Or(t.Supervision, &Supervision{})
+	reviewed := slices.ContainsFunc(v.Reviews, func(r TaskReview) bool { return r.By == "" && r.At.After(g.Rewound) })
+	wrote := v.FollowedUpAt != nil && v.FollowedUpAt.After(g.Rewound)
+	if s.agentAway(ctx, t, g) { // it went off since this was raised: no other Agent stands in for it
+		agents, wrote = nil, wrote && len(t.Agents) == 1
+	}
+	if by.Settled(reviewed, wrote, agents, s.canonical(g.Machine), g.Session, g.Rewound) {
+		return prompts.SuperviseEntry{}, false, false
+	}
+	g.Rewound, g.queuedCopy = time.Time{}, true
+	e, ok, retry := s.digestEntryRecheck(ctx, g, web, true)
+	return e.AfterRewind(), ok, retry
+}
+
+// tellRewound leaves sender a quiet notice that its message was rewound away in conversation to.
+func (s *Service) tellRewound(ctx context.Context, sender, to, id string, sent time.Time) bool {
+	_, kept := s.keepRelayLater(sender, relayMsg{From: to, FromTitle: s.originDisplayName(ctx, s.settings(ctx), to), Tool: cardRelayRefusal, OnceID: "rewound:" + id, At: time.Now().UTC(),
+		Text: i18n.T(s.lang(ctx), "assistant-conversations.relay_rewound", i18n.Args{"time": sent.In(s.location(ctx)).Format("01-02 15:04")})})
+	_, deleted, _ := s.deletedConversation(ctx, "", sender)
+	return kept || deleted
 }

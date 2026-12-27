@@ -248,11 +248,16 @@ func (k *KBDoc) commitDomain(ctx context.Context, in commitInput) (receipt kbdoc
 			core = existing
 		}
 	}
+	if exists {
+		core.Conv = existing.Conv // a meta part lacks it, and without it transcript.md loses the hub's sentences
+	}
 	if haveSegments {
-		// A segments part replaces the transcript of record; keep the meta
-		// counts consistent with the commit the phone path performs.
+		// A segments part replaces the upload's text; keep the meta counts
+		// consistent with the transcript of record commitRecording renders.
 		core.Segments = len(segs)
-		core.Chars = recordingwire.RecordChars(segs)
+		st.recFilesMu.RLock()
+		core.Chars = recordingwire.RecordChars(st.recordLocked(core, segs))
+		st.recFilesMu.RUnlock()
 		coreChanged = true
 	} else if exists {
 		// A meta-only commit must not blank the stored segments.json when the

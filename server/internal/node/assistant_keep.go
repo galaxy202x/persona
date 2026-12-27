@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // A resident node keeps headless conversations across a hub restart/reconnect (docs/operations/hub-restart.md "Chats
@@ -21,34 +22,17 @@ import (
 // liveAssistants is every headless assistant this process runs, whichever Node it reports to (AssistantsBusy).
 var liveAssistants sync.Map // *assistantProc -> struct{}
 
-// busyAssistant describes one live headless assistant that is answering, compacting or waiting on background work.
-type busyAssistant struct {
-	id         string
-	busy       bool
-	compacting bool
-	tasks      int
-}
-
-// busyAssistants lists live headless assistants active in a turn, compaction or background work. Read-only inventory;
-// handover never waits for these to clear (conversations live in detached hosts handed over at exit).
-func busyAssistants() []busyAssistant {
-	var out []busyAssistant
+// AssistantsBusy reports live turns, compactions and background work.
+func AssistantsBusy() bool {
+	var busy bool
 	liveAssistants.Range(func(k, _ any) bool {
 		p := k.(*assistantProc)
 		p.mu.Lock()
-		if p.alive() && (p.busy || p.compacting || len(p.tasks) > 0) {
-			out = append(out, busyAssistant{id: p.id, busy: p.busy, compacting: p.compacting, tasks: len(p.tasks)})
-		}
+		busy = p.alive() && (p.busy || p.compacting || len(p.tasks) > 0)
 		p.mu.Unlock()
-		return true
+		return !busy
 	})
-	return out
-}
-
-// AssistantsBusy reports whether any live headless assistant is answering or waiting on background work/monitors.
-// Read-only signal for diagnostics/tests; update/reload no longer block on it (runner-hosted conversations hand over).
-func AssistantsBusy() bool {
-	return len(busyAssistants()) > 0
+	return busy
 }
 
 // keeperStopGrace is how long stopAndWait gives conversations to end on SIGTERM before it kills their process
@@ -72,6 +56,9 @@ func (k *assistantKeeper) stopAll() {
 		procs = append(procs, p)
 	}
 	procs = k.handOffRunners(procs)
+	for _, p := range procs {
+		p.stopOwned(true)
+	}
 	if warm != nil {
 		warm.close()
 	}
@@ -381,11 +368,10 @@ func (p *assistantProc) ownerOr(n *Node) *Node {
 // resumeAssistants: the new-connection Node took kept conversations over. Their state goes to the hub (nothing told
 // was lost; this Node starts from the hub's), and in-flight text is sent again so a reconnecting app sees the answer continue.
 func (n *Node) resumeAssistants(adopted []*assistantProc) {
-	n.persistAdoptedCodexTasks(adopted)
+	n.persistAdoptedTasks(adopted)
 	for _, p := range adopted {
 		n.deltaMu.Lock()
 		p.mu.Lock()
-		tasks := append([]string(nil), p.tasks...)
 		text, busy := p.partial.String(), p.busy
 		p.mu.Unlock()
 		if busy && text != "" {
@@ -394,8 +380,6 @@ func (n *Node) resumeAssistants(adopted []*assistantProc) {
 		n.deltaMu.Unlock()
 		if p.cx != nil {
 			p.cx.scheduleTaskSync(false)
-		} else {
-			n.rememberTasks(p.id, tasks)
 		}
 	}
 	if len(adopted) > 0 {
@@ -404,14 +388,14 @@ func (n *Node) resumeAssistants(adopted []*assistantProc) {
 	}
 }
 
-func (n *Node) persistAdoptedCodexTasks(adopted []*assistantProc) {
+// persistAdoptedTasks writes what each process learned before n had its record: in the handover, or before n's state loaded.
+// One that reported no list yet is left out: nil says nothing about what the record still has to tell the conversation.
+func (n *Node) persistAdoptedTasks(adopted []*assistantProc) {
 	for _, p := range adopted {
-		if p.cx != nil {
-			p.cx.updateTaskInventory(func(owner *Node, current, _ bool) bool {
-				return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
-					(p.tasksObserved || p.tasks != nil || p.turnInterrupted)
-			})
-		}
+		p.commitTasks(n, func(owner *Node, current, _ bool) bool {
+			return current && owner == n && !p.stopped.Load() && !p.taskStopPending.Load() &&
+				(p.tasksObserved || p.tasks != nil || p.turnInterrupted)
+		})
 	}
 }
 
@@ -483,4 +467,12 @@ func (n *Node) handOverAssistants() {
 	for _, p := range stop {
 		p.stop()
 	}
+}
+
+func (n *Node) replayAssistantRestarts() {
+	nodeassistant.ReplayRestarts(n.dir, func(id string, match func(time.Time, *proto.StopCause, *int64) bool) {
+		n.state.update(id, func(st *sessionState) bool {
+			return match(st.StartedAt, &st.StopCause, &st.StopCauseAt)
+		})
+	}, n.logf)
 }

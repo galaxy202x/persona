@@ -60,9 +60,9 @@ import (
 // the index, links nothing; so does one the user moved to the top level (lineageDetached, which keeps the old ids,
 // #8522).
 
-// claudeDesktopDirs are the desktop apps' data directories under home (a variable: tests use their own).
+// claudeDesktopDirs returns the desktop apps' data directories under home.
 // Windows can redirect AppData, but another node's home must never read this user's desktop index.
-var claudeDesktopDirs = func(home string) []string {
+func claudeDesktopDirs(home string) []string {
 	local, roaming := "", ""
 	if runtime.GOOS == "windows" {
 		if own, err := os.UserHomeDir(); err == nil && strings.EqualFold(filepath.Clean(home), filepath.Clean(own)) {

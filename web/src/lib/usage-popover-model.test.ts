@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { groupByProvider } from "./usage-popover";
 import { type UsageAccount, type UsageWindow } from "./usage-windows";
 import { unifiedTimeline } from "./usage-timeline";
@@ -7,9 +7,14 @@ import {
   detectLocalExternalOverlaps,
   groupAccountWindows,
   nextTimelineReset,
+  resetUsageTimelineOpen,
+  setUsageTimelineOpen,
+  setUsageUnconnectedOpen,
   shortPoolLabel,
   shouldMergeSingleAccountHeader,
   tableWindowSubLabel,
+  USAGE_TIMELINE_OPEN_KEY,
+  USAGE_UNCONNECTED_OPEN_KEY,
   windowRowDisplay,
 } from "./usage-popover-model";
 
@@ -30,6 +35,28 @@ const acct = (id: string, provider: string, name: string, windows: UsageWindow[]
   windows,
   sampled_at: at(-30_000),
   ...extra,
+});
+
+describe("browser-local disclosure preferences", () => {
+  it("distinguishes an explicit close from an untouched preference", () => {
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key),
+    });
+    try {
+      setUsageTimelineOpen(false);
+      setUsageUnconnectedOpen(true);
+      expect(storage.get(USAGE_TIMELINE_OPEN_KEY)).toBe("0");
+      expect(storage.get(USAGE_UNCONNECTED_OPEN_KEY)).toBe("1");
+      resetUsageTimelineOpen();
+      expect(storage.has(USAGE_TIMELINE_OPEN_KEY)).toBe(false);
+      expect(storage.get(USAGE_UNCONNECTED_OPEN_KEY)).toBe("1");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("groupAccountWindows", () => {

@@ -280,6 +280,52 @@ describe("Search as Code compilation, evaluation, and provider hook", () => {
     expect(sessions.map((s) => s.session_id)).toEqual(["s-old-mac"]);
   });
 
+  it("escapes regex metacharacters in generated plans and honors negated flags, archived, !==, and escaped slashes in custom plans", () => {
+    const facets = buildAgentFacets(list, machines, baseCtx.pins);
+    const plan = compileSearchAsCode("", {
+      ...DEFAULT_DIMENSION_FILTERS,
+      projects: ["c++", "team/web"],
+      models: ["gpt-5.4"],
+      searchAsCode: true,
+    }, facets);
+    expect(plan.code).toContain("/c\\+\\+|team\\/web/i.test(s.project)");
+    expect(plan.code).toContain("/gpt-5\\.4/i.test(s.model)");
+
+    // !s.isPinned and !s.hasErrors must exclude pinned/error sessions rather than requiring them.
+    const unpinnedClean = applyDimensionFilters(list, {
+      ...DEFAULT_DIMENSION_FILTERS,
+      searchAsCode: true,
+      customPlanCode: "session.where(s => !s.isPinned && !s.hasErrors)",
+    }, baseCtx);
+    expect(unpinnedClean.sessions.map((s) => s.session_id)).toEqual(["s-clean", "s-old-mac"]);
+
+    // s.archived, !s.archived, !==, and escaped \/ inside custom regex literals.
+    const archivedSession = mkSession("s-arch", { archived: true, cwd: "/ws/team/web", repo_root: "", space_name: "team/web" });
+    const withArchived = [...list, archivedSession];
+    const onlyArchived = applyDimensionFilters(withArchived, {
+      ...DEFAULT_DIMENSION_FILTERS,
+      searchAsCode: true,
+      customPlanCode: 'session.where(s => s.archived && /team\\/web/i.test(s.project))',
+    }, baseCtx);
+    expect(onlyArchived.sessions.map((s) => s.session_id)).toEqual(["s-arch"]);
+
+    const notMac = applyDimensionFilters(list, {
+      ...DEFAULT_DIMENSION_FILTERS,
+      searchAsCode: true,
+      customPlanCode: 'session.where(s => s.machine !== "mac" && !s.archived)',
+    }, baseCtx);
+    expect(notMac.sessions.map((s) => s.session_id)).toEqual(["s-pinned", "s-clean"]);
+  });
+
+  it("preserves exact highlight slice in buildEvidenceSnippet after length-changing Unicode lowercase", () => {
+    // U+0130 ('İ') lowercases to 'i\u0307' (+1 UTF-16 code unit), shifting naive lowercased indices.
+    const s = mkSession("s-tr", { title: "İstanbul timeout failure", last_text: "" });
+    const snippet = buildEvidenceSnippet(s, "timeout", "title", baseCtx);
+    expect(snippet).not.toBeNull();
+    expect(snippet?.match).toBe("timeout");
+    expect(snippet?.before).toContain("İstanbul ");
+  });
+
   it("supports pluggable SearchAsCodeProvider extension hook", () => {
     registerSearchAsCodeProvider({
       id: "ext-search-as-code",

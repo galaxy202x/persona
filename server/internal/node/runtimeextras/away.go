@@ -44,8 +44,11 @@ func (r *Rejoins) Left(at time.Time, names ...string) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.left == nil {
+		r.left = map[string]time.Time{}
+	}
 	for name, t := range r.left {
-		if at.Sub(t) >= RejoinWindow {
+		if elapsed := at.Sub(t); elapsed < 0 || elapsed >= RejoinWindow {
 			delete(r.left, name)
 		}
 	}
@@ -65,11 +68,17 @@ func (r *Rejoins) Coming(name string, now time.Time) bool {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if now.Sub(r.opened) < RejoinWindow {
-		return true
+	if !r.opened.IsZero() {
+		if elapsed := now.Sub(r.opened); elapsed >= 0 && elapsed < RejoinWindow {
+			return true
+		}
 	}
 	t, ok := r.left[name]
-	return ok && now.Sub(t) < RejoinWindow
+	if !ok {
+		return false
+	}
+	elapsed := now.Sub(t)
+	return elapsed >= 0 && elapsed < RejoinWindow
 }
 
 // Away is the refusal of a call about a session whose runtime is not connected to this computer's Persona, in l:

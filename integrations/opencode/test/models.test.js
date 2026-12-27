@@ -521,5 +521,76 @@ test('normalizeModels prefers qualified item id over splitting bare colon/slash 
   assert.equal(res.windows.get('ollama\0llama3.2:3b'), 8192)
 })
 
+test('parseApiModels aligns qualified id and colon-prefixed model parsing with normalizeModels', () => {
+  const parsed = parseApiModels(JSON.stringify({
+    data: [
+      { id: 'ollama/llama3:8b', modelID: 'llama3:8b', name: 'Llama 3 8B' },
+      { id: 'openrouter/anthropic/claude-x', modelID: 'anthropic/claude-x', name: 'Claude X' },
+      { id: 'ollama:qwen2.5:14b', modelID: 'qwen2.5:14b', name: 'Qwen 2.5 14B' },
+      { providerID: 'google', id: 'google:gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+    ],
+  }))
+  assert.deepEqual(
+    parsed.map(({ providerID, id }) => ({ providerID, id })),
+    [
+      { providerID: 'ollama', id: 'llama3:8b' },
+      { providerID: 'openrouter', id: 'anthropic/claude-x' },
+      { providerID: 'ollama', id: 'qwen2.5:14b' },
+      { providerID: 'google', id: 'gemini-2.5-pro' },
+    ],
+  )
+})
+
+test('stripJsonc and readConfiguredModel accept UTF-8 BOM-prefixed JSONC files', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'oc-models-bom-'))
+  try {
+    const raw = '\uFEFF{\n  // configured default\n  "model": "anthropic/claude-sonnet-4-6",\n}\n'
+    assert.deepEqual(JSON.parse(stripJsonc(raw)), { model: 'anthropic/claude-sonnet-4-6' })
+    writeFileSync(join(dir, 'opencode.jsonc'), raw)
+    assert.equal(readConfiguredModel({ configDir: dir }), 'anthropic/claude-sonnet-4-6')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('parseCliModels ignores diagnostic log lines, file paths, and URLs on stdout', () => {
+  const out = [
+    'INFO loading config from /Users/example/.config/opencode/opencode.json',
+    'Update available: https://opencode.ai/releases',
+    'https://opencode.ai/docs',
+    'anthropic/claude-sonnet-4-6',
+    '{"name": "Claude Sonnet 4.6", "limit": {"context": 200000}}',
+    'openai/gpt-5',
+  ].join('\n')
+  const parsed = parseCliModels(out)
+  assert.deepEqual(
+    parsed.map((m) => `${m.providerID}/${m.id}`),
+    ['anthropic/claude-sonnet-4-6', 'openai/gpt-5'],
+  )
+})
+
+test('normalizeModels and resolveModel match slash defaults/requests against colon-qualified ACP entries', () => {
+  const acp = parseAcpModelOptions([
+    {
+      id: 'model',
+      category: 'model',
+      currentValue: 'anthropic:claude-opus-4-6',
+      options: [
+        { value: 'openai:gpt-5', name: 'GPT-5' },
+        { value: 'anthropic:claude-opus-4-6', name: 'Claude Opus 4.6' },
+      ],
+    },
+  ])
+  const norm = normalizeModels(acp.models, 'anthropic/claude-opus-4-6')
+  assert.equal(norm.models[0].id, 'anthropic:claude-opus-4-6')
+  assert.equal(norm.models[0].default, true)
+  assert.equal(norm.defaultModel, 'anthropic:claude-opus-4-6')
+  assert.deepEqual(resolveModel('anthropic/claude-opus-4-6', norm.models), {
+    id: 'anthropic:claude-opus-4-6',
+    providerID: 'anthropic',
+    modelID: 'claude-opus-4-6',
+  })
+})
+
 
 

@@ -152,9 +152,21 @@
   margin-top: 6px;
 }
 
+.usage-popover[data-usage-compact="true"] [data-usage-header-actions] :is([data-usage-view], [data-usage-scale]) {
+  padding-inline: var(--spacing);
+}
+
 .usage-timeline-grid {
   display: grid;
   grid-template-columns: clamp(6.75rem, 34%, 11rem) minmax(0, 1fr);
+}
+
+.usage-timeline-compact .usage-timeline-grid {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.usage-wrap {
+  overflow-wrap: anywhere;
 }
 
 .usage-table-wrap {
@@ -209,7 +221,7 @@
     opacity: 1;
   }
 
-  .usage-acct-actions[data-has-pinned="false"] {
+  .usage-acct-actions[data-has-pinned="false"]:not([data-usage-actions-inline]) {
     position: absolute;
     right: 0;
     top: 50%;

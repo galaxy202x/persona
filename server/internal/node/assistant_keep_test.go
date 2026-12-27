@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // keptProc starts cat as a conversation's process: what is written to it comes back as its output.
@@ -51,28 +52,14 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 	a.processes.Register("", "codex-key", cx)
 	time.AfterFunc(50*time.Millisecond, a.execution().Held().Take(id)) // a message held for a rewind is on its way
 	a.handOverAssistants()
-	if _, sent := a.execution().Held().TryTake(id); !sent {
-		t.Fatal("handed over while a held message was being sent: the next connection would send it again")
-	}
-	if a.processes.Count() != 0 {
-		t.Fatal("the ended connection's Node still has conversations")
-	}
-	if !cx.alive() {
-		t.Fatal("the Codex conversation was stopped with the connection")
-	}
-
-	if !p.alive() {
-		t.Fatal("the claude conversation was stopped with the connection")
-	}
-
+	_, sent := a.execution().Held().TryTake(id)
+	w63Check(t, sent, "handover raced a held message")
+	w63Check(t, a.processes.Count() == 0, "ended connection retained conversations")
+	w63Check(t, cx.alive() && p.alive(), "handover stopped a conversation")
 	b.state.put(id, sessionState{Launcher: "claude", Cwd: "/home/u/.persona/assistant"})
 	adopted := k.adopt(b)
-	if len(adopted) != 2 || b.processes.Session(id) != p || b.processes.Session(codexID) != cx || !p.runnerAdopted.Load() {
-		t.Fatalf("not taken over or handover marker missing: %v", adopted)
-	}
-	if b.processes.Provisional("codex-key") != cx || a.processes.Count() != 0 || cx.ownerOr(a) != b {
-		t.Fatal("Codex MCP identity did not move to the new connection")
-	}
+	w63Check(t, len(adopted) == 2 && b.processes.Session(id) == p && b.processes.Session(codexID) == cx && p.runnerAdopted.Load(), "adoption or runner marker missing")
+	w63Check(t, b.processes.Provisional("codex-key") == cx && a.processes.Count() == 0 && cx.ownerOr(a) == b, "Codex identity did not move")
 	if _, err := p.stdin.Write([]byte(`{"type":"system","subtype":"background_tasks_changed","tasks":[{"description":"watch the deploy"}]}` + "\n")); err != nil {
 		t.Fatal(err)
 	}
@@ -86,9 +73,12 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if !AssistantsBusy() {
-		t.Fatal("a conversation waiting on a background task is busy: a restart of the node waits for it")
-	}
+	w63Check(t, AssistantsBusy(), "background work must count as busy")
+	b.dir = t.TempDir()
+	b.state.put(codexID, sessionState{Launcher: "codex"})
+	cx.mu.Lock()
+	cx.busy = true
+	cx.mu.Unlock()
 	b.handOverAssistants()
 	k.stopAll() // the resident node itself ends
 	select {
@@ -96,9 +86,18 @@ func TestResidentNodeKeepsConversations(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("stopAll left the process running")
 	}
-	if AssistantsBusy() {
-		t.Fatal("an exited conversation is still counted")
-	}
+	w63Check(t, !AssistantsBusy(), "an exited conversation is still counted")
+	w63Check(t, b.StopCause(id) == proto.StopUnknown && b.StopCause(codexID) == proto.StopRestart, "only a busy turn was interrupted")
+	c := assistantNode(t)
+	c.dir = b.dir
+	c.state.put(codexID, sessionState{Launcher: "codex"})
+	hub := map[string]sessionState{}
+	tasksHub(t, c, hub)
+	c.replayAssistantRestarts()
+	w63Check(t, c.StopCause(codexID) == proto.StopRestart && hub[codexID].StopCause == proto.StopRestart, "lost restart after disconnected shutdown")
+	c.inputAccepted(t.Context(), codexID, hub[codexID].StopCauseAt, false)
+	c.replayAssistantRestarts()
+	w63Check(t, c.StopCause(codexID) == proto.StopUnknown, "replayed a consumed restart")
 }
 
 // A relay waits for a restarting resident node (socket refused) once it is back, even while the stale socket is removed and the new one not yet listening; with no resident node at all it does not wait.
@@ -220,4 +219,15 @@ func TestW63aDirectRestoreDeadBeforeAdoptEvicted(t *testing.T) {
 	n.publishSession(p)
 	close(p.exited)
 	w63Check(t, len(k.adopt(n)) == 0 && n.processes.Session(id) == nil && n.processes.Provisional(key) == nil && !k.sessions.Present(id), "dead direct proc leaked a table")
+}
+
+func TestShutdownKeepsExplicitStops(t *testing.T) {
+	n := assistantNode(t)
+	for _, cause := range []proto.StopCause{proto.StopUser, proto.StopExit, proto.StopIdle, proto.StopTaskCompleted} {
+		id := cause.String()
+		n.state.put(id, sessionState{StopCause: cause})
+		n.publishSession(&assistantProc{id: id, busy: true})
+		n.stopAllAssistants()
+		w63Check(t, n.StopCause(id) == cause, "shutdown replaced "+id)
+	}
 }

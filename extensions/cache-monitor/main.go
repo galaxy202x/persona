@@ -3,13 +3,8 @@
 //persona:layer application
 package main
 
-import (
-	"context"
-	"log"
-)
+import "github.com/nwverse/persona/sdk/go/ext"
 
 func main() {
-	if err := Run(context.Background(), ""); err != nil {
-		log.Fatal(err)
-	}
+	ext.Main(Program())
 }

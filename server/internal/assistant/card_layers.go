@@ -32,7 +32,7 @@ const (
 const (
 	cardSecretForm         = "secret_form"        // the manager's own secret or form card (secret_run, secret_store, secret_handoff)
 	cardAgentSecretForm    = "agent_secret_form"  // an Agent's card asking for a password, fields or an MCP form (elicitation)
-	cardConfirmOutbound    = "confirm_outbound"   // health.go confirmOutbound: a conversation hands sensitive words to another Agent
+	cardConfirmOutbound    = "confirm_outbound"   // outboundonce.Gate: a conversation hands sensitive words to another Agent
 	cardOutboundWrite      = "outbound_write"     // a connector's write the gate left to the owner (mail_send, a chat message, a comment)
 	cardLeaderNeedsUser    = "leader_needs_user"  // a task waited on the owner (needs_user); before decision rights it was pushed straight to them, kept for the history it counts
 	cardDecision           = "decision"           // todo_ask.go pushDecision: legacy/fallback decision source kept for historical rows

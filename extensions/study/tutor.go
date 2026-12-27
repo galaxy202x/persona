@@ -260,17 +260,28 @@ type modelExercise struct {
 // makeExercise asks the model for an exercise of one kind about card c. When there is no model, or what it wrote does
 // not hold together, the card itself becomes a recall exercise with hints cut from its answer.
 func makeExercise(ctx context.Context, m modelAPI, c *Card, neighbours []*Card, kind string, now time.Time) Exercise {
+	e, _ := makeExerciseCtx(ctx, m, c, neighbours, kind, now)
+	return e
+}
+
+func makeExerciseCtx(ctx context.Context, m modelAPI, c *Card, neighbours []*Card, kind string, now time.Time) (Exercise, error) {
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	base := Exercise{ID: newID(), Card: c.ID, Topic: topicOf(c), Kind: kind, Created: now.UTC()}
 	if m != nil {
 		var out modelExercise
 		user := "Kind: " + kind + "\n\n" + fenced("material", exerciseMaterial(c, neighbours))
-		if err := askModel(ctx, m, exercisePrompt, user, exerciseSchema, "study.exercise", &out); err == nil {
+		err := askModel(ctx, m, exercisePrompt, user, exerciseSchema, "study.exercise", &out)
+		if err == nil {
 			if e, ok := checkExercise(base, out); ok {
-				return e
+				return e, nil
 			}
+		} else if ctx.Err() != nil {
+			return Exercise{}, ctx.Err()
 		}
 	}
-	return plainExercise(base, c)
+	return plainExercise(base, c), nil
 }
 
 // checkExercise holds what the model wrote to the kind's shape; it reports false when it does not fit.
@@ -393,11 +404,19 @@ func giveUp(ans string) bool {
 // which also diagnoses the mistake. Without a model an open answer is judged roughly by how much of the reference
 // answer's wording it has.
 func judge(ctx context.Context, m modelAPI, e Exercise, answer string, hints int, now time.Time) Judgement {
+	j, _ := judgeCtx(ctx, m, e, answer, hints, now)
+	return j
+}
+
+func judgeCtx(ctx context.Context, m modelAPI, e Exercise, answer string, hints int, now time.Time) (Judgement, error) {
+	if err := ctx.Err(); err != nil {
+		return Judgement{}, err
+	}
 	answer = clip(strings.TrimSpace(answer), maxLearner)
 	j := Judgement{Answer: answer, Hints: min(max(hints, 0), maxHints), At: now.UTC()}
 	if giveUp(answer) {
 		j.Verdict, j.Cause, j.Diagnosis = verdictWrong, "recall", "这次没想起来。"
-		return j
+		return j, nil
 	}
 	fixed := ""
 	switch e.Kind {
@@ -405,7 +424,7 @@ func judge(ctx context.Context, m modelAPI, e Exercise, answer string, hints int
 		k := choiceIndex(answer, e.Options)
 		if k >= 0 && optionLetter(k) == e.Answer {
 			j.Verdict, j.Score, j.Cause = verdictCorrect, 100, "none"
-			return j
+			return j, nil
 		}
 		fixed = verdictWrong
 	case kindCloze:
@@ -413,13 +432,14 @@ func judge(ctx context.Context, m modelAPI, e Exercise, answer string, hints int
 		for _, a := range append([]string{e.Answer}, e.Accepted...) {
 			if got != "" && got == normalize(a) {
 				j.Verdict, j.Score, j.Cause = verdictCorrect, 100, "none"
-				return j
+				return j, nil
 			}
 		}
 	}
 	if m != nil {
 		var out modelJudgement
-		if err := askModel(ctx, m, judgePrompt, judgeInput(e, answer), judgeSchema, "study.judge", &out); err == nil {
+		err := askModel(ctx, m, judgePrompt, judgeInput(e, answer), judgeSchema, "study.judge", &out)
+		if err == nil {
 			if _, ok := verdictLabels[out.Verdict]; ok {
 				j.Verdict = out.Verdict
 				j.Score = min(max(out.Score, 0), 100)
@@ -437,11 +457,13 @@ func judge(ctx context.Context, m modelAPI, e Exercise, answer string, hints int
 				}
 				j.Diagnosis = clip(strings.TrimSpace(out.Diagnosis), 300)
 				j.Feedback = clip(strings.TrimSpace(out.Feedback), 800)
-				return j
+				return j, nil
 			}
+		} else if ctx.Err() != nil {
+			return Judgement{}, ctx.Err()
 		}
 	}
-	return roughJudge(e, j, fixed)
+	return roughJudge(e, j, fixed), nil
 }
 
 func judgeInput(e Exercise, answer string) string {
@@ -532,6 +554,9 @@ func ratingFor(j Judgement) fsrs.Rating {
 // practice makes an exercise for a card (or the weakest card of a topic, or overall) and stores it. The model call
 // is made without the lock.
 func (a *app) practice(ctx context.Context, cardID, topic, kind string) (Exercise, error) {
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	if kind == "" {
 		kind = kindConcept
 	}
@@ -568,9 +593,18 @@ func (a *app) practice(ctx context.Context, cardID, topic, kind string) (Exercis
 	m := a.model()
 	a.mu.Unlock()
 
-	e := makeExercise(ctx, m, &card, neighbours, kind, now)
+	e, err := makeExerciseCtx(ctx, m, &card, neighbours, kind, now)
+	if err != nil {
+		return Exercise{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	if err := a.update(func(s *state) error { s.putExercise(e); return nil }); err != nil {
 		return Exercise{}, err
 	}
@@ -609,6 +643,9 @@ func (a *app) serveHint(id string, level int) (int, error) {
 // with FSRS. An exercise is judged once: answering it again gives the first judgement, so an answer written after
 // seeing the reference answer does not count.
 func (a *app) checkAnswer(ctx context.Context, id, answer string, hints int) (Exercise, error) {
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	e, ok := a.exercise(id)
 	if !ok {
 		return Exercise{}, errors.New("这道题已经过期了，换一道吧")
@@ -618,11 +655,20 @@ func (a *app) checkAnswer(ctx context.Context, id, answer string, hints int) (Ex
 	}
 	hints = max(hints, e.Served)
 	m := a.model()
-	j := judge(ctx, m, e, answer, hints, a.now())
+	j, err := judgeCtx(ctx, m, e, answer, hints, a.now())
+	if err != nil {
+		return Exercise{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return Exercise{}, err
+	}
 	now := a.now()
-	err := a.update(func(s *state) error {
+	err = a.update(func(s *state) error {
 		x := s.Exercises[id]
 		if x == nil {
 			return errors.New("这道题已经过期了，换一道吧")
@@ -650,6 +696,9 @@ func (a *app) checkAnswer(ctx context.Context, id, answer string, hints int) (Ex
 // reinforce drafts cards that target a mistake (exercise given) or a weak knowledge point (topic given). They wait
 // on the page like any other drafts and join FSRS once kept.
 func (a *app) reinforce(ctx context.Context, exerciseID, topic string, n int) (int, string, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, "", err
+	}
 	n = min(max(n, 1), 8)
 	a.mu.Lock()
 	now := a.now()
@@ -706,13 +755,19 @@ func (a *app) reinforce(ctx context.Context, exerciseID, topic string, n int) (i
 			Cards []cardText `json:"cards"`
 		}
 		system := strings.ReplaceAll(reinforcePrompt, "{{N}}", fmt.Sprint(n))
-		if err := askModel(ctx, m, system, fenced("material", material), cardsSchema, "study.reinforce", &out); err == nil {
+		err := askModel(ctx, m, system, fenced("material", material), cardsSchema, "study.reinforce", &out)
+		if err == nil {
 			for _, c := range out.Cards {
 				if strings.TrimSpace(c.Front) != "" && strings.TrimSpace(c.Back) != "" && len(cards) < n {
 					cards = append(cards, cardText{Front: c.Front, Back: c.Back})
 				}
 			}
+		} else if ctx.Err() != nil {
+			return 0, name, ctx.Err()
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, name, err
 	}
 	if len(cards) == 0 {
 		cards = plain

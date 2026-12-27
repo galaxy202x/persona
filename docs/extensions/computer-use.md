@@ -386,6 +386,14 @@ Only through the hub tunnel, no new externally exposed port:
   computer in the App's tab title too (`onMachineTitle`).
 - **Tests**: `clipboard.test.ts`, `title.test.ts`, `ScreenView.clipboard.test.tsx`.
 
+### HarmonyOS client and the module switch
+
+The HarmonyOS app speaks RFB itself (`harmony/entry/src/main/ets/models/ComputerScreen.ets`). Its live screen follows
+`module.screen-share` of the hub the computer belongs to, by the rule every default-on module uses (`isHubModuleAllowed`
+in `harmony/entry/src/main/ets/core/HubModules.ts`): only a hub that sends `modules` without that flag hides it, an older
+hub keeps it. With the module off the entries in a chat, a computer's page, settings and the window controls go. A page
+already open ends the stream and says that screen sharing is turned off on the Persona server, and the small window closes.
+
 ### Native client in the App (#1343, `apple/Modules/ScreenShare/`, the `screen-share` module)
 
 Picture in Picture (`AVSampleBufferDisplayLayer`) needs access to each frame, which noVNC in a WebView can't provide, so the App speaks RFB itself. The web still uses noVNC.

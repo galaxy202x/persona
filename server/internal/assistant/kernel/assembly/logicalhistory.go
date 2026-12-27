@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
-	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -66,7 +65,7 @@ type logicalHistoryPorts struct {
 	Tool                        func(ctx context.Context, call assistantwire.ToolCall) proto.ToolResult
 	ModuleRuntime               func() *modruntime.Runtime
 	Models                      func() *models.Component
-	Schedule                    func() *schedule.Component
+	WakeSchedule                func()
 	ActiveSupervisor            func(ctx context.Context, id string) (supervisionstore.Record, bool)
 	SupervisionRoleOf           func(ctx context.Context, id string) supervisionrole.Role
 	SupervisionRuntimeRefusal   func(ctx context.Context, machine string) error
@@ -152,7 +151,7 @@ func NewLogicalHistory(base platform.Base, routes platform.Routes, p LogicalHist
 		portCheck{"Tool", p.Tool != nil},
 		portCheck{"ModuleRuntime", p.ModuleRuntime != nil},
 		portCheck{"Models", p.Models != nil},
-		portCheck{"Schedule", p.Schedule != nil},
+		portCheck{"WakeSchedule", p.WakeSchedule != nil},
 		portCheck{"ActiveSupervisor", p.ActiveSupervisor != nil},
 		portCheck{"SupervisionRoleOf", p.SupervisionRoleOf != nil},
 		portCheck{"SupervisionRuntimeRefusal", p.SupervisionRuntimeRefusal != nil},
@@ -338,9 +337,7 @@ func (h logicalHistoryHost) ModuleRuntime() *modruntime.Runtime {
 }
 
 func (h logicalHistoryHost) Models() *models.Component { return h.logicalHistoryPorts.Models() }
-func (h logicalHistoryHost) Schedule() *schedule.Component {
-	return h.logicalHistoryPorts.Schedule()
-}
+func (h logicalHistoryHost) WakeSchedule()             { h.logicalHistoryPorts.WakeSchedule() }
 
 func (h logicalHistoryHost) ActiveSupervisor(ctx context.Context, id string) (supervisionstore.Record, bool) {
 	return h.logicalHistoryPorts.ActiveSupervisor(ctx, id)

@@ -128,6 +128,14 @@ describe("高亮", () => {
     expect(languageOf(undefined, "src/app.ts/")).toBe("typescript");
   });
 
+  it("ignores Object.prototype keys in language and path lookups", () => {
+    expect(languageOf("constructor")).toBe("constructor");
+    expect(languageOf("__proto__")).toBe("__proto__");
+    expect(languageOf(undefined, "src/constructor")).toBe("");
+    expect(languageOf(undefined, "src/file.constructor")).toBe("");
+    expect(languageOf(undefined, "src/__proto__")).toBe("");
+  });
+
   it("splits a highlighted tree into lines, keeping what is open across a break", () => {
     const tree = {
       type: "root",

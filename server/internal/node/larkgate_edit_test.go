@@ -99,11 +99,11 @@ func runLarkEditHookForToolUse(t *testing.T, r *spaceRig, cwd, command, toolUseI
 	if out == nil {
 		t.Fatal("the Lark hook left an eligible send to the ordinary permission flow")
 	}
-	spec, _ := out.(map[string]any)["hookSpecificOutput"].(map[string]any)
-	if spec == nil {
+	var printed map[string]map[string]any // as Claude Code reads it
+	if json.Unmarshal(mustRaw(out), &printed) != nil || printed["hookSpecificOutput"] == nil {
 		t.Fatalf("hook output has no hookSpecificOutput: %#v", out)
 	}
-	return spec
+	return printed["hookSpecificOutput"]
 }
 
 func mustRaw(v any) json.RawMessage {

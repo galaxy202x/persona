@@ -24,7 +24,10 @@ func runLockHeld(f *os.File) bool {
 		stat := info.Sys().(*syscall.Stat_t)
 		dev := uint64(stat.Dev)
 		key := fmt.Sprintf("%02x:%02x:%d", unix.Major(dev), unix.Minor(dev), stat.Ino)
-		locks, _ := os.ReadFile("/proc/locks")
+		locks, err := os.ReadFile("/proc/locks")
+		if err != nil && osproc.IsHarmonyOS() {
+			return runLockBusy(f)
+		}
 		for line := range strings.SplitSeq(string(locks), "\n") {
 			fields := strings.Fields(line)
 			if len(fields) >= 6 && fields[1] == "FLOCK" && fields[3] == "WRITE" && fields[5] == key {
@@ -36,6 +39,22 @@ func runLockHeld(f *os.File) bool {
 	// The BSD lock table exposes conflicting flock owners through F_GETLK.
 	lk := unix.Flock_t{Type: unix.F_WRLCK}
 	return unix.FcntlFlock(f.Fd(), unix.F_GETLK, &lk) == nil && lk.Type != unix.F_UNLCK
+}
+
+// HiShell omits /proc/locks. A nonblocking shared probe conflicts only
+// with a writer, never another status reader. Release it before any more I/O.
+func runLockBusy(f *os.File) bool {
+	fd := int(f.Fd())
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB)
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if err == nil {
+			_ = syscall.Flock(fd, syscall.LOCK_UN)
+		}
+		return errors.Is(err, syscall.EWOULDBLOCK)
+	}
 }
 
 // lockFile takes an exclusive lock until the descriptor closes and reports ErrLocked on contention.

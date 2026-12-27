@@ -61,6 +61,7 @@ import persona.core.contracts.api.TodoHistoryCursor
 import persona.core.contracts.generated.TodoDecisionOption
 import persona.core.domain.tasks.structuredQuestion
 import persona.spacepro.R
+import persona.spacepro.state.dueOnOverviewDay
 import persona.spacepro.state.GlanceDue
 import persona.spacepro.state.OverviewGlance
 import persona.spacepro.state.SpatialSecondOpinionState
@@ -93,22 +94,32 @@ internal fun SpatialTodosWorkbench(
     onAcceptTodoDelivery: (todoId: String, askedAt: String) -> Unit,
     onRequestSecondOpinion: (targetKey: String, request: SecondOpinionRequest) -> Unit,
     modifier: Modifier = Modifier,
+    focusTodoId: String? = null,
+    focusToday: Boolean = false,
 ) {
     val palette = LocalSpatialPalette.current
     val confirmHaptic = rememberSpatialConfirmHaptic()
     val playSound = rememberSpatialAudioFeedback()
-    var filter by rememberSaveable { mutableStateOf(TodosWorkbenchFilter.Open) }
+    var todayOnly by rememberSaveable(focusToday) { mutableStateOf(focusToday) }
+    var filter by rememberSaveable(focusTodoId, focusToday) {
+        mutableStateOf(
+            if (focusTodoId != null && todos.any { it.id == focusTodoId && it.isDone }) TodosWorkbenchFilter.Done
+            else TodosWorkbenchFilter.Open,
+        )
+    }
     var draftTitle by rememberSaveable { mutableStateOf("") }
-    var expandedTodoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var expandedTodoId by rememberSaveable(focusTodoId) { mutableStateOf(focusTodoId) }
     val sessionsByKey = remember(sessions) { sessions.associateBy(Session::key) }
     val baseVisible = remember(todos, filter, sessionsByKey) {
         SpatialWorkbenchModel.filterAndSortTodos(todos, filter, sessionsByKey)
     }
-    val visible = remember(baseVisible, filter, todosState.historyTodos) {
-        if (filter == TodosWorkbenchFilter.Done) {
-            SpatialTodosModel.mergeDoneHistory(baseVisible, todosState.historyTodos)
-        } else {
-            baseVisible
+    val zone = ZoneId.systemDefault()
+    val today = Instant.now().atZone(zone).toLocalDate()
+    val visible = remember(baseVisible, filter, todosState.historyTodos, todayOnly, today, zone) {
+        when {
+            todayOnly -> baseVisible.filter { it.dueOnOverviewDay(today, zone) }
+            filter == TodosWorkbenchFilter.Done -> SpatialTodosModel.mergeDoneHistory(baseVisible, todosState.historyTodos)
+            else -> baseVisible
         }
     }
     val batchableDecisions = remember(todos) { SpatialTodosModel.batchableDecisions(todos) }
@@ -116,8 +127,9 @@ internal fun SpatialTodosWorkbench(
         SpatialTodosModel.effectiveClosedCursors(closedCursors, todosState.historyCursorProgress)
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(filter) {
-        listState.scrollToItem(0)
+    LaunchedEffect(filter, focusTodoId, todayOnly) {
+        val row = visible.indexOfFirst { it.id == focusTodoId }
+        listState.scrollToItem(if (row >= 0 && filter != TodosWorkbenchFilter.Waiting) row else 0)
     }
 
     Column(
@@ -125,13 +137,21 @@ internal fun SpatialTodosWorkbench(
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
         WorkbenchActionToolbar(
-            badge = badge,
+            badge = if (todayOnly) visible.size.toString() else badge,
             loading = loading,
             canOpenWeb = canOpenWeb,
             onRefresh = onRefresh,
             onOpenWebView = onOpenWebView,
         ) {
-            WorkbenchFilterRow(
+            if (todayOnly) {
+                WorkbenchFilterRow(
+                    labels = listOf(
+                        stringResource(R.string.spacepro_overview_day) to true,
+                        stringResource(R.string.spacepro_overview_all_tasks) to false,
+                    ),
+                    onSelectIndex = { if (it == 1) todayOnly = false },
+                )
+            } else WorkbenchFilterRow(
                 labels = listOf(
                     stringResource(R.string.spacepro_todos_filter_open) to (filter == TodosWorkbenchFilter.Open),
                     stringResource(R.string.spacepro_todos_filter_waiting) to (filter == TodosWorkbenchFilter.Waiting),
@@ -170,6 +190,8 @@ internal fun SpatialTodosWorkbench(
                 if (trimmed.isNotEmpty() && !creating) {
                     confirmHaptic()
                     playSound(SpatialSoundCue.Success)
+                    // Quick creation does not assign a due date. Show the new item in the regular open list.
+                    todayOnly = false
                     onCreateTodo(trimmed)
                     draftTitle = ""
                 }
@@ -223,7 +245,7 @@ internal fun SpatialTodosWorkbench(
 
         if (visible.isEmpty() && !(filter == TodosWorkbenchFilter.Done && effectiveCursors.isNotEmpty())) {
             val emptyRes = when (filter) {
-                TodosWorkbenchFilter.Open -> R.string.spacepro_todos_empty_open
+                TodosWorkbenchFilter.Open -> if (todayOnly) R.string.spacepro_overview_due_none else R.string.spacepro_todos_empty_open
                 TodosWorkbenchFilter.Waiting -> R.string.spacepro_todos_empty_waiting
                 TodosWorkbenchFilter.Done -> R.string.spacepro_todos_empty_done
             }
@@ -231,8 +253,6 @@ internal fun SpatialTodosWorkbench(
             return
         }
 
-        val zone = remember { ZoneId.systemDefault() }
-        val today = remember(visible) { Instant.now().atZone(zone).toLocalDate() }
         LazyColumn(
             state = listState,
             modifier = Modifier.weight(1f).fillMaxWidth(),

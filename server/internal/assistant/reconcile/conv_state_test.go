@@ -354,3 +354,23 @@ func TestDeriveConversationStateMatrix(t *testing.T) {
 		})
 	}
 }
+
+// Messages that wait for something only a change of the conversation can bring do not keep it from being switched; anything
+// else that holds it still does, and what is queued is still counted.
+func TestHeldQueueDoesNotBlockASwitch(t *testing.T) {
+	idle := proto.Session{Status: proto.StatusIdle, State: proto.StateIdle}
+	starting, queued := idle, idle
+	starting.Starting = true
+	queued.Queued = []string{"typed"}
+	for name, tc := range map[string]struct {
+		row        proto.Session
+		held, want bool
+	}{
+		"queued": {idle, false, true}, "held": {idle, true, false}, "held, and it starts": {starting, true, true}, "held, and typed input waits": {queued, true, true},
+	} {
+		view := reconcile.DeriveConversationState(reconcile.NewConversationSignals(tc.row, false, 2, true, false, false, false, false, "").Held(tc.held))
+		if view.SwitchBlocked() != tc.want || view.ManagerQueued() != 2 {
+			t.Errorf("%s: switch blocked %v, want %v; %d queued", name, view.SwitchBlocked(), tc.want, view.ManagerQueued())
+		}
+	}
+}

@@ -1283,3 +1283,79 @@ test('Phase 3: McpAppsBridge sanitizes credentials inside tool-arg arrays, strip
   assert.equal(pipRes.displayMode, 'inline');
   assert.equal(pipRes.response.result.mode, 'inline');
 });
+
+test('ViewV14Render SVG path parser supports S/s, T/t, A/a (including compact flags) and rejects invalid tokens', () => {
+  // 1. Smooth cubic (S/s): reflects previous cubic second control point across current point;
+  // after a non-cubic command (L), the first control point equals the current point.
+  const smoothCubic = v14Render.expandSvgPathSegments(
+    v14Render.parseSafeSvgPath('M 0 0 C 10 0 20 10 30 10 S 50 0 60 10 s 10 10 20 0 L 90 10 S 100 20 110 10')
+  );
+  assert.deepEqual(smoothCubic, [
+    { op: 'moveTo', args: [0, 0] },
+    { op: 'bezierCurveTo', args: [10, 0, 20, 10, 30, 10] },
+    // Reflected control point of (20, 10) across (30, 10) is (40, 10)
+    { op: 'bezierCurveTo', args: [40, 10, 50, 0, 60, 10] },
+    // Reflected control point of (50, 0) across (60, 10) is (70, 20); rel s 10 10 20 0 -> c2=(70,20), end=(80,10)
+    { op: 'bezierCurveTo', args: [70, 20, 70, 20, 80, 10] },
+    { op: 'lineTo', args: [90, 10] },
+    // Preceded by L (non-cubic): first control point collapses to current point (90, 10)
+    { op: 'bezierCurveTo', args: [90, 10, 100, 20, 110, 10] }
+  ]);
+
+  // 2. Smooth quadratic (T/t): reflects previous quadratic control point across chained segments;
+  // after a non-quadratic command (L), the control point collapses to the current point.
+  const smoothQuad = v14Render.expandSvgPathSegments(
+    v14Render.parseSafeSvgPath('M 0 0 Q 10 20 20 0 T 40 0 t 20 0 L 70 0 T 90 10')
+  );
+  assert.deepEqual(smoothQuad, [
+    { op: 'moveTo', args: [0, 0] },
+    { op: 'quadraticCurveTo', args: [10, 20, 20, 0] },
+    // Reflected (10, 20) across (20, 0) -> (30, -20)
+    { op: 'quadraticCurveTo', args: [30, -20, 40, 0] },
+    // Reflected (30, -20) across (40, 0) -> (50, 20), rel t 20 0 -> end (60, 0)
+    { op: 'quadraticCurveTo', args: [50, 20, 60, 0] },
+    { op: 'lineTo', args: [70, 0] },
+    // Preceded by L (non-quadratic): control point equals (70, 0)
+    { op: 'quadraticCurveTo', args: [70, 0, 90, 10] }
+  ]);
+
+  // 3. Elliptical arc (A/a): semicircle M 0 0 A 50 50 0 0 1 100 0 expands into 2 cubic Beziers via apex (50, -50)
+  const semi = v14Render.expandSvgPathSegments(v14Render.parseSafeSvgPath('M 0 0 A 50 50 0 0 1 100 0'));
+  assert.equal(semi.length, 3);
+  assert.deepEqual(semi[0], { op: 'moveTo', args: [0, 0] });
+  assert.equal(semi[1].op, 'bezierCurveTo');
+  assert.equal(semi[2].op, 'bezierCurveTo');
+  assert.ok(Math.abs(semi[1].args[4] - 50) < 1e-6 && Math.abs(semi[1].args[5] - (-50)) < 1e-6);
+  assert.deepEqual(semi[2].args.slice(4), [100, 0]);
+
+  // Compact SVG arc flags without whitespace separators: A 40 40 0 0190 50 and relative a25,25 0 1050,0
+  const compactArc = v14Render.parseSafeSvgPath('M 10 50 A 40 40 0 0190 50 a25,25 0 1050,0');
+  assert.deepEqual(compactArc, [
+    { cmd: 'M', args: [10, 50] },
+    { cmd: 'A', args: [40, 40, 0, 0, 1, 90, 50] },
+    { cmd: 'a', args: [25, 25, 0, 1, 0, 50, 0] }
+  ]);
+  const compactSegs = v14Render.expandSvgPathSegments(compactArc);
+  assert.ok(compactSegs.length >= 4);
+  const lastEnd = compactSegs[compactSegs.length - 1].args.slice(-2);
+  assert.deepEqual(lastEnd, [140, 50]);
+  assert.ok(compactSegs.every((s) => s.args.every((n) => Number.isFinite(n))));
+
+  // Degenerate arcs: zero radius and overflow radius fall back to lineTo, coincident endpoint is a no-op, rotated large-arc stays finite
+  const zeroRad = v14Render.expandSvgPathSegments(v14Render.parseSafeSvgPath('M 0 0 A 0 50 0 0 1 100 0'));
+  assert.deepEqual(zeroRad, [{ op: 'moveTo', args: [0, 0] }, { op: 'lineTo', args: [100, 0] }]);
+  const hugeRad = v14Render.expandSvgPathSegments(v14Render.parseSafeSvgPath('M 0 0 A 1e200 1e200 0 0 1 100 0'));
+  assert.deepEqual(hugeRad, [{ op: 'moveTo', args: [0, 0] }, { op: 'lineTo', args: [100, 0] }]);
+  const samePt = v14Render.expandSvgPathSegments(v14Render.parseSafeSvgPath('M 10 10 A 20 20 0 0 1 10 10'));
+  assert.deepEqual(samePt, [{ op: 'moveTo', args: [10, 10] }]);
+  const rotArc = v14Render.expandSvgPathSegments(v14Render.parseSafeSvgPath('M 0 0 A 30 15 45 1 0 60 0'));
+  assert.ok(rotArc.length >= 3);
+  assert.deepEqual(rotArc[rotArc.length - 1].args.slice(-2), [60, 0]);
+  assert.ok(rotArc.every((s) => s.args.every((n) => Number.isFinite(n))));
+
+  // 4. Disallowed / corrupted tokens and invalid arc flags must reject the path instead of corrupting earlier commands
+  assert.deepEqual(v14Render.parseSafeSvgPath('M 0 0 url(evil) 10 20'), []);
+  assert.deepEqual(v14Render.parseSafeSvgPath('M 0 0 X 10 20'), []);
+  assert.deepEqual(v14Render.parseSafeSvgPath('10 20 M 0 0'), []);
+  assert.deepEqual(v14Render.parseSafeSvgPath('M 0 0 A 50 50 0 2 1 100 0'), []);
+});

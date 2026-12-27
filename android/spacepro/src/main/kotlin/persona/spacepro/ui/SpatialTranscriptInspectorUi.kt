@@ -772,7 +772,7 @@ internal fun SpatialTranscriptInspectorBody(
                             }
                             is TranscriptRow.ToolGroupRow -> {
                                 Text(
-                                    text = stringResource(R.string.spacepro_chat_export_tools_summary, row.steps.size),
+                                    text = stringResource(R.string.spacepro_chat_export_tools_summary, row.stepCount),
                                     style = spatialMetaStyle().copy(fontWeight = FontWeight.SemiBold),
                                     color = palette.secondaryInk,
                                     maxLines = 1,

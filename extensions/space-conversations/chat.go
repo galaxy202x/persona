@@ -100,7 +100,7 @@ func (a *App) chatRender(ctx context.Context, r *ext.UIRequest) (*wire.View, err
 	if err != nil {
 		return nil, err
 	}
-	return chatView(ctx, c, envOf(r), r.State, ""), nil
+	return chatView(ctx, c, &a.cache, envOf(r), r.State, ""), nil
 }
 
 func (a *App) chatAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult, error) {
@@ -110,11 +110,11 @@ func (a *App) chatAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 	}
 	st, ok := decodeChatState(r.State)
 	if !ok {
-		return &wire.ActionResult{View: chatView(ctx, c, envOf(r), r.State, "")}, nil
+		return &wire.ActionResult{View: chatView(ctx, c, &a.cache, envOf(r), r.State, "")}, nil
 	}
 	switch r.Action {
 	case chatRefreshID:
-		return &wire.ActionResult{View: chatView(ctx, c, envOf(r), r.State, "")}, nil
+		return &wire.ActionResult{View: chatView(ctx, c, &a.cache, envOf(r), r.State, "")}, nil
 	case chatSendID:
 		text := strings.TrimSpace(r.Values["text"])
 		switch {
@@ -124,27 +124,39 @@ func (a *App) chatAction(ctx context.Context, r *ext.UIRequest) (*wire.ActionRes
 			return notice(fmt.Sprintf("消息不能超过 %d 个字符", chatSendMost))
 		}
 		if err := c.ChatSend(ctx, st.Slug, st.Session, text, newSendID()); err != nil {
+			if notInSpace(err) || spaceAccessDenied(err) {
+				a.cache.invalidateSpace(st.Slug)
+			}
 			if !notInSpace(err) && missingRoute(err) {
 				return notice("这版 Hub 还不能在这里发消息。" + chatSidebarHint)
 			}
 			return notice(clipRunes("发送失败："+chatErrText(err), wire.StringMost))
 		}
 		a.cache.invalidateCount(st.Slug)
-		return &wire.ActionResult{View: chatView(ctx, c, envOf(r), r.State, "已发送，回复生成后点「刷新」查看。"), Toast: "已发送"}, nil
+		return &wire.ActionResult{View: chatView(ctx, c, &a.cache, envOf(r), r.State, "已发送，回复生成后点「刷新」查看。"), Toast: "已发送"}, nil
 	}
 	return nil, fmt.Errorf("未知操作 %q", r.Action)
 }
 
 // chatView draws the conversation page for state raw: the latest words, a field and Send, and Refresh. note leads the
 // page (what was just done). It never fails: what cannot be read is said on the page.
-func chatView(ctx context.Context, c *Client, e env, raw, note string) *wire.View {
+func chatView(ctx context.Context, c *Client, cache *pageCache, e env, raw, note string) *wire.View {
 	st, ok := decodeChatState(raw)
 	if !ok {
-		return &wire.View{Title: "对话", State: raw, Sections: []wire.Section{{Items: []wire.Component{
+		return &wire.View{Title: "对话", State: "", NoCache: true, Sections: []wire.Section{{Items: []wire.Component{
 			secondary("这段对话的信息不完整，请返回空间列表后重新打开。"),
 		}}}}
 	}
-	v := &wire.View{Title: clipRunes(cmp.Or(st.Title, "对话"), wire.StringMost), State: raw}
+	state := raw
+	if len(state) > wire.StateMost {
+		state = ext.EncodeState(chatState{
+			Slug:    st.Slug,
+			Session: st.Session,
+			Machine: st.Machine,
+			Title:   clipRunes(st.Title, tabTitleMost),
+		})
+	}
+	v := &wire.View{Title: clipRunes(cmp.Or(st.Title, "对话"), wire.StringMost), State: state, NoCache: true}
 	var head []wire.Component
 	if note != "" {
 		head = append(head, secondary(note))
@@ -152,8 +164,15 @@ func chatView(ctx context.Context, c *Client, e env, raw, note string) *wire.Vie
 	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	out, err := c.ChatMessages(rctx, st.Slug, st.Session, chatMessagesLimit)
+	mismatched := err == nil && ((strings.TrimSpace(out.Conversation.Space) != "" && strings.TrimSpace(out.Conversation.Space) != st.Slug) ||
+		(strings.TrimSpace(out.Conversation.SessionID) != "" && strings.TrimSpace(out.Conversation.SessionID) != st.Session))
 	switch {
-	case err != nil && notInSpace(err):
+	case (err != nil && notInSpace(err)) || mismatched:
+		v.Title = "对话"
+		v.State = ext.EncodeState(chatState{Slug: st.Slug, Session: st.Session, Machine: st.Machine})
+		if cache != nil {
+			cache.invalidateCount(st.Slug)
+		}
 		head = append(head, secondary("这段对话已不在这个空间，或已被归档。请返回空间列表刷新。"))
 		v.Sections = append(v.Sections, wire.Section{Items: head})
 		return v
@@ -162,6 +181,13 @@ func chatView(ctx context.Context, c *Client, e env, raw, note string) *wire.Vie
 		v.Sections = append(v.Sections, wire.Section{Items: append(head, button(chatRefreshID, "刷新", nil))})
 		return v
 	case err != nil:
+		if spaceAccessDenied(err) {
+			v.Title = "对话"
+			v.State = ext.EncodeState(chatState{Slug: st.Slug, Session: st.Session, Machine: st.Machine})
+			if cache != nil {
+				cache.invalidateSpace(st.Slug)
+			}
+		}
 		head = append(head, secondary(clipRunes("暂时读不到这段对话："+chatErrText(err), wire.StringMost)))
 		v.Sections = append(v.Sections, wire.Section{Items: append(head, button(chatRefreshID, "重试", nil))})
 		return v
@@ -169,19 +195,24 @@ func chatView(ctx context.Context, c *Client, e env, raw, note string) *wire.Vie
 	if t := strings.TrimSpace(out.Conversation.Title); t != "" {
 		v.Title = clipRunes(t, wire.StringMost)
 	}
+	msgs := out.Messages
+	if len(msgs) > chatMessagesLimit {
+		msgs = msgs[len(msgs)-chatMessagesLimit:]
+	}
 	var words []wire.Component
-	for _, m := range out.Messages {
-		if c, ok := chatMessage(e, m); ok {
-			words = append(words, c)
+	for _, m := range msgs {
+		if comp, ok := chatMessage(e, m); ok {
+			words = append(words, comp)
 		}
 	}
+	shown := len(words)
 	if len(words) == 0 {
 		words = append(words, wire.Component{Type: wire.ComponentEmpty, Title: "还没有消息"})
 	}
 	head = append(head, secondary(chatSidebarHint))
 	v.Sections = append(v.Sections,
 		wire.Section{Items: head},
-		wire.Section{Title: fmt.Sprintf("最近 %d 条消息", len(out.Messages)), Items: words},
+		wire.Section{Title: fmt.Sprintf("最近 %d 条消息", shown), Items: words},
 		wire.Section{Items: []wire.Component{
 			{Type: wire.ComponentField, Name: "text", Label: "回复", Kind: wire.FieldKindMultiline, Placeholder: "写下要发给这段对话的消息"},
 			{Type: wire.ComponentButton, Title: "发送", Action: &wire.Action{ID: chatSendID, Submit: true}},
@@ -192,7 +223,7 @@ func chatView(ctx context.Context, c *Client, e env, raw, note string) *wire.Vie
 	return v
 }
 
-// chatMessage is one message as markdown: who said it and when, then the words.
+// chatMessage is one message as markdown when it fits the view validator's safe subset, else plain text.
 func chatMessage(e env, m ChatMessage) (wire.Component, bool) {
 	text := strings.TrimSpace(m.Text)
 	if text == "" {
@@ -209,7 +240,11 @@ func chatMessage(e env, m ChatMessage) (wire.Component, bool) {
 	if clipped != text || m.Truncated {
 		clipped += "\n\n…（内容较长，完整内容请在侧边栏打开对话查看）"
 	}
-	return wire.Component{Type: wire.ComponentMarkdown, Text: clipRunes("**"+who+"**\n\n"+clipped, wire.StringMost)}, true
+	md := wire.Component{Type: wire.ComponentMarkdown, Text: clipRunes("**"+who+"**\n\n"+clipped, wire.StringMost)}
+	if !e.atLeast(3) || wire.CheckView(&wire.View{Title: "对话", Sections: []wire.Section{{Items: []wire.Component{md}}}}) != nil {
+		return wire.Component{Type: wire.ComponentText, Text: clipRunes(who+"\n"+clipped, wire.StringMost)}, true
+	}
+	return md, true
 }
 
 // notInSpace is the hub's 404 for a conversation that is not an open one of the space (a hub with the routes), as

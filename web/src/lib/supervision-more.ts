@@ -77,7 +77,7 @@ export function checklist(sup: Supervision | undefined): ChecklistEntry[] {
       evidence: c.evidence || undefined,
       artifacts: c.artifacts,
       return_reason: "state" in c ? c.return_reason : undefined,
-      ...("state" in c ? { at: c.at, by: c.by } : {}),
+      ...("state" in c ? { at: c.at, by: c.by, verification: c.verification } : {}),
     });
   }
   const settled = !current && acceptanceStands({ supervision: sup });

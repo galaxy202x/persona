@@ -4,6 +4,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { t } from "../../i18n";
 import { isAbort } from "../../lib/api";
+import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { useMedia } from "../../lib/viewport";
+import { SHEET_QUERY } from "../../ui/overlay";
+import { projectTaskOutcomes, TASK_OUTCOMES_ORIGINAL } from "./task-outcomes-placements";
 import { BASE } from "../../lib/base";
 import { formatTokens, USAGE_COLOR, type UsageKind } from "../../lib/tokens";
 import {
@@ -23,6 +27,7 @@ import {
   durationText,
   evidenceState,
   localStamp,
+  outcomeModelLabel,
   shortModelName,
   taskTypeLabel,
 } from "../../lib/dispatch-usage-view";
@@ -247,15 +252,15 @@ const EVENT_LABEL: Record<string, string> = {
 /** Build the compact reason line for one event from the safe read-only detail keys. Null/empty stays absent. */
 function eventSummaryParts(d: TaskEventDetail): string[] {
   const parts: string[] = [];
-  const headline = d.summary || d.reason || d.note;
+  // Fixed action codes are not explanations (see isMeaningfulEventReason on the server).
+  const headline = [d.reason, d.summary, d.note].find(value =>
+    value?.trim() && !/^(rework_escalation|rework|escalation|next|retry|stay)$/.test(value.trim()));
   if (headline) parts.push(headline);
   if (d.round !== null && d.round !== undefined) parts.push(t("dispatch.detail.event_round", { round: d.round }));
-  if (d.reworkKind) parts.push(d.reworkKind);
-  if (d.verdict && d.verdict !== headline) parts.push(d.verdict);
   if (d.fromModel && d.toModel) {
-    parts.push(`${shortModelName(d.fromModel)} → ${shortModelName(d.toModel)}`);
+    parts.push(`${outcomeModelLabel(shortModelName(d.fromModel))} → ${outcomeModelLabel(shortModelName(d.toModel))}`);
   } else if (d.toModel) {
-    parts.push(shortModelName(d.toModel));
+    parts.push(outcomeModelLabel(shortModelName(d.toModel)));
   }
   return parts;
 }
@@ -273,11 +278,11 @@ function EventRow({ e }: { e: TaskOutcomeEvent }) {
       <div className="min-w-0">
         <div>
           <span className="text-ink">{labelKey ? t(labelKey) : dispatchEnumLabel(e.kind)}</span>
-          {stateLabel && stateLabel !== rawState && <span className="ml-1 text-submeta text-ink-3">· {stateLabel}</span>}
+          {!(e.kind === "quality_rework" && rawState === "rework") && stateLabel && stateLabel !== rawState && <span className="ml-1 text-submeta text-ink-3">· {stateLabel}</span>}
           {stamp && <span className="ml-2 text-submeta text-ink-3 tabular-nums" title={e.at ?? ""}>{stamp}</span>}
         </div>
         {summary.length > 0 && (
-          <p className="mt-0.5 text-label text-ink-2" data-event-summary>
+          <p className="mt-0.5 wrap-anywhere text-label text-ink-2" data-event-summary>
             {summary.join(" · ")}
           </p>
         )}
@@ -323,15 +328,7 @@ function AdviceRow({ advice }: { advice: DispatchAdvice }) {
 }
 
 function AdviceSection({ advice }: { advice: DispatchAdvice[] }) {
-  // Old hubs omit advice: keep the original quiet unavailable note. New hubs with an explicit empty list render
-  // the same note (there genuinely is no advice to show); only a non-empty list switches to real records.
-  if (!advice.length) {
-    return (
-      <p className="mb-2 text-submeta text-ink-3" data-dispatch-advice-note>
-        {t("dispatch.detail.advice_unavailable")}
-      </p>
-    );
-  }
+  if (!advice.length) return null;
   return (
     <div className="mb-2 flex flex-col gap-1.5" data-advice-list>
       {advice.map((a, i) => <AdviceRow key={`${a.at ?? ""}-${i}`} advice={a} />)}
@@ -339,16 +336,8 @@ function AdviceSection({ advice }: { advice: DispatchAdvice[] }) {
   );
 }
 
-/**
- * Read-only path to the original task (`/todos/:id`, the router's legacy-stable address; /tasks/:id is the newer
- * kernel route). A clickable anchor here is a new governed control under Core UI Governance (#36134) and would need
- * its own hidden placement registration + Core catalog change; until that channel exists this stays selectable plain
- * text so the route is visible and copyable without adding an unregistered control.
- */
 function OpenTaskPath({ todoId }: { todoId: string }) {
   const pathValue = `${BASE}/todos/${encodeURIComponent(todoId)}`;
-  // Plain read-only path: the external glyph implied a clickable link, but no governed link control
-  // is registered here. Keep the path visible and copyable without adding an interactive control.
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-submeta text-ink-3" data-open-task-path={todoId}>
       <span className="shrink-0">{t("dispatch.detail.task_path")}</span>
@@ -357,8 +346,9 @@ function OpenTaskPath({ todoId }: { todoId: string }) {
   );
 }
 
-export function TaskDetailBody({ todoId, days, cutoffAt, onResolvedTitle }: {
+export function TaskDetailBody({ todoId, showPath = true, days, cutoffAt, onResolvedTitle }: {
   todoId: string;
+  showPath?: boolean;
   days: number;
   cutoffAt?: string | null;
   onResolvedTitle?: (title: string) => void;
@@ -407,9 +397,7 @@ export function TaskDetailBody({ todoId, days, cutoffAt, onResolvedTitle }: {
   const requestCount = detail.requests.length - shardCount;
   return (
     <div className="px-4 pb-5" data-task-detail={todoId}>
-      <div className="mb-2 flex justify-end">
-        <OpenTaskPath todoId={linkTodoId} />
-      </div>
+      {showPath && <div className="mb-2 flex justify-end"><OpenTaskPath todoId={linkTodoId} /></div>}
       {task && (
         <div className="tu-dhead">
           <div className="flex flex-wrap gap-x-5 gap-y-2">
@@ -432,17 +420,25 @@ export function TaskDetailBody({ todoId, days, cutoffAt, onResolvedTitle }: {
       )}
 
       <section className="tu-dsec">
-        <h2>{t("dispatch.detail.runs_title", { count: detail.attempts.length })}</h2>
+        <h2>{t("dispatch.detail.events_title", { count: detail.events.length })}</h2>
+        {detail.events.length ? (
+          <ul>{detail.events.map((e, i) => <EventRow key={`${e.at ?? ""}-${i}`} e={e} />)}</ul>
+        ) : (
+          <p className="text-meta text-ink-3">{t("dispatch.detail.no_events")}</p>
+        )}
+      </section>
+      <details className="tu-dsec">
+        <summary className="cursor-pointer text-meta text-ink-2">{t("dispatch.detail.runs_title", { count: detail.attempts.length })}</summary>
         <AdviceSection advice={detail.advice} />
         {detail.attempts.length ? (
           <div className="flex flex-col gap-2">{detail.attempts.map((a) => <AttemptCard key={a.attemptId} attempt={a} task={task} />)}</div>
         ) : (
           <p className="text-meta text-ink-3">{t("dispatch.detail.no_attempts")}</p>
         )}
-      </section>
+      </details>
 
-      <section className="tu-dsec">
-        <h2>{t("dispatch.detail.requests_title", { count: detail.requests.length })}</h2>
+      <details className="tu-dsec">
+        <summary className="cursor-pointer text-meta text-ink-2">{t("dispatch.detail.requests_title", { count: detail.requests.length })}</summary>
         {detail.requests.length ? (
           <>
             <div data-request-list>{visibleRequests.map((r) => <RequestRow key={r.requestId} r={r} />)}</div>
@@ -464,16 +460,9 @@ export function TaskDetailBody({ todoId, days, cutoffAt, onResolvedTitle }: {
         ) : (
           <p className="text-meta text-ink-3">{t("dispatch.detail.no_requests")}</p>
         )}
-      </section>
+      </details>
 
-      <section className="tu-dsec">
-        <h2>{t("dispatch.detail.events_title", { count: detail.events.length })}</h2>
-        {detail.events.length ? (
-          <ul>{detail.events.map((e, i) => <EventRow key={`${e.at ?? ""}-${i}`} e={e} />)}</ul>
-        ) : (
-          <p className="text-meta text-ink-3">{t("dispatch.detail.no_events")}</p>
-        )}
-      </section>
+
     </div>
   );
 }
@@ -496,10 +485,19 @@ export function TaskDetailDialog({
   const [resolvedTitle, setResolvedTitle] = useState<string | null>(null);
   useEffect(() => { setResolvedTitle(null); }, [taskId]);
   const handleTitle = useCallback((next: string) => setResolvedTitle((prev) => prev ?? next), []);
+  const publicPlacements = usePublicUIPlacements();
+  const phone = useMedia(SHEET_QUERY);
+  const projected = projectTaskOutcomes(publicPlacements, phone ? "compact" : "regular");
   const dialogTitle = title || resolvedTitle || t("dispatch.detail.title");
   return (
     <Dialog open={!!taskId} onClose={onClose} width={760} closeOnBack title={dialogTitle}>
-      {taskId && <TaskDetailBody todoId={taskId} days={days} cutoffAt={cutoffAt} onResolvedTitle={handleTitle} />}
+      {taskId && projected.originalVisible && (
+        <a data-ui-placement={TASK_OUTCOMES_ORIGINAL} className="mx-4 mb-2 inline-flex text-meta text-accent-ink hover:underline"
+          href={`${BASE}/todos/${encodeURIComponent(taskId)}`} target="_blank" rel="noopener noreferrer">
+          {t("dispatch.review.original")}
+        </a>
+      )}
+      {taskId && <TaskDetailBody todoId={taskId} showPath={!projected.originalVisible} days={days} cutoffAt={cutoffAt} onResolvedTitle={handleTitle} />}
     </Dialog>
   );
 }

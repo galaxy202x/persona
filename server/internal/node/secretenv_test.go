@@ -329,15 +329,10 @@ func TestSecretStartCommand(t *testing.T) {
 // withListedLaunchers has the launcher list hold list, with scripts where they are, for one test.
 func withListedLaunchers(t *testing.T, list []proto.Launcher, scripts map[string]string) {
 	t.Helper()
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldList, oldScripts := launcherCache.list, launcherCache.scripts
 	launcherCache.list, launcherCache.scripts = list, scripts
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.list, launcherCache.scripts = oldList, oldScripts
-		launcherCache.Unlock()
-	})
 }
 
 // A launcher script on PATH and a function or alias of the login shell take a hand-off too (#20563, owner decision

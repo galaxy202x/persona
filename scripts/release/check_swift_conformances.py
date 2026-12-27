@@ -24,7 +24,15 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.parsers.expat
 import zipfile
+import zlib
+
+try:
+    import lzma
+    _LZMA_ERRORS: tuple[type[BaseException], ...] = (lzma.LZMAError,)
+except ImportError:  # pragma: no cover
+    _LZMA_ERRORS = ()
 
 TIMEOUT = 120
 
@@ -136,7 +144,7 @@ def extract_slices(data: bytes) -> list[tuple[str, bytes, bool]]:
             cputype, _, offset, size, _ = struct.unpack_from(">IIIII", data, pos)
         else:
             cputype, _, offset, size, _, _ = struct.unpack_from(">IIQQII", data, pos)
-        if offset + size > len(data) or size < 32:
+        if offset < header_end or offset + size > len(data) or size < 32:
             raise CheckError(f"fat slice {index} is out of bounds")
         slice_bytes = data[offset:offset + size]
         slice_magic = struct.unpack_from("<I", slice_bytes, 0)[0]
@@ -407,16 +415,34 @@ def check_binary(
     return failures
 
 
+def _has_symlink_component(root: Path, *parts: str) -> bool:
+    """Return True if any path component strictly below `root` is a symlink."""
+    current = root
+    for part in parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
 def _app_executables(app_dir: Path) -> list[Path]:
-    info_path = app_dir / "Contents" / "Info.plist"
-    if not info_path.is_file():
+    contents_info = app_dir / "Contents" / "Info.plist"
+    if _has_symlink_component(app_dir, "Contents", "Info.plist"):
+        raise CheckError(f"{app_dir.name}: Info.plist path contains a symlink: {contents_info}")
+    if contents_info.is_file():
+        info_path = contents_info
+    else:
         info_path = app_dir / "Info.plist"
+        if _has_symlink_component(app_dir, "Info.plist"):
+            raise CheckError(f"{app_dir.name}: Info.plist path contains a symlink: {info_path}")
     if not info_path.is_file():
         raise CheckError(f"missing Info.plist in {app_dir}")
     try:
         info = plistlib.loads(info_path.read_bytes())
-    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as error:
         raise CheckError(f"cannot read {info_path}: {error}") from error
+    if not isinstance(info, dict):
+        raise CheckError(f"{info_path}: Info.plist root is not a dictionary")
     executable_name = info.get("CFBundleExecutable")
     if (
         not isinstance(executable_name, str)
@@ -424,14 +450,20 @@ def _app_executables(app_dir: Path) -> list[Path]:
         or executable_name in (".", "..")
         or "/" in executable_name
         or "\\" in executable_name
+        or "\0" in executable_name
         or Path(executable_name).name != executable_name
     ):
         raise CheckError(f"{info_path}: CFBundleExecutable is missing or invalid")
-    exec_dir = app_dir / "Contents" / "MacOS" if (app_dir / "Contents" / "MacOS").is_dir() else app_dir
+    macos_dir = app_dir / "Contents" / "MacOS"
+    if _has_symlink_component(app_dir, "Contents", "MacOS"):
+        raise CheckError(f"{app_dir.name}: MacOS directory path contains a symlink: {macos_dir}")
+    exec_dir = macos_dir if macos_dir.is_dir() else app_dir
     main_exec = exec_dir / executable_name
-    if not main_exec.is_file():
+    if main_exec.is_symlink() or not main_exec.is_file():
         raise CheckError(f"{app_dir.name}: executable not found: {main_exec}")
     debug_dylib = exec_dir / f"{executable_name}.debug.dylib"
+    if debug_dylib.is_symlink():
+        raise CheckError(f"{app_dir.name}: debug dylib must not be a symlink: {debug_dylib}")
     # Debug builds with ENABLE_DEBUG_DYLIB=YES compile Swift code into <Executable>.debug.dylib behind a small stub.
     if debug_dylib.is_file():
         try:
@@ -451,9 +483,12 @@ def _app_executables(app_dir: Path) -> list[Path]:
 
 
 def _extract_ipa_apps(ipa_path: Path, tmp_dir: Path) -> list[Path]:
+    seen_targets: set[Path] = set()
     with zipfile.ZipFile(ipa_path) as archive:
         for member in archive.infolist():
             if member.is_dir() or ((member.external_attr >> 16) & 0o170000) == 0o120000:
+                continue
+            if "\0" in member.filename or "\\" in member.filename:
                 continue
             parts = Path(member.filename).parts
             if len(parts) < 3 or parts[0] != "Payload" or not parts[1].endswith(".app") or ".." in parts:
@@ -471,8 +506,18 @@ def _extract_ipa_apps(ipa_path: Path, tmp_dir: Path) -> list[Path]:
             target = (tmp_dir / rel).resolve()
             if not str(target).startswith(str(tmp_dir.resolve()) + os.sep):
                 continue
+            if target in seen_targets:
+                raise CheckError(f"duplicate archive entry in {ipa_path}: {member.filename}")
+            seen_targets.add(target)
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(archive.read(member))
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            try:
+                stream = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with stream:
+                stream.write(archive.read(member))
     payload = tmp_dir / "Payload"
     apps = sorted(p for p in payload.glob("*.app") if p.is_dir()) if payload.is_dir() else []
     if not apps:
@@ -490,13 +535,32 @@ def check(path: str, required=REQUIRED_CONFORMANCES, run=None) -> tuple[int, lis
         with tempfile.TemporaryDirectory(prefix="check-swift-conformances-") as tmp:
             try:
                 apps = _extract_ipa_apps(target, Path(tmp))
-            except (OSError, zipfile.BadZipFile) as error:
+            except (
+                OSError,
+                EOFError,
+                ValueError,
+                struct.error,
+                zipfile.BadZipFile,
+                zipfile.LargeZipFile,
+                zlib.error,
+                RuntimeError,
+                NotImplementedError,
+                *_LZMA_ERRORS,
+            ) as error:
                 raise CheckError(f"{path}: {error}") from error
             return _check_apps(apps, required=required, run=run)
 
     if target.is_dir() and target.suffix == ".xcarchive":
         apps_dir = target / "Products" / "Applications"
-        apps = sorted(p for p in apps_dir.glob("*.app") if p.is_dir()) if apps_dir.is_dir() else []
+        if _has_symlink_component(target, "Products", "Applications"):
+            raise CheckError(f"{target.name}: Applications path contains a symlink: {apps_dir}")
+        apps: list[Path] = []
+        if apps_dir.is_dir():
+            for app in sorted(apps_dir.glob("*.app")):
+                if _has_symlink_component(target, "Products", "Applications", app.name):
+                    raise CheckError(f"{target.name}: app bundle path contains a symlink: {app}")
+                if app.is_dir():
+                    apps.append(app)
         if not apps:
             raise CheckError(f"no .app bundle found under {apps_dir}")
         return _check_apps(apps, required=required, run=run)

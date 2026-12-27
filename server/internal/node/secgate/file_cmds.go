@@ -1,9 +1,12 @@
 package secgate
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/shellread"
 )
 
 var (
@@ -573,7 +576,7 @@ func CheckGo(args []string, baseCwd string, allowPath func(arg, baseCwd string, 
 		if !allowPath(baseCwd, baseCwd, false) {
 			return false
 		}
-		posCount := 0
+		var pos []string
 		for _, a := range args[1:] {
 			switch a {
 			case "-all", "--all", "-c", "--c", "-cmd", "--cmd", "-short", "--short", "-src", "--src", "-u", "--u":
@@ -581,13 +584,24 @@ func CheckGo(args []string, baseCwd string, allowPath func(arg, baseCwd string, 
 				if strings.HasPrefix(a, "-") {
 					return false
 				}
-				if strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || strings.Contains(a, "..") {
-					return false
-				}
-				posCount++
+				pos = append(pos, a)
 			}
 		}
-		return posCount <= 2
+		var exists func(string) bool
+		if baseCwd != "" && filepath.IsAbs(baseCwd) {
+			exists = func(rel string) bool {
+				_, err := os.Lstat(filepath.Join(baseCwd, filepath.FromSlash(rel)))
+				return err == nil
+			}
+		}
+		pkgPath, isLocal, ok := shellread.SplitGoDocArgs(pos, exists)
+		if !ok {
+			return false
+		}
+		if pkgPath != "" && isLocal && !allowPath(pkgPath, baseCwd, false) {
+			return false
+		}
+		return true
 	default:
 		return false
 	}

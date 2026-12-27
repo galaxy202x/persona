@@ -40,6 +40,8 @@ func VerifyAccount(ctx context.Context, a *MailAccount, timeout time.Duration, i
 // timeout.
 func pickFeishuServers(ctx context.Context, a *MailAccount, verify Verify) error {
 	feishuServers := FeishuServers()
+	probeCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	type result struct {
 		p   *Preset
 		err error
@@ -48,7 +50,7 @@ func pickFeishuServers(ctx context.Context, a *MailAccount, verify Verify) error
 	for _, p := range feishuServers {
 		c := *a
 		c.IMAPHost, c.IMAPPort, c.SMTPHost, c.SMTPPort, c.SMTPSecurity = p.IMAPHost, p.IMAPPort, p.SMTPHost, p.SMTPPort, p.SMTPSecurity
-		go func() { results <- result{p, verify(ctx, &c)} }()
+		go func() { results <- result{p, verify(probeCtx, &c)} }()
 	}
 	errs := make([]error, 0, len(feishuServers))
 	var answered error

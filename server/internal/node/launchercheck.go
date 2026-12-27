@@ -397,8 +397,7 @@ func (n *Node) cursorNativeNotLoggedIn(ctx context.Context) bool {
 	if n.home != "" {
 		cmd.Env = append(os.Environ(), "HOME="+n.home)
 	}
-	killGroupOnCancel(cmd)
-	out, err := cmd.CombinedOutput()
+	out, err := oneShot(cmd).CombinedOutput()
 	if statusCtx.Err() != nil {
 		return false
 	}

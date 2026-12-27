@@ -130,26 +130,88 @@ func nonEmpty(parts ...string) []string {
 
 // fillProbe is the origin of the call's page p1 now, asked of the Mac's node.
 func (h *Manager) fillProbe(ctx context.Context, m *Machine, session string) (string, error) {
+	site, _, err := h.fillProbePage(ctx, m, session)
+	return site, err
+}
+
+// fillProbePage returns the current page's normalized origin (site) and path-pinned pageKey
+// (origin + escaped path, without query or fragment) so a resumed fill can verify the same page.
+func (h *Manager) fillProbePage(ctx context.Context, m *Machine, session string) (site, pageKey string, err error) {
 	var res proto.ComputerResult
 	if err := m.callBuiltin(ctx, "browser.call", map[string]any{"session": session, "probe": true}, &res); err != nil {
-		return "", err
+		return "", "", err
 	}
 	var page struct {
 		URL   string `json:"url"`
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(res.Output, &page) != nil || page.Error != "" {
-		return "", errors.New("the browser did not say which page it shows")
+		return "", "", errors.New("the browser did not say which page it shows")
 	}
 	u, err := url.Parse(page.URL)
 	if err != nil || u.Scheme == "" || u.Host == "" {
-		return "", fmt.Errorf("the page is not on a website (%s): open the sign-in page in an earlier browser_run call, then fill it", clip(page.URL, 120))
+		return "", "", fmt.Errorf("the page is not on a website (%s): open the sign-in page in an earlier browser_run call, then fill it", clip(page.URL, 120))
 	}
-	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+	site = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	return site, site + path, nil
+}
+
+func (h *Manager) describeFillFacts(ctx context.Context, refs []string) ([]fillFact, string, error) {
+	facts := make([]fillFact, 0, len(refs))
+	for _, ref := range refs {
+		f, err := h.extensions.fillFacts(ctx, ref)
+		if err != nil {
+			return nil, ref, err
+		}
+		facts = append(facts, f)
+	}
+	return facts, "", nil
+}
+
+func (h *Manager) verifyBrowserFillAfterUnlock(ctx context.Context, browserM, unlockM *Machine, prov extension.SecretProvider, sessionID, session string, origBy asker, origSite, origPageKey string) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("the task was cancelled while waiting for %s to unlock", prov.Name)
+	}
+	if curBy := h.assistantAsker(sessionID, browserM.cfg.ID); curBy != origBy {
+		return fmt.Errorf("the conversation changed while waiting for %s to unlock", prov.Name)
+	}
+	if b := h.browserOf(browserM); b == nil || !b.Enabled {
+		return fmt.Errorf("browser access on %s is no longer allowed", browserM.name())
+	}
+	if !browserM.isOnline() {
+		return fmt.Errorf("%s went offline while waiting for %s to unlock", browserM.name(), prov.Name)
+	}
+	if unlockM.cfg.ID != browserM.cfg.ID && !unlockM.isOnline() {
+		return fmt.Errorf("%s went offline while waiting for %s to unlock", unlockM.name(), prov.Name)
+	}
+	if curUnlock, ok := h.secretProviderUnlockMachine(ctx, prov, browserM); !ok || curUnlock.cfg.ID != unlockM.cfg.ID {
+		return fmt.Errorf("the computer running %s changed while waiting to unlock", prov.Name)
+	}
+	if err := h.opts.SecretFillReady(ctx, browserM.cfg.ID); err != nil {
+		return err
+	}
+	newSite, newPageKey, err := h.fillProbePage(ctx, browserM, session)
+	if err != nil {
+		return err
+	}
+	if newSite != origSite || newPageKey != origPageKey {
+		return fmt.Errorf("the page on %s changed while waiting for %s to unlock", browserM.name(), prov.Name)
+	}
+	return nil
+}
+
+func clearSecretValues(values [][]byte) {
+	for _, v := range values {
+		clear(v)
+	}
 }
 
 // callBrowserWithSecrets is browser_run for a script that fills references: in, the call's params so far.
-func (h *Manager) callBrowserWithSecrets(ctx context.Context, m *Machine, sessionID, script string, in map[string]any, refs []string) proto.ToolResult {
+func (h *Manager) callBrowserWithSecrets(ctx context.Context, callerMachine string, m *Machine, sessionID, script string, in map[string]any, refs []string) proto.ToolResult {
 	fail := func(format string, args ...any) proto.ToolResult {
 		return proto.TextResult("Nothing was filled: "+fmt.Sprintf(format, args...), true)
 	}
@@ -162,104 +224,154 @@ func (h *Manager) callBrowserWithSecrets(ctx context.Context, m *Machine, sessio
 	if err := h.opts.SecretFillReady(ctx, m.cfg.ID); err != nil {
 		return fail("%v", err)
 	}
-	facts := make([]fillFact, 0, len(refs))
-	for _, ref := range refs {
-		f, err := h.extensions.fillFacts(ctx, ref)
-		if err != nil {
-			return fail("%s: %s", fillField(ref), secretText(err, h.userLang()))
-		}
-		facts = append(facts, f)
-	}
 	session := in["session"].(string)
-	site, err := h.fillProbe(ctx, m, session)
-	if err != nil {
-		return fail("%v", err)
-	}
-	for _, f := range facts {
-		if len(f.websites) == 0 {
-			return fail("%s has no website saved in %s, so Persona cannot tell it belongs to %s: the user adds the site to the item first",
-				fillName(f), f.prov.Name, site)
-		}
-		if !extension.FillSiteMatches(site, f.websites) {
-			return fail("the page is on %s, which is not one of the websites saved for %s (%s): Persona fills an item only on its own sites, over https",
-				site, fillName(f), clip(strings.Join(f.websites, ", "), 300))
-		}
-	}
-	items := make([]string, 0, len(facts))
-	card := proto.SecretHandoffInput{Agent: i18n.T(h.userLang(), "hub-browser.fill_agent"), MachineName: m.name(), Cwd: site,
-		Site: strings.TrimPrefix(site, "https://")}
-	card.Prompt, _, _ = strings.Cut(strings.TrimSpace(script), "\n")
-	for _, ref := range refs { // the card names items, never a reference
-		card.Prompt = strings.ReplaceAll(card.Prompt, ref, "…")
-	}
-	card.Prompt = clip(card.Prompt, 200)
-	for _, f := range facts {
-		if it := fillItem(f.ref); !slices.Contains(items, it) {
-			items = append(items, it)
-		}
-		card.Variables = append(card.Variables, proto.SecretHandoffVariable{Name: fillField(f.ref), Provider: f.prov.Extension,
-			ProviderName: f.prov.Name, Title: f.words})
-	}
 	by := h.assistantAsker(sessionID, m.cfg.ID)
-	approvedBy, answer, err := h.opts.ApproveSecretFill(ctx, by.machine, by.session, m.cfg.ID, site, items, card)
-	if err != nil {
-		return fail("%v", err)
-	}
-	if approvedBy == "" {
-		return proto.TextResult(answer, true)
-	}
-	// The ego confirmation setting asks before any script; a card the user just approved already asked.
-	if approvedBy == "rule" && h.machineExtension(egoExtensionID).Confirm {
-		first, _, _ := strings.Cut(strings.TrimSpace(script), "\n")
-		args, _ := json.Marshal(map[string]any{"machine": m.cfg.ID, "script": script})
-		if r, _ := h.approveCardWithClass(ctx, by, "browser_run", i18n.T(h.userLang(), "hub-browser.confirm_script",
-			i18n.Args{"machine": m.name(), "line": first}), args, proto.DecisionInPerson, false); r.Allow == nil || !*r.Allow {
-			return notApprovedResolution(r)
-		}
-	}
-	host := site[strings.Index(site, "://")+3:]
-	values := make([][]byte, 0, len(facts))
-	defer func() {
-		for _, v := range values {
-			clear(v)
-		}
-	}()
-	for _, f := range facts {
-		if p, ok := h.SecretProviderOf(f.ref); !ok || p.Extension != f.prov.Extension {
-			return fail("%s: its provider changed since the card", fillName(f))
-		}
-		v, err := h.ResolveSecret(ctx, f.ref, wire.SecretPurpose{Kind: proto.SecretFillPurpose, ID: host, Machine: m.cfg.ID}, approvedBy)
+	waitedProviders := make(map[string]string)
+
+	for {
+		facts, failedRef, err := h.describeFillFacts(ctx, refs)
 		if err != nil {
-			return fail("%s could not be read after the approval: %s", fillName(f), secretText(err, h.userLang()))
+			if _, locked := isRecoverableLockError(err); locked && h.opts.Ask != nil {
+				prov, ok := h.SecretProviderOf(failedRef)
+				provName := prov.Name
+				if !ok || provName == "" {
+					provName = "the password manager"
+				}
+				if ok {
+					if waitedOn, alreadyWaited := waitedProviders[prov.Extension]; alreadyWaited {
+						return fail("%s is still locked on %s after confirmation. Do not retry automatically", provName, waitedOn)
+					}
+					if unlockM, canWait := h.secretProviderUnlockMachine(ctx, prov, m); canWait {
+						origSite, origPageKey, probeErr := h.fillProbePage(ctx, m, session)
+						if probeErr != nil {
+							return fail("%v", probeErr)
+						}
+						if !strings.HasPrefix(origSite, "https://") {
+							return fail("the page is on %s: Persona fills secrets only over https", origSite)
+						}
+						resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, unlockM, prov, origSite, origPageKey)
+						if !resumed {
+							return fail("%s", msg)
+						}
+						if err := h.verifyBrowserFillAfterUnlock(ctx, m, unlockM, prov, sessionID, session, by, origSite, origPageKey); err != nil {
+							return fail("%v", err)
+						}
+						waitedProviders[prov.Extension] = unlockM.name()
+						continue
+					}
+				}
+			}
+			return fail("%s: %s", fillField(failedRef), secretText(err, h.userLang()))
 		}
-		b := []byte(v)
-		if len(b) > proto.SecretFillValueMost || !utf8.Valid(b) || strings.ContainsRune(v, 0) {
-			clear(b)
-			return fail("%s is not text Persona can fill", fillName(f))
+		site, pageKey, err := h.fillProbePage(ctx, m, session)
+		if err != nil {
+			return fail("%v", err)
 		}
-		values = append(values, b)
+		for _, f := range facts {
+			if len(f.websites) == 0 {
+				return fail("%s has no website saved in %s, so Persona cannot tell it belongs to %s: the user adds the site to the item first",
+					fillName(f), f.prov.Name, site)
+			}
+			if !extension.FillSiteMatches(site, f.websites) {
+				return fail("the page is on %s, which is not one of the websites saved for %s (%s): Persona fills an item only on its own sites, over https",
+					site, fillName(f), clip(strings.Join(f.websites, ", "), 300))
+			}
+		}
+		items := make([]string, 0, len(facts))
+		card := proto.SecretHandoffInput{Agent: i18n.T(h.userLang(), "hub-browser.fill_agent"), MachineName: m.name(), Cwd: site,
+			Site: strings.TrimPrefix(site, "https://")}
+		card.Prompt, _, _ = strings.Cut(strings.TrimSpace(script), "\n")
+		for _, ref := range refs { // the card names items, never a reference
+			card.Prompt = strings.ReplaceAll(card.Prompt, ref, "…")
+		}
+		card.Prompt = clip(card.Prompt, 200)
+		for _, f := range facts {
+			if it := fillItem(f.ref); !slices.Contains(items, it) {
+				items = append(items, it)
+			}
+			card.Variables = append(card.Variables, proto.SecretHandoffVariable{Name: fillField(f.ref), Provider: f.prov.Extension,
+				ProviderName: f.prov.Name, Title: f.words})
+		}
+		approvedBy, answer, err := h.opts.ApproveSecretFill(ctx, by.machine, by.session, m.cfg.ID, site, items, card)
+		if err != nil {
+			return fail("%v", err)
+		}
+		if approvedBy == "" {
+			return proto.TextResult(answer, true)
+		}
+		// The ego confirmation setting asks before any script; a card the user just approved already asked.
+		if approvedBy == "rule" && h.machineExtension(egoExtensionID).Confirm {
+			first, _, _ := strings.Cut(strings.TrimSpace(script), "\n")
+			args, _ := json.Marshal(map[string]any{"machine": m.cfg.ID, "script": script})
+			if r, _ := h.approveCardWithClass(ctx, by, "browser_run", i18n.T(h.userLang(), "hub-browser.confirm_script",
+				i18n.Args{"machine": m.name(), "line": first}), args, proto.DecisionInPerson, false); r.Allow == nil || !*r.Allow {
+				return notApprovedResolution(r)
+			}
+		}
+		host := site[strings.Index(site, "://")+3:]
+		values := make([][]byte, 0, len(facts))
+		retryUnlock := false
+		for _, f := range facts {
+			if p, ok := h.SecretProviderOf(f.ref); !ok || p.Extension != f.prov.Extension {
+				clearSecretValues(values)
+				return fail("%s: its provider changed since the card", fillName(f))
+			}
+			v, err := h.ResolveSecret(ctx, f.ref, wire.SecretPurpose{Kind: proto.SecretFillPurpose, ID: host, Machine: m.cfg.ID}, approvedBy)
+			if err != nil {
+				clearSecretValues(values)
+				if _, locked := isRecoverableLockError(err); locked && h.opts.Ask != nil {
+					if waitedOn, alreadyWaited := waitedProviders[f.prov.Extension]; alreadyWaited {
+						return fail("%s is still locked on %s after confirmation. Do not retry automatically", f.prov.Name, waitedOn)
+					}
+					if unlockM, canWait := h.secretProviderUnlockMachine(ctx, f.prov, m); canWait {
+						resumed, msg := h.waitForBrowserSecretUnlock(ctx, callerMachine, by, sessionID, m, unlockM, f.prov, site, pageKey)
+						if !resumed {
+							return fail("%s", msg)
+						}
+						if err := h.verifyBrowserFillAfterUnlock(ctx, m, unlockM, f.prov, sessionID, session, by, site, pageKey); err != nil {
+							return fail("%v", err)
+						}
+						waitedProviders[f.prov.Extension] = unlockM.name()
+						retryUnlock = true
+						break
+					}
+				}
+				return fail("%s could not be read after the approval: %s", fillName(f), secretText(err, h.userLang()))
+			}
+			b := []byte(v)
+			if len(b) > proto.SecretFillValueMost || !utf8.Valid(b) || strings.ContainsRune(v, 0) {
+				clear(b)
+				clearSecretValues(values)
+				return fail("%s is not text Persona can fill", fillName(f))
+			}
+			values = append(values, b)
+		}
+		if retryUnlock {
+			continue
+		}
+		ticket, err := h.stageFill(ctx, m, values)
+		clearSecretValues(values)
+		if err != nil {
+			return fail("the values could not be handed to %s: %v", m.name(), err)
+		}
+		sec := proto.BrowserSecretFill{Ticket: ticket, Site: site}
+		for _, f := range facts {
+			sec.Items = append(sec.Items, proto.BrowserSecretItem{Ref: f.ref, Kind: f.kind})
+			// The same lists site was matched against: the node fills inside a frame of another origin only when that
+			// frame would have passed this check as the page.
+			sec.FrameWebsites = append(sec.FrameWebsites, f.websites)
+		}
+		in["secrets"] = sec
+		start := time.Now()
+		var res proto.ComputerResult
+		callErr := m.callBuiltin(ctx, "browser.call", in, &res)
+		h.logf("[%s] browser_run for %s with %d secret reference(s): %d bytes, %v, %s", m.cfg.ID, convID(sessionID), len(facts),
+			len(script), time.Since(start).Round(time.Millisecond), map[bool]string{true: "failed", false: "ok"}[callErr != nil])
+		if callErr != nil {
+			return proto.TextResult(callErr.Error(), true)
+		}
+		return browserResult(&res)
 	}
-	ticket, err := h.stageFill(ctx, m, values)
-	if err != nil {
-		return fail("the values could not be handed to %s: %v", m.name(), err)
-	}
-	sec := proto.BrowserSecretFill{Ticket: ticket, Site: site}
-	for _, f := range facts {
-		sec.Items = append(sec.Items, proto.BrowserSecretItem{Ref: f.ref, Kind: f.kind})
-		// The same lists site was matched against: the node fills inside a frame of another origin only when that
-		// frame would have passed this check as the page.
-		sec.FrameWebsites = append(sec.FrameWebsites, f.websites)
-	}
-	in["secrets"] = sec
-	start := time.Now()
-	var res proto.ComputerResult
-	callErr := m.callBuiltin(ctx, "browser.call", in, &res)
-	h.logf("[%s] browser_run for %s with %d secret reference(s): %d bytes, %v, %s", m.cfg.ID, convID(sessionID), len(facts),
-		len(script), time.Since(start).Round(time.Millisecond), map[bool]string{true: "failed", false: "ok"}[callErr != nil])
-	if callErr != nil {
-		return proto.TextResult(callErr.Error(), true)
-	}
-	return browserResult(&res)
 }
 
 // fillName is a reference's item for the model: the provider's words, else the field alone (never the reference).

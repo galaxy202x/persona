@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, ApiError, enc, errorText } from "../../lib/api";
-import { conversationProjectChoices, loadConversationProject, saveConversationProject, type ConversationProject } from "../../lib/conversation-project";
+import { loadConversationProject, type ConversationProject } from "../../lib/conversation-project";
+import { saveConversationProject } from "../../lib/conversation-project-choices";
+import { conversationProjectChoices } from "../../lib/conversation-project-choices";
+import { useProjectWorkspace } from "../../lib/project-workspace";
+import { navigate } from "../../lib/router";
 import { useTodoProjects, type TodoProject } from "../../lib/todo-projects";
 import { Button, cx, Dialog, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -32,6 +36,7 @@ interface NotesConflict {
  *  `PUT /assistant/directions/{id}/notes` (degrading cleanly when an older hub returns 404 and handling 409
  *  `notes_changed` conflicts). `projects` replaces the shared list in tests. */
 export function ConversationProjectDialog({ open, conversationId, onClose, projects }: { open: boolean; conversationId: string; onClose: () => void; projects?: TodoProject[] }) {
+  const projectWorkspace = useProjectWorkspace();
   const shared = useTodoProjects();
   const list = projects ?? shared;
   const [view, setView] = useState<ConversationProject>();
@@ -132,6 +137,11 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
 
   const save = async (project: string) => {
     if (anyBusy) return;
+    // With the trial on, activating the already-bound row opens its KB project instead of re-saving it.
+    if (projectWorkspace && view?.project === project) {
+      navigate({ name: "kb", kind: "projects", id: project });
+      return;
+    }
     setBusy(project || "-");
     setError("");
     try {
@@ -242,19 +252,29 @@ export function ConversationProjectDialog({ open, conversationId, onClose, proje
         <ul className="mt-2.5 flex max-h-44 flex-col gap-1 overflow-y-auto" data-conversation-project-choices>
           {choices.map((p) => {
             const current = p.slug === view.project;
+            const rowClass = cx("flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-label text-ink hover:bg-field", current && "bg-field", !current && "disabled:cursor-default");
+            const rowInner = (
+              <>
+                <Icon name={current ? "check" : "folder"} size={12} stroke={2} className="shrink-0 text-ink-3" />
+                <span className="min-w-0 flex-1 truncate">{p.name}</span>
+                {!current && suggested.has(p.slug) && <span className="shrink-0 text-submeta text-accent-ink">{t("assistant-conversation-project.suggested")}</span>}
+                {current && <span className="shrink-0 text-submeta text-ink-3">{t("assistant-conversation-project.current")}</span>}
+              </>
+            );
+            // The bound row reuses the original control: while the trial is on its click opens the KB detail
+            // (branch inside save), otherwise it stays a disabled current row.
             return (
               <li key={p.slug}>
                 <button
                   type="button"
-                  disabled={anyBusy || current}
+                  disabled={anyBusy || (current && !projectWorkspace)}
                   aria-pressed={current}
+                  title={current && projectWorkspace ? t("assistant-conversation-project.open_project", { name: p.name }) : undefined}
+                  data-conversation-project-item
                   onClick={() => void save(p.slug)}
-                  className={cx("flex w-full items-center gap-2 rounded-control px-2.5 py-1.5 text-left text-label text-ink hover:bg-field disabled:cursor-default", current && "bg-field")}
+                  className={rowClass}
                 >
-                  <Icon name={current ? "check" : "folder"} size={12} stroke={2} className="shrink-0 text-ink-3" />
-                  <span className="min-w-0 flex-1 truncate">{p.name}</span>
-                  {!current && suggested.has(p.slug) && <span className="shrink-0 text-submeta text-accent-ink">{t("assistant-conversation-project.suggested")}</span>}
-                  {current && <span className="shrink-0 text-submeta text-ink-3">{t("assistant-conversation-project.current")}</span>}
+                  {rowInner}
                 </button>
               </li>
             );

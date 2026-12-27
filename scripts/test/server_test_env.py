@@ -15,7 +15,10 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 RUNTIME_PREFIXES = ("PERSONA_", "JARVIS_", "PG")
 # Test switches pass through although they carry the prefix: PERSONA_SLOW_TESTS=1 runs the tests marked testkit.Slow,
 # as release builds and the test machine do (docs/operations/testing.md "Slow server tests").
-TEST_SWITCHES = {"PERSONA_SLOW_TESTS"}
+# PERSONA_GO_TEST_PARTITIONS_MAX caps the partitions the tests split into, and PERSONA_HEAVY_SLOT* (the settings and the
+# marker of the slot this run holds) keeps a nested call from queuing behind its own run ("Heavy build slots" there).
+TEST_SWITCHES = {"PERSONA_SLOW_TESTS", "PERSONA_GO_TEST_PARTITIONS_MAX"}
+TEST_SWITCH_PREFIX = "PERSONA_HEAVY_SLOT"
 # Test-only inputs may configure TLS and connection behavior, never a second target or external credential source.
 DATABASE_QUERY_KEYS = {
     "sslmode", "sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation",
@@ -70,9 +73,13 @@ def test_database_url(config_file):
     return test_url
 
 
+def is_test_switch(key):
+    return key in TEST_SWITCHES or key.startswith(TEST_SWITCH_PREFIX)
+
+
 def clean_environment(environment):
     cleaned = {key: value for key, value in environment.items()
-               if (key in TEST_SWITCHES or not key.startswith(RUNTIME_PREFIXES)) and key not in PROFILE_VARIABLES
+               if (is_test_switch(key) or not key.startswith(RUNTIME_PREFIXES)) and key not in PROFILE_VARIABLES
                and key.upper() not in PROXY_VARIABLES}
     roots = [Path(value).expanduser().resolve() for key, value in environment.items()
              if key in {"PERSONA_HOME", "JARVIS_HOME"} and value]

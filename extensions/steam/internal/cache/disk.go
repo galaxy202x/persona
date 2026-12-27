@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/steam/internal/local"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 type Kind struct {
@@ -30,6 +31,14 @@ func kindName(name string) string {
 
 func KeyedName(kind, key string) string {
 	return fmt.Sprintf("%s/%x", kind, sha256.Sum256([]byte(key)))
+}
+
+// resolve confines a cache name (a "kind/<hex>" relative key) to the disk
+// root. Names are normally produced by KeyedName, but routing every read,
+// write, touch and delete through the primitive also rejects traversal,
+// absolute and escaping-symlink spellings at the filesystem boundary.
+func (d *Disk) resolve(name string) (string, error) {
+	return pluginkit.JoinUnder(d.root, name)
 }
 
 type diskEntry struct {
@@ -124,7 +133,11 @@ func (d *Disk) readFile(name string, epoch uint64, touch bool) []byte {
 	if !ok || d.Generation() != epoch {
 		return nil
 	}
-	raw := ReadFile(filepath.Join(d.root, name), d.kinds[kindName(name)].Size)
+	path, err := d.resolve(name)
+	if err != nil {
+		return nil
+	}
+	raw := ReadFile(path, d.kinds[kindName(name)].Size)
 	if raw == nil {
 		d.removeLocked(name)
 		return nil
@@ -181,7 +194,8 @@ func (d *Disk) Touch(name string, epoch uint64) {
 func (d *Disk) touchLocked(entry diskEntry) {
 	if !entry.at.Equal(d.lastUse) {
 		at := d.useTime()
-		if os.Chtimes(filepath.Join(d.root, entry.name), at, at) == nil {
+		path, err := d.resolve(entry.name)
+		if err == nil && os.Chtimes(path, at, at) == nil {
 			entry.at = at
 			d.files[entry.name] = entry
 		}
@@ -211,9 +225,14 @@ func (d *Disk) Write(name string, epoch uint64, raw []byte) {
 	if epoch != d.Generation() || !d.makeRoom(kindName(name), name, size) {
 		return
 	}
-	path := filepath.Join(d.root, name)
-	if os.MkdirAll(d.root, 0o700) != nil || local.CheckDirectory(d.root) != nil ||
-		os.MkdirAll(filepath.Dir(path), 0o700) != nil || local.CheckDirectory(filepath.Dir(path)) != nil {
+	if os.MkdirAll(d.root, 0o700) != nil || local.CheckDirectory(d.root) != nil {
+		return
+	}
+	path, err := d.resolve(name)
+	if err != nil {
+		return
+	}
+	if os.MkdirAll(filepath.Dir(path), 0o700) != nil || local.CheckDirectory(filepath.Dir(path)) != nil {
 		return
 	}
 	if writeCacheFile(path, raw) == nil {
@@ -296,14 +315,19 @@ func (d *Disk) Remove(name string, epoch uint64) {
 
 func (d *Disk) removeLocked(name string) bool {
 	entry, ok := d.files[name]
-	if ok {
-		if err := os.Remove(filepath.Join(d.root, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
-		delete(d.files, name)
-		d.size -= entry.size
+	if !ok {
+		return false
 	}
-	return ok
+	path, err := d.resolve(name)
+	if err != nil {
+		return false
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	delete(d.files, name)
+	d.size -= entry.size
+	return true
 }
 
 func (d *Disk) Clear() error {

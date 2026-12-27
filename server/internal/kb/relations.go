@@ -19,8 +19,8 @@ import (
 type relationCache struct {
 	mu     sync.Mutex
 	loaded bool
-	mtime  time.Time
-	size   int64
+	exists bool
+	stamp  metaStamp
 	edges  []kbwire.Relation
 	err    error
 }
@@ -36,12 +36,12 @@ func (s *Store) loadRelationsLocked() ([]kbwire.Relation, error) {
 	path := s.relationsPath()
 	info, statErr := os.Stat(path)
 	if errors.Is(statErr, fs.ErrNotExist) {
-		if c := &s.relations; c.loaded && c.mtime.IsZero() && c.size == 0 {
+		if c := &s.relations; c.loaded && !c.exists {
 			return append([]kbwire.Relation(nil), c.edges...), c.err
 		}
 		s.relations.loaded = true
-		s.relations.mtime = time.Time{}
-		s.relations.size = 0
+		s.relations.exists = false
+		s.relations.stamp = metaStamp{}
 		s.relations.edges = nil
 		s.relations.err = nil
 		return nil, nil
@@ -49,8 +49,9 @@ func (s *Store) loadRelationsLocked() ([]kbwire.Relation, error) {
 	if statErr != nil {
 		return nil, statErr
 	}
+	st := stampOf(info)
 	c := &s.relations
-	if c.loaded && c.mtime.Equal(info.ModTime()) && c.size == info.Size() {
+	if c.loaded && c.exists && c.stamp == st {
 		return append([]kbwire.Relation(nil), c.edges...), c.err
 	}
 	raw, err := os.ReadFile(path)
@@ -59,8 +60,8 @@ func (s *Store) loadRelationsLocked() ([]kbwire.Relation, error) {
 	}
 	edges, err := kbrel.Decode(raw)
 	c.loaded = true
-	c.mtime = info.ModTime()
-	c.size = info.Size()
+	c.exists = true
+	c.stamp = st
 	c.err = err
 	c.edges = nil
 	if err == nil {
@@ -128,6 +129,7 @@ func (s *Store) updateRelations(add, remove []kbwire.Relation, recoverInvalid bo
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	edges, err := s.loadRelationsLocked()
+	skipped := 0
 	if err != nil {
 		if !recoverInvalid {
 			return err
@@ -136,7 +138,7 @@ func (s *Store) updateRelations(add, remove []kbwire.Relation, recoverInvalid bo
 		if readErr != nil {
 			return readErr
 		}
-		edges, _, err = kbrel.DecodeRecover(raw)
+		edges, skipped, err = kbrel.DecodeRecover(raw)
 		if err != nil {
 			return err
 		}
@@ -179,7 +181,7 @@ func (s *Store) updateRelations(add, remove []kbwire.Relation, recoverInvalid bo
 		byID[id] = incoming
 		changed = true
 	}
-	if !changed {
+	if !changed && skipped == 0 {
 		return nil
 	}
 	out := make([]kbwire.Relation, 0, len(byID))
@@ -242,8 +244,8 @@ func (s *Store) writeRelationsLocked(edges []kbwire.Relation) error {
 		return nil
 	}
 	s.relations.loaded = true
-	s.relations.mtime = info.ModTime()
-	s.relations.size = info.Size()
+	s.relations.exists = true
+	s.relations.stamp = stampOf(info)
 	s.relations.edges = kbrel.Sort(edges)
 	s.relations.err = nil
 	return nil

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -138,7 +139,7 @@ func TestCoreRepositoryTaskLinksMCPWrites(t *testing.T) {
 	e, st := topologyPostgres(t)
 	enableCoreTaskReads(t, e.s)
 	attachTaskMCPNode(t, e.s, e.f)
-	ctx := ownerConfirmed(t.Context())
+	ctx := outboundonce.WithOwnerConfirmed(t.Context())
 	const repoID = "repo_project"
 	const repo = "https://gitlab.com/example/project"
 	seedRepoWorkflowBinding(t, e.s, repoID, repo, "")

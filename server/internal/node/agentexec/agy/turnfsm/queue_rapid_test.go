@@ -2,6 +2,7 @@ package turnfsm
 
 import (
 	"fmt"
+	"slices"
 	"testing"
 
 	"pgregory.net/rapid"
@@ -395,6 +396,91 @@ func TestDispatchQueue_RecoveredNotStarved_Rapid(t *testing.T) {
 		c := q.Counts()
 		if c.queued != 0 || c.inFlight != 0 {
 			rt.Fatalf("queue not drained: %+v", c)
+		}
+	})
+}
+
+func TestDispatchQueueSnapshotDeterministicTerminalOrderAndZeroValue(t *testing.T) {
+	// Zero-value DispatchQueue must support Enqueue without panicking.
+	var zero DispatchQueue
+	e, reason := zero.Enqueue("z-1", "c-1")
+	if reason != QueueOK || e.ID() != "z-1" {
+		t.Fatalf("zero-value Enqueue = (%+v, %q), want (z-1, QueueOK)", e, reason)
+	}
+
+	// Build a queue with queued, in-flight, settled, and cancelled entries.
+	q := NewDispatchQueue()
+	ids := []string{"t-04", "t-01", "t-03", "t-02", "inf-1", "q-1"}
+	for _, id := range ids {
+		if _, r := q.Enqueue(id, ""); r != QueueOK {
+			t.Fatalf("Enqueue(%s): %q", id, r)
+		}
+	}
+	// Cancel t-04 and t-02, dispatch and settle t-01 and t-03, leave inf-1 in flight and q-1 queued.
+	_, _ = q.Cancel("t-04")
+	_, _ = q.Cancel("t-02")
+	for _, id := range []string{"t-01", "t-03"} {
+		got, r := q.DispatchHead()
+		if r != QueueOK || got.ID() != id {
+			t.Fatalf("DispatchHead = (%s, %q), want %s", got.ID(), r, id)
+		}
+		if _, r := q.Confirm(id); r != QueueOK {
+			t.Fatalf("Confirm(%s): %q", id, r)
+		}
+	}
+	if got, r := q.DispatchHead(); r != QueueOK || got.ID() != "inf-1" {
+		t.Fatalf("DispatchHead inf-1 = (%s, %q)", got.ID(), r)
+	}
+
+	wantOrder := []string{"q-1", "inf-1", "t-01", "t-02", "t-03", "t-04"}
+	for i := 0; i < 32; i++ {
+		snap := q.Snapshot()
+		gotIDs := make([]string, len(snap.Entries()))
+		for j, entry := range snap.Entries() {
+			gotIDs[j] = entry.ID()
+		}
+		if !slices.Equal(gotIDs, wantOrder) {
+			t.Fatalf("iteration %d: Snapshot entries = %v, want %v", i, gotIDs, wantOrder)
+		}
+	}
+}
+
+func TestDispatchQueue_SnapshotDeterministic_Rapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		var q DispatchQueue
+		n := rapid.IntRange(2, 16).Draw(rt, "n")
+		for i := 0; i < n; i++ {
+			id := fmt.Sprintf("e-%02d", rapid.IntRange(0, 99).Draw(rt, fmt.Sprintf("id-%d", i)))
+			q.Enqueue(id, "")
+		}
+		ops := rapid.IntRange(1, n*2).Draw(rt, "ops")
+		for i := 0; i < ops; i++ {
+			switch rapid.IntRange(0, 2).Draw(rt, fmt.Sprintf("op-%d", i)) {
+			case 0:
+				if e, r := q.DispatchHead(); r == QueueOK {
+					q.Confirm(e.ID())
+				}
+			case 1:
+				if head, ok := q.Head(); ok {
+					q.Cancel(head.ID())
+				}
+			case 2:
+				q.DispatchHead()
+			}
+		}
+
+		snap1 := q.Snapshot()
+		snap2 := q.Snapshot()
+		if !slices.Equal(snap1.Entries(), snap2.Entries()) {
+			rt.Fatalf("Snapshot() is non-deterministic: %v vs %v", snap1.Entries(), snap2.Entries())
+		}
+		// Terminal tail (after queued + in-flight prefix) must be strictly sorted by ID.
+		prefix := len(snap1.Order()) + len(snap1.InFlight())
+		tail := snap1.Entries()[prefix:]
+		for i := 1; i < len(tail); i++ {
+			if tail[i-1].ID() >= tail[i].ID() {
+				rt.Fatalf("terminal snapshot entries not strictly sorted at %d: %q >= %q", i, tail[i-1].ID(), tail[i].ID())
+			}
 		}
 	})
 }

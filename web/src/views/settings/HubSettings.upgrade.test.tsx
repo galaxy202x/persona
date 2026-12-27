@@ -29,6 +29,7 @@ let current: HubUpdateStatus;
 let backups: HubUpdateBackup[] = [];
 let onGetUpdate: ((opts?: { signal?: AbortSignal }) => HubUpdateStatus | Promise<HubUpdateStatus>) | undefined;
 let onCheck: (() => HubUpdateStatus | Promise<HubUpdateStatus>) | undefined;
+let onUpgrades: (path: string) => unknown = () => ({});
 const events = new Map<string, Set<(msg: Record<string, unknown>) => void>>();
 
 const updateApi = vi.fn(async (path: string, opts?: { method?: string; signal?: AbortSignal; json?: unknown }) => {
@@ -43,6 +44,7 @@ const updateApi = vi.fn(async (path: string, opts?: { method?: string; signal?: 
     case "/hub/update/history":
       return { history: [] };
     default:
+      if (path.includes("/-/upgrades")) return onUpgrades(path);
       return {};
   }
 });
@@ -125,6 +127,7 @@ beforeEach(async () => {
   backups = [];
   onGetUpdate = undefined;
   onCheck = undefined;
+  onUpgrades = () => ({});
   events.clear();
   updateApi.mockClear();
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -1048,5 +1051,69 @@ describe("Settings › Hub controlled upgrade status UI", () => {
     await act(async () => button("Update Persona server")!.click());
     expect(document.querySelector("[data-upgrade-client-confirm]")).not.toBeNull();
     expect(document.querySelector("[data-upgrade-self-lockout]")).toBeNull();
+  });
+});
+
+describe("features that pause after an update (#42544)", () => {
+  const starts = () => updateApi.mock.calls.filter(([path, opts]) => path === "/hub/update" && opts?.method === "POST");
+  const dialog = () => document.querySelector('[role="dialog"]');
+  const inDialog = (label: string) => [...(dialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === label);
+  const press = async (b?: HTMLButtonElement) => {
+    expect(b).toBeDefined();
+    await act(async () => b?.click());
+    await act(async () => { await new Promise((r) => setTimeout(r, 0)); });
+  };
+  const dropping = (builtin_extensions?: string[]) => {
+    const status = baseStatus();
+    return { ...status, latest: { ...status.latest!, builtin_extensions } };
+  };
+
+  it("lists them in the confirmation, and the update can still start", async () => {
+    const asked: string[] = [];
+    onUpgrades = (path) => {
+      asked.push(path);
+      return path.includes("carried=") ? { pauses: [{ id: "second-opinion", name: "Second opinion" }] } : {};
+    };
+    await mount(dropping(["briefing", "github"]));
+    await press(button("Update Persona server"));
+    expect(asked.some((path) => path.endsWith("/-/upgrades?carried=briefing%2Cgithub"))).toBe(true);
+    expect(dialog()?.textContent).toContain("This feature will pause after the update");
+    expect(dialog()?.textContent).toContain("Second opinion");
+    expect(starts()).toHaveLength(0);
+    await press(inDialog("Update anyway"));
+    expect(starts()).toHaveLength(1);
+    expect(dialog()).toBeNull();
+  });
+
+  it("asks about a release that carries none", async () => {
+    onUpgrades = (path) => (path.includes("carried=") ? { pauses: [{ id: "briefing", name: "Briefing" }] } : {});
+    await mount(dropping([]));
+    await press(button("Update Persona server"));
+    expect(dialog()?.textContent).toContain("Briefing");
+  });
+
+  it.each([
+    ["nothing pauses", ["briefing"], () => ({ pauses: [] })],
+    ["the release does not say", undefined, () => ({ pauses: [{ id: "briefing", name: "Briefing" }] })],
+    ["the list cannot be read", ["briefing"], () => Promise.reject(new Error("offline"))],
+  ] as const)("starts at once when %s", async (_, carried, answer) => {
+    onUpgrades = answer;
+    await mount(dropping(carried ? [...carried] : undefined));
+    await press(button("Update Persona server"));
+    expect(dialog()).toBeNull();
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("adds them to the confirmation for apps that need an update", async () => {
+    onUpgrades = (path) => (path.includes("carried=") ? { pauses: [{ id: "briefing", name: "Briefing" }] } : {});
+    await mount({
+      ...dropping([]), confirm_client_compat: "token",
+      upgrade: { epoch: EPOCH, revision: 1, candidate_id: CANDIDATE, risk: "client_compat_warning", affected_clients: [{ name: "Phone", online: true, previously_incompatible: false, collapsed: false }] },
+    });
+    await press(button("Update Persona server"));
+    expect(dialog()?.textContent).toContain("Apps on these devices will need an update");
+    expect(dialog()?.textContent).toContain("Briefing");
+    await press(inDialog("Upgrade server anyway"));
+    expect(starts()).toHaveLength(1);
   });
 });

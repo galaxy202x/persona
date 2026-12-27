@@ -45,7 +45,7 @@ func fenceAttemptWithManifest(t *testing.T, s InstallState, intent SwitchIntent)
 		[]update.Swapped{{Target: candidate, Prev: previous[0]}}, previous)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	if err := s.markCutoverMayCommit(ctx, status, manifest); err != nil {
+	if err := s.markCutoverMayCommit(ctx, status, manifest, minimumCommitBudget); err != nil {
 		t.Fatal(err)
 	}
 	return id, status, manifest

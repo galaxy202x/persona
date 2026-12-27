@@ -1682,7 +1682,7 @@ func markLeaderTurnSignalled(t *testing.T, s *Service, g superviseSignal) {
 	if _, again := s.takeTurn(context.Background(), Todo{ID: g.Todo}, last, nil, turnClose{Key: "turn-" + g.Key}, true, time.Now().Add(-time.Hour), turnDone); again {
 		t.Fatal("the terminated test turn was already taken")
 	}
-	if s.turnSignalled(g) {
+	if told, _ := s.turnSignalled(g); told {
 		t.Fatal("the test turn signal was told before delivery")
 	}
 }

@@ -73,7 +73,7 @@ beforeEach(() => {
     return { ok: true, status: 200, text: async () => JSON.stringify(body), headers: new Headers() } as Response;
   }));
   // a hub with the paged list and the exact lookup: no `sessions` pushes, nothing listed until a page asks
-  Object.assign(getState(), { conn: "online", features: ["sessions_list", "sessions_lookup"], sessions: {}, assistant: { machine_id: "hub", main: "main-a", conversations: [] } });
+  Object.assign(getState(), { conn: "online", loaded: true, features: ["sessions_list", "sessions_lookup"], sessions: {}, assistant: { machine_id: "hub", main: "main-a", conversations: [] } });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);

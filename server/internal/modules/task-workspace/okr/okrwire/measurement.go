@@ -19,18 +19,20 @@ const (
 	MeasurementTimeoutMaxSeconds = 120
 )
 
-// MachineID identifies an optional pinned node for scheduled script execution.
-type MachineID string
+// MeasurementMachineID identifies the optional pinned node for scheduled script execution. It is the module
+// contract's own name for the machine identity because the task-workspace module reaches Persona only through
+// internal/modapi and cannot import internal/wireids directly.
+type MeasurementMachineID string
 
 // MeasurementScript describes the POSIX shell collector program drafted by the
 // direction lead and pinned on owner approval.
 type MeasurementScript struct {
-	MachineID      MachineID `json:"machine_id,omitempty"`
-	Interpreter    string    `json:"interpreter"`
-	Source         string    `json:"source"`
-	Args           []string  `json:"args,omitempty"`
-	Directory      string    `json:"directory"`
-	TimeoutSeconds int       `json:"timeout_seconds"`
+	MachineID      MeasurementMachineID `json:"machine_id,omitempty"`
+	Interpreter    string               `json:"interpreter"`
+	Source         string               `json:"source"`
+	Args           []string             `json:"args,omitempty"`
+	Directory      string               `json:"directory"`
+	TimeoutSeconds int                  `json:"timeout_seconds"`
 }
 
 // MeasurementDefinition is the single versioned measurement definition for a

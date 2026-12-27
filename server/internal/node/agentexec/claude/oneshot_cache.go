@@ -26,6 +26,9 @@ type entrypointCache struct {
 // lookup returns the first and last entrypoints of transcript p ("" where none
 // is within reach), reading p again only when its size or mtime changed.
 func (c *entrypointCache) lookup(p string, st os.FileInfo) (first, last string) {
+	if c == nil || st == nil {
+		return "", ""
+	}
 	c.mu.Lock()
 	m, ok := c.byPath[p]
 	c.mu.Unlock()

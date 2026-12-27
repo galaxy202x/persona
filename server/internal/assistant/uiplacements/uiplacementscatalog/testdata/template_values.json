@@ -1,0 +1,955 @@
+{
+ "note": "Only these leaves change. Everything not listed keeps its released value, including every entry that has a released mount.",
+ "scopes": {
+  "web:regular": {
+   "entries": [
+    {
+     "region_id": "core/navigation.sidebar-header",
+     "id": "core/navigation.open-split",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-header",
+     "id": "core/navigation.theme",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-status-counts",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-hover-card",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-direction-details",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-todo-tag",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-origin",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-secondary-hints",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-direction-badge",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-agents-counts",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-agents-pinned-chip",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-history",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-terminal",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-footer",
+     "id": "core/navigation.sidebar-usage",
+     "variant": {
+      "released": "summary",
+      "standard": "summary",
+      "compact": "icon"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.locate-in-sidebar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.new-chat",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.relation-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.topics-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.goal-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-finished",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-wrapup",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-parked",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-review",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-summary",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.process-blocks",
+     "id": "core/message.thinking-block",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.footer",
+     "id": "core/message.turn-usage",
+     "variant": {
+      "released": "summary",
+      "standard": "compact",
+      "compact": "compact"
+     }
+    },
+    {
+     "region_id": "core/message.selection-toolbar",
+     "id": "core/message.selection-add-image",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.selection-toolbar",
+     "id": "core/message.selection-share",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-source",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-workspace",
+     "slot": {
+      "released": "bottom-bar",
+      "standard": "in-composer-left",
+      "compact": "in-composer-left"
+     },
+     "variant": {
+      "released": "workspace-branch",
+      "standard": "branch",
+      "compact": "branch"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-quota",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.permission-mode",
+     "variant": {
+      "released": "label",
+      "standard": "label",
+      "compact": "compact"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.context-meter",
+     "slot": {
+      "released": "bottom-bar",
+      "standard": "in-composer-right",
+      "compact": "in-composer-right"
+     },
+     "variant": {
+      "released": "bar",
+      "standard": "ring",
+      "compact": "ring"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.model",
+     "variant": {
+      "released": "full",
+      "standard": "model",
+      "compact": "model"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-hover-card",
+     "id": "core/navigation.hover-activity",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/agents.directory-actions",
+     "id": "core/agents.directory-sort",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/inbox.detail-toolbar",
+     "id": "core/inbox.link-task",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/devices.actions",
+     "id": "core/devices.load-definition",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/projects.spaces-actions",
+     "id": "core/projects.space-refresh",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/messages.workspace-toolbar",
+     "id": "core/messages.refresh",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.git",
+     "visibility": {
+      "released": "more",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.copy-session-id",
+     "visibility": {
+      "released": "more",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.review-changes",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.move-direction",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.mute",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.delete",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.footer",
+     "id": "core/message.select-text",
+     "visibility": {
+      "released": "more",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.footer",
+     "id": "core/message.use-as-context",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversation-menu",
+     "id": "core/navigation.conversation-compact",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversation-menu",
+     "id": "core/navigation.conversation-clear",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversation-menu",
+     "id": "core/navigation.conversation-new-main",
+     "visibility": {
+      "released": "more",
+      "standard": "more",
+      "compact": "hidden"
+     }
+    }
+   ],
+   "regions": {
+    "core/navigation.sidebar-conversations": {
+     "limit": {
+      "released": 5,
+      "standard": 5,
+      "compact": 3
+     },
+     "variant": {
+      "released": "default",
+      "standard": "default",
+      "compact": "compact"
+     }
+    }
+   },
+   "order": {
+    "core/composer.actions": [
+     "core/composer.open-attachments",
+     "core/composer.permission-mode",
+     "core/composer.status-workspace",
+     "core/composer.model",
+     "core/composer.context-meter",
+     "module/voice/dictation"
+    ],
+    "core/message.footer": [
+     "core/message.copy",
+     "core/message.fork",
+     "core/message.quote",
+     "core/message.translate",
+     "core/message.turn-usage",
+     "core/message.edit",
+     "core/message.scroll-to-top",
+     "core/message.star",
+     "core/message.pin",
+     "core/message.forward",
+     "core/message.share-image",
+     "core/message.use-as-context",
+     "core/message.save-as-prompt",
+     "core/message.select-text",
+     "core/message.rewind-conversation",
+     "core/message.rewind-code",
+     "core/message.rewind-fork",
+     "core/message.delete"
+    ],
+    "core/navigation.sidebar-conversation-menu": [
+     "core/navigation.conversation-mark-read",
+     "core/navigation.conversation-rename",
+     "core/navigation.conversation-group",
+     "core/navigation.conversation-move-direction",
+     "core/navigation.conversation-compact",
+     "core/navigation.conversation-clear",
+     "core/navigation.conversation-new-main",
+     "core/navigation.conversation-copy-id",
+     "core/navigation.conversation-archive",
+     "core/navigation.conversation-delete"
+    ]
+   }
+  },
+  "web:compact": {
+   "entries": [
+    {
+     "region_id": "core/navigation.sidebar-header",
+     "id": "core/navigation.open-split",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-header",
+     "id": "core/navigation.theme",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-status-counts",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-hover-card",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-direction-details",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-todo-tag",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-origin",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-secondary-hints",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-conversations",
+     "id": "core/navigation.conversation-row-direction-badge",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-agents-counts",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-agents-pinned-chip",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-history",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-agents",
+     "id": "core/navigation.sidebar-terminal",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-footer",
+     "id": "core/navigation.sidebar-usage",
+     "variant": {
+      "released": "summary",
+      "standard": "summary",
+      "compact": "icon"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.locate-in-sidebar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/conversation.header",
+     "id": "core/conversation.new-chat",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.relation-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.topics-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.chrome",
+     "id": "core/conversation.goal-bar",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-finished",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-wrapup",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-parked",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-review",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/conversation.task-tray",
+     "id": "core/conversation.task-tray-summary",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.process-blocks",
+     "id": "core/message.thinking-block",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.footer",
+     "id": "core/message.turn-usage",
+     "variant": {
+      "released": "summary",
+      "standard": "compact",
+      "compact": "compact"
+     }
+    },
+    {
+     "region_id": "core/message.selection-toolbar",
+     "id": "core/message.selection-add-image",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/message.selection-toolbar",
+     "id": "core/message.selection-share",
+     "visibility": {
+      "released": "pinned",
+      "standard": "pinned",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-source",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-workspace",
+     "slot": {
+      "released": "bottom-bar",
+      "standard": "in-composer-left",
+      "compact": "in-composer-left"
+     },
+     "variant": {
+      "released": "workspace-branch",
+      "standard": "branch",
+      "compact": "branch"
+     }
+    },
+    {
+     "region_id": "core/composer.status-bar",
+     "id": "core/composer.status-quota",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.permission-mode",
+     "variant": {
+      "released": "label",
+      "standard": "label",
+      "compact": "compact"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.context-meter",
+     "slot": {
+      "released": "bottom-bar",
+      "standard": "in-composer-right",
+      "compact": "in-composer-right"
+     },
+     "variant": {
+      "released": "bar",
+      "standard": "ring",
+      "compact": "ring"
+     }
+    },
+    {
+     "region_id": "core/composer.actions",
+     "id": "core/composer.model",
+     "variant": {
+      "released": "full",
+      "standard": "model",
+      "compact": "model"
+     }
+    },
+    {
+     "region_id": "core/navigation.sidebar-hover-card",
+     "id": "core/navigation.hover-activity",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/agents.directory-actions",
+     "id": "core/agents.directory-sort",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/devices.actions",
+     "id": "core/devices.load-definition",
+     "visibility": {
+      "released": "pinned",
+      "standard": "hidden",
+      "compact": "hidden"
+     }
+    },
+    {
+     "region_id": "core/projects.spaces-actions",
+     "id": "core/projects.space-refresh",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    },
+    {
+     "region_id": "core/messages.workspace-toolbar",
+     "id": "core/messages.refresh",
+     "visibility": {
+      "released": "pinned",
+      "standard": "more",
+      "compact": "more"
+     }
+    }
+   ],
+   "regions": {
+    "core/navigation.sidebar-conversations": {
+     "limit": {
+      "released": 5,
+      "standard": 5,
+      "compact": 3
+     },
+     "variant": {
+      "released": "default",
+      "standard": "default",
+      "compact": "compact"
+     }
+    }
+   },
+   "order": {
+    "core/composer.actions": [
+     "core/composer.open-attachments",
+     "core/composer.permission-mode",
+     "core/composer.status-workspace",
+     "core/composer.model",
+     "core/composer.context-meter",
+     "module/voice/dictation"
+    ],
+    "core/message.footer": [
+     "core/message.copy",
+     "core/message.fork",
+     "core/message.quote",
+     "core/message.translate",
+     "core/message.turn-usage",
+     "core/message.edit",
+     "core/message.scroll-to-top",
+     "core/message.star",
+     "core/message.pin",
+     "core/message.forward",
+     "core/message.share-image",
+     "core/message.use-as-context",
+     "core/message.save-as-prompt",
+     "core/message.select-text",
+     "core/message.rewind-conversation",
+     "core/message.rewind-code",
+     "core/message.rewind-fork",
+     "core/message.delete"
+    ],
+    "core/navigation.sidebar-conversation-menu": [
+     "core/navigation.conversation-mark-read",
+     "core/navigation.conversation-rename",
+     "core/navigation.conversation-group",
+     "core/navigation.conversation-move-direction",
+     "core/navigation.conversation-compact",
+     "core/navigation.conversation-clear",
+     "core/navigation.conversation-new-main",
+     "core/navigation.conversation-copy-id",
+     "core/navigation.conversation-archive",
+     "core/navigation.conversation-delete"
+    ]
+   }
+  }
+ }
+}

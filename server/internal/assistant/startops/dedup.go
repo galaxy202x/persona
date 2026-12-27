@@ -333,10 +333,12 @@ func (d *Deduper) ServeStart(
 			return fn(rctx, lang, opID, target)
 		}
 	}
+	started := time.Now()
 	out, err := d.Do(ctx, st, lang, opID, caller, digest, execLimit, func(execCtx context.Context) Outcome {
 		return run(execCtx, lang, opID)
 	}, recFn)
 	if err != nil {
+		logStartFailure(ctx, d.logf, started, "http_receipt", startFailureCode(err), "unknown")
 		writeOutcome(w, inDoubtOutcome(lang, assistantwire.CodeAssistantInDoubt))
 		return
 	}
@@ -606,6 +608,7 @@ func (d *Deduper) resolveExisting(
 	op *db.AssistantStartOp,
 	reconcile reconcileFunc,
 ) (Outcome, bool) {
+	started := time.Now()
 	waitCtx, cancel := context.WithTimeout(ctx, d.waitTimeout())
 	defer cancel()
 	var ticker *time.Ticker
@@ -659,12 +662,14 @@ func (d *Deduper) resolveExisting(
 		}
 		select {
 		case <-waitCtx.Done():
+			logStartFailure(ctx, d.logf, started, "http_receipt", startFailureCode(waitCtx.Err()), "unknown")
 			// Still pending or within the post-restart grace window: return assistant_in_doubt so the hub lets a
 			// subsequent retry reconcile once the owning slot writes the final receipt.
 			return inDoubtOutcome(lang, assistantwire.CodeAssistantInDoubt), false
 		case <-ticker.C:
 			fresh, err := st.AssistantStartOp(waitCtx, opID)
 			if waitCtx.Err() != nil {
+				logStartFailure(ctx, d.logf, started, "http_receipt", startFailureCode(waitCtx.Err()), "unknown")
 				return inDoubtOutcome(lang, assistantwire.CodeAssistantInDoubt), false
 			}
 			if err != nil {

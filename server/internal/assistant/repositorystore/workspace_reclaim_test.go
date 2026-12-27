@@ -148,6 +148,68 @@ func TestReclaimDeadLetterStopsAutomaticCandidates(t *testing.T) {
 	}
 }
 
+func TestReleaseClearsWorktreeInUseBackoff(t *testing.T) {
+	st := backendDB(t)
+	ctx := t.Context()
+	const todo, op = "backend", "op_drift_busy"
+	backendPlan(t, st, op, nil)
+	r, err := st.BeginTaskWorkspace(ctx, todo, op, "assistant")
+	requireWorkspaceOK(t, err)
+	r.State = "ready"
+	for i, p := range r.Plan.Repositories {
+		r.Repositories = append(r.Repositories, taskworkspace.Instance{
+			RepoID: p.RepoID, Input: r.Plan.Source.Repositories.Repositories[i],
+			Path: p.AbsolutePath, RelativePath: p.RelativePath, TaskBranch: p.TaskBranch,
+			CommonDir: "/home/example/storage.git", ResolvedCommit: strings.Repeat("a", 40), State: "ready",
+		})
+	}
+	r, err = st.SaveTaskWorkspaceResult(ctx, todo, op, r.Revision, *r)
+	requireWorkspaceOK(t, err)
+	_, err = st.MutateTaskWorkspace(ctx, todo, op, r.Revision, "acquire", "launch_old")
+	requireWorkspaceOK(t, err)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	_, err = st.UpdateTodo(ctx, todo, nil, nil, new(true), now)
+	requireWorkspaceOK(t, err)
+	window := taskworkspace.ReclaimWindow{Setting: taskworkspace.RetentionSetting{Since: now.Add(-time.Hour)}, Cutoff: now}
+	requireWorkspaceOK(t, st.PutSetting(ctx, taskworkspace.RetentionSettingKey, window.Setting))
+
+	at := now.Add(time.Minute)
+	for i := 0; i < 9; i++ {
+		claimed, _, err := st.ClaimWorkspaceReclaim(ctx, singleReclaimCandidate(t, st, window), window)
+		requireWorkspaceOK(t, err)
+		reply := *claimed
+		reply.State = "ready"
+		reply.NodeOperationID, reply.ReclaimAttempt = op, claimed.ReclaimClaim.Attempt
+		reply.Uses = []string{"launch_old"}
+		reply.Launch = &taskworkspace.Launch{UseID: "launch_old", SessionID: "sess_1"}
+		reply.Error = taskworkspace.Failure("worktree_in_use", taskworkspace.ReclaimMethod, op, "", claimed.Plan.RootPath)
+		requireWorkspaceOK(t, st.SaveWorkspaceReclaimAt(ctx, singleReclaimCandidate(t, st, window), reply, at, true, true))
+		at = at.Add(24 * time.Hour)
+	}
+	// Drift-busy refusals stay eligible for slow capped probes rather than dead-lettering.
+	if rows, err := st.ReclaimCandidates(ctx, "assistant", window); err != nil || len(rows) != 1 {
+		t.Fatalf("expected capped drift-busy candidate to remain probeable, got %v %v", rows, err)
+	}
+	// Releasing an unrelated use must not clear the backoff.
+	cur, err := st.TaskWorkspace(ctx, todo, op)
+	requireWorkspaceOK(t, err)
+	lastAt := at.Add(-24 * time.Hour)
+	cur, err = st.MutateTaskWorkspace(ctx, todo, op, cur.Revision, "release", "launch_other")
+	requireWorkspaceOK(t, err)
+	if cur.ReclaimPaused(now) || !cur.ReclaimDeferred(now, lastAt.Add(23*time.Hour)) {
+		t.Fatalf("no-op release cleared drift-busy backoff: %+v", cur)
+	}
+	// Releasing the blocking launch use clears the backoff immediately.
+	cur, err = st.MutateTaskWorkspace(ctx, todo, op, cur.Revision, "release", "launch_old")
+	requireWorkspaceOK(t, err)
+	if cur.ReclaimDeferred(now, lastAt.Add(time.Minute)) || cur.ReclaimFailures != nil || len(cur.Uses) != 0 {
+		t.Fatalf("release did not clear worktree_in_use backoff: %+v", cur)
+	}
+	if rows, err := st.ReclaimCandidates(ctx, "assistant", window); err != nil || len(rows) != 1 {
+		t.Fatalf("expected released workspace back in candidates, got %v %v", rows, err)
+	}
+}
+
 func singleReclaimCandidate(t *testing.T, st *Store, window taskworkspace.ReclaimWindow) taskworkspace.ReclaimCandidate {
 	t.Helper()
 	rows, err := st.ReclaimCandidates(t.Context(), "assistant", window)

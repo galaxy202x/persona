@@ -79,7 +79,7 @@ func (n *Node) orcaDispatchedRow(s *proto.Session, agyRuntime map[string]string)
 	if s.Agent != agyAgent {
 		return "", false
 	}
-	if s.IsSubagent && s.SourceInstanceID == agyRuntimeID {
+	if s.IsSubagent && (s.SourceInstanceID == agyRuntimeID || localAgyCompactionRuntime(n.runtimes.ownerOf(s.SessionID))) {
 		return "", true
 	}
 	if id := agyRuntime[s.SessionID]; id != "" {

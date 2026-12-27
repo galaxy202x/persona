@@ -32,7 +32,7 @@ export function PrivateSavedPromptsEditor({
   const { navigation, layout, status, edits } = controller;
   const { deckFilter, jumpToManagement } = navigation;
   const { assistantName, privateReadOnlyReason, privateResolved } = layout;
-  const { canWritePrivate, privateConflictNotice, dismissPrivateConflict } = status;
+  const { canWritePrivate, isPrivateSaving } = status;
   const {
     handlePrivateVisibilityChange: commitPrivateVisibilityChange,
     handlePrivateReorder,
@@ -95,6 +95,7 @@ export function PrivateSavedPromptsEditor({
         data-deck-row={entry.id}
         data-private-prompt-row={entry.promptId}
         data-entry-source={entry.source}
+        aria-busy={isPrivateSaving(COMPOSER_SAVED_PROMPTS_REGION, entry.id) || undefined}
         data-dragging={isDragging ? "true" : undefined}
         data-drop-pos={dropPos}
         onDragStart={(e) => {
@@ -203,15 +204,6 @@ export function PrivateSavedPromptsEditor({
         <div className="uil-private-banner" role="status" data-testid="uil-private-readonly-banner" data-reason="owner_unavailable">
           <Icon name="warning" size={13} className="shrink-0 text-orange" />
           <span>{t("settings-ui-layout.private_readonly_offline", { assistant: assistantName })}</span>
-        </div>
-      )}
-      {privateConflictNotice && (
-        <div className="uil-private-banner" role="status" data-testid="uil-private-conflict-banner">
-          <Icon name="info" size={13} className="shrink-0 text-accent-ink" />
-          <span>{privateConflictNotice}</span>
-          <button type="button" className="uil-subtle-btn ml-auto" onClick={dismissPrivateConflict}>
-            {t("settings-ui-layout.popover_close")}
-          </button>
         </div>
       )}
 

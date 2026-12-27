@@ -418,6 +418,35 @@ test('OfflineArchiveSearch: scope isolation, FTS5 query building, LIKE escaping,
     { scope: s1, kind: 'message', refId: 'b|c', chatKey: 'a', title: 'Beta', body: 'deploy two', timestamp: 2000 }
   ], 'deploy', 10, 3000);
   assert.equal(pipeRanked.length, 2);
+
+  // scoreArchiveCandidate must normalize mixed-case tokens, ignore empty/whitespace tokens, deduplicate tokens, and guard non-finite nowMs
+  const lowerScore = archiveSearchCore.scoreArchiveCandidate('Alpha Title', 'deploy plan', ['alpha', 'deploy'], 1000, 2000, 'message');
+  const mixedCaseScore = archiveSearchCore.scoreArchiveCandidate('Alpha Title', 'deploy plan', ['Alpha', 'DEPLOY'], 1000, 2000, 'message');
+  assert.ok(lowerScore > 0, 'lowercase tokens should score positively');
+  assert.equal(mixedCaseScore, lowerScore, 'mixed-case tokens must score identically to lowercase tokens');
+
+  assert.equal(
+    archiveSearchCore.scoreArchiveCandidate('Alpha Title', 'deploy plan', ['', '   '], 1000, 2000, 'message'),
+    0,
+    'empty or whitespace-only tokens must not award phantom matches'
+  );
+  assert.equal(
+    archiveSearchCore.scoreArchiveCandidate('Alpha Title', 'deploy plan', ['Alpha', '', 'alpha', 'DEPLOY', '   '], 1000, 2000, 'message'),
+    lowerScore,
+    'empty and duplicate tokens must not inflate score or break all-token bonus'
+  );
+
+  const nanNowScore = archiveSearchCore.scoreArchiveCandidate('Alpha Title', 'deploy plan', ['alpha'], 1000, Number.NaN, 'message');
+  assert.equal(Number.isFinite(nanNowScore) && nanNowScore > 0, true, 'non-finite nowMs must not produce NaN score');
+
+  // extractArchiveSnippet must fall back to default maxLen (140) when maxLen is NaN or non-finite
+  const longText = 'word '.repeat(60) + 'needle ' + 'tail '.repeat(60);
+  const defaultSnippet = archiveSearchCore.extractArchiveSnippet(longText, ['needle']);
+  const nanSnippet = archiveSearchCore.extractArchiveSnippet(longText, ['needle'], Number.NaN);
+  const infSnippet = archiveSearchCore.extractArchiveSnippet(longText, ['needle'], Number.POSITIVE_INFINITY);
+  assert.equal(nanSnippet.snippet, defaultSnippet.snippet, 'NaN maxLen must fall back to default snippet length');
+  assert.deepEqual(nanSnippet.ranges, defaultSnippet.ranges);
+  assert.equal(infSnippet.snippet, defaultSnippet.snippet, 'Infinity maxLen must fall back to default snippet length');
 });
 
 test('IndexedArchiveStore: real SQLite WAL + FTS5 search, scope isolation, purgeHub, clearOnDemo, and retention cap', async () => {
@@ -638,6 +667,57 @@ test('TransportBackpressureQueue: soft watermark (48) coalesces/evicts replaceab
   assert.equal(orderQueue.queuedFrames, 4);
   assert.notEqual(move2.frameId, move1.frameId);
   assert.ok(move2.frameId > key2.frameId && click1.frameId < move2.frameId);
+});
+
+test('TransportBackpressureQueue: oversized frames never evict waiting replaceable frames and non-finite inputs never corrupt limits or byte tracking', () => {
+  // 1. Oversized non-replaceable frame (> byteLimit) must reject immediately without evicting waiting replaceable frames.
+  const q = new backpressureCore.TransportBackpressureQueue(4, 10, 1024);
+  const motion1 = q.admit({ opcode: 2, byteLength: 128, replaceable: true, category: 'motion' });
+  const ping1 = q.admit({ opcode: 9, byteLength: 16, replaceable: true, category: 'ping' });
+  assert.equal(motion1.action, 'admit');
+  assert.equal(ping1.action, 'admit');
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  const oversized = q.admit({ opcode: 1, byteLength: 2048, replaceable: false });
+  assert.equal(oversized.action, 'reject_full');
+  assert.deepEqual(oversized.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  // +Infinity byteLength must also fail closed without evicting queued frames or poisoning totalBytes.
+  const infNonRep = q.admit({ opcode: 1, byteLength: Number.POSITIVE_INFINITY, replaceable: false });
+  assert.equal(infNonRep.action, 'reject_full');
+  assert.deepEqual(infNonRep.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  const infRep = q.admit({ opcode: 2, byteLength: Number.POSITIVE_INFINITY, replaceable: true, category: 'motion' });
+  assert.equal(infRep.action, 'drop_incoming');
+  assert.deepEqual(infRep.evictedFrameIds, []);
+  assert.equal(q.queuedFrames, 2);
+  assert.equal(q.queuedBytes, 144);
+
+  // 2. NaN / negative byteLength must not poison totalBytes to NaN (which would disable byteLimit checks).
+  const nanFrame = q.admit({ opcode: 1, byteLength: Number.NaN, replaceable: false });
+  assert.equal(nanFrame.action, 'admit');
+  assert.equal(q.queuedBytes, 144);
+  const fitsAfterEvict = q.admit({ opcode: 1, byteLength: 900, replaceable: false });
+  assert.equal(fitsAfterEvict.action, 'admit');
+  // Evicting motion1 (128 B) is sufficient (16 + 900 = 916 <= 1024 B), leaving ping1 intact.
+  assert.deepEqual(fitsAfterEvict.evictedFrameIds, [motion1.frameId]);
+  assert.equal(q.queuedBytes, 916);
+  // A 200 B frame cannot fit even if ping1 (16 B) were evicted (900 + 200 > 1024 B), so reject without evicting ping1.
+  const stillBounded = q.admit({ opcode: 1, byteLength: 200, replaceable: false });
+  assert.equal(stillBounded.action, 'reject_full');
+  assert.deepEqual(stillBounded.evictedFrameIds, []);
+  assert.equal(q.queuedBytes, 916);
+
+  // 3. Non-finite constructor bounds must fall back to defaults rather than producing NaN limits.
+  const badCtor = new backpressureCore.TransportBackpressureQueue(Number.NaN, Number.POSITIVE_INFINITY, Number.NaN);
+  assert.equal(badCtor.softWatermark, backpressureCore.TRANSPORT_SOFT_WATERMARK_FRAMES);
+  assert.equal(badCtor.hardCeiling, backpressureCore.TRANSPORT_HARD_CEILING_FRAMES);
+  assert.equal(badCtor.defaultByteLimit, backpressureCore.TRANSPORT_DEFAULT_BYTE_LIMIT);
 });
 
 test('HubTransport: uses NativeScreenVideo.fastXorMask and tiered backpressure without false send_queue_full teardowns', async () => {

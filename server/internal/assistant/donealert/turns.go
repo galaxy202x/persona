@@ -144,7 +144,7 @@ func (t *Turns) Settle(key string, gen int, sess proto.Session, seen, muted, ass
 	if sess.Status == proto.StatusWorking {
 		return FinishStale, 0
 	}
-	took := tr.endedAt.Sub(tr.start)
+	took := max(0, tr.endedAt.Sub(tr.start))
 	if CompletionChild(sess) || sess.Status != proto.StatusDone || sess.Archived || muted || assistantPushed {
 		delete(t.turns, key)
 		return FinishDrop, took

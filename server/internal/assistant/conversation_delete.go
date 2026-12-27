@@ -304,8 +304,7 @@ func (s *Service) deleteConversationWithOptions(ctx context.Context, machine, id
 	// Writes still out on a node for it come back first, with no lock held (conversation_inflight.go).
 	s.conversationGuard.drain(ctx, id, conversationDeleteDrain)
 	// Main replacement and sending cannot race the eligibility check and commit.
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
+	defer s.mainConversation().Hold().Release()
 	defer s.conversationGuard.HoldExclusive()()
 	if !validSessionID(id) || machine == "" {
 		return false, &rpc.Error{Code: "bad_request", Message: i18n.T(s.lang(ctx), "assistant-conversation_delete.invalid")}

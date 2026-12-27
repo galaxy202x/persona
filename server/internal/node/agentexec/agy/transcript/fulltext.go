@@ -33,7 +33,7 @@ func setAgyTruncatedText(s *AgyStep, field, value string) {
 
 // NeedsFullText reports whether the compact record has a field the full export can restore.
 func NeedsFullText(step AgyStep) bool {
-	switch step.Type() {
+	switch stepType(step.Type()) {
 	case "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE", "CHECKPOINT":
 	default:
 		return false
@@ -77,8 +77,8 @@ func RestoreFullText(steps, full []AgyStep, memos []AgyStepMemo) bool {
 			break
 		}
 		record := &full[j]
-		if step.Seq() != record.Seq() || step.CreatedAt() == "" || step.CreatedAt() != record.CreatedAt() || step.Type() != record.Type() ||
-			step.Source() != record.Source() || step.Status() != record.Status() || (step.ClientMsgID() != "" && record.ClientMsgID() != "" && step.ClientMsgID() != record.ClientMsgID()) {
+		if step.Seq() != record.Seq() || step.CreatedAt() == "" || step.CreatedAt() != record.CreatedAt() || stepType(step.Type()) != stepType(record.Type()) ||
+			stepSource(step.Source()) != stepSource(record.Source()) || stepStatus(step.Status()) != stepStatus(record.Status()) || (step.ClientMsgID() != "" && record.ClientMsgID() != "" && step.ClientMsgID() != record.ClientMsgID()) {
 			continue
 		}
 		count := len(step.TruncatedFields())
@@ -117,7 +117,7 @@ func RestoreFullText(steps, full []AgyStep, memos []AgyStepMemo) bool {
 func TruncatedTurnInput(steps []AgyStep) int {
 	for i := len(steps) - 1; i >= 0; i-- {
 		step := &steps[i]
-		if step.typ != "USER_INPUT" {
+		if stepType(step.typ) != "USER_INPUT" {
 			continue
 		}
 		if !ExplicitInput(*step) {

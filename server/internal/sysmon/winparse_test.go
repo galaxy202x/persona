@@ -64,6 +64,22 @@ func TestPagefiles(t *testing.T) {
 	if used, total := parsePagefiles(nil, 4096); used != 0 || total != 0 { // no page file
 		t.Fatalf("none: %d %d", used, total)
 	}
+	// Malformed overlapping NextEntryOffset (< 16) must stop after the first entry instead of re-reading.
+	overlap := make([]byte, 48)
+	binary.LittleEndian.PutUint32(overlap[0:], 4)   // invalid offset < 16
+	binary.LittleEndian.PutUint32(overlap[4:], 100) // total pages
+	binary.LittleEndian.PutUint32(overlap[8:], 25)  // in-use pages
+	if used, total := parsePagefiles(overlap, 4096); used != 25*4096 || total != 100*4096 {
+		t.Fatalf("overlapping next: used %d total %d, want %d %d", used, total, 25*4096, 100*4096)
+	}
+	// Huge NextEntryOffset (>= 0x80000000, negative as int32) must stop cleanly without wrapping.
+	wrapped := make([]byte, 32)
+	binary.LittleEndian.PutUint32(wrapped[0:], 0xfffffff0)
+	binary.LittleEndian.PutUint32(wrapped[4:], 200)
+	binary.LittleEndian.PutUint32(wrapped[8:], 50)
+	if used, total := parsePagefiles(wrapped, 4096); used != 50*4096 || total != 200*4096 {
+		t.Fatalf("wrapping next: used %d total %d, want %d %d", used, total, 50*4096, 200*4096)
+	}
 }
 
 func TestWindowsNames(t *testing.T) {
@@ -137,6 +153,20 @@ func TestDriveStrings(t *testing.T) {
 	u := utf16.Encode([]rune("C:\\\x00D:\\\x00G:\\\x00\x00"))
 	if got := parseDriveStrings(u); !slices.Equal(got, []string{`C:\`, `D:\`, `G:\`}) {
 		t.Fatalf("%q", got)
+	}
+	// Trailing buffer garbage after the double-NUL terminator must be ignored.
+	trailing := utf16.Encode([]rune("C:\\\x00D:\\\x00\x00Z:\\\x00"))
+	if got := parseDriveStrings(trailing); !slices.Equal(got, []string{`C:\`, `D:\`}) {
+		t.Fatalf("trailing after double-NUL: %q", got)
+	}
+	// Leading NUL terminates immediately.
+	if got := parseDriveStrings([]uint16{0, 'C', ':', '\\', 0, 0}); len(got) != 0 {
+		t.Fatalf("leading NUL: %q", got)
+	}
+	// Surrogate pairs decode properly via utf16.Decode.
+	surrogate := utf16.Encode([]rune("😀\\\x00\x00"))
+	if got := parseDriveStrings(surrogate); !slices.Equal(got, []string{"😀\\"}) {
+		t.Fatalf("surrogate pair: %q", got)
 	}
 	if got := parseDriveStrings(nil); got != nil {
 		t.Fatalf("%q", got)

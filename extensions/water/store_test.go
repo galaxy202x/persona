@@ -27,7 +27,7 @@ func TestStoreRoundTripPrivateAtomic(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0600 {
 		t.Fatalf("permissions %v %v", fi, err)
 	}
-	files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".water-*"))
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(path), ".*.tmp"))
 	if len(files) != 0 {
 		t.Fatalf("temp files left: %v", files)
 	}

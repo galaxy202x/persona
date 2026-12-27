@@ -239,6 +239,11 @@ func SessionTurnErrorCode(c proto.Session) string {
 	if c.TurnErrorCode == proto.TurnErrorContextStalled && c.TurnErrorKind == proto.TurnErrorUser {
 		return c.TurnErrorCode
 	}
+	// A transient provider error may already have spent its entire automatic
+	// retry budget. Preserve the runtime's veto when decorating session lists.
+	if c.TurnErrorCode == proto.TurnErrorRuntimeRetryStopped && c.TurnErrorKind == proto.TurnErrorTransient {
+		return c.TurnErrorCode
+	}
 	// Preserve the runtime's own foreground_unconfirmed (#39600): an unknown outcome is not a model failure.
 	if c.TurnErrorCode == proto.TurnErrorForegroundUnconfirmed && c.TurnErrorKind == proto.TurnErrorUser {
 		return c.TurnErrorCode
@@ -315,7 +320,8 @@ func TurnErrorTransient(c proto.Session) bool {
 	if proto.UnrecoverableTurnErrorCode(c.TurnError) != "" || c.TurnErrorKind == proto.TurnErrorUnrecoverable {
 		return false
 	}
-	if code := SessionTurnErrorCode(c); safetyrefusal.BlocksAutoRetry(c, code) || code == proto.TurnErrorImagesTooLarge ||
+	if code := SessionTurnErrorCode(c); code == proto.TurnErrorRuntimeRetryStopped ||
+		safetyrefusal.BlocksAutoRetry(c, code) || code == proto.TurnErrorImagesTooLarge ||
 		code == proto.TurnErrorMediaBudgetExceeded || code == proto.TurnErrorContextTooLong ||
 		code == proto.TurnErrorModelRoute && !modelretry.GatewayOrUpstreamFailure(c.TurnError) {
 		return false

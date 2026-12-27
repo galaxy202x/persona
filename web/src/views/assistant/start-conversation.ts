@@ -8,8 +8,9 @@ import { ASSISTANT_START_SERVICE_TIER_FEATURE, canonicalLauncher, findAssistantL
 import { conversationPage } from "../../lib/conversation-page";
 import { uuid } from "../../lib/format";
 import { noteConversation, ownerHeaders, shownManager } from "../../lib/manager-choice";
-import { noteSent } from "../../lib/outbox";
-import { codedFailure, passesBySelf, type CodedFailure } from "../../lib/readiness";
+import { noteSent } from "../../lib/outbox-ask";
+import { codedFailure, type CodedFailure } from "../../lib/readiness";
+import { passesBySelf } from "../../lib/readiness-claude";
 import { navigate } from "../../lib/router";
 import { assistantLaunchers } from "../../lib/session-models";
 import { getState, hubHas, refreshAssistant, upsertSession } from "../../lib/store";

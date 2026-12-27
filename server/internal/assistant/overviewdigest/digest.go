@@ -313,7 +313,7 @@ func itemNeedsRecheck(it assistantwire.OverviewDigestItem, now time.Time, waitin
 	if since.IsZero() {
 		since = it.CreatedAt
 	}
-	group, _ := assistantwire.DecisionFreshness(it.LifecycleState, it.ExpiresAt, since, waiting, now)
+	group, _ := it.SourceCheck.DecisionFreshness(it.LifecycleState, it.ExpiresAt, since, waiting, now)
 	return group == assistantwire.TodoFreshnessRecheck
 }
 

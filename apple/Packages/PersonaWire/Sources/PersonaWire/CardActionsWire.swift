@@ -140,20 +140,26 @@ public nonisolated struct PendingCard: Codable, Hashable, Sendable {
     /// The card's secondary actions in the order a client draws them; one not listed is not offered. Absent: none, or
     /// a hub before #24104.
     public var actions: [PendingCardAction]?
+    /// The manager requires the owner to open the complete card before Allow is offered. Absent or false: quick Allow
+    /// paths keep their existing behavior.
+    public var requiresReview: Bool?
 
-    public init(cardClass: PendingCardClass? = nil, actions: [PendingCardAction]? = nil) {
+    public init(cardClass: PendingCardClass? = nil, actions: [PendingCardAction]? = nil, requiresReview: Bool? = nil) {
         self.cardClass = cardClass
         self.actions = actions
+        self.requiresReview = requiresReview
     }
 
     enum CodingKeys: String, CodingKey {
         case cardClass = "card_class"
         case actions
+        case requiresReview = "requires_review"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.cardClass = try? c.decodeIfPresent(PendingCardClass.self, forKey: .cardClass)
         self.actions = try? c.decodeIfPresent([PendingCardAction].self, forKey: .actions)
+        self.requiresReview = try? c.decodeIfPresent(Bool.self, forKey: .requiresReview)
     }
 }

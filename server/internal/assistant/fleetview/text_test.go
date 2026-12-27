@@ -2,6 +2,7 @@ package fleetview
 
 import (
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -407,5 +408,32 @@ func TestInteractionLineSaysWhatIsAsked(t *testing.T) {
 	got := InteractionWorkLine(i18n.ZhHans, three)
 	if !strings.HasSuffix(got, "…（还有 2 个问题）") || utf8.RuneCountInString(got) != 61 {
 		t.Errorf("long question: %q (%d runes)", got, utf8.RuneCountInString(got))
+	}
+}
+
+// Antigravity's companion says in English what became of a cut session's background command, and the list in the reader's
+// language. The companion's words are the catalog's.
+func TestAgyCutCommandInEachLanguage(t *testing.T) {
+	source, err := os.ReadFile("../../../../integrations/antigravity/src/dead-conversations.ts")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"agy_cut_running", "agy_cut_ended", "agy_cut_unknown"} {
+		words, said := tt(i18n.En, key), map[string]bool{}
+		if !strings.Contains(string(source), `"`+words+`"`) {
+			t.Errorf("%s: the companion does not say %q", key, words)
+		}
+		for _, l := range i18n.Langs {
+			s := proto.Session{TurnError: words}
+			LocalizeSession(l, &s)
+			if s.TurnError != tt(l, key) || said[s.TurnError] {
+				t.Errorf("%s in %s: %q", key, l, s.TurnError)
+			}
+			said[s.TurnError] = true
+		}
+	}
+	own := proto.Session{TurnError: "API Error: overloaded"}
+	if LocalizeSession(i18n.ZhHans, &own); own.TurnError != "API Error: overloaded" {
+		t.Errorf("another error became %q", own.TurnError)
 	}
 }

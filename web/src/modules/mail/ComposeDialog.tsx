@@ -91,6 +91,7 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
   };
   const send = async () => {
     if (sendLock.current) return;
+    if (!d.accountID.trim()) return setError(t("inbox-composedialog.no_account"));
     const bad = recipients.flatMap(badAddresses);
     if (!hasRecipients) return setError(t("inbox-composedialog.need_recipient"));
     if (bad.length) return setError(t("inbox-composedialog.bad_addresses", { addresses: bad.join(t("inbox-composedialog.list_sep")) }));
@@ -131,7 +132,7 @@ function OwnedComposeDialog({ draftKey, initial, accounts, onClose, manager }: C
       footer={
         <>
           <Button tone="quiet" onClick={cancel}>{t("common.cancel")}</Button>
-          <Button tone="accent" icon="send" busy={sending} disabled={!hasRecipients || !d.accountID} onClick={() => void send()}>{t("inbox-composedialog.send")}</Button>
+          <Button tone="accent" icon="send" busy={sending} disabled={!hasRecipients || !d.accountID.trim()} onClick={() => void send()}>{t("inbox-composedialog.send")}</Button>
         </>
       }
     >

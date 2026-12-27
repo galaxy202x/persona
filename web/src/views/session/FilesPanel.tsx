@@ -935,10 +935,8 @@ export function FilesPanel({
           <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-3">
             <span className="min-w-0 flex-1 truncate text-label font-semibold text-ink">{t("session-filespanel.title")}</span>
             {!compact && !wantsWorkbenchTree && (
-              // pins the header tree popover beside the viewer
               <IconButton icon="sidebar" label={t("files-tree.pinToSide")} onClick={pinPopoverToSide} />
             )}
-            {/* closes the header tree popover */}
             <IconButton icon="x" label={t("common.close")} onClick={closeHeaderPopover} />
           </div>
           <FilesBrowserContent {...sharedBrowserProps} stacked treeMode />
@@ -1113,7 +1111,6 @@ function FilesBrowserContent({
                   icon="folder"
                   title={here.listing.entries.length ? t("session-filespanel.only_hidden") : t("session-filespanel.empty_folder")}
                   action={here.listing.entries.length ? (
-                    // empty-state recovery to reveal hidden files
                     <Button onClick={onShowHidden}>{t("session-filespanel.show_hidden")}</Button>
                   ) : undefined}
                 />
@@ -1188,11 +1185,8 @@ function PathBar({ shown, home, session, writable, stacked, history, onBack, onF
   return (
     <div className={filesPathBarClass(stacked)}>
       <div className={cx("flex shrink-0 items-center gap-0.5", stacked && "min-h-9 flex-wrap")}>
-        {/* path history back navigation */}
         <IconButton icon="chevronLeft" label={t("files-nav.back")} onClick={onBack} disabled={!history.back.length} iconSize={16} />
-        {/* path history forward navigation */}
         <IconButton icon="chevronRight" label={t("files-nav.forward")} onClick={onForward} disabled={!history.forward.length} iconSize={16} />
-        {/* parent folder navigation */}
         <IconButton icon="up" label={t("session-filespanel.up")} onClick={() => up && go(up)} disabled={!up} iconSize={16} />
         {stacked && readOnlyChip}
       </div>
@@ -1202,7 +1196,6 @@ function PathBar({ shown, home, session, writable, stacked, history, onBack, onF
           return (
             <span key={s.path} className={cx("flex shrink-0 items-center gap-0.5", stacked && current && "max-w-full")}>
               {i > 0 && <Icon name="chevronRight" size={11} stroke={2.2} className="shrink-0 text-ink-3" />}
-              {/* breadcrumb folder navigation */}
               <button
                 type="button"
                 onClick={() => !current && go(s.path)}
@@ -1306,7 +1299,6 @@ function FindResults({ mid, dir, query, reloads, onOpen }: { mid: string; dir: s
   const error = scoped?.error ?? "";
   const hits = useMemo(() => (list ? searchNames(list.hits, query) : []), [list, query]);
   if (error) return <Empty icon="search" title={t("files-nav.find_failed")} detail={error} action={
-    // retries failed filename search
     <Button icon="retry" onClick={() => setRetry((n) => n + 1)}>{t("session-filespanel.retry")}</Button>
   } />;
   if (!list) return <div className="flex h-40 items-center justify-center"><Loading label={t("files-nav.finding")} /></div>;
@@ -1314,7 +1306,6 @@ function FindResults({ mid, dir, query, reloads, onOpen }: { mid: string; dir: s
     <div className="py-1" data-testid="files-find">
       <p className="px-4 py-1.5 text-[11.5px] text-ink-3">{t("files-nav.found", { name: fileName(dir) || dir, count: hits.length })}</p>
       {hits.map((h) => (
-        // opens a file search result row
         <button key={h.path} type="button" onClick={() => onOpen(h)} title={h.path} className="flex w-full items-center gap-3 px-4 py-2 text-left transition-colors hover:bg-hover">
           <FileGlyph name={hitName(h)} dir={h.dir} />
           <span className="min-w-0 flex-1">

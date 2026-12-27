@@ -264,6 +264,20 @@ func capabilityExtensionAt(t *testing.T, h *Manager, id string) assistantwire.In
 	return assistantwire.IntegrationExtensionRead{}
 }
 
+// The catalog reads each built-in program's module from the composition root's ownership table.
+func TestCapabilityCatalogBuiltinProgramModules(t *testing.T) {
+	h, _ := extensionTestHub(t)
+	for id, module := range map[string]assistantwire.CapabilityModuleID{
+		cuaExtensionID: testComputerUseModule, egoExtensionID: testComputerUseModule, iphoneExtensionID: testPhoneExtraModule,
+	} {
+		row := capabilityExtensionAt(t, h, id)
+		if row.Provider != (assistantwire.IntegrationModuleProvider{Module: module}) || row.Origin != assistantwire.IntegrationOriginBuiltinExtension ||
+			row.Name == "" || row.ReadOnly || row.Dormant {
+			t.Errorf("%s: %+v, want the built-in extension of %s", id, row, module)
+		}
+	}
+}
+
 func TestCapabilityCatalogRegistryFailure(t *testing.T) {
 	h := newTestManager(t)
 	h.store = newExtensionStore()

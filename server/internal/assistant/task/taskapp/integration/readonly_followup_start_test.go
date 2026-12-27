@@ -782,4 +782,90 @@ func TestFollowUpStartFailureWriteReceiptsAndSupersession(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("followup_start_failed_preserves_active_round1_report_review_and_acceptance", func(t *testing.T) {
+		fx, store, now := newFixture(t)
+		ctx := t.Context()
+		round1At := now.Add(-20 * time.Minute)
+		retryFailedAt := now.Add(-2 * time.Minute)
+
+		if err := store.CreateTodo(ctx, db.TodoRow{
+			ID: "todo_followup_review", Title: "Read-only review after failed retry", Origin: "conv1",
+			ItemType: db.ItemTypeTask, CreatedAt: round1At.Add(-5 * time.Minute), UpdatedAt: retryFailedAt,
+			DoneAt: &retryFailedAt, StartError: "readonly_unsupported: fallback launcher does not support read-only starts",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutTodoSupervision(ctx, db.TodoSupervisionRow{
+			TodoID: "todo_followup_review", Supervisor: "conv1", State: "working", Reviews: json.RawMessage(`[]`), UpdatedAt: round1At,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.LinkTodoAgentWithSource(ctx, "todo_followup_review", "box", "worker-r1", "Round 1 review", "/repo", "claude", "", "plan", "plan-1", round1At); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutSetting(ctx, db.TodoStagesKey, map[string]any{"todo_followup_review": map[string]bool{"readonly": true}}); err != nil {
+			t.Fatal(err)
+		}
+		fx.hub.mu.Lock()
+		fx.hub.sessions["box"] = []proto.Session{{
+			SessionID: "worker-r1", MachineID: "box", Title: "Round 1 review",
+			State: proto.StateUnread, Status: proto.StatusIdle, Agent: "claude",
+			PermissionMode: proto.ModePlan, StateSince: round1At, UpdatedAt: round1At,
+			LastText: "Round 1 review complete with zero defects.",
+		}}
+		fx.hub.mu.Unlock()
+
+		// 1. todo_get text must not claim "did not start" when Round 1 already ran.
+		todoGet := fx.s.Tool(ctx, assistant.ToolCall{
+			Name: "todo_get", MachineID: "server", SessionID: "conv1",
+			Arguments: json.RawMessage(`{"id":"todo_followup_review"}`),
+		})
+		if todoGet.IsError || len(todoGet.Content) == 0 {
+			t.Fatalf("todo_get failed: %+v", todoGet)
+		}
+		if strings.Contains(todoGet.Content[0].Text, "did not start") || !strings.Contains(todoGet.Content[0].Text, "follow-up start failed") {
+			t.Fatalf("todo_get text hid prior round: %s", todoGet.Content[0].Text)
+		}
+
+		// 2. Round 1's active worker still belongs to the task and can report_to_supervisor(kind=done, findings=[]).
+		rep := callAgentTool(t, fx.s, "box", "worker-r1", "report_to_supervisor", json.RawMessage(`{"kind":"done","text":"Round 1 clean.","findings":[]}`))
+		if rep.IsError {
+			t.Fatalf("Round 1 worker report_to_supervisor after follow-up start failure failed: %+v", rep)
+		}
+
+		// 3. Non-closing task_review (e.g., parked) must not fail with "task is done already".
+		parked := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id":    "todo_followup_review",
+			"verdict":    "parked",
+			"reason":     "Waiting for external CI check before final accept",
+			"waiting_on": "external_event",
+			"until":      now.Add(24 * time.Hour).Format(time.RFC3339),
+			"evidence": map[string]any{
+				"kind":       "external_event",
+				"target":     "ci-check-1",
+				"url":        "https://example.com/ci/1",
+				"wake":       "Check CI completion",
+				"next_actor": "external",
+			},
+		})
+		if parked.IsError {
+			t.Fatalf("task_review(parked) after follow-up start failure failed: %+v", parked)
+		}
+
+		// 4. task_review(accepted) cleanly closes the task and clears StartError.
+		accepted := fx.tool("conv1", "task_review", map[string]any{
+			"todo_id": "todo_followup_review",
+			"verdict": "accepted",
+			"outcome": "done",
+			"note":    "Verified Round 1 report cleanly.",
+		})
+		if accepted.IsError {
+			t.Fatalf("task_review(accepted) after follow-up start failure failed: %+v", accepted)
+		}
+		row, err := store.GetTodo(ctx, "todo_followup_review")
+		if err != nil || row.DoneAt == nil || row.DoneBy != db.DoneByReview || row.StartError != "" {
+			t.Fatalf("expected cleanly accepted to-do with cleared StartError, got row=%+v err=%v", row, err)
+		}
+	})
 }

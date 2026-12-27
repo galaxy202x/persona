@@ -9,7 +9,7 @@ import { NEW_CONVERSATION, pickedExecutionRoute, pickedEffort, pickedLauncher, p
 import { ASSISTANT_START_SERVICE_TIER_FEATURE } from "../../lib/assistant-models";
 import { ago } from "../../lib/format";
 import { noteConversation } from "../../lib/manager-choice";
-import { noteSent } from "../../lib/outbox";
+import { noteSent } from "../../lib/outbox-ask";
 import { plainMarkdown } from "../../lib/plain-markdown";
 import { spaceMdBody } from "../../lib/space-md";
 import { href, navigate, onLinkClick } from "../../lib/router";

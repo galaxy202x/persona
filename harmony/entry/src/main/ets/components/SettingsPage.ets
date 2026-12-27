@@ -640,7 +640,7 @@ export struct SettingsPage {
   }
   private canOpenScreen(): boolean {
     const row = this.screenMachine(); if (!this.mounted || !this.active || !row || !this.machineOwner?.connected || this.model.demo || this.management.loading) return false;
-    return row.supportsScreen();
+    return this.machineOwner.screenShareModuleAllowed() && row.supportsScreen();
   }
   private async openMachineAdmin(): Promise<void> {
     const owner = this.machineOwner, row = this.screenMachine(), context = this.getUIContext().getHostContext() as common.UIAbilityContext;

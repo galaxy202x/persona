@@ -26,10 +26,10 @@ vi.mock("../lib/readiness", async (importOriginal) => {
     useReadiness: () => ({ readiness: null, probing: false }),
     useReadinessGate: () => ({ step: null, blocked: false, readiness: null, help: () => {}, confirm: () => {} }),
     refreshReadiness: () => Promise.resolve(),
-    passesBySelf: () => false,
     codedFailure: () => null,
   };
 });
+vi.mock("../lib/readiness-claude", async (importOriginal) => ({ ...(await importOriginal<typeof import("../lib/readiness-claude")>()), passesBySelf: () => false }));
 
 let host: HTMLDivElement;
 let root: Root;

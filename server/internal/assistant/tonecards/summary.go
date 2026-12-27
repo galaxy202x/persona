@@ -28,7 +28,11 @@ func (a Ask) Summary(l i18n.Lang) string {
 		lines = append(lines, i18n.T(l, "assistant-tone.summary_by_owner", i18n.Args{"outline": a.outline(l)}))
 	}
 	if a.conversation != "" {
-		lines = append(lines, i18n.T(l, "assistant-tone.conversation", i18n.Args{"conversation": string(a.conversation)}))
+		if a.conversationTitle != "" {
+			lines = append(lines, i18n.T(l, "assistant-tone.conversation", i18n.Args{"conversation": a.conversationTitle}))
+		} else {
+			lines = append(lines, i18n.T(l, "assistant-tone.conversation_unknown"))
+		}
 	}
 	if a.rollback != 0 {
 		lines = append(lines, i18n.T(l, "assistant-tone.rollback", i18n.Args{"revision": int64(a.rollback)}))

@@ -20,6 +20,7 @@ import { useDeliveryGateAuthStatus } from "../../lib/useDeliveryGateAuthStatus";
 import { refreshAssistant, useStore } from "../../lib/store";
 import { useInboxSourcesShown } from "../../lib/subscriptions";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
+import { usePublicUIPlacementsCapabilities } from "../../lib/ui-placements-plan";
 import { useMedia } from "../../lib/viewport";
 import { WORKSPACE_NAMING_VERSION } from "../../lib/workspace-naming";
 import { SHEET_QUERY } from "../../ui/overlay";
@@ -197,6 +198,8 @@ function AutomationPageInner({
   const machines = useStore((s) => s.machines);
   const readOnlySession = useStore((s) => s.readOnlySession);
   const publicPlacements = usePublicUIPlacements();
+  const placementCapabilities = usePublicUIPlacementsCapabilities();
+  const timelineTakenOver = placementCapabilities.timelineV2 && Boolean(publicPlacements?.layout.timeline?.adopted);
   const phoneLayout = useMedia(SHEET_QUERY);
   const automationPlacements = projectUsageTaskOutcomesRow(publicPlacements, phoneLayout ? "compact" : "regular");
 
@@ -515,20 +518,22 @@ function AutomationPageInner({
               label={t("settings-assistantsettings.quiet_tasks")}
             />
           </Row>
-          <Row
-            anchor="background-folded"
-            label={t("settings-assistantsettings.background_folded")}
-            hint={t("settings-assistantsettings.background_folded_footer")}
-            wrapHint
-            wrapLabel
-          >
-            <Switch
-              on={info.main_background_folded ?? true}
-              disabled={busyField === "main_background_folded"}
-              onChange={(on) => void patchOptimistic("main_background_folded", { main_background_folded: on }, { refresh: true })}
+          {!timelineTakenOver && (
+            <Row
+              anchor="background-folded"
               label={t("settings-assistantsettings.background_folded")}
-            />
-          </Row>
+              hint={t("settings-assistantsettings.background_folded_footer")}
+              wrapHint
+              wrapLabel
+            >
+              <Switch
+                on={info.main_background_folded ?? true}
+                disabled={busyField === "main_background_folded"}
+                onChange={(on) => void patchOptimistic("main_background_folded", { main_background_folded: on }, { refresh: true })}
+                label={t("settings-assistantsettings.background_folded")}
+              />
+            </Row>
+          )}
           {typeof info.main_background_to_notifications === "boolean" && (
             <div>
               <Row

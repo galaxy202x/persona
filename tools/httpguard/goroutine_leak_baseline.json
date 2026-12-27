@@ -1,0 +1,7 @@
+{
+  "description": "Shrink-only baseline of cross-extension goroutine lifecycle leaks in extensions/ non-test Go code: unconditional infinite loops without a reachable exit, handler goroutines capturing the ResponseWriter or request context, and bare blocking channel sends without a select/cancellation escape. Counts may stay the same or decrease, never increase; files not listed allow 0. Stop goroutines with a context/done channel or select, detach request lifetime with context.WithoutCancel, synchronize with WaitGroup.Wait before the handler returns, and prefer buffered one-shot channels.",
+  "files": {
+    "extensions/enkeep-memory/internal/curate/kb_projects.go": 1,
+    "extensions/enkeep-memory/internal/export/rewrite.go": 1
+  }
+}

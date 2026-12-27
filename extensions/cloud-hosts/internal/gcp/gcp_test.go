@@ -1123,3 +1123,63 @@ func TestStateDetailLocale(t *testing.T) {
 		t.Fatalf("en %v, zh %v", enErr, zhErr)
 	}
 }
+
+// Two concurrent requests sharing a service-account key both receive 401; the first drops the cached token before
+// the second builds its error, yet neither leaks the token (literal or URL-escaped).
+func TestConcurrent401DoesNotLeakDroppedToken(t *testing.T) {
+	s := newSetup(t)
+	const opaqueTok = "opaque/tok+0001=secret"
+	s.f.mu.Lock()
+	s.f.tokens[emailAlpha] = opaqueTok
+	s.f.projectTok["proj-alpha"] = opaqueTok
+	s.f.projectTok["proj-gamma"] = opaqueTok
+	s.f.mu.Unlock()
+	s.f.add("proj-alpha", vm("proj-alpha", "us-central1-a", "web-1", "RUNNING"))
+	s.f.add("proj-gamma", vm("proj-gamma", "us-central1-a", "web-2", "RUNNING"))
+
+	// Warm the shared token cache for keys[0].
+	if _, err := s.ad.Instance(ctx, ref("proj-alpha", "us-central1-a/web-1")); err != nil {
+		t.Fatal(err)
+	}
+
+	// Hold proj-gamma's 401 response until proj-alpha's 401 has returned and dropped k.token.
+	gammaEntered := make(chan struct{})
+	releaseGamma := make(chan struct{})
+	s.f.mu.Lock()
+	s.f.override = func(w http.ResponseWriter, r *http.Request, rest string) bool {
+		if strings.Contains(r.URL.Path, "/proj-alpha/") {
+			gErr(w, http.StatusUnauthorized, "authError", "Token "+opaqueTok+" expired")
+			return true
+		}
+		if strings.Contains(r.URL.Path, "/proj-gamma/") {
+			close(gammaEntered)
+			<-releaseGamma
+			gErr(w, http.StatusUnauthorized, "authError", "Revoked "+opaqueTok+" and "+url.QueryEscape(opaqueTok))
+			return true
+		}
+		return false
+	}
+	s.f.mu.Unlock()
+
+	gammaErr := make(chan error, 1)
+	go func() {
+		_, err := s.ad.Instance(ctx, ref("proj-gamma", "us-central1-a/web-2"))
+		gammaErr <- err
+	}()
+	<-gammaEntered
+
+	// First request gets 401 and calls acc.key.drop(opaqueTok).
+	_, alphaErr := s.ad.Instance(ctx, ref("proj-alpha", "us-central1-a/web-1"))
+	if coretest.Code(alphaErr) != wire.CloudErrorCodeNotSignedIn {
+		t.Fatalf("alpha: %v", alphaErr)
+	}
+	coretest.NoLeak(t, errText(alphaErr), opaqueTok, url.QueryEscape(opaqueTok))
+
+	// Now release the second in-flight request after k.token has been dropped.
+	close(releaseGamma)
+	gerr := <-gammaErr
+	if coretest.Code(gerr) != wire.CloudErrorCodeNotSignedIn {
+		t.Fatalf("gamma: %v", gerr)
+	}
+	coretest.NoLeak(t, errText(gerr), opaqueTok, url.QueryEscape(opaqueTok))
+}

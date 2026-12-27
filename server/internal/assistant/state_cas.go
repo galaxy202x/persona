@@ -3,9 +3,11 @@ package assistant
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/deployverify/deploymentwake"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile/relayrows"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
@@ -229,15 +231,45 @@ func (s *Service) admitRelayLocked(to, from, tool string, durable bool, now time
 	}
 	return max(staged, len(b.st.Queue[to])), nil
 }
-func (s *Service) retireRelayHeadLocked(id string, msg relayMsg, replayOK bool) (taken bool, replay []superviseSignal, headChanged bool, err error) {
+
+// admitDeploymentWake queues msg for conversation to if deploymentwake.Admit lets failure key through. The failure table and
+// the queue are saved in one write; when it fails both are as before (the relay's other upkeep in that write is not undone).
+func (s *Service) admitDeploymentWake(ctx context.Context, cfg Settings, to, key string, msg relayMsg) (bool, error) {
+	b := &s.relays
+	b.mu.Lock()
+	if !s.relayLocked(ctx) {
+		b.mu.Unlock()
+		return false, errors.New("the relay queue cannot be read")
+	}
+	prevSeen, prevQueue := b.st.DeploymentFailures, b.st.Queue
+	seen, onceID, admitted := deploymentwake.Admit(prevSeen, key, msg.At)
+	if !admitted {
+		b.mu.Unlock()
+		return false, nil
+	}
+	msg.OnceID, msg.QueuedAt, msg.Depth = onceID, msg.At, len(prevQueue[to])+1
+	b.st.DeploymentFailures, b.st.Queue = seen, maps.Clone(prevQueue)
+	b.st.Queue[to] = append(slices.Clone(prevQueue[to]), msg)
+	if err := s.saveRelayLocked(); err != nil {
+		b.st.DeploymentFailures, b.st.Queue = prevSeen, prevQueue
+		b.mu.Unlock()
+		return false, err
+	}
+	b.mu.Unlock()
+	s.publish(ctx)
+	s.drainIfIdle(ctx, s.directionMachine(ctx, cfg, to), to)
+	return true, nil
+}
+func (s *Service) retireRelayHeadLocked(id string, msg relayMsg, replayOK, ended bool) (taken bool, replay []superviseSignal, headChanged bool, err error) {
 	b, bound := &s.relays, s.boundWriterLease()
 	ctx, cancel := s.relayWriteCtx()
 	defer cancel()
 	taken, err = relayrows.RetireOrFallback(ctx, &b.rows, &b.mu, &b.st, &b.persisted, &b.loaded, id, msg.Tool == superviseTool,
 		func(rs *relayState) bool {
-			var ok bool
-			replay, ok = takeRelayHeadInState(rs, id, msg, replayOK)
-			return ok
+			if replay, taken = takeRelayHeadInState(rs, id, msg, replayOK); taken {
+				supervisequeue.Left(b.holdsLocked(rs), id, rs.Queue[id], b.sentByLocked(id), ended)
+			}
+			return taken
 		}, func(base, target, cur relayState) relayState { return mergeRelayStateDelta(base, target, cur, nil) },
 		func() { delete(b.draining, id) }, s.saveRelayLocked,
 		func(rerr error) { s.observeStoreWriteErr(rerr); s.logf("save conversation relay rows: %v", rerr) },

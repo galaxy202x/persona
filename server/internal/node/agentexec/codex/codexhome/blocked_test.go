@@ -53,3 +53,18 @@ func TestHomeBlocker(t *testing.T) {
 		t.Fatalf("real-home resolution ran %d times in total, want 2", realCalls)
 	}
 }
+
+func TestHomeBlockerNilCallbacksDoNotPanic(t *testing.T) {
+	home := t.TempDir()
+	child := filepath.Join(home, "blocked-home")
+	if err := os.MkdirAll(child, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	blocker := codexhome.NewHomeBlocker(home, nil, nil)
+	if !blocker.Blocked(child, "", home, "", []string{child}) {
+		t.Fatal("nil callbacks must still evaluate matching pattern without panicking")
+	}
+	if blocker.Blocked(home, "", home, "", []string{home}) {
+		t.Fatal("default home must still not be blocked when callbacks are nil")
+	}
+}

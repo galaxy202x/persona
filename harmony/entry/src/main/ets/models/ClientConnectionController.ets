@@ -43,8 +43,8 @@ import { LocalStore } from '../platform/LocalStore';
 import { HubRepository } from './HubRepository';
 import { savedPromptsConcernsManager } from '../core/SavedPrompts';
 import { UIPlacementReads } from '../core/UIPlacementReads';
-import { UI_PLACEMENTS_FEATURE } from '../core/UIPlacementsLegacyCompat';
-import type { UIPlacementOwnerRef, UIPlacementPatch } from './UIPlacementsWire';
+import { FEATURES_CHANGED, UI_PLACEMENTS_FEATURE } from '../core/UIPlacementsLegacyCompat';
+import type { UIPlacementOwnerRef, UIPlacementPatch, UIPlacementPlanSource } from './UIPlacementsWire';
 import { Wire, ResourceRow, Decision, HubProfile } from './Wire';
 import { tr } from '../design/Strings';
 import { MutationRecord, MutationStore } from './MutationStore';
@@ -159,7 +159,7 @@ export interface ClientConnectionHost {
   dispatchCallEvent: (type: string, data: Record<string, Object>) => void;
   eventListeners: () => Set<(payload: string, type: string) => void>;
   peerSessionStore: (view: ClientModel) => ClientSessionStore;
-  connectPrivatePlacements: (hello: Record<string, Object>, repo: HubRepository, connectionCurrent: () => boolean) => void;
+  connectPrivatePlacements: (hello: Record<string, Object>, repo: HubRepository, connectionCurrent: () => boolean, reconnected: boolean) => void;
   hydrateSessionListAfterHello: (generation: number, scope: string) => Promise<void>;
   privatePlacementOwner: () => UIPlacementOwnerRef;
   refreshLoadedCollaborationRoles: (view?: ClientModel) => void;
@@ -294,6 +294,7 @@ export class ClientConnectionController {
     if (this.model.viewerRole !== 'answer_only') {
       extra.push('assistant_aside', 'session_side');
     }
+    extra.push(FEATURES_CHANGED);
     if (this.model.viewerRole === 'full') extra.push(UI_PLACEMENTS_FEATURE);
     for (const f of extra) {
       if (!features.includes(f)) features.push(f);
@@ -1586,6 +1587,53 @@ export class ClientConnectionController {
     }
   }
 
+  /** The hub's features, from a hello or the `features_changed` that replaces them. */
+  private readFeatures(data: Record<string, Object>): void {
+    this.model.features = Wire.strings(data, 'features');
+    const hubKey = this.sessions.activeHubKey();
+    if (hubKey && !this.model.features.includes(COUNTS_VIEW_FEATURE)) {
+      const auth = this.sessions.countsAuthority();
+      const cleared = reduceCountsViews(auth.countsViews, { event: 'unsupported', hub: hubKey });
+      if (cleared !== auth.countsViews) {
+        auth.countsViews = cleared;
+        auth.countsRevision++;
+        this.host.peerSessionStore(auth).persistCountsViews(hubKey);
+      }
+    } else if (hubKey) {
+      this.host.applyCountsRosterReconcile(hubKey);
+    }
+    if (this.model.features.length > 0 && this.model.profile.id) {
+      const published = extractPublishedModules(this.model.features);
+      this.model.rememberedHubModules = published;
+      this.host.local().put(this.hubModulesKey(this.model.profile.id), serializeStoredHubModules(published)).catch((): void => {});
+    }
+  }
+
+  /** The layout step of a hello, and of the `features_changed` that replaces its features and owner. */
+  private connectPlacements(data: Record<string, Object>, reconnected: boolean): void {
+    const repo = this.repository;
+    if (repo && this.model.viewerRole === 'full') {
+      const generation = this.model.connectionGeneration(), scope = this.model.scope(), transport = repo.transport;
+      const current = (): boolean => this.model.owns(generation, scope) && this.repository === repo &&
+        repo.transport === transport && this.model.connected && this.model.viewerRole === 'full';
+      void this.host.placementReads().connect(data, this.model.profile.hubId, async (view: string, resolvedHost?: string, timeline?: boolean): Promise<Record<string, Object> | undefined> => {
+        const value = current() ? await repo.publicUIPlacements(view, resolvedHost ?? '', timeline === true) : undefined;
+        return current() ? value : undefined;
+      }, async (patch: UIPlacementPatch, view: string, timeline?: boolean): Promise<Record<string, Object> | undefined> => {
+        const value = current() ? await repo.patchPublicUIPlacements(patch, view, timeline === true) : undefined;
+        return current() ? value : undefined;
+      }, async (scope: string, source: UIPlacementPlanSource, view: string, timeline?: boolean): Promise<Record<string, Object> | undefined> => {
+        const value = current() ? await repo.publicUIPlacementPlan(scope, source, view, timeline === true) : undefined;
+        return current() ? value : undefined;
+      }, reconnected);
+      this.host.connectPrivatePlacements(data, repo, current, reconnected);
+    } else {
+      this.host.placementReads().disconnect();
+      this.host.privatePlacementReads().disconnect();
+      this.model.publicPlacementRead = undefined;
+    }
+  }
+
   event(payload: string): void {
     try {
       const data = Wire.parse(payload), type = Wire.text(data, 'type');
@@ -1658,20 +1706,8 @@ export class ClientConnectionController {
       }
       if (type === 'hello') {
         this.publishedImageLimits = Wire.object(data, 'image_limits');
-        this.model.features = Wire.strings(data, 'features');
+        this.readFeatures(data);
         this.model.pushGradingEnabled = Wire.has(data, 'push_grading') ? Wire.bool(data, 'push_grading') : undefined;
-        const hubKey = this.sessions.activeHubKey();
-        if (hubKey && !this.model.features.includes(COUNTS_VIEW_FEATURE)) {
-          const auth = this.sessions.countsAuthority();
-          const cleared = reduceCountsViews(auth.countsViews, { event: 'unsupported', hub: hubKey });
-          if (cleared !== auth.countsViews) {
-            auth.countsViews = cleared;
-            auth.countsRevision++;
-            this.host.peerSessionStore(auth).persistCountsViews(hubKey);
-          }
-        } else if (hubKey) {
-          this.host.applyCountsRosterReconcile(hubKey);
-        }
         const compat = evaluateHubCompat({
           protocol: Wire.has(data, 'protocol') ? Wire.number(data, 'protocol', 0) : undefined,
           min_client_protocol: Wire.has(data, 'min_client_protocol') ? Wire.number(data, 'min_client_protocol', 0) : undefined,
@@ -1685,11 +1721,6 @@ export class ClientConnectionController {
         this.model.hubCompat = compat;
         if (compat === 'ok') this.model.hubCompatDetail = '';
         conversationTopicsStore.reconnect(this.model);
-        if (this.model.features.length > 0 && this.model.profile.id) {
-          const published = extractPublishedModules(this.model.features);
-          this.model.rememberedHubModules = published;
-          this.host.local().put(this.hubModulesKey(this.model.profile.id), serializeStoredHubModules(published)).catch((): void => {});
-        }
         this.repository?.transport.hello(this.model.helloFeaturesList());
         const generation = this.model.connectionGeneration(), scope = this.model.scope();
         // Path changes cancel reads, but do not abandon the surviving socket's
@@ -1697,27 +1728,19 @@ export class ClientConnectionController {
         const repo = this.repository, admitted = repo?.transport;
         const helloCurrent = (): boolean => this.model.owns(generation, scope) && this.repository === repo &&
           repo?.transport === admitted && this.model.connected;
-        if (repo && this.model.viewerRole === 'full') {
-          const transport = repo.transport;
-          const current = (): boolean => this.model.owns(generation, scope) && this.repository === repo &&
-            repo.transport === transport && this.model.connected && this.model.viewerRole === 'full';
-          void this.host.placementReads().connect(data, this.model.profile.hubId, async (view: string, resolvedHost?: string, timeline?: boolean): Promise<Record<string, Object> | undefined> => {
-            const value = current() ? await repo.publicUIPlacements(view, resolvedHost ?? '', timeline === true) : undefined;
-            return current() ? value : undefined;
-          }, async (patch: UIPlacementPatch, view: string, timeline?: boolean): Promise<Record<string, Object> | undefined> => {
-            const value = current() ? await repo.patchPublicUIPlacements(patch, view, timeline === true) : undefined;
-            return current() ? value : undefined;
-          });
-          this.host.connectPrivatePlacements(data, repo, current);
-        } else {
-          this.host.placementReads().disconnect();
-          this.host.privatePlacementReads().disconnect();
-          this.model.publicPlacementRead = undefined;
-        }
+        this.connectPlacements(data, true);
         this.sessions.resetRefreshThrottles();
         this.model.reconcileWrites().then(async (): Promise<void> => {
           if (helloCurrent()) await this.host.hydrateSessionListAfterHello(generation, scope);
         }).then(async (): Promise<void> => { if (helloCurrent()) await this.host.flushNotification(); }).then((): void => { if (helloCurrent()) void this.model.drainAutoSendOfflineQueue(); }).catch((error: Error): void => { if (helloCurrent()) this.failure(error); });
+      } else if (type === FEATURES_CHANGED) {
+        // The socket stayed up: only what follows from the features changes, nothing else a hello starts.
+        if (!this.model.connected) return;
+        data['hub_id'] = this.model.profile.hubId;
+        this.helloFeatures = Wire.strings(data, 'features');
+        this.readFeatures(data);
+        this.host.sideViews().forEach((view: ClientModel): void => { if (!this.host.retired(view)) view.features = this.model.features.slice(); });
+        this.connectPlacements(data, false);
       } else if (type === 'counts') {
         this.sessions.applyCountsFrame(payload);
       } else if (type === 'push_grading') {

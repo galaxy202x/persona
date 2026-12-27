@@ -45,11 +45,10 @@ func RequestLimits(firstLine []byte) (bodyLimit, reqLimit int64) {
 
 // ClampPollWait bounds a plugin long-poll wait in milliseconds to (0, pluginPollMost].
 func ClampPollWait(waitMS int64) time.Duration {
-	wait := time.Duration(waitMS) * time.Millisecond
-	if wait <= 0 || wait > pluginPollMost {
+	if waitMS <= 0 || waitMS > pluginPollMost.Milliseconds() {
 		return pluginPollMost
 	}
-	return wait
+	return time.Duration(waitMS) * time.Millisecond
 }
 
 // ParsePluginCaps decodes the capability names advertised by a plugin poll.

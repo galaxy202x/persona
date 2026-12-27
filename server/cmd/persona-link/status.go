@@ -137,6 +137,9 @@ func gather(e *env) report {
 			s.Enabled, _ = e.systemctl("is-enabled", s.Unit)
 			s.Active, s.Enabled = firstLine(s.Active), firstLine(s.Enabled)
 		}
+		if e.harmony && s.Missing != "" {
+			s = &serviceState{Manager: "hishell"}
+		}
 		r.Service = s
 	}
 	if e.goos == "darwin" {
@@ -466,7 +469,9 @@ func (r report) passiveText(line func(string, ...any), now time.Time, live bool)
 
 // serviceText is the report's line about the connector's platform service.
 func (r report) serviceText(line func(string, ...any), user string) {
-	if s := r.Service; s != nil && s.Manager == "schtasks" {
+	if s := r.Service; s != nil && s.Manager == "hishell" {
+		line("%s", terminalText("link-cli.hishell_link", i18n.Args{"binary": "persona-link"}))
+	} else if s != nil && s.Manager == "schtasks" {
 		taskText(s, line)
 	} else if s != nil && s.Manager == "launchd" {
 		text := func(key string, args ...i18n.Args) string {

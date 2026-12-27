@@ -309,6 +309,7 @@
     <string name="agents_workspace_main">メインのチェックアウト</string>
     <string name="agents_workspace_folder">フォルダ</string>
     <string name="agents_workspace_other">その他のワークスペース</string>
+    <string name="agents_other_projects">その他のプロジェクト</string>
     <string name="agents_workspace_choose_folder">フォルダで選ぶ</string>
     <string name="agents_workspace_kind_branch">%1$s · %2$s</string>
     <string name="agents_new_retry_open">もう一度開く</string>

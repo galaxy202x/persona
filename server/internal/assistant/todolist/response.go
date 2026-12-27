@@ -18,13 +18,18 @@ func ETag(body []byte) string {
 	return `W/"tm1-` + hash128(body) + `"`
 }
 
+func matches(r *http.Request, header http.Header) bool {
+	tag := header.Get("ETag")
+	return tag != "" && assistantwire.WeakETagMatches(r.Header.Values("If-None-Match"), tag)
+}
+
 // WriteResponse replays a captured list response. A matching validator changes only the status and body.
 // An untagged response always keeps its original status and body, even for If-None-Match: *.
 func WriteResponse(w http.ResponseWriter, r *http.Request, header http.Header, status int, body []byte) {
 	for key, values := range header {
 		w.Header()[key] = append([]string(nil), values...)
 	}
-	if tag := header.Get("ETag"); tag != "" && assistantwire.WeakETagMatches(r.Header.Values("If-None-Match"), tag) {
+	if matches(r, header) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}

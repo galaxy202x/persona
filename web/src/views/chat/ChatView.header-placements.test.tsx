@@ -989,6 +989,38 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
     expect(menuLabels).not.toContain(t("assistant-assistantchat.new_main_ellipsis"));
   });
 
+  it("lists an Assistant conversation's background tasks from the top bar only while it has some", async () => {
+    const button = () => toolbarButtonByLabel(t("sidepanel.background"));
+    applyCompleteSessions([assistantSession], []);
+    act(() => root.render(<ChatView mid="hub" sid="c2" assistant inPage />));
+    await flush();
+    expect(button()).toBeUndefined();
+
+    const background = ["Build", "Watch the deployment", "Integration suite"].map((description, i) => ({ id: `b${i}`, kind: "shell", description }));
+    act(() => upsertSession({ ...assistantSession, background }));
+    await flush();
+    expect(button()!.querySelector("[data-background-count]")?.textContent).toBe("3");
+    expect(button()!.getAttribute("aria-description")).toBe(t("chat-chatview.background_running", { count: 3 }));
+    act(() => button()!.click());
+    expect(getPanel()).toMatchObject({ kind: "background", mid: "hub", sid: "c2" });
+    expect(button()!.getAttribute("aria-pressed")).toBe("true");
+    act(() => button()!.click());
+    expect(getPanel()).toBeNull();
+  });
+
+  it("keeps a button that comes and goes outside the toolbar's limit", () => {
+    const [files, overview, newChat] = ["core/conversation.files", "core/conversation.session-overview", "core/conversation.new-chat"] as const;
+    const resolve = (limit: number, transient: boolean) => {
+      const bucket = { limit, entries: [files, overview, newChat].map((id) => ({ id, visibility: "pinned" as const })) };
+      const offered = [files, overview, newChat].map((id) => ({ id, transient: transient && id === overview, onSelect: () => {} }));
+      const { toolbar, overflow } = resolveConversationHeaderPlacements(900, offered, { compact: bucket, regular: bucket });
+      return [toolbar, overflow].map((list) => list.map((action) => action.key));
+    };
+    expect(resolve(2, false)).toEqual([[files, overview], [newChat]]);
+    expect(resolve(2, true)).toEqual([[files, overview, newChat], []]);
+    expect(resolve(0, true)).toEqual([[], [files, overview, newChat]]);
+  });
+
   it("places move-direction and background-activity in More by default and supports promoting/hiding (#28869 Phase 8-2)", async () => {
     const offered = [
       { id: "core/conversation.move-direction" as const, menuKey: "move-to-direction", onSelect: () => {} },

@@ -1,9 +1,12 @@
 package extension
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -553,5 +556,258 @@ func TestRepositoryProviderOfFollowsRenames(t *testing.T) {
 		if got, ok := r.RepositoryProviderOf(id, "acme"); ok {
 			t.Errorf("%s after uninstall: %+v", id, got)
 		}
+	}
+}
+
+// hostClaim makes the example package id, claiming hosts.
+func hostClaim(id string, hosts ...string) func(map[string]any) {
+	return func(m map[string]any) {
+		m["id"] = id
+		repositoryContrib(map[string]any{"id": id, "name": "Example", "hosts": hosts})(m)
+	}
+}
+
+// A manifest may name a built-in provider's host only under that host's own extension id, in the hub and the schema
+// alike. Who signed the package is the registry's to check.
+func TestReservedRepositoryHostsBelongToTheirExtension(t *testing.T) {
+	for _, c := range []struct {
+		name, id string
+		hosts    []string
+		ok       bool
+	}{
+		{"github on its hosts", "github", githubRepositoryHosts, true},
+		{"github on its hosts and another", "github", append([]string{"code.acme.test"}, githubRepositoryHosts...), true},
+		{"gitlab on its hosts", "gitlab", gitlabRepositoryHosts, true},
+		{"github on gitlab.com", "github", []string{"github.com", "gitlab.com"}, false},
+		{"github on altssh.gitlab.com", "github", []string{"altssh.gitlab.com"}, false},
+		{"gitlab on github.com", "gitlab", []string{"github.com"}, false},
+		{"gitlab on ssh.github.com", "gitlab", []string{"gitlab.com", "ssh.github.com"}, false},
+		{"another id on www.github.com", "acme-code", []string{"www.github.com"}, false},
+		{"another id on gitlab.com", "acme-code", []string{"gitlab.com"}, false},
+		{"an id that starts with github", "github-next", []string{"github.com"}, false},
+	} {
+		raw := with(t, func(m map[string]any) {
+			hostClaim(c.id, c.hosts...)(m)
+			m["engines"] = map[string]any{"extension_protocol": 1}
+		})
+		if _, err := Parse(raw); (err == nil) != c.ok {
+			t.Errorf("%s: hub: want valid=%v, got %v", c.name, c.ok, err)
+		}
+		if err := wire.ValidateJSON("Manifest", raw); (err == nil) != c.ok {
+			t.Errorf("%s: schema: want valid=%v, got %v", c.name, c.ok, err)
+		}
+	}
+	for _, host := range ReservedRepositoryHosts {
+		if reservedRepositoryHostOwner(host) == "" {
+			t.Errorf("%s: reserved for no one", host)
+		}
+	}
+}
+
+// The officially signed package installs with its hosts and keeps them through a restart, also when its row was
+// signed with a retired official key.
+func TestReservedRepositoryHostsOfTheOfficialPackage(t *testing.T) {
+	for id, hosts := range map[string][]string{"github": githubRepositoryHosts, "gitlab": gitlabRepositoryHosts} {
+		t.Run(id, func(t *testing.T) {
+			ctx := t.Context()
+			r, store, _ := newTestRegistry(t)
+			pv, err := officialTestMarket(t).preview(t, r, "", hostClaim(id, hosts...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.Install(ctx, pv.ID, pv.Digest, "test"); err != nil {
+				t.Fatal(err)
+			}
+			claimed := func(r *Registry) {
+				t.Helper()
+				if p := r.Get(id); p == nil || p.Problem != "" {
+					t.Fatalf("not loaded: %+v", p)
+				}
+				for _, host := range hosts {
+					if got, ok := r.RepositoryProviderForHost(host); !ok || got.Extension != id || !got.On {
+						t.Fatalf("%s: %+v %v", host, got, ok)
+					}
+				}
+			}
+			claimed(r)
+			claimed(reloaded(t, r, store))
+
+			Official.PreviousSigningKeys = []string{Official.SigningKey}
+			Official.SigningKey, _ = testKey(t)
+			claimed(reloaded(t, r, store))
+		})
+	}
+}
+
+// reloaded is a new registry on r's packages and rows: the hub after a restart.
+func reloaded(t *testing.T, r *Registry, store Store) *Registry {
+	t.Helper()
+	next := NewRegistry(r.dir, store, rot13{}, 202611100000)
+	if err := next.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return next
+}
+
+// The same id from anywhere but the official market never previews or registers with a reserved host.
+func TestReservedRepositoryHostsRefuseOtherSources(t *testing.T) {
+	for id, hosts := range map[string][]string{"github": githubRepositoryHosts, "gitlab": gitlabRepositoryHosts} {
+		for _, host := range hosts {
+			claim := hostClaim(id, host)
+			for name, admit := range map[string]func(*testing.T, context.Context, *Registry) error{
+				"private market": func(t *testing.T, _ context.Context, r *Registry) error {
+					mk := privateTestMarket(t)
+					mk.trusted = []string{mk.key} // signed with a key the owner trusts, still not the official one
+					if _, err := mk.preview(t, r, "", hostClaim("acme-code", "code.acme.test")); err != nil {
+						t.Fatal("the market itself is refused:", err)
+					}
+					_, err := mk.preview(t, r, "", claim)
+					return err
+				},
+				"package directory": func(t *testing.T, ctx context.Context, r *Registry) error {
+					dir := t.TempDir()
+					writePackage(t, dir, claim)
+					_, err := r.Preview(ctx, "dir:"+dir, "")
+					return err
+				},
+				"upload": func(t *testing.T, ctx context.Context, r *Registry) error {
+					dir := t.TempDir()
+					writePackage(t, dir, claim)
+					raw, err := os.ReadFile(ManifestPath(dir))
+					if err != nil {
+						t.Fatal(err)
+					}
+					body := tarGz(t, map[string]string{ManifestFile: string(raw), "bin/notes": "#!/bin/sh\n"})
+					_, err = r.PreviewUpload(ctx, "package.tar.gz", bytes.NewReader(body), "")
+					return err
+				},
+				"running program": func(t *testing.T, ctx context.Context, r *Registry) error {
+					r.RemoteManifest = func(context.Context, Remote) (*Manifest, error) { return Parse(with(t, claim)) }
+					_, err := r.Preview(ctx, "remote:rpc=/run/example.sock", "")
+					return err
+				},
+				"development directory": func(t *testing.T, ctx context.Context, r *Registry) error {
+					dir := t.TempDir()
+					writePackage(t, dir, claim)
+					_, err := r.AddDevContext(ctx, dir, nil, nil)
+					return err
+				},
+				"compiled in": func(t *testing.T, _ context.Context, r *Registry) error {
+					m, err := Parse(with(t, claim))
+					if err != nil {
+						t.Fatal(err)
+					}
+					return r.AddStandardBuiltin(m, true, nil)
+				},
+			} {
+				t.Run(host+"/"+name, func(t *testing.T) {
+					r, _, _ := newTestRegistry(t)
+					if err := admit(t, t.Context(), r); err == nil || !strings.Contains(err.Error(), "official "+id+" extension") {
+						t.Fatalf("want a refusal that names the owner, got %v", err)
+					}
+					if got := r.RepositoryProviders(); len(got) != 0 || r.Get(id) != nil {
+						t.Fatalf("registered anyway: %+v", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+// The commit does not rely on the preview: a plan whose package lost its official provenance is refused.
+func TestReservedRepositoryHostsAtCommit(t *testing.T) {
+	for name, forge := range map[string]func(*Preview){
+		"another signer": func(pv *Preview) { pv.verifiedMarketKey = "ed25519:another" },
+		"no signature":   func(pv *Preview) { pv.verifiedMarketKey = "" },
+		"another market": func(pv *Preview) { pv.marketSpec = "github:example/private-plugins" },
+		"another source": func(pv *Preview) { pv.source = Source{Kind: "dir", Path: "/packages/github"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r, store, _ := newTestRegistry(t)
+			pv, err := officialTestMarket(t).preview(t, r, "", hostClaim("github", githubRepositoryHosts...))
+			if err != nil {
+				t.Fatal(err)
+			}
+			forge(r.previews[pv.ID])
+			if _, err := r.Install(t.Context(), pv.ID, pv.Digest, "test"); err == nil || !strings.Contains(err.Error(), "official github extension") {
+				t.Fatalf("committed: %v", err)
+			}
+			if len(store.rows) != 0 || r.Get("github") != nil {
+				t.Fatal("installed anyway")
+			}
+		})
+	}
+}
+
+// A stored row whose provenance is not the official package's loads with a problem and claims no reserved host, so it
+// neither runs nor keeps the host from anyone. Its items on other hosts stay listed, off, as any unreadable one's.
+func TestReservedRepositoryHostsOnLoad(t *testing.T) {
+	for name, forge := range map[string]func(*Record){
+		"another signer":  func(row *Record) { row.MarketKey = "ed25519:another" },
+		"no signature":    func(row *Record) { row.MarketKey = "" },
+		"a local package": func(row *Record) { row.Origin = "dir:/packages/github" },
+		"an attached one": func(row *Record) { row.Remote = &Remote{RPCSocket: "/run/example.sock", Package: true} },
+		"broken and unsigned": func(row *Record) {
+			row.MarketKey = ""
+			row.Manifest = bytes.Replace(row.Manifest, []byte(`"manifest_version":1`), []byte(`"manifest_version":99`), 1)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r, store, _ := newTestRegistry(t)
+			pv, err := officialTestMarket(t).preview(t, r, "", func(m map[string]any) {
+				m["id"] = "github"
+				repositoryContrib(map[string]any{"id": "github", "name": "Example", "hosts": githubRepositoryHosts},
+					repositoryItem("mirror", "mirror.acme.test"))(m)
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := r.Install(ctx, pv.ID, pv.Digest, "test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			row := p.Record
+			forge(&row)
+			if err := store.PutExtension(ctx, row); err != nil {
+				t.Fatal(err)
+			}
+			next := reloaded(t, r, store)
+			if p := next.Get("github"); p == nil || p.Problem == "" {
+				t.Fatalf("no problem: %+v", p)
+			}
+			for _, host := range githubRepositoryHosts {
+				if got, ok := next.RepositoryProviderForHost(host); ok {
+					t.Errorf("%s: %+v", host, got)
+				}
+			}
+			if hosts := next.Get("github").Full.RepositoryHosts(); !slices.Equal(hosts, []string{"mirror.acme.test"}) {
+				t.Errorf("hosts: %v", hosts)
+			}
+			if got, ok := next.RepositoryProviderForHost("mirror.acme.test"); !ok || got.On {
+				t.Errorf("mirror: %+v %v", got, ok)
+			}
+		})
+	}
+}
+
+// Attaching an installed package swaps in a program nobody signed, so a package that holds a reserved host refuses it.
+func TestReservedRepositoryHostsRefuseAttach(t *testing.T) {
+	ctx := t.Context()
+	r, _, _ := newTestRegistry(t)
+	pv, err := officialTestMarket(t).preview(t, r, "", hostClaim("gitlab", gitlabRepositoryHosts...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := r.Install(ctx, pv.ID, pv.Digest, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.RemoteManifest = func(context.Context, Remote) (*Manifest, error) { return p.Full, nil }
+	if _, err := r.Attach(ctx, "gitlab", "remote:rpc=/run/example.sock", "test"); !errors.Is(err, ErrIdentity) {
+		t.Fatalf("attached: %v", err)
+	}
+	if got, ok := r.RepositoryProviderForHost("gitlab.com"); !ok || !got.On {
+		t.Fatalf("the refusal changed the installation: %+v %v", got, ok)
 	}
 }

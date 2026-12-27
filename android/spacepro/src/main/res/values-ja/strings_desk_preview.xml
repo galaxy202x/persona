@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_desk_current">現在の表示</string>
+    <string name="spacepro_desk_current_description">現在の表示、%1$s</string>
+    <string name="spacepro_desk_after">適用後</string>
+    <string name="spacepro_desk_focus_effect">アシスタントを表示し、サイドバーを隠してサブウィンドウを閉じます。</string>
+    <string name="spacepro_desk_no_sidebar">サイドバーは非表示</string>
+    <string name="spacepro_desk_remote">リモート画面</string>
+    <string name="spacepro_desk_no_agent">エージェントを別のウィンドウで開くには、オンラインのパソコンで利用できるセッションが必要です。</string>
+    <string name="spacepro_desk_no_screen">リモート画面にはオンラインのパソコンが必要です。</string>
+    <string name="spacepro_desk_no_companions">エージェントのウィンドウとリモート画面にはオンラインのパソコンが必要です。</string>
+    <plurals name="spacepro_desk_agent_windows">
+        <item quantity="other">エージェントのウィンドウ %1$d 件</item>
+    </plurals>
+</resources>

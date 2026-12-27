@@ -70,8 +70,10 @@ func StartWith(t testing.TB, manifest []byte, run Run, adjust func(*wire.Initial
 		adjust(&init)
 	}
 	g := init.Granted // the host refuses by what is granted, as the hub does
+	mf := m
+	mf.Permissions = &g
 	h.mu.Lock()
-	h.manifest = &wire.Manifest{ID: m.ID, Contributes: m.Contributes, Permissions: &g}
+	h.manifest = &mf
 	h.config = slices.Clone(init.Config)
 	h.mu.Unlock()
 	if err := host.call(wire.MethodInitialize, init, &host.Init); err != nil {
@@ -253,7 +255,8 @@ func CheckConnectors(t testing.TB, manifest []byte, run Run, config ...json.RawM
 
 // CheckChannels holds each channel the manifest contributes to the channel protocol (docs/extensions/channels.md "4.
 // Contributing a channel"): channel.send of a note is sent or cannot_send, the same ref again answers the same
-// (sent once), channel.typing is taken, a send without a ref is refused, and another channel is no_contribution.
+// (sent once), channel.typing is taken, a send without a ref is refused, and another channel is no_contribution. A
+// channel that declares asks: buttons also takes a question with buttons and, by its message_id, its end (channel.edit).
 // Every message both ways holds to the schema (channel.schema.json). It returns the host, with the messages the
 // program handed over meanwhile in Received.
 func CheckChannels(t testing.TB, manifest []byte, run Run, config ...json.RawMessage) *Host {
@@ -282,11 +285,40 @@ func CheckChannels(t testing.TB, manifest []byte, run Run, config ...json.RawMes
 		if err := h.call(send, map[string]string{"contribution": c.ID, "text": "x", "kind": wire.ChannelSendKindNote}, nil); err == nil {
 			t.Errorf("channel %s: channel.send without a ref was taken", c.ID)
 		}
+		if c.Capabilities.Asks == "buttons" {
+			h.checkButtons(t, c.ID)
+		}
 	}
 	if err := h.call(send, wire.ChannelSendParams{Contribution: "no-such-channel", Ref: "r", Text: "x", Kind: wire.ChannelSendKindNote}, nil); code(err) != wire.ErrorCodeNoContribution {
 		t.Errorf("channel.send to a channel it does not have: want %s, got %v", wire.ErrorCodeNoContribution, err)
 	}
 	return h
+}
+
+// checkButtons asks channel id a question with buttons, twice with one ref, and takes it down.
+func (h *Host) checkButtons(t testing.TB, id string) {
+	t.Helper()
+	p := wire.ChannelSendParams{Contribution: id, Ref: "exttest-ask", Text: "Which one?\n\n1. The first\n2. The second", Kind: wire.ChannelSendKindAsk,
+		Ask: &wire.ChannelAsk{Token: "exttest-token", Actions: []wire.MessagingAction{{ID: "o0", Title: "The first"},
+			{ID: "o1", Title: "The second", Destructive: true, Confirm: "Really the second?"}}}}
+	var first, second wire.ChannelSendResult
+	err1 := h.Call(ext.ChannelNamespace+".send", p, &first)
+	err2 := h.Call(ext.ChannelNamespace+".send", p, &second)
+	if code(err1) != code(err2) || first != second {
+		t.Errorf("channel %s: a question's ref answered %+v / %v, then %+v / %v", id, first, err1, second, err2)
+	}
+	switch {
+	case code(err1) == wire.ChannelErrorCodeCannotSend:
+	case err1 != nil:
+		t.Errorf("channel %s: channel.send with buttons: %v (sent, or cannot_send)", id, err1)
+	case first.MessageID == "":
+		t.Errorf("channel %s: a question with buttons has no message_id, which takes it down", id)
+	default:
+		edit := wire.ChannelEditParams{Contribution: id, MessageID: first.MessageID, Text: "Answered."}
+		if err := h.Call(ext.ChannelNamespace+".edit", edit, nil); err != nil {
+			t.Errorf("channel %s: channel.edit of a question: %v", id, err)
+		}
+	}
 }
 
 // Sent are the sends the program recorded with sent.record (RecordSent), in order.

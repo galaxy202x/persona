@@ -119,6 +119,7 @@
   "tray_hang_up": "通話を終了",
   "tray_recording": "「{name}」を録音中",
   "tray_stop_recording": "録音を終了",
+  "island_counts": "対応が必要 {needsYou}件、作業中 {working}件、未読 {unread}件",
   "island_pause": "一時停止",
   "island_resume": "再開",
   "island_recording": "録音中",

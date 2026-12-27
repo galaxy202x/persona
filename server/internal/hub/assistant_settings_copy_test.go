@@ -100,7 +100,6 @@ func TestSettingsCopyThroughHub(t *testing.T) {
 	requireNoError(t, json.Unmarshal(request(http.MethodPost, previewPath+"?manager="+source, "", in, http.StatusOK), &preview))
 	wantValues := []assistantwire.SettingsCopyValue{
 		{Key: assistantwire.CopyIdleAutoCompact, Value: true},
-		{Key: assistantwire.CopyMainBackgroundFolded, Value: true},
 		{Key: assistantwire.CopyMainTasksQuiet, Value: false},
 		{Key: assistantwire.CopyRecentTaskChats, Value: true},
 		{Key: assistantwire.CopySupervisedTasksQuietUnread, Value: false},

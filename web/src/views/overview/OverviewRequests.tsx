@@ -1,5 +1,6 @@
 import { t } from "../../i18n";
-import { cardState, requestRoute } from "../../lib/card-focus";
+import { cardState } from "../../lib/card-focus";
+import { requestRoute } from "../../lib/request-route";
 import { conversationRoute } from "../../lib/conversation-page";
 import { decisionSource } from "../../lib/decision-details";
 import { feedCacheScope, readMemoryPage } from "../../lib/feed-cache";

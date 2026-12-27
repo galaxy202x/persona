@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderToStaticMarkup } from "react-dom/server";
-import { afterEach, describe, expect, it } from "vitest";
-import { WorkNodes, SessionAwaitingProvider, collectToolSteps } from "./WorkGroup";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { preloadWorkDetails, WorkNodes, SessionAwaitingProvider, collectToolSteps } from "./WorkGroup";
 import { assignAwaitingSteps, candidatesFromToolSteps } from "../../lib/approval-wait";
 import { getState, reset } from "../../lib/store";
 import { t } from "../../i18n";
@@ -28,6 +28,10 @@ const step = (id: string, toolUseId: string, ts: number): ToolStep => ({
 const commandOnlyCard = (over: Partial<Interaction> = {}): Interaction => ({
   id: "ix_1", machine_id: "m", session_id: "s", kind: "permission", tool_name: "Bash",
   tool_input: { command: "rm /tmp/scratch.txt" }, created_at: at(5), ...over,
+});
+
+beforeAll(async () => {
+  await preloadWorkDetails();
 });
 
 afterEach(() => reset());

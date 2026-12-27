@@ -32,6 +32,20 @@ test("what the page sends is kept to the bridge's shape", () => {
   assert.equal("since" in (parseLive({ call: { name: "Persona", muted: false, since: -5 }, offers: {} }).call ?? {}), false);
   assert.equal(busy(parseLive({ offers: { call: true, meeting: true } })), false);
   assert.equal(busy(parseLive({ recording: { name: "Weekly sync" }, offers: {} })), true);
+  // Truncation must not split surrogate pairs at the NAME_MOST boundary.
+  const emojiBoundary = `${"a".repeat(79)}😀tail`;
+  const parsedEmoji = parseLive({ call: { name: emojiBoundary, muted: false }, recording: { name: emojiBoundary, paused: false }, offers: {} });
+  assert.equal(parsedEmoji.call?.name, `${"a".repeat(79)}😀`);
+  assert.equal(parsedEmoji.recording?.name, `${"a".repeat(79)}😀`);
+});
+
+test("liveMenu inserts call and recording names verbatim when they contain $ replacement sequences", async () => {
+  const en = await labels("en");
+  const entries = new EntryPreferences("darwin", { update: async () => {} });
+  const tricky = "$& $` $' $$ $1";
+  const items = liveMenu(parseLive({ call: { name: tricky, muted: false }, recording: { name: tricky, paused: false }, offers: {} }), en, entries);
+  assert.equal(items[0]?.label, `On a call with ${tricky}`);
+  assert.equal(items[3]?.label, `Recording “${tricky}”`);
 });
 
 test("the tray's section: the call, the recording, then what the page can start", async () => {

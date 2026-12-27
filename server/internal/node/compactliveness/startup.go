@@ -45,6 +45,9 @@ func StartupScreen(text string) (skip []string, dialog string) {
 
 // ClipLine is s on one line, at most n runes.
 func ClipLine(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	s = strings.Join(strings.Fields(s), " ")
 	if r := []rune(s); len(r) > n {
 		return string(r[:n]) + "…"

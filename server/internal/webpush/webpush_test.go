@@ -209,6 +209,14 @@ func TestAuthorizationIsAVerifiableVAPIDToken(t *testing.T) {
 	if _, err := Authorization("https://fcm.googleapis.com/x", "", Keys{Private: k.Private, Public: other.Public}, exp); err == nil {
 		t.Fatal("mismatched pair signed")
 	}
+	// A key pair missing its public half must not emit a malformed "k=" VAPID header.
+	if h, err := Authorization("https://fcm.googleapis.com/x", "https://example.com", Keys{Private: k.Private}, exp); err == nil {
+		t.Fatalf("empty public key signed malformed header: %q", h)
+	}
+	_, _, sub := browser(t, "https://fcm.googleapis.com/fcm/send/abc")
+	if req, err := NewRequest(context.Background(), sub, Keys{Private: k.Private}, "https://example.com", []byte(`{"title":"t"}`), Message{TTL: time.Minute}, exp); err == nil {
+		t.Fatalf("NewRequest with empty public key succeeded with Authorization %q", req.Header.Get("Authorization"))
+	}
 }
 
 func TestNewRequestCarriesTheHeadersAndAnOpenableBody(t *testing.T) {

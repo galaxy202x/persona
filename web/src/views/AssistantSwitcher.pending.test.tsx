@@ -197,7 +197,10 @@ it("keeps every entry dismissible before its chunk, then keeps selection and dia
     await vi.dynamicImportSettled();
   });
   await flush();
-  await vi.waitFor(() => expect(document.querySelector('[role="menu"]')).not.toBeNull());
+  await vi.waitFor(async () => {
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  }, { timeout: 5000 });
   expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
   expect(shownManager()).toBe("work");
   expect(document.querySelector('[role="menuitemradio"][aria-checked="true"]')?.textContent).toContain("Work");

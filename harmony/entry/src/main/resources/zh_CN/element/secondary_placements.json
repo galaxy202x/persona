@@ -20,6 +20,6 @@
     {"name": "conversation_layout_restore_group", "value": "恢复此组默认设置"},
     {"name": "conversation_layout_sidebar_mode", "value": "侧栏布局"},
     {"name": "conversation_layout_sidebar_mode_default", "value": "单列标准"},
-    {"name": "conversation_layout_sidebar_mode_three_column", "value": "三栏分栏"}
+    {"name": "conversation_layout_sidebar_mode_three_column", "value": "分标签"}
   ]
 }

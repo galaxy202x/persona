@@ -114,6 +114,39 @@ export interface ReplyLabel {
   mismatch: boolean;
 }
 
+const WINDOW_SUFFIX_RE = /\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$/i;
+
+function ownReportedModel(reportedModels: JsonObject, key: string): string {
+  if (!key || !Object.prototype.hasOwnProperty.call(reportedModels, key)) return '';
+  const val = reportedModels[key];
+  if (typeof val !== 'string') return '';
+  return val.trim();
+}
+
+function expectedReportedModel(pick: string, reportedModels?: JsonObject): string {
+  const clean = cleanModelRef(pick);
+  if (!clean || !reportedModels) return '';
+  const base = clean.replace(WINDOW_SUFFIX_RE, '').trim();
+  const direct = ownReportedModel(reportedModels, clean) || (base && base !== clean ? ownReportedModel(reportedModels, base) : '');
+  if (direct) return direct;
+  const cleanLower = clean.toLowerCase();
+  const baseLower = base.toLowerCase();
+  for (const [k, v] of Object.entries(reportedModels)) {
+    const key = k.trim().toLowerCase();
+    if ((key === cleanLower || (baseLower && key === baseLower)) && typeof v === 'string') {
+      const trimmed = v.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return '';
+}
+
+function matchesPickedModel(pick: string, answered: string, reportedModels?: JsonObject): boolean {
+  if (sameModelId(pick, answered)) return true;
+  const expected = expectedReportedModel(pick, reportedModels);
+  return !!expected && sameModelId(expected, answered);
+}
+
 // requested_model describes the latest run. model_pick is for the next send, not history.
 export function replyLabel(source: ReplySource, session?: JsonObject): ReplyLabel {
   const refusal = session?.model_fallback as JsonObject | undefined;
@@ -128,6 +161,7 @@ export function replyLabel(source: ReplySource, session?: JsonObject): ReplyLabe
     orchestrated(source.agent, refusal.original_model)) picked = refusal.original_model;
   if (!modelDisplayName(picked)) picked = '';
   const automatic = orchestrated(source.agent, picked);
+  const reportedModels = session?.reported_models as JsonObject | undefined;
   return { answered: source.answered, picked, switched: source.switched && !!picked && !automatic,
-    mismatch: !!picked && !sameModelId(picked, source.answered) && (!automatic || source.fallback || fallback) };
+    mismatch: !!picked && !matchesPickedModel(picked, source.answered, reportedModels) && (!automatic || source.fallback || fallback) };
 }

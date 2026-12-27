@@ -106,8 +106,13 @@ function MarkdownCell({ cell }: { cell: Cell }) {
   // pictures pasted into the cell: react-markdown lets no data: URL through, so they are put in after it renders
   useLayoutEffect(() => {
     for (const img of box.current?.querySelectorAll<HTMLImageElement>('img[src^="#nb-attachment="]') ?? []) {
-      const name = decodeURIComponent(img.getAttribute("src")!.slice("#nb-attachment=".length));
-      const src = cell.attachments[name];
+      let name: string;
+      try {
+        name = decodeURIComponent(img.getAttribute("src")!.slice("#nb-attachment=".length));
+      } catch {
+        continue;
+      }
+      const src = Object.hasOwn(cell.attachments, name) ? cell.attachments[name] : undefined;
       if (src) img.src = src;
     }
   }, [text, cell.attachments]);

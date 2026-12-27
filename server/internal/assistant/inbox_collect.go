@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
 	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -799,7 +800,7 @@ func (s *Service) translateInbox(ctx context.Context) {
 			}
 			t, err := s.inboxtranslate().MailFresh(ctx, assistantwire.InboxMailRef{AccountID: j.account, UID: j.uid, Mailbox: j.mailbox}, j.target, fingerprint)
 			if err != nil {
-				if paused, _ := modelPaused(err); paused {
+				if paused, _ := modelPaused(err); paused || models.IsPurposeDisabled(err) {
 					return
 				}
 				s.logf("inbox: translate %s into %s: %v", j.id, j.target, err)

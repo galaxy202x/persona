@@ -65,7 +65,9 @@ func (a *app) forgetMeta() error {
 	a.metaMu.Lock()
 	a.meta = metaCache{}
 	a.metaGen++
+	gen := a.metaGen
 	a.metaRev++
+	rev := a.metaRev
 	store := a.metaStore
 	a.metaMu.Unlock()
 	if store != nil {
@@ -75,6 +77,14 @@ func (a *app) forgetMeta() error {
 			return errMetadataStore
 		}
 	}
+	a.metaMu.Lock()
+	if a.metaGen == gen {
+		a.metaLoadErr = nil
+		if a.metaRev == rev {
+			a.metaSaved = rev
+		}
+	}
+	a.metaMu.Unlock()
 	return nil
 }
 

@@ -262,3 +262,64 @@ func TestBoundaryDeniedToolsNormalizationProperty(t *testing.T) {
 		}
 	})
 }
+
+func TestBoundaryEquivalentRootsAndShellArgvProperty(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX symlink root equivalence property test")
+	}
+	home := t.TempDir()
+	repo := filepath.Join(home, "repo")
+	allowed := filepath.Join(repo, "allowed")
+	outside := filepath.Join(home, "outside")
+	for _, d := range []string{allowed, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linkAllowed := filepath.Join(home, "allowed-sym")
+	if err := os.Symlink(allowed, linkAllowed); err != nil {
+		t.Fatal(err)
+	}
+	badFile := filepath.Join(home, "regular-file")
+	if err := os.WriteFile(badFile, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	aliases := []string{allowed, linkAllowed, "~/repo/allowed", "allowed"}
+	rapid.Check(t, func(t *rapid.T) {
+		a := rapid.SampledFrom(aliases).Draw(t, "root_a")
+		b := rapid.SampledFrom(aliases).Draw(t, "root_b")
+		fname := rapid.StringMatching(`[a-z][a-z0-9_-]{0,8}\.go`).Draw(t, "fname")
+
+		bc := &proto.BoundaryConstraints{WritableRoots: []string{a, b}}
+		inPath := filepath.Join(allowed, fname)
+		outPath := filepath.Join(outside, fname)
+
+		inRaw, _ := json.Marshal(map[string]any{"Path": inPath})
+		if dec := taskboundary.Evaluate(bc, home, repo, repo, "write_file", "", inRaw, nil, nil); dec.Denied() {
+			t.Fatalf("equivalent roots [%q, %q] falsely denied in-root write %q: %s", a, b, inPath, dec.Reason())
+		}
+		outRaw, _ := json.Marshal(map[string]any{"Path": outPath})
+		if dec := taskboundary.Evaluate(bc, home, repo, repo, "write_file", "", outRaw, nil, nil); !dec.Denied() || dec.Code() != "writable_roots" {
+			t.Fatalf("equivalent roots [%q, %q] failed to deny out-of-root write %q", a, b, outPath)
+		}
+
+		// Shell argv arrays for sh/bash/zsh must enforce the same writable_roots boundary.
+		shellBin := rapid.SampledFrom([]string{"sh", "/bin/sh", "bash", "/bin/bash", "zsh"}).Draw(t, "shell_bin")
+		flag := rapid.SampledFrom([]string{"-c", "-lc"}).Draw(t, "shell_flag")
+		inCmdRaw, _ := json.Marshal(map[string]any{"command": []string{shellBin, flag, "echo ok > " + inPath}})
+		if dec := taskboundary.Evaluate(bc, home, repo, repo, "shell", "", inCmdRaw, nil, nil); dec.Denied() {
+			t.Fatalf("in-root shell argv denied for roots [%q, %q]: %s", a, b, dec.Reason())
+		}
+		outCmdRaw, _ := json.Marshal(map[string]any{"command": []string{shellBin, flag, "echo pwn > " + outPath}})
+		if dec := taskboundary.Evaluate(bc, home, repo, repo, "shell", "", outCmdRaw, nil, nil); !dec.Denied() || dec.Code() != "writable_roots" {
+			t.Fatalf("out-of-root shell argv must be denied for roots [%q, %q]", a, b)
+		}
+
+		// Adding a non-directory invalid root alongside valid aliases must still fail closed.
+		badBC := &proto.BoundaryConstraints{WritableRoots: []string{a, b, badFile}}
+		if dec := taskboundary.Evaluate(badBC, home, repo, repo, "write_file", "", inRaw, nil, nil); !dec.Denied() || dec.Code() != "writable_roots" {
+			t.Fatalf("invalid root alongside valid aliases [%q, %q, %q] must fail closed", a, b, badFile)
+		}
+	})
+}

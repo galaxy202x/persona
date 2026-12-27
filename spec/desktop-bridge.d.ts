@@ -240,6 +240,10 @@ export interface DesktopSwitchHubResult {
 }
 
 export interface DesktopBridge {
+  /** Counts for retained Hubs, keyed by normalized Hub base address. Absent in older version-1 shells. */
+  hubBadges?(): Readonly<Record<string, number>>;
+  /** Retained Hub badge changes. Absent in older version-1 shells. */
+  onHubBadgesChange?(callback: (badges: Readonly<Record<string, number>>) => void): () => void;
   /** Replace the hub window in its own persistent session. Absent in older version-1 shells. */
   switchHub?(url: string): Promise<DesktopSwitchHubResult>;
   dictationSupported?(): boolean;

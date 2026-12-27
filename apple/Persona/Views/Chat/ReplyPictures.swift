@@ -391,7 +391,18 @@ extension View {
     /// may be a tracking pixel that tells its sender when it was read. A run is its final size with a Load button
     /// until then; pictures inside a line of text do not load.
     func asksBeforePictures() -> some View {
-        environment(\.asksBeforePictures, true).markdownInlineImageProvider(MathInlineImages(web: false))
+        modifier(AsksBeforePictures())
+    }
+}
+
+private struct AsksBeforePictures: ViewModifier {
+    @Environment(\.readingTypeSize) private var reading
+    @Environment(\.dynamicTypeSize) private var size
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.asksBeforePictures, true)
+            .mathInlineImages(web: false, typeSize: reading ?? size)
     }
 }
 

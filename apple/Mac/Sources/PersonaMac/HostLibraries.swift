@@ -99,6 +99,17 @@ final class HostLibraries {
                 call.reply(.null)
             }
         }
+        libs.implementAsync("app.editTimeline") { [weak self] args, call in
+            guard let controller = self?.controller, args.count == 4,
+                  let kind = args[0].asString, let id = args[1].asString, let value = args[2].asString else {
+                return call.fail(.string("http"))
+            }
+            let keepInactive = if case .bool(let value) = args[3] { value } else { true }
+            Task { @MainActor in
+                let outcome = await controller.editTimeline(kind: kind, id: id, value: value, keepInactive: keepInactive)
+                call.reply(outcome)
+            }
+        }
         libs.implementAction("app.openRecommendationReview") { [weak self] _, _ in
             self?.controller?.openRecommendationReview()
         }

@@ -12,14 +12,45 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
-// maxEntry: a file inside an epub larger than this is not read (a guard against zip bombs).
-const maxEntry = 32 << 20
+const (
+	// maxEntry: a single file inside an epub larger than this is refused (a guard against zip bombs).
+	maxEntry = 32 << 20
+	// maxEpubEntries: an epub archive with more zip entries than this is refused.
+	maxEpubEntries = 10000
+	// maxTotalUncompressed: total uncompressed bytes read across an epub parse is capped at this.
+	maxTotalUncompressed = 128 << 20
+	// maxSpineItems: an epub spine with more itemref entries than this is refused.
+	maxSpineItems = 4096
+)
+
+var (
+	errEpubLimit     = errors.New("epub exceeds safety limits")
+	errEntryNotFound = errors.New("entry not found in epub")
+)
+
+type epubLimits struct {
+	maxEntries    int
+	maxEntry      int64
+	maxTotal      int64
+	maxSpineItems int
+}
+
+var defaultEpubLimits = epubLimits{
+	maxEntries:    maxEpubEntries,
+	maxEntry:      maxEntry,
+	maxTotal:      maxTotalUncompressed,
+	maxSpineItems: maxSpineItems,
+}
 
 type epubFile struct {
-	zr    *zip.Reader
-	files map[string]*zip.File
+	zr        *zip.Reader
+	files     map[string]*zip.File
+	limits    epubLimits
+	totalRead int64
 }
 
 func (e *epubFile) read(name string) ([]byte, error) {
@@ -30,18 +61,40 @@ func (e *epubFile) read(name string) ([]byte, error) {
 			f, ok = e.files[dec]
 		}
 		if !ok {
-			return nil, fmt.Errorf("no %s in the epub", name)
+			return nil, fmt.Errorf("%w: %s", errEntryNotFound, name)
 		}
 	}
-	if f.UncompressedSize64 > maxEntry {
-		return nil, fmt.Errorf("%s is too large", name)
+	if f.UncompressedSize64 > uint64(e.limits.maxEntry) {
+		return nil, fmt.Errorf("%w: %s is too large (%d bytes, max %d)", errEpubLimit, name, f.UncompressedSize64, e.limits.maxEntry)
 	}
-	rc, err := f.Open()
+	remaining := e.limits.maxTotal - e.totalRead
+	if remaining < 0 {
+		remaining = 0
+	}
+	if f.UncompressedSize64 > uint64(remaining) {
+		return nil, fmt.Errorf("%w: total uncompressed size exceeds %d bytes", errEpubLimit, e.limits.maxTotal)
+	}
+	limit := min(e.limits.maxEntry, remaining)
+	data, err := pluginkit.ReadZipFileBounded(f, limit)
 	if err != nil {
-		return nil, err
+		return nil, mapEpubReadError(name, e.limits.maxEntry, remaining, e.limits.maxTotal, err)
 	}
-	defer rc.Close()
-	return io.ReadAll(io.LimitReader(rc, maxEntry))
+	e.totalRead += int64(len(data))
+	return data, nil
+}
+
+// mapEpubReadError translates the platform bounded-read result into the
+// epub's historical errors: an oversized member keeps the errEpubLimit
+// wording, choosing the single-entry message before the aggregate budget;
+// other open/read/close failures name the entry.
+func mapEpubReadError(name string, entryMax, remaining, totalMax int64, err error) error {
+	if errors.Is(err, pluginkit.ErrDecompressedTooLarge) {
+		if entryMax <= remaining {
+			return fmt.Errorf("%w: %s exceeds %d bytes", errEpubLimit, name, entryMax)
+		}
+		return fmt.Errorf("%w: total uncompressed size exceeds %d bytes", errEpubLimit, totalMax)
+	}
+	return fmt.Errorf("read %s: %w", name, err)
 }
 
 type opfPackage struct {
@@ -71,7 +124,11 @@ type tocEntry struct {
 
 // EpubMeta reads only an epub's title and author (for listing the shelf).
 func EpubMeta(r io.ReaderAt, size int64) (title, author string, err error) {
-	_, opf, _, err := openEpub(r, size)
+	return epubMeta(r, size, defaultEpubLimits)
+}
+
+func epubMeta(r io.ReaderAt, size int64, lim epubLimits) (title, author string, err error) {
+	_, opf, _, err := openEpub(r, size, lim)
 	if err != nil {
 		return "", "", err
 	}
@@ -87,12 +144,19 @@ func first(s []string) string {
 	return ""
 }
 
-func openEpub(r io.ReaderAt, size int64) (*epubFile, *opfPackage, string, error) {
+func openEpub(r io.ReaderAt, size int64, lim epubLimits) (*epubFile, *opfPackage, string, error) {
 	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("not a valid epub (zip): %w", err)
 	}
-	e := &epubFile{zr: zr, files: map[string]*zip.File{}}
+	if len(zr.File) > lim.maxEntries {
+		return nil, nil, "", fmt.Errorf("%w: epub has %d entries (max %d)", errEpubLimit, len(zr.File), lim.maxEntries)
+	}
+	e := &epubFile{
+		zr:     zr,
+		files:  make(map[string]*zip.File, len(zr.File)),
+		limits: lim,
+	}
 	for _, f := range zr.File {
 		e.files[f.Name] = f
 	}
@@ -122,9 +186,16 @@ func openEpub(r io.ReaderAt, size int64) (*epubFile, *opfPackage, string, error)
 
 // ParseEPUB reads an epub: its spine as text, cut into chapters where the table of contents points.
 func ParseEPUB(r io.ReaderAt, size int64) (*Book, error) {
-	e, opf, opfPath, err := openEpub(r, size)
+	return parseEPUB(r, size, defaultEpubLimits)
+}
+
+func parseEPUB(r io.ReaderAt, size int64, lim epubLimits) (*Book, error) {
+	e, opf, opfPath, err := openEpub(r, size, lim)
 	if err != nil {
 		return nil, err
+	}
+	if len(opf.Spine.Items) > lim.maxSpineItems {
+		return nil, fmt.Errorf("%w: epub spine has %d items (max %d)", errEpubLimit, len(opf.Spine.Items), lim.maxSpineItems)
 	}
 	base := path.Dir(opfPath)
 	byID := map[string]int{}
@@ -136,7 +207,11 @@ func ParseEPUB(r io.ReaderAt, size int64) (*Book, error) {
 	var toc []tocEntry
 	for _, it := range opf.Manifest {
 		if strings.Contains(" "+it.Properties+" ", " nav ") {
-			toc = readNav(e, resolve(base, it.Href))
+			var navErr error
+			toc, navErr = readNav(e, resolve(base, it.Href))
+			if navErr != nil && !errors.Is(navErr, errEntryNotFound) {
+				return nil, navErr
+			}
 			break
 		}
 	}
@@ -144,7 +219,11 @@ func ParseEPUB(r io.ReaderAt, size int64) (*Book, error) {
 		ncx := opf.Spine.Toc
 		for _, it := range opf.Manifest {
 			if it.ID == ncx || (ncx == "" && it.MediaType == "application/x-dtbncx+xml") {
-				toc = readNCX(e, resolve(base, it.Href))
+				var ncxErr error
+				toc, ncxErr = readNCX(e, resolve(base, it.Href))
+				if ncxErr != nil && !errors.Is(ncxErr, errEntryNotFound) {
+					return nil, ncxErr
+				}
 				break
 			}
 		}
@@ -170,7 +249,10 @@ func ParseEPUB(r io.ReaderAt, size int64) (*Book, error) {
 		file := resolve(base, it.Href)
 		raw, err := e.read(file)
 		if err != nil {
-			continue
+			if errors.Is(err, errEntryNotFound) {
+				continue
+			}
+			return nil, err
 		}
 		doc := htmlText(raw)
 		fileStart[file] = len(paras)
@@ -321,10 +403,10 @@ func tokens(raw []byte) []xml.Token {
 }
 
 // readNav reads an EPUB 3 nav document's toc.
-func readNav(e *epubFile, file string) []tocEntry {
+func readNav(e *epubFile, file string) ([]tocEntry, error) {
 	raw, err := e.read(file)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	dir := path.Dir(file)
 	var out []tocEntry
@@ -360,20 +442,20 @@ func readNav(e *epubFile, file string) []tocEntry {
 			}
 			if t.Name.Local == "nav" && inTOC {
 				if depth == 0 {
-					return out
+					return out, nil
 				}
 				depth--
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 // readNCX reads an EPUB 2 NCX's navPoints, in document order.
-func readNCX(e *epubFile, file string) []tocEntry {
+func readNCX(e *epubFile, file string) ([]tocEntry, error) {
 	raw, err := e.read(file)
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	dir := path.Dir(file)
 	d := newDecoder(raw)
@@ -409,7 +491,7 @@ func readNCX(e *epubFile, file string) []tocEntry {
 			}
 		}
 	}
-	return out
+	return out, nil
 }
 
 func attr(t xml.StartElement, local string) string {

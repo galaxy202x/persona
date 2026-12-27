@@ -64,9 +64,7 @@ func checkHandoffBlock(t *testing.T, prompt, from, to, model string, resumed boo
 // with nothing done in the terminal; the session's own launcher drops it.
 func TestEngineSwitchIsPendingUntilCancelled(t *testing.T) {
 	n, f, _, _, persisted := switchNode(t, proto.StatusIdle, nil)
-	if err := pick(t, n, map[string]any{"launcher": "cx", "from": "claude", "model": "gpt-6", "effort": "high"}); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, pick(t, n, map[string]any{"launcher": "cx", "from": "claude", "model": "gpt-6", "effort": "high"}))
 	if got := drove(f); len(got) != 0 {
 		t.Fatalf("picking drove the terminal: %q", got)
 	}
@@ -77,9 +75,7 @@ func TestEngineSwitchIsPendingUntilCancelled(t *testing.T) {
 	if puts := persisted(); len(puts) == 0 || puts[len(puts)-1].PendingSwitch == nil || puts[len(puts)-1].PendingSwitch.Agent != "codex" {
 		t.Fatalf("the switch was not kept with the record: %+v", puts)
 	}
-	if err := pick(t, n, map[string]any{"launcher": "claude", "from": "claude"}); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, pick(t, n, map[string]any{"launcher": "claude", "from": "claude"}))
 	if ps := n.pendingSwitch(sidA); ps != nil {
 		t.Fatalf("its own launcher left the switch pending: %+v", ps)
 	}
@@ -195,9 +191,7 @@ func TestEngineSwitchOfACodexSession(t *testing.T) {
 	if code, _ := refusalOf(t, err); code != proto.CodeSwitchUnsupported {
 		t.Fatalf("another Codex launcher: %v", err)
 	}
-	if err := pickFor(t, n, sidB, map[string]any{"launcher": "claude", "from": "codex"}); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, pickFor(t, n, sidB, map[string]any{"launcher": "claude", "from": "codex"}))
 	if ps := n.pendingSwitch(sidB); ps == nil || ps.Agent != "claude" || ps.Launcher != "claude" {
 		t.Fatalf("pending switch = %+v", ps)
 	}
@@ -226,9 +220,7 @@ func TestEngineSwitchToCodexOnTheUsersNextMessage(t *testing.T) {
 	agent["tokens"] = map[string]any{"persona_todo_ref": "todo-1@m1/" + sidA, personaTabToken: sidA}
 	f.reply("session.snapshot", snapshot(nil, nil, []any{agent}, nil))
 	title := rowOf(t, n, sidA).Title
-	if err := pick(t, n, map[string]any{"launcher": "cx", "model": "gpt-6", "effort": "max"}); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, pick(t, n, map[string]any{"launcher": "cx", "model": "gpt-6", "effort": "max"}))
 	f.reset()
 	quitsToShell(f, cwd)
 	files := codexComesUp(t, f, home, "w1:p1", true)
@@ -411,9 +403,7 @@ func TestEngineSwitchWaitsWhileBusy(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusWorking, nil)
 	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
 	f.reset()
-	if err := tell(t, n, "hello", true); err != nil {
-		t.Fatalf("send: %v", err)
-	}
+	mustNoErr(t, tell(t, n, "hello", true))
 	if got := f.trace("pane.send_keys", "pane.send_input"); len(got) != 0 {
 		t.Errorf("quit or restarted the agent: %q", got)
 	}
@@ -516,9 +506,7 @@ func TestCodexStartRunsInItsDirectory(t *testing.T) {
 	want, _ := filepath.EvalSymlinks(dir)
 	file, out := filepath.Join(tmp, "start.json"), filepath.Join(tmp, "out")
 	b, _ := json.Marshal(codexStartFile{Argv: []string{"OUT=" + out, sh, "-c", `printf '%s|%s' "$(pwd -P)" "$PWD" > "$OUT"`}, Dir: dir})
-	if err := os.WriteFile(file, b, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, os.WriteFile(file, b, 0o600))
 	args, _ := json.Marshal([]string{file})
 	cmd := exec.Command(os.Args[0], "-test.run=^TestCodexStartHelper$")
 	cmd.Dir = tmp
@@ -527,9 +515,7 @@ func TestCodexStartRunsInItsDirectory(t *testing.T) {
 		t.Fatalf("%v: %s", err, b)
 	}
 	got, err := os.ReadFile(out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, err)
 	if real, pwd, _ := strings.Cut(string(got), "|"); real != want || pwd != dir {
 		t.Fatalf("ran in %q (PWD %q), want %q (%q)", real, pwd, want, dir)
 	}
@@ -658,6 +644,7 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 	files := codexReadsAndRuns(f)
 	f.setScreen("w1:p1", codexStartError+" agent sandbox: codex-start not wrapped (off)\n")
 	claudeComesUp(t, f, cwd, func(string) bool { return true }) // a rollback would bring the claude back
+	token := bindReadonlyReport(t, n, "w1:p1", sidA)
 	err := tell(t, n, "hello", true)
 	if code, data := refusalOf(t, err); code != "" || data["delivered"] != deliveredUnknown {
 		t.Fatalf("answered %q %v (%v), want delivered unknown", code, data, err)
@@ -677,9 +664,9 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 		t.Error("the switch still waits, or is left under way")
 	}
 	n.mu.Lock()
-	bound, guarded := n.panes["w1:p1"], n.codexStarting["w1:p1"]
+	bound, guarded := n.panes.Session("w1:p1"), n.panes.Starting("w1:p1")
 	n.mu.Unlock()
-	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded {
+	if st, _ := n.state.get(sidA); bound == sidA || st.Pane == "w1:p1" || !guarded || n.readonlyRegistry().Has(token) {
 		t.Fatalf("the pane is still the old session's (bound %q, record %q) or open to a guess (%v)", bound, st.Pane, guarded)
 	}
 	row := proto.Session{SessionID: sidA} // listed as switching while the thread is looked for: it may yet make a session (#33523)
@@ -701,6 +688,57 @@ func TestEngineSwitchStopsWhenTheStartMayHaveTheMessage(t *testing.T) {
 		t.Errorf("the old session still carries the history: %+v", st)
 	}
 	waitWithin(t, 15*time.Second, "the late look to end", func() bool { return n.switches().lateOf(sidA) == nil })
+}
+
+// The user quits the Codex of such a switch and runs another in the same pane. The switch's look for a late thread ends
+// while that start still waits for its input box: the pane stays the start's, and no scan lists its Codex as one the
+// user opened.
+func TestLateLookEndingLeavesTheNextStartItsPane(t *testing.T) {
+	withCodexWaits(t)
+	withShortCodexWaits(t, 30*time.Second, 5*time.Second)
+	n, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
+	withCodexLaunchers(t, map[string][]string{"codex": {"codex"}})
+	n.state.setPendingSwitch(sidA, &proto.PendingSwitch{Launcher: "cx", Agent: "codex", At: time.Now()})
+	quitsToShell(f, cwd)
+	codexReadsAndRuns(f)
+	f.setScreen("w1:p1", codexStartError+" agent sandbox: codex-start not wrapped (off)\n")
+	if err := tell(t, n, "hello", true); err == nil || n.switches().lateOf(sidA) == nil {
+		t.Fatalf("no late thread is looked for: %v", err)
+	}
+	f.setScreen("w1:p1", cxLoading)
+	f.reset()
+	waitCalls(t, f, "pane.read", 1) // the look waits on this screen now, until its time is up
+	f.reply("pane.process_info", foreground([2]string{"zsh", "-zsh"}))
+	typed := make(chan struct{}, 1)
+	f.after(func(c herdrCall) {
+		if c.Method == "pane.send_input" && codexStartFilePath(str(c.Params["text"])) != "" {
+			f.reply("session.snapshot", snapshot(nil, nil, []any{agentOf("codex", "", proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
+			typed <- struct{}{}
+		}
+	})
+	started := make(chan string, 1)
+	go func() {
+		res, err := request(t, n, "panes.agent", map[string]any{"pane": "w1:p1", "launcher": "codex"})
+		if err != nil {
+			t.Errorf("the start failed: %v", err)
+			close(typed)
+		}
+		started <- str(res["session_id"])
+	}()
+	<-typed
+	waitWithin(t, 15*time.Second, "the late look to end", func() bool { return n.switches().lateOf(sidA) == nil })
+	for _, x := range listSessions(t, n) {
+		if x.PaneID == "w1:p1" {
+			t.Errorf("while the start waits for its box, its Codex is listed as %s", x.SessionID)
+		}
+	}
+	f.setScreen("w1:p1", cxReady)
+	id := <-started
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if w := n.panes.Wait("w1:p1"); w == nil || w.ID() != id || n.panes.Starting("w1:p1") {
+		t.Errorf("the start answered %q; the pane has row %v, still being opened %v", id, w, n.panes.Starting("w1:p1"))
+	}
 }
 
 // The same for a claude the switch's first prompt was typed to without herdr saying it went (another error than one of
@@ -835,9 +873,7 @@ func TestEngineSwitchLeavesAnEarlierSessionBeingResumed(t *testing.T) {
 		t.Fatal("no Resume could be registered")
 	}
 	defer done()
-	if err := tellTo(t, n, sidB, "and now?"); err != nil {
-		t.Fatalf("send: %v", err)
-	}
+	mustNoErr(t, tellTo(t, n, sidB, "and now?"))
 	starts := typedStarts(f, "w1:p1")
 	if len(starts) != 1 || !sessionIDArg.MatchString(starts[0]) || strings.Contains(starts[0], "--resume") {
 		t.Fatalf("typed %q", starts)
@@ -880,9 +916,7 @@ func TestCodexStartNotesAreNoFailure(t *testing.T) {
 func TestCodexStartClaimsItsFile(t *testing.T) {
 	dir := t.TempDir()
 	file := filepath.Join(dir, "start.json")
-	if err := os.WriteFile(file, []byte(`{"argv":["codex"],"prompt":"hi"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, os.WriteFile(file, []byte(`{"argv":["codex"],"prompt":"hi"}`), 0o600))
 	b, err := claimCodexStartFile(file)
 	if err != nil || !strings.Contains(string(b), `"hi"`) {
 		t.Fatalf("claimed %q, %v", b, err)
@@ -893,9 +927,7 @@ func TestCodexStartClaimsItsFile(t *testing.T) {
 	if os.Rename(file, file+".withdrawn") == nil {
 		t.Error("the node could still withdraw a claimed file")
 	}
-	if err := os.WriteFile(file, []byte(`{"argv":["codex"],"prompt":"hi"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, os.WriteFile(file, []byte(`{"argv":["codex"],"prompt":"hi"}`), 0o600))
 	if err := os.Rename(file, file+".withdrawn"); err != nil { // the node withdraws it first
 		t.Fatal(err)
 	}
@@ -974,9 +1006,7 @@ func TestEngineSwitchKeepsTheHandoffForTheNextMessage(t *testing.T) {
 		return map[string]any{"agent": map[string]any{"agent": "claude", "agent_status": status, "pane_id": "w1:p1",
 			"tab_id": "w1:t1", "workspace_id": "w1"}}
 	})
-	if err := tellTo(t, n, sidB, "and now?"); err != nil {
-		t.Fatalf("send: %v", err)
-	}
+	mustNoErr(t, tellTo(t, n, sidB, "and now?"))
 	if got := promptsTo(f); len(got) != 0 {
 		t.Fatalf("typed into the dialog: %q", got)
 	}
@@ -1035,9 +1065,7 @@ func TestEngineSwitchHandoffGoesInOnceWithTheHeldFirstMessage(t *testing.T) {
 		return map[string]any{"agent": map[string]any{"agent": "claude", "agent_status": status, "pane_id": "w1:p1",
 			"tab_id": "w1:t1", "workspace_id": "w1"}}
 	})
-	if err := tellTo(t, n, sidB, "and now?"); err != nil {
-		t.Fatalf("send: %v", err)
-	}
+	mustNoErr(t, tellTo(t, n, sidB, "and now?"))
 	if st, _ := n.state.get(sidA); st.PendingHandoff == nil || !st.PendingHandoff.Resumed {
 		t.Fatalf("the handoff is not kept: %+v", st.PendingHandoff)
 	}
@@ -1180,9 +1208,7 @@ func TestCodexStartClaimWaitsForABusyFile(t *testing.T) {
 	}
 	claimRetryable = func(err error) bool { return errors.Is(err, busy) }
 	file := filepath.Join(t.TempDir(), "start.json")
-	if err := os.WriteFile(file, []byte(`{"prompt":"hi"}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	mustNoErr(t, os.WriteFile(file, []byte(`{"prompt":"hi"}`), 0o600))
 	if b, err := claimCodexStartFile(file); err != nil || !strings.Contains(string(b), "hi") || tries != 3 {
 		t.Fatalf("claimed %q, %v after %d tries", b, err, tries)
 	}
@@ -1344,9 +1370,7 @@ func TestEngineSwitchToClaudePreservesBypassAndClampsReadonly(t *testing.T) {
 	t.Run("readonly_codex_never_escalates_to_claude_bypass", func(t *testing.T) {
 		useSignedInClaudeProbe(t)
 		n, f, _, cwd, _ := codexSwitchNode(t)
-		if err := os.WriteFile(filepath.Join(n.dir, "claude-settings.json"), []byte("{}\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		mustNoErr(t, os.WriteFile(filepath.Join(n.dir, "claude-settings.json"), []byte("{}\n"), 0o600))
 		n.state.update(sidB, func(v *sessionState) bool {
 			v.AppMode = proto.ModeBypass
 			v.DispatchReadonly = true

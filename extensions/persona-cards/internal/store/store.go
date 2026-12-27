@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // The files the extension keeps, relative to its data directory.
@@ -55,11 +57,20 @@ func Open(dir string) (*Store, error) {
 func (s *Store) Dir() string { return s.dir }
 
 func (s *Store) path(name string) (string, error) {
-	clean := filepath.Clean(filepath.FromSlash(name))
+	// Backslashes are separators in the shared primitive too, so normalize
+	// before the lexical checks to keep validation and the opened path equal.
+	normalized := strings.ReplaceAll(name, `\`, "/")
+	clean := filepath.Clean(normalized)
+	// The store keeps files strictly below its directory; JoinUnder allows the
+	// root itself, so keep the explicit root-equality and prefix rejection.
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, "..") {
 		return "", fmt.Errorf("bad file name %q", name)
 	}
-	return filepath.Join(s.dir, clean), nil
+	full, err := pluginkit.JoinUnder(s.dir, clean)
+	if err != nil {
+		return "", fmt.Errorf("bad file name %q", name)
+	}
+	return full, nil
 }
 
 // Load reads name into v. A missing file leaves v as it is and is no error.
@@ -115,7 +126,11 @@ func (s *Store) Save(name string, v any) error {
 		os.Remove(tmp.Name())
 		return err
 	}
-	return os.Rename(tmp.Name(), p)
+	if err := os.Rename(tmp.Name(), p); err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	return nil
 }
 
 // Remove deletes name; a missing file is no error.

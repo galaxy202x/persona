@@ -2,8 +2,6 @@ package supervisequeue
 
 import (
 	"crypto/sha256"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -143,6 +141,9 @@ func (r *ReportRate) Allow(machine, session string, now time.Time, limit int, wi
 // AllowRetry records a report at now if the session has made fewer than limit reports in the window.
 // When rejected, retryAfter is the remaining duration until the oldest active timestamp expires.
 func (r *ReportRate) AllowRetry(machine, session string, now time.Time, limit int, window time.Duration) (bool, time.Duration) {
+	if limit <= 0 {
+		return false, max(window, time.Second)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.seen == nil {
@@ -157,9 +158,6 @@ func (r *ReportRate) AllowRetry(machine, session string, now time.Time, limit in
 	}
 	if len(kept) >= limit {
 		r.seen[key] = kept
-		if len(kept) == 0 {
-			return false, window
-		}
 		oldest := kept[0]
 		for _, at := range kept[1:] {
 			if at.Before(oldest) {
@@ -167,12 +165,17 @@ func (r *ReportRate) AllowRetry(machine, session string, now time.Time, limit in
 			}
 		}
 		retry := window - now.Sub(oldest)
+		if window > 0 && retry > window {
+			retry = window
+		}
 		if retry < time.Second {
 			retry = time.Second
 		}
 		return false, retry
 	}
-	r.seen[key] = append(kept, now)
+	kept = append(kept, now)
+	slices.SortFunc(kept, time.Time.Compare)
+	r.seen[key] = kept
 	for other, list := range r.seen {
 		if other != key && (len(list) == 0 || now.Sub(list[len(list)-1]) >= window) {
 			delete(r.seen, other)
@@ -230,69 +233,7 @@ func (e ReportRateLimitError) RetryAfterSeconds() int {
 	return e.retryAfter
 }
 
-const reportWaitExample = `{"kind":"blocked","phase":"waiting","text":"Need approval","wait_state":{"waiting_on":"user","wait_target":{"ref":"current chat","kind":"chat"},"reason":"Awaiting approval"}}`
-
-const reportMinimalExample = `{"kind":"progress","text":"...","evidence":["..."]}`
-
-// FormatReportArgsError translates raw JSON unmarshal errors for report_to_supervisor into actionable schema hints.
+// FormatReportArgsError keeps the hub entry point for contract-level argument guidance.
 func FormatReportArgsError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var timeErr *time.ParseError
-	if errors.As(err, &timeErr) {
-		return fmt.Errorf(`arguments: invalid JSON timestamp (%v); use RFC 3339 format such as "2026-01-01T00:00:00Z" or omit the field; example: %s`, err, reportWaitExample)
-	}
-	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) {
-		field := strings.TrimSpace(typeErr.Field)
-		got := cmpOr(strings.TrimSpace(typeErr.Value), "invalid JSON value")
-		switch field {
-		case "evidence":
-			return fmt.Errorf(`arguments: field "evidence" expects a JSON array of strings, e.g. ["tests passed","https://example.com/pr/1"] (got %s); example: %s`, got, reportMinimalExample)
-		case "wait_state.wait_target", "wait_target":
-			return fmt.Errorf(`arguments: field "wait_state.wait_target" expects a JSON object {"ref":"...","kind":"chat"} (got %s); example: %s`, got, reportWaitExample)
-		case "wait_state":
-			return fmt.Errorf(`arguments: field "wait_state" expects a JSON object (got %s); schema: "waiting_on":"user|external|dependency|date" (choose one), "wait_target":{"ref":"..."}, "reason":"..."; example: %s`, got, reportWaitExample)
-		case "wait_state.waiting_on", "wait_state.wait_target.kind", "wait_state.wait_target.ref", "wait_state.wait_target.summary", "wait_state.reason", "wait_state.until":
-			return fmt.Errorf(`arguments: field %q expects a string (got %s); example: %s`, field, got, reportWaitExample)
-		case "criteria":
-			return fmt.Errorf(`arguments: field "criteria" expects a JSON array of objects [{"number":1,"state":"met","evidence":"..."}] (got %s)`, got)
-		case "criteria.number":
-			return fmt.Errorf(`arguments: field "criteria.number" expects a 1-based integer (got %s); example: [{"number":1,"state":"met","evidence":"..."}]`, got)
-		case "criteria.state", "criteria.evidence":
-			return fmt.Errorf(`arguments: field %q expects a string (got %s); example: [{"number":1,"state":"met","evidence":"..."}]`, field, got)
-		case "criteria.artifacts":
-			return fmt.Errorf(`arguments: field "criteria.artifacts" expects a JSON array of objects [{"kind":"file","path":"/path/to/file"}] (got %s)`, got)
-		case "findings":
-			return fmt.Errorf(`arguments: field "findings" expects a JSON array of objects [{"id":"...","summary":"...","next":"...","source":"..."}] (got %s)`, got)
-		case "watch", "watch.condition":
-			return fmt.Errorf(`arguments: field %q expects a JSON object (got %s); watch requires {"condition":{"machine":"...","command":"...","trigger":"exit_code|changed|match|match_any|match_regex"},"until":"...","target":"...","wake":"..."}`, field, got)
-		case "handoff_receipt":
-			return fmt.Errorf(`arguments: field "handoff_receipt" expects a JSON object {"todo_id":"...","id":"...","check":"..."} (got %s)`, got)
-		case "kind":
-			return fmt.Errorf(`arguments: field "kind" expects a string: progress, question, blocked or done (got %s); example: %s`, got, reportMinimalExample)
-		case "phase":
-			return fmt.Errorf(`arguments: field "phase" expects a string: preparing, working, waiting, reviewing or done (got %s)`, got)
-		case "step", "steps":
-			return fmt.Errorf(`arguments: field %q expects an integer (got %s)`, field, got)
-		case "urgent":
-			return fmt.Errorf(`arguments: field "urgent" expects a boolean (got %s)`, got)
-		case "text", "delivery_pr", "quiet_until", "head", "artifact_ref", "verdict":
-			return fmt.Errorf(`arguments: field %q expects a string (got %s); example: %s`, field, got, reportMinimalExample)
-		default:
-			if field != "" {
-				return fmt.Errorf(`arguments: field %q has invalid JSON type (got %s); example: %s`, field, got, reportMinimalExample)
-			}
-			return fmt.Errorf(`arguments: expected a JSON object (got %s); example: %s`, got, reportMinimalExample)
-		}
-	}
-	return fmt.Errorf(`arguments: invalid JSON (%v); pass a valid JSON object (or stdin "-" / --json-file), e.g. %s`, err, reportMinimalExample)
-}
-
-func cmpOr(a, b string) string {
-	if a != "" {
-		return a
-	}
-	return b
+	return assistantwire.FormatWorkerReportArgsError(err)
 }

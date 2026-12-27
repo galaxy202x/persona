@@ -69,7 +69,7 @@ export struct ComputerScreenPipOverlay {
       return;
     }
     const screen = this.pip.dockedScreen();
-    if (!screen || !screen.validateOwner()) {
+    if (!screen || !screen.validateOwner() || screen.endIfModuleOff()) {
       this.pip.close();
       return;
     }

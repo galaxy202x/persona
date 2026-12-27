@@ -49,6 +49,16 @@ func writeErrorBody(w http.ResponseWriter, status int, body map[string]any) {
 	apierr.WriteBody(w, status, body)
 }
 
+// writeWireError writes a generated wire error type with the same status, content type and request-log note as
+// writeErrorBody. The log note carries only error and code, never optional payload fields: an authorize_url holds a
+// one-time OAuth state and must not reach the request log.
+func writeWireError(w http.ResponseWriter, status int, code, message string, body any) {
+	apierr.NoteError(w, status, map[string]any{"error": message, "code": code})
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(body)
+}
+
 func writeCode(w http.ResponseWriter, status int, code, msg string, extra map[string]any) {
 	body := map[string]any{"error": msg, "code": code}
 	for k, v := range extra {

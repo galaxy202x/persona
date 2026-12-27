@@ -11,11 +11,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/github/internal/proto"
+	"github.com/nwverse/persona-extensions/extensions/github/internal/readtools"
 )
 
 // The assistant's read tools (prompts/mcp/github): they only read, so they run without asking.
 
-var readTools = []string{"github_search", "github_read", "github_diff", "github_checks"}
+var readTools = readtools.ReadNames()
 
 func (c *Connector) Tools() []proto.Tool {
 	out := make([]proto.Tool, 0, len(readTools)+1)
@@ -49,6 +50,9 @@ func validRepo(r string) bool {
 }
 
 func (c *Connector) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	if name == readtools.ReviewChangesTool {
+		return c.compareMyReview(ctx, args, false)
+	}
 	var a struct {
 		Query    string `json:"query"`
 		Kind     string `json:"kind"`

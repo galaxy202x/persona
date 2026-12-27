@@ -57,6 +57,21 @@ func SupportsEnforcedReadonly(runtimeID, helloAgent, launcherAgent, daemon strin
 	return true
 }
 
+// SupportsNegotiatedEnforcedReadonly adds handshake truthfulness on top of SupportsEnforcedReadonly: once a
+// connection completed runtime.hello, it may claim or accept enforced read-only only when that handshake actually
+// negotiated the enforce_readonly feature (and delivered an OS sandbox for Antigravity).
+func SupportsNegotiatedEnforcedReadonly(runtimeID, helloAgent, launcherAgent, daemon string, remoteAgent, capEnforceReadonly, isEngine, agySandboxSupported, checkNegotiated, enforceReadonlySent, agySandboxSent bool) bool {
+	if checkNegotiated {
+		if !enforceReadonlySent {
+			return false
+		}
+		if cmp.Or(launcherAgent, helloAgent, runtimeID) == agyAgentID && !agySandboxSent {
+			return false
+		}
+	}
+	return SupportsEnforcedReadonly(runtimeID, helloAgent, launcherAgent, daemon, remoteAgent, capEnforceReadonly, isEngine, agySandboxSupported)
+}
+
 func compatibleLauncherAgent(connAgent, launcherAgent string) bool {
 	if connAgent == agyAgentID {
 		return launcherAgent == agyAgentID

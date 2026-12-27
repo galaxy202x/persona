@@ -97,6 +97,7 @@ enum class SecondaryAction(
     AgentDelete(SecondaryPlacementRegion.AgentRow, "row-delete", More),
     AgentArchive(SecondaryPlacementRegion.AgentRow, "row-archive", More),
     WorktreeNewChild(SecondaryPlacementRegion.AgentWorktree, "worktree-new-child", More),
+    WorktreeProjectGroups(SecondaryPlacementRegion.AgentWorktree, "worktree-project-groups", Hidden),
     WorktreeRename(SecondaryPlacementRegion.AgentWorktree, "worktree-rename", More),
     WorktreeCopyName(SecondaryPlacementRegion.AgentWorktree, "worktree-copy-name", More),
     WorktreeCopyPath(SecondaryPlacementRegion.AgentWorktree, "worktree-copy-path", More),

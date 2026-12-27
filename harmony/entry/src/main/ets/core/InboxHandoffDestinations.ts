@@ -39,13 +39,16 @@ export interface InboxHandoffDestination {
   readonly hit_snippet: string;
 }
 
-export interface InboxHandoffOffers {
+export interface InboxHandoffOffersView {
   readonly targets: readonly InboxHandoffAddress[];
   readonly more: number;
   readonly conversations: readonly InboxHandoffDestination[];
   readonly more_conversations: number;
   readonly unavailable: readonly InboxHandoffDestination[];
 }
+
+/** Compatibility name for the offers consumed by the Harmony workspace. */
+export type { InboxHandoffOffersView as InboxHandoffOffers };
 
 export interface InboxHandoffTarget {
   readonly kind: InboxHandoffTargetKind;
@@ -258,7 +261,7 @@ function parseOfferedConversation(rec: Record<string, Object>, unavailable: bool
   };
 }
 
-export function parseInboxHandoffOffers(raw: Record<string, Object> | undefined | null): InboxHandoffOffers {
+export function parseInboxHandoffOffers(raw: Record<string, Object> | undefined | null): InboxHandoffOffersView {
   const root = asRec(raw);
   const itemObj = asRec(root ? root['item'] : undefined) || root;
   const handoffObj = asRec(itemObj ? itemObj['handoff'] : undefined);
@@ -294,7 +297,7 @@ export function parseInboxHandoffOffers(raw: Record<string, Object> | undefined 
 }
 
 export function handoffOffersPermitAgent(
-  offers: InboxHandoffOffers,
+  offers: InboxHandoffOffersView,
   machineId: string,
   sessionId: string
 ): boolean {
@@ -330,7 +333,7 @@ export function evaluateAgentHandoffDestination(
   machine: InboxHandoffMachineInput | undefined,
   owner: string,
   defaultManagerId: string,
-  offers: InboxHandoffOffers
+  offers: InboxHandoffOffersView
 ): InboxHandoffDestination | null {
   if (!machine || machine.pending === true) return null;
   const mid = session.machine_id.trim();

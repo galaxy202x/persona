@@ -24,6 +24,7 @@ const dormantID = "speech-example"
 type dormantMarket struct {
 	spec, id string
 	key      string
+	trusted  []string // the keys the owner trusts for a private market
 	sign     func([]byte) []byte
 }
 
@@ -83,7 +84,7 @@ func (mk *dormantMarket) preview(t *testing.T, r *Registry, upgrade string, chan
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.PreviewMarket(t.Context(), &Market{Spec: spec, Client: srv.Client(), TrustedKey: mk.key}, mk.id, &verified.Index.Extensions[0], upgrade)
+	return r.PreviewMarket(t.Context(), &Market{Spec: spec, Client: srv.Client(), TrustedKey: mk.key, TrustedKeys: mk.trusted}, mk.id, &verified.Index.Extensions[0], upgrade)
 }
 
 // dormantBuiltin is the built-in of dormantID (version 9.0.0, no grants of its own), as a module build registers it.

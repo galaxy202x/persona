@@ -41,6 +41,10 @@
       "value": "翻译模型繁忙，正在重试…"
     },
     {
+      "name": "reply_translate_switched_off",
+      "value": "翻译已关闭。可以在网页版的 设置 › 通用 › 翻译 里重新打开。"
+    },
+    {
       "name": "reply_translate_quota",
       "value": "翻译额度已用完"
     },

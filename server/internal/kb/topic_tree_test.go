@@ -88,6 +88,38 @@ func TestTopicParentsDropBrokenParents(t *testing.T) {
 	}
 }
 
+func TestTopicParentsCyclePreservesDescendantsAndOrderIndependence(t *testing.T) {
+	want := map[string]string{"b": "a", "leaf": "a"}
+	orders := [][]*Topic{
+		{{Slug: "leaf", Parent: "a"}, {Slug: "a", Parent: "b"}, {Slug: "b", Parent: "a"}},
+		{{Slug: "b", Parent: "a"}, {Slug: "a", Parent: "b"}, {Slug: "leaf", Parent: "a"}},
+		{{Slug: "a", Parent: "b"}, {Slug: "b", Parent: "a"}, {Slug: "leaf", Parent: "a"}},
+	}
+	for i, all := range orders {
+		got := TopicParents(all)
+		if len(got) != len(want) || got["b"] != want["b"] || got["leaf"] != want["leaf"] {
+			t.Errorf("order %d: got %v, want %v", i, got, want)
+		}
+	}
+
+	got3 := TopicParents([]*Topic{
+		{Slug: "child", Parent: "sub"},
+		{Slug: "sub", Parent: "y"},
+		{Slug: "z", Parent: "x"},
+		{Slug: "y", Parent: "z"},
+		{Slug: "x", Parent: "y"},
+	})
+	want3 := map[string]string{"child": "sub", "sub": "y", "y": "z", "z": "x"}
+	if len(got3) != len(want3) {
+		t.Fatalf("3-cycle with descendant chain: got %v, want %v", got3, want3)
+	}
+	for k, v := range want3 {
+		if got3[k] != v {
+			t.Errorf("3-cycle[%q] = %q, want %q (all=%v)", k, got3[k], v, got3)
+		}
+	}
+}
+
 // A parent on meta.json survives curation's own writes: writing the topic's points keeps it.
 func TestTopicParentKeptByPointWrites(t *testing.T) {
 	e := topicTreeFixture(t)

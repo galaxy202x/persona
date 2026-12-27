@@ -158,16 +158,23 @@ func (row storedLayout) effectiveComposer(buckets []assistantwire.UIPlacementBuc
 	}
 }
 
-func (row storedLayout) arrangeComposer(bucket assistantwire.UIPlacementBucket) bool {
-	_, formFactor, _ := strings.Cut(bucket.Scope.String(), ":")
+func (row storedLayout) hasComposerStatusPositions(scope assistantwire.UIPlacementScope) bool {
+	_, formFactor, _ := strings.Cut(scope.String(), ":")
 	for _, sheet := range [][]settingshape.Preserving[storedBucket]{row.Baseline, row.Overrides} {
 		for _, item := range sheet {
 			layer := item.Value()
 			if layer.RegionID == composerActions && len(layer.StatusPositions) != 0 &&
-				(layer.Scope == "global" || layer.Scope == bucket.Scope || layer.Scope.String() == formFactor) {
-				return false
+				(layer.Scope == "global" || layer.Scope == scope || layer.Scope.String() == formFactor) {
+				return true
 			}
 		}
+	}
+	return false
+}
+
+func (row storedLayout) arrangeComposer(bucket assistantwire.UIPlacementBucket) bool {
+	if row.hasComposerStatusPositions(bucket.Scope) {
+		return false
 	}
 	status := row.statusIDs()
 	compare := func(left, right assistantwire.UIPlacementEntry) int {

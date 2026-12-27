@@ -15,6 +15,11 @@
               "updated_at": "2026-01-12T08:00:00Z",
               "origin": "conv-main",
               "supervisor": "dir-growth",
+              "story_progress": {
+                "at": "2026-01-12T07:50:00Z",
+                "criterion": "Draft prepared",
+                "verification": "reported"
+              },
               "wait": {
                 "kind": "dependency",
                 "reason": "Waiting for the draft"
@@ -269,6 +274,16 @@
           "session_id": "session-7",
           "agent": "Fix the export button",
           "kinds": ["loop"]
+        }
+      }
+    },
+    {
+      "name": "an outstanding outside decision blocks completion",
+      "schema": "todo-view",
+      "expected": {
+        "definition": "TodoCloseGuard",
+        "value": {
+          "code": "outside_decision_pending"
         }
       }
     },

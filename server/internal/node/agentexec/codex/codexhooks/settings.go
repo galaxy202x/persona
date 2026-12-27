@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
+
+var utf8BOM = []byte{0xef, 0xbb, 0xbf}
 
 // SameGroups says whether two lists of groups are the same JSON, whatever their whitespace.
 func SameGroups(a, b []json.RawMessage) bool {
@@ -39,9 +42,10 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 	case err != nil:
 		return false, err
 	}
+	trimmed := bytes.TrimPrefix(orig, utf8BOM)
 	var top JSONObject
-	if len(bytes.TrimSpace(orig)) > 0 {
-		if err := json.Unmarshal(orig, &top); err != nil {
+	if len(bytes.TrimSpace(trimmed)) > 0 {
+		if err := json.Unmarshal(trimmed, &top); err != nil {
 			return false, fmt.Errorf("not a JSON object, left alone: %w", err)
 		}
 	}
@@ -54,17 +58,21 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 		return false, err
 	}
 	var out bytes.Buffer
-	if err := json.Indent(&out, body, "", IndentOf(orig)); err != nil {
+	if err := json.Indent(&out, body, "", IndentOf(trimmed)); err != nil {
 		return false, err
 	}
-	if len(orig) == 0 || bytes.HasSuffix(orig, []byte("\n")) {
+	if len(trimmed) == 0 || bytes.HasSuffix(trimmed, []byte("\n")) {
 		out.WriteByte('\n')
+	}
+	final := out.Bytes()
+	if bytes.Contains(trimmed, []byte("\r\n")) {
+		final = bytes.ReplaceAll(final, []byte("\n"), []byte("\r\n"))
 	}
 	// An edit callback can report a change after normalising a value without changing
 	// the document that will actually be written. Avoid a backup and atomic rename in
 	// that case too: readers watch the file's identity and replacement is a change even
 	// when its bytes are identical.
-	if bytes.Equal(out.Bytes(), orig) {
+	if bytes.Equal(final, orig) {
 		return false, nil
 	}
 	mode := os.FileMode(0o600)
@@ -82,7 +90,7 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 		return false, err
 	}
 	defer os.Remove(tmp.Name())
-	if _, err := tmp.Write(out.Bytes()); err != nil {
+	if _, err := tmp.Write(final); err != nil {
 		tmp.Close()
 		return false, err
 	}
@@ -98,7 +106,9 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 
 // IndentOf is the file's own indent unit (its first indented line), two spaces when it has none.
 func IndentOf(b []byte) string {
+	b = bytes.TrimPrefix(b, utf8BOM)
 	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSuffix(line, "\r")
 		trimmed := strings.TrimLeft(line, " \t")
 		if trimmed != "" && len(trimmed) < len(line) {
 			return line[:len(line)-len(trimmed)]
@@ -137,16 +147,34 @@ func (o *JSONObject) UnmarshalJSON(b []byte) error {
 		return errors.New("not an object")
 	}
 	*o = (*o)[:0]
+	index := map[string]int{}
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
 			return err
 		}
+		key, ok := kt.(string)
+		if !ok {
+			return errors.New("object key is not a string")
+		}
 		var v json.RawMessage
 		if err := dec.Decode(&v); err != nil {
 			return err
 		}
-		*o = append(*o, Member{Key: kt.(string), Val: v})
+		if idx, dup := index[key]; dup {
+			(*o)[idx].Val = v
+		} else {
+			index[key] = len(*o)
+			*o = append(*o, Member{Key: key, Val: v})
+		}
+	}
+	if t, err := dec.Token(); err != nil {
+		return err
+	} else if d, ok := t.(json.Delim); !ok || d != '}' {
+		return errors.New("unclosed object")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("trailing data after object")
 	}
 	return nil
 }
@@ -164,28 +192,36 @@ func (o JSONObject) MarshalJSON() ([]byte, error) {
 		}
 		b.Write(k)
 		b.WriteByte(':')
-		b.Write(m.Val)
+		if len(bytes.TrimSpace(m.Val)) == 0 {
+			b.WriteString("null")
+		} else {
+			b.Write(m.Val)
+		}
 	}
 	b.WriteByte('}')
 	return b.Bytes(), nil
 }
 
-// Get returns the raw value of key.
+// Get returns the raw value of key (last-wins if a caller built duplicate members).
 func (o JSONObject) Get(key string) (json.RawMessage, bool) {
-	for _, m := range o {
-		if m.Key == key {
-			return m.Val, true
+	for i := len(o) - 1; i >= 0; i-- {
+		if o[i].Key == key {
+			return o[i].Val, true
 		}
 	}
 	return nil, false
 }
 
-// Set replaces the member in place, or appends it.
+// Set replaces the member in place (collapsing any duplicate keys), or appends it.
 func (o *JSONObject) Set(key string, val any) {
 	var raw json.RawMessage
 	switch v := val.(type) {
 	case json.RawMessage:
-		raw = v
+		if len(bytes.TrimSpace(v)) == 0 {
+			raw = json.RawMessage("null")
+		} else {
+			raw = v
+		}
 	default:
 		b, err := MarshalPlain(val)
 		if err != nil {
@@ -193,13 +229,22 @@ func (o *JSONObject) Set(key string, val any) {
 		}
 		raw = b
 	}
-	for i := range *o {
-		if (*o)[i].Key == key {
-			(*o)[i].Val = raw
-			return
+	first := -1
+	out := (*o)[:0]
+	for _, m := range *o {
+		if m.Key == key {
+			if first < 0 {
+				first = len(out)
+				out = append(out, Member{Key: key, Val: raw})
+			}
+			continue
 		}
+		out = append(out, m)
 	}
-	*o = append(*o, Member{Key: key, Val: raw})
+	if first < 0 {
+		out = append(out, Member{Key: key, Val: raw})
+	}
+	*o = out
 }
 
 // Remove drops the member with key.

@@ -331,7 +331,7 @@ func TestGoneOrArchivedSideConversationMovesTaskToMainOnceWithNotice(t *testing.
 			now := time.Now()
 			switch mode {
 			case "archived":
-				if _, err := s.setArchived(ctx, "server", "side1", true, titleByUser); err != nil {
+				if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
 					t.Fatal(err)
 				}
 			case "gone":

@@ -473,6 +473,7 @@ class ServerShardCommandTests(unittest.TestCase):
         with mock.patch.object(sys, "argv", ["server-shards.py", "other", "--database-file", db, "--race", "--max-procs", "2"]), \
                 mock.patch.object(server, "capture_grouped", side_effect=fake_capture), \
                 mock.patch.object(server.go_partitions, "usable_cpus", return_value=64), \
+                mock.patch.object(server.go_partitions, "partitions_max", return_value=None), \
                 mock.patch.object(server, "run_grouped", side_effect=fake_warm), \
                 mock.patch.object(server.subprocess, "Popen", side_effect=FakeProcess), \
                 mock.patch.object(sys, "stdout", io.StringIO()):

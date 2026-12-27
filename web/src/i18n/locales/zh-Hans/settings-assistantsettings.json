@@ -77,6 +77,8 @@
   "approval_inline_preview_max_chars": "首屏正文最大字符数",
   "approval_inline_preview_max_chars_hint": "内联预览正文展示的最大字符数（200–16000，默认 8000）；超出部分会标记为已截断。",
   "approval_inline_preview_max_chars_invalid": "请输入 200 到 16000 之间的整数。",
+  "rule_suggestions": "在卡片上建议规则",
+  "rule_suggestions_hint": "连续三次给出同样的回答后，卡片会提供「总是」，之后不再询问。关闭后卡片不再给出这类建议；已有的授权和规则照常生效。",
   "start_title": "任务启动",
   "start_requested": "直接启动我在对话中交代的任务",
   "trust_title": "已记住的自动开始规则",

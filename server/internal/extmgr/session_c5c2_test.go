@@ -81,13 +81,18 @@ func (b *sessionBridge) c5c2Raw(t *testing.T, token, path, body string) (int, br
 
 func (b *sessionBridge) c5c2Call(t *testing.T, token, path, body string) (int, []byte, bridgeErrorWire) {
 	t.Helper()
+	return b.c5c2Do(t, http.MethodPost, token, path, body)
+}
+
+func (b *sessionBridge) c5c2Do(t *testing.T, method, token, path, body string) (int, []byte, bridgeErrorWire) {
+	t.Helper()
 	dial := (&net.Dialer{}).DialContext
 	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return dial(ctx, "unix", b.path)
 	}}
 	defer tr.CloseIdleConnections()
 	client := &http.Client{Transport: tr}
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+	req, err := http.NewRequestWithContext(context.Background(), method,
 		"http://persona-session-bridge"+path, bytes.NewBufferString(body))
 	if err != nil {
 		t.Fatal(err)
@@ -127,6 +132,7 @@ const (
 	c5c2ValidSend     = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"},"mode":"followup","client_message_id":"followup-1","text":"hello"}`
 	c5c2ValidResolve  = `{"domain_ref":{"recording_id":"rec-1"}}`
 	c5c2ValidRoomTurn = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"},"client_message_id":"ask-1"}`
+	c5c2ValidRoom     = `{"domain_ref":{"recording_id":"rec-1"},"target":{"machine_id":"m1","session_id":"s1"}}`
 	c5c2ValidTodo     = `{"source_ref":"rec-1","revision":2,"item_key":"a1","title":"Fix it","due_date":"2026-12-23"}`
 	c5c2ValidPolicy   = `{"recording_id":"rec-1"}`
 	c5c2ValidDeliver  = `{"kind":"minutes","occurrence_key":"rec-1:2","destinations":["phone"],"domain_ref":{"recording_id":"rec-1"},"title":"Ready","body":"Minutes are ready"}`
@@ -144,6 +150,9 @@ var c5c2Routes = []struct {
 	{"/session/source-todo/ensure", c5c2ValidTodo},
 	{"/session/policy-snapshot", c5c2ValidPolicy},
 	{"/session/deliver", c5c2ValidDeliver},
+	{roomEnsurePath, c5c2ValidPolicy},
+	{roomStatusPath, c5c2ValidRoom},
+	{roomCompactPath, c5c2ValidRoom},
 }
 
 func TestSessionC5c2AuthRejectsMissingWrongOtherAndOldGeneration(t *testing.T) {
@@ -196,13 +205,9 @@ func TestSessionC5c2ClosedVocabularyAndUnknownFields(t *testing.T) {
 		{"model candidates", "/session/assigned-model", `{"slot":"minutes","input":{"messages":[{"role":"user","content":"x"}],"models":["own-model"]}}`, "model_override_refused"},
 		{"model messages", "/session/assigned-model", `{"slot":"minutes","input":{"messages":[]}}`, "invalid_request"},
 		{"model unknown field", "/session/assigned-model", `{"slot":"minutes","purpose":"meeting.room","input":{"messages":[]}}`, "invalid_request"},
-		{"start mode", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"shell","client_message_id":"c","text":"x"}`, "invalid_mode"},
-		{"start agent needs ref", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"agent","client_message_id":"c","text":"x"}`, "invalid_mode"},
-		{"start room rejects ref", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"room","owner_action_ref":"opaque","client_message_id":"c","text":"x"}`, "invalid_mode"},
-		{"start no client id", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"main","text":"x"}`, "invalid_request"},
-		{"start no content", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"main","client_message_id":"c"}`, "invalid_request"},
+		{"start malformed", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"room","client_message_id":"c","text":"x"}`, "invalid_mode"},
+		{"send malformed", "/session/bound/send", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m"},"mode":"followup","client_message_id":"c","text":"x"}`, "invalid_request"},
 		{"start arbitrary cwd", "/session/bound/start", `{"domain_ref":{"recording_id":"r"},"mode":"main","client_message_id":"c","text":"x","cwd":"/tmp"}`, "invalid_request"},
-		{"send target", "/session/bound/send", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m"},"mode":"followup","client_message_id":"c","text":"x"}`, "invalid_request"},
 		{"send tools", "/session/bound/send", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m","session_id":"s"},"mode":"followup","client_message_id":"c","text":"x","tools":["shell"]}`, "invalid_request"},
 		{"resolve expected", "/session/bound/resolve", `{"domain_ref":{"recording_id":"r"},"expected":{"session_id":"s"}}`, "invalid_request"},
 		{"room turn message", "/session/room/turn/result", `{"domain_ref":{"recording_id":"r"},"target":{"machine_id":"m","session_id":"s"}}`, "invalid_request"},
@@ -312,6 +317,7 @@ func TestSessionC5c2RoomTurnErrorClassifications(t *testing.T) {
 		{meetingbook.ErrRoomTurnEvidence, http.StatusConflict, "turn_evidence_invalid"},
 		{meetingbook.ErrRoomTurnUnavailable, http.StatusServiceUnavailable, "room_turn_unavailable"},
 		{meetingbook.ErrBoundTargetForbidden, http.StatusForbidden, "forbidden"},
+		{meetingbook.ErrRoomClosed, http.StatusConflict, "room_closed"},
 	} {
 		fake.roomTurnErr = tc.err
 		status, wire := h.bridge.c5c2Raw(t, h.token, "/session/room/turn/result", c5c2ValidRoomTurn)
@@ -323,6 +329,8 @@ func TestSessionC5c2RoomTurnErrorClassifications(t *testing.T) {
 
 func TestSessionC5c2UnsupportedIsStable503(t *testing.T) {
 	h, _ := newC5c2Harness(t, nil, true)
+	h.bridge.setC5c2ProcessGeneration(func() uint64 { return 7 })
+	h.bridge.bindRunGeneration(recordingExtensionID, 7)
 	for _, route := range c5c2Routes {
 		status, wire := h.bridge.c5c2Raw(t, h.token, route.path, route.body)
 		if status != http.StatusServiceUnavailable || wire.Error != "unsupported" {
@@ -333,24 +341,8 @@ func TestSessionC5c2UnsupportedIsStable503(t *testing.T) {
 
 func TestSessionC5c2WrongMethodAndMalformedJSON(t *testing.T) {
 	h, _ := newC5c2Harness(t, &c5c2FakeBackend{}, true)
-	dial := (&net.Dialer{}).DialContext
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return dial(ctx, "unix", h.path)
-	}}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr}
-	get, err := http.NewRequest(http.MethodGet, "http://persona-session-bridge/session/policy-snapshot", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	get.Header.Set("Authorization", "Bearer "+h.token)
-	res, err := client.Do(get)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusMethodNotAllowed {
-		t.Fatalf("GET status = %d, want 405", res.StatusCode)
+	if status, _, _ := h.bridge.c5c2Do(t, http.MethodGet, h.token, "/session/policy-snapshot", ""); status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET status = %d, want 405", status)
 	}
 
 	status, _ := h.bridge.c5c2Raw(t, h.token, "/session/deliver", `{"kind":`)

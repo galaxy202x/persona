@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchmatch"
 	"github.com/nwverse/persona/server/internal/assistant/duphints"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -133,7 +134,7 @@ func (s *Service) findPlanParents(ctx context.Context, machine, self string, tas
 	if len(checkIDs) == 0 {
 		return nil
 	}
-	visible, err := s.todoVerdictsReadFor(ctx, slices.Sorted(maps.Keys(checkIDs)), nil, nil, func(policy TrackPolicy) bool { return policy.DenyMainRead })
+	visible, err := s.todoVerdictsReadFor(ctx, slices.Sorted(maps.Keys(checkIDs)), nil, nil, func(policy sceneuse.TrackPolicy) bool { return policy.DeniesMainRead() })
 	if err != nil {
 		return err
 	}

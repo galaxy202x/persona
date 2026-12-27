@@ -150,6 +150,7 @@
         ]
       },
       {
+        "can_disable": true,
         "category_id": "translate",
         "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
         "fields": ["provider", "model", "effort"],
@@ -556,6 +557,7 @@
         ]
       },
       {
+        "can_disable": true,
         "category_id": "translate",
         "effective": {"effort": "off", "model": "claude-sonnet-5-5", "provider": "launcher.screening"},
         "fields": ["provider", "model", "effort"],

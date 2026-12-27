@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -291,3 +292,23 @@ func (s exampleService) Send(_ context.Context, p channel.SendParams) (channel.S
 }
 
 func (exampleService) Typing(context.Context, bool) error { return nil }
+
+func (s exampleService) Edit(_ context.Context, p channel.EditParams) error {
+	s.sent.add("channel.edit " + p.MessageID)
+	return nil
+}
+
+// A channel that declares asks: buttons is also asked a question with buttons, once per ref, and to take it down.
+func TestButtonsChannelTakesAQuestionAndItsEnd(t *testing.T) {
+	p := startServeProgram(t)
+	m, err := extension.Parse([]byte(strings.Replace(exampleManifest, `"asks": "text"`, `"asks": "buttons"`, 1)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conformance.Check(t, m, p.run, p.init)
+	for _, what := range []string{"channel.send conformance-ask", "channel.edit msg-conformance-ask"} {
+		if n := p.sent.count(what); n != 1 {
+			t.Errorf("%s reached the service %d times, want once", what, n)
+		}
+	}
+}

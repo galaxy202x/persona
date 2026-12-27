@@ -752,6 +752,24 @@ export function LauncherDetailDialog({ name, machine = null, onClose, onChanged,
               <KVRow k={t("settings.access")} v={l.kind === "api" ? t("settings.direct_api") : l.agent === "codex" ? "Codex" : l.agent === "agy" ? "Antigravity (agy)" : t("settings.launcher")} />
               {l.kind === "api" && <KVRow k={t("settings.protocol")} v={l.api === "chat" ? t("settings-providerwizard.protocol_chat") : l.api === "responses" ? "Responses" : "Messages"} />}
               {l.base_url && <KVRow k="Base URL" v={l.base_url} mono />}
+              {l.remote_base_url && <KVRow k={t("settings.remote_base_url")} v={l.remote_base_url} mono />}
+              {l.machine_base_urls && Object.keys(l.machine_base_urls).length > 0 && (
+                <KVRow
+                  k={t("settings.machine_base_urls")}
+                  v={
+                    <div className="flex flex-col gap-0.5">
+                      {Object.entries(l.machine_base_urls)
+                        .sort(([a], [b]) => a.localeCompare(b))
+                        .map(([id, url]) => (
+                          <div key={id} className="break-all">
+                            <span className="font-sans text-ink-2">{mname(id)}</span>: {url}
+                          </div>
+                        ))}
+                    </div>
+                  }
+                  mono
+                />
+              )}
               <KVRow k={t("settings.model")} v={l.model} mono />
               {l.kind !== "api" && (!l.agent || l.agent === "claude") && l.small_model && <KVRow k={t("settings.small_model")} v={l.small_model} mono />}
               {l.kind !== "api" && (!l.agent || l.agent === "claude") && l.subagent_model && <KVRow k={t("settings.subagent_model")} v={l.subagent_model} mono />}

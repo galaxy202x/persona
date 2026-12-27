@@ -2,6 +2,7 @@ package profile
 
 import (
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 )
@@ -20,10 +21,22 @@ func processEnv(base []string, env map[string]string) []string {
 }
 
 func withoutEnv(environ, clear []string) []string {
+	return withoutEnvForOS(environ, clear, runtime.GOOS == "windows")
+}
+
+func withoutEnvForOS(environ, clear []string, caseInsensitive bool) []string {
 	return slices.DeleteFunc(slices.Clone(environ), func(kv string) bool {
 		key, _, _ := strings.Cut(kv, "=")
 		for _, c := range clear {
-			if p, ok := strings.CutSuffix(c, "*"); ok && strings.HasPrefix(key, p) || key == c {
+			if p, ok := strings.CutSuffix(c, "*"); ok {
+				if caseInsensitive {
+					if len(key) >= len(p) && strings.EqualFold(key[:len(p)], p) {
+						return true
+					}
+				} else if strings.HasPrefix(key, p) {
+					return true
+				}
+			} else if key == c || (caseInsensitive && strings.EqualFold(key, c)) {
 				return true
 			}
 		}

@@ -416,9 +416,10 @@ func sessionsOf(events []map[string]any) []string {
 // once the connection is resumed. One whose connection is never resumed is kept, and the next connection gets it
 // (#10829's review). So does a notification (#42030).
 func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
-	was, retry := resumeWindow, hooks.ReplayRetryAfter
-	resumeWindow, hooks.ReplayRetryAfter = 3*time.Second, []time.Duration{5 * time.Second}
-	t.Cleanup(func() { resumeWindow, hooks.ReplayRetryAfter = was, retry })
+	was := resumeWindow
+	resumeWindow = 3 * time.Second
+	t.Cleanup(func() { resumeWindow = was })
+	t.Cleanup(hooks.OverrideReplayRetryAfterForTest(5 * time.Second))
 	notes := make(chan string, 8) // "<title> <whether a first try> <spool id>" of what a manager was given
 	take := func(_ context.Context, method string, raw json.RawMessage) (any, error) {
 		if method == "notify" {

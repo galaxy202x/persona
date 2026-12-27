@@ -347,3 +347,73 @@ func TestSettingMapReleaseOrdersLeaseBeforeProtection(t *testing.T) {
 		})
 	}
 }
+
+func TestTodoStagesByIDEmptySelection(t *testing.T) {
+	for _, got := range []map[string]string{nil, {"stale": "old"}} {
+		if err := (*DB)(nil).TodoStagesByID(t.Context(), nil, &got); err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("empty selection: %v, %v", got, err)
+		}
+	}
+}
+
+func TestTodoStagesByIDLargeLegacyMap(t *testing.T) {
+	d := open(t)
+	// Force a toasted document. Per-ID extraction repeatedly decompresses
+	// even the unrequested half of the map while the caller holds a lock.
+	_, err := d.pool.Exec(t.Context(), `INSERT INTO settings(key,value)
+		SELECT $1,jsonb_object_agg(i::text,repeat(md5(i::text),24))
+		FROM generate_series(1,4096) AS i`, TodoStagesKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 2048)
+	for i := range ids {
+		ids[i] = fmt.Sprint(i + 1)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var got map[string]string
+	if err := d.TodoStagesByID(ctx, ids, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(ids) {
+		t.Fatalf("got %d stages, want %d", len(got), len(ids))
+	}
+	for _, id := range ids {
+		if len(got[id]) != 768 {
+			t.Fatalf("missing or truncated stage %s", id)
+		}
+	}
+}
+
+func TestTodoStagesByIDStorageFormats(t *testing.T) {
+	d := open(t)
+	ctx := t.Context()
+	for _, writes := range []string{"0", "1"} {
+		t.Setenv("PERSONA_SETTING_MAP_WRITES", writes)
+		if err := d.PutSetting(ctx, TodoStagesKey, map[string]any{"a": "selected", "b": "hidden", "c": nil}); err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]map[string]any{"a": {"a": "selected"}, "missing": {}, "c": {"c": nil}} {
+			var one map[string]any
+			if err := d.TodoStagesByID(ctx, []string{id}, &one); err != nil || one == nil || !maps.Equal(one, want) {
+				t.Fatalf("single %s: got %v, %v", id, one, err)
+			}
+		}
+		got := map[string]any{"stale": true}
+		if err := d.TodoStagesByID(ctx, []string{"a", "missing", "a", "c"}, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !maps.Equal(got, map[string]any{"a": "selected", "c": nil}) {
+			t.Fatalf("writes=%s: %v", writes, got)
+		}
+	}
+	// A null parent must hide any stale split entries.
+	if _, err := d.pool.Exec(ctx, `UPDATE settings SET value='null'::jsonb WHERE key=$1`, TodoStagesKey); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := d.TodoStagesByID(ctx, []string{"a"}, &got); err != nil || got == nil || len(got) != 0 {
+		t.Fatalf("null map: %v, %v", got, err)
+	}
+}

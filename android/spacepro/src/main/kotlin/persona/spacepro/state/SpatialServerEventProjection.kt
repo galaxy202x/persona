@@ -54,11 +54,15 @@ internal object SpatialServerEventProjection {
         if (idx < 0) return optimisticMessages
         val current = existing[idx]
         // Delivered is strictly monotonic/terminal: a delayed "processing" or "failed" event must never downgrade it.
-        if (current.status == OptimisticStatus.Delivered) return optimisticMessages
-        val updated = when (event.state.trim().lowercase()) {
-            "delivered", "kept" -> current.copy(status = OptimisticStatus.Delivered, error = null)
+        val receipt = event.state.trim().lowercase()
+        if (current.status.acceptedByServer && receipt != "delivered") return optimisticMessages
+        val terminalFailure = current.status == OptimisticStatus.Failed && current.error != "no_receipt"
+        if (receipt == "processing" && (current.status == OptimisticStatus.Held || terminalFailure)) return optimisticMessages
+        val updated = when (receipt) {
+            "delivered" -> current.copy(status = OptimisticStatus.Delivered, error = null, refusedByServer = false)
+            "kept" -> current.copy(status = OptimisticStatus.Kept, error = null, refusedByServer = false)
             "processing" -> current.copy(status = OptimisticStatus.Processing, error = null)
-            "failed" -> current.copy(status = OptimisticStatus.Failed, error = current.error ?: "not_sent")
+            "failed" -> current.copy(status = OptimisticStatus.Failed, error = "not_sent", refusedByServer = true)
             "unknown" -> current
             else -> current
         }

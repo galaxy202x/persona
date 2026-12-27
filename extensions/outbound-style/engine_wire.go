@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -20,9 +21,13 @@ import (
 // modelCallLabel tags the hub's model usage line for this extension.
 const modelCallLabel = "outbound.style"
 
-// modelCallTimeout bounds one model completion on the extension side. The
-// composer itself performs zero retries; the hub enforces its own deadline.
-const modelCallTimeout = 9 * time.Second
+// modelCallTimeout bounds one model completion on the extension side to match
+// the IM compose deadline. Tighter caller deadlines are propagated verbatim so
+// upstream hub calls do not outlive the local RPC budget.
+const modelCallTimeout = engine.DefaultIMDeadline
+
+// maxWireSlots mirrors OutboundPrepareParams.slots maxItems in outbound.schema.json.
+const maxWireSlots = 64
 
 // hubCompleter executes engine completions through the injected hub. The hub
 // is supplied once in Program.Init; before that (direct unit construction) it
@@ -38,9 +43,16 @@ func (c *hubCompleter) Complete(ctx context.Context, req engine.CompletionReques
 	if c == nil {
 		return engine.CompletionResponse{}, engine.ErrModelUnconfigured
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	hub := c.hub.Load()
 	if hub == nil {
 		return engine.CompletionResponse{}, engine.ErrModelUnconfigured
+	}
+	timeoutSeconds, err := effectiveModelTimeoutSeconds(ctx, time.Now())
+	if err != nil {
+		return engine.CompletionResponse{}, err
 	}
 	finish, ok := c.drain.Begin()
 	if !ok {
@@ -55,7 +67,7 @@ func (c *hubCompleter) Complete(ctx context.Context, req engine.CompletionReques
 		},
 		MaxTokens:      req.MaxTokens(),
 		Temperature:    &temp,
-		TimeoutSeconds: int(modelCallTimeout / time.Second),
+		TimeoutSeconds: timeoutSeconds,
 		Label:          modelCallLabel,
 	}
 	res, err := hub.ModelComplete(ctx, params)
@@ -70,15 +82,45 @@ func (c *hubCompleter) Complete(ctx context.Context, req engine.CompletionReques
 	), nil
 }
 
+// effectiveModelTimeoutSeconds derives the hub-side timeout_seconds from ctx's
+// remaining deadline, clamped to [1, modelCallTimeout] seconds. Pre-canceled
+// or already-expired contexts fail fast before acquiring DrainGate or sending
+// a hub RPC.
+func effectiveModelTimeoutSeconds(ctx context.Context, now time.Time) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	maxSeconds := max(1, int(modelCallTimeout/time.Second))
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return maxSeconds, nil
+	}
+	remaining := deadline.Sub(now)
+	if remaining <= 0 {
+		return 0, context.DeadlineExceeded
+	}
+	secs := int((remaining + time.Second - 1) / time.Second)
+	if secs < 1 {
+		secs = 1
+	}
+	if secs > maxSeconds {
+		secs = maxSeconds
+	}
+	return secs, nil
+}
+
 // mapModelError turns the hub's "no model configured/available" classification
 // into the engine's sentinel so the composer skips the circuit breaker rather
-// than counting an unconfigured purpose as a provider failure.
+// than counting an unconfigured purpose as a provider failure, and maps hub
+// timeouts onto context.DeadlineExceeded so telemetry records timeout accurately.
 func mapModelError(err error) error {
 	var coded *ext.Error
 	if errors.As(err, &coded) {
 		switch coded.Code {
 		case wire.ModelErrorCodeModelUnavailable, "permission_denied":
 			return engine.ErrModelUnconfigured
+		case wire.ModelErrorCodeTimeout:
+			return fmt.Errorf("%w: %w", context.DeadlineExceeded, err)
 		}
 	}
 	return err
@@ -98,8 +140,12 @@ func engineMessage(p wire.OutboundPrepareParams) engine.Message {
 	register, _ := engine.ParseAudienceRegister(p.Audience)
 	purpose, _ := engine.ParseIntentPurpose(p.Purpose)
 
-	slots := make([]engine.Slot, 0, len(p.Slots))
-	for _, s := range p.Slots {
+	rawSlots := p.Slots
+	if len(rawSlots) > maxWireSlots {
+		rawSlots = rawSlots[:maxWireSlots]
+	}
+	slots := make([]engine.Slot, 0, len(rawSlots))
+	for _, s := range rawSlots {
 		slots = append(slots, engine.NewSlot(s.ID, engine.ParseSlotKind(s.Kind), s.Label))
 	}
 
@@ -141,15 +187,25 @@ func engineGuardCodes(outcome engine.ComposeOutcome) []string {
 	if len(codes) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(codes))
+	out := make([]string, 0, min(len(codes), wirePrepareMaxGuardCodes))
+	seen := make(map[string]struct{}, min(len(codes), wirePrepareMaxGuardCodes))
 	for _, code := range codes {
 		if code == "" {
 			continue
 		}
-		if strings.HasPrefix(code, "style.") {
-			out = append(out, code)
-		} else {
-			out = append(out, "style."+code)
+		if !strings.HasPrefix(code, "style.") {
+			code = "style." + code
+		}
+		if len(code) > wirePrepareGuardCodeMaxRunes {
+			continue
+		}
+		if _, dup := seen[code]; dup {
+			continue
+		}
+		seen[code] = struct{}{}
+		out = append(out, code)
+		if len(out) >= wirePrepareMaxGuardCodes {
+			break
 		}
 	}
 	return out

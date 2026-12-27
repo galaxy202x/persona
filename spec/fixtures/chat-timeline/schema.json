@@ -10,7 +10,7 @@
     "version": { "const": 1 },
     "cases": {
       "type": "array",
-      "minItems": 13,
+      "minItems": 20,
       "items": { "$ref": "#/$defs/Case" }
     }
   },
@@ -30,6 +30,7 @@
         "role": { "enum": ["user", "assistant"] },
         "turn": { "type": "integer", "minimum": 1, "maximum": 9 },
         "causal_seq": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }] },
+        "turn_id": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9:_-]*$" }] },
         "at_ns": { "$ref": "#/$defs/Timestamp" },
         "at_ms": { "$ref": "#/$defs/Timestamp" }
       }
@@ -43,6 +44,7 @@
         "kind": { "const": "card" },
         "causal_seq": { "oneOf": [{ "type": "null" }, { "type": "integer", "minimum": 1 }] },
         "after_item_id": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9:_-]*$" }] },
+        "turn_id": { "oneOf": [{ "type": "null" }, { "type": "string", "pattern": "^[a-z][a-z0-9:_-]*$" }] },
         "at_ns": { "$ref": "#/$defs/Timestamp" },
         "at_ms": { "$ref": "#/$defs/Timestamp" }
       }
@@ -90,7 +92,8 @@
         "settled": { "type": "array", "items": { "type": "string" }, "uniqueItems": true },
         "clear_floor": { "type": "integer", "minimum": 0 },
         "optimistic": { "type": "array", "items": { "$ref": "#/$defs/OptimisticBubble" } },
-        "out_of_band": { "type": "array", "items": { "$ref": "#/$defs/OutOfBand" } }
+        "out_of_band": { "type": "array", "items": { "$ref": "#/$defs/OutOfBand" } },
+        "before_clear": { "type": "boolean" }
       }
     },
     "HubEmitsFeed": {
@@ -188,6 +191,7 @@
       "properties": {
         "type": { "const": "prepend_transcript_page" },
         "items": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Item" } },
+        "earlier_history_pending": { "type": "boolean" },
         "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
       }
     },
@@ -278,6 +282,51 @@
         "type": { "const": "branch_rewind" },
         "to_turn": { "type": "integer", "minimum": 0 },
         "replacement": { "$ref": "#/$defs/Replacement" },
+        "earlier_history_pending": { "type": "boolean" },
+        "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+      }
+    },
+    "EnterBeforeClear": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "enter_before_clear" },
+        "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+      }
+    },
+    "LeaveBeforeClear": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "leave_before_clear" },
+        "earlier_history_pending": { "type": "boolean" },
+        "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+      }
+    },
+    "ScopeSwitch": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "reason"],
+      "properties": {
+        "type": { "const": "scope_switch" },
+        "reason": { "enum": ["mount", "remount", "conversation_switch", "leave_before_clear"] },
+        "items": { "type": "array", "items": { "$ref": "#/$defs/Item" } },
+        "before_clear": { "type": "boolean" },
+        "earlier_history_pending": { "type": "boolean" },
+        "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
+      }
+    },
+    "TrimTranscriptPrefix": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "remove_ids"],
+      "properties": {
+        "type": { "const": "trim_transcript_prefix" },
+        "remove_ids": { "type": "array", "minItems": 1, "items": { "type": "string" }, "uniqueItems": true },
+        "add_items": { "type": "array", "items": { "$ref": "#/$defs/Item" } },
+        "earlier_history_pending": { "type": "boolean" },
         "checkpoint": { "type": "string", "pattern": "^[a-z0-9_]+$" }
       }
     },
@@ -310,6 +359,10 @@
         { "$ref": "#/$defs/SettleFallback" },
         { "$ref": "#/$defs/ClearFloor" },
         { "$ref": "#/$defs/BranchRewind" },
+        { "$ref": "#/$defs/EnterBeforeClear" },
+        { "$ref": "#/$defs/LeaveBeforeClear" },
+        { "$ref": "#/$defs/ScopeSwitch" },
+        { "$ref": "#/$defs/TrimTranscriptPrefix" },
         { "$ref": "#/$defs/RenderTimeline" }
       ]
     },
@@ -350,6 +403,7 @@
         "name": { "type": "string", "pattern": "^[a-z0-9]+(?:_[a-z0-9]+)*$" },
         "description": { "type": "string", "minLength": 1 },
         "hub": { "$ref": "#/$defs/Hub" },
+        "anchor_window_limit": { "type": "integer", "minimum": 1 },
         "initial": { "$ref": "#/$defs/Initial" },
         "events": { "type": "array", "minItems": 1, "items": { "$ref": "#/$defs/Event" } },
         "expected": { "$ref": "#/$defs/Expected" }

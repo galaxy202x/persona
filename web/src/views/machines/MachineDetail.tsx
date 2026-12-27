@@ -42,7 +42,8 @@ import {
 } from "../../lib/machine-detail";
 import { alertLabel, launcherFailing, launcherHealthStale, launcherNotLoggedIn, loadDefinition, machineAlerts, perCoreLabel, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { channelLabel, executionHealth } from "../../lib/execution";
-import { hubLabel, routeText } from "../../lib/mesh";
+import { hubLabel } from "../../lib/mesh";
+import { routeText } from "../../lib/hub-route";
 import { machineDeployment } from "../../lib/machine-deploy";
 import { isPending, machineErrorText } from "../../lib/add-computer";
 import { classifyConnection } from "../../lib/node-health";

@@ -170,6 +170,24 @@ func TestTranslationPassOutlivesTheRefreshRequest(t *testing.T) {
 	}
 }
 
+// Switched off, translation has no background pass; switched off during one, the pass ends before the next mail.
+func TestTranslationPassStopsWhenSwitchedOff(t *testing.T) {
+	h, en, zh, translated := translateHub(t)
+	off := func(ids ...string) { mustDo(t, h.st.PutSetting(t.Context(), models.PurposeDisabledKey, ids)) }
+	off(models.PurposeTranslate)
+	h.translateNow(t.Context())
+	if translated() != 0 || len(h.in.mail.bodyAsks) != 0 || en.Translations != nil {
+		t.Fatalf("while off: %d model calls, %d mails read", translated(), len(h.in.mail.bodyAsks))
+	}
+	off()
+	zh.Title, zh.Preview = "Another question", "Could we move the talk to Tuesday?" // foreign too
+	h.Service.inbox.trHook = func() { off(models.PurposeTranslate) }
+	h.translateNow(t.Context())
+	if translated() != 1 || len(h.in.mail.bodyAsks) != 1 || (en.Translations == nil) == (zh.Translations == nil) {
+		t.Fatalf("switched off during a pass: %d model calls, %d mails read", translated(), len(h.in.mail.bodyAsks))
+	}
+}
+
 // pauseTranslationCommit holds the one finished model answer just before its visibility and commit rechecks.
 func pauseTranslationCommit(t *testing.T, h *inboxHub) (<-chan struct{}, func()) {
 	t.Helper()

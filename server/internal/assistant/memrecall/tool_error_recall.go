@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -68,6 +69,8 @@ func ExecuteToolErrorRecall(
 	if !ok {
 		return assistantwire.ToolErrorRecallReply{}
 	}
+	callerScene := ResolveCallerScene(ownership)
+	authTiers := sceneuse.NormalizeAuthorizedTiers(callerScene, ownership.authorizedTiers)
 	isPrivate := IsOwnerPrivateSpace(ownership)
 
 	timeout := ToolErrorRecallTimeout
@@ -84,6 +87,8 @@ func ExecuteToolErrorRecall(
 		Domain:              domain,
 		Space:               strings.TrimSpace(in.ownership.space),
 		IsOwnerPrivateSpace: isPrivate,
+		CallerScene:         callerScene,
+		AuthorizedTiers:     authTiers,
 		Projects:            in.projects,
 		ToolScopes:          []string{scope},
 		ErrorSig:            sig,
@@ -97,7 +102,7 @@ func ExecuteToolErrorRecall(
 		return assistantwire.ToolErrorRecallReply{}
 	}
 	for _, it := range res.Items {
-		if !recallItemAllowed(it, isPrivate) {
+		if !recallItemAllowedForScene(it, callerScene, string(domain), authTiers) {
 			continue
 		}
 		antidote := collapseSingleLine(it.DoInstead)

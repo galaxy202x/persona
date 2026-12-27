@@ -154,7 +154,7 @@ func (h *Manager) offeredTools(ctx context.Context) []offeredTool {
 		}
 	}
 	if h.opts.HostTools != nil {
-		for _, p := range ps.reg.List() {
+		for _, p := range ps.reg.Snapshots() {
 			if !hostEligible(p) {
 				continue
 			}

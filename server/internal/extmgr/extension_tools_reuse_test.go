@@ -140,6 +140,18 @@ func TestAttachExtensionsDefersReusedToolMigrationWhileUpgradeUnconfirmed(t *tes
 			wantHold: true,
 		},
 		{
+			name: "confirmed ordinary hub update that is not finished",
+			setup: func(t *testing.T, home, _ string) func() {
+				dir := filepath.Join(home, "update")
+				p := update.Pending{ToBuild: build.Number, InstallComplete: true}
+				if err := update.Save(update.DevelopmentAdoptionPath(dir), p); err != nil {
+					t.Fatal(err)
+				}
+				return func() { _ = update.ClearAdoption(dir, p) }
+			},
+			wantHold: true,
+		},
+		{
 			name:   "parent hub adopting.json for managers/assistant",
 			subdir: filepath.Join("managers", "assistant"),
 			setup: func(t *testing.T, home, _ string) func() {

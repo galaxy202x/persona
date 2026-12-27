@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { conversationRoute } from "../../lib/conversation-page";
-import { bytes, duration } from "../../lib/format";
+import { bytes } from "../../lib/format";
+import { duration } from "../../lib/format-duration";
 import type { BusyItem, HubDevelopmentProgress, HubUpdateStatus } from "../../lib/hub-update";
 import { updateStateTitle, updateWorking } from "../../lib/hub-update-settings";
 import { href, onLinkClick } from "../../lib/router";

@@ -65,8 +65,8 @@ export function createSecrets({ env = process.env, run = runCommand, platform = 
   async function read(r) {
     switch (r.scheme) {
       case 'env': {
-        const v = env[r.name]
-        if (!v) throw new SecretError(`the environment variable ${r.name} is not set`)
+        const v = env && Object.hasOwn(env, r.name) ? env[r.name] : undefined
+        if (typeof v !== 'string' || v === '') throw new SecretError(`the environment variable ${r.name} is not set`)
         return v
       }
       case 'file': {
@@ -120,7 +120,11 @@ export function createSecrets({ env = process.env, run = runCommand, platform = 
     async resolve(ref, what) {
       const r = parseRef(ref, what)
       const hit = kept.get(r.ref)
-      if (hit && now() - hit.at < KEEP_MS) return hit.value
+      if (hit) {
+        const age = now() - hit.at
+        if (age >= 0 && age < KEEP_MS) return hit.value
+        kept.delete(r.ref)
+      }
       const value = await read(r)
       if (!value) throw new SecretError(`${what ?? 'key'}: the reference resolved to nothing`)
       if (value.length > MAX_VALUE) throw new SecretError(`${what ?? 'key'}: the value is longer than 16 KB`)

@@ -1,7 +1,11 @@
 package readonlyreport
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,9 +17,51 @@ import (
 // (macOS): they keep both the invocation spelling and the symlink-resolved
 // target, because the kernel may report either and an upgrade may replace the
 // symlink target while an older helper is still running.
+//
+// For grants restored across a resident node restart, sha256 plus (dev, ino)
+// bind the grant cryptographically to the exact binary that issued it without
+// relaxing PeerTrusted.
 type binaryIdentity struct {
-	paths []string
-	info  os.FileInfo
+	paths     []string
+	info      os.FileInfo
+	sha256    string
+	dev       uint64
+	ino       uint64
+	hasFileID bool
+	restored  bool
+}
+
+type binaryHashKey struct {
+	dev     uint64
+	ino     uint64
+	size    int64
+	modNano int64
+	path    string
+}
+
+func hashKeyFor(path string, info os.FileInfo) binaryHashKey {
+	dev, ino, ok := fileIDOf(info)
+	if ok {
+		return binaryHashKey{dev: dev, ino: ino, size: info.Size(), modNano: info.ModTime().UnixNano()}
+	}
+	return binaryHashKey{path: cleanAbs(path), size: info.Size(), modNano: info.ModTime().UnixNano()}
+}
+
+func hashFileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func isSHA256Hex(s string) bool {
+	return isHexToken(s)
 }
 
 func identifyBinary(path string) binaryIdentity {
@@ -50,8 +96,17 @@ func identifyBinary(path string) binaryIdentity {
 	}
 	if fi, err := os.Stat(path); err == nil {
 		id.info = fi
+		id.dev, id.ino, id.hasFileID = fileIDOf(fi)
 	}
 	return id
+}
+
+func (b binaryIdentity) sameFileID(image os.FileInfo) bool {
+	if !b.hasFileID || image == nil {
+		return false
+	}
+	dev, ino, ok := fileIDOf(image)
+	return ok && dev == b.dev && ino == b.ino
 }
 
 // sameImage reports whether image, the file a process is running, is this
@@ -64,7 +119,7 @@ func (b binaryIdentity) sameImage(image os.FileInfo) bool {
 // must now hold this binary by file identity. It looks at the file at that path
 // today, not at the image the process is running.
 func (b binaryIdentity) matches(path string) bool {
-	if path == "" || b.info == nil {
+	if path == "" || (b.info == nil && !b.restored) {
 		return false
 	}
 	raw, stripped := path, strings.TrimSuffix(path, " (deleted)")
@@ -73,8 +128,13 @@ func (b binaryIdentity) matches(path string) bool {
 		fi, err := os.Stat(candidate)
 		if err == nil {
 			exists = true
-			if os.SameFile(b.info, fi) {
+			if b.info != nil && os.SameFile(b.info, fi) {
 				return true
+			}
+			if b.info == nil && b.restored && b.sha256 != "" {
+				if digest, derr := hashFileSHA256(candidate); derr == nil && digest == b.sha256 {
+					return true
+				}
 			}
 			continue
 		}
@@ -137,4 +197,39 @@ func (r *Registry) releaseHeldLocked() {
 		_ = held.file.Close()
 	}
 	r.held = nil
+}
+
+func (r *Registry) cachedBinarySHA256(path string, info os.FileInfo) string {
+	if path == "" || info == nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	key := hashKeyFor(path, info)
+	r.mu.Lock()
+	if digest, ok := r.hashCache[key]; ok {
+		r.mu.Unlock()
+		return digest
+	}
+	r.mu.Unlock()
+	digest, err := hashFileSHA256(path)
+	if err != nil {
+		return ""
+	}
+	r.mu.Lock()
+	if r.hashCache == nil {
+		r.hashCache = map[binaryHashKey]string{}
+	}
+	if len(r.hashCache) >= 32 {
+		clear(r.hashCache)
+	}
+	r.hashCache[key] = digest
+	r.mu.Unlock()
+	return digest
+}
+
+func randomTempSuffix() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }

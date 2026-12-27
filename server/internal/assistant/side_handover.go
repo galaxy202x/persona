@@ -140,7 +140,7 @@ func (s *Service) sideConversationRead(ctx context.Context, cfg Settings, id str
 	if inbox {
 		return "archived", true, false
 	}
-	if s.isArchived(id) {
+	if s.archive().Has(id) {
 		return "archived", true, false
 	}
 	if machine == "" {

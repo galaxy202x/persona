@@ -5,11 +5,33 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import catalog
 import catalog_l10n
 import manifest as manifests
+
+
+def write_registry_file(testcase, payload):
+    directory = tempfile.TemporaryDirectory()
+    testcase.addCleanup(directory.cleanup)
+    path = pathlib.Path(directory.name) / "catalog-l10n.json"
+    if isinstance(payload, str):
+        path.write_text(payload, encoding="utf-8")
+    else:
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    return path
+
+
+def registry_payload(eid="demo", en=None, ja=None):
+    en_value = {"name": "Demo", "description": "Short copy."}
+    ja_value = {"name": "デモ", "description": "短い説明。"}
+    if en:
+        en_value.update(en)
+    if ja:
+        ja_value.update(ja)
+    return {eid: {"en": en_value, "ja": ja_value}}
 
 
 def package():
@@ -250,6 +272,274 @@ class RegistryParsingTests(unittest.TestCase):
 
     def test_cli_check_passes_on_the_real_registry(self):
         self.assertEqual(catalog_l10n.main(["check"]), 0)
+
+
+class StrPathRegistryTests(unittest.TestCase):
+    def test_string_path_loads_like_pathlib_path(self):
+        path = write_registry_file(self, registry_payload())
+        loaded_from_str = catalog_l10n.load_registry(str(path))
+        loaded_from_path = catalog_l10n.load_registry(path)
+        self.assertEqual(loaded_from_str, loaded_from_path)
+        self.assertIn("demo", loaded_from_str)
+
+    def test_string_path_missing_file_reports_basename_without_attribute_error(self):
+        missing = pathlib.Path(tempfile.gettempdir()) / "catalog-l10n-missing.json"
+        with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                    r"cannot read catalog-l10n-missing\.json"):
+            catalog_l10n.load_registry(str(missing))
+
+    def test_string_path_invalid_json_reports_basename(self):
+        path = write_registry_file(self, "{not valid json")
+        with self.assertRaisesRegex(catalog_l10n.L10nError, r"catalog-l10n\.json"):
+            catalog_l10n.load_registry(str(path))
+
+    def test_string_path_invalid_extension_id_reports_where_without_attribute_error(self):
+        # The per-entry "where" label used to read path.name on the raw str path.
+        path = write_registry_file(self, registry_payload(eid="Bad_Id"))
+        with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                    r"catalog-l10n\.json: Bad_Id: invalid extension id"):
+            catalog_l10n.load_registry(str(path))
+
+
+class ControlCharacterTests(unittest.TestCase):
+    def test_name_rejects_nul_and_ascii_controls(self):
+        bad_names = ["Bad\x00Name", "Bad\tName", "Bad\x01Name", "Bad\x7fName", "Bad\nName"]
+        for bad_name in bad_names:
+            with self.subTest(name=repr(bad_name)):
+                path = write_registry_file(self, registry_payload(en={"name": bad_name}))
+                with self.assertRaisesRegex(catalog_l10n.L10nError, "control character"):
+                    catalog_l10n.load_registry(path)
+
+    def test_tag_rejects_nul_and_ascii_controls(self):
+        bad_tags = [["Bad\x00Tag"], ["Bad\tTag"], ["Bad\x7fTag"], ["Bad\rTag"]]
+        for tags in bad_tags:
+            with self.subTest(tags=tags):
+                path = write_registry_file(self, registry_payload(en={"tags": tags}))
+                with self.assertRaisesRegex(catalog_l10n.L10nError, "control character"):
+                    catalog_l10n.load_registry(path)
+
+    def test_description_rejects_nul_and_controls_except_newline(self):
+        bad_descriptions = ["Line\x00break", "Line\tbreak", "Line\rbreak",
+                            "Line\x01break", "Line\x7fbreak"]
+        for bad_description in bad_descriptions:
+            with self.subTest(description=repr(bad_description)):
+                path = write_registry_file(
+                    self, registry_payload(en={"description": bad_description}))
+                with self.assertRaisesRegex(catalog_l10n.L10nError, "control character"):
+                    catalog_l10n.load_registry(path)
+
+    def test_description_allows_newline_and_preserves_it(self):
+        description = "First line\nSecond line"
+        path = write_registry_file(self, registry_payload(en={"description": description}))
+        loaded = catalog_l10n.load_registry(path)
+        self.assertEqual(loaded["demo"]["en"]["description"], description)
+
+    def test_real_registry_contains_no_forbidden_control_characters(self):
+        registry = catalog_l10n.load_registry()
+        self.assertTrue(registry)
+        for extension_id, translations in registry.items():
+            for lang, text in translations.items():
+                self.assertNotRegex(text["name"], r"[\x00-\x1f\x7f]", (extension_id, lang))
+                # Newline (0x0a) is allowed in descriptions; every other C0 control is not.
+                self.assertNotRegex(text["description"], r"[\x00-\x09\x0b-\x1f\x7f]",
+                                    (extension_id, lang))
+                for tag in text.get("tags", []):
+                    self.assertNotRegex(tag, r"[\x00-\x1f\x7f]", (extension_id, lang, tag))
+
+
+def market_entry(extension_id="routing-demo", *, tags=None, with_release=False):
+    entry = {
+        "manifest": {"manifest_version": 1, "id": extension_id, "name": "Routing",
+                    "version": "1.0.0"},
+        "packages": [package()],
+    }
+    if tags is not None:
+        # Marketplace tags are a top-level entry field; release objects cannot carry them.
+        entry["tags"] = tags
+    if with_release:
+        entry["releases"] = [{
+            "manifest": {"manifest_version": 1, "id": extension_id, "name": "Routing",
+                         "version": "2.0.0",
+                         "engines": {"persona": ">=202601010000"}},
+            "packages": [package()],
+        }]
+    return entry
+
+
+def market_body(entries):
+    body = {
+        "market_version": 1,
+        "name": "Synthetic market",
+        "description": "fixture",
+        "signing_key": catalog.APPROVED_PUBLIC_KEY,
+        "extensions": entries,
+    }
+    # Validate every fixture against the signed catalog schema before the helper under test runs.
+    catalog.validate_payload(body)
+    return body
+
+
+class MarketTagRoutingTests(unittest.TestCase):
+    def test_plain_entry_uses_top_level_tags(self):
+        body = market_body([market_entry("plain-demo", tags=["plain-tag"])])
+        self.assertEqual(catalog_l10n.market_tagged_ids(body), {"plain-demo"})
+
+    def test_compatibility_release_entry_uses_top_level_tags(self):
+        # Regression: tags live on the top-level entry even though l10n is routed to releases[0].
+        body = market_body([market_entry("release-demo", tags=["release-tag"],
+                                         with_release=True)])
+        self.assertEqual(catalog_l10n.market_tagged_ids(body), {"release-demo"})
+
+    def test_release_entry_without_top_level_tags_is_untagged(self):
+        # releases[0] permits only manifest/packages/optional l10n, so it cannot declare tags.
+        body = market_body([market_entry("release-demo", with_release=True)])
+        self.assertEqual(catalog_l10n.market_tagged_ids(body), set())
+
+    def test_mixed_entries_collect_top_level_ids(self):
+        body = market_body([
+            market_entry("plain-demo", tags=["plain-tag"]),
+            market_entry("release-demo", tags=["release-tag"], with_release=True),
+            market_entry("untagged-demo"),
+        ])
+        self.assertEqual(catalog_l10n.market_tagged_ids(body),
+                         {"plain-demo", "release-demo"})
+
+    def test_invalid_manifest_id_is_not_added(self):
+        # The id must be a valid extension id string before it enters the tagged set.
+        body = {"extensions": [{"manifest": {"id": "Not Valid!"}, "tags": ["x"]}]}
+        self.assertEqual(catalog_l10n.market_tagged_ids(body), set())
+
+    def test_check_recognizes_tags_on_catalog_only_release_entry(self):
+        # Transition window: the source directory was deleted but the signed catalog still lists the
+        # entry with top-level tags. Real coverage/tag checks must not report it as untagged.
+        extension_id = "release-demo"
+        body = market_body([market_entry(extension_id, tags=["release-tag"],
+                                         with_release=True)])
+        registry = {extension_id: {
+            "en": {"name": "Release", "description": "Short copy.", "tags": ["Release"]},
+            "ja": {"name": "リリース", "description": "短い説明。", "tags": ["リリース"]},
+        }}
+        fake_catalog = mock.Mock(exists=lambda: True)
+        with mock.patch.object(catalog_l10n.catalog, "CATALOG", fake_catalog), \
+                mock.patch.object(catalog_l10n.catalog, "verified",
+                                  return_value=(b"{}", body)), \
+                mock.patch.object(catalog_l10n, "load_registry", return_value=registry), \
+                mock.patch.object(manifests, "ids", return_value=[]), \
+                mock.patch.object(manifests, "tags", return_value=[]):
+            self.assertEqual(catalog_l10n.check(), 0)
+
+
+class MalformedMarketStructureTests(unittest.TestCase):
+    registry = {"demo": {"en": {"name": "Demo", "description": "Short copy."},
+                         "ja": {"name": "デモ", "description": "短い説明。"}}}
+
+    bad_bodies = [
+        None,
+        [],
+        "not-an-object",
+        42,
+        {"extensions": "not-an-array"},
+        {"extensions": [42]},
+        {"extensions": [{"manifest": "not-an-object"}]},
+        {"extensions": [{"manifest": {"id": "demo"}, "releases": []}]},
+        {"extensions": [{"manifest": {"id": "demo"}, "releases": {}}]},
+        {"extensions": [{"manifest": {"id": "demo"}, "releases": ["not-an-object"]}]},
+    ]
+
+    def test_diff_apply_and_tagged_ids_reject_malformed_structure(self):
+        for body in self.bad_bodies:
+            with self.subTest(body=body):
+                with self.assertRaises(catalog_l10n.L10nError):
+                    catalog_l10n.catalog_diff_ids(self.registry, body)
+                with self.assertRaises(catalog_l10n.L10nError):
+                    catalog_l10n.apply(body, self.registry)
+                with self.assertRaises(catalog_l10n.L10nError):
+                    catalog_l10n.market_tagged_ids(body)
+
+    def test_well_formed_body_is_accepted_by_helpers(self):
+        body = plain_body()
+        # plain_body declares top-level tags, which the plain-entry slot reads.
+        self.assertEqual(catalog_l10n.market_tagged_ids(body), {"demo"})
+        self.assertEqual(catalog_l10n.catalog_diff_ids(self.registry, body), ["demo"])
+
+
+class StrictComparisonTests(unittest.TestCase):
+    @staticmethod
+    def registry(name_value=True):
+        return {"demo": {
+            "en": {"name": name_value, "description": "English short copy."},
+            "ja": {"name": "デモ", "description": "日本語の短い説明。"}}}
+
+    def test_bool_and_int_values_are_distinct_via_canonical_json(self):
+        # Python equality treats True == 1, but canonical JSON keeps the two JSON types apart.
+        body = plain_body()
+        body["extensions"][0]["l10n"] = {
+            "en": {"name": 1, "description": "English short copy."},
+            "ja": {"name": "デモ", "description": "日本語の短い説明。"},
+        }
+        self.assertEqual(catalog_l10n.catalog_diff_ids(self.registry(True), body), ["demo"])
+        catalog_l10n.apply(body, self.registry(True))
+        self.assertEqual(catalog_l10n.catalog_diff_ids(self.registry(True), body), [])
+
+    def test_non_object_current_l10n_is_drift(self):
+        for value in (None, [], "text", 17):
+            with self.subTest(value=value):
+                body = plain_body()
+                body["extensions"][0]["l10n"] = value
+                self.assertEqual(
+                    catalog_l10n.catalog_diff_ids(self.registry(), body), ["demo"])
+
+    def test_unserializable_current_l10n_is_drift(self):
+        body = plain_body()
+        body["extensions"][0]["l10n"] = {
+            "en": {"name": float("nan"), "description": "English short copy."},
+            "ja": {"name": "デモ", "description": "日本語の短い説明。"},
+        }
+        self.assertEqual(catalog_l10n.catalog_diff_ids(self.registry(), body), ["demo"])
+
+    def test_release_slot_non_object_l10n_is_drift(self):
+        body = plain_body()
+        body["extensions"][0]["releases"] = [{
+            "manifest": {"manifest_version": 1, "id": "demo", "name": "Demo",
+                         "version": "2.0.0"},
+            "packages": [package()],
+            "l10n": ["not-an-object"],
+        }]
+        self.assertEqual(catalog_l10n.catalog_diff_ids(self.registry(), body), ["demo"])
+
+
+class TagCoverageTypeDefenseTests(unittest.TestCase):
+    tagged = {"en": {"name": "Demo", "description": "Short copy.", "tags": ["Demo"]},
+              "ja": {"name": "デモ", "description": "短い説明。", "tags": ["デモ"]}}
+
+    def test_registry_must_be_an_object(self):
+        for bad_registry in ([], None, "not-an-object", 7):
+            with self.subTest(registry=bad_registry):
+                with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                            "registry must be an object"):
+                    catalog_l10n.check_tag_coverage(bad_registry, ["demo"])
+
+    def test_translations_value_must_be_an_object(self):
+        for bad_translations in (["en"], "not-an-object", 7):
+            with self.subTest(translations=bad_translations):
+                with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                            "translations must be an object"):
+                    catalog_l10n.check_tag_coverage({"demo": bad_translations}, ["demo"])
+                with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                            "translations must be an object"):
+                    catalog_l10n.check_tag_coverage({"demo": bad_translations}, [], ["demo"])
+
+    def test_language_value_must_be_an_object(self):
+        registry = {"demo": {"en": "not-an-object", "ja": self.tagged["ja"]}}
+        with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                    "demo: en translation must be an object"):
+            catalog_l10n.check_tag_coverage(registry, ["demo"])
+
+    def test_missing_language_still_reports_missing_tags(self):
+        registry = {"demo": {"en": self.tagged["en"]}}
+        with self.assertRaisesRegex(catalog_l10n.L10nError,
+                                    r"missing localized tags for: demo \(ja\)"):
+            catalog_l10n.check_tag_coverage(registry, ["demo"])
 
 
 if __name__ == "__main__":

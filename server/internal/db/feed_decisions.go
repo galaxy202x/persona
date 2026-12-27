@@ -29,7 +29,7 @@ func (d *DB) ApplyFeedDecision(ctx context.Context, before FeedRow, body json.Ra
 			return err
 		}
 		var one int
-		err := tx.QueryRow(ctx, `SELECT 1 FROM todos WHERE id = $1 FOR UPDATE`, decision.TodoID).Scan(&one)
+		err := tx.QueryRow(ctx, `SELECT 1 FROM `+todosTable+` WHERE id = $1 FOR UPDATE`, decision.TodoID).Scan(&one)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTodoNotFound
 		}
@@ -53,7 +53,7 @@ func (d *DB) ApplyFeedDecision(ctx context.Context, before FeedRow, body json.Ra
 		if err := insertDecisionAudit(ctx, tx, decision); err != nil {
 			return err
 		}
-		_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, decision.TodoID, at)
+		_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, decision.TodoID, at)
 		changed = err == nil
 		return err
 	})

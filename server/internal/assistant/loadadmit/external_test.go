@@ -215,3 +215,55 @@ func TestExternalFromFactsClockSkewSafe(t *testing.T) {
 		})
 	}
 }
+
+func TestExternalFromFactsOverflowAndStaleHostAvailable(t *testing.T) {
+	cfg := assistantwire.ExternalSignalConfig{
+		Enabled:                     true,
+		HostMemoryMinAvailableBytes: 3 * GiB,
+	}
+	mgrRecv := snapshotNow
+	nodeNow := snapshotNow
+
+	// ceil(2^64 / 1e9): multiplying (+/-wrapSeconds) by time.Second wraps int64 nanoseconds to +/-709.55ms.
+	const wrapSeconds = int64(18446744074)
+	for _, tc := range []struct {
+		name        string
+		nodeSampleT int64
+		unix        int64
+		expectHeavy bool
+	}{
+		{"far-future-wrap", nodeNow.Unix(), nodeNow.Unix() + wrapSeconds, false},
+		{"far-past-wrap", 1000 + wrapSeconds, 1000, false},
+		{"millisecond-epoch", nodeNow.Unix(), nodeNow.UnixMilli(), false},
+		{"stale-31s", nodeNow.Unix(), nodeNow.Add(-31 * time.Second).Unix(), true},
+		{"future-2m", nodeNow.Unix(), nodeNow.Add(2 * time.Minute).Unix(), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sample := &proto.MetricSample{
+				T:          tc.nodeSampleT,
+				ReceivedAt: mgrRecv,
+				MemTotal:   20 * GiB,
+				MemUsed:    10 * GiB,
+				External: &proto.ExternalSignalSample{
+					HeavyPresent:       true,
+					HeavyReservedBytes: 5 * GiB,
+					HeavySampleUnix:    tc.unix,
+					HostPresent:        true,
+					HostAvailableBytes: 1 * GiB,
+					HostSampleUnix:     tc.unix,
+				},
+			}
+			facts, reason := AssembleResourceFacts("linux", 8, sample, nil, nil, "")
+			if reason != "" {
+				t.Fatalf("AssembleResourceFacts: %s", reason)
+			}
+			got := ExternalFromFacts(facts, cfg, mgrRecv.Add(time.Second))
+			if got.HostBlocked() || got.HostAvailableBytes() != 0 {
+				t.Fatalf("host reading leaked or blocked for %s: %+v", tc.name, got)
+			}
+			if !tc.expectHeavy && got.HeavyReservedBytes() != 0 {
+				t.Fatalf("heavy reading accepted for %s: %+v", tc.name, got)
+			}
+		})
+	}
+}

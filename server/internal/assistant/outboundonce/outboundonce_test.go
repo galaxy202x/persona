@@ -285,10 +285,10 @@ func TestRecipientArchivedResumeAndConfirmProposal(t *testing.T) {
 	ask := func() (bool, string, error) { asks++; return true, "allowed", nil }
 	raw := json.RawMessage(`{"machine":"box","session_id":"desk1","text":"Review"}`)
 	agentProp := NewProposal("main", "agent_send", "Review", "summary", raw, &archivedDesktop)
-	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "box", "desk1", ask); !ok || err != nil {
 		t.Fatalf("first agent_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
 	}
-	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+	if ok, _, err := o.ConfirmProposal(ctx, agentProp, "", "box", "desk1", ask); !ok || err != nil {
 		t.Fatalf("second agent_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
 	}
 	if asks != 2 {
@@ -296,10 +296,10 @@ func TestRecipientArchivedResumeAndConfirmProposal(t *testing.T) {
 	}
 
 	a2aProp := NewProposal("main", "a2a_send", "Review", "summary", raw, &archivedDesktop)
-	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "box", "desk1", ask); !ok || err != nil {
 		t.Fatalf("first a2a_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
 	}
-	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "secret", "box", "desk1", ask); !ok || err != nil {
+	if ok, _, err := o.ConfirmProposal(ctx, a2aProp, "", "box", "desk1", ask); !ok || err != nil {
 		t.Fatalf("second a2a_send desktop ConfirmProposal: ok=%v err=%v", ok, err)
 	}
 	if asks != 3 {

@@ -27,6 +27,8 @@ interface PermissionsProfile extends AgentRoutingProfile {
   approval_mirror_main?: boolean;
   approval_inline_preview?: boolean;
   approval_inline_preview_max_chars?: number;
+  /** Cards may suggest a standing rule; absent from older managers (row hidden). */
+  rule_suggestions_enabled?: boolean;
   owner_reply_approval?: boolean;
   persistent_owner_action_cards?: boolean;
   owner_reply_approval_phrases?: string[];
@@ -60,6 +62,7 @@ function PermissionsPageInner({ manager }: { manager: string }) {
   const [readonlyBusy, setReadonlyBusy] = useState(false);
   const [mirrorBusy, setMirrorBusy] = useState(false);
   const [inlinePreviewBusy, setInlinePreviewBusy] = useState(false);
+  const [ruleSuggestionsBusy, setRuleSuggestionsBusy] = useState(false);
   const [inlinePreviewMaxCharsDraft, setInlinePreviewMaxCharsDraft] = useState("");
   const [inlinePreviewMaxCharsError, setInlinePreviewMaxCharsError] = useState("");
   const [ownerApprovalBusy, setOwnerApprovalBusy] = useState(false);
@@ -132,6 +135,21 @@ function PermissionsPageInner({ manager }: { manager: string }) {
       toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
     } finally {
       setInlinePreviewBusy(false);
+    }
+  };
+
+  const setRuleSuggestions = async (on: boolean) => {
+    if (ruleSuggestionsBusy) return;
+    setRuleSuggestionsBusy(true);
+    setInfo((cur) => (cur ? { ...cur, rule_suggestions_enabled: on } : cur));
+    try {
+      const r = await scopedApi<PermissionsProfile>("/assistant", { method: "PUT", json: { rule_suggestions_enabled: on } });
+      setInfo((cur) => (cur ? { ...cur, rule_suggestions_enabled: r.rule_suggestions_enabled ?? on } : cur));
+    } catch (e) {
+      setInfo((cur) => (cur ? { ...cur, rule_suggestions_enabled: !on } : cur));
+      toast(t("settings-assistantsettings.save_failed", { error: errorText(e) }), "error");
+    } finally {
+      setRuleSuggestionsBusy(false);
     }
   };
 
@@ -324,6 +342,21 @@ function PermissionsPageInner({ manager }: { manager: string }) {
                   </Row>
                 )}
               </>
+            )}
+            {typeof info.rule_suggestions_enabled === "boolean" && (
+              <Row
+                anchor="rule-suggestions"
+                label={t("settings-assistantsettings.rule_suggestions")}
+                hint={t("settings-assistantsettings.rule_suggestions_hint")}
+                wrapHint
+              >
+                <Switch
+                  on={info.rule_suggestions_enabled}
+                  disabled={ruleSuggestionsBusy || readOnly}
+                  onChange={(on) => void setRuleSuggestions(on)}
+                  label={t("settings-assistantsettings.rule_suggestions")}
+                />
+              </Row>
             )}
           </>
         )}

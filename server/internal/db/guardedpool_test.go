@@ -500,6 +500,7 @@ func TestHubPoolLimitsFromEnvDefaultsBoundsAndClamping(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("PERSONA_HUB_DB_MAX_CONNS", tc.primaryEnv)
 			t.Setenv("PERSONA_HUB_DB_CONTROL_CONNS", tc.controlEnv)
+			t.Setenv("PERSONA_HUB_DB_SEND_CONNS", "")
 			gotPrimary, gotControl := HubPoolLimitsFromEnv()
 			if gotPrimary != tc.wantPrimary || gotControl != tc.wantControl {
 				t.Fatalf("HubPoolLimitsFromEnv() = (%d, %d), want (%d, %d)", gotPrimary, gotControl, tc.wantPrimary, tc.wantControl)
@@ -508,8 +509,10 @@ func TestHubPoolLimitsFromEnvDefaultsBoundsAndClamping(t *testing.T) {
 			if cfg.maxConns != tc.wantPrimary {
 				t.Fatalf("openConfig.maxConns = %d, want %d", cfg.maxConns, tc.wantPrimary)
 			}
-			if len(cfg.extra) != 1 || cfg.extra[0].role != PoolControl || cfg.extra[0].maxConns != tc.wantControl {
-				t.Fatalf("openConfig.extra = %+v, want single PoolControl with maxConns=%d", cfg.extra, tc.wantControl)
+			if len(cfg.extra) != 2 ||
+				cfg.extra[0].role != PoolControl || cfg.extra[0].maxConns != tc.wantControl ||
+				cfg.extra[1].role != PoolSend || cfg.extra[1].maxConns != hubDefaultSendConns {
+				t.Fatalf("openConfig.extra = %+v, want [PoolControl=%d, PoolSend=%d]", cfg.extra, tc.wantControl, hubDefaultSendConns)
 			}
 		})
 	}

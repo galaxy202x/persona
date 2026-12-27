@@ -8,6 +8,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.TodoDecisionLater
 import persona.core.contracts.generated.TodoReason
 import persona.core.contracts.parseTime
 import java.time.Instant
@@ -135,6 +136,17 @@ fun Todo.decisionDismissed(): Boolean {
     if (review.dismissalId.isNullOrBlank()) return false
     val at = parseTime(review.reviewAt) ?: return false
     return at == decisionRound()
+}
+
+/** The hub's deferred decision covering this row's current round (Web `activeDecisionLater`): null when dismissed,
+ *  on an older hub, or after a newer round started. */
+fun Todo.activeDecisionLater(): TodoDecisionLater? {
+    if (!decisionReview?.dismissalId.isNullOrBlank()) return null
+    val round = ask?.askedAt?.takeIf(String::isNotBlank)
+        ?: decisionReview?.reviewAt?.takeIf(String::isNotBlank)
+        ?: return null
+    val later = decisionLater ?: return null
+    return later.takeIf { it.roundAt == round }
 }
 
 /**

@@ -12,12 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var daily = lazyre.New(`(?i)每天|每日|天天|毎日|日々|\b(?:daily|every day|each day)\b`)              // i18n-ignore: cadence in source prose
-var weekly = lazyre.New(`(?i)每周|每星期|毎週|\b(?:weekly|every week|each week)\b`)               // i18n-ignore: cadence in source prose
-var hourly = lazyre.New(`(?i)每小时|毎時|毎時間|\b(?:hourly|every hour)\b`)                        // i18n-ignore: cadence in source prose
-var monthly = lazyre.New(`(?i)每月|毎月|\b(?:monthly|every month)\b`)                          // i18n-ignore: cadence in source prose
-var recurring = lazyre.New(`(?i)定期|周期性|反复|繰り返し|\b(?:regularly|periodically|repeatedly)\b`) // i18n-ignore: cadence in source prose
-var clock = lazyre.New(`(?:^|[^0-9])([01]?[0-9]|2[0-3]):([0-5][0-9])(?:[^0-9]|$)`)
+var daily = lazyre.New(`(?i)每天|每日|天天|毎日|日々|\b(?:daily|every day|each day)\b`)                                                                                             // i18n-ignore: cadence in source prose
+var weekly = lazyre.New(`(?i)每周|每星期|毎週|\b(?:weekly|every week|each week)\b`)                                                                                              // i18n-ignore: cadence in source prose
+var hourly = lazyre.New(`(?i)每小时|毎時|毎時間|\b(?:hourly|every hour)\b`)                                                                                                       // i18n-ignore: cadence in source prose
+var monthly = lazyre.New(`(?i)每月|毎月|\b(?:monthly|every month)\b`)                                                                                                         // i18n-ignore: cadence in source prose
+var recurring = lazyre.New(`(?i)定期|周期性|反复|繰り返し|\b(?:regularly|periodically|repeatedly)\b`)                                                                                // i18n-ignore: cadence in source prose
+var clock = lazyre.New(`(?:^|[^0-9])([01]?[0-9]|2[0-3])[:：]([0-5][0-9])(?:[^0-9]|$)`)                                                                                     // i18n-ignore: clock time in source prose
 var followAction = lazyre.New(`(?i)核查|核对|跟进|检查|复查|查看|巡检|监控|汇报|提醒|追踪|确认|回查|盯|確認|点検|報告|フォロー|チェック|監視|\b(?:check|review|monitor|track|report|verify|remind|follow[ -]?up)\b`) // i18n-ignore: action in source prose
 var self = lazyre.New(`(?i)我(?:们)?(?:会|将|来|接下来|每天|每日|每周|定期|负责|都|再|每月|每小时|每星期|也会|都会|一直|方将)|\b(?:i|we)(?:['’]ll| will)\b|私(?:たち)?[がは]|こちらで`)                                // i18n-ignore: speaker in source prose
 // Remove attributive frequencies independently, so a real frequency in the
@@ -59,6 +59,10 @@ func actionLabel(s string) string {
 		return "recurring check"
 	}
 }
+func hasPromiseClock(promise string) bool {
+	return clock.FindStringSubmatch(promise) != nil
+}
+
 func clockMatches(promise string, at time.Time) bool {
 	match := clock.FindStringSubmatch(promise)
 	if match == nil {
@@ -67,6 +71,21 @@ func clockMatches(promise string, at time.Time) bool {
 	hour, _ := strconv.Atoi(match[1])
 	minute, _ := strconv.Atoi(match[2])
 	return hour == at.Hour() && minute == at.Minute()
+}
+
+func uniqueValidWeekdays(days []int) (int, bool) {
+	var seen [8]bool
+	count := 0
+	for _, d := range days {
+		if d < 1 || d > 7 {
+			return 0, false
+		}
+		if !seen[d] {
+			seen[d] = true
+			count++
+		}
+	}
+	return count, true
 }
 
 func toolCall(it proto.Item) (string, json.RawMessage) {
@@ -111,7 +130,8 @@ func matchesCadence(name string, input json.RawMessage, want, promise string) bo
 			return false
 		}
 		if want == "recurring check" {
-			return true
+			runs := rule.NextRuns(time.Date(2024, 1, 25, 0, 0, 0, 0, time.UTC), time.UTC, 1)
+			return len(runs) == 1 && clockMatches(promise, runs[0])
 		}
 		// Compare successive wall-clock runs across a full week and a month boundary.
 		runs := rule.NextRuns(time.Date(2024, 1, 25, 0, 0, 0, 0, time.UTC), time.UTC, 10)
@@ -137,10 +157,20 @@ func matchesCadence(name string, input json.RawMessage, want, promise string) bo
 		if err != nil || !clockMatches(promise, at) {
 			return false
 		}
-		return want == "recurring check" || want == "daily check" && (len(a.Weekdays) == 0 || len(a.Weekdays) == 7) || want == "weekly check" && len(a.Weekdays) == 1
-	case a.Every != "":
-		if at, err := time.Parse(time.RFC3339, a.At); err == nil && !clockMatches(promise, at) {
+		uniqueWeekdays, ok := uniqueValidWeekdays(a.Weekdays)
+		if !ok {
 			return false
+		}
+		if len(a.Weekdays) == 0 {
+			uniqueWeekdays = 7
+		}
+		return want == "recurring check" || want == "daily check" && uniqueWeekdays == 7 || want == "weekly check" && uniqueWeekdays == 1
+	case a.Every != "":
+		if hasPromiseClock(promise) {
+			at, err := time.Parse(time.RFC3339, a.At)
+			if err != nil || !clockMatches(promise, at) {
+				return false
+			}
 		}
 		value := strings.ToLower(strings.TrimSpace(a.Every))
 		if value == "1d" {

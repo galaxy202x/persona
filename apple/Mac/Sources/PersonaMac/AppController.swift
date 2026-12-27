@@ -65,6 +65,7 @@ final class AppController {
             guard let self else { return }
             self.window.secondaryLayoutChanged()
             self.window.recommendationChanged()
+            self.window.timelineLayoutChanged()
             let placement = self.shellPlacements.effectiveHeaderVisibility(.terminal)
             guard placement != self.sessionTerminalPlacement else { return }
             self.sessionTerminalPlacement = placement
@@ -75,6 +76,7 @@ final class AppController {
             self.window.placementEditorChanged(self.placementEditorValue())
             self.window.secondaryLayoutChanged()
             self.window.recommendationChanged()
+            self.window.timelineLayoutChanged()
         }
         return reader
     }()
@@ -274,17 +276,9 @@ final class AppController {
             refreshSidebarPages()
             refreshSidebarTree()
             refreshSidebarAssistant()
-            if let client, let hello = try? JSON.decoder.decode(UIPlacementHello.self, from: event.json) {
-                uiPlacements.hello(hello, write: { try await client.placements($0, hello: hello) }) {
-                    try await client.placements(hello: hello)
-                }
-                if let previous = placementHello, previous.owner?.hubScope != hello.owner?.hubScope {
-                    resetSavedPrompts()
-                }
-                placementHello = hello
-                followPromptAssistant(reconnect: true)
-                refreshPromptManagers()
-            }
+            followLayout(event)
+        case UIPlacementHello.featuresChangedType:
+            followLayout(event)
         case "navigation":
             refreshSidebarPages()
         case "directions":
@@ -314,6 +308,18 @@ final class AppController {
         let payload = (try? ValueJSON.value(data: event.json)) ?? .null
         window.deliver(type: event.type, event: payload)
         island.deliver(type: event.type, event: payload)
+    }
+
+    private func followLayout(_ event: HubEvent) {
+        guard let client, let hello = uiPlacements.follow(event, client: client) else { return }
+        let previous = placementHello?.owner
+        if placementHello != nil, previous?.hubScope != hello.owner?.hubScope {
+            resetSavedPrompts()
+        }
+        placementHello = hello
+        let reconnected = event.type == "hello"
+        followPromptAssistant(reconnect: reconnected)
+        if reconnected || previous != hello.owner { refreshPromptManagers() }
     }
 
     private struct SavedPromptEvent: Decodable {
@@ -671,6 +677,7 @@ final class AppController {
             switch editor.feedback {
             case .conflict: return "Layout.conflict"
             case .saveFailed: return "Layout.saveFailed"
+            case .tooLarge: return "Layout.tooLarge"
             case nil: return ""
             }
         }
@@ -703,11 +710,12 @@ final class AppController {
         return l10n("Layout.Recommendation.Setting")
     }
 
-    private func recommendationChangeTitle(_ change: UIPlacementRecommendationChange) -> String {
-        if let entryId = change.entryId {
+    private func recommendationChangeTitle(_ change: UIPlacementPlanChange) -> String {
+        if let entryId = change.id {
             return recommendationEntryTitle(entryId, in: change.regionId)
         }
         switch change.leaf {
+        case .order: return l10n("Layout.Recommendation.Order")
         case .limit: return l10n("Layout.Recommendation.VisibleLimit")
         case .variant: return l10n("Layout.Recommendation.Appearance")
         case .indent: return l10n("Layout.Recommendation.Indent")
@@ -715,8 +723,8 @@ final class AppController {
         }
     }
 
-    private func recommendationFieldLabel(_ change: UIPlacementRecommendationChange) -> String {
-        guard change.entryId != nil else { return "" }
+    private func recommendationFieldLabel(_ change: UIPlacementPlanChange) -> String {
+        guard change.id != nil else { return "" }
         switch change.leaf {
         case .slot: return l10n("Layout.Recommendation.Placement")
         case .entryVariant: return l10n("Layout.Recommendation.Appearance")
@@ -725,7 +733,7 @@ final class AppController {
         }
     }
 
-    private func recommendationValueText(_ value: UIPlacementRecommendationValue?, leaf: UIPlacementLeaf,
+    private func recommendationValueText(_ value: UIPlacementPlanValue?, leaf: UIPlacementLeaf,
                                          entryId: UIPlacementID?) -> String {
         guard let value else {
             switch leaf {
@@ -734,36 +742,41 @@ final class AppController {
             default: return l10n("Layout.Default")
             }
         }
-        switch value {
-        case .visibility(let visibility):
+        if let visibility = value.visibility {
             switch visibility {
             case .pinned: return l10n("Layout.Shown")
             case .more: return l10n("Layout.more")
             case .hidden: return l10n("Layout.hidden")
             case .unknown: return l10n("Layout.Default")
             }
-        case .slot(let slot):
+        }
+        if let slot = value.slot {
             switch slot.rawValue {
-            case "in-composer": return l10n("Layout.Recommendation.ComposerRow")
+            case "in-composer", "in-composer-left", "in-composer-right": return l10n("Layout.Recommendation.ComposerRow")
             case "bottom-bar": return l10n("Layout.Recommendation.BottomBar")
             default: return l10n("Layout.Recommendation.CustomValue")
             }
-        case .entryVariant(let variant):
+        }
+        if let entryVariant = value.entryVariant {
             if entryId == ComposerActionPlacement.model.id {
-                switch variant.rawValue {
+                switch entryVariant.rawValue {
                 case "full": return l10n("Layout.Recommendation.NameAndEffort")
                 case "compact": return l10n("Layout.Recommendation.IconOnly")
                 default: break
                 }
             }
             return l10n("Layout.Recommendation.CustomValue")
-        case .order(let position):
-            return l10n("Layout.Recommendation.Position", String(position))
-        case .limit(let limit):
-            return l10n("Layout.Recommendation.Items", String(limit))
-        case .variant(let variant):
-            return variant.rawValue
-        case .indent(let indent):
+        }
+        if let variant = value.variant {
+            return leaf == .variant ? variant.rawValue : l10n("Layout.Recommendation.CustomValue")
+        }
+        if let order = value.order {
+            return l10n("Layout.Recommendation.Items", String(order.count))
+        }
+        if let limit = value.limit {
+            return limit == 0 ? l10n("Layout.Recommendation.Unlimited") : l10n("Layout.Recommendation.Items", String(limit))
+        }
+        if let indent = value.indent {
             let anchor: String
             switch indent.anchor {
             case .disclosure: anchor = l10n("Layout.Recommendation.Disclosure")
@@ -773,51 +786,73 @@ final class AppController {
             return l10n("Layout.Recommendation.IndentSummary",
                         String(indent.headingUnits ?? 0), String(indent.rowUnits ?? 0), anchor)
         }
+        return l10n("Layout.Default")
     }
 
-    private func syncRecommendationSelection(for plan: UIPlacementRecommendationPlan) {
-        let key = "\(plan.revision.rawValue)|\(plan.recommendationDigest)"
+    private func syncRecommendationSelection(for plan: UIPlacementPlan?) {
+        let key = plan.map { "\($0.revision.rawValue)|\($0.planDigest)" } ?? ""
         if recommendationReviewKey != key {
             recommendationReviewKey = key
-            recommendationSelection = plan.defaultSelection
+            recommendationSelection = plan?.defaultSelection ?? []
         }
     }
 
     func recommendationEditorValue() -> Value {
         let editor = recommendationEditor()
-        let plan = uiPlacements.recommendationUpdatePlan
+        let plan = uiPlacements.planSupported ? uiPlacements.recommendationPlan : nil
         syncRecommendationSelection(for: plan)
         let editable = editor.status == .ready
-        let visible = editable && plan.available && !plan.changes.isEmpty
-            && ignoredRecommendationDigest != plan.recommendationDigest
-        let overLimit = plan.exceedsBatchLimit(selecting: recommendationSelection)
-        let limitMessage = overLimit ? l10n("Layout.Recommendation.SelectionLimit") : ""
-        var summary = l10n("Layout.Recommendation.Changes", String(plan.changes.count))
-        if plan.safeCount > 0 {
-            summary += " · " + l10n("Layout.Recommendation.Safe", String(plan.safeCount))
+        let hasChanges = plan?.hasAnyChanges == true
+        let recommendationDigest = uiPlacements.recommendationDigest
+        let visible = editable && uiPlacements.planSupported && hasChanges
+            && (recommendationDigest.isEmpty || ignoredRecommendationDigest != recommendationDigest)
+        let changesCount = plan?.totalChangeCount ?? 0
+        let safeCount = plan?.safeCount ?? 0
+        let customCount = (plan?.overrideCount ?? 0) + (plan?.dormantCount ?? 0)
+        var summary = l10n("Layout.Recommendation.Changes", String(changesCount))
+        if safeCount > 0 {
+            summary += " · " + l10n("Layout.Recommendation.Safe", String(safeCount))
         }
-        if plan.overrideCount > 0 {
-            summary += " · " + l10n("Layout.Recommendation.CustomKept", String(plan.overrideCount))
+        if customCount > 0 {
+            summary += " · " + l10n("Layout.Recommendation.CustomKept", String(customCount))
         }
-        let regions = plan.regions.map { region in
+        var regions = (plan?.regions ?? []).map { region in
             Value.record([
                 "id": .string(region.regionId.rawValue),
                 "title": .string(recommendationRegionTitle(region.regionId)),
                 "changes": .list(region.changes.map { change in
                     let field = recommendationFieldLabel(change)
-                    let before = recommendationValueText(change.currentValue, leaf: change.leaf, entryId: change.entryId)
-                    let after = recommendationValueText(change.recommendedValue, leaf: change.leaf, entryId: change.entryId)
+                    let before = recommendationValueText(change.current, leaf: change.leaf, entryId: change.id)
+                    let after = recommendationValueText(change.target, leaf: change.leaf, entryId: change.id)
                     let diff = field.isEmpty ? "\(before) → \(after)" : "\(field) · \(before) → \(after)"
                     return .record([
-                        "id": .string(change.id),
+                        "id": .string(change.key),
                         "title": .string(recommendationChangeTitle(change)),
                         "diff": .string(diff),
-                        "custom": .bool(change.overwritesUserOverride),
+                        "custom": .bool(!change.defaultSelected),
                         "customLabel": .string(l10n("Layout.Recommendation.Custom")),
-                        "selected": .bool(recommendationSelection.contains(change.id)),
+                        "selected": .bool(recommendationSelection.contains(change.key)),
                     ])
                 }),
             ])
+        }
+        if let timelineChanges = plan?.timelineChangesList, !timelineChanges.isEmpty {
+            regions.append(.record([
+                "id": .string("timeline"),
+                "title": .string(l10n("Layout.Timeline.Title")),
+                "changes": .list(timelineChanges.map { change in
+                    let before = timelinePositionText(change.current)
+                    let after = timelinePositionText(change.target)
+                    return .record([
+                        "id": .string(change.key),
+                        "title": .string(l10n("Layout.Timeline.Class.\(change.classId.rawValue)")),
+                        "diff": .string("\(before) → \(after)"),
+                        "custom": .bool(!change.defaultSelected),
+                        "customLabel": .string(l10n("Layout.Recommendation.Custom")),
+                        "selected": .bool(recommendationSelection.contains(change.key)),
+                    ])
+                }),
+            ]))
         }
         let undo = uiPlacements.protectedUndo
         let undoTitle: String
@@ -835,11 +870,11 @@ final class AppController {
         return .record([
             "available": .bool(visible),
             "summary": .string(summary),
-            "reviewing": .bool(recommendationReviewOpen && plan.available && !plan.changes.isEmpty),
+            "reviewing": .bool(recommendationReviewOpen && hasChanges),
             "regions": .list(regions),
             "selected": .int(recommendationSelection.count),
-            "overLimit": .bool(overLimit),
-            "limitMessage": .string(limitMessage),
+            "overLimit": .bool(false),
+            "limitMessage": .string(""),
             "reassurance": .string(l10n("Layout.Recommendation.Reassurance")),
             "customSettings": .string(l10n("Layout.Recommendation.CustomSettings")),
             "applyTitle": .string(l10n("Layout.Recommendation.Apply")),
@@ -857,7 +892,7 @@ final class AppController {
 
     func openRecommendationReview() {
         recommendationReviewOpen = true
-        syncRecommendationSelection(for: uiPlacements.recommendationUpdatePlan)
+        syncRecommendationSelection(for: uiPlacements.recommendationPlan)
         window.recommendationChanged()
     }
 
@@ -874,10 +909,19 @@ final class AppController {
         setRecommendationSelection(id, selected: false)
     }
 
+    private func timelinePositionText(_ position: UIPlacementTimelinePosition?) -> String {
+        guard let position else { return l10n("Layout.Default") }
+        switch position {
+        case .inside: return l10n("Layout.Timeline.Fold")
+        case .outside: return l10n("Layout.Timeline.Show")
+        case .unknown: return l10n("Layout.Default")
+        }
+    }
+
     private func setRecommendationSelection(_ id: String, selected: Bool) {
-        let plan = uiPlacements.recommendationUpdatePlan
+        let plan = uiPlacements.recommendationPlan
         syncRecommendationSelection(for: plan)
-        guard plan.changes.contains(where: { $0.id == id }) else { return }
+        guard plan?.containsKey(id) == true else { return }
         if selected {
             recommendationSelection.insert(id)
         } else {
@@ -887,7 +931,7 @@ final class AppController {
     }
 
     func ignoreRecommendation() {
-        let digest = uiPlacements.recommendationUpdatePlan.recommendationDigest
+        let digest = uiPlacements.recommendationDigest
         guard !digest.isEmpty else { return }
         ignoredRecommendationDigest = digest
         UserDefaults.standard.set(digest, forKey: "layoutRecommendation.ignored.macos:regular")
@@ -895,13 +939,9 @@ final class AppController {
     }
 
     func applyRecommendationSelection() async -> Bool {
-        let plan = uiPlacements.recommendationUpdatePlan
+        let plan = uiPlacements.recommendationPlan
         syncRecommendationSelection(for: plan)
         let selection = recommendationSelection
-        guard !plan.exceedsBatchLimit(selecting: selection) else {
-            window.recommendationChanged()
-            return false
-        }
         let outcome = await uiPlacements.applyRecommendationUpdate(selecting: selection)
         switch outcome {
         case .applied, .noChange:
@@ -917,6 +957,132 @@ final class AppController {
     func undoProtectedChange() async {
         _ = await uiPlacements.undoProtectedChange()
         window.recommendationChanged()
+    }
+
+    func timelineEditorValue() -> Value {
+        let state = uiPlacements.timelineEditor
+        return .record([
+            "available": .bool(state.available),
+            "adopted": .bool(state.adopted),
+            "scope": .string(state.scope.rawValue),
+            "revision": .string(state.revision?.rawValue ?? ""),
+            "digest": .string(state.recommendationDigest ?? ""),
+            "status": .string(state.status.rawValue),
+            "feedback": .string(state.feedback?.rawValue ?? ""),
+            "canEdit": .bool(state.canEdit),
+            "canRetry": .bool(state.canRetry),
+            "hasAnyOverride": .bool(state.hasAnyOverride),
+            "hasInactiveChoices": .bool(state.hasInactiveChoices),
+            "inactiveCount": .int(state.inactiveChoices.count + state.unknownInactiveChoiceCount),
+            "unknownInactiveCount": .int(state.unknownInactiveChoiceCount),
+            "unknownInactiveLabel": .string(state.unknownInactiveChoiceCount > 0
+                ? l10n("Layout.Timeline.OtherSettings", String(state.unknownInactiveChoiceCount)) : ""),
+            "inactiveChoices": .list(state.inactiveChoices.map { choice in
+                .record([
+                    "id": .string(choice.id),
+                    "title": .string(timelineInactiveChoiceTitle(choice.kind)),
+                    "scope": .string(choice.scope.rawValue),
+                    "scopeTitle": .string(timelineScopeTitle(choice.scope)),
+                    "value": .string(timelineInactiveChoiceValue(choice.kind)),
+                ])
+            }),
+            "disclosure": .string(state.disclosure.rawValue),
+            "grouping": .string(state.grouping.rawValue),
+            "entryIDs": .list(state.entries.map { .string($0.classId.rawValue) }),
+            "entries": .list(state.entries.map { entry in
+                .record([
+                    "id": .string(entry.classId.rawValue),
+                    "position": .string(entry.position.rawValue),
+                    "hasOverride": .bool(entry.hasOverride),
+                ])
+            }),
+        ])
+    }
+
+    private func timelineInactiveChoiceTitle(_ kind: UIPlacementReader.TimelineInactiveChoice.Kind) -> String {
+        switch kind {
+        case .position(let classId, _): l10n("Layout.Timeline.Class.\(classId.rawValue)")
+        case .initialDisclosure: l10n("Layout.Timeline.InitialState")
+        case .grouping: l10n("Layout.Timeline.Grouping")
+        case .style: l10n("Layout.Timeline.Style")
+        }
+    }
+
+    private func timelineInactiveChoiceValue(_ kind: UIPlacementReader.TimelineInactiveChoice.Kind) -> String {
+        switch kind {
+        case .position(_, let position):
+            position == .inside ? l10n("Layout.Timeline.Fold") : l10n("Layout.Timeline.Show")
+        case .initialDisclosure(let disclosure):
+            disclosure == .expanded ? l10n("Layout.Timeline.Disclosure.expanded") : l10n("Layout.Timeline.Disclosure.collapsed")
+        case .grouping(let grouping):
+            l10n("Layout.Timeline.Grouping.\(grouping.rawValue)")
+        case .style(let style):
+            style == .card ? l10n("Layout.Timeline.Style.card") : l10n("Layout.Timeline.Style.compact")
+        }
+    }
+
+    private func timelineScopeTitle(_ scope: UIPlacementScope) -> String {
+        switch scope.rawValue {
+        case "global": l10n("Layout.Timeline.Scope.global")
+        case "compact": l10n("Layout.Timeline.Scope.compact")
+        case "regular": l10n("Layout.Timeline.Scope.regular")
+        case "ios:compact": l10n("Layout.Timeline.Scope.ios:compact")
+        case "ios:regular": l10n("Layout.Timeline.Scope.ios:regular")
+        case "macos:regular": l10n("Layout.Timeline.Scope.macos:regular")
+        case "web:compact": l10n("Layout.Timeline.Scope.web:compact")
+        case "web:regular": l10n("Layout.Timeline.Scope.web:regular")
+        case "android:compact": l10n("Layout.Timeline.Scope.android:compact")
+        case "android:regular": l10n("Layout.Timeline.Scope.android:regular")
+        case "harmony:compact": l10n("Layout.Timeline.Scope.harmony:compact")
+        case "harmony:regular": l10n("Layout.Timeline.Scope.harmony:regular")
+        default: scope.rawValue
+        }
+    }
+
+    func editTimeline(kind: String, id: String, value: String, keepInactive: Bool) async -> Value {
+        let before = uiPlacements.timelineEditor
+        let keep: Bool? = before.hasInactiveChoices ? keepInactive : nil
+        let edits: [UIPlacementReader.TimelineEdit]
+        switch kind {
+        case "retry":
+            uiPlacements.retry()
+            window.timelineLayoutChanged()
+            return .record(["close": .bool(true), "notice": .string("")])
+        case "restore":
+            _ = await uiPlacements.restoreTimelineDefaults()
+            window.timelineLayoutChanged()
+            return .record(["close": .bool(true), "notice": .string("")])
+        case "position":
+            let classId = UIPlacementTimelineClassID(rawValue: id)
+            let position = UIPlacementTimelinePosition(rawValue: value)
+            edits = [.setPosition(classId, position)]
+        case "disclosure":
+            let disclosure = UIPlacementTimelineDisclosure(rawValue: value)
+            edits = [.setScene(initialDisclosure: disclosure)]
+        case "grouping":
+            let grouping = UIPlacementTimelineGrouping(rawValue: value)
+            edits = [.setScene(grouping: grouping)]
+        default:
+            return .record(["close": .bool(true), "notice": .string("")])
+        }
+        let session = UIPlacementReader.TimelineTakeoverSession.open(from: before, edits: edits)
+        guard before.canEdit else {
+            let notice = UIPlacementReader.TimelineTakeoverSession.notice(
+                for: before.status, feedback: before.feedback, outcome: nil
+            )?.rawValue ?? ""
+            return .record(["close": .bool(session == nil), "notice": .string(notice)])
+        }
+        let outcome = await uiPlacements.editTimeline(session?.edits ?? edits, keepInactiveChoices: keep)
+        window.timelineLayoutChanged()
+        if let session {
+            switch session.resolveOutcome(outcome, latestState: uiPlacements.timelineEditor) {
+            case .close:
+                return .record(["close": .bool(true), "notice": .string("")])
+            case .keepOpen(let notice):
+                return .record(["close": .bool(false), "notice": .string(notice?.rawValue ?? "")])
+            }
+        }
+        return .record(["close": .bool(outcome == .saved), "notice": .string("")])
     }
 
     private func applySettings() {

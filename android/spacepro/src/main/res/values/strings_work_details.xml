@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="spacepro_work_steps">
+        <item quantity="one">%1$d step</item>
+        <item quantity="other">%1$d steps</item>
+    </plurals>
+    <string name="spacepro_work_running">Working · %1$s</string>
+    <string name="spacepro_work_action">Action</string>
+    <string name="spacepro_work_result">Result</string>
+    <string name="spacepro_work_thought">Thought</string>
+    <string name="spacepro_work_image">Image</string>
+    <string name="spacepro_work_update">Update</string>
+    <string name="spacepro_work_failed">Failed</string>
+    <string name="spacepro_work_loading">Loading details…</string>
+    <string name="spacepro_work_unavailable">Couldn\'t load these details.</string>
+    <string name="spacepro_work_full">Show full details</string>
+    <string name="spacepro_work_more">Show more steps</string>
+</resources>

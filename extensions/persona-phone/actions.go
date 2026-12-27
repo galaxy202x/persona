@@ -434,6 +434,9 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	if err != nil {
 		return nil, err
 	}
+	if st.receipts == nil {
+		return nil, errors.New("Persona Phone write store is unavailable")
+	}
 	text, err := st.receipts.commit(receiptKey(pw.dev.id, requestID), string(keyData), func() (string, error) {
 		if err := ctx.Err(); err != nil {
 			return "", err

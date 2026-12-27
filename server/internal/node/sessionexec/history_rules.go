@@ -157,7 +157,11 @@ func ProbePublication(previous, list []proto.Session, incomplete bool, now time.
 // FreshProbeInventory reports whether an inventory stamped at at is recent
 // enough to answer existence.
 func FreshProbeInventory(at, now time.Time) bool {
-	return !at.IsZero() && now.Sub(at) <= SessionProbeInventoryMaxAge
+	if at.IsZero() {
+		return false
+	}
+	elapsed := now.Sub(at)
+	return elapsed >= 0 && elapsed <= SessionProbeInventoryMaxAge
 }
 
 // InventoryContains reports whether id names any row's primary id or alias,

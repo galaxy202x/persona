@@ -6,8 +6,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The gate's own reading of a command line: op as the program after assignments and wrappers, inside sh -c, in a
@@ -212,32 +215,27 @@ func TestOpBashVerdictOtherOS(t *testing.T) {
 }
 
 // An Agent's ordinary Bash request must reach the op gate; the cua-only early return used to drop it first.
+// The refusal comes before the content taint check, which would ask the owner about a command that must not run.
 func TestOpGateHookReachesAgentBash(t *testing.T) {
 	oldOS := opGateOS
 	opGateOS = "darwin"
 	t.Cleanup(func() { opGateOS = oldOS })
 	t.Setenv(opServiceAccountEnv, "")
+	t.Setenv(execpolicy.EnvTaintExecPolicyMode, string(proto.TaintExecPolicyEnforce))
 	n := codexTestNode(t)
-	withFakeHub(t, n)
+	hub := withFakeHub(t, n)
 	const agent = "33333333-3333-4333-8333-333333333333"
-	for _, command := range []string{"op vault list", "o'p' vault list", `\o\p vault list`} {
-		raw, err := json.Marshal(hookInput{
-			HookEventName: "PreToolUse", SessionID: agent, ToolName: "Bash", ToolUseID: "toolu_op",
-			ToolInput: hookwire.Payload(`{"command":` + strconv.Quote(command) + `}`),
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
+	n.state.put(agent, sessionState{ContentTaint: proto.NewContentTaint(proto.TaintSourceInbox, "inbox:item", "lin-op", 1, true, time.Now())})
+	for _, command := range []string{"op vault list", "o'p' vault list", `\o\p vault list`, "op vault list && rm -rf /"} {
+		raw, _ := json.Marshal(hookInput{HookEventName: "PreToolUse", SessionID: agent, ToolName: "Bash", ToolUseID: "toolu_op",
+			ToolInput: hookwire.Payload(`{"command":` + strconv.Quote(command) + `}`)})
 		out, err := n.handleHook(context.Background(), sockRequest{Input: raw, Attempt: "a1"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if out == nil {
-			t.Fatalf("the Agent's %q op Bash request was dropped before the gate", command)
-		}
-		encoded, _ := json.Marshal(out)
-		if !strings.Contains(string(encoded), `"permissionDecision":"deny"`) {
-			t.Fatalf("%q: op Bash gate did not deny: %s", command, encoded)
+		encoded, _ := json.Marshal(out) // null: dropped before the gate
+		if !strings.Contains(string(encoded), `"permissionDecision":"deny"`) || !strings.Contains(string(encoded), "1Password") || len(hub.interactions()) != 0 {
+			t.Fatalf("%q: op Bash gate did not deny first: %s, cards %+v", command, encoded, hub.interactions())
 		}
 	}
 }

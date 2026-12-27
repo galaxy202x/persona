@@ -90,12 +90,14 @@ nonisolated struct RewindPreview: Decodable, Equatable, Sendable {
     var relayed: Int?
     var working: Bool?
     var waiting: Int?
+    /// Tasks that still need attention are brought up once more, and senders see that their message was rewound.
+    var toldAgain: Bool?
     /// The last line that goes: sent back with the rewind, which is refused once more has come.
     var boundary: String?
 
     enum CodingKeys: String, CodingKey {
         case moved, turns, supervision, relayed, working, waiting, boundary
-        case targetItemID = "target_item_id", midTurn = "mid_turn", firstMessage = "first_message"
+        case targetItemID = "target_item_id", midTurn = "mid_turn", firstMessage = "first_message", toldAgain = "told_again"
     }
 }
 

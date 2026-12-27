@@ -147,3 +147,51 @@ func TestReleasedAuditNativeCorrections(t *testing.T) {
 		}
 	}
 }
+
+func TestReleasedAuditApplePrePlanCorrections(t *testing.T) {
+	// 1. macos:regular core/agents.directory-actions: DirectoryControls renders filters before search (agent-list.loom).
+	macos := ReleasedForHost(assistantwire.UIPlacementHostMacos)
+	macDir := findReleasedBucket(t, macos, "macos:regular", "core/agents.directory-actions")
+	wantMacDir := []assistantwire.UIPlacementID{"core/agents.directory-filters", "core/agents.directory-search"}
+	if !slices.Equal(entryIDs(macDir.Entries), wantMacDir) {
+		t.Errorf("macos:regular core/agents.directory-actions order = %v, want %v", entryIDs(macDir.Entries), wantMacDir)
+	}
+
+	ios := ReleasedForHost(assistantwire.UIPlacementHostIos)
+
+	// 2. ios:compact core/inbox.list-toolbar selection-actions is in moreMenu (more); ios:regular stays pinned (InboxView.swift).
+	inboxCompact := findReleasedBucket(t, ios, "ios:compact", "core/inbox.list-toolbar")
+	if got := entryVisMap(inboxCompact.Entries)["core/inbox.selection-actions"]; got != more {
+		t.Errorf("ios:compact core/inbox.selection-actions = %s, want more", got)
+	}
+	inboxRegular := findReleasedBucket(t, ios, "ios:regular", "core/inbox.list-toolbar")
+	if got := entryVisMap(inboxRegular.Entries)["core/inbox.selection-actions"]; got != pinned {
+		t.Errorf("ios:regular core/inbox.selection-actions = %s, want pinned", got)
+	}
+
+	for _, scope := range []assistantwire.UIPlacementScope{"ios:compact", "ios:regular"} {
+		// 3. core/agents.row-menu: seen, rename, pin (topIDs) and close (top-level destructive last slot) are pinned;
+		//    delete stays more when close is also offered (native conditionally promotes delete when close is absent).
+		row := findReleasedBucket(t, ios, scope, "core/agents.row-menu")
+		rowVis := entryVisMap(row.Entries)
+		for _, id := range []assistantwire.UIPlacementID{
+			"core/agents.row-seen",
+			"core/agents.row-rename",
+			"core/agents.row-pin",
+			"core/agents.row-close",
+		} {
+			if rowVis[id] != pinned {
+				t.Errorf("%s core/agents.row-menu %s = %s, want pinned", scope, id, rowVis[id])
+			}
+		}
+		if rowVis["core/agents.row-delete"] != more {
+			t.Errorf("%s core/agents.row-menu core/agents.row-delete = %s, want more", scope, rowVis["core/agents.row-delete"])
+		}
+
+		// 4. core/files.preview-toolbar: archive-entry-download is pinned on the primary FileViewer.swift surface.
+		preview := findReleasedBucket(t, ios, scope, "core/files.preview-toolbar")
+		if got := entryVisMap(preview.Entries)["core/files.archive-entry-download"]; got != pinned {
+			t.Errorf("%s core/files.archive-entry-download = %s, want pinned", scope, got)
+		}
+	}
+}

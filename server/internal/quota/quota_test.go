@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"pgregory.net/rapid"
 )
 
 func TestDoUserAgent(t *testing.T) {
@@ -503,6 +504,165 @@ func TestDoBlocksAcceptEncodingAndRangeRedactionBypasses(t *testing.T) {
 		}
 		if resp.Status != http.StatusOK || strings.Contains(resp.Body, secret[:6]) || !strings.Contains(resp.Body, KeyPlaceholder) {
 			t.Fatalf("range response leaked secret prefix or was partial: %+v", resp)
+		}
+	})
+}
+
+func TestRootAndTargetPreserveTrailingEscapedSlash(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		base        string
+		wantEscaped string
+		wantPath    string
+	}{
+		{
+			name:        "trailing uppercase %2F",
+			base:        "https://gw.example.com/tenant%2F",
+			wantEscaped: "/tenant%2F",
+			wantPath:    "/tenant/",
+		},
+		{
+			name:        "trailing %2F followed by literal slash",
+			base:        "https://gw.example.com/tenant%2F/",
+			wantEscaped: "/tenant%2F",
+			wantPath:    "/tenant/",
+		},
+		{
+			name:        "trailing %2F before /v1",
+			base:        "https://gw.example.com/tenant%2F/v1",
+			wantEscaped: "/tenant%2F",
+			wantPath:    "/tenant/",
+		},
+		{
+			name:        "trailing lowercase %2f before /v1 and literal slashes",
+			base:        "https://gw.example.com/tenant%2f/v1///",
+			wantEscaped: "/tenant%2f",
+			wantPath:    "/tenant/",
+		},
+		{
+			name:        "repeated literal slashes before /v1",
+			base:        "https://gw.example.com/api//v1/",
+			wantEscaped: "/api",
+			wantPath:    "/api",
+		},
+		{
+			name:        "encoded slash inside v1 segment is not stripped",
+			base:        "https://gw.example.com/tenant%2Fv1",
+			wantEscaped: "/tenant%2Fv1",
+			wantPath:    "/tenant/v1",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := Root(tc.base)
+			if err != nil {
+				t.Fatalf("Root(%q): %v", tc.base, err)
+			}
+			if root.EscapedPath() != tc.wantEscaped || root.Path != tc.wantPath {
+				t.Fatalf("Root(%q) = escaped %q path %q, want escaped %q path %q",
+					tc.base, root.EscapedPath(), root.Path, tc.wantEscaped, tc.wantPath)
+			}
+		})
+	}
+
+	target, err := Target("https://gw.example.com/tenant%2F/v1", "/orgs/dept%2Fbeta/usage?k=1")
+	if err != nil {
+		t.Fatalf("Target: %v", err)
+	}
+	if wantEsc, wantPath := "/tenant%2F/orgs/dept%2Fbeta/usage", "/tenant//orgs/dept/beta/usage"; target.EscapedPath() != wantEsc || target.Path != wantPath || target.RawQuery != "k=1" {
+		t.Fatalf("Target = escaped %q path %q query %q, want %q %q %q",
+			target.EscapedPath(), target.Path, target.RawQuery, wantEsc, wantPath, "k=1")
+	}
+
+	var gotEscaped, gotPath string
+	gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotEscaped, gotPath = r.URL.EscapedPath(), r.URL.Path
+		_, _ = io.WriteString(w, r.URL.EscapedPath())
+	}))
+	defer gw.Close()
+
+	resp, err := Do(context.Background(), nil, gw.URL+"/tenant%2F/v1", "sk-a/b", Request{
+		URL: "/keys/" + KeyPlaceholder + "/usage",
+	})
+	if err != nil {
+		t.Fatalf("Do: %v", err)
+	}
+	if wantEsc, wantPath := "/tenant%2F/keys/sk-a%2Fb/usage", "/tenant//keys/sk-a/b/usage"; gotEscaped != wantEsc || gotPath != wantPath {
+		t.Fatalf("gateway got escaped %q path %q, want %q %q", gotEscaped, gotPath, wantEsc, wantPath)
+	}
+	if strings.Contains(resp.Body, "sk-a/b") || strings.Contains(resp.Body, "sk-a%2Fb") {
+		t.Fatalf("response leaked key: %+v", resp)
+	}
+}
+
+func TestRapidRootAndTargetPreserveEscapedPath(t *testing.T) {
+	segPool := []string{"api", "tenant/", "a/b/", "team/alpha", "v1", "v1/", "org space", "k?v"}
+	rapid.Check(t, func(t *rapid.T) {
+		baseCount := rapid.IntRange(0, 4).Draw(t, "baseCount")
+		baseSegs := make([]string, baseCount)
+		for i := range baseSegs {
+			baseSegs[i] = rapid.SampledFrom(segPool).Draw(t, "baseSeg")
+		}
+		extraV1 := rapid.Bool().Draw(t, "extraV1")
+		slashesBeforeV1 := rapid.IntRange(1, 2).Draw(t, "slashesBeforeV1")
+		trailingSlashes := rapid.IntRange(0, 2).Draw(t, "trailingSlashes")
+
+		var baseEsc strings.Builder
+		for _, seg := range baseSegs {
+			baseEsc.WriteByte('/')
+			baseEsc.WriteString(url.PathEscape(seg))
+		}
+		if extraV1 {
+			baseEsc.WriteString(strings.Repeat("/", slashesBeforeV1))
+			baseEsc.WriteString("v1")
+		}
+		baseEsc.WriteString(strings.Repeat("/", trailingSlashes))
+
+		baseURL := "https://gw.example.com" + baseEsc.String()
+		root, err := Root(baseURL)
+		if err != nil {
+			t.Fatalf("Root(%q): %v", baseURL, err)
+		}
+
+		// Compute expected segments: strip one trailing literal "v1" segment.
+		wantBaseSegs := append([]string(nil), baseSegs...)
+		if !extraV1 && len(wantBaseSegs) > 0 && wantBaseSegs[len(wantBaseSegs)-1] == "v1" {
+			wantBaseSegs = wantBaseSegs[:len(wantBaseSegs)-1]
+		}
+		var wantRootEsc, wantRootPath strings.Builder
+		for _, seg := range wantBaseSegs {
+			wantRootEsc.WriteByte('/')
+			wantRootEsc.WriteString(url.PathEscape(seg))
+			wantRootPath.WriteByte('/')
+			wantRootPath.WriteString(seg)
+		}
+		if root.EscapedPath() != wantRootEsc.String() || root.Path != wantRootPath.String() {
+			t.Fatalf("Root(%q) = escaped %q path %q, want escaped %q path %q",
+				baseURL, root.EscapedPath(), root.Path, wantRootEsc.String(), wantRootPath.String())
+		}
+		unesc, err := url.PathUnescape(root.EscapedPath())
+		if err != nil || unesc != root.Path {
+			t.Fatalf("Root(%q) escaped/path mismatch: unescape(%q) = %q (%v), path = %q",
+				baseURL, root.EscapedPath(), unesc, err, root.Path)
+		}
+
+		relCount := rapid.IntRange(1, 3).Draw(t, "relCount")
+		var relEsc, relPath strings.Builder
+		for i := 0; i < relCount; i++ {
+			seg := rapid.SampledFrom(segPool).Draw(t, "relSeg")
+			relEsc.WriteByte('/')
+			relEsc.WriteString(url.PathEscape(seg))
+			relPath.WriteByte('/')
+			relPath.WriteString(seg)
+		}
+		target, err := Target(baseURL, relEsc.String())
+		if err != nil {
+			t.Fatalf("Target(%q, %q): %v", baseURL, relEsc.String(), err)
+		}
+		wantTargetEsc := wantRootEsc.String() + relEsc.String()
+		wantTargetPath := wantRootPath.String() + relPath.String()
+		if target.EscapedPath() != wantTargetEsc || target.Path != wantTargetPath {
+			t.Fatalf("Target(%q, %q) = escaped %q path %q, want escaped %q path %q",
+				baseURL, relEsc.String(), target.EscapedPath(), target.Path, wantTargetEsc, wantTargetPath)
 		}
 	})
 }

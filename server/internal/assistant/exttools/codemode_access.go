@@ -110,7 +110,7 @@ var builtinReadOnly = map[string]bool{
 	"direction_get": true, "list_agents": true, "search_knowledge": true,
 	// Inbox, mail and meeting reads. meeting_upcoming can start a calendar grant.
 	"inbox_list": true, "inbox_get": true, "inbox_folders": true,
-	"mail_search": true, "mail_read": true, "mail_accounts": true,
+	"mail_search": true, "mail_read": true, "mail_mailboxes": true, "mail_accounts": true,
 	"list_followups": true, "meeting_bookings": true,
 	"meeting_lines": true, "meeting_artifacts": true, "meeting_read_doc": true,
 	"imessage_chats": true, "imessage_read": true, "imessage_search": true,

@@ -113,7 +113,3 @@ func (u *updater) clearControlledProgress() {
 	u.setUpgradeStatusLocked("", nil, nil)
 	u.mu.Unlock()
 }
-
-func (u *updater) clearFailedControlled() {
-	updateprogram.ClearFailedControlled(u.dir, u.h.logf, u.clearControlledProgress)
-}

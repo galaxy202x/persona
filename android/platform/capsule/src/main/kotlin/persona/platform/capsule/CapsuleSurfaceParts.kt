@@ -123,7 +123,7 @@ private fun CapsuleMarkdown(text: String, modifier: Modifier) {
         colors = markdownColor(text = palette.ink, codeBackground = palette.sunken, inlineCodeBackground = palette.sunken,
             dividerColor = palette.line, tableBackground = palette.surface),
         typography = markdownTypography(h1 = type.headline, h2 = type.headline, h3 = type.bodyStrong, h4 = type.bodyStrong,
-            h5 = type.callout, h6 = type.caption, text = body, paragraph = body, code = type.code, inlineCode = type.code,
+            h5 = type.callout, h6 = type.caption, text = body, paragraph = body, code = type.code, inlineCode = type.markdownInlineCode(body),
             quote = type.callout.copy(color = palette.ink2), ordered = body, bullet = body, list = body, table = body,
             textLink = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))))
 }

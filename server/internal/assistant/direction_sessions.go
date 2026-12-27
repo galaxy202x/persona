@@ -306,7 +306,7 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 		}
 		return proto.Session{}
 	}()) {
-		if s.directionSessionHidden(ctx, id, live, func(sp string) bool { return s.trackPolicy(ctx, sp).HideFromExtensions }) {
+		if s.directionSessionHidden(ctx, id, live, func(sp string) bool { return s.trackPolicy(ctx, sp).HidesFromExtensions() }) {
 			return &directionRefusal{status: http.StatusNotFound, code: "session_not_found", err: errDirectionSessionNotFound}
 		}
 	}
@@ -330,7 +330,7 @@ func (s *Service) directionFilingExtensionGuard(ctx context.Context, machine, si
 // conversation-backed direction, whether its space cannot be determined). Outside directions without a hidden coding
 // Agent live in the default space and remain visible.
 func (s *Service) directionHiddenFromExtension(ctx context.Context, id string, record direction, known bool) bool {
-	return s.directionHidden(ctx, id, record, known, func(sp string) bool { return s.trackPolicy(ctx, sp).HideFromExtensions })
+	return s.directionHidden(ctx, id, record, known, func(sp string) bool { return s.trackPolicy(ctx, sp).HidesFromExtensions() })
 }
 
 func (s *Service) directionHidden(ctx context.Context, id string, record direction, known bool, blocked func(string) bool) bool {

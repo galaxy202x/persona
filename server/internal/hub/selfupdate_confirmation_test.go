@@ -19,6 +19,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 )
@@ -180,6 +181,32 @@ func TestClientCompatibilityRechecksAtSwitch(t *testing.T) {
 	}
 }
 
+// The approval is for one warning, not for its content: after the warning went away, the same one needs a new decision.
+func TestClientCompatibilityAsksAgainWhenAWarningReturns(t *testing.T) {
+	server, _, execs := compatibilityHub(t)
+	updater := server.upd
+	_, err := updater.check(t.Context())
+	requireNoError(t, err)
+	token := postCompatibility(t, updater, `{}`, http.StatusConflict).ConfirmClientCompat
+	warned, switches := server.apps.byCred, make(chan bool, 3)
+	updater.handover = func(context.Context, string, int64) error {
+		switches <- true
+		server.apps.mu.Lock()
+		defer server.apps.mu.Unlock()
+		if server.apps.byCred != nil {
+			server.apps.byCred = nil // compatible at the second check
+		} else {
+			server.apps.byCred = warned // and the same devices again at the third
+		}
+		return hubedge.ErrBusy
+	}
+	postCompatibility(t, updater, fmt.Sprintf(`{"now":true,"confirm_client_compat":%q}`, token), http.StatusOK)
+	waitForUpdate(t, updater, "a new decision", func() bool { return updater.view().State == "available" || len(switches) > 2 })
+	view := updater.view()
+	requireThat(t, len(switches) == 2 && view.ConfirmClientCompat != "" && view.ConfirmClientCompat != token && len(execs()) == 0,
+		"the old approval covered the returned warning: %d switches, %+v", len(switches), view)
+}
+
 func TestClientCompatibilityCannotConvertAutomaticAttempt(t *testing.T) {
 	server, _, execs := compatibilityHub(t)
 	updater := server.upd
@@ -288,7 +315,7 @@ func TestConfirmedClientUpgradeWatchdogRollback(t *testing.T) {
 	restarted := false
 	err := update.Watch(t.Context(), unhealthy.Client(), pending, path, time.Now(), time.Second,
 		func() error { return installState(updater.dir).CheckRollback(pending.ControlledAttempt) },
-		func() error { return updater.restorePrograms(pending) }, func() error {
+		func() error { return updateprogram.RestorePrograms(updater.rollbackDeps(), pending) }, func() error {
 			restarted = true
 			return nil
 		})
@@ -315,5 +342,29 @@ func TestConfirmedClientUpgradeWatchdogRollback(t *testing.T) {
 		if token := postCompatibility(t, restored, body, http.StatusConflict).ConfirmClientCompat; token == "" || token == challenge {
 			t.Fatal("the restored build reused the old confirmation")
 		}
+	}
+}
+
+// The preflight tells new impact from old by the running Hub's own rules, and asks for the build unit the app named.
+func TestOnlinePreflightComparesWithTheRunningRules(t *testing.T) {
+	server, _, _ := compatibilityHub(t)
+	running := hubPolicy{}.WithClientFloors(proto.MinAppBuild, proto.MinClientProtocol).WithBuildFloors(map[string]int64{"ios/beta": 100})
+	server.upd.clientPolicy = &running
+	beta := server.apps.byCred["tablet"] // build 10: only the beta unit is already refused
+	beta.Channel = "beta"
+	server.apps.byCred["beta"] = beta
+	addTestClient(server, &client{device: "live", role: roleFull, meta: clientMeta{Platform: "ios-app", Channel: "beta", ClientProtocol: proto.MinClientProtocol, MinHubProtocol: proto.Protocol}})
+	if _, err := server.upd.check(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if status := server.upd.view().Upgrade; status == nil || status.NewlyIncompatibleCount != 1 || status.PreviouslyIncompatibleCount != 2 {
+		t.Fatalf("impact against the running rules: %+v", status)
+	}
+}
+
+func TestUpgradeRequesterCarriesTheChannel(t *testing.T) {
+	ctx := context.WithValue(t.Context(), requestClientKey{}, requestClient{Platform: "android", Channel: "Beta", Version: "1.0", Build: 7})
+	if by := upgradeRequestedBy(ctx); by != updateprogram.NewRequester("", assistantwire.ClientApp{Platform: "android", Channel: "beta", Version: "1.0", Build: "7"}) {
+		t.Fatalf("requester = %+v", by)
 	}
 }

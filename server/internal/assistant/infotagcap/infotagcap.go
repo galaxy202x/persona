@@ -13,6 +13,7 @@ import (
 const (
 	DefaultCap   = 3
 	DefaultProbe = 5 * time.Minute
+	shortProbe   = 30 * time.Second
 )
 
 type probe struct {
@@ -28,11 +29,27 @@ type state struct {
 	probes      map[string]probe
 }
 
-// prune drops expired input probes, so a long-lived failing conversation does not retain its whole input history.
+// prune drops expired input probes and clamps future deadlines after backward wall-clock steps,
+// so a long-lived failing conversation neither retains stale inputs nor stalls recovery probes.
 func (s *state) prune(now time.Time) {
+	maxFull := now.Add(DefaultProbe)
+	maxShort := now.Add(shortProbe)
 	for key, p := range s.probes {
 		if !p.full.After(now) && !p.short.After(now) {
 			delete(s.probes, key)
+			continue
+		}
+		changed := false
+		if !p.full.IsZero() && p.full.After(maxFull) {
+			p.full = maxFull
+			changed = true
+		}
+		if !p.short.IsZero() && p.short.After(maxShort) {
+			p.short = maxShort
+			changed = true
+		}
+		if changed {
+			s.probes[key] = p
 		}
 	}
 }
@@ -95,7 +112,7 @@ func (b *Book) BeforeShort(sid, fingerprint, key string, now time.Time) bool {
 	if p.short.After(now) || p.full.After(now) {
 		return false
 	}
-	p.short = now.Add(30 * time.Second)
+	p.short = now.Add(shortProbe)
 	st.setProbe(key, p)
 	b.states[sid] = st
 	return true
@@ -130,7 +147,7 @@ func (b *Book) recordFailure(sid, fingerprint, key, turn string, now time.Time, 
 	if st.fails >= DefaultCap && st.turns >= 2 {
 		st.prune(now)
 		p := st.probes[key]
-		p.short = now.Add(30 * time.Second)
+		p.short = now.Add(shortProbe)
 		if fullLease {
 			p.full = now.Add(DefaultProbe)
 		}

@@ -49,10 +49,10 @@ func TestExtensionCallsWire(t *testing.T) {
 		`{"contribution":"archive","locale":"en","machine":{"id":"example-machine","name":"Example computer","os":"linux","online":true},"job":"job-1"}`,
 		`{}`)
 	checkMethodWire[wire.MemoryEntriesParams, json.RawMessage](t, extwire.MemoryEntriesMethod, "memory.entries",
-		`{"contribution":"library","limit":200,"after":"example-cursor"}`,
+		`{"contribution":"library","limit":200,"caller_scene":"third_party_ext","authorized_tiers":["life"],"after":"example-cursor"}`,
 		`{"entries":[],"tagged":true,"has_more":true,"after":"next-page","standing_bytes":4096}`)
 	checkMethodWire[wire.MemoryRecallParams, wire.MemoryRecallResult](t, extwire.MemoryRecallMethod, "memory.recall",
-		`{"contribution":"library","session_id":"session-a","trigger":"turn_open","domain":"work","space":"team-alpha","is_owner_private_space":true,"projects":["proj-a"],"query":"synthetic query","task_type":"open_deliberation","tool_scopes":["cli:git"],"error_sig":"exit_status_1","kinds":["workflow_card"],"entities":["proj-a"],"exclude_ids":["item-0"],"max_bytes":1400,"budget_ms":250}`,
+		`{"contribution":"library","session_id":"session-a","trigger":"turn_open","domain":"work","space":"team-alpha","is_owner_private_space":true,"caller_scene":"owner_leader","authorized_tiers":["life","health"],"projects":["proj-a"],"query":"synthetic query","task_type":"open_deliberation","tool_scopes":["cli:git"],"error_sig":"exit_status_1","kinds":["workflow_card"],"entities":["proj-a"],"exclude_ids":["item-0"],"max_bytes":1400,"budget_ms":250}`,
 		`{"items":[{"id":"item-1","text":"Verify read-only facts before concluding.","status":"active","domain":"work","speaker_verified":true,"kind":"workflow_card","sub_kind":"action_flow","triggers":{"task_types":["incident_debug"],"task_hint":"triage","tool_scopes":["cli:git"],"error_sigs":["exit_status_1"],"entities":["proj-a"]},"lineage_key":"lin-1","do_instead":"check status first","task_type":"incident_debug","steps":["inspect","verify"],"anti_patterns":["guess"],"verified":true,"score":95}],"total_bytes":128,"degraded":true,"warnings":["partial_index"],"trace_id":"trace-r1"}`)
 	checkMethodWire[wire.MemoryRecallParams, json.RawMessage](t, extwire.MemoryRecallRawMethod, "memory.recall",
 		`{"contribution":"library","trigger":"tool_error","tool_scopes":["cli:git"],"error_sig":"fatal_not_a_git_repository","max_bytes":256,"budget_ms":120}`,

@@ -106,21 +106,56 @@ func (o *Host) ComposerWorkspace(ctx context.Context, id string) (Worktree, []Wo
 	if err != nil {
 		return orcart.Worktree{}, nil, RuntimeError(err)
 	}
+	selected, err := uniqueLocalWorkspace(ctx, trees, id)
+	if err != nil {
+		return orcart.Worktree{}, nil, err
+	}
+	classified, err := classifyComposerWorkspace(ctx, o, selected)
+	return classified, trees, err
+}
+
+func uniqueLocalWorkspace(ctx context.Context, trees []Worktree, id string) (Worktree, error) {
+	selected, err := findLocalWorkspace(ctx, trees, id)
+	if err != nil {
+		return Worktree{}, err
+	}
+	if selected == nil {
+		return Worktree{}, composerError(ctx, "workspace_missing")
+	}
+	return *selected, nil
+}
+
+func findLocalWorkspace(ctx context.Context, trees []Worktree, id string) (*Worktree, error) {
+	if id == "" {
+		return nil, nil
+	}
 	var selected *orcart.Worktree
-	for _, w := range trees {
-		if w.WorktreeID == id && localWorkspace(w) {
+	for i := range trees {
+		w := &trees[i]
+		if w.WorktreeID == id && localWorkspace(*w) {
 			if selected != nil {
-				return orcart.Worktree{}, nil, composerError(ctx, "workspace_ambiguous")
+				return nil, composerError(ctx, "workspace_ambiguous")
 			}
-			copy := w
-			selected = &copy
+			selected = w
 		}
 	}
-	if selected != nil {
-		classified, e := classifyComposerWorkspace(ctx, o, *selected)
-		return classified, trees, e
+	return selected, nil
+}
+
+// A repository/path id can name a replacement checkout between the last read and a write.
+// Use the runtime's instance selector when supplied. Never retry a refused write by path.
+func mutationSelector(ctx context.Context, w Worktree) (string, error) {
+	identity := w.Identity
+	if localWorkspace(w) && w.WorktreeID != "" && !w.Removing {
+		if identity.Key == "" && identity.ExecutionHostID == "" && identity.InstanceID == "" {
+			return "id:" + w.WorktreeID, nil
+		}
+		if identity.ExecutionHostID == "local" && identity.InstanceID != "" && identity.InstanceID == w.InstanceID &&
+			identity.Key == "wt2:local:"+w.InstanceID {
+			return "identity:" + identity.Key, nil
+		}
 	}
-	return orcart.Worktree{}, nil, composerError(ctx, "workspace_missing")
+	return "", composerError(ctx, "identity_unavailable")
 }
 
 // Safety decisions require a full, non-delta catalog; never infer absence or children from a truncated list.
@@ -318,6 +353,7 @@ func (resolve Composer) Create(ctx context.Context, kind, id string, raw json.Ra
 	if err != nil {
 		return res, err
 	}
+	var parentSelector string
 	if !in.NoParent {
 		_, parent, _, _, e := resolve(ctx, kind, in.Parent)
 		if e != nil {
@@ -325,6 +361,10 @@ func (resolve Composer) Create(ctx context.Context, kind, id string, raw json.Ra
 		}
 		if FolderWorkspace(parent) && !slices.Contains(prepared.Composer.Capabilities, "folder_parent") {
 			return res, composerError(ctx, "folder_parent_unsupported")
+		}
+		parentSelector, err = mutationSelector(ctx, parent)
+		if err != nil {
+			return res, err
 		}
 	}
 	selector, _ := orcaRepoSelector(ctx, w)
@@ -384,7 +424,7 @@ func (resolve Composer) Create(ctx context.Context, kind, id string, raw json.Ra
 	if in.NoParent {
 		p.NoParent = true
 	} else {
-		p.ParentWorktree = "id:" + in.Parent
+		p.ParentWorktree = parentSelector
 		p.MatchFolderWorkspaces = true
 	}
 	if note := strings.TrimSpace(in.Note); note != "" {

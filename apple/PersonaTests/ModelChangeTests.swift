@@ -299,6 +299,15 @@ struct ModelChangeTests {
         let larger = "claude-opus-5-5-20260101[1m]"
         #expect(bareModel(larger) == "claude-opus-5-5[1m]")
         #expect(replyModelName(larger) == "Opus 5.5")
+        #expect(bareModel("gemini-4-neon-261118") == "gemini-4-neon")
+        #expect(bareModel("gemini-4-neon-261118[1m]") == "gemini-4-neon[1m]")
+        #expect(bareModel("vendor/seed-lite-261124-1") == "seed-lite")
+        #expect(bareModel("model-999999") == "model-999999")
+        #expect(bareModel("model-123456") == "model-123456")
+        #expect(bareModel("model-260015") == "model-260015")
+        #expect(bareModel("model-261301") == "model-261301")
+        #expect(bareModel("261118") == "261118")
+        #expect(bareModel("-261118") == "-261118")
         #expect(bareModel("deepseek-v3") == "deepseek-v3", "a version in the name is not Bedrock's suffix")
     }
 

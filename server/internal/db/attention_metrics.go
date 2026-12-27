@@ -25,7 +25,7 @@ type AttentionTodo struct {
 func (d *DB) AttentionTodoRows(ctx context.Context, since, until time.Time) ([]AttentionTodo, error) {
 	rows, err := d.pool.Query(ctx, `SELECT id, created_at, done_at IS NULL, COALESCE(done_at, created_at),
 		COALESCE(done_by, ''), start_error <> '', COALESCE(lifecycle_state, '')
-		FROM todos
+		FROM `+todosTable+`
 		WHERE (done_at >= $1 AND done_at <= $2) OR (done_at IS NULL AND starts_with(id, 'todo_ask_'))
 		ORDER BY created_at, id`, since, until)
 	if err != nil {
@@ -61,7 +61,7 @@ type AttentionDecisionResponse struct {
 func (d *DB) AttentionDecisionResponseRows(ctx context.Context, since, until time.Time) ([]AttentionDecisionResponse, error) {
 	rows, err := d.pool.Query(ctx, `SELECT d.todo_id, i.created_at, COALESCE(i.user_notified_at, i.created_at), d.created_at
 		FROM todo_decisions d
-		JOIN todos t ON t.id = d.todo_id
+		JOIN `+todosTable+` t ON t.id = d.todo_id
 		JOIN interactions i ON i.id = CASE
 			WHEN d.source = 'card' THEN NULLIF(d.source_message, '')
 			WHEN starts_with(t.id, 'todo_ask_') THEN 'ix_' || substring(t.id from 10)

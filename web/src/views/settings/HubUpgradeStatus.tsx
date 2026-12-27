@@ -19,8 +19,10 @@ import {
   type HubUpgradeSeverity,
   type HubUpgradeStatus,
 } from "../../lib/hub-update";
+import type { PausedFeature } from "../../lib/update-pauses";
 import { Button, cx, Dialog, Spinner } from "../../ui/atoms";
 import { Icon, type IconName } from "../../ui/icons";
+import { PausedFeatures } from "./HandoffReviewCard";
 import { Pill } from "./SettingsParts";
 
 type ActivePhase = Exclude<HubUpgradePhase, "recovery_blocked">;
@@ -675,6 +677,7 @@ export function ClientCompatConfirmDialog({
   loadingDetails,
   starting,
   notice,
+  pauses = [],
   onClose,
   onRefresh,
   onConfirm,
@@ -685,6 +688,8 @@ export function ClientCompatConfirmDialog({
   loadingDetails?: boolean;
   starting?: boolean;
   notice?: string;
+  /** Features in use that stop after this update: only said here, never a reason to refuse. */
+  pauses?: readonly PausedFeature[];
   onClose: () => void;
   onRefresh: () => void;
   onConfirm: () => void;
@@ -764,6 +769,7 @@ export function ClientCompatConfirmDialog({
             </Button>
           </div>
         )}
+        <PausedFeatures features={pauses} />
         <p className="text-label leading-relaxed break-words text-ink-3">
           {t("settings-hubsettings.upgrade_confirm_clients_consequence")}
         </p>

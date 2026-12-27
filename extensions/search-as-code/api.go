@@ -168,12 +168,13 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 	if beforeRecordRun != nil {
 		beforeRecordRun()
 	}
-	err = a.db().update(func(st *State, now time.Time) error {
+	updateDB := a.db()
+	err = updateDB.update(func(st *State, now time.Time) error {
 		// As in the UI action, the in-callback check is the record commit point after all store waits and loading.
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
-		if !st.sameSources(scan) {
+		if !st.sameSources(scan) || !updateDB.machinesAllowedLocked(f, res.Machines) {
 			return context.Canceled
 		}
 		st.recordRun(res, now)

@@ -21,7 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/modapi"
-	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -110,13 +109,14 @@ func TestIdleSendCheckTakesOnlyThePhoneToolsFromTheLastList(t *testing.T) {
 			wantAsked(asked, func() { reply = discoverTools(t, s, q) })
 			return reply
 		}
-		// stale is the node's decision on an idle send, for a process started with the catalog startup.
+		// stale is an older node's decision on an idle send, for a process started with the catalog startup: it counts a
+		// difference only when the unmarked check finds it too. Nodes now keep a conversation's list and do not ask.
 		stale := func(startup string, asked int32) (stale bool) {
 			t.Helper()
 			wantAsked(asked, func() {
-				stale = localext.Stale(t.Context(), func(_ context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
-					return discoverTools(t, s, q), nil
-				}, "chat", "", "", false, true, func() string { return startup })
+				unmarked := idleSendCheck
+				unmarked.IdleSendCheck = false
+				stale = discoverTools(t, s, idleSendCheck).CatalogDigest != startup && discoverTools(t, s, unmarked).CatalogDigest != startup
 			})
 			return stale
 		}

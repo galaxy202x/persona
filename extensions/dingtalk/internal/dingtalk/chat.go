@@ -174,7 +174,8 @@ func (b *Bot) reply(ctx context.Context, c *api.Client, m api.Message, text stri
 	}
 }
 
-// Send is the hub's channel.send: Markdown to the owner, in their chat with the robot. Before anyone paired there is
+// Send is the hub's channel.send: Markdown to the owner, or a card for a question with buttons, in their chat with the
+// robot. Before anyone paired there is
 // nobody to send to: errCannotSend.
 func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelSendResult, error) {
 	b.mu.Lock()
@@ -182,6 +183,9 @@ func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelS
 	b.mu.Unlock()
 	if c == nil || o == nil {
 		return wire.ChannelSendResult{}, errCannotSend
+	}
+	if p.Ask != nil {
+		return b.sendCard(ctx, c, o, p)
 	}
 	pieces := Chunk(strings.TrimSpace(p.Text), MaxText)
 	if len(pieces) == 0 {

@@ -220,7 +220,7 @@ func parseCommentBlockExcerpt(lines []string) string {
 			if note := textfmt.OneLine(strings.Join(lines[i+2:], "\n")); note != "" {
 				return note
 			}
-			if base := filepath.Base(src); base != "." && base != "/" && base != "" {
+			if base := displayPathBase(src); base != "" {
 				return base
 			}
 			return textfmt.OneLine(src)

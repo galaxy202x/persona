@@ -54,6 +54,7 @@ type reviewPoint struct {
 	peak     *hourPeak
 	visible  []labelPair
 	hidden   int
+	projects projectBreakdown
 }
 
 type labelPair struct{ title, project string }
@@ -140,6 +141,7 @@ func extractPoint(d reviewData) reviewPoint {
 		}
 	}
 	p.readTasks(d.Sources, pages)
+	p.projects = projectCounts(pages[reviewPageKindEffort], p.value(workedOn))
 	p.readActivity(d.Sources, pages)
 	return p
 }

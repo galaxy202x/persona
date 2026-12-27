@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -57,10 +58,10 @@ func (s *Service) toolAgentModes(ctx context.Context, machine, self string, args
 		}
 	} else {
 		summary := agentLabel(c) + " · " + am.Name + "\n\n" + changesSummary
-		if ok, outcome, err := s.confirmOutboundTo(ctx, machine, self, am.ID, c.SessionID, false, "agent_modes", "", summary, approvalInput); err != nil {
+		if ok, outcome, err := s.outboundGate().ConfirmTo(ctx, machine, self, am.ID, c.SessionID, false, "agent_modes", "", summary, approvalInput); err != nil {
 			return "", err
 		} else if !ok {
-			return outboundNotDone(outcome, "The user declined on the phone: nothing changed.", "nothing changed"), nil
+			return outboundonce.NotDone(outcome, "The user declined on the phone: nothing changed.", "nothing changed"), nil
 		}
 	}
 
@@ -214,7 +215,7 @@ func (s *Service) confirmAgentPermissionMode(ctx context.Context, machine, self 
 		return "", false, err
 	}
 	if !validInternalAnswer(ix, r) {
-		return outboundNotDone(r.Outcome(), "The user declined on the phone: nothing changed.", "nothing changed"), false, nil
+		return outboundonce.NotDone(r.Outcome(), "The user declined on the phone: nothing changed.", "nothing changed"), false, nil
 	}
 	return "", true, nil
 }

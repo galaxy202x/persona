@@ -1,7 +1,7 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
-import { taskAckRow, domainDetailRow, readCompleteCursorPages, taskRowToWide } from './TaskRouteCompat';
+import { taskAckRow, domainDetailRow, readCompleteCursorPages, readLegacyTodoPages, taskRowToWide } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
 import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
@@ -839,10 +839,22 @@ export function todoWorkspaceStatus(todo: TodoWorkspaceItem, sessions: ResourceR
   return active.length ? 'followup' : 'not_started';
 }
 
-export function activeSubtaskWorkspaceStatus(parentId: string, todos: TodoWorkspaceItem[], sessions: ResourceRow[]): string {
+export function activeSubtaskWorkspaceStatus(
+  parentId: string,
+  todos: TodoWorkspaceItem[],
+  sessions: ResourceRow[],
+  manager: string = ''
+): string {
+  const cleanParent = (parentId || '').trim();
+  if (!cleanParent) return '';
+  const cleanManager = (manager || '').trim();
   let sawWaiting = false;
   for (const child of todos) {
-    if (child.partOf !== parentId || child.id === parentId || child.isDone() || child.id.startsWith('todo_od_')) continue;
+    const cleanChildId = (child.id || '').trim();
+    if (!cleanChildId || cleanChildId === cleanParent || child.isDone() || cleanChildId.startsWith('todo_od_')) continue;
+    if ((child.partOf || '').trim() !== cleanParent) continue;
+    const childManager = (child.manager || '').trim();
+    if (cleanManager && childManager && childManager !== cleanManager) continue;
     const status = todoWorkspaceStatus(child, sessions);
     if (status === 'working') return 'working';
     if (child.wait !== undefined || (child.hubView && child.hubView.section === 'waiting')) sawWaiting = true;
@@ -1415,9 +1427,10 @@ export class TodoWorkspace {
         const detail = await owner.repo.call('/api/v1/tasks/' + pathPart(todo.id) + managerQuery(owner.managerId));
         live = domainDetailRow(detail) || Wire.object(detail, 'todo');
       } else {
-        const list = await owner.repo.call('/api/v1/todos'+managerQuery(owner.managerId));
-        live = Wire.rows(list,'todos').find((row:Record<string,Object>) =>
-          Wire.text(row,'id')===todo.id && Wire.text(row,'manager',owner.managerId)===owner.managerId);
+        const detail = await owner.repo.call('/api/v1/todos/' + pathPart(todo.id) + managerQuery(owner.managerId));
+        const candidate = domainDetailRow(detail);
+        if (candidate && Wire.text(candidate, 'id') === todo.id &&
+          Wire.text(candidate, 'manager', owner.managerId) === owner.managerId) live = candidate;
       }
       if (!current()) return false;
       const row=this.items.find((item:TodoWorkspaceItem)=>item.id===todo.id && (item.manager || owner.managerId)===owner.managerId);
@@ -1717,8 +1730,8 @@ export class TodoWorkspace {
         this.boardDue = undefined;
       } else {
         const widePath = '/api/v1/todos' + managerQuery(owner.managerId);
-        const pages = await readCompleteCursorPages(widePath, (path: string): Promise<Record<string, Object>> =>
-          owner.repo.call(path));
+        const pages = await readLegacyTodoPages(widePath, (path: string): Promise<Record<string, Object>> =>
+          owner.repo.call(path), owner.managerId.length > 0);
         if (!this.ownsListRequest(owner, revision)) return;
         const result = pages.pages[0] || {};
         items = pages.rows.map((item: Record<string, Object>) => new TodoWorkspaceItem(item, owner.managerId));
@@ -2598,24 +2611,27 @@ export class TodoWorkspace {
   state(todo: TodoWorkspaceItem): string {
     const own = todoWorkspaceStatus(todo, this.sessions);
     if (own === 'not_started' && !todo.isDone()) {
-      const rolled = activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions);
+      const rolled = activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions, todo.manager || this.managerId);
       if (rolled) return rolled;
     }
     return own;
   }
 
   hasActiveSubtasks(todo: TodoWorkspaceItem): boolean {
-    return !todo.isDone() && (todo.hasActiveStepView() || !!activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions));
+    return !todo.isDone() && (todo.hasActiveStepView() || !!activeSubtaskWorkspaceStatus(todo.id, this.items, this.sessions, todo.manager || this.managerId));
   }
 
   subtasksFor(todo: TodoWorkspaceItem = this.selected): TodoWorkspaceItem[] {
-    if (!todo.id) return [];
-    const manager = todo.manager || this.managerId;
+    const cleanParent = (todo.id || '').trim();
+    if (!cleanParent) return [];
+    const manager = (todo.manager || this.managerId || '').trim();
     const out: TodoWorkspaceItem[] = [];
     for (const item of this.items) {
-      if (!item.id || item.id === todo.id || item.id.startsWith('todo_od_')) continue;
-      if (item.partOf.trim() !== todo.id) continue;
-      if (manager && item.manager && item.manager !== manager) continue;
+      const cleanItemId = (item.id || '').trim();
+      if (!cleanItemId || cleanItemId === cleanParent || cleanItemId.startsWith('todo_od_')) continue;
+      if ((item.partOf || '').trim() !== cleanParent) continue;
+      const itemManager = (item.manager || '').trim();
+      if (manager && itemManager && itemManager !== manager) continue;
       out.push(item);
     }
     const rankOf = (child: TodoWorkspaceItem): number => {

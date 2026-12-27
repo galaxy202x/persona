@@ -2,11 +2,13 @@ package wire
 
 import (
 	"bytes"
+	"fmt"
 	"image"
 	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -148,5 +150,328 @@ func TestCleanSVGBlocksCSSBypassAndExternalImages(t *testing.T) {
 	again, err := CleanSVG(clean)
 	if err != nil || !bytes.Equal(again, clean) {
 		t.Fatalf("CleanSVG not idempotent: %v\n%s\n%s", err, clean, again)
+	}
+}
+
+func buildSVGBillionLaughs(levels, fanout int, useXLink bool) []byte {
+	var b strings.Builder
+	b.WriteString(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><defs>`)
+	b.WriteString(`<rect id="g0" width="1" height="1"/>`)
+	attr := "href"
+	if useXLink {
+		attr = "xlink:href"
+	}
+	for i := 1; i <= levels; i++ {
+		fmt.Fprintf(&b, `<g id="g%d">`, i)
+		for j := 0; j < fanout; j++ {
+			fmt.Fprintf(&b, `<use %s="#g%d"/>`, attr, i-1)
+		}
+		b.WriteString(`</g>`)
+	}
+	fmt.Fprintf(&b, `</defs><use %s="#g%d"/></svg>`, attr, levels)
+	return []byte(b.String())
+}
+
+func TestCleanSVGUseCyclesAndBillionLaughs(t *testing.T) {
+	tests := []struct {
+		name    string
+		svg     []byte
+		wantErr string
+	}{
+		{
+			name:    "direct self cycle href",
+			svg:     []byte(`<svg viewBox="0 0 10 10"><use id="u" href="#u"/></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "direct self cycle xlink:href",
+			svg:     []byte(`<svg xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 10 10"><use id="u" xlink:href="#u"/></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "ancestor group cycle",
+			svg:     []byte(`<svg viewBox="0 0 10 10"><g id="a"><use href="#a"/></g></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "root svg cycle",
+			svg:     []byte(`<svg id="root" viewBox="0 0 10 10"><use href="#root"/></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "mutual two-node cycle",
+			svg:     []byte(`<svg viewBox="0 0 10 10"><defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "mutual three-node cycle in defs",
+			svg:     []byte(`<svg viewBox="0 0 10 10"><defs><symbol id="a"><use href="#b"/></symbol><symbol id="b"><use href="#c"/></symbol><symbol id="c"><use href="#a"/></symbol></defs></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "cycle via xml:id",
+			svg:     []byte(`<svg viewBox="0 0 10 10"><g xml:id="x"><use href="#x"/></g></svg>`),
+			wantErr: "cycle",
+		},
+		{
+			name:    "billion laughs href",
+			svg:     buildSVGBillionLaughs(7, 10, false),
+			wantErr: "expansion exceeds",
+		},
+		{
+			name:    "billion laughs xlink:href",
+			svg:     buildSVGBillionLaughs(6, 10, true),
+			wantErr: "expansion exceeds",
+		},
+		{
+			name: "legitimate use reuse passes",
+			svg: []byte(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 32 32">` +
+				`<defs><symbol id="dot"><circle cx="2" cy="2" r="1"/></symbol>` +
+				`<g id="row"><use href="#dot"/><use xlink:href="#dot"/><use href="#dot"/></g></defs>` +
+				`<use href="#row"/><use href="#row"/><use href="#row"/></svg>`),
+		},
+		{
+			name: "cycle inside stripped disallowed tag is ignored",
+			svg: []byte(`<svg viewBox="0 0 10 10">` +
+				`<foreignObject><g id="bad"><use href="#bad"/></g></foreignObject>` +
+				`<use href="#bad"/><circle r="1"/></svg>`),
+		},
+		{
+			name: "id inside stripped tag does not shadow later valid id",
+			svg: []byte(`<svg viewBox="0 0 10 10">` +
+				`<foreignObject><g id="dup"><use href="#dup"/></g></foreignObject>` +
+				`<defs><rect id="dup" width="1" height="1"/></defs><use href="#dup"/></svg>`),
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			out, err := CleanSVG(tc.svg)
+			if tc.wantErr != "" {
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil (output len %d)", tc.wantErr, len(out))
+				}
+				if !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			again, err := CleanSVG(out)
+			if err != nil || !bytes.Equal(again, out) {
+				t.Fatalf("CleanSVG not idempotent: %v", err)
+			}
+		})
+	}
+}
+
+func TestCleanSVGElementAndDepthLimits(t *testing.T) {
+	makeNested := func(depth int, tag string) []byte {
+		var b strings.Builder
+		b.WriteString(`<svg viewBox="0 0 10 10">`)
+		for i := 1; i < depth; i++ {
+			fmt.Fprintf(&b, `<%s>`, tag)
+		}
+		for i := 1; i < depth; i++ {
+			fmt.Fprintf(&b, `</%s>`, tag)
+		}
+		b.WriteString(`</svg>`)
+		return []byte(b.String())
+	}
+
+	makeFlat := func(totalElements int) []byte {
+		var b strings.Builder
+		b.WriteString(`<svg viewBox="0 0 10 10">`)
+		for i := 1; i < totalElements; i++ {
+			b.WriteString(`<g/>`)
+		}
+		b.WriteString(`</svg>`)
+		return []byte(b.String())
+	}
+
+	tests := []struct {
+		name    string
+		svg     []byte
+		wantErr string
+	}{
+		{
+			name: "at max depth",
+			svg:  makeNested(lookMaxSVGDepth, "g"),
+		},
+		{
+			name:    "over max depth",
+			svg:     makeNested(lookMaxSVGDepth+1, "g"),
+			wantErr: "nesting depth exceeds",
+		},
+		{
+			name:    "over max depth via disallowed tag",
+			svg:     makeNested(lookMaxSVGDepth+1, "script"),
+			wantErr: "nesting depth exceeds",
+		},
+		{
+			name: "at max elements",
+			svg:  makeFlat(lookMaxSVGElements),
+		},
+		{
+			name:    "over max elements",
+			svg:     makeFlat(lookMaxSVGElements + 1),
+			wantErr: "more than",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CleanSVG(tc.svg)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("expected error containing %q, got %v", tc.wantErr, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+}
+
+func TestCleanSVGEmptySizeAttributes(t *testing.T) {
+	tests := []struct {
+		name    string
+		svg     string
+		wantErr bool
+	}{
+		{name: "empty viewBox", svg: `<svg viewBox=""><circle r="1"/></svg>`, wantErr: true},
+		{name: "whitespace viewBox", svg: `<svg viewBox="   "><circle r="1"/></svg>`, wantErr: true},
+		{name: "empty width", svg: `<svg width="" height="10"><circle r="1"/></svg>`, wantErr: true},
+		{name: "whitespace height", svg: `<svg width="10" height="  "><circle r="1"/></svg>`, wantErr: true},
+		{name: "empty viewBox and empty width/height", svg: `<svg viewBox="" width="" height=""><circle r="1"/></svg>`, wantErr: true},
+		{name: "valid width and height", svg: `<svg width="10" height="10"><circle r="1"/></svg>`, wantErr: false},
+		{name: "valid viewBox with empty width", svg: `<svg viewBox="0 0 10 10" width=""><circle r="1"/></svg>`, wantErr: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := CleanSVG([]byte(tc.svg))
+			if tc.wantErr && err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.svg)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("unexpected error for %s: %v", tc.svg, err)
+			}
+		})
+	}
+}
+
+func TestReadLookFileBoundsAndRootValidation(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+
+	validSVG := []byte(`<svg viewBox="0 0 1 1"><circle r="1"/></svg>`)
+	if err := os.WriteFile(filepath.Join(root, "ok.svg"), validSVG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.svg"), bytes.Repeat([]byte("a"), LookMaxSVG+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "exact.svg"), bytes.Repeat([]byte("a"), LookMaxSVG), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "big.png"), bytes.Repeat([]byte("a"), LookMaxFile+1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "subdir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, "secret.svg")
+	if err := os.WriteFile(outsideFile, validSVG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "escape.svg")); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name    string
+		root    string
+		file    string
+		wantErr bool
+		wantLen int
+	}{
+		{name: "valid svg", root: root, file: "ok.svg", wantErr: false, wantLen: len(validSVG)},
+		{name: "exact max svg", root: root, file: "exact.svg", wantErr: false, wantLen: LookMaxSVG},
+		{name: "oversized svg", root: root, file: "big.svg", wantErr: true},
+		{name: "oversized png", root: root, file: "big.png", wantErr: true},
+		{name: "directory rejected", root: root, file: "subdir", wantErr: true},
+		{name: "symlink escaping root", root: root, file: "escape.svg", wantErr: true},
+		{name: "empty root rejected", root: "", file: "looks.go", wantErr: true},
+		{name: "missing root rejected", root: filepath.Join(root, "no-such-root"), file: "ok.svg", wantErr: true},
+		{name: "traversal path rejected", root: root, file: "../ok.svg", wantErr: true},
+		{name: "dot path rejected", root: root, file: ".", wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := ReadLookFile(tc.root, tc.file)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error, got %d bytes", len(data))
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if len(data) != tc.wantLen {
+				t.Fatalf("got %d bytes, want %d", len(data), tc.wantLen)
+			}
+		})
+	}
+}
+
+func TestCleanSVGAndReadLookFileConcurrent(t *testing.T) {
+	root := t.TempDir()
+	validSVG := []byte(`<svg viewBox="0 0 10 10"><defs><circle id="c" r="1"/></defs><use href="#c"/><use href="#c"/></svg>`)
+	if err := os.WriteFile(filepath.Join(root, "avatar.svg"), validSVG, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bomb := buildSVGBillionLaughs(6, 10, false)
+	cycle := []byte(`<svg viewBox="0 0 10 10"><g id="a"><use href="#a"/></g></svg>`)
+
+	const workers = 16
+	const iters = 50
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*3)
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < iters; i++ {
+				b, err := ReadLookFile(root, "avatar.svg")
+				if err != nil {
+					errCh <- fmt.Errorf("ReadLookFile: %w", err)
+					return
+				}
+				if _, err := CleanSVG(b); err != nil {
+					errCh <- fmt.Errorf("CleanSVG(valid): %w", err)
+					return
+				}
+				if _, err := CleanSVG(bomb); err == nil {
+					errCh <- fmt.Errorf("CleanSVG(bomb) unexpectedly passed")
+					return
+				}
+				if _, err := CleanSVG(cycle); err == nil {
+					errCh <- fmt.Errorf("CleanSVG(cycle) unexpectedly passed")
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatal(err)
 	}
 }

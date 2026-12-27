@@ -93,7 +93,7 @@ func activeTaskAgent(agents []TodoAgent) (wireids.MachineID, wireids.SessionID) 
 func (s *Service) inboxOwnerDirectory(ctx context.Context, cfg Settings) inboxview.OwnerDirectory {
 	_, leaderNames := s.currentLeaders(ctx, cfg)
 	mainMachine, defaultMachine := wireids.MachineID(cfg.mainRouteMachine()), wireids.MachineID(cmp.Or(cfg.MachineID, cfg.mainRouteMachine()))
-	archived, _ := s.archiveSnapshot(ctx)
+	archived, _ := s.archive().Snapshot(ctx)
 	deleted, _ := s.deletedConversationsSnapshot(ctx)
 	delPairs := taskapp.CollectMapValues(deleted, func(_ string, row deletedConversation) ([2]string, bool) {
 		return [2]string{row.ID, row.Machine}, !row.Hidden
@@ -110,7 +110,7 @@ func (s *Service) inboxOwnerDirectory(ctx context.Context, cfg Settings) inboxvi
 		})
 	}
 	b.mu.Unlock()
-	return inboxview.PopulateOwnerDirectory(mainTitle, mainMachine, defaultMachine, wireids.SessionID(cfg.Main), slices.Collect(maps.Keys(archived)), delPairs, s.sameMachine, refs, leaderNames)
+	return inboxview.PopulateOwnerDirectory(mainTitle, mainMachine, defaultMachine, wireids.SessionID(cfg.Main), slices.Collect(maps.Keys(archived.Machines())), delPairs, s.sameMachine, refs, leaderNames)
 }
 
 var inboxTaskURL = lazyre.New(`https?://[^\s<>"\x60]+`)

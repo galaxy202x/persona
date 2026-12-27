@@ -17,9 +17,9 @@ func TestChannelDelayedEndKeepsNewerLateAnswerMarker(t *testing.T) {
 	replacement.CreatedAt = firstAt.Add(time.Second)
 	var ledger channelpace.Ledger
 	ledger.NoteEnded(channel.NewAsk("examplechat", replacement, time.Unix(1000, 0)), time.Unix(1000, 0))
-	ledger.NoteEnded(channel.NewAsk("examplechat", first, time.Unix(100, 0)), time.Unix(100, 0))
-	ended, _, _ := ledger.LastEnded("examplechat")
-	if ended == nil || !ended.CreatedAt.Equal(replacement.CreatedAt) {
+	ledger.NoteEnded(channel.NewAsk("examplechat", first, time.Unix(100, 0)), time.Unix(1001, 0))
+	ended := ledger.EndedAsks("examplechat", time.Unix(1002, 0))
+	if len(ended) != 1 || !ended[0].CreatedAt.Equal(replacement.CreatedAt) {
 		t.Fatalf("an older delayed end replaced the newest late-answer marker: %+v", ended)
 	}
 }

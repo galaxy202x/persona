@@ -1,5 +1,6 @@
 package persona.feature.chat
 
+import android.content.res.Resources
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -57,6 +58,7 @@ import java.time.ZoneId
 import java.util.Locale
 import persona.core.contracts.*
 import persona.core.contracts.api.AssistantInboxDraft
+import persona.core.contracts.api.hubCodedFailure
 import persona.core.designsystem.*
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
@@ -372,7 +374,17 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
     val pipelinePrevStages = remember(host.conversation) { mutableMapOf<String, Pair<Int, persona.core.contracts.generated.RolePipelineStageKind>>() }
     var pipelineHandoffFlash by remember(host.conversation) { mutableStateOf<String?>(null) }
     val pipelineManager = host.manager?.takeIf(String::isNotBlank)
-    val pipelineItems = remember(rolesOn, todos, bySession, host.conversation, everyTodo, pipelineManager, pipelineLingerIds) {
+    val pipelineHandedOut = remember(rolesOn, host.conversation, conversationTaskCards, feed, plans) {
+        if (!rolesOn) emptySet()
+        else MainPipelineDockLogic.conversationHandedOutIds(host.conversation, conversationTaskCards, feed, plans)
+    }
+    // Decisions the hub has deferred (`decision_later`, matching Web `activeDecisionLater`): on an older hub a
+    // deferred supervisor needs_user round is not the owner's action.
+    val pipelineDeferred = remember(rolesOn, todos) {
+        if (!rolesOn) emptySet()
+        else MainPipelineDockLogic.deferredDecisionIds(todos)
+    }
+    val pipelineItems = remember(rolesOn, todos, bySession, host.conversation, everyTodo, pipelineManager, pipelineLingerIds, pipelineHandedOut, pipelineDeferred) {
         if (!rolesOn) emptyList()
         else MainPipelineDockLogic.visiblePipelines(
             todos = todos,
@@ -380,19 +392,25 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
             isMain = everyTodo,
             manager = pipelineManager,
             lingerIds = pipelineLingerIds,
+            deferredDecisions = pipelineDeferred,
+            handedOut = pipelineHandedOut,
             statusOf = { todo -> todo.triageStatus({ bySession[it] }) },
         )
     }
-    val pipelineActiveCount = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
+    val pipelineActiveCount = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager, pipelineHandedOut) {
         if (!rolesOn) 0
-        else MainPipelineDockLogic.activeCount(todos, host.conversation, everyTodo, pipelineManager)
+        else MainPipelineDockLogic.activeCount(todos, host.conversation, everyTodo, pipelineManager, pipelineHandedOut)
     }
-    val scopedPipelineTodos = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager) {
+    val pipelineNeedsCount = remember(pipelineItems) {
+        pipelineItems.count { MainPipelineDockLogic.needsOwner(it) }
+    }
+    val scopedPipelineTodos = remember(rolesOn, todos, host.conversation, everyTodo, pipelineManager, pipelineHandedOut) {
         if (!rolesOn) emptyList()
-        else todos.filter { MainPipelineDockLogic.belongsToConversation(it, host.conversation, everyTodo, pipelineManager) }
+        else todos.filter { MainPipelineDockLogic.belongsToConversation(it, host.conversation, everyTodo, pipelineManager, pipelineHandedOut) }
     }
     val pipelineTrackKey = scopedPipelineTodos.joinToString("|") {
-        "${it.id}:${it.rolePipeline?.state?.raw}:${it.rolePipeline?.current}"
+        val rp = it.rolePipeline
+        "${it.id}:${rp?.state?.raw}:${rp?.effectiveState?.raw}:${rp?.attentionState?.raw}:${rp?.current}:${rp?.revision}:${rp?.visibleInDock}:${rp?.humanReason.orEmpty()}"
     }
     LaunchedEffect(rolesOn, host.conversation, pipelineTrackKey) {
         if (!rolesOn) return@LaunchedEffect
@@ -400,7 +418,8 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
         var flashText: String? = null
         for (todo in scopedPipelineTodos) {
             val rp = todo.rolePipeline ?: continue
-            if (MainPipelineDockLogic.isActiveState(rp.state)) {
+            val state = MainPipelineDockLogic.effectiveState(rp)
+            if (MainPipelineDockLogic.isOpenEffectiveState(state) && MainPipelineDockLogic.visibleInDock(todo)) {
                 pipelineSeenActive.add(todo.id)
                 val kind = MainPipelineDockLogic.currentStage(rp)?.kind ?: persona.core.contracts.generated.RolePipelineStageKind.Unknown("")
                 val prev = pipelinePrevStages[todo.id]
@@ -410,7 +429,7 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                     flashText = resources.getString(R.string.chat_pipeline_dock_handoff, fromWord, toWord)
                 }
                 pipelinePrevStages[todo.id] = rp.current to kind
-            } else if (rp.state == persona.core.contracts.generated.RolePipelineState.Completed &&
+            } else if (state == persona.core.contracts.generated.RolePipelineEffectiveState.Completed &&
                 pipelineSeenActive.remove(todo.id) &&
                 todo.id !in pipelineLingerDeadlines
             ) {
@@ -584,8 +603,14 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                             title = stringResource(tray.label),
                             countText = pluralStringResource(R.plurals.chat_tray_items, count, count),
                             badgeText = if (tray == AssistantTray.Running && pipelineActiveCount > 0) {
-                                pluralStringResource(R.plurals.chat_pipeline_pulse, pipelineActiveCount, pipelineActiveCount)
+                                val pulse = pluralStringResource(R.plurals.chat_pipeline_pulse, pipelineActiveCount, pipelineActiveCount)
+                                if (pipelineNeedsCount > 0) {
+                                    pulse + resources.getString(R.string.chat_pipeline_dock_multi_needs_suffix, pipelineNeedsCount)
+                                } else {
+                                    pulse
+                                }
                             } else null,
+                            badgeAlert = tray == AssistantTray.Running && pipelineNeedsCount > 0,
                             onClose = { state.expanded = null },
                             action = trayPanelAction(
                                 tray = tray,
@@ -799,7 +824,28 @@ internal fun AssistantTrays(host: AssistantTaskHost, state: AssistantTrayState,
                     },
                     onSwapRole = { todo, role ->
                         host.tasks.hotSwapRolePipeline(todo, role) { error ->
-                            feedback?.failure(error)
+                            reportPipelineError(error, host, resources, feedback)
+                        }
+                    },
+                    onRecover = { todo, action ->
+                        host.tasks.recoverRolePipeline(
+                            todo = todo,
+                            action = action,
+                            onSuccess = {
+                                feedback?.notice(resources.getString(R.string.chat_pipeline_recovery_done), FeedbackStyle.Success)
+                            },
+                        ) { error ->
+                            reportPipelineError(error, host, resources, feedback)
+                        }
+                    },
+                    onCancel = { todo ->
+                        host.tasks.cancelRolePipeline(todo) { error ->
+                            reportPipelineError(error, host, resources, feedback)
+                        }
+                    },
+                    onResume = { todo ->
+                        host.tasks.resumeRolePipeline(todo) { error ->
+                            reportPipelineError(error, host, resources, feedback)
                         }
                     },
                     onCollapse = { pipelineOpen = false },
@@ -890,7 +936,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                         supervisorHandling = entry.supervisorHandling,
                         undispatched = entry.todo.isUndispatchedRunningTodo(entry.status) && !hasActiveSubtask,
                         showPipelineRail = host.collaborationRolesEnabled,
-                        pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
+                        pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it, entry.status) },
                         rowSteps = rowSteps,
                         expanded = entry.todo.id in runningTrayState.expandedIds,
                         onToggleExpand = { runningTrayState.toggleRow(entry.todo.id) },
@@ -943,7 +989,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.runningTrayItems(
                 queued = true,
                 waitingOnTitles = queuedTask.waitingOnTitles,
                 showPipelineRail = host.collaborationRolesEnabled,
-                pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it.state, entry.status) },
+                pipelineStopped = entry.todo.rolePipeline?.let { MainPipelineDockLogic.stoppedState(it, entry.status) },
                 rowSteps = queuedSteps,
                 expanded = entry.todo.id in runningTrayState.expandedIds,
                 onToggleExpand = if (queuedSteps != null) ({ runningTrayState.toggleRow(entry.todo.id) }) else null,
@@ -1320,12 +1366,25 @@ private fun RowScope.TrayPanelHeaderTitle(title: String, countText: String) {
     )
 }
 
+private fun reportPipelineError(
+    error: Throwable,
+    host: AssistantTaskHost,
+    resources: Resources,
+    feedback: AppFeedback?,
+) {
+    val status = hubCodedFailure(error)?.status
+    val (resId, refresh) = MainPipelineDockLogic.recoveryFailure(status)
+    if (refresh) host.tasks.reloadTodos()
+    feedback?.notice(resources.getString(resId), FeedbackStyle.Error)
+}
+
 @Composable
 private fun TrayPanelHeader(
     title: String,
     countText: String,
     onClose: () -> Unit,
     badgeText: String? = null,
+    badgeAlert: Boolean = false,
     action: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val palette = PersonaTheme.palette
@@ -1347,7 +1406,7 @@ private fun TrayPanelHeader(
                     Text(
                         text = badgeText,
                         style = PersonaTheme.type.micro,
-                        color = palette.accent,
+                        color = if (badgeAlert) palette.cautionText else palette.accent,
                         maxLines = 1,
                         modifier = Modifier
                             .testTag("assistant-tray-pipeline-pulse")

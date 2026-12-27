@@ -60,7 +60,6 @@ export const terminalActionsPlacementBinding = {
 const KNOWN_IDS = new Set<string>(TERMINAL_ACTIONS_ENTRY_IDS);
 
 export interface ProjectedTerminalActions {
-  live: boolean;
   order: readonly TerminalActionEntryID[];
   visibility: Readonly<Record<TerminalActionEntryID, UIPlacementVisibility>>;
   pinned: readonly TerminalActionEntryID[];
@@ -70,7 +69,6 @@ export interface ProjectedTerminalActions {
 }
 
 function buildProjected(
-  live: boolean,
   order: readonly TerminalActionEntryID[],
   visibility: Readonly<Record<TerminalActionEntryID, UIPlacementVisibility>>,
   limit?: number,
@@ -84,10 +82,10 @@ function buildProjected(
     else if (vis === "more") more.push(id);
     else hidden.add(id);
   }
-  return { live, order, visibility, pinned, more, hidden, limit };
+  return { order, visibility, pinned, more, hidden, limit };
 }
 
-const BUNDLED_FALLBACK = buildProjected(false, TERMINAL_ACTIONS_ENTRY_IDS, TERMINAL_ACTIONS_DEFAULTS);
+const BUNDLED_FALLBACK = buildProjected(TERMINAL_ACTIONS_ENTRY_IDS, TERMINAL_ACTIONS_DEFAULTS);
 
 export function releasedTerminalActionsSpec(): ReleasedRegionSpec<TerminalActionEntryID> {
   return releasedSpecFromDefaults(
@@ -105,7 +103,7 @@ export function projectTerminalActions(
 ): ProjectedTerminalActions {
   if (!placements) return BUNDLED_FALLBACK;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedTerminalActionsSpec());
-  if (!resolved.fromServerResolved && !resolved.live) return BUNDLED_FALLBACK;
+  if (!resolved.live) return BUNDLED_FALLBACK;
 
   const liveById = new Map<TerminalActionEntryID, UIPlacementVisibility>();
   const liveOrder: TerminalActionEntryID[] = [];
@@ -154,5 +152,5 @@ export function projectTerminalActions(
     }
   }
 
-  return buildProjected(true, order, visibility, resolved.limit);
+  return buildProjected(order, visibility, resolved.limit);
 }

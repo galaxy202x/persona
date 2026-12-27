@@ -55,6 +55,12 @@ func (p Profile) Snap(size int) int {
 	if size <= 0 {
 		return p.DefaultSize
 	}
+	if len(p.Sizes) == 0 {
+		if p.DefaultSize > 0 {
+			return p.DefaultSize
+		}
+		return size
+	}
 	for _, s := range p.Sizes {
 		if size <= s {
 			return s

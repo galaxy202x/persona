@@ -52,6 +52,10 @@ func (h *fakeHub) Receive(_ context.Context, m wire.ChannelMessage) error {
 	return nil
 }
 
+func (h *fakeHub) Press(context.Context, wire.ChannelPressParams) (wire.ChannelPressResult, error) {
+	return wire.ChannelPressResult{Status: wire.ChannelPressStatusOver, Text: "nothing asked"}, nil
+}
+
 func (h *fakeHub) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

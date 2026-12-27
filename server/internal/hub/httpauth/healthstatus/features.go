@@ -40,7 +40,7 @@ func (l *FeatureList) soon(ctx context.Context, owner func(context.Context) (str
 		done = make(chan struct{})
 		l.reading = done
 		go func() {
-			list := goodList(owner, features)
+			list := GoodList(owner, features)
 			l.mu.Lock()
 			if list != nil {
 				l.last = list
@@ -67,7 +67,8 @@ func (l *FeatureList) soon(ctx context.Context, owner func(context.Context) (str
 	return l.last
 }
 
-func goodList(owner func(context.Context) (string, error), features func() []string) []string {
+// GoodList is the list features works out now, or nil when it cannot be trusted (Soon says when it counts as good).
+func GoodList(owner func(context.Context) (string, error), features func() []string) []string {
 	read := func() (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), ownerWithin)
 		defer cancel()

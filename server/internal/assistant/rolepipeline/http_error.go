@@ -24,6 +24,8 @@ func WriteHTTPError(w http.ResponseWriter, err error, lang string) {
 		apierr.WriteCode(w, http.StatusNotFound, "pipeline_not_found", err)
 	case errors.Is(err, ErrConflict):
 		apierr.WriteCode(w, http.StatusConflict, "pipeline_conflict", err)
+	case errors.Is(err, errStageNotStarted):
+		apierr.WriteCode(w, http.StatusConflict, "pipeline_stage_not_started", err)
 	case errors.Is(err, ErrStaleRevision):
 		apierr.WriteCode(w, http.StatusConflict, "pipeline_revision_conflict", err)
 	case errors.Is(err, ErrNotAllowed):

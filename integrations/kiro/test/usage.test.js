@@ -148,3 +148,69 @@ test('usageReport hides a full monthly window while an allowance is unused', () 
     'Monthly 1000', 'Used bonus 1000', 'Open bonus 500',
   ])
 })
+
+test('usageReport clamps month-end billing cycles to the prior month without rolling over', () => {
+  for (const [cycleReset, expectedMinutes] of [
+    ['2026-03-31', 31 * 1_440],
+    ['2026-05-31', 31 * 1_440],
+    ['2028-03-31', 31 * 1_440],
+    ['2026-03-30', 30 * 1_440],
+    ['2026-03-29', 29 * 1_440],
+  ]) {
+    const data = sample()
+    data.billingCycleReset = cycleReset
+    data.bonusCredits = []
+    const report = usageReport(data, NOW)
+    assert.equal(report.windows.length, 1, cycleReset)
+    assert.equal(report.windows[0].window_minutes, expectedMinutes, cycleReset)
+    assert.equal(report.windows[0].resets_at, `${cycleReset}T00:00:00.000Z`, cycleReset)
+  }
+})
+
+test('usageReport validates billingCycleReset strictly and preserves RFC 3339 instants', () => {
+  for (const invalid of ['2027-01-01garbage', '2027-01-01T00:00:00', '2027-01-01T25:00:00Z', '2026-02-29T00:00:00Z', '2027-01-01T00:00:00+24:00']) {
+    const data = sample()
+    data.billingCycleReset = invalid
+    data.bonusCredits = []
+    assert.deepEqual(usageReport(data, NOW).windows, [], invalid)
+  }
+
+  for (const [cycleReset, expectedMinutes, expectedIso] of [
+    ['2027-01-01T00:00:00+08:00', 31 * 1_440, '2026-12-31T16:00:00.000Z'],
+    ['2027-03-01T00:00:00+08:00', 28 * 1_440, '2027-02-28T16:00:00.000Z'],
+    ['2028-03-01T00:00:00+08:00', 29 * 1_440, '2028-02-29T16:00:00.000Z'],
+    ['2026-05-01T00:00:00+08:00', 30 * 1_440, '2026-04-30T16:00:00.000Z'],
+    ['2027-03-31T00:00:00-05:00', 31 * 1_440, '2027-03-31T05:00:00.000Z'],
+    ['2027-01-01T08:30:00.250Z', 31 * 1_440, '2027-01-01T08:30:00.250Z'],
+  ]) {
+    const data = sample()
+    data.billingCycleReset = cycleReset
+    data.bonusCredits = []
+    assert.deepEqual(usageReport(data, NOW).windows, [
+      { label: 'Monthly 1000', window_minutes: expectedMinutes, used_percent: 25, resets_at: expectedIso },
+    ], cycleReset)
+  }
+})
+
+test('usageReport formats fractional merged allowance totals cleanly and guards extreme credit values', () => {
+  const fractional = sample()
+  fractional.usageBreakdowns = []
+  fractional.bonusCredits = [
+    { name: 'Bonus A', used: 10.01, total: 100.1, daysUntilExpiry: 10 },
+    { name: 'Bonus B', used: 20.02, total: 200.2, daysUntilExpiry: 10 },
+  ]
+  const fractionalReport = usageReport(fractional, NOW)
+  assert.equal(fractionalReport.windows.length, 1)
+  assert.equal(fractionalReport.windows[0].label, 'Bonus 300.3')
+  assert.ok(Math.abs(fractionalReport.windows[0].used_percent - 10) < 1e-9)
+
+  const huge = sample()
+  huge.usageBreakdowns = [{ hasLimit: true, limit: 1, used: 1e308 }]
+  huge.bonusCredits = [
+    { name: 'Huge A', used: 1e308, total: 1e308, daysUntilExpiry: 10 },
+    { name: 'Huge B', used: 1e308, total: 1e308, daysUntilExpiry: 10 },
+  ]
+  const hugeReport = usageReport(huge, NOW)
+  assert.equal(hugeReport.windows.every((w) => Number.isFinite(w.used_percent) && w.used_percent >= 0 && w.used_percent <= 100), true)
+  assert.equal(hugeReport.windows.some((w) => w.label === 'Monthly 1' && w.used_percent === 100), true)
+})

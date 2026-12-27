@@ -14,6 +14,8 @@ import { getState, useStore } from "../lib/store";
 import type { Machine, Session } from "../lib/types";
 import { useWorkspaceCatalog, type WorkspaceCatalogSnapshot } from "../lib/workspace-catalog";
 import { refreshWorkspaceCatalog } from "../lib/workspace-catalog-more";
+import { groupedProjectLabel } from "../lib/workspace-projects";
+import { projectGroupWorkspaceID, workspaceProjectID } from "../lib/project-groups-wire";
 import type { WorkspaceTarget } from "../lib/workspace-target";
 import { closeWorktreeActions, worktreeActionsCurrent, type OwnedWorkspaceTarget, type ResolvedWorktreeAction, type WorktreeActionsRequest } from "../lib/worktree-actions";
 import { firstDirectWorktreeAgent, resolveWorktreeAction, worktreeActionKey, worktreeSafetyStamp, type WorktreeActionContext } from "../lib/worktree-actions-context";
@@ -25,9 +27,11 @@ import { copyText, Menu, toast } from "../ui/atoms";
 import type { MenuAt, MenuItem } from "../ui/menu-model";
 import type { WorktreeActionsHostProps, WorktreeMutationRegistry } from "./WorktreeActions";
 import { DeleteWorktreeDialog, RenameWorktreeDialog } from "./WorktreeActionDialogs";
-import { applyWorktreeActionsPlacements, projectWorktreeActions } from "./worktree-actions-placements";
+import { applyWorktreeActionsPlacements, projectWorktreeActions, WORKTREE_PROJECT_GROUPS } from "./worktree-actions-placements";
+import { lazyPage } from "../lib/lazy-page";
 
-export type WorktreeActionsViewMode = "menu" | "rename" | "delete" | "close";
+const ProjectGroups = lazyPage(() => import("../pages/workspace-project-groups/ProjectGroups").then((m) => m.ProjectGroups));
+export type WorktreeActionsViewMode = "menu" | "rename" | "delete" | "close" | "groups";
 export type WorktreeActionsAccess = "loading" | "full" | "readOnly";
 export type WorktreeActionsNoticeTone = "ok" | "error" | "info";
 export type WorktreeStoreSessions = readonly [Record<string, Session[]>, Session[]];
@@ -53,6 +57,7 @@ export interface WorktreeActionsMenuViewProps {
   headerAsWritten: boolean;
   items: MenuItem[];
   renameName: string;
+  projectLabel?: string;
   machineName?: string;
   model: WorktreeMutationLike;
   onClose: () => void;
@@ -124,7 +129,7 @@ export interface WorktreeActionsMenuDeps {
   post?: WorktreeActionPost;
   /** Custom mutation model factory (bypasses `new WorktreeMutation` when supplied). */
   createMutation?: (target: OwnedWorkspaceTarget, deps: WorktreeMutationDeps) => WorktreeMutationLike;
-  /** Controlled active subview (`"menu" | "rename" | "delete" | "close"`). */
+  /** Controlled active subview. */
   view?: WorktreeActionsViewMode;
   /** Invoked on view handoffs and scope-reset cancellations. */
   onViewChange?: (next: WorktreeActionsViewMode) => void;
@@ -244,6 +249,7 @@ export function WorktreeActionsMenuView({
   headerAsWritten,
   items,
   renameName,
+  projectLabel,
   machineName,
   model,
   onClose,
@@ -261,10 +267,10 @@ export function WorktreeActionsMenuView({
           header={header} headerAsWritten={headerAsWritten} items={items} />)}
     {view === "rename" && (renderRenameDialog
       ? renderRenameDialog({ target, name: renameName, model, onClose, dialogKey: viewKey })
-      : <RenameWorktreeDialog key={viewKey} target={target} name={renameName} model={model as WorktreeMutation} onClose={onClose} />)}
+      : <RenameWorktreeDialog key={viewKey} target={target} name={renameName} projectLabel={projectLabel} model={model as WorktreeMutation} onClose={onClose} />)}
     {(view === "delete" || view === "close") && (renderDeleteDialog
       ? renderDeleteDialog({ target, machineName, closeOnly: view === "close", model, onClose, dialogKey: `${viewKey ?? ""}:${view}` })
-      : <DeleteWorktreeDialog key={`${viewKey ?? ""}:${view}`} target={target} machineName={machineName} closeOnly={view === "close"} model={model as WorktreeMutation} onClose={onClose} />)}
+      : <DeleteWorktreeDialog key={`${viewKey ?? ""}:${view}`} target={target} projectLabel={projectLabel} machineName={machineName} closeOnly={view === "close"} model={model as WorktreeMutation} onClose={onClose} />)}
   </>;
 }
 
@@ -336,7 +342,7 @@ interface WorktreeActionsBodyProps {
   isCurrent: () => boolean;
   isOwnerScopeCurrent: () => boolean;
   close: () => void;
-  changeView: (next: "rename" | "delete" | "close") => void;
+  changeView: (next: Exclude<WorktreeActionsViewMode, "menu">) => void;
   pendingChildRef: { current: number };
   pendingCopyRef: { current: number };
 }
@@ -413,6 +419,16 @@ function WorktreeActionsBody({
 
   if (!model) return null;
 
+  const canManageGroups = target.host === "orca" && context.writable && !state.dispatched && state.phase !== "invalid";
+  if (view === "groups") return (
+    <ProjectGroups key={scopeEpoch}
+      target={{ machineId: target.machineId, manager: target.manager, workspaceId: projectGroupWorkspaceID(target.workspaceId) }}
+      projectId={context.workspace?.project_id ? workspaceProjectID(context.workspace.project_id) : undefined}
+      machineName={context.machine?.name}
+      enabled={worktreePlacements.showProjectGroups && canManageGroups} isCurrent={() => isCurrent() && resolveRef.current().writable}
+      onClose={close} onChanged={deps?.refreshWorkspaceCatalog ?? refreshWorkspaceCatalog} />
+  );
+
   const agent = (deps?.firstDirectAgent ?? firstDirectWorktreeAgent)(target, catalog, ordered);
   const run = (action: () => void, writing = false) => {
     if (!isCurrent()) return;
@@ -474,6 +490,17 @@ function WorktreeActionsBody({
             if (pendingChildRef.current === scopeEpoch) pendingChildRef.current = 0;
           }
         },
+      },
+    ] : []),
+    ...(worktreePlacements.showProjectGroups && canManageGroups ? [
+      // projected core/agents.worktree-project-groups menu row
+      {
+        key: "project-groups",
+        placementId: WORKTREE_PROJECT_GROUPS,
+        label: t("worktree-actions.project_groups"),
+        icon: "folder" as const,
+        keepOpen: true,
+        onSelect: () => changeView("groups"),
       },
     ] : []),
     ...(context.canRename && !state.dispatched ? [
@@ -584,19 +611,15 @@ function WorktreeActionsBody({
       },
     ] : []),
     ...(target.host === "herdr" && linkedWorktree === false ? [
-      // informational status note row
       { key: "linked-only", label: t("worktree-actions.linked_only"), note: true, onSelect: () => {} },
     ] : []),
     ...(target.host === "herdr" && linkedWorktree === null ? [
-      // informational status note row
       { key: "git-unavailable", label: t("worktree-actions.unavailable"), note: true, onSelect: () => {} },
     ] : []),
     ...(!context.writable ? [
-      // informational status note row
       { key: "availability", label: access === "loading" ? t("worktree-actions.checking_access") : context.reason, note: true, onSelect: () => {} },
     ] : []),
     ...(context.workspace?.is_main || context.hasChildren ? [
-      // informational status note row
       { key: "protected", label: t(context.hasChildren ? "worktree-actions.has_children" : "worktree-actions.protected"), note: true, onSelect: () => {} },
     ] : []),
   ];
@@ -611,6 +634,7 @@ function WorktreeActionsBody({
     headerAsWritten: Boolean(context.workspace?.title || target.label),
     items,
     renameName: context.workspace?.title || target.label || "",
+    projectLabel: groupedProjectLabel(context.workspace),
     machineName: context.machine?.name,
     model,
     onClose: close,
@@ -1050,10 +1074,11 @@ export function ActiveWorktreeActions({
     return () => controller.abort();
   }, [controlledLinked, customCheckStatus, linkedEligible, effectiveEpoch, linkedGen, id, target.host, target.machineId, target.cwd, target.manager, target.owner, trackedScope.token, trackedOwner.token]);
 
-  const changeView = (next: "rename" | "delete" | "close") => {
+  const changeView = (next: Exclude<WorktreeActionsViewMode, "menu">) => {
     if (!isCurrent() || !activeModel) return;
     const checked = resolveRef.current();
     const dispatched = activeModel.snapshot().dispatched;
+    if (next === "groups" && (dispatched || target.host !== "orca" || !checked.writable)) return;
     if (next === "rename" && (dispatched || !checked.canRename)) return;
     if (next === "close" && (dispatched ? !checked.canReconcile : !checked.canClose)) return;
     if (next === "delete" && (dispatched ? !checked.canReconcile : !checked.canDelete)) return;

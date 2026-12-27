@@ -215,6 +215,8 @@ function runtimeFixture(t, mode, options = {}) {
   const failures = []
   const runtime = createAgyRuntime({
     home: f.directory, agyDir: f.directory, agyBin: f.bin, personadBin: '/missing', env: { HOME: f.directory },
+    // Advance catalog expiry and retry deadlines with the test's mocked Date.
+    workClock: () => Date.now(),
     connect() {
       queueMicrotask(() => client.emit('connect'))
       return client

@@ -24,9 +24,10 @@ const (
 	Name = "钉钉" // i18n-ignore: the stable localized connector name
 )
 
-// Hub is the hub as the robot hands it the owner's messages (channel.receive).
+// Hub is the hub as the robot hands it the owner's messages (channel.receive) and presses (channel.press).
 type Hub interface {
 	Receive(ctx context.Context, m wire.ChannelMessage) error
+	Press(ctx context.Context, p wire.ChannelPressParams) (wire.ChannelPressResult, error)
 }
 
 // Secrets is the connector's sealed blob in the hub (connector.secrets.*): nil from Load when nothing is kept.
@@ -47,6 +48,8 @@ type Options struct {
 	// Lang is the user's language as the hub said it at this start (en, zh-Hans, ja): what the robot writes for
 	// people reads in it (zh-Hans when not said).
 	Lang string
+	// Buttons: the channel declares asks: buttons, so questions come as cards and their presses are asked for.
+	Buttons bool
 	// NewClient makes the DingTalk client for an app's credentials (api.New when nil).
 	NewClient func(clientID, clientSecret string) (*api.Client, error)
 	Now       func() time.Time
@@ -71,6 +74,8 @@ type Bot struct {
 	restart context.CancelFunc // ends the connection of the credentials it serves (they changed)
 	replied map[string]time.Time
 	queue   chan queued
+	presses chan queuedPress
+	cards   map[string]*card // by id, the latest ones
 	// hubErrorTold are the owner's messages the hub failed to take that the owner was already told about.
 	hubErrorTold map[string]bool
 	// unreadable: the sealed state did not read; nothing is saved over it until the user binds again or signs out.
@@ -132,7 +137,8 @@ func New(opt Options, secrets Secrets) *Bot {
 		opt.Code = randomCode
 	}
 	return &Bot{opt: opt, secrets: secrets, wake: make(chan struct{}, 1), replied: map[string]time.Time{},
-		queue: make(chan queued, queueMost), hubErrorTold: map[string]bool{}}
+		queue: make(chan queued, queueMost), hubErrorTold: map[string]bool{},
+		presses: make(chan queuedPress, pressesMost), cards: map[string]*card{}}
 }
 
 // lang is the language of what the robot writes for people.
@@ -249,6 +255,7 @@ func (b *Bot) Run(ctx context.Context) {
 		}
 	}
 	go b.work(ctx)
+	go b.workPresses(ctx)
 	for ctx.Err() == nil {
 		b.mu.Lock()
 		id, secret, gen := b.st.ClientID, b.st.ClientSecret, b.sessionGen
@@ -299,9 +306,13 @@ func (b *Bot) serve(parent context.Context, id, secret string, gen uint64) {
 		<-ctx.Done() // nothing to do until the credentials change
 		return
 	}
+	topics := []string{api.BotTopic}
+	if b.opt.Buttons {
+		topics = append(topics, api.CardTopic)
+	}
 	failures := 0
 	for ctx.Err() == nil {
-		err := c.Stream(ctx, []string{api.BotTopic}, func() {
+		err := c.Stream(ctx, topics, func() {
 			b.mu.Lock()
 			if b.sessionGen == gen {
 				b.live, b.problem = true, ""
@@ -340,6 +351,10 @@ func (b *Bot) serve(parent context.Context, id, secret string, gen uint64) {
 // take queues a message the Stream brought; one that does not fit in the queue is left unanswered, so DingTalk
 // delivers it again.
 func (b *Bot) take(c *api.Client, gen uint64, f api.Frame, done func()) {
+	if b.opt.Buttons && f.Headers["topic"] == api.CardTopic {
+		b.takePress(c, gen, f, done)
+		return
+	}
 	var m api.Message
 	if err := json.Unmarshal([]byte(f.Data), &m); err != nil || m.ID == "" {
 		done() // nothing it can read: answered, so it is not delivered again

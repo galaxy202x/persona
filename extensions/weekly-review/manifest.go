@@ -10,6 +10,17 @@ var authorManifest []byte
 
 var manifest = packagedManifest(authorManifest)
 
+// version is the embedded manifest's: an automatic patch release changes only that file.
+var version = func() string {
+	var m struct {
+		Version string `json:"version"`
+	}
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		panic("invalid embedded persona-extension.json")
+	}
+	return m.Version
+}()
+
 func packagedManifest(raw []byte) []byte {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {

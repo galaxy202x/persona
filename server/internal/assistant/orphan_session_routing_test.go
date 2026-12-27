@@ -307,6 +307,23 @@ func TestSupersededWorkspaceOrphanSuppressesTriageCardAndAllowsPostCloseControl(
 	}
 }
 
+// putFailedStart saves task, in a shared workspace, and its to-do as a start on box that timed out leaves them: one
+// that was sent under an op id still has its placement pending.
+func putFailedStart(t *testing.T, s *Service, task PlanTask) {
+	t.Helper()
+	now, failure := time.Now().UTC(), context.DeadlineExceeded.Error()
+	task.Title, task.Machine, task.Cwd, task.Launcher, task.Error = "shared workspace task", "box", "/code/shared-repo", "agy", failure
+	if task.StartOpID != "" {
+		task.Placement = newPlacement("box", "enforce")
+		task.Placement.TaskID = task.TodoID
+		task.Placement.markPending("box")
+	}
+	plan := &TaskPlan{ID: "plan_" + task.TodoID, Conversation: "conv1", State: planStarted, CreatedAt: now, Tasks: []PlanTask{task}}
+	mustDo(t, s.savePlan(t.Context(), plan))
+	putTodo(s, Todo{ID: task.TodoID, Title: task.Title, Origin: "conv1", PlanID: plan.ID, StartError: failure,
+		DoneAt: &now, CreatedAt: now, UpdatedAt: now})
+}
+
 // Switching launcher on manual retry rotates StartOpID so the new launcher does
 // not collide with the failed start's op_id, while a late live session matching
 // CreationID in a shared (non-dedicated) workspace is reconciled instead of
@@ -348,46 +365,9 @@ func TestManualRetryLauncherSwitchAndSharedWorkspaceCreationIDReconcile(t *testi
 
 	// Shared (non-dedicated) workspace: a late unlinked session carrying CreationID == cur.ID
 	// must be adopted on same-launcher retry instead of launching a second session.
-	now := time.Now().UTC()
-	doneAt := now
-	sharedPlan := &TaskPlan{
-		ID:           "plan_shared_reconcile",
-		Conversation: "conv1",
-		State:        planStarted,
-		CreatedAt:    now,
-		Tasks: []PlanTask{{
-			Title:    "shared workspace task",
-			Machine:  "box",
-			Cwd:      "/code/shared-repo",
-			Launcher: "agy",
-			TodoID:   "todo_shared_reconcile",
-			Error:    "context deadline exceeded",
-		}},
-	}
-	if err := s.savePlan(context.Background(), sharedPlan); err != nil {
-		t.Fatal(err)
-	}
-	putTodo(s, Todo{
-		ID:         "todo_shared_reconcile",
-		Title:      "shared workspace task",
-		Origin:     "conv1",
-		PlanID:     sharedPlan.ID,
-		StartError: "context deadline exceeded",
-		DoneAt:     &doneAt,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	})
-
-	lateShared := proto.Session{
-		SessionID:  "agy-shared-late",
-		MachineID:  "box",
-		Cwd:        "/code/shared-repo",
-		Launcher:   "agy",
-		Agent:      "agy",
-		SourceKind: proto.SourceRuntime,
-		Status:     proto.StatusWorking,
-		UpdatedAt:  now,
-	}
+	putFailedStart(t, s, PlanTask{TodoID: "todo_shared_reconcile"})
+	lateShared := proto.Session{SessionID: "agy-shared-late", MachineID: "box", Cwd: "/code/shared-repo", Launcher: "agy",
+		Agent: "agy", SourceKind: proto.SourceRuntime, Status: proto.StatusWorking, UpdatedAt: time.Now().UTC()}
 	lateShared.SetCreationID("todo_shared_reconcile")
 	f.setSessions("box", lateShared)
 
@@ -406,67 +386,19 @@ func TestManualRetryLauncherSwitchAndSharedWorkspaceCreationIDReconcile(t *testi
 
 func TestManualRetryLauncherSwitchFailsClosedWhenPriorStartIsUnresolved(t *testing.T) {
 	s, f, _ := failedStartReviewService(t, false)
-	now := time.Now().UTC()
 	const todoID = "todo_unresolved_shared_start"
-	pl := newPlacement("box", "enforce")
-	pl.TaskID = todoID
-	pl.markPending("box")
-	plan := &TaskPlan{
-		ID:           "plan_unresolved_shared_start",
-		Conversation: "conv1",
-		State:        planStarted,
-		CreatedAt:    now,
-		Tasks: []PlanTask{{
-			Title:     "shared workspace task with unresolved start",
-			Machine:   "box",
-			Cwd:       "/code/shared-repo",
-			Launcher:  "agy",
-			TodoID:    todoID,
-			StartOpID: "op-unresolved",
-			Error:     context.DeadlineExceeded.Error(),
-			Placement: pl,
-		}},
-	}
-	if err := s.savePlan(context.Background(), plan); err != nil {
-		t.Fatal(err)
-	}
-	putTodo(s, Todo{
-		ID:         todoID,
-		Title:      plan.Tasks[0].Title,
-		Origin:     "conv1",
-		PlanID:     plan.ID,
-		StartError: context.DeadlineExceeded.Error(),
-		DoneAt:     &now,
-		CreatedAt:  now,
-		UpdatedAt:  now,
-	})
-	f.mu.Lock()
-	if f.nodes == nil {
-		f.nodes = map[string]nodeAnswer{}
-	}
-	f.nodes[proto.MethodStartStatus] = func(machine string, raw json.RawMessage) (any, error) {
-		return nil, context.DeadlineExceeded
-	}
-	f.sessions["box"] = nil
-	f.failStart = nil
-	f.mu.Unlock()
+	putFailedStart(t, s, PlanTask{TodoID: todoID, StartOpID: "op-unresolved"})
+	f.answerNode(proto.MethodStartStatus, func(string, json.RawMessage) (any, error) { return nil, context.DeadlineExceeded })
 
-	beforeStarts := startCount(f)
 	_, err := s.retryTaskWith(context.Background(), todoID, retryWith{launcher: "claude", by: "conv1"})
 	if err == nil || !strings.Contains(err.Error(), "could not confirm") {
 		t.Fatalf("retryTaskWith error = %v, want unresolved-prior-start refusal", err)
 	}
-	if afterStarts := startCount(f); afterStarts != beforeStarts {
-		t.Fatalf("manual retry dispatched %d extra session.start call(s) with an unresolved prior start", afterStarts-beforeStarts)
+	if n := startCount(f); n != 0 {
+		t.Fatalf("manual retry dispatched %d session.start call(s) with an unresolved prior start", n)
 	}
-	todo, ok := s.todoNow(todoID)
-	if !ok {
-		t.Fatal("unresolved retry todo disappeared")
-	}
-	current, index, err := s.currentPlanAssignment(context.Background(), todo)
-	if err != nil {
-		t.Fatal(err)
-	}
+	current, index, err := s.currentPlanAssignment(context.Background(), todoNow(s, todoID))
+	mustDo(t, err)
 	if current.Tasks[index].StartOpID != "op-unresolved" {
 		t.Fatalf("StartOpID = %q, want the unresolved operation retained", current.Tasks[0].StartOpID)
 	}

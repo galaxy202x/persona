@@ -61,16 +61,24 @@ func TestDevicePrefCatalogMatchesSchemaKeysAndValues(t *testing.T) {
 	if !slices.Contains(filtered[0].Values, devicewire.DevicePrefValueOn) || !slices.Contains(filtered[0].Values, devicewire.DevicePrefValueOff) {
 		t.Fatalf("terminal_local_output values = %v", filtered[0].Values)
 	}
-	// A6 rolling-upgrade compatibility (#40233): retired graduated lab key stays valid on the wire and addressable via
+	// A6 rolling-upgrade compatibility (#40233, #41609): retired lab keys stay valid on the wire and addressable via
 	// LookupDevicePrefOption, while remaining hidden from user-facing DevicePrefOptions / FilterDevicePrefOptions lists.
-	retired := devicewire.DevicePrefKeyDeviceLabsStagedNewAgent
-	if !retired.Valid() {
-		t.Fatalf("retired graduated lab key %q must remain valid on the wire for rolling upgrades", retired)
-	}
-	if _, ok := devicewire.LookupDevicePrefOption(retired); !ok {
-		t.Fatalf("retired graduated lab key %q must remain addressable via LookupDevicePrefOption", retired)
-	}
-	if seen[retired] || len(devicewire.FilterDevicePrefOptions("staged_new_agent")) != 0 {
-		t.Fatalf("retired graduated lab key %q must be hidden from user-facing option lists", retired)
+	for _, tc := range []struct {
+		key   devicewire.DevicePrefKey
+		query string
+	}{
+		{devicewire.DevicePrefKeyDeviceLabsStagedNewAgent, "staged_new_agent"},
+		{devicewire.DevicePrefKeyDeviceLabsHealthWorkspace, "health_workspace"},
+		{devicewire.DevicePrefKeyDeviceLabsHealthDashboard, "health_dashboard"},
+	} {
+		if !tc.key.Valid() {
+			t.Fatalf("retired lab key %q must remain valid on the wire for rolling upgrades", tc.key)
+		}
+		if _, ok := devicewire.LookupDevicePrefOption(tc.key); !ok {
+			t.Fatalf("retired lab key %q must remain addressable via LookupDevicePrefOption", tc.key)
+		}
+		if seen[tc.key] || len(devicewire.FilterDevicePrefOptions(tc.query)) != 0 {
+			t.Fatalf("retired lab key %q must be hidden from user-facing option lists", tc.key)
+		}
 	}
 }

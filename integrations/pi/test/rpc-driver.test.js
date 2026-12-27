@@ -6795,3 +6795,91 @@ test('llm-proxy: sends exact Content-Length without chunked encoding, streams SS
   assert.equal(fallbackRes.status, 200, fallbackText)
   assert.equal(upstreamCalls.length, callsBeforeEmpty + 1)
 })
+
+test('llm-proxy preserves upstream baseUrl query params, rejects bad provider encoding with 400, and strips hop-by-hop response headers', async (t) => {
+  const seen = []
+  const upstream = http.createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      seen.push({ url: req.url, body: Buffer.concat(chunks).toString('utf8') })
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'x-request-id': 'req-42',
+        connection: 'keep-alive, x-hop-custom',
+        'keep-alive': 'timeout=99, max=100',
+        'proxy-connection': 'keep-alive',
+        te: 'trailers',
+        trailer: 'x-checksum',
+        'x-hop-custom': 'drop-me',
+      })
+      res.end(JSON.stringify({ ok: true }))
+    })
+  })
+  const upstreamPort = await listenOnce(upstream)
+  t.after(() => new Promise((resolve) => upstream.close(resolve)))
+
+  const upstreams = {
+    azure: {
+      baseUrl: `http://127.0.0.1:${upstreamPort}/openai/v1?api-version=2025-04-01-preview`,
+      apiKey: 'sk-azure',
+    },
+    azureSlashFrag: {
+      baseUrl: `http://127.0.0.1:${upstreamPort}/openai/v1/?api-version=2025-04-01-preview#frag`,
+      apiKey: 'sk-azure',
+    },
+    azureExact: {
+      baseUrl: `http://127.0.0.1:${upstreamPort}/openai/v1/responses?api-version=2025-04-01-preview`,
+      apiKey: 'sk-azure',
+    },
+    badScheme: {
+      baseUrl: 'file:///etc/passwd',
+      apiKey: 'sk-bad',
+    },
+    malformedUrl: {
+      baseUrl: 'not a valid url',
+      apiKey: 'sk-bad',
+    },
+  }
+
+  const proxy = createLlmProxy({ resolveUpstream: async (pid) => upstreams[pid] ?? null })
+  await proxy.start()
+  t.after(() => proxy.close())
+  const key = proxy.issueKey('proxy-url-tests', { epoch: 1 })
+  const post = (path) => fetch(`http://127.0.0.1:${proxy.port}${path}`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ input: 'hi' }),
+  })
+
+  // 1) Query params on baseUrl survive and /responses goes on the pathname.
+  const r1 = await post('/p/azure/v1/responses')
+  assert.equal(r1.status, 200)
+  assert.equal(seen.at(-1).url, '/openai/v1/responses?api-version=2025-04-01-preview')
+
+  // 2) Trailing slash + fragment on baseUrl + inbound query string merge cleanly.
+  const r2 = await post('/p/azureSlashFrag/v1/responses?stream=1&extra=2')
+  assert.equal(r2.status, 200)
+  assert.equal(seen.at(-1).url, '/openai/v1/responses?api-version=2025-04-01-preview&stream=1&extra=2')
+
+  // 3) baseUrl already ending with /responses plus query does not double /responses.
+  const r3 = await post('/p/azureExact/v1/responses')
+  assert.equal(r3.status, 200)
+  assert.equal(seen.at(-1).url, '/openai/v1/responses?api-version=2025-04-01-preview')
+
+  // 4) Non-HTTP(S) and malformed upstream baseUrl fail cleanly with 502.
+  assert.equal((await post('/p/badScheme/v1/responses')).status, 502)
+  assert.equal((await post('/p/malformedUrl/v1/responses')).status, 502)
+
+  // 5) Malformed percent-encoding in provider path segment returns 400, not 500.
+  const badEnc = await post('/p/%ZZ/v1/responses')
+  assert.equal(badEnc.status, 400)
+
+  // 6) Hop-by-hop response headers (and Connection-nominated headers) are stripped; normal headers remain.
+  assert.equal(r1.headers.get('x-request-id'), 'req-42')
+  assert.notEqual(r1.headers.get('keep-alive'), 'timeout=99, max=100')
+  assert.equal(r1.headers.get('proxy-connection'), null)
+  assert.equal(r1.headers.get('te'), null)
+  assert.equal(r1.headers.get('trailer'), null)
+  assert.equal(r1.headers.get('x-hop-custom'), null)
+})

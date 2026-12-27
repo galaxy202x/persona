@@ -12,7 +12,9 @@ vi.hoisted(() => {
     media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   })) as unknown as typeof window.matchMedia;
 });
-import { COUNT_MS, easeOutCubic, ENTER_MS, MOVE_MS, useArrivals, useCountUp, useReorderGlide } from "./motion";
+import { COUNT_MS, ENTER_MS, MOVE_MS, useReorderGlide } from "./motion";
+import { easeOutCubic, useCountUp } from "./use-count-up";
+import { useArrivals } from "./use-arrivals";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

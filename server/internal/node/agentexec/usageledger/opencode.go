@@ -107,7 +107,12 @@ type opencodeQuery struct {
 func NewOpencodeQuery() Query { return &opencodeQuery{} }
 
 // Dir returns the session's recorded directory.
-func (o *opencodeQuery) Dir(session string) string { return o.Dirs[session] }
+func (o *opencodeQuery) Dir(session string) string {
+	if o == nil {
+		return ""
+	}
+	return o.Dirs[session]
+}
 
 // Agent names the agent.
 func (*opencodeQuery) Agent() string { return tokenuse.Opencode }
@@ -119,6 +124,12 @@ type opencodeRow struct {
 
 // readDirs loads session directories for unseen sessions.
 func (o *opencodeQuery) readDirs(ctx context.Context, env QueryEnv, recs []tokenuse.Record) {
+	if o == nil || env == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if o.Dirs == nil {
 		o.Dirs = map[string]string{}
 	}
@@ -131,9 +142,6 @@ func (o *opencodeQuery) readDirs(ctx context.Context, env QueryEnv, recs []token
 	if len(ids) == 0 || env.DBPath() == "" {
 		return
 	}
-	for _, id := range ids {
-		o.Dirs[id] = ""
-	}
 	var rows []struct {
 		ID        string `json:"id"`
 		Directory string `json:"directory"`
@@ -142,6 +150,9 @@ func (o *opencodeQuery) readDirs(ctx context.Context, env QueryEnv, recs []token
 		if env.SQL(ctx, sessionDirsSQL("session_v2", ids), &rows) != nil {
 			return
 		}
+	}
+	for _, id := range ids {
+		o.Dirs[id] = ""
 	}
 	for _, r := range rows {
 		o.Dirs[r.ID] = r.Directory
@@ -180,6 +191,12 @@ func (o *opencodeQuery) seedMaxRowID(ctx context.Context, env QueryEnv, db strin
 
 // Poll returns finished records since the last poll.
 func (o *opencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time) []tokenuse.Record {
+	if o == nil || env == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	db := env.DBPath()
 	if db == "" {
 		return nil
@@ -190,7 +207,10 @@ func (o *opencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time
 	}
 	now := time.Now()
 	if !o.RetryAfter.IsZero() && now.Before(o.RetryAfter) {
-		return nil
+		if o.RetryAfter.Sub(now) <= opencodeBackoff(max(o.FailCount, 1)) {
+			return nil
+		}
+		o.RetryAfter = time.Time{}
 	}
 	pending := make([]int64, 0, len(o.Pending))
 	for id := range o.Pending {
@@ -235,6 +255,12 @@ func (o *opencodeQuery) Poll(ctx context.Context, env QueryEnv, cutoff time.Time
 
 // Between returns records finished in [start,end).
 func (o *opencodeQuery) Between(ctx context.Context, env QueryEnv, start, end time.Time) ([]tokenuse.Record, error) {
+	if o == nil || env == nil {
+		return nil, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	rows, _ := o.querySQL(ctx, env, betweenSQL(start.UnixMilli(), end.UnixMilli()))
 	var out []tokenuse.Record
 	for _, r := range rows {
@@ -248,6 +274,12 @@ func (o *opencodeQuery) Between(ctx context.Context, env QueryEnv, start, end ti
 
 // First returns the earliest request time.
 func (o *opencodeQuery) First(ctx context.Context, env QueryEnv) time.Time {
+	if o == nil || env == nil {
+		return time.Time{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	db := env.DBPath()
 	if db == "" {
 		return time.Time{}

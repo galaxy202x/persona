@@ -44,12 +44,6 @@ func TestExportedAliasesCoverHostFacingTypes(t *testing.T) {
 		t.Fatal("comparator")
 	}
 
-	in := meetingroom.RoomLookInput{Attending: true}
-	var out meetingroom.RoomLookDecision = meetingroom.DecideRoomLook(in, time.Now())
-	if !out.Start || out.NextState != "starting" {
-		t.Fatalf("decision = %+v", out)
-	}
-
 	var guardIn meetingroom.GuardInput
 	var guardOut meetingroom.GuardResult
 	var cfg meetingroom.Config

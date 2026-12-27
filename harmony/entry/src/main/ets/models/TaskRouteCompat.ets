@@ -341,7 +341,7 @@ function legacyTodoPathForWorkspaceModule(pathname: string, query: string): stri
 function hasLegacyTwinTail(rest: string[]): boolean {
   switch (rest[0]) {
     case 'pipeline':
-      return rest.length === 1 || ['cancel', 'dispatch', 'hot-swap', 'receipt'].includes(rest[1]);
+      return rest.length === 1 || ['cancel', 'dispatch', 'hot-swap', 'receipt', 'recover', 'resume'].includes(rest[1]);
     case 'accept':
     case 'retry':
     case 'seen':
@@ -587,6 +587,50 @@ export async function readAllCursorPages(
   return { pages, rows, pageCount: pages.length, capped };
 }
 
+/** Legacy lists require an explicit limit to opt into keyset pagination. A scoped
+ * board starts with all open rows and its totals. Its history cursor may revisit
+ * open rows, so merge the tail by ID without replacing the first snapshot. */
+export async function readLegacyTodoPages(
+  path: string, read: (path: string) => Promise<Record<string, Object>>, board: boolean = false
+): Promise<CursorPageReadResult> {
+  const prefix = path + (path.includes('?') ? '&' : '?');
+  const first = prefix + (board ? 'closed_limit=20' : 'limit=200');
+  let initial: Record<string, Object>;
+  try {
+    initial = await read(first);
+  } catch (error) {
+    const e = routeAbsenceEvidenceFromError(error as Object);
+    if ((e?.status === 501 && e.code === 'todos_pagination_unsupported') ||
+        (e?.status === 400 && (e.code === 'todos_pagination_manager_required' ||
+        (board && e.code === 'invalid_todo_closed_limit')))) {
+      return readCompleteCursorPages(path, read);
+    }
+    throw error;
+  }
+  const pages: Record<string, Object>[] = [initial];
+  const rows = domainListRows(initial).slice();
+  const ids = new Set<string>(rows.map((row: Record<string, Object>): string => cleanText(row['id'])));
+  const seen = new Set<string>();
+  let page = initial;
+  let closed = board;
+  while (true) {
+    const cursor = cleanText(page[closed ? 'closed_next_cursor' : 'next_cursor']);
+    if (!cursor && page[closed ? 'closed_has_more' : 'has_more'] !== true) break;
+    if (!cursor || seen.has(cursor) || pages.length >= MAX_TASK_DIRECTORY_PAGES) throw new Error('incomplete_todo_list');
+    seen.add(cursor);
+    page = await read(appendCursor(prefix + 'limit=200', cursor));
+    closed = false;
+    pages.push(page);
+    for (const row of domainListRows(page)) {
+      const id = cleanText(row['id']);
+      if (ids.has(id)) continue;
+      ids.add(id);
+      rows.push(row);
+    }
+  }
+  return { pages, rows, pageCount: pages.length, capped: false };
+}
+
 /** Snapshot consumers must keep their previous data when the directory cannot be exhausted. */
 export async function readCompleteCursorPages(
   basePath: string,
@@ -612,7 +656,31 @@ export function taskRowToWide(row: Record<string, Object>): Record<string, Objec
     if (phase) out['status'] = phase;
   }
   if (!cleanText(out['item_type'])) out['item_type'] = 'task';
+  applyTaskSummaryAttribution(out);
   return out;
+}
+
+/**
+ * Fold the narrow Core TaskSummary's conversation attribution onto the wide row (Web `taskSummaryToTodo`):
+ * the server `origin` wins, an older Hub keeps the resolved direction as the legacy home, and the server
+ * `supervisor` fills a missing supervision object without changing `effective_direction_id` semantics.
+ * Rich detail rows that already carry `origin` / `supervision` pass through untouched.
+ */
+function applyTaskSummaryAttribution(out: Record<string, Object>): void {
+  const direction = cleanText(out['effective_direction_id']).trim();
+  if (!cleanText(out['origin']).trim() && direction) out['origin'] = direction;
+  const supervisor = cleanText(out['supervisor']).trim();
+  const phase = cleanText(out['phase']).trim().toLowerCase();
+  const working = asRecord(out['working']);
+  const reviewing = phase === 'working' && !!working && cleanText(working['reason']).trim() === 'reviewing';
+  if (asRecord(out['supervision']) !== undefined) return;
+  if (phase === 'pending_review') {
+    out['supervision'] = { supervisor: supervisor || direction || '', state: 'user_check' };
+  } else if (reviewing) {
+    out['supervision'] = { supervisor: supervisor || direction || '', state: 'pending_review' };
+  } else if (supervisor) {
+    out['supervision'] = { supervisor };
+  }
 }
 
 /** Whether a path is the personal To-dos module collection or one of its item routes. */

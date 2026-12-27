@@ -36,19 +36,24 @@ type Tool struct {
 	Schema      map[string]any
 }
 
+func usageRangeProp() map[string]any {
+	return enumProp("Use month_to_date for this calendar month through today in the reporting time zone. 30d is a rolling window.",
+		[]string{"today", "7d", "30d", monthToDate})
+}
+
 // Tools returns the tools in the order the server lists them.
 func Tools() []Tool {
 	return []Tool{
-		{Name: "usage_summary", Read: true, About: "汇总一段时间内的 token 用量：总量、与上一段相比的变化、按天的趋势，以及按模型、机器、启动器的分布。",
+		{Name: "usage_summary", Read: true, About: "Summarize recorded token usage, trends and rankings. Use group_by=model for totals and model leaders in one snapshot. Only rolling ranges and today include a previous period.",
 			Schema: object(map[string]any{
-				"range":    enumProp("时间范围", []string{"today", "7d", "30d"}),
-				"group_by": enumProp("可选，只返回其中一个维度的分布", []string{"model", "machine", "launcher", "day"}),
+				"range":    usageRangeProp(),
+				"group_by": enumProp("Return just this breakdown", []string{"model", "machine", "launcher", "day"}),
 			}, "range")},
-		{Name: "usage_top", Read: true, About: "某段时间内用量最高的几项。",
+		{Name: "usage_top", Read: true, About: "Rank recorded token usage by model, machine or launcher. Use usage_summary for all ties.",
 			Schema: object(map[string]any{
-				"range": enumProp("时间范围", []string{"today", "7d", "30d"}),
-				"dim":   enumProp("按什么排名", []string{"model", "machine", "launcher"}),
-				"n":     map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "返回几项，默认 8"},
+				"range": usageRangeProp(),
+				"dim":   enumProp("Rank by this dimension", []string{"model", "machine", "launcher"}),
+				"n":     map[string]any{"type": "integer", "minimum": 1, "maximum": 50, "description": "Maximum entries to return (default 8)"},
 			}, "range", "dim")},
 		{Name: "budget_status", Read: true, About: "每个预算目前用了多少、占上限的比例。",
 			Schema: object(map[string]any{})},

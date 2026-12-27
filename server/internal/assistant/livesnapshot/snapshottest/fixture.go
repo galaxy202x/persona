@@ -8,7 +8,22 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// AntigravityUsage is one Antigravity Gemini allowance read twice, on a computer and by an external source, as
+// Devices.UsageAccounts lists it: two rows whose window has the same length and reset, which the usage panel shows as one.
+func AntigravityUsage(now, resets time.Time) []proto.UsageAccount {
+	window := func(model string, used float64) []proto.UsageWindow {
+		return []proto.UsageWindow{{Label: "7d", WindowMinutes: 10080, Model: model, UsedPercent: used, ResetsAt: &resets}}
+	}
+	return []proto.UsageAccount{
+		{ID: "agy-native", Provider: "antigravity", Name: "Antigravity", Local: true, Machines: []string{"devbox"},
+			SampledAt: now, Windows: window("Gemini Models", 40)},
+		{ID: "agy-external", Provider: "antigravity", Name: "Antigravity · Gemini", Pass: true, Sources: []string{"External"},
+			SampledAt: now.Add(-time.Minute), Windows: window("", 30)},
+	}
+}
 
 // BigSnapshot fills every section the snapshot can carry, in Chinese as the real one is (a character is three bytes,
 // the budget counts characters), with lines as long as the sources let them be (#3203).

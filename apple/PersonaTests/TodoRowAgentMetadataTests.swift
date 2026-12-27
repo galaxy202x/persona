@@ -87,7 +87,7 @@ struct TodoRowAgentMetadataTests {
         let lead = try session("unknown-model", state: .working, model: "acme/orbit-7")
         let words = try await rowWords(self.todo(agents: [agent("unknown-model")]), sessions: [lead])
 
-        #expect(words.contains("MacBook · orbit-7"), "actual TodoRow: \(words)")
+        #expect(words.contains("MacBook · Orbit 7"), "actual TodoRow: \(words)")
         #expect(!words.contains("acme/orbit-7"), "the raw vendor-qualified model id must not be shown: \(words)")
     }
 

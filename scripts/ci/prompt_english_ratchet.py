@@ -26,7 +26,7 @@ language-of-instructions guard, not a translation-quality check.
 import argparse
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 import sys
@@ -57,7 +57,7 @@ def scan_prompts(root):
     for path in sorted(root.rglob("*.md")):
         rel = path.relative_to(root).as_posix()
         if CJK.search(path.read_text(encoding="utf-8")):
-            counts.setdefault(str(Path(rel).parent), []).append(rel)
+            counts.setdefault(str(PurePosixPath(rel).parent), []).append(rel)
     return counts
 
 
@@ -68,6 +68,39 @@ def scan_skills(root):
         return []
     return sorted((Path(SKILLS) / path.relative_to(root).as_posix()).as_posix()
                   for path in root.rglob("*.md") if CJK.search(path.read_text(encoding="utf-8")))
+
+
+def covers(path):
+    """Whether the ratchet reads this repository path: a prompt template or a built-in skill's Markdown."""
+    return path.startswith((PROMPTS + "/", SKILLS + "/")) and path.endswith(".md")
+
+
+def count_text(text):
+    """1 for a file with CJK text, else 0: the baseline lists files, not lines."""
+    return int(CJK.search(text) is not None)
+
+
+def parse_baseline(text, label):
+    """The baseline as {repository path: 1}, for scripts/ci/changed_ratchets.py."""
+    try:
+        baseline = decode_baseline(json.loads(text))
+    except ValueError as error:
+        raise ValueError("{0}: {1}: {2}".format(NAME, label, error))
+    return {PROMPTS + "/" + name: 1 for files in baseline.values() for name in files}
+
+
+def violations(actual, baseline):
+    """The CJK-bearing files the baseline does not list, a line each."""
+    lines = []
+    for path, count in sorted(actual.items()):
+        if count <= baseline.get(path, 0):
+            continue
+        if path.startswith(SKILLS + "/"):
+            lines.extend(skill_violations([path]))
+        else:
+            lines.append("{0}: new CJK-bearing prompt; model-facing prompts are English only "
+                         "(docs/assistant/prompts.md)".format(path))
+    return lines
 
 
 def decode_baseline(data):
@@ -82,7 +115,10 @@ def decode_baseline(data):
             raise ValueError("invalid baseline files")
         if type(entry["count"]) is not int or entry["count"] != len(files) or files != sorted(set(files)):
             raise ValueError("baseline count or ordering does not match files")
-        if any(Path(f).is_absolute() or ".." in Path(f).parts or str(Path(f).parent) != directory or not f.endswith(".md") for f in files):
+        # Repository paths use "/" on every system; Path would turn it into a backslash on Windows and refuse nested ones.
+        paths = [PurePosixPath(f) for f in files]
+        if (any(p.is_absolute() or ".." in p.parts or str(p.parent) != directory for p in paths)
+                or any(not f.endswith(".md") for f in files)):
             raise ValueError("baseline path is outside its directory")
         if files:
             result[directory] = files
@@ -106,7 +142,7 @@ def lowered(actual, baseline):
 
 def _git(*args):
     try:
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=60)
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=60, encoding="utf-8")
     except subprocess.TimeoutExpired:
         raise ValueError("git " + " ".join(args[:3]) + " timed out")
 

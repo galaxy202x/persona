@@ -349,10 +349,7 @@ func TestCursorPaneManualHookPersistsAcrossRestart(t *testing.T) {
 	n2, _ := testNode(t)
 	n2.home = home
 	n2.state.merge(saved)
-	n2.panes = map[string]string{}
-	for pane, id := range n2.state.panes() {
-		n2.panes[pane] = id
-	}
+	n2.panes.RestoreMissing(n2.state.panes())
 	n2.setCursorHistory(true)
 	n2.setAgents([]host.Agent{a})
 
@@ -444,10 +441,7 @@ func TestCursorPanePersonaStartSurvivesRestartLink(t *testing.T) {
 	n2.home = home
 	n2.state.merge(saved)
 	n2.state.persist = func(id string, v sessionState) { saved[id] = v }
-	n2.panes = map[string]string{}
-	for pane, id := range n2.state.panes() {
-		n2.panes[pane] = id
-	}
+	n2.panes.RestoreMissing(n2.state.panes())
 	n2.setCursorHistory(true)
 	// The fresh node links the pane on its first listing (as the open-file probe does live), so it was never listed
 	// under the placeholder in this process.

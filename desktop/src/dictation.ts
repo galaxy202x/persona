@@ -2,15 +2,60 @@ import { accessSync, constants } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import type { DesktopDictationEvent } from "../../spec/desktop-bridge.js";
+import type { DesktopDictationErrorCode, DesktopDictationEvent } from "../../spec/desktop-bridge.js";
 
 const EXIT_DRAIN_MS = 200;
+const VALID_ERRORS = new Set<DesktopDictationErrorCode>([
+  "not-allowed",
+  "speech-denied",
+  "audio-capture",
+  "unavailable",
+  "failed",
+]);
+
+function sanitizeLang(lang?: string): string {
+  return (lang ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, 80);
+}
+
+function parseEvent(raw: string): DesktopDictationEvent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const e = parsed as Record<string, unknown>;
+  switch (e.type) {
+    case "ready":
+      return { type: "ready" };
+    case "level":
+      if (typeof e.rms !== "number" || !Number.isFinite(e.rms)) return null;
+      return { type: "level", rms: Math.max(0, Math.min(1, e.rms)) };
+    case "transcript":
+      if (typeof e.text !== "string" || typeof e.final !== "boolean") return null;
+      return { type: "transcript", text: e.text, final: e.final };
+    case "done":
+      if (typeof e.text !== "string") return null;
+      return { type: "done", text: e.text };
+    case "error": {
+      if (typeof e.code !== "string" || !VALID_ERRORS.has(e.code as DesktopDictationErrorCode)) return null;
+      const message = typeof e.message === "string" && e.message.length > 0 ? e.message.slice(0, 500) : undefined;
+      return message
+        ? { type: "error", code: e.code as DesktopDictationErrorCode, message }
+        : { type: "error", code: e.code as DesktopDictationErrorCode };
+    }
+    default:
+      return null;
+  }
+}
 
 export class DesktopDictation {
   private child: ChildProcessWithoutNullStreams | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private disposeChild: (() => void) | undefined;
   private latest = "";
+  private stopping = false;
   constructor(private readonly send: (event: DesktopDictationEvent) => void, private readonly helper: string,
     private readonly launch: (path: string, args: string[]) => ChildProcessWithoutNullStreams = (path, args) => spawn(path, args, { stdio: "pipe" }),
     private readonly canRun: () => boolean = () => {
@@ -21,8 +66,10 @@ export class DesktopDictation {
   start(lang?: string): boolean {
     if (this.child || !this.supported()) return false;
     this.latest = "";
+    this.stopping = false;
+    const cleanLang = sanitizeLang(lang);
     let child: ChildProcessWithoutNullStreams;
-    try { child = this.launch(this.helper, lang ? ["--lang", lang.slice(0, 80)] : []); }
+    try { child = this.launch(this.helper, cleanLang ? ["--lang", cleanLang] : []); }
     catch { return false; }
     this.child = child;
     child.stdin.on("error", () => {});
@@ -30,6 +77,7 @@ export class DesktopDictation {
     child.stderr.on("error", () => {});
     child.stderr.resume();
     let exited = false;
+    let exitCode: number | null = null;
     let stdoutClosed = false;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
     const rl = createInterface({ input: child.stdout });
@@ -42,22 +90,20 @@ export class DesktopDictation {
     };
     const finishOnExit = () => {
       if (this.child !== child) return;
+      const wasStopping = this.stopping;
       const text = this.latest;
       this.clear(child);
-      this.send({ type: "done", text });
+      if (wasStopping || exitCode === 0) {
+        this.send({ type: "done", text });
+      } else {
+        this.send({ type: "error", code: "failed" });
+      }
     };
     rl.on("line", line => {
       if (this.child !== child || line.length > 100_000) return;
-      let event: DesktopDictationEvent;
-      try { event = JSON.parse(line) as DesktopDictationEvent; } catch { return; }
-      if (!event || typeof event !== "object") return;
-      if (event.type === "transcript" && typeof event.text === "string" && typeof event.final === "boolean") this.latest = event.text;
-      else if (event.type === "done" && typeof event.text === "string") this.latest = event.text;
-      else if (event.type === "level" && (typeof event.rms !== "number" || !Number.isFinite(event.rms))) return;
-      else if (event.type === "error" && !["not-allowed", "speech-denied", "audio-capture", "unavailable", "failed"].includes(event.code)) return;
-      else if (!["ready", "level", "transcript", "done", "error"].includes(event.type)) return;
-      if (event.type === "transcript" && (typeof event.text !== "string" || typeof event.final !== "boolean")) return;
-      if (event.type === "done" && typeof event.text !== "string") return;
+      const event = parseEvent(line);
+      if (!event) return;
+      if (event.type === "transcript" || event.type === "done") this.latest = event.text;
       if (event.type === "done" || event.type === "error") {
         this.clear(child);
         child.kill();
@@ -75,14 +121,16 @@ export class DesktopDictation {
       this.clear(child);
       this.send({ type: "error", code: "failed" });
     });
-    child.on("close", () => {
+    child.on("close", code => {
       if (this.child !== child) return;
       exited = true;
+      if (exitCode === null) exitCode = code;
       finishOnExit();
     });
-    child.on("exit", () => {
+    child.on("exit", code => {
       if (this.child !== child) return;
       exited = true;
+      exitCode = code;
       if (stdoutClosed) {
         finishOnExit();
         return;
@@ -100,6 +148,7 @@ export class DesktopDictation {
   stop(): void {
     const child = this.child;
     if (!child || this.timer) return;
+    this.stopping = true;
     if (!child.stdin.destroyed && !child.stdin.writableEnded) {
       try { child.stdin.write("stop\n", () => {}); } catch {}
     }
@@ -120,6 +169,7 @@ export class DesktopDictation {
   private clear(child: ChildProcessWithoutNullStreams): void {
     if (this.child !== child) return;
     this.child = undefined;
+    this.stopping = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     const dispose = this.disposeChild;

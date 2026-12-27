@@ -119,7 +119,7 @@ export function resolveSidebarConversationMenuPlacements(
     bucket: sheet.find((item) => item.region_id === SIDEBAR_CONVERSATION_MENU_REGION),
     resolvedRegion: findResolvedRegion(resolvedRegions, scope, SIDEBAR_CONVERSATION_MENU_REGION),
   });
-  if (!resolved.fromServerResolved && !resolved.adopted.size) {
+  if (!resolved.live) {
     return { ...fallback, ...shared };
   }
 

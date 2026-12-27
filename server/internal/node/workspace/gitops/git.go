@@ -366,17 +366,17 @@ func (n *Service) GitDiff(ctx context.Context, cwd, path string, staged bool) (s
 	var out string
 	var truncated bool
 	if staged {
-		args := []string{"--literal-pathspecs", "diff", "--cached", "--no-color", "--", path}
+		args := []string{"--literal-pathspecs", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", path}
 		if from := n.stagedRenameSource(ctx, root, path); from != "" {
-			args = []string{"--literal-pathspecs", "diff", "--cached", "-M", "--no-color", "--", from, path}
+			args = []string{"--literal-pathspecs", "diff", "--cached", "-M", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", from, path}
 		}
 		out, truncated, err = gitCapped(ctx, root, maxDiffBytes, args...)
 	} else {
-		out, truncated, err = gitCapped(ctx, root, maxDiffBytes, "--literal-pathspecs", "diff", "--no-color", "--", path)
+		out, truncated, err = gitCapped(ctx, root, maxDiffBytes, "--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--", path)
 		if err == nil && strings.TrimSpace(out) == "" {
 			if o, _ := git(ctx, root, "--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "--", path); strings.TrimSpace(o) != "" {
 				// --no-index exits 1 when files differ; the output is still the diff.
-				out, truncated, _ = gitCapped(ctx, root, maxDiffBytes, "diff", "--no-color", "--no-index", "--", "/dev/null", path)
+				out, truncated, _ = gitCapped(ctx, root, maxDiffBytes, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--no-index", "--", "/dev/null", path)
 				err = nil
 			}
 		}

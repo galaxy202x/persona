@@ -704,33 +704,72 @@ func SupersededAgents(
 	agentAt func(i int) (machine, session string, active bool, linkedAt time.Time),
 	sessions []proto.Session,
 ) map[[2]string]bool {
+	return SupersededAgentsWith(agentCount, func(i int) (string, string, bool, bool, time.Time) {
+		m, s, active, linkedAt := agentAt(i)
+		return m, s, active, false, linkedAt
+	}, sessions, nil, nil)
+}
+
+// SupersededAgentsWith identifies active links taken over by a later live or proven clean-in-round
+// worker. When fresh is non-nil, rows from non-fresh machines are ignored as live candidates so a
+// stale cached row on an unreachable computer cannot block takeover by a newer reachable main
+// worker, and a spawned sub-agent never supersedes a main predecessor on an unreachable computer.
+// cleanTakeover, when non-nil, also accepts a stopped non-subagent main session whose last turn
+// was proven to close cleanly within the current round.
+func SupersededAgentsWith(
+	agentCount int,
+	agentAt func(i int) (machine, session string, active, sub bool, linkedAt time.Time),
+	sessions []proto.Session,
+	fresh func(machine string) bool,
+	cleanTakeover func(proto.Session) bool,
+) map[[2]string]bool {
 	listed := make(map[[2]string]proto.Session, len(sessions))
 	for _, c := range sessions {
+		if fresh != nil && !fresh(c.MachineID) {
+			continue
+		}
 		listed[[2]string{c.MachineID, c.SessionID}] = c
 	}
-	var latest time.Time
+	var latestMain, latestAny time.Time
 	for i := range agentCount {
-		machine, session, active, linkedAt := agentAt(i)
-		if !active || !linkedAt.After(latest) {
+		machine, session, active, sub, linkedAt := agentAt(i)
+		if !active {
 			continue
 		}
 		c, ok := listed[[2]string{machine, session}]
-		stoppedUnknown := c.Status == proto.StatusUnknown && ProvenStoppedRow(c)
-		if ok && c.Status != proto.StatusOffline && c.State != proto.StateOffline && !StaleUnknownSession(c) && !stoppedUnknown {
-			latest = linkedAt
+		if !ok {
+			continue
 		}
+		stoppedUnknown := c.Status == proto.StatusUnknown && ProvenStoppedRow(c)
+		live := c.Status != proto.StatusOffline && c.State != proto.StateOffline && !StaleUnknownSession(c) && !stoppedUnknown
+		isMain := !sub && !c.IsSubagent
+		if !live && (!isMain || cleanTakeover == nil || !cleanTakeover(c)) {
+			continue
+		}
+		if linkedAt.After(latestAny) {
+			latestAny = linkedAt
+		}
+		if isMain && linkedAt.After(latestMain) {
+			latestMain = linkedAt
+		}
+	}
+	if latestAny.IsZero() {
+		return nil
 	}
 	var gone map[[2]string]bool
 	for i := range agentCount {
-		machine, session, active, linkedAt := agentAt(i)
-		if !active || !linkedAt.Before(latest) {
+		machine, session, active, sub, linkedAt := agentAt(i)
+		if !active || !linkedAt.Before(latestAny) {
 			continue
 		}
 		key := [2]string{machine, session}
 		c, ok := listed[key]
-		archivedStopped := c.Archived && ProvenStoppedRow(c) && !c.UpdatedAt.After(latest)
+		if !ok && fresh != nil && !fresh(machine) && !sub && !linkedAt.Before(latestMain) {
+			continue
+		}
+		archivedStopped := ok && c.Archived && ProvenStoppedRow(c) && !c.UpdatedAt.After(latestAny)
 		if !ok || c.Status == proto.StatusOffline || c.State == proto.StateOffline || archivedStopped ||
-			StaleUnknownSession(c) && !c.UpdatedAt.After(latest) {
+			StaleUnknownSession(c) && !c.UpdatedAt.After(latestAny) {
 			if gone == nil {
 				gone = map[[2]string]bool{}
 			}
@@ -738,6 +777,91 @@ func SupersededAgents(
 		}
 	}
 	return gone
+}
+
+// CurrentAgentsReached reports whether every active unsuperseded link was reached: either reached
+// is already true, or at least one unsuperseded active link exists and every such link is on a
+// fresh machine and present in cur.
+func CurrentAgentsReached(
+	reached bool,
+	agentCount int,
+	agentAt func(i int) (machine, sid string, active bool),
+	cur []proto.Session,
+	gone map[[2]string]bool,
+	fresh func(machine string) bool,
+) bool {
+	if reached {
+		return true
+	}
+	expected := 0
+	for i := range agentCount {
+		m, sid, active := agentAt(i)
+		if !active || gone[[2]string{m, sid}] {
+			continue
+		}
+		expected++
+		if fresh != nil && !fresh(m) {
+			return false
+		}
+		if _, ok := FindListedMachineSession(cur, m, sid); !ok {
+			return false
+		}
+	}
+	return expected > 0
+}
+
+// ReplacedRoundAgents returns indices of earlier active links that are no longer responsible for
+// the round once last closes it cleanly: older links superseded in gone, or older links proven
+// interrupted that last is permitted to replace. A spawned sub-agent never releases an earlier
+// non-subagent main link unless it is already superseded in gone.
+func ReplacedRoundAgents(
+	agentCount int,
+	agentAt func(i int) (machine, session string, active, sub bool, linkedAt time.Time),
+	last proto.Session,
+	gone map[[2]string]bool,
+	interrupted func(machine, session string) bool,
+) []int {
+	var lastAt time.Time
+	var lastSub, found bool
+	for i := range agentCount {
+		m, sid, active, sub, linkedAt := agentAt(i)
+		if active && m == last.MachineID && proto.SessionNamesID(last, sid) {
+			lastAt, lastSub, found = linkedAt, sub || last.IsSubagent, true
+			break
+		}
+	}
+	if !found {
+		return nil
+	}
+	var out []int
+	for i := range agentCount {
+		m, sid, active, sub, linkedAt := agentAt(i)
+		if !active || (m == last.MachineID && proto.SessionNamesID(last, sid)) || !linkedAt.Before(lastAt) {
+			continue
+		}
+		if gone[[2]string{m, sid}] || interrupted != nil && interrupted(m, sid) && (!lastSub || sub) {
+			out = append(out, i)
+		}
+	}
+	return out
+}
+
+// WatchFallbackCandidates returns the sweep recovery candidate list for a task's fallback path.
+// Normally only last is inspected; when the round's prior turn or selected representative is
+// interrupted, other settled peers are appended so a newer worker's unread clean end is not
+// shadowed by an already-looked interrupted session.
+func WatchFallbackCandidates(last proto.Session, agents []proto.Session, interrupted bool) []proto.Session {
+	candidates := []proto.Session{last}
+	if !interrupted || len(agents) <= 1 {
+		return candidates
+	}
+	for _, c := range agents {
+		if c.MachineID == last.MachineID && c.SessionID == last.SessionID {
+			continue
+		}
+		candidates = append(candidates, c)
+	}
+	return candidates
 }
 
 // WithPersonWait attaches persisted triage work state to any background-running session in agents

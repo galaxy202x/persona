@@ -131,3 +131,13 @@ func FanOut(parent context.Context, ids []string, send func(ctx context.Context,
 func Unreachable(err error) bool {
 	return errors.Is(err, bus.ErrOffline) || errors.Is(err, rpc.ErrClosed) || errors.Is(err, context.DeadlineExceeded)
 }
+
+// ConnectedIM are the connected chat app channels among list that plugins contribute, each as fill returns it.
+func ConnectedIM(list []channel.View, fill func(channel.View) channel.View) (out []channel.View) {
+	for _, v := range list {
+		if v.Source == channel.SourcePlugin && v.Kind == channel.KindIM && v.State == channel.StateConnected {
+			out = append(out, fill(v))
+		}
+	}
+	return out
+}

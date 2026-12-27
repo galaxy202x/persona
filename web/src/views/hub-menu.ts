@@ -1,8 +1,8 @@
 // The account menu's rows for the other hubs (#1014, lib/hubs.ts). Kept apart from Hubs.tsx so the first screen, which
 // draws that menu in the assistant switcher, does not load Settings' hub list and dialogs (and SettingsParts with them,
 // #13319).
-import { useCallback, useRef, useSyncExternalStore } from "react";
-import type { DesktopSwitchHubResult } from "../../../spec/desktop-bridge";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
+import type { DesktopBridge, DesktopSwitchHubResult } from "../../../spec/desktop-bridge";
 import { here, hubTitle, loadHubs, onHubsChange, switchURL, type SavedHub } from "../lib/hubs";
 import { sameValue } from "../lib/stable-lines";
 import { errorText } from "../lib/api";
@@ -32,9 +32,52 @@ export interface HubMenuItemsDeps extends GoToHubDeps {
   current?: string | (() => string);
   /** Custom switch callback (defaults to calling `goToHub(hub, deps)`). */
   onSwitch?: (hub: SavedHub) => void | Promise<unknown>;
+  badges?: Readonly<Record<string, number>>;
+}
+
+const EMPTY_HUB_BADGES: Readonly<Record<string, number>> = Object.freeze({});
+
+export function useHubBadges(deps?: {
+  readonly bridge?: Pick<DesktopBridge, "hubBadges" | "onHubBadgesChange">;
+  readonly enabled?: boolean;
+}): Readonly<Record<string, number>> {
+  const bridge = deps?.enabled === false ? undefined : deps?.bridge ?? (typeof window === "undefined" ? undefined : window.personaDesktop);
+  const store = useMemo(() => {
+    const read = bridge?.hubBadges;
+    const listen = bridge?.onHubBadgesChange;
+    if (typeof read !== "function" || typeof listen !== "function") return emptyHubBadgeStore;
+    let snapshot = cleanHubBadges(read());
+    return {
+      getSnapshot: () => snapshot,
+      subscribe(listener: () => void) {
+        const update = (raw: Readonly<Record<string, number>>) => {
+          const next = cleanHubBadges(raw);
+          if (sameValue(snapshot, next)) return;
+          snapshot = next;
+          listener();
+        };
+        const unsubscribe = listen(update);
+        update(read());
+        return unsubscribe;
+      },
+    };
+  }, [bridge]);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, emptyHubBadgeStore.getSnapshot);
+}
+
+function cleanHubBadges(value: Readonly<Record<string, number>> | undefined): Readonly<Record<string, number>> {
+  if (!value || typeof value !== "object") return EMPTY_HUB_BADGES;
+  const cleaned: Record<string, number> = {};
+  for (const [key, count] of Object.entries(value)) {
+    const normalized = key.replace(/\/+$/, "");
+    if (normalized && Number.isSafeInteger(count) && count > 0) cleaned[normalized] = count;
+  }
+  return Object.keys(cleaned).length ? cleaned : EMPTY_HUB_BADGES;
 }
 
 export const noopSubscribe = () => () => {};
+
+const emptyHubBadgeStore = { subscribe: noopSubscribe, getSnapshot: () => EMPTY_HUB_BADGES };
 
 function subscribeDefaultHubs(listener: () => void): () => void {
   const off = onHubsChange(listener);
@@ -105,15 +148,19 @@ export function hubMenuItems(list: readonly SavedHub[], deps?: HubMenuItemsDeps)
   const onError = deps?.onError ?? reportHubSwitchError;
   return list
     .filter((h) => h.url !== cur)
-    .map((h, i) => ({
-      key: `hub:${h.url}`,
-      label: hubTitle(h),
-      hint: t("hubs.switch"),
-      icon: "hub" as const,
-      divider: i === 0,
-      onSelect: () => {
-        if (deps?.onSwitch) return containHubSwitch(() => deps.onSwitch!(h), onError);
-        return goToHub(h, { ...deps, onError });
-      },
-    }));
+    .map((h, i) => {
+      const count = deps?.badges?.[h.url.replace(/\/+$/, "")] ?? 0;
+      return {
+        key: `hub:${h.url}`,
+        label: hubTitle(h),
+        hint: t("hubs.switch"),
+        ...(count > 0 ? { badge: count } : {}),
+        icon: "hub" as const,
+        divider: i === 0,
+        onSelect: () => {
+          if (deps?.onSwitch) return containHubSwitch(() => deps.onSwitch!(h), onError);
+          return goToHub(h, { ...deps, onError });
+        },
+      };
+    });
 }

@@ -220,8 +220,8 @@ func isPreservedStartRefusal(err error) bool {
 	switch rpcCode(err) {
 	case proto.CodeAgyPoolFull, proto.CodeAgyUpgrading, proto.CodeAgyColdStartTimeout,
 		proto.CodeAgyStartTimeout, proto.CodeAgyIncompatible, proto.CodeAgyMCPUnavailable,
-		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive,
-		proto.CodeLauncherKindMissing, "unsupported", "image_input_unsupported":
+		proto.CodeWorkspaceStartInFlight, proto.CodeWorkspaceSessionActive, proto.CodeAgentStartStalled,
+		proto.CodeLauncherKindMissing, "bad_request", "codex_refused", "unsupported", "image_input_unsupported":
 		return true
 	default:
 		return false

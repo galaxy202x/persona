@@ -240,7 +240,7 @@ export function MessageActions({
   const translation = useReplyTranslation(text, translationSource, canTranslate && !disabled ? translationId : undefined);
   // A reply already in the interface language has no Translate button, only Translate in its menus; the button comes
   // back while a translation runs or shows, to stop it or go back to the original (#21695).
-  const translateButton = canTranslate && (offersTranslation(textLang) || translation.shown || translation.pending || translation.streaming);
+  const translateButton = canTranslate && ((!translation.off && offersTranslation(textLang)) || translation.shown || translation.pending || translation.streaming);
   const completeText = loadFull ?? translationSource?.load;
   // Copy copies what is on screen: the translation while it shows (ReplyTranslationView's copiedText), else full text when paged.
   const shownText = (): string | Promise<string> => (canTranslate && translation.shown && translation.copy?.()) || (completeText ? completeText().catch(() => text) : text);
@@ -255,7 +255,7 @@ export function MessageActions({
   const translateVisibility = footerPlacements.visibility["core/message.translate"];
   const turnUsageVisible = showsTurnUsage(footerPlacements);
   const showTranslateButton = translateButton && translateVisibility === "pinned";
-  const showTranslateInMenu = canTranslate && (translateVisibility === "more" || (translateVisibility === "pinned" && !translateButton));
+  const showTranslateInMenu = canTranslate && (!translation.off || translation.shown) && (translateVisibility === "more" || (translateVisibility === "pinned" && !translateButton));
   // Pinned: a row of its own under the message; More: a row in its menus that opens the form (or the outline).
   const outline = projectMessageOutline(footerPlacements);
   const [outlineOpened, setOutlineOpened] = useState(false);

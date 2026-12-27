@@ -97,3 +97,14 @@ func TestTurnError(t *testing.T) {
 		}
 	}
 }
+
+func TestLateAnswerNeedsNewStoppedRevision(t *testing.T) {
+	row := proto.Session{Assistant: true, Status: proto.StatusDone, Rev: 2, LastText: "answer"}
+	if !LateAnswer(row, proto.StatusDone, 1) || LateAnswer(row, proto.StatusDone, 2) || LateAnswer(row, "", 1) {
+		t.Fatal("late revision detection failed")
+	}
+	row.Status = proto.StatusWorking
+	if LateAnswer(row, proto.StatusDone, 1) {
+		t.Fatal("working row considered settled")
+	}
+}

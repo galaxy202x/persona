@@ -300,6 +300,10 @@ data class ExternalTodoInfo(
     val manager: String? = null,
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
+    /** The conversation that started the task; absent on older managers. */
+    val origin: String? = null,
+    /** The conversation supervising the task; absent on older managers. */
+    val supervisor: String? = null,
     @SerialName("someday_until") val somedayUntil: String? = null,
     val view: ExternalTodoView? = null,
 ) {

@@ -6,7 +6,8 @@ import {
   clampCrop, cropSide, EXPORT_MAX, exportCrop, MIN_SIDE, readImage, uploadBody, uploadLook, xhrPost,
   type Crop, type PickedImage, type ProgressPost, type Size, type UploadAnswer, type UploadBody,
 } from "./look-upload";
-import { PERSONA_STATES, type LookView, type PersonaManifest, type PersonaState } from "./persona";
+import type { LookView, PersonaManifest, PersonaState } from "./persona";
+import { PERSONA_STATES } from "./persona-states";
 
 /** State pictures are scaled down at most to this side (still PNGs); main picture stays at EXPORT_MAX (1024). */
 export const STATE_EXPORT_MAX = 512;

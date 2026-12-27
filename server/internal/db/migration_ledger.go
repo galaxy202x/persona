@@ -83,6 +83,7 @@ type MigrationLedger struct {
 	hasPart      bool
 	hasRelations bool
 	schema       string
+	todos        todosTables
 }
 
 // ReadMigrationLedger inspects an attached database using one repeatable-read, read-only transaction. The catalog
@@ -115,6 +116,7 @@ func readMigrationLedger(ctx context.Context, tx pgx.Tx) (MigrationLedger, error
 type migrationLayout struct {
 	schema                               string
 	exists, hasPart, hasRelations, split bool
+	todos                                todosTables
 }
 
 func (l migrationLayout) relation() string {
@@ -170,12 +172,13 @@ func readMigrationLayout(ctx context.Context, q interface {
 				AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = ledger.oid AND attname = 'part' AND attnum > 0 AND NOT attisdropped)
 				AND EXISTS (SELECT FROM pg_catalog.pg_attribute WHERE attrelid = ledger.oid AND attname = 'version' AND atttypid = 'bigint'::pg_catalog.regtype)
 				AND NOT EXISTS (SELECT FROM pg_catalog.pg_constraint WHERE conrelid = ledger.oid AND conname = 'schema_migrations_pkey')
-				AND EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace = n.oid AND relname = 'schema_migrations_version_part'), false)
+				AND EXISTS (SELECT FROM pg_catalog.pg_class WHERE relnamespace = n.oid AND relname = 'schema_migrations_version_part'), false),
+			`+todosTablesSQL+`
 		FROM (SELECT pg_catalog.to_regclass('schema_migrations') AS oid) resolved
 		LEFT JOIN pg_catalog.pg_class ledger ON ledger.oid = resolved.oid
 		JOIN pg_catalog.pg_namespace n ON n.oid = coalesce(ledger.relnamespace,
 			(SELECT oid FROM configured ORDER BY position LIMIT 1))`).
-		Scan(&layout.schema, &deniedSchema, &multiple, &layout.exists, &layout.hasPart, &rowSecurity, &layout.hasRelations, &layout.split)
+		Scan(&layout.schema, &deniedSchema, &multiple, &layout.exists, &layout.hasPart, &rowSecurity, &layout.hasRelations, &layout.split, &layout.todos.code)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return migrationLayout{}, errors.New("migration ledger: no target schema in search_path")
 	}
@@ -203,7 +206,7 @@ func (l migrationLayout) read(ctx context.Context, q schemaQuerier) (MigrationLe
 			return MigrationLedger{}, err
 		}
 	}
-	ledger.hasRelations, ledger.schema = l.hasRelations, l.schema
+	ledger.hasRelations, ledger.schema, ledger.todos = l.hasRelations, l.schema, l.todos
 	return ledger, nil
 }
 
@@ -425,10 +428,12 @@ func RequireExistingManagerCompatibility(ctx context.Context, url string, shared
 		}
 		policy := CurrentCompatibility(track)
 		if healthAuthorityClaimed(ledger) {
-			policy.Read.Max = HealthAuthorityDataGeneration
-			policy.Write.Max = HealthAuthorityDataGeneration
+			policy = HealthAuthorityCompatibility(policy)
 		}
-		return ledger.RequireWritableAt(policy, ledger.Generation(track))
+		if err := ledger.RequireWritableAt(policy, ledger.Generation(track)); err != nil {
+			return err
+		}
+		return ledger.RequireKnownManagerLayout(MigrationSteps(track))
 	})
 }
 
@@ -562,6 +567,7 @@ func validateMigrationSteps(track MigrationTrack, steps []ControlledMigration) e
 		return err
 	}
 	seen := make(map[string]bool)
+	want := int64(BaselineGeneration)
 	var cutoff int64
 	for i, step := range steps {
 		if err := step.Validate(); err != nil {
@@ -574,9 +580,10 @@ func validateMigrationSteps(track MigrationTrack, steps []ControlledMigration) e
 			return fmt.Errorf("duplicate %s step %q", track, step.ID)
 		}
 		seen[step.ID] = true
-		if want := BaselineGeneration + int64(i); step.FromGeneration != want {
-			return fmt.Errorf("%s starts at generation %d, want %d", step.ID, step.FromGeneration, want)
+		if start := step.lowestStart(); start != want {
+			return fmt.Errorf("%s starts at generation %d, want %d", step.ID, start, want)
 		}
+		want = step.TargetGeneration()
 		if step.CutoffVersion < cutoff {
 			return fmt.Errorf("%s cutoff decreased from %d to %d", step.ID, cutoff, step.CutoffVersion)
 		}

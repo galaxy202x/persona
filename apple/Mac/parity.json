@@ -176,9 +176,6 @@
       "status": "web",
       "note": "Opt-in external reviews module (Review Center and snapshot sharing); no Mac screen."
     },
-    "health": {
-      "status": "web"
-    },
     "lark": {
       "status": "web"
     },

@@ -15,7 +15,11 @@ NEW = str(catalog.CATALOG)
 
 
 def git(*args):
-    result = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, timeout=30)
+    try:
+        result = subprocess.run(["git", "-C", ROOT, *args], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        # Never surface the missing binary, timeout or subprocess diagnostics to callers or logs.
+        raise ValueError("cannot read trusted git provenance") from None
     if result.returncode:
         raise ValueError("cannot read trusted git provenance")
     return result.stdout
@@ -44,6 +48,8 @@ def publishable_changed_ids(source_commit, head_sha, only_id=None):
     git history is unavailable (a shallow clone, missing commit or git failure); callers then degrade
     to manifest comparison instead of failing the publication.
     """
+    if only_id is not None and not isinstance(only_id, str):
+        raise ValueError("only_id must be a string extension id")
     full_sha(source_commit)
     full_sha(head_sha)
     try:
@@ -52,7 +58,7 @@ def publishable_changed_ids(source_commit, head_sha, only_id=None):
              source_commit, head_sha, "--", "extensions"],
             capture_output=True, timeout=60,
         )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired):
         return None
     if result.returncode != 0:
         return None
@@ -67,7 +73,7 @@ def publishable_changed_ids(source_commit, head_sha, only_id=None):
         extension_id = parts[1]
         if only_id is not None and extension_id != only_id:
             continue
-        if TEST_PATH.search(path):
+        if TEST_PATH.search("/".join(parts[2:])):
             continue
         changed.add(extension_id)
     return changed
@@ -112,6 +118,28 @@ def package_descriptors(entry):
     return descriptors
 
 
+def bootstrap_catalog_is_frozen(prior):
+    """Whether a predecessor catalog is exactly the frozen Release migration catalog.
+
+    Malformed entries (missing packages, non-object packages or non-string URLs) fail closed as
+    "not frozen" instead of raising KeyError/TypeError/AttributeError through the caller.
+    """
+    if len(prior) != catalog.BOOTSTRAP_ENTRY_COUNT:
+        return False
+    for entry in prior.values():
+        if not isinstance(entry, dict) or "releases" in entry:
+            return False
+        packages = entry.get("packages")
+        if not isinstance(packages, list):
+            return False
+        for package in packages:
+            if not isinstance(package, dict) or not isinstance(package.get("url"), str):
+                return False
+            if not package["url"].startswith("release:"):
+                return False
+    return True
+
+
 def full_sha(value):
     if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
         raise ValueError("trusted base must be a full commit SHA")
@@ -120,6 +148,8 @@ def full_sha(value):
 
 def base_payload(data, signature=None):
     body = catalog.loads(data)
+    if not isinstance(body, dict):
+        raise ValueError("base catalog must be a JSON object")
     if "payload" in body:
         return catalog.verified_data(data)[0], body["signatures"]
     # Only the initial raw-to-envelope conversion may use a detached signature from the real base tree.
@@ -134,20 +164,30 @@ def base_payload(data, signature=None):
 
 def tree_catalog(ref):
     data = git("show", full_sha(ref) + ":persona-extensions.json")
+    body = catalog.loads(data)
+    if not isinstance(body, dict):
+        raise ValueError("trusted tree catalog must be a JSON object")
     signature = None
-    if "payload" not in catalog.loads(data):
+    if "payload" not in body:
         signature = catalog.loads(git("show", ref + ":persona-extensions.json.sig"))
+        if not isinstance(signature, dict):
+            raise ValueError("trusted tree signature must be a JSON object")
     return base_payload(data, signature)
 
 
 def tree_inventory(ref):
-    paths = git("ls-tree", "-r", "--name-only", full_sha(ref), "--", "extensions").decode().splitlines()
+    # -z disables Git's C-quoting and separates paths with NUL, so paths containing quotes or
+    # newlines are decoded literally instead of being mangled into one quoted line.
+    paths = git("ls-tree", "-r", "-z", "--name-only", full_sha(ref), "--", "extensions")
+    paths = paths.decode("utf-8", "replace").split("\0")
     inventory = []
     for path in sorted(paths):
         match = re.fullmatch(r"extensions/([a-z0-9]+(?:-[a-z0-9]+)*)/persona-extension.json", path)
         if not match:
             continue
         m = catalog.loads(git("show", ref + ":" + path))
+        if not isinstance(m, dict):
+            raise ValueError("source extension manifest must be a JSON object")
         if m.get("id") != match[1]:
             raise ValueError("source inventory directory/id mismatch")
         inventory.append(catalog.source_entry(m))
@@ -174,20 +214,36 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
             prior_payload, _ = tree_catalog(source)
     if catalog.payload_hash(prior_payload) != generation["base_catalog_hash"]:
         raise ValueError("signed source catalog does not match generation base")
-    prior = {entry["manifest"]["id"]: entry for entry in catalog.loads(prior_payload)["extensions"]}
+    prior_body = catalog.loads(prior_payload)
+    if not isinstance(prior_body, dict):
+        raise ValueError("signed predecessor catalog must be a JSON object")
+    prior_extensions = prior_body.get("extensions")
+    if not isinstance(prior_extensions, list):
+        raise ValueError("signed predecessor catalog extensions must be an array")
+    prior = {}
+    for entry in prior_extensions:
+        if not isinstance(entry, dict) or not isinstance(entry.get("manifest"), dict):
+            raise ValueError("signed predecessor extension entry is malformed")
+        extension_id = entry["manifest"].get("id")
+        if not isinstance(extension_id, str):
+            raise ValueError("signed predecessor extension id is invalid")
+        prior[extension_id] = entry
+    if not isinstance(body, dict) or not isinstance(body.get("extensions"), list):
+        raise ValueError("catalog body must be a JSON object with an extensions array")
     entries = body["extensions"]
     if generation["mode"] == "bootstrap":
         # Bootstrap is only for the frozen Release migration. Later catalogs
         # must not bypass versions-mode source and compatibility checks.
-        frozen = len(prior) == catalog.BOOTSTRAP_ENTRY_COUNT and all(
-            "releases" not in entry and all(p["url"].startswith("release:") for p in entry["packages"])
-            for entry in prior.values())
-        if not frozen or any("releases" in entry for entry in entries):
+        if not bootstrap_catalog_is_frozen(prior) or any(
+                not isinstance(entry, dict) or "releases" in entry for entry in entries):
             raise ValueError("bootstrap requires the frozen Release catalog without releases")
         return
     # Recompute the same deterministic resolution the publisher used: an automatic patch keeps the
     # tracked manifest version, so the catalog inventory is the resolved target, not the raw tree.
-    prior_generation = catalog.loads(prior_payload).get("generation") or {}
+    prior_generation = prior_body.get("generation")
+    if prior_generation is not None and not isinstance(prior_generation, dict):
+        raise ValueError("signed predecessor generation must be a JSON object")
+    prior_generation = prior_generation or {}
     previous_source = prior_generation.get("source_commit", "")
     prior_deferred = catalog.deferred_extensions(prior_generation)
     changed_ids = effective_changed_ids(prior_generation, source)
@@ -212,24 +268,53 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
             if catalog.canonical_json(catalog.entry_inventory(current_entry)) != \
                     catalog.canonical_json(catalog.entry_inventory(previous)):
                 raise ValueError(f"{extension_id}: deferred entry must remain unchanged from the signed catalog")
-            if package_descriptors(current_entry) != package_descriptors(previous):
+            if catalog.canonical_json(package_descriptors(current_entry)) != \
+                    catalog.canonical_json(package_descriptors(previous)):
                 raise ValueError(f"{extension_id}: deferred extension must keep its published package descriptors")
             expected_by_id[extension_id] = catalog.entry_inventory(previous)
         # Baselines only move backward to the earliest observed failure, never forward to the current tip.
         if extension_id in prior_deferred:
             if baseline != prior_deferred[extension_id]:
                 raise ValueError(f"{extension_id}: deferred baseline must preserve its earliest commit")
-        else:
-            expected_baseline = previous_source if previous is not None else catalog.DEFERRED_INITIAL_BASELINE
+        elif previous is None:
+            expected_baseline = catalog.DEFERRED_INITIAL_BASELINE
             if baseline != expected_baseline:
+                raise ValueError(f"{extension_id}: deferred baseline must anchor at the predecessor source commit")
+        else:
+            # A published extension can only anchor at a real predecessor commit. Falling back to an
+            # empty baseline would reopen the full source diff window and bypass baseline scoping.
+            if not isinstance(previous_source, str) or not re.fullmatch(r"[0-9a-f]{40}", previous_source):
+                raise ValueError(
+                    f"{extension_id}: deferred baseline requires a valid predecessor source_commit")
+            if baseline != previous_source:
                 raise ValueError(f"{extension_id}: deferred baseline must anchor at the predecessor source commit")
     expected = sorted(expected_by_id.values(), key=lambda item: item["manifest"]["id"])
     current = sorted((catalog.entry_inventory(entry) for entry in entries), key=lambda e: e["manifest"]["id"])
     if catalog.canonical_json(current) != catalog.canonical_json(expected):
         raise ValueError("generated catalog does not match deterministically resolved source inventory")
+    deferred = catalog.deferred_extensions(generation)
     for entry in entries:
         extension_id = entry["manifest"]["id"]
         previous = prior.get(extension_id)
+        if extension_id in deferred:
+            if len(entry.get("releases", ())) != len(previous.get("releases", ())):
+                raise ValueError(f"{extension_id}: deferred extension must preserve its signed releases")
+            if previous.get("releases"):
+                baseline = catalog.encode(catalog.release_fields(previous))
+                if catalog.encode(catalog.release_fields(entry)) != baseline:
+                    raise ValueError(f"{extension_id}: top-level compatibility release differs from the signed base catalog")
+                if (catalog.canonical_json([r["manifest"] for r in entry["releases"]]) !=
+                        catalog.canonical_json([r["manifest"] for r in previous["releases"]])):
+                    raise ValueError(f"{extension_id}: deferred release manifests differ from the signed base catalog")
+            if "icon" in entry:
+                expected_icon_url = (
+                    previous["icon_url"]
+                    if isinstance(previous, dict) and isinstance(previous.get("icon_url"), str)
+                    else catalog.icon_url(extension_id, entry["icon"], source)
+                )
+                if entry.get("icon_url") != expected_icon_url:
+                    raise ValueError("generated icon_url differs from the signed source commit")
+            continue
         manifest = catalog.current_release(entry)["manifest"]
         expected_fallback = catalog.needs_fallback(manifest, previous)
         if len(entry.get("releases", ())) != int(expected_fallback):
@@ -243,6 +328,14 @@ def check_source(generation, base_ref, body, *, base_catalog=None, prior_payload
             raise ValueError("generated icon_url differs from the signed source commit")
 
 
+def _read_bounded(path, limit=catalog.MAX_CATALOG_BYTES):
+    with pathlib.Path(path).open("rb") as handle:
+        data = handle.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("catalog exceeds the maximum supported size")
+    return data
+
+
 def check(path=None, *, base_catalog=None, base_signature=None, repository_id=None, base_ref=None):
     try:
         payload, body = catalog.verified(path or NEW)
@@ -251,18 +344,23 @@ def check(path=None, *, base_catalog=None, base_signature=None, repository_id=No
         if not catalog.known_repository_id(repository_id):
             raise ValueError("PR repository is not an approved source or distribution repository")
         if base_catalog is not None:
-            prior, signatures = base_payload(pathlib.Path(base_catalog).read_bytes(), base_signature)
+            prior, signatures = base_payload(_read_bounded(base_catalog), base_signature)
         else:
             prior, signatures = tree_catalog(base_ref)
-        wrapper = catalog.loads(pathlib.Path(path or NEW).read_bytes())
-        if payload == prior and wrapper["signatures"] == signatures:
+        wrapper = catalog.loads(_read_bounded(path or NEW))
+        if not isinstance(wrapper, dict):
+            raise ValueError("catalog envelope must be a JSON object")
+        wrapper_signatures = wrapper.get("signatures")
+        if not isinstance(wrapper_signatures, list) or not isinstance(signatures, list):
+            raise ValueError("catalog signatures must be an array")
+        if payload == prior and catalog.canonical_json(wrapper_signatures) == catalog.canonical_json(signatures):
             return True  # Unchanged catalog or byte-identical format conversion, never an older payload.
         generation = catalog.validate_generation(body.get("generation"))
         if generation["base_catalog_hash"] != catalog.payload_hash(prior):
             raise ValueError("signed catalog is stale: predecessor differs from actual PR base catalog")
         check_source(generation, base_ref, body, prior_payload=prior)
         return True
-    except (ValueError, OSError, TypeError, KeyError, subprocess.SubprocessError) as error:
+    except (ValueError, OSError, TypeError, KeyError, AttributeError, subprocess.SubprocessError) as error:
         print("catalog: " + str(error), file=sys.stderr)
         return False
 

@@ -92,7 +92,7 @@ func TestOutsideClaudeQueueCallsWithoutPane(t *testing.T) {
 	if err := n.sendQueuedNow(ctx, sidA); refusalCode(err) != "send_now_unsupported" {
 		t.Errorf("send now: %v", err)
 	}
-	if _, err := n.editQueue(ctx, sidA, []int{0}); refusalCode(err) != "queue_edit_unsupported" {
+	if _, err := n.editQueue(ctx, sidA, []int{0}, nil); refusalCode(err) != "queue_edit_unsupported" {
 		t.Errorf("edit: %v", err)
 	}
 	if err := n.sendQueuedNow(ctx, sidB); err == nil || refusalCode(err) != "" {

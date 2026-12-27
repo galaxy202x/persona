@@ -486,8 +486,8 @@ func (b *audioBridge) handleRead(w http.ResponseWriter, r *http.Request) {
 	maxBytes := int64(audioBridgeReadMost)
 	if raw := r.URL.Query().Get("max_bytes"); raw != "" {
 		v, err := strconv.ParseInt(raw, 10, 64)
-		if err != nil || v <= 0 {
-			writeBridgeError(w, http.StatusBadRequest, "invalid_request", "max_bytes must be a positive integer")
+		if err != nil || v < 2 {
+			writeBridgeError(w, http.StatusBadRequest, "invalid_request", "max_bytes must be at least 2")
 			return
 		}
 		maxBytes = v

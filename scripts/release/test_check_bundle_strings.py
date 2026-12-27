@@ -127,6 +127,84 @@ class CheckBundleStringsTest(unittest.TestCase):
 
             self.assertEqual(rc, 0, buf.getvalue())
 
+    def test_reports_plutil_and_parse_errors_and_continues_remaining_locales(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Persona.app"
+            _write_plist(app / "Info.plist", {"NSFaceIDUsageDescription": "Unlock Persona."})
+            (app / "de.lproj").mkdir(parents=True)
+            (app / "de.lproj" / "InfoPlist.strings").write_bytes(b'<?xml version="1.0"?><plist><dict>')
+            (app / "en.lproj").mkdir(parents=True)
+            (app / "en.lproj" / "InfoPlist.strings").write_bytes(b"corrupt")
+            (app / "es.lproj").mkdir(parents=True)
+            (app / "es.lproj" / "InfoPlist.strings").write_bytes(b"corrupt-stdout")
+            (app / "fr.lproj").mkdir(parents=True)
+            (app / "fr.lproj" / "InfoPlist.strings").write_bytes(b"slow")
+            (app / "it.lproj").mkdir(parents=True)
+            (app / "it.lproj" / "InfoPlist.strings").write_bytes(b"oserr")
+            _write_plist(
+                app / "ja.lproj" / "InfoPlist.strings",
+                {"NSCameraUsageDescription": "NSCameraUsageDescription"},
+            )
+
+            def flaky_plutil(cmd, **kwargs):
+                target = Path(cmd[-1])
+                locale = target.parent.name
+                if locale == "en.lproj":
+                    raise subprocess.CalledProcessError(
+                        1, cmd, output=b"", stderr=b"Unexpected character at line 1\n"
+                    )
+                if locale == "es.lproj":
+                    raise subprocess.CalledProcessError(
+                        1, cmd, output=b"es.lproj/InfoPlist.strings: Old-style plist parser: missing semicolon\n", stderr=b""
+                    )
+                if locale == "fr.lproj":
+                    raise subprocess.TimeoutExpired(cmd, 60)
+                if locale == "it.lproj":
+                    raise FileNotFoundError("plutil not found")
+                return _fake_plutil(cmd, **kwargs)
+
+            with mock.patch.object(check_bundle_strings.subprocess, "run", side_effect=flaky_plutil):
+                problems = check_bundle_strings.check(app)
+
+            self.assertEqual(len(problems), 6, problems)
+            joined = "\n".join(problems)
+            self.assertIn("de.lproj/InfoPlist.strings:", joined)
+            self.assertIn("en.lproj/InfoPlist.strings: Unexpected character at line 1", joined)
+            self.assertIn("es.lproj/InfoPlist.strings: es.lproj/InfoPlist.strings: Old-style plist parser", joined)
+            self.assertIn("fr.lproj/InfoPlist.strings:", joined)
+            self.assertIn("it.lproj/InfoPlist.strings: plutil not found", joined)
+            self.assertIn("ja.lproj/InfoPlist.strings: NSCameraUsageDescription", joined)
+
+    def test_reports_missing_and_corrupt_info_plist_without_crashing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = Path(tmp) / "Persona.app"
+            app.mkdir(parents=True)
+            (app / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict>')
+            _write_plist(
+                app / "en.lproj" / "InfoPlist.strings",
+                {"NSMicrophoneUsageDescription": "NSMicrophoneUsageDescription"},
+            )
+            missing_ext = app / "PlugIns" / "Missing.appex"
+            missing_ext.mkdir(parents=True)
+            bad_ext = app / "PlugIns" / "Bad.appex"
+            bad_ext.mkdir(parents=True)
+            (bad_ext / "Info.plist").write_bytes(b"not-a-valid-plist")
+            ok_ext = app / "PlugIns" / "Placeholder.appex"
+            _write_plist(ok_ext / "Info.plist", {"NSCameraUsageDescription": "NSCameraUsageDescription"})
+
+            with mock.patch.object(check_bundle_strings.subprocess, "run", side_effect=_fake_plutil):
+                buf = io.StringIO()
+                with redirect_stdout(buf):
+                    rc = check_bundle_strings.main(app)
+
+            out = buf.getvalue()
+            self.assertEqual(rc, 1, out)
+            self.assertIn("Persona.app Info.plist:", out)
+            self.assertIn("Persona.app en.lproj/InfoPlist.strings: NSMicrophoneUsageDescription", out)
+            self.assertIn("Missing.appex Info.plist:", out)
+            self.assertIn("Bad.appex Info.plist:", out)
+            self.assertIn("Placeholder.appex Info.plist: NSCameraUsageDescription", out)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -114,7 +115,7 @@ func TestDirectionStandingComputerOfflineWithTheFleet(t *testing.T) {
 	directionFleetAway(ft, "laptop")
 	list, err := ft.s.sessions(ctx, "laptop")
 	if err != nil || !slices.ContainsFunc(list, func(c proto.Session) bool {
-		return c.SessionID == "agent-laptop" && triageStateOf(c) == proto.StateWorking
+		return c.SessionID == "agent-laptop" && todoruntime.ShownState(c) == proto.StateWorking
 	}) {
 		t.Fatalf("precondition: the fleet answers the disconnected computer from its last list: %v %+v", err, list)
 	}

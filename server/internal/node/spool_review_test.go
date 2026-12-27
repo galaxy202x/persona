@@ -44,7 +44,6 @@ func TestStandbyHoldDoesNotRenewOnFlaps(t *testing.T) {
 // A notification the manager could not take stays (with what follows), and is dropped after hooks.SpoolTriesMost tries.
 func TestReplayKeepsWhatCouldNotBeHandedOver(t *testing.T) {
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -199,10 +198,7 @@ func TestReplayHoldsUntilTheStateComes(t *testing.T) {
 	if got != "event:Stop notify:t" {
 		t.Fatalf("replayed %q, want the quiet session's Stop and the notification (not the Stop of the session that moved on)", got)
 	}
-	n.mu.Lock()
-	pane := n.panes["w1:p2"]
-	n.mu.Unlock()
-	if pane != fresh {
+	if pane := boundTo(n, "w1:p2"); pane != fresh {
 		t.Fatalf("pane w1:p2 is %s, want it left to the session a new hook bound", pane)
 	}
 	if left := sp.Load(); len(left) != 0 {
@@ -235,13 +231,11 @@ func TestReplayHoldsUntilTheStateComes(t *testing.T) {
 //     standby told it to retry) is handed over, since a resumed hook reports nothing itself;
 //   - a notification the manager refuses once arrives on a retry on the same connection.
 func TestStateRetriedOnTheConnectionReleasesTheReplay(t *testing.T) {
-	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
-	hooks.ReplayRetryAfter = []time.Duration{10 * time.Millisecond}
+	defer hooks.OverrideReplayRetryAfterForTest(10 * time.Millisecond)()
 	shortHome(t)
 	n, home := testNode(t)
 	n.dir = home
 	n.logger = log.New(io.Discard, "", 0)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -369,10 +363,8 @@ func TestStateRetriedOnTheConnectionReleasesTheReplay(t *testing.T) {
 // next reconnect), after the gate for new hooks opened, until it is taken; one refused every time is dropped after
 // hooks.SpoolTriesMost tries.
 func TestReplayRetriesNotificationsOnTheSameConnection(t *testing.T) {
-	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
-	hooks.ReplayRetryAfter = []time.Duration{20 * time.Millisecond, 40 * time.Millisecond}
+	defer hooks.OverrideReplayRetryAfterForTest(20*time.Millisecond, 40*time.Millisecond)()
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -547,7 +539,6 @@ func TestReplayTimeoutsAndDrops(t *testing.T) {
 	defer func(d time.Duration) { hooks.ReplayNotifyTimeout = d }(hooks.ReplayNotifyTimeout)
 	hooks.ReplayNotifyTimeout = 50 * time.Millisecond
 	n, _ := testNode(t)
-	n.panes = map[string]string{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()
@@ -598,7 +589,7 @@ func TestReplayTimeoutsAndDrops(t *testing.T) {
 
 // The retries end with the connection, in a wait or in a call the manager does not answer, and count no try.
 func TestRetryNotificationsEndsWithTheConnection(t *testing.T) {
-	defer func(d []time.Duration, to time.Duration) { hooks.ReplayRetryAfter, hooks.ReplayNotifyTimeout = d, to }(hooks.ReplayRetryAfter, hooks.ReplayNotifyTimeout)
+	defer func(to time.Duration) { hooks.ReplayNotifyTimeout = to }(hooks.ReplayNotifyTimeout)
 	n, _ := testNode(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -623,7 +614,7 @@ func TestRetryNotificationsEndsWithTheConnection(t *testing.T) {
 		return done
 	}
 
-	hooks.ReplayRetryAfter = []time.Duration{time.Hour} // ends in the wait
+	defer hooks.OverrideReplayRetryAfterForTest(time.Hour)() // ends in the wait
 	wctx, wcancel := context.WithCancel(ctx)
 	done := run(wctx)
 	wcancel()
@@ -633,7 +624,8 @@ func TestRetryNotificationsEndsWithTheConnection(t *testing.T) {
 		t.Fatal("the retries outlived their connection (in the wait)")
 	}
 
-	hooks.ReplayRetryAfter, hooks.ReplayNotifyTimeout = []time.Duration{time.Millisecond}, time.Hour // ends in the call
+	defer hooks.OverrideReplayRetryAfterForTest(time.Millisecond)() // ends in the call
+	hooks.ReplayNotifyTimeout = time.Hour
 	cctx, ccancel := context.WithCancel(ctx)
 	done = run(cctx)
 	<-asked

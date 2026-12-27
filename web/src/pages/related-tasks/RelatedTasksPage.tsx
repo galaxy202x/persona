@@ -71,8 +71,9 @@ const FROM_SUMMARY: Record<Exclude<keyof TaskSummary, "id" | "manager">, boolean
   title: true, phase: true, updated_at: true, created_at: true, done_at: true, cancelled_at: true, due_at: true,
   priority: true, quiet: true, project: true, effective_direction_id: true, effective_direction_name: true,
   origin: true, supervisor: true,
-  ask_pending: true, idle: true, working: true, needs: true, freshness: true, freshness_reason: true,
+  ask_pending: true, idle: true, working: true, needs: true, freshness: false, freshness_reason: false, freshness_checked_at: false,
   role_pipeline: true, failed_start_superseded: true,
+  story_progress: false, // An omitted claim after reopening must clear the previous one too.
   seen_at: true, part_of: true, close_guard: true,
   // the summary's wait is the narrower Core wait (no waiting_on, no wake condition): handled in withLive
   wait: false,
@@ -87,7 +88,10 @@ const FROM_SUMMARY: Record<Exclude<keyof TaskSummary, "id" | "manager">, boolean
 export function withLive(read: Todo, live: Todo): Todo {
   const phase = corePhase(live);
   if (phase === undefined) return live;
-  const next: Record<string, unknown> = { ...read };
+  const next: Record<string, unknown> = {
+    ...read, story_progress: live.story_progress, freshness: live.freshness,
+    freshness_reason: live.freshness_reason, freshness_checked_at: live.freshness_checked_at,
+  };
   const from = live as unknown as Record<string, unknown>;
   for (const [key, take] of Object.entries(FROM_SUMMARY)) if (take && key in from) next[key] = from[key];
   if (live.close_guard_known) {

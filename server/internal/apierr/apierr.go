@@ -879,10 +879,11 @@ var rpcFailureKeys = map[string]string{
 	"assistant_in_doubt":           "rpc-errors.in_doubt",
 	"delivery_unknown":             "rpc-errors.in_doubt",
 	// queued messages sent now (#6088)
-	"nothing_queued":        "rpc-errors.nothing_queued",
-	"send_now_unsupported":  "rpc-errors.send_now_unsupported",
-	"send_now_unrecognized": "rpc-errors.send_now_unrecognized", // #2467
-	"send_now_in_doubt":     "rpc-errors.in_doubt",
+	"nothing_queued":             "rpc-errors.nothing_queued",
+	"send_now_unsupported":       "rpc-errors.send_now_unsupported",
+	"send_now_input_unsupported": "rpc-errors.send_now_input_unsupported", // #44285: a queued item has input steer cannot forward
+	"send_now_unrecognized":      "rpc-errors.send_now_unrecognized",      // #2467
+	"send_now_in_doubt":          "rpc-errors.in_doubt",
 	// a T3 Code thread's held queue sent now (node/t3codebridge_queue.go, #30129)
 	"t3code_send_now_unmovable": "rpc-errors.t3code_send_now_unmovable",
 	"t3code_send_now_unchecked": "rpc-errors.t3code_send_now_unchecked",
@@ -1122,6 +1123,8 @@ var bridgeReasonKeys = map[string]string{
 	"orca_unsupported":          "rpc-errors.orca_unsupported", // a call the bridge does not take (#17057)
 	"orca_queue_changed":        "rpc-errors.orca_queue_changed",
 	"orca_queue_taken":          "rpc-errors.orca_queue_taken",
+	"queue_changed":             "rpc-errors.orca_queue_changed", // the same words for any agent's queue
+	"queue_taken":               "rpc-errors.orca_queue_taken",
 	// a rewind with the files (#41193): refused with nothing changed, or done without them
 	"orca_rewind_no_checkpoint": "rpc-errors.orca_rewind_no_checkpoint",
 	"orca_rewind_not_git":       "rpc-errors.orca_rewind_not_git",

@@ -65,7 +65,7 @@ func (CloudCodeAdapter) replay(body []byte, target string) ([]byte, string, erro
 		return nil, "", err
 	}
 	config := []byte("{}")
-	if f, ok := nested["generationConfig"]; ok {
+	if f, ok := nested["generationConfig"]; ok && !bytes.Equal(bytes.TrimSpace(f.value), []byte("null")) {
 		config = f.value
 	}
 	config, err = replaceField(config, "maxOutputTokens", []byte("1"))

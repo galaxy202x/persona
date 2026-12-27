@@ -43,6 +43,13 @@ func TestPromptSystemGoldenEquivalence(t *testing.T) {
 	// template is the same renderer with Language=日本語 and is covered there.
 	assertGolden(t, "minutes_merge.persona.system.ja.golden", swprompt.MinutesMergeSystem(swprompt.Owner{Owner: "示例用户", Language: "日本語", Online: true, PersonaSpoke: true}))
 
+	for suffix, language := range map[string]string{"": "", ".en": "English"} {
+		spoke := swprompt.Owner{Owner: "示例用户", Language: language, Online: true, PersonaSpoke: true}
+		assertGolden(t, "minutes.persona.system"+suffix+".golden", swprompt.MinutesSystem(spoke))
+		assertGolden(t, "minutes_merge.persona.system"+suffix+".golden", swprompt.MinutesMergeSystem(spoke))
+	}
+	assertGolden(t, "minutes.persona.system.ja.golden", swprompt.MinutesSystem(swprompt.Owner{Owner: "示例用户", Language: "日本語", Online: true, PersonaSpoke: true}))
+
 	assertGolden(t, "day_recap.system.golden", swprompt.DaySystem(zh))
 	assertGolden(t, "day_recap.system.en.golden", swprompt.DaySystem(swprompt.Owner{Owner: "示例用户", Language: "English"}))
 	assertGolden(t, "day_recap_merge.system.golden", swprompt.DayMergeSystem(zh))

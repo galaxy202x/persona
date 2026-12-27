@@ -1,5 +1,7 @@
 package turnfsm
 
+import "slices"
+
 // EntryState is the unique ledger state of one queued input. Every entry is in
 // exactly one state at any instant (I1 conservation). It is a closed value
 // object rather than a bare string.
@@ -151,6 +153,9 @@ func (q *DispatchQueue) Enqueue(id, clientMsgID string) (Entry, QueueReason) {
 		}
 	}
 	e := Entry{id: id, clientMsgID: clientMsgID, state: StateQueued, version: 1}
+	if q.entries == nil {
+		q.entries = map[string]Entry{}
+	}
 	q.entries[id] = e
 	q.order = append(q.order, id)
 	return e, QueueOK
@@ -350,8 +355,16 @@ func (q *DispatchQueue) Snapshot() QueueSnapshot {
 	for _, id := range q.inFlight {
 		emit(id)
 	}
-	// Include settled/cancelled entries too so the ledger survives restart.
+	// Include settled/cancelled entries too in deterministic ID order so the
+	// ledger survives restart with a stable serialized representation.
+	var terminal []string
 	for id := range q.entries {
+		if !seen[id] {
+			terminal = append(terminal, id)
+		}
+	}
+	slices.Sort(terminal)
+	for _, id := range terminal {
 		emit(id)
 	}
 	return snap

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/termhost/orcahost/orcaisotest"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/orcart/orcarttest"
 )
@@ -85,6 +86,13 @@ func TestWorktreeDeletionKeepsBranchesAndRequiresActualCompletion(t *testing.T) 
 	if err != nil || res["removed"] != true || w.o.Count("worktree.rm") != 1 {
 		t.Fatalf("reconcile: %v %v", res, err)
 	}
+}
+
+func TestWorktreeMutationsUseTheLocalInstance(t *testing.T) {
+	w := deletionNode(t)
+	orcaisotest.CheckWorkspaceTargets(t, w.o, w.main, w.child, func(method string, p map[string]any) (map[string]any, error) {
+		return request(t, w.n, method, p)
+	})
 }
 
 func TestWorktreeDeletionRefusesStaleOrUnsafePreview(t *testing.T) {

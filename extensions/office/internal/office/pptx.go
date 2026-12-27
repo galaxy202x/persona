@@ -259,7 +259,7 @@ func (w *slideWriter) body(blocks []block, size int) string {
 			pPr := fmt.Sprintf(`<a:pPr lvl="%d"/>`, lvl)
 			if bl.ordered {
 				pPr = fmt.Sprintf(`<a:pPr lvl="%d" marL="%d" indent="-342900"><a:buFont typeface="+mj-lt"/><a:buAutoNum type="arabicPeriod" startAt="%d"/></a:pPr>`,
-					lvl, 342900+457200*lvl, max(bl.start, 1))
+					lvl, 342900+457200*lvl, min(max(bl.start, 1), 32767))
 			}
 			b.WriteString(`<a:p>` + pPr + w.runs(bl.runs, sz, "") + `</a:p>`)
 		case bCode:
@@ -320,8 +320,8 @@ func (w *slideWriter) runs(runs []run, size int, fill string) string {
 		if r.code {
 			inner += `<a:latin typeface="Consolas"/><a:cs typeface="Consolas"/>`
 		}
-		if r.link != "" && !strings.HasPrefix(r.link, "#") {
-			inner += `<a:hlinkClick r:id="` + w.rels.add("hyperlink", r.link, true) + `"/>`
+		if link := safeLink(r.link); link != "" && !strings.HasPrefix(link, "#") {
+			inner += `<a:hlinkClick r:id="` + w.rels.add("hyperlink", link, true) + `"/>`
 		}
 		b.WriteString(`<a:r><a:rPr` + attrs + `>` + inner + `</a:rPr><a:t>` + esc(r.text) + `</a:t></a:r>`)
 	}
@@ -336,7 +336,8 @@ func (w *slideWriter) table(t *table, x, y, cx, cy int64) string {
 	if cols == 0 {
 		return ""
 	}
-	rowH := min(int64(370840), cy/int64(len(t.rows)))
+	rowH := max(min(int64(370840), cy/int64(len(t.rows))), 1)
+	colW := max(cx/int64(cols), 1)
 	size := 1400
 	if len(t.rows) > 8 {
 		size = 1100
@@ -346,7 +347,7 @@ func (w *slideWriter) table(t *table, x, y, cx, cy int64) string {
 		`<p:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></p:xfrm><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">`+
 		`<a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>`, x, y, cx, rowH*int64(len(t.rows)))
 	for range cols {
-		fmt.Fprintf(&b, `<a:gridCol w="%d"/>`, cx/int64(cols))
+		fmt.Fprintf(&b, `<a:gridCol w="%d"/>`, colW)
 	}
 	b.WriteString(`</a:tblGrid>`)
 	line := `<a:solidFill><a:srgbClr val="BFBFBF"/></a:solidFill>`

@@ -25,12 +25,20 @@ function normalizeReviewSpeech(text: string): string {
   return (text || '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
 }
 
+function normalizeReviewAsciiSpeech(text: string): string {
+  return (text || '')
+    .toLowerCase()
+    .replace(/[\u2018\u2019\u02bc]/g, "'")
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 function escapeReviewRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function reviewSpeechMatchesAny(said: string, words: readonly string[]): boolean {
-  const lower = (said || '').toLowerCase();
+  const lower = normalizeReviewAsciiSpeech(said);
   const norm = normalizeReviewSpeech(said);
   if (!norm) return false;
   for (const word of words) {
@@ -226,7 +234,7 @@ export function parseWeeklyReviewSummary(raw: Record<string, Object>): ReviewSum
     from: str(raw, 'from'),
     to: str(raw, 'to'),
     version: Math.max(1, int(raw, 'version', 1)),
-    title: str(raw, 'title') || id,
+    title: str(raw, 'title').trim() || id,
     updated_at: str(raw, 'updated_at')
   };
 }
@@ -397,7 +405,8 @@ export function parseWeeklyReviewSettings(raw: Record<string, Object>): ReviewSe
 
 export function serializeWeeklyReviewSettings(settings: ReviewSettingsState): Record<string, Object> {
   const weekday = settings.weekday >= 1 && settings.weekday <= 7 ? Math.floor(settings.weekday) : 5;
-  const time = CLOCK_HHMM_RE.test(settings.time) ? settings.time : '17:00';
+  const timeRaw = (settings.time || '').trim();
+  const time = CLOCK_HHMM_RE.test(timeRaw) ? timeRaw : '17:00';
   const sources: Record<string, Object> = {};
   sources['todos'] = settings.sources.todos;
   sources['assistant'] = settings.sources.assistant;
@@ -455,11 +464,14 @@ export function classifyWeeklyReviewMeetingError(status: number, codeOrMessage: 
 export function isShortReviewCommand(text: string): boolean {
   const trimmed = (text || '').trim();
   if (!trimmed) return false;
-  if (isAsciiText(trimmed)) {
-    const words = trimmed.split(/\s+/).filter((w: string) => w.length > 0);
+  const norm = normalizeReviewSpeech(trimmed);
+  if (!norm) return false;
+  if (isAsciiText(norm)) {
+    const ascii = normalizeReviewAsciiSpeech(trimmed).replace(/[^\w']+/g, ' ').trim();
+    const words = ascii.split(/\s+/).filter((w: string) => w.length > 0 && w !== "'");
     return words.length <= 4;
   }
-  return Array.from(normalizeReviewSpeech(trimmed)).length <= 8;
+  return Array.from(norm).length <= 8;
 }
 
 /**

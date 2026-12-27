@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildNotebookHtmlSnippet,
+  foldNotebookOutputLines,
+  NOTEBOOK_FOLDED_LINES,
   parseNotebook,
   stripAnsiEscapes,
   stripNotebookHtmlToText
@@ -52,4 +54,150 @@ test('buildNotebookHtmlSnippet enforces base-uri none and form-action none in CS
 
 test('stripAnsiEscapes strips 2-byte character-set designator sequences such as ESC(B without leaving trailing letters', () => {
   assert.equal(stripAnsiEscapes('\u001b[31mError\u001b(B\u001b[m: boom\u001b)0'), 'Error: boom');
+});
+
+test('stripAnsiEscapes stops unterminated OSC, string, CSI, and ESC sequences at line endings without swallowing later output', () => {
+  // Unterminated OSC must stop at LF/CRLF and preserve the following diagnostic line.
+  assert.equal(
+    stripAnsiEscapes('\u001b]0;truncated title\nError: no such file'),
+    '\nError: no such file'
+  );
+  assert.equal(
+    stripAnsiEscapes('prefix\u001b]8;;https://example.com\r\nError: no such file'),
+    'prefix\r\nError: no such file'
+  );
+  // Terminated OSC (BEL, ESC \, and 8-bit ST U+009C) and DCS/APC string sequences are stripped cleanly.
+  assert.equal(
+    stripAnsiEscapes('\u001b]0;title\u0007ok\u001b]0;title2\u001b\\!\u001b]0;title3\u009c?\u001bPpayload\u001b\\done'),
+    'ok!?done'
+  );
+  assert.equal(
+    stripAnsiEscapes('\u001b_unterminated apc\nnext line'),
+    '\nnext line'
+  );
+  // Truncated CSI must not eat the line break or the first letter of the next line.
+  assert.equal(
+    stripAnsiEscapes('\u001b[31\nError: boom'),
+    '\nError: boom'
+  );
+  assert.equal(
+    stripAnsiEscapes('\u001b[?25lvisible\u001b[0 q!'),
+    'visible!'
+  );
+  // Truncated bare ESC or designator ESC before CR/LF must preserve the line break.
+  assert.equal(
+    stripAnsiEscapes('line1\u001b\nline2\u001b(\r\nline3'),
+    'line1\nline2\r\nline3'
+  );
+});
+
+test('parseNotebook skips blank text/html and text/markdown so fallback outputs render', () => {
+  const doc = parseNotebook(JSON.stringify({
+    nbformat: 4,
+    cells: [{
+      cell_type: 'code',
+      source: 'display()',
+      execution_count: 1,
+      outputs: [
+        {
+          output_type: 'display_data',
+          data: { 'text/html': ['  \n\t '], 'text/markdown': '**Rendered**', 'text/plain': 'Fallback' }
+        },
+        {
+          output_type: 'execute_result',
+          data: { 'text/html': '', 'text/markdown': ['   '], 'text/plain': 'Plain fallback' }
+        },
+        {
+          output_type: 'display_data',
+          data: { 'text/html': '   ' }
+        },
+        {
+          output_type: 'display_data',
+          data: { 'text/html': '<p>Visible</p>', 'text/plain': '  \n ' }
+        }
+      ]
+    }]
+  }));
+
+  assert.equal(doc.cells[0].outputs.length, 3);
+  assert.equal(doc.cells[0].outputs[0].kind, 'text');
+  assert.equal(doc.cells[0].outputs[0].mime, 'text/markdown');
+  assert.equal(doc.cells[0].outputs[0].text, '**Rendered**');
+
+  assert.equal(doc.cells[0].outputs[1].kind, 'text');
+  assert.equal(doc.cells[0].outputs[1].mime, 'text/plain');
+  assert.equal(doc.cells[0].outputs[1].text, 'Plain fallback');
+
+  assert.equal(doc.cells[0].outputs[2].kind, 'html');
+  assert.equal(doc.cells[0].outputs[2].plainText, 'Visible');
+});
+
+test('parseNotebook strips ANSI escapes from stream, text/plain, HTML plainText, and error values', () => {
+  const doc = parseNotebook(JSON.stringify({
+    nbformat: 4,
+    cells: [{
+      cell_type: 'code',
+      source: 'run_checks()',
+      execution_count: 2,
+      outputs: [
+        { output_type: 'stream', name: 'stdout', text: ['\u001b[32mPASS\u001b[0m: 12 tests\n'] },
+        { output_type: 'execute_result', data: { 'text/plain': '\u001b[1;34mResult(ok=True)\u001b[0m' } },
+        { output_type: 'display_data', data: { 'text/html': '<b>OK</b>', 'text/plain': '\u001b[36mOK\u001b[0m' } },
+        { output_type: 'error', ename: 'ValueError', evalue: '\u001b[31mbad input\u001b[0m', traceback: ['\u001b[31mtrace\u001b[0m'] }
+      ]
+    }]
+  }));
+
+  assert.equal(doc.cells[0].outputs[0].text, 'PASS: 12 tests\n');
+  assert.equal(doc.cells[0].outputs[1].text, 'Result(ok=True)');
+  assert.equal(doc.cells[0].outputs[2].plainText, 'OK');
+  assert.equal(doc.cells[0].outputs[3].errorValue, 'bad input');
+  assert.equal(doc.cells[0].outputs[3].traceback, 'trace');
+});
+
+test('parseNotebook trims language_info.name and kernelspec.language before falling back to python', () => {
+  const fromKernel = parseNotebook(JSON.stringify({
+    nbformat: 4,
+    metadata: {
+      language_info: { name: '   ' },
+      kernelspec: { language: '  julia  ' }
+    },
+    cells: []
+  }));
+  assert.equal(fromKernel.language, 'julia');
+
+  const fromDefault = parseNotebook(JSON.stringify({
+    nbformat: 4,
+    metadata: {
+      language_info: { name: '\t\n' },
+      kernelspec: { language: '   ' }
+    },
+    cells: []
+  }));
+  assert.equal(fromDefault.language, 'python');
+});
+
+test('foldNotebookOutputLines normalizes CRLF endings and guards fractional or non-finite maxLines', () => {
+  const crlf = foldNotebookOutputLines('line 1\r\nline 2\r\nline 3\r\n', 2);
+  assert.deepEqual(crlf, { text: 'line 1\nline 2', totalLines: 3, folded: true });
+
+  const exactCrlf = foldNotebookOutputLines('alpha\r\nbeta\r\n', 2);
+  assert.deepEqual(exactCrlf, { text: 'alpha\nbeta', totalLines: 2, folded: false });
+
+  const blankCrlf = foldNotebookOutputLines('\r\n');
+  assert.deepEqual(blankCrlf, { text: '', totalLines: 0, folded: false });
+
+  const lines70 = Array.from({ length: 70 }, (_, i) => 'row ' + i).join('\n');
+  const fractional = foldNotebookOutputLines(lines70, 0.5);
+  assert.equal(fractional.folded, true);
+  assert.equal(fractional.totalLines, 70);
+  assert.equal(fractional.text.split('\n').length, NOTEBOOK_FOLDED_LINES);
+
+  const inf = foldNotebookOutputLines(lines70, Number.POSITIVE_INFINITY);
+  assert.equal(inf.folded, true);
+  assert.equal(inf.text.split('\n').length, NOTEBOOK_FOLDED_LINES);
+
+  const nan = foldNotebookOutputLines(lines70, Number.NaN);
+  assert.equal(nan.folded, true);
+  assert.equal(nan.text.split('\n').length, NOTEBOOK_FOLDED_LINES);
 });

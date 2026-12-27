@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Markdown } from "./Markdown";
 import { forgetMarkdown } from "./markdown-cache";
 import { compileMarkdownSync } from "./markdown-compile";
-import { markdownWorkerSupported, resetMarkdownWorkerForTests } from "./markdown-worker";
+import { compileInWorker, markdownWorkerSupported, requestHighlight, resetMarkdownWorkerForTests, warmupMarkdownWorker } from "./markdown-worker";
 import { forgetShown } from "./stream/wordFade";
 import type { MarkdownWorkerReply, MarkdownWorkerRequest } from "./markdown-worker-protocol";
 
@@ -242,5 +242,58 @@ describe("the lazy Markdown worker", () => {
     expect(host.querySelector("strong")?.textContent).toBe("works");
     expect(markdownWorkerSupported()).toBe(false);
     unmount();
+  });
+
+  it("falls back cleanly when worker.postMessage throws synchronously", async () => {
+    FakeWorker.handler = () => {
+      throw new Error("worker postMessage failed");
+    };
+    const result = await compileInWorker({
+      source: "**fallback**",
+      lineBreaks: false,
+      sharePreview: false,
+      katex: false,
+      highlight: false,
+      images: "",
+      agentEmbeds: false,
+      linkable: [],
+      shorten: [],
+    });
+    expect(result.tree.children.length).toBeGreaterThan(0);
+    expect(markdownWorkerSupported()).toBe(false);
+    await expect(warmupMarkdownWorker()).resolves.toBeUndefined();
+  });
+
+  it("preserves omitted children for unknown languages during main-thread highlight fallback", async () => {
+    FakeWorker.handler = (worker, message) => {
+      if (message.kind === "highlight") queueMicrotask(() => worker.fail());
+    };
+    const progress: Array<{ className: string; children?: unknown[] }> = [];
+    const handle = requestHighlight({
+      className: "language-nosuchlang",
+      text: "keep visible",
+      priority: "visible",
+      onProgress: (partial) => progress.push(partial),
+    });
+    const done = await handle.done;
+    expect(done).toEqual({ className: "hljs language-nosuchlang" });
+    expect(progress).toEqual([{ className: "hljs language-nosuchlang" }]);
+  }, 20_000);
+
+  it("rejects with AbortError without sending a spurious cancel when onProgress aborts on the final chunk", async () => {
+    FakeWorker.handler = () => {};
+    const controller = new AbortController();
+    const handle = requestHighlight({
+      className: "language-ts",
+      text: "const a = 1",
+      priority: "visible",
+      signal: controller.signal,
+      onProgress: () => controller.abort(),
+    });
+    const worker = FakeWorker.instances[0];
+    const req = worker.posted.find((m): m is Extract<MarkdownWorkerRequest, { kind: "highlight" }> => m.kind === "highlight")!;
+    worker.reply({ kind: "highlight-chunk", id: req.id, index: 0, total: 1, className: "hljs language-ts", tokens: ["const a = 1"] });
+    await expect(handle.done).rejects.toMatchObject({ name: "AbortError" });
+    expect(worker.posted.filter((m) => m.kind === "cancel")).toEqual([]);
   });
 });

@@ -27,6 +27,21 @@ def read(path):
     return (ROOT / path).read_text(encoding='utf-8')
 
 
+def live_scopes(path, text, scopes):
+    """The registered names the source still declares: those with a body the guard scans, and Swift settings
+    (`@StoredValue(key) private var name`), which have none, while a scanned region binds them as `$name`."""
+    source = guard.Source(text, Path(path).suffix[1:])
+    words, regions = source.words, list(guard.regions(path, source, scopes))
+    stored = set()
+    for index, word in enumerate(words):
+        if word == 'StoredValue' and words[index - 1] == '@':
+            end = source.after(index + 1, '(')
+            if words[end:end + 2] == ['private', 'var']:
+                stored.add(words[end + 2])
+    bound = {word[1:] for start, end, _ in regions for word in words[start:end] if word.startswith('$')}
+    return {scope for _, _, scope in regions} | stored & bound
+
+
 def toolbar(contents):
     return '.toolbar { ToolbarItemGroup(placement: .topBarTrailing) { ' + contents + ' } }'
 
@@ -155,9 +170,16 @@ class NativeHosts(unittest.TestCase):
     def test_all_native_slot_declarations_are_live(self):
         for path, scopes in CATALOG.builders.items():
             with self.subTest(path=path):
-                source = guard.Source(read(path), Path(path).suffix[1:])
-                found = {scope for _, _, scope in guard.regions(path, source, scopes)}
-                self.assertLessEqual(scopes, found)
+                self.assertLessEqual(scopes, live_scopes(path, read(path), scopes))
+
+    def test_a_stored_setting_is_live_only_while_a_registered_region_binds_it(self):
+        path = guard.VIEWS + 'Settings/AppearanceSettingsView.swift'
+        scopes, source = CATALOG.builders[path], read(path)
+        self.assertIn('hideInlinePaste', live_scopes(path, source, scopes))
+        for old, new in (('isOn: $hideInlinePaste', 'isOn: $other'), ('var hideInlinePaste', 'var renamed')):
+            with self.subTest(old=old):
+                self.assertEqual(source.count(old), 1)
+                self.assertNotIn('hideInlinePaste', live_scopes(path, source.replace(old, new), scopes))
 
     def test_go_linktray_host_is_recognized_only_as_the_managed_ui_surface(self):
         # The Windows Link tray is a Go host: its catalog and embedded web sources are valid slot sources.
@@ -213,6 +235,14 @@ class NativeHosts(unittest.TestCase):
         exact = guard.snapshot(sources, CATALOG, guard.Source, set())
         covered = {path for path, scope, *_ in exact if scope != 'display'}
         self.assertEqual(set(sources) - covered, set())
+
+    def test_the_android_bots_section_compares_its_fold_and_open_actions(self):
+        path = 'android/feature/agents/src/main/kotlin/persona/feature/agents/AgentsBots.kt'
+        source = read(path)
+        for old in ('section.folded, onFold,', 'spoken, onOpen,'):
+            with self.subTest(old=old):
+                self.assertEqual(source.count(old), 1)
+                self.blocked(path, source, source.replace(old, old.split(',')[0] + ', onExtra,'), 'onExtra')
 
     def test_production_bindings_without_page_discovery(self):
         assistant = 'android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt'
@@ -402,7 +432,8 @@ class NativeHosts(unittest.TestCase):
 
     def test_apple_and_harmony_message_and_task_actions(self):
         swift = ' Button(action: extra) { Text(name) }'
-        self.mutate(guard.VIEWS + 'Chat/MessageMenu.swift', 'ForEach(actions) { action in', swift, 'Button')
+        self.mutate(guard.VIEWS + 'Chat/MessageMenu.swift',
+                    'ForEach(actions[start..<min(start + columns, actions.count)]) {', swift, 'Button')
         self.mutate('apple/Persona/Features/TasksKernel/CoreTasksListView.swift', '.pageToolbar {', swift, 'Button')
         self.mutate('apple/Persona/Features/TasksKernel/CoreTaskDetailView.swift',
                     'ToolbarItem(placement: .primaryAction) {', swift, 'Button')

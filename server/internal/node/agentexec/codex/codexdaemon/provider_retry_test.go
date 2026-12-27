@@ -243,3 +243,59 @@ func TestRetryReaderStampThrottleAndBounds(t *testing.T) {
 		t.Fatalf("missing db must clear sample: %+v", state)
 	}
 }
+
+func TestRetryReaderBackwardClockAndNilGuards(t *testing.T) {
+	var nilReader *codexdaemon.RetryReader
+	state := proto.LiveToolState{Active: true}
+	nilReader.Apply(context.Background(), codexdaemon.RetryPorts{}, "/h", codexdaemon.ActivityPosition{Thread: "t", Turn: "u"}, time.Now(), &state)
+
+	var r codexdaemon.RetryReader
+	r.Apply(context.Background(), codexdaemon.RetryPorts{}, "/h", codexdaemon.ActivityPosition{Thread: "t", Turn: "u"}, time.Now(), nil)
+	r.Apply(context.Background(), codexdaemon.RetryPorts{}, "/h", codexdaemon.ActivityPosition{Thread: "t", Turn: "u"}, time.Now(), &state)
+
+	home := t.TempDir()
+	dbPath := filepath.Join(home, "logs_2.sqlite")
+	if err := os.WriteFile(dbPath, []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	const thread, turn = "12345678-abcd", "abcdef13"
+	var queries int
+	var nextPayload string
+	ports := codexdaemon.RetryPorts{
+		NumberedDB: func(dir, prefix string) string {
+			return codexdesktop.LatestDatabase(dir, prefix, filepath.Glob)
+		},
+		FileStamp: codexdesktop.FileStamp,
+		Query: func(_ context.Context, _ string, _ string, into any) error {
+			queries++
+			if nextPayload == "" {
+				return nil
+			}
+			return json.Unmarshal([]byte(nextPayload), into)
+		},
+		ValidID: nodeclient.ValidSessionID,
+	}
+	row := func(at time.Time, attempt, maximum int) string {
+		return fmt.Sprintf(`[{"seconds":%d,"nanos":%d,"attempt":%d,"maximum":%d}]`, at.Unix(), at.Nanosecond(), attempt, maximum)
+	}
+	pos := codexdaemon.ActivityPosition{Thread: thread, Turn: turn, After: t0.Add(-2 * time.Hour)}
+	nextPayload = row(t0, 1, 5)
+	state = proto.LiveToolState{Active: true}
+	r.Apply(context.Background(), ports, home, pos, t0, &state)
+	if queries != 1 || state.RetryAttempt != 1 {
+		t.Fatalf("initial apply: queries=%d state=%+v", queries, state)
+	}
+
+	// Simulate WAL update + backward wall-clock jump by 1 hour: Apply must not stall until old r.next.
+	if err := os.WriteFile(dbPath+"-wal", []byte("wal-backstep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	back := t0.Add(-time.Hour)
+	nextPayload = row(back, 2, 5)
+	state = proto.LiveToolState{Active: true}
+	r.Apply(context.Background(), ports, home, pos, back, &state)
+	if queries != 2 || state.RetryAttempt != 2 {
+		t.Fatalf("backward clock step stalled refresh: queries=%d state=%+v", queries, state)
+	}
+}

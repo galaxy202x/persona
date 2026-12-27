@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"pgregory.net/rapid"
 )
 
 func TestBindPlanRepairsOpenSupervisedTarget(t *testing.T) {
@@ -168,4 +169,144 @@ func TestInvestigationSuccessorAfterReview(t *testing.T) {
 	if !bound.OpenCovered(true, next) || bound.OpenCovered(false, next) {
 		t.Fatal("only closing the review releases its successor")
 	}
+}
+
+func TestBindPlanSkipsPartOfWhenTargetHasChildren(t *testing.T) {
+	const next = "Diagnose the missing log"
+	rootWithKids := NewFollowUp("todo_root_with_kids", "todo_parent", "", "Project root", "generic notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithHasChildren(true)
+
+	before := ForFinding(NewFacts("f1", "Missing log", next).
+		FollowUp("todo_root_with_kids", true, rootWithKids, false).Build())
+	if len(before) != 1 || before[0].Kind() != KindFollowUpUnbound {
+		t.Fatalf("unbound root with children must report one unbound gap, got %+v", before)
+	}
+
+	plan := rootWithKids.BindPlanFor(next)
+	if plan.SetPartOf() {
+		t.Fatal("root target with existing children must not set part_of")
+	}
+	if !strings.Contains(plan.Note(), next) {
+		t.Fatalf("root target with existing children must still append fallback note, got %q", plan.Note())
+	}
+
+	// Applying only the note keeps part_of empty while satisfying HandoffBound and OpenCovered.
+	bound := NewFollowUp("todo_root_with_kids", "todo_parent", "", "Project root", plan.Note(), "agent", "",
+		nil, nil, nil, nil, false, false, true).WithHasChildren(true)
+	if !bound.HandoffBound(next) {
+		t.Fatal("root target with fallback note must satisfy HandoffBound")
+	}
+	if !bound.OpenCovered(false, next) || !bound.OpenCovered(true, next) {
+		t.Fatal("root target with fallback note must satisfy OpenCovered")
+	}
+	if after := ForFinding(NewFacts("f1", "Missing log", next).
+		FollowUp("todo_root_with_kids", true, bound, false).Build()); len(after) != 0 {
+		t.Fatalf("after note-only bind the finding must pass, got %+v", after)
+	}
+	if second := bound.BindPlanFor(next); second.SetPartOf() || second.Note() != "" {
+		t.Fatalf("re-running BindPlanFor on already-bound root with children must be a no-op, got %+v", second)
+	}
+
+	// When parent is itself a piece, a different root with children also skips part_of.
+	underPiece := NewFollowUp("todo_other_root", "todo_piece", "", "Other root", "notes", "agent", "",
+		nil, nil, nil, nil, false, false, true).WithBindRoot("todo_req_root").WithHasChildren(true)
+	if p := underPiece.BindPlanFor(next); p.SetPartOf() || !strings.Contains(p.Note(), next) {
+		t.Fatalf("piece parent targeting root with children must skip part_of and write note, got %+v", p)
+	}
+
+	// When done_when already names next, BindPlanFor is a complete no-op and HandoffBound holds.
+	scoped := NewFollowUp("todo_root_with_kids", "todo_parent", "", "Project root", "notes", "agent", "",
+		[]string{next}, nil, nil, nil, false, false, true).WithHasChildren(true)
+	if p := scoped.BindPlanFor(next); p.SetPartOf() || p.Note() != "" {
+		t.Fatalf("scoped root with children must need no bind edits, got %+v", p)
+	}
+	if !scoped.HandoffBound(next) {
+		t.Fatal("scoped root with children must satisfy HandoffBound")
+	}
+
+	// Fail-closed: an unusable target with children (start error or cancelled) stays unbound.
+	broken := NewFollowUp("todo_root_with_kids", "todo_parent", "", "Project root", plan.Note(), "agent", "launch failed",
+		nil, nil, nil, nil, false, false, true).WithHasChildren(true)
+	if broken.HandoffBound(next) {
+		t.Fatal("target with start error must stay fail-closed even with fallback note")
+	}
+}
+
+func TestBindPlanInvariantsRapid(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		id := rapid.SampledFrom([]string{"todo_a", "todo_b", "todo_root"}).Draw(rt, "id")
+		parentID := rapid.SampledFrom([]string{"todo_parent", "todo_piece"}).Draw(rt, "parentID")
+		parentPartOf := rapid.SampledFrom([]string{"", "todo_root"}).Draw(rt, "parentPartOf")
+		partOf := rapid.SampledFrom([]string{"", "todo_parent", "todo_root", "todo_other"}).Draw(rt, "partOf")
+		hasChildren := rapid.Bool().Draw(rt, "hasChildren")
+		after := rapid.SliceOfN(rapid.SampledFrom([]string{"todo_parent", "todo_piece", "todo_root", "todo_x"}), 0, 2).Draw(rt, "after")
+		next := rapid.SampledFrom([]string{"Diagnose missing logs", "Verify retry timeout", "Backfill migration check"}).Draw(rt, "next")
+		hasDoneWhen := rapid.Bool().Draw(rt, "hasDoneWhen")
+		var doneWhen []string
+		if hasDoneWhen {
+			doneWhen = []string{next}
+		}
+		notes := rapid.SampledFrom([]string{"", "existing notes", "Finding: " + next, "line1\n"}).Draw(rt, "notes")
+		closed := rapid.Bool().Draw(rt, "closed")
+		supervised := rapid.Bool().Draw(rt, "supervised")
+		cancelled := rapid.Bool().Draw(rt, "cancelled")
+		concern := rapid.Bool().Draw(rt, "concern")
+		startError := rapid.SampledFrom([]string{"", "boom"}).Draw(rt, "startError")
+
+		var doneAt *time.Time
+		if closed {
+			now := time.Now().UTC()
+			doneAt = &now
+		}
+
+		f := NewFollowUp(id, parentID, partOf, "Title", notes, "", startError, doneWhen, nil, after, doneAt, cancelled, concern, supervised).
+			WithBindRoot(parentPartOf).
+			WithHasChildren(hasChildren)
+		plan := f.BindPlanFor(next)
+
+		if closed || !supervised {
+			if plan.SetPartOf() || plan.Note() != "" {
+				rt.Fatalf("closed or unsupervised target must produce empty plan, got %+v", plan)
+			}
+			return
+		}
+		if hasChildren && plan.SetPartOf() {
+			rt.Fatalf("target with children must never request setPartOf: %+v", plan)
+		}
+
+		// Apply plan normally and verify HandoffBound + idempotence for usable targets.
+		bindRoot := parentID
+		if parentPartOf != "" {
+			bindRoot = parentPartOf
+		}
+		appliedPartOf := partOf
+		if plan.SetPartOf() {
+			appliedPartOf = bindRoot
+		}
+		appliedNotes := notes
+		if plan.Note() != "" {
+			appliedNotes = plan.Note()
+		}
+		bound := NewFollowUp(id, parentID, appliedPartOf, "Title", appliedNotes, "", startError, doneWhen, nil, after, doneAt, cancelled, concern, supervised).
+			WithBindRoot(parentPartOf).
+			WithHasChildren(hasChildren)
+		if id != parentID && !concern && !cancelled && startError == "" {
+			if !bound.HandoffBound(next) {
+				rt.Fatalf("usable target must satisfy HandoffBound after applying plan %+v", plan)
+			}
+			if again := bound.BindPlanFor(next); again.SetPartOf() || again.Note() != "" {
+				rt.Fatalf("BindPlanFor must be idempotent after applying plan, got %+v", again)
+			}
+			// Even if setPartOf fails concurrently (e.g. a child was attached mid-flight),
+			// applying plan.Note() alone must still satisfy HandoffBound.
+			if plan.SetPartOf() {
+				fallback := NewFollowUp(id, parentID, partOf, "Title", appliedNotes, "", startError, doneWhen, nil, after, doneAt, cancelled, concern, supervised).
+					WithBindRoot(parentPartOf).
+					WithHasChildren(true)
+				if !fallback.HandoffBound(next) {
+					rt.Fatalf("note-only fallback after concurrent part_of rejection must satisfy HandoffBound (plan=%+v)", plan)
+				}
+			}
+		}
+	})
 }

@@ -1000,11 +1000,13 @@ func modelArg(args []string) string {
 		switch a := args[i]; {
 		case a == "--":
 			return m
-		case (a == "--model" || a == "-m") && i+1 < len(args):
+		case (a == "--model" || a == "-m") && i+1 < len(args) && args[i+1] != "--":
 			i++
 			m = args[i]
 		case strings.HasPrefix(a, "--model="):
 			m = strings.TrimPrefix(a, "--model=")
+		case strings.HasPrefix(a, "-m="):
+			m = strings.TrimPrefix(a, "-m=")
 		}
 	}
 	return m

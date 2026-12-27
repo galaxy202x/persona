@@ -48,7 +48,7 @@ func TestTodoManageGuardCoversEveryTodoPrivacyBoundary(t *testing.T) {
 
 	// The old guard read only the origin's policy: it let the linked and the supervised to-do through.
 	for _, id := range []string{"todo_linked", "todo_supervised"} {
-		if pol := s.todoPolicy(ctx, todoNow(s, id)); pol.ConfirmOutbound || pol.Redact {
+		if pol := s.todoPolicy(ctx, todoNow(s, id)); pol.ConfirmsOutbound() || pol.Redacts() {
 			t.Fatalf("%s: the origin policy alone already blocks it, so this case proves nothing", id)
 		}
 	}

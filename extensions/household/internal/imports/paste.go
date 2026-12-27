@@ -18,12 +18,10 @@ import (
 // PasteMost is the most lines the paste field takes.
 const PasteMost = MaxLines
 
-// units are the units the parser knows, longest first so that 千克 wins over 克.
-var units = []string{
-	"公斤", "千克", "毫升", "kg", "ml",
-	"个", "盒", "瓶", "袋", "包", "罐", "桶", "支", "条", "块", "片", "根", "颗", "斤", "两", "克", "升", "g", "l",
-	"卷", "板", "双", "只", "打", "箱", "份", "听", "提", "枚", "粒", "张", "套", "件", "节", "棵", "把", "杯", "头", "串",
-}
+// unitAlt is the ordered alternation of units the parser knows, longest first
+// so that 千克 wins over 克. It is a literal constant so the quantity regexes
+// stay compile-time patterns.
+const unitAlt = `公斤|千克|毫升|kg|ml|个|盒|瓶|袋|包|罐|桶|支|条|块|片|根|颗|斤|两|克|升|g|l|卷|板|双|只|打|箱|份|听|提|枚|粒|张|套|件|节|棵|把|杯|头|串`
 
 var (
 	bulletPattern = regexp.MustCompile(`^\s*(?:[-*•·]|\d{1,2}[.、)）]|[（(]\d{1,2}[)）])\s*`)
@@ -143,7 +141,6 @@ func splitQty(s string) (title string, qty *float64, unit string, onlyQty bool) 
 }
 
 var (
-	unitAlt = strings.Join(units, "|")
 	tailQty = regexp.MustCompile(`(?i)^(.*?)(\s*[x×*]\s*|\s+)?(` + latinNum + `|` + hanNum + `)\s*(` + unitAlt + `)?\s*$`)
 	headQty = regexp.MustCompile(`(?i)^(` + latinNum + `|` + hanNum + `)\s*(` + unitAlt + `)\s*(.+)$`)
 )

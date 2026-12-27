@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // ThreadWaitPorts are the node boundaries the first-thread waiter needs. The
@@ -35,6 +38,9 @@ type threadWaitPorts struct {
 
 	// SignInError is the coded refusal returned when the pane shows sign-in.
 	SignInError error
+	// HooksReviewError is the coded refusal returned when the pane pauses on
+	// Codex's "Hooks need review" prompt before the composer or first turn.
+	HooksReviewError error
 	// StallError builds the coded stalled error for a Codex pane.
 	StallError func(message string) error
 }
@@ -95,6 +101,16 @@ func WaitThread(ctx context.Context, pane, cwd, prompt string, began time.Time, 
 		}
 		if SignInScreen(text) {
 			return "", p.SignInError
+		}
+		if screen.CodexHooksReview(text) {
+			if p.HooksReviewError != nil {
+				return "", p.HooksReviewError
+			}
+			msg := i18n.T(i18n.Default, "node-codex-start.hooks_review")
+			if p.StallError != nil {
+				return "", p.StallError(msg)
+			}
+			return "", fmt.Errorf("%s", msg)
 		}
 		if keys := TrustKeys(text); keys != nil {
 			_ = p.SendKeys(ctx, pane, keys...)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,6 +41,10 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		t.Helper()
 		if r, err := s.VisitorKept(ctx, id); r != root || err != nil {
 			t.Errorf("VisitorKept(%s) = %q, %v; want %q", id, r, err, root)
+		}
+		came, untold := strings.CutPrefix(root, startedFrom)
+		if r, f, err := s.VisitorSource(ctx, id); err != nil || untold && (r != "" || f != came) || !untold && (r != root || f != "") {
+			t.Errorf("VisitorSource(%s) = %q, %q, %v; kept as %q", id, r, f, err, root)
 		}
 	}
 	from, machine := "", "mac"
@@ -707,8 +710,8 @@ func TestStartRequestReadsATypedStart(t *testing.T) {
 
 // A session a start is answered under carries on a conversation when its row names it under other ids (an engine
 // switch's earlier legs, its aliases): no session a start made. While a switch to another engine waits or is under way
-// on the computer, or its sessions cannot be listed, whose a new id is cannot be told. VisitorOf walks the same ids.
-func TestCarriesAndCameFrom(t *testing.T) {
+// on the computer, or its sessions cannot be listed, whose a new id is cannot be told. requestrole.CameFrom walks the same ids.
+func TestCarries(t *testing.T) {
 	switched := proto.Session{SessionID: "codex-2"}
 	switched.SetEngineHistory([]proto.EngineLeg{{SessionID: "claude-1", Agent: "claude"}})
 	aliased := proto.Session{SessionID: "agy-pane"}
@@ -736,12 +739,5 @@ func TestCarriesAndCameFrom(t *testing.T) {
 		if carried != c.carried || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err) {
 			t.Errorf("Carries(%d rows, read %v)(%s) = %v, %v; want %v, %q", len(c.rows), c.read, c.id, carried, err, c.carried, c.err)
 		}
-	}
-	got := CameFrom("mac", aliased)
-	switched.SetAliases([]string{"codex-2-old"})
-	got = append(got, CameFrom("mac", switched)...)
-	want := [][2]string{{"mac", ""}, {"mac", "agy-conv"}, {"mac", ""}, {"mac", "claude-1"}, {"mac", "codex-2-old"}}
-	if !slices.Equal(got, want) {
-		t.Errorf("CameFrom = %v, want %v", got, want)
 	}
 }

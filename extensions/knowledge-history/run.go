@@ -225,12 +225,13 @@ func (d *historyDriver) pick(w historyWork, mineSpan, mentionSpan int, mentionPr
 	if w.need.Mine || whole && mineSpan > 0 {
 		f.Anchor = historyMine
 	}
+	allowMentions := !(w.chat.Bot && w.need.IgnoreBotSenders)
 	switch {
-	case w.need.Mentions && !whole && mentionSpan == 0:
+	case w.need.Mentions && allowMentions && !whole && mentionSpan == 0:
 		// Mention anchors without a context window: the mentioned message alone, kept by Keep (the filter tells no
 		// near callback for it, so WriteHistory judges it by its own facts through the same selection predicate).
 		f.Keep = mentionPred
-	case mentionSpan > 0 && (w.need.Mentions || whole):
+	case mentionSpan > 0 && allowMentions && (w.need.Mentions || whole):
 		// Mention anchors with their own ±context window, as first-class window anchors.
 		f.MentionAnchor = mentionPred
 		f.MentionSpan = mentionSpan

@@ -1,6 +1,6 @@
 {
   "name": "mail_save_attachment",
-  "description": "Save one attachment (up to 25 MB) under attachments/mail on your computer and return its path. Use the attachment_id from mail_read. Existing names get a numbered suffix. Does not change read status.",
+  "description": "Save a mail_read attachment locally under attachments/mail (25 MB max). Returns a unique path. Leaves read status unchanged.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -12,15 +12,14 @@
       },
       "mailbox": {
         "type": "string",
-        "description": "Mailbox name, default INBOX"
+        "description": "Default INBOX"
       },
       "attachment_id": {
-        "type": "string",
-        "description": "ID from mail_read"
+        "type": "string"
       },
       "dir": {
         "type": "string",
-        "description": "Subfolder to save into, relative (e.g. bills/2026-10); no absolute paths, '..' or hidden folders"
+        "description": "Relative subfolder without .. or hidden folders"
       }
     },
     "required": [

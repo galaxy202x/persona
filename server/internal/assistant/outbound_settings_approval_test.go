@@ -178,8 +178,7 @@ func TestOutboundPrivacySettingsRequireOwnerAndPersist(t *testing.T) {
 
 // A tone card proposal (style.propose) is the owner's settings card (ix_tone_proposal_): nothing changes until the
 // owner allows it on a device of their own; no extension token, internal answer or node can; a denied one changes
-// nothing; an allowed one commits the next revision; one planned on an older revision fails. Only the proposing
-// extension follows it (style.proposal).
+// nothing; an allowed one commits the next revision; one planned on an older revision fails. Only the proposing extension follows it (style.proposal).
 func TestToneProposalCardCommitsOnlyOnTheOwnersAllow(t *testing.T) {
 	s, _ := newTaskServiceOn(t, taskRecoveryDatabase(t))
 	ctx := assistantwire.WithToneCaller(t.Context(), "example-style")
@@ -195,14 +194,15 @@ func TestToneProposalCardCommitsOnlyOnTheOwnersAllow(t *testing.T) {
 	other := assistantwire.WithToneCaller(t.Context(), "example-other")
 	propose := func(ctx context.Context, name string, use assistantwire.ToneDefaultUse, class proto.DecisionClass) proto.Interaction {
 		t.Helper()
-		out, err := call(ctx, assistantwire.MethodStylePropose, assistantwire.ToneProposal{Cards: []assistantwire.ToneCardDraft{{
+		s.titleSet("server", "conv_known", "Project review", "user")
+		out, err := call(ctx, assistantwire.MethodStylePropose, assistantwire.ToneProposal{Conversation: "conv_known", Cards: []assistantwire.ToneCardDraft{{
 			Name: name, Rules: "Short sentences, no emoji.", Source: assistantwire.ToneCardSourceHandWritten, DefaultUse: use}}})
 		status, _ := out.(assistantwire.ToneProposalStatus)
 		if err != nil || status.State != assistantwire.ToneProposalPending || !strings.HasPrefix(string(status.Approval), toneProposalCardPrefix) {
 			t.Fatalf("propose %s: %+v %v", name, out, err)
 		}
 		card, ok := s.pendingIx(string(status.Approval))
-		if !ok || !outboundSettingsCard(card) || card.DecisionClass != class || card.Summary == "" || card.ExpiresAt.Sub(card.CreatedAt) != outboundSettingsCardTTL {
+		if title, known := s.toneConversationTitle(ctx, "missing-session"); known || title != "" || !ok || !outboundSettingsCard(card) || card.DecisionClass != class || !card.RequiresReview || card.Summary == "" || !strings.Contains(card.Summary, "Project review") || strings.Contains(card.Summary, "conv_known") || card.ExpiresAt.Sub(card.CreatedAt) != outboundSettingsCardTTL {
 			t.Fatalf("missing owner card for %s: %+v", name, card)
 		}
 		t.Cleanup(func() {

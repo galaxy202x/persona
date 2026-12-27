@@ -1,8 +1,11 @@
 package settings
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -19,20 +22,77 @@ const (
 	Tier3HardRedLine
 )
 
+const standingAuthorizationsKey = "assistant.standing_authorizations"
+
+// AlwaysOwnersSettings are the red-line settings the owner confirms every change of, in autonomous mode too and whatever
+// the turn holds: how much may be spent, and what Agents may do for good without asking.
+func AlwaysOwnersSettings() []string {
+	return []string{SpendingCapSettingToolKey, WorkflowBudgetSettingToolKey, standingAuthorizationsKey}
+}
+
+// AlwaysOwners reports whether a change of setting key is one the owner always confirms. Of the standing authorizations a
+// change that narrows them (NarrowsStandingAuthorizations) is not.
+func AlwaysOwners(key string, narrows bool) bool {
+	group := BatchConflictGroup(strings.ToLower(strings.TrimSpace(key)))
+	return slices.Contains(AlwaysOwnersSettings(), group) && !(narrows && group == standingAuthorizationsKey)
+}
+
+// KeepsPermissionTier reports whether changing setting key by action to value is a change of the orchestration policy after
+// which the overall permission tier (dispatchcap.ResolveGlobalTier) is what it was before. tier, mode and policy are the
+// values the settings have now, defaults included. With a stored tier, leaving autonomous mode moves it down
+// (ReconcileOrchestrationPolicyWrite).
+func KeepsPermissionTier(key, action string, value json.RawMessage, tier, mode, policy string) bool {
+	var next string
+	if !strings.EqualFold(strings.TrimSpace(key), OrchestrationPolicyKey) || !strings.EqualFold(action, "set") || json.Unmarshal(value, &next) != nil {
+		return false
+	}
+	before := dispatchcap.ResolveGlobalTier(tier, mode, policy)
+	var reversible, watch *bool
+	ReconcileOrchestrationPolicyWrite(NormalizeOrchestrationPolicy(next), &tier, &mode, &policy, &reversible, &watch)
+	return dispatchcap.ResolveGlobalTier(tier, mode, policy) == before
+}
+
+// NarrowsStandingAuthorizations reports whether setting key to value only takes standing authorizations away. One that
+// stays is named by its id and cannot be edited, so one without an id is new or wider; and what was withdrawn before
+// stays withdrawn. A value that cannot be read narrows nothing.
+func NarrowsStandingAuthorizations(key, action string, value json.RawMessage) bool {
+	var next struct {
+		Authorizations *[]struct {
+			ID string `json:"id"`
+		} `json:"authorizations"`
+		ClearRevokedScopes  bool              `json:"clear_revoked_scopes"`
+		RemoveRevokedScopes []json.RawMessage `json:"remove_revoked_scopes"`
+	}
+	if key != standingAuthorizationsKey || action != "set" || json.Unmarshal(value, &next) != nil || next.Authorizations == nil ||
+		next.ClearRevokedScopes || len(next.RemoveRevokedScopes) > 0 {
+		return false
+	}
+	return !slices.ContainsFunc(*next.Authorizations, func(g struct {
+		ID string `json:"id"`
+	}) bool {
+		return strings.TrimSpace(g.ID) == ""
+	})
+}
+
+// RedLineSettings are the settings of Tier3HardRedLine beside those SensitiveKey tells, as BatchConflictGroup names them.
+func RedLineSettings() []string {
+	return append(AlwaysOwnersSettings(),
+		DeliveryGateKey, ParkWatchAutoApproveKey, OrchestrationPolicyKey, PermissionTierKey, RelayMaxHopsKey,
+		CrossSpaceBorrowKey, DiscoveredOptInKey, LaunchersHiddenKey, AutoApproveReversibleSettingsKey,
+		"assistant.outbound_privacy", "assistant.outbound_identity", OutboundUserConfirmKey, "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode", "assistant.agent_communication",
+		"assistant.modules", db.ModulesSettingKey,
+		// Retention setters can reduce the window. A key alone cannot prove the
+		// previous data will be retained, so require the owner for every write.
+		"assistant.recording_audio_days", "assistant.recording_text_days", "assistant.minutes_days",
+	)
+}
+
 func SettingRiskTier(key, action string, hasFields, payloadGuardOK bool) RiskTier {
 	key = strings.TrimSpace(key)
-	if key == "" || hasFields || SensitiveKey(key) || !payloadGuardOK {
+	if key == "" || hasFields || SensitiveKey(key) || !payloadGuardOK || proto.IsExtensionSkipWriteApprovalKey(key) {
 		return Tier3HardRedLine
 	}
-	switch BatchConflictGroup(strings.ToLower(key)) {
-	// Retention setters can reduce the window. A key alone cannot prove the
-	// previous data will be retained, so require the owner for every write.
-	case DeliveryGateKey, ParkWatchAutoApproveKey, OrchestrationPolicyKey, PermissionTierKey,
-		CrossSpaceBorrowKey, DiscoveredOptInKey, LaunchersHiddenKey, AutoApproveReversibleSettingsKey,
-		SpendingCapSettingToolKey, WorkflowBudgetSettingToolKey, RelayMaxHopsKey,
-		"assistant.outbound_privacy", "assistant.outbound_identity", OutboundUserConfirmKey, "assistant.outbound_compose_mode", "assistant.outbound_doc_brief_mode", "assistant.agent_communication",
-		"assistant.standing_authorizations", "assistant.modules", db.ModulesSettingKey, "assistant.recording_audio_days",
-		"assistant.recording_text_days", "assistant.minutes_days":
+	if slices.Contains(RedLineSettings(), BatchConflictGroup(strings.ToLower(key))) {
 		return Tier3HardRedLine
 	}
 	switch action {

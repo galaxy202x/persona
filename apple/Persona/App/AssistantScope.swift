@@ -180,11 +180,12 @@ extension AppModel {
         return sessions.filter { scope.has($0.manager, group: $0.group) }
     }
 
-    /// Each installed assistant's complete switcher count, by manager id.
-    var assistantBadges: [String: Int] {
-        guard let group = hub?.group, let roster = managerRosters[group], roster.isMulti else { return [:] }
+    /// Each installed assistant's complete switcher count in `group`, by manager id.
+    /// Returns empty on a single hub with one assistant (where the switcher is hidden).
+    func assistantBadges(in group: String) -> [String: Int] {
+        guard let roster = managerRosters[group], roster.isMulti || isMultiHub else { return [:] }
         let legacy = usesLegacySwitcherCounts(in: group)
-            ? AssistantBadges.counts(roster: roster, waiting: assistantWaiting, inbox: inboxNeedsYou[group] ?? [:])
+            ? AssistantBadges.counts(roster: roster, waiting: assistantWaitingByGroup[group] ?? [:], inbox: inboxNeedsYou[group] ?? [:])
             : [:]
         var badges: [String: Int] = [:]
         for manager in roster.installed {
@@ -194,9 +195,27 @@ extension AppModel {
         return badges
     }
 
-    /// Whether an assistant other than the current one has something waiting: the mark on the sidebar's head.
+    /// Each installed assistant's complete switcher count for the hub-level group, by manager id.
+    var assistantBadges: [String: Int] {
+        guard let group = hub?.group else { return [:] }
+        return assistantBadges(in: group)
+    }
+
+    /// Whether an assistant other than the current one (on the current hub or any other paired hub) has something
+    /// waiting: the mark on the sidebar's head.
     var othersWaiting: Bool {
-        guard let current = currentAssistant?.id else { return false }
-        return assistantBadges.contains { $0.key != current && $0.value > 0 }
+        guard let currentGroup = hub?.group, let current = currentAssistant?.id else { return false }
+        if !isMultiHub {
+            return assistantBadges(in: currentGroup).contains { $0.key != current && $0.value > 0 }
+        }
+        for group in groupIDs {
+            let badges = assistantBadges(in: group)
+            if group == currentGroup {
+                if badges.contains(where: { $0.key != current && $0.value > 0 }) { return true }
+            } else if badges.values.contains(where: { $0 > 0 }) {
+                return true
+            }
+        }
+        return false
     }
 }

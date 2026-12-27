@@ -89,3 +89,20 @@ func TestCandidateCacheConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCandidateCacheZeroValuePutAndGet(t *testing.T) {
+	var c CandidateCache
+	p := filepath.Join(t.TempDir(), "zero.jsonl")
+	if err := os.WriteFile(p, []byte("payload"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Put(p, st, "id-z", "Zero Title", "/work/z", true)
+	title, cwd, eligible, ok := c.Get(p, st)
+	if !ok || !eligible || title != "Zero Title" || cwd != "/work/z" {
+		t.Fatalf("zero-value cache Get = (%q, %q, %v, %v)", title, cwd, eligible, ok)
+	}
+}

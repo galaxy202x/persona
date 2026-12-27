@@ -1,19 +1,19 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/assistant/channelroute"
-	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
-	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/meetingsessionwire"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -45,24 +45,12 @@ type GuestSpec struct {
 // The historical guest kind literals. They are the frozen meetingsessionwire.GuestKind values and stay named here so
 // the root's callers and tests read the domain words; the resident service owns the closed vocabulary.
 const (
-	// guestKindMeeting is a meeting's room conversation (docs/assistant/meeting-minutes.md "The room conversation").
-	guestKindMeeting = string(meetingsessionwire.GuestKindMeeting)
 	// guestKindBotHandoff is a proxy reply's guest (bot_handoff.go): one hub-owned tool, kept for guestKeep like any guest.
 	guestKindBotHandoff = string(meetingsessionwire.GuestKindBotHandoff)
 	// guestKindBotGroup is a non-owner's @bot the group access policy let through (bot_guest.go): the reply tool plus the
 	// read-only connector tools the owner listed, kept for guestKeep like any guest.
 	guestKindBotGroup = string(meetingsessionwire.GuestKindBotGroup)
-	// guestKindLarkxDM is an allowlisted visitor in a one-to-one larkx chat. It offers larkx_guest_reply and, for
-	// an authorized workspace research turn, the bounded read-only workspace_* tools.
-	guestKindLarkxDM = larkxdm.GuestKind
 )
-
-// guestBook keeps only the larkx private-DM component in the root. The guest/room ledger itself lives in the one
-// resident meetingsessionapp.Service (assistant.guests), reached through Service.meetingSession; there is no second
-// map or lock here.
-type guestBook struct {
-	dm larkxdm.Service
-}
 
 // newGuestSessionID is the id the manager registers before asking the node to start. Claude Code lists the
 // conversation's tools while it starts, which can be before assistant.send answers, so a node-generated id would leave
@@ -134,7 +122,7 @@ func (s *Service) checkGuest(ctx context.Context, g *GuestSpec) error {
 	if g == nil {
 		return nil
 	}
-	return larkxdm.ValidateGuestTools(g.Tools, maxGuestTools, func(name string) bool {
+	return meetingbook.ValidateGuestTools(g.Tools, maxGuestTools, func(name string) bool {
 		return s.ext != nil && s.ext.ConnectorTool(name) && !s.isOwnTool(ctx, name)
 	})
 }
@@ -147,7 +135,7 @@ func (s *Service) visitorOfNonGuest(ctx context.Context, machine, id string) str
 }
 func (s *Service) isConfirmedVisitor(ctx context.Context, machine, id string) bool {
 	root := s.visitorOfNonGuest(ctx, machine, id)
-	return root != "" && root != larkxdm.Unsure
+	return root != "" && root != requestrole.UnsureVisitor
 }
 
 func (s *Service) nodeSupportsVisitor(machine string) bool {
@@ -179,154 +167,102 @@ func (s *Service) handoffOf(ctx context.Context, machine, session string) (strin
 	return s.guestBook().GuestTargetOf(ctx, machine, session, meetingsessionwire.GuestKindBotHandoff)
 }
 
-func larkxComponent(s *Service) *larkxdm.Service {
-	s.guests.dm.Bind(larkxDMHost{s: s}, larkxdm.WithWorkspaceHost(larkxDMHost{s: s}), larkxdm.WithThreadBinder(larkxDMHost{s: s}))
-	s.guests.dm.SetUnrestrictedPolicy(larkxdm.SettingsPolicy(s.savedSettings, func(v Settings) *bool { return v.LarkxGuestFullSessionUnrestricted }))
-	return &s.guests.dm
-}
-
 func (s *Service) groupGuestOf(ctx context.Context, machine, session string) (string, bool, error) {
 	return s.guestBook().GuestTargetOf(ctx, machine, session, meetingsessionwire.GuestKindBotGroup)
 }
 
-// larkxDMHost is the root-side adapter the larkxdm component needs from Service. It stays in the root package
-// because it reaches private Service wiring (store, Start, appCall, device call, guest book).
-type larkxDMHost struct{ s *Service }
+// Who else hears or holds a conversation, whoever opened it: a guest, one that writes to other people, or a visitor's
+// tree. The visitors' channel tells its part through visitorGuest and visitorKept (larkx_dm.go).
 
-func (h larkxDMHost) Store() larkxdm.Store                 { return h.s.store() }
-func (h larkxDMHost) MachineID(ctx context.Context) string { return h.s.settings(ctx).MachineID }
-func (h larkxDMHost) KnowledgeDir() string                 { return h.s.knowledge.Dir() }
-func (h larkxDMHost) Owner(ctx context.Context) string     { return h.s.owner(ctx) }
-func (h larkxDMHost) Locale(ctx context.Context) string    { return h.s.hello(ctx).Locale }
-func (h larkxDMHost) Lang(ctx context.Context) i18n.Lang   { return h.s.lang(ctx) }
-func (h larkxDMHost) Logf(f string, a ...any)              { h.s.logf(f, a...) }
-func (h larkxDMHost) SendOnce(ctx context.Context, machine string, params map[string]any) error {
-	return h.s.sendOnce(ctx, machine, params)
-}
-func (h larkxDMHost) AppCall(ctx context.Context, app, method string, p, out any) error {
-	return h.s.appCall(ctx, app, method, p, out)
-}
-
-func (h larkxDMHost) SessionReusable(ctx context.Context, machine, session string) bool {
-	s, eff := h.s, h.s.guestEffectiveSession(ctx, machine, session)
-	arch, ok, _ := s.archivedRow(ctx, machine, eff)
-	_, deleted, _ := s.deletedConversation(ctx, machine, eff)
-	sess, p, err := s.sessionState(ctx, machine, eff)
-	return larkxdm.SessionReusableCheck(s.isArchived(session) || eff != session && s.isArchived(eff), ok && arch.Archived, deleted, err != nil, p == sessionPresenceMissing, p == sessionPresencePresent, sess.Archived, sess.IsDeleted())
-}
-func (h larkxDMHost) MemoryContents(ctx context.Context, names []string) (map[string]string, error) {
-	return larkxdm.DecodeMemoryList(func(out any) error { return h.s.memory(ctx, map[string]any{"op": "list", "names": names}, out) })
-}
-func (h larkxDMHost) StartGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession, unrestricted bool) (string, error) {
-	s, run := h.s, func(p StartParams) (string, error) { sess, err := h.s.Start(ctx, p); return sess.SessionID, err }
-	return larkxdm.RunStartGuest(fullSession, tools,
-		func() (string, error) {
-			visitor, dmVisitor := larkxdm.FullStartVisitor(unrestricted, id)
-			return run(StartParams{Text: prompt, MachineID: machine, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Visitor: visitor, Purpose: purpose, DMVisitor: dmVisitor})
-		},
-		func(t []string) error { return larkxdm.RegisterGuest(ctx, s.meetingSession(), machine, id, key, t) },
-		func(t []string) (string, error) {
-			return run(StartParams{Text: prompt, MachineID: machine, GuestTools: t, GuestLarkxDM: key, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Purpose: purpose})
-		},
-		func() { _ = s.guestDrop(context.WithoutCancel(ctx), id) }, machine, key, id, larkxdm.GuestLookup(ctx, s.meetingSession()))
-}
-func (h larkxDMHost) KnowsSession(ctx context.Context, key, requestSession, session string) bool {
-	return larkxdm.KnowsGuestSession(key, requestSession, session, larkxdm.GuestLookup(ctx, h.s.meetingSession()))
-}
-func (h larkxDMHost) Audit(ctx context.Context, a, reason string, turn assistantwire.LarkxDMGuestTurn, session string) {
-	_ = h.s.appCall(ctx, AppPlugins, assistantwire.PluginsLarkxDMAudit, larkxdm.AuditPayload(a, reason, turn, session), nil)
-}
-func (h larkxDMHost) SendAnswer(ctx context.Context, chatID, requestID, text, class string) error {
-	return h.s.appCall(ctx, AppChannels, ChannelsSend, larkxdm.SendPayload(chatID, requestID, text, class), nil)
-}
-func (h larkxDMHost) BindFullSessionThread(ctx context.Context, chat, root, machine, session string) bool {
-	s := h.s
-	if !larkxComponent(s).HasFullSession(ctx, session) {
+// outwardReader says whether conversation session on machine writes to other people (the Inbox's AI twin, Lark /agent,
+// one an extension opened) or is a private-DM visitor's, so reads no private part of a person's profile whatever the tool
+// (kb.PrivateProfileLine; docs/assistant/knowledge.md "Who reads the private parts"), nor does one whose origin cannot be
+// told (unreadable; not noted yet while a start on its machine is under way). A call naming no conversation is not one.
+func (s *Service) outwardReader(ctx context.Context, machine, session string) bool {
+	if session == "" {
 		return false
 	}
-	v, ok := s.pluginChannel(ctx, larkxdm.Channel)
-	if !ok {
+	if _, pending := s.pendingPageRoutineStartBound(machine, session); pending && s.visitor(ctx, machine, session) == "" {
+		// The hub created this exact page-routine start. Its origin is task-internal even before originSet can record it.
 		return false
 	}
-	route := guestThreadRoute{s, v, channelroute.GuestThreadMessage(chat, root)}
-	return larkxdm.BindGuardedThread(ctx, h, route.inspect, route.commit, chat, root, machine, session)
+	o, known := s.originOf(ctx, session)
+	return !known || outwardOrigin(o) || o == nil && s.startingAssistants.Active(s.canonical(machine)) || s.visitor(ctx, machine, session) != ""
 }
 
-// guestThreadRoute inspects and commits the larkx anchor route under the channel lock.
-type guestThreadRoute struct {
-	s       *Service
-	view    channel.View
-	message channel.Message
-}
-
-func (r guestThreadRoute) inspect(_, _ string) larkxdm.GuestThreadSnapshot {
-	s := r.s
-	s.chans.mu.Lock()
-	defer s.chans.mu.Unlock()
-	s.loadChannelsLocked(context.Background())
-	if !s.chans.loaded {
-		return larkxdm.GuestThreadSnapshot{}
-	}
-	p := s.chans.prefsForUpdate(larkxdm.Channel)
-	k, ttl := channelroute.For(r.view, p.ThreadMode).Keys(r.message), channelroute.ThreadIdleTTL(p.ThreadIdleHours)
-	return channelroute.NewGuestThreadSnapshot(
-		true, k.Primary(), s.chans.bindings.Generation(larkxdm.Channel),
-		channelroute.GuestOccupants(p.ThreadTopics, k, s.chans.clock().UTC(), ttl),
-	)
-}
-
-func (r guestThreadRoute) commit(snapshot larkxdm.GuestThreadSnapshot, machine, session string) bool {
-	s, id := r.s, larkxdm.Channel
-	s.chans.mu.Lock()
-	defer s.chans.mu.Unlock()
-	s.loadChannelsLocked(context.Background())
-	if !s.chans.loaded || s.chans.bindings.Generation(id) != snapshot.Generation() {
-		return false
-	}
-	p := s.chans.prefsForUpdate(id)
-	k, ttl := channelroute.For(r.view, p.ThreadMode).Keys(r.message), channelroute.ThreadIdleTTL(p.ThreadIdleHours)
-	current := channelroute.GuestOccupants(p.ThreadTopics, k, s.chans.clock().UTC(), ttl)
-	if channelroute.GuestOwnershipChanged(snapshot.Owners(), current) {
-		return false
-	}
-	for _, o := range current {
-		if o.Known() && s.chans.topicQueued(id, o.TopicID()) {
-			return false
+// visitor is whose visitor's tree conversation or Agent session is, as its own record (a guest; convOrigin.DM, or its
+// task's for a run; what the visitors' channel keeps) or what it came from says (requestrole.VisitorTree);
+// requestrole.UnsureVisitor: it cannot be told.
+func (s *Service) visitor(ctx context.Context, machine, session string) string {
+	return requestrole.VisitorTree(ctx, machine, session, func(m, id string) (root string, unknown bool, from [][2]string) {
+		o, known := s.originOf(ctx, id)
+		m = s.canonical(cmp.Or(m, cmp.Or(o, &convOrigin{}).MachineID)) // a to-do's origin: a conversation, on its own machine
+		guest, err := s.visitorGuest(ctx, m, id)
+		if root = cmp.Or(o, &convOrigin{}).DM; guest {
+			root = id
+		} else if o != nil && o.Origin == OriginTask && root == "" { // a run whose own record lost it: its task's (told once the schedule reads)
+			t, _ := s.schedule().ScheduledTask(ctx, o.Ref)
+			root, err = t.DMVisitor, cmp.Or(err, s.schedule().ScheduleReadable(ctx))
 		}
-	}
-	b, err := s.resolveThreadBindingLocked(context.Background(), id, r.message, r.view, s.saveChannelsLocked)
-	if err != nil || !b.isThread() {
-		return false
-	}
-	prefs, ok := s.chans.refreshedThreadPrefs(b, machine, session)
-	return ok && s.saveChannelsLocked(id, prefs) == nil
-}
-func (h larkxDMHost) caller() *outsideCaller {
-	key, kind := larkxdm.DecisionCaller()
-	return &outsideCaller{key: key, kind: kind}
-}
-func (h larkxDMHost) RaiseDecision(ctx context.Context, req assistantwire.OutsideDecisionRequest) (string, error) {
-	d, _, err := h.s.raiseOutsideDecision(ctx, h.caller(), req)
-	return d.ID, err
-}
-func (h larkxDMHost) WithdrawDecision(ctx context.Context, id string) error {
-	_, err := h.s.withdrawOutsideDecision(ctx, h.caller(), id)
-	return err
-}
-func (h larkxDMHost) ReviewModel(ctx context.Context, system, question, answer string) (string, string, error) {
-	return larkxdm.RunReviewModel(question, answer, func(u string, out any) error {
-		return h.s.models().PurposeModel("inbox.triage").JSONMaxNoThinking(ctx, system, u, 300, out)
-	})
+		if unknown = !known || err != nil; o != nil && (o.Origin == OriginSpawned || o.Origin == OriginAside) { // a side chat: its source's
+			from = append(from, [2]string{s.canonical(o.MachineID), o.Ref})
+		} else if o == nil { // an Agent: what started it, and the one its computer draws it under (a side chat's, #19005)
+			row, _ := s.nodeSession(m, id)
+			from = append(from, requestrole.CameFrom(m, row)...) // also the conversation it carries on (an engine switch)
+			for _, r := range s.custodyRows(ctx, m, id) {
+				from = append(from, [2]string{s.canonical(r.ParentMachine), r.ParentSession})
+			}
+			if s.ensureTodosLoaded(ctx) != nil {
+				unknown = true
+			} else if t, ok := s.loadedTaskOf(m, id); ok {
+				from = append(from, [2]string{"", t.Origin})
+			}
+		}
+		return root, unknown, from
+	}, s.visitorKept)
 }
 
-// StopGuestSession stops a revoked research guest; a retired/missing session is success, a transport failure is retried.
-func (h larkxDMHost) StopGuestSession(ctx context.Context, machine, session string) bool {
-	return larkxdm.StopRevokedGuest(ctx, machine, session, func(c context.Context) error {
-		return h.s.call(c, machine, deviceSessionStop, map[string]any{"session_id": session}, nil)
-	}, retirementPaneMissing, h.s.logf)
+// withVisitorOrigin restores a plan's caller when placement or approval runs
+// after the originating tool call. A live caller's tree still takes precedence.
+func (s *Service) withVisitorOrigin(ctx context.Context, origin string) context.Context {
+	if requestrole.Visitor(ctx) != "" || origin == "" {
+		return ctx
+	}
+	return requestrole.WithVisitor(ctx, s.visitor(ctx, "", origin))
 }
 
-var (
-	_ larkxdm.Host          = larkxDMHost{}
-	_ larkxdm.WorkspaceHost = larkxDMHost{}
-)
+// visitorTodo is whose visitor's tree what a call hands an Agent for to-do id is: the call's, or the to-do's origin's.
+func (s *Service) visitorTodo(ctx context.Context, id any) string {
+	name, _ := id.(string)
+	t, _ := s.todoNow(name)
+	return cmp.Or(requestrole.Visitor(ctx), s.visitor(ctx, "", t.Origin))
+}
+
+// outwardOrigin says whether o is the origin of a conversation that writes to other people: the Inbox's, Lark /agent's,
+// an extension's or a meeting's (a channel's is the user's own private chat), or one an extension opened.
+func outwardOrigin(o *convOrigin) bool {
+	return o != nil && (slices.Contains([]string{OriginInbox, OriginLarkAgent, OriginExtension, OriginMeeting}, o.Origin) || o.Ext != "")
+}
+
+// notOwnerSession says whether conversation session is not the owner's, so neither is what it opens or schedules
+// (requestrole.NotOwner): one that writes to other people (outwardOrigin, or the call's mark: also one whose start has
+// not noted its origin yet), one noted someone else's (convOrigin.Visitor; a routine's run not noted yet is its task's)
+// or a visitor's. known is false while that cannot be told (requestrole.UnsureVisitor); the hub's own call is the owner's.
+func (s *Service) notOwnerSession(ctx context.Context, machine, session string) (notOwner, known bool) {
+	o, known := s.originOf(ctx, session)
+	if visitor, starting := s.pageRoutine().StartingVisitor(ctx, machine, session); starting && o == nil {
+		o = &convOrigin{Origin: OriginTask, Visitor: visitor}
+	}
+	return o != nil && o.Visitor || isOutwardReader(ctx) || outwardOrigin(o) || s.visitor(ctx, machine, session) != "", (known || session == "") && s.visitor(ctx, machine, session) != requestrole.UnsureVisitor
+}
+
+// withOutwardReader marks the context of a tool call from such a conversation (Tool); isOutwardReader reads the mark.
+var withOutwardReader, isOutwardReader = requestrole.WithOutward, requestrole.Outward
+
+// outwardText is text as a tool gives it to the conversation: without the private parts of profiles when outward.
+func outwardText(outward bool, text string) string {
+	if !outward {
+		return text
+	}
+	return kb.WithoutPrivateProfile(text)
+}

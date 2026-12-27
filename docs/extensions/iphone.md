@@ -26,6 +26,11 @@ Three things, all needed before the assistant can touch an iPhone:
 
 1. **The extension** `iphone`: Settings › Extensions, or `personad plugin enable iphone` on the hub machine. Off by default.
    While it is off the manager asks no node about iPhones, the machines carry no `iphone` and the assistant has no `iphone_*` tools.
+   The `phone-extra` module switched off, or left out of the hub's build, has the same effect whatever the extension's own switch
+   says: `GET /api/v1/iphone` answers `on: false`, the other routes 404, and a tool called anyway says phone control is switched
+   off on the server. Settings, chosen computers, consents and pairing records stay, so nothing is allowed again when the module
+   is back on. A computer whose node lists its built-in programs without `iphone` carries no `iphone` either, as for `cua` and `ego`;
+   only a node too old to list them shows that its version is too old.
 2. **The computer**: on each computer's page, **Phone Control** › **Allow the assistant to operate iPhones through this computer**
    (`PUT /api/v1/machines/{mid}/iphone`), kept in the extension's `machines`. The extension's page shows the same list, one toggle per computer (`x-os: darwin, linux`).
 3. **The iPhone's own consent**: in the Persona app on that iPhone, the guided setup's last step (Settings › Connectors ›
@@ -33,7 +38,8 @@ Three things, all needed before the assistant can touch an iPhone:
    the extension's `phones` by the node's device id.
    Only the user's own signed-in apps can give it (a master token or an extension's token gets 403). The hub cannot tell
    which of the user's devices sent it (an app cannot prove it is a given iPhone), so the switch is offered only in the
-   app on an iPhone, for the iPhone it identifies as itself (below). Taking it back works even while the extension is off.
+   app on an iPhone, for the iPhone it identifies as itself (below). Taking it back works even while the extension or
+   the `phone-extra` module is off.
    `phones` is in the extension's schema only so it can be stored: the settings form does not show it, the general
    settings route (`PUT /api/v1/extensions/iphone/-/config`, and `personad extension config` through it) keeps the stored
    value whatever it is sent, and the assistant's settings card refuses it. Only the consent route changes it.

@@ -172,7 +172,7 @@ internal fun ExtensionMarkdown(text: String, modifier: Modifier = Modifier, allo
                 dividerColor = palette.line, tableBackground = palette.surface, darkTheme = palette.dark),
             typography = markdownTypography(h1 = type.title, h2 = type.headline, h3 = type.bodyStrong, h4 = type.bodyStrong,
                 h5 = type.callout, h6 = type.caption, text = type.body, paragraph = type.body, code = type.code,
-                inlineCode = type.code, quote = type.callout.copy(color = palette.ink2), ordered = type.body, bullet = type.body,
+                inlineCode = type.markdownInlineCode(type.body), quote = type.callout.copy(color = palette.ink2), ordered = type.body, bullet = type.body,
                 list = type.body, table = type.body, alertTitle = type.bodyStrong,
                 textLink = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))))
     }

@@ -40,38 +40,50 @@ func (n *Node) replayWorkerReport(ctx context.Context, raw any) ([]byte, error) 
 	if req.Kind == nodeclient.BoundReport || req.Kind == nodeclient.ReadonlyStopReport {
 		return n.forwardBoundReport(ctx, req)
 	}
-	if !n.queuedReportCallerAllowed(req) {
+	session, allowed := n.queuedReportSession(req)
+	if !allowed {
 		return nil, errors.New("original worker caller cannot be verified")
 	}
-	session := n.cliAgentCaller(req)
-	if session == "" || n.assistantOrigin(session) != "" || n.guestOf(session) != nil {
+	if session == "" || n.isAssistantSession(session) || n.runtimeAssistant(session) || n.assistantOrigin(session) != "" || n.guestOf(session) != nil {
 		return nil, errors.New("worker binding is not available")
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	res := n.cliCall(callCtx, nil, req)
-	return json.Marshal(res)
+	if err := n.awaitStateLoaded(callCtx); err != nil {
+		return nil, err
+	}
+	return json.Marshal(n.callCLISession(callCtx, nil, req, session, false, false, false))
 }
 
 // queuedReportCallerAllowed preserves the socket's Assistant-lineage refusal during detached replay.
 func (n *Node) queuedReportCallerAllowed(req nodeclient.Request) bool {
+	_, ok := n.queuedReportSession(req)
+	return ok
+}
+
+func (n *Node) queuedReportSession(req nodeclient.Request) (string, bool) {
 	line := nodeclient.ReportCallerLineage(req)
 	if len(line) == 0 {
-		return false
+		return "", false
 	}
-	_, assistant := assistantIn(line, n.assistantRoots())
-	if assistant {
-		return false
+	if _, assistant := assistantIn(line, n.assistantRoots()); assistant {
+		return "", false
 	}
 	if req.CodexThreadID != "" {
-		return true
+		if env := outermostCodexThread(line); env != "" && env != req.CodexThreadID {
+			return "", false
+		}
+		if t3, inT3 := n.t3codeCodexCaller(line, parentPID, req); inT3 {
+			return t3, t3 != ""
+		}
+		return n.cliAgentCaller(req), true
 	}
 	// An old pane-only record has no immutable session. Do not transfer it
 	// to a new occupant once its original Agent process is gone.
 	for _, pid := range line {
 		if slices.Contains(n.panesForKnownPID(pid), req.Pane) {
-			return true
+			return n.cliAgentCaller(req), true
 		}
 	}
-	return false
+	return "", false
 }

@@ -21,6 +21,8 @@ nonisolated enum ServerEvent: Sendable {
     /// features: what the hub supports beyond the first protocol (proto.Features); which hub it is and its group
     /// (docs/archive/operations/plan-hub-mesh.md 2.6); its build and protocol (docs/operations/hub-update.md).
     case hello(HubHello)
+    /// The features and public layout owner a hello to this connection would carry now, replacing the ones it had.
+    case featuresChanged([String], uiPlacementsOwner: UIPlacementOwnerRef?)
     case counts(CountsViewMessage)
     case machines([Machine])
     case sessions(machineID: String, [Session])
@@ -350,6 +352,9 @@ nonisolated enum ServerEvent: Sendable {
                                              readOnly: (try? JSON.decoder.decode(HelloReadOnly.self, from: data))?.readOnly == true,
                                              uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner,
                                              fp: e.fp, fpNext: e.fpNext))
+        case UIPlacementHello.featuresChangedType:
+            return .featuresChanged(e.features ?? [],
+                                    uiPlacementsOwner: (try? JSON.decoder.decode(UIPlacementHello.self, from: data))?.owner)
         case UIPlacementHello.invalidationType:
             return (try? JSON.decoder.decode(UIPlacementInvalidation.self, from: data)).map { .uiPlacementsChanged($0) }
         case CountsViewMessage.messageType: return (try? JSON.decoder.decode(CountsViewMessage.self, from: data)).map { .counts($0) }
@@ -536,7 +541,7 @@ nonisolated extension ServerEvent {
         case .sessionsDelta(let machine, let upsert, let remove):
             return .sessionsDelta(machineID: machine, upsert: upsert.map { var s = $0; s.group = group; return s }, remove: remove)
         case .sendReceipt(let receipt): var receipt = receipt; receipt.key.group = group; return .sendReceipt(receipt)
-        case .sessionsList, .hello, .counts, .interactionResolved, .interactionResolvedOccurrence, .interactionReanswered, .toolCall, .revs, .lark, .messaging, .agents, .inbox, .fleet, .hubUpdate, .desktops, .todos,
+        case .sessionsList, .hello, .featuresChanged, .counts, .interactionResolved, .interactionResolvedOccurrence, .interactionReanswered, .toolCall, .revs, .lark, .messaging, .agents, .inbox, .fleet, .hubUpdate, .desktops, .todos,
              .personas, .look, .managers, .directions, .healthIntake, .healthItems, .healthStrength, .assistantPages, .assistantFeed, .assistantView, .assistantViewAction, .assistantViewBlock, .assistantSurfaceStream, .taskPlan, .pluginBadge,
              .webBundleRevoked, .extensionInvalidate, .fsChanged, .extensionOperation, .extensionAuth, .meetingLive, .urgentCall, .savedPrompts, .starredMessages, .assistantNotifications, .assistantWatches, .pushGrading, .assistantSettings, .assistantSidebar, .modelProfile,
              .conversationTopics, .textLookupChanged, .navigation, .uiPlacementsChanged, .readSettings: return self
@@ -612,6 +617,7 @@ final class LiveConnection {
             extensionStreamFeatures = Set(hello.features)
             notifyExtensionStreams(.hello(Set(hello.features)))
         }
+        if case .featuresChanged(let features, _) = event { extensionStreamFeatures = Set(features) } // open pages keep their stream
         if case .interaction(let interaction) = event, interaction.toolName == "extension.ui" {
             notifyExtensionStreams(.hostInteraction(interaction))
         }
@@ -1082,7 +1088,7 @@ final class LiveConnection {
         if sessionList { features += ["sessions_list", SessionListChanges.feature] }
         if todoReceipts { features.append(SendReceipt.todoFeature) }
         if countsView { features.append(CountsViewMessage.feature) }
-        if uiPlacements { features.append(UIPlacementHello.feature) }
+        if uiPlacements { features += [UIPlacementHello.feature, UIPlacementHello.featuresChangedType] }
         if helloFeatures(RequestClientMetadata.current).contains(approvalMirrorsFeature) { features.append(approvalMirrorsFeature) }
         return [URLQueryItem(name: "features", value: features.joined(separator: ","))] + cursor.queryItems
     }
@@ -1401,7 +1407,7 @@ final class LiveConnection {
         let client = RequestClientMetadata.current
         var features = Self.helloFeatures(client)
         if usesCountsView { features.append(CountsViewMessage.feature) }
-        if usesUIPlacements { features.append(UIPlacementHello.feature) }
+        if usesUIPlacements { features += [UIPlacementHello.feature, UIPlacementHello.featuresChangedType] }
         if followsMessaging { features.append(Self.larkViaMessagingFeature) }
         send(["type": "client_hello", "locale": LanguageStore.shared.launched,
               "features": features,

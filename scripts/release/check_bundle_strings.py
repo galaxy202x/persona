@@ -11,6 +11,22 @@ import plistlib
 import subprocess
 import sys
 from pathlib import Path
+from xml.parsers.expat import ExpatError
+
+_PLIST_LOAD_ERRORS = (OSError, plistlib.InvalidFileException, ExpatError, ValueError)
+_STRINGS_LOAD_ERRORS = (*_PLIST_LOAD_ERRORS, subprocess.SubprocessError)
+
+
+def _format_error(err: BaseException) -> str:
+    if isinstance(err, subprocess.CalledProcessError):
+        for stream in (err.stderr, err.stdout):
+            if not stream:
+                continue
+            text = stream.decode("utf-8", errors="replace") if isinstance(stream, bytes) else str(stream)
+            detail = " ".join(text.split())
+            if detail:
+                return detail
+    return str(err)
 
 
 def load_strings(path: Path) -> dict:
@@ -46,10 +62,17 @@ def _bundles(app: Path) -> list:
 def check(app: Path) -> list:
     contents = app / "Contents" if (app / "Contents").is_dir() else app  # Mac Catalyst bundles nest under Contents/
     resources = contents / "Resources" if (contents / "Resources").is_dir() else contents
-    info = plistlib.loads((contents / "Info.plist").read_bytes())
-    if not isinstance(info, dict):
-        return [f"{app.name} Info.plist: root is not a dictionary"]
     problems = []
+    info = {}
+    try:
+        loaded_info = plistlib.loads((contents / "Info.plist").read_bytes())
+    except _PLIST_LOAD_ERRORS as err:
+        problems.append(f"Info.plist: {err}")
+    else:
+        if not isinstance(loaded_info, dict):
+            problems.append("Info.plist: root is not a dictionary")
+        else:
+            info = loaded_info
     for k, v in info.items():
         if k.endswith("UsageDescription") and _is_bad_purpose_string(k, v):
             problems.append(f"Info.plist: {k} = {v!r}")
@@ -57,8 +80,8 @@ def check(app: Path) -> list:
     for f in lprojs:
         try:
             strings = load_strings(f)
-        except ValueError as err:
-            problems.append(f"{f.parent.name}/InfoPlist.strings: {err}")
+        except _STRINGS_LOAD_ERRORS as err:
+            problems.append(f"{f.parent.name}/InfoPlist.strings: {_format_error(err)}")
             continue
         for k, v in strings.items():
             if _is_bad_purpose_string(k, v):

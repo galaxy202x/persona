@@ -6,12 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -1440,14 +1440,7 @@ func TestAskSideConversationFallbacksAndEdgeCases(t *testing.T) {
 	deletedSide := proto.Session{SessionID: "side1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}
 	deletedSide.SetDeleted(true)
 	markArchived := func(e *routeEnv, id string) {
-		e.s.archived.mu.Lock()
-		e.s.archived.loaded = true
-		e.s.archived.m = maps.Clone(e.s.archived.m) // Readers may still hold the previous archive snapshot.
-		if e.s.archived.m == nil {
-			e.s.archived.m = map[string]*convArchived{}
-		}
-		e.s.archived.m[id] = &convArchived{MachineID: "server", At: now}
-		e.s.archived.mu.Unlock()
+		mustDo(t, e.s.archive().SaveBeside(context.Background(), archive.NewEntry("server", id, now, titleByUser), nil, func(map[string]any) error { return nil }))
 	}
 
 	fallbackCases := []struct {

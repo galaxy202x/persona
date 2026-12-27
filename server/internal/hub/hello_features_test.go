@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/socketflow"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -121,16 +123,14 @@ func TestOptionalPlacementCapabilitiesFollowPublicOwner(t *testing.T) {
 		{assistantwire.CapabilityUIPlacementsEntryPresentationV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1},
 		{assistantwire.CapabilityUIPlacementsTimelineV1, "?timeline=1"},
 		{assistantwire.CapabilityUIPlacementsComposerSlotsV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&composer_slots=1"},
+		{assistantwire.CapabilityUIPlacementsResolvedV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&resolved=web"},
 	} {
 		hub := newTestHub(t)
 		hub.cfg.UIPlacementsOwner = "layouts"
 		hub.keepExtReport("extension", &extwire.Report{Features: []string{tc.feature}})
 		owner := &busConn{presence: busPresence{ID: "layouts"}}
 		owner.ident.Role = bus.RoleManager
-		hub.bus.current = map[string]*busConn{
-			"layouts":                 owner,
-			assistantwire.AssistantID: {presence: busPresence{ID: assistantwire.AssistantID, Capabilities: []string{assistantwire.CapabilityUIPlacementsV1, tc.feature}, Features: []string{tc.feature}}},
-		}
+		hub.bus.current = map[string]*busConn{"layouts": owner, assistantwire.AssistantID: {presence: busPresence{ID: assistantwire.AssistantID, Capabilities: []string{assistantwire.CapabilityUIPlacementsV1, tc.feature}, Features: []string{tc.feature}}}}
 		owner.presence.Capabilities = []string{assistantwire.CapabilityUIPlacementsV1, tc.feature}
 		requireThat(t, slices.Contains(hub.hello().Features, tc.feature), "public owner did not advertise %s", tc.feature)
 		owner.presence.Capabilities = []string{assistantwire.CapabilityUIPlacementsV1}
@@ -139,10 +139,10 @@ func TestOptionalPlacementCapabilitiesFollowPublicOwner(t *testing.T) {
 			code, body := call(t, hub.routes(), method, assistantwire.UIPlacementsPath+tc.query, hub.cfg.Token, "{}")
 			requireThat(t, code == http.StatusServiceUnavailable && body["code"] == assistantwire.CodeUIPlacementsUnavailable, "%s %s silently fell back to a downgraded Manager: %d %v", tc.feature, method, code, body)
 		}
-		code, body := call(t, hub.routes(), http.MethodGet, assistantwire.UIPlacementsPath+"?timeline=0", hub.cfg.Token, "")
-		requireThat(t, code == http.StatusBadRequest && body["code"] == string(assistantwire.UIPlacementRejectCodeInvalidOperation), "malformed timeline query reached capability gating: %d %v", code, body)
-		code, body = call(t, hub.routes(), http.MethodGet, assistantwire.UIPlacementsPath+"?composer_slots=0", hub.cfg.Token, "")
-		requireThat(t, code == http.StatusBadRequest && body["code"] == string(assistantwire.UIPlacementRejectCodeInvalidOperation), "malformed composer_slots query reached capability gating: %d %v", code, body)
+		for _, q := range []string{"?timeline=0", "?composer_slots=0", "?resolved=desktop"} {
+			code, body := call(t, hub.routes(), http.MethodGet, assistantwire.UIPlacementsPath+q, hub.cfg.Token, "")
+			requireThat(t, code == http.StatusBadRequest && body["code"] == string(assistantwire.UIPlacementRejectCodeInvalidOperation), "malformed %s reached capability gating: %d %v", q, code, body)
+		}
 	}
 }
 
@@ -150,7 +150,7 @@ func TestComposerSlotsRequireEntryPresentationViewAtHub(t *testing.T) {
 	hub := newTestHub(t)
 	connectAssistant(t, hub, &platformtest.MemStore{})
 	requireThat(t, slices.Contains(hub.hello().Features, assistantwire.CapabilityUIPlacementsComposerSlotsV1), "connected placement owner did not offer composer slots")
-	for _, query := range []string{"?composer_slots=1", "?composer_slots=0"} {
+	for _, query := range []string{"?composer_slots=1", "?composer_slots=0", "?resolved=web"} {
 		code, body := call(t, hub.routes(), http.MethodGet, assistantwire.UIPlacementsPath+query, hub.cfg.Token, "")
 		requireThat(t, code == http.StatusBadRequest && body["code"] == string(assistantwire.UIPlacementRejectCodeInvalidOperation), "%s was not rejected: %d %v", query, code, body)
 	}
@@ -161,6 +161,7 @@ func TestOptionalPlacementManagerRelay(t *testing.T) {
 		{assistantwire.CapabilityUIPlacementsEntryPresentationV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1, "entry_choices"},
 		{assistantwire.CapabilityUIPlacementsTimelineV1, "?timeline=1", "timeline"},
 		{assistantwire.CapabilityUIPlacementsComposerSlotsV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&composer_slots=1", "entry_choices"},
+		{assistantwire.CapabilityUIPlacementsResolvedV1, "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&resolved=web", "resolved"},
 	} {
 		hub := newTestHub(t)
 		connectAssistant(t, hub, &platformtest.MemStore{})
@@ -168,7 +169,7 @@ func TestOptionalPlacementManagerRelay(t *testing.T) {
 		for _, query := range []string{"", tc.query} {
 			code, out := call(t, hub.routes(), http.MethodGet, assistantwire.UIPlacementsPath+query, hub.cfg.Token, "")
 			rec, _ := out["recommendation"].(map[string]any)
-			_, present := rec[tc.member]
+			present := rec[tc.member] != nil || (tc.member == "resolved" && out[tc.member] != nil)
 			requireThat(t, code == http.StatusOK && present == (query != ""), "GET %q: status %d, %s present %t", query, code, tc.member, present)
 		}
 	}
@@ -200,4 +201,90 @@ func TestModuleFeaturesFollowDefaultManagerHello(t *testing.T) {
 	if got := h.features(); slices.Contains(got, "modules") || slices.Contains(got, "module.briefing") {
 		t.Fatalf("module features remain after their manager disconnected: %v", got)
 	}
+}
+
+// nextFeatures is what c hears of the features next.
+func nextFeatures(t *testing.T, c *client, has, hasNot []string) (out wsHello) {
+	t.Helper()
+	for out.Type != taskcaps.FeaturesChanged {
+		requireNoError(t, json.Unmarshal(receiveWithin(t, c.out, 5*time.Second, "no features_changed"), &out))
+	}
+	wantFeatures(t, c.role, out.Features, has, hasNot)
+	return out
+}
+
+// joinHub registers an app that was written hello and asks for features in its URL, its client_hello or neither.
+func joinHub(t *testing.T, h *Hub, hello wsHello, role string, inURL bool, declared string) *client {
+	t.Helper()
+	c := &client{role: role, urlFeatures: map[string]bool{taskcaps.FeaturesChanged: inURL}, out: make(chan []byte, 64), done: t.Context().Done(), expiresAt: time.Now().Add(time.Hour), bootstrap: socketflow.NewBootstrap(nil)}
+	requireThat(t, h.registerAndReplay(httptest.NewRequest("GET", "/api/v1/ws", nil), c, hello), "not registered")
+	if declared != "" {
+		h.onClientMessage(t.Context(), c, []byte(`{"type":"client_hello","features":["`+declared+`"]}`))
+	}
+	return c
+}
+
+// Connected apps hear of what a new hello would say (over real sockets: taskcaps/livefeaturestest).
+func TestFeaturesChangedReachesConnectedApps(t *testing.T) {
+	h := newTestHub(t)
+	h.cfg.Security.AllowReadOnlySessions = true
+	h.bus.features.SetDelay(time.Millisecond)
+	h.bus.moduleHold.SetWindow(300 * time.Millisecond)
+	hello, viewHello := h.helloFor(principal{Role: roleFull}), h.helloFor(principal{Role: roleReadOnly})
+	page, view, old := joinHub(t, h, hello, roleFull, false, "features_changed"), joinHub(t, h, viewHello, roleReadOnly, false, "features_changed"), joinHub(t, h, hello, roleFull, false, "managers")
+	m := helloManager(t, h, assistantwire.AssistantID, "modules", "module.recording", "test-flag")
+	h.tellManagers()
+	online := []string{"module.recording", "test-flag"}
+	requireEqual(t, nextFeatures(t, page, append(online, featureDevicePrefs), nil).UIPlacementsOwner, h.publicUIPlacementOwner(), "a full app's owner")
+	requireThat(t, nextFeatures(t, view, online, []string{featureDevicePrefs}).UIPlacementsOwner == assistantwire.UIPlacementOwnerRef{}, "a read-only app was told the owner")
+	late := joinHub(t, h, hello, roleFull, false, "")                      // it asks only once the manager is there
+	nextFeatures(t, joinHub(t, h, hello, roleFull, true, ""), online, nil) // it asked, but its hello was written before the manager came
+	h.onClientMessage(t.Context(), late, []byte(`{"type":"client_hello","features":["features_changed"]}`))
+	nextFeatures(t, late, online, nil)
+	h.busEnded(m)
+	nextFeatures(t, page, []string{"module.recording"}, []string{"test-flag"})
+	nextFeatures(t, page, nil, []string{"modules", "module.recording"}) // no longer held, which no bus event says
+	for len(old.out) > 0 {
+		requireThat(t, !strings.Contains(string(<-old.out), "features_changed"), "an app that did not ask was told")
+	}
+}
+
+// The features every manager must have go with a machine to a manager that is away, and return with it or without it.
+func TestFeaturesFollowAMachineToItsNewManager(t *testing.T) {
+	h, _ := newProfileTestHub(t, "away")
+	h.bus.features.SetDelay(time.Millisecond)
+	h.cfg.Machines = []MachineConfig{{ID: "m1"}}
+	registerMachine(h, newMachine(h, h.cfg.Machines[0]))
+	helloManager(t, h, assistantwire.AssistantID).presence.Capabilities = []string{assistantwire.CapabilityAgentSessionArchives, assistantwire.CapabilityAgentAutoname}
+	move := func(to string) {
+		h.devices.mu.Lock()
+		h.devices.assign = map[string]string{"m1": to} // moveMachineMoving commits it first too
+		h.devices.mu.Unlock()
+		h.machineHandedOver("m1", to)
+	}
+	move("away")
+	page, shared := joinHub(t, h, h.helloFor(principal{Role: roleFull}), roleFull, true, ""), []string{featureAgentSessionArchives, featureAgentAutoname}
+	move(assistantwire.AssistantID)
+	nextFeatures(t, page, shared, nil)
+	move("away")
+	nextFeatures(t, page, nil, shared)
+	h.machineGone("m1")
+	nextFeatures(t, page, shared, nil)
+}
+
+// While the default manager cannot be read, apps keep its features. They hear of the change once it can, by itself.
+func TestFeaturesChangedWaitsForTheDefaultManager(t *testing.T) {
+	h, store := newProfileTestHub(t, "work")
+	h.bus.features.SetDelay(time.Millisecond)
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, 1)) // no id: reading it fails
+	requireThat(t, h.pushFeatures(), "it tries again with nobody to tell")
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, "work"))
+	helloManager(t, h, "work", "test-flag")
+	page := joinHub(t, h, h.helloFor(principal{Role: roleFull}), roleFull, true, "")
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, 1))
+	helloManager(t, h, "work", "test-flag", "test-new")
+	h.managersChanged()
+	<-time.After(200 * time.Millisecond) // many tries: a list without test-flag would be the next one read
+	requireNoError(t, store.PutSetting(t.Context(), managerDefaultKey, "work"))
+	nextFeatures(t, page, []string{"test-flag", "test-new"}, nil)
 }

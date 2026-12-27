@@ -65,12 +65,12 @@ func externalFromSampleWithClock(sample *proto.ExternalSignalSample, nodeSampleT
 		externalDuration(cfg.HeavyJobsMaxAgeSeconds, DefaultHeavyJobsMaxAge)) {
 		r.heavyReserved = max(sample.HeavyReservedBytes, 0)
 	}
-	if !sample.HostPresent || sample.HostAvailableBytes < 0 {
+	if !sample.HostPresent || sample.HostAvailableBytes < 0 || !externalSampleFreshWithClock(sample.HostSampleUnix, nodeSampleT, receivedAt, now,
+		externalDuration(cfg.HostMemoryMaxAgeSeconds, DefaultHostMemoryMaxAge)) {
 		return r
 	}
 	r.hostAvailable = sample.HostAvailableBytes
-	if r.hostThreshold <= 0 || !externalSampleFreshWithClock(sample.HostSampleUnix, nodeSampleT, receivedAt, now,
-		externalDuration(cfg.HostMemoryMaxAgeSeconds, DefaultHostMemoryMaxAge)) {
+	if r.hostThreshold <= 0 {
 		return r
 	}
 	r.hostBlocked = sample.HostAvailableBytes < r.hostThreshold
@@ -98,19 +98,26 @@ func ExternalReadingFromFacts(facts ResourceFacts, cfg assistantwire.ExternalSig
 }
 
 func externalSampleFreshWithClock(unix, nodeSampleT int64, receivedAt, now time.Time, maxAge time.Duration) bool {
-	if unix <= 0 {
+	if unix <= 0 || maxAge < 0 {
 		return false
 	}
 	if nodeSampleT <= 0 || receivedAt.IsZero() {
 		return externalSampleFresh(unix, now, maxAge)
 	}
-	nodeDelta := time.Duration(nodeSampleT-unix) * time.Second
-	if nodeDelta < -externalSignalFutureSkew {
-		return false
+	var nodeAge time.Duration
+	if unix > nodeSampleT {
+		if unix-nodeSampleT > int64(externalSignalFutureSkew/time.Second) {
+			return false
+		}
+	} else {
+		diffSec := nodeSampleT - unix
+		if diffSec > int64(maxAge/time.Second) {
+			return false
+		}
+		nodeAge = time.Duration(diffSec) * time.Second
 	}
-	nodeAge := max(nodeDelta, 0)
 	recvAge := max(now.Sub(receivedAt), 0)
-	return nodeAge+recvAge <= maxAge
+	return recvAge <= maxAge-nodeAge
 }
 
 func externalSampleFresh(unix int64, now time.Time, maxAge time.Duration) bool {

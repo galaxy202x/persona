@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // Media (pictures, files, videos) come as a URL valid for five minutes and a per-message AES key: the bytes are
@@ -112,18 +114,27 @@ func SanitizeFileName(name string) string {
 	}, name))
 }
 
-// mediaClient is the HTTP client for media: every redirect must stay on HTTPS and on the media hosts.
+// mediaClient is the HTTP client for media: every redirect must stay on HTTPS and on the media
+// hosts, and must not carry download credentials or the signed media URL to another origin.
 func (c *Client) mediaClient() *http.Client {
 	hc := *c.opt.HTTP
-	hc.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 10 {
-			return errors.New("WeCom's media redirected too many times")
-		}
-		if req.URL.Scheme != "https" || req.URL.User != nil || !hostAllowed(req.URL.Hostname(), c.opt.MediaHosts) {
-			return fmt.Errorf("WeCom's media redirected to an unexpected place %q", req.URL.Hostname())
-		}
-		return nil
-	}
+	check := ext.NewRedirectCheck(ext.RedirectPolicy{
+		MaxRedirects:         10,
+		AllowCrossOrigin:     true,
+		AllowCrossOriginHead: true,
+		// The shared primitive owns the fail-closed invariants: GET/HEAD only, no userinfo, no
+		// HTTPS downgrade and stripping Authorization/Cookie/Proxy-Authorization/Referer when the
+		// redirect leaves the first or previous origin. WeCom keeps its own HTTPS requirement and
+		// media-host allowlist here, with the same wording as before.
+		CheckTarget: func(req *http.Request, _ []*http.Request) error {
+			if !strings.EqualFold(req.URL.Scheme, "https") || req.URL.User != nil ||
+				!hostAllowed(req.URL.Hostname(), c.opt.MediaHosts) {
+				return fmt.Errorf("WeCom's media redirected to an unexpected place %q", req.URL.Hostname())
+			}
+			return nil
+		},
+	})
+	hc.CheckRedirect = check
 	return &hc
 }
 
@@ -207,21 +218,50 @@ func bytesOf(b byte, n int) []byte {
 	return out
 }
 
-// hostAllowed says host matches one of hosts ("example.com" exactly, "*.example.com" any subdomain).
+// hostAllowed says host matches one of hosts ("example.com" exactly, "*.example.com" any
+// non-empty subdomain). Both sides are canonicalized first: lower-cased, trimmed, IPv6
+// brackets removed and any number of trailing dots stripped. Malformed hosts (empty, leading
+// dot or an empty label such as "a..example.com") never match, and a wildcard with an empty
+// suffix ("*.") is not a valid entry.
 func hostAllowed(host string, hosts []string) bool {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "" {
+	h := canonicalMediaHost(host)
+	if h == "" || strings.HasPrefix(h, ".") || strings.Contains(h, "..") {
 		return false
 	}
-	for _, h := range hosts {
-		h = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(h)), ".")
-		if suffix, ok := strings.CutPrefix(h, "*."); ok {
-			if strings.HasSuffix(host, "."+suffix) {
+	for _, pattern := range hosts {
+		p := canonicalMediaHost(pattern)
+		if p == "" {
+			continue
+		}
+		if suffix, ok := strings.CutPrefix(p, "*."); ok {
+			// Reject degenerate ("*.") or malformed ("*..example.com") wildcard suffixes.
+			if suffix == "" || strings.HasPrefix(suffix, ".") || strings.Contains(suffix, "..") {
+				continue
+			}
+			boundary := "." + suffix
+			// Strictly longer than the suffix boundary so ".example.com" (an empty subdomain)
+			// and "example.com" itself do not match "*.example.com".
+			if len(h) > len(boundary) && strings.HasSuffix(h, boundary) {
 				return true
 			}
-		} else if host == h {
+			continue
+		}
+		if h == p {
 			return true
 		}
 	}
 	return false
+}
+
+// canonicalMediaHost normalizes a host for allowlist comparison without validating it:
+// surrounding whitespace and IPv6 brackets are removed, the name is lower-cased and every
+// trailing dot (FQDN spelling, including repeated ones) is stripped.
+func canonicalMediaHost(host string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	host = strings.TrimPrefix(host, "[")
+	host = strings.TrimSuffix(host, "]")
+	for strings.HasSuffix(host, ".") {
+		host = strings.TrimSuffix(host, ".")
+	}
+	return host
 }

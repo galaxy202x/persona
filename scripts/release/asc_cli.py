@@ -75,10 +75,22 @@ def install() -> str:
         sys.exit(f"{url}: sha256 {digest} is not the pinned {SHA256[name]}; not installed.")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-    os.chmod(tmp, 0o755)
-    os.replace(tmp, path)
+    try:
+        try:
+            f = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with f:
+            f.write(data)
+        os.chmod(tmp, 0o755)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
     return path
 
 
@@ -124,7 +136,7 @@ def check() -> int:
     path = binary()
     if os.environ.get("ASC_BIN"):
         where = f"{path} (ASC_BIN)"
-        if not os.access(path, os.X_OK):
+        if not os.path.isfile(path) or not os.access(path, os.X_OK):
             sys.exit(f"ASC_BIN={path} is not an executable file.")
     else:
         where = f"{path} ({'installed' if os.path.isfile(path) else 'not installed yet: the first run downloads it'})"

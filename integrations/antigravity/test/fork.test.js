@@ -199,6 +199,8 @@ test('a mode change cannot race a native fork', async (t) => {
   const result = fork()
   try {
     await until('native fork started', () => calls().some((call) => call.method === 'ForkConversation'))
+    await assert.rejects(node.peer.call('session.send', { session_id: sessionId, text: 'Follow up' }),
+      { code: 'fork_turn_running', data: { delivered: 'none', retryable: true } })
     await assert.rejects(node.peer.call('session.modes', { session_id: sessionId, permission_mode: 'plan' }), /busy/)
   } finally {
     releaseFork()

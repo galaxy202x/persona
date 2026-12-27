@@ -44,7 +44,7 @@ func (n *Node) resetAssistantPermissions(ctx context.Context, id string) (restar
 	_ = p.stdin.Close()
 	select {
 	case <-p.exited:
-		n.rememberTasks(id, nil)
+		n.clearTasks(id)
 		return false, nil
 	case <-ctx.Done():
 		return true, ctx.Err()

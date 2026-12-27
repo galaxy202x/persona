@@ -73,13 +73,18 @@ func (s *Store) placements() *agentPlacements {
 	return ap
 }
 
+func cloneAgentPlacement(p kbwire.AgentPlacement) kbwire.AgentPlacement {
+	p.Projects = slices.Clone(p.Projects)
+	return p
+}
+
 // AgentPlacements lists the placements, newest first.
 func (e *Engine) AgentPlacements() []kbwire.AgentPlacement {
 	ap := e.Store.placements()
 	ap.mu.Lock()
 	out := make([]kbwire.AgentPlacement, 0, len(ap.byKey))
 	for _, p := range ap.byKey {
-		out = append(out, p)
+		out = append(out, cloneAgentPlacement(p))
 	}
 	ap.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
@@ -100,7 +105,10 @@ func (e *Engine) AgentPlacement(machine, session string) (kbwire.AgentPlacement,
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
 	p, ok := ap.byKey[agentPlacementKey(machine, session)]
-	return p, ok
+	if !ok {
+		return kbwire.AgentPlacement{}, false
+	}
+	return cloneAgentPlacement(p), true
 }
 
 // HasAgentPlacements says whether any session is placed in project slug, counting the placements that name a project
@@ -136,7 +144,7 @@ func (e *Engine) PlaceAgent(machine, session string, projects []string) ([]strin
 		return nil, errors.New("agent placement: machine and session are required")
 	}
 	if e.Store.ReadOnly() {
-		return nil, errors.New("knowledge base is read-only")
+		return nil, ErrReadOnly
 	}
 	// Under applyMu, as a project's deletion is: a placement cannot name a project that is going away.
 	e.Store.applyMu.Lock()
@@ -159,18 +167,24 @@ func (e *Engine) PlaceAgent(machine, session string, projects []string) ([]strin
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
 	key := agentPlacementKey(machine, session)
+	prev, hadPrev := ap.byKey[key]
 	if len(slugs) == 0 {
-		if _, ok := ap.byKey[key]; !ok {
+		if !hadPrev {
 			return nil, nil
 		}
 		delete(ap.byKey, key)
 	} else {
-		ap.byKey[key] = kbwire.AgentPlacement{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), Projects: slugs, Updated: time.Now().UTC()}
+		ap.byKey[key] = kbwire.AgentPlacement{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), Projects: slices.Clone(slugs), Updated: time.Now().UTC()}
 	}
 	if err := ap.save(e.Store.agentPlacementsPath()); err != nil {
+		if hadPrev {
+			ap.byKey[key] = prev
+		} else {
+			delete(ap.byKey, key)
+		}
 		return nil, err
 	}
-	return slugs, nil
+	return slices.Clone(slugs), nil
 }
 
 // save writes the placements, the newest agentPlacementsMost of them. The caller holds mu.
@@ -180,22 +194,33 @@ func (ap *agentPlacements) save(path string) error {
 		list = append(list, p)
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].Updated.After(list[j].Updated) })
+	var evicted []string
 	for len(list) > agentPlacementsMost {
 		last := list[len(list)-1]
-		delete(ap.byKey, agentPlacementKey(string(last.MachineID), string(last.SessionID)))
+		evicted = append(evicted, agentPlacementKey(string(last.MachineID), string(last.SessionID)))
 		list = list[:len(list)-1]
 	}
-	return writeJSON(path, list)
+	if err := writeJSON(path, list); err != nil {
+		return err
+	}
+	for _, key := range evicted {
+		delete(ap.byKey, key)
+	}
+	return nil
 }
 
 // unplaceProjects takes slugs (a project being deleted and those merged into it) out of every placement, so that a
 // later project taking one of the slugs does not inherit the sessions. It returns what each placement lost, by
 // placement id, for the trash entry; a placement left with no project is removed.
 func (s *Store) unplaceProjects(slugs []string) (map[string][]string, error) {
+	if s.ReadOnly() {
+		return nil, ErrReadOnly
+	}
 	ap := s.placements()
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
 	var lost map[string][]string
+	var prev map[string]kbwire.AgentPlacement
 	for key, p := range ap.byKey {
 		var keep, gone []string
 		for _, slug := range p.Projects {
@@ -210,7 +235,9 @@ func (s *Store) unplaceProjects(slugs []string) (map[string][]string, error) {
 		}
 		if lost == nil {
 			lost = map[string][]string{}
+			prev = map[string]kbwire.AgentPlacement{}
 		}
+		prev[key] = p
 		lost[key] = gone
 		if len(keep) == 0 {
 			delete(ap.byKey, key)
@@ -222,12 +249,21 @@ func (s *Store) unplaceProjects(slugs []string) (map[string][]string, error) {
 	if lost == nil {
 		return nil, nil
 	}
-	return lost, ap.save(s.agentPlacementsPath())
+	if err := ap.save(s.agentPlacementsPath()); err != nil {
+		for key, p := range prev {
+			ap.byKey[key] = p
+		}
+		return nil, err
+	}
+	return lost, nil
 }
 
 // replaceProjects gives the placements back what unplaceProjects took (a restored project), except to a session
 // placed anew since then: that later word stands.
 func (s *Store) replaceProjects(lost map[string][]string, since time.Time) error {
+	if s.ReadOnly() {
+		return ErrReadOnly
+	}
 	if len(lost) == 0 {
 		return nil
 	}
@@ -235,11 +271,14 @@ func (s *Store) replaceProjects(lost map[string][]string, since time.Time) error
 	ap.mu.Lock()
 	defer ap.mu.Unlock()
 	changed := false
+	prev := map[string]kbwire.AgentPlacement{}
+	created := map[string]bool{}
 	for key, slugs := range lost {
 		p, ok := ap.byKey[key]
 		if ok && p.Updated.After(since) {
 			continue
 		}
+		old := p
 		if !ok {
 			machine, session, valid := SplitAgentPlacementID(key)
 			if !valid {
@@ -247,18 +286,39 @@ func (s *Store) replaceProjects(lost map[string][]string, since time.Time) error
 			}
 			p = kbwire.AgentPlacement{MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), Updated: since}
 		}
+		nextProjects := slices.Clone(p.Projects)
+		keyChanged := false
 		for _, slug := range slugs {
-			if !slices.Contains(p.Projects, slug) {
-				p.Projects = append(p.Projects, slug)
-				changed = true
+			if !slices.Contains(nextProjects, slug) {
+				nextProjects = append(nextProjects, slug)
+				keyChanged = true
 			}
 		}
+		if !keyChanged {
+			continue
+		}
+		if ok {
+			prev[key] = old
+		} else {
+			created[key] = true
+		}
+		p.Projects = nextProjects
 		ap.byKey[key] = p
+		changed = true
 	}
 	if !changed {
 		return nil
 	}
-	return ap.save(s.agentPlacementsPath())
+	if err := ap.save(s.agentPlacementsPath()); err != nil {
+		for key := range created {
+			delete(ap.byKey, key)
+		}
+		for key, p := range prev {
+			ap.byKey[key] = p
+		}
+		return err
+	}
+	return nil
 }
 
 // placedProject finds the live project ref names, the way every other reference to a project is resolved: its slug,

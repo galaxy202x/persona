@@ -4,7 +4,7 @@
 import { t } from "../i18n";
 import { approvalImpact } from "./approval-impact";
 import { confirmationEnabled } from "./approval-confirmation";
-import { requestRoute } from "./card-focus";
+import { requestRoute } from "./request-route";
 import { toast } from "../ui/atoms";
 import { stripBase } from "./base";
 import { answerCard } from "./card-answer";

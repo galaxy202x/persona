@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
@@ -14,6 +15,10 @@ import (
 // errUploadStale is an internal signal that the upload's client revision is
 // older than the stored business revision; PutRecording maps it to StatusStale.
 var errUploadStale = errors.New("upload revision is older than stored")
+
+// errUploadExpired is an internal signal that the recording is past the days its
+// text is kept, or was trimmed at them; PutRecording maps it to StatusExpired.
+var errUploadExpired = errors.New("upload of an expired recording")
 
 // PutRecording creates, updates or synchronously uploads one recording's whole
 // document. It mirrors the legacy phone PUT path: CleanUpload normalizes the
@@ -39,6 +44,8 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 	}
 	var receipt kbdoc.CommitReceipt
 	var replayed bool
+	past := s.pastTextDays(ctx, u.StartedAt, now)
+	hubReady := sync.OnceValue(func() bool { return s.hubReady == nil || s.hubReady(ctx) })
 
 	build := func(attempt int) (kbdoc.Commit, error) {
 		cur, baseRev, exists, err := s.loadMeta(ctx, did)
@@ -46,10 +53,19 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 			return kbdoc.Commit{}, err
 		}
 		out.Created = !exists
-		// Legacy retention guard: once retention trims a recording's transcript,
-		// the hub never accepts a re-upload back over it (putRecording).
-		if exists && cur.Trimmed() {
-			return kbdoc.Commit{}, ErrTranscriptExpired
+		// Legacy retention guard: past its days, or once retention trimmed its
+		// transcript, the hub takes no text of a recording back, and the phone is
+		// told to stop sending it (putRecording). Nothing is stored or deleted.
+		if exists && cur.Trimmed() || past {
+			out.Status = StatusExpired
+			out.Revision = baseRev
+			out.MetaRevision = u.Revision
+			if exists {
+				out.MetaRevision = cur.Revision
+				out.Base, out.Next = cur.Base, cur.Next
+				out.Stopped, out.Complete = cur.Stopped(), cur.Complete
+			}
+			return kbdoc.Commit{}, errUploadExpired
 		}
 		// Legacy kind guard: a record is fixed as all-day or not at its first
 		// upload; a later PUT cannot switch sides (putRecording).
@@ -104,14 +120,24 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		m.AttendingSession = session
 		segs := uploadSegments(u.Segments)
 
+		has, err := s.heldOf(ctx, did, exists && meet.hubTranscribed(), req.Complete || !m.EndedAt.IsZero() || cur.Stopped(), segs)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
 		meetingChanged, meetingParts, room, roomProblem, transMode, transProblem :=
-			applyUploadMeeting(meet, &req, u, now)
+			applyUploadMeeting(meet, &req, u, max(req.Duration, has.audioEnd), hubReady, now)
 		if roomPresent {
 			m.Attendance = ""
 			m.AttendingSession = nil
 			attendanceProblem = roomProblem
 		}
-		_ = meetingParts
+		if u.Capture != nil && u.Kind == materialalgo.KindMeeting {
+			captureChanged, err := applyUploadCapture(meet, u.Capture)
+			if err != nil {
+				return kbdoc.Commit{}, err
+			}
+			meetingChanged = meetingChanged || captureChanged
+		}
 
 		// The hub stopped this record: whatever the recorder sends now is its
 		// last state and stays complete (stoppedUpload).
@@ -123,8 +149,8 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		}
 
 		m.Segments = len(segs)
-		m.Chars = recordChars(segs)
-		m.Name = recordingName(m, s.zoneFor(m))
+		has.settle(m)
+		m.Name = s.name(m)
 		m.Updated = now
 		if exists && m.Revision > cur.Revision {
 			if err := s.minutesOfUpload(ctx, did, cur, m, segs); err != nil {
@@ -147,7 +173,7 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 		if err != nil {
 			return kbdoc.Commit{}, err
 		}
-		transcript := renderTranscriptAt(m, segs, s.zoneFor(m))
+		transcript := renderTranscriptAt(m, has.record, s.zoneFor(m))
 
 		out.Base = m.Base
 		out.Next = m.Next
@@ -197,7 +223,7 @@ func (s *Service) PutRecording(ctx context.Context, req PutRecordingRequest) (*W
 
 	receipt, replayed, err = s.commitWithRetry(ctx, req.IdempotencyKey, build)
 	if err != nil {
-		if errors.Is(err, errUploadStale) {
+		if errors.Is(err, errUploadStale) || errors.Is(err, errUploadExpired) {
 			out.Changed = false
 			out.Replayed = false
 			return out, nil
@@ -286,6 +312,8 @@ func buildUploadMeta(cur *Meta, exists bool, did kbdoc.DomainID, u materialalgo.
 		if !m.Complete {
 			m.RecapComplete = false
 		}
+	} else {
+		m.MatchVersion = MatchVersion
 	}
 	return m
 }

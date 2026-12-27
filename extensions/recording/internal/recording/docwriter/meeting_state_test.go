@@ -3,7 +3,6 @@ package docwriter_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"testing"
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/docwriter"
@@ -109,34 +108,4 @@ func TestMeetingStatePatchesPreserveUnknownFieldsAndRecoverFollowup(t *testing.T
 	if !terminal.Complete || !terminal.Stopped || terminal.EndedAt.IsZero() {
 		t.Fatalf("stopped terminal = %+v", terminal)
 	}
-}
-
-func TestSaveLiveProjectionRequiresCapabilityAndDelegates(t *testing.T) {
-	ctx := context.Background()
-	store, svc := newMemService(t)
-	if err := svc.SaveLiveProjection(ctx, testDomain, []docwriter.Segment{{Text: "hello"}}); !errors.Is(err, docwriter.ErrLiveLogUnavailable) {
-		t.Fatalf("error = %v, want ErrLiveLogUnavailable", err)
-	}
-
-	live := &recordingLiveStore{memKBStore: store}
-	svc2 := newTestService(t, live)
-	segs := []docwriter.Segment{{Start: 0, End: 1, Text: "hello"}}
-	if err := svc2.SaveLiveProjection(ctx, testDomain, segs); err != nil {
-		t.Fatal(err)
-	}
-	if live.id != did(testDomain) || len(live.segs) != 1 || live.segs[0].Text != "hello" {
-		t.Fatalf("delegated id=%q segs=%+v", live.id, live.segs)
-	}
-}
-
-type recordingLiveStore struct {
-	*memKBStore
-	id   kbdoc.DomainID
-	segs []docwriter.Segment
-}
-
-func (s *recordingLiveStore) SaveLiveProjection(_ context.Context, id kbdoc.DomainID, segs []docwriter.Segment) error {
-	s.id = id
-	s.segs = append([]docwriter.Segment(nil), segs...)
-	return nil
 }

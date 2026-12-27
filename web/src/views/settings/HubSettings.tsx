@@ -15,11 +15,15 @@ import {
   latestWarning, recordTitle, recordTone, runningChannelOf, shouldAutoCheckAfterSourceSwitch, shouldAutoCheckOnOpen, startLatestHubUpdate, updateFinished,
   updateGuidance, updateView, updateWorking, type UpdateGuidance,
 } from "../../lib/hub-update-settings";
+import { pausedByUpdate, type PausedFeature } from "../../lib/update-pauses";
 import { machineDeployment } from "../../lib/machine-deploy";
+import { BUILTIN_MANAGER } from "../../lib/manager-choice";
 import { managerOf, multiManager, useRoster } from "../../lib/managers";
 import { navigate } from "../../lib/router";
 import { isResumed } from "../../lib/reconnect";
+import { ownedAssistant } from "../../lib/scoped-assistant-api";
 import { onHubEvent, useStore } from "../../lib/store";
+import { useScopedAssistant } from "../../lib/useScopedAssistant";
 import { Button, copyText, cx, Dialog, IconButton, Loading, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { scrollBehavior } from "../../ui/stream/motion";
@@ -29,6 +33,7 @@ import { SettingsChapter } from "./SettingsToc";
 import { RecoveryEntry } from "./RecoverySettings";
 import { SharingSiteSettings } from "./SharingSiteSettings";
 import { HubUpdatePipeline, observeHubUpdate } from "./HubUpdatePipeline";
+import { HandoffReview, HandoffReviewCard, PausedFeatures, useHandoffReview } from "./HandoffReviewCard";
 import { ClientCompatConfirmDialog, HubUpgradeStatusPanel, hubUpgradeGateReason, isRecoveryBlocked } from "./HubUpgradeStatus";
 import { HubChangelogPreference, WhatsNewButton } from "./HubChangelogSettings";
 import { HUB_CHANGELOG_FEATURE } from "./hub-changelog";
@@ -102,6 +107,12 @@ function HubUpdates() {
     loadingDetails?: boolean;
     notice?: string;
   } | null>(null);
+  // An update replaces the built-in assistant's program too: the features it carries now, and the ones it will not.
+  const { client: marketClient } = useScopedAssistant(ownedAssistant(BUILTIN_MANAGER), "extension-market", "update");
+  const handoffs = useHandoffReview(marketClient, Boolean(status?.can_update));
+  const [reviewing, setReviewing] = useState(false);
+  const [pauses, setPauses] = useState<PausedFeature[]>([]);
+  const [confirmPauses, setConfirmPauses] = useState(false);
   const [backups, setBackups] = useState<HubUpdateBackup[]>([]);
   const [backupError, setBackupError] = useState("");
   const [loadingBackups, setLoadingBackups] = useState(false);
@@ -289,9 +300,19 @@ function HubUpdates() {
     if (needsDetails) void refreshCompatDetails();
   }, [refreshCompatDetails]);
 
-  const update = async (now: boolean, confirmToken?: string) => {
+  const update = async (now: boolean, confirmToken?: string, pausesSeen = false) => {
     const gate = now ? (isHardBlockedUpgrade(status?.upgrade) ? hubUpgradeGateReason(status?.upgrade) : undefined) : hubUpgradeGateReason(status?.upgrade);
     if (gate) return;
+    if (!confirmToken && !pausesSeen && !updateWorking(status ?? { state: "idle" })) {
+      setStarting(true);
+      const paused = await pausedByUpdate(status?.latest?.newer ? status.latest.builtin_extensions : undefined, marketClient);
+      setStarting(false);
+      setPauses(paused);
+      if (paused.length > 0 && !isClientCompatWarning(status?.upgrade)) {
+        setConfirmPauses(true);
+        return;
+      }
+    }
     if (!confirmToken && !updateWorking(status ?? { state: "idle" }) && isClientCompatWarning(status?.upgrade)) {
       openCompatConfirm(now, status);
       return;
@@ -312,12 +333,14 @@ function HubUpdates() {
       }
       if (revision.current === before) apply(next);
       setConfirmNow(false);
+      setConfirmPauses(false);
       setCompatConfirm(null);
     } catch (e) {
       const conflict = extractConflictUpdateStatus(e);
       if (conflict) {
         apply(conflict);
         setConfirmNow(false);
+        setConfirmPauses(false);
         if (isHardBlockedUpgrade(conflict.upgrade)) {
           setCompatConfirm(null);
           toast(t("settings-hubsettings.start_failed", { error: conflict.error || errorText(e) }), "error");
@@ -552,6 +575,9 @@ function HubUpdates() {
         </Group>
       )}
 
+      <HandoffReviewCard items={handoffs.items} onReview={() => setReviewing(true)} />
+      <HandoffReview open={reviewing} items={handoffs.items} client={marketClient} onReload={handoffs.reload} onClose={() => setReviewing(false)} />
+
       <Group title={t("settings-hubsettings.update")} right={<SettingMetaBadge kind="server" />} anchor="hub-update" footer={status.can_update ? t("settings-hubsettings.update_footer") : undefined}>
         {showUpdateVersion && <>
           <UpdateVersionRow latest={status.latest} backups={backups} activeBackup={activeBackup} selectedID={selectedID}
@@ -717,7 +743,30 @@ function HubUpdates() {
         </p>
       </Dialog>
 
+      <Dialog
+        open={confirmPauses && !hardBlocked && !working}
+        onClose={() => setConfirmPauses(false)}
+        title={t("settings-handoffreview.pauses_dialog")}
+        width={440}
+        footer={
+          <>
+            {handoffs.items.length > 0 && (
+              <Button tone="quiet" className="mr-auto whitespace-nowrap pointer-coarse:min-h-11" disabled={starting} onClick={() => { setConfirmPauses(false); setReviewing(true); }}>
+                {t("settings-handoffreview.review")}
+              </Button>
+            )}
+            <Button tone="quiet" className="whitespace-nowrap pointer-coarse:min-h-11" onClick={() => setConfirmPauses(false)}>{t("common.cancel")}</Button>
+            <Button tone="primary" className="whitespace-nowrap pointer-coarse:min-h-11" busy={starting} disabled={starting} onClick={() => void update(false, undefined, true)}>
+              {t("settings-handoffreview.pauses_proceed")}
+            </Button>
+          </>
+        }
+      >
+        <PausedFeatures features={pauses} />
+      </Dialog>
+
       <ClientCompatConfirmDialog
+        pauses={pauses}
         open={Boolean(compatConfirm) && !hardBlocked && !working}
         upgrade={status.upgrade}
         canConfirm={Boolean(status.confirm_client_compat)}

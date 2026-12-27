@@ -27,15 +27,20 @@ func TestArchiveToolsRejectAmbiguousArguments(t *testing.T) {
 		{followupTool, `{"show_titles":false,"show_titles":true}`}, {followupTool, `{"show_titles":null}`},
 		{followupTool, `{"weeks":4,"against":"2026-W04"}`}, {followupTool, `{}{}`},
 		{trendsTool, `[]`}, {trendsTool, `null`}, {trendsTool, strings.Repeat(" ", 1025)},
+		{projectTool, `{"weeks":4,"against":"2026-W07"}`}, {projectTool, `{"show_titles":true}`},
+		{projectTool, `{"show_projects":1}`}, {projectTool, `{"show_projects":null}`},
+		{projectTool, `{"show_projects":false,"show_projects":true}`}, {projectTool, `{"Show_Projects":true}`},
+		{projectTool, `{"end_week":"2026-W01","against":"2026-W01"}`}, {projectTool, `{"weeks":13}`},
+		{followupTool, `{"show_projects":true}`}, {compareTool, `{"show_projects":true}`},
 	}
 	for _, tc := range cases {
 		if _, err := readOptions(tc.tool, json.RawMessage(tc.input)); err == nil {
 			t.Errorf("accepted %q", tc.input)
 		}
 	}
-	for _, tool := range []historyTool{trendsTool, compareTool, followupTool} {
+	for _, tool := range []historyTool{trendsTool, compareTool, followupTool, projectTool} {
 		opts, err := readOptions(tool, nil)
-		if err != nil || opts.showTitles || opts.query.length < 2 {
+		if err != nil || opts.showLabels || opts.query.length < 2 {
 			t.Fatal(tool, opts, err)
 		}
 	}
@@ -49,7 +54,7 @@ func TestWeeklyArchiveToolsConformToTheSDK(t *testing.T) {
 	if err := json.Unmarshal(manifest, &doc); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Contributes.McpTools) != 3 {
+	if len(doc.Contributes.McpTools) != 4 {
 		t.Fatal("unexpected tools")
 	}
 	for _, tool := range doc.Contributes.McpTools {
@@ -109,12 +114,12 @@ func TestReadOnlyArchiveCallsUseNoModelLiveSourcesOrMeetingDetails(t *testing.T)
 		f.host.Answer("hub.context", func(json.RawMessage) (any, error) {
 			return wire.HubInfo{Locale: lang, Capabilities: []string{"tool_views"}}, nil
 		})
-		for _, tool := range []historyTool{trendsTool, compareTool, followupTool} {
+		for _, tool := range []historyTool{trendsTool, compareTool, followupTool, projectTool} {
 			result := callHistory(t, f, tool, `{}`)
 			if len(result.Views) > 0 {
 				t.Fatal("default read included a card")
 			}
-			for _, word := range []string{"Confidential", "Private script", "private-meeting", "Unresolved", "Shared work", "Finished", "{count}", "{metric}"} {
+			for _, word := range []string{"Confidential", "Private script", "private-meeting", "Unresolved", "Shared work", "Finished", "Project 0", "{count}", "{metric}"} {
 				if strings.Contains(result.Text, word) {
 					t.Fatalf("%s: unexpected content %q", tool, word)
 				}
@@ -131,6 +136,9 @@ func TestReadOnlyArchiveCallsUseNoModelLiveSourcesOrMeetingDetails(t *testing.T)
 			t.Fatal("labels left the card")
 		}
 		view := result.Views[0]
+		if !view.NoCache {
+			t.Fatal("private titles must not be cached by the client")
+		}
 		if err := wire.CheckAssistantView(&view); err != nil {
 			t.Fatal(err)
 		}
@@ -170,6 +178,29 @@ func TestArchiveToolDenialsNeverEchoStorageErrors(t *testing.T) {
 	s := newService()
 	if _, err := s.historyCall(t.Context(), "call", json.RawMessage(`{"contribution":"weeklyreview_compare"}`)); rpcCode(err) != "unavailable" {
 		t.Fatal(err)
+	}
+}
+
+func TestArchiveEmptyIndexWithExplicitEndWeekReturnsNoHistory(t *testing.T) {
+	f := testService(t, friday)
+	for _, tc := range []struct {
+		tool historyTool
+		args string
+	}{
+		{compareTool, `{"end_week":"2026-W49","against":"2026-W48"}`},
+		{trendsTool, `{"end_week":"2026-W49","weeks":4}`},
+		{followupTool, `{"end_week":"2026-W49","weeks":4}`},
+		{projectTool, `{"end_week":"2026-W49","against":"2026-W48"}`},
+	} {
+		out := callHistory(t, f, tc.tool, tc.args)
+		if out.Text != textFor("en", "history_empty") {
+			t.Errorf("%s %s: got %q, want %q", tc.tool, tc.args, out.Text, textFor("en", "history_empty"))
+		}
+	}
+	// Invalid week bounds on an empty archive must still fail with invalid_params.
+	raw := json.RawMessage(`{"contribution":"weeklyreview_trends","args":{"end_week":"0001-W01","weeks":2}}`)
+	if _, err := f.historyCall(t.Context(), "call", raw); rpcCode(err) != "invalid_params" {
+		t.Fatalf("expected invalid_params for 0001-W01 on empty archive, got %v", err)
 	}
 }
 

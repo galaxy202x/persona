@@ -16,6 +16,9 @@ import (
 
 // GetMessage fetches one full message. It never marks the message as seen.
 func (s *IMAP) GetMessage(ctx context.Context, accountID string, uid uint32, mailbox string, validity uint32) (*MailMessage, error) {
+	if uid == 0 {
+		return nil, errors.New("invalid uid")
+	}
 	a, err := s.host.Account(accountID)
 	if err != nil {
 		return nil, err
@@ -44,11 +47,13 @@ func (s *IMAP) GetMessage(ctx context.Context, accountID string, uid uint32, mai
 		if err != nil {
 			return FailedAt("fetch", err)
 		}
-		if len(msgs) == 0 {
-			return fmt.Errorf("message %d not found in %s", uid, mailbox)
+		for _, m := range msgs {
+			if m.UID == imap.UID(uid) {
+				out = MessageFrom(a, mailbox, m)
+				return nil
+			}
 		}
-		out = MessageFrom(a, mailbox, msgs[0])
-		return nil
+		return fmt.Errorf("message %d not found in %s", uid, mailbox)
 	})
 	if err != nil {
 		return nil, err
@@ -70,8 +75,13 @@ func (s *IMAP) SeenFlags(ctx context.Context, accountID, mailbox string, uids []
 	if len(uids) == 0 {
 		return out, nil
 	}
+	wanted := make(map[uint32]struct{}, len(uids))
 	var set imap.UIDSet
 	for _, uid := range uids {
+		if uid == 0 {
+			return nil, errors.New("invalid uid")
+		}
+		wanted[uid] = struct{}{}
 		set.AddNum(imap.UID(uid))
 	}
 	err = s.withConn(ctx, a, "seen flags "+mailbox, func(c *imapclient.Client) error {
@@ -84,7 +94,10 @@ func (s *IMAP) SeenFlags(ctx context.Context, accountID, mailbox string, uids []
 			return FailedAt("fetch", err)
 		}
 		for _, m := range msgs {
-			out[uint32(m.UID)] = hasFlag(m.Flags, imap.FlagSeen)
+			u := uint32(m.UID)
+			if _, ok := wanted[u]; ok {
+				out[u] = hasFlag(m.Flags, imap.FlagSeen)
+			}
 		}
 		return nil
 	})
@@ -303,6 +316,9 @@ func readMailHeader(raw []byte) (gomail.Header, error) {
 
 // SetFlags updates seen / flagged for one message.
 func (s *IMAP) SetFlags(ctx context.Context, accountID string, uid uint32, req SetFlagsRequest) error {
+	if uid == 0 {
+		return errors.New("invalid uid")
+	}
 	a, err := s.host.Account(accountID)
 	if err != nil {
 		return err

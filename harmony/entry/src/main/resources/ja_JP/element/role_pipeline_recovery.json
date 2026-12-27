@@ -1,0 +1,108 @@
+{
+  "string": [
+    {
+      "name": "role_pipeline_attention_needs_owner",
+      "value": "対応が必要"
+    },
+    {
+      "name": "role_pipeline_attention_auto",
+      "value": "自動処理中"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent",
+      "value": "{role} が処理中"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent_plain",
+      "value": "ステージの Agent が処理中"
+    },
+    {
+      "name": "role_pipeline_handler_supervisor",
+      "value": "スーパーバイザーが処理中"
+    },
+    {
+      "name": "role_pipeline_handler_external_wait",
+      "value": "外部の完了待ち"
+    },
+    {
+      "name": "role_pipeline_handler_owner",
+      "value": "あなたの対応待ち"
+    },
+    {
+      "name": "role_pipeline_handler_retry",
+      "value": "自動再試行 {count}/{max}"
+    },
+    {
+      "name": "role_pipeline_technical_details",
+      "value": "技術的な詳細"
+    },
+    {
+      "name": "role_pipeline_recovery_title",
+      "value": "復旧操作"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_stage",
+      "value": "現在のステージを再試行"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_start",
+      "value": "開始を再試行"
+    },
+    {
+      "name": "role_pipeline_recovery_nudge_receipt",
+      "value": "進捗を確認する"
+    },
+    {
+      "name": "role_pipeline_recovery_unblock",
+      "value": "ブロックを解除"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_review",
+      "value": "レビューをスキップ"
+    },
+    {
+      "name": "role_pipeline_recovery_handoff_supervisor",
+      "value": "スーパーバイザーに引き継ぐ"
+    },
+    {
+      "name": "role_pipeline_recovery_archive",
+      "value": "パイプラインをアーカイブ"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_title",
+      "value": "レビューをスキップしますか？"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_message",
+      "value": "Persona はレビューを待たずにこのパイプラインを完了として扱います。作業とレポートは残ります。"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_confirm",
+      "value": "レビューをスキップ"
+    },
+    {
+      "name": "role_pipeline_recovery_done",
+      "value": "実行しました"
+    },
+    {
+      "name": "role_pipeline_recovery_err_refresh",
+      "value": "パイプラインの状態が更新されたため、表示を更新しました。もう一度お試しください。"
+    },
+    {
+      "name": "role_pipeline_recovery_err_not_allowed",
+      "value": "現在の状態ではこの操作を行えません。表示を更新しました。"
+    },
+    {
+      "name": "role_pipeline_recovery_err_failed",
+      "value": "操作を完了できませんでした。もう一度お試しください。"
+    },
+    {
+      "name": "role_pipeline_resume_rework",
+      "value": "やり直しを再開"
+    },
+    {
+      "name": "role_pipeline_resume_stage",
+      "value": "現在のステージを再試行"
+    }
+  ]
+}

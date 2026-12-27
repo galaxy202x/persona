@@ -98,9 +98,13 @@ type ModuleHold struct {
 }
 
 // Hold records the module flags confirmed by manager id before its bus connection
-// ended using the hold's clock.
-func (h *ModuleHold) Hold(id string, features []string) {
+// ended using the hold's clock, and says how long they stay: 0 when there are none.
+func (h *ModuleHold) Hold(id string, features []string) time.Duration {
 	h.HoldAt(id, features, h.now())
+	if len(h.byID[id].features) == 0 {
+		return 0
+	}
+	return h.graceWindow()
 }
 
 // HoldAt records the module flags confirmed by manager id at now. If features did

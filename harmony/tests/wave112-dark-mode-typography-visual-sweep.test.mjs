@@ -194,7 +194,7 @@ test('board and tray keep title and note out of the chevron slot and leave scrol
   assert.match(board, /bottom: Tokens.spaceXl \+ this.bottomInsetVp/);
   const tasks = component('CoreTasksView');
   assert.match(tasks, /@Builder taskRow\([^\n]+\s+Row\(\{ space: Tokens.spaceS \}\)/);
-  assert.match(tasks, /\.contentEndOffset\(Tokens.spaceXl\)\s*\.cachedCount\(this.model.listCachedCount\('core_tasks'/);
+  assert.match(tasks, /\.contentEndOffset\(Tokens\.spaceXl \+ 16\)\s*\.scrollBar\(BarState\.Off\)\s*\.cachedCount\(this\.model\.listCachedCount\('core_tasks'/);
 });
 
 test('pinned plan reserves one measured footer outside faded rows, including when Start wraps above Edit/Dismiss', () => {

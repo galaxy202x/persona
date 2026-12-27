@@ -1,7 +1,9 @@
 package codexmodel_test
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
@@ -151,6 +153,146 @@ func TestRapidTomlDottedKeyMultilineSurvival(t *testing.T) {
 		realTable, ok := gotDoc["real_table"].(map[string]any)
 		if !ok || realTable["model"] != "table-model" {
 			rt.Fatalf("real table lost or changed: %#v", gotDoc["real_table"])
+		}
+	})
+}
+
+// TestRapidTomlScalarControlAndUnicodeRoundTrip checks that TomlValue produces
+// valid TOML for arbitrary UTF-8 strings (including control characters, quotes,
+// backslashes, and non-ASCII runes) and that TomlScalar agrees with go-toml/v2.
+func TestRapidTomlScalarControlAndUnicodeRoundTrip(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		n := rapid.IntRange(0, 24).Draw(rt, "len")
+		var sb strings.Builder
+		for i := 0; i < n; i++ {
+			switch rapid.IntRange(0, 3).Draw(rt, "charKind") {
+			case 0: // control byte 0x00..0x1f or 0x7f
+				c := rapid.IntRange(0, 32).Draw(rt, "ctrl")
+				if c == 32 {
+					sb.WriteByte(0x7f)
+				} else {
+					sb.WriteByte(byte(c))
+				}
+			case 1: // tricky ASCII
+				sb.WriteByte(rapid.SampledFrom([]byte{'"', '\\', '\'', '#', '[', ']', 'a', '0', ' '}).Draw(rt, "ascii"))
+			case 2: // BMP non-ASCII
+				sb.WriteRune(rapid.SampledFrom([]rune{'中', 'é', 'λ', '—', '\uFEFF'}).Draw(rt, "bmp"))
+			default: // supplementary plane
+				sb.WriteRune(rapid.SampledFrom([]rune{'😀', '🚀', '𐐷'}).Draw(rt, "supp"))
+			}
+		}
+		s := sb.String()
+		rendered := codexmodel.TomlValue(s)
+
+		var doc map[string]any
+		if err := toml.Unmarshal([]byte("k = "+rendered+"\n"), &doc); err != nil {
+			rt.Fatalf("TomlValue(%q) = %s invalid TOML: %v", s, rendered, err)
+		}
+		if doc["k"] != s {
+			rt.Fatalf("go-toml decoded %q, want %q (rendered=%s)", doc["k"], s, rendered)
+		}
+		got, ok := codexmodel.TomlScalar(rendered)
+		if !ok || got != s {
+			rt.Fatalf("TomlScalar(%s) = (%q, %v), want (%q, true)", rendered, got, ok, s)
+		}
+
+		// Explicit \uXXXX / \UXXXXXXXX escape form must also agree with go-toml/v2.
+		r := rapid.SampledFrom([]rune{0x00, 0x08, 0x0c, 0x35, 0x4e2d, 0x1f600}).Draw(rt, "escRune")
+		var esc string
+		if r <= 0xFFFF {
+			esc = fmt.Sprintf(`"\u%04X"`, r)
+		} else {
+			esc = fmt.Sprintf(`"\U%08X"`, r)
+		}
+		gotEsc, ok := codexmodel.TomlScalar(esc)
+		if !ok || gotEsc != string(r) {
+			rt.Fatalf("TomlScalar(%s) = (%q, %v), want (%q, true)", esc, gotEsc, ok, string(r))
+		}
+	})
+}
+
+// TestRapidTomlSetBOMAndCRLF verifies that leading UTF-8 BOM placement and pure
+// CRLF/LF line endings are preserved across replace, insert, and remove edits.
+func TestRapidTomlSetBOMAndCRLF(t *testing.T) {
+	const bom = "\ufeff"
+	rapid.Check(t, func(rt *rapid.T) {
+		hasBOM := rapid.Bool().Draw(rt, "hasBOM")
+		useCRLF := rapid.Bool().Draw(rt, "useCRLF")
+		trailNL := rapid.Bool().Draw(rt, "trailNL")
+		tableFirst := rapid.Bool().Draw(rt, "tableFirst")
+		op := rapid.IntRange(0, 2).Draw(rt, "op") // 0=set model, 1=set sandbox_mode, 2=remove model
+
+		eol := "\n"
+		if useCRLF {
+			eol = "\r\n"
+		}
+		var lines []string
+		if tableFirst {
+			lines = []string{"[profiles.fast]", `model = "table-model"`}
+		} else {
+			lines = []string{`model = "old"`, `hide_agent_reasoning = false`, "", "[profiles.fast]", `model = "table-model"`}
+		}
+		in := strings.Join(lines, eol)
+		if trailNL {
+			in += eol
+		}
+		if hasBOM {
+			in = bom + in
+		}
+
+		var key string
+		var val any
+		switch op {
+		case 0:
+			key, val = "model", "gpt-5.5"
+		case 1:
+			key, val = "sandbox_mode", "workspace-write"
+		default:
+			key, val = "model", nil
+		}
+
+		got := codexmodel.TomlSet(in, key, val)
+		if hasBOM != strings.HasPrefix(got, bom) {
+			rt.Fatalf("BOM prefix mismatch: hasBOM=%v got=%q", hasBOM, got)
+		}
+		body := strings.TrimPrefix(got, bom)
+		if strings.Contains(body, bom) {
+			rt.Fatalf("BOM appeared inside document body: %q", got)
+		}
+		if useCRLF {
+			// Every \n must be preceded by \r, and every \r must be followed by \n.
+			for i := 0; i < len(body); i++ {
+				if body[i] == '\n' && (i == 0 || body[i-1] != '\r') {
+					rt.Fatalf("lone LF in CRLF output: %q", got)
+				}
+				if body[i] == '\r' && (i+1 >= len(body) || body[i+1] != '\n') {
+					rt.Fatalf("lone CR in CRLF output: %q", got)
+				}
+			}
+		}
+
+		var doc map[string]any
+		if err := toml.Unmarshal([]byte(body), &doc); err != nil {
+			rt.Fatalf("invalid TOML after edit: %v\n%q", err, got)
+		}
+		profiles := doc["profiles"].(map[string]any)
+		fast := profiles["fast"].(map[string]any)
+		if fast["model"] != "table-model" {
+			rt.Fatalf("table key corrupted: %#v (got=%q)", fast, got)
+		}
+		switch op {
+		case 0:
+			if doc["model"] != "gpt-5.5" {
+				rt.Fatalf("model = %v, want gpt-5.5", doc["model"])
+			}
+		case 1:
+			if doc["sandbox_mode"] != "workspace-write" {
+				rt.Fatalf("sandbox_mode = %v, want workspace-write", doc["sandbox_mode"])
+			}
+		case 2:
+			if _, ok := doc["model"]; ok {
+				rt.Fatalf("removed model still present: %q", got)
+			}
 		}
 	})
 }

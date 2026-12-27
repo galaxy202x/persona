@@ -190,11 +190,8 @@ func Pair(prev Turns, roster Roster, next RawTurns) Numbered {
 		}
 	}
 	slices.SortFunc(candidates, func(a, b pairCandidate) int {
-		if math.Abs(a.overlap.seconds-b.overlap.seconds) > floatEps {
-			if a.overlap.seconds > b.overlap.seconds {
-				return -1
-			}
-			return 1
+		if c := cmp.Compare(quantizeOverlap(b.overlap.seconds), quantizeOverlap(a.overlap.seconds)); c != 0 {
+			return c
 		}
 		if c := compareSpeakerID(a.oldID, b.oldID); c != 0 {
 			return c
@@ -859,4 +856,15 @@ func isMinorInRoster(people []Person, id SpeakerID) bool {
 
 func compareSpeakerID(a, b SpeakerID) int {
 	return cmp.Compare(a.num("recordingspeakers.compareSpeakerID"), b.num("recordingspeakers.compareSpeakerID"))
+}
+
+// quantizeOverlap snaps finite non-negative overlaps below 2^22 seconds (~48.5 days) to floatEps ticks so
+// IEEE 754 decimal representation noise (e.g. 0.3-0.1 vs 0.2) compares equal while keeping slices.SortFunc
+// strictly weak-ordered. At or above 2^22 seconds, 1 ULP is already comparable to floatEps.
+func quantizeOverlap(sec float64) float64 {
+	const exactQuantizeLimit = 1 << 22
+	if sec < exactQuantizeLimit {
+		return math.Round(sec/floatEps) * floatEps
+	}
+	return sec
 }

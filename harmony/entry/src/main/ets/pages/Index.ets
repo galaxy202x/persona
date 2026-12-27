@@ -14,10 +14,9 @@ import { AgentStartPicker } from '../components/AgentStartPicker';
 import { LaunchChoice, RecentAgentSetup } from '../models/AgentLaunchChoices';
 import { WorktreeSheet } from '../components/WorktreeSheet';
 import { phonePlaceAtRoot } from '../models/PhoneNavigation';
-import { drawerPanTravel } from '../core/AssistantStripSwipe';
 import { KeyboardDockFilter, projectSwipeCommit } from '../core/GestureKeyboardPhysics';
 import { PhoneMoreOverlay } from '../components/PhoneMoreOverlay';
-import { computeMoreOverlayTranslateX } from '../core/AssistantStripSwipe';
+import { computeMoreOverlayTranslateX, drawerPanTravel } from '../core/AssistantStripSwipe';
 import { PhoneConversationSearch } from '../components/PhoneConversationSearch';
 import { PhoneAllChats } from '../components/PhoneAllChats';
 import { SessionSpaceTabs } from '../components/SessionSpaceTabs';
@@ -49,8 +48,7 @@ import { PhoneAlarmsSettings } from '../components/PhoneAlarmsSettings';
 import { XiaoYiSettingsPage } from '../components/XiaoYiSettingsPage';
 import { PhoneSettingsDevicePages } from '../components/PhoneSettingsDevicePages';
 import { PhoneDefaultPermissionSection } from '../components/PhoneDefaultPermissionSection';
-import { AllChatActions, ChatDirection, ConversationGroupActions } from '../models/AllChatActions';
-import type { GroupActionSnapshot } from '../models/AllChatActions';
+import { AllChatActions, ChatDirection, ConversationGroupActions, type GroupActionSnapshot } from '../models/AllChatActions';
 import { PhoneInboxSources } from '../components/PhoneInboxSources';
 import { WorktreeChange } from '../models/WorktreeActions';
 import { ProjectCatalog, ProjectWorktree } from '../models/ProjectCatalog';
@@ -99,7 +97,6 @@ import { sessionModeAvailable } from '../models/SessionModes';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { UIContext, KeyboardAvoidMode, SymbolGlyphModifier, LengthMetrics, uiMaterial, window, ThemeControl } from '@kit.ArkUI';
 import { ClientModel, client } from '../models/ClientModel';
-import { pickerAvailable } from '../core/AssistantModelSwitchLogic';
 import { ResourceRow, HubProfile, Wire } from '../models/Wire';
 import { BoundRow, reconcileBoundRows } from '../models/RowBinding';
 import { Pairing, PairingTarget } from '../platform/Pairing';
@@ -139,8 +136,7 @@ import type { CrossPaneDropPayload } from '../core/DragDropPayload';
 import { canPublishMainSelection, OverflowToastTracker } from '../core/DetachedWindowSync';
 import { ShellOverlayHost } from '../components/ShellOverlayHost';
 import { ShellHoverDeck } from '../components/ShellHoverDeck';
-import { compactHeaderUsesCanvas, computePhoneBottomBarRoomVp, hasAnyShellOverlayOpen, hasCompetingShellModalOverlay, isCompactPairingSheet, isPhoneHeaderVisible, isPhoneLargeTitle, isPhonePeerMode, isRailMode, resolveCompactPeerIndex, resolvePeerIndex, resolveSheetTitleKey, shouldShowNarrowSidebarFullscreen, topScrimUsesCanvas, usesCustomSheetHeader } from '../core/ShellRouteState';
-import type { ShellOverlayFlags } from '../core/ShellRouteState';
+import { compactHeaderUsesCanvas, computePhoneBottomBarRoomVp, hasAnyShellOverlayOpen, hasCompetingShellModalOverlay, isCompactPairingSheet, isPhoneHeaderVisible, isPhoneLargeTitle, isPhonePeerMode, isRailMode, resolveCompactPeerIndex, resolvePeerIndex, resolveSheetTitleKey, shouldShowNarrowSidebarFullscreen, topScrimUsesCanvas, usesCustomSheetHeader, type ShellOverlayFlags } from '../core/ShellRouteState';
 import { filterSidebarConversationRows } from '../core/SidebarNavigation';
 import { isSidebarDerivedNavEnabled, parseSidebarDerivedNavEnabled, setSidebarDerivedNavEnabled, SIDEBAR_DERIVED_NAV_STORAGE_KEY, subscribeSidebarDerivedNav } from '../core/LabsSettings';
 import { QuickCommandEntry } from '../core/QuickCommandPalette';
@@ -166,11 +162,11 @@ import { SessionReviewMenuState } from '../models/SessionReviewMenuState';
 import { ChatActionEntry, TitleSessionActionsMenu } from '../components/SessionReviewMenu';
 import { ConversationHeaderShortcuts, guardConversationLayoutActions, overflowConversationActions, pinnedConversationActions } from '../components/ConversationHeaderShortcuts';
 import { isHubStateKey } from '../core/StorageOwnership';
-import { ASSISTANT_NEW_SEGMENT_FEATURE, canStartNewSegment } from '../core/AssistantModelSwitchLogic';
-import type { AgentStartBlocker, NewAgentLauncherMeta } from '../core/NewAgentStart';
-import { newAgentPermissionDetailKey, resolveNewAgentPermissionModes, supportsFirstMessageAttachments } from '../core/NewAgentStart';
-import { NewAgentAttachments } from '../models/NewAgentAttachments';
-import type { StagedAgentFile, StagedAgentPhoto } from '../models/NewAgentAttachments';
+import { ASSISTANT_NEW_SEGMENT_FEATURE, canStartNewSegment, pickerAvailable } from '../core/AssistantModelSwitchLogic';
+import { type AgentStartBlocker, type NewAgentLauncherMeta, newAgentPermissionDetailKey, resolveNewAgentPermissionModes, supportsFirstMessageAttachments } from '../core/NewAgentStart';
+import { revealFocusedAgentDraft, type AgentDraftFocusRect } from '../core/AgentDraftFocus';
+import { agentActionBottom, agentMachineCardHeight, agentMachineSymbolScale, compactSessionTitlePadding } from '../core/AgentLaunchLayout';
+import { NewAgentAttachments, type StagedAgentFile, type StagedAgentPhoto } from '../models/NewAgentAttachments';
 import { DemoModeStrip, LookSheetScope, Wave40SheetHost, buildWave40ChatActions } from '../components/RemovalActions';
 import { supportsHomeTerminal, supportsTerminalsDirectory } from '../core/HomeTerminal';
 import { isDeletedConversation } from '../core/RemovalRules';
@@ -183,8 +179,6 @@ import {
   classifyIndexPairFailure,
   dispatchPendingContinuation,
   dispatchXiaoYiRoute,
-  executeIndexBlockerAction,
-  handleIndexAgentConnectivityChanged,
   indexPermissionChoiceTitle,
   resolveIndexShortcutKeyName,
   resolveStarredRowForOpen,
@@ -852,25 +846,11 @@ struct Index {
     return this.phonePeer() || this.projectPlace() && (!this.phoneTop || this.phoneTop === 'project' || this.phoneTop === 'project_tree') || this.mergedPhone() && this.phoneAtRoot && (this.model.section === 0 || this.model.section === 1 && !this.phoneTop);
   }
   private compactSessionTitlePadding(): Padding {
-    const action = this.phone.sessionActionSize();
-    const gap = this.phone.compactChromeGap();
-    const shortcutSize = Math.max(action, Tokens.touch);
-    const shortcutGap = Math.max(gap, Tokens.spaceS);
-    const leftReserve = action + gap;
-    const pinnedCount = this.pinnedChatActions(this.phoneTop, this.phoneParam).length;
-    const hasScreenAction = !!this.selectedComputer() &&
-      (this.detailModel.selected.kind === 'session' || this.detailModel.selected.kind === 'conversation');
-    const pinnedReserve = pinnedCount * (shortcutSize + shortcutGap);
-    const screenReserve = hasScreenAction ? action + gap : 0;
-    const moreReserve = action + gap;
-    const swarmReserve = this.compactSwarmStatus ? 56 + gap : 0;
-    const rightReserve = pinnedReserve + screenReserve + moreReserve + swarmReserve;
-    const innerWidth = Math.max(0, this.phone.phoneWidth - this.phone.compactBarHorizontalPadding() * 2);
-    const symmetric = Math.max(leftReserve, rightReserve);
-    if (innerWidth > 0 && innerWidth - symmetric * 2 >= 132) {
-      return { left: symmetric, right: symmetric };
-    }
-    return { left: leftReserve, right: rightReserve };
+    return compactSessionTitlePadding({
+      action: this.phone.sessionActionSize(), gap: this.phone.compactChromeGap(), minTouch: Tokens.touch, minSpace: Tokens.spaceS,
+      width: this.phone.phoneWidth, horizontalPadding: this.phone.compactBarHorizontalPadding(),
+      pinnedCount: this.pinnedChatActions(this.phoneTop, this.phoneParam).length,
+      hasScreenAction: !!this.selectedComputer() && (this.detailModel.selected.kind === 'session' || this.detailModel.selected.kind === 'conversation'), swarm: this.compactSwarmStatus });
   }
   private compactTitleSidePadding(): number {
     const base = Math.max(PhoneStyle.bar, this.phone.peerActionSize()) + this.phone.compactChromeGap();
@@ -2996,17 +2976,9 @@ struct Index {
     }.padding(Tokens.page).width('100%')
   }
   private agentActionBottom(): number {
-    const env = this.environment;
-    if (!this.fullHeightPhone()) return 12;
-    if (env.keyboardHeightPx > 0) return 16;
-    try {
-      const bottom = env.safeBottomPx > 0 ? this.getUIContext().px2vp(env.windowHeightPx - env.safeBottomPx) : 0;
-      return Math.max(34, bottom) + Tokens.gap;
-    } catch (_) { return 34 + Tokens.gap; }
+    return agentActionBottom(this.environment.keyboardHeightPx, this.environment.safeBottomPx, this.environment.windowHeightPx, this.fullHeightPhone(), (pixels: number): number => this.getUIContext().px2vp(pixels), Tokens.gap);
   }
-  private agentSize(regular: number, largest: number): number {
-    return PhoneStyle.formSize(regular,largest,this.environment.fontScale);
-  }
+  private agentSize(regular: number, largest: number): number { return PhoneStyle.formSize(regular,largest,this.environment.fontScale); }
   @Builder agentSectionTitle(key: string, followsGroup: boolean) {
     Row() {
       Text(tr(key)).fontSize(Tokens.typeSize('bodyUi', false)).minFontScale(Tokens.typeMinScale('bodyUi')).maxFontScale(Tokens.interfaceScaleFor(Tokens.typeSize('bodyUi', false))).fontWeight(600).fontColor(Colors.secondary)
@@ -3054,12 +3026,7 @@ struct Index {
   @Builder launchDivider() { Divider().strokeWidth(0.5).color(Colors.divider).margin({left:48}) }
   private promptOptional(): boolean {
     const choice = this.launch.chosenLauncher();
-    // prompt_optional is an omitempty bool: an absent key is false. An explicit
-    // value is authoritative; when absent we must not inherit the Codex family
-    // descriptor's direct-start default (codex-app omits the flag and the node
-    // rejects a blank start with codex_needs_prompt).
     if (Wire.has(choice, 'prompt_optional')) return Wire.bool(choice, 'prompt_optional');
-    // Only non-Codex launchers may start with an empty draft; Codex needs a first message.
     const agent = Wire.text(choice,'agent') || Wire.text(choice,'agent_type') || Wire.text(choice,'name');
     return !!agent && agent !== 'codex';
   }
@@ -3102,51 +3069,20 @@ struct Index {
     }
   }
   private revealFocusedAgentDraft(): void {
-    const field = this.focusedAgentField, revision = this.agentFormRevision;
-    if (!field || !this.showSheet || this.sheetKind !== 'newagent' || this.agentPanel) return;
-    const request = ++this.agentFocusLayoutRequest;
-    setTimeout(() => {
-      if (this.agentFocusLayoutRequest !== request || this.focusedAgentField !== field || this.agentFormRevision !== revision || !this.showSheet ||
-        this.sheetKind !== 'newagent' || this.agentPanel) return;
-      try {
-        const context = this.getUIContext(), components = context.getComponentUtils();
-        const editor = components.getRectangleById(field), form = components.getRectangleById('agent.fields');
-        const content = components.getRectangleById('agent.fields.content');
-        const action = components.getRectangleById('agent.create');
-        if (editor.size.height <= 0 || form.size.height <= 0 || content.size.height <= 0 || action.size.height <= 0) return;
-        const available = context.px2vp(action.windowOffset.y - form.windowOffset.y) - 8;
-        if (available <= 8) return;
-        // The field and its content move together. Their distance remains valid when the
-        // keyboard, focus and area callbacks see the same rendered frame more than once.
-        const fieldTop = context.px2vp(editor.windowOffset.y - content.windowOffset.y);
-        const atTop = fieldTop - 8;
-        const atBottom = fieldTop + context.px2vp(editor.size.height) - available;
-        const current = this.agentFormScroll.currentOffset().yOffset;
-        const origin = this.agentFocusScrollOrigin >= 0 ? this.agentFocusScrollOrigin : current;
-        // A multiline editor taller than this viewport can keep its own caret in view.
-        const firstOffset = Math.min(atTop, atBottom), lastOffset = Math.max(atTop, atBottom);
-        const reveal = Math.min(Math.max(origin, firstOffset), lastOffset);
-        const maxOffset = Math.max(0, context.px2vp(content.size.height - form.size.height));
-        const target = Math.max(0, Math.min(reveal, maxOffset));
-        if (Math.abs(target - current) > context.px2vp(1)) {
-          this.agentFormScroll.scrollTo({xOffset:0,yOffset:target});
-        }
-      } catch (_) { /* The sheet can disappear before the input method completes its layout. */ }
-    }, 0);
+    revealFocusedAgentDraft({
+      readState: () => ({ field: this.focusedAgentField, revision: this.agentFormRevision, layoutRequest: this.agentFocusLayoutRequest, visible: this.showSheet && this.sheetKind === 'newagent', panel: this.agentPanel, origin: this.agentFocusScrollOrigin }),
+      nextLayoutRequest: (): number => ++this.agentFocusLayoutRequest,
+      measure: (id: string): AgentDraftFocusRect => { const r = this.getUIContext().getComponentUtils().getRectangleById(id); return { top: r.windowOffset.y, height: r.size.height }; },
+      px2vp: (pixels: number): number => this.getUIContext().px2vp(pixels), currentScroll: (): number => this.agentFormScroll.currentOffset().yOffset,
+      scrollTo: (offset: number): void => this.agentFormScroll.scrollTo({ xOffset: 0, yOffset: offset }) });
   }
   private agentDraftAreaChanged(before:Area,after:Area):void {
     if (before.width!==after.width || before.height!==after.height) this.revealFocusedAgentDraft();
   }
   @Monitor('environment.fontScale','environment.keyboardHeightPx') agentDraftEnvironmentChanged():void { this.revealFocusedAgentDraft(); }
 
-  private machineSymbolScale(row: ResourceRow): number {
-    if (Wire.text(row.data(),'icon') !== 'laptop') return 1;
-    // The laptop uses Swift's title2 symbol (22 to 28 pt). Keep the allocated card slot fixed.
-    return this.agentSize(0.97,0.97*28/22)/this.agentSize(1,1.35);
-  }
-  private machineCardHeight(row: ResourceRow): number {
-    return Wire.text(row.data(),'icon') === 'desktop' ? this.agentSize(99,120.67) : this.agentSize(96.67,117.67);
-  }
+  private machineSymbolScale(row: ResourceRow): number { return agentMachineSymbolScale(Wire.text(row.data(), 'icon'), (regular: number, large: number): number => this.agentSize(regular, large)); }
+  private machineCardHeight(row: ResourceRow): number { return agentMachineCardHeight(Wire.text(row.data(), 'icon'), (regular: number, large: number): number => this.agentSize(regular, large)); }
   @Builder machineChoice(row:ResourceRow) {
     Button({type:ButtonType.Normal}) {
       Column({space:8}) {
@@ -3174,50 +3110,14 @@ struct Index {
       .accessibilityGroup(true).accessibilityText((row.title || row.id)+' · '+this.launch.machineChoiceDetail(row))
       .accessibilitySelected(this.launch.sameMachine(row,this.launch.chosenAgentMachine())).onClick(() => this.launch.pickAgentMachine(row)).id('agent.machine')
   }
-  private agentStartButtonHeight():number {
-    return PhoneStyle.formSize(60,69.3,this.environment.fontScale);
-  }
+  private agentStartButtonHeight():number { return PhoneStyle.formSize(60,69.3,this.environment.fontScale); }
   private runBlockerAction(blocker: AgentStartBlocker): void {
-    executeIndexBlockerAction({
-      agentModel: this.agentModel,
-      agentMachines: (): ResourceRow[] => this.launch.agentMachines(),
-      chosenAgentMachine: (): ResourceRow | undefined => this.launch.chosenAgentMachine(),
-      agentMachineOnline: (row: ResourceRow): boolean => this.launch.agentMachineOnline(row),
-      agentFingerprint: (): string => this.launch.agentFingerprint(),
-      agentWaitingForReconnect: this.launch.agentWaitingForReconnect,
-      setAgentWaitingForReconnect: (v: boolean): void => { this.launch.agentWaitingForReconnect = v; },
-      agentReconnectRetry: this.launch.agentReconnectRetry,
-      pickAgentMachine: (row: ResourceRow): Promise<void> => this.launch.pickAgentMachine(row),
-      openAgentPicker: (kind: string): void => this.launch.openAgentPicker(kind),
-      focusPrompt: (): void => {
-        try { this.getUIContext().getFocusController().requestFocus('agent.task'); } catch (_) {}
-        this.focusAgentDraft('agent.task');
-      }
-    }, blocker);
+    this.launch.recoverBlocker(blocker, (): void => {
+      try { this.getUIContext().getFocusController().requestFocus('agent.task'); } catch (_) {} this.focusAgentDraft('agent.task'); });
   }
   @Monitor('model.connected', 'launch.agentModel.connected', 'model.machines', 'launch.agentModel.machines')
   newAgentConnectivityChanged(): void {
-    if (!this.showSheet || this.sheetKind !== 'newagent') return;
-    handleIndexAgentConnectivityChanged({
-      agentModel: this.agentModel,
-      chosenAgentMachine: (): ResourceRow | undefined => this.launch.chosenAgentMachine(),
-      agentMachineOnline: (row: ResourceRow): boolean => this.launch.agentMachineOnline(row),
-      switchingAgentMachine: this.launch.switchingAgentMachine,
-      creatingAgent: this.creatingAgent,
-      launchListReady: this.launch.launchListReady,
-      loadingLaunchers: this.launch.loadingLaunchers,
-      directory: this.directory,
-      pickedAgentTree: this.launch.pickedAgentTree,
-      agentPanelOpen: !!this.agentPanel,
-      recentDirs: this.launch.recentAgentDirectories.map((r: LaunchChoice) => r.id),
-      agentWaitingForReconnect: this.launch.agentWaitingForReconnect,
-      agentReconnectRetry: this.launch.agentReconnectRetry,
-      agentFingerprint: (): string => this.launch.agentFingerprint(),
-      loadAgentLaunchers: (): void => { void this.launch.loadAgentLaunchers(); },
-      setDefaultDirectory: (dir: string): void => { this.directory = dir; this.launch.saveAgentDraft(); },
-      loadInitialAgentDirectory: (): void => { void this.launch.loadInitialAgentDirectory(); },
-      onAutoStartReady: (): void => { this.launch.agentWaitingForReconnect = false; this.launch.startFailure = ''; this.launch.startFailureUncertain = false; this.launch.startFailureDesktopSetup = false; this.launch.startFailureDefinitive = false; void this.launch.autoStartAfterReconnect(); }
-    });
+    if (this.showSheet && this.sheetKind === 'newagent') this.launch.connectivityChanged();
   }
   private agentScrollClearance():number {
     const error = this.launch.startFailure ? this.launch.agentErrorHeight + Tokens.gap : 0;
@@ -3746,7 +3646,7 @@ struct Index {
       } else if (name === 'settings' && ['phone_agent_options','phone_language_options'].includes(this.settingsKind(param))) {
         PhoneSettingsOptions({model:this.model,page:this.settingsKind(param),label:(k:string):string => this.routes.settingsLabel(k),onOpen:(k:string) => this.openSettings(k)})
       } else if (name === 'settings' && ['phone_agent_folders', 'phone_claude_config', 'phone_codex_config', 'phone_agy_config', 'phone_agent_followup', 'phone_agent_templates'].includes(this.settingsKind(param))) {
-        PhoneAgentSettingsPage({model:this.settingsModel(param), page:this.settingsKind(param), onTemplateApplied:() => this.handleNativeTemplateApplied()})
+        PhoneAgentSettingsPage({model:this.settingsModel(param), page:this.settingsKind(param), onTemplateApplied:() => this.handleNativeTemplateApplied(), onOpenPage:(nextPage:string) => { if (this.activeChild === this.childKey(name, param)) this.openSettings(nextPage, NavigationContext.from(name, param as string).scoped); }})
       } else if (name === 'settings' && this.routes.isAdminPage(this.settingsKind(param))) {
         if (!NavigationContext.from(name, param as string).scoped || this.targetReady(name, param)) AdminWorkspacePage({ model: this.settingsModel(param), page: this.settingsKind(param) === 'phone_new_assistant' ? 'managers' : this.settingsKind(param), createManagerOnly:this.settingsKind(param) === 'phone_new_assistant', installingManager:NavigationContext.installingManagerFor(param as string,this.model.scope()), row: NavigationContext.from(name, param as string).scoped ? NavigationContext.from(name, param as string).row : undefined, active: this.activeChild === this.childKey(name, param), refreshRevision: this.adminRefreshRevision,
           onOpenResource: (row: ResourceRow) => this.openFrom(name, param, row), onOpenMachine: (row: ResourceRow) => { if (this.activeChild === this.childKey(name, param)) this.openSettingsDetail('machines', row); }, onOpenPage: (nextPage: string) => { if (this.activeChild === this.childKey(name, param)) this.openSettings(nextPage, NavigationContext.from(name, param as string).scoped); }, onMemorySource: (href: string) => this.routes.openMemoryDreamSource(name, param, href) })
@@ -3826,7 +3726,7 @@ struct Index {
         session: this.inChatScreenSession,
         active: this.inChatScreenOpen && (this.shownName === 'session' || this.shownName === 'conversation'),
         isModal,
-        canPopOut: this.workstation.canPopOutWindowNow(),
+        canPopOut: this.workstation.canPopOutWindowNow() && this.detailModel.screenShareAllowedFor(this.inChatScreenRow),
         onPopOut: (): void => {
           const target = this.inChatScreenRow;
           this.closeInChatScreen();

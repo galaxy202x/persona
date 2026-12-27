@@ -130,5 +130,9 @@ describe("the live strip", () => {
     expect(liveClock(0)).toBe("00:00");
     expect(liveClock(192_400)).toBe("03:12");
     expect(liveClock(3_792_000)).toBe("1:03:12");
+    expect(liveClock(Number.NaN)).toBe("00:00");
+    expect(liveClock(Number.POSITIVE_INFINITY)).toBe("00:00");
+    expect(liveClock(Number.NEGATIVE_INFINITY)).toBe("00:00");
+    expect(liveClock(-5_000)).toBe("00:00");
   });
 });

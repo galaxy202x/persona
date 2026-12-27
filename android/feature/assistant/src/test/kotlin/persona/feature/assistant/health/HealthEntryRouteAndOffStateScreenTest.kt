@@ -2,7 +2,9 @@ package persona.feature.assistant.health
 
 import androidx.activity.ComponentActivity
 import androidx.compose.material3.Text
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasSetTextAction
@@ -307,10 +309,11 @@ class HealthEntryRouteAndOffStateScreenTest {
         val triggered = mutableListOf<AssistantSidebarAction>()
         rule.setContent {
             val scope = rememberCoroutineScope()
+            val assistantSnapshot by hub.assistant.collectAsState()
             PersonaTheme(reduceMotion = true) {
                 CompositionLocalProvider(LocalHubFeatures provides setOf("modules")) {
                     AssistantSidebarContent(
-                        snapshot = hub.assistant.value,
+                        snapshot = assistantSnapshot,
                         repository = hub,
                         active = null,
                         operationScope = scope,

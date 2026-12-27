@@ -20,6 +20,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 	"github.com/nwverse/persona/server/internal/testhome"
@@ -255,8 +256,8 @@ func TestCodexFirstMessageFindsHealthyHomePastABlockedOne(t *testing.T) {
 				go func() {
 					defer close(done)
 					if waiting {
-						w := codexWait{pane: "pane", cwd: n.home, began: began}
-						for _, thread := range n.newCodexThreads(&w, codexHeld{}) {
+						w := panes.NewWait("", "pane", n.home, began, false, "")
+						for _, thread := range n.newCodexThreads(w, codexHeld{}) {
 							if thread.first == prompt {
 								result <- thread.id
 								return

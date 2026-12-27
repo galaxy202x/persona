@@ -271,7 +271,7 @@ export function followUpDeliveryMode(
   if (numberField(data, 'pending_interactions') > 0 || hasObjectField(data, 'pending_switch') || boolField(data, 'bypass_pending')) {
     return 'queue';
   }
-  if (opts.interject && canSteerFollowUp(data, opts)) return 'immediate';
+  if (opts.interjectAvailable !== false && opts.interject && canSteerFollowUp(data, opts)) return 'immediate';
   if (!opts.assistant) {
     if (agentQueuesFollowUp(data)) return 'queue';
     return textField(data, 'agent').toLowerCase() === 'codex' ? 'immediate' : 'send';
@@ -297,7 +297,7 @@ export function followUpSendPlan(
   const steerable = canSteerFollowUp(sessionData, opts);
   const interjectAvailable = opts.interjectAvailable !== false;
 
-  if (!steerable) {
+  if (!steerable || !interjectAvailable) {
     return { queueing: mode === 'queue' && !opts.sendNow };
   }
   if (opts.override === 'immediate') {
@@ -306,13 +306,10 @@ export function followUpSendPlan(
   if (opts.override === 'queue') {
     return { queueing: true, steer: false };
   }
-  if (!interjectAvailable) {
-    return { queueing: mode === 'queue' && !opts.sendNow };
-  }
   if (opts.interject && mode === 'immediate') {
     return { queueing: false, steer: true };
   }
-  if (!opts.interject && mode === 'queue') {
+  if (!opts.interject && mode === 'queue' && !opts.sendNow) {
     return { queueing: true, steer: false };
   }
   return { queueing: mode === 'queue' && !opts.sendNow };

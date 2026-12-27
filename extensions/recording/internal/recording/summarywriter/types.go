@@ -5,6 +5,7 @@ import (
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo"
 	matwire "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/materialalgo/wire"
+	minutesalgo "github.com/nwverse/persona-extensions/extensions/recording/internal/recording/minutesalgo"
 )
 
 // Meta is the exact meta.json contract (the same frozen mirror docwriter uses).
@@ -96,20 +97,29 @@ type minuteOverview struct {
 
 // minuteDebateAlso is an additional supporter citation.
 type minuteDebateAlso struct {
-	At            float64 `json:"at"`
-	Speaker       string  `json:"speaker,omitempty"`
-	SpeakerUnsure bool    `json:"speaker_unsure,omitempty"`
-	Who           string  `json:"who,omitempty"`
+	At            float64                           `json:"at"`
+	Span          *minutesalgo.Span                 `json:"span,omitempty"`
+	Est           bool                              `json:"est,omitempty"`
+	Over          map[minutesalgo.SpeakerID]float64 `json:"over,omitempty"`
+	SaidBy        string                            `json:"said_by,omitempty"`
+	Speaker       string                            `json:"speaker,omitempty"`
+	SpeakerUnsure bool                              `json:"speaker_unsure,omitempty"`
+	Who           string                            `json:"who,omitempty"`
 }
 
-// minuteDebatePosition is one side.
+// minuteDebatePosition is one side. Span, Est, Over and SaidBy are what its
+// speaker is worked out from again when the speakers change.
 type minuteDebatePosition struct {
-	Stance        string             `json:"stance"`
-	At            float64            `json:"at"`
-	Speaker       string             `json:"speaker,omitempty"`
-	SpeakerUnsure bool               `json:"speaker_unsure,omitempty"`
-	Also          []minuteDebateAlso `json:"also,omitempty"`
-	Who           string             `json:"who,omitempty"`
+	Stance        string                            `json:"stance"`
+	At            float64                           `json:"at"`
+	Span          *minutesalgo.Span                 `json:"span,omitempty"`
+	Est           bool                              `json:"est,omitempty"`
+	Over          map[minutesalgo.SpeakerID]float64 `json:"over,omitempty"`
+	SaidBy        string                            `json:"said_by,omitempty"`
+	Speaker       string                            `json:"speaker,omitempty"`
+	SpeakerUnsure bool                              `json:"speaker_unsure,omitempty"`
+	Also          []minuteDebateAlso                `json:"also,omitempty"`
+	Who           string                            `json:"who,omitempty"`
 }
 
 // minuteDebateOutcome is a settled outcome.

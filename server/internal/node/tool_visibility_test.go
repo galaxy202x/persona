@@ -181,6 +181,36 @@ func TestToolVisibilityRuntimeDiscoveryAndHooks(t *testing.T) {
 	}
 }
 
+// Conversations start and exit while tool queries look up which routine runs them.
+func TestMCPQueryAttestationReadsTheProcessIndexLocked(t *testing.T) {
+	n, _ := testNode(t)
+	p := &assistantProc{id: "live"}
+	p.model.Source = modelhttp.Source{Role: "routine", Routine: "rt_live"}
+	attested := func(id wireids.SessionID) string {
+		return n.normalizeMCPQuery(assistantwire.MCPToolsQuery{SessionID: id}).ModelSourceRoutine
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for range 500 {
+			n.mu.Lock()
+			n.processes.Register("live", "proc-key", p)
+			n.mu.Unlock()
+			n.mu.Lock()
+			n.processes.Forget("live", "proc-key", p)
+			n.mu.Unlock()
+		}
+	})
+	for range 500 {
+		attested("live")
+		attested("proc-key")
+	}
+	wg.Wait()
+	n.processes.Register("live", "proc-key", p)
+	if live, starting := attested("live"), attested("proc-key"); live != "rt_live" || starting != "rt_live" {
+		t.Fatalf("attested %q by session and %q by provisional key, want rt_live", live, starting)
+	}
+}
+
 func TestToolVisibilityInvalidationRejectsInFlightDiscovery(t *testing.T) {
 	n, hub := runtimeNode(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)

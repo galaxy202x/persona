@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "captures",
   "name": "Quick capture",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "icon": "assets/icon.png",
   "description": "Save a note or link immediately, without starting a conversation.",
   "publisher": "nwverse",
@@ -24,7 +24,7 @@
     "on_startup"
   ],
   "permissions": {
-    "hub": ["models", "notify"],
+    "hub": ["models", "notify", "kb.write"],
     "routine_facts": true,
     "storage": {
       "records": ["captures", "operations", "active", "pending", "filed"]

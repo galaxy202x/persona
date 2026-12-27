@@ -170,8 +170,8 @@ func TestCandidatePreflightLegacyFallbackDoesNotLeakBuildUnits(t *testing.T) {
 	}
 	policy := hubPolicy(t, `{"format":1}`)
 	snapshot := policy.NewSnapshot(10, 1)
-	snapshot.AddClient("ios-app", "", 900, 2, 1, true, false)
-	snapshot.AddClient("android", "beta", 200001, 2, 1, false, true)
+	snapshot.AddClient(upgrade.NewClientIdentity("ios-app", "", 900, 2, 1), true, false)
+	snapshot.AddClient(upgrade.NewClientIdentity("android", "beta", 200001, 2, 1), false, true)
 	snapshot.RequireDatabaseStartup(db.HubMigrationTrack(), 2,
 		db.MigrationCompatibilitySnapshot{Generation: 1, LatestMigration: 419})
 
@@ -252,7 +252,7 @@ func hubPolicy(t *testing.T, declaration string) upgrade.HubPolicy {
 func TestReferenceHubChecksAreOptIn(t *testing.T) {
 	policy := hubPolicy(t, "{}")
 	snapshot := policy.NewSnapshot(202612011300, 1)
-	snapshot.AddClient("ios", "", 1, 1, 500, true, true)
+	snapshot.AddClient(upgrade.NewClientIdentity("ios", "", 1, 1, 500), true, true)
 	if policy.ReadsClients() || policy.ReadsExtensions() || policy.ReadsHubConfig() {
 		t.Fatal("empty declaration requested an inventory")
 	}
@@ -343,10 +343,10 @@ func TestReferenceInstalledExtensionConflicts(t *testing.T) {
 func TestReferenceClientFloorsInBothDirections(t *testing.T) {
 	policy := hubPolicy(t, `{"format":1,"client":{"min_app_build":10,"min_client_protocol":2}}`)
 	snapshot := policy.NewSnapshot(202612011300, 1)
-	snapshot.AddClient("ios", "", 10, 2, 2, true, true)       // the app needs a newer Hub
-	snapshot.AddClient("ios", "", 9, 2, 1, true, false)       // the Hub needs a newer app build
-	snapshot.AddClient("android", "", 50, 1, 1, false, false) // an offline app speaks an older protocol
-	snapshot.AddClient("ios", "", 10, 2, 1, true, false)      // matching floors pass
+	snapshot.AddClient(upgrade.NewClientIdentity("ios", "", 10, 2, 2), true, true)       // the app needs a newer Hub
+	snapshot.AddClient(upgrade.NewClientIdentity("ios", "", 9, 2, 1), true, false)       // the Hub needs a newer app build
+	snapshot.AddClient(upgrade.NewClientIdentity("android", "", 50, 1, 1), false, false) // an offline app speaks an older protocol
+	snapshot.AddClient(upgrade.NewClientIdentity("ios", "", 10, 2, 1), true, false)      // matching floors pass
 	assertHubChecks(t, policy, snapshot,
 		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityBlocking, proto.HubUpgradeAffectedInitiatingClient},
 		expectedCheck{proto.HubUpgradeCodeClientIncompatible, proto.HubUpgradeSeverityBlocking, proto.HubUpgradeAffectedActiveClients},
@@ -358,10 +358,10 @@ func TestReferenceClientFloorsInBothDirections(t *testing.T) {
 func TestSnapshotEvaluationAppliesPerUnitBuildFloors(t *testing.T) {
 	policy := hubPolicy(t, `{"format":1,"client":{"build_floors":{"ios":1000,"android/beta":200001}}}`)
 	snapshot := policy.NewSnapshot(1, 1)
-	snapshot.AddClient("ios-app", "", 900, 2, 1, true, false)        // below ios floor; suffix normalized
-	snapshot.AddClient("ios", "", 1000, 2, 1, true, false)           // exactly at the ios floor
-	snapshot.AddClient("android", "beta", 200000, 2, 1, true, false) // below android/beta floor
-	snapshot.AddClient("web", "", 999999999999, 2, 1, true, false)   // web is exempt from build floors
+	snapshot.AddClient(upgrade.NewClientIdentity("ios-app", "", 900, 2, 1), true, false)        // below ios floor; suffix normalized
+	snapshot.AddClient(upgrade.NewClientIdentity("ios", "", 1000, 2, 1), true, false)           // exactly at the ios floor
+	snapshot.AddClient(upgrade.NewClientIdentity("android", "beta", 200000, 2, 1), true, false) // below android/beta floor
+	snapshot.AddClient(upgrade.NewClientIdentity("web", "", 999999999999, 2, 1), true, false)   // web is exempt from build floors
 	var affected []proto.HubUpgradeAffected
 	for _, check := range policy.Evaluate(snapshot) {
 		if upgrade.IsClientIncompatibility(check) {
@@ -443,7 +443,7 @@ func TestCheckClientCompatibility(t *testing.T) {
 		{"web old Hub", 2, 10, 2, 2, 0, "web", hub},
 	} {
 		policy := upgrade.HubPolicy{}.WithClientFloors(test.minBuild, test.minProtocol)
-		if got := policy.CheckClient(1, test.platform, "", test.build, test.protocol, test.minHub); got != test.want {
+		if got := policy.CheckClientIdentity(1, upgrade.NewClientIdentity(test.platform, "", int64(test.build), test.protocol, test.minHub)); got != test.want {
 			t.Errorf("%s: got %v, want %v", test.name, got, test.want)
 		}
 	}
@@ -469,11 +469,11 @@ func TestMinAppBuildSingleIntegerGuard(t *testing.T) {
 func TestCheckClientBuildFloorExemptsWebAndCLI(t *testing.T) {
 	policy := upgrade.HubPolicy{}.WithClientFloors(10, 2)
 	for _, platform := range []string{"cli", "CLI", "web", "Web"} {
-		if got := policy.CheckClient(proto.Protocol, platform, "", 0, 2, 1); got != upgrade.ClientCompatible() {
+		if got := policy.CheckClientIdentity(proto.Protocol, upgrade.NewClientIdentity(platform, "", int64(0), 2, 1)); got != upgrade.ClientCompatible() {
 			t.Errorf("%s without a native build: got %v, want compatible", platform, got)
 		}
 	}
-	if got := policy.CheckClient(proto.Protocol, "ios", "", 9, 2, 1); got != upgrade.ClientTooOld() {
+	if got := policy.CheckClientIdentity(proto.Protocol, upgrade.NewClientIdentity("ios", "", int64(9), 2, 1)); got != upgrade.ClientTooOld() {
 		t.Fatalf("native build below floor: got %v, want app_too_old", got)
 	}
 }

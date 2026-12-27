@@ -2,7 +2,11 @@ package persona.spacepro.ui
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,9 +16,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -28,6 +32,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import com.pico.spatial.ui.design.Button
@@ -90,7 +99,9 @@ fun SettingsPane(
         Row(
             modifier = Modifier
                 .adaptiveGlassSurface(fill = palette.controlFill, rim = palette.rimLight, radius = SpatialTokens.PillRadius)
-                .padding(3.dp),
+                .horizontalScroll(rememberScrollState())
+                .selectableGroup()
+                .padding(SpatialTokens.TightGap),
         ) {
             SpatialSegment(
                 label = stringResource(R.string.spacepro_settings_connection),
@@ -103,7 +114,7 @@ fun SettingsPane(
                 onClick = { onSelectSection(SettingsSection.SpatialHooks) },
             )
             SpatialSegment(
-                label = stringResource(R.string.spacepro_settings_language),
+                label = stringResource(R.string.spacepro_language_appearance),
                 selected = state.settingsSection == SettingsSection.Language,
                 onClick = { onSelectSection(SettingsSection.Language) },
             )
@@ -114,18 +125,18 @@ fun SettingsPane(
             )
         }
 
-    val liveHubId = (state.workspaceMode as? WorkspaceMode.Live)?.hubId
-    var acknowledgedFailure by rememberSaveable(liveHubId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.pairingStatus) {
-        if (state.pairingStatus !is PairingStatus.Failed) {
-            acknowledgedFailure = null
+        val liveHubId = (state.workspaceMode as? WorkspaceMode.Live)?.hubId
+        var acknowledgedFailure by rememberSaveable(liveHubId) { mutableStateOf<String?>(null) }
+        LaunchedEffect(state.pairingStatus) {
+            if (state.pairingStatus !is PairingStatus.Failed) {
+                acknowledgedFailure = null
+            }
         }
-    }
 
-    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             Crossfade(
                 targetState = state.settingsSection,
-                animationSpec = tween(durationMillis = 180),
+                animationSpec = tween(durationMillis = if (LocalSpatialReduceMotion.current) 0 else 180),
                 label = "settings_section_crossfade",
             ) { section ->
                 when (section) {
@@ -174,6 +185,7 @@ fun SettingsPane(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ConnectionSettingsCard(
     state: SpatialUiState,
@@ -200,6 +212,8 @@ private fun ConnectionSettingsCard(
     val palette = LocalSpatialPalette.current
     val live = state.workspaceMode as? WorkspaceMode.Live
     val livePresentation = live?.connectionState?.spatialPresentation()
+    val secondaryColors = ButtonDefaults.buttonColors(containerColor = palette.controlFill, contentColor = palette.primaryInk)
+    val busy = state.autoPairingInProgress || state.pairingStatus is PairingStatus.Connecting
     var changeConnection by rememberSaveable(live?.hubId) { mutableStateOf(false) }
     var prevChangeConnection by remember(live?.hubId) { mutableStateOf(false) }
     LaunchedEffect(state.pairingStatus, changeConnection, acknowledgedFailure) {
@@ -212,11 +226,13 @@ private fun ConnectionSettingsCard(
         prevChangeConnection = changeConnection
     }
     val showPairing = live == null || changeConnection || state.pendingPairLinkConfirmation != null
+    val connectionList = rememberLazyListState()
     LazyColumn(
+        state = connectionList,
         modifier = Modifier
             .fillMaxSize()
             .readingSurface(fill = palette.cardSurface)
-            .padding(24.dp),
+            .padding(SpatialTokens.WindowContentInset),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
         state.pendingPairLinkConfirmation?.let { newHub ->
@@ -246,9 +262,10 @@ private fun ConnectionSettingsCard(
                             color = PicoTheme.colorScheme.labelSecondary,
                         )
                     }
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(SpatialTokens.DestructiveGap),
+                        verticalArrangement = Arrangement.spacedBy(SpatialTokens.DestructiveGap),
                     ) {
                         Button(
                             onClick = onDismissPendingPairLink,
@@ -257,7 +274,6 @@ private fun ConnectionSettingsCard(
                         ) {
                             Text(text = stringResource(R.string.spacepro_settings_replace_hub_cancel), style = spatialBodyStyle(), maxLines = 1)
                         }
-                        Spacer(modifier = Modifier.weight(1f))
                         Button(
                             onClick = onConfirmPendingPairLink,
                             size = ButtonDefaults.Regular,
@@ -343,9 +359,11 @@ private fun ConnectionSettingsCard(
         }
 
         item(key = "quick-actions") {
-            Row(
+            val spacing = if (live != null && changeConnection) SpatialTokens.DestructiveGap else SpatialTokens.GapMin
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                horizontalArrangement = Arrangement.spacedBy(spacing),
+                verticalArrangement = Arrangement.spacedBy(spacing),
             ) {
                 if (live != null) {
                     if (live.connectionState != ConnectionState.Online) {
@@ -353,31 +371,30 @@ private fun ConnectionSettingsCard(
                             Text(stringResource(R.string.spacepro_reconnect), maxLines = 1)
                         }
                     }
-                    Button(onClick = { changeConnection = !changeConnection }, modifier = Modifier.spatialHitTarget()) {
+                    Button(onClick = { changeConnection = !changeConnection }, colors = secondaryColors, modifier = Modifier.spatialHitTarget()) {
                         Text(stringResource(if (changeConnection) R.string.spacepro_cancel else R.string.spacepro_change_connection), maxLines = 1)
                     }
                 } else if (state.localHubProbe.detected) {
-                    Button(onClick = onConnectDetectedLocalHub, modifier = Modifier.spatialHitTarget()) {
+                    Button(onClick = onConnectDetectedLocalHub, colors = secondaryColors, modifier = Modifier.spatialHitTarget()) {
                         Text(stringResource(R.string.spacepro_connect_mac_hub), maxLines = 1)
                     }
                 } else {
-                    Button(onClick = onRetryLocalProbe, modifier = Modifier.spatialHitTarget()) {
+                    Button(onClick = onRetryLocalProbe, colors = secondaryColors, modifier = Modifier.spatialHitTarget()) {
                         Text(stringResource(R.string.spacepro_retry_discovery), maxLines = 1)
                     }
                 }
                 if (showPairing) {
-                    Button(onClick = onScanQr, modifier = Modifier.spatialHitTarget(),
+                    Button(onClick = onScanQr, colors = secondaryColors, modifier = Modifier.spatialHitTarget(),
                         leadingIcon = { SpatialLeadingIcon(R.drawable.ic_spacepro_qr) }) {
                         Text(stringResource(R.string.spacepro_scan_qr_button), maxLines = 1)
                     }
                 }
                 if (state.workspaceMode == WorkspaceMode.Demo) {
-                    Button(onClick = onExitDemo, modifier = Modifier.spatialHitTarget()) {
+                    Button(onClick = onExitDemo, colors = secondaryColors, modifier = Modifier.spatialHitTarget()) {
                         Text(stringResource(R.string.spacepro_exit_demo), maxLines = 1)
                     }
                 }
                 if (live != null && changeConnection) {
-                    Spacer(modifier = Modifier.weight(1f))
                     Button(onClick = onDisconnectHub, modifier = Modifier.spatialHitTarget(),
                         colors = ButtonDefaults.buttonColors(containerColor = palette.dangerContainer,
                             contentColor = palette.dangerAccent)) {
@@ -430,15 +447,19 @@ private fun ConnectionSettingsCard(
                     )
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                    verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                ) {
                     // Single primary filled CTA for Connection settings (CE-010/CE-014)
                     Button(
                         onClick = onConnectHub,
+                        enabled = !busy && state.pairingLinkInput.isNotBlank(),
                         size = ButtonDefaults.Regular,
                         modifier = Modifier.spatialHitTarget(),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = PicoTheme.colorScheme.fillPrimary,
-                            contentColor = PicoTheme.colorScheme.labelPrimaryLight,
+                            containerColor = palette.accentFill,
+                            contentColor = palette.onAccent,
                         ),
                     ) {
                         Text(text = stringResource(R.string.spacepro_settings_pair_connect), style = spatialBodyStyle(), maxLines = 1)
@@ -449,6 +470,8 @@ private fun ConnectionSettingsCard(
                     if (httpsTarget != null) {
                         Button(
                             onClick = { onStartPasswordLogin(httpsTarget) },
+                            enabled = !busy,
+                            colors = secondaryColors,
                             size = ButtonDefaults.Regular,
                             modifier = Modifier.spatialHitTarget(),
                         ) {
@@ -460,7 +483,12 @@ private fun ConnectionSettingsCard(
         }
 
         if (deskPresetsActions != null && state.workspaceMode != WorkspaceMode.Unpaired) item(key = "desk-presets") {
-            SpatialDeskPresetsSection(state = state, actions = deskPresetsActions)
+            SpatialDeskPresetsSection(state = state, actions = deskPresetsActions) {
+                // The collapsed header can be the last visible row. Reveal the first comparison on this pinch only.
+                connectionList.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "desk-presets" }?.let {
+                    connectionList.requestScrollToItem(it.index)
+                }
+            }
         }
 
         // Under the pairing form: a headset with no other way to the hub sets the tunnel up before it pairs.
@@ -478,6 +506,7 @@ private fun ConnectionSettingsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LanguageAndAppearanceSettingsCard(
     selectedTag: String,
@@ -499,7 +528,7 @@ private fun LanguageAndAppearanceSettingsCard(
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .readingSurface(fill = palette.cardSurface)
-            .padding(24.dp),
+            .padding(SpatialTokens.WindowContentInset),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapRelaxed),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
@@ -508,16 +537,22 @@ private fun LanguageAndAppearanceSettingsCard(
                 style = spatialSubtitleStyle(),
                 color = PicoTheme.colorScheme.labelPrimary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+            ) {
                 options.forEach { (tag, label) ->
                     val isSelected = selectedTag == tag
                     Button(
                         onClick = { onSelectLanguage(tag) },
                         size = ButtonDefaults.Regular,
-                        modifier = Modifier.spatialHitTarget(),
+                        modifier = Modifier.spatialHitTarget().semantics {
+                            role = Role.RadioButton
+                            selected = isSelected
+                        },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSelected) palette.accent else palette.controlFill,
-                            contentColor = if (isSelected) PicoTheme.colorScheme.labelPrimaryLight else palette.primaryInk,
+                            containerColor = if (isSelected) palette.accentFill else palette.controlFill,
+                            contentColor = if (isSelected) palette.onAccent else palette.primaryInk,
                         ),
                     ) {
                         Text(text = label, style = spatialBodyStyle(), maxLines = 1)
@@ -531,7 +566,10 @@ private fun LanguageAndAppearanceSettingsCard(
                 style = spatialSubtitleStyle(),
                 color = PicoTheme.colorScheme.labelPrimary,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+            ) {
                 SpatialAppearance.entries.forEach { appearance ->
                     val isSelected = selectedAppearance == appearance
                     val labelRes = when (appearance) {
@@ -542,10 +580,13 @@ private fun LanguageAndAppearanceSettingsCard(
                     Button(
                         onClick = { onSelectAppearance(appearance) },
                         size = ButtonDefaults.Regular,
-                        modifier = Modifier.spatialHitTarget(),
+                        modifier = Modifier.spatialHitTarget().semantics {
+                            role = Role.RadioButton
+                            selected = isSelected
+                        },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSelected) palette.accent else palette.controlFill,
-                            contentColor = if (isSelected) PicoTheme.colorScheme.labelPrimaryLight else palette.primaryInk,
+                            containerColor = if (isSelected) palette.accentFill else palette.controlFill,
+                            contentColor = if (isSelected) palette.onAccent else palette.primaryInk,
                         ),
                     ) {
                         Text(text = stringResource(labelRes), style = spatialBodyStyle(), maxLines = 1)
@@ -560,6 +601,7 @@ private fun LanguageAndAppearanceSettingsCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AboutAndSpatialCard(
     onLaunchSystemQr: () -> Unit,
@@ -570,13 +612,15 @@ private fun AboutAndSpatialCard(
         modifier = Modifier
             .fillMaxSize()
             .readingSurface(fill = palette.cardSurface)
-            .padding(24.dp),
+            .padding(SpatialTokens.WindowContentInset),
         verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
     ) {
         item(key = "about-header") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapCozy)) {
+                SpatialBrandMark()
                 Text(
                     text = stringResource(R.string.spacepro_app_name),
+                    modifier = Modifier.semantics { heading() },
                     style = spatialTitleStyle(),
                     color = PicoTheme.colorScheme.labelPrimary,
                 )
@@ -593,14 +637,17 @@ private fun AboutAndSpatialCard(
             }
         }
         item(key = "spatial-actions") {
-            Row(horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+                verticalArrangement = Arrangement.spacedBy(SpatialTokens.GapMin),
+            ) {
                 Button(
                     onClick = onOpenVoiceOrb,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget(),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = PicoTheme.colorScheme.labelPrimaryLight,
+                        containerColor = palette.accentFill,
+                        contentColor = palette.onAccent,
                     ),
                     leadingIcon = { SpatialLeadingIcon(R.drawable.ic_spacepro_voice, tint = PicoTheme.colorScheme.labelPrimaryLight) },
                 ) {
@@ -610,6 +657,7 @@ private fun AboutAndSpatialCard(
                     onClick = onLaunchSystemQr,
                     size = ButtonDefaults.Regular,
                     modifier = Modifier.spatialHitTarget(),
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.controlFill, contentColor = palette.primaryInk),
                     leadingIcon = { SpatialLeadingIcon(R.drawable.ic_spacepro_qr) },
                 ) {
                     Text(text = stringResource(R.string.spacepro_settings_hooks_launch_qr), style = spatialBodyStyle(), maxLines = 1)

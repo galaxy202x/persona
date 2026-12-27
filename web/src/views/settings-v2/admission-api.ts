@@ -209,6 +209,7 @@ export function isOvernightWindow(start: string, end: string): boolean {
 export function isValidIanaTimezone(tz: string): boolean {
   const trimmed = tz.trim();
   if (!trimmed) return true;
+  if (trimmed.toLowerCase() === "local") return false;
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: trimmed });
     return true;
@@ -312,32 +313,102 @@ function parseGiBBytes(raw: string, allowZero = false): { ok: true; value?: numb
   return { ok: true, value: bytes };
 }
 
-/** Reference Mondays in northern & southern DST seasons (matching Go admissionline.overlapWeeks). */
-const OVERLAP_REF_UTC = [
-  Date.UTC(2026, 0, 5, 12, 0, 0),
-  Date.UTC(2026, 6, 6, 12, 0, 0),
+/** Reference year bounds for year-round DST-transition overlap checks (matching Go admissionline.WindowsOverlap). */
+const OVERLAP_YEAR_START_MS = Date.UTC(2026, 0, 1, 0, 0, 0);
+const OVERLAP_YEAR_END_MS = Date.UTC(2027, 0, 1, 0, 0, 0);
+const MON_ANCHOR_MS = Date.UTC(2026, 0, 5, 0, 0, 0);
+const MS_PER_MINUTE = 60_000;
+const MS_PER_DAY = 24 * 60 * MS_PER_MINUTE;
+const MS_PER_WEEK = 7 * MS_PER_DAY;
+
+interface TzOffsetSegment {
+  start: number;
+  end: number;
+  offsetMin: number;
+}
+
+const UTC_YEAR_SEGMENTS: readonly TzOffsetSegment[] = [
+  { start: OVERLAP_YEAR_START_MS, end: OVERLAP_YEAR_END_MS, offsetMin: 0 },
 ];
 
-function timezoneOffsetMinutesAt(tz: string, utcMs: number): number {
-  const trimmed = tz.trim();
-  if (!trimmed) return 0;
+const tzYearSegmentsCache = new Map<string, readonly TzOffsetSegment[]>();
+
+function offsetMinutesWithFormatter(fmt: Intl.DateTimeFormat, utcMs: number): number {
+  const parts = fmt.formatToParts(new Date(utcMs));
+  let year = 0;
+  let month = 1;
+  let day = 1;
+  let hour = 0;
+  let minute = 0;
+  for (const p of parts) {
+    if (p.type === "year") year = Number(p.value);
+    else if (p.type === "month") month = Number(p.value);
+    else if (p.type === "day") day = Number(p.value);
+    else if (p.type === "hour") hour = Number(p.value);
+    else if (p.type === "minute") minute = Number(p.value);
+  }
+  if (hour === 24) hour = 0;
+  const asUtc = Date.UTC(year, month - 1, day, hour, minute);
+  return Math.round((asUtc - utcMs) / MS_PER_MINUTE);
+}
+
+function normalizeOverlapTimezone(tz?: string): string {
+  const trimmed = (tz ?? "").trim();
+  if (!trimmed || trimmed.toLowerCase() === "local") return "";
+  return trimmed;
+}
+
+function timezoneYearSegments(tz: string): readonly TzOffsetSegment[] {
+  if (!tz) return UTC_YEAR_SEGMENTS;
+  const cached = tzYearSegmentsCache.get(tz);
+  if (cached) return cached;
+
+  let fmt: Intl.DateTimeFormat;
   try {
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: trimmed,
+    fmt = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
       hour: "2-digit",
       minute: "2-digit",
       hour12: false,
-    }).formatToParts(new Date(utcMs));
-    const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
-    const hour = get("hour") === 24 ? 0 : get("hour");
-    const asUtc = Date.UTC(get("year"), get("month") - 1, get("day"), hour, get("minute"));
-    return Math.round((asUtc - utcMs) / 60_000);
+    });
   } catch {
-    return 0;
+    return UTC_YEAR_SEGMENTS;
   }
+
+  const segments: TzOffsetSegment[] = [];
+  let segStart = OVERLAP_YEAR_START_MS;
+  let segOff = offsetMinutesWithFormatter(fmt, segStart);
+  let cur = segStart;
+
+  while (cur < OVERLAP_YEAR_END_MS) {
+    const next = Math.min(cur + MS_PER_DAY, OVERLAP_YEAR_END_MS);
+    const probe = next === OVERLAP_YEAR_END_MS ? OVERLAP_YEAR_END_MS - MS_PER_MINUTE : next;
+    if (probe > cur && offsetMinutesWithFormatter(fmt, probe) !== segOff) {
+      let lo = Math.floor((cur - OVERLAP_YEAR_START_MS) / MS_PER_MINUTE);
+      let hi = Math.floor((probe - OVERLAP_YEAR_START_MS) / MS_PER_MINUTE);
+      while (lo + 1 < hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        if (offsetMinutesWithFormatter(fmt, OVERLAP_YEAR_START_MS + mid * MS_PER_MINUTE) === segOff) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const transMs = OVERLAP_YEAR_START_MS + hi * MS_PER_MINUTE;
+      segments.push({ start: segStart, end: transMs, offsetMin: segOff });
+      segStart = transMs;
+      segOff = offsetMinutesWithFormatter(fmt, transMs);
+      cur = transMs;
+    } else {
+      cur = next;
+    }
+  }
+  segments.push({ start: segStart, end: OVERLAP_YEAR_END_MS, offsetMin: segOff });
+  tzYearSegmentsCache.set(tz, segments);
+  return segments;
 }
 
 function localWeekIntervals(w: Pick<AdmissionWindow, "start" | "end" | "days">): [number, number][] {
@@ -347,6 +418,7 @@ function localWeekIntervals(w: Pick<AdmissionWindow, "start" | "end" | "days">):
   const days = w.days && w.days.length > 0 ? w.days : [1, 2, 3, 4, 5, 6, 7];
   const out: [number, number][] = [];
   for (const d of days) {
+    if (!Number.isInteger(d) || d < 1 || d > 7) continue;
     const base = (d - 1) * 1440;
     if (start < end) {
       out.push([base + start, base + end]);
@@ -392,7 +464,41 @@ function intervalsOverlap(a: readonly [number, number][], b: readonly [number, n
   return false;
 }
 
-/** Reports whether two valid windows at the same level overlap at any minute of the week. Adjacent windows return false. */
+function utcWeekIntervalsForShortSegment(segStartMs: number, segEndMs: number): [number, number][] {
+  const lenMin = Math.floor((segEndMs - segStartMs) / MS_PER_MINUTE);
+  if (lenMin <= 0) return [];
+  const startMin =
+    (((Math.floor((segStartMs - MON_ANCHOR_MS) / MS_PER_MINUTE)) % WEEK_MINUTES) + WEEK_MINUTES) %
+    WEEK_MINUTES;
+  const endMin = startMin + lenMin;
+  if (endMin <= WEEK_MINUTES) {
+    return [[startMin, endMin]];
+  }
+  return [
+    [startMin, WEEK_MINUTES],
+    [0, endMin - WEEK_MINUTES],
+  ];
+}
+
+function intervalsOverlapWithin(
+  a: readonly [number, number][],
+  b: readonly [number, number][],
+  mask: readonly [number, number][],
+): boolean {
+  for (const [s1, e1] of a) {
+    for (const [s2, e2] of b) {
+      const lo = Math.max(s1, s2);
+      const hi = Math.min(e1, e2);
+      if (lo >= hi) continue;
+      for (const [ms, me] of mask) {
+        if (Math.max(lo, ms) < Math.min(hi, me)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** Reports whether two valid windows at the same level overlap at any minute of the reference year. Adjacent windows return false. */
 export function windowsOverlap(
   a: Pick<AdmissionWindow, "start" | "end" | "days" | "timezone">,
   b: Pick<AdmissionWindow, "start" | "end" | "days" | "timezone">,
@@ -400,17 +506,50 @@ export function windowsOverlap(
   const intA = localWeekIntervals(a);
   const intB = localWeekIntervals(b);
   if (intA.length === 0 || intB.length === 0) return false;
-  const tzA = (a.timezone ?? "").trim();
-  const tzB = (b.timezone ?? "").trim();
+  const tzA = normalizeOverlapTimezone(a.timezone);
+  const tzB = normalizeOverlapTimezone(b.timezone);
   if (tzA === tzB) {
     return intervalsOverlap(intA, intB);
   }
-  for (const refMs of OVERLAP_REF_UTC) {
-    const shiftA = -timezoneOffsetMinutesAt(tzA, refMs);
-    const shiftB = -timezoneOffsetMinutesAt(tzB, refMs);
-    if (intervalsOverlap(shiftWeekIntervals(intA, shiftA), shiftWeekIntervals(intB, shiftB))) {
-      return true;
+  const segsA = timezoneYearSegments(tzA);
+  const segsB = timezoneYearSegments(tzB);
+  const seenDelta = new Set<number>();
+  let i = 0;
+  let j = 0;
+  while (i < segsA.length && j < segsB.length) {
+    const segA = segsA[i];
+    const segB = segsB[j];
+    const segStart = Math.max(segA.start, segB.start);
+    const segEnd = Math.min(segA.end, segB.end);
+    if (segEnd > segStart) {
+      if (segEnd - segStart >= MS_PER_WEEK) {
+        const delta = (((segB.offsetMin - segA.offsetMin) % WEEK_MINUTES) + WEEK_MINUTES) % WEEK_MINUTES;
+        if (!seenDelta.has(delta)) {
+          seenDelta.add(delta);
+          if (
+            intervalsOverlap(
+              shiftWeekIntervals(intA, -segA.offsetMin),
+              shiftWeekIntervals(intB, -segB.offsetMin),
+            )
+          ) {
+            return true;
+          }
+        }
+      } else {
+        const mask = utcWeekIntervalsForShortSegment(segStart, segEnd);
+        if (
+          intervalsOverlapWithin(
+            shiftWeekIntervals(intA, -segA.offsetMin),
+            shiftWeekIntervals(intB, -segB.offsetMin),
+            mask,
+          )
+        ) {
+          return true;
+        }
+      }
     }
+    if (segA.end <= segB.end) i++;
+    if (segB.end <= segA.end) j++;
   }
   return false;
 }

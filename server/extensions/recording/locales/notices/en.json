@@ -1,0 +1,20 @@
+{
+  "minutes_ready_title": "Meeting minutes are ready",
+  "minutes_ready_body": "{name} · decisions: {decisions} · suggested to-dos: {actions}",
+  "minutes_failed_title": "Couldn’t write meeting minutes",
+  "minutes_failed_body": "{name} · {reason}. Open the recording to regenerate them.",
+  "minutes_failed_reason_truncated": "Reply exceeded the length limit",
+  "minutes_failed_reason_timeout": "Model took too long repeatedly",
+  "minutes_failed_reason_refused": "Model declined the request",
+  "minutes_failed_reason_unusable": "Model reply could not be used",
+  "recap_ready_title": "Your day recap is ready",
+  "recap_ready_body": "{day} · meetings: {meetings} · suggested to-dos: {actions}",
+  "reminder_title": "Still recording?",
+  "reminder_quiet": "“{name}” is still recording, but no one has spoken for {minutes} minutes. End it?",
+  "reminder_long": "“{name}” has been recording for {duration}. End it?",
+  "reminder_duration_minutes_one": "{count} minute",
+  "reminder_duration_minutes_other": "{count} minutes",
+  "reminder_duration_hours_one": "{count} hour",
+  "reminder_duration_hours_other": "{count} hours",
+  "reminder_duration_hours_minutes": "{hours} h {minutes} min"
+}

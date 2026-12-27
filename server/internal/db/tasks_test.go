@@ -201,6 +201,78 @@ func TestFeedByRef(t *testing.T) {
 	}
 }
 
+func TestUnsentFeedByRefs(t *testing.T) {
+	d, ctx := open(t), context.Background()
+	if _, err := d.pool.Exec(ctx, `TRUNCATE assistant_feed`); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Hour)
+	for _, r := range []FeedRow{
+		{ID: "m1", Conversation: "c1", At: t0, Kind: "message", Ref: "inbox:1", Body: json.RawMessage(`{"draft":"one"}`)},
+		{ID: "m2", Conversation: "c2", At: t0.Add(time.Minute), Kind: "message", Ref: "inbox:1", Body: json.RawMessage(`{"draft":"two","sent_at":"2026-12-26T10:00:00Z"}`)},
+		{ID: "m3", Conversation: "c1", At: t0.Add(2 * time.Minute), Kind: "message", Ref: "inbox:2", Body: json.RawMessage(`{"draft":"three"}`)},
+		{ID: "r1", Conversation: "c1", At: t0.Add(3 * time.Minute), Kind: "receipt", Ref: "inbox:1", Body: json.RawMessage(`{}`)},
+	} {
+		if err := d.AppendFeed(ctx, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := d.UnsentFeedByRefs(ctx, "message", []string{"inbox:1", "inbox:2", "inbox:missing"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 2 || rows[0].ID != "m1" || rows[1].ID != "m3" {
+		t.Fatalf("unsent rows = %+v, want [m1 m3]", rows)
+	}
+	if empty, err := d.UnsentFeedByRefs(ctx, "message", nil); err != nil || len(empty) != 0 {
+		t.Fatalf("empty refs = %+v %v", empty, err)
+	}
+}
+
+func TestUnsentFeedByRefsUsesUnsentIndex(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, migratedDatabase(t, AllSets), AllSets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(d.Close)
+	if _, err := d.pool.Exec(ctx, `INSERT INTO assistant_feed (id, conversation, at, kind, ref, body, sent_at)
+		SELECT 'f' || n, 'c' || n % 20, $1::timestamptz + n * interval '1 second',
+			(ARRAY['message', 'task', 'plan', 'receipt'])[1 + n % 4], 'inbox:' || n / 4,
+			CASE WHEN n % 8 = 0 THEN jsonb_build_object('sent_at', $1::timestamptz) ELSE '{}' END,
+			CASE WHEN n % 8 = 0 THEN $1::timestamptz END
+		FROM generate_series(0, 7999) n`, time.Now().UTC().Add(-3*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `ANALYZE assistant_feed`); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := d.pool.Acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Release()
+	if _, err := conn.Exec(ctx, `PREPARE unsent_feed_by_refs (text, text[]) AS `+unsentFeedByRefsSQL); err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"force_custom_plan", "force_generic_plan"} {
+		if _, err := conn.Exec(ctx, `SET plan_cache_mode = `+mode); err != nil {
+			t.Fatal(err)
+		}
+		rows, err := conn.Query(ctx, `EXPLAIN EXECUTE unsent_feed_by_refs ('message', '{inbox:1,inbox:2}')`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(strings.Join(plan, "\n"), "assistant_feed_unsent") {
+			t.Fatalf("%s: UnsentFeedByRefs does not use assistant_feed_unsent:\n%s", mode, strings.Join(plan, "\n"))
+		}
+	}
+}
+
 // FeedByRef reads a to-do's items through assistant_feed_unsent, as MarkFeedSent does (its predicate is the index's):
 // no migration, and no scan of the whole feed on a to-do's read. Checked as TestMarkFeedSentUsesUnsentIndex checks
 // MarkFeedSent, on a feed shaped like a real one, for the plan a statement starts with and the one it can switch to.

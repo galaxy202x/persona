@@ -1,9 +1,10 @@
-import { isObject } from "./extension-ui-read";
+import { isObject } from "./is-object";
 import { sameManager } from "./manager-choice";
 import { decisionDismissed, reviewState } from "./supervision";
 import { byTime } from "./times";
 import { activeDecisionLater, isCancelled, openAsk, type Todo } from "./todos";
-import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
+import { hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
+import { answerableDecisionAsk } from "./todo-blockers";
 import type { Interaction } from "./types";
 
 /** Resolve evidence through the hub's projected ask ID, within the to-do's manager. */
@@ -63,9 +64,9 @@ export const DECISION_NEEDS_RECHECK_MS = 48 * 60 * 60 * 1000;
 
 /** Explicit server verdicts that the decision's premise is gone (the ask expired, or its recipient is invalid). */
 const REVALIDATE_LIFECYCLE_STATES = new Set(["expired", "recipient_invalid"]);
-const DECISION_REVALIDATION_REASONS = new Set<DecisionRevalidationReason>(["lifecycle_state", "source_expired", "needs_recheck_age", "aged"]);
+const DECISION_REVALIDATION_REASONS = new Set<DecisionRevalidationReason>(["lifecycle_state", "source_expired", "needs_recheck_age", "aged", "source_unknown", "source_check_due"]);
 
-export type DecisionRevalidationReason = "lifecycle_state" | "source_expired" | "needs_recheck_age" | "aged";
+export type DecisionRevalidationReason = "lifecycle_state" | "source_expired" | "needs_recheck_age" | "aged" | "source_unknown" | "source_check_due";
 export type DecisionFreshnessGroup = "current" | "recheck";
 
 export interface DecisionFreshness {

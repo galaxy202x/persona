@@ -312,19 +312,67 @@ func pollingCommandParts(command string) ([]string, bool) {
 	return append(parts, part.String()), true
 }
 
+func firstReadyPending(pending []loopCall) int {
+	for i := range pending {
+		if pending[i].ready {
+			return i
+		}
+	}
+	return -1
+}
+
+func (d *LoopDetector) trimPendingHead(drop int) {
+	if drop <= 0 {
+		return
+	}
+	if drop >= len(d.pending) {
+		clear(d.pending)
+		d.pending = nil
+		return
+	}
+	n := copy(d.pending, d.pending[drop:])
+	clear(d.pending[n:])
+	d.pending = d.pending[:n]
+}
+
+func (d *LoopDetector) drainReady() {
+	n := 0
+	for n < len(d.pending) && d.pending[n].ready {
+		d.add(d.pending[n])
+		n++
+	}
+	d.trimPendingHead(n)
+}
+
+func (d *LoopDetector) dropUnreadyPrefix(r int) {
+	d.trimPendingHead(r)
+	d.history = nil
+	d.candidate = nil
+	d.period = 0
+	d.drainReady()
+}
+
 func (d *LoopDetector) call(id, name string, input json.RawMessage, at time.Time) {
 	if id == "" || !safeToolName(name) || at.IsZero() {
 		d.reset()
 		return
 	}
 	if len(d.pending) >= 128 {
-		d.reset()
+		if r := firstReadyPending(d.pending); r > 0 {
+			d.dropUnreadyPrefix(r)
+		}
+		if len(d.pending) >= 128 {
+			d.reset()
+		}
 	}
 	c := loopCall{id: id, tool: name, input: loopHash(input), at: at, polling: pollingTool(name, input)}
 	if d.candidate != nil {
 		expected := d.history[len(d.history)-d.period+len(d.pending)%d.period]
-		last := d.history[len(d.history)-1]
-		if c.polling || at.Sub(last.at) < 0 || at.Sub(last.at) >= 30*time.Second || c.tool != expected.tool || c.input != expected.input {
+		lastAt := d.history[len(d.history)-1].at
+		if len(d.pending) > 0 {
+			lastAt = d.pending[len(d.pending)-1].at
+		}
+		if c.polling || at.Sub(lastAt) < 0 || at.Sub(lastAt) >= 30*time.Second || c.tool != expected.tool || c.input != expected.input {
 			d.candidate = nil
 			d.period = 0
 		}
@@ -346,10 +394,13 @@ func (d *LoopDetector) result(id string, output json.RawMessage, at time.Time) {
 			break
 		}
 	}
-	for len(d.pending) > 0 && d.pending[0].ready {
-		c := d.pending[0]
-		d.pending = d.pending[1:]
-		d.add(c)
+	d.drainReady()
+	for len(d.pending) > 0 {
+		r := firstReadyPending(d.pending)
+		if r <= 0 || at.Sub(d.pending[r].resultAt) < 30*time.Second {
+			break
+		}
+		d.dropUnreadyPrefix(r)
 	}
 }
 

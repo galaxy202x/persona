@@ -47,24 +47,33 @@ func newApp() *app {
 }
 
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
+	if in == nil {
+		return nil, errors.New("missing Cursor Cloud Agents initialization parameters")
+	}
 	var cfg config
 	if err := in.Config(&cfg); err != nil {
 		return nil, errors.New("invalid Cursor Cloud Agents configuration")
 	}
 	cfg.DefaultModel = strings.TrimSpace(cfg.DefaultModel)
 	cfg.DefaultRef = strings.TrimSpace(cfg.DefaultRef)
+	cfg.Proxy = strings.TrimSpace(cfg.Proxy)
 	store, err := openWriteStore(in.Info().DataDir)
 	if err != nil {
 		return nil, err
 	}
+	next := newClient(apiBase, in.Secrets["api_key"], cfg.Proxy)
 	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.client = newClient(apiBase, in.Secrets["api_key"], cfg.Proxy)
+	prev := a.client
+	a.client = next
 	a.cfg, a.receipts = cfg, store
 	if hub != nil {
 		a.hub = hub
 	}
-	a.repos, a.reposAt, a.lastErr = nil, time.Time{}, a.client.err
+	a.repos, a.reposAt, a.lastOK, a.lastErr = nil, time.Time{}, time.Time{}, next.err
+	a.mu.Unlock()
+	if prev != nil && prev != next {
+		prev.close()
+	}
 	return nil, nil
 }
 
@@ -83,9 +92,22 @@ func (a *app) store() *writeStore {
 func (a *app) record(err error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	a.recordLocked(a.client, err)
+}
+
+func (a *app) recordFor(c *client, err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.recordLocked(c, err)
+}
+
+func (a *app) recordLocked(c *client, err error) {
+	if c != nil && a.client != c {
+		return
+	}
 	if err == nil {
 		a.lastOK, a.lastErr = time.Now(), nil
-	} else if !requestOnly(err) {
+	} else if !requestOnly(err) && !errors.Is(err, context.Canceled) {
 		a.lastErr = err
 	}
 }
@@ -168,7 +190,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		out, err := a.describeAction(in.Name, in.Args)
 		return out, a.scrub(err)
 	case "actions.do":
-		if len(in.RequestID) == 0 || len(in.RequestID) > 128 || strings.TrimSpace(in.RequestID) == "" {
+		if !validReceiptID(in.RequestID) {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
@@ -181,12 +203,23 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 
 // scrub is the last guard before an error leaves the program: it never carries the key or proxy credentials.
 func (a *app) scrub(err error) error {
+	return a.scrubFor(nil, err)
+}
+
+func (a *app) scrubFor(c *client, err error) error {
 	if err == nil {
 		return nil
 	}
-	c, _ := a.api()
-	text := c.redact(err.Error())
-	if text == err.Error() {
+	orig := err.Error()
+	text := orig
+	if c != nil {
+		text = c.redact(text)
+	}
+	cur, _ := a.api()
+	if cur != nil && cur != c {
+		text = cur.redact(text)
+	}
+	if text == orig {
 		return err
 	}
 	return errors.New(text)

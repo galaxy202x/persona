@@ -199,6 +199,36 @@ test('valueRuns, areaBands, barSpans, monotoneCubicSegments, and layoutReference
   assert.equal(labels[2].placedY, 41);
 });
 
+test('ragged series retain labels, bars, areas, and extents beyond series[0], compactChartNumber avoids -0, and small-scale niceTicks stays bounded', () => {
+  const ragged = charts.normalizeChartV17({
+    type: 'chart',
+    kind: 'bar',
+    stacked: true,
+    series: [
+      { name: 'Short', points: [{ label: 'Mon', value: 1 }] },
+      { name: 'Long', points: [{ label: 'Mon', value: 2 }, { label: 'Tue', value: 5 }, { label: 'Wed', value: 8 }] }
+    ]
+  });
+  assert.deepEqual(ragged.labels, ['Mon', 'Tue', 'Wed']);
+  const spans = charts.barSpans(ragged.series, true);
+  assert.equal(spans.length, 3);
+  assert.deepEqual(spans[2], [{ series: 1, from: 0, to: 8, end: true }]);
+  const bands = charts.areaBands(ragged.series, true);
+  assert.equal(bands[0].length, 3);
+  assert.equal(bands[0][2].missing, true);
+  assert.deepEqual(bands[1][2], { from: 0, to: 8, missing: false });
+  assert.ok(charts.axisModel(ragged, 'left', 4).hi >= 8);
+
+  assert.equal(charts.compactChartNumber(-0.001), '0');
+  assert.equal(charts.compactChartNumber(-0.004), '0');
+  assert.equal(charts.compactChartNumber(-0.01), '-0.01');
+
+  const tiny = charts.niceTicks(0, 3e-12, 4, true);
+  assert.deepEqual(tiny.ticks, [0, 1e-12, 2e-12, 3e-12]);
+  const smaller = charts.niceTicks(0, 5e-15, 4, true);
+  assert.ok(smaller.ticks.length <= 5, `expected <= 5 ticks, got ${smaller.ticks.length}`);
+});
+
 test('buildChartReadout formats per-axis units and missing em-dash, and chartRows preserves legacy formatting while displaying missing dashes', () => {
   const v17 = charts.normalizeChartV17(JSON.parse(readRepoFile('schema/extension/examples/View.v17-chart-annotations.json')).sections[0].items[0]);
   const colors = charts.resolveChartSeriesColors(v17.series, false);

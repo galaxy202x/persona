@@ -12,6 +12,7 @@ import (
 	"time"
 
 	approvalops "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -143,9 +144,7 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 		t.Fatalf("routed main standing_authorizations = %+v, want success", got)
 	}
 	// Archived (even before Leaders repair) and ended direction leads cannot self-edit.
-	s.archived.mu.Lock()
-	s.archived.loaded, s.archived.m = true, map[string]*convArchived{"conv_other": {MachineID: "server", At: time.Now()}}
-	s.archived.mu.Unlock()
+	mustDo(t, s.archive().SaveBeside(context.Background(), archive.NewEntry("server", "conv_other", time.Now(), titleByUser), nil, func(map[string]any) error { return nil }))
 	if got := callDirectionSetting(s, "conv_other", `{"action":"set","key":"direction.conv_other.prompt","value":"archived edit"}`); !got.isErr || !strings.Contains(got.text, "own active lead") {
 		t.Fatalf("archived lead self-edit = %+v, want refusal", got)
 	}

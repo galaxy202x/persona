@@ -29,7 +29,7 @@ var standingMain = NewAssembly(Scene{}, RoleStanding, "").WithSource("", true, n
 
 func knownGeneral(proto.AssistantEntry) sceneuse.InfoUse { return sceneuse.InfoUse{Known: true} }
 func testUsage(info sceneuse.InfoUse, sc sceneuse.Scene) sceneuse.UsageRule {
-	return sceneuse.BaseUsage(info, sc, nil)
+	return sceneuse.BaseUsage(info, sc, sceneuse.Grant{})
 }
 
 type selectionTestResult struct {

@@ -30,6 +30,12 @@ type segmentTurn struct {
 	follows             bool           // and it follows it now: no model of the segment's own, no pin
 }
 
+// sameEngine reports whether launcher name runs t's engine. A computer that can't be asked counts as no.
+func (t segmentTurn) sameEngine(name string) bool {
+	e, err := t.checkEngine(name)
+	return err == nil && e == t.engine
+}
+
 // params are t's message for another launcher: on the segment's model and effort where the message names none, an effort
 // with its own model only, or on neither (own false).
 func (t segmentTurn) params(own bool) map[string]any {
@@ -82,7 +88,7 @@ func (c *Component) segmentRuns(ctx context.Context, t segmentTurn, name string)
 	if name == "" || name == t.cur.Launcher || proto.IsExternalLauncher(name) || t.checkEngine == nil || c.LauncherRuntimeSource(WithUnhidden(ctx, name), t.exec, name) != "" {
 		return false, false
 	}
-	if e, err := t.checkEngine(name); err != nil || e != t.engine {
+	if !t.sameEngine(name) {
 		return false, false
 	}
 	leaves = c.autoLeavesProfile(ctx, t.cur, ModelPick{Launcher: name}, t.byDefault)
@@ -114,8 +120,7 @@ func (c *Component) resetTakes(ctx context.Context, t segmentTurn, name string) 
 		ok, _ := c.segmentRuns(ctx, t, name)
 		return ok
 	}
-	e, err := t.checkEngine(name)
-	return err == nil && e == t.engine && !c.LeavesPrivateProfile(ctx, t.cur, ModelPick{Launcher: name}) // else a transcript name can't resume
+	return t.sameEngine(name) && !c.LeavesPrivateProfile(ctx, t.cur, ModelPick{Launcher: name}) // else a transcript name can't resume
 }
 
 // settingDefault is the launcher purpose is set to on machine: a composite's (kind "fallback") as the member it runs now,

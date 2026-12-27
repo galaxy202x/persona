@@ -40,3 +40,25 @@ func TestBreakerSnapshotsSanitizesNULAndNeverLeaksLabel(t *testing.T) {
 		t.Fatalf("snapshot leaked secret: %+v", s)
 	}
 }
+
+func TestBreakerSnapshotsClampsSinceOnBackwardClockStep(t *testing.T) {
+	t0 := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tr := NewWith(5*time.Minute, 3*time.Minute, 2, 3, func() time.Time { return t0 })
+	for i := range 3 {
+		tr.Observe("task:snap-clock", proto.Interaction{
+			ID:        string(rune('a' + i)),
+			SessionID: "sid1",
+			Kind:      proto.IxPermission,
+			ToolName:  "Bash",
+			ToolInput: []byte(`{"command":"curl -s https://api.example.com"}`),
+		})
+	}
+	steppedBack := t0.Add(-2 * time.Hour)
+	snaps := tr.BreakerSnapshots(steppedBack)
+	if len(snaps) != 1 {
+		t.Fatalf("expected 1 open snapshot, got %+v", snaps)
+	}
+	if snaps[0].Since().After(steppedBack) {
+		t.Fatalf("snapshot Since = %v is after now %v after backward clock step", snaps[0].Since(), steppedBack)
+	}
+}

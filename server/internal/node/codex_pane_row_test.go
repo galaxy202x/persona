@@ -32,7 +32,7 @@ func TestCodexPaneKeepsItsRowUnderATitleTheIndexDoesNotName(t *testing.T) {
 	for _, title := range []string{"合成会话 | repo", "[ . ] Action Required | 合成会话 | repo"} {
 		t.Run(title, func(t *testing.T) {
 			n := remoteTestNode(t)
-			n.panes, n.panePIDs = map[string]string{}, map[string]panePID{}
+			n.panePIDs = map[string]panePID{}
 			home := canonicalCodexHome(filepath.Join(n.home, ".codex"), n.home)
 			const (
 				cwd    = "/work/repo"
@@ -89,7 +89,7 @@ func TestCodexPaneKeepsItsRowUnderATitleTheIndexDoesNotName(t *testing.T) {
 // since, to a thread that cannot be told. The pane takes neither the thread herdr named nor another from its directory.
 func TestCodexPaneUnderAnotherNameThanItsReportedThreadsIsLeftOut(t *testing.T) {
 	n, home := testNode(t)
-	n.metas, n.bgScans, n.panes, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]string{}, map[string]panePID{}
+	n.metas, n.bgScans, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]panePID{}
 	const (
 		started = "0a000000-0000-4000-8000-000000000011"
 		cwd     = "/work/repo"
@@ -118,7 +118,7 @@ func TestCodexPaneUnderAnotherNameThanItsReportedThreadsIsLeftOut(t *testing.T) 
 // name, so the pane stays its conversation's row.
 func TestCodexPaneReportingASubagentKeepsItsConversationsRowUnderAnotherTitle(t *testing.T) {
 	n, home := testNode(t)
-	n.metas, n.bgScans, n.panes, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]string{}, map[string]panePID{}
+	n.metas, n.bgScans, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]panePID{}
 	const (
 		parent = "0a000000-0000-4000-8000-000000000021"
 		sub    = "0a000000-0000-4000-8000-000000000022"
@@ -156,7 +156,7 @@ func TestCodexPaneOfARenamedThreadKeepsItsRow(t *testing.T) {
 	} {
 		t.Run(title, func(t *testing.T) {
 			n, home := testNode(t)
-			n.metas, n.bgScans, n.panes, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]string{}, map[string]panePID{}
+			n.metas, n.bgScans, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]panePID{}
 			const (
 				thread = "0a000000-0000-4000-8000-000000000031"
 				cwd    = "/work/repo"
@@ -185,7 +185,7 @@ func TestCodexPaneOfARenamedThreadKeepsItsRow(t *testing.T) {
 // A name the reported thread never had is still no name of it: the /resume rule holds for a renamed thread too.
 func TestCodexPaneOfARenamedThreadUnderANameItNeverHadIsLeftOut(t *testing.T) {
 	n, home := testNode(t)
-	n.metas, n.bgScans, n.panes, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]string{}, map[string]panePID{}
+	n.metas, n.bgScans, n.panePIDs = map[string]quickMeta{}, map[string]*bgScan{}, map[string]panePID{}
 	const (
 		thread = "0a000000-0000-4000-8000-000000000041"
 		cwd    = "/work/repo"
@@ -208,7 +208,7 @@ func TestCodexPaneOfARenamedThreadUnderANameItNeverHadIsLeftOut(t *testing.T) {
 // name. The pane is the thread's one row, on the app-server route, with its terminal.
 func TestCodexPaneOfARenamedJoinedThreadKeepsItsRow(t *testing.T) {
 	n := remoteTestNode(t)
-	n.panes, n.panePIDs = map[string]string{}, map[string]panePID{}
+	n.panePIDs = map[string]panePID{}
 	home := canonicalCodexHome(filepath.Join(n.home, ".codex"), n.home)
 	const cwd = "/work/repo"
 	now := time.Now()

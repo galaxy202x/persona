@@ -243,9 +243,7 @@ func (n *Node) afterPrompt(ctx context.Context, id, pane, text string, typedAt t
 		watch = n.watchPrompt(id, text)
 		typedAt = time.Now()
 		if err := n.promptClaude(ctx, pane, text); err != nil {
-			if errors.Is(err, errTerminalFinished) {
-				n.refreshFinishedHerdrPane(pane)
-			}
+			n.reconcilePromptFailure(pane, err)
 			// Attempt 1 was already typed into the pane, so never return delivered=none on a retry failure. Only when
 			// the retry is proven to have typed nothing (deliveryRefusal) can a late transcript record on the original
 			// watch confirm delivery without hiding a possible duplicate paste from the retry.

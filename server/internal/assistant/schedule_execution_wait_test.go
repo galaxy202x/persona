@@ -94,6 +94,7 @@ func newTaskExecutionWaitFixture(t *testing.T, path, assistantConfig string) *ta
 	want := map[string]any{"task_execution": true}
 	switch path {
 	case "source":
+		newClaimedHealthExt(s)
 		const cwd = "/home/me/.persona/assistant"
 		f.setSessions("server", proto.Session{SessionID: "origin", Launcher: "claude", Model: "source-model", Cwd: cwd, Assistant: true, Space: SpaceHealth})
 		f.known["origin"] = true

@@ -7,12 +7,14 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/recordingwire"
+	"pgregory.net/rapid"
 )
 
 const audioRangeTestID = "11111111-1111-4111-8111-111111111111"
@@ -357,6 +359,9 @@ func TestAudioRangeValidation(t *testing.T) {
 	}
 	if _, err := st.AudioReadRange(id, 0, 0); !errors.Is(err, ErrAudioRangeReadLimit) {
 		t.Fatalf("zero read limit: %v", err)
+	}
+	if _, err := st.AudioReadRange(id, 0, 1); !errors.Is(err, ErrAudioRangeReadLimit) {
+		t.Fatalf("sub-sample read limit (1 byte): %v", err)
 	}
 	if _, err := st.AudioReadRange(id, -2, 10); !errors.Is(err, ErrAudioRangeOffset) {
 		t.Fatalf("negative read offset: %v", err)
@@ -1343,4 +1348,125 @@ func TestAudioStateReflectsPersistentFinalAuthority(t *testing.T) {
 			t.Fatalf("expired AudioSync = %+v err=%v, want hidden final state", synced, err)
 		}
 	})
+}
+
+func TestAudioReadRangeMinSampleAndOddLimit(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	if _, err := st.AudioAppend(id, 0, audioPCM(0, 10)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.AudioReadRange(id, 0, 1); !errors.Is(err, ErrAudioRangeReadLimit) {
+		t.Fatalf("AudioReadRange(maxBytes=1) = %v, want ErrAudioRangeReadLimit", err)
+	}
+	// Odd maxBytes >= 3 reads whole samples (floor(maxBytes/2)) and always advances.
+	read, err := st.AudioReadRange(id, 0, 5)
+	if err != nil {
+		t.Fatalf("AudioReadRange(maxBytes=5): %v", err)
+	}
+	if read.EOF() || read.From() != 0 || read.Next() != 2 || len(read.PCM()) != 4 {
+		t.Fatalf("odd read = %+v, want from=0 next=2 len=4", read)
+	}
+	checkAudioPCM(t, read.PCM(), 0, 2)
+}
+
+func TestAudioReadRangeProgressRapid(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	const totalSamples = 40
+	if _, err := st.AudioAppend(id, 0, audioPCM(0, totalSamples)); err != nil {
+		t.Fatal(err)
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		maxBytes := rapid.Int64Range(-4, 40).Draw(rt, "maxBytes")
+		if maxBytes < 2 {
+			if _, err := st.AudioReadRange(id, 0, maxBytes); !errors.Is(err, ErrAudioRangeReadLimit) {
+				rt.Fatalf("maxBytes=%d: err=%v, want ErrAudioRangeReadLimit", maxBytes, err)
+			}
+			return
+		}
+		var got []byte
+		from := int64(0)
+		for steps := 0; steps <= totalSamples+1; steps++ {
+			read, err := st.AudioReadRange(id, from, maxBytes)
+			if err != nil {
+				rt.Fatalf("AudioReadRange(from=%d, maxBytes=%d): %v", from, maxBytes, err)
+			}
+			if read.EOF() {
+				break
+			}
+			if read.Next() <= from || len(read.PCM()) == 0 || len(read.PCM())%2 != 0 || int64(len(read.PCM())) > maxBytes {
+				rt.Fatalf("non-progress or invalid read at from=%d maxBytes=%d: next=%d len=%d",
+					from, maxBytes, read.Next(), len(read.PCM()))
+			}
+			got = append(got, read.PCM()...)
+			from = read.Next()
+		}
+		if from != totalSamples {
+			rt.Fatalf("stream ended at sample %d, want %d (maxBytes=%d)", from, totalSamples, maxBytes)
+		}
+		checkAudioPCM(t, got, 0, totalSamples)
+	})
+}
+
+func TestAudioRangePendingSyncReopensWritable(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+
+	oldMost := audioRangeChunkMost
+	audioRangeChunkMost = 10
+	t.Cleanup(func() { audioRangeChunkMost = oldMost })
+
+	pcmFault := errors.New("injected chunk-close sync fault")
+	failClose := true
+	reopenedChecked := false
+	st.audioRangeSyncPCM = func(f *os.File) error {
+		if failClose {
+			return pcmFault
+		}
+		if filepath.Base(f.Name()) == recordingwire.AudioChunkName(0) {
+			// Windows FlushFileBuffers requires write access on the handle;
+			// rewriting the existing first sample fails with EBADF on O_RDONLY
+			// handles on Unix and Windows without altering chunk contents.
+			if _, err := f.WriteAt(audioPCM(0, 1), 0); err != nil {
+				return err
+			}
+			reopenedChecked = true
+		}
+		return f.Sync()
+	}
+
+	if _, err := st.AudioAppend(id, 0, audioPCM(0, 25)); !errors.Is(err, pcmFault) {
+		t.Fatalf("boundary append = %v, want %v", err, pcmFault)
+	}
+
+	failClose = false
+	if _, err := st.AudioSync(id); err != nil {
+		t.Fatalf("AudioSync after pending chunk reopen: %v", err)
+	}
+	if !reopenedChecked {
+		t.Fatal("expected AudioSync to reopen and re-sync pending chunk 0")
+	}
+	read, err := st.AudioReadRange(id, 0, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkAudioPCM(t, read.PCM(), 0, 10)
+}
+
+func TestAudioRangeSyncDirForOS(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing")
+
+	if err := syncAudioRangeDirForOS("windows", missing); err != nil {
+		t.Fatalf("windows dir sync should be a no-op, got %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if err := syncAudioRangeDirForOS(runtime.GOOS, dir); err != nil {
+			t.Fatalf("unix dir sync on existing dir = %v, want nil", err)
+		}
+		if err := syncAudioRangeDirForOS(runtime.GOOS, missing); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unix dir sync on missing dir = %v, want ErrNotExist", err)
+		}
+	}
 }

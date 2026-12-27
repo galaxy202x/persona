@@ -5,6 +5,7 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -184,7 +185,7 @@ func TestPlannedStartRetryAfterKeyExpiry(t *testing.T) {
 		name       string
 		state      proto.StartStatusState
 		retrySafe  bool
-		visible    bool
+		listed     string // the status its computer lists it with: offline once its runtime disconnects
 		gone       bool
 		statusErr  error
 		wantStart  bool
@@ -192,7 +193,8 @@ func TestPlannedStartRetryAfterKeyExpiry(t *testing.T) {
 	}{
 		{name: "never dispatched", state: proto.StartStatusUnknown, retrySafe: true, wantStart: true},
 		{name: "previous Agent is gone", state: proto.StartStatusStarted, gone: true, wantStart: true},
-		{name: "previous Agent is still live", state: proto.StartStatusStarted, visible: true, wantAttach: true},
+		{name: "previous Agent is still live", state: proto.StartStatusStarted, listed: proto.StatusIdle, wantAttach: true},
+		{name: "previous Agent's runtime disconnected", state: proto.StartStatusStarted, listed: proto.StatusOffline, wantAttach: true},
 		{name: "previous Agent is unlisted", state: proto.StartStatusStarted},
 		{name: "previous start is pending", state: proto.StartStatusPending},
 		{name: "node provided no absence evidence", state: proto.StartStatusUnknown},
@@ -202,7 +204,7 @@ func TestPlannedStartRetryAfterKeyExpiry(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			var store Store
-			if tc.wantAttach {
+			if tc.listed == proto.StatusIdle {
 				store = taskRecoveryDatabase(t)
 			}
 			s, h := newTaskServiceOn(t, store)
@@ -244,8 +246,9 @@ func TestPlannedStartRetryAfterKeyExpiry(t *testing.T) {
 				}
 				return status, tc.statusErr
 			}}
-			if tc.visible {
-				h.sessions["box"] = []proto.Session{{SessionID: "previous-agent", Cwd: task.Cwd, Agent: "claude", Status: proto.StatusIdle}}
+			if tc.listed != "" {
+				h.sessions["box"] = []proto.Session{{SessionID: "previous-agent", Cwd: task.Cwd, Agent: "claude", Status: tc.listed,
+					SourceKind: proto.SourceRuntime, Capabilities: &proto.SessionCapabilities{Read: true, Send: true}}}
 			}
 			if tc.gone {
 				h.nodes["session.info"] = func(string, json.RawMessage) (any, error) {
@@ -290,5 +293,66 @@ func TestPlannedStartRetryAfterKeyExpiry(t *testing.T) {
 				t.Fatalf("retry dispatched %d unexpected starts", len(h.starts))
 			}
 		})
+	}
+}
+
+// A started receipt only says the earlier start once opened a session (#21106). A retry replaces that session on proof
+// that it stopped; without proof it starts nothing, adopts it, and refuses to switch its launcher.
+func TestManualRetryAfterThePriorStartsSessionStopped(t *testing.T) {
+	const todoID, oldID, oldOp = "todo_prior_start", "prior-agent", "op-prior"
+	stopped := proto.Session{SessionID: oldID, Cwd: "/code/shared-repo", Agent: "claude",
+		Status: proto.StatusOffline, Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true}}
+	live, away := stopped, stopped
+	live.Status, live.Capabilities = proto.StatusIdle, nil
+	away.SourceKind, away.Capabilities = proto.SourceRuntime, &proto.SessionCapabilities{Read: true, Send: true}
+	for _, tc := range []struct {
+		name            string
+		rows            []proto.Session
+		listFails       int // how many reads of the session list fail
+		info            error
+		unlisted, fresh bool
+	}{
+		{name: "stopped", rows: []proto.Session{stopped}, fresh: true},
+		{name: "confirmed missing", info: &rpc.Error{Code: codeSessionNotFound, Data: json.RawMessage(`{"confirmed_missing":true}`)}, fresh: true},
+		{name: "live", rows: []proto.Session{live}},
+		{name: "runtime disconnected", rows: []proto.Session{away}},
+		{name: "not listed since reconnecting", rows: []proto.Session{stopped}, unlisted: true},
+		{name: "list unreadable", listFails: 100},
+		{name: "absence unconfirmed", info: rpc.ErrDropped},
+	} {
+		for _, launcher := range []string{"", "claude"} {
+			t.Run(tc.name+"/launcher="+launcher, func(t *testing.T) {
+				f, opts := newFakeHub(), Options{}
+				f.sessions["box"], f.sessionsFail["box"] = tc.rows, tc.listFails
+				if tc.unlisted { // the devices still show the rows of the connection before
+					d := newFleetDevs()
+					box := d.add("box", "box")
+					box.unlisted, box.sessions = true, tc.rows
+					box.call = func(method string, params json.RawMessage) (any, error) {
+						return f.DeviceCall(context.Background(), DeviceCall{Device: "box", Method: method, Params: params})
+					}
+					opts.Devices = d
+				}
+				s := newQuietServiceOnHub(t, f, nil, shortSuperviseTimings, opts)
+				putFailedStart(t, s, PlanTask{TodoID: todoID, StartOpID: oldOp})
+				f.answerNode(proto.MethodStartStatus, func(string, json.RawMessage) (any, error) {
+					return proto.StartStatus{State: proto.StartStatusStarted, SessionID: oldID}, nil
+				})
+				f.answerNode("session.info", func(string, json.RawMessage) (any, error) { return nil, tc.info })
+				_, err := s.retryTaskWith(t.Context(), todoID, retryWith{launcher: launcher, by: "conv1"})
+				if refused := !tc.fresh && launcher != ""; refused != (err != nil) || refused && !strings.Contains(err.Error(), "already created session") {
+					t.Fatalf("retry error = %v, want refused = %t", err, refused)
+				}
+				queueSettle(t, s)
+				todo, starts := todoNow(s, todoID), f.started()
+				linked := todo.DoneAt == nil && len(todo.Agents) == 1
+				replaced := len(starts) == 1 && starts[0]["op_id"] != nil && starts[0]["op_id"] != oldOp && linked && todo.Agents[0].SessionID != oldID
+				adopted := len(starts) == 0 && linked && todo.Agents[0].SessionID == oldID
+				unchanged := len(starts) == 0 && !linked && todo.failedStart()
+				if tc.fresh && !replaced || !tc.fresh && launcher == "" && !adopted || !tc.fresh && launcher != "" && !unchanged {
+					t.Fatalf("want a fresh start = %t, got starts=%v todo=%+v", tc.fresh, starts, todo)
+				}
+			})
+		}
 	}
 }

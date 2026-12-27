@@ -168,8 +168,15 @@ final class DirectionRowsUITests: XCTestCase {
 
     /// Asks the mock (`scripts/mock/direction_sessions_mock.py`) to answer differently; nil when it does not file sessions.
     @discardableResult private func mock(_ query: String) throws -> [String: Any] {
-        let url = URL(string: hub + "/mock/direction_sessions?" + query)!
-        var req = URLRequest(url: url)
+        guard let out = read("/mock/direction_sessions?" + query) else {
+            throw XCTSkip("needs the mock with MOCK_DIRECTION_SESSIONS=1 (scripts/mock/direction_sessions_mock.py)")
+        }
+        return out
+    }
+
+    /// The mock's JSON answer to a GET; nil when it answers anything but 200.
+    private func read(_ path: String) -> [String: Any]? {
+        var req = URLRequest(url: URL(string: hub + path)!)
         req.setValue("Bearer mock", forHTTPHeaderField: "Authorization")
         let done = expectation(description: "mock")
         let box = MockAnswer()
@@ -178,10 +185,7 @@ final class DirectionRowsUITests: XCTestCase {
             done.fulfill()
         }.resume()
         wait(for: [done], timeout: 10)
-        guard let data = box.data, let out = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            throw XCTSkip("needs the mock with MOCK_DIRECTION_SESSIONS=1 (scripts/mock/direction_sessions_mock.py)")
-        }
-        return out
+        return box.data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     }
 
     /// The mock's answer, handed from URLSession's queue to the test.
@@ -446,6 +450,57 @@ final class DirectionRowsUITests: XCTestCase {
         showAll()
         sleep(1)
         XCTAssertFalse(pageRow("菜谱网站加搜索").exists, "not on the page")
+    }
+
+    // MARK: The direction's OKR board (#42208)
+
+    /// The board loads on the direction's page and as the task board's card once that direction is picked. Both had their
+    /// loading on a view that is empty until a board is there, so it never ran and nothing said so: the test asks the mock
+    /// whether the app read the board, then looks for a metric. Needs MOCK_DIRECTION_OKR=1, MOCK_CORE_TASKS=1 and
+    /// MOCK_MANAGERS=1 on the mock too.
+    @MainActor func testTheOKRBoardLoadsOnThePageAndOnTheTaskBoard() throws {
+        try mockReset()
+        guard read("/mock/direction_okr") != nil else {
+            throw XCTSkip("needs the mock with MOCK_DIRECTION_OKR=1 (scripts/mock/direction_okr_mock.py)")
+        }
+        launch(Self.firstLeadOpen)
+        openFirstPage()
+        expectOKRBoard(in: "direction-okr-section")
+
+        try mockReset()
+        launch(["-newAssistant", "NO", "-openShellPage", "todos"])
+        let board = app.buttons["看板"].firstMatch
+        XCTAssertTrue(board.waitForExistence(timeout: 30), "no 看板 on Tasks:\n\(app.debugDescription)")
+        board.tap()
+        let direction = app.buttons["tasksKernel.workspace.board.filter.lead0000-0000-4000-8000-000000000000"].firstMatch
+        XCTAssertTrue(direction.waitForExistence(timeout: 10), "the direction is not on the board:\n\(app.debugDescription)")
+        direction.tap()
+        expectOKRBoard(in: "tasksKernel.workspace.board.okr")
+    }
+
+    /// A metric is on screen under its own identifier, inside `container`, and the app asked the hub for the board.
+    @MainActor private func expectOKRBoard(in container: String) {
+        let any = app.descendants(matching: .any)
+        let shown = any["direction-okr-metric.crash-free"].firstMatch.waitForExistence(timeout: 15)
+        XCTAssertGreaterThan(read("/mock/direction_okr")?["reads"] as? Int ?? 0, 0, "the app never asked for the OKR board")
+        XCTAssertTrue(shown, "no OKR metric on screen:\n\(app.debugDescription)")
+        XCTAssertTrue(any[container].firstMatch.exists, "no \(container)")
+        XCTAssertTrue(app.buttons["direction-okr-refresh"].firstMatch.exists, "the refresh button lost its identifier")
+        let short = any["direction-okr-metric.crash-free"].firstMatch.label
+        XCTAssertTrue(short.contains("99.46%"), "a value short of its target reads as the target: \(short)")
+        // The bar stops at 100%, so only the number beside it is spoken.
+        let past = any["direction-okr-metric.app-size"].firstMatch
+        XCTAssertTrue(past.label.contains("107%"), "no 107% in \(past.label)")
+        XCTAssertNotEqual(past.value as? String, "100%", "the bar's own value is spoken beside 107%")
+        // Custom Details is hit a finger tall (`tapTargetOutset`, 16 pt past its line on each side), which its frame does
+        // not say: that is the 24 pt line. Two taps outside the frame, 44 pt apart, open and close it. The lower one is
+        // nearer because the open details start 8 pt under the line.
+        let details = app.buttons["direction-okr-presentation-toggle"].firstMatch
+        for (edge, past, value) in [(0.0, -14.0, "已展开"), (1.0, 7.0, "已折叠")] {
+            details.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: edge)).withOffset(CGVector(dx: 0, dy: past)).tap()
+            let changed = expectation(for: NSPredicate(format: "value == %@", value), evaluatedWith: details)
+            wait(for: [changed], timeout: 10)
+        }
     }
 
     // MARK: Navigation (#12603 review, A2)

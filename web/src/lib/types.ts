@@ -209,7 +209,11 @@ export interface SessionCapabilities {
   model_queue?: boolean;
   queue_edit?: boolean;
   queue_send_now?: boolean;
+  /** Set, possibly empty, where only these messages can be taken back, each by its id (interactive Claude Code). */
+  queue_withdraw?: { client_msg_id: string; text: string }[];
   approve?: boolean;
+  /** A queue edit is refused (queue_changed) when the queue is not its expected_queue, with nothing changed. */
+  queue_expected?: boolean;
   /** This session can receive replies to its native async questions. */
   answer_questions?: boolean;
   /** Native async question capability hint; absent falls back to descriptor/legacy Codex predicate. */
@@ -405,6 +409,9 @@ export interface Session {
   /** A Persona-managed session: the last model ID its process was started with, "" its launcher's default; absent from
    *  an observed session or an older node (docs/protocol/protocol.md, "Summary rows"). */
   requested_model?: string;
+  /** Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195).
+   *  Present only when the session's launcher declares at least one ProviderModel.reported_model. */
+  reported_models?: Record<string, string>;
   permission_mode?: string;
   effort?: string;
   /** This Claude Code may switch to Allow All while it runs: it was started with a flag that allows it (#1379). */

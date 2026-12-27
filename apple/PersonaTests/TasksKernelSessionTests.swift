@@ -1,8 +1,10 @@
 import Foundation
 import PersonaWire
 import PersonalTodos
+import SwiftUI
 import TasksKernel
 import Testing
+import UIKit
 @testable import Persona
 
 /// Unit tests for the iOS TasksKernel & Personal To-dos GA integration layer (#23382, #31885):
@@ -187,7 +189,7 @@ struct TasksKernelSessionTests {
         await mock.on("GET", "/api/v1/tasks", headers: ["X-Persona-Tasks-Revision": "rev-a"], json: Self.coreListJSON)
         await mock.on("GET", "/api/v1/modules/personal-todos/items", json: Self.personalListJSON)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in TaskTransport(baseURL: URL(string: "https://hub.example")!) { req in
             try await mock.handle(req)
         }}, toast: { _ in }))
@@ -233,6 +235,516 @@ struct TasksKernelSessionTests {
         #expect(session.personalStore == nil)
     }
 
+    // MARK: - The page's first frame
+
+    /// Holds the requests to one path until it is opened.
+    @MainActor private final class Gate {
+        var open = false
+        func pass() async { while !open { try? await Task.sleep(for: .milliseconds(5)) } }
+    }
+
+    private static let features: Set<String> = ["tasks_contracts_v1", "tasks_write_routes_v1", "modules", "module.personal-todos"]
+
+    private func scope(group: String = "", hub: String = "https://hub.example", token: String = "tok", manager: String = "assistant") -> TasksKernelScopeKey {
+        TasksKernelScopeKey(group: group, hubURL: hub, tokenFingerprint: token, scope: .manager(TaskManagerID(manager)))
+    }
+
+    private func hub(held path: String? = nil, of manager: String? = nil, by gate: Gate = Gate(), kept: PersonalTodosKept, waitsForDisk: Duration = .milliseconds(500)) async -> (MockHTTP, TasksKernelSession) {
+        let mock = MockHTTP()
+        await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON)
+        await mock.on("GET", "/api/v1/tasks", headers: ["X-Persona-Tasks-Revision": "rev-a"], json: Self.coreListJSON)
+        await mock.on("GET", "/api/v1/modules/personal-todos/items", json: Self.personalListJSON)
+        let session = TasksKernelSession(kept: kept, waitsForDisk: waitsForDisk)
+        session.configure(.init(makeTransport: { _ in TaskTransport(baseURL: URL(string: "https://hub.example")!) { req in
+            if req.url?.path == path, manager == nil || req.value(forHTTPHeaderField: "X-Persona-Manager") == manager { await gate.pass() }
+            return try await mock.handle(req)
+        }}, toast: { _ in }))
+        return (mock, session)
+    }
+
+    private func folder() -> URL { FileManager.default.temporaryDirectory.appending(path: "personal-\(UUID().uuidString)") }
+
+    private func until(_ done: () -> Bool) async throws {
+        for _ in 0..<400 where !done() { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// A phone that read the list of `scope` before, and was started again since.
+    private func keptBefore(_ folder: URL, _ scope: TasksKernelScopeKey, title: String = "From last time") async -> PersonalTodosKept {
+        let before = PersonalTodosKept(folder: folder), answer = Data(Self.personalListJSON.replacingOccurrences(of: "Buy coffee beans", with: title).utf8)
+        if let ticket = before.confirm(TaskManagerID("assistant"), for: before.open(scope)) { before.keep(answer, with: ticket, readAt: .now - 3600) }
+        let whose = self.scope(group: scope.group, hub: scope.hubURL, token: scope.tokenFingerprint)
+        for _ in 0..<400 where before.page(for: whose) == nil { try? await Task.sleep(for: .milliseconds(5)) }
+        await CacheWrites.drain()
+        let now = PersonalTodosKept(folder: folder)
+        now.warm()
+        await now.warmed()
+        return now
+    }
+
+    /// The hub's tasks list takes as long as it likes: the personal list does not wait for it, and the other way round.
+    @Test(arguments: [TasksKernelSurface.personal, .core]) func theSideShownDoesNotWaitForTheOther(shown: TasksKernelSurface) async throws {
+        let folder = folder(), gate = Gate()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let slow = shown == .personal ? "/api/v1/tasks" : "/api/v1/modules/personal-todos/items"
+        let (mock, session) = await hub(held: slow, by: gate, kept: PersonalTodosKept(folder: folder))
+        let opening = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: shown) }
+        func loaded() -> Bool { shown == .personal ? session.personalStore?.list.value != nil : session.coreStore?.list.value != nil }
+        try await until(loaded)
+        #expect(loaded(), "still waiting for the other list")
+        gate.open = true
+        await opening.value
+        #expect(session.personalStore?.list.value?.count == 1 && session.coreStore?.list.value?.rows.count == 1)
+        #expect(await mock.requests.count == 3, "the same three requests as before")
+    }
+
+    /// Going to the other side while the first one is still being read asks for it at once, and only once.
+    @Test func theOtherSideIsReadWhenItIsShown() async throws {
+        let folder = folder(), gate = Gate()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (mock, session) = await hub(held: "/api/v1/modules/personal-todos/items", by: gate, kept: PersonalTodosKept(folder: folder))
+        let opening = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal) }
+        try await until { session.coreStore != nil }
+        await session.shows(.core)
+        #expect(session.coreStore?.list.value?.rows.count == 1)
+        gate.open = true
+        await opening.value
+        #expect(await mock.requests.count == 3)
+    }
+
+    /// Opened again, or after a cold start: the list of last time is there before anything was asked, to look at only.
+    @Test func theListOfLastTimeIsThereAtOnce() async throws {
+        let folder = folder(), gate = Gate()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = await keptBefore(folder, scope())
+        let (mock, session) = await hub(held: "/api/v1/managers", by: gate, kept: kept)
+        let first = try #require(session.personal(for: scope()), "the first frame has nothing to draw")
+        #expect(first.list.value?.map(\.title) == ["From last time"] && !session.canWritePersonal(in: scope()))
+        let opening = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal) }
+        try await until { session.scopeKey != nil }
+        #expect(session.personal(for: scope()) === first && !session.canWritePersonal(in: scope()), "nothing to change before the assistant said so")
+        await #expect(throws: (any Error).self) { try await session.deletePersonalTodo(PersonalTodoID("pt_1")) }
+        gate.open = true
+        await opening.value
+        #expect(session.personalStore === first && first.list.value?.map(\.title) == ["Buy coffee beans"], "the same list, now new")
+        #expect(session.canWritePersonal(in: scope()))
+
+        await session.teardown() // left: the stores go
+        #expect(session.personalStore == nil && session.coreStore == nil && !session.canWritePersonal(in: scope()))
+        try await until { kept.page(for: scope())?.page.items.first?.title == "Buy coffee beans" }
+        #expect(session.personal(for: scope())?.list.value?.map(\.title) == ["Buy coffee beans"], "and the next visit opens with what was read")
+        #expect(await mock.requests.count == 3)
+    }
+
+    /// Another hub, account or assistant: its first frame has nothing of the list before, whether that was kept or on screen.
+    @Test func nothingOfAnotherHubAccountOrAssistant() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (_, session) = await hub(kept: await keptBefore(folder, scope()))
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        for other in [scope(hub: "https://other.example", token: "theirs"), scope(token: "someone-else"), scope(manager: "work"), scope(group: "g2")] {
+            #expect(session.personal(for: other) == nil && !session.canWritePersonal(in: other), "\(other)")
+        }
+        #expect(session.personal(for: scope()) != nil)
+    }
+
+    /// The same, drawn: the page moves to another account and its very next layout has no title of the one before.
+    @Test func theFirstFrameAfterAnotherAccountHasNoOldTitle() async throws {
+        let folder = folder(), request = TodosSurfaceRequest.shared, before = request.surface
+        try automation(true)
+        defer { request.surface = before; try? automation(false); try? FileManager.default.removeItem(at: folder) }
+        request.surface = .personal
+        let (_, session) = await hub(kept: await keptBefore(folder, scope()))
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        func page(_ key: TasksKernelScopeKey) -> some View {
+            NavigationStack {
+                TasksKernelPlacePage(snapshot: HostScopeSnapshot(scopeKey: key, helloFeatures: Self.features, managerNames: [:], fallbackManagerID: nil,
+                                                                 todosSplit: true, hasPersonalTodos: true, settingsRevision: 0, rosterSignature: ""),
+                                     session: session)
+            }
+            .environment(AppModel.shared)
+        }
+        let scene = try #require(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene), host = UIHostingController(rootView: page(scope()))
+        window.rootViewController = host
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await until { words(host.view).contains { $0.contains("Buy coffee beans") } }
+        #expect(words(host.view).contains { $0.contains("Buy coffee beans") }, "the page shows its list")
+        host.rootView = page(scope(token: "someone-else"))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        #expect(!words(host.view).contains { $0.contains("Buy coffee beans") }, "the frame right after")
+    }
+
+    /// With no assistive technology running SwiftUI builds no accessibility elements: on as XCUITest turns it on, and off again
+    /// for the tests that follow in this process (as `CallScreenTests`).
+    private func automation(_ on: Bool) throws {
+        let handle = try #require(dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW))
+        let set = try #require(dlsym(handle, "_AXSSetAutomationEnabled"))
+        typealias Enable = @convention(c) (Int32) -> Void
+        unsafeBitCast(set, to: Enable.self)(on ? 1 : 0)
+    }
+
+    private func words(_ e: NSObject, depth: Int = 0) -> [String] {
+        guard depth < 40 else { return [] }
+        var out = [e.accessibilityLabel, (e as? UILabel)?.text].compactMap { $0 }
+        for case let child as NSObject in e.accessibilityElements ?? [] { out += words(child, depth: depth + 1) }
+        for view in (e as? UIView)?.subviews ?? [] { out += words(view, depth: depth + 1) }
+        return out
+    }
+
+    /// The assistant is away or cannot be asked: the list stays, says that it was not updated, and cannot be changed. Off for
+    /// good: it goes, from the disk too.
+    @Test func whatStaysWhenTheAssistantCannotBeAsked() async throws {
+        for answer in ["offline", "down", "off"] {
+            let folder = folder()
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let kept = await keptBefore(folder, scope())
+            let (mock, session) = await hub(kept: kept)
+            switch answer {
+            case "offline": await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON.replacingOccurrences(of: "\"online\": true", with: "\"online\": false"))
+            case "off": await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON.replacingOccurrences(of: ", \"module.personal-todos\"", with: ""))
+            default: await mock.on("GET", "/api/v1/managers") { _ in throw URLError(.notConnectedToInternet) }
+            }
+            await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+            #expect(!session.canWritePersonal(in: scope()), "\(answer)")
+            await CacheWrites.drain()
+            let again = PersonalTodosKept(folder: folder)
+            again.warm()
+            await again.warmed()
+            if answer == "off" {
+                #expect(session.personal(for: scope()) == nil && again.page(for: scope()) == nil)
+            } else {
+                guard case .failed(let error, let rows?) = session.personal(for: scope())?.list else { Issue.record("\(answer): the list went"); continue }
+                #expect(rows.map(\.title) == ["From last time"] && again.page(for: scope()) != nil)
+                let said = TasksKernelFormat.notUpdated(since: session.personalStore?.readAt, error)
+                #expect(said.contains("\n"), "since when, and why")
+                await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON) // back, and Retry, or a pull
+                await session.personal(for: scope())?.send(.refresh)
+                #expect(session.personal(for: scope())?.list.value?.map(\.title) == ["Buy coffee beans"] && session.canWritePersonal(in: scope()))
+            }
+        }
+    }
+
+    /// A to-do opened from the kept list before the assistant answered: the page under it goes and its question with it, so
+    /// the to-do's own page asks. It is read once, and can be changed then.
+    @Test func aToDoOpenedBeforeTheAnswerIsReadOnce() async throws {
+        let folder = folder(), gate = Gate(), item = "/api/v1/modules/personal-todos/items/pt_1"
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (mock, session) = await hub(held: "/api/v1/managers", by: gate, kept: await keptBefore(folder, scope()))
+        await mock.on("GET", item, json: #"{"item":{"id":"pt_1","title":"Buy coffee beans","notes":"dark roast","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}}"#)
+        let store = try #require(session.personal(for: scope()))
+        let page = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal) }
+        try await until { session.scopeKey != nil }
+        let pushed = Task { await store.send(.openDetail(PersonalTodoID("pt_1"))) }
+        page.cancel()
+        try await until { store.detail.value != nil }
+        #expect(store.detail.value?.title == "From last time" && !session.canWritePersonal(in: scope()), "the row's own copy meanwhile")
+        gate.open = true
+        await page.value
+        await pushed.value
+        try await until { store.detail.value?.notes == "dark roast" }
+        #expect(store.detail.value?.notes == "dark roast" && session.canWritePersonal(in: scope()))
+        #expect(await mock.requests.filter { $0.url.path == item }.count == 1)
+        await store.send(.refresh)
+        #expect(await mock.requests.filter { $0.url.path == item }.count == 1, "the list's reads do not ask for it again")
+    }
+
+    /// Opened while the assistant is away: it says why, and Retry there asks again.
+    @Test func aToDoOpenedWhileTheAssistantIsAwaySaysSo() async throws {
+        let folder = folder(), item = "/api/v1/modules/personal-todos/items/pt_1"
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (mock, session) = await hub(kept: await keptBefore(folder, scope()))
+        await mock.on("GET", "/api/v1/managers") { _ in throw URLError(.notConnectedToInternet) }
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        let store = try #require(session.personal(for: scope()))
+        await store.send(.openDetail(PersonalTodoID("pt_1")))
+        guard case .failed(_, let row?) = store.detail else { Issue.record("no reason"); return }
+        #expect(row.title == "From last time")
+        await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON)
+        await mock.on("GET", item, json: #"{"item":{"id":"pt_1","title":"Buy coffee beans","created_at":"2026-12-01T00:00:00Z","updated_at":"2026-12-01T00:00:00Z"}}"#)
+        await store.send(.openDetail(PersonalTodoID("pt_1")))
+        try await until { store.detail.value?.title == "Buy coffee beans" }
+        #expect(store.detail.value?.title == "Buy coffee beans" && session.canWritePersonal(in: scope()))
+    }
+
+    /// The disk was slower than the page: the copy is shown when it comes, and goes on as the page's list.
+    @Test func aCopyReadLateIsStillShown() async throws {
+        let folder = folder(), gate = Gate()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = await keptBefore(folder, scope())
+        let kept = PersonalTodosKept(folder: folder)
+        let (_, session) = await hub(held: "/api/v1/managers", by: gate, kept: kept)
+        #expect(session.personal(for: scope()) == nil)
+        let opening = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .core) }
+        try await until { session.scopeKey != nil }
+        kept.warm()
+        await kept.warmed()
+        let shown = try #require(session.personal(for: scope()), "it came too late")
+        #expect(shown.list.value?.map(\.title) == ["From last time"])
+        gate.open = true
+        await opening.value
+        #expect(session.personalStore === shown && shown.list.value?.map(\.title) == ["Buy coffee beans"])
+    }
+
+    /// The disk was slower than the news that the assistant cannot be asked: the list comes all the same, says why it is not newer, and
+    /// goes on as the page's list once it can be asked.
+    @Test func aCopyReadAfterTheAssistantCouldNotBeAsked() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = PersonalTodosKept(folder: folder), (mock, session) = await hub(kept: kept)
+        await mock.on("GET", "/api/v1/managers") { _ in throw URLError(.notConnectedToInternet) }
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        #expect(session.discoveryLoaded && session.personal(for: scope()) == nil)
+        _ = await keptBefore(folder, scope()) // as if the disk had it only now
+        kept.warm()
+        await kept.warmed()
+        let late = try #require(session.personal(for: scope()), "the list on the phone is not shown")
+        guard case .failed(_, let rows?) = late.list else { Issue.record("it does not say that it is not updated"); return }
+        #expect(rows.map(\.title) == ["From last time"] && !session.canWritePersonal(in: scope()))
+        await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON)
+        await late.send(.refresh) // Retry
+        #expect(session.personalStore === late && late.list.value?.map(\.title) == ["Buy coffee beans"] && session.canWritePersonal(in: scope()))
+    }
+
+    /// A read under way is waited for, half a second at most, before the page says that the assistant cannot be asked.
+    @Test func theCopyOnItsWayIsWaitedFor() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = await keptBefore(folder, scope())
+        let kept = PersonalTodosKept(folder: folder), (mock, session) = await hub(kept: kept, waitsForDisk: .seconds(20)) // however busy the machine
+        await mock.on("GET", "/api/v1/managers") { _ in throw URLError(.notConnectedToInternet) }
+        kept.warm() // as the page opens, and the answer that there is no connection comes at once
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        guard case .failed(_, let rows?) = session.personal(for: scope())?.list else { Issue.record("decided before the copy was read"); return }
+        #expect(session.discoveryLoaded && rows.map(\.title) == ["From last time"])
+        let none = PersonalTodosKept(folder: folder.appending(path: "nothing")), began = ContinuousClock.now
+        await none.warmed(within: .seconds(5))
+        #expect(ContinuousClock.now - began < .seconds(1), "nothing under way, nothing to wait for")
+    }
+
+    /// The module was switched off while an answer was being cut, and one more comes after: neither is kept. On again, it is.
+    @Test func nothingIsKeptOfAModuleThatIsOff() async throws {
+        let folder = folder(), kept = PersonalTodosKept(folder: folder), work = TaskManagerID("work"), answer = Data(Self.personalListJSON.utf8), theirs = scope(manager: "work")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let visit = kept.open(theirs), ticket = try #require(kept.confirm(work, for: visit))
+        kept.keep(answer, with: ticket)
+        kept.isOff(for: visit)
+        kept.keep(answer, with: ticket)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(kept.page(for: theirs) == nil)
+        #expect(await onDisk(folder, theirs) == nil)
+        let again = try #require(kept.confirm(work, for: visit))
+        kept.keep(answer, with: ticket) // from before it was off
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(kept.page(for: theirs) == nil)
+        kept.keep(answer, with: again)
+        try await until { kept.page(for: theirs) != nil }
+        #expect(kept.page(for: theirs) != nil)
+    }
+
+    /// The titles of the copy that an app started now finds for `scope`; nil when there is none.
+    private func onDisk(_ folder: URL, _ scope: TasksKernelScopeKey) async -> [String]? {
+        await CacheWrites.drain()
+        let later = PersonalTodosKept(folder: folder)
+        later.warm()
+        await later.warmed()
+        return later.page(for: scope)?.page.items.map(\.title)
+    }
+
+    /// Whose list the page wants, changed from the one whose copy is on the phone.
+    enum Change: CaseIterable { case server, account, assistant, defaultOfAll, moduleOff }
+    /// How far the phone was when it changed.
+    enum Moment: CaseIterable {
+        /// The copy was in memory.
+        case copyRead
+        /// It was still being read from the disk, and was there before the hub said anything.
+        case copyBeingRead
+        /// The new one's list could not be read.
+        case newListFails
+        /// The app ended before the hub had said anything.
+        case appEnds
+    }
+
+    /// The old list is neither shown nor left for the next start, whatever changed and however far the phone was. Only what the app could not
+    /// know yet when it ended stays: that the module is off, and who the default assistant is.
+    @Test(arguments: Change.allCases, Moment.allCases) func theCopyIsItsOwnersOnly(change: Change, moment: Moment) async throws {
+        let folder = folder(), all = TasksKernelScopeKey(group: "", hubURL: "https://hub.example", tokenFingerprint: "tok", scope: .all)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = scope(), title = "From last time"
+        let new = switch change {
+        case .server: scope(group: "g2", hub: "https://other.example", token: "theirs")
+        case .account: scope(token: "someone-else")
+        case .assistant: scope(manager: "work")
+        case .defaultOfAll: all
+        case .moduleOff: old
+        }
+        _ = await keptBefore(folder, change == .defaultOfAll ? all : old, title: title)
+        #expect(await onDisk(folder, old) == [title])
+        let kept = PersonalTodosKept(folder: folder), gate = Gate()
+        let (mock, session) = await hub(held: moment == .appEnds || moment == .copyBeingRead ? "/api/v1/managers" : nil, by: gate, kept: kept)
+        if change == .defaultOfAll {
+            await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON.replacingOccurrences(of: #""default": "assistant""#, with: #""default": "work""#))
+        } else if change == .moduleOff {
+            await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON.replacingOccurrences(of: #"["modules", "module.personal-todos"]"#, with: #"["modules"]"#))
+        }
+        if moment == .newListFails { await mock.on("GET", "/api/v1/modules/personal-todos/items") { _ in throw URLError(.timedOut) } }
+        kept.warm()
+        if moment != .copyBeingRead { await kept.warmed() }
+        let opening = Task { await session.activate(scopeKey: new, helloFeatures: Self.features, first: .personal) }
+        if moment == .appEnds || moment == .copyBeingRead { try await until { session.scopeKey == new } } else { await opening.value }
+        await kept.warmed()
+        if moment == .copyBeingRead { // read by now, before the hub's answer
+            #expect((await onDisk(folder, old) == [title]) == (change == .moduleOff || change == .defaultOfAll))
+            gate.open = true
+            await opening.value
+        }
+        try await Task.sleep(for: .milliseconds(60)) // what is being cut
+        let isUnknown = moment == .appEnds && (change == .moduleOff || change == .defaultOfAll)
+        let shown = session.personal(for: new)?.list.value?.map(\.title) ?? []
+        #expect(shown.contains(title) == (isUnknown && change == .moduleOff), "\(shown)")
+        let atNextStart = await onDisk(folder, new) ?? []
+        #expect(atNextStart.contains(title) == (isUnknown && change == .moduleOff), "\(atNextStart)")
+        #expect((await onDisk(folder, old) == [title]) == isUnknown, "it may only stay where nobody knew better")
+        gate.open = true
+        await opening.value
+    }
+
+    /// An answer is being cut as another page opens: it is not kept under the new one, nor for the next start.
+    @Test func aCutThatEndsUnderAnotherPage() async throws {
+        let folder = folder(), kept = PersonalTodosKept(folder: folder), assistant = TaskManagerID("assistant")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let ticket = try #require(kept.confirm(assistant, for: kept.open(scope())))
+        kept.keep(Data(Self.personalListJSON.utf8), with: ticket)
+        _ = kept.open(scope(manager: "work"))
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(kept.page(for: scope()) == nil)
+        #expect(await onDisk(folder, scope()) == nil)
+    }
+
+    /// The page opens for another account with nothing in memory, as after a memory warning: the file of the one before is read, and goes.
+    @Test func anothersFileIsFoundOnOpening() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = await keptBefore(folder, scope())
+        let kept = PersonalTodosKept(folder: folder)
+        _ = kept.open(scope(token: "someone-else"))
+        await kept.warmed()
+        #expect(await onDisk(folder, scope()) == nil)
+    }
+
+    /// The same server at another address, as at home and outside: the copy is there, and stays.
+    @Test func theSameServerAtAnotherAddress() async throws {
+        let folder = folder(), outside = scope(hub: "https://outside.example")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let kept = await keptBefore(folder, scope()), (mock, session) = await hub(kept: kept)
+        await mock.on("GET", "/api/v1/managers") { _ in throw URLError(.notConnectedToInternet) }
+        #expect(session.personal(for: outside)?.list.value?.map(\.title) == ["From last time"], "in the first frame")
+        await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal)
+        await session.activate(scopeKey: outside, helloFeatures: Self.features, first: .personal)
+        #expect(session.personal(for: outside)?.list.value?.map(\.title) == ["From last time"])
+        #expect(await onDisk(folder, scope()) == ["From last time"])
+    }
+
+    /// All assistants are shown, and the new default one is away: the old one's list goes from the page all the same.
+    @Test func theNewDefaultAssistantIsAway() async throws {
+        let folder = folder(), all = TasksKernelScopeKey(group: "", hubURL: "https://hub.example", tokenFingerprint: "tok", scope: .all)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (mock, session) = await hub(kept: PersonalTodosKept(folder: folder))
+        await session.activate(scopeKey: all, helloFeatures: Self.features, first: .personal)
+        #expect(session.personalStore?.manager == TaskManagerID("assistant") && session.personalStore?.list.value?.count == 1)
+        let away = Self.fullRosterJSON.replacingOccurrences(of: #""default": "assistant""#, with: #""default": "work""#).replacingOccurrences(of: #""online": true"#, with: #""online": false"#)
+        await mock.on("GET", "/api/v1/managers", json: away)
+        await session.activate(scopeKey: all, helloFeatures: Self.features, first: .personal)
+        #expect(session.personalStore == nil && session.personalAccess != .available)
+        #expect(await onDisk(folder, scope()) == nil)
+    }
+
+    /// A file from before a copy said whose it is, whatever it holds, is no copy, and goes.
+    @Test func aCopyThatDoesNotSayWhose() async throws {
+        let folder = folder(), file = folder.appending(path: "personal-todos-page.json")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let answer = Data(Self.personalListJSON.utf8).base64EncodedString()
+        try Data(#"{"group":"","hubURL":"https://hub.example","token":"tok","scope":"manager:assistant","manager":"assistant","readAt":"2026-12-26T08:00:00Z","answer":"\#(answer)"}"#.utf8).write(to: file)
+        #expect(await onDisk(folder, scope()) == nil)
+        await CacheWrites.drain()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// The default assistant changed while the old one's list was on its way: what comes late is not kept as the new one's.
+    @Test func aLateAnswerOfTheLastDefaultAssistantIsNotKept() async throws {
+        let folder = folder(), gate = Gate(), kept = PersonalTodosKept(folder: folder)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let all = TasksKernelScopeKey(group: "", hubURL: "https://hub.example", tokenFingerprint: "tok", scope: .all), old = TaskManagerID("assistant"), new = TaskManagerID("work")
+        let (mock, session) = await hub(held: "/api/v1/modules/personal-todos/items", of: old.rawValue, by: gate, kept: kept)
+        let opening = Task { await session.activate(scopeKey: all, helloFeatures: Self.features, first: .personal) }
+        try await until { session.personalStore?.manager == old && session.personalStore?.list.isLoading == true }
+        let late = try #require(session.personalStore)
+        await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON.replacingOccurrences(of: #""default": "assistant""#, with: #""default": "work""#))
+        await session.activate(scopeKey: all, helloFeatures: Self.features, first: .personal)
+        try await until { kept.page(for: scope(manager: "work")) != nil }
+        gate.open = true
+        await opening.value
+        try await until { late.list.value != nil }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(late.list.value != nil, "the old one's answer did come")
+        #expect(kept.page(for: scope(manager: "work")) != nil && kept.page(for: scope()) == nil && session.personalStore?.manager == new)
+    }
+
+    /// Signed out while an answer was on its way: it is not kept, nor one more that comes after. Another group's copy is.
+    @Test func anAnswerAfterSigningOutIsNotKept() async throws {
+        for groups in [nil, ["g2"], ["g1"]] as [Set<String>?] {
+            let folder = folder(), kept = PersonalTodosKept(folder: folder), theirs = scope(group: "g2"), answer = Data(Self.personalListJSON.utf8), assistant = TaskManagerID("assistant")
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let visit = kept.open(theirs), ticket = try #require(kept.confirm(assistant, for: visit))
+            kept.keep(answer, with: ticket) // being cut as they go
+            kept.forget(groups: groups)
+            kept.keep(answer, with: ticket) // and one more
+            try await Task.sleep(for: .milliseconds(100))
+            let stays = groups == ["g1"]
+            #expect((kept.page(for: theirs) != nil) == stays && (kept.confirm(assistant, for: visit) != nil) == stays, "\(groups ?? [])")
+            #expect((await onDisk(folder, theirs) != nil) == stays)
+            kept.keep(answer, with: try #require(kept.confirm(assistant, for: kept.open(theirs)))) // paired again
+            try await until { kept.page(for: theirs) != nil }
+            #expect(kept.page(for: theirs) != nil)
+        }
+    }
+
+    /// The side changed while the assistant was still being asked: the one shown now is read first.
+    @Test func theSideShownWhenTheAnswerComesIsReadFirst() async throws {
+        let folder = folder(), gate = Gate()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (mock, session) = await hub(held: "/api/v1/managers", by: gate, kept: PersonalTodosKept(folder: folder))
+        let opening = Task { await session.activate(scopeKey: scope(), helloFeatures: Self.features, first: .personal) }
+        try await until { session.scopeKey != nil }
+        await session.shows(.core)
+        gate.open = true
+        await opening.value
+        #expect(await mock.requests.map { $0.url.path }.dropFirst().first == "/api/v1/tasks")
+    }
+
+    /// Signed out: gone at once, and from the disk.
+    @Test func signedOutNothingIsKept() async throws {
+        let folder = folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for all in [true, false] {
+            let kept = await keptBefore(folder, scope())
+            #expect(kept.page(for: scope()) != nil)
+            kept.forget(groups: ["another"])
+            #expect(kept.page(for: scope()) != nil)
+            if all { kept.forget() } else { kept.forget(groups: [""]) }
+            #expect(kept.page(for: scope()) == nil)
+            await CacheWrites.drain()
+            #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty != false)
+        }
+        // The next account on the same pairing opens the page: the copy of the one before goes too.
+        let kept = await keptBefore(folder, scope())
+        _ = kept.open(scope(token: "someone-else"))
+        await CacheWrites.drain()
+        #expect(kept.page(for: scope()) == nil && (try? FileManager.default.contentsOfDirectory(atPath: folder.path))?.isEmpty != false)
+    }
+
     @Test func coreWritesAndPersonalDelegationTargetExplicitManagerAddress() async throws {
         let mock = MockHTTP()
         await mock.on("GET", "/api/v1/managers", json: Self.fullRosterJSON)
@@ -254,7 +766,7 @@ struct TasksKernelSessionTests {
         {"time_zone":"Asia/Shanghai","entries":[{"id":"pt_1","title":"Buy coffee beans","day":"2026-12-06","all_day":true,"done":false,"reminding":false}]}
         """#)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in TaskTransport(baseURL: URL(string: "https://hub.example")!) { req in
             try await mock.handle(req)
         }}, toast: { _ in }))
@@ -311,7 +823,7 @@ struct TasksKernelSessionTests {
         await mock.on("POST", "/api/v1/tasks/task_1/gates/blk_2/satisfy", json: #"{"ok":true}"#)
         await mock.on("DELETE", "/api/v1/tasks/task_1/gates/blk_1", json: #"{"ok":true}"#)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in TaskTransport(baseURL: URL(string: "https://hub.example")!) { req in
             try await mock.handle(req)
         }}, toast: { _ in }))
@@ -352,7 +864,7 @@ struct TasksKernelSessionTests {
         // 1. Roster fails -> capabilityUnknown, zero stores, zero write requests sent.
         let failingMock = MockHTTP()
         await failingMock.on("GET", "/api/v1/managers", status: 503, json: #"{"code":"offline","error":"roster unavailable"}"#)
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in failingMock.makeTransport() }, toast: { _ in }))
         let unknownScope = TasksKernelScopeKey(
             group: "",
@@ -646,5 +1158,12 @@ struct TasksKernelSessionTests {
         #expect(TasksKernelFormat.rememberedTaskFilter == .all)
         UserDefaults.standard.set("later_choice", forKey: key)
         #expect(TasksKernelFormat.rememberedTaskFilter == .active)
+    }
+}
+
+extension PersonalTodosKept {
+    /// A copy of a test's own, never the app's on the simulator.
+    static func forTests() -> PersonalTodosKept {
+        PersonalTodosKept(folder: FileManager.default.temporaryDirectory.appending(path: "personal-\(UUID().uuidString)"))
     }
 }

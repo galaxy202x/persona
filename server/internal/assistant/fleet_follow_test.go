@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -136,40 +137,36 @@ func TestFollowCarriesTheCallersDeadline(t *testing.T) {
 // A channel run's follow that failed is asked again by its watcher once due, and not after it was taken or the run
 // stopped following.
 func TestAChannelRunsFailedFollowIsRetried(t *testing.T) {
+	synctest.Test(t, testChannelRunFollowRetry)
+}
+
+func testChannelRunFollowRetry(t *testing.T) {
 	s, d := newFollowTest(t)
-	old := followRetryEvery
-	followRetryEvery = 0
-	t.Cleanup(func() { followRetryEvery = old })
+	retry := func(session string, want int) {
+		t.Helper()
+		elapse(followRetryEvery)
+		s.retryFollow("mac", session)
+		if got := d.askedTimes(); got != want {
+			t.Fatalf("after retrying %s: asked %d times, want %d", session, got, want)
+		}
+	}
 	ctx := context.Background()
 	d.follow = func(context.Context, bool) error { return errNode }
 	s.followSession(ctx, "mac", "s1")
 	if d.askedTimes() != 1 {
 		t.Fatalf("asked %d times, want 1", d.askedTimes())
 	}
-	s.retryFollow("mac", "s1")
-	if d.askedTimes() != 2 {
-		t.Fatalf("the failed follow was not asked again (asked %d)", d.askedTimes())
-	}
+	retry("s1", 2)
 	d.mu.Lock()
 	d.follow = nil
 	d.mu.Unlock()
-	s.retryFollow("mac", "s1")
-	if d.askedTimes() != 3 {
-		t.Fatalf("asked %d times, want 3", d.askedTimes())
-	}
-	s.retryFollow("mac", "s1")
-	if d.askedTimes() != 3 {
-		t.Fatalf("a taken follow was asked again (asked %d)", d.askedTimes())
-	}
+	retry("s1", 3)
+	retry("s1", 3) // A successful follow is no longer due.
 
 	d.mu.Lock()
 	d.follow = func(context.Context, bool) error { return errNode }
 	d.mu.Unlock()
 	s.followSession(ctx, "mac", "s2")
 	s.unfollowSession("mac", "s2")
-	n := d.askedTimes()
-	s.retryFollow("mac", "s2")
-	if d.askedTimes() != n {
-		t.Fatal("a follow no run wants any more was asked again")
-	}
+	retry("s2", d.askedTimes()) // No run wants this session anymore.
 }

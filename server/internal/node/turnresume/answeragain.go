@@ -28,12 +28,15 @@ func AnswerAgainCurrent(_ context.Context, d AnswerAgainDeps, id, after string) 
 	if after == "" {
 		return nil
 	}
+	if d == nil {
+		return errors.New("answer_again dependencies unavailable")
+	}
 	changed := func() error { return d.Refusal(assistantwire.CodeAnswerAgainChanged, "the conversation moved on") }
 	if cause := d.StopCause(id); cause == proto.StopUser || cause == proto.StopExit {
 		return changed()
 	}
 	f, err := d.Transcript(id)
-	if err != nil {
+	if err != nil || f == nil {
 		return changed()
 	}
 	if err := d.Refresh(id, f); err != nil {

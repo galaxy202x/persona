@@ -127,21 +127,31 @@ func (h *Manager) meetingsCaller(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-func writeManualGrantErr(w http.ResponseWriter, code string, manual *meetingwire.ManualRedirectError) {
+// manualGrantMessage renders the manual-setup sentence in the request's language, using the same localization
+// apierr.CodeBody applies to the error body.
+func manualGrantMessage(w http.ResponseWriter, code string, manual *meetingwire.ManualRedirectError) string {
 	msg := i18n.Err("hub-meetings.err_grant_manual_no_console", i18n.Args{"redirect_uri": manual.RedirectURI})
 	if manual.ConsoleURL != "" {
 		msg = i18n.Err("hub-meetings.err_grant_manual", i18n.Args{"redirect_uri": manual.RedirectURI, "console_url": manual.ConsoleURL})
 	}
 	body := apierr.CodeBody(w, http.StatusServiceUnavailable, code, msg)
-	body["manual"] = true
-	body["redirect_uri"] = manual.RedirectURI
-	if manual.ConsoleURL != "" {
-		body["console_url"] = manual.ConsoleURL
-	}
-	if manual.AuthorizeURL != "" {
-		body["authorize_url"] = manual.AuthorizeURL
-	}
-	writeErrorBody(w, http.StatusServiceUnavailable, body)
+	message, _ := body["error"].(string)
+	return message
+}
+
+// writeMeetingsManualGrantErr answers calendar_grant_unavailable with the generated MeetingsError carrying the manual
+// redirect fields; optional fields the provider did not return stay omitted by omitempty.
+func writeMeetingsManualGrantErr(w http.ResponseWriter, manual *meetingwire.ManualRedirectError) {
+	const code = codeMeetingsGrantUnavailable
+	message := manualGrantMessage(w, code, manual)
+	writeWireError(w, http.StatusServiceUnavailable, code, message, meetingwire.MeetingsError{
+		Message:      message,
+		Code:         meetingwire.MeetingsErrorCode(code),
+		Manual:       true,
+		RedirectUri:  manual.RedirectURI,
+		ConsoleURL:   manual.ConsoleURL,
+		AuthorizeURL: manual.AuthorizeURL,
+	})
 }
 
 // writeMeetingsErr answers err of the meetings layer as its refusal.
@@ -155,7 +165,7 @@ func writeMeetingsErr(w http.ResponseWriter, err error) {
 	case errors.Is(err, meetingwire.ErrNotFound):
 		writeErrCode(w, http.StatusNotFound, codeMeetingsNotFound, i18n.Err("hub-meetings.err_not_found"))
 	case errors.As(err, &manual):
-		writeManualGrantErr(w, codeMeetingsGrantUnavailable, manual)
+		writeMeetingsManualGrantErr(w, manual)
 	case errors.Is(err, meetingwire.ErrGrantRetry):
 		writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsUnavailable, i18n.Err("hub-meetings.err_grant_retry"))
 	case errors.Is(err, meetingwire.ErrGrantUnavailable):

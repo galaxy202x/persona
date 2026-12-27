@@ -23,7 +23,6 @@ import (
 const TaskStateMaxBytes = 4096
 
 var errTaskStateChanged = i18n.Err("assistant-schedule.task_state_changed")
-var errTaskStateDraftChanged = errors.New("scheduled run state changed while it was being saved")
 var errTaskStateRunIDKey = errors.New("schedule_state_set run_key must be the 32-hex key from the current scheduled prompt, not schedule_run_id (run_...). Pass only the run_key value printed after \"call schedule_state_set with run_key\"")
 
 // TaskStateNote holds the task's durable cursor. A revision also covers an explicit
@@ -132,6 +131,10 @@ const taskStateRunTail = " and text set to the updated state (the parameter is n
 // flight (#33593, rolling upgrade).
 const taskStateRunTailLegacy = " and the updated state text (up to 4096 bytes). Keep cursors and what was already reported.）" // i18n-ignore: English prompt delimiters, not Chinese copy
 
+// TaskStateDraft is what a run staged while a watcher owns it: the watcher saves it once it has confirmed the run, and
+// closes it whatever the outcome (closeTaskStateDraft), so a draft lives no longer than its watch. deadline is that
+// watch's cap. It never refuses a run on its own: a draft found past it has no watcher left to save it, so it is
+// dropped and the write is judged by the run's identity instead (saveLateTaskState).
 type TaskStateDraft struct {
 	TaskID   string `json:"-"`
 	RunID    string `json:"-"`
@@ -140,6 +143,39 @@ type TaskStateDraft struct {
 	Text     string `json:"-"`
 	deadline time.Time
 }
+
+// runStateClaim is the saved state a recurring run may still replace, kept on its run record so the run is recognized
+// after its watch ended or the hub restarted (#42882). Bound is false on a one-off run and on a record written before
+// the claim existed: neither writes late. Base is the task's state revision the run's prompt was built from. Saved is
+// the revision this run wrote itself, 0 while it has written none.
+type runStateClaim struct {
+	Bound bool   `json:"bound,omitempty"`
+	Base  uint64 `json:"base,omitempty"`
+	Saved uint64 `json:"saved,omitempty"`
+}
+
+// allows reports whether the task's state at rev is still this run's to replace: nothing was saved since the run
+// started, or the latest save is the run's own.
+func (c runStateClaim) allows(rev uint64) bool {
+	return c.Bound && (rev == c.Base || c.Saved != 0 && rev == c.Saved)
+}
+
+// bindRunStateClaim gives a stored run record its claim when it has none. The next run save stores it.
+func (c *Component) bindRunStateClaim(runID string, claim runStateClaim) {
+	c.sched.Mu.Lock()
+	defer c.sched.Mu.Unlock()
+	i := slices.IndexFunc(c.sched.Runs, func(run ScheduleRun) bool { return runID != "" && run.ID == runID })
+	if i >= 0 && !c.sched.Runs[i].StateClaim.Bound {
+		c.sched.Runs[i].StateClaim = claim
+	}
+}
+
+// taskStateLateKeep bounds how long after its dispatch a run may still save state once no watcher owns it: the window
+// in which an unconfirmed run's receipt is still reconciled (recentReceipt).
+const taskStateLateKeep = doneKeep
+
+// taskStateDraftLeak is how far past its watch's cap a draft is taken for one no watcher will close.
+const taskStateDraftLeak = RunWatchTimeout
 
 func (c *Component) OpenTaskStateDraft() string {
 	return c.OpenTaskStateDraftFor("", "")
@@ -153,12 +189,68 @@ func (c *Component) OpenTaskStateDraftFor(taskID, runID string) string {
 	if c.sched.StateDrafts == nil {
 		c.sched.StateDrafts = make(map[string]TaskStateDraft)
 	}
+	now := c.scheduleNow()
+	// Every watcher closes its own draft, so this finds nothing unless one was lost. It keeps the map bounded by the
+	// runs under watch whatever happens.
+	for k, draft := range c.sched.StateDrafts {
+		if !draft.deadline.IsZero() && now.Sub(draft.deadline) >= taskStateDraftLeak {
+			delete(c.sched.StateDrafts, k)
+		}
+	}
 	c.sched.StateDrafts[key] = TaskStateDraft{
 		TaskID:   taskID,
 		RunID:    runID,
-		deadline: c.runWatchCapAt(time.Time{}, c.scheduleNow()),
+		deadline: c.runWatchCapAt(time.Time{}, now),
 	}
 	return key
+}
+
+// holdTaskStateDraft moves the draft's bound to its watch's cap, which counts from when the run started. The draft
+// was opened before the run was sent, and the time until it started (a slot, a new conversation) is not the run's.
+func (c *Component) holdTaskStateDraft(key string, capAt time.Time) {
+	if key == "" {
+		return
+	}
+	c.sched.Mu.Lock()
+	defer c.sched.Mu.Unlock()
+	if draft, ok := c.sched.StateDrafts[key]; ok && capAt.After(draft.deadline) {
+		draft.deadline = capAt
+		c.sched.StateDrafts[key] = draft
+	}
+}
+
+// closeTaskStateDraft ends the watcher's hold on its run's draft. With save, the watch ended without a verdict on the
+// run, so what the run staged is saved now through the late path's checks: no later step is certain to save it, and
+// the tool already answered that it was staged. Taking the draft and saving it share one critical section with the
+// tool's staging, so a write is either in the draft that is saved here or finds no draft and saves itself afterwards.
+func (c *Component) closeTaskStateDraft(key string, run ScheduleRun, save bool) {
+	if key == "" {
+		return
+	}
+	if !save {
+		c.takeTaskStateDraft(key)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sc, err := c.LockedSchedule(ctx)
+	if err != nil {
+		c.takeTaskStateDraft(key)
+		return
+	}
+	draft, ok := sc.StateDrafts[key]
+	delete(sc.StateDrafts, key)
+	if !ok || draft.Session == "" {
+		sc.Mu.Unlock()
+		return
+	}
+	reason, err := c.saveLateTaskStateLocked(sc, run.ID, draft.Machine, draft.Session, draft.Text, c.scheduleNow())
+	sc.Mu.Unlock()
+	if err != nil || reason != "" {
+		c.host.Logf("scheduled run %s: staged state not saved when its watch ended reason=%s err=%v", run.ID, reason, err)
+		return
+	}
+	c.BroadcastSchedule()
 }
 
 // restoreTaskStateDraft reopens a run's state draft up to the recovered watch's cap.
@@ -192,18 +284,6 @@ func (c *Component) currentTaskStateDraft(key string) (TaskStateDraft, bool) {
 	defer c.sched.Mu.Unlock()
 	draft, ok := c.sched.StateDrafts[key]
 	return draft, ok
-}
-
-// deleteTaskStateDraft removes the exact snapshot that was saved. A newer staged revision stays open and makes the
-// run's success unknown instead of letting RunOK claim state that has not been persisted.
-func (c *Component) deleteTaskStateDraft(key string, saved TaskStateDraft) bool {
-	c.sched.Mu.Lock()
-	defer c.sched.Mu.Unlock()
-	if c.sched.StateDrafts[key] != saved {
-		return false
-	}
-	delete(c.sched.StateDrafts, key)
-	return true
 }
 
 func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
@@ -292,21 +372,137 @@ func (c *Component) ToolScheduleStateSet(ctx context.Context, machine, session s
 			c.logTaskStateRejection("run_key_not_current", input.RunKey, history)
 			return "", fmt.Errorf("the run key must come from the current scheduled turn. A supervision wake can continue an open run only while its prompt is still the latest scheduled prompt in recent history. Otherwise stage state on the next scheduled run with its new key")
 		}
-	} else if !ok {
-		c.sched.Mu.Unlock()
-		c.logTaskStateRejection("draft_missing", input.RunKey, history)
-		return "", fmt.Errorf("this scheduled run is no longer accepting state. A supervision wake cannot reopen it. Stage state on the next scheduled run")
 	}
-	if !draft.deadline.IsZero() && !now.Before(draft.deadline) {
+	if ok && !draft.deadline.IsZero() && !now.Before(draft.deadline) {
+		// Past its watch's cap no watcher is left to save this draft, so staging into it would lose the state.
 		delete(c.sched.StateDrafts, input.RunKey)
-		c.sched.Mu.Unlock()
-		c.logTaskStateRejection("draft_expired", input.RunKey, history)
-		return "", fmt.Errorf("this scheduled run is no longer accepting state. A supervision wake cannot reopen it. Stage state on the next scheduled run")
+		ok = false
 	}
-	draft.Machine, draft.Session, draft.Text = machine, session, *text
-	c.sched.StateDrafts[input.RunKey] = draft
+	if ok {
+		draft.Machine, draft.Session, draft.Text = machine, session, *text
+		c.sched.StateDrafts[input.RunKey] = draft
+		c.sched.Mu.Unlock()
+		return "State staged, but not yet saved. The hub attempts to save it after confirming that this run succeeded.", nil
+	}
 	c.sched.Mu.Unlock()
-	return "State staged, but not yet saved. The hub attempts to save it after confirming that this run succeeded.", nil
+	if !promptCurrent {
+		c.logTaskStateRejection("draft_expired", input.RunKey, history)
+		return "", errTaskStateRunClosed
+	}
+	// No watcher owns this run any more (its watch timed out, the run waited for the owner, or the hub restarted),
+	// yet its prompt is still the conversation's latest scheduled one. The run is judged by its identity, and what it
+	// hands over is saved before the tool answers: nothing is left that would save a staged draft later.
+	return c.saveLateTaskState(ctx, machine, session, input.RunKey, *text, history, idx)
+}
+
+// errTaskStateRunClosed refuses a run that may no longer write state. Nothing was saved.
+var errTaskStateRunClosed = errors.New("this scheduled run is no longer accepting state, so the state was not saved. A supervision wake cannot reopen it. Stage state on the next scheduled run")
+
+// errTaskStateMoved refuses a late write over state that someone else saved after the run started.
+var errTaskStateMoved = errors.New("this scheduled run is no longer accepting state: the task's saved state changed after the run started, so the state was not saved. Stage state on the next scheduled run, which starts from the saved state")
+
+// saveLateTaskState saves state for a run no watcher owns, or refuses it and says so. The run is the one named by the
+// latest scheduled prompt in the caller's conversation (items[prompt], whose key the caller supplied), found again in
+// the stored run records: neither the in-memory draft nor the wall clock decides.
+func (c *Component) saveLateTaskState(ctx context.Context, machine, session, key, text string, history taskStateHistory, prompt int) (string, error) {
+	runID := ""
+	if source := prompts.ItemSource(history.items[prompt]); source != nil {
+		runID = source.ScheduleRunID
+	}
+	sc, err := c.LockedSchedule(ctx)
+	if err != nil {
+		c.logTaskStateRejection("late_schedule_unavailable", key, history)
+		return "", fmt.Errorf("the state was not saved: the schedule could not be read. Retry shortly")
+	}
+	reason, err := c.saveLateTaskStateLocked(sc, runID, machine, session, text, c.scheduleNow())
+	sc.Mu.Unlock()
+	switch {
+	case err != nil:
+		c.logTaskStateRejection("late_save_failed", key, history)
+		return "", fmt.Errorf("the state was not saved: the hub could not write it. Retry shortly")
+	case reason == "late_state_changed":
+		c.logTaskStateRejection(reason, key, history)
+		return "", errTaskStateMoved
+	case reason != "":
+		c.logTaskStateRejection(reason, key, history)
+		return "", errTaskStateRunClosed
+	}
+	c.BroadcastSchedule()
+	return "State saved.", nil
+}
+
+// saveLateTaskStateLocked is the late path's whole decision and its write, under sc.Mu. It saves text when run runID
+// is still the one that may write the task's state: it went to this machine and session, its record is unresolved
+// (not confirmed succeeded, failed or skipped), no later run of the task was dispatched, the task still repeats, and
+// the saved state is the revision the run started from or the one it wrote itself. reason names the first check that
+// failed and is empty when the state was saved.
+func (c *Component) saveLateTaskStateLocked(sc *Schedule, runID, machine, session, text string, now time.Time) (reason string, err error) {
+	// A prompt without a run id (an older node), a record no longer kept and a record without a claim leave nothing
+	// to recognize the run by: the refusal keeps the reason it had when only the draft could (#40572).
+	r := slices.IndexFunc(sc.Runs, func(run ScheduleRun) bool { return runID != "" && run.ID == runID })
+	if r < 0 || !sc.Runs[r].StateClaim.Bound {
+		return "draft_missing", nil
+	}
+	run := sc.Runs[r]
+	switch {
+	case machine == "" || session == "" || run.MachineID != machine || run.SessionID != session:
+		return "late_run_other_session", nil
+	case !run.Phase.Unresolved():
+		return "late_run_ended", nil
+	case run.At.IsZero() || now.Sub(run.At) > taskStateLateKeep:
+		return "late_run_too_old", nil
+	}
+	i := sc.IndexLocked(run.RefID)
+	if i < 0 || sc.Tasks[i].Repeat == RepeatOnce {
+		return "late_task_gone", nil
+	}
+	if sc.Tasks[i].LastSessionID != session || runSuperseded(sc.Runs, r) {
+		return "late_run_superseded", nil
+	}
+	if !run.StateClaim.allows(sc.Tasks[i].StateNote.Rev()) {
+		return "late_state_changed", nil
+	}
+	if err := c.commitTaskStateLocked(sc, i, runID, text); err != nil {
+		c.host.Logf("task %s: could not save state for run %s: %v", sc.Tasks[i].ID, runID, err)
+		return "", err
+	}
+	// No outcome write is certain to follow a late save, so the run's note of it is stored now. A failure leaves the
+	// state saved and the note in memory, where the next run save stores it.
+	if err := c.saveRunStateLocked(sc); err != nil {
+		c.host.Logf("save scheduled run %s state claim: %v", runID, err)
+	}
+	return "", nil
+}
+
+// runSuperseded reports whether a later run of the same task was sent after runs[i]. A skipped occurrence and a run
+// that failed before it reached a conversation hand out no prompt and leave runs[i] the task's latest run.
+func runSuperseded(runs []ScheduleRun, i int) bool {
+	for j := range runs {
+		if j == i || runs[j].RefID != runs[i].RefID || !runIsNewer(runs[j], runs[i], j, i) {
+			continue
+		}
+		if runs[j].Status != RunSkipped && runs[j].Phase != assistantwire.ScheduleSkipped && (runs[j].SessionID != "" || runs[j].DeliveryUnknown) {
+			return true
+		}
+	}
+	return false
+}
+
+// commitTaskStateLocked saves text as task i's next state revision, sc.Mu held. The candidate list is published only
+// once the store took it. The run's record then notes that revision as its own, so the run may replace it again and
+// a later settlement knows the run's state is saved. The note is stored with the next run save: the watcher's outcome
+// write follows at once, and the late path stores it itself.
+func (c *Component) commitTaskStateLocked(sc *Schedule, i int, runID, text string) error {
+	tasks := slices.Clone(sc.Tasks)
+	tasks[i].StateNote = NextTaskState(sc.Tasks[i].StateNote, text, time.Now())
+	if err := c.SaveLocked(sc, tasks); err != nil {
+		return err
+	}
+	r := slices.IndexFunc(sc.Runs, func(run ScheduleRun) bool { return runID != "" && run.ID == runID })
+	if r >= 0 && sc.Runs[r].StateClaim.Bound {
+		sc.Runs[r].StateClaim.Saved = tasks[i].StateNote.Revision
+	}
+	return nil
 }
 
 type persistedRunsSnapshot struct {
@@ -1176,63 +1372,64 @@ func runBackgroundFor(items []proto.Item, key, runID string) int {
 	return schedulewatch.RunBackground(items, start)
 }
 
-// FinishTaskState saves the currently staged state without discarding its draft on an unknown outcome. An empty
-// draft means this run had no state change to save. A concurrent newer draft is deliberately not cleared: the caller
-// must not record RunOK until the latest staged text is the text that was persisted.
+// FinishTaskState saves the staged state of a run its watcher confirmed, and closes its draft. Reading the draft,
+// saving it and deleting it are one critical section with the tool's staging: a write is either in the draft that is
+// saved here, or it finds no draft and saves itself through the late path. An empty draft means this run had no state
+// change to save.
 func (c *Component) FinishTaskState(ctx context.Context, task Task, run ScheduleRun) error {
 	if task.StateRunKey == "" {
 		return nil
-	}
-	draft, ok := c.currentTaskStateDraft(task.StateRunKey)
-	if !ok {
-		// An externally advanced revision makes this run's old draft irrelevant. It is different from a draft that
-		// vanished at the same revision: the latter can be a lost staged write and must keep success closed.
-		sc, err := c.LockedSchedule(ctx)
-		if err != nil {
-			return err
-		}
-		i := sc.IndexLocked(task.ID)
-		advanced := i >= 0 && sc.Tasks[i].StateNote.Rev() != task.StateNote.Rev()
-		sc.Mu.Unlock()
-		if advanced {
-			return nil
-		}
-		return errors.New("scheduled run state draft is unavailable")
-	}
-	if draft.Session == "" {
-		// No state was staged. Remove only the placeholder this run opened; a concurrently staged draft stays owned.
-		if !c.deleteTaskStateDraft(task.StateRunKey, draft) {
-			return errTaskStateDraftChanged
-		}
-		return nil
-	}
-	if draft.Session != run.SessionID || draft.Machine != run.MachineID {
-		return errors.New("scheduled run state draft belongs to a different session")
-	}
-	if (draft.TaskID != "" && draft.TaskID != task.ID) || (draft.RunID != "" && run.ID != "" && draft.RunID != run.ID) {
-		return errors.New("scheduled run state draft belongs to a different run")
 	}
 	sc, err := c.LockedSchedule(ctx)
 	if err != nil {
 		return err
 	}
 	i := sc.IndexLocked(task.ID)
+	draft, ok := sc.StateDrafts[task.StateRunKey]
+	if !ok {
+		// An externally advanced revision makes this run's old draft irrelevant, and a revision the run saved itself
+		// after its watch ended is its state already. Both differ from a draft that vanished at the same revision:
+		// that can be a lost staged write and must keep success closed.
+		settled := i >= 0 && (sc.Tasks[i].StateNote.Rev() != task.StateNote.Rev() ||
+			runSavedTaskState(sc.Runs, run.ID, sc.Tasks[i].StateNote.Rev()))
+		sc.Mu.Unlock()
+		if settled {
+			return nil
+		}
+		return errors.New("scheduled run state draft is unavailable")
+	}
+	if draft.Session == "" {
+		// No state was staged: only the placeholder this run opened is removed.
+		delete(sc.StateDrafts, task.StateRunKey)
+		sc.Mu.Unlock()
+		return nil
+	}
+	if draft.Session != run.SessionID || draft.Machine != run.MachineID {
+		sc.Mu.Unlock()
+		return errors.New("scheduled run state draft belongs to a different session")
+	}
+	if (draft.TaskID != "" && draft.TaskID != task.ID) || (draft.RunID != "" && run.ID != "" && draft.RunID != run.ID) {
+		sc.Mu.Unlock()
+		return errors.New("scheduled run state draft belongs to a different run")
+	}
 	if i < 0 || sc.Tasks[i].Repeat == RepeatOnce || sc.Tasks[i].LastSessionID != run.SessionID ||
 		sc.Tasks[i].StateNote.Rev() != task.StateNote.Rev() {
 		sc.Mu.Unlock()
 		return errors.New("scheduled run state is no longer current")
 	}
-	tasks := slices.Clone(sc.Tasks)
-	tasks[i].StateNote = NextTaskState(task.StateNote, draft.Text, time.Now())
-	err = c.SaveLocked(sc, tasks)
-	sc.Mu.Unlock()
-	if err != nil {
+	if err := c.commitTaskStateLocked(sc, i, run.ID, draft.Text); err != nil {
+		sc.Mu.Unlock()
 		c.host.Logf("task %s: could not save state for run %s: %v", task.ID, run.ID, err)
 		return err
 	}
+	delete(sc.StateDrafts, task.StateRunKey)
+	sc.Mu.Unlock()
 	c.BroadcastSchedule()
-	if !c.deleteTaskStateDraft(task.StateRunKey, draft) {
-		return errTaskStateDraftChanged
-	}
 	return nil
+}
+
+// runSavedTaskState reports whether the run saved the task's state at rev itself (commitTaskStateLocked).
+func runSavedTaskState(runs []ScheduleRun, runID string, rev uint64) bool {
+	i := slices.IndexFunc(runs, func(run ScheduleRun) bool { return runID != "" && run.ID == runID })
+	return i >= 0 && runs[i].StateClaim.Saved != 0 && runs[i].StateClaim.Saved == rev
 }

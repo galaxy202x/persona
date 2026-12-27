@@ -457,6 +457,16 @@ func TestNodeSessionMergeProjectionParity(t *testing.T) {
 			NodeSession{Launcher: "launcher", Cwd: "/cwd"}, compareJSON},
 		{"legacy observation unknown start", NodeSession{Launcher: "launcher", Cwd: "/cwd", UltracodeProcess: json.RawMessage(`{}`)},
 			NodeSession{Launcher: "launcher", Cwd: "/cwd"}, compareJSON},
+		{"opening: lists kept from an older node's write", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"tool_list":"{\"z\":1,\"a\":2}","tool_digest":"d1","skill_list":"s1"}`)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1}`)}, compareJSON},
+		{"opening: lists kept while marking the refresh", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"tool_list":"t1","tool_digest":"d1"}`)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"needs_refresh":true}`)}, compareJSON},
+		{"opening: late list joins a pending refresh", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"needs_refresh":true}`)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"tool_list":"t1","tool_digest":"d1"}`)}, compareJSON},
+		{"opening: new revision drops the old lists", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"needs_refresh":true,"tool_list":"t1","skill_list":"s1"}`)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":2}`)}, compareJSON},
+		{"opening: late write of the old revision", NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":2,"tool_list":"t2"}`)},
+			NodeSession{Launcher: "launcher", Cwd: "/cwd", StartedAt: start, OpeningFreeze: json.RawMessage(`{"revision":1,"tool_list":"t1","skill_list":"s1"}`)}, compareJSON},
 		{"both zero generated start", NodeSession{Launcher: "launcher", Cwd: "/cwd"}, NodeSession{Launcher: "launcher", Cwd: "/cwd"},
 			func(t *testing.T, seq, merged NodeSession) {
 				t.Helper()
@@ -1051,6 +1061,24 @@ func TestMergeNodeSessionOpeningFreezeAndOlderPeerCompatibility(t *testing.T) {
 			older: base(rev1),
 			newer: base(rev1Refresh),
 			want:  string(rev1Refresh),
+		},
+		{
+			name:  "lists survive a same-revision write that lacks them",
+			older: base(json.RawMessage(`{"revision":1,"tool_list":"{\"z\":1,\"a\":2}","tool_digest":"d1","skill_list":"s1"}`)),
+			newer: base(json.RawMessage(`{"revision":1,"needs_refresh":true}`)),
+			want:  `{"needs_refresh":true,"revision":1,"skill_list":"s1","tool_digest":"d1","tool_list":"{\"z\":1,\"a\":2}"}`,
+		},
+		{
+			name:  "a list recorded late joins a record already waiting for its refresh",
+			older: base(json.RawMessage(`{"revision":1,"needs_refresh":true}`)),
+			newer: base(json.RawMessage(`{"revision":1,"tool_list":"t1"}`)),
+			want:  `{"needs_refresh":true,"revision":1,"tool_list":"t1"}`,
+		},
+		{
+			name:  "a new revision never takes the lists of the one before",
+			older: base(json.RawMessage(`{"revision":1,"tool_list":"t1","skill_list":"s1"}`)),
+			newer: base(rev2),
+			want:  string(rev2),
 		},
 	}
 	for _, tc := range cases {

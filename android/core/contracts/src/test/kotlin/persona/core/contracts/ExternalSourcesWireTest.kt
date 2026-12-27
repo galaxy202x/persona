@@ -152,5 +152,12 @@ class ExternalSourcesWireTest {
         assertNull(legacy.view)
         assertNull(legacy.somedayUntil)
         assertEquals("dir-2", legacy.resolvedDirectionId)
+
+        val attributed = JsonCodec.decodeFromString<ExternalTodoInfo>(
+            """{"id":"td-3","title":"Explore","origin":"conv-explore","supervisor":"conv-sup"}""",
+        )
+        assertEquals("conv-explore", attributed.origin)
+        assertEquals("conv-sup", attributed.supervisor)
+        assertNull(attributed.resolvedDirectionId)
     }
 }

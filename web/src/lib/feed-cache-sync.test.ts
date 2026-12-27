@@ -49,6 +49,21 @@ describe("cached delta reconciliation verdict", () => {
     expect(verdict).toEqual({ status: "authoritative", reason: "range" });
   });
 
+  it("goes by the line the hub says it answers from: lines that are no messages count", async () => {
+    // Lines 12 and 13 of the record are no messages.
+    const verdict = await reconcile({ history: "h1", items: [item(14, "user"), item(15)], to_seq: 15, from_seq: 11 });
+    expect(verdict).toMatchObject({ status: "merged", page: { to_seq: 15 } });
+    expect((verdict as { page: ItemsPage }).page.items.map((row) => row.seq)).toEqual([10, 11, 14, 15]);
+  });
+
+  it("needs the very next line when the hub does not say, or its answer is cut short", async () => {
+    const range = { status: "authoritative", reason: "range" };
+    expect(await reconcile({ history: "h1", items: [item(14)], to_seq: 14 })).toEqual(range);
+    expect(await reconcile({ history: "h1", items: [item(14)], to_seq: 14, from_seq: 11, more_after: true })).toEqual(range);
+    expect(await reconcile({ history: "h1", items: [item(12)], to_seq: 12 })).toMatchObject({ status: "merged" });
+    expect(await reconcile({ history: "h1", items: [item(12)], to_seq: 12, from_seq: 11, more_after: true })).toMatchObject({ status: "merged" });
+  });
+
   it("flags a declared to_seq below an included item as an untrusted range", async () => {
     const verdict = await reconcile({ history: "h1", items: [item(12), item(13)], to_seq: 12 });
     expect(verdict).toEqual({ status: "authoritative", reason: "range" });

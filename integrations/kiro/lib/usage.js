@@ -28,36 +28,73 @@ function fitLabel(name, suffix) {
   return clipped ? `${clipped} ${suffix}` : undefined
 }
 
-// A date-only value ("2027-01-01") names midnight UTC.
+function formatCredits(value) {
+  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(12)))
+}
+
+// A date-only value ("2027-01-01") names midnight UTC; full RFC 3339 timestamps require an explicit
+// zone and preserve both their instant and encoded calendar date for monthly cycle span arithmetic.
 function resetDay(value) {
   if (typeof value !== 'string') return undefined
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value.trim())
+  const trimmed = value.trim()
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:[Zz]|([+-])(\d{2}):(\d{2})))?$/.exec(trimmed)
   if (!match) return undefined
   const year = Number(match[1])
   const month = Number(match[2])
   const day = Number(match[3])
-  const ms = Date.UTC(year, month - 1, day)
-  const parsed = new Date(ms)
+  if (year < 100) return undefined
+  const dayMs = Date.UTC(year, month - 1, day)
+  const parsed = new Date(dayMs)
   // Reject dates that Date.UTC normalized into another day or month.
   if (parsed.getUTCFullYear() !== year || parsed.getUTCMonth() !== month - 1 || parsed.getUTCDate() !== day) {
     return undefined
   }
-  return ms
+  if (match[4] === undefined) {
+    return { ms: dayMs, year, month, day, hour: 0, minute: 0, second: 0, millis: 0, wallMs: dayMs }
+  }
+  const hour = Number(match[4])
+  const minute = Number(match[5])
+  const second = Number(match[6])
+  if (hour > 23 || minute > 59 || second > 59) return undefined
+  let offsetMinutes = 0
+  if (match[8] !== undefined) {
+    const offHour = Number(match[9])
+    const offMinute = Number(match[10])
+    if (offHour > 23 || offMinute > 59) return undefined
+    offsetMinutes = (match[8] === '-' ? -1 : 1) * (offHour * 60 + offMinute)
+  }
+  const millis = match[7] ? Number(match[7].slice(0, 3).padEnd(3, '0')) : 0
+  const wallMs = Date.UTC(year, month - 1, day, hour, minute, second, millis)
+  const ms = wallMs - offsetMinutes * 60_000
+  if (!Number.isFinite(ms) || new Date(ms).getUTCFullYear() < 100) return undefined
+  return { ms, year, month, day, hour, minute, second, millis, wallMs }
 }
 
 function monthly(entry, cycleReset) {
   if (!entry || entry.hasLimit !== true || !finite(entry.limit) || entry.limit <= 0) return undefined
-  const label = fitLabel('Monthly', String(entry.limit))
-  const resetAt = resetDay(cycleReset)
-  if (!label || resetAt === undefined) return undefined
+  const label = fitLabel('Monthly', formatCredits(entry.limit))
+  const reset = resetDay(cycleReset)
+  if (!label || reset === undefined) return undefined
   let used = entry.percentage
-  if (!finite(used)) used = finite(entry.used) ? (entry.used / entry.limit) * 100 : NaN
+  if (!finite(used)) {
+    used = finite(entry.used)
+      ? (entry.used <= 0 ? 0 : entry.used >= entry.limit ? 100 : (entry.used / entry.limit) * 100)
+      : NaN
+  }
   if (!finite(used)) return undefined
-  const reset = new Date(resetAt)
-  const previous = Date.UTC(reset.getUTCFullYear(), reset.getUTCMonth() - 1, reset.getUTCDate())
-  const minutes = Math.round((resetAt - previous) / 60_000)
+  const prevLastDay = new Date(Date.UTC(reset.year, reset.month - 1, 0)).getUTCDate()
+  const prevWallMs = Date.UTC(
+    reset.year,
+    reset.month - 2,
+    Math.min(reset.day, prevLastDay),
+    reset.hour,
+    reset.minute,
+    reset.second,
+    reset.millis,
+  )
+  const minutes = Math.round((reset.wallMs - prevWallMs) / 60_000)
   if (!Number.isSafeInteger(minutes) || minutes <= 0) return undefined
-  return { label, window_minutes: minutes, used_percent: clamp(used), resets_at: reset.toISOString() }
+  return { label, window_minutes: minutes, used_percent: clamp(used), resets_at: new Date(reset.ms).toISOString() }
 }
 
 // Kiro may grant several bonuses that expire on the same day; the hub deduplicates windows by
@@ -82,8 +119,11 @@ function allowances(data, now) {
       const used = Math.min(entry.total, Math.max(0, entry.used))
       const group = groups.get(days)
       if (group) {
-        group.used += used
-        group.total += entry.total
+        const nextTotal = group.total + entry.total
+        const nextUsed = group.used + used
+        if (!finite(nextTotal) || !finite(nextUsed)) continue
+        group.used = nextUsed
+        group.total = nextTotal
         group.count++
       } else {
         groups.set(days, { name: entry.name.trim(), minutes, reset, used, total: entry.total, count: 1 })
@@ -92,11 +132,13 @@ function allowances(data, now) {
   }
   const windows = []
   for (const group of groups.values()) {
-    const label = fitLabel(group.count > 1 ? 'Bonus' : group.name, String(group.total))
+    const label = fitLabel(group.count > 1 ? 'Bonus' : group.name, formatCredits(group.total))
     if (!label) continue
+    const usedPercent = group.used >= group.total ? 100 : (group.used / group.total) * 100
+    if (!finite(usedPercent)) continue
     windows.push({
       label, window_minutes: group.minutes,
-      used_percent: clamp((group.used / group.total) * 100), resets_at: group.reset.toISOString(),
+      used_percent: clamp(usedPercent), resets_at: group.reset.toISOString(),
     })
   }
   return windows

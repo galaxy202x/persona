@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type createArgs struct {
@@ -28,12 +31,21 @@ const (
 	maxDescriptionChars = 10000
 )
 
+func isBiDiControl(r rune) bool {
+	return r == 0x061C || r == 0x200E || r == 0x200F ||
+		(r >= 0x202A && r <= 0x202E) ||
+		(r >= 0x2066 && r <= 0x2069)
+}
+
 func validText(value string, limit int, multiline bool) error {
-	if len([]rune(value)) > limit {
+	if !utf8.ValidString(value) {
+		return errors.New("story text is not valid UTF-8")
+	}
+	if utf8.RuneCountInString(value) > limit {
 		return errors.New("story text exceeds the extension limit")
 	}
 	for _, r := range value {
-		if r == 0 || unicode.IsControl(r) && (!multiline || r != '\n' && r != '\t') {
+		if r == 0 || isBiDiControl(r) || (!multiline && (r == '\u2028' || r == '\u2029')) || unicode.IsControl(r) && (!multiline || r != '\n' && r != '\t') {
 			return errors.New("story text contains unsupported control characters")
 		}
 	}
@@ -60,6 +72,15 @@ func (in updateArgs) validate() error {
 	return nil
 }
 
+func receiptKeys(name string, args any) (string, string, error) {
+	keyData, err := json.Marshal(args)
+	if err != nil {
+		return "", "", err
+	}
+	sum := sha256.Sum256(keyData)
+	return name + ":sha256:" + hex.EncodeToString(sum[:]), name + ":" + string(keyData), nil
+}
+
 func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 	var summary string
 	switch name {
@@ -72,6 +93,12 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 			return nil, err
 		}
 		summary = "Create Shortcut story owned by you\nTitle: " + in.Name + fmt.Sprintf("\nWorkflow state ID: %d", in.WorkflowStateID)
+		if in.StoryType != "" {
+			summary += "\nType: " + in.StoryType
+		}
+		if in.Deadline != "" {
+			summary += "\nDeadline: " + in.Deadline
+		}
 		if in.Description != "" {
 			summary += "\nDescription: " + in.Description
 		}
@@ -91,78 +118,113 @@ func describeAction(name string, raw json.RawMessage) (map[string]any, error) {
 }
 
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
+	text, err := a.doActionText(ctx, requestID, name, raw)
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"text": text}, nil
+}
+
+func (a *app) doActionText(ctx context.Context, requestID, name string, raw json.RawMessage) (string, error) {
+	if err := validRequestID(requestID); err != nil {
+		return "", err
+	}
+	cl, hub, receipts := a.snapshot()
+	var preflight func() error
 	var fn func() (string, error)
 	var keyArgs any
 	switch name {
 	case "shortcut_create_story":
 		var in createArgs
 		if err := decode(raw, &in); err != nil {
-			return nil, err
+			return "", err
 		}
 		if err := in.validate(); err != nil {
-			return nil, err
+			return "", err
 		}
 		keyArgs = in
-		me, err := a.client.member(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if me.ID == "" {
-			return nil, errors.New("Shortcut did not return the current member ID")
-		}
-		workflows, err := a.client.workflows(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !validState(workflows, 0, in.WorkflowStateID) {
-			return nil, errors.New("workflow_state_id is not in the current workspace workflows; no story was created")
+		var ownerID string
+		preflight = func() error {
+			me, err := cl.member(ctx)
+			if err != nil {
+				a.record(err)
+				return err
+			}
+			if !validOwnerID(me.ID) {
+				return errors.New("Shortcut did not return the current member ID")
+			}
+			workflows, err := cl.workflows(ctx)
+			if err != nil {
+				a.record(err)
+				return err
+			}
+			if !validState(workflows, 0, in.WorkflowStateID) {
+				return errors.New("workflow_state_id is not in the current workspace workflows; no story was created")
+			}
+			ownerID = me.ID
+			return nil
 		}
 		fn = func() (string, error) {
-			item, err := a.client.createStory(ctx, in.Name, in.Description, in.StoryType, in.Deadline, in.WorkflowStateID, me.ID)
+			item, err := cl.createStory(ctx, in.Name, in.Description, in.StoryType, in.Deadline, in.WorkflowStateID, ownerID)
 			if err != nil {
+				a.record(err)
 				return "", err
 			}
-			return fmt.Sprintf("Created Shortcut story #%d: %s", item.ID, item.Name), nil
+			return fmt.Sprintf("Created Shortcut story #%d: %s", item.ID, clipText(item.Name, maxNameChars)), nil
 		}
 	case "shortcut_update_story_state":
 		var in updateArgs
 		if err := decode(raw, &in); err != nil {
-			return nil, err
+			return "", err
 		}
 		if err := in.validate(); err != nil {
-			return nil, err
+			return "", err
 		}
 		keyArgs = in
-		item, err := a.client.story(ctx, in.StoryID)
-		if err != nil {
-			return nil, err
-		}
-		workflows, err := a.client.workflows(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !validState(workflows, item.WorkflowID, in.WorkflowStateID) {
-			return nil, errors.New("state must belong to the story's current workflow; no story was changed")
+		preflight = func() error {
+			item, err := cl.story(ctx, in.StoryID)
+			if err != nil {
+				a.record(err)
+				return err
+			}
+			if item.WorkflowID <= 0 {
+				return errors.New("Shortcut did not return the story's workflow ID; no story was changed")
+			}
+			workflows, err := cl.workflows(ctx)
+			if err != nil {
+				a.record(err)
+				return err
+			}
+			if !validState(workflows, item.WorkflowID, in.WorkflowStateID) {
+				return errors.New("state must belong to the story's current workflow; no story was changed")
+			}
+			return nil
 		}
 		fn = func() (string, error) {
-			if _, err := a.client.updateStoryState(ctx, in.StoryID, in.WorkflowStateID); err != nil {
+			if _, err := cl.updateStoryState(ctx, in.StoryID, in.WorkflowStateID); err != nil {
+				a.record(err)
 				return "", err
 			}
 			return fmt.Sprintf("Moved Shortcut story #%d to state %d", in.StoryID, in.WorkflowStateID), nil
 		}
 	default:
-		return nil, fmt.Errorf("unknown action %q", name)
+		return "", fmt.Errorf("unknown action %q", name)
 	}
-	keyData, _ := json.Marshal(keyArgs)
-	text, err := a.receipts.commit(requestID, name+":"+string(keyData), fn)
+	key, legacyKey, err := receiptKeys(name, keyArgs)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	a.record(nil)
-	if a.hub != nil {
-		_ = a.hub.Invalidate(pageUI)
+	text, replayed, err := receipts.commitWithKeys(ctx, requestID, key, legacyKey, preflight, fn)
+	if err != nil {
+		return "", err
 	}
-	return map[string]any{"text": text}, nil
+	if !replayed {
+		a.record(nil)
+		if hub != nil {
+			_ = hub.Invalidate(pageUI)
+		}
+	}
+	return text, nil
 }
 
 func validState(workflows []workflow, workflowID, stateID int64) bool {

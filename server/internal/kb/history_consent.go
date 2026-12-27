@@ -150,10 +150,15 @@ func (p HistoryPlan) discoveryReads(prior int, sel *Selection, ret Retention) hi
 // RecordChats persists a connector listing without granting access to new
 // chats. The driver rechecks consent before its next source call.
 func (p *HistoryPlan) RecordChats(data string, chats []connectorwire.HistoryChat, now time.Time) error {
-	if err := p.Regenerate(chats, now); err != nil {
+	candidate := *p
+	if err := candidate.Regenerate(chats, now); err != nil {
 		return err
 	}
-	return p.save(data)
+	if err := candidate.save(data); err != nil {
+		return err
+	}
+	*p = candidate
+	return nil
 }
 
 func (p *HistoryPlan) save(data string) error {
@@ -172,14 +177,25 @@ var (
 // ApproveHistory records only the engine's current selection. Return the same
 // snapshot for requeuing deferred reads before the caller clears STOP.
 func (e *Engine) ApproveHistory(p *HistoryPlan, now time.Time) (*Selection, Retention, error) {
+	if e == nil || e.Store == nil {
+		return nil, Retention{}, ErrHistoryNotApproved
+	}
+	if e.Store.ReadOnly() {
+		return nil, Retention{}, ErrReadOnly
+	}
 	sel, ret := e.HistorySelection()
 	if sel.Stopgap() {
 		return nil, Retention{}, ErrHistorySelectionUnavailable
 	}
-	if err := p.apply(historyconsentadapt.ApproveCommand(p.currentReads(sel, ret), instant.At(now))); err != nil {
+	candidate := *p
+	if err := candidate.apply(historyconsentadapt.ApproveCommand(candidate.currentReads(sel, ret), instant.At(now))); err != nil {
 		return nil, Retention{}, err
 	}
-	return sel, ret, p.save(e.Store.Dir)
+	if err := candidate.save(e.Store.Dir); err != nil {
+		return nil, Retention{}, err
+	}
+	*p = candidate
+	return sel, ret, nil
 }
 
 // Check evaluates consent without changing the file. Status and provider
@@ -205,12 +221,14 @@ func (p *HistoryPlan) RevokeIfWidened(data string, sel *Selection, ret Retention
 	if err != nil || !w.Changed {
 		return 0, err
 	}
-	if err := p.apply(historyconsent.CommandRevoke()); err != nil {
+	candidate := *p
+	if err := candidate.apply(historyconsent.CommandRevoke()); err != nil {
 		return 0, err
 	}
-	if err := p.save(data); err != nil {
+	if err := candidate.save(data); err != nil {
 		return 0, err
 	}
+	*p = candidate
 	return max(w.Count, 1), nil
 }
 

@@ -56,7 +56,7 @@ func newLifecycleEnv(t *testing.T) (*lifecycleHost, *Layer, context.CancelFunc) 
 	baseSvc := newTestService(t, f)
 	runCtx, cancel := context.WithCancel(context.Background())
 	h := &lifecycleHost{Service: baseSvc, runCtx: runCtx}
-	l := New(h)
+	l := New(h, given(h))
 	l.turns.board.now = baseSvc.clock
 	t.Cleanup(func() {
 		cancel()
@@ -760,7 +760,7 @@ func TestWorkbenchSensitivePreviewRefresh(t *testing.T) {
 	w := h.wb()
 	w.inbox = []assistantwire.WorkbenchItem{{Source: "larkx", Tier: tierAction, Preview: preview}}
 	audit := &botcard.APIError{Op: "update card", Code: 230028}
-	safe, _ := sensitiveFallbackCard(h.Lang(t.Context()), "")
+	safe, _ := sensitiveFallbackCard(l.chat().botLang(t.Context()), "")
 	var notices, restored int
 	f := h.hub.(*fakeHub)
 	f.answerApp(AppFeishu, FeishuUpdateCard, func(raw json.RawMessage) (any, error) {

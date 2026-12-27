@@ -167,3 +167,10 @@ prompts produced a value cut at 8 MiB. Every launch failed to restore it, so the
 Agents list started empty until the Hub answered, with no visible cause. Bound anything that grows with Hub data before
 writing it (`core/SessionSnapshot.ts`: short display text, then a byte budget), and treat an unreadable value as absent
 so the next write replaces it. Measure on the device: `hdc file recv -b <bundle>` copies a debug build's database.
+
+## A feature list can change without a new hello (#28869)
+
+`features_changed` replaces the hello's features and public layout owner on the same socket. It has no `hub_id`, so the
+event handler adds the paired one before the layout step checks the owner. When the owner leaves, the event still names it
+but lists no view: `UIPlacementReads` then only marks the carrier away, because a lookup by the empty view would clear the
+layout on screen. Run what only a new socket needs (`client_hello`, the outbox, the session list) on the hello alone.

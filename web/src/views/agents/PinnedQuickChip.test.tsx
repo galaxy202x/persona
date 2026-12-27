@@ -11,7 +11,8 @@ import type { Session } from "../../lib/types";
 
 const state = vi.hoisted(() => ({ sessions: [] as Session[], pins: { spaces: [], sessions: [] } as AgentPins, navigate: vi.fn() }));
 vi.mock("../../lib/sessions", () => ({ useAgentSessions: () => state.sessions, useFullAgentSessions: vi.fn() }));
-vi.mock("../../lib/store", async (orig) => ({ ...(await orig<typeof import("../../lib/store")>()), useStore: (pick: (s: { pins: AgentPins }) => unknown) => pick({ pins: state.pins }) }));
+// pins for the chip, and features for useSidebarBotHomes, which the chip calls since #42082 (empty: the Bots list is not paged).
+vi.mock("../../lib/store", async (orig) => ({ ...(await orig<typeof import("../../lib/store")>()), useStore: (pick: (s: { pins: AgentPins; features: string[] }) => unknown) => pick({ pins: state.pins, features: [] }) }));
 vi.mock("../../lib/router", async (orig) => ({ ...(await orig<typeof import("../../lib/router")>()), navigate: state.navigate }));
 const { default: PinnedQuickChip } = await import("./PinnedQuickChip");
 

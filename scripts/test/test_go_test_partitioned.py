@@ -472,6 +472,7 @@ class CoverageIntegrationTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.env = os.environ.copy()
         self.env.pop("GOFLAGS", None)
+        self.env.pop("PERSONA_GO_TEST_PARTITIONS_MAX", None)
         # Go chooses the fixture's declared minimum on older hosts, as it does for the repository itself.
         self.env.update(GOTOOLCHAIN="auto", GOMAXPROCS="2")
         (self.root / "go.mod").write_text("module example.com/coverfixture\n\ngo 1.27.1\n")
@@ -670,6 +671,7 @@ class SubtreeIntegrationTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.env = os.environ.copy()
         self.env.pop("GOFLAGS", None)
+        self.env.pop("PERSONA_GO_TEST_PARTITIONS_MAX", None)
         # Go chooses the fixture's declared minimum on older hosts, as it does for the repository itself.
         self.env.update(GOTOOLCHAIN="auto", GOMAXPROCS="2")
         (self.root / "go.mod").write_text("module example.com/subtreefixture\n\ngo 1.27.1\n")

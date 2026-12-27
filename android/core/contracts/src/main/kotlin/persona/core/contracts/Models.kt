@@ -735,6 +735,11 @@ data class Session(
      * Distinct from [model], which is what the latest reply reported answering with.
      */
     @SerialName("requested_model") val requestedModel: String? = null,
+    /**
+     * Configured provider pick -> expected upstream echoed model ID mappings for this session's launcher (#43195).
+     * Null when no alias expectation is configured or on older hubs.
+     */
+    @SerialName("reported_models") val reportedModels: Map<String, String>? = null,
     @SerialName("permission_mode") val permissionMode: String? = null,
     /**
      * Queued permission mode change waiting for a safe boundary (docs/protocol/protocol.md "Session mode changes"):

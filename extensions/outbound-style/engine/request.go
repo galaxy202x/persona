@@ -11,6 +11,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -201,17 +202,42 @@ type PreparedMessage struct {
 	slots            []Slot
 }
 
+const maxSlotIDRunes = 128
+
+// isValidSlotID rejects empty, oversized, whitespace/multiline, control/BiDi,
+// or delimiter-bearing slot identifiers that could break placeholder scanning
+// or inject lines into the AUTHORIZED_SLOTS prompt header.
+func isValidSlotID(id string) bool {
+	if id == "" || utf8.RuneCountInString(id) > maxSlotIDRunes {
+		return false
+	}
+	if strings.Contains(id, SlotOpenDelim) || strings.Contains(id, SlotCloseDelim) {
+		return false
+	}
+	for _, r := range id {
+		if unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || r == '|' {
+			return false
+		}
+	}
+	return true
+}
+
 // PrepareMessage normalizes the draft and freezes the structural slot list.
 // Normalization collapses horizontal whitespace exactly like the extension's
 // deterministic style baseline while preserving newlines and placeholders.
 func PrepareMessage(m Message) PreparedMessage {
 	normalized := NormalizeWhitespace(m.text)
 	slots := make([]Slot, 0, len(m.slots))
+	seen := make(map[string]struct{}, len(m.slots))
 	for _, s := range m.slots {
 		id := strings.TrimSpace(s.id)
-		if id == "" {
+		if !isValidSlotID(id) {
 			continue
 		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
 		kind := s.kind
 		if !kind.Valid() {
 			kind = ParseSlotKind("")

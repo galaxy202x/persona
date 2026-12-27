@@ -37,6 +37,9 @@ type Archive struct {
 }
 
 func NewArchive(request Request, ratesLow, searchQuotaLow func() bool, pages int, forget time.Duration) *Archive {
+	if pages <= 0 {
+		pages = ArchiveListPages
+	}
 	return &Archive{request: request, ratesLow: ratesLow, searchQuotaLow: searchQuotaLow, listPages: pages, forget: forget}
 }
 
@@ -129,26 +132,41 @@ func (c *Archive) Changes(ctx context.Context, cursor string, limit int, me stri
 		return true, nil
 	}
 	if cur.Partial != nil {
-		partialAt := cur.Partial.At
-		it, err := c.archivePartialIssue(ctx, *cur.Partial)
+		partial := *cur.Partial
+		partialAt := partial.At
+		it, code, h, err := c.archivePartialIssue(ctx, partial)
 		if err != nil {
-			return nil, cursor, false, err
-		}
-		whole, err := read(it)
-		if err != nil {
-			return batches, cursor, false, err
-		}
-		if !whole {
-			return batches, encode(cur), true, nil
-		}
-		resumed, resumedAt = archiveThread(it), it.UpdatedAt
-		if partialAt.Equal(cur.Since) {
-			if cur.Boundary == nil {
-				cur.Boundary = map[string]bool{}
+			if !archiveGone(code, h, err) {
+				return nil, cursor, false, err
 			}
-			cur.Boundary[resumed] = true
-			if cur.Scan != nil && cur.Scan.Validated && archiveBoundaryDone(cur.Boundary, cur.Scan.Ready) {
-				resetArchiveScan(cur.Scan) // verify the boundary again after completing the partial thread
+			cur.Partial = nil
+			goneThread := ThreadID(partial.Repo, partial.Number)
+			if partialAt.Equal(cur.Since) {
+				if cur.Boundary == nil {
+					cur.Boundary = map[string]bool{}
+				}
+				cur.Boundary[goneThread] = true
+				if cur.Scan != nil && cur.Scan.Validated && archiveBoundaryDone(cur.Boundary, cur.Scan.Ready) {
+					resetArchiveScan(cur.Scan)
+				}
+			}
+		} else {
+			whole, err := read(it)
+			if err != nil {
+				return batches, cursor, false, err
+			}
+			if !whole {
+				return batches, encode(cur), true, nil
+			}
+			resumed, resumedAt = archiveThread(it), it.UpdatedAt
+			if partialAt.Equal(cur.Since) {
+				if cur.Boundary == nil {
+					cur.Boundary = map[string]bool{}
+				}
+				cur.Boundary[resumed] = true
+				if cur.Scan != nil && cur.Scan.Validated && archiveBoundaryDone(cur.Boundary, cur.Scan.Ready) {
+					resetArchiveScan(cur.Scan) // verify the boundary again after completing the partial thread
+				}
 			}
 		}
 	}
@@ -375,7 +393,7 @@ func (c *Archive) threadMessages(ctx context.Context, it Issue, after time.Time,
 	for _, cm := range cs {
 		add(fmt.Sprint("c", cm.ID), cm.User, cm.CreatedAt, cm.Body)
 	}
-	if more {
+	if more && len(cs) > 0 {
 		end(cs[len(cs)-1].CreatedAt)
 	}
 	if it.PullRequest != nil {
@@ -394,7 +412,7 @@ func (c *Archive) threadMessages(ctx context.Context, it Issue, after time.Time,
 			}
 			add(fmt.Sprint("r", r.ID), r.User, r.SubmittedAt, text)
 		}
-		if more {
+		if more && len(rs) > 0 {
 			end(rs[len(rs)-1].SubmittedAt)
 		}
 		type inline struct {
@@ -416,7 +434,7 @@ func (c *Archive) threadMessages(ctx context.Context, it Issue, after time.Time,
 			}
 			add(fmt.Sprint("i", ic.ID), ic.User, ic.CreatedAt, "（"+where+"）"+ic.Body)
 		}
-		if more {
+		if more && len(ics) > 0 {
 			end(ics[len(ics)-1].CreatedAt)
 		}
 	}

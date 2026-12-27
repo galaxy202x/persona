@@ -63,6 +63,7 @@ export function RegionIndentControls({ resolved, controller, popover = false }: 
     <div
       className={popover ? "uil-rpop-indent-group" : "uil-indent-section"}
       data-testid={popover ? "uil-rpop-indent" : `uil-indent-${region.id}`}
+      aria-busy={controller.status.isSaving(region.id) || undefined}
     >
       <div className={popover ? "uil-rpop-indent-head" : "uil-indent-head"}>
         <span className={popover ? "uil-rpop-control-label" : "uil-block-label"}>

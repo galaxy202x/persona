@@ -536,3 +536,40 @@ func TestUsageMeterCountsARequestAtItsMost(t *testing.T) {
 		t.Fatalf("bucket = %+v, want one request at its most", b)
 	}
 }
+
+func TestMeterIgnoresOrphanLeadingMoreAndBackwardClockReport(t *testing.T) {
+	now := liveBase
+	m := NewMeter()
+	m.Live = newLiveRateAt(func() time.Time { return now })
+	cutoff := now.Add(-26 * time.Hour)
+
+	// An orphan leading More record on a fresh File must not create a phantom epoch-0 bucket.
+	var orphan tokenuse.Record
+	orphan.More = true
+	orphan.TimeNanos = liveNanos(now.Unix() - 2)
+	orphan.Agent = tokenuse.Claude
+	orphan.Tokens.Output = 42
+	uf := &File{Session: "s-orphan"}
+	m.Add(uf, orphan, cutoff)
+
+	if len(m.Buckets) != 0 {
+		t.Fatalf("orphan More created phantom buckets: %+v", m.Buckets)
+	}
+	if len(m.Dirty) != 0 {
+		t.Fatalf("orphan More dirtied buckets: %+v", m.Dirty)
+	}
+	if frame := m.Live.drain(now); frame != nil {
+		t.Fatalf("orphan More populated live ring: %+v", frame)
+	}
+
+	// Backward wall-clock step must not stall Meter.Report in the 1-minute quiet window.
+	if _, ok := m.Report(now); !ok {
+		t.Fatal("initial Report returned false")
+	}
+	if _, ok := m.Report(now.Add(30 * time.Second)); ok {
+		t.Fatal("Report within 1-minute quiet window should be suppressed")
+	}
+	if _, ok := m.Report(now.Add(-time.Hour)); !ok {
+		t.Fatal("Report suppressed on backward wall-clock step")
+	}
+}

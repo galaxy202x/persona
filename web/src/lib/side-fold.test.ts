@@ -2,7 +2,7 @@
 // unread step, the rollup from the side rows a list holds, the panel's order and where a side's card and link go. Without
 // `sessions_side_fold` in hello nothing folds a side.
 import { afterEach, describe, expect, it } from "vitest";
-import { requestRoute } from "./card-focus";
+import { requestRoute } from "./request-route";
 import { foldedChildren, foldedState, isFoldedIn, listedKeys, requestHome } from "./child-sessions";
 import { childCards, foldedRow, foldRows, homeKey } from "./folded-rows";
 import { countSides, foldedStateWith, foldHome, foldsUnder, hubSides, isSide, searchHitSide, setSideFold, sideOrder, sidesAmong } from "./side-fold";
@@ -29,7 +29,7 @@ describe("without sessions_side_fold", () => {
     expect(foldRows(rows).map((s) => s.session_id)).toEqual(["review", "btw", "chat", "old"]);
     const card = { id: "q", machine_id: "mac", session_id: "btw", kind: "question", folded_under: "review", folded_as: "side" } as Interaction;
     expect(requestHome(card)).toBe("btw");
-    expect(requestRoute(card)).toEqual({ name: "session", mid: "mac", sid: "btw" });
+    expect(requestRoute(card)).toEqual({ name: "session", mid: "mac", sid: "btw", view: "chat" });
     // and the parent's state ignores the side rollup
     expect(foldedState(row("p", { state: "idle", children: { total: 1, sides: 1, sides_unread: 1 } }))).toBe("idle");
   });
@@ -63,8 +63,8 @@ describe("with sessions_side_fold", () => {
     expect(homeKey(side)).toBe("mac/review");
     expect(homeKey(own)).toBe("mac/review");
     expect(childCards([side, own], "mac", "review")).toHaveLength(2);
-    expect(requestRoute(side)).toEqual({ name: "session", mid: "mac", sid: "btw" });
-    expect(requestRoute(own)).toEqual({ name: "session", mid: "mac", sid: "btw" });
+    expect(requestRoute(side)).toEqual({ name: "session", mid: "mac", sid: "btw", view: "chat" });
+    expect(requestRoute(own)).toEqual({ name: "session", mid: "mac", sid: "btw", view: "chat" });
   });
 
   it("makes the parent unread for an unread side, but not for an unread Codex child or worker", () => {

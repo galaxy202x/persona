@@ -3,6 +3,8 @@ package titleguard
 import (
 	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 // Topic takes markdown only for syntax at the start of a line and a paired inline wrap; the same characters
@@ -40,4 +42,74 @@ func TestTitleTopic(t *testing.T) {
 			t.Errorf("Topic(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestCleanNoiseMismatchedTagsAndNesting(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "mismatched opening and closing tags keep intermediate prose",
+			in:   "Fix <div> layout and stray </span>",
+			want: "Fix <div> layout and stray </span>",
+		},
+		{
+			name: "generic type parameter before unrelated closing tag keeps prose",
+			in:   "Update Map<String, Int> before </div>",
+			want: "Update Map<String, Int> before </div>",
+		},
+		{
+			name: "unclosed outer tag still removes matched inner block",
+			in:   `Check <outer> keep <at id="u1">Alice</at> tail`,
+			want: "Check <outer> keep tail",
+		},
+		{
+			name: "case-insensitive matched tag block is removed",
+			in:   `<AT id="u1">Alice</at> follow up`,
+			want: "follow up",
+		},
+		{
+			name: "nested same-name tag block is removed as a whole",
+			in:   "<div>outer <div>inner</div> end</div> keep",
+			want: "keep",
+		},
+		{
+			name: "bare less-than comparison before matched tag block stays intact",
+			in:   `check a<b and <at id="u1">Alice</at> ok`,
+			want: "check a<b and ok",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := CleanNoise(tc.in)
+			if strings.Join(strings.Fields(got), " ") != tc.want {
+				t.Fatalf("CleanNoise(%q) = %q, want words %q", tc.in, got, tc.want)
+			}
+		})
+	}
+	if got := CutRunes("hello", -2); got != "" {
+		t.Fatalf("CutRunes(\"hello\", -2) = %q, want empty", got)
+	}
+}
+
+func TestRapidCleanNoiseTagMatching(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		openTag := rapid.SampledFrom([]string{"div", "span", "section", "at"}).Draw(rt, "open")
+		closeTag := rapid.SampledFrom([]string{"div", "span", "section", "at"}).Draw(rt, "close")
+		prose := rapid.SampledFrom([]string{"keep this prose", "layout fix", "core logic"}).Draw(rt, "prose")
+		in := "before <" + openTag + "> " + prose + " </" + closeTag + "> after"
+		got := CleanNoise(in)
+		if openTag != closeTag {
+			if !strings.Contains(got, prose) {
+				rt.Fatalf("CleanNoise(%q) dropped prose %q: got %q", in, prose, got)
+			}
+		} else {
+			if strings.Contains(got, prose) {
+				rt.Fatalf("CleanNoise(%q) kept matched tag block body %q: got %q", in, prose, got)
+			}
+		}
+	})
 }

@@ -297,9 +297,16 @@ export function withdrawnClientMsgIdSet(items: readonly TranscriptItem[]): Set<s
   return set;
 }
 
-/** Excludes withdrawn and injected items from edit-last-message eligibility (#24231). */
+function isOwnerUserInput(item: TranscriptItem): boolean {
+  if (item.role !== 'user') return false;
+  if (itemRecord(item)['wake'] === true) return false;
+  return item.kind === 'text' || (item.kind === 'image' && itemTextField(item, 'tool_use_id').length === 0);
+}
+
+/** Excludes withdrawn, injected, and wake items from edit-last-message eligibility (#24231). */
 export function isEditableLastUserItem(item: TranscriptItem): boolean {
   if (item.role !== 'user' || item.kind !== 'text') return false;
+  if (itemRecord(item)['wake'] === true) return false;
   if (isWithdrawnItem(item)) return false;
   if (isInjectedUserItem(item)) return false;
   return itemTextField(item, 'from').length === 0;
@@ -338,7 +345,7 @@ export function isNewestWithdrawnMessage(
     if (isWithdrawnItem(it)) continue;
     const itMsgId = itemTextField(it, 'client_msg_id').toLowerCase();
     if (itMsgId && itMsgId === needle) continue;
-    if (it.role === 'user' && it.kind !== 'event' && itemTextField(it, 'from').length === 0 && !isInjectedUserItem(it, isExternalInjected)) {
+    if (isOwnerUserInput(it) && itemTextField(it, 'from').length === 0 && !isInjectedUserItem(it, isExternalInjected)) {
       return false;
     }
   }
@@ -538,16 +545,15 @@ export class OwnSendsBook {
         }
       }
       if (Array.isArray(parsed.entries)) {
-        const merged: StoredOwnSend[] = [];
-        const seen = new Set<string>();
+        const byKey = new Map<string, StoredOwnSend>();
         const all = parsed.entries.concat(this.sends);
         for (let i = 0; i < all.length; i++) {
           const entry = all[i];
           if (!entry || typeof entry.target !== 'string' || typeof entry.id !== 'string' || typeof entry.text !== 'string') continue;
           const key = this.keyFor(entry.target, entry.id);
-          if (this.handledSet.has(key) || seen.has(key)) continue;
-          seen.add(key);
-          merged.push({
+          if (this.handledSet.has(key)) continue;
+          byKey.delete(key);
+          byKey.set(key, {
             target: entry.target,
             id: entry.id,
             text: entry.text,
@@ -556,6 +562,7 @@ export class OwnSendsBook {
             at: typeof entry.at === 'number' && Number.isFinite(entry.at) ? entry.at : 0
           });
         }
+        const merged: StoredOwnSend[] = Array.from(byKey.values());
         this.sends = merged.length > MAX_OWN_SENDS ? merged.slice(merged.length - MAX_OWN_SENDS) : merged;
       }
     } catch (_) {

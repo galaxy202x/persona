@@ -14,6 +14,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import persona.core.contracts.JsonCodec
+import persona.core.contracts.generated.RolePipelineRecoveryKind
 
 /** "Retry" and "Remove" on a task (#1396): the hub's routes, the todo it answers, and its refusal kept for the user. */
 class HttpTasksApiTest {
@@ -52,6 +56,48 @@ class HttpTasksApiTest {
             assertEquals("2026-11-14T01:00:00.123456789Z", rows.first().at)
         }
     }
+    @Test fun pipelineRecoveryHotSwapCancelAndResumePostCanonicalBodies() = runBlocking {
+        MockWebServer().use { server ->
+            repeat(4) { server.enqueue(MockResponse().setBody("{}")) }
+            val api = api(server)
+            api.recoverRolePipeline(
+                "t1", "work", RolePipelineRecoveryKind.SkipReview,
+                expectedRevision = 7, idempotencyKey = "key-1", note = "skip it",
+            )
+            api.hotSwapRolePipeline("t1", "work", "@reviewer", "switch", expectedRevision = 8, idempotencyKey = "key-2")
+            api.cancelRolePipeline("t1", "work", expectedRevision = 9, idempotencyKey = "key-3")
+            api.resumeRolePipeline("t1", "work")
+
+            val recover = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/pipeline/recover", recover.path)
+            assertEquals("POST", recover.method)
+            assertEquals("work", recover.getHeader("X-Persona-Manager"))
+            val recoverBody = JsonCodec.parseToJsonElement(recover.body.readUtf8()).jsonObject
+            assertEquals("skip_review", recoverBody["action"]?.jsonPrimitive?.content)
+            assertEquals("7", recoverBody["expected_revision"]?.jsonPrimitive?.content)
+            assertEquals("key-1", recoverBody["idempotency_key"]?.jsonPrimitive?.content)
+            assertEquals("skip it", recoverBody["note"]?.jsonPrimitive?.content)
+
+            val swap = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/pipeline/hot-swap", swap.path)
+            val swapBody = JsonCodec.parseToJsonElement(swap.body.readUtf8()).jsonObject
+            assertEquals("@reviewer", swapBody["role"]?.jsonPrimitive?.content)
+            assertEquals("switch", swapBody["reason"]?.jsonPrimitive?.content)
+            assertEquals("8", swapBody["expected_revision"]?.jsonPrimitive?.content)
+            assertEquals("key-2", swapBody["idempotency_key"]?.jsonPrimitive?.content)
+
+            val cancel = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/pipeline/cancel", cancel.path)
+            val cancelBody = JsonCodec.parseToJsonElement(cancel.body.readUtf8()).jsonObject
+            assertEquals("9", cancelBody["expected_revision"]?.jsonPrimitive?.content)
+            assertEquals("key-3", cancelBody["idempotency_key"]?.jsonPrimitive?.content)
+
+            val resume = server.takeRequest()
+            assertEquals("/api/v1/tasks/t1/pipeline/resume", resume.path)
+            assertEquals("POST", resume.method)
+        }
+    }
+
     @Test fun boundAgentLookupEscapesExactIdentityAndRejectsAnUnrelatedRow() = runBlocking {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"sessions":[{"machine_id":"box","session_id":"original/1","state":"working"}]}"""))

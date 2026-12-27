@@ -4,8 +4,10 @@ This directory holds the Wave 5 PR 1 L1 bounded TLA+ specification for the U7 ch
 ordering and convergence contract (`docs/review/ux-invariants.md`,
 `docs/operations/dual-track-verification.md`, tracking issue #40625). It models the bounded
 interaction of the two streams a client merges into one inline chat timeline, the optimistic send
-lifecycle, history pagination, reconnect catch-up, the clear floor, branch rewind and the single
-ordering key. The matching cross-client data contract lives in `spec/fixtures/chat-timeline/`.
+lifecycle, history pagination, reconnect catch-up, the clear floor, branch rewind with unknown-anchor
+defer/promote, scope/before-clear reconciliation, bounded-retraction evidence truncation with fail-closed
+non-resurrection of unproven/retracted turn-only cards and the single ordering key. The matching
+cross-client data contract lives in `spec/fixtures/chat-timeline/`.
 
 **Scope note.** Wave 5 PR 1 delivered the specification, model, configs and reference traces. Wave 5
 PR 2 (this change) adds the server-side causal-anchor helpers in
@@ -19,8 +21,10 @@ under `PERSONA_CHAT_TIMELINE_TRACE_DIR` and validates them with `spec/formal/har
 
 - `ChatTimelineU7.tla` - the bounded state machine: connection, emission and out-of-order delivery,
   history pagination, non-resume catch-up, optimistic send, anchor resolution, deterministic settled
-  fallback, clear floor, branch rewind and `RenderTimeline`, plus the six safety invariants and
-  sixteen reachability probe predicates.
+  fallback, clear floor, branch rewind, unknown-anchor defer/promote (`PrependOlderHistoryPage`),
+  scope/before-clear reconciliation (`EnterBeforeClear`, `ReconcileScope`), bounded-retraction truncation
+  with fail-closed stale replay (`OverflowRetraction`) and `RenderTimeline`, plus the ten safety
+  invariants and twenty reachability probe predicates.
 - `module.json` - harness descriptor: configs, invariants, required actions, probes, ablation,
   invariant config template, the single-line mutant matrix and the reference trace list.
 - `cfg/normal.cfg` - normal online graph (`NormalNext`, without `Disconnect`), `AllSafe`, deadlock
@@ -34,7 +38,9 @@ under `PERSONA_CHAT_TIMELINE_TRACE_DIR` and validates them with `spec/formal/har
   `NoCardBeforeCausalTurn`.
 - `cfg/ablate_unanchored.cfg` - direct ablation witness: `CausalAware = FALSE` must violate
   `NoUnanchoredCardFlash`.
-- `cfg/probe_*.cfg` - sixteen BFS-minimal reachability probes (negated targets).
+- `cfg/probe_*.cfg` - twenty BFS-minimal reachability probes (negated targets), including the deferred
+  older-history promotion, paused-scope reconciliation, truncated-retraction fail-closed and chained-rewrite proof
+  invalidation probes.
 - `traces/*.jsonl` - eight reference scenario traces (75 checkpoints) replayed over the exported TLC
   graph; validated with `trace_validator.py --tamper-selftest`.
 - `server/internal/assistant/feedwindow/causal.go` - production server causal anchor helpers
@@ -62,7 +68,11 @@ values:
 | sets | `inboxFeed`, `missedFeed`, `receivedFeed`, `inboxItems`, `missedItems`, `visibleItems`, `resolved`, `settled`; all are finite subsets of the bounded ids. |
 | `rendered` | Either `<<>>` (no render materialized since the last model change) or the exact projection `RenderedNow`. `RenderTimeline` materializes `RenderedNow`; every other state change resets it to `<<>>`, so the projection cannot drift. |
 | `floor` | `0` or `2` reachable; `ClearFloor` advances `0` to `2` and drops older entries. |
-| `BranchRewind` | Abstracted as atomic tail removal of `u2` and `f2` with `rewritten = TRUE`; replacement entries are pinned by fixture `branch_rewind_atomic_replacement`. |
+| `BranchRewind` | Abstracted as atomic tail removal of `u2` and `f2` with `rewritten = TRUE`; it requires the older-history card `f1` to be received and keeps it deferred when `u1` is outside the loaded window (replacement entries are pinned by fixture `branch_rewind_atomic_replacement`). It also marks a surviving turn identity proven (`survivingProof = TRUE`). |
+| `ChainedBranchRewind` | Post-rewrite chained rewrite proof invalidation: retracts the previously proven surviving turn, rebuilds `survivingProof` fresh (`FALSE`), and classifies the delayed pre-rewrite turn-only card as `deferred` (`turnCardVerdict`) from the new proof only. Carrying the previous proof forward would keep it (`"kept"`) and violate `NoChainedStaleProofResurrection`. |
+| `scopePaused` | Boolean paused reconciliation window (pre-clear history view or pending scope snapshot). `EnterBeforeClear` sets it; `ReconcileScope` clears it and reconciles deferred `f1` against the loaded `u1`. |
+| `FeedCausalSeq` / `RewindToTurn` | Independent Hub feed counter (`f1 = 50`, `f2 = 1`) versus transcript boundary (`1`), proving branch rewind never compares a card's feed `causal_seq` with transcript `to_turn`. |
+| `PromoteRewind` | Single helper resolving deferred `f1` when its anchor `u1` is loaded and reconciliation is not blocked; shared by `BranchRewind`, `DeliverWsItem` (post-rewrite), `PrependOlderHistoryPage` and `ReconcileScope`. |
 | catch-up and duplicates | `CatchUpFeed` / `CatchUpItems` move `missedFeed` / `missedItems` into the inbox; non-resume resend of already-known entries and duplicate WebSocket frames are deduplicated by set membership and pinned by the shared fixtures. |
 
 `RenderedNow` is the single derived timeline projection used by the invariants: visible transcript
@@ -97,12 +107,16 @@ packed integer that could overflow or band raw ns ahead of raw ms:
 | `NodeEmitsUserItem` / `NodeEmitsAssistantItem` | Node emits `u1` or `a1`, queued to `inboxItems` / `missedItems`. |
 | `DeliverWsFeed` / `DeliverWsItem` | Out-of-order WebSocket delivery from an inbox; deduplicated by set membership; entries below the clear floor are dropped. |
 | `CatchUpFeed` / `CatchUpItems` | Non-resume catch-up after reconnect: moves `missedFeed` / `missedItems` into the inbox. |
-| `PrependTranscriptPage` / `PrependFeedPage` | Older history page: transcript page brings `u1` and `a1` once the `u2` tail is visible; feed page brings `f1` once a transcript exists. |
+| `PrependTranscriptPage` / `PrependFeedPage` | Older history page before a rewrite: transcript page brings `u1` and `a1` once the `u2` tail is visible; feed page brings `f1` once a transcript exists. |
+| `PrependOlderHistoryPage` | Post-rewrite older history page: loads `u1` into the visible window and promotes deferred `f1` through `PromoteRewind` unless reconciliation is paused (`scopePaused`). |
+| `EnterBeforeClear` / `ReconcileScope` | Enter the paused reconciliation view (pre-clear history or pending scope snapshot), then reconcile: clear `scopePaused` and promote deferred `f1` against the already-loaded transcript snapshot (leaving before-clear, mount/remount/conversation switch). |
 | `DeliverOptimisticBubble` / `UserSendAccepted` / `EchoUserItem` | Local optimistic bubble, server acceptance and authoritative echo; the echo clears the bubble and adds `u2` once. |
 | `ResolveAnchor` | Resolves `f1` only when its anchor item `u1` is visible; `f2` has no causal anchor and never resolves. |
 | `SettleFallback` | Deterministic settled fallback for any held card; placement is after all known user items. |
 | `ClearFloor` | Advances the floor to 2 and drops older visible items and cards; unsettled cards are filtered by `anchor_turn < floor`, consistent with the fixture reference engine. |
-| `BranchRewind` | Authoritative atomic tail replacement: removes `u2` and `f2`, keeps turn 1 and its resolved `f1`, sets `rewritten` (the authoritative rewrite epoch) and re-clips to the floor; replacement entries are covered by the shared fixture contract. |
+| `BranchRewind` | Authoritative atomic tail replacement: removes `u2` and `f2` from visible/received/inbox/missed/resolved/settled state, requires and keeps received older-history card `f1` without comparing its independent `FeedCausalSeq` with `RewindToTurn`, sets `rewritten`, resets `scopePaused` to false, records the surviving-turn proof and promotes `f1` only when its anchor `u1` is visible; replacement entries are covered by the shared fixture contract. |
+| `ChainedBranchRewind` | Chained rewrite proof invalidation: after `BranchRewind`, retracts the previously proven surviving turn, rebuilds `survivingProof` fresh (`FALSE`) instead of carrying the stale proof forward, and classifies the delayed pre-rewrite turn-only card from the rebuilt proof (`turnCardVerdict = "deferred"`). Mutating the proof rebuild to keep the previous value resurrects the stale proof and violates `NoChainedStaleProofResurrection`. |
+| `OverflowRetraction` | Post-rewrite bounded-retraction truncation: marks `retractionTruncated = TRUE` (floor 0) and feeds a stale replay of the unproven retracted card through `ReplayFallback`. The fail-closed fallback drops the replay when evidence is truncated; mutating it to default to `keep` resurrects `f2` and violates `NoRetractedResurrection`. |
 | `RenderTimeline` | Materializes `RenderedNow` into `rendered`; single ordering key and clip. |
 
 ## Invariants
@@ -114,7 +128,11 @@ packed integer that could overflow or band raw ns ahead of raw ms:
 | `MonotonicPlacement` | State-level invariant for settled fallback cards: `CardCausalSeqV` dynamically takes `MaxUserTurn(vis)`, so a settled card follows every newly visible user item and never jumps before a known user item. Resolved anchored cards are covered by `NoCardBeforeCausalTurn`. |
 | `UniqueInlineIds` | Every inline id occupies at most one position, and the optimistic bubble is never rendered alongside its authoritative echo `u2`. |
 | `ClearFloorHonored` | No rendered entry, visible item or received card is below the clear floor. |
-| `TypeOK` | Bounded domains, rendered projection consistency, no Epoch `0` time, and disjoint resolved/settled sets. |
+| `NoRetractedResurrection` | After `rewritten`, the retracted tail card `f2` is absent from received, resolved, settled, inbox/missed feed and rendered state, including a stale unproven-card replay after bounded-retraction evidence truncation (`retractionTruncated`). |
+| `RewindDeferredConverges` | After `rewritten` with `scopePaused` false and anchor `u1` visible, older-history card `f1` is never left received-unresolved: it is resolved/settled (or not received). |
+| `IndependentRewriteCoordinates` | With `rewritten` and `floor = 0`, `f1` stays in received state, proving the branch rewind never dropped it by comparing feed `causal_seq` 50 with transcript `to_turn` 1. |
+| `NoChainedStaleProofResurrection` | After `chainedRewind`, the previously proven surviving turn is absent from the rebuilt proof (`~survivingProof`) and the delayed pre-rewrite turn-only card is never kept (`turnCardVerdict /= "kept"`). |
+| `TypeOK` | Bounded domains, rendered projection consistency, no Epoch `0` time, disjoint resolved/settled sets and boolean `scopePaused`/`retractionTruncated`/`chainedRewind`/`survivingProof` plus bounded `turnCardVerdict`. |
 
 `AllSafe` is their conjunction.
 
@@ -158,8 +176,12 @@ minimum. Observed BFS lengths and witnesses from the current model:
 | `CatchUpFeedReached` | Disconnect, missed feed, reconnect and catch-up | 4 | `Disconnect, HubEmitsFeed, Reconnect, CatchUpFeed` |
 | `CatchUpItemsReached` | Disconnect, missed item, reconnect and catch-up | 4 | `Disconnect, NodeEmitsUserItem, Reconnect, CatchUpItems` |
 | `ClearFloorDropsOlder` | Clear floor 2 keeps `u2` only | 5 | `DeliverOptimisticBubble, UserSendAccepted, EchoUserItem, ClearFloor, RenderTimeline` |
-| `BranchRewindReached` | Branch rewind clears the optimistic bubble | 2 | `DeliverOptimisticBubble, BranchRewind` |
-| `BranchRewindAtomic` | Rewind keeps turn 1 and its resolved card | 7 | `NodeEmitsUserItem, DeliverWsItem, PrependFeedPage, DeliverOptimisticBubble, ResolveAnchor, BranchRewind, RenderTimeline` |
+| `BranchRewindReached` | Branch rewind clears the optimistic bubble with `f1` received | 4 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind` |
+| `BranchRewindAtomic` | Rewind keeps older-history `f1` and resolves it when `u1` loads | 6 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind, PrependOlderHistoryPage, RenderTimeline` |
+| `DeferredOlderPromoted` | Deferred `f1` promotes after `PrependOlderHistoryPage` loads `u1` | 5 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind, PrependOlderHistoryPage` |
+| `RewindScopePaused` | Paused scope keeps `f1` deferred with `u1` loaded until reconciliation | 6 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind, EnterBeforeClear, PrependOlderHistoryPage` |
+| `TruncatedRetractionFailsClosed` | After truncated retraction evidence, the stale unproven-card replay neither enters received state nor resurrects into the timeline | 5 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind, OverflowRetraction` |
+| `ChainedRewriteProofInvalidated` | After a chained rewrite retracts a previously proven surviving turn, the proof is rebuilt fresh and the delayed turn-only card is deferred rather than kept | 5 | `HubEmitsFeed, DeliverWsFeed, DeliverOptimisticBubble, BranchRewind, ChainedBranchRewind` |
 
 Every modeled action appears in at least one probe witness or is exercised by the required-action
 edge check; there are no vacuous actions.
@@ -167,7 +189,11 @@ edge check; there are no vacuous actions.
 ## Single-line mutant matrix
 
 Each mutant changes exactly one line of `ChatTimelineU7.tla` and must kill exactly its directed
-invariant with zero unintended kills:
+invariant with zero unintended kills. `M7` covers skipping reconciliation on scope/beforeClear
+transitions (the shared `PromoteRewind` helper used by `ReconcileScope` and `PrependOlderHistoryPage`),
+`M8` covers dropping older-history cards by comparing feed `causal_seq > to_turn`, `M10` flips the
+fail-closed truncated-retraction fallback back to `keep`, and `M11` carries the stale surviving-turn proof across a
+chained rewrite:
 
 | Mutant | Perturbation | Killed invariant |
 | --- | --- | --- |
@@ -177,6 +203,11 @@ invariant with zero unintended kills:
 | `M4_echo_keeps_optimistic_bubble` | echo leaves `optimistic` true | `UniqueInlineIds` |
 | `M5_clear_floor_keeps_old_visible` | clear floor leaves `visibleItems` unchanged | `ClearFloorHonored` |
 | `M6_resolved_out_of_domain` | `ResolveAnchor` adds an out-of-domain id to `resolved` | `TypeOK` |
+| `M7_skip_scope_reconciliation` | `PromoteRewind` skips resolving deferred `f1` on scope/before-clear reconciliation | `RewindDeferredConverges` |
+| `M8_drop_older_history_feed_coord` | `BranchRewind` drops `f1` when feed `causal_seq` 50 exceeds transcript `to_turn` 1 | `IndependentRewriteCoordinates` |
+| `M9_resurrect_retracted_tail` | `BranchRewind` leaves retracted `f2` in received state | `NoRetractedResurrection` |
+| `M10_truncated_fallback_keeps_unproven` | `ReplayFallback` defaults a truncated unproven replay to `keep` (`recv \cup {"f2"}`) instead of dropping it | `NoRetractedResurrection` |
+| `M11_chained_proof_carried_forward` | `ChainedBranchRewind` keeps `survivingProof` instead of rebuilding it fresh (`survivingProof' = survivingProof`) | `NoChainedStaleProofResurrection` |
 
 ## Reference traces
 

@@ -1445,13 +1445,159 @@
   white-space: nowrap;
 }
 
+.uil-adopt-dormant-badge {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--surface));
+}
+
+.uil-adopt-row-impact {
+  display: block;
+  width: 100%;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.uil-tl-takeover-dialog {
+  width: min(560px, calc(100vw - 24px));
+}
+
+.uil-tl-takeover-dialog .uil-copy-dialog-body {
+  overflow-y: auto;
+}
+
+.uil-tl-takeover-dialog .uil-adopt-group {
+  flex-shrink: 0;
+}
+
+/* On a phone the note and the buttons do not fit side by side in every language: the buttons take the next line. */
+.uil-tl-takeover-dialog .uil-copy-dialog-footer {
+  flex-wrap: wrap;
+}
+
+.uil-tl-takeover-dialog .uil-copy-dialog-actions {
+  margin-left: auto;
+}
+
+.uil-tl-takeover-impact-title {
+  font-size: var(--text-label);
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.uil-tl-takeover-impact-desc {
+  margin: 2px 0 0;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.uil-tl-takeover-inactive-desc {
+  margin: 0;
+  padding: 8px 10px 4px;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  line-height: 1.45;
+}
+
+.uil-tl-takeover-choice-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+}
+
+.uil-tl-takeover-radio {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: var(--radius-control);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  cursor: pointer;
+}
+
+.uil-tl-takeover-radio[data-checked="true"] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.uil-tl-takeover-radio input[type="radio"] {
+  margin-top: 2px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.uil-tl-takeover-radio-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.uil-tl-takeover-radio-title {
+  font-size: var(--text-label);
+  font-weight: 500;
+  color: var(--ink);
+}
+
+.uil-tl-takeover-radio-desc {
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+
+.uil-tl-takeover-preview-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+  border-bottom: 1px solid var(--line);
+}
+
+.uil-tl-takeover-preview-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.uil-tl-takeover-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-control);
+  background: var(--inset);
+  font-size: var(--text-submeta);
+  color: var(--ink);
+}
+
+.uil-tl-takeover-preview-group {
+  border: 1px dashed color-mix(in srgb, var(--accent) 36%, var(--line));
+}
+
+.uil-tl-takeover-preview-chip {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: var(--text-submeta);
+  color: var(--ink-2);
+}
+
 .uil-adopt-row-diff {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 5px;
+  gap: 4px 5px;
   font-size: var(--text-submeta);
-  white-space: nowrap;
-  flex-shrink: 0;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .uil-adopt-val-from {
@@ -1958,7 +2104,6 @@
   .uil-search-item,
   .uil-scope-switch-btn,
   .uil-copy-confirm-btn,
-  .uil-protected-undo-btn,
   .uil-adopt-review-btn,
   .uil-adopt-row,
   .uil-overall-adopt-quick-btn {

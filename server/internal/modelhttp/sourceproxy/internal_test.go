@@ -3,7 +3,9 @@ package sourceproxy
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"testing"
 	"time"
@@ -127,5 +129,195 @@ func TestRunChildDegradesCleanlyOnBindError(t *testing.T) {
 	)
 	if code != 0 || handled || err != nil {
 		t.Fatalf("runChildWith(bind err) = (%d, %v, %v), want (0, false, nil)", code, handled, err)
+	}
+}
+
+func TestRebindSessionRejectsInvalidSessionIDWithoutUnbinding(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
+
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	_, scope, ok := p.Acquire("https://gw.example.com/v1", modelhttp.Source{
+		Role:    "task_agent",
+		Session: "sess_valid_1",
+	})
+	if !ok {
+		t.Fatal("Acquire failed")
+	}
+
+	if p.RebindSession(scope, "bad session/id") {
+		t.Fatal("RebindSession accepted invalid session ID containing space/slash")
+	}
+
+	p.mu.Lock()
+	l := p.byScope[scope]
+	gotSession := ""
+	if l != nil {
+		gotSession = l.source.Load().Session
+	}
+	p.mu.Unlock()
+	if gotSession != "sess_valid_1" {
+		t.Fatalf("lease session after rejected RebindSession = %q, want %q", gotSession, "sess_valid_1")
+	}
+
+	p.ReleaseSession("sess_valid_1")
+	if p.LeaseCount() != 0 {
+		t.Fatalf("LeaseCount after ReleaseSession = %d, want 0", p.LeaseCount())
+	}
+}
+
+func TestTransportCacheReapsIdleTransportsAtCap(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
+
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	for i := 0; i < maxCachedTransports; i++ {
+		_, scope, ok := p.AcquireWithProxyEnv(
+			"https://gw.example.com/v1",
+			modelhttp.Source{Role: "task_agent", Todo: fmt.Sprintf("t_%d", i)},
+			map[string]string{"HTTPS_PROXY": fmt.Sprintf("http://proxy-%d.example:8080", i)},
+		)
+		if !ok {
+			t.Fatalf("Acquire %d failed", i)
+		}
+		p.ReleaseScope(scope)
+	}
+	// All 64 cached transports are now unreferenced (idle). Acquiring a 65th distinct proxy
+	// config must reap idle unreferenced transports rather than growing above maxCachedTransports.
+	_, scope, ok := p.AcquireWithProxyEnv(
+		"https://gw.example.com/v1",
+		modelhttp.Source{Role: "task_agent", Todo: "t_next"},
+		map[string]string{"HTTPS_PROXY": "http://proxy-next.example:8080"},
+	)
+	if !ok {
+		t.Fatal("Acquire 65th proxy failed")
+	}
+	defer p.ReleaseScope(scope)
+	if got := p.TransportCount(); got > maxCachedTransports {
+		t.Fatalf("TransportCount = %d, exceeds maxCachedTransports=%d despite idle transports", got, maxCachedTransports)
+	}
+}
+
+func TestProxyPreservesEscapedUpstreamBasePath(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "127.0.0.1")
+
+	var gotPaths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.EscapedPath())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	proxyURL, _, ok := p.Acquire(upstream.URL+"/tenant%2Fprod/v1", modelhttp.Source{Role: "task_agent"})
+	if !ok {
+		t.Fatal("Acquire failed")
+	}
+	for _, suffix := range []string{"/models", "/models/a%20b"} {
+		resp, err := http.Get(proxyURL + suffix)
+		if err != nil {
+			t.Fatalf("GET %s: %v", suffix, err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", suffix, resp.StatusCode)
+		}
+	}
+	want := []string{"/tenant%2Fprod/v1/models", "/tenant%2Fprod/v1/models/a%20b"}
+	if len(gotPaths) != len(want) || gotPaths[0] != want[0] || gotPaths[1] != want[1] {
+		t.Fatalf("upstream EscapedPaths = %v, want %v", gotPaths, want)
+	}
+}
+
+func TestProxyPreservesEscapedBasePathTrailingEncodedSlash(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "127.0.0.1")
+
+	var gotPaths []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.EscapedPath())
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	for _, tc := range []struct {
+		base   string
+		suffix string
+		want   string
+	}{
+		{base: "/tenant%2F", suffix: "", want: "/tenant%2F"},
+		{base: "/tenant%2F", suffix: "/models", want: "/tenant%2F/models"},
+		{base: "/tenant%2F", suffix: "/models/a%20b", want: "/tenant%2F/models/a%20b"},
+		{base: "/tenant%2F", suffix: "/models/a%2Bb", want: "/tenant%2F/models/a%2Bb"},
+		{base: "/tenant%2F/", suffix: "/models", want: "/tenant%2F/models"},
+	} {
+		gotPaths = nil
+		proxyURL, scope, ok := p.Acquire(upstream.URL+tc.base, modelhttp.Source{Role: "task_agent"})
+		if !ok {
+			t.Fatalf("Acquire(%q) failed", tc.base)
+		}
+		resp, err := http.Get(proxyURL + tc.suffix)
+		if err != nil {
+			p.ReleaseScope(scope)
+			t.Fatalf("GET %s%s: %v", tc.base, tc.suffix, err)
+		}
+		_ = resp.Body.Close()
+		p.ReleaseScope(scope)
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s%s status = %d, want 200", tc.base, tc.suffix, resp.StatusCode)
+		}
+		if len(gotPaths) != 1 || gotPaths[0] != tc.want {
+			t.Fatalf("base=%q suffix=%q: upstream EscapedPath = %v, want [%q]", tc.base, tc.suffix, gotPaths, tc.want)
+		}
+	}
+}
+
+func TestTransportCacheEvictionDeletesZeroRefBookkeeping(t *testing.T) {
+	t.Setenv(modelhttp.SourceHostsEnv, "*.example.com")
+
+	p, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.Close() }()
+
+	p.mu.Lock()
+	for i := 0; i < maxCachedTransports; i++ {
+		key := fmt.Sprintf("stale-proxy-%d", i)
+		p.transports[key] = &http.Transport{}
+		p.transportRefs[key] = 0
+	}
+	_, evicted := p.roundTripperLocked("fresh-proxy", resolvedProxy{})
+	refsLeft := len(p.transportRefs)
+	transportsLeft := len(p.transports)
+	p.mu.Unlock()
+	closeIdleTransports(evicted)
+
+	if len(evicted) == 0 {
+		t.Fatal("expected at least one idle transport to be evicted at capacity")
+	}
+	if transportsLeft > maxCachedTransports {
+		t.Fatalf("len(transports) = %d, exceeds maxCachedTransports=%d", transportsLeft, maxCachedTransports)
+	}
+	if refsLeft > maxCachedTransports-len(evicted) {
+		t.Fatalf("len(transportRefs) = %d after evicting %d idle transport(s), want <= %d", refsLeft, len(evicted), maxCachedTransports-len(evicted))
 	}
 }

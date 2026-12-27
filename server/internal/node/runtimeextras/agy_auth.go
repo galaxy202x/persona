@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -43,13 +44,18 @@ func NormalizeAgyPreExecError(isAgy bool, err error, launcher string) error {
 	if !errors.As(err, &re) {
 		return err
 	}
-	// Older companions refused these settings before session/prompt without
-	// attaching a receipt. Leave all explicit delivery evidence untouched.
-	if err == re && len(re.Data) == 0 && (re.Code == proto.CodeOrchestratorOverrideUnsupported ||
-		re.Code == "invalid_orchestrator_model" ||
-		re.Code == proto.CodeAgyChannelRequired ||
-		re.Code == proto.CodeAgyChannelMismatch) {
-		return &rpc.Error{Code: re.Code, Message: re.Message, Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
+	// A bare busy code alone says nothing about delivery. Match only the
+	// exact prepareEntry refusals emitted by older Antigravity companions.
+	if err == re && len(re.Data) == 0 {
+		switch {
+		case re.Code == proto.CodeOrchestratorOverrideUnsupported || re.Code == "invalid_orchestrator_model" ||
+			re.Code == proto.CodeAgyChannelRequired || re.Code == proto.CodeAgyChannelMismatch:
+			return &rpc.Error{Code: re.Code, Message: re.Message, Data: json.RawMessage(`{"delivered":"none","retryable":false}`)}
+		case re.Code == assistantwire.CodeConversationBusy && (re.Message == "Wait for the current turn to finish before changing supervision policy" || re.Message == "Antigravity session is busy"),
+			re.Code == "rewind_busy" && re.Message == "The conversation is being rewound",
+			re.Code == "fork_turn_running" && re.Message == "The conversation is being forked":
+			return &rpc.Error{Code: re.Code, Message: re.Message, Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+		}
 	}
 	if len(re.Data) > 0 {
 		var meta struct {

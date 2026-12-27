@@ -18,6 +18,9 @@ const unlimitedV1 = int64(1) << 60
 // names "/", and the walk reads the container's own limit at the root. False when no cgroup on the way has a limit
 // (the host's root has none, and macOS has no such files).
 func CgroupMemoryLimit(root string, self []byte, read func(string) ([]byte, error)) (int64, bool) {
+	if read == nil {
+		return 0, false
+	}
 	rel, base, file := "", "", ""
 	for _, line := range strings.Split(string(self), "\n") {
 		f := strings.SplitN(line, ":", 3)

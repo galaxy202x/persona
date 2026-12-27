@@ -251,3 +251,81 @@ func TestLinesReadsTheAgentsConversations(t *testing.T) {
 		t.Fatalf("asked %v", h.asked)
 	}
 }
+
+func TestTurnsOfIgnoresMidTurnQueuedToolAndTaskUserItems(t *testing.T) {
+	queued := user(3, at(9, 2), "Also check the retry path.")
+	queued.Queued = true
+	toolRes := user(4, at(9, 3), "command exited 0")
+	toolRes.ToolUseID = "call_1"
+	taskNote := user(5, at(9, 4), "background task finished")
+	taskNote.Task = &proto.TaskNote{TaskID: "bg_1"}
+
+	items := []proto.Item{
+		user(1, at(9, 0), "Fix the crash."),
+		narrate(2, at(9, 1), "Inspecting logs."),
+		queued,
+		toolRes,
+		taskNote,
+		reply(6, at(9, 10), "Fixed the crash."),
+		user(7, at(10, 0), "Verify tests."),
+		reply(8, at(10, 15), "Tests pass."),
+	}
+	if got := lines(turnsOf(items, day, day.AddDate(0, 0, 1), true)); got != "09:10 Fixed the crash. | 10:15 Tests pass." {
+		t.Fatalf("idle turns with mid-turn user items = %q, want %q", got, "09:10 Fixed the crash. | 10:15 Tests pass.")
+	}
+
+	openTurn := []proto.Item{
+		user(1, at(9, 0), "Fix the crash."),
+		narrate(2, at(9, 1), "Inspecting logs."),
+		queued,
+	}
+	if got := turnsOf(openTurn, day, day.AddDate(0, 0, 1), false); len(got) != 0 {
+		t.Fatalf("working turn split by queued steer: %+v", got)
+	}
+}
+
+func TestReadIgnoresZeroSeqItemsWhenPagingBackward(t *testing.T) {
+	h := &host{FakeBase: platformtest.NewBase(t), sessions: map[string][]proto.Session{
+		"mac": {{SessionID: "web", Title: "Web", Cwd: "/home/u/web", UpdatedAt: at(12, 0), Status: proto.StatusIdle}},
+	}}
+	h.SetDevices(assistantwire.Device{ID: "mac", Name: "Mac", Online: true, Reachable: true})
+	h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		req := params.(pageRequest)
+		h.mu.Lock()
+		h.asked = append(h.asked, fmt.Sprint("before ", req.BeforeSeq))
+		h.mu.Unlock()
+		switch req.BeforeSeq {
+		case 0:
+			return map[string]any{
+				"items": []proto.Item{
+					user(10, at(11, 0), "Second."),
+					{ID: "meta-mid", Seq: 0, TS: at(11, 1), Role: "system", Kind: proto.KindNotice, Text: "synthetic"},
+					reply(11, at(11, 5), "Second done."),
+					turnEnd(12, at(11, 6)),
+					{ID: "meta-end", Seq: 0, TS: at(11, 7), Role: "system", Kind: proto.KindNotice, Text: "synthetic"},
+				},
+				"has_more": true,
+			}, nil
+		case 10:
+			return map[string]any{
+				"items": []proto.Item{
+					user(1, at(9, 0), "First."),
+					reply(2, at(9, 5), "First done."),
+					turnEnd(3, at(9, 6)),
+				},
+				"has_more": false,
+			}, nil
+		default:
+			return nil, fmt.Errorf("unexpected before_seq %d", req.BeforeSeq)
+		}
+	})
+	got := New(h).Lines(context.Background(), day, day.AddDate(0, 0, 1), 10)
+	if len(got) != 2 || got[0].Line != "First done." || got[1].Line != "Second done." {
+		t.Fatalf("lines = %+v, want both turns across pages", got)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if strings.Join(h.asked, "; ") != "before 0; before 10" {
+		t.Fatalf("asked = %v, want [before 0, before 10]", h.asked)
+	}
+}

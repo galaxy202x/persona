@@ -41,6 +41,12 @@ const (
 	ctxTimePat = `(?:` + ctxDay + `(?:` + ctxPart + `)?(?:` + ctxClock + `)?|` + ctxPart + `(?:` + ctxClock + `)?|` + ctxClock + `)` + ctxMod
 )
 
+// ctxVerbPattern is the QuoteMeta-escaped alternation of ctxVerbList, deduplicated and sorted by
+// descending rune count then code point. It is precomputed from that static list; the test
+// TestRegexSafetyContextAlternations regenerates the strings and fails if a list edit leaves them stale.
+const ctxVerbPattern = "(?:回个电话|打个电话|交一下|发一下|取一下|回电话|对一下|拿一下|提交给|盖完章|看一下|续一下|补一下|过一下|上交|上传|交上|交付|交到|交给|修复|修改|修订|做完|写完|准备|办理|发出|发给|发送|取件|取回|取走|同步|回复|回电|回访|填写|填好|处理|备齐|复制|复查|复核|复盘|安排|完善|完成|审核|寄出|寄到|寄回|寄给|对接|对齐|带上|带到|带去|带回|带好|带来|带给|归还|截止|打印|报到|拷到|拿到|推进|提交|撰写|收集|改完|整理|更新|查收|校对|核实|核对|检查|汇报|沟通|测试|申报|登记|盖章|盯着|确认|答复|答辩|签了|签好|签字|签完|签收|签署|约好|续签|续费|缴纳|缴费|联系|联络|落实|补交|补充|补办|讨论|讲解|评审|购买|跟踪|跟进|转交|转发|过目|还给|送到|送去|送回|送往|送给|送达|递交|递给|重办|预定|预审|预约|预订|领取|买|交|修|借|做|写|发|取|回|填|寄|带|开|打|拿|换|接|收|改|查|洗|看|签|背|订|讲|读|还|送)"
+const ctxEventPattern = "(?:参加例会|参加笔试|参加考试|参加面试|回个电话|打个电话|拜访客户|提前到场|约个时间|准时到|办入住|吃个饭|按时到|接孩子|提前到|早点到|碰个头|聚一聚|见客户|送孩子|会面|例会|值机|入场|出差|到场|动车|参会|取件|取票|培训|寄件|开会|开题|彩排|报到|换货|排班|排练|接机|演讲|火车|登机|看房|碰面|笔试|答辩|签到|签约|组会|考试|聚会|聚餐|航班|补考|见面|试讲|轮船|进场|迟到|退房|退货|送修|集训|面试|飞机|高铁)"
+
 var (
 	ctxTimeRe   = regexp.MustCompile(ctxTimePat)
 	ctxClockRe  = regexp.MustCompile(ctxClock)
@@ -52,41 +58,10 @@ var (
 		"跟进", "跟踪", "核对", "核实", "整理", "提交", "发送", "发给", "发出", "寄出", "寄给", "寄到", "确认", "检查", "修改", "修复", "补充", "完善", "更新", "准备", "评审", "安排", "预约", "联系", "回复", "答复", "回访", "沟通", "交付", "完成", "处理", "对齐", "同步", "复核", "测试", "归还", "取回", "交给", "交到", "带给", "带到", "带去", "带回", "带上", "送达", "送到", "送去", "送给", "拿到", "还给", "转交", "转发", "打印", "上传", "上交", "补交", "签署", "签字", "登记", "回电", "取件", "领取", "取走", "预订", "预定", "购买", "缴纳", "续费", "续签", "修订", "校对", "审核", "复查", "复盘", "撰写", "写完", "做完", "改完", "落实", "推进", "约好", "收集", "申报", "办理", "预审", "签收", "填好", "填写", "带来", "送回", "过目", "联络", "答辩", "对接", "讨论", "带好", "拷到", "复制", "送往", "盖章", "递交", "补办", "重办", "寄回", "签完", "交上", "签好", "签了", "递给", "报到", "汇报", "讲解", "查收", "缴费", "备齐", "盯着", "截止",
 		"提交给", "还给", "填好", "买", "订", "交", "发", "寄", "带", "拿", "送", "还", "取", "收", "填", "签", "改", "写", "查", "看", "读", "讲", "背", "做", "开", "打", "回", "接", "洗", "修", "换", "借", "订",
 	}
-	ctxVerbRe = func() *regexp.Regexp {
-		seen := map[string]bool{}
-		var out []string
-		for _, v := range ctxVerbList {
-			if !seen[v] {
-				seen[v] = true
-				out = append(out, v)
-			}
-		}
-		slices.SortFunc(out, func(a, b string) int {
-			if d := utf8.RuneCountInString(b) - utf8.RuneCountInString(a); d != 0 {
-				return d
-			}
-			return strings.Compare(a, b)
-		})
-		for i := range out {
-			out[i] = regexp.QuoteMeta(out[i])
-		}
-		return regexp.MustCompile(`(?:` + strings.Join(out, "|") + `)`)
-	}()
+	ctxVerbRe = regexp.MustCompile(ctxVerbPattern)
 
 	ctxEventList = []string{"参加例会", "参加面试", "参加笔试", "参加考试", "提前到场", "提前到", "准时到", "按时到", "早点到", "迟到", "进场", "入场", "签到", "回个电话", "打个电话", "约个时间", "碰个头", "取件", "寄件", "取票", "值机", "登机", "办入住", "退房", "接孩子", "送孩子", "接机", "送修", "退货", "换货", "组会", "例会", "答辩", "面试", "笔试", "考试", "补考", "开题", "彩排", "试讲", "培训", "演讲", "排练", "排班", "集训", "碰面", "见面", "会面", "聚餐", "聚会", "聚一聚", "吃个饭", "看房", "签约", "报到", "见客户", "拜访客户", "出差", "航班", "高铁", "动车", "火车", "飞机", "轮船", "开会", "参会", "到场"}
-	ctxEventRe   = func() *regexp.Regexp {
-		out := slices.Clone(ctxEventList)
-		slices.SortFunc(out, func(a, b string) int {
-			if d := utf8.RuneCountInString(b) - utf8.RuneCountInString(a); d != 0 {
-				return d
-			}
-			return strings.Compare(a, b)
-		})
-		for i := range out {
-			out[i] = regexp.QuoteMeta(out[i])
-		}
-		return regexp.MustCompile(`(?:` + strings.Join(out, "|") + `)`)
-	}()
+	ctxEventRe   = regexp.MustCompile(ctxEventPattern)
 
 	ctxENVerbRe  = regexp.MustCompile(`(?i)\b(follow up|check|send|submit|confirm|review|finish|schedule|prepare|update|fix|deliver|return|reply|contact|bring|book|call|collect|pick up|email|pay|renew|print|upload|sign)\b`)
 	ctxENObjStop = regexp.MustCompile(`(?i)\b(to|for|with|at|by|on|in|from|of|before|after|until|tomorrow|tonight|today|next|this|please)\b`)
@@ -211,7 +186,8 @@ var ctxSafeModifierWords = []string{
 var ctxSafeAddressees = []string{
 	"我", "你", "他", "她", "它", "我们", "你们", "他们", "她们", "咱们", "大家", "自己", "对方", "客户", "老师", "导师", "同事", "经理", "领导", "负责人", "助理", "秘书", "财务", "人事", "行政", "前台", "供应商", "厂商", "物业", "客服", "公司", "团队", "部门", "单位", "学校", "小组", "项目组", "中心", "仓库", "门店", "工厂", "酒店", "机场", "车站", "会场", "家里", "家长", "孩子", "朋友", "乙方", "甲方", "店员", "老板", "主管", "专员", "代表", "同学", "学长", "学姐",
 }
-var ctxSurnames = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤"
+
+const ctxSurnames = "王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤"
 
 var (
 	ctxSafeModifierSet = func() map[string]bool {

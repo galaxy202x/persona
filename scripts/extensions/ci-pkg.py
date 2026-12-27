@@ -29,7 +29,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import host_bash  # noqa: E402
 
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+# \A and \Z are absolute anchors: unlike $, \Z cannot match just before a
+# trailing newline, so an id such as "demo\n" never passes regardless of the
+# matching method used.
+ID_RE = re.compile(r"\A[a-z0-9][a-z0-9._-]{0,63}\Z")
+GIT_TIMEOUT_SECONDS = 30
 BASE_ENV = (
     "CI_PKG_BASE",
     "PERSONA_CI_PKG_BASE",
@@ -50,20 +54,50 @@ class Decision:
 
 def valid_ext_id(ext_id):
     """The runner accepts one safe path component; '..' is rejected even inside a match."""
-    return bool(ID_RE.fullmatch(ext_id or "")) and ".." not in ext_id
+    if not isinstance(ext_id, str):
+        return False
+    return bool(ID_RE.fullmatch(ext_id)) and ".." not in ext_id
 
 
 def _git(root, args):
-    return subprocess.run(
-        ["git", "-C", str(root), *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+    # A missing git binary or a hanging git process must never raise out of the
+    # router: every caller only inspects the return code and falls back to the
+    # complete gate.  Synthesize a non-zero result with a clear stderr message.
+    try:
+        return subprocess.run(
+            ["git", "-C", str(root), *args],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except subprocess.TimeoutExpired as error:
+        stderr = (
+            f"git invocation timed out after {GIT_TIMEOUT_SECONDS} seconds "
+            f"({' '.join(args)})"
+        ).encode("utf-8", "replace")
+        return subprocess.CompletedProcess(
+            ["git", "-C", str(root), *args], 124, stdout=b"", stderr=stderr
+        )
+    except OSError as error:
+        stderr = f"git invocation failed to start ({type(error).__name__}: {error})".encode(
+            "utf-8", "replace"
+        )
+        return subprocess.CompletedProcess(
+            ["git", "-C", str(root), *args], 127, stdout=b"", stderr=stderr
+        )
 
 
 def resolve_commit(root, rev):
-    if not rev or rev.startswith("-") or "\x00" in rev:
+    # A revision is a single path-independent token.  Reject anything that is not
+    # a plain string (including bytes), empty, option-like, or contains whitespace
+    # or control characters (newlines, tabs, NUL, DEL) before it reaches git.
+    if (
+        not isinstance(rev, str)
+        or not rev
+        or rev.startswith("-")
+        or any(ord(char) <= 0x20 or ord(char) == 0x7F for char in rev)
+    ):
         return ""
     result = _git(root, ["rev-parse", "--verify", "--end-of-options", rev + "^{commit}"])
     if result.returncode != 0:
@@ -96,6 +130,13 @@ def changed_paths(root, base):
 
 
 def _path_kind(path, ext_id):
+    # Paths arrive NUL-delimited and decoded to str, but never trust the value:
+    # non-str input or any NUL/control character is malformed and must fail closed
+    # to the complete gate rather than be split into a misleading component.
+    if not isinstance(path, str) or any(
+        ord(char) < 0x20 or ord(char) == 0x7F for char in path
+    ):
+        return "invalid path"
     parts = path.split("/")
     if not path or path.startswith("/") or any(part in ("", ".", "..") for part in parts):
         return "invalid path"
@@ -223,7 +264,7 @@ def _parse_args(argv):
     return ext_id, base
 
 
-def main(argv=None):
+def main(argv=None, root=None):
     argv = sys.argv[1:] if argv is None else argv
     try:
         ext_id, base = _parse_args(argv)
@@ -231,15 +272,28 @@ def main(argv=None):
         print(f"ci-pkg: {error}", file=sys.stderr)
         return 64
 
-    root = Path(__file__).resolve().parents[2]
+    if root is None:
+        root = Path(__file__).resolve().parents[2]
+    else:
+        root = Path(root)
     if not valid_ext_id(ext_id):
         print(
-            f"ci-pkg: invalid extension id {ext_id!r}; expected ^[a-z0-9][a-z0-9._-]{{0,63}}$ "
+            f"ci-pkg: invalid extension id {ext_id!r}; expected \\A[a-z0-9][a-z0-9._-]{{0,63}}\\Z "
             "and no '..' path component",
             file=sys.stderr,
         )
         return 64
-    if not (root / "extensions" / ext_id).is_dir():
+    ext_dir = root / "extensions" / ext_id
+    # Never follow a symlink for the selected extension: it could point outside
+    # the repository and make a change look extension-private when it is not.
+    if ext_dir.is_symlink():
+        print(
+            f"ci-pkg: extensions/{ext_id} is a symbolic link; refusing to follow it; "
+            "the extension directory must be a real directory",
+            file=sys.stderr,
+        )
+        return 64
+    if not ext_dir.is_dir():
         print(f"ci-pkg: extensions/{ext_id} does not exist", file=sys.stderr)
         return 64
 

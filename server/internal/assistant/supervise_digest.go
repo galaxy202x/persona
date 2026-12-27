@@ -985,7 +985,7 @@ func mergeTwoSignals(cur, g superviseSignal) superviseSignal {
 		(cur.To == "" || g.To == "" || cur.To == g.To) {
 		g.Recipient = cur.Recipient
 	}
-	g = preserveIdleHandoff(cur, g)
+	g = preserveIdleHandoff(cur, g).over(cur)
 	g.P0 = g.P0 || cur.P0
 	g.ParkWake = g.ParkWake || cur.ParkWake
 	if g.digestUrgency == "" {
@@ -1069,6 +1069,9 @@ func (s *Service) digestEntryChecked(ctx context.Context, g superviseSignal, web
 // digestEntryForCurrentSignal checks whether a signal still applies independently of a delivery pause.
 // A transient store failure returns retry=true so the signal is retained.
 func (s *Service) digestEntryForCurrentSignal(ctx context.Context, g superviseSignal, web string) (prompts.SuperviseEntry, bool, bool) {
+	if !g.Rewound.IsZero() {
+		return s.rewoundEntry(ctx, g, web)
+	}
 	if g.matterWake() {
 		st, _ := s.store().(truth.WakeReader)
 		entry, deliver, retry := truth.WakeEntry(ctx, st, g.Todo, g.Kind, g.Key, g.To, s.settings(ctx).Main, answerLanguage(s.hello(ctx).Locale), truth.WakeOptions{Web: web, Route: s.JobRoute, Name: func(id string) string { return s.originDisplayName(ctx, s.settings(ctx), id) }})
@@ -1227,17 +1230,13 @@ func (s *Service) digestEntry(ctx context.Context, g superviseSignal, web string
 // ToldAt to be rechecked for open-round validity before retrying under its original OnceID (#12567). retry: g's task's
 // PR roles (an Inbox item's, an external-info wake's, a failed forward's), read once here, are unreadable: g waits, never moot.
 func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web string, triedQueued bool) (prompts.SuperviseEntry, bool, bool) {
-	if g.matterWake() || g.BgJob != nil {
-		e, ok, _ := s.digestEntryForCurrentSignal(ctx, g, web)
-		return e, ok, false
+	if !g.Rewound.IsZero() {
+		return s.rewoundEntry(ctx, g, web)
 	}
-	if g.todoV2Wake() {
-		e, ok, _ := s.todoV2WakeDigestEntry(ctx, g, web)
-		return e, ok, false
-	}
-	if g.Kind == sigStaleTodo {
-		e, ok, _ := s.staleTodoDigestEntry(ctx, g, web)
-		return e, ok, false
+	if g.matterWake() || g.BgJob != nil || g.todoV2Wake() || slices.Contains([]string{sigStaleTodo, sigAdmissionWait, sigTopicFollowup, sigTodoReady,
+		sigPRMerged, sigParentCloseout, sigCoveredByDone}, g.Kind) {
+		e, ok, retry := s.digestEntryForCurrentSignal(ctx, g, web)
+		return e, ok, retry && g.queuedCopy
 	}
 	if g.inboxForwardFailed() {
 		return s.inboxForwardWakeEntry(ctx, g, web)
@@ -1245,26 +1244,8 @@ func (s *Service) digestEntryRecheck(ctx context.Context, g superviseSignal, web
 	switch g.Kind {
 	case sigAcceptanceRecheck:
 		return s.acceptanceRecheckDigestEntry(ctx, g, web)
-	case sigAdmissionWait:
-		e, ok, _ := s.admissionWaitDigestEntry(ctx, g, web)
-		return e, ok, false
 	case sigAgentSendReplies:
 		return s.agentSendRepliesDigestEntry(ctx, g, web, triedQueued)
-	case sigTopicFollowup:
-		e, ok, _ := s.topicFollowupDigestEntry(ctx, g, web)
-		return e, ok, false
-	case sigTodoReady:
-		e, ok, _ := s.todoReadyDigestEntry(ctx, g, web)
-		return e, ok, false
-	case sigPRMerged:
-		e, ok, _ := s.prMergedDigestEntry(ctx, g, web)
-		return e, ok, false
-	case sigParentCloseout:
-		e, ok, _ := s.parentCloseoutDigestEntry(ctx, g, web)
-		return e, ok, false
-	case sigCoveredByDone:
-		e, ok, _ := s.coveredByDoneDigestEntry(ctx, g, web)
-		return e, ok, false
 	case sigOwnerWords: // without a task: a standing instruction for the leader's own direction (#29466)
 		if g.Todo == "" {
 			return prompts.SuperviseEntry{Kind: g.Kind, Title: s.originDisplayName(ctx, s.settings(ctx), g.To), Detail: g.Detail}, g.To != "", false

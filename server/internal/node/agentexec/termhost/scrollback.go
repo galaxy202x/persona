@@ -48,6 +48,9 @@ func PageBefore(all, anchor []string, lines, loaded int, dropped bool) (text str
 	if at < 0 { // the anchor is no longer in what is kept: nothing older can be placed before it
 		return "", false, dropped, dropped
 	}
+	if lines < 0 {
+		lines = 0
+	}
 	start := max(at-lines, 0)
 	top := start == 0 && dropped
 	return strings.Join(all[start:at], "\n"), start > 0, top, top

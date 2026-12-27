@@ -1,8 +1,10 @@
 package quota
 
 import (
+	"bufio"
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,18 +86,123 @@ func TestRapidHTTPPortBoundary(t *testing.T) {
 		}
 	}
 	rapid.Check(t, func(t *rapid.T) {
-		port := rapid.IntRange(-10, 70000).Draw(t, "port")
-		log := []byte("random port at " + strconv.Itoa(port) + " for HTTP\n")
-		got := httpPort(log)
+		n := rapid.IntRange(1, 5).Draw(t, "lines")
+		var b strings.Builder
 		want := 0
-		if port > 0 && port <= 65535 {
-			want = port
+		for i := 0; i < n; i++ {
+			port := rapid.IntRange(-10, 70000).Draw(t, "port")
+			if rapid.Bool().Draw(t, "noise") {
+				b.WriteString("booting agy language server\n")
+			}
+			b.WriteString("random port at ")
+			b.WriteString(strconv.Itoa(port))
+			b.WriteString(" for HTTP\n")
+			if port > 0 && port <= 65535 {
+				want = port
+			}
 		}
+		got := httpPort([]byte(b.String()))
 		if got != want {
-			t.Fatalf("httpPort(%d) = %d, want %d", port, got, want)
+			t.Fatalf("httpPort(%q) = %d, want %d", b.String(), got, want)
 		}
 		if httpPort([]byte("no port here")) != 0 {
 			t.Fatal("missing port must be 0")
+		}
+	})
+}
+
+// TestRapidProbeACPJSONRPC checks ProbeACP against an independent oracle over combinations of
+// explicit null/non-null error fields, valid/null/wrong-version results, and leading notifications.
+func TestRapidProbeACPJSONRPC(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var lines strings.Builder
+		if rapid.Bool().Draw(t, "leadingNoise") {
+			lines.WriteString("shell banner\n")
+			lines.WriteString(`{"jsonrpc":"2.0","method":"notifications/progress","params":{}}` + "\n")
+		}
+		initVer := rapid.SampledFrom([]int{0, 1, 2}).Draw(t, "initVer")
+		initNullResult := rapid.Bool().Draw(t, "initNullResult")
+		initErrMode := rapid.SampledFrom([]string{"omit", "null", "obj"}).Draw(t, "initErrMode")
+		listNullResult := rapid.Bool().Draw(t, "listNullResult")
+		listErrMode := rapid.SampledFrom([]string{"omit", "null", "obj"}).Draw(t, "listErrMode")
+
+		writeReply := func(id int, result string, errMode string) {
+			lines.WriteString(`{"jsonrpc":"2.0","id":`)
+			lines.WriteString(strconv.Itoa(id))
+			lines.WriteString(`,"result":`)
+			lines.WriteString(result)
+			switch errMode {
+			case "null":
+				lines.WriteString(`,"error":null`)
+			case "obj":
+				lines.WriteString(`,"error":{"code":-32603}`)
+			}
+			lines.WriteString("}\n")
+		}
+
+		initRes := `{"protocolVersion":` + strconv.Itoa(initVer) + `}`
+		if initNullResult {
+			initRes = "null"
+		}
+		writeReply(1, initRes, initErrMode)
+
+		listRes := `{"sessions":[]}`
+		if listNullResult {
+			listRes = "null"
+		}
+		writeReply(2, listRes, listErrMode)
+
+		var requests strings.Builder
+		got := ProbeACP(json.NewEncoder(&requests), bufio.NewScanner(strings.NewReader(lines.String())))
+		wantInit := !initNullResult && initVer == 1 && initErrMode != "obj"
+		wantList := !listNullResult && listErrMode != "obj"
+		want := wantInit && wantList
+		if got != want {
+			t.Fatalf("ProbeACP = %v, want %v (initNull=%v ver=%d initErr=%s listNull=%v listErr=%s)",
+				got, want, initNullResult, initVer, initErrMode, listNullResult, listErrMode)
+		}
+	})
+}
+
+// TestRapidCandidatesMultiLineJSON verifies that candidates extracts indented or multi-line usage
+// JSON surrounded by arbitrary non-JSON banner/trailer lines, while still rejecting trailing garbage
+// on the closing line.
+func TestRapidCandidatesMultiLineJSON(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		indent := strings.Repeat(" ", rapid.IntRange(0, 4).Draw(t, "indent"))
+		braceFirstLine := rapid.Bool().Draw(t, "braceFirstLine")
+		trailingGarbage := rapid.Bool().Draw(t, "trailingGarbage")
+		crlf := rapid.Bool().Draw(t, "crlf")
+		nl := "\n"
+		if crlf {
+			nl = "\r\n"
+		}
+		var obj string
+		if braceFirstLine {
+			obj = indent + `{"meta": {}` + nl + indent + `  ,"status":"SUCCESS","command":{"name":"usage","data":{"buckets":[]}}` + nl + indent + `}`
+		} else {
+			obj = indent + `{` + nl + indent + `  "status":"SUCCESS",` + nl + indent + `  "command":{"name":"usage","data":{"buckets":[]}}` + nl + indent + `}`
+		}
+		var raw strings.Builder
+		raw.WriteString("startup banner" + nl)
+		raw.WriteString(obj)
+		if trailingGarbage {
+			raw.WriteString("garbage" + nl)
+		} else {
+			raw.WriteString(nl + "trailer" + nl)
+		}
+		found := 0
+		for c := range candidates([]byte(raw.String())) {
+			var v struct{ Command *struct{ Name string } }
+			if json.Unmarshal(c, &v) == nil && v.Command != nil && v.Command.Name == "usage" {
+				found++
+			}
+		}
+		if trailingGarbage && found != 0 {
+			t.Fatalf("expected 0 candidates with trailing garbage, got %d for %q", found, raw.String())
+		}
+		if !trailingGarbage && found == 0 {
+			t.Fatalf("expected valid usage candidate for %q", raw.String())
 		}
 	})
 }

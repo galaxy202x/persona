@@ -83,6 +83,7 @@ export function WorkspaceBoardScene({
   const wtOpen = entryOf(worktreeRegion, "core/agents.worktree-open");
   const wtNewAgent = entryOf(worktreeRegion, "core/agents.worktree-new-agent");
   const wtNewChild = entryOf(worktreeRegion, "core/agents.worktree-new-child");
+  const wtGroups = entryOf(worktreeRegion, "core/agents.worktree-project-groups");
   const wtRename = entryOf(worktreeRegion, "core/agents.worktree-rename");
   const wtCopyName = entryOf(worktreeRegion, "core/agents.worktree-copy-name");
   const wtCopyPath = entryOf(worktreeRegion, "core/agents.worktree-copy-path");
@@ -376,6 +377,18 @@ export function WorkspaceBoardScene({
                         onClick={pickItem("core/agents.worktree-actions", "core/agents.worktree-new-child")}
                       >
                         <MenuRowFace icon={wtNewChild!.item.icon} label={t(wtNewChild!.item.titleKey)} />
+                      </button>
+                    )}
+                    {shown(wtGroups) && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className={menuRowClass({ className: "h-7 px-2 text-label" })}
+                        data-ui-placement="core/agents.worktree-project-groups"
+                        data-ui-focused={focusedItemId === "core/agents.worktree-project-groups" ? "true" : undefined}
+                        onClick={pickItem("core/agents.worktree-actions", "core/agents.worktree-project-groups")}
+                      >
+                        <MenuRowFace icon={wtGroups!.item.icon} label={t(wtGroups!.item.titleKey)} />
                       </button>
                     )}
                     {shown(wtRename) && (

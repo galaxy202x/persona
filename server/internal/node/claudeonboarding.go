@@ -22,7 +22,7 @@ func (n *Node) claudeOnboardingReady(ctx context.Context) (ready, known bool) {
 func shellClaudeConfigDir(ctx context.Context) string {
 	pctx, cancel := context.WithTimeout(ctx, claude.OnboardingShellEnvTimeout)
 	defer cancel()
-	out, err := loginShell(pctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", "")).Output()
+	out, err := oneShot(loginShell(pctx, localEnvironmentRead("CLAUDE_CONFIG_DIR", ""))).Output()
 	if err != nil {
 		return ""
 	}

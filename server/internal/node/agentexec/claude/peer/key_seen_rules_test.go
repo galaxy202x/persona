@@ -125,3 +125,21 @@ func TestPeerTaken(t *testing.T) {
 		t.Fatal("the pre-send line should match at offset zero for the control")
 	}
 }
+
+func TestPeerSeenRejectsEmptyNeedle(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.jsonl")
+	lines := `{"type":"queue-operation","operation":"enqueue","content":"hello"}` + "\n" +
+		`{"type":"user","origin":{"kind":"peer","body":"hello"}}` + "\n"
+	if err := os.WriteFile(p, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if Seen(p, 0, "") {
+		t.Fatal("Seen matched with empty needle")
+	}
+	if lineSeen([]byte(`{"type":"queue-operation","operation":"enqueue","content":"hello"}`), "") {
+		t.Fatal("lineSeen matched queue-operation with empty needle")
+	}
+	if pluginLineSeen([]byte(`{"type":"queue-operation","operation":"enqueue","content":"hello"}`), "") {
+		t.Fatal("pluginLineSeen matched queue-operation with empty needle")
+	}
+}

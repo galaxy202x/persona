@@ -10,7 +10,7 @@ import (
 // An agent's MCP call names no session: the node takes the one its pane runs as the host shows it now, else as the
 // hooks bound it; a stale binding does not win over the live agent.
 func TestPaneCaller(t *testing.T) {
-	n := &Node{panes: map[string]string{"w1:p1": "sess-hook", "w1:p2": "sess-stale"},
+	n := &Node{panes: boundPanes(map[string]string{"w1:p1": "sess-hook", "w1:p2": "sess-stale"}),
 		agents: map[string]host.Agent{"sess-host": {PaneID: "w1:p2"}}}
 	for pane, want := range map[string]string{"w1:p1": "sess-hook", "w1:p2": "sess-host", "w1:p3": "", "": ""} {
 		if got := n.paneCaller(pane); got != want {
@@ -22,7 +22,7 @@ func TestPaneCaller(t *testing.T) {
 // The agents' own tools that act for their caller get the pane's session; others, an assistant's call and a call
 // that names its session go as they are.
 func TestMCPCaller(t *testing.T) {
-	n := &Node{panes: map[string]string{"w1:p1": "sess-pane"}}
+	n := &Node{panes: boundPanes(map[string]string{"w1:p1": "sess-pane"})}
 	for _, c := range []struct {
 		name, session string
 		assistant     bool
@@ -63,7 +63,7 @@ func TestMCPCaller(t *testing.T) {
 // back "Persona could not tell which agent session is calling"). A pane no agent runs in still names nobody: the hub
 // refuses that call as before.
 func TestMCPCallerNamesEveryAgentTool(t *testing.T) {
-	n := &Node{panes: map[string]string{"w1:p1": "sess-pane"}}
+	n := &Node{panes: boundPanes(map[string]string{"w1:p1": "sess-pane"})}
 	if len(assistantwire.AgentToolNames) == 0 {
 		t.Fatal("no agent tools")
 	}
@@ -82,7 +82,7 @@ func TestMCPCallerNamesEveryAgentTool(t *testing.T) {
 func TestMCPToolsNameTheAgentOfThePane(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.mu.Lock()
-	n.panes = map[string]string{"w1:p1": "sess-pane"}
+	n.panes = boundPanes(map[string]string{"w1:p1": "sess-pane"})
 	n.mu.Unlock()
 	ask := mcpRelay(t, n, hub)
 	check := func(req map[string]any, want string) {

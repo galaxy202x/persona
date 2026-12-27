@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -1118,16 +1120,19 @@ func TestWatchScheduledRunNonConcreteNeedsYouWaitsForEvidenceOrCap(t *testing.T)
 	})
 }
 
-type newerDraftStore struct {
+// commitHookStore runs afterSave once, right after the store took a task list that carries saved state. SaveLocked
+// holds the schedule lock through the call.
+type commitHookStore struct {
 	*stateCommitStore
 	afterSave func()
 }
 
-func (s *newerDraftStore) PutSetting(ctx context.Context, key string, value any) error {
+func (s *commitHookStore) PutSetting(ctx context.Context, key string, value any) error {
 	if err := s.stateCommitStore.PutSetting(ctx, key, value); err != nil {
 		return err
 	}
-	if key == TasksKey && s.afterSave != nil {
+	tasks, _ := value.([]Task)
+	if key == TasksKey && s.afterSave != nil && slices.ContainsFunc(tasks, func(task Task) bool { return task.StateNote != nil }) {
 		after := s.afterSave
 		s.afterSave = nil
 		after()
@@ -1135,36 +1140,66 @@ func (s *newerDraftStore) PutSetting(ctx context.Context, key string, value any)
 	return nil
 }
 
-func TestWatchScheduledRunStateCommitDoesNotDiscardNewerDraft(t *testing.T) {
+// publishHookHost runs afterCommit on the watcher's own goroutine at its first broadcast once armed: after the
+// commit released the schedule lock and before the watcher records the run's outcome.
+type publishHookHost struct {
+	*transientTestHost
+	armed       *atomic.Bool
+	afterCommit func()
+}
+
+func (h publishHookHost) Publish(ctx context.Context) {
+	if h.armed.CompareAndSwap(true, false) {
+		h.afterCommit()
+	}
+	h.transientTestHost.Publish(ctx)
+}
+
+// A write that arrives right after the watcher committed the run's draft used to be staged into a draft nobody would
+// save, and it left the run unknown (#42882). The commit now closes the draft in the same critical section that saved
+// it, so the write finds none: it saves itself as the run's own next revision, and the run still succeeds.
+func TestWatchScheduledRunStateWriteAfterCommitIsSaved(t *testing.T) {
 	now := time.Now().UTC()
 	working := proto.Session{MachineID: "mac", SessionID: "chat-state", Assistant: true,
 		Status: proto.StatusWorking, State: proto.StateWorking}
 	c, host, base := newTransientHarness(t, "patrol", t.Context(), working)
-	store := &newerDraftStore{stateCommitStore: &stateCommitStore{Store: base.MemStore()}}
+	store := &commitHookStore{stateCommitStore: &stateCommitStore{Store: base.MemStore()}}
 	base.SetStore(store)
 	c.SetTurnPoll(5 * time.Millisecond)
 	c.SetTransientRetryPolicy(1, 1, 5*time.Millisecond, 10*time.Millisecond, 5*time.Millisecond, 10*time.Millisecond)
 
 	task := Task{ID: "patrol", Title: "Patrol", Prompt: "Check status.", Repeat: RepeatInterval, EveryMinutes: 30,
 		Enabled: true, MachineID: "mac", SessionID: "chat-state", LastSessionID: "chat-state"}
-	key := c.OpenTaskStateDraft()
+	run := ScheduleRun{ID: "run-state", Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now, Of: now,
+		Status: RunOK, Phase: assistantwire.ScheduleAccepted, MachineID: "mac", SessionID: "chat-state",
+		StateClaim: runStateClaim{Bound: true}}
+	task.promptRunID = run.ID
+	key := c.OpenTaskStateDraftFor(task.ID, run.ID)
 	task.StateRunKey = key
 	c.sched.Tasks = []Task{task}
+	c.RecordRun(run)
 	prompt := settlementPrompt(task, key, now)
-	run := ScheduleRun{ID: "run-state", Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now,
-		Status: RunOK, MachineID: "mac", SessionID: "chat-state"}
-	c.sched.Runs = []ScheduleRun{run}
-	c.sched.Mu.Lock()
-	c.sched.StateDrafts[key] = TaskStateDraft{Machine: "mac", Session: "chat-state", Text: "cursor-before"}
-	c.sched.Mu.Unlock()
+	host.setItems(prompt)
+	if result, err := c.ToolScheduleStateSet(t.Context(), "mac", "chat-state", stateSetArgs(key, "cursor-before")); err != nil || !strings.Contains(result, "not yet saved") {
+		t.Fatalf("the watched run did not stage its state: %q, %v", result, err)
+	}
 	host.setItems(prompt, proto.Item{ID: "reply", Role: "assistant", Kind: proto.KindText, Text: "Done"}, turnDurationItem())
 
+	var (
+		armed   atomic.Bool
+		answer  string
+		toolErr error
+	)
+	c.host = publishHookHost{transientTestHost: host, armed: &armed, afterCommit: func() {
+		answer, toolErr = c.ToolScheduleStateSet(t.Context(), "mac", "chat-state", stateSetArgs(key, "cursor-after"))
+	}}
+	committed := 0
 	store.afterSave = func() {
-		// SaveLocked holds the schedule lock through this call. Stage a newer value before the exact-snapshot deletion.
-		draft := c.sched.StateDrafts[key]
-		draft.Text = "cursor-after"
-		c.sched.StateDrafts[key] = draft
+		// The first task list the store takes with saved state in it is the commit of cursor-before.
+		committed++
+		armed.Store(true)
 	}
+	store.setFailState(false)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
@@ -1176,23 +1211,34 @@ func TestWatchScheduledRunStateCommitDoesNotDiscardNewerDraft(t *testing.T) {
 	select {
 	case <-watched:
 	case <-time.After(3 * time.Second):
-		t.Fatal("watcher did not settle after the draft changed during its commit")
+		t.Fatal("watcher did not settle after a write followed its commit")
 	}
 
+	if committed != 1 {
+		t.Fatalf("the watcher committed the staged state %d times, want once", committed)
+	}
+	if toolErr != nil || answer != "State saved." {
+		t.Fatalf("the write after the commit = %q, %v, want it saved", answer, toolErr)
+	}
 	c.sched.Mu.Lock()
-	draft, open := c.sched.StateDrafts[key]
+	drafts := len(c.sched.StateDrafts)
 	note, got := c.sched.Tasks[0].StateNote, c.sched.Runs[0]
 	c.sched.Mu.Unlock()
-	if !open || draft.Text != "cursor-after" {
-		t.Fatalf("the watcher's deferred cleanup discarded the newer draft: %+v, open=%t", draft, open)
+	if drafts != 0 {
+		t.Fatalf("%d drafts outlived the watcher", drafts)
 	}
-	if note == nil || note.Text != "cursor-before" {
-		t.Fatalf("the durably saved snapshot = %+v, want cursor-before", note)
+	if note == nil || note.Text != "cursor-after" || note.Revision != 2 {
+		t.Fatalf("the saved state = %+v, want cursor-after at revision 2", note)
 	}
-	if got.Status != RunFailed || got.Phase != assistantwire.ScheduleUnconfirmed {
-		t.Fatalf("a changed state snapshot became a confirmed outcome: %+v", got)
+	var stored []Task
+	if ok, err := store.Setting(t.Context(), TasksKey, &stored); err != nil || !ok || len(stored) != 1 ||
+		stored[0].StateNote == nil || stored[0].StateNote.Text != "cursor-after" || stored[0].StateNote.Revision != 2 {
+		t.Fatalf("the store holds %+v (found=%t, err=%v), want cursor-after at revision 2", stored, ok, err)
+	}
+	if got.Status != RunOK || got.Phase != assistantwire.ScheduleSucceeded {
+		t.Fatalf("the run whose state is saved = %+v, want succeeded", got)
 	}
 	if sends, _ := host.sendRecords(); len(sends) != 0 {
-		t.Fatalf("the unknown state outcome caused %d replacement sends", len(sends))
+		t.Fatalf("the settled run caused %d replacement sends", len(sends))
 	}
 }

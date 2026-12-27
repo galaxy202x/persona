@@ -259,6 +259,7 @@ type OverviewDigestItem struct {
 	// WaitingSince is when the owner decision/verification started waiting (TodoDecisionAsk.AskedAt); the zero value
 	// falls back to CreatedAt for waiting cards.
 	WaitingSince time.Time
+	SourceCheck  DecisionCheck
 	// WaitingKind is the typed owner wait. AskWaiting is the legacy decision-only fallback for existing in-process
 	// callers; production hydration sets WaitingKind explicitly so acceptance never becomes a decision.
 	WaitingKind OverviewDigestWaitKind

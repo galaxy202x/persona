@@ -12,7 +12,9 @@ const NAME_MOST = 80;
 const NONE: DesktopLive = { offers: { call: false, meeting: false } };
 
 function name(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, NAME_MOST) : "";
+  if (typeof value !== "string") return "";
+  const clean = value.replace(/\s+/g, " ").trim();
+  return clean.length <= NAME_MOST ? clean : [...clean.slice(0, NAME_MOST * 2)].slice(0, NAME_MOST).join("");
 }
 
 /** What the page sent, kept to the bridge's shape; anything else reads as nothing live and nothing offered. */
@@ -71,12 +73,14 @@ export interface LiveMenuItem {
 export function liveMenu(live: DesktopLive, labels: LiveLabels, entries: EntryPreferences): LiveMenuItem[] {
   const items: LiveMenuItem[] = [];
   if (live.call) {
-    items.push({ label: labels.onCall.replace("{name}", live.call.name) });
+    const callName = live.call.name;
+    items.push({ label: labels.onCall.replace("{name}", () => callName) });
     items.push(live.call.muted ? { label: labels.unmute, action: "unmute" } : { label: labels.mute, action: "mute" });
     items.push({ label: labels.hangUp, action: "hang-up" });
   }
   if (live.recording) {
-    items.push({ label: labels.recording.replace("{name}", live.recording.name) });
+    const recordingName = live.recording.name;
+    items.push({ label: labels.recording.replace("{name}", () => recordingName) });
     items.push({ label: labels.stopRecording, action: "stop-recording" });
   }
   if (entries.enabled("trayCall")) {

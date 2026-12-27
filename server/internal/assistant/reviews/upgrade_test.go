@@ -88,7 +88,7 @@ func weeklyRegistry(test *testing.T, database *db.DB) *extension.Registry {
 		test.Fatal(err)
 	}
 	registry.AllowBuiltinHandoff(WeeklyID)
-	registry.Bootstraps = map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(time.UTC)}
+	registry.Bootstraps = map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(database, time.UTC)}
 	return registry
 }
 
@@ -442,7 +442,7 @@ func TestWeeklyUpgradeLocalDigestDays(test *testing.T) {
 		putLegacy(test, database, "weekly_review.digest."+day, json.RawMessage(`{"date":"`+day+`"}`))
 	}
 	registry := weeklyRegistry(test, database)
-	registry.Bootstraps[WeeklyID] = WeeklyBootstrap(time.FixedZone("east", 8*60*60))
+	registry.Bootstraps[WeeklyID] = WeeklyBootstrap(database, time.FixedZone("east", 8*60*60))
 	if err := registry.Load(test.Context()); err != nil {
 		test.Fatal(err)
 	}

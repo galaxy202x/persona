@@ -287,6 +287,43 @@ class UpgradeCutoverDrillTest(unittest.TestCase):
                         self.assertEqual(json.loads(records[-2])["evidence"], str(root))
                         self.assertTrue((root / "driver.log").is_file())
 
+    def test_the_sandbox_hides_an_installed_herdr(self):
+        elsewhere = {"/usr/bin/herdr": "/opt/herdr/herdr"}
+        for installed, hidden in ((set(), []), ({"/usr/local/bin/herdr"}, ["/usr/local/bin/herdr"]),
+                                  ({"/usr/bin/herdr"}, [])):
+            with self.subTest(installed=installed), \
+                    patch.object(Path, "is_file", lambda path: str(path) in installed), \
+                    patch.object(Path, "resolve", lambda path: Path(elsewhere.get(str(path), path))):
+                command = [str(part) for part in drill.namespace(Path("/drill-root"), "normal")]
+                covered = [command[i + 1] for i, part in enumerate(command) if part == "/dev/null"]
+                self.assertEqual(covered, hidden)
+                self.assertTrue(all(command.index("/usr") < command.index(path) for path in covered))
+
+    def test_a_long_socket_path_is_reported_before_anything_is_built(self):
+        def root(scenario, size):
+            case = max((drill.case_directory(Path("/"), scenario, variant)
+                        for variant in drill.VARIANTS.get(scenario, ("",))), key=lambda path: len(str(path)))
+            return Path("/" + "t" * (size - len(str(case / drill.LONGEST_SOCKET)) - 1))
+
+        for scenario in ("normal", "legacy-backup"):
+            drill.check_socket_paths(root(scenario, 107), (scenario,))
+            with self.assertRaisesRegex(drill.DrillError, "is 108 bytes and the limit is 107.*TMPDIR: /t+/case-" + scenario):
+                drill.check_socket_paths(root(scenario, 108), (scenario,))
+        with tempfile.TemporaryDirectory() as directory, patch.object(drill, "prepare") as prepare, \
+                patch.object(drill.shutil, "which", return_value="/usr/bin/bwrap"), \
+                patch.object(drill.os, "getuid", return_value=1000), patch.object(drill.sys, "platform", "linux"), \
+                self.assertRaisesRegex(drill.DrillError, "socket path is"):
+            drill.execute(Path(directory, "t" * 100), drill.parse_args(["--scenario", "normal"]))
+        prepare.assert_not_called()
+
+    def test_every_default_run_fits_the_socket_limit(self):
+        root = Path("/tmp/persona-up-12345678")
+        drill.check_socket_paths(root, (*drill.SCENARIOS, "history", *drill.CLIENT_FLOORS))
+
+    def test_the_hub_still_logs_the_line_that_the_drill_waits_for(self):
+        source = drill.ROOT / "server/internal/hub/updateprogram/finishing.go"
+        self.assertIn(drill.UNFINISHED, source.read_text(encoding="utf-8"))
+
     def test_timed_out_command_is_reaped(self):
         with tempfile.TemporaryDirectory() as directory:
             with open(Path(directory) / "process.log", "wb") as log:

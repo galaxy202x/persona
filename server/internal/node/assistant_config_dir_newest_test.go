@@ -42,6 +42,7 @@ func TestAssistantResumeStaysInAWrapperProfileWithAnOlderCopy(t *testing.T) {
 	os.Unsetenv("CLAUDE_CONFIG_DIR")
 	profile := filepath.Join(n.home, ".config", "claude-code", "profiles", "work")
 	writeFile(t, filepath.Join(n.home, ".zshrc"), `function work { CLAUDE_CONFIG_DIR=`+shellQuote(profile)+` command claude "$@"; }`+"\n")
+	settleFile(t, filepath.Join(n.home, ".zshrc"))
 	cwd := filepath.Join(n.dir, "assistant")
 	id := "a5500000-0000-4000-8000-000000000301"
 	writeProfileTranscript(t, profile, cwd, id)

@@ -21,7 +21,7 @@ const maxPageVersions = 20
 func (p *Plugin) renderPage(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	s, err := p.state()
 	if err != nil {
-		return &wire.View{Title: i18n.T(i18n.Default, "title")}, nil
+		return &wire.View{Title: i18n.T(i18n.Default, "title"), Sections: []wire.Section{}}, nil
 	}
 	if l := i18n.Resolve(r.Locale); l != "" {
 		s.lang = l
@@ -31,7 +31,7 @@ func (p *Plugin) renderPage(ctx context.Context, r *ext.UIRequest) (*wire.View, 
 }
 
 func pageView(ctx context.Context, s state) *wire.View {
-	v := &wire.View{Title: s.t("title")}
+	v := &wire.View{Title: s.t("title"), Sections: []wire.Section{}}
 	if !s.styleOK || !s.granted["style.read"] {
 		v.Sections = append(v.Sections, wire.Section{Key: "no_style", Items: []wire.Component{
 			{Type: "text", Key: "no_style", Text: s.t("no_style"), Style: "secondary"},
@@ -46,32 +46,71 @@ func pageView(ctx context.Context, s state) *wire.View {
 		}})
 		return v
 	}
-	v.Sections = append(v.Sections, cardsSection(s, set), bindingsSection(s, set), versionsSection(s, set), draftSection(s))
+	drafts := draftSection(s)
+	versions := versionsSection(s, set)
+	// Budget components so the rendered page never exceeds wire.ItemsMost (300).
+	cardBudget := max(1, wire.ItemsMost-len(drafts.Items)-len(versions.Items)-1)
+	cardsSec := cardsSection(s, set, cardBudget)
+	bindingBudget := max(1, wire.ItemsMost-len(drafts.Items)-len(versions.Items)-len(cardsSec.Items))
+	bindingsSec := bindingsSection(s, set, bindingBudget)
+	v.Sections = append(v.Sections, cardsSec, bindingsSec, versions, drafts)
 	return v
 }
 
-func cardsSection(s state, set wire.StyleSet) wire.Section {
+func cardsSection(s state, set wire.StyleSet, limit int) wire.Section {
 	sec := wire.Section{Key: "cards", Title: s.t("page_cards"), Footer: s.t("page_footer")}
 	if len(set.Cards) == 0 {
 		sec.Items = []wire.Component{{Type: "text", Key: "cards_empty", Text: s.t("page_no_cards"), Style: "secondary"}}
 		return sec
 	}
-	for _, c := range set.Cards {
+	seen := map[string]bool{}
+	for i, c := range set.Cards {
+		id := clean.Clip(strings.TrimSpace(string(c.ID)), 110)
+		if id == "" || seen[id] {
+			for n := i; ; n++ {
+				cand := fmt.Sprintf("idx_%d", n)
+				if !seen[cand] {
+					id = cand
+					break
+				}
+			}
+		}
+		seen[id] = true
+		title := clean.Clip(strings.TrimSpace(c.Name), wire.StringMost)
+		if title == "" {
+			title = id
+		}
+		rules := clean.Clip(c.Rules, wire.StringMost)
+		need := 1
+		if rules != "" {
+			need++
+		}
+		if len(c.Examples) > 0 {
+			need++
+		}
+		if len(sec.Items)+need > limit {
+			break
+		}
 		sec.Items = append(sec.Items,
-			wire.Component{Type: "row", Key: "card:" + string(c.ID), Title: c.Name,
-				Subtitle: s.t("page_card_meta", i18n.Args{"source": word(s.lang, "source_", string(c.Source)), "use": word(s.lang, "use_", string(c.DefaultUse))}),
-				Value:    s.t("page_version", i18n.Args{"version": fmt.Sprint(c.Version)})},
-			wire.Component{Type: "text", Key: "rules:" + string(c.ID), Text: clean.Clip(c.Rules, 2000)},
+			wire.Component{Type: "row", Key: "card:" + id, Title: title,
+				Subtitle: clean.Clip(s.t("page_card_meta", i18n.Args{"source": word(s.lang, "source_", string(c.Source)), "use": word(s.lang, "use_", string(c.DefaultUse))}), wire.StringMost),
+				Value:    clean.Clip(s.t("page_version", i18n.Args{"version": fmt.Sprint(c.Version)}), wire.StringMost)},
 		)
+		if rules != "" {
+			sec.Items = append(sec.Items, wire.Component{Type: "text", Key: "rules:" + id, Text: rules})
+		}
 		if n := len(c.Examples); n > 0 {
-			sec.Items = append(sec.Items, wire.Component{Type: "text", Key: "examples:" + string(c.ID), Style: "secondary",
+			sec.Items = append(sec.Items, wire.Component{Type: "text", Key: "examples:" + id, Style: "secondary",
 				Text: s.t("page_examples", i18n.Args{"n": fmt.Sprint(n)})})
 		}
+	}
+	if len(sec.Items) == 0 {
+		sec.Items = []wire.Component{{Type: "text", Key: "cards_empty", Text: s.t("page_no_cards"), Style: "secondary"}}
 	}
 	return sec
 }
 
-func bindingsSection(s state, set wire.StyleSet) wire.Section {
+func bindingsSection(s state, set wire.StyleSet, limit int) wire.Section {
 	sec := wire.Section{Key: "bindings", Title: s.t("bindings_head")}
 	names := cardNames(set)
 	if len(set.Bindings) == 0 {
@@ -79,7 +118,10 @@ func bindingsSection(s state, set wire.StyleSet) wire.Section {
 		return sec
 	}
 	for i, b := range set.Bindings {
-		sec.Items = append(sec.Items, wire.Component{Type: "text", Key: fmt.Sprintf("binding:%d", i), Text: bindingWords(s.lang, b, names)})
+		if len(sec.Items) >= limit {
+			break
+		}
+		sec.Items = append(sec.Items, wire.Component{Type: "text", Key: fmt.Sprintf("binding:%d", i), Text: clean.Clip(bindingWords(s.lang, b, names), wire.StringMost)})
 	}
 	return sec
 }
@@ -99,10 +141,15 @@ func versionsSection(s state, set wire.StyleSet) wire.Section {
 		sec.Items = []wire.Component{{Type: "text", Key: "versions_empty", Text: s.t("page_no_versions"), Style: "secondary"}}
 		return sec
 	}
-	for i := len(vs) - 1; i >= 0 && i >= len(vs)-maxPageVersions; i-- {
+	seen := map[int64]bool{}
+	for i := len(vs) - 1; i >= 0 && len(sec.Items) < maxPageVersions; i-- {
 		v := vs[i]
+		if seen[v.Revision] {
+			continue
+		}
+		seen[v.Revision] = true
 		row := wire.Component{Type: "row", Key: fmt.Sprintf("version:%d", v.Revision),
-			Title:    s.t("page_revision", i18n.Args{"revision": fmt.Sprint(v.Revision)}) + " · " + word(s.lang, "how_", v.How),
+			Title:    clean.Clip(s.t("page_revision", i18n.Args{"revision": fmt.Sprint(v.Revision)})+" · "+word(s.lang, "how_", v.How), wire.StringMost),
 			Subtitle: clean.Clip(v.Summary, 200), Value: when(v.At, s.tz)}
 		if v.Revision == set.Revision {
 			row.Badge = &wire.Badge{Text: s.t("page_current"), Tone: "positive"}
@@ -119,7 +166,11 @@ func draftSection(s state) wire.Section {
 		if d == nil {
 			continue
 		}
-		sec.Items = append(sec.Items, wire.Component{Type: "row", Key: "draft:" + key, Title: d.Name,
+		title := clean.Clip(strings.TrimSpace(d.Name), wire.StringMost)
+		if title == "" {
+			title = cards.NameOf(key, s.lang)
+		}
+		sec.Items = append(sec.Items, wire.Component{Type: "row", Key: "draft:" + key, Title: title,
 			Subtitle: s.t("page_draft_meta", i18n.Args{"rules": fmt.Sprint(len(d.Rules)), "watching": fmt.Sprint(len(d.Watching)), "questions": fmt.Sprint(len(d.Questions))}),
 			Value:    d.At.In(s.tz).Format("2006-01-02")})
 	}

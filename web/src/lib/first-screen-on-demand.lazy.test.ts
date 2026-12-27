@@ -70,4 +70,19 @@ describe("first-screen code loaded on demand", () => {
       expect(todos, mod).not.toMatch(valueImport(mod));
     }
   });
+
+  it("keeps opened work rows, path links, disconnect host, and split gate body off the first screen (#34740)", () => {
+    const workGroup = read("../views/chat/WorkGroup.tsx");
+    for (const mod of ["ActionRow", "WorkflowCard", "TaskCard"]) {
+      expect(workGroup, mod).not.toMatch(valueImport(mod));
+    }
+    expect(read("../views/chat/CardReplyNote.tsx")).not.toMatch(valueImport("PathLinks"));
+    expect(read("../views/chat/CardReplyNote.tsx")).toMatch(valueImport("PathTextOnDemand"));
+    expect(read("../views/AssistantSwitcher.tsx")).not.toMatch(valueImport("DisconnectBrowser"));
+    expect(read("../views/AssistantSwitcher.tsx")).toContain('import("./DisconnectBrowser")');
+    const todosGate = read("../views/TodosSplitGate.tsx");
+    expect(todosGate).not.toMatch(valueImport("TodosSplitGateBody"));
+    expect(todosGate).not.toMatch(/from\s+["']\.\.\/features\/tasks\/target-capability["']/);
+    expect(todosGate).toContain('import("./TodosSplitGateBody")');
+  });
 });

@@ -419,8 +419,7 @@ func TestUltracodeStateLoadsFromTheHub(t *testing.T) {
 // its stored observation is read in again: what is written next is the stored one, its Since, LostAt and
 // LostDismissed kept, not the empty one read in before.
 func TestUltracodeStoredObservationSurvivesALateLoad(t *testing.T) {
-	defer func(d []time.Duration) { hooks.ReplayRetryAfter = d }(hooks.ReplayRetryAfter)
-	hooks.ReplayRetryAfter = []time.Duration{10 * time.Millisecond}
+	defer hooks.OverrideReplayRetryAfterForTest(10 * time.Millisecond)()
 	old := time.Date(2026, 1, 1, 8, 0, 0, 0, time.UTC)
 	boundary := old.Add(time.Hour)
 	recent := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339Nano)

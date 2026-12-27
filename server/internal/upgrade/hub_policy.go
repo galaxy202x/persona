@@ -8,6 +8,7 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -22,6 +23,21 @@ var publishedHubPolicy []byte
 func PublishedHubPolicy() (json.RawMessage, error) {
 	return compiledHubPolicy(publishedHubPolicy, HubMigrationRegistry())
 }
+
+var runningHubPolicy = sync.OnceValue(func() HubPolicy {
+	raw, err := PublishedHubPolicy()
+	if err != nil {
+		panic("compiled Hub policy: " + err.Error()) // the declaration is embedded, and release verify reads the same one
+	}
+	policy, err := ParseHubPolicy(raw)
+	if err != nil {
+		panic("compiled Hub policy: " + err.Error())
+	}
+	return policy
+})
+
+// RunningHubPolicy is the policy compiled into this program: the rules a running Hub admits clients by.
+func RunningHubPolicy() HubPolicy { return runningHubPolicy() }
 
 func VerifyPublishedHubPolicy(declaration []byte) error {
 	policy, err := ParseHubPolicy(declaration)

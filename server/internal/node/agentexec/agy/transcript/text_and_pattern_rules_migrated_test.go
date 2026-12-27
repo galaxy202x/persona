@@ -9,6 +9,7 @@ package transcript_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,6 +91,76 @@ func TestAgyAssistantTextNormalizesLocalFileLinks(t *testing.T) {
 	}
 	if history.Items()[4].Text != "[out](file:///work/out.md)" {
 		t.Errorf("tool output = %q", history.Items()[4].Text)
+	}
+}
+
+func TestAgyAssistantTextStripsSwarmHintParity(t *testing.T) {
+	const hint = "Run /swarm board (default shortcut alt+s) to open the live board."
+	cases := []struct{ name, input, want string }{
+		{"trailing_blank_line", "Started a 5-worker read-only Swarm.\n\n" + hint, "Started a 5-worker read-only Swarm."},
+		{"single_newline", "Summary.\n" + hint, "Summary."},
+		{"crlf_and_spaces", "Line 1\r\nLine 2\r\n\r\n  \t" + hint + "\t  \r\n\r\n", "Line 1\r\nLine 2"},
+		{"whitespace_only_blank_line", "Summary.\n   \n" + hint + "\n", "Summary."},
+		{"leading_hint", hint + "\n\nHello world.", "Hello world."},
+		{"between_paragraphs_lf", "Para 1.\n\n" + hint + "\n\nPara 2.", "Para 1.\n\nPara 2."},
+		{"between_paragraphs_crlf", "Para 1.\r\n\r\n" + hint + "\r\n\r\nPara 2.", "Para 1.\r\n\r\nPara 2."},
+		{"between_adjacent_lines", "Para 1.\n" + hint + "\nPara 2.", "Para 1.\nPara 2."},
+		{"duplicate_hints_at_end", "Done.\n\n" + hint + "\n\n" + hint + "\n", "Done."},
+		{"hint_only_becomes_empty", "  \n  " + hint + "  \r\n", ""},
+		{"four_space_indented_hint_stripped", "Done.\n\n    " + hint, "Done."},
+		{"tab_indented_hint_stripped", "Done.\n\n\t" + hint + "\t", "Done."},
+		{"combined_with_file_link", "See [notes.md](file:///work/notes.md).\n\n" + hint, "See [notes.md](/work/notes.md)."},
+		{"backtick_fence_protected", "Example:\n\n```sh\n" + hint + "\n```", "Example:\n\n```sh\n" + hint + "\n```"},
+		{"tilde_fence_protected", "Example:\n\n~~~text\n" + hint + "\n~~~", "Example:\n\n~~~text\n" + hint + "\n~~~"},
+		{"nested_fence_protected", "````md\n```\n```\n" + hint + "\n````", "````md\n```\n```\n" + hint + "\n````"},
+		{"blockquote_fence_protected", "> ```\n> " + hint + "\n> ```", "> ```\n> " + hint + "\n> ```"},
+		{"fence_protected_trailing_stripped", "```sh\n" + hint + "\n```\n\n~~~\n" + hint + "\n~~~\n\n" + hint, "```sh\n" + hint + "\n```\n\n~~~\n" + hint + "\n~~~"},
+		{"indented_code_continuation_protected", "Example:\n\n    # CLI usage\n    " + hint + "\n\n" + hint, "Example:\n\n    # CLI usage\n    " + hint},
+		{"inline_prose_quote_protected", `You can run "` + hint + `" in CLI`, `You can run "` + hint + `" in CLI`},
+		{"inline_code_protected", "Use `" + hint + "` in terminal.", "Use `" + hint + "` in terminal."},
+		{"blockquote_line_protected", "> " + hint, "> " + hint},
+		{"list_item_protected", "- " + hint, "- " + hint},
+		{"trailing_text_protected", hint + " (TUI shortcut)", hint + " (TUI shortcut)"},
+		{"prefix_text_protected", "Tip: " + hint, "Tip: " + hint},
+		{"ordinary_trailing_blanks_preserved", "Hello world.\n\n", "Hello world.\n\n"},
+		{"file_link_without_hint_preserves_trailing_blanks", "[notes](file:///work/notes.md)\n\n", "[notes](/work/notes.md)\n\n"},
+	}
+	for _, tc := range cases {
+		if got := agyfulltext.AssistantText(tc.input); got != tc.want {
+			t.Errorf("%s: AssistantText(%q) = %q, want %q", tc.name, tc.input, got, tc.want)
+		}
+	}
+
+	fixture := `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"` + hint + `"}
+{"step_index":1,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-01-01T00:00:01Z","thinking":"` + hint + `","content":"Workers ready, see [report.md](file:///work/report.md).\n\n` + "```" + `\n` + hint + `\n` + "```" + `\n\n` + hint + `","tool_calls":[{"name":"swarm","args":{"action":"add"}}]}
+{"step_index":2,"type":"GENERIC","status":"DONE","created_at":"2026-01-01T00:00:02Z","content":"{\"status\":\"added\",\"open_board\":\"` + hint + `\"}"}
+{"step_index":3,"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","created_at":"2026-01-01T00:00:03Z","content":"  ` + hint + `  "}
+`
+	steps, _ := transcript.ParseSteps([]byte(fixture), migTranTestID)
+	history := transcript.MapHistory(steps, time.Time{}, nil)
+	wantReply := "Workers ready, see [report.md](/work/report.md).\n\n```\n" + hint + "\n```"
+	var assistantTexts []string
+	for _, it := range history.Items() {
+		if it.Role == "assistant" && it.Kind == "text" {
+			assistantTexts = append(assistantTexts, it.Text)
+		}
+	}
+	if len(assistantTexts) != 1 || assistantTexts[0] != wantReply {
+		t.Fatalf("assistant text items = %q, want single cleaned reply %q", assistantTexts, wantReply)
+	}
+	if history.Items()[0].Text != hint {
+		t.Errorf("user text = %q, want untouched hint", history.Items()[0].Text)
+	}
+	if history.Items()[1].Text != hint {
+		t.Errorf("thinking text = %q, want untouched hint", history.Items()[1].Text)
+	}
+	if history.Items()[4].Text != `{"status":"added","open_board":"`+hint+`"}` {
+		t.Errorf("tool output = %q, want untouched hint", history.Items()[4].Text)
+	}
+
+	turn := transcript.SummarizeTurn(steps)
+	if !strings.HasPrefix(turn.LastText(), "Workers ready, see [report.md](/work/report.md).") || strings.HasSuffix(turn.LastText(), hint) {
+		t.Errorf("SummarizeTurn().LastText() = %q, want prefix %q without trailing hint", turn.LastText(), "Workers ready, see [report.md](/work/report.md).")
 	}
 }
 

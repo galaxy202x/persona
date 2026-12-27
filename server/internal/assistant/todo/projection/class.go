@@ -12,9 +12,10 @@ import (
 // each is answered by (interaction: a card that lands after the run came to ask changes how its row answers it), its
 // marks (Inactive, Can wait, seen) and its steps' count. Comparable: two rows filed alike are ==.
 type Class struct {
-	view       revisionView
-	laterUntil int64
-	pipeline   assistantwire.RolePipelineEffectiveState
+	view            revisionView
+	laterUntil      int64
+	pipeline        assistantwire.RolePipelineEffectiveState
+	freshnessReason string
 }
 
 // ClassOf is the classification of view v.
@@ -37,18 +38,22 @@ func ClassOf(v assistantwire.TodoSummary) Class {
 }
 
 // ForPush includes changes that prompt a refresh without changing the list validator.
-func (c Class) ForPush(later time.Time, pipeline *assistantwire.RolePipelineSummary) Class {
+func (c Class) ForPush(later time.Time, task *assistantwire.TaskSummary) Class {
 	if !later.IsZero() {
 		c.laterUntil = later.UnixNano()
 	}
-	if pipeline != nil {
-		c.pipeline = pipeline.EffectiveState
+	if task != nil {
+		c.freshnessReason = task.FreshnessReason
+		if task.RolePipeline != nil {
+			c.pipeline = task.RolePipeline.EffectiveState
+		}
 	}
 	return c
 }
 
 // revisionView is the comparable part of a row's view, with its id, in a JSON-encodable form.
 type revisionView struct {
+	History  string                        `json:"history,omitempty"`
 	ID       string                        `json:"id"`
 	Phase    assistantwire.TodoPhase       `json:"phase"`
 	Section  assistantwire.TodoListSection `json:"section"`
@@ -70,4 +75,10 @@ func (views *RevisionViews) Add(id string, c Class) {
 
 func (views RevisionViews) Sort() {
 	slices.SortFunc(views, func(a, b revisionView) int { return strings.Compare(a.ID, b.ID) })
+}
+
+// HistoryClass represents a set of immutable closed rows with one digest.
+// The empty key is reserved for this internal validator, never a task ID.
+func HistoryClass(digest string) Class {
+	return Class{view: revisionView{History: digest}}
 }

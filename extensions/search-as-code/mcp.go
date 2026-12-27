@@ -153,7 +153,7 @@ func (m *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 		if len(req.ID) == 0 || string(req.ID) == "null" {
 			continue
 		}
-		res, rerr := m.handle(req.Method, req.Params)
+		res, rerr := m.handleContext(ctx, req.Method, req.Params)
 		reply := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if rerr != nil {
 			reply["error"] = rerr
@@ -168,6 +168,10 @@ func (m *mcpServer) serve(ctx context.Context, in io.Reader, out io.Writer) erro
 }
 
 func (m *mcpServer) handle(method string, raw json.RawMessage) (any, *rpcError) {
+	return m.handleContext(context.Background(), method, raw)
+}
+
+func (m *mcpServer) handleContext(ctx context.Context, method string, raw json.RawMessage) (any, *rpcError) {
 	switch method {
 	case "initialize":
 		return map[string]any{
@@ -194,7 +198,7 @@ func (m *mcpServer) handle(method string, raw json.RawMessage) (any, *rpcError) 
 		if !hasTool(call.Name) {
 			return nil, &rpcError{Code: -32602, Message: fmt.Sprintf("unknown tool %q", call.Name)}
 		}
-		out, err := m.call(call.Name, call.Arguments)
+		out, err := m.callContext(ctx, call.Name, call.Arguments)
 		if err != nil {
 			return map[string]any{
 				"isError": true,
@@ -220,6 +224,10 @@ func hasTool(name string) bool {
 }
 
 func (m *mcpServer) call(name string, args map[string]any) (any, error) {
+	return m.callContext(context.Background(), name, args)
+}
+
+func (m *mcpServer) callContext(ctx context.Context, name string, args map[string]any) (any, error) {
 	strArg := func(k string) string { s, _ := args[k].(string); return strings.TrimSpace(s) }
 	intArg := func(k string, def int) int {
 		if n, ok := args[k].(float64); ok && n > 0 {
@@ -232,7 +240,7 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 	case "sac_recipes_list":
 		var out any
 		err := m.store.read(func(st *State) {
-			_, stats := loadSessions(st)
+			_, stats := loadSessionsContext(ctx, st)
 			out = map[string]any{
 				"recipes":      st.allRecipes(),
 				"operators":    knownOps,
@@ -243,7 +251,7 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 		return out, err
 
 	case "sac_execute":
-		return m.search(func(st *State) (SearchProgram, error) {
+		return m.searchContext(ctx, func(st *State) (SearchProgram, error) {
 			var rec *Recipe
 			if rid := strArg("recipe"); rid != "" {
 				rec = st.recipe(rid)
@@ -266,7 +274,7 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 		})
 
 	case "sac_session_search":
-		return m.search(func(st *State) (SearchProgram, error) {
+		return m.searchContext(ctx, func(st *State) (SearchProgram, error) {
 			var excl *bool
 			if b, ok := args["exclude_tools"].(bool); ok {
 				excl = &b
@@ -318,7 +326,7 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 		if err := m.store.read(func(s *State) { st = s }); err != nil {
 			return nil, err
 		}
-		return restoreArchived(context.Background(), st, strArg("entry_id"), m.store.dir)
+		return restoreArchived(ctx, st, strArg("entry_id"), m.store.dir)
 
 	default:
 		return nil, fmt.Errorf("unknown tool %q", name)
@@ -332,6 +340,10 @@ func (m *mcpServer) call(name string, args map[string]any) (any, error) {
 // program is compiled again from the state as it is then, and only if it or the vector settings changed in
 // between is the vector stage run again there.
 func (m *mcpServer) search(compile func(st *State) (SearchProgram, error)) (any, error) {
+	return m.searchContext(context.Background(), compile)
+}
+
+func (m *mcpServer) searchContext(ctx context.Context, compile func(st *State) (SearchProgram, error)) (any, error) {
 	var (
 		prog       SearchProgram
 		cerr       error
@@ -344,19 +356,31 @@ func (m *mcpServer) search(compile func(st *State) (SearchProgram, error)) (any,
 		prog, cerr = compile(st)
 		pre = st
 	}); err == nil && cerr == nil {
-		sem, haveHints = m.hints(pre, prog, preparedAt), true
+		sem, haveHints = m.hintsContext(ctx, pre, prog, preparedAt), true
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	var out any
 	err := m.store.update(func(st *State, now time.Time) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		p, err := compile(st)
 		if err != nil {
 			return err
 		}
 		s := sem
 		if !haveHints || !reflect.DeepEqual(p, prog) || !sameVectorSettings(st, pre) {
-			s = m.hints(st, p, now)
+			s = m.hintsContext(ctx, st, p, now)
 		}
-		res := m.run(st, p, now, s)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		res := m.runContext(ctx, st, p, now, s)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		st.recordRun(res, now)
 		out = res
 		return nil
@@ -371,6 +395,10 @@ func sameVectorSettings(a, b *State) bool {
 // hints is the vector stage of prog with the hub's vector index, when the settings turn vectors on and the
 // index is in this data directory (the MCP server on the hub's computer).
 func (m *mcpServer) hints(st *State, prog SearchProgram, now time.Time) semanticResult {
+	return m.hintsContext(context.Background(), st, prog, now)
+}
+
+func (m *mcpServer) hintsContext(ctx context.Context, st *State, prog SearchProgram, now time.Time) semanticResult {
 	m.vecMu.Lock()
 	if m.vec == nil {
 		m.vec = newVecService()
@@ -379,12 +407,16 @@ func (m *mcpServer) hints(st *State, prog SearchProgram, now time.Time) semantic
 	vec := m.vec
 	m.vecMu.Unlock()
 	vec.configure(m.store.dir, st.Semantic, st.EmbedURL, st.EmbedModel)
-	return vec.hints(context.Background(), st, nil, prog, now, nil)
+	return vec.hints(ctx, st, nil, prog, now, nil)
 }
 
 // run executes prog on this computer with the vector stage's result.
 func (m *mcpServer) run(st *State, prog SearchProgram, now time.Time, sem semanticResult) *ExecutionResult {
+	return m.runContext(context.Background(), st, prog, now, sem)
+}
+
+func (m *mcpServer) runContext(ctx context.Context, st *State, prog SearchProgram, now time.Time, sem semanticResult) *ExecutionResult {
 	local := *st
 	local.semHints, local.semActive = sem.hints[""], sem.hints != nil
-	return sem.apply(ExecuteProgram(&local, prog, now))
+	return sem.apply(ExecuteProgramContext(ctx, &local, prog, now))
 }

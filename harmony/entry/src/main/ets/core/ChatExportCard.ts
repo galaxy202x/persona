@@ -53,39 +53,46 @@ export function buildChatExportCard(
   const assistantSpeaker = (options.assistantSpeaker || '').trim() || 'Assistant';
   const includeTimestamps = options.includeTimestamps !== false;
   const limit = options.limit ?? CHAT_EXPORT_DEFAULT_LIMIT;
-  const maxMessages = typeof options.maxMessages === 'number' && options.maxMessages > 0
+  const maxMessages = typeof options.maxMessages === 'number' && Number.isFinite(options.maxMessages) && options.maxMessages >= 1
     ? Math.floor(options.maxMessages)
     : CHAT_EXPORT_CARD_MAX_MESSAGES;
   const footerText = (options.footerText || '').trim() || 'Persona';
 
   const cardMessages: ChatExportCardMessage[] = [];
-  let truncatedCount = 0;
-  let firstAt = 0;
-  let lastAt = 0;
+  const cardTimestamps: number[] = [];
 
   for (const msg of messages) {
     if (msg.role === 'work') continue;
     const clipped = truncateExportText(msg.text, limit, options.truncatedNotice);
     if (!clipped.text) continue;
-    if (clipped.truncated) truncatedCount++;
-    if (typeof msg.at === 'number' && Number.isFinite(msg.at) && msg.at > 0) {
-      if (firstAt === 0 || msg.at < firstAt) firstAt = msg.at;
-      if (msg.at > lastAt) lastAt = msg.at;
-    }
     const role: 'user' | 'assistant' = msg.role === 'user' ? 'user' : 'assistant';
     const speaker = (msg.speaker || '').trim() || (role === 'user' ? userSpeaker : assistantSpeaker);
+    const formattedAt = formatExportTimestamp(msg.at);
+    cardTimestamps.push(formattedAt && typeof msg.at === 'number' ? msg.at : 0);
     cardMessages.push({
       id: msg.id || `msg-${cardMessages.length + 1}`,
       role: role,
       speaker: speaker,
       text: clipped.text,
-      timeLabel: includeTimestamps ? formatExportTimestamp(msg.at) : '',
+      timeLabel: includeTimestamps ? formattedAt : '',
       truncated: clipped.truncated
     });
   }
 
-  const keptMessages = cardMessages.slice(-maxMessages);
-  const omittedMessagesCount = Math.max(0, cardMessages.length - keptMessages.length);
+  const startIndex = Math.max(0, cardMessages.length - maxMessages);
+  const keptMessages = cardMessages.slice(startIndex);
+  const omittedMessagesCount = startIndex;
+  let truncatedCount = 0;
+  let firstAt = 0;
+  let lastAt = 0;
+  for (let i = 0; i < keptMessages.length; i++) {
+    if (keptMessages[i].truncated) truncatedCount++;
+    const at = cardTimestamps[startIndex + i];
+    if (at > 0) {
+      if (firstAt === 0 || at < firstAt) firstAt = at;
+      if (at > lastAt) lastAt = at;
+    }
+  }
   const badgeParts: string[] = [];
   if (machineName) badgeParts.push(machineName);
   if (modelName) badgeParts.push(modelName);
@@ -95,7 +102,9 @@ export function buildChatExportCard(
   if (firstAt > 0) {
     const firstDay = formatExportTimestamp(firstAt).slice(0, 10);
     const lastDay = formatExportTimestamp(lastAt).slice(0, 10);
-    subtitleParts.push(firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`);
+    if (firstDay && lastDay) {
+      subtitleParts.push(firstDay === lastDay ? firstDay : `${firstDay} – ${lastDay}`);
+    }
   }
   if (assistantSpeaker && assistantSpeaker !== title) subtitleParts.push(assistantSpeaker);
 

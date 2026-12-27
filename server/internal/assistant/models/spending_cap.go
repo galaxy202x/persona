@@ -55,6 +55,7 @@ func (c *Component) SpendingCapRoutesWith(lim *spendcap.Limiter) {
 		}),
 		spendcap.WithNotify(c.notifySpendingCap),
 		spendcap.WithWindowStore(c.spendingCapWindowStore()),
+		spendcap.WithWriterLeaseLoss(db.ErrWriterLeaseLost),
 		spendcap.WithUsageObserver(c.workflowModelUsageObserver(ctrl)),
 	)
 	c.loadSpendingCapPolicy(context.Background(), lim)

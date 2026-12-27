@@ -54,9 +54,12 @@ func (n *Node) handoffNoteFor(spans []handoffSpan, note handoffNote) (handoffNot
 		)
 		if sp.Agent == agyAgent {
 			conv := n.agyHandoffConversation(sp.SessionID)
+			if conv == "" {
+				conv, _ = modelswitch.AgySessionConversation(sp.SessionID)
+			}
 			items, err = n.agyHandoffItems(conv, sp.After, sp.Until)
 			if conv != "" {
-				tSess = agyAgent + "-" + conv
+				tSess = modelswitch.AgyHandoffTranscriptSession(sp.SessionID, conv)
 				tPath = n.agyTranscriptFilePath(conv)
 			}
 		} else {
@@ -88,10 +91,20 @@ func (n *Node) handoffNoteFor(spans []handoffSpan, note handoffNote) (handoffNot
 	return note, nil
 }
 
-// agyHandoffConversation resolves the native Antigravity conversation UUID for a live pane session ID or a durable
-// agy-<uuid> leg ID.
 func (n *Node) agyHandoffConversation(id string) string {
-	if conv, ok := strings.CutPrefix(id, agyAgent+"-"); ok && uuidRe.MatchString(conv) {
+	if h := n.runtimes.ownerOf(id); localAgyCompactionRuntime(h) {
+		n.rememberAgyRoot(h.agyDataDir())
+		if conv, _, ok := n.agyRuntimeConversation(h, id); ok {
+			return conv
+		}
+	}
+	stateLauncher := ""
+	if n.state != nil {
+		if st, ok := n.state.get(id); ok {
+			stateLauncher = st.Launcher
+		}
+	}
+	if conv, ok := modelswitch.AgyManagedConversation(id, "", stateLauncher, n.isManagedAgyLauncher); ok {
 		return conv
 	}
 	if a, ok := n.agent(id); ok && a.Agent == agyAgent {
@@ -137,27 +150,7 @@ func (n *Node) agyHandoffItems(conv string, after, until time.Time) ([]proto.Ite
 		}
 		return nil, err
 	}
-	var picked []proto.Item
-	var newer time.Time
-	for i := len(h.Items()) - 1; i >= 0; i-- {
-		at := h.Items()[i].TS
-		if at.IsZero() {
-			at = newer
-		} else {
-			newer = at
-		}
-		if !until.IsZero() && (at.IsZero() || at.After(until)) {
-			continue
-		}
-		if !after.IsZero() && !at.IsZero() && !at.After(after) {
-			break
-		}
-		if picked = append(picked, h.Items()[i]); len(picked) == handoffItemsPerSpan {
-			break
-		}
-	}
-	slices.Reverse(picked)
-	return picked, nil
+	return modelswitch.PickHandoffItems(h.Items(), after, until, handoffItemsPerSpan), nil
 }
 
 // A span reads its transcript back from the end a page at a time, at most handoffScanPages pages, and keeps at most

@@ -5,11 +5,12 @@ import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateActio
 import { t } from "../../i18n";
 import { tRich } from "../../i18n/rich";
 import { api, credentialOwner, errorText } from "../../lib/api";
-import { modelSummary, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
+import { modelSummary, switchModelPurpose, type ModelProvider, type ModelPurpose } from "../../lib/model-config";
 import { draftFor, modelPatch, providersFor, resetPatch, saveModelPurpose, supportsField } from "../../lib/model-config-execution";
 import { MANAGER_HEADER, useShownManager } from "../../lib/manager-choice";
 import { getAssistantModules, isAssistantModulesUnsupported, isModuleSavedEnabled, setAssistantModuleState, type AssistantModulesView } from "../../lib/settings/manager-modules";
 import { patchAssistant } from "../../lib/store";
+import { noteTranslationOff } from "../../lib/translation-switch";
 import { Switch } from "../../ui/atoms";
 
 type AssistantProfile = Record<string, unknown> & {
@@ -31,6 +32,8 @@ type Cap = {
   noMaster?: boolean;
   source?: string;
   usageNote?: boolean;
+  /** The model purpose whose own switch is the master switch here; an older hub without it keeps `switchKey` as the switch. */
+  masterPurpose?: string;
 };
 
 // 这些能力的调用没有可靠归到独立用途，不借用共享用途的数字。
@@ -102,7 +105,7 @@ const CAPS: Cap[] = [
   { id: "project_review", group: "review", purposes: [], switchKey: "project_review_enabled", source: "manager_readonly", usageNote: true },
   { id: "fleet_autonomy", group: "other", purposes: [], switchKey: "internal_fleet_autonomy", source: "manager_owner", usageNote: true },
   { id: "timeline_highlights", group: "other", purposes: ["timeline.importance", "inbox.triage"], switchKey: "timeline_highlights" },
-  { id: "translate", group: "other", purposes: ["translate"], switchKey: "inbox_translate_enabled" },
+  { id: "translate", group: "other", purposes: ["translate"], switchKey: "inbox_translate_enabled", masterPurpose: "translate" },
   { id: "meeting_minutes", group: "other", purposes: ["meeting.minutes", "meeting.room"], noMaster: true, usageNote: true },
   { id: "schedules", group: "review", purposes: ["task"], switchKey: "schedules_paused", invert: true, usageNote: true },
 ];
@@ -150,6 +153,12 @@ function capEnabled(cap: Cap, profile: AssistantProfile): boolean {
   }
   if (cap.switchKey === "kb_topics") return profile.kb_topics !== false;
   return profile[cap.switchKey] === true;
+}
+
+/** The purpose behind a capability's master switch, when this hub lets the owner switch it off. */
+function masterOf(cap: Cap, purposes: Map<string, ModelPurpose>): ModelPurpose | undefined {
+  const purpose = cap.masterPurpose ? purposes.get(cap.masterPurpose) : undefined;
+  return purpose?.can_disable ? purpose : undefined;
 }
 
 function writableModelPurpose(p: ModelPurpose): boolean {
@@ -387,7 +396,10 @@ export function BackgroundAiPage() {
     return total;
   }, [state.purposes]);
 
-  const enabledCount = CAPS.filter((cap) => capEnabled(cap, state.profile)).length;
+  const enabledCount = CAPS.filter((cap) => {
+    const master = masterOf(cap, state.purposes);
+    return master ? !master.disabled : capEnabled(cap, state.profile);
+  }).length;
 
   const setBusy = (setter: Dispatch<SetStateAction<Set<string>>>, id: string, busy: boolean) => {
     setter((previous) => {
@@ -466,6 +478,25 @@ export function BackgroundAiPage() {
     } catch (err) {
       if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
       return false;
+    } finally {
+      if (isCurrentContext()) setBusy(setSwitchBusy, cap.id, false);
+    }
+  };
+
+  const saveMaster = async (cap: Cap, p: ModelPurpose, on: boolean) => {
+    if (switchBusy.has(cap.id)) return;
+    const startEpoch = contextEpochRef.current;
+    const startOwner = credentialOwner();
+    const isCurrentContext = () => mounted.current && contextEpochRef.current === startEpoch && managerRef.current === manager && credentialOwner() === startOwner;
+    setBusy(setSwitchBusy, cap.id, true);
+    setSwitchErrors((errors) => ({ ...errors, [cap.id]: "" }));
+    try {
+      const { purpose } = await switchModelPurpose(p, !on, manager || undefined);
+      if (!isCurrentContext()) return;
+      noteTranslationOff(manager, purpose.disabled === true);
+      setState((current) => ({ ...current, purposes: new Map(current.purposes).set(purpose.id, { ...current.purposes.get(purpose.id), ...purpose, disabled: purpose.disabled === true }) }));
+    } catch (err) {
+      if (isCurrentContext()) setSwitchErrors((errors) => ({ ...errors, [cap.id]: errorText(err) || t("background-ai.error_save_failed") }));
     } finally {
       if (isCurrentContext()) setBusy(setSwitchBusy, cap.id, false);
     }
@@ -557,14 +588,15 @@ export function BackgroundAiPage() {
                       const profileManaged = !!cap.switchKey && PROFILE_SWITCH_KEYS.has(cap.switchKey);
                       const supervisionMode = cap.switchKind === "supervision" ? supervisionModeOf(state.profile) : "";
                       const legacySupervision = cap.switchKey === "auto_supervision_mode" && typeof state.profile.auto_supervision_mode !== "string";
-                      const known = !state.profileLoaded
+                      const master = masterOf(cap, state.purposes);
+                      const known = master ? true : !state.profileLoaded
                         ? false
                         : cap.switchKey === "kb_topics"
                           ? true
                           : cap.switchKind === "supervision"
                             ? SUPERVISION_MODES.includes(supervisionMode as (typeof SUPERVISION_MODES)[number])
                             : typeof raw === "boolean";
-                      const on = cap.switchKind === "supervision"
+                      const on = master ? !master.disabled : cap.switchKind === "supervision"
                         ? supervisionMode === "all" || supervisionMode === "outcomes"
                         : cap.switchKey === "kb_topics" ? raw !== false
                         : cap.invert ? raw !== true : raw === true;
@@ -644,8 +676,21 @@ export function BackgroundAiPage() {
                                     on={on}
                                     disabled={saving}
                                     label={t("background-ai.cap_switch_aria", { title: capTitle })}
+                                    onChange={(next) => void (master ? saveMaster(cap, master, next) : saveSetting(cap, cap.switchKey, next))}
+                                  />
+                                </div>
+                              ) : null}
+
+                              {master && cap.switchKey && typeof raw === "boolean" ? (
+                                <div className="flex items-center gap-2 text-submeta text-ink-3">
+                                  <span>{t(`background-ai.bool_${cap.switchKey}_label`)}</span>
+                                  <Switch
+                                    on={on && raw}
+                                    disabled={saving || !on}
+                                    label={t(`background-ai.bool_${cap.switchKey}_label`)}
                                     onChange={(next) => void saveSetting(cap, cap.switchKey, next)}
                                   />
+                                  {!on ? <span>{t("background-ai.needs_master", { title: capTitle })}</span> : null}
                                 </div>
                               ) : null}
 

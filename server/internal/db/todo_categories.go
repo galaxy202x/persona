@@ -37,7 +37,7 @@ func (d *DB) SetTodoCategory(ctx context.Context, id string, a assistantwire.Tod
 		return tag.RowsAffected() != 0, err
 	}
 	err := d.pool.QueryRow(ctx, `INSERT INTO todo_category_assignments (todo_id, category_id, category_source)
-		SELECT id, NULLIF($2, ''), $3 FROM todos WHERE id = $1 FOR KEY SHARE
+		SELECT id, NULLIF($2, ''), $3 FROM `+todosTable+` WHERE id = $1 FOR KEY SHARE
 		ON CONFLICT (todo_id) DO UPDATE SET category_id = EXCLUDED.category_id, category_source = EXCLUDED.category_source, ai_attempt = NULL
 		WHERE (todo_category_assignments.category_source <> 'manual' OR EXCLUDED.category_source = 'manual')
 		AND (todo_category_assignments.ai_attempt IS NOT NULL OR
@@ -53,7 +53,7 @@ func (d *DB) SetTodoCategory(ctx context.Context, id string, a assistantwire.Tod
 // StageTodoCategoryAI records an unmatched input. The attempt is private and a newer edit can replace it.
 func (d *DB) StageTodoCategoryAI(ctx context.Context, id, attempt string) (bool, error) {
 	tag, err := d.pool.Exec(ctx, `INSERT INTO todo_category_assignments (todo_id, category_source, ai_attempt)
-		SELECT id, 'auto_ai', $2 FROM todos WHERE id = $1 FOR KEY SHARE
+		SELECT id, 'auto_ai', $2 FROM `+todosTable+` WHERE id = $1 FOR KEY SHARE
 		ON CONFLICT (todo_id) DO UPDATE SET category_id = NULL, category_source = 'auto_ai', ai_attempt = EXCLUDED.ai_attempt
 		WHERE todo_category_assignments.category_source <> 'manual'`, id, attempt)
 	return tag.RowsAffected() != 0, err

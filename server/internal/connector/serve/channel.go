@@ -59,6 +59,9 @@ func (s *server) channelCall(ctx context.Context, method string, params json.Raw
 		if errors.Is(err, channel.ErrCannotSend) {
 			return &rpc.Error{Code: channel.CodeCannotSend, Message: err.Error()}
 		}
+		if errors.Is(err, channel.ErrNoButtons) {
+			return &rpc.Error{Code: channel.CodeNoButtons, Message: err.Error()}
+		}
 		return err
 	}
 	switch method {

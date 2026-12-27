@@ -7,10 +7,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
+	"weak"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdesktop"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -185,4 +188,36 @@ func TestCodexDesktopUnavailableRefusalLanguages(t *testing.T) {
 			t.Errorf("%s: %v, data %v", lang, err, data)
 		}
 	}
+}
+
+func TestCodexDesktopDriverIsOnePerNode(t *testing.T) {
+	n, start, got := &Node{}, make(chan struct{}), make(chan *codexdesktop.Driver, 32)
+	for range cap(got) {
+		go func() { <-start; got <- n.cdxDriver() }()
+	}
+	close(start)
+	for range cap(got) {
+		if d := <-got; d == nil || d != n.cdxDriver() {
+			t.Fatalf("a caller got driver %p, want the node's %p", d, n.cdxDriver())
+		}
+	}
+	if (&Node{}).cdxDriver() == n.cdxDriver() {
+		t.Fatal("two nodes share one driver")
+	}
+}
+
+// A resident node makes a new Node for a manager connection that cannot resume (attach.go), so the one before it, and
+// all it caches, must be collectable although it used the desktop driver.
+func TestNodeThatUsedTheCodexDesktopDriverIsCollected(t *testing.T) {
+	old := func() weak.Pointer[Node] {
+		n := stdioTestNode(t, shortHome(t))
+		n.cdxDriver()
+		return weak.Make(n)
+	}()
+	for range 20 {
+		if runtime.GC(); old.Value() == nil {
+			return
+		}
+	}
+	t.Fatal("a Node nothing uses any more is still referenced after it used the desktop driver")
 }

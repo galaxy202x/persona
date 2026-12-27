@@ -33,12 +33,13 @@ type AgyQuotaGate struct {
 // Restore installs the snapshot and connection that supplied it. An absent
 // snapshot denotes an older manager. A new snapshot requires acknowledged saves.
 func (g *AgyQuotaGate) Restore(state *devicewire.AgyIdleQuotas, peer *rpc.Peer, logger *log.Logger) {
-	if state == nil {
+	if g == nil || state == nil {
 		return // Older manager. Still enforce backoff for the lifetime of this node.
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.state = *state
+	g.state.Scopes = maps.Clone(state.Scopes)
 	g.durable = true
 	g.peer, g.logger = peer, logger
 }
@@ -71,6 +72,9 @@ func (g *AgyQuotaGate) canStart(scope string, now time.Time) bool {
 // Ready checks admission without consuming a start and reports whether a failed
 // session can still use its previous idle qualification.
 func (g *AgyQuotaGate) Ready(scope string, row proto.Session, now time.Time) (ready, retry bool) {
+	if g == nil {
+		return false, false
+	}
 	// An optional pre-input compact must never queue behind a manager write.
 	if !g.mu.TryRLock() {
 		return false, false
@@ -96,6 +100,9 @@ func (p AgyQuotaPermit) IsProbe() bool { return p.probe }
 // Reserve admits healthy work locally. A probe or paced recovery start must
 // first win its revision at the manager.
 func (g *AgyQuotaGate) Reserve(scope string, now time.Time) (AgyQuotaPermit, bool) {
+	if g == nil {
+		return AgyQuotaPermit{}, false
+	}
 	if !g.mu.TryRLock() {
 		return AgyQuotaPermit{}, false
 	}
@@ -130,7 +137,7 @@ func (g *AgyQuotaGate) Reserve(scope string, now time.Time) (AgyQuotaPermit, boo
 // Finish sees only the terminal result, never a send acknowledgement
 // or checkpoint. Late failures of parallel pre-outage starts count just once.
 func (g *AgyQuotaGate) Finish(p AgyQuotaPermit, id string, now time.Time, success, quota bool) {
-	if !p.probe && !quota {
+	if g == nil || (!p.probe && !quota) {
 		return
 	}
 	g.mu.Lock()
@@ -201,6 +208,9 @@ func (g *AgyQuotaGate) write(scope string, reservation devicewire.AgyIdleQuota) 
 
 // Flush retries unacknowledged terminal results on the next sweep.
 func (g *AgyQuotaGate) Flush() {
+	if g == nil {
+		return
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if len(g.pending) != 0 {

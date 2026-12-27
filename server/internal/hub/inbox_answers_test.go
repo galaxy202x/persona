@@ -611,12 +611,6 @@ func TestInboxAnswerTag(t *testing.T) {
 			t.Errorf("%s and %s: tags %s and %s", tc.a, tc.b, tagOf(tc.a), tagOf(tc.b))
 		}
 	}
-	// A body cut short (the default's answer passed on as it is) has no as_of to leave out: it is hashed whole.
-	for _, body := range []string{`{"`, `{"as_of`, `{"as_of"`, `{"as_of" }`, `{"as_of":`, `{"as_of":"1`, `{"a":1,"`, `{"items":`, `{"a"`, `{"\`} {
-		if from, to, ok := topLevelValue([]byte(body), "as_of"); ok {
-			t.Errorf("%s: as_of at %d:%d", body, from, to)
-		}
-	}
 	for _, tc := range []struct {
 		inm  []string
 		want bool

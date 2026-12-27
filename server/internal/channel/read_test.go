@@ -1620,4 +1620,40 @@ func TestReadTurnCompletedMultipartAndCoalescedInputs(t *testing.T) {
 			t.Fatal("relay-2 should complete on its own UserItemID")
 		}
 	})
+
+	t.Run("mid_turn_queued_user_input_closes_turn_on_matching_duration", func(t *testing.T) {
+		base := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "initial request"},
+			{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, Text: "working on it"},
+			{ID: "u2#0", Seq: 12, Role: "user", Kind: proto.KindText, Text: "also check foo", Queued: true},
+			{ID: "a2#0", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "done with both"},
+		}
+		if !lastTurnCompleted(append(slices.Clone(base), durFor(14, "u2#0"))) {
+			t.Fatal("turn_duration referencing mid-turn queued user input should mark turn completed")
+		}
+		if lastTurnCompleted(append(slices.Clone(base), durFor(14, "u0#0"))) {
+			t.Fatal("stale duration from earlier turn must still be rejected")
+		}
+		// Duration appearing before the queued input must not match out of order.
+		outOfOrder := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "initial request"},
+			durFor(11, "u2#0"),
+			{ID: "u2#0", Seq: 12, Role: "user", Kind: proto.KindText, Text: "also check foo", Queued: true},
+			{ID: "a2#0", Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "still streaming"},
+		}
+		if lastTurnCompleted(outOfOrder) {
+			t.Fatal("turn_duration preceding queued user input must not complete the turn")
+		}
+		// Queued supervision input must not complete a user turn.
+		sup := &proto.MessageSource{Kind: proto.SourceSupervision}
+		supQueued := []proto.Item{
+			{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, Text: "initial request"},
+			{ID: "u2#0", Seq: 11, Role: "user", Kind: proto.KindText, Text: "supervision ping", Queued: true, Source: sup},
+			{ID: "a2#0", Seq: 12, Role: "assistant", Kind: proto.KindText, Text: "reply"},
+			durFor(13, "u2#0"),
+		}
+		if lastTurnCompleted(supQueued) {
+			t.Fatal("queued supervision input must not satisfy turn_duration match")
+		}
+	})
 }

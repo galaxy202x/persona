@@ -3,6 +3,7 @@ package kbdoc
 import (
 	"encoding/hex"
 	"errors"
+	"mime"
 	"strconv"
 	"strings"
 )
@@ -32,7 +33,7 @@ func ValidateAssetPut(a AssetPut) error {
 	if a.MIME == "" {
 		return invalidField("mime", "is required")
 	}
-	if len(a.MIME) > MaxMIMELen || !strings.Contains(a.MIME, "/") || strings.ContainsAny(a.MIME, " \t\r\n") {
+	if !validMIMEType(a.MIME, MaxMIMELen) {
 		return invalidField("mime", "is not a valid MIME type")
 	}
 	if len(a.Data) == 0 {
@@ -94,6 +95,9 @@ func ValidateCommit(c Commit) error {
 	if len(c.IdempotencyKey) > MaxIdempotencyKeyLen {
 		return invalidField("idempotency_key", "is too long")
 	}
+	if hasControlChar(c.IdempotencyKey) {
+		return invalidField("idempotency_key", "contains a control character")
+	}
 	if c.BaseRevision < 0 {
 		return invalidField("base_revision", "must not be negative")
 	}
@@ -113,10 +117,15 @@ func ValidateCommit(c Commit) error {
 			return prefixField("delete_docs["+strconv.Itoa(i)+"]", invalidField("kind", "must be one of the known document kinds"))
 		}
 	}
+	seenAssets := make(map[AssetID]struct{}, len(c.Assets))
 	for i, a := range c.Assets {
 		if err := ValidateAssetPut(a); err != nil {
 			return prefixField("assets["+strconv.Itoa(i)+"]", err)
 		}
+		if _, dup := seenAssets[a.ID]; dup {
+			return prefixField("assets["+strconv.Itoa(i)+"]", invalidField("id", "must not repeat within one commit"))
+		}
+		seenAssets[a.ID] = struct{}{}
 	}
 	for i, b := range c.ReplaceBooks {
 		if err := ValidateBookPatch(b); err != nil {
@@ -202,4 +211,59 @@ func prefixField(prefix string, err error) error {
 		}
 	}
 	return err
+}
+
+// hasControlChar reports whether s carries a C0 control character or DEL.
+// Keys and MIME strings are single-line tokens, so none may pass through.
+func hasControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c < 0x20 || c == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// validMIMEType parses a media type and enforces the platform contract: a
+// non-empty type/subtype made of RFC token characters with exactly one slash,
+// no control characters and no surrounding space. Well-formed parameters such
+// as "image/jpeg; charset=utf-8" are accepted and parsed by mime.ParseMediaType.
+func validMIMEType(s string, maxLen int) bool {
+	if s == "" || len(s) > maxLen || hasControlChar(s) {
+		return false
+	}
+	if s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(s)
+	if err != nil {
+		return false
+	}
+	return validMediaTypeBase(mediaType)
+}
+
+// validMediaTypeBase checks the parser-normalized "type/subtype" portion:
+// exactly one slash and non-empty RFC token components.
+func validMediaTypeBase(mediaType string) bool {
+	typ, subtype, ok := strings.Cut(mediaType, "/")
+	if !ok || typ == "" || subtype == "" || strings.Contains(subtype, "/") {
+		return false
+	}
+	return isMediaTypeToken(typ) && isMediaTypeToken(subtype)
+}
+
+// isMediaTypeToken reports whether s is an RFC 7230 token (ASCII tchar).
+func isMediaTypeToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+		default:
+			return false
+		}
+	}
+	return true
 }

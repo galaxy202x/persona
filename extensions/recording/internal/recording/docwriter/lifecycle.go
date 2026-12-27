@@ -45,7 +45,7 @@ func (s *Service) Rename(ctx context.Context, req RenameRequest) (*WriteOutcome,
 		} else {
 			m.RenamedAt = time.Time{}
 		}
-		m.Name = recordingName(m, s.zoneFor(m))
+		m.Name = s.name(m)
 		m.Updated = now
 
 		raw, err := encodeMeta(m)
@@ -77,7 +77,9 @@ var errStopAlreadyClosed = errors.New("recording already closed")
 
 // Stop hub-closes a meeting: it becomes complete with its held duration, its
 // end derived from start+duration and StoppedAt set to the stop instant. A
-// record that is already closed is returned unchanged (Changed=false). The
+// record that is already closed is returned unchanged (Changed=false). What it
+// holds counts whoever wrote it: a phone that sent no text yet is no empty
+// recording when the hub has its audio or its words. The
 // transcription/minutes orchestration that follows is C3b/C4a; this writer
 // only converges the document.
 func (s *Service) Stop(ctx context.Context, req StopRequest) (*WriteOutcome, error) {
@@ -116,13 +118,23 @@ func (s *Service) Stop(ctx context.Context, req StopRequest) (*WriteOutcome, err
 			return kbdoc.Commit{}, errStopAlreadyClosed
 		}
 
-		dur := m.Duration
-		end := m.StartedAt.Add(durationSeconds(dur)).UTC()
+		rec, err := s.readRecord(ctx, did)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		device, err := s.loadSegments(ctx, did)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		has, err := s.heldOf(ctx, did, rec.hubTranscribed(), true, device)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
 		m.Complete = true
-		m.Duration = dur
-		m.EndedAt = end
+		m.EndedAt = m.StartedAt.Add(durationSeconds(m.Duration)).UTC()
 		m.StoppedAt = at
 		m.Updated = at
+		has.settle(m)
 
 		raw, err := encodeMeta(m)
 		if err != nil {
@@ -130,12 +142,26 @@ func (s *Service) Stop(ctx context.Context, req StopRequest) (*WriteOutcome, err
 		}
 		out.Stopped = true
 		out.Complete = true
-		out.MinutesDue = true
-		return kbdoc.Commit{
+		out.MinutesDue = m.Chars > 0
+		commit := kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: baseRev,
 			Docs:         []kbdoc.DocPart{{Kind: kbdoc.DocMeta, Content: raw}},
-		}, nil
+		}
+		// The minutes' wait for the final transcript counts from here (MinutesHeld).
+		if t, err := rec.transcription(); err != nil {
+			return kbdoc.Commit{}, err
+		} else if t.hub() && t.CompleteAt.IsZero() {
+			t.CompleteAt = at
+			if t.End == 0 {
+				t.End = m.Duration
+			}
+			if err := putRaw(rec.meeting, "transcription", t); err != nil {
+				return kbdoc.Commit{}, err
+			}
+			commit.Docs = append(commit.Docs, rec.meetingCommit(did).Docs...)
+		}
+		return commit, nil
 	}
 
 	receipt, replayed, err := s.commitWithRetry(ctx, req.IdempotencyKey, build)

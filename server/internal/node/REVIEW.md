@@ -25,7 +25,8 @@ non-test `feat` or new-capability PR here, verify the two-step Rule 6 triage fro
 
 ## Execution safety and lifecycle invariants
 
-- Keep new non-wiring code in focused subpackages (such as `server/internal/node/nodekit`) rather than growing
+- Put new non-wiring code in the domain package that owns its state, never in the catch-all `nodekit` or
+  `runtimeextras` (`docs/server/architecture.md`, "The node root package"), rather than growing
   the `server/internal/node` root package beyond the trusted ratchet (`TestRootPackageSizeOnlyShrinks`).
 - Changes to process teardown, stdout/EOF closing, command guards, permission boundaries, or reconnect
   recovery must include negative fail-closed and race-safe boundary tests; never weaken existing guard tests

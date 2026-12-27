@@ -104,6 +104,62 @@ func TestDocumentUsesFullFieldsAndDoesNotInventTranscript(t *testing.T) {
 	}
 }
 
+func TestDocumentSuppressesStaleWorkForDerivedWorkingState(t *testing.T) {
+	row := proto.Session{
+		SessionID:     "sess-working",
+		Status:        proto.StatusWorking,
+		LastText:      "running now",
+		FailureReason: "stale failure",
+		Work: &proto.WorkState{
+			Phase: "done",
+			Line:  "stale previous result",
+			Closeout: &proto.Closeout{
+				Status:  "blocked",
+				Waiting: "stale blocker",
+			},
+		},
+	}
+	doc, err := Document(sessionlist.Item{Full: row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.State != "working" {
+		t.Fatalf("State = %q, want working", doc.State)
+	}
+	if strings.Contains(doc.ErrorText, "stale failure") {
+		t.Fatalf("ErrorText leaked stale failure while working: %q", doc.ErrorText)
+	}
+	if strings.Contains(doc.AgentText, "stale previous result") || strings.Contains(doc.AgentText, "stale blocker") {
+		t.Fatalf("AgentText leaked stale Work text while derived State is working: %q", doc.AgentText)
+	}
+	// Closeout fallback must also stay suppressed while derived State is working.
+	row.Work.Line = ""
+	closeoutDoc, err := Document(sessionlist.Item{Full: row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(closeoutDoc.AgentText, "stale blocker") {
+		t.Fatalf("AgentText leaked stale Closeout text while derived State is working: %q", closeoutDoc.AgentText)
+	}
+	// When not working, Work.Line and Closeout fallback are still indexed.
+	row.Status = proto.StatusDone
+	doneCloseoutDoc, err := Document(sessionlist.Item{Full: row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doneCloseoutDoc.AgentText, "stale blocker") {
+		t.Fatalf("AgentText missing Closeout.Waiting for non-working session: %q", doneCloseoutDoc.AgentText)
+	}
+	row.Work.Line = "stale previous result"
+	doneDoc, err := Document(sessionlist.Item{Full: row})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doneDoc.AgentText, "stale previous result") {
+		t.Fatalf("AgentText missing Work.Line for non-working session: %q", doneDoc.AgentText)
+	}
+}
+
 func TestSearchFindsTraeCLIByDisplayName(t *testing.T) {
 	var items []sessionlist.Item
 	var cliIDs, ideIDs []string

@@ -93,7 +93,10 @@ export function pushUrl(m: PushMessage, scope: string): string {
   // an urgent call: its conversation, where the page shows the incoming call (views/shell/overlays/IncomingCallHost.tsx)
   if (m.kind === "call" && m.id) return `${named || root}?call=${enc(m.id)}`;
   if (named) return named; // the page it names
-  if (m.session_id && m.machine_id) return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}`;
+  if (m.session_id && m.machine_id) {
+    const needsAnswer = m.kind === "interaction" || m.kind === "reply" || (m.kind !== "done" && Boolean(m.interaction_id));
+    return `${root}s/${enc(m.machine_id)}/${enc(m.session_id)}${needsAnswer ? "?view=chat" : ""}`;
+  }
   if (m.interaction_id) return `${root}requests/${enc(m.interaction_id)}`;
   if (m.todo_id) return `${root}todos/${enc(m.todo_id)}`;
   return root;

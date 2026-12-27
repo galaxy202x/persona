@@ -62,6 +62,206 @@ func ContextSize(id string) string {
 	return size
 }
 
+// CompactDisplay returns a deterministic, display-only shortened model name for narrow mobile surfaces that cannot fit
+// the full Display name ("Gemini 4 Neon" → "Neon", "Gemini 3.8 Flash" → "3.8 Flash", "GPT-6.2 Sol" → "6.2 Sol",
+// "DeepSeek V4" → "DS V4", "Opus 5.5 (1M context)" → "Opus 5.5 1M"). Unmatched names fall back to their full display
+// name. Display only: never feed back into wire IDs, requests, tooltips or accessibility text.
+func CompactDisplay(id string) string {
+	cleaned := Clean(id)
+	if cleaned == "" || placeholder(cleaned) {
+		return ""
+	}
+	base, size := cutWindow(cleaned)
+	var name string
+	if strings.ContainsAny(base, " \t") {
+		parts := strings.Fields(base)
+		for i, w := range parts {
+			if lowerWord(w) {
+				parts[i] = word(w)
+			}
+		}
+		name = strings.Join(parts, " ")
+	} else {
+		name = Display(base)
+	}
+	if name == "" {
+		return ""
+	}
+	name, qSize := cutBracketedQualifier(name)
+	if size == "" {
+		size = qSize
+	}
+	words := strings.Fields(name)
+	if size == "" && len(words) > 1 && isContextSizeToken(words[len(words)-1]) {
+		size = strings.ToUpper(words[len(words)-1])
+		words = words[:len(words)-1]
+	}
+	short := compactCore(words)
+	if size != "" && short != "" {
+		return short + " " + size
+	}
+	return short
+}
+
+func compactCore(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	if len(words) == 1 {
+		// MiniMax-M2 (kept hyphenated when capitalized) → M2
+		if strings.HasPrefix(strings.ToLower(words[0]), "minimax-") && len(words[0]) > len("minimax-") {
+			return words[0][len("minimax-"):]
+		}
+		return words[0]
+	}
+	first := strings.ToLower(words[0])
+	switch first {
+	case "claude":
+		if tier(strings.ToLower(words[1])) {
+			return strings.Join(words[1:], " ")
+		}
+	case "gemini":
+		rest := words[1:]
+		if len(rest) >= 2 && strings.EqualFold(rest[0], "pro") && strings.EqualFold(rest[1], "orchestrator") {
+			return strings.Join(rest[1:], " ")
+		}
+		if strings.EqualFold(rest[0], "orchestrator") {
+			return strings.Join(rest, " ")
+		}
+		if len(rest) >= 2 && version(rest[0]) {
+			if len(rest) == 2 && isGeminiCodename(rest[1]) {
+				return rest[1]
+			}
+			return strings.Join(rest, " ")
+		}
+	case "doubao":
+		if strings.EqualFold(words[1], "seed") {
+			rest := words[1:]
+			if len(rest) >= 3 && strings.EqualFold(rest[len(rest)-1], "thinking") {
+				rest = rest[:len(rest)-1]
+			}
+			return strings.Join(rest, " ")
+		}
+	case "deepseek":
+		return "DS " + strings.Join(words[1:], " ")
+	case "kimi":
+		rest := words[1:]
+		if len(rest) >= 2 && strings.EqualFold(rest[len(rest)-1], "thinking") {
+			rest = rest[:len(rest)-1]
+		}
+		return strings.Join(rest, " ")
+	case "minimax":
+		rest := words[1:]
+		if len(rest) >= 2 && strings.EqualFold(rest[len(rest)-1], "highspeed") {
+			rest = rest[:len(rest)-1]
+		}
+		return strings.Join(rest, " ")
+	case "qwen":
+		if len(words) >= 3 && hasAlphabetic(words[1:]) {
+			return strings.Join(words[1:], " ")
+		}
+	}
+	if strings.HasPrefix(first, "gpt-") && len(words[0]) > 4 {
+		rest := words[1:]
+		if hasAlphabetic(rest) {
+			return words[0][4:] + " " + strings.Join(rest, " ")
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+func isGeminiCodename(w string) bool {
+	if !letters(w) {
+		return false
+	}
+	switch strings.ToLower(w) {
+	case "flash", "pro", "ultra", "nano", "lite", "thinking", "exp", "preview", "experimental":
+		return false
+	}
+	return true
+}
+
+func cutBracketedQualifier(name string) (string, string) {
+	runes := []rune(name)
+	n := len(runes)
+	if n < 3 {
+		return name, ""
+	}
+	closeRune := runes[n-1]
+	var openRune rune
+	switch closeRune {
+	case ')':
+		openRune = '('
+	case '）':
+		openRune = '（'
+	case ']':
+		openRune = '['
+	default:
+		return name, ""
+	}
+	openIdx := -1
+	for i := n - 2; i >= 0; i-- {
+		if runes[i] == openRune {
+			openIdx = i
+			break
+		}
+		if runes[i] == ')' || runes[i] == '）' || runes[i] == ']' {
+			return name, ""
+		}
+	}
+	if openIdx <= 0 {
+		return name, ""
+	}
+	head := strings.TrimSpace(string(runes[:openIdx]))
+	if head == "" {
+		return name, ""
+	}
+	inner := strings.TrimSpace(string(runes[openIdx+1 : n-1]))
+	if size, ok := parseQualifierContextSize(inner); ok {
+		return head, size
+	}
+	return head, ""
+}
+
+func parseQualifierContextSize(s string) (string, bool) {
+	lower := strings.ToLower(strings.TrimSpace(s))
+	for _, suf := range []string{" context", " ctx", " tokens", " token", " 上下文", "上下文", " コンテキスト", "コンテキスト"} {
+		if trimmed, ok := strings.CutSuffix(lower, suf); ok {
+			lower = strings.TrimSpace(trimmed)
+			break
+		}
+	}
+	if len(lower) < 2 {
+		return "", false
+	}
+	unit := lower[len(lower)-1]
+	num := strings.TrimSpace(lower[:len(lower)-1])
+	if (unit != 'k' && unit != 'm') || !number(num) {
+		return "", false
+	}
+	return num + strings.ToUpper(string(unit)), true
+}
+
+func isContextSizeToken(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	u := s[len(s)-1]
+	if u != 'k' && u != 'K' && u != 'm' && u != 'M' {
+		return false
+	}
+	return number(s[:len(s)-1])
+}
+
+func hasAlphabetic(words []string) bool {
+	for _, w := range words {
+		if letters(w) {
+			return true
+		}
+	}
+	return false
+}
+
 // Clean is a model as a confirmation or a list wrote it, without what wraps it: terminal styling, Markdown code or bold
 // marks and quotes around it, and what Claude Code says after it ("Set model to `Opus 5.5` and saved as your default
 // for new sessions"). A plain id comes back trimmed.
@@ -137,8 +337,8 @@ func joined(s, seps string) string {
 }
 
 // core is id without what only says where or how it runs: the window marker, a route ("vendor/model"), a gateway's
-// "latest" tilde, Bedrock's "us.anthropic." and "-v1:0", Vertex's "@date", a trailing date stamp ("-20250929", with a
-// build counter "-20261124-1").
+// "latest" tilde, Bedrock's "us.anthropic." and "-v1:0", Vertex's "@date", a trailing date stamp ("-20250929",
+// "-261118", with an optional build counter "-20261124-1" or "-261124-1").
 func core(s string) string {
 	s, _ = cutWindow(s)
 	if i := strings.LastIndexByte(s, '/'); i >= 0 {
@@ -219,19 +419,34 @@ func cutBedrockVersion(s string) string {
 	return s[:v]
 }
 
-// cutDate drops a trailing "-YYYYMMDD", or "-YYYYMMDD-N" with a one- or two-digit build counter, when something is
-// left before it.
+// cutDate drops a trailing "-YYYYMMDD" or valid "-YYMMDD" (MM in 01..12, DD in 01..31), optionally followed by a
+// one- or two-digit "-N" build counter, when something is left before it.
 func cutDate(s string) string {
 	t := s
 	if i := strings.LastIndexByte(t, '-'); i > 0 && len(t)-i-1 <= 2 && digits(t[i+1:]) {
-		if j := strings.LastIndexByte(t[:i], '-'); j > 0 && i-j-1 == 8 && digits(t[j+1:i]) {
+		if j := strings.LastIndexByte(t[:i], '-'); j > 0 && isSnapshotDate(t[j+1:i]) {
 			return t[:j]
 		}
 	}
-	if i := strings.LastIndexByte(t, '-'); i > 0 && len(t)-i-1 == 8 && digits(t[i+1:]) {
+	if i := strings.LastIndexByte(t, '-'); i > 0 && isSnapshotDate(t[i+1:]) {
 		return t[:i]
 	}
 	return s
+}
+
+func isSnapshotDate(s string) bool {
+	if !digits(s) {
+		return false
+	}
+	if len(s) == 8 {
+		return true
+	}
+	if len(s) != 6 {
+		return false
+	}
+	month := int(s[2]-'0')*10 + int(s[3]-'0')
+	day := int(s[4]-'0')*10 + int(s[5]-'0')
+	return month >= 1 && month <= 12 && day >= 1 && day <= 31
 }
 
 // claude names Claude's ids: "claude-opus-5-5" → "Opus 5.5", "claude-3-5-sonnet" → "Sonnet 3.5", a tier alias

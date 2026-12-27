@@ -295,4 +295,17 @@ describe("Settings › General › Start page", () => {
     await hello();
     expect(host.textContent).toContain("仅保存在当前浏览器；此 Persona 服务器暂不支持跨设备同步。");
   });
+
+  it("resolves legacy saved 'health' start page to standalone p:health/home in Settings without reporting unavailable", async () => {
+    places = [
+      todayPlace,
+      { extension: "health", extension_name: "Health", id: "home", title: "Health", placement: "nav_page", icon: "heart" },
+    ];
+    navigation = { start: "health" };
+    const { hello } = await open("health", "settings");
+    await hello();
+    expect(select().value).toBe("p:health/home");
+    expect(options().some((o) => o.disabled)).toBe(false);
+    expect(host.textContent).not.toContain("当前不可用的页面");
+  });
 });

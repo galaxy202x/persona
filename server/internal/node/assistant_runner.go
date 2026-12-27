@@ -54,6 +54,7 @@ var runnerInputs = handover.NewInSeqTracker()
 // that ends for a hot update hands it over (handOff) instead of stopping it, and the next one takes it over through
 // the handover state machine, re-dialing with the applied cursor (runner_handover.go).
 type runnerProcess struct {
+	trace     nodeassistant.RunnerTrace
 	conv      string               // the conversation it hosts ("" numbers no input)
 	runtime   string               // what its child is (runnerRuntimes), recorded in the runner's metadata
 	slot      string               // launch slot key, guarded by runnerSlotTable.mu
@@ -113,11 +114,7 @@ func (r *runnerProcess) beginRetire() { r.retiring.Store(true) }
 
 func (r *runnerProcess) signal(force bool) error {
 	r.beginRetire()
-	signal := "term"
-	if force {
-		signal = "kill"
-	}
-	return r.client.Send(runnerproto.Request{Type: runnerproto.RequestSignal, Signal: signal})
+	return r.trace.Signal(r.conv, r.childPID, r.client, force)
 }
 func (r *runnerProcess) wait() error { <-r.childDone; r.mu.Lock(); defer r.mu.Unlock(); return r.err }
 func (r *runnerProcess) start(ctx context.Context, child runnerproto.Child) error {
@@ -404,7 +401,7 @@ func (p *assistantProc) registered() bool {
 func (p *assistantProc) snapshot(cursor uint64, gp runnerLeases) runnerRecord {
 	r := p.runner
 	rec := runnerRecord{Conv: p.id, RunnerPID: r.meta.PID, RunnerStart: r.meta.StartTime, LastSeq: cursor, Launcher: p.launcher, Cwd: p.cwd,
-		Born: p.born.UTC(), PersonaMCPOnly: p.personaMCPOnly, CodexRoutine: p.codexRoutine, Categories: p.categories.value, CategoriesSet: p.categories.known, Guest: p.guest, Visitor: p.visitor,
+		Born: p.born.UTC(), PersonaMCPOnly: p.personaMCPOnly, CodexRoutine: p.codexRoutine, CategoriesFile: p.categoriesFile, Guest: p.guest, Visitor: p.visitor,
 		WritePolicy: p.writeLaunchPolicy, Origin: p.origin, Endpoint: p.endpoint, TUI: p.tui, InputJournal: p.inputJournal, CacheBase: r.ends.CacheBase, Gate: r.ends.GateBase != ""}
 	p.mu.Lock()
 	rec.LastActive, rec.ParentTextAt = p.lastActive.UTC(), p.parentTextAt.UTC()
@@ -415,6 +412,7 @@ func (p *assistantProc) snapshot(cursor uint64, gp runnerLeases) runnerRecord {
 	rec.Tasks, rec.TasksObserved = slices.Clone(p.tasks), p.tasksObserved
 	rec.ClaudeVersion, rec.ReplyModel, rec.Partial = p.claudeVersion, p.replyModel, p.partial.String()
 	rec.InitSeen, rec.Lifecycle = p.initSeen, p.lifecycle
+	rec.Categories, rec.CategoriesSet, rec.CategoriesLive = p.categories.value, p.categories.known, p.categoriesLive
 	p.mu.Unlock()
 	rec.Model.StartupContext = nil
 	if gp != nil && rec.Gate {
@@ -625,7 +623,7 @@ func (claudeRunner) restore(ctx context.Context, n *Node, entry sessionhost.Host
 	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: rec.Launcher, cwd: rec.Cwd, cmd: cmd, stdin: runner,
 		exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}), stderrDone: make(chan struct{}), born: rec.Born, lastActive: rec.LastActive, parentTextAt: rec.ParentTextAt,
 		mode: rec.Mode, effort: rec.Effort, canBypass: rec.CanBypass, model: rec.Model, fingerprint: rec.Fingerprint, procKey: rec.ProcKey,
-		catalogDigest: rec.CatalogDigest, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet},
+		catalogDigest: rec.CatalogDigest, personaMCPOnly: rec.PersonaMCPOnly, categories: sessionCategoriesState{value: rec.Categories, known: rec.CategoriesSet}, categoriesFile: rec.CategoriesFile, categoriesLive: rec.CategoriesLive,
 		writeLaunchPolicy: rec.WritePolicy,
 		guest:             rec.Guest, visitor: rec.Visitor, origin: rec.Origin, compactIdleAt: rec.CompactIdleAt, declaredWindow: rec.DeclaredWindow, endpoint: rec.Endpoint, tui: rec.TUI, inputJournal: rec.InputJournal,
 		busy: rec.Busy, finalMessage: rec.FinalMessage, context: rec.Context, tasks: slices.Clone(rec.Tasks), tasksObserved: rec.TasksObserved,
@@ -780,11 +778,7 @@ func (r *runnerProcess) W123ForgetInput() {
 func (r *runnerProcess) W123StreamCloseWrite() { r.streams.CloseWrite() }
 
 func (r *runnerProcess) W123WaitPrepared() {
-	if r.prepared != nil {
-		r.prepared.Wait()
-	} else {
-		noderunner.Settle(r.meta)
-	}
+	nodeassistant.WaitRunner(r.prepared, r.meta)
 }
 
 func (r *runnerProcess) W123FinishChild() { r.finishChild() }
@@ -804,7 +798,7 @@ func (r *runnerProcess) W123RecordReadError(err error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.childFinished() {
-		r.err = err
+		r.err = r.trace.ControlError(r.conv, r.childPID, err)
 	}
 }
 
@@ -823,11 +817,7 @@ func (r *runnerProcess) W123CacheEvent(token string, discarded, tripped bool) (c
 }
 
 func (r *runnerProcess) W123StreamHand(stderr bool, seq uint64, data []byte) error {
-	stream := sessionexec.RunnerStdout
-	if stderr {
-		stream = sessionexec.RunnerStderr
-	}
-	return r.streams.Hand(stream, seq, data)
+	return r.trace.Hand(r.conv, r.childPID, stderr, seq, r.streams, data)
 }
 
 func (r *runnerProcess) W123SignalForce(force bool) error { return r.signal(force) }
@@ -836,16 +826,12 @@ func (r *runnerProcess) W123RecordExit(code int, message string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.exitCode = code
-	if message != "" {
-		r.err = errors.New("runner child ended")
-	}
+	r.err = r.trace.Exit(r.conv, r.childPID, code, message)
 }
 
 func (r *runnerProcess) W123CacheBase() string { return r.endpoints().CacheBase }
 func (r *runnerProcess) W123RecordProtocolError() {
-	r.mu.Lock()
-	r.err = errors.New("runner protocol failed")
-	r.mu.Unlock()
+	r.W123RecordReadError(errors.New("runner protocol failed"))
 }
 
 func (r *runnerProcess) W123ChildFinished() bool   { return r.childFinished() }

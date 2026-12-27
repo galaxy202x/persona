@@ -337,3 +337,35 @@ func TestUserInputPositionsExtractsCommentBlockPreviews(t *testing.T) {
 		}
 	}
 }
+
+func TestUserInputPositionsImageCommentWindowsPath(t *testing.T) {
+	items := []proto.Item{
+		{
+			ID: "win-img-comment#0", Seq: 1, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Source reply: msg-1\n> Image: C:\\Users\\dev\\shots\\bug.png",
+		},
+		{
+			ID: "win-img-trailing#0", Seq: 2, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Source reply: msg-2\n> Image: \\\\fileserver\\share\\capture.webp",
+		},
+		{
+			ID: "posix-img-comment#0", Seq: 3, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Source reply: msg-3\n> Image: /Users/dev/shots/ui.png",
+		},
+		{
+			ID: "win-img-with-note#0", Seq: 4, Role: "user", Kind: proto.KindText,
+			Text: "> Comment 1\n> Source reply: msg-4\n> Image: C:\\Users\\dev\\shots\\bug.png\n>\n> Fix the alignment here",
+		},
+	}
+
+	got := UserInputPositions(items)
+	want := []proto.UserInputPosition{
+		{ID: "win-img-comment#0", Seq: 1, Preview: "bug.png"},
+		{ID: "win-img-trailing#0", Seq: 2, Preview: "capture.webp"},
+		{ID: "posix-img-comment#0", Seq: 3, Preview: "ui.png"},
+		{ID: "win-img-with-note#0", Seq: 4, Preview: "Fix the alignment here"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("positions:\n got: %+v\nwant: %+v", got, want)
+	}
+}

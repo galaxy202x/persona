@@ -104,9 +104,7 @@ func TestReadCodexOriginCompressedAndCached(t *testing.T) {
 
 	// Verify pooled zstd decoder recovers cleanly after decoding a corrupt .zst file.
 	corrupt := filepath.Join(dir, "rollout-corrupt.jsonl.zst")
-	if err := os.WriteFile(corrupt, []byte("not-valid-zstd-bytes"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, corrupt, "not-valid-zstd-bytes")
 	if o := readCodexOrigin(corrupt); o.desktop || o.cli || o.originator != "" {
 		t.Fatalf("corrupt zst origin = %+v, want zero", o)
 	}
@@ -115,9 +113,7 @@ func TestReadCodexOriginCompressedAndCached(t *testing.T) {
 	paths := make([]string, len(cases))
 	for i, tc := range cases {
 		p := filepath.Join(dir, "rollout-"+tc.name+".jsonl.zst")
-		if err := os.WriteFile(p, encodeZst(t, tc.line), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, p, string(encodeZst(t, tc.line)))
 		paths[i] = p
 		tc.check(t, readCodexOrigin(p))
 	}
@@ -150,9 +146,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 
 	// 1. Brand-new empty rollout -> negative-cached while (size, mtime) unchanged, re-read once written.
 	growing := filepath.Join(dir, "rollout-growing.jsonl")
-	if err := os.WriteFile(growing, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, growing, "")
 	if o := readCodexOrigin(growing); o.originator != "" {
 		t.Fatalf("empty file origin = %+v", o)
 	}
@@ -169,9 +163,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 		t.Fatalf("unchanged empty file reopened: opens = %d, want 1", opens.Load())
 	}
 	// Write a non-session_meta line (size changes): re-reads once, still negative-cached while unchanged.
-	if err := os.WriteFile(growing, []byte(`{"type":"event_msg","payload":{"type":"task_started"}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, growing, `{"type":"event_msg","payload":{"type":"task_started"}}`+"\n")
 	if o := readCodexOrigin(growing); o.originator != "" {
 		t.Fatalf("non-meta origin = %+v", o)
 	}
@@ -188,9 +180,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 	}
 	// Replace with valid session_meta (size/mtime changes): re-reads once and promotes to positive cache.
 	valid := `{"timestamp":"2026-02-03T04:05:06Z","type":"session_meta","payload":{"originator":"codex-tui","source":"cli"}}` + "\n"
-	if err := os.WriteFile(growing, []byte(valid), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, growing, valid)
 	if o := readCodexOrigin(growing); !o.cli || o.originator != "codex-tui" {
 		t.Fatalf("after writing session_meta: %+v", o)
 	}
@@ -208,9 +198,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 
 	// 2. Corrupted .jsonl.zst -> negative-cached while unchanged, recovers when replaced with valid .jsonl.zst.
 	zst := filepath.Join(dir, "rollout-bad.jsonl.zst")
-	if err := os.WriteFile(zst, []byte("corrupt-zst"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zst, "corrupt-zst")
 	opens.Store(0)
 	if o := readCodexOrigin(zst); o.desktop || o.originator != "" {
 		t.Fatalf("corrupt zst = %+v", o)
@@ -224,9 +212,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 		t.Fatalf("corrupt zst reopened: opens = %d, want 1", opens.Load())
 	}
 	validDesktop := `{"timestamp":"2026-02-03T04:05:06Z","type":"session_meta","payload":{"originator":"Codex Desktop","source":"vscode"}}` + "\n"
-	if err := os.WriteFile(zst, encodeZst(t, validDesktop), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zst, string(encodeZst(t, validDesktop)))
 	if o := readCodexOrigin(zst); !o.desktop {
 		t.Fatalf("repaired zst origin = %+v, want desktop", o)
 	}
@@ -236,9 +222,7 @@ func TestReadCodexOriginNegativeCacheAndGrowth(t *testing.T) {
 
 	// 3. Deleted negative-cached file does not reopen.
 	gone := filepath.Join(dir, "rollout-gone.jsonl")
-	if err := os.WriteFile(gone, []byte("bad\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, gone, "bad\n")
 	opens.Store(0)
 	_ = readCodexOrigin(gone)
 	if err := os.Remove(gone); err != nil {
@@ -275,9 +259,7 @@ func TestAuditedCodexZstReaders(t *testing.T) {
 		`{"timestamp":"2026-02-03T04:05:08Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Fix compressed rollouts"}]}}}`,
 	}, "\n") + "\n"
 	zstPath := filepath.Join(dayDir, "rollout-2026-02-03T04-05-06-"+baseID+".jsonl.zst")
-	if err := os.WriteFile(zstPath, encodeZst(t, rolloutBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zstPath, string(encodeZst(t, rolloutBody)))
 
 	// 1. codexDesktopTurn on .jsonl.zst (working -> done).
 	n := &Node{home: home, metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}}
@@ -285,9 +267,7 @@ func TestAuditedCodexZstReaders(t *testing.T) {
 		t.Fatalf("codexDesktopTurn working zst = %q, want %q", got, proto.StatusWorking)
 	}
 	doneBody := rolloutBody + `{"timestamp":"2026-02-03T04:05:09Z","type":"event_msg","payload":{"type":"task_complete"}}` + "\n"
-	if err := os.WriteFile(zstPath, encodeZst(t, doneBody), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zstPath, string(encodeZst(t, doneBody)))
 	if got := n.codexDesktopTurn(zstPath); got != proto.StatusDone {
 		t.Fatalf("codexDesktopTurn done zst = %q, want %q", got, proto.StatusDone)
 	}
@@ -321,9 +301,7 @@ func TestAuditedCodexZstReaders(t *testing.T) {
 		t.Fatalf("codexContinuationPath(%q) = false, want true", segZst)
 	}
 	segHeader := fmt.Sprintf(`{"timestamp":"2026-02-03T05:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"history_base":{"thread_id":%q,"end_ordinal_exclusive":3}}}`+"\n", baseID, workDir, baseID)
-	if err := os.WriteFile(segZst, encodeZst(t, segHeader), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, segZst, string(encodeZst(t, segHeader)))
 	segs, err := codexHistorySegments(codexHome, codexAppThread{ID: baseID, RolloutPath: segJSONL, Paginated: true})
 	if err != nil {
 		t.Fatalf("codexHistorySegments(.zst) error: %v", err)
@@ -392,9 +370,7 @@ func TestListedCodexSourceAndRolloutPathScaleCompressed(t *testing.T) {
 		staleJSONL := filepath.Join(dir, fmt.Sprintf("rollout-%s-%s.jsonl", stamp.Format("2006-01-02T15-04-05"), id))
 		zstPath := staleJSONL + ".zst"
 		line := fmt.Sprintf(`{"timestamp":"2026-01-15T10:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"originator":"codex-tui","source":"cli"}}`+"\n", id, workDir)
-		if err := os.WriteFile(zstPath, enc.EncodeAll([]byte(line), nil), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, zstPath, string(enc.EncodeAll([]byte(line), nil)))
 		if err := os.Chtimes(zstPath, stamp, stamp); err != nil {
 			t.Fatal(err)
 		}
@@ -501,9 +477,7 @@ func TestListedCodexSourceCompressedDeletionReappearanceAndSQLiteGuard(t *testin
 	staleJSONL := filepath.Join(dayDir, "rollout-"+old.Format("2006-01-02T15-04-05")+"-"+appOld+".jsonl")
 	zstPath := staleJSONL + ".zst"
 	meta := fmt.Sprintf(`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"originator":"Codex Desktop","source":"vscode"}}`+"\n", appOld, project)
-	if err := os.WriteFile(zstPath, encodeZst(t, meta), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zstPath, string(encodeZst(t, meta)))
 	if err := os.Chtimes(zstPath, old, old); err != nil {
 		t.Fatal(err)
 	}
@@ -562,9 +536,7 @@ func TestListedCodexSourceCompressedDeletionReappearanceAndSQLiteGuard(t *testin
 	sJSONL := filepath.Join(todayDir, "rollout-"+now.Format("2006-01-02T15-04-05")+"-"+standalone+".jsonl")
 	sZst := sJSONL + ".zst"
 	sMeta := fmt.Sprintf(`{"timestamp":"2026-01-01T00:00:00Z","type":"session_meta","payload":{"id":%q,"cwd":%q,"originator":"codex-tui","source":"cli"}}`+"\n", standalone, project)
-	if err := os.WriteFile(sZst, encodeZst(t, sMeta), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, sZst, string(encodeZst(t, sMeta)))
 	n.registerCanonicalCodex(home, standalone, sJSONL)
 	if got, vis := n.listedCodexSource(standalone, codexSource{home: home, thread: standalone, path: sJSONL}, newCodexListPass()); !vis || got.path != sZst {
 		t.Fatalf("initial resolve: path=%q vis=%v, want %q true", got.path, vis, sZst)
@@ -577,9 +549,7 @@ func TestListedCodexSourceCompressedDeletionReappearanceAndSQLiteGuard(t *testin
 		t.Fatalf("after deletion: path=%q vis=%v, want empty false", got.path, vis)
 	}
 	// Reappear as plain .jsonl in today's directory.
-	if err := os.WriteFile(sJSONL, []byte(sMeta), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, sJSONL, sMeta)
 	expireRollouts(home, false)
 	if got, vis := n.listedCodexSource(standalone, codexSource{home: home, thread: standalone, path: ""}, newCodexListPass()); !vis || got.path != sJSONL {
 		t.Fatalf("after reappearance: path=%q vis=%v, want %q true", got.path, vis, sJSONL)
@@ -600,9 +570,7 @@ func TestCodexZstdDecoderWindowCapAndPoolRecovery(t *testing.T) {
 		0x01, 0x00, 0x00, // Last_Block=1, Raw_Block, size=0
 	}
 	oversized := filepath.Join(dir, "rollout-big-window.jsonl.zst")
-	if err := os.WriteFile(oversized, bigWindowFrame, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, oversized, string(bigWindowFrame))
 
 	// Direct stream read must reject the oversized window without panicking.
 	f, err := os.Open(oversized)
@@ -632,9 +600,7 @@ func TestCodexZstdDecoderWindowCapAndPoolRecovery(t *testing.T) {
 	// Pool recovery: immediately reading a valid .jsonl.zst must succeed cleanly.
 	validPath := filepath.Join(dir, "rollout-valid-after-window-reject.jsonl.zst")
 	validLine := `{"timestamp":"2026-02-03T04:05:06Z","type":"session_meta","payload":{"id":"019e0000-0000-7000-8000-000000000001","cwd":"/work/ok","originator":"Codex Desktop","source":"vscode"}}` + "\n"
-	if err := os.WriteFile(validPath, encodeZst(t, validLine), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, validPath, string(encodeZst(t, validLine)))
 	if o := readCodexOrigin(validPath); !o.desktop || o.originator != "Codex Desktop" {
 		t.Fatalf("valid zst after window rejection origin = %+v", o)
 	}
@@ -682,9 +648,7 @@ func TestCodexZstHeadBoundedStepsAndStrictExt(t *testing.T) {
 		id, strings.Repeat("p", 40<<10), workDir) +
 		`{"timestamp":"2026-02-03T00:00:01Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","content":[{"type":"text","text":"Step-bounded zst prompt"}]}}}` + "\n"
 	zstPath := filepath.Join(home, "rollout-steps-"+id+".jsonl.zst")
-	if err := os.WriteFile(zstPath, encodeZst(t, body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, zstPath, string(encodeZst(t, body)))
 
 	st, err := os.Stat(zstPath)
 	if err != nil {

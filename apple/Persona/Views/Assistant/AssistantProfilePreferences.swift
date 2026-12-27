@@ -67,10 +67,10 @@ struct AssistantProfilePreferences: View {
             if let relay = routineRelayReplies {
                 Section {
                     Toggle(isOn: relay) { Label(Self.relayTitle, systemImage: Theme.Icon.collapseAll) }
-                        .disabled(savingRelayReplies || !model.mainBackgroundFolded)
+                        .disabled(savingRelayReplies)
                         .accessibilityIdentifier("assistant-fold-routine-relays")
                 } footer: {
-                    Text(model.mainBackgroundFolded ? Self.relayFooter : Self.relayPrerequisite)
+                    Text(AssistantProfileView.relayFooter)
                 }
             }
             if let recent = recentTaskChats {
@@ -158,14 +158,12 @@ struct AssistantProfilePreferences: View {
     private var routineRelayReplies: Binding<Bool>? {
         guard let current = model.assistantConfig?.foldRoutineRelayReplies else { return nil }
         return Binding(get: { model.assistantConfig?.foldRoutineRelayReplies ?? current }, set: { value in
-            guard model.mainBackgroundFolded, !savingRelayReplies else { return }
+            guard !savingRelayReplies else { return }
             savingRelayReplies = true
             Task { await model.setRoutineRelayReplies(value); savingRelayReplies = false }
         })
     }
     private static let relayTitle = String(localized: "Fold Routine Replies from Other Chats")
-    private static let relayFooter = String(localized: "Fold routine replies from other chats into one line in the main chat and skip their completion notifications. Questions and replies marked for you stay visible. Turn this off to use your usual display and notification settings.")
-    private static let relayPrerequisite = String(localized: "Turn on Fold Background Updates to fold routine replies and skip their completion notifications.")
     private static let foldTitle = String(localized: "Fold Background Updates")
     private static let foldFooter = String(localized: "In the main chat and chats that follow tasks, fold updates from other chats, scheduled tasks, and follow-ups into one expandable line. Updates that need your attention stay open. Turn this off to show background updates in full.")
 

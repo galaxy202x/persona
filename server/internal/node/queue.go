@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/rpc"
 	screenstate "github.com/nwverse/persona/server/internal/screen"
@@ -21,8 +22,9 @@ const (
 
 // editQueue takes the queued input back out of claude (the TUI's "press up to edit queued messages" pulls every
 // queued message into the input box), clears the input, and re-queues the ones listed in keep, in order.
+// Nothing is pressed when the queue is no longer expected, what the app shows (nil when it does not say).
 // It returns the messages that were queued so the phone can put the edited one in its composer.
-func (n *Node) editQueue(ctx context.Context, id string, keep []int) ([]string, error) {
+func (n *Node) editQueue(ctx context.Context, id string, keep []int, expected []string) ([]string, error) {
 	pane, err := n.paneFor(ctx, id)
 	if err != nil {
 		return nil, n.paneless(id, "queue_edit_unsupported", "its queue is on its own screen, in no pane Persona can type in", err)
@@ -44,6 +46,10 @@ func (n *Node) editQueue(ctx context.Context, id string, keep []int) ([]string, 
 	queue := n.metaNow(p, st).queue
 	if len(queue) == 0 {
 		return nil, fmt.Errorf("nothing is queued")
+	}
+	if nodeassistant.QueueChanged(expected, queue) {
+		n.notifySessionsSoon()
+		return queue, nodeassistant.QueueChangedRefusal()
 	}
 	reconcile := false
 	defer func() {
@@ -93,24 +99,10 @@ func (n *Node) watchQueueSettle(p string, beforeSize int64, beforeMod time.Time)
 		defer n.firstWait.Done()
 		ctx, cancel := context.WithTimeout(parent, queueSettleWait)
 		defer cancel()
-		tick := time.NewTicker(queueSettlePoll)
-		defer tick.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-tick.C:
-				st, err := os.Stat(p)
-				if err != nil {
-					continue
-				}
-				if st.Size() != beforeSize || !st.ModTime().Equal(beforeMod) {
-					beforeSize, beforeMod = st.Size(), st.ModTime()
-					n.forgetMeta(p)
-					n.notifySessionsSoon()
-				}
-			}
-		}
+		nodekit.FollowFile(ctx, p, beforeSize, beforeMod, queueSettlePoll, func() {
+			n.forgetMeta(p)
+			n.notifySessionsSoon()
+		})
 	}()
 }
 

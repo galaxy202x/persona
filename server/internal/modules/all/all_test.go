@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/kernel"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modapi"
 )
 
@@ -37,6 +38,20 @@ func TestEveryBuiltinModuleAnnouncesItsFlag(t *testing.T) {
 		info := m.Info()
 		if want := "module." + info.ID; info.Feature != want {
 			t.Errorf("module %s has feature %q in module.json, want %q", info.ID, info.Feature, want)
+		}
+	}
+}
+
+// The hub relays only the patterns in assistantwire's lists, not what a manifest declares: a hub_routes entry missing from
+// them is served by the assistant and answers 404 to every client.
+func TestHubRelaysEveryManifestRoute(t *testing.T) {
+	relayed := slices.Concat(assistantwire.Routes, assistantwire.InboxRoutes)
+	for _, m := range Builtin() {
+		info := m.Info()
+		for _, route := range info.HubRoutes {
+			if !slices.Contains(relayed, route) {
+				t.Errorf("module %s declares %q in module.json, but the hub does not relay it: add it to assistantwire.Routes", info.ID, route)
+			}
 		}
 	}
 }

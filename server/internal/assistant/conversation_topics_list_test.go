@@ -211,7 +211,7 @@ func TestConversationTopicsListProjectionRealPostgresEndToEnd(t *testing.T) {
 		proto.Session{MachineID: "server", SessionID: "chat-empty", Assistant: true, Status: proto.StatusIdle, Title: "Quick hi", Cwd: "/home/u/.persona/assistant"},
 		proto.Session{MachineID: "server", SessionID: "chat-archived", Assistant: true, Status: proto.StatusIdle, Title: "Old pending", Cwd: "/home/u/.persona/assistant"},
 	)
-	if _, err := s.setArchived(ctx, "server", "chat-archived", true, titleByUser); err != nil {
+	if _, err := s.archive().Set(ctx, "server", "chat-archived", true, titleByUser); err != nil {
 		t.Fatal(err)
 	}
 

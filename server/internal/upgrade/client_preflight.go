@@ -29,21 +29,6 @@ type ClientStore interface {
 	DeviceTokens(ctx context.Context) ([]db.DeviceToken, error)
 }
 
-// clientFinding is one registered client whose last report this candidate build refuses. It stays package-private:
-// callers read the verdict through Blocking, Coverage and Render rather than the per-device fields.
-type clientFinding struct {
-	name           string
-	platform       string
-	version        string
-	build          string
-	clientProtocol int
-	lastSeen       time.Time
-	reason         ClientCompatibility
-	// recoverable reports that an app/build/protocol floor gap is fixed by updating the client app. A HubTooOld
-	// verdict is the opposite direction (the client needs a newer server) and is not app-update recoverable.
-	recoverable bool
-}
-
 // UnobservedSurface names a compatibility surface the native-device inventory cannot see. The report must name these
 // explicitly: an absent observation is unknown, never proof that the surface is compatible. It carries no exported
 // fields so the application package adds no exported-field record; Code reads the stable surface identifier.
@@ -55,7 +40,7 @@ func (s UnobservedSurface) Code() string { return s.code }
 // ImpactCoverage is the explicit coverage accounting behind a forced-upgrade impact report. It keeps the known
 // affected devices, the behind-but-recoverable / already-incompatible split, the unobserved scope and the
 // last-manageable-entry lockout verdict in one read-only value shared by the source-deploy and online preflight paths.
-// Fields stay unexported: cross-package construction goes through CoverageBuilder.
+// Only ClientAssessor builds it.
 type ImpactCoverage struct {
 	knownAffected        int
 	recoverable          int
@@ -99,67 +84,9 @@ func (c ImpactCoverage) LastEntryLockout() bool { return c.lastEntryLockout }
 // Surfaces are the inventory's blind spots (history window, Web, CLI, HTTP, extensions, ...).
 func (c ImpactCoverage) Surfaces() []UnobservedSurface { return c.surfaces }
 
-// CoverageBuilder constructs an ImpactCoverage across the upgrade/updateprogram package boundary without exposing
-// mutable exported fields. Its zero value is ready to use.
-type CoverageBuilder struct{ c ImpactCoverage }
-
-// NewCoverageBuilder starts a coverage accounting value.
-func NewCoverageBuilder() *CoverageBuilder { return &CoverageBuilder{} }
-
-// KnownAffected sets the known-affected count.
-func (b *CoverageBuilder) KnownAffected(n int) *CoverageBuilder { b.c.knownAffected = n; return b }
-
-// Recoverable sets the app-update-recoverable count.
-func (b *CoverageBuilder) Recoverable(n int) *CoverageBuilder { b.c.recoverable = n; return b }
-
-// ServerMismatch sets the server-protocol-mismatch count.
-func (b *CoverageBuilder) ServerMismatch(n int) *CoverageBuilder { b.c.serverMismatch = n; return b }
-
-// NewlyAffected sets the newly-affected count.
-func (b *CoverageBuilder) NewlyAffected(n int) *CoverageBuilder { b.c.newlyAffected = n; return b }
-
-// AlreadyIncompatible sets the already-incompatible count.
-func (b *CoverageBuilder) AlreadyIncompatible(n int) *CoverageBuilder {
-	b.c.alreadyIncompatible = n
-	return b
-}
-
-// Manageable sets the observed/rejected manageable-device counts.
-func (b *CoverageBuilder) Manageable(observed, rejected int) *CoverageBuilder {
-	b.c.manageableObserved, b.c.manageableRejected = observed, rejected
-	return b
-}
-
-// UnobservedManageable sets the count of credentials without a fresh report.
-func (b *CoverageBuilder) UnobservedManageable(n int) *CoverageBuilder {
-	b.c.unobservedManageable = n
-	return b
-}
-
-// Lockout sets the last-manageable-entry lockout verdict.
-func (b *CoverageBuilder) Lockout(yes bool) *CoverageBuilder { b.c.lastEntryLockout = yes; return b }
-
-// SurfaceCodes replaces the blind-spot list; an empty list keeps the default scope.
-func (b *CoverageBuilder) SurfaceCodes(codes ...string) *CoverageBuilder {
-	surfaces := make([]UnobservedSurface, 0, len(codes))
-	for _, code := range codes {
-		surfaces = append(surfaces, UnobservedSurface{code: code})
-	}
-	b.c.surfaces = surfaces
-	return b
-}
-
-// Build returns the immutable coverage value, applying the default blind-spot list when none was supplied.
-func (b *CoverageBuilder) Build() ImpactCoverage {
-	if len(b.c.surfaces) == 0 {
-		b.c.surfaces = DefaultUnobservedSurfaces()
-	}
-	return b.c
-}
-
 // ClientPreflight is the incompatible-client inventory for a source-deploy upgrade check.
 type ClientPreflight struct {
-	findings []clientFinding
+	findings []ClientVerdict
 	coverage ImpactCoverage
 }
 
@@ -206,93 +133,29 @@ func CollectClientPreflight(ctx context.Context, store ClientStore, policy HubPo
 		}
 		return nil, err
 	}
-	names := make(map[string]string, len(tokens))
-	for _, token := range tokens {
-		if token.RevokedAt != nil {
-			continue
-		}
-		if token.ExpiresAt != nil && !token.ExpiresAt.After(now) {
-			continue
-		}
-		names[token.ID] = token.Name
-	}
 	var apps map[string]assistantwire.ClientApp
-	ok, err := store.Setting(ctx, ClientAppsSetting, &apps)
-	if err != nil {
+	if _, err := store.Setting(ctx, ClientAppsSetting, &apps); err != nil {
 		if missingTable(err) {
 			return &ClientPreflight{}, nil
 		}
 		return nil, err
 	}
-	if !ok || len(apps) == 0 {
-		// No fresh report exists for any credential, but the registered tokens still count as
-		// unobserved manageable entries, matching the online collector's len(names) accounting.
-		coverage := NewCoverageBuilder().UnobservedManageable(len(names)).Build()
-		return &ClientPreflight{coverage: coverage}, nil
-	}
-	preflight := &ClientPreflight{coverage: NewCoverageBuilder().Build()}
-	// observedManageable tracks registered credentials that have a fresh report; rejectedManageable is the subset
-	// the candidate floor rejects. Pair tokens are not registered management entries and stay out of the lockout set.
-	observedManageable := make(map[string]struct{})
-	rejectedManageable := make(map[string]struct{})
+	// The program this binary would replace is not running here, so there is no baseline: every refusal counts.
+	assessor := NewClientAssessor(policy, hubProtocol, RegisteredDevices(tokens, now))
 	for id, app := range apps {
-		if now.Sub(app.SeenAt) > ClientAppsMaxAge {
-			continue
+		if now.Sub(app.SeenAt) <= ClientAppsMaxAge {
+			assessor.Assess(id, app, false)
 		}
-		name, registered := names[id]
-		// Match collectUpgradeClients: an unregistered credential is not a device, except a not-yet-traded pair token.
-		if !registered && id != "" && !strings.HasPrefix(id, "pair_") {
-			continue
-		}
-		if registered {
-			observedManageable[id] = struct{}{}
-		}
-		build, _ := strconv.Atoi(app.Build)
-		// The persisted inventory carries no channel, so the default unit is used; platform still
-		// selects platform-keyed floors (e.g. "ios"). The shared identity applies the web/CLI exemption.
-		reason := policy.CheckClient(hubProtocol, app.Platform, "", build, app.ClientProtocol, app.MinHubProtocol)
-		if reason == ClientCompatible() {
-			continue
-		}
-		if registered {
-			rejectedManageable[id] = struct{}{}
-		}
-		preflight.findings = append(preflight.findings, clientFinding{
-			name:           name,
-			platform:       app.Platform,
-			version:        app.Version,
-			build:          app.Build,
-			clientProtocol: app.ClientProtocol,
-			lastSeen:       app.SeenAt,
-			reason:         reason,
-			recoverable:    reason == ClientTooOld(),
-		})
 	}
+	findings := assessor.Affected()
 	// Recent activity first, then a stable name, so the operator sees the devices that matter most.
-	sort.SliceStable(preflight.findings, func(i, j int) bool {
-		if !preflight.findings[i].lastSeen.Equal(preflight.findings[j].lastSeen) {
-			return preflight.findings[i].lastSeen.After(preflight.findings[j].lastSeen)
+	sort.SliceStable(findings, func(i, j int) bool {
+		if !findings[i].app.SeenAt.Equal(findings[j].app.SeenAt) {
+			return findings[i].app.SeenAt.After(findings[j].app.SeenAt)
 		}
-		return preflight.findings[i].name < preflight.findings[j].name
+		return findings[i].name < findings[j].name
 	})
-	preflight.coverage.knownAffected = len(preflight.findings)
-	for _, f := range preflight.findings {
-		if f.recoverable {
-			preflight.coverage.recoverable++
-		}
-		if f.reason == HubTooOld() {
-			preflight.coverage.serverMismatch++
-		}
-	}
-	preflight.coverage.manageableObserved = len(observedManageable)
-	preflight.coverage.manageableRejected = len(rejectedManageable)
-	preflight.coverage.unobservedManageable = len(names) - len(observedManageable)
-	if preflight.coverage.unobservedManageable < 0 {
-		preflight.coverage.unobservedManageable = 0
-	}
-	preflight.coverage.lastEntryLockout = preflight.coverage.manageableObserved > 0 &&
-		preflight.coverage.manageableRejected == preflight.coverage.manageableObserved
-	return preflight, nil
+	return &ClientPreflight{findings: findings, coverage: assessor.Coverage()}, nil
 }
 
 // missingTable reports an undefined-table error (42P01): a database that has not provisioned the Hub schema yet.
@@ -357,7 +220,7 @@ func (p *ClientPreflight) Render(lang i18n.Lang) string {
 	return b.String()
 }
 
-func renderFinding(lang i18n.Lang, f clientFinding) string {
+func renderFinding(lang i18n.Lang, f ClientVerdict) string {
 	// Device names and app-reported platform/version/build are untrusted terminal text: escape control sequences
 	// (ESC, CR/LF, tabs) before they reach the operator's terminal. Inert keeps CJK/emoji and readable layout.
 	name := clitext.Inert(strings.TrimSpace(f.name))
@@ -365,10 +228,10 @@ func renderFinding(lang i18n.Lang, f clientFinding) string {
 		name = i18n.T(lang, "upgrade-recovery.client_compat_unnamed")
 	}
 	seen := i18n.T(lang, "upgrade-recovery.client_compat_never")
-	if !f.lastSeen.IsZero() {
-		seen = f.lastSeen.UTC().Format("2006-01-02 15:04 MST")
+	if !f.app.SeenAt.IsZero() {
+		seen = f.app.SeenAt.UTC().Format("2006-01-02 15:04 MST")
 	}
-	build := clitext.Inert(strings.TrimSpace(f.build))
+	build := clitext.Inert(strings.TrimSpace(f.app.Build))
 	if build == "" {
 		build = "-"
 	}
@@ -378,10 +241,10 @@ func renderFinding(lang i18n.Lang, f clientFinding) string {
 	}
 	fields := []string{
 		i18n.T(lang, "upgrade-recovery.client_compat_field_name") + ": " + name,
-		i18n.T(lang, "upgrade-recovery.client_compat_field_platform") + ": " + inertOrDash(f.platform),
-		i18n.T(lang, "upgrade-recovery.client_compat_field_version") + ": " + inertOrDash(f.version),
+		i18n.T(lang, "upgrade-recovery.client_compat_field_platform") + ": " + inertOrDash(f.app.Platform),
+		i18n.T(lang, "upgrade-recovery.client_compat_field_version") + ": " + inertOrDash(f.app.Version),
 		i18n.T(lang, "upgrade-recovery.client_compat_field_build") + ": " + build,
-		i18n.T(lang, "upgrade-recovery.client_compat_field_protocol") + ": " + strconv.Itoa(f.clientProtocol),
+		i18n.T(lang, "upgrade-recovery.client_compat_field_protocol") + ": " + strconv.Itoa(f.app.ClientProtocol),
 		i18n.T(lang, "upgrade-recovery.client_compat_field_seen") + ": " + seen,
 		i18n.T(lang, "upgrade-recovery.client_compat_field_reason") + ": " + reason,
 	}

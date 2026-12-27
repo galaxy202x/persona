@@ -12,7 +12,7 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/github/internal/readtools"
 )
 
-// CatalogTools exposes only the four read tools, under their full names; the protocol layer strips the connector
+// CatalogTools exposes the read tools under their full names. The protocol layer strips the connector
 // prefix for catalog.list. The hidden CI snapshot is not a model-facing catalog tool.
 func (c *Connector) CatalogTools() []proto.Tool {
 	out := make([]proto.Tool, 0, len(readTools))
@@ -28,6 +28,9 @@ func (c *Connector) CatalogCall(ctx context.Context, tool string, args json.RawM
 	name := "github_" + tool
 	if !slices.Contains(readTools, name) {
 		return "", fmt.Errorf("%w: %q", connector.ErrUnknownCatalogTool, tool)
+	}
+	if name == readtools.ReviewChangesTool {
+		return c.compareMyReview(ctx, args, true)
 	}
 	request := readtools.Request(func(ctx context.Context, method, path string, hdr http.Header, out any) (int, http.Header, error) {
 		return c.request(ctx, method, path, hdr, nil, out)

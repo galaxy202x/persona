@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"pgregory.net/rapid"
 )
 
 func TestClipMarkdown(t *testing.T) {
@@ -193,4 +195,109 @@ func TestInlineCodeParagraphPreservesPromptIdentity(t *testing.T) {
 			t.Errorf("InlineCodeParagraph(%q) = %q, want %q", c.source, got, c.displayed)
 		}
 	}
+}
+
+func TestClipMarkdownLinkURLSpecialCharsAndBalancedParens(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		n    int
+		want string
+	}{
+		{
+			name: "leading underscore in completed link URL path stays intact",
+			in:   "See [guide](https://example.com/_internal/doc) for details about the rollout",
+			n:    58,
+			want: "See [guide](https://example.com/_internal/doc) for details…",
+		},
+		{
+			name: "double underscore and query underscore in completed link URL stay intact",
+			in:   "See [doc](https://example.com/a?x=1&_ref=__v2) plus trailing commentary here",
+			n:    58,
+			want: "See [doc](https://example.com/a?x=1&_ref=__v2) plus traili…",
+		},
+		{
+			name: "star and strikethrough markers in completed link URL stay intact",
+			in:   "See [api](https://example.com/v1/*glob/~~old) and additional notes afterwards",
+			n:    58,
+			want: "See [api](https://example.com/v1/*glob/~~old) and addition…",
+		},
+		{
+			name: "backtick in completed link URL stays intact",
+			in:   "See [ref](https://example.com/a`b) and additional notes afterwards",
+			n:    48,
+			want: "See [ref](https://example.com/a`b) and additiona…",
+		},
+		{
+			name: "completed link with balanced parentheses in URL stays intact",
+			in:   "See [wiki](https://example.com/wiki/Room_(4B)) and more details afterwards",
+			n:    55,
+			want: "See [wiki](https://example.com/wiki/Room_(4B)) and more…",
+		},
+		{
+			name: "cut between inner and outer closing paren trims whole unclosed link",
+			in:   "See [wiki](https://example.com/wiki/Room(4B)) and more details",
+			n:    44,
+			want: "See…",
+		},
+		{
+			name: "completed angle-bracket link destination with unbalanced paren stays intact",
+			in:   "See [spec](<https://example.com/a_(b>) and more details afterwards",
+			n:    47,
+			want: "See [spec](<https://example.com/a_(b>) and more…",
+		},
+		{
+			name: "cut inside angle-bracket link destination after inner paren trims whole unclosed link",
+			in:   "See [spec](<https://example.com/a(b)c>) and more details",
+			n:    36,
+			want: "See…",
+		},
+		{
+			name: "completed link with URL underscore followed by unclosed bold keeps link",
+			in:   "See [guide](https://example.com/_internal/doc) and **unfinished bold text here",
+			n:    64,
+			want: "See [guide](https://example.com/_internal/doc) and…",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ClipMarkdown(tc.in, tc.n); got != tc.want {
+				t.Fatalf("ClipMarkdown(%q, %d) = %q, want %q", tc.in, tc.n, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRapidClipMarkdownPreservesCompletedLinksWithSpecialURLs(t *testing.T) {
+	urlSegs := []string{
+		"_internal/doc",
+		"api?a=1&_b=2",
+		"pkg/__init__.py",
+		"v1/*all/items",
+		"legacy/~~old",
+		"wiki/Room_(4B)",
+		"ref/a_(b_(c))",
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		seg := rapid.SampledFrom(urlSegs).Draw(rt, "seg")
+		isImage := rapid.Bool().Draw(rt, "is_image")
+		prefix := "See "
+		if isImage {
+			prefix += "!"
+		}
+		link := "[item](https://example.com/" + seg + ")"
+		tail := " followed by plain summary text that extends beyond the clip limit"
+		full := prefix + link + tail
+
+		// Choose a clip limit that lands safely past the completed link into the plain tail.
+		minN := utf8.RuneCountInString(prefix+link) + 4
+		maxN := utf8.RuneCountInString(full) - 1
+		n := rapid.IntRange(minN, maxN).Draw(rt, "n")
+
+		got := ClipMarkdown(full, n)
+		if !strings.HasPrefix(got, prefix+link) {
+			rt.Fatalf("ClipMarkdown(%q, %d) dropped completed link: got %q", full, n, got)
+		}
+	})
 }

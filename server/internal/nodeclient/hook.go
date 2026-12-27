@@ -267,6 +267,9 @@ func runHookRequest(ctx context.Context, input json.RawMessage, pane string, res
 		return json.RawMessage(`{"continue":true}`)
 	}
 	req := Request{Kind: "hook", Input: input, Pane: pane, Attempt: NewAttempt(), WriteBoundary: writeBoundary, DispatchReadonly: dispatchReadonly, ReadonlyOnly: readonlyOnly, ResultContext: resultContext}
+	if cached.HookEventName == "SessionStart" {
+		req.CategoriesFile = liveCategoriesFile(os.Getenv)
+	}
 	req.AgentPID, req.AgentStart = AgentOf(input)
 	line, err := dialHook(ctx, cached.HookEventName, req, Dial)
 	if err != nil {

@@ -273,11 +273,15 @@ func W123RunnerAttach(sink W123RunnerAttachSink, c *noderunner.Client, meta runn
 					return
 				}
 			case runnerproto.EventExit:
+				sink.W123BeginRetire()
 				sink.W123RecordExit(event.ExitCode, event.Message)
+				// Let a final result already in the reader win. A confirmed child exit does
+				// not depend on runner cleanup, which still owns the launch slot.
+				sink.W123StreamSettle(time.Now().Add(time.Second))
+				sink.W123FinishChild()
 				if sink.W123CacheBase() == "" {
 					return
 				}
-				sink.W123FinishChild()
 				sink.W123Retire() // only its cache goes on: nothing to hand over any more
 			// Keep reading cache acknowledgements after the CLI is released.
 			case runnerproto.EventError:
@@ -315,4 +319,21 @@ func W123RunnerHandOff(sink W123RunnerAttachSink, within time.Duration) (uint64,
 	sink.W123StreamSettle(deadline) // the readers finish the lines they hold, so those count as applied
 	sink.W123StreamHalt()
 	return sink.W123StreamCursor(), true
+}
+
+// SignalStop stops a runner or direct child. An interactive shell in its
+// startup files ignores TERM and could launch the assistant after teardown.
+func SignalStop(force, runner bool, exited <-chan struct{}, signal func(bool)) {
+	signal(force)
+	if !force && (runner || exited != nil) {
+		go func() {
+			timer := time.NewTimer(5 * time.Second)
+			defer timer.Stop()
+			select {
+			case <-exited:
+			case <-timer.C:
+				signal(true)
+			}
+		}()
+	}
 }

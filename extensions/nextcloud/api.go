@@ -100,8 +100,45 @@ func (c *client) webroot() string {
 
 const maxQueryChars = 100
 
+const maxUsernameBytes = 128
+
+// maxTextFileBytes bounds a text note both by the server-declared size and by the bytes actually read.
+const maxTextFileBytes = 100000
+
+// validUsername checks the account name before it is used as a WebDAV path segment. It rejects path
+// traversal ("." and ".."), separators that change URL path/query/fragment structure, encoded
+// traversal and control characters. Ordinary names such as alice.smith or user@example.com pass.
+func validUsername(username string) bool {
+	if username == "" || len(username) > maxUsernameBytes {
+		return false
+	}
+	if username == "." || username == ".." {
+		return false
+	}
+	// Leading or trailing whitespace would be trimmed by newClient and can hide a different account.
+	if username != strings.TrimSpace(username) {
+		return false
+	}
+	for i := 0; i < len(username); i++ {
+		c := username[i]
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	if strings.ContainsAny(username, `/\?#%`) {
+		return false
+	}
+	// Percent signs are rejected above; these explicit sequences keep the intent clear and stay
+	// defense-in-depth if the separator rule is ever relaxed.
+	lower := strings.ToLower(username)
+	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {
+		return false
+	}
+	return true
+}
+
 func (c *client) search(ctx context.Context, username, query string) ([]fileEntry, error) {
-	if username == "" || strings.ContainsAny(username, "/\\\x00\r\n") || len(username) > 128 {
+	if !validUsername(username) {
 		return nil, errors.New("invalid Nextcloud username")
 	}
 	query = strings.TrimSpace(query)
@@ -124,8 +161,11 @@ func (c *client) search(ctx context.Context, username, query string) ([]fileEntr
 		if err != nil || item.IsCollection {
 			continue
 		}
-		// An instance installed in a subfolder writes its web root in front of every href.
-		href = strings.TrimPrefix(href, webroot)
+		// An instance installed in a subfolder writes its web root in front of every href. Strip it only
+		// on a segment boundary so "/nc" never rewrites an unrelated "/nc2/..." href.
+		if webroot != "" && strings.HasPrefix(href, webroot+"/") {
+			href = strings.TrimPrefix(href, webroot)
+		}
 		if !strings.HasPrefix(href, prefix) {
 			continue
 		}
@@ -138,43 +178,55 @@ func (c *client) search(ctx context.Context, username, query string) ([]fileEntr
 }
 
 func (c *client) file(ctx context.Context, username, remotePath string) (fileEntry, []byte, error) {
-	if username == "" || strings.ContainsAny(username, "/\\\x00\r\n") || len(username) > 128 || !validRemotePath(remotePath) {
+	if !validUsername(username) || !validRemotePath(remotePath) {
 		return fileEntry{}, nil, errors.New("invalid Nextcloud file path")
 	}
+	userSegment := url.PathEscape(username)
 	escaped := escapePath(remotePath)
 	var metadata multistatus
 	propfind := `<?xml version="1.0"?><d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns"><d:prop><d:displayname/><d:getcontenttype/><d:getcontentlength/><d:getlastmodified/><d:getetag/><oc:fileid/><d:resourcetype/></d:prop></d:propfind>`
-	if _, err := c.do(ctx, "PROPFIND", "/remote.php/dav/files/"+username+"/"+escaped, "application/xml; charset=utf-8", strings.NewReader(propfind), &metadata); err != nil {
+	if _, err := c.do(ctx, "PROPFIND", "/remote.php/dav/files/"+userSegment+"/"+escaped, "application/xml; charset=utf-8", strings.NewReader(propfind), &metadata); err != nil {
 		return fileEntry{}, nil, err
 	}
 	if len(metadata.Responses) == 0 || metadata.Responses[0].IsCollection {
 		return fileEntry{}, nil, errors.New("Nextcloud did not return the requested file")
 	}
 	item := metadata.Responses[0]
-	if item.ContentLength > 100000 {
+	if item.ContentLength > maxTextFileBytes {
 		return item, nil, errors.New("text file is too large to read in Persona; open it in Nextcloud instead")
 	}
 	if !isTextType(item.ContentType) {
 		return item, nil, errors.New("only plain text and Markdown files can be read in Persona")
 	}
 	var text []byte
-	if _, err := c.do(ctx, http.MethodGet, "/remote.php/dav/files/"+username+"/"+escaped, "", nil, &text); err != nil {
+	if _, err := c.do(ctx, http.MethodGet, "/remote.php/dav/files/"+userSegment+"/"+escaped, "", nil, &text); err != nil {
 		return item, nil, err
+	}
+	// ContentLength is only server-declared metadata; re-check the bytes actually received so an
+	// omitted or forged small length cannot bypass the read limit.
+	if len(text) > maxTextFileBytes {
+		return item, nil, errors.New("text file is too large to read in Persona; open it in Nextcloud instead")
 	}
 	return item, text, nil
 }
 
 func (c *client) createNote(ctx context.Context, username, remotePath string, text []byte) error {
-	if username == "" || strings.ContainsAny(username, "/\\\x00\r\n") || len(username) > 128 || !validRemotePath(remotePath) {
+	if !validUsername(username) || !validRemotePath(remotePath) {
 		return errors.New("invalid Nextcloud note path")
 	}
-	_, err := c.do(ctx, http.MethodPut, "/remote.php/dav/files/"+username+"/"+escapePath(remotePath), "text/markdown; charset=utf-8", bytes.NewReader(text), nil)
+	_, err := c.do(ctx, http.MethodPut, "/remote.php/dav/files/"+url.PathEscape(username)+"/"+escapePath(remotePath), "text/markdown; charset=utf-8", bytes.NewReader(text), nil)
 	return err
 }
 
 func validRemotePath(remotePath string) bool {
 	if remotePath == "" || len(remotePath) > 500 || strings.HasPrefix(remotePath, "/") || strings.ContainsAny(remotePath, "\\\x00\r\n?#") {
 		return false
+	}
+	for i := 0; i < len(remotePath); i++ {
+		c := remotePath[i]
+		if c < 0x20 || c == 0x7f {
+			return false
+		}
 	}
 	lower := strings.ToLower(remotePath)
 	if strings.Contains(lower, "%2e") || strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c") {

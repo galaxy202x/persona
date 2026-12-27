@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 // handoffFakeDevices is the narrow slice of ports.Devices HandoffView reads. The embedded nil
@@ -494,5 +495,60 @@ func TestDestinationNilDevicesUsesAssistantFlag(t *testing.T) {
 		_, err := v.Destination(context.Background(), assistantwire.SessionRef{MachineID: "local", SessionID: "local"}, row,
 			nil, func(proto.Session) bool { return false })
 		assertHandoffKey(t, err, "http-status.not_found")
+	})
+}
+
+func TestCurrentHandoffsReviewGenerationRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(0, 12).Draw(t, "handoffCount")
+		gen := rapid.Uint64Range(0, 8).Draw(t, "generation")
+		hs := make([]assistantwire.InboxHandoff, n)
+		for i := range hs {
+			hs[i] = assistantwire.InboxHandoff{
+				MachineID:        "server",
+				SessionID:        rapid.SampledFrom([]string{"s1", "s2", "s3"}).Draw(t, "sid"),
+				Op:               rapid.StringMatching(`[a-z0-9]{4}`).Draw(t, "op"),
+				ReviewGeneration: rapid.Uint64Range(0, 8).Draw(t, "hgen"),
+			}
+		}
+		orig := slices.Clone(hs)
+
+		got := inboxreconcile.CurrentHandoffs(hs, gen > 0, gen)
+		if !slices.Equal(hs, orig) {
+			t.Fatalf("CurrentHandoffs mutated input ledger")
+		}
+		if gen == 0 {
+			if !slices.Equal(got, orig) {
+				t.Fatalf("gen=0 filtered handoffs: got=%+v want=%+v", got, orig)
+			}
+			if !inboxreconcile.HandoffGenerationAllowed(gen, nil, true) {
+				t.Fatalf("gen=0 rejected legacy durable handoff")
+			}
+			return
+		}
+		for _, h := range got {
+			if h.ReviewGeneration != gen {
+				t.Fatalf("gen=%d kept stale/mismatched handoff %+v", gen, h)
+			}
+		}
+		var wantCount int
+		for _, h := range orig {
+			if h.ReviewGeneration == gen {
+				wantCount++
+			}
+		}
+		if len(got) != wantCount {
+			t.Fatalf("gen=%d returned %d handoffs, want %d", gen, len(got), wantCount)
+		}
+		if inboxreconcile.HandoffGenerationAllowed(gen, nil, true) {
+			t.Fatalf("gen=%d accepted legacy durable handoff without captured generation", gen)
+		}
+		prior := gen - 1
+		if inboxreconcile.ReviewGenerationMatches(gen, &prior) {
+			t.Fatalf("gen=%d matched prior generation %d", gen, prior)
+		}
+		if !inboxreconcile.ReviewGenerationMatches(gen, &gen) {
+			t.Fatalf("gen=%d did not match itself", gen)
+		}
 	})
 }

@@ -56,7 +56,7 @@ func (d *DB) ProgressTasks(ctx context.Context, limit int) ([]ProgressTask, erro
 	rows, err := d.pool.Query(ctx, `SELECT t.id, t.title, t.notes, t.project, t.updated_at,
 			w.opened_by_words_at IS NOT NULL, w.seen_at IS NOT NULL, coalesce(w.progress_summary, ''),
 			coalesce(w.progress_state, ''), coalesce(w.progress_on, ''), w.progress_at, l.at, coalesce(l.id, 0), t.quiet
-		FROM todos t
+		FROM `+todosTable+` t
 		LEFT JOIN task_workspace_tasks w ON w.task_id = t.id
 		LEFT JOIN LATERAL (SELECT u.at, u.id FROM task_workspace_utterances x JOIN owner_utterances u ON u.id = x.utterance_id
 			WHERE x.task_id = t.id ORDER BY u.at DESC, u.id DESC LIMIT 1) l ON true

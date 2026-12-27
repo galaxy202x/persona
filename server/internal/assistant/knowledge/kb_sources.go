@@ -52,6 +52,11 @@ func (c *Component) Connectors(ctx context.Context, e *kb.Engine) {
 		c.host.Logf("kb: the connectors to archive: %v", err)
 		return
 	}
+	for id := range c.kb.chatFailures {
+		if !slices.ContainsFunc(list.Archives, func(src assistantwire.ArchiveSource) bool { return src.ID == id }) {
+			delete(c.kb.chatFailures, id)
+		}
+	}
 	for _, src := range list.Archives {
 		if ctx.Err() != nil {
 			return
@@ -71,10 +76,12 @@ func (c *Component) Connectors(ctx context.Context, e *kb.Engine) {
 		if c.kb.archivedAt == nil {
 			c.kb.archivedAt = map[string]time.Time{}
 		}
-		since := time.Since(c.kb.archivedAt[src.ID])
-		due := since >= every || c.kb.changed[src.ID] && since >= kbChangedFloor
+		now := time.Now()
+		since := now.Sub(c.kb.archivedAt[src.ID])
+		retry, failed := c.kb.chatFailures[src.ID]
+		due := since >= every || retry.ready(now) && (failed || c.kb.changed[src.ID] && since >= kbChangedFloor)
 		if due {
-			c.kb.archivedAt[src.ID] = time.Now()
+			c.kb.archivedAt[src.ID] = now
 			delete(c.kb.changed, src.ID)
 		}
 		c.kb.mu.Unlock()
@@ -87,7 +94,10 @@ func (c *Component) Connectors(ctx context.Context, e *kb.Engine) {
 			a = busArchiveMedia{base}
 		}
 		if _, err := archiveConnector(ctx, e, src.ID, a, src.History, src.Sources...); err != nil {
+			c.kb.chatFailures.fail(src.ID)
 			c.host.Logf("kb: %s: %v", src.ID, err)
+		} else {
+			delete(c.kb.chatFailures, src.ID)
 		}
 	}
 }
@@ -98,38 +108,63 @@ func (c *Component) Connectors(ctx context.Context, e *kb.Engine) {
 // does not stop it: items also arrive without one (documents linked in chats, an import of the owner's minutes), and
 // they are tagged too.
 func (c *Component) CollectItems(ctx context.Context, e *kb.Engine, more bool) bool {
+	r := &Rounds{tagMore: more}
+	c.collectItems(ctx, e, r, true)
+	return r.tagMore
+}
+
+func (c *Component) collectItems(ctx context.Context, e *kb.Engine, r *Rounds, full bool) {
 	c.kb.sourceWrites.Lock()
 	defer c.kb.sourceWrites.Unlock()
+	if full {
+		r.items = time.Time{} // until discovery succeeds, even a consumed kick still needs a full round
+	}
 	if !c.Writable(ctx) {
-		return more
+		return
 	}
 	var list assistantwire.Archives
 	if err := c.host.AppCall(ctx, assistantwire.AppConnectors, assistantwire.ConnectorsArchives, map[string]any{}, &list); err != nil {
+		r.itemListing = r.itemListing.failed()
 		c.host.Logf("kb: the connectors' items: %v", err)
-		return more
+		return
+	}
+	r.itemListing = pullRetry{}
+	if full {
+		r.items = time.Now()
+	}
+	for id := range r.itemFailures {
+		if !slices.Contains(list.Items, id) {
+			delete(r.itemFailures, id)
+		}
 	}
 	for _, id := range list.Items {
+		if retry, failed := r.itemFailures[id]; !full && !failed || !retry.ready(time.Now()) {
+			continue
+		}
 		src := BusItems{s: c, id: id}
 		// The fetch is the slow, source-specific part and stays under sourceWrites only; the shared ingestion core
 		// takes itemWrites briefly so the push path (Component.PutItems) and Forget's deletion cannot read-modify-
 		// write the same events/<id>.json concurrently. Lock order with Forget is sourceWrites → itemWrites.
 		items, err := src.Items(ctx)
 		if err != nil {
-			c.host.Logf("kb: items: %v", err)
+			r.itemFailures.fail(id)
+			c.host.Logf("kb: %s items: %v", id, err)
 			continue
 		}
 		c.kb.itemWrites.Lock()
 		_, err = e.IngestItems(ctx, id, items)
 		c.kb.itemWrites.Unlock()
 		if err != nil {
-			c.host.Logf("kb: items: %v", err)
+			r.itemFailures.fail(id)
+			c.host.Logf("kb: %s items: %v", id, err)
 			continue
 		}
+		delete(r.itemFailures, id)
 		// The title phase is pull-only and uses the shared FillDocTitles helper via the kb adapter; it does not
 		// need the item ingestion lock (its own read-modify-write goes through the store's atomic item writes).
 		e.FillCollectDocTitles(ctx, src, id)
 	}
-	return c.tagItems(ctx, e)
+	r.tagMore = c.tagItems(ctx, e)
 }
 
 // kbTagItems goes on tagging the items a round before left, without reading the connectors again; more as

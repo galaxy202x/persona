@@ -300,12 +300,13 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 	ix := &e.Store.search
 	c := &ix.hybrid
 	walkStart := time.Now()
-	order := e.rankedFilesContext(s.ctx, s.kindFilter, messages)
+	order := s.hybridOrder(messages)
 	entries := v2Order(order)
 	s.stats.walkRound(time.Since(walkStart), len(entries))
 	s.rankDays(order.days)
 	if s.kindFilter == "" || s.kindFilter == KindRecording {
 		s.recording = e.Store.recordingSearchSourceContext(s.ctx)
+		s.recording.shared = &e.find
 	}
 	workers := min(8, runtime.GOMAXPROCS(0))
 	stats := make([]fileTime, len(entries))
@@ -318,6 +319,12 @@ func (s *tieredScan) snapshot(messages bool, epoch uint64) (*v2Snapshot, []*dirE
 			raw := s.recording.get(d.id)[d.name]
 			stats[i] = fileTime{size: int64(len(raw)), ok: raw != nil}
 		} else {
+			if s.req.directory != nil {
+				stats[i] = s.req.snap.stamp(d.rel)
+				if stats[i].ok {
+					return
+				}
+			}
 			stats[i] = statFile(d.fullPath(e.Store.Dir))
 			s.stats.noteStat()
 		}

@@ -16,17 +16,9 @@ const (
 )
 
 // WriteHubTranscriptFinal persists the merged final transcript to
-// hub_segments.json with its timing reliability. The revision advances on
-// every write and the write is a SHA CAS on the controlled auxiliary file.
+// hub_segments.json with its timing reliability, in place of the live
+// transcript and the pass's progress.
 func (s *Service) WriteHubTranscriptFinal(ctx context.Context, id, timing string, segs []HubSegment) (HubTranscript, error) {
-	did, err := domainID(id)
-	if err != nil {
-		return HubTranscript{}, ErrNotFound
-	}
-	st, err := s.aux()
-	if err != nil {
-		return HubTranscript{}, err
-	}
 	if timing != timingExact && timing != timingTurn && timing != timingSpread {
 		return HubTranscript{}, validationError(nil, "a hub transcript's timing must be exact, turn or spread")
 	}
@@ -38,27 +30,53 @@ func (s *Service) WriteHubTranscriptFinal(ctx context.Context, id, timing string
 		}
 		clean = append(clean, sg)
 	}
+	return s.updateHubTranscript(ctx, id, func(cur HubTranscript) HubTranscript {
+		return HubTranscript{Rev: cur.Rev + 1, Pass: HubPassFinal, Timing: timing, Segments: clean}
+	})
+}
+
+// SaveHubReplay persists how far the final pass got. The transcript shown does
+// not change, so neither does its revision.
+func (s *Service) SaveHubReplay(ctx context.Context, id string, replay HubReplay) error {
+	_, err := s.updateHubTranscript(ctx, id, func(cur HubTranscript) HubTranscript {
+		if cur.Pass == "" {
+			cur.Pass, cur.Segments = HubPassLive, []HubSegment{}
+		}
+		cur.Replay = &replay
+		return cur
+	})
+	return err
+}
+
+// updateHubTranscript replaces hub_segments.json with next of the current
+// document: a SHA CAS on the controlled auxiliary file.
+func (s *Service) updateHubTranscript(ctx context.Context, id string, next func(cur HubTranscript) HubTranscript) (HubTranscript, error) {
+	did, err := domainID(id)
+	if err != nil {
+		return HubTranscript{}, ErrNotFound
+	}
+	st, err := s.aux()
+	if err != nil {
+		return HubTranscript{}, err
+	}
 	var lastErr error
 	for attempt := 1; attempt <= s.casAttempts; attempt++ {
 		found, raw, sha, err := st.AuxRead(ctx, string(did), hubSegmentsFile)
 		if err != nil {
 			return HubTranscript{}, err
 		}
-		rev := int64(0)
-		if found && len(raw) > 0 {
-			var cur HubTranscript
-			if err := json.Unmarshal(raw, &cur); err == nil {
-				rev = cur.Rev
-			}
+		var cur HubTranscript
+		if found && len(raw) > 0 && json.Unmarshal(raw, &cur) != nil {
+			cur = HubTranscript{}
 		}
-		next := HubTranscript{Rev: rev + 1, Pass: HubPassFinal, Timing: timing, Segments: clean}
-		encoded, err := json.Marshal(next)
+		doc := next(cur)
+		encoded, err := json.Marshal(doc)
 		if err != nil {
 			return HubTranscript{}, err
 		}
 		_, _, err = st.AuxWrite(ctx, string(did), hubSegmentsFile, append(encoded, '\n'), sha, !found)
 		if err == nil {
-			return next, nil
+			return doc, nil
 		}
 		lastErr = err
 		if ctx.Err() != nil {

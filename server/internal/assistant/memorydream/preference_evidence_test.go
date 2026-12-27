@@ -3,6 +3,7 @@ package memorydream
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 type preferenceEvidenceTestHost struct {
@@ -334,4 +336,297 @@ func TestPreferenceEvidenceExplicitContract(t *testing.T) {
 			t.Fatalf("concurrent generateEvidence error: %v", err)
 		}
 	})
+}
+
+func preferenceEvidenceSource(id, text string) preferenceSourceMessage {
+	return preferenceSourceMessage{ID: id, Text: text, original: text}
+}
+
+func preferenceEvidenceClaimFor(preference, replaces, messageID, quote string) preferenceEvidenceClaim {
+	return preferenceEvidenceClaim{
+		Preference:       preference,
+		Replaces:         replaces,
+		SourceMessageIDs: []string{messageID},
+		Evidence:         []preferenceEvidenceQuote{{MessageID: messageID, Quote: quote}},
+	}
+}
+
+func preferenceEvidenceSourcesFor(lines []string) []preferenceSourceMessage {
+	sources := make([]preferenceSourceMessage, 0, len(lines))
+	for i, line := range lines {
+		id := fmt.Sprintf("m%d", i+1)
+		text := "Owner message contains " + line
+		sources = append(sources, preferenceEvidenceSource(id, text))
+	}
+	return sources
+}
+
+func TestPreferenceEvidenceFoldsReplacementIntoExistingLine(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta"})
+	for _, tc := range []struct {
+		name   string
+		before string
+		want   string
+	}{
+		{name: "existing line keeps its position", before: "- Beta\n- Alpha", want: "- Beta"},
+		{name: "final newline stays intact", before: "- Beta\n- Alpha\n", want: "- Beta\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claim := preferenceEvidenceClaimFor("- Beta", "- Alpha", "m1", "- Alpha")
+			got, ids := applyPreferenceEvidence(tc.before, []preferenceEvidenceClaim{claim}, sources)
+			if got != tc.want {
+				t.Fatalf("body = %q, want %q", got, tc.want)
+			}
+			if wantIDs := []string{"m1"}; !reflect.DeepEqual(ids, wantIDs) {
+				t.Fatalf("ids = %v, want %v", ids, wantIDs)
+			}
+		})
+	}
+}
+
+func TestPreferenceEvidenceValidatesReplacementsAgainstCurrentBody(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta", "- Gamma"})
+	claims := []preferenceEvidenceClaim{
+		preferenceEvidenceClaimFor("- Beta", "", "m2", "- Beta"),
+		preferenceEvidenceClaimFor("- Gamma", "- Beta", "m3", "- Gamma"),
+	}
+	got, ids := applyPreferenceEvidence("- Alpha", claims, sources)
+	if want := "- Alpha\n- Gamma"; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+	if wantIDs := []string{"m2", "m3"}; !reflect.DeepEqual(ids, wantIDs) {
+		t.Fatalf("ids = %v, want %v", ids, wantIDs)
+	}
+}
+
+func TestPreferenceEvidenceKeepsFirstClaimWhenTwoClaimsReplaceSameLine(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta", "- Gamma"})
+	claims := []preferenceEvidenceClaim{
+		preferenceEvidenceClaimFor("- Beta", "- Alpha", "m2", "- Beta"),
+		preferenceEvidenceClaimFor("- Gamma", "- Alpha", "m3", "- Gamma"),
+	}
+	got, ids := applyPreferenceEvidence("- Alpha", claims, sources)
+	if want := "- Beta"; got != want {
+		t.Fatalf("body = %q, want %q", got, want)
+	}
+	if wantIDs := []string{"m2"}; !reflect.DeepEqual(ids, wantIDs) {
+		t.Fatalf("ids = %v, want %v", ids, wantIDs)
+	}
+}
+
+func TestPreferenceEvidenceDiscardsIDsWhenBatchReturnsToOriginalBody(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta", "- Gamma"})
+	claims := []preferenceEvidenceClaim{
+		preferenceEvidenceClaimFor("- Gamma", "", "m3", "- Gamma"),
+		preferenceEvidenceClaimFor("- Beta", "- Gamma", "m2", "- Beta"),
+	}
+	got, ids := applyPreferenceEvidence("- Alpha\n- Beta", claims, sources)
+	if got != "" {
+		t.Fatalf("body = %q, want empty no-change sentinel", got)
+	}
+	if len(ids) != 0 {
+		t.Fatalf("ids = %v, want none after batch net no change", ids)
+	}
+}
+
+func TestPreferenceEvidenceHandlesBlankLinesAndWhitespaceOnlyBody(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta"})
+
+	t.Run("blank separator is preserved", func(t *testing.T) {
+		claim := preferenceEvidenceClaimFor("- Gamma", "- Alpha", "m1", "- Alpha")
+		got, ids := applyPreferenceEvidence("- Alpha\n\n- Beta", []preferenceEvidenceClaim{claim}, sources)
+		if want := "- Gamma\n\n- Beta"; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+		if wantIDs := []string{"m1"}; !reflect.DeepEqual(ids, wantIDs) {
+			t.Fatalf("ids = %v, want %v", ids, wantIDs)
+		}
+	})
+
+	t.Run("whitespace-only body has no leading empty line", func(t *testing.T) {
+		claim := preferenceEvidenceClaimFor("- Beta", "", "m2", "- Beta")
+		got, ids := applyPreferenceEvidence("\n   ", []preferenceEvidenceClaim{claim}, sources)
+		if want := "- Beta"; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+		if wantIDs := []string{"m2"}; !reflect.DeepEqual(ids, wantIDs) {
+			t.Fatalf("ids = %v, want %v", ids, wantIDs)
+		}
+	})
+}
+
+func TestPreferenceEvidenceRejectsReplacementWhenCurrentBodyIsEmpty(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha", "- Beta"})
+	claim := preferenceEvidenceClaimFor("- Beta", "- Alpha", "m1", "- Alpha")
+	got, ids := applyPreferenceEvidence("", []preferenceEvidenceClaim{claim}, sources)
+	if got != "" || len(ids) != 0 {
+		t.Fatalf("body = %q, ids = %v; want no change", got, ids)
+	}
+}
+
+func TestPreferenceEvidenceDoesNotAttachIDsToNoOpClaims(t *testing.T) {
+	sources := preferenceEvidenceSourcesFor([]string{"- Alpha"})
+	for _, tc := range []struct {
+		name  string
+		claim preferenceEvidenceClaim
+	}{
+		{name: "same replacement", claim: preferenceEvidenceClaimFor("- Alpha", "- Alpha", "m1", "- Alpha")},
+		{name: "existing line add", claim: preferenceEvidenceClaimFor("- Alpha", "", "m1", "- Alpha")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ids := applyPreferenceEvidence("- Alpha", []preferenceEvidenceClaim{tc.claim}, sources)
+			if got != "" || len(ids) != 0 {
+				t.Fatalf("body = %q, ids = %v; want no change", got, ids)
+			}
+		})
+	}
+}
+
+func TestPreferenceEvidenceCapsReturnedSourceIDsAtEight(t *testing.T) {
+	const count = 9
+	sources := make([]preferenceSourceMessage, 0, count)
+	ids := make([]string, 0, count)
+	evidence := make([]preferenceEvidenceQuote, 0, count)
+	for i := range count {
+		id := fmt.Sprintf("m%d", i+1)
+		quote := fmt.Sprintf("quote-%d", i+1)
+		text := fmt.Sprintf("message %d says %s", i+1, quote)
+		sources = append(sources, preferenceEvidenceSource(id, text))
+		ids = append(ids, id)
+		evidence = append(evidence, preferenceEvidenceQuote{MessageID: id, Quote: quote})
+	}
+	claim := preferenceEvidenceClaim{
+		Preference:       "- New",
+		SourceMessageIDs: ids,
+		Evidence:         evidence,
+	}
+	got, returnedIDs := applyPreferenceEvidence("", []preferenceEvidenceClaim{claim}, sources)
+	if got != "- New" {
+		t.Fatalf("body = %q, want %q", got, "- New")
+	}
+	if len(returnedIDs) != 8 {
+		t.Fatalf("returned %d ids (%v), want 8", len(returnedIDs), returnedIDs)
+	}
+	for i, id := range returnedIDs {
+		if want := fmt.Sprintf("m%d", i+1); id != want {
+			t.Fatalf("id[%d] = %q, want %q", i, id, want)
+		}
+	}
+}
+
+func TestRapidPreferenceEvidenceBatchNeverDuplicatesLines(t *testing.T) {
+	lines := []string{"- Alpha", "- Beta", "- Gamma", "- Delta"}
+	sources := preferenceEvidenceSourcesFor(lines)
+	sourceIDs := make([]string, 0, len(sources))
+	quotes := make(map[string]string, len(sources))
+	for _, source := range sources {
+		sourceIDs = append(sourceIDs, source.ID)
+		quotes[source.ID] = source.Text[len("Owner message contains "):]
+	}
+
+	rapid.Check(t, func(rt *rapid.T) {
+		drawn := rapid.SliceOfN(rapid.SampledFrom(lines), 0, len(lines)).Draw(rt, "initial lines")
+		initial := make([]string, 0, len(drawn))
+		seenInitial := map[string]bool{}
+		for _, line := range drawn {
+			if !seenInitial[line] {
+				seenInitial[line] = true
+				initial = append(initial, line)
+			}
+		}
+		before := strings.Join(initial, "\n")
+
+		claimCount := rapid.IntRange(0, 10).Draw(rt, "claim count")
+		claims := make([]preferenceEvidenceClaim, 0, claimCount)
+		for range claimCount {
+			preference := rapid.SampledFrom(lines).Draw(rt, "preference")
+			replaces := ""
+			if rapid.Bool().Draw(rt, "replaces") {
+				replaces = rapid.SampledFrom(lines).Draw(rt, "replaces")
+			}
+			selectedIDs := rapid.SliceOfNDistinct(
+				rapid.SampledFrom(sourceIDs), 1, len(sourceIDs),
+				func(id string) string { return id },
+			).Draw(rt, "source ids")
+			evidence := make([]preferenceEvidenceQuote, 0, len(selectedIDs))
+			for _, id := range selectedIDs {
+				evidence = append(evidence, preferenceEvidenceQuote{MessageID: id, Quote: quotes[id]})
+			}
+			claims = append(claims, preferenceEvidenceClaim{
+				Preference:       preference,
+				Replaces:         replaces,
+				SourceMessageIDs: selectedIDs,
+				Evidence:         evidence,
+			})
+		}
+
+		got, gotIDs := applyPreferenceEvidence(before, claims, sources)
+		seenOutput := map[string]bool{}
+		for _, line := range strings.Split(got, "\n") {
+			if line == "" {
+				continue
+			}
+			if seenOutput[line] {
+				rt.Fatalf("duplicate preference line %q in %q for claims %+v", line, got, claims)
+			}
+			seenOutput[line] = true
+		}
+
+		wantLines := append([]string(nil), initial...)
+		wantIDs := make([]string, 0, 8)
+		seenIDs := map[string]bool{}
+		for _, claim := range claims {
+			changed := false
+			if claim.Replaces != "" {
+				index := -1
+				for i, line := range wantLines {
+					if line == claim.Replaces {
+						index = i
+						break
+					}
+				}
+				if index < 0 || claim.Preference == claim.Replaces {
+					continue
+				}
+				if containsPreferenceLine(wantLines, claim.Preference) {
+					wantLines = append(wantLines[:index], wantLines[index+1:]...)
+				} else {
+					wantLines[index] = claim.Preference
+				}
+				changed = true
+			} else if !containsPreferenceLine(wantLines, claim.Preference) {
+				wantLines = append(wantLines, claim.Preference)
+				changed = true
+			}
+			if changed {
+				for _, id := range claim.SourceMessageIDs {
+					if !seenIDs[id] && len(wantIDs) < 8 {
+						seenIDs[id] = true
+						wantIDs = append(wantIDs, id)
+					}
+				}
+			}
+		}
+
+		want := strings.Join(wantLines, "\n")
+		if want == before {
+			want = ""
+			wantIDs = nil
+		}
+		if got != want {
+			rt.Fatalf("body = %q, want %q; before=%q claims=%+v", got, want, before, claims)
+		}
+		if !reflect.DeepEqual(gotIDs, wantIDs) {
+			rt.Fatalf("ids = %v, want %v; before=%q claims=%+v", gotIDs, wantIDs, before, claims)
+		}
+	})
+}
+
+func containsPreferenceLine(lines []string, want string) bool {
+	for _, line := range lines {
+		if line == want {
+			return true
+		}
+	}
+	return false
 }

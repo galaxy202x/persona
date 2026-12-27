@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { HANDOFF_TODO_LEGACY_GRACE_MS, missingTodoState, type MissingTodoInput } from "./handoff-todo-sync";
+import { HANDOFF_TODO_LEGACY_GRACE_MS, type MissingTodoInput } from "./handoff-todo-sync";
+import { missingTodoState } from "./handoff-todo-missing";
 
 interface Fixture {
   grace_ms: number;

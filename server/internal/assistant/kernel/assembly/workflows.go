@@ -28,7 +28,7 @@ type workoutsPorts struct {
 	HealthWorkoutReport   func(ctx context.Context, id, language string) (assistantwire.StrengthReportPrompt, bool, error)
 	HealthClaimed         func(ctx context.Context) bool
 	HealthWorkoutsBlocked func(ctx context.Context) bool
-	HealthExtensions      any
+	HealthExtensions      func() any // The upload route is registered before SetExtensions.
 	LockedSchedule        func(ctx context.Context) (*schedule.Schedule, error)
 	SaveLocked            func(sc *schedule.Schedule, tasks []schedule.Task) error
 }
@@ -79,7 +79,7 @@ func (h workoutsHost) HealthWorkoutsBlocked(ctx context.Context) bool {
 	return h.workoutsPorts.HealthWorkoutsBlocked != nil && h.workoutsPorts.HealthWorkoutsBlocked(ctx)
 }
 func (h workoutsHost) ClaimedWorkoutReceipt(ctx context.Context, workoutID string) (bool, error) {
-	receipts, ok := h.workoutsPorts.HealthExtensions.(interface {
+	receipts, ok := h.workoutsPorts.HealthExtensions().(interface {
 		ClaimedWorkoutReceipt(context.Context, string) (bool, error)
 	})
 	if !ok {
@@ -88,7 +88,7 @@ func (h workoutsHost) ClaimedWorkoutReceipt(ctx context.Context, workoutID strin
 	return receipts.ClaimedWorkoutReceipt(ctx, workoutID)
 }
 func (h workoutsHost) CommitClaimedWorkout(ctx context.Context, report []byte, taskID string) (bool, error) {
-	commit, ok := h.workoutsPorts.HealthExtensions.(interface {
+	commit, ok := h.workoutsPorts.HealthExtensions().(interface {
 		CommitClaimedWorkout(context.Context, []byte, string) (bool, error)
 	})
 	if !ok {

@@ -25,6 +25,7 @@ const (
 	questionMax      = 2000
 	answerMax        = 3000
 	defaultIdleHours = 24
+	maxSummarySlugs  = 32
 	guestBusy        = "guest_busy"
 )
 

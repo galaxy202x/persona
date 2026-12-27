@@ -3,6 +3,9 @@ package capturelive
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
+	"github.com/nwverse/persona/server/extensions/recording/materialalgo"
 )
 
 // This file holds the strongly typed wire DTOs. Every JSON tag is copied
@@ -20,20 +23,26 @@ import (
 // putRequest is the flat RecordingUpload body plus the internal fields the
 // Core client merges beside it (capturePutBody).
 type putRequest struct {
-	Revision   int64             `json:"revision"`
-	StartedAt  time.Time         `json:"started_at"`
-	EndedAt    *time.Time        `json:"ended_at,omitempty"`
-	Duration   float64           `json:"duration"`
-	Language   string            `json:"language"`
-	Device     string            `json:"device"`
-	Title      string            `json:"title"`
-	Bookmarks  []json.RawMessage `json:"bookmarks"`
-	Segments   []segmentWire     `json:"segments"`
-	Complete   bool              `json:"complete"`
-	Kind       string            `json:"kind"`
-	Calendar   json.RawMessage   `json:"calendar,omitempty"`
-	Spoken     []json.RawMessage `json:"spoken,omitempty"`
-	Attendance string            `json:"attendance,omitempty"`
+	Revision         int64                             `json:"revision"`
+	StartedAt        time.Time                         `json:"started_at"`
+	EndedAt          *time.Time                        `json:"ended_at,omitempty"`
+	Duration         float64                           `json:"duration"`
+	Language         string                            `json:"language"`
+	Device           string                            `json:"device"`
+	Title            string                            `json:"title"`
+	Bookmarks        []materialalgo.TranscriptBookmark `json:"bookmarks"`
+	Segments         []segmentWire                     `json:"segments"`
+	Complete         bool                              `json:"complete"`
+	Kind             string                            `json:"kind"`
+	Calendar         *docwriter.Calendar               `json:"calendar,omitempty"`
+	Spoken           []materialalgo.SpokenSpan         `json:"spoken,omitempty"`
+	Attendance       string                            `json:"attendance,omitempty"`
+	AttendingSession *docwriter.SessionRef             `json:"attending_session,omitempty"`
+	Private          *bool                             `json:"private,omitempty"`
+	Day              string                            `json:"day,omitempty"`
+	TZ               string                            `json:"tz,omitempty"`
+	Part             int                               `json:"part,omitempty"`
+	Coverage         *materialalgo.Coverage            `json:"coverage,omitempty"`
 
 	// Internal extras merged by capturePutBody.
 	Capture              *captureWire    `json:"capture,omitempty"`
@@ -84,7 +93,7 @@ type putResponse struct {
 	Base                 int64           `json:"base"`
 	Next                 int             `json:"next"`
 	Room                 bool            `json:"room"`
-	Meeting              json.RawMessage `json:"meeting,omitempty"`
+	Meeting              *putMeetingWire `json:"meeting,omitempty"`
 	Name                 string          `json:"name"`
 	NameSource           string          `json:"name_source"`
 	TitleDue             bool            `json:"title_due"`
@@ -93,6 +102,11 @@ type putResponse struct {
 	Segments             []segmentWire   `json:"segments,omitempty"`
 	Stopped              bool            `json:"stopped"`
 	Complete             bool            `json:"complete,omitempty"`
+}
+
+// putMeetingWire is what the answer says of meeting.json.
+type putMeetingWire struct {
+	Capture json.RawMessage `json:"capture"`
 }
 
 // ---- simple commands ----
@@ -125,18 +139,18 @@ type activeResponse struct {
 }
 
 type activeCaptureWire struct {
-	ID            string          `json:"id"`
-	Revision      int64           `json:"revision"`
-	StartedAt     time.Time       `json:"started_at"`
-	Duration      float64         `json:"duration"`
-	Title         string          `json:"title,omitempty"`
-	Language      string          `json:"language,omitempty"`
-	Device        string          `json:"device"`
-	Calendar      json.RawMessage `json:"calendar,omitempty"`
-	Attendance    string          `json:"attendance,omitempty"`
-	Transcription string          `json:"transcription,omitempty"`
-	Capture       captureWire     `json:"capture"`
-	Segments      []segmentWire   `json:"segments,omitempty"`
+	ID            string              `json:"id"`
+	Revision      int64               `json:"revision"`
+	StartedAt     time.Time           `json:"started_at"`
+	Duration      float64             `json:"duration"`
+	Title         string              `json:"title,omitempty"`
+	Language      string              `json:"language,omitempty"`
+	Device        string              `json:"device"`
+	Calendar      *docwriter.Calendar `json:"calendar,omitempty"`
+	Attendance    string              `json:"attendance,omitempty"`
+	Transcription string              `json:"transcription,omitempty"`
+	Capture       captureWire         `json:"capture"`
+	Segments      []segmentWire       `json:"segments,omitempty"`
 }
 
 // ---- POST /capture/recordings/{id}/live ----

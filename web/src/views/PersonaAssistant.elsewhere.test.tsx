@@ -8,7 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { setToken } from "../lib/api";
 import { chooseManager, chosenManager, resetManagerChoice, setRosterDefault } from "../lib/manager-choice";
 import { setRoster } from "../lib/managers";
-import { adoptConversation } from "../lib/outbox";
+import { adoptConversation } from "../lib/outbox-ask";
 import { getState, reset } from "../lib/store";
 import type { Session } from "../lib/types";
 import { PersonaAssistant, conversationHome } from "./shell/overlays/PersonaAssistant";

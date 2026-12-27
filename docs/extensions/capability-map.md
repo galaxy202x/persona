@@ -12,8 +12,9 @@ contribution points today).
 > Persona. Writing `server/extensions/<id>` in this repository is the **exception** for a
 > hard requirement an external package cannot meet (offline first use, startup before
 > install, migration of an existing install); it needs Core approval and a
-> `builtin_standard` allowlist entry. Adding code under `server/internal/` is the last
-> resort and goes through the Core change gate. See
+> `builtin_standard` allowlist entry. A built-in module must meet the three conditions in
+> [How to add a module](../architecture/core-and-modules.md#how-to-add-a-module). Adding any
+> other code under `server/internal/` is the last resort. Both go through the Core change gate. See
 > [Extension admission](extensions.md#extension-admission).
 
 ## 30-second decision

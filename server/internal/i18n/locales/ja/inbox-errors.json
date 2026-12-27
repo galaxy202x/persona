@@ -40,6 +40,7 @@
   "translation_quota": "翻訳モデルの利用枠を使い切りました。リセット後にもう一度試すか、設定 › モデル構成で翻訳用に別のモデルを選んでください。",
   "translation_busy": "翻訳モデルが混み合っています。数秒後にもう一度お試しください。",
   "translation_busy_minutes": "翻訳モデルが混み合っています。約 {minutes} 分後にもう一度お試しください。",
+  "translation_off": "翻訳はオフになっています。Web 版の 設定 › 一般 › 翻訳 でもう一度オンにできます。",
   "translation_gone": "この翻訳は停止しました。もう一度翻訳してください。",
   "translation_message_size": "翻訳する返信は1〜{max}文字にしてください。",
   "mail_unconfigured": "メールがまだ設定されていません。",

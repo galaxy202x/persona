@@ -48,6 +48,7 @@ func (d *Driver) ensureAppGen(ctx context.Context) (*apprun.Server, uint64, erro
 			d.app = nil
 			d.appMu.Unlock()
 			d.turns.closeGeneration(gen)
+			d.forgetFinishedTurns()
 			_ = app.Close()
 		} else {
 			d.appMu.Unlock()
@@ -211,6 +212,7 @@ func (d *Driver) handleAppEvent(method string, p *appserver.EventParams) {
 		turnID := eventTurnID(p)
 		// Resolve the interrupt settlement before emitting the boundary.
 		d.turns.complete(turnID)
+		d.forgetFinishedTurns()
 		// Empty delta is the stream-end boundary the node uses to clear the
 		// live buffer; then push a completion marker so the transcript has a
 		// terminal record.
@@ -225,6 +227,19 @@ func (d *Driver) handleAppEvent(method string, p *appserver.EventParams) {
 				ID:   turnMarkerID(turnID),
 				Kind: kind, Role: "system",
 			})
+		}
+	}
+}
+
+// forgetFinishedTurns drops the recorded turn id of every session whose turn has
+// ended, so a later interrupt cannot take that old turn for the running one.
+// Call it after settling turns in d.turns; the lock order is d.mu, then turns.mu.
+func (d *Driver) forgetFinishedTurns() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, st := range d.sessions {
+		if d.turns.finished(st.turnID) {
+			st.turnID = ""
 		}
 	}
 }

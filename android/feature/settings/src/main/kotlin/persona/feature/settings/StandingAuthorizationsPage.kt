@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import persona.core.contracts.Machine
 import persona.core.contracts.MessageAuthorization
 import persona.core.contracts.StandingAuthorization
+import persona.core.contracts.api.PermissionTier
 import persona.core.contracts.api.StandingAuthorizationsSource
 import persona.core.designsystem.AgentCommunicationGrantCard
 import persona.core.designsystem.AgentCommunicationRevokeDialog
@@ -93,6 +94,7 @@ internal fun StandingAuthorizationsPage(
     val agentPermsState = agentPermsModel?.state?.collectAsState()?.value
     var personaExpanded by remember(hubId) { mutableStateOf(false) }
     var permSheet by remember(hubId) { mutableStateOf<AgentPermissionSheet?>(null) }
+    var confirmingFullAccess by remember(hubId) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     var selectedId by remember(pinned) { mutableStateOf<String?>(null) }
     var confirming by remember(pinned) { mutableStateOf<StandingAuthorization?>(null) }
@@ -144,6 +146,16 @@ internal fun StandingAuthorizationsPage(
         fun checkApproval() {
             scope.launch { model.pollAgentCommunicationApproval() }
         }
+        fun selectUnifiedTier(tier: PermissionTier) {
+            val current = agentPermsState ?: return
+            if (current.saving || tier !in current.unifiedTiers) return
+            if (current.unifiedTierExplicit && tier == current.unifiedTier) return
+            if (tier == PermissionTier.FullAccess) {
+                confirmingFullAccess = true
+                return
+            }
+            scope.launch { agentPermsModel?.saveUnifiedTier(tier, confirmFullAccess = false) }
+        }
         if (wide && selected != null) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -161,6 +173,7 @@ internal fun StandingAuthorizationsPage(
                         onResetRolePermission = { roleId ->
                             scope.launch { agentPermsModel?.saveRolePermission(roleId, null) }
                         },
+                        onSelectUnifiedTier = ::selectUnifiedTier,
                     )
                 }
                 Box(Modifier.weight(1f).fillMaxHeight()) {
@@ -184,6 +197,7 @@ internal fun StandingAuthorizationsPage(
                 onResetRolePermission = { roleId ->
                     scope.launch { agentPermsModel?.saveRolePermission(roleId, null) }
                 },
+                onSelectUnifiedTier = ::selectUnifiedTier,
             )
         }
     }
@@ -224,6 +238,18 @@ internal fun StandingAuthorizationsPage(
             onSelectRole = { roleId, mode -> scope.launch { agentPermsModel.saveRolePermission(roleId, mode) } },
             onSelectPersonaDefault = { mode -> scope.launch { agentPermsModel.savePersonaDefaultMode(mode) } },
         )
+        if (confirmingFullAccess) {
+            UnifiedFullAccessConfirmDialog(
+                busy = agentPermsState.saving,
+                onDismiss = { if (!agentPermsState.saving) confirmingFullAccess = false },
+                onConfirm = {
+                    confirmingFullAccess = false
+                    scope.launch {
+                        agentPermsModel.saveUnifiedTier(PermissionTier.FullAccess, confirmFullAccess = true)
+                    }
+                },
+            )
+        }
     }
 }
 
@@ -295,6 +321,7 @@ private fun GrantList(
     onTogglePersonaExpanded: () -> Unit = {},
     onOpenPermSheet: (AgentPermissionSheet) -> Unit = {},
     onResetRolePermission: (String) -> Unit = {},
+    onSelectUnifiedTier: (PermissionTier) -> Unit = {},
 ) {
     val grants = state.grants
     JListPage(
@@ -318,6 +345,7 @@ private fun GrantList(
                 },
                 onResetRole = onResetRolePermission,
                 onPickPersonaDefault = { onOpenPermSheet(AgentPermissionSheet.PersonaDefault) },
+                onSelectUnifiedTier = onSelectUnifiedTier,
             )
         }
         if (state.outboundSupported && !state.forbidden && grants != null) {

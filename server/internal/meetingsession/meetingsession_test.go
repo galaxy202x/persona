@@ -10,13 +10,13 @@ import (
 )
 
 // someMachineID is a valid machine id.
-func someMachineID(t *testing.T) meetingsession.MachineID {
+func someMachineID(t *testing.T) meetingsession.MeetingMachineID {
 	t.Helper()
 	return domaintest.Ok(t, meetingsession.ParseMachineID("machine 1"))
 }
 
 // someSessionID is a valid session id.
-func someSessionID(t *testing.T) meetingsession.SessionID {
+func someSessionID(t *testing.T) meetingsession.MeetingSessionID {
 	t.Helper()
 	return domaintest.Ok(t, meetingsession.ParseSessionID("session 1"))
 }
@@ -35,7 +35,7 @@ func raises(t *testing.T, want string, do func()) {
 }
 
 func TestParseMachineIDNeverMakesTheZeroMachineID(t *testing.T) {
-	var zero meetingsession.MachineID
+	var zero meetingsession.MeetingMachineID
 	if someMachineID(t) == zero {
 		t.Error("ParseMachineID made the zero MachineID")
 	}
@@ -49,7 +49,7 @@ func TestParseMachineIDRefusesInvalidInput(t *testing.T) {
 }
 
 func TestParseSessionIDNeverMakesTheZeroSessionID(t *testing.T) {
-	var zero meetingsession.SessionID
+	var zero meetingsession.MeetingSessionID
 	if someSessionID(t) == zero {
 		t.Error("ParseSessionID made the zero SessionID")
 	}

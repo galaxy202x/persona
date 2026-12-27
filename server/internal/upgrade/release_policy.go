@@ -2,6 +2,7 @@ package upgrade
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
@@ -214,7 +215,7 @@ func LoadReleasePlan(path, commit string, build int64) (releaseIntent, error) {
 			return releaseIntent{}, fmt.Errorf("release plan supersedes: %w", err)
 		}
 		candidate := &update.Manifest{
-			Version: plan.Version, Channel: plan.Channel, Commit: plan.Commit, Supersedes: pins,
+			Version: plan.Version, Channel: plan.Channel, Commit: cmp.Or(plan.Commit, commit), Supersedes: pins,
 		}
 		if err := candidate.ValidateSupersedes(); err != nil {
 			return releaseIntent{}, fmt.Errorf("release plan supersedes: %w", err)

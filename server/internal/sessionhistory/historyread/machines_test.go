@@ -92,3 +92,26 @@ func TestHistoryMachinesEmptyWindow(t *testing.T) {
 		t.Fatalf("empty result: %+v", got)
 	}
 }
+
+func TestHistoryMachinesRepeatedCursorMarksAnswerIncomplete(t *testing.T) {
+	at := time.UnixMilli(1700000000123).UTC()
+	q := historywire.Query{Since: at, Until: at.Add(time.Hour), Limit: 5}
+	m := historyread.NewMachine("ma", func(_ context.Context, params map[string]any) (historywire.Answer, error) {
+		ans := historywire.Answer{
+			NextCursor: "stuck",
+			Complete:   true,
+			Sources:    []historywire.SourceState{{Source: historywire.SourceClaude, Honored: true, Complete: true}},
+		}
+		if params["cursor"] == nil {
+			ans.Rows = []historywire.Row{{Session: proto.Session{SessionID: "s1"}, Source: historywire.SourceClaude, ActiveAt: at}}
+		}
+		return ans, nil
+	})
+	got := historyread.Machines(t.Context(), q, []historyread.Machine{m})
+	if got.Complete {
+		t.Fatalf("expected Complete=false when node repeats cursor, got %+v", got)
+	}
+	if len(got.Sources) != 1 || got.Sources[0].Complete {
+		t.Fatalf("expected source marked incomplete, got %+v", got.Sources)
+	}
+}

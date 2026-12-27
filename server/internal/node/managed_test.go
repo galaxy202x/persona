@@ -387,4 +387,8 @@ func TestLaunchArgsCodexBeforePromptSeparator(t *testing.T) {
 	if want := []string{"codex", "-m", "gpt-x", "--", "--model", "prompt-word"}; !slices.Equal(got, want) {
 		t.Fatalf("prompt model text: got %v, want %v", got, want)
 	}
+	got = launchArgv("codex", []string{"-c", `mcp_servers.persona_reports.command="/bin/p"`, "--", "Inspect"}, []string{"--"}, "", "gpt-x", nil, "")
+	if want := []string{"codex", "-m", "gpt-x", "-c", `mcp_servers.persona_reports.command="/bin/p"`, "--", "Inspect"}; !slices.Equal(got, want) {
+		t.Fatalf("caller flags before managed separator: got %v, want %v", got, want)
+	}
 }

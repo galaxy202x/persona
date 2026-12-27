@@ -44,7 +44,8 @@ func TestCollectUpgradeClientsCoverageSplit(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	deps := PreflightDeps{
-		Now: func() time.Time { return now },
+		Now:     func() time.Time { return now },
+		Running: installupgrade.RunningHubPolicy(),
 		Inventory: coverageInventory{
 			names: map[string]string{"phone-new": "New Phone", "phone-old": "Old Phone"},
 			apps: map[string]assistantwire.ClientApp{
@@ -84,7 +85,8 @@ func TestCollectUpgradeClientsCoverageKeepsLockoutFalseWithCompatibleEntry(t *te
 	t.Parallel()
 	now := time.Now().UTC()
 	deps := PreflightDeps{
-		Now: func() time.Time { return now },
+		Now:     func() time.Time { return now },
+		Running: installupgrade.RunningHubPolicy(),
 		Inventory: coverageInventory{
 			names: map[string]string{"a": "A", "b": "B", "c": "C"},
 			apps: map[string]assistantwire.ClientApp{

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -208,12 +209,7 @@ func (c *client) save() {
 	}
 	c.saveMu.Lock()
 	defer c.saveMu.Unlock()
-	tmp := c.file + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		c.logf("amap: usage not saved: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, c.file); err != nil {
+	if err := pluginkit.WriteFileAtomic(c.file, b, 0o600); err != nil {
 		c.logf("amap: usage not saved: %v", err)
 	}
 }

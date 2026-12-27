@@ -152,14 +152,14 @@ test("in the admin window itself, admin links and navigation stay in it", () => 
 test("main.ts gives only the Assistant window an admin window, sharing its hub session without a preload", async () => {
   const main = await source("main.ts");
   const showMain = main.slice(main.indexOf("async function showMain"), main.indexOf("async function showSetup"));
-  assert.match(showMain, /const admin = new AdminWindow\(\(\) => createAdminWindow\(owner\)\);\s*secureHubWindow\(current, url => \{ admin\.open\(url\); \}\);/);
-  assert.match(showMain, /current\.once\("closed", \(\) => \{[^\n]*admin\.close\(\);/, "the admin window closes with its Assistant window");
+  assert.match(showMain, /const admin = new AdminWindow\(\(\) => createAdminWindow\(owner\)\);\s*secureHubWindow\(current, url => \{ admin\.open\(url\); \}, owner\);/);
+  assert.match(showMain, /current\.once\("closed", \(\) => \{[\s\S]*?admin\.close\(\);/, "the admin window closes with its Assistant window");
   const create = main.slice(main.indexOf("function createAdminWindow"), main.indexOf("// A different hub needs a new window"));
-  assert.ok(create.includes("secureHubWindow(admin);"), "the admin window keeps the hub link rules, without an admin target of its own");
+  assert.ok(create.includes("secureHubWindow(admin, undefined, owner);"), "the admin window keeps the hub link rules, without an admin target of its own");
   assert.ok(create.includes("partition: hubPartition(owner)"), "the admin window uses the hub's session (sign-in, TLS pin)");
   assert.ok(!create.includes("preload"), "the admin page gets no desktop bridge");
   assert.ok(!create.includes("titleBarStyle"), "the admin window keeps the standard title bar");
   const secure = main.slice(main.indexOf("function secureHubWindow"), main.indexOf("/** Hub Admin's window"));
-  assert.ok(secure.includes("openNewWindowLink(hub, url,"));
-  assert.equal(secure.match(/keepNavigation\(hub, url, targets\)/g)?.length, 2, "will-navigate and will-redirect");
+  assert.ok(secure.includes("openNewWindowLink(owner, url,"));
+  assert.equal(secure.match(/keepNavigation\(owner, url, targets\)/g)?.length, 2, "will-navigate and will-redirect");
 });

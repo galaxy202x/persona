@@ -92,14 +92,32 @@ func TestHealthClaimedPreflightReachesCandidate(t *testing.T) {
 				return s
 			}
 
+			// The sender refuses receipts it cannot explain. A candidate given them by another sender refuses too,
+			// with or without the receipts themselves.
+			requireRefused := func(receipts ...candidateReceipt) {
+				t.Helper()
+				l, s := ledger(), policy.NewSnapshot(10, proto.Protocol)
+				if err := s.RecordStartup(manager, l.Generation(manager), l); !errors.Is(err, db.ErrMigrationPrerequisite) {
+					t.Fatalf("sender recorded unknown receipts: %v", err)
+				}
+				for _, sent := range [][]candidateReceipt{nil, receipts} {
+					s := policy.NewSnapshot(10, proto.Protocol)
+					for _, track := range []db.MigrationTrack{hub, manager} {
+						s.RequireDatabaseStartup(track, l.Generation(track), l.CompatibilitySnapshot(track))
+					}
+					s.data.DatabaseLedgers.Manager.Receipts = sent
+					if !blocked(s) {
+						t.Fatalf("candidate accepted generation %d with receipts %+v", l.Generation(manager), sent)
+					}
+				}
+			}
+
 			if blocked(requireFactsOnly()) {
 				t.Fatal("baseline installation rejected")
 			}
 			if len(tc.want) == 2 {
 				exec(`INSERT INTO schema_migrations (version, name, part) VALUES (-2, 'upgrade:manager-cutover', 'upgrade:manager')`)
-				if !blocked(requireFactsOnly()) {
-					t.Fatal("unclaimed generation 2 accepted")
-				}
+				requireRefused(cutover)
 			}
 
 			lease, err := d.TakeoverManagerWriterLease(ctx, "claimed-preflight-test", time.Minute)
@@ -132,9 +150,7 @@ func TestHealthClaimedPreflightReachesCandidate(t *testing.T) {
 				t.Fatal("candidate accepted a forged receipt")
 			}
 			exec(`UPDATE schema_migrations SET name = 'upgrade:forged' WHERE version = -3 AND part = 'upgrade:manager'`)
-			if !blocked(requireFactsOnly()) {
-				t.Fatal("unknown generation-3 receipt accepted")
-			}
+			requireRefused(candidateReceipt{3, "forged"})
 		})
 	}
 }

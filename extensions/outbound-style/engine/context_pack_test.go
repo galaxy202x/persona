@@ -202,6 +202,23 @@ func TestSanitizeSnippetTextStripsInternalIDsHostPathsAndTruncates(t *testing.T)
 	}
 }
 
+func TestSanitizeSnippetTextStripsBiDiControlsAndObfuscatedSecrets(t *testing.T) {
+	raw := "Ref to\u200bdo_9a8b7c and /Us\u200bers/alice/key.pem and C:\u200b\\Users\\bob\\priv.txt with \u202eBiDi\u202c \x00nul \x1b[31m \u009bCSI ok"
+	got := SanitizeSnippetText(raw, MaxSnippetRunes)
+
+	for _, forbidden := range []string{
+		"todo_9a8b7c", "9a8b7c", "/Users/alice", "key.pem", "priv.txt",
+		"\u200b", "\u202e", "\u202c", "\x00", "\x1b", "\u009b",
+	} {
+		if strings.Contains(got, forbidden) {
+			t.Errorf("sanitized snippet retained forbidden token %q in %q", forbidden, got)
+		}
+	}
+	if !strings.Contains(got, "BiDi") || !strings.Contains(got, "ok") {
+		t.Errorf("sanitized snippet dropped safe prose: %q", got)
+	}
+}
+
 func TestDetectColdStart(t *testing.T) {
 	cases := []struct {
 		name     string

@@ -334,6 +334,7 @@ const putNodeSessionSQL = `WITH saved AS (
 				ELSE '{}'::jsonb END
 			-- opening_freeze merges monotonically by (revision, needs_refresh): higher revision wins,
 			-- at equal revision needs_refresh=true wins, and an older node omitting it (NULL) keeps existing.
+			-- tool_list and skill_list survive a same-revision write from a node older than they are (keepOpeningLists).
 			|| jsonb_build_object('opening_freeze', CASE
 				WHEN $85::jsonb IS NULL THEN settings.value->'opening_freeze'
 				WHEN settings.value->'opening_freeze' IS NULL THEN $85::jsonb
@@ -343,8 +344,11 @@ const putNodeSessionSQL = `WITH saved AS (
 					THEN settings.value->'opening_freeze'
 				WHEN COALESCE((settings.value->'opening_freeze'->>'needs_refresh')::boolean, false)
 					AND NOT COALESCE(($85::jsonb->>'needs_refresh')::boolean, false)
-					THEN settings.value->'opening_freeze'
-				ELSE $85::jsonb END),
+					THEN jsonb_strip_nulls(jsonb_build_object('tool_list', $85::jsonb->'tool_list', 'tool_digest', $85::jsonb->'tool_digest', 'skill_list', $85::jsonb->'skill_list'))
+						|| (settings.value->'opening_freeze')
+				ELSE jsonb_strip_nulls(jsonb_build_object('tool_list', settings.value->'opening_freeze'->'tool_list',
+						'tool_digest', settings.value->'opening_freeze'->'tool_digest',
+						'skill_list', settings.value->'opening_freeze'->'skill_list')) || $85::jsonb END),
 			updated_at = now()`
 
 func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSession) error {

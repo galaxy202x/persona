@@ -721,8 +721,7 @@ func TestMatterWatchPostgres(t *testing.T) {
 	cover.DoneAt = &now
 	putTodo(s, cover)
 	failSupervisionIf(t, s.matterReviewActive(root, now), "closed coverage")
-	root.Supervision = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
-	root.Agents = cover.Agents
+	root.Supervision, root.Agents = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}, cover.Agents
 	check(now, "ok", machineSessions{"server": {list: []proto.Session{{MachineID: "server", SessionID: "new", Starting: true}}}})
 	check(now, "ok", machineSessions{"server": {err: context.DeadlineExceeded}})
 	e.f.mu.Lock()
@@ -732,16 +731,16 @@ func TestMatterWatchPostgres(t *testing.T) {
 	cache := machineSessions{}
 	check(now, "ok", cache)
 	failSupervisionIf(t, len(cache) != 0, "short read leaked into shared cache")
-	root.Agents, root.Supervision = nil, &Supervision{Supervisor: "lead", Waits: &OwnerWait{At: old}}
+	root.Agents, root.Supervision = []TodoAgent{{MachineID: "server", SessionID: "chat"}}, &Supervision{Supervisor: "lead", OwnerWork: []ownerSessionWork{{MachineID: "server", SessionID: "chat", Instruction: &ownerInstruction{At: now.Add(time.Hour)}}}}
 	putTodo(s, root)
 	logf, counted := s.logf, ""
 	s.logf = func(format string, args ...any) { counted += fmt.Sprintf(format, args...) + "\n" }
 	s.signalAgain(ctx, superviseSignal{Todo: root.ID, Kind: sigOrphaned, Key: "held back"}, now.Add(time.Hour))
-	check(now.Add(time.Hour), "ok", nil) // a signal held back counts as a signal; only the log tells of the task
+	check(now.Add(time.Hour), "ok", nil) // a signal held back for recent owner input counts; only the log tells of the task
 	s.logf = logf
-	failSupervisionIf(t, !strings.Contains(counted, "nothing sent: 1 would be told of") || !strings.Contains(counted, " waits_for_owner=1 "), "the count: %s", counted)
+	failSupervisionIf(t, !strings.Contains(counted, "nothing sent: 1 would be told of") || !strings.Contains(counted, " other=1"), "the count: %s", counted)
 	failSupervisionIf(t, len(storedSupervisePending(t, s)) != 0, "the dry run told somebody")
-	root.Supervision = &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
+	root.Agents, root.Supervision = nil, &Supervision{Supervisor: "lead", State: reviewRework, UpdatedAt: old}
 	check(now, "violation", nil)
 	pending := func(to string) superviseSignal {
 		t.Helper()
@@ -755,15 +754,11 @@ func TestMatterWatchPostgres(t *testing.T) {
 	}
 	g := pending("lead")
 	entry, ok := s.digestEntry(ctx, g, "")
-	if !ok || entry.ID != root.ID {
-		t.Fatal(entry, g)
-	}
+	failSupervisionIf(t, !ok || entry.ID != root.ID, "entry=%+v g=%+v", entry, g)
 	s.supervise.dedupMu.Lock()
 	for i, want := range []int{1, 0} {
 		out, _, _, err := s.reserveSupervision(ctx, []prompts.SuperviseEntry{entry}, []superviseSignal{g}, now.Add(time.Duration(i)*time.Hour))
-		if err != nil || len(out) != want {
-			t.Error(out, err)
-		}
+		failSupervisionIf(t, err != nil || len(out) != want, "reserve=%+v err=%v", out, err)
 		s.ackSupervisionDedupLocked(ctx, []superviseSignal{g})
 	}
 	s.supervise.dedupMu.Unlock()
@@ -771,32 +766,33 @@ func TestMatterWatchPostgres(t *testing.T) {
 	check(now.Add(29*time.Minute), "violation", nil)
 	check(now.Add(30*time.Minute), "escalated", nil)
 	main := pending("main")
-	if entry, ok := s.digestEntry(ctx, main, ""); !ok || entry.ID != "" || main.Todo != "" || strings.Contains(entry.Title, root.ID) {
-		t.Fatal(entry, main)
-	}
-	if _, ok := s.digestEntry(ctx, g, ""); ok {
-		t.Fatal("old incident still deliverable")
-	}
+	entry, ok = s.digestEntry(ctx, main, "")
+	failSupervisionIf(t, !ok || entry.ID != "" || main.Todo != "" || strings.Contains(entry.Title, root.ID), "entry=%+v main=%+v", entry, main)
+	_, ok = s.digestEntry(ctx, g, "")
+	failSupervisionIf(t, ok, "old incident still deliverable")
 	root.Supervision = &Supervision{Supervisor: "lead", State: reviewPending, PendingSince: &old}
 	check(now.Add(31*time.Minute), "escalated", nil)
 	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{InteractionID: "ask", CardlessToldAt: &now}}
 	check(now.Add(32*time.Minute), "escalated", nil)
 	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{InteractionID: "ask"}}
 	check(now.Add(33*time.Minute), "ok", nil)
-	if _, ok := s.digestEntry(ctx, main, ""); ok {
-		t.Fatal("recovered escalation still deliverable")
-	}
+	_, ok = s.digestEntry(ctx, main, "")
+	failSupervisionIf(t, ok, "recovered escalation still deliverable")
 	root.Supervision = &Supervision{Supervisor: "lead", Waits: &OwnerWait{At: old}}
+	putTodo(s, root)
+	s.signalAgain(ctx, superviseSignal{Todo: root.ID, Kind: sigOrphaned, Key: "wait-held"}, now.Add(34*time.Minute))
 	check(now.Add(34*time.Minute), "violation", nil)
-
-	// A signal held back while the task waits counts as a sign of it when raising it would add it to the outbox, and only then.
+	// A signal held back only for recent owner input counts when raising it would add it to the outbox; wait-suppressed signals do not.
 	at := now.Add(time.Hour)
+	root.Agents, root.Supervision = []TodoAgent{{MachineID: "server", SessionID: "chat"}}, &Supervision{Supervisor: "lead"}
 	heldBack := func(kind, told string, want ...string) {
 		t.Helper()
 		g := superviseSignal{Todo: root.ID, Kind: kind, Key: "the stretch"}
 		s.supervise.sent = map[string]string{g.id(): told} // a restart knows of none
 		for _, state := range want {
 			at = at.Add(31 * time.Minute)
+			root.Supervision.OwnerWork = []ownerSessionWork{{MachineID: "server", SessionID: "chat", Instruction: &ownerInstruction{At: at}}}
+			putTodo(s, root)
 			s.signalAgain(ctx, g, at)
 			check(at, state, nil)
 		}
@@ -809,6 +805,10 @@ func TestMatterWatchPostgres(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.AutoSupervisionMode = supervisionModeOutcomes }) // drops stalled signals
 	heldBack(sigStalled, "", "violation", "escalated")
 	setSettings(t, s, func(v *Settings) { v.AutoSupervisionMode = supervisionModeAll })
+	heldBack(sigOrphaned, "", "ok")
+	root.Supervision.Waits = &OwnerWait{At: old} // wait-suppressed signals do not mask unattended tasks even with recent owner input
+	heldBack(sigOrphaned, "", "violation", "escalated")
+	root.Supervision.Waits = nil
 	heldBack(sigOrphaned, "", "ok")
 	s.reporters.loaded, s.reporters.m = true, map[string]reporter{root.Origin: {StoppedAt: &now}} // the owner's /stop
 	heldBack(sigOrphaned, "", "violation", "escalated")

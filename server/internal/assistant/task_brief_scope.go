@@ -46,7 +46,7 @@ const (
 
 // scopeRisk are the risky words text adds that were not part of the work as known: the words of a step only the owner
 // decides (ownerOnlyWords) that text names to be done (not after a negation) and known does not, and the supervisor's
-// own steps (the rest of riskyWords) that known holds off (names only after a negation).
+// own steps (the rest of cardpolicy.RiskyWords) that known holds off (names only after a negation).
 func scopeRisk(text, known string) []string {
 	text, known = strings.ToLower(text), strings.ToLower(known)
 	var out []string
@@ -81,7 +81,7 @@ func addedDeliverySteps(floor string, before, after assistantwire.CompletionMode
 	return steps
 }
 
-// ownerOnlyWords are the risky words (riskyWords) naming a step only the owner decides: speaking for them to other people (3), spending their money (4), deleting
+// ownerOnlyWords are the risky words (cardpolicy.RiskyWords) naming a step only the owner decides: speaking for them to other people (3), spending their money (4), deleting
 // what is theirs (5). Merging, pushing, releasing and deploying work the owner ordered belong to the supervisor: a
 // deploy with a backup and an automatic rollback is reversible, so it is not the owner's, and a task's scope may add
 // it without asking anyone.

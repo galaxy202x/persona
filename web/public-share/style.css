@@ -5,6 +5,7 @@
   --share-column: 48rem;
   --share-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Hiragino Kaku Gothic ProN", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "Yu Gothic UI", sans-serif;
   --share-code-font: ui-monospace, "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace;
+  --font-literary: "LXGW WenKai", "Kaiti SC", "STKaiti", "Noto Serif CJK SC", "Source Han Serif SC", Georgia, serif;
   --share-bg: var(--surface);
   --share-header-bg: color-mix(in srgb, var(--surface) 97%, transparent);
   --share-jump-bg: color-mix(in srgb, var(--surface) 94%, transparent);
@@ -72,7 +73,11 @@ body {
   line-height: 1.75;
   background: var(--share-bg);
   color: var(--ink);
+  font-synthesis: style;
+  line-break: strict;
 }
+
+code, pre, kbd, samp { line-break: auto; }
 
 #viewer {
   min-height: 100dvh;
@@ -995,6 +1000,26 @@ body {
   border: 0;
   padding: 0;
 }
+
+.share-prose .md-code-block:has(> pre > code:is(.language-poetry, .language-poem)),
+.share-prose pre:has(> code:is(.language-poetry, .language-poem)) {
+  border-left: 3px solid var(--accent);
+}
+.share-prose .md-code-block:has(> pre > code:is(.language-poetry, .language-poem)) > pre { border-left: 0; }
+.share-prose pre:has(> code:is(.language-poetry, .language-poem)) { font-size: 1em; line-height: 2.1; }
+.share-prose pre code:is(.language-poetry, .language-poem) {
+  font-family: var(--font-literary);
+  font-size: 1em;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  line-height: 2.1;
+  line-break: strict;
+  hanging-punctuation: allow-end;
+  font-feature-settings: "halt" 1;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.share-prose pre code:is(.language-poetry, .language-poem) :is(strong, b, .hljs-strong) { font-weight: 400; }
 
 .share-prose .hljs-comment,
 .share-prose .hljs-quote {

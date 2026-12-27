@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	classicherdr "github.com/nwverse/persona/server/internal/herdr"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/launchhook"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -116,26 +118,37 @@ func (n *Node) herdrCodexLauncher(name string, q func(string) string) string {
 }
 
 func herdrCodexRestore(args []string) (codexStartFile, error) {
-	if len(args) >= 2 && args[0] == "--launcher" {
-		name := args[1]
+	argv, token, err := readonlyreport.RestoreCodexArgs(args, func(name string) ([]string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		env := append(codexPaneEnv(&herdrHost{}), codexStartMarker)
-		out, err := scanLaunchers(ctx, env...)
+		out, err := scanLaunchers(ctx, append(codexPaneEnv(&herdrHost{}), codexStartMarker)...)
 		if err != nil {
-			return codexStartFile{}, err
+			return nil, err
 		}
 		_, launchers, _, _ := mergeLaunchers(string(out))
-		words := launchers[name]
-		if len(words) == 0 {
-			if name != "codex" {
-				return codexStartFile{}, fmt.Errorf("%s Codex launcher %q not found", codexStartError, name)
-			}
-			words = []string{"codex"} // a function or PATH entry only the marked shell sees
+		if words := launchers[name]; len(words) > 0 {
+			return words, nil
 		}
-		args = append(words, args[2:]...)
+		if name != "codex" {
+			return nil, fmt.Errorf("%s Codex launcher %q not found", codexStartError, name)
+		}
+		return []string{"codex"}, nil
+	}, readonlyreport.NewRestorePorts(
+		runtime.GOOS, launchhook.Configured(os.Environ()), codexOnRemote, readonlyreport.HerdrPaneFromEnv(),
+		func(session, pane string) (string, string, error) {
+			key, err := readLaunchKey(nodeclient.LaunchKeyPath())
+			if err != nil {
+				return "", "", err
+			}
+			return readonlyreport.RequestHerdrReissue(context.Background(), nodeclient.Dial, key, session, pane)
+		},
+		func() string { exe, _ := os.Executable(); return exe },
+		func(format string, a ...any) { codexStartNotef(os.Stderr, format, a...) },
+	))
+	if err != nil {
+		return codexStartFile{}, err
 	}
-	return codexStartFile{Argv: args, Agent: herdrAgentName("codex")}, nil
+	return codexStartFile{Argv: argv, Agent: herdrAgentName("codex"), ReadonlyReportToken: token}, nil
 }
 
 // agentResumeArgv builds the resume_argv for any Persona-started agent; the per-agent command rules live in
@@ -290,8 +303,15 @@ func (d resumeBuildDeps) OmpKnownFile(id string) string { return d.n.ompKnownFil
 func (d resumeBuildDeps) LocalInvocation(program string, q func(string) string) string {
 	return localInvocation(program, q)
 }
-func (d resumeBuildDeps) CodexLauncher(name string, q func(string) string) string {
-	return d.n.herdrCodexLauncher(name, q)
+func (d resumeBuildDeps) CodexLauncher(spec herdr.Launch, q func(string) string) string {
+	prefix := ""
+	if !spec.Visitor {
+		argv, _ := d.n.codexArgv(spec.Launcher)
+		if d.n.readonlyReportsReasonOn(runtime.GOOS, spec.Launcher, argv, spec.Mode, spec.DispatchReadonly) == "" {
+			prefix = readonlyreport.HerdrRestoreFlag + " "
+		}
+	}
+	return prefix + d.n.herdrCodexLauncher(spec.Launcher, q)
 }
 func (d resumeBuildDeps) CodexTaskFlags(text string, q func(string) string) string {
 	return codexTaskFlags(text, q)
@@ -399,7 +419,7 @@ func (d resumeBuildDeps) StateView(id string) (herdr.BackfillState, bool) {
 	}, true
 }
 
-func (d resumeBuildDeps) PaneSession(pane string) string { return d.n.panes[pane] }
+func (d resumeBuildDeps) PaneSession(pane string) string { return d.n.panes.Session(pane) }
 
 func (d resumeBuildDeps) LayoutTabTokens() map[string]string {
 	out := map[string]string{}

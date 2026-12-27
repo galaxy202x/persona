@@ -41,3 +41,26 @@ func TestLastTextBotNormalizesMarkAndSuppressesAsks(t *testing.T) {
 		t.Fatalf("ordinary row lost ask inference: calls=%d asks=%q read=%v", askCalls, plain.Asks, plain.AsksRead)
 	}
 }
+
+func TestModesCapabilityMatrix(t *testing.T) {
+	const subagentSep = "@"
+	for _, c := range []struct {
+		declared        bool
+		rt, rtAgent, id string
+		agent           string
+		want            bool
+	}{
+		{true, "orca", "", "session-1", "claude", true},
+		{true, "agy", "agy", "session-1", "agy", true},
+		{true, "opencode-4242", "opencode", "session-1", "opencode", true},
+		{true, "paseo", "", "session-1", "codex", false},
+		{true, "paseo", "", "session-1", "claude", true},
+		{true, "paseo", "paseo", "session-1", "paseo", false}, // Paseo's catch-all (opencode, grok, ...): its modes refuses them
+		{true, "orca", "", "session-1" + subagentSep + "a1", "claude", false},
+		{false, "dsh", "dsh", "session-1", "dsh", false},
+	} {
+		if got := Modes(c.declared, c.rt, c.rtAgent, proto.Session{SessionID: c.id, Agent: c.agent}, subagentSep, "paseo"); got != c.want {
+			t.Errorf("%+v: modes %v", c, got)
+		}
+	}
+}

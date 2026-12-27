@@ -2,9 +2,12 @@
 // Loaded lazily off the first screen on Edit / ↑ / Esc Esc so FIRST_SCREEN_BUDGET adds zero bytes.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
+import { useComposition } from "../../lib/ime";
 import { hasFinePointer } from "../../lib/viewport";
 import { Button, Spinner } from "../../ui/atoms";
 import { QuoteStack } from "./Quote";
+
+const EDITOR_MAX_HEIGHT = 260;
 
 export interface InPlaceEditBubbleProps {
   mid: string;
@@ -42,6 +45,9 @@ export function InPlaceEditBubble({
 }: InPlaceEditBubbleProps) {
   const [value, setValue] = useState(initialText);
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const ime = useComposition();
+  // The value the box was last sized for, and its element: growing text is measured without collapsing.
+  const sizedFor = useRef({ value: initialText, el: null as HTMLTextAreaElement | null });
 
   useEffect(() => {
     const el = inputRef.current;
@@ -54,9 +60,38 @@ export function InPlaceEditBubble({
   useLayoutEffect(() => {
     const el = inputRef.current;
     if (!el) return;
+    const was = sizedFor.current;
+    // While an IME composition is open, never collapse the box: the composition text already drives scrollHeight, and
+    // the chat scroll clamps when the box shrinks for the measuring layout (#42536). Composition end remeasures below.
+    if (ime.tracker.current.active) {
+      sizedFor.current = { value, el };
+      const h = el.scrollHeight;
+      if (h > el.clientHeight) el.style.height = `${Math.min(h, EDITOR_MAX_HEIGHT)}px`;
+      return;
+    }
+    // Only text appended at the end can only grow the box, so it is measured without collapsing. Equal-length
+    // replacements can change wrapping (e.g. wide CJK glyphs to narrow Latin ones) and must take the full measure.
+    const appending = was.el === el && value.length > was.value.length && value.startsWith(was.value);
+    if (appending) {
+      sizedFor.current = { value, el };
+      const h = el.scrollHeight;
+      if (h > el.clientHeight) el.style.height = `${Math.min(h, EDITOR_MAX_HEIGHT)}px`;
+      return;
+    }
+    // Any other change needs the collapse to read the true content height. Hold the card's height meanwhile so the
+    // chat scroll offset is not clamped during the one measuring layout, and put the box's own scroll offset back.
+    const card = el.parentElement;
+    const heldHeight = card?.getBoundingClientRect().height ?? 0;
+    const heldMinHeight = card?.style.minHeight ?? "";
+    const boxScrollTop = el.scrollTop;
+    if (card && heldHeight > 0) card.style.minHeight = `${heldHeight}px`;
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 260)}px`;
-  }, [value, submitting]);
+    const nextHeight = Math.min(el.scrollHeight, EDITOR_MAX_HEIGHT);
+    el.style.height = `${nextHeight}px`;
+    if (boxScrollTop) el.scrollTop = boxScrollTop;
+    if (card) card.style.minHeight = heldMinHeight;
+    sizedFor.current = { value, el };
+  }, [value, submitting, ime.composing]);
 
   const trimmed = value.trim();
   const canSubmit = !submitting && trimmed.length > 0 && value !== initialText;
@@ -99,12 +134,14 @@ export function InPlaceEditBubble({
           rows={1}
           aria-label={t("chat-rewind-edit.editor_label")}
           data-in-place-edit-input
+          {...ime.handlers}
+          onBlur={ime.onBlur}
           onChange={(e) => {
             setValue(e.target.value);
             if (error) onClearError?.();
           }}
           onKeyDown={(e) => {
-            if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) {
+            if (ime.busy(e.nativeEvent)) {
               if (e.key === "Escape") e.stopPropagation();
               return;
             }

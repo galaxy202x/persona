@@ -57,15 +57,17 @@ interface AccountMetadata {
   account_key?: string;
 }
 
-const WINDOW_MULTIPLIERS = {
-  s: 1 / 60,
-  m: 1,
-  h: 60,
-  d: 1440,
-  w: 10080,
+const WINDOW_SECONDS = {
+  s: 1n,
+  m: 60n,
+  h: 3600n,
+  d: 86400n,
+  w: 604800n,
 } as const;
 
-type WindowUnit = keyof typeof WINDOW_MULTIPLIERS;
+const MAX_SAFE_MINUTES = BigInt(Number.MAX_SAFE_INTEGER);
+
+type WindowUnit = keyof typeof WINDOW_SECONDS;
 
 const UNSUPPORTED_CMD_RE =
   /unexpected argument|unknown (?:sub)?command|unrecognized (?:sub)?command|no such (?:sub)?command/i;
@@ -81,12 +83,17 @@ function formatWindowLabel(minutes: number): string {
 }
 
 function parseWindowString(raw: unknown): number {
-  const match = /^(\d+(?:\.\d+)?)([smhdw])$/.exec(
+  const match = /^(\d+)(?:\.(\d+))?([smhdw])$/.exec(
     String(raw).trim().toLowerCase().replace(/^daily$/, "1d").replace(/^weekly$/, "7d"),
   );
-  if (!match?.[1] || !match[2]) return 0;
-  const minutes = Number(match[1]) * WINDOW_MULTIPLIERS[match[2] as WindowUnit];
-  return Number.isSafeInteger(minutes) && minutes > 0 ? minutes : 0;
+  if (!match?.[1] || !match[3]) return 0;
+  const frac = (match[2] ?? "").replace(/0+$/, "");
+  if (frac.length > 5) return 0;
+  const denom = 60n * 10n ** BigInt(frac.length);
+  const seconds = BigInt(match[1] + frac) * WINDOW_SECONDS[match[3] as WindowUnit];
+  if (seconds <= 0n || seconds % denom !== 0n) return 0;
+  const minutes = seconds / denom;
+  return minutes <= MAX_SAFE_MINUTES ? Number(minutes) : 0;
 }
 
 function bucketWindowMinutes(bucket: QuotaBucketInput): number {
@@ -100,8 +107,8 @@ function bucketWindowMinutes(bucket: QuotaBucketInput): number {
 }
 
 function parseResetTime(resetTime: unknown, sampleTime: Date): { resets_at?: string } | null {
-  if (resetTime === undefined) return {};
-  const reset = new Date(resetTime as string | number);
+  if (typeof resetTime !== "string" && typeof resetTime !== "number" && !(resetTime instanceof Date)) return {};
+  const reset = resetTime instanceof Date ? resetTime : new Date(resetTime);
   const ms = reset.getTime();
   if (!Number.isFinite(ms) || ms <= 0) return {};
   return reset <= sampleTime ? null : { resets_at: reset.toISOString() };
@@ -264,11 +271,13 @@ export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRu
       for (let i = lines.length - 1; i >= 0 && !envelope; i--) {
         const rawLine = lines[i];
         const start = starts[i];
-        if (!rawLine || start === undefined || !rawLine.startsWith("{") || rawLine.trimEnd().endsWith("}")) continue;
-        const end = jsonObjectEnd(trimmed, start);
+        if (!rawLine || start === undefined) continue;
+        const leading = rawLine.search(/\S/);
+        if (leading < 0 || rawLine[leading] !== "{") continue;
+        const end = jsonObjectEnd(trimmed, start + leading);
         if (end < 0) continue;
         const rest = trimmed.slice(end).replace(/^[ \t\r]+/, "");
-        if (!rest || rest[0] === "\n") envelope = tryParse(trimmed.slice(start, end));
+        if (!rest || rest[0] === "\n") envelope = tryParse(trimmed.slice(start + leading, end));
       }
     }
   }
@@ -286,15 +295,19 @@ export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRu
   ) {
     throw new Error(`agy usage --json failed: ${String(envelope.status ?? code)}`);
   }
+  const pickField = (primary: unknown, fallback: unknown): unknown =>
+    primary !== undefined && primary !== null && (typeof primary !== "string" || primary.trim() !== "")
+      ? primary
+      : fallback ?? primary;
   const normalizeBucket = (entry: unknown): unknown => {
     if (!isRecord(entry)) return entry;
     const b = entry as QuotaBucketInput;
     return {
-      bucketId: b.id ?? b.bucketId,
+      bucketId: pickField(b.id, b.bucketId),
       window: b.window,
       remainingFraction: b.remaining_fraction ?? b.remainingFraction,
-      resetTime: b.reset_time ?? b.resetTime,
-      modelId: b.model_id ?? b.modelId,
+      resetTime: pickField(b.reset_time, b.resetTime),
+      modelId: pickField(b.model_id, b.modelId),
       disabled: b.disabled,
     };
   };
@@ -306,7 +319,7 @@ export function quotaFromUsageCli({ code, stdout = "", stderr = "" }: UsageCliRu
         ? data.groups.map((entry: unknown) => {
             const g = isRecord(entry) ? (entry as QuotaGroupInput) : undefined;
             return {
-              displayName: g?.name ?? g?.displayName,
+              displayName: pickField(g?.name, g?.displayName),
               buckets: normalizeBuckets(g?.buckets),
             };
           })

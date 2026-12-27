@@ -26,7 +26,7 @@ func TestRetryLaunchersPriorityAndTaskTypeGuard(t *testing.T) {
 			{Name: "cx", Agent: "codex", Source: "zshrc"},
 			{Name: "work", Agent: "claude", Source: "zshrc"},
 			{Name: "work2", Agent: "claude", Source: "zshrc"},
-			{Name: "agy", Agent: "agy", Source: proto.HostAgy},
+			{Name: "agy", Agent: "agy", Source: proto.HostAgy, EnforceReadonly: true},
 		}
 		f.hello.Agents.LauncherHealth.Enabled = new(true)
 		// What agy runs when a start names no model, as a retry's alternative does: its quota failures name it (#19402).
@@ -126,7 +126,7 @@ func TestTierPickAutoSwitchAndMetadataAlignment(t *testing.T) {
 		f.launcherList = []proto.Launcher{
 			{Name: "codex", Agent: "codex", Source: "zshrc"},
 			{Name: "claude", Agent: "claude", Source: "zshrc"},
-			{Name: "agy", Agent: "agy", Source: proto.HostAgy},
+			{Name: "agy", Agent: "agy", Source: proto.HostAgy, EnforceReadonly: true},
 		}
 		s := newTestService(t, f)
 		d := newFleetDevs()
@@ -317,7 +317,7 @@ func TestExplicitUserConfigurationsPreserved(t *testing.T) {
 	f.launcherList = []proto.Launcher{
 		{Name: "codex", Agent: "codex", Source: "zshrc"},
 		{Name: "claude", Agent: "claude", Source: "zshrc"},
-		{Name: "agy", Agent: "agy", Source: proto.HostAgy},
+		{Name: "agy", Agent: "agy", Source: proto.HostAgy, EnforceReadonly: true},
 	}
 	s := newTestService(t, f)
 	ctx := context.Background()
@@ -442,7 +442,7 @@ func TestReadonlyLaunchersOnIncludesAgyCompanionAndOrdersPriority(t *testing.T) 
 		{Name: "pi", Agent: "pi", Source: "zshrc"},
 		{Name: "agy-term", Agent: "agy", Source: "zshrc"},
 		{Name: "work", Agent: "claude", Source: "zshrc"},
-		{Name: "agy", Agent: "agy", Source: proto.HostAgy},
+		{Name: "agy", Agent: "agy", Source: proto.HostAgy, EnforceReadonly: true},
 	}
 	s := newStorelessService(t, f)
 	got := s.readonlyLaunchersOn(context.Background(), f.devices[1])

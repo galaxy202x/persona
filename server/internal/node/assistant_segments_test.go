@@ -531,7 +531,8 @@ func TestPreLoadSegmentInputFlushesOnFetchState(t *testing.T) {
 		if method == "state.load" {
 			return map[string]any{
 				"sessions": map[string]sessionState{
-					sid: {Launcher: "agy", Cwd: t.TempDir(), SegmentInputs: []string{"segment-once:from-hub"}},
+					sid:  {Launcher: "agy", Cwd: t.TempDir(), SegmentInputs: []string{"segment-once:from-hub"}},
+					sidA: {Pane: "w1:p1"}, sidB: {Pane: "w1:p2"},
 				},
 			}, nil, true
 		}
@@ -548,8 +549,12 @@ func TestPreLoadSegmentInputFlushesOnFetchState(t *testing.T) {
 
 	// Receipt accepted before state.load returns has no state record yet.
 	n.recordSegmentInput(sid, "segment-input:pre-load")
+	token := bindReadonlyReport(t, n, "w1:p1", sidC) // a hook came first: the hub's older binding of its pane loses
 	if !n.fetchState(t.Context()) {
 		t.Fatal("fetchState returned false")
+	}
+	if boundTo(n, "w1:p1") != sidC || boundTo(n, "w1:p2") != sidB || !n.readonlyRegistry().Has(token) {
+		t.Fatal("the restore took a live pane, missed a free one, or ended a grant")
 	}
 	if !segmentInputAcceptedRPC(t, n, sid, "segment-once:from-hub") || !segmentInputAcceptedRPC(t, n, sid, "segment-input:pre-load") {
 		t.Fatal("fetchState did not keep both hub and pre-load receipts")

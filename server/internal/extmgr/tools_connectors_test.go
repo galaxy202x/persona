@@ -40,6 +40,12 @@ func TestMailToolsThroughItsConnector(t *testing.T) {
 	if !slices.Contains(agent, "mail_send") || !slices.Contains(agent, "mail_read") || slices.Contains(agent, "lark_chats") {
 		t.Fatalf("agent tools %v", agent)
 	}
+	if !slices.Contains(agent, "mail_mailboxes") || !h.connectors.ReadOnly("mail_mailboxes") {
+		t.Fatal("folder listing must be offered as a read")
+	}
+	if r, handled := connectorTool(t, h, "mail_mailboxes", `{"account_id":"missing"}`, false); !handled || !r.IsError {
+		t.Fatal("unknown account must fail without asking for approval")
+	}
 	if _, handled := connectorTool(t, h, "lark_chats", `{}`, false); handled {
 		t.Fatal("an agent called lark_chats")
 	}

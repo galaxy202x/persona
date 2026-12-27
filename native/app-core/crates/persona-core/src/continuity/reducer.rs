@@ -457,14 +457,15 @@ impl Reducer {
             !(old.kind != "fold" && old.is_work() && folds.iter().any(|fold| fold.folds(old))
                 || old.kind == "fold" && batch_work.iter().any(|work| old.folds(work)))
         });
-        let retained_ids: HashSet<String> = self.items.iter().map(|item| item.id.clone()).collect();
-        self.ids.retain(|id| retained_ids.contains(id));
-        self.ids.extend(fresh.iter().map(|item| item.id.clone()));
+        let retained_ids: HashSet<&str> = self.items.iter().map(|item| item.id.as_str()).collect();
+        self.ids.retain(|id| retained_ids.contains(id.as_str()));
+        // newest_copies made fresh unique. Remove every older copy before measuring the page boundary,
+        // so inserting a fresh item never needs another scan for its ID.
         let incoming_ids: HashSet<&str> = fresh.iter().map(|item| item.id.as_str()).collect();
         self.items.retain(|item| !incoming_ids.contains(item.id.as_str()));
         let existing_first = self.first_seq();
         for item in fresh {
-            self.insert_shared(item);
+            self.insert_fresh(item);
         }
         if deduplicated {
             self.items.sort_by_key(|item| item.key());
@@ -483,6 +484,9 @@ impl Reducer {
     }
 
     fn merge_shared(&mut self, items: Vec<Arc<Item>>) {
+        if items.is_empty() {
+            return;
+        }
         let mut by_id: std::collections::HashMap<String, usize> = self
             .items
             .iter()
@@ -505,19 +509,7 @@ impl Reducer {
         }
     }
 
-    fn insert_shared(&mut self, item: Arc<Item>) {
-        // A repeated full item replaces the old copy, including changed receipt metadata. Keep its Arc when nothing
-        // changed so the runtime's incremental diff stays cheap for append-only pushes.
-        if let Some(old) = self
-            .items
-            .iter_mut()
-            .find(|old| old.id == item.id && old.seq == item.seq && old.part() == item.part())
-        {
-            if old.json() != item.json() {
-                *old = item;
-            }
-            return;
-        }
+    fn insert_fresh(&mut self, item: Arc<Item>) {
         self.ids.insert(item.id.clone());
         let key = item.key();
         let index = if self.items.last().is_none_or(|last| last.key() <= key) {
@@ -902,6 +894,42 @@ mod tests {
 
     fn ids(reducer: &Reducer) -> Vec<&str> {
         reducer.items().iter().map(|i| i.id.as_str()).collect()
+    }
+
+    #[test]
+    fn overlapping_pages_replace_all_old_copies_before_deciding_pagination() {
+        for id in ["", "entry", "entry#2"] {
+            let sibling = format!("peer#{}", crate::item::part(id));
+            for seq in 3..=8 {
+                let mut reducer = Reducer::new();
+                let cached = Item::list_from_json(&format!(r#"[{{"id":"{id}","seq":2}}]"#)).unwrap();
+                reducer.restore(cached, None, 2, Some(true), true);
+                // A reload can temporarily retain a newer push with the same ID as a row on the page.
+                let page = Item::list_from_json(&format!(r#"[{{"id":"{id}","seq":1}}]"#)).unwrap();
+                reducer.replace(page, None, Some(1), true);
+                assert_eq!(ids(&reducer), [id, id]);
+
+                let newest = format!(r#"{{"id":"{id}","seq":{seq},"receipt":"new"}}"#);
+                let batch = format!(
+                    r#"[{{"id":"{id}","seq":{seq},"receipt":"old"}},{{"id":"{sibling}","seq":{seq}}},{newest}]"#
+                );
+                for _ in 0..2 {
+                    let gap = reducer.apply(Batch {
+                        items: Item::list_from_json(&batch).unwrap(),
+                        backlog: true,
+                        has_more: Some(false),
+                        ..Batch::default()
+                    });
+                    assert_eq!(gap, Gap::None);
+                    assert_eq!(ids(&reducer), [sibling.as_str(), id]);
+                    assert_eq!(reducer.items()[1].json(), newest);
+                    assert_eq!(reducer.ids, HashSet::from([id.to_owned(), sibling.clone()]));
+                    assert_eq!(reducer.first_seq(), Some(seq));
+                    assert_eq!(reducer.covered(), seq);
+                    assert_eq!(reducer.has_more(), Some(false));
+                }
+            }
+        }
     }
 
     #[test]

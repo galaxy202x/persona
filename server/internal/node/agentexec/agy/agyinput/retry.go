@@ -29,6 +29,7 @@ var (
 )
 
 type retryMarkerJSON struct {
+	Recovery   string          `json:"recovery"`
 	Base       *int            `json:"base"`
 	InputCount *int            `json:"inputCount"`
 	Text       *string         `json:"text"`
@@ -39,12 +40,33 @@ type retryMarkerJSON struct {
 
 // RetryMarker is one persisted automatic retry marker from the companion.
 type RetryMarker struct {
+	recovery   string
 	base       int
 	inputCount int
 	text       string
 	startedAt  float64
 	retriedAt  float64
 	endedAt    float64
+}
+
+// IsNotFound identifies the recovery markers which may own a streamed 404.
+func (m RetryMarker) IsNotFound() bool { return m.recovery != "" }
+
+// FollowsWork permits a continuation or final notice to follow completed tools.
+func (m RetryMarker) FollowsWork() bool { return m.recovery == "continue" || m.recovery == "stop" }
+
+// MatchesRetry checks the second input inside the marker's time window.
+func (m RetryMarker) MatchesRetry(raw, comparable string) bool {
+	switch m.recovery {
+	case "stop":
+		return false
+	case "continue":
+		// The exported USER_REQUEST can wrap the companion's internal instruction.
+		const continuation = "<persona-context>Continue from the last tool result. Do not repeat completed actions.</persona-context>"
+		return comparable == "" && strings.Contains(raw, continuation)
+	default:
+		return comparable == m.text
+	}
 }
 
 // Base returns the transcript step index before the retried input.
@@ -133,7 +155,12 @@ func ReadRetries(root *os.Root) *Retries {
 			}
 			endedAt = value
 		}
-		markers = append(markers, RetryMarker{base: *parsed.Base, inputCount: *parsed.InputCount, text: *parsed.Text,
+		switch parsed.Recovery {
+		case "", "replay", "continue", "stop":
+		default:
+			continue
+		}
+		markers = append(markers, RetryMarker{recovery: parsed.Recovery, base: *parsed.Base, inputCount: *parsed.InputCount, text: *parsed.Text,
 			startedAt: *parsed.StartedAt, retriedAt: *parsed.RetriedAt, endedAt: endedAt})
 	}
 	if len(markers) == 0 {

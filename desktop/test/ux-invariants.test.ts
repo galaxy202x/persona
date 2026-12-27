@@ -158,6 +158,7 @@ interface IpcStubState {
     handlers: Map<string, IpcHandler>;
     on(channel: string, fn: IpcListener): void;
     removeAllListeners(channel: string): void;
+    removeListener(channel: string, fn: IpcListener): void;
     handle(channel: string, fn: IpcHandler): void;
     removeHandler(channel: string): void;
   };
@@ -207,6 +208,7 @@ async function loadDesktopIPC(t: test.TestContext) {
       listeners.set(channel, list);
     },
     removeAllListeners(channel) { listeners.delete(channel); },
+    removeListener(channel, fn) { listeners.set(channel, (listeners.get(channel) ?? []).filter(listener => listener !== fn)); },
     handle(channel, fn) { handlers.set(channel, fn); },
     removeHandler(channel) { handlers.delete(channel); },
   };
@@ -327,6 +329,7 @@ test("U1: desktop IPC authorization fails closed on missing, detached, mismatche
   const win = createFakeWindow(hubUrl);
   const log = freshLog();
   const notifications = new DesktopNotifications(route => { log.routes.push(`notification-open:${route}`); });
+  Object.assign(win.webContents, { ipc: state.ipcMain });
   const cleanup = installDesktopIPC(win as unknown as BrowserWindow, makeIPCDeps(hubUrl, notifications, log));
   t.after(cleanup);
   const frame = win.webContents.mainFrame!;

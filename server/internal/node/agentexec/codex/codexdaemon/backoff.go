@@ -1,6 +1,7 @@
 package codexdaemon
 
 import (
+	"math"
 	"math/rand/v2"
 	"time"
 )
@@ -31,15 +32,22 @@ func Backoff(fails int, base, maxWait time.Duration, jitter Jitter) time.Duratio
 	if base <= 0 {
 		return 0
 	}
-	shift := min(max(fails-1, 0), 4)
-	wait := base << shift
 	capWait := max(maxWait, base)
-	if wait > capWait || wait < base {
-		wait = capWait
+	wait := base
+	for range min(max(fails-1, 0), 4) {
+		if wait > capWait/2 {
+			wait = capWait
+			break
+		}
+		wait *= 2
 	}
 	if jitter != nil {
 		if extra := jitter(wait); extra > 0 {
-			wait += extra
+			if extra > math.MaxInt64-wait {
+				wait = math.MaxInt64
+			} else {
+				wait += extra
+			}
 		}
 	}
 	return wait

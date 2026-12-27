@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { appendFile, mkdir, mkdtemp, realpath, rm, utimes, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { appendFile, mkdir, mkdtemp, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { cursorStore } from '../store.mjs'
+import { cursorPrompt, cursorStore } from '../store.mjs'
 
 const cli = '11111111-1111-4111-8111-111111111111'
 const editor = '22222222-2222-4222-8222-222222222222'
@@ -305,4 +306,112 @@ test('includeIde projects assistant tool_use blocks with proto.Item tool_name, t
   assert.equal(toolItems[1].tool_use_id, undefined)
   assert.equal('name' in toolItems[1], false)
   assert.equal('input' in toolItems[1], false)
+})
+
+test('transcriptTitle and snapshot skip empty user_query wrappers and fall back cleanly', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-empty-wrap-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts')
+  await mkdir(transcripts, { recursive: true })
+
+  // Case 1: first user message has only an empty <user_query> wrapper, second user message has the real prompt.
+  const withLater = join(transcripts, cli + '.jsonl')
+  await writeFile(withLater, [
+    JSON.stringify({
+      role: 'user',
+      message: { content: [{ type: 'text', text: '<timestamp>2026-01-01T00:00:00Z</timestamp>\n<user_query>\n   \n</user_query>' }] },
+    }),
+    JSON.stringify({
+      role: 'user',
+      message: { content: [{ type: 'text', text: '<user_query>\nReal second prompt\n</user_query>' }] },
+    }),
+    line('assistant', 'Answer'),
+  ].join('\n') + '\n')
+
+  // Case 2: only empty <user_query> wrapper in the transcript -> must fall back to "Cursor CLI".
+  const onlyEmpty = join(transcripts, editor + '.jsonl')
+  await writeFile(onlyEmpty, [
+    JSON.stringify({
+      role: 'user',
+      message: { content: [{ type: 'text', text: '<user_query></user_query>' }] },
+    }),
+    line('assistant', 'Silent'),
+  ].join('\n') + '\n')
+
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  const byId = Object.fromEntries(store.rows().map(r => [r.session_id, r]))
+
+  assert.equal(byId['cursor-cli-' + cli]?.title, 'Real second prompt', 'empty <user_query> wrapper must be skipped for title')
+  assert.equal(byId['cursor-cli-' + editor]?.title, 'Cursor CLI', 'transcript with only empty <user_query> must fall back to Cursor CLI')
+
+  const items1 = (await store.items({ session_id: 'cursor-cli-' + cli, limit: 20 })).items
+  assert.deepEqual(items1.map(i => [i.role, i.text]), [['user', 'Real second prompt'], ['assistant', 'Answer']])
+
+  const items2 = (await store.items({ session_id: 'cursor-cli-' + editor, limit: 20 })).items
+  assert.deepEqual(items2.map(i => [i.role, i.text]), [['assistant', 'Silent']])
+})
+
+test('transcriptCwd scans past stale/non-existent path matches to find a later existing directory', {
+  skip: process.platform === 'win32',
+}, async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'persona-cursor-cwd-scan-')))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const realDir = join(root, 'existing-repo')
+  await mkdir(realDir, { recursive: true })
+  const missingDir = join(root, 'deleted-dir')
+  const transcripts = join(root, 'projects', 'unresolved-slug', 'agent-transcripts')
+  await mkdir(transcripts, { recursive: true })
+
+  await writeFile(join(transcripts, cli + '.jsonl'), [
+    line('user', `Workspace Path: ${missingDir}\nfirst line`),
+    JSON.stringify({
+      role: 'assistant',
+      message: {
+        content: [
+          { type: 'tool_use', id: 'c1', name: 'Read', input: { file_path: join(missingDir, 'gone.txt') } },
+          { type: 'tool_use', id: 'c2', name: 'Bash', input: { working_directory: realDir } },
+        ],
+      },
+    }),
+  ].join('\n') + '\n')
+
+  const store = cursorStore(root, { includeIde: true })
+  await store.refresh()
+  assert.equal(store.rows()[0]?.cwd, realDir, 'transcriptCwd must continue scanning after non-existent path matches')
+})
+
+test('snapshot rotates history generation beyond prompt-v3/prompt-v5 and cursorPrompt strips leading whitespace', async t => {
+  assert.deepEqual(
+    cursorPrompt('  \n<timestamp>Thursday, Jan 15, 2026, 10:30 AM (UTC+0)</timestamp>\n<user_query>\nLeading space\n</user_query>  '),
+    { text: 'Leading space', ts: '2026-01-15T10:30:00.000Z' },
+  )
+  assert.deepEqual(cursorPrompt('\t<user_query>Trimmed</user_query>'), { text: 'Trimmed', ts: undefined })
+
+  const root = await mkdtemp(join(tmpdir(), 'persona-cursor-gen-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const chat = join(root, 'chats', 'workspace', cli)
+  const transcripts = join(root, 'projects', 'project', 'agent-transcripts', cli)
+  await Promise.all([mkdir(chat, { recursive: true }), mkdir(transcripts, { recursive: true })])
+  await writeFile(join(chat, 'store.db'), '')
+  await writeFile(join(chat, 'meta.json'), JSON.stringify({ cwd: root, hasConversation: true }))
+  const file = join(transcripts, cli + '.jsonl')
+  const firstLine = line('user', '<user_query></user_query>') + '\n'
+  await writeFile(file, firstLine + line('assistant', 'Reply') + '\n')
+  const st = await stat(file)
+  const sha = (buf) => createHash('sha256').update(buf).digest('hex')
+  const firstHash = sha(Buffer.from(firstLine))
+  const legacyV3 = `cursor-${sha(Buffer.from(`prompt-v3:${cli}:${st.dev}:${st.ino}:${firstHash}`)).slice(0, 24)}`
+  const legacyV5 = `cursor-${sha(Buffer.from(`prompt-v5:${cli}:${st.dev}:${st.ino}:${firstHash}`)).slice(0, 24)}`
+
+  const cliStore = cursorStore(root, { includeIde: false })
+  await cliStore.refresh()
+  const cliPage = await cliStore.items({ session_id: 'cursor-cli-' + cli, limit: 10 })
+  assert.notEqual(cliPage.history, legacyV3, 'CLI history token must rotate past prompt-v3 after omitting blank wrapper items')
+
+  const ideStore = cursorStore(root, { includeIde: true })
+  await ideStore.refresh()
+  const idePage = await ideStore.items({ session_id: 'cursor-cli-' + cli, limit: 10 })
+  assert.notEqual(idePage.history, legacyV5, 'IDE history token must rotate past prompt-v5 after omitting blank wrapper items')
+  assert.notEqual(idePage.history, cliPage.history, 'CLI and IDE projection generations must remain distinct')
 })

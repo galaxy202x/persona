@@ -6,12 +6,8 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { PublicPlacements } from "./ui-placements-client";
 import {
-  buildGroupedAdoptEdit,
-  buildOverallAdoptOperations,
   buildUndoGroupedAdoptionEdit,
   canReplayPlacementEdits,
-  planOverallLayoutAdoption,
-  planRegionGroupedAdopt,
   scopePlacementEdit,
 } from "./ui-placements-edits";
 import { effectiveUIPlacements } from "./ui-placements-effective";
@@ -169,10 +165,6 @@ function checkCase(c: DiffCase): void {
     // placements"; the Go error is recorded for the report.
     expect(c.go_error, `seed=${c.seed} boundary scope ${c.scope} should carry a Go error`).toBeTruthy();
     expect(canonical(webProjection), `boundary projection seed=${c.seed} scope=${c.scope}`).toEqual([]);
-    const snap: PublicPlacements = { layout: c.layout, recommendation: c.recommendation };
-    for (const regionId of new Set(c.recommendation.baseline.map((b) => b.region_id))) {
-      expect(planRegionGroupedAdopt(snap, regionId, scope).changes).toEqual([]);
-    }
     return;
   }
 
@@ -230,53 +222,7 @@ function checkCase(c: DiffCase): void {
   expect(canonical(selected), `effective aggregate selection seed=${c.seed}`).toEqual(canonical(aggregateSheet));
   expect(canonical(selected), `effective aggregate vs Project seed=${c.seed}`).toEqual(canonical(c.projection));
 
-  // Slice 2B grouped adoption planner & protected undo invariants across the Go corpus (#35732).
-  const recRegions = new Set(c.recommendation.baseline.map((bucket) => bucket.region_id));
-  for (const regionId of recRegions) {
-    const plan = planRegionGroupedAdopt(withoutAggregate, regionId, scope);
-    expect(plan.revision, `plan.revision seed=${c.seed}`).toBe(c.layout.revision);
-    expect(plan.recommendationDigest, `plan.digest seed=${c.seed}`).toBe(c.recommendation.digest);
-    expect(plan.safeCount + plan.overrideCount, `plan counts seed=${c.seed}`).toBe(plan.changes.length);
-    for (const change of plan.changes) {
-      expect(change.defaultSelected, `defaultSelected protects override seed=${c.seed}`).toBe(!change.overwritesUserOverride);
-      for (const conf of change.confirmations) {
-        const isEntryLeaf = conf.leaf === "binding" || conf.leaf === "visibility" || conf.leaf === "order"
-          || conf.leaf === "slot" || conf.leaf === "entry_variant";
-        expect(Boolean(conf.target.id), `target.id leaf=${conf.leaf} seed=${c.seed}`).toBe(isEntryLeaf);
-      }
-    }
-    const defaultKeys = new Set(plan.changes.filter((change) => change.defaultSelected).map((change) => change.key));
-    const adoptEdit = buildGroupedAdoptEdit(plan, defaultKeys);
-    if (plan.safeCount === 0) {
-      expect(adoptEdit, `empty default adoption seed=${c.seed}`).toBeUndefined();
-    } else {
-      expect(adoptEdit, `non-empty default adoption seed=${c.seed}`).toBeDefined();
-      const scopedOp = scopePlacementEdit(adoptEdit!, scope);
-      expect(canReplayPlacementEdits(withoutAggregate, withoutAggregate, [scopedOp])).toBe(false);
-    }
-  }
-  // Multi-region overall adoption planner & override-clear invariants across the Go corpus (#38412).
-  const overallPlan = planOverallLayoutAdoption(withoutAggregate, scope);
-  expect(overallPlan.revision, `overall.revision seed=${c.seed}`).toBe(c.layout.revision);
-  expect(overallPlan.recommendationDigest, `overall.digest seed=${c.seed}`).toBe(c.recommendation.digest);
-  expect(overallPlan.safeCount + overallPlan.overrideCount, `overall counts seed=${c.seed}`).toBe(overallPlan.totalChanges);
-  const allOverallKeys = new Set(overallPlan.regions.flatMap((g) => g.changes.map((ch) => ch.key)));
-  const allOverallBatch = buildOverallAdoptOperations(overallPlan, allOverallKeys);
-  if (overallPlan.totalChanges === 0) {
-    expect(allOverallBatch.operations, `empty overall batch seed=${c.seed}`).toEqual([]);
-  } else {
-    expect(allOverallBatch.operations[0]?.op, `overall first op seed=${c.seed}`).toBe("adopt_recommendation");
-    for (const op of allOverallBatch.operations.slice(1)) {
-      expect(op.op, `overall trailing op seed=${c.seed}`).toBe("clear_override");
-      if (op.op === "clear_override") {
-        expect(op.leaf, `clear_override never binding seed=${c.seed}`).not.toBe("binding");
-        const isEntryLeaf = op.leaf === "visibility" || op.leaf === "order" || op.leaf === "slot" || op.leaf === "entry_variant";
-        expect(Boolean(op.target.id), `clear_override target.id leaf=${op.leaf} seed=${c.seed}`).toBe(isEntryLeaf);
-      }
-    }
-    const scopedBatch = allOverallBatch.operations.map((op) => scopePlacementEdit(op, scope));
-    expect(canReplayPlacementEdits(withoutAggregate, withoutAggregate, scopedBatch)).toBe(false);
-  }
+  // Protected undo invariant across the Go corpus (#35732).
   expect(buildUndoGroupedAdoptionEdit(withoutAggregate)).toBeUndefined();
   const withUndo: PublicPlacements = {
     ...withoutAggregate,

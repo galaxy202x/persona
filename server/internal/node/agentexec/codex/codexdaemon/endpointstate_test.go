@@ -2,6 +2,7 @@ package codexdaemon_test
 
 import (
 	"context"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,7 +15,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdaemon"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 // The connection-state suite moved verbatim from the node root
@@ -248,4 +251,97 @@ func TestCodexRetryBackoff(t *testing.T) {
 	if waits, _ := fail(codexdaemon.NewRetryBook(), tcp, "", t0, 6); !slices.Equal(sec(waits), []int{2, 2, 2, 2, 2, 2}) {
 		t.Fatalf("a WebSocket endpoint waited %v (0 s: due at once, shown plus the slack)", sec(waits))
 	}
+}
+
+func TestBackwardClockAndNilGuardsInEndpointStateHookAndBackoff(t *testing.T) {
+	t0 := time.Date(2026, 12, 14, 1, 0, 0, 0, time.UTC)
+
+	// RetryBook: backward wall-clock step makes endpoint immediately due, and nil receiver is safe.
+	spec := proto.CodexServer{ID: "s", Home: "/h", Endpoint: "unix:///h/s.sock"}
+	rb := codexdaemon.NewRetryBook()
+	rb.Begin(spec.ID, spec, t0, "p1")
+	rb.End(spec.ID, spec, false)
+	if !rb.Due(spec.ID, spec, t0.Add(-time.Minute), "p1") {
+		t.Fatal("RetryBook.Due must return true on backward wall-clock step")
+	}
+	var nilRB *codexdaemon.RetryBook
+	if !nilRB.Due(spec.ID, spec, t0, "p1") || nilRB.Has(spec.ID) || nilRB.Fails(spec.ID) != 0 || nilRB.Print(spec.ID) != "" {
+		t.Fatal("nil RetryBook returned unexpected state")
+	}
+	if _, ok := nilRB.At(spec.ID); ok {
+		t.Fatal("nil RetryBook.At must return false")
+	}
+	if _, ok := nilRB.Spec(spec.ID); ok {
+		t.Fatal("nil RetryBook.Spec must return false")
+	}
+	nilRB.Begin(spec.ID, spec, t0, "p1")
+	nilRB.End(spec.ID, spec, false)
+	nilRB.Forget(spec.ID)
+
+	// RejectLog: backward wall-clock step flushes and resets lastLine, and nil receiver is safe.
+	rl := codexdaemon.NewRejectLog()
+	rl.NoteRejected(testEP, 401, t0)
+	lines := rl.NoteRejected(testEP, 401, t0.Add(-time.Minute))
+	if len(lines) != 1 || rl.PendingCount(testEP) != 0 {
+		t.Fatalf("RejectLog backward step lines=%v pending=%d, want 1 line and 0 pending", lines, rl.PendingCount(testEP))
+	}
+	var nilRL *codexdaemon.RejectLog
+	if got := nilRL.NoteRejected(testEP, 401, t0); len(got) != 0 || nilRL.PendingCount(testEP) != 0 {
+		t.Fatalf("nil RejectLog returned %v / %d", got, nilRL.PendingCount(testEP))
+	}
+	if _, ok := nilRL.LastAt(testEP); ok {
+		t.Fatal("nil RejectLog.LastAt must return false")
+	}
+	nilRL.NoteReached(testEP)
+
+	// HookState: backward clock must not keep a stopped or dead-parent hook fresh; nil alive fails closed.
+	stoppedHook := codexdaemon.NewHookState(proto.StatusWorking, codexhooks.EventStop, false, t0, 123)
+	if stoppedHook.Active(t0.Add(-time.Hour), 10*time.Minute, func(int) bool { return false }) {
+		t.Fatal("stopped hook must not stay fresh on backward wall-clock step")
+	}
+	deadHook := codexdaemon.NewHookState(proto.StatusWorking, codexhooks.EventPreTool, false, t0, 123)
+	if deadHook.Active(t0.Add(-time.Hour), 10*time.Minute, func(int) bool { return false }) {
+		t.Fatal("dead-parent hook must not stay fresh on backward wall-clock step")
+	}
+	if !deadHook.Active(t0.Add(time.Hour), 10*time.Minute, nil) {
+		t.Fatal("nil alive callback must fail closed without panicking")
+	}
+
+	// Backoff: large base shift must saturate to capWait instead of wrapping around, and jitter add must saturate.
+	largeBase := time.Duration(0x2800_0000_0000_0000)
+	maxDur := time.Duration(math.MaxInt64)
+	if got := codexdaemon.Backoff(4, largeBase, maxDur, nil); got != maxDur {
+		t.Fatalf("Backoff shift overflow = %d, want MaxInt64 (%d)", got, maxDur)
+	}
+	if got := codexdaemon.Backoff(1, maxDur-10, maxDur, func(time.Duration) time.Duration { return 100 }); got != maxDur {
+		t.Fatalf("Backoff jitter overflow = %d, want MaxInt64 (%d)", got, maxDur)
+	}
+}
+
+func TestRapidCodexDaemonClockAndBackoffInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		fails := rapid.IntRange(-2, 16).Draw(rt, "fails")
+		base := time.Duration(rapid.Int64Range(1, math.MaxInt64).Draw(rt, "base"))
+		maxWait := time.Duration(rapid.Int64Range(0, math.MaxInt64).Draw(rt, "maxWait"))
+		extra := time.Duration(rapid.Int64Range(0, math.MaxInt64/2).Draw(rt, "extra"))
+		got := codexdaemon.Backoff(fails, base, maxWait, func(time.Duration) time.Duration { return extra })
+		if got < base || got < 0 {
+			rt.Fatalf("Backoff(%d, %d, %d, +%d) = %d underflowed/wrapped", fails, base, maxWait, extra, got)
+		}
+
+		backSec := rapid.Int64Range(1, 7200).Draw(rt, "backSec")
+		t0 := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC)
+		back := t0.Add(-time.Duration(backSec) * time.Second)
+		spec := proto.CodexServer{ID: "s", Home: "/h", Endpoint: "unix:///h/s.sock"}
+		rb := codexdaemon.NewRetryBook()
+		rb.Begin(spec.ID, spec, t0, "p")
+		rb.End(spec.ID, spec, false)
+		if !rb.Due(spec.ID, spec, back, "p") {
+			rt.Fatalf("RetryBook.Due false on backward step -%ds", backSec)
+		}
+		h := codexdaemon.NewHookState(proto.StatusWorking, codexhooks.EventStop, false, t0, 1)
+		if h.Active(back, time.Hour, func(int) bool { return false }) {
+			rt.Fatalf("stopped HookState active on backward step -%ds", backSec)
+		}
+	})
 }

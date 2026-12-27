@@ -1,7 +1,6 @@
 // Interconnected hubs (docs/archive/operations/plan-hub-mesh.md 2.6): the hub serving this page lists every computer of its group as
 // its own. Which hub a computer belongs to is only worth saying when the list spans more than one hub: with a single
 // hub_id (or none, an older hub) the page looks exactly as before.
-import { t } from "../i18n";
 import type { Machine, Session } from "./types";
 
 /** How many hubs the machine list spans (machines without a hub_id count as this hub). */
@@ -41,13 +40,4 @@ export function isSwitchedMachine(
   if (!exec || exec === session.machine_id) return false;
   if (defaultMachineId && exec === defaultMachineId) return false;
   return true;
-}
-
-const VIA: Record<string, string> = { local: t("lib-mesh.via_local"), ssh: "SSH", tailcat: "Tailcat", link: t("lib-mesh.via_link"), peer: t("lib-mesh.via_peer") };
-
-/** How the hub reaches a computer: "via link · 1 hop · 24 ms" (only when hubs are worth naming). */
-export function routeText(machine: Machine | undefined, machines: Machine[]): string {
-  if (!machine?.route || hubCount(machines) < 2) return "";
-  const r = machine.route;
-  return [VIA[r.via] ?? r.via, r.hops > 0 ? t("lib-mesh.hops", { count: r.hops }) : "", r.rtt_ms !== undefined ? `${r.rtt_ms} ms` : ""].filter(Boolean).join(" · ");
 }

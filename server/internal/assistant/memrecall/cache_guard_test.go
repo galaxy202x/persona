@@ -57,20 +57,20 @@ func TestBatchCacheGuardKeepsStaleWhileRevalidate(t *testing.T) {
 	releaseRefresh := make(chan struct{})
 	var mu sync.Mutex
 	reads := 0
-	c := NewBatchCache(func(context.Context) ([]string, bool) {
+	c := NewBatchCache(func(context.Context) ([]string, ReadOutcome) {
 		mu.Lock()
 		reads++
 		n := reads
 		mu.Unlock()
 		switch n {
 		case 1:
-			return []string{"v1"}, false
+			return []string{"v1"}, ReadOutcome{}
 		case 2:
 			close(refreshStarted)
 			<-releaseRefresh
-			return []string{"v2"}, false
+			return []string{"v2"}, ReadOutcome{}
 		default:
-			return []string{"v3"}, false
+			return []string{"v3"}, ReadOutcome{}
 		}
 	}, func() uint64 { return 1 }, func(b []string) bool { return len(b) > 0 }, nil)
 
@@ -102,12 +102,12 @@ func TestBatchCacheGuardConcurrent1000(t *testing.T) {
 	errSlow := errors.New("slow")
 	var sourceMu sync.Mutex
 	generation, value := uint64(1), 0
-	c := NewBatchCache(func(context.Context) ([]string, bool) {
+	c := NewBatchCache(func(context.Context) ([]string, ReadOutcome) {
 		sourceMu.Lock()
 		current := value
 		sourceMu.Unlock()
 		runtime.Gosched()
-		return []string{strconv.Itoa(current)}, false
+		return []string{strconv.Itoa(current)}, ReadOutcome{}
 	}, func() uint64 {
 		sourceMu.Lock()
 		defer sourceMu.Unlock()
@@ -176,7 +176,7 @@ func runOutOfOrderCacheReads(t *testing.T) ([]string, uint64, int) {
 	releaseOld := make(chan struct{})
 	var readMu sync.Mutex
 	reads := 0
-	c := NewBatchCache(func(context.Context) ([]string, bool) {
+	c := NewBatchCache(func(context.Context) ([]string, ReadOutcome) {
 		readMu.Lock()
 		reads++
 		n := reads
@@ -184,9 +184,9 @@ func runOutOfOrderCacheReads(t *testing.T) ([]string, uint64, int) {
 		if n == 1 {
 			close(oldStarted)
 			<-releaseOld
-			return []string{"old"}, false
+			return []string{"old"}, ReadOutcome{}
 		}
-		return []string{"new"}, false
+		return []string{"new"}, ReadOutcome{}
 	}, func() uint64 { return 2 }, func(b []string) bool { return len(b) > 0 }, nil)
 
 	oldDone, newDone := make(chan struct{}), make(chan struct{})

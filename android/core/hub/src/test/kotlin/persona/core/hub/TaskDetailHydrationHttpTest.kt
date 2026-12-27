@@ -24,7 +24,13 @@ import persona.core.domain.tasks.TaskState
 
 /** The list names no Agents; a task's detail does, and must be read once and then stay. */
 class TaskDetailHydrationHttpTest {
-    private class Task(var updatedAt: String = "2026-12-26T01:00:00Z", var agent: String? = "s1", var failDetail: Boolean = false)
+    private class Task(
+        var updatedAt: String = "2026-12-26T01:00:00Z",
+        var agent: String? = "s1",
+        var failDetail: Boolean = false,
+        var waiting: Boolean = false,
+        var roundSince: String? = null,
+    )
 
     private val tasks = ConcurrentHashMap<String, Task>()
     private val requests = Collections.synchronizedList(mutableListOf<String>())
@@ -47,6 +53,11 @@ class TaskDetailHydrationHttpTest {
 
     private fun row(id: String, task: Task, detail: Boolean): String {
         val agents = task.agent?.takeIf { detail }?.let { ",\"agents\":[{\"machine_id\":\"m1\",\"session_id\":\"$it\"}]" }.orEmpty()
+        if (task.waiting) {
+            val since = task.roundSince ?: task.updatedAt
+            val ask = if (detail) ",\"ask\":{\"asked_at\":\"$since\",\"question\":\"Decide?\"}" else ""
+            return """{"id":"$id","title":"$id","phase":"needs_you","updated_at":"${task.updatedAt}","ask_pending":true,"needs":{"kind":"decision","since":"$since"}$ask$agents}"""
+        }
         return """{"id":"$id","title":"$id","phase":"working","updated_at":"${task.updatedAt}"$agents}"""
     }
 
@@ -130,6 +141,27 @@ class TaskDetailHydrationHttpTest {
 
         assertEquals(listOf("s2"), changed.sessions())
         assertFalse(api.todoNeedsDetail(changed))
+        assertEquals(2, detailReads())
+    }
+
+    @Test fun laterDecisionRoundRefetchesDetailWithFrozenUpdatedAtAndUnchangedPollDedups() = runBlocking {
+        val task = Task(waiting = true, roundSince = "2026-12-26T07:35:22Z")
+        tasks["t1"] = task
+        val api = api()
+
+        val first = api.row()
+        assertEquals("2026-12-26T07:35:22Z", first.ask?.askedAt)
+        assertEquals(1, detailReads())
+
+        // The supervisor starts a second decision round without bumping updated_at.
+        task.roundSince = "2026-12-26T07:40:00Z"
+        val second = api.row()
+        assertEquals("2026-12-26T07:40:00Z", second.ask?.askedAt)
+        assertEquals(2, detailReads())
+
+        // An unchanged summary keeps the cached detail and does not read it again.
+        val unchanged = api.row()
+        assertEquals("2026-12-26T07:40:00Z", unchanged.ask?.askedAt)
         assertEquals(2, detailReads())
     }
 

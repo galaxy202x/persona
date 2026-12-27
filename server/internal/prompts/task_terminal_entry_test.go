@@ -54,6 +54,20 @@ func TestTerminalEntryTextOnlyForTheTerminal(t *testing.T) {
 	if !(TaskHandoff{Executable: `"/x"`}).Terminal() {
 		t.Error("a verified executable without the MCP is not the terminal entry")
 	}
+	for _, tc := range []struct {
+		h    TaskHandoff
+		want bool
+	}{
+		{TaskHandoff{}, false},
+		{TaskHandoff{Language: "English", Readonly: true}, false},
+		{TaskHandoff{MCP: true}, true},
+		{TaskHandoff{Executable: `"/opt/tools/persona-node"`}, true},
+		{TaskHandoff{MCP: true, Executable: `"/opt/tools/persona-node"`}, true},
+	} {
+		if got := tc.h.VerifiedEntry(); got != tc.want {
+			t.Errorf("%+v.VerifiedEntry() = %v, want %v", tc.h, got, tc.want)
+		}
+	}
 	if got := RenderTaskLeader(TaskLeader{}); strings.Contains(got, "`tool task_plan`") || strings.Contains(got, "from this terminal") {
 		t.Errorf("an MCP leader was pointed at the terminal: %s", got)
 	}

@@ -401,4 +401,55 @@ describe("Studio UI indentation controls & 1:1 PreviewSidebar", () => {
       }
     }
   });
+
+  it("undoes an indent adjustment, however many steps it took, to the value before it", async () => {
+    vi.useFakeTimers();
+    const custom = { heading_units: 1, row_units: 3, anchor: "dot" as const };
+    // Not reread in this test: every edit after the first is made on top of an unread one.
+    const snap = makeStudioIndentSnapshot([{ scope: WEB_REGULAR, region_id: CONV_REGION, indent: custom }]);
+    vi.spyOn(client, "usePublicUIPlacements").mockReturnValue(snap);
+    vi.spyOn(client, "usePublicUIPlacementsReadOnly").mockReturnValue(undefined);
+    vi.spyOn(client, "usePrivateUIPlacements").mockReturnValue(undefined);
+    vi.spyOn(client, "usePrivateUIPlacementsReadOnly").mockReturnValue("unsupported");
+    let revision = 1;
+    const patch = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async () => ({ status: "saved", revision: uIPlacementRevision(`rev-${++revision}`) }));
+    await act(async () => root.render(<InterfaceLayoutPage />));
+
+    const section = host.querySelector<HTMLElement>(`[data-testid="uil-indent-${SIDEBAR_CONVERSATIONS_REGION}"]`)!;
+    const rows = () => section.querySelector("[data-indent-row-value]")?.textContent;
+    const step = (direction: "inc" | "dec") => act(() => section.querySelector<HTMLButtonElement>(`[data-indent-row-step="${direction}"]`)!.click());
+    const settle = () => act(async () => { await vi.advanceTimersByTimeAsync(220); });
+    const undo = () => act(async () => { document.querySelector<HTMLButtonElement>('[data-testid="uil-undo-action"]')!.click(); });
+    const sent = () => patch.mock.calls.at(-1)![0];
+    expect(rows()).toBe("3u · 12px");
+
+    step("inc"); step("inc"); step("inc");
+    await settle();
+    expect(patch).toHaveBeenCalledTimes(1);
+    expect(sent().operations).toMatchObject([{ op: "set_indent", indent: { row_units: 6 } }]);
+    expect(document.querySelector('[data-testid="uil-undo-toast"]')).not.toBeNull();
+    // A conflict is judged against the layout the edit was made on, so that has the old value too.
+    expect(sent().base?.layout.overrides[0].indent).toEqual(custom);
+    await undo();
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(sent().operations).toEqual([{ op: "set_indent", target: { region_id: CONV_REGION }, indent: custom }]);
+    expect(rows()).toBe("3u · 12px");
+
+    // The second of two adjustments goes back to the first, which the layout does not show yet.
+    step("inc");
+    await settle();
+    step("inc");
+    await settle();
+    expect(rows()).toBe("5u · 20px");
+    await undo();
+    expect(sent().operations).toEqual([{ op: "set_indent", target: { region_id: CONV_REGION }, indent: { ...custom, row_units: 4 } }]);
+    expect(rows()).toBe("4u · 16px");
+
+    // A reset that cuts an adjustment short goes back to what was saved, not to the value that never was.
+    step("inc");
+    await act(async () => section.querySelector<HTMLButtonElement>("[data-indent-reset]")!.click());
+    expect(sent().operations).toEqual([{ op: "clear_override", target: { region_id: CONV_REGION }, leaf: "indent" }]);
+    await undo();
+    expect(sent().operations).toEqual([{ op: "set_indent", target: { region_id: CONV_REGION }, indent: { ...custom, row_units: 4 } }]);
+  });
 });

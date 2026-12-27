@@ -4,7 +4,9 @@ import (
 	"errors"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -67,19 +69,69 @@ func RecoveryPrograms(target string) (map[string]string, error) {
 	return programs, nil
 }
 
-// AdoptionUnresolved reports whether a development adoption journal exists.
 // RemoveDevelopmentBuild removes only the checkout built by this exact invocation, after the existing installer has
 // copied its artifacts. The owned helper directory is not a Git checkout supplied by a user.
 func RemoveDevelopmentBuild(dir string, r *update.Published) {
-	if r.Source == "" {
+	if r == nil || r.Source == "" {
 		return
 	}
-	parsed, err := url.Parse(r.Source)
-	if err != nil || parsed.Scheme != "file" {
+	sourcePath, ok := fileURLPath(r.Source)
+	if !ok {
 		return
 	}
-	root := filepath.Dir(parsed.Path)
-	if filepath.Dir(root) == filepath.Join(dir, "development") && (strings.HasPrefix(filepath.Base(root), "build-") || strings.HasPrefix(filepath.Base(root), "prepare_backup-")) {
+	root := filepath.Dir(sourcePath)
+	if filepath.Dir(root) == filepath.Clean(filepath.Join(dir, "development")) && (strings.HasPrefix(filepath.Base(root), "build-") || strings.HasPrefix(filepath.Base(root), "prepare_backup-")) {
 		_ = os.RemoveAll(root)
 	}
+}
+
+func fileURL(dir string) string { return fileURLForOS(runtime.GOOS, dir) }
+
+func fileURLPath(raw string) (string, bool) { return fileURLPathForOS(runtime.GOOS, raw) }
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isWindowsDrivePrefix(s string) bool {
+	return len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' && (len(s) == 2 || s[2] == '/')
+}
+
+// fileURLForOS formats an absolute local directory path as a file:/// URL.
+// On Windows, drive paths such as C:\dir\artifacts become file:///C:/dir/artifacts
+// rather than an opaque file:C:%5C... URL.
+func fileURLForOS(goos, dir string) string {
+	if goos == "windows" {
+		slash := strings.ReplaceAll(dir, "\\", "/")
+		if isWindowsDrivePrefix(slash) {
+			slash = "/" + slash
+			if len(slash) == 3 {
+				slash += "/"
+			}
+		}
+		return (&url.URL{Scheme: "file", Path: slash}).String()
+	}
+	return (&url.URL{Scheme: "file", Path: dir}).String()
+}
+
+// fileURLPathForOS resolves a local file:/// URL to a cleaned OS directory path.
+func fileURLPathForOS(goos, raw string) (string, bool) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme != "file" || u.Host != "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.Path == "" {
+		return "", false
+	}
+	if goos == "windows" {
+		p := u.Path
+		if len(p) >= 3 && p[0] == '/' && isWindowsDrivePrefix(p[1:]) {
+			drive := p[1:3]
+			rest := strings.ReplaceAll(p[3:], "\\", "/")
+			cleaned := path.Clean("/" + rest)
+			return drive + strings.ReplaceAll(cleaned, "/", "\\"), true
+		}
+		return "", false
+	}
+	if !strings.HasPrefix(u.Path, "/") {
+		return "", false
+	}
+	return path.Clean(u.Path), true
 }

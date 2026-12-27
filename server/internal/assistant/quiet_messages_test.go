@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/handoffstats"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -339,10 +340,7 @@ func TestQuietMessagesAuthSpaceIsolationValidationAndTargets(t *testing.T) {
 		v.MachineID = "server"
 	})
 	s.originSet(context.Background(), "server", "conv-aside", OriginAside, "conv-public", "")
-	s.archived.mu.Lock()
-	s.archived.loaded = true
-	s.archived.m = map[string]*convArchived{"conv-archived": {MachineID: "server", By: "user"}}
-	s.archived.mu.Unlock()
+	mustDo(t, s.archive().SaveBeside(context.Background(), archive.NewEntry("server", "conv-archived", time.Now(), titleByUser), nil, func(map[string]any) error { return nil }))
 	s.directions.mu.Lock()
 	s.directions.loaded = true
 	s.directions.m = map[string]*direction{"dir_outside1": {Outside: &directionOutside{}, Name: "External Dir"}}

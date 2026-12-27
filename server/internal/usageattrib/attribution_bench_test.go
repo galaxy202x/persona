@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/usageattribwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func buildRealScaleAttributionFixture() ([]Record, []Binding) {
@@ -17,8 +17,8 @@ func buildRealScaleAttributionFixture() ([]Record, []Binding) {
 	)
 	bindings := make([]Binding, 0, nBindings)
 	for i := 0; i < nBindings; i++ {
-		todo := usageattribwire.TodoID(fmt.Sprintf("todo_%04d", i%1500))
-		sess := usageattribwire.SessionID(fmt.Sprintf("sess_%04d", i))
+		todo := wireids.TodoID(fmt.Sprintf("todo_%04d", i%1500))
+		sess := wireids.SessionID(fmt.Sprintf("sess_%04d", i))
 		start := base.Add(time.Duration(i%10080) * time.Minute)
 		var end time.Time
 		if i >= nOpen {
@@ -63,7 +63,7 @@ func buildRealScaleAttributionFixture() ([]Record, []Binding) {
 			records = append(records, Record{
 				Source:      "usage_session_shard",
 				MachineID:   "m1",
-				SessionID:   usageattribwire.SessionID(fmt.Sprintf("unbound_sess_%04d", i%500)),
+				SessionID:   wireids.SessionID(fmt.Sprintf("unbound_sess_%04d", i%500)),
 				Start:       minute,
 				WholeMinute: true,
 				Tokens:      Tokens{In: 100, CacheRead: 1000, Out: 20, Requests: 1},
@@ -103,9 +103,9 @@ func bruteForceAttributeOne(r Record, bindings []Binding) Result {
 		res.Reason = ReasonMissingEvidence
 		return res
 	}
-	collectTodos := func(bs []Binding) []usageattribwire.TodoID {
-		seen := map[usageattribwire.TodoID]bool{}
-		var out []usageattribwire.TodoID
+	collectTodos := func(bs []Binding) []wireids.TodoID {
+		seen := map[wireids.TodoID]bool{}
+		var out []wireids.TodoID
 		for _, b := range bs {
 			if b.TodoID == "" || seen[b.TodoID] {
 				continue
@@ -234,8 +234,8 @@ func TestAttributeSweepMatchesBruteForce(t *testing.T) {
 		base.Add(11 * time.Minute),
 		base.Add(20 * time.Minute),
 	}
-	machines := []usageattribwire.MachineID{"", "m1", "m2", "m3", "m-other"}
-	sessions := []usageattribwire.SessionID{"", "s1", "s2", "s3", "s4", "s-empty", "sm", "unbound"}
+	machines := []wireids.MachineID{"", "m1", "m2", "m3", "m-other"}
+	sessions := []wireids.SessionID{"", "s1", "s2", "s3", "s4", "s-empty", "sm", "unbound"}
 
 	var records []Record
 	for _, m := range machines {
@@ -278,7 +278,7 @@ func TestAttributeSweepMatchesBruteForce(t *testing.T) {
 			if len(g.Candidates) != 2 || g.Candidates[0] == g.Candidates[1] || !(g.Candidates[0] < g.Candidates[1]) {
 				t.Fatalf("rec[%d]: got multi candidates %v, want 2 sorted distinct", i, g.Candidates)
 			}
-			wantSet := map[usageattribwire.TodoID]bool{}
+			wantSet := map[wireids.TodoID]bool{}
 			for _, c := range want.Candidates {
 				wantSet[c] = true
 			}

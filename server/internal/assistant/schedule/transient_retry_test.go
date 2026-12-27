@@ -1026,6 +1026,18 @@ func TestWatchScheduledRunNonRetryableAndAlreadyNotifiedNeverRetry(t *testing.T)
 		items     []proto.Item
 	}{
 		{
+			name:    "runtime stopped recovery on an otherwise retryable failure",
+			errText: "API Error: 503 Service Unavailable",
+			errKind: proto.TurnErrorTransient,
+			errCode: proto.TurnErrorRuntimeRetryStopped,
+		},
+		{
+			name:    "runtime stopped automatic recovery",
+			errText: "NOT_FOUND (code 404): Requested entity was not found.",
+			errKind: proto.TurnErrorTransient,
+			errCode: proto.TurnErrorRuntimeRetryStopped,
+		},
+		{
 			name:    "400 invalid request",
 			errText: "API Error: 400 invalid_request_error",
 			errKind: proto.TurnErrorUser,

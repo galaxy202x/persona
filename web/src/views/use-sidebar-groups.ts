@@ -1,7 +1,7 @@
 // Both sidebar layouts bind the same group actions at menu-open / pointerdown, before any lazy import.
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { groupsSupported } from "../lib/conversation-groups";
-import { captureGroupWrite, groupHold, groupScope, groupWriteCurrent, scopeCurrent, type GroupHold, type GroupWriteContext, type GroupWriteScope } from "../lib/conversation-groups-scope";
+import { captureGroupWrite, groupHold, groupScope, groupWriteCurrent, sameGroupChat, scopeCurrent, structuralGroupHold, type GroupHold, type GroupWriteContext, type GroupWriteScope, type SidebarGroupHoldOptions } from "../lib/conversation-groups-scope";
 import type { AssistantInfo, ConversationGroup, Session } from "../lib/types";
 import type { MenuAt } from "../ui/menu-model";
 import type { RowMenuFn } from "./SidebarParts";
@@ -21,21 +21,19 @@ export interface GroupMenuState {
   profile: AssistantInfo | null;
   groups: readonly ConversationGroup[];
   chats: readonly Session[];
-  inNoGroup?: (s: Session) => GroupHold | undefined;
+  holdOptions?: SidebarGroupHoldOptions;
 }
 type RowMenu = { s: Session; anchor: HTMLElement; at?: MenuAt; main?: boolean; scope?: GroupWriteScope; action?: GroupWriteContext };
 const groupWrites = () => import("../lib/conversation-groups-save");
 const say = (hold: GroupHold) => void groupWrites().then(m => m.sayGroupHold(hold));
-const sameChat = (a: Session, b: Session, p: AssistantInfo | null) =>
-  a.session_id === b.session_id && (a.machine_id?.trim() || p?.machine_id?.trim() || "") === (b.machine_id?.trim() || p?.machine_id?.trim() || "");
 
-/** `inNoGroup`: why a chat stays outside every sidebar tag group (a scheduled task's or a displayed pinned chat). */
-export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly ConversationGroup[], chats: readonly Session[], onChoose?: () => void, inNoGroup?: (s: Session) => GroupHold | undefined) {
+/** `holdOptions`: layout-scoped inputs for structural holds (`task` / `pinned`), evaluated against the live profile on rebind. */
+export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly ConversationGroup[], chats: readonly Session[], onChoose?: () => void, holdOptions?: SidebarGroupHoldOptions) {
   const [convMenu, setConvMenu] = useState<RowMenu | null>(null);
   const [editor, setEditor] = useState<GroupEditorSource | null>(null);
   // Memoized rows keep their menu callback. Read the committed render synchronously at the event, never at selection or release.
-  const source = useRef<GroupMenuState>({ profile, groups, chats, inNoGroup });
-  useLayoutEffect(() => { source.current = { profile, groups, chats, inNoGroup }; }, [profile, groups, chats, inNoGroup]);
+  const source = useRef<GroupMenuState>({ profile, groups, chats, holdOptions });
+  useLayoutEffect(() => { source.current = { profile, groups, chats, holdOptions }; }, [profile, groups, chats, holdOptions]);
   /** The change a gesture on the group list itself starts now, or the reason it cannot. */
   const capture = () => {
     const action = captureGroupWrite(profile, groups);
@@ -45,7 +43,7 @@ export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly
   const onConvMenu = useCallback<RowMenuFn>((s, anchor, at) => {
     const start = source.current;
     // A row can decorate its live status. Take tags from the actual chat in the rendered list, not the decorated copy.
-    const chat = start.chats.find(c => sameChat(c, s, start.profile));
+    const chat = start.chats.find(c => sameGroupChat(c, s, start.profile));
     const action = chat && captureGroupWrite(start.profile, start.groups);
     setConvMenu(m => !at && m?.anchor === anchor ? null : { s: chat ?? s, anchor, at, action, scope: groupScope() });
   }, []);
@@ -56,12 +54,17 @@ export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly
    *  opened on, for the same login and assistant only; the check before the write is the same either way. */
   const rowGroups = (menu: RowMenu): RowGroups | undefined => {
     if (menu.main || !menu.scope || !groupsSupported(profile)) return;
-    const liveChat = chats.find(c => sameChat(c, menu.s, profile));
+    const liveChat = chats.find(c => sameGroupChat(c, menu.s, profile));
     const target = liveChat ?? menu.s;
     // The structural role (pinned / scheduled task) is independent of the hold shown at the top of the menu: such rows
     // never belong to a tag group, so their Remove from group item stays hidden even while a global hold explains why
     // the other actions are blocked.
-    const structuralHold = inNoGroup?.(target);
+    const structuralHold = structuralGroupHold(target, profile, {
+      taskChats: holdOptions?.taskChats,
+      showPinnedSection: holdOptions?.showPinnedSection,
+      checkTaskHold: !holdOptions?.derived,
+      displayedPins: holdOptions?.displayedPins,
+    });
     // The press-bound scope is checked first, matching dropChat: after a re-pair or assistant switch the old scope can
     // already be stale while the new live profile has not arrived yet, and the stale-scope explanation wins over the
     // not-loaded one. Both profile and scope holds outrank the row-specific pinned/task guidance (#41146 P2, #39427).

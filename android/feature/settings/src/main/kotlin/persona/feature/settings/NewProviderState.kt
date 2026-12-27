@@ -38,6 +38,10 @@ internal data class NewProviderDraft(
     /** messages | responses, for an API. */
     val api: String = "messages",
     val baseUrl: String = "",
+    /** Base URL computers other than the Persona server's own receive; "" clears a stored value on update. */
+    val remoteBaseUrl: String = "",
+    /** Per-computer Base URL overrides; kept as ordered rows so unknown/offline machine IDs stay preserved. */
+    val machineBaseUrls: List<MachineBaseUrlRow> = emptyList(),
     /** api_key (x-api-key, the hub's default) | bearer, for a gateway typed in. */
     val auth: String = "api_key",
     val model: String = "",
@@ -156,6 +160,10 @@ internal data class NewProviderState(
     /** The scope's fields for the save (none on a hub without scopes). */
     val scopeBody: ScopeFields get() = scope?.let { scopeFields(it, existing, machines, defaultUse) } ?: ScopeFields()
 
+    /** Already-saved machine IDs with per-computer Base URL overrides (emptying their URL clears the override on save). */
+    val savedMachineUrlIds: Set<String>
+        get() = existing?.machineBaseUrls?.filterValues { it.isNotBlank() }?.keys.orEmpty()
+
     /** What keeps the edit from being saved; null when it can go. */
     val editProblem: ResText? get() {
         val l = existing ?: return null
@@ -163,6 +171,8 @@ internal data class NewProviderState(
         if ((d.kind == "api" || d.agent == "claude") && gatewayHost(d.baseUrl).isEmpty()) return ResText.of(R.string.settings_pedit_url_needed)
         if (d.model.isBlank()) return ResText.of(R.string.settings_pedit_model_needed)
         if ((d.kind == "api" || d.agent == "claude") && d.apiKey.isBlank() && !l.hasKey && l.keyReference == null) return ResText.of(R.string.settings_pedit_key_needed)
+        remoteBaseUrlProblem(d.remoteBaseUrl)?.let { return it }
+        machineBaseUrlsProblem(d.machineBaseUrls, savedMachineUrlIds)?.let { return it }
         return d.advancedProblem() ?: scope?.problem
     }
     val canSaveEdit: Boolean get() = editing && !busy && dirty && editProblem == null
@@ -216,7 +226,8 @@ internal data class NewProviderState(
                 machineKeys = fields.machineKeys, machineKeyReferences = fields.machineKeyReferences)
         }
         val api = d.kind == "api"
-        if (d.baseUrl.isBlank() || d.model.isBlank() || d.advancedProblem() != null || scope?.problem != null) return null
+        if (d.baseUrl.isBlank() || d.model.isBlank() || remoteBaseUrlProblem(d.remoteBaseUrl) != null ||
+            machineBaseUrlsProblem(d.machineBaseUrls) != null || d.advancedProblem() != null || scope?.problem != null) return null
         return NewProvider(
             name, key.takeUnless { d.apiKeyByReference }, apiKeyReference = key.takeIf { d.apiKeyByReference },
             kind = d.kind, api = if (api) d.api else "messages", baseUrl = d.baseUrl.trim(), model = d.model.trim(),

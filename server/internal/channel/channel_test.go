@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"pgregory.net/rapid"
 )
 
 func TestValidID(t *testing.T) {
@@ -968,9 +969,26 @@ func TestAnswerApprovalWordVariants(t *testing.T) {
 		}
 	}
 	// Neither word alone, nor a question, is taken: the user is asked again.
-	for _, text := range []string{"准", "吧", "不好", "批准吗", "批准吧？", "不批准吧？", "批准了再说", "也许批准"} {
+	for _, text := range []string{"准", "吧", "不好", "批准吗", "批准吧？", "不批准吧？", "批准了再说", "也许批准",
+		"allow?", "yes?", "ok?", "approve?", "deny?", "no?", "批准？", "允许？", "可以？", "好？", "拒绝？", "承認？", "allow?."} {
 		if _, done, again := ReadAnswer("", &Ask{Kind: proto.IxPermission}, text); done || again == "" {
 			t.Errorf("permission %q was taken: done=%v", text, done)
+		}
+		if ReadsAsAnswer(&Ask{Kind: proto.IxPermission}, text) {
+			t.Errorf("ReadsAsAnswer(permission, %q) = true, want false", text)
+		}
+		if IsApprovalWord(text) {
+			t.Errorf("IsApprovalWord(%q) = true, want false", text)
+		}
+	}
+	// Questioning replies on a plan card must pass through as feedback instead of approving or rejecting.
+	for _, text := range []string{"run?", "auto?", "approve?", "yes?", "deny?", "批准？", "批准并运行？", "自動実行？", "approve?。"} {
+		r, done, _ := ReadAnswer("", &Ask{Kind: proto.IxPlan}, text)
+		if !done || r.Approve == nil || *r.Approve || r.Mode != "" || r.Feedback != text {
+			t.Errorf("plan question %q: got done=%v %+v, want unapproved feedback", text, done, r)
+		}
+		if ReadsAsAnswer(&Ask{Kind: proto.IxPlan}, text) {
+			t.Errorf("ReadsAsAnswer(plan, %q) = true, want false", text)
 		}
 	}
 	// A plan: the run words bypass; "approve" in Chinese alone still answers option 2; the negation sends it back with no note.
@@ -1059,4 +1077,35 @@ func TestTrimAnswer(t *testing.T) {
 			t.Errorf("TrimAnswer(%q) = %q, want %q", in, got, want)
 		}
 	}
+}
+
+func TestQuestionMarkedApprovalWordsNeverApproveRapid(t *testing.T) {
+	allWords := make([]string, 0, len(yes)+len(no)+len(planRun)+len(planApprove))
+	allWords = append(allWords, yes...)
+	allWords = append(allWords, no...)
+	allWords = append(allWords, planRun...)
+	allWords = append(allWords, planApprove...)
+	qMarks := []string{"?", "？"}
+	tails := []string{"", ".", "。", "!", "！", ",", "，", "、", "~", "～", " "}
+	rapid.Check(t, func(rt *rapid.T) {
+		word := rapid.SampledFrom(allWords).Draw(rt, "word")
+		q := rapid.SampledFrom(qMarks).Draw(rt, "q")
+		tail := rapid.SampledFrom(tails).Draw(rt, "tail")
+		text := word + q + tail
+		if IsApprovalWord(text) {
+			rt.Fatalf("IsApprovalWord(%q) = true, want false", text)
+		}
+		if ReadsAsAnswer(&Ask{Kind: proto.IxPermission}, text) {
+			rt.Fatalf("ReadsAsAnswer(permission, %q) = true, want false", text)
+		}
+		if ReadsAsAnswer(&Ask{Kind: proto.IxPlan}, text) {
+			rt.Fatalf("ReadsAsAnswer(plan, %q) = true, want false", text)
+		}
+		if _, done, again := ReadAnswer("", &Ask{Kind: proto.IxPermission}, text); done || again == "" {
+			rt.Fatalf("ReadAnswer(permission, %q) resolved unexpectedly: done=%v", text, done)
+		}
+		if r, done, _ := ReadAnswer("", &Ask{Kind: proto.IxPlan}, text); !done || r.Approve == nil || *r.Approve || r.Feedback != text {
+			rt.Fatalf("ReadAnswer(plan, %q) = done=%v %+v, want feedback", text, done, r)
+		}
+	})
 }

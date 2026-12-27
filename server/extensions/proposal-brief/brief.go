@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -137,7 +138,7 @@ func (h *briefHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams
 	if !knownPurposes[purpose] {
 		return wire.OutboundPrepareResult{}, &ext.Error{
 			Code:    "invalid_params",
-			Message: "proposal-brief: unknown purpose " + p.Purpose,
+			Message: "proposal-brief: unknown purpose " + sanitizeText(p.Purpose, 64),
 		}
 	}
 
@@ -163,7 +164,7 @@ func (h *briefHandler) Prepare(ctx context.Context, p wire.OutboundPrepareParams
 	}
 
 	outcome := h.engine.compose(ctx, p, body, report)
-	if model := boundedRunes(outcome.model, wirePrepareModelMaxRunes); model != "" {
+	if model := sanitizeModelName(outcome.model, wirePrepareModelMaxRunes); model != "" {
 		out.Model = model
 	}
 	if len(outcome.guardCodes) > 0 {
@@ -305,4 +306,16 @@ func boundedRunes(s string, max int) string {
 		return s
 	}
 	return string(r[:max])
+}
+
+// sanitizeModelName strips invisible/control runes, trims surrounding
+// whitespace, and bounds the model identifier to max runes without ellipsis.
+func sanitizeModelName(raw string, max int) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, raw)
+	return boundedRunes(strings.TrimSpace(cleaned), max)
 }

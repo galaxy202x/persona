@@ -687,3 +687,163 @@ func TestNodeAPIAuthorizeIsNeverQuiet(t *testing.T) {
 		t.Fatalf("authorize params carried quiet: %v", params)
 	}
 }
+
+func TestReauthorizeAfterHardWindowBefore12HoursMaintainsValidLease(t *testing.T) {
+	cli := newFakeCLI()
+	now := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+	n := &nodeApp{run: cli.run, now: func() time.Time { return now }, whoami: whoamiUnsupported}
+
+	if _, err := n.handle(context.Background(), "authorize", nil); err != nil {
+		t.Fatalf("initial authorize: %v", err)
+	}
+	// Advance past authHardWindow (11h55m) but strictly before 12h.
+	now = now.Add(authHardWindow + time.Minute)
+	if n.authValid(now) {
+		t.Fatal("lease should be expired past authHardWindow")
+	}
+
+	got, err := n.handle(context.Background(), "authorize", nil)
+	if err != nil {
+		t.Fatalf("re-authorize: %v", err)
+	}
+	res := got.(authorizeResult)
+	if res.State != authStateAuthorized {
+		t.Fatalf("re-authorize state = %q, want %q", res.State, authStateAuthorized)
+	}
+	if !n.authValid(now) {
+		t.Fatal("authValid remained false immediately after successful op.authorize past authHardWindow")
+	}
+	if _, err := n.handle(context.Background(), "vaults", json.RawMessage(`{"quiet":true}`)); err != nil {
+		t.Fatalf("quiet vaults immediately after re-authorize failed: %v", err)
+	}
+	desc := wire.SecretStoreParams{Phase: "describe", Machine: "box", Session: "s1", Target: storeTarget()}
+	if _, err := storeCall(t, n, desc); err != nil {
+		t.Fatalf("store describe immediately after re-authorize failed: %v", err)
+	}
+}
+
+func TestWhoamiSupportedAuthorizeDetectsLockAndNoTimeLeftPreservesState(t *testing.T) {
+	cli := &lapsingCLI{fakeCLI: newFakeCLI(), authorized: true}
+	now := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	n := &nodeApp{run: cli.run, now: func() time.Time { return now }}
+
+	// Authorize and establish whoamiSupported.
+	got, err := n.handle(context.Background(), "authorize", nil)
+	if err != nil {
+		t.Fatalf("initial authorize: %v", err)
+	}
+	if got.(authorizeResult).State != authStateAuthorized || n.whoami != whoamiSupported {
+		t.Fatalf("expected authorized whoamiSupported, got state=%q whoami=%v", got.(authorizeResult).State, n.whoami)
+	}
+
+	// no_time_left on an already authorized node must not corrupt connState to awaiting_approval.
+	t.Run("no_time_left_preserves_authorized_state", func(t *testing.T) {
+		got, err := n.handle(context.Background(), "authorize", json.RawMessage(`{"within_ms":100}`))
+		if err != nil {
+			t.Fatalf("no_time_left authorize: %v", err)
+		}
+		if got.(authorizeResult).Reason != "no_time_left" {
+			t.Fatalf("unexpected reason: %+v", got)
+		}
+		if st := n.connectionState(); st != authStateAuthorized {
+			t.Fatalf("no_time_left corrupted connState to %q, want %q", st, authStateAuthorized)
+		}
+	})
+
+	// Lock the 1Password app while still inside the 9-minute idle window.
+	t.Run("authorize_while_locked_does_not_claim_authorized", func(t *testing.T) {
+		cli.set(false)
+		now = now.Add(time.Minute)
+
+		got, err := n.handle(context.Background(), "authorize", nil)
+		if err != nil {
+			t.Fatalf("authorize while locked: %v", err)
+		}
+		res := got.(authorizeResult)
+		if res.State == authStateAuthorized || !res.Prompt {
+			t.Fatalf("authorize falsely reported %+v while app was locked", res)
+		}
+		if n.connectionState() == authStateAuthorized {
+			t.Fatalf("connState falsely remained %q while app was locked", n.connectionState())
+		}
+	})
+
+	// Re-authorize, lock, hit quiet checkAuthorized first, then call authorize while locked.
+	t.Run("authorize_after_quiet_lock_does_not_claim_authorized", func(t *testing.T) {
+		cli.set(true)
+		if _, err := n.handle(context.Background(), "authorize", nil); err != nil {
+			t.Fatalf("second authorize: %v", err)
+		}
+		cli.set(false)
+		if _, err := n.handle(context.Background(), "vaults", json.RawMessage(`{"quiet":true}`)); opCode(err) != codeLocked {
+			t.Fatalf("quiet vaults while locked: %v", err)
+		}
+		got, err := n.handle(context.Background(), "authorize", nil)
+		if err != nil {
+			t.Fatalf("authorize after quiet lock: %v", err)
+		}
+		if got.(authorizeResult).State == authStateAuthorized {
+			t.Fatalf("authorize after quiet lock falsely reported authorized: %+v", got)
+		}
+	})
+}
+
+func TestCanceledRequestDoesNotPoisonNodeAuthorizationLease(t *testing.T) {
+	dir := t.TempDir()
+	script := `#!/bin/sh
+case "$1" in
+  vault) echo '[{"id":"` + fixVault + `","name":"Dev","items":1}]' ;;
+  item) exec /bin/sleep 10 ;;
+  *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(dir, "op"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+
+	now := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	n := &nodeApp{run: runOp, now: func() time.Time { return now }, whoami: whoamiUnsupported}
+	if _, err := n.handle(context.Background(), "vaults", nil); err != nil {
+		t.Fatalf("seed lease: %v", err)
+	}
+	if !n.authValid(now) {
+		t.Fatal("lease should be valid")
+	}
+
+	// Cancel a request before execution via caller context cancellation (not deadline exceeded).
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := n.handle(ctx, "items", json.RawMessage(`{"vault":"`+fixVault+`"}`))
+	if err == nil {
+		t.Fatal("expected error for canceled context")
+	}
+	if opCode(err) == codeLocked {
+		t.Fatalf("canceled context was misclassified as codeLocked: %v", err)
+	}
+	if n.keepaliveBlocked || !n.authValid(now) || n.connectionState() != authStateAuthorized {
+		t.Fatalf("canceled request poisoned lease: blocked=%t valid=%t state=%q", n.keepaliveBlocked, n.authValid(now), n.connectionState())
+	}
+
+	// Also test cancellation inside runOpInput itself while the subprocess is running.
+	started := make(chan struct{})
+	origRun := n.run
+	n.run = func(c context.Context, args ...string) ([]byte, error) {
+		close(started)
+		return origRun(c, args...)
+	}
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, rerr := n.handle(ctx2, "items", json.RawMessage(`{"vault":"`+fixVault+`"}`))
+		done <- rerr
+	}()
+	<-started
+	cancel2()
+	if rerr := <-done; rerr == nil || opCode(rerr) == codeLocked {
+		t.Fatalf("in-flight cancel returned %v (code %q), must not be codeLocked", rerr, opCode(rerr))
+	}
+	if n.keepaliveBlocked || !n.authValid(now) || n.connectionState() != authStateAuthorized {
+		t.Fatalf("in-flight cancel poisoned lease: blocked=%t valid=%t state=%q", n.keepaliveBlocked, n.authValid(now), n.connectionState())
+	}
+}

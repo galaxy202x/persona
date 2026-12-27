@@ -4,6 +4,29 @@ import { Readable } from 'node:stream'
 
 const ROUTE_RE = /^\/p\/([^/]+)\/v1\/responses$/
 
+const HOP_BY_HOP = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-connection',
+  'transfer-encoding',
+  'te',
+  'trailer',
+  'upgrade',
+])
+
+function connectionTokens(headerValue) {
+  const tokens = new Set()
+  const values = Array.isArray(headerValue) ? headerValue : [headerValue]
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    for (const token of value.split(',')) {
+      const name = token.trim().toLowerCase()
+      if (name) tokens.add(name)
+    }
+  }
+  return tokens
+}
+
 function jsonError(res, status, message) {
   if (res.headersSent) {
     try { res.destroy() } catch {}
@@ -147,13 +170,33 @@ export function createLlmProxy({
   }
 
   function buildUpstreamUrl(baseUrl, search) {
-    const base = String(baseUrl).replace(/\/+$/, '')
-    const path = base.endsWith('/responses') ? base : `${base}/responses`
-    return search ? `${path}${search}` : path
+    let target
+    try {
+      target = new URL(baseUrl)
+    } catch {
+      return null
+    }
+    if (target.protocol !== 'http:' && target.protocol !== 'https:') return null
+    const trimmedPath = target.pathname.replace(/\/+$/, '')
+    target.pathname = trimmedPath.endsWith('/responses') ? trimmedPath : `${trimmedPath}/responses`
+    if (search) {
+      const extra = new URLSearchParams(search)
+      for (const [key, value] of extra) {
+        target.searchParams.append(key, value)
+      }
+    }
+    target.hash = ''
+    return target.toString()
   }
 
   async function handle(req, res) {
-    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    let url
+    try {
+      url = new URL(req.url || '/', 'http://127.0.0.1')
+    } catch {
+      jsonError(res, 400, 'invalid request url')
+      return
+    }
     const route = ROUTE_RE.exec(url.pathname)
     if (!route) {
       jsonError(res, 404, 'not found')
@@ -171,7 +214,13 @@ export function createLlmProxy({
       return
     }
 
-    const providerId = decodeURIComponent(route[1])
+    let providerId
+    try {
+      providerId = decodeURIComponent(route[1])
+    } catch {
+      jsonError(res, 400, 'invalid provider id')
+      return
+    }
     let upstream
     try {
       upstream = typeof resolveUpstream === 'function'
@@ -191,6 +240,11 @@ export function createLlmProxy({
       : {}
     if (typeof baseUrl !== 'string' || !baseUrl) {
       jsonError(res, 502, 'upstream provider has no base url')
+      return
+    }
+    const upstreamUrl = buildUpstreamUrl(baseUrl, url.search)
+    if (!upstreamUrl) {
+      jsonError(res, 502, 'upstream provider has invalid base url')
       return
     }
 
@@ -226,15 +280,7 @@ export function createLlmProxy({
       if (!res.writableFinished) abortUpstream()
     })
 
-    const HOP_BY_HOP = new Set([
-      'connection',
-      'keep-alive',
-      'proxy-connection',
-      'transfer-encoding',
-      'te',
-      'trailer',
-      'upgrade',
-    ])
+    const reqHopByHop = connectionTokens(req.headers.connection)
     // Use a single case-insensitive Headers map so a child header (e.g.
     // "x-auth") and a provider header ("X-Auth") collapse to one value instead
     // of being concatenated by fetch into "child, parent".
@@ -242,7 +288,7 @@ export function createLlmProxy({
     for (const [name, value] of Object.entries(req.headers)) {
       const lower = name.toLowerCase()
       if (lower === 'host' || lower === 'authorization' || lower === 'content-length'
-        || lower === 'accept-encoding' || HOP_BY_HOP.has(lower)) {
+        || lower === 'accept-encoding' || HOP_BY_HOP.has(lower) || reqHopByHop.has(lower)) {
         continue
       }
       if (value === undefined) continue
@@ -272,7 +318,7 @@ export function createLlmProxy({
 
     let upstreamRes
     try {
-      upstreamRes = await fetch(buildUpstreamUrl(baseUrl, url.search), {
+      upstreamRes = await fetch(upstreamUrl, {
         method: 'POST',
         headers: forwardHeaders,
         body: requestBody,
@@ -294,10 +340,11 @@ export function createLlmProxy({
       return
     }
 
+    const resHopByHop = connectionTokens(upstreamRes.headers.get('connection'))
     const responseHeaders = {}
     upstreamRes.headers.forEach((value, name) => {
       const lower = name.toLowerCase()
-      if (lower === 'transfer-encoding' || lower === 'connection'
+      if (HOP_BY_HOP.has(lower) || resHopByHop.has(lower)
         || lower === 'content-encoding' || lower === 'content-length') {
         return
       }

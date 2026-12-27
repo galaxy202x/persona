@@ -3,7 +3,8 @@
 //
 //   - connectors (id github): the inbox (review requests, @s, assignments, comments and reviews on the user's PRs
 //     and issues, failing CI), the knowledge base's archive of the PRs and issues the user is part of (chats
-//     github-<owner>-<repo>-<n>), the assistant's tools github_search / github_read / github_diff / github_checks and
+//     github-<owner>-<repo>-<n>), the assistant's tools github_search / github_read / github_diff / github_checks /
+//     github_review_changes and
 //     the writes github_comment / github_review (through the hub's gate: confirmed on the phone), the thread page.
 //     The sign-in is a computer's gh login (the hub asks that computer: connector.credentials.gh_token) or the device
 //     flow, kept in the hub's sealed connector secret: the same id, so a hub that had its own connector hands its

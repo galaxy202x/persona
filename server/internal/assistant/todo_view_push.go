@@ -158,26 +158,16 @@ func (s *Service) todoViewPushed() {
 // replace them all. A write can precede its settled push, so check both versions before publishing.
 func (s *Service) todoViewsSeen(gen, writes uint64, p todoProjection, ids map[string]bool) bool {
 	// Compute expensive task fingerprints before taking the publication locks.
-	listed := make(map[string]todoListedClass, len(p.facts))
-	next := make(map[string]time.Time, len(p.facts))
-	for i, f := range p.facts {
-		var row todoListedClass
-		var pipeline *assistantwire.RolePipelineSummary
-		if i < len(p.tasks) {
-			task := &p.tasks[i]
-			pipeline = task.summary.RolePipeline
-			if task.listed || task.own {
-				row.task = taskview.Fingerprint(task.summary)
-				task.fingerprint = row.task
-				row.taskNextChangeAt = task.nextChangeAt
-			}
+	listed, next := taskview.ClassifyViews(p.facts, p.views, ids == nil, func(i int) (assistantwire.TaskSummary, bool, time.Time, *[32]byte) {
+		if i >= len(p.tasks) {
+			return assistantwire.TaskSummary{}, false, time.Time{}, nil
 		}
-		row.view = projection.ClassOf(p.views[i]).ForPush(f.DecisionLaterUntil, pipeline)
-		listed[f.ID] = row
-		if at := p.views[i].NextChangeAt; !at.IsZero() {
-			next[f.ID] = at
-		}
-	}
+		t := &p.tasks[i]
+		// A source check can lapse without changing the to-do's phase or section.
+		return t.summary, t.listed || t.own, t.nextChangeAt, &t.fingerprint
+	}, p.historical, func(c projection.Class, fp [32]byte, at time.Time) todoListedClass {
+		return todoListedClass{view: c, task: fp, taskNextChangeAt: at}
+	})
 
 	b := &s.tview
 	b.mu.Lock()
@@ -200,6 +190,9 @@ func (s *Service) todoViewsSeen(gen, writes uint64, p todoProjection, ids map[st
 		b.told[id] = row.view
 	}
 	if ids == nil || b.listed == nil {
+		if ids == nil && s.todos.window.Enabled() {
+			maps.DeleteFunc(b.told, func(id string, _ projection.Class) bool { _, ok := listed[id]; return !ok })
+		}
 		b.listed, b.next = listed, next
 	} else {
 		for id := range ids {

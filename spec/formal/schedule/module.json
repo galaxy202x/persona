@@ -1,0 +1,729 @@
+{
+  "name": "ScheduleRuntimeU1",
+  "spec": "ScheduleRuntimeU1.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "TypeOK",
+    "FireSafe",
+    "ProgressSafe",
+    "OneShotSafe",
+    "FenceSafe",
+    "BackoffSafe",
+    "RetryDoneSafe",
+    "RetryCancelledSafe",
+    "RetryCountSafe",
+    "RevisionSafe",
+    "MergeSafe",
+    "StaleTickSafe",
+    "TerminalSafe",
+    "CalendarSafe"
+  ],
+  "required_actions": [
+    "LTick",
+    "LPlanDue",
+    "LClaimOccurrence",
+    "LFireOccurrence",
+    "LSettleOK",
+    "LSettleFail",
+    "LPause",
+    "LResume",
+    "LReArmOnce",
+    "LDelete",
+    "LManualRun",
+    "LDropStale",
+    "RTick",
+    "RFailRun",
+    "RAdmitAfterBackoff",
+    "RSettleOK",
+    "RPause",
+    "RResume",
+    "RReArmOnce",
+    "RDelete",
+    "RLaterRun",
+    "RRetryAttempt",
+    "RCancelRetry",
+    "CLoadWriter",
+    "CConcurrentTitleEdit",
+    "CStageStatus",
+    "CDirectCommit",
+    "CStaleReplay",
+    "CVerifyStale",
+    "CReload",
+    "SProgressRunning",
+    "SMarkUnconfirmed",
+    "SFinishSuccess",
+    "SFinishFailure",
+    "SSkipRun",
+    "KFireDaily",
+    "KFireCron30"
+  ],
+  "probes": [
+    {
+      "name": "OncePlanned",
+      "cfg": "cfg/probe_OncePlanned.cfg",
+      "invariant": "ProbeOncePlanned",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "once",
+        "lPhase": "pending",
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 1,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 0,
+        "lFiredCount": 0
+      }
+    },
+    {
+      "name": "OnceFired",
+      "cfg": "cfg/probe_OnceFired.cfg",
+      "invariant": "ProbeOnceFired",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "once",
+        "lPhase": "claimed",
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 1,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 1,
+        "lFiredCount": 1
+      }
+    },
+    {
+      "name": "OnceCompleted",
+      "cfg": "cfg/probe_OnceCompleted.cfg",
+      "invariant": "ProbeOnceCompleted",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "once",
+        "lPhase": "done",
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 1,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 1,
+        "lFiredCount": 1
+      }
+    },
+    {
+      "name": "OnceRearmed",
+      "cfg": "cfg/probe_OnceRearmed.cfg",
+      "invariant": "ProbeOnceRearmed",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "once",
+        "lPhase": "idle",
+        "lEnabled": true,
+        "lOccurrence": 1,
+        "lAt": 2,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 1,
+        "lFiredCount": 1
+      }
+    },
+    {
+      "name": "IntervalReplanned",
+      "cfg": "cfg/probe_IntervalReplanned.cfg",
+      "invariant": "ProbeIntervalReplanned",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "interval",
+        "lPhase": "pending",
+        "lEnabled": true,
+        "lOccurrence": 2,
+        "lAt": 3,
+        "lLastRun": 2,
+        "lClock": 2,
+        "lClaimCount": 1,
+        "lFiredCount": 1
+      }
+    },
+    {
+      "name": "IntervalPaused",
+      "cfg": "cfg/probe_IntervalPaused.cfg",
+      "invariant": "ProbeIntervalPaused",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "interval",
+        "lPhase": "pending",
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 2,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 0,
+        "lFiredCount": 0
+      }
+    },
+    {
+      "name": "ManualRunFenced",
+      "cfg": "cfg/probe_ManualRunFenced.cfg",
+      "invariant": "ProbeManualRunFenced",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "interval",
+        "lPhase": "claimed",
+        "lEnabled": true,
+        "lOccurrence": 1,
+        "lAt": 3,
+        "lLastRun": 2,
+        "lPlanAnchor": 1,
+        "lClock": 2,
+        "lClaimCount": 1,
+        "lFiredCount": 0
+      }
+    },
+    {
+      "name": "StaleDropped",
+      "cfg": "cfg/probe_StaleDropped.cfg",
+      "invariant": "ProbeStaleDropped",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "interval",
+        "lPhase": "idle",
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 2,
+        "lLastRun": 1,
+        "lClock": 1,
+        "lClaimCount": 0,
+        "lFiredCount": 0,
+        "lDeleted": false
+      }
+    },
+    {
+      "name": "TaskDeleted",
+      "cfg": "cfg/probe_TaskDeleted.cfg",
+      "invariant": "ProbeTaskDeleted",
+      "target": {
+        "component": "lifecycle",
+        "lRepeat": "interval",
+        "lPhase": "idle",
+        "lDeleted": true,
+        "lEnabled": false,
+        "lOccurrence": 1,
+        "lAt": 2,
+        "lLastRun": 1,
+        "lClock": 1
+      }
+    },
+    {
+      "name": "RetryBackedOff",
+      "cfg": "cfg/probe_RetryBackedOff.cfg",
+      "invariant": "ProbeRetryBackedOff",
+      "target": {
+        "component": "retry",
+        "rFails": 1,
+        "rBackoffUntil": 1,
+        "rFailClock": 0,
+        "rRetryState": "pending",
+        "rAdmitted": false,
+        "rRetries": 0,
+        "rFailures": 1
+      }
+    },
+    {
+      "name": "RetryAdmitted",
+      "cfg": "cfg/probe_RetryAdmitted.cfg",
+      "invariant": "ProbeRetryAdmitted",
+      "target": {
+        "component": "retry",
+        "rFails": 1,
+        "rBackoffUntil": 1,
+        "rFailClock": 0,
+        "rRetryState": "pending",
+        "rAdmitted": true,
+        "rAdmittedAt": 1,
+        "rClock": 1
+      }
+    },
+    {
+      "name": "RetryDone",
+      "cfg": "cfg/probe_RetryDone.cfg",
+      "invariant": "ProbeRetryDone",
+      "target": {
+        "component": "retry",
+        "rRepeat": "interval",
+        "rRetryState": "done",
+        "rEnabled": true,
+        "rDeleted": false,
+        "rRetries": 1,
+        "rFailures": 1,
+        "rClock": 1,
+        "rAdmitted": true,
+        "rAdmittedAt": 1,
+        "rBackoffUntil": 1
+      }
+    },
+    {
+      "name": "RetryCancelledDeleted",
+      "cfg": "cfg/probe_RetryCancelledDeleted.cfg",
+      "invariant": "ProbeRetryCancelledDeleted",
+      "target": {
+        "component": "retry",
+        "rRetryState": "cancelled",
+        "rDeleted": true,
+        "rEnabled": false,
+        "rRetries": 0,
+        "rFailures": 1
+      }
+    },
+    {
+      "name": "RetryCancelledRearmed",
+      "cfg": "cfg/probe_RetryCancelledRearmed.cfg",
+      "invariant": "ProbeRetryCancelledRearmed",
+      "target": {
+        "component": "retry",
+        "rRepeat": "once",
+        "rRetryState": "cancelled",
+        "rDeleted": false,
+        "rEnabled": true,
+        "rRetries": 0,
+        "rFailures": 1
+      }
+    },
+    {
+      "name": "RetryResetResumed",
+      "cfg": "cfg/probe_RetryResetResumed.cfg",
+      "invariant": "ProbeRetryResetResumed",
+      "target": {
+        "component": "retry",
+        "rRepeat": "interval",
+        "rRetryState": "pending",
+        "rEnabled": true,
+        "rDeleted": false,
+        "rFails": 0,
+        "rBackoffUntil": 0,
+        "rFailClock": 0,
+        "rAdmitted": false,
+        "rFailures": 1
+      }
+    },
+    {
+      "name": "FreshCommitted",
+      "cfg": "cfg/probe_FreshCommitted.cfg",
+      "invariant": "ProbeFreshCommitted",
+      "target": {
+        "component": "cas",
+        "cStoreTitle": "v1",
+        "cStoreStatus": "ok",
+        "cStoreRev": 1,
+        "cWrites": 1,
+        "cWriterRev": 1,
+        "cTargetStatus": "none",
+        "cTitleEdited": false,
+        "cLoaded": true,
+        "cStaleMerges": 0
+      }
+    },
+    {
+      "name": "StaleMerged",
+      "cfg": "cfg/probe_StaleMerged.cfg",
+      "invariant": "ProbeStaleMerged",
+      "target": {
+        "component": "cas",
+        "cStoreTitle": "v2",
+        "cBaseTitle": "v2",
+        "cStoreStatus": "ok",
+        "cBaseStatus": "ok",
+        "cStoreRev": 2,
+        "cWrites": 2,
+        "cWriterRev": 2,
+        "cTargetStatus": "none",
+        "cTitleEdited": true,
+        "cStaleMerges": 1,
+        "cLoaded": true
+      }
+    },
+    {
+      "name": "StaleVerified",
+      "cfg": "cfg/probe_StaleVerified.cfg",
+      "invariant": "ProbeStaleVerified",
+      "target": {
+        "component": "cas",
+        "cLoaded": false,
+        "cStaleRejects": 1,
+        "cStoreRev": 1,
+        "cWriterRev": 0,
+        "cStoreTitle": "v2"
+      }
+    },
+    {
+      "name": "StaleReloaded",
+      "cfg": "cfg/probe_StaleReloaded.cfg",
+      "invariant": "ProbeStaleReloaded",
+      "target": {
+        "component": "cas",
+        "cLoaded": true,
+        "cWriterRev": 1,
+        "cStoreRev": 1,
+        "cBaseTitle": "v2",
+        "cTargetStatus": "none",
+        "cStaleRejects": 1
+      }
+    },
+    {
+      "name": "SettleRunning",
+      "cfg": "cfg/probe_SettleRunning.cfg",
+      "invariant": "ProbeSettleRunning",
+      "target": {
+        "component": "settle",
+        "sPhase": "running"
+      }
+    },
+    {
+      "name": "SettleSucceeded",
+      "cfg": "cfg/probe_SettleSucceeded.cfg",
+      "invariant": "ProbeSettleSucceeded",
+      "target": {
+        "component": "settle",
+        "sPhase": "succeeded"
+      }
+    },
+    {
+      "name": "SpringGapFired",
+      "cfg": "cfg/probe_SpringGapFired.cfg",
+      "invariant": "ProbeSpringGapFired",
+      "target": {
+        "component": "calendar",
+        "kZone": "America/New_York",
+        "kMode": "spring",
+        "kRule": "daily",
+        "kFireCount": 1,
+        "kLastFire": 1,
+        "kNextFire": 2
+      }
+    },
+    {
+      "name": "FallCronStarted",
+      "cfg": "cfg/probe_FallCronStarted.cfg",
+      "invariant": "ProbeFallCronStarted",
+      "target": {
+        "component": "calendar",
+        "kZone": "America/New_York",
+        "kMode": "fall",
+        "kRule": "cron30",
+        "kFireCount": 1,
+        "kLastFire": 1,
+        "kNextFire": 2
+      }
+    },
+    {
+      "name": "DailyThreeFiresDone",
+      "cfg": "cfg/probe_DailyThreeFiresDone.cfg",
+      "invariant": "ProbeDailyThreeFiresDone",
+      "target": {
+        "component": "calendar",
+        "kZone": "UTC",
+        "kMode": "plain",
+        "kRule": "daily",
+        "kLastFire": 3,
+        "kNextFire": 4,
+        "kFireCount": 3
+      }
+    },
+    {
+      "name": "RetryLaterSkipped",
+      "cfg": "cfg/probe_RetryLaterSkipped.cfg",
+      "invariant": "ProbeRetryLaterSkipped",
+      "target": {
+        "component": "retry",
+        "rRetryState": "pending",
+        "rClock": 1,
+        "rLaterRunAt": 1,
+        "rLaterEvidence": "skipped",
+        "rRetries": 0,
+        "rFailures": 1,
+        "rLaterProven": false
+      }
+    },
+    {
+      "name": "RetryLaterOverwrite",
+      "cfg": "cfg/probe_RetryLaterOverwrite.cfg",
+      "invariant": "ProbeRetryLaterOverwrite",
+      "target": {
+        "component": "retry",
+        "rRetryState": "cancelled",
+        "rClock": 1,
+        "rFailClock": 0,
+        "rBackoffUntil": 1,
+        "rAdmitted": false,
+        "rLaterRunAt": 1,
+        "rLaterEvidence": "skipped",
+        "rLaterProven": true,
+        "rRetries": 0,
+        "rFailures": 1
+      }
+    },
+    {
+      "name": "DailyFourthFiresDone",
+      "cfg": "cfg/probe_DailyFourthFiresDone.cfg",
+      "invariant": "ProbeDailyFourthFiresDone",
+      "target": {
+        "component": "calendar",
+        "kZone": "UTC",
+        "kMode": "plain",
+        "kRule": "daily",
+        "kLastFire": 4,
+        "kNextFire": 0,
+        "kFireCount": 4
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_claim_twice",
+      "old": "  /\\ lPhase = \"pending\" \\* only one claim per planned occurrence",
+      "new": "  /\\ lPhase \\in {\"pending\", \"claimed\"} \\* only one claim per planned occurrence",
+      "target": "FireSafe"
+    },
+    {
+      "id": "M2_fire_twice",
+      "old": "  /\\ lOccurrence \\notin lFiredSet \\* fire each claimed occurrence once",
+      "new": "  /\\ TRUE \\* fire each claimed occurrence once",
+      "target": "FireSafe"
+    },
+    {
+      "id": "M3_plan_once_enabled",
+      "old": "  /\\ lEnabled' = IF lRepeat = \"once\" THEN FALSE ELSE TRUE \\* once admission consumes enabled",
+      "new": "  /\\ lEnabled' = TRUE \\* once admission consumes enabled",
+      "target": "OneShotSafe"
+    },
+    {
+      "id": "M4_plan_interval_at",
+      "old": "  /\\ lAt' = IF lRepeat = \"once\" THEN lAt ELSE LIntervalNext(lAt, lClock) \\* interval advances next fire",
+      "new": "  /\\ lAt' = lAt \\* interval advances next fire",
+      "target": "ProgressSafe"
+    },
+    {
+      "id": "M5_settle_without_fire",
+      "old": "  /\\ lOccurrence \\in lFiredSet \\* settle only a fired occurrence",
+      "new": "  /\\ TRUE \\* settle only a fired occurrence",
+      "target": "ProgressSafe"
+    },
+    {
+      "id": "M6_fire_ignores_mode",
+      "old": "  /\\ LModeOk(lRepeat, lEnabled) \\* permission checks enabled and once mode",
+      "new": "  /\\ TRUE \\* permission checks enabled and once mode",
+      "target": "FenceSafe"
+    },
+    {
+      "id": "M7_fire_ignores_anchor",
+      "old": "  /\\ (~Strict \\/ lLastRun = lPlanAnchor) \\* strict occurrence-start anchor fence",
+      "new": "  /\\ TRUE \\* strict occurrence-start anchor fence",
+      "target": "FenceSafe"
+    },
+    {
+      "id": "M8_delete_keeps_phase",
+      "old": "  /\\ lPhase' = \"idle\" \\* delete clears the pending phase",
+      "new": "  /\\ lPhase' = lPhase \\* delete clears the pending phase",
+      "target": "FenceSafe"
+    },
+    {
+      "id": "M9_manual_keeps_at",
+      "old": "  /\\ lAt' = IF lRepeat = \"interval\" /\\ ~(lAt > lClock) THEN lClock + 1 ELSE lAt \\* manual run advances a due interval",
+      "new": "  /\\ lAt' = lAt \\* manual run advances a due interval",
+      "target": "ProgressSafe"
+    },
+    {
+      "id": "M10_backoff_zero_delay",
+      "old": "  /\\ rBackoffUntil' = rClock + RBackoffDelay(rFails + 1) \\* exponential backoff deadline",
+      "new": "  /\\ rBackoffUntil' = rClock \\* exponential backoff deadline",
+      "target": "BackoffSafe"
+    },
+    {
+      "id": "M11_fails_not_counted",
+      "old": "  /\\ rFails' = rFails + 1 \\* consecutive deterministic failures",
+      "new": "  /\\ rFails' = rFails \\* consecutive deterministic failures",
+      "target": "BackoffSafe"
+    },
+    {
+      "id": "M12_admit_before_backoff",
+      "old": "  /\\ rClock >= rBackoffUntil \\* wait for the backoff deadline",
+      "new": "  /\\ TRUE \\* wait for the backoff deadline",
+      "target": "BackoffSafe"
+    },
+    {
+      "id": "M13_retry_after_delete",
+      "old": "  /\\ ~rDeleted \\* deleted task cannot retry",
+      "new": "  /\\ TRUE \\* deleted task cannot retry",
+      "target": "RetryDoneSafe"
+    },
+    {
+      "id": "M14_retry_ignores_later_run",
+      "old": "  rLaterProven \\* true once any proving newer row followed the failure",
+      "new": "  FALSE \\* true once any proving newer row followed the failure",
+      "target": "RetryDoneSafe"
+    },
+    {
+      "id": "M15_retry_once_rearmed",
+      "old": "  /\\ (IF rRepeat = \"once\" THEN ~rEnabled ELSE rEnabled) \\* live task mode permits retry",
+      "new": "  /\\ TRUE \\* live task mode permits retry",
+      "target": "RetryDoneSafe"
+    },
+    {
+      "id": "M16_retry_twice",
+      "old": "  /\\ rRetryState = \"pending\" \\* only a pending retry may dispatch",
+      "new": "  /\\ rRetryState \\in {\"pending\", \"done\"} \\* only a pending retry may dispatch",
+      "target": "RetryCountSafe"
+    },
+    {
+      "id": "M17_cancel_when_permitted",
+      "old": "  /\\ (rDeleted \\* cancelled when deleted, proven newer run or wrong mode",
+      "new": "  /\\ (TRUE \\* cancelled when deleted, proven newer run or wrong mode",
+      "target": "RetryCancelledSafe"
+    },
+    {
+      "id": "M18_concurrent_edit_no_rev",
+      "old": "  /\\ cWrites' = cWrites + 1 \\* concurrent edit counts as an accepted write",
+      "new": "  /\\ cWrites' = cWrites \\* concurrent edit counts as an accepted write",
+      "target": "RevisionSafe"
+    },
+    {
+      "id": "M19_stale_replay_drops_write_count",
+      "old": "  /\\ cWrites' = cWrites + 1 \\* replay commit counts as an accepted write",
+      "new": "  /\\ cWrites' = cWrites \\* replay commit counts as an accepted write",
+      "target": "RevisionSafe"
+    },
+    {
+      "id": "M20_direct_commit_ignores_rev",
+      "old": "  /\\ cWriterRev = cStoreRev \\* direct commit requires a fresh revision",
+      "new": "  /\\ cWriterRev <= cStoreRev \\* direct commit requires a fresh revision",
+      "target": "MergeSafe"
+    },
+    {
+      "id": "M21_stale_replay_clobbers_title",
+      "old": "  /\\ cStoreTitle' = cStoreTitle \\* replay preserves the fresh title",
+      "new": "  /\\ cStoreTitle' = cBaseTitle \\* replay preserves the fresh title",
+      "target": "MergeSafe"
+    },
+    {
+      "id": "M22_stale_verify_ignores_rev",
+      "old": "  /\\ cWriterRev < cStoreRev \\* only a stale snapshot is rejected",
+      "new": "  /\\ TRUE \\* only a stale snapshot is rejected",
+      "target": "StaleTickSafe"
+    },
+    {
+      "id": "M23_stale_verify_keeps_loaded",
+      "old": "  /\\ cLoaded' = FALSE \\* conflict marks the schedule unloaded",
+      "new": "  /\\ cLoaded' = TRUE \\* conflict marks the schedule unloaded",
+      "target": "StaleTickSafe"
+    },
+    {
+      "id": "M24_terminal_overflow",
+      "old": "  /\\ sPhase \\in {\"accepted\", \"running\", \"unconfirmed\"} \\* only nonterminal runs may finish failed",
+      "new": "  /\\ sPhase \\in {\"accepted\", \"running\", \"unconfirmed\", \"succeeded\"} \\* only nonterminal runs may finish failed",
+      "target": "TerminalSafe"
+    },
+    {
+      "id": "M25_success_not_recorded",
+      "old": "  /\\ sSeen' = sSeen \\cup {\"succeeded\"} \\* record the terminal outcome",
+      "new": "  /\\ sSeen' = sSeen \\* record the terminal outcome",
+      "target": "TerminalSafe"
+    },
+    {
+      "id": "M26_progress_from_terminal",
+      "old": "  /\\ sPhase = \"accepted\" \\* running only from accepted",
+      "new": "  /\\ sPhase \\in {\"accepted\", \"succeeded\"} \\* running only from accepted",
+      "target": "TerminalSafe"
+    },
+    {
+      "id": "M27_daily_next_same_slot",
+      "old": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) THEN 0 ELSE kNextFire + 1 \\* daily next chain",
+      "new": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) THEN 0 ELSE kNextFire \\* daily next chain",
+      "target": "CalendarSafe"
+    },
+    {
+      "id": "M28_daily_spring_gap_unshifted",
+      "old": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) THEN 0 ELSE kNextFire + 1 \\* daily next chain",
+      "new": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) /\\ kMode /= \"spring\" THEN 0 ELSE kNextFire + 1 \\* daily next chain",
+      "target": "CalendarSafe"
+    },
+    {
+      "id": "M29_daily_fall_second_pass",
+      "old": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) THEN 0 ELSE kNextFire + 1 \\* daily next chain",
+      "new": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) /\\ kMode /= \"fall\" THEN 0 ELSE kNextFire + 1 \\* daily next chain",
+      "target": "CalendarSafe"
+    },
+    {
+      "id": "M30_daily_days_not_recorded",
+      "old": "  /\\ kFiredDays' = kFiredDays \\cup {KDay(kRule, kNextFire)} \\* daily civil-day accounting",
+      "new": "  /\\ kFiredDays' = kFiredDays \\* daily civil-day accounting",
+      "target": "CalendarSafe"
+    },
+    {
+      "id": "M31_cron_fall_second_pass",
+      "old": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) THEN 0 ELSE kNextFire + 1 \\* cron next chain",
+      "new": "  /\\ kNextFire' = IF kNextFire >= 4 THEN 0 ELSE IF kNextFire = 3 /\\ ~KSlotValid(kMode, 4) /\\ kMode /= \"fall\" THEN 0 ELSE kNextFire + 1 \\* cron next chain",
+      "target": "CalendarSafe"
+    },
+    {
+      "id": "M32_retry_before_admission",
+      "old": "  /\\ (rAdmitted /\\ rClock >= rBackoffUntil) \\* retry waits for backoff admission and deadline",
+      "new": "  /\\ TRUE \\* retry waits for backoff admission and deadline",
+      "target": "RetryDoneSafe"
+    },
+    {
+      "id": "M33_retry_cancels_unproven_later",
+      "old": "      \\/ RetryLaterBlocks \\* a proven newer run since the failure",
+      "new": "      \\/ (rLaterEvidence \\in {\"skipped\", \"unproven\", \"session\", \"delivery_unknown\"}) \\* a proven newer run since the failure",
+      "target": "RetryCancelledSafe"
+    },
+    {
+      "id": "M34_retry_latest_overwrites_proof",
+      "old": "  /\\ ~RetryLaterBlocks \\* no proven newer run after the failure",
+      "new": "  /\\ ~(rLaterEvidence \\in {\"session\", \"delivery_unknown\"}) \\* no proven newer run after the failure",
+      "target": "RetryDoneSafe"
+    }
+  ],
+  "traces": [
+    "traces/calendar_fall_cron.jsonl",
+    "traces/calendar_fall_daily.jsonl",
+    "traces/calendar_plain_daily.jsonl",
+    "traces/calendar_spring_cron.jsonl",
+    "traces/calendar_spring_daily.jsonl",
+    "traces/cas_load_direct_commit.jsonl",
+    "traces/cas_stale_replay.jsonl",
+    "traces/cas_stale_verify_reload.jsonl",
+    "traces/delete_task_fences.jsonl",
+    "traces/interval_lifecycle_replan.jsonl",
+    "traces/interval_manual_run_fences.jsonl",
+    "traces/interval_pause_resume_claim_fire.jsonl",
+    "traces/interval_pause_resume_stale.jsonl",
+    "traces/once_lifecycle_rearm.jsonl",
+    "traces/retry_admit_success.jsonl",
+    "traces/retry_delete_cancel.jsonl",
+    "traces/retry_done.jsonl",
+    "traces/retry_later_delivery_cancel.jsonl",
+    "traces/retry_later_overwrite_cancel.jsonl",
+    "traces/retry_later_run_cancel.jsonl",
+    "traces/retry_later_skipped_done.jsonl",
+    "traces/retry_later_unproven_done.jsonl",
+    "traces/retry_pause_resume_reset.jsonl",
+    "traces/retry_rearm_cancel.jsonl",
+    "traces/settle_failure.jsonl",
+    "traces/settle_skip.jsonl",
+    "traces/settle_success.jsonl"
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

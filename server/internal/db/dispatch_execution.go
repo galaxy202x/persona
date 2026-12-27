@@ -20,7 +20,7 @@ func WithDispatchWriter(ctx context.Context, todo, machine, session string) cont
 
 func lockDispatchRun(ctx context.Context, tx pgx.Tx, todo string) (TodoRun, error) {
 	var run TodoRun
-	err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch FROM todos WHERE id=$1 AND done_at IS NULL FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch)
+	err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch FROM `+todosTable+` WHERE id=$1 AND done_at IS NULL FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch)
 	return run, err
 }
 
@@ -41,7 +41,7 @@ func (d *DB) DispatchRequirements(ctx context.Context, todo string) (string, err
 
 func dispatchRequirements(ctx context.Context, tx pgx.Tx, todo string) (string, error) {
 	var row TodoRow
-	if err := tx.QueryRow(ctx, `SELECT title,notes,project FROM todos WHERE id=$1`, todo).Scan(&row.Title, &row.Notes, &row.Project); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT title,notes,project FROM `+todosTable+` WHERE id=$1`, todo).Scan(&row.Title, &row.Notes, &row.Project); err != nil {
 		return "", err
 	}
 	decisions, err := ListTodoDecisionsTx(ctx, tx, todo)
@@ -160,7 +160,7 @@ func dispatchFence(ctx context.Context, tx pgx.Tx, todo string, run TodoRun) (*d
 func checkDispatchLink(ctx context.Context, tx pgx.Tx, todo, machine, session string) error {
 	token, _ := ctx.Value(dispatchTransferKey{}).(dispatchTransfer)
 	var run TodoRun
-	if err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch FROM todos WHERE id=$1 FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch FROM `+todosTable+` WHERE id=$1 FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch); err != nil {
 		return err
 	}
 	h, err := dispatchFence(ctx, tx, todo, run)
@@ -203,7 +203,7 @@ func rejectRetiredSession(ctx context.Context, tx pgx.Tx, todo, machine, session
 func checkDispatchWriter(ctx context.Context, tx pgx.Tx, todo, machine, session string) error {
 	var run TodoRun
 	var done bool
-	err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch,done_at IS NOT NULL FROM todos WHERE id=$1 FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch, &done)
+	err := tx.QueryRow(ctx, `SELECT reopen_epoch,run_epoch,done_at IS NOT NULL FROM `+todosTable+` WHERE id=$1 FOR UPDATE`, todo).Scan(&run.ReopenEpoch, &run.RunEpoch, &done)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}

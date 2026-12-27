@@ -13,7 +13,8 @@ import { followRoute, focusAddress, focusGuard, decideFocus, parseFocus, type He
 import { navigate } from "../../../lib/router";
 import { getSession, getState, isOpen, onHubEvent, send } from "../../../lib/store";
 import { currentPlatform, passesToApp } from "../../../lib/shortcuts";
-import { herdrOwnsKey, isCtrlV, linkOpens, rightClickRoute, type RightClick } from "../../../lib/terminal-conflicts";
+import { herdrOwnsKey, type RightClick } from "../../../lib/terminal-conflicts";
+import { isCtrlV, linkOpens, rightClickRoute } from "../../../lib/terminal-clicks";
 import {
   NO_MODIFIERS,
   encodeKey,
@@ -754,7 +755,7 @@ export class FullFeed {
     void this.transfer.uploadFiles(files);
   };
 
-  /** Ctrl+V off the Mac (lib/terminal-conflicts.ts): files on the clipboard are uploaded, otherwise the ^V xterm would have sent. */
+  /** Ctrl+V off the Mac (lib/terminal-clicks.ts): files on the clipboard are uploaded, otherwise the ^V xterm would have sent. */
   private async ctrlV() {
     const files = await clipboardFiles();
     if (files.length) return void this.transfer.uploadFiles(files);
@@ -786,7 +787,7 @@ export class FullFeed {
     return (this.term?.modes.mouseTrackingMode ?? "none") !== "none";
   }
 
-  /** Who a right click is for (lib/terminal-conflicts.ts): herdr's own menus while it has the mouse, Persona's with Shift. */
+  /** Who a right click is for (lib/terminal-clicks.ts): herdr's own menus while it has the mouse, Persona's with Shift. */
   rightClick(e: { shiftKey: boolean }, pointerType?: string): RightClick {
     return rightClickRoute(e, this.mouseTracked, pointerType);
   }
@@ -824,7 +825,7 @@ export class FullFeed {
   };
 
   private openWebLink(e: MouseEvent, uri: string) {
-    if (!linkOpens(e, this.mouseTracked, this.pointer)) return; // the click is herdr's (lib/terminal-conflicts.ts)
+    if (!linkOpens(e, this.mouseTracked, this.pointer)) return; // the click is herdr's (lib/terminal-clicks.ts)
     const url = webLink(uri);
     if (url) openLink(url, undefined, getSession(this.mid, this.target)?.manager);
   }

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import class TaskWorkspace.DirectionOKRStore
+#endif
 
 // The page of everything under one direction, first version (#11516, docs/design/DESIGN_SYSTEM.md 3.4 "A direction's
 // page"): its name, In Progress (the held tree's to-dos and their Agents, drawn as the sidebar draws them, live) and
@@ -240,6 +243,9 @@ struct DirectionPage: View {
     @State private var shownTodo: TodoDetailRoute?
     @State private var openTasks: Set<String> = []
     @State private var openAgents: Set<String> = []
+    #if os(iOS)
+    @State private var okrStore = DirectionOKRStore()
+    #endif
 
     init(id: String) {
         self.id = id
@@ -279,7 +285,7 @@ struct DirectionPage: View {
                         }
                     }
                     #if os(iOS)
-                    DirectionOKRPageSection(directionID: id)
+                    DirectionOKRPageSection(store: okrStore)
                     #endif
                     if !tasks.isEmpty {
                         Section {
@@ -314,6 +320,9 @@ struct DirectionPage: View {
                 }
                 .themedPage()
                 .accessibilityIdentifier("direction-page")
+                #if os(iOS)
+                .modifier(DirectionOKRPageHost(directionID: id, store: okrStore))
+                #endif
             }
         }
         .pageTitle(DirectionPageTitle.of(id, read: page.read, in: model))

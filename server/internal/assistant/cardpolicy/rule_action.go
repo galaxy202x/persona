@@ -23,7 +23,7 @@ var ruleActionLabel = lazyre.New(`(?i)^(merge|push|deploy-test|deploy to test|�
 // ruleNever: words that put a decision out of reach of a rule whatever its option says.
 var ruleNever = lazyre.New(`(?i)force|prod|delete|remove|send|spend|pay|release|publish|生产|线上|强制|删除|发送|花钱|付款|发布|本番|強制|削除|送信|支払|公開`) // i18n-ignore: matched decision text
 
-var RuleRecommendedSuffix = lazyre.New(`(?i)\s*[（(]\s*(?:recommended|推荐|おすすめ)\s*[)）]$`) // i18n-ignore: matched option labels
+var ruleRecommendedSuffix = lazyre.New(`(?i)\s*[（(]\s*(?:recommended|推荐|おすすめ)\s*[)）]$`) // i18n-ignore: matched option labels
 
 var (
 	ruleYes = []string{"yes", "continue", "approve", "proceed", "是", "继续", "批准", "はい", "続行"} // i18n-ignore: matched option labels
@@ -35,7 +35,7 @@ var (
 // is about something else, or about something a rule never covers; yes false: the owner said no to the action.
 func RuleAction(question, choice string) (action string, yes, ok bool) {
 	question = strings.TrimSpace(question)
-	choice = strings.ToLower(strings.TrimSpace(RuleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(choice), "")))
+	choice = strings.ToLower(strings.TrimSpace(ruleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(choice), "")))
 	if m := StandingRequestSubmatch(question); len(m) > 0 {
 		action = ruleActionNames[strings.ToLower(m[1])]
 		switch {
@@ -53,4 +53,21 @@ func RuleAction(question, choice string) (action string, yes, ok bool) {
 		return "", false, false
 	}
 	return ruleActionNames[strings.ToLower(m[1])], true, true
+}
+
+// RuleSameAnswer says whether choice is the option recommend named, whichever of them carries "(recommended)".
+func RuleSameAnswer(choice, recommend string) bool {
+	norm := func(v string) string {
+		return strings.ToLower(strings.TrimSpace(ruleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(v), "")))
+	}
+	return norm(choice) != "" && norm(choice) == norm(recommend)
+}
+
+// RuleStandingConditions are the conditions a suggested grant carries: a merge waits for green checks and a clean
+// merge, both checked at run time (standingConditions); push and deploy-test carry none.
+func RuleStandingConditions(action string) []string {
+	if action == "merge" {
+		return []string{"ci_green", "no_conflicts"}
+	}
+	return []string{}
 }

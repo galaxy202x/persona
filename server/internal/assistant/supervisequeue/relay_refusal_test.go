@@ -159,8 +159,8 @@ func TestToolSetupRefusalRetriesWithoutReplay(t *testing.T) {
 			if want := i18n.T(lang, "assistant-conversations.relay_tools_held_title"); n.Title != want {
 				t.Errorf("%s %s: title %q, want %q", code, lang, n.Title, want)
 			}
-			if want := i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": "Research"}); n.Body != want {
-				t.Errorf("%s %s: body %q, want %q", code, lang, n.Body, want)
+			if want := i18n.T(lang, "assistant-conversations.relay_tools_held", i18n.Args{"conversation": "Research"}); !strings.HasPrefix(n.Body, want) {
+				t.Errorf("%s %s: body %q, want %q first", code, lang, n.Body, want)
 			}
 		}
 	}

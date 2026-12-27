@@ -226,14 +226,17 @@ func TestMarkSettledSkipsRealModelTextAndMissingOwner(t *testing.T) {
 	}
 }
 
-func TestRefreshPageReplacesItems(t *testing.T) {
+// TestRefreshPageSpansOnlyTheChangedItem keeps the node page's own bounds off a one-item update: a client that has not
+// received the rows before it must see a gap, not coverage through the end of the page.
+func TestRefreshPageSpansOnlyTheChangedItem(t *testing.T) {
 	raw, _ := json.Marshal(map[string]any{
-		"session_id": "chat",
-		"has_more":   false,
-		"more_after": true,
+		"session_id": "chat", "history": "h1", "clear_floor_seq": 3,
+		"to_seq": 140, "committed_to_seq": 130,
+		"has_more": true, "more_after": true, "batch_more": true, "backlog": true,
+		"tail_branches": []map[string]any{{"id": "b1"}},
 		"items": []proto.Item{
-			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText},
-			{ID: "a1#0", Seq: 2, Role: "assistant", Kind: proto.KindText, Text: "No response requested.", RuntimePlaceholder: true},
+			{ID: "u1#0", Seq: 100, Role: "user", Kind: proto.KindText},
+			{ID: "a1#0", Seq: 105, Role: "assistant", Kind: proto.KindText, Text: "No response requested.", RuntimePlaceholder: true},
 		},
 	})
 	call := func(context.Context, assistantwire.HTTPRequest) (assistantwire.HTTPResponse, error) {
@@ -247,16 +250,57 @@ func TestRefreshPageReplacesItems(t *testing.T) {
 	if !ok {
 		t.Fatal("RefreshPage did not accept the page")
 	}
-	var page struct {
-		SessionID string       `json:"session_id"`
-		MoreAfter bool         `json:"more_after"`
-		Items     []proto.Item `json:"items"`
-	}
-	if err := json.Unmarshal(out, &page); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(out, &fields); err != nil {
 		t.Fatal(err)
 	}
-	if page.SessionID != "chat" || !page.MoreAfter || len(page.Items) != 1 || page.Items[0].Kind != proto.KindNotice {
-		t.Fatalf("refreshed page = %+v", page)
+	var items []proto.Item
+	if err := json.Unmarshal(fields["items"], &items); err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].Kind != proto.KindNotice || items[0].Seq != 105 {
+		t.Fatalf("items = %+v, want only the interrupted reply", items)
+	}
+	delete(fields, "items")
+	want := map[string]string{"session_id": `"chat"`, "history": `"h1"`, "clear_floor_seq": "3", "from_seq": "104", "to_seq": "105"}
+	for name, value := range want {
+		if got := string(fields[name]); got != value {
+			t.Errorf("%s = %s, want %s", name, got, value)
+		}
+		delete(fields, name)
+	}
+	if len(fields) != 0 {
+		t.Errorf("page-level fields left on a one-item update: %v", fields)
+	}
+}
+
+// TestMarkPageFindsOwnerBeforeCatchUp covers a gap fill that starts after the user's message: the page has the
+// placeholder but not its owner, and must not turn a shown interruption back into the runtime's English text.
+func TestMarkPageFindsOwnerBeforeCatchUp(t *testing.T) {
+	owner := proto.Item{ID: "u1#0", Seq: 100, Role: "user", Kind: proto.KindText}
+	tool := proto.Item{ID: "t1", Seq: 101, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "t1"}
+	placeholder := proto.Item{ID: "a1#0", Seq: 105, Role: "assistant", Kind: proto.KindText, Text: "No response requested.", RuntimePlaceholder: true}
+	nodeCalls := 0
+	node := func(_ context.Context, _ string, _ any, out any) error {
+		nodeCalls++
+		raw, _ := json.Marshal(map[string]any{"items": []proto.Item{owner, tool, placeholder}})
+		return json.Unmarshal(raw, out)
+	}
+	call := func(context.Context, assistantwire.HTTPRequest) (assistantwire.HTTPResponse, error) {
+		body, _ := json.Marshal(map[string]any{"items": []assistantwire.FeedItem{{
+			ID: replyNoticeID("box", "chat", owner.ID), Conversation: "chat", Kind: assistantwire.FeedNotice,
+		}}})
+		return assistantwire.HTTPResponse{Status: 200, Body: body}, nil
+	}
+	got := MarkPage(t.Context(), "box", "chat", []proto.Item{tool, placeholder}, node, call)
+	if nodeCalls != 1 || got[1].Kind != proto.KindNotice || got[0].Kind != proto.KindToolUse {
+		t.Fatalf("calls=%d items=%+v, want the reply interrupted", nodeCalls, got)
+	}
+	real := placeholder
+	real.RuntimePlaceholder = false
+	got = MarkPage(t.Context(), "box", "chat", []proto.Item{tool, real}, node, call)
+	if nodeCalls != 1 || got[1].Kind != proto.KindText {
+		t.Fatalf("calls=%d items=%+v, want the model's own text", nodeCalls, got)
 	}
 }
 

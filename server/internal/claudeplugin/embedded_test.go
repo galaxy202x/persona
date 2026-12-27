@@ -7,7 +7,8 @@ import (
 )
 
 // The plugin a build carries (after go generate) is integrations/claude-code-plugin as committed: the contract of its
-// README ("Packaging"), the plugin persona listed from its own folder, without its README and tests.
+// README ("Packaging"), the plugin persona listed from its own folder, without its README, its tests and the comments of its
+// TypeScript.
 func TestEmbeddedPluginIsTheRepositorysOne(t *testing.T) {
 	b, err := Embedded()
 	if err != nil {

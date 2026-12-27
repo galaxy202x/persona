@@ -433,14 +433,24 @@ class MigrationTests(CommandCase):
         self.write(NEW, SOURCE)
         self.write(slots.PATH, catalog(NEW, [MOVE]))
         for path, old, new in (
-                (placement.parity.CATALOG + "recommendation_navigation.go", '"core/navigation.theme", pinned',
-                 '"core/navigation.theme", hidden'),
-                ("web/src/views/sidebar-placements.ts", '[NAV_THEME]: { defaultVisibility: "pinned"',
-                 '[NAV_THEME]: { defaultVisibility: "hidden"'),
-                (registry.PROJECTIONS, "core/navigation.theme=pinned", "core/navigation.theme=hidden")):
+                (registry.PROJECTIONS, "core/navigation.theme=pinned", "core/navigation.theme=hidden"),):
             text = (ROOT / path).read_text(encoding="utf-8")
             self.assertIn(old, text)
             self.write(path, text.replace(old, new))
+        catalog_path = placement.parity.CATALOG_GEN
+        catalog_data = json.loads((ROOT / catalog_path).read_text(encoding="utf-8"))
+        for region in catalog_data["regions"]:
+            for entry in region["entries"]:
+                if entry["id"] == "core/navigation.theme":
+                    for state in entry["scopes"].values():
+                        state["recommended"]["visibility"] = "hidden"
+                    break
+            else:
+                continue
+            break
+        else:
+            self.fail("core/navigation.theme is absent from the generated catalog")
+        self.write(catalog_path, json.dumps(catalog_data, indent=2) + "\n")
         self.commit("Lower the default while moving a host")
         code, _, error = self.ui()
         self.assertEqual(code, 1, error)

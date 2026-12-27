@@ -321,3 +321,5 @@ function compareTail(input: ReconcileTailInput, exact = false): Compared {
 
 // Re-exported so the chat view's existing lazy reconcile chunk also carries the IndexedDB feed cache orchestration.
 export { runFeedCacheSync } from "./feed-cache-sync";
+// A followed chat is cut only once it is long: the rule comes with this chunk, which every chat with a history loads.
+export { followingWindowStart } from "./following-window";

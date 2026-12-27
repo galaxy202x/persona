@@ -19,11 +19,55 @@ const STREAMED_INLINE_MEDIA_BUDGET_RE =
 // conversation usually goes on when asked again, so it is not the user's to fix like a 400 that names its cause.
 const BARE_INVALID_ARGUMENT_RE = /^(?:INVALID_ARGUMENT \(code 400\): )?Request contains an invalid argument\.?$/;
 
+const ENTITY_MISSING = "Requested entity was not found";
+const NOT_FOUND = "NOT_FOUND (code 404): " + ENTITY_MISSING;
+const WARNING = "⚠ " + NOT_FOUND;
+
+function genericNotFound(text: unknown) {
+  if (typeof text !== "string") return false;
+  const line = text.trim().replace(/\.$/, "");
+  return line === ENTITY_MISSING || line === NOT_FOUND;
+}
+
+// Buffer a possible warning while streaming. Only a complete line can trigger recovery.
+export function streamedNotFound(text: string, partial = false) {
+  const line = text.trim();
+  return partial ? !!line && (WARNING + ".").startsWith(line) : line === WARNING || line === WARNING + ".";
+}
+
+export function normalizeStepType(type: unknown): string {
+  return typeof type === "string" ? type.trim().toUpperCase().replace(/^CORTEX_STEP_TYPE_/, "") : "";
+}
+
+export function normalizeStepSource(source: unknown): string {
+  return typeof source === "string" ? source.trim().toUpperCase().replace(/^CORTEX_STEP_SOURCE_/, "") : "";
+}
+
+export function normalizeStepStatus(status: unknown): string {
+  return typeof status === "string" ? status.trim().toUpperCase().replace(/^CORTEX_STEP_STATUS_/, "") : "";
+}
+
+export function isDoneStepStatus(status: unknown): boolean {
+  const norm = normalizeStepStatus(status);
+  return norm === "DONE" || norm === "FINISHED";
+}
+
+// A native error can also be exported beside the streamed warning. Only collapse
+// an exact duplicate, never a more specific diagnostic or a permanent native verdict.
+export function exportedNotFound(step: { type?: string; content?: string; error?: string; turn_error?: TurnErrorInfo }) {
+  if (normalizeStepType(step.type) !== "ERROR_MESSAGE") return false;
+  const native = step.turn_error;
+  if (native && (native.turn_error_kind !== "transient" || native.turn_error_code)) return false;
+  const texts = [step.error, step.content, native?.turn_error].filter(Boolean);
+  return texts.length > 0 && texts.every(text => text === NOT_FOUND || text === NOT_FOUND + ".");
+}
+
 export interface TurnErrorInfo {
   turn_error: string;
   turn_error_kind?: "usage_limit" | "transient" | "user";
   turn_error_code?:
     | "rate_limited"
+    | "runtime_retry_stopped"
     | "runtime_step_desync"
     | "capacity_unavailable"
     | "upstream_invalid_argument"
@@ -140,7 +184,7 @@ function isInterruptedErrorText(text: unknown): boolean {
 }
 
 function isInterruptedErrorStep(step: { type?: unknown; error?: unknown; content?: unknown } | null | undefined): boolean {
-  return step?.type === "ERROR_MESSAGE" && isInterruptedErrorText(step.error || step.content);
+  return normalizeStepType(step?.type) === "ERROR_MESSAGE" && isInterruptedErrorText(step?.error || step?.content);
 }
 
 function isInlineMediaBudgetError(text: unknown): boolean {
@@ -200,6 +244,16 @@ function applyHttpErrorClassification(
   }
 }
 
+// Malformed details and conflicting native messages cannot vouch for a retry.
+function bareNativeNotFound(err: NativeErrorPayload, provider?: Record<string, unknown>) {
+  if (![err.shortError, err.modelErrorMessage].every(v => v == null || v === "" || genericNotFound(v))) return false;
+  if (err.details == null || err.details === "") return true;
+  return !!provider && (provider.code == null || provider.code === 404) &&
+    (provider.status == null || provider.status === "NOT_FOUND") &&
+    (provider.message == null || genericNotFound(provider.message)) && provider.reason == null &&
+    (provider.details == null || Array.isArray(provider.details) && !provider.details.length);
+}
+
 function nativeErrorStep(
   step: NativeErrorStepInput | null | undefined,
   stepIndex: number,
@@ -242,6 +296,10 @@ function nativeErrorStep(
   } else if (VERIFICATION_REQUIRED_TEXT_RE.test(turnError.turn_error)) {
     turnError.turn_error_kind = "user";
   }
+  if (Number(err.errorCode) === 404 && !turnError.turn_error_kind && genericNotFound(turnError.turn_error) &&
+      bareNativeNotFound(err, errorContainer)) {
+    turnError.turn_error_kind = "transient";
+  }
   applyHttpErrorClassification(turnError, Number(err.errorCode), detailEntries, errorContainer?.message);
   // Name the planned tool steps the runtime cancelled after the refusal, only when the caller vouches for them as it
   // does for a desync (the turn's own steps, not a cancel by the user or the companion).
@@ -276,6 +334,7 @@ function streamedErrorInfo(text: unknown): TurnErrorInfo | null {
   const match = trimmed ? STREAMED_ERROR_RE.exec(trimmed) : null;
   if (match?.[1]) {
     const turnError: TurnErrorInfo = { turn_error: match[1] };
+    if (streamedNotFound(trimmed)) turnError.turn_error_kind = "transient";
     applyHttpErrorClassification(turnError, Number(match[2]));
     return turnError;
   }

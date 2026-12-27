@@ -1,32 +1,49 @@
 ---
 name: token-usage
-description: 用户的 token 用量：每台电脑上各模型、各启动器每天用了多少 token，以及用户设的预算还剩多少。用户问「今天用了多少 token」「这个月哪个模型最费」「哪台电脑用量最高」「预算还剩多少」「帮我设一个每天的上限」时用。通过 token-usage MCP 工具读取，预算的改动用 budget_set 和 budget_delete。
+description: Use Token Usage to answer questions about token counts by model, computer, launcher or day, including which model used the most tokens this month. Check remaining budgets and manage daily or weekly limits when asked.
 ---
 
-# Token 用量（token-usage 工具）
+# Token usage
 
-用量按分钟记在每台电脑上，扩展自己留了 400 天。数字是 token 数，包含输入、输出和缓存读写。页面和总览卡片读的是同一份记录。
+Answer in the user's language. Use only records returned by the Token Usage tools.
+Input, output, cache reads and cache writes count as tokens. Requests do not.
 
-工具有五个。`usage_summary`、`usage_top`、`budget_status` 只读；`budget_set` 和 `budget_delete` 会改预算。
+## This month
 
-## 工作顺序
+For “Which model used the most tokens this month, and how many did I use in total?”,
+call `usage_summary` once with `{"range":"month_to_date","group_by":"model"}`.
 
-1. **先看总量**：`usage_summary`，`range` 取 `today`、`7d` 或 `30d`。它给出这段的总量、上一段的总量（用来算环比）和按模型、机器、启动器、天的分布。
-2. **要排名时用 `usage_top`**：`dim` 取 `model`、`machine` 或 `launcher`，`n` 是要几项。
-3. **预算用 `budget_status`**：列出每个预算已用多少、占上限的比例。设预算用 `budget_set`（`span` 是 `day` 或 `week`，`limit` 是 token 数，`model` 省略表示全部模型）。删预算用 `budget_delete`，删之前向用户确认。
-4. **不编造数字**：用量只来自工具的返回。没有记录就说还没有，不要估。
+- First check that the tool offers `month_to_date`. If it is missing or rejected,
+  explain that this installation cannot report the calendar month. Never substitute `30d`.
+- Give the inclusive dates from `start_date` through `end_date` in `time_zone`.
+  Qualify the figures as recorded usage. A recent installation or a sync gap can leave days missing.
+  An empty ranking means there are no records. Do not name a winner or claim zero use.
+- Use the top-level `token_count` for all models and each `by_model` entry's `token_count`
+  for that model. Report all models tied for first. There is no prior-month comparison.
+- For a limited list such as the top three computers this month, use
+  `usage_top` with `{"range":"month_to_date","dim":"machine","n":3}`.
 
-## 工具
+## Other usage questions
 
-- `usage_summary`（只读）：`{"range": "7d"}`，可加 `group_by`（`model`、`machine`、`launcher` 或 `day`）只取一个维度。
-- `usage_top`（只读）：`{"range": "30d", "dim": "model", "n": 5}`
-- `budget_status`（只读）：`{}`
-- `budget_set`：`{"span": "day", "limit": 1000000}`，可加 `model`。
-- `budget_delete`：`{"span": "day"}`，可加 `model`。先确认。
+- Use `usage_summary` with `today`, `7d` or `30d` for today, the last seven days or the last
+  30 days. Compare `total` with `before` for the preceding equal number of days.
+  For example, `{"range":"7d"}` includes all breakdowns. Add `group_by` to request
+  just `model`, `machine`, `launcher` or `day`.
+- For a ranking, use `usage_top`, for example `{"range":"30d","dim":"model","n":5}`.
+  Choose `model`, `machine` or `launcher` for `dim`.
+- Use the model and computer names. An empty launcher means the session started directly in a terminal.
+  If there are no records, say so. Never estimate usage from the examples.
 
-## 说明的口径
+## Budgets
 
-- 环比是这段总量相对上一段的变化，由两个数相减得到，不要另算。
-- 回答用户时用模型名和机器名；没有名字的启动器是终端里直接开的会话，说成「终端直接打开」（页面上也这样叫，启动器在页面上叫「启动方式」）。
-- 预算提醒由扩展自己发：到上限的八成和全部各一次，同一天不重复。某个模型一个小时的用量超过过去 7 天同一小时均值的 5 倍时也会提醒一次。
-- 示例里的数字只用来示范；用户的用量只来自他的记录。
+The usage tools and `budget_status` are read-only. Use `budget_status` with `{}` for limits,
+usage and remaining budget. The following two tools change budgets. Include `model` for a
+specific model. Omitting it selects the global budget.
+
+- `budget_set` accepts a daily or weekly token limit, for example `{"span":"day","limit":1000000}`.
+  Use `week` for a weekly limit.
+- Confirm with the user before calling `budget_delete`, for example `{"span":"day"}`.
+
+The extension alerts at 80% and 100% of a limit, once per threshold per day.
+It also warns when a model's hourly usage exceeds five times its average for the
+same hour over the previous seven days.

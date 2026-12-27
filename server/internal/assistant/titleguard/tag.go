@@ -169,12 +169,22 @@ func WithTag(title, tag string) string {
 }
 
 // Compose builds the "MMDD | kind | topic" title for a generated conversation title and attaches the
-// owner's leading tag exactly once: when the cut topic already begins with the tag (the fallback topic
-// is cut from the first message), the tag is not drawn a second time.
+// owner's leading tag exactly once: when the topic already begins with the same tag (even with
+// different ASCII/full-width brackets or ASCII case), the owner's exact tag is kept without duplication.
 func Compose(day, kind, topic, tag string) string {
 	base := day + " | " + kind + " | " + topic
-	if tag != "" && !strings.HasPrefix(strings.TrimSpace(topic), tag) {
-		return WithTag(base, tag)
+	if tag == "" {
+		return base
 	}
-	return base
+	trimmed := strings.TrimSpace(topic)
+	if strings.HasPrefix(trimmed, tag) {
+		return base
+	}
+	if gotTag, rest := StripLeadingTag(trimmed); gotTag != "" && sameTag(gotTag, tag) {
+		if rest == "" {
+			return day + " | " + kind + " | " + tag
+		}
+		return day + " | " + kind + " | " + tag + " " + rest
+	}
+	return WithTag(base, tag)
 }

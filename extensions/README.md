@@ -15,6 +15,7 @@ Every new vertical business feature (data source, channel, integration, workflow
     - `replace github.com/nwverse/persona-extensions/pluginkit => ../../pluginkit` (when using `pluginkit`)
   - TypeScript/Node extensions reference `file:../../sdk/ts`.
 - **Strict isolation firewall**: enforced mechanically by `TestTopLevelExtensionsIsolation` in `server/internal/archguard/extensions_isolation_test.go`. No file under `extensions/<id>/` may import `github.com/nwverse/persona/server/**` or another sibling extension `extensions/<other>`.
+- **One version**: a Go program reads `ext.Program.Version` from the `persona-extension.json` it embeds. Automatic patch releases change only that file, and the hub refuses a program that answers with another version. `scripts/extensions/check-program-version.py` checks this.
 - **Private/internal extensions**: company-internal or private adapters stay in a separate private extension repository (copying the public SDK via `scripts/gen/sync-sdk.sh`) and are never committed here.
 
 ## Common Commands
@@ -33,6 +34,9 @@ python3 -I scripts/extensions/catalog_l10n.py check
 # Test a single Go extension and build its release tarball (dist/<id>-<version>.tar.gz)
 go -C extensions/<id> test -race -count=1 ./...
 bash scripts/extensions/package.sh <id>
+
+# Check that the program reports the version it is packaged with (every Go extension without an id)
+python3 -I scripts/extensions/check-program-version.py <id>
 
 # Validate all manifests against the SDK JSON schema
 go -C tools test -race -count=1 ./...

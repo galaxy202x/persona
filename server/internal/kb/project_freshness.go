@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"slices"
 	"strings"
@@ -133,28 +134,42 @@ type projectTimeline struct {
 
 func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 	out := projectTimeline{ok: true, hash: evidenceHash(nil), valid: map[string]bool{}, newer: map[string]int{}}
-	f, err := os.Open(s.path(KindProject, p.Slug, "log.md"))
-	if err != nil {
-		out.ok = errors.Is(err, os.ErrNotExist)
+	if !validProjectSlug(p.Slug) {
+		out.ok = false
 		return out
 	}
-	defer f.Close()
-	info, err := f.Stat()
+	shards, err := s.projectLogShardPaths(p.Slug)
 	if err != nil {
 		out.ok = false
 		return out
 	}
-	size := info.Size()
-	floor := size
+	activeFile, activeInfo, activeErr := openRegularFileStrict(s.path(KindProject, p.Slug, "log.md"))
+	if activeErr != nil && !errors.Is(activeErr, fs.ErrNotExist) {
+		out.ok = false
+		return out
+	}
+	var activeSize int64
+	if activeFile != nil {
+		defer activeFile.Close()
+		activeSize = activeInfo.Size()
+	}
+
+	floor := activeSize
 	cutoffs := map[string]int64{}
+	needFullCount := false
 	if inspect {
+		var reader io.ReaderAt = bytes.NewReader(nil)
+		if activeFile != nil {
+			reader = activeFile
+		}
 		for _, field := range []string{"summary", "one_line"} {
 			rec := p.FieldCoverage[field]
 			if rec.Cutoff == nil {
 				floor = 0
+				needFullCount = true
 				continue
 			}
-			if span, ok := rec.timelineRangeIn(f, size); ok {
+			if span, ok := rec.timelineRangeIn(reader, activeSize); ok {
 				out.valid[field] = true
 				floor = min(floor, span.Through)
 				cutoffs[field] = span.Through
@@ -162,37 +177,74 @@ func (s *Store) projectTimeline(p *Project, inspect bool) projectTimeline {
 			}
 		}
 	}
-	// linesBack includes an empty segment after the final newline. end is
-	// the exclusive byte position including the line's newline, if present.
-	pos, newline := size, int64(0)
-	err = linesBack(f, size, logChunk, func(line []byte) bool {
-		end := pos + newline
-		pos -= int64(len(line))
-		if bytes.HasPrefix(line, []byte("- ")) {
-			if out.end == 0 {
-				out.end = end
-			}
-			out.count++
-			for field, through := range cutoffs {
-				if end > through {
-					out.newer[field]++
+
+	if activeFile != nil && activeSize > 0 {
+		// linesBack includes an empty segment after the final newline. end is
+		// the exclusive byte position in log.md including the line's newline, if present.
+		pos, newline := activeSize, int64(0)
+		err = linesBack(activeFile, activeSize, logChunk, func(line []byte) bool {
+			end := pos + newline
+			pos -= int64(len(line))
+			if bytes.HasPrefix(line, []byte("- ")) {
+				if out.end == 0 {
+					out.end = end
+				}
+				out.count++
+				for field, through := range cutoffs {
+					if end > through {
+						out.newer[field]++
+					}
+				}
+				if len(out.lines) < projectLogWindow {
+					out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
+					out.from = pos
 				}
 			}
-			if len(out.lines) < projectLogWindow {
-				out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
-				out.from = pos
-			}
+			pos--
+			newline = 1
+			return out.count <= projectLogWindow || end > floor
+		})
+		if err != nil {
+			out.ok = false
+			return out
 		}
-		pos--
-		newline = 1
-		return out.count <= projectLogWindow || end > floor
-	})
-	slices.Reverse(out.lines)
-	out.hash, out.ok = timelineHash(f, out.from, out.end, size)
-	out.ok = out.ok && err == nil
-	if inspect && out.ok && out.end > 0 {
-		out.prefixHash, out.ok = timelineHash(f, 0, out.end, size)
+		out.hash, out.ok = timelineHash(activeFile, out.from, out.end, activeSize)
+		if inspect && out.ok && out.end > 0 {
+			out.prefixHash, out.ok = timelineHash(activeFile, 0, out.end, activeSize)
+		}
 	}
+
+	if out.ok && (len(out.lines) < projectLogWindow || out.count <= projectLogWindow || needFullCount) {
+		for i := len(shards) - 1; i >= 0 && (len(out.lines) < projectLogWindow || out.count <= projectLogWindow || needFullCount); i-- {
+			f, info, err := openRegularFileStrict(shards[i])
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				out.ok = false
+				break
+			}
+			size := info.Size()
+			if size > 0 {
+				err = linesBack(f, size, logChunk, func(line []byte) bool {
+					if bytes.HasPrefix(line, []byte("- ")) {
+						out.count++
+						if len(out.lines) < projectLogWindow {
+							out.lines = append(out.lines, withoutReplayLogMarker(string(line)))
+						}
+					}
+					return len(out.lines) < projectLogWindow || out.count <= projectLogWindow || needFullCount
+				})
+				if err != nil {
+					_ = f.Close()
+					out.ok = false
+					break
+				}
+			}
+			_ = f.Close()
+		}
+	}
+	slices.Reverse(out.lines)
 	return out
 }
 
@@ -393,7 +445,7 @@ func (e *Engine) projectFreshnessContext(ctx context.Context, p *Project, summar
 		if holder := heldBy(&p.Tagging, field); holder != "" {
 			view.LockReason, view.ReviewBy = "field_locked", holder
 		}
-		if value == "" && view.LockReason == "" && len(current) == 0 && timeline.end == 0 && timeline.ok && !p.Dirty && !p.referenceOnly() {
+		if value == "" && view.LockReason == "" && len(current) == 0 && timeline.end == 0 && timeline.count == 0 && timeline.ok && !p.Dirty && !p.referenceOnly() {
 			continue
 		}
 		view.UncoveredEvidenceCount, view.NeedsReview, view.ReviewReason = projectReview(field, &known, rec, timeline, current)

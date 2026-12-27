@@ -9,14 +9,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/a2ahop"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
-	"github.com/nwverse/persona/server/internal/assistant/convproject"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile/relayrows"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
@@ -50,7 +51,6 @@ import (
 
 // list, read, rename, archive, start one and message another. Archiving only hides a conversation (the app's "Archived"
 const (
-	archivedKey     = convpins.ArchiveKey
 	relayKey        = "assistant.relay"
 	relayMaxHops    = autonomy.DefaultRelayMaxHops
 	relayPairMax    = 20               // messages from one conversation to another …
@@ -66,176 +66,82 @@ const (
 	relayNewKey      = "new" // the (from, relayNewKey) pair counts conversation_new
 )
 
-type convArchived struct {
-	MachineID string    `json:"machine_id"`
-	At        time.Time `json:"at"`
-	By        string    `json:"by"` // user | assistant
-}
-type archiveBook struct {
-	projects convproject.Book // each conversation's knowledge-base project (#31854), under its own lock
-	mu       sync.Mutex
-	loaded   bool
-	m        map[string]*convArchived // by session id
+// archive is the owner of the archived conversations (conversation/archive). The root gives it its providers.
+func (s *Service) archive() *archive.Archive {
+	if a := s.archived.Load(); a != nil {
+		return a
+	}
+	h := archiveHost{s}
+	s.archived.CompareAndSwap(nil, archive.New(s, h, h, h, h))
+	return s.archived.Load()
 }
 
-// archivedLocked reads the set once; b.mu is held. A failed read leaves it unloaded (nothing is saved over it).
-func (s *Service) archivedLocked(ctx context.Context) bool {
-	b := &s.archived
-	if b.loaded {
-		return true
-	}
-	m := map[string]*convArchived{}
-	if st := s.store(); st != nil {
-		if _, err := st.Setting(ctx, archivedKey, &m); err != nil {
-			s.logf("load archived conversations: %v", err)
-			return false
-		}
-	}
-	if m == nil {
-		m = map[string]*convArchived{}
-	}
-	b.m, b.loaded = m, true
-	return true
+// archiveHost is the archive's settings, conversations, directions and spaces, each method one provider's.
+type archiveHost struct{ s *Service }
+
+func (h archiveHost) Main(ctx context.Context) string { return h.s.settings(ctx).Main }
+
+func (h archiveHost) Commit(ctx context.Context, id string, f *archive.Filing) error {
+	seat := archiveSeat{id: id}
+	_, err := h.s.updateProfile(ctx, func(v *Settings, _ settings.ProfileEdit) error { seat.v = v; return nil }, profileEditOptions{
+		leaders: func(leaders *[]string, w settings.ProfileEdit) error {
+			seat.leaders = leaders
+			return f.Change(ctx, seat, w)
+		},
+		sideRowOnly: func(Settings) bool { return !f.ProfileChanged() },
+		save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
+			return f.Save(ctx, w, profile)
+		}})
+	return err
 }
 
-// archiveSnapshot returns a read-only snapshot. Archive writers replace the map under prefs.change.
-func (s *Service) archiveSnapshot(ctx context.Context) (map[string]*convArchived, error) {
-	b := &s.archived
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if !s.archivedLocked(ctx) {
-		return nil, errors.New("archived conversations could not be read")
-	}
-	return b.m, nil
+func (h archiveHost) Changed(ctx context.Context) { h.s.settingsChanged(ctx) }
+func (h archiveHost) Publish(ctx context.Context) { h.s.publish(ctx) }
+
+func (h archiveHost) Available(ctx context.Context, machine, id string) error {
+	return h.s.conversationAvailable(ctx, machine, id)
 }
 
-// archivedSet is the archived conversations' machines by id; false while the set could not be read.
-func (s *Service) archivedSet() (map[string]string, bool) {
-	rows, err := s.archiveSnapshot(context.Background())
-	if err != nil {
-		return nil, false
-	}
-	out := make(map[string]string, len(rows))
-	for id, a := range rows {
-		out[id] = a.MachineID
-	}
-	return out, true
-}
-func (s *Service) isArchived(id string) bool {
-	rows, _ := s.archiveSnapshot(context.Background())
-	return rows[id] != nil
+func (h archiveHost) CheckDeleted(ctx context.Context, w archive.Write, machine, id string) error {
+	return convpins.CheckDeleted(ctx, w, machine, id, h.s.sameMachine)
 }
 
-var errArchiveMain = convpins.ErrArchiveMain
-
-// errArchiveBackground: the background supervisor is built in and stays listed (supervise_background.go).
-var errArchiveBackground = convpins.ErrArchiveBackground
-
-// setArchived archives (on) or brings back a conversation; by is who did it. It reports whether anything changed.
-func (s *Service) setArchived(ctx context.Context, machine, id string, on bool, by string) (bool, error) {
-	if err := s.conversationAvailable(ctx, machine, id); err != nil {
-		return false, err
-	}
-	// Preserve the main chat protection even if a fresh settings read fails.
-	if on && s.settings(ctx).Main == id {
-		return false, errArchiveMain
-	}
-	var changed, ended, pinChanged bool
-	var next map[string]*convArchived
-	_, err := s.updateProfile(ctx, func(v *Settings, write settings.ProfileEdit) error {
-		if on && v.Main == id {
-			return errArchiveMain
-		}
-		if on && v.BackgroundSupervisor == id {
-			return errArchiveBackground
-		}
-		rows, err := convpins.Archives[convArchived](ctx, write, machine, id, s.sameMachine)
-		if err != nil {
-			return err
-		}
-		_, was := rows[id]
-		changed = was != on
-		next = rows
-		if changed {
-			next = maps.Clone(rows)
-			if on {
-				next[id] = &convArchived{MachineID: machine, At: time.Now().UTC(), By: by}
-			} else {
-				delete(next, id)
-			}
-		}
-		// An old archive restored for the first time must also come back unpinned.
-		ended = (on || was) && slices.Contains(v.Leaders, id)
-		pinChanged = (on || was) && convpins.DropPin(&v.PinnedConversations, id)
-		if ended {
-			d, _, loaded := s.directionSnapshot(ctx, id)
-			if !loaded || d.Outside != nil {
-				return errDirectionUnavailable
-			}
-			convpins.End(&v.Leaders, id)
-		}
-		return nil
-	}, profileEditOptions{sideRowOnly: func(Settings) bool { return !ended && !pinChanged }, save: func(ctx context.Context, w settings.ProfileEdit, profile storedSettings) error {
-		err := convpins.SaveArchive(ctx, w, profile, next, changed, ended || pinChanged)
-		s.archived.mu.Lock()
-		if err == nil {
-			s.archived.m = next
-		}
-		s.archived.loaded = err == nil
-		s.archived.mu.Unlock()
-		return err
-	}})
-	if err != nil {
-		return false, err
-	}
-	if on && !ended {
-		if err := s.supervisors(ctx).EndSpaceConversation(ctx, id, "archived"); err != nil {
-			return changed, err
-		}
-	}
-	if ended {
-		s.finishEndedDirection(context.WithoutCancel(ctx), id)
-		s.settingsChanged(ctx)
-	}
-	if changed || pinChanged {
-		s.invalidateSpaceCatalog()
-		if changed && on {
-			s.afterConversationArchived(ctx, machine, id)
-		}
-		s.publish(ctx)
-	}
-	return changed, nil
-}
-func (s *Service) afterConversationArchived(ctx context.Context, machine, id string) {
-	recordSessionSeenAt(s, ctx, machine, id, time.Time{})
-	_ = s.call(ctx, machine, "assistant.cache_clear", map[string]any{"session_id": id}, nil)
-	s.handOverArchivedSide(ctx, id)
-	if database, ok := s.store().(*db.DB); ok {
-		_, _ = database.PauseConversationShares(context.WithoutCancel(ctx), machine, id, "conversation_archived")
-	}
+func (h archiveHost) MarkSeen(ctx context.Context, machine, id string) {
+	recordSessionSeenAt(h.s, ctx, machine, id, time.Time{})
 }
 
-// unarchiveOnSend brings an archived conversation back when something is sent to it (the user from the app,
-func (s *Service) unarchiveOnSend(machine, id string) bool {
-	if !s.isArchived(id) {
-		return false
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	changed, err := s.setArchived(ctx, machine, id, false, titleByUser)
-	if err != nil {
-		s.logf("unarchive %s: %v", short(id), err)
-	}
-	return changed
+func (h archiveHost) ClearCache(ctx context.Context, machine, id string) {
+	_ = h.s.call(ctx, machine, "assistant.cache_clear", map[string]any{"session_id": id}, nil)
 }
 
-// archiveRoutes: POST /api/v1/assistant/conversations/{id}/archive and …/unarchive.
-func (s *Service) archiveRoutes() {
-	convpins.ArchiveRoutes(s.handle, validSessionID, func(ctx context.Context, id string, on bool) error {
-		_, err := s.setArchived(ctx, s.directionMachine(ctx, s.settings(ctx), id), id, on, titleByUser)
-		return err
-	})
+func (h archiveHost) HandOver(ctx context.Context, id string) { h.s.handOverArchivedSide(ctx, id) }
+
+func (h archiveHost) Direction(ctx context.Context, id string) (outside, known bool) {
+	d, _, known := h.s.directionSnapshot(ctx, id)
+	return d.Outside != nil, known
 }
+
+func (h archiveHost) Unavailable() error                    { return errDirectionUnavailable }
+func (h archiveHost) Finish(ctx context.Context, id string) { h.s.finishEndedDirection(ctx, id) }
+
+func (h archiveHost) EndSpaceConversation(ctx context.Context, id string) error {
+	return h.s.supervisors(ctx).EndSpaceConversation(ctx, id, "archived")
+}
+
+func (h archiveHost) CatalogChanged() { h.s.invalidateSpaceCatalog() }
+
+// archiveSeat is conversation id's place in v and in its leaders, which updateProfile hands out for the change.
+type archiveSeat struct {
+	id      string
+	v       *Settings
+	leaders *[]string
+}
+
+func (p archiveSeat) IsMain() bool         { return p.v.Main == p.id }
+func (p archiveSeat) IsBackground() bool   { return p.v.BackgroundSupervisor == p.id }
+func (p archiveSeat) LeadsDirection() bool { return slices.Contains(*p.leaders, p.id) }
+func (p archiveSeat) StepDown()            { convpins.End(p.leaders, p.id) }
+func (p archiveSeat) Unpin() bool          { return convpins.DropPin(&p.v.PinnedConversations, p.id) }
 
 var sessionIDRe = lazyre.New(`^[A-Za-z0-9._-]{1,128}$`)
 var legacySuperviseEntryIDRe = lazyre.New(`(?m)^\d+\.\s+任务「[^\n]*?」（(todo_[A-Za-z0-9]+)(，链接 [^\n]+)?）：`) // i18n-ignore: pre-signals rendered entry header, not display copy
@@ -279,7 +185,7 @@ type relayState struct {
 	Fanout map[string]map[string]time.Time `json:"fanout,omitempty"`
 	// KeptNotes: kept messages whose senders are still to be told (keptwatch, #22428); an older version drops them.
 	KeptNotes []keptwatch.Note `json:"kept_notes,omitempty"`
-	// SetupNotified records setup failure codes already reported once to the owner per conversation.
+	// SetupNotified: by conversation, the setup failures its owner was told of once, and the senders told of each.
 	SetupNotified map[string][]string `json:"setup_notified,omitempty"`
 	// ConsumedConclusions durably remembers consumed routine_done OnceIDs when schedule marker persistence fails.
 	ConsumedConclusions map[string]time.Time `json:"consumed_conclusions,omitempty"`
@@ -523,6 +429,8 @@ func (s *Service) userSpoke(id string, clientMsgID ...string) {
 		return
 	}
 	b.ownerSpokeLocked(id, time.Now(), clientMsgID...)
+	b.holdsLocked(&b.st).RetryNow(id)
+	delete(b.msgBackoff, id)
 	delete(b.st.Hops, id)
 	delete(b.st.Handed, id)       // the owner is in it again: what they ask for there starts as they ask (relay_lead_hold.go)
 	b.roundsFrom[id] = time.Now() // the owner is in it again: its round trips count from here (#10400)
@@ -811,6 +719,7 @@ func (s *Service) admitRelay(to string, msg relayMsg, durable bool) (int, error)
 	now := time.Now().UTC()
 	metaOf := func(m relayMsg) reconcile.WakeMeta { return relayWakeMeta(to, m, b.doubted) }
 	applyAdmit := func(rs *relayState) {
+		supervisequeue.Left(b.holdsLocked(rs), to, rs.Queue[to], b.sentByLocked(to), false) // however the earlier ones left
 		item := msg
 		item.QueuedAt, item.Depth = now, len(rs.Queue[to])+1
 		pinHead := b.draining[to] || len(rs.Queue[to]) > 0 && isRelayHeadPinned(rs.Queue[to][0])
@@ -974,7 +883,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	autonomy.PutContentTaint(params, msg.ContentTaint)
 	relaypriority.ApplyRelayInterject(params, msg.Interject, msg.Owner, relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(to, time.Now()),
 		msg.InterruptAttempted || relaypriority.DigestSignalsInterruptAttempted(msg.Signals))
-	if err := s.models().ApplyRelay(ctx, machine, to, s.conversationModelPurpose(ctx, machine, to), msg.holdsSupervisionTurn(), s.supervisionRoleOf(ctx, to).IsLeader() || s.isTaskConversation(ctx, machine, to) || s.startedByTask(to), params); err != nil {
+	if err := s.models().Relay(ctx, machine, to, s.conversationModelPurpose(ctx, machine, to), msg.holdsSupervisionTurn(), s.supervisionRoleOf(ctx, to).IsLeader() || s.isTaskConversation(ctx, machine, to) || s.startedByTask(to), params, s.resolveLogicalSendModel); err != nil {
 		return superviseRoundReply{}, false, err
 	}
 	// Keep the attempt ID in the transcript even when the runtime has no logical input receipt.
@@ -1108,6 +1017,7 @@ func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg re
 			s.parkedDueDelivered(ctx, signals)
 			s.todoReadyTold(ctx, signals)
 			s.parentCloseoutTold(ctx, signals)
+			s.noteToldSignals(ctx, to, msg, signals)
 		}
 		if !s.shouldHoldSupervisionPushes(ctx, to, msg) {
 			s.noteReportTurn(to)
@@ -1135,6 +1045,7 @@ func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg re
 	s.noteHandedOver(to, msg)     // and a lead it went into waits for the owner before writable work (relay_lead_hold.go)
 	now := time.Now().UTC()
 	b := &s.relays
+	var told []string
 	b.mu.Lock()
 	if s.relayLocked(ctx) {
 		hp := relayHop{Hop: msg.Hop, At: now, From: msg.From} // a request: its first message back is the answer (hopLocked)
@@ -1146,9 +1057,15 @@ func (s *Service) relayDeliveredWithLater(ctx context.Context, to string, msg re
 			}
 		}
 		b.st.Hops[to] = hp
+		queue := b.st.Queue[to]
+		if !settleLater {
+			queue = append([]relayMsg{msg}, queue...) // it went in with a tool's result, and is off the queue already
+		}
+		told, _ = supervisequeue.Took(b.holdsLocked(&b.st), to, relayMsgID(to, msg), queue, b.sentByLocked(to), false)
 		s.saveRelayBestEffortLocked()
 	}
 	b.mu.Unlock()
+	s.tellRelayResumed(ctx, to, told)
 }
 
 // --- the tools (definitions in prompts/mcp/assistant) ---
@@ -1374,7 +1291,7 @@ func (s *Service) toolConversationsList(ctx context.Context, self string, args j
 		if c.Tags != nil && len(*c.Tags) > 0 {
 			fmt.Fprintf(&b, " · tags: %s", strings.Join(*c.Tags, ", "))
 		}
-		if p := s.archived.projects.Project(ctx, s.store(), c.SessionID); p != "" {
+		if p := s.directions.projects.Project(ctx, s.store(), c.SessionID); p != "" {
 			fmt.Fprintf(&b, " · project: %s", p)
 		}
 		if !c.UpdatedAt.IsZero() {
@@ -1504,10 +1421,10 @@ func (s *Service) toolConversationArchive(ctx context.Context, self string, args
 	c, err := s.accessibleConversation(ctx, self, a.ID)
 	if err != nil {
 		if !on { // an archived conversation may be long out of the node's list: the id alone will do
-			if id := strings.TrimSpace(a.ID); s.isArchived(id) {
+			if id := strings.TrimSpace(a.ID); s.archive().Has(id) {
 				callerSpace, _ := s.knownSpace(ctx, self)
 				if !s.crossSpaceDenied(ctx, callerSpace, s.notedSpaces(ctx, []string{id})[id]) {
-					_, err := s.setArchived(ctx, s.settings(ctx).MachineID, id, false, titleByAssistant)
+					_, err := s.archive().Set(ctx, s.settings(ctx).MachineID, id, false, titleByAssistant)
 					if err != nil {
 						return "", err
 					}
@@ -1522,7 +1439,7 @@ func (s *Service) toolConversationArchive(ctx context.Context, self string, args
 	if err := s.confirmCrossSpaceMutation(ctx, self, c, "conversation_"+action, "", action+" "+name, args, "nothing changed"); err != nil {
 		return "", err
 	}
-	changed, err := s.setArchived(ctx, c.MachineID, c.SessionID, on, titleByAssistant)
+	changed, err := s.archive().Set(ctx, c.MachineID, c.SessionID, on, titleByAssistant)
 	if err != nil {
 		return "", err
 	}
@@ -1826,7 +1743,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	if quote != nil {
 		back = relayfold.QuoteNote(quote.MessageID, quote.Part)
 	}
-	if s.unarchiveOnSend(c.MachineID, c.SessionID) {
+	if s.archive().ReopenForMessage(c.MachineID, c.SessionID) {
 		back = " It was archived; it is back in the list."
 	}
 	if !msg.Due.IsZero() {
@@ -1859,7 +1776,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 			return fmt.Sprintf("%q is running: the message is queued (%d waiting) for a tool result or delivery after the turn.%s", name, n, back), nil
 		}
 		s.drainRelays(c.MachineID, []proto.Session{c}) // deliver eligible messages after the current turn
-		return fmt.Sprintf("%q has messages waiting: the message is queued (%d waiting) and goes in after them.%s", name, n, back), nil
+		return fmt.Sprintf("%q has messages waiting: the message is queued (%d waiting) and goes in after them.%s%s", name, n, s.behindHeld(c.SessionID, self), back), nil
 	}
 	msg.Interject = interject
 	kept, err := s.tryDirectRelayWithHold(ctx, c.MachineID, c.SessionID, &msg)
@@ -1878,7 +1795,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 	}
 	f := relayFailureOf(err)
 	msg.InterruptAttempted = msg.InterruptAttempted || supervisequeue.IsSteerTimeout(err) // persisted for retry; watcher armed in sendRelay (#33624 Q5/Q6)
-	if !msg.DeliveryQueued && f != relayFailedInDoubt && f != relayFailedNotNow && f != supervisequeue.FailureOriginUnavailable && !(interject && f == relayFailedBusy) {
+	if !msg.DeliveryQueued && f != relayFailedInDoubt && !supervisequeue.Paced(f) && f != supervisequeue.FailureOriginUnavailable {
 		return "", err
 	}
 	if !interject && msg.TriedAt.IsZero() && !errors.Is(err, safetyrefusal.ErrWaits) { // waiting is no failure
@@ -1911,7 +1828,7 @@ func (s *Service) toolConversationSend(ctx context.Context, self string, args js
 		s.holdConversationInTurn(ctx, c.MachineID, c.SessionID, msg)
 		s.drainIfIdle(ctx, c.MachineID, c.SessionID)
 	} else {
-		s.scheduleQueuedRetry(c.MachineID, c.SessionID, err)
+		s.scheduleQueuedRetry(c.MachineID, c.SessionID, err, self) // the answer below tells self
 	}
 	return fmt.Sprintf("%q could not take the message now (%v): it is queued (%d waiting) and goes in once it can.%s", name, err, n, back), nil
 }
@@ -1958,12 +1875,12 @@ func (s *Service) knownSpace(ctx context.Context, self string) (string, error) {
 	return space, nil
 }
 func (s *Service) crossSpaceDenied(ctx context.Context, callerSpace, targetSpace string) bool {
-	return targetSpace != "" && targetSpace != callerSpace && s.trackPolicy(ctx, targetSpace).DenyMainRead
+	return targetSpace != "" && targetSpace != callerSpace && s.trackPolicy(ctx, targetSpace).DeniesMainRead()
 }
 func (s *Service) confirmOutboundOrErr(ctx context.Context, machine, self, targetMachine, targetSession, tool, text, summary string, args json.RawMessage, nothing string) error {
-	ok, outcome, err := s.confirmOutboundTo(ctx, machine, self, targetMachine, targetSession, false, tool, text, summary, args)
+	ok, outcome, err := s.outboundGate().ConfirmTo(ctx, machine, self, targetMachine, targetSession, false, tool, text, summary, args)
 	if err == nil && !ok {
-		return errors.New(outboundNotDone(outcome, "The user declined on the phone: "+nothing+".", nothing))
+		return errors.New(outboundonce.NotDone(outcome, "The user declined on the phone: "+nothing+".", nothing))
 	}
 	return err
 }
@@ -1997,7 +1914,7 @@ func (h borrowHost) MainCaller(ctx context.Context, self string) (string, bool) 
 	return machine, machine != "" && err == nil && !guest
 }
 func (h borrowHost) Isolated(ctx context.Context, space string) bool {
-	return h.s.trackPolicy(ctx, space).DenyMainRead
+	return h.s.trackPolicy(ctx, space).DeniesMainRead()
 }
 func (h borrowHost) Conversations(ctx context.Context, space string) []proto.Session {
 	list, _ := h.s.conversations(ctx, false, space)
@@ -2088,7 +2005,7 @@ func (h taskConversationHost) Send(ctx context.Context, p StartParams, session p
 	return h.s.sendOnce(ctx, session.MachineID, params)
 }
 func (h taskConversationHost) Archive(ctx context.Context, session proto.Session) {
-	_, _ = h.s.setArchived(ctx, session.MachineID, session.SessionID, true, titleByUser)
+	_, _ = h.s.archive().Set(ctx, session.MachineID, session.SessionID, true, titleByUser)
 }
 func (h taskConversationHost) Start(ctx context.Context, p StartParams, start func(context.Context, StartParams) (proto.Session, error)) (proto.Session, error) {
 	return h.s.startUserWith(ctx, p, start)

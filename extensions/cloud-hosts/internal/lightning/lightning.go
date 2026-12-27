@@ -75,6 +75,16 @@ type adapter struct {
 	now      func() time.Time
 	accounts []*account
 	look     time.Duration // startLook, shorter in tests
+	onJoin   func()        // test hook: a caller joins an in-flight token exchange
+}
+
+// tokenFlight is one token exchange that concurrent callers wait on while honouring their own context.
+type tokenFlight struct {
+	done      chan struct{}
+	token     string
+	err       error
+	cancelled bool
+	reused    bool
 }
 
 // account is one service-account key and the access token it was last exchanged for.
@@ -82,9 +92,10 @@ type account struct {
 	name string
 	key  string
 
-	mu      sync.Mutex // held during an exchange, so concurrent requests share one
+	mu      sync.Mutex
 	token   string
 	expires time.Time
+	flight  *tokenFlight
 
 	seenMu sync.Mutex
 	seen   []string // the last access tokens, newest last
@@ -159,24 +170,106 @@ func (acct *account) scrub(body []byte) []byte {
 }
 
 // accessToken is a token for acct: the one held unless it nears its end or is the one Lightning just rejected.
+// Concurrent callers share one in-flight exchange without holding acct.mu across the network call, so each waiter
+// still honours its own context cancellation and deadline.
 func (a *adapter) accessToken(ctx context.Context, acct *account, rejected string) (string, error) {
-	acct.mu.Lock()
-	defer acct.mu.Unlock()
-	now := a.now()
-	held := acct.token != "" && acct.token != rejected && now.Before(acct.expires)
-	if held && acct.expires.Sub(now) >= refreshMargin {
-		return acct.token, nil
-	}
-	token, life, err := a.exchange(ctx, acct)
-	if err != nil {
-		// An early renewal that failed is no reason to stop: the held token still works.
-		if held && core.AsError(err).Code != wire.CloudErrorCodeNotSignedIn {
-			return acct.token, nil
+	for {
+		acct.mu.Lock()
+		if rejected != "" && acct.token == rejected {
+			acct.token, acct.expires = "", time.Time{}
 		}
-		return "", err
+		now := a.now()
+		held := acct.token != "" && now.Before(acct.expires)
+		if held && acct.expires.Sub(now) >= refreshMargin {
+			tok := acct.token
+			acct.mu.Unlock()
+			return tok, nil
+		}
+		if err := ctx.Err(); err != nil {
+			acct.mu.Unlock()
+			return "", core.AsError(err)
+		}
+		if f := acct.flight; f != nil {
+			acct.mu.Unlock()
+			if a.onJoin != nil {
+				a.onJoin()
+			}
+			select {
+			case <-f.done:
+				if f.err != nil && f.cancelled {
+					if ctx.Err() == nil {
+						continue
+					}
+					return "", core.AsError(ctx.Err())
+				}
+				if f.err != nil {
+					return "", f.err
+				}
+				if f.reused && rejected != "" && f.token == rejected {
+					continue
+				}
+				return f.token, nil
+			case <-ctx.Done():
+				return "", core.AsError(ctx.Err())
+			}
+		}
+		f := &tokenFlight{done: make(chan struct{})}
+		acct.flight = f
+		acct.mu.Unlock()
+
+		return a.runFlight(ctx, acct, f, now)
 	}
-	acct.token, acct.expires = token, now.Add(life)
-	return token, nil
+}
+
+// runFlight executes one shared token exchange and always clears acct.flight and closes f.done, even on abnormal exit.
+func (a *adapter) runFlight(ctx context.Context, acct *account, f *tokenFlight, now time.Time) (string, error) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		acct.mu.Lock()
+		f.err = core.Failed("%s sign-in did not complete.", vendor)
+		if acct.flight == f {
+			acct.flight = nil
+		}
+		acct.mu.Unlock()
+		close(f.done)
+	}()
+
+	token, life, err := a.exchange(ctx, acct)
+	var (
+		doneAt    time.Time
+		errCode   wire.CloudErrorCode
+		cancelled bool
+	)
+	if err != nil {
+		doneAt = a.now()
+		errCode = core.AsError(err).Code
+		cancelled = ctx.Err() != nil
+	}
+
+	acct.mu.Lock()
+	switch {
+	case err == nil:
+		acct.token, acct.expires = token, now.Add(life)
+		f.token = token
+	case !cancelled && acct.token != "" && doneAt.Before(acct.expires) && errCode != wire.CloudErrorCodeNotSignedIn:
+		// An early renewal that failed is no reason to stop: the held token still works.
+		f.token = acct.token
+		f.reused = true
+	default:
+		f.err = err
+		f.cancelled = cancelled
+	}
+	acct.flight = nil
+	acct.mu.Unlock()
+	close(f.done)
+	completed = true
+	if f.err != nil {
+		return "", f.err
+	}
+	return f.token, nil
 }
 
 // exchange trades the key for an access token. The key goes to this one address only.

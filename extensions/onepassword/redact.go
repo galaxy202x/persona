@@ -72,9 +72,53 @@ func clip(text string, n int) string {
 	return string(r[:n-1]) + "…"
 }
 
+// isUnsafeControl reports ASCII control characters and Unicode BiDi override/isolate marks
+// that can spoof visual layout or corrupt terminal/CLI inputs.
+func isUnsafeControl(r rune) bool {
+	if r < 0x20 || r == 0x7f {
+		return true
+	}
+	switch {
+	case r == 0x061c, r == 0x200e, r == 0x200f:
+		return true
+	case r >= 0x202a && r <= 0x202e:
+		return true
+	case r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	return false
+}
+
+// hasUnsafeControl reports whether s contains any ASCII control or Unicode BiDi control rune.
+func hasUnsafeControl(s string) bool {
+	for _, r := range s {
+		if isUnsafeControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+// stripUnsafeControls drops BiDi marks and converts ASCII control characters into spaces
+// so callers that collapse whitespace produce clean single-line text.
+func stripUnsafeControls(s string) string {
+	if !hasUnsafeControl(s) {
+		return s
+	}
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return ' '
+		}
+		if isUnsafeControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 // oneLine is an error's words as they may be shown: on one line, without the SDK's own prefix, at most n runes.
 func oneLine(msg string, n int) string {
-	msg = strings.Join(strings.Fields(msg), " ")
+	msg = strings.Join(strings.Fields(stripUnsafeControls(msg)), " ")
 	msg = strings.TrimPrefix(msg, "error initializing client: ")
 	return clip(msg, n)
 }

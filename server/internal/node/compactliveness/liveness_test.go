@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func TestTrackerDebouncesMissingRegistryEntry(t *testing.T) {
@@ -223,4 +225,95 @@ func TestShrank(t *testing.T) {
 	if !Shrank(428111, 60000) || Shrank(428111, 400000) || Shrank(0, 1000) || Shrank(428111, 0) {
 		t.Fatal("Shrank")
 	}
+}
+
+func TestWaitNilProbeNonPositivePollClipLineAndNilTracker(t *testing.T) {
+	if err := Wait(context.Background(), nil, time.Millisecond, 10*time.Millisecond, 50*time.Millisecond); err == nil {
+		t.Fatal("Wait(nil probe) must return an error instead of succeeding or panicking")
+	}
+	// Non-positive poll must not panic in time.NewTicker.
+	if err := Wait(context.Background(), func() Progress {
+		return NewProgress(true, true, false, true, "")
+	}, 0, 10*time.Millisecond, 50*time.Millisecond); err != nil {
+		t.Fatalf("Wait(poll=0) = %v, want nil", err)
+	}
+	if err := Wait(context.Background(), func() Progress {
+		return NewProgress(true, true, false, true, "")
+	}, -time.Second, 10*time.Millisecond, 50*time.Millisecond); err != nil {
+		t.Fatalf("Wait(poll<0) = %v, want nil", err)
+	}
+
+	// Negative or zero ClipLine limit must not panic and must return "".
+	if got := ClipLine("hello world", -3); got != "" {
+		t.Fatalf("ClipLine(-3) = %q, want empty", got)
+	}
+	if got := ClipLine("hello world", 0); got != "" {
+		t.Fatalf("ClipLine(0) = %q, want empty", got)
+	}
+
+	// Nil Tracker must not panic.
+	var nilTr *Tracker
+	if !nilTr.Observe(NewObservation(false, true, false)) {
+		t.Fatal("nil Tracker must still confirm terminal observation")
+	}
+	if nilTr.Observe(NewObservation(true, false, false)) {
+		t.Fatal("nil Tracker must keep registered session alive")
+	}
+
+	// Negative offset in Since clamps to 0 instead of failing Seek.
+	p := filepath.Join(t.TempDir(), "t.jsonl")
+	if err := os.WriteFile(p, []byte(`{"type":"compacted"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	compacted, grew, _ := Since(p, -5)
+	if !compacted || !grew {
+		t.Fatalf("Since(off=-5) = (%v, %v), want (true, true)", compacted, grew)
+	}
+}
+
+func TestRapidClipLineAndTrackerDebounce(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		s := rapid.String().Draw(rt, "s")
+		n := rapid.IntRange(-5, 30).Draw(rt, "n")
+		got := ClipLine(s, n)
+		if n <= 0 {
+			if got != "" {
+				rt.Fatalf("ClipLine(%q, %d) = %q, want empty", s, n, got)
+			}
+			return
+		}
+		if len([]rune(got)) > n+1 {
+			rt.Fatalf("ClipLine(%q, %d) exceeded limit+ellipsis: %q", s, n, got)
+		}
+	})
+	rapid.Check(t, func(rt *rapid.T) {
+		confirm := rapid.IntRange(-2, 8).Draw(rt, "confirm")
+		tr := NewTracker(confirm)
+		wantConfirm := max(1, confirm)
+		streak := 0
+		steps := rapid.IntRange(1, 20).Draw(rt, "steps")
+		for i := 0; i < steps; i++ {
+			reg := rapid.Bool().Draw(rt, "reg")
+			term := rapid.Bool().Draw(rt, "term")
+			ev := rapid.Bool().Draw(rt, "ev")
+			got := tr.Observe(NewObservation(reg, term, ev))
+			if term {
+				if !got {
+					rt.Fatal("terminal must confirm immediately")
+				}
+				continue
+			}
+			if reg || ev {
+				streak = 0
+				if got {
+					rt.Fatal("registered/evidence must not confirm gone")
+				}
+			} else {
+				streak++
+				if got != (streak >= wantConfirm) {
+					rt.Fatalf("streak=%d wantConfirm=%d got=%v", streak, wantConfirm, got)
+				}
+			}
+		}
+	})
 }

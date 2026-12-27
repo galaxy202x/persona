@@ -22,11 +22,14 @@ import (
 // silently. A wrapper (a function that only passes a start on) is followed to its own callers instead.
 
 // startPrimitives open an assistant conversation; a call with DeviceSessionStart starts an Agent on a node.
-var startPrimitives = []string{"startOn", "start", "startConversationOn", "startConversation", "Start", "startMain", "startMainLocked", "startSignedIn"}
+var startPrimitives = []string{"startOn", "start", "startConversationOn", "startConversation", "Start", "startSignedIn"}
 
 // startWrappers pass a start on: their callers are the entry points.
 var startWrappers = map[string]string{
-	"startTaskAgent": "a planned task's agent start (tasks_placement.go), called by runPlanTaskStart",
+	// The main conversation's start under its lock (conversation/mainchat/start.go): Start and Held.Start are the root's
+	// start and the inbox's hand-off; ReserveMain is an entry of its own.
+	"startMainLocked": "the main conversation's start (conversation/mainchat/start.go), called by Start and ReserveMain",
+	"startTaskAgent":  "a planned task's agent start (tasks_placement.go), called by runPlanTaskStart",
 	// The same supervised start into a prepared backend workspace (#11687), called only by startTaskAgent.
 	"startBackendTask": "a planned task's prepared-backend agent start (tasks_backend_launch.go), called by startTaskAgent",
 	// The owner's handoff launch moved into its own wrapper in #18554.
@@ -106,7 +109,7 @@ var startOptOuts = map[string]string{
 	"executeInteractiveTurn":    "the same app start admitted with defer_start and run from the turn queue (interactive_turn.go): the user started it by hand",
 	"deliverQueuedInboxHandoff": "the owner's confirmed inbox handoff to a new conversation, queued (inbox_handoff_queue.go): before #22192 the app opened it with POST /api/v1/assistant/conversations",
 	"startChatAgent":            "the Lark bot's start card: the user started the Agent by hand in the chat",
-	"handoffMain":               "the machine handoff reserves the user's own main conversation on a fresh installation, without a turn: the main conversation is the supervisor",
+	"ReserveMain":               "the machine handoff reserves the user's own main conversation on a fresh installation, without a turn: the main conversation is the supervisor",
 	"startInboxAgentAuthorized": "an inbox event's policy-authorized agent: its result is the draft in the inbox, which the user reviews",
 	"draftReplyWithAgent":       "an inbox event's on-demand drafting agent: its result is the draft in the inbox, which the user reviews",
 	"runTaskOnce":               "a scheduled task's own conversation: its runs report through notify_user, and the schedule follows them (schedule/schedule.go)",
@@ -341,13 +344,13 @@ func parsePackageFuncs(t *testing.T, dir string) map[string]pkgFunc {
 	return out
 }
 
-// hostCall says whether x is a component's Host, as a field or a variable (host, h).
+// hostCall says whether x is a component's Host, as a field or a variable (host, h), or its Starter port (starter).
 func hostCall(x ast.Expr) bool {
 	if sel, ok := x.(*ast.SelectorExpr); ok {
 		x = sel.Sel
 	}
 	id, ok := x.(*ast.Ident)
-	return ok && (id.Name == "host" || id.Name == "h")
+	return ok && (id.Name == "host" || id.Name == "h" || id.Name == "starter")
 }
 
 // startEntries are the functions that start an Agent (a call with DeviceSessionStart) or call a start primitive, the

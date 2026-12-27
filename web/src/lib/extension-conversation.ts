@@ -1,5 +1,5 @@
 import { $defs } from "../../../schema/extension/workspace.schema.json";
-import { isObject } from "./extension-ui-read";
+import { isObject } from "./is-object";
 import { WORKSPACE_PRESENTATIONS, type ConversationIntent } from "./extension-wire";
 import { outcome, type UIActionResult } from "./extension-ui";
 

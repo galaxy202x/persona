@@ -8,6 +8,18 @@ const row = (id: string, extra: Partial<HostWorkspace> = {}): HostWorkspace => (
 });
 
 describe("New Agent's workspaces (#7259)", () => {
+  it("disambiguates project names in their native order and recognizes a standalone folder", () => {
+    const source = { source: "orca", project_group_id: "work", project_group_name: "Studio", project_group_order: 1 };
+    const groups = startGroups([
+      row("early", { ...source, project_group_id: "home", project_group_name: "Home", project_group_order: 2 }),
+      row("later", { ...source, project_id: "p2", project_order: 2 }),
+      row("notes", { ...source, workspace_kind: "folder-workspace", project_name: "Studio", project_order: 1 }),
+    ]);
+    expect(groups.map((g) => g.title)).toEqual(["Studio", "Studio › app", "Home › app"]);
+    expect(groups.map((g) => g.workspaces[0].source_id)).toEqual(["notes", "later", "early"]);
+    expect(startKind(groups[0].workspaces[0])).toBe("folder");
+  });
+
   it("offers only the chosen computer's Orca and Paseo workspaces that can start now", () => {
     const catalog = [
       row("paseo-main", { is_main: true }), row("orca-tree", { source: "orca" }), row("herdr", { source: "herdr" }),

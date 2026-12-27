@@ -257,9 +257,12 @@ func (s Step) Why() string { return s.why }
 // zero cooldown paces nothing: every change is asked about, and nothing is kept by rule. Triage only decides: a step
 // that keeps the grade is recorded by Keep's commit once the item's row is saved, an answer by Sort's.
 func (b *Book) Triage(id string, m Move, owner []string, cooldown time.Duration, now time.Time) Step {
-	b.mu.Lock()
-	last, _ := b.sorts.get(id)
-	b.mu.Unlock()
+	var last sorting
+	if b != nil {
+		b.mu.Lock()
+		last, _ = b.sorts.get(id)
+		b.mu.Unlock()
+	}
 	fresh := since(m.context, last.lines)
 	switch {
 	case m.sorted == "":
@@ -278,7 +281,7 @@ func (b *Book) Triage(id string, m Move, owner []string, cooldown time.Duration,
 		return Step{stepAsk, "policy"}
 	case m.keepable() && !m.pending:
 		return Step{stepKeep, "group"}
-	case !last.at.IsZero() && now.Before(last.at.Add(cooldown)):
+	case !last.at.IsZero() && !now.Before(last.at) && now.Before(last.at.Add(cooldown)):
 		return Step{stepWait, "cooldown"}
 	}
 	return Step{stepAsk, "due"}
@@ -292,6 +295,9 @@ func (b *Book) Sorted(id, context string, now time.Time) { b.sorted(id, Saw(cont
 
 // sorted records a committed sort of item id at now, of what the model was shown (seen).
 func (b *Book) sorted(id string, seen Seen, now time.Time) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	last, _ := b.sorts.get(id)
@@ -315,6 +321,9 @@ func Saw(context string, lark *assistantwire.InboxLark) Seen {
 // saved, it records the sort at the time it runs, the conversation it covered, and the @ of the owner and the reply to
 // the owner's own message it saw.
 func (b *Book) Sort(id string, seen Seen) (commit func()) {
+	if b == nil {
+		return func() {}
+	}
 	return func() { b.sorted(id, seen, Now()) }
 }
 
@@ -322,6 +331,9 @@ func (b *Book) Sort(id string, seen Seen) (commit func()) {
 // is saved, it counts m's conversation as covered and m's @ and reply to the owner as seen; the cooldown still counts
 // from the last model sort.
 func (b *Book) Keep(id string, m Move) (commit func()) {
+	if b == nil {
+		return func() {}
+	}
 	lines, mention, reply := hashLines(m.context), m.mention(), m.replied()
 	return func() {
 		b.mu.Lock()
@@ -333,6 +345,9 @@ func (b *Book) Keep(id string, m Move) (commit func()) {
 
 // Forget drops what the Book holds about item id (the Inbox let it go): its sort and its admission backoff.
 func (b *Book) Forget(id string) {
+	if b == nil {
+		return
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.sorts.del(id)

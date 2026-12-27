@@ -61,13 +61,15 @@ struct ReplyModelTests {
 
     private func project(_ items: [Item], asked: String? = nil, agent: String? = nil,
                          activeFallback: ModelRefusal? = nil, stale: Bool = false,
-                         liveID: String? = nil, folded: Bool = false) -> [ChatLine] {
+                         liveID: String? = nil, folded: Bool = false,
+                         reportedModels: [String: String]? = nil) -> [ChatLine] {
         let blocks = ChatStore.rebuild(items, settled: nil).blocks
         let builder = ChatLines(openWork: [], foldSupervision: folded, foldBackground: folded, main: folded)
         var lines = builder.build(blocks, live: liveID)
         lines = ModelChanges.mark(lines)
         return ModelChanges.markReplyModels(lines, asked: asked, replyModelAgent: agent,
-                                            activeModelFallback: activeFallback, stale: stale)
+                                            activeModelFallback: activeFallback, stale: stale,
+                                            reportedModels: reportedModels)
     }
 
     private func replyModels(_ lines: [ChatLine]) -> [ReplyModel] {
@@ -330,5 +332,24 @@ struct ReplyModelTests {
         let eff = AssistantModelChoice.effective(session: session, response: nil, rule: .own)
         #expect(eff.model == "seed-ultrafast[1m]")
         #expect(AssistantModelChoice.displayName(eff, response: nil) == "Seed Ultrafast")
+    }
+
+    @Test func reportedModelsSuppressesAliasFalsePositiveAndKeepsDowngradesAndSwitchIsolation() throws {
+        let session = try JSON.decoder.decode(Session.self, from: Data(
+            #"{"machine_id":"box","session_id":"s2","launcher":"team-gw","model":"model-alpha-20261118","requested_model":"gateway/team-model-alpha-cc[1m]","reported_models":{"gateway/team-model-alpha-cc":"model-alpha-20261118"}}"#.utf8
+        ))
+        #expect(session.reportedModels == ["gateway/team-model-alpha-cc": "model-alpha-20261118"])
+
+        let matched = replyModels(project(exchange(1, "model-alpha-20261118"), asked: session.requestedModel, reportedModels: session.reportedModels))
+        #expect(matched == [ReplyModel(answered: "model-alpha-20261118", picked: "gateway/team-model-alpha-cc[1m]", switched: nil, off: false)])
+
+        let downgraded = replyModels(project(exchange(1, "model-beta-20261118"), asked: session.requestedModel, reportedModels: session.reportedModels))
+        #expect(downgraded == [ReplyModel(answered: "model-beta-20261118", picked: "gateway/team-model-alpha-cc[1m]", switched: nil, off: true)])
+
+        let switchedItems = exchange(1, "model-alpha-20261118") + [switched(3, "gateway/team-model-beta-cc")] + exchange(4, "model-alpha-20261118")
+        let afterSwitch = replyModels(project(switchedItems, asked: "gateway/team-model-beta-cc", reportedModels: session.reportedModels))
+        #expect(afterSwitch.count == 2)
+        #expect(afterSwitch[1].picked == "gateway/team-model-beta-cc")
+        #expect(afterSwitch[1].off == true)
     }
 }

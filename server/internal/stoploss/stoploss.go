@@ -378,8 +378,9 @@ type Store interface {
 }
 
 type cachedSnap struct {
-	snap   proto.StopLossSnapshot
-	synced bool
+	snap          proto.StopLossSnapshot
+	synced        bool
+	authoritative bool
 }
 
 // ControllerOption configures a Controller.
@@ -439,10 +440,19 @@ func (c *Controller) HasStore() bool { return c != nil && c.store != nil }
 // (always true for storeless in-memory controllers).
 func (c *Controller) IsHydrated() bool { return c != nil && (!c.HasStore() || c.hydrated.Load()) }
 
-func (c *Controller) storeSnapshotLocked(snap proto.StopLossSnapshot) proto.StopLossSnapshot {
+func (c *Controller) isCacheAuthoritative() bool {
+	if c == nil {
+		return true
+	}
+	cur := c.cache.Load()
+	return cur != nil && cur.authoritative
+}
+
+func (c *Controller) storeSnapshotLocked(snap proto.StopLossSnapshot, authoritative bool) proto.StopLossSnapshot {
 	now := c.now()
 	cur := c.cache.Load()
-	if cur != nil && cur.synced && snap.Revision <= cur.snap.Revision {
+	if cur != nil && cur.synced && (snap.Revision < cur.snap.Revision ||
+		(snap.Revision == cur.snap.Revision && (cur.authoritative || !authoritative))) {
 		return proto.StopLossSnapshot{
 			Revision:   cur.snap.Revision,
 			Directives: activeDirectivesAt(cur.snap.Directives, now),
@@ -454,7 +464,7 @@ func (c *Controller) storeSnapshotLocked(snap proto.StopLossSnapshot) proto.Stop
 		Directives: activeDirectivesAt(snap.Directives, now),
 		SyncedAt:   cmp.Or(snap.SyncedAt, now),
 	}
-	c.cache.Store(&cachedSnap{snap: norm, synced: true})
+	c.cache.Store(&cachedSnap{snap: norm, synced: true, authoritative: authoritative})
 	return norm
 }
 
@@ -472,8 +482,10 @@ func (c *Controller) Hydrate(ctx context.Context) (proto.StopLossSnapshot, error
 		return proto.StopLossSnapshot{}, err
 	}
 	c.mu.Lock()
-	out := c.storeSnapshotLocked(snap)
-	c.hydrated.Store(true)
+	out := c.storeSnapshotLocked(snap, true)
+	if c.isCacheAuthoritative() {
+		c.hydrated.Store(true)
+	}
 	c.mu.Unlock()
 	out.Directives = activeDirectivesAt(out.Directives, c.now())
 	return out, nil
@@ -487,7 +499,7 @@ func (c *Controller) TryHydrate(ctx context.Context, minInterval time.Duration) 
 	}
 	nowNs := c.now().UnixNano()
 	lastNs := c.hydrateRetryAt.Load()
-	if minInterval > 0 && lastNs > 0 && nowNs-lastNs < minInterval.Nanoseconds() {
+	if minInterval > 0 && lastNs > 0 && nowNs >= lastNs && nowNs-lastNs < minInterval.Nanoseconds() {
 		return false
 	}
 	if !c.hydrateRetryAt.CompareAndSwap(lastNs, nowNs) {
@@ -507,7 +519,7 @@ func (c *Controller) Expire(ctx context.Context) (int64, proto.StopLossSnapshot,
 		if err != nil {
 			return 0, c.Snapshot(), err
 		}
-		if n > 0 || !c.IsHydrated() {
+		if n > 0 || !c.IsHydrated() || !c.isCacheAuthoritative() {
 			snap, herr := c.Hydrate(ctx)
 			if herr != nil {
 				return n, c.Snapshot(), herr
@@ -546,7 +558,11 @@ func (c *Controller) Activate(ctx context.Context, in proto.StopLossDirective, t
 		return proto.StopLossDirective{}, proto.StopLossSnapshot{}, errors.New("stoploss: nil controller")
 	}
 	if c.store != nil {
-		created, err := c.store.ActivateStopLossDirective(ctx, norm, ttl.Milliseconds())
+		ttlMillis := ttl.Milliseconds()
+		if ttl > 0 && ttlMillis == 0 {
+			ttlMillis = 1
+		}
+		created, err := c.store.ActivateStopLossDirective(ctx, norm, ttlMillis)
 		if err != nil {
 			return proto.StopLossDirective{}, proto.StopLossSnapshot{}, err
 		}
@@ -557,12 +573,14 @@ func (c *Controller) Activate(ctx context.Context, in proto.StopLossDirective, t
 			defer c.mu.Unlock()
 			cur := c.Snapshot()
 			next := append(slices.DeleteFunc(slices.Clone(cur.Directives), func(d proto.StopLossDirective) bool { return d.ID == created.ID }), created)
-			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, created.Revision), Directives: next, SyncedAt: c.now()})
+			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, created.Revision), Directives: next, SyncedAt: c.now()}, false)
 			return created, out, nil
 		}
 		c.mu.Lock()
-		out := c.storeSnapshotLocked(snap)
-		c.hydrated.Store(true)
+		out := c.storeSnapshotLocked(snap, true)
+		if c.isCacheAuthoritative() {
+			c.hydrated.Store(true)
+		}
 		c.mu.Unlock()
 		return created, out, nil
 	}
@@ -578,6 +596,9 @@ func (c *Controller) Activate(ctx context.Context, in proto.StopLossDirective, t
 	norm.ClearedBy = ""
 	if norm.ExpiresAt.IsZero() && ttl > 0 {
 		norm.ExpiresAt = now.Add(ttl)
+	}
+	if c.mem == nil {
+		c.mem = map[proto.StopLossDirectiveID]proto.StopLossDirective{}
 	}
 	c.mem[norm.ID] = norm
 	return norm, c.memSnapshotLocked(now), nil
@@ -607,12 +628,14 @@ func (c *Controller) Clear(ctx context.Context, id proto.StopLossDirectiveID, cl
 			defer c.mu.Unlock()
 			cur := c.Snapshot()
 			next := slices.DeleteFunc(slices.Clone(cur.Directives), func(d proto.StopLossDirective) bool { return d.ID == cleanID })
-			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, cleared.Revision), Directives: next, SyncedAt: c.now()})
+			out := c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: max(cur.Revision, cleared.Revision), Directives: next, SyncedAt: c.now()}, false)
 			return cleared, out, true, nil
 		}
 		c.mu.Lock()
-		out := c.storeSnapshotLocked(snap)
-		c.hydrated.Store(true)
+		out := c.storeSnapshotLocked(snap, true)
+		if c.isCacheAuthoritative() {
+			c.hydrated.Store(true)
+		}
 		c.mu.Unlock()
 		return cleared, out, true, nil
 	}
@@ -656,8 +679,10 @@ func (c *Controller) List(ctx context.Context, includeAll bool, limit int) ([]pr
 		}
 		if !includeAll && len(items) < limit {
 			c.mu.Lock()
-			c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: rev, Directives: items, SyncedAt: c.now()})
-			c.hydrated.Store(true)
+			c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: rev, Directives: items, SyncedAt: c.now()}, true)
+			if c.isCacheAuthoritative() {
+				c.hydrated.Store(true)
+			}
 			c.mu.Unlock()
 		}
 		return items, rev, nil
@@ -689,7 +714,7 @@ func (c *Controller) memSnapshotLocked(now time.Time) proto.StopLossSnapshot {
 	for _, d := range c.mem {
 		all = append(all, d)
 	}
-	return c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: c.memRev, Directives: all, SyncedAt: now})
+	return c.storeSnapshotLocked(proto.StopLossSnapshot{Revision: c.memRev, Directives: all, SyncedAt: now}, true)
 }
 
 // Snapshot returns a lock-free point-in-time snapshot of active non-expired directives.

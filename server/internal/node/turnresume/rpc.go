@@ -11,6 +11,9 @@ import (
 // automatic resume or the ordinary settled answer_again. It returns ctx
 // unchanged for any other method.
 func HandleSendRPC(ctx context.Context, d Deps, method string, raw json.RawMessage, sessionID, newSessionID string) (context.Context, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	switch method {
 	case assistantwire.DeviceAssistantResumeTurn:
 		req, err := Decode(raw, sessionID, newSessionID)

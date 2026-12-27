@@ -3,6 +3,8 @@ package larkhost
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -14,20 +16,20 @@ import (
 func TestProvide(t *testing.T) {
 	saved := port
 	t.Cleanup(func() { port = saved })
-	port = moduleswitch.NewPort[func(Host) Layer]("larkhosttest")
+	port = moduleswitch.NewPort[func(Host, Start) Layer]("larkhosttest")
 	var on moduleswitch.Set
 	if InBuild(on) {
 		t.Fatal("in the build without a module")
 	}
-	if _, ok := New(on, nil); ok {
+	if _, ok := New(on, nil, Start{}); ok {
 		t.Fatal("a layer without a module")
 	}
 	made := 0
-	Provide("rec", func(Host) Layer { made++; return None{} })
-	if _, ok := New(on, nil); !ok || made != 1 || !InBuild(on) {
+	Provide("rec", func(Host, Start) Layer { made++; return None{} })
+	if _, ok := New(on, nil, Start{}); !ok || made != 1 || !InBuild(on) {
 		t.Fatalf("made %d", made)
 	}
-	if _, ok := New(moduleswitch.Off("rec"), nil); ok || made != 1 || InBuild(moduleswitch.Off("rec")) {
+	if _, ok := New(moduleswitch.Off("rec"), nil, Start{}); ok || made != 1 || InBuild(moduleswitch.Off("rec")) {
 		t.Fatalf("made %d", made)
 	}
 	defer func() {
@@ -35,7 +37,26 @@ func TestProvide(t *testing.T) {
 			t.Fatal("provided twice without a panic")
 		}
 	}()
-	Provide("rec", func(Host) Layer { return nil })
+	Provide("rec", func(Host, Start) Layer { return nil })
+}
+
+// hostMethods is how many methods Host has. It only falls: a helper the module can work out itself, or be given once in
+// Start, is no question to the core. Lower it with each method that goes.
+const hostMethods = 113
+
+func TestHostOnlyShrinks(t *testing.T) {
+	host := reflect.TypeFor[Host]()
+	if n := host.NumMethod(); n != hostMethods {
+		t.Errorf("Host has %d methods, want %d: lower hostMethods when one goes, and never raise it", n, hostMethods)
+	}
+	gone := []string{"PostNow", "PostLater", "Logf", "Timings", "Lang", "Now", "ChatNow", "ClipFallback", "AnswerLanguage", "TabName",
+		"FeishuCardChartsEnabled", "Unreachable", "Offline", "Answered", "WebBase", "OpenLinkButton", "SessionLink", "TodoLink",
+		"IxToolName", "SourceChannels", "ResolveInteraction", "ClarifyInteraction", "AskState"}
+	for m := range host.Methods() {
+		if slices.Contains(gone, m.Name) {
+			t.Errorf("Host.%s is back: the module has its own", m.Name)
+		}
+	}
 }
 
 // None, the port without a channel, is a bot switched off: its status reads (no error) as neither on nor ready, it

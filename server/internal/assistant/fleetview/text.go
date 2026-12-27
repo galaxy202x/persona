@@ -84,6 +84,7 @@ func LocalizeSession(l i18n.Lang, s *proto.Session) {
 	if l != i18n.ZhHans || s.ReadOnlyReason == proto.ReadOnlyClaudeUnbound {
 		s.ReadOnlyReason = localizeReadOnlyReason(l, s.ReadOnlyReason)
 	}
+	s.TurnError = TurnErrorText(l, s.TurnError)
 	if l == i18n.ZhHans {
 		return
 	}
@@ -190,6 +191,24 @@ var claudeLiveTexts = map[string]string{
 	proto.AttentionClaudeDesktopComputer:    "attention_claude_desktop_computer",
 	proto.AttentionClaudePluginPassedOver:   "attention_claude_plugin_passed_over",
 	proto.AttentionClaudeAnswer:             "attention_claude_answer",
+}
+
+// agyCutTexts are the keys of what Antigravity's companion says of a session that ended while it waited for a background
+// command, by its words, which are the English ones (integrations/antigravity/src/dead-conversations.ts, cutCommandText).
+var agyCutTexts = sync.OnceValue(func() map[string]string {
+	out := map[string]string{}
+	for _, key := range [...]string{"agy_cut_running", "agy_cut_ended", "agy_cut_unknown"} {
+		out[tt(i18n.En, key)] = key
+	}
+	return out
+})
+
+// TurnErrorText is a session's turn error in l when it is one of them; anything else stays as it is.
+func TurnErrorText(l i18n.Lang, s string) string {
+	if key, ok := agyCutTexts()[s]; ok {
+		return tt(l, key)
+	}
+	return s
 }
 
 // claudeLiveText is one of them in l; anything else stays as it is.

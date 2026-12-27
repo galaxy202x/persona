@@ -12,7 +12,7 @@ import (
 
 func TestOwnerActionIssuesOnlyOneBoundClarificationProof(t *testing.T) {
 	h := &Manager{}
-	action := h.issueOwnerAction(channel.Feishu, "ix1")
+	action := h.chans.in.actions.Press(channel.Feishu, "ix1")
 	params, _ := json.Marshal(map[string]any{"interaction_id": "ix1", "action": action, "channel": channel.Feishu,
 		"kind": proto.IxPermission, "clarify": true, "text": "Why?", "client_msg_id": "question-1",
 		"machine_id": "mac", "session_id": "s1"})

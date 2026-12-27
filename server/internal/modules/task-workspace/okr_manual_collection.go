@@ -64,7 +64,7 @@ func validManualRequestID(id string) bool {
 // manifest, cadence and triggers into one immutable approval digest.
 func okrCollectorSpecFor(def okrwire.MeasurementDefinition, manifest string) modapi.CollectorSpec {
 	return modapi.CollectorSpec{
-		MachineID:    modapi.MachineID(def.Script.MachineID),
+		MachineID:    modapi.CollectorMachineID(def.Script.MachineID),
 		Directory:    def.Script.Directory,
 		EveryMinutes: int(def.ExpectedCadence / time.Minute),
 		Manifest:     manifest,

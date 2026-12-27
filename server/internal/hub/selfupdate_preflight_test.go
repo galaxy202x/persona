@@ -23,7 +23,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/hub/updateprogram/upgradetest"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 	installupgrade "github.com/nwverse/persona/server/internal/upgrade"
@@ -318,12 +317,7 @@ func releaseAdmissionDatabases(t *testing.T, h *Hub, advanced db.MigrationTrack)
 	}
 	active := hub
 	if advanced == db.ManagerMigrationTrack() {
-		managerURL, _ := upgradetest.Database(t, base, db.ManagerSet)
-		own := managerconf.OwnDatabase{URL: managerURL, Container: "fixture", Moved: time.Now()}
-		if err := managerconf.WriteOwnDatabase(h.cfg.dir, own); err != nil {
-			t.Fatal(err)
-		}
-		active, err = db.Attach(t.Context(), managerURL, db.ManagerSet)
+		active, err = db.Attach(t.Context(), upgradetest.OwnManager(t, base, h.cfg.dir), db.ManagerSet)
 		if err != nil {
 			t.Fatal(err)
 		}

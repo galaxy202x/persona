@@ -59,19 +59,43 @@ func CleanTodo(s string, max int) string {
 	return strings.Trim(Cut(s, max), "，。,.：:；;、 ") // i18n-ignore: what a prompt opens with, matched
 }
 
-// Cut is s cut to max characters, never inside a joined emoji (👨‍👩‍👧‍👦 is kept whole or dropped) or before a
-// combining mark.
+// Cut is s cut to max characters, never inside a joined emoji (👨‍👩‍👧‍👦 is kept whole or dropped),
+// a regional-indicator flag pair (🇺🇸), or before a combining/enclosing mark (1️⃣).
 func Cut(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) <= max {
 		return s
 	}
 	n := max
-	for n > 0 && (r[n] == '\u200d' || r[n-1] == '\u200d' || r[n] == '\ufe0f' || unicode.Is(unicode.Mn, r[n]) ||
-		(r[n] >= 0x1f3fb && r[n] <= 0x1f3ff)) {
-		n--
+	for n > 0 {
+		if r[n] == '\u200d' || r[n-1] == '\u200d' || r[n] == '\ufe0f' ||
+			unicode.Is(unicode.Mn, r[n]) || unicode.Is(unicode.Me, r[n]) ||
+			(r[n] >= 0x1f3fb && r[n] <= 0x1f3ff) {
+			n--
+			continue
+		}
+		if isRegionalIndicator(r[n]) && oddPrecedingRegionalIndicators(r, n) {
+			n--
+			continue
+		}
+		break
 	}
 	return strings.TrimSpace(string(r[:n]))
+}
+
+func isRegionalIndicator(r rune) bool {
+	return r >= 0x1f1e6 && r <= 0x1f1ff
+}
+
+func oddPrecedingRegionalIndicators(r []rune, n int) bool {
+	count := 0
+	for i := n - 1; i >= 0 && isRegionalIndicator(r[i]); i-- {
+		count++
+	}
+	return count%2 == 1
 }
 
 // PromptLike: title reads as a prompt rather than a name for the work: longer than max, or it opens with what

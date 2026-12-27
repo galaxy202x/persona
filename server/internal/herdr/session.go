@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // One user account has one default herdr server, and what runs in its panes (`personad launch`, the hooks) finds the
@@ -34,10 +35,17 @@ func Session() string {
 		}
 		return s
 	}
-	if os.Getenv("HERDR_SOCKET_PATH") != "" {
+	if socketOverride() != "" {
 		return ""
 	}
 	return OwnSession()
+}
+
+func socketOverride() string {
+	if p := os.Getenv("HERDR_SOCKET_PATH"); p != "" || !osproc.IsHarmonyOS() {
+		return p
+	}
+	return os.Getenv("HERDR_CLIENT_SOCKET_PATH")
 }
 
 // OwnSession is the session of this process's data directory (DataDirSession of PERSONA_HOME), whatever
@@ -72,7 +80,7 @@ func DataDirSession(home, dir string) string {
 // talks to one (the CLI would otherwise find the default server), and its socket in place of one the node's
 // environment may name (a node started in another session's pane has that one's). nil: inherit.
 func (c *Client) env() []string {
-	if c.Session == "" {
+	if c.Session == "" && (!osproc.IsHarmonyOS() || c.Socket == "") {
 		return nil
 	}
 	env := os.Environ()
@@ -82,9 +90,14 @@ func (c *Client) env() []string {
 			out = append(out, kv)
 		}
 	}
-	out = append(out, "HERDR_SESSION="+c.Session)
+	if c.Session != "" {
+		out = append(out, "HERDR_SESSION="+c.Session)
+	}
 	if c.Socket != "" {
 		out = append(out, "HERDR_SOCKET_PATH="+c.Socket)
+		if osproc.IsHarmonyOS() && os.Getenv("HERDR_CLIENT_SOCKET_PATH") == "" {
+			out = append(out, "HERDR_CLIENT_SOCKET_PATH="+c.Socket)
+		}
 	}
 	return out
 }

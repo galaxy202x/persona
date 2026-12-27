@@ -2,7 +2,9 @@ package mcpcatalog
 
 import (
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -128,10 +130,15 @@ func DirHasParent(dir string) bool {
 	if !strings.Contains(dir, "..") {
 		return false
 	}
-	for component := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
-		if component == ".." {
+	for i := 0; i < len(dir); {
+		j := i
+		for j < len(dir) && dir[j] != '/' && dir[j] != '\\' {
+			j++
+		}
+		if dir[i:j] == ".." {
 			return true
 		}
+		i = j + 1
 	}
 	return false
 }
@@ -147,7 +154,58 @@ func ScannedConfigDir(goos, dir string) string {
 	if DirHasParent(dir) {
 		return dir
 	}
-	return filepath.Clean(dir)
+	return cleanWindowsDir(dir)
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
+func cleanWindowsDir(dir string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Clean(dir)
+	}
+	if dir == "" {
+		return "."
+	}
+	slashed := strings.ReplaceAll(dir, `\`, "/")
+	if strings.HasPrefix(slashed, "//") {
+		rest := strings.TrimLeft(slashed[2:], "/")
+		if rest == "" {
+			return `\\`
+		}
+		parts := strings.Split(rest, "/")
+		var segs []string
+		for _, seg := range parts {
+			if seg == "" || seg == "." {
+				continue
+			}
+			segs = append(segs, seg)
+		}
+		if len(segs) == 0 {
+			return `\\`
+		}
+		if len(segs) == 2 && (segs[0] == "?" || segs[0] == ".") && len(segs[1]) == 2 && isASCIIAlpha(segs[1][0]) && segs[1][1] == ':' && strings.HasSuffix(slashed, "/") {
+			return `\\` + segs[0] + `\` + segs[1] + `\`
+		}
+		return `\\` + strings.Join(segs, `\`)
+	}
+	if len(slashed) >= 2 && isASCIIAlpha(slashed[0]) && slashed[1] == ':' {
+		drive := slashed[:2]
+		tail := slashed[2:]
+		if tail == "" {
+			return drive + "."
+		}
+		return drive + strings.ReplaceAll(path.Clean(tail), "/", `\`)
+	}
+	cleaned := path.Clean(slashed)
+	if !strings.HasPrefix(cleaned, "/") && strings.HasPrefix(slashed, "./") {
+		first, _, _ := strings.Cut(cleaned, "/")
+		if strings.ContainsRune(first, ':') {
+			cleaned = "./" + cleaned
+		}
+	}
+	return strings.ReplaceAll(cleaned, "/", `\`)
 }
 
 // EnvFlag reports whether an environment variable value represents a truthy flag.
@@ -192,11 +250,12 @@ func PSSettingsFlag(line string) string {
 		iSp := strings.Index(rest, " --settings ")
 		iEq := strings.Index(rest, " --settings=")
 		var idx, step int
+		isEq := false
 		switch {
 		case iSp >= 0 && (iEq < 0 || iSp < iEq):
 			idx, step = iSp, len(" --settings ")
 		case iEq >= 0:
-			idx, step = iEq, len(" --settings=")
+			idx, step, isEq = iEq, len(" --settings="), true
 		default:
 			out = strings.TrimSpace(out)
 			if out == "" || strings.HasPrefix(out, "{") {
@@ -212,7 +271,7 @@ func PSSettingsFlag(line string) string {
 		if loc := psEnvAssignRe.FindStringIndex(rest); loc != nil && loc[0] < end {
 			end = loc[0]
 		}
-		if v := strings.TrimSpace(rest[:end]); v != "" {
+		if v := strings.TrimSpace(rest[:end]); v != "" || isEq {
 			out = v
 		}
 		rest = rest[end:]

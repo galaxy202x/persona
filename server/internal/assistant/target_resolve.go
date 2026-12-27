@@ -124,7 +124,7 @@ func (s *Service) spaceRoute(cfg Settings) devicelist.SpaceRoute {
 		s.nodeOfflineSince, s.machineLink, s.physicalSameMachine, s.trackSpaceNode,
 		func(ctx context.Context, space string) bool {
 			_, ok := s.spaceTrack(ctx, space)
-			return ok && s.trackPolicy(ctx, space).strictness() == 0
+			return ok && s.trackPolicy(ctx, space).Strictness() == 0
 		}, s.resolveDeviceForTarget, func(ctx context.Context, machine, required string) string {
 			candidates := []string{required}
 			if required == "" {

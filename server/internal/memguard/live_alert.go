@@ -166,6 +166,9 @@ func (m *liveHeapMonitor) resetLocked() {
 }
 
 func (m *liveHeapMonitor) isAlerting() bool {
+	if m == nil {
+		return false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.alerting
@@ -203,7 +206,7 @@ func (m *liveHeapMonitor) observe(now time.Time, softLimit int64, u usage, snaps
 		m.highStreak++
 		m.lowStreak = 0
 		if m.highStreak >= m.policy.alertSamples {
-			if !m.alerting || now.Sub(m.lastAlert) >= m.policy.cooldown {
+			if !m.alerting || now.Before(m.lastAlert) || now.Sub(m.lastAlert) >= m.policy.cooldown {
 				m.alerting = true
 				m.lastAlert = now
 				line = formatLiveHeapAlert(m.role, live, limit, ratioPct, m.policy.alertPercent, m.highStreak,

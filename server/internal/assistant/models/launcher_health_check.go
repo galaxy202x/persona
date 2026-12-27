@@ -369,8 +369,8 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 	// The lists leave out what the settings do not allow. One memo for them and for whether the settings were read: a
 	// launcher that is missing because they were not is not gone.
 	read := WithSettingsMemo(ctx)
-	_, settingsKnown := c.readDiscoveredRules(read)
-	list, _, known, err := c.MachineLaunchersOn(read, d.ID, "")
+	rules, settingsKnown := c.readDiscoveredRules(read)
+	list, hostRuntime, known, partial, err := c.machineLaunchersOn(read, d.ID, "")
 	if err != nil {
 		c.host.Logf("launcher health: %s: launchers: %v", d.ID, err)
 		return nil, nil
@@ -380,6 +380,12 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 	// "Test again" of one runtime launcher the machine lists (#14534): a person asked for this check, so it runs
 	// whatever the launcher's record says, though rounds check a runtime's launcher only as whileFailing allows.
 	asked := only != "" && slices.Contains(runtimes, only)
+	// When login-shell discovery returned a partial list, missing launchers keep their health records; an explicit
+	// "Test again" for one of those retained launchers still probes it without accepting unknown names.
+	if !asked && partial && !hostRuntime && only != "" && !slices.Contains(names, only) &&
+		c.canProbeRetainedOnPartialList(read, d.ID, only, list, rules) {
+		asked = true
+	}
 	if asked && !slices.Contains(names, only) {
 		names = append(names, only)
 	}
@@ -393,81 +399,84 @@ func (c *Component) CheckMachine(ctx context.Context, d assistantwire.Device, cf
 		}
 	}
 	// A record goes with its launcher: one the machine no longer lists, not one this run merely does not check (a
-	// runtime's launcher nobody runs on keeps the record a failed start left, #14534).
-	listed := slices.Clone(names)
-	for _, l := range list {
-		listed = append(listed, l.Name)
-	}
-	b := &c.health
-	b.Mu.Lock()
-	c.HealthLoadLocked(ctx)
-	removed := false
-	for key, r := range b.Recs {
-		if r.Machine != d.ID || !settingsKnown {
-			continue
+	// runtime's launcher nobody runs on keeps the record a failed start left, #14534). When the node returned a partial
+	// list (login-shell discovery did not complete), missing launchers are not gone and keep their health records.
+	if settingsKnown && !partial {
+		listed := slices.Clone(names)
+		for _, l := range list {
+			listed = append(listed, l.Name)
 		}
-		if len(r.Endpoints) > 0 {
-			var kept, dropped []assistantwire.EndpointHealth
-			for _, ep := range r.Endpoints {
-				name := ep.Launcher
-				if name == "" && len(r.Endpoints) == 1 {
-					name = r.Launcher
-				}
-				if name != "" && slices.Contains(listed, name) {
-					kept = append(kept, ep)
-				} else {
-					dropped = append(dropped, ep)
-				}
+		b := &c.health
+		b.Mu.Lock()
+		c.HealthLoadLocked(ctx)
+		removed := false
+		for key, r := range b.Recs {
+			if r.Machine != d.ID {
+				continue
 			}
-			if len(kept) == 0 {
+			if len(r.Endpoints) > 0 {
+				var kept, dropped []assistantwire.EndpointHealth
+				for _, ep := range r.Endpoints {
+					name := ep.Launcher
+					if name == "" && len(r.Endpoints) == 1 {
+						name = r.Launcher
+					}
+					if name != "" && slices.Contains(listed, name) {
+						kept = append(kept, ep)
+					} else {
+						dropped = append(dropped, ep)
+					}
+				}
+				if len(kept) == 0 {
+					delete(b.Recs, key)
+					delete(b.RecheckAt, key)
+					b.deleteRecheckAtLocked(d.ID, r.Launcher)
+					for _, ep := range dropped {
+						if ep.Launcher != "" {
+							b.deleteRecheckAtLocked(d.ID, ep.Launcher)
+						}
+					}
+					removed = true
+					continue
+				}
+				if len(dropped) > 0 {
+					r.Endpoints = kept
+					if len(r.TransientMisses) > 0 {
+						r.TransientMisses = maps.Clone(r.TransientMisses)
+					}
+					for _, ep := range dropped {
+						if ep.Launcher != "" {
+							b.deleteRecheckAtLocked(d.ID, ep.Launcher)
+							delete(r.TransientMisses, ep.Launcher)
+						}
+					}
+					if len(r.TransientMisses) == 0 {
+						r.TransientMisses = nil
+					}
+					if !slices.ContainsFunc(kept, func(ep assistantwire.EndpointHealth) bool {
+						return ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit)
+					}) {
+						r.ResetsAt, r.LimitModels, r.LimitResets = nil, nil, nil
+					}
+					aggregateEndpoints(r, cmp.Or(kept[0].Launcher, r.Launcher))
+					b.rev++
+					r.Rev = b.rev
+					removed = true
+				}
+				continue
+			}
+			if !slices.Contains(listed, r.Launcher) {
 				delete(b.Recs, key)
 				delete(b.RecheckAt, key)
 				b.deleteRecheckAtLocked(d.ID, r.Launcher)
-				for _, ep := range dropped {
-					if ep.Launcher != "" {
-						b.deleteRecheckAtLocked(d.ID, ep.Launcher)
-					}
-				}
-				removed = true
-				continue
-			}
-			if len(dropped) > 0 {
-				r.Endpoints = kept
-				if len(r.TransientMisses) > 0 {
-					r.TransientMisses = maps.Clone(r.TransientMisses)
-				}
-				for _, ep := range dropped {
-					if ep.Launcher != "" {
-						b.deleteRecheckAtLocked(d.ID, ep.Launcher)
-						delete(r.TransientMisses, ep.Launcher)
-					}
-				}
-				if len(r.TransientMisses) == 0 {
-					r.TransientMisses = nil
-				}
-				if !slices.ContainsFunc(kept, func(ep assistantwire.EndpointHealth) bool {
-					return ep.Kind == assistantwire.LauncherErrorKind(ErrKindUsageLimit)
-				}) {
-					r.ResetsAt, r.LimitModels, r.LimitResets = nil, nil, nil
-				}
-				aggregateEndpoints(r, cmp.Or(kept[0].Launcher, r.Launcher))
-				b.rev++
-				r.Rev = b.rev
 				removed = true
 			}
-			continue
 		}
-		if !slices.Contains(listed, r.Launcher) {
-			delete(b.Recs, key)
-			delete(b.RecheckAt, key)
-			b.deleteRecheckAtLocked(d.ID, r.Launcher)
-			removed = true
+		if removed {
+			c.healthSaveLocked(ctx)
 		}
+		b.Mu.Unlock()
 	}
-	if removed {
-		c.healthSaveLocked(ctx)
-	}
-	b.Mu.Unlock()
 	var out []LauncherHealth
 	for i, name := range names {
 		if ctx.Err() != nil {
@@ -538,13 +547,15 @@ func (c *Component) checkMachineChannel(ctx context.Context, d assistantwire.Dev
 		records, _ := c.CheckMachine(ctx, d, cfg, false, "")
 		return dedupeHealthRecords(records)
 	}
-	list, _, known, err := c.MachineLaunchersOn(ctx, d.ID, "")
+	read := WithSettingsMemo(ctx)
+	rules, _ := c.readDiscoveredRules(read)
+	list, hostRuntime, known, partial, err := c.machineLaunchersOn(read, d.ID, "")
 	if err != nil {
 		c.host.Logf("launcher health: %s: launchers: %v", d.ID, err)
 		return nil
 	}
 	installed := installedRuntimesOn(d, list)
-	names, _, runtimes := c.HealthLaunchersOf(ctx, d.ID, list, known)
+	names, _, runtimes := c.HealthLaunchersOf(read, d.ID, list, known)
 	candidates := slices.Clone(names)
 	for _, rt := range runtimes {
 		if !slices.Contains(candidates, rt) {
@@ -553,7 +564,7 @@ func (c *Component) checkMachineChannel(ctx context.Context, d assistantwire.Dev
 	}
 	var matched []string
 	for _, name := range candidates {
-		target := c.ResolveHealthTarget(ctx, d.ID, name)
+		target := c.ResolveHealthTarget(read, d.ID, name)
 		if target.channel != channel && name != channel {
 			continue
 		}
@@ -561,6 +572,11 @@ func (c *Component) checkMachineChannel(ctx context.Context, d assistantwire.Dev
 			continue
 		}
 		matched = append(matched, name)
+	}
+	if partial && !hostRuntime && len(matched) == 0 {
+		if name, ok := c.retainedPartialChannelLauncher(read, d.ID, channel, list, rules); ok {
+			matched = append(matched, name)
+		}
 	}
 	var out []LauncherHealth
 	for _, name := range matched {
@@ -572,6 +588,65 @@ func (c *Component) checkMachineChannel(ctx context.Context, d assistantwire.Dev
 		}
 	}
 	return dedupeHealthRecords(out)
+}
+
+func isDesktopAppLauncherName(name string) bool {
+	return name == ClaudeDesktopLauncher || name == "codex-app"
+}
+
+func (c *Component) canProbeRetainedOnPartialList(ctx context.Context, machine, name string, list []proto.Launcher, rules discoveredRules) bool {
+	if name == "" || proto.IsExternalLauncher(name) || isDesktopAppLauncherName(name) {
+		return false
+	}
+	if slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == name }) {
+		return false // present in the partial list and intentionally excluded from health checks
+	}
+	if _, managed := c.ManagedOn(ctx, machine, name); managed {
+		return false // managed/local-registered launchers are populated independently of shell discovery
+	}
+	if slices.Contains(rules.hidden, name) {
+		return false
+	}
+	rec, ok := c.LauncherHealth(ctx, machine, name)
+	if !ok || rec.Machine != machine || rec.Launcher != name || rec.ChannelKind == proto.ChannelManaged {
+		return false
+	}
+	return c.retainedPartialLauncherAllowed(machine, name, rec, rules)
+}
+
+func (c *Component) retainedPartialLauncherAllowed(machine, name string, rec LauncherHealth, rules discoveredRules) bool {
+	for _, seen := range rules.seen[machine] {
+		if seen.Name != name {
+			continue
+		}
+		if !StartableLauncher(seen) && !runtimeLauncher(seen) && !(seen.Name == "claude" && seen.Source == "builtin") {
+			return false
+		}
+		return c.isDiscoveredAllowedWith(machine, seen, rules.hidden, rules.optIn)
+	}
+	candidate := proto.Launcher{Name: name, Agent: rec.Agent}
+	if c.isDiscoveredAllowedWith(machine, candidate, rules.hidden, rules.optIn) {
+		return true
+	}
+	if rec.ChannelKind == "" || rec.ChannelKind == proto.ChannelExternalShell {
+		candidate.Source = "path"
+		return c.isDiscoveredAllowedWith(machine, candidate, rules.hidden, rules.optIn)
+	}
+	return false
+}
+
+func (c *Component) retainedPartialChannelLauncher(ctx context.Context, machine, channel string, list []proto.Launcher, rules discoveredRules) (string, bool) {
+	if channel == "" {
+		return "", false
+	}
+	rec, ok := c.LauncherHealth(ctx, machine, channel)
+	if !ok || rec.Machine != machine || rec.Launcher == "" || (rec.Channel != channel && rec.Launcher != channel) {
+		return "", false
+	}
+	if !c.canProbeRetainedOnPartialList(ctx, machine, rec.Launcher, list, rules) {
+		return "", false
+	}
+	return rec.Launcher, true
 }
 
 func dedupeHealthRecords(in []LauncherHealth) []LauncherHealth {
@@ -892,21 +967,59 @@ func (c *Component) HealthDetour(ctx context.Context, m assistantwire.Device, la
 }
 
 // HealthLines are agents_list's lines about the launchers that are actively failing (machine: only there).
-// Neutral not_logged_in native channels are excluded.
+// Neutral not_logged_in native channels are excluded. AGY model quotas are only partial limits, not whole-launcher
+// outages, so they are listed separately with the affected models.
 func (c *Component) HealthLines(ctx context.Context, machine string) string {
 	var b strings.Builder
+	var unavailable, modelQuota []LauncherHealth
 	for _, r := range c.HealthRecords(ctx, "", machine) {
 		if !r.Failing() {
 			continue
 		}
-		if b.Len() == 0 {
-			b.WriteString("Launchers that do not work now (agent_start / task_plan move off them):\n")
+		if r.AgyQuota() {
+			modelQuota = append(modelQuota, r)
+		} else {
+			unavailable = append(unavailable, r)
 		}
-		fmt.Fprintf(&b, "- machine=%s launcher=%s · %s · %s: %s · checked %s", r.Machine, r.Launcher, r.State, r.Kind, textfmt.Clip(r.Error, 200), textfmt.Ago(r.CheckedAt))
-		if note := r.resetNote(); note != "" {
-			b.WriteString(" · " + note)
+	}
+	for _, group := range []struct {
+		header  string
+		records []LauncherHealth
+		partial bool
+	}{
+		{"Launchers that do not work now (agent_start / task_plan move off them):\n", unavailable, false},
+		{"Launchers with model-specific usage limits (not whole-launcher outages; other models are not blocked by these records):\n", modelQuota, true},
+	} {
+		if len(group.records) == 0 {
+			continue
 		}
-		b.WriteString("\n")
+		b.WriteString(group.header)
+		for _, r := range group.records {
+			kind := r.Kind
+			if group.partial {
+				kind = "partial usage_limit"
+			}
+			fmt.Fprintf(&b, "- machine=%s launcher=%s · %s · %s: %s · checked %s", r.Machine, r.Launcher, r.State, kind, textfmt.Clip(r.Error, 200), textfmt.Ago(r.CheckedAt))
+			if note := r.resetNote(); note != "" {
+				b.WriteString(" · " + note)
+			}
+			if group.partial {
+				models := make([]string, 0, len(r.LimitFamilies()))
+				for _, model := range r.LimitFamilies() {
+					model = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(model), "model:"))
+					if model != "" {
+						models = append(models, model)
+					}
+				}
+				slices.Sort(models)
+				models = slices.Compact(models)
+				if len(models) == 0 {
+					models = append(models, "unknown")
+				}
+				b.WriteString(" · limit_models=" + strings.Join(models, ","))
+			}
+			b.WriteString("\n")
+		}
 	}
 	return b.String()
 }

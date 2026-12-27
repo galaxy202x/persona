@@ -3,7 +3,8 @@
 // tracks compact done/total progress, and surfaces `needs_you` / active-ask child blockers
 // at the top in `waiting` (`needs_you`) so no urgent child is ever hidden inside a fold.
 
-import { checksAsOpen, TRIAGE_SECTIONS, type Triage, type TriageGroup, type TriageResult, type TriageSection } from "./todo-triage";
+import { TRIAGE_SECTIONS, type Triage, type TriageGroup, type TriageResult, type TriageSection } from "./todo-triage";
+import { checksAsOpen } from "./todo-blockers";
 import { openAsk, type Todo } from "./todos";
 
 export interface GoalChildEntry {

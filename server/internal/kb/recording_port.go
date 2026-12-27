@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
 
@@ -57,21 +56,43 @@ func (e *Engine) sensitiveMeetingDocument(urls []string) bool {
 	if len(cleanURLs) == 0 || e == nil || e.Store == nil {
 		return false
 	}
-	for _, entry := range e.List(KindDoc, "") {
-		it, ok := e.Store.Item(KindDoc, entry.ID)
-		if !ok || (!it.Sensitive && !kbwire.IsSensitiveCategory(it.Category)) {
+	for _, tok := range tokens {
+		if sid := SafeID(tok); sid != "" {
+			it, exists, err := e.Store.ItemStrict(KindDoc, sid)
+			if err != nil {
+				return true
+			}
+			if exists {
+				if sens, _ := SensitivityOfItem(it); sens {
+					return true
+				}
+			}
+		}
+	}
+	matchToken := func(name, tok string) bool {
+		if name == "" {
+			return false
+		}
+		lowerName, lowerTok := strings.ToLower(name), strings.ToLower(tok)
+		return lowerName == lowerTok || strings.HasSuffix(lowerName, ":"+lowerTok) || strings.HasSuffix(lowerName, "/"+lowerTok)
+	}
+	for _, it := range e.Store.Items(KindDoc) {
+		if sens, _ := SensitivityOfItem(it); !sens {
 			continue
 		}
-		id, docURL := it.ID, it.URL
 		for _, u := range cleanURLs {
-			if docURL != "" && recordingwire.SameArtifactURL(docURL, u) {
+			if it.URL != "" && recordingwire.SameArtifactURL(it.URL, u) {
 				return true
 			}
 		}
 		for _, tok := range tokens {
-			if strings.EqualFold(id, tok) || strings.HasSuffix(strings.ToLower(id), ":"+strings.ToLower(tok)) ||
-				strings.HasSuffix(strings.ToLower(id), "/"+strings.ToLower(tok)) {
+			if matchToken(it.ID, tok) {
 				return true
+			}
+			for _, alias := range it.Aliases {
+				if matchToken(alias, tok) {
+					return true
+				}
 			}
 		}
 	}

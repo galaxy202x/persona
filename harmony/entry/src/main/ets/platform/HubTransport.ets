@@ -1106,7 +1106,7 @@ export class HubTransport {
     this.connectionStage = 'open_socket';
     this.socketEvent('attempt');
     try {
-      const path = this.streamPath === '/api/v1/ws' ? this.streamPath + '?features=sessions_list,counts_view' : this.streamPath;
+      const path = this.streamPath === '/api/v1/ws' ? this.streamPath + '?features=sessions_list,counts_view,features_changed' : this.streamPath;
       const requestPath = routePath(this.endpoint, path);
       const cancelled = new Promise<void>((_, reject) => { this.openReject = reject; });
       const open = this.endpoint.scheme === 'https' ? this.connectSecure(requestPath, generation) : this.connectPlain(requestPath, generation);

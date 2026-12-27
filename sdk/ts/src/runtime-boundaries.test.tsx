@@ -1,7 +1,7 @@
 /** @jsxImportSource @persona/extension */
 import { expect, test } from "bun:test";
 import { connect } from "./index.ts";
-import { Carousel, Grid, Section, View, mount, useFetch, useEffect, type StateAdapter } from "./ui.ts";
+import { Button, Carousel, Grid, Row, Section, Text, View, callback, mount, useFetch, useEffect, type StateAdapter } from "./ui.ts";
 
 const allow = { authorize: () => true };
 const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
@@ -175,4 +175,56 @@ test("invalid protocol frames cannot crash dispatch or consume pending replies",
   expect(await pending).toEqual({ value: "current" });
   conn.line(JSON.stringify({ id: "later", method: "ping" })); await conn.drain();
   expect(output.at(-1)).toEqual({ id: "later", result: {} }); conn.close();
+});
+
+test("child, prop, and event arrays use bounded numeric slots without invoking custom iterators or double-reading getters", async () => {
+  // 1. Child arrays: custom iterator on length-0 array cannot bypass traversal bounds, and getters cannot pass sibling checks then swap to duplicates.
+  const evilChildren: any[] = [];
+  let childIterCalls = 0;
+  Object.defineProperty(evilChildren, Symbol.iterator, {
+    value: function* () { childIterCalls++; while (true) yield null; },
+  });
+  const emptySession = mount(<View key="root"><Section key="main">{evilChildren}</Section></View>, { ...allow, limits: { props: 16 } });
+  expect(childIterCalls).toBe(0);
+  expect(emptySession.current().view.sections[0].items).toEqual([]);
+  emptySession.dispose();
+
+  const swapping: any[] = [undefined, <Text key="b" text="second" />];
+  let slotReads = 0;
+  Object.defineProperty(swapping, 0, {
+    enumerable: true,
+    get() {
+      slotReads++;
+      return slotReads === 1 ? <Text key="a" text="first" /> : <Text key="b" text="swapped-duplicate" />;
+    },
+  });
+  const snapSession = mount(<View key="root"><Section key="main">{swapping}</Section></View>, allow);
+  expect(slotReads).toBe(1);
+  expect(snapSession.current().view.sections[0].items.map(item => item.key)).toEqual(["a", "b"]);
+  snapSession.dispose();
+
+  // 2. Prop arrays: custom iterator is ignored; numeric indices 0..length-1 are lowered directly.
+  const evilProp: number[] = [1, 2];
+  let propIterCalls = 0;
+  Object.defineProperty(evilProp, Symbol.iterator, {
+    value: function* () { propIterCalls++; for (let i = 0; i < 1000; i++) yield i; },
+  });
+  const propSession = mount(<View key="root"><Section key="main"><Row key="r" title="x" spark={{ values: evilProp }} /></Section></View>, { ...allow, limits: { props: 32 } });
+  expect(propIterCalls).toBe(0);
+  expect((propSession.current().view.sections[0].items[0] as any).spark.values).toEqual([1, 2]);
+  propSession.dispose();
+
+  // 3. Event value arrays: custom iterator cannot hide sparse holes (undefined).
+  const sparseEvent: any[] = ["ok", ,];
+  let eventIterCalls = 0;
+  Object.defineProperty(sparseEvent, Symbol.iterator, {
+    value: function* () { eventIterCalls++; yield "ok"; },
+  });
+  const parser = callback<unknown[]>(() => {}, {}, v => v as unknown[]);
+  const evSession = mount(<View key="root"><Section key="main"><Button key="btn" title="Go" action={parser} /></Section></View>, allow);
+  const snap = evSession.current();
+  const actionId = (snap.view.sections[0].items[0] as { action: { id: string } }).action.id;
+  await expect(evSession.event({ generation: snap.generation, version: snap.version, eventId: "e1", key: "btn", actionId, values: sparseEvent })).rejects.toThrow("acyclic JSON");
+  expect(eventIterCalls).toBe(0);
+  evSession.dispose();
 });

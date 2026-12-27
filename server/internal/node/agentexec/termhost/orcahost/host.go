@@ -32,6 +32,8 @@ import (
 // so every write that carries text first makes sure the agent is in front (front), and refuses with nothing typed
 // when it cannot tell.
 type Host struct {
+	groupWrites chan struct{} // one project group writer, independent of terminal polls
+
 	c        *orcart.Client
 	local    Local
 	goos     string // "" uses runtime.GOOS; tests set "windows" or "linux" to exercise platform branches anywhere
@@ -122,7 +124,7 @@ var (
 )
 
 func New(client *orcart.Client, local Local) *Host {
-	return &Host{c: client, local: local}
+	return &Host{c: client, local: local, groupWrites: make(chan struct{}, 1)}
 }
 
 // Orca's pane variables in the processes of its terminals: the pane key, and the alias Claude Code does not scrub.
@@ -272,13 +274,62 @@ func orcaTopology(l *orcart.TerminalList) string {
 	return strings.Join(parts, "\n")
 }
 
+// A folder project's repository ID may itself be "folder". Its checkout still has a "::" separator.
+func standaloneFolder(id string) bool {
+	return strings.HasPrefix(id, "folder:") && !strings.Contains(id, "::")
+}
+
+func localFolderID(w Worktree) string {
+	id := strings.TrimPrefix(w.WorktreeID, "folder:")
+	if !standaloneFolder(w.WorktreeID) || w.HostID != "local" || !FolderWorkspace(w) || w.Removing || strings.TrimSpace(id) != id {
+		return ""
+	}
+	return id
+}
+
+// A worktree created under a folder has no parentWorktreeId. Its workspaceLineage
+// carries both instance ids. Join that edge only within this fresh display snapshot,
+// before the terminal and chat readers cache it. Mutation checks still use the raw rows.
+func displayWorktrees(ctx context.Context, c *orcart.Client, after string) ([]Worktree, string, bool, error) {
+	trees, snapshot, same, err := c.Worktrees(ctx, after)
+	if err != nil || same {
+		return trees, snapshot, same, err
+	}
+	folders := map[string]string{}
+	for i := range trees {
+		w := &trees[i]
+		if !standaloneFolder(w.WorktreeID) {
+			continue
+		}
+		if _, duplicate := folders[w.WorktreeID]; duplicate {
+			folders[w.WorktreeID] = ""
+		} else {
+			folders[w.WorktreeID] = localFolderID(*w)
+		}
+	}
+	if len(folders) > 0 {
+		for i := range trees {
+			w := &trees[i]
+			l := w.WorkspaceLineage
+			if l == nil || w.ParentWorktreeID != "" || w.HostID != "local" || w.Removing || FolderWorkspace(*w) {
+				continue
+			}
+			if l.ChildInstanceID != "" && l.ChildInstanceID == w.InstanceID &&
+				l.ParentInstanceID != "" && l.ParentInstanceID == folders[l.ParentWorkspaceKey] {
+				w.ParentWorktreeID = l.ParentWorkspaceKey
+			}
+		}
+	}
+	return trees, snapshot, false, nil
+}
+
 // worktrees is worktree.ps, the last full answer when Orca says nothing changed since. An error leaves the rows out:
 // the panes are still listed, their states from the fallback.
 func (h *Host) worktrees(ctx context.Context) []orcart.Worktree {
 	h.mu.Lock()
 	after := h.treesID
 	h.mu.Unlock()
-	trees, id, unchanged, err := h.c.Worktrees(ctx, after)
+	trees, id, unchanged, err := displayWorktrees(ctx, h.c, after)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	switch {
@@ -448,7 +499,7 @@ func (v *orcaView) layout() *host.Layout {
 // Spaces reads the complete worktree catalog, including worktrees with no terminal.
 // Unlike agent discovery's best-effort hook rows, catalog failures must reach the caller.
 func (h *Host) Spaces(ctx context.Context) ([]host.Space, error) {
-	trees, _, _, err := h.c.Worktrees(ctx, "")
+	trees, _, _, err := displayWorktrees(ctx, h.c, "")
 	if err != nil {
 		return nil, RuntimeError(err)
 	}
@@ -475,6 +526,7 @@ func (h *Host) Spaces(ctx context.Context) ([]host.Space, error) {
 				Pinned: w.IsPinned})
 		}
 	}
+	h.placeProjects(ctx, out)
 	return out, nil
 }
 

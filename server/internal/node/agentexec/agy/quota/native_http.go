@@ -2,12 +2,14 @@ package quota
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"runtime"
@@ -49,6 +51,12 @@ func WithServerTokenEnv(env []string, token string) []string {
 
 // WaitHTTPPort polls path for up to one second until agy's native log reports its local HTTP port.
 func WaitHTTPPort(ctx context.Context, path string) int {
+	if path == "" {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	tick := time.NewTicker(50 * time.Millisecond)
@@ -80,11 +88,19 @@ type acpParams struct {
 
 // ProbeACP starts the native service only after negotiating ACP version 1.
 func ProbeACP(out *json.Encoder, lines *bufio.Scanner) bool {
+	if out == nil || lines == nil {
+		return false
+	}
 	init := acpParams{
 		ProtocolVersion: 1, ClientCapabilities: &struct{}{},
 		ClientInfo: map[string]string{"name": "persona", "version": "0.1.0"},
 	}
 	return acpCall(out, lines, 1, "initialize", init) && acpCall(out, lines, 2, "session/list", acpParams{})
+}
+
+func isNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
 // Skip shell startup output and unrelated notifications until the matching reply.
@@ -100,12 +116,12 @@ func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, par
 	}
 	for lines.Scan() {
 		var reply struct {
-			ID     int             `json:"id"`
+			ID     *int            `json:"id"`
 			Result json.RawMessage `json:"result"`
 			Error  json.RawMessage `json:"error"`
 		}
-		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
-			if reply.Result == nil || reply.Error != nil {
+		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID != nil && *reply.ID == id && (len(reply.Result) > 0 || len(reply.Error) > 0) {
+			if !isNonNullJSON(reply.Result) || isNonNullJSON(reply.Error) {
 				return false
 			}
 			if method == "initialize" {
@@ -133,6 +149,18 @@ func NativeHTTPClient() *http.Client {
 // ReadNativeJSON posts a ConnectRPC JSON request to agy's local HTTP language server.
 // When csrfToken is non-empty, it is sent in the X-Codeium-Csrf-Token header (required by agy 1.6.0+).
 func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToken, method, body string, limit int64) ([]byte, error) {
+	if ctx == nil {
+		return nil, errors.New("Antigravity native request requires context")
+	}
+	if client == nil {
+		return nil, errors.New("Antigravity native request requires HTTP client")
+	}
+	if port <= 0 || port > 65535 {
+		return nil, errors.New("Antigravity native request port out of range")
+	}
+	if limit < 0 {
+		return nil, errors.New("Antigravity native response size limit must be non-negative")
+	}
 	url := "http://127.0.0.1:" + strconv.Itoa(port) + NativeService + method
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, strings.NewReader(body))
 	if err != nil {
@@ -151,7 +179,11 @@ func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToke
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("Antigravity native request failed")
 	}
-	payload, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	readLimit := limit
+	if readLimit < math.MaxInt64 {
+		readLimit++
+	}
+	payload, err := io.ReadAll(io.LimitReader(resp.Body, readLimit))
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +195,9 @@ func ReadNativeJSON(ctx context.Context, client *http.Client, port int, csrfToke
 
 // QueryUserStatusPort calls GetUserStatus on the local language server and parses its identity facts.
 func QueryUserStatusPort(ctx context.Context, client *http.Client, port int, csrfToken string) (userStatus, bool) {
+	if ctx == nil || client == nil || port <= 0 || port > 65535 {
+		return userStatus{}, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, StatusTimeout)
 	defer cancel()
 	payload, err := ReadNativeJSON(ctx, client, port, csrfToken, "GetUserStatus", `{"metadata":{}}`, 64<<10)

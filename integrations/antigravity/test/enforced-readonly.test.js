@@ -251,7 +251,11 @@ test('enforced readonly session forces default mode, isolates ACP worker pool, b
   )
   await assert.rejects(
     n.peer.call('session.send', { session_id: roPid, text: 'hi', enforce_readonly: false }),
-    (err) => err?.code === 'readonly_unsupported',
+    { code: 'readonly_unsupported', data: { delivered: 'none', retryable: false } },
+  )
+  await assert.rejects(
+    n.peer.call('session.send', { session_id: roPid, text: 'hi', mode: 'auto', enforce_readonly: true, readonly_sandbox: effectiveSandbox }),
+    { code: 'modes_unsupported', data: { delivered: 'none', retryable: false } },
   )
 
   async function sendPerm(toolCall) {

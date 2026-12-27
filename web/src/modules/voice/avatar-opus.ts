@@ -160,14 +160,21 @@ export class AvatarOpusDecoder implements AvatarOpusDecoding {
     if (this.decoder && this.decoder.state === "closed") {
       this.decoder = null;
       this.configured = false;
+      this.epoch++;
+      this.pending = [];
     }
     if (!this.decoder) {
-      const dec = this.makeDecoder(
-        (data) => this.handleOutput(dec, data),
-        () => this.handleError(dec),
-      );
-      this.decoder = dec;
-      this.configured = false;
+      try {
+        const dec = this.makeDecoder(
+          (data) => this.handleOutput(dec, data),
+          () => this.handleError(dec),
+        );
+        this.decoder = dec;
+        this.configured = false;
+      } catch {
+        this.recordFailure();
+        return false;
+      }
     }
     if (!this.configured) {
       try {

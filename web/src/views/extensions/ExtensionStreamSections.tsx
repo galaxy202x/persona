@@ -16,7 +16,7 @@ import { LineCache } from "../../lib/code-review";
 import { NativeMediaContext } from "./native-media";
 import { t } from "../../i18n";
 import { mergeBoundModel, RefreshAnchor } from "./extension-refresh";
-import { evaluateActionValues } from "../../lib/view-expr";
+import { evaluateActionValues } from "../../lib/view-expr-data";
 import "./ExtensionSheet.css";
 const reviewCaches = new WeakMap<ExtensionUIStreamSession, { epoch: string; lines: Map<string, LineCache> }>();
 

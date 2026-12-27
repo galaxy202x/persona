@@ -102,16 +102,16 @@ func deferred(ctx context.Context, err error) bool {
 }
 
 type projectDigest struct {
-	Summary    string     `json:"summary"`
-	OneLine    string     `json:"one_line"`
-	Goal       string     `json:"goal"`
-	MyRole     string     `json:"my_role"`
-	Kind       string     `json:"kind"`
-	Status     string     `json:"status"`
-	Importance string     `json:"importance"`
-	Relevance  modelScore `json:"relevance"`
-	Tags       []string   `json:"tags"`
-	Keywords   []string   `json:"keywords"`
+	Summary    string          `json:"summary"`
+	OneLine    string          `json:"one_line"`
+	Goal       string          `json:"goal"`
+	MyRole     string          `json:"my_role"`
+	Kind       string          `json:"kind"`
+	Status     string          `json:"status"`
+	Importance modelImportance `json:"importance"`
+	Relevance  modelScore      `json:"relevance"`
+	Tags       []string        `json:"tags"`
+	Keywords   []string        `json:"keywords"`
 }
 
 // RefreshProjects rewrites the summaries of projects with news, at most max model calls per run, failed ones included

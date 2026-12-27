@@ -158,7 +158,9 @@ extension MarkdownUI.Theme {
                 if heading { FontWeight(.medium) }
             }
             .paragraph { config in
-                config.label.runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
+                config.label
+                    .inlineFormulaSizing(config.content)
+                    .runFonts().fixedSize(horizontal: false, vertical: true).relativeLineSpacing(.em(ReplyMetrics.lineSpacing))
                     .markdownTextStyle { FontSize(.em(size)) } // around the line spacing too, which is in its em
             }
     }

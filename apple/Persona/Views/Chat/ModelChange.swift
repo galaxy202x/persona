@@ -197,6 +197,44 @@ struct ModelChanges {
         agent == "agy" && ModelNames.isOrchestrator(pick)
     }
 
+    private static let replyWindowSuffixRegex = try! NSRegularExpression(
+        pattern: #"\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$"#,
+        options: [.caseInsensitive]
+    )
+
+    static func expectedReportedModel(for pick: String?, in reportedModels: [String: String]?) -> String? {
+        guard let reportedModels, !reportedModels.isEmpty else { return nil }
+        let clean = ModelNames.cleanRef(pick)
+        guard !clean.isEmpty else { return nil }
+        let fullRange = NSRange(clean.startIndex..., in: clean)
+        let base = replyWindowSuffixRegex
+            .stringByReplacingMatches(in: clean, range: fullRange, withTemplate: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if let direct = reportedModels[clean]?.trimmingCharacters(in: .whitespacesAndNewlines), !direct.isEmpty {
+            return direct
+        }
+        if !base.isEmpty, base != clean,
+           let baseHit = reportedModels[base]?.trimmingCharacters(in: .whitespacesAndNewlines), !baseHit.isEmpty {
+            return baseHit
+        }
+        let cleanLower = clean.lowercased()
+        let baseLower = base.lowercased()
+        for (k, v) in reportedModels {
+            let key = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let val = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !val.isEmpty && (key == cleanLower || (!baseLower.isEmpty && key == baseLower)) {
+                return val
+            }
+        }
+        return nil
+    }
+
+    private static func matchesPickedModel(_ pick: String?, _ answered: String, reportedModels: [String: String]?) -> Bool {
+        if ModelNames.same(pick, answered) { return true }
+        guard let expected = expectedReportedModel(for: pick, in: reportedModels) else { return false }
+        return ModelNames.same(expected, answered)
+    }
+
     /// Attaches a `ReplyModel` to each finished visible exchange's reply (or finished work line when there are no
     /// reply words), consumes `model_switch` notices so they never render as messages/notices, and marks mismatches
     /// against the picked model (`asked` or recorded switch), matching `web/src/lib/model-change.ts` `markReplyModels`.
@@ -205,7 +243,8 @@ struct ModelChanges {
         asked: String? = nil,
         replyModelAgent: String? = nil,
         activeModelFallback: ModelRefusal? = nil,
-        stale: Bool = false
+        stale: Bool = false,
+        reportedModels: [String: String]? = nil
     ) -> [ChatLine] {
         var out = lines
         var consumedSwitches: Set<Int> = []
@@ -392,7 +431,7 @@ struct ModelChanges {
             let pick = m.turnModel ?? era.pick ?? (!era.marked && idx == latestIdx ? (fallbackAsk ?? orchestratorAsk) : nil)
             let orchestrated = isOrchestrated(era.agent, pick)
             let switched = (m.switched != nil && !orchestrated) ? m.switched : nil
-            let off = pick != nil && !ModelNames.same(pick, m.answered)
+            let off = pick != nil && !matchesPickedModel(pick, m.answered, reportedModels: reportedModels)
                 && (!orchestrated || m.fallback || (idx == latestIdx && currentFallback != nil))
             out[m.anchorIndex].replyModel = ReplyModel(answered: m.answered, picked: pick, switched: switched, off: off)
         }

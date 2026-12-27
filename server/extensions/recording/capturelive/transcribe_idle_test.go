@@ -30,10 +30,11 @@ func TestSweepIdleLiveTranscriptionsClosesDetachedAndIdleRuns(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
+	svc.liveEndWait = 10 * time.Millisecond // this service never answers end
 	const recID = "11111111-1111-4111-8111-111111111111"
-	lt, err := svc.StartLiveTranscription(context.Background(), recID)
+	lt, err := svc.startLiveRun(context.Background(), recID, 0)
 	if err != nil {
-		t.Fatalf("StartLiveTranscription: %v", err)
+		t.Fatalf("startLiveRun: %v", err)
 	}
 	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
 	lt.mu.Lock()

@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/runnerexit"
 )
 
 // When a node's sessions.changed reaches Options.Event, Sessions already returns that list: the assistant takes it
@@ -132,6 +133,14 @@ func TestSessionsChangedMatchesUnmarshal(t *testing.T) {
 	}
 }
 
+func TestRunnerExitInventory(t *testing.T) {
+	m, _ := oneChangedNode(t)
+	runnerexit.CheckMachine(t, func(params json.RawMessage) ([]proto.Session, bool) {
+		m.onEvent("sessions.changed", params)
+		return m.sessionList(), m.sessionsComplete
+	})
+}
+
 // BenchmarkDevicesSessionsChanged is a node's sessions.changed for a 150-session machine with one session changed,
 // from the event's bytes to the list kept (Options.Event takes it from there).
 func BenchmarkDevicesSessionsChanged(b *testing.B) {
@@ -176,21 +185,7 @@ func oneChangedNode(tb testing.TB) (*Machine, func(n int) json.RawMessage) {
 			rows[i][v], _ = json.Marshal(s)
 		}
 	}
-	var params []byte
-	event := func(n int) json.RawMessage {
-		params = append(params[:0], `{"sessions":[`...)
-		for i := range rows {
-			if i > 0 {
-				params = append(params, ',')
-			}
-			v := n / len(rows)
-			if i < n%len(rows) {
-				v++
-			}
-			params = append(params, rows[i][v%2]...)
-		}
-		return append(params, `]}`...)
-	}
+	event := runnerexit.ChangingRow(rows)
 	m.onEvent("sessions.changed", event(0))
 	if len(m.sessionList()) != len(rows) {
 		tb.Fatalf("%d sessions kept", len(m.sessionList()))

@@ -67,7 +67,8 @@ func (t *Tracker) entryLocked(key [2]string, now time.Time) (*session, *Timing) 
 			var oldestTime time.Time
 			hasOldest := false
 			for k, v := range t.sessions {
-				if !hasOldest || v.touchedAt.Before(oldestTime) {
+				if !hasOldest || v.touchedAt.Before(oldestTime) ||
+					(v.touchedAt.Equal(oldestTime) && (k[0] < oldestKey[0] || (k[0] == oldestKey[0] && k[1] < oldestKey[1]))) {
 					oldestKey, oldestTime, hasOldest = k, v.touchedAt, true
 				}
 			}
@@ -152,6 +153,9 @@ func (t *Tracker) Completed(machineID, sessionID string) {
 }
 
 func (t *Tracker) finish(machineID, sessionID string, at time.Time, reason string) {
+	if t == nil || machineID == "" || sessionID == "" {
+		return
+	}
 	t.mu.Lock()
 	var send *Timing
 	if st := t.sessions[[2]string{machineID, sessionID}]; st != nil && st.armed && (at.IsZero() || st.startedAt.Equal(at)) {

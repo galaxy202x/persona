@@ -325,6 +325,7 @@ internal fun SpatialTokenUsageWorkbench(
     val palette = LocalSpatialPalette.current
     var range by rememberSaveable { mutableStateOf(UsageWorkbenchRange.Days7) }
     val model = remember(usage, range) { SpatialUsageExtensionsModel.summarizeUsage(usage, range) }
+    val today = usage.sampleOn()
 
     Column(
         modifier = modifier,
@@ -370,8 +371,8 @@ internal fun SpatialTokenUsageWorkbench(
                 ) {
                     UsageKpiCard(
                         label = stringResource(R.string.spacepro_usage_kpi_today),
-                        value = formatCompactTokens(usage.todayTokens),
-                        meta = stringResource(R.string.spacepro_usage_requests_count, usage.todayRequests),
+                        value = today?.let { formatCompactTokens(it.total) } ?: stringResource(R.string.spacepro_overview_no_data),
+                        meta = today?.let { stringResource(R.string.spacepro_usage_requests_count, it.requests) }.orEmpty(),
                         accent = palette.accent,
                         modifier = Modifier.weight(1f),
                     )

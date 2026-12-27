@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
@@ -55,8 +57,9 @@ func c5eBackend(material *c5eMaterial, readDoc func(bool) (recordingwire.Capture
 }
 
 func TestC5eEarlierRoomToolShowsTodoStateAndSources(t *testing.T) {
+	start := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	material := &c5eMaterial{earlier: []recordingwire.EarlierMeeting{{
-		ID: "old-1", Name: "Old planning", When: "2026-12-20",
+		ID: "old-1", Name: "Old planning", When: "2026-12-20", Start: start, End: start.Add(time.Hour),
 		Minutes: recordingwire.Minutes{
 			Attendees: []string{" Ada "},
 			Actions:   []recordingwire.MinutesAction{{Who: "Ada", What: "Ship", TodoID: "a1"}},
@@ -67,6 +70,13 @@ func TestC5eEarlierRoomToolShowsTodoStateAndSources(t *testing.T) {
 	out, err := backend.EarlierRoomTool(context.Background(), RoomToolDataRequest{RecordingID: "rec-1", Args: json.RawMessage(`{"query":"ship"}`)})
 	if err != nil || out.Failed {
 		t.Fatalf("EarlierRoomTool = %+v, %v", out, err)
+	}
+	// The recording extension reads these names for the answers it gives itself (ask_earlier_test.go there).
+	const text = `{"earlier_meetings":[{"ID":"old-1","Title":"Old planning","When":"2026-12-20","Attendees":["Ada"],"Points":null,` +
+		`"Decisions":null,"Open":null,"Actions":[{"Who":"Ada","What":"Ship","By":"","DueDate":"","Todo":"done"}],` +
+		`"Projects":[{"Slug":"proj-1","Name":"Project","Status":"active"}]}]}`
+	if out.Text != text {
+		t.Fatalf("text = %s\nwant   %s", out.Text, text)
 	}
 	var envelope struct {
 		Earlier []map[string]any `json:"earlier_meetings"`
@@ -82,8 +92,11 @@ func TestC5eEarlierRoomToolShowsTodoStateAndSources(t *testing.T) {
 	if len(actions) != 1 || actions[0].(map[string]any)["Todo"] != "done" {
 		t.Fatalf("action state missing: %+v", items[0])
 	}
-	if len(out.Sources) != 2 || out.Sources[0].Kind != recordingwire.KindRecording || out.Sources[1].Kind != recordingwire.KindProject {
-		t.Fatalf("sources=%+v", out.Sources)
+	if want := []recordingwire.AskSource{
+		{Kind: recordingwire.KindRecording, ID: "old-1", Name: "Old planning", When: "2026-12-20", Start: start, End: start.Add(time.Hour)},
+		{Kind: recordingwire.KindProject, ID: "proj-1", Name: "Project"},
+	}; !slices.Equal(out.Sources, want) {
+		t.Fatalf("sources = %+v, want %+v", out.Sources, want)
 	}
 }
 

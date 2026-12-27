@@ -58,6 +58,7 @@ const (
 	RoleJunk    = portable.RoleJunk
 
 	ToolAccounts       = mailwire.ToolAccounts
+	ToolMailboxes      = "mail_mailboxes"
 	ToolSearch         = mailwire.ToolSearch
 	ToolRead           = mailwire.ToolRead
 	ToolSend           = mailwire.ToolSend

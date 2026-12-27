@@ -87,8 +87,8 @@ func TestAssistantWorkspaceWritesWithoutCard(t *testing.T) {
 		if !strings.Contains(out, `"behavior":"allow"`) {
 			t.Fatalf("%s: not allowed: %s", c.name, out)
 		}
-		if !c.card && !strings.Contains(out, `"content":"x"`) {
-			t.Fatalf("%s: the call's input not kept: %s", c.name, out)
+		if strings.Contains(out, `"updatedInput"`) {
+			t.Fatalf("%s: unmodified ordinary allow must omit redundant updatedInput: %s", c.name, out)
 		}
 	}
 }

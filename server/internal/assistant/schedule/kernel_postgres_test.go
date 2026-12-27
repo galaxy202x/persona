@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/schedule/scheduletest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -45,17 +46,7 @@ func kernelManager(t *testing.T, store *db.DB, task Task) (*Component, *kernelTe
 
 func kernelWriter(t *testing.T, store *db.DB) *db.ManagerWriterLease {
 	t.Helper()
-	lease, err := store.TakeoverManagerWriterLease(t.Context(), "schedule-test", time.Minute)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.SetWriterLease(lease)
-	t.Cleanup(func() {
-		if err := store.ReleaseManagerWriterLease(context.Background(), lease); err != nil {
-			t.Error(err)
-		}
-	})
-	return lease
+	return scheduletest.Writer(t, store)
 }
 
 func kernelFixture(t *testing.T) (*db.DB, Task) {

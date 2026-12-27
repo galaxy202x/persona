@@ -63,4 +63,28 @@ class ParkWatchAutoApproveStateTest {
         assertFalse(state.setParkWatchAutoApprove(true))
         assertTrue(api.writes.isEmpty())
     }
+
+    @Test fun unifiedPermissionTierBlocksLegacyParkWatchAndOrchestrationWrites() = runTest {
+        val api = Api().apply {
+            stored = stored.copy(
+                permissionTier = persona.core.contracts.api.PermissionTier.Auto,
+                permissionTierExplicit = true,
+                parkWatchAutoApprove = false,
+                orchestrationPolicy = persona.core.contracts.api.OrchestrationPolicy.Guided,
+                defaultPermissionMode = "auto",
+                permissionDefaults = persona.core.contracts.api.AssistantPermissionDefaults(
+                    version = 1,
+                    manager = "assistant",
+                    modes = persona.core.contracts.api.AssistantPermissionDefaults.MODES,
+                ),
+            )
+        }
+        val state = AssistantSettingsState(api, Zone())
+        state.load()
+        assertFalse(state.setParkWatchAutoApprove(true))
+        state.setDefaultPermission("default")
+        state.chooseOrchestrationPolicy(persona.core.contracts.api.OrchestrationPolicy.Autonomous)
+        assertFalse(state.state.value.pendingAutonomousConfirmation)
+        assertTrue(api.writes.isEmpty())
+    }
 }

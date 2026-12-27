@@ -103,6 +103,7 @@ func storedLiveRun(s *Service, id string) *LiveTranscriber {
 
 func TestCloseAllLiveTranscriptionsClosesEveryRunAndJoinsErrors(t *testing.T) {
 	s, _, _ := newTestService(t)
+	s.liveEndWait = 10 * time.Millisecond // neither answers end
 	errFirst := errors.New("close first failed")
 	errSecond := errors.New("close second failed")
 	first := newBlockingCloseSession(errFirst, true)
@@ -117,7 +118,7 @@ func TestCloseAllLiveTranscriptionsClosesEveryRunAndJoinsErrors(t *testing.T) {
 
 	ctx, cancel := withTimeout(t)
 	defer cancel()
-	err := s.closeAllLiveTranscriptions(ctx)
+	err := s.EndLiveTranscriptions(ctx)
 	if !errors.Is(err, errFirst) || !errors.Is(err, errSecond) {
 		t.Fatalf("closeAll error = %v, want both close failures", err)
 	}

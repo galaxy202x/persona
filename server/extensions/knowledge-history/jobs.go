@@ -67,7 +67,9 @@ func anchorsPending(data, source string, p Plan, sel Rules) bool {
 	}
 	// The loader synthesizes an unfinished cache for a missing file. Sources
 	// without anchor search may never create one.
-	if _, err := os.Stat(historyAnchorsPath(data, source)); errors.Is(err, os.ErrNotExist) {
+	path := historyAnchorsPath(data, source)
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		defaultAnchorSummaryCache.invalidate(path)
 		return false
 	}
 	summary, err := loadHistoryAnchorsSummary(data, source)

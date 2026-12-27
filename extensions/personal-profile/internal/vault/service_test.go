@@ -257,3 +257,39 @@ func TestSubsetUsesOnlySelectedLevelsAndReturnsSafeLocator(t *testing.T) {
 		t.Fatalf("missing masked profile locator: %+v, %v", got, err)
 	}
 }
+
+func TestSaveRecordAtomicSelfSubjectCreation(t *testing.T) {
+	store := &memoryStore{}
+	service := NewService(store)
+
+	// Rejected record save on an empty vault must not create subj_self or write to storage.
+	_, err := service.SaveRecord(ActorOwnerUI, 0, Record{
+		ID: "bad_custom", TemplateID: "custom", Title: "Bad",
+		Fields: map[string]string{"entries": "PIN: 1234"},
+	}, "Myself")
+	if !errors.Is(err, ErrForbidden) {
+		t.Fatalf("expected ErrForbidden, got %v", err)
+	}
+	if store.payload != nil || store.version != 0 {
+		t.Fatalf("rejected SaveRecord mutated empty store: version=%d", store.version)
+	}
+
+	// Assistant cannot call SaveRecord.
+	if _, err := service.SaveRecord(ActorAssistant, 0, Record{
+		ID: "rec_1", TemplateID: "contact", Fields: map[string]string{"phone": "13812345678"},
+	}, "Myself"); !errors.Is(err, ErrForbidden) || store.version != 0 {
+		t.Fatalf("assistant SaveRecord: err=%v version=%d", err, store.version)
+	}
+
+	// Valid record save on an empty vault creates subj_self and record atomically in version 1.
+	ver, err := service.SaveRecord(ActorOwnerUI, 0, Record{
+		ID: "rec_1", TemplateID: "contact", Fields: map[string]string{"phone": "13812345678"},
+	}, "Myself")
+	if err != nil || ver != 1 {
+		t.Fatalf("atomic SaveRecord: ver=%d err=%v", ver, err)
+	}
+	owner, err := service.InspectOwner(ActorOwnerUI, View{Channel: ChannelOwnerUI})
+	if err != nil || len(owner.Subjects) != 1 || owner.Subjects[0].ID != "subj_self" || owner.Subjects[0].Title != "Myself" || len(owner.Records) != 1 {
+		t.Fatalf("unexpected state after atomic SaveRecord: %+v, err=%v", owner, err)
+	}
+}

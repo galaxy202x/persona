@@ -368,3 +368,31 @@ func TestMetadataUsesTheExistingSealedConnectorProtocol(t *testing.T) {
 		t.Fatal("clear did not delete the sealed record")
 	}
 }
+
+func TestForgetMetaClearsStaleLoadError(t *testing.T) {
+	a, _, _ := clocked(t)
+	slot := &memoryMetadata{loadErr: errors.New("initial Hub read failed")}
+	a.startMeta(context.Background(), slot, metadataSource("", testToken))
+
+	// Wait until the failed initial load completes by reading once.
+	if _, err := a.listVaults(context.Background()); !errors.Is(err, errMetadataStore) {
+		t.Fatalf("first read: %v, want errMetadataStore", err)
+	}
+	// Let the retry load also fail so metaLoadErr is populated on a closed channel.
+	a.metaMu.Lock()
+	ch := a.metaLoaded
+	a.metaMu.Unlock()
+	<-ch
+
+	// Clear metadata (as Check again does); Hub Delete succeeds and load is healthy again.
+	slot.mu.Lock()
+	slot.loadErr = nil
+	slot.mu.Unlock()
+	if err := a.forgetMeta(); err != nil {
+		t.Fatalf("forgetMeta: %v", err)
+	}
+	// Next read must succeed immediately instead of returning the stale pre-clear metaLoadErr.
+	if vs, err := a.listVaults(context.Background()); err != nil || len(vs) == 0 {
+		t.Fatalf("listVaults after forgetMeta: vs=%d err=%v", len(vs), err)
+	}
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type SetStateAction } from "react";
 import { t } from "../../../i18n";
 import { getOverviewPrefs } from "../../../lib/overview-cards";
 import { getSidebarPrefs } from "../../../lib/sidebar-pages";
@@ -15,7 +15,7 @@ import {
   type UIPlacementEdit,
 } from "../../../lib/ui-placements-edits";
 import { effectiveUIPlacements } from "../../../lib/ui-placements-effective";
-import { scopeLayers, type UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
+import type { UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
 import {
   uIPlacementEntryVariantID,
   uIPlacementID,
@@ -25,6 +25,7 @@ import {
   uIPlacementVariantID,
   type UIPlacementID,
   type UIPlacementPresetID,
+  type UIPlacementRevision,
   type UIPlacementScope,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
@@ -41,16 +42,20 @@ import {
   type LayoutLeafChange,
   type LayoutTimelineSceneLeaf,
 } from "../interface-layout-history";
-import { applyOptimisticPlacementEdits } from "../interface-layout-model";
 import type { UndoToastItem } from "./UndoToast";
-import type { PendingPublicPreview, WorkbenchLayout } from "./useWorkbenchLayout";
+import { usePlacementSaveQueue } from "./usePlacementSaveQueue";
+import { withPendingEdits, type PendingPublicPreview, type WorkbenchLayout } from "./useWorkbenchLayout";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
 export interface PendingSingleEditUndo extends UndoToastItem {
   owner: LayoutHistoryOwner;
   changes?: readonly LayoutLeafChange[];
+  /** The edit also adopted the control. Only the server's protected undo of this revision takes that back. */
+  adoptedRevision?: UIPlacementRevision;
   localUndo?: () => void;
 }
+
+const adopts = (operations: readonly UIPlacementEdit[]) => operations.some((op) => op.op === "adopt_recommendation");
 
 function ownerOfSnapshot(snapshot: PublicPlacements): LayoutHistoryOwner {
   if (snapshot.layout.owner.kind === "assistant_private") {
@@ -109,7 +114,8 @@ export function extractLeafChangesFromOps(
       op.op === "undo_grouped_adoption" ||
       op.op === "adopt_timeline_baseline" ||
       op.op === "apply_plan" ||
-      op.op === "take_over_timeline"
+      op.op === "take_over_timeline" ||
+      op.op === "switch_template"
     ) {
       continue;
     }
@@ -328,14 +334,22 @@ export function extractLeafChangesFromOps(
 
 export function useWorkbenchPersistence(
   {
-    snapshot, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
+    snapshot, editBase, privateSnapshot, sidebarPrefs, overviewPrefs, shownManagerId, assistantName,
     effectiveScope, formFactor, explicitPatchScope, readOnlyReason, privateReadOnlyReason,
   }: WorkbenchLayout,
-  onPendingPreview?: (preview: PendingPublicPreview | null) => void,
+  setPendingPreviews: Dispatch<SetStateAction<readonly PendingPublicPreview[]>>,
 ) {
-  const [saving, setSaving] = useState(false);
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const privateSnapshotRef = useRef(privateSnapshot);
+  privateSnapshotRef.current = privateSnapshot;
+  const { saving, isSaving, enqueue } = usePlacementSaveQueue(useCallback(() => snapshotRef.current, []));
+  const {
+    saving: privateSaving, isSaving: isPrivateSaving, enqueue: enqueuePrivate, unread: unreadPrivate,
+  } = usePlacementSaveQueue(useCallback(() => privateSnapshotRef.current, []));
+  /** Revisions this page's own single edits produced. Their undo is the toast, so the grouped notice stays away. */
+  const [singleEditRevisions, setSingleEditRevisions] = useState<ReadonlySet<UIPlacementRevision>>(new Set());
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
-  const [privateSaving, setPrivateSaving] = useState(false);
   const [privateConflictNotice, setPrivateConflictNotice] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<PendingSingleEditUndo | null>(null);
   const [undoing, setUndoing] = useState(false);
@@ -437,13 +451,16 @@ export function useWorkbenchPersistence(
         skipHistory?: boolean;
         skipUndo?: boolean;
         skipOptimistic?: boolean;
+        /** One control changed by hand, even when that adopts it: undone from the toast, never by the grouped notice. */
+        singleEdit?: boolean;
+        conflictMessage?: string;
         undoLabel?: string;
         /** Called after each successful batch with the total operations committed so far by this call. */
         onBatchCommitted?: (committedOperations: number) => void;
       },
     ): Promise<PublicPlacementPatchResult | null> => {
       if (!operations.length) return null;
-      if (!snapshot || readOnlyReason) {
+      if (!snapshot || !editBase || readOnlyReason) {
         toast(
           t(
             readOnlyReason === "owner_unavailable"
@@ -468,52 +485,57 @@ export function useWorkbenchPersistence(
               overviewPrefs,
             });
       const leafChanges = !opts?.skipUndo
-        ? extractLeafChangesFromOps(snapshot, targetScope, operations)
+        ? extractLeafChangesFromOps(editBase, targetScope, operations)
         : [];
       const patchOwner = ownerOfSnapshot(snapshot);
 
-      if (onPendingPreview && !opts?.skipOptimistic && scopeLayers(effectiveScope).includes(targetScope)) {
-        onPendingPreview({
-          baseSnapshot: snapshot,
-          scope: effectiveScope,
-          snapshot: applyOptimisticPlacementEdits(snapshot, targetScope, operations, effectiveScope),
-        });
-      }
-      setSaving(true);
+      const preview: PendingPublicPreview = {
+        scope: targetScope,
+        operations: opts?.skipOptimistic ? [] : operations,
+        ...(opts?.singleEdit ? { singleEdit: { undoBefore: snapshot.protected_undo?.revision } } : {}),
+      };
+      setPendingPreviews((list) => [...list.filter(({ savedOver }) => !savedOver || savedOver === snapshot), preview]);
+      // A failed edit takes the ones made on top of it along; what is already saved stays on screen.
+      const revertPreviews = () => setPendingPreviews((list) => list.filter(({ savedOver }) => savedOver));
       setConflictNotice(null);
       try {
-        // History restore can legitimately exceed the per-PATCH limit. Small edits keep the exact
-        // single-request path; larger ones run serially and thread each returned revision forward.
-        const batches = chunkPlacementOperations(operations);
-        let patchBase = snapshot;
-        let result: PublicPlacementPatchResult | null = null;
-        let committedOperations = 0;
-        for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
-          result = await patchPublicUIPlacements({
-            base: patchBase,
-            formFactor,
-            scope: opts?.scope !== undefined ? opts.scope : explicitPatchScope,
-            presetId: opts?.presetId,
-            operations: batches[batchIndex]!,
-          });
-          if (result.status !== "saved") break;
-          committedOperations += batches[batchIndex]!.length;
-          opts?.onBatchCommitted?.(committedOperations);
-          if (batchIndex === batches.length - 1) break;
-          patchBase = {
-            ...patchBase,
-            layout: { ...patchBase.layout, revision: result.revision },
-          };
-        }
+        const result = await enqueue(editBase, targetScope, operations, async (base, queued) => {
+          // History restore can legitimately exceed the per-PATCH limit. Small edits keep the exact
+          // single-request path; larger ones run serially and thread each returned revision forward.
+          const batches = chunkPlacementOperations(queued);
+          let patchBase = base;
+          let committedOperations = 0;
+          for (let batchIndex = 0; ; batchIndex++) {
+            const sent = await patchPublicUIPlacements({
+              base: patchBase,
+              formFactor,
+              scope: opts?.scope !== undefined ? opts.scope : explicitPatchScope,
+              presetId: opts?.presetId,
+              operations: batches[batchIndex]!,
+            });
+            if (sent.status !== "saved") return sent;
+            committedOperations += batches[batchIndex]!.length;
+            opts?.onBatchCommitted?.(committedOperations);
+            if (batchIndex === batches.length - 1) return sent;
+            patchBase = {
+              ...patchBase,
+              layout: { ...patchBase.layout, revision: sent.revision },
+            };
+          }
+        });
         if (!result) return null;
         if (result.status === "saved") {
+          setPendingPreviews((list) => list.map((item) =>
+            item === preview ? { scope: item.scope, operations: item.operations, savedOver: snapshotRef.current } : item));
+          if (opts?.singleEdit) setSingleEditRevisions((known) => new Set(known).add(result.revision));
           clearLegacyDisplayPrefs(operations);
           if (!opts?.skipHistory) {
             layoutHistoryStore.recordEdit(targetScope, preTargetPayload);
           }
           if (!opts?.skipUndo && leafChanges.length > 0) {
+            const adoptedRevision = opts?.singleEdit && adopts(operations) ? result.revision : undefined;
             const candidate = buildSingleEditUndo(targetScope, patchOwner, leafChanges);
-            if (candidate.operations.length > 0) {
+            if (adoptedRevision || candidate.operations.length > 0) {
               undoSeqRef.current += 1;
               setPendingUndo({
                 id: `undo-pub-${undoSeqRef.current}`,
@@ -522,21 +544,35 @@ export function useWorkbenchPersistence(
                 showScopeBadge: targetScope !== effectiveScope,
                 owner: patchOwner,
                 changes: leafChanges,
+                adoptedRevision,
               });
             }
           }
           if (opts?.successToast) toast(opts.successToast, "ok");
         } else if (result.status === "conflict") {
-          onPendingPreview?.(null);
-          const msg = t(
-            result.reason === "outcome_unknown"
-              ? "settings-ui-layout.save_failed_reverted"
-              : "settings-ui-layout.conflict_refreshed",
+          revertPreviews();
+          const isPlanOrTakeover = operations.some(
+            (op) => op.op === "apply_plan" || op.op === "take_over_timeline",
           );
+          const msg =
+            result.reason === "payload_too_large"
+              ? t("settings-ui-layout.plan_payload_too_large")
+              : result.reason === "plan_conflict"
+                ? t("settings-ui-layout.plan_expired_refreshed")
+                : result.reason === "outcome_unknown"
+                  ? t(
+                      isPlanOrTakeover
+                        ? "settings-ui-layout.plan_outcome_unknown"
+                        : "settings-ui-layout.save_failed_reverted",
+                    )
+                  : opts?.conflictMessage ?? t("settings-ui-layout.conflict_refreshed");
           setConflictNotice(msg);
-          toast(msg, result.reason === "outcome_unknown" ? "error" : "info");
+          toast(
+            msg,
+            result.reason === "outcome_unknown" || result.reason === "payload_too_large" ? "error" : "info",
+          );
         } else if (result.status === "read_only") {
-          onPendingPreview?.(null);
+          revertPreviews();
           toast(
             t(
               result.reason === "owner_unavailable"
@@ -548,20 +584,20 @@ export function useWorkbenchPersistence(
         }
         return result;
       } catch {
-        onPendingPreview?.(null);
+        revertPreviews();
         const msg = t("settings-ui-layout.save_failed_reverted");
         setConflictNotice(msg);
         toast(msg, "error");
         return null;
-      } finally {
-        setSaving(false);
       }
     },
     [
+      editBase,
       effectiveScope,
+      enqueue,
       explicitPatchScope,
       formFactor,
-      onPendingPreview,
+      setPendingPreviews,
       overviewPrefs,
       privateSnapshot,
       readOnlyReason,
@@ -575,7 +611,7 @@ export function useWorkbenchPersistence(
   const runPrivatePlacementPatch = useCallback(
     async (
       operations: readonly UIPlacementEdit[],
-      opts?: { successToast?: string; skipHistory?: boolean; skipUndo?: boolean; undoLabel?: string },
+      opts?: { successToast?: string; skipHistory?: boolean; skipUndo?: boolean; singleEdit?: boolean; conflictMessage?: string; undoLabel?: string },
     ): Promise<PrivatePlacementPatchResult | null> => {
       if (!operations.length) return null;
       if (!privateSnapshot || privateReadOnlyReason || privateSnapshot.layout.owner.manager_id !== shownManagerId) {
@@ -592,26 +628,32 @@ export function useWorkbenchPersistence(
       }
       const preEditPayload = latestSessionRef.current.payload;
       const leafChanges = !opts?.skipUndo
-        ? extractLeafChangesFromOps(privateSnapshot, effectiveScope, operations)
+        ? extractLeafChangesFromOps(
+            // Private layouts come without `effective`; a move is only followed there.
+            withPendingEdits({ ...privateSnapshot, effective: effectiveUIPlacements(privateSnapshot, effectiveScope) }, unreadPrivate(), effectiveScope),
+            effectiveScope,
+            operations,
+          )
         : [];
       const patchOwner = ownerOfSnapshot(privateSnapshot);
 
-      setPrivateSaving(true);
       setPrivateConflictNotice(null);
       try {
-        const result = await patchPrivateUIPlacements({
-          base: privateSnapshot,
+        const result = await enqueuePrivate(privateSnapshot, effectiveScope, operations, (base, queued) => patchPrivateUIPlacements({
+          base,
           formFactor,
           scope: explicitPatchScope,
-          operations,
-        });
+          operations: queued,
+        }));
+        if (!result) return null;
         if (result.status === "saved") {
           if (!opts?.skipHistory) {
             layoutHistoryStore.recordEdit(effectiveScope, preEditPayload);
           }
           if (!opts?.skipUndo && leafChanges.length > 0) {
+            const adoptedRevision = opts?.singleEdit && adopts(operations) ? result.revision : undefined;
             const candidate = buildSingleEditUndo(effectiveScope, patchOwner, leafChanges);
-            if (candidate.operations.length > 0) {
+            if (adoptedRevision || candidate.operations.length > 0) {
               undoSeqRef.current += 1;
               setPendingUndo({
                 id: `undo-priv-${undoSeqRef.current}`,
@@ -619,12 +661,15 @@ export function useWorkbenchPersistence(
                 scope: effectiveScope,
                 owner: patchOwner,
                 changes: leafChanges,
+                adoptedRevision,
               });
             }
           }
           if (opts?.successToast) toast(opts.successToast, "ok");
         } else if (result.status === "conflict") {
-          const msg = t("settings-ui-layout.private_conflict_refreshed", { assistant: assistantName });
+          const msg = result.reason === "outcome_unknown"
+            ? t("settings-ui-layout.save_failed_reverted")
+            : opts?.conflictMessage ?? t("settings-ui-layout.private_conflict_refreshed", { assistant: assistantName });
           setPrivateConflictNotice(msg);
           toast(msg, "info");
         } else if (result.status === "read_only") {
@@ -639,11 +684,14 @@ export function useWorkbenchPersistence(
           );
         }
         return result;
-      } finally {
-        setPrivateSaving(false);
+      } catch {
+        const msg = t("settings-ui-layout.save_failed_reverted");
+        setPrivateConflictNotice(msg);
+        toast(msg, "error");
+        return null;
       }
     },
-    [assistantName, effectiveScope, explicitPatchScope, formFactor, privateReadOnlyReason, privateSnapshot, shownManagerId],
+    [assistantName, effectiveScope, enqueuePrivate, explicitPatchScope, formFactor, privateReadOnlyReason, privateSnapshot, shownManagerId, unreadPrivate],
   );
 
   const executeSingleEditUndo = useCallback(async () => {
@@ -663,7 +711,10 @@ export function useWorkbenchPersistence(
       setPendingUndo(null);
       return;
     }
+    const { adoptedRevision } = pendingUndo;
     const plan = buildSingleEditUndo(pendingUndo.scope, pendingUndo.owner, pendingUndo.changes);
+    // Clearing the leaves alone would leave the control adopted and pass for a full undo.
+    if (adoptedRevision) plan.operations = [{ op: "undo_grouped_adoption", revision: adoptedRevision }];
     if (!plan.operations.length) {
       setPendingUndo(null);
       return;
@@ -675,14 +726,16 @@ export function useWorkbenchPersistence(
           ? await runPrivatePlacementPatch(plan.operations, {
               skipUndo: true,
               successToast: t("settings-ui-layout.undo_done"),
+              ...(adoptedRevision ? { conflictMessage: t("settings-ui-layout.protected_undo_conflict") } : {}),
             })
           : await runPlacementPatch(plan.operations, {
               scope: plan.scope,
               skipUndo: true,
               successToast: t("settings-ui-layout.undo_done"),
+              ...(adoptedRevision ? { conflictMessage: t("settings-ui-layout.protected_undo_conflict") } : {}),
             });
-      if (result?.status === "saved") {
-        setPendingUndo(null);
+      if (result?.status === "saved" || (adoptedRevision && result?.status === "conflict")) {
+        setPendingUndo((current) => (current === pendingUndo ? null : current));
       }
     } finally {
       setUndoing(false);
@@ -690,13 +743,13 @@ export function useWorkbenchPersistence(
   }, [pendingUndo, runPlacementPatch, runPrivatePlacementPatch, undoing]);
 
   const executeProtectedUndo = useCallback(async (): Promise<PublicPlacementPatchResult | null> => {
-    if (!snapshot || readOnlyReason || protectedUndoing) return null;
+    if (!snapshot || readOnlyReason || protectedUndoing || saving) return null;
     const undoOp = buildUndoGroupedAdoptionEdit(snapshot);
     if (!undoOp) return null;
     const isPresetUndo = Boolean(snapshot.protected_undo?.preset_id);
     setProtectedUndoing(true);
     setConflictNotice(null);
-    onPendingPreview?.(null);
+    setPendingPreviews([]);
     try {
       const result = await patchPublicUIPlacements({
         base: snapshot,
@@ -739,7 +792,7 @@ export function useWorkbenchPersistence(
     } finally {
       setProtectedUndoing(false);
     }
-  }, [explicitPatchScope, formFactor, onPendingPreview, protectedUndoing, readOnlyReason, snapshot]);
+  }, [explicitPatchScope, formFactor, protectedUndoing, readOnlyReason, saving, setPendingPreviews, snapshot]);
 
   const clearHistory = () => {
     layoutHistoryStore.clearScope(effectiveScope);
@@ -747,7 +800,7 @@ export function useWorkbenchPersistence(
   };
 
   return {
-    saving, privateSaving, conflictNotice, setConflictNotice, privateConflictNotice, setPrivateConflictNotice,
+    saving, privateSaving, isSaving, isPrivateSaving, singleEditRevisions, conflictNotice, setConflictNotice, privateConflictNotice, setPrivateConflictNotice,
     runPlacementPatch, runPrivatePlacementPatch, applyLocalEdit,
     pendingUndo, undoing, executeSingleEditUndo, dismissUndo,
     protectedUndoing, executeProtectedUndo,

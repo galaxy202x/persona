@@ -379,6 +379,13 @@ class Languages(unittest.TestCase):
         self.assertIn("            case .unknown: 0", swift)
         self.assertIn("            case .unknown: break", swift)
 
+    def test_kotlin_list_case_preserves_collection_type(self):
+        schema = {"Operation": {"type": "string", "enum": ["list", "create"], "x-enum": "closed"}}
+        kotlin = generate("kotlin", definitions(schema))
+        self.assertIn("data object List : Operation", kotlin)
+        self.assertIn("val ALL: kotlin.collections.List<Operation>", kotlin)
+        self.assertIn('"list" -> Operation.List', kotlin)
+
     def test_kotlin(self):
         kotlin = generate("kotlin")
         self.assertIn("sealed interface Phase {", kotlin)

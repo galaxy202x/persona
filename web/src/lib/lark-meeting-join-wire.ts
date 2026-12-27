@@ -243,4 +243,22 @@ export function parseLarkMeetingJoinErrorCode(raw: string): LarkMeetingJoinError
 export interface LarkMeetingJoinError {
   error: string;
   code: LarkMeetingJoinErrorCode;
+  /**
+   * True only on a 503 lark_calendar_grant_unavailable refusal when the bot could not register the OAuth redirect
+   * automatically: the owner must add redirect_uri to the app's allowed redirect URLs in console_url before opening
+   * authorize_url. Absent on every other refusal.
+   */
+  manual?: boolean;
+  /** The OAuth callback URL the owner must register in the Feishu console when manual is true. Absent otherwise. */
+  redirect_uri?: string;
+  /**
+   * The Feishu developer-console page where redirect_uri is added when manual is true. Absent when the hub knows no
+   * console URL.
+   */
+  console_url?: string;
+  /**
+   * The browser OAuth URL the owner opens after registering redirect_uri when manual is true; it carries a one-time
+   * OAuth state, and the hub never logs it. Absent otherwise.
+   */
+  authorize_url?: string;
 }

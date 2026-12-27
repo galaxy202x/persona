@@ -8,7 +8,8 @@ import { parkedTaskRoots } from "./parked-task-roots";
 import { backgroundSupervisorTitle } from "./background-supervisor";
 import { directUserWaiting, projectDirectWaiting } from "./direct-waiting";
 import { ownerBadge, triageTodos } from "./todo-triage";
-import { isAgentTask, makeSessionLookup } from "./todos";
+import { makeSessionLookup } from "./todos";
+import { isAgentTask } from "./todo-lines";
 import type { FeedItem, TaskPlan } from "./feed";
 import type { Todo } from "./todos";
 import type { Interaction, Session } from "./types";
@@ -23,6 +24,27 @@ it("keeps a partially started plan with deferred tasks in Needs you", () => {
     agents: [{ machine_id: "box", session_id: "s1", linked_at: at }] };
   const got = assistantEntries({ conversation: "main", main: "main", todos: [started], sessions: [], interactions: [], plans: { partial }, feed: [], now: Date.parse(at) });
   expect(got.needsYou.some((item) => item.kind === "plan" && item.key === "plan:partial")).toBe(true);
+});
+
+it("uses only current owner decisions for the badge and tray, without losing an independent approval", () => {
+  const at = "2026-12-01T12:00:00Z";
+  const input = (todos: Todo[]) => assistantEntries({ conversation: "main", main: "main", todos,
+    sessions: [], interactions: [], plans: {}, feed: [], now: Date.parse(at) });
+  const questions: Todo[] = ["a", "b", "c", "d", "e"].map((id, i) => ({
+    id, title: "Choose a date", origin: "main", created_at: at, updated_at: at,
+    phase: "needs_you", needs: { kind: "decision" }, ask_pending: true,
+    ask: { outcome: "decide", verdict: "When?", asked_at: at }, freshness: i < 2 ? "current" : "recheck",
+  }));
+  const alertIds = (rows: Todo[]) => [...ownerBadge(rows, undefined, Date.parse(at))];
+  expect(alertIds(questions)).toEqual(["a", "b"]);
+  expect(directUserWaiting(input(questions).needsYou).map((item) => item.key)).toEqual(["task:a", "task:b"]);
+  const stale = questions.slice(2);
+  expect(alertIds(stale)).toEqual([]);
+  expect(input(stale).needsYou).toEqual([]);
+  const live: Todo = { ...stale[0], needs: { kind: "tool" } };
+  const delivery: Todo = { ...stale[1], delivery: { state: "pr", unblock: "user" } };
+  expect(alertIds([live, delivery, { ...questions[0], quiet: true }])).toEqual(["c", "d"]);
+  expect(input([live, delivery]).needsYou.map((item) => item.key).sort()).toEqual(["task:c", "task:d"]);
 });
 
 it("keeps a closed to-do with a stale Needs you view out of the tray", () => {

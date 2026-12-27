@@ -10,9 +10,10 @@ import (
 )
 
 // assistant_hub_globals.txt locks the root-package seams that parallel test extraction keeps growing:
-//   - hub_fields counts every declared field of the single top-level Hub struct, with the same rule as node_fields;
+//   - hub_fields counts every declared field of the single top-level Hub struct: an embedded field counts once
+//     and each name in a multi-name field counts separately;
 //   - hub_mutable_globals and assistant_mutable_globals count non-test top-level var names in internal/hub and
-//     internal/assistant. The AST rule is exactly the node_globals one: constants do not count, and a single-name
+//     internal/assistant. The AST rule is exactly the mutable_globals one: constants do not count, and a single-name
 //     var is read-only only for regexp.MustCompile, errors.New and sync.Pool values (a zero sync.Pool declaration
 //     included); every other package var counts because Go does not enforce that it stays read-only.
 //   - assistant_testkit_lines is the raw total of the assistant root's helper-only testkit_*_test.go files, using

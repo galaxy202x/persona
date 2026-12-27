@@ -189,6 +189,62 @@ class PromotionNodePackageTests(unittest.TestCase):
         self.assertEqual([path for path, method in self.calls if method == 'POST'], ['hub/update/check'])
         self.assertEqual(json.loads((self.root / 'hub.json').read_text())['auto_update_nodes'], False)
 
+    def execute_with_reconnect(self, seconds):
+        clock = [0.0]
+        original_api = self.api
+
+        def reconnecting(root, path, method='GET', body=None):
+            if path == 'hub/update/check':
+                clock.append(clock[0])
+                self.inventory['machines'][0]['online'] = False
+            if path == 'machines' and len(clock) > 1 and clock[0] - clock[1] >= seconds:
+                self.inventory['machines'][0]['online'] = True
+            return original_api(root, path, method, body)
+
+        def sleep(duration):
+            clock[0] += duration
+
+        with patch.object(self, 'api', side_effect=reconnecting), \
+                patch.object(promote.time, 'monotonic', side_effect=lambda: clock[0]), \
+                patch.object(promote.time, 'sleep', side_effect=sleep):
+            self.execute()
+        return clock[0]
+
+    def test_hub_only_update_waits_for_nodes_to_reconnect_to_the_new_slot(self):
+        self.assertEqual(self.execute_with_reconnect(20), 20)
+        self.assertEqual((self.root / 'bin/nodes').resolve().name, self.node_manifest['version'])
+
+    def test_hub_only_update_ignores_the_unknown_version_of_an_offline_node(self):
+        self.inventory['machines'].append({'id': 'asleep', 'kind': 'link', 'online': False,
+                                            'node_version': 'unchanged', 'deploying': False})
+        original_api = self.api
+
+        def forgetting(root, path, method='GET', body=None):
+            if path == 'hub/update/check':
+                self.inventory['machines'][1]['node_version'] = None
+            return original_api(root, path, method, body)
+
+        with patch.object(self, 'api', side_effect=forgetting):
+            self.execute()
+        self.assertEqual((self.root / 'bin/nodes').resolve().name, self.node_manifest['version'])
+
+    def test_hub_only_update_rejects_a_changed_node_version(self):
+        original_api = self.api
+
+        def changing(root, path, method='GET', body=None):
+            if path == 'hub/update/check':
+                self.inventory['machines'][0]['node_version'] = 'changed'
+            return original_api(root, path, method, body)
+
+        with patch.object(self, 'api', side_effect=changing):
+            with self.assertRaisesRegex(RuntimeError, 'Node inventory changed during Hub-only update$'):
+                self.execute()
+
+    def test_hub_only_update_still_fails_when_a_node_stays_offline(self):
+        with self.assertRaisesRegex(RuntimeError, 'did not reconnect: node$'):
+            self.execute_with_reconnect(3600)
+        self.assertEqual((self.root / 'bin/nodes').resolve(), self.old_pointer)
+
     def enable_automatic(self):
         (self.root / 'hub.json').write_text('{"auto_update_nodes":true}')
         self.inventory['machines'][0].update(manager='manager-a', machine_uid='node-uid')

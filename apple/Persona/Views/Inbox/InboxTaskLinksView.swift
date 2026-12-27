@@ -703,7 +703,7 @@ private struct InboxLinkedWorkDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     #if os(iOS)
-    @State private var session = TasksKernelSession()
+    @State private var session = TasksKernelSession(keeps: false)
     @State private var activating = true
     #endif
 
@@ -753,7 +753,8 @@ private struct InboxLinkedWorkDetailSheet: View {
                     PersonalTodoDetailView(
                         itemID: PersonalTodoID(id),
                         store: personalStore,
-                        session: session
+                        session: session,
+                        mayWrite: { true } // confirmed just above
                     )
                     .sheetDone { dismiss() }
                 } else {

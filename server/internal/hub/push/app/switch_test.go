@@ -307,3 +307,53 @@ func TestSwitchSuccessfulSetSynchronouslyInvalidatesCache(t *testing.T) {
 		t.Fatalf("cache after Set: snapshot=%v gen=%d, want nil and 1", snapshot, gen)
 	}
 }
+
+func TestSwitchStaleLoadDoesNotUndoConcurrentSet(t *testing.T) {
+	clock := newControlledClock()
+	started := make(chan struct{})
+	release := make(chan struct{})
+	sw := NewSwitch(time.Minute, clock.now, nil, nil, func() (bool, bool, bool) {
+		close(started)
+		<-release
+		return true, false, true
+	}, func(context.Context, bool) error {
+		return nil
+	})
+
+	done := make(chan struct{})
+	go func() {
+		sw.Load()
+		close(done)
+	}()
+	<-started
+
+	if err := sw.Set(context.Background(), false); err != nil {
+		close(release)
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+
+	if enabled, explicit := sw.State(); enabled || !explicit {
+		t.Fatalf("stale Load overwrote Set: state = (%v, %v), want (false, true)", enabled, explicit)
+	}
+}
+
+func TestSwitchNilAndZeroValueDefaultsAndClockSafety(t *testing.T) {
+	var nilSwitch *Switch
+	if enabled, explicit := nilSwitch.State(); !enabled || explicit {
+		t.Fatalf("nil Switch.State() = (%v, %v), want (true, false)", enabled, explicit)
+	}
+	if !nilSwitch.Enabled() {
+		t.Fatal("nil Switch.Enabled() = false, want true")
+	}
+
+	var zero Switch
+	if enabled, explicit := zero.State(); !enabled || explicit {
+		t.Fatalf("zero Switch.State() = (%v, %v), want (true, false)", enabled, explicit)
+	}
+	zero.Override(false, true)
+	if enabled, explicit := zero.State(); enabled || !explicit {
+		t.Fatalf("zero Switch after Override = (%v, %v), want (false, true)", enabled, explicit)
+	}
+}

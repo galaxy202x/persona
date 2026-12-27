@@ -509,16 +509,11 @@ func agyAgentRow(status, pane, tab, ws, cwd, conv string) map[string]any {
 // withAgyLauncher registers agy in the shell launcher cache alongside any extra launchers.
 func withAgyLauncher(t *testing.T) {
 	t.Helper()
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldAt, oldList := launcherCache.at, launcherCache.list
 	launcherCache.at = time.Now()
-	launcherCache.list = append(append([]proto.Launcher(nil), oldList...), proto.Launcher{Name: agyAgent, Agent: agyAgent})
+	launcherCache.list = append(append([]proto.Launcher(nil), launcherCache.list...), proto.Launcher{Name: agyAgent, Agent: agyAgent})
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list = oldAt, oldList
-		launcherCache.Unlock()
-	})
 }
 
 // agyComesUp plays Antigravity CLI in pane w1:p1 when HERDR_AGENT=agy is typed into the shell.
@@ -574,15 +569,10 @@ func checkClearRollback(t *testing.T, n *Node, f *fakeHerdr, id string) {
 
 func cacheAgyUsageLaunchers(t *testing.T, launchers []proto.Launcher, scripts map[string]string, at time.Time) {
 	t.Helper()
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldList, oldAt, oldScripts := launcherCache.list, launcherCache.at, launcherCache.scripts
 	launcherCache.list, launcherCache.at, launcherCache.scripts = launchers, at, scripts
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.list, launcherCache.at, launcherCache.scripts = oldList, oldAt, oldScripts
-		launcherCache.Unlock()
-	})
 }
 
 // agyCompanionTestDir is a short data directory for the companions of one test, whose runners it reclaims at the end.

@@ -184,7 +184,7 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 		bg:         &bgCarry{},
 		finished:   &finishedCarry{},
 		ownerLines: newOwnerLineReport(filepath.Join(config.DataDir, ownerLinesFile), logf),
-		readonly:   readonlyreport.NewShared(),
+		readonly:   readonlyreport.OpenShared(filepath.Join(config.DataDir, "run", "readonly-report-grants.json"), logf),
 	}
 	defer carry.readonly.RevokeAll() // process exit ends every carried reporting grant
 	var filesOnce sync.Once          // generated local configuration belongs to the process

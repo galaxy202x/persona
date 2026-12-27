@@ -138,3 +138,29 @@ func TestMatterJobContinuation(t *testing.T) {
 		}
 	}
 }
+
+func TestRequireReportAndSupervisorReport(t *testing.T) {
+	if err := gate.RequireReport(false, false, false); err != nil {
+		t.Fatalf("ordinary non-readonly task refused: %v", err)
+	}
+	if err := gate.RequireReport(true, false, true); err != nil {
+		t.Fatalf("declared readonly task refused: %v", err)
+	}
+	workerErr := gate.RequireReport(true, false, false)
+	if workerErr == nil || !strings.Contains(workerErr.Error(), "findings_required") || !strings.Contains(workerErr.Error(), "report_to_supervisor") {
+		t.Fatalf("RequireReport = %v, want findings_required with report_to_supervisor guidance", workerErr)
+	}
+	if strings.Contains(workerErr.Error(), "report_channel_unavailable_reason") {
+		t.Fatalf("worker RequireReport should not advertise supervisor task_review supplement: %v", workerErr)
+	}
+
+	if err := gate.RequireSupervisorReport(true, false, true); err != nil {
+		t.Fatalf("declared supervisor review refused: %v", err)
+	}
+	supErr := gate.RequireSupervisorReport(true, false, false)
+	if supErr == nil || !strings.Contains(supErr.Error(), "findings_required") ||
+		!strings.Contains(supErr.Error(), "report_to_supervisor") ||
+		!strings.Contains(supErr.Error(), "report_channel_unavailable_reason") {
+		t.Fatalf("RequireSupervisorReport = %v, want findings_required with both worker and supervisor supplement guidance", supErr)
+	}
+}

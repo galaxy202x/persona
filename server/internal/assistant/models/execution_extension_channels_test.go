@@ -490,6 +490,13 @@ func TestGatewayQuotaPoolAllowsAntigravityAndAuto(t *testing.T) {
 			t.Fatalf("PUT channel quota=%s failed: %d %s", provider, code, raw)
 		}
 	}
+	// A direct extension usage source binds by its own ID, and only in its exact form.
+	for source, want := range map[string]int{"extension:example-usage/team_pool": 200, "extension:example-usage": 400} {
+		body := `{"base_url":"https://gw.example.com","endpoints":[{"protocol":"anthropic_messages"}],"quota":{"source":"` + source + `","provider":"claude"}}`
+		if code, raw := launcherCall(t, mux, "PUT", "/api/v1/execution/channels/gw-extension", body); code != want {
+			t.Fatalf("PUT channel quota source %s = %d, want %d: %s", source, code, want, raw)
+		}
+	}
 }
 
 func TestExtensionLiveChannelConcurrentSyncRace(t *testing.T) {

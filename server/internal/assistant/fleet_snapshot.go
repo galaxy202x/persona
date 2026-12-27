@@ -45,16 +45,14 @@ func (s *Service) seedFleetSessionViews(ctx context.Context) {
 	ready := r.got || r.seedComplete
 	needTodos := !r.got && r.links == nil && r.completed == nil && r.quiet == nil && r.originWork == nil
 	r.mu.RUnlock()
-	if needTodos {
-		if err := s.ensureTodosLoaded(ctx); err == nil {
-			if report := s.loadedTodoReport(); report != nil {
-				r.mu.Lock()
-				if !r.got {
-					r.links, r.completed, r.quiet, r.originWork, _ = fleetinventory.SeedTodoLinks(report, r.links, r.completed, r.quiet, r.originWork)
-					r.rev.Add(1)
-				}
-				r.mu.Unlock()
+	if needTodos && fleetinventory.SeedLinksNow(ctx, s.todosLoaded) && s.ensureTodosLoaded(ctx) == nil {
+		if report := s.loadedTodoReport(); report != nil {
+			r.mu.Lock()
+			if !r.got {
+				r.links, r.completed, r.quiet, r.originWork, _ = fleetinventory.SeedTodoLinks(report, r.links, r.completed, r.quiet, r.originWork)
+				r.rev.Add(1)
 			}
+			r.mu.Unlock()
 		}
 	}
 	if ready {

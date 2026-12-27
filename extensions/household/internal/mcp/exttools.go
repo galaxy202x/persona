@@ -29,6 +29,7 @@ type ExtHandler struct {
 	st       kernel.Storage
 	imp      *imports.Store
 	loc      *time.Location
+	locale   string
 	changed  func()
 	receipts *receiptStore
 	doMu     sync.Mutex
@@ -79,7 +80,7 @@ func (h *ExtHandler) handleCall(raw json.RawMessage) (any, error) {
 	srv := &server{st: h.st, loc: h.loc, imp: h.imp}
 	data, err := srv.run(tool, json.RawMessage(params.Args))
 	if err != nil {
-		return nil, classifyError(err)
+		return nil, h.toolError(err)
 	}
 	// household_import_preview persists a 24h temporary draft in imports.json (never modifying formal records);
 	// wake the UI loop immediately so the page and overview card show the pending draft without polling delay.
@@ -103,7 +104,7 @@ func (h *ExtHandler) handleDescribe(raw json.RawMessage) (any, error) {
 	}
 	summary, err := h.describeTool(tool, json.RawMessage(params.Args))
 	if err != nil {
-		return nil, classifyError(err)
+		return nil, h.toolError(err)
 	}
 	if strings.TrimSpace(summary) == "" {
 		return nil, &ext.Error{Code: "failed", Message: "无法生成确认摘要"}
@@ -126,6 +127,13 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 	reqID := string(params.RequestID)
 	if strings.TrimSpace(reqID) == "" || utf8.RuneCountInString(reqID) > maxRequestIDRunes {
 		return nil, invalidParams("需要有效的 request_id（1 到 64 个字符）")
+	}
+	if tool.Name == mealUpdate {
+		// Validate duplicate and null fields before consulting a receipt
+		// keyed by canonical JSON, where duplicate keys would be lost.
+		if _, err := parseMealUpdate(json.RawMessage(params.Args)); err != nil {
+			return nil, h.toolError(err)
+		}
 	}
 	argsHash, err := canonicalArgsHash(json.RawMessage(params.Args))
 	if err != nil {
@@ -163,7 +171,7 @@ func (h *ExtHandler) handleDo(raw json.RawMessage) (any, error) {
 		if abortErr := h.receipts.abort(reqID); abortErr != nil {
 			log.Printf("家庭管家：清理失败操作的占位回执失败：%v", abortErr)
 		}
-		return nil, classifyError(err)
+		return nil, h.toolError(err)
 	}
 	h.notifyChanged()
 	resultText := string(data)

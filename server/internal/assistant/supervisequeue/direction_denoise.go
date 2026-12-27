@@ -331,7 +331,8 @@ func FoldDirectionBatch[E any, S any](
 			continue
 		}
 		compKey := DirectionCompositeKey(key, hash)
-		if rep, exists := inBatch[compKey]; exists && n.todo != rep.primaryTodo {
+		rep, existsInBatch := inBatch[compKey]
+		if existsInBatch && n.todo != rep.primaryTodo {
 			if !slices.Contains(rep.siblings, n.todo) {
 				rep.siblings = append(rep.siblings, n.todo)
 			}
@@ -353,16 +354,18 @@ func FoldDirectionBatch[E any, S any](
 		outIdx := len(keptEntries)
 		keptEntries = append(keptEntries, entries[i])
 		keptSignals = append(keptSignals, signals[i])
-		inBatch[compKey] = &inBatchRepresentative{
-			outIndex:    outIdx,
-			hash:        hash,
-			primaryTodo: n.todo,
-		}
-		updates[compKey] = DirectionSeen{
-			hash:        hash,
-			ownerTodo:   n.todo,
-			reservedKey: DirectionReservationToken(n.todo, n.signalKey),
-			at:          now.UTC().Round(0),
+		if !existsInBatch {
+			inBatch[compKey] = &inBatchRepresentative{
+				outIndex:    outIdx,
+				hash:        hash,
+				primaryTodo: n.todo,
+			}
+			updates[compKey] = DirectionSeen{
+				hash:        hash,
+				ownerTodo:   n.todo,
+				reservedKey: DirectionReservationToken(n.todo, n.signalKey),
+				at:          now.UTC().Round(0),
+			}
 		}
 	}
 
@@ -684,7 +687,15 @@ func ApplyDirectionDenoise[E any, S any, F any](
 	suppressedSet := make(map[int]bool, len(suppressed))
 	for _, idx := range suppressed {
 		suppressedSet[idx] = true
-		if idx < len(outKeys) && outKeys[idx] != "" {
+	}
+	keptOutKeys := make(map[string]bool, len(outKeys))
+	for i, k := range outKeys {
+		if k != "" && !suppressedSet[i] {
+			keptOutKeys[k] = true
+		}
+	}
+	for _, idx := range suppressed {
+		if idx < len(outKeys) && outKeys[idx] != "" && !keptOutKeys[outKeys[idx]] {
 			if prev, existed := previous[outKeys[idx]]; existed {
 				next[outKeys[idx]] = prev
 			} else {
@@ -751,8 +762,9 @@ func AckDirectionSignals[S any, F any](next map[string]F, signals []S, tokenOf f
 // DirectionNoiseTracker is a concurrency-safe short-window tracker for direction-level routine
 // supervision denoising. Its zero value is ready to use.
 type DirectionNoiseTracker struct {
-	mu   sync.Mutex
-	seen map[string]DirectionSeen
+	mu          sync.Mutex
+	seen        map[string]DirectionSeen
+	nextReserve uint64
 }
 
 func (t *DirectionNoiseTracker) capLocked() {
@@ -824,8 +836,9 @@ func (t *DirectionNoiseTracker) Filter(
 				}
 			}
 		}
-		u.reservedKey = tok
-		tokens[k] = tok
+		t.nextReserve++
+		u.reservedKey = fmt.Sprintf("%s#%d", tok, t.nextReserve)
+		tokens[k] = u.reservedKey
 		t.seen[k] = u
 	}
 	t.capLocked()

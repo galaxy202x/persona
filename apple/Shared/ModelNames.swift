@@ -71,6 +71,43 @@ nonisolated enum ModelNames {
         return (head, digits + unit.uppercased())
     }
 
+    /// Deterministic, display-only shortened model name for narrow mobile pills when the full name overflows
+    /// ("Gemini 4 Neon" -> "Neon", "Gemini 3.8 Flash" -> "3.8 Flash", "GPT-6.2 Sol" -> "6.2 Sol",
+    /// "DeepSeek V4" -> "DS V4", "Opus 5.5 (1M context)" -> "Opus 5.5 1M"). Unmatched names fall back to their full
+    /// display name. Display only: never feed back into requests, wire IDs, picker selections, tooltips, or spoken labels.
+    static func compactDisplayName(_ id: String?) -> String {
+        let s = cleanRef(id)
+        if s.isEmpty || placeholder(s) { return "" }
+        let cut = cutWindow(s)
+        var size = cut.size
+        var name: String
+        if cut.name.contains(where: \.isWhitespace) {
+            name = cut.name.split(whereSeparator: \.isWhitespace).map { sub in
+                let w = String(sub)
+                return isLowerWord(w) ? word(w) : w
+            }.joined(separator: " ")
+        } else {
+            name = displayName(cut.name)
+        }
+        if name.isEmpty { return "" }
+        if let m = captureGroups(name, regex: qualifierRegex),
+           let head = m[1]?.trimmingCharacters(in: .whitespaces), !head.isEmpty,
+           let inner = m[2]?.trimmingCharacters(in: .whitespaces) {
+            if size.isEmpty, let qSize = captureGroups(inner, regex: sizeRegex),
+               let digits = qSize[1], let unit = qSize[2] {
+                size = digits + unit.uppercased()
+            }
+            name = head
+        }
+        var words = name.split(whereSeparator: \.isWhitespace).map(String.init)
+        if size.isEmpty, words.count > 1, let last = words.last, isContextSizeToken(last) {
+            size = last.uppercased()
+            words.removeLast()
+        }
+        let short = compactCore(words)
+        return !size.isEmpty && !short.isEmpty ? "\(short) \(size)" : short
+    }
+
     /// Whether a model id names the Gemini orchestrator (matching `web/src/lib/orchestrator-model-id.ts`).
     static func isOrchestrator(_ id: String?) -> Bool {
         let s = cleanRef(id)
@@ -156,6 +193,7 @@ nonisolated enum ModelNames {
     // MARK: Internal helpers
 
     private static let tiers: Set<String> = ["opus", "sonnet", "haiku", "fable"]
+    private static let geminiTiers: Set<String> = ["flash", "pro", "ultra", "nano", "lite", "thinking", "exp", "preview", "experimental"]
     private static let agyEffortLevels: Set<String> = ["low", "medium", "high", "xhigh", "max"]
     private static let brands = ["deepseek": "DeepSeek", "minimax": "MiniMax", "openai": "OpenAI"]
     private static let slashSet = CharacterSet(charactersIn: "/")
@@ -248,16 +286,26 @@ nonisolated enum ModelNames {
                 let prefix = s[..<lastDash]
                 if let prevDash = prefix.lastIndex(of: "-"), prevDash > prefix.startIndex {
                     let datePart = prefix[prefix.index(after: prevDash)...]
-                    if datePart.count == 8, isASCIIDigits(datePart) {
+                    if isSnapshotDate(datePart) {
                         return String(prefix[..<prevDash])
                     }
                 }
             }
-            if tail.count == 8, isASCIIDigits(tail) {
+            if isSnapshotDate(tail) {
                 return String(s[..<lastDash])
             }
         }
         return s
+    }
+
+    private static func isSnapshotDate<S: StringProtocol>(_ s: S) -> Bool {
+        guard isASCIIDigits(s) else { return false }
+        if s.count == 8 { return true }
+        guard s.count == 6 else { return false }
+        let bytes = Array(s.utf8)
+        let month = Int(bytes[2] - UInt8(ascii: "0")) * 10 + Int(bytes[3] - UInt8(ascii: "0"))
+        let day = Int(bytes[4] - UInt8(ascii: "0")) * 10 + Int(bytes[5] - UInt8(ascii: "0"))
+        return (1...12).contains(month) && (1...31).contains(day)
     }
 
     private static func withoutANSI(_ s: String) -> String {
@@ -327,6 +375,70 @@ nonisolated enum ModelNames {
     }
 
     private static func placeholder(_ s: String) -> Bool { s.hasPrefix("<") && s.hasSuffix(">") }
+
+    private static func compactCore(_ words: [String]) -> String {
+        guard !words.isEmpty else { return "" }
+        if words.count == 1 {
+            let w = words[0]
+            if w.lowercased().hasPrefix("minimax-"), w.count > "minimax-".count {
+                return String(w.dropFirst("minimax-".count))
+            }
+            return w
+        }
+        let first = words[0].lowercased()
+        let rest = Array(words.dropFirst())
+        if first == "claude", tiers.contains(rest[0].lowercased()) {
+            return rest.joined(separator: " ")
+        }
+        if first == "gemini" {
+            if rest.count >= 2, rest[0].lowercased() == "pro", rest[1].lowercased() == "orchestrator" {
+                return rest.dropFirst().joined(separator: " ")
+            }
+            if rest[0].lowercased() == "orchestrator" {
+                return rest.joined(separator: " ")
+            }
+            if rest.count >= 2, isVersionToken(rest[0]) {
+                if rest.count == 2, isASCIIAlphaWord(rest[1]), !geminiTiers.contains(rest[1].lowercased()) {
+                    return rest[1]
+                }
+                return rest.joined(separator: " ")
+            }
+        }
+        if first == "doubao", rest[0].lowercased() == "seed" {
+            let trimmed = rest.count >= 3 && rest.last?.lowercased() == "thinking" ? Array(rest.dropLast()) : rest
+            return trimmed.joined(separator: " ")
+        }
+        if first == "deepseek" {
+            return "DS " + rest.joined(separator: " ")
+        }
+        if first == "kimi" {
+            let trimmed = rest.count >= 2 && rest.last?.lowercased() == "thinking" ? Array(rest.dropLast()) : rest
+            return trimmed.joined(separator: " ")
+        }
+        if first == "minimax" {
+            let trimmed = rest.count >= 2 && rest.last?.lowercased() == "highspeed" ? Array(rest.dropLast()) : rest
+            return trimmed.joined(separator: " ")
+        }
+        if first == "qwen", rest.count >= 2, rest.contains(where: isASCIIAlphaWord) {
+            return rest.joined(separator: " ")
+        }
+        if first.hasPrefix("gpt-"), words[0].count > 4, rest.contains(where: isASCIIAlphaWord) {
+            return String(words[0].dropFirst(4)) + " " + rest.joined(separator: " ")
+        }
+        return words.joined(separator: " ")
+    }
+
+    private static func isASCIIAlphaWord(_ s: String) -> Bool {
+        !s.isEmpty && s.utf8.allSatisfy { b in
+            (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z"))
+                || (b >= UInt8(ascii: "A") && b <= UInt8(ascii: "Z"))
+        }
+    }
+
+    private static func isContextSizeToken(_ s: String) -> Bool {
+        guard s.count >= 2, let last = s.last, last == "k" || last == "K" || last == "m" || last == "M" else { return false }
+        return isNumber(String(s.dropLast()))
+    }
 
     private static func isASCIIDigits<S: StringProtocol>(_ s: S) -> Bool {
         !s.isEmpty && s.utf8.allSatisfy { $0 >= UInt8(ascii: "0") && $0 <= UInt8(ascii: "9") }

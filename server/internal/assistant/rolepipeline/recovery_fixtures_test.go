@@ -143,6 +143,11 @@ func (h *recoveryFixture) TaskFacts(context.Context, string) TaskFacts {
 	defer h.mu.Unlock()
 	return h.facts
 }
+func (h *recoveryFixture) Supervisor(context.Context, string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.facts.SupervisorSession
+}
 func (h *recoveryFixture) sideEffectFor(action assistantwire.RolePipelineRecoveryAction) error {
 	if h.sideEffect != nil {
 		return h.sideEffect(action)

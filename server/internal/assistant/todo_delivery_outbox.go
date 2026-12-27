@@ -211,13 +211,10 @@ func (s *Service) activeTodoDeliveries(ctx context.Context) (map[todoruntime.Key
 	for _, g := range b.st.SupervisePending {
 		mark(g, "")
 	}
-	for _, q := range b.st.Queue {
-		for _, msg := range q {
+	for msg, list := range b.queuedSupervision() {
+		for _, g := range list {
 			if msg.TodoDeliveryID != "" {
-				list, _ := decodeDigestSignals(msg.Signals)
-				for _, g := range list {
-					mark(g, msg.TodoDeliveryID)
-				}
+				mark(g, msg.TodoDeliveryID)
 			}
 		}
 	}

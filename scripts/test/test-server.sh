@@ -51,17 +51,21 @@ rsync -a --delete --prune-empty-dirs --include '*/' --include '*.md' --exclude '
 rsync -a --delete --prune-empty-dirs --include '*/' --include '*.json' --exclude '*' web/src/i18n/locales/ "$H":"$D/web/src/i18n/locales/"
 rsync -a scripts/test/server_test_env.py "$H":"$D/server_test_env.py"
 # internal/node runs in the partitions CI and the release build use: serially it outgrew Go's ten-minute -timeout (#5594).
-rsync -a scripts/test/go_partitions.py scripts/test/go_test_partitioned.py "$H":"$D/"
+rsync -a scripts/test/go_partitions.py scripts/test/go_test_partitioned.py scripts/heavy_slot.py "$H":"$D/"
 RESOLVER=$(python3 scripts/persona_identity.py --service hub --prefix -)
 # The recovered service root is only for locating the database configuration, never the Go test environment.
 # ~/.local/bin: the pinned Bun (docs/operations/testing.md), which a non-interactive shell may not have on PATH (#1947).
 # The whole suite here includes the tests marked testkit.Slow: PERSONA_SLOW_TESTS defaults to 1 and is written into the
 # remote command, since a local variable does not travel over ssh (docs/operations/testing.md "Slow server tests").
+# So is PERSONA_HEAVY_SLOTS: the run takes one of that machine's go slots unless the caller sets it to 0 ("Heavy build
+# slots" there). The slot goes around server_test_env.py, whose temporary HOME would give every run lock files of its own.
 # GO_PARTITION_CPUS=4 keeps internal/assistant and internal/node at 8 and 6 partitions here: the whole suite shares the
 # hub's live Postgres (max_connections 100), and 14 more processes took 13 more connections on the test machine (#26368).
 ssh "$H" "$RESOLVER
 cd ~/$D/server && export PATH=\$PATH:\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/go/bin && \
   export PERSONA_SLOW_TESTS=${PERSONA_SLOW_TESTS:-1} && \
   export GO_PARTITION_CPUS=${GO_PARTITION_CPUS:-4} && \
+  export PERSONA_HEAVY_SLOTS=${PERSONA_HEAVY_SLOTS:-} && \
+  python3 -I ../heavy_slot.py run --kind go -- \
   python3 -I ../server_test_env.py --database-file \"\$PERSONA_HOME/hub.json\" -- \
   python3 -I ../go_test_partitioned.py ${GOCMD:-go test -count=1 -p 1} ${*:-./...}"

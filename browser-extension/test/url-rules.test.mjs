@@ -19,9 +19,29 @@ test("url rule matcher accepts bare domains, subdomains, paths and wildcards", (
 test("url rule matcher is case-insensitive and ignores the hash fragment", () => {
   assert.ok(rules.urlMatchesRule("https://EXAMPLE.COM/News/1", "example.com/news/*"));
   assert.ok(rules.urlMatchesRule("https://example.com/page#selection", "example.com/page"));
+  assert.ok(rules.urlMatchesRule("https://docs.example.com/guide", "https://docs.example.com/guide#install"));
+  assert.ok(rules.urlMatchesRule("https://docs.example.com/guide#other", "https://docs.example.com/guide#install"));
+  assert.ok(rules.urlMatchesRule("https://example.com/any", "example.com#top"));
+  assert.equal(rules.compileRule("# comment line"), null);
   assert.equal(rules.urlMatchesRule("ftp://example.com/x", "example.com"), false);
   assert.equal(rules.urlMatchesRule("not a url", "example.com"), false);
   assert.equal(rules.urlMatchesRule("https://example.com/x", "chrome://settings/*"), false);
+});
+
+test("url rule matcher normalizes root ?query rules and explicit default ports", () => {
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=persona", "example.com?q=*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?next=/home", "https://example.com?next=/home"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=other", "example.com?tab=*"), false);
+  assert.equal(rules.compileRule("?q=only"), null);
+
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "https://example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:443/docs/a", "https://example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:8443/docs/a", "https://example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "http://example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:8080/docs/a", "http://example.com:80/docs/*"), false);
+  // Non-default port for a scheme stays required (http:443 does not match http:80).
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "http://example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com:443/docs/a", "http://example.com:443/docs/*"), true);
 });
 
 test("parseRules splits newline text and accepts arrays", () => {
@@ -156,4 +176,70 @@ test("blockedOrigins accepts multiple hub origins and non-http pages are never a
   );
   assert.equal(rules.isSelectionButtonAllowed("chrome://extensions/", { rules: "" }), false);
   assert.equal(rules.isSelectionButtonAllowed("about:blank", { rules: "" }), false);
+});
+
+test("url rule matcher handles Unicode paths, spaces, and queries pasted from the address bar", () => {
+  assert.equal(rules.urlMatchesRule("https://zh.wikipedia.org/wiki/人工智能", "zh.wikipedia.org/wiki/人工智能"), true);
+  assert.equal(rules.urlMatchesRule("https://zh.wikipedia.org/wiki/%E4%BA%BA%E5%B7%A5%E6%99%BA%E8%83%BD", "zh.wikipedia.org/wiki/人工智能"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/文档/设计?q=测试&tab=1", "example.com/文档/*?q=测试*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/my docs/a", "example.com/my docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/?q=a'b", "example.com?q=a'b"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/other/page", "example.com/文档/*"), false);
+});
+
+test("url rule matcher normalizes internationalized domain names (IDN) to punycode", () => {
+  assert.equal(rules.urlMatchesRule("https://münchen.de/info/1", "münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://www.münchen.de/info/1", "münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://a.münchen.de/info", "*.münchen.de"), true);
+  assert.equal(rules.urlMatchesRule("https://münchen.de/info", "*.münchen.de"), false);
+  assert.equal(rules.urlMatchesRule("https://sub.例子.测试/路径", "*.例子.测试/路径"), true);
+  assert.equal(rules.urlMatchesRule("https://例子.测试/路径", "例子。测试/路径"), true);
+});
+
+test("url rule matcher handles scheme-less and *:// explicit default ports", () => {
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:443/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:443/docs/a", "example.com:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "example.com:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("https://example.com:8443/docs/a", "example.com:443/docs/*"), false);
+
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com:80/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:80/docs/a", "example.com:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "example.com:80/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://example.com:8080/docs/a", "example.com:80/docs/*"), false);
+
+  assert.equal(rules.urlMatchesRule("https://sub.example.com/x", "*://example.com:443"), true);
+  assert.equal(rules.urlMatchesRule("http://sub.example.com/x", "*://example.com:443"), false);
+  assert.equal(rules.urlMatchesRule("http://[::1]/docs/a", "[::1]:80/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://[::1]/docs/a", "[::1]:80/docs/*"), false);
+});
+
+test("url rule matcher ignores URL userinfo credentials when matching hosts", () => {
+  assert.equal(rules.urlMatchesRule("https://user:pass@example.com/admin", "example.com"), true);
+  assert.equal(rules.urlMatchesRule("https://user@example.com/admin", "example.com/admin"), true);
+  assert.equal(rules.isSelectionButtonAllowed("https://user@example.com/admin", { mode: "blacklist", rules: "example.com" }), false);
+  assert.equal(rules.urlMatchesRule("https://example.com@evil.net/page", "example.com"), false);
+});
+
+test("url rule matcher handles :* wildcard ports, port-bounded host wildcards, and canonical IPv6 literals", () => {
+  // :* matches explicit non-default ports as well as implicit/explicit default ports.
+  assert.equal(rules.urlMatchesRule("https://example.com/docs/a", "example.com:*/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:443/docs/a", "example.com:*/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://example.com:8443/docs/a", "example.com:*/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://example.com/docs/a", "http://example.com:*/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://[::1]/docs/a", "[::1]:*/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://sub.example.com/x", "example.com:*"), true);
+  assert.equal(rules.urlMatchesRule("https://evilexample.com/x", "example.com:*"), false);
+
+  // Trailing host wildcards must not swallow a non-default :port when an explicit default port is pinned.
+  assert.equal(rules.urlMatchesRule("https://api.example.com/docs/a", "https://api.*:443/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("https://api.example.com:8443/docs/a", "https://api.*:443/docs/*"), false);
+  assert.equal(rules.urlMatchesRule("http://api.example.com:8080/docs/a", "http://api.*:80/docs/*"), false);
+
+  // Expanded IPv6 host rules canonicalize to match browser URL.origin form.
+  assert.equal(rules.urlMatchesRule("http://[::1]/docs/a", "[0:0:0:0:0:0:0:1]/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://[2001:db8::1]:8080/a", "[2001:0db8::0001]:8080/a"), true);
+  assert.equal(rules.urlMatchesRule("http://[2001:db8::1]/docs/a", "[2001:db8::*]/docs/*"), true);
+  assert.equal(rules.urlMatchesRule("http://[2001:db8::1]:8080/docs/a", "http://[2001:db8::*]:80/docs/*"), false);
 });

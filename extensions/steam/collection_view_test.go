@@ -677,6 +677,10 @@ func TestCollectionRenderPreviewFixtures(t *testing.T) {
 				fmt.Fprint(w, `{"response":{}}`)
 			}
 		case storeBrowsePath:
+			if isArtworkLookup(req) { // read in the background, so not in every run
+				fmt.Fprint(w, `{"response":{}}`)
+				return
+			}
 			var input struct {
 				Context struct {
 					Language string `json:"language"`

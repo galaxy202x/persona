@@ -58,21 +58,23 @@ func AgySkillRoots(cwd, home, dataRoot string) []assistantskills.Root {
 		return false
 	}
 
-	cleanCwd := filepath.Clean(cwd)
-	for dir, depth := cleanCwd, 0; depth < AgySkillWalkDepth; depth++ {
-		if isHome(dir) {
-			break
+	if cwd != "" {
+		cleanCwd := filepath.Clean(cwd)
+		for dir, depth := cleanCwd, 0; depth < AgySkillWalkDepth; depth++ {
+			if isHome(dir) {
+				break
+			}
+			rel, _ := filepath.Rel(cleanCwd, dir)
+			addRoot(filepath.Join(dir, ".agents", "skills"), "project · "+filepath.ToSlash(rel))
+			if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
+				break
+			}
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
 		}
-		rel, _ := filepath.Rel(cleanCwd, dir)
-		addRoot(filepath.Join(dir, ".agents", "skills"), "project · "+filepath.ToSlash(rel))
-		if _, err := os.Stat(filepath.Join(dir, ".git")); err == nil {
-			break
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			break
-		}
-		dir = parent
 	}
 
 	if home != "" {

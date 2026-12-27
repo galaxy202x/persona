@@ -223,7 +223,10 @@ func TestCDChainExternalReceivesEffectiveCwd(t *testing.T) {
 // TestEvalCDSegmentHomeAncestor is a hermetic check that landing on the home
 // root is refused even when the dispatch HOME is not overridden globally.
 func TestEvalCDSegmentHomeAncestor(t *testing.T) {
-	base := t.TempDir()
+	base, ok := physicalPath(t.TempDir())
+	if !ok {
+		t.Fatal("physicalPath(TempDir) failed")
+	}
 	home := filepath.Join(base, "home")
 	root := filepath.Join(base, "root")
 	state := filepath.Join(base, "state")

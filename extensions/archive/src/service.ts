@@ -54,15 +54,15 @@ export class Archive {
       });
     } catch (error) { checkSignal(signal); throw error instanceof ReadError ? error : new ReadError("network"); }
     if (response.status === 401 || response.status === 403 || response.status === 429) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       throw new ReadError("rate_limited");
     }
     if (response.status === 404) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       throw new ReadError("not_found");
     }
     if (response.status !== 200) {
-      await response.body?.cancel().catch(() => {});
+      void response.body?.cancel().catch(() => {});
       throw new ReadError("http", response.status);
     }
     if (!response.body) throw new ReadError("bad_answer");
@@ -76,7 +76,7 @@ export class Archive {
         const chunk = await reader.read(); checkSignal(signal);
         if (chunk.done) break;
         length += chunk.value.byteLength;
-        if (length > this.limits.response) { await reader.cancel().catch(() => {}); throw new ReadError("bad_answer"); }
+        if (length > this.limits.response) { void reader.cancel().catch(() => {}); throw new ReadError("bad_answer"); }
         chunks.push(chunk.value);
       }
     } catch (error) {
@@ -143,7 +143,7 @@ export class Archive {
   }
   async search(query: string, limit = 20, refresh = false, signal?: AbortSignal): Promise<SearchResult> {
     const rd = await this.read(searchPath(query, this.config.media, limit), refresh ? 0 : this.limits.fresh, signal, (raw, at) => parseItems(raw, at));
-    return { ...rd.value, stale: rd.stale };
+    return { ...rd.value, items: rd.value.items.slice(0, limit), stale: rd.stale };
   }
   cacheStats() { return { entries: this.cache.size, bytes: this.bytes }; }
 }

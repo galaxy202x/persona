@@ -51,7 +51,8 @@ const (
 	// sent: try again after until.
 	CodeModelPaused = "model_paused"
 	// CodeModelFailed: the upstream failed the request (its message says why): an error status, a dropped
-	// connection. A declined request is CodeModelRefused instead.
+	// connection. Data is ModelFailed when the failure carried an upstream HTTP status code. A declined request is
+	// CodeModelRefused instead.
 	CodeModelFailed = "model_failed"
 	// CodeModelRefused: the model declined to answer this input (a refusal, a content filter); data ModelRefusal.
 	// Sending it again unchanged gets the same answer: split it, drop a part or report it instead.
@@ -118,17 +119,22 @@ const (
 var TriageOperations = []string{PurposeInboxTriageItem, PurposeInboxTriageGroup, PurposeInboxTriageRecheck,
 	PurposeInboxTriagePromise, PurposeInboxTriageTitle, PurposeInboxTriageRoute, PurposeAgentNaming}
 
-// PurposeCanDisable says whether the owner may switch purpose off on its own. Only operations whose callers already
+// PurposeTranslate translates mail, replies and short texts (internal/assistant/inboxtranslate): an API purpose with its
+// own record, on Sorting's model until it is given another.
+const PurposeTranslate = "translate"
+
+// PurposeCanDisable says whether the owner may switch purpose off on its own. Only uses whose callers already
 // have a path without a model qualify: grouping falls back to the connector's own grouping (or one event a batch), a
 // recheck leaves the event open, a follow-up the model would have confirmed is not raised, a merged row keeps its
 // title, an Agent session keeps its name and the Overview outline keeps what it has (manual and explicit input still work).
+// Translation off leaves the original to read, with the translations made before.
 // Sorting one item and routing external updates cannot: the first is what
 // the Inbox is for (a connector's item with no rule fallback would wait for a model on every round), and without the
 // second external updates wait to be routed and never reach the Inbox or the Agents watching them.
 func PurposeCanDisable(purpose string) bool {
 	switch purpose {
 	case PurposeInboxTriageGroup, PurposeInboxTriageRecheck, PurposeInboxTriagePromise, PurposeInboxTriageTitle,
-		PurposeAgentNaming, PurposeOverviewOutline:
+		PurposeAgentNaming, PurposeOverviewOutline, PurposeTranslate:
 		return true
 	}
 	return false
@@ -299,9 +305,16 @@ type ModelAttempt struct {
 	Code    string      `json:"code"`
 	Message string      `json:"message"`
 	// Until is model_paused's: when its connection lets go (RFC 3339).
-	Until   string     `json:"until,omitempty"`
-	Seconds float64    `json:"seconds"`
-	Usage   ModelUsage `json:"usage"`
+	Until string `json:"until,omitempty"`
+	// HTTPStatus is model_failed's upstream HTTP status code when the failure carried one.
+	HTTPStatus int        `json:"http_status,omitempty"`
+	Seconds    float64    `json:"seconds"`
+	Usage      ModelUsage `json:"usage"`
+}
+
+// ModelFailed is the optional data of model_failed when the upstream failure carried an HTTP status code.
+type ModelFailed struct {
+	HTTPStatus int `json:"http_status,omitempty"`
 }
 
 // ModelNotOffered is the data of model_unavailable for a candidate no configured provider offers.

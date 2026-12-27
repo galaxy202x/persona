@@ -2,6 +2,7 @@ package recordingext
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/extensions/recording/docwriter"
@@ -142,10 +143,77 @@ func (a *runtimeApp) materialChanged(ctx context.Context, id string) {
 	}
 }
 
-// captureDocs is the document writer of a live capture: a document shared after the minutes has them made again.
+// openCaptures is the recordings a meeting bot had open when this process started, by what is stored. They are looked
+// for once: one opened later comes through an upload, which the capture itself knows.
+func (a *runtimeApp) openCaptures(ctx context.Context) ([]string, error) {
+	a.capturesMu.Lock()
+	defer a.capturesMu.Unlock()
+	if a.captureFound {
+		return a.captureIDs, nil
+	}
+	all, err := a.listRecordingIDs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var open []string
+	for _, id := range all {
+		switch state, err := a.recordingState(ctx, id); {
+		case errors.Is(err, docwriter.ErrNotFound), docwriter.IsRecordingDeleted(err), errors.Is(err, docwriter.ErrInvalidRequest):
+			// Gone, or its documents are damaged: the other meetings are found all the same.
+		case err != nil:
+			return nil, err
+		case state.OpenCapture():
+			open = append(open, id)
+		}
+	}
+	a.captureIDs, a.captureFound = open, true
+	return open, nil
+}
+
+// captureDocs is the document writer of a live capture: an upload that leaves it recording has the reminders look at
+// it, and a document shared after the minutes has them made again.
 type captureDocs struct {
 	*docwriter.Service
 	app *runtimeApp
+}
+
+func (d captureDocs) PutRecording(ctx context.Context, req docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error) {
+	out, err := d.Service.PutRecording(ctx, req)
+	if err == nil && out.Status == docwriter.StatusExpired {
+		return nil, docwriter.ErrTranscriptExpired // the bot is refused: an expired meeting is not captured on
+	}
+	if err == nil {
+		d.app.trackGuard(out)
+		if out.Room {
+			d.app.kickRoom(string(out.DomainID))
+		}
+	}
+	return out, err
+}
+
+// The explainer reads the live log: it wakes on every line that joins it.
+func (d captureDocs) UpdateLive(ctx context.Context, id string, fn func(*docwriter.Live) (bool, error)) (docwriter.Live, error) {
+	l, err := d.Service.UpdateLive(ctx, id, fn)
+	if err == nil {
+		d.app.onLiveLines(id)
+	}
+	return l, err
+}
+
+func (d captureDocs) AppendHubLive(ctx context.Context, id string, sg docwriter.LiveSegment, exact bool) (docwriter.Live, int, bool, error) {
+	l, at, back, err := d.Service.AppendHubLive(ctx, id, sg, exact)
+	if at >= 0 {
+		d.app.onLiveLines(id)
+	}
+	return l, at, back, err
+}
+
+func (d captureDocs) FillLiveFromDevice(ctx context.Context, id string) (docwriter.Live, int, error) {
+	l, added, err := d.Service.FillLiveFromDevice(ctx, id)
+	if added > 0 {
+		d.app.onLiveLines(id)
+	}
+	return l, added, err
 }
 
 func (d captureDocs) AddArtifact(ctx context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error) {

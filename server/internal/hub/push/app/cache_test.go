@@ -645,3 +645,18 @@ func TestCacheInvalidateConcurrentReadersNeverReturnZeroConfig(t *testing.T) {
 	default:
 	}
 }
+
+func TestCacheZeroValueLoadDoesNotPanicOnSecondCall(t *testing.T) {
+	var cache Cache
+	reader := &scriptedReader{snap: gradingSnapshot(t, "push")}
+	ctx := context.Background()
+	for i := range 2 {
+		got, err := cache.Effective(ctx, reader.read, "manager-a")
+		if err != nil {
+			t.Fatalf("call %d: %v", i+1, err)
+		}
+		if got.Actions.P2 != "push" {
+			t.Fatalf("call %d P2 = %q, want push", i+1, got.Actions.P2)
+		}
+	}
+}

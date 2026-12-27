@@ -3,70 +3,14 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
-
-// unknownActionError names an action id the minutes (or the recap) don't have; the module checks the ids first.
-type unknownActionError string
-
-func (u unknownActionError) Error() string { return "no action item " + string(u) }
-
-// actionTodos makes a to-do of each of the actions named (ids in list; one that has one already keeps it): the to-dos
-// (never nil without an error) and what to record (action id → to-do, MinutesTaskKey → to-do). An error while making
-// them still says what to record of those made before it; an unknown action or to-dos that can't be read make none
-// (made nil). todoID is the to-do an action without one becomes, note its notes.
-func (s *Service) actionTodos(ctx context.Context, list []kb.MinutesAction, actions []string, todoID func(aid string) string,
-	note func(kb.MinutesAction) string) (out []Todo, made, byTask map[string]string, err error) {
-	byID := map[string]kb.MinutesAction{}
-	for _, a := range list {
-		byID[a.ID] = a
-	}
-	for _, a := range actions {
-		if _, ok := byID[a]; !ok {
-			return nil, nil, nil, unknownActionError(a)
-		}
-	}
-	if err := s.ensureTodosLoaded(ctx); err != nil {
-		return nil, nil, nil, err
-	}
-	made, byTask = map[string]string{}, map[string]string{}
-	for _, aid := range dedupe(actions) {
-		a := byID[aid]
-		tid := a.TodoID
-		if tid == "" {
-			tid = todoID(aid)
-		}
-		if t, ok := s.todoNow(tid); ok {
-			out, made[aid], byTask[kb.MinutesTaskKey(a)] = append(out, t), tid, tid
-			continue
-		}
-		if a.TodoID != "" { // made before and deleted since: the user's choice stands
-			continue
-		}
-		t, err := s.insertTodo(ctx, minutesTodoRow(tid, a, note(a)))
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "23505" { // made a moment ago by another manager on the same store
-			t, err = Todo{ID: tid, Title: minutesTodoTitle(a)}, nil
-		}
-		if err != nil {
-			return out, made, byTask, err
-		}
-		out, made[aid], byTask[kb.MinutesTaskKey(a)] = append(out, t), tid, tid
-	}
-	if out == nil {
-		out = []Todo{}
-	}
-	return out, made, byTask, nil
-}
 
 // minutesTodoID is the to-do an action of a version of a recording's minutes becomes.
 func minutesTodoID(recording string, version int, action string) string {

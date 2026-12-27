@@ -739,3 +739,29 @@ func TestConversationSummaryTailFence(t *testing.T) {
 		t.Fatalf("tail-matched summary not stored: %+v %v", h, err)
 	}
 }
+
+func TestConversationHistoryOversizedReaction(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	it := historyItem("line1#0", 1, strings.Repeat("x", logwire.MaxItemBytes))
+	it.SourceFingerprint = "0123456789abcdef0123456789abcdef"
+	bad := historyItem("line2#0", 2, "short")
+	bad.SourceFingerprint = strings.Repeat("a", logwire.MaxItemBytes+1)
+	page := ConversationPage{MachineID: "m", SessionID: "s", History: "h", ThroughSeq: 2, Tail: true, Items: []proto.Item{it, bad}}
+	if err := d.PutConversationPage(ctx, page); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := d.ConversationItemMeta(ctx, "m", "s", "h", []string{it.ID, bad.ID})
+	if err != nil || len(meta) != 2 || meta[it.ID].SourceFingerprint != it.SourceFingerprint || meta[bad.ID].SourceFingerprint != "" {
+		t.Errorf("metadata rows=%d fingerprint=%q err=%v", len(meta), meta[it.ID].SourceFingerprint, err)
+	}
+	w := ReactionWrite{ReactionChange: ReactionChange{History: "h", ItemID: it.ID, OpID: "put", Key: "ok", Expected: new(int64)}}
+	w.Fingerprint = strings.Repeat("0", 32)
+	if _, err := d.WriteReaction(ctx, "m", "s", w); !errors.Is(err, ErrReactionConflict) {
+		t.Fatalf("wrong fingerprint: %v", err)
+	}
+	w.Fingerprint = it.SourceFingerprint
+	if got := mustReact(t, d, w); !got.Changed || got.Item == nil || got.Item.Fingerprint != it.SourceFingerprint {
+		t.Fatalf("reaction = %+v", got)
+	}
+}

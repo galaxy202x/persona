@@ -236,3 +236,78 @@ func TestRemoteDumpFailureAndExternalManagerNeverRestarts(t *testing.T) {
 		t.Fatalf("concurrent threshold-4 triggered %d restarts, want 1", concurrentRestarts.Load())
 	}
 }
+
+func TestCircuitBackwardClockEscalationCooldownAndWindow(t *testing.T) {
+	var restarts atomic.Int32
+	c := hubhealth.NewCircuit(
+		"assistant",
+		hubhealth.DefaultConfig(),
+		func() bool { return true },
+		func() hubhealth.DumpResult { return hubhealth.DumpOK("stack", 1, false) },
+		func() bool { restarts.Add(1); return true },
+		nil,
+	)
+
+	// 1. Backward clock during an unhealthy episode must re-anchor unhealthySince instead of stalling.
+	t0 := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	c.Evaluate(hubhealth.NewSample(t0, true, true, "manager_fg_pool_saturated"))
+	tBack := t0.Add(-10 * time.Minute)
+	c.Evaluate(hubhealth.NewSample(tBack, true, true, "manager_fg_pool_saturated"))
+	st := c.Evaluate(hubhealth.NewSample(tBack.Add(25*time.Second), true, true, "manager_fg_pool_saturated"))
+	if st.Ready() || st.Stage() != "not_ready" {
+		t.Fatalf("backward clock stalled threshold-2: ready=%t stage=%q", st.Ready(), st.Stage())
+	}
+
+	// 2. Reach 3 restarts (maxRestartsInWindow) at t0..t0+14m, then step clock backward by 1h.
+	// Neither cooldown nor future-dated restartHistory entries may block restarts indefinitely.
+	tRun := t0
+	for i := range 3 {
+		c.Evaluate(hubhealth.NewSample(tRun, true, true, "manager_fg_pool_saturated"))
+		c.Evaluate(hubhealth.NewSample(tRun.Add(65*time.Second), true, true, "manager_fg_pool_saturated"))
+		if int(restarts.Load()) != i+1 {
+			t.Fatalf("restart %d did not trigger: got %d", i+1, restarts.Load())
+		}
+		tRun = tRun.Add(7 * time.Minute) // past 5m cooldown, inside 30m window
+	}
+	tJump := t0.Add(-time.Hour)
+	c.Evaluate(hubhealth.NewSample(tJump, true, true, "manager_fg_pool_saturated"))
+	stAfter := c.Evaluate(hubhealth.NewSample(tJump.Add(65*time.Second), true, true, "manager_fg_pool_saturated"))
+	if restarts.Load() != 4 || stAfter.Restarts() != 4 {
+		t.Fatalf("backward clock blocked self-heal restart: restarts=%d state=%d", restarts.Load(), stAfter.Restarts())
+	}
+}
+
+func TestCircuitAndRegistryNilAndZeroValueGuards(t *testing.T) {
+	var zeroCircuit hubhealth.Circuit
+	_ = zeroCircuit.State()
+	st := zeroCircuit.Evaluate(hubhealth.NewSample(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), true, false, ""))
+	if !st.Ready() || st.Stage() != "healthy" {
+		t.Fatalf("zero Circuit healthy sample = ready=%t stage=%q", st.Ready(), st.Stage())
+	}
+
+	var nilCircuit *hubhealth.Circuit
+	_ = nilCircuit.State()
+	_ = nilCircuit.LastStackDump()
+	_ = nilCircuit.Evaluate(hubhealth.NewSample(time.Now().UTC(), true, true, "sat"))
+	_ = hubhealth.EvaluateProbe(nil, time.Now().UTC(), true, true, false, false, assistantwire.HealthDeepReport{}, true)
+
+	var nilReg *hubhealth.Registry
+	if got := nilReg.Get("m", nil); got != nil {
+		t.Fatalf("nil Registry.Get = %v, want nil", got)
+	}
+	if snaps := nilReg.Snapshots(); len(snaps) != 0 {
+		t.Fatalf("nil Registry.Snapshots = %v, want empty", snaps)
+	}
+	nilReg.PruneExcept("assistant", nil)
+
+	var reg hubhealth.Registry
+	if got := reg.Get("missing-builder", nil); got != nil {
+		t.Fatalf("Registry.Get(nil build) = %v, want nil", got)
+	}
+	if got := reg.Get("nil-result", func() *hubhealth.Circuit { return nil }); got != nil {
+		t.Fatalf("Registry.Get(returns nil) = %v, want nil", got)
+	}
+	if snaps := reg.Snapshots(); len(snaps) != 0 {
+		t.Fatalf("Snapshots after nil builders = %v, want empty", snaps)
+	}
+}

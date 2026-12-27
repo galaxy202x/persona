@@ -68,10 +68,20 @@ export interface ColdStartGate {
   reset(): void;
 }
 
+function parseNonNegativeOption(value: unknown): number | undefined {
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : undefined;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return undefined;
+    const n = Number(trimmed);
+    return Number.isFinite(n) && n >= 0 ? n : undefined;
+  }
+  return undefined;
+}
+
 export function boundedOption(value: unknown, fallback: number, max: number): number {
-  if (value === undefined || value === "") return fallback;
-  const n = Number(value);
-  return Number.isFinite(n) && n >= 0 ? Math.min(Math.floor(n), max) : fallback;
+  const n = parseNonNegativeOption(value);
+  return n !== undefined ? Math.min(Math.floor(n), max) : fallback;
 }
 
 function readIntFile(
@@ -210,18 +220,23 @@ export function resolveSharedAcpMax({
   cores,
   readCores = readCpuCores,
 }: ResolveSharedAcpMaxOptions = {}): SharedAcpMaxResolution {
-  const hasOption = option !== undefined && option !== "";
-  const raw = hasOption ? option : env;
-  if (raw !== undefined && raw !== "") {
-    const n = Number(raw);
-    if (Number.isFinite(n) && n >= 0) {
-      return {
-        limit: Math.max(SHARED_ACP_MIN, Math.min(SHARED_ACP_MAX, Math.floor(n))),
-        source: hasOption ? "option" : "env",
-        availableBytes: NaN,
-        cores: NaN,
-      };
-    }
+  const optVal = parseNonNegativeOption(option);
+  if (optVal !== undefined) {
+    return {
+      limit: Math.max(SHARED_ACP_MIN, Math.min(SHARED_ACP_MAX, Math.floor(optVal))),
+      source: "option",
+      availableBytes: NaN,
+      cores: NaN,
+    };
+  }
+  const envVal = parseNonNegativeOption(env);
+  if (envVal !== undefined) {
+    return {
+      limit: Math.max(SHARED_ACP_MIN, Math.min(SHARED_ACP_MAX, Math.floor(envVal))),
+      source: "env",
+      availableBytes: NaN,
+      cores: NaN,
+    };
   }
   // The default is the smaller of the memory estimate (one worker per 2 GiB available, 4 when unknown) and the CPU
   // estimate (two per core); PERSONA_AGY_SHARED_MAX above always overrides both (#23413).
@@ -261,7 +276,8 @@ export function createColdStartGate({
   maxCooldownMs,
   now = () => performance.now(),
 }: CreateColdStartGateOptions = {}): ColdStartGate {
-  const capCooldownMs = Math.max(cooldownMs, maxCooldownMs ?? cooldownMs * 4);
+  const baseCooldownMs = Number.isFinite(cooldownMs) && cooldownMs >= 0 ? cooldownMs : 60_000;
+  const capCooldownMs = Number.isFinite(maxCooldownMs) ? Math.max(baseCooldownMs, maxCooldownMs!) : baseCooldownMs * 4;
   let sustainedUntil = 0;
   let consecutiveTimeouts = 0;
   let generation = 0;
@@ -301,6 +317,7 @@ export function createColdStartGate({
         const gen = generation;
         const controller = new AbortController();
         const deadline = startAt + maxMs;
+        const stepMs = Number.isFinite(pollMs) && pollMs > 0 ? pollMs : 250;
         const waiters = new Set<symbol>();
         const created: NonNullable<typeof inFlight> = {
           deadline,
@@ -321,7 +338,7 @@ export function createColdStartGate({
                 waiting = true;
                 log(JSON.stringify({ event: "agy_cold_start_gate", outcome: "waiting", maxMs, ...(lastSource ? { source: lastSource } : {}) }));
               }
-              await delay(Math.min(pollMs, Math.max(0, deadline - now())), undefined, { signal: controller.signal });
+              await delay(Math.min(stepMs, Math.max(0, deadline - now())), undefined, { signal: controller.signal });
               curBusy = busy(gateStartedAt);
             }
             if (controller.signal.aborted) return "idle";
@@ -336,7 +353,7 @@ export function createColdStartGate({
             }
             lastSource = busySourceOf(stillBusy) || lastSource;
             if (gen === generation) {
-              const backoffMs = Math.min(capCooldownMs, cooldownMs * 2 ** Math.min(consecutiveTimeouts, 6));
+              const backoffMs = Math.min(capCooldownMs, baseCooldownMs * 2 ** Math.min(consecutiveTimeouts, 6));
               consecutiveTimeouts++;
               sustainedUntil = now() + backoffMs;
             }
@@ -349,6 +366,7 @@ export function createColdStartGate({
             if (inFlight === created) inFlight = null;
           }
         })();
+        created.promise.catch(() => {});
       }
       const token = Symbol();
       flight.waiters.add(token);

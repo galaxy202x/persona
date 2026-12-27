@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func TestPlannerFailureClassification(t *testing.T) {
@@ -26,6 +28,23 @@ func TestPlannerFailureClassification(t *testing.T) {
 				t.Fatalf("PlannerFailure() = %+v, want %+v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCortexPrefixedErrorStepHelpers(t *testing.T) {
+	for _, typ := range []string{"ERROR_MESSAGE", "CORTEX_STEP_TYPE_ERROR_MESSAGE"} {
+		if !InterruptedErrorStep(typ, "CORTEX_STEP_STATUS_ERROR", "The stream was interrupted.", "") {
+			t.Errorf("InterruptedErrorStep(%q) = false, want true", typ)
+		}
+		if !CancelledErrorStep(typ, "CORTEX_STEP_STATUS_CANCELLED") {
+			t.Errorf("CancelledErrorStep(%q) = false, want true", typ)
+		}
+	}
+	if !CancelledErrorStep("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "CORTEX_STEP_STATUS_CANCELED") {
+		t.Error("CancelledErrorStep(CORTEX_STEP_TYPE_PLANNER_RESPONSE) = false, want true")
+	}
+	if InterruptedErrorStep("CORTEX_STEP_TYPE_PLANNER_RESPONSE", "ERROR", "The stream was interrupted.", "") {
+		t.Error("InterruptedErrorStep(PLANNER_RESPONSE) = true, want false")
 	}
 }
 
@@ -212,4 +231,117 @@ func TestAgyPromptNoticeMixStepHashChangesWithNotice(t *testing.T) {
 	if a.MixStepHash(base) != ha {
 		t.Fatal("MixStepHash is not deterministic")
 	}
+}
+
+func TestNoticeAndErrorNilReceivers(t *testing.T) {
+	var nilErr *Error
+	if nilErr.TurnError() != "" || nilErr.TurnErrorKind() != "" || nilErr.TurnErrorCode() != "" ||
+		nilErr.TurnErrorResetsAt() != "" || nilErr.TurnErrorAfterWork() || nilErr.TurnErrorResumes() {
+		t.Fatal("nil *Error accessors must return zero values")
+	}
+	var nilNotice *Notice
+	if nilNotice.Text() != "" || nilNotice.TS() != "" || nilNotice.Err() != nil {
+		t.Fatal("nil *Notice accessors must return zero values")
+	}
+}
+
+func TestReadRejectsZeroTimestampAndMatchClonesError(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	validTS := at.Add(5 * time.Second).Format(time.RFC3339)
+	raw, err := json.Marshal(map[string]any{
+		"version": 1,
+		"notices": []any{
+			map[string]any{
+				"input": 1, "startedAt": float64(at.UnixMilli()), "textHash": PromptTextHash("Check"),
+				"notice": map[string]any{
+					"text":  "API Error: valid",
+					"ts":    validTS,
+					"error": map[string]any{"turn_error": "valid", "turn_error_kind": "user"},
+				},
+			},
+			map[string]any{
+				"input": 1, "startedAt": float64(at.UnixMilli()), "textHash": PromptTextHash("Check"),
+				"notice": map[string]any{
+					"text": "API Error: corrupt zero ts",
+					"ts":   "0001-01-01T00:00:00Z",
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, FileName), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+
+	receipts := Read(root)
+	if len(receipts) != 1 || receipts[0].notice.text != "API Error: valid" {
+		t.Fatalf("Read() = %+v, want only the valid non-zero-timestamp receipt", receipts)
+	}
+	idx := NewIndex(receipts)
+	m1 := idx.Match(1, at.Format(time.RFC3339), "Check")
+	m2 := idx.Match(1, at.Format(time.RFC3339), "Check")
+	if m1 == nil || m2 == nil || m1.Err() == nil || m2.Err() == nil {
+		t.Fatalf("Match() = (%+v, %+v), want both matched with Error", m1, m2)
+	}
+	if m1.Err() == m2.Err() {
+		t.Fatal("Match() returned aliased *Error pointers across calls")
+	}
+}
+
+func TestRapidPromptNoticeReadAndIndexInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := t.TempDir()
+		at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+		nValid := rapid.IntRange(1, 5).Draw(rt, "nValid")
+		appendZero := rapid.Bool().Draw(rt, "appendZero")
+		var entries []any
+		for i := 1; i <= nValid; i++ {
+			entries = append(entries, map[string]any{
+				"input": i, "startedAt": float64(at.UnixMilli()), "textHash": PromptTextHash("prompt"),
+				"notice": map[string]any{
+					"text":  "error text",
+					"ts":    at.Add(time.Duration(i) * time.Second).Format(time.RFC3339),
+					"error": map[string]any{"turn_error": "e", "turn_error_code": "c"},
+				},
+			})
+			if appendZero {
+				entries = append(entries, map[string]any{
+					"input": i, "startedAt": float64(at.UnixMilli()), "textHash": PromptTextHash("prompt"),
+					"notice": map[string]any{"text": "zero ts", "ts": "0001-01-01T00:00:00Z"},
+				})
+			}
+		}
+		raw, err := json.Marshal(map[string]any{"version": 1, "notices": entries})
+		if err != nil {
+			rt.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, FileName), raw, 0o600); err != nil {
+			rt.Fatal(err)
+		}
+		root, err := os.OpenRoot(dir)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		defer root.Close()
+		got := Read(root)
+		if len(got) != nValid {
+			rt.Fatalf("Read() len = %d, want %d", len(got), nValid)
+		}
+		idx := NewIndex(got)
+		for i := 1; i <= nValid; i++ {
+			a := idx.Match(i, at.Format(time.RFC3339), "prompt")
+			b := idx.Match(i, at.Format(time.RFC3339), "prompt")
+			if a == nil || b == nil || a.Err() == nil || b.Err() == nil || a.Err() == b.Err() {
+				rt.Fatalf("input %d match invariant failed: a=%+v b=%+v", i, a, b)
+			}
+		}
+	})
 }

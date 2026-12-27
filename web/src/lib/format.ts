@@ -336,24 +336,6 @@ function calendarDays(from: number, to: number): number {
   return Math.round((midnight(to) - midnight(from)) / 86400_000);
 }
 
-export function duration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return t("lib-format.seconds", { s });
-  const m = Math.floor(s / 60);
-  if (m < 60) return s % 60 ? t("lib-format.minutes_seconds", { m, s: s % 60 }) : t("lib-format.minutes", { m });
-  const h = Math.floor(m / 60);
-  return m % 60 ? t("lib-format.hours_minutes", { h, m: m % 60 }) : t("lib-format.hours", { h });
-}
-
-// For a running timer in a list: minutes are enough once past one.
-export function shortDuration(ms: number): string {
-  const s = Math.max(0, Math.round(ms / 1000));
-  if (s < 60) return t("lib-format.seconds", { s });
-  const m = Math.floor(s / 60);
-  if (m < 60) return t("lib-format.minutes", { m });
-  return m % 60 ? t("lib-format.hours_minutes", { h: Math.floor(m / 60), m: m % 60 }) : t("lib-format.hours", { h: m / 60 });
-}
-
 export function clock(iso?: string): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -460,12 +442,4 @@ export function uuid(): string {
 /** Whether s is a UUID as the hub checks op ids. */
 export function isUUID(s: string): boolean {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
-}
-
-/**
- * Drops template spaces between adjacent Chinese characters. Spaces around Latin product names remain;
- * other scripts are left alone.
- */
-export function tightCJK(text: string): string {
-  return text.replace(/(?<=\p{Script=Han}) (?=\p{Script=Han})/gu, "");
 }

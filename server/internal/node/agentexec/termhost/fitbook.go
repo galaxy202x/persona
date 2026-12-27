@@ -1,11 +1,13 @@
 package termhost
 
 import (
+	"cmp"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -187,7 +189,7 @@ func (b *FitBook) Orphan(id string) {
 }
 
 // Left are the records no drive of this process holds: a node run before this one's, or a drive that could not
-// give its fit back.
+// give its fit back, sorted by pane.
 func (b *FitBook) Left() []fitRecord {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -198,6 +200,7 @@ func (b *FitBook) Left() []fitRecord {
 			out = append(out, r)
 		}
 	}
+	slices.SortFunc(out, func(a, b fitRecord) int { return cmp.Compare(a.Pane, b.Pane) })
 	return out
 }
 

@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"unicode/utf8"
@@ -54,27 +57,39 @@ func (p *page) currentService() *Service {
 }
 
 func (p *page) renderInbox(ctx context.Context, request *ext.UIRequest) (*wire.View, error) {
-	state, err := p.state(request.State)
+	if request == nil {
+		return nil, &ext.Error{Code: "invalid", Message: "ui request is required"}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	state, _, err := p.state(request.State)
 	if err != nil {
 		return nil, err
 	}
-	return p.inboxView(ctx, request.Locale, state, "", "", "")
+	return p.inboxView(ctx, request.Locale, state, "", "", "", false)
 }
 
 func (p *page) actionInbox(ctx context.Context, request *ext.UIRequest) (*wire.ActionResult, error) {
-	state, err := p.state(request.State)
+	if request == nil {
+		return nil, &ext.Error{Code: "invalid", Message: "ui request is required"}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	state, hadState, err := p.state(request.State)
 	if err != nil {
 		return nil, err
 	}
 	note := request.Values["note"]
 	link := request.Values["link"]
 	if request.Action != actionSave {
-		view, err := p.inboxView(ctx, request.Locale, state, note, link, "")
+		view, err := p.inboxView(ctx, request.Locale, state, note, link, "", false)
 		return &wire.ActionResult{View: view}, err
 	}
 	service := p.currentService()
 	if service == nil || !service.Available() {
-		view, err := p.inboxView(ctx, request.Locale, state, note, link, "unavailable")
+		view, err := p.inboxView(ctx, request.Locale, state, note, link, "unavailable", false)
 		return &wire.ActionResult{View: view}, err
 	}
 	kind := KindText
@@ -89,25 +104,29 @@ func (p *page) actionInbox(ctx context.Context, request *ext.UIRequest) (*wire.A
 		URL:               link,
 	})
 	if createErr != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		problem := "save_failed"
 		if errors.Is(createErr, ErrInvalidCapture) {
 			problem = "invalid"
 		}
-		if request.UIVersion >= 5 {
-			// Update only the error row. The existing fields stay exactly as the client has them, including drafts
-			// longer than the field-value limit; a full view would have to omit or truncate them.
+		if request.UIVersion >= 5 && hadState {
+			// Update only the error row when the client already holds state.Operation. The existing fields stay
+			// exactly as the client has them, including drafts longer than the field-value limit.
 			words := wordsFor(request.Locale)
 			return &wire.ActionResult{Items: []wire.Component{problemComponent(words.text(problem))}}, nil
 		}
-		view, err := p.inboxView(ctx, request.Locale, state, note, link, problem)
+		view, err := p.inboxView(ctx, request.Locale, state, note, link, problem, false)
 		return &wire.ActionResult{View: view}, err
 	}
 
-	next, err := p.state("")
+	next, _, err := p.state("")
 	if err != nil {
 		return nil, err
 	}
-	view, err := p.inboxView(ctx, request.Locale, next, "", "", "")
+	// The capture is already committed, so keep returning the acknowledgement view even if refreshing the list fails.
+	view, err := p.inboxView(ctx, request.Locale, next, "", "", "", true)
 	if err != nil {
 		return nil, err
 	}
@@ -119,22 +138,23 @@ func (p *page) actionInbox(ctx context.Context, request *ext.UIRequest) (*wire.A
 	return &wire.ActionResult{View: view, Toast: toast}, nil
 }
 
-func (p *page) state(raw string) (pageState, error) {
+func (p *page) state(raw string) (pageState, bool, error) {
 	var state pageState
 	if raw != "" {
 		_ = json.Unmarshal([]byte(raw), &state) // Malformed or old state simply starts a new operation.
 	}
-	if !clientOperationIDPattern.MatchString(state.Operation) {
-		id, err := p.operationID()
-		if err != nil {
-			return pageState{}, err
-		}
-		state.Operation = id
+	if clientOperationIDPattern.MatchString(state.Operation) {
+		return state, true, nil
 	}
-	return state, nil
+	id, err := p.operationID()
+	if err != nil {
+		return pageState{}, false, err
+	}
+	state.Operation = id
+	return state, false, nil
 }
 
-func (p *page) inboxView(ctx context.Context, locale string, state pageState, note, link, problem string) (*wire.View, error) {
+func (p *page) inboxView(ctx context.Context, locale string, state pageState, note, link, problem string, keepAfterCommit bool) (*wire.View, error) {
 	words := wordsFor(locale)
 	view := &wire.View{Title: words.text("title"), State: ext.EncodeState(state), NoCache: true}
 	service := p.currentService()
@@ -180,6 +200,9 @@ func (p *page) inboxView(ctx context.Context, locale string, state pageState, no
 
 	active, err := service.Active(ctx)
 	if err != nil {
+		if !keepAfterCommit && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		view.Sections = append(view.Sections, wire.Section{Items: []wire.Component{{
 			Type: wire.ComponentText, Text: words.text("list_failed"),
 		}}})
@@ -232,13 +255,18 @@ func activeSection(words messages, active ActiveList) wire.Section {
 		})
 	}
 	shown := min(len(active.Entries), 5)
+	usedKeys := make(map[string]struct{}, shown)
 	for _, entry := range active.Entries[:shown] {
 		subtitle := words.text("status_" + string(entry.Status))
 		if entry.Track != "" {
-			subtitle = entry.Track + " · " + subtitle
+			if subtitle != "" {
+				subtitle = entry.Track + " · " + subtitle
+			} else {
+				subtitle = entry.Track
+			}
 		}
 		section.Items = append(section.Items, wire.Component{
-			Type: wire.ComponentRow, Key: "capture-entry-" + string(entry.ID), Title: entry.Title, Subtitle: subtitle,
+			Type: wire.ComponentRow, Key: entryRowKey(entry.ID, usedKeys), Title: entry.Title, Subtitle: subtitle,
 		})
 	}
 	if len(active.Entries) > shown {
@@ -250,6 +278,37 @@ func activeSection(words messages, active ActiveList) wire.Section {
 	return section
 }
 
+func entryRowKey(id CaptureID, used map[string]struct{}) string {
+	const (
+		prefix = "capture-entry-"
+		keyMax = 128
+	)
+	base := ""
+	if id != "" {
+		candidate := prefix + string(id)
+		if utf8.RuneCountInString(candidate) <= keyMax {
+			base = candidate
+		}
+	}
+	if base == "" {
+		sum := sha256.Sum256([]byte(id))
+		base = prefix + hex.EncodeToString(sum[:16])
+	}
+	key := base
+	for suffix := 2; ; suffix++ {
+		if _, exists := used[key]; !exists {
+			used[key] = struct{}{}
+			return key
+		}
+		tail := "-" + strconv.Itoa(suffix)
+		if utf8.RuneCountInString(base)+len(tail) > keyMax {
+			sum := sha256.Sum256([]byte(id))
+			base = prefix + hex.EncodeToString(sum[:16])
+		}
+		key = base + tail
+	}
+}
+
 func joinFooter(first, second string) string {
 	if first == "" {
 		return second
@@ -258,6 +317,12 @@ func joinFooter(first, second string) string {
 }
 
 func (p *page) renderCard(ctx context.Context, request *ext.UIRequest) (*wire.View, error) {
+	if request == nil {
+		return nil, &ext.Error{Code: "invalid", Message: "ui request is required"}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	words := wordsFor(request.Locale)
 	view := &wire.View{Title: words.text("title"), NoCache: true}
 	service := p.currentService()
@@ -267,6 +332,9 @@ func (p *page) renderCard(ctx context.Context, request *ext.UIRequest) (*wire.Vi
 	}
 	active, err := service.Active(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		view.Sections = []wire.Section{{Items: []wire.Component{{Type: wire.ComponentText, Text: words.text("list_failed")}}}}
 		return view, nil
 	}

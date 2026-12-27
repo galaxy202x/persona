@@ -45,6 +45,16 @@ func CheckTriageRules(m *Manifest) error {
 		m.ID, inbox[0], TriageRulesField)
 }
 
+// checkAdmission holds a valid manifest to the rules that depend on where its package came from. Preview, commit, a
+// development install and a standard built-in all ask here; verifiedOfficial says the official market's current key
+// signed the package.
+func (r *Registry) checkAdmission(m *Manifest, source Source, verifiedOfficial bool) error {
+	if err := checkReservedRepositoryHosts(m, verifiedOfficial); err != nil {
+		return err
+	}
+	return r.checkTriageRules(m, source, verifiedOfficial)
+}
+
 // checkTriageRules is the Registry's install/upgrade gate: the generic CheckTriageRules rule unless the composition
 // root exempts this manifest as a built-in inbox connector's verified official hand-off successor
 // (Registry.TriageRulesExempt). source and verifiedOfficial are what the registry established about where the

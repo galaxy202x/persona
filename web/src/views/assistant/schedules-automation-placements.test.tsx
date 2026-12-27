@@ -148,11 +148,9 @@ describe("core/schedules.automation-toolbar projection & runtime wiring", () => 
         SCHEDULES_EDIT_ROUTINE,
         SCHEDULES_DELETE_ROUTINE,
       ]);
-      // The task-outcomes settings row is a new hidden-by-default entry; the legacy
-      // bundled result keeps its empty hidden set, while an adopted baseline that
-      // does not list the new entry still defaults it to hidden.
-      if (res === legacy) expect(res.hidden.size).toBe(0);
-      else expect(res.hidden).toEqual(new Set([SCHEDULES_USAGE_TASK_OUTCOMES]));
+      // The task-outcomes settings row is a hidden-by-default entry across bundled,
+      // unadopted, and adopted default baselines.
+      expect(res.hidden).toEqual(new Set([SCHEDULES_USAGE_TASK_OUTCOMES]));
     }
   });
 

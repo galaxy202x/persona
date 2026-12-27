@@ -1,10 +1,12 @@
 package readonlyreport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -13,7 +15,108 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const ServerName = "persona_reports"
+const (
+	ServerName       = "persona_reports"
+	ReissueKind      = "readonly_report.reissue"
+	HerdrRestoreFlag = "--readonly-reports"
+)
+
+var requiredReportTools = []string{"report_to_supervisor", "todo_decisions", "todo_repositories_get"}
+
+func missingRequiredReportTool(has func(string) bool) string {
+	for _, name := range requiredReportTools {
+		if !has(name) {
+			return name
+		}
+	}
+	return ""
+}
+
+// StartReceipt records whether a Linux/macOS read-only Codex start actually
+// verified persona_reports readiness. It is attached to session.start contexts
+// so direct terminal starts never optimistically report a verified channel.
+type StartReceipt struct {
+	mu       sync.Mutex
+	set      bool
+	verified bool
+}
+
+type startReceiptKey struct{}
+
+// WithStartReceipt attaches a fresh StartReceipt to ctx.
+func WithStartReceipt(ctx context.Context) (context.Context, *StartReceipt) {
+	r := &StartReceipt{}
+	return context.WithValue(ctx, startReceiptKey{}, r), r
+}
+
+// RecordStartChannel records channel verification status on the context's
+// StartReceipt, if present.
+func RecordStartChannel(ctx context.Context, verified bool) {
+	if r, ok := ctx.Value(startReceiptKey{}).(*StartReceipt); ok && r != nil {
+		r.mu.Lock()
+		r.set = true
+		r.verified = verified
+		r.mu.Unlock()
+	}
+}
+
+// Result returns whether a read-only report channel status was recorded and
+// whether it was verified ready.
+func (r *StartReceipt) Result() (verified, set bool) {
+	if r == nil {
+		return false, false
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.verified, r.set
+}
+
+// ParseHerdrRestoreFlags parses leading Persona flags emitted by Herdr's
+// Codex restore command before "--launcher" or the launcher command.
+func ParseHerdrRestoreFlags(args []string) (readonlyReports bool, rest []string) {
+	rest = args
+	if len(rest) > 0 && rest[0] == HerdrRestoreFlag {
+		readonlyReports = true
+		rest = rest[1:]
+	}
+	return readonlyReports, rest
+}
+
+// HerdrRestoreResumeSession returns the Codex session ID following the
+// "resume" subcommand in restore argv, or "" if absent/invalid.
+func HerdrRestoreResumeSession(args []string) string {
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			return ""
+		}
+		if args[i] == "resume" && i+1 < len(args) {
+			if id := args[i+1]; nodeclient.ValidSessionID(id) {
+				return id
+			}
+			return ""
+		}
+	}
+	return ""
+}
+
+// InsertBeforeResumeOrDashDash inserts extra into Codex option position:
+// before a "resume" subcommand (when present before "--"), or before "--".
+func InsertBeforeResumeOrDashDash(args, extra []string) []string {
+	if len(extra) == 0 {
+		return args
+	}
+	pos := len(args)
+	for i, arg := range args {
+		if arg == "--" || arg == "resume" {
+			pos = i
+			break
+		}
+	}
+	out := make([]string, 0, len(args)+len(extra))
+	out = append(out, args[:pos]...)
+	out = append(out, extra...)
+	return append(out, args[pos:]...)
+}
 
 // PeerRefusalMessage is returned to a local socket caller that is not the
 // verified same-user personad mcp reporting helper.
@@ -182,10 +285,11 @@ func (r PreparedStatusReply) Check() error {
 		if status.toolsError != "" {
 			return errors.New("persona_reports MCP server tool discovery failed: " + status.toolsError)
 		}
-		for _, name := range []string{"report_to_supervisor", "todo_decisions", "todo_repositories_get"} {
-			if _, ok := status.tools[name]; !ok {
-				return errors.New("persona_reports MCP server is missing required tool \"" + name + "\"")
-			}
+		if missing := missingRequiredReportTool(func(name string) bool {
+			_, ok := status.tools[name]
+			return ok
+		}); missing != "" {
+			return errors.New("persona_reports MCP server is missing required tool \"" + missing + "\"")
 		}
 		for name := range status.tools {
 			if !assistantwire.IsReadonlyReportTool(name) {

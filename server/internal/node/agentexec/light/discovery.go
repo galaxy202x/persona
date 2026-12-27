@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 )
 
@@ -80,9 +79,7 @@ func FindOpencodeExecutable(systemDirs []string, home string) string {
 		filepath.Join(home, ".volta", "bin", bin),
 		filepath.Join(home, ".bun", "bin", bin),
 	)
-	nvmDirs, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", bin))
-	sort.Sort(sort.Reverse(sort.StringSlice(nvmDirs)))
-	candidates = append(candidates, nvmDirs...)
+	candidates = append(candidates, nvmBinPaths(home, bin)...)
 	for _, p := range candidates {
 		if IsExecutableFile(p) {
 			return p

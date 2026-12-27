@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -46,6 +47,18 @@ var (
 	})
 	postEmbeddedMediaRe = sync.OnceValue(func() *regexp.Regexp {
 		return regexp.MustCompile(`(?i)<img\b[^>]*>|\[(?:image|图片|画像|video|视频|動画|audio|语音|音频|音声|file|文件|ファイル)\]`)
+	})
+	upgradeFallbackLeadingPlaceholderRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)^(?:\s*\[(?:图片|文件|视频|语音|卡片|card|image|file|video|audio|カード)(?:\s+\d+)?\])+`) // i18n-ignore: Feishu third-party card upgrade fallback placeholder
+	})
+	upgradeFallbackBarePlaceholderRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)^\[(?:图片|文件|视频|语音|卡片|card|image|file|video|audio|カード)(?:\s+\d+)?\]$`) // i18n-ignore: Feishu third-party card upgrade fallback placeholder
+	})
+	upgradeFallbackZHRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^请升级至最新版本(?:客户端)?(?:[，,]\s*(?:以)?查看(?:内容)?)?[。.!！]?$`) // i18n-ignore: Feishu third-party card upgrade fallback
+	})
+	upgradeFallbackENRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)^please upgrade (?:to the latest version(?: of (?:the )?(?:client|lark|feishu))?|your client)(?: to view(?: the)? content)?[.!]?$`)
 	})
 )
 
@@ -270,8 +283,9 @@ func ExtractCardMap(card map[string]any) (text, coverage, reason string) {
 	if len(card) == 0 {
 		return "", CardCoverageOpaque, CardReasonEmpty
 	}
+	inner, outerLink := unwrapUserDSLMap(card)
 	w := newCardWalker()
-	w.walkCardRoot(card, true)
+	w.walkCardRoot(inner, true, outerLink)
 	return w.result()
 }
 
@@ -283,11 +297,139 @@ func ExtractCardBodyText(card map[string]any) string {
 	if len(card) == 0 {
 		return ""
 	}
+	inner, _ := unwrapUserDSLMap(card)
 	w := newCardWalker()
 	w.splitTableCells = true
-	w.walkCardRoot(card, false)
+	w.walkCardRoot(inner, false, nil)
 	text, _, _ := w.result()
 	return text
+}
+
+// IsCardUpgradeFallback reports whether raw represents only Feishu/Lark's downgraded
+// "please upgrade your client" placeholder card rather than substantive authored content.
+func IsCardUpgradeFallback(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	text, _, _ := ExtractCardText(json.RawMessage(trimmed))
+	if strings.TrimSpace(text) == "" {
+		return false
+	}
+	matched := false
+	for _, line := range strings.Split(text, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || upgradeFallbackBarePlaceholderRe().MatchString(line) {
+			continue
+		}
+		rest := strings.TrimSpace(upgradeFallbackLeadingPlaceholderRe().ReplaceAllString(line, ""))
+		if rest == "" {
+			continue
+		}
+		if !upgradeFallbackZHRe().MatchString(rest) && !upgradeFallbackENRe().MatchString(rest) {
+			return false
+		}
+		matched = true
+	}
+	return matched
+}
+
+// HasCardLink reports whether a raw card JSON payload already carries a usable root card_link URL.
+func HasCardLink(raw string) bool {
+	m, ok := parseCardJSONMap(raw)
+	if !ok {
+		return false
+	}
+	inner, outerLink := unwrapUserDSLMap(m)
+	return extractCardLinkURL(inner["card_link"]) != "" || extractCardLinkURL(outerLink) != ""
+}
+
+// MergeCardLink preserves the root card_link from a simplified Format A payload on top of a
+// user_card_content Format B payload when Format B omits or leaves card_link unusable.
+func MergeCardLink(formatB, formatA string) string {
+	if strings.TrimSpace(formatB) == "" || strings.TrimSpace(formatA) == "" {
+		return formatB
+	}
+	mapA, ok := parseCardJSONMap(formatA)
+	if !ok {
+		return formatB
+	}
+	innerA, outerLinkA := unwrapUserDSLMap(mapA)
+	linkA := innerA["card_link"]
+	if extractCardLinkURL(linkA) == "" {
+		linkA = outerLinkA
+	}
+	if extractCardLinkURL(linkA) == "" {
+		return formatB
+	}
+	mapB, ok := parseCardJSONMap(formatB)
+	if !ok {
+		return formatB
+	}
+	innerB, outerLinkB := unwrapUserDSLMap(mapB)
+	if extractCardLinkURL(innerB["card_link"]) != "" || extractCardLinkURL(outerLinkB) != "" {
+		return formatB
+	}
+	cloned := make(map[string]any, len(mapB)+1)
+	for k, v := range mapB {
+		cloned[k] = v
+	}
+	cloned["card_link"] = linkA
+	b, err := json.Marshal(cloned)
+	if err != nil {
+		return formatB
+	}
+	return string(b)
+}
+
+// ResolveCardText extracts readable text for an interactive card by preferring Format B
+// (user_card_content) complemented with Format A's card_link, and falling back to Format A
+// when Format B is absent, empty, wordless, or a pure client-upgrade placeholder.
+func ResolveCardText(formatB, formatA string) string {
+	if strings.TrimSpace(formatB) != "" && !IsCardUpgradeFallback(formatB) {
+		merged := MergeCardLink(formatB, formatA)
+		text, _, _ := ExtractCardText(json.RawMessage(merged))
+		if trimmed := strings.TrimSpace(text); trimmed != "" && !IsCardUpgradeFallback(trimmed) {
+			return trimmed
+		}
+	}
+	if strings.TrimSpace(formatA) == "" {
+		return ""
+	}
+	textA, _, _ := ExtractCardText(json.RawMessage(formatA))
+	return strings.TrimSpace(textA)
+}
+
+// ReplaceMentionKeys substitutes Feishu mention placeholder keys (such as @_user_1) with
+// "@<name>" on whole-key boundaries so @_user_1 does not corrupt @_user_10.
+func ReplaceMentionKeys(text string, pairs [][2]string) string {
+	if text == "" || len(pairs) == 0 {
+		return text
+	}
+	var b strings.Builder
+	done := 0
+	for i := 0; i < len(text); i++ {
+		for _, pair := range pairs {
+			key, name := pair[0], pair[1]
+			if key == "" || name == "" || !strings.HasPrefix(text[i:], key) {
+				continue
+			}
+			if end := i + len(key); end < len(text) && text[end] >= '0' && text[end] <= '9' {
+				continue
+			}
+			b.WriteString(text[done:i])
+			b.WriteByte('@')
+			b.WriteString(strings.TrimPrefix(name, "@"))
+			done = i + len(key)
+			i = done - 1
+			break
+		}
+	}
+	if done == 0 {
+		return text
+	}
+	b.WriteString(text[done:])
+	return b.String()
 }
 
 // ExtractMessageText extracts visible text from any raw Lark message content (plain text,
@@ -357,12 +499,36 @@ func unwrapCardJSON(raw json.RawMessage) (val any, str string, isStr bool, ok bo
 }
 
 func isCardObject(m map[string]any) bool {
-	for _, k := range []string{"schema", "header", "body", "elements", "i18n_elements"} {
+	for _, k := range []string{"schema", "header", "body", "elements", "i18n_elements", "user_dsl", "card_link"} {
 		if _, ok := m[k]; ok {
 			return true
 		}
 	}
 	return false
+}
+
+func parseCardJSONMap(raw string) (map[string]any, bool) {
+	val, _, isStr, ok := unwrapCardJSON(json.RawMessage(raw))
+	if !ok || isStr {
+		return nil, false
+	}
+	m, ok := val.(map[string]any)
+	return m, ok
+}
+
+// unwrapUserDSLMap unwraps Feishu's user_card_content {"user_dsl": "..."} wrapper when
+// present, returning the inner card map alongside any outer card_link preserved by MergeCardLink.
+func unwrapUserDSLMap(card map[string]any) (map[string]any, any) {
+	outerLink := card["card_link"]
+	rawDSL, ok := card["user_dsl"].(string)
+	if !ok || strings.TrimSpace(rawDSL) == "" {
+		return card, nil
+	}
+	var inner map[string]any
+	if json.Unmarshal([]byte(rawDSL), &inner) != nil || len(inner) == 0 {
+		return card, nil
+	}
+	return inner, outerLink
 }
 
 func unwrapPostObject(m map[string]any) (map[string]any, bool) {
@@ -473,9 +639,21 @@ func (w *cardWalker) result() (text, coverage, reason string) {
 	}
 }
 
-func (w *cardWalker) walkCardRoot(m map[string]any, includeHeader bool) {
+func (w *cardWalker) containsSubstring(needle string) bool {
+	if needle == "" {
+		return true
+	}
+	for _, p := range w.parts {
+		if strings.Contains(p, needle) {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *cardWalker) walkCardRoot(m map[string]any, includeHeader bool, outerCardLink any) {
 	if includeHeader {
-		if title, ok := m["title"].(string); ok {
+		if title := cardTextField(m["title"]); title != "" {
 			w.emit(title, true)
 		}
 		if header, ok := m["header"].(map[string]any); ok {
@@ -491,6 +669,15 @@ func (w *cardWalker) walkCardRoot(m map[string]any, includeHeader bool) {
 		w.walkElements(elems, 1)
 	} else if i18nElems, ok := m["i18n_elements"].(map[string]any); ok {
 		w.walkI18nElements(i18nElems, 1)
+	}
+	if includeHeader {
+		link := extractCardLinkURL(m["card_link"])
+		if link == "" {
+			link = extractCardLinkURL(outerCardLink)
+		}
+		if link != "" && !w.containsSubstring(link) {
+			w.emit(link, false)
+		}
 	}
 }
 
@@ -567,6 +754,24 @@ func (w *cardWalker) walkNode(v any, depth int, isHeader bool) {
 
 func (w *cardWalker) walkElementMap(m map[string]any, depth int, isHeader bool) {
 	tag := strings.ToLower(strings.TrimSpace(stringField(m, "tag")))
+	if tag == "button" {
+		if linked := formatButtonLink(m); linked != "" {
+			w.emit(linked, isHeader)
+		}
+		return
+	}
+	if tag == "action" {
+		if actions, ok := m["actions"].([]any); ok {
+			for _, raw := range actions {
+				if am, ok := raw.(map[string]any); ok && strings.EqualFold(stringField(am, "tag"), "button") {
+					if linked := formatButtonLink(am); linked != "" {
+						w.emit(linked, isHeader)
+					}
+				}
+			}
+		}
+		return
+	}
 	if isInteractiveControlTag(tag) {
 		return
 	}
@@ -604,7 +809,8 @@ func (w *cardWalker) walkElementMap(m map[string]any, depth int, isHeader bool) 
 			}
 		}
 	case "div":
-		// Emit div text and fields strictly in slice order; explicitly ignore div.extra.
+		// Emit div text and fields strictly in slice order; ignore callback/hidden div.extra
+		// payloads while preserving open-URL link buttons if present.
 		if txt := cardTextField(m["text"]); txt != "" {
 			w.emit(txt, isHeader)
 		}
@@ -615,6 +821,11 @@ func (w *cardWalker) walkElementMap(m map[string]any, depth int, isHeader bool) 
 						w.emit(txt, isHeader)
 					}
 				}
+			}
+		}
+		if extra, ok := m["extra"].(map[string]any); ok && strings.EqualFold(stringField(extra, "tag"), "button") {
+			if linked := formatButtonLink(extra); linked != "" {
+				w.emit(linked, isHeader)
 			}
 		}
 	case "note":
@@ -642,6 +853,13 @@ func (w *cardWalker) walkElementMap(m map[string]any, depth int, isHeader bool) 
 		}
 		if elems, ok := m["elements"].([]any); ok {
 			w.walkElements(elems, depth+1)
+		}
+	case "interactive_container":
+		if elems, ok := m["elements"].([]any); ok {
+			w.walkElements(elems, depth+1)
+		}
+		if href := buttonLinkURL(m); href != "" && !w.containsSubstring(href) {
+			w.emit(href, isHeader)
 		}
 	case "table":
 		w.walkTable(m, depth)
@@ -739,6 +957,15 @@ func (w *cardWalker) walkInlineSlice(elems []any, depth int) {
 			continue
 		}
 		tag := strings.ToLower(strings.TrimSpace(stringField(m, "tag")))
+		if tag == "button" {
+			if piece := formatButtonLink(m); piece != "" {
+				if line.Len() > 0 && needsInlineSpace(line.String(), piece) {
+					line.WriteByte(' ')
+				}
+				line.WriteString(piece)
+			}
+			continue
+		}
 		if isInteractiveControlTag(tag) {
 			continue
 		}
@@ -970,6 +1197,23 @@ func cardTextFieldDepth(v any, depth int) string {
 				return s
 			}
 		}
+		if i18nMap, ok := x["i18n"].(map[string]any); ok {
+			for _, pref := range []string{"zh_cn", "en_us", "ja_jp"} {
+				if s := cardTextFieldDepth(i18nMap[pref], depth+1); s != "" {
+					return s
+				}
+			}
+			keys := make([]string, 0, len(i18nMap))
+			for k := range i18nMap {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if s := cardTextFieldDepth(i18nMap[k], depth+1); s != "" {
+					return s
+				}
+			}
+		}
 		return ""
 	default:
 		return ""
@@ -995,10 +1239,82 @@ func firstNonEmptyStr(vals ...string) string {
 func formatLinkNode(m map[string]any) string {
 	text := firstNonEmptyStr(stringField(m, "text"), stringField(m, "content"))
 	href := stringField(m, "href")
-	if text != "" && href != "" && href != text {
-		return text + " (" + href + ")"
+	return formatLabelURL(text, href)
+}
+
+func formatLabelURL(label, href string) string {
+	label = strings.TrimSpace(label)
+	href = strings.TrimSpace(href)
+	if label != "" && href != "" && href != label {
+		return label + " (" + href + ")"
 	}
-	return firstNonEmptyStr(text, href)
+	return firstNonEmptyStr(label, href)
+}
+
+func normalizeCardLinkURL(v any) string {
+	s, ok := v.(string)
+	if !ok {
+		return ""
+	}
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	if !strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https") {
+		return ""
+	}
+	return s
+}
+
+func firstValidCardLinkURL(candidates ...any) string {
+	for _, c := range candidates {
+		if u := normalizeCardLinkURL(c); u != "" {
+			return u
+		}
+	}
+	return ""
+}
+
+func extractCardLinkURL(v any) string {
+	if s := normalizeCardLinkURL(v); s != "" {
+		return s
+	}
+	m, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	return firstValidCardLinkURL(m["default_url"], m["url"], m["pc_url"], m["android_url"], m["ios_url"])
+}
+
+func buttonLinkURL(m map[string]any) string {
+	if behaviors, ok := m["behaviors"].([]any); ok {
+		for _, raw := range behaviors {
+			bm, ok := raw.(map[string]any)
+			if !ok || !strings.EqualFold(stringField(bm, "type"), "open_url") {
+				continue
+			}
+			if u := firstValidCardLinkURL(bm["default_url"], bm["url"], bm["pc_url"], bm["android_url"], bm["ios_url"]); u != "" {
+				return u
+			}
+		}
+	}
+	if u := normalizeCardLinkURL(m["url"]); u != "" {
+		return u
+	}
+	return extractCardLinkURL(m["multi_url"])
+}
+
+func formatButtonLink(m map[string]any) string {
+	href := buttonLinkURL(m)
+	if href == "" {
+		return ""
+	}
+	label := firstNonEmptyStr(cardTextField(m["text"]), cardTextField(m["content"]))
+	return formatLabelURL(label, href)
 }
 
 func formatAtNode(m map[string]any) string {

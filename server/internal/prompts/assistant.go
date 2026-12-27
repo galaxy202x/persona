@@ -826,9 +826,16 @@ func RenderPRFollowupNotice(n PRFollowupNotice) string { return render("assistan
 type RelayRefused struct {
 	Language                       string
 	Tool, ID, Title, Code, Excerpt string
+	Held                           bool // not refused for good: it waits there until what Code names is put right
+	Passing                        bool // and that is expected to pass by itself
 }
 
-func RenderRelayRefused(d RelayRefused) string { return render("assistant/relay_refused", d) }
+func RenderRelayRefused(d RelayRefused) string {
+	if d.Held {
+		return render("assistant/relay_held", d)
+	}
+	return render("assistant/relay_refused", d)
+}
 
 // RelayLater is what conversation_send with wake: false kept for a conversation (#11614): it goes in, as a context
 // block, at the start of the next message the hub delivers there for any other reason. Language is the owner's
@@ -952,6 +959,7 @@ type Supervise struct {
 // started, escalated, ask, inbox…).
 type SuperviseEntry struct {
 	ID, Title, Kind string
+	Rewound         bool // AfterRewind
 	Audience        string
 	AgentReply      *DecisionAgentReply // decision_reply: a pending decision's owner message, not an inferred choice
 	Detail          string              // why: the judge's reason, the step it is stuck on, the model service's error, why it did not start

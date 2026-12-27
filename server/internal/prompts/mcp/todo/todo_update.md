@@ -1,4 +1,4 @@
-Set supplied fields; "" clears text fields (clearing waiting_kind clears waiting_on); [] clears after. Use todo_complete/reopen. outward_reply records only (HTTPS source, permalink, text, RFC3339; promise overrides; due_at 24h).{{template "shared/mcp_language" .}}
+Edit fields ("" clears, waiting_kind clears waiting_on; [] clears after). outward_reply: log HTTPS reply, RFC3339, 24h unless promised. Own asks: only id + ask_valid/ask_unknown evidence.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -6,6 +6,8 @@ Set supplied fields; "" clears text fields (clearing waiting_kind clears waiting
   "required": ["id"],
   "properties": {
     "id": {"type": "string"},
+    "ask_valid": {"type": "string"},
+    "ask_unknown": {"type": "string"},
     "title": {"type": "string"},
     "notes": {"type": "string"},
     "due": {"type": "string", "description": "Date/RFC3339."},
@@ -18,7 +20,7 @@ Set supplied fields; "" clears text fields (clearing waiting_kind clears waiting
     "conversation_id": {"type": "string", "description": "ID or self."},
     "waiting_kind": {"type": "string", "description": "owner_decision/owner_action/external."},
     "waiting_on": {"type": "string", "maxLength": 500},
-    "part_of": {"type": "string", "description": "Parent ID."},
+    "part_of": {"type": "string"},
     "after": {"type": "array", "items": {"type": "string"}},
     "outward_reply": {
       "type": "object",

@@ -42,8 +42,8 @@ func TestDefaultTabName(t *testing.T) {
 			t.Errorf("%q was chosen by someone", n)
 		}
 	}
-	if got := uniqueName("fix-login", map[string]bool{"fix-login": true, "fix-login-2": true}); got != "fix-login-3" {
-		t.Errorf("uniqueName = %q", got)
+	if got := agentnaming.UniqueName("fix-login", map[string]bool{"fix-login": true, "fix-login-2": true}); got != "fix-login-3" {
+		t.Errorf("UniqueName = %q", got)
 	}
 }
 

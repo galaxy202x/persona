@@ -94,10 +94,8 @@ func (s *Service) entityMemorySectionWith(ctx context.Context, machine, session,
 		return ""
 	}
 	var visible []memoryExtensionEntry
-	if legacyOpen && !recall.SuppressLegacy() {
-		if f.Scene.InSpace() {
-			b = s.sceneBatch(ctx, f.Scene, true, b)
-		}
+	if f.Scene.InSpace() && legacyOpen && !recall.SuppressLegacy() {
+		b = s.sceneBatch(ctx, f.Scene, true, b)
 		visible = s.nonSensitiveExtensionEntries(ctx, session, b, f)
 	}
 	section, delivered := f.Scene.DynamicWithRecall(recall, visible, f.MemoryLang, limit, dedup, normalizeMemoryLine, func(e memoryExtensionEntry) string {
@@ -335,7 +333,7 @@ func (s *Service) checkDreamStyleOriginBlocked(
 		}
 		if len(cats) > 0 {
 			norm, _ := normalCategories(cats)
-			if pol := policyOf(infoUse{Categories: norm, Known: true}); pol.NoKBWrite || pol.Redact || pol.ConfirmOutbound {
+			if pol := usageTables.PolicyOf(infoUse{Categories: norm, Known: true}); pol.DeniesKBWrite() || pol.Redacts() || pol.ConfirmsOutbound() {
 				return true
 			}
 		}
@@ -433,6 +431,6 @@ func (s *Service) memoryDreamStyleKBWriteAllowed(ctx context.Context, text, sess
 	if tagState == privacy.TagTimedOut() {
 		return false
 	}
-	pol := policyOf(info)
-	return !pol.NoKBWrite && !pol.Redact
+	pol := usageTables.PolicyOf(info)
+	return !pol.DeniesKBWrite() && !pol.Redacts()
 }

@@ -9,6 +9,8 @@ import (
 
 func nvmVersionsDirs(home string) []string { return launchhook.NvmVersionsDirs(home) }
 
+func nvmBinPaths(dir, bin string) []string { return launchhook.NvmBinPaths(dir, bin) }
+
 func fnmVersionsDirs(home string) []string { return launchhook.FnmVersionsDirs(home) }
 
 func fnmNodePaths(home string) []string { return launchhook.FnmNodePaths(home) }

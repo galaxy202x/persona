@@ -41,8 +41,8 @@ test('the task fade ignores its own end padding, scroll end, stylePage tint, jit
   const strip = section(cards, 'if (this.hasSummaryEntry()) this.summaryEntry()', ".id('chat.tasks.edge_fade')");
   assert.match(strip, /\.onSizeChange\([^]*?Math\.abs\(w - this\.actionBarContentWidth\) > 0\.5[^]*?this\.actionBarContentWidth = w[^]*?right: Tokens\.spaceXl \+ Tokens\.gap/);
   assert.match(strip, /\.scrollable\(ScrollDirection\.Horizontal\)[^]*?\.onDidScroll\([^]*?this\.syncActionBarScroll\(\)\)[^]*?\.onAreaChange\([^]*?Math\.abs\(w - this\.actionBarViewportWidth\) > 0\.5[^]*?this\.actionBarViewportWidth = w/);
-  assert.match(strip, /\[Colors\.canvasFogStart, 0\],\s*\[Colors\.canvasFogEnd, 1\]/);
-  assert.doesNotMatch(strip, /Colors\.canvas\b/);
+  assert.match(strip, /\[Colors\.canvasFogStart, 0\],\s*\[Colors\.canvas, 1\]/);
+  assert.doesNotMatch(strip, /Colors\.canvasFogEnd\b/);
   assert.match(strip, /\.opacity\(!Colors\.stylePage && this\.actionBarHasOverflow\(\) \? 1 : 0\)\s*\.hitTestBehavior\(HitTestMode\.None\)/);
   assert.equal(palettes[1].persona_canvas_fog_end.slice(-6), '000000');
   assert.match(section(cards, "Text(tr('card_action_all_tasks'))", ".id('action-tray.board')"),
@@ -79,7 +79,7 @@ test('tray details share a centered bounded trailing row with either chevron, ou
   assert.match(trailing, /^\s*Row\(\{ space: Tokens\.spaceXs \}\) \{\s*if \(detail\(\)\) \{\s*Text\(detail\(\)\)/);
   assert.match(trailing, /maxLines\(1\)\s*\.flexShrink\(1\)\.textOverflow\(\{ overflow: TextOverflow\.Ellipsis \}\)/);
   assert.match(trailing, /if \(expandable\(\)\) \{\s*DisclosureChevron\([^]*?else \{\s*SymbolGlyph\(Symbols\.expand\)[^]*?\}\s*\}\.alignItems\(VerticalAlign\.Center\)\.constraintSize\(\{ maxWidth: '38%' \}\)\.flexShrink\(0\)/);
-  assert.match(trailing, /\.padding\(\{ left: 12, right: 16, top: 7, bottom: 7 \}\)/);
+  assert.match(row, /\.padding\(\{ left: Tokens\.page, right: Tokens\.page, top: 8, bottom: 8 \}\)/);
 });
 
 test('queue disclosure uses secondary ink and the expanded column clears the automatic scrollbar', () => {

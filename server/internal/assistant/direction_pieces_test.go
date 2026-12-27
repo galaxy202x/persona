@@ -24,7 +24,7 @@ func TestLeaderTodoCreateIsAPieceOfItsDirection(t *testing.T) {
 		t.Fatal(err)
 	}
 	piece := mustTodo(t, e.s, "Tablet layout")
-	if piece.Origin != "conv_lead_a" || piece.Supervision == nil || piece.Supervision.Supervisor != "conv_lead_a" ||
+	if piece.Origin != "conv_lead_a" || piece.ItemType != "task" || piece.Supervision == nil || piece.Supervision.Supervisor != "conv_lead_a" ||
 		len(piece.Supervision.DoneWhen) != 0 || piece.Supervision.ExpectMinutes != 0 || len(piece.Agents) != 0 ||
 		piece.Notes != "two columns" || piece.Priority != "high" || piece.DoneAt != nil {
 		t.Fatalf("the piece: %+v %+v", piece, piece.Supervision)
@@ -54,7 +54,7 @@ func TestLeaderTodoCreateIsAPieceOfItsDirection(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, title := range []string{"Buy milk", "Read the report"} {
-		if td := mustTodo(t, e.s, title); td.Origin != "" || td.Supervision != nil {
+		if td := mustTodo(t, e.s, title); td.Origin != "" || td.ItemType != "" || td.Supervision != nil {
 			t.Fatalf("%s: %+v %+v", title, td, td.Supervision)
 		}
 	}

@@ -241,3 +241,17 @@ test('canonicalMutationPath folds a redundant scope manager query onto legacy no
     '/api/v1/tasks/t1/retry'
   );
 });
+
+test('scoped legacy history keeps board metadata and skips repeated open rows', async () => {
+  const { readLegacyTodoPages } = await import('../entry/src/main/ets/models/TaskRouteCompat.ets');
+  const paths = [];
+  const result = await readLegacyTodoPages('/api/v1/todos?manager=w', async path => {
+    paths.push(path);
+    return paths.length === 1 ? { todos: [{id:'a'}], board:{total:2}, closed_next_cursor:'x+' } :
+      { todos: [{id:'a'}, {id:'b'}], has_more:false };
+  }, true);
+  assert.deepEqual(paths, ['/api/v1/todos?manager=w&closed_limit=20','/api/v1/todos?manager=w&limit=200&cursor=x%2B']);
+  assert.deepEqual(result.rows.map(row => row.id), ['a','b']);
+  assert.equal(result.pages[0].board.total, 2);
+  await assert.rejects(readLegacyTodoPages('/api/v1/todos', async () => ({todos: [], next_cursor:'again'})));
+});

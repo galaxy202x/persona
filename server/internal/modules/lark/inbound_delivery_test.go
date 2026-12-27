@@ -50,7 +50,7 @@ func newInboundTestHost(t *testing.T, hub *fakeHub) (*inboundTestHost, *Layer) {
 		busReady:     make(chan struct{}),
 	}
 	close(h.busReady)
-	layer := New(h)
+	layer := New(h, given(h))
 	svc.layer = layer
 	return h, layer
 }

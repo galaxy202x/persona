@@ -42,7 +42,7 @@ type ScreenReservation struct {
 // ReserveScreen admits the first terminal alert per session in DefaultWindow, or
 // a higher priority. Card IDs can change several times while that same session waits.
 func (l *Limiter) ReserveScreen(now time.Time, manager string, ix proto.Interaction, level string) (ScreenReservation, bool) {
-	if !SynthesizedScreen(ix) || ix.MachineID == "" || ix.SessionID == "" {
+	if l == nil || !SynthesizedScreen(ix) || ix.MachineID == "" || ix.SessionID == "" {
 		return ScreenReservation{}, true
 	}
 	now = now.Round(0)
@@ -52,13 +52,23 @@ func (l *Limiter) ReserveScreen(now time.Time, manager string, ix proto.Interact
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	levels := b.claims[key]
+	clamped := false
 	for i, c := range levels {
-		if c != nil && now.Sub(c.at) >= DefaultWindow {
+		if c == nil {
+			continue
+		}
+		if c.at.After(now) {
+			c.at = now
+			clamped = true
+		} else if now.Sub(c.at) >= DefaultWindow {
 			levels[i] = nil
 		}
 	}
 	for _, c := range levels[rank:] {
 		if c != nil {
+			if clamped {
+				b.claims[key] = levels
+			}
 			return ScreenReservation{}, false
 		}
 	}
@@ -107,6 +117,14 @@ func (b *screenBook) evictOldest(now time.Time) {
 			if c != nil && c.at.After(last) {
 				last = c.at
 			}
+		}
+		if last.After(now) {
+			for _, c := range levels {
+				if c != nil && c.at.After(now) {
+					c.at = now
+				}
+			}
+			last = now
 		}
 		if now.Sub(last) >= DefaultWindow {
 			delete(b.claims, key)

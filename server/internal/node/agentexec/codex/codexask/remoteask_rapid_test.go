@@ -321,3 +321,18 @@ func TestRemoteAskArgsCarrySupervisorCapabilities(t *testing.T) {
 		}
 	}
 }
+
+func TestAdvertisedDecisionRetentionForFileApprovals(t *testing.T) {
+	for _, method := range []string{"item/commandExecution/requestApproval", "item/fileChange/requestApproval"} {
+		r := approvalRequestFromJSON(t, `{"availableDecisions":["accept","cancel"]}`)
+		r.NormalizeAdvertisedDecisions(method)
+		if _, decline := r.SupervisorDecisionPolicy(method); decline {
+			t.Fatalf("%s retained an unsupported decline capability", method)
+		}
+	}
+	legacy := approvalRequestFromJSON(t, `{"availableDecisions":["accept","decline"]}`)
+	legacy.NormalizeAdvertisedDecisions("applyPatchApproval")
+	if legacy.AvailableDecisions != nil {
+		t.Fatal("legacy approval retained an unsupported experimental decision list")
+	}
+}

@@ -30,7 +30,10 @@ func NextCheckDelay(interval time.Duration, lastCheck time.Time, firstCheck bool
 	if firstCheck && lastCheck.IsZero() {
 		return 0, false
 	}
-	if lastCheck.IsZero() {
+	if interval < 0 {
+		interval = 0
+	}
+	if lastCheck.IsZero() || now.Before(lastCheck) {
 		return interval, true
 	}
 	if delay = interval - now.Sub(lastCheck); delay < 0 {

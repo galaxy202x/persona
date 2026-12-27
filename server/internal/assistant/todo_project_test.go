@@ -308,10 +308,10 @@ func TestDirectionForTodoRejectsAmbiguousLeaderHistory(t *testing.T) {
 // unbound conversation inherits nothing.
 func TestConversationProjectInheritedByTodoCreate(t *testing.T) {
 	projectStores(t, func(t *testing.T, e *todoEnv) {
-		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "社区运营", titleByUser); err != nil || !changed {
+		if _, changed, err := e.s.directions.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "社区运营", titleByUser); err != nil || !changed {
 			t.Fatalf("bind: %v %v", changed, err)
 		}
-		if got := e.s.archived.projects.Project(t.Context(), e.s.store(), "conv1"); got != "社群运营" {
+		if got := e.s.directions.projects.Project(t.Context(), e.s.store(), "conv1"); got != "社群运营" {
 			t.Fatalf("a merged project's name binds to the one it went into, got %q", got)
 		}
 
@@ -336,7 +336,7 @@ func TestConversationProjectInheritedByTodoCreate(t *testing.T) {
 			t.Fatalf("board project groups: %+v", list.Board.ProjectGroups)
 		}
 
-		if _, changed, err := e.s.archived.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "", titleByUser); err != nil || !changed {
+		if _, changed, err := e.s.directions.projects.Bind(t.Context(), convProjectHost{e.s}, "server", "conv1", "", titleByUser); err != nil || !changed {
 			t.Fatalf("unbind: %v %v", changed, err)
 		}
 		res, err = e.tool("todo_create", map[string]any{"title": "Water the plants"})
@@ -378,7 +378,7 @@ func TestTaskPlanInheritsConversationProject(t *testing.T) {
 		if _, err := kbEng(t, s).Apply(kb.KindProject, "诊断能力", kb.Update{Name: "诊断能力", Kind: "long"}); err != nil {
 			t.Fatal(err)
 		}
-		s.archived.projects.Install(map[string]string{"conv1": "诊断能力"})
+		s.directions.projects.Install(map[string]string{"conv1": "诊断能力"})
 		if _, err := s.toolTaskPlan(context.Background(), "conv1", readonlyTaskArgs(t, readonlyTestTask(""))); err != nil {
 			t.Fatal(err)
 		}

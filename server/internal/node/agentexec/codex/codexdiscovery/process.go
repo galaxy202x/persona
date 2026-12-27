@@ -132,10 +132,26 @@ func IsScript(arg string) bool {
 // JSRuntimeFlagTakesValue reports whether a Node/Bun flag consumes the next argv.
 func JSRuntimeFlagTakesValue(flag string) bool {
 	switch flag {
-	case "-r", "--require", "--import", "--loader", "--experimental-loader",
+	case "-r", "--require", "--import", "--loader", "--experimental-loader", "--preload",
 		"-C", "--conditions", "--env-file", "--env-file-if-exists",
 		"--title", "--max-old-space-size", "--eval", "--print":
 		return true
+	}
+	return false
+}
+
+func isJSInlineShortFlag(flag string) bool {
+	if len(flag) < 2 || flag[0] != '-' || flag[1] == '-' || strings.Contains(flag, "=") {
+		return false
+	}
+	for i := 1; i < len(flag); i++ {
+		switch flag[i] {
+		case 'r', 'C':
+			// -r<mod> / -C<cond> carry an attached value; remaining bytes are not flags.
+			return false
+		case 'e', 'p', 'c':
+			return true
+		}
 	}
 	return false
 }
@@ -152,7 +168,7 @@ func JSRuntimeScriptIndex(args []string) int {
 			return -1
 		}
 		if strings.HasPrefix(a, "-") {
-			if a == "-e" || a == "--eval" || a == "-p" || a == "--print" || a == "-c" || a == "--check" ||
+			if isJSInlineShortFlag(a) || a == "--eval" || a == "--print" || a == "--check" ||
 				strings.HasPrefix(a, "--eval=") || strings.HasPrefix(a, "--print=") {
 				return -1
 			}
@@ -194,6 +210,21 @@ func GlobalFlagTakesValue(flag string) bool {
 		"--add-dir", "--enable", "--disable", "--local-provider", "--oss-provider",
 		"--remote", "--remote-auth-token-env":
 		return true
+	}
+	return false
+}
+
+// IsAppServerProcess reports whether argv/executable identifies a Codex app-server process
+// (including direct codex binaries, node/bun codex.js shims, and custom codex-* executables).
+func IsAppServerProcess(args []string, exe string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	if _, rest, _, ok := Command(args); ok {
+		return AppServerIndex(rest) >= 0
+	}
+	if exe != "" && IsCodexExecutablePath(exe) {
+		return AppServerIndex(args[1:]) >= 0
 	}
 	return false
 }

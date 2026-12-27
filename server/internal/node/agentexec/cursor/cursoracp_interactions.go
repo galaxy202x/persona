@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/nwverse/persona/server/internal/agentjson"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -119,9 +118,6 @@ func cursorACPInputPath(raw json.RawMessage) string {
 	p := strings.TrimSpace(cmp.Or(in.FilePath, in.Path))
 	if p == "" || truncatedCommandNoteRe.MatchString(p) {
 		return ""
-	}
-	if filepath.IsAbs(p) {
-		p = filepath.Clean(p)
 	}
 	return p
 }

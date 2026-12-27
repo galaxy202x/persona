@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -38,6 +39,13 @@ type historySetArg struct {
 	Reset bool   `json:"reset"` // remove the per-item setting: the rules decide again
 }
 
+func unmarshalToolArgs(args json.RawMessage, dst any) error {
+	if len(bytes.TrimSpace(args)) == 0 {
+		return nil
+	}
+	return json.Unmarshal(args, dst)
+}
+
 func (s *Driver) Call(ctx context.Context, name string, args json.RawMessage) (string, error) {
 	l := s.host.Language(ctx)
 	e, err := s.host.Assets(ctx)
@@ -51,11 +59,15 @@ func (s *Driver) Call(ctx context.Context, name string, args json.RawMessage) (s
 			Source string `json:"source"`
 			Chats  bool   `json:"chats"`
 		}
-		_ = json.Unmarshal(args, &a)
+		if err := unmarshalToolArgs(args, &a); err != nil {
+			return "", err
+		}
 		return s.historyStatusText(ctx, l, e, cfg, a.Source, a.Chats), nil
 	case "kb_history_stop":
 		var a struct{ Reason string }
-		_ = json.Unmarshal(args, &a)
+		if err := unmarshalToolArgs(args, &a); err != nil {
+			return "", err
+		}
 		if e.ReadOnly() {
 			return "", history.ErrReadOnly
 		}
@@ -74,7 +86,7 @@ func (s *Driver) Call(ctx context.Context, name string, args json.RawMessage) (s
 			Set      []historySetArg `json:"set"`
 			BackDays json.RawMessage `json:"back_days"`
 		}
-		if err := json.Unmarshal(args, &a); err != nil {
+		if err := unmarshalToolArgs(args, &a); err != nil {
 			return "", err
 		}
 		sources, msg := historySources(l, cfg, a.Source)
@@ -105,7 +117,9 @@ func (s *Driver) Call(ctx context.Context, name string, args json.RawMessage) (s
 			Reset           *bool `json:"reset"` // short programmatic alias for ResetBackoff
 			RequeueDeferred bool  `json:"requeue_deferred"`
 		}
-		_ = json.Unmarshal(args, &a)
+		if err := unmarshalToolArgs(args, &a); err != nil {
+			return "", err
+		}
 		if a.Source == "" {
 			return l.T("assistant-kb_history.resume_needs_source"), nil
 		}

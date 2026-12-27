@@ -3,6 +3,9 @@ package botcard
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -194,6 +197,303 @@ func TestCardRejectedAndPostRejected(t *testing.T) {
 		t.Run("PostRejected/"+tc.name, func(t *testing.T) {
 			if got := PostRejected(tc.err); got != tc.want {
 				t.Fatalf("PostRejected(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSensitiveContentAuditCodesAndBoundaries(t *testing.T) {
+	auditCodes := []int{230028, 230022, 11312, 11248, 18054}
+	for _, code := range auditCodes {
+		t.Run("structured/"+strconv.Itoa(code), func(t *testing.T) {
+			err := &APIError{Op: "send", Code: code, Msg: "content audit refused card post markdown"}
+			if !SensitiveContentRejected(err) {
+				t.Fatalf("SensitiveContentRejected(%d) = false, want true", code)
+			}
+			if !Refused(err) {
+				t.Fatalf("Refused(%d) = false, want true", code)
+			}
+			if CardRejected(err) {
+				t.Fatalf("CardRejected(%d) = true, want false", code)
+			}
+			if PostRejected(err) {
+				t.Fatalf("PostRejected(%d) = true, want false", code)
+			}
+			if Transient(err) {
+				t.Fatalf("Transient(%d) = true, want false", code)
+			}
+		})
+		t.Run("canonical/"+strconv.Itoa(code), func(t *testing.T) {
+			err := fmt.Errorf("feishu reply: %d rejected", code)
+			if !SensitiveContentRejected(err) {
+				t.Fatalf("SensitiveContentRejected(%v) = false, want true", err)
+			}
+			if !Refused(err) {
+				t.Fatalf("Refused(%v) = false, want true", err)
+			}
+		})
+		t.Run("wrapped/"+strconv.Itoa(code), func(t *testing.T) {
+			for _, msg := range []string{
+				fmt.Sprintf("upstream rejected code=%d", code),
+				fmt.Sprintf("audit failed code: %d for message", code),
+				fmt.Sprintf("upstream (%d)", code),
+			} {
+				if !SensitiveContentRejected(errors.New(msg)) {
+					t.Fatalf("SensitiveContentRejected(%q) = false, want true", msg)
+				}
+			}
+		})
+	}
+
+	falsePositives := []struct {
+		name string
+		err  error
+	}{
+		{"message id with 11312", errors.New("send failed for message om_11312_abc")},
+		{"message id with 11248", errors.New("send failed for message om_11248_xyz")},
+		{"message id with 18054", errors.New("send failed for message om_xxx18054xxx")},
+		{"message id with 230022", errors.New("send failed for message om_230022_abc")},
+		{"hyphenated request id", errors.New("request req-11312 rejected")},
+		{"hyphenated trailing id", errors.New("request req-230022-abc rejected")},
+		{"longer number", errors.New("trace 113129 failed")},
+		{"structured non-audit code overrides msg digits", &APIError{Op: "send", Code: 503, Msg: "upstream port 11312 failed"}},
+		{"structured invalid param with id", &APIError{Op: "send", Code: 230001, Msg: "bad message om_11312_abc"}},
+	}
+	for _, tc := range falsePositives {
+		t.Run("no_false_positive/"+tc.name, func(t *testing.T) {
+			if SensitiveContentRejected(tc.err) {
+				t.Fatalf("SensitiveContentRejected(%v) = true, want false", tc.err)
+			}
+		})
+	}
+}
+
+func TestPermanentRefusalCodesExcludedFromFallback(t *testing.T) {
+	codes := []int{230019, 230022, 230029, 230038, 230054, 230075, 230111, 232009, 11312, 11248, 18054}
+	for _, code := range codes {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			apiErr := &APIError{Op: "reply", Code: code, Msg: "card post markdown rejected"}
+			if !Refused(apiErr) {
+				t.Fatalf("Refused(%d) = false, want true", code)
+			}
+			if CardRejected(apiErr) {
+				t.Fatalf("CardRejected(%d) = true, want false", code)
+			}
+			if PostRejected(apiErr) {
+				t.Fatalf("PostRejected(%d) = true, want false", code)
+			}
+			if Transient(apiErr) {
+				t.Fatalf("Transient(%d) = true, want false", code)
+			}
+			textErr := fmt.Errorf("feishu send: %d refused", code)
+			if !Refused(textErr) {
+				t.Fatalf("Refused(%v) = false, want true", textErr)
+			}
+		})
+	}
+}
+
+type stubHTTPStatusError struct {
+	status int
+	msg    string
+	err    error
+}
+
+func (e stubHTTPStatusError) Error() string   { return e.msg }
+func (e stubHTTPStatusError) Unwrap() error   { return e.err }
+func (e stubHTTPStatusError) HTTPStatus() int { return e.status }
+
+func TestGatewayEmpty403(t *testing.T) {
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"nil", nil, false},
+		{"structured 403 empty", stubHTTPStatusError{status: http.StatusForbidden, msg: "feishu reply: HTTP 403"}, true},
+		{"structured 403 json decode err", stubHTTPStatusError{status: http.StatusForbidden, msg: "feishu send: HTTP 403: unexpected end of JSON input", err: errors.New("unexpected end of JSON input")}, true},
+		{"wrapped structured 403", fmt.Errorf("deliver: %w", stubHTTPStatusError{status: http.StatusForbidden, msg: "feishu reply: HTTP 403"}), true},
+		{"canonical text HTTP 403", errors.New("feishu reply: HTTP 403"), true},
+		{"canonical text HTTP 403 with decode err", errors.New("feishu send: HTTP 403: unexpected end of JSON input"), true},
+		{"structured 403 with APIError business code", stubHTTPStatusError{status: http.StatusForbidden, msg: "feishu send: HTTP 403", err: &APIError{Op: "send", Code: 99991672, Msg: "no permission"}}, false},
+		{"APIError 99991672", &APIError{Op: "send", Code: 99991672, Msg: "HTTP 403 forbidden"}, false},
+		{"canonical business code with HTTP 403 text", errors.New("feishu send: 99991672 HTTP 403 forbidden"), false},
+		{"structured 500", stubHTTPStatusError{status: http.StatusInternalServerError, msg: "feishu send: HTTP 500"}, false},
+		{"structured 429", stubHTTPStatusError{status: http.StatusTooManyRequests, msg: "feishu send: HTTP 429"}, false},
+		{"structured 401", stubHTTPStatusError{status: http.StatusUnauthorized, msg: "feishu send: HTTP 401"}, false},
+		{"stream id 403", errors.New("stream ID 403 failed"), false},
+		{"message id 403", errors.New("message om_403_abc failed"), false},
+		{"bare 403 without HTTP prefix", errors.New("forbidden 403"), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GatewayEmpty403(tc.err); got != tc.want {
+				t.Fatalf("GatewayEmpty403(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestNeutralizeLarkAtTags(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "at all with label",
+			in:   `Hello <at user_id="all">everyone</at>!`,
+			want: "Hello \uFF1Cat user_id=\"all\"\uFF1Eeveryone\uFF1C/at\uFF1E!",
+		},
+		{
+			name: "at all with CJK label",
+			in:   `<at user_id="all">所有人</at>`,                       // i18n-ignore
+			want: "\uFF1Cat user_id=\"all\"\uFF1E所有人\uFF1C/at\uFF1E", // i18n-ignore
+		},
+		{
+			name: "uppercase and mixed case attributes",
+			in:   `<AT id=all></AT> and <At user_id="ou_123">Alice</At >`,
+			want: "\uFF1CAT id=all\uFF1E\uFF1C/AT\uFF1E and \uFF1CAt user_id=\"ou_123\"\uFF1EAlice\uFF1C/At \uFF1E",
+		},
+		{
+			name: "orphan opening and closing tags",
+			in:   `open <at user_id="all"> and close </at> and bare <at> and self <at/>`,
+			want: "open \uFF1Cat user_id=\"all\"\uFF1E and close \uFF1C/at\uFF1E and bare \uFF1Cat\uFF1E and self \uFF1Cat/\uFF1E",
+		},
+		{
+			name: "unclosed open tag",
+			in:   `prefix <at user_id="all"`,
+			want: "prefix \uFF1Cat user_id=\"all\"",
+		},
+		{
+			name: "nested angle brackets cannot re-form tag",
+			in:   `<<at user_id="all">x</at> and <at user_id="a<b">y</at>`,
+			want: "<\uFF1Cat user_id=\"all\"\uFF1Ex\uFF1C/at\uFF1E and \uFF1Cat user_id=\"a<b\">y\uFF1C/at\uFF1E",
+		},
+		{
+			name: "unrelated tags and comparisons untouched",
+			in:   `1 < 2 && 3 > 1, <atom>1</atom>, <attach>, <at_foo>, <b>bold</b>`,
+			want: `1 < 2 && 3 > 1, <atom>1</atom>, <attach>, <at_foo>, <b>bold</b>`,
+		},
+		{
+			name: "plain text unchanged",
+			in:   "plain message with no tags",
+			want: "plain message with no tags",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := NeutralizeLarkAtTags(tc.in)
+			if got != tc.want {
+				t.Fatalf("NeutralizeLarkAtTags(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+			if tags := collectLarkAtTags(got, false); len(tags) != 0 {
+				t.Fatalf("NeutralizeLarkAtTags(%q) still contains active at-tags %v: %q", tc.in, tags, got)
+			}
+			// Idempotent.
+			if again := NeutralizeLarkAtTags(got); again != got {
+				t.Fatalf("NeutralizeLarkAtTags not idempotent: %q -> %q", got, again)
+			}
+		})
+	}
+}
+
+func TestQuoteInlineCode(t *testing.T) {
+	cases := []struct {
+		name   string
+		in     string
+		want   string
+		wantOK bool
+	}{
+		{
+			name:   "simple inline shell command",
+			in:     "Run `sleep 70` to reproduce.",
+			want:   "Run \u201Csleep 70\u201D to reproduce.",
+			wantOK: true,
+		},
+		{
+			name:   "multiple inline spans",
+			in:     "Compare `foo` and `bar baz`.",
+			want:   "Compare \u201Cfoo\u201D and \u201Cbar baz\u201D.",
+			wantOK: true,
+		},
+		{
+			name:   "double backtick span with inner backtick",
+			in:     "Use `` `sleep 70` `` here.",
+			want:   "Use \u201C'sleep 70'\u201D here.",
+			wantOK: true,
+		},
+		{
+			name:   "skips fenced backtick block while quoting prose",
+			in:     "Run `sleep 70` first:\n\n```sh\necho `uname -a`\nsleep 70\n```\n\nThen `echo done`.",
+			want:   "Run \u201Csleep 70\u201D first:\n\n```sh\necho `uname -a`\nsleep 70\n```\n\nThen \u201Cecho done\u201D.",
+			wantOK: true,
+		},
+		{
+			name:   "fenced only unchanged",
+			in:     "```sh\n`sleep 70`\n```",
+			want:   "```sh\n`sleep 70`\n```",
+			wantOK: false,
+		},
+		{
+			name:   "tilde fenced only unchanged",
+			in:     "~~~\n`sleep 70`\n~~~",
+			want:   "~~~\n`sleep 70`\n~~~",
+			wantOK: false,
+		},
+		{
+			name:   "indented code block unchanged",
+			in:     "Header:\n\n    `sleep 70`",
+			want:   "Header:\n\n    `sleep 70`",
+			wantOK: false,
+		},
+		{
+			name:   "no backticks unchanged",
+			in:     "plain prose without code",
+			want:   "plain prose without code",
+			wantOK: false,
+		},
+		{
+			name:   "escaped backticks unchanged",
+			in:     "escaped \\`sleep 70\\`",
+			want:   "escaped \\`sleep 70\\`",
+			wantOK: false,
+		},
+		{
+			name:   "unclosed backtick unchanged",
+			in:     "unclosed ``code `span`",
+			want:   "unclosed ``code \u201Cspan\u201D",
+			wantOK: true,
+		},
+		{
+			name:   "preserves existing at mention outside code",
+			in:     `<at user_id="ou_1">Alice</at> please run ` + "`sleep 70`",
+			want:   `<at user_id="ou_1">Alice</at> please run ` + "\u201Csleep 70\u201D",
+			wantOK: true,
+		},
+		{
+			name:   "refuses rewrite that would activate at tag from inline code",
+			in:     "Use `<at user_id=\"all\">everyone</at>` and `sleep 70`",
+			want:   "Use `<at user_id=\"all\">everyone</at>` and `sleep 70`",
+			wantOK: false,
+		},
+		{
+			name:   "refuses rewrite when inline code only holds at tag",
+			in:     "`<at id=all></at>`",
+			want:   "`<at id=all></at>`",
+			wantOK: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := QuoteInlineCode(tc.in)
+			if ok != tc.wantOK || got != tc.want {
+				t.Fatalf("QuoteInlineCode(%q) = (%q, %v), want (%q, %v)", tc.in, got, ok, tc.want, tc.wantOK)
+			}
+			if ok {
+				if again, ok2 := QuoteInlineCode(got); ok2 || again != got {
+					t.Fatalf("second QuoteInlineCode(%q) = (%q, %v), want unchanged false", got, again, ok2)
+				}
 			}
 		})
 	}

@@ -12,12 +12,12 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// The clipboard tools work only with Persona on the phone's screen (#4192): with no phone connected that offers them,
-// the hub answers "open Persona" at once and sends no silent push, which would only wake Persona in the background
-// for a call it has to refuse. Other tools still wake the phone.
+// Clipboard tools (#4192) and Health permission requests need Persona on screen. When the phone is offline,
+// the hub answers "open Persona" immediately and reserves silent pushes for background-capable tools.
 func TestPhoneOnScreenToolsAnswerWithoutWaking(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		h, pushes, _ := phoneWakeTestHub(t, true)
+		setDefaultManagerFeatures(h, []string{"modules", "module.health"})
 		h.setPhoneTools(db.PhoneToolRegistration{DeviceID: "phone", Platform: "ios", Tools: []proto.Tool{
 			{Name: "phone_clipboard_get"}, {Name: "phone_clipboard_set"}, {Name: "phone_health_request_access"},
 			{Name: "phone_device_info"},
@@ -38,7 +38,7 @@ func TestPhoneOnScreenToolsAnswerWithoutWaking(t *testing.T) {
 		}
 		synctest.Wait()
 		if got := pushes.count("phone", "background", ""); got != 0 || len(h.wokeAt) != 0 {
-			t.Fatalf("a clipboard call woke the phone: pushes=%d, attempts=%v", got, h.wokeAt)
+			t.Fatalf("an on-screen call woke the phone: pushes=%d, attempts=%v", got, h.wokeAt)
 		}
 
 		// The same setup does wake the phone for a tool that works in the background.

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
 
 // stuckReader hands out its lines, then stays in a read that nothing interrupts, as a blocking stdin does. reading
@@ -304,4 +305,94 @@ func TestHubWatchKeepsAHubThatGoesOnSending(t *testing.T) {
 	if idle, ended := h.finish(); !ended || idle != DefaultSilence {
 		t.Fatalf("after the hub stopped sending: ended %v after %s, want after %s", ended, idle, DefaultSilence)
 	}
+}
+
+func TestHubWatchClosedTicksAndNilGuards(t *testing.T) {
+	// Closed ticks channel must cause Run to exit promptly instead of busy-spinning.
+	clock := &testClock{start: time.Unix(1_700_000_000, 0)}
+	w := New(bytes.NewBufferString("ping\n"), clock.now)
+	w.Observe(hubPing)
+	ticks := make(chan time.Time)
+	close(ticks)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(context.Background(), DefaultSilence, ticks, func(time.Duration) {
+			t.Error("closed ticks must not trigger end callback")
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("Watch.Run did not return when ticks channel was closed")
+	}
+
+	// Nil end callback must not panic when silence is exceeded.
+	ticks2 := make(chan time.Time, 1)
+	ticks2 <- clock.at(DefaultSilence + time.Second)
+	w.Run(context.Background(), DefaultSilence, ticks2, nil)
+
+	// Non-positive silence must return immediately instead of firing on the first tick.
+	ticks3 := make(chan time.Time, 1)
+	ticks3 <- clock.at(time.Nanosecond)
+	fired := false
+	w.Run(context.Background(), 0, ticks3, func(time.Duration) { fired = true })
+	if fired {
+		t.Fatal("non-positive silence fired end callback")
+	}
+
+	// New with nil clock defaults to time.Now and works without panicking.
+	wNilClock := New(bytes.NewBufferString("x"), nil)
+	buf := make([]byte, 4)
+	if n, err := wNilClock.Read(buf); err != nil || n != 1 {
+		t.Fatalf("New(nil clock).Read = (%d, %v), want (1, nil)", n, err)
+	}
+
+	// Nil Watch / nil reader must not panic.
+	var nilW *Watch
+	if n, err := nilW.Read(buf); n != 0 || err != io.EOF {
+		t.Fatalf("nil Watch.Read = (%d, %v), want (0, io.EOF)", n, err)
+	}
+	nilW.Observe(hubPing)
+	nilW.Run(context.Background(), DefaultSilence, ticks, nil)
+
+	wNilIn := New(nil, clock.now)
+	if n, err := wNilIn.Read(buf); n != 0 || err != io.EOF {
+		t.Fatalf("nil-reader Watch.Read = (%d, %v), want (0, io.EOF)", n, err)
+	}
+
+	// ReadUntilDone with nil reader returns EOF cleanly instead of panicking in a goroutine.
+	r, release := ReadUntilDone(context.Background(), nil)
+	defer release()
+	if n, err := r.Read(buf); n != 0 || err != io.EOF {
+		t.Fatalf("ReadUntilDone(nil).Read = (%d, %v), want (0, io.EOF)", n, err)
+	}
+}
+
+func TestRapidHubWatchSilenceThreshold(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		clock := &testClock{start: time.Unix(1_700_000_000, 0)}
+		readAt := time.Duration(rapid.IntRange(0, 60_000).Draw(rt, "readMS")) * time.Millisecond
+		silence := time.Duration(rapid.IntRange(1, 30_000).Draw(rt, "silenceMS")) * time.Millisecond
+		delta := time.Duration(rapid.IntRange(-5_000, 40_000).Draw(rt, "deltaMS")) * time.Millisecond
+
+		w := New(bytes.NewBufferString("a"), clock.now)
+		clock.set(readAt)
+		if _, err := w.Read(make([]byte, 1)); err != nil {
+			rt.Fatal(err)
+		}
+		w.Observe(hubPing)
+
+		ticks := make(chan time.Time, 1)
+		ticks <- clock.at(readAt + delta)
+		close(ticks)
+
+		ended := false
+		w.Run(context.Background(), silence, ticks, func(time.Duration) { ended = true })
+		want := delta >= silence
+		if ended != want {
+			rt.Fatalf("Run(readAt=%s, delta=%s, silence=%s) ended=%v want=%v", readAt, delta, silence, ended, want)
+		}
+	})
 }

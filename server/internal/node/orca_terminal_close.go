@@ -147,7 +147,7 @@ func (n *Node) stoppedOrcaShell(id, pane string, owner *orcaTerminalOwner) bool 
 		}
 	}
 	_, kept := n.keptStarts[pane]
-	return (n.panes[pane] == "" || n.panes[pane] == id) && !kept && n.codexWaiting[pane] == nil &&
+	return (n.panes.Session(pane) == "" || n.panes.Session(pane) == id) && !kept && n.panes.Wait(pane) == nil &&
 		!n.driving[id] && n.terms[id] == nil && n.terms[panePrefix+pane] == nil
 }
 

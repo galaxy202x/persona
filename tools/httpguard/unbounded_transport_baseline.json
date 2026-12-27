@@ -1,0 +1,9 @@
+{
+  "description": "Shrink-only baseline of self-built net/http.Transport composite literals in extensions/ non-test Go code that do not set a positive TLSHandshakeTimeout. Counts may stay the same or decrease, never increase; files not listed allow 0. Use http.DefaultTransport.(*http.Transport).Clone() or set TLSHandshakeTimeout to a positive duration. Do not add a whole-request Client.Timeout to streaming or WebSocket transports; bound only the handshake. Entries here are extensions deliberately left untouched (avoided directories or open-PR collisions).",
+  "files": {
+    "extensions/recording/internal/recording/audioport/client.go": 1,
+    "extensions/recording/internal/recording/kbport/client.go": 1,
+    "extensions/recording/internal/recording/sessionport/client.go": 1,
+    "extensions/recording/internal/recording/transcribeport/client.go": 1
+  }
+}

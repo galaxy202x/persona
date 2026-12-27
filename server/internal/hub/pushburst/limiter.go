@@ -133,6 +133,7 @@ type Limiter struct {
 	perCard       int
 	maxEntries    int
 	nextToken     uint64
+	lastNow       time.Time
 	byToken       map[uint64]*burstEntry
 	queue         burstQueue
 	managerCounts map[string]int
@@ -287,6 +288,19 @@ func (l *Limiter) ClearCard(cardID string) {
 }
 
 func (l *Limiter) pruneLocked(now time.Time) {
+	if !l.lastNow.IsZero() && now.Before(l.lastNow) {
+		clamped := false
+		for _, e := range l.byToken {
+			if e.at.After(now) {
+				e.at = now
+				clamped = true
+			}
+		}
+		if clamped {
+			heap.Init(&l.queue)
+		}
+	}
+	l.lastNow = now
 	for len(l.queue) > 0 && now.Sub(l.queue[0].at) >= l.window {
 		l.removeLocked(l.queue[0])
 	}

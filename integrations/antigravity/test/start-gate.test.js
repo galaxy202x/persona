@@ -295,3 +295,101 @@ test('createColdStartGate.wait handles an omitted signal', async () => {
   assert.equal(await gate.wait({ busy: () => false, maxMs: 40, pollMs: 10 }), 'idle')
   assert.equal(await gate.wait({ busy: () => 'tracked', maxMs: 25, pollMs: 10 }), 'timeout')
 })
+
+test('boundedOption and resolveSharedAcpMax ignore blank strings and non-numeric values instead of coercing to 0', () => {
+  for (const v of [' ', '\t\n', null, false, true, []]) {
+    assert.equal(boundedOption(v, 3000, 15000), 3000, `boundedOption(${JSON.stringify(v)})`)
+  }
+  assert.equal(boundedOption(' 42 ', 3000, 15000), 42)
+  assert.deepEqual(
+    resolveSharedAcpMax({ env: '   ', availableBytes: 16 * GiB, cores: 8 }),
+    { limit: 8, source: 'memory', availableBytes: 16 * GiB, cores: 8 },
+  )
+  assert.deepEqual(
+    resolveSharedAcpMax({ option: '  ', env: '12', availableBytes: 64 * GiB, cores: 2 }),
+    { limit: 12, source: 'env', availableBytes: NaN, cores: NaN },
+  )
+  assert.deepEqual(
+    resolveSharedAcpMax({ option: null, env: '   ', availableBytes: 16 * GiB, cores: 8 }),
+    { limit: 8, source: 'memory', availableBytes: 16 * GiB, cores: 8 },
+  )
+})
+
+test('createColdStartGate normalizes non-positive/NaN pollMs and invalid cooldown bounds', async () => {
+  // pollMs <= 0 or NaN must fall back to default interval instead of tight busy-spinning.
+  for (const badPoll of [0, -10, NaN]) {
+    let polls = 0
+    const gate = createColdStartGate({ cooldownMs: 100 })
+    const outcome = await gate.wait({
+      busy: () => {
+        polls++
+        return 'tracked'
+      },
+      maxMs: 45,
+      pollMs: badPoll,
+    })
+    assert.equal(outcome, 'timeout')
+    assert.ok(polls <= 4, `pollMs=${badPoll} spun with ${polls} polls in 45ms`)
+  }
+
+  // Non-finite cooldownMs/maxCooldownMs must fall back so sustained backoff still works.
+  let clock = 1000
+  const gate = createColdStartGate({ cooldownMs: NaN, maxCooldownMs: NaN, now: () => clock })
+  let polls = 0
+  assert.equal(await gate.wait({
+    busy: () => { if (++polls > 1) clock += 50; return 'tracked' },
+    maxMs: 40,
+    pollMs: 5,
+  }), 'timeout')
+  clock += 100
+  assert.equal(await gate.wait({ busy: () => 'tracked', maxMs: 40, pollMs: 5 }), 'skipped_sustained')
+})
+
+test('createColdStartGate propagates busy() errors to active waiters and avoids unhandledRejection on detached flights', async () => {
+  const unhandled = []
+  const onUnhandled = (reason) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    const gate = createColdStartGate({ cooldownMs: 100 })
+    // Active waiter observes rejection from busy() and flight clears cleanly.
+    let activeCalls = 0
+    await assert.rejects(
+      gate.wait({
+        busy: () => {
+          if (++activeCalls >= 2) throw new Error('active-busy-boom')
+          return 'tracked'
+        },
+        maxMs: 200,
+        pollMs: 10,
+      }),
+      /active-busy-boom/,
+    )
+    assert.equal(await gate.wait({ busy: () => false, maxMs: 50, pollMs: 10 }), 'idle')
+
+    // Detached flight rejection must not trigger unhandledRejection.
+    let calls = 0
+    const ac1 = new AbortController()
+    const p1 = gate.wait({
+      busy: () => {
+        if (++calls >= 2) throw new Error('boom-after-detach')
+        return 'tracked'
+      },
+      signal: ac1.signal,
+      maxMs: 200,
+      pollMs: 10,
+    })
+    const p2 = gate.wait({
+      busy: () => 'tracked',
+      maxMs: 10,
+      pollMs: 10,
+    })
+    ac1.abort(new Error('first-aborted'))
+    await assert.rejects(p1, /first-aborted/)
+    const outcome2 = await p2.catch((err) => err)
+    assert.ok(outcome2 === 'timeout' || (outcome2 instanceof Error && /boom-after-detach/.test(outcome2.message)))
+    await new Promise((r) => setTimeout(r, 30))
+    assert.deepEqual(unhandled, [], `unexpected unhandledRejection: ${unhandled}`)
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+  }
+})

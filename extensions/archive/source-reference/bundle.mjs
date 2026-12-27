@@ -228,7 +228,7 @@ var Renderer = class {
   pendingEffects = 0;
   pendingLoads = /* @__PURE__ */ new Set();
   dirtyLoads = /* @__PURE__ */ new Set();
-  loadFailed = false;
+  failedLoads = /* @__PURE__ */ new Set();
   readiness;
   readinessGuard;
   limits;
@@ -299,8 +299,9 @@ var Renderer = class {
       ancestors.add(value);
       try {
         if (Array.isArray(value)) {
-          if (value.length > this.limits.props - propCount) throw new Error("UI prop limit exceeded");
-          return Array.from(value, (item, index) => lower(item, key, depth + 1, ancestors, pathPart(slot, "array", String(index))));
+          const length = value.length;
+          if (length > this.limits.props - propCount) throw new Error("UI prop limit exceeded");
+          return Array.from({ length }, (_, index) => lower(value[index], key, depth + 1, ancestors, pathPart(slot, "array", String(index))));
         }
         if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) throw new Error("native props must be plain JSON");
         if (elementTag in value) throw new Error("unsupported native prop");
@@ -324,16 +325,18 @@ var Renderer = class {
       if (depth > this.limits.depth) throw new Error("UI depth limit exceeded");
       if (node === null || node === void 0 || node === false) return [];
       if (Array.isArray(node)) {
-        if (node.length > this.limits.props - traversalCount) throw new Error("UI prop limit exceeded: child traversal limit");
+        const length = node.length;
+        if (length > this.limits.props - traversalCount) throw new Error("UI prop limit exceeded: child traversal limit");
+        const children2 = Array.from({ length }, (_, index) => node[index]);
         const siblingKeys = /* @__PURE__ */ new Set();
-        for (const child of node) {
+        for (const child of children2) {
           if (child && !Array.isArray(child) && child.type !== Fragment) {
             if (!child.key || siblingKeys.has(child.key)) throw new Error("missing or duplicate sibling key");
             siblingKeys.add(child.key);
           }
         }
         const items = [];
-        for (const child of node) items.push(...resolve(child, parent, depth + 1));
+        for (const child of children2) items.push(...resolve(child, parent, depth + 1));
         return items;
       }
       const element = node;
@@ -389,6 +392,7 @@ var Renderer = class {
       } else out = lower(props, key, depth + 1, /* @__PURE__ */ new Set(), JSON.stringify([identity, kind]));
       return [{ kind: "component", key, value: { ...out, type: kind, key } }];
     };
+    let published;
     try {
       const roots = resolve(this.tree, "", 0);
       if (roots.length !== 1 || roots[0].kind !== "view") throw new Error("one native View root is required");
@@ -402,6 +406,7 @@ var Renderer = class {
       for (const [controller, id] of this.activeEvents) if (!registrations.has(id)) controller.abort();
       for (const instance of this.instances.values()) for (const hook2 of instance.hooks) {
         if (hook2.kind === "effect") {
+          if (!hook2.snapshot || hook2.changed) this.failedLoads.delete(hook2);
           if (hook2.snapshot && hook2.changed) this.dirtyLoads.add(hook2);
           else this.dirtyLoads.delete(hook2);
           if (hook2.changed) hook2.stop?.();
@@ -410,21 +415,22 @@ var Renderer = class {
       this.registrations = registrations;
       this.callbackIDs = new Map([...registrations].map(([id, registration]) => [registration.identity, id]));
       this.nativeNodes = nativeNodes;
-      const published = this.snapshot = freeze(snapshot);
-      try {
-        this.options.onRender?.(published);
-      } catch (error) {
-        this.report(error);
-      }
-      this.commitEffects();
-      return published;
+      published = this.snapshot = freeze(snapshot);
     } catch (error) {
       this.dispose();
       throw error;
     } finally {
       this.rendering = false;
-      this.readiness?.();
     }
+    const visibility = this.visibility;
+    try {
+      this.options.onRender?.(published);
+    } catch (error) {
+      this.report(error);
+    }
+    if (this.snapshot === published && this.visibility === visibility) this.commitEffects();
+    this.readiness?.();
+    return published;
   }
   /** Read the latest immutable snapshot without triggering rendering or advancing its version. */
   current() {
@@ -488,7 +494,7 @@ var Renderer = class {
         }
         if (drains > workLimit) throw new Error("snapshot readiness work limit");
         check();
-        if (this.loadFailed) throw new Error("snapshot loading effect failed");
+        if (this.failedLoads.size) throw new Error("snapshot loading effect failed");
         if (!this.pendingLoads.size && !this.dirtyLoads.size && !this.scheduled && !this.activeEvents.size) return this.current();
         if (this.scheduled) continue;
         await waiting;
@@ -523,9 +529,11 @@ var Renderer = class {
     this.readiness?.();
   }
   commitEffects() {
+    const visibility = this.visibility;
+    const snapshot = this.snapshot;
     for (const instance of this.instances.values()) {
       for (const hook2 of instance.hooks) {
-        if (this.disposed || this.suspended) return;
+        if (this.disposed || this.suspended || this.visibility !== visibility || this.snapshot !== snapshot) return;
         if (hook2.kind === "effect" && hook2.changed) this.runEffect(hook2);
       }
     }
@@ -537,6 +545,7 @@ var Renderer = class {
     }
     hook2.changed = false;
     this.dirtyLoads.delete(hook2);
+    this.failedLoads.delete(hook2);
     const snapshot = hook2.snapshot;
     const controller = new AbortController();
     let cleanup;
@@ -568,7 +577,7 @@ var Renderer = class {
       if (stopped) clean();
     };
     const failed = (error) => {
-      if (snapshot && !controller.signal.aborted) this.loadFailed = true;
+      if (snapshot && !controller.signal.aborted) this.failedLoads.add(hook2);
       stop();
       this.report(error);
     };
@@ -605,6 +614,7 @@ var Renderer = class {
     instance.active = false;
     for (const hook2 of instance.hooks) if (hook2.kind === "effect") {
       this.dirtyLoads.delete(hook2);
+      this.failedLoads.delete(hook2);
       hook2.stop?.();
     }
   }
@@ -661,17 +671,18 @@ var Renderer = class {
         return this.options.transformResult ? this.options.transformResult(value) : value;
       }).finally(() => {
         if (invoked && this.snapshot && this.snapshot.version >= 9007199254740991) this.dispose();
-        if (invoked && this.snapshot && !this.disposed) {
+        const notify = invoked && this.snapshot && !this.disposed;
+        if (notify) {
           this.snapshot = freeze({ ...this.snapshot, version: this.snapshot.version + 1 });
-          if (!this.suspended) {
-            try {
-              this.options.onRender?.(this.snapshot);
-            } catch (error) {
-              this.report(error);
-            }
-          }
         }
         this.activeEvents.delete(controller);
+        if (notify && !this.suspended && this.snapshot) {
+          try {
+            this.options.onRender?.(this.snapshot);
+          } catch (error) {
+            this.report(error);
+          }
+        }
         this.readiness?.();
       });
       this.receipts.set(saved.eventId, { fingerprint, result });
@@ -695,8 +706,9 @@ var Renderer = class {
       ancestors.add(item);
       try {
         if (Array.isArray(item)) {
-          if (item.length > this.limits.props - count) throw new Error("UI event value limit exceeded");
-          return Array.from(item, (child) => copy(child, depth + 1));
+          const length = item.length;
+          if (length > this.limits.props - count) throw new Error("UI event value limit exceeded");
+          return Array.from({ length }, (_, index) => copy(item[index], depth + 1));
         }
         if (Object.getPrototypeOf(item) !== Object.prototype && Object.getPrototypeOf(item) !== null) throw new Error("UI event values must be plain JSON");
         const keys = [];
@@ -718,7 +730,7 @@ var Renderer = class {
     if (this.disposed || this.suspended) return;
     this.suspended = true;
     this.visibility++;
-    this.loadFailed = false;
+    this.failedLoads.clear();
     this.readiness?.();
     this.scheduled = false;
     ++this.ticket;
@@ -731,13 +743,14 @@ var Renderer = class {
   }
   /** Publish a new full snapshot before effects/timers restart. Never replay a stale callback table. */
   resume() {
-    if (this.disposed || !this.suspended) throw new Error("renderer cannot resume");
+    if (this.disposed || !this.suspended || this.rendering) throw new Error("renderer cannot resume");
     this.suspended = false;
     return this.render();
   }
   dispose() {
     if (this.disposed) return;
     this.disposed = true;
+    this.failedLoads.clear();
     this.readiness?.();
     this.scheduled = false;
     ++this.ticket;
@@ -786,7 +799,7 @@ function withExactParams(handler) {
 }
 
 // persona-extension.json
-var persona_extension_default = { manifest_version: 1, id: "archive", name: "Internet Archive \u9986\u85CF\u68C0\u7D22", version: "0.1.6", icon: "assets/icon.png", description: "\u6309\u6807\u9898\u3001\u4F5C\u8005\u6216\u4E3B\u9898\u641C\u7D22 Internet Archive \u9986\u85CF\uFF0C\u67E5\u770B\u7C7B\u578B\u3001\u5E74\u4EFD\u3001\u4E0B\u8F7D\u91CF\u548C\u539F\u59CB\u6761\u76EE\u3002\u5185\u5BB9\u7531 hub \u901A\u8FC7\u516C\u5F00 API \u83B7\u53D6\uFF0C\u65E0\u9700\u8D26\u53F7\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/archive/README.md", tags: ["Internet Archive", "\u9986\u85CF", "\u68C0\u7D22"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/archive.mjs", sha256: "" } }, contributes: { connectors: [{ id: "archive", name: "Internet Archive", capabilities: ["status", "tools"], hosts: ["archive.org"], agent_tools: ["archive_*"] }], ui: [{ id: "collections", title: "\u9986\u85CF\u68C0\u7D22", placement: "nav_page", icon: "doc" }] }, configuration: { type: "object", properties: { media: { type: "string", title: "\u9986\u85CF\u7C7B\u578B", default: "all", oneOf: [{ const: "all", title: "\u5168\u90E8\u7C7B\u578B" }, { const: "texts", title: "\u6587\u672C" }, { const: "audio", title: "\u97F3\u9891" }, { const: "movies", title: "\u89C6\u9891" }, { const: "image", title: "\u56FE\u7247" }] } } }, permissions: { network: ["archive.org"] } };
+var persona_extension_default = { manifest_version: 1, id: "archive", name: "Internet Archive \u9986\u85CF\u68C0\u7D22", version: "0.1.7", icon: "assets/icon.png", description: "\u6309\u6807\u9898\u3001\u4F5C\u8005\u6216\u4E3B\u9898\u641C\u7D22 Internet Archive \u9986\u85CF\uFF0C\u67E5\u770B\u7C7B\u578B\u3001\u5E74\u4EFD\u3001\u4E0B\u8F7D\u91CF\u548C\u539F\u59CB\u6761\u76EE\u3002\u5185\u5BB9\u7531 hub \u901A\u8FC7\u516C\u5F00 API \u83B7\u53D6\uFF0C\u65E0\u9700\u8D26\u53F7\u3002", publisher: "nwverse", homepage: "https://github.com/nwverse/persona-extensions/blob/main/extensions/archive/README.md", tags: ["Internet Archive", "\u9986\u85CF", "\u68C0\u7D22"], engines: { plugin_protocol: 1 }, runtime: { mode: "deno", source: { entry: "src/index.ts", bundle: "build/archive.mjs", sha256: "" } }, contributes: { connectors: [{ id: "archive", name: "Internet Archive", capabilities: ["status", "tools"], hosts: ["archive.org"], agent_tools: ["archive_*"] }], ui: [{ id: "collections", title: "\u9986\u85CF\u68C0\u7D22", placement: "nav_page", icon: "doc" }] }, configuration: { type: "object", properties: { media: { type: "string", title: "\u9986\u85CF\u7C7B\u578B", default: "all", oneOf: [{ const: "all", title: "\u5168\u90E8\u7C7B\u578B" }, { const: "texts", title: "\u6587\u672C" }, { const: "audio", title: "\u97F3\u9891" }, { const: "movies", title: "\u89C6\u9891" }, { const: "image", title: "\u56FE\u7247" }] } } }, permissions: { network: ["archive.org"] } };
 
 // src/model.ts
 var limits = Object.freeze({ request: 12e3, page: 15e3, tool: 15e3, response: 2 << 20, fresh: 60 * 6e4, cache: 40, cacheBytes: 2 << 20, gap: 200 });
@@ -1065,17 +1078,17 @@ var Archive = class {
       throw error instanceof ReadError ? error : new ReadError("network");
     }
     if (response.status === 401 || response.status === 403 || response.status === 429) {
-      await response.body?.cancel().catch(() => {
+      void response.body?.cancel().catch(() => {
       });
       throw new ReadError("rate_limited");
     }
     if (response.status === 404) {
-      await response.body?.cancel().catch(() => {
+      void response.body?.cancel().catch(() => {
       });
       throw new ReadError("not_found");
     }
     if (response.status !== 200) {
-      await response.body?.cancel().catch(() => {
+      void response.body?.cancel().catch(() => {
       });
       throw new ReadError("http", response.status);
     }
@@ -1096,7 +1109,7 @@ var Archive = class {
         if (chunk.done) break;
         length += chunk.value.byteLength;
         if (length > this.limits.response) {
-          await reader.cancel().catch(() => {
+          void reader.cancel().catch(() => {
           });
           throw new ReadError("bad_answer");
         }
@@ -1197,7 +1210,7 @@ var Archive = class {
   }
   async search(query, limit = 20, refresh = false, signal) {
     const rd = await this.read(searchPath(query, this.config.media, limit), refresh ? 0 : this.limits.fresh, signal, (raw, at) => parseItems(raw, at));
-    return { ...rd.value, stale: rd.stale };
+    return { ...rd.value, items: rd.value.items.slice(0, limit), stale: rd.stale };
   }
   cacheStats() {
     return { entries: this.cache.size, bytes: this.bytes };

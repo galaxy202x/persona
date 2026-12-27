@@ -202,9 +202,9 @@ func CleanCriterionReports(reports []assistantwire.CriterionReport, doneWhen []s
 	}
 	out := make([]assistantwire.CriterionReport, 0, len(reports))
 	seen := map[int]bool{}
-	for _, r := range reports {
+	for i, r := range reports {
 		if r.Number < 1 || r.Number > len(doneWhen) {
-			return nil, fmt.Errorf(`criteria: number must be between 1 and %d (got %d); expected [{"number":1,"state":"met|not_met|pending","evidence":"..."}]`, len(doneWhen), r.Number)
+			return nil, fmt.Errorf(`criteria: number must be between 1 and %d (got %d at criteria[%d]); expected [{"number":1,"state":"met|not_met|pending","evidence":"..."}]`, len(doneWhen), r.Number, i+1)
 		}
 		if seen[r.Number] {
 			return nil, fmt.Errorf("criteria: number %d appears twice; report each done_when entry at most once", r.Number)

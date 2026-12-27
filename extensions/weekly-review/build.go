@@ -56,10 +56,16 @@ func pagesOf(lang string, loc *time.Location, from, to time.Time, inputs facts) 
 			if in(td.Created) {
 				created = append(created, td)
 			}
-			if td.Closed.IsZero() && td.Created.Before(to) && to.Sub(td.Updated) >= stuckAfter {
-				stuck = append(stuck, td)
+			lastChanged := td.Updated
+			if lastChanged.IsZero() {
+				lastChanged = td.Created
 			}
-			if in(td.Created) || in(td.Closed) || (td.Closed.IsZero() && in(td.Updated)) {
+			if !td.Cancelled && td.Closed.IsZero() && !lastChanged.IsZero() && (td.Created.IsZero() || td.Created.Before(to)) && to.Sub(lastChanged) >= stuckAfter {
+				stalled := td
+				stalled.Updated = lastChanged
+				stuck = append(stuck, stalled)
+			}
+			if in(td.Created) || in(td.Closed) || (!td.Cancelled && td.Closed.IsZero() && in(td.Updated)) {
 				worked = append(worked, td)
 			}
 		}
@@ -180,22 +186,29 @@ func effortPage(translate func(string, ...arguments) string, worked []todo) revi
 
 func rhythmPage(translate func(string, ...arguments) string, loc *time.Location, from, to time.Time, messages []wire.ActivityHour) reviewPage {
 	page := reviewPage{Kind: reviewPageKindRhythm, Title: translate("page_rhythm")}
+	loc = zoneOrUTC(loc)
 	first := from.In(loc)
 	last := to.In(loc).Add(-time.Nanosecond)
 	index := map[string]int{}
-	for day := time.Date(first.Year(), first.Month(), first.Day(), 0, 0, 0, 0, loc); !day.After(last); day = day.AddDate(0, 0, 1) {
+	lastDay := civilDate(last)
+	for day := civilDate(first); !day.After(lastDay); day = day.AddDate(0, 0, 1) {
 		date := day.Format(time.DateOnly)
 		index[date] = len(page.Days)
 		page.Days = append(page.Days, reviewDay{Date: date, Hours: make([]int, 24)})
 	}
 	var byHour [24]int
+	placed := 0
 	for _, message := range messages {
+		if message.Hour < 0 || message.Hour >= 24 || message.Count <= 0 {
+			continue
+		}
 		if position, ok := index[message.Date]; ok {
 			page.Days[position].Hours[message.Hour] += message.Count
 			byHour[message.Hour] += message.Count
+			placed += message.Count
 		}
 	}
-	if messageCount(messages) == 0 {
+	if placed == 0 {
 		page.Lead = translate("lead_rhythm_none")
 		return page
 	}
@@ -210,7 +223,7 @@ func rhythmPage(translate func(string, ...arguments) string, loc *time.Location,
 		}
 	}
 	clock := func(hour int) string { return time.Date(2000, 1, 1, hour%24, 0, 0, 0, time.UTC).Format("15:04") }
-	page.Lead = translate("lead_rhythm", arguments{"count": strconv.Itoa(messageCount(messages)), "from": clock(start), "to": clock(start + rhythmWindow)})
+	page.Lead = translate("lead_rhythm", arguments{"count": strconv.Itoa(placed), "from": clock(start), "to": clock(start + rhythmWindow)})
 	return page
 }
 
@@ -261,6 +274,9 @@ func sourcesOf(translate func(string, ...arguments) string, loc *time.Location, 
 			page.Items[len(page.Items)-1].Detail = usage.Note
 		} else if on && errors.Is(inputs.digestErr, errSummarize) {
 			usage.Note = translate("source_unsummarized")
+			page.Items[len(page.Items)-1].Detail = usage.Note
+		} else if on && inputs.digestErr != nil && len(inputs.digests) > 0 {
+			usage.Note = translate("source_incomplete")
 			page.Items[len(page.Items)-1].Detail = usage.Note
 		}
 		return usage

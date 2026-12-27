@@ -94,6 +94,24 @@ func (q *ExitQuarantine) Fingerprint() string {
 	return q.fp
 }
 
+// Len returns the number of quarantined IDs (0 when nil/empty).
+func (q *ExitQuarantine) Len() int {
+	if q == nil {
+		return 0
+	}
+	return len(q.ids)
+}
+
+// Range calls fn once for each quarantined ID in q.
+func (q *ExitQuarantine) Range(fn func(id string)) {
+	if q == nil || fn == nil {
+		return
+	}
+	for id := range q.ids {
+		fn(id)
+	}
+}
+
 // Has matches exact IDs, stripping only wire prefixes of the same ledger/overview/portrait ID.
 func (q *ExitQuarantine) Has(id string) bool {
 	if q == nil || len(q.ids) == 0 || id == "" {

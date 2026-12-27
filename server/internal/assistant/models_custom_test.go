@@ -192,7 +192,7 @@ func TestPlanEditModelChecked(t *testing.T) {
 	}
 }
 
-// agent_start's confirmation on the phone (a health conversation's hand-off, health.go) names the model the agent
+// agent_start's confirmation on the phone (a health conversation's hand-off, outboundonce.Gate) names the model the agent
 // would run on, so a model the assistant picked is seen before the user says yes.
 func TestAgentStartConfirmationShowsTheModel(t *testing.T) {
 	f := healthHub()

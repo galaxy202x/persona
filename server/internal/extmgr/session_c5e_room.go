@@ -26,13 +26,16 @@ type c5eRoomToolBackend interface {
 }
 
 func (b *sessionBridge) registerC5eRoomRoutes(mux *http.ServeMux) {
-	for path, op := range map[string]string{
-		c5eRoomEarlierPath:   "earlier",
-		c5eRoomArtifactsPath: "artifacts",
-		c5eRoomReadDocPath:   "read_doc",
-	} {
-		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { b.handleC5eRoomTool(w, r, op) })
-	}
+	mux.HandleFunc(c5eRoomEarlierPath, serveRoom(b, validRoomTool, c5eRoomToolBackend.EarlierRoomTool))
+	mux.HandleFunc(c5eRoomArtifactsPath, serveRoom(b, validRoomTool, c5eRoomToolBackend.ArtifactsRoomTool))
+	mux.HandleFunc(c5eRoomReadDocPath, serveRoom(b, validRoomTool, c5eRoomToolBackend.ReadDocRoomTool))
+	mux.HandleFunc(roomEnsurePath, serveRoom(b, meetingbook.DomainRef.Valid, roomBackend.EnsureRoom))
+	mux.HandleFunc(roomStatusPath, serveRoom(b, meetingbook.RoomRequest.Valid, roomBackend.RoomStatus))
+	mux.HandleFunc(roomCompactPath, serveRoom(b, meetingbook.RoomRequest.Valid, roomBackend.CompactRoom))
+}
+
+func validRoomTool(req meetingbook.RoomToolDataRequest) bool {
+	return meetingbook.DomainRef{RecordingID: req.RecordingID}.Valid() && len(req.Args) <= c5eRoomArgsMost
 }
 
 func (b *sessionBridge) grantRunGeneration(g *bridgeGrant) uint64 {
@@ -62,44 +65,46 @@ func (b *sessionBridge) authorizeC5eRoom(w http.ResponseWriter, r *http.Request)
 	return g, true
 }
 
-func (b *sessionBridge) handleC5eRoomTool(w http.ResponseWriter, r *http.Request, op string) {
-	if !requireMethod(w, r, http.MethodPost) {
-		return
+// The meeting's room: made once, asked how it is, compacted (docs/assistant/meeting-minutes.md "The room conversation").
+const (
+	roomEnsurePath  = "/session/room/ensure"
+	roomStatusPath  = "/session/room/status"
+	roomCompactPath = "/session/room/compact"
+)
+
+type roomBackend interface {
+	EnsureRoom(context.Context, meetingbook.DomainRef) (meetingbook.EnsureRoomResult, error)
+	RoomStatus(context.Context, meetingbook.RoomRequest) (meetingbook.RoomStatusResult, error)
+	CompactRoom(context.Context, meetingbook.RoomRequest) (meetingbook.CompactRoomResult, error)
+}
+
+// serveRoom answers a room request of the current recording run with op.
+func serveRoom[Backend, In, Out any](b *sessionBridge, valid func(In) bool, op func(Backend, context.Context, In) (Out, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !requireMethod(w, r, http.MethodPost) {
+			return
+		}
+		if _, ok := b.authorizeC5eRoom(w, r); !ok {
+			return
+		}
+		var req In
+		if !decodeC5c2Request(w, r, &req) {
+			return
+		}
+		if !valid(req) {
+			writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "the recording (and the room) are required and bounded; args are too large")
+			return
+		}
+		backend, ok := b.c5c2Backend().(Backend)
+		if !ok {
+			c5c2Unsupported(w)
+			return
+		}
+		out, err := op(backend, r.Context(), req)
+		if err != nil {
+			writeC5c2BackendError(w, err)
+			return
+		}
+		writeSessionResult(w, http.StatusOK, out)
 	}
-	if _, ok := b.authorizeC5eRoom(w, r); !ok {
-		return
-	}
-	var req meetingbook.RoomToolDataRequest
-	if !decodeC5c2Request(w, r, &req) {
-		return
-	}
-	if !validC5c2Domain(meetingbook.DomainRef{RecordingID: req.RecordingID}) || len(req.Args) > c5eRoomArgsMost {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "recording_id is required and bounded; args are too large")
-		return
-	}
-	backend, ok := b.c5c2Backend().(c5eRoomToolBackend)
-	if !ok || backend == nil {
-		c5c2Unsupported(w)
-		return
-	}
-	var (
-		out meetingbook.RoomToolDataResult
-		err error
-	)
-	switch op {
-	case "earlier":
-		out, err = backend.EarlierRoomTool(r.Context(), req)
-	case "artifacts":
-		out, err = backend.ArtifactsRoomTool(r.Context(), req)
-	case "read_doc":
-		out, err = backend.ReadDocRoomTool(r.Context(), req)
-	default:
-		writeDomainBridgeError(w, http.StatusNotFound, "unknown_method", "unknown room read")
-		return
-	}
-	if err != nil {
-		writeC5c2BackendError(w, err)
-		return
-	}
-	writeSessionResult(w, http.StatusOK, out)
 }

@@ -83,6 +83,10 @@ func (c *VersionCache) get(ctx context.Context, read func(context.Context) strin
 		return version
 	}
 	if c.reading == nil {
+		if read == nil {
+			c.mu.Unlock()
+			return version
+		}
 		c.reading = &versionRead{done: make(chan struct{})}
 		go c.run(context.WithoutCancel(ctx), read, c.reading)
 	}
@@ -100,12 +104,26 @@ func (c *VersionCache) get(ctx context.Context, read func(context.Context) strin
 }
 
 func (c *VersionCache) run(ctx context.Context, read func(context.Context) string, r *versionRead) {
+	completed := false
+	defer func() {
+		if completed {
+			return
+		}
+		c.mu.Lock()
+		if c.reading == r {
+			c.reading = nil
+			c.keepLocked("")
+		}
+		c.mu.Unlock()
+		close(r.done)
+	}()
 	r.version = read(ctx)
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.reading == r {
 		c.reading = nil
 		c.keepLocked(r.version)
 	}
+	c.mu.Unlock()
 	close(r.done)
+	completed = true
 }

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 1,
+  "id": "lark",
+  "name": "Lark",
+  "description": "Candidate to take over from the built-in Lark module. It is not enabled: it connects to nothing and changes nothing.",
+  "version": "0.1.0",
+  "engines": {"extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/lark-linux-amd64",
+      "linux-arm64": "bin/lark-linux-arm64",
+      "darwin-amd64": "bin/lark-darwin-amd64",
+      "darwin-arm64": "bin/lark-darwin-arm64"
+    },
+    "rpc": "stdio"
+  },
+  "contributes": {
+    "ui": [{"id": "status", "title": "Lark", "placement": "extension_page"}]
+  }
+}

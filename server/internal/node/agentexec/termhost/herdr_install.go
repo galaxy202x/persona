@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // HerdrTarget is herdr's name for this machine in its release assets.
@@ -70,6 +72,9 @@ func InstallHerdr(ctx context.Context, version string, sha256ByTarget map[string
 	}
 	if err := tmp.Close(); err != nil {
 		return "", fmt.Errorf("没装上 herdr：%w", err)
+	}
+	if err := osproc.SignHarmonyBinary(ctx, tmp.Name()); err != nil {
+		return "", err
 	}
 	path := filepath.Join(dir, "herdr")
 	if err := os.Rename(tmp.Name(), path); err != nil {

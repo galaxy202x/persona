@@ -241,11 +241,34 @@ func QueryFrom(q url.Values) Query {
 	}
 }
 
+// ApplyItemsRPCParams copies the incremental cursor and boolean presentation flags from an HTTP session.items query
+// into the node RPC params map. When both after_seq and fold_work=1 are requested, it also sets fold_after: true so
+// a newer node knows this hub excludes folded after_seq pages from sessioncache (an older or rolled-back hub omits
+// fold_after and receives unfolded raw rows).
+func ApplyItemsRPCParams(params map[string]any, q url.Values) {
+	if params == nil {
+		return
+	}
+	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
+		params["after_seq"] = atoi(q.Get("after_seq"))
+	}
+	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background", "timeline_meta"} {
+		if q.Get(key) == "1" {
+			params[key] = true
+		}
+	}
+	if q.Has("after_seq") && q.Get("fold_work") == "1" {
+		params["fold_after"] = true
+	}
+}
+
 // cacheable reports whether the query may be answered from or stored in the hot tail cache. A background fold is a
 // turns-only, latest-page projection with its own compressed shape, so it is cached under its own foldBackground
-// identity but never mixed with raw or fold_work entries.
+// identity but never mixed with raw or fold_work entries. A folded page after a seq is neither: chats continue from
+// raw after_seq rows, which its folds must not replace and cannot be answered from.
 func (q Query) cacheable() bool {
-	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange && !q.timelineMeta && q.foldClasses == ""
+	return !q.strict && !q.userInputs && !q.includeBeforeClear && !q.foldRange && !q.timelineMeta && q.foldClasses == "" &&
+		!(q.after && q.foldWork)
 }
 
 // Kind names which read q is, the way telemetry sends it as persona.items.read (navigation reads, which never reach the
@@ -284,7 +307,7 @@ var (
 	AnswerImages       = Answer{"images"}        // cached without its images, and this read wants them
 	AnswerRange        = Answer{"range"}         // the cached span does not cover what this read asks
 	AnswerAssistant    = Answer{"assistant"}     // an assistant conversation, which the cache never holds
-	AnswerNotCacheable = Answer{"not_cacheable"} // a strict, user-input, before-clear or fold-range read
+	AnswerNotCacheable = Answer{"not_cacheable"} // a strict, user-input, before-clear, fold-range or folded after_seq read
 )
 
 // String is the answer's name.
@@ -726,7 +749,7 @@ func mergeItems(existing, incoming []proto.Item, replaceThrough int) []proto.Ite
 	}
 	for _, it := range incoming {
 		if i, ok := index[it.ID]; ok && it.ID != "" {
-			if it.Seq > replaceThrough && out[i].Seq <= replaceThrough {
+			if out[i].Seq > replaceThrough && it.Seq < out[i].Seq {
 				// An item beyond the replaced range is kept when the incoming copy is older.
 				continue
 			}
@@ -999,15 +1022,18 @@ func (c *Cache) storeLatestLocked(key Key, session Session, q Query, p Page, ite
 				return
 			}
 			// A push advanced the cache while this read was in flight: keep the newer tail and refresh
-			// the items this page covers.
-			if p.hasMore && next.coveredFrom > e.coveredTo {
+			// the items this page covers, without splicing a disjoint older window across a gap.
+			if next.coveredTo < e.coveredFrom {
 				return
 			}
 			e.items = mergeItems(e.items, items, next.coveredTo)
-			if p.hasMore && next.coveredFrom < e.coveredFrom {
+			switch {
+			case next.coveredFrom < e.coveredFrom:
 				e.coveredFrom = next.coveredFrom
+				e.older = next.older
+			case next.coveredFrom == e.coveredFrom:
+				e.older = e.older && next.older
 			}
-			e.older = e.older || older
 			sortItems(e.items)
 			c.insertLocked(e)
 			return
@@ -1191,7 +1217,7 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if reread {
 				e.items = dropProjectedTail(e.items, floor, to)
 			}
-			e.items = mergeItems(e.items, itemsAfter(items, e.coveredFrom), intOf(p.span.toSeq))
+			e.items = mergeItems(e.items, itemsAfter(items, e.coveredFrom), to)
 			if to >= e.coveredTo {
 				e.coveredTo = to
 				e.atEnd = atEnd
@@ -1247,9 +1273,9 @@ func (c *Cache) storeAfterLocked(key Key, session Session, q Query, p Page, item
 			if reread {
 				e.items = dropProjectedTail(e.items, floor, to)
 			}
-			e.items = mergeItems(e.items, itemsAfter(items, from), e.coveredTo)
+			e.items = mergeItems(e.items, itemsAfter(items, from), to)
 			e.coveredFrom = from
-			e.older = e.older || older
+			e.older = e.coveredFrom > 0 && (e.older || older)
 			if to >= e.coveredTo {
 				e.coveredTo = to
 				e.atEnd = atEnd
@@ -1356,7 +1382,7 @@ func (c *Cache) ApplyPushFrame(key Key, session Session, span Span, moreAfter, b
 		newer = to
 	}
 	oldCoveredTo := e.coveredTo
-	e.items = mergeItems(e.items, itemsAfter(raw, min(from, e.coveredFrom)), e.coveredTo)
+	e.items = mergeItems(e.items, itemsAfter(raw, min(from, e.coveredFrom)), newer)
 	if newer > e.coveredTo {
 		e.coveredTo = newer
 	}

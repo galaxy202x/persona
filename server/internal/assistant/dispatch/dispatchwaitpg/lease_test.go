@@ -212,7 +212,7 @@ func TestStopNewRegistrationsStillProcessesExisting(t *testing.T) {
 	// Simulate the switch being turned off: the hub simply never calls Register again. The
 	// callback/relay path remains fully functional.
 	res, err := HandleBackgroundCompletion(ctx, svc, e.store, dispatchwait.BackgroundCompletion{
-		TaskID: dispatchwait.TaskID(taskID), TodoID: req.TodoID, Generation: 1,
+		TaskID: dispatchwaitwire.BackgroundTaskID(taskID), TodoID: req.TodoID, Generation: 1,
 		SourceEventID: dispatchwait.EventID("stopreg-1"), State: "completed",
 	})
 	if err != nil || !res.Woke {

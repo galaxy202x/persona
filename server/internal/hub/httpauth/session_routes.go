@@ -155,6 +155,7 @@ func RegisterSessionRoutes(api *http.ServeMux, d SessionRoutesDeps) {
 		sessionClear(w, r, m, d)
 	})))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/queue", d.ExtensionControllable(d.WithoutTerminalControls(d.ProxyBody("session.queue.edit"))))
+	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/queue/withdraw", d.ProxyBody(proto.MethodSessionQueueWithdraw))
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/queue/send-now", d.ExtensionControllable(d.WithoutTerminalControls(d.WithClientOp("send_now", d.ProxyBody("session.queue.send_now"))))) // #6088, #12532
 	api.HandleFunc("POST /api/v1/sessions/{mid}/{sid}/rename", d.ExtensionControllable(d.WithoutTerminalControls(d.WithClientOp("rename", d.RenameSession))))
 	api.HandleFunc("DELETE /api/v1/sessions/{mid}/{sid}", d.DeleteSession)

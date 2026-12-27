@@ -477,4 +477,23 @@ describe("ChatSearch default compatibility", () => {
     await act(async () => buttonByText(t("chat-chatsearch.load_earlier"))!.click());
     expect(document.body.textContent).toContain(t("chat-chatview.search_load_failed"));
   });
+
+  it("ignores Enter during active IME composition and Safari/WKWebView post-compositionend tail", () => {
+    const onPick = vi.fn();
+    const controlledResults: ChatSearchResults = { hits: [controlledHit], truncated: false };
+    mount({ query: "parser", results: controlledResults, onPick });
+
+    const input = searchInput();
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onPick).not.toHaveBeenCalled();
+
+    act(() => {
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "解析" }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(onPick).not.toHaveBeenCalled();
+  });
 });

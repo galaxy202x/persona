@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_groups_manage">Manage project groups</string>
+    <string name="agents_groups_move">Move</string>
+    <string name="agents_groups_create">New</string>
+    <string name="agents_groups_rename">Rename</string>
+    <string name="agents_groups_project">Project</string>
+    <string name="agents_groups_choose_project">Choose a project</string>
+    <string name="agents_groups_destination">Move to</string>
+    <string name="agents_groups_parent">Parent group</string>
+    <string name="agents_groups_top_level">Top level</string>
+    <string name="agents_groups_group">Group</string>
+    <string name="agents_groups_choose">Choose a group</string>
+    <string name="agents_groups_current">Current group · %1$s</string>
+    <string name="agents_groups_ungrouped">No group</string>
+    <string name="agents_groups_name">Group name</string>
+    <string name="agents_groups_protected">A group with hooks, subgroups, folders or hidden projects cannot be deleted.</string>
+    <string name="agents_groups_empty">No groups yet. Select New to create one.</string>
+    <string name="agents_groups_move_project">Move project</string>
+    <string name="agents_groups_ungroup">Remove from group</string>
+    <string name="agents_groups_create_group">Create group</string>
+    <string name="agents_groups_delete_group">Delete group…</string>
+    <string name="agents_groups_delete_title">Delete “%1$s”?</string>
+    <string name="agents_groups_reading">Loading project groups…</string>
+    <string name="agents_groups_updating">Updating project groups…</string>
+    <string name="agents_groups_reload">Changes are unconfirmed. Refresh and check the current groups before editing again.</string>
+    <string name="agents_groups_refresh">Refresh groups</string>
+    <string name="agents_groups_saved">Project groups updated</string>
+    <string name="agents_groups_search">Search by name or path</string>
+    <string name="agents_groups_no_match">No matches</string>
+    <plurals name="agents_groups_delete_explanation">
+        <item quantity="one">This deletes the group and its preferences. %1$d project will become ungrouped. The project and its files will be kept.</item>
+        <item quantity="other">This deletes the group and its preferences. %1$d projects will become ungrouped. All projects and files will be kept.</item>
+    </plurals>
+</resources>

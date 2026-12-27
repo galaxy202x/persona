@@ -237,7 +237,149 @@ func looksLikePipelineCode(q string) bool {
 }
 
 var callStepRe = regexp.MustCompile(`^([a-z_]+)\s*\((.*)\)$`)
-var argPairRe = regexp.MustCompile(`([a-z_]+)\s*=\s*("[^"]*"|'[^']*'|[^\s,]+)`)
+
+// splitPipelineSteps splits one pipeline line on |> outside single- and double-quoted strings.
+func splitPipelineSteps(line string) []string {
+	var parts []string
+	start := 0
+	var quote byte
+	escaped := false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+				continue
+			}
+			if c == '\\' {
+				escaped = true
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+			continue
+		}
+		if c == '"' || c == '\'' {
+			quote = c
+			continue
+		}
+		if c == '|' && i+1 < len(line) && line[i+1] == '>' {
+			parts = append(parts, line[start:i])
+			i++
+			start = i + 1
+		}
+	}
+	parts = append(parts, line[start:])
+	return parts
+}
+
+func unquoteStepString(raw string) string {
+	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+		if u, err := strconv.Unquote(raw); err == nil {
+			return u
+		}
+		inner := raw[1 : len(raw)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '"' || inner[i+1] == '\\') {
+				b.WriteByte(inner[i+1])
+				i++
+				continue
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
+	}
+	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
+		inner := raw[1 : len(raw)-1]
+		var b strings.Builder
+		b.Grow(len(inner))
+		for i := 0; i < len(inner); i++ {
+			if inner[i] == '\\' && i+1 < len(inner) && (inner[i+1] == '\'' || inner[i+1] == '\\') {
+				b.WriteByte(inner[i+1])
+				i++
+				continue
+			}
+			b.WriteByte(inner[i])
+		}
+		return b.String()
+	}
+	return strings.Trim(raw, `"' `)
+}
+
+// parseStepArgs parses comma- or space-separated key=value pairs while honoring quoted strings and backslash
+// escapes (as emitted by formatStepCall's %q). It returns named=false when argsBody has no key=value pairs so the
+// caller can treat it as a single positional argument.
+func parseStepArgs(s string) (args map[string]string, named bool, err error) {
+	args = map[string]string{}
+	i := 0
+	skipSep := func() {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n' || s[i] == ',') {
+			i++
+		}
+	}
+	for {
+		skipSep()
+		if i >= len(s) {
+			return args, named, nil
+		}
+		kStart := i
+		for i < len(s) && ((s[i] >= 'a' && s[i] <= 'z') || s[i] == '_') {
+			i++
+		}
+		kEnd := i
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if kEnd == kStart || i >= len(s) || s[i] != '=' {
+			if !named {
+				return nil, false, nil
+			}
+			return nil, true, fmt.Errorf("unexpected argument syntax")
+		}
+		key := s[kStart:kEnd]
+		i++ // consume '='
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			return nil, true, fmt.Errorf("missing value for %s", key)
+		}
+		vStart := i
+		if s[i] == '"' || s[i] == '\'' {
+			q := s[i]
+			i++
+			closed := false
+			for i < len(s) {
+				if s[i] == '\\' && i+1 < len(s) {
+					i += 2
+					continue
+				}
+				if s[i] == q {
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return nil, true, fmt.Errorf("unterminated string for %s", key)
+			}
+			if i < len(s) && s[i] != ',' && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+				return nil, true, fmt.Errorf("unexpected token after %s", key)
+			}
+			args[key] = unquoteStepString(s[vStart:i])
+		} else {
+			for i < len(s) && s[i] != ',' && s[i] != ' ' && s[i] != '\t' && s[i] != '\r' && s[i] != '\n' {
+				i++
+			}
+			args[key] = strings.Trim(s[vStart:i], `"'`)
+		}
+		named = true
+	}
+}
 
 func parsePipelineCode(code string) ([]StepSpec, error) {
 	var rawSteps []string
@@ -246,7 +388,7 @@ func parsePipelineCode(code string) ([]StepSpec, error) {
 		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "//") {
 			continue
 		}
-		parts := strings.Split(line, "|>")
+		parts := splitPipelineSteps(line)
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
 			if p != "" {
@@ -274,10 +416,13 @@ func parsePipelineCode(code string) ([]StepSpec, error) {
 		argsBody := strings.TrimSpace(m[2])
 		args := map[string]string{}
 		if argsBody != "" {
-			matches := argPairRe.FindAllStringSubmatch(argsBody, -1)
-			if len(matches) == 0 {
+			parsed, named, perr := parseStepArgs(argsBody)
+			if perr != nil {
+				return nil, fmt.Errorf("第 %d 步 %q 括号里的写法不对，应该像 n=\"20\" 这样", i+1, raw)
+			}
+			if !named {
 				// Allow single positional argument for convenience, e.g. limit(10) or match_regex("foo")
-				val := strings.Trim(argsBody, `"' `)
+				val := unquoteStepString(argsBody)
 				switch op {
 				case "limit":
 					args["n"] = val
@@ -293,12 +438,7 @@ func parsePipelineCode(code string) ([]StepSpec, error) {
 					return nil, fmt.Errorf("第 %d 步 %q 括号里的写法不对，应该像 n=\"20\" 这样", i+1, raw)
 				}
 			} else {
-				for _, am := range matches {
-					k := am[1]
-					v := strings.TrimSpace(am[2])
-					v = strings.Trim(v, `"'`)
-					args[k] = v
-				}
+				args = parsed
 			}
 		}
 		steps = append(steps, StepSpec{Op: op, Args: args})

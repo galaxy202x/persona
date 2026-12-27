@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -91,5 +92,39 @@ func TestStopLossNotAssertedImplicitlyFromHost(t *testing.T) {
 	}
 	if h.calls.Load() != 0 {
 		t.Fatalf("CheckStopLossStart called %d times without WithStopLoss", h.calls.Load())
+	}
+}
+
+func TestStopLossChecksInheritedTodoWhenParentTodoOmitted(t *testing.T) {
+	h, n := fixture(t, 1)
+	h.convSources = map[string]modelhttp.Source{
+		"mac/s1": {Role: "task_agent", Todo: "todo_inherited_stop"},
+	}
+	var gotTodo string
+	checker := funcStopLoss(func(_ context.Context, todoID, machine, launcher, model string) error {
+		gotTodo = todoID
+		if todoID == "todo_inherited_stop" {
+			return errors.New("inherited todo stop-loss exceeded")
+		}
+		return nil
+	})
+	comp := New(h, WithStopLoss(checker))
+
+	_, err := comp.Fork(t.Context(), "mac", "s1", assistantwire.CheckpointForkRequest{Turn: 1})
+	if err == nil {
+		t.Fatalf("expected fork to be blocked by inherited todo stop-loss (gotTodo=%q)", gotTodo)
+	}
+	var ae *apiError
+	if !errors.As(err, &ae) || ae.code != proto.CodeStopLossBlocked {
+		t.Fatalf("fork err = %v, want %s", err, proto.CodeStopLossBlocked)
+	}
+	if gotTodo != "todo_inherited_stop" {
+		t.Fatalf("CheckStopLossStart todoID = %q, want %q", gotTodo, "todo_inherited_stop")
+	}
+	if starts := n.callsOf(assistantwire.DeviceSessionStart); len(starts) != 0 {
+		t.Fatalf("blocked fork started %d sessions", len(starts))
+	}
+	if discards := n.callsOf(assistantwire.DeviceCheckpointDiscard); len(discards) != 1 {
+		t.Fatalf("blocked fork discards = %d, want 1", len(discards))
 	}
 }

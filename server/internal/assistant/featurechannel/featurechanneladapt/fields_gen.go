@@ -51,8 +51,6 @@ func deviceFeatures() []featurechannel.Feature {
 	return []featurechannel.Feature{
 		featurechannel.FeatureTerminalLocalOutput(),
 		featurechannel.FeatureGraphNarrow(),
-		featurechannel.FeatureHealthWorkspace(),
-		featurechannel.FeatureHealthDashboard(),
 		featurechannel.FeatureTerminalNativeVT(),
 		featurechannel.FeatureMeetingEchoWithSpeaker(),
 	}
@@ -64,7 +62,6 @@ func moduleNeeds() []moduleNeed {
 	return []moduleNeed{
 		{feature: featurechannel.FeatureHealthMainChat(), module: featurechannel.ModuleHealth()},
 		{feature: featurechannel.FeatureHealthStrengthAtlas(), module: featurechannel.ModuleHealth()},
-		{feature: featurechannel.FeatureHealthDashboard(), module: featurechannel.ModuleHealth()},
 	}
 }
 

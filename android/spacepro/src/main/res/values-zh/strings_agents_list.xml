@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_untitled_chat">未命名对话</string>
+    <string name="spacepro_untitled_session">未命名会话</string>
+    <string name="spacepro_agents_this_computer">这台电脑</string>
+    <string name="spacepro_agents_waiting_visible">仅显示需要你处理的会话</string>
+    <string name="spacepro_agents_pop_out">在独立窗口中打开“%1$s”</string>
+    <string name="spacepro_agents_remote_screen">查看“%1$s”的屏幕</string>
+    <string name="spacepro_agents_start_with">使用 %1$s 开始会话</string>
+    <plurals name="spacepro_agents_sessions">
+        <item quantity="other">%1$d 个会话</item>
+    </plurals>
+    <plurals name="spacepro_agents_waiting_sessions">
+        <item quantity="other">%1$d 个会话需要你处理</item>
+    </plurals>
+    <plurals name="spacepro_agents_pending_requests">
+        <item quantity="other">%1$d 个待处理请求</item>
+    </plurals>
+</resources>

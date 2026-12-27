@@ -180,8 +180,16 @@ type Worktree struct {
 	ChildWorktreeIDs []string `json:"childWorktreeIds"`
 	WorkspaceLineage *struct {
 		ParentWorkspaceKey string `json:"parentWorkspaceKey"`
+		ParentInstanceID   string `json:"parentInstanceId"`
+		ChildInstanceID    string `json:"childInstanceId"`
 	} `json:"workspaceLineage"`
-	InstanceID    string `json:"worktreeInstanceId"`
+	InstanceID string `json:"worktreeInstanceId"`
+	// A current runtime supplies an instance selector in addition to the reusable repository/path id.
+	Identity struct {
+		Key             string `json:"key"`
+		ExecutionHostID string `json:"executionHostId"`
+		InstanceID      string `json:"instanceId"`
+	} `json:"identity"`
 	Removing      bool   `json:"removing"`
 	WorktreeID    string `json:"worktreeId"`
 	HostID        string `json:"hostId"`
@@ -276,19 +284,44 @@ func (a AgentRow) PaneState() string {
 
 // Worktrees is worktree.ps. after is the snapshot id of the last answer ("" for none): when nothing changed since,
 // Orca says so (unchanged true, no worktrees) instead of sending them all again. snapshot is the id to pass next time
-// ("" from hosts without snapshots).
+// ("" from hosts without snapshots). Orca can clip the first answer at 200 rows. Never treat a missing row in a
+// clipped list as a missing workspace, or cache that list as the next snapshot.
 func (c *Client) Worktrees(ctx context.Context, after string) (trees []Worktree, snapshot string, unchanged bool, err error) {
-	var res struct {
-		Worktrees  []Worktree `json:"worktrees"`
-		SnapshotID string     `json:"snapshotId"`
-		Unchanged  bool       `json:"unchanged"`
+	var params struct {
+		After *string `json:"afterSnapshotId"` // null on the first poll
+		Limit int     `json:"limit,omitempty"`
 	}
-	var a any // null: the first poll of a snapshot series
 	if after != "" {
-		a = after
+		params.After = &after
 	}
-	err = c.Call(ctx, ListTimeout, "worktree.ps", map[string]any{"afterSnapshotId": a}, &res)
-	return res.Worktrees, res.SnapshotID, res.Unchanged && after != "", err
+	ctx, cancel := context.WithTimeout(ctx, ListTimeout)
+	defer cancel()
+	for {
+		var res struct {
+			Worktrees  []Worktree `json:"worktrees"`
+			SnapshotID string     `json:"snapshotId"`
+			Unchanged  bool       `json:"unchanged"`
+			Total      int        `json:"totalCount"`
+			Truncated  bool       `json:"truncated"`
+		}
+		if err := c.Call(ctx, ListTimeout, "worktree.ps", params, &res); err != nil {
+			return nil, "", false, err
+		}
+		if res.Unchanged {
+			if params.After == nil || res.Truncated {
+				return nil, "", false, ErrPartial
+			}
+			return nil, res.SnapshotID, true, nil
+		}
+		if !res.Truncated && res.Total <= len(res.Worktrees) {
+			return res.Worktrees, res.SnapshotID, false, nil
+		}
+		// Retry once, within the same deadline and the composer's full catalog limit.
+		if params.Limit != 0 || res.Total <= len(res.Worktrees) || res.Total > 100000 {
+			return nil, "", false, ErrPartial
+		}
+		params.After, params.Limit = nil, res.Total
+	}
 }
 
 // ErrPartial: Orca answered a list with only part of it (more than its limit).
@@ -809,8 +842,8 @@ func (c *Client) SetPaneTitle(ctx context.Context, t Target, title string) error
 }
 
 // RenameWorktree changes only the sidebar display name, leaving its branch, path and parent alone.
-func (c *Client) RenameWorktree(ctx context.Context, id, name string) error {
-	return c.Call(ctx, CallTimeout, "worktree.set", map[string]any{"worktree": "id:" + id, "displayName": name}, nil)
+func (c *Client) RenameWorktree(ctx context.Context, selector, name string) error {
+	return c.Call(ctx, CallTimeout, "worktree.set", map[string]any{"worktree": selector, "displayName": name}, nil)
 }
 
 // RepoAdd registers a new git repository or folder workspace with Orca.
@@ -841,12 +874,11 @@ func (c *Client) RepoRemove(ctx context.Context, id string) error {
 	return c.Call(ctx, CallTimeout, "repo.rm", map[string]any{"repo": "id:" + id}, nil)
 }
 
-// NestWorktree is worktree.set of worktree id's sidebar parent (parentWorktree, another project's worktree allowed)
-// and its comment, the note Orca shows with it; "" leaves either as it is.
-func (c *Client) NestWorktree(ctx context.Context, id, parent, comment string) error {
-	p := map[string]any{"worktree": "id:" + id}
-	if parent != "" {
-		p["parentWorktree"] = "id:" + parent
+// NestWorktree sets a sidebar parent and a comment using the exact selectors chosen before dispatch.
+func (c *Client) NestWorktree(ctx context.Context, selector, parentSelector, comment string) error {
+	p := map[string]any{"worktree": selector}
+	if parentSelector != "" {
+		p["parentWorktree"] = parentSelector
 	}
 	if comment != "" {
 		p["comment"] = comment

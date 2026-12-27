@@ -23,11 +23,11 @@ const (
 	TaskListFilterClosed   TaskListFilter = "closed"
 )
 
-// TaskSummary is one flat Core Task row as GET /api/v1/tasks returns it. Core
+// TaskListRow is one flat Core Task row as GET /api/v1/tasks returns it. Core
 // Tasks are the curated AI-execution and supervision projection; standalone
 // personal checklist items live in PersonalTodo instead. IDs are plain strings
 // on the external SDK contract; the hub types them internally.
-type TaskSummary struct {
+type TaskListRow struct {
 	ID      string `json:"id"`
 	Manager string `json:"manager"`
 	Title   string `json:"title"`
@@ -59,13 +59,19 @@ type TaskSummary struct {
 	AskPending bool `json:"ask_pending,omitempty"`
 }
 
-// TaskListCounts are server-computed counts over the visible tasks before
+// TaskSummary preserves the published SDK name for a task list row.
+type TaskSummary = TaskListRow
+
+// TaskListPageCounts are server-computed counts over the visible tasks before
 // pagination. NeedsYou is part of open.
-type TaskListCounts struct {
+type TaskListPageCounts struct {
 	Open     int `json:"open"`
 	Closed   int `json:"closed"`
 	NeedsYou int `json:"needs_you"`
 }
+
+// TaskListCounts preserves the published SDK name for task page counts.
+type TaskListCounts = TaskListPageCounts
 
 // TaskOwnerRowsHeader marks a /api/v1/tasks answer that honored
 // include=owner_rows. Older peers ignore the unknown parameter and answer the

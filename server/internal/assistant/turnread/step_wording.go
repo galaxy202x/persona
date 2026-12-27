@@ -178,6 +178,7 @@ var stepMCP = map[string]string{
 	"phone_media_play":            "step_media_play",
 	"phone_home_control":          "step_home_control",
 	"phone_home_run_scene":        "step_home_scene",
+	"mail_mailboxes":              "step_mail_mailboxes",
 	"mail_search":                 "step_mail_search",
 	"mail_read":                   "step_mail_read",
 	"mail_send":                   "step_mail_send",

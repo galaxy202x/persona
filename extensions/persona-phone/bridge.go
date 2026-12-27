@@ -32,6 +32,9 @@ const (
 
 	bridgeActionTimeoutMs  = 20000
 	bridgeActionRPCTimeout = 23 * time.Second
+
+	// Bounded relay response cap (covers max 2 MiB base64 screenshot plus tree JSON).
+	maxRelayResultBytes = 8 << 20
 )
 
 var (
@@ -71,6 +74,7 @@ type bridgeError struct {
 	Message    string
 	RetryAfter int
 	Err        error
+	Cause      error
 }
 
 func (e *bridgeError) Error() string {
@@ -105,7 +109,21 @@ func (e *bridgeError) Error() string {
 	return base
 }
 
-func (e *bridgeError) Unwrap() error { return e.Err }
+func (e *bridgeError) Unwrap() []error {
+	if e == nil {
+		return nil
+	}
+	if e.Err != nil && e.Cause != nil {
+		return []error{e.Err, e.Cause}
+	}
+	if e.Err != nil {
+		return []error{e.Err}
+	}
+	if e.Cause != nil {
+		return []error{e.Cause}
+	}
+	return nil
+}
 
 func mapBridgeCode(code, message string) error {
 	c := strings.TrimSpace(code)
@@ -154,13 +172,13 @@ func mapRPCError(err error) error {
 		return &bridgeError{Status: 503, Message: clipText(extErr.Message, 300), Err: errUnavailable}
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return &bridgeError{Status: 504, Code: relayErrorTimeout, Message: "RPC deadline exceeded", Err: errTimeout}
+		return &bridgeError{Status: 504, Code: relayErrorTimeout, Message: "RPC deadline exceeded", Err: errTimeout, Cause: err}
 	}
 	if errors.Is(err, context.Canceled) {
-		return &bridgeError{Status: 499, Code: relayErrorCancelled, Message: "RPC cancelled", Err: errCancelled}
+		return &bridgeError{Status: 499, Code: relayErrorCancelled, Message: "RPC cancelled", Err: errCancelled, Cause: err}
 	}
 	if errors.Is(err, ext.ErrClosed) {
-		return &bridgeError{Status: 503, Code: "closed", Message: "Hub RPC connection closed", Err: errUnavailable}
+		return &bridgeError{Status: 503, Code: "closed", Message: "Hub RPC connection closed", Err: errUnavailable, Cause: err}
 	}
 	return &bridgeError{Status: 503, Message: clipText(err.Error(), 300), Err: errUnavailable}
 }
@@ -185,6 +203,12 @@ func newCallID() string {
 func (b *phoneControlBridge) ListDevices(ctx context.Context) ([]wire.DeviceRelayDevice, error) {
 	if b == nil || b.hub == nil {
 		return nil, errUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, mapRPCError(err)
 	}
 	callCtx, cancel := context.WithTimeout(ctx, bridgeDevicesRPCTimeout)
 	defer cancel()
@@ -238,6 +262,12 @@ func (b *phoneControlBridge) callOp(
 	if b == nil || b.hub == nil {
 		return errUnavailable
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return mapRPCError(err)
+	}
 	deviceID = strings.TrimSpace(deviceID)
 	if deviceID == "" {
 		return fmt.Errorf("%w: device_id is required", errInvalidArgument)
@@ -261,16 +291,26 @@ func (b *phoneControlBridge) callOp(
 		Payload:   wire.DeviceRelayPayload(rawPayload),
 	})
 	if err != nil {
-		if ctx.Err() != nil {
-			reason := "caller_cancelled"
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				reason = "timeout"
+		if !errors.Is(err, ext.ErrClosed) {
+			if ctx.Err() != nil {
+				reason := "caller_cancelled"
+				if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+					reason = "timeout"
+				}
+				b.cancelBestEffort(deviceID, callID, reason)
+			} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
+				b.cancelBestEffort(deviceID, callID, "timeout")
 			}
-			b.cancelBestEffort(deviceID, callID, reason)
-		} else if errors.Is(err, context.DeadlineExceeded) || errors.Is(callCtx.Err(), context.DeadlineExceeded) {
-			b.cancelBestEffort(deviceID, callID, "timeout")
 		}
 		return mapRPCError(err)
+	}
+	if res.CallID != "" && string(res.CallID) != callID {
+		return &bridgeError{
+			Status:  503,
+			Code:    "call_id_mismatch",
+			Message: fmt.Sprintf("unexpected relay call_id %q for %s", res.CallID, op),
+			Err:     errUnavailable,
+		}
 	}
 	if res.Channel != "" && res.Channel != phoneControlChannel {
 		return &bridgeError{
@@ -295,6 +335,14 @@ func (b *phoneControlBridge) callOp(
 		return &bridgeError{Status: 503, Message: fmt.Sprintf("phone control %s failed without error details", op), Err: errUnavailable}
 	}
 	trimmedResult := bytes.TrimSpace([]byte(res.Result))
+	if len(trimmedResult) > maxRelayResultBytes {
+		return &bridgeError{
+			Status:  503,
+			Code:    relayErrorResponseTooLarge,
+			Message: fmt.Sprintf("phone control %s result exceeds %d byte limit", op, maxRelayResultBytes),
+			Err:     errUnavailable,
+		}
+	}
 	if out != nil && len(trimmedResult) > 0 && !bytes.Equal(trimmedResult, []byte("null")) {
 		if err := json.Unmarshal(trimmedResult, out); err != nil {
 			return &bridgeError{Status: 503, Message: fmt.Sprintf("invalid %s JSON result from phone", op), Err: errUnavailable}
@@ -322,6 +370,12 @@ func (b *phoneControlBridge) cancelBestEffort(deviceID, callID, reason string) {
 func (b *phoneControlBridge) Cancel(ctx context.Context, deviceID, callID, reason string) error {
 	if b == nil || b.hub == nil {
 		return errUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return mapRPCError(err)
 	}
 	deviceID = strings.TrimSpace(deviceID)
 	callID = strings.TrimSpace(callID)

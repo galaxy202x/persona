@@ -31,6 +31,8 @@ describe("words that changed", () => {
   it("gives up on lines too unlike or too long", () => {
     expect(wordDiff("completely different text here", "nothing in common at all, really")).toBeNull();
     expect(wordDiff("x".repeat(2000), "y".repeat(2000))).toBeNull();
+    expect(wordDiff("", "newly added line")).toBeNull();
+    expect(wordDiff("removed line", "")).toBeNull();
     expect(wordDiff("same", "same")).toEqual({ old: [], new: [] });
   });
 
@@ -111,6 +113,11 @@ describe("hidden lines", () => {
     // after the last hunk the end is not known: down only
     const last = gaps(hunks)[2];
     expect(reveal(last, { top: 0, bottom: 0 }, "up").need).toEqual({ from: 33, to: 52 });
+    // fully revealed or empty gaps must not emit inverted need ranges (from > to)
+    expect(reveal(g, { top: 22, bottom: 0 }, "down")).toEqual({ shown: { top: 22, bottom: 0 } });
+    expect(reveal(g, { top: 2, bottom: 20 }, "up")).toEqual({ shown: { top: 2, bottom: 20 } });
+    expect(reveal(g, { top: 22, bottom: 0 }, "all")).toEqual({ shown: { top: 22, bottom: 0 }, need: { from: 9, to: 30 } });
+    expect(reveal({ at: 0, from: 1, to: 0, delta: 0 }, { top: 0, bottom: 0 }, "all")).toEqual({ shown: { top: 0, bottom: 0 } });
   });
 
   it("draws the lines shown from the cache, with both numbers", () => {
@@ -193,6 +200,11 @@ describe("suggestions", () => {
       { kind: "suggestion", lines: fencedLines },
       { kind: "text", text: "\nAfter" },
     ]);
+    // Large payloads with many backtick runs must not overflow Math.max's call stack.
+    const manyRuns = "`a` ".repeat(150_000);
+    const largeBlock = suggestionBlock([manyRuns]);
+    expect(largeBlock.startsWith("```suggestion\n")).toBe(true);
+    expect(largeBlock.endsWith("\n```\n")).toBe(true);
   });
 });
 
@@ -229,6 +241,8 @@ describe("keys", () => {
     const input = document.createElement("textarea");
     expect(reviewCommand({ key: "n", target: input })).toBeNull();
     expect(reviewCommand({ key: "q" })).toBeNull();
+    expect(reviewCommand({ key: "toString" })).toBeNull();
+    expect(reviewCommand({ key: "constructor" })).toBeNull();
   });
 
   it("takes a key typed with AltGr (Ctrl+Alt on Windows) as the character it types", () => {

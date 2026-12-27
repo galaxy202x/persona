@@ -218,7 +218,7 @@ func (d *DB) AddDispatchBinding(ctx context.Context, todo string, run TodoRun, e
 	}
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
 		var linked time.Time
-		err := tx.QueryRow(ctx, `SELECT a.linked_at FROM todos t JOIN todo_agents a ON a.todo_id=t.id
+		err := tx.QueryRow(ctx, `SELECT a.linked_at FROM `+todosTable+` t JOIN todo_agents a ON a.todo_id=t.id
    JOIN settings s ON s.key='assistant' AND s.value->'usage_task_outcomes'='true'::jsonb
    WHERE t.id=$1 AND t.done_at IS NULL AND t.reopen_epoch=$2 AND t.run_epoch=$3
    AND a.machine_id=$4 AND a.session_id=$5 AND a.released_at IS NULL AND a.dismissed_at IS NULL AND a.start_error=''

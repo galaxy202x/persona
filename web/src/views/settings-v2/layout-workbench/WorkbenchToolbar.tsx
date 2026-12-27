@@ -2,13 +2,14 @@
 // Unified 3-in-1 Device/Scope selector (with Preview-Only section), compact Scene selector (12 scenes),
 // integrated Search + Region Directory, unified Layout Tools menu (Preset / Copy / History / Restore),
 // Fullscreen toggle, and conditional Scope Mismatch strip (hidden when editing matches preview).
-import { Suspense, useState } from "react";
+import { Suspense, useRef, useState } from "react";
 import { t } from "../../../i18n";
 import { lazyPage } from "../../../lib/lazy-page";
 import { uIPlacementScope, type UIPlacementScope } from "../../../lib/ui-placements-wire";
+import { Switch } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
 import { setTheme } from "../../theme";
-import type { WorkbenchScene } from "../interface-layout-catalog";
+import { isAdvancedScene, type WorkbenchScene } from "../interface-layout-catalog";
 import { COPY_TARGET_OPTIONS } from "../interface-layout-model";
 import { HistoryPopover } from "./HistoryPopover";
 import type { LayoutTransferMode } from "./LayoutTransferDialog";
@@ -20,6 +21,7 @@ import {
   previewLabelFor,
   scopeLabelFor,
 } from "./useWorkbenchNavigation";
+import { WorkbenchNotices } from "./WorkbenchNotices";
 import { WorkbenchSearch } from "./WorkbenchSearch";
 
 const PRIMARY_SCENES: readonly { id: WorkbenchScene; icon: IconName }[] = [
@@ -111,6 +113,8 @@ export function WorkbenchToolbar({
     setInspectorOpen,
     showHidden,
     setShowHidden,
+    advancedOptions,
+    setAdvancedOptions,
   } = navigation;
   const {
     toggleMenu,
@@ -129,7 +133,12 @@ export function WorkbenchToolbar({
     restoreOpen,
     restoreAlignRight,
   } = navigation.toolbar;
-  const { assistantName, totalHiddenCount, regionsById } = layout;
+  const { assistantName, totalHiddenCount, regionsById, customizedAdvancedCount } = layout;
+  const sceneShown = ({ id }: { id: WorkbenchScene }) => advancedOptions || !isAdvancedScene(id);
+  const advancedRef = useRef<HTMLLabelElement>(null);
+  const advancedLabel = customizedAdvancedCount > 0
+    ? t("settings-ui-layout.advanced_options_customized", { count: customizedAdvancedCount })
+    : t("settings-ui-layout.advanced_options");
   const {
     resetPlan,
     openRestoreDialog,
@@ -148,7 +157,6 @@ export function WorkbenchToolbar({
   const { handleCopyToScope, handleVariantChange } = edits;
   const sidebarConvRegion = regionsById.get("core/navigation.sidebar-conversations");
   const showSidebarModeSwitcher =
-    scene !== "timeline" &&
     Boolean(
       sidebarConvRegion &&
         sidebarConvRegion.offeredVariants.some((id) => id === "compact" || id === "three-column"),
@@ -387,7 +395,7 @@ export function WorkbenchToolbar({
               >
                 <div className="uil-locate-group">
                   <div className="uil-locate-group-label">{t("settings-ui-layout.scene_primary_menu_title")}</div>
-                  {PRIMARY_SCENES.map((entry) => {
+                  {PRIMARY_SCENES.filter(sceneShown).map((entry) => {
                     const selected = scene === entry.id;
                     return (
                       <button
@@ -412,7 +420,7 @@ export function WorkbenchToolbar({
                 </div>
                 <div className="uil-locate-group">
                   <div className="uil-locate-group-label">{t("settings-ui-layout.scene_more_menu_title")}</div>
-                  {SECONDARY_SCENES.map((entry) => {
+                  {SECONDARY_SCENES.filter(sceneShown).map((entry) => {
                     const selected = scene === entry.id;
                     return (
                       <button
@@ -440,7 +448,10 @@ export function WorkbenchToolbar({
           </div>
 
           {/* 3. Search & Integrated Region Directory */}
-          <WorkbenchSearch controller={controller} />
+          <div className="uil-topbar-find">
+            <WorkbenchSearch controller={controller} />
+            <WorkbenchNotices controller={controller} />
+          </div>
         </div>
 
         <div className="uil-topbar-primary-right">
@@ -475,7 +486,7 @@ export function WorkbenchToolbar({
                     role="menuitem"
                     className="uil-locate-item uil-tools-item"
                     data-testid="uil-preset-trigger"
-                    data-preset-id={preset.plan.presetId}
+                    data-preset-id={preset.presetId}
                     disabled={!canWritePlacements || busy}
                     title={t("settings-ui-layout.preset_compact_focus_hint")}
                     onClick={() => {
@@ -679,50 +690,71 @@ export function WorkbenchToolbar({
         </div>
       </div>
 
-      {/* Quick sidebar mode switcher: always visible above the preview sidebar and bidirectionally synced with Inspector */}
-      {showSidebarModeSwitcher && sidebarConvRegion && (
-        <div
-          className="uil-sidebar-mode-strip"
-          data-testid="uil-sidebar-variant-switcher"
-          data-active-variant={sidebarConvRegion.variant}
-        >
-          <span className="uil-sidebar-mode-label">
-            {t("settings-ui-layout.variant_conv_switcher_aria")}
-          </span>
-          <div
-            className="uil-sidebar-mode-seg"
-            role="group"
-            aria-label={t("settings-ui-layout.variant_conv_switcher_aria")}
-          >
-            {(
-              [
-                { id: "default", labelKey: "settings-ui-layout.variant_conv_switcher_default" },
-                { id: "compact", labelKey: "settings-ui-layout.variant_conv_switcher_compact" },
-                { id: "three-column", labelKey: "settings-ui-layout.variant_conv_switcher_three_column" },
-              ] as const
-            ).map(({ id, labelKey }) => {
-              const selected = sidebarConvRegion.variant === id;
-              const offered = id === "default" || sidebarConvRegion.offeredVariants.includes(id);
-              const disabled = !canWritePlacements || !offered;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  className="uil-sidebar-mode-btn"
-                  data-preview-conv-variant-btn={id}
-                  data-selected={selected ? "true" : undefined}
-                  aria-pressed={selected}
-                  disabled={disabled}
-                  onClick={() => {
-                    if (disabled || selected) return;
-                    handleVariantChange(sidebarConvRegion.region, id);
-                  }}
-                >
-                  {t(labelKey)}
-                </button>
-              );
-            })}
-          </div>
+      {scene !== "timeline" && (
+        <div className="uil-sidebar-mode-strip">
+          {/* Quick sidebar mode switcher: always visible above the preview sidebar and bidirectionally synced with Inspector */}
+          {showSidebarModeSwitcher && sidebarConvRegion && (
+            <div
+              className="uil-sidebar-mode"
+              data-testid="uil-sidebar-variant-switcher"
+              data-active-variant={sidebarConvRegion.variant}
+              aria-busy={status.isSaving(sidebarConvRegion.region.id) || undefined}
+            >
+              <span className="uil-sidebar-mode-label">
+                {t("settings-ui-layout.variant_conv_switcher_aria")}
+              </span>
+              <div
+                className="uil-sidebar-mode-seg"
+                role="group"
+                aria-label={t("settings-ui-layout.variant_conv_switcher_aria")}
+              >
+                {(
+                  [
+                    { id: "default", labelKey: "settings-ui-layout.variant_conv_switcher_default" },
+                    { id: "compact", labelKey: "settings-ui-layout.variant_conv_switcher_compact" },
+                    { id: "three-column", labelKey: "settings-ui-layout.variant_conv_switcher_three_column" },
+                  ] as const
+                ).map(({ id, labelKey }) => {
+                  const selected = sidebarConvRegion.variant === id;
+                  const offered = id === "default" || sidebarConvRegion.offeredVariants.includes(id);
+                  const disabled = !canWritePlacements || !offered;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className="uil-sidebar-mode-btn"
+                      data-preview-conv-variant-btn={id}
+                      data-selected={selected ? "true" : undefined}
+                      aria-pressed={selected}
+                      disabled={disabled}
+                      onClick={() => {
+                        if (disabled || selected) return;
+                        handleVariantChange(sidebarConvRegion.region, id);
+                      }}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Rarely adjusted controls: shown in the workbench only while this is on */}
+          <label ref={advancedRef} className="uil-advanced-toggle" title={t("settings-ui-layout.advanced_options_hint")}>
+            <span className="uil-advanced-label">{advancedLabel}</span>
+            <Switch
+              on={advancedOptions}
+              label={advancedLabel}
+              title={t("settings-ui-layout.advanced_options_hint")}
+              testId="uil-advanced-toggle"
+              onChange={(on) => {
+                setAdvancedOptions(on);
+                // The selected control and its popover may leave with this: keep the focus here.
+                advancedRef.current?.querySelector("button")?.focus({ preventScroll: true });
+              }}
+            />
+          </label>
         </div>
       )}
 

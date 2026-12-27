@@ -7,6 +7,7 @@ that write what they see into files; a holder keeps its slot until the test crea
 import contextlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -82,7 +83,8 @@ class HeavySlotTests(unittest.TestCase):
         self.log = self.tmp / "log.txt"
         self.release = self.tmp / "release"
         (self.tmp / "holder.py").write_text(HOLDER)
-        self.env = {key: value for key, value in os.environ.items() if not key.startswith("PERSONA_HEAVY_SLOT")}
+        self.env = {key: value for key, value in os.environ.items()
+                    if not key.startswith(("PERSONA_HEAVY_SLOT", "PERSONA_GO_TEST_PARTITIONS_MAX"))}
         self.env.update(PERSONA_HEAVY_SLOT_DIR=str(self.slots), PERSONA_HEAVY_SLOTS_GO="1",
                         PERSONA_HEAVY_SLOTS_WEB="1", PERSONA_HEAVY_SLOT_TIMEOUT="20")
         self.procs = []
@@ -310,6 +312,98 @@ class HeavySlotTests(unittest.TestCase):
         self.assertIsNone(proc.poll())
         self.assertFalse(caught.exists())
 
+    def configure(self, text):
+        self.slots.mkdir(exist_ok=True)
+        (self.slots / "config.json").write_text(text if isinstance(text, str) else json.dumps(text))
+
+    def lock_is_free(self, name):
+        with (self.slots / name).open() as lock:
+            return heavy_slot.try_lock(lock.fileno())
+
+    def test_the_total_limits_all_kinds_together(self):
+        self.env["PERSONA_HEAVY_SLOTS_TOTAL"] = "1"
+        self.start_holder("go", "A")
+        for kinds in ({}, {"PERSONA_HEAVY_SLOTS_WEB": "0"}):  # a kind without a limit of its own counts too
+            with self.subTest(kinds=kinds):
+                code, _, err = self.run_helper("web", *self.holder("B"),
+                                               env={"PERSONA_HEAVY_SLOT_TIMEOUT": "0", **kinds})
+                self.assertEqual(124, code, err)
+                self.assertIn("waiting for a web slot (1 busy across all kinds); did not run", err)
+        self.assertEqual(["A start"], self.events())
+
+    def test_a_wait_for_the_total_holds_no_slot_of_the_kind(self):
+        self.env["PERSONA_HEAVY_SLOTS_TOTAL"] = "1"
+        self.start_holder("go", "A")
+        err = self.tmp / "second.err"
+        with err.open("w") as stderr:
+            second = self.spawn("web", *self.holder("B"), stderr=stderr)
+        self.wait_for(lambda: "waiting" in err.read_text(), "the second command never waited")
+        # The line check-fast.sh matches keeps its form whichever limit is full.
+        self.assertEqual("heavy_slot: waiting for a web slot (1 busy, up to 20s)\n", err.read_text())
+        self.wait_for(lambda: self.lock_is_free("web.0.lock"), "the waiter kept its web slot")
+        self.assertIsNone(second.poll())
+        self.release.touch()
+        self.assertEqual(0, second.wait(timeout=20), err.read_text())
+        self.assertEqual(["A start", "A end", "B start", "B end"], self.events())
+
+    def test_a_wait_for_the_kind_holds_no_slot_of_the_total(self):
+        self.env["PERSONA_HEAVY_SLOTS_TOTAL"] = "2"
+        self.start_holder("go", "A")
+        err = self.tmp / "second.err"
+        with err.open("w") as stderr:
+            self.spawn("go", *self.holder("B"), stderr=stderr)
+        self.wait_for(lambda: "waiting" in err.read_text(), "the second command never waited")
+        # The total's second slot is free for another kind, at once.
+        code, _, web_err = self.run_helper("web", *self.holder("C"), env={"PERSONA_HEAVY_SLOT_TIMEOUT": "0"})
+        self.assertEqual((0, ""), (code, web_err))
+        self.assertEqual(["A start", "C start", "C end"], self.events())
+
+    def test_a_nested_call_never_waits_for_the_total(self):
+        self.env["PERSONA_HEAVY_SLOTS_TOTAL"] = "1"
+        for kind in ("go", "web"):
+            with self.subTest(kind=kind):
+                nested = self.command(kind, sys.executable, "-c", "print('inner')")
+                self.assertEqual((0, "inner\n", ""), self.run_helper("go", *nested))
+
+    def test_the_config_file_sets_what_the_environment_does_not(self):
+        del self.env["PERSONA_HEAVY_SLOTS_GO"]
+        self.configure({"total": 3, "go": 2, "web": 5, "gradle": 0, "a_later_field": "ignored"})
+        done = subprocess.run([sys.executable, str(HELPER), "status"], capture_output=True, text=True, timeout=30,
+                              env={**self.env, "PERSONA_HEAVY_SLOTS_XCODE": "4"})
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual(["total: 0 of 3 busy", "xcode: 0 of 4 busy", "gradle: no limit (its slot count is 0)",
+                          "go: 0 of 2 busy", "web: 0 of 1 busy"],  # web: the variable set in setUp wins
+                         done.stdout.splitlines()[1:])
+        self.configure({"total": 1})
+        self.start_holder("go", "A")
+        refused = {"PERSONA_HEAVY_SLOT_TIMEOUT": "0"}
+        self.assertEqual(124, self.run_helper("web", "true", env=refused)[0])
+        self.assertEqual(0, self.run_helper("web", "true", env={**refused, "PERSONA_HEAVY_SLOTS_TOTAL": "0"})[0])
+
+    def test_a_go_slot_passes_the_configured_partition_cap_on(self):
+        show = [sys.executable, "-c", "import os; print(os.environ.get('PERSONA_GO_TEST_PARTITIONS_MAX'))"]
+        self.assertEqual((0, "None\n", ""), self.run_helper("go", *show))
+        self.configure({"go_partitions_max": 3})
+        for kind, env, want in (("go", {}, "3"), ("go", {"PERSONA_GO_TEST_PARTITIONS_MAX": ""}, "3"),
+                                ("go", {"PERSONA_GO_TEST_PARTITIONS_MAX": "5"}, "5"), ("web", {}, "None")):
+            with self.subTest(kind=kind, env=env):
+                self.assertEqual((0, want + "\n", ""), self.run_helper(kind, *show, env=env))
+        self.configure({"go_partitions_max": 0})
+        self.assertEqual((0, "None\n", ""), self.run_helper("go", *show))
+
+    def test_a_bad_config_file_stops_with_a_message(self):
+        for text, reason in (("{", "cannot read"), ("[]", "JSON object"), ('{"total": -1}', "total"),
+                             ('{"go": "2"}', "go"), ('{"web": 1.5}', "web"), ('{"xcode": true}', "xcode"),
+                             ('{"go_partitions_max": null}', "go_partitions_max")):
+            with self.subTest(text=text):
+                self.configure(text)
+                code, _, err = self.run_helper("go", "true")
+                self.assertEqual(125, code, err)
+                self.assertIn(str(self.slots / "config.json"), err)
+                self.assertIn(reason, err)
+                # Off means off: the file is not even read.
+                self.assertEqual((0, "", ""), self.run_helper("go", "true", env={"PERSONA_HEAVY_SLOTS": "0"}))
+
     def test_status_names_the_holder(self):
         holder = self.start_holder("go", "A")
         done = subprocess.run([sys.executable, str(HELPER), "status"], env=self.env, capture_output=True, text=True,
@@ -318,9 +412,20 @@ class HeavySlotTests(unittest.TestCase):
         self.assertIn("go: 1 of 1 busy", done.stdout)
         self.assertIn(f"slot 0: pid {holder.pid}, ", done.stdout)
         self.assertIn("web: 0 of 1 busy", done.stdout)
+        self.assertNotIn("total", done.stdout)  # no total by default
+
+    def test_status_shows_the_total_when_there_is_one(self):
+        self.env["PERSONA_HEAVY_SLOTS_TOTAL"] = "2"
+        holder = self.start_holder("go", "A")
+        done = subprocess.run([sys.executable, str(HELPER), "status"], env=self.env, capture_output=True, text=True,
+                              timeout=30)
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertIn(f"total: 1 of 2 busy\n  slot 0: pid {holder.pid}, ", done.stdout)
+        self.assertIn("go: 1 of 1 busy", done.stdout)
 
     def test_bad_settings_stop_with_a_message(self):
         for env, name in (({"PERSONA_HEAVY_SLOTS_GO": "two"}, "PERSONA_HEAVY_SLOTS_GO"),
+                          ({"PERSONA_HEAVY_SLOTS_TOTAL": "-1"}, "PERSONA_HEAVY_SLOTS_TOTAL"),
                           ({"PERSONA_HEAVY_SLOTS": "yes"}, "PERSONA_HEAVY_SLOTS"),
                           ({"PERSONA_HEAVY_SLOT_TIMEOUT": "-1"}, "PERSONA_HEAVY_SLOT_TIMEOUT")):
             with self.subTest(env=env):
@@ -358,7 +463,8 @@ class HeavySlotDefaultsTests(unittest.TestCase):
 
 
 # The scripts whose run takes a slot, as a CI lane or a watcher step would name them.
-WRAPPED = ("heavy_slot.py", "app/sim.sh", "app/android.sh", "check-fast.sh", "scripts/sim.sh", "scripts/android.sh")
+WRAPPED = ("heavy_slot.py", "app/sim.sh", "app/android.sh", "check-fast.sh", "scripts/sim.sh", "scripts/android.sh",
+           "test-server.sh")
 # The files where a CI lane's or a watcher's steps live: CI, the watchers' scripts and example configs, and the skills
 # that run them (their scripts and the SKILL.md an Agent follows); the lanes they call are the CI scripts. Patterns as
 # Path.glob reads them: * stays in one directory, **/ crosses any number.

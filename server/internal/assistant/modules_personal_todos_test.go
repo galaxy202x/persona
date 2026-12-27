@@ -299,11 +299,15 @@ func TestPersonalTodosBatchLinkedTaskSummaries(t *testing.T) {
 // personalTodoScopeLinks adds the link read to memStore without hiding its conversation-feed reader.
 type personalTodoScopeLinks struct {
 	*memStore
+	db.PersonalTodoStore
 	links map[string][]string
 }
 
 func (s *personalTodoScopeLinks) PersonalTodoTaskIDs(context.Context, []string) (map[string][]string, error) {
 	return s.links, nil
+}
+func (*personalTodoScopeLinks) PersonalTodoDetails(context.Context, []string) (map[string]db.PersonalTodoFields, error) {
+	return nil, nil
 }
 
 func TestPersonalTodoExtensionEditFiltersHiddenLinkedTasks(t *testing.T) {
@@ -316,20 +320,16 @@ func TestPersonalTodoExtensionEditFiltersHiddenLinkedTasks(t *testing.T) {
 	if err := e.s.linkTodoAgent(t.Context(), hidden.ID, "mac", "hidden-run", "Hidden run", "/srv/.persona/tracks/private-space", "claude"); err != nil {
 		t.Fatal(err)
 	}
-	e.s.setStore(func() Store {
-		return &personalTodoScopeLinks{memStore: base, links: map[string][]string{parent.ID: {hidden.ID}}}
-	})
+	links := map[string][]string{parent.ID: {hidden.ID}}
+	e.s.setStore(func() Store { return &personalTodoScopeLinks{memStore: base, links: links} })
 	owner := personalRequest[personalItemResponse](t, e, "GET", personalItems+"/"+parent.ID, "", http.StatusOK).Item
 	if len(owner.LinkedTasks) != 1 || string(owner.LinkedTasks[0].ID) != hidden.ID {
 		t.Fatalf("owner detail linked tasks = %+v, want %s", owner.LinkedTasks, hidden.ID)
 	}
 	w := e.doAs(roleExtension, "PATCH", personalItems+"/"+parent.ID, `{"title":"Updated by extension"}`)
 	var updated personalItemResponse
-	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil || w.Code != http.StatusOK {
-		t.Fatalf("extension PATCH: %d %s (%v)", w.Code, w.Body, err)
-	}
-	if updated.Item.Title != "Updated by extension" || len(updated.Item.LinkedTasks) != 0 {
-		t.Fatalf("extension PATCH leaked linked tasks: %+v", updated.Item)
+	if err := json.Unmarshal(w.Body.Bytes(), &updated); err != nil || w.Code != http.StatusOK || updated.Item.Title != "Updated by extension" || len(updated.Item.LinkedTasks) != 0 {
+		t.Fatalf("extension PATCH failed or leaked linked tasks: %d %s (%v)", w.Code, w.Body, err)
 	}
 }
 func TestPersonalTodosKeepMixedHistoryOnTheSameID(t *testing.T) {

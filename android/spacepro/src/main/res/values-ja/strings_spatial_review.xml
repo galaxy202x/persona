@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_overview_refreshing">更新中…</string>
+    <string name="spacepro_overview_review_next">次へ</string>
+    <string name="spacepro_overview_review_source">%1$s・%2$s</string>
+</resources>

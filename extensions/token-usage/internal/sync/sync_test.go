@@ -661,3 +661,88 @@ func TestNotificationDoesNotBlockLocalUsage(t *testing.T) {
 		t.Fatalf("sent %d notifications, want one", got)
 	}
 }
+
+func TestPullCancellationPreservesAlertsAndLastPull(t *testing.T) {
+	dir := t.TempDir()
+	st, bf := store.Open(dir), budget.Open(dir)
+	if err := bf.Set(budget.Budget{Span: budget.Daily, Limit: 50}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var notifyHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/machines":
+			write(w, map[string]any{"machines": []hub.Machine{{ID: "m-a", Name: "A"}, {ID: "m-b", Name: "B"}}})
+		case "/api/v1/machines/m-a/usage":
+			if r.URL.Query().Get("model") == "" {
+				write(w, map[string]any{"usage": map[string]any{
+					"models": []hub.Share{{Name: "alpha"}}, "launchers": []hub.Share{{Name: "cli"}},
+				}})
+				return
+			}
+			write(w, map[string]any{"usage": hub.Series{Step: 60, Points: []hub.Point{{T: time.Now().Unix() / 60 * 60, In: 100}}}})
+		case "/api/v1/machines/m-b/usage":
+			cancel()
+			<-r.Context().Done()
+		case "/api/v1/notify":
+			notifyHits.Add(1)
+			write(w, map[string]any{"sent": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	client := hub.New(srv.URL, "tok", nil)
+	prevAt := time.Date(2026, time.November, 13, 10, 0, 0, 0, time.UTC)
+	client.ReportPull(hub.PullReport{At: prevAt, Total: 2})
+
+	pull(ctx, client, st, bf, time.UTC, map[string]time.Time{})
+
+	// Cancellation must not overwrite LastPull with a synthetic failure.
+	if got := client.LastPull(); !got.At.Equal(prevAt) || got.Err != nil || len(got.Failed) != 0 {
+		t.Fatalf("canceled pull overwrote LastPull: %+v", got)
+	}
+	if hits := notifyHits.Load(); hits != 0 {
+		t.Fatalf("canceled pull attempted %d notifications, want 0", hits)
+	}
+
+	// A subsequent live alert check (for example after re-Init) must still deliver today's notification.
+	alert(context.Background(), client, st, bf, time.UTC)
+	if hits := notifyHits.Load(); hits != 1 {
+		t.Fatalf("subsequent live alert sent %d notifications, want 1 (alert was swallowed on cancel)", hits)
+	}
+}
+
+func TestAlertCanceledContextDoesNotConsumeAlert(t *testing.T) {
+	dir := t.TempDir()
+	st, bf := store.Open(dir), budget.Open(dir)
+	if _, err := st.Merge("m-a", []store.Bucket{{Minute: time.Now().Unix(), Model: "alpha", Input: 200}}, time.UTC); err != nil {
+		t.Fatal(err)
+	}
+	if err := bf.Set(budget.Budget{Span: budget.Daily, Limit: 100}); err != nil {
+		t.Fatal(err)
+	}
+	var notifyHits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		notifyHits.Add(1)
+		write(w, map[string]any{"sent": true})
+	}))
+	defer srv.Close()
+
+	client := hub.New(srv.URL, "tok", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	alert(ctx, client, st, bf, time.UTC)
+	if got := notifyHits.Load(); got != 0 {
+		t.Fatalf("canceled alert sent %d notifications, want 0", got)
+	}
+	alert(context.Background(), client, st, bf, time.UTC)
+	if got := notifyHits.Load(); got != 1 {
+		t.Fatalf("live alert after canceled call sent %d notifications, want 1", got)
+	}
+}

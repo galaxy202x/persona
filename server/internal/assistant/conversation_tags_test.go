@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/mainchat"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -230,38 +232,38 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 				row := idleRotationFixture(t, s, f, now)
 				row.SetStartedAt(now.Add(-8 * 24 * time.Hour))
 				f.setSessions("server", row)
-				g.Put(t, st, archivedKey, map[string]*convArchived{"older": {MachineID: "server"}})
+				g.Put(t, st, archive.Key, map[string]any{"older": map[string]any{"machine_id": "server"}})
 				g.Put(t, st, mainHandoffKey, mainHandoff{From: "older", Summary: "Previous summary"})
-				sides = []string{archivedKey, mainHandoffKey}
-				writes = []string{settings.ProfileKey, archivedKey, mainHandoffKey}
+				sides = []string{archive.Key, mainHandoffKey}
+				writes = []string{settings.ProfileKey, archive.Key, mainHandoffKey}
 				lose = func(p *g.Trace) {
-					if old, err := s.rotateMainIfIdle(p.Context(t.Context()), now, &mainRotationHistory{}); old != "" || !errors.Is(err, settings.ErrProfileConflict) {
+					if old, err := s.mainConversation().RotateIfIdle(p.Context(t.Context()), now, &mainchat.RotationHistory{}); old != "" || !errors.Is(err, settings.ErrProfileConflict) {
 						t.Fatalf("rotation returned %q,%v", old, err)
 					}
 				}
 				privateCheck = func() {
-					if s.isArchived(row.SessionID) || s.loadHandoff(t.Context()).From != "older" {
+					if s.archive().Has(row.SessionID) || leftMainHandoff(t, s).From != "older" {
 						t.Fatal("refused rotation archived the active main or replaced its handoff")
 					}
 				}
 			default:
-				writes = []string{archivedKey}
+				writes = []string{archive.Key}
 				if mode == "active direction archive" {
 					v := g.Read[Settings](t, st, settings.ProfileKey)
 					v.Leaders = []string{g.Other}
 					g.Put(t, st, settings.ProfileKey, v)
 					writes = append(writes, settings.ProfileKey)
 				}
-				g.Put(t, st, archivedKey, map[string]*convArchived{"old": {MachineID: "server"}})
+				g.Put(t, st, archive.Key, map[string]any{"old": map[string]any{"machine_id": "server"}})
 				g.Put(t, st, directionsKey, map[string]*direction{g.Other: {MachineID: "server"}})
 				g.Put(t, st, supervisionRolesKey, map[string]string{supervisionRoleKey("server", g.Other): "leader"})
-				if !s.isArchived("old") || s.directionOf(g.Other) == nil {
+				if !s.archive().Has("old") || s.directionOf(g.Other) == nil {
 					t.Fatal("could not prime archive and directions")
 				}
-				sides, guarded = []string{archivedKey, directionsKey, supervisionRolesKey}, map[string]int64{archivedKey: g.ReadRow(t, st, archivedKey).Rev, deletedConversationsKey: 0}
+				sides, guarded = []string{archive.Key, directionsKey, supervisionRolesKey}, map[string]int64{archive.Key: g.ReadRow(t, st, archive.Key).Rev, deletedConversationsKey: 0}
 				lose = func(p *g.Trace) { p.Refusal(t, s, "POST", g.Root+"/conversations/"+g.Other+"/archive", "") }
 				privateCheck = func() {
-					if s.isArchived(g.Other) || s.directionOf(g.Other).RoleInEffect != "" {
+					if s.archive().Has(g.Other) || s.directionOf(g.Other).RoleInEffect != "" {
 						t.Fatal("refused archive changed direction or archive cache")
 					}
 				}
@@ -269,7 +271,7 @@ func TestProfileGroupWritersDirectionAndRotation(t *testing.T) {
 			before := primeGroupCache(t, s)
 			guarded[settings.ProfileKey] = g.ReadRow(t, st, settings.ProfileKey).Rev
 			g.LosingWriter(t, st, groupManager(t, st), "server", guarded, writes, sides, lose)
-			if _, archive := guarded[archivedKey]; archive { // a guarded write that lost expires the profile it read (#31313)
+			if _, archive := guarded[archive.Key]; archive { // a guarded write that lost expires the profile it read (#31313)
 				before.Generation, before.At = before.Generation+1, time.Time{}
 			}
 			before.AssertUnchanged(t, groupCache(t, s))

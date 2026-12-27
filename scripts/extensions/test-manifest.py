@@ -254,6 +254,249 @@ class LooksFileTests(unittest.TestCase):
         self.assertIn('scripts/package.sh would leave it out', bad[0])
 
 
+class InsidePathTests(unittest.TestCase):
+    """inside() gates a referenced path before it reaches the filesystem: NUL and control bytes must be
+    rejected so os.path.isfile never raises an uncaught ValueError (embedded null byte)."""
+
+    def test_clean_relative_paths_pass(self):
+        for p in ('skills/guide/SKILL.md', 'assistant/rules.md', 'looks/day/avatar/64.png',
+                  'assets/icon.png', 'skills/guide', 'a-b_c.d/e'):
+            with self.subTest(path=p):
+                self.assertTrue(manifest.inside(p))
+
+    def test_nul_and_control_characters_are_rejected(self):
+        for p in ('skills/guide\x00.md', 'assistant/rules\x01.md', 'look\x1b.png',
+                  'looks/day\navatar.png', 'looks/day\t64.png', 'file\x7f.png'):
+            with self.subTest(path=p):
+                self.assertFalse(manifest.inside(p))
+
+    def test_non_strings_are_rejected(self):
+        for p in (None, 0, 123, b'skills/x', ['skills/x']):
+            with self.subTest(path=p):
+                self.assertFalse(manifest.inside(p))
+
+    def test_a_nul_reference_is_reported_not_raised(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        old_root = manifest.ROOT
+        manifest.ROOT = str(root)
+        self.addCleanup(setattr, manifest, 'ROOT', old_root)
+        ext = root / 'extensions' / 'inside-demo'
+        ext.mkdir(parents=True)
+        m = {'id': 'inside-demo', 'contributes': {'assistant': [
+            {'id': 'main', 'instructions': 'assistant/rules\x00.md'}]}}
+        bad = manifest.check_files('inside-demo', m)
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('not a path inside the package', bad[0])
+
+
+class SymlinkReferenceTests(unittest.TestCase):
+    """check_files must refuse a symlink at every segment from the extension root to a skill's SKILL.md or a
+    referenced file (assistant rules, looks images), matching path() and icons.validate_icon: a symlinked parent
+    directory must not follow a reference out of the package."""
+
+    EXT = 'symlink-demo'
+
+    def setUp(self):
+        self.root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.ext = self.root / 'extensions' / self.EXT
+        self.ext.mkdir(parents=True)
+        old_root = manifest.ROOT
+        manifest.ROOT = str(self.root)
+        self.addCleanup(setattr, manifest, 'ROOT', old_root)
+
+    def write(self, rel, data=b'x'):
+        target = self.ext / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        return target
+
+    def link(self, rel, target):
+        link_path = self.ext / rel
+        link_path.parent.mkdir(parents=True, exist_ok=True)
+        link_path.symlink_to(target)
+        return link_path
+
+    def skill_manifest(self, dir_path='skills/guide'):
+        return {'id': self.EXT, 'contributes': {'skills': [{'id': 'guide', 'dir': dir_path}]}}
+
+    def assistant_manifest(self, file_path='assistant/rules.md'):
+        return {'id': self.EXT, 'contributes': {'assistant': [
+            {'id': 'main', 'instructions': file_path}]}}
+
+    def looks_manifest(self, avatar='looks/day/avatar/64.png', dot='looks/day/dot/idle.png'):
+        look = {'id': 'day',
+                'avatar': {'sizes': {'64': avatar}},
+                'dot': {'states': {'idle': {'file': dot}}}}
+        return {'id': self.EXT, 'contributes': {'looks': [look]}}
+
+    def test_real_skill_and_files_pass(self):
+        self.write('skills/guide/SKILL.md')
+        self.write('assistant/rules.md')
+        self.write('looks/day/avatar/64.png', b'png')
+        self.write('looks/day/dot/idle.png', b'png')
+        self.assertEqual(manifest.check_files(self.EXT, self.skill_manifest()), [])
+        self.assertEqual(manifest.check_files(self.EXT, self.assistant_manifest()), [])
+        self.assertEqual(manifest.check_files(self.EXT, self.looks_manifest()), [])
+
+    def test_skill_directory_symlink_is_rejected(self):
+        outside = self.root / 'outside-skill'
+        outside.mkdir()
+        (outside / 'SKILL.md').write_text('outside')
+        self.link('skills/guide', outside)
+        bad = manifest.check_files(self.EXT, self.skill_manifest())
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('symlink', bad[0])
+        self.assertIn('SKILL.md', bad[0])
+
+    def test_skill_md_symlink_is_rejected(self):
+        guide = self.ext / 'skills' / 'guide'
+        guide.mkdir(parents=True)
+        outside_file = self.root / 'outside-skill.md'
+        outside_file.write_text('outside')
+        (guide / 'SKILL.md').symlink_to(outside_file)
+        bad = manifest.check_files(self.EXT, self.skill_manifest())
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('symlink', bad[0])
+        self.assertIn('SKILL.md', bad[0])
+
+    def test_assistant_parent_directory_symlink_is_rejected(self):
+        outside = self.root / 'outside-assistant'
+        outside.mkdir()
+        (outside / 'rules.md').write_text('outside')
+        self.link('assistant', outside)
+        bad = manifest.check_files(self.EXT, self.assistant_manifest())
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('symlink', bad[0])
+        self.assertIn('rules.md', bad[0])
+
+    def test_looks_intermediate_directory_symlink_is_rejected(self):
+        outside_day = self.root / 'outside-day'
+        (outside_day / 'avatar').mkdir(parents=True)
+        (outside_day / 'avatar' / '64.png').write_bytes(b'png')
+        self.link('looks/day', outside_day)
+        bad = manifest.check_files(self.EXT, self.looks_manifest())
+        # Both the avatar and the dot reference traverse the same symlinked day directory.
+        self.assertEqual(len(bad), 2, bad)
+        for item in bad:
+            self.assertIn('symlink', item)
+
+    def test_internal_symlink_is_still_rejected(self):
+        # A link resolving back inside the extension is refused too, same standard as icons.validate_icon.
+        self.write('assistant/rules.md')
+        self.link('assistant/alias.md', self.ext / 'assistant' / 'rules.md')
+        bad = manifest.check_files(self.EXT, self.assistant_manifest('assistant/alias.md'))
+        self.assertEqual(len(bad), 1, bad)
+        self.assertIn('symlink', bad[0])
+
+    def test_unreferenced_symlink_is_not_flagged(self):
+        self.write('skills/guide/SKILL.md')
+        self.link('skills/other', self.root / 'outside-skill')
+        bad = manifest.check_files(self.EXT, self.skill_manifest())
+        self.assertEqual(bad, [])
+
+
+class ReferencedMalformedTests(unittest.TestCase):
+    """Malformed contributes nodes must not crash referenced() or check_files(); the schema checks name the shape."""
+
+    def test_non_dict_manifest_returns_empty(self):
+        for m in (None, [], 'bad', 42):
+            with self.subTest(manifest=m):
+                self.assertEqual(manifest.referenced(m), [])
+
+    def test_non_dict_contributes_is_skipped(self):
+        for contributes in ([], 'bad', None, 7, True):
+            with self.subTest(contributes=contributes):
+                self.assertEqual(manifest.referenced({'contributes': contributes}), [])
+
+    def test_non_list_collections_are_skipped(self):
+        m = {'contributes': {'skills': 'bad', 'prompts': {}, 'assistant': 5, 'looks': 'bad'}}
+        self.assertEqual(manifest.referenced(m), [])
+
+    def test_non_dict_entries_are_skipped(self):
+        m = {'contributes': {
+            'skills': ['bad', 42, None, {'id': 'guide', 'dir': 'skills/guide'}],
+            'assistant': ['bad', 42, {'id': 'main', 'instructions': 'assistant/rules.md'}],
+            'looks': ['bad', 42, {'id': 'day'}]}}
+        out = manifest.referenced(m)
+        self.assertEqual([(kind, p) for _, p, kind in out], [
+            ('skill', 'skills/guide'),
+            ('file', 'assistant/rules.md')])
+
+    def test_assistant_skills_must_be_a_list(self):
+        m = {'contributes': {'assistant': [
+            {'id': 'main', 'skills': 'skills/guide', 'instructions': 'assistant/rules.md'},
+            {'id': 'other', 'skills': {'dir': 'skills/x'}}]}}
+        out = manifest.referenced(m)
+        self.assertEqual([p for _, p, _ in out], ['assistant/rules.md'])
+
+    def test_looks_nested_nodes_guard_types(self):
+        m = {'contributes': {'looks': [
+            'bad', 42,
+            {'id': 'day', 'avatar': 'bad', 'dot': 'bad'},
+            {'id': 'night',
+             'avatar': {'sizes': ['not', 'a', 'dict']},
+             'dot': {'states': ['not', 'a', 'dict']}},
+            {'id': 'clean',
+             'avatar': {'sizes': {'64': 'looks/clean/a.png'}},
+             'dot': {'states': {'idle': 'not-a-dict',
+                                'ready': {'file': 'looks/clean/d.png'}}}}]}}
+        out = manifest.referenced(m)
+        self.assertEqual([p for _, p, _ in out],
+                         ['looks/clean/a.png', 'looks/clean/d.png'])
+
+    def test_well_formed_manifest_keeps_tuple_shape(self):
+        # publish-oci.py and test-package.py unpack every item as (what, path, kind).
+        m = {'icon': 'assets/icon.png', 'contributes': {
+            'skills': [{'id': 'guide', 'dir': 'skills/guide'}],
+            'prompts': [{'id': 'ask', 'kind': 'instructions', 'file': 'assistant/p.md'}],
+            'assistant': [{'id': 'main', 'skills': ['skills/guide'],
+                           'instructions': 'assistant/a.md', 'gate': 'assistant/g.py'}],
+            'looks': [{'id': 'day',
+                       'avatar': {'sizes': {'64': 'looks/day/a.png'}},
+                       'dot': {'states': {'idle': {'file': 'looks/day/d.png'}}}}]}}
+        out = manifest.referenced(m)
+        self.assertTrue(all(len(item) == 3 for item in out))
+        self.assertEqual([(kind, p) for _, p, kind in out], [
+            ('icon', 'assets/icon.png'),
+            ('skill', 'skills/guide'),
+            ('file', 'assistant/p.md'),
+            ('skill', 'skills/guide'),
+            ('file', 'assistant/a.md'),
+            ('file', 'assistant/g.py'),
+            ('file', 'looks/day/a.png'),
+            ('file', 'looks/day/d.png')])
+
+    def test_check_files_does_not_crash_on_malformed_manifest(self):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        old_root = manifest.ROOT
+        manifest.ROOT = str(root)
+        self.addCleanup(setattr, manifest, 'ROOT', old_root)
+        ext = root / 'extensions' / 'malformed-demo'
+        ext.mkdir(parents=True)
+        m = {'id': 'malformed-demo', 'contributes': {
+            'skills': ['bad'], 'assistant': 'bad', 'looks': ['bad']}}
+        with redirect_stderr(io.StringIO()):
+            bad = manifest.check_files('malformed-demo', m)
+        self.assertIsInstance(bad, list)
+
+
+class OfficialExtensionsCheckTests(unittest.TestCase):
+    """The hardened path and structure checks must not false-positive on any extension checked into
+    extensions/ (the official set CI validates with `manifest.py check`)."""
+
+    def test_every_official_extension_passes_check(self):
+        real_root = pathlib.Path(manifest.__file__).resolve().parents[2]
+        old_root = manifest.ROOT
+        manifest.ROOT = str(real_root)
+        self.addCleanup(setattr, manifest, 'ROOT', old_root)
+        with redirect_stderr(io.StringIO()) as stderr:
+            self.assertTrue(manifest.check(), stderr.getvalue())
+        self.assertTrue(manifest.ids())
+
+
 class ReservedFeatureTests(unittest.TestCase):
     """A manifest may not declare the hub's module feature names (nwverse/persona#16254): "modules" is the marker
     and "module.<id>" a module's flag, which only the hub announces. An ordinary feature still passes."""
@@ -763,6 +1006,16 @@ class GitFailureTests(unittest.TestCase):
             manifest.is_commit('HEAD')
         self.assertIn('could not run git', str(cm.exception))
 
+    def test_git_timeout_is_a_clear_failure(self):
+        # A hung git must be bounded (60s) and exit with a one-line reason, not wedge CI.
+        def slow(argv, **kwargs):
+            self.assertEqual(kwargs.get('timeout'), 60)
+            raise subprocess.TimeoutExpired(cmd=argv, timeout=60)
+        manifest.subprocess.run = slow
+        with self.assertRaises(SystemExit) as cm:
+            manifest.git('status')
+        self.assertIn('timed out after 60 seconds', str(cm.exception))
+
     def test_version_at_none_when_the_path_is_absent_at_the_ref(self):
         # git show's "path does not exist" with an empty ls-tree is the one failure that means "not there yet".
         self.stub({'show': self.cp(128, stderr="fatal: path 'x' does not exist in 'HEAD'\n"),
@@ -932,6 +1185,69 @@ class BaseTests(unittest.TestCase):
         side = self.commit()
         self.git('checkout', '-q', 'main')
         self.assertEqual(manifest.base(side, first), first)
+
+
+class HardeningRegressionTests(unittest.TestCase):
+    def setUp(self):
+        self.old_root = manifest.ROOT
+        self.dir = tempfile.mkdtemp()
+        manifest.ROOT = self.dir
+
+    def tearDown(self):
+        manifest.ROOT = self.old_root
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_check_junk_rejects_packaging_junk_in_l10n(self):
+        l10n_dir = pathlib.Path(self.dir, 'extensions', 'alpha', 'l10n')
+        l10n_dir.mkdir(parents=True)
+        (l10n_dir / '._en.json').write_bytes(b'junk')
+        (l10n_dir / '.DS_Store').write_bytes(b'junk')
+        problems = manifest.check_junk('alpha')
+        self.assertEqual(len(problems), 2)
+        self.assertTrue(any('l10n/._en.json' in item for item in problems))
+        self.assertTrue(any('l10n/.DS_Store' in item for item in problems))
+
+    def test_check_accepts_unchanged_auto_patched_fallback_extension(self):
+        ext_dir = pathlib.Path(self.dir, 'extensions', 'alpha')
+        ext_dir.mkdir(parents=True)
+        source_manifest = {
+            'manifest_version': 1,
+            'id': 'alpha',
+            'version': '1.0.0',
+            'name': 'Alpha',
+            'engines': {'persona': '>=202612141557'},
+            'permissions': {'secrets': {'keys': ['example']}},
+        }
+        (ext_dir / manifest.NEW).write_text(json.dumps(source_manifest))
+        codeowners = pathlib.Path(self.dir, '.github', 'CODEOWNERS')
+        codeowners.parent.mkdir(parents=True)
+        codeowners.write_text(''.join(f'/{entry} @owner\n' for entry in manifest.CODEOWNED))
+        prior_entry = {
+            'manifest': {
+                'manifest_version': 1,
+                'id': 'alpha',
+                'version': '1.0.0',
+                'name': 'Alpha',
+                'engines': {'persona': '>=202611230000'},
+            },
+            'packages': [{'url': 'oci:ghcr.io/nwverse/persona-extensions/alpha@sha256:' + '1' * 64,
+                          'sha256': '2' * 64, 'size': 10}],
+            'releases': [{
+                'manifest': dict(source_manifest, version='1.0.1'),
+                'packages': [{'url': 'oci:ghcr.io/nwverse/persona-extensions/alpha@sha256:' + '3' * 64,
+                              'sha256': '4' * 64, 'size': 10}],
+            }],
+            'tags': [],
+        }
+        fake_catalog = pathlib.Path(self.dir, 'persona-extensions.json')
+        fake_catalog.write_text('{}')
+        stderr = io.StringIO()
+        with mock.patch.object(manifest, 'CODEOWNERS', str(codeowners)), \
+                mock.patch.object(manifest.catalog, 'CATALOG', fake_catalog), \
+                mock.patch.object(manifest.catalog, 'verified', return_value=(b'{}', {'extensions': [prior_entry]})), \
+                redirect_stderr(stderr):
+            ok = manifest.check()
+        self.assertTrue(ok, stderr.getvalue())
 
 
 if __name__ == '__main__':

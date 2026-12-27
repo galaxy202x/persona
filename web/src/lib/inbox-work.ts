@@ -7,7 +7,8 @@ import { itemHeaders, sameManager, useKnownDefault } from "./manager-choice";
 import { currentRoster, onRoster } from "./managers";
 import type { Route } from "./router";
 import { useStore } from "./store";
-import { explicitTodoItemType, type Todo } from "./todos";
+import type { Todo } from "./todos";
+import { explicitTodoItemType } from "./todo-lines";
 
 const PERSONAL_TODOS = "personal-todos";
 const TASK_WORKSPACE = "task-workspace";

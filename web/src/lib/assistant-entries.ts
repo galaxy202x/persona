@@ -5,7 +5,7 @@ import { cardDismissed, cardFiled, cardSent, hasDeferredPlanTasks, startFailure,
 import { cardBucket, taskCardSlots, taskInConversation, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
-import { finishedAt, hasActiveAgentWork, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, supersededFailedStarts, triage } from "./todo-triage";
+import { finishedAt, hasActiveAgentWork, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, recheckDecision, supersededFailedStarts, triage } from "./todo-triage";
 import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldForBriefing, heldForSupervisor, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeSessionKey, requestHome, sessionKey as pairKey, sessionRowKey } from "./child-sessions";
@@ -512,8 +512,8 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     // A user_check round follows the same Later/Dismiss rules as a decision. Its parent may still carry live
     // confirmation steps, so hiding the verification must not hide those independently actionable steps.
     const later = Boolean(activeDecisionLater(todo) || input.deferred?.[decisionLaterKey(todo)]);
-    const hiddenDecision = !deliveryApproval && status !== "needs_you" && (decision || userCheck) &&
-      (decisionDismissed(todo) || later);
+    const hiddenDecision = !deliveryApproval && (recheckDecision(todo) ||
+      (status !== "needs_you" && (decision || userCheck) && (decisionDismissed(todo) || later)));
     const parentSteps = !approvalElsewhere && carried.get(todo.id);
     if (parentSteps) {
       // The hub can project an owner decision before the detailed ask reaches the client.

@@ -122,7 +122,7 @@ func (w *watcher) step() {
 
 func (w *watcher) maybeSnapshot(now time.Time, u usage) string {
 	w.mu.Lock()
-	if w.threshold == 0 || w.dir == "" || u.inUse < w.threshold || !w.last.IsZero() && now.Sub(w.last) < cooldown {
+	if w.threshold == 0 || w.dir == "" || u.inUse < w.threshold || (!w.last.IsZero() && !now.Before(w.last) && now.Sub(w.last) < cooldown) {
 		snap := w.lastSnapshot
 		w.mu.Unlock()
 		return snap

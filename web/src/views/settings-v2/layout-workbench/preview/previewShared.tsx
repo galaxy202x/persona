@@ -54,6 +54,7 @@ export function PreviewZone({
   activeRegionId,
   focusedItemId,
   className,
+  leftOut,
   onSelectZone,
   children,
 }: {
@@ -61,9 +62,12 @@ export function PreviewZone({
   activeRegionId: string;
   focusedItemId: string | null;
   className?: string;
+  /** The region is left out (advanced options off): draw the children as plain background that cannot be selected. */
+  leftOut?: boolean;
   onSelectZone: (regionId: string, anchor: HTMLElement | null) => void;
   children: ReactNode;
 }) {
+  if (leftOut) return <div className={className}>{children}</div>;
   const isActive = activeRegionId === regionId;
   const hasFocus = isActive && focusedItemId !== null;
   return (
@@ -89,7 +93,6 @@ export function visibleForBar(
   showHidden: boolean,
   limit?: number,
   exemptFromLimit?: ReadonlySet<string>,
-  adoptedOnly = false,
 ): { exposed: ResolvedWorkbenchItem[]; overflow: ResolvedWorkbenchItem[] } {
   const effectiveLimit = limit !== undefined && limit >= 0 ? limit : undefined;
   const exposed: ResolvedWorkbenchItem[] = [];
@@ -105,13 +108,12 @@ export function visibleForBar(
         exposed.push(entry);
         continue;
       }
-      const countsTowardLimit = !adoptedOnly || entry.source === "live";
-      if (effectiveLimit === undefined || !countsTowardLimit || pinnedSeen < effectiveLimit) {
+      if (effectiveLimit === undefined || pinnedSeen < effectiveLimit) {
         exposed.push(entry);
       } else {
         spilled.push(entry);
       }
-      if (countsTowardLimit) pinnedSeen += 1;
+      pinnedSeen += 1;
     } else if (entry.visibility === "more") {
       more.push(entry);
     } else if (showHidden) {

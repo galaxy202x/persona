@@ -409,3 +409,286 @@ test("openDetached and updateDetached do not return ok when the view is closed, 
   gates.shift()!();
   assert.deepEqual(await disposedOpen, { ok: false, error: "sandbox_unverified" });
 });
+
+test("updateDetached superseding an in-flight openDetached or earlier updateDetached keeps the live view intact", async t => {
+  const { ipcMain, session, HtmlSandboxController } = await loadController(t);
+  const hubSession = createFakeSession(true);
+  const detachedSession = session.fromPartition(HTML_SANDBOX_PARTITION);
+  const win = createFakeMainWindow(hubSession);
+
+  // Realistic Chromium/Electron loadURL behavior: starting a newer loadURL on the same WebContents
+  // aborts the still-pending earlier loadURL with code === "ERR_ABORTED".
+  let activeLoad: { url: string; abort: () => void; finish: () => void } | null = null;
+  let createdView: ControlledView | undefined;
+
+  const controller = new HtmlSandboxController(win as unknown as BrowserWindow, {
+    onEvent() {},
+    getDetachedSession: () => detachedSession as unknown as Session,
+    createView: () => {
+      const mainFrame = { url: "about:blank" };
+      const webContents = Object.assign(new EventEmitter(), {
+        mainFrame,
+        destroyed: false,
+        setWindowOpenHandler() {},
+        getURL() { return mainFrame.url; },
+        loadURL(url: string) {
+          if (activeLoad) {
+            const prev = activeLoad;
+            activeLoad = null;
+            prev.abort();
+          }
+          return new Promise<void>((resolve, reject) => {
+            const current = {
+              url,
+              abort() {
+                const err = Object.assign(new Error("ERR_ABORTED (-3)"), { code: "ERR_ABORTED" });
+                reject(err);
+              },
+              finish() {
+                if (activeLoad === current) activeLoad = null;
+                if (webContents.destroyed) {
+                  reject(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED" }));
+                  return;
+                }
+                let navPrevented = false;
+                webContents.emit("will-frame-navigate", {
+                  url,
+                  isMainFrame: true,
+                  frame: mainFrame,
+                  initiator: null,
+                  preventDefault() { navPrevented = true; },
+                });
+                if (navPrevented) {
+                  reject(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED" }));
+                  return;
+                }
+                if (!queryBeforeRequest(detachedSession, url)) {
+                  reject(new Error("ERR_BLOCKED_BY_CLIENT"));
+                  return;
+                }
+                mainFrame.url = url;
+                resolve();
+              },
+            };
+            activeLoad = current;
+          });
+        },
+        isDestroyed() { return webContents.destroyed; },
+        close() {
+          webContents.destroyed = true;
+          if (activeLoad) {
+            const prev = activeLoad;
+            activeLoad = null;
+            prev.abort();
+          }
+        },
+      });
+      createdView = {
+        webContents,
+        setBounds() {},
+        setBackgroundColor() {},
+        setVisible() {},
+      };
+      return createdView as unknown as WebContentsView;
+    },
+    ipc: ipcMain as unknown as typeof import("electron").ipcMain,
+  });
+  t.after(() => controller.dispose());
+  assert.equal(controller.install().verified, true);
+
+  const bounds = { x: 0, y: 0, width: 320, height: 240 };
+
+  // 1) updateDetached({ html }) arrives while openDetached is still loading: Chromium aborts openDetached's
+  // loadURL with ERR_ABORTED. openDetached MUST NOT destroy the live view out from under updateDetached.
+  const openPromise = controller.openDetached({
+    id: "live-card",
+    displayMode: "side_panel",
+    html: "<p>v1</p>",
+    nonce: "n1",
+    bounds,
+  });
+  const updatePromise = controller.updateDetached({ id: "live-card", html: "<p>v2</p>" });
+
+  // Wait a microtask so openDetached's catch handler runs before updateDetached finishes committing.
+  await Promise.resolve();
+  assert.equal(createdView!.webContents.destroyed, false, "superseded openDetached must not destroy the live view");
+  assert.equal(win.contentView.childViews.length, 1, "live view must remain attached to host contentView");
+
+  activeLoad!.finish();
+  const [openResult, updateResult] = await Promise.all([openPromise, updatePromise]);
+  assert.deepEqual(openResult, { ok: true });
+  assert.deepEqual(updateResult, { ok: true });
+  assert.equal(createdView!.webContents.destroyed, false);
+  assert.equal(createdView!.webContents.getURL(), encodeDetachedHtmlDataURL("<p>v2</p>"));
+
+  // 2) Overlapping updateDetached({ html }) supersedes an earlier in-flight updateDetached({ html }).
+  const updateA = controller.updateDetached({ id: "live-card", html: "<p>v3</p>" });
+  const updateB = controller.updateDetached({ id: "live-card", html: "<p>v4</p>" });
+  await Promise.resolve();
+  activeLoad!.finish();
+  assert.deepEqual(await updateA, { ok: true });
+  assert.deepEqual(await updateB, { ok: true });
+  assert.equal(createdView!.webContents.destroyed, false);
+  assert.equal(createdView!.webContents.getURL(), encodeDetachedHtmlDataURL("<p>v4</p>"));
+
+  // Replay of any previous document URL remains strictly denied after all superseded loads settle.
+  for (const oldHtml of ["<p>v1</p>", "<p>v2</p>", "<p>v3</p>", "<p>v4</p>"]) {
+    assert.equal(queryBeforeRequest(detachedSession, encodeDetachedHtmlDataURL(oldHtml)), false);
+  }
+});
+
+test("bounded seeded state-machine interleavings preserve view liveness and zero auth-token leaks", async t => {
+  const SEEDS = [13, 37, 101, 409];
+  const STEPS = 30;
+  const VIEW_IDS = ["card-a", "card-b"];
+  const HTMLS = ["<p>one</p>", "<p>two</p>", "<p>three</p>"];
+  const nextRand = (s: { v: number }) => {
+    s.v = (Math.imul(s.v, 1664525) + 1013904223) >>> 0;
+    return s.v / 0x1_0000_0000;
+  };
+
+  for (const seed of SEEDS) {
+    const rng = { v: seed };
+    const { ipcMain, session, HtmlSandboxController } = await loadController(t);
+    const hubSession = createFakeSession(true);
+    const detachedSession = session.fromPartition(HTML_SANDBOX_PARTITION);
+    const win = createFakeMainWindow(hubSession);
+
+    interface PendingLoad {
+      readonly view: ControlledView;
+      readonly url: string;
+      settle: (kind: "commit" | "fail") => void;
+      abort: () => void;
+    }
+    const pendingByView = new Map<ControlledView, PendingLoad>();
+    const allPending: PendingLoad[] = [];
+    const expectedOpen = new Set<string>();
+    const inFlightOps: Promise<unknown>[] = [];
+
+    const controller = new HtmlSandboxController(win as unknown as BrowserWindow, {
+      onEvent() {},
+      getDetachedSession: () => detachedSession as unknown as Session,
+      createView: () => {
+        const mainFrame = { url: "about:blank" };
+        let viewRef!: ControlledView;
+        const webContents = Object.assign(new EventEmitter(), {
+          mainFrame,
+          destroyed: false,
+          setWindowOpenHandler() {},
+          getURL() { return mainFrame.url; },
+          loadURL(url: string) {
+            const prior = pendingByView.get(viewRef);
+            if (prior) {
+              pendingByView.delete(viewRef);
+              prior.abort();
+            }
+            return new Promise<void>((resolve, reject) => {
+              let done = false;
+              const rec: PendingLoad = {
+                view: viewRef,
+                url,
+                abort() {
+                  if (done) return;
+                  done = true;
+                  reject(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED" }));
+                },
+                settle(kind) {
+                  if (done) return;
+                  done = true;
+                  if (pendingByView.get(viewRef) === rec) pendingByView.delete(viewRef);
+                  if (kind === "fail" || webContents.destroyed) {
+                    reject(new Error("ERR_FAILED"));
+                    return;
+                  }
+                  let navPrevented = false;
+                  webContents.emit("will-frame-navigate", {
+                    url,
+                    isMainFrame: true,
+                    frame: mainFrame,
+                    initiator: null,
+                    preventDefault() { navPrevented = true; },
+                  });
+                  if (navPrevented) {
+                    reject(Object.assign(new Error("ERR_ABORTED"), { code: "ERR_ABORTED" }));
+                    return;
+                  }
+                  if (!queryBeforeRequest(detachedSession, url)) {
+                    reject(new Error("ERR_BLOCKED_BY_CLIENT"));
+                    return;
+                  }
+                  mainFrame.url = url;
+                  resolve();
+                },
+              };
+              pendingByView.set(viewRef, rec);
+              allPending.push(rec);
+            });
+          },
+          isDestroyed() { return webContents.destroyed; },
+          close() {
+            webContents.destroyed = true;
+            const prior = pendingByView.get(viewRef);
+            if (prior) {
+              pendingByView.delete(viewRef);
+              prior.abort();
+            }
+          },
+        });
+        viewRef = {
+          webContents,
+          setBounds() {},
+          setBackgroundColor() {},
+          setVisible() {},
+        };
+        return viewRef as unknown as WebContentsView;
+      },
+      ipc: ipcMain as unknown as typeof import("electron").ipcMain,
+    });
+    assert.equal(controller.install().verified, true);
+    const bounds = { x: 0, y: 0, width: 300, height: 220 };
+
+    for (let step = 0; step < STEPS; step++) {
+      const id = VIEW_IDS[Math.floor(nextRand(rng) * VIEW_IDS.length)]!;
+      const html = HTMLS[Math.floor(nextRand(rng) * HTMLS.length)]!;
+      const op = Math.floor(nextRand(rng) * 5);
+      if (op === 0) {
+        expectedOpen.add(id);
+        inFlightOps.push(controller.openDetached({ id, displayMode: "side_panel", html, nonce: `n-${step}`, bounds }));
+      } else if (op === 1) {
+        inFlightOps.push(controller.updateDetached({ id, html }));
+      } else if (op === 2) {
+        inFlightOps.push(controller.updateDetached({ id, bounds: { x: 0, y: 0, width: 320 + step, height: 240 } }));
+      } else if (op === 3) {
+        expectedOpen.delete(id);
+        inFlightOps.push(controller.closeDetached(id));
+      } else {
+        const livePending = [...pendingByView.values()];
+        if (livePending.length > 0) {
+          const picked = livePending[Math.floor(nextRand(rng) * livePending.length)]!;
+          picked.settle("commit");
+        }
+      }
+      await Promise.resolve();
+      await Promise.resolve();
+      assert.equal(
+        win.contentView.childViews.length,
+        expectedOpen.size,
+        `seed=${seed} step=${step} childViews mismatch`,
+      );
+    }
+
+    // Drain every remaining pending load and verify zero leaked authorization tokens.
+    for (const rec of allPending) rec.settle("commit");
+    await Promise.all(inFlightOps);
+    assert.equal(win.contentView.childViews.length, expectedOpen.size, `seed=${seed} final childViews mismatch`);
+    for (const html of HTMLS) {
+      assert.equal(
+        queryBeforeRequest(detachedSession, encodeDetachedHtmlDataURL(html)),
+        false,
+        `seed=${seed} leaked one-shot authorization for ${html}`,
+      );
+    }
+    controller.dispose();
+    assert.equal(win.contentView.childViews.length, 0);
+  }
+});

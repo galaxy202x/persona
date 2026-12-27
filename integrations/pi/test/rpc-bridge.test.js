@@ -253,6 +253,69 @@ test('crashed detached group kill path is tolerated for a vanished group', async
   assert.equal(client.exitHandled, true)
 })
 
+test('backpressured stdin writes settle promptly on close or exit without deadlocking writeChain', async (t) => {
+  // Case 1: stdin closes while backpressured without emitting drain or error.
+  {
+    const { client, child } = await startClient(t, { requestTimeoutMs: 2000 })
+    child.stdin.write = (chunk) => {
+      child.stdin.chunks.push(String(chunk))
+      return false
+    }
+    const cmd = client.command('backpressured', {}, { timeoutMs: 2000 })
+    const queuedWrite = client.writeLine({ type: 'follow_up_write' })
+    await waitFor(() => child.stdin.chunks.length >= 2)
+    child.stdin.destroyed = true
+    child.stdin.emit('close')
+
+    const outcome = await Promise.race([
+      Promise.all([
+        cmd.then(() => 'resolved', (err) => err.code),
+        queuedWrite,
+      ]),
+      new Promise((resolve) => setTimeout(() => resolve('hung'), 250)),
+    ])
+    assert.deepEqual(outcome, ['write_failed', false])
+  }
+
+  // Case 2: child exits while stdin is backpressured and never emits close/drain.
+  {
+    const { client, child } = await startClient(t, { requestTimeoutMs: 2000 })
+    child.stdin.write = (chunk) => {
+      child.stdin.chunks.push(String(chunk))
+      return false
+    }
+    const writePromise = client.writeLine({ type: 'backpressured_exit' })
+    await waitFor(() => child.stdin.chunks.length >= 2)
+    child.emitExit(1, null)
+
+    const outcome = await Promise.race([
+      writePromise,
+      new Promise((resolve) => setTimeout(() => resolve('hung'), 250)),
+    ])
+    assert.equal(outcome, false)
+  }
+})
+
+test('exit flushes and dispatches an unterminated final stdout JSONL response before rejecting remaining pending commands', async (t) => {
+  const { client, child } = await startClient(t)
+  const answered = client.command('final_op', {})
+  const unanswered = client.command('still_waiting', {})
+  await waitFor(() => child.stdin.chunks.length >= 3)
+  const answeredReq = JSON.parse(child.stdin.chunks[1])
+
+  const unansweredCheck = assert.rejects(unanswered, (err) => err instanceof PiRpcError && err.code === 'process_exited')
+
+  // Final response written without trailing newline immediately before exit.
+  child.stdout.emit(
+    'data',
+    Buffer.from(JSON.stringify({ type: 'response', id: answeredReq.id, success: true, data: { ok: 42 } }), 'utf8'),
+  )
+  child.emitExit(0, null)
+
+  assert.deepEqual(await answered, { ok: 42 })
+  await unansweredCheck
+})
+
 test('a real crashed worker reaps descendants in its detached group', { skip: process.platform === 'win32' }, async (t) => {
   const script = `
     import { spawn } from 'node:child_process'

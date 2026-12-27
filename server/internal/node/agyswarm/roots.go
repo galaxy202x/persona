@@ -1,6 +1,7 @@
 package agyswarm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,28 +14,106 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-var (
-	agyConfigDirRe = lazyre.New(`(?:^|\x00| )ANTIGRAVITY_CLI_CONFIG_DIR=([^\x00\n ]+)`)
-	agyHomeRe      = lazyre.New(`(?:^|\x00| )HOME=([^\x00\n ]+)`)
-)
-
 // RootFromEnvBytes extracts ANTIGRAVITY_CLI_CONFIG_DIR or HOME/.gemini/antigravity-cli from
-// a raw process environment buffer (/proc/<pid>/environ or ps -E output).
+// a raw process environment buffer (/proc/<pid>/environ, kern.procargs2, or ps -E output).
 func RootFromEnvBytes(env []byte) string {
 	if len(env) == 0 {
 		return ""
 	}
-	if m := agyConfigDirRe.FindSubmatch(env); m != nil {
-		return string(m[1])
+	var cfgDir, home string
+	if bytes.IndexByte(env, 0) >= 0 {
+		for _, entry := range bytes.Split(env, []byte{0}) {
+			k, v, ok := bytes.Cut(entry, []byte{'='})
+			if !ok {
+				continue
+			}
+			val := string(v)
+			if strings.TrimSpace(val) == "" {
+				continue
+			}
+			switch string(k) {
+			case "ANTIGRAVITY_CLI_CONFIG_DIR":
+				if cfgDir == "" {
+					cfgDir = val
+				}
+			case "HOME":
+				if home == "" {
+					home = val
+				}
+			}
+		}
+	} else {
+		s := string(env)
+		cfgDir = psEnvValue(s, "ANTIGRAVITY_CLI_CONFIG_DIR")
+		if cfgDir == "" {
+			home = psEnvValue(s, "HOME")
+		}
 	}
-	if m := agyHomeRe.FindSubmatch(env); m != nil {
-		return filepath.Join(string(m[1]), ".gemini", "antigravity-cli")
+	if cfgDir != "" {
+		return cfgDir
+	}
+	if home != "" {
+		return filepath.Join(home, ".gemini", "antigravity-cli")
 	}
 	return ""
+}
+
+func psEnvValue(s, key string) string {
+	prefix := key + "="
+	for off := 0; off < len(s); {
+		rel := strings.Index(s[off:], prefix)
+		if rel < 0 {
+			return ""
+		}
+		idx := off + rel
+		if idx > 0 {
+			prev := s[idx-1]
+			if prev != ' ' && prev != '\n' && prev != '\r' && prev != '\t' {
+				off = idx + len(prefix)
+				continue
+			}
+		}
+		valStart := idx + len(prefix)
+		end := valStart
+		for end < len(s) {
+			if s[end] == '\n' || s[end] == '\r' {
+				break
+			}
+			if (s[end] == ' ' || s[end] == '\t') && startsEnvAssign(s[end+1:]) {
+				break
+			}
+			end++
+		}
+		val := strings.TrimRight(s[valStart:end], " \t")
+		if strings.TrimSpace(val) != "" {
+			return val
+		}
+		off = end
+	}
+	return ""
+}
+
+func startsEnvAssign(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '=' {
+			return true
+		}
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
+	}
+	return false
 }
 
 // CleanDataDir returns a cleaned absolute directory path, or "" if invalid.
@@ -99,7 +178,7 @@ func HasBrainDir(root string) bool {
 
 // HasConversation reports whether root/brain/conversation exists as a real directory (not a symlink).
 func HasConversation(root, conversation string) bool {
-	if root == "" || conversation == "" {
+	if root == "" || !ValidConversationID(conversation) {
 		return false
 	}
 	st, err := os.Lstat(filepath.Join(root, "brain", conversation))
@@ -152,6 +231,9 @@ func PrefixForRoot(def, rootDir, defaultRuntimeID string, visitRuntimes func(yie
 	if rootDir == "" || visitRuntimes == nil {
 		return ""
 	}
+	if sameDir == nil {
+		sameDir = func(a, b string) bool { return a == b }
+	}
 	def = filepath.Clean(def)
 	var prefix string
 	visitRuntimes(func(runtimeID, dataDir, firstSessionID string) bool {
@@ -175,6 +257,12 @@ func PrefixForRoot(def, rootDir, defaultRuntimeID string, visitRuntimes func(yie
 
 // KnownConversationRoot checks extra[start:] under mu for the first root holding conversation.
 func KnownConversationRoot(mu *sync.Mutex, extra *[]string, conversation string, start int) (string, int) {
+	if mu == nil || extra == nil {
+		return "", 0
+	}
+	if start < 0 {
+		start = 0
+	}
 	mu.Lock()
 	total := len(*extra)
 	var roots []string
@@ -205,8 +293,17 @@ func RememberRoot(mu *sync.Mutex, extra *[]string, def, dir string) {
 
 // ValidTranscriptPath reports whether path is empty or lies under def or any discovered extra root.
 func ValidTranscriptPath(def, path string, mu *sync.Mutex, extra *[]string, scan func(), pathUnder func(root, p string) bool) bool {
-	if path == "" || pathUnder(def, path) {
+	if path == "" {
 		return true
+	}
+	if pathUnder == nil {
+		return false
+	}
+	if pathUnder(def, path) {
+		return true
+	}
+	if mu == nil || extra == nil {
+		return false
 	}
 	mu.Lock()
 	known := slices.Clone(*extra)
@@ -235,6 +332,9 @@ func ValidTranscriptPath(def, path string, mu *sync.Mutex, extra *[]string, scan
 
 // WalkProcRoots performs a bounded BFS over a process tree collecting unique Antigravity data roots.
 func WalkProcRoots(ctx context.Context, roots []int, children map[int][]int, maxProcs int, rootOfPID func(int) string) []string {
+	if rootOfPID == nil {
+		return nil
+	}
 	seen := map[int]bool{}
 	queue := slices.Clone(roots)
 	var out []string
@@ -266,13 +366,14 @@ func (g *ScanGate) recordScanLocked(key string, at time.Time, rescan time.Durati
 		g.scanned = map[string]time.Time{}
 	} else if len(g.scanned) >= 64 {
 		maps.DeleteFunc(g.scanned, func(_ string, t time.Time) bool {
-			return at.Sub(t) >= rescan
+			elapsed := at.Sub(t)
+			return elapsed < 0 || elapsed >= rescan
 		})
 		if len(g.scanned) >= 64 {
 			var oldestKey string
 			var oldestAt time.Time
 			for k, t := range g.scanned {
-				if oldestKey == "" || t.Before(oldestAt) {
+				if oldestKey == "" || t.Before(oldestAt) || (t.Equal(oldestAt) && k < oldestKey) {
 					oldestKey, oldestAt = k, t
 				}
 			}
@@ -290,9 +391,11 @@ func (g *ScanGate) ScanPID(mu *sync.Mutex, extra *[]string, def string, pid int,
 	key := fmt.Sprintf("runtime-pid:%d", pid)
 	at := now()
 	mu.Lock()
-	if last, seen := g.scanned[key]; seen && at.Sub(last) < rescan {
-		mu.Unlock()
-		return
+	if last, seen := g.scanned[key]; seen {
+		if elapsed := at.Sub(last); elapsed >= 0 && elapsed < rescan {
+			mu.Unlock()
+			return
+		}
 	}
 	g.recordScanLocked(key, at, rescan)
 	mu.Unlock()
@@ -329,9 +432,11 @@ func (g *ScanGate) ScanPane(
 			return false
 		}
 	}
-	if last, ok := g.scanned[pane]; ok && at.Sub(last) < rescan {
-		mu.Unlock()
-		return false
+	if last, ok := g.scanned[pane]; ok {
+		if elapsed := at.Sub(last); elapsed >= 0 && elapsed < rescan {
+			mu.Unlock()
+			return false
+		}
 	}
 	if g.scanning == nil {
 		g.scanning = map[string]chan struct{}{}
@@ -342,6 +447,7 @@ func (g *ScanGate) ScanPane(
 	mu.Unlock()
 
 	var found []string
+	completed := false
 	defer func() {
 		end := now()
 		mu.Lock()
@@ -350,7 +456,9 @@ func (g *ScanGate) ScanPane(
 				*extra = append(*extra, root)
 			}
 		}
-		g.recordScanLocked(pane, end, rescan)
+		if completed {
+			g.recordScanLocked(pane, end, rescan)
+		}
 		delete(g.scanning, pane)
 		mu.Unlock()
 		close(done)
@@ -364,6 +472,7 @@ func (g *ScanGate) ScanPane(
 		}
 		found = append(found, root)
 	}
+	completed = ctx.Err() == nil
 	return len(found) > 0
 }
 

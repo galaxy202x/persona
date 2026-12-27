@@ -102,7 +102,11 @@ func TestInboxModelOutboundToolsDenied(t *testing.T) {
 			requireInboxRefusal(t, res, name)
 		})
 	}
-	for _, name := range []string{"phone_notify", "phone_messages_compose", "phone_clipboard_set", "phone_shortcut_run"} {
+	for _, name := range []string{
+		"phone_notify", "phone_messages_compose", "phone_clipboard_set", "phone_shortcut_run",
+		"phone_photos_favorite", "phone_photos_album_create", "phone_photos_album_add",
+		"phone_photos_album_remove", "phone_photos_delete", "phone_photos_review_create",
+	} {
 		t.Run(name, func(t *testing.T) {
 			requireInboxRefusal(t, inboxTool(t, h, "s1", name, `{}`), name)
 		})
@@ -146,7 +150,11 @@ func TestInboxModelReadOnlyInvestigationAndSuggestion(t *testing.T) {
 	if calls := h.f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); len(calls) != 1 {
 		t.Fatalf("phone read executed %d times, want 1", len(calls))
 	}
-	for _, name := range []string{"agents_list", "task_list", "task_get"} {
+	for _, name := range []string{
+		"agents_list", "task_list", "task_get",
+		"phone_photos_recent", "phone_photo_get", "phone_photos_albums",
+		"phone_photos_contact_sheet", "phone_photos_review_status",
+	} {
 		if _, refused := h.Service.inboxModelRefusal(t.Context(), "server", "s1", OriginInbox, name); refused {
 			t.Fatalf("read-only %s investigation was refused", name)
 		}

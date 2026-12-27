@@ -35,7 +35,7 @@ func (d *DB) RetireOpenPlans(ctx context.Context, mainRotation string, now time.
  WHERE state='open' AND greatest(created_at,updated_at)<$2
  AND ($3='' OR conversation=$3)
  AND jsonb_typeof(tasks)='array'
- AND NOT EXISTS(SELECT FROM todos t WHERE t.plan_id=p.id)
+ AND NOT EXISTS(SELECT FROM `+todosTable+` t WHERE t.plan_id=p.id)
  AND NOT EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(tasks)='array' THEN tasks ELSE '[]'::jsonb END) t
  WHERE jsonb_typeof(t)<>'object' OR COALESCE(NULLIF(t->>'todo_id',''),NULLIF(t->>'reuse_todo',''),
  NULLIF(t->>'continues',''),NULLIF(t->>'parent',''),NULLIF(t->>'standing_hold_plan_id',''),

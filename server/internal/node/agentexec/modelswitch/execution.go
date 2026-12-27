@@ -153,6 +153,11 @@ type execution struct {
 	Goal string `json:"-"`
 	// InPane is session.start's in_pane: a failed start's kept tab to start in (startremedy.go).
 	InPane string `json:"-"`
+	// Categories / CategoriesUnknown carry manager-attested conversation categories decoded from assistant.model
+	// so recovery, cold compaction and TUI restarts sync PERSONA_CATEGORIES before spawning. They are per-lookup
+	// authorization metadata, never part of the execution fingerprint.
+	Categories        *[]string `json:"-"`
+	CategoriesUnknown bool      `json:"-"`
 }
 
 // Execution is the exported alias of execution.

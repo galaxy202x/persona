@@ -5,8 +5,6 @@ package solusvm
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/netip"
@@ -140,17 +138,4 @@ func allDigits(s string) bool {
 		}
 	}
 	return true
-}
-
-// validPin says whether a configured certificate pin is a SHA-256 fingerprint as a browser, openssl ("SHA256
-// Fingerprint=AB:CD…") or a panel shows it: 64 hex digits once the label and separators are gone. A pin that is
-// not would be ignored by core.NewHTTPClient, leaving the user believing the certificate is pinned.
-func validPin(s string) bool {
-	s = strings.NewReplacer("sha256 fingerprint", "", "sha-256", "", "sha256", "", ":", "", " ", "", "=", "").
-		Replace(strings.ToLower(strings.TrimSpace(s)))
-	if len(s) != sha256.Size*2 {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
 }

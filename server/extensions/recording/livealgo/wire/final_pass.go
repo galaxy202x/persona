@@ -35,12 +35,15 @@ type TranscriptSegment struct {
 
 // FinalWindow is one window of a final/replay pass the merge reads: its span
 // in recording seconds, whether the hub's own text stays (kept), whether the
-// pass's times are exact, and the pass's sentences in it. The host's replay
-// window carries additional speaker-voice bookkeeping the merge does not read.
+// pass's times are exact, and the pass's sentences in it. Separated says the job
+// told voices apart here: each sentence's Speaker is then its voice, a label
+// within the recording's pass (empty: not told), never a canonical speaker id.
+// The merge does not read it.
 type FinalWindow struct {
 	From      float64
 	To        float64
 	Kept      bool
 	Exact     bool
+	Separated bool
 	Sentences []TranscriptSegment
 }

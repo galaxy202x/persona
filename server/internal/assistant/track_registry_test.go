@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -15,7 +16,7 @@ import (
 // registry does not know is as strict as the health space.
 func TestTrackPolicy(t *testing.T) {
 	s := newTestService(t, newFakeHub())
-	for slug, want := range map[string]TrackPolicy{"": {}, SpaceHealth: strictPolicy, "qa-unknown": strictPolicy} {
+	for slug, want := range map[string]sceneuse.TrackPolicy{"": {}, SpaceHealth: sceneuse.StrictPolicy(), "qa-unknown": sceneuse.StrictPolicy()} {
 		if got := s.trackPolicy(t.Context(), slug); got != want || s.trackKnown(t.Context(), slug) != (slug != "qa-unknown") {
 			t.Errorf("unexpected policy or registration for %q: %+v", slug, got)
 		}
@@ -54,14 +55,14 @@ func TestTracksFromRegistry(t *testing.T) {
 		t.Errorf("qa-finance = %+v (%v), want its own directory and kind", e, ok)
 	}
 	for _, slug := range []string{"qa-odd-template", "qa-odd-category", "qa-odd-dir", "qa-odd-kind", "tracks"} {
-		if s.trackKnown(ctx, slug) || s.trackPolicy(ctx, slug) != strictPolicy {
+		if s.trackKnown(ctx, slug) || s.trackPolicy(ctx, slug) != sceneuse.StrictPolicy() {
 			t.Errorf("%s: known or not strict", slug)
 		}
 	}
 	if s.trackKnown(ctx, "qa-gone") || !s.trackKnown(ctx, "qa-plain") {
 		t.Error("an archived track is no longer one to name, a live one is")
 	}
-	if s.trackPolicy(ctx, "qa-plain") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-gone") != (TrackPolicy{}) || s.trackPolicy(ctx, "qa-finance") != strictPolicy {
+	if s.trackPolicy(ctx, "qa-plain") != (sceneuse.TrackPolicy{}) || s.trackPolicy(ctx, "qa-gone") != (sceneuse.TrackPolicy{}) || s.trackPolicy(ctx, "qa-finance") != sceneuse.StrictPolicy() {
 		t.Error("a track without default categories has every switch off, one with finance turns every switch on")
 	}
 	want := []denyDir{{compat.StateDir + "/kept/finance", "qa-finance"}}

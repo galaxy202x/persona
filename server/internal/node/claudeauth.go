@@ -143,8 +143,7 @@ func (n *Node) claudeAuthStatusRun(ctx context.Context, name, command, version s
 		// CLAUDE_CONFIG_DIR only when PERSONA_ASSISTANT=1 (launchEnvFor).
 		cmd.Env = identity.Environment(os.Environ(), "PERSONA_ASSISTANT=1")
 	}
-	killGroupOnCancel(cmd)
-	out, _ := cmd.CombinedOutput() // not signed in exits 1, with the same JSON
+	out, _ := oneShot(cmd).CombinedOutput() // not signed in exits 1, with the same JSON
 	if cctx.Err() != nil {
 		return claude.AuthTimeoutStatus(version), nil
 	}

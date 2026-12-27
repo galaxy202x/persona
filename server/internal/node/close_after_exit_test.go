@@ -13,8 +13,7 @@ import (
 // The client's Close has passed its last eligibility check, but discovery has
 // already removed the Agent by the time the node receives the request.
 func TestExplicitCloseAfterAgentExit(t *testing.T) {
-	n, f, cwd := keptAgent(t)
-	n.state.put(sidA, sessionState{Launcher: "claude", Cwd: cwd, Pane: "w1:p1"})
+	n, f, _ := closeAfterExitFixture(t)
 	if _, err := request(t, n, "session.close", map[string]any{"session_id": sidA}); err != nil {
 		t.Fatal(err)
 	}

@@ -403,12 +403,10 @@ describe("the settings search's index", () => {
     }));
   });
 
-  it.each(languages)("finds the Health layout trial in Labs in $lang", ({ t, searchSettings }) => {
-    const title = t("settings-labs.health_workspace_title");
-    expect(searchSettings(title).groups).toContainEqual(expect.objectContaining({
-      tab: "labs", anchor: "health-workspace-lab",
-      group: `${t("settings-labs.health_workspace_area")} › ${title}`,
-    }));
+  it.each(languages)("omits the withdrawn Health workspace and dashboard trials from Labs search in $lang", ({ t, searchSettings }) => {
+    const anchors = searchSettings(t("settings-labs.health_workspace_area")).groups.map((g) => g.anchor);
+    expect(anchors).not.toContain("health-workspace-lab");
+    expect(anchors).not.toContain("health-dashboard-lab");
   });
 
   it.each(languages)("finds the verification drawer trial, and not the withdrawn to-do detail one, in $lang", ({ t, searchSettings }) => {

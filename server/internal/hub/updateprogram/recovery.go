@@ -100,8 +100,7 @@ func decideStart(f recoveryFacts) recoveryDecision {
 	}
 	// The confirmation claimed the update before this start: only its finishing work is left.
 	if f.adopting && f.adoption.InstallComplete && f.adoption.ToBuild == f.build {
-		id, _ := installupgrade.ParseAttemptID(f.adoption.ControlledAttempt)
-		if f.status.Resolved(id) || f.adoption.ControlledAttempt == "" && phase == installupgrade.NoAttempt() {
+		if finishing(f) {
 			return recoveryDecision{step: stepContinue}
 		}
 		return hold
@@ -218,6 +217,20 @@ func committedCandidate(f recoveryFacts) (update.Pending, bool) {
 		return f.record, true
 	}
 	return f.adoption, f.adopting && f.adoption.InstallComplete && MatchesCutoverCandidate(f.status, f.adoption)
+}
+
+// finishing reports whether the adoption record is that of a confirmed update: nothing may go back any more, only the
+// work after the confirmation is left. While the attempt of a committed switch is not resolved, the same record still
+// waits for its confirmation (committedCandidate).
+func finishing(f recoveryFacts) bool {
+	if !f.adopting || !f.adoption.InstallComplete {
+		return false
+	}
+	if f.adoption.ControlledAttempt == "" {
+		return f.status.Phase() == installupgrade.NoAttempt()
+	}
+	id, _ := installupgrade.ParseAttemptID(f.adoption.ControlledAttempt)
+	return f.status.Resolved(id)
 }
 
 // readRecoveryFacts reads the two records beside an already inspected journal.

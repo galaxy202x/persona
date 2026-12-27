@@ -106,7 +106,7 @@
                   "workspace",
                   "full"
                 ],
-                "description": "capability ceiling"
+                "description": "optional capability ceiling (capped at your own level); omit on routine writable tasks to inherit the global permission tier; workspace narrows to acceptEdits"
               },
               "launcher": {
                 "type": "string",

@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Peer, SUBPROTOCOL } from '../../runtime-sdk/index.js'
+import { Peer, RpcError, SUBPROTOCOL } from '../../runtime-sdk/index.js'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { parseConfig } from '../lib/config.js'
 import { createManagedAgentsRuntime } from '../lib/runtime.js'
@@ -1840,6 +1840,196 @@ test('sessions.history does not cache transient listAllSessions or extra getSess
   assert.equal(cached.complete, true)
   assert.equal(listCalls, 3, 'successful catalog should remain cached within TTL')
 })
+
+test('SSE disconnect ends live stream preview and lagging deltas for ingested events are ignored', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Stream end on disconnect' })
+  ma.emit(s.id, { type: 'session.status_running' })
+  const node = await startFakeNode(t, { strict: true })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-stream-end-'))
+
+  const streams = []
+  const customFetch = async (url, init) => {
+    if (String(url).includes('/events/stream')) {
+      let pushFrame
+      let closeStream
+      const body = new ReadableStream({
+        start(controller) {
+          pushFrame = (obj) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(obj)}\n\n`))
+          closeStream = () => { try { controller.close() } catch {} }
+          init?.signal?.addEventListener('abort', closeStream, { once: true })
+        },
+      })
+      streams.push({ pushFrame, closeStream })
+      return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+    }
+    return fetch(url, init)
+  }
+
+  const config = parseConfig({ profiles: [{ id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60 }] })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    fetch: customFetch,
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('session listed', () => node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === sid), 3000)
+  await node.peer.call('session.watch', { session_id: sid, since_seq: 0 })
+  await until('first SSE stream opened', () => streams.length === 1, 3000)
+
+  streams[0].pushFrame({ type: 'event_delta', event_id: 'ev-live', delta: { text: 'Partial reply' } })
+  await until('partial delta pushed', () => node.all('session.delta').some((d) => d.session_id === sid && d.text === 'Partial reply'), 3000)
+
+  // Closing the stream mid-reply must emit streamEnd (empty delta) instead of leaving stale partial text on clients.
+  streams[0].closeStream()
+  await until('streamEnd emitted on SSE disconnect', () => node.all('session.delta').at(-1)?.text === '', 3000)
+
+  // Once an event has already been ingested via sync, a lagging delta for that same event ID must be ignored.
+  const committed = ma.emit(s.id, { type: 'agent.message', content: [{ type: 'text', text: 'Committed answer' }] })
+  await rt.poll()
+  await until('second SSE stream opened', () => streams.length >= 2, 3000)
+  streams[1].pushFrame({ type: 'event_delta', event_id: committed.id, delta: { text: 'Stale replay chunk' } })
+  streams[1].pushFrame({ type: 'event_delta', event_id: 'ev-fresh', delta: { text: 'Fresh live chunk' } })
+  await until('fresh delta pushed', () => node.all('session.delta').some((d) => d.session_id === sid && d.text === 'Fresh live chunk'), 3000)
+  assert.equal(rt.sessions.get(sid).deltas.has(committed.id), false, 'lagging delta for an already-ingested event must not enter s.deltas')
+  assert.equal(node.all('session.delta').some((d) => d.text.includes('Stale replay chunk')), false, 'lagging delta must not emit a ghost stream')
+})
+
+test('transient hub unavailability does not permanently dismiss pending cards and card ids use runtimeOptions.runtime', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Transient ask' })
+  const askEv = ma.emit(s.id, { type: 'agent.tool_use', name: 'bash', input: { command: 'ls' }, evaluated_permission: 'ask' })
+  ma.emit(s.id, { type: 'session.status_idle', stop_reason: { type: 'requires_action', event_ids: [askEv.id] } })
+
+  const node = await startFakeNode(t, { strict: true })
+  let failTransient = true
+  node.resolve = () => {
+    if (failTransient) throw new RpcError('hub away', 'hub_away')
+    return { allow: true }
+  }
+
+  const config = parseConfig({ profiles: [{ id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: false }] })
+  const dir = await mkdtemp(join(tmpdir(), 'ma-ask-unavail-'))
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(dir, 'state.json'),
+    env: { MA_KEY: ma.key },
+    pollScale: 0.05,
+    runtimeOptions: { runtime: 'ma-custom', socketPath: node.path, retryMs: 50, pushDelayMs: 10, answerFirst: 'phone' },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('first ask attempted', () => node.asked.length === 1, 3000)
+  assert.ok(node.asked[0].id.startsWith('ma-custom-'), `expected card id to use runtimeOptions.runtime, got ${node.asked[0].id}`)
+  const sess = rt.sessions.get(sid)
+  await until('first ask settled', () => !sess.asking.has(askEv.id), 3000)
+  assert.equal(sess.dismissed.has(askEv.id), false, 'transient hub_away must not permanently dismiss the pending card')
+
+  failTransient = false
+  await rt.poll()
+  await until('card re-asked after hub recovers', () => node.asked.length === 2, 3000)
+  await until('confirmation sent to server', () => s.events.some((e) => e.type === 'user.tool_confirmation' && e.tool_use_id === askEv.id && e.result === 'allow'), 3000)
+})
+
+test('rowOf and historyRowOf ignore empty processed_at strings and keep newer session metadata timestamps', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const nowMs = Date.now()
+  const tMeta = new Date(nowMs - 30_000).toISOString()
+  const tCreated = new Date(nowMs - 10_000).toISOString()
+  const tOlderEvent = new Date(nowMs - 120_000).toISOString()
+
+  const emptyBoth = ma.create({ title: 'Empty event timestamps' })
+  const ev1 = ma.emit(emptyBoth.id, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } })
+  ev1.processed_at = ''
+  ev1.created_at = ''
+  emptyBoth.updated_at = tMeta
+
+  const emptyProcessed = ma.create({ title: 'Empty processed_at with created_at' })
+  const ev2 = ma.emit(emptyProcessed.id, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } })
+  ev2.processed_at = ''
+  ev2.created_at = tCreated
+  emptyProcessed.updated_at = tMeta
+
+  const newerMeta = ma.create({ title: 'Newer meta updatedAt' })
+  const ev3 = ma.emit(newerMeta.id, { type: 'session.status_idle', stop_reason: { type: 'end_turn' } })
+  ev3.processed_at = tOlderEvent
+  newerMeta.updated_at = tMeta
+
+  const node = await startFakeNode(t, { strict: true })
+  const config = parseConfig({ profiles: [{ id: 'cloud', mode: 'self', base_url: ma.url, api_key: 'env:MA_KEY', poll_seconds: 60, stream: false }] })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(await mkdtemp(join(tmpdir(), 'ma-ts-')), 'state.json'),
+    env: { MA_KEY: ma.key },
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const push = await until('all 3 sessions listed', () => {
+    const list = node.last('runtime.sessions')?.sessions ?? []
+    return list.length === 3 ? list : undefined
+  }, 3000)
+  const byId = new Map(push.map((r) => [r.session_id, r]))
+  assert.equal(byId.get(`cloud.${emptyBoth.id}`)?.updated_at, tMeta)
+  assert.equal(byId.get(`cloud.${emptyProcessed.id}`)?.updated_at, tCreated)
+  assert.equal(byId.get(`cloud.${newerMeta.id}`)?.updated_at, tMeta)
+
+  const hist = await historyCall(node)
+  const histById = new Map(hist.rows.map((r) => [r.session_id, r]))
+  assert.equal(histById.get(`cloud.${emptyProcessed.id}`)?.active_at, tCreated)
+})
+
+test('session.send reports delivered: none when local secret resolution fails before fetch', async (t) => {
+  const ma = await startFakeMA()
+  t.after(() => ma.close())
+  const s = ma.create({ title: 'Missing model secret' })
+  const node = await startFakeNode(t, { strict: true })
+  const config = parseConfig({
+    profiles: [{
+      id: 'cloud',
+      mode: 'self',
+      base_url: ma.url,
+      api_key: 'env:MA_KEY',
+      model_headers: { Authorization: 'env:MISSING_MODEL_KEY' },
+      poll_seconds: 60,
+      stream: false,
+    }],
+  })
+  const rt = createManagedAgentsRuntime({
+    config,
+    statePath: join(await mkdtemp(join(tmpdir(), 'ma-secret-send-')), 'state.json'),
+    env: { MA_KEY: ma.key },
+    pollScale: 0.05,
+    runtimeOptions: { socketPath: node.path, retryMs: 50, pushDelayMs: 10 },
+  })
+  await rt.start()
+  t.after(() => rt.stop())
+  await node.ready
+
+  const sid = `cloud.${s.id}`
+  await until('session listed', () => node.last('runtime.sessions')?.sessions?.some((r) => r.session_id === sid), 3000)
+  await assert.rejects(
+    () => node.peer.call('session.send', { session_id: sid, text: 'hello' }),
+    (err) => err?.code === 'send_failed' && err?.data?.delivered === 'none',
+  )
+})
+
 
 
 

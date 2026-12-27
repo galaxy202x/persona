@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRepoMachineTree, hasWorkspacePin, sessionWorkspace, showsWorktreeLevel, type RepoCatalogOptions, type RepoWorktree } from "./agent-repos";
+import { buildRepoMachineTree, groupRepoProjects, hasWorkspacePin, repositorySearchText, sessionWorkspace, showsWorktreeLevel, type RepoCatalogOptions, type RepoWorktree } from "./agent-repos";
 import { workspacePin, type HostWorkspace } from "./workspace-catalog";
 import type { Machine, Session } from "./types";
 
@@ -12,6 +12,57 @@ const rows = (all: Session[], opts: RepoCatalogOptions) => buildRepoMachineTree(
 const desktops = [["codex_app", "codex-project:home"], ["claude_desktop", "claude-environment:account"]] as const;
 
 describe("catalog-backed By repo projection", () => {
+  it("isolates matching names and paths by host, leaving partial and older folder rows flat", () => {
+    const same = { cwd: "/code/app", title: "app", project_id: "app", project_path: "/code/app", project_name: "app" };
+    const group = { ...same, project_group_id: "g", project_group_name: "Work" };
+    const catalog = [workspace("a", group), workspace("a", { ...group, source: "paseo" }),
+      workspace("b", { ...group, project_id: undefined, source: "herdr" }),
+      workspace("c", { ...same, project_id: "legacy", project_name: "Original", workspace_kind: "folder-workspace" })];
+    const tree = groupRepoProjects(buildRepoMachineTree([], machines, options(catalog, { showEmptyWorkspaces: true })), true)[0];
+    expect(tree.projectSections?.filter((s) => s.name).map((s) => s.items.map((r) => r.worktrees[0].target!.host)).flat().sort()).toEqual(["orca", "paseo"]);
+    expect(tree.projectSections?.filter((s) => s.name)).toHaveLength(2);
+    expect(tree.repos.find((r) => r.name === "Original")?.worktrees[0].target?.workspaceId).toBe("c");
+    expect(sessionWorkspace(session("other", "a", { space_kind: undefined, cwd: same.cwd }), catalog)).toBeUndefined();
+  });
+
+  it("combines adjacent pinned headings without crossing a pin from a different group", () => {
+    const catalog = ["a", "a", "b", "a"].map((group, i) => workspace(`project-${i}`, {
+      project_id: String(i), project_group_id: group, project_group_name: group, pin_order: i + 1,
+    }));
+    const tree = groupRepoProjects(buildRepoMachineTree([], machines, options(catalog)), true)[0];
+    expect(tree.projectSections?.map((s) => s.name)).toEqual(["a", "b", "a"]);
+    expect(new Set(tree.projectSections?.map((s) => s.key)).size).toBe(3);
+    expect(tree.repos.map((r) => r.worktrees[0].target!.workspaceId)).toEqual(catalog.map((w) => w.source_id));
+  });
+
+  it("orders named project groups by host rank and keeps pins, duplicate labels and independent folders distinct", () => {
+    const group = { project_group_id: "studio", project_group_name: "Home / Studio", project_group_order: 1 };
+    const folder = { ...group, project_id: "folders", project_name: "Studio", workspace_kind: "folder-workspace" };
+    const catalog = [
+      workspace("art", { ...folder, project_order: 2 }),
+      workspace("words", { ...folder, project_order: 1 }),
+      workspace("tool", { ...group, project_group_id: "other", project_group_order: 2, project_order: 1 }),
+      workspace("pinned", { ...group, project_id: "pin", project_name: "Pinned", pin_order: 1 }),
+      workspace("plain", { project_id: "plain", project_name: "Alpha" }),
+    ];
+    const opts = options(catalog, { showEmptyWorkspaces: true });
+    const machinesTree = buildRepoMachineTree([], machines, opts);
+    const sections = groupRepoProjects(machinesTree, true)[0].projectSections!;
+    const ids = sections.map((section) => section.items.map((r) => r.worktrees[0].target!.workspaceId));
+    expect(ids).toEqual([["pinned", "words", "art"], ["tool"], ["plain"]]);
+    expect(sections[0].name).toBe("Home / Studio");
+    expect(sections[0].items.map((r) => r.name)).toEqual(["Pinned", "words", "art"]);
+    expect(sections[1].name).toBe(sections[0].name);
+    expect(sections[1].key).not.toBe(sections[0].key);
+    expect(groupRepoProjects(machinesTree, false)[0].repos.map((r) => r.name))
+      .toEqual(["Pinned", "Alpha", "art", "words", "Project A"]);
+    expect(groupRepoProjects(buildRepoMachineTree([], machines, options(catalog)), true)[0].repos).toHaveLength(1);
+    expect(rows([], { ...opts, search: "STUDIO" }).map((r) => r.name).sort()).toEqual(["art", "pinned", "tool", "words"]);
+    expect(repositorySearchText(session("a", "tool"), opts)).toContain("Home / Studio");
+    expect(repositorySearchText(session("a", "tool", { manager: "other" }), opts)).toBe("");
+    expect(repositorySearchText(session("a", "tool", { machine_id: "machine-b" }), opts)).toBe("");
+  });
+
   it("orders pinned workspaces by newest pin ahead of main and keeps equal paths as independent workspaces", () => {
     const catalog = [
       workspace("main", { source: "paseo", is_main: true, cwd: "/code/shared" }),

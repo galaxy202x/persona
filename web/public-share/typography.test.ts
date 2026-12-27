@@ -45,3 +45,23 @@ it("keeps nested code and tables at the share column width", () => {
   expect(properties(".share-prose .md-inline-code")["font-size"]).toBe("0.875em");
   expect(properties(".share-prose .md-code")["font-size"]).toBe("inherit");
 });
+
+it("keeps strict CJK prose breaks off code and presents verse in the literary face", () => {
+  expect(properties("body")).toMatchObject({ "font-synthesis": "style", "line-break": "strict" });
+  for (const selector of ["code", "pre", "kbd", "samp"]) {
+    expect(properties(selector)["line-break"]).toBe("auto");
+  }
+  expect(properties(":root")["--font-literary"]).toContain('"LXGW WenKai"');
+  const code = ".share-prose pre code:is(.language-poetry, .language-poem)";
+  expect(properties(code)).toMatchObject({
+    "font-family": "var(--font-literary)",
+    "font-weight": "400",
+    "font-size": "1em",
+    "letter-spacing": "0.1em",
+    "line-height": "2.1",
+    "line-break": "strict",
+    "hanging-punctuation": "allow-end",
+    "font-feature-settings": '"halt" 1',
+    "white-space": "pre-wrap",
+  });
+});

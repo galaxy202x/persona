@@ -466,7 +466,7 @@ func TestMainRetriesAnotherConversationsTask(t *testing.T) {
 			task := startSideTask(t, s)
 			waitFor(t, "a failed start", func() bool { return todoNow(s, task.ID).failedStart() })
 			if archive {
-				if _, err := s.setArchived(t.Context(), "server", "side1", true, titleByUser); err != nil {
+				if _, err := s.archive().Set(t.Context(), "server", "side1", true, titleByUser); err != nil {
 					t.Fatal(err)
 				}
 				if got := supervisorOf(todoNow(s, task.ID)); got != "conv1" {
@@ -487,7 +487,7 @@ func TestFormerSideSupervisorCannotRemedy(t *testing.T) {
 	waitFor(t, "the kept start told to its supervising conversation", func() bool {
 		return len(supervisionTo(f, "side1", sigFailed)) == 1
 	})
-	if _, err := s.setArchived(t.Context(), "server", "side1", true, titleByUser); err != nil {
+	if _, err := s.archive().Set(t.Context(), "server", "side1", true, titleByUser); err != nil {
 		t.Fatal(err)
 	}
 	if got := supervisorOf(todoNow(s, task.ID)); got != "conv1" {

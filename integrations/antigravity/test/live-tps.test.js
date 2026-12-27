@@ -271,6 +271,41 @@ describe("live-tps estimator and tracker", () => {
     tracker.end();
     assert.equal(emitted.at(-1), null);
   });
+
+  it("emits immediately instead of stalling when the wall clock steps backward during throttling", () => {
+    let clock = Date.parse("2026-12-02T07:10:00.000Z");
+    const emitted = [];
+    const tracker = createTurnLiveTracker({
+      startedAtMs: clock,
+      throttleMs: 600,
+      heartbeatMs: 0,
+      now: () => clock,
+      isWatching: () => true,
+      onEmit: (p) => {
+        emitted.push(p);
+        return true;
+      },
+    });
+
+    tracker.onChunk("message", "Initial streaming text for the turn.");
+    assert.equal(emitted.length, 1);
+
+    // Step wall clock backward by 10 minutes; next chunk must emit immediately rather than scheduling a 10-minute timer.
+    clock -= 10 * 60 * 1000;
+    tracker.onChunk("message", "More streaming text after backward clock step.");
+    assert.equal(emitted.length, 2);
+    assert.equal(emitted[1].at, new Date(clock).toISOString());
+    tracker.end();
+  });
+
+  it("falls back to usage.output_tokens when top-level output_tokens is zero or empty", () => {
+    const steps = [
+      { step_index: 1, type: "PLANNER_RESPONSE", output_tokens: 0, usage: { output_tokens: 45 } },
+      { step_index: 2, type: "PLANNER_RESPONSE", output_tokens: "", usage: { output_tokens: "55" } },
+      { step_index: 3, type: "PLANNER_RESPONSE", output_tokens: "bad", usage: { output_tokens: 20 } },
+    ];
+    assert.equal(turnOutputTokensFromSteps(steps, 0), 120);
+  });
 });
 
 describe("Antigravity companion end-to-end session.live (agy & agy2)", () => {

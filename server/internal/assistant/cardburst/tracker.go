@@ -273,6 +273,9 @@ func (t *Tracker) Observe(scope string, ix proto.Interaction) Verdict {
 		b.totalInCycle = 0
 		b.suppressed = 0
 	}
+	if !b.openUntil.IsZero() && b.openUntil.Sub(now) > t.cooldown {
+		b.openUntil = now.Add(t.cooldown)
+	}
 
 	// Breaker is already open: fail-closed immediately without extending cooldown indefinitely. A card only the owner
 	// may decide is never refused on their behalf: it is counted below and stays coalesced.
@@ -296,11 +299,11 @@ func (t *Tracker) Observe(scope string, ix proto.Interaction) Verdict {
 		return v
 	}
 
-	// Prune hits outside the sliding window.
+	// Prune hits outside the sliding window (including future-dated hits after a backward clock step).
 	cutoff := now.Add(-t.window)
 	keep := b.hits[:0]
 	for _, ts := range b.hits {
-		if !ts.Before(cutoff) {
+		if !ts.Before(cutoff) && !ts.After(now) {
 			keep = append(keep, ts)
 		}
 	}
@@ -502,7 +505,16 @@ func (t *Tracker) pruneExpiredLocked(now time.Time) {
 	cutoff := now.Add(-t.window)
 	for k, b := range t.buckets {
 		if !b.openUntil.IsZero() && now.Before(b.openUntil) {
+			if b.openUntil.Sub(now) > t.cooldown {
+				b.openUntil = now.Add(t.cooldown)
+			}
+			if b.lastSeen.After(now) {
+				b.lastSeen = now
+			}
 			continue
+		}
+		if b.lastSeen.After(now) {
+			b.lastSeen = now
 		}
 		if b.lastSeen.Before(cutoff) {
 			delete(t.buckets, k)
@@ -511,6 +523,10 @@ func (t *Tracker) pruneExpiredLocked(now time.Time) {
 	}
 	idCutoff := now.Add(-max(t.window, t.cooldown))
 	for id, rec := range t.byID {
+		if rec.seenAt.After(now) {
+			rec.seenAt = now
+			t.byID[id] = rec
+		}
 		if rec.seenAt.Before(idCutoff) {
 			delete(t.byID, id)
 		}
@@ -567,7 +583,11 @@ func (t *Tracker) BreakerSnapshots(now time.Time) []breakerreg.Snapshot {
 		if !b.openUntil.IsZero() && now.Before(b.openUntil) {
 			var since time.Time
 			if t.cooldown > 0 {
-				since = b.openUntil.Add(-t.cooldown)
+				openUntil := b.openUntil
+				if openUntil.Sub(now) > t.cooldown {
+					openUntil = now.Add(t.cooldown)
+				}
+				since = openUntil.Add(-t.cooldown)
 			}
 			// Never emit b.label (may contain raw command/question/plan text); derive safe enum from fingerprint kind.
 			kind, _, _ := strings.Cut(k.fingerprint, ":")

@@ -1,10 +1,16 @@
 import { Colors } from '../design/Colors';
-import { ButtonStyles } from '../design/Controls';
+import { ButtonStyles, SelectStyles } from '../design/Controls';
 import { PersonaSectionLabel, PersonaSheetHeader, PersonaStatusPill } from '../design/NormalizedPrimitives';
 import { PhoneSectionTitle, PhoneStyle } from '../design/PhoneStyle';
 import { Symbols } from '../design/Symbols';
 import { tr } from '../design/Strings';
 import { Tokens } from '../design/Tokens';
+import { cursorPermissionModes } from '../core/PhoneSettingsPermissions';
+import {
+  needsCursorModelConfigTierProbe,
+  resolveAuthoritativeCursorPermissionTier,
+  unifiedPermissionTierTitleKey
+} from '../core/UnifiedPermissionTier';
 import {
   extractUrlHost,
   formatQuotaAmount,
@@ -27,6 +33,7 @@ import {
 } from '../core/ProviderWizard';
 import { AdminWorkspace } from '../models/AdminWorkspace';
 import { ClientModel } from '../models/ClientModel';
+import { settingsV2StateStore } from '../models/SettingsV2State';
 import { toastCenter } from '../models/ToastCenter';
 import { ResourceRow, Wire } from '../models/Wire';
 import { Haptics } from '../platform/Haptics';
@@ -38,6 +45,7 @@ export struct ModelLaunchersDirectory {
   @Require @Param model: ClientModel;
   @Require @Param workspace: AdminWorkspace;
   @Event onRefresh: () => void = () => {};
+  @Event onOpenPermissions: () => void = () => {};
 
   @Local private env: NativeEnvironment = nativeEnvironment;
   @Local private query: string = '';
@@ -52,6 +60,11 @@ export struct ModelLaunchersDirectory {
   @Local private checkResult: LauncherCheck | undefined = undefined;
   @Local private showSourceDefinition: boolean = false;
   @Local private confirmDelete: boolean = false;
+  @Local private persistedModelTier: string = '';
+  @Local private savingCursorMode: boolean = false;
+  @Local private cursorModeOverride: string = '';
+  @Local private cursorModeError: string = '';
+  private cursorProbeSeq: number = 0;
 
   private machineNameMap(): Record<string, string> {
     const out: Record<string, string> = {};
@@ -106,11 +119,108 @@ export struct ModelLaunchersDirectory {
     this.quotaAnswer = undefined;
     this.showSourceDefinition = false;
     this.confirmDelete = false;
+    this.persistedModelTier = '';
+    this.savingCursorMode = false;
+    this.cursorModeOverride = '';
+    this.cursorModeError = '';
+    this.cursorProbeSeq++;
     this.workspace.selectLauncher(l.name);
     this.workspace.reloadLauncherDetail(l.name).catch(() => undefined);
     this.detailOpen = true;
     if (l.kind !== 'api') {
       this.loadQuota(l.name, false).catch(() => undefined);
+    }
+    if (l.agent === 'cursor') {
+      this.probeCursorUnifiedTier(l.name).catch(() => undefined);
+    }
+  }
+
+  private authoritativeCursorTier(): string {
+    const snap = settingsV2StateStore.snapshotFor(this.model);
+    return resolveAuthoritativeCursorPermissionTier(
+      snap.permission_tier,
+      snap.permission_tier_explicit,
+      this.persistedModelTier
+    );
+  }
+
+  private cursorModeLabel(mode: string): string {
+    const clean = (mode || '').trim();
+    if (cursorPermissionModes.includes(clean) || clean === 'auto') {
+      return tr('assistant_feed_permission_' + clean);
+    }
+    return clean ? tr(unifiedPermissionTierTitleKey(clean)) : tr('assistant_feed_permission_default');
+  }
+
+  private async probeCursorUnifiedTier(launcherName: string): Promise<void> {
+    if (!this.model.connected) return;
+    const owner = this.model;
+    const gen = owner.connectionGeneration();
+    const scope = owner.scope();
+    const seq = ++this.cursorProbeSeq;
+    const snap = settingsV2StateStore.snapshotFor(owner);
+    let tier = snap.permission_tier;
+    let explicit = snap.permission_tier_explicit;
+    if (!tier) {
+      try {
+        const profile = await owner.repo().call('/api/v1/assistant');
+        if (seq !== this.cursorProbeSeq || this.detailName !== launcherName || !owner.owns(gen, scope)) return;
+        settingsV2StateStore.ingestAssistantRecord(owner, profile);
+        tier = Wire.text(profile, 'permission_tier') || undefined;
+        explicit = typeof profile['permission_tier_explicit'] === 'boolean'
+          ? (profile['permission_tier_explicit'] as boolean)
+          : undefined;
+      } catch (_) {
+        return;
+      }
+    }
+    if (!needsCursorModelConfigTierProbe(tier, explicit)) return;
+    try {
+      const mc = await owner.repo().call('/api/v1/model-config');
+      if (seq !== this.cursorProbeSeq || this.detailName !== launcherName || !owner.owns(gen, scope)) return;
+      const mcTier = Wire.text(mc, 'permission_tier');
+      if (mcTier) this.persistedModelTier = mcTier;
+    } catch (_) {
+      // Ignore probe failure on older hubs that do not project permission_tier on /model-config.
+    }
+  }
+
+  private openSettings(): void {
+    Haptics.tap();
+    this.detailOpen = false;
+    this.onOpenPermissions();
+  }
+
+  private async saveCursorDefaultMode(l: LauncherView, nextMode: string): Promise<void> {
+    if (this.savingCursorMode || !this.model.connected || !cursorPermissionModes.includes(nextMode)) return;
+    const currentMode = this.cursorModeOverride || l.default_permission_mode || 'bypassPermissions';
+    if (nextMode === currentMode) return;
+    const targetName = l.name;
+    this.savingCursorMode = true;
+    this.cursorModeError = '';
+    try {
+      const reply = await this.model.repo().call(
+        '/api/v1/launchers/' + encodeURIComponent(targetName),
+        'PUT',
+        Wire.payload(['default_permission_mode'], [nextMode])
+      );
+      if (this.detailName !== targetName) return;
+      const updated = Wire.object(reply, 'launcher');
+      const echoed = Wire.text(updated, 'default_permission_mode') || nextMode;
+      this.cursorModeOverride = echoed;
+      if (Object.keys(updated).length > 0) {
+        this.workspace.launcherDetail = updated;
+      }
+      toastCenter.success(tr('saved'));
+      this.onRefresh();
+    } catch (_) {
+      if (this.detailName === targetName) {
+        this.cursorModeError = tr('failed');
+      }
+    } finally {
+      if (this.detailName === targetName) {
+        this.savingCursorMode = false;
+      }
     }
   }
 
@@ -325,6 +435,80 @@ export struct ModelLaunchersDirectory {
             }
             .width('100%').alignItems(HorizontalAlign.Start).padding(Tokens.spaceL)
             .backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
+
+            // Cursor permissions card
+            if (this.detailLauncher()!.agent === 'cursor') {
+              PersonaSectionLabel({ text: tr('cursor_default_permission_mode_title') })
+              Column({ space: Tokens.spaceS }) {
+                if (this.authoritativeCursorTier()) {
+                  Row({ space: Tokens.spaceS }) {
+                    Text(tr('cursor_default_permission_mode_title'))
+                      .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('secondary'))
+                      .maxFontScale(Tokens.typeMaxScale('secondary'))
+                      .fontColor(Colors.secondary)
+                      .layoutWeight(1)
+                    Text(this.cursorModeLabel(this.detailLauncher()!.default_permission_mode || this.authoritativeCursorTier()))
+                      .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('secondary'))
+                      .maxFontScale(Tokens.typeMaxScale('secondary'))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(Colors.ink)
+                  }.width('100%')
+                  Text(tr('unified_permission_cursor_hint'))
+                    .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .fontColor(Colors.secondary)
+                    .width('100%')
+                  Button(tr('unified_permission_open_settings'), { buttonStyle: ButtonStyleMode.TEXTUAL })
+                    .fontSize(Tokens.typeSize('buttonSecondary', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                    .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                    .fontColor(Colors.link)
+                    .constraintSize({ minHeight: Tokens.controlBar })
+                    .onClick(() => this.openSettings())
+                    .id('launcher.detail.cursor_permissions.open')
+                } else {
+                  Row({ space: Tokens.spaceS }) {
+                    Text(tr('cursor_default_permission_mode_title'))
+                      .fontSize(Tokens.typeSize('secondary', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('secondary'))
+                      .maxFontScale(Tokens.typeMaxScale('secondary'))
+                      .fontColor(Colors.secondary)
+                      .layoutWeight(1)
+                    Select(cursorPermissionModes.map((m: string): SelectOption => ({ value: this.cursorModeLabel(m) } as SelectOption)))
+                      .attributeModifier(SelectStyles.inline)
+                      .value(this.cursorModeLabel(this.cursorModeOverride || this.detailLauncher()!.default_permission_mode || 'bypassPermissions'))
+                      .enabled(!this.savingCursorMode && this.model.connected)
+                      .onSelect((index: number) => {
+                        const mode = cursorPermissionModes[index];
+                        if (mode && this.detailLauncher()) {
+                          void this.saveCursorDefaultMode(this.detailLauncher()!, mode);
+                        }
+                      })
+                      .id('launcher.detail.cursor_permissions.select')
+                  }.width('100%')
+                  Text(tr('cursor_default_permission_mode_hint'))
+                    .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .fontColor(Colors.secondary)
+                    .width('100%')
+                  if (this.cursorModeError) {
+                    Text(this.cursorModeError)
+                      .fontSize(Tokens.typeSize('caption', this.env.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('caption'))
+                      .maxFontScale(Tokens.typeMaxScale('caption'))
+                      .fontColor(Colors.danger)
+                      .width('100%')
+                  }
+                }
+              }
+              .width('100%').alignItems(HorizontalAlign.Start).padding(Tokens.spaceL)
+              .backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
+              .id('launcher.detail.cursor_permissions')
+            }
 
             // Quota card
             if (this.detailLauncher()!.kind !== 'api' && !this.quotaAnswer?.unsupported) {

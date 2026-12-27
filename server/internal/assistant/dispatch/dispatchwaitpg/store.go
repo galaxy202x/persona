@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchwait"
 	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchwaitwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // TxRunner is the minimal transaction seam the store needs. *db.DB satisfies it through its
@@ -80,7 +81,7 @@ func scanRecord(row pgx.Row) (*dispatchwaitwire.Record, error) {
 	}
 	rec.Key = key
 	rec.WaitID = dispatchwaitwire.WaitID(waitID)
-	rec.TodoID = dispatchwaitwire.TodoID(todoID)
+	rec.TodoID = wireids.TodoID(todoID)
 	rec.Revision = revision
 	rec.ActionKey = actionKey
 	rec.AttemptID = dispatchwaitwire.AttemptID(attemptID)

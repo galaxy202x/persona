@@ -275,7 +275,7 @@ func (n *Node) cancelAssistantRecovery(id string) {
 	n.mu.Unlock()
 	if held && p != nil {
 		p.mu.Lock()
-		p.busy = false
+		p.finishTurnLocked()
 		p.mu.Unlock()
 	}
 }
@@ -548,14 +548,14 @@ func (n *Node) runAssistantRecovery(p *assistantProc, r *assistantTurnRecovery, 
 
 // finishAssistantRecoveryOnExit waits for an in-flight send before treating exit as final: a failed starter may be
 // replaced by assistantSend's missing-command retry, so its old exit must not clear the replacement's recovery.
-func (n *Node) finishAssistantRecoveryOnExit(p *assistantProc, r *assistantTurnRecovery) {
+func (n *Node) finishAssistantRecoveryOnExit(p *assistantProc, r *assistantTurnRecovery, waitErr error) {
 	defer n.execution().Writes().Take(p.id)()
 	n.mu.Lock()
 	current := n.processes.Session(p.id)
 	valid := n.recoveryReg().Lookup(p.id) == r
 	n.mu.Unlock()
 	if valid && current == nil {
-		n.finishAssistantRecovery(p, r)
+		n.finishAssistantRecovery(p, r, waitErr)
 	} else if !valid { // cancelled meanwhile (a Stop): the exit is the last word, as without a recovery (#3495)
 		n.emitDelta(p.id, "")
 		n.notifySessions()
@@ -564,7 +564,7 @@ func (n *Node) finishAssistantRecoveryOnExit(p *assistantProc, r *assistantTurnR
 
 // finishAssistantRecovery publishes the exhausted or undeliverable recovery's final idle state. Its transcript keeps
 // the original upstream error; the scheduled-run watcher can fail only now, not between two recovery attempts.
-func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecovery) {
+func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecovery, exit ...error) {
 	n.mu.Lock()
 	current := n.processes.Session(p.id) == p
 	exhausted, lastResult, lastReset, tried, routeFailure := nodeassistant.W122FinishDecision(r)
@@ -573,6 +573,9 @@ func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecover
 	n.mu.Unlock()
 	if !ok {
 		return
+	}
+	if len(exit) > 0 && lastResult == "" && !current {
+		n.recordAssistantExitError(p.id, p, exit[0])
 	}
 	if exhausted {
 		// A switched chain keeps From/To; a tool-search-only resend (#10365) records none (the hub words it itself).
@@ -583,7 +586,7 @@ func (n *Node) finishAssistantRecovery(p *assistantProc, r *assistantTurnRecover
 	}
 	if current {
 		p.mu.Lock()
-		p.busy = false
+		p.finishTurnLocked()
 		p.lastActive = time.Now()
 		if p.turnRecovery == r {
 			p.turnRecovery = nil

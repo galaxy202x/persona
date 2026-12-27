@@ -25,7 +25,7 @@ func SOTADefinition(tool proto.Tool, lang string) proto.Tool {
 // SOTAMetaDefinitions returns the protocol-level definitions in wire order.
 func SOTAMetaDefinitions(lang string) []proto.Tool {
 	search := prompts.SOTATool("persona_tools_search", lang)
-	call := prompts.Tool("persona_tool_call")
+	call := prompts.SOTATool("persona_tool_call", lang)
 	return []proto.Tool{
 		{Name: search.Name, Description: search.Description, InputSchema: Portable(search.InputSchema)},
 		{Name: call.Name, Description: call.Description, InputSchema: Portable(call.InputSchema)},

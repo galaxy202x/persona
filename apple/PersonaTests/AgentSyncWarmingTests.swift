@@ -296,6 +296,7 @@ struct AgentSyncWarmingTests {
             finish(model, sight: nil)
         }
         try list(model, state: "idle", rev: 100)
+        model.landPendingSessions()
         let store = model.chat(key)
         model.subscribe(key, by: owner)
         let seeded = (1...3).map {
@@ -308,6 +309,7 @@ struct AgentSyncWarmingTests {
         #expect(store.apply(seeded, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3),
                             backlog: true, hasMore: false) == .none)
         try list(model, state: "idle", rev: 200)
+        model.landPendingSessions()
 
         // 1. A degraded fallback response during visible catch-up must NOT mark revReads answered or caughtUpFor set.
         hub.answer(["items": .array([Self.line(4, "assistant", "degraded")]), "from_seq": .number(3), "to_seq": .number(4),
@@ -342,6 +344,7 @@ struct AgentSyncWarmingTests {
         // 3. Healthy page 1 (.fill) followed by a degraded fallback page 2 must NOT mark revReads answered or caughtUpFor set.
         store.replace(with: seeded, hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3))
         try list(model, state: "idle", rev: 300)
+        model.landPendingSessions()
         hub.answerDynamic { query in
             if query["after_seq"] == "3" {
                 return [
@@ -363,6 +366,7 @@ struct AgentSyncWarmingTests {
         // 4. Healthy shrink page 1 (.reload) followed by a degraded fallback reload must NOT mark revReads answered or caughtUpFor set.
         store.replace(with: seeded, hasMore: false, span: ItemSpan(history: "h1", from: nil, to: 10, committedToSeq: 3))
         try list(model, state: "idle", rev: 400)
+        model.landPendingSessions()
         hub.answerDynamic { query in
             if query["after_seq"] != nil {
                 return [
@@ -407,6 +411,7 @@ struct AgentSyncWarmingTests {
 
         // 6. Single-page non-fallback catch-up clears revUnread and stamps caughtUpFor.
         try list(model, state: "idle", rev: 500)
+        model.landPendingSessions()
         hub.answer(["items": .array([Self.line(11, "assistant", "fresh 11")]), "from_seq": .number(10), "to_seq": .number(11),
                     "more_after": .bool(false), "history": .string("h1")])
         let afterSingle = try await AgentSync.shared.catchUpVisibleForTests(key)

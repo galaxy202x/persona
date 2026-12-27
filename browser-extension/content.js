@@ -69,7 +69,7 @@
     const maxLeft = Math.max(VIEWPORT_MARGIN, vw - panelWidth - VIEWPORT_MARGIN);
     left = Math.min(Math.max(left, VIEWPORT_MARGIN), maxLeft);
 
-    let top = safeBottom + gap;
+    let top = Math.max(VIEWPORT_MARGIN, safeBottom + gap);
     if (top + panelHeight + VIEWPORT_MARGIN > vh) {
       const above = safeTop - panelHeight - gap;
       top = above >= VIEWPORT_MARGIN ? above : Math.max(VIEWPORT_MARGIN, vh - panelHeight - VIEWPORT_MARGIN);
@@ -79,8 +79,10 @@
 
   function selectionPreview(raw, maxChars = 240) {
     const normalized = String(raw || "").replace(/\s+/g, " ").trim();
+    const limit = Number.isFinite(maxChars) && maxChars >= 0 ? Math.floor(maxChars) : 240;
+    if (limit === 0) return "";
     const chars = [...normalized];
-    return chars.length <= maxChars ? normalized : `${chars.slice(0, maxChars).join("")}…`;
+    return chars.length <= limit ? normalized : `${chars.slice(0, limit).join("")}…`;
   }
 
   function isEditableTarget(node) {
@@ -386,6 +388,7 @@
   let commentInput = null;
   let errorBox = null;
   let cancelBtn = null;
+  let disableSiteBtn = null;
   let sendBtn = null;
   let toastEl = null;
   let toastLabelEl = null;
@@ -473,7 +476,7 @@
     popoverEl.querySelector(".popover-title-text").textContent = msg("popoverTitle");
     const closeBtn = popoverEl.querySelector(".close-btn");
     closeBtn.setAttribute("aria-label", msg("popoverClose"));
-    const disableSiteBtn = popoverEl.querySelector(".site-disable-btn");
+    disableSiteBtn = popoverEl.querySelector(".site-disable-btn");
     disableSiteBtn.setAttribute("aria-label", msg("popoverDisableSite"));
     disableSiteBtn.title = msg("popoverDisableSite");
     const pickElementBtn = popoverEl.querySelector(".pick-element-btn");
@@ -508,8 +511,8 @@
     closeBtn.addEventListener("click", () => {
       if (!sending) closePopover();
     });
-    disableSiteBtn.addEventListener("click", () => {
-      void disableCurrentSite(disableSiteBtn);
+    disableSiteBtn.addEventListener("click", (e) => {
+      void disableCurrentSite(disableSiteBtn, e);
     });
     popoverEl.querySelector(".pick-element-btn").addEventListener("click", (e) => {
       if (!e.isTrusted || !annotationAllowedOnPage()) return;
@@ -525,6 +528,7 @@
       if (event.isTrusted) void submitComment();
     });
     commentInput.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === "Escape" && !sending) {
         e.preventDefault();
         closePopover();
@@ -573,6 +577,7 @@
       sendBtn.textContent = msg("popoverSend");
     }
     if (cancelBtn) cancelBtn.disabled = false;
+    if (disableSiteBtn) disableSiteBtn.disabled = false;
     if (commentInput) commentInput.disabled = false;
   }
 
@@ -624,6 +629,7 @@
     sendBtn.disabled = false;
     sendBtn.textContent = msg("popoverSend");
     cancelBtn.disabled = false;
+    if (disableSiteBtn) disableSiteBtn.disabled = false;
 
     const anchorRect = rect || {
       left: Math.round((window.innerWidth || 1024) / 2),
@@ -642,7 +648,8 @@
     });
   }
 
-  async function disableCurrentSite(btn) {
+  async function disableCurrentSite(btn, event) {
+    if (!event?.isTrusted || sending || btn?.disabled) return;
     const pageUrl = currentPageUrl || location.href;
     if (btn) btn.disabled = true;
     try {
@@ -661,11 +668,9 @@
         closePopover();
         hideFloatingButton();
         showToast(msg("toastSiteDisabled"));
-      } else if (btn) {
-        btn.disabled = false;
       }
-    } catch {
-      if (btn) btn.disabled = false;
+    } finally {
+      if (btn && !sending) btn.disabled = false;
     }
   }
 
@@ -677,6 +682,7 @@
     sendBtn.disabled = true;
     sendBtn.textContent = msg("popoverSending");
     cancelBtn.disabled = true;
+    if (disableSiteBtn) disableSiteBtn.disabled = true;
     addDraftBtn.disabled = true;
     targetControl.setDisabled(true);
     commentInput.disabled = true;
@@ -694,6 +700,7 @@
     sendBtn.disabled = false;
     sendBtn.textContent = msg("popoverRetry");
     cancelBtn.disabled = false;
+    if (disableSiteBtn) disableSiteBtn.disabled = false;
     const locked = sender.locked();
     targetControl.setDisabled(locked);
     addDraftBtn.disabled = commentInput.disabled = locked;

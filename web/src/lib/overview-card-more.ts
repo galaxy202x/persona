@@ -3,7 +3,7 @@
 // and the layout settings; lib/overview-cards.ts keeps the stored arrangement the first screen reads at the hello.
 
 import { useSyncExternalStore } from "react";
-import { ALWAYS_SHOWN, getOverviewPrefs, isSection, keep, listeners, overviewKept, revision, SECTIONS, sectionsLocal, told } from "./overview-cards";
+import { ALWAYS_SHOWN, getOverviewPrefs, isSection, keep, listeners, overviewKept, revision, SECTIONS, sectionsLocal, told, type OverviewRun, type ArrangedCard } from "./overview-cards";
 import type { ArrangedItem, OverviewCard, OverviewEntry, SectionId } from "./overview-cards";
 
 const DEFAULT_SECTIONS: readonly SectionId[] = ["computers", "tokens", "knowledge", "persona"];
@@ -76,3 +76,19 @@ const subscribe = (l: () => void) => {
 export const useOverviewPrefs = () => useSyncExternalStore(subscribe, getOverviewPrefs, getOverviewPrefs);
 export const useOverviewKept = () => useSyncExternalStore(subscribe, overviewKept, overviewKept);
 export const useSectionsLocal = () => useSyncExternalStore(subscribe, sectionsLocal, sectionsLocal);
+
+/** The arrangement as Overview lays it out: each run of cards (hidden ones too) one grid, each section on its own. A
+ *  run is named by its place among the runs, so a section moved past it does not draw its cards again. */
+export function overviewRuns<T>(items: readonly ArrangedItem<T>[]): OverviewRun<T>[] {
+  const out: OverviewRun<T>[] = [];
+  let run: ArrangedCard<T>[] | null = null;
+  let n = 0;
+  for (const it of items) {
+    if (!("card" in it)) {
+      out.push(it);
+      run = null;
+    } else if (run) run.push(it);
+    else out.push({ key: `cards:${n++}`, cards: (run = [it]) });
+  }
+  return out;
+}

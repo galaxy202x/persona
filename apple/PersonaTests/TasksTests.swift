@@ -340,6 +340,101 @@ struct TasksTests {
         #expect(!TodoTriageLogic.checksAsOpen(merged, triage))
     }
 
+    /// #42750: a supervision review or a later decision round can move `phase`/`ask_pending`/`needs.since` while
+    /// `updated_at` stays frozen. The old round's `ask` and review state must not be folded onto the new summary.
+    @Test func coreSummaryAdvancingToANewDecisionRoundDropsStaleAskAndSupervisionState() throws {
+        let previous = try decode(#"""
+        {"id":"t1","title":"Ship","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"2026-12-01T00:35:22Z"},
+         "supervision":{"supervisor":"main","state":"needs_user","round":1,
+                       "reviews":[{"verdict":"needs_user","at":"2026-12-01T00:35:22Z"}]},
+         "ask":{"verdict":"Pick the rollout","asked_at":"2026-12-01T00:35:22Z",
+                "outcome":"decide","options":[{"label":"A"}]}}
+        """#, as: TodoItem.self)
+        let nextRound = try decode(#"""
+        {"id":"t1","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"2026-12-01T01:02:00Z"}}
+        """#, as: CoreTaskSummaryWire.self).todo()
+
+        let merged = previous.mergingCoreSummary(nextRound)
+
+        #expect(merged.ask == nil, "a later decision round must not keep the previous round's options")
+        #expect(merged.supervision?.state == "", "the stale needs_user review state must be cleared")
+        #expect(merged.supervision?.reviews.isEmpty == true)
+        #expect(merged.supervision?.supervisor == "main", "conversation routing identity is preserved")
+        #expect(merged.corePhase == "needs_you")
+        #expect(merged.askPending == true)
+        #expect(merged.coreNeeds?.since == "2026-12-01T01:02:00Z")
+    }
+
+    /// The first `working -> needs_you` transition (the Issue's live scenario): the pre-review supervision state is
+    /// stale even though `updated_at` never moved, so the new row must not keep it as an owner review.
+    @Test func coreSummaryEnteringNeedsYouClearsStaleSupervisionState() throws {
+        let working = try decode(#"""
+        {"id":"t1","title":"Ship","phase":"working",
+         "updated_at":"2026-12-01T00:06:00Z",
+         "supervision":{"supervisor":"main","state":"pending_review","round":1}}
+        """#, as: TodoItem.self)
+        let reviewed = try decode(#"""
+        {"id":"t1","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"2026-12-01T00:35:22Z"}}
+        """#, as: CoreTaskSummaryWire.self).todo()
+
+        let merged = working.mergingCoreSummary(reviewed)
+
+        #expect(merged.ask == nil)
+        #expect(merged.supervision?.state == "")
+        #expect(merged.supervision?.supervisor == "main")
+        #expect(merged.corePhase == "needs_you")
+        #expect(merged.askPending == true)
+    }
+
+    /// A refresh that repeats the same waiting round is not an advancement: the rich detail already loaded stays.
+    @Test func coreSummaryRepeatingTheSameWaitingRoundKeepsLoadedAskAndSupervision() throws {
+        let previous = try decode(#"""
+        {"id":"t1","title":"Ship","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"2026-12-01T00:35:22Z"},
+         "supervision":{"supervisor":"main","state":"needs_user","round":1},
+         "ask":{"verdict":"Pick the rollout","asked_at":"2026-12-01T00:35:22Z",
+               "outcome":"decide","options":[{"label":"A"}]}}
+        """#, as: TodoItem.self)
+        let sameRound = try decode(#"""
+        {"id":"t1","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"2026-12-01T00:35:22Z"}}
+        """#, as: CoreTaskSummaryWire.self).todo()
+
+        let merged = previous.mergingCoreSummary(sameRound)
+
+        #expect(merged.ask?.verdict == "Pick the rollout")
+        #expect(merged.supervision?.state == "needs_user")
+    }
+
+    /// The first Core summary merged onto a legacy row preserves its supervision routing until the waiting state
+    /// advances; the narrow summary's absent `ask_pending` still authoritatively clears a stale legacy ask.
+    @Test func firstCoreSummaryOnLegacyRowKeepsSupervision() throws {
+        var legacy = try decode(#"""
+        {"id":"t1","title":"Ship","updated_at":"2026-12-01T00:06:00Z",
+         "supervision":{"supervisor":"main","state":"ongoing","round":1},
+         "ask":{"verdict":"Question","asked_at":"2026-12-01T00:05:00Z"}}
+        """#, as: TodoItem.self)
+        legacy.corePhase = nil
+        legacy.askPending = nil
+        let working = try decode(#"""
+        {"id":"t1","phase":"working","updated_at":"2026-12-01T00:06:00Z"}
+        """#, as: CoreTaskSummaryWire.self).todo()
+
+        let merged = legacy.mergingCoreSummary(working)
+
+        #expect(merged.supervision?.state == "ongoing")
+        #expect(merged.supervision?.supervisor == "main")
+        #expect(merged.ask == nil)
+    }
+
     private func user(_ seq: Int, _ minutesAgo: Double) -> ChatLine {
         .row(.user(Item(id: "\(seq)#0", seq: seq, ts: Date(timeIntervalSinceNow: -minutesAgo * 60), role: "user", kind: .text,
                         text: "m\(seq)", toolUseID: nil, toolName: nil, toolInput: nil, isError: nil, image: nil)))

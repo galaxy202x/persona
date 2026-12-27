@@ -493,6 +493,153 @@ class ContainerAndFailClosedTests(unittest.TestCase):
                 with self.subTest(bad_exe=bad_exe), self.assertRaises(csc.CheckError):
                     csc.check(str(bad_app), run=FakeDyldInfo({"": fixups}))
 
+            # Binary plist with embedded NUL in CFBundleExecutable raises CheckError
+            nul_exe_app = root / "NulExe.app"
+            nul_exe_app.mkdir()
+            (nul_exe_app / "Info.plist").write_bytes(
+                plistlib.dumps({"CFBundleExecutable": "Persona\x00bad"}, fmt=plistlib.FMT_BINARY)
+            )
+            with self.subTest("nul-executable"), self.assertRaises(csc.CheckError):
+                csc.check(str(nul_exe_app), run=FakeDyldInfo({"": fixups}))
+
+            # Malformed XML and non-dict Info.plist fail cleanly with CheckError
+            xml_app = root / "BadXml.app"
+            xml_app.mkdir()
+            (xml_app / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict><key>CFBundleExecutable')
+            with self.subTest("malformed-xml-plist"), self.assertRaises(csc.CheckError):
+                csc.check(str(xml_app), run=FakeDyldInfo({"": fixups}))
+
+            list_app = root / "ListPlist.app"
+            list_app.mkdir()
+            (list_app / "Info.plist").write_bytes(plistlib.dumps(["not", "a", "dict"]))
+            with self.subTest("non-dict-plist"), self.assertRaises(csc.CheckError):
+                csc.check(str(list_app), run=FakeDyldInfo({"": fixups}))
+
+            # Symlinked main executable inside .app is rejected
+            sym_app = root / "SymlinkExe.app"
+            sym_app.mkdir()
+            (sym_app / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "Persona"}))
+            (sym_app / "Persona").symlink_to(outside)
+            with self.subTest("symlink-executable"), self.assertRaises(csc.CheckError):
+                csc.check(str(sym_app), run=FakeDyldInfo({"": fixups}))
+
+            # Corrupt compressed IPA entry raises CheckError rather than zlib.error
+            corrupt_ipa = root / "CorruptStream.ipa"
+            with zipfile.ZipFile(corrupt_ipa, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("Payload/Persona.app/Info.plist", plistlib.dumps({"CFBundleExecutable": "Persona"}))
+                zf.writestr("Payload/Persona.app/Persona", good_bytes)
+            raw_ipa = bytearray(corrupt_ipa.read_bytes())
+            # Flip bytes in the compressed Info.plist payload right after its local header.
+            hdr_pos = raw_ipa.index(b"Payload/Persona.app/Info.plist")
+            data_pos = hdr_pos + len(b"Payload/Persona.app/Info.plist")
+            raw_ipa[data_pos] ^= 0xFF
+            raw_ipa[data_pos + 1] ^= 0xFF
+            corrupt_ipa.write_bytes(bytes(raw_ipa))
+            with self.subTest("corrupt-ipa-stream"), self.assertRaises(csc.CheckError):
+                csc.check(str(corrupt_ipa), run=FakeDyldInfo({"": fixups}))
+
+            # Embedded NUL in IPA member name is skipped cleanly rather than crashing with ValueError
+            nul_ipa = root / "NulEntry.ipa"
+            with zipfile.ZipFile(nul_ipa, "w") as zf:
+                zf.writestr("Payload/Persona.app/Info.plist\x00", b"ignored")
+            with self.subTest("nul-ipa-entry"), self.assertRaises(csc.CheckError):
+                csc.check(str(nul_ipa), run=FakeDyldInfo({"": fixups}))
+
+            # Corrupt LZMA-compressed IPA member raises CheckError rather than lzma.LZMAError
+            lzma_ipa = root / "CorruptLzma.ipa"
+            with zipfile.ZipFile(lzma_ipa, "w", compression=zipfile.ZIP_LZMA) as zf:
+                zf.writestr("Payload/Persona.app/Info.plist", plistlib.dumps({"CFBundleExecutable": "Persona"}))
+            raw_lzma = bytearray(lzma_ipa.read_bytes())
+            lzma_hdr = raw_lzma.index(b"Payload/Persona.app/Info.plist")
+            lzma_data = lzma_hdr + len(b"Payload/Persona.app/Info.plist")
+            # Corrupt LZMA properties byte (offset +4 after 2-byte version + 2-byte props size) to invalid (> 224).
+            raw_lzma[lzma_data + 4] = 0xFF
+            lzma_ipa.write_bytes(bytes(raw_lzma))
+            with self.subTest("corrupt-ipa-lzma"), self.assertRaises(csc.CheckError):
+                csc.check(str(lzma_ipa), run=FakeDyldInfo({"": fixups}))
+
+            # Central-directory filename flagged UTF-8 with invalid UTF-8 bytes raises CheckError rather than UnicodeDecodeError
+            bad_utf8_ipa = root / "BadUtf8Name.ipa"
+            with zipfile.ZipFile(bad_utf8_ipa, "w") as zf:
+                zf.writestr("Payload/Persona.app/Info.plist", b"placeholder")
+            raw_utf8 = bytearray(bad_utf8_ipa.read_bytes())
+            cd_sig = raw_utf8.rindex(b"PK\x01\x02")
+            # Set UTF-8 flag bit (0x0800) in central directory general purpose bit flag (offset +8, uint16 LE).
+            flags = struct.unpack_from("<H", raw_utf8, cd_sig + 8)[0]
+            struct.pack_into("<H", raw_utf8, cd_sig + 8, flags | 0x0800)
+            # Overwrite first two bytes of the central-directory filename (offset +46) with invalid UTF-8.
+            raw_utf8[cd_sig + 46 : cd_sig + 48] = b"\xff\xfe"
+            bad_utf8_ipa.write_bytes(bytes(raw_utf8))
+            with self.subTest("invalid-utf8-ipa-filename"), self.assertRaises(csc.CheckError):
+                csc.check(str(bad_utf8_ipa), run=FakeDyldInfo({"": fixups}))
+
+            # Fat Mach-O slice overlapping the fat header itself is rejected (even when slice begins with MH_MAGIC_64)
+            overlap_fat = struct.pack(">II", csc.FAT_MAGIC, 1) + struct.pack(
+                ">IIIII", 0x0100000C, 0, 8, len(good_bytes), 14
+            )
+            overlap_fat = overlap_fat[:8] + struct.pack("<I", csc.MH_MAGIC_64) + overlap_fat[12:] + good_bytes
+            with self.subTest("overlapping-fat-slice"), self.assertRaises(csc.CheckError):
+                csc.extract_slices(overlap_fat)
+
+    def test_intermediate_bundle_xcarchive_symlinks_and_duplicate_ipa_entries_raise_check_error(self):
+        good_bytes, fixups = build_macho64(ALL_REQUIRED)
+        bad_bytes, _ = build_macho64(ALL_REQUIRED[1:])
+        info_bytes = plistlib.dumps({"CFBundleExecutable": "Persona"})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            outside_macos = root / "outside-macos"
+            outside_macos.mkdir()
+            (outside_macos / "Persona").write_bytes(good_bytes)
+            outside_info = root / "outside-info.plist"
+            outside_info.write_bytes(info_bytes)
+
+            # 1. Symlinked Contents/MacOS directory inside .app
+            app_linked_macos = root / "LinkedMacOS.app"
+            (app_linked_macos / "Contents").mkdir(parents=True)
+            (app_linked_macos / "Contents" / "Info.plist").write_bytes(info_bytes)
+            (app_linked_macos / "Contents" / "MacOS").symlink_to(outside_macos)
+            with self.subTest("symlink-contents-macos"), self.assertRaises(csc.CheckError):
+                csc.check(str(app_linked_macos), run=FakeDyldInfo({"": fixups}))
+
+            # 2. Symlinked Info.plist inside .app
+            app_linked_info = root / "LinkedInfo.app"
+            app_linked_info.mkdir()
+            (app_linked_info / "Info.plist").symlink_to(outside_info)
+            (app_linked_info / "Persona").write_bytes(good_bytes)
+            with self.subTest("symlink-info-plist"), self.assertRaises(csc.CheckError):
+                csc.check(str(app_linked_info), run=FakeDyldInfo({"": fixups}))
+
+            # 3. Symlinked Products/Applications and .app inside .xcarchive
+            outside_apps = root / "outside-apps"
+            outside_app = outside_apps / "Persona.app"
+            outside_app.mkdir(parents=True)
+            (outside_app / "Info.plist").write_bytes(info_bytes)
+            (outside_app / "Persona").write_bytes(good_bytes)
+
+            xc_linked_apps = root / "LinkedApps.xcarchive"
+            (xc_linked_apps / "Products").mkdir(parents=True)
+            (xc_linked_apps / "Products" / "Applications").symlink_to(outside_apps)
+            with self.subTest("symlink-xcarchive-apps-dir"), self.assertRaises(csc.CheckError):
+                csc.check(str(xc_linked_apps), run=FakeDyldInfo({"": fixups}))
+
+            xc_linked_bundle = root / "LinkedBundle.xcarchive"
+            (xc_linked_bundle / "Products" / "Applications").mkdir(parents=True)
+            (xc_linked_bundle / "Products" / "Applications" / "Persona.app").symlink_to(outside_app)
+            with self.subTest("symlink-xcarchive-app-bundle"), self.assertRaises(csc.CheckError):
+                csc.check(str(xc_linked_bundle), run=FakeDyldInfo({"": fixups}))
+
+            # 4. Duplicate IPA archive entries must fail closed instead of overwriting earlier member
+            import warnings
+            dup_ipa = root / "Duplicate.ipa"
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                with zipfile.ZipFile(dup_ipa, "w") as zf:
+                    zf.writestr("Payload/Persona.app/Info.plist", info_bytes)
+                    zf.writestr("Payload/Persona.app/Persona", bad_bytes)
+                    zf.writestr("Payload/Persona.app/Persona", good_bytes)
+            with self.subTest("duplicate-ipa-entry"), self.assertRaises(csc.CheckError):
+                csc.check(str(dup_ipa), run=FakeDyldInfo({"": fixups}))
+
     def test_cli_exits_nonzero_on_failure(self):
         broken, fixups = build_macho64(ALL_REQUIRED[1:])
         with tempfile.TemporaryDirectory() as tmp:

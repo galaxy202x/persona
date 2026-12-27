@@ -88,8 +88,19 @@ class CheckTest(unittest.TestCase):
         self.assertIn("cannot read", relay.check_bundle(str(self.app), {}, {})[0])
         (self.app / "Info.plist").write_bytes(b"not a plist")
         self.assertIn("cannot read", relay.check_bundle(str(self.app), {}, {})[0])
+        (self.app / "Info.plist").write_bytes(b'<?xml version="1.0"?><plist><dict>')
+        self.assertIn("cannot read", relay.check_bundle(str(self.app), {}, {})[0])
         self.ship(["a list"])
         self.assertIn("is not a dictionary", relay.check_bundle(str(self.app), {}, {})[0])
+
+    def test_non_string_configured_push_relay_fails_bundle_check(self):
+        self.ship({"PersonaPushRelay": RELAY})
+        for bad in (None, 123, [RELAY], {"url": RELAY}):
+            with self.subTest(bad=bad):
+                errors = relay.check_bundle(str(self.app), {"app": {"push_relay": bad}}, {})
+                self.assertEqual(len(errors), 1)
+                self.assertIn("is not the release config's app.push_relay", errors[0])
+                self.assertNotIn("relay.example.com", errors[0])
 
     def test_only_the_explicit_opt_out_skips_both_checks(self):
         self.ship({})

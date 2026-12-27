@@ -22,7 +22,7 @@ type IMAPHost interface {
 	Account(string) (*MailAccount, error)
 	Accounts() []*MailAccount
 	Grant(*MailAccount) (*Grant, error)
-	RecordLogin(*MailAccount, error) bool
+	RecordLogin(*MailAccount, *Grant, error) bool
 	Dial(context.Context, *MailAccount) (*imapclient.Client, error)
 	DialTCP(context.Context, *MailAccount, string) (net.Conn, error)
 	Authorize(context.Context, *MailAccount) (string, error)
@@ -99,9 +99,14 @@ func alive(ctx context.Context, c *imapclient.Client, wait time.Duration) bool {
 
 // GetConn returns a logged-in client while the caller holds the account turn.
 func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client, error) {
+	c, _, err := s.getConnGrant(ctx, a)
+	return c, err
+}
+
+func (s *IMAP) getConnGrant(ctx context.Context, a *MailAccount) (*imapclient.Client, *Grant, error) {
 	g, err := s.host.Grant(a)
 	if err != nil {
-		return nil, err
+		return nil, g, err
 	}
 	id, now := a.ID.String(), s.host.Now()
 	var cached Session
@@ -110,7 +115,7 @@ func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client,
 		cached = *entry
 	})
 	if err != nil {
-		return nil, err
+		return nil, g, err
 	}
 	if c := cached.client; c != nil {
 		idle, age := now.Sub(cached.lastUsed), now.Sub(cached.createdAt)
@@ -127,7 +132,7 @@ func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client,
 					}
 				})
 				if current {
-					return c, nil
+					return c, g, nil
 				}
 			} else {
 				s.host.Logf("mail: %s: the connection idle for %v did not answer a NOOP; reconnecting", id, idle.Round(time.Second))
@@ -138,10 +143,10 @@ func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client,
 			s.host.Logf("mail: %s: the cached connection had ended (%s); reconnecting", id, why)
 		}
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, g, err
 		}
 		if err := g.Check(); err != nil {
-			return nil, err
+			return nil, g, err
 		}
 	}
 	type result struct {
@@ -161,10 +166,10 @@ func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client,
 				r.c.Close()
 			}
 		}()
-		return nil, ctx.Err()
+		return nil, g, ctx.Err()
 	case r := <-ch:
 		if r.err != nil {
-			return nil, r.err
+			return nil, g, r.err
 		}
 		c = r.c
 	}
@@ -177,9 +182,9 @@ func (s *IMAP) GetConn(ctx context.Context, a *MailAccount) (*imapclient.Client,
 	})
 	if err != nil {
 		c.Close()
-		return nil, err
+		return nil, g, err
 	}
-	return c, nil
+	return c, g, nil
 }
 
 // ReleaseAccount does not charge active command time against the idle timeout.
@@ -267,6 +272,7 @@ func (s *IMAP) WithConnTimeoutRetry(ctx context.Context, a *MailAccount, op stri
 			return err
 		case <-opCtx.Done():
 			s.Discard(a.ID.String(), c)
+			<-done
 			return timeoutError()
 		}
 	}
@@ -274,11 +280,11 @@ func (s *IMAP) WithConnTimeoutRetry(ctx context.Context, a *MailAccount, op stri
 	maxTries := ConnTries
 	for try := 1; ; try++ {
 		used = false
-		c, err := s.GetConn(opCtx, a)
+		c, g, err := s.getConnGrant(opCtx, a)
 		if opCtx.Err() != nil {
 			return timeoutError()
 		}
-		changed := s.host.RecordLogin(a, err)
+		changed := s.host.RecordLogin(a, g, err)
 		// lost: the server could not be reached, or the connection ended under fn; retryable: a new login might do
 		// better (as before, any connect failure that is not the server's answer).
 		step, why := "connect", ""

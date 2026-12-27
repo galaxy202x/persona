@@ -1,6 +1,7 @@
 package extmgr
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -39,7 +40,7 @@ func serveSecretProviderExtensionForTest() {
 			_ = f.Close()
 		}
 	}
-	_ = pserve.Serve(context.Background(), os.Stdin, os.Stdout, pserve.Program{ID: "example-vault", Version: "1.0.0",
+	_ = pserve.Serve(context.Background(), os.Stdin, os.Stdout, pserve.Program{ID: cmp.Or(os.Getenv("SECRETS_ID"), "example-vault"), Version: "1.0.0",
 		Namespaces: map[string]pserve.Handler{
 			"secrets": func(_ context.Context, method string, params json.RawMessage) (any, error) {
 				note(method, params)
@@ -48,9 +49,13 @@ func serveSecretProviderExtensionForTest() {
 				}
 				_ = json.Unmarshal(params, &p)
 				last := p.Reference[strings.LastIndex(p.Reference, "/")+1:]
-				if _, err := os.Stat(out + ".locked"); err == nil && (method == "resolve" || method == "describe") {
+				if raw, err := os.ReadFile(out + ".locked"); err == nil && (method == "resolve" || method == "describe") {
 					// As 1Password's op on a computer whose authorization lapsed: it would have the user approve it.
-					return nil, &rpc.Error{Code: "not_signed_in", Message: "authorize op in the 1Password app"}
+					code := strings.TrimSpace(string(raw))
+					if code == "" {
+						code = "not_signed_in"
+					}
+					return nil, &rpc.Error{Code: code, Message: "authorize op in the 1Password app"}
 				}
 				switch method {
 				case "used":

@@ -91,11 +91,9 @@ func rawSettingValue(raw map[string]json.RawMessage, key string) any {
 // SettingViews projects a settings.json document onto the editable catalog with current values and localized title /
 // detail. It never touches the filesystem; the node reads the file and supplies the language.
 func SettingViews(b []byte, lang i18n.Lang) ([]SettingView, error) {
-	raw := map[string]json.RawMessage{}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &raw); err != nil {
-			return nil, err
-		}
+	raw, err := decodeSettingsRaw(b)
+	if err != nil {
+		return nil, err
 	}
 	catalog := SettingsCatalog()
 	out := make([]SettingView, len(catalog))

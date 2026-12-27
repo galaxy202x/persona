@@ -71,7 +71,7 @@ func (b *tuiBridge) readTranscript() {
 			b.emitInputOutcomes(b.inputJournal.Observe(line))
 		}
 		for _, ev := range b.tr.Row(line) {
-			b.out.emit(ev)
+			b.out.Emit(ev)
 		}
 	}
 }
@@ -122,9 +122,9 @@ func (b *tuiBridge) screenState(plain string) {
 		for i, t := range tasks {
 			list[i] = map[string]any{"description": t}
 		}
-		b.out.emit(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": list})
+		b.out.Emit(map[string]any{"type": "system", "subtype": "background_tasks_changed", "tasks": list})
 	}
 	for _, ev := range idleEvents {
-		b.out.emit(ev)
+		b.out.Emit(ev)
 	}
 }

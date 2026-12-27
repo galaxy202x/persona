@@ -188,7 +188,7 @@ struct TaskWorkspaceBoardTests {
         await mock.on("GET", "/api/v1/modules/personal-todos/items", json: #"{"items":[]}"#)
         await mock.on("GET", "/api/v1/modules/task-workspace/board", json: Self.boardJSON)
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in mock.makeTransport() }, toast: { _ in }))
 
         // 1. Manager announcing module.task-workspace mounts TaskWorkspaceStore without eager /board fetch.
@@ -289,7 +289,7 @@ struct TaskWorkspaceBoardTests {
             """.utf8))
         }
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in mock.makeTransport() }, toast: { _ in }))
 
         let scope = TasksKernelScopeKey(
@@ -428,7 +428,7 @@ struct TaskWorkspaceBoardTests {
             return (200, ["Content-Type": "application/json", "X-Persona-Tasks-Revision": "rev-1"], Data(empty.utf8))
         }
 
-        let session = TasksKernelSession()
+        let session = TasksKernelSession(kept: .forTests())
         session.configure(.init(makeTransport: { _ in mock.makeTransport() }, toast: { _ in }))
 
         let scope = TasksKernelScopeKey(

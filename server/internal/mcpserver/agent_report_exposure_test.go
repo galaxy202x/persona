@@ -6,10 +6,21 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func TestAgentSessionExposesReportToSupervisorDirectlyAndViaFoldSearch(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	// Exercise mcp.call. An inherited thread or pane routes reports through the durable cli.call queue.
+	t.Setenv("CODEX_THREAD_ID", "")
+	for _, key := range []string{
+		nodeclient.HerdrPaneEnv, nodeclient.HerdrCorePaneEnv, nodeclient.OrcaPaneEnv,
+		nodeclient.OrcaLegacyPaneEnv, nodeclient.TernPaneEnv, nodeclient.RexPaneEnv,
+	} {
+		t.Setenv(key, "")
+	}
+
 	reportSchema := json.RawMessage(`{"type":"object","properties":{"kind":{"type":"string"},"text":{"type":"string"},"findings":{"type":"array"}},"required":["kind","text"]}`)
 	agentTools := []foldNodeTool{
 		{Name: "report_to_supervisor", Description: "Report progress or completion to the supervising conversation.", InputSchema: reportSchema},

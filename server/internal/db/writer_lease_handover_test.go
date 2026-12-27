@@ -237,7 +237,21 @@ func TestManagerWriterLeaseTakeBackRollbackAndExpiry(t *testing.T) {
 	if err != nil || l3 == nil || l3.Epoch != 3 || l3.Probation {
 		t.Fatalf("TakeBack: %+v %v", l3, err)
 	}
-	p1.SetWriterLease(l3)
+	assertResume := func(parent, restored *ManagerWriterLease) {
+		t.Helper()
+		_, _, _, signal := p1.SpendCapWriter()
+		p1.SetWriterLease(restored)
+		select {
+		case <-signal:
+		default:
+			t.Fatal("takeback did not wake the parent writer")
+		}
+		epoch, from, expiry, _ := p1.SpendCapWriter()
+		if epoch != restored.Epoch || from != parent.Epoch || expiry.IsZero() {
+			t.Fatalf("unexpected takeback binding from %d to %d", from, epoch)
+		}
+	}
+	assertResume(l1, l3)
 	p2.DisableProbationOverlay()
 
 	if err := p2.ConfirmManagerWriterLease(ctx, l2, nil); !errors.Is(err, ErrWriterLeaseLost) {
@@ -269,7 +283,7 @@ func TestManagerWriterLeaseTakeBackRollbackAndExpiry(t *testing.T) {
 	if err != nil || l4 == nil || l4.Epoch != 4 || l4.Probation {
 		t.Fatalf("TakeBack after pre-adopt expiry = (%+v, %v)", l4, err)
 	}
-	p1.SetWriterLease(l4)
+	assertResume(l3, l4)
 
 	// Lifecycle 3: Handover expires before Adopt -> plain Acquire by a new process recovers and clears handover columns.
 	if err := p1.HandoverManagerWriterLease(ctx, l4, "succ-exp2", "tb-exp2", 60*time.Millisecond); err != nil {

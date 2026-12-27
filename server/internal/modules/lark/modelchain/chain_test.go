@@ -85,8 +85,6 @@ func newHost(t *testing.T) *fakeHost {
 func (h *fakeHost) Hello(context.Context) assistantwire.Hello {
 	return assistantwire.Hello{Locale: "en", Owner: owner, AssistantName: "Persona"}
 }
-func (h *fakeHost) AnswerLanguage(string) string                                    { return "en" }
-func (h *fakeHost) Lang(context.Context) i18n.Lang                                  { return i18n.Lang("en") }
 func (h *fakeHost) Logf(format string, args ...any)                                 { h.t.Logf(format, args...) }
 func (h *fakeHost) RunCtx() context.Context                                         { return context.Background() }
 func (h *fakeHost) Now() time.Time                                                  { return time.Unix(1_800_000_000, 0) }
@@ -205,7 +203,7 @@ type chain struct {
 
 func newChain(t *testing.T) *chain {
 	h := newHost(t)
-	return &chain{h: h, l: lark.New(h)}
+	return &chain{h: h, l: lark.New(h, lark.Start{Logf: h.Logf, Timings: h.Timings, Now: h.Now, ChatNow: h.ChatNow, PostNow: h.PostNow})}
 }
 
 func messageEvent(id, chatType, text string) botcard.MessageEvent {

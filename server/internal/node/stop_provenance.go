@@ -25,10 +25,10 @@ func (s *stateFile) stopped(id string, cause proto.StopCause) (at int64) {
 	return at
 }
 
-// clearStopBefore retires the Stop or Exit from before an accepted input.
+// clearStopBefore retires the Stop, Exit or restart from before an accepted input.
 // An interrupt can be recorded before it takes the typing lock, so keep any newer mark.
 func (st *sessionState) clearStopBefore(previousStopAt int64) bool {
-	if st.StopCauseAt != previousStopAt || (st.StopCause != proto.StopUser && st.StopCause != proto.StopExit) {
+	if st.StopCauseAt != previousStopAt || (!st.StopCause.UserStopped() && st.StopCause != proto.StopRestart) {
 		return false
 	}
 	st.StopCause = proto.StopUnknown

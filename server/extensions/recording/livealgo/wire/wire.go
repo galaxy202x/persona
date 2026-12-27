@@ -99,9 +99,11 @@ type MeetingID string
 // stable identifier in the material contract.
 type ProjectSlug string
 
-// TodoID is an action item's confirmed to-do id. Named because the wire field is
-// named TodoID.
-type TodoID string
+// ActionTodoID is an action item's confirmed to-do id.
+type ActionTodoID string
+
+// TodoID preserves the algorithm wire's existing name.
+type TodoID = ActionTodoID
 
 // Segment is one finished live sentence the live algorithms read: seconds from
 // the recording's start. Text "" is a placeholder position.

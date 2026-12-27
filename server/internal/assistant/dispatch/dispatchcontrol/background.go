@@ -10,6 +10,7 @@ import (
 	dw "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchwait"
 	pg "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchwaitpg"
 	"github.com/nwverse/persona/server/internal/bgjobwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type backgroundDB interface {
@@ -163,7 +164,7 @@ func BackgroundHit(ctx context.Context, store any, todo, supervisor, attempt, jo
 	cond := dw.Condition{Kind: dw.KindBackground, Reference: job, Trigger: dw.TriggerMatch, Target: string(bgjobwire.StateCompleted)}
 	revision := Digest(todo, supervisor, attempt)
 	action := Digest(revision, job)
-	mat := dw.KeyMaterial{TodoID: dw.TodoID(todo), Revision: revision, ActionKey: action, Generation: 1, Condition: cond, Baseline: "\x00"}
+	mat := dw.KeyMaterial{TodoID: wireids.TodoID(todo), Revision: revision, ActionKey: action, Generation: 1, Condition: cond, Baseline: "\x00"}
 	r, err := st.Load(ctx, dw.Key(mat))
 	if errors.Is(err, dw.ErrNotFound) {
 		if !time.Now().Before(deadline) {

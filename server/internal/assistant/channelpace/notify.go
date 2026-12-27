@@ -123,7 +123,7 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 	}
 	sess, ok := p.Session(ctx, machine, session)
 	if !ok || sess.WokeByTask && !main || p.MirrorRedact(ctx, sess) {
-		return // the runs of a space that redacts stay off the channels (health.go)
+		return // the runs of a space that redacts stay off the channels (track_registry.go)
 	}
 	if p.TransientRetryTurn(ctx, sess) {
 		return
@@ -170,32 +170,31 @@ func MirrorChecked(ctx context.Context, p NotifyPort, machine, session string, q
 	})
 }
 
-// InteractionFanout decides the plugin channels that drive an interaction's conversation and asks each in text. It is
-// the moved body of channelInteraction.
+// InteractionFanout decides the plugin channels that drive an interaction's conversation and asks each, with buttons or in
+// text. It is the moved body of channelInteraction.
 func InteractionFanout(ctx context.Context, p NotifyPort, ix proto.Interaction) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+	// Decided once for every channel, and only when one needs it.
+	redacted := sync.OnceValue(func() bool { return p.IxSensitive(ctx, ix) })
 	var to []string
-	redacted, decided := false, false
-	redacts := func() bool { // decided once for every channel, and only when one needs it
-		if !decided {
-			redacted, decided = p.IxSensitive(ctx, ix), true
-		}
-		return redacted
-	}
 	for _, v := range p.TextChannels(ctx) {
-		if v.Capabilities.Asks != channel.AsksText || !FeatureOn(v, channel.FeatureAsks) {
-			continue
+		if asksOf(ctx, p, v, ix, redacted) {
+			to = append(to, v.ID)
 		}
-		if ix.Private {
-			continue // a Just me turn's card: never in a channel (meeting_justme.go)
-		}
-		// "All questions" does not take a card that says something sensitive: only one the channel drives itself
-		// (health.go, info_use.go).
-		if !p.Drives(ctx, v.ID, ix.MachineID, ix.SessionID) && (!FeatureOn(v, channel.FeatureAllAsks) || redacts()) {
-			continue
-		}
-		to = append(to, v.ID)
 	}
 	FanOut(context.Background(), to, func(ctx context.Context, id string) { p.AskInChannel(ctx, id, ix) })
+}
+
+// asksOf says whether channel v is asked ix.
+func asksOf(ctx context.Context, p NotifyPort, v channel.View, ix proto.Interaction, redacted func() bool) bool {
+	if v.Capabilities.Asks != channel.AsksText && v.Capabilities.Asks != channel.AsksButtons || !FeatureOn(v, channel.FeatureAsks) {
+		return false
+	}
+	if ix.Private {
+		return false // a Just me turn's card: never in a channel (meeting_justme.go)
+	}
+	// "All questions" does not take a card that says something sensitive: only one the channel drives itself
+	// (track_registry.go, info_use.go).
+	return p.Drives(ctx, v.ID, ix.MachineID, ix.SessionID) || FeatureOn(v, channel.FeatureAllAsks) && !redacted()
 }

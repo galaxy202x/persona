@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // The subscriptions and what was read from them, kept in the extension's data directory (feeds.json): each feed's
@@ -151,12 +153,7 @@ func (s *store) flush() {
 		s.logf("rsshub: state: %v", err)
 		return
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		s.logf("rsshub: state: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
+	if err := pluginkit.WriteFileAtomic(s.path, raw, 0o600); err != nil {
 		s.logf("rsshub: state: %v", err)
 	}
 }

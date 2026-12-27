@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1089,5 +1090,39 @@ func TestViewsOverviewCardGraphEmptyDetailAndDraftFilter(t *testing.T) {
 	res, err = actOn(t, a, "keep", stateOf(t, res.View), map[string]string{"topic": "Graph Theory"})
 	if err != nil || !strings.Contains(res.Toast, "留下了 1 张") || a.draftCount() != 1 {
 		t.Fatalf("keep by topic: toast=%q drafts=%d err=%v", res.Toast, a.draftCount(), err)
+	}
+}
+
+func TestReviewViewStateMatchesRenderedCard(t *testing.T) {
+	a := testApp(t, &fakeHub{}, defaults())
+	a.addDirect([]cardText{{Front: "Q1", Back: "A1"}, {Front: "Q2", Back: "A2"}}, Source{Kind: srcManual})
+	v := viewOf(t, a, pageState{Mode: modeReview, Card: "deleted-card", Shown: true})
+	st := stateOf(t, v)
+	if st.Card == "" || st.Shown {
+		t.Fatalf("expected reset review state for deleted card, got %+v", st)
+	}
+	for _, c := range a.st.sortedCards() {
+		if _, err := a.grade(c.ID, fsrs.Easy); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v2 := viewOf(t, a, pageState{Mode: modeReview, Card: "deleted-card"})
+	if st2 := stateOf(t, v2); st2.Card != "" {
+		t.Fatalf("expected empty st.Card when queue empty, got %+v", st2)
+	}
+}
+
+func TestDraftsViewManyGroupsFilterAlwaysValid(t *testing.T) {
+	a := testApp(t, &fakeHub{}, defaults())
+	for i := range 30 {
+		topic := fmt.Sprintf("Topic-%02d", i)
+		a.addDrafts([]cardText{{Front: fmt.Sprintf("Q-%02d", i), Back: "A", Topic: topic}}, Source{Kind: srcManual})
+	}
+	v := viewOf(t, a, pageState{Mode: modeDrafts, Topic: "Topic-27"})
+	if v.Filter == nil || v.Filter.Value != "Topic-27" {
+		t.Fatalf("unexpected filter: %+v", v.Filter)
+	}
+	if !slices.ContainsFunc(v.Filter.Choices, func(c wire.Choice) bool { return c.Value == "Topic-27" }) {
+		t.Fatalf("selected topic missing from choices: %+v", v.Filter.Choices)
 	}
 }

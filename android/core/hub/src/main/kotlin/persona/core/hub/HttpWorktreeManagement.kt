@@ -10,6 +10,11 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.ProtocolCompatibility
 import persona.core.contracts.api.*
+import persona.core.contracts.generated.ProjectGroupHostKind
+import persona.core.contracts.generated.ProjectGroupOperation
+import persona.core.contracts.generated.ProjectGroupsRequest
+import persona.core.contracts.generated.ProjectGroupsResult
+import persona.core.contracts.generated.ProjectGroupWorkspaceID
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
@@ -27,6 +32,7 @@ internal class HttpWorktreeManagement(
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).readTimeout(45, TimeUnit.SECONDS).build()
     private val slow = http.newBuilder().readTimeout(165, TimeUnit.SECONDS).build()
+    private val groups = http.newBuilder().readTimeout(55, TimeUnit.SECONDS).build()
 
     private fun url(vararg segments: String) = base.newBuilder().apply { segments.forEach(::addPathSegment) }.build()
     private fun checkScope() { if (!isCurrent()) throw CancellationException("Pairing changed") }
@@ -139,6 +145,29 @@ internal class HttpWorktreeManagement(
             if (deletion.force) put("force", true)
             if (deletion.deleteBranch) put("delete_branch", true)
         }, slow))
+
+    override suspend fun projectGroups(
+        machineId: String, workspaceId: ProjectGroupWorkspaceID, change: ProjectGroupChange?,
+    ): ProjectGroupsResult {
+        require(workspaceId.raw.isNotBlank() && (change == null || change.revision.isNotBlank()))
+        val base = ProjectGroupsRequest(kind = ProjectGroupHostKind("orca"), workspaceId = workspaceId,
+            op = ProjectGroupOperation.List, revision = change?.revision)
+        val request = when (change) {
+            null -> base
+            is ProjectGroupChange.Create -> base.copy(op = ProjectGroupOperation.Create, name = change.name, parentId = change.parentId)
+            is ProjectGroupChange.Rename -> base.copy(op = ProjectGroupOperation.Rename, groupId = change.groupId, name = change.name)
+            is ProjectGroupChange.ConfirmDelete -> base.copy(op = ProjectGroupOperation.Delete, groupId = change.groupId, confirm = true)
+            is ProjectGroupChange.Move -> base.copy(op = ProjectGroupOperation.Move, projectId = change.projectId, groupId = change.groupId)
+            is ProjectGroupChange.Ungroup -> base.copy(op = ProjectGroupOperation.Ungroup, projectId = change.projectId)
+        }
+        val answer = action(machineId, "project-groups", JsonCodec.encodeToJsonElement(request).jsonObject, groups)
+        val catalog = JsonCodec.decodeFromJsonElement<ProjectGroupsResult>(answer)
+        if (catalog.revision.isBlank() || catalog.groups.any { it.id.raw.isBlank() || it.name.isBlank() || it.path.isBlank() || it.projectCount < 0 } ||
+            catalog.projects.any { it.id.raw.isBlank() || it.name.isBlank() || it.path.isBlank() } ||
+            catalog.groups.distinctBy { it.id }.size != catalog.groups.size || catalog.projects.distinctBy { it.id }.size != catalog.projects.size)
+            throw HubFailure(HubError.Protocol)
+        return catalog
+    }
 
     internal companion object {
         /** The fields a request sets, as the web's `creationBody` writes them: nothing empty or false is sent. */

@@ -7,6 +7,16 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// WorkedSince says c is at work and has moved since at, or a turn of it ended since that no error cut off. A turn without a Work record,
+// which no Assistant conversation has, ended when c was last updated (fleetstate.EndedAt).
+func WorkedSince(c proto.Session, at time.Time) bool {
+	ended := c.UpdatedAt
+	if c.Work != nil && !c.Work.TurnAt.IsZero() {
+		ended = c.Work.TurnAt
+	}
+	return c.State == proto.StateWorking && LastSessionProgress(c).After(at) || c.TurnError == "" && ended.After(at)
+}
+
 // LastSessionProgress is the latest activity that the supervision timeout clock observes.
 func LastSessionProgress(c proto.Session) time.Time {
 	at := c.UpdatedAt

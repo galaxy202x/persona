@@ -1,9 +1,13 @@
 package proposalbrief
 
 import (
+	"context"
+	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/wire"
 )
 
 func TestNormalizeDocKeyFeishuAndCommonDocs(t *testing.T) {
@@ -182,6 +186,138 @@ func TestLookupNormalizedEmptyKey(t *testing.T) {
 	l := newWriteLedger(time.Now)
 	if _, _, ok := l.LookupNormalized(""); ok {
 		t.Fatal("empty normalized key must not resolve")
+	}
+}
+
+func TestNormalizeDocKeyPercentEncodedDelimitersMatchCoreHash(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantNorm string
+		wantHash string
+	}{
+		{
+			raw:      "https://docs.example.org/proposals/spec%3Fdraft",
+			wantNorm: "url:docs.example.org/proposals/spec%3Fdraft",
+			wantHash: hash32("url:docs.example.org/proposals/spec%3Fdraft"),
+		},
+		{
+			raw:      "https://docs.example.org/proposals/spec%23v2",
+			wantNorm: "url:docs.example.org/proposals/spec%23v2",
+			wantHash: hash32("url:docs.example.org/proposals/spec%23v2"),
+		},
+		{
+			raw:      "https://docs.example.org/proposals/spec%0Adraft",
+			wantNorm: "url:docs.example.org/proposals/spec%0Adraft",
+			wantHash: hash32("url:docs.example.org/proposals/spec%0Adraft"),
+		},
+		{
+			raw:      "https://docs.example.org/proposals/spec%253Fdraft",
+			wantNorm: "url:docs.example.org/proposals/spec%253Fdraft",
+			wantHash: hash32("url:docs.example.org/proposals/spec%253Fdraft"),
+		},
+		{
+			raw:      "https://docs.example.org/proposals/spec%20/",
+			wantNorm: "url:docs.example.org/proposals/spec",
+			wantHash: hash32("url:docs.example.org/proposals/spec"),
+		},
+	}
+
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-10 * 24 * time.Hour)
+
+	for _, tc := range cases {
+		if got := NormalizeDocKey(tc.raw); got != tc.wantNorm {
+			t.Fatalf("NormalizeDocKey(%q) = %q, want %q", tc.raw, got, tc.wantNorm)
+		}
+		if got := HashDocKey32(tc.raw); got != tc.wantHash {
+			t.Fatalf("HashDocKey32(%q) = %q, want %q", tc.raw, got, tc.wantHash)
+		}
+
+		// Simulate Core sending the 32-hex hash in outbound.observe, then
+		// Prepare reading the raw URL from document text.
+		h := newBriefHandler()
+		h.now = func() time.Time { return now }
+		if err := h.Observe(context.Background(), wire.OutboundObserveParams{
+			Surface:   surfaceDocument,
+			Kind:      kindDocWrite,
+			DocRef:    tc.wantHash,
+			Timestamp: old,
+		}); err != nil {
+			t.Fatalf("Observe(%q): %v", tc.raw, err)
+		}
+		res, err := h.Prepare(context.Background(), wire.OutboundPrepareParams{
+			Surface: surfaceDocument,
+			Purpose: "review",
+			Ask:     "Review",
+			Text:    "New proposal referencing " + tc.raw + " for context.",
+		})
+		if err != nil {
+			t.Fatalf("Prepare(%q): %v", tc.raw, err)
+		}
+		foundStale := false
+		for _, a := range res.Annotations {
+			if a.Code == "brief.referenced_doc_stale" {
+				foundStale = true
+			}
+		}
+		if !foundStale {
+			t.Fatalf("Core-hashed observe for %q missed stale lookup in Prepare: annotations=%+v", tc.raw, res.Annotations)
+		}
+	}
+
+	// Encoded delimiter %3F must never collide with literal percent %253F.
+	if HashDocKey32("https://docs.example.org/proposals/spec%3Fdraft") ==
+		HashDocKey32("https://docs.example.org/proposals/spec%253Fdraft") {
+		t.Fatal("percent-encoded ? collided with literal %3F")
+	}
+}
+
+func TestExtractDocRefKeysUnicodeSpaceTerminators(t *testing.T) {
+	text := "参考\u3000https://docs.example.org/docs/cjkSpace01\u3000和\u00a0https://docs.example.org/proposals/nbsp02\u00a0的背景"
+	got := ExtractDocRefKeys(text)
+	want := []string{
+		"url:docs.example.org/docs/cjkSpace01",
+		"url:docs.example.org/proposals/nbsp02",
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("ExtractDocRefKeys = %v, want %v", got, want)
+	}
+}
+
+func TestWriteLedgerZeroValueAndBoundedCompaction(t *testing.T) {
+	// Zero-value writeLedger must not panic on Record or Lookup.
+	var zero writeLedger
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	key := zero.Record("https://docs.example.org/docs/zeroVal1", now)
+	if key == "" || zero.Len() != 1 || zero.Total() != 1 {
+		t.Fatalf("zero-value record failed: key=%q len=%d total=%d", key, zero.Len(), zero.Total())
+	}
+
+	// Compaction must keep FIFO backing-array capacity bounded across thousands of evictions.
+	l := newWriteLedger(func() time.Time { return now })
+	l.maxCap = 64
+	for i := 0; i < 5000; i++ {
+		l.Record("https://docs.example.org/docs/TOKEN"+itoa(i), now.Add(time.Duration(i)*time.Second))
+	}
+	if l.Len() != 64 || l.Total() != 5000 {
+		t.Fatalf("len=%d total=%d, want 64/5000", l.Len(), l.Total())
+	}
+	if cap(l.order) > 256 {
+		t.Fatalf("FIFO order slice capacity leaked to %d (maxCap=64)", cap(l.order))
+	}
+	// Exactly the newest 64 entries [4936..4999] must remain present.
+	if _, _, ok := l.Lookup("https://docs.example.org/docs/TOKEN4935"); ok {
+		t.Fatal("evicted entry TOKEN4935 unexpectedly present")
+	}
+	if _, count, ok := l.Lookup("https://docs.example.org/docs/TOKEN4936"); !ok || count != 1 {
+		t.Fatalf("oldest retained entry TOKEN4936 missing: ok=%v count=%d", ok, count)
+	}
+
+	// Lowering maxCap dynamically must evict excess entries down to the new cap.
+	l.maxCap = 8
+	l.Record("https://docs.example.org/docs/TOKEN5000", now.Add(5000*time.Second))
+	if l.Len() != 8 {
+		t.Fatalf("after lowering maxCap to 8, len = %d, want 8", l.Len())
 	}
 }
 

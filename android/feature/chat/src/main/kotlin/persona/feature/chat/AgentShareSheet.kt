@@ -879,18 +879,18 @@ private fun ShareOptionsSection(model: AgentShareModel) {
     val summary = "$expirySummary · $openAtSummary"
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
-        JSwitchRow(
-            stringResource(R.string.chat_agent_share_tools),
-            model.showTools,
-            model::toggleTools,
-            Modifier.testTag("agent-share-tools-switch"),
-            subtitle = stringResource(
-                if (model.targetKind == ShareTargetKind.Assistant) R.string.chat_agent_share_tools_help_conversation
-                else R.string.chat_agent_share_tools_help,
-            ),
-            subtitleLines = Int.MAX_VALUE,
-            enabled = !blocked && (model.showTools || !editing || (model.canWiden && !removing)),
-        )
+        // Issue #24629: assistant conversations always keep work details out; the switch is hidden entirely.
+        if (model.targetKind != ShareTargetKind.Assistant) {
+            JSwitchRow(
+                stringResource(R.string.chat_agent_share_tools),
+                model.showTools,
+                model::toggleTools,
+                Modifier.testTag("agent-share-tools-switch"),
+                subtitle = stringResource(R.string.chat_agent_share_tools_help),
+                subtitleLines = Int.MAX_VALUE,
+                enabled = !blocked && (model.showTools || !editing || (model.canWiden && !removing)),
+            )
+        }
         JSwitchRow(
             stringResource(R.string.chat_agent_share_future),
             model.includeFuture,
@@ -1225,7 +1225,7 @@ private fun ShareFullPreviewOverlay(
                         JButton(
                             stringResource(if (model.editing) R.string.chat_agent_share_save else R.string.chat_agent_share_create),
                             onSave,
-                            Modifier.weight(1f),
+                            Modifier.weight(1f).testTag("agent-share-preview-create"),
                             enabled = model.canSave,
                         )
                     }

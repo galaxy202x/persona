@@ -241,7 +241,7 @@ func (s *Store) renderIndex() string {
 				fmt.Fprintf(&b, " · %s (%d)", indexImp(p.Importance), p.Relevance)
 			}
 			if p.OneLine != "" {
-				fmt.Fprintf(&b, " · %s", oneLine(p.OneLine))
+				fmt.Fprintf(&b, " · %s", escapeIndexLabel(oneLine(p.OneLine)))
 			}
 			b.WriteByte('\n')
 		}
@@ -261,7 +261,7 @@ func (s *Store) renderIndex() string {
 				fmt.Fprintf(&b, " · %s (%d)", indexImp(item.imp), item.rel)
 			}
 			if t.Note != "" {
-				fmt.Fprintf(&b, " · %s", oneLine(t.Note))
+				fmt.Fprintf(&b, " · %s", escapeIndexLabel(oneLine(t.Note)))
 			}
 			b.WriteByte('\n')
 		}

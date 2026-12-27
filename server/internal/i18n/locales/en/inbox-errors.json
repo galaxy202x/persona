@@ -40,6 +40,7 @@
   "translation_quota": "The translation model has used up its quota. Try again after it resets, or choose another model for translation in Settings › Model configuration.",
   "translation_busy": "The translation model is busy. Try again in a few seconds.",
   "translation_busy_minutes": "The translation model is busy. Try again in about {minutes} min.",
+  "translation_off": "Translation is switched off. Turn it on again on the web, in Settings › General › Translation.",
   "translation_gone": "This translation has stopped. Translate the reply again.",
   "translation_message_size": "A reply must contain 1 to {max} characters to translate.",
   "mail_unconfigured": "mail is not set up",

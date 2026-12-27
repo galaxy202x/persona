@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices/maintenance"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/usagemeter"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -575,22 +576,9 @@ func (d *Devices) metricsLoop(ctx context.Context) {
 		}
 		d.changed()
 	}
-	t := time.NewTicker(metricsTidyEach)
-	defer t.Stop()
-	for {
-		now := time.Now()
-		if _, err := st.RollupMetrics(ctx, now.Add(-metricsRawFor)); err != nil && ctx.Err() == nil {
-			d.logf("metrics rollup: %v", err)
-		}
-		if _, err := st.PruneMetrics(ctx, now.Add(-metricsKeep)); err != nil && ctx.Err() == nil {
-			d.logf("metrics prune: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
+	d.tidy.Run(ctx, st, 0, metricsTidyEach, d.logf,
+		maintenance.OlderThan("metrics rollup", metricsRawFor, st.RollupMetrics),
+		maintenance.OlderThan("metrics prune", metricsKeep, st.PruneMetrics))
 }
 
 // metricsRanges: what a chart can show, and its step (about 360 points each). The 1-hour chart is raw.

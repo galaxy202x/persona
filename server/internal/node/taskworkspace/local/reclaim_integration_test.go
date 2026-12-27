@@ -402,3 +402,58 @@ func TestReclaimRefreshesCachedOwnerAndRechecksLateProcess(t *testing.T) {
 		t.Fatalf("stale agent or lease pinned checkout: %+v", got)
 	}
 }
+
+func TestReclaimMissingCheckoutWithOutstandingLaunchProtectsReceiptAndRecovers(t *testing.T) {
+	s, _, ready, req := reclaimLocalFixture(t)
+	h := &leaseHost{row: proto.Session{SessionID: "session", Cwd: ready.Plan.RootPath, Status: proto.StatusDone}, stopped: false}
+	s.host = h
+	req.UseID = "launch_old"
+	if got := reclaimCall(t, s, "acquire", req); got.Error != nil {
+		t.Fatal(got.Error)
+	}
+	e, lock, err := s.LockBackendReceipt(req.WorkspaceID, "start", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Launch(req.UseID, true, false).BeforeDispatch(h.row.SessionID); err != nil {
+		_ = lock.Close()
+		t.Fatal(err)
+	}
+	if err := e.RecordLaunchSession(h.row.SessionID); err != nil {
+		_ = lock.Close()
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(ready.Plan.RootPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing checkout causes inspect to report workspace_drift while preserving the launch receipt.
+	inspected := reclaimCall(t, s, "inspect", req)
+	if inspected.Error == nil || inspected.Error.Code != "workspace_drift" || inspected.Launch == nil || len(inspected.Uses) != 1 || inspected.Uses[0] != "launch_old" {
+		t.Fatalf("inspect on missing checkout = %+v, want workspace_drift with launch receipt intact", inspected)
+	}
+
+	// Reclaim refuses with worktree_in_use and never deletes the receipt or force-unlocks ambiguous occupancy.
+	req.Reclaim = &taskworkspace.ReclaimRequest{ReconcileLaunches: true}
+	for attempt := int64(1); attempt <= 2; attempt++ {
+		req.Reclaim.Attempt = attempt
+		got := reclaimCall(t, s, taskworkspace.ReclaimMethod, req)
+		if got.Error == nil || got.Error.Code != "worktree_in_use" || got.State != "ready" ||
+			got.Launch == nil || got.Launch.SessionID != "session" || len(got.Uses) != 1 || got.Uses[0] != "launch_old" ||
+			got.ReconciledAttempt != 0 || got.Cleanup != nil {
+			t.Fatalf("attempt %d: expected protected receipt on worktree_in_use, got %+v", attempt, got)
+		}
+	}
+
+	// Once occupancy is proven stopped, reclaim settles the launch lease and reconciles the missing checkout as removed.
+	h.stopped = true
+	req.Reclaim.Attempt = 3
+	got := reclaimCall(t, s, taskworkspace.ReclaimMethod, req)
+	if got.Error != nil || got.State != "removed" || got.Cleanup == nil || !got.Cleanup.Removed ||
+		got.Launch != nil || len(got.Uses) != 0 || got.ReconciledAttempt != req.Reclaim.Attempt {
+		t.Fatalf("expected recovery to removed once launch stopped, got %+v", got)
+	}
+}

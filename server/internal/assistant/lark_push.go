@@ -65,7 +65,7 @@ func (s *Service) larkReminder(ctx context.Context, to assistantwire.SessionRef,
 		Copy: func(ctx context.Context) (string, string, bool) {
 			if !private {
 				space, known = s.todoSourceSpace(ctx, todo)
-				private = !known || s.todoPolicy(ctx, todo).Redact
+				private = !known || s.todoPolicy(ctx, todo).Redacts()
 			}
 			if !private {
 				return title, body, false
@@ -118,7 +118,7 @@ func (s *Service) feishuMirrorChecked(ctx context.Context, machine, session stri
 		return
 	}
 	sess, ok := s.session(ctx, machine, session)
-	if !ok || sess.WokeByTask && !main || s.trackPolicy(ctx, spaceOf(sess)).Redact || s.transientRetryTurn(ctx, sess) {
+	if !ok || sess.WokeByTask && !main || s.trackPolicy(ctx, spaceOf(sess)).Redacts() || s.transientRetryTurn(ctx, sess) {
 		return
 	}
 	asked, answer, turn, ok := channelpace.LastTurnMatching(ctx, channelPorts{s}, machine, session, schedule.DeliveryTurnFilter(delivery))

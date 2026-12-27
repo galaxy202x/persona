@@ -399,7 +399,7 @@
   },
   "workspace_okr_controls_set/ja": {
     "Name": "workspace_okr_controls_set",
-    "Description": "方向任期の四つの権限を個別に更新します。ui_visible、target_accepted、collection_authorized、alerts_subscribed は独立で、一つを変更しても他の値は変わりません。変更しないフィールドは省略してください。expected_revision を指定すると楽観的同時実行制御になります。unmute=true は権限ではなく、ユーザーが明示した永続静默からの復帰コマンドです。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Update one or more of a direction tenure's four independent controls. ui_visible, target_accepted, collection_authorized and alerts_subscribed never imply one another. Omit fields that must stay unchanged. Supplying expected_revision enables optimistic concurrency checking. unmute=true is not a fifth control; it is an explicit user-requested recovery from durable guidance mute.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -437,7 +437,7 @@
   },
   "workspace_okr_controls_set/zh-Hans": {
     "Name": "workspace_okr_controls_set",
-    "Description": "独立更新方向任期的四项权限。ui_visible、target_accepted、collection_authorized、alerts_subscribed 互不联动；不需要修改的字段请省略。传入 expected_revision 时启用乐观并发校验。unmute=true 不是第五项权限，而是用户明确要求解除持久静默的恢复命令。",
+    "Description": "Update one or more of a direction tenure's four independent controls. ui_visible, target_accepted, collection_authorized and alerts_subscribed never imply one another. Omit fields that must stay unchanged. Supplying expected_revision enables optimistic concurrency checking. unmute=true is not a fifth control; it is an explicit user-requested recovery from durable guidance mute.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -542,7 +542,7 @@
   },
   "workspace_okr_cycle_rollover/ja": {
     "Name": "workspace_okr_cycle_rollover",
-    "Description": "達成レビュー後の周期を遷移します。archive_and_start_next、archive_only、keep_observing から選べます。archive_and_start_next では、旧周期の归档、有効ポインタの切り替え、新周期の保存を一つの原子コミットで行い、新周期の準備に失敗した場合は旧周期を変更しません。expected_revision には旧周期の現在の revision を指定します。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Transition a cycle after its achievement review using archive_and_start_next, archive_only or keep_observing. archive_and_start_next commits archival of the old cycle, the active-pointer switch and the new cycle together; if the next cycle cannot be prepared, the old cycle remains unchanged. expected_revision is the old cycle's current revision.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -609,7 +609,7 @@
   },
   "workspace_okr_cycle_rollover/zh-Hans": {
     "Name": "workspace_okr_cycle_rollover",
-    "Description": "在达成复核后执行周期迁移：archive_and_start_next、archive_only 或 keep_observing。archive_and_start_next 在单次原子提交中完成旧周期归档、活跃指针切换和新周期写入；新周期准备失败时旧周期保持原状。expected_revision 为旧周期当前版本。",
+    "Description": "Transition a cycle after its achievement review using archive_and_start_next, archive_only or keep_observing. archive_and_start_next commits archival of the old cycle, the active-pointer switch and the new cycle together; if the next cycle cannot be prepared, the old cycle remains unchanged. expected_revision is the old cycle's current revision.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -989,7 +989,7 @@
   },
   "workspace_okr_cycle_save/ja": {
     "Name": "workspace_okr_cycle_save",
-    "Description": "方向の OKR 周期と指標・環境系列・測定定義を作成または更新します。新規作成では expected_revision を 0 にし、更新では現在の revision を指定してください。status を active にするには target_accepted が必要です。指標の baseline、target、definition_version と、系列の env_fingerprint、role、正の expected_cadence（ナノ秒）を明示します。自動収集する場合は、バージョン付きの measurement（スクリプト、declared_read_scope、fact_spec、expected_cadence）を下書きし、オーナー承認後に実行します。归因結果や delta を送信しても受け付けられません。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Create or update a direction OKR cycle and its metric, environment-series and measurement definitions. Use expected_revision 0 to create and the current revision to update. Activating a cycle requires target_accepted. Give each metric its baseline, target and definition_version, and each series its env_fingerprint, role and positive expected_cadence (nanoseconds). To configure automated collection, draft a versioned measurement definition (script, declared_read_scope, fact_spec and expected_cadence); it runs only after owner approval, and any change requires fresh approval. Producer-supplied attribution state or delta values are not accepted.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1302,7 +1302,7 @@
   },
   "workspace_okr_cycle_save/zh-Hans": {
     "Name": "workspace_okr_cycle_save",
-    "Description": "创建或更新方向 OKR 周期及其指标、环境序列和测量定义。新建时 expected_revision 为 0，更新时传入当前 revision。激活周期需要 target_accepted。请明确指标的 baseline、target、definition_version，以及序列的 env_fingerprint、role 和大于 0 的 expected_cadence（纳秒）。如需自动采集，请附带带版本的 measurement 定义（脚本、declared_read_scope、fact_spec 与 expected_cadence），经用户审批后运行，任何修改均需重新审批。不接受上报方自报的归因状态或 delta。",
+    "Description": "Create or update a direction OKR cycle and its metric, environment-series and measurement definitions. Use expected_revision 0 to create and the current revision to update. Activating a cycle requires target_accepted. Give each metric its baseline, target and definition_version, and each series its env_fingerprint, role and positive expected_cadence (nanoseconds). To configure automated collection, draft a versioned measurement definition (script, declared_read_scope, fact_spec and expected_cadence); it runs only after owner approval, and any change requires fresh approval. Producer-supplied attribution state or delta values are not accepted.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1634,7 +1634,7 @@
   },
   "workspace_okr_get/ja": {
     "Name": "workspace_okr_get",
-    "Description": "方向の現在の OKR 周期、指標ごとの最新の対帳結果、独立した四つの権限、最近の归因変化を読みます。tenure_id を省略すると、その方向の正規スコープを自動的に解決します（過去の任期を明示すれば履歴も読めます）。読み取りだけで、採集や提案、通知を開始しません。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Read a direction's current OKR cycle, the latest reconciliation for every metric, the four independent controls and recent attribution changes. If tenure_id is omitted, the direction's authoritative scope is resolved automatically; pass an explicit historical tenure_id to read an earlier tenure. This is read-only: it never starts collection, proposals or notifications.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1653,7 +1653,7 @@
   },
   "workspace_okr_get/zh-Hans": {
     "Name": "workspace_okr_get",
-    "Description": "读取方向当前的 OKR 周期、各指标的最新对账结果、四项独立权限和近期归因变化。省略 tenure_id 时自动解析该方向的权威归属范围；传入历史 tenure_id 仍可读取旧任期记录。该工具只读，不会启动采集、提案或通知。",
+    "Description": "Read a direction's current OKR cycle, the latest reconciliation for every metric, the four independent controls and recent attribution changes. If tenure_id is omitted, the direction's authoritative scope is resolved automatically; pass an explicit historical tenure_id to read an earlier tenure. This is read-only: it never starts collection, proposals or notifications.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1755,7 +1755,7 @@
   },
   "workspace_okr_guidance_propose/ja": {
     "Name": "workspace_okr_guidance_propose",
-    "Description": "証拠に裏付けられた方向 OKR の草案、調整提案、または次期提案を作成またはその場で更新します。fingerprint が同じ証拠は再提案されず、無応答のユーザーへの追送もありません。snooze 中または mute 中は提案が抑制されます。校正では、ユーザーが調整を明示的に求めた場合を除き、目標の引き下げ、予算の緩和、基準値の再設定はできません。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Create or update in place one evidence-backed initial target draft, calibration or next-cycle proposal. The same evidence fingerprint is never proposed twice, ignored proposals are not chased, and snoozed or muted directions suppress proactive suggestions. Calibration may not lower targets, relax budgets or reset baselines unless the user explicitly requested an adjustment.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -1838,7 +1838,7 @@
   },
   "workspace_okr_guidance_propose/zh-Hans": {
     "Name": "workspace_okr_guidance_propose",
-    "Description": "创建或就地更新一份有证据支撑的初始目标草案、校准建议或换期提案。同一证据指纹不会重复主动提出，用户未回应时不会追发；冷却或静默期间会抑制主动建议。除非用户明确要求调整，校准不得降低目标、放宽预算或重设基线。",
+    "Description": "Create or update in place one evidence-backed initial target draft, calibration or next-cycle proposal. The same evidence fingerprint is never proposed twice, ignored proposals are not chased, and snoozed or muted directions suppress proactive suggestions. Calibration may not lower targets, relax budgets or reset baselines unless the user explicitly requested an adjustment.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2038,7 +2038,7 @@
   },
   "workspace_okr_observation_record/ja": {
     "Name": "workspace_okr_observation_record",
-    "Description": "検証済みの測定値を一つ記録し、サーバーに対帳と归因を再計算させます。同じ idempotency_key と同じ内容の再送は既存の成功結果を返し、内容が違えば競合します。collection_authorized が必要です。verified_self、verified_external、delta などの归因値は送信せず、測定時刻、系列、値、標本数、証拠参照だけを渡してください。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Record one measured fact and let the server recompute reconciliation and attribution. Repeating the same idempotency_key with identical content returns the earlier success; different content conflicts. Collection authorization is required. Do not send verified_self, verified_external, delta or other attribution claims: pass measurement time, series, value, sample count and artifact references only.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2155,7 +2155,7 @@
   },
   "workspace_okr_observation_record/zh-Hans": {
     "Name": "workspace_okr_observation_record",
-    "Description": "记录一条已核验观测，并由服务端重新计算对账与归因。相同 idempotency_key 和相同内容的重放返回已有成功结果，同键不同内容返回冲突。需要 collection_authorized。不要提交 verified_self、verified_external、delta 等归因声明，只传测量时间、序列、数值、样本数和产物引用。",
+    "Description": "Record one measured fact and let the server recompute reconciliation and attribution. Repeating the same idempotency_key with identical content returns the earlier success; different content conflicts. Collection authorization is required. Do not send verified_self, verified_external, delta or other attribution claims: pass measurement time, series, value, sample count and artifact references only.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2340,7 +2340,7 @@
   },
   "workspace_okr_proposal_decide/ja": {
     "Name": "workspace_okr_proposal_decide",
-    "Description": "提案に対するユーザーの明示的な判断を記録します。accept、adjust、snooze（既定 14 日）、mute を指定できます。unmute はユーザーが手動で行う復帰だけに使用し、照会や自動処理で呼び出してはいけません。expected_version は提案の現在の revision と一致する必要があります。同じ確認の再試行は冪等で、別の判断や古い version は拒否されます。\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
+    "Description": "Record the user's explicit decision on a proposal: accept, adjust, snooze (14 days by default) or mute. Use unmute only for a manual user recovery, never because of a read or automatic check. expected_version must equal the proposal's current revision. Retrying the same confirmation is idempotent; a different decision or a stale version is rejected.\n\nタイトル、理由、完了条件、メッセージなど、新たに生成するユーザー向けの引数は、ユーザーが別の言語を求める場合や元の表現が必要な項目を除き、日本語で書いてください。引用した原文、識別子、ツール名と引数名、列挙値、コマンドの接頭辞はそのまま保持してください。言語によって承認要件や権限の範囲が変わることはありません。",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,
@@ -2408,7 +2408,7 @@
   },
   "workspace_okr_proposal_decide/zh-Hans": {
     "Name": "workspace_okr_proposal_decide",
-    "Description": "记录用户对提案的明确选择：accept、adjust、snooze（默认 14 天）或 mute。unmute 只能用于用户手动恢复，不得因查询或自动检查而调用。expected_version 必须等于提案当前版本；重复同一确认幂等返回，不同决定或过期版本会被拒绝。",
+    "Description": "Record the user's explicit decision on a proposal: accept, adjust, snooze (14 days by default) or mute. Use unmute only for a manual user recovery, never because of a read or automatic check. expected_version must equal the proposal's current revision. Retrying the same confirmation is idempotent; a different decision or a stale version is rejected.",
     "InputSchema": {
       "type": "object",
       "additionalProperties": false,

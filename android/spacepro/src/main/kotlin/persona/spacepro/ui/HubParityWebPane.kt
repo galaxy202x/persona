@@ -84,6 +84,7 @@ fun hubWebDestinationTitleRes(destination: HubWebDestination): Int = when (desti
     HubWebDestination.Inbox -> R.string.spacepro_nav_inbox
     HubWebDestination.Todos -> R.string.spacepro_nav_todos
     HubWebDestination.Knowledge -> R.string.spacepro_nav_knowledge
+    HubWebDestination.Overview -> R.string.spacepro_overview_title
     HubWebDestination.TokenUsage -> R.string.spacepro_nav_usage
     HubWebDestination.Machines -> R.string.spacepro_nav_machines_files
     HubWebDestination.Extensions -> R.string.spacepro_nav_extensions
@@ -95,7 +96,7 @@ fun hubWebDestinationIconRes(destination: HubWebDestination): Int = when (destin
     HubWebDestination.Inbox -> R.drawable.ic_spacepro_inbox
     HubWebDestination.Todos -> R.drawable.ic_spacepro_todos
     HubWebDestination.Knowledge -> R.drawable.ic_spacepro_knowledge
-    HubWebDestination.TokenUsage -> R.drawable.ic_spacepro_usage
+    HubWebDestination.Overview, HubWebDestination.TokenUsage -> R.drawable.ic_spacepro_usage
     HubWebDestination.Machines -> R.drawable.ic_spacepro_folder
     HubWebDestination.Extensions -> R.drawable.ic_spacepro_extensions
     HubWebDestination.Settings -> R.drawable.ic_spacepro_settings
@@ -607,7 +608,7 @@ private fun TokenUsageSummaryStrip(usage: TokenUsageSummary) {
     ) {
         UsageMetricPill(
             label = stringResource(R.string.spacepro_web_token_today),
-            value = formatCompactTokens(usage.todayTokens),
+            value = usage.sampleOn()?.total?.let(::formatCompactTokens) ?: stringResource(R.string.spacepro_overview_no_data),
             accent = palette.unreadText,
         )
         UsageMetricPill(

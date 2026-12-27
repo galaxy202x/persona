@@ -3,7 +3,7 @@
 // chunk loads (lib/lazy-page.ts): the item is as tall before the chunk arrives as after, and nothing below it moves.
 import type { ReactNode } from "react";
 import { t } from "../../i18n";
-import { pointText, seriesColors } from "../../lib/extension-ui-presentation";
+import { chartLabels, pointText, seriesColors } from "../../lib/extension-ui-presentation";
 import type { UIItem } from "../../lib/extension-ui";
 import { cx } from "../../ui/atoms";
 
@@ -34,7 +34,7 @@ export function ChartSeriesTable({ item, caption }: { item: UIItem; caption?: st
         </tr>
       </thead>
       <tbody>
-        {series[0]?.points.map(({ label }, i) => (
+        {chartLabels(series).map((label, i) => (
           <tr key={i}>
             <th scope="row">{label}</th>
             {columns.map((s, k) => <td key={k}>{s.points[i] ? pointText(s.points[i], s.unit) : ""}</td>)}

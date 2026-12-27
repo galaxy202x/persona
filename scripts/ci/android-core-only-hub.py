@@ -8,10 +8,11 @@ a loopback-only persona-hub in its own temporary HOME and PERSONA_HOME, then run
 Android app build. The test pairs through HubPairingClient, receives a device credential, opens the production WebSocket
 connection, reads core APIs and applies the real hello to ModuleRegistry. The core-only phase expects every carried
 module and Recording/Lark/Mail off; the full control is a fresh default hub, so every built-in module is loaded except
-the manifest-declared opt-in ids (`smoke.opt_in_ids()`, `default: "off"`; the two Tasks Kernel modules also stay off
-until that setting is enabled), matching `core-only-smoke.py --full`. No emulator, private hub or private configuration
-is used. Prints one PASS / FAIL / TIMEOUT verdict. Needs Go, Docker (DOCKER names another client), JDK 21 and the
-Android SDK used by Gradle.
+the combined opt-in/default-off ids (`smoke.opt_in_ids()` and the standard-extension oracle, covering settings and
+composition-root modules as well as manifest `"default": "off"`; the two Tasks Kernel modules also stay off until that
+setting is enabled), matching `core-only-smoke.py --full`. No emulator, private hub or private configuration is used.
+Prints one PASS / FAIL / TIMEOUT verdict. Needs Go, Docker (DOCKER names another client), JDK 21 and the Android SDK
+used by Gradle.
 """
 import argparse
 import importlib.util
@@ -123,7 +124,7 @@ def validate_proof(proof, edition, run_id, default_off_modules=None):
           f"{edition}: no default-on carried modules to verify (carried={carried}, default_off={sorted(default_off)})")
     check(active == expected_active,
           f"{edition}: carried {carried}, default_off {sorted(default_off)}, active {active}, want {expected_active}")
-    expected_hub = {module: full for module in ("recording", "lark", "mail")}
+    expected_hub = {module: full and module not in default_off for module in ("recording", "lark", "mail")}
     check(proof.get("hub_modules") == expected_hub,
           f"{edition}: hub modules {proof.get('hub_modules')}, want {expected_hub}")
     pages = proof.get("unregistered_module_debug_pages", -1)

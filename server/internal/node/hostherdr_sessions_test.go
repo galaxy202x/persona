@@ -948,7 +948,7 @@ func TestReplayedNotifyNamesTheSessionOfAnOwnSessionPane(t *testing.T) {
 	n, _ := testNode(t)
 	n.logger = log.New(io.Discard, "", 0)
 	n.hosts = herdrHosts(&herdr.Client{Socket: "/tmp/x/h.sock", Session: "work"})
-	n.panes = map[string]string{"w1:p1": sidA}
+	n.panes = boundPanes(map[string]string{"w1:p1": sidA})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	n2hR, n2hW := io.Pipe()

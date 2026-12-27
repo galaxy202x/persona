@@ -24,8 +24,8 @@ vi.mock("../lib/sessions", async (load) => {
   return { ...real, useFullAgentSessions: () => ({ sessions: fake.sessions, loaded: true, error: "" }) };
 });
 const sent = vi.hoisted(() => [] as { mid: string; sid: string; text: string }[]);
-vi.mock("../lib/outbox", async (load) => {
-  const real = await load<typeof import("../lib/outbox")>();
+vi.mock("../lib/outbox-ask", async (load) => {
+  const real = await load<typeof import("../lib/outbox-ask")>();
   return { ...real, sendToSession: (mid: string, sid: string, out: { text: string }) => { sent.push({ mid, sid, text: out.text }); return Promise.resolve(true); } };
 });
 

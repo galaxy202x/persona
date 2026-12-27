@@ -6,6 +6,10 @@ func loginRefused(err error) bool { return portable.LoginRefused(err) }
 
 // An old operation must not mark a new sign-in unhealthy.
 func (s *Service) recordLogin(a *MailAccount, err error) bool {
+	return s.recordLoginGrant(a, nil, err)
+}
+
+func (s *Service) recordLoginGrant(a *MailAccount, used *portable.Grant, err error) bool {
 	s.mu.Lock()
 	if !s.currentLocked(a) {
 		s.mu.Unlock()
@@ -13,7 +17,12 @@ func (s *Service) recordLogin(a *MailAccount, err error) bool {
 	}
 	id := a.ID.String()
 	g := s.access[id]
-	if g != nil && g.Check() != nil {
+	if used != nil {
+		if g != used || used.Check() != nil {
+			s.mu.Unlock()
+			return false
+		}
+	} else if g != nil && g.Check() != nil {
 		s.mu.Unlock()
 		return false
 	}

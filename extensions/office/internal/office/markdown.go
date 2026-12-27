@@ -9,6 +9,8 @@ import (
 	_ "image/gif" // image.DecodeConfig for a picture's size
 	_ "image/jpeg"
 	_ "image/png"
+	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,14 +83,32 @@ func (strike doubleTilde) Parse(parent ast.Node, block text.Reader, ctx gmparser
 	return strike.InlineParser.Parse(parent, block, ctx)
 }
 
+const (
+	maxImageBytes      int64 = 32 << 20 // at most 32 MiB per embedded image
+	maxTotalMediaBytes int64 = 64 << 20 // at most 64 MiB of embedded images per document
+)
+
+type imageLimits struct {
+	maxImageBytes int64
+	maxTotalBytes int64
+}
+
+func defaultImageLimits() imageLimits {
+	return imageLimits{maxImageBytes: maxImageBytes, maxTotalBytes: maxTotalMediaBytes}
+}
+
 // parse reads Markdown src; pictures are files relative to dir (one on the web is left as its words: nothing is
 // fetched).
 func parse(src []byte, dir string) ([]block, error) {
+	return parseWithLimits(src, dir, defaultImageLimits())
+}
+
+func parseWithLimits(src []byte, dir string, limits imageLimits) ([]block, error) {
 	md := goldmark.New(goldmark.WithExtensions(extension.Linkify, extension.Table, extension.TaskList),
 		goldmark.WithParserOptions(gmparser.WithInlineParsers(
 			util.Prioritized(doubleTilde{extension.NewStrikethroughParser()}, 500))))
 	doc := md.Parser().Parse(text.NewReader(src))
-	p := parser{src: src, dir: dir}
+	p := parser{src: src, dir: dir, limits: limits}
 	if err := p.blocks(doc, 0, false); err != nil {
 		return nil, err
 	}
@@ -99,10 +119,12 @@ func parse(src []byte, dir string) ([]block, error) {
 }
 
 type parser struct {
-	src   []byte
-	dir   string
-	out   []block
-	lists int
+	src        []byte
+	dir        string
+	limits     imageLimits
+	mediaBytes int64
+	out        []block
+	lists      int
 }
 
 func (p *parser) blocks(n ast.Node, depth int, inItem bool) error {
@@ -195,25 +217,109 @@ func soleImage(n ast.Node) *ast.Image {
 	return img
 }
 
-// picture reads an image's file; nil for one on the web.
+// picture reads a local image confined to p.dir; nil for one on the web.
 func (p *parser) picture(img *ast.Image) (*picture, error) {
 	dest := destination(img.Destination)
 	if strings.Contains(dest, "://") {
 		return nil, nil
 	}
-	path := dest
-	if !filepath.IsAbs(path) {
-		path = filepath.Join(p.dir, path)
+	if p.dir == "" {
+		return nil, fmt.Errorf("image %s: local images require a base directory", dest)
 	}
-	data, err := os.ReadFile(path)
+	if dest == "" || strings.ContainsAny(dest, "\x00\r\n") ||
+		strings.HasPrefix(dest, "/") || strings.HasPrefix(dest, "\\") || strings.ContainsRune(dest, '\\') {
+		return nil, fmt.Errorf("image %s: path must stay within the document directory", dest)
+	}
+	rel := filepath.FromSlash(dest)
+	if filepath.IsAbs(rel) || !filepath.IsLocal(rel) {
+		return nil, fmt.Errorf("image %s: path must stay within the document directory", dest)
+	}
+	root, err := os.OpenRoot(p.dir)
 	if err != nil {
 		return nil, fmt.Errorf("image %s: %w", dest, err)
+	}
+	defer root.Close()
+	st, err := root.Stat(rel)
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", dest, err)
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("image %s: not a regular file", dest)
+	}
+	remaining := p.limits.maxTotalBytes - p.mediaBytes
+	limit := min(p.limits.maxImageBytes, remaining)
+	if limit <= 0 || st.Size() > limit {
+		return nil, fmt.Errorf("image %s: exceeds image size limit", dest)
+	}
+	f, err := root.Open(rel)
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", dest, err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", dest, err)
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("image %s: not a regular file", dest)
+	}
+	if fi.Size() > limit {
+		return nil, fmt.Errorf("image %s: exceeds image size limit", dest)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("image %s: %w", dest, err)
+	}
+	if int64(len(data)) > limit {
+		return nil, fmt.Errorf("image %s: exceeds image size limit", dest)
 	}
 	cfg, format, err := image.DecodeConfig(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("image %s: only PNG, JPEG and GIF go in: %w", dest, err)
 	}
+	switch format {
+	case "png", "jpeg", "gif":
+	default:
+		return nil, fmt.Errorf("image %s: only PNG, JPEG and GIF go in: unsupported format %q", dest, format)
+	}
+	p.mediaBytes += int64(len(data))
 	return &picture{alt: plain(p.inlines(img, run{})), data: data, ext: format, w: cfg.Width, h: cfg.Height}, nil
+}
+
+// safeLink allows only safe hyperlink targets (http/https/mailto URLs and non-empty #anchors)
+// without ASCII control characters; disallowed schemes become plain text.
+func safeLink(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return ""
+		}
+	}
+	if strings.HasPrefix(raw, "#") {
+		if strings.TrimSpace(raw[1:]) == "" {
+			return ""
+		}
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return ""
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https":
+		if u.Host == "" {
+			return ""
+		}
+		return raw
+	case "mailto":
+		if strings.TrimSpace(u.Opaque) == "" && u.User == nil && u.Host == "" {
+			return ""
+		}
+		return raw
+	}
+	return ""
 }
 
 // text is n's words as runs, those next to each other in the same style as one.
@@ -278,7 +384,7 @@ func (p *parser) inlines(n ast.Node, style run) []run {
 			out = append(out, p.inlines(c, s)...)
 		case *ast.Link:
 			s := style
-			s.link = destination(c.Destination)
+			s.link = safeLink(destination(c.Destination))
 			out = append(out, p.inlines(c, s)...)
 		case *ast.AutoLink:
 			r := style
@@ -286,6 +392,7 @@ func (p *parser) inlines(n ast.Node, style run) []run {
 			if c.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(r.link), "mailto:") {
 				r.link = "mailto:" + r.link
 			}
+			r.link = safeLink(r.link)
 			out = append(out, r)
 		case *ast.Image:
 			r := style

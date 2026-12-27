@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 )
 
 type storedClarificationProof struct {
@@ -36,7 +37,7 @@ func (b *clarificationProofBook) issue(p assistantwire.ClarificationProof) strin
 		return true
 	})
 	token := "cq_" + randomHex(12)
-	b.entries.Store(token, storedClarificationProof{proof: p, expires: now.Add(ownerActionFor)})
+	b.entries.Store(token, storedClarificationProof{proof: p, expires: now.Add(owneraction.For)})
 	return token
 }
 

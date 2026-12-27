@@ -37,7 +37,7 @@ var (
 
 // SpoolTriesMost: a notification refused (or not answered) this often is dropped: it would hold the spool forever.
 // Only real refusals count, not "not now" (nodeproto.ErrSpoolBusy, ErrHubAway); with the retries on the same
-// connection (ReplayRetryAfter) this is about 7 minutes of them.
+// connection (RetryWait) this is about 7 minutes of them.
 const SpoolTriesMost = 5
 
 // SpoolPath is where a resident node keeps what it took while its manager was away.

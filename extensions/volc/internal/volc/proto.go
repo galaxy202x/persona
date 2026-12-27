@@ -6,7 +6,8 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"io"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // The speech service's WebSocket binary protocol (streaming recognition, docs/extensions/volcengine-speech.md "Recognition"):
@@ -151,17 +152,12 @@ func gzipBytes(p []byte) []byte {
 }
 
 func gunzipBytes(p []byte) ([]byte, error) {
-	r, err := gzip.NewReader(bytes.NewReader(p))
+	out, err := pluginkit.GunzipBytesBounded(p, frameMost)
 	if err != nil {
+		if errors.Is(err, pluginkit.ErrDecompressedTooLarge) {
+			return nil, fmt.Errorf("a payload over %d bytes", frameMost)
+		}
 		return nil, err
-	}
-	defer r.Close()
-	out, err := io.ReadAll(io.LimitReader(r, frameMost+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(out) > frameMost {
-		return nil, fmt.Errorf("a payload over %d bytes", frameMost)
 	}
 	return out, nil
 }

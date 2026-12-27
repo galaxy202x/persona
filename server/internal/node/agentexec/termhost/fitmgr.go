@@ -179,7 +179,7 @@ func (m *Manager) sweepFit(r fitRecord) {
 	ctx, cancel := context.WithTimeout(context.Background(), fitUnfitWait)
 	defer cancel()
 	if err := f.Unfit(ctx, r.Hold); err != nil {
-		if time.Since(r.At) > fitRecordMaxAge {
+		if age := time.Since(r.At); age < 0 || age > fitRecordMaxAge {
 			book.Drop(r.Pane, r.ID)
 		}
 		return

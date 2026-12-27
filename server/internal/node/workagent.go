@@ -718,10 +718,9 @@ type paneMessage struct {
 	EchoSession string // a companion address routed to this pane
 }
 
-// workAgentCalls serves a hub call for a Cursor or agy session herdr runs. A message goes through herdr's
-// agent.prompt (never typed blind), and Persona interrupts by sending Esc through herdr. Agy reads the
-// verified pane conversation when available, Cursor its linked one (cursor_pane.go). The pane's own calls
-// (keys, screen, close) fall through to the node.
+// workAgentCalls serves a hub call for a Cursor or agy session herdr runs. A message goes through herdr's agent.prompt
+// (never typed blind), an interrupt is Esc through herdr. Agy reads the verified pane conversation when available,
+// Cursor its linked one (cursor_pane.go). The pane's own calls (keys, screen, close) fall through to the node.
 func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Agent, params json.RawMessage, msg paneMessage) (any, error, bool) {
 	if a.Agent == agyAgent {
 		if res, err, handled := n.agyPaneCall(ctx, method, id, a.PaneID, params); handled {
@@ -833,7 +832,8 @@ func (n *Node) workAgentCalls(ctx context.Context, method, id string, a host.Age
 		}
 		return res, nil, true
 	case "session.interrupt":
-		return okResult(n.sendKeys(ctx, a.PaneID, "escape")), nil, true
+		err := n.sendKeys(ctx, a.PaneID, "escape")
+		return okResult(err), err, true
 	case "session.modes":
 		if a.Agent == agyAgent {
 			err := n.agyPaneModesCall(ctx, id, a, params)

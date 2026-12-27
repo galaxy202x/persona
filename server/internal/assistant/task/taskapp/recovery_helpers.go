@@ -518,3 +518,36 @@ const SentinelRecoveryMarker = "[sentinel-recovery]"
 func SentinelRecoveryMsgID(todoID, episodeKey string, attempt int) string {
 	return "sentinel-recovery:" + todoID + ":" + episodeKey + ":" + strconv.Itoa(attempt)
 }
+
+// SessionInDir reports whether sess runs in cwd on the target machine,
+// folding symlinked home spellings through dirKey.
+func SessionInDir(dirKey func(string) string, sess proto.Session, cwd string) bool {
+	if cwd == "" {
+		return false
+	}
+	want := dirKey(cwd)
+	if want == "" {
+		return false
+	}
+	if sess.Cwd != "" && dirKey(sess.Cwd) == want {
+		return true
+	}
+	return sess.WorkspaceCwd != "" && dirKey(sess.WorkspaceCwd) == want
+}
+
+// RepoPathKey names the directory dir of machine, for telling whether two tasks work in the same one ("": no directory).
+func RepoPathKey(machine, dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	cleaned := proto.NodeClean(dir)
+	if cleaned == "" || cleaned == "." {
+		return ""
+	}
+	machine = strings.ToLower(strings.TrimSpace(machine))
+	if machine == "" {
+		return cleaned
+	}
+	return machine + ":" + cleaned
+}

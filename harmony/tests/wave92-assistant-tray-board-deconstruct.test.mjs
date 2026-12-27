@@ -74,12 +74,12 @@ test('Wave 92: Done can scroll a full gap clear of the fade without moving Needs
   assert.ok(vp('gap') >= 8);
   assert.match(strip, /Scroll\([^)]*\) \{[^]*?Row\(\{space:6\}\)[^]*?ForEach\(\['needs','progress','verify','parked','review','done'\]/);
   assert.match(strip, /if \(bucket==='needs' \|\| bucket==='progress' \|\|/);
-  assert.match(strip, /\.constraintSize\(\{minHeight:32\}\)\.flexShrink\(0\)\.padding\(\{left:9,right:7,top:5,bottom:5\}\)/);
+  assert.match(strip, /\.constraintSize\(\{minHeight:32\}\)\.flexShrink\(0\)\.padding\(\{left:12,right:12,top:5,bottom:5\}\)/);
   assert.doesNotMatch(strip.slice(strip.indexOf('Text(this.trayLabel(bucket))'), strip.indexOf('.constraintSize({minHeight:32})')), /\.(?:width|maxLines|textOverflow|clip)\(/);
   assert.match(strip, /\.responseRegion\(\{x:0,y:-6,width:'100%',height:44\}\)\.accessibilitySelected/);
   assert.match(strip, /this\.openTray\(bucket\); \}\)\.id\('chat\.tasks\.'\+bucket\)/);
   assert.match(strip, /\.padding\(\{ left: Tokens\.fine, right: Tokens\.spaceXl \+ Tokens\.gap, top: 2, bottom: 3 \}\)\s*\}\.scrollable\(ScrollDirection\.Horizontal\)\.scrollBar\(BarState\.Off\)\.width\('100%'\)\.align\(Alignment\.Start\)/);
-  assert.match(strip, /Row\(\)\s*\.width\(Tokens\.spaceXl\)[^]*?\.hitTestBehavior\(HitTestMode\.None\)\s*\.accessibilityLevel\('no'\)\s*\.id\('chat\.tasks\.edge_fade'\)/);
+  assert.match(strip, /Row\(\)\s*\.width\(36\)[^]*?\.hitTestBehavior\(HitTestMode\.None\)\s*\.accessibilityLevel\('no'\)\s*\.id\('chat\.tasks\.edge_fade'\)/);
 });
 
 function task(bucket, id, kind = 'todo') {

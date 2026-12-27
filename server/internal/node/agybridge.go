@@ -289,9 +289,7 @@ var findAgyExecutable = func() string {
 		candidates = append(candidates, filepath.Join(dir, bin))
 	}
 	candidates = append(candidates, filepath.Join(home, ".volta", "bin", bin))
-	nvmDirs, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", bin))
-	sort.Sort(sort.Reverse(sort.StringSlice(nvmDirs)))
-	candidates = append(candidates, nvmDirs...)
+	candidates = append(candidates, nvmBinPaths(filepath.Join(home, ".nvm", "versions", "node"), bin)...)
 	for _, p := range candidates {
 		if st, err := os.Stat(p); err == nil && !st.IsDir() && (st.Mode().Perm()&0o111 != 0 || runtime.GOOS == "windows") {
 			return p

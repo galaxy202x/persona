@@ -27,6 +27,7 @@ func TestAssistantProfileFollowsSymlinkedProjects(t *testing.T) {
 			os.Unsetenv("CLAUDE_CONFIG_DIR")
 			profile := filepath.Join(n.home, ".config", "claude-code", "profiles", "work")
 			writeFile(t, filepath.Join(n.home, ".zshrc"), `function work { CLAUDE_CONFIG_DIR=`+shellQuote(profile)+` command claude "$@"; }`+"\n")
+			settleFile(t, filepath.Join(n.home, ".zshrc"))
 			home := filepath.Join(n.home, ".claude")
 			link := func(target, name string) {
 				t.Helper()

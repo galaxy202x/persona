@@ -80,22 +80,24 @@ func ParseClaudeResult(out string) (ClaudeResult, bool) {
 
 // parseClaudeResultArray reads the verbose event array: its last "result" event is the answer.
 func parseClaudeResultArray(line string) (ClaudeResult, bool) {
-	for i := strings.Index(line, "[{"); i >= 0; {
-		var events []json.RawMessage
-		if json.Unmarshal([]byte(strings.TrimSpace(line[i:])), &events) == nil {
-			for e := len(events) - 1; e >= 0; e-- {
-				var head struct {
-					Type string `json:"type"`
-				}
-				if json.Unmarshal(events[e], &head) != nil || head.Type != "result" {
-					continue
-				}
-				if r, ok := parseClaudeResultJSON(string(events[e])); ok {
-					return r, true
+	for i := strings.IndexByte(line, '['); i >= 0; {
+		if rest := strings.TrimLeft(line[i+1:], " \t\r"); strings.HasPrefix(rest, "{") {
+			var events []json.RawMessage
+			if json.Unmarshal([]byte(strings.TrimSpace(line[i:])), &events) == nil {
+				for e := len(events) - 1; e >= 0; e-- {
+					var head struct {
+						Type string `json:"type"`
+					}
+					if json.Unmarshal(events[e], &head) != nil || head.Type != "result" {
+						continue
+					}
+					if r, ok := parseClaudeResultJSON(string(events[e])); ok {
+						return r, true
+					}
 				}
 			}
 		}
-		next := strings.Index(line[i+1:], "[{")
+		next := strings.IndexByte(line[i+1:], '[')
 		if next < 0 {
 			break
 		}

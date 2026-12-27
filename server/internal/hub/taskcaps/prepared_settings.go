@@ -76,6 +76,9 @@ func PersonaSettingsAutonomousEligible(raw json.RawMessage) bool {
 			return false
 		}
 		key := strings.TrimSpace(it.Key)
+		if proto.IsExtensionSkipWriteApprovalKey(key) {
+			return false
+		}
 		switch strings.ToLower(key) {
 		case "assistant.cross_space_borrow_enabled", "assistant.cross_space_borrow",
 			"execution.discovered_opt_in", "assistant.park_watch_auto_approve":

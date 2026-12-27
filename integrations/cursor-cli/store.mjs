@@ -108,7 +108,7 @@ function stableIso(candidates, fallbackMs) {
 // Cursor adds a timestamp and a user_query envelope to interactive prompts.
 // Keep those transport details out of the visible message and its title.
 export function cursorPrompt(text) {
-  const wrapped = /^(?:<timestamp>([^<\r\n]+)<\/timestamp>\s*)?<user_query>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/user_query>\s*$/u.exec(text)
+  const wrapped = /^\s*(?:<timestamp>([^<\r\n]+)<\/timestamp>\s*)?<user_query>(?:\r?\n)?([\s\S]*?)(?:\r?\n)?<\/user_query>\s*$/u.exec(text)
   if (!wrapped) return { text }
   const [, stamp, body] = wrapped
   const zone = stamp && /^(.*?) \(UTC(?:([+-])(\d{1,2})(?::(\d{2}))?)?\)$/u.exec(stamp)
@@ -130,8 +130,10 @@ async function transcriptTitle(path) {
     for (const line of text.split('\n')) {
       const record = parseLine(line)
       if (record?.role !== 'user') continue
-      const first = textParts(record)[0]?.text
-      if (first) return snippet(cursorPrompt(first).text)
+      for (const part of textParts(record)) {
+        const title = snippet(cursorPrompt(part.text).text)
+        if (title) return title
+      }
     }
   } finally {
     await file.close()
@@ -180,6 +182,7 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
       for (const part of contentParts) {
         if (part?.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
           const prompt = record.role === 'user' ? cursorPrompt(part.text) : { text: part.text }
+          if (record.role === 'user' && !prompt.text.trim()) continue
           // Ordered fidelity chain: the record's own timestamp fields, the <timestamp> envelope Cursor wraps prompts
           // with, other persisted time fields, then the file's stable mtime. Never the current read time.
           const ts = stableIso(
@@ -212,8 +215,9 @@ async function snapshot(entry, previous, { includeTools = false } = {}) {
     // Inode plus the first record identifies a generation after a restart.
     // Within this process the prefix comparison also catches in-place rewrites.
     // A new projection generation makes cached pages reload the normalized prompts and timestamps
-    // (v3: every item now keeps a stable fallback ts instead of omitting it; v5: tool_use uses proto.Item wire fields).
-    const gen = includeTools ? 'prompt-v5' : 'prompt-v3'
+    // (v3: every item now keeps a stable fallback ts instead of omitting it; v4: empty <user_query> wrappers omitted;
+    // v5: tool_use uses proto.Item wire fields; v6: includeIde with empty <user_query> wrappers omitted).
+    const gen = includeTools ? 'prompt-v6' : 'prompt-v4'
     const identity = hash(Buffer.from(`${gen}:${entry.id}:${stat.dev}:${stat.ino}:${hash(first)}`))
     const history = samePrefix ? previous.history
       : `cursor-${identity.slice(0, 24)}${previous ? `-${digest.slice(0, 12)}` : ''}`
@@ -270,15 +274,19 @@ async function transcriptCwd(path) {
     const buffer = Buffer.alloc(64 * 1024)
     const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
     const text = buffer.subarray(0, bytesRead).toString('utf8')
-    const wsMatch = /Workspace Path:\s*(\/[^\s\n"'<>\\]+)/.exec(text)
-    if (wsMatch) {
+    const seen = new Set()
+    for (const wsMatch of text.matchAll(/Workspace Path:\s*(\/[^\s\n"'<>\\]+)/g)) {
+      const cand = wsMatch[1]
+      if (seen.has(cand)) continue
+      seen.add(cand)
       try {
-        if ((await lstat(wsMatch[1])).isDirectory()) return wsMatch[1]
+        if ((await lstat(cand)).isDirectory()) return cand
       } catch {}
     }
-    const pathMatch = /"(?:working_directory|path|file_path|target_file|target_directory)"\s*:\s*"(\/[^"]+)"/.exec(text)
-    if (pathMatch) {
+    for (const pathMatch of text.matchAll(/"(?:working_directory|path|file_path|target_file|target_directory)"\s*:\s*"(\/[^"]+)"/g)) {
       const cand = pathMatch[1]
+      if (seen.has(cand)) continue
+      seen.add(cand)
       try {
         const st = await lstat(cand)
         return st.isDirectory() ? cand : dirname(cand)

@@ -1,6 +1,6 @@
 import { Component, useCallback, useEffect, useMemo, type ReactNode } from "react";
 import { readView, type UIView } from "../lib/extension-ui";
-import { isObject } from "../lib/extension-ui-read";
+import { isObject } from "../lib/is-object";
 import { INERT, ViewSections } from "../views/extensions/view-sections-lazy";
 import type { ContextViewDegradeReason } from "./ContextView";
 import { Disclosure } from "./Disclosure";

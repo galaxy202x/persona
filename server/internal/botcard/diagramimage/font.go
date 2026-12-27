@@ -160,7 +160,7 @@ func readableFont(p string) bool {
 // collections order a CJK-capable face first. A missing path or parse error
 // yields ok=false so the caller can degrade.
 func loadFace(path string, sizePx float64) (font.Face, bool) {
-	if path == "" || sizePx <= 0 {
+	if path == "" || !isFinite(sizePx) || sizePx <= 0 || sizePx > maxFontPx {
 		return nil, false
 	}
 	data, err := os.ReadFile(path)

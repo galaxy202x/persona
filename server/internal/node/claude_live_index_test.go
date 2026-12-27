@@ -49,7 +49,7 @@ func TestSessionListIdleClaudeSharesListPass(t *testing.T) {
 	usageTempRootsAre(t, home)
 	n := &Node{
 		home: home, dir: t.TempDir(), files: map[string]*transcript.File{}, paths: map[string]string{},
-		pathsAt: map[string]time.Time{}, agents: map[string]host.Agent{}, panes: map[string]string{},
+		pathsAt: map[string]time.Time{}, agents: map[string]host.Agent{},
 		metas: map[string]quickMeta{}, bgScans: map[string]*bgScan{}, panePIDs: map[string]panePID{},
 		modes: map[string]sessionModes{}, driving: map[string]bool{}, cdirs: newClaudeDirs(),
 		hooks: newHookTurns(), runtimes: newRuntimeRegistry(), state: &stateFile{Sessions: map[string]sessionState{}},

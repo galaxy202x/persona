@@ -1,5 +1,8 @@
 {
   "footer": "Content not in the target language is translated automatically; you can switch back to the original any time. The translation model in Models does the work.",
+  "allow": "Allow translation",
+  "allow_hint": "For replies, mail and chats, on all your devices. Turn it off and nothing is sent to a translation model, new mail included, and the Translate buttons go away. Translations you already have stay readable.",
+  "off_reason": "Turn on Allow translation above to use this.",
   "auto": "Auto-translate",
   "model": "Translation model",
   "model_default_note": "Translation uses the model of the default assistant “{name}”, not the current assistant's.",

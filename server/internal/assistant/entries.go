@@ -144,6 +144,10 @@ func (h *entrySourcesHost) RecallExtensionMemory(ctx context.Context, machine, s
 	return out
 }
 
+func (h *entrySourcesHost) RecallExtensionMemoryQuery(ctx context.Context, machine, session, project string, q entrysources.RecallQuery) ([]proto.AssistantEntry, string) {
+	return h.s.recallExtensionMemoryByQuery(ctx, machine, session, project, q)
+}
+
 // CardTodoScope is the card's to-do from the to-do book: the one it names, else the one active in the conversation,
 // loaded from the database first when there is one, and its project, supervisor and direction when the book has it.
 func (h *entrySourcesHost) CardTodoScope(ctx context.Context, todo, machine, session string) (id, project, supervisor, direction string) {

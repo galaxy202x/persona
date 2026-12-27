@@ -91,7 +91,7 @@ const dayCard = await import('../entry/src/main/ets/core/TodoCalendarDayCard.ts'
 const subtasksCore = await import('../entry/src/main/ets/core/TodoSubtasks.ts');
 const nav = await import('../entry/src/main/ets/core/PhoneSettingsNavigation.ts');
 const { TODO_PHONE_SECTIONS, TodoPhoneSections, isTodoCancelled, phoneTodoTitle } = await import('../entry/src/main/ets/models/TodoPhoneSections.ets');
-const { TodoWorkspace, TodoWorkspaceItem, normalizeTodoGroupKey } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const { TodoWorkspace, TodoWorkspaceItem, activeSubtaskWorkspaceStatus, normalizeTodoGroupKey } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
 const { DemoRepository } = await import('../entry/src/main/ets/models/DemoRepository.ets');
 const { NativeNotifications } = await import('../entry/src/main/ets/platform/NativeNotifications.ets');
 const { NativeCalendarEvents } = await import('../entry/src/main/ets/platform/NativeCalendarEvents.ets');
@@ -497,25 +497,41 @@ test('#21790: DayCard state transitions, CalendarKit safety guard, 15-min drag s
 
   // Subtasks including waiting children
   const subtaskCandidates = [
+    { id: 'top1', manager: 'work', title: 'Top-level active', partOf: '', doneAt: '', startError: '', working: true, waiting: false, updatedAt: '2026-11-20T10:00:00Z', createdAt: '2026-11-20T08:00:00Z' },
     { id: 'c1', manager: 'work', title: 'Waiting subtask', partOf: 'p1', doneAt: '', startError: '', working: false, waiting: true, updatedAt: '2026-11-20T09:00:00Z', createdAt: '2026-11-20T08:00:00Z' },
     { id: 'c2', manager: 'work', title: 'Done subtask', partOf: 'p1', doneAt: '2026-11-20T09:00:00Z', startError: '', working: false, waiting: false, updatedAt: '2026-11-20T09:00:00Z', createdAt: '2026-11-20T08:00:00Z' },
     { id: 'todo_od_1', manager: 'work', title: 'Internal on-demand', partOf: 'p1', doneAt: '', startError: '', working: true, waiting: false, updatedAt: '2026-11-20T09:00:00Z', createdAt: '2026-11-20T08:00:00Z' }
   ];
   assert.equal(subtasksCore.selectDirectSubtasks('p1', 'work', subtaskCandidates).map((c) => c.id).join(','), 'c1,c2');
   assert.equal(subtasksCore.rollupSubtasksState('p1', 'work', subtaskCandidates), 'waiting');
+  // Blank or whitespace parentId must never match top-level items (partOf: '')
+  assert.equal(subtasksCore.rollupSubtasksState('', 'work', subtaskCandidates), '');
+  assert.equal(subtasksCore.rollupSubtasksState('   ', 'work', subtaskCandidates), '');
+  // Padded parentId trims consistently with selectDirectSubtasks
+  assert.equal(subtasksCore.rollupSubtasksState(' p1 ', 'work', subtaskCandidates), 'waiting');
 
   // Workspace createQuick & subtasksFor
   const wsHarness = makeWorkspaceHarness({
     todos: [
-      makeTodoRaw('p1', { title: 'Parent' }),
-      makeTodoRaw('c1', { title: 'Wait child', part_of: 'p1', wait: { kind: 'date', waiting_on: 'Next Friday' } })
+      makeTodoRaw('p1', { title: 'Parent', manager: 'work' }),
+      makeTodoRaw('c1', { title: 'Wait child', manager: 'work', part_of: ' p1 ', wait: { kind: 'date', waiting_on: 'Next Friday' } }),
+      makeTodoRaw('c_other_mgr', { title: 'Other manager active child', manager: 'personal', part_of: 'p1', step_view: { state: 'working', title: 'Busy' } }),
+      makeTodoRaw('top_wait', { title: 'Top-level waiting todo', manager: 'work', part_of: '', wait: { kind: 'date', waiting_on: 'Tomorrow' } })
     ]
   });
   const ws = createTodoWorkspace();
   await ws.open(wsHarness.client);
-  assert.equal(ws.subtasksFor(ws.items.find((i) => i.id === 'p1')).length, 1);
-  assert.equal(ws.state(ws.items.find((i) => i.id === 'p1')), 'waiting');
-  assert.equal(ws.hubSection(ws.items.find((i) => i.id === 'p1'), Date.now()), 'waiting');
+  const p1 = ws.items.find((i) => i.id === 'p1');
+  assert.equal(ws.subtasksFor(p1).map((c) => c.id).join(','), 'c1');
+  assert.equal(ws.state(p1), 'waiting');
+  assert.equal(ws.hasActiveSubtasks(p1), true);
+  assert.equal(ws.hubSection(p1, Date.now()), 'waiting');
+  // Blank/unselected parent must not roll up active state from top-level items
+  const emptyParent = new TodoWorkspaceItem();
+  assert.equal(activeSubtaskWorkspaceStatus('', ws.items, ws.sessions, 'work'), '');
+  assert.equal(activeSubtaskWorkspaceStatus('   ', ws.items, ws.sessions, 'work'), '');
+  assert.equal(ws.state(emptyParent), 'not_started');
+  assert.equal(ws.hasActiveSubtasks(emptyParent), false);
   const created = await ws.createQuick('Day quick task', '2026-11-18');
   assert.equal(created?.dueDate, '2026-11-18');
 });

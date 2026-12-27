@@ -28,7 +28,7 @@ var (
 	ErrMemoryProviderAmbiguous = errors.New("provider_ambiguous")
 	ErrMemoryProviderMissing   = errors.New("provider_unavailable")
 	ErrMemoryMethodUndeclared  = errors.New("method_undeclared")
-	ErrMemoryMethodUnknown     = errors.New("unknown_method")
+	ErrMemoryMethodUnknown     = memoryrpc.ErrMethodUnknown
 	ErrMemoryResponseTooLarge  = memoryrpc.ErrResponseTooLarge
 	ErrMemoryResponseInvalid   = memoryrpc.ErrResponseInvalid
 	ErrMemoryRequestInvalid    = memoryrpc.ErrRequestInvalid
@@ -189,42 +189,48 @@ func selectMemoryMethodTarget(targets []memoryMethodTarget, provider, method str
 // not declare recall return ErrMemoryMethodUndeclared immediately with zero RPC overhead so callers can fall back to
 // memory.entries. UnknownMethod is remembered for the current process generation and never retried within it.
 func (h *Manager) MemoryRecall(ctx context.Context, provider string, params wire.MemoryRecallParams) (wire.MemoryRecallResult, error) {
+	result, _, err := h.MemoryRecallWithProvider(ctx, provider, params)
+	return result, err
+}
+
+// MemoryRecallWithProvider invokes memory.recall like MemoryRecall and also returns the authenticated extension ID
+// (target.extension) that answered so delivery journals attribute items to the verified provider rather than a display name.
+func (h *Manager) MemoryRecallWithProvider(ctx context.Context, provider string, params wire.MemoryRecallParams) (wire.MemoryRecallResult, string, error) {
 	var zero wire.MemoryRecallResult
 	if h == nil || h.extensions == nil {
-		return zero, ErrMemoryProviderMissing
+		return zero, "", ErrMemoryProviderMissing
 	}
 	if err := memoryrpc.ValidateRecallParams(params); err != nil {
-		return zero, err
+		return zero, "", err
 	}
 	targets, err := h.extensions.memoryMethodTargets(provider, extension.MemorySourceRecallMethod)
 	if err != nil {
-		return zero, err
+		return zero, "", err
 	}
 	target, err := selectMemoryMethodTarget(targets, provider, extension.MemorySourceRecallMethod, true)
 	if err != nil {
-		return zero, err
+		return zero, "", err
 	}
 	if h.extensions.memory.cachedMethod(target.runtime, target.extension, extwire.MethodMemoryRecall, target.generation).unknown {
-		return zero, fmt.Errorf("%w: %s", ErrMemoryMethodUnknown, target.extension)
+		return zero, "", fmt.Errorf("%w: %s", ErrMemoryMethodUnknown, target.extension)
 	}
 	timeout := memoryrpc.RecallTimeout(params.Trigger, params.BudgetMs)
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	params.Contribution = target.contribution
-	params.MaxBytes = memoryrpc.RecallMaxBytes(params.Trigger, params.MaxBytes)
-	params.BudgetMs = memoryrpc.MethodRemainingMS(callCtx, timeout)
+	memoryrpc.PrepareRecallParams(&params, target.contribution, callCtx, timeout)
 	raw, err := callMemoryMethodRaw(callCtx, target, extwire.MemoryRecallRawMethod, params, timeout)
 	if err != nil {
 		if errors.Is(err, ErrMemoryMethodUnknown) {
 			h.extensions.rememberCurrentMethod(target, extwire.MethodMemoryRecall, false, true)
 		}
-		return zero, err
+		return zero, "", err
 	}
 	result, err := memoryrpc.ParseRecall(raw)
 	if err == nil {
 		h.extensions.rememberCurrentMethod(target, extwire.MethodMemoryRecall, true, false)
+		return result, target.extension, nil
 	}
-	return result, err
+	return result, "", err
 }
 
 // MemoryTensionBrief calls one selected memory source's read-only brief method. An undeclared provider first receives
@@ -295,11 +301,8 @@ func (h *Manager) MemoryLedgerFeedback(ctx context.Context, provider string, par
 	if h == nil || h.extensions == nil {
 		return zero, ErrMemoryProviderMissing
 	}
-	if len(params.BatchID) < 8 || len(params.BatchID) > 128 {
-		return zero, fmt.Errorf("%w: batch_id must be 8 to 128 bytes", ErrMemoryRequestInvalid)
-	}
-	if len(params.Events) == 0 || len(params.Events) > memoryrpc.FeedbackEventsMost {
-		return zero, fmt.Errorf("%w: events must contain 1 to %d items", ErrMemoryRequestInvalid, memoryrpc.FeedbackEventsMost)
+	if err := memoryrpc.ValidateLedgerFeedbackParams(params); err != nil {
+		return zero, err
 	}
 	targets, err := h.extensions.memoryMethodTargets(provider, extension.MemorySourceLedgerFeedbackMethod)
 	if err != nil {
@@ -336,16 +339,7 @@ func callMemoryMethodRaw[P any](ctx context.Context, target memoryMethodTarget, 
 	defer cancel()
 	raw, err := buswire.Call(cctx, target.caller, method, params)
 	if err != nil {
-		switch {
-		case buswire.IsUnknownMethodErr(err):
-			return nil, fmt.Errorf("%w: %s: %v", ErrMemoryMethodUnknown, target.extension, err)
-		case errors.Is(ctx.Err(), context.DeadlineExceeded), errors.Is(cctx.Err(), context.DeadlineExceeded):
-			return nil, fmt.Errorf("memory method timeout after %s: %w", timeout, context.DeadlineExceeded)
-		case ctx.Err() != nil:
-			return nil, fmt.Errorf("memory method canceled: %w", ctx.Err())
-		default:
-			return nil, fmt.Errorf("memory method call: %w", err)
-		}
+		return nil, memoryrpc.WrapCallError(ctx.Err(), cctx.Err(), err, buswire.IsUnknownMethodErr(err), target.extension, timeout)
 	}
 	if len(raw) > memoryrpc.MaxResponseBytes {
 		return nil, fmt.Errorf("%w: %d bytes over %d", ErrMemoryResponseTooLarge, len(raw), memoryrpc.MaxResponseBytes)

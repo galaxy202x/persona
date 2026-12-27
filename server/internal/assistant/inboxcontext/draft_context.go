@@ -287,6 +287,16 @@ func PromptOwner(owner, language string) string {
 	}
 }
 
+// AdmitTier is the tier a new item enters the Inbox with when the model gave none: its rule tier (RuleTier) or, for one
+// without, FYI when the owner switched Inbox triage off (triageOff), as there is no answer to wait for. "" holds the item
+// back: a model that is not set up, held, failing or slow may still sort it in a later round.
+func AdmitTier(ruleTier string, triageOff bool) string {
+	if ruleTier == "" && triageOff {
+		return string(connector.TierFYI)
+	}
+	return ruleTier
+}
+
 // RuleTier computes the fallback Inbox tier when no model verdict is available.
 func RuleTier(
 	hasConnector bool,

@@ -95,8 +95,8 @@ func TestDelegatedResultContext(t *testing.T) {
 				if result["additionalContext"] != want {
 					t.Fatalf("wrong receipt: %v, want %s", out, want)
 				}
-			} else if d := result["decision"].(map[string]any); d["behavior"] != "allow" || d["updatedInput"] == nil || tc.tool == "ExitPlanMode" && d["updatedPermissions"] == nil {
-				t.Fatalf("native decision changed: %v", out)
+			} else if d := result["decision"].(map[string]any); d["behavior"] != "allow" || (d["updatedInput"] != nil) != (tc.tool != "Bash") || tc.tool == "ExitPlanMode" && d["updatedPermissions"] == nil {
+				t.Fatalf("native decision changed for %s: %v", tc.tool, out)
 			}
 		}
 	}

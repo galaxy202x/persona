@@ -569,8 +569,10 @@ func (a *runAdapter) jobAction(ctx context.Context, acc *account, region, name s
 			return wire.CloudActionResult{}, core.InvalidState("%s", core.T(act.Locale,
 				"Google Cloud Run: no job execution is currently running.", "Google Cloud Run：当前没有正在运行的任务执行。"))
 		}
+		jm := runJobRe.FindStringSubmatch(job.Name)
 		m := runExecutionRe.FindStringSubmatch(job.LatestCreatedExecution.Name)
-		if m == nil || m[1] != acc.project || m[2] != region || m[3] != name {
+		sameProject := m != nil && (m[1] == acc.project || (jm != nil && m[1] == jm[1] && jm[2] == region && jm[3] == name))
+		if !sameProject || m[2] != region || m[3] != name {
 			return wire.CloudActionResult{}, core.Failed("%s", core.T(act.Locale,
 				"Google Cloud Run: could not identify the running execution.", "Google Cloud Run：无法识别正在运行的任务执行。"))
 		}
@@ -630,7 +632,7 @@ func (a *runAdapter) serviceToInstance(loc, project string, svc *runService) (wi
 	case svc.TerminalCondition != nil && svc.TerminalCondition.State == "CONDITION_FAILED":
 		in.State = wire.CloudInstanceStateStopped
 		statusLabel = core.T(loc, "Service · Failed", "服务 · 失败")
-		if msg := a.scrub(core.OneLine(svc.TerminalCondition.Message, 120)); msg != "" {
+		if msg := core.OneLine(a.scrub(svc.TerminalCondition.Message), 120); msg != "" {
 			statusLabel += ": " + msg
 		}
 	case manualMode && minInst == 0:
@@ -742,7 +744,7 @@ func (a *runAdapter) jobToInstance(loc, project string, job *runJob) (wire.Cloud
 	case job.TerminalCondition != nil && job.TerminalCondition.State == "CONDITION_FAILED":
 		in.State = wire.CloudInstanceStateStopped
 		statusLabel = core.T(loc, "Job · Failed", "任务 · 失败")
-		if msg := a.scrub(core.OneLine(job.TerminalCondition.Message, 120)); msg != "" {
+		if msg := core.OneLine(a.scrub(job.TerminalCondition.Message), 120); msg != "" {
 			statusLabel += ": " + msg
 		}
 	default:

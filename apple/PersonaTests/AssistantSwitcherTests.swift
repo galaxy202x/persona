@@ -40,6 +40,63 @@ struct AssistantSwitcherTests {
         #expect(AssistantSwitcherText.spokenHub(rows[0]) == "Home")
     }
 
+    /// With several hubs, sections group every hub's visible assistants in group order (including single-assistant hubs,
+    /// hidden built-in omission, and nil-roster fallbacks); with one hub, sections is empty so single-hub keeps the flat list.
+    @Test func sectionsGroupAssistantsByHubOnlyWithSeveral() {
+        let installing = Self.start.addingTimeInterval(8 * 60)
+        let devboxRoster = ManagerRoster(managers: [
+            HubManager(id: "assistant", name: "助手", online: true, builtin: true, hide: true, hidden: true),
+            HubManager(id: "m-1", name: "工作", online: true, isDefault: true),
+            HubManager(id: "m-3", name: "书房", online: false, installing: installing),
+        ], defaultID: "m-1")
+        let personaRoster = ManagerRoster(managers: [
+            HubManager(id: "assistant", name: "助手", online: true, isDefault: true, builtin: true),
+        ], defaultID: "assistant")
+        let names = ["": "devbox", "g1": "Persona Hub", "g2": "Legacy Hub"]
+        let rosters: [String: ManagerRoster] = ["": devboxRoster, "g1": personaRoster]
+
+        #expect(AssistantSwitcherText.sections(groups: [""], currentGroup: "", name: { names[$0] ?? $0 }, roster: { rosters[$0] }).isEmpty,
+                "one hub keeps the flat assistant list")
+        #expect(AssistantSwitcherText.sections(groups: [], currentGroup: nil, name: { $0 }, roster: { _ in nil }).isEmpty)
+
+        let sections = AssistantSwitcherText.sections(
+            groups: ["", "g1", "g2"],
+            currentGroup: "g1",
+            name: { names[$0] ?? $0 },
+            roster: { rosters[$0] }
+        )
+        #expect(sections.map(\.id) == ["", "g1", "g2"])
+        #expect(sections.map(\.name) == ["devbox", "Persona Hub", "Legacy Hub"])
+        #expect(sections.map(\.isCurrentHub) == [false, true, false])
+        #expect(sections[0].rows.map(\.id) == ["m-1", "m-3"], "hidden built-in assistant is omitted from its hub's rows")
+        #expect(sections[1].rows.map(\.id) == ["assistant"], "single-assistant hub still lists its assistant row")
+        #expect(sections[1].roster?.isMulti == false)
+        #expect(sections[2].roster == nil && sections[2].rows.isEmpty, "legacy or offline hub without roster falls back to hub row")
+    }
+
+    @Test func rowIdentifiersKeepCurrentHubCompatibleAndPrefixOtherHubs() {
+        #expect(AssistantSwitcherText.rowIdentifier(managerID: "assistant", group: "", isCurrentHub: true) == "assistant-switcher-row-assistant")
+        #expect(AssistantSwitcherText.rowIdentifier(managerID: "m-1", group: "g1", isCurrentHub: true) == "assistant-switcher-row-m-1")
+        #expect(AssistantSwitcherText.rowIdentifier(managerID: "assistant", group: "g1", isCurrentHub: false) == "assistant-switcher-row-g1-assistant")
+        #expect(AssistantSwitcherText.rowIdentifier(managerID: "assistant", group: "", isCurrentHub: false) == "assistant-switcher-row--assistant")
+    }
+
+    @Test func headerLineAndSpokenHeaderAppendHubNameOnlyWhenMultiHub() throws {
+        let roster = try Self.list()
+        let work = try #require(roster.managers.first { $0.id == "m-1" })
+        #expect(AssistantSwitcherText.headerLine(work, now: Self.start) == "在线 · MacBook Pro")
+        #expect(AssistantSwitcherText.headerLine(work, now: Self.start, hubName: nil) == "在线 · MacBook Pro")
+        #expect(AssistantSwitcherText.headerLine(work, now: Self.start, hubName: "") == "在线 · MacBook Pro")
+        #expect(AssistantSwitcherText.headerLine(work, now: Self.start, hubName: "Persona Hub") == "在线 · MacBook Pro · Persona Hub")
+
+        #expect(AssistantSwitcherText.spokenHeader(work, now: Self.start, othersWaiting: false, hubName: nil)
+                == "工作, 在线 · MacBook Pro")
+        #expect(AssistantSwitcherText.spokenHeader(work, now: Self.start, othersWaiting: false, hubName: "Persona Hub")
+                == "工作, 在线 · MacBook Pro · Persona Hub")
+        #expect(AssistantSwitcherText.spokenHeader(work, now: Self.start, othersWaiting: true, hubName: "Persona Hub")
+                == "工作, 在线 · MacBook Pro · Persona Hub, 别的助手有事等你处理")
+    }
+
     @Test func theListIsTheInstalledOnesThenThoseInstalling() throws {
         let roster = try Self.list()
         #expect(AssistantSwitcherText.rows(roster).map(\.id) == ["m-1", "assistant", "m-2", "m-3", "m-4"],

@@ -166,9 +166,8 @@ func TestAssistantShellLauncherCompaction(t *testing.T) {
 					os.Unsetenv(k)
 				}
 				home := os.Getenv("HOME")
-				if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(tt.rc+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
+				writeFile(t, filepath.Join(home, ".zshrc"), tt.rc+"\n")
+				settleFile(t, filepath.Join(home, ".zshrc"))
 				n := codexTestNode(t)
 				n.dir = t.TempDir()
 				withFakeHub(t, n)
@@ -223,9 +222,8 @@ func TestAssistantLauncherTemporarySettings(t *testing.T) {
 	fakeClaudeHome(t, "printf '%s\\n' \"$@\" > \"$HOME/claude-args.part\"\nmv \"$HOME/claude-args.part\" \"$HOME/claude-args\"\nread line\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\"}'\nsleep 30\n")
 	home := os.Getenv("HOME")
 	rc := `function testtemp { local f; f=$(mktemp "$HOME/launcher-XXXXXX"); printf '%s' '{"env":{"LAUNCHER":"yes"}}' > "$f"; ( trap 'rm -f -- "$f"' EXIT; command claude "$@" --settings "$f" ) }`
-	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(rc+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(home, ".zshrc"), rc+"\n")
+	settleFile(t, filepath.Join(home, ".zshrc"))
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
 	withFakeHub(t, n)
@@ -276,9 +274,8 @@ func TestAssistantUndeclaredPolicy(t *testing.T) {
 	home := os.Getenv("HOME")
 	rc := "function testproxy { command claude --model opus \"$@\"; }\nfunction testcodex { command codex \"$@\"; }\n" +
 		"function testcodexown { command codex -c model_auto_compact_token_limit=123456 \"$@\"; }\n"
-	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte(rc), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(home, ".zshrc"), rc)
+	settleFile(t, filepath.Join(home, ".zshrc"))
 	n := codexTestNode(t)
 	n.dir = t.TempDir()
 	n.setManaged([]proto.ManagedLauncher{

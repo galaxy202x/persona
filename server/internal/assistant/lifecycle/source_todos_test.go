@@ -14,6 +14,7 @@ import (
 )
 
 type sourceTestStore struct {
+	db.PersonalTodoStore
 	mu   sync.Mutex
 	rows map[string]db.TodoRow
 }
@@ -69,6 +70,11 @@ func TestSourceTodoHTTPConcurrentReplayAndScopes(t *testing.T) {
 	}
 	if len(st.rows) != 1 {
 		t.Fatalf("rows=%d", len(st.rows))
+	}
+	for _, row := range st.rows {
+		if row.ItemType != "" { // nothing says it is a task yet: what happens to it later decides (#34278)
+			t.Fatalf("an import was stored as %q", row.ItemType)
+		}
 	}
 	for _, role := range []string{"owner-answer", "guest", "extension"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/todos/from-source", strings.NewReader(`{"source":"connector-A","source_key":"message-42","title":"Follow up"}`))

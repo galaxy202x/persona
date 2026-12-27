@@ -72,12 +72,12 @@ var usageTables = sceneuse.NewTables(trackUsageScenes, trackUsageRules, trackKin
 // usage is what info may do in scene sc (sceneuse's Usage, on usageTables); grant is the reading extension's, for
 // sceneExtension only.
 func usage(info infoUse, sc scene, grant extensionGrant) usageRule {
-	return usageTables.Usage(info, sc, grant)
+	return usageTables.Usage(info, sc, grant.scope)
 }
 
 // baseUsage is usage before the track's rules (sceneuse.BaseUsage). Only track_settings_test.go calls it.
 func baseUsage(info infoUse, sc scene, grant extensionGrant) usageRule {
-	return sceneuse.BaseUsage(info, sc, grant)
+	return sceneuse.BaseUsage(info, sc, grant.scope)
 }
 
 // builtinKindConfigs contains only the core orchestration kind. Health keeps

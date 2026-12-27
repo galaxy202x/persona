@@ -62,6 +62,7 @@ type app struct {
 	metaSeed           [32]byte
 	metaStore          metadataStore
 	metaSource         string
+	metaCtx            context.Context
 	metaLoaded         chan struct{}
 	metaLoadErr        error
 	metaIO             sync.Mutex // serializes persistence, restoration and invalidation
@@ -97,6 +98,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		a.nodes = hubNodeCaller(hub)
 	}
 	a.api = nil
+	a.lastOK = time.Time{}
 	a.lastErr, a.errKind, a.errAt = nil, 0, time.Time{}
 	a.rateErr, a.rateAt = nil, time.Time{}
 	source := metadataSource(a.machine, a.token)
@@ -176,6 +178,17 @@ func (a *app) clean(err error) error {
 	return errors.New(msg)
 }
 
+func redactToolError(err error, token string) error {
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return err
+	}
+	var coded *ext.Error
+	if errors.As(err, &coded) {
+		return &ext.Error{Code: coded.Code, Message: oneLine(redact(coded.Message, token), 300), Data: coded.Data}
+	}
+	return errors.New(oneLine(redact(err.Error(), token), 300))
+}
+
 func (a *app) status() map[string]any {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -202,9 +215,9 @@ func (a *app) status() map[string]any {
 		out["state"] = "not_signed_in"
 		out["error"] = a.lastErr.Error()
 		out["guide"] = []string{"1Password refused the service account token. Create a new token and paste it into this extension's settings."}
-	case a.lastErr != nil && a.errKind == errRate && a.now().Sub(a.errAt) < rateWindow:
+	case a.rateErr != nil && a.now().Sub(a.rateAt) < rateWindow:
 		out["state"] = "rate_limited"
-		out["error"] = a.lastErr.Error()
+		out["error"] = a.rateErr.Error()
 	}
 	if !a.lastOK.IsZero() {
 		out["last_sync"] = a.lastOK
@@ -219,7 +232,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		Args         json.RawMessage `json:"args"`
 	}
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
+		if err := decodeStrictEnvelope(raw, &in, maxRPCParamBytes); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid connector parameters"}
 		}
 	}
@@ -240,7 +253,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		text, err := a.callTool(ctx, in.Name, in.Args)
 		if err != nil {
 			a.mu.Lock()
-			onComputer, t := a.machine != "", textsFor(a.locale)
+			token, onComputer, t := a.token, a.machine != "", textsFor(a.locale)
 			a.mu.Unlock()
 			log.Printf("tool %s failed on_computer=%t code=%s", in.Name, onComputer, opCode(err))
 			if onComputer && needsUser(err) {
@@ -258,7 +271,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 				}
 				return nil, &ext.Error{Code: code, Message: msg}
 			}
-			return nil, err
+			return nil, redactToolError(err, token)
 		}
 		a.mu.Lock()
 		text = redact(text, a.token)
@@ -281,7 +294,7 @@ func (a *app) settings(ctx context.Context, method string, raw json.RawMessage) 
 		Secrets map[string]string `json:"secrets"`
 	}
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &in); err != nil {
+		if err := decodeStrictEnvelope(raw, &in, maxRPCParamBytes); err != nil {
 			return nil, &ext.Error{Code: "invalid", Message: "invalid settings parameters"}
 		}
 	}

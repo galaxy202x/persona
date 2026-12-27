@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // ledger is the extension's own record in its data directory: today's allowance used, the orders it placed, and each
@@ -219,11 +221,7 @@ func (l *ledger) save() error {
 	if err != nil {
 		return err
 	}
-	tmp := l.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, l.path)
+	return pluginkit.WriteFileAtomic(l.path, b, 0o600)
 }
 
 // snapshot reads a copy of the state.

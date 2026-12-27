@@ -107,6 +107,26 @@ type ttsClient struct {
 	languageRefused  atomic.Bool // the endpoint refused "language"; later pieces go without it
 }
 
+// newTTSHTTPClient builds the dedicated streaming pool for TTS. No whole-stream
+// Client.Timeout is set: long sentences keep streaming as long as bytes arrive
+// within idleTimeout. Only the TLS handshake is bounded; redirects are refused so
+// the Bearer API key and request body are never forwarded across hosts.
+func newTTSHTTPClient() *http.Client {
+	return &http.Client{
+		CheckRedirect: ext.NoRedirectCheck,
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+			DialTLSContext:        dialTLS,
+			MaxIdleConns:          100,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: time.Second,
+		},
+	}
+}
+
 func newTTSClient(cfg ttsClientConfig) *ttsClient {
 	rate := cfg.defaultRate
 	if !validTTSRate(rate) {
@@ -132,18 +152,7 @@ func newTTSClient(cfg ttsClientConfig) *ttsClient {
 		// connections without affecting shared realtime sockets. No whole-stream Client.Timeout:
 		// long sentences keep streaming as long as bytes arrive within idleTimeout. Refuses
 		// redirects so the Bearer API key and request body are never forwarded across hosts.
-		hc = &http.Client{
-			CheckRedirect: ext.NoRedirectCheck,
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-				DialTLSContext:        dialTLS,
-				MaxIdleConns:          100,
-				MaxIdleConnsPerHost:   16,
-				IdleConnTimeout:       90 * time.Second,
-				ExpectContinueTimeout: time.Second,
-			},
-		}
+		hc = newTTSHTTPClient()
 		owned = true
 	} else {
 		// Shallow-copy caller-supplied clients with redirect refusal without mutating the caller's instance.

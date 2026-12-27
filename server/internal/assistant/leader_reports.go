@@ -525,12 +525,12 @@ func (h *directionIdleHost) Leads(ctx context.Context) ([]string, bool) {
 // Closed merges the archived-conversation and ended-direction checks. An unreadable archive set
 // or direction record returns ok=false, so that lead is skipped fail closed.
 func (h *directionIdleHost) Closed(ctx context.Context, lead string) (bool, bool) {
-	archived, err := h.s.archiveSnapshot(ctx)
+	archived, err := h.s.archive().Snapshot(ctx)
 	if err != nil {
 		h.Logf("direction idle: archive snapshot: %v", err)
 		return false, false
 	}
-	if archived[lead] != nil {
+	if archived.Has(lead) {
 		return true, true
 	}
 	d, _, loaded := h.s.directionSnapshot(ctx, lead)

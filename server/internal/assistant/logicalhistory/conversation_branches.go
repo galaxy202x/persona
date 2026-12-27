@@ -270,13 +270,27 @@ func (s *Component) Rewind(ctx context.Context, machine string, call devicewire.
 	}
 
 	// Snapshot the active branch tail BEFORE mutating on the node.
-	shown, history, whole := s.readBack(ctx, machine, sid, logicalConv, func(items []proto.Item) bool {
+	shown, history, whole := s.readBack(ctx, machine, sid, logicalConv, false, func(items []proto.Item, _ bool) bool {
 		at := locateRewindTargetIndex(items, req)
 		return at >= 0 && lineStart(items, at) > 0 // and what it goes on after
 	})
 	kept := rewoundBranch{machine: machine, sid: sid, req: req, history: history, assistant: isAssistant, whole: whole, before: s.lastBeforeSegment(ctx, logicalConv)}
-	if at := locateRewindTargetIndex(shown, req); at >= 0 && kept.cutAt(shown, at) {
+	at, asked := locateRewindTargetIndex(shown, req), time.Now()
+	if at >= 0 && kept.cutAt(shown, at) {
 		if err := s.keepPending(ctx, &kept); err != nil {
+			return nil, err
+		}
+	}
+
+	if isAssistant {
+		takes := shown // the target comes before what was read; when that is all there is, there is none, and the computer refuses
+		if at >= 0 {
+			takes = shown[lineStart(shown, at):]
+		} else if whole {
+			takes = nil
+		}
+		if err := s.noteRewind(ctx, machine, sid, takes); err != nil {
+			_ = s.deletePendingBranch(ctx, kept.id)
 			return nil, err
 		}
 	}
@@ -293,10 +307,20 @@ func (s *Component) Rewind(ctx context.Context, machine string, call devicewire.
 	defer cancel()
 	if err != nil {
 		_ = s.deletePendingBranch(ctx, kept.id)
+		if isAssistant && refusedRewind(err) {
+			if err := s.dropRewind(ctx, sid, asked); err != nil {
+				s.host.Logf("a refused rewind of %s: %v", textfmt.Short(sid), err)
+			}
+		}
 		return nil, err
 	}
 	report, out := readCutReport(out, logicalConv)
 	s.settleBranch(ctx, &kept, shown, report)
+	if isAssistant && report.Cut != nil { // one that came in between is in neither
+		if err := s.noteRewind(ctx, machine, sid, report.Cut.Items); err != nil {
+			s.host.Logf("what a rewind of %s took out: %v", textfmt.Short(sid), err)
+		}
+	}
 	s.host.HistoryRewound(machine, sid)
 	if logicalConv != nil {
 		if active, ok := logicalConv.Active(); ok {
@@ -572,7 +596,7 @@ func editObject(raw json.RawMessage, edit func(doc map[string]json.RawMessage)) 
 
 // PublicRewindPreview is a preview as the conversation shows it: the computer names the item by the id of its own transcript, the
 // conversation by that id under the active segment, and to what waits on the computer comes what waits in the conversation's own
-// queue. An answer to any other method is left as it is.
+// queue. It also says whether what goes is told again (SettleRewinds). An answer to any other method is left as it is.
 func (s *Component) PublicRewindPreview(ctx context.Context, method, machine, session string, active logwire.Segment, raw json.RawMessage) json.RawMessage {
 	var doc map[string]json.RawMessage
 	if method != assistantwire.DeviceSessionRewindPreview || json.Unmarshal(raw, &doc) != nil {
@@ -590,13 +614,28 @@ func (s *Component) PublicRewindPreview(ctx context.Context, method, machine, se
 		}
 	}
 	if active.Ordinal > 1 && preview.TargetItemID != "" {
-		doc["target_item_id"], _ = json.Marshal(proto.SegmentItemID(active.ID, string(preview.TargetItemID)))
+		preview.TargetItemID = proto.ItemID(proto.SegmentItemID(active.ID, string(preview.TargetItemID)))
+		doc["target_item_id"], _ = json.Marshal(preview.TargetItemID)
+	}
+	if s.tellsAgain(ctx, machine, session, preview) {
+		doc["told_again"] = json.RawMessage("true")
 	}
 	out, err := json.Marshal(doc)
 	if err != nil {
 		return raw
 	}
 	return out
+}
+
+// PlainRewindPreview is out, what the computer answered call with, as PublicRewindPreview has it, for a conversation that was never
+// switched or cleared: it has no logical one. A rewind of an Agent's session is not written down (Rewind), so its preview stays as it is.
+func (c *Component) PlainRewindPreview(ctx context.Context, machine string, call devicewire.NodeCall, out any) any {
+	var p rewindCallParams
+	raw, ok := out.(json.RawMessage)
+	if !ok || call.Method != assistantwire.DeviceSessionRewindPreview || json.Unmarshal(call.Params, &p) != nil || !c.isRewindAssistantConversation(ctx, machine, string(p.SessionID)) {
+		return out
+	}
+	return c.PublicRewindPreview(ctx, call.Method, machine, string(p.SessionID), logwire.Segment{}, raw)
 }
 
 func (c *Component) dispatchSessionRewind(ctx context.Context, machine string, call devicewire.NodeCall, logicalConv *db.LogicalConversation) (json.RawMessage, error) {
@@ -647,9 +686,10 @@ func attachBranchReplyFields(raw json.RawMessage, branchID proto.BranchID, group
 	return merged
 }
 
-// readBack reads the conversation's items from the end back until there are enough, or as many as a snapshot may take. whole says
-// that the first of them is the conversation's first; it is not after an error, which leaves none.
-func (c *Component) readBack(ctx context.Context, machine, sid string, logicalConv *db.LogicalConversation, enough func([]proto.Item) bool) (items []proto.Item, history string, whole bool) {
+// readBack reads the conversation's items from the end back until there are enough (told whether the page it just read lacks some), or
+// as many as a snapshot may take. whole says
+// that the first of them is the conversation's first; it is not after an error, which leaves none. cleared takes in what the owner cleared.
+func (c *Component) readBack(ctx context.Context, machine, sid string, logicalConv *db.LogicalConversation, cleared bool, enough func(items []proto.Item, partial bool) bool) (items []proto.Item, history string, whole bool) {
 	snapCtx := histguard.WithLiveRead(context.WithValue(ctx, branchSnapshotReadKey{}, true))
 	var combined []proto.Item
 	var beforeSeq *int
@@ -663,6 +703,9 @@ func (c *Component) readBack(ctx context.Context, machine, sid string, logicalCo
 			"limit":       limit,
 			"fold_work":   false,
 			"lazy_images": true,
+		}
+		if cleared {
+			params["include_before_clear"] = true
 		}
 		if beforeSeq != nil {
 			params["before_seq"] = *beforeSeq
@@ -697,7 +740,7 @@ func (c *Component) readBack(ctx context.Context, machine, sid string, logicalCo
 			combined = append(slices.Clone(page.Items), combined...)
 		}
 		hasMore := page.HasMore != nil && *page.HasMore
-		if enough(combined) || !hasMore {
+		if enough(combined, page.Partial) || !hasMore {
 			return combined, history, !hasMore
 		}
 		if len(page.Items) == 0 {

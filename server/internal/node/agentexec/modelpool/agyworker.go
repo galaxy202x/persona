@@ -62,6 +62,9 @@ func (defaultOutputSanitizer) SummarizeOutput(s string) string {
 }
 
 func (defaultOutputSanitizer) RedactAndClip(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	r := []rune(s)
 	if len(r) > n {
 		r = r[:n]

@@ -72,10 +72,10 @@ func sortAnswerSchema() json.RawMessage {
 }
 
 func (c *modelClassifier) Classify(ctx context.Context, capture Capture) (Classification, error) {
-	note := strings.TrimSpace(strings.TrimSpace(capture.Text) + "\n" + strings.TrimSpace(capture.URL))
-	if runes := []rune(note); len(runes) > noteMost {
-		note = string(runes[:noteMost])
+	if err := ctx.Err(); err != nil {
+		return Classification{}, err
 	}
+	note := buildSortNote(capture.Text, capture.URL, noteMost)
 	var input bytes.Buffer
 	encoder := json.NewEncoder(&input)
 	encoder.SetEscapeHTML(false)
@@ -100,9 +100,17 @@ func (c *modelClassifier) Classify(ctx context.Context, capture Capture) (Classi
 		}
 		return Classification{}, err
 	}
+	raw := bytes.TrimSpace(result.JSON)
+	if len(raw) == 0 || raw[0] != '{' {
+		return Classification{}, errors.New("decode the sorting answer: expected a JSON object")
+	}
 	var answer sortAnswer
-	if err := json.Unmarshal(result.JSON, &answer); err != nil {
+	if err := json.Unmarshal(raw, &answer); err != nil {
 		return Classification{}, fmt.Errorf("decode the sorting answer: %w", err)
+	}
+	// Failing to supply a categories array must fail closed; defaulting to empty would make a sensitive capture nameable.
+	if answer.Categories == nil {
+		return Classification{}, errors.New("the sorting answer omitted categories")
 	}
 	out := Classification{Title: clipRunes(oneLine(answer.Title), titleMost), Action: answer.Action, Deep: answer.Deep, Tagged: true}
 	if !slices.Contains(sortActions, out.Action) {
@@ -116,6 +124,43 @@ func (c *modelClassifier) Classify(ctx context.Context, capture Capture) (Classi
 		out.Categories = append(out.Categories, Category{Name: name})
 	}
 	return out, nil
+}
+
+// buildSortNote bounds the prompt payload to limit runes while keeping a present URL visible to the classifier
+// even when the note text itself exceeds the budget.
+func buildSortNote(text, rawURL string, limit int) string {
+	text = strings.TrimSpace(text)
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return truncateRunes(text, limit)
+	}
+	if text == "" {
+		return truncateRunes(rawURL, limit)
+	}
+	textRunes := []rune(text)
+	urlRunes := []rune(rawURL)
+	if len(textRunes)+1+len(urlRunes) <= limit {
+		return text + "\n" + rawURL
+	}
+	if len(urlRunes) >= limit {
+		return string(urlRunes[:limit])
+	}
+	textBudget := limit - 1 - len(urlRunes)
+	if textBudget <= 0 {
+		return rawURL
+	}
+	return string(textRunes[:textBudget]) + "\n" + rawURL
+}
+
+func truncateRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	return string(runes[:limit])
 }
 
 // modelUnavailable tells a model that cannot be asked now from a call that failed. With several candidates it holds only

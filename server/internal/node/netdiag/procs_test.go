@@ -1,12 +1,15 @@
 package netdiag
 
 import (
+	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestParseProcStat(t *testing.T) {
@@ -141,4 +144,122 @@ func TestSampleCPU(t *testing.T) {
 	if got["new"].cpu != nil || got["born"].cpu != nil {
 		t.Fatalf("unmeasured processes have CPU: %+v %+v", got["new"], got["born"])
 	}
+}
+
+func TestParsePSUnicodeWhitespaceNonFiniteCPUAndRSSBounds(t *testing.T) {
+	// Unicode / vertical whitespace between columns must not panic and must parse comm cleanly.
+	out := []byte("101\u00a02048\u00a01.5\u00a0/usr/local/bin/claude\n" +
+		"102\v4096\f2.0\t/Applications/My App/helper\n" +
+		"103 1024 NaN /bin/nanproc\n" +
+		"104 1024 +Inf /bin/infproc\n" +
+		"105 1024 -1.0 /bin/negcpu\n" +
+		"106 -512 0.5 /bin/negrss\n" +
+		"107 9007199254740992 0.5 /bin/hugerss\n" +
+		"108 1024 - /bin/dashcpu\n")
+	got := parsePS(out)
+	byName := map[string]process{}
+	for _, p := range got {
+		byName[p.name] = p
+	}
+	if p, ok := byName["claude"]; !ok || p.rss != 2048<<10 || p.cpu == nil || *p.cpu != 1.5 {
+		t.Fatalf("claude with NBSP = %+v (ok=%v)", p, ok)
+	}
+	if p, ok := byName["helper"]; !ok || p.rss != 4096<<10 || p.cpu == nil || *p.cpu != 2.0 {
+		t.Fatalf("helper with vertical whitespace = %+v (ok=%v)", p, ok)
+	}
+	for _, retained := range []string{"nanproc", "infproc", "negcpu", "dashcpu"} {
+		if p, ok := byName[retained]; !ok || p.rss != 1024<<10 || p.cpu != nil {
+			t.Fatalf("invalid CPU line %q should be retained with unknown (nil) CPU, got %+v (ok=%v)", retained, p, ok)
+		}
+	}
+	if p, ok := byName["negrss"]; !ok || p.rss != 0 {
+		t.Fatalf("negative RSS should clamp to 0, got %+v (ok=%v)", p, ok)
+	}
+	if p, ok := byName["hugerss"]; !ok || p.rss != math.MaxInt64 {
+		t.Fatalf("overflowing RSS should saturate at MaxInt64, got %+v (ok=%v)", p, ok)
+	}
+
+	// Report output must always marshal cleanly to JSON without NaN/Inf or negative RSS.
+	r := report(got)
+	if _, err := json.Marshal(r); err != nil {
+		t.Fatalf("json.Marshal(report) failed: %v", err)
+	}
+}
+
+func TestSampleCPUAndReportGuardOverflowAndNonFinite(t *testing.T) {
+	first := map[int]procStat{
+		1: {name: "burst", ticks: 0, rssPages: math.MaxInt64 / 2},
+		2: {name: "negpage", ticks: 0, rssPages: 10},
+	}
+	second := map[int]procStat{
+		1: {name: "burst", ticks: math.MaxUint64, rssPages: math.MaxInt64 / 2},
+		2: {name: "negpage", ticks: 5, rssPages: 10},
+	}
+	got := sampleCPU(first, second, time.Nanosecond, 4096)
+	for _, p := range got {
+		if p.rss < 0 {
+			t.Fatalf("negative rss for %s: %d", p.name, p.rss)
+		}
+		if p.name == "burst" && p.rss != math.MaxInt64 {
+			t.Fatalf("burst rss = %d, want MaxInt64 saturation", p.rss)
+		}
+		if p.cpu != nil && (math.IsNaN(*p.cpu) || math.IsInf(*p.cpu, 0) || *p.cpu < 0) {
+			t.Fatalf("non-finite/negative CPU for %s: %v", p.name, *p.cpu)
+		}
+	}
+	if zeroPage := sampleCPU(first, second, time.Second, 0); len(zeroPage) == 0 || zeroPage[0].rss != 0 {
+		t.Fatalf("non-positive pageSize should yield rss=0, got %+v", zeroPage)
+	}
+
+	// report must ignore non-finite CPU inputs and saturate summed RSS.
+	nan, inf := math.NaN(), math.Inf(1)
+	rep := report([]process{
+		{name: "alpha", rss: math.MaxInt64 - 10, cpu: &nan},
+		{name: "alpha", rss: 100, cpu: &inf},
+		{name: "beta", rss: 100, cpu: cpu(1e308)},
+		{name: "beta", rss: 100, cpu: cpu(1e308)},
+	})
+	if _, err := json.Marshal(rep); err != nil {
+		t.Fatalf("json.Marshal(report) failed on non-finite/huge CPU: %v", err)
+	}
+	for _, g := range rep.Groups {
+		if g.RSS <= 0 {
+			t.Fatalf("group %s RSS wrapped/non-positive: %d", g.Name, g.RSS)
+		}
+		if g.CPU != nil && (math.IsNaN(*g.CPU) || math.IsInf(*g.CPU, 0)) {
+			t.Fatalf("group %s has non-finite CPU: %v", g.Name, *g.CPU)
+		}
+	}
+}
+
+func TestProcessDiagnosticsProperties(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		ws := rapid.SampledFrom([]string{" ", "\t", "\u00a0", "\v", "\f"}).Draw(rt, "ws")
+		pid := rapid.IntRange(1, 99999).Draw(rt, "pid")
+		rss := rapid.OneOf(
+			rapid.Int64Range(-100, 1_000_000),
+			rapid.Just(int64(math.MaxInt64>>10)+1),
+			rapid.Just(int64(math.MaxInt64)),
+		).Draw(rt, "rss")
+		cpuStr := rapid.SampledFrom([]string{"0.0", "12.5", "1,5", "NaN", "Inf", "+Inf", "-Inf", "-2.5", "-", "1e308"}).Draw(rt, "cpuStr")
+		comm := rapid.SampledFrom([]string{"/usr/bin/claude", "/Applications/A B/helper", "-zsh", "node"}).Draw(rt, "comm")
+		line := fmt.Sprintf("%d%s%d%s%s%s%s\n", pid, ws, rss, ws, cpuStr, ws, comm)
+
+		procs := parsePS([]byte(line))
+		if len(procs) != 1 {
+			rt.Fatalf("parsePS(%q) returned %d processes, want 1", line, len(procs))
+		}
+		for _, p := range procs {
+			if p.rss < 0 {
+				rt.Fatalf("negative RSS %d from %q", p.rss, line)
+			}
+			if p.cpu != nil && (math.IsNaN(*p.cpu) || math.IsInf(*p.cpu, 0) || *p.cpu < 0) {
+				rt.Fatalf("invalid CPU %v from %q", *p.cpu, line)
+			}
+		}
+		rep := report(procs)
+		if _, err := json.Marshal(rep); err != nil {
+			rt.Fatalf("report from %q failed json.Marshal: %v", line, err)
+		}
+	})
 }

@@ -25,7 +25,7 @@ import (
 )
 
 const outboundSettingsCardPrefix = "ix_outbound_settings_"
-const toneProposalCardPrefix = "ix_tone_proposal_" // a tone card proposal (tonecards), the same kind of card
+const toneProposalCardPrefix = tonecards.ProposalCardPrefix // a tone card proposal (tonecards), the same kind of card
 const outboundSettingsCardTTL = 24 * time.Hour
 
 var errOutboundSettingsChanged = i18n.Err("assistant-outbound.settings_changed")
@@ -229,6 +229,9 @@ func (s *Service) ownerSettingsCard(ctx context.Context, prefix, summary string,
 	ix = s.ownCard(ctx, proto.Interaction{ID: prefix + rand.Text(),
 		Kind: proto.IxPermission, ToolName: "persona_settings", SessionTitle: "Persona", Summary: summary,
 		ToolInput: raw, DecisionClass: decisionClass, CreatedAt: now, ExpiresAt: now.Add(outboundSettingsCardTTL), Resumable: true})
+	if prefix == toneProposalCardPrefix {
+		ix.RequiresReview = true
+	}
 	if err := st.InsertInteraction(ctx, ix); err != nil {
 		return proto.Interaction{}, err
 	}
@@ -369,6 +372,8 @@ func (s *Service) askToneOwner(ctx context.Context, ask tonecards.Ask) (assistan
 	if n := s.pendingToneProposals(ask.By()); n >= toneProposalsEach {
 		return "", &rpc.Error{Code: assistantwire.CodeToneBusy, Message: "tone card proposals from " + ask.By() + " already wait for the owner"}
 	}
+	title, known := s.toneConversationTitle(ctx, ask.Conversation())
+	ask = ask.WithConversationTitle(title, known)
 	raw, err := json.Marshal(ask)
 	if err == nil {
 		if ix, err = s.ownerSettingsCard(ctx, toneProposalCardPrefix, ask.Summary(s.lang(ctx)), raw, class); err == nil {
@@ -380,24 +385,26 @@ func (s *Service) askToneOwner(ctx context.Context, ask tonecards.Ask) (assistan
 	return assistantwire.ToneApprovalID(ix.ID), err
 }
 
+func (s *Service) toneConversationTitle(ctx context.Context, ref assistantwire.ToneConversation) (string, bool) {
+	stored, _ := s.cachedConversationTitle(string(ref))
+	if title := strings.TrimSpace(stored.title); title != "" {
+		return title, true
+	}
+	return tonecards.ResolveConversationTitle(ctx, ref, stored.title, s.titleMachine(ctx, string(ref)) != "",
+		func(ctx context.Context, channel, target string) string {
+			return s.lookupOutboundChatTitle(ctx, channel, target)
+		},
+		i18n.T(s.lang(ctx), "assistant-ask_todo.followup_chat_unnamed"))
+}
+
 // toneProposalsEach is how many tone card proposals of one extension may wait for the owner at once.
 const toneProposalsEach = 2
 
 // pendingToneProposals counts the tone card proposals from by still waiting for the owner.
-func (s *Service) pendingToneProposals(by string) (n int) {
-	s.fleet.mu.Lock()
-	defer s.fleet.mu.Unlock()
-	for _, p := range s.fleet.interactions {
-		var ask tonecards.Ask
-		if strings.HasPrefix(p.ix.ID, toneProposalCardPrefix) && time.Now().Before(p.ix.ExpiresAt) && json.Unmarshal(p.ix.ToolInput, &ask) == nil && ask.By() == by {
-			n++
-		}
-	}
-	return n
+func (s *Service) pendingToneProposals(by string) int {
+	return tonecards.PendingProposals(s.pendingInteractions(), time.Now(), by)
 }
 
-// toneProposal is where the card for id stands, told only to the extension that proposed it (or the owner's device,
-// for its own).
 func (s *Service) toneProposal(ctx context.Context, id assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error) {
 	var rec *db.InteractionRecord
 	var ask tonecards.Ask
@@ -418,24 +425,8 @@ func (s *Service) toneProposal(ctx context.Context, id assistantwire.ToneApprova
 // allowed one ends once its change is committed, or failed when the cards changed since or the change no longer holds;
 // a denied one holds its extension's next proposals back a while (tonecards.Declined). Any other card ends as answered.
 func (s *Service) commitToneProposal(ctx context.Context, ix proto.Interaction, answer proto.Resolution) (string, proto.Resolution, error) {
-	var ask tonecards.Ask
 	if !strings.HasPrefix(ix.ID, toneProposalCardPrefix) {
 		return endStatus(answer), answer, nil
-	} else if err := json.Unmarshal(ix.ToolInput, &ask); err != nil {
-		return "", answer, err
 	}
-	tc, id, allow := s.tonecards(), assistantwire.ToneApprovalID(ix.ID), true
-	if _, saved := tc.Applied(ctx, id); saved {
-		return "resolved", proto.Resolution{Allow: &allow}, nil
-	} else if !answer.UserAllowed() {
-		if answer.UserDenied() {
-			tc.Declined(ask.By())
-		}
-		return endStatus(answer), answer, nil
-	}
-	_, err := tc.Commit(ctx, ask, id)
-	if re := (*rpc.Error)(nil); errors.As(err, &re) && (re.Code == assistantwire.CodeToneConflict || re.Code == assistantwire.CodeToneInvalid) {
-		return "failed", answer, nil
-	}
-	return endStatus(answer), answer, err
+	return tonecards.CommitApproval(ctx, s.tonecards(), ix, answer)
 }

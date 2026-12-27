@@ -3,7 +3,7 @@
 // tiles, new fields (date, time, datetime, multichoice, multiline), named colors, and the new charts' geometry
 // (area, candlestick, donut, pie, sparks). The renderer helpers are here and the decoding is in extension-ui-v6-read.
 import { withToken } from "./inbox";
-import { isHttps } from "./extension-ui-read";
+import { isHttps } from "./https-url";
 import type { UIAction, UITone } from "./extension-ui";
 import { colorOf, hue, type UIColor } from "./extension-ui-colors";
 

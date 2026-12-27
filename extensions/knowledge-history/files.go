@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -268,8 +269,12 @@ func appendLog(data string, zone *time.Location, l logLine) error {
 	return err
 }
 
+var logKeyMu sync.Mutex
+
 // logKey is the key the log hashes chat ids with, made once (32 random bytes, 0600).
 func logKey(data string) ([]byte, error) {
+	logKeyMu.Lock()
+	defer logKeyMu.Unlock()
 	path := filepath.Join(Dir(data), "log.key")
 	if raw, err := os.ReadFile(path); err == nil && len(raw) >= 32 {
 		return raw, nil
@@ -277,6 +282,38 @@ func logKey(data string) ([]byte, error) {
 	key := make([]byte, 32)
 	if _, err := rand.Read(key); err != nil {
 		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".log.key.*.tmp")
+	if err != nil {
+		return nil, err
+	}
+	tmp := f.Name()
+	_, werr := f.Write(key)
+	if werr == nil {
+		werr = f.Chmod(0o600)
+	}
+	if werr == nil {
+		werr = f.Sync()
+	}
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(tmp)
+		return nil, werr
+	}
+	linkErr := os.Link(tmp, path)
+	_ = os.Remove(tmp)
+	if linkErr == nil {
+		return key, nil
+	}
+	if errors.Is(linkErr, fs.ErrExist) {
+		if raw, err := os.ReadFile(path); err == nil && len(raw) >= 32 {
+			return raw, nil
+		}
 	}
 	if err := writeFileAtomic(path, key); err != nil {
 		return nil, err

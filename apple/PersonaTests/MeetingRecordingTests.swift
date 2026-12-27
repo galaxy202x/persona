@@ -560,7 +560,7 @@ import PersonaWire
         var state = "ready", trimmed = false
         hub.on("GET", "/api/v1/kb/recordings/\(id)") { _ in Data(self.detail(version: 2, state: state, trimmed: trimmed).utf8) }
         hub.on("POST", "/api/v1/recordings/\(id)/minutes") { _ in Data(#"{"state": "pending"}"#.utf8) }
-        let model = RecordingMinutesModel(api: { hub.client })
+        let model = RecordingMinutesModel(api: { hub.client }, recording: { .on })
         await model.load(entry, synced: true)
         #expect(model.canRegenerate(entry, synced: true))
         #expect(!model.canRegenerate(entry, synced: false))

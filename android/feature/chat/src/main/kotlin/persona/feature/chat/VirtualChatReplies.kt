@@ -58,7 +58,8 @@ internal enum class ReplySection { Leading, Source, Block, Plain, Trailing, Tool
 @Immutable
 internal data class ReplyTile(val key: String, val contentType: String, val section: ReplySection,
     val part: Int = 0, val block: Int = 0, val first: Boolean = true, val last: Boolean = true,
-    val cardGap: Boolean = false, val viewIndex: Int? = null)
+    val cardGap: Boolean = false, val viewIndex: Int? = null,
+    val afterHeading: Boolean = false, val beforeHeading: Boolean = false)
 
 /** Rows from a previous layout keep their body until the lazy item provider adopts the new plan. */
 @Stable
@@ -341,7 +342,9 @@ private fun replyTiles(lineKey: String, parts: List<ReplyPartBody>, leading: Boo
             add(ReplyTile(replyBlockKey(lineKey, partIndex, index), "reply-${block.contentType}", ReplySection.Block,
                 partIndex, index, first = index == 0 && part.part is MessagePart.Text, last = index == part.blocks.lastIndex,
                 cardGap = index > 0 && (block.fence != null || part.blocks[index - 1].fence != null),
-                viewIndex = if (part.part is MessagePart.Text) block.fence?.takeIf { it.isView }?.let { part.firstCard + it.index } else null))
+                viewIndex = if (part.part is MessagePart.Text) block.fence?.takeIf { it.isView }?.let { part.firstCard + it.index } else null,
+                afterHeading = index > 0 && part.blocks[index - 1].headingLevel > 0,
+                beforeHeading = index + 1 < part.blocks.size && part.blocks[index + 1].headingLevel > 0))
         }
     }
     add(ReplyTile(lineKey, "reply-trailing", ReplySection.Trailing))
@@ -513,7 +516,16 @@ private fun ReplyWordsTile(words: ReplyTileWords, tile: ReplyTile) {
                         if (words.sourceName != null) null
                         else ({ n: Int -> AssistantFences.key(words.canonicalId, words.firstCard + n) })
                     }
-                    words.block?.let { DrawChatMarkdownBlock(it, words.cacheId, viewKeys = viewKeys) }
+                    words.block?.let {
+                        DrawChatMarkdownBlock(
+                            it,
+                            words.cacheId,
+                            viewKeys = viewKeys,
+                            isFirst = tile.first,
+                            afterHeading = tile.afterHeading,
+                            beforeHeading = tile.beforeHeading,
+                        )
+                    }
                 }
             }
         }

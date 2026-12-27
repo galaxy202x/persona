@@ -42,7 +42,7 @@ func (s *Service) InputQueued(raw json.RawMessage) { s.nodeEvent(assistantwire.Q
 func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool {
 	if event == "launchers.changed" {
 		s.models().LaunchersChanged(machine)
-		s.resumeSetupRelays(context.Background(), machine, "", false)
+		s.resumeSetupRelays(context.Background(), machine, "")
 		return false
 	}
 	if event == proto.EventTaintPivot {
@@ -572,7 +572,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 					if !effectiveAssistant && !guest && session != "" {
 						mid := s.canonical(machine)
 						task, _ := s.taskOf(ctx, mid, session)
-						if policy := s.todoPolicy(ctx, task); !policy.HideFromExtensions && !policy.DenyMainRead {
+						if policy := s.todoPolicy(ctx, task); !policy.HidesFromExtensions() && !policy.DeniesMainRead() {
 							out["read_hints"] = readAccess(s).Hints(ctx, mid, session, tools, visibility)
 						}
 					}

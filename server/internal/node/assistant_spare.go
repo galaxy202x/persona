@@ -47,7 +47,7 @@ func (n *Node) adoptSpareProc(cwd, launcher string, options ...modelExecution) *
 	if p == nil {
 		return nil
 	}
-	stale := n.staleCatalog(context.Background(), p, false)
+	stale, _ := n.staleCatalog(context.Background(), p, nil)
 	n.mu.Lock()
 	if n.spare != p {
 		n.mu.Unlock()

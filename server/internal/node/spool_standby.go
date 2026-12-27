@@ -9,13 +9,15 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // standbyAway is what standby says it cannot do.
-const standbyAway = "the manager is not connected to this computer"
+const standbyAway = netdiag.ManagerAway
 
 // standbyHold is how long after the manager went away hooks that wait on the phone are told to retry.
 var standbyHold = 10 * time.Minute
@@ -106,7 +108,7 @@ func (s *standby) serve(ctx context.Context, c net.Conn) {
 // answer is standby's reply to req (one line on the socket, what a Node would answer when it could).
 func (s *standby) answer(req sockRequest) any {
 	if strings.HasPrefix(req.Kind, "net.") {
-		return standbyNetAnswer(req.Kind)
+		return netdiag.StandbyNetAnswer(req.Kind, identity.HomeDir())
 	}
 	switch req.Kind {
 	case "hook":

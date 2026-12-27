@@ -49,8 +49,9 @@ is unsupported or review evidence does not establish it:
   integrations, and independent business workflows belong in standalone extensions under top-level
   `extensions/<id>/`—first check `extensions/` to extend a matching existing extension, otherwise create a
   new `extensions/<id>/`. A deliverable extension feature placed in Core, a new vertical package under
-  `server/internal/`, or vertical/single-channel functionality smuggled into existing Core packages/files
-  or legacy `server/internal/modules/` blocks automatic merge; return it for standalone-extension refactoring.
+  `server/internal/` other than an admitted built-in module (below), or vertical/single-channel functionality
+  smuggled into existing Core packages/files or an existing module under `server/internal/modules/` blocks
+  automatic merge; return it for standalone-extension refactoring.
 - **Thin seam only:** retain business logic/data in `extensions/<id>/`. Stable SDK/RPC/permission/contribution additions
   need two independent production domains, checked against
   `server/internal/archguard/public_contract_two_domain_test.go` and
@@ -60,6 +61,9 @@ is unsupported or review evidence does not establish it:
 - **Bundled exception:** `server/extensions/<id>` needs a hard offline-first/startup-before-install/migration
   constraint, explicit Core approval and a `builtin_standard` allowlist entry, public SDK use, and no
   `server/internal` imports even in tests. Never grow `internal_temp` or add a temporary Core implementation.
+- **Built-in module:** a new `server/internal/modules/<id>` needs review evidence that all three conditions in
+  `docs/architecture/core-and-modules.md`, "How to add a module", hold, and a PR that names its condition 1
+  reason; otherwise it blocks automatic merge. Registering it changes tier-core paths, so "Core last" applies too.
 - **Core last:** for any non-test change to a trusted `schema/core-paths.txt` tier-`core` path, require
   `core-change`, Core owners' review, and substantive, falsifiable Q1–Q3 answers under
   `## Why this must change the core`: why neither extending an existing `extensions/<id>/` nor creating a new
@@ -77,9 +81,9 @@ against the trusted base's `schema/core-paths.txt`; PR changes to that list cann
 
 **The local script is advisory:** zero exit or a present heading does not prove Q1–Q3 or admission. In this
 MA path, missing labels, insufficient Q1–Q3 answers, vertical Core additions (including vertical logic smuggled
-into existing Core files), unapproved bundled extensions, new internal vertical packages, or unmet two-domain
-evidence **always block automatic merge**. Send the specific evidence to a human Core maintainer or return the
-work to the author. Human review is not permission to waive the policy; a compliant design and fresh exact-head
+into existing Core files), unapproved bundled extensions, new internal vertical packages other than admitted
+built-in modules, or unmet two-domain evidence **always block automatic merge**. Send the specific evidence to a
+human Core maintainer or return the work to the author. Human review is not permission to waive the policy; a compliant design and fresh exact-head
 evidence are still required before retrying.
 
 Never auto-repair an admission rejection by attaching labels, filling in shallow prose, inventing production
@@ -106,7 +110,7 @@ block merging. Use the existing trusted verification path and preserve any stric
   `scripts/ci/merge_assistant_root.py`, Core/Panel no-module-reference checks, and the two-domain contract guard.
   Judge assistant root files and `Service` fields by the trusted ratchet's net counts: equal-count component
   wiring is allowed, while unauthorized net growth, manufactured allowance rows and raised baselines block;
-  no new internal vertical package.
+  no new internal vertical package other than an admitted built-in module.
 - The helper's applicable doc, formatting, build/test, and other repository checks; do not replace affected-area
   local verification with a clean mergeability indicator or an empty hosted-check list.
 - Mandatory dedicated runner attestation for automatic Persona merges: the latest exact-head

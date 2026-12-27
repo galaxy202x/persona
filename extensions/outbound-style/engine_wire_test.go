@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -394,5 +396,111 @@ func TestWireComposeResultOmitsDialectResidualWhenExpanded(t *testing.T) {
 		if ann.Code == "style.dialect_residual" {
 			t.Fatalf("unexpected dialect_residual annotation: %+v", ann)
 		}
+	}
+}
+
+func TestEffectiveModelTimeoutSecondsAndErrorMapping(t *testing.T) {
+	// Anchor synthetic "now" in the future so context.WithDeadline timers never
+	// race with wall-clock execution during the test.
+	now := time.Now().Add(time.Hour)
+
+	// Without a caller deadline, timeout_seconds matches DefaultIMDeadline (8s).
+	secs, err := effectiveModelTimeoutSeconds(context.Background(), now)
+	if err != nil || secs != int(engine.DefaultIMDeadline/time.Second) {
+		t.Fatalf("no deadline: secs=%d err=%v, want %d/nil", secs, err, int(engine.DefaultIMDeadline/time.Second))
+	}
+
+	// Tighter deadline (1.2s remaining) rounds up to 2s instead of hardcoded 9s.
+	tightCtx, cancelTight := context.WithDeadline(context.Background(), now.Add(1200*time.Millisecond))
+	defer cancelTight()
+	secs, err = effectiveModelTimeoutSeconds(tightCtx, now)
+	if err != nil || secs != 2 {
+		t.Fatalf("tight deadline: secs=%d err=%v, want 2/nil", secs, err)
+	}
+
+	// Sub-second positive remaining budget clamps to 1s.
+	subSecCtx, cancelSub := context.WithDeadline(context.Background(), now.Add(150*time.Millisecond))
+	defer cancelSub()
+	secs, err = effectiveModelTimeoutSeconds(subSecCtx, now)
+	if err != nil || secs != 1 {
+		t.Fatalf("sub-second deadline: secs=%d err=%v, want 1/nil", secs, err)
+	}
+
+	// Looser deadline (30s) clamps to DefaultIMDeadline (8s).
+	looseCtx, cancelLoose := context.WithDeadline(context.Background(), now.Add(30*time.Second))
+	defer cancelLoose()
+	secs, err = effectiveModelTimeoutSeconds(looseCtx, now)
+	if err != nil || secs != int(engine.DefaultIMDeadline/time.Second) {
+		t.Fatalf("loose deadline: secs=%d err=%v, want %d/nil", secs, err, int(engine.DefaultIMDeadline/time.Second))
+	}
+
+	// Already-expired deadline fails fast with DeadlineExceeded.
+	expiredCtx, cancelExp := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancelExp()
+	if _, err := effectiveModelTimeoutSeconds(expiredCtx, now); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired deadline err=%v, want DeadlineExceeded", err)
+	}
+
+	// Canceled context fails fast with Canceled.
+	canceledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := effectiveModelTimeoutSeconds(canceledCtx, now); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled ctx err=%v, want Canceled", err)
+	}
+
+	// Hub-side wire timeout maps to context.DeadlineExceeded so telemetry classifies timeout accurately.
+	mapped := mapModelError(&ext.Error{Code: wire.ModelErrorCodeTimeout, Message: "model timed out"})
+	if !errors.Is(mapped, context.DeadlineExceeded) {
+		t.Fatalf("mapModelError(timeout) = %v, want DeadlineExceeded", mapped)
+	}
+	if !errors.Is(mapModelError(&ext.Error{Code: wire.ModelErrorCodeModelUnavailable}), engine.ErrModelUnconfigured) {
+		t.Fatal("model_unavailable must map to ErrModelUnconfigured")
+	}
+}
+
+func TestHubCompleterPropagatesDeadlineOverExtTest(t *testing.T) {
+	host := exttest.Start(t, manifest, exttest.Serve(t, Program()))
+	var gotTimeout atomic.Int32
+	host.Answer("model.complete", func(raw json.RawMessage) (any, error) {
+		var params wire.ModelCompleteParams
+		if err := json.Unmarshal(raw, &params); err != nil {
+			t.Errorf("unmarshal model.complete: %v", err)
+		}
+		gotTimeout.Store(int32(params.TimeoutSeconds))
+		return wire.ModelCompleteResult{
+			Text:       "Please confirm the rollout window before Friday.",
+			Model:      "fixture-model",
+			StopReason: "end_turn",
+			Usage:      wire.ModelUsage{Requests: 1},
+		}, nil
+	})
+
+	var got wire.OutboundPrepareResult
+	if err := host.Call("outbound.prepare", wire.OutboundPrepareParams{
+		Surface:      surfaceMessage,
+		Purpose:      "review",
+		Channel:      "im",
+		Audience:     "engineer",
+		PrivacyScope: "external_shared",
+		Text:         "Please confirm rollout window before Friday.",
+	}, &got); err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if secs := int(gotTimeout.Load()); secs < 1 || secs > int(engine.DefaultIMDeadline/time.Second) {
+		t.Fatalf("model.complete timeout_seconds = %d, want in [1, %d]", secs, int(engine.DefaultIMDeadline/time.Second))
+	}
+}
+
+func TestEngineMessageCapsWireSlots(t *testing.T) {
+	slots := make([]wire.OutboundSlot, maxWireSlots+15)
+	for i := range slots {
+		slots[i] = wire.OutboundSlot{ID: "r" + itoa(i+1), Kind: "entity_ref", Label: "item"}
+	}
+	m := engineMessage(wire.OutboundPrepareParams{
+		Text:  "check slots",
+		Slots: slots,
+	})
+	if len(m.Slots()) != maxWireSlots {
+		t.Fatalf("len(slots) = %d, want capped at %d", len(m.Slots()), maxWireSlots)
 	}
 }

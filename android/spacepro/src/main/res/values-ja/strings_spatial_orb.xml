@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_orb_to">送信先は%1$s</string>
+    <string name="spacepro_orb_welcome">オーブをピンチして話します。停止すると、送信前に内容を確認できます。</string>
+    <string name="spacepro_orb_access">音声入力のために、Persona にマイクの使用を許可してください。</string>
+    <string name="spacepro_orb_allow">許可</string>
+    <string name="spacepro_orb_ready">内容を確認</string>
+    <string name="spacepro_orb_unavailable">音声入力を一時停止中</string>
+    <string name="spacepro_orb_in_use">チャットで音声入力中</string>
+    <string name="spacepro_orb_in_use_hint">別のウィンドウで音声入力を終了してから、オーブを使ってください。</string>
+    <string name="spacepro_orb_mic_only">音声を認識できません。録音を停止して、質問の候補をお試しください。</string>
+    <string name="spacepro_orb_stopped">マイクはオフです。内容を確認してから送信してください。</string>
+    <string name="spacepro_orb_waiting">最後の部分を文字に起こしています。</string>
+    <string name="spacepro_orb_change_back">送信するには録音を始めたチャットに戻ってください。</string>
+    <string name="spacepro_orb_no_chat">アシスタントで送信できるチャットを開いてください。</string>
+    <string name="spacepro_orb_incomplete">メッセージの一部しか認識できませんでした。</string>
+    <string name="spacepro_orb_start">話す</string>
+    <string name="spacepro_orb_stop">停止</string>
+    <string name="spacepro_orb_ask_pending">対応が必要なことは？</string>
+    <string name="spacepro_orb_ask_progress">作業状況をまとめて</string>
+    <string name="spacepro_orb_review_pending">音声オーブを開き、前の録音を送信またはキャンセルしてから音声入力を始めてください。</string>
+</resources>

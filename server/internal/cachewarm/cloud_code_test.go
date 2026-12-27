@@ -3,6 +3,7 @@ package cachewarm
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"pgregory.net/rapid"
 )
 
 const cloudBody = `{ "model":"gemini-flash", "requestId":"original", "request": { "sessionId":"main", "contents" : [ {"role":"user", "parts":[{"text":"example prompt"}]} ], "systemInstruction": { "parts": [{"text":"example system"}] }, "tools": [ { "functionDeclarations": [] } ], "generationConfig": { "maxOutputTokens":8192, "thinkingConfig": { "thinkingLevel" : "HIGH" } } } }`
@@ -282,4 +284,208 @@ func TestCloudCodeUsageAfterLargeStreamAndBodyCap(t *testing.T) {
 	if cloudCount(u) != 0 {
 		t.Fatal("oversized request captured")
 	}
+}
+
+func TestCloudCodeReplayNullGenerationConfig(t *testing.T) {
+	a := CloudCodeAdapter{}
+	nullBody := `{ "model":"gemini-flash", "requestId":"original", "request": { "sessionId":"main", "contents" : [ {"role":"user", "parts":[{"text":"example prompt"}]} ], "generationConfig": null } }`
+	out, target, err := a.replay([]byte(nullBody), "https://example.com/base/v1internal:streamGenerateContent?alt=sse")
+	if err != nil {
+		t.Fatalf("replay rejected null generationConfig: %v", err)
+	}
+	if target != "https://example.com/base/v1internal:generateContent" {
+		t.Fatalf("unexpected target: %q", target)
+	}
+	fields, err := objectFields(out)
+	if err != nil {
+		t.Fatalf("invalid output object: %v", err)
+	}
+	id := fields["requestId"].value
+	expected := strings.Replace(nullBody, `"original"`, string(id), 1)
+	expected = strings.Replace(expected, `"generationConfig": null`, `"generationConfig": {"maxOutputTokens":1}`, 1)
+	if string(out) != expected {
+		t.Fatalf("replay output =\n%s\nwant\n%s", out, expected)
+	}
+	for _, invalid := range []string{`{"request":{"generationConfig":[]}}`, `{"request":{"generationConfig":123}}`, `{"request":{"generationConfig":"bad"}}`} {
+		if _, _, err := a.replay([]byte(invalid), "https://example.com/v1internal:streamGenerateContent"); err == nil {
+			t.Fatalf("accepted invalid generationConfig: %s", invalid)
+		}
+	}
+}
+
+func TestSSEUnterminatedFinalLineFlushesOnEOF(t *testing.T) {
+	// 1. Cloud Code SSE stream ending without a trailing newline on the final usageMetadata event.
+	u := &cloudUpstream{prompt: 60000, cached: 54000, status: 200}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ":generateContent") {
+			u.ServeHTTP(w, r)
+			return
+		}
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"response":{"usageMetadata":{"promptTokenCount":60000,"cachedContentTokenCount":54000}}}`)
+	}))
+	defer s.Close()
+	p, err := NewWithProxy("cloud-eof", s.URL, nil, nil, CloudCodeAdapter{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	policy := &assistantwire.CacheKeepalive{Enabled: true, IntervalMinutes: 55, MaxRequests: 24, CloudCode: assistantwire.CloudCodeKeepalive{Enabled: true}}
+	cloudForward(t, p, "/v1internal:streamGenerateContent", cloudBody, "Bearer example")
+	if lastAt(p).IsZero() {
+		t.Fatal("Cloud Code unterminated final SSE data line was not captured on EOF")
+	}
+	p.Tick(t.Context(), time.Now().Add(4*time.Minute), policy, true)
+	if cloudCount(u) != 1 {
+		t.Fatalf("keepalive replay count = %d, want 1", cloudCount(u))
+	}
+
+	// 2. Anthropic SSE stream ending without a trailing newline on message_start.
+	var replayCount sync.Mutex
+	replays := 0
+	as := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		if r.Header.Get(RequestKindHeader) == "cache-keepalive" {
+			replayCount.Lock()
+			replays++
+			replayCount.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"id":"msg_keepalive","usage":{"cache_read_input_tokens":500,"output_tokens":1}}`)
+			return
+		}
+		_ = body
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, `data: {"type":"message_start","message":{"id":"msg_eof","usage":{"cache_read_input_tokens":1000,"output_tokens":1}}}`)
+	}))
+	defer as.Close()
+	ap, err := New("anth-eof", as.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ap.Close()
+	anthBody := `{"model":"claude","max_tokens":1024,"stream":true,"system":[{"type":"text","text":"sys","cache_control":{"type":"ephemeral","ttl":"1h"}}],"messages":[{"role":"user","content":"hi"}]}`
+	cloudForward(t, ap, "/v1/messages", anthBody, "Bearer example")
+	ap.Confirm("msg_eof")
+	if lastAt(ap).IsZero() {
+		t.Fatal("Anthropic unterminated final SSE data line was not captured on EOF")
+	}
+}
+
+func TestRapidCloudCodeReplayPrefixAndNullConfig(t *testing.T) {
+	a := CloudCodeAdapter{}
+	rapid.Check(t, func(rt *rapid.T) {
+		ws := rapid.SampledFrom([]string{"", " ", "  \n\t "}).Draw(rt, "ws")
+		cfgKind := rapid.IntRange(0, 3).Draw(rt, "cfg_kind")
+		var cfgField string
+		switch cfgKind {
+		case 0: // omitted
+			cfgField = ""
+		case 1: // explicit null
+			cfgField = `,` + ws + `"generationConfig":` + ws + `null`
+		case 2: // object without maxOutputTokens
+			cfgField = `,` + ws + `"generationConfig":` + ws + `{` + ws + `"temperature":0.5` + ws + `}`
+		case 3: // object with maxOutputTokens
+			cfgField = `,` + ws + `"generationConfig":` + ws + `{` + ws + `"maxOutputTokens":` + ws + `4096,` + ws + `"temperature":0.5` + ws + `}`
+		}
+		body := `{` + ws + `"model":"gemini-flash",` + ws + `"requestId":"orig",` + ws + `"request":{` + ws + `"sessionId":"s1",` + ws + `"contents":[{"role":"user","parts":[{"text":"keep  exact  spaces"}]}]` + cfgField + ws + `}` + ws + `}`
+		out, target, err := a.replay([]byte(body), "https://example.com/v1internal:streamGenerateContent?alt=sse")
+		if err != nil {
+			rt.Fatalf("replay failed for cfgKind=%d body=%s: %v", cfgKind, body, err)
+		}
+		if target != "https://example.com/v1internal:generateContent" {
+			rt.Fatalf("unexpected target %q", target)
+		}
+		var parsed struct {
+			RequestID string `json:"requestId"`
+			Request   struct {
+				SessionID        string `json:"sessionId"`
+				GenerationConfig struct {
+					MaxOutputTokens int `json:"maxOutputTokens"`
+				} `json:"generationConfig"`
+			} `json:"request"`
+		}
+		if err := json.Unmarshal(out, &parsed); err != nil {
+			rt.Fatalf("output is not valid JSON: %v\n%s", err, out)
+		}
+		if parsed.RequestID == "" || parsed.RequestID == "orig" {
+			rt.Fatalf("requestId was not refreshed: %q", parsed.RequestID)
+		}
+		if parsed.Request.GenerationConfig.MaxOutputTokens != 1 {
+			rt.Fatalf("maxOutputTokens = %d, want 1\n%s", parsed.Request.GenerationConfig.MaxOutputTokens, out)
+		}
+		if !strings.Contains(string(out), `"contents":[{"role":"user","parts":[{"text":"keep  exact  spaces"}]}]`) {
+			rt.Fatalf("cached prefix bytes were altered:\n%s", out)
+		}
+	})
+}
+
+type chunkedReader struct {
+	data   []byte
+	chunks []int
+	idx    int
+	off    int
+	endErr error
+}
+
+func (c *chunkedReader) Read(p []byte) (int, error) {
+	if c.off >= len(c.data) {
+		if c.endErr != nil {
+			return 0, c.endErr
+		}
+		return 0, io.EOF
+	}
+	size := len(c.data) - c.off
+	if c.idx < len(c.chunks) && c.chunks[c.idx] < size {
+		size = c.chunks[c.idx]
+	}
+	c.idx++
+	if size > len(p) {
+		size = len(p)
+	}
+	n := copy(p, c.data[c.off:c.off+size])
+	c.off += n
+	if c.off >= len(c.data) && c.endErr == nil {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+func TestRapidTapReaderFlushesOnlyOnEOF(t *testing.T) {
+	p, _, _ := cloudFixture(t)
+	rapid.Check(t, func(rt *rapid.T) {
+		p.Input()
+		trailingNL := rapid.Bool().Draw(rt, "trailing_nl")
+		abortErr := rapid.Bool().Draw(rt, "abort_err")
+		payload := `data: {"response":{"usageMetadata":{"promptTokenCount":60000,"cachedContentTokenCount":54000}}}`
+		if trailingNL {
+			payload += "\n"
+		}
+		nChunks := rapid.IntRange(1, 8).Draw(rt, "n_chunks")
+		chunks := make([]int, nChunks)
+		for i := range chunks {
+			chunks[i] = rapid.IntRange(1, 32).Draw(rt, fmt.Sprintf("chunk_%d", i))
+		}
+		var endErr error
+		if abortErr {
+			endErr = io.ErrUnexpectedEOF
+		}
+		p.mu.Lock()
+		gen := p.generation
+		p.mu.Unlock()
+		tap := &cloudResponseTap{p: p, c: &captured{body: []byte(cloudBody), target: "https://example.com/v1internal:streamGenerateContent", at: time.Now(), generation: gen}, valid: true, stream: true}
+		tr := &tapReader{r: &chunkedReader{data: []byte(payload), chunks: chunks, endErr: endErr}, tap: tap}
+		buf := make([]byte, 64)
+		for {
+			_, err := tr.Read(buf)
+			if err != nil {
+				break
+			}
+		}
+		wantCaptured := trailingNL || !abortErr
+		gotCaptured := !lastAt(p).IsZero()
+		if gotCaptured != wantCaptured {
+			rt.Fatalf("captured=%v, want %v (trailingNL=%v abortErr=%v)", gotCaptured, wantCaptured, trailingNL, abortErr)
+		}
+	})
 }

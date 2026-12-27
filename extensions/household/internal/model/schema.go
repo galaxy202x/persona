@@ -21,12 +21,13 @@ const (
 
 // Type keys of the household space.
 const (
-	TPlace  = "place"
-	TItem   = "item"
-	TBuy    = "buy"
-	TChore  = "chore"
-	TRecipe = "recipe"
-	TMeal   = "meal"
+	TPlace        = "place"
+	TItem         = "item"
+	TBuy          = "buy"
+	TChore        = "chore"
+	TRecipe       = "recipe"
+	TMeal         = "meal"
+	TRecipeAmount = "recipe_amount"
 )
 
 // Stage names, stored as the status of purchases and meals.
@@ -58,7 +59,7 @@ var (
 	Slots      = []string{"早餐", "午餐", "晚餐", "加餐"}
 )
 
-// Types is the schema of the household space: the six types with their properties, stages, cards and views. Each call
+// Types is the schema of the household space with properties, stages, cards and views. Each call
 // returns fresh values, so a caller may change the result.
 func Types() []kernel.Type {
 	categories := func() []string { return slices.Clone(Categories) }
@@ -162,6 +163,19 @@ func Types() []kernel.Type {
 				{Name: "列表", Kind: "list", Lens: kernel.Lens{Sort: []kernel.Order{{By: "date"}}}},
 				{Name: "看板", Kind: "board"},
 			},
+		},
+		// Keep measurements in a separate type. Earlier packages replace
+		// the recipe schema on startup but leave additional types intact.
+		{
+			Key: TRecipeAmount, Name: "Recipe amount",
+			Props: []kernel.Prop{
+				{Key: "recipe", Name: "Recipe", Kind: kernel.KindRelation, Target: TRecipe, Back: "Measurements"},
+				{Key: "item", Name: "Item", Kind: kernel.KindRelation, Target: TItem, Back: "Amounts"},
+				{Key: "amount", Name: "Amount", Kind: kernel.KindNumber},
+				{Key: "unit", Name: "Unit", Kind: kernel.KindText},
+			},
+			Card:  kernel.Card{Pills: []string{"item", "amount", "unit"}},
+			Views: []kernel.View{{Name: "Measurements", Kind: "list"}},
 		},
 	}
 }

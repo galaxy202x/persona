@@ -102,7 +102,10 @@ type hubNotifier struct {
 func newHubNotifier(hubURL, token string) *hubNotifier {
 	return &hubNotifier{url: strings.TrimRight(hubURL, "/") + "/api/v1/notify", token: token,
 		http: &http.Client{Timeout: 10 * time.Second, CheckRedirect: noRedirects,
-			Transport: &http.Transport{Proxy: http.ProxyFromEnvironment}}}
+			Transport: &http.Transport{
+				Proxy:               http.ProxyFromEnvironment,
+				TLSHandshakeTimeout: 10 * time.Second,
+			}}}
 }
 
 func (h *hubNotifier) send(ctx context.Context, e event) error {

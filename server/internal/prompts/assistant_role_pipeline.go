@@ -67,6 +67,9 @@ type RoleSupervisorHandoffPrompt struct {
 	Round                     int
 	Verdict, Commit, Artifact bool
 	Head                      string
+	// NotStarted: no Agent could be started on the stage, and the manager hands it over by itself. Why: what was refused.
+	NotStarted bool
+	Why        string
 }
 
 func RenderRoleSupervisorHandoff(p RoleSupervisorHandoffPrompt) string {

@@ -3,7 +3,7 @@ import {
   annotationText, areaCurves, axisModel, hasAxisContent, isV17Chart, layoutAreas, layoutBars, layoutReferenceLabels,
   lineCurves, usesRightAxis, valueRuns,
 } from "./extension-chart-v17";
-import { areaBands, barSpans, chartExtent, labelWidth, pointText } from "./extension-ui-presentation";
+import { areaBands, barSpans, chartExtent, chartLabels, compactNumber, labelWidth, pointText } from "./extension-ui-presentation";
 import type { ChartPoint, ChartSeries, UIItem } from "./extension-ui";
 
 const points = (values: number[], missing: number[] = []): ChartPoint[] => values.map((value, i) => ({ label: String(i), value, ...(missing.includes(i) ? { missing: true } : {}) }));
@@ -109,6 +109,32 @@ describe("missing points in chart arithmetic", () => {
 
   it("formats a missing point as a dash even when value or display looks like a zero", () => {
     expect(pointText({ label: "day", value: 0, display: "0 kg", missing: true }, "kg")).toBe("—");
+  });
+
+  it("retains points beyond series[0].points.length in barSpans, areaBands, chartExtent, and chartLabels", () => {
+    const ragged = [series([1]), series([2, 5, 8])];
+    expect(chartLabels(ragged)).toEqual(["0", "1", "2"]);
+    const spans = barSpans(ragged, true);
+    expect(spans).toHaveLength(3);
+    expect(spans[2]).toEqual([{ series: 1, from: 0, to: 8, end: true }]);
+    expect(chartExtent(ragged, "bar", true)).toEqual([1, 8]);
+
+    const bands = areaBands(ragged, true);
+    expect(bands[0]).toHaveLength(3);
+    expect(bands[0][2]).toMatchObject({ missing: true });
+    expect(bands[1][2]).toEqual({ from: 0, to: 8 });
+    expect(chartExtent(ragged, "area", true)).toEqual([1, 8]);
+
+    const leadingEmpty = [series([]), series([4, 9])];
+    expect(chartLabels(leadingEmpty)).toEqual(["0", "1"]);
+    expect(barSpans(leadingEmpty, false)).toHaveLength(2);
+    expect(areaBands(leadingEmpty, false)[1]).toEqual([{ from: 0, to: 4 }, { from: 0, to: 9 }]);
+  });
+
+  it("formats small negative values that round to zero as 0 instead of -0", () => {
+    expect(compactNumber(-0.001)).toBe("0");
+    expect(compactNumber(-0.004)).toBe("0");
+    expect(compactNumber(-0.01)).toBe("-0.01");
   });
 });
 

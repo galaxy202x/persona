@@ -7,7 +7,8 @@ import { base64File } from "../../lib/attachments";
 import { useCloseOnBack } from "../../lib/back-close";
 import { focusComposerInput, isComposerTypingKey, registerPreviewEditor } from "../../lib/dock-focus";
 import { addFiles, MAX_FILES } from "../../lib/composer-files";
-import { setCommentImages, type CommentImagePicker, type DraftImage } from "../../lib/drafts";
+import type { CommentImagePicker, DraftImage } from "../../lib/drafts";
+import { setCommentImages } from "../../lib/comment-draft-edits";
 import { composerEntryDrop, parseEntry } from "../../lib/entry-drag";
 import { uuid } from "../../lib/format";
 import {

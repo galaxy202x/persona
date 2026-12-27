@@ -407,6 +407,60 @@ export function localAgentSearchMatches<T extends AssistantSearchSessionInput>(
     .slice(0, Math.max(1, limit));
 }
 
+interface KnownSearchIndex<T extends AssistantSearchSessionInput> {
+  readonly byMachineAndId: Map<string, T>;
+  readonly byId: Map<string, T>;
+}
+
+function indexKnownSearchSessions<T extends AssistantSearchSessionInput>(
+  known: readonly T[]
+): KnownSearchIndex<T> {
+  const byMachineAndId = new Map<string, T>();
+  const byId = new Map<string, T>();
+  for (const item of known) {
+    const sid = sessionKeyOf(item);
+    if (!sid) continue;
+    const machineKey = (item.machine_id || '') + '|' + sid;
+    if (!byMachineAndId.has(machineKey)) byMachineAndId.set(machineKey, item);
+    if (!byId.has(sid)) byId.set(sid, item);
+  }
+  return { byMachineAndId, byId };
+}
+
+function matchKnownSearchSession<T extends AssistantSearchSessionInput>(
+  index: KnownSearchIndex<T>,
+  res: AssistantSearchResult
+): T | undefined {
+  const exact = index.byMachineAndId.get(res.machine_id + '|' + res.session_id);
+  if (exact) return exact;
+  if (!res.machine_id) return index.byId.get(res.session_id);
+  return index.byMachineAndId.get('|' + res.session_id);
+}
+
+/**
+ * Returns unique remote search results not already matched by `known`
+ * (either by exact `machine_id|session_id` or by unscoped fallback), so UI sheets
+ * only synthesize rows for remote conversations absent from `known`.
+ */
+export function unmatchedAssistantSearchResults<T extends AssistantSearchSessionInput>(
+  known: readonly T[],
+  answer: AssistantSearchAnswer | undefined
+): AssistantSearchResult[] {
+  if (!answer) return [];
+  const index = indexKnownSearchSessions(known);
+  const seenRemote = new Set<string>();
+  const unmatched: AssistantSearchResult[] = [];
+  for (const res of answer.results) {
+    if (!res.session_id) continue;
+    if (matchKnownSearchSession(index, res)) continue;
+    const remoteKey = res.machine_id + '|' + res.session_id;
+    if (seenRemote.has(remoteKey)) continue;
+    seenRemote.add(remoteKey);
+    unmatched.push(res);
+  }
+  return unmatched;
+}
+
 /**
  * Ports `AssistantSearchMerge.rows(local:answer:known:)`:
  * manager results first (each with its newest hit unless `title_match`),
@@ -420,28 +474,14 @@ export function mergeAssistantSearchRows<T extends AssistantSearchSessionInput>(
   if (!answer) {
     return local.map((session: T): AssistantSearchMergedRow<T> => ({ session }));
   }
-  const byMachineAndId = new Map<string, T>();
-  const byId = new Map<string, T>();
-  for (const item of known) {
-    const sid = sessionKeyOf(item);
-    if (!sid) continue;
-    const machineKey = (item.machine_id || '') + '|' + sid;
-    if (!byMachineAndId.has(machineKey)) byMachineAndId.set(machineKey, item);
-    if (!byId.has(sid)) byId.set(sid, item);
-  }
+  const index = indexKnownSearchSessions(known);
 
   const seenKeys = new Set<string>();
   const rows: AssistantSearchMergedRow<T>[] = [];
   for (const res of answer.results) {
-    let matched = byMachineAndId.get(res.machine_id + '|' + res.session_id);
-    if (!matched) {
-      const fallback = byId.get(res.session_id);
-      if (fallback && (!res.machine_id || !fallback.machine_id || fallback.machine_id === res.machine_id)) {
-        matched = fallback;
-      }
-    }
+    const matched = matchKnownSearchSession(index, res);
     if (!matched) continue;
-    const rowKey = (matched.machine_id || res.machine_id) + '|' + sessionKeyOf(matched);
+    const rowKey = (matched.machine_id || '') + '|' + sessionKeyOf(matched);
     if (seenKeys.has(rowKey)) continue;
     seenKeys.add(rowKey);
     const hit = res.title_match ? undefined : res.hits[0];

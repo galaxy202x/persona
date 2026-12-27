@@ -331,7 +331,8 @@
         {"$ref": "#/$defs/UIPlacementClearTimelineOverride"},
         {"$ref": "#/$defs/UIPlacementUndoGroupedAdoption"},
         {"$ref": "#/$defs/UIPlacementApplyPlan"},
-        {"$ref": "#/$defs/UIPlacementTakeOverTimeline"}
+        {"$ref": "#/$defs/UIPlacementTakeOverTimeline"},
+        {"$ref": "#/$defs/UIPlacementSwitchTemplate"}
       ],
       "x-discriminator": "op",
       "x-enum": "closed",
@@ -626,6 +627,33 @@
         "revision": {"$ref": "#/$defs/UIPlacementRevision"},
         "recommendation_digest": {"type": "string", "minLength": 1},
         "keep_inactive_choices": {"type": "boolean"}
+      }
+    },
+    "UIPlacementTemplate": {
+      "type": "string",
+      "x-enum": "closed",
+      "enum": ["standard", "compact", "custom"],
+      "description": "Which arrangement Web shows: one of the two built-in templates, or the owner's own choices."
+    },
+    "UIPlacementSwitchTemplate": {
+      "type": "object",
+      "description": "Batch-exclusive operation choosing the Web arrangement for every browser of this owner. The stored choices stay in place behind a template and come back with custom, which is refused when there are none. Other hosts are unaffected.",
+      "required": ["op", "revision", "template"],
+      "properties": {
+        "op": {"const": "switch_template"},
+        "revision": {"$ref": "#/$defs/UIPlacementRevision"},
+        "template": {"$ref": "#/$defs/UIPlacementTemplate"}
+      }
+    },
+    "UIPlacementTemplateState": {
+      "type": "object",
+      "description": "The Web arrangement in effect. Present only on a read that negotiates ui_placements_templates_v1. standard and compact are the effective Web layouts of the two templates, returned when the read asks for them.",
+      "required": ["mode", "has_custom"],
+      "properties": {
+        "mode": {"$ref": "#/$defs/UIPlacementTemplate"},
+        "has_custom": {"type": "boolean", "description": "Whether the owner's own choices differ from both templates, so custom can be chosen."},
+        "standard": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementResolvedBucket"}},
+        "compact": {"type": "array", "items": {"$ref": "#/$defs/UIPlacementResolvedBucket"}}
       }
     },
     "UIPlacementPatch": {

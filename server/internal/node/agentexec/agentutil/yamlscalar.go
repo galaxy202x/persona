@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // YAMLStripComment removes a trailing `# ...` comment from a YAML value while preserving `#` inside single- or
@@ -56,13 +58,22 @@ func YAMLStripComment(s string) string {
 
 // YAMLUnquoteDouble reads raw, a double-quoted YAML scalar with its quotes.
 func YAMLUnquoteDouble(raw string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
 	inner := raw[1 : len(raw)-1]
 	var b strings.Builder
 	b.Grow(len(inner))
 	for i := 0; i < len(inner); i++ {
-		if inner[i] != '\\' || i+1 >= len(inner) {
+		if inner[i] == '"' {
+			return "", false
+		}
+		if inner[i] != '\\' {
 			b.WriteByte(inner[i])
 			continue
+		}
+		if i+1 >= len(inner) {
+			return "", false
 		}
 		i++
 		switch inner[i] {
@@ -99,25 +110,57 @@ func YAMLUnquoteDouble(raw string) (string, bool) {
 			} else if inner[i] == 'U' {
 				n = 8
 			}
-			if i+n < len(inner) {
-				if cp, err := strconv.ParseUint(inner[i+1:i+1+n], 16, 32); err == nil {
-					if inner[i] == 'x' {
-						b.WriteByte(byte(cp))
-					} else {
-						b.WriteRune(rune(cp))
-					}
-					i += n
-					continue
-				}
+			if i+n >= len(inner) {
+				return "", false
 			}
-			b.WriteByte('\\')
-			b.WriteByte(inner[i])
+			cp, err := strconv.ParseUint(inner[i+1:i+1+n], 16, 32)
+			if err != nil || cp > unicode.MaxRune || !utf8.ValidRune(rune(cp)) {
+				return "", false
+			}
+			b.WriteRune(rune(cp))
+			i += n
 		default:
 			b.WriteByte('\\')
 			b.WriteByte(inner[i])
 		}
 	}
 	return b.String(), true
+}
+
+func yamlUnquoteSingle(raw string) (string, bool) {
+	if len(raw) < 2 || raw[0] != '\'' || raw[len(raw)-1] != '\'' {
+		return "", false
+	}
+	inner := raw[1 : len(raw)-1]
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] != '\'' {
+			b.WriteByte(inner[i])
+			continue
+		}
+		if i+1 < len(inner) && inner[i+1] == '\'' {
+			b.WriteByte('\'')
+			i++
+			continue
+		}
+		return "", false
+	}
+	return b.String(), true
+}
+
+func needsYAMLControlOrIndicatorQuote(x string) bool {
+	if x == "-" || x == "?" ||
+		strings.HasPrefix(x, "- ") || strings.HasPrefix(x, "-\t") ||
+		strings.HasPrefix(x, "? ") || strings.HasPrefix(x, "?\t") {
+		return true
+	}
+	for _, r := range x {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return true
+		}
+	}
+	return false
 }
 
 // YAMLFormatScalar writes v as a YAML scalar.
@@ -131,7 +174,8 @@ func YAMLFormatScalar(v any) string {
 	case string:
 		lower := strings.ToLower(x)
 		if x == "" || lower == "true" || lower == "false" || lower == "null" || x == "~" ||
-			strings.ContainsAny(x, ":#{}[]&*!|>'\"%@`\\\n\r\t") || strings.TrimSpace(x) != x {
+			strings.ContainsAny(x, ":#{}[]&*!|>'\"%@`\\\n\r\t") || strings.TrimSpace(x) != x ||
+			needsYAMLControlOrIndicatorQuote(x) {
 			return fmt.Sprintf("%q", x)
 		}
 		return x
@@ -177,11 +221,11 @@ func YAMLScalar(raw string) (any, bool) {
 	case "false":
 		return false, true
 	}
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
+	if raw != "" && raw[0] == '"' {
 		return YAMLUnquoteDouble(raw)
 	}
-	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
-		return strings.ReplaceAll(raw[1:len(raw)-1], "''", "'"), true
+	if raw != "" && raw[0] == '\'' {
+		return yamlUnquoteSingle(raw)
 	}
 	return raw, raw != ""
 }

@@ -98,7 +98,11 @@ func (owner Owner) Comment(w http.ResponseWriter, r *http.Request) {
 			apierr.WriteCode(w, http.StatusBadRequest, "invalid_section", errors.New("invalid section anchor"))
 			return
 		}
-		sectionLabel = reviewsections.Label(snap.Markdown, parent.SectionKey, parent.SectionLabel, parent.QuoteText)
+		if sectionKey == parent.SectionKey {
+			sectionLabel = reviewsections.Label(snap.Markdown, parent.SectionKey, parent.SectionLabel, parent.QuoteText)
+		} else {
+			sectionLabel = reviewsections.Label(snap.Markdown, sectionKey, "", "")
+		}
 	} else {
 		if !publicshare.ValidSectionKey(sectionKey) {
 			apierr.WriteCode(w, http.StatusBadRequest, "invalid_section", errors.New("invalid section anchor"))

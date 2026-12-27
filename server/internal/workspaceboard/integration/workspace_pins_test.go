@@ -85,6 +85,42 @@ func TestOrcaWorkspacePinsSurviveSnapshotsAndFailures(t *testing.T) {
 	}
 }
 
+func TestWorkspaceProjectGroupSurvivesOfflineAndClearsOnRefresh(t *testing.T) {
+	store := newMemoryBoardStore()
+	d := newBoardDevs()
+	row := proto.Workspace{ID: "checkout", SourceID: "checkout", Source: "orca", Cwd: "/work/app",
+		ProjectID: "editor", ProjectGroupID: "studio", ProjectGroupName: "Design / Studio", ProjectGroupOrder: 2, ProjectOrder: 3}
+	d.add("laptop", func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+		if method != "workspaces.list" {
+			return nil, errors.New("unexpected request: " + method)
+		}
+		return proto.WorkspacesResponse{Workspaces: []proto.Workspace{row}}, nil
+	})
+	read := func(s *assistant.Service) proto.Workspace {
+		t.Helper()
+		w := catalogRequest(s, "/api/v1/workspaces?fresh=1")
+		var result proto.WorkspacesResponse
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || len(result.Workspaces) != 1 {
+			t.Fatalf("catalog: %d %s", w.Code, w.Body)
+		}
+		got := result.Workspaces[0]
+		if got.ProjectID != row.ProjectID || got.ProjectGroupID != row.ProjectGroupID || got.ProjectGroupName != row.ProjectGroupName ||
+			got.ProjectGroupOrder != row.ProjectGroupOrder || got.ProjectOrder != row.ProjectOrder {
+			t.Fatalf("project group: %+v, want %+v", got, row)
+		}
+		return got
+	}
+	first := read(newBoardService(store, d))
+	d.setOnline("laptop", false)
+	s := newBoardService(store, d)
+	read(s)
+	row.ProjectGroupID, row.ProjectGroupName, row.ProjectGroupOrder, row.ProjectOrder = "", "", 0, 0
+	d.setOnline("laptop", true)
+	if got := read(s); got.ID != first.ID {
+		t.Fatal("moving a project changed the workspace identity")
+	}
+}
+
 func TestPaseoWorkspacePinsSurviveSnapshotsAndClearOnRefresh(t *testing.T) {
 	store := newMemoryBoardStore()
 	d := newBoardDevs()

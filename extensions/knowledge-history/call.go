@@ -259,6 +259,10 @@ func (d *historyDriver) wait(ctx context.Context, pc *historyPacer, dur time.Dur
 					d.setStatus(d.source, func(st *sourceStatus) { st.State, st.Until = "running", time.Time{} })
 					return errLocalWorkReady
 				}
+				if d.dualTrack && pc == d.remotePacer && (state == "quiet" || state == "resting") && d.useLocalHistoryPace() {
+					d.setStatus(d.source, func(st *sourceStatus) { st.State, st.Until = "running", time.Time{} })
+					return nil
+				}
 			}
 		}
 		left := end.Sub(d.now())

@@ -1,15 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
-  applySetAction,
   DATA_MODEL_ARRAY_MOST,
+  DATA_MODEL_BYTES_MOST,
   DATA_MODEL_KEYS_MOST,
-  evalBindableString,
   evalExpr,
-  evaluateActionValues,
   EXPR_OPS,
-  validateDataModel,
   validateExprNode,
 } from "./view-expr";
+import { applySetAction, evalBindableString, evaluateActionValues, validateDataModel } from "./view-expr-data";
 
 describe("UI v14 $expr evaluator — all 28 allowlisted pure ops", () => {
   it("exposes exactly the 28 allowlisted pure operators", () => {
@@ -207,5 +205,75 @@ describe("UI v14 $expr security & resource guardrails", () => {
     );
     expect(values).toEqual({ selected: "B=256", staticKey: "plain" });
     expect(evalBindableString({ $expr: ["div", 1, 0] }, {}, "safe-fallback")).toBe("safe-fallback");
+  });
+
+  it("caps fmt and concat output at DATA_MODEL_BYTES_MOST UTF-8 bytes", () => {
+    const chunk = "a".repeat(2000);
+    const exactFmt = evalExpr({
+      $expr: ["fmt", "{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{1}", chunk, "b".repeat(768)],
+    });
+    expect(exactFmt.ok).toBe(true);
+    expect(exactFmt.value).toHaveLength(DATA_MODEL_BYTES_MOST);
+
+    const overFmt = evalExpr({
+      $expr: ["fmt", "{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{1}", chunk, "b".repeat(769)],
+    });
+    expect(overFmt.ok).toBe(false);
+    expect(overFmt.value).toBeNull();
+
+    const nestedFmt = evalExpr({
+      $expr: ["fmt", "{0}{0}{0}{0}", ["fmt", "{0}{0}{0}{0}{0}", chunk]],
+    });
+    expect(nestedFmt.ok).toBe(false);
+    expect(nestedFmt.value).toBeNull();
+    expect(evalBindableString({
+      $expr: ["fmt", "{0}{0}{0}{0}", ["fmt", "{0}{0}{0}{0}{0}", chunk]],
+    }, {}, "fallback")).toBe("fallback");
+
+    // Multi-byte UTF-8 characters are counted in bytes, not UTF-16 code units.
+    const cjk = "中".repeat(1000); // 3000 UTF-8 bytes
+    const overUtf8 = evalExpr({
+      $expr: ["fmt", "{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}{0}", cjk], // 33000 UTF-8 bytes
+    });
+    expect(overUtf8.ok).toBe(false);
+
+    // Single-argument fmt without placeholders still checks the byte cap.
+    expect(evalExpr({ $expr: ["fmt", ["get", "big"]] }, { big: "x".repeat(DATA_MODEL_BYTES_MOST + 1) }).ok).toBe(false);
+
+    const exactConcat = evalExpr({
+      $expr: ["concat", ...Array.from({ length: 14 }, () => chunk), ["concat", chunk, chunk, "b".repeat(768)]],
+    });
+    expect(exactConcat.ok).toBe(true);
+    expect(exactConcat.value).toHaveLength(DATA_MODEL_BYTES_MOST);
+
+    const overConcat = evalExpr({
+      $expr: ["concat", ...Array.from({ length: 14 }, () => chunk), ["concat", chunk, chunk, "b".repeat(769)]],
+    });
+    expect(overConcat.ok).toBe(false);
+    expect(overConcat.value).toBeNull();
+  });
+
+  it("normalizes negative-zero output in fixed and percent", () => {
+    expect(evalExpr({ $expr: ["fixed", -0.001, 2] }).value).toBe("0.00");
+    expect(evalExpr({ $expr: ["fixed", -0.1, 0] }).value).toBe("0");
+    expect(evalExpr({ $expr: ["fixed", -0.01, 2] }).value).toBe("-0.01");
+    expect(evalExpr({ $expr: ["percent", -0.00001, 1] }).value).toBe("0.0%");
+    expect(evalExpr({ $expr: ["percent", -0.001, 0] }).value).toBe("0%");
+    expect(evalExpr({ $expr: ["percent", -0.005, 1] }).value).toBe("-0.5%");
+  });
+
+  it("normalizes undefined values from get, index, and lookup to null", () => {
+    const model = {
+      a: undefined,
+      arr: [undefined],
+      tbl: { k: undefined },
+    } as Record<string, unknown>;
+    expect(evalExpr({ $expr: ["get", "a"] }, model)).toMatchObject({ ok: true, value: null });
+    expect(evalExpr({ $expr: ["index", ["get", "arr"], 0] }, model)).toMatchObject({ ok: true, value: null });
+    expect(evalExpr({ $expr: ["lookup", "k", ["get", "tbl"]] }, model)).toMatchObject({ ok: true, value: null });
+    expect(evalExpr({ $expr: ["eq", ["get", "a"], null] }, model)).toMatchObject({ ok: true, value: true });
+    expect(evalExpr({ $expr: ["ne", ["get", "a"], null] }, model)).toMatchObject({ ok: true, value: false });
+    const setRes = applySetAction({ a: undefined } as Record<string, unknown>, { a: { $expr: ["get", "a"] } });
+    expect(setRes).toEqual({ ok: true, model: { a: null } });
   });
 });

@@ -21,7 +21,7 @@ import {
   type Turn,
 } from "./attention";
 import { stripBase } from "./base";
-import { requestRoute } from "./card-focus";
+import { requestRoute } from "./request-route";
 import { homeKey } from "./folded-rows";
 import { interactionCanAnswer } from "./answer-target";
 import { attentionReason, sessionTitle, activityOf } from "./format";
@@ -149,7 +149,13 @@ function notify(s: Session | undefined, kind: "needs" | "finished", card?: Inter
     },
     waiting,
   );
-  const route = card ? requestRoute(card) : { name: "session", mid: s!.machine_id, sid: s!.session_id } as const;
+  const askCard = card ?? waiting.ix;
+  const awaitingReply = kind === "needs" && !!s && (!!waiting.reason || s.awaits_reply === true);
+  const route = askCard
+    ? requestRoute(askCard)
+    : awaitingReply && s
+      ? { name: "session", mid: s.machine_id, sid: s.session_id, view: "chat" } as const
+      : { name: "session", mid: s!.machine_id, sid: s!.session_id } as const;
   const icon = currentIcon();
   // a permission card's gets Allow / Deny (#4464), when the session can be answered from here and nothing has to be
   // filled in first (fields: as the hub's push and the overview's quick answers); the rest need the conversation
@@ -480,7 +486,8 @@ export function createAttentionRuntime(initial: AttentionSnapshot, opts: Attenti
     const ix = n.card ? state.interactions.find((c) => c.id === n.card && (!n.created_at || c.created_at === n.created_at)) : undefined;
     const answerable = ix?.kind === "permission" && !supervisorHeld(ix) && !needsFieldValues(ix) && interactionCanAnswer(ix, row) ? ix : undefined;
     const answer = answerable?.id;
-    const route = parse(n.path);
+    const [routePath, routeQuery = ""] = n.path.split("?", 2);
+    const route = parse(routePath!, routeQuery);
     const icon = currentIcon();
     postNotification({ title: n.title, body: n.body, tag: n.tag, url: href(route), icon, ix: answer, created_at: answerable?.created_at, review: !!answerable && confirmationEnabled() && !!approvalImpact(answerable), silent: hushed }, () => navigate(route));
     // taken back once its card is answered or withdrawn (answeredTags), as a card the page announced itself

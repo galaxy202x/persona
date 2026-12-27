@@ -71,7 +71,7 @@ func (n *Node) localAgyRuntimes() []*runtimeConn {
 	var out []*runtimeConn
 	for _, h := range conns {
 		h.mu.Lock()
-		ok := h.ready && h.daemon == "" && !h.hello.Caps.RemoteAgent && (h.hello.Agent == agyAgent || (h.hello.Agent == "" && h.hello.Runtime == agyAgent))
+		ok := h.ready && agy.IsLocalCompactionRuntime(h.hello.Agent, h.hello.Runtime, h.daemon, h.hello.Caps.RemoteAgent)
 		h.mu.Unlock()
 		if ok {
 			out = append(out, h)

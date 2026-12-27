@@ -11,8 +11,12 @@ func (s *Service) TestAccount(id string) error {
 	if err != nil {
 		return err
 	}
+	g, err := s.currentGrant(a)
+	if err != nil {
+		return err
+	}
 	err = s.testAccount(context.Background(), a)
-	s.recordLogin(a, err)
+	s.recordLoginGrant(a, g, err)
 	return err
 }
 

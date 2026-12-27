@@ -244,7 +244,7 @@ function startupPreload(idle: Set<string>): Plugin {
           logger?.warn(`startup-preload: src/i18n/startup-namespaces.json lists ${surplus.length} entries the first screen's code cannot read (their words could load after startup): ${surplus.join(", ")}`);
         }
         if (gaps.length) {
-          throw new Error(`startup-preload: the first screen's code names ${gaps.join(", ")}, which the page reads before the rest of the catalog is in: add them to src/i18n/startup-namespaces.json (a key there takes every key that begins with it, a namespace all of it; list a namespace whole only when the first screen reads most of it)`);
+          throw new Error(`startup-preload: the first screen's code names ${gaps.join(", ")}, which the page reads before the rest of the catalog is in: add them to src/i18n/startup-namespaces.json (a key there takes every key that begins with it, a namespace all of it; list a namespace whole only when the first screen reads most of it), and take out its "!" entry if it has one`);
         }
         const early = new Set(group([...earlyEntryIds].map(find), new Set(first)));
         earlyFiles = [...early];

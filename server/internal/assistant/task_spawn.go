@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -171,6 +172,9 @@ func (s *Service) taskSpawn(ctx context.Context, machine, session string, args j
 	if !active || current.ID != t.ID {
 		err = errors.New("the caller's task changed or closed during the start")
 	} else {
+		s.restage(startCtx, t.ID, func(st *todoStage) {
+			st.NoReportChannelSessions = taskapp.RecordNoReportChannel(st.NoReportChannelSessions, s.canonical(mid), sid, child.verifiedReportChannel)
+		})
 		err = s.linkTodoAgentWithSource(startCtx, t.ID, mid, sid, a.Title, child.Cwd, child.startedAgent, "", "spawned", machine+"/"+session)
 	}
 	if err != nil {

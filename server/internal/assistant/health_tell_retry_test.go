@@ -87,6 +87,7 @@ func TestHealthTellContinuationKeepsItsTarget(t *testing.T) {
 			}
 			if scenario == "restart-after-send" {
 				s = newServiceOn(t, f, st)
+				newClaimedHealthExt(s)
 				setSettings(t, s, func(v *Settings) { v.MachineID = "server" })
 			}
 			for range 3 {

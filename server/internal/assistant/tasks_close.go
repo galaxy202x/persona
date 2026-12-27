@@ -104,6 +104,7 @@ func (s *Service) taskCloseLoop(ctx context.Context) {
 		s.orphanWatch(ctx, time.Now())             // open to-dos whose agents are all gone (tasks_orphan.go)
 		if now := time.Now(); now.Sub(archived) >= autoArchiveEvery {
 			archived = now
+			s.todos.window.Schedule(ctx, now, s.sweepTodoHistory, s.logf)
 			s.archiveClosedSessions(ctx, now) // closed sessions idle for days (agent_archive_auto.go)
 		}
 	}

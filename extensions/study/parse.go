@@ -23,9 +23,9 @@ var (
 
 // hasTag reports whether an Obsidian note carries #tag (or a #tag/sub-deck) in its text or a tags entry in its front matter.
 func hasTag(text, tag string) bool {
-	tag = strings.TrimPrefix(strings.TrimSpace(tag), "#")
+	tag = strings.TrimLeft(strings.TrimSpace(tag), "#")
 	if tag == "" {
-		return true
+		return false
 	}
 	re := regexp.MustCompile(`(^|[\s(\[])#` + regexp.QuoteMeta(tag) + `(/[^\s#]*)?([\s)\],.;]|$)`)
 	if re.MatchString(text) {

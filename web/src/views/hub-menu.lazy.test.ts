@@ -18,7 +18,7 @@ describe("hub menu", () => {
     const menu = read("./hub-menu.ts");
     expect(menu).not.toMatch(runtimeImport("\\./Hubs"));
     expect(menu).not.toMatch(runtimeImport("\\./settings/SettingsParts"));
-    expect(startup.filter((key) => key === "hubs" || key.startsWith("hubs."))).toEqual(["hubs.group_title", "hubs.switch"]);
+    expect(startup.filter((key) => key === "hubs" || key.startsWith("hubs."))).toEqual(["hubs.switch"]);
   });
 
   it("serves SettingsParts' Pill and Switch from the atoms", () => {

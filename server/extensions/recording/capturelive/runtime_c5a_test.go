@@ -63,7 +63,7 @@ func TestStalePutKeepsAcceptedProjection(t *testing.T) {
 	gotEnded := st.endedAt
 	gotComplete := st.complete
 	gotTitle := st.title
-	gotLines := len(st.live)
+	gotLines := len(st.segments)
 	s.recMu.RUnlock()
 	if !gotEnded.Equal(ended) || !gotComplete || gotTitle != "accepted" || gotLines != 1 {
 		t.Fatalf("stale PUT changed projection: ended=%v complete=%v title=%q lines=%d",
@@ -128,7 +128,7 @@ func TestFailedPutKeepsPriorProjection(t *testing.T) {
 	}
 }
 
-// heldSession stays readable until Close, so two Start calls can be asserted
+// heldSession stays readable until end or Close, so two Start calls can be asserted
 // to share one healthy upstream run without a race against read-loop exit.
 type heldSession struct {
 	mu        sync.Mutex
@@ -139,7 +139,13 @@ type heldSession struct {
 
 func newHeldSession() *heldSession { return &heldSession{closed: make(chan struct{})} }
 
-func (s *heldSession) Send(context.Context, wire.TranscriptionFrame) error { return nil }
+// Send answers end by hanging up, as the service does after its last sentence.
+func (s *heldSession) Send(_ context.Context, f wire.TranscriptionFrame) error {
+	if f.Type == wire.TFEnd {
+		return s.Close()
+	}
+	return nil
+}
 
 func (s *heldSession) SendAudio(_ context.Context, pcm []byte) error {
 	s.mu.Lock()
@@ -175,18 +181,18 @@ func TestLiveTranscriptionRunSharedPerRecording(t *testing.T) {
 	s.transcriber = tr
 	ctx := context.Background()
 
-	first, err := s.StartLiveTranscription(ctx, "rec-shared")
+	first, err := s.startLiveRun(ctx, "rec-shared", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := s.StartLiveTranscription(ctx, "rec-shared")
+	second, err := s.startLiveRun(ctx, "rec-shared", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if first != second || tr.dials != 1 {
 		t.Fatalf("shared run mismatch: same=%v dials=%d, want same/1", first == second, tr.dials)
 	}
-	other, err := s.StartLiveTranscription(ctx, "rec-other")
+	other, err := s.startLiveRun(ctx, "rec-other", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,8 +200,8 @@ func TestLiveTranscriptionRunSharedPerRecording(t *testing.T) {
 		t.Fatalf("other recording reused run: same=%v dials=%d", other == first, tr.dials)
 	}
 
-	s.writeLiveAudio(ctx, "rec-shared", []byte{1, 0})
-	s.writeLiveAudio(ctx, "rec-shared", []byte{2, 0})
+	s.writeLiveAudio(ctx, "rec-shared", 0, []byte{1, 0})
+	s.writeLiveAudio(ctx, "rec-shared", 1, []byte{2, 0})
 	if got := sess.audioFrames(); got != 2 {
 		t.Fatalf("forwarded audio frames = %d, want 2", got)
 	}

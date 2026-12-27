@@ -58,3 +58,25 @@ func TestA2ASessionsAndSendPromptContracts(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchCapabilitySchemaGuidance(t *testing.T) {
+	for _, tc := range []struct {
+		tool  string
+		wants []string
+	}{
+		{"task_plan", []string{"Omit to inherit global tier", "workspace"}},
+		{"agent_start", []string{"Omit to inherit global tier", "workspace", "acceptEdits"}},
+		{"leader_task_plan", []string{"omit on routine writable tasks to inherit", "workspace", "acceptEdits"}},
+		{"dispatch_start", []string{"omit on routine writable tasks to inherit", "workspace", "acceptEdits"}},
+		{"a2a_send", []string{"omitting both capability and permission_mode defaults to readonly/plan", "full", "workspace", "acceptEdits"}},
+	} {
+		t.Run(tc.tool, func(t *testing.T) {
+			blob := string(Tool(tc.tool).InputSchema)
+			for _, want := range tc.wants {
+				if !strings.Contains(blob, want) {
+					t.Errorf("%s capability schema missing %q:\n%s", tc.tool, want, blob)
+				}
+			}
+		})
+	}
+}

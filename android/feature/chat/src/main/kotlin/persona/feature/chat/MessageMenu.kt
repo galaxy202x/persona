@@ -297,7 +297,7 @@ internal fun MessageMenuSheet(
             (at.text.isNotBlank() || at.cut != null)
         val translationState = if (canTranslateReply) translationHost?.stateOf(at.id) else null
         val translateChoice = layout.choice(MessageFooterAction.Translate)
-        val showTranslateInMenu = canTranslateReply && when (translateChoice) {
+        val showTranslateInMenu = canTranslateReply && translationHost?.offered(at.id) == true && when (translateChoice) {
             UIPlacementVisibility.More -> true
             UIPlacementVisibility.Pinned -> translationHost?.offersInlineButton(starItem) != true
             else -> false

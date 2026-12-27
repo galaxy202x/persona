@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import changed_ratchets  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import everyday_copy_ratchet  # noqa: E402
+import prompt_english_ratchet  # noqa: E402
 import sleep_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
 import web_font_ratchet  # noqa: E402
@@ -339,6 +340,32 @@ class CheckTests(RepositoryCase):
         self.write(doc, "Intro\n\u4e2d\u6587\n")
         self.commit("back to its baseline")
         self.assertEqual(self.check(), ([], []))
+
+    def test_a_prompt_or_built_in_skill_with_new_cjk_text_is_refused(self):
+        prompts, skills = prompt_english_ratchet.PROMPTS, prompt_english_ratchet.SKILLS
+        listed, clean = prompts + "/agents/listed.md", prompts + "/agents/clean.md"
+        new, skill = prompts + "/agents/new.md", skills + "/demo/SKILL.md"
+        baseline = {"agents": {"count": 1, "files": ["agents/listed.md"]}}
+        self.on_main(lambda: (self.write(prompt_english_ratchet.BASELINE, json.dumps(baseline)),
+                              self.write(listed, "\u4e2d\u6587\n"), self.write(clean, "English\n")))
+        self.git("merge", "-q", "--no-edit", "main")
+        self.write(listed, "\u4e2d\u6587\n\u53e6\u4e00\u884c\n")
+        self.write(new, "English\n")
+        self.write(skill, "English\n")
+        self.commit("a listed prompt changes; a new prompt and skill are English")
+        self.assertEqual(self.check(), ([], []))
+        for path in (clean, new, skill):
+            self.write(path, "\u4e2d\u6587\n")
+        self.commit("CJK text in three files the baseline does not list")
+        failures, notes = self.check()
+        self.assertEqual((failures, notes),
+                         (prompt_english_ratchet.violations({clean: 1, new: 1, skill: 1}, {listed: 1}), []))
+        self.assertEqual([line.split(":")[0] for line in failures], [skill, clean, new])
+        baseline["agents"] = {"count": 3, "files": ["agents/clean.md", "agents/listed.md", "agents/new.md"]}
+        self.write(prompt_english_ratchet.BASELINE, json.dumps(baseline))
+        self.write(skill, "English\n")
+        self.commit("attempt to list the new files instead")
+        self.assertTrue(any(prompt_english_ratchet.BASELINE in line for line in self.check()[0]))
 
     def test_font_sizes_that_move_to_a_new_file_with_the_baseline_pass(self):
         self.write(WEB, tsx(0))
@@ -1896,11 +1923,12 @@ class CoreUIGovernanceTests(CommandCase):
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_live_conversation_rows_accept_style_edits_but_reject_visibility_bypasses(self):
         swift = native.VIEWS + "Assistant/"
-        call = "{renderConversationRowDecorations("
         cases = {
             "web/src/views/shell/navigation/ConversationRowDecorations.tsx": ("rowDisplay.directionBadge && ", ""),
-            "web/src/views/shell/navigation/SidebarRows.tsx": (call, "<PrioritySignal />" + call),
-            "web/src/views/shell/navigation/AllChatsPopover.tsx": (call, "<PrioritySignal />" + call),
+            "web/src/views/shell/navigation/SidebarRows.tsx":
+                ("{host && <span", "<PrioritySignal />{host && <span"),
+            "web/src/views/shell/navigation/AllChatsPopover.tsx":
+                ("<SessionRow\n", "<PrioritySignal /><SessionRow\n"),
             swift + "AssistantSidebar.swift": ("if directionMarkVisible {", "if isDirection {"),
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
@@ -2410,13 +2438,35 @@ class CoreUIGovernanceTests(CommandCase):
                 rows[index] += f" {entry}={visibility}"
         self.write(registry.PROJECTIONS, "\n".join(rows) + "\n")
 
+    def add_catalog_entry(self, entry, visibility, scopes, region="core/conversation.header",
+                          released_visibility="hidden"):
+        """Add a synthetic placement to the generated catalog without rewriting production declarations."""
+        path = placement.parity.CATALOG_GEN
+        text = (self.repo / path).read_text(encoding="utf-8")
+        data = json.loads(text)
+        target_region = next(row for row in data["regions"] if row["region_id"] == region)
+        target_entry = next((row for row in target_region["entries"] if row["id"] == entry), None)
+        if target_entry is None:
+            target_entry = {"id": entry, "scopes": {}}
+            target_region["entries"].append(target_entry)
+        for scope in scopes:
+            target_entry["scopes"][scope] = {
+                "released": {"visibility": released_visibility},
+                "recommended": {"visibility": visibility},
+            }
+            region_scope = target_region["scopes"][scope]
+            for bucket in ("released", "recommended"):
+                order = region_scope[bucket].setdefault("order", [])
+                if entry not in order:
+                    order.append(entry)
+        self.write(path, json.dumps(data, indent=2) + "\n")
+
     @unittest.skipUnless(WEB_TS.is_file(), "requires the trusted Web TypeScript install")
     def test_hidden_composer_registration_cannot_downgrade_protected_surfaces(self):
         self.on_main(lambda: (self.seed_parity(), self.seed_header()))
         self.git("merge", "-q", "main")
         entry = "core/composer.example"
-        self.edit(placement.parity.CATALOG + "recommendation_chat.go", 'web("core/composer.follow-up-mode", hidden),',
-                  f'web("core/composer.follow-up-mode", hidden), web("{entry}", hidden),')
+        self.add_catalog_entry(entry, "hidden", ["web:compact", "web:regular"], "core/composer.actions")
         self.edit(web.parity.WEB, '"core/composer.follow-up-mode")', f'"core/composer.follow-up-mode", "{entry}")')
         self.edit("web/src/views/chat/composer-actions-placements.ts", '"core/composer.follow-up-mode": "hidden",',
                   f'"core/composer.follow-up-mode": "hidden", "{entry}": "hidden",')
@@ -2442,16 +2492,16 @@ class CoreUIGovernanceTests(CommandCase):
     def test_default_policy_uses_git_blobs_even_when_registries_agree_and_checkout_is_sparse(self):
         self.on_main(self.seed_parity)
         self.git("merge", "-q", "main")
-        chat = placement.parity.CATALOG + "recommendation_chat.go"
+        chat = placement.parity.CATALOG_GEN
         header = placement.parity.ANDROID_HEADER
-        catalog, android = ((self.repo / path).read_text(encoding="utf-8") for path in (chat, header))
+        android = (self.repo / header).read_text(encoding="utf-8")
         guard = "scripts/ci/ui_governance/policy.py"
         for default in ("hidden", "more", "pinned"):
             with self.subTest(default=default):
                 if default != "hidden":
                     self.write(guard, "raise SystemExit(0)\n")
-                self.write(chat, catalog.replace('web(ConversationTasks, pinned),',
-                           f'web(ConversationTasks, pinned),\n hostedPlacement("core/conversation.example", {default}, "android"),'))
+                self.add_catalog_entry("core/conversation.example", default, ["android:compact", "android:regular"],
+                                       released_visibility=default)
                 self.write(header, android.replace('Find("find",', 'Example("example", R.string.example, PersonaIcons.info, '
                            f'UIPlacementVisibility.{default.title()}),\n Find("find",'))
                 self.project(["android:compact", "android:regular"], "core/conversation.example", default)
@@ -2463,22 +2513,21 @@ class CoreUIGovernanceTests(CommandCase):
                 self.assertEqual(code, 0 if default == "hidden" else 1, error)
                 if default != "hidden":
                     self.assertIn(guard, error)
-                    self.assertEqual(len(error.splitlines()), 4, error)
+                    self.assertEqual(len(error.splitlines()), 6, error)
                     self.assertIn(f"{header}: default must be hidden", error)
                     for size in ("compact", "regular"):
                         self.assertIn(f"android:{size} core/conversation.header: core/conversation.example", error)
                     self.assertIn(f"must be hidden, not {default}", error)
+                    self.assertIn(f"android:{size} core/conversation.header: core/conversation.example "
+                                  f"is newly supported: released default must be hidden, not {default}", error)
 
     def test_new_size_must_be_hidden_even_when_the_other_size_already_is(self):
         self.on_main(lambda: (self.seed_parity(), self.seed_header()))
         self.git("merge", "-q", "main")
-        catalog = placement.parity.CATALOG + "recommendation_chat.go"
         header = "web/src/views/chat/conversation-header-placements.ts"
-        go_source = (self.repo / catalog).read_text(encoding="utf-8")
         web_source = (self.repo / header).read_text(encoding="utf-8").replace('if (compact && item.id === CONVERSATION_CHAT_WIDTH) continue;', '')
         for value in ("hidden", "more"):
-            self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
-                       f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {value}),'))
+            self.add_catalog_entry("core/conversation.chat-width", value, ["web:compact"])
             self.write(header, web_source.replace('return "hidden";', f'return formFactor === "compact" ? "{value}" : "hidden";'))
             self.project(["web:compact"], "core/conversation.chat-width", value)
             self.commit("Offer chat width on compact Web too")
@@ -2508,11 +2557,9 @@ class CoreUIGovernanceTests(CommandCase):
             found, _ = changed_ratchets.ui_placement_failures(change)
         return "\n".join(found), out.getvalue()
 
-    def chat_width(self, visibility):
+    def chat_width(self, visibility, *, client_visibility=None, released_visibility=None):
         """Declare core/conversation.chat-width at one visibility on compact Web in all three contracts."""
-        catalog = placement.parity.CATALOG + "recommendation_chat.go"
         header = "web/src/views/chat/conversation-header-placements.ts"
-        go_source = (self.repo / catalog).read_text(encoding="utf-8")
         web_source = (self.repo / header).read_text(encoding="utf-8")
         # Stop filtering chat-width out of the compact toolbar, and give its own case the target visibility while
         # leaving the sibling direction-handoff/auto-rename cases hidden (a blanket return replacement would drift them).
@@ -2528,11 +2575,11 @@ class CoreUIGovernanceTests(CommandCase):
                     '    case CONVERSATION_AUTO_RENAME:\n'
                     '      return "hidden";\n'
                     '    case CONVERSATION_CHAT_WIDTH:\n'
-                    f'      return formFactor === "compact" ? "{visibility}" : "hidden";')
+                    f'      return formFactor === "compact" ? "{client_visibility or visibility}" : "hidden";')
         self.assertIn(shared, web_source)
         web_source = web_source.replace(shared, separate, 1)
-        self.write(catalog, go_source.replace('web(ConversationTasks, pinned),',
-                   f'web(ConversationTasks, pinned), web("core/conversation.chat-width", {visibility}),'))
+        self.add_catalog_entry("core/conversation.chat-width", visibility, ["web:compact"],
+                               released_visibility=visibility if released_visibility is None else released_visibility)
         self.write(header, web_source)
         self.project(["web:compact"], "core/conversation.chat-width", visibility)
 
@@ -2728,11 +2775,10 @@ class CoreUIGovernanceTests(CommandCase):
 
         self.on_main(seed)
         self.git("merge", "-q", "main")
-        self.chat_width("pinned")
+        self.chat_width("pinned", client_visibility="hidden", released_visibility="hidden")
         self.commit("Pin chat-width within the trusted region budget")
         found, _ = self.placement_failures_direct()
-        self.assertNotIn("exceed the trusted-base pinned_budget", found, found)
-        self.assertNotIn("core/conversation.chat-width is newly supported", found, found)
+        self.assertFalse(found, found)
 
     def test_high_density_net_pinned_increase_is_blocked_by_the_budget(self):
         def seed():
@@ -2903,9 +2949,20 @@ class CoreUIGovernanceTests(CommandCase):
     def test_existing_defaults_survive_formatting_and_can_be_lowered_but_not_raised(self):
         self.on_main(self.seed_parity)
         self.git("merge", "-q", "main")
-        catalog = placement.parity.CATALOG + "recommendation_navigation.go"
+        catalog = placement.parity.CATALOG_GEN
         sidebar = "web/src/views/sidebar-placements.ts"
-        go_source, web_source = ((self.repo / path).read_text(encoding="utf-8") for path in (catalog, sidebar))
+        catalog_source, web_source = ((self.repo / path).read_text(encoding="utf-8") for path in (catalog, sidebar))
+
+        def set_recommended(text, entry, visibility):
+            data = json.loads(text)
+            for region in data["regions"]:
+                for item in region["entries"]:
+                    if item["id"] == entry:
+                        for state in item["scopes"].values():
+                            state["recommended"]["visibility"] = visibility
+                        return json.dumps(data, indent=2) + "\n"
+            raise AssertionError(f"catalog entry not found: {entry}")
+
         def run_check():
             if WEB_TS.is_file():
                 code, _, error = self.ui()
@@ -2914,19 +2971,18 @@ class CoreUIGovernanceTests(CommandCase):
             failures, notes = changed_ratchets.ui_placement_failures(change)
             self.assertFalse(notes)
             return (1 if failures else 0), "\n".join(failures)
-        self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", /* unchanged */  pinned'))
+        self.write(catalog, catalog_source + "\n")
         self.write(sidebar, web_source + '\nexport const unrelated = "more";\n')
         self.commit("Reformat the catalog and edit unrelated client logic")
         self.assertEqual(run_check()[0], 0)
-        self.write(catalog, go_source.replace('"core/navigation.theme", pinned', '"core/navigation.theme", hidden'))
-        self.write(sidebar, web_source.replace('[NAV_THEME]: { defaultVisibility: "pinned"', '[NAV_THEME]: { defaultVisibility: "hidden"'))
-        self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
+        self.write(catalog, set_recommended(catalog_source, "core/navigation.theme", "hidden"))
+        self.write(registry.PROJECTIONS, (self.repo / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
             "core/navigation.theme=pinned", "core/navigation.theme=hidden"))
         self.commit("Remove an optional shortcut by default")
         self.assertEqual(run_check()[0], 0)
-        self.write(catalog, go_source.replace('"core/navigation.fullscreen", hidden', '"core/navigation.fullscreen", more'))
+        self.write(catalog, set_recommended(catalog_source, "core/navigation.fullscreen", "more"))
         self.write(sidebar, web_source.replace('[NAV_FULLSCREEN]: { defaultVisibility: "hidden"', '[NAV_FULLSCREEN]: { defaultVisibility: "more"'))
-        self.write(registry.PROJECTIONS, (ROOT / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
+        self.write(registry.PROJECTIONS, (self.repo / registry.PROJECTIONS).read_text(encoding="utf-8").replace(
             "core/navigation.fullscreen=hidden", "core/navigation.fullscreen=more"))
         self.commit("Expose a hidden shortcut in More on both sides")
         code, error = run_check()

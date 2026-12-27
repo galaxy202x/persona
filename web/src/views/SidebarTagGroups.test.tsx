@@ -1944,5 +1944,67 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       expect(menuItem(t("conversation-groups.move_to_group"))).toBeUndefined();
       expect(writes).toEqual([]);
     });
+
+    it.runIf(!derived)("blocks a racing task-chat menu move or new-group editor when recent_task_chats flips from true to false before React commits", async () => {
+      assistantBody = {
+        ...assistantBody,
+        recent_task_chats: true,
+        conversations: [
+          ...assistantBody.conversations,
+          conv("c-task", "Morning reminder", { origin: "task", tags: ["planning"] }),
+        ],
+      };
+      await renderSidebar(undefined, true);
+      expect(groupLinks("planning")).toContain("c-task");
+
+      // 1) Move to group racing with recent_task_chats: true -> false -> blocked with task hold, zero writes.
+      await openMenu("c-task");
+      await choose(t("conversation-groups.move_to_group"));
+      const tripBtn = menuItem("trip")!;
+      expect(tripBtn).toBeTruthy();
+      assistantBody = { ...assistantBody, recent_task_chats: false, settings_revision: "rev-2" };
+      act(() => {
+        patchAssistant({ recent_task_chats: false, settings_revision: "rev-2" });
+        tripBtn.click();
+      });
+      await flush();
+      expect(writes).toEqual([]);
+      expect(document.body.textContent).toContain(t("conversation-groups.hold_task"));
+      expect(groupLinks("trip")).not.toContain("c-task");
+
+      // 2) New group… racing with recent_task_chats: true -> false -> editor stays closed with task hold.
+      assistantBody = { ...assistantBody, recent_task_chats: true, settings_revision: "rev-3" };
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      await openMenu("c-task");
+      const newBtn = menuItem(t("conversation-groups.new_group"))!;
+      expect(newBtn.disabled).toBe(false);
+      assistantBody = { ...assistantBody, recent_task_chats: false, settings_revision: "rev-4" };
+      act(() => {
+        patchAssistant({ recent_task_chats: false, settings_revision: "rev-4" });
+        newBtn.click();
+      });
+      await flush();
+      await flush();
+      expect(editor("new")).toBeNull();
+      expect(writes).toEqual([]);
+      expect(document.body.textContent).toContain(t("conversation-groups.hold_task"));
+
+      // 3) Control: when recent_task_chats stays true across a settings_revision bump, moving the task chat succeeds.
+      assistantBody = { ...assistantBody, recent_task_chats: true, settings_revision: "rev-5" };
+      await act(async () => { await refreshAssistant(); });
+      await flush();
+      await openMenu("c-task");
+      await choose(t("conversation-groups.move_to_group"));
+      const tripBtnOk = menuItem("trip")!;
+      assistantBody = { ...assistantBody, recent_task_chats: true, settings_revision: "rev-6" };
+      act(() => {
+        patchAssistant({ settings_revision: "rev-6" });
+        tripBtnOk.click();
+      });
+      await flush();
+      expect(writes.at(-1)).toEqual({ move: "c-task", group: "trip", expected_conversation_groups: twoGroups() });
+      expect(groupLinks("trip")).toContain("c-task");
+    });
   });
 });

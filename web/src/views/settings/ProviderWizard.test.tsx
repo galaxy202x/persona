@@ -990,6 +990,50 @@ describe("ProviderWizard with many models", () => {
     await flush();
     expect(rows()).toEqual(["m1", "stale-old"]);
   });
+
+  it("auto-fills reported_model from a passing test and lets the user edit or clear it without re-test clobbering (#43195)", async () => {
+    const existing: ProviderView = {
+      ...saved,
+      model: "gateway/team-model-alpha-cc",
+      models: [{ id: "gateway/team-model-alpha-cc" }],
+    };
+    testAnswer = { ok: true, ms: 120, model: "gateway/team-model-alpha-cc", reported_model: "model-alpha-20261118" };
+    act(() => root.render(<><ProviderWizard existing={existing} onClose={() => {}} onSaved={() => {}} /><Toasts /></>));
+    await flush();
+
+    // Run connection test -> auto-populates reported_model on the matching model row.
+    await act(async () => button("测试连接")!.click());
+    await flush();
+    act(() => button("下一步")!.click());
+    await flush();
+    const reportedInput = () => document.body.querySelector<HTMLInputElement>(
+      `input[aria-label="${t("settings-providerwizard.reported_model_aria", { id: "gateway/team-model-alpha-cc" })}"]`,
+    )!;
+    expect(reportedInput().value).toBe("model-alpha-20261118");
+    expect(reportedInput().className).toContain("w-44");
+    expect(reportedInput().className).not.toMatch(/\bw-\[\d+px\]/);
+
+    // Manual edit persists on save.
+    type(reportedInput(), "model-alpha-custom");
+    await act(async () => button("保存")!.click());
+    await flush();
+    const firstPut = calls.find((c) => c.method === "PUT")!;
+    expect(firstPut.body?.models).toEqual([{ id: "gateway/team-model-alpha-cc", reported_model: "model-alpha-custom", no_effort: false }]);
+
+    // Clearing removes the value and prevents a subsequent test from clobbering the user's clear.
+    const clearBtn = document.body.querySelector<HTMLButtonElement>(
+      `button[aria-label="${t("settings-providerwizard.reported_model_clear", { id: "gateway/team-model-alpha-cc" })}"]`,
+    )!;
+    act(() => clearBtn.click());
+    expect(reportedInput().value).toBe("");
+    act(() => button("上一步")!.click());
+    await flush();
+    await act(async () => button("测试连接")!.click());
+    await flush();
+    act(() => button("下一步")!.click());
+    await flush();
+    expect(reportedInput().value).toBe("");
+  });
 });
 
 

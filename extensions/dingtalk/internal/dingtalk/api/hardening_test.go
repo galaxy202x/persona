@@ -74,7 +74,7 @@ func TestCallOnceRejectsOversizedResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out map[string]any
-	if err := c.callOnce(context.Background(), "/big", false, map[string]string{}, &out); err == nil {
+	if err := c.callOnce(context.Background(), http.MethodPost, "/big", false, map[string]string{}, &out); err == nil {
 		t.Fatal("callOnce silently truncated >1MiB response without returning error")
 	}
 }

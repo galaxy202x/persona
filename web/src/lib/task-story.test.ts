@@ -245,6 +245,23 @@ describe("read-only Task Story projection", () => {
     const story = taskStory({ todo: row, glance: glance(), now: NOW });
     expect(story.latestChange?.text).toBe("Deployment verified: Production");
     expect(story.latestChange?.confidence).toBe("verified");
+    expect(story.criteria[0].confidence).toBe("reported");
+  });
+
+  it("keeps a compound claim reported across a narrow row and its served detail", () => {
+    const criterion = "Production is live and no data was lost";
+    const progress = { at: at(2), criterion, verification: "reported" as const };
+    const row = todo({ story_progress: progress });
+    const tray = taskStory({ todo: row, now: NOW });
+    expect(tray.latestReported?.text).toContain(criterion);
+    expect(tray.latestChange).toBeUndefined();
+    const detail = servedStory({ criteria: [{ ...progress, state: "met", artifacts: [deploy({ label: "Production" })], evidence: [] }] });
+    const scene = taskStory({ todo: row, journey: journey([], { story: detail }), now: NOW });
+    expect(scene.latestChange?.text).toBe("Deployment verified: Production");
+    expect(scene.criteria[0].confidence).toBe("reported");
+    const checked = todo({ story_progress: { ...progress, verification: "verified" } });
+    expect(taskStory({ todo: checked, now: NOW }).latestChange?.text).toContain(criterion);
+    expect(taskStory({ todo: { ...checked, reopened_at: at(1) }, now: NOW }).latestChange).toBeUndefined();
   });
 
   it.each([

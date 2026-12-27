@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentModel } from "./launcher-models";
-import { canSwitchModel, isCurrentModel, isModelCommand, modelBusy, onModelPicker, requestModelPicker, sessionLauncher } from "./model-switch";
+import { canSwitchModel, isCurrentModel, isModelCommand, onModelPicker, requestModelPicker, sessionLauncher } from "./model-switch";
+import { modelBusy } from "./session-panel";
 import type { Session } from "./types";
 
 const session = (extra: Partial<Session> = {}): Session => ({ machine_id: "m", session_id: "s", status: "idle", agent: "claude", ...extra }) as Session;

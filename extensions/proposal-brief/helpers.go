@@ -118,14 +118,23 @@ func hasASCIIPhraseWordBounded(lowerHaystack, lowerPhrase string) bool {
 	return false
 }
 
-// sanitizeText collapses whitespace and truncates to at most maxRunes. The
-// wire already carries a desensitized document; this keeps findings and
-// prompt fields bounded.
+// sanitizeText strips invisible/BiDi and control runes, collapses whitespace,
+// and truncates to at most maxRunes. The wire already carries a desensitized
+// document; this keeps findings and prompt fields bounded and single-line.
 func sanitizeText(raw string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = 200
 	}
-	collapsed := strings.Join(strings.Fields(normalizeLF(raw)), " ")
+	cleaned := strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\r' || r == '\t' {
+			return ' '
+		}
+		if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, normalizeLF(raw))
+	collapsed := strings.Join(strings.Fields(cleaned), " ")
 	if collapsed == "" {
 		return ""
 	}

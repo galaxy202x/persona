@@ -46,6 +46,8 @@ var autohandoffConsentOnly = map[string]bool{
 	// projected empty; the standalone node package asks for machines:read and
 	// the node's files/macOS-privacy permissions through normal consent.
 	imessageExtensionID: true,
+	// The market package adds assistant tools absent from the built-in grant.
+	"weekly-review": true,
 }
 
 // realAutoHandoffHub registers one real standard built-in with the requested
@@ -116,8 +118,8 @@ func realAutoHandoffHub(t *testing.T, id string, optIn bool) (h *Manager, old *e
 }
 
 // TestBuiltinAutoHandoffRealPublishedManifests runs the unattended policy
-// against the exact built-in and market manifests for all 14 published
-// extensions. Shape and eligibility must accept every slot; the two packages
+// against the exact built-in and market manifests for the published
+// extensions. Shape and eligibility must accept every slot; packages
 // that add consent dimensions must be diverted to owner confirmation.
 func TestBuiltinAutoHandoffRealPublishedManifests(t *testing.T) {
 	for _, id := range autohandoffMarketIDs {

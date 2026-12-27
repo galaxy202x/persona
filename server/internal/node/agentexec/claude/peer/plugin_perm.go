@@ -2,6 +2,7 @@ package peer
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -9,8 +10,24 @@ import (
 // Persona's managed hooks directory or settings file under baseDir.
 // sameDir compares two directory paths for filesystem identity.
 func ArgvHasPersonaHooks(args []string, baseDir string, sameDir func(a, b string) bool) bool {
+	return argvHasPersonaHooksForOS(args, baseDir, sameDir, runtime.GOOS)
+}
+
+func argvHasPersonaHooksForOS(args []string, baseDir string, sameDir func(a, b string) bool, goos string) bool {
 	if len(args) == 0 || baseDir == "" || sameDir == nil {
 		return false
+	}
+	equalName := func(a, b string) bool {
+		if goos == "windows" {
+			return strings.EqualFold(a, b)
+		}
+		return a == b
+	}
+	hasPrefixName := func(s, prefix string) bool {
+		if goos == "windows" {
+			return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+		}
+		return strings.HasPrefix(s, prefix)
 	}
 	claudeHooksDir := filepath.Join(baseDir, "claude-hooks")
 	assistantHooksDir := filepath.Join(baseDir, "assistant-hooks")
@@ -24,22 +41,30 @@ func ArgvHasPersonaHooks(args []string, baseDir string, sameDir func(a, b string
 		if sameDir(got, want) {
 			return true
 		}
-		return sameDir(filepath.Dir(filepath.Clean(got)), filepath.Dir(filepath.Clean(want))) &&
-			filepath.Base(filepath.Clean(got)) == filepath.Base(filepath.Clean(want))
+		cg, cw := filepath.Clean(got), filepath.Clean(want)
+		return sameDir(filepath.Dir(cg), filepath.Dir(cw)) && equalName(filepath.Base(cg), filepath.Base(cw))
 	}
 	matchHooksDir := func(p string) bool {
 		return matchPath(p, claudeHooksDir) || matchPath(p, assistantHooksDir)
 	}
 	matchSettings := func(p string) bool {
-		return matchPath(p, claudeSettingsPath) || matchPath(p, assistantSettingsPath) ||
-			(sameDir(filepath.Dir(p), launcherSettingsDir) && strings.HasPrefix(filepath.Base(p), "readonly-"))
+		if p == "" {
+			return false
+		}
+		if matchPath(p, claudeSettingsPath) || matchPath(p, assistantSettingsPath) {
+			return true
+		}
+		cp := filepath.Clean(p)
+		return sameDir(filepath.Dir(cp), launcherSettingsDir) && hasPrefixName(filepath.Base(cp), "readonly-")
 	}
-	for i, a := range args {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
 		switch {
 		case a == "--":
 			return false
 		case a == "--plugin-dir" && i+1 < len(args):
-			if matchHooksDir(args[i+1]) {
+			i++
+			if matchHooksDir(args[i]) {
 				return true
 			}
 		case strings.HasPrefix(a, "--plugin-dir="):
@@ -47,7 +72,8 @@ func ArgvHasPersonaHooks(args []string, baseDir string, sameDir func(a, b string
 				return true
 			}
 		case a == "--settings" && i+1 < len(args):
-			if matchSettings(args[i+1]) {
+			i++
+			if matchSettings(args[i]) {
 				return true
 			}
 		case strings.HasPrefix(a, "--settings="):

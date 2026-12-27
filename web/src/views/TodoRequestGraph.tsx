@@ -11,7 +11,8 @@ import { t } from "../i18n";
 import { agentName, sessionAgent } from "../lib/agent-kind";
 import { useDirectionTree } from "../lib/direction-tree";
 import { useFeed } from "../lib/feed";
-import { clock, sessionTitle, shortDuration } from "../lib/format";
+import { clock, sessionTitle } from "../lib/format";
+import { shortDuration } from "../lib/format-duration";
 import { machineWithHub } from "../lib/mesh";
 import {
   buildGraph, CARD_H, CARD_W, layoutRequest, lineage, MERGED_H, queuedRows, roundedPath, TREE_HEAD_H, TREE_MORE_H, TREE_PAD, TREE_ROW_H, treeHeight,

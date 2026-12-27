@@ -1,0 +1,16 @@
+{
+  "taken: ordinary": {"id": "ix_rule_1", "kind": "permission", "tool_name": "example_tool"},
+  "taken: money": {"id": "ix_rule_2", "kind": "permission", "tool_name": "example_tool", "decision_class": "money"},
+  "taken: irreversible": {"id": "ix_rule_3", "kind": "permission", "tool_name": "example_tool", "decision_class": "irreversible", "reversible": false},
+  "taken: in person": {"id": "ix_rule_4", "kind": "permission", "tool_name": "example_tool", "decision_class": "in_person"},
+  "taken: usable sender": {"id": "ix_rule_5", "kind": "permission", "tool_name": "example_tool", "sender_options": [{"key": "bot"}], "default_sender": "bot"},
+  "taken: wording hint": {"id": "ix_rule_6", "kind": "permission", "tool_name": "example_tool", "lint_report": {"soft_hints": [{}]}},
+  "refused: disabled sender": {"id": "ix_rule_7", "kind": "permission", "tool_name": "example_tool", "sender_options": [{"key": "bot", "disabled": true}], "default_sender": "bot"},
+  "refused: no default sender": {"id": "ix_rule_8", "kind": "permission", "tool_name": "example_tool", "sender_options": [{"key": "bot"}]},
+  "refused: wording to acknowledge": {"id": "ix_rule_9", "kind": "permission", "tool_name": "example_tool", "lint_report": {"hard_blocks": [{}]}},
+  "refused: password hand-off": {"id": "ix_rule_10", "kind": "permission", "tool_name": "secret_handoff"},
+  "refused: password run in the environment": {"id": "ix_rule_11", "kind": "permission", "tool_name": "secret_run", "tool_input": {"delivery": "env"}},
+  "refused: group send": {"id": "ix_rule_12", "kind": "permission", "tool_name": "collab_send"},
+  "refused: exact batch": {"id": "ix_rule_13", "kind": "permission", "tool_name": "propose_external_actions", "owner_proposal": true},
+  "refused: terminal only": {"id": "ix_rule_14", "kind": "permission", "tool_name": "example_tool", "terminal_only": true}
+}

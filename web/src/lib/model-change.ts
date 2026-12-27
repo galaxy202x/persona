@@ -21,14 +21,15 @@ export interface ModelChange {
 
 /** A model id without what only says where it runs or which snapshot it is, its case kept: a gateway's vendor path
  *  ("vendor/glm-5.1"), Bedrock's region and vendor prefix and version suffix ("us.anthropic.…-v1:0"), Vertex's
- *  "@<date>", a trailing "-YYYYMMDD". A context-size suffix ("[1m]") stays: it names another model to compare with. */
+ *  "@<date>", a trailing "-YYYYMMDD" or valid "-YYMMDD" (with optional "-N" build counter). A context-size suffix
+ *  ("[1m]") stays: it names another model to compare with. */
 export function bareModel(id: string): string {
   let s = id.trim();
   s = s.slice(s.lastIndexOf("/") + 1);
   s = s.replace(/^(?:[a-z]+\.)?anthropic\./i, "");
   s = s.replace(/@[^@]*$/, "");
   s = s.replace(/-v\d+:\d+(?=(?:\[[^\]]*\])?$)/i, ""); // only with the colon: "deepseek-v3" is a model
-  s = s.replace(/-\d{8}(?=(?:\[[^\]]*\])?$)/, "");
+  s = s.replace(/-(?:\d{8}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))(?:-\d{1,2})?(?=(?:\[[^\]]*\])?$)/, (m, offset: number) => (offset > 0 ? "" : m));
   return s || id.trim();
 }
 
@@ -191,6 +192,54 @@ export function effectiveRequestedModel(
   return requested;
 }
 
+const REPLY_WINDOW_SUFFIX_RE = /\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$/i;
+
+function ownReportedModel(
+  reportedModels: Readonly<Record<string, string>>,
+  key: string,
+): string | undefined {
+  if (!key || !Object.hasOwn(reportedModels, key)) return undefined;
+  const val: unknown = reportedModels[key];
+  if (typeof val !== "string") return undefined;
+  const trimmed = val.trim();
+  return trimmed || undefined;
+}
+
+/** Returns the configured upstream echoed model ID expected for `pick` on this session's launcher (#43195), if any.
+ *  Matches only the exact configured pick ID (optionally ignoring a trailing window marker like `[1m]` and letter case)
+ *  so switching to another model never inherits the previous model's alias expectation. */
+export function expectedReportedModel(
+  pick: string | undefined,
+  reportedModels: Readonly<Record<string, string>> | undefined,
+): string | undefined {
+  if (!pick || !reportedModels) return undefined;
+  const clean = cleanModelRef(pick);
+  if (!clean) return undefined;
+  const base = clean.replace(REPLY_WINDOW_SUFFIX_RE, "").trim();
+  const direct = ownReportedModel(reportedModels, clean) ?? (base && base !== clean ? ownReportedModel(reportedModels, base) : undefined);
+  if (direct) return direct;
+  const cleanLower = clean.toLowerCase();
+  const baseLower = base.toLowerCase();
+  for (const [k, v] of Object.entries(reportedModels)) {
+    const key = k.trim().toLowerCase();
+    if ((key === cleanLower || (baseLower && key === baseLower)) && typeof v === "string") {
+      const trimmed = v.trim();
+      if (trimmed) return trimmed;
+    }
+  }
+  return undefined;
+}
+
+function matchesPickedModel(
+  pick: string,
+  answered: string,
+  reportedModels: Readonly<Record<string, string>> | undefined,
+): boolean {
+  if (sameModelId(pick, answered)) return true;
+  const expected = expectedReportedModel(pick, reportedModels);
+  return Boolean(expected && sameModelId(expected, answered));
+}
+
 /** A recorded Orchestrator pick stays attached across answering model changes until a recorded switch. For ordinary
  *  picks, an unexplained model change still ends the known run. Live `asked` can name the pick in the latest ordinary
  *  run, but for Orchestrator it can only describe the newest reply because the answering model can change at any time.
@@ -198,7 +247,7 @@ export function effectiveRequestedModel(
  *  only explicit fallback evidence turns an Orchestrator mismatch into a warning. */
 export function markReplyModels(
   lines: ChatLine[],
-  { asked, replyModelAgent, activeModelFallback, stale }: Pick<ChatLinesOptions, "asked" | "replyModelAgent" | "activeModelFallback" | "stale"> = {},
+  { asked, replyModelAgent, activeModelFallback, stale, reportedModels }: Pick<ChatLinesOptions, "asked" | "replyModelAgent" | "activeModelFallback" | "stale" | "reportedModels"> = {},
 ): ChatLine[] {
   const out = lines.slice();
   const latestEngineStart = lines.findLastIndex((line) => line.kind === "segment" && line.seg.engineSwitch);
@@ -290,7 +339,7 @@ export function markReplyModels(
     const rm: ReplyModel = { answered: m.answered };
     if (pick) rm.picked = pick;
     if (m.switched && !orchestrated) rm.switched = m.switched;
-    if (pick && !sameModelId(pick, m.answered) && (!orchestrated || m.fallback || (m === latest && currentFallback))) rm.off = true;
+    if (pick && !matchesPickedModel(pick, m.answered, reportedModels) && (!orchestrated || m.fallback || (m === latest && currentFallback))) rm.off = true;
     out[m.at] = { ...line, seg: { ...line.seg, replyModel: rm } };
   }
   return out;

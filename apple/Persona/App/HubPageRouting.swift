@@ -148,17 +148,19 @@ enum HubLinkOpen: Equatable {
     case sheet(HubLinkSheet)
 }
 
-/// A page a link opens over the screen it was tapped on: a to-do, a knowledge entry, a computer.
+/// A page a link opens over the screen it was tapped on: a to-do, a knowledge entry, a computer, or a photo review.
 enum HubLinkSheet: Identifiable, Hashable {
     case todo(String)
     case knowledge(KBEntry)
     case machine(MachineRef)
+    case photoReview(String)
 
     var id: String {
         switch self {
         case .todo(let id): "todo/" + id
         case .knowledge(let e): "kb/" + e.kind + "/" + e.id
         case .machine(let ref): "machine/" + ref.path
+        case .photoReview(let id): "photo-review/" + id
         }
     }
 }
@@ -199,6 +201,8 @@ extension AppModel {
             return .sheet(.machine(MachineRef(group: group, id: id)))
         case .extensionPage(let ext, let ui, let state):
             return openExtension(ExtensionSystemLink(owner: ext, ui: ui, group: group, state: state)) ? .opened : nil
+        case .photoReview(let id):
+            return .sheet(.photoReview(id))
         case .agents:
             selectedTab = .chats
         #if os(iOS)

@@ -7,6 +7,7 @@ import persona.core.contracts.PushInterceptsResponse
 import persona.core.contracts.FeedResponse
 import persona.core.contracts.TaskPlan
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.RolePipelineRecoveryKind
 import persona.core.contracts.generated.TodoBoardProjection
 import persona.core.contracts.generated.TodoCounts
 import persona.core.contracts.generated.TodoSharedBlocker
@@ -301,8 +302,42 @@ interface TasksApi {
     suspend fun viewHtmlAction(conversation: String, key: String, input: persona.core.contracts.generated.ExtensionAssistantHTMLActionInput): AssistantViewAnswer =
         error("viewHtmlAction not implemented")
 
-    /** Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`). */
-    suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String? = null) = Unit
+    /**
+     * Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`,
+     * with the legacy `/todos/{id}/pipeline/hot-swap` twin). Carries the optimistic revision and idempotency key when known.
+     */
+    suspend fun hotSwapRolePipeline(
+        todoId: String,
+        manager: String?,
+        role: String,
+        reason: String? = null,
+        expectedRevision: Int? = null,
+        idempotencyKey: String? = null,
+    ) = Unit
+
+    /**
+     * Applies one server-recommended recovery action (`POST /api/v1/tasks/{id}/pipeline/recover`, with the legacy
+     * `/todos/{id}/pipeline/recover` twin), carrying the optimistic revision and idempotency key when known.
+     */
+    suspend fun recoverRolePipeline(
+        todoId: String,
+        manager: String?,
+        action: RolePipelineRecoveryKind,
+        expectedRevision: Int? = null,
+        idempotencyKey: String? = null,
+        note: String? = null,
+    ) = Unit
+
+    /** Cancels a pipeline (`POST /api/v1/tasks/{id}/pipeline/cancel`, with the legacy twin). */
+    suspend fun cancelRolePipeline(
+        todoId: String,
+        manager: String?,
+        expectedRevision: Int? = null,
+        idempotencyKey: String? = null,
+    ) = Unit
+
+    /** Continues a blocked pipeline whose rework budget ran out (`POST /api/v1/tasks/{id}/pipeline/resume`, legacy twin). */
+    suspend fun resumeRolePipeline(todoId: String, manager: String?) = Unit
 }
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */

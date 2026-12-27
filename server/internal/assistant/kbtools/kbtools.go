@@ -229,6 +229,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			ID          string `json:"id"`
 			Path        string `json:"path"` // not in the schema: a kb_search path the model sent (#36517)
 			Section     string `json:"section"`
+			Day         string `json:"day"`
 			From        string `json:"from"`
 			To          string `json:"to"`
 			RecentChars *int   `json:"recent_chars"`
@@ -236,7 +237,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			MaxBytes    int    `json:"max_bytes"`
 			Offset      int    `json:"offset"`
 		}
-		const params = "kind*, id*, section, from, to, recent_chars, limit, max_bytes, offset"
+		const params = "kind*, id*, section, day, from, to, recent_chars, limit, max_bytes, offset"
 		if err := knowledge.DecodeParams(name, args, &a); err != nil {
 			return "", fmt.Errorf("%w\nparams: %s", err, params)
 		}
@@ -248,10 +249,10 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				}
 				return "", fmt.Errorf("%s/%s: %w", strings.TrimSpace(a.Kind), ref, kb.ErrNotFound)
 			}
-			if a.Kind, a.ID, a.Section, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section); err != nil || a.ID == "" {
+			if a.Kind, a.ID, a.Section, a.Day, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section, a.Day); err != nil || a.ID == "" {
 				return "", fmt.Errorf("%s/%s: %w", strings.TrimSpace(a.Kind), strings.TrimSpace(a.ID), kb.ErrNotFound)
 			}
-			if !scope.Active() || !AllowsKind(a.Kind) {
+			if !scope.Active() || !AllowsKind(a.Kind) || a.Day != "" {
 				return "", fmt.Errorf("%s/%s: %w", a.Kind, a.ID, kb.ErrNotFound)
 			}
 			return knowledge.RenderScopedKBGetTool(
@@ -260,7 +261,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				c.host.Location(ctx), c.host.Lang(ctx),
 			)
 		}
-		if a.Kind, a.ID, a.Section, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section); err != nil {
+		if a.Kind, a.ID, a.Section, a.Day, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section, a.Day); err != nil {
 			return "", fmt.Errorf("%w\nparams: %s", err, params)
 		}
 		if a.ID == "" {
@@ -270,7 +271,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)
 		keyPeople, selfPeople := relationGetPeople(ctx, e, a.Kind, a.ID, outward, allowEntity)
 		return knowledge.RenderKBGetTool(
-			e, a.Kind, a.ID, a.Section, a.From, a.To, a.RecentChars,
+			e, a.Kind, a.ID, a.Section, a.Day, a.From, a.To, a.RecentChars,
 			a.Limit, a.MaxBytes, a.Offset, outward, allowEntity, c.host.Location(ctx), c.host.Lang(ctx),
 			func(id string, m *kb.Minutes) string { return c.host.MinutesActionLines(ctx, id, m) },
 			func(id string, rc *kb.DayRecap) string { return c.host.RecapActionLines(ctx, id, rc) },

@@ -34,7 +34,7 @@ func Program() ext.Program {
 		Drain:    h.engine.drain.Handler(),
 		Init: func(_ context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
 			h.engine.drain.Enable(init != nil && slices.Contains(init.Hub.Capabilities, wire.HubCapabilityExtensionDrain))
-			h.engine.complete = hub
+			h.engine.setHub(hub)
 			return nil, nil
 		},
 		Namespaces: map[string]ext.Handler{

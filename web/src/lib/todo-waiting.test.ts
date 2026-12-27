@@ -2,7 +2,8 @@
 // a task's agents are read from the list's rows too, not only from the chats opened on this page.
 import { describe, expect, it } from "vitest";
 import type { Session } from "./types";
-import { agentWaits, makeSessionLookup, TODO_STATUS_INFO, todoStatus, waitingLine, type Todo } from "./todos";
+import { agentWaits, makeSessionLookup, TODO_STATUS_INFO, todoStatus, type Todo } from "./todos";
+import { waitingLine } from "./todo-lines";
 import { taskSessionLookup, withTaskRows } from "./store";
 import { boardSectionOf } from "./task-board";
 

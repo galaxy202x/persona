@@ -1190,8 +1190,8 @@ type placementTaskStore struct {
 }
 
 func (st *placementTaskStore) TaskPlansQueued(_ context.Context, _ time.Time) ([]db.TaskPlanRow, error) {
-	st.mu.Lock()
-	defer st.mu.Unlock()
+	st.planMu.Lock()
+	defer st.planMu.Unlock()
 	out := make([]db.TaskPlanRow, 0, len(st.plans))
 	for _, row := range st.plans {
 		out = append(out, row)
@@ -1519,8 +1519,8 @@ func createRequestAndPiece(t *testing.T, s *Service, origin, title, notes, partO
 	} else {
 		todo, err = s.createPlainTodo(ctx, title, notes, plan)
 	}
-	if err != nil {
-		t.Fatalf("create todo %q: %v", title, err)
+	if err != nil || (todo.ItemType == db.ItemTypeTask) != (origin != "") {
+		t.Fatalf("create todo %q as %q: %v", title, todo.ItemType, err)
 	}
 	return todo
 }

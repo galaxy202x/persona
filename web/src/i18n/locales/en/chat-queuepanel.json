@@ -50,6 +50,8 @@
   "less": "Show less",
   "show_all": "Show all",
   "no_text": "(no text content)",
+  "withdraw_retry": "Couldn’t confirm the withdrawal. Check the queue and try again.",
+  "already_sent": "This message was already sent and can’t be withdrawn.",
   "deleted": "Removed from queue",
   "pulled_back": "Moved back to the input. Edit, then send.",
   "failed": "Couldn't update: {error}",

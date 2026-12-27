@@ -16,12 +16,15 @@ func (s *Service) handleSnapshot(w http.ResponseWriter, r *http.Request, id stri
 		return
 	}
 	s.recMu.RLock()
-	st := s.recs[id]
-	if st == nil {
-		s.recMu.RUnlock()
+	known := s.recs[id] != nil
+	s.recMu.RUnlock()
+	if !known {
 		writeError(w, http.StatusNotFound, codeNotFound, "no capture")
 		return
 	}
+	lines := s.storedLive(r.Context(), id) // a bot goes on from this count
+	s.recMu.RLock()
+	st := s.recs[id]
 	snap := snapshotWire{
 		Title:             st.title,
 		StartedAt:         st.startedAt,
@@ -37,7 +40,7 @@ func (s *Service) handleSnapshot(w http.ResponseWriter, r *http.Request, id stri
 		TopicsRev:         st.topicsRev,
 		Highlights:        st.highlights,
 		HighlightsRev:     st.highRev,
-		LiveLinesCount:    len(st.live),
+		LiveLinesCount:    len(lines),
 		Artifacts:         st.artifacts,
 		ArtifactsRev:      st.artifactsRev,
 		CardMessageID:     st.cardMessageID,

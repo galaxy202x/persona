@@ -1,8 +1,14 @@
 package capturelive
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
+
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 )
 
 // routes registers every /capture endpoint the Core CaptureBridge client
@@ -97,27 +103,95 @@ func (s *Service) handleActive(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	kind := Kind(r.URL.Query().Get("kind"))
+	stored, err := s.storedCaptures(r.Context())
+	if err != nil {
+		writeWireError(w, mapDocError(err)) // not read is not none: the bot asks again
+		return
+	}
 	s.recMu.RLock()
-	out := make([]activeCaptureWire, 0, len(s.recs))
+	out := make([]activeCaptureWire, 0, len(s.recs)+len(stored))
+	for _, ac := range stored {
+		if kind == "" || ac.Capture.Kind == kind {
+			out = append(out, ac)
+		}
+	}
 	for _, st := range s.recs {
-		if !st.active() {
+		if !st.active() || slices.ContainsFunc(stored, func(ac activeCaptureWire) bool { return ac.ID == st.id }) {
 			continue
 		}
 		if kind != "" && st.capture.Kind != string(kind) {
 			continue
 		}
 		out = append(out, activeCaptureWire{
-			ID:         st.id,
-			Revision:   st.revision(),
-			StartedAt:  st.startedAt,
-			Duration:   st.duration,
-			Title:      st.title,
-			Device:     "lark",
-			Attendance: st.attendance,
-			Capture:    st.capture,
-			Segments:   toSegmentWires(st.live),
+			ID:            st.id,
+			Revision:      st.uploadRevision,
+			StartedAt:     st.startedAt,
+			Duration:      st.duration,
+			Title:         st.title,
+			Language:      st.language,
+			Device:        "lark",
+			Calendar:      st.calendar,
+			Attendance:    st.attendance,
+			Transcription: st.transcription,
+			Capture:       st.capture,
+			Segments:      st.segments,
 		})
 	}
 	s.recMu.RUnlock()
 	writeJSON(w, http.StatusOK, activeResponse{Active: out})
+}
+
+// capturedDocs reads a recording back as its uploads left it.
+type capturedDocs interface {
+	ReadRecordingState(ctx context.Context, id string) (*docwriter.RecordingState, error)
+	ReadSegments(ctx context.Context, id string) ([]docwriter.Segment, error)
+}
+
+// storedCaptures is the active captures this process has no upload of yet: after
+// a restart a bot finds its meeting, and the text it goes on from, in them.
+func (s *Service) storedCaptures(ctx context.Context) ([]activeCaptureWire, error) {
+	docs, ok := s.docs.(capturedDocs)
+	if s.openCaptures == nil || !ok {
+		return nil, nil
+	}
+	ids, err := s.openCaptures(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []activeCaptureWire
+	for _, id := range ids {
+		s.recMu.RLock()
+		uploaded := s.recs[id] != nil && s.recs[id].capture.Kind != ""
+		s.recMu.RUnlock()
+		if uploaded {
+			continue
+		}
+		st, err := docs.ReadRecordingState(ctx, id)
+		if errors.Is(err, docwriter.ErrNotFound) || docwriter.IsRecordingDeleted(err) || err == nil && !st.OpenCapture() {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		segs, err := docs.ReadSegments(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		ac := activeCaptureWire{
+			ID: id, Revision: st.Meta.Revision, StartedAt: st.Meta.StartedAt, Duration: st.Meta.Duration,
+			Title: st.Meta.Title, Language: st.Meta.Language, Device: st.Meta.Device, Calendar: st.Meta.Calendar,
+			Attendance: st.AttendanceRole,
+		}
+		if st.Transcription != nil {
+			ac.Transcription = st.Transcription.Mode
+		}
+		if json.Unmarshal(st.Capture, &ac.Capture) != nil {
+			continue // damaged: the others are found all the same
+		}
+		for _, sg := range segs {
+			ac.Segments = append(ac.Segments, segmentWire{Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Echo: sg.Echo})
+		}
+		out = append(out, ac)
+	}
+	return out, nil
 }

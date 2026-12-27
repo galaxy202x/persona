@@ -87,21 +87,6 @@ func triageAgents(t Todo) []TodoAgent {
 	return out
 }
 
-// triageStateOf is a session's state as the apps read it (the web's stateOf).
-func triageStateOf(s proto.Session) string {
-	switch {
-	case s.State != "":
-		return s.State
-	case s.Status == proto.StatusOffline:
-		return "offline"
-	case s.Status == proto.StatusWorking:
-		return proto.StateWorking
-	case s.Status == proto.StatusBlocked || s.PendingInteractions > 0:
-		return proto.StateNeedsYou
-	}
-	return proto.StateIdle
-}
-
 // triageStopped: stopped the way an interrupted turn is, unread or idle (the web's usage-limit.ts stopped).
 func triageStopped(s proto.Session) bool {
 	if s.State == proto.StateUnread || s.State == proto.StateIdle {
@@ -131,20 +116,8 @@ func triageInterrupted(s proto.Session, now time.Time) bool {
 	if s.TurnError == "" || (s.Work != nil && s.Work.Deferred) || triageUsageLimit(s, now) {
 		return false
 	}
-	st := triageStateOf(s)
+	st := todoruntime.ShownState(s)
 	return st == proto.StateUnread || st == proto.StateIdle
-}
-
-// triageAgentWaits: its turn ended and something brings it back (the web's agentWaits, the hub's agentWaits with the
-// apps' reading of the state).
-func triageAgentWaits(s proto.Session) bool {
-	st := triageStateOf(s)
-	if st == proto.StateWorking {
-		return s.BackgroundWorking
-	}
-	w := s.Work
-	return st != proto.StateNeedsYou && st != proto.StateUnread && w != nil && w.Phase == proto.WorkBlocked &&
-		(w.On == proto.WaitAgent || w.On == proto.WaitExternal || w.On == proto.WaitTransient)
 }
 
 // triageStatus is the to-do's status as the apps work it out (the web's todoStatus): failed, done, needs_you,
@@ -180,12 +153,12 @@ func triageStatus(t Todo, look triageLookup, now time.Time) string {
 		}
 		st := "offline"
 		if found {
-			st = triageStateOf(s)
+			st = todoruntime.ShownState(s)
 		}
 		if st == proto.StateNeedsYou {
 			return "needs_you"
 		}
-		waits := found && triageAgentWaits(s) && !(s.Work != nil &&
+		waits := found && todoruntime.AgentWaits(s) && !(s.Work != nil &&
 			agentdelivery.IsZombieRuntimeExternalWait(*s.Work, t.Phase == assistantwire.TaskPhaseWaiting && t.WaitState != nil))
 		switch {
 		case found && triageUsageLimit(s, now):

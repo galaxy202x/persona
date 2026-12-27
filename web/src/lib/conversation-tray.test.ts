@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AssistantEntries, FinishedItem, RunningItem } from "./assistant-entries";
-import { newerTray, withTrayFinished, withTrayRunning } from "./conversation-tray";
+import { finishedLookups, newerTray, withTrayFinished, withTrayRunning } from "./conversation-tray";
 import { sessionRowKey } from "./child-sessions";
 import type { ConversationTray, ConversationTrayEntry } from "./conversation-tray-wire";
 import type { Todo } from "./todos";
@@ -123,5 +123,15 @@ describe("a conversation's tray", () => {
     expect(arrived.entries.finished.map((item) => item.key)).toEqual(["task:long", "task:recent"]);
     expect(arrived.finished).toBe(2);
     expect(arrived.unknown).toEqual([]);
+  });
+
+  it("defers closed history until the tray opens and skips rows in the list", () => {
+    const ids = Array.from({ length: 134 }, (_, i) => String(i));
+    const rows = ids.map((id) => ({ key: `task:${id}`, fresh: Number(id) < 2 }));
+    const hub = finishedTray({ n: 2, rows } as ConversationTrayEntry);
+    const known = [{ id: "0" }];
+    expect(finishedLookups(hub, ids, known, false, false)).toEqual([]);
+    expect(finishedLookups(hub, ids, known, true, false)).toEqual(["1"]);
+    expect(finishedLookups(hub, ids, known, true, true)).toEqual(ids.slice(1));
   });
 });

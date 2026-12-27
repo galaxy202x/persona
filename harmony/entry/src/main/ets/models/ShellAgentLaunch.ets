@@ -110,6 +110,49 @@ export class ShellAgentLaunch {
     return tr(keys[this.agentPanel] || 'new_agent');
   }
   effectiveLauncher(): string { return this.launcher || this.defaultLauncherName; }
+  recoverBlocker(blocker: AgentStartBlocker, focusPrompt: () => void): void {
+    if (blocker.recovery === 'waitReconnect') {
+      if (this.agentWaitingForReconnect) {
+        this.agentWaitingForReconnect = false;
+        this.agentReconnectRetry.disarm();
+      } else {
+        const machine = this.chosenAgentMachine();
+        const online = this.agentModel.connected && !!machine && this.agentMachineOnline(machine);
+        this.agentWaitingForReconnect = true;
+        this.agentReconnectRetry.arm(this.agentFingerprint(), online, this.agentModel.connectionGeneration());
+      }
+    } else if (blocker.recovery === 'pickOnlineMachine') {
+      const online = this.agentMachines().find((row: ResourceRow): boolean => this.agentMachineOnline(row));
+      if (online) void this.pickAgentMachine(online);
+    } else if (blocker.recovery === 'pickFolder') this.openAgentPicker('folder');
+    else if (blocker.recovery === 'pickLauncher') this.openAgentPicker('launcher');
+    else if (blocker.recovery === 'focusPrompt') focusPrompt();
+  }
+  connectivityChanged(): void {
+    const machine = this.chosenAgentMachine();
+    const online = this.agentModel.connected && !!machine && this.agentMachineOnline(machine);
+    if (online && !this.switchingAgentMachine && !this.creatingAgent) {
+      if (!this.launchListReady && !this.loadingLaunchers) void this.loadAgentLaunchers();
+      if (!this.directory && !this.pickedAgentTree && !this.agentPanel && machine) {
+        const fallback = resolveDefaultAgentFolder({
+          saved: this.directory, recentDirs: this.recentAgentDirectories.map((row: LaunchChoice): string => row.id),
+          machineId: machine.id, machineManager: this.agentModel.profile.manager,
+          machineGroup: this.agentModel.profile.id, machineHome: Wire.text(machine.data(), 'home')
+        });
+        if (fallback) { this.directory = fallback; this.saveAgentDraft(); }
+        void this.loadInitialAgentDirectory();
+      }
+    }
+    if (!this.agentWaitingForReconnect) return;
+    if (this.agentReconnectRetry.shouldAutoRetry(online, this.agentModel.connectionGeneration(), this.agentFingerprint())) {
+      this.agentWaitingForReconnect = false;
+      this.startFailure = '';
+      this.startFailureUncertain = false;
+      this.startFailureDesktopSetup = false;
+      this.startFailureDefinitive = false;
+      void this.autoStartAfterReconnect();
+    }
+  }
   chosenLauncher(): Record<string,Object> {
     return (this.launcherData || []).find((v:Record<string,Object>): boolean => Wire.text(v,'name') === this.effectiveLauncher()) || {};
   }

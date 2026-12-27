@@ -47,6 +47,7 @@ type RetryReader struct {
 	thread string
 	turn   string
 	stamp  string
+	last   time.Time
 	next   time.Time
 	sample retrySample
 }
@@ -54,14 +55,24 @@ type RetryReader struct {
 // Apply refreshes the sample when due and projects it onto the live tool state
 // when it still belongs to the open turn.
 func (r *RetryReader) Apply(ctx context.Context, ports RetryPorts, home string, pos ActivityPosition, now time.Time, state *proto.LiveToolState) {
-	if !state.Active || home == "" || !ports.ValidID(pos.Thread) || !ports.ValidID(pos.Turn) {
+	if r == nil || state == nil {
+		return
+	}
+	if !state.Active || home == "" || ports.ValidID == nil || !ports.ValidID(pos.Thread) || !ports.ValidID(pos.Turn) {
 		*r = RetryReader{}
 		return
+	}
+	if ports.NumberedDB == nil || ports.FileStamp == nil || ports.Query == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	if r.home != home || r.thread != pos.Thread || r.turn != pos.Turn {
 		*r = RetryReader{home: home, thread: pos.Thread, turn: pos.Turn}
 	}
-	if !now.Before(r.next) {
+	if r.last.IsZero() || now.Before(r.last) || !now.Before(r.next) {
+		r.last = now
 		r.next = now.Add(3 * time.Second)
 		db := ports.NumberedDB(home, "logs_")
 		if db == "" {

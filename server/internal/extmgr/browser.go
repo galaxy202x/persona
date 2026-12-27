@@ -216,7 +216,7 @@ func (h *Manager) putBrowser(w http.ResponseWriter, r *http.Request, m *Machine)
 			return
 		}
 	}
-	if err := h.setExtensionMachine(r.Context(), egoExtensionID, m.cfg.ID, in.Enabled); err != nil {
+	if err := h.deviceSettings(egoExtensionID).put(r.Context(), "machines", m.cfg.ID, in.Enabled); err != nil {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
@@ -328,7 +328,7 @@ func (h *Manager) callBrowserTool(ctx context.Context, callerMachine, sessionID,
 			if b := h.browserOf(m); b != nil && b.Backend == CDPBrowserBackend {
 				return proto.TextResult("browser_run: op:// secret fill is only supported on macOS ego lite; on Linux complete sign-in via the machine's VNC screen or synced browser cookies", true)
 			}
-			return h.callBrowserWithSecrets(ctx, m, sessionID, a.Script, in, refs)
+			return h.callBrowserWithSecrets(ctx, callerMachine, m, sessionID, a.Script, in, refs)
 		}
 		first, _, _ := strings.Cut(strings.TrimSpace(a.Script), "\n")
 		if h.machineExtension(egoExtensionID).Confirm {

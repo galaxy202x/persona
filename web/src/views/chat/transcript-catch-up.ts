@@ -182,7 +182,8 @@ function createChatRecovery(scope: ChatRecoveryScope) {
       const send = { input, expires, timer: window.setTimeout(() => forget(id, send), left) };
       sends.set(id, send);
       accepted.add(id);
-      if (echoed) scope.view?.catchUp?.(() => sends.get(id) !== send || echoed(), undefined, at);
+      // A live update can belong to the previous turn. Keep looking for this send until it echoes or enters the queue.
+      if (echoed) scope.view?.catchUp?.(() => sends.get(id) !== send || echoed(), { canRead: () => true }, at);
       sync();
     },
     withdraw() {

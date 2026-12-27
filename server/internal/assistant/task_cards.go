@@ -3,9 +3,10 @@ package assistant
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,6 +41,7 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return nil, err
 	}
+	eventPlans := maps.Clone(planRefs)
 	todos := map[string]Todo{}
 	s.todos.mu.RLock()
 	for id, t := range s.todos.todos {
@@ -55,7 +57,7 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 	}
 	var missing []string
 	for id := range planRefs {
-		if plans[id] == nil && !feedHasPlan(items, id) {
+		if plans[id] == nil && !eventPlans[id] {
 			missing = append(missing, id)
 		}
 	}
@@ -121,7 +123,7 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 			if task.Skipped {
 				continue
 			}
-			if !feedHasPlan(items, id) && !todoRefs[task.TodoID] {
+			if !eventPlans[id] && !todoRefs[task.TodoID] {
 				continue
 			}
 			if t, ok := todos[task.TodoID]; ok && t.PlanID != "" && t.PlanID != id {
@@ -181,45 +183,7 @@ func (s *Service) taskCards(ctx context.Context, items []FeedItem, feedPlans map
 	if machineErr != nil {
 		return nil, machineErr
 	}
-	out := make([]TaskCard, 0, len(cards))
-	for _, card := range cards {
-		var receiptAt, reportAt time.Time
-		for _, it := range items {
-			if it.Ref != card.TodoID || card.TodoID == "" {
-				continue
-			}
-			switch it.Kind {
-			case feedReceipt:
-				if card.ReceiptID == "" || it.At.After(receiptAt) || it.At.Equal(receiptAt) && it.ID > card.ReceiptID {
-					card.ReceiptID, receiptAt = it.ID, it.At
-				}
-			case feedReport:
-				if card.ReportID == "" || it.At.After(reportAt) || it.At.Equal(reportAt) && it.ID > card.ReportID {
-					card.ReportID, reportAt = it.ID, it.At
-				}
-			}
-			if it.At.After(card.UpdatedAt) {
-				card.UpdatedAt = it.At
-			}
-		}
-		out = append(out, card)
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].At.Equal(out[j].At) {
-			return out[i].ID < out[j].ID
-		}
-		return out[i].At.Before(out[j].At)
-	})
-	return out, nil
-}
-
-func feedHasPlan(items []FeedItem, id string) bool {
-	for _, it := range items {
-		if it.Kind == feedPlan && it.Ref == id {
-			return true
-		}
-	}
-	return false
+	return feed.ProjectCards(items, cards), nil
 }
 
 func taskCardState(card *TaskCard, t Todo, agents []proto.Session) {

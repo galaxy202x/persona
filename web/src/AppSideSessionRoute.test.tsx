@@ -92,6 +92,13 @@ describe("a link to a side session", () => {
     expect(asked).toEqual({ side: "btw", at: undefined });
   });
 
+  it.each(["chat", "term"] as const)("keeps an explicit %s view on the parent's page", async (view) => {
+    setSideFold(true);
+    await open(`/s/mac/btw?view=${view}`);
+    expect(location.pathname + location.search).toBe(`/s/mac/review?view=${view}`);
+    expect(drawn.chatSid).toBe("review");
+  });
+
   it("opens a row of a side's own at the side, its chat asked for the row's card", async () => {
     setSideFold(true);
     await open("/s/mac/kid");

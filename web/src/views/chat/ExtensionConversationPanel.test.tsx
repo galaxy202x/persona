@@ -401,4 +401,30 @@ describe("ExtensionConversationPanel C18 everyday-user states & context scope", 
       }
     },
   );
+
+  it("ignores IME keyCode 229 and Safari/WKWebView post-compositionend Ctrl/Cmd+Enter in unbound draft", async () => {
+    const sendDraft = vi.fn().mockResolvedValue(undefined);
+    const conversation = new ExtensionConversation(origin, intent, undefined, {
+      binding: { status: "unbound" },
+      context: { title: "Weekly plan" },
+    });
+    conversation.setActions({ sendDraft });
+    conversation.setDraft("继续整理周报");
+    renderPanel(conversation);
+
+    const textarea = host.querySelector<HTMLTextAreaElement>("textarea.ext-collab-textarea")!;
+    expect(textarea).not.toBeNull();
+
+    const k229 = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true });
+    Object.defineProperty(k229, "keyCode", { value: 229 });
+    await act(async () => { textarea.dispatchEvent(k229); });
+    expect(sendDraft).not.toHaveBeenCalled();
+
+    await act(async () => {
+      textarea.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      textarea.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "继续整理周报" }));
+      textarea.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(sendDraft).not.toHaveBeenCalled();
+  });
 });

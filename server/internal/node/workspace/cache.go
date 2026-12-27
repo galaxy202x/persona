@@ -39,7 +39,7 @@ func (c *cache) get(path string) *folder {
 		return nil
 	}
 	e := el.Value.(*cached)
-	if c.now().Sub(e.at) > c.ttl {
+	if elapsed := c.now().Sub(e.at); elapsed < 0 || elapsed > c.ttl {
 		c.ll.Remove(el)
 		delete(c.byP, path)
 		return nil

@@ -53,7 +53,7 @@ func (d *DB) FeedPending(ctx context.Context, conversation string, floor, until 
 				AND p.created_at <= $3
 				AND (p.conversation = $1 AND p.created_at > $2 OR $4 AND p.conversation <> $1)
 				UNION ALL
-				SELECT 2, t.id, $1, t.plan_id FROM todos t
+				SELECT 2, t.id, $1, t.plan_id FROM `+todosTable+` t
 				LEFT JOIN task_plans p ON p.id = t.plan_id
 				WHERE t.done_at IS NULL AND t.created_at <= $3 AND (
 					p.conversation = $1 AND p.created_at > $2 AND p.created_at <= $3

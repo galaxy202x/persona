@@ -534,28 +534,21 @@ func (c *codexDesktop) owner(thread string) (codexdesktop.BusFrame, error) {
 // codexdesktop host bridge: adapters that bind the codexdesktop Driver to the
 // live Node collaborators and redirect the engine's node-bound leaf seams.
 
-// cdxDriverStore keeps one engine Driver per live Node without touching
-// node.go. Entries live for the process lifetime; Nodes are long-lived and
-// white-box tests create only a bounded number.
-var cdxDriverStore sync.Map // map[*Node]*codexdesktop.Driver
-
-// cdxDriver returns the engine driver bound to this Node's collaborators.
+// cdxDriver returns the engine driver bound to this Node's collaborators, made on first use and owned by the Node.
+// Making it takes no lock, so a caller may hold n.mu.
 func (n *Node) cdxDriver() *codexdesktop.Driver {
-	if v, ok := cdxDriverStore.Load(n); ok {
-		return v.(*codexdesktop.Driver)
-	}
-	h := &codexDesktopHost{n: n}
-	d := codexdesktop.NewDriver(codexdesktop.NewDeps(
-		h, &n.mu, n.home,
-		&cdxQueueCache{n: n},
-		&cdxWithdrawals{w: &n.codexWithdrawals},
-		&cdxEchoLog{l: &n.echoes},
-		&cdxCardStore{n: n},
-		&cdxRegistry{r: n.codices},
-		&cdxState{s: n.state},
-	))
-	actual, _ := cdxDriverStore.LoadOrStore(n, d)
-	return actual.(*codexdesktop.Driver)
+	n.cdxOnce.Do(func() {
+		n.cdx = codexdesktop.NewDriver(codexdesktop.NewDeps(
+			&codexDesktopHost{n: n}, &n.mu, n.home,
+			&cdxQueueCache{n: n},
+			&cdxWithdrawals{w: &n.codexWithdrawals},
+			&cdxEchoLog{l: &n.echoes},
+			&cdxCardStore{n: n},
+			&cdxRegistry{r: n.codices},
+			&cdxState{s: n.state},
+		))
+	})
+	return n.cdx
 }
 
 // installCdxSeams redirects the engine's node-bound leaf seams at the node

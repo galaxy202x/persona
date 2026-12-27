@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -16,10 +19,12 @@ const (
 )
 
 const (
-	summaryNotesRunes    = 1600
-	summaryEvidenceRunes = 800
-	summaryProgressRunes = 1200
-	summaryStateRunes    = 800
+	summaryBudgetBytes    = 9000 // Leave room below Antigravity's 9600-byte text block limit.
+	summaryReleasedAgents = 3
+	summaryNotesRunes     = 1600
+	summaryNotesCut       = " … [truncated]"
+	summaryProgressRunes  = 1200
+	summaryStateRunes     = 800
 )
 
 // ReplyJSON marshals a task tool reply, preserving the handler's error before encoding.
@@ -61,10 +66,8 @@ func compactTaskGet(raw []byte) ([]byte, error) {
 	}
 	root["view"] = TaskGetSummary
 
-	if task, ok := root["task"].(map[string]any); ok {
-		if notes, present := task["notes"]; present {
-			task["notes"] = clipJSONString(notes, summaryNotesRunes)
-		}
+	task, _ := root["task"].(map[string]any)
+	if task != nil {
 		for _, key := range []string{"done_reason", "cancelled_reason", "start_error", "result_report", "ask", "decision_review",
 			"decision_later", "check", "delivery", "wait_state", "external_run", "start_failure", "retry_with"} {
 			if value, present := task[key]; present {
@@ -79,45 +82,118 @@ func compactTaskGet(raw []byte) ([]byte, error) {
 		}
 		if supervision, ok := task["supervision"].(map[string]any); ok {
 			keepLastArrayItem(supervision, "reviews")
-			clipJSONTree(supervision, summaryProgressRunes)
-		}
-		if agents, ok := task["agents"].([]any); ok {
-			for _, agent := range agents {
-				if row, ok := agent.(map[string]any); ok {
-					clipJSONTree(row, summaryStateRunes)
+			// Preserve the last review and compare the original criteria, including evidence.
+			for key, value := range supervision {
+				if key != "reviews" && key != "criteria" {
+					supervision[key] = clipJSONTree(value, summaryProgressRunes)
 				}
 			}
 		}
+		compactTaskAgents(task)
 		delete(task, "images") // display URLs add bytes without helping supervision decisions
 	}
 
-	if criteria, ok := root["criteria"].([]any); ok {
-		for _, item := range criteria {
-			if criterion, ok := item.(map[string]any); ok {
-				if evidence, present := criterion["evidence"]; present {
-					criterion["evidence"] = clipJSONString(evidence, summaryEvidenceRunes)
-				}
-				if change, present := criterion["change"]; present {
-					criterion["change"] = clipJSONString(change, summaryEvidenceRunes)
-				}
-			}
-		}
-	}
 	// These records are not in the current MCP detail reply, but trimming them here keeps the summary honest if the
 	// handler starts attaching them again.
 	keepLastArrayItems(root, "rounds", 5)
 	keepLastArrayItems(root, "results", 5)
 	keepLastArrayItems(root, "decisions", 10)
 	keepLastArrayItems(root, "handoffs", 1)
-	return json.Marshal(root)
+	return marshalTaskSummary(root, task)
 }
 
-func clipJSONString(value any, maxRunes int) any {
-	text, ok := value.(string)
+// Keep live and failed starts outside the history quota. Release order can differ
+// from link order, and a dismissal can be the last event for a binding.
+func compactTaskAgents(task map[string]any) {
+	agents, ok := task["agents"].([]any)
 	if !ok {
-		return value
+		return
 	}
-	return clipSummaryText(text, maxRunes)
+	type release struct {
+		index int
+		at    time.Time
+	}
+	var history []release
+	for i, agent := range agents {
+		row, _ := agent.(map[string]any)
+		if startError, _ := row["start_error"].(string); startError != "" || row["start_failure"] != nil {
+			continue
+		}
+		released, _ := row["released_at"].(string)
+		dismissed, _ := row["dismissed_at"].(string)
+		if released == "" && dismissed == "" {
+			continue
+		}
+		at, _ := time.Parse(time.RFC3339Nano, released)
+		if dismissed != "" {
+			when, _ := time.Parse(time.RFC3339Nano, dismissed)
+			if when.After(at) {
+				at = when
+			}
+		}
+		history = append(history, release{i, at})
+	}
+	omit := make([]bool, len(agents))
+	if count := len(history) - summaryReleasedAgents; count > 0 {
+		// On equal timestamps, prefer later entries. Emit retained rows in input order.
+		slices.SortStableFunc(history, func(a, b release) int { return a.at.Compare(b.at) })
+		for _, old := range history[:count] {
+			omit[old.index] = true
+		}
+		task["released_agents_omitted"] = count
+	}
+	kept := agents[:0]
+	for i, agent := range agents {
+		if omit[i] {
+			continue
+		}
+		if row, ok := agent.(map[string]any); ok {
+			clipJSONTree(row, summaryStateRunes)
+		}
+		kept = append(kept, agent)
+	}
+	task["agents"] = kept
+}
+
+// Use the encoded size, including JSON escaping. The budget is soft: the request,
+// acceptance criteria and latest review can exceed it even on their own.
+func marshalTaskSummary(root, task map[string]any) ([]byte, error) {
+	var notes []rune
+	if text, ok := task["notes"].(string); ok {
+		text = strings.TrimSpace(text)
+		notes = []rune(text)
+		task["notes"] = text
+		if len(notes) > summaryNotesRunes {
+			task["notes"] = string(notes[:summaryNotesRunes]) + summaryNotesCut
+		}
+	}
+	raw, err := json.Marshal(root)
+	if err != nil || len(raw) <= summaryBudgetBytes {
+		return raw, err
+	}
+	supervision, _ := task["supervision"].(map[string]any)
+	if criteria, ok := root["criteria"].([]any); ok && reflect.DeepEqual(criteria, supervision["criteria"]) {
+		delete(supervision, "criteria")
+		raw, err = json.Marshal(root)
+	}
+	for _, limit := range []int{800, 400, 200} {
+		if err != nil || len(raw) <= summaryBudgetBytes {
+			break
+		}
+		if len(notes) <= limit {
+			continue
+		}
+		task["notes"] = string(notes[:limit]) + summaryNotesCut
+		shorter, err := json.Marshal(root)
+		if err != nil {
+			return nil, err
+		}
+		// Close to a rung, the marker can cost more than the text it replaces.
+		if len(shorter) < len(raw) {
+			raw = shorter
+		}
+	}
+	return raw, err
 }
 
 func clipSummaryText(text string, maxRunes int) string {

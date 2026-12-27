@@ -7,7 +7,8 @@
 //   arrives with authoritative Hub registration (`registered === true`, `readonly === false`).
 import type { SurfaceStreamEnvelope, SurfaceStreamFrame, ViewDisplayMode } from "./extension-wire";
 import { onHubEvent } from "./store";
-import { isForbiddenProtoKey, validateDataModel, type DataModelMap } from "./view-expr";
+import { isForbiddenProtoKey, type DataModelMap } from "./view-expr";
+import { validateDataModel } from "./view-expr-data";
 
 export const SURFACE_STREAM_PROTOCOL = 2;
 

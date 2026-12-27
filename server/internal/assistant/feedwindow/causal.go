@@ -186,6 +186,14 @@ func WithTurnAnchor(ctx context.Context, turnID, afterItemID string) context.Con
 	return withAnchor(ctx, anchor{TurnID: turnID, AfterItemID: afterItemID})
 }
 
+// WithoutTurnAnchor drops the turn anchor ctx carries, for a card written to another
+// conversation than the one its turn ran in: that conversation has no row of the turn, so a
+// client would hold the card for a row that never arrives. An anchor the item or its body
+// names still applies.
+func WithoutTurnAnchor(ctx context.Context) context.Context {
+	return withAnchor(ctx, anchor{})
+}
+
 // ResolveWrite fills the optional causal anchor of one feed write. Explicit existing or
 // context anchor fields win; a notice body that names its owner item contributes the
 // remaining fields. All anchor fields are normalized before allocation. When store implements

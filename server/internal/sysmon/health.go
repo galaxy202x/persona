@@ -1,6 +1,7 @@
 package sysmon
 
 import (
+	"math/bits"
 	"slices"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -152,14 +153,27 @@ func diskProblem(d diskReading, holds []string) (proto.MachineProblem, bool) {
 		Holds: slices.Clone(holds)}, true
 }
 
+// ratioLess reports whether max(numA,0)/denA < max(numB,0)/denB for positive denominators, without int64 overflow.
+func ratioLess(numA, denA, numB, denB int64) bool {
+	if numA < 0 {
+		numA = 0
+	}
+	if numB < 0 {
+		numB = 0
+	}
+	hi1, lo1 := bits.Mul64(uint64(numA), uint64(denB))
+	hi2, lo2 := bits.Mul64(uint64(numB), uint64(denA))
+	return hi1 < hi2 || (hi1 == hi2 && lo1 < lo2)
+}
+
 // countProblem: 90% of a limit in use is a problem. The processes are critical at the limit (a fork fails there),
 // the open files at 98% (reading them takes one, and a start opens a few dozen).
 func countProblem(kind proto.MachineProblemKind, c limitReading) (proto.MachineProblem, bool) {
-	if c.limit <= 0 || c.used*10 < c.limit*9 {
+	if c.limit <= 0 || c.used <= 0 || ratioLess(c.used, c.limit, 9, 10) {
 		return proto.MachineProblem{}, false
 	}
 	sev := proto.ProblemWarning
-	if kind == proto.ProblemProcesses && c.used >= c.limit || kind == proto.ProblemOpenFiles && c.used*50 >= c.limit*49 {
+	if kind == proto.ProblemProcesses && c.used >= c.limit || kind == proto.ProblemOpenFiles && !ratioLess(c.used, c.limit, 49, 50) {
 		sev = proto.ProblemCritical
 	}
 	p := proto.MachineProblem{Kind: kind, Severity: sev, Used: c.used, Limit: c.limit}
@@ -176,7 +190,7 @@ func tighter(a, b limitReading) limitReading {
 	switch {
 	case a.limit <= 0:
 		pick = b
-	case b.limit > 0 && b.used*a.limit > a.used*b.limit: // b.used/b.limit > a.used/a.limit, without division
+	case b.limit > 0 && ratioLess(a.used, a.limit, b.used, b.limit): // b.used/b.limit > a.used/a.limit, without int64 overflow
 		pick = b
 	}
 	if pick.culpritCount == 0 {

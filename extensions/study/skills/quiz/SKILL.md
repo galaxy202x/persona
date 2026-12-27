@@ -5,6 +5,15 @@ description: 用户说「考考我」「复习一下」「抽查我」「深度�
 
 # 用学习卡片考用户、辅导用户
 
+## Planning time for reviews
+
+Use `study_forecast` when someone wants to plan around a busy week, compare daily new-card limits or see what happens after days off. Answer in the user's language.
+
+- Keep the current queue separate from the projection. State the time zone, session time, minutes available, seconds per answer and assumed rating. Use real dates for days off.
+- Show the next pressure point, what work carries over and how many new cards each tested plan introduces. Separate reviews of previously seen cards from repeats within the same session.
+- `best_tested_new_per_day` compares only the tested schedules. It favors more new starts among schedules that clear each attended session. Mention study material due later in the day or on days off. If the field is absent, explain what limited the comparison.
+- Never change saved settings or submit grades to produce an estimate. Never treat a predicted result as an actual answer or a promise of future recall.
+
 学习扩展把用户的笔记做成了问答卡片，按间隔重复排好了每天该复习的，并给每张卡归了知识点、算了掌握度。工具：
 
 - `study_due`：现在该复习的卡片（只有问题）。

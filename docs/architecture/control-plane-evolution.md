@@ -73,7 +73,7 @@ These are core because the chain cannot complete without them:
 - The main conversation and its logical sessions: history, segmentation and the delete mutual exclusion.
 - Agents: lifecycle and execution, receipts, the follow-up scheduler and supervision, plan/tool approvals and the
   safety and permission decisions.
-- Core tasks and to-dos and the task board, including the frozen task domain described in section 4.
+- Core tasks and to-dos and the task board; section 4 says which part of them is frozen.
 - Devices and connections (`server/internal/devices` and the node graph), and the extension host
   (`server/internal/extmgr`).
 - The knowledge-base files and search, the `kb_*` read and search tools, settings submission and validation, the
@@ -101,8 +101,8 @@ Candidates, with their current homes on the baseline:
 - **Collaboration groups** in `server/internal/collab` with `server/internal/collabwire`: already a top-level context
   with its own contract, a clean extraction candidate; the frozen organization/OKR graph is separate and stays put.
 - **`views` pages and dashboards** under `server/internal/assistant/views`: the page and dashboard projections are
-  pseudo-core, while the `views.Host` task-query surface is part of the frozen closure in section 4 and is not moved
-  with the pages.
+  pseudo-core, while what `views.Host` reads from or writes to the to-do tables is frozen by section 4 and is not
+  moved with the pages.
 - **Topics and conversation topics** in `server/internal/assistant/topics` and
   `server/internal/assistant/conversationtopics`.
 - **Dream and lab memory** in `server/internal/assistant/memorydream` and `server/internal/assistant/memorylab`,
@@ -132,6 +132,10 @@ provider. Off never deletes or rewrites, and retention stays the owner's setting
 
 Extraction is meant to reduce the root package's coupling, not to scatter it into more small packages.
 
+- **State and decisions have an owner outside the root (#42495).** Each piece of state has one writer, its owner, which
+  offers the operations on it. A business decision stays with the owner of that business. A named use case states the
+  order of the steps. The root only assembles: it constructs, registers, starts and stops. An extracted package that
+  still asks the root for a business decision, through a host, a method value or a closure, is not finished.
 - **Converge on bounded contexts.** Pulled-out logic and state go into a clear bounded-context domain package named for
   the ubiquitous language (approval/question cards, the Inbox shell, sessions and relay, scheduling, settings, models
   and orchestration, and so on). Do not create one-off flat micro-packages for a single helper or a single route. New
@@ -183,19 +187,17 @@ file that looks unrelated by name can be inside a shared state closure; moving i
 the upgrade ledger. The following closures are avoided during the migration unless a dedicated change follows the rules
 below.
 
-- **Task / to-do / oversight domain.** This closure includes, at minimum:
-  - `server/internal/assistant/inbox_handle.go`, which handles Inbox events and hands work into `task/taskapp`;
-  - `server/internal/assistant/directions.go`, the director/direction read path the task domain consumes;
-  - `server/internal/assistant/views/host.go`, where `views.Host` exposes task queries and runs such as
-    `RunTaskNow` and `OpenTaskPlansForSession`;
-  - `server/internal/assistant/ask_todo.go`, `server/internal/assistant/ask_todo_choices.go` and
-    `server/internal/assistant/acceptance_ask.go`;
-  - `server/internal/assistant/task/taskapp` and the references its `inbox.go`, `handoff.go` and
-    `task_terminal.go` make to `server/internal/assistant/inboxview` and
-    `server/internal/assistant/inboxfollow`.
+- **What the to-do table split touches.** The to-do table is going to be split. Until that lands, what affects the split
+  stays frozen, whichever file it is in:
+  - the schema of the to-do tables;
+  - a to-do's ownership and delegation;
+  - every transaction that reads or writes the to-do tables, including the commit of an expired question's answer
+    (`commitExpiredQuestionAnswer` in `server/internal/assistant/ask_todo_choices.go`);
+  - the old `/api/v1/todos` interface;
+  - the files the upgrade ledger anchors (the next item).
 
-  Because `task/taskapp` depends on the `inboxview` and `inboxfollow` paths, those paths stay put for the duration of
-  the freeze even though the rest of Inbox is extractable.
+  Work that touches none of these may proceed, in the task, to-do and supervision code too: card reads, delivery
+  operations and tool registration, for example.
 - **The upgrade freeze and its path ledger.** `server/internal/upgrade/testdata/retirements.json` anchors source files by
   exact path: across its `keep` and `items` providers there are **53 distinct Go file anchors** at the baseline of this
   decision, checked by `checkProviders` in `server/internal/upgrade/retirement_test.go`. These files are not moved
@@ -208,7 +210,7 @@ below.
   likewise avoided as incidental move targets. Do not re-cut a package that another lane is actively externalizing.
 
 The frozen closures are a sequencing constraint on extraction, not a claim that the code is permanent; they become
-unfrozen through the same issue and review process as the task-domain work.
+unfrozen through the same issue and review process as the to-do table split.
 
 ## 5. Seamless rolling-upgrade invariants (U1–U6)
 

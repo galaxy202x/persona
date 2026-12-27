@@ -28,7 +28,24 @@ Only the owner's messages reach Persona. Before pairing, the robot tells others 
 - **In**: text and rich text; up to 4 pictures, 3 MB each; files up to 50 MB, and at most 40 MB of pictures and files in one message (the hub's own total, which also keeps the base64 `channel.receive` frame under the extension protocol's 64 MiB line); voice as DingTalk's transcript. Videos, and anything too large or not downloadable, are named for the assistant instead. Conversation routing, `/new`, `/stop`, questions and turn handling belong to the hub's channel pipeline ([Persona's channel documentation](https://github.com/nwverse/persona/blob/main/docs/extensions/channels.md)).
 - **Delivery**: a message is answered on the Stream, and counted as handled, only once the hub took it. When the hub cannot take it (restarting, say), the owner hears so once and the frame stays unanswered, so DingTalk delivers it again; a message still queued when the extension stops is delivered again the same way.
 - **Out**: Markdown, sent to the owner with `robot/oToMessages/batchSend`, in pieces of at most 4,000 characters. The first line of a piece becomes the title DingTalk shows in the chat list and notifications. DingTalk keeps no idempotency key, so the extension sends each hub `ref` once; a hub retry of the same `ref` gets the earlier result. A piece is sent again only when DingTalk certainly did not take it (rate limit, flow control, no connection). When the request went out but no answer came back, or part of a long message was already delivered, the outcome is reported as uncertain and the ref is never sent again, so the owner never gets a duplicate.
-- **Questions and approvals** are answered in text (`asks: text`). DingTalk has no typing indicator for robots, and progress cards and buttons are not used yet.
+- **Questions and approvals** are answered in text (`asks: text`). Cards with buttons are written but not enabled yet ("Enabling buttons"). DingTalk has no typing indicator for robots, and progress cards are not used.
+
+## Enabling buttons
+
+**Not enabled yet.** The extension can ask a question on an interactive card with buttons, but its manifest still declares `asks: text`. Until that changes, it subscribes to no card callbacks, sends no cards and needs no new permission. A later version enables it, after both of these:
+
+1. An official Persona build has `channel.press`, and `engines.persona` names the first one that does. An older server sends no questions to a channel that declares `buttons`.
+2. One tap on a real card confirms that the button's `id` comes back unchanged in the callback's `actionIds`. This is an inference: DingTalk's documentation and SDKs show both fields, but not together for this card. **It has not been checked on a real device.**
+
+Enabling it is `asks: buttons` in both `persona-extension.json` and `Channel()`. The app then also needs the permission **互动卡片实例写权限** (write card instances), added in the developer console and published. Without it DingTalk refuses the card and the question comes in text, as today.
+
+How it behaves once enabled:
+
+- **The card** is sent to the owner's chat with the robot and cannot be forwarded. It uses DingTalk's own Markdown card template, whose ID is only found in the source of the official Python SDK, not in the documentation. DingTalk limits each value on a card to 1 KB, so a longer question comes in text.
+- **A tap** is acknowledged to DingTalk first, which allows two seconds, and then goes to Persona. Only the paired owner's tap counts, on a button this robot drew. Someone else's tap, a callback of another type, one with missing fields and an unknown button are refused, with a log line that names the reason and none of the content. Persona refuses expired and used cards, and counts each question once.
+- **A choice to confirm** changes its button to "Tap again" and counts on the second tap.
+- **The end** replaces the buttons with the result, also when the question was answered in the app or on another device.
+- **When a card fails**: if DingTalk certainly did not show it, the question comes in text and can be answered by typing. If the outcome is unknown, the question is not sent again.
 
 ## Privacy and network
 
@@ -43,6 +60,6 @@ go -C extensions/dingtalk test -race ./...
 scripts/package.sh dingtalk
 ```
 
-The tests run against a synthetic fake of the open platform (`internal/dingtalk/api/apitest`). They cover the access token, Stream mode (pings, callbacks in order, unanswered frames, moved connections), sending and DingTalk's receiver lists, downloads and size limits, webhook restrictions, the credentials and pairing steps (wrong, expired and voided codes, pairing again), owner-only forwarding, deduplication across restarts, media, sign-out, the official SDK's connector and channel conformance, manifest/runtime consistency and the three locale catalogs.
+The tests run against a synthetic fake of the open platform (`internal/dingtalk/api/apitest`). They cover the access token, Stream mode (pings, callbacks in order, unanswered frames, moved connections), sending and DingTalk's receiver lists, question cards and their taps (with the button capability set by the test), downloads and size limits, webhook restrictions, the credentials and pairing steps (wrong, expired and voided codes, pairing again), owner-only forwarding, deduplication across restarts, media, sign-out, the official SDK's connector and channel conformance, manifest/runtime consistency and the three locale catalogs.
 
 Local tests are not production acceptance. Before relying on the extension, verify with a real internal app on an installed hub that the Stream connection comes up, that pairing works, and that one test conversation makes a full round trip, including a picture and a file. Never test against your primary conversation.

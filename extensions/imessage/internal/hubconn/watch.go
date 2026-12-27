@@ -43,11 +43,16 @@ func (c *Conn) Watch(ctx context.Context) {
 				wait = watchPoll
 			}
 		}
+		// A reusable timer keeps the wait stoppable on every wake/exit path;
+		// time.After would leave a runtime timer pending for each iteration.
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
 		case <-c.watchNow:
-		case <-time.After(wait):
+			timer.Stop()
+		case <-timer.C:
 		}
 	}
 }

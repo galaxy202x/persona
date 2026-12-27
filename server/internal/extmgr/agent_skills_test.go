@@ -445,6 +445,62 @@ func TestAgentSkillsAllowedPredicate(t *testing.T) {
 	}
 }
 
+// A config save publishes a new record even when the enabled switch stays on.
+// Both the node's skills and the hub's report must read a stable record.
+func TestAgentSkillsAndReportDuringConfigSave(t *testing.T) {
+	h := newTestManager(t)
+	useOfficialMarket(t, "github:example/plugins", newMarketKey(t).text)
+	store := newExtensionStore()
+	const id = "helper-market"
+	seedInstalledExtension(t, h, store, extension.Record{
+		ID: id, Source: extension.SourceInstalled, Version: "1.0.0", Enabled: true,
+		Origin: extension.MarketOrigin("official", id), MarketKey: extension.Official.SigningKey,
+		Manifest: json.RawMessage(`{"manifest_version":1,"id":"helper-market","name":"Helper","version":"1.0.0",
+			"configuration":{"type":"object","properties":{"value":{"type":"integer"}}},
+			"permissions":{"hub":["notify"]},
+			"contributes":{"skills":[{"id":"helper","dir":"skills/helper","agents":true}],
+			"notification_categories":[{"id":"digest","title":"Digest"}]}}`),
+	})
+	ps := newExtensions(h.cfg.dir, nil, h.logf)
+	h.extensions = ps
+	ps.reg = extension.NewRegistry(ps.root, store, nil, h.build.Number)
+	if err := ps.reg.Load(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p := ps.reg.Snapshot(id)
+	if p == nil || p.Dir == "" || p.Problem != "" {
+		t.Fatalf("installed package: %+v", p)
+	}
+	writePackageFile(t, p.Dir, "skills/helper/SKILL.md", "# Helper\n")
+	spec := func(string) (string, bool) { return extension.Official.Spec, true }
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		<-start
+		for i := range 100 {
+			raw := json.RawMessage(fmt.Sprintf(`{"value":%d}`, i))
+			if err := ps.reg.SetConfig(t.Context(), id, raw, "test"); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	})
+	close(start)
+	for range 100 {
+		skills := ps.agentSkills("linux-amd64", spec)
+		if len(skills) != 1 || skills[0].wire.Extension != id || skills[0].wire.Name != "helper" {
+			t.Errorf("skills during config save = %+v", skills)
+			break
+		}
+		categories := h.report().NotifyCategories
+		if len(categories) != 1 || categories[0].ID != "digest" {
+			t.Errorf("categories during config save = %+v", categories)
+			break
+		}
+	}
+	wg.Wait()
+}
+
 // A package under `extension dev` hands the computer its skill marked agents and only that one: first the digests
 // alone, then one call with that skill's files, which the node keeps. Nothing changed: no call; a new connection:
 // one call with the digests alone, and no files since the node has them.

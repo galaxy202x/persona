@@ -88,7 +88,18 @@
       "required": ["manifest_version", "id", "name", "version"],
       "allOf": [{"properties": {"configuration": {"properties": {
         "x-speech-provider": {"$ref": "transcription.schema.json#/$defs/SpeechProvider"}
-      }}}}],
+      }}}},
+        {"description": "repository_providers: only the extension github claims the built-in GitHub's hosts.", "anyOf": [
+          {"properties": {"id": {"const": "github"}}},
+          {"properties": {"contributes": {"properties": {"repository_providers": {"items": {"properties": {"hosts": {"items": {
+            "not": {"enum": ["github.com", "www.github.com", "api.github.com", "ssh.github.com"]}}}}}}}}}}
+        ]},
+        {"description": "repository_providers: only the extension gitlab claims the built-in GitLab's hosts.", "anyOf": [
+          {"properties": {"id": {"const": "gitlab"}}},
+          {"properties": {"contributes": {"properties": {"repository_providers": {"items": {"properties": {"hosts": {"items": {
+            "not": {"enum": ["gitlab.com", "altssh.gitlab.com"]}}}}}}}}}}
+        ]}
+      ],
       "anyOf": [
         {"not": {"anyOf": [{"required": ["runtime"]}, {"required": ["node"]}]}},
         {"required": ["engines"], "properties": {"engines": {"anyOf": [{"required": ["extension_protocol"]}, {"required": ["plugin_protocol"]}]}}}
@@ -845,9 +856,9 @@
         "id": {"$ref": "#/$defs/ID"},
         "name": {"type": "string", "minLength": 1, "maxLength": 80, "pattern": "^[^\\x00-\\x1f\\x7f-\\x9f]*[^\\x00-\\x20\\x7f-\\xa0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\\x00-\\x1f\\x7f-\\x9f]*$",
           "description": "What the source is called (Acme Code): the catalog and a to-do's repositories show it. Not only spaces, no control characters."},
-        "hosts": {"type": "array", "description": "The exact host names whose addresses it reads (code.example.com): lowercase, no scheme, port, path or wildcard, not an IP address, and not a host the built-in GitHub and GitLab read.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
-          "items": {"type": "string", "maxLength": 253, "pattern": "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
-            "not": {"anyOf": [{"enum": ["github.com", "www.github.com", "api.github.com", "ssh.github.com", "gitlab.com", "altssh.gitlab.com"]}, {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}]}}},
+        "hosts": {"type": "array", "description": "The exact host names whose addresses it reads (code.example.com): lowercase, no scheme, port, path or wildcard, not an IP address. The hosts the built-in GitHub and GitLab read are only for the extensions github and gitlab, from the official market (the hub checks its signature). config:<field> is the host of the https address the user writes in configuration field <field> (format uri, no default, also in permissions.network): one that is reserved or that another extension claims is not saved, and changing the address deletes the extension's secrets and switches it off until the user turns it on again. Hubs before it refuse the manifest.", "minItems": 1, "maxItems": 16, "uniqueItems": true,
+          "items": {"type": "string", "maxLength": 253, "pattern": "^(([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)*[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?|config:[a-z_][a-z0-9_]{0,63})$",
+            "not": {"pattern": "(^|\\.)([0-9]+|0x[0-9a-f]*)$"}}},
         "link_kinds": {"type": "array", "description": "What it calls the link kinds it names (each at most once; the others keep their usual words). Only relabels: the kinds stay issue and pull_request.", "maxItems": 2, "uniqueItems": true,
           "items": {"$ref": "#/$defs/RepositoryLinkLabel"},
           "not": {"minItems": 2, "anyOf": [{"items": {"properties": {"kind": {"const": "issue"}}}}, {"items": {"properties": {"kind": {"const": "pull_request"}}}}]}},

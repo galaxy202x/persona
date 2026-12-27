@@ -44,6 +44,10 @@ export class PromptSession {
   #settle?: (observe: boolean) => void;
   #finish?: () => void;
   #waiting?: () => boolean;
+  /** The last open request of the foreground has ended, and how. Undefined while one is open or was dropped unanswered: agy
+   *  may still work on that. */
+  ended?: Outcome;
+  #dropped = false;
 
   constructor(acp: PromptTransport, sessionId: string) {
     this.acp = acp;
@@ -104,6 +108,10 @@ export class PromptSession {
         pending.delete(request);
         if (this.#observer === request) {
           this.#observer = undefined;
+          // A stop and the loss of the process are the whole session's, whichever request says so.
+          if (!this.#dropped || reply?.stopReason === "cancelled" || failure !== undefined && this.acp.proc !== this.#child) {
+            this.ended = { result: reply, failure };
+          }
           this.wake();
         }
         if (request.detached) return;
@@ -146,7 +154,12 @@ export class PromptSession {
     };
     this.#settle = observe => {
       // Keep one native receipt for the open session. Only this foreground owns the other requests.
-      if (observe) this.#observer ??= [...pending].find(request => request.sent);
+      if (observe) {
+        const sent = [...pending].filter(request => request.sent);
+        this.#observer ??= sent[0];
+        this.#dropped = sent.length !== 1 || sent[0] !== this.#observer;
+        this.ended = undefined;
+      }
       for (const request of pending) {
         request.detached = true;
         if (request !== this.#observer) request.controller.abort();
@@ -181,15 +194,17 @@ export class PromptSession {
     timeoutMs: number;
     expired: (entry: Entry) => void;
   }): Promise<Entry | undefined> {
-    let waiting: Entry | undefined;
+    let waiting: Entry | undefined, settled: boolean | undefined;
     let deadline = 0;
     while (!options.abandoned()) {
-      const entry = head();
-      if (options.ready() && (!this.open || entry && options.compatible(entry))) return entry;
-      if (entry !== waiting) {
+      const entry = head(), ready = options.ready();
+      // The end of its request ends the turn, also one that late words of its reply made look at work again.
+      if (this.open ? ready && entry && options.compatible(entry) : ready || this.ended) return entry;
+      if (entry !== waiting || ready && !settled && !deadline) { // anew once the foreground has settled
         waiting = entry;
         deadline = entry ? performance.now() + options.timeoutMs : 0;
       }
+      settled = ready;
       if (entry && deadline && performance.now() >= deadline) {
         options.expired(entry);
         deadline = 0;
@@ -209,9 +224,12 @@ export class PromptSession {
 }
 import { setTimeout as delay } from "node:timers/promises";
 import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind, stripViewErrors } from "../../runtime-sdk/lib/compat.js";
+import { acpResourceError, exportedNotFound, normalizeStepStatus, normalizeStepType, streamedNotFound } from "./errors.js";
+import type { PromptRetryMarker as RetryMarker } from "./prompt-notice.js";
 import { inspectImage } from "./media-guard.js";
 import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
-import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
+import { backgroundNotice, toolName } from "./background.js";
+import { explicitInput, isDoneStepStatus, lastRelevantStep } from "./turn-lifecycle.js";
 import type { TurnStep } from "./turn-lifecycle.js";
 
 export const EMPTY_RESPONSE = "No response returned. Please try again.";
@@ -296,14 +314,17 @@ export function buildPromptBlocks({ context, text }: PromptSource, images: reado
 }
 
 export function exportedWork(step: TurnStep) {
-  return step.type === "GENERIC" || step.type === "CHECKPOINT" || step.tool_calls?.length ||
-    step.type === "PLANNER_RESPONSE" && typeof step.content === "string" && step.content.trim();
+  const type = normalizeStepType(step.type);
+  return type === "GENERIC" || type === "CHECKPOINT" || step.tool_calls?.length ||
+    type === "PLANNER_RESPONSE" && typeof step.content === "string" && step.content.trim();
 }
 
 interface RetryTurn {
   userText: string;
   streamingText: string;
   toolActivity?: boolean;
+  unverifiedTool?: boolean;
+  liveToolsById?: ReadonlyMap<string, { step: TurnStep; idx: number; resultStep?: TurnStep | null }>;
   exportedBaseMax: number;
   inputCount: number;
   priorPending: readonly TurnStep[];
@@ -314,14 +335,55 @@ interface RetryTurn {
   retry?: AbortController;
 }
 
-interface RetryMarker {
-  base: number;
-  inputCount: number;
-  text: string;
-  startedAt: number;
-  retriedAt: number;
-  endedAt: number;
+// A continuation is a new model request. Only allow local reads that are safe
+// to repeat even if the model ignores the instruction. Never infer this from
+// the command text, a display title or an MCP tool's arguments.
+function conflictingInput(input: unknown) {
+  return input != null && (typeof input !== "object" || Array.isArray(input) ||
+    Object.keys(input).some(key => /command|cmd|content|replacement|edits|new_string/i.test(key)));
 }
+
+function conflictingKind(kind: unknown) {
+  return kind != null && kind !== "read" && kind !== "search";
+}
+
+function repeatableRead(call: unknown) {
+  const tool = call as { name?: unknown; args?: unknown; kind?: unknown } | undefined;
+  if (conflictingKind(tool?.kind) || conflictingInput(tool?.args)) return "";
+  const name = toolName(tool?.name);
+  return /^(?:view_file|read_file|view_file_outline|view_code_item|grep_search|find_by_name|list_dir)$/.test(name) ? name : "";
+}
+
+// ACP IDs may be reused across session/prompt calls. Invalidate recovery
+// before a later event can overwrite the old name or reuse a DONE result.
+// Keep the live history itself intact for the transcript renderer.
+export function observePromptTool(turn: RetryTurn, update: {
+  sessionUpdate: string; toolCallId?: string; status?: string; name?: string; _meta?: { toolName?: string };
+  kind?: string; rawInput?: unknown; input?: unknown;
+}) {
+  if (turn.unverifiedTool) return;
+  const id = update.toolCallId;
+  const previous = id && turn.liveToolsById?.get(id);
+  const start = update.sessionUpdate === "tool_call";
+  const name = update._meta?.toolName || update.name;
+  const ambiguous = start ? !!previous || !name : !previous || !!previous.resultStep;
+  if (typeof id !== "string" || !id.trim() || ambiguous || update.status === "failed" ||
+      update.name && toolName(update.name) !== toolName(name) ||
+      conflictingKind(update.kind) || conflictingInput(update.rawInput) || conflictingInput(update.input) ||
+      name && !repeatableRead({ name })) {
+    turn.unverifiedTool = true;
+  }
+}
+
+function concreteFailure(step: TurnStep) {
+  const type = normalizeStepType(step.type);
+  if (type === "ERROR_MESSAGE" && !exportedNotFound(step)) return step.error || step.content;
+  if (type === "PLANNER_RESPONSE") return step.error;
+  return undefined;
+}
+
+// Keep this protocol marker in sync with the node's direct transcript reader.
+const CONTINUE = "<persona-context>Continue from the last tool result. Do not repeat completed actions.</persona-context>";
 
 interface PromptError extends Error {
   code?: string;
@@ -393,9 +455,9 @@ export function capturePendingInput(turn: RetryTurn & { exportBaseInputs: number
 
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
-    turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
-      step.type === "ERROR_MESSAGE" ||
-      ["ERROR", "CANCELLED", "CANCELED"].includes((step.status ?? "").replace(/^CORTEX_STEP_STATUS_/, "")));
+    normalizeStepType(turn.liveSteps[0]?.type) === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
+      normalizeStepType(step.type) === "ERROR_MESSAGE" ||
+      ["ERROR", "CANCELLED", "CANCELED"].includes(normalizeStepStatus(step.status)));
 }
 
 export function createPromptRetries(options: {
@@ -418,10 +480,11 @@ export function createPromptRetries(options: {
     const retries = promptRetries.get(id);
     if (!retries) return steps;
     const hidden = new Set<TurnStep>();
+    let visible = steps;
     for (const retry of retries) {
       let inputs = 0;
-      let first = false;
-      for (const step of steps) {
+      let first = false, afterFailure = false;
+      for (const [index, step] of visible.entries()) {
         if (hidden.has(step)) continue;
         const input = explicitInput(step);
         if (input) inputs++;
@@ -429,19 +492,49 @@ export function createPromptRetries(options: {
         const at = Date.parse(step.created_at!);
         if (!Number.isNaN(at) && (!atOrAfter(at, retry.startedAt) || at > retry.endedAt)) break;
         if (input) {
-          if (comparablePromptText(step.content) !== retry.text) break;
           if (first) {
-            if (atOrAfter(at, retry.retriedAt)) hidden.add(step);
+            const matches = retry.recovery === "continue" ? step.content?.includes(CONTINUE) && !comparablePromptText(step.content) :
+              retry.recovery !== "stop" && comparablePromptText(step.content) === retry.text;
+            if (matches && atOrAfter(at, retry.retriedAt)) hidden.add(step);
             break;
           }
+          if (comparablePromptText(step.content) !== retry.text) break;
           first = true;
         } else {
-          if (exportedWork(step)) break;
-          if (step.type === "ERROR_MESSAGE" && at <= retry.retriedAt && transient401(step)) hidden.add(step);
+          if (retry.recovery && first) {
+            if (exportedNotFound(step)) {
+              hidden.add(step);
+              continue;
+            }
+            // An empty planner after an error would reset the transcript's
+            // last error. Keep tool-bearing planners and real replies intact.
+            const planner = normalizeStepType(step.type) === "PLANNER_RESPONSE";
+            const warning = planner && streamedNotFound(step.content ?? "");
+            if (afterFailure && planner && !step.error && !step.tool_calls?.length &&
+                !step.thinking && isDoneStepStatus(step.status) && (!step.content?.trim() || warning)) {
+              hidden.add(step);
+              continue;
+            }
+            const message = concreteFailure(step);
+            afterFailure = !!message;
+            const missing = message && !("turn_error" in step) && acpResourceError({ message }).resourceError === "model_not_found";
+            if (missing || warning) {
+              // Keep any attached tool calls at their original indices.
+              if (visible === steps) visible = steps.slice();
+              visible[index] = { ...step, ...warning && { content: "" },
+                ...missing && { turn_error: { turn_error: message, turn_error_kind: "user" } } };
+              if (warning) continue;
+            }
+          }
+          if (exportedWork(step)) {
+            if (first && (retry.recovery === "continue" || retry.recovery === "stop")) continue;
+            break;
+          }
+          if (!retry.recovery && normalizeStepType(step.type) === "ERROR_MESSAGE" && at <= retry.retriedAt && transient401(step)) hidden.add(step);
         }
       }
     }
-    return hidden.size ? steps.filter(step => !hidden.has(step)) : steps;
+    return hidden.size ? visible.filter(step => !hidden.has(step)) : visible;
   }
 
   function promptSteps(id: string, turn: RetryTurn) {
@@ -453,20 +546,104 @@ export function createPromptRetries(options: {
     });
   }
 
-  async function retryPrompt(id: string, turn: RetryTurn, optionsForTurn: Outcome & {
+  // Compare the whole logical turn, including earlier attempts. A completed
+  // call cannot vouch for a missing, failed or still-running sibling.
+  function recoveryMode(turn: RetryTurn, steps: readonly TurnStep[]) {
+    if (turn.unverifiedTool || !streamedNotFound(turn.streamingText)) return;
+    const reads = [];
+    for (const { step, idx, resultStep } of turn.liveToolsById?.values() ?? []) {
+      const name = repeatableRead(step.tool_calls?.[idx]);
+      if (!name || !isDoneStepStatus(resultStep?.status) || resultStep?.error || backgroundNotice(resultStep?.content)) return;
+      reads.push(name);
+    }
+    if (!reads.length && (turn.toolActivity || turn.liveSteps.some(exportedWork))) return;
+
+    let owner = false, calls = 0, results = 0, nextResult = 0;
+    for (const step of steps) {
+      const { status, content, tool_calls, step_index } = step;
+      const type = normalizeStepType(step.type);
+      const done = isDoneStepStatus(status);
+      if (step.truncated_fields?.length || status && !done || tool_calls?.length && type !== "PLANNER_RESPONSE") return;
+      if (exportedNotFound(step)) continue;
+      if (step.error) return;
+      if (explicitInput(step)) {
+        if (owner || comparablePromptText(content) !== comparablePromptText(turn.userText) ||
+            !atOrAfter(Date.parse(step.created_at!), Date.parse(turn.startedIso))) return;
+        owner = true;
+      } else if (type === "PLANNER_RESPONSE") {
+        if (content?.trim() && !streamedNotFound(content)) return;
+        if (!tool_calls?.length) continue;
+        if (!owner || !done || step_index === undefined || calls !== results) return;
+        nextResult = step_index + 1;
+        for (const call of tool_calls) {
+          if (repeatableRead(call) !== reads[calls++]) return;
+        }
+      } else if (type === "GENERIC") {
+        if (!done || results >= calls || step_index !== nextResult++ || backgroundNotice(content)) return;
+        results++;
+      } else return;
+    }
+    // A delayed export can catch up during backoff, but it must be complete before the write.
+    if (!owner || calls !== reads.length || results !== calls) return;
+    return reads.length ? "continue" : "replay";
+  }
+
+  interface RetryOptions {
     cancelled: () => boolean;
     closeError: () => PromptError | undefined;
-    send: () => Promise<Outcome>;
+    blocked: () => boolean;
+    send: (continuation?: string, beforeSend?: () => void) => Promise<Outcome>;
     allowAuthRetry: boolean;
-  }): Promise<Outcome | undefined> {
-    const { result, failure, cancelled, closeError, send, allowAuthRetry } = optionsForTurn;
-    if ((failure as PromptError | undefined)?.noPromptReplay || cancelled() || result?.stopReason === "cancelled" ||
+  }
+
+  async function retryPrompt(id: string, turn: RetryTurn, request: Outcome & RetryOptions): Promise<Outcome | undefined> {
+    const { result, failure, cancelled, allowAuthRetry } = request;
+    if (!failure && streamedNotFound(turn.streamingText)) {
+      let outcome: Outcome | undefined;
+      let stop = result?.stopReason;
+      for (let attempt = 0; attempt < 2 && !cancelled() && stop === "end_turn"; attempt++) {
+        if (turn.unverifiedTool || request.blocked() || isCompactCommand(turn.userText) ||
+            normalizeStepType(turn.liveSteps[0]?.type) !== "USER_INPUT") break;
+        const next = await retryOnce(id, turn, request, turn.toolActivity ? "continue" : "replay");
+        if (!next) break;
+        if (next.failure || !next.result) return next;
+        outcome = next;
+        stop = next.result.stopReason;
+        if (!streamedNotFound(turn.streamingText)) break;
+      }
+      // No further input to hide. Suppress the exported warning paired with the final notice.
+      const warning = streamedNotFound(turn.streamingText);
+      if (warning || !turn.streamingText.trim()) {
+        const concrete = promptSteps(id, turn).some(concreteFailure);
+        if (warning || concrete) recordRetry(id, turn, "stop");
+        if (cancelled() || stop === "cancelled" || concrete) turn.streamingText = "";
+      }
+      return outcome;
+    }
+
+    if (cancelled() || result?.stopReason === "cancelled" || (failure as PromptError | undefined)?.noPromptReplay ||
         promptWork(turn, []) || failure && (!allowAuthRetry || !transient401(failure))) return;
     const steps = promptSteps(id, turn);
     const last = lastRelevantStep(steps);
-    const authRetry = allowAuthRetry && (failure || last?.type === "ERROR_MESSAGE" &&
-      atOrAfter(Date.parse(last.created_at!), Date.parse(turn.startedIso)) && transient401(last));
+    const authRetry = allowAuthRetry && (failure || normalizeStepType(last?.type) === "ERROR_MESSAGE" &&
+      atOrAfter(Date.parse(last!.created_at!), Date.parse(turn.startedIso)) && transient401(last));
     if (promptWork(turn, steps) || !authRetry && !emptyPrompt(turn, result, steps)) return;
+    return retryOnce(id, turn, request, authRetry ? "auth" : "empty");
+  }
+
+  function recordRetry(id: string, turn: RetryTurn, recovery?: RetryMarker["recovery"]) {
+    const retriedAt = Date.now();
+    const marker = { base: turn.exportedBaseMax, inputCount: turn.inputCount, text: comparablePromptText(turn.userText),
+      startedAt: Date.parse(turn.startedIso), retriedAt, endedAt: recovery === "stop" ? retriedAt : Infinity, recovery };
+    const markers = [...promptRetries.get(id) ?? [], marker];
+    promptRetries.set(id, markers);
+    options.onRetries?.(id, markers);
+    return marker;
+  }
+
+  async function retryOnce(id: string, turn: RetryTurn, request: Outcome & RetryOptions,
+      mode: "auth" | "empty" | "replay" | "continue"): Promise<Outcome | undefined> {
+    const { result, cancelled, closeError, send } = request;
     const before = closeError();
     if (before?.signInReplaced) return { failure: before };
     const retry = turn.retry = new AbortController();
@@ -480,24 +657,46 @@ export function createPromptRetries(options: {
     if (retry.signal.reason?.signInReplaced) return { failure: retry.signal.reason };
     const after = closeError();
     if (after?.signInReplaced) return { failure: after };
-    if (cancelled()) return;
-    const settled = promptSteps(id, turn);
-    if (authRetry ? promptWork(turn, settled) : !emptyPrompt(turn, result, settled)) return;
-    const marker = { base: turn.exportedBaseMax, inputCount: turn.inputCount, text: comparablePromptText(turn.userText),
-      startedAt: Date.parse(turn.startedIso), retriedAt: Date.now(), endedAt: Infinity };
-    const markers = [...promptRetries.get(id) ?? [], marker];
-    promptRetries.set(id, markers);
-    options.onRetries?.(id, markers);
-    turn.streamingText = turn.pendingThought = "";
-    turn.activeThoughtStep = null;
+    if (cancelled() || retry.signal.aborted) return;
+    const recovery = mode === "auth" || mode === "empty" ? undefined : mode;
+    const liveCount = turn.liveSteps.length;
+    let priorIndex = turn.exportedBaseMax;
+    let marker: RetryMarker | undefined;
+    const stopped = new Error("Retry stopped");
+    // ACP can await its proxy after backoff. Check again at the write boundary,
+    // before clearing the warning or registering an input that might never be sent.
+    function prepare() {
+      if (marker) return;
+      if (recovery) {
+        const steps = promptSteps(id, turn);
+        if (request.blocked() || recoveryMode(turn, steps) !== recovery) throw stopped;
+        priorIndex = steps.at(-1)?.step_index ?? turn.exportedBaseMax;
+      }
+      marker = recordRetry(id, turn, recovery);
+      turn.streamingText = turn.pendingThought = "";
+      turn.activeThoughtStep = null;
+    }
+    if (!recovery) {
+      const steps = promptSteps(id, turn);
+      if (mode === "auth" ? promptWork(turn, steps) : !emptyPrompt(turn, result, steps)) return;
+      prepare();
+    }
     try {
-      const outcome = await send();
-      return outcome.result && emptyPrompt(turn, outcome.result, promptSteps(id, turn))
+      const outcome = await send(mode === "continue" ? CONTINUE : undefined, recovery ? prepare : undefined);
+      if (outcome.failure === stopped) return;
+      if (!outcome.result || outcome.failure || cancelled()) return outcome;
+      // A tool from an earlier attempt must not disguise an empty continuation.
+      const steps = promptSteps(id, turn);
+      const continuation = mode === "continue";
+      const current = continuation ? { ...turn, toolActivity: turn.liveSteps.slice(liveCount).some(exportedWork) } : turn;
+      return emptyPrompt(current, outcome.result, continuation ? steps.filter(s => s.step_index! > priorIndex) : steps)
         ? { failure: Object.assign(new Error(EMPTY_RESPONSE), { emptyResponse: true }) }
         : outcome;
     } finally {
-      marker.endedAt = Date.now();
-      options.onRetries?.(id, promptRetries.get(id) ?? []);
+      if (marker) {
+        marker.endedAt = Date.now();
+        options.onRetries?.(id, promptRetries.get(id) ?? []);
+      }
     }
   }
 

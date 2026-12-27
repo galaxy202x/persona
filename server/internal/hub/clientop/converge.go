@@ -189,7 +189,7 @@ func ReadView(ctx context.Context, store any, op *db.ClientOp, lang i18n.Lang, n
 	if op == nil {
 		return nil
 	}
-	op = stripReconcileStart(Converge(ctx, store, op, now))
+	op = stripStartDedup(stripReconcileStart(Converge(ctx, store, op, now)))
 	terminal := IsTerminal(op, now)
 	if op.Kind != "message" {
 		return struct {

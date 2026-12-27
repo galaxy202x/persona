@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	workspace "github.com/nwverse/persona/server/internal/node/workspace"
+	"pgregory.net/rapid"
 )
 
 func runGit(t *testing.T, dir string, args ...string) string {
@@ -186,4 +187,201 @@ func TestApplyStageUnstageAndDiscardHunksInRealRepo(t *testing.T) {
 			t.Fatal("expected symlink patch to be rejected")
 		}
 	}
+}
+
+func TestParseSingleFilePatchPathsWithSpacesAndSlashB(t *testing.T) {
+	validCases := []struct {
+		name     string
+		wantPath string
+		patch    string
+	}{
+		{
+			name:     "git-diff-with-spaces-and-trailing-tab",
+			wantPath: "docs/my file.txt",
+			patch: strings.Join([]string{
+				"diff --git a/docs/my file.txt b/docs/my file.txt",
+				"index 1111111..2222222 100644",
+				"--- a/docs/my file.txt\t",
+				"+++ b/docs/my file.txt\t",
+				"@@ -1,2 +1,2 @@",
+				" one",
+				"-two",
+				"+TWO",
+			}, "\n") + "\n",
+		},
+		{
+			name:     "headerless-spaces-and-trailing-tab",
+			wantPath: "docs/my file.txt",
+			patch: strings.Join([]string{
+				"--- a/docs/my file.txt\t",
+				"+++ b/docs/my file.txt\t",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n") + "\n",
+		},
+		{
+			name:     "path-containing-space-b-slash",
+			wantPath: "dir b/part b/notes.txt",
+			patch: strings.Join([]string{
+				"diff --git a/dir b/part b/notes.txt b/dir b/part b/notes.txt",
+				"index 1111111..2222222 100644",
+				"--- a/dir b/part b/notes.txt\t",
+				"+++ b/dir b/part b/notes.txt\t",
+				"@@ -1 +1 @@",
+				"-old",
+				"+new",
+			}, "\n") + "\n",
+		},
+	}
+
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := workspace.ParseSingleFilePatch(tc.patch)
+			if err != nil {
+				t.Fatalf("ParseSingleFilePatch(%s) err = %v", tc.name, err)
+			}
+			if got.Path() != tc.wantPath {
+				t.Fatalf("Path() = %q, want %q", got.Path(), tc.wantPath)
+			}
+			wantPrefix := "--- a/" + tc.wantPath + "\n+++ b/" + tc.wantPath + "\n@@ "
+			if !strings.HasPrefix(got.Body(), wantPrefix) {
+				t.Fatalf("unexpected canonical body prefix:\n%s", got.Body())
+			}
+		})
+	}
+
+	rejected := []struct {
+		name  string
+		patch string
+	}{
+		{"embedded-tab", "--- a/dir/a\tb.txt\n+++ b/dir/a\tb.txt\n@@ -1 +1 @@\n-a\n+b\n"},
+		{"double-trailing-tab", "--- a/my file.txt\t\t\n+++ b/my file.txt\t\t\n@@ -1 +1 @@\n-a\n+b\n"},
+		{"timestamp-after-tab", "--- a/my file.txt\t2026-01-01\n+++ b/my file.txt\t2026-01-01\n@@ -1 +1 @@\n-a\n+b\n"},
+		{"empty-path-tab", "--- a/\t\n+++ b/\t\n@@ -1 +1 @@\n-a\n+b\n"},
+		{"rename-with-space-b-slash", "diff --git a/dir b/old.txt b/dir b/new.txt\n--- a/dir b/old.txt\t\n+++ b/dir b/new.txt\t\n@@ -1 +1 @@\n-a\n+b\n"},
+		{"mismatched-diff-git-with-space-b-slash", "diff --git a/dir b/a.txt b/dir b/b.txt\n--- a/dir b/a.txt\t\n+++ b/dir b/a.txt\t\n@@ -1 +1 @@\n-a\n+b\n"},
+	}
+	for _, tc := range rejected {
+		if _, err := workspace.ParseSingleFilePatch(tc.patch); err == nil {
+			t.Errorf("%s: expected error, got nil", tc.name)
+		}
+	}
+}
+
+func TestApplyRealGitDiffWithSpacesInPath(t *testing.T) {
+	repo := t.TempDir()
+	runGit(t, repo, "init", "-q")
+	paths := []string{"my file.txt", "dir b/part b.txt"}
+	for _, rel := range paths {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("line1\nline2\nline3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit(t, repo, "add", "-A")
+	runGit(t, repo, "commit", "-q", "-m", "init")
+
+	for _, rel := range paths {
+		full := filepath.Join(repo, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte("line1\nCHANGED\nline3\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rawDiff := runGit(t, repo, "-c", "core.quotepath=off", "diff", "--no-color", "--", rel)
+		if _, _, err := workspace.Apply(context.Background(), gitFactory, repo, rawDiff, []string{rel}, false, false, nil); err != nil {
+			t.Fatalf("stage %q from real git diff: %v\ndiff:\n%q", rel, err, rawDiff)
+		}
+		if staged := runGit(t, repo, "-c", "core.quotepath=off", "diff", "--cached", "--", rel); !strings.Contains(staged, "+CHANGED") {
+			t.Fatalf("expected staged diff for %q, got:\n%s", rel, staged)
+		}
+		stagedDiff := runGit(t, repo, "-c", "core.quotepath=off", "diff", "--cached", "--no-color", "--", rel)
+		if _, _, err := workspace.Apply(context.Background(), gitFactory, repo, stagedDiff, []string{rel}, true, false, nil); err != nil {
+			t.Fatalf("unstage %q from real git diff: %v", rel, err)
+		}
+		if staged := runGit(t, repo, "-c", "core.quotepath=off", "diff", "--cached", "--", rel); staged != "" {
+			t.Fatalf("expected empty staged diff for %q after unstage, got:\n%s", rel, staged)
+		}
+		if _, _, err := workspace.Apply(context.Background(), gitFactory, repo, rawDiff, []string{rel}, false, true, nil); err != nil {
+			t.Fatalf("discard %q from real git diff: %v", rel, err)
+		}
+		after, err := os.ReadFile(full)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(after) != "line1\nline2\nline3\n" {
+			t.Fatalf("unexpected content after discard %q: %q", rel, string(after))
+		}
+	}
+}
+
+func TestRapidParseSingleFilePatchSpaceAndHeaderInvariants(t *testing.T) {
+	segGen := rapid.SampledFrom([]string{"pkg", "dir b", "my file", "part a", "b", "中文", "notes 2026-01-01"})
+	rapid.Check(t, func(rt *rapid.T) {
+		nSegs := rapid.IntRange(1, 4).Draw(rt, "nSegs")
+		segs := make([]string, nSegs)
+		for i := range segs {
+			segs[i] = segGen.Draw(rt, "seg")
+		}
+		rel := strings.Join(segs, "/") + ".txt"
+		withDiffGit := rapid.Bool().Draw(rt, "withDiffGit")
+		trailingTab := rapid.Bool().Draw(rt, "trailingTab")
+		tab := ""
+		if trailingTab {
+			tab = "\t"
+		}
+		var lines []string
+		if withDiffGit {
+			lines = append(lines, "diff --git a/"+rel+" b/"+rel)
+		}
+		lines = append(lines,
+			"--- a/"+rel+tab,
+			"+++ b/"+rel+tab,
+			"@@ -1 +1 @@",
+			"-before",
+			"+after",
+		)
+		got, err := workspace.ParseSingleFilePatch(strings.Join(lines, "\n") + "\n")
+		if err != nil {
+			rt.Fatalf("ParseSingleFilePatch rejected valid path %q (withDiffGit=%v tab=%v): %v", rel, withDiffGit, trailingTab, err)
+		}
+		if got.Path() != rel {
+			rt.Fatalf("Path() = %q, want %q", got.Path(), rel)
+		}
+		if got.Hunks() != 1 {
+			rt.Fatalf("Hunks() = %d, want 1", got.Hunks())
+		}
+		wantHead := "--- a/" + rel + "\n+++ b/" + rel + "\n"
+		if !strings.HasPrefix(got.Body(), wantHead) {
+			rt.Fatalf("Body() missing canonical header %q: %q", wantHead, got.Body())
+		}
+
+		// Mismatched diff --git paths must always be rejected even when paths contain " b/".
+		other := rel + ".other"
+		mismatch := strings.Join([]string{
+			"diff --git a/" + rel + " b/" + other,
+			"--- a/" + rel + tab,
+			"+++ b/" + rel + tab,
+			"@@ -1 +1 @@",
+			"-before",
+			"+after",
+		}, "\n") + "\n"
+		if _, err := workspace.ParseSingleFilePatch(mismatch); err == nil {
+			rt.Fatalf("ParseSingleFilePatch accepted mismatched diff --git for %q vs %q", rel, other)
+		}
+
+		// Double trailing tab or embedded tab must always be rejected.
+		badTab := strings.Join([]string{
+			"--- a/" + rel + "\t\t",
+			"+++ b/" + rel + "\t\t",
+			"@@ -1 +1 @@",
+			"-before",
+			"+after",
+		}, "\n") + "\n"
+		if _, err := workspace.ParseSingleFilePatch(badTab); err == nil {
+			rt.Fatalf("ParseSingleFilePatch accepted double trailing tab for %q", rel)
+		}
+	})
 }

@@ -47,6 +47,8 @@ describe("admission-api helpers", () => {
     expect(isValidIanaTimezone("UTC")).toBe(true);
     expect(isValidIanaTimezone("Asia/Shanghai")).toBe(true);
     expect(isValidIanaTimezone("America/Los_Angeles")).toBe(true);
+    expect(isValidIanaTimezone("Local")).toBe(false);
+    expect(isValidIanaTimezone("local")).toBe(false);
     expect(isValidIanaTimezone("Mars/Olympus_Mons")).toBe(false);
   });
 });
@@ -117,6 +119,68 @@ describe("windowsOverlap", () => {
         { start: "09:00", end: "11:00", timezone: "Asia/Shanghai" },
       ),
     ).toBe(false);
+  });
+
+  it("detects cross-timezone DST-gap overlaps missed by January/July probes (matching Go admissionline.WindowsOverlap)", () => {
+    // London and New York are 5h apart in Jan & Jul (disjoint for 09:00-14:00),
+    // but only 4h apart during March/October DST gaps (overlapping 13:00-14:00 UTC on 2026-03-16).
+    expect(
+      windowsOverlap(
+        { start: "09:00", end: "14:00", timezone: "Europe/London" },
+        { start: "09:00", end: "14:00", timezone: "America/New_York" },
+      ),
+    ).toBe(true);
+
+    // Same DST-gap overlap restricted to weekdays only.
+    expect(
+      windowsOverlap(
+        { start: "09:00", end: "14:00", days: [1, 2, 3, 4, 5], timezone: "Europe/London" },
+        { start: "09:00", end: "14:00", days: [1, 2, 3, 4, 5], timezone: "America/New_York" },
+      ),
+    ).toBe(true);
+
+    // Southern Hemisphere: Sydney (UTC+10) and Auckland (UTC+12) are 2h apart in Jan & Jul
+    // (disjoint for 09:00-11:00 vs 13:00-15:00), but 3h apart during late-September DST gap
+    // (overlapping 00:00-01:00 UTC on 2026-09-28).
+    expect(
+      windowsOverlap(
+        { start: "09:00", end: "11:00", timezone: "Australia/Sydney" },
+        { start: "13:00", end: "15:00", timezone: "Pacific/Auckland" },
+      ),
+    ).toBe(true);
+
+    // Truly disjoint year-round across London and New York (4h gap never bridges 09:00-12:00 vs 09:00-12:00).
+    expect(
+      windowsOverlap(
+        { start: "09:00", end: "12:00", timezone: "Europe/London" },
+        { start: "09:00", end: "12:00", timezone: "America/New_York" },
+      ),
+    ).toBe(false);
+
+    // Short (< 7 days) transition gap: on 2026-03-08 between 07:00-10:00 UTC, New York (EDT, UTC-4)
+    // and Los Angeles (PST, UTC-8) are 4h apart for 3 hours on Sunday morning.
+    expect(
+      windowsOverlap(
+        { start: "03:00", end: "04:00", days: [7], timezone: "America/New_York" },
+        { start: "23:00", end: "23:59", days: [6], timezone: "America/Los_Angeles" },
+      ),
+    ).toBe(true);
+    // The same 4h-gap window on Monday/Tuesday never occurs during Sunday's 3-hour transition gap.
+    expect(
+      windowsOverlap(
+        { start: "03:00", end: "04:00", days: [2], timezone: "America/New_York" },
+        { start: "23:00", end: "23:59", days: [1], timezone: "America/Los_Angeles" },
+      ),
+    ).toBe(false);
+
+    // buildValidatedSettings surfaces the overlap issue so Save is blocked before PUT.
+    const draft = settingsToDraft(null);
+    draft.global.windows = [
+      createWindowDraft({ name: "uk", start: "09:00", end: "14:00", timezone: "Europe/London" }),
+      createWindowDraft({ name: "us", start: "09:00", end: "14:00", timezone: "America/New_York" }),
+    ];
+    const { issues } = buildValidatedSettings(null, draft);
+    expect(issues.some((i) => i.code === "overlap")).toBe(true);
   });
 });
 

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nwverse/persona-extensions/extensions/avatar2d/internal/rig"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // impSumsFile is the SHA256SUMS file name (pack.SUMS_FILE).
@@ -78,14 +79,8 @@ func reverseStrings(xs []string) []string {
 
 // impInside reports whether path is equal to dir or inside it.
 func impInside(dir, path string) bool {
-	rel, err := filepath.Rel(dir, path)
-	if err != nil {
-		return false
-	}
-	if rel == "." {
-		return true
-	}
-	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+	_, err := pluginkit.ResolveUnder(dir, path)
+	return err == nil
 }
 
 // checkPreviewPath fails early unless path can take the preview: a .png

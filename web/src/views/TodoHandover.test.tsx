@@ -49,8 +49,8 @@ const askPersonaOfMock = vi.hoisted(() => vi.fn(async (..._a: unknown[]) => ({ s
 vi.mock("../lib/ask-persona", () => ({
   askPersonaOf: (...a: unknown[]) => askPersonaOfMock(...a),
 }));
-vi.mock("../lib/outbox", async (orig) => ({
-  ...(await orig<typeof import("../lib/outbox")>()),
+vi.mock("../lib/outbox-ask", async (orig) => ({
+  ...(await orig<typeof import("../lib/outbox-ask")>()),
   queueToSession: (...a: unknown[]) => queueToSessionMock(...a),
   adoptConversation: (...a: unknown[]) => adoptConversationMock(...a),
 }));

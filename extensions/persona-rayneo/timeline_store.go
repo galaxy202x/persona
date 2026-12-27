@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -54,10 +55,16 @@ type segment struct {
 func hashID(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func (s *importer) archive() string {
 	k := s.selection()
-	if s.dir == "" || !hexKey.MatchString(k) {
+	if s.dir == "" || !filepath.IsAbs(s.dir) || !hexKey.MatchString(k) {
 		return ""
 	}
-	return filepath.Join(s.dir, "journal-v1", k)
+	// JoinUnder keeps the selected journal directory inside the data dir even
+	// if the selection key ever carries a separator or escapes via symlink.
+	p, err := pluginkit.JoinUnder(s.dir, "journal-v1", k)
+	if err != nil {
+		return ""
+	}
+	return p
 }
 func localDay(ms int64, zone *time.Location) string {
 	return time.UnixMilli(ms).In(zone).Format(time.DateOnly)
@@ -107,7 +114,10 @@ func saveLine(base string, x line) error {
 	if !hexKey.MatchString(x.Key) || x.At <= 0 || x.End < x.At || x.End > maxMillis || x.Text == "" || len(x.Text) > maxText {
 		return errors.New("invalid timeline record")
 	}
-	path := filepath.Join(base, localDay(x.At, time.UTC), x.Key+".json")
+	path, err := pluginkit.JoinUnder(base, localDay(x.At, time.UTC), x.Key+".json")
+	if err != nil {
+		return err
+	}
 	var old line
 	if readPrivate(path, &old) {
 		if old.Key != x.Key || old.At != x.At || old.End != x.End || old.Text != x.Text || old.Session != x.Session || old.Speaker != x.Speaker {
@@ -310,8 +320,8 @@ type annotation struct {
 	Recap   *digestNote
 }
 
-func (g *segment) annotationPath(base string) string {
-	return filepath.Join(base, localDay(g.From, time.UTC), "note-"+g.Key+".json")
+func (g *segment) annotationPath(base string) (string, error) {
+	return pluginkit.JoinUnder(base, localDay(g.From, time.UTC), "note-"+g.Key+".json")
 }
 func (g *segment) apply(a annotation) {
 	if a.Recap != nil && (slices.Equal(a.Recap.Keys, g.keys()) || a.Recap.Coverage != "" && a.Recap.Coverage == g.coverage()) {
@@ -345,7 +355,10 @@ func (s *importer) annotate(base string, g segment, label string, n *digestNote)
 	if base == "" || base != s.archive() {
 		return errors.New("changed binding")
 	}
-	path := g.annotationPath(base)
+	path, err := g.annotationPath(base)
+	if err != nil {
+		return err
+	}
 	var a annotation
 	readPrivate(path, &a)
 	a.Through = g.Lines[len(g.Lines)-1].Key

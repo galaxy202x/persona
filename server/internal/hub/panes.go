@@ -153,7 +153,7 @@ func (h *Hub) nodeAction(a nodeAction) http.HandlerFunc {
 			}
 		}
 		for flag, fields := range a.requiredUnless {
-			if params[flag] == true || anyActionFlag(params, a.anyUnless) {
+			if params[flag] == true || slices.ContainsFunc(a.anyUnless, func(k string) bool { return params[k] == true }) {
 				continue
 			}
 			for _, k := range fields {
@@ -186,15 +186,6 @@ func (h *Hub) nodeAction(a nodeAction) http.HandlerFunc {
 	})
 }
 
-func anyActionFlag(params map[string]any, flags []string) bool {
-	for _, flag := range flags {
-		if params[flag] == true {
-			return true
-		}
-	}
-	return false
-}
-
 // nodeActions are the routes of those menu items, by path under /api/v1/machines/{mid}/.
 var nodeActions = map[string]nodeAction{
 	"panes/close": {method: "panes.close", timeout: 30 * time.Second, required: []string{"pane"}},
@@ -215,6 +206,9 @@ var nodeActions = map[string]nodeAction{
 		requiredUnless: map[string][]string{"auto_name": {"branch", "path"}}},
 	"worktree/source": {method: "worktree.source", timeout: 35 * time.Second, required: []string{"workspace_id", "kind"}, optional: []string{"query", "locale"}},
 	"worktree/preset": {method: "worktree.preset", timeout: 30 * time.Second, required: []string{"workspace_id", "kind", "name", "directories"}, optional: []string{"locale"}},
+	"worktree/project-groups": {method: "worktree.project_groups", timeout: 45 * time.Second,
+		required: []string{"workspace_id", "kind", "op"}, optional: []string{"revision", "name", "group_id", "project_id", "parent_id", "locale"},
+		strictStrings: []string{"revision", "name", "group_id", "project_id", "parent_id"}, flags: []string{"confirm"}, strictFlags: []string{"confirm"}},
 	"worktree/delete": {method: "worktree.delete", timeout: 150 * time.Second, required: []string{"workspace_id", "kind"}, optional: []string{"preview_token", "locale"}, flags: []string{"preview", "reconcile", "revoke_preview", "force", "delete_branch", "close_only"}, strictFlags: []string{"preview", "reconcile", "revoke_preview", "force", "delete_branch", "close_only"}},
 	// #6115 a new agent in a worktree of its own: made from its folder, told apart, removed when it is closed and the
 	// user says so (the node refuses uncommitted work and unmerged branches unless force, which the user confirms).
@@ -243,6 +237,7 @@ func (h *Hub) paneRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/create", h.withClientOp("worktree_create", h.nodeAction(nodeActions["worktree/create"])))
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/source", h.nodeAction(nodeActions["worktree/source"]))
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/preset", h.nodeAction(nodeActions["worktree/preset"]))
+	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/project-groups", h.nodeAction(nodeActions["worktree/project-groups"]))
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/delete", h.nodeAction(nodeActions["worktree/delete"]))
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/rename", h.nodeAction(nodeActions["worktree/rename"]))
 	api.HandleFunc("POST /api/v1/machines/{mid}/worktree/add", h.nodeAction(nodeActions["worktree/add"]))

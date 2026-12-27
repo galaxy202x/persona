@@ -95,6 +95,15 @@ describe("RewindPicker", () => {
     expect(closed).toBe(1);
   });
 
+  it("says that what the messages told comes up again only when the hub does that", async () => {
+    preview = { target_item_id: "sup#0", turns: 1, supervision: 1, told_again: true };
+    await show(dialog());
+    await click(rows()[0].querySelector("button"));
+    const text = document.querySelector("[data-rewind-confirm]")!.textContent!;
+    expect(text).toContain([t("chat-rewind-list.supervision", { count: 1 }), t("chat-rewind-list.told_again")].join(" "));
+    expect(text).not.toContain(t("chat-rewind-list.not_sent_again"));
+  });
+
   it("hands the owner's words back only for the owner's message", async () => {
     const asked: RewindRequest[] = [];
     preview = { target_item_id: "own#0", turns: 2, supervision: 1 };

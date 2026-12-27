@@ -3,7 +3,8 @@ import { ApiError, enc, HubTimeoutError, isNetworkFailure, pastHub } from "./api
 import { itemHeaders } from "./manager-choice";
 import { apiTaskTwin } from "./task-twin";
 import { parseDeliveryVerification, type DeliveryVerification } from "./delivery-verification";
-import { isLegacySpacesRouteError, type TodoDelivery } from "./todos";
+import type { TodoDelivery } from "./todos";
+import { isLegacySpacesRouteError } from "./todo-links";
 
 /** One diagnostic's display fields. Unrecognized fields and future codes never imply completion. */
 export interface TaskDoneCheck {

@@ -1,12 +1,22 @@
 // The Markdown heading, three required facts and final rule are the versioned terminal report.
 const REPORT = /(?:^|\n)(### Persona (?:work report|工作报告|作業報告)\r?\n(?:\r?\n)?- Status: (?:done|not_done|blocked)\r?\n- Merged: (?:yes|no|n\/a)\r?\n- Deployed: (?:yes|no|n\/a)\r?\n(?:- (?:Did|Artifact|Delivery|Unblock|Verified|Missing|Waiting|Next): [^\r\n]+\r?\n)*(?:\r?\n)?---)(?=[\t \r\n]*(?:\n<oai-mem-citation>[\s\S]*?<\/oai-mem-citation>[\t \r\n]*)?$)/;
-const REPORT_FENCE = /^[\t ]*(`{3,}|~{3,})([^\r\n]*)/gm;
+const REPORT_FENCE_LINE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
+// Matches server/internal/textfmt/work_report.go insideFence: 0-3 leading spaces, no backticks in a backtick
+// opener's info string, and closing fences at least as long as the opener with only trailing spaces or tabs.
 function insideReportFence(before: string): boolean {
   let open = "";
-  for (const [, fence, rest] of before.matchAll(REPORT_FENCE)) {
-    if (!open) open = fence;
-    else if (fence.startsWith(open) && !rest.trim()) open = "";
+  for (const rawLine of before.split("\n")) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    const match = REPORT_FENCE_LINE.exec(line);
+    if (!match) continue;
+    const fence = match[1];
+    const info = match[2];
+    if (!open) {
+      if (fence[0] !== "`" || !info.includes("`")) open = fence;
+    } else if (fence.startsWith(open) && /^[ \t]*$/.test(info)) {
+      open = "";
+    }
   }
   return Boolean(open);
 }
@@ -30,9 +40,9 @@ export function stripCloseout(text: string, complete = true): string {
   let before = text.slice(0, last.index);
   let after = text.slice(last.index + last[0].length);
   // a fence around the block alone goes with it: an empty code box says nothing
-  const open = /(^|\n)[ \t]*(`{3,}|~{3,})[^\n`]*\n[ \t]*$/.exec(before);
-  const close = /^[ \t]*\n[ \t]*(`{3,}|~{3,})[ \t]*(?=\n|$)/.exec(after);
-  if (open && close && open[2] === close[1]) {
+  const open = /(^|\r?\n) {0,3}(`{3,}|~{3,})([^\r\n]*)\r?\n[ \t]*$/.exec(before);
+  const close = /^[ \t]*\r?\n {0,3}(`{3,}|~{3,})[ \t]*(?=\r?\n|$)/.exec(after);
+  if (open && close && !(open[2][0] === "`" && open[3].includes("`")) && close[1].startsWith(open[2])) {
     before = before.slice(0, open.index);
     after = after.slice(close[0].length);
   }

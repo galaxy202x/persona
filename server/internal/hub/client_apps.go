@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 )
 
 // The Persona apps' versions (docs/protocol/protocol.md "Client capabilities and heartbeat"): what each signed-in
@@ -20,14 +21,10 @@ import (
 
 const (
 	clientAppsSetting     = "hub.client_apps"
-	clientAppsMax         = 32                   // the newest kept
-	clientAppsMaxAge      = 180 * 24 * time.Hour // a device not seen for that long is dropped
+	clientAppsMaxAge      = updateprogram.ClientAppsMaxAge // a device not seen for that long is dropped
 	clientAppsLongOffline = 30 * 24 * time.Hour
 	clientAppsResave      = time.Hour // an unchanged report refreshes seen_at in the setting at most this often
 )
-
-// clientAppPlatforms are the apps whose version is their own; the web is left out (the hub serves it).
-var clientAppPlatforms = map[string]bool{"ios": true, "macos": true, "watchos": true, "visionos": true, "android": true, "harmony": true}
 
 type clientApps struct {
 	mu        sync.Mutex
@@ -154,13 +151,12 @@ func (h *Hub) changeClientAppLocked(update clientAppUpdate) bool {
 	}
 	a.byCred[update.cred] = next
 	stale := next.SeenAt.Sub(a.saved[update.cred]) >= clientAppsResave
-	same := had && prev.Platform == next.Platform && prev.Version == next.Version && prev.Build == next.Build &&
-		prev.OS == next.OS && prev.Simulator == next.Simulator && prev.ClientProtocol == next.ClientProtocol &&
-		prev.MinHubProtocol == next.MinHubProtocol
+	prev.SeenAt = next.SeenAt // anything else that differs is a change
+	same := had && prev == next
 	if same && !stale {
 		return false
 	}
-	pruneClientApps(a.byCred, time.Now())
+	updateprogram.PruneClientApps(a.byCred, time.Now())
 	return true
 }
 
@@ -202,7 +198,7 @@ func (h *Hub) clientAppSnapshot(ctx context.Context, now time.Time) (map[string]
 	if !h.loadClientAppsLocked(ctx) {
 		return nil, false
 	}
-	pruneClientApps(a.byCred, now)
+	updateprogram.PruneClientApps(a.byCred, now)
 	return maps.Clone(a.byCred), true
 }
 
@@ -217,48 +213,25 @@ func (h *Hub) clientAppList(ctx context.Context) []assistantwire.ClientApp {
 	return list
 }
 
-// pruneClientApps drops the devices not seen for clientAppsMaxAge and keeps the newest clientAppsMax.
-func pruneClientApps(m map[string]assistantwire.ClientApp, now time.Time) {
-	creds := make([]string, 0, len(m))
-	for k, v := range m {
-		if now.Sub(v.SeenAt) > clientAppsMaxAge {
-			delete(m, k)
-			continue
-		}
-		creds = append(creds, k)
-	}
-	if len(creds) <= clientAppsMax {
-		return
-	}
-	sort.Slice(creds, func(i, j int) bool { return m[creds[i]].SeenAt.After(m[creds[j]].SeenAt) })
-	for _, k := range creds[clientAppsMax:] {
-		delete(m, k)
-	}
-}
-
-func clientAppPlatform(platform string) string {
-	return strings.TrimSuffix(strings.ToLower(platform), "-app")
-}
-
 // clientAppOf is the app a hello describes; false for the web, an extension, an unknown platform or no version.
 // The Apple apps say what their requests' X-Persona-Client says ("ios-app", "1.4.0+52": the version, then the build);
 // Android says "android", its versionName and its versionCode in build. The text goes into the assistant's prompt, so
 // only short version-like tokens are kept.
 func clientAppOf(meta clientMeta) (assistantwire.ClientApp, bool) {
-	platform := clientAppPlatform(meta.Platform)
+	platform := updateprogram.ClientAppPlatform(meta.Platform)
 	version, build := meta.Version, buildText(meta.Build)
 	if v, b, ok := strings.Cut(version, "+"); ok && build == "" {
 		version, build = v, b
 	}
-	version = versionToken(version)
-	if !clientAppPlatforms[platform] || version == "" {
+	version = updateprogram.VersionToken(version)
+	if !updateprogram.ClientAppPlatforms[platform] || version == "" {
 		return assistantwire.ClientApp{}, false
 	}
-	app := assistantwire.ClientApp{Platform: platform, Version: version, Build: versionToken(build),
+	app := assistantwire.ClientApp{Platform: platform, Channel: updateprogram.ClientAppChannel(meta.Channel), Version: version, Build: updateprogram.VersionToken(build),
 		ClientProtocol: max(0, meta.ClientProtocol), MinHubProtocol: max(0, meta.MinHubProtocol),
 		SeenAt: time.Now().UTC().Truncate(time.Second)}
-	if name := versionToken(meta.OS.Name); name != "" {
-		app.OS = strings.TrimSpace(name + " " + versionToken(meta.OS.Version))
+	if name := updateprogram.VersionToken(meta.OS.Name); name != "" {
+		app.OS = strings.TrimSpace(name + " " + updateprogram.VersionToken(meta.OS.Version))
 	}
 	return app, true
 }
@@ -276,13 +249,4 @@ func buildText(raw json.RawMessage) string {
 		}
 	}
 	return ""
-}
-
-// versionToken is s if it is a short run of letters, digits and . _ + - (at most 32), else "".
-func versionToken(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) > 32 || strings.Trim(s, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-") != "" {
-		return ""
-	}
-	return s
 }

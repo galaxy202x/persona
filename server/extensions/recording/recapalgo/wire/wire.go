@@ -19,9 +19,12 @@ import "time"
 // writers map their recordingwire.SpeakerID onto it explicitly.
 type SpeakerID string
 
-// TodoID identifies a to-do carried from an earlier recap. It is a named type
+// ActionTodoID identifies a to-do carried from an earlier recap. It is a named type
 // rather than a bare string so contract fields never weaken the wire ratchet.
-type TodoID string
+type ActionTodoID string
+
+// TodoID preserves the algorithm wire's existing name.
+type TodoID = ActionTodoID
 
 // RefID is the id of a meeting reference (a recording, meeting or calendar
 // item). It is a named type because the wire field is named ID.

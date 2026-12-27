@@ -472,7 +472,7 @@ func ValidateSettings(cfg assistantwire.AdmissionSettings) error {
 		}
 		names[name] = true
 		if g.QuotaPool != nil && !g.QuotaPool.Valid() {
-			return fmt.Errorf("launcher_groups: quota_pool needs a usage source ID and provider claude or codex")
+			return fmt.Errorf("launcher_groups: quota_pool needs a usage source ID (or extension:<extension>/<contribution>) and provider claude, codex, antigravity or auto")
 		}
 		for _, l := range g.Launchers {
 			l = strings.TrimSpace(l)

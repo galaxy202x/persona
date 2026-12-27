@@ -61,7 +61,7 @@ func (n *Node) steerRuntime(ctx context.Context, h *runtimeConn, id string, assi
 		return false, refusal("steer_interrupt_failed", i18n.T(i18n.From(ctx), "rpc-errors.steer_interrupt_failed"), nil)
 	}
 	return false, interruptForSteer(ctx, func(ctx context.Context) (bool, error) {
-		return n.interruptRuntimeTurn(ctx, h, id, false)
+		return n.interruptRuntimeTurn(ctx, h, id, false, "steer", "steer_interrupt")
 	}, func(context.Context) bool {
 		current, ok := h.row(id)
 		return ok && steerrest.AtRest(current.Status)

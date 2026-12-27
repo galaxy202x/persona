@@ -1032,20 +1032,44 @@ public nonisolated enum MeetingsErrorCode: Codable, Hashable, Sendable {
 public nonisolated struct MeetingsError: Codable, Hashable, Sendable {
     public var error: String
     public var code: MeetingsErrorCode
+    /// True only on a 503 calendar_grant_unavailable refusal when the provider could not register the OAuth redirect
+    /// automatically: the owner must add redirect_uri to the app's allowed redirect URLs in console_url before
+    /// opening authorize_url. Absent on every other refusal.
+    public var manual: Bool?
+    /// The OAuth callback URL the owner must register in the provider console when manual is true. Absent otherwise.
+    public var redirectUri: String?
+    /// The provider developer-console page where redirect_uri is added when manual is true. Absent when the hub knows
+    /// no console URL.
+    public var consoleUrl: String?
+    /// The browser OAuth URL the owner opens after registering redirect_uri when manual is true; it carries a
+    /// one-time OAuth state, and the hub never logs it. Absent otherwise.
+    public var authorizeUrl: String?
 
-    public init(error: String = "", code: MeetingsErrorCode = .unknown("")) {
+    public init(error: String = "", code: MeetingsErrorCode = .unknown(""), manual: Bool? = nil, redirectUri: String? = nil, consoleUrl: String? = nil, authorizeUrl: String? = nil) {
         self.error = error
         self.code = code
+        self.manual = manual
+        self.redirectUri = redirectUri
+        self.consoleUrl = consoleUrl
+        self.authorizeUrl = authorizeUrl
     }
 
     enum CodingKeys: String, CodingKey {
         case error
         case code
+        case manual
+        case redirectUri = "redirect_uri"
+        case consoleUrl = "console_url"
+        case authorizeUrl = "authorize_url"
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.error = (try? c.decodeIfPresent(String.self, forKey: .error)) ?? ""
         self.code = (try? c.decodeIfPresent(MeetingsErrorCode.self, forKey: .code)) ?? .unknown("")
+        self.manual = try? c.decodeIfPresent(Bool.self, forKey: .manual)
+        self.redirectUri = try? c.decodeIfPresent(String.self, forKey: .redirectUri)
+        self.consoleUrl = try? c.decodeIfPresent(String.self, forKey: .consoleUrl)
+        self.authorizeUrl = try? c.decodeIfPresent(String.self, forKey: .authorizeUrl)
     }
 }

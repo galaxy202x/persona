@@ -3,7 +3,7 @@
 // schema/extension/examples/assistant-text/fences.json): standalone CommonMark fences only (backticks or tildes, a
 // longer outer fence, any case of the language, LF / CRLF / CR), an example inside another code block does not count,
 // a block that does not read still takes its number, and one never closed shows its fallback only.
-import { isObject } from "./extension-ui-read";
+import { isObject } from "./is-object";
 
 export interface AssistantBlock {
   /** The n-th persona-view block of the text, from 0; -1 for a persona-card block (not numbered). */

@@ -426,6 +426,56 @@ test('Topics goes through the real repository PATCH to the announced public owne
   assert.equal(requests.length, 3);
 });
 
+test('features_changed replaces the features and unlocks the layout without a reconnect', async () => {
+  const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
+  const { model } = fixture();
+  model.profile.hubId = 'example-hub';
+  model.connected = false;
+  model.features = [];
+  let hydrated = 0, greeted = 0;
+  model.hydrateSessionListAfterHello = async () => { hydrated++; };
+  model.flushNotification = async () => {};
+  model.drainAutoSendOfflineQueue = async () => {};
+  const owner = { kind: 'hub_public', hub_scope: 'example-hub', manager_id: 'layout-carrier' };
+  const requests = [];
+  model.repository = new HubRepository({ managerId: 'personal' }, model.local, () => {}, 'personal', {
+    hello() { greeted++; },
+    async request(path, method) {
+      requests.push([method, path]);
+      return JSON.stringify({ layout: { owner, revision: 'first', baseline: [], overrides: [] }, recommendation: { digest: 'example', baseline: [] } });
+    },
+  });
+  const settle = () => new Promise(resolve => setImmediate(resolve));
+  const changed = async (...features) => {
+    model.event(JSON.stringify({ type: 'features_changed', features, ui_placements_owner: owner }));
+    await settle();
+  };
+  assert.ok(model.helloFeaturesList().includes('features_changed'));
+  await changed('ui_placements_v1');
+  assert.deepEqual(model.features, [], 'nothing before this connection said hello');
+
+  model.event(JSON.stringify({ type: 'hello', hub_id: owner.hub_scope, features: ['example'], ui_placements_owner: owner }));
+  await settle();
+  assert.equal(model.publicPlacementEditorStatus, 'offline');
+  assert.deepEqual(requests, []);
+
+  await changed('ui_placements_v1', 'terminal_panes');
+  assert.deepEqual(model.features, ['ui_placements_v1', 'terminal_panes']);
+  assert.equal(model.publicPlacementEditorStatus, 'ready');
+  const shown = model.publicPlacementRead;
+  await changed('ui_placements_v1');
+  assert.equal(requests.length, 1);
+
+  await changed();
+  assert.deepEqual(model.features, []);
+  assert.equal(model.publicPlacementEditorStatus, 'offline');
+  assert.equal(model.publicPlacementRead, shown);
+  await changed('ui_placements_v1');
+  assert.equal(model.publicPlacementEditorStatus, 'ready');
+  assert.equal(requests.length, 2);
+  assert.deepEqual([hydrated, greeted], [1, 1], 'the socket stayed up: nothing else a hello starts runs again');
+});
+
 test('model style uses the same negotiated public path for GET, set and restore and stops writing on downgrade', async () => {
   const { HubRepository } = await import('../entry/src/main/ets/models/HubRepository.ets');
   const { model } = fixture();

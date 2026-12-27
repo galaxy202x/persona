@@ -49,7 +49,7 @@ func (h recordsHost) ToolTask(ctx context.Context, id assistantwire.TaskID) (tas
 }
 
 func (h recordsHost) ConfirmToolWrite(ctx context.Context, machine, self, tool, title string, args json.RawMessage) (string, bool, error) {
-	if ok, outcome, err := h.s.confirmOutbound(ctx, machine, self, tool, string(args), title, args); err != nil || !ok {
+	if ok, outcome, err := h.s.outboundGate().Confirm(ctx, machine, self, tool, string(args), title, args); err != nil || !ok {
 		refusal, err := todoNotAllowed(outcome, err)
 		return refusal, false, err
 	}

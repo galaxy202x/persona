@@ -1,6 +1,7 @@
 // What a file's name says it is: the one table behind FileGlyph (file-glyph.tsx), so a file has the same icon and color
 // in a message's link, the files panel, a file card and a search result. It loads after the first screen.
-import { DELIMITED_EXTS, extOf, IMAGE_EXTS, WORKBOOK_EXTS } from "../../../lib/files";
+import { extOf, IMAGE_EXTS } from "../../../lib/files";
+import { DELIMITED_EXTS, WORKBOOK_EXTS } from "../../../lib/file-links";
 import type { IconName } from "../../../ui/icons";
 
 /** `color` only for what people look for among other files; without one the icon takes the color of its place. */

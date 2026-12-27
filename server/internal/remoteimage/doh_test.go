@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // fakeIP is what a fake-IP proxy's resolver answers for every outside name (built from bytes: the privacy scan reads
@@ -185,5 +186,42 @@ func TestLiteralFakeIPDoesNotConsultDoH(t *testing.T) {
 				t.Fatalf("refused literal IP, yet dialled %v (%d requests)", r.dialed, r.hits.Load())
 			}
 		})
+	}
+}
+
+func TestDoHCacheDoesNotPinStaleEntryOnBackwardClockStep(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	r, asked := dohRig(t, func(_ string, kind int) (int, any) {
+		if kind == 1 {
+			return 200, dohAnswer(1, publicIP)
+		}
+		return 200, map[string]any{"Status": 0}
+	})
+	r.f.o.now = func() time.Time { return now }
+
+	if _, err := r.f.realAddrs(t.Context(), "img.test"); err != nil {
+		t.Fatalf("first realAddrs: %v", err)
+	}
+	firstQueries := asked.Load()
+	if firstQueries == 0 {
+		t.Fatal("expected initial DoH query")
+	}
+
+	// Within dohFor, cached answer is reused without another DoH lookup.
+	now = now.Add(10 * time.Second)
+	if _, err := r.f.realAddrs(t.Context(), "img.test"); err != nil {
+		t.Fatalf("cached realAddrs: %v", err)
+	}
+	if asked.Load() != firstQueries {
+		t.Fatalf("cached lookup triggered extra DoH queries: got %d, want %d", asked.Load(), firstQueries)
+	}
+
+	// Stepping the clock backward by 10 minutes makes remaining lifetime > dohFor; entry must not stay pinned.
+	now = now.Add(-10 * time.Minute)
+	if _, err := r.f.realAddrs(t.Context(), "img.test"); err != nil {
+		t.Fatalf("realAddrs after backward clock step: %v", err)
+	}
+	if asked.Load() <= firstQueries {
+		t.Fatalf("backward clock step reused stale DoH cache entry (queries=%d, want >%d)", asked.Load(), firstQueries)
 	}
 }

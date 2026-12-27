@@ -101,7 +101,7 @@ func TestOrcaItemAnswerMeetsARestart(t *testing.T) {
 		}, []string{"**Find latency wins**", unclear}, 1},
 		{"answered as Orca stops and the card is taken down", false, func(w *itemWorld) {
 			w.goesAway("Orca")
-			w.last, w.lastWords = &itemReply{res: proto.Resolution{Text: "words 1"}}, "words 1"
+			w.last, w.lastWords, w.lastAnswer = w.cards[0], "words 1", proto.Resolution{Text: "words 1"}
 			w.reads()
 		}, []string{"**Find latency wins**", "The bot didn’t get your last answer, " + stopped}, 0},
 		{"taken down as Orca stops, then the node restarts", false, func(w *itemWorld) {
@@ -147,12 +147,16 @@ func TestAnsweredOrcaItemLeavesTheBotsRow(t *testing.T) {
 	}
 	w.reads()
 	row("the card is up", 1)
-	told := w.local.told
+	told := func() int {
+		w.local.mu.Lock()
+		defer w.local.mu.Unlock()
+		return w.local.told
+	}
+	before := told()
 	w.answers("words 1")
 	row("the bot has the answer", 0)
-	if w.local.told == told {
-		t.Fatal("the manager was not told to read the bots again")
-	}
+	// The bridge tells the manager after it has kept the answer, so this may still be on its way when all else rests.
+	w.until("the manager to be told to read the bots again", func() bool { return told() > before })
 	w.goesAway("the node")
 	row("the node restarts", 0)
 	w.nodeRuns(true)
@@ -232,13 +236,14 @@ type itemWorld struct {
 	ran    bool   // Orca ran when the bridge last read
 	saw    string // the question the bridge saw then
 
-	mu        sync.Mutex // guards what the bridge's goroutines see too
-	clock     time.Time
-	question  string // the event of the question the item waits on; "" while it waits on none
-	noHub     bool
-	cards     []*itemCard
-	last      *itemReply // the owner's answer to the next card the bridge takes down, given just before
-	lastWords string
+	mu         sync.Mutex // guards what the bridge's goroutines see too
+	clock      time.Time
+	question   string // the event of the question the item waits on; "" while it waits on none
+	noHub      bool
+	cards      []*itemCard
+	last       *itemCard // the card the owner will answer just before it is taken down
+	lastWords  string
+	lastAnswer proto.Resolution
 }
 
 func newItemWorld(t *testing.T, tb rapid.TB, ownerOnly bool) *itemWorld {
@@ -338,14 +343,15 @@ func (w *itemWorld) drawOwner() {
 	w.owner(c, over, words, res)
 }
 
-// drawLastMoment has the owner answer the next card the bridge takes down just before it does.
+// drawLastMoment prepares an answer only for the current card. Another may be up by the next withdrawal.
 func (w *itemWorld) drawLastMoment() {
 	w.last = nil
 	if len(w.cards) == 0 || w.cards[len(w.cards)-1].over != itemUp || !rapid.Bool().Draw(w.rt, "answered as it is taken down") {
 		return
 	}
-	if words, res := w.drawAnswer(w.cards[len(w.cards)-1].text); words != "" {
-		w.last, w.lastWords = &itemReply{res: res}, words
+	c := w.cards[len(w.cards)-1]
+	if words, res := w.drawAnswer(c.text); words != "" {
+		w.last, w.lastWords, w.lastAnswer = c, words, res
 	}
 }
 
@@ -449,8 +455,8 @@ func (w *itemWorld) takenDown(id string) {
 	defer w.mu.Unlock()
 	switch c := w.card(id); {
 	case c == nil || c.over != itemUp:
-	case w.last != nil:
-		w.ends(c, itemAnswered, w.lastWords, w.last.res)
+	case w.last == c:
+		w.ends(c, itemAnswered, w.lastWords, w.lastAnswer)
 		w.last = nil
 	default:
 		w.ends(c, itemTakenDown, "", proto.Resolution{Dismiss: true})
@@ -565,7 +571,13 @@ func (w *itemWorld) nodeRuns(on bool) {
 	served.Go(func() { _ = hub.Serve(ctx, hubEnd) })
 	served.Go(func() { _ = b.peer.Serve(ctx, bridgeEnd) })
 	w.bridge, w.life = b, ctx
-	w.stop = func() { cancel(); _ = hubEnd.Close(); _ = bridgeEnd.Close(); served.Wait() }
+	w.stop = func() {
+		cancel()
+		_ = hubEnd.Close()
+		_ = bridgeEnd.Close()
+		served.Wait()
+		b.bots.wg.Wait() // like Run, finish keeping answers before the next bridge starts
+	}
 }
 
 func (w *itemWorld) hubLink(on bool) {
@@ -773,19 +785,36 @@ func (w *itemWorld) decide(c *itemCall) {
 
 // ---- what must hold ----
 
+// Two questions can get the same pick. The older answer can reach Orca after the owner has given both.
+func TestOrcaItemAnswersWithTheSameWords(t *testing.T) {
+	w := &itemWorld{TB: t}
+	for _, id := range []string{"orcaitem_1", "orcaitem_2"} {
+		w.cards = append(w.cards, &itemCard{id: id, over: itemAnswered, given: true, words: "Front end", sent: map[string]string{}})
+	}
+	for _, card := range w.cards {
+		call := &itemCall{method: itemMessageMethod, id: orcart.OperationID(time.UnixMilli(0), card.id), text: "Which first? → Front end"}
+		if got := w.checkTry(call); got != card {
+			t.Fatalf("message for %s attributed to %s", card.id, got.id)
+		}
+	}
+}
+
 // checkTry is invariant 3, and 5's bound: c carries an answer the owner gave, under the one id that answer has.
 func (w *itemWorld) checkTry(c *itemCall) *itemCard {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var card *itemCard
 	for _, had := range w.cards {
-		if had.sent[c.method] == c.id {
-			card = had
+		if had.over != itemAnswered || !had.given {
+			continue
 		}
-	}
-	for _, had := range slices.Backward(w.cards) {
-		if card == nil && had.over == itemAnswered && had.given && had.sent[c.method] == "" && strings.HasSuffix(c.text, had.words) {
+		id := had.id // a comment uses the card id directly
+		if c.method == itemMessageMethod {
+			id = orcart.OperationID(time.UnixMilli(0), had.id)
+		}
+		if c.id == id {
 			card, had.sent[c.method] = had, c.id
+			break
 		}
 	}
 	most := map[string]int{itemMessageMethod: 3, itemCommentMethod: 1}[c.method]

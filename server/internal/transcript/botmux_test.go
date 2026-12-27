@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 const botmuxFixtures = "../../../spec/fixtures/botmux/cases.json"
@@ -767,4 +768,159 @@ func TestBotmuxSendCountMatchesDecoder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBotmuxSendRedirectsAndHeredocDelimiters(t *testing.T) {
+	t.Run("supported redirects and heredoc forms decode reply text", func(t *testing.T) {
+		cases := []struct {
+			name    string
+			command string
+			want    string
+		}{
+			{
+				name:    "combined stdout+stderr redirect",
+				command: `botmux send 'done' &>/dev/null`,
+				want:    "done",
+			},
+			{
+				name:    "combined stdout+stderr append redirect",
+				command: `botmux send 'done' &>>/tmp/botmux.log`,
+				want:    "done",
+			},
+			{
+				name:    "cd then combined redirect",
+				command: `cd /tmp && botmux send 'done' &>/dev/null`,
+				want:    "done",
+			},
+			{
+				name:    "double-quoted redirect target with space",
+				command: `botmux send 'done' >"/tmp/out log.txt"`,
+				want:    "done",
+			},
+			{
+				name:    "single-quoted stderr redirect target",
+				command: `botmux send 'done' 2>'/tmp/err log.txt'`,
+				want:    "done",
+			},
+			{
+				name:    "combined redirect with quoted target",
+				command: `botmux send 'done' &>"/tmp/all log.txt"`,
+				want:    "done",
+			},
+			{
+				name:    "escaped space in redirect target",
+				command: `botmux send 'done' >/tmp/out\ log.txt`,
+				want:    "done",
+			},
+			{
+				name:    "quoted 1 immediately before redirect stays reply text",
+				command: `botmux send "1">/dev/null`,
+				want:    "1",
+			},
+			{
+				name:    "quoted 2 immediately before redirect stays reply text",
+				command: `botmux send ok '2'>>/tmp/out.log`,
+				want:    "ok 2",
+			},
+			{
+				name:    "backslash-escaped 1 immediately before redirect stays reply text",
+				command: `botmux send \1>/dev/null`,
+				want:    "1",
+			},
+			{
+				name:    "unquoted 1> and 2>&1 stay file descriptor redirects",
+				command: `botmux send 'done' 1>/dev/null 2>&1`,
+				want:    "done",
+			},
+			{
+				name:    "heredoc delimiter immediately followed by semicolon",
+				command: "botmux send <<'EOF'; echo ok\nhello\nEOF",
+				want:    "hello",
+			},
+			{
+				name:    "heredoc delimiter immediately followed by and-list",
+				command: "botmux send <<'EOF'&& true\nhello\nEOF",
+				want:    "hello",
+			},
+			{
+				name:    "heredoc delimiter immediately followed by redirect",
+				command: "botmux send <<'EOF'>/dev/null\nhello\nEOF",
+				want:    "hello",
+			},
+			{
+				name:    "heredoc delimiter immediately followed by combined redirect",
+				command: "botmux send <<'EOF'&>/dev/null\nhello\nEOF",
+				want:    "hello",
+			},
+			{
+				name:    "quoted heredoc delimiter containing spaces",
+				command: "botmux send <<'END MSG'\nhello\nEND MSG",
+				want:    "hello",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := BotmuxSend(tc.command)
+				if got == nil || got.Text != tc.want {
+					t.Fatalf("BotmuxSend(%q) = %+v, want text %q", tc.command, got, tc.want)
+				}
+			})
+		}
+	})
+
+	t.Run("unsafe or malformed redirect targets still fail closed", func(t *testing.T) {
+		for _, cmd := range []string{
+			`botmux send 'done' >"$OUT"`,
+			"botmux send 'done' >\"`id`\"",
+			`botmux send 'done' >"/tmp/unclosed`,
+			`botmux send 'done' &>`,
+			"botmux send <<'EOF\nhi\nEOF",
+			"botmux send <<EOF; echo ok\n$SECRET\nEOF",
+		} {
+			if got := BotmuxSend(cmd); got != nil {
+				t.Fatalf("BotmuxSend(%q) = %+v, want nil", cmd, got)
+			}
+		}
+	})
+}
+
+func TestBotmuxShellWordsRedirectsRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		msg := rapid.SampledFrom([]string{"1", "2", "done", "status ok", "hello world"}).Draw(t, "msg")
+		redirOp := rapid.SampledFrom([]string{">", ">>", "1>", "2>", "&>", "&>>"}).Draw(t, "redirOp")
+		quotedTarget := rapid.Bool().Draw(t, "quotedTarget")
+		target := "/tmp/botmux.log"
+		if quotedTarget {
+			target = `"/tmp/botmux out.log"`
+		}
+		useHeredoc := rapid.Bool().Draw(t, "useHeredoc")
+		var cmd string
+		if useHeredoc {
+			delim := rapid.SampledFrom([]string{"'EOF'", `"END MSG"`}).Draw(t, "delim")
+			rawDelim := strings.Trim(delim, `'"`)
+			redirSep := redirOp + target
+			if redirOp == "1>" || redirOp == "2>" {
+				redirSep = " " + redirSep
+			}
+			sep := rapid.SampledFrom([]string{"; echo ok", "&& true", redirSep}).Draw(t, "sep")
+			cmd = "botmux send <<" + delim + sep + "\n" + msg + "\n" + rawDelim
+		} else {
+			spaceBeforeRedir := " "
+			if redirOp != "1>" && redirOp != "2>" {
+				spaceBeforeRedir = rapid.SampledFrom([]string{"", " "}).Draw(t, "spaceBeforeRedir")
+			}
+			cmd = "botmux send " + `"` + msg + `"` + spaceBeforeRedir + redirOp + target
+		}
+		got := BotmuxSend(cmd)
+		if got == nil || got.Text != msg {
+			t.Fatalf("BotmuxSend(%q) = %+v, want %q", cmd, got, msg)
+		}
+		calls, ok := botmuxSendCalls(cmd)
+		if !ok || len(calls) != 1 {
+			t.Fatalf("botmuxSendCalls(%q) = (%v, %t), want 1 call", cmd, calls, ok)
+		}
+		if !useHeredoc && (len(calls[0]) != 3 || calls[0][2] != msg) {
+			t.Fatalf("botmuxSendCalls(%q) = %q, disagreeing with BotmuxSend %q", cmd, calls[0], got.Text)
+		}
+	})
 }

@@ -119,6 +119,7 @@
   "tray_hang_up": "挂断",
   "tray_recording": "正在录「{name}」",
   "tray_stop_recording": "结束录音",
+  "island_counts": "{needsYou} 项需要你，{working} 项处理中，{unread} 项未读",
   "island_pause": "暂停",
   "island_resume": "继续",
   "island_recording": "录音中",

@@ -152,6 +152,80 @@ class AtomicPublicationTests(unittest.TestCase):
             with self.subTest(malformed=malformed), self.assertRaises(ValueError):
                 atomic.validate_release(malformed)
 
+    def test_republish_treats_corrupt_deflate_gzip_stream_as_corrupt_not_zlib_crash(self):
+        stage, published = self.stage(42)
+        atomic.publish(self.directory, stage)
+        gz_path = self.directory / (published["sha256"] + ".apk.gz")
+        # Valid 10-byte gzip header followed by invalid deflate block triggers zlib.error in gzip.open().read().
+        gz_path.write_bytes(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03\xff\xff\xff\xff\xff\xff\xff\xff")
+        self.assertFalse(atomic.gzip_matches_apk(gz_path, published["sha256"]))
+        retry_stage, _ = self.stage(42)
+        with self.assertRaisesRegex(ValueError, "corrupt"):
+            atomic.publish(self.directory, retry_stage)
+
+    def test_staged_symlink_apk_is_rejected(self):
+        stage, release = self.stage(42, b"apk-42")
+        outside = stage.parent / "outside.apk"
+        outside.write_bytes(b"apk-42")
+        staged_apk = stage / (release["sha256"] + ".apk")
+        staged_apk.unlink()
+        staged_apk.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "staged APK"):
+            atomic.publish(self.directory, stage)
+
+    def test_gzip_copy_cleans_up_corrupt_artifact_on_failure_and_rejects_symlink(self):
+        stage, release = self.stage(42, b"apk-42")
+        apk = stage / (release["sha256"] + ".apk")
+        gz_copy = apk.with_name(apk.name + ".gz")
+
+        # Hash mismatch during decode verification must remove the staged .apk.gz file.
+        with self.assertRaisesRegex(ValueError, "gzip copy does not decode"):
+            atomic.gzip_copy(apk, "0" * 64)
+        self.assertFalse(gz_copy.exists())
+
+        # Write/fsync failure must also clean up the partial .apk.gz file.
+        with mock.patch.object(atomic.os, "fsync", side_effect=OSError("injected fsync failure")):
+            with self.assertRaisesRegex(OSError, "injected fsync failure"):
+                atomic.gzip_copy(apk, release["sha256"])
+        self.assertFalse(gz_copy.exists())
+
+        # Pre-existing symlink at <apk>.gz must be rejected without modifying its target.
+        outside = stage.parent / "outside.gz"
+        outside.write_bytes(b"keep-me")
+        gz_copy.symlink_to(outside)
+        with self.assertRaisesRegex(ValueError, "regular file"):
+            atomic.gzip_copy(apk, release["sha256"])
+        self.assertEqual(outside.read_bytes(), b"keep-me")
+        self.assertTrue(gz_copy.is_symlink())
+
+    def test_publish_rejects_symlink_or_non_regular_published_manifest(self):
+        self.directory.mkdir(parents=True, exist_ok=True)
+        outside = self.root / "outside-latest.json"
+        outside.write_text(json.dumps(dict(version_code=1, sha256="a" * 64, size=10)))
+        manifest = self.directory / "latest.json"
+
+        # Symlink to an external manifest file.
+        manifest.symlink_to(outside)
+        stage, _ = self.stage(42)
+        with self.assertRaisesRegex(ValueError, "published manifest"):
+            atomic.publish(self.directory, stage)
+        self.assertTrue(manifest.is_symlink())
+
+        # Dangling symlink (exists() is False while is_symlink() is True).
+        outside.unlink()
+        stage2, _ = self.stage(43)
+        with self.assertRaisesRegex(ValueError, "published manifest"):
+            atomic.publish(self.directory, stage2)
+        self.assertTrue(manifest.is_symlink())
+
+        # Directory at latest.json.
+        manifest.unlink()
+        manifest.mkdir()
+        stage3, _ = self.stage(44)
+        with self.assertRaisesRegex(ValueError, "published manifest"):
+            atomic.publish(self.directory, stage3)
+        self.assertTrue(manifest.is_dir())
+
 
 class ApkValidationTests(unittest.TestCase):
     def setUp(self):

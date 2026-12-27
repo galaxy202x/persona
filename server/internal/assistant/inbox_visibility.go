@@ -560,7 +560,7 @@ func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid
 		return true
 	}
 	if sp := noted[sid]; sp != "" {
-		if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+		if pol := s.trackPolicy(ctx, sp); pol.ConfirmsOutbound() || pol.Redacts() {
 			return true
 		}
 	}
@@ -587,7 +587,7 @@ func (s *Service) ownerStyleTodoBlocked(ctx context.Context, t Todo) bool {
 		}
 		if ag.Cwd != "" {
 			if sp := identity.SpaceAt(ag.Cwd); sp != "" {
-				if pol := s.trackPolicy(ctx, sp); pol.ConfirmOutbound || pol.Redact {
+				if pol := s.trackPolicy(ctx, sp); pol.ConfirmsOutbound() || pol.Redacts() {
 					return true
 				}
 			}

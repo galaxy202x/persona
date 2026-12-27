@@ -140,7 +140,7 @@ func TestTopicRootOpensATodo(t *testing.T) {
 		t.Fatalf("the main conversation's task cards: %v, want %v and the one for %s", got, cardsBefore, todo.ID)
 	}
 	row, err := database.GetTodo(context.Background(), todo.ID)
-	if err != nil || row == nil || row.Origin != "m1" {
+	if err != nil || row == nil || row.Origin != "m1" || row.ItemType != db.ItemTypeTask {
 		t.Fatalf("stored: %+v %v", row, err)
 	}
 	if got := decisionsOf(t, database, todo.ID); len(got) != 0 {

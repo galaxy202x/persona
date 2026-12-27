@@ -125,3 +125,29 @@ func TestRuleScrubKeepsSmallStyleCounts(t *testing.T) {
 		t.Errorf("English placeholders: %s", got)
 	}
 }
+
+func TestScrubberTerminatesAndProtectsPlaceholders(t *testing.T) {
+	// Names that overlap with English placeholders ("Someone", "Group", "Project", "Link", "Email")
+	// previously caused infinite replacement loops and corrupted earlier placeholders.
+	s := NewScrubber(
+		"en",
+		[]string{"Someone", "Link", "Email", "Alex"},
+		[]string{"Group", "a group"},
+		[]string{"Project", "a project", "Bluebird"},
+	)
+	in := "Ask Alex Alex and Someone about Project, Bluebird, a group, Group, https://example.com/a and me@example.com, @Alex, 2026-12-08"
+	got := s.Text(in)
+	want := "Ask [someone] [someone] and [someone] about [a project], [a project], [a group], [a group], [link] and [email], @[someone], [number]"
+	if got != want {
+		t.Fatalf("Text() = %q, want %q", got, want)
+	}
+	// Substrings inside larger words must still stay untouched.
+	if untouched := s.Text("Alexander works on projection and regrouping"); untouched != "Alexander works on projection and regrouping" {
+		t.Fatalf("whole-word boundary broken: %q", untouched)
+	}
+	// Non-ASCII names matching Chinese placeholder tokens must not corrupt already-emitted placeholders.
+	zh := NewScrubber("zh-Hans", []string{"链接"}, []string{"某项目"}, []string{"蓝鸟"})
+	if gotZh := zh.Text("见 https://example.com 蓝鸟 和 链接"); gotZh != "见 【链接】 【某项目】 和 【某人】" {
+		t.Fatalf("zh placeholder protection broken: %q", gotZh)
+	}
+}

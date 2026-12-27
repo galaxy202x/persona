@@ -5,7 +5,7 @@ import { t } from "../i18n";
 import { credentialOwner } from "./api";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
 import { feedCacheScope, scopedKey } from "./feed-cache";
-import { pendingOutgoing, type AgentMessage, type AgentOutboxEntry, type Outgoing } from "./agents";
+import { type AgentMessage, type AgentOutboxEntry, type Outgoing } from "./agents";
 
 const STORAGE_NAME = "agent-outgoing-v1";
 const MAX_KEPT_SENT = 20;
@@ -168,4 +168,19 @@ export function reconcilePersonalOutgoing(entries: Outgoing[], messages: AgentMe
   });
   const pending = pendingOutgoing(reconciled, messages);
   return sameEntries(entries, pending) ? entries : pending;
+}
+
+export const messageText = (m: AgentMessage) => m.blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
+
+// Persisted messages lose the clientId (externalId changes from local:<clientId>), so a local bubble is dropped once
+// a user message with the same text, no older than it was typed (with clock slack), shows up.
+export function pendingOutgoing(out: Outgoing[], messages: AgentMessage[], slackMs = 120_000): Outgoing[] {
+  const used = new Set<string>();
+  return out.filter((o) => {
+    if (o.status === "failed" || o.status === "sending") return true;
+    const m = messages.find((x) => !used.has(x.externalId) && x.role === "user" && x.createTimeMs >= o.at - slackMs && messageText(x).trim() === o.text.trim());
+    if (!m) return true;
+    used.add(m.externalId);
+    return false;
+  });
 }

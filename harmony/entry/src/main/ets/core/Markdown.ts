@@ -495,9 +495,13 @@ function appendEntityQuery(base: string, manager?: string, itemId?: string): str
   return base + (base.includes('?') ? '&' : '?') + params.join('&');
 }
 
+function isSafeEntitySegment(segment: string): boolean {
+  return segment.length > 0 && segment !== '.' && segment !== '..' && !segment.includes('/') && !segment.includes('\\');
+}
+
 export function stripPersonaUriQuery(address: string): string {
   const clean = (address || '').trim();
-  if (!clean.startsWith('persona://')) return clean;
+  if (!clean.toLowerCase().startsWith('persona://')) return clean;
   const hashIdx = clean.indexOf('#');
   const withoutHash = hashIdx >= 0 ? clean.slice(0, hashIdx) : clean;
   const qIdx = withoutHash.indexOf('?');
@@ -514,13 +518,14 @@ export function parseMarkdownEntityRoute(destination: string): MarkdownEntityRou
   const manager = queryParamValue(query, 'manager') || undefined;
   const itemId = queryParamValue(query, 'at') || undefined;
 
-  if (pathOnly.startsWith('persona://')) {
+  if (pathOnly.toLowerCase().startsWith('persona://')) {
     const rest = pathOnly.slice('persona://'.length);
     const slash = rest.indexOf('/');
     if (slash <= 0) return undefined;
     const host = rest.slice(0, slash).toLowerCase();
     const tail = rest.slice(slash + 1);
     const parts = tail.split('/').filter((p: string) => p.length > 0).map(safeDecodeSegment);
+    if (parts.some((p: string) => !isSafeEntitySegment(p))) return undefined;
     if (host === 'task' && parts.length === 1) {
       return {
         kind: 'task',
@@ -547,7 +552,7 @@ export function parseMarkdownEntityRoute(destination: string): MarkdownEntityRou
         id: parts.slice(1).join('/'),
         manager,
         itemId,
-        openAddress: appendEntityQuery(pathOnly, manager, itemId)
+        openAddress: appendEntityQuery('persona://kb/' + parts.map((p: string) => encodeURIComponent(p)).join('/'), manager, itemId)
       };
     }
     return undefined;
@@ -555,13 +560,14 @@ export function parseMarkdownEntityRoute(destination: string): MarkdownEntityRou
 
   if (!pathOnly.startsWith('/') || pathOnly.startsWith('//')) return undefined;
   const parts = pathOnly.slice(1).split('/').filter((p: string) => p.length > 0).map(safeDecodeSegment);
+  if (parts.some((p: string) => !isSafeEntitySegment(p))) return undefined;
   if (parts.length === 2 && parts[0] === 'todos') {
     const id = parts[1];
     return { kind: 'task', id, manager, itemId, openAddress: appendEntityQuery('persona://task/' + encodeURIComponent(id), manager, itemId) };
   }
   if (parts.length === 1 && parts[0] === 'todos') {
     const todoId = queryParamValue(query, 'id');
-    if (todoId) {
+    if (todoId && isSafeEntitySegment(todoId)) {
       return { kind: 'task', id: todoId, manager, itemId, openAddress: appendEntityQuery('persona://task/' + encodeURIComponent(todoId), manager, itemId) };
     }
   }
@@ -672,11 +678,13 @@ function rewriteTodoLinksOutsideCode(
         if (!(rawLabel.startsWith('`') && rawLabel.endsWith('`'))) {
           const resolved = resolveCachedTodoTitle(rawLabel, candidate.url, todos, defaultManager);
           if (resolved.matched && resolved.text !== trimmedLabel) {
-            const safeTitle = resolved.text.replace(/[\[\]]/g, '');
-            const destTail = candidate.source.slice(rawLabel.length + 2);
-            out += '[' + safeTitle + ']' + destTail;
-            i = candidate.end;
-            continue;
+            const safeTitle = resolved.text.replace(/[\[\]]/g, '').replace(/[\r\n]+/g, ' ').trim();
+            if (safeTitle && safeTitle !== trimmedLabel) {
+              const destTail = candidate.source.slice(rawLabel.length + 2);
+              out += '[' + safeTitle + ']' + destTail;
+              i = candidate.end;
+              continue;
+            }
           }
         }
         out += candidate.source;
@@ -948,6 +956,7 @@ function emphasisClose(value: string, start: number, delimiter: string): number 
       if (delimiterLength !== delimiter.length) { index += delimiterLength; continue; }
       const before = value[index - 1] || '';
       const after = value[index + delimiter.length] || '';
+      if (delimiter[0] === '_' && isWordCharacter(after)) { index += delimiterLength; continue; }
       if (before.trim().length > 0 && (delimiter.length > 1 || after !== delimiter[0])) return index;
       index += delimiterLength;
       continue;
@@ -962,10 +971,15 @@ function isWordCharacter(value: string): boolean {
 }
 
 function trimBareUrl(value: string): string {
-  let result = value.replace(/[.,;:!?，。！？；：、"']+$/, '');
+  let result = value;
   let changed = true;
   while (changed) {
     changed = false;
+    const stripped = result.replace(/[.,;:!?，。！？；：、"']+$/, '');
+    if (stripped !== result) {
+      result = stripped;
+      changed = true;
+    }
     if (result.endsWith(')') && (result.match(/\)/g) || []).length > (result.match(/\(/g) || []).length) {
       result = result.slice(0, -1); changed = true;
     }
@@ -1219,7 +1233,7 @@ export function parseInlineMarkdown(value: string): MarkdownInline[] {
     if (delimiter && !escapedAt(value, index)) {
       const next = value[index + delimiter.length] || '';
       const before = value[index - 1] || '';
-      const underscoreInWord = delimiter === '_' && isWordCharacter(before) && isWordCharacter(next);
+      const underscoreInWord = (delimiter === '_' || delimiter === '__') && isWordCharacter(before) && isWordCharacter(next);
       const close = next.trim().length > 0 && !underscoreInWord ? emphasisClose(value, index, delimiter) : -1;
       if (close > index + delimiter.length) {
         flush();

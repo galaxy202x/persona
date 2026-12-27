@@ -1,16 +1,19 @@
 package docwriter
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/echo"
 	"github.com/nwverse/persona/server/extensions/recording/kbport"
 )
 
@@ -21,6 +24,9 @@ const (
 	maxLivePositions = 20000
 	maxLiveBytes     = 4 << 20
 	liveProjection   = "live.json"
+
+	sourceHub    = "hub"
+	sourceDevice = "device"
 )
 
 // liveSegment is one finished live sentence kept by position.
@@ -145,6 +151,21 @@ type privateAsk struct {
 // PrivateAsk is the exported alias of one owner-private in-meeting Q&A record.
 type PrivateAsk = privateAsk
 
+// liveBatch is a batch on its way to the meeting's room: noted before it is sent, so that asking again after a lost
+// answer or a restart sends the same lines under the same message id.
+type liveBatch struct {
+	MsgID   string    `json:"msg_id"`
+	From    int       `json:"from"`
+	Upto    int       `json:"upto"`
+	SoFar   bool      `json:"so_far,omitempty"`
+	End     bool      `json:"end,omitempty"`
+	Asks    []string  `json:"asks,omitempty"`
+	DoubtAt time.Time `json:"doubt_at,omitzero"` // when it was first unknown whether it went
+}
+
+// LiveBatch is the exported alias of a batch on its way.
+type LiveBatch = liveBatch
+
 // liveDoc is live.json: the live log of an attended meeting and what became of it.
 type liveDoc struct {
 	Segments           []liveSegment     `json:"segments"`
@@ -154,6 +175,8 @@ type liveDoc struct {
 	FedAt              time.Time         `json:"fed_at,omitzero"`
 	EndedAt            time.Time         `json:"ended_at,omitzero"`
 	EndFed             bool              `json:"end_fed,omitempty"`
+	Feeding            *liveBatch        `json:"feeding,omitempty"`
+	Doubt              int               `json:"doubt,omitempty"` // lines in batches nobody knows the room got
 	Problem            string            `json:"problem,omitempty"`
 	Full               bool              `json:"full,omitempty"`
 	Asks               []liveAsk         `json:"asks,omitempty"`
@@ -572,4 +595,228 @@ func (s *Service) LiveAppend(ctx context.Context, id string, from int, segs []Li
 		return Live{}, err
 	}
 	return Live{}, errors.Join(ErrConflictExhausted, lastErr)
+}
+
+// AppendHubLive takes one sentence of recording id's live transcription. It
+// joins the hub's own transcript and, unless the phone's text filled its time,
+// the end of the live log; at is its position there, -1 without one. The hub's
+// sentences are back with it: back says that this ended a standing problem or
+// the fallback. exact says the sentence carries the service's own times.
+func (s *Service) AppendHubLive(ctx context.Context, id string, sg LiveSegment, exact bool) (l Live, at int, back bool, err error) {
+	did, err := domainID(id)
+	if err != nil {
+		return Live{}, -1, false, ErrNotFound
+	}
+	rec, err := s.readRecord(ctx, did)
+	if err != nil {
+		return Live{}, -1, false, err
+	}
+	t, err := rec.transcription()
+	if err != nil {
+		return Live{}, -1, false, err
+	}
+	sg = cleanLive(sg)
+	sg.Source = sourceHub
+	var hubErr error
+	if t.hub() {
+		hubErr = s.appendHubTranscript(ctx, did, sg, exact)
+	}
+	l, at, err = s.extendLive(ctx, id, func(l Live) []LiveSegment {
+		var filled [][2]float64
+		for _, have := range l.Segments {
+			if have.Source == sourceDevice {
+				filled = append(filled, [2]float64{have.Start, have.End})
+			}
+		}
+		if coveredByFloatUnion(sg.Start, sg.End, unionFloatSpans(filled)) > 0.5 {
+			return nil
+		}
+		return []LiveSegment{sg}
+	})
+	if err = errors.Join(hubErr, err); err != nil {
+		return l, at, false, err
+	}
+	if t.hub() && (t.Fallback || t.Problem != "") {
+		err = s.UpdateTranscription(ctx, id, func(t *transcriptionInfo) (bool, error) {
+			back = t.Fallback || t.Problem != ""
+			t.Fallback, t.Problem = false, ""
+			return back, nil
+		})
+	}
+	return l, at, back, err
+}
+
+// appendHubTranscript adds sg to the live pass of hub_segments.json, never to a
+// final one. A meeting that began before the live pass was kept there starts it
+// with what its live log has of the hub.
+func (s *Service) appendHubTranscript(ctx context.Context, did kbdoc.DomainID, sg LiveSegment, exact bool) error {
+	l, _, err := s.readLive(ctx, did)
+	if err != nil {
+		return err
+	}
+	_, err = s.updateHubTranscript(ctx, string(did), func(cur HubTranscript) HubTranscript {
+		if cur.Pass == HubPassFinal {
+			return cur
+		}
+		if len(cur.Segments) == 0 {
+			cur.Timing = timingExact
+			for _, have := range l.Segments {
+				if have.Source != sourceDevice && have.Text != "" {
+					cur.Segments, cur.Timing = append(cur.Segments, hubSegment{Start: have.Start, End: have.End, Text: have.Text, Source: sourceHub}), timingSpread
+				}
+			}
+		}
+		if !exact {
+			cur.Timing = timingSpread
+		}
+		cur.Rev, cur.Pass = cur.Rev+1, HubPassLive
+		cur.Segments = append(cur.Segments, hubSegment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sourceHub})
+		slices.SortStableFunc(cur.Segments, func(a, b hubSegment) int { return cmp.Compare(a.Start, b.Start) })
+		return cur
+	})
+	return err
+}
+
+// extendLive appends what more picks for the stored live log at its end; at is
+// where that begins, -1 when nothing was added. A log that would pass its limits
+// is marked full and takes nothing.
+func (s *Service) extendLive(ctx context.Context, id string, more func(Live) []LiveSegment) (l Live, at int, err error) {
+	l, err = s.UpdateLive(ctx, id, func(l *Live) (bool, error) {
+		at = -1
+		add := more(*l)
+		if len(add) == 0 {
+			return false, nil
+		}
+		size := l.Bytes
+		for _, sg := range add {
+			size += len(sg.Text)
+		}
+		if len(l.Segments)+len(add) > maxLivePositions || size > maxLiveBytes {
+			was := l.Full
+			l.Full = true
+			return !was, nil
+		}
+		at = len(l.Segments)
+		l.Segments = append(l.Segments, add...)
+		return true, nil
+	})
+	if err != nil {
+		return l, -1, err
+	}
+	return l, at, nil
+}
+
+// SetLiveProblem keeps the standing problem of recording id's live
+// transcription: a socket that opens later is told it, also after a restart.
+func (s *Service) SetLiveProblem(ctx context.Context, id, code string) error {
+	return s.UpdateTranscription(ctx, id, func(t *transcriptionInfo) (bool, error) {
+		if !t.hub() || t.audioClosed() || t.Problem == code {
+			return false, nil
+		}
+		t.Problem = code
+		return true, nil
+	})
+}
+
+// StartLiveFallback has the phone's text fill recording id's live log until the
+// hub's sentences come again. on is false when the recording has no live
+// transcription to stand in for: another mode, or it is over or gone.
+func (s *Service) StartLiveFallback(ctx context.Context, id string) (on bool, err error) {
+	did, err := domainID(id)
+	if err != nil {
+		return false, ErrNotFound
+	}
+	rec, err := s.readRecord(ctx, did)
+	if errors.Is(err, ErrNotFound) || IsRecordingDeleted(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if m := rec.meta; m.Complete || !m.EndedAt.IsZero() || m.Stopped() || m.Trimmed() {
+		return false, nil
+	}
+	err = s.UpdateTranscription(ctx, id, func(t *transcriptionInfo) (bool, error) {
+		on = t.hub() && !t.audioClosed() && t.End == 0
+		changed := on && !t.Fallback
+		t.Fallback = t.Fallback || on
+		return changed, nil
+	})
+	return on, err
+}
+
+// FillLiveFromDevice adds to recording id's live log, while the fallback is on,
+// the sentences of the phone's latest upload that the hub has none for: those
+// that end after everything in the log, that the hub's sentences together cover
+// no more than half of, that were said while the role was not off and that are
+// not Persona's echo. added is how many joined.
+func (s *Service) FillLiveFromDevice(ctx context.Context, id string) (l Live, added int, err error) {
+	did, err := domainID(id)
+	if err != nil {
+		return Live{}, 0, ErrNotFound
+	}
+	rec, err := s.readRecord(ctx, did)
+	if err != nil {
+		return Live{}, 0, err
+	}
+	t, err := rec.transcription()
+	if err != nil || !t.hub() || !t.Fallback || t.audioClosed() || rec.meta.Trimmed() {
+		return Live{}, 0, err
+	}
+	device, err := s.loadSegments(ctx, did)
+	if err != nil {
+		return Live{}, 0, err
+	}
+	doc, err := s.ReadHubTranscript(ctx, id)
+	if err != nil {
+		return Live{}, 0, err
+	}
+	var said echo.Timeline
+	if t.Timeline != nil {
+		for _, sp := range t.Timeline.Speaking {
+			said.Speaking = append(said.Speaking, echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text})
+		}
+	}
+	l, at, err := s.extendLive(ctx, id, func(l Live) (add []LiveSegment) {
+		var hub [][2]float64
+		after := 0.0
+		for _, sg := range doc.Segments {
+			hub, after = append(hub, [2]float64{sg.Start, sg.End}), max(after, sg.End)
+		}
+		for _, sg := range l.Segments {
+			if sg.Source != sourceDevice {
+				hub = append(hub, [2]float64{sg.Start, sg.End})
+			}
+			after = max(after, sg.End)
+		}
+		union := unionFloatSpans(hub)
+		for _, sg := range device {
+			if sg.End <= after || sg.Text == "" || sg.Echo || coveredByFloatUnion(sg.Start, sg.End, union) > 0.5 ||
+				t.Timeline.roleAt(sg.End, rec.attendanceRole()) == "off" || echo.Of(said, sg.Start, sg.End, sg.Text) {
+				continue
+			}
+			add = append(add, cleanLive(LiveSegment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sourceDevice}))
+		}
+		slices.SortStableFunc(add, func(a, b LiveSegment) int { return cmp.Compare(a.Start, b.Start) })
+		return add
+	})
+	if at >= 0 {
+		added = len(l.Segments) - at
+	}
+	return l, added, err
+}
+
+// roleAt is the role at recording second at: the last change at or before it,
+// else otherwise, the meeting's own.
+func (t *timelineInfo) roleAt(at float64, otherwise string) string {
+	if t == nil {
+		return otherwise
+	}
+	role, found := otherwise, -1.0
+	for _, r := range t.Roles {
+		if r.At <= at && r.At >= found {
+			role, found = r.Attendance, r.At
+		}
+	}
+	return role
 }

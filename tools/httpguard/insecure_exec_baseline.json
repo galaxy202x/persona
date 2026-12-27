@@ -1,0 +1,6 @@
+{
+  "description": "Shrink-only baseline of shell interpreter invocations (-c/-Command) whose script argument is not a compile-time string constant in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Pass a literal script with $1 positional parameters for variables, or use exec.CommandContext(ctx, binary, args...) with an argument array.",
+  "files": {
+    "extensions/ats/node.go": 1
+  }
+}

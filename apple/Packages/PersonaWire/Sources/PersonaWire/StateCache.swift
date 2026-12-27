@@ -74,6 +74,12 @@ public nonisolated enum CacheWrites {
         queue.async { work() }
     }
 
+    /// Everything queued so far goes to the disk at the priority of something the person waits for. The queue's own priority
+    /// is low, and on a busy phone a message just sent stood behind other work for a tenth of a second and more.
+    public static func hurry() {
+        queue.async(qos: .userInitiated, flags: .enforceQoS) {}
+    }
+
     public static func drain() async {
         await withCheckedContinuation { continuation in
             queue.async { continuation.resume() }

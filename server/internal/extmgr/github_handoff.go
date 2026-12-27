@@ -79,8 +79,21 @@ func githubTodayCard() extension.UIItem {
 	return extension.UIItem{ID: "github-today", Title: "GitHub", Placement: wire.PlacementOverviewCard, Opens: githubHandoffID}
 }
 
+// githubRepositoryProvider is the one repository_providers declaration the A2
+// package may add. The registry separately holds its hosts to the officially
+// signed package.
+func githubRepositoryProvider() extension.RepositoryProviderItem {
+	return extension.RepositoryProviderItem{
+		ID:           githubHandoffID,
+		Name:         "GitHub",
+		Hosts:        []string{"github.com", "www.github.com", "api.github.com", "ssh.github.com"},
+		Capabilities: []string{wire.RepositoryCapabilityPrStatus},
+	}
+}
+
 // githubHandoff admits a complete approved manifest: the legacy built-in /
-// compatible package, or the A2 top-level package with its two UI contributions.
+// compatible package, or the A2 top-level package with its two UI contributions
+// and, optionally, its repository provider.
 func githubHandoff(m *extension.Manifest) bool {
 	return githubHandoffManifest(m, true)
 }
@@ -165,15 +178,19 @@ func githubContributionPoints(m *extension.Manifest, a2, complete bool) bool {
 			if !a2 {
 				return false
 			}
+		case "repository_providers":
+			if !a2 || !githubRepositoryShape(m.Contributes[point]) {
+				return false
+			}
 		default:
 			return false
 		}
 	}
-	rawUI, hasUI := m.Contributes["ui"]
 	if !a2 {
-		return !hasUI && (!complete || len(m.Contributes) == 1)
+		return true // the connector alone: the loop refused every other point
 	}
-	if complete && (!hasUI || len(m.Contributes) != 2) {
+	rawUI, hasUI := m.Contributes["ui"]
+	if complete && !hasUI {
 		return false
 	}
 	var items []extension.UIItem
@@ -199,6 +216,11 @@ func githubContributionPoints(m *extension.Manifest, a2, complete bool) bool {
 		seen[item.ID] = true
 	}
 	return !complete || len(items) == 2 && seen[githubHandoffID] && seen["github-today"]
+}
+
+func githubRepositoryShape(raw json.RawMessage) bool {
+	var items []extension.RepositoryProviderItem
+	return decodeGitHubContribution(raw, &items) == nil && len(items) == 1 && reflect.DeepEqual(items[0], githubRepositoryProvider())
 }
 
 func githubPermissionShape(m *extension.Manifest, a2 bool) bool {

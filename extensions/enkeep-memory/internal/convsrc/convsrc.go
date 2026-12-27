@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -141,6 +142,9 @@ func (s *Source) Day(ctx context.Context, chat, day string) (wire.KBDayResult, e
 	return r, nil
 }
 
+// PerRPCBoundedRecent marks Source as bounding each RPC individually via kbsrc.ReadHooks.
+func (*Source) PerRPCBoundedRecent() {}
+
 // Recent adds the conversations active in [since, until). A reader that cannot be read now is reported and left
 // out: the other sources still go through.
 func (s *Source) Recent(ctx context.Context, since, until time.Time) ([]wire.KBEntry, error) {
@@ -150,46 +154,22 @@ func (s *Source) Recent(ctx context.Context, since, until time.Time) ([]wire.KBE
 // RecentForKinds is Recent restricted to the requested kinds (nil or empty behaves identically to Recent).
 // Assistant conversations are only queried when "chats" is requested (or kinds is empty).
 func (s *Source) RecentForKinds(ctx context.Context, since, until time.Time, kinds []string) ([]wire.KBEntry, error) {
-	var (
-		out []wire.KBEntry
-		err error
-	)
-	if len(kinds) == 0 {
-		out, err = s.Source.Recent(ctx, since, until)
-	} else {
-		if kr, ok := s.Source.(interface {
-			RecentForKinds(context.Context, time.Time, time.Time, []string) ([]wire.KBEntry, error)
-		}); ok {
-			out, err = kr.RecentForKinds(ctx, since, until, kinds)
-		} else {
-			raw, rerr := s.Source.Recent(ctx, since, until)
-			err = rerr
-			if err == nil {
-				want := make(map[string]bool, len(kinds))
-				for _, k := range kinds {
-					want[k] = true
-				}
-				for _, e := range raw {
-					if want[e.Kind] {
-						out = append(out, e)
-					}
-				}
-			}
-		}
-	}
+	out, err := kbsrc.RecentForKinds(ctx, s.Source, since, until, kinds)
 	if err != nil {
 		return out, err
 	}
-	wantChats := len(kinds) == 0
-	for _, k := range kinds {
-		if k == "chats" {
-			wantChats = true
-			break
-		}
-	}
+	wantChats := len(kinds) == 0 || slices.Contains(kinds, "chats")
 	if wantChats {
-		cs, cerr := s.R.Conversations(ctx, since, until)
+		if err := kbsrc.CheckYield(ctx); err != nil {
+			return out, err
+		}
+		t0 := time.Now()
+		cs, cerr := kbsrc.RunRPC(ctx, "assistant.conversations", false, func(c context.Context) ([]Conversation, error) { return s.R.Conversations(c, since, until) })
+		kbsrc.Logf(ctx, "source=assistant.conversations count=%d elapsed=%.2fs", len(cs), time.Since(t0).Seconds())
 		if cerr != nil {
+			if yErr := kbsrc.CheckYield(ctx); yErr != nil {
+				return out, yErr
+			}
 			s.logf("Persona conversations not read: %v", cerr)
 			return out, nil
 		}

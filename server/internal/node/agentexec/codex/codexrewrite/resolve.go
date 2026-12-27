@@ -179,9 +179,35 @@ func TitleName(title string) (name string, match func(string) bool, ok bool) {
 	}
 	name = strings.TrimSpace(title[:i])
 	// Codex adds this state prefix while a question is open; it is not part of the thread's name.
-	name = strings.TrimPrefix(name, "[ . ] Action Required | ")
-	name = strings.TrimPrefix(name, "[ ! ] Action Required | ")
-	cut := strings.TrimSuffix(strings.TrimSuffix(name, "..."), "…")
+	for {
+		stripped := false
+		for _, prefix := range []string{"[ . ] Action Required", "[ ! ] Action Required"} {
+			if name == prefix || name == prefix+" |" {
+				return "", nil, false
+			}
+			if rest, found := strings.CutPrefix(name, prefix+" | "); found {
+				name = strings.TrimSpace(rest)
+				stripped = true
+				break
+			}
+		}
+		if !stripped {
+			break
+		}
+	}
+	if name == "" {
+		return "", nil, false
+	}
+	cut := name
+	switch {
+	case strings.HasSuffix(name, "..."):
+		cut = strings.TrimSuffix(name, "...")
+	case strings.HasSuffix(name, "…"):
+		cut = strings.TrimSuffix(name, "…")
+	}
+	if cut == "" {
+		return "", nil, false
+	}
 	return name, func(t string) bool { return t == name || (cut != name && strings.HasPrefix(t, cut)) }, true
 }
 

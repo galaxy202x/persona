@@ -605,6 +605,970 @@
         "final_order": ["fa", "u1", "f1", "fb", "fc", "f2"],
         "forbidden_before": [["u1", "fa"], ["f1", "u1"], ["fb", "f1"], ["fc", "fb"], ["f2", "fc"]]
       }
+    },
+    {
+      "name": "branch_rewind_unknown_anchor_older_card_promotes",
+      "description": "After a branch rewind whose loaded window holds only the turn-4 tail, a card anchored to older-history item u1 (outside the window) arrives with an independent feed causal_seq 44 far above transcript to_turn 4. It must enter the deferred buffer instead of being retired by comparing coordinate spaces, and promote to its causal position between u1 and u4 when the older transcript page loads u1.",
+      "hub": { "causal_fields": true, "clock_skew": "none" },
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+        },
+        { "type": "deliver_ws_item", "id": "u4" },
+        {
+          "type": "branch_rewind",
+          "to_turn": 4,
+          "replacement": { "items": [], "cards": [] },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c1", "kind": "card", "causal_seq": 44, "after_item_id": "u1", "at_ns": 2500000000, "at_ms": 2500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c1", "checkpoint": "deferred" },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_prepend"
+        },
+        { "type": "render_timeline", "checkpoint": "after_events" }
+      ],
+      "expected": {
+        "held_after_after_rewind": [],
+        "held_after_deferred": ["c1"],
+        "held_after_after_prepend": [],
+        "held_after_after_events": [],
+        "window_after_after_rewind": ["u4"],
+        "window_after_deferred": ["u4"],
+        "window_after_after_prepend": ["u1", "u4"],
+        "window_after_after_events": ["u1", "u4"],
+        "final_order": ["u1", "c1", "u4"],
+        "forbidden_before": [["c1", "u1"], ["u4", "c1"]]
+      }
+    },
+    {
+      "name": "branch_rewind_retracted_tail_card_stays_hidden",
+      "description": "A card anchored to the retracted tail turn u4 is retired atomically by branch rewind even though its independent feed causal_seq is 1 (below to_turn 1 would not have retired it under a broken cross-space comparison). Paginating an older transcript page and receiving a stale feed page that replays the retracted card must never resurrect it or its resolved state.",
+      "hub": { "causal_fields": true, "clock_skew": "none" },
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 }
+        },
+        { "type": "deliver_ws_item", "id": "u1" },
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+        },
+        { "type": "deliver_ws_item", "id": "u4" },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c-kept", "kind": "card", "causal_seq": 50, "after_item_id": "u1", "at_ns": 1500000000, "at_ms": 1500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c-kept" },
+        { "type": "resolve_anchor", "id": "c-kept" },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c-tail", "kind": "card", "causal_seq": 1, "after_item_id": "u4", "at_ns": 4100000000, "at_ms": 4100 }
+        },
+        { "type": "deliver_ws_feed", "id": "c-tail" },
+        { "type": "resolve_anchor", "id": "c-tail" },
+        { "type": "render_timeline", "checkpoint": "before_rewind" },
+        {
+          "type": "branch_rewind",
+          "to_turn": 1,
+          "replacement": { "items": [], "cards": [] },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            { "id": "a1", "role": "assistant", "turn": 1, "causal_seq": 1, "at_ns": 1100000000, "at_ms": 1100 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_pagination"
+        },
+        {
+          "type": "prepend_feed_page",
+          "cards": [
+            { "id": "c-tail", "kind": "card", "causal_seq": 1, "after_item_id": "u4", "at_ns": 4100000000, "at_ms": 4100 }
+          ],
+          "checkpoint": "after_stale_page"
+        },
+        { "type": "render_timeline", "checkpoint": "after_events" }
+      ],
+      "expected": {
+        "held_after_before_rewind": [],
+        "held_after_after_rewind": [],
+        "held_after_after_pagination": [],
+        "held_after_after_stale_page": [],
+        "held_after_after_events": [],
+        "window_after_before_rewind": [],
+        "window_after_after_rewind": ["u1"],
+        "window_after_after_pagination": ["a1", "u1"],
+        "window_after_after_stale_page": ["a1", "u1"],
+        "window_after_after_events": ["a1", "u1"],
+        "final_order": ["u1", "a1", "c-kept"],
+        "forbidden_before": [["c-kept", "u1"], ["c-kept", "a1"]]
+      }
+    },
+    {
+      "name": "branch_rewind_scope_change_reconciles_loaded_snapshot",
+      "description": "A remount and a conversation switch arrive with cached transcript snapshots already containing a deferred card's anchor. Each scope-change reconciliation runs against the initial and switched live snapshot, promoting c1 on remount and c6 on conversation switch into their causal positions instead of leaving them deferred until another transcript mutation.",
+      "hub": { "causal_fields": true, "clock_skew": "none" },
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+        },
+        { "type": "deliver_ws_item", "id": "u4" },
+        {
+          "type": "branch_rewind",
+          "to_turn": 4,
+          "replacement": { "items": [], "cards": [] },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c1", "kind": "card", "causal_seq": 44, "after_item_id": "u1", "at_ns": 2500000000, "at_ms": 2500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c1", "checkpoint": "after_defer" },
+        {
+          "type": "scope_switch",
+          "reason": "remount",
+          "items": [
+            { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 },
+            { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_remount"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c6", "kind": "card", "causal_seq": 60, "after_item_id": "u6", "at_ns": 6500000000, "at_ms": 6500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c6", "checkpoint": "after_defer_forward" },
+        {
+          "type": "scope_switch",
+          "reason": "conversation_switch",
+          "items": [
+            { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 },
+            { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 },
+            { "id": "u6", "role": "user", "turn": 6, "causal_seq": 6, "at_ns": 6000000000, "at_ms": 6000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_scope_switch"
+        },
+        { "type": "render_timeline", "checkpoint": "after_events" }
+      ],
+      "expected": {
+        "held_after_after_rewind": [],
+        "held_after_after_defer": ["c1"],
+        "held_after_after_remount": [],
+        "held_after_after_defer_forward": ["c6"],
+        "held_after_after_scope_switch": [],
+        "held_after_after_events": [],
+        "window_after_after_rewind": ["u4"],
+        "window_after_after_defer": ["u4"],
+        "window_after_after_remount": ["u1", "u4"],
+        "window_after_after_defer_forward": ["u1", "u4"],
+        "window_after_after_scope_switch": ["u1", "u4", "u6"],
+        "window_after_after_events": ["u1", "u4", "u6"],
+        "final_order": ["u1", "c1", "u4", "u6", "c6"],
+        "forbidden_before": [["c1", "u1"], ["u4", "c1"], ["c6", "u4"], ["c6", "u6"]]
+      }
+    },
+    {
+      "name": "branch_rewind_leave_before_clear_reconciles_deferred",
+      "description": "While the pre-clear history view is active, the older page loading u1 updates the loaded transcript snapshot but must not promote c1 or extend the rewind window. Leaving the before-clear view reconciles the deferred buffer against that already-loaded snapshot, promoting c1 into its causal position.",
+      "hub": { "causal_fields": true, "clock_skew": "none" },
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+        },
+        { "type": "deliver_ws_item", "id": "u4" },
+        {
+          "type": "branch_rewind",
+          "to_turn": 4,
+          "replacement": { "items": [], "cards": [] },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c1", "kind": "card", "causal_seq": 44, "after_item_id": "u1", "at_ns": 2500000000, "at_ms": 2500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c1", "checkpoint": "after_defer" },
+        { "type": "enter_before_clear", "checkpoint": "in_before_clear" },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_page_while_before_clear"
+        },
+        { "type": "leave_before_clear", "checkpoint": "after_leave" },
+        { "type": "render_timeline", "checkpoint": "after_events" }
+      ],
+      "expected": {
+        "held_after_after_rewind": [],
+        "held_after_after_defer": ["c1"],
+        "held_after_in_before_clear": ["c1"],
+        "held_after_after_page_while_before_clear": ["c1"],
+        "held_after_after_leave": [],
+        "held_after_after_events": [],
+        "window_after_after_rewind": ["u4"],
+        "window_after_after_defer": ["u4"],
+        "window_after_in_before_clear": ["u4"],
+        "window_after_after_page_while_before_clear": ["u4"],
+        "window_after_after_leave": ["u1", "u4"],
+        "window_after_after_events": ["u1", "u4"],
+        "final_order": ["u1", "c1", "u4"],
+        "forbidden_before": [["c1", "u1"], ["u4", "c1"]]
+      }
+    },
+    {
+      "name": "branch_rewind_leading_slice_trim_bounded_anchor_window",
+      "description": "With anchor_window_limit 2, a rewind window holds u3 and u4; a leading-slice trim swaps u3 for u5 and must reconcile the deferred c5 against the trimmed snapshot while evicting the oldest non-live historical id u3 to keep the window at u4 and u5. Loading the older page u1 with c1 deferred then protects the newly loaded anchor u1 plus the newest live id u5, keeping the anchor window strictly bounded by the constant limit.",
+      "hub": { "causal_fields": true, "clock_skew": "none" },
+      "anchor_window_limit": 2,
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u3", "role": "user", "turn": 3, "causal_seq": 3, "at_ns": 3000000000, "at_ms": 3000 }
+        },
+        { "type": "deliver_ws_item", "id": "u3" },
+        {
+          "type": "node_emits_user_item",
+          "item": { "id": "u4", "role": "user", "turn": 4, "causal_seq": 4, "at_ns": 4000000000, "at_ms": 4000 }
+        },
+        { "type": "deliver_ws_item", "id": "u4" },
+        {
+          "type": "branch_rewind",
+          "to_turn": 4,
+          "replacement": { "items": [], "cards": [] },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c5", "kind": "card", "causal_seq": 5, "after_item_id": "u5", "at_ns": 5500000000, "at_ms": 5500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c5", "checkpoint": "after_defer" },
+        {
+          "type": "trim_transcript_prefix",
+          "remove_ids": ["u3"],
+          "add_items": [
+            { "id": "u5", "role": "user", "turn": 5, "causal_seq": 5, "at_ns": 5000000000, "at_ms": 5000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_trim"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": { "id": "c1", "kind": "card", "causal_seq": 44, "after_item_id": "u1", "at_ns": 1500000000, "at_ms": 1500 }
+        },
+        { "type": "deliver_ws_feed", "id": "c1", "checkpoint": "after_evicted_anchor_defer" },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            { "id": "u1", "role": "user", "turn": 1, "causal_seq": 1, "at_ns": 1000000000, "at_ms": 1000 }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_older_page"
+        },
+        { "type": "render_timeline", "checkpoint": "after_events" }
+      ],
+      "expected": {
+        "held_after_after_rewind": [],
+        "held_after_after_defer": ["c5"],
+        "held_after_after_trim": [],
+        "held_after_after_evicted_anchor_defer": ["c1"],
+        "held_after_after_older_page": [],
+        "held_after_after_events": [],
+        "window_after_after_rewind": ["u3", "u4"],
+        "window_after_after_defer": ["u3", "u4"],
+        "window_after_after_trim": ["u4", "u5"],
+        "window_after_after_evicted_anchor_defer": ["u4", "u5"],
+        "window_after_after_older_page": ["u1", "u5"],
+        "window_after_after_events": ["u1", "u5"],
+        "final_order": ["u1", "c1", "u4", "u5", "c5"],
+        "forbidden_before": [["c1", "u1"], ["u4", "c1"], ["c5", "u5"]]
+      }
+    },
+    {
+      "name": "branch_rewind_truncated_retraction_turns_fail_closed",
+      "description": "With anchor_window_limit 2, a branch rewind removes three turn identities u3, u4 and u5, so the bounded removed-turn/removed-item/retired-card sets overflow and record truncation. All three retired turn-only cards are classified with the complete incoming evidence before bounding and leave active state immediately. While earlier history is pending, an unknown turn-only card c-unknown and a stale replay of the evicted c-removed-0 fail closed to defer (never keep/resurrect); a genuinely surviving older turn-only card c-alive also waits deferred. Loading the older page u0 proves turn-alive survives, promotes c-alive, retires c-unknown and c-removed-0 once history is no longer pending, and a later stale replay of c-removed-0 stays retired. Every stored anchor and retraction set remains <= 2 entries.",
+      "hub": {
+        "causal_fields": true,
+        "clock_skew": "none"
+      },
+      "anchor_window_limit": 2,
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u1",
+            "role": "user",
+            "turn": 1,
+            "causal_seq": 1,
+            "at_ns": 1000000000,
+            "at_ms": 1000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u1"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u2",
+            "role": "user",
+            "turn": 2,
+            "causal_seq": 2,
+            "at_ns": 2000000000,
+            "at_ms": 2000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u2"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u3",
+            "role": "user",
+            "turn": 3,
+            "causal_seq": 3,
+            "at_ns": 3000000000,
+            "at_ms": 3000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u3"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u4",
+            "role": "user",
+            "turn": 4,
+            "causal_seq": 4,
+            "at_ns": 4000000000,
+            "at_ms": 4000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u4"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u5",
+            "role": "user",
+            "turn": 5,
+            "causal_seq": 5,
+            "at_ns": 5000000000,
+            "at_ms": 5000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u5"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-removed-0",
+            "kind": "card",
+            "causal_seq": 3,
+            "turn_id": "u3",
+            "at_ns": 3100000000,
+            "at_ms": 3100
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-removed-0"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-removed-1",
+            "kind": "card",
+            "causal_seq": 4,
+            "turn_id": "u4",
+            "at_ns": 4100000000,
+            "at_ms": 4100
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-removed-1"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-removed-2",
+            "kind": "card",
+            "causal_seq": 5,
+            "turn_id": "u5",
+            "at_ns": 5100000000,
+            "at_ms": 5100
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-removed-2"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-unknown",
+            "kind": "card",
+            "causal_seq": 9,
+            "turn_id": "u9",
+            "at_ns": 9100000000,
+            "at_ms": 9100
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-unknown"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-alive",
+            "kind": "card",
+            "causal_seq": 1,
+            "turn_id": "turn-alive",
+            "at_ns": 1200000000,
+            "at_ms": 1200
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-alive"
+        },
+        {
+          "type": "branch_rewind",
+          "to_turn": 2,
+          "replacement": {
+            "items": [],
+            "cards": []
+          },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewind"
+        },
+        {
+          "type": "prepend_feed_page",
+          "cards": [
+            {
+              "id": "c-removed-0",
+              "kind": "card",
+              "causal_seq": 3,
+              "turn_id": "u3",
+              "at_ns": 3100000000,
+              "at_ms": 3100
+            }
+          ],
+          "checkpoint": "after_stale_pending"
+        },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            {
+              "id": "u0",
+              "role": "user",
+              "turn": 1,
+              "causal_seq": 1,
+              "at_ns": 500000000,
+              "at_ms": 500,
+              "turn_id": "turn-alive"
+            }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_older_page"
+        },
+        {
+          "type": "settle_fallback",
+          "id": "c-alive",
+          "checkpoint": "after_settle"
+        },
+        {
+          "type": "prepend_feed_page",
+          "cards": [
+            {
+              "id": "c-removed-0",
+              "kind": "card",
+              "causal_seq": 3,
+              "turn_id": "u3",
+              "at_ns": 3100000000,
+              "at_ms": 3100
+            }
+          ],
+          "checkpoint": "after_stale_full"
+        },
+        {
+          "type": "render_timeline",
+          "checkpoint": "after_events"
+        }
+      ],
+      "expected": {
+        "held_after_after_rewind": [
+          "c-alive",
+          "c-unknown"
+        ],
+        "held_after_after_stale_pending": [
+          "c-alive",
+          "c-removed-0",
+          "c-unknown"
+        ],
+        "held_after_after_older_page": [
+          "c-alive"
+        ],
+        "held_after_after_settle": [],
+        "held_after_after_stale_full": [],
+        "held_after_after_events": [],
+        "deferred_after_after_rewind": [
+          "c-alive",
+          "c-unknown"
+        ],
+        "deferred_after_after_stale_pending": [
+          "c-alive",
+          "c-removed-0",
+          "c-unknown"
+        ],
+        "deferred_after_after_older_page": [],
+        "deferred_after_after_settle": [],
+        "deferred_after_after_stale_full": [],
+        "deferred_after_after_events": [],
+        "window_after_after_rewind": [
+          "u1",
+          "u2"
+        ],
+        "window_after_after_stale_pending": [
+          "u1",
+          "u2"
+        ],
+        "window_after_after_older_page": [
+          "u1",
+          "u2"
+        ],
+        "window_after_after_settle": [
+          "u1",
+          "u2"
+        ],
+        "window_after_after_stale_full": [
+          "u1",
+          "u2"
+        ],
+        "window_after_after_events": [
+          "u1",
+          "u2"
+        ],
+        "final_order": [
+          "u0",
+          "u1",
+          "u2",
+          "c-alive"
+        ],
+        "forbidden_before": [
+          [
+            "c-alive",
+            "u2"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "branch_rewind_chained_stale_surviving_proof_fails_closed",
+      "description": "With anchor_window_limit 3, rewrite 1 (to_turn 3) retracts only u-tail and leaves turn T (item and turn_id turn-t) surviving in the post-rewrite transcript, so turn-t enters surviving_turn_ids. Three further node items u-z1, u-z2 and u-z3 are emitted but not delivered, so they never enter the transcript snapshot. Chained rewrite 2 (to_turn 2) retracts T plus those three queued node-log items, overflowing removed_item_ids and removed_turn_ids; the bounded sets keep only the lexicographically newest u-z1, u-z2 and u-z3, evicting turn-t from both. surviving_turn_ids is rebuilt fresh from the post-rewrite snapshot only (u-s and turn-s), never carrying turn-t forward from rewrite 1. A delayed pre-rewrite turn-only card c-stale-turn for turn-t defers while earlier_history_pending is true and retires once complete, never resurrecting on a stale feed page replay; c-unknown also defers then retires. The genuinely surviving post-rewrite-2 turn card c-survivor keeps immediately, and loading the older page u-old proves turn-older-alive through reconciliation so c-older promotes and settles. Every stored anchor, retraction and surviving-proof set remains <= 3 entries.",
+      "hub": {
+        "causal_fields": true,
+        "clock_skew": "none"
+      },
+      "anchor_window_limit": 3,
+      "initial": {
+        "transcript": [],
+        "feed": [],
+        "held": [],
+        "resolved": [],
+        "settled": [],
+        "clear_floor": 0,
+        "optimistic": []
+      },
+      "events": [
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u-s",
+            "role": "user",
+            "turn": 2,
+            "causal_seq": 2,
+            "turn_id": "turn-s",
+            "at_ns": 2000000000,
+            "at_ms": 2000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u-s"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "turn-t",
+            "role": "user",
+            "turn": 3,
+            "causal_seq": 3,
+            "turn_id": "turn-t",
+            "at_ns": 3000000000,
+            "at_ms": 3000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "turn-t"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u-tail",
+            "role": "user",
+            "turn": 4,
+            "causal_seq": 4,
+            "turn_id": "turn-tail",
+            "at_ns": 4000000000,
+            "at_ms": 4000
+          }
+        },
+        {
+          "type": "deliver_ws_item",
+          "id": "u-tail"
+        },
+        {
+          "type": "branch_rewind",
+          "to_turn": 3,
+          "replacement": {
+            "items": [],
+            "cards": []
+          },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewrite1"
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u-z1",
+            "role": "user",
+            "turn": 5,
+            "causal_seq": 5,
+            "turn_id": "turn-z1",
+            "at_ns": 5000000000,
+            "at_ms": 5000
+          }
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u-z2",
+            "role": "user",
+            "turn": 6,
+            "causal_seq": 6,
+            "turn_id": "turn-z2",
+            "at_ns": 6000000000,
+            "at_ms": 6000
+          }
+        },
+        {
+          "type": "node_emits_user_item",
+          "item": {
+            "id": "u-z3",
+            "role": "user",
+            "turn": 7,
+            "causal_seq": 7,
+            "turn_id": "turn-z3",
+            "at_ns": 7000000000,
+            "at_ms": 7000
+          }
+        },
+        {
+          "type": "branch_rewind",
+          "to_turn": 2,
+          "replacement": {
+            "items": [],
+            "cards": []
+          },
+          "earlier_history_pending": true,
+          "checkpoint": "after_rewrite2"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-stale-turn",
+            "kind": "card",
+            "causal_seq": 1,
+            "turn_id": "turn-t",
+            "at_ns": 900000000,
+            "at_ms": 900
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-stale-turn",
+          "checkpoint": "after_stale_pending"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-unknown",
+            "kind": "card",
+            "causal_seq": 2,
+            "turn_id": "turn-unknown",
+            "at_ns": 950000000,
+            "at_ms": 950
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-unknown"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-older",
+            "kind": "card",
+            "causal_seq": 3,
+            "turn_id": "turn-older-alive",
+            "at_ns": 1500000000,
+            "at_ms": 1500
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-older"
+        },
+        {
+          "type": "hub_emits_feed",
+          "card": {
+            "id": "c-survivor",
+            "kind": "card",
+            "causal_seq": 4,
+            "turn_id": "turn-s",
+            "at_ns": 2100000000,
+            "at_ms": 2100
+          }
+        },
+        {
+          "type": "deliver_ws_feed",
+          "id": "c-survivor",
+          "checkpoint": "after_cards"
+        },
+        {
+          "type": "prepend_transcript_page",
+          "items": [
+            {
+              "id": "u-old",
+              "role": "user",
+              "turn": 1,
+              "causal_seq": 1,
+              "turn_id": "turn-older-alive",
+              "at_ns": 1000000000,
+              "at_ms": 1000
+            }
+          ],
+          "earlier_history_pending": false,
+          "checkpoint": "after_older_page"
+        },
+        {
+          "type": "settle_fallback",
+          "id": "c-survivor",
+          "checkpoint": "after_settle_survivor"
+        },
+        {
+          "type": "settle_fallback",
+          "id": "c-older",
+          "checkpoint": "after_settle_older"
+        },
+        {
+          "type": "prepend_feed_page",
+          "cards": [
+            {
+              "id": "c-stale-turn",
+              "kind": "card",
+              "causal_seq": 1,
+              "turn_id": "turn-t",
+              "at_ns": 900000000,
+              "at_ms": 900
+            }
+          ],
+          "checkpoint": "after_stale_replay"
+        },
+        {
+          "type": "render_timeline",
+          "checkpoint": "after_events"
+        }
+      ],
+      "expected": {
+        "held_after_after_rewrite1": [],
+        "held_after_after_rewrite2": [],
+        "held_after_after_stale_pending": [
+          "c-stale-turn"
+        ],
+        "held_after_after_cards": [
+          "c-older",
+          "c-stale-turn",
+          "c-survivor",
+          "c-unknown"
+        ],
+        "held_after_after_older_page": [
+          "c-older",
+          "c-survivor"
+        ],
+        "held_after_after_settle_survivor": [
+          "c-older"
+        ],
+        "held_after_after_settle_older": [],
+        "held_after_after_stale_replay": [],
+        "held_after_after_events": [],
+        "deferred_after_after_rewrite1": [],
+        "deferred_after_after_rewrite2": [],
+        "deferred_after_after_stale_pending": [
+          "c-stale-turn"
+        ],
+        "deferred_after_after_cards": [
+          "c-older",
+          "c-stale-turn",
+          "c-unknown"
+        ],
+        "deferred_after_after_older_page": [],
+        "deferred_after_after_settle_survivor": [],
+        "deferred_after_after_settle_older": [],
+        "deferred_after_after_stale_replay": [],
+        "deferred_after_after_events": [],
+        "window_after_after_rewrite1": [
+          "turn-t",
+          "u-s"
+        ],
+        "window_after_after_rewrite2": [
+          "u-s"
+        ],
+        "window_after_after_stale_pending": [
+          "u-s"
+        ],
+        "window_after_after_cards": [
+          "u-s"
+        ],
+        "window_after_after_older_page": [
+          "u-old",
+          "u-s"
+        ],
+        "window_after_after_settle_survivor": [
+          "u-old",
+          "u-s"
+        ],
+        "window_after_after_settle_older": [
+          "u-old",
+          "u-s"
+        ],
+        "window_after_after_stale_replay": [
+          "u-old",
+          "u-s"
+        ],
+        "window_after_after_events": [
+          "u-old",
+          "u-s"
+        ],
+        "final_order": [
+          "u-old",
+          "u-s",
+          "c-older",
+          "c-survivor"
+        ],
+        "forbidden_before": [
+          [
+            "u-s",
+            "u-old"
+          ],
+          [
+            "c-older",
+            "u-s"
+          ],
+          [
+            "c-survivor",
+            "u-s"
+          ]
+        ]
+      }
     }
   ]
 }

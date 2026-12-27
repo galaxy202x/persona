@@ -1,14 +1,18 @@
 package main
 
 import (
-	"bytes"
-	"compress/gzip"
 	_ "embed"
 	"encoding/json"
-	"io"
 	"strings"
 	"unicode"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
+
+// lexiconMaxBytes bounds decompression of the embedded dictionary. The shipped
+// lexicon is about 1.7 MiB uncompressed; the cap leaves room to grow while
+// keeping a corrupted or replaced archive bounded.
+const lexiconMaxBytes int64 = 16 << 20
 
 //go:embed dict/lexicon.json.gz
 var lexiconGZ []byte
@@ -45,12 +49,7 @@ func mustLexicon() *wordLexicon {
 }
 
 func readLexicon(gz []byte) (*wordLexicon, error) {
-	r, err := gzip.NewReader(bytes.NewReader(gz))
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	raw, err := io.ReadAll(r)
+	raw, err := pluginkit.GunzipBytesBounded(gz, lexiconMaxBytes)
 	if err != nil {
 		return nil, err
 	}

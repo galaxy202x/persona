@@ -71,7 +71,7 @@ func agyExportReusable(info os.FileInfo, now time.Time) bool {
 }
 
 func agyStepsHistory(conversation string) agyHistory {
-	return *newAgyHistory().SetToken("agy-pane:" + conversation + ":steps:context-resources-v3:lazy-media:checkpoints:wakes:file-links:full-text:tool-headers:projection-v2")
+	return *newAgyHistory().SetToken("agy-pane:" + conversation + ":steps:context-resources-v3:lazy-media:checkpoints:wakes:file-links:full-text:tool-headers:projection-v4")
 }
 
 // agyReadLock returns the striped per-conversation lock for transcript reads.

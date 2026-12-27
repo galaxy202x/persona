@@ -11,7 +11,6 @@ package light
 
 import (
 	"os"
-	"path/filepath"
 	"sort"
 	"sync"
 	"time"
@@ -48,8 +47,10 @@ func (d *FullIndex) Sessions(dir string) []DiskSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.clock()
-	if d.Dir == dir && now().Sub(d.At) < fullEvery {
-		return d.Order
+	if d.Dir == dir && !d.At.IsZero() {
+		if elapsed := now().Sub(d.At); elapsed >= 0 && elapsed < fullEvery {
+			return d.Order
+		}
 	}
 	if d.Dir != dir {
 		d.entries, d.ByID, d.Order = nil, nil, nil
@@ -57,7 +58,7 @@ func (d *FullIndex) Sessions(dir string) []DiskSession {
 	if d.entries == nil {
 		d.entries = map[string]diskEntry{}
 	}
-	files, err := filepath.Glob(filepath.Join(dir, "*", "*.jsonl"))
+	files, err := sessionJSONLFiles(dir)
 	if err != nil {
 		return d.Order
 	}

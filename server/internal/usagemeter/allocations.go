@@ -14,8 +14,7 @@ func Allocate(machine string, b proto.UsageBucket, sessions map[string]proto.Usa
 		return nil
 	}
 	left := devicewire.UsageTokens{Input: b.Input, Output: b.Output, CacheWrite: b.CacheWrite, CacheRead: b.CacheRead, Requests: b.Requests}
-	byOwner := make(map[devicewire.UsageOwner]int)
-	var parts []devicewire.UsageAllocation
+	activeSessions := 0
 	for session, c := range sessions {
 		part := devicewire.UsageTokens(c)
 		if !left.Take(part) {
@@ -24,6 +23,18 @@ func Allocate(machine string, b proto.UsageBucket, sessions map[string]proto.Usa
 		if session == "" && part != (devicewire.UsageTokens{}) {
 			return nil
 		}
+		if part != (devicewire.UsageTokens{}) {
+			activeSessions++
+		}
+	}
+	if left != (devicewire.UsageTokens{}) {
+		return nil
+	}
+	mixed := activeSessions > 1
+	byOwner := make(map[devicewire.UsageOwner]int)
+	var parts []devicewire.UsageAllocation
+	for session, c := range sessions {
+		part := devicewire.UsageTokens(c)
 		if part == (devicewire.UsageTokens{}) {
 			continue
 		}
@@ -35,7 +46,6 @@ func Allocate(machine string, b proto.UsageBucket, sessions map[string]proto.Usa
 		if !ok {
 			i = len(parts)
 			byOwner[owner] = i
-			mixed := len(sessions) > 1
 			parts = append(parts, devicewire.UsageAllocation{
 				UsageOwner: owner, Mixed: mixed, Locked: mixed && owner == unassignedUsage,
 			})
@@ -45,9 +55,6 @@ func Allocate(machine string, b proto.UsageBucket, sessions map[string]proto.Usa
 		parts[i].CacheRead += part.CacheRead
 		parts[i].CacheWrite += part.CacheWrite
 		parts[i].Requests += part.Requests
-	}
-	if left != (devicewire.UsageTokens{}) {
-		return nil
 	}
 	return parts
 }

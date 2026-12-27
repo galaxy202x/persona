@@ -8,121 +8,232 @@
   gap: 12px;
 }
 
-/* Status banner (legacy Hub read-only, carrier offline 503, or 409 conflict refresh) */
-.uil-status-banner {
+/* Notices: one fixed place in the toolbar row. It takes the row's free width and never adds height, so a notice that
+ * comes, changes or goes cannot move the canvas. The full list floats over the page. */
+.uil-topbar-find {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
   gap: 8px;
-  padding: 8px 12px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.uil-notices {
+  position: relative;
+  display: flex;
+  justify-content: flex-end;
+  flex: 1 1 260px;
+  min-width: 0;
+  outline: none;
+  container-type: inline-size;
+}
+
+/* A container is its own stacking level: lift it while the list is open over the canvas. */
+.uil-notices:has(.uil-notice-list) {
+  z-index: 90;
+}
+
+.uil-notices[data-empty] {
+  flex: 0 0 0;
+}
+
+.uil-notice-live {
+  display: flex;
+  min-width: 0;
+}
+
+.uil-notice {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  min-width: 0;
+  padding: 0 2px 0 9px;
+  box-sizing: border-box;
+  border: 1px solid color-mix(in srgb, var(--notice-tone) 32%, var(--line));
   border-radius: var(--radius-control);
-  border: 1px solid var(--line);
-  background: var(--inset);
-  color: var(--ink-2);
+  background: color-mix(in srgb, var(--notice-tone) 8%, var(--surface));
+  color: var(--ink);
   font-size: var(--text-label);
 }
 
-.uil-protected-undo-banner {
-  border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
-  background: color-mix(in srgb, var(--accent-tint) 55%, var(--surface));
+.uil-notice,
+.uil-notice-item {
+  --notice-tone: var(--accent);
+  --notice-ink: var(--accent-ink);
+}
+
+.uil-notice[data-tone="warning"],
+.uil-notice-item[data-tone="warning"] {
+  --notice-tone: var(--orange);
+  --notice-ink: var(--orange);
+}
+
+.uil-notice-icon {
+  color: var(--notice-ink);
+  flex-shrink: 0;
+}
+
+.uil-notice-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Too narrow for the words beside a button: the button and the list say it, and screen readers still get the text. */
+@container (max-width: 250px) {
+  .uil-notice:has(.uil-adopt-review-btn) .uil-notice-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+  }
+}
+
+.uil-notice .uil-adopt-review-btn {
+  display: block;
+  flex-shrink: 1;
+  min-width: 48px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  height: 22px;
+  padding: 0 8px;
+}
+
+.uil-notice-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 4px;
+  border: none;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.uil-notice-icon-btn:hover,
+.uil-notice-icon-btn[aria-expanded="true"] {
+  background: var(--hover);
   color: var(--ink);
 }
 
-.uil-protected-undo-copy {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-  flex: 1 1 220px;
-}
-
-.uil-protected-undo-scopes {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-}
-
-.uil-protected-undo-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
-  border-radius: var(--radius-control);
-  background: var(--surface);
-  color: var(--accent-ink);
+.uil-notice-count {
   font-size: var(--text-submeta);
   font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  font-variant-numeric: tabular-nums;
 }
 
-.uil-protected-undo-btn:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent-tint);
+.uil-locate-menu.uil-notice-list {
+  left: auto;
+  right: 0;
+  width: min(380px, calc(100vw - 32px));
+  padding: 0;
 }
 
-.uil-protected-undo-btn:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* Overall layout recommendation update discovery banner (#38412) */
-.uil-overall-adopt-banner {
-  border-color: color-mix(in srgb, var(--accent) 28%, var(--line));
-  background: color-mix(in srgb, var(--accent-tint) 38%, var(--surface));
+.uil-notice-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
   color: var(--ink);
+  font-size: var(--text-label);
+  line-height: 1.45;
 }
 
-.uil-overall-adopt-copy {
+.uil-notice-item + .uil-notice-item {
+  border-top: 1px solid var(--line);
+}
+
+.uil-notice-item > .uil-notice-icon {
+  margin-top: 2px;
+}
+
+.uil-notice-item-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 4px;
   min-width: 0;
-  flex: 1 1 220px;
+  flex: 1;
 }
 
-.uil-overall-adopt-title {
-  font-size: var(--text-label);
-  font-weight: 600;
-  color: var(--ink);
-  line-height: 1.35;
-}
-
-.uil-overall-adopt-meta {
-  display: inline-flex;
-  align-items: center;
+.uil-notice-item-detail {
+  display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
   font-size: var(--text-submeta);
   color: var(--ink-2);
 }
 
-.uil-overall-adopt-actions {
-  display: inline-flex;
-  align-items: center;
+.uil-notice-item-actions {
+  display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  flex-shrink: 0;
+  margin-top: 2px;
 }
 
-.uil-overall-adopt-dismiss-btn {
-  height: 26px;
-  padding: 0 9px;
-  font-size: var(--text-submeta);
-  white-space: nowrap;
+/* The control being saved. It stays usable and keeps its place; a quick save shows nothing. */
+.uil-root [aria-busy="true"],
+.uil-region-popover [aria-busy="true"] {
+  animation: uil-saving 160ms ease 240ms forwards;
 }
 
-@media (max-width: 40rem) {
-  .uil-overall-adopt-actions {
-    margin-left: 0;
-    width: 100%;
-    justify-content: flex-end;
+@keyframes uil-saving {
+  to {
+    background-color: color-mix(in srgb, var(--accent-tint) 60%, transparent);
+  }
+}
+
+/* Beside the settings menus the embedded toolbar is much narrower than the window: drop the button's words first, then
+ * give search and notices a row of their own, there whether or not a notice is. */
+@media (max-width: 88rem) {
+  .uil-workbench .uil-fullscreen-label {
+    display: none;
+  }
+}
+
+@media (max-width: 80rem) {
+  .uil-workbench .uil-topbar-row-single {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .uil-workbench .uil-topbar-primary-left {
+    display: contents;
+  }
+
+  .uil-workbench .uil-topbar-primary-right {
+    margin-left: auto;
+  }
+
+  .uil-workbench .uil-topbar-find {
+    order: 4;
+    flex: 1 1 100%;
+  }
+}
+
+@media (max-width: 48rem) {
+  .uil-topbar-find {
+    order: 4;
+    flex: 1 1 100%;
+  }
+
+  .uil-topbar-find .uil-search-wrap input {
+    text-overflow: ellipsis;
+  }
+
+  .uil-topbar-find .uil-search-wrap {
+    flex: 1 1 0;
+    min-width: 84px;
+  }
+
+  .uil-notices {
+    flex: 2 1 0;
   }
 }
 
@@ -158,12 +269,6 @@
 
 .uil-fs-shell .uil-topbar-row-single {
   padding: 8px 14px;
-}
-
-.uil-fs-shell .uil-status-banner {
-  border-radius: 0;
-  border-inline: 0;
-  border-top: 0;
 }
 
 .uil-fs-body {

@@ -58,6 +58,7 @@
     <string name="settings_layout_action_agent_close">Close agent</string>
     <string name="settings_layout_action_agent_delete">Delete chat</string>
     <string name="settings_layout_action_worktree_new_child">New child worktree</string>
+    <string name="settings_layout_action_worktree_project_groups">Manage project groups</string>
     <string name="settings_layout_action_worktree_rename">Rename worktree</string>
     <string name="settings_layout_action_worktree_copy_name">Copy worktree name</string>
     <string name="settings_layout_action_worktree_copy_path">Copy worktree path</string>

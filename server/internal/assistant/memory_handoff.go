@@ -41,7 +41,7 @@ func (s *Service) handOffMemory(ctx context.Context, t PlanTask, machine string)
 		f.MemoryPlace = memoryapp.CurrentPlace(f.MemoryPlace[memoryapp.PlaceSystem], f.MemoryPlace[memoryapp.PlaceSpace], f.MemoryPlace[memoryapp.PlaceProject], t.TodoID)
 	}
 	if t.OwnerStarted && t.Parent == "" && len(t.MemoryTopic) > 0 {
-		f.Topic, f.TopicKnown = t.MemoryTopic, true
+		f.Topic, f.TopicKnown, f.Scene = t.MemoryTopic, true, f.Scene.WithConfirmedTopic(t.MemoryTopic)
 	}
 	all, info := s.memorySources(ctx, entries, ext, f)
 	if len(all) == 0 {

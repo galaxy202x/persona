@@ -4,14 +4,18 @@
 // inside it draws everything at once so the row asked for is there; a live group draws everything.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Step } from "../../lib/turns";
 import type { WorkGroupNode, WorkNode } from "../../lib/work-groups";
 import { forgetExpanded } from "./expanded";
 import { openToCall, useCallSeeker } from "./jump";
 import { clearReveal, revealItem } from "./search-reveal";
 import { FIRST_STEPS, STEP_BATCH, stepWeight, withinBudget } from "./work-budget";
-import { WorkGroup, type WorkProps } from "./WorkGroup";
+import { preloadWorkDetails, WorkGroup, type WorkProps } from "./WorkGroup";
+
+beforeAll(async () => {
+  await preloadWorkDetails();
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const T0 = Date.parse("2026-11-04T10:00:00Z");

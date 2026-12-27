@@ -94,6 +94,7 @@ val SecondaryAction.layoutLabel: Int get() = when (this) {
     SecondaryAction.AgentDelete -> R.string.settings_layout_action_agent_delete
     SecondaryAction.WorktreeNewChild -> R.string.settings_layout_action_worktree_new_child
     SecondaryAction.WorktreeRename -> R.string.settings_layout_action_worktree_rename
+    SecondaryAction.WorktreeProjectGroups -> R.string.settings_layout_action_worktree_project_groups
     SecondaryAction.WorktreeCopyName -> R.string.settings_layout_action_worktree_copy_name
     SecondaryAction.WorktreeCopyPath -> R.string.settings_layout_action_worktree_copy_path
     SecondaryAction.WorktreeDelete -> R.string.settings_layout_action_worktree_delete

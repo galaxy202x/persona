@@ -8,6 +8,18 @@ import persona.core.contracts.generated.LarkJoinRecordingID
 import persona.core.contracts.generated.LarkMeetingJoin
 import persona.core.contracts.generated.LarkMeetingJoinRequest
 import persona.core.contracts.generated.LarkUpcomingMeetings
+import persona.core.contracts.generated.MeetingBooking
+import persona.core.contracts.generated.MeetingBookingID
+import persona.core.contracts.generated.MeetingBookingRepeat
+import persona.core.contracts.generated.MeetingBookingRequest
+import persona.core.contracts.generated.MeetingBookings
+import persona.core.contracts.generated.MeetingCalendarGrant
+import persona.core.contracts.generated.MeetingEventID
+import persona.core.contracts.generated.MeetingJoin
+import persona.core.contracts.generated.MeetingJoinID
+import persona.core.contracts.generated.MeetingJoinRequest
+import persona.core.contracts.generated.MeetingProviderID
+import persona.core.contracts.generated.MeetingsUpcoming
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -272,6 +284,24 @@ class HttpKnowledgeRepository(
         return decoded
     }
 
+    /** A DELETE whose answer is a typed JSON body (meetings join cancel / booking cancel). */
+    private suspend inline fun <reified T> deleteResult(url: HttpUrl, client: OkHttpClient = http): T {
+        checkScope()
+        val request = Request.Builder().url(url.withRequestManager()).header("Authorization", "Bearer $token")
+            .delete().build()
+        val answer = client.newCall(request).awaitResponse().use { response ->
+            checkScope()
+            if (!response.isSuccessful) throw HubFailure.from(response)
+            response.body?.string() ?: throw HubFailure(HubError.Protocol)
+        }
+        val decoded = withContext(dispatcher) {
+            try { JsonCodec.decodeFromString<T>(answer) }
+            catch (error: SerializationException) { throw HubFailure(HubError.Protocol, cause = error) }
+        }
+        checkScope()
+        return decoded
+    }
+
     override suspend fun search(query: String): List<KnowledgeHit> {
         if (query.isBlank()) return emptyList()
         return get<KnowledgeSearch>(url("kb-search").newBuilder()
@@ -472,6 +502,68 @@ class HttpKnowledgeRepository(
         }
         checkScope()
         return decoded
+    }
+
+    override suspend fun meetingsUpcoming(days: Int, from: String?): MeetingsUpcoming {
+        val target = url("meetings", "upcoming").newBuilder().apply {
+            addQueryParameter("days", days.coerceIn(1, 38).toString())
+            from?.trim()?.takeIf { it.isNotEmpty() }?.let { addQueryParameter("from", it) }
+        }.build()
+        return get(target, client = larkMeetingHttp)
+    }
+
+    override suspend fun meetingsCalendarGrant(provider: MeetingProviderID): MeetingCalendarGrant =
+        postResult(
+            url("meetings", "calendar-grant"),
+            buildJsonObject { put("provider", JsonPrimitive(provider.raw)) },
+            client = larkMeetingHttp,
+        )
+
+    override suspend fun meetingsJoin(request: MeetingJoinRequest): MeetingJoin {
+        val body = buildJsonObject {
+            request.provider?.let { put("provider", JsonPrimitive(it.raw)) }
+            request.eventId?.let { put("event_id", JsonPrimitive(it.raw)) }
+            request.input?.takeIf { it.isNotBlank() }?.let { put("input", JsonPrimitive(it)) }
+            request.passcode?.takeIf { it.isNotEmpty() }?.let { put("passcode", JsonPrimitive(it)) }
+        }
+        return postResult(url("meetings", "join"), body, client = larkMeetingHttp)
+    }
+
+    override suspend fun meetingsJoinStatus(id: MeetingJoinID): MeetingJoin =
+        get(url("meetings", "joins", id.raw), client = larkMeetingHttp)
+
+    override suspend fun meetingsCancelJoin(id: MeetingJoinID): MeetingJoin =
+        deleteResult(url("meetings", "joins", id.raw), client = larkMeetingHttp)
+
+    override suspend fun meetingsBookings(): MeetingBookings =
+        get(url("meetings", "bookings"), client = larkMeetingHttp)
+
+    override suspend fun meetingsBook(request: MeetingBookingRequest): MeetingBooking {
+        val body = buildJsonObject {
+            request.provider?.let { put("provider", JsonPrimitive(it.raw)) }
+            request.eventId?.let { put("event_id", JsonPrimitive(it.raw)) }
+            request.repeat?.let { put("repeat", JsonPrimitive(it.raw)) }
+            request.input?.takeIf { it.isNotBlank() }?.let { put("input", JsonPrimitive(it)) }
+            request.start?.takeIf { it.isNotBlank() }?.let { put("start", JsonPrimitive(it)) }
+            request.passcode?.takeIf { it.isNotEmpty() }?.let { put("passcode", JsonPrimitive(it)) }
+        }
+        return postResult(url("meetings", "bookings"), body, client = larkMeetingHttp)
+    }
+
+    override suspend fun meetingsSkipBooking(id: MeetingBookingID, eventId: MeetingEventID?): MeetingBooking {
+        val body = buildJsonObject { eventId?.let { put("event_id", JsonPrimitive(it.raw)) } }
+        return postResult(
+            url("meetings", "bookings", id.raw, "skip"),
+            body,
+            client = larkMeetingHttp,
+        )
+    }
+
+    override suspend fun meetingsCancelBooking(id: MeetingBookingID, repeat: MeetingBookingRepeat): MeetingBookings {
+        val target = url("meetings", "bookings", id.raw).newBuilder()
+            .addQueryParameter("repeat", repeat.raw)
+            .build()
+        return deleteResult(target, client = larkMeetingHttp)
     }
 
     private fun decodeMeetingLiveRoomState(raw: JsonObject): MeetingLiveRoomState {

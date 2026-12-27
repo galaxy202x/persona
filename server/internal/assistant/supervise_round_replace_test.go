@@ -34,8 +34,8 @@ func TestBackgroundNotRetiredWhileAMessageGoesIn(t *testing.T) {
 	if id, gone := s.ensureBackground(ctx); id != bg || gone != "" {
 		t.Fatalf("retired while a message goes in: %q %q", id, gone)
 	}
-	if s.isArchived(bg) || len(conversationStarts(f)) != 0 || s.settings(ctx).BackgroundSupervisor != bg {
-		t.Fatalf("put away while a message goes in: archived %v, %d starts", s.isArchived(bg), len(conversationStarts(f)))
+	if s.archive().Has(bg) || len(conversationStarts(f)) != 0 || s.settings(ctx).BackgroundSupervisor != bg {
+		t.Fatalf("put away while a message goes in: archived %v, %d starts", s.archive().Has(bg), len(conversationStarts(f)))
 	}
 	if why := outgrownOf(s, bg); why != "no_anchor" {
 		t.Fatalf("forgot why it cannot continue: %q", why)
@@ -48,8 +48,8 @@ func TestBackgroundNotRetiredWhileAMessageGoesIn(t *testing.T) {
 	b.dedupMu.Lock()
 	s.backgroundLost(ctx, bg, "conv1", s.webBase(ctx))
 	b.dedupMu.Unlock()
-	if s.isArchived(bg) || len(conversationStarts(f)) != 0 {
-		t.Fatalf("retirement archived or replaced the legacy conversation: archived %v, %d starts", s.isArchived(bg), len(conversationStarts(f)))
+	if s.archive().Has(bg) || len(conversationStarts(f)) != 0 {
+		t.Fatalf("retirement archived or replaced the legacy conversation: archived %v, %d starts", s.archive().Has(bg), len(conversationStarts(f)))
 	}
 	s.relays.mu.Lock()
 	reserved := s.relays.replacing[bg] > 0
@@ -83,8 +83,8 @@ func TestNothingGoesIntoALegacyBackgroundBeingRetired(t *testing.T) {
 	if got := f.noticesTo(bg); len(got) != 0 {
 		t.Fatalf("the retired conversation got %q", got)
 	}
-	if s.queuedFor(bg) != 0 || s.isArchived(bg) || len(conversationStarts(f)) != 0 {
-		t.Fatalf("after the move: old queue %d, archived %v, starts %d", s.queuedFor(bg), s.isArchived(bg), len(conversationStarts(f)))
+	if s.queuedFor(bg) != 0 || s.archive().Has(bg) || len(conversationStarts(f)) != 0 {
+		t.Fatalf("after the move: old queue %d, archived %v, starts %d", s.queuedFor(bg), s.archive().Has(bg), len(conversationStarts(f)))
 	}
 }
 
@@ -131,8 +131,8 @@ func TestMainOnlyDigestReconcilesLegacyQueue(t *testing.T) {
 			if queued := s.queuedFor(bg); queued != wantQueued {
 				t.Fatalf("legacy queue = %d, want %d", queued, wantQueued)
 			}
-			if len(conversationStarts(f)) != 0 || s.isArchived(bg) {
-				t.Fatalf("reconciliation archived or replaced the old conversation: %d starts, archived %v", len(conversationStarts(f)), s.isArchived(bg))
+			if len(conversationStarts(f)) != 0 || s.archive().Has(bg) {
+				t.Fatalf("reconciliation archived or replaced the old conversation: %d starts, archived %v", len(conversationStarts(f)), s.archive().Has(bg))
 			}
 		})
 	}

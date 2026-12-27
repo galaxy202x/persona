@@ -26,19 +26,29 @@ const (
 	typingFor   = 30 * time.Second
 )
 
+var errRebound = errors.New("telegram binding changed")
+
 func (b *Bot) handleMessage(ctx context.Context, c *Client, creds credentials, m Message) {
-	if m.Chat.Type != "private" || m.From == nil {
+	b.mu.Lock()
+	gen := b.sessionGen
+	b.mu.Unlock()
+	b.handleMessageInSession(ctx, c, gen, creds, m)
+}
+
+func (b *Bot) handleMessageInSession(ctx context.Context, c *Client, gen uint64, creds credentials, m Message) {
+	if ctx.Err() != nil || m.Chat.Type != "private" || m.From == nil {
+		return
+	}
+	b.mu.Lock()
+	if b.sessionGen != gen || !sameCreds(b.st.Creds, &creds) {
+		b.mu.Unlock()
 		return
 	}
 	// Check owner before recording Seen/LastEvent: Telegram message_ids are per-chat,
 	// so recording a stranger's MessageID would collide with and drop owner messages.
 	if m.From.ID != creds.OwnerID || m.Chat.ID != creds.ChatID {
-		b.stranger(ctx, c, m)
-		return
-	}
-	b.mu.Lock()
-	if b.st.Creds != nil && (b.st.Creds.Token != creds.Token || b.st.Creds.OwnerID != creds.OwnerID || b.st.Creds.ChatID != creds.ChatID) {
 		b.mu.Unlock()
+		b.strangerInSession(ctx, c, gen, creds, m)
 		return
 	}
 	if slices.Contains(b.st.Seen, m.MessageID) {
@@ -50,13 +60,13 @@ func (b *Bot) handleMessage(ctx context.Context, c *Client, creds credentials, m
 		b.st.Seen = b.st.Seen[len(b.st.Seen)-maxSeen:]
 	}
 	b.status.LastEvent = b.opt.Now()
-	if b.st.Creds != nil {
-		b.saveLocked(ctx)
-	}
 	b.mu.Unlock()
+	if err := b.persistState(ctx, gen); err != nil && ctx.Err() == nil {
+		log.Printf("telegram-bot: save secret: %v", err)
+	}
 
 	msg := b.compose(ctx, c, m)
-	if emptyMessage(msg) {
+	if emptyMessage(msg) || ctx.Err() != nil || !b.isCurrentSession(gen, &creds) {
 		return
 	}
 	if b.opt.Hub == nil {
@@ -64,13 +74,23 @@ func (b *Bot) handleMessage(ctx context.Context, c *Client, creds credentials, m
 		return
 	}
 	if err := b.opt.Hub.Receive(ctx, msg); err != nil {
+		if ctx.Err() != nil || !b.isCurrentSession(gen, &creds) {
+			return
+		}
 		log.Printf("telegram-bot: deliver to hub: %v", err)
 		_, _ = c.SendMessage(ctx, m.Chat.ID, t(b.lang(), "chat.hub_error"), m.MessageID)
 	}
 }
 
-func (b *Bot) stranger(ctx context.Context, c *Client, m Message) {
+func (b *Bot) strangerInSession(ctx context.Context, c *Client, gen uint64, creds credentials, m Message) {
+	if ctx.Err() != nil {
+		return
+	}
 	b.mu.Lock()
+	if b.sessionGen != gen || !sameCreds(b.st.Creds, &creds) {
+		b.mu.Unlock()
+		return
+	}
 	now := b.opt.Now()
 	last, ok := b.replied[m.From.ID]
 	if ok && now.Sub(last) < strangerGap {
@@ -124,10 +144,7 @@ func (b *Bot) compose(ctx context.Context, c *Client, m Message) wire.ChannelMes
 		}
 	}
 	if m.Document != nil && len(out.Files) < filesMost {
-		name := m.Document.FileName
-		if name == "" {
-			name = "attachment"
-		}
+		name := sanitizeFileName(m.Document.FileName, "attachment")
 		if strings.HasPrefix(m.Document.MimeType, "image/") && len(out.Images) < imagesMost &&
 			(m.Document.FileSize == 0 || m.Document.FileSize <= maxImageBytes) {
 			if blob, ok := b.downloadBlob(ctx, c, m.Document.FileID, name, m.Document.MimeType, maxImageBytes); ok {
@@ -194,11 +211,14 @@ func (b *Bot) downloadBlob(ctx context.Context, c *Client, fileID, fallbackName,
 		log.Printf("telegram-bot: download file failed: %v", err)
 		return wire.ChannelBlob{}, false
 	}
-	name := fallbackName
+	name := sanitizeFileName(fallbackName, "")
 	if name == "" || name == "photo.jpg" {
-		if base := path.Base(f.FilePath); base != "" && base != "." && base != "/" {
+		if base := sanitizeFileName(path.Base(f.FilePath), ""); base != "" {
 			name = base
 		}
+	}
+	if name == "" {
+		name = "attachment"
 	}
 	mime := fallbackMime
 	if mime == "" {
@@ -209,6 +229,21 @@ func (b *Bot) downloadBlob(ctx context.Context, c *Client, fileID, fallbackName,
 		Mime: mime,
 		Data: base64.StdEncoding.EncodeToString(data),
 	}, true
+}
+
+func sanitizeFileName(raw, fallback string) string {
+	cleaned := strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, raw)
+	cleaned = strings.ReplaceAll(cleaned, `\`, "/")
+	base := strings.TrimSpace(path.Base(cleaned))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return fallback
+	}
+	return base
 }
 
 func emptyMessage(m wire.ChannelMessage) bool {
@@ -222,9 +257,23 @@ func (b *Bot) sendGeneration() uint64 {
 	return b.sendGen
 }
 
-// Send delivers text and optional images to the bound owner's private Telegram chat.
+// Send delivers text, with a question's buttons, and optional images to the bound owner's private Telegram chat.
 func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelSendResult, error) {
+	if err := b.load(ctx); err != nil {
+		if ctx.Err() != nil {
+			return wire.ChannelSendResult{}, ctx.Err()
+		}
+		return wire.ChannelSendResult{}, errors.New(t(b.lang(), "chat.send_failed"))
+	}
+	return b.sendIn(ctx, b.sendGeneration(), p)
+}
+
+func (b *Bot) sendIn(ctx context.Context, gen uint64, p wire.ChannelSendParams) (wire.ChannelSendResult, error) {
 	b.mu.Lock()
+	if b.sendGen != gen {
+		b.mu.Unlock()
+		return wire.ChannelSendResult{}, errRebound
+	}
 	creds := b.st.Creds
 	b.mu.Unlock()
 	if creds == nil || creds.Token == "" || creds.ChatID == 0 {
@@ -240,21 +289,47 @@ func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelS
 			replyTo = parsed
 		}
 	}
+	var keyboard *Keyboard
+	if p.Ask != nil {
+		if keyboard = keyboardOf(p.Ask); keyboard == nil || !b.opt.Buttons {
+			return wire.ChannelSendResult{}, errNoButtons
+		}
+	}
 	var lastMsgID int64
-	for i, part := range splitText(p.Text, MaxText) {
+	parts := splitText(p.Text, MaxText)
+	if p.Ask != nil && len(parts) == 0 {
+		return wire.ChannelSendResult{}, errNoButtons
+	}
+	for i, part := range parts {
+		if b.sendGeneration() != gen {
+			return wire.ChannelSendResult{}, errRebound
+		}
 		r := int64(0)
 		if i == 0 {
 			r = replyTo
 		}
-		id, serr := c.SendMessage(ctx, creds.ChatID, part, r)
+		var under *Keyboard
+		if i == len(parts)-1 {
+			under = keyboard
+		}
+		id, serr := c.SendButtons(ctx, creds.ChatID, part, r, under)
 		if serr != nil {
 			log.Printf("telegram-bot: send message failed: %v", serr)
+			if b.sendGeneration() != gen {
+				return wire.ChannelSendResult{}, errRebound
+			}
+			if keyboard != nil && i == 0 && notSent(serr) {
+				return wire.ChannelSendResult{}, errNoButtons
+			}
 			return wire.ChannelSendResult{}, errors.New(t(b.lang(), "chat.send_failed"))
 		}
 		lastMsgID = id
 	}
 	failedImages := 0
 	for _, img := range p.Images {
+		if b.sendGeneration() != gen {
+			return wire.ChannelSendResult{}, errRebound
+		}
 		raw, derr := base64.StdEncoding.DecodeString(img.Data)
 		if derr != nil || len(raw) == 0 {
 			failedImages++
@@ -269,7 +344,7 @@ func (b *Bot) Send(ctx context.Context, p wire.ChannelSendParams) (wire.ChannelS
 		lastMsgID = id
 		replyTo = 0
 	}
-	if failedImages > 0 {
+	if failedImages > 0 && b.sendGeneration() == gen {
 		_, _ = c.SendMessage(ctx, creds.ChatID, t(b.lang(), "chat.images_not_sent", "count", strconv.Itoa(failedImages)), 0)
 	}
 	if lastMsgID > 0 {
@@ -325,21 +400,36 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 		b.stopTyping()
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := b.load(ctx); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
 	b.mu.Lock()
 	creds := b.st.Creds
+	gen := b.sessionGen
 	already := b.typing != nil
+	runCtx := b.runCtx
 	b.mu.Unlock()
-	if creds == nil || creds.Token == "" || creds.ChatID == 0 || already {
+	if creds == nil || creds.Token == "" || creds.ChatID == 0 || already || (runCtx != nil && runCtx.Err() != nil) {
 		return nil
 	}
 	c, err := b.ensureClient(creds)
 	if err != nil {
 		return nil
 	}
-	loopCtx, loopCancel := context.WithCancel(context.Background())
+	parent := context.Background()
+	if runCtx != nil {
+		parent = runCtx
+	}
+	loopCtx, loopCancel := context.WithCancel(parent)
 	tl := &typingLoop{cancel: loopCancel, done: make(chan struct{})}
 	b.mu.Lock()
-	if b.typing != nil || b.st.Creds == nil || b.st.Creds.Token != creds.Token {
+	if b.typing != nil || b.sessionGen != gen || !sameCreds(b.st.Creds, creds) || (b.runCtx != nil && b.runCtx.Err() != nil) {
 		b.mu.Unlock()
 		loopCancel()
 		return nil
@@ -353,8 +443,17 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 	_ = c.SendChatAction(initCtx, chatID, "typing")
 	stopWatch()
 	initCancel()
-	if loopCtx.Err() != nil {
+	if loopCtx.Err() != nil || ctx.Err() != nil {
+		b.mu.Lock()
+		if b.typing == tl {
+			b.typing = nil
+		}
+		b.mu.Unlock()
+		loopCancel()
 		close(tl.done)
+		if ctx.Err() != nil && loopCtx.Err() == nil {
+			return ctx.Err()
+		}
 		return nil
 	}
 	go func() {
@@ -367,6 +466,11 @@ func (b *Bot) Typing(ctx context.Context, on bool) error {
 		for {
 			select {
 			case <-loopCtx.Done():
+				b.mu.Lock()
+				if b.typing == tl {
+					b.typing = nil
+				}
+				b.mu.Unlock()
 				return
 			case <-deadline.C:
 				b.mu.Lock()

@@ -37,6 +37,17 @@ type Operation struct {
 		Commit(context.Context) (string, error)
 	} `json:"-"`
 
+	// SettingKey is the setting the operation changes, for a card of a tool that does not name it. Never serialized.
+	SettingKey string `json:"-"`
+
+	// NarrowsStanding says that the operation, as its setter checked it, changes the standing authorizations, if at all,
+	// only by taking some away (settings.NarrowsStandingAuthorizations). Never serialized.
+	NarrowsStanding bool `json:"-"`
+
+	// KeepsTier says that the operation, a change of the orchestration policy, leaves the overall permission tier as it is
+	// (settings.KeepsPermissionTier). Never serialized.
+	KeepsTier bool `json:"-"`
+
 	// OwnerOnly disables autonomous cardless approval for this prepared operation
 	// (e.g. when the caller already determined autonomous execution is ineligible
 	// and skipped autonomous-only privacy screening). Never serialized.

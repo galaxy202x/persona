@@ -121,15 +121,31 @@ func itemFromSDK(it op.Item) itemDetail {
 	return itemMetadata(it, nameKey)
 }
 
+func collectFieldSecrets(f op.ItemField, values *[]string) {
+	*values = append(*values, f.Value)
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(f.Value)), "otpauth://") {
+		if u, err := url.Parse(strings.TrimSpace(f.Value)); err == nil {
+			if secret := strings.TrimSpace(u.Query().Get("secret")); secret != "" {
+				*values = append(*values, secret)
+			}
+		}
+	}
+	if f.Details != nil {
+		if otp := f.Details.OTP(); otp != nil && otp.Code != nil {
+			*values = append(*values, *otp.Code)
+		}
+		if f.Details.Type == op.ItemFieldDetailsTypeVariantAddress {
+			if addr := f.Details.Address(); addr != nil {
+				*values = append(*values, addr.Street, addr.City, addr.State, addr.Zip, addr.Country)
+			}
+		}
+	}
+}
+
 func itemMetadata(it op.Item, key func(string) string) itemDetail {
 	var values []string
 	for _, f := range it.Fields {
-		values = append(values, f.Value)
-		if f.Details != nil {
-			if otp := f.Details.OTP(); otp != nil && otp.Code != nil {
-				values = append(values, *otp.Code)
-			}
-		}
+		collectFieldSecrets(f, &values)
 	}
 	values = append(values, it.Notes)
 	s := newScrubber(values)

@@ -351,9 +351,11 @@ func (r *ResidentReload) Prepare(ctx context.Context) error {
 	var procs []*assistantProc
 	liveAssistants.Range(func(key, _ any) bool {
 		p := key.(*assistantProc)
-		if p.handoverCapable() && p.registered() {
+		registered := p.registered()
+		if registered && p.handoverCapable() {
 			return true // handed to the next node process at the exit (assistantKeeper.stopAll)
 		}
+		p.stopOwned(registered)
 		procs = append(procs, p)
 		return true
 	})

@@ -12,7 +12,7 @@ describe("hubNotice", () => {
   it("a card of a conversation the page does not follow: Needs you, hushed in quiet hours, about the card", () => {
     expect(hubNotice(ask, nobody, [])).toEqual({
       title: "Persona is asking you", body: "Persona · hub\nMove the meeting?", tag: "server/main#needs", key: "server/main", card: "ask1",
-      path: "/s/server/main", needs: true, hush: true, manager: undefined,
+      path: "/s/server/main?view=chat", needs: true, hush: true, manager: undefined,
     });
   });
 

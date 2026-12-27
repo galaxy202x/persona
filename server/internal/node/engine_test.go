@@ -406,10 +406,10 @@ func blockedEngineList(t *testing.T) (*Node, <-chan struct{}, func()) {
 
 // engine.use answers once the engine is switched; the new engine's list follows when it is built, however long that
 // takes (on a machine with dozens of agents and cold caches it took longer than the hub's 30 s, and the app's engine
-// picker waited on that call: #635).
+// picker waited on that call: #635). When the generation moves meanwhile, the poll sends it.
 func TestEngineUseAnswersBeforeTheList(t *testing.T) {
 	n, entered, unblock := blockedEngineList(t)
-	pushes := hubPipe(t, n)
+	pushes, _ := pollNode(t, n)
 
 	done := make(chan error, 1)
 	go func() {
@@ -428,7 +428,7 @@ func TestEngineUseAnswersBeforeTheList(t *testing.T) {
 	if got := n.engine(); got != proto.EngineHerdrCore {
 		t.Fatalf("engine %q", got)
 	}
-
+	n.outsideListGen.Add(1)
 	unblock()
 	waitPushed(t, pushes, func(rows map[string]proto.Session) bool { return rows[sidB].SessionID == sidB })
 }

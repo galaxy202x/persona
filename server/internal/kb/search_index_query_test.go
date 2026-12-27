@@ -605,7 +605,8 @@ func TestSearchesWithADamagedIndexGiveWhatTheScanGives(t *testing.T) {
 func TestSearchesReadOnlyWhatTheIndexLeaves(t *testing.T) {
 	e := indexArchive(t)
 	updateIndex(t, e)
-	files := len(e.indexFiles())
+	entries := e.indexFiles()
+	files := len(entries)
 	reads := func(f func(e *Engine)) int {
 		t.Helper()
 		st, err := NewStore(e.Store.Dir)
@@ -638,13 +639,21 @@ func TestSearchesReadOnlyWhatTheIndexLeaves(t *testing.T) {
 		}
 	}
 	// Without the index every file is read, which is what the counts above are measured against.
+	// Find skips non-entry files. Committed recording projections are indexed
+	// but use the snapshot reader, outside the ordinary text read counter.
+	wantReads := 0
+	for _, d := range entries {
+		if d.kind() != "" && !recordingViewFile(d.rel) {
+			wantReads++
+		}
+	}
 	if got := reads(func(e *Engine) {
 		if err := os.RemoveAll(e.Store.searchDir()); err != nil {
 			t.Fatal(err)
 		}
 		e.Find("nowhere", 80)
-	}); got < files-2 {
-		t.Fatalf("Find without an index read %d files of %d", got, files)
+	}); got != wantReads {
+		t.Fatalf("Find without an index read %d ordinary files, want %d of %d indexed files", got, wantReads, files)
 	}
 }
 

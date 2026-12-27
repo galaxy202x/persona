@@ -44,7 +44,7 @@ type searchJSON struct {
 	More bool `json:"more"`
 	// NextBeforeUID continues a one-account search (before_uid); a search of every inbox has none.
 	NextBeforeUID uint32 `json:"next_before_uid,omitempty"`
-	// HeadersOnly: the server's search found nothing, so subjects, senders and recipients were matched instead.
+	// HeadersOnly: at least one mailbox used local header matching.
 	HeadersOnly bool          `json:"headers_only,omitempty"`
 	UIDValidity uint32        `json:"uid_validity,omitempty"`
 	Messages    []messageJSON `json:"messages"`

@@ -8,6 +8,7 @@ package filemime
 
 import (
 	"bytes"
+	"encoding/binary"
 	"mime"
 	"net/http"
 	"path/filepath"
@@ -81,20 +82,55 @@ func Sniff(head []byte) string {
 	return http.DetectContentType(head)
 }
 
-// SniffMore knows ISO media (HEIC, MP4 / MOV, M4A), which http.DetectContentType mostly calls octet-stream.
+const maxFTYPBoxSize = 4096
+
+// SniffMore knows ISO media (HEIC, AVIF, MP4 / MOV, M4A), which http.DetectContentType mostly calls octet-stream.
 func SniffMore(head []byte) string {
 	if len(head) < 12 || string(head[4:8]) != "ftyp" {
 		return ""
 	}
-	switch string(head[8:12]) {
-	case "heic", "heix", "hevc", "heim", "heis", "mif1", "msf1":
-		return "image/heic"
+	boxSize := binary.BigEndian.Uint32(head[:4])
+	if boxSize < 16 || boxSize > maxFTYPBoxSize || boxSize%4 != 0 {
+		return ""
+	}
+	major := head[8:12]
+	if !isISOBrand(major) {
+		return ""
+	}
+	switch string(major) {
 	case "avif", "avis":
 		return "image/avif"
+	case "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs":
+		return "image/heic"
 	case "qt  ":
 		return "video/quicktime"
 	case "M4A ", "M4B ":
 		return "audio/mp4"
 	}
+	limit := min(len(head), int(boxSize))
+	hasHEIC := false
+	for off := 16; off+4 <= limit; off += 4 {
+		switch string(head[off : off+4]) {
+		case "avif", "avis":
+			return "image/avif"
+		case "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs":
+			hasHEIC = true
+		}
+	}
+	if hasHEIC || string(major) == "mif1" || string(major) == "msf1" {
+		return "image/heic"
+	}
 	return "video/mp4"
+}
+
+func isISOBrand(b []byte) bool {
+	if len(b) != 4 {
+		return false
+	}
+	for _, c := range b {
+		if c < 0x20 || c > 0x7e {
+			return false
+		}
+	}
+	return true
 }

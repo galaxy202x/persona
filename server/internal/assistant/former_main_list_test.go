@@ -32,10 +32,10 @@ func TestFormerMainListAfterClear(t *testing.T) {
 			{MachineID: "mac", SessionID: older, Until: time.Unix(100, 0)},
 		}
 	})
-	if _, err := s.clearMain(ctx, prev); err != nil {
+	if _, err := s.mainConversation().Clear(ctx, prev); err != nil {
 		t.Fatal(err)
 	}
-	if h := s.loadHandoff(ctx); h.From != "" || h.Summary != "" || len(h.Recent) != 0 {
+	if h := leftMainHandoff(t, s); h.From != "" || h.Summary != "" || len(h.Recent) != 0 {
 		t.Fatal("clear should not inject history")
 	}
 	setSettings(t, s, func(v *Settings) { v.Main = current })

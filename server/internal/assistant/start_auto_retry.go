@@ -125,7 +125,7 @@ func (s *Service) findLateWorkspaceSessions(ctx context.Context, m Device, t Pla
 	dirKey, launcher := s.taskDirKey(ctx, m.ID), s.models().StartLauncher(ctx, t.Launcher)
 	return startfailure.FilterLateWorkspaceSessions(list, t.TodoID, linked, t.preStartSessionIDs, t.startAttemptAt,
 		dedicated, launcher, s.models().LauncherAgent(ctx, m.ID, launcher), func(c proto.Session) bool {
-			return liveWorkspaceSession(c) && sessionMatchesTaskDir(dirKey, c, matchDir)
+			return liveWorkspaceSession(c) && taskapp.SessionInDir(dirKey, c, matchDir)
 		})
 }
 

@@ -355,7 +355,7 @@ const externalReviewTimeout = 5 * time.Minute
 type InboxExternalReview = w.InboxExternalReview
 
 func (it *InboxItem) invalidateExternalReview() {
-	if it.ExternalReview == nil && it.ExternalReviewGen == 0 && !it.externallyRouted() {
+	if it.ExternalReview == nil && it.ExternalReviewGen == 0 {
 		return
 	}
 	it.ExternalReviewGen++

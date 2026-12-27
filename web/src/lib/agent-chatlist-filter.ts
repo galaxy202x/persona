@@ -92,6 +92,8 @@ export interface EvalContext {
   pins: AgentPins;
   interactions: Interaction[];
   now: number;
+  /** The active By repo view supplies catalog labels without loading discovery for other views. */
+  repositoryText?: (s: Session) => string | undefined;
 }
 
 /** Pluggable contract for extension-backed Search as Code (`search_as_code` capability). */
@@ -353,7 +355,7 @@ export function scopeHaystacks(s: Session, scope: SearchScope, ctx: EvalContext)
   const errText = [s.start_error, s.turn_error, failureReason(s), s.attention_reason, s.work?.phase === "blocked" ? s.work.line : ""]
     .filter(Boolean)
     .join(" · ");
-  const meta = [s.cwd, s.repo_root, s.branch, spaceLabel(s), s.slot_name, searchableHarnessLabel(s), sessionModelId(s), s.activity]
+  const meta = [s.cwd, s.repo_root, s.branch, spaceLabel(s), s.slot_name, searchableHarnessLabel(s), sessionModelId(s), s.activity, ctx.repositoryText?.(s)]
     .filter(Boolean)
     .join(" · ");
 
@@ -392,6 +394,32 @@ const isLow = (s: string, i: number) => {
   return c >= 0xdc00 && c <= 0xdfff;
 };
 
+const escapeRegexLiteral = (value: string) => value.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+
+function findCaseInsensitiveRange(text: string, needle: string): [number, number] | null {
+  const lowNeedle = needle.toLowerCase();
+  if (!lowNeedle) return null;
+  const simple = text.toLowerCase();
+  if (simple.length === text.length) {
+    const idx = simple.indexOf(lowNeedle);
+    return idx >= 0 ? [idx, idx + lowNeedle.length] : null;
+  }
+  let folded = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  for (let i = 0; i < text.length; i++) {
+    const low = text[i].toLowerCase();
+    for (let k = 0; k < low.length; k++) {
+      starts.push(i);
+      ends.push(i + 1);
+    }
+    folded += low;
+  }
+  const at = folded.indexOf(lowNeedle);
+  if (at < 0) return null;
+  return [starts[at], ends[at + lowNeedle.length - 1]];
+}
+
 /** Build a role-attributed evidence snippet with highlighted match span when a search query is active. */
 export function buildEvidenceSnippet(s: Session, query: string, scope: SearchScope, ctx: EvalContext): EvidenceSnippet | null {
   const parsed = parseSearchQuery(query);
@@ -417,15 +445,16 @@ export function buildEvidenceSnippet(s: Session, query: string, scope: SearchSco
     const text = c.text.replace(/\s+/g, " ").trim();
     if (!text) continue;
     for (const term of terms) {
-      const idx = text.toLowerCase().indexOf(term.toLowerCase());
-      if (idx >= 0) {
-        let start = Math.max(0, idx - 28);
-        let end = Math.min(text.length, idx + term.length + 52);
+      const range = findCaseInsensitiveRange(text, term);
+      if (range) {
+        const [matchStart, matchEnd] = range;
+        let start = Math.max(0, matchStart - 28);
+        let end = Math.min(text.length, matchEnd + 52);
         if (start > 0 && isLow(text, start)) start--;
         if (end < text.length && isLow(text, end)) end++;
-        const before = (start > 0 ? "…" : "") + text.slice(start, idx);
-        const match = text.slice(idx, idx + term.length);
-        const after = text.slice(idx + term.length, end) + (end < text.length ? "…" : "");
+        const before = (start > 0 ? "…" : "") + text.slice(start, matchStart);
+        const match = text.slice(matchStart, matchEnd);
+        const after = text.slice(matchEnd, end) + (end < text.length ? "…" : "");
         return { role: c.role, roleLabel: roleLabelOf(c.role), before, match, after };
       }
     }
@@ -493,7 +522,7 @@ export function compileSearchAsCode(
   }
   if (projectTargets.size > 0) {
     const list = [...projectTargets];
-    clauses.push(list.length === 1 ? `s.project === ${JSON.stringify(list[0])}` : `/${list.join("|")}/i.test(s.project)`);
+    clauses.push(list.length === 1 ? `s.project === ${JSON.stringify(list[0])}` : `/${list.map(escapeRegexLiteral).join("|")}/i.test(s.project)`);
     predicates.push((s) => {
       const proj = sessionProjectName(s).toLowerCase();
       const cwd = (s.cwd || "").toLowerCase();
@@ -523,7 +552,7 @@ export function compileSearchAsCode(
   }
   if (modelTargets.size > 0) {
     const list = [...modelTargets];
-    clauses.push(`/${list.join("|")}/i.test(s.model)`);
+    clauses.push(`/${list.map(escapeRegexLiteral).join("|")}/i.test(s.model)`);
     predicates.push((s) => {
       const mod = `${sessionModelId(s)} ${s.model ?? ""} ${s.launcher ?? ""}`.toLowerCase();
       return list.some((target) => mod.includes(target));
@@ -639,22 +668,33 @@ function evaluateCustomPlanCode(code: string, s: Session, ctx: EvalContext): boo
     title: sessionTitle(s).toLowerCase(),
     isPinned: isPinned(s, ctx.pins),
     hasErrors: sessionHasError(s, ctx.interactions),
+    archived: Boolean(s.archived),
   };
-  for (const m of code.matchAll(/s\.(machine|project|harness|model|state|title)\s*===\s*["']([^"']+)["']/g)) {
+  for (const m of code.matchAll(/s\.(machine|project|harness|model|state|title)\s*([!=]==)\s*["']([^"']+)["']/g)) {
     const field = m[1];
-    const target = m[2].toLowerCase();
-    if (field === "harness" ? !matchesHarness(String(record.harness), canonicalHarness(target)) : !String(record[field] ?? "").includes(target)) return false;
+    const eq = m[2] === "===";
+    const target = m[3].toLowerCase();
+    const matched = field === "harness"
+      ? matchesHarness(String(record.harness), canonicalHarness(target))
+      : String(record[field] ?? "").includes(target);
+    if (eq ? !matched : matched) return false;
   }
-  for (const m of code.matchAll(/\/([^/]+)\/[a-z]*\.test\(s\.(machine|project|harness|model|title)\)/g)) {
+  for (const m of code.matchAll(/(!?)\s*\/((?:\\.|[^\\/])+)\/[a-z]*\.test\(s\.(machine|project|harness|model|title)\)/g)) {
     try {
-      const re = new RegExp(m[1], "i");
-      if (!re.test(String(record[m[2]] ?? ""))) return false;
+      const negated = m[1] === "!";
+      const re = new RegExp(m[2], "i");
+      const matched = re.test(String(record[m[3]] ?? ""));
+      if (negated ? matched : !matched) return false;
     } catch {
       // ignore invalid user regex while typing
     }
   }
-  if (/\bs\.isPinned\b/.test(code) && !record.isPinned) return false;
-  if (/\bs\.hasErrors\b/.test(code) && !record.hasErrors) return false;
+  for (const flag of ["isPinned", "hasErrors", "archived"] as const) {
+    for (const m of code.matchAll(new RegExp(`(!?)\\s*\\bs\\.${flag}\\b`, "g"))) {
+      const negated = m[1] === "!";
+      if (negated ? Boolean(record[flag]) : !record[flag]) return false;
+    }
+  }
   return true;
 }
 

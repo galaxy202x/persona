@@ -5,7 +5,8 @@ import { acceptedAtRest, makeSessionLookup, shownStatus, todoRank, todoStatus, t
 import { stateName } from "./state-labels";
 import { decisionDismissed, type Supervision } from "./supervision";
 import { checkCount, checklist, reviewBadge } from "./supervision-more";
-import { checksAsOpen, countsAsOpen, finishedAt, FOLDED_SECTIONS, lastActivity, ownerNeeds, relatedKeys, sectionStartsFolded, SHELVE_AFTER_MS, supersededFailedStarts, supersededFailedStartTargets, todoBucket, TRIAGE_SECTIONS, triage, triageTodos, waitingForMerge, workIdentityKeys } from "./todo-triage";
+import { countsAsOpen, finishedAt, FOLDED_SECTIONS, lastActivity, ownerNeeds, relatedKeys, sectionStartsFolded, SHELVE_AFTER_MS, supersededFailedStarts, supersededFailedStartTargets, todoBucket, TRIAGE_SECTIONS, triage, triageTodos, waitingForMerge, workIdentityKeys } from "./todo-triage";
+import { checksAsOpen } from "./todo-blockers";
 import { seenCanFile } from "./todo-details";
 import { resetRestoredCache, restoreTodo } from "./todo-restore";
 

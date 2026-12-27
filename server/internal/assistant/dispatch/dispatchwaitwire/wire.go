@@ -5,21 +5,22 @@
 //persona:layer contract
 package dispatchwaitwire
 
-import "time"
+import (
+	"github.com/nwverse/persona/server/internal/wireids"
+	"time"
+)
 
 // Typed identifiers keep the contract's ID fields from being bare strings, per the wire-type baseline. They are
-// opaque and serialise as JSON strings.
+// opaque and serialise as JSON strings; TodoID is wireids.TodoID and BackgroundTaskID is the background-job source.
 type (
-	// TodoID identifies the supervised to-do the wait belongs to.
-	TodoID string
 	// WaitID is the stable digest identity of one registration.
 	WaitID string
 	// AttemptID identifies the execution attempt the wait was registered for.
 	AttemptID string
 	// EventID is the stable identity of one external observation/callback.
 	EventID string
-	// TaskID identifies a background task completion source.
-	TaskID string
+	// BackgroundTaskID identifies a background job completion source.
+	BackgroundTaskID string
 )
 
 // Condition kinds the hub may register. They name trusted adapters only; no shell command or arbitrary URL.
@@ -67,13 +68,13 @@ type Condition struct {
 
 // RegisterRequest is the contract boundary the hub assembly passes to Register.
 type RegisterRequest struct {
-	TodoID         TodoID    `json:"todo_id"`
-	Revision       string    `json:"revision"`
-	ActionKey      string    `json:"action_key"`
-	AttemptID      AttemptID `json:"attempt_id,omitempty"`
-	Generation     int       `json:"generation"`
-	Condition      Condition `json:"condition"`
-	BaselineCursor string    `json:"baseline_cursor,omitempty"`
+	TodoID         wireids.TodoID `json:"todo_id"`
+	Revision       string         `json:"revision"`
+	ActionKey      string         `json:"action_key"`
+	AttemptID      AttemptID      `json:"attempt_id,omitempty"`
+	Generation     int            `json:"generation"`
+	Condition      Condition      `json:"condition"`
+	BaselineCursor string         `json:"baseline_cursor,omitempty"`
 	// BaselineValue is the trusted value observed at registration time.
 	BaselineValue string    `json:"baseline_value,omitempty"`
 	Deadline      time.Time `json:"deadline"`
@@ -103,15 +104,15 @@ type Observation struct {
 
 // Event is a callback, completion notification or sweep check delivered to Resume.
 type Event struct {
-	TodoID        TodoID      `json:"todo_id"`
-	WaitID        WaitID      `json:"wait_id,omitempty"`
-	Key           string      `json:"key,omitempty"`
-	Revision      string      `json:"revision,omitempty"`
-	ActionKey     string      `json:"action_key,omitempty"`
-	Generation    int         `json:"generation"`
-	SourceEventID EventID     `json:"source_event_id,omitempty"`
-	Observation   Observation `json:"observation"`
-	Now           time.Time   `json:"-"`
+	TodoID        wireids.TodoID `json:"todo_id"`
+	WaitID        WaitID         `json:"wait_id,omitempty"`
+	Key           string         `json:"key,omitempty"`
+	Revision      string         `json:"revision,omitempty"`
+	ActionKey     string         `json:"action_key,omitempty"`
+	Generation    int            `json:"generation"`
+	SourceEventID EventID        `json:"source_event_id,omitempty"`
+	Observation   Observation    `json:"observation"`
+	Now           time.Time      `json:"-"`
 }
 
 // Wake is the single authorization to resume a worker.
@@ -135,30 +136,30 @@ type ResumeResult struct {
 
 // Record is the durable wait state the hub store persists atomically.
 type Record struct {
-	WaitID         WaitID    `json:"wait_id"`
-	Key            string    `json:"key"`
-	TodoID         TodoID    `json:"todo_id"`
-	Revision       string    `json:"revision"`
-	ActionKey      string    `json:"action_key"`
-	AttemptID      AttemptID `json:"attempt_id,omitempty"`
-	Generation     int       `json:"generation"`
-	Condition      Condition `json:"condition"`
-	BaselineCursor string    `json:"baseline_cursor,omitempty"`
-	BaselineValue  string    `json:"baseline_value,omitempty"`
-	Cursor         string    `json:"cursor,omitempty"`
-	Deadline       time.Time `json:"deadline"`
-	Outcome        string    `json:"outcome"`
-	WakeEventID    EventID   `json:"wake_event_id,omitempty"`
-	WakeAt         time.Time `json:"wake_at,omitempty"`
-	RegisteredAt   time.Time `json:"registered_at"`
-	UpdatedAt      time.Time `json:"updated_at"`
-	LastFault      string    `json:"last_fault,omitempty"`
-	ConsumedEvents []EventID `json:"consumed_events,omitempty"`
+	WaitID         WaitID         `json:"wait_id"`
+	Key            string         `json:"key"`
+	TodoID         wireids.TodoID `json:"todo_id"`
+	Revision       string         `json:"revision"`
+	ActionKey      string         `json:"action_key"`
+	AttemptID      AttemptID      `json:"attempt_id,omitempty"`
+	Generation     int            `json:"generation"`
+	Condition      Condition      `json:"condition"`
+	BaselineCursor string         `json:"baseline_cursor,omitempty"`
+	BaselineValue  string         `json:"baseline_value,omitempty"`
+	Cursor         string         `json:"cursor,omitempty"`
+	Deadline       time.Time      `json:"deadline"`
+	Outcome        string         `json:"outcome"`
+	WakeEventID    EventID        `json:"wake_event_id,omitempty"`
+	WakeAt         time.Time      `json:"wake_at,omitempty"`
+	RegisteredAt   time.Time      `json:"registered_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+	LastFault      string         `json:"last_fault,omitempty"`
+	ConsumedEvents []EventID      `json:"consumed_events,omitempty"`
 }
 
 // KeyMaterial is the stable identity input.
 type KeyMaterial struct {
-	TodoID     TodoID
+	TodoID     wireids.TodoID
 	Revision   string
 	ActionKey  string
 	Generation int
@@ -168,8 +169,8 @@ type KeyMaterial struct {
 
 // BackgroundCompletion is the hub-side fact a background task completion registry reports.
 type BackgroundCompletion struct {
-	TaskID        TaskID
-	TodoID        TodoID
+	TaskID        BackgroundTaskID
+	TodoID        wireids.TodoID
 	Generation    int
 	SourceEventID EventID
 	State         string

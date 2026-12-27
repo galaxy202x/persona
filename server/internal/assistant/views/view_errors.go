@@ -42,7 +42,9 @@ func (c *Component) ViewErrors(ctx context.Context, p assistantwire.ContextParam
 	if !ok {
 		return "", nil
 	}
-	rows, err := st.PeekAssistantViewErrors(ctx, p.SessionID, p.MachineID, viewErrorReplies+1)
+	peekCtx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	rows, err := st.PeekAssistantViewErrors(peekCtx, p.SessionID, p.MachineID, viewErrorReplies+1)
 	if err != nil {
 		c.host.Logf("assistant view errors could not be read: %v", err)
 		return "", nil

@@ -136,7 +136,7 @@ func TestCategoriesStaleBackgroundTaskRefusalLiveVisibilityAndStopAndSend(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := p1.recordBackgroundTasksChanged(rawTasks); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, rawTasks); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()
@@ -254,7 +254,7 @@ func TestStopBackgroundTasksRefusesActiveTurnAndCompaction(t *testing.T) {
 	}
 }
 
-func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChangeRefuses(t *testing.T) {
+func TestSupervisionPolicyOrRoleChangeDeliversAndRecyclesWhileSupervisionDeliveryWaits(t *testing.T) {
 	t.Setenv("PERSONA_SKILLS_DIR", t.TempDir())
 	t.Setenv("PERSONA_PLUGIN_SKILLS_DIR", t.TempDir())
 	f := cliTest(t)
@@ -275,35 +275,27 @@ func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChange
 	f.idle(t, id)
 	p1 := f.proc(id)
 
-	// Simulate an idle conversation with a running background task.
-	p1.mu.Lock()
-	p1.tasks = []string{"watch deployment"}
-	p1.tasksObserved = true
-	p1.written = nil
-	p1.mu.Unlock()
+	holdWithTask(p1, "watch deployment")
+	// Compaction lets the new policy reach the role check despite the frozen opening.
+	f.n.contextCompacted(id)
 
-	// Real role change (main -> side) MUST still be refused with reason="background_tasks".
+	// The new role's own delivery (main -> side) still waits for it.
 	execSide := cliExec().withSupervision(&sidePolicy).withSupervisionRole(&roleSide)
-	if _, err := f.n.assistantSend(ctx, id, cwd, "claude", "role change", nil, "", "", execSide); err == nil {
-		t.Fatal("expected real role change to be refused while background task runs")
-	} else {
-		_, payload := decodeBusyRefusal(t, err)
-		if payload.Reason != assistantwire.BusyReasonBackgroundTasks {
-			t.Fatalf("real role change reason = %q, want %q", payload.Reason, assistantwire.BusyReasonBackgroundTasks)
-		}
-	}
-	if f.proc(id) != p1 {
-		t.Fatal("real role change must not kill live process")
+	_, err = f.n.assistantSend(context.WithValue(ctx, supervisionDeliveryKey{}, true), id, cwd, "claude", "supervision", nil, "", "", execSide)
+	if _, payload := decodeBusyRefusal(t, err); payload.Reason != assistantwire.BusyReasonBackgroundTasks || f.proc(id) != p1 {
+		t.Fatalf("supervision delivery reason = %q, want %q", payload.Reason, assistantwire.BusyReasonBackgroundTasks)
 	}
 
-	// Same-role policy prose revision (main -> main, v1 -> v2) MUST deliver into p1 and arm p1.retire!
+	// An ordinary message after the role changed, or after its prose did, goes into p1, which is let go once settled.
 	execV2 := cliExec().withSupervision(&policyV2).withSupervisionRole(&roleMain)
-	if _, err := f.n.assistantSend(ctx, id, cwd, "claude", "same role revision", nil, "", "", execV2); err != nil {
-		t.Fatalf("same-role supervision policy revision refused while background task runs: %v", err)
+	for _, exec := range []modelExecution{execSide, execV2} {
+		if _, err := f.n.assistantSend(ctx, id, cwd, "claude", "ordinary message", nil, "", "", exec); err != nil {
+			t.Fatalf("message to role %q refused while a background task runs: %v", exec.SupervisionRole, err)
+		}
+		f.idle(t, id)
 	}
-	f.idle(t, id)
 	if f.proc(id) != p1 {
-		t.Fatal("same-role revision must deliver into existing process without killing background task")
+		t.Fatal("the message must go into the existing process without killing its background task")
 	}
 	p1.mu.Lock()
 	retireArmed := p1.retire
@@ -313,7 +305,7 @@ func TestSameRoleSupervisionPolicyRevisionDeliversAndRecyclesWhileRealRoleChange
 	}
 
 	// Once background tasks clear and p1 settles, roundSettled retires p1 so the next send runs on v2.
-	if _, _, err := p1.recordBackgroundTasksChanged(json.RawMessage(`[]`)); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, json.RawMessage(`[]`)); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()

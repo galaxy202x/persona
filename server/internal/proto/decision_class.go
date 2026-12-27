@@ -68,6 +68,18 @@ func decisionClassRank(c DecisionClass) int {
 	}
 }
 
+// IsExtensionSkipWriteApprovalKey reports whether key names a per-extension
+// write-tool approval-skip switch ("extension.<id>.skip_write_approval").
+func IsExtensionSkipWriteApprovalKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	rest, ok := strings.CutPrefix(lower, "extension.")
+	if !ok {
+		return false
+	}
+	id, ok := strings.CutSuffix(rest, ".skip_write_approval")
+	return ok && id != ""
+}
+
 // SettingDecisionClass classifies a persona_settings write confirmation card by its canonical
 // setting key, action, and whether the owner must fill fields on the phone (e.g. a password).
 // An empty key returns "" so an untagged/unknown card remains visible as a ledger defect.
@@ -80,6 +92,11 @@ func SettingDecisionClass(key, action string, hasFields bool) DecisionClass {
 		return ""
 	}
 	action = strings.TrimSpace(action)
+
+	// 6: owner-only approval-boundary relaxation (never auto-approved in autonomous mode).
+	if IsExtensionSkipWriteApprovalKey(key) {
+		return DecisionInPerson
+	}
 
 	// 5: irreversible / data retention / stopping active capabilities.
 	if rest, ok := strings.CutPrefix(key, "extension."); ok && strings.HasSuffix(rest, ".enabled") && len(rest) > len(".enabled") {

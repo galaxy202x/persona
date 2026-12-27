@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { isImageReference, localMediaPath, readMediaImageResult, type MediaReference } from "./media.js";
+import { isDoneStepStatus, normalizeStepSource, normalizeStepStatus, normalizeStepType } from "./errors.js";
 import { cleanUserText, readTranscriptAsync } from "./map.js";
 import { atOrAfter, comparableInput, comparablePromptText } from "./prompt-session.js";
 import { sessionFile, type SessionIdentity } from "./session-state.js";
@@ -419,7 +420,7 @@ async function claimSteps(
   for (const { input, sends } of open) {
     const text = seenText(input.text), images = input.images.length;
     const found = dated.filter(({ step, created, text: words }) => sends.some(send => records(send, created, input)) && !step.client_msg_id &&
-      step.status === "DONE" && Number.isSafeInteger(step.step_index) && words === text &&
+      isDoneStepStatus(step.status) && Number.isSafeInteger(step.step_index) && words === text &&
       (!images || mediaImages(step).length === images));
     if (found.length !== sends.length || !found.every(({ created }, i) => records(sends[i]!, created, input))) continue;
     const { step } = found[sends.findIndex(send => send.input)]!;
@@ -467,7 +468,7 @@ function matchesCursor(input: QueuedInput, step: NativeStep): boolean {
   // photo placeholder cannot establish delivery. Only use the native export at the captured cursor.
   const d = input.dispatch!;
   if (step.client_msg_id && step.client_msg_id !== input.clientMsgId) return false;
-  if (step.status !== "DONE" || !Number.isSafeInteger(step.step_index) ||
+  if (!isDoneStepStatus(step.status) || !Number.isSafeInteger(step.step_index) ||
       !(step.step_index! > d.after) || !atOrAfter(Date.parse(step.created_at!), d.at)) return false;
   const text = seenText(input.text);
   return (!!text || !!input.images.length) && seenText(step.content) === text &&
@@ -516,12 +517,13 @@ function compatibleFullRecord(
   if (fullCandidate.truncated_fields?.includes("content")) return false;
   if (fullCandidate.step_index !== compactStep.step_index) return false;
   if (!compactStep.created_at || fullCandidate.created_at !== compactStep.created_at) return false;
-  if (fullCandidate.type !== "USER_INPUT" || (compactStep.type && fullCandidate.type !== compactStep.type)) return false;
+  const fullType = normalizeStepType(fullCandidate.type);
+  if (fullType !== "USER_INPUT" || (compactStep.type && fullType !== normalizeStepType(compactStep.type))) return false;
   if (!explicitInput(fullCandidate)) return false;
-  const fullStatus = fullCandidate.status?.replace(/^CORTEX_STEP_STATUS_/, "");
+  const fullStatus = normalizeStepStatus(fullCandidate.status);
   if (fullStatus === "CANCELLED" || fullStatus === "CANCELED") return false;
-  if (compactStep.status && fullCandidate.status !== compactStep.status) return false;
-  if (compactStep.source && fullCandidate.source && fullCandidate.source !== compactStep.source) return false;
+  if (compactStep.status && fullStatus !== normalizeStepStatus(compactStep.status)) return false;
+  if (compactStep.source && fullCandidate.source && normalizeStepSource(fullCandidate.source) !== normalizeStepSource(compactStep.source)) return false;
   if (compactStep.client_msg_id && compactStep.client_msg_id !== expectedClientMsgId) return false;
   if (fullCandidate.client_msg_id && fullCandidate.client_msg_id !== expectedClientMsgId) return false;
   const compactImgs = mediaImages(compactStep);

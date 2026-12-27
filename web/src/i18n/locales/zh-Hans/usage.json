@@ -1,6 +1,8 @@
 {
   "remaining_quota": "剩余额度",
   "title": "订阅额度",
+  "compact_title": "订阅额度",
+  "account_details": "账号详情",
   "settings_hint": "查看全部账号与用量窗口；侧栏卡片隐藏时也可由此打开。",
   "view_all": "查看用量",
   "edit_alias": "编辑「{name}」的别名",
@@ -44,6 +46,7 @@
   "unconnected_toggle_show": "展开未接入额度的 {count} 个服务商",
   "unconnected_toggle_hide": "收起未接入额度的 {count} 个服务商",
   "connect_action": "让助手接入",
+  "connect_action_short": "接入",
   "connect_hint_claude": "尚未读取到 Claude Code 的额度数据，你可以让助手协助配置。",
   "connect_hint_pending": "尚未读取到 {name} 的额度数据，你可以让助手协助排查原因。",
   "connect_hint_other": "Persona 无法直接读取此服务商的额度。如果你的中转服务提供用量接口，可以让助手协助接入。",

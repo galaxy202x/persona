@@ -107,10 +107,14 @@ func (s *Service) tryLater(id kbdoc.DomainID, m *Meta, text string, made *madeMi
 	s.later.put(id, m, text, made, err, s.clock(), s.parts.count(id))
 }
 
+func partKey(purpose, system, user string) [sha256.Size]byte {
+	return sha256.Sum256([]byte(purpose + "\x00" + system + "\x00" + user))
+}
+
 // askPart has read take the model's answer for one part of recording id. An answer it could read before, to the same
 // question, is not asked for again.
 func (s *Service) askPart(ctx context.Context, id kbdoc.DomainID, purpose, system, user string, maxTokens int, read func(answer []byte) error) error {
-	asked := sha256.Sum256([]byte(purpose + "\x00" + system + "\x00" + user))
+	asked := partKey(purpose, system, user)
 	if answer := s.parts.get(id, asked); answer != nil && read(answer) == nil {
 		return nil
 	}

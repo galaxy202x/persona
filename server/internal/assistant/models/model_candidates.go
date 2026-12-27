@@ -487,11 +487,22 @@ func attemptOf(model string, err error) assistantwire.ModelAttempt {
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		a.Code, a.Message = re.Code, re.Message
-		if re.Code == assistantwire.CodeModelPaused {
+		switch re.Code {
+		case assistantwire.CodeModelPaused:
 			var pause assistantwire.ModelPause
 			if json.Unmarshal(re.Data, &pause) == nil {
 				a.Until = pause.Until
 			}
+		case assistantwire.CodeModelFailed:
+			var failed assistantwire.ModelFailed
+			if len(re.Data) > 0 && json.Unmarshal(re.Data, &failed) == nil && failed.HTTPStatus > 0 {
+				a.HTTPStatus = failed.HTTPStatus
+			}
+		}
+	}
+	if a.HTTPStatus == 0 {
+		if httpStatus := ai.HTTPStatus(err); httpStatus > 0 {
+			a.HTTPStatus = httpStatus
 		}
 	}
 	return a

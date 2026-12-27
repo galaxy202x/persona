@@ -201,8 +201,8 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 	var agyCompaction *agyCompactionCursor
 	localAgy := localAgyCompactionRuntime(host)
 	if (isAssistant || isInbox) && !noOwnerData && localAgy {
-		agyCompaction = n.observeAgyCompactionsLocked(id, false)
-		defer n.observeAgyCompactionsLocked(id, false)
+		agyCompaction = n.observeAgyCompactionsLocked(host, id, false)
+		defer n.observeAgyCompactionsLocked(host, id, false)
 	}
 	n.publishSessionsSoon()
 	compactText := "/compact"

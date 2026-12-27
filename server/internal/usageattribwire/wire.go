@@ -13,15 +13,10 @@ import (
 )
 
 // Typed identifiers keep the contract's ID fields from being bare strings.
-// They are opaque and serialise as JSON strings. The shared ids alias the
-// generated wireids so the devices adapter assigns db/wire values directly;
-// RequestID has no generated id yet and stays this contract's own named type.
-type (
-	TodoID    = wireids.TodoID
-	MachineID = wireids.MachineID
-	SessionID = wireids.SessionID
-	RequestID string
-)
+// They are opaque and serialise as JSON strings. MachineID, SessionID and
+// TodoID are the generated wireids types used directly; RequestID has no
+// generated id yet and stays this contract's own named type.
+type RequestID string
 
 // Tokens are the five usage counts using the same JSON names as
 // proto.UsageBucket / devicewire.UsageTokens: In is non-cache input,
@@ -98,8 +93,8 @@ type Record struct {
 	Source    string
 	DedupKey  string // internal stable identity; never serialized to the API
 	MirrorOf  string // canonical DedupKey this record mirrors (Magpie)
-	MachineID MachineID
-	SessionID SessionID
+	MachineID wireids.MachineID
+	SessionID wireids.SessionID
 	RequestID RequestID
 
 	Model string
@@ -135,10 +130,10 @@ type Record struct {
 // Binding is one task↔session binding interval, half-open [Start, End); a zero
 // End means still open.
 type Binding struct {
-	TodoID         TodoID
+	TodoID         wireids.TodoID
 	AttemptOrdinal int
-	MachineID      MachineID
-	SessionID      SessionID
+	MachineID      wireids.MachineID
+	SessionID      wireids.SessionID
 	Start          time.Time
 	End            time.Time
 }
@@ -173,10 +168,10 @@ func (b Binding) CoversMinute(minute time.Time) bool {
 type Result struct {
 	Record     Record
 	Reason     Reason
-	TodoID     TodoID
+	TodoID     wireids.TodoID
 	Attempt    int
 	MatchLevel MatchLevel
-	Candidates []TodoID
+	Candidates []wireids.TodoID
 }
 
 // DedupStats reports cross-source deduplication.
@@ -260,15 +255,15 @@ type MissingRate struct {
 
 // TaskFacts is the evidence an adapter assembled for one todo.
 type TaskFacts struct {
-	TodoID       TodoID
+	TodoID       wireids.TodoID
 	Title        string
 	ProjectKey   string
 	ProjectName  string
 	TaskType     string
 	Complexity   string
 	Nature       string
-	ParentTodoID TodoID
-	ChildIDs     []TodoID
+	ParentTodoID wireids.TodoID
+	ChildIDs     []wireids.TodoID
 
 	DispatchedAt     int64
 	FirstDeliveredAt int64

@@ -381,7 +381,7 @@ func MergeVerifyRework(seats []assistantwire.RolePipelineVerifySeat) ([]string, 
 			add(seat.Role, "verification did not complete")
 		}
 		if summary := strings.TrimSpace(seat.Summary); summary != "" {
-			summaries = append(summaries, fmt.Sprintf("[%s] %s", seat.Role, clipText(summary, 300)))
+			summaries = append(summaries, fmt.Sprintf("[%s] %s", seat.Role, clipText(summary, 500)))
 		}
 	}
 	out := make([]string, 0, len(entries))
@@ -551,11 +551,13 @@ func settleParallel(p *assistantwire.RolePipeline, st *assistantwire.RolePipelin
 		decision.Accepted = true
 		if p.Current == len(p.Stages)-1 {
 			p.State = assistantwire.RolePipelinePendingReview
+			p.HandoffPending = false
 			decision.State, decision.NextStage, decision.WaitReview = p.State, p.Current, true
 			return decision, true
 		}
 		p.Current++
 		p.State = assistantwire.RolePipelineRunning
+		p.HandoffPending = len(p.Stages[p.Current].ParallelRoles) == 0
 		reserveParallelStage(p, p.Current, now)
 		decision.NextStage, decision.State = p.Current, p.State
 		return decision, true
@@ -564,6 +566,7 @@ func settleParallel(p *assistantwire.RolePipeline, st *assistantwire.RolePipelin
 		merged, summary := MergeVerifyRework(st.VerifySeats)
 		if p.ReworkRounds >= p.MaxReworkRounds {
 			p.State, p.BlockedAt = assistantwire.RolePipelineNeedsUser, now
+			p.HandoffPending = false
 			decision.State, decision.Reason = p.State, "rework budget exhausted"
 			return decision, true
 		}
@@ -575,11 +578,13 @@ func settleParallel(p *assistantwire.RolePipeline, st *assistantwire.RolePipelin
 		})
 		p.Current = to
 		p.State = assistantwire.RolePipelineStateRework
+		p.HandoffPending = len(p.Stages[to].ParallelRoles) == 0
 		decision.Accepted, decision.Rework = true, true
 		decision.NextStage, decision.State, decision.ReworkRound = to, p.State, p.ReworkRounds
 		return decision, true
 	}
 	p.State, p.BlockedAt = assistantwire.RolePipelineNeedsUser, now
+	p.HandoffPending = false
 	decision.State, decision.Reason = p.State, "verification seat failed or timed out"
 	return decision, true
 }

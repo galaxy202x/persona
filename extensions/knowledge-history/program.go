@@ -38,7 +38,7 @@ func Program() ext.Program {
 		out.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(out).Encode(prepare(facts))
 	})
-	return ext.Program{ID: "knowledge-history", Version: "1.0.0", Manifest: manifest, HTTP: mux}
+	return ext.Program{ID: "knowledge-history", Version: version, Manifest: manifest, HTTP: mux}
 }
 
 func Run(ctx context.Context, _ string) error {

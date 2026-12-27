@@ -206,7 +206,31 @@ func (f *candidateCaptureFacade) UpsertArtifact(ctx context.Context, id string, 
 	if err != nil {
 		return recordingwire.Artifact{}, false, err
 	}
+	if in.UsedOwnerToken {
+		if in, err = f.filterOwnerDocument(ctx, in); err != nil {
+			return recordingwire.Artifact{}, false, err
+		}
+	}
 	return b.port.UpsertArtifact(ctx, id, in)
+}
+
+// filterOwnerDocument is in, a document read with the owner's authorization, as it may be stored: without its content
+// when the knowledge base marks it sensitive, else without private profile lines. The bot only says how it read a
+// document and the extension stores what it is given, so this is the one place it is filtered; without the knowledge
+// base nothing is stored.
+func (f *candidateCaptureFacade) filterOwnerDocument(ctx context.Context, in recordingwire.ArtifactUpsert) (recordingwire.ArtifactUpsert, error) {
+	if f.runtime == nil || f.runtime.ports == nil || f.runtime.ports.knowledge == nil {
+		return in, ErrHostPortUnavailable
+	}
+	e, err := f.runtime.ports.knowledge.Get(ctx)
+	if err != nil {
+		return in, err
+	}
+	var sensitive bool
+	if in.Content, sensitive = e.FilterMeetingDocument(in.Content, in.URL); sensitive {
+		in.UnreadableReason = sensitiveMeetingDocReason
+	}
+	return in, nil
 }
 
 func (f *candidateCaptureFacade) Artifacts(ctx context.Context, id string) ([]recordingwire.Artifact, error) {
@@ -327,6 +351,14 @@ func (f *candidateCaptureFacade) RegisterMinutesHandler(kind recordingwire.Captu
 	if f.current != nil {
 		f.current.port.RegisterMinutesHandler(kind, fn)
 	}
+}
+
+// DispatchMinutes gives minutes to the integration that captured rec's meeting: whether it took them.
+func (f *candidateCaptureFacade) DispatchMinutes(ctx context.Context, rec recordingwire.Recording, minutes recordingwire.Minutes) bool {
+	f.mu.Lock()
+	fn := f.minutes[captureKindOf(rec)]
+	f.mu.Unlock()
+	return fn != nil && fn(ctx, rec, minutes)
 }
 
 func (f *candidateCaptureFacade) RegisterDocReader(kind recordingwire.CaptureKind, fn recordingwire.CaptureDocReader) {

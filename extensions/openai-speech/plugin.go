@@ -317,7 +317,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func Program() ext.Program {
 	pl := newPlugin(settingsForm{}, "", "en", log.New(io.Discard, "", 0))
 	return ext.Program{
-		ID: ExtensionID, Version: "1.0.0", Manifest: manifest,
+		ID: ExtensionID, Version: version, Manifest: manifest,
 		Init: func(ctx context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
 			pl.form = parseForm(init.InitializeParams.Config)
 			pl.key = strings.TrimSpace(init.InitializeParams.Secrets[SecretKey])

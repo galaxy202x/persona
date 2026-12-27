@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestTrackerStormCoalescesThenTripsFailClosed(t *testing.T) {
@@ -519,6 +520,139 @@ func TestTrackerSeparatesOwnerDecidesAndOrdinaryCardsWithSameShape(t *testing.T)
 		})
 		if !v.AllowNormal() || v.Count() != 1 {
 			t.Fatalf("first destructive plan must not coalesce with benign plans: normal=%v count=%d", v.AllowNormal(), v.Count())
+		}
+	})
+}
+
+func TestTrackerBackwardClockStep(t *testing.T) {
+	t.Run("open breaker cooldown is bounded after backward clock step", func(t *testing.T) {
+		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		tr := NewWith(5*time.Minute, 3*time.Minute, 2, 3, func() time.Time { return now })
+		const scope = "task:clock-open"
+		for i := 1; i <= 3; i++ {
+			v := tr.Observe(scope, bashPermission(fmt.Sprintf("open-%d", i), "s1", "curl -s https://example.com/a"))
+			if i == 3 && !v.Tripped() {
+				t.Fatal("expected breaker to trip on 3rd hit")
+			}
+		}
+
+		// Step clock backward by 2 hours.
+		now = now.Add(-2 * time.Hour)
+		v := tr.Observe(scope, bashPermission("open-4", "s1", "curl -s https://example.com/a"))
+		if !v.Tripped() {
+			t.Fatal("expected breaker to stay open immediately after backward clock step")
+		}
+		if v.CooldownRemaining() > 3*time.Minute {
+			t.Fatalf("CooldownRemaining = %v, exceeds cooldown 3m after backward clock step", v.CooldownRemaining())
+		}
+
+		// Advancing 3 minutes from the stepped clock must reset the breaker instead of locking out for 2h3m.
+		now = now.Add(3 * time.Minute)
+		vAfter := tr.Observe(scope, bashPermission("open-5", "s1", "curl -s https://example.com/a"))
+		if !vAfter.AllowNormal() || vAfter.Tripped() {
+			t.Fatalf("expected breaker to reset after 3m cooldown, got normal=%v tripped=%v remaining=%v",
+				vAfter.AllowNormal(), vAfter.Tripped(), vAfter.CooldownRemaining())
+		}
+	})
+
+	t.Run("future hits are pruned and future lastSeen/seenAt rebase to expire on schedule", func(t *testing.T) {
+		now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+		tr := NewWith(5*time.Minute, 3*time.Minute, 2, 4, func() time.Time { return now })
+		const scope = "task:clock-hits"
+
+		tr.Observe(scope, bashPermission("h1", "s1", "curl -s https://example.com/b"))
+		tr.Observe(scope, bashPermission("h2", "s1", "curl -s https://example.com/b"))
+
+		// Step backward by 2 hours; future-dated hits must not linger and inflate the fresh window.
+		now = now.Add(-2 * time.Hour)
+		v := tr.Observe(scope, bashPermission("h3", "s1", "curl -s https://example.com/b"))
+		if !v.AllowNormal() || v.Count() != 1 {
+			t.Fatalf("expected fresh count=1 after backward step, got normal=%v count=%d", v.AllowNormal(), v.Count())
+		}
+		// Existing ID from before the step stays idempotent while live, then expires after window+1s.
+		if _, ok := tr.ShouldSuppressNotification("h2"); !ok {
+			t.Fatal("expected live h2 suppression state to survive backward rebase before expiry")
+		}
+		now = now.Add(5*time.Minute + time.Second)
+		tr.Observe("task:other", bashPermission("other-1", "s2", "curl -s https://example.com/c"))
+		if _, ok := tr.ShouldSuppressNotification("h2"); ok {
+			t.Fatal("expected rebased h2 tracked ID to expire after window elapsed")
+		}
+	})
+}
+
+func TestRapidCardburstClockStepInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		window := time.Duration(rapid.IntRange(30, 300).Draw(rt, "window_sec")) * time.Second
+		cooldown := time.Duration(rapid.IntRange(30, 180).Draw(rt, "cooldown_sec")) * time.Second
+		coalesceAt := rapid.IntRange(2, 4).Draw(rt, "coalesce_at")
+		breakerAt := rapid.IntRange(coalesceAt+1, coalesceAt+3).Draw(rt, "breaker_at")
+
+		now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+		tr := NewWith(window, cooldown, coalesceAt, breakerAt, func() time.Time { return now })
+		tr.maxBuckets = 8
+		tr.maxTrackedIDs = 16
+
+		live := false
+		gate := NewOwnerQuestionGate(func() time.Time { return now }, isOwnerAsk, func(string) bool { return live })
+		var lastRingAt time.Time
+		hasRing := false
+
+		steps := rapid.IntRange(8, 40).Draw(rt, "steps")
+		for i := range steps {
+			delta := time.Duration(rapid.IntRange(-3600, 360).Draw(rt, "delta_sec")) * time.Second
+			now = now.Add(delta)
+
+			scope := fmt.Sprintf("task:s%d", rapid.IntRange(0, 2).Draw(rt, "scope"))
+			ix := bashPermission(fmt.Sprintf("ix-%d", i), "sess", "curl -s https://example.com/x")
+			v := tr.Observe(scope, ix)
+			if v.Tripped() && (v.CooldownRemaining() <= 0 || v.CooldownRemaining() > cooldown) {
+				rt.Fatalf("step %d: CooldownRemaining=%v out of (0, %v]", i, v.CooldownRemaining(), cooldown)
+			}
+			for _, snap := range tr.BreakerSnapshots(now) {
+				if snap.Since().After(now) {
+					rt.Fatalf("step %d: BreakerSnapshot Since=%v after now=%v", i, snap.Since(), now)
+				}
+			}
+
+			tr.mu.Lock()
+			if len(tr.buckets) > tr.maxBuckets || len(tr.byID) > tr.maxTrackedIDs {
+				rt.Fatalf("step %d: map caps exceeded buckets=%d byID=%d", i, len(tr.buckets), len(tr.byID))
+			}
+			for _, b := range tr.buckets {
+				if !b.openUntil.IsZero() && b.openUntil.Sub(now) > cooldown {
+					rt.Fatalf("step %d: openUntil=%v exceeds cooldown=%v from now=%v", i, b.openUntil, cooldown, now)
+				}
+				if b.lastSeen.After(now) {
+					rt.Fatalf("step %d: bucket lastSeen=%v after now=%v", i, b.lastSeen, now)
+				}
+			}
+			for _, rec := range tr.byID {
+				if rec.seenAt.After(now) {
+					rt.Fatalf("step %d: tracked seenAt=%v after now=%v", i, rec.seenAt, now)
+				}
+			}
+			tr.mu.Unlock()
+
+			// OwnerQuestionGate invariant across forward and backward clock steps.
+			live = rapid.Bool().Draw(rt, "live")
+			pushed := gate.Take(ownerAsk(fmt.Sprintf("q-%d", i), "", "Continue with deploy?"))
+			if hasRing {
+				age := now.Sub(lastRingAt)
+				inWindow := age >= 0 && age <= ownerQuestionRingFor
+				if !inWindow && !live && !pushed {
+					rt.Fatalf("step %d: question suppressed outside window (age=%v) when prior card is not live", i, age)
+				}
+				if (inWindow || live) && pushed {
+					rt.Fatalf("step %d: question double-rang (age=%v, live=%v)", i, age, live)
+				}
+			} else if !pushed {
+				rt.Fatalf("step %d: first question was suppressed", i)
+			}
+			if pushed {
+				lastRingAt = now
+				hasRing = true
+			}
 		}
 	})
 }

@@ -369,8 +369,8 @@ class WindowsGzipReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "hashes"):
             release.check_windows_artifacts(self.assets(stale), VERSION)
         self.path.write_bytes(b"not a gzip archive")
-        with self.assertRaises((OSError, EOFError, gzip.BadGzipFile)):
-            release.check_windows_artifacts(self.assets(), VERSION)
+        with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows gzip executable"):
+            release.check_windows_artifacts(self.assets(stale), VERSION)
 
     def test_node_program_must_be_listed_in_the_exact_manifest_and_self_check(self):
         self.program = "persona-node"
@@ -541,9 +541,120 @@ class WindowsGzipReleaseTests(unittest.TestCase):
         self.assertIn("Invalid Windows ZIP archive", stderr.getvalue())
         self.assertNotIn(str(self.root), stderr.getvalue())
 
+    def test_truncated_bad_crc_and_non_gzip_raise_windows_release_error(self):
+        good_gz = gzip.compress(self.binary, mtime=0)
+        bad_crc = bytearray(good_gz)
+        bad_crc[-8] ^= 0xFF
+        cases = (
+            ("non_gzip", b"not a gzip archive"),
+            ("truncated_gzip", good_gz[:-4]),
+            ("bad_crc_gzip", bytes(bad_crc)),
+        )
+        for label, payload in cases:
+            with self.subTest(case=label):
+                self.path.write_bytes(payload)
+                with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows gzip executable"):
+                    release.inspect_gzip(self.path, "persona-link", "windows-amd64")
 
-if __name__ == "__main__":
-    unittest.main()
+                node_gz = self.root / "persona-node-windows-amd64.exe.gz"
+                node_gz.write_bytes(payload)
+                latest = self.root / "latest.json"
+                latest.write_text(json.dumps({
+                    "version": VERSION, "build": BUILD,
+                    "nodes": {"persona-node": {"windows-amd64": {
+                        "name": node_gz.name,
+                        "sha256": hashlib.sha256(payload).hexdigest(),
+                        "binary_sha256": hashlib.sha256(self.binary).hexdigest(),
+                    }}},
+                }))
+                with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows gzip executable"):
+                    release.check_gzip_manifest(node_gz, "persona-node", "windows-amd64", VERSION, BUILD, latest)
+
+                stderr = io.StringIO()
+                with patch.object(release.platform, "system", return_value="Windows"), \
+                        patch.object(release.platform, "machine", return_value="AMD64"), \
+                        patch.object(sys, "stderr", stderr), \
+                        self.assertRaises(SystemExit) as exited:
+                    release.main(["--archive", str(self.path), "--version", VERSION, "--build", str(BUILD)])
+                self.assertEqual(exited.exception.code, 1)
+                self.assertIn("Invalid Windows gzip executable", stderr.getvalue())
+                self.assertNotIn(str(self.root), stderr.getvalue())
+
+    def test_bad_zip_and_bad_crc_member_raise_windows_release_error(self):
+        bad_zip = self.root / f"Persona-{VERSION}-windows-amd64.zip"
+        bad_zip.write_bytes(b"not a zip archive")
+        with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows ZIP archive"):
+            release.inspect_archive(bad_zip, VERSION)
+
+        bad_crc_zip = self.root / f"Persona-{VERSION}-windows-arm64.zip"
+        with zipfile.ZipFile(bad_crc_zip, "w", zipfile.ZIP_STORED) as archive:
+            for name in release.PROGRAMS:
+                archive.writestr(bad_crc_zip.stem + "/" + name, pe_fixture(b"B" * 128, machine=0xAA64))
+        raw = bytearray(bad_crc_zip.read_bytes())
+        marker = b"B" * 16
+        pos = raw.index(marker)
+        raw[pos] ^= 0xFF
+        bad_crc_zip.write_bytes(bytes(raw))
+        with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows ZIP archive"):
+            release.inspect_archive(bad_crc_zip, VERSION)
+
+    def test_pe_header_accumulates_across_short_chunks(self):
+        class ShortChunkStream:
+            def __init__(self, wrapped, step=16):
+                self._wrapped = wrapped
+                self._step = step
+
+            def __enter__(self):
+                self._wrapped.__enter__()
+                return self
+
+            def __exit__(self, *args):
+                return self._wrapped.__exit__(*args)
+
+            def read(self, size=-1):
+                limit = self._step if size < 0 else min(size, self._step)
+                return self._wrapped.read(limit)
+
+        real_gzip_open = release.gzip.open
+        with patch.object(release.gzip, "open", side_effect=lambda *a, **kw: ShortChunkStream(real_gzip_open(*a, **kw))):
+            _, members = release.inspect_gzip(self.path, "persona-link", "windows-amd64")
+        self.assertEqual(members["persona-link.exe"]["sha256"], hashlib.sha256(self.binary).hexdigest())
+
+        archive_path = self.root / f"Persona-{VERSION}-windows-amd64.zip"
+        with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_DEFLATED) as archive:
+            for name in release.PROGRAMS:
+                archive.writestr(archive_path.stem + "/" + name, self.binary)
+        real_zip_open = zipfile.ZipFile.open
+        with patch.object(zipfile.ZipFile, "open",
+                          lambda self_zip, *a, **kw: ShortChunkStream(real_zip_open(self_zip, *a, **kw))):
+            _, members = release.inspect_archive(archive_path, VERSION)
+        self.assertEqual(members["personad.exe"]["sha256"], hashlib.sha256(self.binary).hexdigest())
+
+    def test_failed_inspection_cleans_up_partially_extracted_binaries(self):
+        dest_gz = self.root / "extract-gz"
+        dest_gz.mkdir()
+        wrong_arch_gz = self.root / "persona-link-windows-amd64.exe.gz"
+        wrong_arch_gz.write_bytes(gzip.compress(pe_fixture(b"arm64-binary", machine=0xAA64), mtime=0))
+        with self.assertRaisesRegex(release.WindowsReleaseError, "PE architecture"):
+            release.inspect_gzip(wrong_arch_gz, "persona-link", "windows-amd64", dest_gz)
+        self.assertEqual(list(dest_gz.iterdir()), [])
+
+        good_gz = gzip.compress(self.binary, mtime=0)
+        wrong_arch_gz.write_bytes(good_gz[:-4])
+        with self.assertRaisesRegex(release.WindowsReleaseError, "Invalid Windows gzip executable"):
+            release.inspect_gzip(wrong_arch_gz, "persona-link", "windows-amd64", dest_gz)
+        self.assertEqual(list(dest_gz.iterdir()), [])
+
+        dest_zip = self.root / "extract-zip"
+        dest_zip.mkdir()
+        mixed_zip = self.root / f"Persona-{VERSION}-windows-amd64.zip"
+        with zipfile.ZipFile(mixed_zip, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(mixed_zip.stem + "/persona-link.exe", pe_fixture(b"valid-first", machine=0x8664))
+            archive.writestr(mixed_zip.stem + "/personad.exe", pe_fixture(b"wrong-second", machine=0xAA64))
+        with self.assertRaisesRegex(release.WindowsReleaseError, "PE architecture"):
+            release.inspect_archive(mixed_zip, VERSION, dest_zip)
+        self.assertEqual(list(dest_zip.iterdir()), [])
+
 
 if __name__ == "__main__":
     unittest.main()

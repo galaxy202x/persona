@@ -49,9 +49,11 @@ func (stubVisitorBuildDeps) OmpKnownFile(string) string           { return "" }
 func (stubVisitorBuildDeps) LocalInvocation(program string, q func(string) string) string {
 	return q(program)
 }
-func (stubVisitorBuildDeps) CodexLauncher(name string, q func(string) string) string { return q(name) }
-func (stubVisitorBuildDeps) CodexTaskFlags(string, func(string) string) string       { return "" }
-func (stubVisitorBuildDeps) WorkAgent(string) (string, string, bool)                 { return "", "", false }
+func (stubVisitorBuildDeps) CodexLauncher(spec Launch, q func(string) string) string {
+	return q(spec.Launcher)
+}
+func (stubVisitorBuildDeps) CodexTaskFlags(string, func(string) string) string { return "" }
+func (stubVisitorBuildDeps) WorkAgent(string) (string, string, bool)           { return "", "", false }
 func (stubVisitorBuildDeps) WorkAgentCommand(string, string, string, string, string) string {
 	return ""
 }

@@ -4,7 +4,7 @@ import { askConfirm } from "../ui/confirm";
 import { api, ApiError, credentialOwner, enc } from "./api";
 import {
   applyDraftReceipt, cardDismissed, cardFiled, cardSent, clearTaskRoutes, conversationHeaders,
-  currentCard, draftHeaders, field, getFeedState, markDraftSent, receiveFeedItems, recordPlanDecision,
+  currentCard, draftHeaders, field, getFeedState, loadFeed, markDraftSent, receiveFeedItems, recordPlanDecision,
   routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanPermissionPreview, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
 import { getInbox, itemPath, loadRoutedItem } from "./inbox-more";
@@ -213,10 +213,13 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
   const blank = draftPlaceholder(text);
   if (blank) throw new Error(t("lib-feed.draft_blank", { blank }));
   setFeedActionBusy(card.id, true);
+  const headers = draftHeaders(card);
   try {
     const { items, history } = getInbox();
     const listed = items.filter((it) => it.id === itemId);
-    const headers = draftHeaders(card, listed.length === 1 ? listed[0].manager : undefined);
+    if (listed.length === 1) {
+      Object.assign(headers, draftHeaders(card, listed[0].manager));
+    }
     const manager = headers[MANAGER_HEADER];
     if (!listed.some((it) => sameManager(it.manager, manager))
       && !history.some((it) => it.id === itemId && sameManager(it.manager, manager))) await loadRoutedItem(itemId, manager);
@@ -235,8 +238,60 @@ export async function sendMessage(card: FeedItem, text: string, selectedSender?:
     if (!alive()) return undefined;
     markDraftSent(card, text);
     return true;
+  } catch (err) {
+    const conflict = replyDraftConflict(err);
+    if (!conflict) throw err;
+    // The task draft was dismissed or the Inbox item was filed/done elsewhere: converge silently instead of a
+    // send-failed toast and a retry loop. The reply route sends no projected item, so this re-reads the feed.
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
+    return false;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
+  }
+}
+
+/** Reads the hub's business code from a 409 body; `code` is canonical, `error_code` covers an older envelope. */
+function conflictCode(err: ApiError): unknown {
+  const body = err.body ?? {};
+  return typeof body.code === "string" ? body.code : body.error_code;
+}
+
+/** The feed card Dismiss/Undo route's `task_draft_stale` 409 (#41321): the draft was filed, sent, dismissed or
+ *  superseded elsewhere. New hubs return the latest projected card in `item`; older hubs omit it. Other 409s stay
+ *  ordinary errors. */
+function draftStaleConflict(err: unknown): ApiError | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  return conflictCode(err) === "task_draft_stale" ? err : undefined;
+}
+
+/** POST /inbox/{ref}/reply terminal 409s: `task_draft_dismissed` (the task draft was dismissed) or
+ *  `inbox_item_done` (the Inbox item was filed/done elsewhere). The reply route never returns `task_draft_stale`;
+ *  sender/target-change conflicts are non-terminal and keep propagating to their existing handling. */
+function replyDraftConflict(err: unknown): ApiError | undefined {
+  if (!(err instanceof ApiError) || err.status !== 409) return undefined;
+  const code = conflictCode(err);
+  return code === "task_draft_dismissed" || code === "inbox_item_done" ? err : undefined;
+}
+
+/** The projected card a conflict carries, only when it is the very message card this action targeted. */
+function projectedConflictItem(err: ApiError, card: FeedItem): FeedItem | undefined {
+  const raw = err.body?.item;
+  if (!raw || typeof raw !== "object") return undefined;
+  const it = raw as Record<string, unknown>;
+  if (it.id !== card.id || it.kind !== "message" || it.conversation !== card.conversation) return undefined;
+  if (!it.body || typeof it.body !== "object") return undefined;
+  return it as unknown as FeedItem;
+}
+
+/** Converge a terminal draft conflict into the feed store the same way an assistant_feed event does, so a card the
+ *  hub already filed/sent/dismissed leaves Needs you instead of looping 409. A conflict that carries the projected
+ *  card merges it directly; one without it (the reply route today, or older hubs) gets one bounded feed re-read. */
+async function reconcileConflict(card: FeedItem, conflict: ApiError, owner: string): Promise<void> {
+  const item = projectedConflictItem(conflict, card);
+  if (item) {
+    applyDraftReceipt(card, currentCard(card).body, item, owner);
+  } else {
+    await loadFeed(card.conversation);
   }
 }
 
@@ -255,6 +310,12 @@ export async function dismissMessage(card: FeedItem): Promise<string | undefined
     if (!alive()) return undefined;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
     return result.dismissal_id;
+  } catch (err) {
+    const conflict = draftStaleConflict(err);
+    if (!conflict) throw err;
+    // Filed/sent elsewhere: merge the hub projection (or re-read on old hubs) and stay silent, no error toast/loop.
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
+    return undefined;
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
@@ -273,9 +334,14 @@ export async function undoDismissMessage(card: FeedItem, dismissalId: string): P
     });
     if (!alive()) return false;
     applyDraftReceipt(card, beforeBody, result.item, headers[MANAGER_HEADER]);
-    const now = currentCard(card);
-    return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
+  } catch (err) {
+    const conflict = draftStaleConflict(err);
+    if (!conflict) throw err;
+    if (alive()) await reconcileConflict(card, conflict, headers[MANAGER_HEADER]);
   } finally {
     if (alive()) setFeedActionBusy(card.id, false);
   }
+  if (!alive()) return false;
+  const now = currentCard(card);
+  return !cardDismissed(now) && !cardSent(now) && !cardFiled(now);
 }

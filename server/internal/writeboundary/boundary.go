@@ -126,14 +126,55 @@ func (b Boundary) CheckTool(name, cwd string, raw json.RawMessage) Decision {
 	if !collectPaths(input, &paths, 0) {
 		return b.violation("unverified file path", name)
 	}
+	if strings.ReplaceAll(strings.ToLower(strings.TrimSpace(name)), "-", "_") == "apply_patch" {
+		for _, field := range []string{"patch", "input", "diff"} {
+			if rawPatch, ok := input[field]; ok {
+				var patchText string
+				if json.Unmarshal(rawPatch, &patchText) != nil {
+					return b.violation("unverified file path", name)
+				}
+				patchPaths, ok := extractApplyPatchPaths(patchText)
+				if !ok {
+					return b.violation("unverified file path", name)
+				}
+				paths = append(paths, patchPaths...)
+			}
+		}
+	}
 	return b.CheckPaths(cwd, paths)
+}
+
+func extractApplyPatchPaths(patch string) ([]string, bool) {
+	patch = strings.TrimSpace(patch)
+	lines := strings.Split(strings.ReplaceAll(patch, "\r\n", "\n"), "\n")
+	if len(lines) < 3 || lines[0] != "*** Begin Patch" || lines[len(lines)-1] != "*** End Patch" {
+		return nil, false
+	}
+	var paths []string
+	for _, line := range lines[1 : len(lines)-1] {
+		if !strings.HasPrefix(line, "***") || line == "*** End of File" {
+			continue
+		}
+		matched := false
+		for _, header := range []string{"*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: "} {
+			if p, ok := strings.CutPrefix(line, header); ok && p != "" && strings.TrimSpace(p) == p {
+				paths = append(paths, p)
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return nil, false
+		}
+	}
+	return paths, len(paths) > 0
 }
 
 func collectPaths(input map[string]json.RawMessage, paths *[]string, depth int) bool {
 	if depth > 8 {
 		return false
 	}
-	for _, field := range []string{"file_path", "filePath", "path", "notebook_path", "notebookPath", "absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile"} {
+	for _, field := range []string{"file_path", "filePath", "FilePath", "path", "Path", "notebook_path", "notebookPath", "NotebookPath", "absolute_path", "absolutePath", "AbsolutePath", "target_file", "targetFile", "TargetFile"} {
 		if raw, ok := input[field]; ok {
 			var path string
 			if json.Unmarshal(raw, &path) != nil || path == "" {

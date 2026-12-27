@@ -258,7 +258,11 @@ func (s *Store) recoverIngestLocked(id string) error {
 			return fmt.Errorf("invalid archive day %q", day)
 		}
 	}
-	return s.finishIngestLocked(&in, &c, true)
+	if err := s.finishIngestLocked(&in, &c, true); err != nil {
+		return err
+	}
+	s.bumpCountsVersion()
+	return nil
 }
 
 func (in *ingestIntent) validFor(c *Chat) bool {
@@ -422,7 +426,8 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, receipts archiveDelta[
 		}
 	}
 	current := map[string]json.RawMessage{}
-	if _, err := readJSON(s.entityPath(KindChat, c.ID), &current); err != nil {
+	existed, err := readJSON(s.entityPath(KindChat, c.ID), &current)
+	if err != nil {
 		return err
 	}
 	incoming := protectedEntity(c, &c.Tagging, current, false)
@@ -432,6 +437,9 @@ func (s *Store) commitIngest(c *Chat, lines []ingestLine, receipts archiveDelta[
 	}
 	if err := s.installIngestLocked(&in, c); err != nil {
 		return err
+	}
+	if !existed {
+		s.bumpCountsVersion()
 	}
 	*c = Chat{}
 	if err := json.Unmarshal(in.Meta, c); err != nil {

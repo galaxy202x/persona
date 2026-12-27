@@ -112,6 +112,7 @@ const (
 type nodeRPCOptions struct {
 	peerName    string
 	callTimeout time.Duration
+	onRequest   func(ctx context.Context, method string, params json.RawMessage) (any, error)
 	onEvent     func(method string, params json.RawMessage)
 	// serve defaults to host.Serve over the pipe. The parity fixture uses ServeStandalone with runtime sockets.
 	serve func(ctx context.Context, host *node.Node, device net.Conn) error
@@ -143,11 +144,15 @@ func startNodeRPC(t *testing.T, opts nodeRPCOptions) *nodeRPCFixture {
 		peerName = "fixture-manager"
 	}
 	peer := rpc.New(peerName, manager)
-	peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
-		if method == "state.load" {
-			return map[string]any{"sessions": map[string]any{}}, nil
+	if opts.onRequest != nil {
+		peer.OnRequest = opts.onRequest
+	} else {
+		peer.OnRequest = func(_ context.Context, method string, _ json.RawMessage) (any, error) {
+			if method == "state.load" {
+				return map[string]any{"sessions": map[string]any{}}, nil
+			}
+			return struct{}{}, nil
 		}
-		return struct{}{}, nil
 	}
 	if opts.onEvent != nil {
 		peer.OnEvent = opts.onEvent

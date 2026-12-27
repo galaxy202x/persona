@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -420,6 +421,71 @@ func answerBridge(t *testing.T, o *orcaisotest.Bots) (*Bridge, *orcaItemAsk, pro
 	b.bots.asks = map[string]*orcaItemAsk{"q": a}
 	return b, a, proto.OrcaBotItem{ItemID: orcaisotest.BotItemUID, Number: 1, Title: "Find latency wins",
 		Question: &proto.OrcaItemQuestion{EventID: "e4", Text: orcaisotest.BotQuestion}}
+}
+
+// A refusal can arrive after a read retired the question. Its answer must not start a new send into the chat.
+func TestOrcaItemAnswerStopsWhenTheQuestionChanges(t *testing.T) {
+	o := orcaisotest.NewBots(t)
+	o.Set(func(o *orcaisotest.Bots) { o.OwnerOnly = true })
+	b, a, it := answerBridge(t, o)
+	ready, release := o.Fake.Hold(itemCommentMethod)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		b.answerItem(t.Context(), "q", a, it, "orcaitem_1", "Yes")
+	}()
+	select {
+	case <-ready:
+		b.settleItemCards(nil, map[string]bool{orcaisotest.BotID: true})
+	case <-done:
+		release()
+		t.Fatal("answer ended before the comment reached Orca")
+	}
+	release()
+	<-done
+	if sent := o.Fake.Count(itemMessageMethod); sent != 0 || len(b.bots.asks) != 0 {
+		t.Fatalf("retired question: %d chat sends, asks %v", sent, b.bots.asks)
+	}
+}
+
+type pausedItemStore struct {
+	listLocal
+	resume chan struct{}
+}
+
+func (l *pausedItemStore) KeepBotQuestions(kept []orcawire.BotQuestion) {
+	<-l.resume
+	l.listLocal.KeepBotQuestions(kept)
+}
+
+// A retry saving the pending answer must finish before Run returns and a new bridge takes over the store.
+func TestOrcaItemAnswerSendIsAwaited(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		local := &pausedItemStore{resume: make(chan struct{})}
+		b := NewBridge(&orcart.Client{MetaPath: t.TempDir() + "/absent"}, nil, local, t.Logf)
+		answer := &orcawire.BotAnswer{Chat: orcaisotest.BotHome, Words: "Yes", Card: "orcaitem_1"}
+		b.bots.asks = map[string]*orcaItemAsk{"q": {retryAt: b.now(), answer: answer}}
+		ctx, cancel := context.WithCancel(t.Context())
+		b.offerItem(ctx, "q", orcaisotest.BotID, "p", proto.OrcaBotItem{})
+		synctest.Wait()
+		cancel()
+		stopped := make(chan struct{})
+		go func() {
+			b.bots.wg.Wait()
+			close(stopped)
+		}()
+		synctest.Wait()
+		select {
+		case <-stopped:
+			t.Error("bridge stopped while the old answer could still overwrite the next bridge's questions")
+		default:
+		}
+		close(local.resume)
+		<-stopped
+		if kept := local.BotQuestions(); len(kept) != 1 || kept[0].Answer == nil || kept[0].Answer.Card != answer.Card {
+			t.Fatalf("pending answer at shutdown: %+v", kept)
+		}
+	})
 }
 
 // Orca stops as the owner answers: once it runs again and the item still waits, the question is back as a new card (the

@@ -27,7 +27,8 @@ const cardRows = 3
 func (p *Page) RenderCard(ctx context.Context, r *ext.UIRequest) (*wire.View, error) {
 	p.keepHub(r.Hub)
 	req := *r
-	return p.within(ctx, fmt.Sprintf("card\x00%d", r.UIVersion), CardID, func(bctx context.Context) *wire.View { return p.card(bctx, &req) },
+	key := fmt.Sprintf("card\x00%d\x00%d", r.UIVersion, p.c.AuthEpoch())
+	return p.within(ctx, key, CardID, func(bctx context.Context) *wire.View { return p.card(bctx, &req) },
 		func() *wire.View {
 			v := cardLine("loading", "正在从 GitHub 读取，读完会自动显示", "")
 			v.RefreshAfter = 30 // apps and hubs without ui.invalidate draw it again by themselves

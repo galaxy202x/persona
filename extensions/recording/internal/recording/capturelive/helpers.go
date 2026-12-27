@@ -17,25 +17,6 @@ func (st *recordingState) revision() int64 {
 	return st.topicsRev + st.highRev + st.artifactsRev + int64(len(st.live))
 }
 
-func toSegmentWires(segs []liveSegment) []segmentWire {
-	if segs == nil {
-		return nil
-	}
-	out := make([]segmentWire, len(segs))
-	for i, sg := range segs {
-		out[i] = segmentWire{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source}
-	}
-	return out
-}
-
-func toLiveSegments(segs []segmentWire) []liveSegment {
-	out := make([]liveSegment, len(segs))
-	for i, sg := range segs {
-		out[i] = liveSegment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source}
-	}
-	return out
-}
-
 // finiteTime reports a finite, non-negative recording timestamp.
 func finiteTime(v float64) bool {
 	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0

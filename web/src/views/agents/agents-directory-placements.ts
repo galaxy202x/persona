@@ -2,6 +2,7 @@
 // Aligns strictly with server/internal/assistant/uiplacements/uiplacementshttp/recommendation.go.
 // Preserves legacy desktop/phone layout 1:1 when no Hub snapshot is loaded or the region is unadopted.
 import type { PublicPlacements } from "../../lib/ui-placements-client";
+import { orderPlacementGroup } from "../../lib/ui-placements-effective";
 import { scopeLayers, webUIPlacementScope, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import {
   releasedSpecFromDefaults,
@@ -31,10 +32,10 @@ export const AGENTS_DIRECTORY_ENTRY_IDS = [
   AGENTS_DIR_GROUPING,
   AGENTS_DIR_SORT,
   AGENTS_DIR_STYLE,
+  AGENTS_DIR_TERMINAL_HISTORY,
   AGENTS_DIR_NEW_AGENT,
   AGENTS_DIR_NEW_TERMINAL,
   AGENTS_DIR_SHELL,
-  AGENTS_DIR_TERMINAL_HISTORY,
   AGENTS_DIR_NEW_IN_GROUP,
   AGENTS_DIR_GROUP_ACTIONS,
 ] as const satisfies readonly WebUIPlacementEntryID[];
@@ -77,11 +78,12 @@ export const agentsDirectoryPlacementBinding = {
 } as const;
 
 const KNOWN_IDS = new Set<string>(AGENTS_DIRECTORY_ENTRY_IDS);
-const ADD_MENU_IDS = new Set<AgentsDirectoryEntryID>([
+const BUNDLED_ADD_MENU_ORDER: readonly AgentsDirectoryAddEntryID[] = [
   AGENTS_DIR_NEW_AGENT,
   AGENTS_DIR_NEW_TERMINAL,
   AGENTS_DIR_SHELL,
-]);
+];
+const ADD_MENU_IDS = new Set<AgentsDirectoryEntryID>(BUNDLED_ADD_MENU_ORDER);
 const BUNDLED_TOOLBAR_ORDER: readonly AgentsDirectoryToolbarEntryID[] = [
   AGENTS_DIR_TERMINAL_HISTORY,
   AGENTS_DIR_NEW_AGENT,
@@ -89,6 +91,9 @@ const BUNDLED_TOOLBAR_ORDER: readonly AgentsDirectoryToolbarEntryID[] = [
   AGENTS_DIR_SHELL,
 ];
 const TOOLBAR_IDS = new Set<AgentsDirectoryEntryID>(BUNDLED_TOOLBAR_ORDER);
+const NON_HISTORY_ENTRY_IDS: readonly AgentsDirectoryEntryID[] = AGENTS_DIRECTORY_ENTRY_IDS.filter(
+  (id) => id !== AGENTS_DIR_TERMINAL_HISTORY,
+);
 
 export interface ProjectedAgentsDirectory {
   live: boolean;
@@ -116,16 +121,18 @@ function buildProjected(
   visibility: Readonly<Record<AgentsDirectoryEntryID, UIPlacementVisibility>>,
   hasOrderOverride: boolean,
   limit?: number,
+  addMenuSource: readonly AgentsDirectoryAddEntryID[] = BUNDLED_ADD_MENU_ORDER,
+  toolbarOverrideSource?: readonly AgentsDirectoryToolbarEntryID[],
 ): ProjectedAgentsDirectory {
   const addMenuOrder: AgentsDirectoryAddEntryID[] = [];
-  for (const id of order) {
+  for (const id of addMenuSource) {
     if (ADD_MENU_IDS.has(id) && visibility[id] !== "hidden") {
-      addMenuOrder.push(id as AgentsDirectoryAddEntryID);
+      addMenuOrder.push(id);
     }
   }
 
   const toolbarSource: readonly AgentsDirectoryToolbarEntryID[] = hasOrderOverride
-    ? order.filter((id): id is AgentsDirectoryToolbarEntryID => TOOLBAR_IDS.has(id))
+    ? (toolbarOverrideSource ?? order.filter((id): id is AgentsDirectoryToolbarEntryID => TOOLBAR_IDS.has(id)))
     : BUNDLED_TOOLBAR_ORDER;
   const toolbarOrder = toolbarSource.filter((id) => visibility[id] === "pinned");
 
@@ -170,7 +177,7 @@ export function projectAgentsDirectory(
   if (!placements) return fallback;
   const scope = webUIPlacementScope(formFactor);
   const resolved = resolveRegionPlacements(placements, formFactor, releasedAgentsDirectorySpec(formFactor));
-  if (!resolved.fromServerResolved && !resolved.live) return fallback;
+  if (!resolved.live) return fallback;
 
   const liveById = new Map<AgentsDirectoryEntryID, UIPlacementVisibility>();
   const liveOrder: AgentsDirectoryEntryID[] = [];
@@ -206,18 +213,29 @@ export function projectAgentsDirectory(
     }
   }
 
+  const adoptedNonHistory = new Set<string>();
+  const adoptedAddMenu = new Set<string>();
+  const adoptedToolbar = new Set<string>();
+  for (const entry of resolved.entries) {
+    if (entry.source === "released" || !KNOWN_IDS.has(entry.id)) continue;
+    if (entry.id !== AGENTS_DIR_TERMINAL_HISTORY) adoptedNonHistory.add(entry.id);
+    if (ADD_MENU_IDS.has(entry.id as AgentsDirectoryEntryID)) adoptedAddMenu.add(entry.id);
+    if (TOOLBAR_IDS.has(entry.id as AgentsDirectoryEntryID)) adoptedToolbar.add(entry.id);
+  }
+
   const defaults = formFactor === "compact" ? AGENTS_DIRECTORY_COMPACT_DEFAULTS : AGENTS_DIRECTORY_DEFAULTS;
   const visibility: Record<AgentsDirectoryEntryID, UIPlacementVisibility> = { ...defaults };
   for (const [id, vis] of liveById) visibility[id] = vis;
 
   const limit = resolved.limit !== undefined && resolved.limit >= 0 ? resolved.limit : undefined;
   if (limit !== undefined) {
+    // AgentsDirectory has no overflow menu for Terminal History, so it neither spills to more nor spends the cap.
+    const limitOrder = orderPlacementGroup(NON_HISTORY_ENTRY_IDS, adoptedNonHistory);
     let kept = 0;
-    for (const id of order) {
+    for (const id of limitOrder) {
       if (visibility[id] !== "pinned") continue;
       if (kept < limit) kept++;
-      // AgentsDirectory has no overflow menu for Terminal History, so limit never spills it from pinned to more.
-      else if (id !== AGENTS_DIR_TERMINAL_HISTORY) visibility[id] = "more";
+      else visibility[id] = "more";
     }
   }
 
@@ -225,6 +243,8 @@ export function projectAgentsDirectory(
   const hasOrderOverride = placements.layout.overrides.some(
     (b) => b.region_id === AGENTS_DIRECTORY_REGION && layers.includes(b.scope) && (b.order?.length ?? 0) > 0,
   );
+  const addMenuSource = orderPlacementGroup(BUNDLED_ADD_MENU_ORDER, adoptedAddMenu);
+  const toolbarOverrideSource = orderPlacementGroup(BUNDLED_TOOLBAR_ORDER, adoptedToolbar);
 
-  return buildProjected(true, order, visibility, hasOrderOverride, limit);
+  return buildProjected(resolved.live, order, visibility, hasOrderOverride, limit, addMenuSource, toolbarOverrideSource);
 }

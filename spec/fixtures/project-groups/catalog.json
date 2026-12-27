@@ -1,0 +1,40 @@
+{
+  "cases": [
+    {
+      "name": "list empty groups and a nested project",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"list","locale":"en"},
+      "expected": {
+        "revision": "r1",
+        "groups": [
+          {"id":"group-a","name":"Design","path":"Design","can_delete":false,"project_count":0},
+          {"id":"group-b","name":"Mobile","path":"Design / Mobile","parent_id":"group-a","can_delete":true,"project_count":1}
+        ],
+        "projects": [
+          {"id":"project-a","name":"Calendar","path":"/code/calendar","group_id":"group-b"},
+          {"id":"project-b","name":"Budget","path":"/code/budget"}
+        ]
+      }
+    },
+    {
+      "name": "create a child group",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"create","revision":"r1","parent_id":"group-a","name":"Web"}
+    },
+    {
+      "name": "rename without changing the selected project",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"rename","revision":"r2","group_id":"group-b","name":"Apps"}
+    },
+    {
+      "name": "move by distinct project and destination IDs",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"move","revision":"r3","project_id":"project-a","group_id":"group-a"}
+    },
+    {
+      "name": "explicit ungroup without a destination",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"ungroup","revision":"r4","project_id":"project-a"}
+    },
+    {
+      "name": "confirm removal of the last group",
+      "input": {"kind":"orca","workspace_id":"checkout","op":"delete","revision":"r5","group_id":"group-a","confirm":true},
+      "expected": {"revision":"r6","groups":[],"projects":[],"changed_group_id":"group-a"}
+    }
+  ]
+}

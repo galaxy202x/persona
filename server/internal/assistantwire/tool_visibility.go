@@ -127,7 +127,8 @@ func (d ToolVisibilityDecision) Filter(tools []proto.Tool, canonicalName func(st
 // VisibilityOnly skips catalog work on an attributed local call whose decision needs to be checked.
 type MCPToolsQuery struct {
 	CatalogOnly bool `json:"catalog_only,omitempty"` // Request just the visible catalog digest and discovery metadata.
-	// IdleSendCheck marks the CatalogOnly query a node makes before each message to an idle process (#40169). For it,
+	// IdleSendCheck marks the CatalogOnly query a node from before the frozen tool list (#42159) makes before each
+	// message to an idle process (#40169); nodes no longer send it. For it,
 	// the phones' tools the hub listed moments ago are recent enough; the rest of the catalog is still worked out.
 	IdleSendCheck bool `json:"idle_send_check,omitempty"`
 	// These caller fields are explicit on the wire, including for an unattributed non-assistant caller.
@@ -227,11 +228,22 @@ const (
 	MCPCallViaDiscovered = proto.MCPCallViaDiscovered
 )
 
+// MCPOpeningList is the input and the reply of node.sock's mcp.opening_list: the document of the tool list a conversation's
+// MCP server is about to advertise, and the one it must advertise instead. Pinned is true when the conversation keeps it
+// until its next compaction. An older node answers without either.
+type MCPOpeningList struct {
+	List   string `json:"opening_list,omitempty"`
+	Pinned bool   `json:"pinned,omitempty"`
+}
+
 // MCPLocalToolsReply is the node.sock reply. The MCP process synthesizes Work Guide search from the listed tools.
 type MCPLocalToolsReply struct {
 	MCPToolsReply
 	Session        wireids.SessionID `json:"session"`
 	HideWorkSearch bool              `json:"hide_work_search,omitempty"`
+	// OpeningList is the tool list in the conversation's opening record, once it has one (MCPOpeningList.List).
+	// Tools stays the current catalog, for search and calls.
+	OpeningList string `json:"opening_list,omitempty"`
 	// Space is true when the caller is a conversation in a Space: its list must carry the Space tools.
 	Space bool `json:"space,omitempty"`
 }

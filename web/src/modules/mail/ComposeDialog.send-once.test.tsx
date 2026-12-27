@@ -254,3 +254,25 @@ it("does not resurrect an explicitly cancelled draft if its in-flight send later
   render(draft, key);
   expect(body().value).toBe(draft.body);
 });
+
+it.each(["form", "Ctrl+Enter", "Cmd+Enter"] as const)("blocks %s submit when no sending account is selected and preserves the draft", async (entry) => {
+  const pending = deferred();
+  transport.mockReturnValue(pending.promise);
+  render({ ...draft, accountID: "" });
+  expect(sendButton().disabled).toBe(true);
+  act(() => trigger(entry));
+  expect(transport).not.toHaveBeenCalled();
+  expect(dialog()!.querySelector('[role="alert"]')!.textContent).toBe(t("inbox-composedialog.no_account"));
+
+  // Selecting an account clears the error and allows submitting.
+  const select = dialog()!.querySelector("select")!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, accounts[0].id);
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(sendButton().disabled).toBe(false);
+  act(() => trigger("Ctrl+Enter"));
+  expect(transport).toHaveBeenCalledTimes(1);
+  await act(async () => pending.resolve());
+  expect(closed).toHaveBeenCalledTimes(1);
+});

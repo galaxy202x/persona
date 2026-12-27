@@ -323,3 +323,112 @@ func TestProgramAnswersTheSecretsNamespace(t *testing.T) {
 		t.Fatalf("manifest secret_providers: %+v", sp)
 	}
 }
+
+type customVaultOP struct {
+	fakeOP
+	vaultTitle string
+	longURL    string
+}
+
+func (c *customVaultOP) listVaults(context.Context) ([]op.VaultOverview, error) {
+	return []op.VaultOverview{{ID: vaultDev, Title: c.vaultTitle, ActiveItemCount: 1}}, nil
+}
+
+func (c *customVaultOP) getItem(_ context.Context, vaultID, itemID string) (op.Item, error) {
+	it, err := c.fakeOP.getItem(context.Background(), vaultID, itemID)
+	if err != nil {
+		return it, err
+	}
+	it.Websites = []op.Website{{URL: c.longURL}}
+	return it, nil
+}
+
+func TestRedactionAcrossToolErrorsDescribeUsesLogsAndAddressDetails(t *testing.T) {
+	suffix := testToken[len(testToken)-12:]
+
+	// 1. Tool error must redact token fragment in vault title and token in argument.
+	f := &blankAndTokenVaultOP{}
+	a := newApp(func(context.Context, string) (opAPI, error) { return f, nil })
+	a.token = testToken
+	_, err := call(t, a, "onepassword_item", `{"vault":"vlttoken000000000000000002","item":"missing-item"}`)
+	if err == nil {
+		t.Fatal("expected missing item error")
+	}
+	if strings.Contains(err.Error(), suffix) || strings.Contains(err.Error(), testToken) {
+		t.Fatalf("tool error leaked token fragment: %v", err)
+	}
+	_, err = call(t, a, "onepassword_search", `{"vault":"`+testToken+`"}`)
+	if err == nil {
+		t.Fatal("expected missing vault error")
+	}
+	if strings.Contains(err.Error(), testToken) || strings.Contains(err.Error(), suffix) {
+		t.Fatalf("tool error echoed token argument: %v", err)
+	}
+
+	// 2. secrets.describe must not leak a truncated token suffix when vault title exceeds 40 chars.
+	longVaultTitle := strings.Repeat("V", 33) + suffix // suffix straddles rune 40
+	longOP := &customVaultOP{vaultTitle: longVaultTitle, longURL: "https://example.com/" + strings.Repeat("a", 2100)}
+	b := newApp(func(context.Context, string) (opAPI, error) { return longOP, nil })
+	b.token = testToken
+	b.validate = func(context.Context, string) error { return nil }
+	out, err := secretsCall(t, b, "describe", map[string]string{"reference": "op://" + vaultDev + "/itmgithub/credential"})
+	if err != nil {
+		t.Fatalf("describe: %v", err)
+	}
+	got := out.(map[string]string)
+	if strings.Contains(got["detail"], suffix[:6]) {
+		t.Fatalf("describe detail leaked truncated token suffix %q: %q", suffix[:6], got["detail"])
+	}
+	// Oversized website URL (>2048 chars) must not violate SecretsDescribeResult schema.
+	descRaw, err := b.secrets(context.Background(), "describe", json.RawMessage(`{"reference":"op://`+vaultDev+`/itmgithub/credential"}`))
+	if err != nil {
+		t.Fatalf("describe raw: %v", err)
+	}
+	descBytes, _ := json.Marshal(descRaw)
+	if err := wire.ValidateJSON("SecretsDescribeResult", descBytes); err != nil {
+		t.Fatalf("SecretsDescribeResult violated schema on long website URL: %v", err)
+	}
+
+	// 3. noteUse must redact BEFORE clipping so a token straddling rune 120 cannot leak on the page.
+	a.noteUse(wire.SecretsUsedEvent{
+		Reference: "op://Dev/Item/credential",
+		Purpose:   wire.SecretPurpose{Kind: "extension", ID: strings.Repeat("x", 114) + suffix},
+		At:        time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC),
+	})
+	v := a.view(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{Locale: "en", UIVersion: 6}})
+	if strings.Contains(viewText(v), suffix[:6]) {
+		t.Fatalf("page leaked truncated token suffix from noteUse: %s", viewText(v))
+	}
+
+	// 4. safeLogReason must redact ops_ tokens and unquoted op:// references with spaces.
+	reason := safeLogReason(errors.New("failed reading op://Dev/GitHub token/PIN supersecret99 with " + testToken))
+	if strings.Contains(reason, testToken) || strings.Contains(reason, "supersecret99") {
+		t.Fatalf("safeLogReason leaked token or spaced op:// reference: %q", reason)
+	}
+
+	// 5. SDK AddressFieldDetails values must be scrubbed from item metadata names.
+	addrDetails := op.NewItemFieldDetailsTypeVariantAddress(&op.AddressFieldDetails{
+		Street: "742 Secret Terrace",
+		Zip:    "90210",
+	})
+	d := itemFromSDK(op.Item{
+		ID: "itmaddr", VaultID: vaultDev, Title: "Home 742 Secret Terrace",
+		Tags: []string{"zip-90210"},
+		Fields: []op.ItemField{
+			{ID: "addr", Title: "address", FieldType: op.ItemFieldTypeAddress, Details: &addrDetails},
+		},
+	})
+	if strings.Contains(d.Title, "742 Secret Terrace") || strings.Contains(strings.Join(d.Tags, ","), "90210") {
+		t.Fatalf("itemFromSDK leaked AddressFieldDetails value: %+v", d)
+	}
+
+	// 6. app.status() must remain rate_limited throughout rateWindow even if another error occurs.
+	c, fc, wait := clocked(t)
+	fc.failAll = &op.RateLimitExceededError{}
+	_, _ = call(t, c, "onepassword_vaults", `{}`)
+	c.record(context.DeadlineExceeded)
+	wait(time.Minute)
+	if st := c.status(); st["state"] != "rate_limited" {
+		t.Fatalf("status after rate limit + timeout = %v, want rate_limited", st)
+	}
+}

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 type writeReceipt struct {
@@ -107,10 +109,10 @@ func (s *writeStore) prune() {
 	}
 }
 
-func (s *writeStore) write() error { return saveJSON(s.path, ".receipts-*", s.entries) }
+func (s *writeStore) write() error { return saveJSON(s.path, s.entries) }
 
-// saveJSON replaces a private file in one step and flushes it; an empty path keeps nothing.
-func saveJSON(path, temp string, v any) error {
+// saveJSON replaces a private file atomically with mode 0600; an empty path keeps nothing.
+func saveJSON(path string, v any) error {
 	if path == "" {
 		return nil
 	}
@@ -118,33 +120,5 @@ func saveJSON(path, temp string, v any) error {
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), temp)
-	if err != nil {
-		return err
-	}
-	name := f.Name()
-	defer os.Remove(name)
-	if err := f.Chmod(0600); err != nil {
-		f.Close()
-		return err
-	}
-	if _, err := f.Write(data); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(name, path); err != nil {
-		return err
-	}
-	if d, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = d.Sync()
-		_ = d.Close()
-	}
-	return nil
+	return pluginkit.WriteFileAtomic(path, data, 0o600)
 }

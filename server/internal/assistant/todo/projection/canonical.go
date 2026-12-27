@@ -491,6 +491,12 @@ func (r *reading) completionTime() time.Time {
 	return r.f.UpdatedAt
 }
 
+// A saved ask can carry the original offset or the UTC spelling of the
+// same round. Keep the stored identifier when attaching the decision.
+func matchesDecisionRound(at time.Time, id string) bool {
+	return DecisionAskID(at) == id || DecisionAskID(at.UTC()) == id
+}
+
 // canonicalHeldDecision reports whether the stored can_wait owner ask is still deferred: its round
 // is the stored ask and the decision still waits for the briefing within its SLA.
 func (r *reading) canonicalHeldDecision(state *assistantwire.TodoDisplayState) bool {
@@ -498,7 +504,7 @@ func (r *reading) canonicalHeldDecision(state *assistantwire.TodoDisplayState) b
 	if a == nil || !r.canWaitAsk(a) {
 		return false
 	}
-	return string(state.AskID) == "" || DecisionAskID(a.AskedAt.UTC()) == string(state.AskID)
+	return string(state.AskID) == "" || matchesDecisionRound(a.AskedAt, string(state.AskID))
 }
 
 // liveWork reports whether an Agent or Persona is working on the to-do now.
@@ -562,7 +568,7 @@ func (r *reading) canonicalAttention(p *placement) {
 		}
 	case state.ExecutionState == "waiting_owner":
 		p.Line = line(assistantwire.TodoLineKeyDecision)
-		if ask, src := r.ownAsk(); src != nil && DecisionAskID(src.AskedAt.UTC()) == string(state.AskID) {
+		if ask, src := r.ownAsk(); src != nil && matchesDecisionRound(src.AskedAt, string(state.AskID)) {
 			ask.ID, ask.CanWait = string(state.AskID), p.CanWait
 			p.addAsk(ask, src)
 			p.Line = line(assistantwire.TodoLineKeyDecision, "text", ask.Text, "recommend", ask.Recommend)

@@ -155,3 +155,105 @@ func TestBackfillAndGenerationProbePredicates(t *testing.T) {
 		t.Fatal("non-probe shape misclassified as generation probe")
 	}
 }
+
+func TestAcquireBackfillPairedSameGateAndNilLocal(t *testing.T) {
+	t.Run("same gate limit 1 does not livelock", func(t *testing.T) {
+		var gate ReadGate
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+
+		rel, err := AcquireBackfillPaired(ctx, &gate, 1, &gate, 1)
+		if err != nil {
+			t.Fatalf("AcquireBackfillPaired(same gate, 1, 1) = %v, want nil", err)
+		}
+
+		// A second caller must still observe the single held slot.
+		ctx2, cancel2 := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		defer cancel2()
+		if rel2, err := AcquireBackfillPaired(ctx2, &gate, 1, &gate, 1); err == nil {
+			rel2()
+			t.Fatal("second acquire succeeded while limit=1 slot was held")
+		}
+		rel()
+	})
+
+	t.Run("same gate uses min normalized limit without double counting", func(t *testing.T) {
+		var gate ReadGate
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		defer cancel()
+
+		rel1, err := AcquireBackfillPaired(ctx, &gate, 3, &gate, 2)
+		if err != nil {
+			t.Fatalf("first acquire: %v", err)
+		}
+		defer rel1()
+
+		rel2, err := AcquireBackfillPaired(ctx, &gate, 3, &gate, 2)
+		if err != nil {
+			t.Fatalf("second acquire should fit in min(3,2)=2 without double counting: %v", err)
+		}
+		defer rel2()
+
+		ctx3, cancel3 := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		defer cancel3()
+		if rel3, err := AcquireBackfillPaired(ctx3, &gate, 3, &gate, 2); err == nil {
+			rel3()
+			t.Fatal("third acquire exceeded min(3,2)=2 limit")
+		}
+	})
+
+	t.Run("nil local falls back to global or no-op", func(t *testing.T) {
+		var global ReadGate
+		rel, err := AcquireBackfillPaired(t.Context(), nil, 1, &global, 1)
+		if err != nil {
+			t.Fatalf("nil local with global: %v", err)
+		}
+		ctx2, cancel2 := context.WithTimeout(t.Context(), 40*time.Millisecond)
+		defer cancel2()
+		if rel2, err := global.AcquireBackfill(ctx2, 1); err == nil {
+			rel2()
+			t.Fatal("global slot was not held when local was nil")
+		}
+		rel()
+
+		relBothNil, err := AcquireBackfillPaired(t.Context(), nil, 1, nil, 1)
+		if err != nil {
+			t.Fatalf("both nil gates: %v", err)
+		}
+		relBothNil()
+
+		canceledCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if rel, err := AcquireBackfillPaired(canceledCtx, nil, 1, nil, 1); err == nil {
+			rel()
+			t.Fatal("canceled ctx with nil gates succeeded")
+		}
+	})
+
+	t.Run("nil gate and nil context degrade safely", func(t *testing.T) {
+		var nilGate *ReadGate
+		nilGate.EnterForeground()()
+		rel, err := nilGate.AcquireBackfill(t.Context(), 1)
+		if err != nil {
+			t.Fatalf("nil gate AcquireBackfill: %v", err)
+		}
+		rel()
+		rel, err = nilGate.AcquireBackfill(nil, 1)
+		if err != nil {
+			t.Fatalf("nil gate nil ctx AcquireBackfill: %v", err)
+		}
+		rel()
+
+		var gate ReadGate
+		rel, err = gate.AcquireBackfill(nil, 1)
+		if err != nil {
+			t.Fatalf("gate nil ctx AcquireBackfill: %v", err)
+		}
+		rel()
+		rel, err = AcquireBackfillPaired(nil, &gate, 1, nil, 1)
+		if err != nil {
+			t.Fatalf("AcquireBackfillPaired(nil ctx): %v", err)
+		}
+		rel()
+	})
+}

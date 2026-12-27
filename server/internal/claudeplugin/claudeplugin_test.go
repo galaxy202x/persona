@@ -271,6 +271,33 @@ func TestCheckUpdatesAnOutdatedPlugin(t *testing.T) {
 	}
 }
 
+// A build of the same version with other files, such as one without the comments: they are written over the old ones, and back.
+func TestCheckWritesOtherFilesOfTheSameVersion(t *testing.T) {
+	fx := newFixture(t, "0.1.0")
+	fx.do(t, OpCheck)
+	before := fx.m.Bundle
+	after := bundle(t, "0.1.0")
+	after.Files = slices.Clone(after.Files)
+	for i, f := range after.Files {
+		if f.Path == "hooks/register.ts" {
+			after.Files[i].Data = []byte("export const register = () => {}")
+		}
+	}
+	for _, b := range []*Bundle{after, before} {
+		fx.f.takeCalls()
+		fx.m.Bundle = b
+		if st := fx.do(t, OpCheck); st.State != proto.ClaudePluginInstalled || st.Changed {
+			t.Fatalf("status %+v", st)
+		}
+		if calls := fx.f.takeCalls(); !slices.Equal(calls, []string{"plugin list --json"}) {
+			t.Fatalf("calls %v", calls)
+		}
+		if same, err := holdsExactly(fx.m.MarketRoot(), b.marketFiles()); err != nil || !same {
+			t.Fatalf("the folder does not hold the build's files: %v", err)
+		}
+	}
+}
+
 func TestCheckRespectsAPluginTurnedOffInClaude(t *testing.T) {
 	fx := newFixture(t, "0.1.0")
 	fx.do(t, OpCheck)

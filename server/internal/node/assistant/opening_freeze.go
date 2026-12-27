@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -27,7 +28,8 @@ const (
 
 // OpeningRecord is the single versioned per-conversation record of the opening content Persona
 // renders for an assistant conversation: fixed instructions, supervision policy (including
-// direction notes), tone card, and optional router system prompt.
+// direction notes), tone card, optional router system prompt, the always-loaded tool list and, for a
+// runtime that rebuilds it from disk on every turn, the skill list (opening_lists.go).
 //
 // Invariants:
 //   - Captured once at conversation creation (revision = 1, needsRefresh = false).
@@ -39,6 +41,8 @@ const (
 //   - Legacy conversations created before this record have nil OpeningRecord and keep running on
 //     current inputs until their first compaction sets revision = 0, needsRefresh = true, so the
 //     next send adopts and freezes revision = 1.
+//   - The tool list is the first non-empty one the conversation's own process listed at this revision; it is
+//     filled in once and then kept like the rest.
 //   - Guests and visitors never hold an OpeningRecord.
 type OpeningRecord struct {
 	version                 int
@@ -48,6 +52,9 @@ type OpeningRecord struct {
 	supervisionRole         assistantwire.SupervisionRole
 	styleInstructions       string
 	systemPrompt            string
+	toolList                string // the exact JSON document of OpeningToolList; a string, since jsonb reorders object keys
+	toolDigest              string // the catalog digest toolList was captured at, "" when unknown
+	skillList               string // the rendered skill section; "" leaves the runtime's own listing on
 	needsRefresh            bool
 }
 
@@ -59,6 +66,9 @@ type openingRecordJSON struct {
 	SupervisionRole         assistantwire.SupervisionRole `json:"supervision_role,omitempty"`
 	StyleInstructions       string                        `json:"style_instructions,omitempty"`
 	SystemPrompt            string                        `json:"system_prompt,omitempty"`
+	ToolList                string                        `json:"tool_list,omitempty"`
+	ToolDigest              string                        `json:"tool_digest,omitempty"`
+	SkillList               string                        `json:"skill_list,omitempty"`
 	NeedsRefresh            bool                          `json:"needs_refresh,omitempty"`
 }
 
@@ -72,6 +82,9 @@ func (r OpeningRecord) MarshalJSON() ([]byte, error) {
 		SupervisionRole:         r.supervisionRole,
 		StyleInstructions:       r.styleInstructions,
 		SystemPrompt:            r.systemPrompt,
+		ToolList:                r.toolList,
+		ToolDigest:              r.toolDigest,
+		SkillList:               r.skillList,
 		NeedsRefresh:            r.needsRefresh,
 	})
 }
@@ -90,6 +103,9 @@ func (r *OpeningRecord) UnmarshalJSON(data []byte) error {
 		supervisionRole:         raw.SupervisionRole,
 		styleInstructions:       raw.StyleInstructions,
 		systemPrompt:            raw.SystemPrompt,
+		toolList:                raw.ToolList,
+		toolDigest:              raw.ToolDigest,
+		skillList:               raw.SkillList,
 		needsRefresh:            raw.NeedsRefresh,
 	}
 	return nil
@@ -240,7 +256,8 @@ func MarkOpeningCompacted(stored *OpeningRecord, isolated bool) *OpeningRecord {
 
 // MergeOpening monotonically reconciles an older and newer OpeningRecord. Higher revision wins;
 // at equal revision, needsRefresh = true wins so a concurrent non-compaction write cannot drop a
-// pending post-compaction refresh. Mirrors db.MergeNodeSession and putNodeSessionSQL.
+// pending post-compaction refresh, and a list captured by either side is kept (the older one's first).
+// Mirrors db.MergeNodeSession and putNodeSessionSQL.
 func MergeOpening(older, newer *OpeningRecord) *OpeningRecord {
 	if newer == nil {
 		return older.Clone()
@@ -254,10 +271,17 @@ func MergeOpening(older, newer *OpeningRecord) *OpeningRecord {
 	if older.revision > newer.revision {
 		return older.Clone()
 	}
+	merged := newer.Clone()
 	if older.needsRefresh && !newer.needsRefresh {
-		return older.Clone()
+		merged = older.Clone()
 	}
-	return newer.Clone()
+	if older.toolList != "" {
+		merged.toolList, merged.toolDigest = older.toolList, older.toolDigest
+	} else {
+		merged.toolList, merged.toolDigest = newer.toolList, newer.toolDigest
+	}
+	merged.skillList = cmp.Or(older.skillList, newer.skillList)
+	return merged
 }
 
 // PersistOpening computes the next OpeningRecord to persist on session metadata updates.
@@ -273,13 +297,16 @@ func PersistOpening(stored, incoming *OpeningRecord, isolated bool) *OpeningReco
 }
 
 // JoinOpeningSystemLayer joins the opening components in canonical order without trimming source whitespace.
-func JoinOpeningSystemLayer(fixed, supervision, style, systemPrompt string) string {
+func JoinOpeningSystemLayer(fixed, supervision, style, systemPrompt, skillList string) string {
 	return JoinInstructionRemainderAndPolicy(
 		JoinInstructionRemainderAndPolicy(
-			JoinInstructionRemainderAndPolicy(fixed, supervision),
-			style,
+			JoinInstructionRemainderAndPolicy(
+				JoinInstructionRemainderAndPolicy(fixed, supervision),
+				style,
+			),
+			systemPrompt,
 		),
-		systemPrompt,
+		skillList,
 	)
 }
 

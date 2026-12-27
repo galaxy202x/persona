@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,7 +19,7 @@ import (
 func TestPlacementRulesAndViews(t *testing.T) {
 	ctx := t.Context()
 	store := new(grouptest.Store)
-	if err := store.PutSetting(ctx, ArchiveKey, map[string]*struct{}{"archived-lark": {}}); err != nil {
+	if err := store.PutSetting(ctx, archive.Key, map[string]*struct{}{"archived-lark": {}}); err != nil {
 		t.Fatal(err)
 	}
 	edit, _, err := settings.ReadForEdit(ctx, store, &struct{}{})

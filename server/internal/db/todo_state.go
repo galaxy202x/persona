@@ -123,6 +123,10 @@ const todoStateBasis = `jsonb_build_array(
 		last_review.value->'restate_at', s.waits->'work')
 )`
 
+// The legacy checks use the same JSON value up to three times per row.
+// Keep it behind a projection boundary so PostgreSQL computes it once.
+const todoStateBasisJoin = `CROSS JOIN LATERAL (SELECT ` + todoStateBasis + ` AS value OFFSET 0) basis`
+
 const todoStateLastReview = `CROSS JOIN LATERAL (SELECT s.reviews->-1 AS value OFFSET 0) last_review`
 
 // ReadTodoState reads the canonical axes, their optimistic guard, and the legacy facts needed to derive missing axes.
@@ -166,14 +170,14 @@ var todoStateColumns = `t.id, t.xmin::text, t.state_revision, COALESCE(s.xmin::t
 		CASE WHEN s.state = 'needs_user' AND t.state_legacy_basis->1 IS DISTINCT FROM basis.value->1
 			THEN (SELECT ` + settingmap.Entry("t.id") + ` FROM settings WHERE key = 'assistant.acceptance') END`
 
-const todoStateTables = `todos t
+const todoStateTables = todosTable + ` t
 	LEFT JOIN todo_supervision s ON s.todo_id = t.id
 	LEFT JOIN todo_repository_sets r ON r.todo_id = t.id`
 
 var todoStateSelect = `SELECT ` + todoStateColumns + `
 	FROM ` + todoStateTables + `
 	` + todoStateLastReview + `
-	CROSS JOIN LATERAL (SELECT ` + todoStateBasis + ` AS value) basis`
+	` + todoStateBasisJoin
 
 func queryTodoState(ctx context.Context, q queryRower, id string) (TodoStateRow, error) {
 	return scanTodoState(q.QueryRow(ctx, todoStateSelect+` WHERE t.id = $1`, id))
@@ -259,7 +263,7 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 			$17::text AS start_error, $18::timestamptz AS someday_until,
 			$19::timestamptz AS seen_at, $20::timestamptz AS reopened_at
 	)
-	UPDATE todos SET lifecycle = $2, close_reason = NULLIF($3, ''), execution_state = $4,
+	UPDATE `+todosTable+` SET lifecycle = $2, close_reason = NULLIF($3, ''), execution_state = $4,
 		execution_ask_id = NULLIF($5, ''), execution_wait_actor = NULLIF($6, ''), execution_can_wait = $7,
 		execution_wait_source = NULLIF($8, ''), execution_wait_ref = NULLIF($9, ''), execution_wake = NULLIF($10, ''),
 		execution_wake_at = $11, reopen_epoch = $12, run_epoch = $13,
@@ -297,7 +301,7 @@ func WriteTodoStateTx(ctx context.Context, tx pgx.Tx, prior TodoStateRow, next T
 func lockTodoState(ctx context.Context, tx pgx.Tx, prior TodoStateRow) error {
 	var rowVersion string
 	var revision int64
-	err := tx.QueryRow(ctx, `SELECT xmin::text, state_revision FROM todos WHERE id = $1 FOR UPDATE`, prior.id).
+	err := tx.QueryRow(ctx, `SELECT xmin::text, state_revision FROM `+todosTable+` WHERE id = $1 FOR UPDATE`, prior.id).
 		Scan(&rowVersion, &revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrTodoNotFound
@@ -433,7 +437,7 @@ func (e todoStateEdit) checkRun(expected *TodoRun) error {
 // ReadTodoRun captures the guard before a caller crosses an asynchronous boundary.
 func (d *DB) ReadTodoRun(ctx context.Context, id string) (TodoRun, error) {
 	var run TodoRun
-	err := d.QueryRow(ctx, `SELECT reopen_epoch, run_epoch FROM todos WHERE id = $1`, id).Scan(&run.ReopenEpoch, &run.RunEpoch)
+	err := d.QueryRow(ctx, `SELECT reopen_epoch, run_epoch FROM `+todosTable+` WHERE id = $1`, id).Scan(&run.ReopenEpoch, &run.RunEpoch)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return TodoRun{}, ErrTodoNotFound
 	}
@@ -534,7 +538,7 @@ func (d *DB) linkTodoRunTx(ctx context.Context, tx pgx.Tx, id, startError string
 			return edit.write(ctx, tx, change, edit.record.AskID, TodoStateProjection{Todo: legacy})
 		}
 	}
-	_, err = tx.Exec(ctx, `UPDATE todos SET updated_at = $2 WHERE id = $1`, id, linkedAt)
+	_, err = tx.Exec(ctx, `UPDATE `+todosTable+` SET updated_at = $2 WHERE id = $1`, id, linkedAt)
 	return err
 }
 
@@ -573,4 +577,13 @@ func (d *DB) SettleTodoWork(ctx context.Context, id string, expected *TodoRun) (
 		return nil
 	})
 	return changed && err == nil, err
+}
+
+// ProjectTodoAfterTx rewrites after_ids from the live legacy prerequisites in todo_blockers, keeping their order.
+func ProjectTodoAfterTx(ctx context.Context, tx pgx.Tx, id string) error {
+	_, err := tx.Exec(ctx, `UPDATE `+todosTable+` AS t SET after_ids = ARRAY(
+		SELECT b.target_ref FROM todo_blockers b WHERE b.todo_id = t.id AND b.legacy_after AND b.state <> 'cancelled'
+		ORDER BY array_position(t.after_ids, b.target_ref) NULLS LAST, b.created_at, b.id
+	) WHERE t.id = $1`, id)
+	return err
 }

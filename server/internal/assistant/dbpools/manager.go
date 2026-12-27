@@ -22,11 +22,12 @@ type managerLimits struct {
 	control    int32
 	lease      int32
 	extension  int32
+	send       int32
 }
 
 // LoadManagerLimits reads and validates the environment overrides for the manager pools.
 func LoadManagerLimits() (managerLimits, error) {
-	limits := managerLimits{foreground: 12, background: 6, control: 2, lease: 1, extension: 4}
+	limits := managerLimits{foreground: 12, background: 6, control: 2, lease: 1, extension: 4, send: 4}
 	for _, setting := range []struct {
 		name  string
 		limit *int32
@@ -36,6 +37,7 @@ func LoadManagerLimits() (managerLimits, error) {
 		{"PERSONA_MANAGER_DB_CONTROL_CONNS", &limits.control},
 		{"PERSONA_MANAGER_DB_LEASE_CONNS", &limits.lease},
 		{"PERSONA_MANAGER_DB_EXTENSION_CONNS", &limits.extension},
+		{"PERSONA_MANAGER_DB_SEND_CONNS", &limits.send},
 	} {
 		value := strings.TrimSpace(identity.Getenv(setting.name))
 		if value == "" {
@@ -56,6 +58,7 @@ func (limits managerLimits) Options(logf func(string, ...any)) []db.OpenOption {
 		db.WithPoolRole(db.PoolForeground), db.WithMaxConns(limits.foreground),
 		db.WithRolePool(db.PoolBackground, limits.background), db.WithRolePool(db.PoolControl, limits.control),
 		db.WithRolePool(db.PoolLease, limits.lease), db.WithRolePool(db.PoolExtension, limits.extension),
+		db.WithRolePool(db.PoolSend, limits.send),
 		db.WithLogf(logf),
 	}
 }
@@ -67,7 +70,7 @@ func (limits managerLimits) CheckCapacity(ctx context.Context, d *db.DB, logf fu
 	defer cancel()
 	c, err := d.CheckPoolCapacity(ctx)
 	if err != nil {
-		wanted := int64(limits.foreground) + int64(limits.background) + int64(limits.control) + int64(limits.lease) + int64(limits.extension)
+		wanted := int64(limits.foreground) + int64(limits.background) + int64(limits.control) + int64(limits.lease) + int64(limits.extension) + int64(limits.send)
 		logf("database: could not check max_connections for the %d connections of the pools (continuing): %v", wanted, err)
 		return
 	}

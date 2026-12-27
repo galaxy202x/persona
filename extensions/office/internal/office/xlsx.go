@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // A workbook from JSON or CSV. JSON: {"sheets":[{"name":"Sales","header":["Month","Revenue"],"rows":[["Jan",1200],["Total","=SUM(B2:B2)"]],
@@ -40,20 +41,319 @@ type csvText string
 
 // Xlsx is the workbook JSON src describes.
 func Xlsx(src []byte, title string) ([]byte, error) {
-	dec := json.NewDecoder(bytes.NewReader(src))
-	dec.UseNumber()
-	var spec workbookSpec
-	if err := dec.Decode(&spec); err != nil {
-		return nil, fmt.Errorf("the workbook's JSON: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		if err == nil {
-			err = errors.New("unexpected trailing JSON value")
-		}
+	spec, err := decodeWorkbookSpec(src)
+	if err != nil {
 		return nil, fmt.Errorf("the workbook's JSON: %w", err)
 	}
 	return writeXlsx(spec, title)
+}
+
+func decodeWorkbookSpec(src []byte) (workbookSpec, error) {
+	if !utf8.Valid(src) {
+		return workbookSpec{}, errors.New("invalid UTF-8")
+	}
+	dec := json.NewDecoder(bytes.NewReader(src))
+	dec.UseNumber()
+	tok, err := dec.Token()
+	if err != nil {
+		return workbookSpec{}, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return workbookSpec{}, errors.New("expected a JSON object")
+	}
+	var spec workbookSpec
+	var seenSheets bool
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return workbookSpec{}, err
+		}
+		key, ok := ktok.(string)
+		if !ok {
+			return workbookSpec{}, errors.New("expected an object key")
+		}
+		if key != "sheets" {
+			return workbookSpec{}, fmt.Errorf("unknown field %q", key)
+		}
+		if seenSheets {
+			return workbookSpec{}, fmt.Errorf("duplicate field %q", key)
+		}
+		seenSheets = true
+		sheets, err := decodeSheetsArray(dec)
+		if err != nil {
+			return workbookSpec{}, err
+		}
+		spec.Sheets = sheets
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return workbookSpec{}, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != '}' {
+		return workbookSpec{}, errors.New("expected end of JSON object")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("unexpected trailing JSON value")
+		}
+		return workbookSpec{}, err
+	}
+	return spec, nil
+}
+
+func decodeSheetsArray(dec *json.Decoder) ([]sheetSpec, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, errors.New("sheets must be an array")
+	}
+	var sheets []sheetSpec
+	for dec.More() {
+		sh, err := decodeSheetSpec(dec)
+		if err != nil {
+			return nil, err
+		}
+		sheets = append(sheets, sh)
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != ']' {
+		return nil, errors.New("expected end of sheets array")
+	}
+	return sheets, nil
+}
+
+func decodeSheetSpec(dec *json.Decoder) (sheetSpec, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return sheetSpec{}, err
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return sheetSpec{}, errors.New("each sheet must be an object")
+	}
+	var s sheetSpec
+	var seenName, seenHeader, seenRows, seenWidths, seenFormats, seenFreeze bool
+	for dec.More() {
+		ktok, err := dec.Token()
+		if err != nil {
+			return sheetSpec{}, err
+		}
+		key, ok := ktok.(string)
+		if !ok {
+			return sheetSpec{}, errors.New("expected a sheet field name")
+		}
+		switch key {
+		case "name":
+			if seenName {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenName = true
+			v, err := dec.Token()
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			str, ok := v.(string)
+			if !ok {
+				return sheetSpec{}, errors.New("sheet name must be a string")
+			}
+			s.Name = str
+		case "header":
+			if seenHeader {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenHeader = true
+			header, err := decodeStringArray(dec, "header")
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			s.Header = header
+		case "rows":
+			if seenRows {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenRows = true
+			rows, err := decodeRowsArray(dec)
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			s.Rows = rows
+		case "widths":
+			if seenWidths {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenWidths = true
+			widths, err := decodeWidthsArray(dec)
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			s.Widths = widths
+		case "formats":
+			if seenFormats {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenFormats = true
+			formats, err := decodeStringArray(dec, "formats")
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			s.Formats = formats
+		case "freeze":
+			if seenFreeze {
+				return sheetSpec{}, fmt.Errorf("duplicate sheet field %q", key)
+			}
+			seenFreeze = true
+			v, err := dec.Token()
+			if err != nil {
+				return sheetSpec{}, err
+			}
+			if v != nil {
+				b, ok := v.(bool)
+				if !ok {
+					return sheetSpec{}, errors.New("freeze must be a boolean")
+				}
+				s.Freeze = &b
+			}
+		default:
+			return sheetSpec{}, fmt.Errorf("unknown sheet field %q", key)
+		}
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return sheetSpec{}, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != '}' {
+		return sheetSpec{}, errors.New("expected end of sheet object")
+	}
+	return s, nil
+}
+
+func decodeStringArray(dec *json.Decoder, field string) ([]string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, fmt.Errorf("%s must be an array", field)
+	}
+	var out []string
+	for dec.More() {
+		v, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		str, ok := v.(string)
+		if !ok {
+			return nil, fmt.Errorf("%s entries must be strings", field)
+		}
+		out = append(out, str)
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != ']' {
+		return nil, fmt.Errorf("expected end of %s array", field)
+	}
+	return out, nil
+}
+
+func decodeWidthsArray(dec *json.Decoder) ([]float64, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, errors.New("widths must be an array")
+	}
+	var out []float64
+	for dec.More() {
+		v, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		n, ok := v.(json.Number)
+		if !ok {
+			return nil, errors.New("widths entries must be non-negative numbers")
+		}
+		f, err := n.Float64()
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || math.Signbit(f) {
+			return nil, fmt.Errorf("invalid column width %s", n)
+		}
+		out = append(out, f)
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != ']' {
+		return nil, errors.New("expected end of widths array")
+	}
+	return out, nil
+}
+
+func decodeRowsArray(dec *json.Decoder) ([][]any, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if tok == nil {
+		return nil, nil
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '[' {
+		return nil, errors.New("rows must be an array")
+	}
+	var rows [][]any
+	for dec.More() {
+		rtok, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if d, ok := rtok.(json.Delim); !ok || d != '[' {
+			return nil, errors.New("each row must be an array")
+		}
+		row := make([]any, 0)
+		for dec.More() {
+			v, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			switch v.(type) {
+			case nil, bool, json.Number, string:
+				row = append(row, v)
+			default:
+				return nil, errors.New("a cell is text, a number, true / false or null")
+			}
+		}
+		rend, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		if d, ok := rend.(json.Delim); !ok || d != ']' {
+			return nil, errors.New("expected end of row array")
+		}
+		rows = append(rows, row)
+	}
+	end, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := end.(json.Delim); !ok || d != ']' {
+		return nil, errors.New("expected end of rows array")
+	}
+	return rows, nil
 }
 
 // XlsxFromCSV is a one-sheet workbook of CSV src, its first row the header. Integers stay
@@ -276,6 +576,9 @@ func cellOf(v any, format string) (*xcell, error) {
 		}
 		return &xcell{v: num(f)}, nil
 	case float64:
+		if math.IsInf(v, 0) || math.IsNaN(v) {
+			return nil, fmt.Errorf("%v is not a number Excel can hold", v)
+		}
 		return &xcell{v: num(v)}, nil
 	case csvText:
 		return textCell(string(v))

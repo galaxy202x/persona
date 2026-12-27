@@ -439,7 +439,7 @@ func (n *Node) visitorAstray(ctx context.Context, h *runtimeConn, before map[str
 	n.logVisitorWithoutIsolation(answer, h.id())
 	stop, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_ = h.peer.Call(stop, "session.interrupt", nodekit.InterruptParams(answer, false), nil) // for a runtime that closes none
+	_ = h.peer.Call(stop, "session.interrupt", nodekit.InterruptParams(answer, false, "visitor_astray", "unmatched_visitor_session"), nil) // for a runtime that closes none
 	if n.closeUnattestedRuntimeSession(ctx, h, answer) == nil && h.closes() {
 		n.runtimes.visitorsStart((*nodekit.SessionProcesses).Stopped, id)
 	}
@@ -882,10 +882,8 @@ func (d w122GuestDeps) NodeSessionIDs() (agents, codexWaiting []string) {
 	for id := range d.n.agents {
 		agents = append(agents, id)
 	}
-	for _, w := range d.n.codexWaiting {
-		if w != nil && w.id != "" {
-			codexWaiting = append(codexWaiting, w.id)
-		}
+	for _, w := range d.n.panes.Waits() {
+		codexWaiting = append(codexWaiting, w.ID())
 	}
 	return agents, codexWaiting
 }

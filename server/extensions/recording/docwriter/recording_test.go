@@ -3,7 +3,6 @@ package docwriter_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -162,7 +161,7 @@ func TestPutRecordingCASRetryUpdatesCreatedFlag(t *testing.T) {
 	})
 }
 
-func TestPutRecordingTrimmedRejected(t *testing.T) {
+func TestPutRecordingTrimmedIsExpired(t *testing.T) {
 	ctx := context.Background()
 	st, svc := newMemService(t)
 	seedMeeting(t, ctx, svc, testDomain)
@@ -178,14 +177,14 @@ func TestPutRecordingTrimmedRejected(t *testing.T) {
 	calls := st.commitCalls
 	u := meetingUpload()
 	u.Revision = 2
-	_, err = svc.PutRecording(ctx, docwriter.PutRecordingRequest{
+	out, err := svc.PutRecording(ctx, docwriter.PutRecordingRequest{
 		ID:       testDomain,
 		Upload:   u,
 		Duration: 120,
 		Complete: true,
 	})
-	if !errors.Is(err, docwriter.ErrTranscriptExpired) {
-		t.Fatalf("PutRecording on trimmed recording = %v, want ErrTranscriptExpired", err)
+	if err != nil || out.Status != docwriter.StatusExpired {
+		t.Fatalf("PutRecording on trimmed recording = %+v, %v; want expired", out, err)
 	}
 	if st.commitCalls != calls {
 		t.Fatalf("PutRecording on trimmed recording committed: calls %d -> %d", calls, st.commitCalls)

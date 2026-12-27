@@ -8,7 +8,6 @@ import (
 	"context"
 	"io"
 	"os"
-	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -159,7 +158,7 @@ func reduceForPrefilter(s string) string {
 	return norm.NFC.String(b.String())
 }
 
-// jsonUnescapeLoose undoes JSON string escapes (\n, \t, \r, \", \\, \/, \uXXXX, including a surrogate pair)
+// jsonUnescapeLoose undoes JSON string escapes (\b, \f, \n, \t, \r, \", \\, \/, \uXXXX, including a surrogate pair)
 // wherever they appear in s, without requiring s to be a single valid JSON string: it is a whole transcript line,
 // one JSON object, and the text this prefilter cares about is only part of it. An escape this does not recognize,
 // or a truncated one, is copied through unchanged rather than failing: a prefilter must never reject a line for
@@ -178,6 +177,12 @@ func jsonUnescapeLoose(s string) string {
 		}
 		next := s[i+1]
 		switch next {
+		case 'b':
+			b.WriteByte('\b')
+			i++
+		case 'f':
+			b.WriteByte('\f')
+			i++
 		case 'n':
 			b.WriteByte('\n')
 			i++
@@ -214,8 +219,26 @@ func jsonUnescapeLoose(s string) string {
 }
 
 func hex4(s string) (int64, bool) {
-	v, err := strconv.ParseInt(s, 16, 32)
-	return v, err == nil
+	if len(s) != 4 {
+		return 0, false
+	}
+	var v int64
+	for i := 0; i < 4; i++ {
+		c := s[i]
+		var d int64
+		switch {
+		case c >= '0' && c <= '9':
+			d = int64(c - '0')
+		case c >= 'a' && c <= 'f':
+			d = int64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			d = int64(c-'A') + 10
+		default:
+			return 0, false
+		}
+		v = (v << 4) | d
+	}
+	return v, true
 }
 
 func utf16SurrogateLead(r int64) bool  { return r >= 0xD800 && r <= 0xDBFF }

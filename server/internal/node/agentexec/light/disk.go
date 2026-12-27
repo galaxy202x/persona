@@ -107,8 +107,10 @@ func (d *DiskStore) Sessions(dir string) []DiskSession {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.clock()
-	if d.Dir == dir && now().Sub(d.At) < diskEvery {
-		return d.Order
+	if d.Dir == dir && !d.At.IsZero() {
+		if elapsed := now().Sub(d.At); elapsed >= 0 && elapsed < diskEvery {
+			return d.Order
+		}
 	}
 	if d.Dir != dir {
 		d.Files, d.Order = nil, nil
@@ -122,9 +124,35 @@ func (d *DiskStore) Sessions(dir string) []DiskSession {
 	return d.Order
 }
 
+// sessionJSONLFiles enumerates <dir>/<subdir>/*.jsonl directly via os.ReadDir so
+// directory paths containing glob metacharacters ('[', ']', '*', '?') scan cleanly.
+func sessionJSONLFiles(dir string) ([]string, error) {
+	subdirs, err := os.ReadDir(dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var files []string
+	for _, sub := range subdirs {
+		subPath := filepath.Join(dir, sub.Name())
+		entries, err := os.ReadDir(subPath)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if strings.HasSuffix(entry.Name(), ".jsonl") {
+				files = append(files, filepath.Join(subPath, entry.Name()))
+			}
+		}
+	}
+	return files, nil
+}
+
 // scanLocked walks the session files (newest diskMax within diskDays) and parses the ones that changed.
 func (d *DiskStore) scanLocked(now func() time.Time) {
-	files, err := filepath.Glob(filepath.Join(d.Dir, "*", "*.jsonl"))
+	files, err := sessionJSONLFiles(d.Dir)
 	if err != nil {
 		return
 	}
@@ -136,7 +164,7 @@ func (d *DiskStore) scanLocked(now func() time.Time) {
 	nowT := now()
 	for _, p := range files {
 		st, err := os.Stat(p)
-		if err != nil || nowT.Sub(st.ModTime()) > diskDays*24*time.Hour {
+		if err != nil || !st.Mode().IsRegular() || nowT.Sub(st.ModTime()) > diskDays*24*time.Hour {
 			continue
 		}
 		cands = append(cands, cand{p, st})

@@ -151,14 +151,13 @@ type (
 )
 
 var (
-	errA2AUnavailable    = a2ahop.ErrA2AUnavailable
-	errA2ANotFound       = a2ahop.ErrA2ANotFound
-	errA2AConflict       = a2ahop.ErrA2AConflict
-	errA2ACancel         = a2ahop.ErrA2ACancel
-	errA2AInvalid        = a2ahop.ErrA2AInvalid
-	errA2ADuplicate      = a2ahop.ErrA2ADuplicate
-	errA2ATrackDir       = a2ahop.ErrA2ATrackDir
-	errA2ALaunchDisabled = a2ahop.ErrA2ALaunchDisabled
+	errA2AUnavailable = a2ahop.ErrA2AUnavailable
+	errA2ANotFound    = a2ahop.ErrA2ANotFound
+	errA2AConflict    = a2ahop.ErrA2AConflict
+	errA2ACancel      = a2ahop.ErrA2ACancel
+	errA2AInvalid     = a2ahop.ErrA2AInvalid
+	errA2ADuplicate   = a2ahop.ErrA2ADuplicate
+	errA2ATrackDir    = a2ahop.ErrA2ATrackDir
 )
 
 const (
@@ -430,7 +429,7 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 		},
 		TrackPolicy: func(ctx context.Context, space string) a2ahop.TrackPolicyView {
 			p := s.trackPolicy(ctx, space)
-			return a2ahop.TrackPolicyView{ConfirmOutbound: p.ConfirmOutbound, DenyMainRead: p.DenyMainRead}
+			return a2ahop.TrackPolicyView{ConfirmOutbound: p.ConfirmsOutbound(), DenyMainRead: p.DeniesMainRead()}
 		},
 		SpaceTrack: func(ctx context.Context, slug string) (a2ahop.TrackInfo, bool) {
 			te, ok := s.spaceTrack(ctx, slug)
@@ -494,7 +493,7 @@ func newA2AHopPorts(s *Service) assembly.A2AHopPorts {
 		HiddenByDirectory: func(machine string, sess proto.Session) bool {
 			return s.hiddenByDirectory(machine, sess)
 		},
-		IsArchived: func(id string) bool { return s.isArchived(id) },
+		IsArchived: func(id string) bool { return s.archive().Has(id) },
 		IsBackground: func(ctx context.Context, id string) bool {
 			return s.isBackground(ctx, id)
 		},

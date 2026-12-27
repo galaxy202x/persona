@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/filemime"
 	"github.com/nwverse/persona/server/internal/pinneddial"
 	"github.com/nwverse/persona/server/internal/remoteimage"
 	"github.com/srwiley/oksvg"
@@ -273,12 +274,12 @@ func sniffSafeRasterType(data []byte) (string, bool) {
 		return "image/gif", true
 	case len(data) >= 12 && bytes.Equal(data[:4], []byte("RIFF")) && bytes.Equal(data[8:12], []byte("WEBP")):
 		return "image/webp", true
-	case len(data) >= 12 && bytes.Equal(data[4:8], []byte("ftyp")):
-		switch string(data[8:12]) {
-		case "avif", "avis":
-			return "image/avif", true
-		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
-			return "image/heic", true
+	case len(data) >= 16 && bytes.Equal(data[4:8], []byte("ftyp")):
+		if uint64(binary.BigEndian.Uint32(data[:4])) <= uint64(len(data)) {
+			switch m := filemime.SniffMore(data); m {
+			case "image/avif", "image/heic":
+				return m, true
+			}
 		}
 	case len(data) >= 18 && data[0] == 'B' && data[1] == 'M':
 		dibSize := binary.LittleEndian.Uint32(data[14:18])

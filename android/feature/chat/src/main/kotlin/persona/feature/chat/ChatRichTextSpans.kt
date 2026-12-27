@@ -42,6 +42,7 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMTokenTypes
+import persona.core.designsystem.PersonaFonts
 import persona.core.designsystem.PersonaPalette
 import persona.core.designsystem.PersonaType
 import persona.core.designsystem.RichTextTokens
@@ -383,7 +384,7 @@ internal fun rememberPreparedRichTextInlines(
 private data class InlinePillBox(val rect: Rect, val tightLeft: Boolean, val tightRight: Boolean)
 private data class SoftUnderlineSeg(val left: Float, val right: Float, val baseline: Float, val bottom: Float)
 
-/** Draws a borderless rounded background pill behind ordinary inline code spans (`FontFamily.Monospace`). */
+/** Draws a borderless rounded background pill behind ordinary inline code spans (`PersonaFonts.mono` / `FontFamily.Monospace`). */
 internal class InlineCodePillSpanPainter(
     private val defaultFill: Color,
 ) : ExtendedSpanPainter() {
@@ -394,7 +395,9 @@ internal class InlineCodePillSpanPainter(
         text: AnnotatedString,
         builder: AnnotatedString.Builder,
     ): SpanStyle {
-        if (span.fontFamily != FontFamily.Monospace || !span.background.isSpecified || span.background.alpha <= 0f) {
+        if ((span.fontFamily != PersonaFonts.mono && span.fontFamily != FontFamily.Monospace) ||
+            !span.background.isSpecified || span.background.alpha <= 0f
+        ) {
             return span
         }
         builder.addStringAnnotation(INLINE_CODE_BG_TAG, "", start, end)

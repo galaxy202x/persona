@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Local opt-in formal verification lane for the Wave 3 D4 Web UX state machines and the Wave 5
-# U7 chat timeline contract (issue #40625).
+# Local opt-in formal verification lane for the Wave 3 D4 Web UX state machines, the Wave 5
+# U7 chat timeline contract and the Wave U8 needs-you conservation contract (issue #40625).
 #
-# Runs the three bounded TLA+ models (ChatScrollU4, ApprovalWaitU2 and ChatTimelineU7) through
+# Runs the four bounded TLA+ models (ChatScrollU4, ApprovalWaitU2, ChatTimelineU7 and NeedsYouU8) through
 # the shared spec/formal/harness/ four anti-vacuity gates, exports real TypeScript JSONL traces
 # from web/src/lib/ux-formal-trace.test.ts for the two Wave 3 models and real Go JSONL traces from
 # server/internal/assistant/feedwindow/formal_trace_test.go for ChatTimelineU7, refines each model's
@@ -108,8 +108,34 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 TMP_BASE="${TMPDIR:-/tmp}"
+# Canonicalize a relative TMPDIR to an absolute path before creating the work directory.
+case "$TMP_BASE" in
+  /*) ;;
+  *)
+    if ! TMP_BASE="$(cd "$TMP_BASE" 2>/dev/null && pwd -P)"; then
+      printf 'FAIL: TMPDIR is not an existing directory: %s\n' "${TMPDIR:-}" >&2
+      exit 2
+    fi
+    ;;
+esac
 WORK="$(mktemp -d "$TMP_BASE/persona-formal-ux.XXXXXX")"
+if ! WORK="$(cd "$WORK" 2>/dev/null && pwd -P)"; then
+  printf 'FAIL: cannot canonicalize the temporary work directory\n' >&2
+  exit 2
+fi
+# Register the work directory for cleanup before the unsafe-character check so a fail-closed exit
+# also removes the temporary directory.
 harness_register_cleanup_path "$WORK"
+# Reject characters that cannot be quoted safely in JAVA_TOOL_OPTIONS.
+case "$WORK" in
+  *$'\n'*|*$'\r'*|*$'\t'*|*'"'*|*'\'*)
+    printf 'FAIL: temporary work path contains unsafe characters for JAVA_TOOL_OPTIONS: %s\n' "$WORK" >&2
+    exit 2
+    ;;
+esac
+# Export the canonical absolute temporary directory so child processes that change working
+# directory (such as `cd "$REPO_ROOT/server"` for Go tests) never inherit a relative TMPDIR.
+export TMPDIR="$TMP_BASE"
 BUILD="$WORK/build"
 LOGD="$BUILD/logs"
 TRACE_DIR="$BUILD/traces"
@@ -118,7 +144,7 @@ mkdir -p "$BUILD" "$LOGD" "$TRACE_DIR"
 
 # Each concurrent TLC chain gets its own module copy, build dir and CDS archive so parallel
 # TLC runs never share states/, *_TTrace_* artifacts or the class-data-sharing cache.
-for mod in chat-scroll approval-wait chat-timeline; do
+for mod in chat-scroll approval-wait chat-timeline needs-you; do
   cp -R "$SPEC_DIR/$mod" "$WORK/$mod-gates"
   harness_register_tlc_dir "$WORK/$mod-gates"
   if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
@@ -154,7 +180,25 @@ printf '  jar: %s\n  sha256: %s\n' "$JAR" "$JAR_SHA"
 run_anti_vacuity_bg() {
   local tag="$1" moddir="$2" builddir="$3" gates="$4" log="$5" rcfile="$6"
   local rc=0
-  PERSONA_FORMAL_TLC_CDS="$WORK/cds-$tag.jsa" \
+  local tmpdir="$WORK/tmp-$tag"
+  if ! mkdir -p "$tmpdir"; then
+    printf '1\n' >"$rcfile"
+    return
+  fi
+  if ! tmpdir="$(cd "$tmpdir" 2>/dev/null && pwd -P)"; then
+    printf '1\n' >"$rcfile"
+    return
+  fi
+  # Each parallel chain gets a private java.io.tmpdir: TLC extracts its standard
+  # modules (Integers.tla, TLC.tla, ...) there, and concurrent JVMs sharing one
+  # temp directory race and fail with exit 150. macOS Java ignores TMPDIR, so
+  # pass -Djava.io.tmpdir through JAVA_TOOL_OPTIONS as well; keep caller options
+  # first and the private directory last so HotSpot last-wins keeps it, quoted
+  # for paths containing spaces.
+  local java_tool_options
+  java_tool_options="${JAVA_TOOL_OPTIONS:+$JAVA_TOOL_OPTIONS }-Djava.io.tmpdir=\"$tmpdir\""
+  PERSONA_FORMAL_TLC_CDS="$WORK/cds-$tag.jsa" TMPDIR="$tmpdir" \
+    JAVA_TOOL_OPTIONS="$java_tool_options" \
     python3 -I -B "$HARNESS_DIR/anti_vacuity.py" \
       --module "$WORK/$moddir/module.json" \
       --jar "$JAR" \
@@ -182,7 +226,7 @@ run_go_chat_timeline_trace_bg() {
   printf '%s\n' "$rc" >"$rcfile"
 }
 
-say "Anti-vacuity Gates 1-4 (three models) and real TypeScript trace export, in parallel"
+say "Anti-vacuity Gates 1-4 (four models) and real TypeScript trace export, in parallel"
 run_anti_vacuity_bg chat-gates chat-scroll-gates chat-scroll-gates "1,2,3" "$LOGD/gates-chat-scroll.log" "$BUILD/gates-chat-scroll.rc" &
 PID_CHAT_GATES=$!
 track_bg_pid "$PID_CHAT_GATES"
@@ -192,9 +236,13 @@ track_bg_pid "$PID_APPR_GATES"
 run_anti_vacuity_bg tl-gates chat-timeline-gates chat-timeline-gates "1,2,3" "$LOGD/gates-chat-timeline.log" "$BUILD/gates-chat-timeline.rc" &
 PID_TL_GATES=$!
 track_bg_pid "$PID_TL_GATES"
+run_anti_vacuity_bg ny-gates needs-you-gates needs-you-gates "1,2,3" "$LOGD/gates-needs-you.log" "$BUILD/gates-needs-you.rc" &
+PID_NY_GATES=$!
+track_bg_pid "$PID_NY_GATES"
 PID_CHAT_MUTANTS=""
 PID_APPR_MUTANTS=""
 PID_TL_MUTANTS=""
+PID_NY_MUTANTS=""
 if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
   run_anti_vacuity_bg chat-mutants chat-scroll-mutants chat-scroll-mutants "4" "$LOGD/mutants-chat-scroll.log" "$BUILD/mutants-chat-scroll.rc" &
   PID_CHAT_MUTANTS=$!
@@ -205,6 +253,9 @@ if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
   run_anti_vacuity_bg tl-mutants chat-timeline-mutants chat-timeline-mutants "4" "$LOGD/mutants-chat-timeline.log" "$BUILD/mutants-chat-timeline.rc" &
   PID_TL_MUTANTS=$!
   track_bg_pid "$PID_TL_MUTANTS"
+  run_anti_vacuity_bg ny-mutants needs-you-mutants needs-you-mutants "4" "$LOGD/mutants-needs-you.log" "$BUILD/mutants-needs-you.rc" &
+  PID_NY_MUTANTS=$!
+  track_bg_pid "$PID_NY_MUTANTS"
 else
   printf '  SKIP_MUTANTS=1 set; skipping Gate 4 mutant matrix\n'
 fi
@@ -217,6 +268,7 @@ track_bg_pid "$PID_GO_TRACE"
 wait "$PID_CHAT_GATES" || true
 wait "$PID_APPR_GATES" || true
 wait "$PID_TL_GATES" || true
+wait "$PID_NY_GATES" || true
 if [ -n "$PID_CHAT_MUTANTS" ]; then
   wait "$PID_CHAT_MUTANTS" || true
 fi
@@ -225,6 +277,9 @@ if [ -n "$PID_APPR_MUTANTS" ]; then
 fi
 if [ -n "$PID_TL_MUTANTS" ]; then
   wait "$PID_TL_MUTANTS" || true
+fi
+if [ -n "$PID_NY_MUTANTS" ]; then
+  wait "$PID_NY_MUTANTS" || true
 fi
 wait "$PID_VT" || true
 wait "$PID_GO_TRACE" || true
@@ -241,13 +296,16 @@ read_rc() {
 AV_CHAT_RC="$(read_rc "$BUILD/gates-chat-scroll.rc")"
 AV_APPR_RC="$(read_rc "$BUILD/gates-approval-wait.rc")"
 AV_TL_RC="$(read_rc "$BUILD/gates-chat-timeline.rc")"
+AV_NY_RC="$(read_rc "$BUILD/gates-needs-you.rc")"
 MUT_CHAT_RC=0
 MUT_APPR_RC=0
 MUT_TL_RC=0
+MUT_NY_RC=0
 if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
   MUT_CHAT_RC="$(read_rc "$BUILD/mutants-chat-scroll.rc")"
   MUT_APPR_RC="$(read_rc "$BUILD/mutants-approval-wait.rc")"
   MUT_TL_RC="$(read_rc "$BUILD/mutants-chat-timeline.rc")"
+  MUT_NY_RC="$(read_rc "$BUILD/mutants-needs-you.rc")"
 fi
 VT_RC="$(read_rc "$BUILD/vitest-trace.rc")"
 GO_TRACE_RC="$(read_rc "$BUILD/go-chat-timeline-trace.rc")"
@@ -270,6 +328,12 @@ if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
   printf '\n-- ChatTimelineU7 Gate 4 mutants --\n'
   cat "$LOGD/mutants-chat-timeline.log"
 fi
+printf '\n-- NeedsYouU8 Gates 1-3 --\n'
+cat "$LOGD/gates-needs-you.log"
+if [ "${SKIP_MUTANTS:-0}" != "1" ]; then
+  printf '\n-- NeedsYouU8 Gate 4 mutants --\n'
+  cat "$LOGD/mutants-needs-you.log"
+fi
 
 if [ "$AV_CHAT_RC" -eq 0 ] && [ "$MUT_CHAT_RC" -eq 0 ]; then
   ok "ChatScrollU4 anti-vacuity gates green"
@@ -285,6 +349,11 @@ if [ "$AV_TL_RC" -eq 0 ] && [ "$MUT_TL_RC" -eq 0 ]; then
   ok "ChatTimelineU7 anti-vacuity gates green"
 else
   bad "ChatTimelineU7 anti-vacuity gates failed (gates rc=$AV_TL_RC, mutants rc=$MUT_TL_RC)"
+fi
+if [ "$AV_NY_RC" -eq 0 ] && [ "$MUT_NY_RC" -eq 0 ]; then
+  ok "NeedsYouU8 anti-vacuity gates green"
+else
+  bad "NeedsYouU8 anti-vacuity gates failed (gates rc=$AV_NY_RC, mutants rc=$MUT_NY_RC)"
 fi
 
 CHAT_TRACES=0

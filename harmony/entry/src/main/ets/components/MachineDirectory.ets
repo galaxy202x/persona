@@ -424,7 +424,7 @@ export struct MachineDirectory {
   private canViewScreen(row: ResourceRow): boolean {
     const owner = this.model.directoryOwnerFor(row);
     return this.active && !!this.selected && this.selected.key() === row.key() &&
-      !!owner && owner.connected && !owner.demo && row.supportsScreen();
+      !!owner && owner.connected && !owner.demo && owner.screenShareModuleAllowed() && row.supportsScreen();
   }
   @Builder summary(c:ComputerCard, selected:boolean) {
     Column({space:Tokens.inset}) {

@@ -290,3 +290,25 @@ func TestReassemblePSCommand(t *testing.T) {
 		}
 	})
 }
+
+func TestIsAppServerProcess(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		args []string
+		exe  string
+		want bool
+	}{
+		{"direct codex app-server", []string{"/usr/local/bin/codex", "app-server", "-c", "a=b"}, "/usr/local/bin/codex", true},
+		{"global flags before app-server", []string{"codex", "-c", "foo=bar", "app-server"}, "/usr/local/bin/codex", true},
+		{"node codex.js shim", []string{"node", "/opt/codex/bin/codex.js", "app-server"}, "/usr/bin/node", true},
+		{"custom codex executable path", []string{"wrapper", "app-server"}, "/opt/bin/codex-custom", true},
+		{"codex exec is not app-server", []string{"codex", "exec", "hi"}, "/usr/local/bin/codex", false},
+		{"claude binary", []string{"/usr/local/bin/claude", "--output-format", "stream-json"}, "/usr/local/bin/claude", false},
+		{"shell", []string{"/bin/zsh", "-l"}, "/bin/zsh", false},
+		{"empty", nil, "/usr/local/bin/codex", false},
+	} {
+		if got := codexdiscovery.IsAppServerProcess(tc.args, tc.exe); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

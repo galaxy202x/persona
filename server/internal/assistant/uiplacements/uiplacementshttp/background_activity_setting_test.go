@@ -297,15 +297,14 @@ func TestSettingBackgroundNarrowResetRestoreSyncsCanonical(t *testing.T) {
 	}
 }
 
-// A canonical bridge write failure after the layout row commits must surface from Apply rather than silently diverging.
+// A profile commit failure inside the single CompareSettingsRevisions transaction must roll back the layout row as
+// well and propagate the error from Apply, leaving neither row partially written.
 func TestSettingBackgroundBridgeFailurePropagates(t *testing.T) {
 	ctx := t.Context()
-	st := &platformtest.MemStore{}
+	st := &failingFoldCommitStore{MemStore: &platformtest.MemStore{}, failProfile: true}
+	seedProfile(t, st.MemStore, `{"main_background_folded":true}`)
 	owner := w.UIPlacementOwnerRef{Kind: w.UIPlacementOwnerKindHubPublic, HubScope: "test-hub", ManagerID: "layouts"}
-	bridge := NewBackgroundActivityBridge(
-		func(context.Context) (bool, error) { return true, nil },
-		func(context.Context, bool) error { return errUnsupportedBackgroundVisibility },
-	)
+	bridge := NewStoreBackgroundActivityBridge(func() Store { return st }, func(context.Context) {})
 	setting := NewSetting("layouts", func(context.Context) w.Hello { return w.Hello{UIPlacementsOwner: owner} },
 		func() Store { return st }, func(context.Context, w.UIPlacementInvalidation) {}).
 		WithBackgroundActivityBridge(bridge)
@@ -313,7 +312,10 @@ func TestSettingBackgroundBridgeFailurePropagates(t *testing.T) {
 	if err != nil || p == nil {
 		t.Fatalf("Prepare: p=%v err=%v", p, err)
 	}
-	if _, err := p.Apply(ctx); err == nil || !strings.Contains(err.Error(), "background-activity") {
-		t.Fatalf("Apply bridge error = %v, want propagated background error", err)
+	if _, err := p.Apply(ctx); err == nil || !strings.Contains(err.Error(), errInjectedProfileCommit.Error()) {
+		t.Fatalf("Apply commit error = %v, want propagated profile commit error", err)
+	}
+	if _, exists := st.Raw(settingKey(owner)); exists {
+		t.Fatal("layout row was written despite profile commit failure")
 	}
 }

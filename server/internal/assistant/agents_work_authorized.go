@@ -9,7 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// A wait whose next step is risky (riskyWords) used to be a card to the user every time ("it waits for X, then does
+// A wait whose next step is risky (cardpolicy.RiskyWords) used to be a card to the user every time ("it waits for X, then does
 // Y: go ahead?"), also when the task the agent works on asked for Y in so many words, and again at each change of what
 // it waits for (#3246). Now the hub lets it go on by itself when the agent's open todo authorizes the step, and keeps
 // a trace (the work event auto_approved, the work line); the wake says the task authorized it. What no task text can

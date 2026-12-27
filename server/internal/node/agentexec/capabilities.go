@@ -39,8 +39,30 @@ type Sender interface {
 	Send(context.Context, Binding, Delivery) (proto.MessageSendStatus, error)
 }
 
+// InterruptOutcome is how far an accepted interrupt got. The zero value is no outcome: the interrupt failed.
+type InterruptOutcome uint8
+
+const (
+	// InterruptRequested: the owner took the request and says nothing about the turn.
+	InterruptRequested InterruptOutcome = iota + 1
+	// InterruptCancelling: the owner is ending the turn, which has not ended yet.
+	InterruptCancelling
+	// InterruptSettled: the turn has ended.
+	InterruptSettled
+)
+
+// InterruptRequest says who asked for an interrupt. The zero value is a program that gives no source or reason.
+type InterruptRequest struct {
+	// Interactive: a person asked, so the owner may answer before the turn ended.
+	Interactive bool
+	// Source and Reason name the initiator in the owner's logs. The caller has already cleaned them; they are passed on
+	// as they are, and an empty one is not sent.
+	Source, Reason string
+}
+
 type Interrupter interface {
-	Interrupt(context.Context, Binding) error
+	// Interrupt stops the session's current turn. The error is the owner's or the connection's own, unchanged.
+	Interrupt(context.Context, Binding, InterruptRequest) (InterruptOutcome, error)
 }
 
 type Stopper interface {

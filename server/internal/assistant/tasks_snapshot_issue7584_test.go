@@ -261,7 +261,7 @@ func TestSnapshotListsAQuestionTodoOnceItsAskRecordIsPruned(t *testing.T) {
 	if !tasks[pruned] || tasks[live] {
 		t.Fatalf("snapshot tasks = %v, want the pruned question listed and the live one not", tasks)
 	}
-	asked := s.snapshotAsked(ctx)
+	asked, _ := s.snapshotAskedLines(ctx, askSnapshotMax, true)
 	if len(asked) != 1 || asked[0].TodoID != live {
 		t.Fatalf("question line = %+v", asked)
 	}

@@ -118,7 +118,6 @@
     <string name="chat_agent_share_coverage">Persona 没能读取完整的对话，请重新检查后再分享。</string>
     <string name="chat_agent_share_tools">包含执行过程</string>
     <string name="chat_agent_share_tools_help">工具调用和回复之间的步骤，读者可以展开查看。</string>
-    <string name="chat_agent_share_tools_help_conversation">Persona 用过的工具和回复之间的步骤，读者可以展开查看。</string>
     <string name="chat_agent_share_future">继续加入新消息</string>
     <string name="chat_agent_share_future_help">之后的新消息也会出现在链接里，直到链接到期。</string>
     <string name="chat_agent_share_link_settings">链接设置</string>

@@ -51,6 +51,7 @@
   "offline": "This computer is offline. Make sure it’s on and connected to the internet and that Persona Link is running, then try again.",
   "nothing_queued": "Nothing is queued for the agent any more.",
   "send_now_unsupported": "This agent can’t send queued messages now. They go to it in order.",
+  "send_now_input_unsupported": "This queued message contains input that Send now cannot forward intact. It stays in the queue and will be delivered in order.",
   "queue_edit_unsupported": "This agent’s queued messages can’t be changed from here. They go to it in order.",
   "send_now_unrecognized": "Persona doesn’t recognize this Claude Code’s send-now hint, so it pressed nothing. The queued messages still go in order; to send them now, use send-now in the terminal.",
   "t3code_send_now_unmovable": "Some of these queued messages carry pictures, files or other content Persona can’t move, so nothing was sent. Send them now from T3 Code.",

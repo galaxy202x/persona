@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"time"
 
+	todoview "github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -23,7 +25,8 @@ func Fingerprint(task assistantwire.TaskSummary) [32]byte {
 }
 
 // CollectFingerprints gathers per-row task fingerprints, reusing already-computed non-zero digests.
-func CollectFingerprints(n int, at func(i int) (include bool, cached [32]byte, summary assistantwire.TaskSummary)) [][32]byte {
+func CollectFingerprints(n int, at func(i int) (include bool, cached [32]byte, summary assistantwire.TaskSummary), history ...func(int) bool) [][32]byte {
+	var cold [][32]byte
 	views := make([][32]byte, 0, n)
 	for i := range n {
 		include, fp, summary := at(i)
@@ -33,7 +36,14 @@ func CollectFingerprints(n int, at func(i int) (include bool, cached [32]byte, s
 		if fp == ([32]byte{}) {
 			fp = Fingerprint(summary)
 		}
-		views = append(views, fp)
+		if len(history) > 0 && history[0](i) {
+			cold = append(cold, fp)
+		} else {
+			views = append(views, fp)
+		}
+	}
+	if len(cold) > 0 {
+		views = append(views, HistoryFingerprint(cold))
 	}
 	return views
 }
@@ -62,4 +72,84 @@ func RevisionDigest(meta []byte, views [][32]byte) string {
 		digest.Write(view[:])
 	}
 	return `W/"tr-task-v1-` + hex.EncodeToString(digest.Sum(nil)[:16]) + `"`
+}
+
+// HistoryFingerprint makes the order of historical reads irrelevant. A
+// change to any historical task still invalidates the global revision.
+func HistoryFingerprint(views [][32]byte) [32]byte {
+	if len(views) == 0 {
+		return [32]byte{}
+	}
+	slices.SortFunc(views, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	digest := sha256.New()
+	for _, v := range views {
+		digest.Write(v[:])
+	}
+	var out [32]byte
+	copy(out[:], digest.Sum(nil))
+	return out
+}
+
+// ClassifyViews keeps active clocks and push classifications by ID. Stable
+// history contributes one class and one task fingerprint to full snapshots.
+func ClassifyViews[T any](facts []todoview.Facts, views []assistantwire.TodoSummary, whole bool,
+	task func(int) (assistantwire.TaskSummary, bool, time.Time, *[32]byte), historical func(int) bool,
+	makeRow func(todoview.Class, [32]byte, time.Time) T) (map[string]T, map[string]time.Time) {
+	listed := make(map[string]T)
+	next := map[string]time.Time{}
+	var cold todoview.RevisionViews
+	var fingerprints [][32]byte
+	for i, f := range facts {
+		summary, include, deadline, cache := task(i)
+		var fp [32]byte
+		if include {
+			fp = Fingerprint(summary)
+			*cache = fp
+		} else {
+			deadline = time.Time{}
+		}
+		class := todoview.ClassOf(views[i]).ForPush(f.DecisionLaterUntil, &summary)
+		if whole && historical(i) {
+			cold.Add(f.ID, class)
+			if include {
+				fingerprints = append(fingerprints, fp)
+			}
+			continue
+		}
+		listed[f.ID] = makeRow(class, fp, deadline)
+		at := views[i].NextChangeAt
+		if !deadline.IsZero() && (at.IsZero() || deadline.Before(at)) {
+			at = deadline
+		}
+		if !at.IsZero() {
+			next[f.ID] = at
+		}
+	}
+	if len(cold) > 0 {
+		listed[""] = makeRow(historyClass(cold), HistoryFingerprint(fingerprints), time.Time{})
+	}
+	return listed, next
+}
+
+func historyClass(views todoview.RevisionViews) todoview.Class {
+	views.Sort()
+	raw, _ := json.Marshal(views)
+	digest := sha256.Sum256(raw)
+	return todoview.HistoryClass(hex.EncodeToString(digest[:]))
+}
+
+// SnapshotClasses uses the same history boundary as the push tracker.
+func SnapshotClasses(facts []todoview.Facts, views []assistantwire.TodoSummary, historical func(int) bool) todoview.RevisionViews {
+	var active, cold todoview.RevisionViews
+	for i, f := range facts {
+		if historical(i) {
+			cold.Add(f.ID, todoview.ClassOf(views[i]))
+		} else {
+			active.Add(f.ID, todoview.ClassOf(views[i]))
+		}
+	}
+	if len(cold) > 0 {
+		active.Add("", historyClass(cold))
+	}
+	return active
 }

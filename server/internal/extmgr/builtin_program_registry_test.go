@@ -2,11 +2,11 @@ package extmgr
 
 // Test-only wiring for the built-in program -> module ownership seam.
 //
-// The production composition root (internal/modules/all) registers ego/cua ownership from a build-tag-free file and
-// marks computer-use present only in builds that link the module. extmgr's white-box test binary does not link that
+// The production composition root (internal/modules/all) registers ego/cua and iphone ownership from a build-tag-free
+// file and marks computer-use and phone-extra present only in builds that link the module. extmgr's white-box test binary does not link that
 // root (and must not import it: Core depends on the neutral seam, not on the composition package), so tests of the
 // generic filtering and gating mechanism explicitly register the canonical FULL-build state through
-// registerFullComputerUseSeam. This replaces the former package init() that silently ran for every test and masked
+// registerFullComputerUseSeam and registerFullPhoneExtraSeam. This replaces the former package init() that silently ran for every test and masked
 // the trimmed-build registration gap; the real per-tag wiring is asserted in internal/modules/all's tag-gated tests.
 
 import (
@@ -16,7 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-const testComputerUseModule = "computer-use"
+const (
+	testComputerUseModule = "computer-use"
+	testPhoneExtraModule  = "phone-extra"
+)
 
 // registerFullComputerUseSeam records the ego/cua ownership and the computer-use provider presence exactly as a
 // default (full) composition root does. Registration is idempotent; call it from test harness constructors or tests
@@ -25,6 +28,12 @@ func registerFullComputerUseSeam() {
 	builtinext.RegisterBuiltinProgramModule(egoExtensionID, testComputerUseModule)
 	builtinext.RegisterBuiltinProgramModule(cuaExtensionID, testComputerUseModule)
 	builtinext.RegisterBuiltinProgramModulePresent(testComputerUseModule)
+}
+
+// registerFullPhoneExtraSeam is the same for the iphone program and the phone-extra module.
+func registerFullPhoneExtraSeam() {
+	builtinext.RegisterBuiltinProgramModule(iphoneExtensionID, testPhoneExtraModule)
+	builtinext.RegisterBuiltinProgramModulePresent(testPhoneExtraModule)
 }
 
 // The pure switch/build decision is the part of programModuleOn that depends on the three facts; table-test it so

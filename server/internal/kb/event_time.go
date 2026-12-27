@@ -6,6 +6,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // eventMetaMaxScanBytes caps how many decoded UTF-8 bytes of an event's content
@@ -39,6 +41,7 @@ var eventZoneAbbrevs = map[string]int{
 var eventOffsetLayouts = []string{
 	time.RFC3339Nano,
 	time.RFC3339,
+	"2006-01-02T15:04Z07:00",
 	"2006-01-02 15:04:05Z07:00",
 	"2006-01-02 15:04Z07:00",
 	"2006-01-02 15:04:05 -0700",
@@ -244,11 +247,11 @@ func parseEventContent(content string, startAt time.Time) (endAt time.Time, endR
 	if endVal == "" {
 		return time.Time{}, "", joinURL, where
 	}
-	startWall := ""
+	startWall, startAbbrev := "", ""
 	if startVal != "" {
-		startWall = stripEventWallText(startVal)
+		startWall, startAbbrev = stripEventWall(startVal)
 	}
-	if t, raw, ok := parseEventTimestamp(endVal, headerLoc, startAt, startWall); ok {
+	if t, raw, ok := parseEventTimestamp(endVal, headerLoc, startAt, startWall, startAbbrev); ok {
 		if !t.IsZero() && (startAt.IsZero() || t.After(startAt)) {
 			endAt = t.UTC()
 		} else if raw != "" {
@@ -326,7 +329,7 @@ func stripTrailingZoneToken(s string) (base, abbrev string) {
 		return s, ""
 	}
 	tok := s[idx+1:]
-	if len(tok) < 2 || len(tok) > 5 {
+	if len(tok) < 2 || len(tok) > 5 || tok == "AM" || tok == "PM" {
 		return s, ""
 	}
 	for i := 0; i < len(tok); i++ {
@@ -337,18 +340,13 @@ func stripTrailingZoneToken(s string) (base, abbrev string) {
 	return strings.TrimSpace(s[:idx]), tok
 }
 
-func stripEventWallText(s string) string {
+func stripEventWall(s string) (base, abbrev string) {
 	_, cleaned := extractIANAZone(s)
-	base, _ := stripTrailingZoneToken(cleaned)
-	return base
+	return stripTrailingZoneToken(cleaned)
 }
 
-func parseEventTimestamp(raw string, headerLoc *time.Location, startAt time.Time, startWall string) (parsed time.Time, zoneless string, ok bool) {
+func parseEventTimestamp(raw string, headerLoc *time.Location, startAt time.Time, startWall, startAbbrev string) (parsed time.Time, zoneless string, ok bool) {
 	localLoc, cleaned := extractIANAZone(raw)
-	loc := localLoc
-	if loc == nil {
-		loc = headerLoc
-	}
 	for _, layout := range eventOffsetLayouts {
 		if t, err := time.Parse(layout, cleaned); err == nil {
 			return t, "", true
@@ -359,21 +357,36 @@ func parseEventTimestamp(raw string, headerLoc *time.Location, startAt time.Time
 		if _, err := time.Parse(layout, base); err != nil {
 			continue
 		}
-		if loc != nil {
-			if t, err := time.ParseInLocation(layout, base, loc); err == nil {
+		if localLoc != nil {
+			if t, err := time.ParseInLocation(layout, base, localLoc); err == nil {
 				return t, "", true
 			}
 		}
 		if abbrev != "" {
+			if headerLoc != nil {
+				if t, err := time.ParseInLocation(layout, base, headerLoc); err == nil {
+					if zname, _ := t.Zone(); zname == abbrev {
+						return t, "", true
+					}
+				}
+			}
+			if startAbbrev == abbrev {
+				if inferred, found := inferOffsetFromStart(startAt, startWall, abbrev); found {
+					if t, err := time.ParseInLocation(layout, base, inferred); err == nil {
+						return t, "", true
+					}
+				}
+			}
 			if off, known := eventZoneAbbrevs[abbrev]; known {
 				if t, err := time.ParseInLocation(layout, base, time.FixedZone(abbrev, off)); err == nil {
 					return t, "", true
 				}
 			}
-			if inferred, found := inferOffsetFromStart(startAt, startWall, abbrev); found {
-				if t, err := time.ParseInLocation(layout, base, inferred); err == nil {
-					return t, "", true
-				}
+			return time.Time{}, "", false
+		}
+		if headerLoc != nil {
+			if t, err := time.ParseInLocation(layout, base, headerLoc); err == nil {
+				return t, "", true
 			}
 		}
 		return time.Time{}, base, true
@@ -400,11 +413,8 @@ func inferOffsetFromStart(startAt time.Time, startWall, abbrev string) (*time.Lo
 }
 
 func extractJoinURL(content string) string {
-	for _, field := range strings.FieldsFunc(content, func(r rune) bool {
-		return unicode.IsSpace(r) || r == '；' || r == '，' || r == '。' || r == '"' || r == '\'' || r == '<' || r == '>'
-	}) {
-		cleaned := strings.TrimRight(field, ".,;:!?)'\"）】，。；》>]")
-		if safe := safeEventURL(cleaned); safe != "" {
+	for _, candidate := range textfmt.ExtractHTTPURLs(content) {
+		if safe := safeEventURL(candidate); safe != "" {
 			return safe
 		}
 	}

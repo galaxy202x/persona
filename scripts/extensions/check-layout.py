@@ -41,13 +41,36 @@ SKIP_DIRS = {".git", "dist", "build", "node_modules", "testdata"}
 # It is authoring tooling, not an extension package; no other orphan Go file is allowed.
 SDK_STANDALONE_GO = {"sdk/ts/scripts/int64-oracle.go"}
 
-# The first bytes of a compiled program: ELF (linux), Mach-O 64- and 32-bit, and Mach-O universal (darwin). A
-# `go build` inside an extension's directory leaves one there; the release builds every program from source
-# (scripts/package.sh), so one in the repository is only weight in every clone. A Windows program (PE) starts with
-# "MZ" and holds at 0x3c the offset of its "PE\0\0" signature; both are checked, so a text file that happens to begin
-# with "MZ" is not taken for one.
-PROGRAM_MAGIC = (b"\x7fELF", b"\xcf\xfa\xed\xfe", b"\xce\xfa\xed\xfe", b"\xca\xfe\xba\xbe")
-PE_MAGIC, PE_OFFSET_AT, PE_SIGNATURE = b"MZ", 0x3c, b"PE\0\0"
+# The first bytes of a compiled program: ELF (linux), Mach-O 64- and 32-bit (little- and big-endian), and Mach-O
+# universal fat 32- and 64-bit (native and byte-swapped). A `go build` inside an extension's directory leaves one
+# there; the release builds every program from source (scripts/package.sh), so one in the repository is only weight in
+# every clone. A Windows program (PE) starts with "MZ" and holds at 0x3c the offset (>= 0x40) of its "PE\0\0"
+# signature; both are checked, so a text file that happens to begin with "MZ" is not taken for one.
+PROGRAM_MAGIC = (
+    b"\x7fELF",
+    b"\xcf\xfa\xed\xfe",
+    b"\xce\xfa\xed\xfe",
+    b"\xfe\xed\xfa\xcf",
+    b"\xfe\xed\xfa\xce",
+    b"\xca\xfe\xba\xbe",
+    b"\xca\xfe\xba\xbf",
+    b"\xbe\xba\xfe\xca",
+    b"\xbf\xba\xfe\xca",
+)
+PE_MAGIC, PE_OFFSET_AT, PE_MIN_OFFSET, PE_SIGNATURE = b"MZ", 0x3c, 0x40, b"PE\0\0"
+GIT_LS_FILES_TIMEOUT = 30
+
+_SIMPLE_ESCAPES = {
+    "\\": "\\",
+    '"': '"',
+    "a": "\a",
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
 
 
 def forbidden(name):
@@ -62,12 +85,169 @@ def has_go(d):
     return False
 
 
+def _strip_gomod_comment(line):
+    in_double = False
+    in_backtick = False
+    escaped = False
+    n = len(line)
+    for i, ch in enumerate(line):
+        if in_double:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_double = False
+        elif in_backtick:
+            if ch == "`":
+                in_backtick = False
+        else:
+            if ch == '"':
+                in_double = True
+            elif ch == "`":
+                in_backtick = True
+            elif ch == "/" and i + 1 < n and line[i + 1] == "/":
+                return line[:i]
+    return line
+
+
+def _unescape_gomod_quoted(raw):
+    out = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if ch != "\\":
+            out.append(ch)
+            i += 1
+            continue
+        i += 1
+        if i >= n:
+            return None
+        esc = raw[i]
+        if esc in _SIMPLE_ESCAPES:
+            out.append(_SIMPLE_ESCAPES[esc])
+            i += 1
+        elif esc == "x" and i + 2 < n:
+            try:
+                out.append(chr(int(raw[i + 1:i + 3], 16)))
+            except ValueError:
+                return None
+            i += 3
+        elif esc == "u" and i + 4 < n:
+            try:
+                code = int(raw[i + 1:i + 5], 16)
+            except ValueError:
+                return None
+            if 0xD800 <= code <= 0xDFFF:
+                return None
+            out.append(chr(code))
+            i += 5
+        elif esc == "U" and i + 8 < n:
+            try:
+                code = int(raw[i + 1:i + 9], 16)
+            except ValueError:
+                return None
+            if code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+                return None
+            out.append(chr(code))
+            i += 9
+        elif "0" <= esc <= "7" and i + 2 < n and all("0" <= c <= "7" for c in raw[i:i + 3]):
+            code = int(raw[i:i + 3], 8)
+            if code > 0xFF:
+                return None
+            out.append(chr(code))
+            i += 3
+        else:
+            return None
+    return "".join(out)
+
+
+def _parse_gomod_token(text):
+    if not text:
+        return None, None
+    if text[0] == '"':
+        escaped = False
+        for i in range(1, len(text)):
+            ch = text[i]
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                val = _unescape_gomod_quoted(text[1:i])
+                if not val:
+                    return None, None
+                return val, text[i + 1:].strip()
+        return None, None
+    if text[0] == "`":
+        end = text.find("`", 1)
+        if end == -1:
+            return None, None
+        val = text[1:end]
+        if not val:
+            return None, None
+        return val, text[end + 1:].strip()
+    i = 0
+    while i < len(text) and not text[i].isspace() and text[i] not in '()"`':
+        i += 1
+    if i == 0:
+        return None, None
+    return text[:i], text[i:].strip()
+
+
 def module_path(gomod):
-    with open(gomod, encoding="utf-8") as f:
-        for line in f:
-            m = re.match(r"module\s+(\S+)", line)
-            if m:
-                return m.group(1)
+    try:
+        with open(gomod, encoding="utf-8-sig") as f:
+            lines = f.readlines()
+    except (OSError, UnicodeDecodeError):
+        return None
+
+    in_module_block = False
+    block_path = None
+    for raw_line in lines:
+        line = _strip_gomod_comment(raw_line).strip()
+        if not line:
+            continue
+        if in_module_block:
+            if line == ")":
+                return block_path
+            if block_path is not None:
+                return None
+            val, rem = _parse_gomod_token(line)
+            if not val:
+                return None
+            if rem == ")":
+                return val
+            if rem == "":
+                block_path = val
+                continue
+            return None
+        if line == "module":
+            return None
+        if line.startswith("module") and (line[6].isspace() or line[6] == "("):
+            rest = line[6:].strip()
+            if rest.startswith("("):
+                inner = rest[1:].strip()
+                if not inner:
+                    in_module_block = True
+                    continue
+                if inner == ")":
+                    return None
+                val, rem = _parse_gomod_token(inner)
+                if not val:
+                    return None
+                if rem == ")":
+                    return val
+                if rem == "":
+                    in_module_block = True
+                    block_path = val
+                    continue
+                return None
+            val, rem = _parse_gomod_token(rest)
+            if val and rem == "":
+                return val
+            return None
     return None
 
 
@@ -87,8 +267,12 @@ def committed(root, top):
     ignored), every file otherwise."""
     if os.path.exists(os.path.join(root, ".git")):  # a directory, or a file in a worktree
         try:
-            res = subprocess.run(["git", "-C", root, "ls-files", "-z", "--", top], capture_output=True)
-        except OSError:  # no git: look at every file
+            res = subprocess.run(
+                ["git", "-C", root, "ls-files", "-z", "--", top],
+                capture_output=True,
+                timeout=GIT_LS_FILES_TIMEOUT,
+            )
+        except (OSError, subprocess.TimeoutExpired):  # no git or timed out: look at every file
             res = None
         if res is not None and res.returncode == 0:
             return sorted(n.decode("utf-8", "surrogateescape") for n in res.stdout.split(b"\0") if n)
@@ -100,6 +284,8 @@ def committed(root, top):
 
 
 def compiled(path):
+    if os.path.islink(path) or not os.path.isfile(path):
+        return False
     try:
         with open(path, "rb") as f:
             head = f.read(PE_OFFSET_AT + 4)
@@ -107,7 +293,10 @@ def compiled(path):
                 return True
             if not head.startswith(PE_MAGIC) or len(head) < PE_OFFSET_AT + 4:
                 return False
-            f.seek(int.from_bytes(head[PE_OFFSET_AT:], "little"))
+            pe_offset = int.from_bytes(head[PE_OFFSET_AT:], "little")
+            if pe_offset < PE_MIN_OFFSET:
+                return False
+            f.seek(pe_offset)
             return f.read(4) == PE_SIGNATURE
     except (OSError, ValueError, OverflowError):
         return False

@@ -419,6 +419,6 @@ nonisolated struct HealthHistoryExportFile: Transferable, Sendable {
             )
             return SentTransferredFile(exported.fileURL, allowAccessingOriginalFile: true)
         }
-        .suggestedFileName { $0.suggestedFilename }
+        .suggestedFileName { $0.dataset.fallbackExportFilename } // `suggestedFilename` here is Transferable's own, which asks this again
     }
 }

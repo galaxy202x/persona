@@ -1,5 +1,7 @@
 package proto
 
+import "github.com/nwverse/persona/server/internal/wireids"
+
 // CodexConfig is the non-secret inventory remembered by the hub. Live owners and connection generations are never persisted.
 type CodexConfig struct {
 	BlockedIDs []string `json:"blocked_ids,omitempty"`
@@ -75,14 +77,27 @@ type SessionCapabilities struct {
 	Model        *bool `json:"model,omitempty"`
 	QueueEdit    *bool `json:"queue_edit,omitempty"`
 	QueueSendNow *bool `json:"queue_send_now,omitempty"`
+	// QueueWithdraw is set, possibly empty, where only single messages can be taken back, by client_msg_id: an
+	// interactive Claude Code, for the owner's messages it was not given yet. QueueEdit is false there, for the clients
+	// that do not know this field.
+	QueueWithdraw *[]QueuedInput `json:"queue_withdraw,omitempty"`
 	// Rewind permits returning to before a user message. RewindCode additionally permits restoring files.
 	// Absent preserves older clients' Claude terminal behavior.
 	Rewind     *bool `json:"rewind,omitempty"`
 	RewindCode *bool `json:"rewind_code,omitempty"`
+	// QueueExpected: session.queue.edit compares expected_queue with the queue under the lock it edits it with, and
+	// refuses with queue_changed. Absent, a message that arrives with the edit can be dropped by its keep list.
+	QueueExpected bool `json:"queue_expected,omitempty"`
 	// Takeover is advertised for eligible local, read-only Codex CLI and idle unowned Codex App threads.
 	Takeover *CodexTakeover `json:"takeover,omitempty"`
 	// ClaudeTakeover is the opt-in for the signed-in device's Claude takeover route. Older peers omit it.
 	ClaudeTakeover *ClaudeTakeover `json:"claude_takeover,omitempty"`
+}
+
+// QueuedInput is one message in SessionCapabilities.QueueWithdraw.
+type QueuedInput struct {
+	ClientMsgID wireids.ClientMsgID `json:"client_msg_id"`
+	Text        string              `json:"text"`
 }
 
 type CodexTakeover struct {

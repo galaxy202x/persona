@@ -224,7 +224,7 @@ func (h *tp1Host) SpaceConversationOnMachine(ctx context.Context, machine, id st
 	return proto.Session{}, fmt.Errorf("%q is the start of %d conversations: give more of the id", id, len(found))
 }
 
-// spaceOfTP1 is the root's spaceOf (health.go): the session's space, else its directory's.
+// spaceOfTP1 is the root's spaceOf (conversation_space.go): the session's space, else its directory's.
 func spaceOfTP1(c proto.Session) string {
 	if c.Space != "" {
 		return c.Space

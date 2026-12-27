@@ -71,6 +71,9 @@ func (s *Service) taskRerouteWorkspace(ctx context.Context, task PlanTask, from,
 		p.hit(alt.ID, key, args)
 		return false
 	}
+	if s.checkRolePipelineMachine(ctx, task, alt.ID, true, false) != nil {
+		return false
+	}
 	if task.spaceWorkspace() {
 		p.hit(alt.ID, "space_host_fixed", nil)
 		return false // a Space workspace exists only on its host; health/capacity detours must not move it
@@ -248,6 +251,7 @@ func (s *Service) taskDirectoryStatus(ctx context.Context, machine, dir string) 
 }
 
 type deferredTaskStart struct {
+	linkedAt       time.Time // identity of the provisional link while the first prompt is in flight
 	text           string
 	images         []proto.Image
 	clientMsgID    string
@@ -697,6 +701,7 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		entryHost := models.TaskEntryHost(m, params, t.inPane != "")
 		entry = s.taskEntryWithHost(ctx, m.ID, fit, entryHost)
 	}
+	t.verifiedReportChannel = entry.VerifiedEntry()
 	entry.Readonly, entry.Language = t.Readonly, language
 	contract, committed := s.committedBriefOfTodo(t.TodoID)
 	if !committed && t.Brief != nil {
@@ -867,10 +872,10 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 		params["in_pane"] = t.inPane
 	}
 	var res struct {
-		Session  proto.Session            `json:"session"`
-		Terminal *devicewire.TaskTerminal `json:"task_terminal,omitempty"`
-		// What an engine that runs only its own launchers ran in place of what was asked (#8140).
-		Instead *proto.StartInstead `json:"instead"`
+		Session                       proto.Session            `json:"session"`
+		Terminal                      *devicewire.TaskTerminal `json:"task_terminal,omitempty"`
+		Instead                       *proto.StartInstead      `json:"instead"`
+		ReadonlyReportChannelVerified *bool                    `json:"readonly_report_channel_verified,omitempty"`
 	}
 	picked, _ := params["launcher"].(string)
 	target := dc.ResolveStartTarget(ctx, s.store(), params, t.run != nil || t.HandoffID != "", t.StartOpID)
@@ -1227,16 +1232,13 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 	// asked for (#8140): the task names what runs, and its why says so.
 	if note := s.models().StartInsteadNote(ctx, m, res.Instead, res.Session); note != "" {
 		if res.Instead.Launcher != "" && ran != picked {
-			t.Launcher, t.Tier = ran, ""
-			t.startNamed.Launcher = true
+			t.Launcher, t.Tier, t.startNamed.Launcher = ran, "", true
 		}
 		if res.Instead.Model != "" {
-			t.Model = ""
-			t.startNamed.NoModel = true
+			t.Model, t.startNamed.NoModel = "", true
 		}
 		if res.Instead.Effort != "" {
-			t.Effort = res.Session.Effort
-			t.startNamed.Effort = true
+			t.Effort, t.startNamed.Effort = res.Session.Effort, true
 		}
 		t.noteWhy(note)
 	}
@@ -1247,6 +1249,9 @@ func (s *Service) startTaskAgent(ctx context.Context, t *PlanTask, retry bool) (
 			t.callerPick.Ultracode = models.CopyBool(t.Ultracode) // nor a policy's later rule: off is the task's own now
 		}
 		t.noteWhy(i18n.T(s.lang(ctx), "assistant-tasks.ultracode_skipped", i18n.Args{"reason": skipped}))
+	}
+	if res.ReadonlyReportChannelVerified != nil {
+		t.verifiedReportChannel = *res.ReadonlyReportChannelVerified
 	}
 	t.dispatchTarget = target
 	return finish(m.ID, res.Session, false)

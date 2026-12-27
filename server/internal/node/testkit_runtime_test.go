@@ -174,8 +174,8 @@ func runtimeNodeTapped(t *testing.T, shared *RuntimeHost, tap io.Writer) (*Node,
 		_ = h2nW.Close()
 		ownRH.waitDone()
 	})
-	// Runs first, while the hub still reads: an engine switch's list, still being built, goes to it and reads package
-	// state (botmuxBin) that later tests swap.
+	// Drain both list producers while the hub reads, before later tests replace botmuxBin.
+	t.Cleanup(n.listPush.drain)
 	t.Cleanup(n.engLists.Wait)
 	return n, end
 }

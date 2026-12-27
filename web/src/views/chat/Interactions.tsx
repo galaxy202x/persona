@@ -23,7 +23,7 @@ import { cardLinkWords } from "./card-links";
 import { optionPreviewText } from "../../lib/option-preview";
 import { BUSY_MOTION, spinStyle } from "../../lib/busy-motion";
 import { isSessionReview } from "../../lib/types";
-import type { Interaction } from "../../lib/types";
+import type { Interaction, ScreenDialog } from "../../lib/types";
 import type { TurnAsk } from "../../lib/turn-asks";
 import { answerLines } from "../../lib/answered";
 import { answerBlock, cardToRead, handsBackOnly, isNativeAsyncQuestion } from "../../lib/answer-target";
@@ -31,7 +31,7 @@ import { safeWebURL, sessionCan } from "../../lib/format";
 import { modeTitle, PERMISSION_MODE_IDS } from "../../lib/session-actions";
 import { interactionAskLine } from "../../lib/inbox";
 import { plainMarkdown } from "../../lib/plain-markdown";
-import { cardToolName } from "../../lib/turns";
+import { cardToolName } from "../../lib/turn-words";
 import { isCommandInput, isSecretHandoff, isSecretRun, optionDisplay } from "../../lib/tool-detail";
 import { RecommendedTag } from "../../ui/RecommendedTag";
 import { dropAnswered, getSession, useStore, type AnsweredCard as Answered } from "../../lib/store";
@@ -52,7 +52,8 @@ import { answeredShown, answeredTally, keptAnswers, latestAnswer, nextRun, runPo
 import { CardDetails, CardText, WholeText } from "./CardDetails";
 import { agentName, sessionAgent } from "../../lib/agent-kind";
 import { conversationRoute } from "../../lib/conversation-page";
-import { cardState, requestRoute } from "../../lib/card-focus";
+import { cardState } from "../../lib/card-focus";
+import { requestRoute } from "../../lib/request-route";
 import { useDirectionName } from "../../lib/direction-names";
 import { displayInteractionTitle, resolveInteractionFallbackTitle } from "../../lib/interaction-title";
 import { sameManager } from "../../lib/manager-choice";
@@ -1150,9 +1151,11 @@ const SecretRunCard = lazyPage(() => import("./SecretCards").then((m) => m.Secre
 const SecretHandoffCard = lazyPage(() => import("./SecretCards").then((m) => m.SecretHandoffCard));
 const ElicitationCard = lazyPage(() => import("./ElicitationCard").then((m) => m.ElicitationCard));
 const MultiScreenCard = lazyPage(() => import("./MultiScreenCard").then((m) => m.MultiScreenCard));
+// The generic card reuses the command card's warning and live countdown (#23311); its chunk stays lazy.
+const ScreenDeadlineNotice = lazyPage(() => import("./CommandScreenCard").then((m) => m.ScreenDeadlineNotice));
 const ArtifactDraftCard = lazyPage(() => import("../artifacts/ArtifactDraftCard").then((m) => m.ArtifactDraftCard));
 /** Their chunks loaded, so a card draws at once (tests). */
-export const preloadInteractionCards = () => Promise.all([SecretRunCard.preload(), SecretHandoffCard.preload(), ElicitationCard.preload(), MultiScreenCard.preload()]);
+export const preloadInteractionCards = () => Promise.all([SecretRunCard.preload(), SecretHandoffCard.preload(), ElicitationCard.preload(), MultiScreenCard.preload(), ScreenDeadlineNotice.preload()]);
 
 /** An MCP server's form or link while its card loads: its own kicker and title, as ElicitationCard draws them. */
 function ElicitationLoading({ ix }: { ix: Interaction }) {
@@ -1466,6 +1469,14 @@ function ScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; closeBelo
   return isCommandPrompt(ix.dialog) ? <Suspense fallback={<fieldset disabled className="contents">{plain}</fieldset>}><CommandScreenCard ix={ix} onCloseBlockedAgent={closeBelow ? null : undefined} /></Suspense> : plain;
 }
 
+/** The same "is there anything to show" test as screenNotice (lib/command-ask.ts), kept local so importing that reader
+ *  does not pull its command wording onto every first screen (#43954 review): a trimmed warning or a parseable deadline. */
+function screenCardHasNotice(d: ScreenDialog | undefined): boolean {
+  if (d?.warning?.trim()) return true;
+  const deadlineAt = d?.deadline_at;
+  return deadlineAt ? Number.isFinite(Date.parse(deadlineAt)) : false;
+}
+
 function PlainScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; closeBelow: boolean; answersOff: boolean }) {
   const ime = useComposition();
   const input = useRef<HTMLInputElement>(null);
@@ -1541,6 +1552,14 @@ function PlainScreenCard({ ix, closeBelow, answersOff }: { ix: Interaction; clos
       {/* long words (a command the hub did not read as one, #6638) fold to their first lines, so the choices under them
           are in view; Details shows them whole beside the chat (#24195) */}
       {d?.detail && <CardText id={`${ix.id}:detail`} title={d?.question || t("chat-interactions.screen_title")} text={d.detail} look="mono" className="mb-2" data-screen-detail="" />}
+      {/* the same risk warning and running countdown a command card shows, for a dialog not read as a command (#23311).
+          Gate the lazy chunk on real content: mounting ScreenDeadlineNotice fetches the whole CommandScreenCard chunk,
+          so a plain card with neither warning nor deadline must never mount it (#43954 review). */}
+      {screenCardHasNotice(d) && (
+        <Suspense fallback={null}>
+          <ScreenDeadlineNotice dialog={d} />
+        </Suspense>
+      )}
       {d?.options?.length ? (
         <div className="flex flex-col gap-0.5">
           {d.options.map((o, i) =>

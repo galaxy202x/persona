@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "archive",
   "name": "Internet Archive 馆藏检索",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "icon": "assets/icon.png",
   "description": "按标题、作者或主题搜索 Internet Archive 馆藏，查看类型、年份、下载量和原始条目。内容由 hub 通过公开 API 获取，无需账号。",
   "publisher": "nwverse",
@@ -20,7 +20,7 @@
     "source": {
       "entry": "src/index.ts",
       "bundle": "build/archive.mjs",
-      "sha256": "0a7dddf7a7901e50d537cc142ce7ecc9d5536395ddc95c52c1838d8bb02d4ab0"
+      "sha256": "f9d0d4215f0c3a1c4478692cddcb1df538b4b5e87d465217f9b80807c547ed6f"
     }
   },
   "contributes": {

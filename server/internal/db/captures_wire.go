@@ -112,6 +112,8 @@ func toDBCaptureFilter(f captureswire.Filter) CaptureFilter {
 	return CaptureFilter{
 		Statuses:     toDBStatuses(f.Statuses),
 		UpdatedSince: f.UpdatedSince,
+		BeforeAt:     f.Before.CreatedAt,
+		BeforeID:     string(f.Before.ID),
 		Limit:        f.Limit,
 	}
 }
@@ -121,6 +123,7 @@ func toWireCaptureFilter(f CaptureFilter) captureswire.Filter {
 	return captureswire.Filter{
 		Statuses:     toWireStatuses(f.Statuses),
 		UpdatedSince: f.UpdatedSince,
+		Before:       captureswire.Position{CreatedAt: f.BeforeAt, ID: captureswire.CaptureID(f.BeforeID)},
 		Limit:        f.Limit,
 	}
 }

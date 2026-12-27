@@ -12,6 +12,7 @@ export const WORKTREE_ACTIONS_REGION = uIPlacementRegionID("core/agents.worktree
 export const WORKTREE_OPEN = "core/agents.worktree-open" satisfies WebUIPlacementEntryID;
 export const WORKTREE_NEW_AGENT = "core/agents.worktree-new-agent" satisfies WebUIPlacementEntryID;
 export const WORKTREE_NEW_CHILD = "core/agents.worktree-new-child" satisfies WebUIPlacementEntryID;
+export const WORKTREE_PROJECT_GROUPS = "core/agents.worktree-project-groups" satisfies WebUIPlacementEntryID;
 export const WORKTREE_RENAME = "core/agents.worktree-rename" satisfies WebUIPlacementEntryID;
 export const WORKTREE_COPY_NAME = "core/agents.worktree-copy-name" satisfies WebUIPlacementEntryID;
 export const WORKTREE_COPY_PATH = "core/agents.worktree-copy-path" satisfies WebUIPlacementEntryID;
@@ -24,6 +25,7 @@ export const WORKTREE_ACTIONS_ENTRY_IDS = [
   WORKTREE_OPEN,
   WORKTREE_NEW_AGENT,
   WORKTREE_NEW_CHILD,
+  WORKTREE_PROJECT_GROUPS,
   WORKTREE_RENAME,
   WORKTREE_COPY_NAME,
   WORKTREE_COPY_PATH,
@@ -35,28 +37,32 @@ export const WORKTREE_ACTIONS_ENTRY_IDS = [
 
 export type WorktreeActionEntryID = (typeof WORKTREE_ACTIONS_ENTRY_IDS)[number];
 
-export const WORKTREE_ACTIONS_DEFAULTS: Readonly<Record<WorktreeActionEntryID, UIPlacementVisibility>> = {
-  [WORKTREE_OPEN]: "more",
-  [WORKTREE_NEW_AGENT]: "more",
-  [WORKTREE_NEW_CHILD]: "more",
-  [WORKTREE_RENAME]: "more",
-  [WORKTREE_COPY_NAME]: "more",
-  [WORKTREE_COPY_PATH]: "more",
-  [WORKTREE_PARENT]: "more",
-  [WORKTREE_CLOSE]: "more",
-  [WORKTREE_DELETE]: "more",
-  [WORKTREE_CLOSE_SPACE]: "more",
-};
-
 export const worktreeActionsPlacementBinding = {
   region: "core/agents.worktree-actions" satisfies WebUIPlacementRegionID,
-  entries: WORKTREE_ACTIONS_DEFAULTS,
+  entries: {
+    [WORKTREE_OPEN]: { defaultVisibility: "more" },
+    [WORKTREE_NEW_AGENT]: { defaultVisibility: "more" },
+    [WORKTREE_NEW_CHILD]: { defaultVisibility: "more" },
+    [WORKTREE_PROJECT_GROUPS]: { defaultVisibility: "hidden" },
+    [WORKTREE_RENAME]: { defaultVisibility: "more" },
+    [WORKTREE_COPY_NAME]: { defaultVisibility: "more" },
+    [WORKTREE_COPY_PATH]: { defaultVisibility: "more" },
+    [WORKTREE_PARENT]: { defaultVisibility: "more" },
+    [WORKTREE_CLOSE]: { defaultVisibility: "more" },
+    [WORKTREE_DELETE]: { defaultVisibility: "more" },
+    [WORKTREE_CLOSE_SPACE]: { defaultVisibility: "more" },
+  },
 } as const;
+
+export const WORKTREE_ACTIONS_DEFAULTS = Object.fromEntries(
+  WORKTREE_ACTIONS_ENTRY_IDS.map((id) => [id, worktreeActionsPlacementBinding.entries[id].defaultVisibility]),
+) as Readonly<Record<WorktreeActionEntryID, UIPlacementVisibility>>;
 
 export const WORKTREE_MENU_KEY_TO_ID: Readonly<Record<string, WorktreeActionEntryID>> = {
   open: WORKTREE_OPEN,
   "new-agent": WORKTREE_NEW_AGENT,
   child: WORKTREE_NEW_CHILD,
+  "project-groups": WORKTREE_PROJECT_GROUPS,
   rename: WORKTREE_RENAME,
   "copy-name": WORKTREE_COPY_NAME,
   "copy-path": WORKTREE_COPY_PATH,
@@ -67,9 +73,11 @@ export const WORKTREE_MENU_KEY_TO_ID: Readonly<Record<string, WorktreeActionEntr
 };
 
 const KNOWN_IDS = new Set<string>(WORKTREE_ACTIONS_ENTRY_IDS);
+const DEFAULT_MORE = WORKTREE_ACTIONS_ENTRY_IDS.filter((id) => WORKTREE_ACTIONS_DEFAULTS[id] === "more");
 
 export interface ProjectedWorktreeActions {
   live: boolean;
+  showProjectGroups: boolean;
   visibility: Readonly<Record<WorktreeActionEntryID, UIPlacementVisibility>>;
   order: readonly WorktreeActionEntryID[];
   visibleOrder: readonly WorktreeActionEntryID[];
@@ -79,11 +87,12 @@ export interface ProjectedWorktreeActions {
 
 const BUNDLED_FALLBACK: ProjectedWorktreeActions = {
   live: false,
+  showProjectGroups: false,
   visibility: WORKTREE_ACTIONS_DEFAULTS,
   order: WORKTREE_ACTIONS_ENTRY_IDS,
-  visibleOrder: WORKTREE_ACTIONS_ENTRY_IDS,
+  visibleOrder: DEFAULT_MORE,
   pinned: [],
-  more: WORKTREE_ACTIONS_ENTRY_IDS,
+  more: DEFAULT_MORE,
 };
 
 export function projectWorktreeActions(
@@ -157,6 +166,7 @@ export function projectWorktreeActions(
 
   return {
     live: true,
+    showProjectGroups: liveById.get(WORKTREE_PROJECT_GROUPS) === "more" || liveById.get(WORKTREE_PROJECT_GROUPS) === "pinned",
     visibility,
     order,
     visibleOrder: [...pinned, ...more],
@@ -167,7 +177,7 @@ export function projectWorktreeActions(
 
 /** Filter and order governed worktree menu actions while preserving status note rows at the bottom. */
 export function applyWorktreeActionsPlacements(items: readonly MenuItem[], projected: ProjectedWorktreeActions): MenuItem[] {
-  if (!projected.live) return [...items];
+  if (!projected.live) return items.filter((item) => projected.visibility[WORKTREE_MENU_KEY_TO_ID[item.key]] !== "hidden");
   const governed = new Map<WorktreeActionEntryID, MenuItem>();
   const notes: MenuItem[] = [];
 

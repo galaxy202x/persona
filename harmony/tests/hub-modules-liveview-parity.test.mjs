@@ -10,6 +10,7 @@ import {
   LARK_MODULE_FEATURE,
   MAIL_MODULE_FEATURE,
   RECORDING_MODULE_FEATURE,
+  SCREEN_SHARE_MODULE_FEATURE,
   WEEKLY_REVIEW_MODULE_FEATURE,
   extractPublishedModules,
   hasRegisteredPushRoute,
@@ -207,6 +208,7 @@ const {
   interactionResolution
 } = await import('../entry/src/main/ets/models/InteractionDecision.ets');
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
+const { ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
 const createClient = testFixture(ClientModel, stopClientTimers);
 
 test('the active client opts into placement events and refreshes the public owner while another assistant is shown', async () => {
@@ -237,6 +239,83 @@ test('the active client opts into placement events and refreshes the public owne
   model.event(JSON.stringify({ type: 'ui_placements_changed', owner, revision: 'layout-2', scopes: ['global'] }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(model.publicPlacementRead?.layout.revision, 'layout-2');
+});
+
+test('the live screen follows module.screen-share, and an older hub without module flags keeps it', () => {
+  assert.equal(SCREEN_SHARE_MODULE_FEATURE, 'module.screen-share');
+  const client = createClient();
+  client.demo = false;
+  client.connected = true;
+  client.profile.id = 'sample-hub';
+  client.profile.manager = 'work';
+  client.machines = [ResourceRow.from({ id: 'mac', manager: 'work', online: true, trust: 'confirmed', os: 'mac' }, 'machine')];
+  client.selected = ResourceRow.from({ id: 's1', session_id: 's1', machine_id: 'mac', manager: 'work' }, 'session');
+  const offered = () => [client.screenShareModuleAllowed(), client.screenShareAllowedFor(client.machines[0]), !!client.selectedScreenMachine()];
+
+  client.features = ['modules', 'module.mail', SCREEN_SHARE_MODULE_FEATURE];
+  assert.deepEqual(offered(), [true, true, true]);
+  client.features = ['modules', 'module.mail'];
+  assert.deepEqual(offered(), [false, false, false], 'switched off: the chat, its menu and its handoff card offer no screen');
+  client.features = ['ws_notify', 'connectors'];
+  assert.deepEqual(offered(), [true, true, true], 'an older hub publishes no module flags');
+
+  // Before the first hello the last answer of this hub stands; a hub never heard from offers it.
+  client.features = [];
+  client.rememberedHubModules = ['module.mail'];
+  assert.deepEqual(offered(), [false, false, false]);
+  client.rememberedHubModules = null;
+  assert.deepEqual(offered(), [true, true, true]);
+
+  // A computer of another hub follows that hub, not the one shown.
+  const other = createClient();
+  other.features = ['modules'];
+  client.sessionStore.directoryOwnerFor = () => other;
+  assert.equal(client.screenShareAllowedFor(client.machines[0]), false);
+  assert.equal(client.screenShareModuleAllowed(), true);
+});
+
+test('the live screen follows the default assistant\'s running modules when only the roster changes', async () => {
+  const on = ['modules', 'module.mail', SCREEN_SHARE_MODULE_FEATURE], off = ['modules', 'module.mail'];
+  const setup = hello => {
+    const client = createClient();
+    client.demo = false; client.connected = true; client.ready = true;
+    client.profile.id = 'sample-hub'; client.profile.manager = 'shown';
+    client.features = hello; client.rememberedHubModules = extractPublishedModules(hello);
+    let fail = false, rows = [];
+    client.repository = { transport: { hello() {}, close() {} }, close() {}, async list(_path, _key, kind, _all, onRoster) {
+      if (fail) throw new Error('offline');
+      onRoster?.({ default: 'main' });
+      return rows.map(row => ResourceRow.from(row, kind));
+    } };
+    return { client, async roster(main, shown = on) {
+      rows = [{ id: 'main', default: true, ...main }, { id: 'shown', online: true, module_features: shown }];
+      await client.refreshManagerRoster();
+      return client.screenShareModuleAllowed();
+    }, async failedRead() { fail = true; await client.refreshManagerRoster(); fail = false; return client.screenShareModuleAllowed(); } };
+  };
+  const running = module_features => ({ online: true, module_features });
+
+  // The hello says on for the whole connection. The hub fills it from the default assistant, so the roster is read
+  // for that one too, never for the assistant shown.
+  const a = setup(on);
+  assert.equal(await a.roster(running(on), off), true);
+  assert.equal(await a.roster(running(off), on), false, 'switched off without a new hello');
+  assert.equal(a.client.mailModuleAllowed(), true);
+  assert.equal(await a.failedRead(), false, 'a failed read keeps the last answer');
+  assert.equal(await a.roster({ online: false }), false, 'a restart does not bring it back for a moment');
+  assert.equal(await a.roster(running(on)), true, 'switched on again without a new hello');
+
+  // Connected while it was off, then switched on: the old hello must not end a screen while the assistant restarts.
+  const b = setup(off);
+  assert.equal(await b.roster(running(on)), true);
+  assert.equal(await b.failedRead(), true);
+  assert.equal(await b.roster({ online: false }), true, 'offline is not switched off');
+
+  // An older hub lists no module_features: the hello decides, as before.
+  for (const [hello, want] of [[on, true], [off, false], [['ws_notify'], true]]) {
+    assert.equal(await setup(hello).roster({ online: true }, undefined), want);
+    assert.equal(await setup(hello).roster({ online: false }, undefined), want);
+  }
 });
 
 test('HubModules constants and module flag checks align with iOS HubModules.allows', () => {

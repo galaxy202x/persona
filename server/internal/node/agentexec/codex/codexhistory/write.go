@@ -43,8 +43,8 @@ type writeResult struct {
 	PrevStatus string
 }
 
-// ProjectItem maps one App thread item JSON to the transcript item value.
-type ProjectItem func(kind string, raw []byte, recordedTime bool) map[string]any
+// ProjectItem returns the rollout item JSON, or nil for an item the transcript omits.
+type ProjectItem func(kind string, raw []byte, recordedTime bool) json.RawMessage
 
 // Program resolves the sqlite3 executable the writer runs.
 type Program func() (string, error)
@@ -87,8 +87,8 @@ type closingPayload struct {
 }
 
 type itemCompletedPayload struct {
-	Item any    `json:"item"`
-	Type string `json:"type"`
+	Item json.RawMessage `json:"item"`
+	Type string          `json:"type"`
 }
 
 type errorMessage struct {
@@ -208,7 +208,7 @@ func Write(ctx context.Context, db string, t Thread, path string, mark Mark, gro
 	type heldItem struct {
 		ord  int64
 		at   time.Time
-		item any
+		item json.RawMessage
 	}
 	type turn struct {
 		ordinal        int64

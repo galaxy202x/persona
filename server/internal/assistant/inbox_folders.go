@@ -32,13 +32,6 @@ const (
 	FolderByUser  = "user"
 )
 
-// The shape of a folder path (normalizeFolder).
-const (
-	folderMaxDepth   = 6
-	folderMaxSegment = 40  // runes
-	folderMaxBytes   = 200 // the whole path
-)
-
 // The classifier's budget: items per model call, items per pass, folders and examples it is shown.
 const (
 	folderBatch    = 20

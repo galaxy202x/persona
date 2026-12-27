@@ -1,17 +1,19 @@
-import { decodePlacementLayout, decodePlacementProtectedUndo, decodePlacementRead, placementOwner, publicPlacementAccess,
-  samePlacementOwner } from './UIPlacementsLegacyCompat';
+import { decodePlacementLayout, decodePlacementPlan, decodePlacementProtectedUndo, decodePlacementRead, placementOwner,
+  publicPlacementAccess, samePlacementOwner } from './UIPlacementsLegacyCompat';
 import type { UIPlacementAccess, UIPlacementRead } from './UIPlacementsLegacyCompat';
-import { buildOverallAdoptionPatch, COMPACT_FOCUS_PRESET_ID, planOverallLayoutAdoption, planPresetApply,
-  presetApplyPatch, protectedUndoPatch } from './UIPlacementProjection';
-import type { OverallAdoptionIdentity, UIPlacementFormFactor, UIPlacementRegion } from './UIPlacementProjection';
-import type { UIPlacementConfirmation, UIPlacementLayout, UIPlacementOp, UIPlacementPatch, UIPlacementPresetID } from '../models/UIPlacementsWire';
+import { applyServerPlanPatch, harmonyPlacementScope, planTotalChangeCount,
+  protectedUndoPatch } from './UIPlacementProjection';
+import type { UIPlacementFormFactor } from './UIPlacementProjection';
+import type { UIPlacementConfirmation, UIPlacementLayout, UIPlacementOp, UIPlacementPatch, UIPlacementPlan,
+  UIPlacementPlanSource } from '../models/UIPlacementsWire';
 
 type FetchPlacement = (view: string, resolvedHost?: string, timeline?: boolean) => Promise<Record<string, Object> | undefined>;
 type PatchPlacement = (patch: UIPlacementPatch, view: string, timeline?: boolean) => Promise<Record<string, Object> | undefined>;
+type FetchPlacementPlan = (scope: string, source: UIPlacementPlanSource, view: string, timeline?: boolean) => Promise<Record<string, Object> | undefined>;
 type PlacementWriteOutcome = 'ready' | 'conflict' | 'failed';
 // 'blocked' is a precondition failure (no live writable read or stale revision); 'unavailable' covers
 // legacy/offline Hubs and 503/404/405/501 replies. Both stay fail-closed without replaying the batch.
-type PlacementSubmitOutcome = PlacementWriteOutcome | 'blocked' | 'unavailable';
+type PlacementSubmitOutcome = PlacementWriteOutcome | 'blocked' | 'unavailable' | 'too_large';
 export type UIPlacementEditorStatus = PlacementWriteOutcome | 'legacy' | 'offline' | 'loading' | 'unavailable' | 'saving';
 
 /** Localized notice key for a placement editor status (empty when ready). */
@@ -27,7 +29,6 @@ export function placementEditorNoticeKey(status: UIPlacementEditorStatus): strin
     case 'ready': return '';
   }
 }
-export type UIPlacementPresetOutcome = 'applied' | 'noop' | 'conflict' | 'unavailable' | 'failed';
 export type UIPlacementOverallOutcome = 'applied' | 'noop' | 'invalid' | 'conflict' | 'unavailable' | 'failed';
 export type UIPlacementUndoOutcome = 'undone' | 'noop' | 'conflict' | 'unavailable' | 'failed';
 
@@ -36,11 +37,12 @@ interface PlacementFailure {
   code?: string;
 }
 
-const conflictCodes: readonly string[] = ['revision_conflict', 'recommendation_conflict', 'anchor_unavailable', 'owner_mismatch'];
+const conflictCodes: readonly string[] = ['revision_conflict', 'recommendation_conflict', 'anchor_unavailable', 'owner_mismatch', 'plan_conflict'];
 
 interface PlacementConnection extends UIPlacementAccess {
   read: FetchPlacement;
   write?: PatchPlacement;
+  fetchPlan?: FetchPlacementPlan;
   current?: UIPlacementRead;
   reading: boolean;
   writing: boolean;
@@ -53,6 +55,7 @@ function cacheKey(access: UIPlacementAccess): string {
     access.owner.manager_id,
     access.view ?? '',
     access.resolvedHost ?? '',
+    access.planSupported ? '1' : '',
     access.timeline ? '1' : '',
     access.timelineV2 ? '2' : '',
   ]);
@@ -79,6 +82,14 @@ function requiresTimelineV2(operation: UIPlacementOp): boolean {
   }
 }
 
+function requiresPlan(operation: UIPlacementOp): boolean {
+  return operation.op === 'apply_plan';
+}
+
+function isApplyPlanRequest(request: UIPlacementPatch): boolean {
+  return request.operations.length === 1 && request.operations[0].op === 'apply_plan';
+}
+
 export class UIPlacementReads {
   private active?: PlacementConnection;
   private readonly publicCache = new Map<string, UIPlacementRead>();
@@ -91,20 +102,31 @@ export class UIPlacementReads {
     this.publishStatus = publishStatus;
   }
 
-  async connect(hello: Record<string, Object>, hubScope: string, read: FetchPlacement, write?: PatchPlacement): Promise<void> {
-    await this.connectOwner(publicPlacementAccess(hello, hubScope), read, write);
+  // `reconnected` is false for a `features_changed`, which says the features again on the same connection.
+  async connect(hello: Record<string, Object>, hubScope: string, read: FetchPlacement, write?: PatchPlacement,
+    fetchPlan?: FetchPlacementPlan, reconnected: boolean = true): Promise<void> {
+    await this.connectOwner(publicPlacementAccess(hello, hubScope), read, write, fetchPlan, reconnected);
   }
 
-  async connectOwner(access: UIPlacementAccess | undefined, read: FetchPlacement, write?: PatchPlacement): Promise<void> {
+  async connectOwner(access: UIPlacementAccess | undefined, read: FetchPlacement, write?: PatchPlacement,
+    fetchPlan?: FetchPlacementPlan, reconnected: boolean = true): Promise<void> {
+    const last = this.active;
+    if (!reconnected && access && last && samePlacementOwner(access.owner, last.owner)) {
+      // An owner that left names no view: its layout stays on screen, read-only.
+      if (!access.available) { await this.setCarrierAvailable(access.owner.manager_id, false); return; }
+      // The same placements neither end an edit nor cause another read.
+      if (last.available && cacheKey(access) === cacheKey(last) && (last.current || last.reading || last.writing)) return;
+    }
     this.active = undefined;
     this.publish(access?.owner.kind === 'hub_public' ? this.publicCache.get(cacheKey(access)) : undefined);
     if (!access) {
       this.publishStatus('legacy');
       return;
     }
-    const connection: PlacementConnection = { owner: access.owner, available: access.available, read, write,
+    const connection: PlacementConnection = { owner: access.owner, available: access.available, read, write, fetchPlan,
       view: access.owner.kind === 'hub_public' ? access.view : '',
       resolvedHost: access.owner.kind === 'hub_public' && access.view ? access.resolvedHost : undefined,
+      planSupported: access.owner.kind === 'hub_public' && access.planSupported === true,
       timeline: access.owner.kind === 'hub_public' && access.timeline === true,
       timelineV2: access.owner.kind === 'hub_public' && access.timelineV2 === true,
       reading: false, writing: false, invalidated: false };
@@ -133,8 +155,10 @@ export class UIPlacementReads {
     const connection = this.active;
     if (!connection || connection.owner.manager_id !== manager || connection.available === available) return;
     const replacement: PlacementConnection = { owner: connection.owner, available, read: connection.read, write: connection.write,
+      fetchPlan: connection.fetchPlan,
       view: connection.view,
       resolvedHost: connection.resolvedHost,
+      planSupported: connection.planSupported,
       timeline: connection.timeline,
       timelineV2: connection.timelineV2,
       reading: false, writing: false, invalidated: false };
@@ -158,45 +182,43 @@ export class UIPlacementReads {
     return (await this.submit(request)) === 'ready';
   }
 
-  // Apply a server-advertised preset (default compact_focus) as one atomic, preset-tagged batch. The
-  // plan is derived from the current canonical read; an already-matching layout is a no-op and never
-  // sends an empty PATCH. Conflicts fail closed, reread once and never replay the batch.
-  async applyPreset(formFactor: UIPlacementFormFactor,
-    presetId: UIPlacementPresetID = COMPACT_FOCUS_PRESET_ID): Promise<UIPlacementPresetOutcome> {
+  /** Fetch a stateless server-computed diff plan (`ui_placements_plan_v1`). Returns undefined on older Hubs. */
+  async fetchPlan(formFactor: UIPlacementFormFactor, source: UIPlacementPlanSource): Promise<UIPlacementPlan | undefined> {
     const connection = this.active;
-    const read = connection?.current;
-    if (!connection?.available || !connection.write || !read || connection.reading || connection.writing) {
-      return 'unavailable';
+    if (!connection?.available || !connection.planSupported || !connection.fetchPlan || !connection.current) {
+      return undefined;
     }
-    const plan = planPresetApply(read, formFactor, presetId);
-    if (!plan.available) return 'unavailable';
-    const request = presetApplyPatch(read, plan);
-    if (!request) return 'noop';
-    return this.mapSubmitOutcome(await this.submit(request), 'applied');
+    const scope = harmonyPlacementScope(formFactor);
+    try {
+      const raw = await connection.fetchPlan(scope, source, connection.view ?? '', connection.timeline);
+      if (this.active !== connection || !connection.available) return undefined;
+      return decodePlacementPlan(raw, connection.owner, scope, source);
+    } catch {
+      return undefined;
+    }
   }
 
-  // Apply selected overall recommendation leaves across regions in one atomic, non-preset batch. The plan is
-  // re-derived from the current canonical read under the same submit lock; conflicts reread once and never replay.
-  async applyRecommendationAdoption(formFactor: UIPlacementFormFactor, selectedKeys: string[],
-    managedRegions?: readonly UIPlacementRegion[], expected?: OverallAdoptionIdentity): Promise<UIPlacementOverallOutcome> {
+  /** Apply user-selected opaque keys (from `changes` and `timeline_changes`) via batch-exclusive `apply_plan`. */
+  async applyRecommendationAdoption(plan: UIPlacementPlan | undefined,
+    selectedKeys: readonly string[]): Promise<UIPlacementOverallOutcome> {
     const connection = this.active;
     const read = connection?.current;
-    if (!connection?.available || !connection.write || !read || connection.reading || connection.writing) {
+    if (!connection?.available || !connection.planSupported || !connection.write || !read ||
+      connection.reading || connection.writing || !plan || plan.source.kind !== 'recommendation') {
       return 'unavailable';
     }
     if (selectedKeys.length === 0) return 'noop';
-    const plan = planOverallLayoutAdoption(read, formFactor, managedRegions);
-    if (!plan.available) return 'unavailable';
-    if (expected && (expected.revision !== plan.revision ||
-      expected.recommendationDigest !== plan.recommendationDigest)) {
-      // The preview is stale even if the latest GET already arrived. Reread once and require a new explicit choice.
+    if (plan.revision !== read.layout.revision) {
+      // The previewed plan is stale. Reread once and require a fresh explicit choice.
       await this.refresh(connection, 'conflict');
       return 'conflict';
     }
-    if (plan.noop) return 'noop';
-    const request = buildOverallAdoptionPatch(plan, new Set<string>(selectedKeys));
+    if (planTotalChangeCount(plan) === 0) return 'noop';
+    const request = applyServerPlanPatch(read, plan, selectedKeys);
     if (!request) return 'invalid';
-    return this.mapSubmitOutcome(await this.submit(request), 'applied');
+    const outcome = await this.submit(request);
+    if (outcome === 'too_large') return 'invalid';
+    return this.mapSubmitOutcome(outcome, 'applied');
   }
 
   // Single-step protected undo. The request carries only undo_grouped_adoption with the marker revision
@@ -227,19 +249,23 @@ export class UIPlacementReads {
       !samePlacementOwner(read.layout.owner, request.owner) ||
       read.layout.revision !== request.revision ||
       (!connection.view && request.operations.some(requiresPresentation)) ||
-      (!connection.timelineV2 && request.operations.some(requiresTimelineV2))) {
+      (!connection.timelineV2 && request.operations.some(requiresTimelineV2)) ||
+      (!connection.planSupported && request.operations.some(requiresPlan))) {
       return 'blocked';
     }
 
     connection.writing = true;
     this.publishStatus('saving');
     let outcome: PlacementWriteOutcome = 'ready';
+    let tooLarge = false;
     try {
       const receipt = await connection.write(request, connection.view ?? '', connection.timeline);
       if (this.active !== connection || !connection.available) return 'blocked';
       const layout = decodePlacementLayout(receipt, connection.owner);
       if (layout && layout.revision !== request.revision) {
         this.publishReceiptPreview(connection, receipt, layout, read);
+      } else if (layout && isApplyPlanRequest(request)) {
+        // #42223 returns 200 OK with the unchanged revision when an apply_plan submission is a server-side no-op.
       } else {
         outcome = 'failed';
       }
@@ -251,7 +277,12 @@ export class UIPlacementReads {
         this.publishStatus(failure.status === 503 ? 'unavailable' : 'legacy');
         return 'unavailable';
       }
-      outcome = failure?.status === 409 || conflictCodes.includes(failure?.code ?? '') ? 'conflict' : 'failed';
+      if (failure?.status === 413 || failure?.code === 'too_large') {
+        tooLarge = true;
+        outcome = 'failed';
+      } else {
+        outcome = failure?.status === 409 || conflictCodes.includes(failure?.code ?? '') ? 'conflict' : 'failed';
+      }
     } finally {
       connection.writing = false;
     }
@@ -261,7 +292,7 @@ export class UIPlacementReads {
     await this.refresh(connection, outcome);
     if (outcome === 'ready') return 'ready';
     if (this.active !== connection || !connection.available) return 'blocked';
-    return outcome;
+    return tooLarge ? 'too_large' : outcome;
   }
 
   private publishReceiptPreview(connection: PlacementConnection, receipt: Record<string, Object> | undefined,
@@ -273,6 +304,7 @@ export class UIPlacementReads {
       receipt?.['protected_undo'] as Object | undefined, layout.revision);
     if (protectedUndo) preview.protectedUndo = protectedUndo;
     if (connection.view) preview.entryPresentation = true;
+    if (connection.planSupported) preview.planSupported = true;
     if (connection.timeline && previous.effectiveTimeline) preview.effectiveTimeline = previous.effectiveTimeline;
     if (connection.timelineV2) preview.timelineV2 = true;
     this.publish(preview);
@@ -282,6 +314,8 @@ export class UIPlacementReads {
     if (connection.view) value.entryPresentation = true;
     else delete value.effective;
     if (!connection.resolvedHost) delete value.resolved;
+    if (connection.planSupported) value.planSupported = true;
+    else delete value.planSupported;
     if (connection.timelineV2) value.timelineV2 = true;
     else delete value.timelineV2;
     if (!connection.timeline) delete value.effectiveTimeline;

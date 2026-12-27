@@ -68,8 +68,8 @@ extension Theme {
 }
 
 extension View {
-    /// The level's line height (`Theme.Level`) for text that wraps: messages, previews, descriptions. It scales with
-    /// the text size like the font does.
+    /// The level's line height (`Theme.Level`) and size-tuned tracking for text that wraps: messages, previews,
+    /// descriptions. Both scale with the text size like the font does.
     func lineHeight(_ level: Theme.Level) -> some View { modifier(LineHeight(level: level)) }
 }
 
@@ -78,7 +78,11 @@ private struct LineHeight: ViewModifier {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     func body(content: Content) -> some View {
-        content.lineSpacing(level.extraLeading * Theme.textScale(typeSize))
+        let scale = Theme.textScale(typeSize)
+        content
+            .lineSpacing(level.extraLeading * scale)
+            // Size-tuned letter spacing travels with the same level and Dynamic Type scale as the leading.
+            .tracking(level.trackingPoints(textScale: scale))
     }
 }
 

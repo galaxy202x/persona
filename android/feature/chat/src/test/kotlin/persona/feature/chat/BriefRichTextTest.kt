@@ -78,6 +78,7 @@ import persona.core.contracts.SessionKey
 import persona.core.contracts.api.SessionPathStat
 import persona.core.contracts.api.SessionPathStats
 import persona.core.designsystem.AppStyle
+import persona.core.designsystem.PersonaFonts
 import persona.core.designsystem.PersonaPalette
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.Tokens
@@ -156,8 +157,8 @@ class BriefRichTextTest {
         assertTrue(annotated.text.contains("Persona Docs"))
         assertFalse(annotated.text.contains("\u2197"))
 
-        // Ordinary inline code gets inlineCodeFill + monospace + click-to-copy, while file chips use persona-path: URL links.
-        val monoSpans = annotated.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
+        // Ordinary inline code gets inlineCodeFill + PersonaFonts.mono + click-to-copy, while file chips use persona-path: URL links.
+        val monoSpans = annotated.spanStyles.filter { it.item.fontFamily == PersonaFonts.mono }
         assertEquals(1, monoSpans.size)
         assertEquals("npm run test", annotated.text.substring(monoSpans.single().start, monoSpans.single().end))
         assertEquals(palette.inlineCodeFill, monoSpans.single().item.background)

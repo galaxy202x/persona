@@ -933,14 +933,13 @@ struct ComposerModelLabel: View {
     }
 
     /// The model button's face, ChatGPT's: the model in the text's ink, a little bold, then the effort in the quieter
-    /// ink, a space apart, on one line; a long model name is cut at its end, the effort stays. Its trailing room is the
-    /// round button's, so the gap to the mic matches the mic's to send / stop (#1117).
+    /// ink, a space apart, on one line; when the full model name overflows available horizontal space and a shorter
+    /// compact name exists (`title.compactModel`, #42572), switches automatically to the compact name before falling
+    /// back to trailing ellipsis. The effort, chevron, and marks always stay intact. Its trailing room is the round
+    /// button's, so the gap to the mic matches the mic's to send / stop (#1117).
     private var label: some View {
         HStack(spacing: Theme.Space.xs) {
-            Text(title.model)
-                .font(Theme.Font.secondaryStrong)
-                .foregroundStyle(AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary)
-                .truncationMode(.tail)
+            modelNameView
             if let effort = title.effort {
                 Text(effort)
                     .font(Theme.Font.secondary)
@@ -958,11 +957,14 @@ struct ComposerModelLabel: View {
                 ThemedIcon(change.symbol)
                     .font(Theme.Font.label)
                     .foregroundStyle(.secondary)
+                    .fixedSize()
                     .accessibilityHidden(true)
             }
             // Claude Code's ultracode on, or a Codex thread at "ultra" (#1307): read out with the title (`spoken`).
             if title.mark != nil {
-                UltracodeMark(font: Theme.Font.labelStrong, spoken: nil).transition(.opacity)
+                UltracodeMark(font: Theme.Font.labelStrong, spoken: nil)
+                    .fixedSize()
+                    .transition(.opacity)
             }
         }
         .animation(UltracodeMark.motion, value: title.mark)
@@ -971,6 +973,29 @@ struct ComposerModelLabel: View {
         .padding(.trailing, Theme.Space.xs)
         .scaledFrame(minHeight: Theme.Size.tapTarget)
         .contentShape(.capsule)
+    }
+
+    @ViewBuilder private var modelNameView: some View {
+        let color = AppStyle.current.usesBeautifulUI ? theme.colors.ink : Color.primary
+        if let short = title.compactModel, !short.isEmpty, short != title.model {
+            FirstFitting {
+                Text(title.model)
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                Text(short)
+                    .font(Theme.Font.secondaryStrong)
+                    .foregroundStyle(color)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+            .firstFittingText(title.model)
+        } else {
+            Text(title.model)
+                .font(Theme.Font.secondaryStrong)
+                .foregroundStyle(color)
+                .truncationMode(.tail)
+        }
     }
 }
 

@@ -88,7 +88,7 @@ func (s core) postInteractionCard(ctx context.Context, ix proto.Interaction) err
 		s.logf("bots: card for %s: agent %s/%s is gone; not posted", ix.ID, ix.MachineID, ix.SessionID)
 		return nil
 	}
-	if hook, ok := s.h.(interface{ AskPostHook(proto.Interaction) }); ok {
+	if hook, ok := s.h.Host.(interface{ AskPostHook(proto.Interaction) }); ok {
 		hook.AskPostHook(ix)
 	}
 	claimed := false
@@ -473,7 +473,7 @@ func (s core) feishuCardBack(ix proto.Interaction) {
 		clearCard()
 		return
 	}
-	_, pending := s.h.AskState(ix.ID)
+	_, pending := s.h.AskStateFor(ix)
 	if pending {
 		if current, hasPending := s.h.AskPending(ix.ID); hasPending && differentBotCardOccurrence(current, ix) {
 			pending = false

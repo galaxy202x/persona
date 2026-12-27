@@ -29,6 +29,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import persona.core.designsystem.icons.PhIcon
+import persona.core.designsystem.icons.PhIcons
 import kotlinx.coroutines.launch
 
 /** A [JMenu]'s group title ([JAction.section]): lined up with the items' labels. */
@@ -46,22 +47,46 @@ object ActionSheetTokens {
     const val previewLines = 6
 }
 
+/** A sheet orders all its rows together, including navigation rows with a second line of context. */
+sealed interface JActionSheetEntry {
+    val label: String
+    val icon: PhIcon?
+    val enabled: Boolean
+    val checked: Boolean get() = false
+    val destructive: Boolean get() = false
+    val section: String?
+    val separatorBefore: Boolean
+    val onClick: () -> Unit
+    fun inSection(title: String): JActionSheetEntry
+
+    @Immutable
+    data class Detail(
+        override val label: String, val subtitle: String?, override val icon: PhIcon? = null,
+        override val enabled: Boolean = true, override val section: String? = null, override val separatorBefore: Boolean = false,
+        override val onClick: () -> Unit,
+    ) : JActionSheetEntry {
+        override fun inSection(title: String) = copy(section = title)
+    }
+}
+
 /** One action in a menu or action sheet. */
 @Immutable
 data class JAction(
-    val label: String,
-    val icon: PhIcon? = null,
-    val destructive: Boolean = false,
-    val enabled: Boolean = true,
-    val checked: Boolean = false,
+    override val label: String,
+    override val icon: PhIcon? = null,
+    override val destructive: Boolean = false,
+    override val enabled: Boolean = true,
+    override val checked: Boolean = false,
     /** Draw a rule above this action, to group menus. */
-    val separatorBefore: Boolean = false,
+    override val separatorBefore: Boolean = false,
     /** A quiet line under the label (how many a choice would show: "20 to-dos"). */
     val subtitle: String? = null,
     /** A group's title drawn above this action, with a rule above it unless it is the first: "Show", "Sort by". */
-    val section: String? = null,
-    val onClick: () -> Unit,
-)
+    override val section: String? = null,
+    override val onClick: () -> Unit,
+) : JActionSheetEntry {
+    override fun inSection(title: String) = copy(section = title)
+}
 
 /** A bottom sheet in the style's shape and surface. Ordinary sheets are opaque; adaptive Settings may clear the full-window container. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -217,7 +242,7 @@ internal class SheetSettle {
  */
 @Composable
 fun JActionSheet(
-    actions: List<JAction>, onDismiss: () -> Unit, title: String? = null, note: String? = null,
+    actions: List<JActionSheetEntry>, onDismiss: () -> Unit, title: String? = null, note: String? = null,
     preview: String? = null, previewCaption: String? = null,
     /** Keep the distinguishing part of a choice label visible at large text sizes. */
     multilineActions: Boolean = false,
@@ -256,7 +281,13 @@ fun JActionSheet(
                 val icon = action.icon
                 if (icon != null) { JIcon(icon, null, size = 22.dp, tint = if (action.destructive) palette.danger.dot else palette.ink2); Spacer(Modifier.width(16.dp.dense)) }
                 else if (iconColumn) Spacer(Modifier.width(22.dp + 16.dp))
-                Text(
+                if (action is JActionSheetEntry.Detail) {
+                    Column(Modifier.weight(1f).padding(vertical = Tokens.Space.s)) {
+                        Text(action.label, style = PersonaTheme.type.body, color = color)
+                        action.subtitle?.let { Text(it, style = PersonaTheme.type.caption, color = palette.detailInk) }
+                    }
+                    JIcon(PhIcons.CaretRight, null, size = Tokens.Size.iconS, tint = palette.ink3, decorative = true)
+                } else Text(
                     action.label, style = PersonaTheme.type.body, color = color, modifier = Modifier.weight(1f),
                     maxLines = if (multilineActions) Int.MAX_VALUE else 1,
                     overflow = if (multilineActions) TextOverflow.Clip else TextOverflow.Ellipsis,

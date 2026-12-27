@@ -1,4 +1,9 @@
 {
+  "group_unsupported": "Persona でプロジェクトグループを管理するには、Orca を更新してください。",
+  "group_changed": "プロジェクトまたはグループに変更がありました。一覧を更新してから再度お試しください。",
+  "group_protected": "このグループには他のワークスペース、サブグループ、または設定があります。削除する前に Orca で確認してください。",
+  "group_unconfirmed": "変更を確認できませんでした。一覧を更新して Orca の保存内容を確認してから再度お試しください。",
+  "group_invalid": "グループ名、プロジェクト、移動先を確認してから再度お試しください。",
   "workspace_required": "Orca ワークスペースを選択してください",
   "unavailable": "Orca を利用できません",
   "workspace_missing": "このワークスペースは Orca に存在しません",
@@ -21,6 +26,7 @@
   "main_checkout": "リポジトリのメインチェックアウトは削除できません",
   "children": "先にこのワークスペースの子項目を移動または削除してください",
   "update_delete": "ブランチとアーカイブフックを保護するため、削除前に Orca を更新してください",
+  "update_folder_rename": "Persona でフォルダーワークスペースの名前を変更するには、Orca を更新してください。Orca で直接変更することもできます。",
   "deleting": "Orca はまだこのワークツリーを削除中です。更新して状態を確認してください",
   "source_changed": "選択した GitHub の作成元が変わりました。選択し直してください",
   "branch_taken": "ブランチ {branch} は {path} でチェックアウト済みです",

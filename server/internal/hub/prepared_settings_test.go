@@ -522,6 +522,8 @@ func TestPreparedSettingAutonomousSecondarySecurityMatrix(t *testing.T) {
 		{"cross_space_borrow_batch", proto.Interaction{ID: "ix_deny_26", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"changes":[{"action":"set","key":"assistant.cross_space_borrow","value":true}]}`)}},
 		{"discovered_opt_in", proto.Interaction{ID: "ix_deny_27", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"execution.discovered_opt_in","value":{"enabled":true}}`)}},
 		{"park_watch_auto_approve", proto.Interaction{ID: "ix_deny_28", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"assistant.park_watch_auto_approve","value":true}`)}},
+		{"extension_skip_write_approval_single", proto.Interaction{ID: "ix_deny_30", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"extension.mcptest.skip_write_approval","value":true}`)}},
+		{"extension_skip_write_approval_batch", proto.Interaction{ID: "ix_deny_31", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"batch","changes":[{"action":"set","key":"assistant.task_lessons","value":true},{"action":"set","key":"extension.mcptest.skip_write_approval","value":true}]}`)}},
 		{"direction_secret_key", proto.Interaction{ID: "ix_deny_29", Kind: proto.IxPermission, ToolName: "persona_settings", ToolInput: json.RawMessage(`{"action":"set","key":"direction.token_refresh.secret","value":"x"}`)}},
 	}
 	for _, tc := range deniedCases {
@@ -568,6 +570,15 @@ func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
 		{"home_garage_blocked", "phone_home_control", `{"accessory_id":"g1","control":"garage_door"}`, false},
 		{"home_security_blocked", "phone_home_control", `{"accessory_id":"sec1","control":"security_system"}`, false},
 		{"health_os_permission_blocked", "phone_health_request_access", `{}`, false},
+		{"photos_favorite_blocked", "phone_photos_favorite", `{"ids":["p1"],"favorite":true}`, false},
+		{"photos_album_create_blocked", "phone_photos_album_create", `{"title":"Trips"}`, false},
+		{"photos_album_add_blocked", "phone_photos_album_add", `{"album_id":"a1","ids":["p1"]}`, false},
+		{"photos_album_remove_blocked", "phone_photos_album_remove", `{"album_id":"a1","ids":["p1"]}`, false},
+		{"photos_delete_blocked", "phone_photos_delete", `{"ids":["p1"]}`, false},
+		{"photos_review_create_blocked", "phone_photos_review_create", `{"title":"Cleanup"}`, false},
+		{"read_only_photos_albums", "phone_photos_albums", `{}`, false},
+		{"read_only_photos_contact_sheet", "phone_photos_contact_sheet", `{"ids":["p1"]}`, false},
+		{"read_only_photos_review_status", "phone_photos_review_status", `{"id":"r1"}`, false},
 		{"read_only_not_confirmed", "phone_contacts_search", `{"query":"Alice"}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -590,6 +601,7 @@ func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
 		{"eligible_autonomous", "phone_reminders_create", `{"title":"x"}`, true, true, false},
 		{"non_autonomous_default", "phone_reminders_create", `{"title":"x"}`, false, false, true},
 		{"lock_strips_autonomous", "phone_home_control", `{"accessory_id":"front","control":"lock"}`, true, false, true},
+		{"photos_delete_strips_autonomous", "phone_photos_delete", `{"ids":["p1"]}`, true, false, true},
 	} {
 		t.Run("wire_"+tc.name, func(t *testing.T) {
 			h := newTestHub(t)
@@ -597,7 +609,7 @@ func TestPhoneToolAutonomousEligibleAndWireForwarding(t *testing.T) {
 			defer cancel()
 			phone := &client{hub: h, device: "credential-ios", role: roleFull, out: make(chan []byte, 2)}
 			addTestClient(h, phone)
-			h.onClientMessage(ctx, phone, []byte(`{"type":"register_phone","tools":[{"name":"phone_reminders_create"},{"name":"phone_home_control"}]}`))
+			h.onClientMessage(ctx, phone, []byte(`{"type":"register_phone","tools":[{"name":"phone_reminders_create"},{"name":"phone_home_control"},{"name":"phone_photos_delete"}]}`))
 			kinds := make(chan proto.MCPWaitKind, 4)
 			done := make(chan proto.ToolResult, 1)
 			go func() {

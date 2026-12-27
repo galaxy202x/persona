@@ -148,7 +148,10 @@ func (b *TodoPushBook) ReserveCard(now time.Time, key, cardID string) (TodoPushR
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for k, entry := range b.at {
-		if now.Sub(entry.at) >= DefaultTodoPushWindow {
+		if entry.at.After(now) {
+			entry.at = now
+			b.at[k] = entry
+		} else if now.Sub(entry.at) >= DefaultTodoPushWindow {
 			delete(b.at, k)
 		}
 	}

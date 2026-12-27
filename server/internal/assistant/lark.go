@@ -46,11 +46,25 @@ type larkLayer struct {
 func (s *Service) larkModule() larkhost.Layer {
 	s.lark.once.Do(func() {
 		s.lark.layer = larkhost.None{}
-		if l, ok := larkhost.New(s.moduleSwitch, larkHost{s: s, CardPort: overviewdigest.NewCardPort(s, func() overviewdigest.CardSettings { return s.store() })}); ok { // nothing when built out or switched off
+		if l, ok := larkhost.New(s.moduleSwitch, larkHost{s: s, CardPort: overviewdigest.NewCardPort(s, func() overviewdigest.CardSettings { return s.store() })}, s.larkStart()); ok { // nothing when built out or switched off
 			s.lark.layer = l
 		}
 	})
 	return s.lark.layer
+}
+
+// larkStart is what the module gets once, when its layer is made (larkhost.Start).
+func (s *Service) larkStart() larkhost.Start {
+	return larkhost.Start{
+		Logf: s.logf,
+		Timings: func() (map[string]time.Duration, map[string][]time.Duration) {
+			s.lark.mu.Lock()
+			defer s.lark.mu.Unlock()
+			return maps.Clone(s.lark.timings), maps.Clone(s.lark.lists)
+		},
+		Now: s.chansNow, ChatNow: s.larkNow, PostNow: s.tposts.clock, PostLater: s.tposts.later,
+		ErrOffline: bus.ErrOffline,
+	}
 }
 
 // chat is the outbound channel port: the lark module's layer, or larkhost.None without the module.
@@ -169,23 +183,11 @@ func (h larkHost) DeliverTopicLine(ctx context.Context, todoID, chatID, threadID
 	return h.s.deliverOutbound(ctx, reply, send)
 }
 
-func (h larkHost) TodoLink(web, todoID string) string { return todoLink(web, todoID) }
 func (h larkHost) ReportTodoRecipientInvalid(ctx context.Context, todoID string, code int) {
 	h.s.reportTodoRecipientInvalid(ctx, todoID, code)
 }
-func (h larkHost) PostNow() time.Time                  { return h.s.tposts.clock() }
-func (h larkHost) PostLater(d time.Duration, f func()) { h.s.tposts.later(d, f) }
 
-func (h larkHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
-func (h larkHost) RunCtx() context.Context         { return h.s.runCtx() }
-
-func (h larkHost) Timings() (map[string]time.Duration, map[string][]time.Duration) {
-	h.s.lark.mu.Lock()
-	defer h.s.lark.mu.Unlock()
-	return maps.Clone(h.s.lark.timings), maps.Clone(h.s.lark.lists)
-}
-
-func (h larkHost) Lang(ctx context.Context) i18n.Lang { return h.s.botLang(ctx) }
+func (h larkHost) RunCtx() context.Context { return h.s.runCtx() }
 
 func (h larkHost) SendAs(ctx context.Context, kind, machine, session string) context.Context {
 	return feishuSendAs(ctx, kind, machine, session)
@@ -205,17 +207,12 @@ func (h larkHost) OpenButton(ctx context.Context, machine, session string) botca
 	return h.s.openButton(ctx, machine, session)
 }
 
-func (h larkHost) Unreachable(err error) bool { return unreachable(err) }
-func (h larkHost) Offline(err error) bool     { return errors.Is(err, bus.ErrOffline) }
-func (h larkHost) Answered(err error) bool    { return answered(err) }
-
 func (h larkHost) StepParts(l i18n.Lang, it proto.Item) (string, string) {
 	return turnread.BotStepParts(l, it)
 }
 
 func (h larkHost) RunProgress(r *channel.Run) assistantwire.RunProgress { return h.s.runProgress(r) }
 
-func (h larkHost) Now() time.Time                           { return h.s.chansNow() }
 func (h larkHost) RunExt(r *channel.Run, key string) string { return h.s.runExt(r, key) }
 func (h larkHost) RunExts(r *channel.Run, keys ...string) map[string]string {
 	return h.s.runExts(r, keys...)
@@ -292,9 +289,7 @@ func (s *Service) larkWait(d time.Duration) {
 
 // ---- the workbench (the lark module's workbench.go) ----
 
-func (h larkHost) WebBase(ctx context.Context) string          { return h.s.webBase(ctx) }
 func (h larkHost) Location(ctx context.Context) *time.Location { return h.s.location(ctx) }
-func (h larkHost) ClipFallback(text string) string             { return clip(text, reportFallbackMax) }
 
 func (h larkHost) WorkbenchAgents(ctx context.Context, now time.Time) (assistantwire.WorkbenchCounts, []assistantwire.WorkbenchAgent) {
 	return h.s.workbenchCount(ctx, now)

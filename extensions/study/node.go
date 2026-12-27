@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona-extensions/pluginkit"
 	"github.com/nwverse/persona/sdk/go/ext"
 )
 
@@ -61,7 +62,9 @@ func nodeProgram() ext.Program {
 	w := &nodeWorker{run: runCLI}
 	return ext.Program{ID: about.ID, Version: about.Version, Manifest: manifest,
 		Init: func(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
-			_ = in.Config(&w.cfg)
+			if err := in.Config(&w.cfg); err != nil {
+				return nil, err
+			}
 			w.data = in.Info().DataDir
 			w.look = func() string { return findNLM(w.cfg.NLMCommand) }
 			return nil, nil
@@ -71,6 +74,9 @@ func nodeProgram() ext.Program {
 }
 
 func (w *nodeWorker) rpc(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	var p struct {
 		Query    string `json:"query"`
 		Path     string `json:"path"`
@@ -83,17 +89,17 @@ func (w *nodeWorker) rpc(ctx context.Context, method string, raw json.RawMessage
 	}
 	switch method {
 	case "vault_cards":
-		return w.vaultCards()
+		return w.vaultCardsCtx(ctx)
 	case "vault_notes":
-		return w.vaultNotes(p.Query)
+		return w.vaultNotesCtx(ctx, p.Query)
 	case "vault_read":
-		return w.vaultRead(p.Path)
+		return w.vaultReadCtx(ctx, p.Path)
 	case "logseq_cards":
-		return w.logseqCards()
+		return w.logseqCardsCtx(ctx)
 	case "logseq_pages":
-		return w.logseqPages(p.Query)
+		return w.logseqPagesCtx(ctx, p.Query)
 	case "logseq_read":
-		return w.logseqRead(p.Path)
+		return w.logseqReadCtx(ctx, p.Path)
 	case "nlm_status":
 		return w.nlmStatus(ctx), nil
 	case "nlm_list":
@@ -150,8 +156,19 @@ func folderRoot(configured, what string) (string, error) {
 // walkVault visits the vault's Markdown notes, skipping hidden folders (.obsidian, .trash, .git), hidden files and
 // symlinks.
 func walkVault(root string, fn func(rel string, d fs.DirEntry) bool) (int, bool) {
+	n, cut, _ := walkVaultCtx(context.Background(), root, fn)
+	return n, cut
+}
+
+func walkVaultCtx(ctx context.Context, root string, fn func(rel string, d fs.DirEntry) bool) (int, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
 	n, cut := 0, false
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return ctxErr
+		}
 		if err != nil {
 			return nil
 		}
@@ -179,7 +196,10 @@ func walkVault(root string, fn func(rel string, d fs.DirEntry) bool) (int, bool)
 		}
 		return nil
 	})
-	return n, cut
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return n, cut, ctxErr
+	}
+	return n, cut, nil
 }
 
 func readNote(path string) (string, time.Time, error) {
@@ -192,11 +212,15 @@ func readNote(path string) (string, time.Time, error) {
 		return "", time.Time{}, errors.New("读不了这条笔记")
 	}
 	defer f.Close()
+	fi2, err := f.Stat()
+	if err != nil || !os.SameFile(fi, fi2) || !fi2.Mode().IsRegular() {
+		return "", time.Time{}, errors.New("读不了这条笔记")
+	}
 	var b bytes.Buffer
 	if _, err := b.ReadFrom(&limitReader{f: f, n: maxNoteBytes}); err != nil {
 		return "", time.Time{}, errors.New("读不了这条笔记")
 	}
-	return b.String(), fi.ModTime(), nil
+	return b.String(), fi2.ModTime(), nil
 }
 
 type limitReader struct {
@@ -218,18 +242,20 @@ func (l *limitReader) Read(p []byte) (int, error) {
 
 func noteTitle(rel string) string { return strings.TrimSuffix(filepath.Base(rel), filepath.Ext(rel)) }
 
-func (w *nodeWorker) vaultCards() (vaultScan, error) {
+func (w *nodeWorker) vaultCards() (vaultScan, error) { return w.vaultCardsCtx(context.Background()) }
+
+func (w *nodeWorker) vaultCardsCtx(ctx context.Context) (vaultScan, error) {
+	if err := ctx.Err(); err != nil {
+		return vaultScan{}, err
+	}
 	root, err := w.root()
 	if err != nil {
 		return vaultScan{}, err
 	}
-	tag := w.cfg.FlashTag
-	if strings.TrimSpace(tag) == "" {
-		tag = "flashcards"
-	}
+	tag := cleanFlashTag(w.cfg.FlashTag)
 	out := vaultScan{Notes: []vaultNote{}}
 	total := 0
-	out.Scanned, out.Truncated = walkVault(root, func(rel string, _ fs.DirEntry) bool {
+	out.Scanned, out.Truncated, err = walkVaultCtx(ctx, root, func(rel string, _ fs.DirEntry) bool {
 		text, mod, err := readNote(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil || !hasTag(text, tag) {
 			return true
@@ -246,17 +272,27 @@ func (w *nodeWorker) vaultCards() (vaultScan, error) {
 		out.Notes = append(out.Notes, vaultNote{Path: rel, Title: noteTitle(rel), Modified: mod.UTC(), Cards: cards})
 		return true
 	})
+	if err != nil {
+		return vaultScan{}, err
+	}
 	return out, nil
 }
 
 func (w *nodeWorker) vaultNotes(query string) (vaultScan, error) {
+	return w.vaultNotesCtx(context.Background(), query)
+}
+
+func (w *nodeWorker) vaultNotesCtx(ctx context.Context, query string) (vaultScan, error) {
+	if err := ctx.Err(); err != nil {
+		return vaultScan{}, err
+	}
 	root, err := w.root()
 	if err != nil {
 		return vaultScan{}, err
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	out := vaultScan{Notes: []vaultNote{}}
-	out.Scanned, out.Truncated = walkVault(root, func(rel string, d fs.DirEntry) bool {
+	out.Scanned, out.Truncated, err = walkVaultCtx(ctx, root, func(rel string, d fs.DirEntry) bool {
 		if q != "" && !strings.Contains(strings.ToLower(rel), q) {
 			return true
 		}
@@ -267,6 +303,9 @@ func (w *nodeWorker) vaultNotes(query string) (vaultScan, error) {
 		out.Notes = append(out.Notes, vaultNote{Path: rel, Title: noteTitle(rel), Modified: mod})
 		return true
 	})
+	if err != nil {
+		return vaultScan{}, err
+	}
 	sort.Slice(out.Notes, func(i, j int) bool { return out.Notes[i].Modified.After(out.Notes[j].Modified) })
 	if len(out.Notes) > 50 {
 		out.Notes, out.Truncated = out.Notes[:50], true
@@ -281,6 +320,13 @@ type noteText struct {
 }
 
 func (w *nodeWorker) vaultRead(rel string) (noteText, error) {
+	return w.vaultReadCtx(context.Background(), rel)
+}
+
+func (w *nodeWorker) vaultReadCtx(ctx context.Context, rel string) (noteText, error) {
+	if err := ctx.Err(); err != nil {
+		return noteText{}, err
+	}
 	root, err := w.root()
 	if err != nil {
 		return noteText{}, err
@@ -292,11 +338,36 @@ func (w *nodeWorker) vaultRead(rel string) (noteText, error) {
 	return noteText{Path: filepath.ToSlash(clean), Title: noteTitle(clean), Text: text}, nil
 }
 
+// normalizeNoteRel canonicalizes a user-supplied note path so validation sees
+// the same path pluginkit.JoinUnder will open. Backslashes are treated as
+// separators on every host (JoinUnder does the same); without this, a name such
+// as "notes\.hidden.md" is one segment on Linux/macOS and slips past the
+// dot-prefix and ".." checks, while JoinUnder splits it into directories.
+func normalizeNoteRel(rel string) string {
+	return filepath.Clean(filepath.FromSlash(strings.ReplaceAll(rel, `\`, `/`)))
+}
+
+// isAbsoluteNotePath reports an absolute path on either the host or a Windows
+// drive label written with slash separators.
+func isAbsoluteNotePath(p string) bool {
+	if filepath.IsAbs(p) {
+		return true
+	}
+	return len(p) >= 2 && p[1] == ':' &&
+		((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
+}
+
 // readInside reads one Markdown note by its path relative to root, refusing absolute paths, "..", hidden folders and
 // files, and any symlink on the way.
 func readInside(root, rel string) (string, string, error) {
-	clean := filepath.Clean(filepath.FromSlash(rel))
-	if rel == "" || filepath.IsAbs(clean) || clean == "." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || clean == ".." ||
+	clean := normalizeNoteRel(rel)
+	// Reject lexical escape before any symlink resolution. This keeps a
+	// "../outside.md" or absolute path mapped to "bad path" even when the root
+	// itself is reached through a symlinked prefix (for example /var ->
+	// /private/var on macOS), where EvalSymlinks could otherwise report a
+	// misleading "unreadable note".
+	if clean == "" || clean == "." || clean == ".." || isAbsoluteNotePath(clean) ||
+		strings.HasPrefix(clean, ".."+string(filepath.Separator)) ||
 		!strings.EqualFold(filepath.Ext(clean), ".md") {
 		return "", "", errors.New("笔记路径不对")
 	}
@@ -305,7 +376,16 @@ func readInside(root, rel string) (string, string, error) {
 			return "", "", errors.New("笔记路径不对")
 		}
 	}
-	full := filepath.Join(root, clean)
+	full, err := pluginkit.JoinUnder(root, clean)
+	if err != nil {
+		// Lexical escape was rejected above, so a failure here is a symlink
+		// that leaves the vault: preserve the "unreadable note" mapping.
+		lexical := filepath.Join(root, clean)
+		if real, evalErr := filepath.EvalSymlinks(lexical); evalErr == nil && real != lexical {
+			return "", "", errors.New("读不了这条笔记")
+		}
+		return "", "", errors.New("笔记路径不对")
+	}
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil || real != full {
 		return "", "", errors.New("读不了这条笔记")
@@ -327,13 +407,24 @@ func (w *nodeWorker) graph() (string, error) { return folderRoot(w.cfg.Logseq, "
 // walkGraph visits the Markdown pages under pages/ and journals/, with paths relative to the graph, sharing one
 // maxNotes budget.
 func walkGraph(root string, fn func(rel string, d fs.DirEntry) bool) (int, bool) {
+	n, cut, _ := walkGraphCtx(context.Background(), root, fn)
+	return n, cut
+}
+
+func walkGraphCtx(ctx context.Context, root string, fn func(rel string, d fs.DirEntry) bool) (int, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
 	total, cut, stop := 0, false, false
 	for _, dir := range logseqDirs {
+		if err := ctx.Err(); err != nil {
+			return total, cut, err
+		}
 		sub := filepath.Join(root, dir)
 		if fi, err := os.Lstat(sub); err != nil || !fi.IsDir() {
 			continue
 		}
-		_, c := walkVault(sub, func(rel string, d fs.DirEntry) bool {
+		_, c, err := walkVaultCtx(ctx, sub, func(rel string, d fs.DirEntry) bool {
 			if total >= maxNotes {
 				cut = true
 				return false
@@ -345,17 +436,23 @@ func walkGraph(root string, fn func(rel string, d fs.DirEntry) bool) (int, bool)
 			}
 			return true
 		})
+		if err != nil {
+			return total, cut, err
+		}
 		cut = cut || c
 		if stop || cut {
 			break
 		}
 	}
-	return total, cut
+	return total, cut, nil
 }
 
 func inGraph(rel string) bool {
+	// Normalize backslashes first so "pages/..\\logseq/x.md" cannot satisfy
+	// the pages/ prefix before JoinUnder resolves it into logseq/.
+	clean := filepath.ToSlash(normalizeNoteRel(rel))
 	for _, d := range logseqDirs {
-		if strings.HasPrefix(filepath.ToSlash(filepath.Clean(filepath.FromSlash(rel))), d+"/") {
+		if strings.HasPrefix(clean, d+"/") {
 			return true
 		}
 	}
@@ -363,13 +460,20 @@ func inGraph(rel string) bool {
 }
 
 func (w *nodeWorker) logseqCards() (vaultScan, error) {
+	return w.logseqCardsCtx(context.Background())
+}
+
+func (w *nodeWorker) logseqCardsCtx(ctx context.Context) (vaultScan, error) {
+	if err := ctx.Err(); err != nil {
+		return vaultScan{}, err
+	}
 	root, err := w.graph()
 	if err != nil {
 		return vaultScan{}, err
 	}
 	out := vaultScan{Notes: []vaultNote{}}
 	total := 0
-	out.Scanned, out.Truncated = walkGraph(root, func(rel string, _ fs.DirEntry) bool {
+	out.Scanned, out.Truncated, err = walkGraphCtx(ctx, root, func(rel string, _ fs.DirEntry) bool {
 		text, mod, err := readNote(filepath.Join(root, filepath.FromSlash(rel)))
 		if err != nil {
 			return true
@@ -386,17 +490,27 @@ func (w *nodeWorker) logseqCards() (vaultScan, error) {
 		out.Notes = append(out.Notes, vaultNote{Path: rel, Title: logseqTitle(rel, text), Modified: mod.UTC(), Cards: cards})
 		return true
 	})
+	if err != nil {
+		return vaultScan{}, err
+	}
 	return out, nil
 }
 
 func (w *nodeWorker) logseqPages(query string) (vaultScan, error) {
+	return w.logseqPagesCtx(context.Background(), query)
+}
+
+func (w *nodeWorker) logseqPagesCtx(ctx context.Context, query string) (vaultScan, error) {
+	if err := ctx.Err(); err != nil {
+		return vaultScan{}, err
+	}
 	root, err := w.graph()
 	if err != nil {
 		return vaultScan{}, err
 	}
 	q := strings.ToLower(strings.TrimSpace(query))
 	out := vaultScan{Notes: []vaultNote{}}
-	out.Scanned, out.Truncated = walkGraph(root, func(rel string, d fs.DirEntry) bool {
+	out.Scanned, out.Truncated, err = walkGraphCtx(ctx, root, func(rel string, d fs.DirEntry) bool {
 		title := logseqTitle(rel, "")
 		if q != "" && !strings.Contains(strings.ToLower(rel), q) && !strings.Contains(strings.ToLower(title), q) {
 			return true
@@ -408,6 +522,9 @@ func (w *nodeWorker) logseqPages(query string) (vaultScan, error) {
 		out.Notes = append(out.Notes, vaultNote{Path: rel, Title: title, Modified: mod})
 		return true
 	})
+	if err != nil {
+		return vaultScan{}, err
+	}
 	sort.Slice(out.Notes, func(i, j int) bool { return out.Notes[i].Modified.After(out.Notes[j].Modified) })
 	if len(out.Notes) > 50 {
 		out.Notes, out.Truncated = out.Notes[:50], true
@@ -416,6 +533,13 @@ func (w *nodeWorker) logseqPages(query string) (vaultScan, error) {
 }
 
 func (w *nodeWorker) logseqRead(rel string) (noteText, error) {
+	return w.logseqReadCtx(context.Background(), rel)
+}
+
+func (w *nodeWorker) logseqReadCtx(ctx context.Context, rel string) (noteText, error) {
+	if err := ctx.Err(); err != nil {
+		return noteText{}, err
+	}
 	root, err := w.graph()
 	if err != nil {
 		return noteText{}, err
@@ -568,6 +692,30 @@ type nlmSet struct {
 	Cards []cardText `json:"cards"`
 }
 
+func readRegularBounded(path string, limit int64) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi2, err := f.Stat()
+	if err != nil || !os.SameFile(fi, fi2) || !fi2.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, errors.New("file too large")
+	}
+	return data, nil
+}
+
 func (w *nodeWorker) nlmDownload(ctx context.Context, notebook, artifact, kind string) (nlmSet, error) {
 	if !nlmID.MatchString(notebook) || !nlmID.MatchString(artifact) {
 		return nlmSet{}, errors.New("NotebookLM ID 不对")
@@ -578,6 +726,8 @@ func (w *nodeWorker) nlmDownload(ctx context.Context, notebook, artifact, kind s
 	base := w.data
 	if base == "" {
 		base = os.TempDir()
+	} else if err := os.MkdirAll(base, 0o700); err != nil {
+		return nlmSet{}, err
 	}
 	dir, err := os.MkdirTemp(base, "nlm-")
 	if err != nil {
@@ -588,8 +738,8 @@ func (w *nodeWorker) nlmDownload(ctx context.Context, notebook, artifact, kind s
 	if _, err := w.nlm(ctx, "download", kind, "-n", notebook, "-a", artifact, "--format", "json", file); err != nil {
 		return nlmSet{}, err
 	}
-	raw, err := os.ReadFile(file)
-	if err != nil || len(raw) > maxCLIOutput {
+	raw, err := readRegularBounded(file, maxCLIOutput)
+	if err != nil {
 		return nlmSet{}, errors.New("notebooklm 没有写出这份" + map[string]string{"flashcards": "闪卡", "quiz": "测验"}[kind])
 	}
 	title, cards, err := parseNLMArtifact(kind, raw)

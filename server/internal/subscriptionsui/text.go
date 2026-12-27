@@ -100,13 +100,15 @@ func (p *pages) when(t time.Time) string {
 	t = t.In(p.env.Loc)
 	now := p.env.Now.In(p.env.Loc)
 	hm := t.Format("15:04")
-	day := func(x time.Time) time.Time { return time.Date(x.Year(), x.Month(), x.Day(), 0, 0, 0, 0, p.env.Loc) }
-	switch day(t).Sub(day(now)) / (24 * time.Hour) {
-	case 0:
+	// Compare local calendar dates in UTC so 23-hour / 25-hour DST days never distort day deltas.
+	day := func(x time.Time) time.Time { return time.Date(x.Year(), x.Month(), x.Day(), 0, 0, 0, 0, time.UTC) }
+	targetDay, today := day(t), day(now)
+	switch {
+	case targetDay.Equal(today):
 		return p.t("time.today", i18n.Args{"time": hm})
-	case -1:
+	case targetDay.Equal(today.AddDate(0, 0, -1)):
 		return p.t("time.yesterday", i18n.Args{"time": hm})
-	case 1:
+	case targetDay.Equal(today.AddDate(0, 0, 1)):
 		return p.t("time.tomorrow", i18n.Args{"time": hm})
 	}
 	return p.t("time.date", i18n.Args{"month": int(t.Month()), "day": t.Day(), "time": hm})

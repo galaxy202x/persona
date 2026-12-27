@@ -94,6 +94,12 @@ describe("收件箱：长列表少渲染", () => {
     expect([...renders.keys()]).toEqual([]);
   });
 
+  it("opens a waiting Agent's card in chat rather than its remembered terminal", () => {
+    const link = [...host.querySelectorAll<HTMLAnchorElement>("a[href]")]
+      .find((a) => a.getAttribute("href")?.startsWith("/s/mac/s1"));
+    expect(link?.getAttribute("href")).toBe("/s/mac/s1?view=chat");
+  });
+
   it("a machines push that keeps the machine's name renders no row again", async () => {
     act(() => applyMachine({ ...getState().machines[0] }));
     await flush();

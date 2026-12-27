@@ -465,6 +465,9 @@ func LogAround(log string, n int) []string {
 
 // HeadSHA is a PR's head commit.
 func (c *Connector) HeadSHA(ctx context.Context, repo string, number int) (string, error) {
+	if !validRepo(repo) || number <= 0 {
+		return "", fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	var pr threadPull
 	if err := c.cachedGet(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &pr); err != nil {
 		return "", err

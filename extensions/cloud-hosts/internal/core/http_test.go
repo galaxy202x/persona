@@ -320,3 +320,36 @@ func TestBugDoFollowsRedirectsWithACallersClient(t *testing.T) {
 		t.Fatalf("status %d, target hit %d times", resp.Status, hits.Load())
 	}
 }
+
+func TestNewHTTPClientInvalidPinFailsClosed(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte("ok")) }))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	defer srv.Close()
+
+	pin := fingerprint(srv)
+	for _, good := range []string{pin, colons(pin), "SHA256:" + pin, "SHA256 Fingerprint=" + colons(pin), "SHA-256: " + colons(pin)} {
+		if !ValidPin(good) {
+			t.Errorf("ValidPin(%q) = false, want true", good)
+		}
+	}
+	for _, bad := range []string{"", "   ", "abc", pin[:62], strings.Repeat("zz", 32)} {
+		if ValidPin(bad) {
+			t.Errorf("ValidPin(%q) = true, want false", bad)
+		}
+	}
+
+	// A non-empty invalid pin must fail closed rather than silently falling back to unpinned TLS.
+	c := NewHTTPClient(HTTPOptions{PinSHA256: "not-a-valid-pin"})
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok || tr.TLSClientConfig == nil || tr.TLSClientConfig.VerifyPeerCertificate == nil {
+		t.Fatalf("invalid pin did not install fail-closed VerifyPeerCertificate: %+v", tr)
+	}
+	if err := tr.TLSClientConfig.VerifyPeerCertificate([][]byte{srv.Certificate().Raw}, nil); err == nil {
+		t.Fatal("VerifyPeerCertificate accepted a certificate for an invalid pin")
+	}
+	_, err := Do(context.Background(), c, get(t, srv.URL))
+	if e := AsError(err); e == nil || !strings.Contains(e.Message, "certificate") {
+		t.Fatalf("invalid pin request: %+v", e)
+	}
+}

@@ -326,7 +326,7 @@ func (p *Page) reviewAction(ctx context.Context, r *ext.UIRequest, s state, kind
 		return &wire.ActionResult{View: p.view(ctx, r, s, false), Toast: toast}, nil
 	}
 	failed := func(what string, err error) (*wire.ActionResult, error) {
-		return &wire.ActionResult{Toast: clip(what+"："+err.Error(), 300)}, nil
+		return &wire.ActionResult{Toast: clip(what+"："+github.Scrub(err.Error()), 300)}, nil
 	}
 	line, _ := strconv.Atoi(vals["line"])
 	start, _ := strconv.Atoi(vals["start_line"])

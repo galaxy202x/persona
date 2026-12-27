@@ -28,16 +28,25 @@ const SteerTick = 50 * time.Millisecond
 // that ends without settlement returns (false, nil), which the root maps to
 // steer_timeout. The poll loop mirrors interruptForSteer exactly (#33624).
 func WaitInterrupt(ctx context.Context, interrupt func(context.Context) (bool, error), settled func(context.Context) bool) (bool, error) {
+	if interrupt == nil {
+		return false, nil
+	}
 	ctx, cancel := context.WithTimeout(ctx, InterruptWindow)
 	defer cancel()
 	done, err := interrupt(ctx)
 	if err != nil && ctx.Err() == nil {
 		return false, err
 	}
+	if done && ctx.Err() == nil {
+		return true, nil
+	}
+	if settled == nil {
+		return false, nil
+	}
 	tick := time.NewTicker(SteerTick)
 	defer tick.Stop()
 	for ctx.Err() == nil {
-		if done || settled(ctx) {
+		if settled(ctx) {
 			return true, nil
 		}
 		select {
@@ -80,17 +89,24 @@ type InterruptMarker struct {
 
 // Mark records an interrupt attempt at now.
 func (m *InterruptMarker) Mark(now time.Time) {
+	if m == nil {
+		return
+	}
 	m.mu.Lock()
 	m.at = now
 	m.mu.Unlock()
 }
 
-// Age returns how long ago the last attempt was; zero when none.
+// Age returns how long ago the last attempt was; zero when none or when now
+// precedes the recorded attempt time.
 func (m *InterruptMarker) Age(now time.Time) time.Duration {
+	if m == nil {
+		return 0
+	}
 	m.mu.Lock()
 	at := m.at
 	m.mu.Unlock()
-	if at.IsZero() {
+	if at.IsZero() || now.Before(at) {
 		return 0
 	}
 	return now.Sub(at)
@@ -98,6 +114,9 @@ func (m *InterruptMarker) Age(now time.Time) time.Duration {
 
 // Take returns the attempt time and clears it once consumed by a matching settle.
 func (m *InterruptMarker) Take() time.Time {
+	if m == nil {
+		return time.Time{}
+	}
 	m.mu.Lock()
 	at := m.at
 	m.at = time.Time{}
@@ -164,6 +183,9 @@ type TranscriptInterrupt struct{ at time.Time }
 
 // Observe records a transcript row timestamp when parseable.
 func (t *TranscriptInterrupt) Observe(timestamp string) {
+	if t == nil {
+		return
+	}
 	if at, ok := ParseInterruptAt(timestamp); ok {
 		t.at = at
 	}
@@ -171,7 +193,7 @@ func (t *TranscriptInterrupt) Observe(timestamp string) {
 
 // Apply stamps a result map with the bound interrupt time and clears it.
 func (t *TranscriptInterrupt) Apply(result map[string]any) {
-	if t.at.IsZero() {
+	if t == nil || t.at.IsZero() {
 		return
 	}
 	StampInterrupt(result, t.at)
@@ -266,7 +288,12 @@ type AnswerOnlyGuards struct {
 	active map[string]time.Time // session -> expiry
 }
 
-// Arm marks session's next turn as answer-only until disarmed or ttl.
+func answerOnlyExpired(expiry, now time.Time) bool {
+	return now.After(expiry) || expiry.Sub(now) > AnswerOnlyTTL
+}
+
+// Arm marks session's next turn as answer-only until disarmed or ttl, pruning
+// already-expired sessions so lost results do not leak map entries.
 func (g *AnswerOnlyGuards) Arm(session string, now time.Time) {
 	if g == nil || session == "" {
 		return
@@ -275,6 +302,12 @@ func (g *AnswerOnlyGuards) Arm(session string, now time.Time) {
 	defer g.mu.Unlock()
 	if g.active == nil {
 		g.active = map[string]time.Time{}
+	} else {
+		for sid, expiry := range g.active {
+			if answerOnlyExpired(expiry, now) {
+				delete(g.active, sid)
+			}
+		}
 	}
 	g.active[session] = now.Add(AnswerOnlyTTL)
 }
@@ -334,7 +367,7 @@ func (g *AnswerOnlyGuards) Blocked(session, toolName string, now time.Time) bool
 	if !ok {
 		return false
 	}
-	if now.After(expiry) {
+	if answerOnlyExpired(expiry, now) {
 		delete(g.active, session)
 		return false
 	}

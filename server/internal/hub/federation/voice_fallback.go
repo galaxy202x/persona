@@ -49,9 +49,11 @@ const (
 )
 
 // voiceSignedClient is the signed-URL claim subset the primary's peer-auth verdict carries across the boundary.
-// It mirrors the root signedClient wire shape (url_sign.go); the root adapter rebuilds the full value.
+// It has the root signedClient's fields (url_sign.go) in the same order: the root adapter converts the whole value.
 type voiceSignedClient struct {
 	Exp            int64
+	Platform       string
+	Channel        string
 	ClientProtocol int
 	MinHubProtocol int
 	Build          int64

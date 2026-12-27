@@ -38,9 +38,7 @@ func (c *codexRemote) request(m codexMessage) {
 		return
 	}
 	r.ThreadID, r.ItemID = firstNonEmpty(r.ThreadID, r.ConversationID), firstNonEmpty(r.ItemID, r.CallID)
-	if m.Method != "item/commandExecution/requestApproval" {
-		r.AvailableDecisions = nil
-	}
+	r.NormalizeAdvertisedDecisions(m.Method)
 	key := codexRequestKey(m.ID)
 	if key == "" {
 		return

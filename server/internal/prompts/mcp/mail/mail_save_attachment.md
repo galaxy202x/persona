@@ -1,4 +1,4 @@
-Save one attachment (up to 25 MB) under attachments/mail on your computer and return its path. Use the attachment_id from mail_read. Existing names get a numbered suffix. Does not change read status.{{template "shared/mcp_language" .}}
+Save a mail_read attachment locally under attachments/mail (25 MB max). Returns a unique path. Leaves read status unchanged.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -12,18 +12,21 @@ Save one attachment (up to 25 MB) under attachments/mail on your computer and re
     },
     "mailbox": {
       "type": "string",
-      "description": "Mailbox name, default INBOX"
+      "description": "Default INBOX"
     },
     "attachment_id": {
-      "type": "string",
-      "description": "ID from mail_read"
+      "type": "string"
     },
     "dir": {
       "type": "string",
-      "description": "Subfolder to save into, relative (e.g. bills/2026-10); no absolute paths, '..' or hidden folders"
+      "description": "Relative subfolder without .. or hidden folders"
     }
   },
-  "required": ["account_id", "uid", "attachment_id"],
+  "required": [
+    "account_id",
+    "uid",
+    "attachment_id"
+  ],
   "additionalProperties": false
 }
 ```

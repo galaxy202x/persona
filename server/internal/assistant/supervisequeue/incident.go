@@ -1,6 +1,7 @@
 package supervisequeue
 
 import (
+	"cmp"
 	"strings"
 	"time"
 
@@ -68,7 +69,8 @@ func advance(i *Incident, o Observation, main string, grace time.Duration, budge
 			}
 			*i = Incident{Cause: o.cause, Key: o.key + "@" + now.Format(time.RFC3339Nano),
 				Detail: o.detail, Supervisor: o.supervisor, WokeAt: now, Repeated: i.Repeated || !reassigned,
-				EscalatedAt: i.EscalatedAt, EscalationKey: i.EscalationKey}
+				EscalatedAt: i.EscalatedAt, EscalationKey: i.EscalationKey,
+				EscalateAfterSeconds: cmp.Or(o.escalateSeconds, i.EscalateAfterSeconds)}
 			return wake
 		}
 	}

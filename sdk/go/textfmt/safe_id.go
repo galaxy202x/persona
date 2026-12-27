@@ -15,6 +15,7 @@ func SafeID(s string) string {
 	if len(s) > 120 {
 		// Cut back to a whole character: a name that is not valid UTF-8 cannot be created on macOS.
 		s = strings.ToValidUTF8(s[:120], "")
+		s = strings.TrimRight(s, "._")
 	}
 	return s
 }

@@ -74,7 +74,7 @@ func Resolve(tag string) Lang {
 // Args are a text's {placeholders}.
 type Args map[string]string
 
-// T is key's text in l, then in English, then the key itself, with {name} placeholders filled.
+// T is key's text in l, then in English, then the key itself, with {name} placeholders filled in a single pass.
 func T(l Lang, key string, args ...Args) string {
 	text, ok := catalog(l)[key]
 	if !ok {
@@ -83,12 +83,28 @@ func T(l Lang, key string, args ...Args) string {
 	if !ok {
 		return key
 	}
+	if len(args) == 0 {
+		return text
+	}
+	merged := map[string]string{}
 	for _, a := range args {
 		for k, v := range a {
-			text = strings.ReplaceAll(text, "{"+k+"}", v)
+			merged[k] = v
 		}
 	}
-	return text
+	if len(merged) == 0 {
+		return text
+	}
+	keys := make([]string, 0, len(merged))
+	for k := range merged {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([]string, 0, len(keys)*2)
+	for _, k := range keys {
+		pairs = append(pairs, "{"+k+"}", merged[k])
+	}
+	return strings.NewReplacer(pairs...).Replace(text)
 }
 
 // Has says whether every language has key.

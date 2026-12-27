@@ -1,6 +1,7 @@
 package promisecheck
 
 import (
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestRecurringPromises(t *testing.T) {
@@ -220,4 +222,69 @@ func TestInvalidWritesNeverReconcile(t *testing.T) {
 			t.Fatal(tc)
 		}
 	}
+}
+
+func TestMatchesCadenceClockAndWeekdays(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, input, want, promise string
+		ok                               bool
+	}{
+		{"fullwidth colon mismatch", "schedule_followup", `{"cron":"0 9 * * *"}`, "daily check", "我会每天 18：00 核查进度。", false},
+		{"fullwidth colon match", "schedule_followup", `{"cron":"0 18 * * *"}`, "daily check", "我会每天 18：00 核查进度。", true},
+		{"recurring cron clock mismatch", "schedule_followup", `{"cron":"0 9 * * 1,3,5"}`, "recurring check", "我会定期在 18:00 核查。", false},
+		{"recurring cron clock match", "schedule_followup", `{"cron":"0 18 * * 1,3,5"}`, "recurring check", "我会定期在 18:00 核查。", true},
+		{"routine duplicate weekdays not daily", "schedule_routine", `{"time":"09:00","weekdays":[1,1,1,1,1,1,1]}`, "daily check", "", false},
+		{"routine all 7 weekdays with dup is daily", "schedule_routine", `{"time":"09:00","weekdays":[1,2,3,4,5,6,7,7]}`, "daily check", "", true},
+		{"routine duplicate single weekday is weekly", "schedule_routine", `{"time":"09:00","weekdays":[2,2]}`, "weekly check", "", true},
+		{"routine out-of-range weekday rejected", "schedule_routine", `{"time":"09:00","weekdays":[9]}`, "weekly check", "", false},
+		{"routine zero weekday rejected for recurring", "schedule_routine", `{"time":"09:00","weekdays":[0]}`, "recurring check", "", false},
+		{"every without at fails explicit clock", "schedule_followup", `{"every":"24h"}`, "daily check", "我会每天 18:00 核查进度。", false},
+		{"every with relative at fails explicit clock", "schedule_followup", `{"every":"24h","at":"1d"}`, "daily check", "我会每天 18:00 核查进度。", false},
+		{"every with wrong rfc3339 clock fails", "schedule_followup", `{"every":"24h","at":"2026-01-02T09:00:00Z"}`, "daily check", "我会每天 18:00 核查进度。", false},
+		{"every with matching rfc3339 clock passes", "schedule_followup", `{"every":"24h","at":"2026-01-02T18:00:00Z"}`, "daily check", "我会每天 18:00 核查进度。", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchesCadence(tc.tool, []byte(tc.input), tc.want, tc.promise); got != tc.ok {
+				t.Fatalf("matchesCadence(%s, %s, %q, %q) = %v, want %v", tc.tool, tc.input, tc.want, tc.promise, got, tc.ok)
+			}
+		})
+	}
+}
+
+func TestMatchesCadenceWeekdaysRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		days := rapid.SliceOfN(rapid.IntRange(-1, 9), 0, 10).Draw(t, "weekdays")
+		want := rapid.SampledFrom([]string{"daily check", "weekly check", "recurring check"}).Draw(t, "want")
+		raw, err := json.Marshal(map[string]any{"time": "09:00", "weekdays": days})
+		if err != nil {
+			t.Fatal(err)
+		}
+		valid := true
+		uniq := map[int]bool{}
+		for _, d := range days {
+			if d < 1 || d > 7 {
+				valid = false
+			} else {
+				uniq[d] = true
+			}
+		}
+		var expect bool
+		if valid {
+			n := len(uniq)
+			if len(days) == 0 {
+				n = 7
+			}
+			switch want {
+			case "recurring check":
+				expect = true
+			case "daily check":
+				expect = n == 7
+			case "weekly check":
+				expect = n == 1
+			}
+		}
+		if got := matchesCadence("schedule_routine", raw, want, ""); got != expect {
+			t.Fatalf("weekdays=%v want=%q: got=%v expect=%v", days, want, got, expect)
+		}
+	})
 }

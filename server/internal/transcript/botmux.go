@@ -312,13 +312,14 @@ func BotmuxSend(command string) *proto.Botmux {
 // an input redirect), on an expansion (a glob, braces, a tilde in an argument) or a quote or here-document is not closed.
 func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 	var cur strings.Builder
-	inWord, delim, strip, delimQuoted := false, "", false, false
+	inWord, wordQuoted, delim, strip, delimQuoted := false, false, "", false, false
 	bracketStart := -1
 	flush := func() {
 		if inWord {
 			words = append(words, cur.String())
 			cur.Reset()
 			inWord = false
+			wordQuoted = false
 		}
 		bracketStart = -1
 	}
@@ -376,6 +377,7 @@ func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 			}
 			cur.WriteString(s[i+1 : i+1+end])
 			inWord = true
+			wordQuoted = true
 			i += end + 2
 		case c == '$' && i+1 < len(s) && s[i+1] == '\'':
 			j := i + 2
@@ -395,6 +397,7 @@ func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 				return nil, "", "", false
 			}
 			inWord = true
+			wordQuoted = true
 			i = j + 1
 		case c == '"':
 			j := i + 1
@@ -415,11 +418,13 @@ func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 				return nil, "", "", false
 			}
 			inWord = true
+			wordQuoted = true
 			i = j + 1
 		case c == '\\' && i+1 < len(s):
 			if s[i+1] != '\n' {
 				cur.WriteByte(s[i+1])
 				inWord = true
+				wordQuoted = true
 			}
 			i += 2
 		case c == '*' || c == '?' || c == ']' && bracketStart >= 0 && cur.Len() > bracketStart:
@@ -439,19 +444,30 @@ func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
 				i++
 			}
-			j := i
-			for j < len(s) && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' {
-				j++
-			}
 			var delimOK bool
-			delim, delimQuoted, delimOK = parseHeredocDelim(s[i:j])
+			delim, delimQuoted, i, delimOK = scanHeredocDelim(s, i)
 			if !delimOK {
 				return nil, "", "", false
 			}
-			i = j
+		case c == '&' && strings.HasPrefix(s[i:], "&>"):
+			// combined stdout+stderr output redirect (&>/dev/null, &>>/tmp/log)
+			flush()
+			i += 2
+			if i < len(s) && s[i] == '>' {
+				i++
+			}
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			next, targetOK := skipRedirectTarget(s, i)
+			if !targetOK {
+				return nil, "", "", false
+			}
+			i = next
 		case c == '>':
-			// an output redirect (2>&1, >/dev/null) changes where the command's output goes, not its words
-			if inWord && (cur.String() == "1" || cur.String() == "2") {
+			// an output redirect (2>&1, >/dev/null) changes where the command's output goes, not its words;
+			// only an unquoted 1 or 2 is a POSIX IO_NUMBER file descriptor.
+			if inWord && !wordQuoted && (cur.String() == "1" || cur.String() == "2") {
 				cur.Reset()
 				inWord = false
 			}
@@ -466,14 +482,11 @@ func shellWords(s string) (words []string, heredoc, rest string, ok bool) {
 			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
 				i++
 			}
-			j := i
-			for j < len(s) && strings.IndexByte(" \t\n|;&<>()`$'\"", s[j]) < 0 {
-				j++
-			}
-			if j == i {
+			next, targetOK := skipRedirectTarget(s, i)
+			if !targetOK {
 				return nil, "", "", false
 			}
-			i = j
+			i = next
 		case strings.IndexByte("<>()`$&", c) >= 0:
 			if c == '$' && (i+1 >= len(s) || !shellParameterStart(s[i+1])) {
 				cur.WriteByte(c)
@@ -623,44 +636,116 @@ func botmuxCommand(name string, input json.RawMessage) string {
 	return in.Command
 }
 
-// parseHeredocDelim parses a POSIX shell here-document delimiter word, reporting whether any character
-// was quoted (single quote, double quote, or backslash), which suppresses shell expansion in the body.
-func parseHeredocDelim(raw string) (delim string, quoted, ok bool) {
-	var b strings.Builder
-	for i := 0; i < len(raw); {
-		switch raw[i] {
-		case '\'':
-			end := strings.IndexByte(raw[i+1:], '\'')
+// skipRedirectTarget advances past one static output-redirect target word (unquoted, single-quoted,
+// double-quoted without expansions, ANSI-C quoted, or backslash-escaped), failing closed on expansions or unclosed quotes.
+func skipRedirectTarget(s string, i int) (int, bool) {
+	j := i
+	for j < len(s) {
+		switch c := s[j]; {
+		case strings.IndexByte(" \t\n|;&<>()", c) >= 0:
+			return j, j > i
+		case c == '\'':
+			end := strings.IndexByte(s[j+1:], '\'')
 			if end < 0 {
-				return "", false, false
+				return 0, false
 			}
-			b.WriteString(raw[i+1 : i+1+end])
-			quoted = true
-			i += end + 2
-		case '"':
-			end := strings.IndexByte(raw[i+1:], '"')
-			if end < 0 {
-				return "", false, false
+			j += end + 2
+		case c == '$' && j+1 < len(s) && s[j+1] == '\'':
+			k := j + 2
+			for ; k < len(s) && s[k] != '\''; k++ {
+				if s[k] == '\\' && k+1 < len(s) {
+					k++
+					if _, ok := ansiEscape(s[k]); !ok {
+						return 0, false
+					}
+				}
 			}
-			b.WriteString(raw[i+1 : i+1+end])
-			quoted = true
-			i += end + 2
-		case '\\':
-			if i+1 >= len(raw) {
-				return "", false, false
+			if k >= len(s) {
+				return 0, false
 			}
-			b.WriteByte(raw[i+1])
-			quoted = true
-			i += 2
+			j = k + 1
+		case c == '"':
+			k := j + 1
+			for ; k < len(s) && s[k] != '"'; k++ {
+				switch {
+				case s[k] == '\\' && k+1 < len(s) && strings.IndexByte("\"\\$`\n", s[k+1]) >= 0:
+					k++
+				case s[k] == '$' || s[k] == '`':
+					return 0, false
+				}
+			}
+			if k >= len(s) {
+				return 0, false
+			}
+			j = k + 1
+		case c == '\\':
+			if j+1 >= len(s) {
+				return 0, false
+			}
+			j += 2
+		case c == '`' || c == '*' || c == '?' || (c == '$' && j+1 < len(s) && shellParameterStart(s[j+1])):
+			return 0, false
 		default:
-			b.WriteByte(raw[i])
-			i++
+			j++
 		}
 	}
-	if b.Len() == 0 {
-		return "", false, false
+	return j, j > i
+}
+
+// scanHeredocDelim scans and unquotes a POSIX shell here-document delimiter word starting at s[i], stopping at
+// unquoted whitespace or shell metacharacters and reporting whether any character was quoted (which suppresses
+// shell expansion in the body).
+func scanHeredocDelim(s string, i int) (delim string, quoted bool, next int, ok bool) {
+	var b strings.Builder
+	j := i
+	for j < len(s) {
+		switch c := s[j]; {
+		case strings.IndexByte(" \t\n|;&<>()", c) >= 0:
+			goto done
+		case c == '\'':
+			end := strings.IndexByte(s[j+1:], '\'')
+			if end < 0 {
+				return "", false, 0, false
+			}
+			b.WriteString(s[j+1 : j+1+end])
+			quoted = true
+			j += end + 2
+		case c == '"':
+			k := j + 1
+			for ; k < len(s) && s[k] != '"'; k++ {
+				if s[k] == '\\' && k+1 < len(s) && strings.IndexByte("\"\\\n", s[k+1]) >= 0 {
+					k++
+					if s[k] != '\n' {
+						b.WriteByte(s[k])
+					}
+					continue
+				}
+				b.WriteByte(s[k])
+			}
+			if k >= len(s) {
+				return "", false, 0, false
+			}
+			quoted = true
+			j = k + 1
+		case c == '\\':
+			if j+1 >= len(s) {
+				return "", false, 0, false
+			}
+			if s[j+1] != '\n' {
+				b.WriteByte(s[j+1])
+				quoted = true
+			}
+			j += 2
+		default:
+			b.WriteByte(c)
+			j++
+		}
 	}
-	return b.String(), quoted, true
+done:
+	if b.Len() == 0 {
+		return "", false, 0, false
+	}
+	return b.String(), quoted, j, true
 }
 
 // hasUnquotedHeredocExpansion reports whether an unquoted heredoc body contains shell expansions

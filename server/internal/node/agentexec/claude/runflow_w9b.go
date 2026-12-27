@@ -420,11 +420,12 @@ func ResolveSettingsFile(dir string) string {
 // permissions.allow). A non-object parent where an object is expected is an error naming path and the object key,
 // matching the node's prior generic-map merge exactly (including a JSON null parent, which is replaced).
 func EditSettingJSON(path string, b []byte, key string, value any) ([]byte, error) {
-	raw := map[string]json.RawMessage{}
-	if len(b) > 0 {
-		if err := json.Unmarshal(b, &raw); err != nil {
-			return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
-		}
+	raw, err := decodeSettingsRaw(b)
+	if err != nil {
+		return nil, fmt.Errorf("%s is not valid JSON: %w", path, err)
+	}
+	if raw == nil {
+		raw = map[string]json.RawMessage{}
 	}
 	if obj, leaf, nested := strings.Cut(key, "."); nested {
 		m, err := nestedObject(raw, obj, path)

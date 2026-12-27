@@ -400,12 +400,12 @@ func (n *Node) paneFromMetadata(id string) string {
 	defer n.mu.Unlock()
 	for _, layout := range n.layouts {
 		for _, p := range layout.panes {
-			if p.PaneID != "" && (p.SessionID() == id || p.Tokens[personaTabToken] == id || n.panes[p.PaneID] == id) {
+			if p.PaneID != "" && (p.SessionID() == id || p.Tokens[personaTabToken] == id || n.panes.Session(p.PaneID) == id) {
 				return p.PaneID
 			}
 		}
 	}
-	for pane, sid := range n.panes {
+	for pane, sid := range n.panes.All() {
 		if sid == id && pane != "" {
 			return pane
 		}

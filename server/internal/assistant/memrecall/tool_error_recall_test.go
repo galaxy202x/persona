@@ -95,8 +95,15 @@ func TestExecuteToolErrorRecallCapsDedupAndFailOpen(t *testing.T) {
 				wantPrivate: false,
 			},
 			{
-				name:        "project direction leader",
+				name:        "owner direction leader",
 				own:         memrecall.NewSpaceOwnership("", "").WithOwnerPersonal(true).WithSpaceKnown(true).WithRole("leader"),
+				projects:    []string{"platform-core"},
+				wantDomain:  wire.MemoryBriefDomainGeneral,
+				wantPrivate: true,
+			},
+			{
+				name:        "workspace direction leader",
+				own:         memrecall.NewSpaceOwnership("team-ops", "work").WithOwnerPersonal(true).WithSpaceKnown(true).WithRole("leader"),
 				projects:    []string{"platform-core"},
 				wantDomain:  wire.MemoryBriefDomainWork,
 				wantPrivate: false,

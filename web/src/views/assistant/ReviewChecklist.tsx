@@ -91,7 +91,7 @@ export function ReviewChecklist({
     lookup,
   };
   const counted = list.filter((c) => c.mark !== "unchecked");
-  const criterionRows = list.map((c) => <CriterionRow key={`${todo.manager ?? ""}/${todo.id}/${c.criterion}`} todo={todo} entry={c} authorCtx={authorCtx} verificationDetails={verificationDetails} compact={compact} confidence={taskStoryCriterionConfidence(c, Date.now())} />);
+  const criterionRows = list.map((c) => <CriterionRow key={`${todo.manager ?? ""}/${todo.id}/${c.criterion}`} todo={todo} entry={c} authorCtx={authorCtx} verificationDetails={verificationDetails} compact={compact} confidence={taskStoryCriterionConfidence(c)} />);
   if (verificationDetails) return list.length > 0 && (
     <DisclosureSection data-verify-drawer-checks bodyId={detailsId} lazy chevron="end"
       className="min-w-0 rounded-control border border-line text-meta"

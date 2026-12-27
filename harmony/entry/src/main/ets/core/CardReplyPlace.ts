@@ -7,7 +7,7 @@ export interface AssistantActionTag {
   readonly view: string;
   readonly action: string;
   readonly values: Record<string, string>;
-  readonly html?: string;
+  readonly html?: boolean;
 }
 
 export interface CardReplyParsed {
@@ -62,18 +62,24 @@ export interface CardReplyPlacementPlan {
   readonly outboxBadgeMessageIds: ReadonlySet<string>;
 }
 
-const ACTION_TAG_SUFFIX_RE = /<persona-action\b([^>]*)>([\s\S]*?)<\/persona-action>\s*$/;
+const ACTION_TAG_CLOSE_RE = /<\/persona-action>\s*$/;
+const ACTION_TAG_OPEN_RE = /^<persona-action\b([^>]*)>([\s\S]*)$/;
 const ATTR_RE = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 const OPENING_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 
 function unescapeXml(value: string): string {
-  return value
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&apos;/g, '\'')
-    .replace(/&#39;/g, '\'')
-    .replace(/&amp;/g, '&');
+  return value.replace(/&(lt|gt|amp|quot|#34|#39|apos);/g, (_match: string, entity: string): string => {
+    switch (entity) {
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'amp': return '&';
+      case 'quot':
+      case '#34': return '"';
+      case '#39':
+      case 'apos': return '\'';
+      default: return '';
+    }
+  });
 }
 
 /** Matches Apple's `AssistantViewBlocks.isInsideFence` check so examples inside code fences stay untouched. */
@@ -120,15 +126,12 @@ export function buildCardReplySummary(
   return firstLine || action;
 }
 
-/** Strictly parses a trailing `<persona-action view="..." action="...">{"values":{...}}</persona-action>` tag. */
-export function parseAssistantActionSource(source: string): CardReplyParsed | null {
-  if (!source || !source.includes('<persona-action')) return null;
-  const match = ACTION_TAG_SUFFIX_RE.exec(source);
-  if (!match) return null;
-  if (isInsideMarkdownFence(source, match.index)) return null;
-
-  const attrText = match[1] || '';
-  const rawBody = (match[2] || '').trim();
+function parseActionTagBody(
+  source: string,
+  tagStart: number,
+  attrText: string,
+  rawBody: string
+): CardReplyParsed | null {
   let view = '';
   let action = '';
   ATTR_RE.lastIndex = 0;
@@ -152,21 +155,29 @@ export function parseAssistantActionSource(source: string): CardReplyParsed | nu
     return null;
   }
   if (!decoded) return null;
-  const rawValues = decoded['values'];
-  if (!rawValues || typeof rawValues !== 'object' || Array.isArray(rawValues)) return null;
-  const valuesObj = rawValues as Record<string, Object>;
-  const values: Record<string, string> = {};
-  const valueKeys = Object.keys(valuesObj);
-  for (let i = 0; i < valueKeys.length; i++) {
-    const k = valueKeys[i];
-    const v = valuesObj[k];
-    if (typeof v !== 'string') return null;
-    values[k] = v;
+  const decodedKeys = Object.keys(decoded);
+  for (let i = 0; i < decodedKeys.length; i++) {
+    const k = decodedKeys[i];
+    if (k !== 'values' && k !== 'html') return null;
   }
-  const htmlVal = decoded['html'];
-  if (htmlVal !== undefined && typeof htmlVal !== 'string') return null;
+  if (Object.prototype.hasOwnProperty.call(decoded, 'html') && decoded['html'] !== true) {
+    return null;
+  }
+  const rawValues = decoded['values'];
+  const values: Record<string, string> = {};
+  if (rawValues !== undefined) {
+    if (rawValues === null || typeof rawValues !== 'object' || Array.isArray(rawValues)) return null;
+    const valuesObj = rawValues as Record<string, Object>;
+    const valueKeys = Object.keys(valuesObj);
+    for (let i = 0; i < valueKeys.length; i++) {
+      const k = valueKeys[i];
+      const v = valuesObj[k];
+      if (typeof v !== 'string') return null;
+      values[k] = v;
+    }
+  }
 
-  const cleanText = source.slice(0, match.index).replace(/[\r\n]+$/, '').trimEnd();
+  const cleanText = source.slice(0, tagStart).replace(/[\r\n]+$/, '').trimEnd();
   const sorted = sortedCardReplyValues(values);
   return {
     text: cleanText,
@@ -176,6 +187,30 @@ export function parseAssistantActionSource(source: string): CardReplyParsed | nu
     sortedValues: sorted,
     summary: buildCardReplySummary(sorted, action, cleanText)
   };
+}
+
+/** Strictly parses a trailing `<persona-action view="..." action="...">{"values":{...}}</persona-action>` tag. */
+export function parseAssistantActionSource(source: string): CardReplyParsed | null {
+  if (!source || !source.includes('<persona-action')) return null;
+  const closeMatch = ACTION_TAG_CLOSE_RE.exec(source);
+  if (!closeMatch) return null;
+  const closeIdx = closeMatch.index;
+  const prevClose = closeIdx > 0 ? source.lastIndexOf('</persona-action>', closeIdx - 1) : -1;
+  const minOpen = prevClose >= 0 ? prevClose + '</persona-action>'.length : 0;
+
+  let openIdx = source.lastIndexOf('<persona-action', closeIdx);
+  while (openIdx >= minOpen) {
+    if (!isInsideMarkdownFence(source, openIdx)) {
+      const openMatch = ACTION_TAG_OPEN_RE.exec(source.slice(openIdx, closeIdx));
+      if (openMatch) {
+        const parsed = parseActionTagBody(source, openIdx, openMatch[1] || '', (openMatch[2] || '').trim());
+        if (parsed) return parsed;
+      }
+    }
+    if (openIdx === 0) break;
+    openIdx = source.lastIndexOf('<persona-action', openIdx - 1);
+  }
+  return null;
 }
 
 /** The text item a body card key names (`<item id>/<n>`), or the view ID itself for a feed card. */

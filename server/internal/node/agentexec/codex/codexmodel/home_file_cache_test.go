@@ -60,3 +60,60 @@ func TestHomeFileCacheMissingFile(t *testing.T) {
 		t.Fatalf("missing file: ok=%v loads=%d", ok, loads)
 	}
 }
+
+func TestHomeFileCacheZeroValueNilLoadFileSwitchAndMissingEviction(t *testing.T) {
+	home := t.TempDir()
+	t0 := time.Date(2026, 12, 27, 10, 0, 0, 0, time.UTC)
+	fileA := filepath.Join(home, "a.json")
+	fileB := filepath.Join(home, "b.json")
+	for _, f := range []string{fileA, fileB} {
+		if err := os.WriteFile(f, []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(f, t0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Zero-value cache must work without NewHomeFileCache and must not panic on nil load.
+	var zero codexmodel.HomeFileCache[testEffort]
+	if _, ok := zero.Lookup(fileA, home, "gpt-a", nil); ok {
+		t.Fatal("nil load must report listed=false")
+	}
+	e, ok := zero.Lookup(fileA, home, "gpt-a", func(string) map[string]testEffort {
+		return map[string]testEffort{"gpt-a": {Level: "from-a"}}
+	})
+	if !ok || e.Level != "from-a" {
+		t.Fatalf("zero-value lookup fileA = (%+v, %v), want from-a", e, ok)
+	}
+
+	// Switching file path for the same home (with identical mtime and size) must reload instead of returning stale fileA data.
+	e, ok = zero.Lookup(fileB, home, "gpt-a", func(string) map[string]testEffort {
+		return map[string]testEffort{"gpt-a": {Level: "from-b"}}
+	})
+	if !ok || e.Level != "from-b" {
+		t.Fatalf("file switch lookup fileB = (%+v, %v), want from-b", e, ok)
+	}
+
+	// Removing fileB and recreating it with identical mtime/size must not serve the stale pre-removal entry.
+	if err := os.Remove(fileB); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := zero.Lookup(fileB, home, "gpt-a", func(string) map[string]testEffort {
+		return map[string]testEffort{"gpt-a": {Level: "should-not-run"}}
+	}); ok {
+		t.Fatal("deleted file returned listed=true")
+	}
+	if err := os.WriteFile(fileB, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(fileB, t0, t0); err != nil {
+		t.Fatal(err)
+	}
+	e, ok = zero.Lookup(fileB, home, "gpt-a", func(string) map[string]testEffort {
+		return map[string]testEffort{"gpt-a": {Level: "recreated"}}
+	})
+	if !ok || e.Level != "recreated" {
+		t.Fatalf("recreated fileB = (%+v, %v), want recreated", e, ok)
+	}
+}

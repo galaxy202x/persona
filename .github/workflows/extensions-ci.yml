@@ -197,4 +197,5 @@ jobs:
             (cd "$ext_dir" && python3 -I -B -m unittest discover -s tests)
           fi
           bash scripts/extensions/package.sh "$EXT_ID" >/dev/null
+          python3 -I scripts/extensions/check-program-version.py "$EXT_ID"
           echo "$EXT_ID $(python3 -I scripts/extensions/manifest.py version "$EXT_ID"): ok"

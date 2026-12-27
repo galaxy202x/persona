@@ -63,7 +63,7 @@ func (t *TurnTTFTTracker) entryLocked(id string, now time.Time) *ttftSessionStat
 			var oldestKey string
 			var oldestTime time.Time
 			for k, v := range t.sessions {
-				if oldestKey == "" || v.touchedAt.Before(oldestTime) {
+				if oldestKey == "" || v.touchedAt.Before(oldestTime) || (v.touchedAt.Equal(oldestTime) && k < oldestKey) {
 					oldestKey, oldestTime = k, v.touchedAt
 				}
 			}
@@ -259,8 +259,11 @@ func (st *ttftSessionState) bindLocked(itemID string, ms int64) {
 	}
 	if len(st.boundOrder) >= ttftMaxItemsPerSession {
 		evict := st.boundOrder[0]
-		st.boundOrder = st.boundOrder[1:]
 		delete(st.bound, evict)
+		copy(st.boundOrder, st.boundOrder[1:])
+		st.boundOrder[len(st.boundOrder)-1] = itemID
+		st.bound[itemID] = ms
+		return
 	}
 	st.bound[itemID] = ms
 	st.boundOrder = append(st.boundOrder, itemID)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -100,6 +101,10 @@ func TestConvergeSendResult(t *testing.T) {
 		{"502 without delivered converges unknown", http.StatusBadGateway, `{"code":"node_unreachable"}`, proto.MessageSendUnknown, false, "unknown"},
 		{"408 request timeout converges unknown", http.StatusRequestTimeout, `{"code":"timeout"}`, proto.MessageSendUnknown, false, "unknown"},
 		{"500 non-json converges unknown", http.StatusInternalServerError, ``, proto.MessageSendUnknown, false, "unknown"},
+		{"500 empty delivered string converges unknown", http.StatusInternalServerError, `{"code":"timeout","delivered":""}`, proto.MessageSendUnknown, false, "unknown"},
+		{"502 null delivered converges unknown", http.StatusBadGateway, `{"code":"node_unreachable","delivered":null}`, proto.MessageSendUnknown, false, "unknown"},
+		{"503 existing non-empty delivered preserved", http.StatusServiceUnavailable, `{"code":"error","delivered":"later"}`, proto.MessageSendUnknown, false, "later"},
+		{"500 case-variant Delivered key converges unknown", http.StatusInternalServerError, `{"code":"timeout","Delivered":""}`, proto.MessageSendUnknown, false, "unknown"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state, outBody, forget := ConvergeSendResult(tc.status, []byte(tc.body))
@@ -114,6 +119,10 @@ func TestConvergeSendResult(t *testing.T) {
 			if decoded.Delivered != tc.wantDelivered {
 				t.Fatalf("ConvergeSendResult(%d, %s) body delivered = %q (body=%s), want %q",
 					tc.status, tc.body, decoded.Delivered, string(outBody), tc.wantDelivered)
+			}
+			if tc.wantDelivered == "unknown" && strings.Contains(string(outBody), `"Delivered"`) {
+				t.Fatalf("ConvergeSendResult(%d, %s) retained duplicate case-variant Delivered key: %s",
+					tc.status, tc.body, string(outBody))
 			}
 		})
 	}

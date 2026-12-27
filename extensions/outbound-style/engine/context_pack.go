@@ -117,14 +117,17 @@ func FilterSnippets(
 	return out, filteredCount
 }
 
-// SanitizeSnippetText strips internal runtime identifiers (todo_*, ix_*, sess_*, act_*) and local
-// host filesystem paths (/Users/..., /home/..., /var/..., /private/..., C:\...), collapses
+// SanitizeSnippetText strips invisible Unicode format (BiDi/zero-width) and
+// non-whitespace control runes, removes internal runtime identifiers
+// (todo_*, ix_*, sess_*, act_*) and local host filesystem paths
+// (/Users/..., /home/..., /var/..., /private/..., C:\...), collapses
 // whitespace, and truncates cleanly to <= maxRunes (default MaxSnippetRunes = 200).
 func SanitizeSnippetText(raw string, maxRunes int) string {
 	if maxRunes <= 0 {
 		maxRunes = MaxSnippetRunes
 	}
-	stripped := stripInternalTokensAndPaths(normalizeLF(raw))
+	cleaned := stripInvisibleAndNonSpaceControl(normalizeLF(raw))
+	stripped := stripInternalTokensAndPaths(cleaned)
 	collapsed := strings.Join(strings.Fields(stripped), " ")
 	if collapsed == "" {
 		return ""
@@ -141,6 +144,18 @@ func SanitizeSnippetText(raw string, maxRunes int) string {
 		return string(runes[:maxRunes])
 	}
 	return trimmed + "…"
+}
+
+func stripInvisibleAndNonSpaceControl(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		if unicode.IsControl(r) && !unicode.IsSpace(r) {
+			return -1
+		}
+		return r
+	}, s)
 }
 
 func stripInternalTokensAndPaths(s string) string {

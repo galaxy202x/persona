@@ -369,6 +369,9 @@ func publicMeetingRecord(m store.MeetingRecord) store.MeetingRecord {
 	if pub.Error != "" {
 		pub.Error = proactive.SanitizeOutbound(pub.Error)
 	}
+	if pub.EndReason != "" {
+		pub.EndReason = proactive.SanitizeOutbound(pub.EndReason)
+	}
 	return pub
 }
 
@@ -881,6 +884,7 @@ func (s *Service) toolMeetingTranscript(args json.RawMessage) (wire.MCPToolCallR
 		"meeting_no":     pub.MeetingNo,
 		"topic":          pub.Topic,
 		"status":         pub.Status,
+		"end_reason":     pub.EndReason,
 		"lines_count":    linesCount,
 		"summary":        pub.Summary,
 		"error":          pub.Error,

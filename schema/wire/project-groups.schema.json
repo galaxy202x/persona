@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "project-groups.schema.json",
+  "title": "Workspace project groups",
+  "description": "The full-device project group manager. Fields keep their JSON names across independent client and node upgrades.",
+  "x-out": {
+    "go": "server/internal/proto/project_groups_gen.go",
+    "ts": "web/src/lib/project-groups-wire.ts",
+    "kotlin": "android/core/contracts/src/main/kotlin/persona/core/contracts/generated/ProjectGroupsWire.kt"
+  },
+  "x-decode": "strict",
+  "$defs": {
+    "ProjectGroupID": {
+      "type": "string", "x-id": "ProjectGroupID",
+      "description": "One native project group on a computer and host."
+    },
+    "WorkspaceProjectID": {
+      "type": "string", "x-id": "WorkspaceProjectID",
+      "description": "The project being moved. Independent of the workspace used to open the manager."
+    },
+    "ProjectGroupWorkspaceID": {
+      "type": "string", "x-id": "ProjectGroupWorkspaceID",
+      "description": "The local workspace anchoring a group catalog request."
+    },
+    "ProjectGroupHostKind": {
+      "type": "string", "x-text": "ProjectGroupHostKind",
+      "description": "The selected workspace source. The node validates its registered host kind."
+    },
+    "ProjectGroupOperation": {
+      "type": "string", "x-enum": "closed",
+      "enum": ["list", "create", "rename", "delete", "move", "ungroup"]
+    },
+    "ProjectGroupsRequest": {
+      "description": "A single operation. Writes must reference the catalog the user saw. Only an explicit ungroup clears membership.",
+      "type": "object",
+      "required": ["kind", "workspace_id", "op"],
+      "properties": {
+        "kind": {"$ref": "#/$defs/ProjectGroupHostKind"},
+        "workspace_id": {"$ref": "#/$defs/ProjectGroupWorkspaceID"},
+        "op": {"$ref": "#/$defs/ProjectGroupOperation"},
+        "revision": {"type": "string"},
+        "group_id": {"$ref": "#/$defs/ProjectGroupID"},
+        "parent_id": {"$ref": "#/$defs/ProjectGroupID"},
+        "project_id": {"$ref": "#/$defs/WorkspaceProjectID"},
+        "name": {"type": "string"},
+        "confirm": {"type": "boolean"},
+        "locale": {"type": "string"}
+      }
+    },
+    "WorkspaceProjectGroup": {
+      "description": "Includes empty groups. Path is a display breadcrumb, never a selector.",
+      "type": "object",
+      "required": ["id", "name", "path", "can_delete", "project_count"],
+      "properties": {
+        "id": {"$ref": "#/$defs/ProjectGroupID"},
+        "name": {"type": "string"},
+        "path": {"type": "string"},
+        "can_delete": {"type": "boolean"},
+        "project_count": {"type": "integer", "minimum": 0},
+        "parent_id": {"$ref": "#/$defs/ProjectGroupID"}
+      }
+    },
+    "WorkspaceProjectEntry": {
+      "description": "A local project in the native host catalog.",
+      "type": "object",
+      "required": ["id", "name", "path"],
+      "properties": {
+        "id": {"$ref": "#/$defs/WorkspaceProjectID"},
+        "name": {"type": "string"},
+        "path": {"type": "string"},
+        "group_id": {"$ref": "#/$defs/ProjectGroupID"}
+      }
+    },
+    "ProjectGroupsResult": {
+      "description": "A fresh catalog in host order, including after a write.",
+      "type": "object",
+      "required": ["revision", "groups", "projects"],
+      "properties": {
+        "revision": {"type": "string"},
+        "groups": {"type": "array", "items": {"$ref": "#/$defs/WorkspaceProjectGroup"}},
+        "projects": {"type": "array", "items": {"$ref": "#/$defs/WorkspaceProjectEntry"}},
+        "changed_group_id": {"$ref": "#/$defs/ProjectGroupID"}
+      }
+    }
+  }
+}

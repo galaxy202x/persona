@@ -189,11 +189,21 @@ func ConvergeSendResult(status int, body []byte) (proto.MessageSendStatus, []byt
 func ensureDeliveredUnknown(body []byte) []byte {
 	var obj map[string]any
 	if len(body) > 0 && json.Unmarshal(body, &obj) == nil && obj != nil {
-		if _, exists := obj["delivered"]; !exists {
-			obj["delivered"] = "unknown"
-			if b, err := json.Marshal(obj); err == nil {
-				return append(b, '\n')
+		for k, v := range obj {
+			if strings.EqualFold(k, "delivered") {
+				if s, ok := v.(string); ok && s != "" {
+					return body
+				}
 			}
+		}
+		for k := range obj {
+			if k != "delivered" && strings.EqualFold(k, "delivered") {
+				delete(obj, k)
+			}
+		}
+		obj["delivered"] = "unknown"
+		if b, err := json.Marshal(obj); err == nil {
+			return append(b, '\n')
 		}
 		return body
 	}
@@ -314,4 +324,22 @@ func SendOutcome(err error) string {
 	}
 	// No answer (the connection closed, the deadline passed): the node had the request and may have typed it.
 	return db.SendStateUnknown
+}
+
+// RPCCodeOf returns the JSON-RPC error code carried by err, or "" when err is not an *rpc.Error.
+func RPCCodeOf(err error) string {
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		return re.Code
+	}
+	return ""
+}
+
+// ErrorCodeOf returns the JSON "code" field of an error response body, or "" when absent.
+func ErrorCodeOf(body []byte) string {
+	var e struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(body, &e)
+	return e.Code
 }

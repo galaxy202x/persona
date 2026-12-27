@@ -17,7 +17,8 @@ import {
   readUploadImage, STATE_EXPORT_MAX,
   type EditDraftMeta, type EditEncodedPayload, type EditInitial, type PickedUploadImage, type UploadStateInput,
 } from "../../lib/look-upload-states";
-import { PERSONA_STATES, type LookView, type PersonaInfo, type PersonaState } from "../../lib/persona";
+import type { LookView, PersonaInfo, PersonaState } from "../../lib/persona";
+import { PERSONA_STATES } from "../../lib/persona-states";
 import { Button, cx, Dialog, Switch } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
 import { PRESET_COLORS } from "../../ui/look";

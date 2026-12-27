@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"unsafe"
 
+	"github.com/nwverse/persona/server/internal/osproc"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,6 +28,9 @@ func supportedOS() bool {
 }
 
 func landlockABI() (uintptr, error) {
+	if osproc.IsHarmonyOS() {
+		return 0, errors.New("HarmonyOS does not support Landlock")
+	}
 	abi, _, errno := unix.Syscall(unix.SYS_LANDLOCK_CREATE_RULESET, 0, 0, unix.LANDLOCK_CREATE_RULESET_VERSION)
 	if errno != 0 {
 		return 0, fmt.Errorf("query Landlock: %w", errno)

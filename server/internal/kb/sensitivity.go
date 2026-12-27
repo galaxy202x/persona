@@ -2,6 +2,7 @@ package kb
 
 import (
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -189,34 +190,139 @@ func (e *Engine) EntitySensitivity(kind, id string) (sensitive bool, category st
 	}
 }
 
-// EntitySensitivityFromRel resolves a store-relative search path (docs/<id>.json, meetings/<id>.json, events/<id>.json,
-// projects/<id>/..., people/<id>/..., chats/<id>/..., topics/<id>/..., recordings/<id>/...) to its entity sensitivity.
-func (e *Engine) EntitySensitivityFromRel(rel string) (sensitive bool, category string, ok bool) {
+func parseEntityRel(rel string) (kind, id string, ok bool) {
 	p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(rel)), "/")
 	kind, rest, found := strings.Cut(p, "/")
 	if !found || rest == "" {
-		return false, "", false
+		return "", "", false
 	}
-	var id string
 	switch kind {
 	case KindDoc, KindMeeting, KindEvent:
 		if strings.Contains(rest, "/") {
-			return false, "", false
+			return "", "", false
 		}
 		var hasSuffix bool
 		id, hasSuffix = strings.CutSuffix(rest, ".json")
 		if !hasSuffix || id == "" {
-			return false, "", false
+			return "", "", false
 		}
 	case KindProject, KindPerson, KindChat, KindTopic, KindRecording:
 		id, _, _ = strings.Cut(rest, "/")
 		if id == "" || strings.HasPrefix(id, ".") {
-			return false, "", false
+			return "", "", false
 		}
 	default:
+		return "", "", false
+	}
+	return kind, id, true
+}
+
+// EntitySensitivityFromRel resolves a store-relative search path (docs/<id>.json, meetings/<id>.json, events/<id>.json,
+// projects/<id>/..., people/<id>/..., chats/<id>/..., topics/<id>/..., recordings/<id>/...) to its entity sensitivity.
+func (e *Engine) EntitySensitivityFromRel(rel string) (sensitive bool, category string, ok bool) {
+	kind, id, parsed := parseEntityRel(rel)
+	if !parsed {
 		return false, "", false
 	}
 	return e.EntitySensitivity(kind, id)
+}
+
+func (e *Engine) entitySensitivityStrict(kind, id string) (sensitive bool, category string, exists bool, err error) {
+	if e == nil || e.Store == nil {
+		return false, "", false, nil
+	}
+	if id == "" || SafeID(id) != id {
+		return false, "", false, errors.New("invalid entity id")
+	}
+	switch kind {
+	case KindDoc, KindMeeting, KindEvent:
+		it, ok, err := e.Store.ItemStrict(kind, id)
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+		sens, cat := SensitivityOfItem(it)
+		return sens, cat, true, nil
+	case KindProject:
+		p, ok, err := e.Store.ProjectStrict(id)
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+		sens, cat := SensitivityOfTagging(p.Tagging)
+		return sens, cat, true, nil
+	case KindPerson:
+		p, ok, err := e.Store.PersonStrict(id)
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+		sens, cat := SensitivityOfTagging(p.Tagging)
+		return sens, cat, true, nil
+	case KindChat:
+		c, ok, err := e.Store.ChatStrict(id)
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+		sens, cat := SensitivityOfTagging(c.Tagging)
+		return sens, cat, true, nil
+	case KindTopic:
+		var t Topic
+		ok, err := readRegularJSONStrict(e.Store.path(KindTopic, id, "meta.json"), &t)
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+		if t.Slug == "" {
+			return false, "", false, errors.New("invalid topic metadata")
+		}
+		sens, cat := SensitivityOfTagging(t.Tagging)
+		return sens, cat, true, nil
+	case KindRecording:
+		return e.Store.recordingSensitivityStrict(id)
+	default:
+		return false, "", false, nil
+	}
+}
+
+func (s *Store) recordingSensitivityStrict(id string) (sensitive bool, category string, exists bool, err error) {
+	s.recFilesMu.RLock()
+	defer s.recFilesMu.RUnlock()
+	groupUndo, err := s.readKBDocCommitUndo(id)
+	if err != nil {
+		return false, "", false, err
+	}
+	var raw []byte
+	var fromOverlay bool
+	if groupUndo != nil {
+		if data, ok := groupUndo.Files["meta.json"]; ok {
+			raw, fromOverlay = data, true
+		}
+	}
+	if !fromOverlay {
+		undo, err := s.readRecordingUndo(id)
+		if err != nil {
+			return false, "", false, err
+		}
+		if undo != nil {
+			if data, ok := undo.Files["meta.json"]; ok {
+				raw, fromOverlay = data, true
+			}
+		}
+	}
+	if fromOverlay {
+		if raw == nil {
+			return false, "", false, nil
+		}
+	} else {
+		var ok bool
+		raw, ok, err = readRegularFileStrict(s.path(KindRecording, id, "meta.json"))
+		if err != nil || !ok {
+			return false, "", false, err
+		}
+	}
+	var r Recording
+	if err := json.Unmarshal(raw, &r); err != nil {
+		return false, "", false, err
+	}
+	sens, cat := SensitivityOfTagging(r.Tagging)
+	return sens, cat, true, nil
 }
 
 // DocSensitive reports whether an entity carries sensitive information (explicit flag or a sensitive category).
@@ -253,8 +359,15 @@ func DocSkipPath(e *Engine, hide func(sensitive bool, category string) bool) fun
 			sens, cat := SensitivityOfItem(it)
 			return hide != nil && hide(sens, cat)
 		}
-		sens, cat, ok := e.EntitySensitivityFromRel(rel)
-		return ok && hide != nil && hide(sens, cat)
+		kind, id, parsed := parseEntityRel(rel)
+		if !parsed {
+			return false
+		}
+		sens, cat, exists, err := e.entitySensitivityStrict(kind, id)
+		if err != nil {
+			return true
+		}
+		return exists && hide != nil && hide(sens, cat)
 	}
 }
 
@@ -501,26 +614,14 @@ func filterDetailMeta(entityKind string, raw json.RawMessage, hidden func(kind, 
 		delete(obj, "merged_into")
 		changed = true
 	}
-	if excl, ok := obj["excluded"].(map[string]any); ok {
-		exclChanged := false
-		for _, field := range []struct{ key, kind string }{
-			{"projects", KindProject},
-			{"chats", KindChat},
-			{"people", KindPerson},
-		} {
-			if filterMetaStringList(excl, field.key, func(id string) bool { return hidden(field.kind, id) }) {
-				exclChanged = true
-			}
-		}
-		if filterMetaRefList(excl, "items", hidden) {
-			exclChanged = true
-		}
-		if exclChanged {
-			if len(excl) == 0 {
-				delete(obj, "excluded")
-			}
-			changed = true
-		}
+	if filterMetaExcluded(obj, hidden) {
+		changed = true
+	}
+	if filterMetaProvenance(obj, hidden) {
+		changed = true
+	}
+	if filterMetaMerge(obj, hidden) {
+		changed = true
 	}
 	if !changed {
 		return raw
@@ -530,6 +631,126 @@ func filterDetailMeta(entityKind string, raw json.RawMessage, hidden func(kind, 
 		return raw
 	}
 	return b
+}
+
+func filterMetaExcluded(obj map[string]any, hidden func(kind, id string) bool) bool {
+	excl, ok := obj["excluded"].(map[string]any)
+	if !ok {
+		return false
+	}
+	exclChanged := false
+	for _, field := range []struct{ key, kind string }{
+		{"projects", KindProject},
+		{"chats", KindChat},
+		{"people", KindPerson},
+	} {
+		if filterMetaStringList(excl, field.key, func(id string) bool { return hidden(field.kind, id) }) {
+			exclChanged = true
+		}
+	}
+	if filterMetaRefList(excl, "items", hidden) {
+		exclChanged = true
+	}
+	if exclChanged && len(excl) == 0 {
+		delete(obj, "excluded")
+	}
+	return exclChanged
+}
+
+func filterMetaProvenance(obj map[string]any, hidden func(kind, id string) bool) bool {
+	prov, ok := obj["provenance"].(map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, rawEntry := range prov {
+		entry, ok := rawEntry.(map[string]any)
+		if !ok {
+			continue
+		}
+		evList, ok := entry["evidence"].([]any)
+		if !ok {
+			continue
+		}
+		kept := make([]any, 0, len(evList))
+		evChanged := false
+		for _, rawEv := range evList {
+			ev, ok := rawEv.(map[string]any)
+			if ok {
+				if chat, _ := ev["chat"].(string); chat != "" && hidden(KindChat, chat) {
+					evChanged = true
+					continue
+				}
+			}
+			kept = append(kept, rawEv)
+		}
+		if !evChanged {
+			continue
+		}
+		if len(kept) == 0 {
+			delete(entry, "evidence")
+		} else {
+			entry["evidence"] = kept
+		}
+		changed = true
+	}
+	return changed
+}
+
+func filterMetaMerge(obj map[string]any, hidden func(kind, id string) bool) bool {
+	merge, ok := obj["merge"].(map[string]any)
+	if !ok {
+		return false
+	}
+	changed := false
+	for _, field := range []struct{ key, kind string }{
+		{"people", KindPerson},
+		{"chats", KindChat},
+	} {
+		if filterMetaStringList(merge, field.key, func(id string) bool { return hidden(field.kind, id) }) {
+			changed = true
+		}
+	}
+	if filterMetaRefList(merge, "items", hidden) {
+		changed = true
+	}
+	if filterMetaRefList(merge, "moved", hidden) {
+		changed = true
+	}
+	if filterMetaExcluded(merge, hidden) {
+		changed = true
+	}
+	if children, ok := merge["children"].([]any); ok {
+		kept := make([]any, 0, len(children))
+		childChanged := false
+		for _, rawChild := range children {
+			child, ok := rawChild.(map[string]any)
+			if !ok {
+				kept = append(kept, rawChild)
+				continue
+			}
+			if slug, _ := child["slug"].(string); slug != "" && hidden(KindProject, slug) {
+				childChanged = true
+				continue
+			}
+			for _, refKey := range []string{"from", "to"} {
+				if ref, _ := child[refKey].(string); ref != "" && hidden(KindProject, ref) {
+					delete(child, refKey)
+					childChanged = true
+				}
+			}
+			kept = append(kept, child)
+		}
+		if childChanged {
+			if len(kept) == 0 {
+				delete(merge, "children")
+			} else {
+				merge["children"] = kept
+			}
+			changed = true
+		}
+	}
+	return changed
 }
 
 func filterMetaStringList(m map[string]any, key string, hide func(id string) bool) bool {

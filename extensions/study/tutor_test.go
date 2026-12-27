@@ -1,12 +1,16 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -561,5 +565,522 @@ func TestPracticeEdges(t *testing.T) {
 	}
 	if !nlmID.MatchString("nb_1") || nlmID.MatchString("--help") || nlmID.MatchString("-x") {
 		t.Fatal("notebook ids")
+	}
+}
+
+func TestPutExerciseKeepsNewlyStoredExerciseWhenFull(t *testing.T) {
+	st := emptyState()
+	for i := range maxExercises {
+		id := fmt.Sprintf("z%03d", i)
+		st.putExercise(Exercise{
+			ID:       id,
+			Kind:     kindConcept,
+			Question: "Q",
+			Answer:   "A",
+			Hints:    []string{"h"},
+			Created:  t0.Add(time.Duration(i+1) * time.Minute),
+		})
+	}
+	newest := Exercise{
+		ID:       "0000newest",
+		Kind:     kindConcept,
+		Question: "Fresh",
+		Answer:   "A",
+		Hints:    []string{"h"},
+		Created:  t0,
+	}
+	st.putExercise(newest)
+	if len(st.Exercises) != maxExercises {
+		t.Fatalf("exercises len = %d, want %d", len(st.Exercises), maxExercises)
+	}
+	if st.Exercises[newest.ID] == nil {
+		t.Fatal("putExercise evicted the newly stored exercise")
+	}
+}
+
+func TestContextCancellationAbortsWithoutMutatingState(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	h := &fakeHub{model: func(p wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		cancel()
+		return wire.ModelCompleteResult{}, ctx.Err()
+	}}
+	a := testApp(t, h, defaults())
+	a.addDirect([]cardText{{Front: "Powerhouse of the cell?", Back: "Mitochondrion", Topic: "Cells"}}, Source{Kind: srcManual})
+	cardID := a.st.sortedCards()[0].ID
+	if _, err := a.grade(cardID, fsrs.Easy); err != nil {
+		t.Fatal(err)
+	}
+	setNow(a, t0.Add(60*24*time.Hour))
+
+	ex := Exercise{
+		ID: "ex1", Card: cardID, Topic: "Cells", Kind: kindConcept,
+		Question: "Explain ATP.", Answer: "Energy currency.", Hints: []string{"h1"}, Created: t0,
+	}
+	a.mu.Lock()
+	if err := a.update(func(s *state) error { s.putExercise(ex); return nil }); err != nil {
+		a.mu.Unlock()
+		t.Fatal(err)
+	}
+	reviewsBefore := len(a.st.Reviews)
+	attemptsBefore := len(a.st.Attempts)
+	a.mu.Unlock()
+
+	if _, err := a.checkAnswer(ctx, ex.ID, "wrong guess", 0); !errors.Is(err, context.Canceled) {
+		t.Fatalf("checkAnswer err = %v, want context.Canceled", err)
+	}
+	a.mu.Lock()
+	gotEx := a.st.Exercises[ex.ID]
+	reviewsAfter := len(a.st.Reviews)
+	attemptsAfter := len(a.st.Attempts)
+	a.mu.Unlock()
+	if gotEx.Result != nil || reviewsAfter != reviewsBefore || attemptsAfter != attemptsBefore {
+		t.Fatalf("canceled checkAnswer mutated state: result=%+v reviews=%d/%d attempts=%d/%d",
+			gotEx.Result, reviewsAfter, reviewsBefore, attemptsAfter, attemptsBefore)
+	}
+
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	h.mu.Lock()
+	h.model = func(wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		cancel2()
+		return wire.ModelCompleteResult{}, ctx2.Err()
+	}
+	h.mu.Unlock()
+	if _, err := a.practice(ctx2, cardID, "", kindChoice); !errors.Is(err, context.Canceled) {
+		t.Fatalf("practice err = %v, want context.Canceled", err)
+	}
+	if len(a.st.Exercises) != 1 {
+		t.Fatalf("canceled practice persisted exercise: len=%d", len(a.st.Exercises))
+	}
+
+	a.mu.Lock()
+	a.st.Exercises[ex.ID].Result = &Judgement{Verdict: verdictWrong, Cause: "concept", Answer: "x", At: t0}
+	a.mu.Unlock()
+	ctx3, cancel3 := context.WithCancel(t.Context())
+	h.mu.Lock()
+	h.model = func(wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		cancel3()
+		return wire.ModelCompleteResult{}, ctx3.Err()
+	}
+	h.mu.Unlock()
+	if _, _, err := a.reinforce(ctx3, ex.ID, "", 2); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reinforce err = %v, want context.Canceled", err)
+	}
+	if len(a.st.Drafts) != 0 {
+		t.Fatalf("canceled reinforce persisted drafts: len=%d", len(a.st.Drafts))
+	}
+
+	ctx4, cancel4 := context.WithCancel(t.Context())
+	h.mu.Lock()
+	h.model = func(wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		cancel4()
+		return wire.ModelCompleteResult{}, ctx4.Err()
+	}
+	h.mu.Unlock()
+	if _, err := a.guide(ctx4, "Cells", "", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("guide err = %v, want context.Canceled", err)
+	}
+	if len(a.st.Guides) != 0 {
+		t.Fatalf("canceled guide persisted lesson: len=%d", len(a.st.Guides))
+	}
+
+	canceled, done := context.WithCancel(t.Context())
+	done()
+	raw, _ := json.Marshal(map[string]any{
+		"contribution": "study",
+		"name":         "study_grade",
+		"request_id":   "canceled-req",
+		"args":         map[string]any{"id": cardID, "rating": "good"},
+	})
+	if _, err := a.connector(canceled, "actions.do", raw); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled actions.do err = %v, want context.Canceled", err)
+	}
+	if len(a.st.Reviews) != reviewsBefore || len(a.done) != 0 {
+		t.Fatalf("canceled actions.do mutated state: reviews=%d done=%d", len(a.st.Reviews), len(a.done))
+	}
+}
+
+func TestDoActionFIFOEvictionAndPanicRecovery(t *testing.T) {
+	a := testApp(t, &fakeHub{}, defaults())
+	a.addDirect([]cardText{{Front: "Q", Back: "A"}}, Source{Kind: srcManual})
+	cardID := a.st.sortedCards()[0].ID
+
+	for i := range maxActionReceipts + 1 {
+		args, _ := json.Marshal(makeArgs{
+			Title: fmt.Sprintf("T-%d", i),
+			Cards: []cardText{{Front: fmt.Sprintf("Q-%d", i), Back: "A"}},
+		})
+		if _, err := a.doAction(t.Context(), fmt.Sprintf("req-%d", i), "study_make_cards", args); err != nil {
+			t.Fatalf("req-%d: %v", i, err)
+		}
+	}
+	if len(a.done) != maxActionReceipts {
+		t.Fatalf("done len = %d, want %d", len(a.done), maxActionReceipts)
+	}
+	args255, _ := json.Marshal(makeArgs{
+		Title: fmt.Sprintf("T-%d", maxActionReceipts-1),
+		Cards: []cardText{{Front: fmt.Sprintf("Q-%d", maxActionReceipts-1), Back: "A"}},
+	})
+	gradeArgsRaw, _ := json.Marshal(gradeArgs{ID: cardID, Rating: "good"})
+	if _, err := a.doAction(t.Context(), "grade-recent", "study_grade", gradeArgsRaw); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 10 {
+		args, _ := json.Marshal(makeArgs{
+			Title: fmt.Sprintf("Roll-%d", i),
+			Cards: []cardText{{Front: fmt.Sprintf("RollQ-%d", i), Back: "A"}},
+		})
+		if _, err := a.doAction(t.Context(), fmt.Sprintf("roll-%d", i), "study_make_cards", args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := a.doAction(t.Context(), "grade-recent", "study_grade", gradeArgsRaw); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.st.Reviews) != 1 {
+		t.Fatalf("grade-recent re-executed after cache rollover: reviews=%d", len(a.st.Reviews))
+	}
+	if _, err := a.doAction(t.Context(), fmt.Sprintf("req-%d", maxActionReceipts-1), "study_make_cards", args255); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.done) != maxActionReceipts {
+		t.Fatalf("done len after replays = %d, want %d", len(a.done), maxActionReceipts)
+	}
+
+	panicStarted := make(chan struct{})
+	releasePanic := make(chan struct{})
+	var callNum atomic.Int32
+	ph := &fakeHub{model: func(wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+		if callNum.Add(1) == 1 {
+			close(panicStarted)
+			<-releasePanic
+			panic("boom")
+		}
+		return wire.ModelCompleteResult{JSON: json.RawMessage(`{"cards":[{"front":"Recovered","back":"OK"}]}`)}, nil
+	}}
+	pa := testApp(t, ph, defaults())
+	args := json.RawMessage(`{"title":"P","text":"material"}`)
+
+	firstDone := make(chan any, 1)
+	go func() {
+		defer func() { firstDone <- recover() }()
+		_, _ = pa.doAction(t.Context(), "panic-id", "study_make_cards", args)
+	}()
+	<-panicStarted
+
+	secondDone := make(chan error, 1)
+	go func() {
+		_, err := pa.doAction(t.Context(), "panic-id", "study_make_cards", args)
+		secondDone <- err
+	}()
+	close(releasePanic)
+	if r := <-firstDone; r != "boom" {
+		t.Fatalf("first goroutine recovered %v, want boom", r)
+	}
+	if err := <-secondDone; err != nil {
+		t.Fatalf("second caller failed after first panicked: %v", err)
+	}
+	if len(pa.busy) != 0 {
+		t.Fatalf("busy map leaked after panic: %d", len(pa.busy))
+	}
+}
+
+type controlledHub struct {
+	fakeHub
+	mu          sync.Mutex
+	inFlight    int
+	maxInFlight int
+	badges      []string
+	blockFirst  chan struct{}
+	firstSeen   chan struct{}
+	onceSeen    sync.Once
+}
+
+func (h *controlledHub) Badge(_ string, text, tone string) error {
+	h.mu.Lock()
+	h.inFlight++
+	if h.inFlight > h.maxInFlight {
+		h.maxInFlight = h.inFlight
+	}
+	block := h.blockFirst
+	h.mu.Unlock()
+
+	if block != nil {
+		h.onceSeen.Do(func() { close(h.firstSeen) })
+		<-block
+	}
+
+	h.mu.Lock()
+	h.badges = append(h.badges, text+":"+tone)
+	h.inFlight--
+	h.mu.Unlock()
+	return nil
+}
+
+func (h *controlledHub) Invalidate(string) error { return nil }
+
+func testAppWithHub(t *testing.T, h hubAPI, cfg config) *app {
+	t.Helper()
+	a, err := openApp(t.TempDir(), cfg, "", h, "Asia/Shanghai")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := t0
+	a.now = func() time.Time { return now }
+	return a
+}
+
+func (a *app) waitNotifyIdle(t *testing.T) {
+	t.Helper()
+	for {
+		a.mu.Lock()
+		idle := !a.notifyRunning && !a.notifyDirty
+		a.mu.Unlock()
+		if idle {
+			return
+		}
+		done := make(chan struct{})
+		go func() { close(done) }()
+		<-done
+	}
+}
+
+func TestChangedCoalescingNeverDeliversStaleBadge(t *testing.T) {
+	h := &controlledHub{
+		blockFirst: make(chan struct{}),
+		firstSeen:  make(chan struct{}),
+	}
+	a := testAppWithHub(t, h, defaults())
+
+	if n, err := a.addDirect([]cardText{{Front: "Q1", Back: "A1"}}, Source{Kind: srcManual}); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	<-h.firstSeen
+
+	id := a.st.sortedCards()[0].ID
+	if _, err := a.grade(id, fsrs.Easy); err != nil {
+		t.Fatal(err)
+	}
+	close(h.blockFirst)
+	a.waitNotifyIdle(t)
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.maxInFlight != 1 {
+		t.Fatalf("concurrent badge deliveries = %d, want 1", h.maxInFlight)
+	}
+	if len(h.badges) < 2 {
+		t.Fatalf("expected at least 2 badge deliveries, got %v", h.badges)
+	}
+	if got := h.badges[len(h.badges)-1]; got != ":" {
+		t.Fatalf("final badge = %q, want empty cleared badge ':' (history=%v)", got, h.badges)
+	}
+}
+
+// Bounded seeded concurrent property test with anti-vacuity gates exercising interleaved
+// doAction coalescing, FIFO receipt eviction, cancellation, and single-worker badge convergence.
+func TestConcurrentActionReceiptsAndBadgeConvergenceProperty(t *testing.T) {
+	rng := rand.New(rand.NewPCG(44299, 20261227))
+	var (
+		coalescedHits    atomic.Int64
+		replayHits       atomic.Int64
+		cancelHits       atomic.Int64
+		evictionChecks   atomic.Int64
+		badgeConverged   atomic.Int64
+		totalExecutions  atomic.Int64
+		maxBadgeInFlight atomic.Int64
+	)
+
+	for trial := range 8 {
+		h := &controlledHub{}
+		gate := make(chan struct{})
+		modelEntered := make(chan struct{}, 64)
+		h.model = func(p wire.ModelCompleteParams) (wire.ModelCompleteResult, error) {
+			totalExecutions.Add(1)
+			select {
+			case modelEntered <- struct{}{}:
+			default:
+			}
+			<-gate
+			return wire.ModelCompleteResult{JSON: json.RawMessage(`{"cards":[{"front":"F","back":"B"}]}`)}, nil
+		}
+
+		a := testAppWithHub(t, h, defaults())
+		cardIDs := make([]string, 4)
+		for i := range 4 {
+			if _, err := a.addDirect([]cardText{{Front: fmt.Sprintf("Trial-%d-Q-%d", trial, i), Back: "A"}}, Source{Kind: srcManual}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i, c := range a.st.sortedCards() {
+			cardIDs[i] = c.ID
+		}
+
+		sharedID := fmt.Sprintf("shared-%d", trial)
+		sharedArgs := json.RawMessage(`{"title":"Shared","text":"material"}`)
+		var wg sync.WaitGroup
+		results := make([]string, 4)
+		errs := make([]error, 4)
+		for i := range 4 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				raw := sharedArgs
+				if idx%2 == 1 {
+					raw = json.RawMessage(`{ "text": "material", "title": "Shared" }`)
+				}
+				results[idx], errs[idx] = a.doAction(t.Context(), sharedID, "study_make_cards", raw)
+			}(i)
+		}
+		<-modelEntered
+
+		cctx, cstop := context.WithCancel(t.Context())
+		cstop()
+		if _, err := a.doAction(cctx, sharedID, "study_make_cards", sharedArgs); !errors.Is(err, context.Canceled) {
+			t.Fatalf("trial %d: pre-canceled caller err = %v", trial, err)
+		}
+		waitCtx, waitCancel := context.WithCancel(t.Context())
+		waitErrCh := make(chan error, 1)
+		go func() {
+			_, err := a.doAction(waitCtx, sharedID, "study_make_cards", sharedArgs)
+			waitErrCh <- err
+		}()
+		waitCancel()
+		if err := <-waitErrCh; !errors.Is(err, context.Canceled) {
+			t.Fatalf("trial %d: in-flight canceled waiter err = %v", trial, err)
+		}
+		cancelHits.Add(2)
+
+		close(gate)
+		wg.Wait()
+		for i := range 4 {
+			if errs[i] != nil {
+				t.Fatalf("trial %d caller %d err: %v", trial, i, errs[i])
+			}
+			if results[i] != results[0] {
+				t.Fatalf("trial %d coalesced result mismatch: %q vs %q", trial, results[i], results[0])
+			}
+		}
+		coalescedHits.Add(3)
+
+		targetCard := cardIDs[rng.IntN(len(cardIDs))]
+		targetGradeReq := fmt.Sprintf("grade-%d", trial)
+		targetGradeArgs, _ := json.Marshal(gradeArgs{ID: targetCard, Rating: "good"})
+		if _, err := a.doAction(t.Context(), targetGradeReq, "study_grade", targetGradeArgs); err != nil {
+			t.Fatal(err)
+		}
+
+		workers := 6
+		perWorker := 16
+		var burstWG sync.WaitGroup
+		for w := range workers {
+			seed := rng.Uint64()
+			burstWG.Add(1)
+			go func(worker int, s uint64) {
+				defer burstWG.Done()
+				lrng := rand.New(rand.NewPCG(s, uint64(worker+1)))
+				for step := range perWorker {
+					if lrng.IntN(3) == 0 {
+						if _, err := a.doAction(t.Context(), targetGradeReq, "study_grade", targetGradeArgs); err != nil {
+							t.Errorf("replay err: %v", err)
+						}
+						replayHits.Add(1)
+						continue
+					}
+					reqID := fmt.Sprintf("burst-%d-%d-%d", trial, worker, step)
+					raw, _ := json.Marshal(makeArgs{
+						Title: reqID,
+						Cards: []cardText{{Front: reqID, Back: "B"}},
+					})
+					if _, err := a.doAction(t.Context(), reqID, "study_make_cards", raw); err != nil {
+						t.Errorf("burst err: %v", err)
+					}
+				}
+			}(w, seed)
+		}
+		burstWG.Wait()
+
+		a.mu.Lock()
+		gradeCount := 0
+		for _, r := range a.st.Reviews {
+			if r.Card == targetCard {
+				gradeCount++
+			}
+		}
+		doneLen := len(a.done)
+		busyLen := len(a.busy)
+		finalDue := len(queue(a.st, a.now(), a.loc, a.cfg.NewPerDay))
+		finalDrafts := len(a.st.Drafts)
+		a.mu.Unlock()
+		if gradeCount != 1 {
+			t.Fatalf("trial %d: card graded %d times, want 1", trial, gradeCount)
+		}
+		if busyLen != 0 {
+			t.Fatalf("trial %d: leaked busy entries = %d", trial, busyLen)
+		}
+		if doneLen > maxActionReceipts {
+			t.Fatalf("trial %d: done cache exceeded cap: %d > %d", trial, doneLen, maxActionReceipts)
+		}
+
+		if trial == 0 {
+			for i := range maxActionReceipts + 5 {
+				reqID := fmt.Sprintf("evict-%d", i)
+				raw, _ := json.Marshal(makeArgs{Title: reqID, Cards: []cardText{{Front: reqID, Back: "B"}}})
+				if _, err := a.doAction(t.Context(), reqID, "study_make_cards", raw); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.mu.Lock()
+			if len(a.done) != maxActionReceipts || len(a.doneOrder) != maxActionReceipts {
+				a.mu.Unlock()
+				t.Fatalf("FIFO invariant broken: done=%d order=%d", len(a.done), len(a.doneOrder))
+			}
+			finalDue = len(queue(a.st, a.now(), a.loc, a.cfg.NewPerDay))
+			finalDrafts = len(a.st.Drafts)
+			a.mu.Unlock()
+			evictionChecks.Add(1)
+		}
+
+		a.waitNotifyIdle(t)
+		h.mu.Lock()
+		if int64(h.maxInFlight) > maxBadgeInFlight.Load() {
+			maxBadgeInFlight.Store(int64(h.maxInFlight))
+		}
+		wantBadge := ":"
+		if finalDue > 0 {
+			wantBadge = fmt.Sprintf("%d:%s", finalDue, wire.ToneCaution)
+		} else if finalDrafts > 0 {
+			wantBadge = fmt.Sprintf("%d:%s", finalDrafts, wire.ToneNeutral)
+		}
+		lastBadge := ""
+		if len(h.badges) > 0 {
+			lastBadge = h.badges[len(h.badges)-1]
+		}
+		h.mu.Unlock()
+		if lastBadge != wantBadge {
+			t.Fatalf("trial %d: final badge = %q, want %q (due=%d drafts=%d)", trial, lastBadge, wantBadge, finalDue, finalDrafts)
+		}
+		badgeConverged.Add(1)
+	}
+
+	if coalescedHits.Load() < 24 {
+		t.Fatalf("anti-vacuity: coalescedHits=%d, want >=24", coalescedHits.Load())
+	}
+	if totalExecutions.Load() != 8 {
+		t.Fatalf("anti-vacuity: shared model executions=%d, want exactly 8", totalExecutions.Load())
+	}
+	if replayHits.Load() < 50 {
+		t.Fatalf("anti-vacuity: replayHits=%d, want >=50", replayHits.Load())
+	}
+	if cancelHits.Load() != 16 {
+		t.Fatalf("anti-vacuity: cancelHits=%d, want 16", cancelHits.Load())
+	}
+	if evictionChecks.Load() != 1 {
+		t.Fatalf("anti-vacuity: evictionChecks=%d, want 1", evictionChecks.Load())
+	}
+	if badgeConverged.Load() != 8 {
+		t.Fatalf("anti-vacuity: badgeConverged=%d, want 8", badgeConverged.Load())
+	}
+	if maxBadgeInFlight.Load() != 1 {
+		t.Fatalf("concurrency invariant violated: maxBadgeInFlight=%d, want 1", maxBadgeInFlight.Load())
 	}
 }

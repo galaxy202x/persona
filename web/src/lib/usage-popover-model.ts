@@ -470,11 +470,12 @@ export function buildUsageTable(
   };
 }
 
-// ── Browser-local display preferences (view mode & timeline fold) ────────────────────────────────────────────
+// ── Browser-local display preferences ────────────────────────────────────────────────────────────────────────
 
 export type UsageViewMode = "cards" | "table";
 export const USAGE_VIEW_MODE_KEY = "persona.usage.viewMode";
 export const USAGE_TIMELINE_OPEN_KEY = "persona.usage.timelineOpen";
+export const USAGE_UNCONNECTED_OPEN_KEY = "persona.usage.unconnectedOpen";
 
 function createLocalPrefStore<T>(key: string, fallback: T, parse: (raw: string | null) => T, serialize: (v: T) => string | null) {
   let lastRaw: string | null | undefined;
@@ -553,20 +554,33 @@ const viewModeStore = createLocalPrefStore<UsageViewMode>(
   (v) => (v === "cards" ? null : v),
 );
 
-const timelineOpenStore = createLocalPrefStore<boolean>(
-  USAGE_TIMELINE_OPEN_KEY,
-  false,
-  (raw) => raw === "1" || raw === "true",
-  (v) => (v ? "1" : null),
-);
+function createDisclosureStore(key: string) {
+  return createLocalPrefStore<boolean | undefined>(
+    key,
+    undefined,
+    (raw) => {
+      if (raw === "1" || raw === "true") return true;
+      if (raw === "0" || raw === "false") return false;
+      return undefined;
+    },
+    (open) => open === undefined ? null : open ? "1" : "0",
+  );
+}
+
+// An untouched preference leaves each surface free to keep its own default.
+const timelineOpenStore = createDisclosureStore(USAGE_TIMELINE_OPEN_KEY);
+const unconnectedOpenStore = createDisclosureStore(USAGE_UNCONNECTED_OPEN_KEY);
 
 export const useUsageViewMode = viewModeStore.useValue;
 export const setUsageViewMode = viewModeStore.set;
 export const resetUsageViewMode = viewModeStore.reset;
 
-export const useUsageTimelineOpen = timelineOpenStore.useValue;
+export const useUsageTimelineOpen = (defaultOpen = false) => timelineOpenStore.useValue() ?? defaultOpen;
 export const setUsageTimelineOpen = timelineOpenStore.set;
 export const resetUsageTimelineOpen = timelineOpenStore.reset;
+
+export const useUsageUnconnectedOpen = (defaultOpen = false) => unconnectedOpenStore.useValue() ?? defaultOpen;
+export const setUsageUnconnectedOpen = unconnectedOpenStore.set;
 
 export const USAGE_ALIAS_MAX_LENGTH = 32;
 

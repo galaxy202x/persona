@@ -127,6 +127,9 @@ func (s *Service) book(ctx context.Context, in BookingInput) (booked, error) {
 			kept = same.ID
 			taken := same.byRule() && !b.byRule()
 			if taken {
+				if next.count() >= maxBookings {
+					return meetingwire.ErrLimit
+				}
 				same.Source, same.Rule = b.Source, "" // the owner (or the chat) asked for it now: theirs, never a rule's to drop
 				if h := next.holder; h != nil && h.Booking == same.ID {
 					h.ByRule = false // its wait is the owner's now too: it never gives way as a rule's
@@ -141,9 +144,6 @@ func (s *Service) book(ctx context.Context, in BookingInput) (booked, error) {
 			same.passcode, same.passcodeLost = b.passcode, false // used from its next hand-over
 			r.passcodeChanged = true
 			return nil
-		}
-		if next.count() >= maxBookings {
-			return meetingwire.ErrLimit
 		}
 		var folded, once []*booking // once: every once booking of its occurrences, folded or holding the assistant
 		if b.series() {
@@ -205,6 +205,9 @@ func (s *Service) book(ctx context.Context, in BookingInput) (booked, error) {
 			}
 		}
 		next.bookings[b.ID] = b
+		if !b.byRule() && next.count() > maxBookings {
+			return meetingwire.ErrLimit
+		}
 		kept = b.ID
 		return nil
 	})

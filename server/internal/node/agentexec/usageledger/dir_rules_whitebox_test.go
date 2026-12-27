@@ -8,6 +8,7 @@ package usageledger
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 // ledgerGit runs git the node test's usageGit helper does, with the same
@@ -44,6 +46,8 @@ func TestUsageRemote(t *testing.T) {
 		"git://github.com/acme/app.git",
 		"https://www.github.com//Acme//App",
 		"https://GITHUB.COM/acme/app",
+		"https://github.com/Acme/App.GIT",
+		"github.com:Acme/App.Git",
 	}
 	for _, raw := range same {
 		host, path, key, ok := remote(raw)
@@ -100,6 +104,9 @@ func TestConfigRemote(t *testing.T) {
 		"[core]\n\tbare = false\n[remote \"fork\"]\n\turl = ssh://example.com/me/app.git\n[remote \"origin\"]\n\turl = https://github.com/acme/app\n": "origin https://github.com/acme/app",
 		"[remote \"fork\"]\n\turl = a\n[remote \"upstream\"]\n\turl = b\n":                                                                            "upstream b",
 		"[remote \"mine\"]\n\tURL = \"git@example.com:x/y.git\" ; a comment\n\turl = second\n":                                                        "mine git@example.com:x/y.git",
+		"\xef\xbb\xbf[remote \"origin\"]\n\turl = https://github.com/acme/app.git\n":                                                                  "origin https://github.com/acme/app.git",
+		"[remote \"origin\"] # primary\n\turl = https://github.com/acme/app.git#note\n":                                                               "origin https://github.com/acme/app.git",
+		"[remote\t\"origin\"] ; primary\n\turl = https://github.com/acme/app.git;note\n":                                                              "origin https://github.com/acme/app.git",
 		"[core]\n\tbare = false\n": " ",
 	} {
 		if name, url, read := configRemote(write(body)); !read || name+" "+url != want {
@@ -113,6 +120,37 @@ func TestConfigRemote(t *testing.T) {
 	if _, url, read := configRemote(write("[core]\n" + strings.Repeat("# filler line\n", dirConfigMost/14+10) + "[remote \"origin\"]\n\turl = x\n")); !read || url != "" {
 		t.Errorf("past the limit = %q", url)
 	}
+}
+
+func TestRemoteAndConfigRemoteProperty(t *testing.T) {
+	dir := t.TempDir()
+	rapid.Check(t, func(rt *rapid.T) {
+		owner := rapid.StringMatching(`[A-Za-z][A-Za-z0-9_-]{1,8}`).Draw(rt, "owner")
+		repo := rapid.StringMatching(`[A-Za-z][A-Za-z0-9_-]{1,8}`).Draw(rt, "repo")
+		suffix := rapid.SampledFrom([]string{"", ".git", ".GIT", ".Git", ".gIt"}).Draw(rt, "suffix")
+		bom := rapid.SampledFrom([]string{"", "\xef\xbb\xbf"}).Draw(rt, "bom")
+		sep := rapid.SampledFrom([]string{" ", "\t", "  \t "}).Draw(rt, "sep")
+		hdrComment := rapid.SampledFrom([]string{"", " # main", "; main", " ; origin"}).Draw(rt, "hdrComment")
+		valComment := rapid.SampledFrom([]string{"", "#note", ";note", " # note", " ; note"}).Draw(rt, "valComment")
+
+		rawURL := fmt.Sprintf("https://github.com/%s/%s%s", owner, repo, suffix)
+		host, path, key, ok := remote(rawURL)
+		wantPath := owner + "/" + repo
+		wantKey := "git:github.com/" + strings.ToLower(wantPath)
+		if !ok || host != "github.com" || path != wantPath || key != wantKey {
+			rt.Fatalf("remote(%q) = (%q, %q, %q, %v), want (github.com, %q, %q, true)", rawURL, host, path, key, ok, wantPath, wantKey)
+		}
+
+		cfgBody := fmt.Sprintf("%s[remote%s\"origin\"]%s\n\turl = %s%s\n", bom, sep, hdrComment, rawURL, valComment)
+		p := filepath.Join(dir, "config")
+		if err := os.WriteFile(p, []byte(cfgBody), 0o600); err != nil {
+			rt.Fatal(err)
+		}
+		gotName, gotURL, read := configRemote(p)
+		if !read || gotName != "origin" || gotURL != rawURL {
+			rt.Fatalf("configRemote(%q) = (%q, %q, %v), want (origin, %q, true)", cfgBody, gotName, gotURL, read, rawURL)
+		}
+	})
 }
 
 func TestFirstCwd(t *testing.T) {

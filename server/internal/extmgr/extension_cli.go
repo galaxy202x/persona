@@ -56,6 +56,7 @@ const extensionUsage = `usage: personad extension <command> (also: personad ext,
                                     --cascade: the extensions that depend on it are switched off too
   restart <id>                      restart an enabled extension and clear crash/OOM backoff pause
   sandbox <id> on|off|default       run it in a sandbox or not (default: on unless from a trusted market)
+  write-approval <id> [on|off]      inspect or toggle skipping approval for non-outward write tools (on: skip, off: ask)
   auth <id> [login|logout]          an extension's sign-in (manifest.auth): its state; login shows the link, code and QR
                                     code here and waits until it is done; logout signs it out
   config <id> key=value …           set settings (a value is JSON when it parses, text otherwise)
@@ -85,10 +86,10 @@ const extensionUsage = `usage: personad extension <command> (also: personad ext,
   audit [<id>] [--limit=N]          who installed, switched, signed in, deleted what, and when, newest first
                                     (an extension, a connector, feishu for the Feishu bot; all of them without an id)
   Writes that can change an extension (install, upgrade, rollback, attach/detach,
-  enable/disable, sandbox, auth login/logout, config, secret, auto-upgrade,
-  contribution, market writes, dev, uninstall) print the resolved home and hub
-  first. They also take --expect-home <absolute path> and --expect-hub <host:port>;
-  a mismatch stops before any preview, request or write.`
+  enable/disable, sandbox, write-approval on|off, auth login/logout, config,
+  secret, auto-upgrade, contribution, market writes, dev, uninstall) print the
+  resolved home and hub first. They also take --expect-home <absolute path> and
+  --expect-hub <host:port>; a mismatch stops before any preview, request or write.`
 
 // ExtensionCommand runs `personad extension <args>`.
 func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
@@ -443,6 +444,37 @@ func ExtensionCommand(ctx context.Context, args []string, stdin io.Reader, stdou
 			fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.sandbox_off", i18n.Args{"id": d.ID}))
 		}
 		return nil
+	case "write-approval":
+		id := positional[0]
+		if len(positional) == 1 {
+			var d ExtensionDetail
+			if err := c.do(ctx, "GET", "/api/v1/extensions/"+url.PathEscape(id)+"/-/", nil, &d); err != nil {
+				return err
+			}
+			switch {
+			case d.SkipWriteApproval == nil:
+				fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.write_approval_none", i18n.Args{"id": d.ID}))
+			case *d.SkipWriteApproval:
+				fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.write_approval_on", i18n.Args{"id": d.ID}))
+			default:
+				fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.write_approval_off", i18n.Args{"id": d.ID}))
+			}
+			return nil
+		}
+		if positional[1] != "on" && positional[1] != "off" {
+			return errors.New("personad extension write-approval <id> [on|off]")
+		}
+		skip := positional[1] == "on"
+		var d ExtensionDetail
+		if err := c.do(ctx, "PUT", "/api/v1/extensions/"+url.PathEscape(id)+"/-/write-approval", map[string]bool{"skip": skip}, &d); err != nil {
+			return err
+		}
+		if d.SkipWriteApproval != nil && *d.SkipWriteApproval {
+			fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.write_approval_on", i18n.Args{"id": d.ID}))
+		} else {
+			fmt.Fprintln(stdout, i18n.T(l, "extmgr-cli.write_approval_off", i18n.Args{"id": d.ID}))
+		}
+		return nil
 	case "config":
 		id := positional[0]
 		var d ExtensionDetail
@@ -580,6 +612,7 @@ var extensionCommandArgs = map[string]extensionArgs{
 	"disable":         extensionWrite(1, 1, "--cascade"),
 	"restart":         extensionWrite(1, 1),
 	"sandbox":         extensionWrite(2, 2),
+	"write-approval":  {min: 1, max: 2, valueOptions: extensionTargetOptions, writesWhen: extensionWriteApprovalWrites},
 	"auth":            {min: 1, max: 2, valueOptions: extensionTargetOptions, writesWhen: extensionAuthWrites},
 	"config":          extensionWrite(2, -1),
 	"secret":          extensionWrite(2, 2, "--delete"),
@@ -716,6 +749,9 @@ func checkExtensionArgs(args []string) (extensionInvocation, error) {
 	if maxArgs >= 0 && len(inv.positional) > maxArgs {
 		return inv, mistake("unexpected argument %q", inv.positional[maxArgs])
 	}
+	if name == "write-approval" && len(inv.positional) == 2 && inv.positional[1] != "on" && inv.positional[1] != "off" {
+		return inv, mistake("expected on or off, got %q", inv.positional[1])
+	}
 	return inv, nil
 }
 
@@ -737,6 +773,10 @@ func extensionMarketSubcommand(args []string) (string, error) {
 
 func extensionAuthWrites(positional []string) bool {
 	return len(positional) > 1 && (positional[1] == "login" || positional[1] == "logout")
+}
+
+func extensionWriteApprovalWrites(positional []string) bool {
+	return len(positional) > 1
 }
 
 func extensionMarketKeyWrites(positional []string) bool {

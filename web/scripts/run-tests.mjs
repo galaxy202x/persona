@@ -20,7 +20,16 @@ function run(args) {
 // Extra npm test arguments belong to Vitest, as they did before this supervisor.
 const shard = vitestShard();
 const node = shard.nodeTests
-  ? await run(["--test", "e2e/extension-mirrors-cleanup.node-test.mjs", "scripts/process-group.node-test.mjs", "scripts/test-shard.node-test.mjs", "scripts/heap.node-test.mjs", "scripts/typecheck.node-test.mjs"])
+  ? await run([
+    ...(process.features.typescript ? [] : ["--experimental-strip-types"]), // Node 22 before type stripping was on by default
+    "--test",
+    "e2e/extension-mirrors-cleanup.node-test.mjs",
+    "scripts/process-group.node-test.mjs",
+    "scripts/test-shard.node-test.mjs",
+    "scripts/heap.node-test.mjs",
+    "scripts/typecheck.node-test.mjs",
+    "scripts/assistant-session-lookup.node-test.mjs",
+  ])
   : { code: 0 };
 const result = node.code === 0 ? await run([vitest, "run", ...process.argv.slice(2), ...shard.args]) : node;
 if (result.error) console.error(result.error.message);

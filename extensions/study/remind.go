@@ -25,25 +25,36 @@ type notice struct {
 
 // hubNotifier sends a notification through the hub (POST /api/v1/notify, scope notify).
 func hubNotifier(base, token string, scopes []string) func(context.Context, notice) error {
-	base = strings.TrimRight(base, "/")
-	if base == "" || token == "" || !slices.Contains(scopes, "notify") {
+	base = validHTTPBase(base, false)
+	token = strings.TrimSpace(token)
+	if base == "" || !validHeaderSecret(token) || !slices.Contains(scopes, "notify") {
 		return nil
 	}
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     newHTTPTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return func(ctx context.Context, n notice) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		body, err := json.Marshal(n)
 		if err != nil {
 			return err
 		}
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/v1/notify", bytes.NewReader(body))
 		if err != nil {
-			return err
+			return errors.New("暂时连不上 Persona")
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		res, err := client.Do(req)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return errors.New("暂时连不上 Persona")
 		}
 		defer res.Body.Close()
 		data, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
@@ -80,15 +91,19 @@ func (a *app) run(ctx context.Context) {
 // tick sends the day's reminder once, at the set time or the first tick after it, when cards are due. A day the
 // program was not running at the time gets no late reminder after midnight.
 func (a *app) tick(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	a.mu.Lock()
 	now := a.now()
-	local := now.In(a.loc)
+	loc := safeLoc(a.loc)
+	local := now.In(loc)
 	today := local.Format(time.DateOnly)
 	if !a.cfg.Remind || a.notify == nil || a.reminding || a.st.LastRemind == today || local.Format("15:04") < a.cfg.RemindAt {
 		a.mu.Unlock()
 		return nil
 	}
-	due := len(queue(a.st, now, a.loc, a.cfg.NewPerDay))
+	due := len(queue(a.st, now, loc, a.cfg.NewPerDay))
 	if due == 0 {
 		a.mu.Unlock()
 		return nil

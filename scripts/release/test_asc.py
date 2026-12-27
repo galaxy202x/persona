@@ -194,6 +194,19 @@ class RequestRetryTests(unittest.TestCase):
         self.assertEqual(raised.exception.status, 403)
         self.assertIn("blocked", raised.exception.body)
 
+    def test_401_on_final_attempt_does_not_sleep_or_log_retry_and_clears_cached_token(self):
+        asc._token = (9e12, "cached-jwt")
+        self.addCleanup(setattr, asc, "_token", (0.0, ""))
+        responses = [http_error(503)] * (asc.TRIES - 1) + [http_error(401, '{"errors":[{"code":"NOT_AUTHORIZED"}]}')]
+        with self.assertRaises(asc.APIError) as raised:
+            self.call(responses)
+        self.assertEqual(raised.exception.status, 401)
+        self.assertEqual(raised.exception.urlopen.call_count, asc.TRIES)
+        # Only the TRIES - 1 retries after 503 sleep; the final 401 must not sleep or promise another retry.
+        self.assertEqual(self.sleep.call_count, asc.TRIES - 1)
+        self.assertNotIn("HTTP 401 authentication rejected; re-signing token and retrying", self.stderr.getvalue())
+        self.assertEqual(asc._token, (0.0, ""))
+
 
 if __name__ == "__main__":
     unittest.main()

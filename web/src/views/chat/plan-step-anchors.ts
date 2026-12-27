@@ -6,6 +6,9 @@ import { prefersReducedMotion, scrollBehavior } from "../../ui/stream/motion";
 import { openExpanded } from "./expanded";
 import { openToCall } from "./jump";
 import { headOf, workHeadCover } from "./work-head";
+import { workActionRow, workTaskCard, workWorkflowCard } from "./WorkGroup";
+
+const loadWorkDetails = () => Promise.allSettled([workActionRow.load(), workWorkflowCard.load(), workTaskCard.load()]);
 
 const SCROLLER = "[data-chat-scroll]";
 const HIGHLIGHT_MS = 1800;
@@ -350,7 +353,9 @@ export async function landOnStepDom({ anchor, scope, origin }: {
   if (!sc) return false;
 
   if (anchor.call) {
+    const details = loadWorkDetails();
     if (scope) openToCall(scope, anchor.call);
+    await details;
     const selector = `[data-tool-use="${escapeAttr(anchor.call)}"]`;
     let row: HTMLElement | null = null;
     for (let n = 0; n < 20; n++) {

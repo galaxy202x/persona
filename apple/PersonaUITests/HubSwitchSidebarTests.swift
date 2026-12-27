@@ -167,8 +167,9 @@ final class HubSwitchSidebarTests: XCTestCase {
         sleep(2) // the new hub's lists
     }
 
-    /// `name` picked in the open sidebar's header: the assistant switcher's hub group, or the hub menu under the plain
-    /// title of a hub without a roster (#12594).
+    /// `name` picked in the open sidebar's header: in the grouped multi-hub assistant switcher (#12594, #43930), either
+    /// the hub's fallback row (when it has no roster) or the first assistant row under that hub's section header; or
+    /// the hub menu under the plain title of a hub without a roster.
     @MainActor private func pickHubInSwitcher(_ name: String, _ app: XCUIApplication) {
         // The Merged sidebar keeps where its list was scrolled to: the header is at the top.
         // The drawer's identifier can cover the header's own on a phone (as in AssistantIdentityUITests).
@@ -179,8 +180,30 @@ final class HubSwitchSidebarTests: XCTestCase {
         let item: XCUIElement
         if switcher.waitForExistence(timeout: 10) {
             switcher.tap()
-            item = app.buttons["assistant-switcher-hub-\(name)"].firstMatch
+            let listReady = app.descendants(matching: .any).matching(identifier: "assistant-switcher-new").firstMatch
+            XCTAssertTrue(listReady.waitForExistence(timeout: 10), "the switcher list did not open:\n\(app.debugDescription)")
             shot(app, "switcher-\(name)-\(env["PERSONA_SCHEME"] ?? "light")")
+            let fallback = app.buttons["assistant-switcher-hub-\(name)"].firstMatch
+            let header = app.descendants(matching: .any).matching(identifier: "assistant-switcher-hub-header-\(name)").firstMatch
+            let list = app.descendants(matching: .any).matching(identifier: "assistant-switcher-list").firstMatch
+            for _ in 0..<4 where !(fallback.exists && fallback.isHittable) && !(header.exists && header.isHittable) {
+                if list.exists { list.swipeUp(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
+            }
+            if fallback.exists {
+                item = fallback
+            } else {
+                XCTAssertTrue(header.waitForExistence(timeout: 5), "no \(name) among the hubs:\n\(app.debugDescription)")
+                var picked = firstAssistantRow(under: header, in: app)
+                for _ in 0..<4 where picked == nil || !(picked?.isHittable ?? false) {
+                    if list.exists { list.swipeUp(velocity: .slow) } else { app.swipeUp(velocity: .slow) }
+                    picked = firstAssistantRow(under: header, in: app)
+                }
+                guard let row = picked else {
+                    XCTFail("no assistant row under \(name):\n\(app.debugDescription)")
+                    return
+                }
+                item = row
+            }
         } else {
             XCTAssertTrue(plain.waitForExistence(timeout: 5), "no switcher in the sidebar's header:\n\(app.debugDescription)")
             plain.tap()
@@ -189,6 +212,25 @@ final class HubSwitchSidebarTests: XCTestCase {
         XCTAssertTrue(item.waitForExistence(timeout: 10), "no \(name) among the hubs:\n\(app.debugDescription)")
         item.tap()
         sleep(2) // the new hub's lists
+    }
+
+    /// Returns the first assistant row button laid out below `header` and above any following hub section boundary.
+    @MainActor private func firstAssistantRow(under header: XCUIElement, in app: XCUIApplication) -> XCUIElement? {
+        guard header.exists else { return nil }
+        let headerBottom = header.frame.maxY
+        let boundaries = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "assistant-switcher-hub-"))
+            .allElementsBoundByIndex
+        let nextSectionY = boundaries
+            .filter { $0.exists && $0.frame.minY > headerBottom - 1 }
+            .map(\.frame.minY)
+            .min() ?? .greatestFiniteMagnitude
+        let rows = app.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "assistant-switcher-row-"))
+            .allElementsBoundByIndex
+        return rows
+            .filter { $0.exists && $0.frame.midY >= headerBottom && $0.frame.midY < nextSectionY }
+            .min { $0.frame.minY < $1.frame.minY }
     }
 
     /// The conversation's menu (its name in the Merged layout) is about the conversation: no hub to pick there (#12594).

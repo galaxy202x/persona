@@ -256,7 +256,7 @@ func (p *Ports) NoteCurrentVisibleRoomTurnSources(recording string, sources []Ro
 func (p *Ports) NoteCurrentMeetingSources(recording string, sources []recordingwire.AskSource) {
 	out := make([]RoomTurnSource, 0, len(sources))
 	for _, src := range sources {
-		out = append(out, RoomTurnSource{Kind: src.Kind, ID: src.ID, Name: src.Name, When: src.When})
+		out = append(out, RoomTurnSource{Kind: src.Kind, ID: src.ID, Name: src.Name, When: src.When, Start: src.Start, End: src.End})
 	}
 	p.NoteCurrentVisibleRoomTurnSources(recording, out)
 }

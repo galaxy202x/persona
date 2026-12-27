@@ -179,10 +179,6 @@ func TestRapidBuildFloorAndClientIdentityAgreement(t *testing.T) {
 		if got != tc.want || got != want {
 			t.Fatalf("CheckClientIdentity(%+v) = %v, want %v (oracle %v)", tc, got, tc.want, want)
 		}
-		byFields := policy.CheckClient(tc.hubProtocol, tc.platform, tc.channel, int(tc.build), tc.clientProtocol, tc.minHubProto)
-		if byFields != got {
-			t.Fatalf("CheckClient and CheckClientIdentity disagree for %+v: %v vs %v", tc, byFields, got)
-		}
 		switch got {
 		case ClientCompatible():
 			mark("verdict_compatible")
@@ -229,15 +225,11 @@ func TestRapidBuildFloorAndClientIdentityAgreement(t *testing.T) {
 		minHubProtocol := rapid.IntRange(0, 3).Draw(rt, "minHubProtocol")
 		hubProtocol := rapid.IntRange(0, 3).Draw(rt, "hubProtocol")
 
-		got := policy.CheckClient(hubProtocol, platform, channel, int(build), clientProtocol, minHubProtocol)
+		got := policy.CheckClientIdentity(hubProtocol, NewClientIdentity(platform, channel, build, clientProtocol, minHubProtocol))
 		want := oracleClientVerdict(minApp, minProto, genFloors, hubProtocol, platform, channel, build, clientProtocol, minHubProtocol)
 		if got != want {
-			rt.Fatalf("CheckClient(%q,%q,build=%d,cp=%d,mh=%d,hub=%d) = %v, want %v (policy minApp=%d minProto=%d floors=%v)",
+			rt.Fatalf("CheckClientIdentity(%q,%q,build=%d,cp=%d,mh=%d,hub=%d) = %v, want %v (policy minApp=%d minProto=%d floors=%v)",
 				platform, channel, build, clientProtocol, minHubProtocol, hubProtocol, got, want, minApp, minProto, genFloors)
-		}
-		byIdentity := policy.CheckClientIdentity(hubProtocol, NewClientIdentity(platform, channel, build, clientProtocol, minHubProtocol))
-		if byIdentity != got {
-			rt.Fatalf("CheckClientIdentity disagrees with CheckClient: %v vs %v", byIdentity, got)
 		}
 	})
 
@@ -263,12 +255,12 @@ func TestRapidBuildFloorAndClientIdentityAgreement(t *testing.T) {
 		clientProtocol := rapid.IntRange(0, 3).Draw(rt, "clientProtocol")
 		minHubProtocol := rapid.IntRange(0, 3).Draw(rt, "minHubProtocol")
 		hubProtocol := rapid.IntRange(0, 3).Draw(rt, "hubProtocol")
-		a := policyA.CheckClient(hubProtocol, platform, channel, int(build), clientProtocol, minHubProtocol)
+		a := policyA.CheckClientIdentity(hubProtocol, NewClientIdentity(platform, channel, build, clientProtocol, minHubProtocol))
 		wantA := oracleClientVerdict(minAppA, minProtoA, floorsA, hubProtocol, platform, channel, build, clientProtocol, minHubProtocol)
 		if a != wantA {
 			rt.Fatalf("policy A verdict = %v, oracle %v", a, wantA)
 		}
-		b := policyB.CheckClient(hubProtocol, platform, channel, int(build), clientProtocol, minHubProtocol)
+		b := policyB.CheckClientIdentity(hubProtocol, NewClientIdentity(platform, channel, build, clientProtocol, minHubProtocol))
 		wantB := oracleClientVerdict(minAppB, minProtoB, floorsB, hubProtocol, platform, channel, build, clientProtocol, minHubProtocol)
 		if b != wantB {
 			rt.Fatalf("policy B verdict = %v, oracle %v", b, wantB)
@@ -305,7 +297,7 @@ func (s *rapidPreflightStore) DeviceTokens(context.Context) ([]db.DeviceToken, e
 }
 
 type rapidPreflightExpectation struct {
-	findings   []clientFinding
+	findings   []ClientVerdict
 	observed   int
 	rejected   int
 	unobserved int
@@ -352,27 +344,18 @@ func oraclePreflight(
 			observed[id] = struct{}{}
 		}
 		build, _ := strconv.Atoi(app.Build)
-		reason := oracleClientVerdict(minApp, minProto, floors, hubProtocol, app.Platform, "", int64(build), app.ClientProtocol, app.MinHubProtocol)
+		reason := oracleClientVerdict(minApp, minProto, floors, hubProtocol, app.Platform, app.Channel, int64(build), app.ClientProtocol, app.MinHubProtocol)
 		if reason == ClientCompatible() {
 			continue
 		}
 		if registered {
 			rejected[id] = struct{}{}
 		}
-		exp.findings = append(exp.findings, clientFinding{
-			name:           name,
-			platform:       app.Platform,
-			version:        app.Version,
-			build:          app.Build,
-			clientProtocol: app.ClientProtocol,
-			lastSeen:       app.SeenAt,
-			reason:         reason,
-			recoverable:    reason == ClientTooOld(),
-		})
+		exp.findings = append(exp.findings, ClientVerdict{id: id, name: name, app: app, reason: reason})
 	}
 	sort.SliceStable(exp.findings, func(i, j int) bool {
-		if !exp.findings[i].lastSeen.Equal(exp.findings[j].lastSeen) {
-			return exp.findings[i].lastSeen.After(exp.findings[j].lastSeen)
+		if !exp.findings[i].app.SeenAt.Equal(exp.findings[j].app.SeenAt) {
+			return exp.findings[i].app.SeenAt.After(exp.findings[j].app.SeenAt)
 		}
 		return exp.findings[i].name < exp.findings[j].name
 	})
@@ -385,7 +368,7 @@ func oraclePreflight(
 	exp.lockout = exp.observed > 0 && exp.rejected == exp.observed
 	exp.known = len(exp.findings)
 	for _, f := range exp.findings {
-		if f.recoverable {
+		if f.reason == ClientTooOld() {
 			exp.recover++
 		}
 		if f.reason == HubTooOld() {
@@ -543,6 +526,7 @@ func TestRapidClientPreflightCoverageAccounting(t *testing.T) {
 				}
 				apps[id] = assistantwire.ClientApp{
 					Platform:       rapid.SampledFrom(platforms).Draw(rt, "appPlatform_"+id),
+					Channel:        rapid.SampledFrom([]string{"", "stable", "beta"}).Draw(rt, "appChannel_"+id),
 					Version:        rapid.SampledFrom([]string{"0.5", "2.0"}).Draw(rt, "appVersion_"+id),
 					Build:          rapid.SampledFrom(builds).Draw(rt, "appBuild_"+id),
 					ClientProtocol: rapid.IntRange(0, 3).Draw(rt, "appCP_"+id),

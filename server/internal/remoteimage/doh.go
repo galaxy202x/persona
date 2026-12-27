@@ -63,8 +63,9 @@ func (f *Fetcher) realAddrs(ctx context.Context, host string) ([]net.IPAddr, err
 	if service == "" {
 		return nil, errors.New("no DNS-over-HTTPS service")
 	}
+	now := f.o.now()
 	f.mu.Lock()
-	if e, ok := f.doh[host]; ok && f.o.now().Before(e.until) {
+	if e, ok := f.doh[host]; ok && now.Before(e.until) && e.until.Sub(now) <= dohFor {
 		f.mu.Unlock()
 		return e.ips, nil
 	}

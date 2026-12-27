@@ -39,6 +39,8 @@ func TestHardeningStrangerMessageIDDoesNotDropOwnerMessage(t *testing.T) {
 		BotUsername: "persona_test_bot",
 		OwnerName:   "Alice",
 	}
+	bot.st.Creds = &creds
+	bot.loaded = true
 	ctx := context.Background()
 
 	// In Telegram, message_id is per-chat (each DM starts at 1, 2, 3...).

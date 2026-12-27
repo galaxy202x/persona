@@ -24,7 +24,7 @@ export function computeFloatingPosition({
   const maxLeft = Math.max(margin, viewportWidth - panelWidth - margin);
   left = Math.min(Math.max(left, margin), maxLeft);
 
-  let top = safeBottom + gap;
+  let top = Math.max(margin, safeBottom + gap);
   if (top + panelHeight + margin > viewportHeight) {
     const above = safeTop - panelHeight - gap;
     if (above >= margin) {
@@ -48,7 +48,9 @@ export function resolveAttemptId({ currentId = "", preserveOpId = false, makeId 
 /** Builds a compact preview string for the popover quote card. */
 export function selectionPreview(raw, maxChars = 240) {
   const normalized = String(raw ?? "").replace(/\s+/g, " ").trim();
+  const limit = Number.isFinite(maxChars) && maxChars >= 0 ? Math.floor(maxChars) : 240;
+  if (limit === 0) return "";
   const chars = [...normalized];
-  if (chars.length <= maxChars) return normalized;
-  return `${chars.slice(0, maxChars).join("")}…`;
+  if (chars.length <= limit) return normalized;
+  return `${chars.slice(0, limit).join("")}…`;
 }

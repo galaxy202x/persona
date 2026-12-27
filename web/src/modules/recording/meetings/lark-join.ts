@@ -223,11 +223,12 @@ export async function pollLark(): Promise<void> {
   const cur = state.join;
   if (!cur || cur.phase !== "waiting" || !cur.recordingId || cur.cancelling) return;
   const mine = gen;
+  const stale = () => mine !== gen || state.join?.recordingId !== cur.recordingId || state.join?.cancelling === true;
   try {
     const answer = await api<LarkMeetingJoin>(`/meetings/lark/join/${encodeURIComponent(cur.recordingId)}`);
-    if (mine === gen && state.join?.recordingId === cur.recordingId) take(answer, Date.now());
+    if (!stale()) take(answer, Date.now());
   } catch (e) {
-    if (mine !== gen || state.join?.recordingId !== cur.recordingId) return;
+    if (stale()) return;
     const code = refusal(e);
     if (code === "join_not_found") return set({ join: null });
     if (hides(code)) return set({ join: null, off: true });
@@ -238,22 +239,25 @@ export async function pollLark(): Promise<void> {
  *  the hub refused or could not be reached, and the wait goes on. */
 export async function cancelLark(): Promise<boolean> {
   const cur = state.join;
-  if (!cur) return true;
+  if (!cur || cur.cancelling) return true;
   if (!cur.recordingId) {
     leaveLark();
     return true;
   }
+  const mine = gen;
   set({ join: { ...cur, cancelling: true } });
   try {
     await api<{ state?: string }>(`/recordings/${encodeURIComponent(cur.recordingId)}/stop`, { method: "POST" });
   } catch (e) {
     if (!(e instanceof ApiError && e.status === 404)) {
-      if (state.join?.recordingId === cur.recordingId) set({ join: { ...state.join, cancelling: false } });
+      if (mine === gen && state.join?.recordingId === cur.recordingId) {
+        set({ join: { ...state.join, cancelling: false } });
+      }
       return false;
     }
     // nothing left to stop
   }
-  if (state.join?.recordingId === cur.recordingId) leaveLark();
+  if (mine === gen && state.join?.recordingId === cur.recordingId) leaveLark();
   return true;
 }
 

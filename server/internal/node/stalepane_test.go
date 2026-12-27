@@ -29,7 +29,7 @@ func TestAPaneShowsWhatItsClaudeRunsNotWhatItOnceRan(t *testing.T) {
 			map[string]any{"pid": pids[params["pane_id"].(string)], "name": "claude", "argv0": "claude"}}}}
 	})
 	n, home := testNode(t)
-	n.hosts, n.panes, n.panePIDs = herdrHosts(h), map[string]string{"w:p1": before, "w:p2": fresh}, map[string]panePID{}
+	n.hosts, n.panes, n.panePIDs = herdrHosts(h), boundPanes(map[string]string{"w:p1": before, "w:p2": fresh}), map[string]panePID{}
 	dir := filepath.Join(home, ".claude", "sessions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -97,7 +97,7 @@ func TestAPaneIsNotTakenForASessionAClaudeElsewhereReported(t *testing.T) {
 			map[string]any{"pid": 4545, "name": "claude", "argv0": "claude"}}}}
 	})
 	n, home := testNode(t)
-	n.hosts, n.panes, n.panePIDs = herdrHosts(h), map[string]string{}, map[string]panePID{}
+	n.hosts, n.panePIDs = herdrHosts(h), map[string]panePID{}
 	dir := filepath.Join(home, ".claude", "sessions")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)

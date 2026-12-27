@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -66,7 +67,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	busPrev, busRelease := s.t.busGate.Reserve()
 	s.handleInTurn(turn, func() {
 		defer busRelease()
-		if botcard.WaitInboundBus(s.h.RunCtx(), &s.t.busGate, s.h, busPrev, busRelease, s.timing("bus_ready_wait"), s.fbot().clock, ev.Message.ChatID, ev.Message.ThreadID, ev.Message.MessageID, s.logf) {
+		if botcard.WaitInboundBus(s.h.RunCtx(), &s.t.busGate, s.h.Host, busPrev, busRelease, s.timing("bus_ready_wait"), s.fbot().clock, ev.Message.ChatID, ev.Message.ThreadID, ev.Message.MessageID, s.logf) {
 			return
 		}
 		if p.From == FeishuFromElsewhere {
@@ -199,7 +200,7 @@ func (s core) botSendIn(ctx context.Context, ev *botcard.MessageEvent, content b
 	if err != nil {
 		return err
 	}
-	return s.sendResolved(ctx, ev, content, t, topic, rt, nil)
+	return s.sendResolvedAs(ctx, "", ev, content, t, topic, rt, nil)
 }
 
 func (s core) sendResolved(ctx context.Context, ev *botcard.MessageEvent, content botcard.Content, t botTarget, topic *feishuTopic, rt resolvedTarget, start *proto.ExecutionSpec) error {
@@ -233,43 +234,62 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 		in.Todo = s.h.ReminderTodo(ctx, t.TodoID)
 	}
 	to := topic.target()
-	// The media to pass on: this message's own, then the pictures and files of the message it quotes (the owner
-	// replies to a picture to ask about it), each downloaded with the message it is in.
 	type botMedia struct {
-		of     string // the message it is in
-		quoted bool   // not to be had is no reason to hold the message back
+		of, fallbackOf string // message it is in, plus child ID fallback for merge_forward resources
+		quoted         bool   // not to be had is no reason to hold the message back
 		botcard.Media
 	}
 	var media []botMedia
 	for _, md := range content.Media {
 		media = append(media, botMedia{of: msg.MessageID, Media: md})
 	}
+	addAtts := func(atts []formats.ForwardAttachment, fallbackOf string) {
+		for _, att := range atts {
+			of, fb := att.PrimaryMessageID(), att.FallbackMessageID()
+			if of == "" {
+				of, fb = fallbackOf, ""
+			}
+			media = append(media, botMedia{of: of, fallbackOf: fb, quoted: true,
+				Media: botcard.Media{Kind: att.Kind(), Key: att.Key(), Name: att.Name()}})
+		}
+	}
 	carries := "" // the forward whose history this message goes in with
 	if msg.ParentID != "" && topic == nil {
-		items, err := s.botMessages(ctx, msg.ParentID)
+		items, err := s.botForwardItems(ctx, msg.ParentID, false)
 		if err != nil && s.forwardCarried(msg.ParentID) {
 			in.Forward = forwardError(lang, err) // as for a forward on its own: the note does not go in as if it were all
-		} else if err == nil && len(items) > 0 && !items[0].Deleted {
-			if msg.ChatType == "p2p" && items[0].MsgType == "merge_forward" {
+		} else if err == nil && len(items) > 0 && !items[0].Deleted() {
+			if msg.ChatType == "p2p" && items[0].MsgType() == "merge_forward" {
 				carries = msg.ParentID
-				in.Forward = s.renderBotForward(ctx, msg.ParentID, lang, items)
+				var atts []formats.ForwardAttachment
+				in.Forward, atts = s.botForward(ctx, msg.ParentID, lang, items)
+				addAtts(atts, msg.ParentID)
 				if msg.MessageType == "text" {
 					in.Text = forwardNoteText(in.Text)
 				}
 			} else {
-				var quoted []botcard.Media
+				var quoted []formats.ForwardAttachment
 				in.Quote, quoted = s.botQuote(ctx, msg.ParentID, lang, items[0])
-				for _, md := range quoted {
-					media = append(media, botMedia{of: msg.ParentID, quoted: true, Media: md})
-				}
+				addAtts(quoted, msg.ParentID)
 			}
 		}
 	}
 	if content.Forward && topic == nil {
-		in.Forward = s.botForward(ctx, msg.MessageID, lang)
+		var atts []formats.ForwardAttachment
+		in.Forward, atts = s.botForward(ctx, msg.MessageID, lang, nil)
+		addAtts(atts, msg.MessageID)
 	}
 	var images []proto.Image
 	var tooLarge []string // files too large to pass on
+	callMedia := func(method string, params map[string]any, fallbackID string, out any) error {
+		err := s.appCall(ctx, method, params, out)
+		if err != nil && fallbackID != "" && fallbackID != params["message_id"] &&
+			formats.IsMissingForwardResourceCode(botcard.ErrorCode(err)) {
+			params["message_id"] = fallbackID
+			err = s.appCall(ctx, method, params, out)
+		}
+		return err
+	}
 	for _, bm := range media {
 		md := bm.Media
 		if md.Kind == "image" {
@@ -280,8 +300,8 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 				Name     string `json:"name"`
 				TooLarge bool   `json:"too_large"`
 			}
-			if err := s.appCall(ctx, FeishuResource, map[string]any{"message_id": bm.of, "key": md.Key, "kind": md.Kind,
-				"machine_id": rt.Machine, "as_file": len(images) >= botImagesMax}, &res); err != nil {
+			if err := callMedia(FeishuResource, map[string]any{"message_id": bm.of, "key": md.Key, "kind": md.Kind,
+				"machine_id": rt.Machine, "as_file": len(images) >= botImagesMax}, bm.fallbackOf, &res); err != nil {
 				if bm.quoted {
 					s.logf("bots: the quoted message's image: %v", err)
 					continue
@@ -311,8 +331,8 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 			Path     string `json:"path"`
 			TooLarge bool   `json:"too_large"`
 		}
-		if err := s.appCall(ctx, FeishuSave, map[string]any{"message_id": bm.of, "key": md.Key, "kind": md.Kind, "name": md.Name,
-			"machine_id": rt.Machine}, &saved); err != nil {
+		if err := callMedia(FeishuSave, map[string]any{"message_id": bm.of, "key": md.Key, "kind": md.Kind, "name": md.Name,
+			"machine_id": rt.Machine}, bm.fallbackOf, &saved); err != nil {
 			if bm.quoted {
 				s.logf("bots: the quoted message's file: %v", err)
 				continue
@@ -372,68 +392,48 @@ func (s core) sendResolvedAs(ctx context.Context, as string, ev *botcard.Message
 // botProbe picks what of a message to look for in the transcript: its first line, else something only it has.
 func botProbe(text string, in prompts.BotMessage) string { return botcard.MessageProbe(text, in) }
 
-// botQuote is the message a message replies to, and the pictures and files in it.
-func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang, it botcard.Item) (*prompts.BotQuote, []botcard.Media) {
-	c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
-	who := "Persona"
-	if it.Sender.SenderType == "user" {
-		who = s.botName(ctx, it.Sender.ID, lang)
+func (s core) botForwardItems(ctx context.Context, id string, card bool) ([]formats.ForwardItem, error) {
+	var raw json.RawMessage
+	if err := s.appCall(ctx, FeishuMessages, formats.FeishuMessagesParams(id, card), &raw); err != nil {
+		return nil, err
 	}
-	if c.Text == "" {
-		c.Text = "[" + it.MsgType + "]"
-	}
-	return &prompts.BotQuote{ID: id, Who: who, Text: clip(c.Text, 4000)}, c.Media
+	return formats.ParseForwardItemsResponse(raw)
 }
 
-// botForward reads a merged forward and its messages.
-func (s core) botForward(ctx context.Context, id string, lang i18n.Lang) string {
-	items, err := s.botMessages(ctx, id)
-	if err != nil {
-		return forwardError(lang, err)
+// botQuote is the message a message replies to, and the pictures and files in it.
+func (s core) botQuote(ctx context.Context, id string, lang i18n.Lang, it formats.ForwardItem) (*prompts.BotQuote, []formats.ForwardAttachment) {
+	text := formats.ResolveQuotedItemText(it, func() ([]formats.ForwardItem, error) { return s.botForwardItems(ctx, id, true) })
+	who := "Persona"
+	if it.SenderType() == "user" {
+		who = s.botName(ctx, it.SenderID(), lang)
 	}
-	return s.renderBotForward(ctx, id, lang, items)
+	return &prompts.BotQuote{ID: id, Who: who, Text: clip(text, 4000)}, formats.ExtractForwardMedia(it.MsgType(), it.Content())
+}
+
+// botForward reads a merged forward (preferring user_card_content for interactive cards) and collects child attachments.
+func (s core) botForward(ctx context.Context, id string, lang i18n.Lang, existing []formats.ForwardItem) (string, []formats.ForwardAttachment) {
+	loc := s.h.Location(ctx)
+	res, err := formats.ExpandMergeForward(id, existing,
+		func(card bool) ([]formats.ForwardItem, error) { return s.botForwardItems(ctx, id, card) },
+		func(fi formats.ForwardItem, _ int, nested bool) string {
+			who := i18n.T(lang, "assistant-feishu.unknown_sender")
+			if fi.SenderType() == "user" {
+				who = s.botName(ctx, fi.SenderID(), lang)
+			} else if fi.SenderType() == "app" {
+				who = i18n.T(lang, "assistant-feishu.bot_sender")
+			}
+			return i18n.T(lang, "assistant-feishu.forward_line", i18n.Args{
+				"time": fi.At().In(loc).Format("01-02 15:04"), "sender": i18n.Verbatim(who),
+				"text": i18n.Verbatim(formats.FormatForwardBody(fi, nested, i18n.T(lang, "assistant-feishu.forward_image"))),
+			})
+		},
+		i18n.T(lang, "assistant-feishu.forward_clipped"), i18n.T(lang, "assistant-feishu.forward_empty"))
+	if err != nil {
+		return forwardError(lang, err), nil
+	}
+	return res.Text(), res.Attachments()
 }
 
 func forwardError(lang i18n.Lang, err error) string {
 	return i18n.T(lang, "assistant-feishu.forward_error", i18n.Args{"error": i18n.Verbatim(err.Error())})
-}
-
-// renderBotForward writes one line per forwarded message, oldest first.
-func (s core) renderBotForward(ctx context.Context, id string, lang i18n.Lang, items []botcard.Item) string {
-	loc := s.h.Location(ctx)
-	var lines []string
-	n := 0
-	for _, it := range items {
-		if it.UpperMessageID != id {
-			continue
-		}
-		c := botcard.ParseContent(it.MsgType, it.Body.Content, it.MentionList())
-		text := c.Text
-		if text == "" {
-			text = "[" + it.MsgType + "]"
-			if it.MsgType == "image" && len(c.Media) != 0 {
-				// A standalone image has no text. Rich posts already carry their own media placeholders.
-				text = i18n.T(lang, "assistant-feishu.forward_image")
-			}
-		}
-		who := i18n.T(lang, "assistant-feishu.unknown_sender")
-		if it.Sender.SenderType == "user" {
-			who = s.botName(ctx, it.Sender.ID, lang)
-		} else if it.Sender.SenderType == "app" {
-			who = i18n.T(lang, "assistant-feishu.bot_sender")
-		}
-		line := i18n.T(lang, "assistant-feishu.forward_line", i18n.Args{
-			"time": it.At().In(loc).Format("01-02 15:04"), "sender": i18n.Verbatim(who), "text": i18n.Verbatim(text),
-		})
-		n += len([]rune(line))
-		if n > 30000 {
-			lines = append(lines, i18n.T(lang, "assistant-feishu.forward_clipped"))
-			break
-		}
-		lines = append(lines, line)
-	}
-	if len(lines) == 0 {
-		return i18n.T(lang, "assistant-feishu.forward_empty")
-	}
-	return strings.Join(lines, "\n")
 }

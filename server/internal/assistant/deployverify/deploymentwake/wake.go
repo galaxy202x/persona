@@ -1,14 +1,17 @@
 // Package deploymentwake holds the pure routing and validation rules for
-// deployment-failure wakes that have no responsible to-do. The root assistant
-// package keeps the durable relay, locks and prompt rendering; this package
-// owns only the decisions that would otherwise add files and lines to the
-// root package's shrinking ratchet.
+// deployment-failure wakes: who may be woken, what makes two reports the same
+// failure and how long one holds back the next. The root assistant package
+// keeps the durable relay, its locks and prompt rendering.
 //
 //persona:layer library
 package deploymentwake
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
@@ -69,8 +72,31 @@ func ResolveMain(main, routeMachine, machine string, sameMachine func(a, b strin
 	return main, true
 }
 
-// IdentityParts returns the dedup identity namespace for a route so equal
-// fingerprints on the task and main routes never collide.
-func IdentityParts(machine, route, fingerprint string) []string {
-	return []string{machine, route, fingerprint}
+// window is how long an admitted failure holds back another wake for it.
+const window = 24 * time.Hour
+
+// Key identifies one failure: what fingerprint names on route, reported by
+// machine. Equal fingerprints on the task and main routes never collide.
+func Key(machine, route, fingerprint string) string {
+	identity, _ := json.Marshal([]string{machine, route, fingerprint})
+	sum := sha256.Sum256(identity)
+	return hex.EncodeToString(sum[:])
+}
+
+// Admit decides whether the failure key wakes anyone at now, given when each
+// failure in seen was last admitted. An admitted one gets the table to save,
+// without the entries past the window, and a delivery ID of its own, so the
+// same failure is delivered again once the window has passed. seen is never
+// changed.
+func Admit(seen map[string]time.Time, key string, now time.Time) (next map[string]time.Time, deliveryID string, admitted bool) {
+	if at, ok := seen[key]; ok && now.Sub(at) < window {
+		return nil, "", false
+	}
+	next = map[string]time.Time{key: now}
+	for id, at := range seen {
+		if id != key && now.Sub(at) < window {
+			next[id] = at
+		}
+	}
+	return next, "deployment-" + key + "-" + now.Format("20060102T150405.000000000"), true
 }

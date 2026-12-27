@@ -67,10 +67,10 @@ func shellWord(s string) (string, bool) {
 	return b.String(), true
 }
 
-// ProjectCodexAppItem turns one of the app-server's ThreadItems (v2, camelCase) into the item a rollout's item_completed
+// ProjectCodexAppItem turns one of the app-server's ThreadItems (v2, camelCase) into the JSON a rollout's item_completed
 // carries (transcript/codex.go codexItem); nil for a kind the chat does not show (a sleep, a subagent's progress) and for
 // an item still running.
-func ProjectCodexAppItem(kind string, raw []byte, recordedTime bool) map[string]any {
+func ProjectCodexAppItem(kind string, raw []byte, recordedTime bool) json.RawMessage {
 	var v struct {
 		ID      string `json:"id"`
 		Content []struct {
@@ -203,5 +203,9 @@ func ProjectCodexAppItem(kind string, raw []byte, recordedTime bool) map[string]
 	default:
 		return nil
 	}
-	return item
+	encoded, err := json.Marshal(item)
+	if err != nil {
+		return nil
+	}
+	return encoded
 }

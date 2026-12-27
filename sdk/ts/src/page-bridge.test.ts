@@ -253,3 +253,99 @@ test("PageBridge omits optional undefined fields in callback results while keepi
  } finally { connection.close(); }
 });
 
+test("legacy component bundles without snapshotReadiness return post-event snapshots on snapshot transport", async () => {
+ let clicks = 0;
+ function Counter() {
+  const [count, setCount] = useState(0);
+  return createElement(View, {key: "root", title: `count=${count}`, children: createElement(Section, {key: "main", children:
+   createElement(Button, {key: "inc", title: "Inc", action: callback(() => { clicks++; setCount(c => c + 1); return {toast: `n=${clicks}`}; })})})});
+ }
+ const modern = componentPage(() => createElement(Counter, {key: "page"}));
+ const legacyBundle = {...modern, snapshotReadiness: undefined};
+ const frames: any[] = [];
+ const conn = connect({id: "legacy-snap", version: "1", ui: {home: legacyBundle}}, line => frames.push(JSON.parse(line)));
+ let seq = 0;
+ const call = async (method: string, params: unknown = {}) => {
+  const id = String(++seq);
+  conn.line(JSON.stringify({id, method, params}));
+  await conn.drain();
+  return frames.find(frame => frame.id === id);
+ };
+ try {
+  await call("initialize", {protocol: 1});
+  const mounted = (await call("ui.page.mount", {session: "s1", transport: "snapshot", params: {contribution: "home"}})).result as Snapshot;
+  expect(mounted.view.title).toBe("count=0");
+  const actionId = (mounted.view.sections[0].items[0] as {action: {id: string}}).action.id;
+
+  const first = (await call("ui.page.event", {session: "s1", ticket: "host", interaction: {
+   generation: mounted.generation, version: mounted.version, eventId: "e1", key: "inc", actionId, values: {},
+  }})).result;
+  expect(first.status).toBe("accepted");
+  expect(first.result).toEqual({toast: "n=1"});
+  expect(first.snapshot.view.title).toBe("count=1");
+  expect(first.snapshot.version).toBeGreaterThan(mounted.version);
+
+  const second = (await call("ui.page.event", {session: "s1", ticket: "host", interaction: {
+   generation: first.snapshot.generation, version: first.snapshot.version, eventId: "e2", key: "inc", actionId, values: {},
+  }})).result;
+  expect(second.status).toBe("accepted");
+  expect(second.result).toEqual({toast: "n=2"});
+  expect(second.snapshot.view.title).toBe("count=2");
+  expect(clicks).toBe(2);
+ } finally { conn.close(); }
+});
+
+test("mount rejects and cleans up if canceled or suspended synchronously during renderer.mount", async () => {
+ for (const transport of ["stream", "snapshot"] as const) {
+  const cancel = new AbortController();
+  const base = componentPage(() => createElement(View, {key: "root", title: "mounted"}));
+  const wrapped = {
+   ...base,
+   snapshotReadiness: transport === "snapshot" ? undefined : base.snapshotReadiness,
+   createRenderer: (host: Parameters<typeof base.createRenderer>[0]) => base.createRenderer({
+    ...host,
+    onRender: snapshot => { host.onRender?.(snapshot); cancel.abort(); },
+   }),
+  };
+  const { PageBridge } = await import("./page-bridge.ts");
+  const bridge = new PageBridge({home: wrapped}, {notify() {}} as any);
+  try {
+   await expect(bridge.call("mount", {session: "s1", transport, params: {contribution: "home"}}, cancel.signal)).rejects.toThrow("page operation canceled");
+   await expect(bridge.call("snapshot", {session: "s1"})).rejects.toThrow("unknown page session");
+  } finally { bridge.close(); }
+ }
+});
+
+test("pageResult snapshots array length so a mutating getter cannot expand output", async () => {
+ const frames: any[] = [];
+ const growing: unknown[] = [];
+ Object.defineProperty(growing, 0, {
+  enumerable: true,
+  get() {
+   if (growing.length < 10) growing.push("extra");
+   return "first";
+  },
+ });
+ const conn = connect({id: "grow", version: "1", ui: {home: componentPage(() =>
+  createElement(View, {key: "root", children: createElement(Section, {key: "main", children:
+   createElement(Button, {key: "write", title: "Write", action: callback(() => ({lines: {path: "f.ts", start: 1, lines: growing}}))})})}))}},
+  line => frames.push(JSON.parse(line)));
+ let seq = 0;
+ const call = async (method: string, params: unknown = {}) => {
+  const id = String(++seq);
+  conn.line(JSON.stringify({id, method, params}));
+  await conn.drain();
+  return frames.find(frame => frame.id === id).result;
+ };
+ try {
+  await call("initialize", {protocol: 1});
+  const snap = await call("ui.page.mount", {session: "g1", params: {contribution: "home"}});
+  const reply = await call("ui.page.event", {session: "g1", ticket: "host", interaction: {
+   generation: snap.generation, version: snap.version, eventId: "e1",
+   key: "write", actionId: snap.view.sections[0].items[0].action.id, values: {},
+  }});
+  expect(reply.status).toBe("accepted");
+  expect(reply.result.lines.lines).toEqual(["first"]);
+ } finally { conn.close(); }
+});
+

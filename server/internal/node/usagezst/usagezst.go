@@ -120,15 +120,22 @@ func NewReader(r io.Reader) (io.Reader, func(), error) {
 
 // OpenFile returns a streaming reader for f, decompressing through the shared zstd pool when f.Name() ends in .zst.
 func OpenFile(f *os.File) (io.Reader, func(), error) {
+	if f == nil {
+		return nil, func() {}, errors.New("usagezst: nil file")
+	}
 	if !IsZst(f.Name()) {
 		return f, func() {}, nil
 	}
 	return NewReader(f)
 }
 
-// LimitReader wraps r with a +1 sentinel byte so callers can detect cap truncation via lr.N == 0.
+// LimitReader wraps r with a +1 sentinel byte (saturated at math.MaxInt64) so callers can detect cap truncation via lr.N == 0.
 func LimitReader(r io.Reader, compressedSize int64) *io.LimitedReader {
-	return &io.LimitedReader{R: r, N: ReadLimit(compressedSize) + 1}
+	limit := ReadLimit(compressedSize)
+	if limit < math.MaxInt64 {
+		limit++
+	}
+	return &io.LimitedReader{R: r, N: limit}
 }
 
 // LiveStamp tracks the last scanned (size, mtime) snapshot of a compressed rollout in the live meter so unchanged
@@ -152,7 +159,7 @@ func (s *LiveStamp) Mark(size int64, mtime time.Time) {
 // StartOffsetFrom finds where cutoff begins in a large plaintext transcript by stepping back from EOF; compressed
 // .zst files and small files return (0, 0).
 func StartOffsetFrom(path string, size int64, cutoff time.Time, small int64) (off, probed int64) {
-	if size <= small || IsZst(path) {
+	if size <= 0 || small <= 0 || size <= small || IsZst(path) {
 		return 0, 0
 	}
 	f, err := os.Open(path)
@@ -162,7 +169,7 @@ func StartOffsetFrom(path string, size int64, cutoff time.Time, small int64) (of
 	defer f.Close()
 	buf := make([]byte, 256<<10)
 	const maxLongLineSkip = 16 << 20
-	for step := small; ; step *= 2 {
+	for step := small; ; {
 		pos := size - step
 		if pos <= 0 {
 			return 0, probed
@@ -179,7 +186,7 @@ func StartOffsetFrom(path string, size int64, cutoff time.Time, small int64) (of
 			if nl := bytes.IndexByte(chunk, '\n'); nl >= 0 {
 				lineStart = scan + int64(nl) + 1
 				sample = chunk[nl+1:]
-				if len(sample) < 256 && lineStart < size {
+				if lineStart < size && (len(sample) < 256 || (bytes.IndexByte(sample, '\n') < 0 && lineStart+int64(len(sample)) < size)) {
 					nr2, _ := f.ReadAt(buf, lineStart)
 					probed += int64(nr2)
 					sample = buf[:nr2]
@@ -189,17 +196,23 @@ func StartOffsetFrom(path string, size int64, cutoff time.Time, small int64) (of
 			scan += int64(nr)
 			skipped += int64(nr)
 		}
-		if lineStart < 0 || lineStart >= size {
-			continue
+		if lineStart >= 0 && lineStart < size {
+			if ts := FirstTime(sample); !ts.IsZero() && ts.Before(cutoff) {
+				return lineStart, probed
+			}
 		}
-		if ts := FirstTime(sample); !ts.IsZero() && ts.Before(cutoff) {
-			return lineStart, probed
+		if step > math.MaxInt64/2 {
+			return 0, probed
 		}
+		step *= 2
 	}
 }
 
 // StreamLive streams path through the pooled bounded zstd decoder and returns bytes read.
 func StreamLive(path string, compressedSize int64, open func(string) (*os.File, error), eachLine func(io.Reader, func([]byte)) int64, fn func([]byte)) (int64, bool) {
+	if open == nil || eachLine == nil {
+		return 0, false
+	}
 	fh, err := open(path)
 	if err != nil {
 		return 0, false
@@ -213,54 +226,85 @@ func StreamLive(path string, compressedSize int64, open func(string) (*os.File, 
 	return eachLine(LimitReader(reader, compressedSize), fn), true
 }
 
-// FirstTime returns the first "timestamp" or "created_at" RFC3339Nano value in b.
+// FirstTime returns the first valid RFC3339Nano "timestamp" or "created_at" value in b.
 func FirstTime(b []byte) time.Time {
-	bestIdx := -1
-	var bestRest []byte
-	for _, key := range [][]byte{[]byte(`"timestamp":"`), []byte(`"created_at":"`)} {
-		if i := bytes.Index(b, key); i >= 0 && (bestIdx < 0 || i < bestIdx) {
-			bestIdx = i
-			bestRest = b[i+len(key):]
+	keys := [2][]byte{[]byte(`"timestamp":"`), []byte(`"created_at":"`)}
+	for off := 0; off < len(b); {
+		bestIdx := -1
+		var bestKey []byte
+		for _, key := range keys {
+			if i := bytes.Index(b[off:], key); i >= 0 && (bestIdx < 0 || i < bestIdx) {
+				bestIdx = i
+				bestKey = key
+			}
 		}
+		if bestIdx < 0 {
+			return time.Time{}
+		}
+		keyStart := off + bestIdx
+		valStart := keyStart + len(bestKey)
+		if keyStart > 0 && b[keyStart-1] == '\\' {
+			off = valStart
+			continue
+		}
+		rest := b[valStart:]
+		j := bytes.IndexByte(rest, '"')
+		if j < 0 {
+			return time.Time{}
+		}
+		if t, err := time.Parse(time.RFC3339Nano, string(rest[:j])); err == nil && !t.IsZero() {
+			return t
+		}
+		off = valStart + j + 1
 	}
-	if bestIdx < 0 {
-		return time.Time{}
-	}
-	j := bytes.IndexByte(bestRest, '"')
-	if j < 0 {
-		return time.Time{}
-	}
-	t, _ := time.Parse(time.RFC3339Nano, string(bestRest[:j]))
-	return t
+	return time.Time{}
 }
 
-// FirstCwd returns the value of the first unescaped `"cwd":"..."` in b.
+// FirstCwd returns the value of the first non-empty unescaped `"cwd":"..."` in b.
 func FirstCwd(b []byte) string {
 	key := []byte(`"cwd":"`)
-	i := bytes.Index(b, key)
-	if i < 0 {
-		return ""
-	}
-	start := i + len(key) - 1
-	for j := start + 1; j < len(b); j++ {
-		switch b[j] {
-		case '\\':
-			j++
-		case '"':
-			var s string
-			if err := json.Unmarshal(b[start:j+1], &s); err != nil {
-				return ""
-			}
-			return s
-		case '\n':
+	for off := 0; off < len(b); {
+		rel := bytes.Index(b[off:], key)
+		if rel < 0 {
 			return ""
 		}
+		idx := off + rel
+		if idx > 0 && b[idx-1] == '\\' {
+			off = idx + len(key)
+			continue
+		}
+		start := idx + len(key) - 1
+		closed := false
+		nextOff := len(b)
+		for j := start + 1; j < len(b); j++ {
+			switch b[j] {
+			case '\\':
+				j++
+			case '"':
+				closed = true
+				nextOff = j + 1
+				var s string
+				if err := json.Unmarshal(b[start:j+1], &s); err == nil && s != "" {
+					return s
+				}
+			case '\n':
+				closed = true
+				nextOff = j + 1
+			}
+			if closed {
+				break
+			}
+		}
+		off = nextOff
 	}
 	return ""
 }
 
 // HeadCwd reads up to headMost bytes from path's head (decompressing .zst in bounded steps) and returns the first cwd.
 func HeadCwd(path string, open func(string) (*os.File, error), headMost int) string {
+	if headMost <= 0 || open == nil {
+		return ""
+	}
 	f, err := open(path)
 	if err != nil {
 		return ""
@@ -309,6 +353,9 @@ func ReadHead(
 	wrap func(io.Reader) io.Reader,
 	onPlainRead func(int),
 ) (time.Time, string) {
+	if len(buf) == 0 || open == nil {
+		return time.Time{}, ""
+	}
 	fh, err := open(path)
 	if err != nil {
 		return time.Time{}, ""
@@ -369,9 +416,20 @@ type BackfillState struct {
 	budget    *BackfillBudget
 	scanned   bool
 	nextStart time.Time
+	horizon   time.Time
 	pending   []stashedRecord
 	dir       string
 	dirSet    bool
+}
+
+func (s *BackfillState) clearPending() {
+	if s == nil || len(s.pending) == 0 {
+		return
+	}
+	if s.budget != nil {
+		s.budget.used -= len(s.pending)
+	}
+	s.pending = nil
 }
 
 // NewBackfillState creates a BackfillState backed by budget.
@@ -424,14 +482,28 @@ func (s *BackfillState) ScanSlice(
 	start, end, horizon time.Time,
 	pastLimit int,
 ) (int64, error) {
-	if s != nil && s.scanned && !start.Before(s.nextStart) {
+	if s != nil && s.scanned && !start.Before(s.nextStart) && (s.horizon.IsZero() || !end.After(s.horizon)) {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		if len(s.pending) == 0 {
-			return 0, ctx.Err()
+			if end.After(s.nextStart) {
+				s.nextStart = end
+			}
+			return 0, nil
 		}
 		var keep []stashedRecord
-		for _, e := range s.pending {
-			if ctx.Err() != nil {
-				return 0, ctx.Err()
+		for i, e := range s.pending {
+			if err := ctx.Err(); err != nil {
+				keep = append(keep, s.pending[i:]...)
+				if s.budget != nil {
+					s.budget.used -= len(s.pending) - len(keep)
+				}
+				s.pending = keep
+				return 0, err
+			}
+			if e.time.Before(start) {
+				continue
 			}
 			if e.time.Before(end) {
 				emit(e.rec)
@@ -443,14 +515,23 @@ func (s *BackfillState) ScanSlice(
 			s.budget.used -= len(s.pending) - len(keep)
 		}
 		s.pending = keep
-		s.nextStart = end
+		if end.After(s.nextStart) {
+			s.nextStart = end
+		}
 		return 0, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
+		return 0, err
 	}
 	fh, err := open(path)
 	if err != nil {
 		return 0, ctx.Err()
 	}
 	defer fh.Close()
+	if s != nil {
+		s.clearPending()
+		s.scanned = false
+	}
 	var src io.Reader = fh
 	if wrap != nil {
 		src = wrap(fh)
@@ -458,7 +539,7 @@ func (s *BackfillState) ScanSlice(
 	dec, closeReader, err := NewReader(src)
 	if err != nil {
 		if ctx.Err() == nil && s != nil {
-			s.scanned, s.nextStart, s.pending = true, end, nil
+			s.scanned, s.nextStart, s.horizon, s.pending = true, end, time.Time{}, nil
 		}
 		return 0, ctx.Err()
 	}
@@ -467,6 +548,7 @@ func (s *BackfillState) ScanSlice(
 	caching := s != nil && (horizon.IsZero() || end.Before(horizon))
 	var stashed []stashedRecord
 	var lastRecTime time.Time
+	lastRecEmitted := false
 	lastRecStashed := false
 	budgetExceeded := false
 	past := 0
@@ -501,7 +583,7 @@ func (s *BackfillState) ScanSlice(
 						budgetExceeded = true
 						lastRecStashed = false
 					}
-				} else if !lastRecStashed {
+				} else if lastRecEmitted {
 					emit(rec)
 				}
 				return true
@@ -511,9 +593,11 @@ func (s *BackfillState) ScanSlice(
 				recTime = time.Unix(0, rec.TimeNanos).UTC()
 			}
 			lastRecTime = recTime
+			lastRecEmitted = false
 			lastRecStashed = false
 			if recTime.Before(end) {
 				emit(rec)
+				lastRecEmitted = true
 			} else if caching && !budgetExceeded && (horizon.IsZero() || recTime.Before(horizon)) {
 				if s.budget == nil || s.budget.used < s.budget.limit {
 					stashed = append(stashed, stashedRecord{rec: rec, time: recTime})
@@ -543,7 +627,11 @@ func (s *BackfillState) ScanSlice(
 		return read, ErrLimitExceeded
 	}
 	if s != nil && !budgetExceeded {
-		s.scanned, s.nextStart, s.pending = true, end, stashed
+		cachedHorizon := end
+		if caching {
+			cachedHorizon = horizon
+		}
+		s.scanned, s.nextStart, s.horizon, s.pending = true, end, cachedHorizon, stashed
 	}
 	return read, nil
 }

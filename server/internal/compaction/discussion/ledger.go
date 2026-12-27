@@ -28,6 +28,9 @@ type sections struct {
 }
 
 func clip(s string, limit int) string {
+	if limit < len("…") {
+		return ""
+	}
 	if len(s) <= limit {
 		return s
 	}
@@ -61,10 +64,10 @@ func add(dst *[]string, line string, limit int) {
 // Shrink the most expensive serialized section first. Preserve at least one
 // excerpt per populated section even when markup expands into JSON escapes.
 func (scan Ledger) Encode(limit int) []byte {
-	return scan.entries.encode(limit)
+	return scan.entries.encode(limit, limit == maxBlock)
 }
 
-func (l *sections) encode(limit int) []byte {
+func (l *sections) encode(limit int, keepSingleCorrection bool) []byte {
 	if len(l.Question) == 0 {
 		return nil
 	}
@@ -79,7 +82,12 @@ func (l *sections) encode(limit int) []byte {
 		for _, s := range sections {
 			// Keep the last complete position intact. Collection bounds
 			// its escaped size independently of the other sections.
-			if len(*s) == 0 || limit == maxBlock && s == &l.Corrections && len(*s) == 1 {
+			if len(*s) == 0 || keepSingleCorrection && s == &l.Corrections && len(*s) == 1 {
+				continue
+			}
+			// Skip single-entry sections that cannot be clipped further so
+			// another shrinkable section can still bring the payload under limit.
+			if len(*s) == 1 && len((*s)[0]) < 8 {
 				continue
 			}
 			encoded, _ := json.Marshal(*s)
@@ -94,9 +102,6 @@ func (l *sections) encode(limit int) []byte {
 		if len(entries) > 1 {
 			*largest = entries[1:]
 			continue
-		}
-		if len(entries[0]) < 8 {
-			return nil
 		}
 		*largest = []string{clip(entries[0], len(entries[0])/2)}
 	}
@@ -123,6 +128,22 @@ func ForRecovery(raw string, p assistantwire.CompactionProfile) string {
 	name, _ := p.MarshalText()
 	c.Profile = string(name)
 	data, _ := json.Marshal(c)
+	if len(data) <= p.Budget() {
+		return string(data)
+	}
+	// Adding the profile field can push a near-budget legacy checkpoint past p.Budget();
+	// shrink sections to fit both the serialized checkpoint and Render's wrapped block.
+	profileHeader, _ := json.Marshal(struct {
+		Profile string `json:"profile,omitempty"`
+	}{Profile: c.Profile})
+	limit := min(p.Budget(), p.Budget()-(len(profileHeader)-1)+len(prefix)+len(suffix))
+	if len(c.sections.encode(limit, false)) == 0 {
+		return ""
+	}
+	data, _ = json.Marshal(c)
+	if len(data) > p.Budget() {
+		return ""
+	}
 	return string(data)
 }
 

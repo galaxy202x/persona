@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"path/filepath"
 
@@ -23,8 +24,8 @@ func (n *Node) agyPaneTitleIn(s *proto.Session, conversation string, pass *codex
 		agyAgent,
 		panebind.StandInTitle,
 		isStartScriptTitle,
-		func(id string) (proto.Session, bool) {
-			r, _, ok := n.runtimes.rowOf(id)
+		func(string) (proto.Session, bool) {
+			r, _, ok := n.runtimes.rowOf(cmp.Or(n.agyPrefixForRoot(n.agyRootKnownFor(conversation)), agyAgent+"-") + conversation)
 			return r, ok
 		},
 		func() string { return n.agyNativeTitleIn(conversation, pass) },

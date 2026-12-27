@@ -127,17 +127,24 @@ export interface SummaryStateStore {
   readonly connected: boolean;
 }
 
+function normalizeHeadType(value: unknown): string {
+  return typeof value === "string" ? value.trim().toUpperCase().replace(/^CORTEX_STEP_TYPE_/, "") : "";
+}
+
+function normalizeHeadSource(value: unknown): string {
+  return typeof value === "string" ? value.trim().toUpperCase().replace(/^CORTEX_STEP_SOURCE_/, "") : "";
+}
+
 export function isAgentIntroducedHead(steps: readonly unknown[] | null | undefined): boolean {
   if (!Array.isArray(steps)) return false;
   for (const step of steps) {
     if (!step || typeof step !== "object") continue;
     const typed = step as TranscriptHeadStep;
-    const type = String(typed.type || "").trim().toUpperCase();
-    const source = String(typed.source || "").trim().toUpperCase();
+    const type = normalizeHeadType(typed.type);
+    const source = normalizeHeadSource(typed.source);
     if (!type && !source) continue;
     return (
       type === "SYSTEM_MESSAGE" ||
-      type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE" ||
       (type === "USER_INPUT" && Boolean(source) && source !== "USER_EXPLICIT" && source !== "SYSTEM")
     );
   }
@@ -153,8 +160,11 @@ const SCHEDULED_RUN = /^\[(?:LOOP|CRON|SCHEDULED)(?:_[A-Z0-9]+)+\] id=[\w.-]+(?:
 // the first line of an explicit request at step zero, never nested examples.
 export function isScheduledHead(step: TranscriptHeadStep | undefined): boolean {
   // Match explicitInput for an optional string source. Reject malformed values.
-  return step?.step_index === 0 && step.type === "USER_INPUT" &&
-    (step.source === undefined || step.source === "" || step.source === "USER_EXPLICIT") &&
+  const validSource =
+    step?.source === undefined ||
+    (typeof step.source === "string" && (step.source === "" || normalizeHeadSource(step.source) === "USER_EXPLICIT"));
+  return step?.step_index === 0 && normalizeHeadType(step.type) === "USER_INPUT" &&
+    validSource &&
     typeof step.content === "string" && step.content.startsWith(USER_REQUEST_TAG + "\n") &&
     SCHEDULED_RUN.test(step.content.slice(USER_REQUEST_TAG.length + 1));
 }
@@ -165,7 +175,7 @@ export function isOrcaWorkerHead(steps: readonly unknown[] | null | undefined): 
   for (const step of steps) {
     if (!step || typeof step !== "object") continue;
     const typed = step as TranscriptHeadStep;
-    if (String(typed.type || "").trim().toUpperCase() !== "USER_INPUT") continue;
+    if (normalizeHeadType(typed.type) !== "USER_INPUT") continue;
     if (typeof typed.content !== "string") return false;
     let text = typed.content.trimStart();
     if (text.startsWith(USER_REQUEST_TAG)) text = text.slice(USER_REQUEST_TAG.length).trimStart();

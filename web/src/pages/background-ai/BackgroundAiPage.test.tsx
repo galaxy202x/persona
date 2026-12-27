@@ -151,4 +151,39 @@ describe("BackgroundAiPage transport", () => {
       container.remove();
     }
   });
+
+  it("shows translation's own switch as the master one, with automatic mail translation under it", async () => {
+    const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    const writes: [string, unknown][] = [];
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>(async (url, init) => {
+      const u = String(url);
+      if (init?.method === "PATCH" || init?.method === "PUT") {
+        const body = JSON.parse(String(init.body)) as { disabled?: boolean };
+        writes.push([u, body]);
+        return reply({ purpose: { id: "translate", revision: 3, can_disable: true, ...(body.disabled ? { disabled: true } : {}) } });
+      }
+      if (u.endsWith("/api/v1/model-config")) return reply({ purposes: [{ id: "translate", revision: 2, can_disable: true, fields: [] }], providers: [] });
+      if (u.endsWith("/api/v1/assistant")) return reply({ inbox_translate_enabled: true });
+      return reply({});
+    }));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const button = (label: string) => container.querySelector<HTMLButtonElement>(`button[role="switch"][aria-label="${label}"]`);
+    try {
+      managerMock.current = "mgr-a";
+      await act(async () => { root.render(createElement(BackgroundAiPage)); });
+      await waitForCondition(() => button("Translation switch") !== null);
+      expect(button("Translation switch")!.getAttribute("aria-checked")).toBe("true");
+      expect(button("Translate new mail automatically")!.getAttribute("aria-checked")).toBe("true");
+      await act(async () => button("Translation switch")!.click());
+      await waitForCondition(() => button("Translation switch")!.getAttribute("aria-checked") === "false");
+      expect(writes).toEqual([[expect.stringContaining("/model-config/purposes/translate"), { revision: 2, disabled: true }]]);
+      expect(button("Translate new mail automatically")!.disabled).toBe(true);
+      expect(container.textContent).toContain("Turn on Translation first");
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 });

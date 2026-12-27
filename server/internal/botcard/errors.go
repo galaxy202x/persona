@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelretry/httpstatus"
@@ -25,14 +28,17 @@ func (e *APIError) Error() string {
 // Token-related codes: the token expired or is not valid any more; one fresh token and one retry fix it.
 func TokenGone(code int) bool { return code == 99991663 || code == 99991664 || code == 99991661 }
 
-// Refused: Feishu will not take this message however often it is sent (the card's content refused, the bot not in
-// the chat or not allowed to reach the user, the app missing a permission); sending it again cannot help.
+// Refused: Feishu will not take this message however often it is sent (the card's content refused, content-audit
+// rejection, the bot not in the chat or chat dissolved/encrypted/disallowed, the recipient resigned or unreachable,
+// the topic missing, or the app missing a permission); sending it again cannot help.
 func Refused(err error) bool {
-	if RecipientInvalid(err) {
+	if RecipientInvalid(err) || SensitiveContentRejected(err) {
 		return true
 	}
 	switch ErrorCode(err) {
-	case 230099, 230025, 200621, 200830, 230002, 230006, 230013, 311176, 99991672, 99991679, codeSensitiveAudit:
+	case 230099, 230025, 200621, 200830,
+		230002, 230006, 230013, 230019, 230029, 230038, 230054, 230075, 230111, 232009,
+		311176, 99991672, 99991679:
 		return true
 	}
 	return false
@@ -133,15 +139,16 @@ func ErrorCode(err error) int {
 	return n
 }
 
-// nonContentAPIError reports whether e is a Feishu delivery/access/rate-limit/lifecycle error unrelated to the card
-// or message body itself (e.g. bot not in chat 230002, message recalled/deleted 230011/230110, rate limit
-// 230020/230429/99991400, token expired, or missing permission).
+// nonContentAPIError reports whether e is a Feishu delivery/access/rate-limit/audit/lifecycle error unrelated to the
+// card or rich-text schema itself (e.g. bot not in chat 230002, chat dissolved 232009, topic missing 230019,
+// message recalled/deleted 230011/230110, user resigned/unreachable, encrypted/restricted chat, content audit,
+// rate limit 230020/230429/99991400, token expired, or missing permission).
 func nonContentAPIError(e *APIError) bool {
-	if ChatRefused(e) || MessageGone(e) || RateLimited(e) || TokenGone(e.Code) {
+	if ChatRefused(e) || MessageGone(e) || RateLimited(e) || TokenGone(e.Code) || isSensitiveAuditCode(e.Code) {
 		return true
 	}
 	switch e.Code {
-	case 230006, 230013, 311176, 230027, 99991672, 99991679, codeSensitiveAudit:
+	case 230006, 230013, 230019, 230027, 230029, 230038, 230054, 230075, 230111, 311176, 99991672, 99991679:
 		return true
 	}
 	return false
@@ -227,38 +234,300 @@ func PostRejected(err error) bool {
 	return strings.Contains(lowerMsg, "post") || strings.Contains(lowerMsg, "markdown")
 }
 
-// codeSensitiveAudit is Feishu's content-audit rejection: the message/card does not pass the
-// audit because it contains sensitive data (the observed 2026-12-03 digest/board storm carried
-// "ext=contain sensitive data: EMAIL_ADDRESS"). The same body is refused on every retry and even
-// on the rich-text/plain fallbacks (they carry the same text), so callers must switch to a fixed
-// content-free fallback card instead of retrying or re-sending the original body.
-const codeSensitiveAudit = 230028
+// Content-audit and sensitive-content rejection codes from Feishu's open platform and tenant DLP:
+//   - 230028: tenant content DLP / audit rejection (e.g. "ext=contain sensitive data: EMAIL_ADDRESS")
+//   - 230022: sensitive content
+//   - 11312:  messages do not pass the audit
+//   - 11248:  message is sensitive
+//   - 18054:  create message content fail (sensitive content)
+//
+// The same body is refused on every retry and even on the rich-text/plain fallbacks (they carry the
+// same text), so callers must switch to a fixed content-free fallback card instead of retrying or
+// re-sending the original body.
+const (
+	codeSensitiveAudit      = 230028
+	codeSensitiveContent    = 230022
+	codeAuditRejected       = 11312
+	codeMessageSensitive    = 11248
+	codeCreateContentFailed = 18054
+)
 
-// sensitiveCodeBoundary matches 230028 as a standalone code in non-canonical wrapped text
-// ("code: 230028", "code=230028", "feishu ... 230028 ..."). Word boundaries keep an occurrence
-// inside an opaque id such as "om_xxx230028xxx" or "om_230028_abc" from matching (underscores and
-// alphanumerics are word characters), so a message/request id that merely contains the digits
-// never triggers the sensitive fallback.
-var sensitiveCodeBoundary = lazyre.New(`\b230028\b`)
+func isSensitiveAuditCode(code int) bool {
+	switch code {
+	case codeSensitiveAudit, codeSensitiveContent, codeAuditRejected, codeMessageSensitive, codeCreateContentFailed:
+		return true
+	}
+	return false
+}
 
-// SensitiveContentRejected reports whether err is the 230028 content-audit / PII rejection class,
-// recognized from a structured APIError code or the canonical "feishu <op>: 230028 ..." text
-// (ErrorCode parses both), plus a word-boundary code match for other wrappers. The detector
-// markers EMAIL_ADDRESS / "sensitive data" / "do not pass the audit" are matched
-// case-insensitively so a future audit subtype with the same shape is still caught. A bare
-// substring "230028" is intentionally NOT matched: message_id/request_id values can contain it.
+// sensitiveCodeBoundary matches Feishu content-audit / sensitive-content codes as standalone tokens
+// in non-canonical wrapped text ("code: 11312", "code=230028", "upstream (230022)"). Keeping letters,
+// digits, underscores, and hyphens outside the boundary prevents opaque identifiers such as
+// "om_xxx230028xxx", "om_11312_abc", or "req-11312" from triggering the sensitive fallback.
+var sensitiveCodeBoundary = lazyre.New(`(?:^|[^A-Za-z0-9_-])(?:230028|230022|11312|11248|18054)(?:$|[^A-Za-z0-9_-])`)
+
+// SensitiveContentRejected reports whether err is a Feishu content-audit / PII rejection class
+// (230028, 230022, 11312, 11248, 18054), recognized from a structured APIError code or the
+// canonical "feishu <op>: <code> ..." text (ErrorCode parses both), plus a boundary-guarded code
+// match when no structured code is present. The detector markers EMAIL_ADDRESS / "sensitive data" /
+// "do not pass the audit" are matched case-insensitively so a future audit subtype with the same
+// shape is still caught. Bare digit substrings are intentionally NOT matched: message_id/request_id
+// values can contain them.
 func SensitiveContentRejected(err error) bool {
 	if err == nil {
 		return false
 	}
-	if ErrorCode(err) == codeSensitiveAudit {
+	code := ErrorCode(err)
+	if isSensitiveAuditCode(code) {
 		return true
 	}
 	msg := strings.ToLower(err.Error())
-	if sensitiveCodeBoundary.MatchString(msg) {
+	if code == 0 && sensitiveCodeBoundary.MatchString(msg) {
 		return true
 	}
 	return strings.Contains(msg, "email_address") ||
 		strings.Contains(msg, "contain sensitive data") ||
 		strings.Contains(msg, "do not pass the audit")
+}
+
+type httpStatusCoder interface {
+	HTTPStatus() int
+}
+
+// GatewayEmpty403 reports whether err is an HTTP 403 rejection carrying no Feishu business error
+// code (ErrorCode(err) == 0), such as a gateway WAF block returning an empty 403 body. Both
+// structured errors implementing HTTPStatus() int and canonical "HTTP 403" error text are
+// recognized; any error carrying a non-zero Feishu business code (such as 99991672 missing
+// permission) returns false.
+func GatewayEmpty403(err error) bool {
+	if err == nil || ErrorCode(err) != 0 {
+		return false
+	}
+	var sc httpStatusCoder
+	if errors.As(err, &sc) {
+		return sc.HTTPStatus() == http.StatusForbidden
+	}
+	text := err.Error()
+	for i, code := range httpstatus.Codes(text) {
+		if code == "403" && strings.HasSuffix(text[:i], "HTTP ") {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	fullWidthLT = "\uFF1C"
+	fullWidthGT = "\uFF1E"
+	leftQuote   = "\u201C"
+	rightQuote  = "\u201D"
+)
+
+func isLarkAtOpenAt(s string, i int) bool {
+	if i+3 >= len(s) || s[i] != '<' || !strings.EqualFold(s[i+1:i+3], "at") {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[i+3:])
+	return r == '>' || r == '/' || unicode.IsSpace(r)
+}
+
+func larkAtCloseEnd(s string, i int) int {
+	if i+4 >= len(s) || s[i] != '<' || s[i+1] != '/' || !strings.EqualFold(s[i+2:i+4], "at") {
+		return -1
+	}
+	j := i + 4
+	for j < len(s) {
+		r, size := utf8.DecodeRuneInString(s[j:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		j += size
+	}
+	if j < len(s) && s[j] == '>' {
+		return j + 1
+	}
+	return -1
+}
+
+// NeutralizeLarkAtTags renders Feishu/Lark `<at ...>` and `</at>` mention tags inert by replacing
+// their angle brackets with full-width brackets. Unlike HTML entities, full-width brackets cannot
+// be decoded back into active mention tags on a later render pass, preventing model prose from
+// triggering `@all` or unintended user mentions in plain-text fallbacks. Non-mention tags and
+// unrelated text are left untouched, and the transform is idempotent.
+func NeutralizeLarkAtTags(s string) string {
+	if !strings.Contains(s, "<") {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(s); {
+		if s[i] != '<' {
+			i++
+			continue
+		}
+		if isLarkAtOpenAt(s, i) {
+			gt := -1
+			for k := i + 3; k < len(s); k++ {
+				if s[k] == '<' {
+					break
+				}
+				if s[k] == '>' {
+					gt = k
+					break
+				}
+			}
+			if b.Len() == 0 {
+				b.Grow(len(s) + 16)
+			}
+			b.WriteString(s[last:i])
+			b.WriteString(fullWidthLT)
+			if gt >= 0 {
+				b.WriteString(s[i+1 : gt])
+				b.WriteString(fullWidthGT)
+				i = gt + 1
+			} else {
+				b.WriteString(s[i+1 : i+3])
+				i += 3
+			}
+			last = i
+			continue
+		}
+		if end := larkAtCloseEnd(s, i); end > i {
+			if b.Len() == 0 {
+				b.Grow(len(s) + 16)
+			}
+			b.WriteString(s[last:i])
+			b.WriteString(fullWidthLT)
+			b.WriteString(s[i+1 : end-1])
+			b.WriteString(fullWidthGT)
+			i = end
+			last = i
+			continue
+		}
+		i++
+	}
+	if last == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func larkAtTagsInLine(dst []string, line string, skipInlineCode bool) []string {
+	for i := 0; i < len(line); {
+		if skipInlineCode && line[i] == '`' && !escapedAt(line[:i]) {
+			ticks := 0
+			for i+ticks < len(line) && line[i+ticks] == '`' {
+				ticks++
+			}
+			if end := scanInlineCode(line, i); end > i {
+				i = end
+				continue
+			}
+			i += ticks
+			continue
+		}
+		if line[i] == '<' {
+			if isLarkAtOpenAt(line, i) {
+				end := i + 3
+				for end < len(line) && line[end] != '<' && line[end] != '>' {
+					end++
+				}
+				if end < len(line) && line[end] == '>' {
+					end++
+				}
+				dst = append(dst, strings.ToLower(line[i:end]))
+				i = end
+				continue
+			}
+			if end := larkAtCloseEnd(line, i); end > i {
+				dst = append(dst, strings.ToLower(line[i:end]))
+				i = end
+				continue
+			}
+		}
+		i++
+	}
+	return dst
+}
+
+func collectLarkAtTags(s string, activeOnly bool) []string {
+	if !strings.Contains(s, "<") {
+		return nil
+	}
+	var out []string
+	lines := strings.Split(s, "\n")
+	tracker := newMarkdownBlockTracker()
+	for _, line := range lines {
+		inCodeBlock := tracker.step(line)
+		if activeOnly && inCodeBlock {
+			continue
+		}
+		out = larkAtTagsInLine(out, line, activeOnly)
+	}
+	return out
+}
+
+func quoteInlineCodeLine(line string) string {
+	if !strings.Contains(line, "`") {
+		return line
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(line); {
+		if line[i] != '`' || escapedAt(line[:i]) {
+			i++
+			continue
+		}
+		ticks := 0
+		for i+ticks < len(line) && line[i+ticks] == '`' {
+			ticks++
+		}
+		end := scanInlineCode(line, i)
+		if end <= i {
+			i += ticks
+			continue
+		}
+		inner := line[i+ticks : end-ticks]
+		if len(inner) >= 2 && inner[0] == ' ' && inner[len(inner)-1] == ' ' && strings.Trim(inner, " ") != "" {
+			inner = inner[1 : len(inner)-1]
+		}
+		inner = strings.ReplaceAll(inner, "`", "'")
+		inner = strings.ReplaceAll(inner, "\r", " ")
+		if b.Len() == 0 {
+			b.Grow(len(line) + 16)
+		}
+		b.WriteString(line[last:i])
+		b.WriteString(leftQuote)
+		b.WriteString(inner)
+		b.WriteString(rightQuote)
+		i = end
+		last = i
+	}
+	if last == 0 {
+		return line
+	}
+	b.WriteString(line[last:])
+	return b.String()
+}
+
+// QuoteInlineCode replaces inline backtick code spans outside fenced and indented code blocks with
+// curly quotation marks to recover from Feishu gateway empty-403 WAF rejections triggered by
+// certain inline code snippets (such as shell commands). Returns (s, false) when no inline code
+// changed or when the rewrite would alter the set of active or raw `<at>` mention tags.
+func QuoteInlineCode(s string) (string, bool) {
+	if !strings.Contains(s, "`") {
+		return s, false
+	}
+	out := transformMarkdownLines(s, false, quoteInlineCodeLine)
+	if out == s {
+		return s, false
+	}
+	if !slices.Equal(collectLarkAtTags(s, true), collectLarkAtTags(out, true)) {
+		return s, false
+	}
+	if !slices.Equal(collectLarkAtTags(s, false), collectLarkAtTags(out, false)) {
+		return s, false
+	}
+	return out, true
 }

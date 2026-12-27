@@ -120,14 +120,14 @@ func (s *Service) checkMemoryApplicability(ctx context.Context, f *assembleFor, 
 			role = "background"
 		}
 	}
-	sp := ""
+	sp, spKnown := "", f.SpaceKnown
 	if len(space) > 0 {
 		sp = space[0]
 	} else if session != "" {
-		sp, _ = s.conversationSpace(ctx, session)
+		sp, spKnown = s.conversationSpace(ctx, session)
 	}
 	if session != physical && session != "" && sp == "" {
-		sp, _ = s.conversationSpace(ctx, session)
+		sp, spKnown = s.conversationSpace(ctx, session)
 	}
 	if project == "" && role == "leader" && session != "" && sp == "" {
 		project, _ = s.leaderBoundProject(ctx, session)
@@ -138,7 +138,9 @@ func (s *Service) checkMemoryApplicability(ctx context.Context, f *assembleFor, 
 	} else if len(p.Projects) > 0 {
 		project = p.Projects[0]
 	}
-	f.Scene = memoryapp.NewScene(sp, p.Domain, p.Projects, p.Assembly).WithQuery(f.Query)
+	outward := isOutwardReader(ctx) || s.outwardReader(ctx, s.settings(ctx).MachineID, session)
+	bg := s.isBackgroundSession(ctx, session) || s.isInboxSession(ctx, session) || s.runsScheduledTask(ctx, session) || s.schedule().CleanRoundSession(session)
+	f.Scene = memoryapp.NewScene(sp, p.Domain, p.Projects, p.Assembly).WithQuery(f.Query).WithCallerScene(memoryapp.ResolveAssemblyCallerScene(f.Role, role, sp, spKnown, p.Domain, outward, bg)).WithRecallTopic(f.Role, f.TopicKnown, f.Topic)
 	if taskContext && f.Role == memoryapp.RoleStanding {
 		f.Scene = f.Scene.ForTask()
 	}

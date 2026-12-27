@@ -37,6 +37,8 @@ import persona.core.navigation.Navigator
 import persona.module.knowledge.recording.LarkJoinPhase
 import persona.module.knowledge.recording.LarkMeetingCallbacks
 import persona.module.knowledge.recording.LarkMeetingJoinViewModel
+import persona.module.knowledge.recording.MeetingsCallbacks
+import persona.module.knowledge.recording.MeetingsViewModel
 import persona.module.knowledge.recording.MeetingRecordIntentBus
 import persona.module.knowledge.recording.MeetingRecordShortcuts
 import persona.module.knowledge.recording.MeetingRecorderRuntime
@@ -113,9 +115,11 @@ private fun KnowledgeListHost(
     val connectedHub by connection.current.collectAsStateWithLifecycle()
     val recordingOn = remember(features, connectedHub) { ModuleRegistry.isOptInActive(HubModule.Recording, features, connected = connectedHub != null) }
     val larkFeatureOn = remember(features) { LARK_MEETING_JOIN_FEATURE in features }
+    val meetingsFeatureOn = remember(features) { MEETINGS_JOIN_FEATURE in features }
     val owner = persona.core.designsystem.currentAssistant().id
     val controller = remember(context) { MeetingRecorderRuntime.controller(context) }
     val larkModel = viewModel(key = "lark-meeting-join:$owner") { LarkMeetingJoinViewModel(connection) }
+    val meetingsModel = viewModel(key = "meetings-join:$owner") { MeetingsViewModel(connection) }
     val currentOpenLink by rememberUpdatedState(openLinkInApp)
 
     LaunchedEffect(context, connection, audioFocus, owner) {
@@ -128,6 +132,16 @@ private fun KnowledgeListHost(
 
     LaunchedEffect(larkModel, larkFeatureOn) {
         larkModel.setFeatureEnabled(larkFeatureOn)
+    }
+    LaunchedEffect(meetingsModel, meetingsFeatureOn) {
+        meetingsModel.setFeatureEnabled(meetingsFeatureOn)
+    }
+
+    LaunchedEffect(meetingsModel, navigator, owner) {
+        meetingsModel.openRecordingEvents.collect { recordingId ->
+            meetingsModel.leaveJoin()
+            navigator.navigate(KnowledgeDetailRoute(KnowledgeKind.Recordings, recordingId, owner))
+        }
     }
 
     LaunchedEffect(larkModel, lifecycle, navigator, owner) {
@@ -147,10 +161,12 @@ private fun KnowledgeListHost(
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
                     controller.setAppForeground(true)
                     larkModel.setAppForeground(true)
+                    meetingsModel.setAppForeground(true)
                 }
                 Lifecycle.Event.ON_STOP -> {
                     controller.setAppForeground(false)
                     larkModel.setAppForeground(false)
+                    meetingsModel.setAppForeground(false)
                 }
                 else -> Unit
             }
@@ -193,6 +209,7 @@ private fun KnowledgeListHost(
 
     val recordingState by controller.state.collectAsStateWithLifecycle()
     val larkState by larkModel.state.collectAsStateWithLifecycle()
+    val meetingsState by meetingsModel.state.collectAsStateWithLifecycle()
     val callbacks = remember(controller, navigator, owner, context, recordingOn) {
         MeetingRecordingCallbacks(
             onStart = { currentRequestStart() },
@@ -227,6 +244,10 @@ private fun KnowledgeListHost(
                 larkModel.markGrantOpened()
                 currentOpenLink(url)
             },
+            onOpenManualConsole = { url -> currentOpenLink(url) },
+            onContinueManualGrant = {
+                larkModel.continueManualGrant { url -> currentOpenLink(url) }
+            },
             onSubmitJoin = larkModel::submitJoin,
             onRetryJoin = larkModel::retryJoin,
             onCancelWaiting = larkModel::cancelWaiting,
@@ -250,6 +271,38 @@ private fun KnowledgeListHost(
             onRefresh = larkModel::refresh,
         )
     }
+    val meetingsCallbacks = remember(meetingsModel, navigator, owner, callbacks) {
+        MeetingsCallbacks(
+            onTab = meetingsModel::setTab,
+            onRefresh = meetingsModel::refresh,
+            onRetryUpcoming = { meetingsModel.loadUpcoming(quiet = false) },
+            onLoadMore = meetingsModel::loadMore,
+            onAllowGrant = { provider -> meetingsModel.requestGrant(provider) { url -> currentOpenLink(url) } },
+            onOpenGrantLink = { provider -> meetingsModel.openGrantLink(provider) { url -> currentOpenLink(url) } },
+            onOpenManualConsole = { url -> currentOpenLink(url) },
+            onContinueManualGrant = { provider ->
+                meetingsModel.continueManualGrant(provider) { url -> currentOpenLink(url) }
+            },
+            onJoinEvent = meetingsModel::joinEvent,
+            onBookEvent = meetingsModel::bookEvent,
+            onPasteInput = meetingsModel::updatePasteInput,
+            onSetPasteStart = meetingsModel::setPasteStart,
+            onSubmitPaste = meetingsModel::submitPaste,
+            onSkip = meetingsModel::skipBooking,
+            onCancelBooking = meetingsModel::cancelBooking,
+            onRetryJoin = meetingsModel::retryJoin,
+            onJoinPasscode = meetingsModel::updateJoinPasscode,
+            onTogglePasscode = meetingsModel::togglePasscode,
+            onCancelJoin = meetingsModel::cancelJoin,
+            onOpenRecording = { id ->
+                meetingsModel.leaveJoin()
+                navigator.navigate(KnowledgeDetailRoute(KnowledgeKind.Recordings, id, owner))
+            },
+            onOpenProviderSettings = { callbacks.onOpenSettings() },
+            onDismissJoin = meetingsModel::leaveJoin,
+            onDismissActionError = meetingsModel::dismissActionError,
+        )
+    }
 
     KnowledgeScreen(
         model = model,
@@ -260,5 +313,10 @@ private fun KnowledgeListHost(
         larkFeatureOn = larkFeatureOn,
         larkState = larkState,
         larkCallbacks = larkCallbacks,
+        meetingsFeatureOn = meetingsFeatureOn,
+        meetingsState = meetingsState,
+        meetingsCallbacks = meetingsCallbacks,
+        onStartLocalRecording = { currentRequestStart() },
+        onMeetingsTabVisible = meetingsModel::setMeetingsVisible,
     )
 }

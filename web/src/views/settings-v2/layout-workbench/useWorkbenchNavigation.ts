@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { t } from "../../../i18n";
+import { browserStorage } from "../../../lib/compatibility";
 import type { SettingsV2Route } from "../../../lib/settings/compat-routes";
 import { webUIPlacementScope, type UIPlacementFormFactor } from "../../../lib/ui-placements-projection";
 import { uIPlacementScope, type UIPlacementScope } from "../../../lib/ui-placements-wire";
@@ -8,6 +9,10 @@ import { COMPOSER_SAVED_PROMPTS_REGION } from "../../chat/composer-saved-prompt-
 import {
   getWorkbenchItem,
   getWorkbenchRegion,
+  isAdvancedRegion,
+  isAdvancedScene,
+  isAdvancedTarget,
+  WORKBENCH_REGIONS,
   type WorkbenchManagementLink,
   type WorkbenchScene,
 } from "../interface-layout-catalog";
@@ -53,7 +58,7 @@ export interface LocateTargetOptions {
   isHidden?: boolean;
 }
 
-type ToolbarMenu = "locate" | "scene" | "previewHost" | "scope" | "tools" | "copy" | "history" | "restore";
+type ToolbarMenu = "locate" | "scene" | "previewHost" | "scope" | "tools" | "copy" | "history" | "restore" | "notices";
 
 function escapeAttrValue(value: string): string {
   return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
@@ -125,6 +130,32 @@ export function computeScopeMismatch(
   return null;
 }
 
+const ADVANCED_OPTIONS_KEY = "persona.ui-layout.advanced-options";
+const DEFAULT_REGION_ID = "core/conversation.header";
+
+/** Where the selection goes when its region is left out: one its scene still has. */
+function shownRegionNear(regionId: string): string {
+  const scene = getWorkbenchRegion(regionId)?.scene;
+  if (scene === "chat") return DEFAULT_REGION_ID;
+  return WORKBENCH_REGIONS.find((region) => region.scene === scene && !isAdvancedRegion(region))?.id ?? DEFAULT_REGION_ID;
+}
+
+function rememberedAdvancedOptions(): boolean {
+  try {
+    return browserStorage()?.getItem(ADVANCED_OPTIONS_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function rememberAdvancedOptions(on: boolean) {
+  try {
+    browserStorage()?.setItem(ADVANCED_OPTIONS_KEY, on ? "1" : "0");
+  } catch {
+    // Storage refused: the switch still works on this page and starts off next time.
+  }
+}
+
 function initialViewport(): UIPlacementFormFactor {
   return typeof window !== "undefined" && window.innerWidth > 0 && window.innerWidth < 768 ? "compact" : "regular";
 }
@@ -143,6 +174,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const [deckFilter, setDeckFilter] = useState<"all" | "hidden">("all");
   const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
   const [showHidden, setShowHidden] = useState(false);
+  const [advancedOptions, setAdvancedOptionsState] = useState(rememberedAdvancedOptions);
   const [historyAlignRight, setHistoryAlignRight] = useState(false);
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
   const [restoreAlignRight, setRestoreAlignRight] = useState(false);
@@ -150,7 +182,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const [openInfoRegionId, setOpenInfoRegionId] = useState<string | null>(null);
   // Single unified selection state (regionId + itemId + scope + surface) shared across canvas, Feed, Inspector & overlays (#28869 Phase 12-3).
   const [rawSelection, setRawSelection] = useState<WorkbenchSelection>(() =>
-    createWorkbenchSelection("core/conversation.header", webUIPlacementScope(initialViewport())),
+    createWorkbenchSelection(DEFAULT_REGION_ID, webUIPlacementScope(initialViewport())),
   );
   const [overlayAnchor, setOverlayAnchor] = useState<SelectionOverlayAnchor | null>(null);
 
@@ -160,6 +192,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
   const previewHostRef = useRef<HTMLDivElement>(null);
   const scopeRef = useRef<HTMLDivElement>(null);
   const toolsRef = useRef<HTMLDivElement>(null);
+  const noticesRef = useRef<HTMLDivElement>(null);
   const copyRef = useRef<HTMLDivElement>(null);
   const historyRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLDivElement>(null);
@@ -204,6 +237,28 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
     setRawSelection((cur) => selectWorkbenchRegion(cur, next.regionId, "canvas"));
     setOverlayAnchor({ kind: "region", anchor: next.anchor });
   }, []);
+
+  /** What the workbench shows, remembered in this browser. It never touches the layout. */
+  const setAdvancedOptions = useCallback((on: boolean) => {
+    if (!on) {
+      locateCancelRef.current?.();
+      setOverlayAnchor(null);
+      setRawSelection((cur) =>
+        isAdvancedTarget(cur.regionId, cur.itemId)
+          ? selectWorkbenchRegion(cur, isAdvancedTarget(cur.regionId) ? shownRegionNear(cur.regionId) : cur.regionId)
+          : cur,
+      );
+      setScene((cur) => (isAdvancedScene(cur) ? "chat" : cur));
+    }
+    setAdvancedOptionsState(on);
+    rememberAdvancedOptions(on);
+  }, []);
+
+  // Whatever leads to an advanced control (search, a link, a list) also shows it, before the next paint.
+  const selectionNeedsAdvanced = !advancedOptions && isAdvancedTarget(activeRegionId, focusedItemId);
+  useLayoutEffect(() => {
+    if (selectionNeedsAdvanced) setAdvancedOptions(true);
+  }, [selectionNeedsAdvanced, setAdvancedOptions]);
 
   const scopeMode = useMemo(() => scopeModeOf(editingScope), [editingScope]);
   const scopeMismatch = useMemo(
@@ -352,6 +407,7 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
         copy: toolsRef,
         history: toolsRef,
         restore: toolsRef,
+        notices: noticesRef,
       };
       const menuRef = menu && menuRefs[menu];
       if (menu && menuRef?.current && target && !menuRef.current.contains(target)) closeMenu(menu);
@@ -668,6 +724,8 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
     setFeedFilter,
     showHidden,
     setShowHidden,
+    advancedOptions,
+    setAdvancedOptions,
     openInfoRegionId,
     setOpenInfoRegionId,
     selection,
@@ -696,6 +754,8 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
       previewHostRef,
       scopeRef,
       toolsRef,
+      noticesRef,
+      noticesOpen: menu === "notices",
       copyRef,
       historyRef,
       restoreRef,

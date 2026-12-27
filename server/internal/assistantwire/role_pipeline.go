@@ -1,6 +1,7 @@
 package assistantwire
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -221,6 +222,8 @@ type RolePipelineReceipt struct {
 	SeatRole CollaborationRoleSlug `json:"seat_role,omitempty"`
 	// NotStarted: why the manager could not start the stage at all. Never read from a request.
 	NotStarted string `json:"-"`
+	// StartRefusal goes with NotStarted (RolePipelineAttempt.StartRefusal). Never read from a request.
+	StartRefusal RolePipelineStartRefusal `json:"-"`
 	// Supervisor: the task's supervising conversation, when it hands in the result instead of the stage's Agent. Never
 	// read from a request.
 	Supervisor RolePipelineSessionID `json:"-"`
@@ -249,6 +252,34 @@ const (
 	RolePipelineAgentNotTaken = "agent_not_taken"
 )
 
+// RolePipelineStartRefusal says more about a RolePipelineStartRefused. It has a field of its own because an older manager
+// would not know another value of NotStarted, and refuse the supervisor's result; this it leaves out.
+type RolePipelineStartRefusal string
+
+const (
+	// RolePipelineStartRefusalUnset: nobody said more.
+	RolePipelineStartRefusalUnset RolePipelineStartRefusal = ""
+	// RolePipelineStartRefusalAgentNotReadonly: the Agent chosen for a read-only stage cannot be held to it on that computer.
+	RolePipelineStartRefusalAgentNotReadonly RolePipelineStartRefusal = "agent_not_readonly"
+	// RolePipelineStartRefusalUnknown: a value of a newer manager.
+	RolePipelineStartRefusalUnknown RolePipelineStartRefusal = "unknown"
+)
+
+// UnmarshalJSON reads whatever this version does not know as RolePipelineStartRefusalUnknown, and never fails: the detail
+// must not make its pipeline unreadable.
+func (r *RolePipelineStartRefusal) UnmarshalJSON(data []byte) error {
+	*r = RolePipelineStartRefusalUnknown
+	var value string
+	if json.Unmarshal(data, &value) != nil {
+		return nil
+	}
+	switch known := RolePipelineStartRefusal(value); known {
+	case RolePipelineStartRefusalUnset, RolePipelineStartRefusalAgentNotReadonly:
+		*r = known
+	}
+	return nil
+}
+
 // NoReadonlyAgentError is the refusal of read-only work that was tried on every Agent of its computer.
 type NoReadonlyAgentError struct {
 	Refusal error `json:"-"`
@@ -256,6 +287,15 @@ type NoReadonlyAgentError struct {
 
 func (e *NoReadonlyAgentError) Error() string { return e.Refusal.Error() }
 func (e *NoReadonlyAgentError) Unwrap() error { return e.Refusal }
+
+// ReadonlySearchCutError is the refusal of read-only work when the search for another Agent on its computer was cut short:
+// a read failed, the time was up, or it is not sure that one may be looked for. Trying again may find one.
+type ReadonlySearchCutError struct {
+	Refusal error `json:"-"`
+}
+
+func (e *ReadonlySearchCutError) Error() string { return e.Refusal.Error() }
+func (e *ReadonlySearchCutError) Unwrap() error { return e.Refusal }
 
 // RolePipelineAttempt is one receipt and what the manager decided about it.
 type RolePipelineAttempt struct {
@@ -271,9 +311,11 @@ type RolePipelineAttempt struct {
 	Findings        []string              `json:"findings,omitempty"`
 	Accepted        bool                  `json:"accepted"`
 	Reason          string                `json:"reason,omitempty"`
-	// NotStarted: why the manager could not start the stage at all (RolePipelineNoReadonlyAgent, RolePipelineStartRefused,
-	// RolePipelineAgentNotTaken), on a blocked one.
+	// NotStarted: why the manager could not start the stage at all (RolePipelineNoReadonlyAgent and the ones after it), on
+	// a blocked one.
 	NotStarted string `json:"not_started,omitempty"`
+	// StartRefusal: what refused a RolePipelineStartRefused, when that is known.
+	StartRefusal RolePipelineStartRefusal `json:"start_refusal,omitempty"`
 	// Supervisor: the supervising conversation that handed in this result; empty when the stage's own Agent did.
 	Supervisor RolePipelineSessionID `json:"supervisor,omitempty"`
 	At         time.Time             `json:"at"`
@@ -436,8 +478,11 @@ type RolePipelineRecoveryReceipt struct {
 
 type RolePipeline struct {
 	// BlockedAt identifies the current blocked occurrence independently of later writes.
-	BlockedAt       time.Time             `json:"blocked_at,omitzero"`
-	Delivery        *RoleStageDelivery    `json:"delivery,omitempty"`
+	BlockedAt time.Time          `json:"blocked_at,omitzero"`
+	Delivery  *RoleStageDelivery `json:"delivery,omitempty"`
+	// HandoffPending records that the current stage entered running or rework (from a receipt advance, rework,
+	// or current-stage role swap) and still owes its handoff claim before an Agent is bound for this round.
+	HandoffPending  bool                  `json:"handoff_pending,omitempty"`
 	PersonalTurn    *RolePersonalTurn     `json:"personal_turn,omitempty"`
 	TodoID          RolePipelineTodoID    `json:"todo_id"`
 	Title           string                `json:"title,omitempty"`

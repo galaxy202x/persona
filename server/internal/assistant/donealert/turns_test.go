@@ -180,4 +180,14 @@ func TestTurnTracker(t *testing.T) {
 			t.Fatalf("%v %v", v, took)
 		}
 	})
+
+	t.Run("backward clock step clamps took to zero", func(t *testing.T) {
+		tr := NewTurns()
+		tr.Working("k", at(100))
+		gen := tr.Ended("k", at(40), false)
+		v, took := tr.Settle("k", gen, done, false, false, false, at(120), hold)
+		if v != FinishPush || took != 0 {
+			t.Fatalf("Settle after backward clock step = (%v, %v), want (FinishPush, 0)", v, took)
+		}
+	})
 }

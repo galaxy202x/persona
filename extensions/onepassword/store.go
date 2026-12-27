@@ -122,7 +122,7 @@ func storeOTPFailure() error {
 }
 
 func decodeStore(raw []byte, v any) error {
-	if len(raw) > wire.SecretStoreSealedMost*2 {
+	if err := checkStrictJSON(raw, wire.SecretStoreSealedMost*2, true); err != nil {
 		return storeFailure()
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
@@ -232,10 +232,10 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 	a.storeMu.Lock()
 	defer a.storeMu.Unlock()
 	a.mu.Lock()
-	machine, call, configured := a.machine, a.nodes, a.token != ""
+	machine, call, token := a.machine, a.nodes, a.token
 	a.mu.Unlock()
 	if machine == "" {
-		if !configured {
+		if token == "" {
 			return nil, &ext.Error{Code: codeRefused, Message: "1Password is not configured for storage"}
 		}
 		return receiveStore(ctx, in, &a.storeKeys, a)
@@ -248,7 +248,16 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 	}
 	var out wire.SecretStoreResult
 	if err := call(ctx, machine, "op.store", in, &out); err != nil {
+		if in.Phase == "commit" && shouldForgetDesktopStoreMeta(err) {
+			_ = a.forgetMeta()
+		}
 		return nil, storeError(err)
+	}
+	if in.Phase == "describe" {
+		out.VaultName = redact(out.VaultName, token)
+		if in.Target.Operation == "edit" && redact(out.Target.Title, token) != out.Target.Title {
+			return nil, &ext.Error{Code: codeRefused, Message: "The item cannot be safely identified on the approval card"}
+		}
 	}
 	if in.Phase == "commit" {
 		if err := a.forgetMeta(); err != nil {
@@ -256,6 +265,18 @@ func (a *app) store(ctx context.Context, raw json.RawMessage) (any, error) {
 		}
 	}
 	return out, nil
+}
+
+// shouldForgetDesktopStoreMeta reports whether a failed desktop commit may have already mutated 1Password
+// (uncertain write / OTP verification failure / transport drop) or proved the cached metadata stale (conflict).
+func shouldForgetDesktopStoreMeta(err error) bool {
+	switch opCode(err) {
+	case codeFailed, "", "offline":
+		return true
+	case codeRefused:
+		return strings.Contains(strings.ToLower(err.Error()), "changed")
+	}
+	return false
 }
 
 // storeNode runs with n.mu held, the same mutex/process as all existing op reads.
@@ -286,7 +307,7 @@ func receiveStore(ctx context.Context, in wire.SecretStoreParams, keys *map[stri
 		t, vault, err := dst.describeStore(ctx, in.Target)
 		return wire.SecretStoreResult{Target: t, VaultName: vault}, err
 	case "prepare":
-		if in.KeyID != "" || len(in.Sealed) != 0 || !opID.MatchString(in.Target.Vault) || (in.Target.Operation == "edit" && !opID.MatchString(in.Target.Item)) {
+		if ctx.Err() != nil || in.KeyID != "" || len(in.Sealed) != 0 || !opID.MatchString(in.Target.Vault) || (in.Target.Operation == "edit" && !opID.MatchString(in.Target.Item)) {
 			return nil, storeFailure()
 		}
 		if *keys == nil {
@@ -417,7 +438,7 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 		return t, "", storeError(err)
 	}
 	v, ok := pick(vaults, t.Vault, func(v op.VaultOverview) (string, string) { return v.ID, v.Title })
-	if !ok {
+	if !ok || !opID.MatchString(v.ID) {
 		return t, "", &ext.Error{Code: codeNotFound, Message: "the target 1Password vault was not found"}
 	}
 	t.Vault = v.ID
@@ -425,14 +446,60 @@ func (n *nodeApp) describeStore(ctx context.Context, t wire.SecretStoreTarget) (
 		if !opID.MatchString(t.Item) {
 			return t, "", storeFailure()
 		}
-		it, err := n.item(ctx, t.Vault, t.Item)
+		raw, err := n.execOp(ctx, "item", "get", t.Item, "--vault", t.Vault, "--format", "json")
 		if err != nil {
 			log.Printf("op.store phase=describe_item failed code=%s", opCode(err))
 			return t, "", storeError(err)
 		}
-		t.Title = it.Title
+		defer clear(raw)
+		var rawMap map[string]json.RawMessage
+		if json.Unmarshal(raw, &rawMap) != nil {
+			return t, "", storeFailure()
+		}
+		defer func() {
+			for _, b := range rawMap {
+				clear(b)
+			}
+		}()
+		var rawItem cliItem
+		defer func() {
+			for _, f := range rawItem.Fields {
+				clear(f.Value)
+			}
+		}()
+		if json.Unmarshal(raw, &rawItem) != nil {
+			return t, "", storeFailure()
+		}
+		full, extra := itemFromCLI(rawItem)
+		scrubbed := scrubItem(full, extra...)
+		if rawItem.ID != t.Item || rawItem.Vault.ID != t.Vault || rawItem.Title == "" ||
+			hasUnsafeControl(rawItem.Title) ||
+			scrubbed.Title != rawItem.Title || redact(rawItem.Title, "") != rawItem.Title {
+			return t, "", &ext.Error{Code: codeRefused, Message: "The item cannot be safely identified on the approval card"}
+		}
+		if err := checkCLIEditable(rawMap, rawItem.Category); err != nil {
+			return t, "", err
+		}
+		for _, f := range rawItem.Fields {
+			if strings.EqualFold(f.Type, "PASSKEY") {
+				return t, "", &ext.Error{Code: codeRefused, Message: "Template writes cannot preserve this item's passkeys or attachments"}
+			}
+		}
+		t.Title = rawItem.Title
 	}
-	return t, v.Title, nil
+	return t, redact(v.Title, ""), nil
+}
+
+func checkCLIEditable(item map[string]json.RawMessage, category string) error {
+	if category == "" || strings.EqualFold(category, "DOCUMENT") {
+		return &ext.Error{Code: codeRefused, Message: "Template writes cannot preserve this item's passkeys or attachments"}
+	}
+	for _, key := range []string{"passkeys", "files", "document"} {
+		if b := bytes.TrimSpace(item[key]); len(b) > 0 && string(b) != "null" && string(b) != "[]" {
+			return &ext.Error{Code: codeRefused, Message: "Template writes cannot preserve this item's passkeys or attachments"}
+		}
+	}
+	return nil
 }
 
 // Full templates stay inside the node. Raw JSON preserves unrelated fields, sections, URLs and version.
@@ -477,18 +544,20 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 			return nil, storeFailure()
 		}
 		var gotTitle, gotCategory, id string
+		var gotVault struct {
+			ID string `json:"id"`
+		}
 		_ = json.Unmarshal(item["title"], &gotTitle)
 		_ = json.Unmarshal(item["category"], &gotCategory)
 		_ = json.Unmarshal(item["id"], &id)
-		if gotTitle != t.Title || id != t.Item {
+		_ = json.Unmarshal(item["vault"], &gotVault)
+		if t.Title == "" || gotTitle != t.Title || id != t.Item || gotVault.ID != t.Vault {
 			return nil, &ext.Error{Code: "refused", Message: "The item changed before commit"}
 		}
 		title = gotTitle
 		category = gotCategory
-		for _, key := range []string{"passkeys", "files", "document"} {
-			if b := bytes.TrimSpace(item[key]); len(b) > 0 && string(b) != "null" && string(b) != "[]" {
-				return nil, &ext.Error{Code: "refused", Message: "Template writes cannot preserve this item's passkeys or attachments"}
-			}
+		if err := checkCLIEditable(item, gotCategory); err != nil {
+			return nil, err
 		}
 		if json.Unmarshal(item["fields"], &fields) != nil {
 			return nil, storeFailure()
@@ -581,6 +650,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 
 	writtenID := map[string]string{}
 	writtenPurpose := map[string]string{}
+	writtenIdx := map[int]bool{}
 	valIdx := 0
 	for _, tf := range t.Fields {
 		if tf.Delete {
@@ -612,6 +682,12 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 					match = j
 				}
 			}
+		}
+		if match >= 0 {
+			if writtenIdx[match] {
+				return nil, storeFailure()
+			}
+			writtenIdx[match] = true
 		}
 		if tf.KeepValue {
 			if match < 0 {
@@ -682,6 +758,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 			}
 			put(nf, "value", nextVal)
 			fields = append(fields, nf)
+			writtenIdx[len(fields)-1] = true
 			continue
 		}
 		f := fields[match]
@@ -740,7 +817,7 @@ func (n *nodeApp) writeStore(ctx context.Context, t wire.SecretStoreTarget, vals
 			clear(f.Value)
 		}
 	}()
-	if json.Unmarshal(out, &saved) != nil || !opID.MatchString(saved.ID) || saved.Vault.ID != t.Vault {
+	if json.Unmarshal(out, &saved) != nil || !opID.MatchString(saved.ID) || saved.Vault.ID != t.Vault || (t.Operation == "edit" && saved.ID != t.Item) {
 		return nil, storeFailure()
 	}
 	for _, delID := range removedIDs {

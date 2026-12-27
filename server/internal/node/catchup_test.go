@@ -138,14 +138,10 @@ func writeNodeClaudeSettings(t testing.TB, dir, bin string) {
 	}
 }
 
-// testNodeBeforePrepareHome is testNode with no state directory made in home yet: its data directory is the one
-// identity.DataDir names, <home>/.persona, but nothing is there. Tests that lay out the state directory themselves (a
-// custom PERSONA_HOME, the former name with or without an alias, a link, none at all) start from it.
+// testNodeBeforePrepareHome leaves the state directory for tests that prepare a custom or aliased home.
 func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 	t.Helper()
-	// t.TempDir registers the removal of all the test's temporary directories at its first call, and cleanups run
-	// last-registered first. Called here, before the stop registered below, that removal runs after every conversation
-	// has stopped, whatever directory a test hands its conversations later.
+	// Register directory removal before cleanup so it runs after the conversations stop.
 	_ = t.TempDir()
 	home := shortTempDir(t)
 	n := &Node{home: home, allowTempCodexHomes: true, dir: filepath.Join(home, ".persona"), paths: map[string]string{}, files: map[string]*transcript.File{},
@@ -155,13 +151,12 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 		shellSettled: true, readyPoll: 20 * time.Millisecond,
 		// Work a turn leaves behind can log after its test ended (checkTurnUsage, once home is gone).
 		logger: log.New(io.Discard, "", 0)}
+	n.initFileEngines()
+	t.Cleanup(n.listPush.drain)
 	t.Cleanup(n.resumeWait.Wait)
 	t.Cleanup(n.cursor.hooksWait.Wait)
 	t.Cleanup(n.starts.close)
-	// A runner outlives the node that started it (that is how a conversation survives the node's restart), so a
-	// conversation a test leaves running would keep its runner going after the test, writing into home while it is
-	// removed, and after the test binary too. Before home goes, the cache runners close and every runner-hosted
-	// conversation stops, and is waited for. Cleanups the test registers itself run before this one.
+	// Runners survive a node restart. Stop them before the test removes home.
 	t.Cleanup(func() {
 		n.cacheWarmPool().close()
 		n.stopHostedAssistants()
@@ -169,9 +164,15 @@ func testNodeBeforePrepareHome(t testing.TB) (*Node, string) {
 	return n, home
 }
 
-// stopHostedAssistants stops every runner-hosted conversation n has, current, spare or retired, and waits until they
-// have exited (stopAndWait). Only those, and only through their runner: the process of a test's fake assistant can be
-// any process (one test gives it its parent's pid), and stopping it directly would signal that process's group.
+// Close admission under the scheduler lock before waiting, including for late runtime callbacks.
+func (b *listPush) drain() {
+	b.mu.Lock()
+	b.stopped = true
+	b.mu.Unlock()
+	b.wg.Wait()
+}
+
+// Stop active, spare and retired conversations through their runners. A fake PID may belong to the test itself.
 func (n *Node) stopHostedAssistants() {
 	seen := map[*assistantProc]bool{}
 	var procs []*assistantProc

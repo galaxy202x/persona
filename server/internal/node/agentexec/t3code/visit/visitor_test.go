@@ -2,6 +2,7 @@ package t3codevisit
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,8 +12,10 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code/visit/t3codevisittest"
+	"pgregory.net/rapid"
 )
 
 // standIn is a stand-in T3 Code server on a loopback port, a Visitor for it, and what the Visitor logged.
@@ -253,4 +256,96 @@ func TestVisitsAtOnceShareOneSession(t *testing.T) {
 	if visits, calls := s.Visits(), s.Calls(); len(visits) != len(errs) || fmt.Sprint(calls) != "[auth session issue]" {
 		t.Fatalf("%d visits, command line calls %q: want %d visits with one session", len(visits), calls, len(errs))
 	}
+}
+
+func TestAnsweredPreservesValidUTF8OnLongCause(t *testing.T) {
+	// '"' + 99*'中' (297 bytes) = 298 bytes; byte 300 cuts the 100th 3-byte rune in half.
+	cause := strings.Repeat("中", 200)
+	raw, err := json.Marshal(map[string]any{
+		"_tag":      "Exit",
+		"requestId": "1",
+		"exit":      map[string]any{"_tag": "Failure", "cause": cause},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	done, aerr := answered(raw, "1")
+	if !done || aerr == nil {
+		t.Fatalf("answered = (%v, %v), want (true, error)", done, aerr)
+	}
+	if !utf8.ValidString(aerr.Error()) {
+		t.Fatalf("truncated error is invalid UTF-8: %q", aerr.Error())
+	}
+}
+
+func TestVisitorBackwardClockRecoversRefusalAndRotatesSession(t *testing.T) {
+	s, v, _ := standIn(t)
+	ctx := context.Background()
+
+	// Refusal recorded in the future (wall clock jumped backward) must not keep Visit locked out.
+	v.refused = time.Now().Add(time.Minute)
+	if err := v.Visit(ctx, "thr-1"); err != nil {
+		t.Fatalf("Visit after backward clock step from refusal: %v", err)
+	}
+
+	// Session issued timestamp in the future (wall clock jumped backward) must rotate the session.
+	v.issued = time.Now().Add(time.Minute)
+	if err := v.Visit(ctx, "thr-2"); err != nil {
+		t.Fatalf("Visit after backward clock step from issued: %v", err)
+	}
+	if calls := s.Calls(); len(calls) < 2 {
+		t.Fatalf("expected session rotation after backward clock jump, calls = %q", calls)
+	}
+}
+
+func TestRapidAnsweredUTF8(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		unit := rapid.SampledFrom([]string{"x", "é", "中", "😀"}).Draw(rt, "unit")
+		count := rapid.IntRange(0, 400).Draw(rt, "count")
+		cause := strings.Repeat(unit, count)
+		raw, err := json.Marshal(map[string]any{
+			"_tag":      "Exit",
+			"requestId": "1",
+			"exit":      map[string]any{"_tag": "Failure", "cause": cause},
+		})
+		if err != nil {
+			rt.Fatal(err)
+		}
+		done, aerr := answered(raw, "1")
+		if !done || aerr == nil {
+			rt.Fatalf("answered = (%v, %v), want (true, error)", done, aerr)
+		}
+		msg := aerr.Error()
+		if !utf8.ValidString(msg) {
+			rt.Fatalf("answered produced invalid UTF-8 for unit=%q count=%d: %q", unit, count, msg)
+		}
+		prefix := "T3 Code did not take the visit: "
+		body := strings.TrimPrefix(msg, prefix)
+		if strings.HasSuffix(body, "…") {
+			trimmed := strings.TrimSuffix(body, "…")
+			if len(trimmed) > 300 {
+				rt.Fatalf("truncated cause byte len = %d > 300", len(trimmed))
+			}
+		}
+	})
+}
+
+func TestRapidVisitorClockWindows(t *testing.T) {
+	base := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	rapid.Check(t, func(rt *rapid.T) {
+		delta := time.Duration(rapid.Int64Range(-1200, 1200).Draw(rt, "sec")) * time.Second
+		now := base.Add(delta)
+		if got, want := withinCooldown(base, now, refusedFor), delta >= 0 && delta < refusedFor; got != want {
+			rt.Fatalf("withinCooldown(delta=%v) = %v, want %v", delta, got, want)
+		}
+		if withinCooldown(time.Time{}, now, refusedFor) {
+			rt.Fatal("zero timestamp must not be within cooldown")
+		}
+		if got, want := sessionExpired(base, now, sessionFor), delta < 0 || delta > sessionFor; got != want {
+			rt.Fatalf("sessionExpired(delta=%v) = %v, want %v", delta, got, want)
+		}
+		if !sessionExpired(time.Time{}, now, sessionFor) {
+			rt.Fatal("zero issued timestamp must be treated as expired")
+		}
+	})
 }

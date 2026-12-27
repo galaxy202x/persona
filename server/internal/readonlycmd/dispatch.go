@@ -465,10 +465,47 @@ func (policy scope) scratchMaskState(name, root string) (string, bool) {
 		if policy.logicalRoot != "" && policy.scratchLexState != "" && within(name, policy.logicalRoot) {
 			return policy.scratchLexState, true
 		}
-		return "", false
+		return policy.scratchAliasState(name)
 	}
 	if state, _, ok := managedScratchState(root); ok && within(name, root) {
 		return state, true
+	}
+	return "", false
+}
+
+// scratchAliasState recognizes an alternate lexical alias (such as macOS /var -> /private/var
+// combined with a symlinked $HOME, or a second symlink to the same home directory) that resolves
+// physically to both the verified policy.scratchState and policy.root.
+func (policy scope) scratchAliasState(name string) (string, bool) {
+	if !policy.local() || policy.scratchState == "" || !filepath.IsAbs(name) || hasDotDotSegment(name) {
+		return "", false
+	}
+	relRoot, err := filepath.Rel(policy.scratchState, policy.root)
+	if err != nil || !filepath.IsLocal(relRoot) || relRoot == "." {
+		return "", false
+	}
+	cleanName := filepath.Clean(name)
+	slash := filepath.ToSlash(cleanName)
+	needle := "/" + filepath.ToSlash(relRoot)
+	for off := 0; off < len(slash); {
+		rel := strings.Index(slash[off:], needle)
+		if rel < 0 {
+			return "", false
+		}
+		idx := off + rel
+		end := idx + len(needle)
+		if end == len(slash) || slash[end] == '/' {
+			candState := filepath.FromSlash(slash[:idx])
+			candRoot := filepath.Join(candState, relRoot)
+			if candState != "" && filepath.IsAbs(candState) && within(cleanName, candRoot) {
+				if physState, ok := physicalPath(candState); ok && physState == policy.scratchState {
+					if physRoot, ok := physicalPath(candRoot); ok && physRoot == policy.root {
+						return candState, true
+					}
+				}
+			}
+		}
+		off = idx + 1
 	}
 	return "", false
 }
@@ -484,7 +521,11 @@ func (policy scope) managedStateFor(root string) string {
 }
 
 func (policy scope) inRootScope(target string) bool {
-	return within(target, policy.root) || policy.logicalRoot != "" && within(target, policy.logicalRoot)
+	if within(target, policy.root) || policy.logicalRoot != "" && within(target, policy.logicalRoot) {
+		return true
+	}
+	_, aliased := policy.scratchAliasState(target)
+	return aliased
 }
 
 func localScope(cwd string, stateDirs ...string) (scope, bool) {

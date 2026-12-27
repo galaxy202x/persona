@@ -81,7 +81,7 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 	}
 	protected := current.Tagging
 	now := e.now().UTC()
-	applyTags(&current.Tagging, d.Importance, int(d.Relevance), d.Tags, now)
+	applyTags(&current.Tagging, d.Importance.String(), int(d.Relevance), d.Tags, now)
 	if taggingFieldLocked(&protected, "importance") {
 		current.Importance = protected.Importance
 	}

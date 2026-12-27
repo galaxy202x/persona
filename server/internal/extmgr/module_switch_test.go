@@ -14,6 +14,7 @@ import (
 // of imessage) are not used: the manager neither offers nor calls them, as for a node built without them.
 func TestManagerDropsSwitchedOffNodePrograms(t *testing.T) {
 	registerFullComputerUseSeam()
+	registerFullPhoneExtraSeam()
 	info := proto.NodeInfo{BuiltinPrograms: []string{"cua", "ego", "imessage", "iphone"}}
 	for _, tt := range []struct {
 		off  []string

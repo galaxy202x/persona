@@ -625,6 +625,8 @@ type runtimeCallParams struct {
 	Model             string                    `json:"model"`
 	Orchestrator      *proto.OrchestratorConfig `json:"orchestrator"`
 	RetirementToken   string                    `json:"retirement_token"`
+	Source            string                    `json:"source"`
+	Reason            string                    `json:"reason"`
 }
 
 func (n *Node) runtimeTrackKey(h *runtimeConn, gen uint64, sid string) string {
@@ -1066,7 +1068,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			return nil, errRuntimeUnsupported(label, "中断"), true
 		}
 		// A runtime that waited for the turn to end says so (settled); one that only asked it to stop does not.
-		settled, err := n.interruptRuntimeTurn(ctx, h, p.SessionID, p.Interactive)
+		settled, err := n.interruptRuntimeTurn(ctx, h, p.SessionID, p.Interactive, p.Source, p.Reason)
 		return nodekit.InterruptAnswer(err, settled), err, true
 	case "session.close":
 		if !caps.Close {
@@ -1075,7 +1077,10 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		if p.Force && (n.runtimeAssistant(p.SessionID) || n.runtimeStatus(h, p.SessionID) != proto.StatusBlocked) {
 			return nil, refusal("agent_busy", "the Agent is no longer waiting for confirmation", nil), true
 		}
-		closeParams := runtimeextras.RuntimeCloseParams(p.SessionID, p.Force, p.IdleRetire, ctx.Value(runtimeRetireCloseKey{}) != nil, p.ExpectedRev, p.ExpectedUpdatedAt, p.InteractionID, p.InteractionIDs)
+		allowIdleRetire := ctx.Value(runtimeRetireCloseKey{}) != nil
+		closeSource, closeReason := runtimeextras.CloseCancelMeta(p.Force, p.IdleRetire, allowIdleRetire, p.Source, p.Reason)
+		n.logf("runtime %s session.close (session=%s, source=%s, reason=%s)", h.id(), p.SessionID, closeSource, closeReason)
+		closeParams := runtimeextras.RuntimeCloseParams(p.SessionID, p.Force, p.IdleRetire, allowIdleRetire, p.ExpectedRev, p.ExpectedUpdatedAt, p.InteractionID, p.InteractionIDs, closeSource, closeReason)
 		finishAgy := n.runtimes.agyWorkBegin(h, method, p.SessionID)
 		closeOut, err := call("session.close", closeParams)
 		finishAgy(err, true)
@@ -1400,7 +1405,8 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 		}
 		n.invalidateRuntimeReadFlights(p.SessionID)
 		defer n.invalidateRuntimeReadFlights(p.SessionID)
-		sendNowParams := map[string]any{"session_id": p.SessionID, "stop_background": p.StopBackground}
+		sendNowParams, sendSource, sendReason := runtimeextras.RuntimeSendNowParams(p.SessionID, p.StopBackground, p.Source, p.Reason)
+		n.logf("runtime %s session.queue.send_now (session=%s, stop_background=%v, source=%s, reason=%s)", h.id(), p.SessionID, p.StopBackground, sendSource, sendReason)
 		queueRO, gateErr := n.readonlyActionGate(ctx, h, p.SessionID, expectGen, expectCapGen, false, false, nil, "", false)
 		if gateErr != nil {
 			return nil, gateErr, true

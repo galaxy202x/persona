@@ -156,8 +156,9 @@ func (d *docxWriter) run(r run) string {
 	if r.br {
 		return `<w:r><w:br/></w:r>`
 	}
+	link := safeLink(r.link)
 	var pr strings.Builder
-	if r.link != "" {
+	if link != "" {
 		pr.WriteString(`<w:rStyle w:val="Hyperlink"/>`)
 	}
 	if r.code {
@@ -180,11 +181,11 @@ func (d *docxWriter) run(r run) string {
 		out += `<w:rPr>` + pr.String() + `</w:rPr>`
 	}
 	out += `<w:t xml:space="preserve">` + esc(r.text) + `</w:t></w:r>`
-	if r.link != "" {
-		if strings.HasPrefix(r.link, "#") {
-			return `<w:hyperlink w:anchor="` + esc(strings.TrimPrefix(r.link, "#")) + `">` + out + `</w:hyperlink>`
+	if link != "" {
+		if strings.HasPrefix(link, "#") {
+			return `<w:hyperlink w:anchor="` + esc(strings.TrimPrefix(link, "#")) + `">` + out + `</w:hyperlink>`
 		}
-		id := d.rels.add("hyperlink", r.link, true)
+		id := d.rels.add("hyperlink", link, true)
 		return `<w:hyperlink r:id="` + id + `" w:history="1">` + out + `</w:hyperlink>`
 	}
 	return out
@@ -231,7 +232,7 @@ func (d *docxWriter) table(t *table) string {
 	if cols == 0 {
 		return ""
 	}
-	w := textWidthTw / cols
+	w := max(textWidthTw/cols, 1)
 	var b strings.Builder
 	if d.pageBreak { // a table cannot start a page itself
 		b.WriteString(d.paraXML("", "", ""))

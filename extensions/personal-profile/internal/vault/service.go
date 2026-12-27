@@ -1,6 +1,7 @@
 package vault
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -192,6 +193,43 @@ func (service *Service) Save(actor Actor, expectedVersion uint64, change Change)
 		return 0, err
 	}
 	action, err := state.apply(actor, change, service.now().UTC())
+	if err != nil {
+		return 0, err
+	}
+	return service.commit(state, expectedVersion, actor, action)
+}
+
+// SaveRecord saves a record atomically, provisioning the default Myself subject
+// in the same snapshot when no subject exists yet and no explicit subject ID
+// was provided. Rejected record writes never persist a partial subject.
+func (service *Service) SaveRecord(actor Actor, expectedVersion uint64, record Record, defaultSelfTitle string) (uint64, error) {
+	if actor != ActorOwnerUI {
+		return 0, ErrForbidden
+	}
+	state, err := service.loadAt(expectedVersion)
+	if err != nil {
+		return 0, err
+	}
+	if record.SubjectID == "" || (record.SubjectID == selfID && len(state.Subjects) == 0) {
+		if len(state.Subjects) > 0 {
+			if _, ok := state.Subjects[selfID]; ok {
+				record.SubjectID = selfID
+			} else {
+				subjects := slices.SortedFunc(maps.Values(state.Subjects), func(left, right Subject) int {
+					return cmp.Or(cmp.Compare(left.Title, right.Title), cmp.Compare(left.ID, right.ID))
+				})
+				record.SubjectID = subjects[0].ID
+			}
+		} else {
+			record.SubjectID = selfID
+			title := strings.TrimSpace(defaultSelfTitle)
+			if title == "" {
+				title = "本人"
+			}
+			state.Subjects[selfID] = Subject{ID: selfID, Kind: Person, Title: title}
+		}
+	}
+	action, err := state.apply(actor, Change{Record: &record}, service.now().UTC())
 	if err != nil {
 		return 0, err
 	}

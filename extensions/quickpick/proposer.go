@@ -47,7 +47,10 @@ func newHubSessionClient(baseURL, token string) *hubSessionClient {
 	return &hubSessionClient{
 		baseURL: base,
 		token:   tok,
-		client:  &http.Client{Timeout: 10 * time.Second},
+		client: &http.Client{
+			Timeout:       10 * time.Second,
+			CheckRedirect: ext.NoRedirectCheck,
+		},
 	}
 }
 

@@ -91,7 +91,7 @@ func (r Response) JSON(out any) error {
 		_ = json.Unmarshal([]byte(r.Body), &e)
 		msg := e.Message
 		if m, ok := e.Error.(map[string]any); ok {
-			if s, ok := m["message"].(string); ok {
+			if s, ok := m["message"].(string); ok && s != "" {
 				msg = s
 			}
 		} else if s, ok := e.Error.(string); ok && msg == "" {
@@ -113,8 +113,9 @@ func (r Response) Cookies() string {
 			continue
 		}
 		for _, v := range vs {
-			if c, _, _ := strings.Cut(v, ";"); c != "" {
-				out = append(out, strings.TrimSpace(c))
+			c, _, _ := strings.Cut(v, ";")
+			if c = strings.TrimSpace(c); c != "" {
+				out = append(out, c)
 			}
 		}
 	}

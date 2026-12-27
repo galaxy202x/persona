@@ -150,7 +150,7 @@ func (s *Service) extensionEvent(ctx context.Context, req assistantwire.Extensio
 	} else {
 		targetID := string(ev.ConversationID)
 		machine, c, ok = s.findSession(ctx, targetID, here.mainRouteMachine())
-		if !ok || machine == "" || !c.Assistant || c.IsDeleted() || c.Archived || s.isArchived(targetID) ||
+		if !ok || machine == "" || !c.Assistant || c.IsDeleted() || c.Archived || s.archive().Has(targetID) ||
 			s.isRoom(targetID) || s.isBackgroundSession(ctx, targetID) {
 			return assistantwire.AssistantEventResult{}, &rpc.Error{
 				Code:    assistantwire.CodeConversationNotFound,

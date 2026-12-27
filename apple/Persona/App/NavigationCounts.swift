@@ -233,10 +233,20 @@ extension AppModel {
         return TabBadges(assistant: assistant, agents: agents)
     }
 
-    func legacyWaitingAgents() -> [String: Int] {
-        guard let group = hub?.group, let roster = managerRosters[group], roster.isMulti,
+    func legacyWaitingAgentsByGroup() -> [String: [String: Int]] {
+        let multiHub = isMultiHub
+        var result: [String: [String: Int]] = [:]
+        for group in groupIDs {
+            let waiting = legacyWaitingAgents(in: group, includeSingleAssistant: multiHub)
+            if !waiting.isEmpty { result[group] = waiting }
+        }
+        return result
+    }
+
+    func legacyWaitingAgents(in group: String, includeSingleAssistant: Bool = false) -> [String: Int] {
+        guard let roster = managerRosters[group], roster.isMulti || includeSingleAssistant,
               usesLegacySwitcherCounts(in: group) else { return [:] }
-        let rows = needsYou.flatMap { $0.group == group ? $0.rows : nil } ?? allSessions
+        let rows = needsYou.flatMap { $0.group == group ? $0.rows : nil } ?? sessionsNow
         let resolve = cardSessionResolver()
         return AssistantBadges.waiting(roster: roster, group: group, sessions: waitingRows(rows, reading: resolve),
                                        interactions: directoryVisibleInteractions(reading: resolve),
@@ -247,6 +257,11 @@ extension AppModel {
             case .quiet, .muted: return false
             }
         }
+    }
+
+    func legacyWaitingAgents() -> [String: Int] {
+        guard let group = hub?.group else { return [:] }
+        return legacyWaitingAgents(in: group, includeSingleAssistant: isMultiHub)
     }
 }
 

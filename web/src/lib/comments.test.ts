@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { clampComment, codePreview, commentBlock, diffLabel, fenceFor, MAX_COMMENT_CHARS, parseCommentBlock, rangeLabel, relativeTo } from "./comments";
 import { codeQuote, diffPick, lineRange, MAX_CODE_LINES, textQuote, truncateLines } from "./comments-code";
 import { openSpot } from "./open-comment-spot";
-import { addQuote, cancelNote, getQuotes, parseQuotes, removeQuote, setNote, setQuotes, splitQuotes, storedQuotes, withQuoteBlock, type DraftQuote } from "./drafts";
+import { addQuote, getQuotes, parseQuotes, removeQuote, setQuotes, splitQuotes, storedQuotes, withQuoteBlock, type DraftQuote } from "./drafts";
+import { cancelNote, setNote } from "./comment-draft-edits";
 import { markedLines } from "./comment-target";
 import { parseDiff } from "./files";
 

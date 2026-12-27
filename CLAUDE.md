@@ -42,10 +42,10 @@ Stay within the issue. List other worthwhile work at the end of the PR and leave
      New guarded stable public contracts need production evidence from two independent domains, even for experimental work.
   3. Bundle in `server/extensions/<id>` only for a documented hard requirement an external package cannot meet. Get Core approval,
      add a `builtin_standard` allowlist entry and use the same public SDK.
-  4. Core is the last resort. Keep vertical features out of existing Core files and new `server/internal/` packages.
-     Never add a temporary Core implementation (`internal_temp`).
+     - Next, before 4: a built-in module, `server/internal/modules/<id>`, only on [three conditions](docs/architecture/core-and-modules.md#how-to-add-a-module).
+  4. Core is the last resort. Keep vertical features out of Core files and any other new `server/internal/` package. Never add `internal_temp` code.
 - **Core review.** Any non-test change in the `core` tier of `schema/core-paths.txt` requires the `core-change` label and falsifiable
-  Q1–Q3 answers under `## Why this must change the core`. Module directories are unaffected.
+  Q1–Q3 answers under `## Why this must change the core`. Module directories are unaffected, but registering a module is a Core change.
   `ma-review` / `ma-merge` enforce this (`CONTRIBUTING.md`, "Changing Persona Core").
 - Leave old tracker references (`#N` through 2026-11-07 by `git blame`) intact. Cite current issue numbers in new text
   (`docs/operations/collaboration.md`, "Rules"). For crash reports or tester feedback, scrub the issue, include a dedupe
@@ -128,10 +128,10 @@ Declare `//persona:layer` in every new server package. Start with `python3 scrip
 
 ## Build and verify
 
-Check your changes once and run affected-area checks once at the end. Do not repeat passing checks or benchmark unless asked.
-Portable entries include `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`,
-`scripts/ci/scripts.sh` and `scripts/ci/runtimes.sh`. Always run `python3 scripts/privacy_check.py`.
-For docs run path, section, wire and Go-path tests. See [commands and exceptions](docs/operations/development-workflow.md#build-and-verify).
+While developing, run only the tests your change is about. Before pushing, run `scripts/check-fast.sh` once. It picks the checks for
+your diff (privacy and docs included), queues heavy steps and prints rerun commands. For lanes it names but does not run, use
+`scripts/ci/<lane>.sh`. Add `-race` only for changed concurrency. Do not repeat passing checks or benchmark unless asked.
+See [commands and exceptions](docs/operations/development-workflow.md#build-and-verify).
 
 ## Most common pitfalls
 

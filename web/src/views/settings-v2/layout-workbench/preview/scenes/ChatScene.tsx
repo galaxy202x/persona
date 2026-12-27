@@ -103,6 +103,11 @@ const NON_ASSISTANT_INLINE_FOOTER_IDS = new Set([
   "core/message.translate",
 ]);
 
+// TurnUsage is a readout with no More menu entry; it neither collapses under limit nor spends a cap slot.
+const MESSAGE_FOOTER_LIMIT_EXEMPT_IDS = new Set([
+  "core/message.turn-usage",
+]);
+
 const PRIMARY_TRAY_IDS = new Set([
   "core/conversation.task-tray-needs",
   "core/conversation.task-tray-running",
@@ -194,8 +199,14 @@ export function ChatScene({
     !(showHidden && entry.visibility === "hidden");
   const footerContextVisible = messageFooterRegion.items.filter((entry) => !isFooterContextHidden(entry));
   const footerContextOverflow = messageFooterRegion.items.filter((entry) => isFooterContextHidden(entry) && entry.visibility !== "hidden");
-  // The production projection applies its adopted-pin limit before host-context filtering.
-  const replySplit = visibleForBar(messageFooterRegion.items, showHidden, messageFooterRegion.limit, undefined, true);
+  // The production projection applies its pinned-item limit (counting all pinned buttons, adopted or not,
+  // while exempting core/message.turn-usage) before host-context filtering.
+  const replySplit = visibleForBar(
+    messageFooterRegion.items,
+    showHidden,
+    messageFooterRegion.limit,
+    MESSAGE_FOOTER_LIMIT_EXEMPT_IDS,
+  );
   const contextVisibleIds = new Set(footerContextVisible.map((entry) => entry.item.id));
   replySplit.exposed = replySplit.exposed.filter((entry) => contextVisibleIds.has(entry.item.id));
   const replyExposedButtons = replySplit.exposed.filter((e) => e.item.id !== "core/message.turn-usage");
@@ -208,7 +219,9 @@ export function ChatScene({
     activeRegionId === messageMenu.region.id || replyMenuEntries.some((e) => e.item.id === focusedItemId);
   const inlineReplies = showSideChatInline ? regularInlineReplies : [];
   const replyMoreEntries = [...new Map(
-    [...replySplit.overflow, ...footerContextOverflow].map((entry) => [entry.item.id, entry]),
+    [...replySplit.overflow, ...footerContextOverflow]
+      .filter((entry) => entry.item.id !== "core/message.turn-usage")
+      .map((entry) => [entry.item.id, entry]),
   ).values()];
   const replyMoreItems = [
     ...makeMenuItems(
@@ -499,7 +512,7 @@ export function ChatScene({
   const taskTrayCapsules = shown(taskTrayBarEntry)
     ? chatTaskTrayRegion.items.filter(
         (e) => e.item.id !== "core/conversation.task-tray-bar" && shown(e),
-      ).slice(0, chatTaskTrayRegion.limit ?? undefined).filter(
+      ).filter(
         (e) => taskTrayExpanded || PRIMARY_TRAY_IDS.has(e.item.id) || focusedItemId === e.item.id,
       )
     : [];
@@ -510,6 +523,16 @@ export function ChatScene({
   );
   const verticalProcessBlocks = visibleProcessBlocks.filter(
     (e) => e.item.id !== "core/message.background-activity",
+  );
+  const answerBodyEntry = entryOf(messageProcessBlocksRegion, "core/message.answer-body");
+  const answerBody = (
+    <div className="flex flex-col gap-1.5 text-meta leading-relaxed text-ink">
+      <p className="m-0">{t("settings-ui-layout.sample_assistant_lead")}</p>
+      <ul className="m-0 flex flex-col gap-1 pl-4">
+        <li>{t("settings-ui-layout.sample_assistant_bullet_1")}</li>
+        <li>{t("settings-ui-layout.sample_assistant_bullet_2")}</li>
+      </ul>
+    </div>
   );
 
   return (
@@ -710,7 +733,7 @@ export function ChatScene({
                   </span>
                 </button>
               )}
-              <div
+              {verticalProcessBlocks.length > 0 && <div
                 className="flex flex-col gap-2"
                 data-testid="uil-preview-process-blocks"
                 data-process-block-order={verticalProcessBlocks.map((e) => e.item.id).join(",")}
@@ -769,13 +792,7 @@ export function ChatScene({
                         data-ui-focused={focused ? "true" : undefined}
                         onClick={pickItem("core/message.process-blocks", id)}
                       >
-                        <div className="flex flex-col gap-1.5 text-meta leading-relaxed text-ink">
-                          <p className="m-0">{t("settings-ui-layout.sample_assistant_lead")}</p>
-                          <ul className="m-0 flex flex-col gap-1 pl-4">
-                            <li>{t("settings-ui-layout.sample_assistant_bullet_1")}</li>
-                            <li>{t("settings-ui-layout.sample_assistant_bullet_2")}</li>
-                          </ul>
-                        </div>
+                        {answerBody}
                       </div>
                     );
                   }
@@ -830,11 +847,13 @@ export function ChatScene({
                   }
                   return null;
                 })}
-              </div>
+              </div>}
             </PreviewZone>
+            {/* Advanced options off: a plain reply, so the message actions below keep their context. Not a control. */}
+            {!answerBodyEntry && <div data-testid="uil-preview-plain-reply">{answerBody}</div>}
 
             {/* Approval & Action Cards (host-protected surface using real WorkGroupHeaderView + Button atoms) */}
-            <PreviewZone
+            {!interactionRegion.leftOut && <PreviewZone
               regionId="core/conversation.interactive-cards"
               activeRegionId={activeRegionId}
               focusedItemId={focusedItemId}
@@ -887,7 +906,7 @@ export function ChatScene({
                   </span>
                 </div>
               </div>
-            </PreviewZone>
+            </PreviewZone>}
 
             {/* Assistant Reply Model Label + Real ReplyBar Footer */}
             <div className="flex flex-col gap-0.5">
@@ -925,6 +944,7 @@ export function ChatScene({
                 ))}
                 <PreviewZone
                   regionId={messageMenu.region.id}
+                  leftOut={messageMenu.leftOut}
                   activeRegionId={activeRegionId}
                   focusedItemId={focusedItemId}
                   onSelectZone={onSelectZone}
@@ -955,7 +975,7 @@ export function ChatScene({
                         className={cx(REPLY_BAR_BUTTON, "hover:text-ink")}
                         onClick={(e) => {
                           e.stopPropagation();
-                          onSelectZone(messageMenu.region.id, null);
+                          onSelectZone(messageMenu.leftOut ? messageFooterRegion.region.id : messageMenu.region.id, null);
                           replyMoreMenu.open(e);
                         }}
                       />

@@ -28,12 +28,16 @@ type testIMAP struct {
 	// (see keywordSearchSession); searchDelay (nanoseconds) makes them take that long to answer it.
 	blindSearch, refuseSearch atomic.Bool
 	searchDelay               atomic.Int64
+	qqSearch                  atomic.Bool
+	release                   chan struct{}
+	keywords                  atomic.Int32
 }
 
 // keywordSearchSession answers every SEARCH that looks for words (TEXT, BODY, a header) with no results, the way
 // NetEase 163's IMAP server does, or refuses it with NO; searches without words (ALL, UID ranges, dates, flags) work.
 type keywordSearchSession struct {
 	imapserver.SessionIMAP4rev2 // the memory server's session, so the server keeps advertising IMAP4rev2
+	qq                          *testIMAP
 	refuse                      bool
 	delay                       time.Duration
 }
@@ -41,6 +45,15 @@ type keywordSearchSession struct {
 func (s keywordSearchSession) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
 	if !hasKeyword(criteria) {
 		return s.SessionIMAP4rev2.Search(kind, criteria, options)
+	}
+	if s.qq != nil {
+		s.qq.keywords.Add(1)
+		for _, term := range criteria.Text {
+			if strings.IndexFunc(term, func(r rune) bool { return r > 127 }) >= 0 {
+				<-s.qq.release
+			}
+		}
+		return s.SessionIMAP4rev2.Search(kind, &imap.SearchCriteria{UID: criteria.UID}, options)
 	}
 	if s.delay > 0 {
 		<-time.After(s.delay)
@@ -91,9 +104,12 @@ func newTestIMAPCaps(t *testing.T, caps imap.CapSet) *testIMAP {
 	}
 	mem.AddUser(user)
 
-	ts := &testIMAP{server: mem, user: user, host: "127.0.0.1"}
+	ts := &testIMAP{release: make(chan struct{}), server: mem, user: user, host: "127.0.0.1"}
 	srv := imapserver.New(&imapserver.Options{
 		NewSession: func(*imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			if ts.qqSearch.Load() {
+				return keywordSearchSession{SessionIMAP4rev2: mem.NewSession().(imapserver.SessionIMAP4rev2), qq: ts}, nil, nil
+			}
 			if blind, refuse := ts.blindSearch.Load(), ts.refuseSearch.Load(); blind || refuse {
 				return keywordSearchSession{SessionIMAP4rev2: mem.NewSession().(imapserver.SessionIMAP4rev2), refuse: refuse,
 					delay: time.Duration(ts.searchDelay.Load())}, nil, nil

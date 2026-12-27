@@ -93,17 +93,17 @@ describe("decision history migration", () => {
 
 describe("agent and space bindings migration", () => {
   it("calls the /tasks agents and spaces twins with owner headers", async () => {
-    const todos = await import("./todos");
+    const [todos, links] = await Promise.all([import("./todos"), import("./todo-links")]);
     apiMock.mockResolvedValue({ ok: true, linked: 1 });
-    await todos.linkAgentToTodo("t1", "m1", "s1");
+    await links.linkAgentToTodo("t1", "m1", "s1");
     expect(apiMock).toHaveBeenLastCalledWith("/tasks/t1/agents/m1/s1", expect.objectContaining({
       method: "PUT", headers: { [MANAGER_HEADER]: expect.any(String) },
     }));
     await todos.unlinkAgentFromTodo("t1", "m1", "s1");
     expect(apiMock).toHaveBeenLastCalledWith("/tasks/t1/agents/m1/s1", expect.objectContaining({ method: "DELETE" }));
-    await todos.linkSpaceToTodo("t1", "m1", "proj space");
+    await links.linkSpaceToTodo("t1", "m1", "proj space");
     expect(apiMock).toHaveBeenLastCalledWith("/tasks/t1/spaces/m1/proj%20space", expect.objectContaining({ method: "PUT" }));
-    await todos.unlinkSpaceFromTodo("t1", "m1", "proj space");
+    await links.unlinkSpaceFromTodo("t1", "m1", "proj space");
     expect(apiMock).toHaveBeenLastCalledWith("/tasks/t1/spaces/m1/proj%20space", expect.objectContaining({ method: "DELETE" }));
   });
 });

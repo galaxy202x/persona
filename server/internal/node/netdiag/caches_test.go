@@ -101,6 +101,46 @@ func TestResolveCachesHonoursVariablesInsideHomeOnly(t *testing.T) {
 	}
 }
 
+func TestResolveCachesSkipsEmptyGOPATHListEntries(t *testing.T) {
+	home := filepath.FromSlash("/home/someone")
+	sep := string(filepath.ListSeparator)
+	custom := filepath.FromSlash("/home/someone/custom-go")
+
+	for _, tc := range []struct {
+		name   string
+		gopath string
+		want   string
+	}{
+		{
+			name:   "leading separator skips empty first entry",
+			gopath: sep + custom,
+			want:   filepath.Join(custom, "pkg", "mod"),
+		},
+		{
+			name:   "blank entries before valid path",
+			gopath: " " + sep + sep + " " + custom + " ",
+			want:   filepath.Join(custom, "pkg", "mod"),
+		},
+		{
+			name:   "only empty entries falls back to default home go",
+			gopath: sep + " " + sep,
+			want:   filepath.Join(home, "go", "pkg", "mod"),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := cachePaths("linux", home, func(k string) string {
+				if k == "GOPATH" {
+					return tc.gopath
+				}
+				return ""
+			})
+			if got["go-mod"] != tc.want {
+				t.Fatalf("GOPATH=%q: go-mod = %q, want %q", tc.gopath, got["go-mod"], tc.want)
+			}
+		})
+	}
+}
+
 func TestInUse(t *testing.T) {
 	spec := func(id string) cacheSpec {
 		i := slices.IndexFunc(catalog, func(c cacheSpec) bool { return c.id == id })

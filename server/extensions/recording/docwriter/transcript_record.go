@@ -325,31 +325,44 @@ func transcriptNormTokens(s string) (tokens []string, runeCount int) {
 	return tokens, runeCount
 }
 
-// TranscriptOfRecord returns recording id's merged transcript of record:
-// device segments merged with persisted hub_segments.json in hub mode (the
-// same union speakers and detail projections read).
+// TranscriptOfRecord is ReadRecord without the timing.
 func (s *Service) TranscriptOfRecord(ctx context.Context, id string) ([]Segment, error) {
+	segs, _, err := s.ReadRecord(ctx, id)
+	return segs, err
+}
+
+// ReadRecord is the one reader of a recording's text: the hub's sentences with
+// the phone's where the hub has none, or the phone's alone when the hub does
+// not transcribe it. timing says how far the times of the hub's sentences can
+// be relied on ("" without the hub).
+func (s *Service) ReadRecord(ctx context.Context, id string) (segs []Segment, timing string, err error) {
 	did, err := domainID(id)
 	if err != nil {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	rec, err := s.readRecord(ctx, did)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	if !rec.hasMeta {
-		return nil, ErrNotFound
+		return nil, "", ErrNotFound
 	}
 	device, err := s.loadSegments(ctx, did)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	if !rec.hubTranscribed() {
-		return transcriptOfRecord(false, device, nil), nil
+	return s.recordText(ctx, id, rec.hubTranscribed(), device)
+}
+
+// recordText is ReadRecord for a caller that holds the phone's segments, saved
+// or about to be.
+func (s *Service) recordText(ctx context.Context, id string, hubMode bool, device []Segment) ([]Segment, string, error) {
+	if !hubMode {
+		return transcriptOfRecord(false, device, nil), "", nil
 	}
 	doc, err := s.ReadHubTranscript(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	hub := make([]Segment, 0, len(doc.Segments))
 	for _, sg := range doc.Segments {
@@ -358,5 +371,5 @@ func (s *Service) TranscriptOfRecord(ctx context.Context, id string) ([]Segment,
 			Echo: sg.Echo, Speaker: SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
 		})
 	}
-	return transcriptOfRecord(true, device, hub), nil
+	return transcriptOfRecord(true, device, hub), effectiveTiming(doc.Timing), nil
 }

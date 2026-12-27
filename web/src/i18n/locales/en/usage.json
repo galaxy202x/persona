@@ -1,6 +1,8 @@
 {
   "remaining_quota": "Remaining quota",
   "title": "Subscription limits",
+  "compact_title": "Usage limits",
+  "account_details": "Account details",
   "settings_hint": "See every account and usage window, even when the sidebar card is hidden.",
   "view_all": "View usage",
   "edit_alias": "Edit alias for {name}",
@@ -46,6 +48,7 @@
   "unconnected_toggle_hide_one": "Hide {count} unconnected provider",
   "unconnected_toggle_hide_other": "Hide {count} unconnected providers",
   "connect_action": "Set up with assistant",
+  "connect_action_short": "Set up",
   "connect_hint_claude": "Persona hasn't read Claude Code's usage yet; the assistant can set it up",
   "connect_hint_pending": "Persona hasn't read {name}'s usage yet; the assistant can check why",
   "connect_hint_other": "Persona can't read this provider's usage by itself; if your relay reports usage, the assistant can connect it",

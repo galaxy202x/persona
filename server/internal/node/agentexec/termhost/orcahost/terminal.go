@@ -340,12 +340,58 @@ func (h *Host) RenameSpace(ctx context.Context, space, name string) error {
 	if err != nil {
 		return RuntimeError(err)
 	}
-	for _, tree := range trees {
-		if tree.WorktreeID == space && (tree.HostID == "" || tree.HostID == "local") {
-			return RuntimeError(h.c.RenameWorktree(ctx, space, name))
-		}
+	tree, err := uniqueLocalWorkspace(ctx, trees, space)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("orca: the selected worktree is no longer available")
+	if standaloneFolder(space) {
+		return h.renameFolder(ctx, tree, name)
+	}
+	selector, err := mutationSelector(ctx, tree)
+	if err != nil {
+		return err
+	}
+	return RuntimeError(h.c.RenameWorktree(ctx, selector, name))
+}
+
+// Standalone folders have their own names. Only the unique folder id can target this
+// update. A workspace of a folder project still uses worktree.set with its worktree id.
+func (h *Host) renameFolder(ctx context.Context, tree Worktree, name string) error {
+	id := localFolderID(tree)
+	if id == "" {
+		return composerError(ctx, "identity_unavailable")
+	}
+	status, err := h.c.Probe(ctx)
+	if err != nil {
+		return RuntimeError(err)
+	}
+	if !status.Has("folder-workspace.unique-id-mutation.v1") {
+		return composerError(ctx, "update_folder_rename")
+	}
+	var params struct {
+		FolderWorkspaceID string `json:"folderWorkspaceId"`
+		RequireUniqueID   bool   `json:"requireUniqueId"`
+		Updates           struct {
+			Name string `json:"name"`
+		} `json:"updates"`
+	}
+	params.FolderWorkspaceID, params.RequireUniqueID, params.Updates.Name = id, true, name
+	var reply struct {
+		Folder struct {
+			sidebarRow
+			Name string `json:"name"`
+		} `json:"folderWorkspace"`
+	}
+	if err := h.c.Call(ctx, orcart.CallTimeout, "folderWorkspace.update", params, &reply); err != nil {
+		if orcaNoMethod(err) {
+			return composerError(ctx, "update_folder_rename")
+		}
+		return RuntimeError(err)
+	}
+	if !reply.Folder.local() || reply.Folder.ID != id || reply.Folder.Name != name {
+		return composerError(ctx, "identity_unavailable")
+	}
+	return nil
 }
 
 func (h *Host) RenameSlot(ctx context.Context, slot, name string) error {

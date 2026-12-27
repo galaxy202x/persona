@@ -359,7 +359,7 @@ class PiRpcClient extends EventEmitter {
 
   _writeText(text) {
     const stdin = this.child?.stdin
-    if (!stdin || typeof stdin.write !== 'function' || this.exitHandled) {
+    if (!stdin || typeof stdin.write !== 'function' || stdin.destroyed || stdin.writableEnded || this.exitHandled) {
       return Promise.resolve(false)
     }
     return new Promise((resolve) => {
@@ -369,17 +369,29 @@ class PiRpcClient extends EventEmitter {
         settled = true
         stdin.removeListener?.('drain', onDrain)
         stdin.removeListener?.('error', onError)
+        stdin.removeListener?.('close', onClose)
+        this.removeListener('exit', onClose)
         resolve(ok)
       }
       const onDrain = () => finish(true)
       const onError = () => finish(false)
+      const onClose = () => finish(false)
       try {
         const needsDrain = stdin.write(text, (err) => {
-          if (err) this.log.warn?.('pi rpc stdin write error', err)
+          if (err) {
+            this.log.warn?.('pi rpc stdin write error', err)
+            finish(false)
+          }
         })
         if (needsDrain === false) {
-          stdin.once('drain', onDrain)
-          stdin.once('error', onError)
+          if (stdin.destroyed || stdin.writableEnded || this.exitHandled) {
+            finish(false)
+          } else {
+            stdin.once('drain', onDrain)
+            stdin.once('error', onError)
+            stdin.once('close', onClose)
+            this.once('exit', onClose)
+          }
         } else {
           finish(true)
         }
@@ -504,6 +516,25 @@ class PiRpcClient extends EventEmitter {
   _handleExit(code, signal, spawnError) {
     if (this.exitHandled) return
     this.exitHandled = true
+
+    // Flush any unterminated trailing JSONL line emitted right before exit so
+    // final responses and events are delivered before teardown rejects pending
+    // requests. exitHandled is already true so re-entrant listeners cannot
+    // enqueue new commands on the exiting process.
+    let trailing = []
+    try {
+      trailing = this.decoder.end()
+    } catch {
+      // ignore flush errors during teardown
+    }
+    for (const line of trailing) {
+      try {
+        this._dispatchLine(line)
+      } catch (err) {
+        this.log.warn?.('pi rpc trailing stdout dispatch failed', err)
+      }
+    }
+
     this.alive = false
     this.running = false
     this.compacting = false
@@ -533,12 +564,6 @@ class PiRpcClient extends EventEmitter {
     this.pending.clear()
     if (failure) this._rejectSettle(error)
     else this._resolveSettle()
-
-    try {
-      this.decoder.end()
-    } catch {
-      // ignore flush errors during teardown
-    }
 
     this._exitResolve?.({ code, signal })
     const info = { code: code ?? null, signal: signal ?? null, failure, error: failure ? error : null }

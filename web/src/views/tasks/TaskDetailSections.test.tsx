@@ -30,6 +30,7 @@ function props(over: Partial<ComponentProps<typeof TaskDetailSections>> = {}): C
     decisionFormOpen: false,
     header: null,
     glance: <div data-testid="story-current">Current</div>,
+    storyDiagram: <div data-testid="story-diagram">Flow</div>,
     attention: <div data-testid="story-pending">Pending decision</div>,
     stage: null,
     progress: <div data-testid="raw-progress">Raw conversation rounds</div>,
@@ -55,15 +56,16 @@ function props(over: Partial<ComponentProps<typeof TaskDetailSections>> = {}): C
 }
 
 describe("Core Task Story section composition", () => {
-  it("keeps raw rounds below the Story and prior decisions folded but mounted", () => {
-    act(() => root.render(<TaskDetailSections {...props()} />));
+  it.each([undefined, "overview" as const])("puts decisions before the flow and raw rounds after the Story (tab: %s)", (tab) => {
+    act(() => root.render(<TaskDetailSections {...props({ tab })} />));
     const current = host.querySelector<HTMLElement>("[data-testid=story-current]")!;
     const pending = host.querySelector<HTMLElement>("[data-testid=story-pending]")!;
+    const diagram = host.querySelector<HTMLElement>("[data-testid=story-diagram]")!;
     const criteria = host.querySelector<HTMLElement>("[data-testid=story-criteria]")!;
     const decisionsToggle = host.querySelector<HTMLButtonElement>("[data-testid=task-story-decisions-toggle]")!;
     const history = host.querySelector<HTMLElement>("[data-testid=material-history]")!;
     const raw = host.querySelector<HTMLElement>("[data-testid=raw-progress]")!;
-    for (const [before, after] of [[current, pending], [pending, criteria], [criteria, decisionsToggle], [decisionsToggle, history], [history, raw]]) {
+    for (const [before, after] of [[current, pending], [pending, diagram], [diagram, criteria], [criteria, decisionsToggle], [decisionsToggle, history], [history, raw]]) {
       expect(before.compareDocumentPosition(after) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     expect(decisionsToggle.getAttribute("aria-expanded")).toBe("false");

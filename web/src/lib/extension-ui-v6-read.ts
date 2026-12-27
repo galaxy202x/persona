@@ -1,5 +1,6 @@
 // Decode controls, actions and tiles in declarative views received from the Hub.
-import { isObject, readAction } from "./extension-ui-read";
+import { readAction } from "./extension-ui-read";
+import { isObject } from "./is-object";
 import type { UITone } from "./extension-ui-slots";
 import type { UIRowAction, UIRowControl, UISpark, UITile } from "./extension-ui-v6";
 

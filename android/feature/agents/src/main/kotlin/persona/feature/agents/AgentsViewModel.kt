@@ -229,9 +229,9 @@ internal class AgentsViewModel(
         // The space page reads only the Orca rows ([repositoryRows] false): it has no repository grouping.
         combine(repository.machines.map { machines ->
             val paseo = if (repositoryRows) machines.filter { "paseo" in hosts(it) } else emptyList()
-            // Orca computers too, for their worktrees' actions (#17054); they add no repository rows.
+            // Reading pins and project groups does not depend on worktree management support.
             paseo.map { it.id to it.online } to
-                machines.filter { ORCA_KIND in hosts(it) && it !in paseo && service.worktrees != null }.map { it.id to it.online }
+                machines.filter { ORCA_KIND in hosts(it) && it !in paseo && (repositoryRows || service.worktrees != null) }.map { it.id to it.online }
         }.distinctUntilChanged(), workspaceRefresh) { machines, _ -> machines }.collectLatest { (machines, orca) ->
             while (true) {
                 workspaceCatalog.refresh(service, machines, orca)
@@ -240,7 +240,7 @@ internal class AgentsViewModel(
         }
     }
 
-    /** The computers' Orca worktrees from the catalog (#17054), for the worktree actions; never part of the list's grouping. */
+    /** The unfiltered catalog for the worktree actions, including ambiguous or unavailable targets. */
     internal val orcaWorkspaces get() = workspaceCatalog.orcaRows
 
     /** Keeps the Bots section current; called like [watchWorkspaceCatalog], only while the section is on screen's list. */
@@ -515,7 +515,7 @@ internal class AgentsViewModel(
             val hideAgentHubs = group?.let { prefs.hideAgentIntroducedUnreadHubs.intersect(setOf(it.namespace)) } ?: prefs.hideAgentIntroducedUnreadHubs
             val requested = settings.copy(grouping = prefs.grouping, sort = prefs.sort, folded = initialFolded,
                 hideAgentIntroducedUnreadHubs = hideAgentHubs,
-                workspaces = workspaces.filter { it.machineId in admittedMachines },
+                workspaces = workspaces.filter { it.machineId in admittedMachines && (showHidden || !it.hiddenByDirectory) },
                 spaceOrder = pagination.spaceOrder)
             // A paged search already matched the words on the hub, including matches outside the truncated row summary.
             val projection = if (pagination.paged) requested.copy(query = AgentQuery.parse(requested.query).conditions) else requested

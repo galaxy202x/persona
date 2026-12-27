@@ -45,6 +45,33 @@ func TestCanWaitOwnerDecisionIsImmediatelyVisibleAndCounted(t *testing.T) {
 	}
 }
 
+func TestRecheckDecisionsStayListedWithoutInflatingAlerts(t *testing.T) {
+	var rows []Facts
+	for i, id := range []string{"one", "two", "three", "four", "five"} {
+		row := Facts{ID: id, Project: "release", CreatedAt: testNow, UpdatedAt: testNow,
+			Ask: &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: testNow, Question: "Which release window?"}}
+		if i >= 2 {
+			row.Freshness = assistantwire.TodoFreshnessRecheck
+		}
+		rows = append(rows, row)
+	}
+	views := Views(rows, testNow.Add(time.Minute))
+	places := Places(rows, views, nil)
+	if c := places.Counts; c.NeedsYou != 2 || c.Sections.NeedsYou != 5 || c.Open != 5 || places.Places[len(places.Places)-1].NeedsYou != 2 {
+		t.Fatalf("expected two alerts and five requests: %+v", places)
+	}
+	rows[0].Quiet = true
+	rows[1].Freshness = assistantwire.TodoFreshnessRecheck
+	if c := Counts(rows, views); c.NeedsYou != 0 || c.Open != 5 {
+		t.Fatalf("quiet and recheck-only requests should not alert: %+v", c)
+	}
+	rows[2].Delivery = &Delivery{Owner: true}
+	views[3].Reason = assistantwire.TodoReasonAgentAsks
+	if c := Counts(rows, views); c.NeedsYou != 2 {
+		t.Fatalf("independent delivery and agent requests should still alert: %+v", c)
+	}
+}
+
 func TestCanonicalCanWaitRespectsBriefingSLAAndLiveWork(t *testing.T) {
 	now := testNow
 	asked := now.Add(-time.Hour)
@@ -80,5 +107,28 @@ func TestCanonicalCanWaitRespectsBriefingSLAAndLiveWork(t *testing.T) {
 	facts.Canonical = nil
 	if v := View(facts, now); v.Section != assistantwire.TodoListSectionWorking || v.Reason != assistantwire.TodoReasonAgentRunning || v.CanWait {
 		t.Fatalf("legacy held decision with live work = %+v, want working", v)
+	}
+}
+
+func TestCanonicalCanWaitPreservesStoredRoundOffset(t *testing.T) {
+	asked := testNow.In(time.FixedZone("sample", -8*60*60))
+	for _, stamp := range []time.Time{asked, asked.UTC()} {
+		canWait := true
+		var completion state.LegacyCompletion
+		var activity state.LegacyActivity
+		id := DecisionAskID(stamp)
+		snap, err := stateadapt.Restore(stateadapt.Record{Lifecycle: "open", ExecutionState: "waiting_owner", AskID: id, CanWait: &canWait}, completion, activity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		display := stateadapt.DisplayOf(snap)
+		f := Facts{ID: "decision", CreatedAt: asked, UpdatedAt: asked, Canonical: &display, Ask: &Ask{Outcome: outcomeDecide, Verdict: reviewNeedsUser, AskedAt: asked, ForBriefing: true}}
+		if v := View(f, asked.Add(time.Minute)); v.Reason != assistantwire.TodoReasonCanWait || len(v.Asks) != 1 || v.Asks[0].ID != id {
+			t.Fatalf("lost original round %q: %+v", id, v)
+		}
+		f.Ask.AskedAt = asked.Add(time.Nanosecond)
+		if v := View(f, asked.Add(time.Minute)); v.CanWait || len(v.Asks) != 0 {
+			t.Fatalf("matched a different round: %+v", v)
+		}
 	}
 }

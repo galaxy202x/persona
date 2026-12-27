@@ -43,6 +43,13 @@ WEBDEV_HELPER = Path("server/internal/update/webdev.py")
 LEGACY_REVISION = "32c1e23dd28bfcb3558960190800c81f199568cf"
 SCENARIOS = ("normal", "fresh-install", "controlled", "pre-commit-rollback", "post-commit-restore",
              "legacy-backup", "plain-packages", "release-confirm-restart", "dev-confirm-restart")
+PREVIOUS = "v0.16.0"
+HISTORY = (PREVIOUS, "v0.17.0", "v0.18.0")
+VARIANTS = {"history": ("fresh", *HISTORY, "install-v0.17.0", "install-v0.18.0"),
+            "post-commit-restore": ("hub", "external"),
+            "legacy-backup": ("generation-1", "generation-4"),
+            "client-compat": ("cutover", "watchdog"),
+            "client-protocol-3": ("bridge", "skip", "watchdog")}
 DATABASES = {"hub": "hub", "hub_manager": "manager", "external": "manager"}
 COMPANIONS = ("persona-hub", "persona-manager")
 POLICY = {"format": 1, "hub_from_generation": 3, "manager_from_generation": 3,
@@ -51,14 +58,17 @@ UPDATE = "/api/v1/hub/update"
 READ_SETTINGS = "/api/v1/read-settings"
 # What the drill says it speaks, as a current app does. The Hub refuses an app below proto.MinClientProtocol.
 CLIENT_PROTOCOL = 2
-PREVIOUS = "v0.16.0"
 # Each scenario raises the oldest accepted app protocol to this floor, from one protocol below it.
 CLIENT_FLOORS = {"client-compat": 2, "client-protocol-3": 3}
 # The stable release client-protocol-3 starts from unless --from-bin supplies another one.
 STABLE = "v0.26.0"
 NATIVE_PLATFORMS = ("ios", "macos", "android", "harmony")
 INSTALL_COMMAND = 'curl -fsSL "$bridge/install.sh" | PERSONA_DL="$bridge" sh -s -- --hub'
-HISTORY = (PREVIOUS, "v0.17.0", "v0.18.0")
+# The longest Unix socket path in a case: a built-in extension of the external Manager. PostgreSQL uses TCP only.
+LONGEST_SOCKET = "manager/extensions/knowledge-history.sock"
+SOCKET_LIMIT = 107  # Linux gives sun_path 108 bytes, one of them for the terminating NUL.
+# What the Hub logs when a confirmed update keeps its record because a last step failed.
+UNFINISHED = "is confirmed but not finished"
 HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
@@ -470,6 +480,12 @@ def namespace(root, scenario):
     for path in ("/usr", "/bin", "/sbin", "/lib", "/lib64"):
         if Path(path).is_dir():
             command.extend(["--ro-bind", path, path])
+    # A Node adds /usr/local/bin to its PATH, so an installed herdr would become its terminal host. No scenario
+    # needs one: cover it with a file that cannot run. A link that leaves these mounts is already broken inside.
+    for folder in ("/usr/local/bin", "/usr/bin", "/bin"):
+        herdr = Path(folder, "herdr")
+        if herdr.is_file() and str(herdr.resolve()).startswith(("/usr/", "/bin/")):
+            command.extend(["--ro-bind", "/dev/null", herdr])
     if scenario in CLIENT_FLOORS:
         chrome = Path(read_json(root / "chrome.json"))
         command.extend(["--ro-bind", chrome.parent, "/browser"])
@@ -479,10 +495,24 @@ def namespace(root, scenario):
             "-c", "import upgrade_cutover_drill as drill; drill.sandbox_main()", root, scenario]
 
 
+def case_directory(root, scenario, variant):
+    return root / "-".join(filter(None, ("case", scenario, variant)))
+
+
+def check_socket_paths(root, scenarios):
+    cases = [case_directory(root, scenario, variant) for scenario in scenarios
+             for variant in VARIANTS.get(scenario, ("",))]
+    path = max((str(case / LONGEST_SOCKET) for case in cases), key=len)
+    size = len(os.fsencode(path))
+    require(size <= SOCKET_LIMIT,
+            f"socket path is {size} bytes and the limit is {SOCKET_LIMIT}; choose a shorter TMPDIR: {path}")
+
+
 def execute(root, args):
     require(sys.platform == "linux" and os.getuid() != 0 and shutil.which("bwrap"),
             "run as a non-root Linux user with bubblewrap installed")
     scenarios = SCENARIOS if args.scenario == "all" else (args.scenario,)
+    check_socket_paths(root, scenarios)
     (root / "etc").mkdir()
     (root / "etc/passwd").write_text(f"drill:x:{os.getuid()}:{os.getgid()}:Upgrade drill:{root}:/bin/sh\n")
     (root / "etc/group").write_text(f"drill:x:{os.getgid()}:\n")
@@ -930,7 +960,9 @@ class Lab:
         with request_path.open("rb") as source:
             process = start([sys.executable, self.root / helper], self.directory / "make-backup.log",
                             cwd=self.directory, env=self.env, stdin=source)
-            require(finish_command(process, 30) == 0, "saved program backup creation succeeded")
+            # The historical helper compresses the whole program at gzip's highest level, about 20 seconds of CPU
+            # time. On a computer with a load near 60 that took more than 30 seconds.
+            require(finish_command(process, 120) == 0, "saved program backup creation succeeded")
         backup_id = read_json(result)["id"]
         manifest = read_json(store / backup_id / "manifest.json")
         require(manifest["programs"]["personad"]["sha256"] == digest(self.root / role),
@@ -1822,7 +1854,9 @@ esac
 
         with block_web_cleanup(blocker):
             self.apply_backup(backup_id)
-            wait("post-Resolve Web cleanup", lambda: "update: confirmation Web cleanup:" in hub_log.read_text())
+            retained = f"web-previous-{self.new['build']}"
+            wait("post-Resolve Web cleanup", lambda: any(UNFINISHED in line and retained in line
+                                                         for line in hub_log.read_text().splitlines()))
             resolved = read_json(self.attempt)
             receipt = read_json(self.adopting)
             previous_web = Path(receipt["web_prev"])
@@ -1960,7 +1994,7 @@ esac
 
 
 def run_case(root, scenario, variant):
-    directory = root / "-".join(filter(None, ("case", scenario, variant)))
+    directory = case_directory(root, scenario, variant)
     directory.mkdir()
     releases = directory / "release"
     releases.mkdir()
@@ -2073,12 +2107,7 @@ def sandbox_main():
     os.umask(0o077)
     root, scenario = Path(sys.argv[1]), sys.argv[2]
     try:
-        variants = {"history": ("fresh", *HISTORY, "install-v0.17.0", "install-v0.18.0"),
-                    "post-commit-restore": ("hub", "external"),
-                    "legacy-backup": ("generation-1", "generation-4"),
-                    "client-compat": ("cutover", "watchdog"),
-                    "client-protocol-3": ("bridge", "skip", "watchdog")}
-        results = [run_case(root, scenario, variant) for variant in variants.get(scenario, ("",))]
+        results = [run_case(root, scenario, variant) for variant in VARIANTS.get(scenario, ("",))]
         if scenario == "history":
             check(False in results, "exercised an Edge without idle refresh")
     except DrillError as failure:

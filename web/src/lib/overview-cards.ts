@@ -73,22 +73,6 @@ export function keepSections(stored: readonly OverviewEntry[], list: OverviewEnt
 /** A row of cards that come one after another, or a section: how Overview lays the arrangement out. */
 export type OverviewRun<T> = { key: string; cards: ArrangedCard<T>[] } | ArrangedSection;
 
-/** The arrangement as Overview lays it out: each run of cards (hidden ones too) one grid, each section on its own. A
- *  run is named by its place among the runs, so a section moved past it does not draw its cards again. */
-export function overviewRuns<T>(items: readonly ArrangedItem<T>[]): OverviewRun<T>[] {
-  const out: OverviewRun<T>[] = [];
-  let run: ArrangedCard<T>[] | null = null;
-  let n = 0;
-  for (const it of items) {
-    if (!("card" in it)) {
-      out.push(it);
-      run = null;
-    } else if (run) run.push(it);
-    else out.push({ key: `cards:${n++}`, cards: (run = [it]) });
-  }
-  return out;
-}
-
 /** Whether the half-row cards go two to a row from a tablet's width: when two or more of them are drawn (`all`: the
  *  hidden ones too, drawn while arranging). A lone one fills the row until the page has room for two columns of rows
  *  (web audit item 76; ExtensionSlots' grid). */

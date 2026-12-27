@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/compat"
@@ -159,7 +158,7 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		slices.Sort(keys)
 		wroteBase := false
 		for _, k := range keys {
-			if held[k] || !isValidEnvName(k) || compat.ReservedEnv(k) || k == "PATH" {
+			if held[k] || !larkgate.ValidEnvName(k) || compat.ReservedEnv(k) || k == "PATH" {
 				continue
 			}
 			v := g.Env[k]
@@ -170,28 +169,11 @@ func (n *Node) assistantLarkEnvWithLease(cwd, session string, sessionScoped bool
 		}
 		// The address is the process's way to the proxy even when the gate names no other environment of its own: it
 		// must not stay out just because g.Env is empty or lacks g.BaseEnv (#13540).
-		if base != "" && !wroteBase && !held[g.BaseEnv] && isValidEnvName(g.BaseEnv) && !compat.ReservedEnv(g.BaseEnv) && g.BaseEnv != "PATH" {
+		if base != "" && !wroteBase && !held[g.BaseEnv] && larkgate.ValidEnvName(g.BaseEnv) && !compat.ReservedEnv(g.BaseEnv) && g.BaseEnv != "PATH" {
 			env = append(env, g.BaseEnv+"="+base)
 		}
 	}
-	// A gate gone (the plugin switched off, the skill removed): its command goes too.
-	if ents, err := os.ReadDir(bin); err == nil {
-		for _, e := range ents {
-			if wrote[e.Name()] {
-				continue
-			}
-			p := filepath.Join(bin, e.Name())
-			if e.Name() == "lark-cli" {
-				if e.Type().IsRegular() {
-					larkgate.RemoveLegacyLarkCLIWrapper(p)
-				}
-				continue
-			}
-			if b, err := os.ReadFile(p); err == nil && (strings.Contains(string(b), larkgate.GateWrapperMark) || strings.Contains(string(b), larkgate.LegacyWrapperMark)) {
-				_ = os.Remove(p)
-			}
-		}
-	}
+	larkgate.RemoveStaleWrappers(bin, wrote)
 	if cfg.CLI != nil && cfg.CLI.Profile != "" {
 		env = append(env, larkgate.LarkProfileEnvName+"="+cfg.CLI.Profile)
 	}
@@ -226,22 +208,4 @@ func (n *Node) hasGateUsageWrapper(launchCwd string, g proto.CommandGate) bool {
 	}
 	body, err := larkgate.ReadSafeRegularBodyFile(filepath.Join(n.assistantBin(launchCwd), g.Command))
 	return err == nil && string(body) == larkgate.GateCommandWrapper(g, script)
-}
-
-// isValidEnvName reports whether s matches ^[A-Z_][A-Z0-9_]*$.
-func isValidEnvName(s string) bool {
-	if s == "" {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c >= 'A' && c <= 'Z' || c == '_' {
-			continue
-		}
-		if i > 0 && c >= '0' && c <= '9' {
-			continue
-		}
-		return false
-	}
-	return true
 }

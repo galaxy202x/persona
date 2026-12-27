@@ -100,7 +100,7 @@ func (n *Node) lookKeptHerdrPane(ctx context.Context, hh *herdrHost, target herd
 	}
 	n.mu.Lock()
 	_, running := n.agents[id]
-	bound := n.panes[pane] != "" && n.panes[pane] != id
+	bound := n.panes.Session(pane) != "" && n.panes.Session(pane) != id
 	for _, a := range n.agents {
 		bound = bound || a.PaneID == pane
 	}

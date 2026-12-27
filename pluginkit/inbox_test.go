@@ -183,3 +183,155 @@ func TestInboxChanged(t *testing.T) {
 		t.Fatalf("events:\n%s", out.String())
 	}
 }
+
+func TestCheckManifestEdgeCases(t *testing.T) {
+	// Malformed JSON triggers readInboxManifest error.
+	if _, err := CheckManifest([]byte(`{invalid`)); err == nil || !strings.Contains(err.Error(), "manifest:") {
+		t.Fatalf("malformed manifest: %v", err)
+	}
+
+	// Non-object triage_rules property fails unmarshal check.
+	nonObjectProp := []byte(`{
+		"contributes": {"connectors": [{"id": "src", "capabilities": ["inbox"]}]},
+		"configuration": {"properties": {"triage_rules": 123}}
+	}`)
+	if _, err := CheckManifest(nonObjectProp); err == nil || !strings.Contains(err.Error(), "need triage_rules, a string") {
+		t.Fatalf("non-object triage_rules: %v", err)
+	}
+
+	// Multiple connectors: one valid inbox+fallback, one tools-only, one invalid fallback-without-inbox.
+	multi := []byte(`{
+		"contributes": {"connectors": [
+			{"id": "tools-only", "capabilities": ["tools"]},
+			{"id": "mail", "capabilities": ["inbox", "fallback"]},
+			{"id": "broken", "capabilities": ["fallback"]}
+		]},
+		"configuration": {"properties": {"triage_rules": {"type": "string"}}}
+	}`)
+	m, err := CheckManifest(multi)
+	if err == nil || !strings.Contains(err.Error(), "connector broken declares fallback without inbox") {
+		t.Fatalf("multi connector error = %v", err)
+	}
+	if len(m.Connectors) != 1 || m.Connectors[0].ID != "mail" || !m.Fallback("mail") {
+		t.Fatalf("unexpected parsed InboxManifest: %+v", m)
+	}
+	if m.Fallback("tools-only") || m.Fallback("nonexistent") {
+		t.Errorf("Fallback should be false for connectors without fallback")
+	}
+}
+
+func TestCheckStandardSettingsEdgeCases(t *testing.T) {
+	if err := CheckStandardSettings([]byte(`{bad`)); err == nil || !strings.Contains(err.Error(), "manifest:") {
+		t.Fatalf("malformed manifest: %v", err)
+	}
+
+	nonObjectProp := []byte(`{"configuration": {"properties": {"triage_rules": 42}}}`)
+	if err := CheckStandardSettings(nonObjectProp); err == nil || !strings.Contains(err.Error(), "a string") {
+		t.Fatalf("non-object property: %v", err)
+	}
+
+	for name, tc := range map[string]struct {
+		rules map[string]any
+		want  string // empty means valid
+	}{
+		"min valid maxLength": {
+			rules: map[string]any{"type": "string", "title": TriageRulesTitle, "maxLength": 1, "description": "desc"},
+			want:  "",
+		},
+		"max valid maxLength": {
+			rules: map[string]any{"type": "string", "title": TriageRulesTitle, "maxLength": TriageRulesMost, "description": "desc"},
+			want:  "",
+		},
+		"wrong type": {
+			rules: map[string]any{"type": "integer", "title": TriageRulesTitle, "maxLength": 100, "description": "desc"},
+			want:  "a string",
+		},
+		"zero maxLength": {
+			rules: map[string]any{"type": "string", "title": TriageRulesTitle, "maxLength": 0, "description": "desc"},
+			want:  "maxLength",
+		},
+		"negative maxLength": {
+			rules: map[string]any{"type": "string", "title": TriageRulesTitle, "maxLength": -5, "description": "desc"},
+			want:  "maxLength",
+		},
+		"whitespace description": {
+			rules: map[string]any{"type": "string", "title": TriageRulesTitle, "maxLength": 100, "description": " \t\n "},
+			want:  "description",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := CheckStandardSettings(manifestWith(t, []string{"inbox"}, tc.rules))
+			switch {
+			case tc.want == "" && err != nil:
+				t.Fatalf("unexpected error: %v", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("err = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+
+	// Multiple simultaneous violations are all joined.
+	allBad := map[string]any{"type": "boolean", "title": "wrong", "maxLength": 0, "description": " "}
+	err := CheckStandardSettings(manifestWith(t, []string{"inbox"}, allBad))
+	for _, want := range []string{"a string", "title", "maxLength", "description"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("joined error %v missing %q", err, want)
+		}
+	}
+}
+
+func TestCheckThingsEdgeCases(t *testing.T) {
+	// []byte input (both bare array and {"things": ...} wrapper).
+	if err := CheckThings([]byte(`[{"thread":"t1","rules":"r","extra":{"rule_tier":"fyi"}}]`), "r", true); err != nil {
+		t.Fatalf("[]byte array: %v", err)
+	}
+	if err := CheckThings([]byte(`{"things":[{"thread":"t1","rules":"r","extra":{"rule_tier":"action"}}]}`), "r", true); err != nil {
+		t.Fatalf("[]byte wrapped: %v", err)
+	}
+
+	// Unmarshalable Go value fails in json.Marshal.
+	if err := CheckThings(make(chan int), "", false); err == nil {
+		t.Fatal("expected marshal error for chan")
+	}
+
+	// Malformed JSON and non-array objects without things return a things: error.
+	for name, raw := range map[string][]byte{
+		"malformed json":     []byte(`{broken`),
+		"object without key": []byte(`{"other":[]}`),
+		"string literal":     []byte(`"not-a-list"`),
+	} {
+		if err := CheckThings(raw, "", false); err == nil || !strings.Contains(err.Error(), "things:") {
+			t.Errorf("%s: err = %v, want things: error", name, err)
+		}
+	}
+
+	// Exact TriageRulesMost multibyte runes pass; TriageRulesMost+1 fails.
+	exactRules := strings.Repeat("规", TriageRulesMost)
+	if err := CheckThings([]InboxThing[ThingExtra]{{Thread: "t1", Rules: exactRules}}, exactRules, false); err != nil {
+		t.Fatalf("exact max runes failed: %v", err)
+	}
+	tooLongRules := strings.Repeat("规", TriageRulesMost+1)
+	if err := CheckThings([]InboxThing[ThingExtra]{{Thread: "t1", Rules: tooLongRules}}, tooLongRules, false); err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Fatalf("overlong rules: %v", err)
+	}
+
+	// Explicit "group": null is NOT a batch and still requires a rule_tier under fallback=true.
+	nullGroup := []byte(`[{"thread":"t1","group":null}]`)
+	if err := CheckThings(nullGroup, "", true); err == nil || !strings.Contains(err.Error(), "extra.rule_tier") {
+		t.Fatalf("null group should require rule_tier: %v", err)
+	}
+
+	// Extra present without rule_tier reports (none).
+	emptyExtra := []byte(`[{"thread":"t1","extra":{}}]`)
+	if err := CheckThings(emptyExtra, "", true); err == nil || !strings.Contains(err.Error(), "(none)") {
+		t.Fatalf("empty extra should report (none): %v", err)
+	}
+
+	// Known tier alongside valid rule_tier passes; unknown tier without rule_tier fails.
+	if err := CheckThings([]InboxThing[ThingExtra]{{Thread: "t1", Tier: TierFYI, Extra: &ThingExtra{RuleTier: TierAction}}}, "", true); err != nil {
+		t.Fatalf("known tier + valid rule_tier: %v", err)
+	}
+	if err := CheckThings([]InboxThing[ThingExtra]{{Thread: "t1", Tier: Tier("invalid")}}, "", true); err == nil || !strings.Contains(err.Error(), "(none)") {
+		t.Fatalf("unknown tier without rule_tier: %v", err)
+	}
+}

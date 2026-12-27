@@ -382,3 +382,41 @@ func TestAmbiguousBudgetScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsupportedBudgetSpanPreservesFile(t *testing.T) {
+	for name, raw := range map[string]string{
+		"month": `{"format":1,"budgets":[{"span":"month","limit":100}]}`,
+		"empty": `{"format":1,"budgets":[{"span":"","limit":100}]}`,
+	} {
+		t.Run(name, func(t *testing.T) { checkRejectedFile(t, raw) })
+	}
+}
+
+func TestSpikesDeterministicOrder(t *testing.T) {
+	st := stateWith(
+		"2026-11-12 09 zeta 100",
+		"2026-11-12 09 alpha 100",
+		"2026-11-12 09 mid 100",
+		"2026-11-12 09 beta 100",
+		"2026-11-13 09 zeta 2000",
+		"2026-11-13 09 alpha 2000",
+		"2026-11-13 09 mid 2000",
+		"2026-11-13 09 beta 2000",
+	)
+	now := nowAt("2026-11-13 09:30")
+	want := []string{"spike:alpha", "spike:beta", "spike:mid", "spike:zeta"}
+	for i := 0; i < 20; i++ {
+		f := Open("")
+		notes, err := f.Alerts(st, now, loc)
+		if err != nil {
+			t.Fatalf("run %d: %v", i, err)
+		}
+		got := make([]string, len(notes))
+		for j, n := range notes {
+			got[j] = n.Key
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("run %d: spike order = %v, want %v", i, got, want)
+		}
+	}
+}

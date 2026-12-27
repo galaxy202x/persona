@@ -73,7 +73,7 @@ func hubSentTypes(t *testing.T) []string {
 	for _, typ := range proto.SendStateEventTypes {
 		add(string(typ))
 	}
-	for _, f := range goFiles(t, ".", "../sessionlist") {
+	for _, f := range goFiles(t, ".", "../sessionlist", "sessioncache", "extterminal", "pushburst") {
 		ast.Inspect(f, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.KeyValueExpr:
@@ -273,7 +273,7 @@ func TestBroadcastTypes(t *testing.T) {
 		}
 	}
 	for typ := range managerMessageTypes {
-		if !slices.Contains(sent, typ) && typ != "meeting_live" && typ != "health_intake" && typ != "health_items" && typ != "health_strength" {
+		if !slices.Contains(sent, typ) && typ != "health_intake" && typ != "health_items" && typ != "health_strength" {
 			t.Errorf("managerMessageTypes has %q, which no manager sends", typ)
 		}
 	}

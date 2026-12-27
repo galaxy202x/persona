@@ -166,3 +166,40 @@ func TestNewVerifierKeepsExplicitCheckRedirect(t *testing.T) {
 		t.Fatal("caller-provided CheckRedirect was lost")
 	}
 }
+
+// TestAdditionalRedirectStatusesNotFollowed covers 301, 303, and 308 redirect
+// responses so every standard redirect status fails closed and closes its body.
+func TestAdditionalRedirectStatusesNotFollowed(t *testing.T) {
+	for _, status := range []int{http.StatusMovedPermanently, http.StatusSeeOther, http.StatusPermanentRedirect} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			var targetHits atomic.Int32
+			targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				targetHits.Add(1)
+				_, _ = w.Write([]byte(`{"commit":"0123456789abcdef0123456789abcdef01234567"}`))
+			}))
+			defer targetSrv.Close()
+
+			var bodyClosed atomic.Bool
+			source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Location", targetSrv.URL+"/health")
+				w.WriteHeader(status)
+			}))
+			defer source.Close()
+
+			client := &http.Client{
+				Transport: &closeTrackingTransport{base: http.DefaultTransport, closed: &bodyClosed},
+			}
+			v := NewVerifier(map[string]target{
+				"prod:acme.test/api": {EndpointURL: source.URL},
+			}, client)
+			_, err := v.Check(context.Background(), redirectCheckParams())
+			assertRedirectFailure(t, err, status)
+			if targetHits.Load() != 0 {
+				t.Fatalf("redirect target was hit for status %d", status)
+			}
+			if !bodyClosed.Load() {
+				t.Fatalf("redirect body not closed for status %d", status)
+			}
+		})
+	}
+}

@@ -117,7 +117,8 @@ struct DirectionClearTests {
         #expect(action.refusal?.message == "Fixture refusal")
         // Signing in, or picking a signed-in connection, and clearing again fixes it.
         #expect(action.offered && !action.failed && !action.canRetry)
-        #expect(hub.sent("POST", clear).count == 1 && hub.sent("GET", segments).count == 1 && refreshed == 0)
+        // One GET in prepare and one fresh epoch GET before POST clear; no post-refusal refresh.
+        #expect(hub.sent("POST", clear).count == 1 && hub.sent("GET", segments).count == 2 && refreshed == 0)
     }
 
     @Test func localExpiryAndCancelNeverTransmitAProof() async throws {

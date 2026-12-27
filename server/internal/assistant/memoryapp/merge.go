@@ -1,6 +1,9 @@
 package memoryapp
 
-import "github.com/nwverse/persona/sdk/go/wire"
+import (
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/memrecall"
+)
 
 // SourceRead is a detached result from one shared memory provider.
 type SourceRead struct {
@@ -21,26 +24,25 @@ type Merged struct {
 	names           []string
 	standingBytes   int
 	drops, semantic map[string]int
-	failed          bool
+	outcome         memrecall.ReadOutcome
 }
 
-func (m Merged) Entries() []Entry              { return m.entries }
-func (m Merged) Tagged() bool                  { return m.tagged }
-func (m Merged) Names() []string               { return m.names }
-func (m Merged) Budget() int                   { return m.standingBytes }
-func (m Merged) Drops() map[string]int         { return m.drops }
-func (m Merged) SemanticDrops() map[string]int { return m.semantic }
-func (m Merged) Failed() bool                  { return m.failed }
+func (m Merged) Entries() []Entry               { return m.entries }
+func (m Merged) Tagged() bool                   { return m.tagged }
+func (m Merged) Names() []string                { return m.names }
+func (m Merged) Budget() int                    { return m.standingBytes }
+func (m Merged) Drops() map[string]int          { return m.drops }
+func (m Merged) SemanticDrops() map[string]int  { return m.semantic }
+func (m Merged) Outcome() memrecall.ReadOutcome { return m.outcome }
 
 // MergeSources preserves the first occurrence of each validated id and keeps failed sources out of the pool.
 func MergeSources(reads []SourceRead) Merged {
 	out := Merged{tagged: true}
 	var semantic map[string]int
-	failed := false
 	seen := map[string]bool{}
 	for _, r := range reads {
+		out.outcome = out.outcome.WithSource(r.failed)
 		if r.failed {
-			failed = true
 			continue
 		}
 		entries, tagged, budget, drops := BatchOf(r.pages)
@@ -62,6 +64,6 @@ func MergeSources(reads []SourceRead) Merged {
 			out.names = append(out.names, r.name)
 		}
 	}
-	out.failed, out.semantic = failed, semantic
+	out.semantic = semantic
 	return out
 }

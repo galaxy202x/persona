@@ -249,3 +249,7 @@ func TestComposeSanitizesInboundFileName(t *testing.T) {
 		t.Fatalf("got filename %q, want evilname.txt", got.Files[0].Name)
 	}
 }
+
+func (h *blockingHub) Press(context.Context, wire.ChannelPressParams) (wire.ChannelPressResult, error) {
+	return wire.ChannelPressResult{}, errors.New("not in this test")
+}

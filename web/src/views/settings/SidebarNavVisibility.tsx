@@ -78,7 +78,7 @@ export function SidebarNavVisibilityGroup() {
       if (enabled || hidden.has(page.k)) {
         if (syncedVisibility) {
           if (!await save([page.k], shown) || scope !== feedCacheScope()) return;
-        } else toggleNavPageHidden(page.k);
+        } else toggleNavPageHidden(page.k, !shown);
       }
       if (!enabled) setPageShown(page.k, true);
     };

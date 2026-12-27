@@ -102,11 +102,11 @@ var _ settings.Host = settingsHost{}
 func (h settingsHost) CopyManager() assistantwire.ManagerID {
 	return assistantwire.ManagerID(h.s.managerIdentity())
 }
-func (v *Settings) copyPreferences() settings.CopyPreferences {
+func (v *Settings) copyPreferences(resolvedFold bool) settings.CopyPreferences {
 	return settings.CopyPreferences{
 		assistantwire.CopyMainTasksQuiet:             settings.BindCopyPreference(&v.MainTasksQuiet, quietOn(v.MainTasksQuiet)),
 		assistantwire.CopySupervisedTasksQuietUnread: settings.BindCopyPreference(&v.SupervisedTasksQuietUnread, v.supervisedTasksQuietUnreadOn()),
-		assistantwire.CopyMainBackgroundFolded:       settings.BindCopyPreference(&v.MainBackgroundFolded, quietOn(v.MainBackgroundFolded)),
+		assistantwire.CopyMainBackgroundFolded:       settings.BindCopyPreference(&v.MainBackgroundFolded, resolvedFold),
 		assistantwire.CopyRecentTaskChats:            settings.BindCopyPreference(&v.RecentTaskChats, v.RecentTaskChats != nil && *v.RecentTaskChats),
 		assistantwire.CopyIdleAutoCompact:            settings.BindCopyPreference(&v.IdleAutoCompact, idleAutoCompactOf(*v)),
 	}
@@ -116,11 +116,13 @@ func (h settingsHost) ReadCopyPreferences(ctx context.Context) (settings.CopyPre
 	if !ok {
 		return nil, errAssistantSettingsUnread
 	}
-	return v.copyPreferences(), nil
+	return v.copyPreferences(h.s.resolvedMainBackgroundFolded(ctx, quietOn(v.MainBackgroundFolded))), nil
 }
 func (h settingsHost) UpdateCopyPreferences(ctx context.Context, fn func(settings.CopyPreferences) error) error {
-	_, err := h.s.updateSettings(ctx, func(v *Settings) error { return fn(v.copyPreferences()) })
-	return err
+	return settings.ApplyCopyWithFold(ctx, func(ctx context.Context, edit func(*Settings, settings.ProfileEdit) error) error {
+		_, err := h.s.updateProfile(ctx, edit, profileEditOptions{})
+		return err
+	}, func(v *Settings) **bool { return &v.MainBackgroundFolded }, func(ctx context.Context, p *bool) bool { return h.s.resolvedMainBackgroundFolded(ctx, quietOn(p)) }, func(v *Settings, folded bool) settings.CopyPreferences { return v.copyPreferences(folded) }, h.s.applyLegacyBackgroundFold, fn)
 }
 func (h settingsHost) CopySettingsChanged(ctx context.Context) {
 	h.s.broadcastEvent(context.WithoutCancel(ctx), assistantwire.SettingsChangedEvent{Type: assistantwire.SettingsChangedEventType, Manager: h.CopyManager()})
@@ -428,7 +430,7 @@ func (s *Service) models() *models.Component {
 		PlacementHit:           s.placementHit,
 		PlacementReason:        s.placementReason,
 		ProfileChanged:         s.ProfileChanged,
-		ModelPickChanged:       func(ctx context.Context, sid string) { s.resumeSetupRelays(ctx, "", sid, true) },
+		ModelPickChanged:       func(ctx context.Context, sid string) { s.resumeSetupRelays(ctx, "", sid) },
 		SameMachine:            s.sameMachine,
 		SavedEffectiveLauncher: s.savedEffectiveLauncher,
 		SavedLauncher:          s.savedLauncher,
@@ -599,7 +601,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		Tool:                      s.tool,
 		ModuleRuntime:             func() *modruntime.Runtime { return &s.moduleRuntime },
 		Models:                    s.models,
-		Schedule:                  s.schedule,
+		WakeSchedule:              func() { s.schedule().WakeSchedule() },
 		ActiveSupervisor:          s.activeSupervisor,
 		SupervisionRoleOf:         s.supervisionRoleOf,
 		SupervisionRuntimeRefusal: s.supervisionRuntimeRefusal,
@@ -612,7 +614,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		MachinePhysicallyOffline:  s.machinePhysicallyOffline,
 		ReadNotedSpaces:           s.readNotedSpaces,
 		TrackStrictness: func(ctx context.Context, space string) int {
-			return s.trackPolicy(ctx, space).strictness()
+			return s.trackPolicy(ctx, space).Strictness()
 		},
 		DirectionClearFacts: func(ctx context.Context, id string) (outside, ended, loaded bool) {
 			d, _, loaded := s.directionSnapshot(ctx, id)
@@ -693,7 +695,7 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		logicalhistory.WithOpenPlanIDs(s.openPlanIDsForSession),
 		logicalhistory.WithReplyMarks(s.mainBackgroundFolded, func(ctx context.Context) bool {
 			return s.settings(ctx).mainBackgroundToNotifications()
-		}))
+		}), logicalhistory.WithRewound(&s.supervise.digestMu, s.raiseRewound, s.tellRewound))
 	s.branches.CompareAndSwap(nil, c)
 	return s.branches.Load()
 }

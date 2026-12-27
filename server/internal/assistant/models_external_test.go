@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -39,6 +40,10 @@ func requireExternalError(t *testing.T, err error, suffix string) {
 	if err == nil || err.Error() != i18n.Err("external-adapter."+suffix).Error() {
 		t.Fatalf("got %v, want external-adapter.%s", err, suffix)
 	}
+}
+
+func externalHandoff(t *testing.T, s *Service) mainHandoff {
+	return grouptest.Read[mainHandoff](t, s.store(), "assistant.main_handoff")
 }
 
 func externalExecutionOf(t *testing.T, p map[string]any, l proto.Launcher) proto.ExternalExecution {
@@ -427,10 +432,10 @@ func TestExternalRuntimeAdmissionLeavesOrdinaryRuntimeIgnored(t *testing.T) {
 func TestExternalClearRestoresTheExplicitPickOnTheNextMain(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pick := pickExternal(t, s, l, "vendor/model-two")
-	if _, err := s.clearMain(t.Context(), "main"); err != nil {
+	if _, err := s.mainConversation().Clear(t.Context(), "main"); err != nil {
 		t.Fatal(err)
 	}
-	if h := s.loadHandoff(t.Context()); h.Pick == nil || *h.Pick != pick {
+	if h := externalHandoff(t, s); h.Pick == nil || *h.Pick != pick {
 		t.Fatalf("clear did not preserve the explicit pick: %+v", h)
 	}
 	code, sess := startConv(t, s, `{"prompt":"hi","main":true}`)
@@ -447,7 +452,7 @@ func TestExternalClearRestoresTheExplicitPickOnTheNextMain(t *testing.T) {
 	if kept, ok := s.models().ModelPickOf(t.Context(), "server", sess.SessionID); !ok || kept.Launcher != pick.Launcher || kept.Model != pick.Model {
 		t.Fatalf("the new main did not keep its external pick: %+v %v", kept, ok)
 	}
-	if h := s.loadHandoff(t.Context()); h.Pick != nil {
+	if h := externalHandoff(t, s); h.Pick != nil {
 		t.Fatalf("the carried pick was not consumed: %+v", h)
 	}
 	params, err := send(t, s, sess.SessionID, map[string]any{})
@@ -459,7 +464,7 @@ func TestExternalClearRestoresTheExplicitPickOnTheNextMain(t *testing.T) {
 func TestExternalClearFailureKeepsTheSelectionForRetry(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pick := pickExternal(t, s, l, "vendor/model-one")
-	if _, err := s.clearMain(t.Context(), "main"); err != nil {
+	if _, err := s.mainConversation().Clear(t.Context(), "main"); err != nil {
 		t.Fatal(err)
 	}
 	unavailable := externalTestLauncher()
@@ -470,7 +475,7 @@ func TestExternalClearFailureKeepsTheSelectionForRetry(t *testing.T) {
 		if r.Code == 200 || len(f.sends) != 0 || s.settings(t.Context()).Main != "" {
 			t.Fatalf("a failed restore changed source or made a main: %d %s sends=%v", r.Code, r.Body.String(), f.sends)
 		}
-		if h := s.loadHandoff(t.Context()); h.Pick == nil || *h.Pick != pick {
+		if h := externalHandoff(t, s); h.Pick == nil || *h.Pick != pick {
 			t.Fatalf("a failed restore lost its carried pick: %+v", h)
 		}
 	}
@@ -483,7 +488,7 @@ func TestExternalClearFailureKeepsTheSelectionForRetry(t *testing.T) {
 func TestExternalClearRetryUsesTheSameServerOwnedSession(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pick := pickExternal(t, s, l, "vendor/model-one")
-	if _, err := s.clearMain(t.Context(), "main"); err != nil {
+	if _, err := s.mainConversation().Clear(t.Context(), "main"); err != nil {
 		t.Fatal(err)
 	}
 	var attempts []string
@@ -498,11 +503,11 @@ func TestExternalClearRetryUsesTheSameServerOwnedSession(t *testing.T) {
 			t.Fatalf("failed node start changed the main route: %d %s", r.Code, r.Body.String())
 		}
 	}
-	h := s.loadHandoff(t.Context())
+	h := externalHandoff(t, s)
 	if h.For == "" || h.For == "forged" || h.Pick == nil || *h.Pick != pick || len(attempts) != 2 || attempts[0] != h.For || attempts[1] != h.For {
 		t.Fatalf("retry changed the reserved ID or choice: handoff=%+v attempts=%v", h, attempts)
 	}
-	if _, err := s.clearMain(t.Context(), ""); err != nil || s.loadHandoff(t.Context()).For != h.For {
+	if _, err := s.mainConversation().Clear(t.Context(), ""); err != nil || externalHandoff(t, s).For != h.For {
 		t.Fatalf("a second clear discarded the pending reservation: %v", err)
 	}
 	for _, tc := range []struct {
@@ -536,17 +541,17 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 	for _, machine := range []string{"server", "other"} {
 		s, f, l := externalPickFixture(t)
 		original := pickExternal(t, s, l, "vendor/model-one")
-		if _, err := s.clearMain(t.Context(), "main"); err != nil {
+		if _, err := s.mainConversation().Clear(t.Context(), "main"); err != nil {
 			t.Fatal(err)
 		}
 		f.failAssistant = errors.New("example node unavailable")
-		if _, err := s.startMain(t.Context(), StartParams{Text: "hi"}); err == nil {
+		if _, err := s.mainConversation().Start(t.Context(), StartParams{Text: "hi"}); err == nil {
 			t.Fatal("the first start unexpectedly succeeded")
 		}
 		f.failAssistant = nil
 		s.work.eventWrites.Wait() // the failed send's diagnostics must finish before this fixture swaps its Store accessor
 		waitFor(t, "the backfill's read of the to-dos", s.spaceBackfillScanIdle)
-		h := s.loadHandoff(t.Context())
+		h := externalHandoff(t, s)
 		if h.For == "" {
 			t.Fatal("the first start did not reserve its ID")
 		}
@@ -567,19 +572,19 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 		// Pause the retry after it checked the handoff but before it acquires the pick book's write lock.
 		// The user already holds that lock; their choice therefore commits first, without timing assumptions.
 		type retryKey struct{}
-		var arm, blocked atomic.Bool
+		var arm atomic.Bool
+		var reads atomic.Int32
 		waiting, releaseRetry := make(chan struct{}), make(chan struct{})
 		base := s.store()
 		wrapped := &storeOver{Store: base, setting: func(ctx context.Context, key string, out any) (bool, error) {
 			ok, err := base.Setting(ctx, key, out)
-			if key == mainHandoffKey && err == nil && ctx.Value(retryKey{}) == true && !blocked.Load() {
+			if key == "assistant.main_handoff" && err == nil && ctx.Value(retryKey{}) == true && reads.Add(1) == 2 { // the start's own read, then the reservation's check
 				arm.Store(true)
 			}
 			return ok, err
 		}}
 		s.setStore(func() Store {
 			if arm.CompareAndSwap(true, false) {
-				blocked.Store(true)
 				close(waiting)
 				<-releaseRetry
 			}
@@ -587,7 +592,7 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 		})
 		retryDone := make(chan error, 1)
 		go func() {
-			_, _, _, err := s.prepareExternalMain(context.WithValue(t.Context(), retryKey{}, true), StartParams{}, h)
+			_, err := s.mainConversation().Start(context.WithValue(t.Context(), retryKey{}, true), StartParams{})
 			retryDone <- err
 		}()
 		select {
@@ -607,7 +612,7 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 		if kept, ok := s.models().ModelPickOf(t.Context(), machine, h.For); !ok || kept != changed {
 			t.Fatalf("the retry replaced the user's new choice: %+v %v", kept, ok)
 		}
-		if next := s.loadHandoff(t.Context()); next.For != h.For || next.Pick == nil || *next.Pick != original || len(f.sends) != 0 {
+		if next := externalHandoff(t, s); next.For != h.For || next.Pick == nil || *next.Pick != original || len(f.sends) != 0 {
 			t.Fatalf("a conflicted retry consumed its handoff or ran: %+v sends=%v", next, f.sends)
 		}
 	}
@@ -616,7 +621,7 @@ func TestExternalClearRetryCannotOverwriteConcurrentPick(t *testing.T) {
 func TestExternalClearUnreadableHandoffCannotFallBack(t *testing.T) {
 	s, f, l := externalPickFixture(t)
 	pickExternal(t, s, l, "vendor/model-one")
-	if _, err := s.clearMain(t.Context(), "main"); err != nil {
+	if _, err := s.mainConversation().Clear(t.Context(), "main"); err != nil {
 		t.Fatal(err)
 	}
 	st := &downStore{memStore: s.store().(*memStore)}

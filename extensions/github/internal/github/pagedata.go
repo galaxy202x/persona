@@ -60,6 +60,7 @@ func (e Entry) Ref() string {
 // for that read rather than asking GitHub again.
 type listCache struct {
 	mu      sync.Mutex
+	gen     uint64
 	tabs    map[string]pageList
 	reading map[string]*listRead
 }
@@ -88,8 +89,12 @@ var listLooked func(tab string)
 // List is the tab's entries, from the cache unless fresh is asked for or it is older than listFresh; at is when they
 // were read.
 func (c *Connector) List(ctx context.Context, tab string, fresh bool) (entries []Entry, at time.Time, err error) {
-	gen := c.authGeneration()
 	c.lists.mu.Lock()
+	gen := c.syncListsGenLocked()
+	if authEpochMismatch(ctx, gen) {
+		c.lists.mu.Unlock()
+		return nil, time.Time{}, ErrAccountChanged
+	}
 	cached, ok := c.lists.tabs[tab]
 	c.lists.mu.Unlock()
 	if ok && !fresh && time.Since(cached.at) < listFresh {
@@ -108,6 +113,10 @@ func (c *Connector) List(ctx context.Context, tab string, fresh bool) (entries [
 		listLooked(tab)
 	}
 	c.lists.mu.Lock()
+	if c.syncListsGenLocked() != gen {
+		c.lists.mu.Unlock()
+		return nil, time.Time{}, ErrAccountChanged
+	}
 	// Another read may have ended since the look above: what it read is the newest there is (what a failed read
 	// falls back on), and, for an ask that is not fresh, the answer, rather than reading GitHub again.
 	cached, ok = c.lists.tabs[tab]
@@ -118,7 +127,7 @@ func (c *Connector) List(ctx context.Context, tab string, fresh bool) (entries [
 		}
 		return cached.entries, cached.at, nil
 	}
-	if r, going := c.lists.reading[tab]; going {
+	if r, going := c.lists.reading[tab]; going && r.gen == gen {
 		readGen := r.gen
 		c.lists.mu.Unlock()
 		select {
@@ -146,24 +155,26 @@ func (c *Connector) List(ctx context.Context, tab string, fresh bool) (entries [
 	c.lists.mu.Unlock()
 	entries, err = c.readList(ctx, tab)
 	now := time.Now()
-	sameAuth := c.authGeneration() == gen
+	c.lists.mu.Lock()
+	sameAuth := c.syncListsGenLocked() == gen
 	if err == nil && !sameAuth {
 		entries, err = nil, ErrAccountChanged
 	}
-	c.lists.mu.Lock()
 	if err == nil && sameAuth {
 		if c.lists.tabs == nil {
 			c.lists.tabs = map[string]pageList{}
 		}
 		c.lists.tabs[tab] = pageList{at: now, entries: entries}
 	}
-	delete(c.lists.reading, tab)
+	if c.lists.reading[tab] == r {
+		delete(c.lists.reading, tab)
+	}
 	r.entries, r.at, r.err = entries, now, err
 	c.lists.mu.Unlock()
 	close(r.done)
 	if err != nil {
-		if errors.Is(err, ErrAccountChanged) {
-			return nil, time.Time{}, err
+		if !sameAuth || errors.Is(err, ErrAccountChanged) {
+			return nil, time.Time{}, ErrAccountChanged
 		}
 		if ok { // what was read before, rather than nothing
 			return cached.entries, cached.at, err
@@ -244,7 +255,7 @@ func (c *Connector) pulls(ctx context.Context, q string) ([]Entry, error) {
 	}
 	err := c.graphQL(ctx, pullsQuery, map[string]any{"q": q, "n": listMost}, &out)
 	if err != nil {
-		if errors.Is(err, errUnauthorized) {
+		if errors.Is(err, errUnauthorized) || errors.Is(err, ErrAccountChanged) || ctx.Err() != nil {
 			return nil, err
 		}
 		return c.searchEntries(ctx, q)

@@ -46,6 +46,7 @@ func TestPublicRecommendationProjectsWebSecondaryPages(t *testing.T) {
 			core/agents.row-archive=more core/agents.row-close=more core/agents.row-delete=more`, ""},
 		{"core/agents.worktree-actions", `
 			core/agents.worktree-open=more core/agents.worktree-new-agent=more core/agents.worktree-new-child=more
+			core/agents.worktree-project-groups=hidden
 			core/agents.worktree-rename=more core/agents.worktree-copy-name=more core/agents.worktree-copy-path=more
 			core/agents.worktree-parent=more core/agents.worktree-close=more core/agents.worktree-delete=more
 			core/agents.worktree-close-space=more`, ""},
@@ -215,7 +216,7 @@ func TestPublicRecommendationProjectsNativeSecondaryPages(t *testing.T) {
 		{
 			region: "core/agents.worktree-actions",
 			android: `
-				worktree-new-child=more worktree-rename=more worktree-copy-name=more worktree-copy-path=more
+				worktree-new-child=more worktree-project-groups=hidden worktree-rename=more worktree-copy-name=more worktree-copy-path=more
 				worktree-delete=more`,
 			harmony: `
 				worktree-open=more worktree-new-agent=more worktree-new-child=more worktree-rename=more

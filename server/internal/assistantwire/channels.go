@@ -21,6 +21,9 @@ import (
 const (
 	// MethodChannelReceive: ChannelReceive → {}: the owner's message from a plugin's channel, taken (not its turn).
 	MethodChannelReceive = "channels.receive"
+	// MethodChannelPress: ChannelPress → wire.ChannelPressResult: the owner pressed a button of a question in a plugin's
+	// channel. The hub never sends it twice.
+	MethodChannelPress = "channels.press"
 	// MethodChannelUnbound: ChannelUnbound → {}: clear the channel's pending turns and text questions before
 	// signing out finishes, including a connector that revoked its own authorization.
 	MethodChannelUnbound = "channels.unbound"
@@ -187,9 +190,11 @@ const (
 	// ChannelsList: {} → {channels: [channel.View]}: every channel without what is the assistant's (targets, the
 	// plugin channels' features); the Feishu bot's features are its switches.
 	ChannelsList = "channels.list"
-	// ChannelsSend: {channel, ref, text, kind, reply_to?} → {message_id?}: one piece to the owner (retried with the same
-	// ref); CodeCannotSend when there is nowhere to send to yet.
+	// ChannelsSend: {channel, ref, text, kind, reply_to?, ask?} → {message_id?}: one piece to the owner (retried with the same
+	// ref, but not with ask, a question's buttons); CodeCannotSend when there is nowhere to send to yet.
 	ChannelsSend = "channels.send"
+	// ChannelsEdit: {channel, message_id, text} → {}: the text of a message sent before, without its buttons (tried again).
+	ChannelsEdit = "channels.edit"
 	// ChannelsTyping: {channel, on} → {}.
 	ChannelsTyping = "channels.typing"
 	// ChannelsEnable: {channel, on} → {}: the plugin (and its connector), or the Feishu bot, switched.
@@ -212,6 +217,8 @@ const (
 	// can't be switched on before the inbox's triage model is set (409 to the app).
 	CodeCannotSend       = "cannot_send"
 	CodeNeedsTriageModel = "needs_triage_model"
+	// CodeNoButtons: a question with buttons was not sent, since the chat app takes none (channel.CodeNoButtons).
+	CodeNoButtons = "no_buttons"
 	// CodeTryAgain: the assistant could not take an owner's message now (what it needs of the hub did not answer):
 	// the hub hands it over again, as after a cut-off call.
 	CodeTryAgain = "try_again"
@@ -223,6 +230,19 @@ type ChannelReceive struct {
 	Message json.RawMessage `json:"message"` // channel.Message
 	// Action is the owner's action: what answers a card with this message passes it (InteractionsResolve).
 	Action string `json:"action,omitempty"`
+}
+
+// ChannelMessageID is a chat app's id of a message sent to a plugin's channel.
+type ChannelMessageID string
+
+// ChannelPress is channels.press's params. Action is the owner's action for the one card Token names (InteractionsResolve).
+type ChannelPress struct {
+	Channel   string           `json:"channel"`
+	MessageID ChannelMessageID `json:"message_id"`
+	Token     string           `json:"token"`
+	Button    string           `json:"button"`
+	Confirmed bool             `json:"confirmed,omitempty"`
+	Action    string           `json:"action"`
 }
 
 type ChannelChatID string

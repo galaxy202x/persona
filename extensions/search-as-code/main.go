@@ -155,6 +155,7 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 		if err := db.pruneIndexes(st, cfg.Machines, changed); err != nil {
 			return err
 		}
+		db.setMachinesLocked(cfg.Machines)
 		if isValidScope(cfg.DefaultScope) {
 			st.DefaultScope = cfg.DefaultScope
 		}
@@ -218,6 +219,11 @@ func (a *app) scanState() *State {
 // With vectors on, the hub first finds the semantically closest sessions of those computers in its central
 // index and hands each computer its share (vectors.go).
 func (a *app) execute(ctx context.Context, st *State, prog SearchProgram, now time.Time) *ExecutionResult {
+	res, _ := a.executeWithFleet(ctx, st, prog, now)
+	return res
+}
+
+func (a *app) executeWithFleet(ctx context.Context, st *State, prog SearchProgram, now time.Time) (*ExecutionResult, *fleet) {
 	a.mu.Lock()
 	f := a.fleet
 	a.mu.Unlock()
@@ -225,9 +231,9 @@ func (a *app) execute(ctx context.Context, st *State, prog SearchProgram, now ti
 		sem := a.vec.hints(ctx, st, f, prog, now, nil)
 		local := *st
 		local.semHints, local.semActive = sem.hints[""], sem.hints != nil
-		return sem.apply(ExecuteProgramContext(ctx, &local, prog, now))
+		return sem.apply(ExecuteProgramContext(ctx, &local, prog, now)), f
 	}
-	return a.searchTargets(ctx, f, st, prog, now, filterTargets(f.targets(ctx), programMachine(prog)))
+	return a.searchTargets(ctx, f, st, prog, now, filterTargets(f.targets(ctx), programMachine(prog))), f
 }
 
 // searchTargets fans prog out to targets, with the vector stage over exactly those computers.

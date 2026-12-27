@@ -711,6 +711,16 @@ func TestEvaluateHubCardAndPhoneWriteMatrix(t *testing.T) {
 		{"home_garage", "phone_home_control", `{"accessory_id":"g1","control":"garage_door"}`, false},
 		{"home_security", "phone_home_control", `{"accessory_id":"s1","control":"security_system"}`, false},
 		{"health_os_permission", "phone_health_request_access", `{}`, false},
+		{"photos_favorite_blocked", "phone_photos_favorite", `{"ids":["p1"],"favorite":true}`, false},
+		{"photos_album_create_blocked", "phone_photos_album_create", `{"title":"Trips"}`, false},
+		{"photos_album_add_blocked", "phone_photos_album_add", `{"album_id":"a1","ids":["p1"]}`, false},
+		{"photos_album_remove_blocked", "phone_photos_album_remove", `{"album_id":"a1","ids":["p1"]}`, false},
+		{"photos_delete_blocked", "phone_photos_delete", `{"ids":["p1"]}`, false},
+		{"photos_review_create_blocked", "phone_photos_review_create", `{"title":"Cleanup","items":["p1"]}`, false},
+		{"photos_future_write_blocked", "phone_photos_cleanup_future", `{}`, false},
+		{"readonly_photos_albums", "phone_photos_albums", `{}`, false},
+		{"readonly_photos_contact_sheet", "phone_photos_contact_sheet", `{"ids":["p1"]}`, false},
+		{"readonly_photos_review_status", "phone_photos_review_status", `{"id":"r1"}`, false},
 		{"readonly_contacts", "phone_contacts_search", `{"query":"Alice"}`, false},
 		{"non_phone_tool", "message_send", `{}`, false},
 	} {
@@ -981,9 +991,25 @@ func TestAutonomyGatesFailClosedHardening(t *testing.T) {
 		{"phone_CLIPBOARD_set", `{"file":"/tmp/id_ed25519"}`},
 		{"phone_HEALTH_request_access", `{}`},
 		{"PHONE_CONTACTS_SEARCH", `{"query":"Alice"}`},
+		{"PHONE_PHOTOS_DELETE", `{"ids":["p1"]}`},
+		{"mcp__persona__phone_photos_favorite", `{"ids":["p1"],"favorite":true}`},
+		{"phone_photos_review_create ", `{"title":"Cleanup"}`},
 	} {
 		if dec := EvaluatePhoneWrite(trustedMain, tc.tool, json.RawMessage(tc.args), privacy(false)); dec.Allowed() {
 			t.Fatalf("EvaluatePhoneWrite(%q) bypassed normalization: %+v", tc.tool, dec)
+		}
+	}
+	for _, ro := range []string{"phone_photos_recent", "phone_photo_get", "phone_photos_albums", "phone_photos_contact_sheet", "phone_photos_review_status"} {
+		if IsPhoneWriteTool(ro) {
+			t.Fatalf("IsPhoneWriteTool(%q) = true, want false for read-only photos tool", ro)
+		}
+	}
+	for _, rw := range []string{"phone_photos_favorite", "phone_photos_album_create", "phone_photos_album_add", "phone_photos_album_remove", "phone_photos_delete", "phone_photos_review_create"} {
+		if !IsPhoneWriteTool(rw) {
+			t.Fatalf("IsPhoneWriteTool(%q) = false, want true", rw)
+		}
+		if dec := EvaluatePhoneWrite(trustedMain, rw, json.RawMessage(`{}`), privacy(false)); dec.Allowed() || dec.Reason() != "phone_photos_write_protected" {
+			t.Fatalf("EvaluatePhoneWrite(%q) = allowed:%v reason:%q, want denied(phone_photos_write_protected)", rw, dec.Allowed(), dec.Reason())
 		}
 	}
 

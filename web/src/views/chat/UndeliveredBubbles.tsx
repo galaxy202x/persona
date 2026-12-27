@@ -18,7 +18,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { errorText } from "../../lib/api";
-import { shortDuration } from "../../lib/format";
+import { shortDuration } from "../../lib/format-duration";
 import type { UndeliveredMessage } from "../../lib/types";
 import { deliverySummary, keptBubble, secondsLeft } from "../../lib/undelivered";
 import { deleteUndelivered, retryUndelivered, stopBackgroundTasksAndSend } from "../../lib/undelivered-actions";

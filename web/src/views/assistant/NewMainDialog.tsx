@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, errorText } from "../../lib/api";
-import { archivedMainTitle, NEW_MAIN_FEATURE, NEW_MAIN_PATH, newMainBody } from "../../lib/compaction";
+import { NEW_MAIN_FEATURE } from "../../lib/compaction";
+import { archivedMainTitle, NEW_MAIN_PATH, newMainBody } from "../../lib/compaction-outcome";
 import { beginMainChange, forgetMainClearedIf, mainActionScope, markMainCleared, useMainClearing } from "../../lib/main-clear";
 import { chosenManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";

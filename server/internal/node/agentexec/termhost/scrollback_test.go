@@ -3,6 +3,8 @@ package termhost
 import (
 	"slices"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func TestAboveScreen(t *testing.T) {
@@ -64,4 +66,31 @@ func TestPageBefore(t *testing.T) {
 	if text != "" || hasMore || !atLimit || !dropped {
 		t.Fatalf("missing anchor: text=%q hasMore=%v atLimit=%v dropped=%v", text, hasMore, atLimit, dropped)
 	}
+	// Negative lines must not panic on all[start:at].
+	text, hasMore, atLimit, dropped = PageBefore(all, []string{"a", "b"}, -5, 2, true)
+	if text != "" || !hasMore || atLimit || dropped {
+		t.Fatalf("negative lines: text=%q hasMore=%v atLimit=%v dropped=%v", text, hasMore, atLimit, dropped)
+	}
+}
+
+func TestRapidPageBeforeAndVersionAtLeastInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		all := rapid.SliceOfN(rapid.StringMatching(`[a-c]{1,3}`), 0, 16).Draw(rt, "all")
+		anchor := rapid.SliceOfN(rapid.StringMatching(`[a-c]{1,3}`), 0, 4).Draw(rt, "anchor")
+		lines := rapid.IntRange(-20, 25).Draw(rt, "lines")
+		loaded := rapid.IntRange(-5, 20).Draw(rt, "loaded")
+		dropped := rapid.Bool().Draw(rt, "dropped")
+
+		text, hasMore, atLimit, outDropped := PageBefore(all, anchor, lines, loaded, dropped)
+		if lines <= 0 && text != "" {
+			rt.Fatalf("non-positive lines=%d returned non-empty text %q", lines, text)
+		}
+		if atLimit != outDropped {
+			rt.Fatalf("atLimit=%v != outDropped=%v", atLimit, outDropped)
+		}
+		if !dropped && atLimit {
+			rt.Fatalf("atLimit=true when dropped=false")
+		}
+		_ = hasMore
+	})
 }

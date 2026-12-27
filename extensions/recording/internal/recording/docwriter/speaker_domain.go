@@ -436,24 +436,21 @@ func spTurnsIndex(turns []SpeakerTurn) ([]SpeakerID, map[SpeakerID][]spSpan) {
 	return ids, merged
 }
 
-func spOverlapLine(ids []SpeakerID, spans map[SpeakerID][]spSpan, seg spSegment) []struct {
+// spHeard is how long one original speaker talks within a line.
+type spHeard struct {
 	Speaker SpeakerID
 	Seconds float64
-} {
+}
+
+func spOverlapLine(ids []SpeakerID, spans map[SpeakerID][]spSpan, seg spSegment) []spHeard {
 	if seg.End <= seg.Start || len(ids) == 0 {
 		return nil
 	}
 	line := []spSpan{{seg.Start, seg.End}}
-	var out []struct {
-		Speaker SpeakerID
-		Seconds float64
-	}
+	var out []spHeard
 	for _, id := range ids {
 		if ov := spSpansOverlap(line, spans[id]); ov > 0 {
-			out = append(out, struct {
-				Speaker SpeakerID
-				Seconds float64
-			}{id, ov})
+			out = append(out, spHeard{id, ov})
 		}
 	}
 	return out
@@ -503,10 +500,7 @@ func spIsMinor(people []SpeakerPerson, id SpeakerID) bool {
 	return false
 }
 
-func spAlignOverlap(over []struct {
-	Speaker SpeakerID
-	Seconds float64
-}, people []SpeakerPerson, quality string) spLabel {
+func spAlignOverlap(over []spHeard, people []SpeakerPerson, quality string) spLabel {
 	if len(over) == 0 {
 		return spLabel{Skip: "no_overlap"}
 	}

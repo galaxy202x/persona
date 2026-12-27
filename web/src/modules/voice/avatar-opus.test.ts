@@ -241,4 +241,44 @@ describe("AvatarOpusDecoder FIFO matching", () => {
     expect(created).toHaveLength(2);
     expect(created.every((d) => d.closed)).toBe(true);
   });
+
+  it("handles synchronous makeDecoder throws without escaping decode() and recovers on a later packet", () => {
+    const logs: string[] = [];
+    const heard: AvatarMediaStamp[] = [];
+    let attempts = 0;
+    const opus = new AvatarOpusDecoder(
+      (_s, _r, stamp) => heard.push(stamp),
+      (output) => {
+        attempts++;
+        if (attempts === 1) throw new DOMException("decoder unavailable", "NotSupportedError");
+        return {
+          state: "unconfigured",
+          configure() {},
+          decode(c) {
+            output({
+              format: "f32-planar",
+              sampleRate: 48000,
+              numberOfFrames: 960,
+              numberOfChannels: 1,
+              timestamp: c.timestamp,
+              copyTo(dest) {
+                new Float32Array((dest as ArrayBufferView).buffer, (dest as ArrayBufferView).byteOffset, 960).fill(0.1);
+              },
+              close() {},
+            });
+          },
+          reset() {},
+          close() {},
+        };
+      },
+      (line) => logs.push(line),
+    );
+
+    expect(() => opus.decode({ stamp: { gen: 1, ptsUs: 0 }, data: new Uint8Array([0xfc, 1, 2]) })).not.toThrow();
+    expect(logs).toHaveLength(1);
+    expect(heard).toEqual([]);
+
+    expect(() => opus.decode({ stamp: { gen: 1, ptsUs: 20_000 }, data: new Uint8Array([0xfc, 1, 2]) })).not.toThrow();
+    expect(heard).toEqual([{ gen: 1, ptsUs: 20_000 }]);
+  });
 });

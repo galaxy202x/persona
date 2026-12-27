@@ -75,13 +75,15 @@ func (l *DeploymentHistory) ChangesSince(since string) (resolved string, changes
 			number = byHead[commit.sha]
 		}
 		change := changelogwire.Change{Kind: kind, Title: title}
-		if number > 0 && linkPRs {
+		if number > 0 {
 			if seenPRs[number] {
 				continue
 			}
 			seenPRs[number] = true
-			change.PRNumber = number
-			change.PRURL = "https://github.com/" + l.repo + "/pull/" + strconv.Itoa(number)
+			if linkPRs {
+				change.PRNumber = number
+				change.PRURL = "https://github.com/" + l.repo + "/pull/" + strconv.Itoa(number)
+			}
 		}
 		groups[kind] = append(groups[kind], change)
 	}

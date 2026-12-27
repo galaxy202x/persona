@@ -60,6 +60,8 @@ func (b *inboxBook) beginFiling(it *InboxItem, now time.Time, why string) *inbox
 	}
 	if pending := b.filing[it.ID]; pending != nil && b.holdsFiling(pending) {
 		w.previousWrite = pending
+	} else {
+		b.observeCardFiling(it)
 	}
 	return w
 }

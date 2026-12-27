@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseAnsi, stripAnsi } from "./ansi";
+import { plainAnsi } from "./ansi-escape";
 
 // Text a terminal wrote must read as plain text: no colour, no prompt records, no control bytes; line structure kept.
 describe("stripAnsi", () => {
@@ -133,5 +134,37 @@ describe("parseAnsi", () => {
 
   it("ignores CSI m sequences with private parameter markers anywhere in the parameter list", () => {
     expect(parseAnsi("\u001b[31;?mplain\u001b[0m")).toEqual([{ text: "plain" }]);
+  });
+});
+
+// A tool row shows an output with plainAnsi until the file with parseAnsi is in, or when it cannot be had.
+describe("plainAnsi", () => {
+  const E = "\u001b", ends = ["\u0007", `${E}\\`, "\u009c", "\n", ""];
+  const payloads = [`${E}]0;title`, `${E}]0;a\u2028b`, `${E}]8;;https://example.com/a`, `${E}]133;C`, `${E}P1$r0m`, `${E}_app`, `${E}^private`, `${E}Xsos`, "\u009d0;title", "\u0090dcs", "\u009eprivate", "\u009fapp", "\u0098sos"];
+  const others = [`${E}[32m`, `${E}[0m`, `${E}[38:2:255:0:0m`, `${E}[?25l`, `${E}[1 q`, `${E}[2K`, "\u009b1;31m", "\u009b?25h", `${E}=`, `${E}(B`, `${E}7`, `${E}c`, "\u0008", "\u007f", "\u0085", "\r", "\r\n", "\t", "\n"];
+  const cut = [`${E}[1;3`, `${E}[`, `${E}`, "\u009b", "\u009b1;3", `${E}(`]; // the output ends inside a sequence
+  const drawn = (text: string) => parseAnsi(text)?.map((run) => run.text).join("") ?? text;
+
+  it("reads as the drawn output does, whichever sequences it has", () => {
+    for (const piece of [...payloads.flatMap((p) => ends.map((end) => p + end)), ...others, ...cut]) {
+      for (const text of [`a${piece}`, `进度 ok${piece}\nnext`, `${piece}b[32m`]) {
+        const marked = `${E}[1m${text}`; // always one that parseAnsi reads
+        expect(plainAnsi(marked), JSON.stringify(marked)).toBe(drawn(marked));
+      }
+    }
+  });
+
+  it("takes out what a payload of another kind ends early", () => {
+    for (const text of [`${E}P1$r0m${E}]133;C\u0007ls`, `${E}_a${E}]0;t${E}\\b\u009cc`, `\u0090a\u009d0;t\u0007b`, `${E}]0;t${E}P1$r\u0007ls`]) expect(plainAnsi(text), JSON.stringify(text)).toBe(drawn(text));
+  });
+
+  it("does so for sequences in any order, inside one another and cut off", () => {
+    let seed = 42683;
+    const pick = <T,>(list: readonly T[]): T => list[((seed = Math.imul(seed ^ (seed >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0) >>> 8) % list.length];
+    const words = ["ok", " ", "\u2028", "[32m", "]0;", "进度 😀", "a;b", "\\", "100%", "~"];
+    for (let i = 0; i < 4000; i++) {
+      const text = E + "[1m" + Array.from({ length: 1 + (i % 9) }, () => pick([() => pick(words), () => pick(others), () => pick(payloads) + pick(ends), () => pick(cut)])()).join("");
+      expect(plainAnsi(text), JSON.stringify(text)).toBe(drawn(text));
+    }
   });
 });

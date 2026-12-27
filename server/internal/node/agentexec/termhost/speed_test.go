@@ -66,14 +66,15 @@ func TestFastModelAndVersionAtLeast(t *testing.T) {
 }
 
 type fakeClaudeSpeedDeps struct {
-	path      string
-	allowed   bool
-	before    string
-	after     string
-	onPrompt  func(cmd string) error
-	refreshed bool
-	notified  bool
-	typedCmd  string
+	path         string
+	allowed      bool
+	before       string
+	after        string
+	onPrompt     func(cmd string) error
+	refreshed    bool
+	notified     bool
+	typedCmd     string
+	pollInterval time.Duration
 }
 
 func (d *fakeClaudeSpeedDeps) TranscriptPath(string) string                         { return d.path }
@@ -98,7 +99,12 @@ func (d *fakeClaudeSpeedDeps) Typed(_, cmd string)             { d.typedCmd = cm
 func (d *fakeClaudeSpeedDeps) RefreshMeta(string, os.FileInfo) { d.refreshed = true }
 func (d *fakeClaudeSpeedDeps) NotifySessionsSoon()             { d.notified = true }
 func (d *fakeClaudeSpeedDeps) WaitTimeout() time.Duration      { return 120 * time.Millisecond }
-func (d *fakeClaudeSpeedDeps) PollInterval() time.Duration     { return 10 * time.Millisecond }
+func (d *fakeClaudeSpeedDeps) PollInterval() time.Duration {
+	if d.pollInterval != 0 {
+		return d.pollInterval
+	}
+	return 10 * time.Millisecond
+}
 
 func TestSetClaudeSpeedStateMachine(t *testing.T) {
 	t.Run("confirms applied speed from transcript", func(t *testing.T) {
@@ -157,4 +163,40 @@ func TestSetClaudeSpeedStateMachine(t *testing.T) {
 			t.Fatalf("err = %v, want ErrSpeedUnconfirmed", err)
 		}
 	})
+
+	t.Run("non-positive PollInterval does not panic", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "claude.jsonl")
+		_ = os.WriteFile(path, []byte("{}\n"), 0o600)
+		d := &fakeClaudeSpeedDeps{path: path, allowed: true, pollInterval: -time.Millisecond}
+		if err := SetClaudeSpeed(d, context.Background(), "s1", "w1:p1", "default"); !errors.Is(err, ErrSpeedUnconfirmed) {
+			t.Fatalf("err = %v, want ErrSpeedUnconfirmed", err)
+		}
+	})
+}
+
+func TestSpeedRecordedWithoutTrailingNewlineAndVersionEdgeCases(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "eof.jsonl")
+	started := time.Now().UTC().Truncate(time.Millisecond)
+	line := fmt.Sprintf(`{"type":"user","timestamp":%q,"message":{"role":"user","content":"<local-command-stdout>Fast mode ON</local-command-stdout>"}}`, started.Add(time.Millisecond).Format(time.RFC3339Nano))
+	// No trailing newline at EOF.
+	if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !speedRecorded(path, st.Size(), "priority", started) {
+		t.Fatal("speedRecorded dropped final JSONL line without trailing newline")
+	}
+	if speedRecorded(path, 0, "priority", started) || speedRecorded(path, -1, "priority", started) {
+		t.Fatal("non-positive size should return false")
+	}
+
+	if !VersionAtLeast("2.1.321+build.42", [3]int{2, 1, 321}) {
+		t.Fatal("VersionAtLeast rejected SemVer build metadata")
+	}
+	if VersionAtLeast("2.1.-5", [3]int{2, 1, 0}) || VersionAtLeast("-2.1.321", [3]int{0, 0, 0}) {
+		t.Fatal("VersionAtLeast accepted negative component")
+	}
 }

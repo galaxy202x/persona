@@ -41,7 +41,7 @@ install_language() {
 
 # install_text <key>: print the text for key in INSTALL_LANG. Keys and all three translations live in this block.
 # Catalog entries are printed as data: install_format, not this lookup, substitutes their placeholders.
-INSTALL_TEXT_KEYS="admin_help admin_choose admin_invalid_choice admin_cidrs admin_any_confirm admin_any_fallback admin_reminder admin_reminder_if_hub lang_invalid unknown_option pair_hub_conflict pair_listen_conflict role_invalid admin_access_invalid state_conflict python_required state_symlink_unavailable legacy_command_directory artifact_missing unsupported_os unsupported_arch gzip_required fetch_required checksum_tool_required download_failed checksum_missing checksum_mismatch unpack_failed empty_binary create_dest_failed write_failed install_failed release_program_required release_program_kept node_link_required unknown_version program_installed not_on_path herdr_already herdr_installing herdr_installed herdr_failed node_connect_help node_connect_choose node_pair_prompt mac_connector node_switch_warning node_stays_warning hub_found hub_one_only install_node_confirm run_hub_confirm connect_node_confirm hub_setup_next hub_setup_incomplete hub_upgraded hub_run_next messaging_connectors other_computers edition_kept edition_unknown"
+INSTALL_TEXT_KEYS="admin_help admin_choose admin_invalid_choice admin_cidrs admin_any_confirm admin_any_fallback admin_reminder admin_reminder_if_hub lang_invalid unknown_option pair_hub_conflict pair_listen_conflict role_invalid admin_access_invalid state_conflict python_required state_symlink_unavailable legacy_command_directory artifact_missing unsupported_os unsupported_arch harmony_sign harmony_herdr gzip_required fetch_required checksum_tool_required download_failed checksum_missing checksum_mismatch unpack_failed empty_binary create_dest_failed write_failed install_failed release_program_required release_program_kept node_link_required unknown_version program_installed not_on_path herdr_already herdr_installing herdr_installed herdr_failed node_connect_help node_connect_choose node_pair_prompt mac_connector node_switch_warning node_stays_warning hub_found hub_one_only install_node_confirm run_hub_confirm connect_node_confirm hub_setup_next hub_setup_incomplete hub_upgraded hub_run_next messaging_connectors other_computers edition_kept edition_unknown"
 # shellcheck disable=SC2183 # Catalog entries are format strings; install_format supplies their arguments.
 install_text() {
 	case "$INSTALL_LANG:$1" in
@@ -132,6 +132,12 @@ TEXT
 	en:unsupported_arch) printf '%s' 'personad: no build for %s' ;;
 	zh-Hans:unsupported_arch) printf '%s' 'personad：没有适用于 %s 的构建' ;;
 	ja:unsupported_arch) printf '%s' 'personad：%s 用のビルドはありません' ;;
+	en:harmony_sign) printf '%s' 'Could not sign %s on HarmonyOS. Run brew install ohos-selfsign or install binary-sign-tool from the SDK and try again.' ;;
+	zh-Hans:harmony_sign) printf '%s' '鸿蒙电脑无法为 %s 自签名。请运行 brew install ohos-selfsign 或安装 SDK 的 binary-sign-tool 后重试。' ;;
+	ja:harmony_sign) printf '%s' 'HarmonyOS で %s に署名できません。brew install ohos-selfsign を実行するか SDK の binary-sign-tool をインストールして再試行してください。' ;;
+	en:harmony_herdr) printf '%s' 'Install herdr in HiShell with brew install herdr before using Agents.' ;;
+	zh-Hans:harmony_herdr) printf '%s' '请先在 HiShell 运行 brew install herdr 再使用智能体。' ;;
+	ja:harmony_herdr) printf '%s' 'エージェントを使う前に HiShell で brew install herdr を実行してください。' ;;
 	en:gzip_required) printf '%s' 'personad: gzip is required to unpack the download' ;;
 	zh-Hans:gzip_required) printf '%s' 'personad：解压下载内容需要 gzip' ;;
 	ja:gzip_required) printf '%s' 'personad：ダウンロードしたファイルの展開には gzip が必要です' ;;
@@ -438,6 +444,15 @@ lexical_path() {
 
 DL="${PERSONA_DL:-@PERSONA_DL@}"
 HERDR_INSTALL="${PERSONA_HERDR_INSTALL:-https://herdr.dev/install.sh}"
+system=$(uname -s)
+harmony=
+case "$system" in
+HarmonyOS | OpenHarmony)
+	harmony=1
+	PATH="$PATH:$HOME/.harmonybrew/bin:$HOME/.harmonybrew/sbin:/data/app/bin:/data/service/hnp/bin"
+	export PATH
+	;;
+esac
 STATE="${PERSONA_HOME:-}"
 if [ -z "$STATE" ]; then
     if { [ -e "$HOME/.persona" ] || [ -L "$HOME/.persona" ]; } && { [ -e "$LEGACY_ROOT" ] || [ -L "$LEGACY_ROOT" ]; }; then
@@ -448,7 +463,9 @@ fi
 # The published installer embeds the same credential-free service resolver used by deploy.sh.
 IDENTITY_CODE='@PERSONA_IDENTITY@'
 identity_script="$(dirname "$0")/../persona_identity.py"
-if [ -f "$identity_script" ]; then
+if [ -n "$harmony" ]; then
+    : # HiShell has no service profiles to resolve and may lack Python.
+elif [ -f "$identity_script" ]; then
     resolved=$(python3 "$identity_script" --service "${ROLE:-auto}") || exit $?
     STATE="$resolved"
 elif [ "$IDENTITY_CODE" != '@''PERSONA_IDENTITY@' ]; then
@@ -511,8 +528,8 @@ artifact_name() {
     fail artifact_missing "$current.gz"
 }
 
-case "$(uname -s)" in
-Linux) os=linux ;;
+case "$system" in
+Linux | HarmonyOS | OpenHarmony) os=linux ;;
 Darwin) os=darwin ;;
 *) fail unsupported_os "$(uname -s)" ;;
 esac
@@ -521,6 +538,19 @@ x86_64 | amd64) arch=amd64 ;;
 arm64 | aarch64) arch=arm64 ;;
 *) fail unsupported_arch "$(uname -m)" ;;
 esac
+if [ -n "$harmony" ] && [ "$arch" != arm64 ]; then fail unsupported_arch "$(uname -m)"; fi
+
+# Sign the verified temporary file before publication or any version probe.
+sign_download() {
+	[ -n "$harmony" ] || return 0
+	if command -v selfsign >/dev/null 2>&1; then
+		selfsign "$1" || fail harmony_sign "${1##*/}"
+	elif command -v binary-sign-tool >/dev/null 2>&1; then
+		binary-sign-tool sign -selfSign 1 -inFile "$1" -outFile "$1" || fail harmony_sign "${1##*/}"
+	else
+		fail harmony_sign "${1##*/}"
+	fi
+}
 name="personad-$os-$arch"
 archive="$name.gz"
 command -v gzip >/dev/null 2>&1 || fail gzip_required
@@ -592,6 +622,7 @@ fetch_checked() {
 	[ "$(sum "$tmp/$archive")" = "$want" ] || fail checksum_mismatch "$archive"
 	gzip -dc "$tmp/$archive" > "$tmp/$1" || fail unpack_failed "$archive"
 	[ -s "$tmp/$1" ] || fail empty_binary "$archive"
+	sign_download "$tmp/$1"
 }
 
 # place <name> <installed as>: puts $tmp/<name> (fetch_checked) in $DEST.
@@ -747,6 +778,12 @@ if [ "${PERSONA_SKIP_HERDR:-}" = 1 ]; then
 	:
 elif has_herdr; then
 	say herdr_already
+elif [ -n "$harmony" ]; then
+	if command -v brew >/dev/null 2>&1 && brew install herdr && has_herdr; then
+		say herdr_installed
+	else
+		warn harmony_herdr
+	fi
 else
 	say herdr_installing
 	if fetch "$HERDR_INSTALL" "$tmp/herdr-install.sh" && sh "$tmp/herdr-install.sh" && has_herdr; then
@@ -766,6 +803,7 @@ fetch_link() {
 	[ -n "$lwant" ] || { warn checksum_missing "$larchive" && return 1; }
 	[ "$(sum "$tmp/$larchive")" = "$lwant" ] || { warn checksum_mismatch "$larchive" && return 1; }
 	gzip -dc "$tmp/$larchive" > "$tmp/$lname" && [ -s "$tmp/$lname" ] || { warn unpack_failed "$larchive" && return 1; }
+	sign_download "$tmp/$lname"
 	cp "$tmp/$lname" "$DEST/.persona-link.new" && chmod 755 "$DEST/.persona-link.new" && mv -f "$DEST/.persona-link.new" "$DEST/persona-link" ||
 		{ warn install_failed "$DEST/persona-link" && return 1; }
     compat_command persona-link
@@ -830,6 +868,7 @@ install_node() {
 		return 0
 	fi
 	"$DEST/persona-link" install "$@" || return 1
+	[ -z "$harmony" ] || return 0 # HiShell runs the two foreground commands printed by install.
 	switch_node
 }
 

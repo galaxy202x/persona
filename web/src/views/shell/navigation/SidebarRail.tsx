@@ -237,7 +237,6 @@ export function SidebarRail({ route, onSearch: rawOnSearch, onNewAgent: rawOnNew
       <ShellLive place="rail" />
       {/* a new Agent at the foot; the connection is the assistant's mark at the top, as in the open sidebar */}
       {agentsPlacement.showAdd && (
-        // starts an Agent from the rail footer
         <button type="button" data-ui-placement={NAV_SIDEBAR_AGENTS_ADD} onClick={onNewAgent} aria-label={t("sidebar.new_agent")} title={t("sidebar.new_agent")} className={cx(RAIL_ITEM, "mt-2 text-ink-3 hover:bg-hover hover:text-ink")}>
           <Icon name="plus" size={15} stroke={1.8} />
         </button>

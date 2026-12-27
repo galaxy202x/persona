@@ -33,8 +33,8 @@ func (r *rawMeeting) speakersBlock() (*MeetingSpeakers, error) {
 }
 
 // EditSpeakers applies one batch of owner speaker edits atomically to the
-// roster in meeting.json; clearing also removes speaker_turns.json in the same
-// journaled commit group.
+// roster in meeting.json, and to the minutes that name them; clearing also
+// removes speaker_turns.json in the same journaled commit group.
 func (s *Service) EditSpeakers(ctx context.Context, id string, req SpeakerEditRequest, ownerName string) (*SpeakerEditOutcome, error) {
 	did, err := domainID(id)
 	if err != nil {
@@ -115,6 +115,15 @@ func (s *Service) EditSpeakers(ctx context.Context, id string, req SpeakerEditRe
 			return kbdoc.Commit{}, nil, err
 		}
 		commit := rec.meetingCommit(did)
+		var turns *SpeakerTurnsFile
+		if !cleared && !rec.meta.Trimmed() {
+			if turns, err = s.readSpeakerTurns(ctx, did); err != nil {
+				return kbdoc.Commit{}, nil, err
+			}
+		}
+		if err := s.addMinutes(ctx, did, rec, block, turns, &commit); err != nil {
+			return kbdoc.Commit{}, nil, err
+		}
 		var aux []kbport.AuxChange
 		if cleared {
 			expected, err := s.auxDigest(ctx, string(did), speakerTurnsProjection)
@@ -167,9 +176,10 @@ func sha256Hex(data []byte) string {
 }
 
 // ImportSpeakerTurns numbers or pairs an imported timeline, stores
-// speaker_turns.json and the updated meeting.json speakers block in one
-// journaled commit group, and treats the same run + digest as an idempotent
-// replay while refusing a reused run with a different body.
+// speaker_turns.json, the updated meeting.json speakers block and the minutes
+// that name them in one journaled commit group, and treats the same run +
+// digest as an idempotent replay while refusing a reused run with a different
+// body.
 func (s *Service) ImportSpeakerTurns(ctx context.Context, id string, req SpeakerTurnsImportRequest) (bool, error) {
 	did, err := domainID(id)
 	if err != nil {
@@ -331,6 +341,9 @@ func (s *Service) ImportSpeakerTurns(ctx context.Context, id string, req Speaker
 			return kbdoc.Commit{}, nil, err
 		}
 		commit := rec.meetingCommit(did)
+		if err := s.addMinutes(ctx, did, rec, nextBlock, &turnsFile, &commit); err != nil {
+			return kbdoc.Commit{}, nil, err
+		}
 		expected := prevSHA
 		if !prevFound {
 			expected = ""
@@ -458,11 +471,7 @@ func (s *Service) SpeakerDetail(ctx context.Context, id string) (*SpeakerDetail,
 		if len(turns.Covered) > 0 {
 			ds.Covered = slices.Clone(turns.Covered)
 		}
-		quality := block.Quality
-		if quality == "" {
-			quality = speakerQualityOk
-		}
-		labels := spAlignSegments(spSegs, turns.Turns, turns.Covered, timing, block.People, quality)
+		labels := spAlignSegments(spSegs, turns.Turns, turns.Covered, timing, block.People, block.effectiveQuality())
 		samples = speakerSamples(spSegs, labels)
 	}
 	for _, p := range block.People {
@@ -480,6 +489,8 @@ func (s *Service) SpeakerDetail(ctx context.Context, id string) (*SpeakerDetail,
 	return ds, nil
 }
 
+// readSpeakerTurns reads the stored timeline: nil without one, or with one that
+// cannot be read, which an import replaces too.
 func (s *Service) readSpeakerTurns(ctx context.Context, did kbdoc.DomainID) (*SpeakerTurnsFile, error) {
 	st, err := s.aux()
 	if err != nil {
@@ -493,8 +504,8 @@ func (s *Service) readSpeakerTurns(ctx context.Context, did kbdoc.DomainID) (*Sp
 		return nil, nil
 	}
 	var f SpeakerTurnsFile
-	if err := json.Unmarshal(raw, &f); err != nil {
-		return nil, err
+	if json.Unmarshal(raw, &f) != nil {
+		return nil, nil
 	}
 	return &f, nil
 }

@@ -120,10 +120,9 @@ struct TableWidthTests {
         }
     }
 
-    /// Inline code in a cell is measured in the face and size it is drawn in (the theme's `.code`: monospaced, 0.94 of
+    /// Inline code in a cell is measured in the face and size it is drawn in (the theme's `.code`: monospaced, 0.88 of
     /// the cell's size), strong text semibold: an unbreakable code word is at least as wide measured as drawn. MarkdownUI
-    /// multiplies the ems through and rounds once: at the smallest text size (cells at 12.32 pt) the code is 12 pt, where
-    /// 0.94 of the rounded 12 pt was 11.
+    /// multiplies the ems through and rounds once: at the smallest text size (cells at 12.32 pt) the code rounds to 11 pt.
     @Test(arguments: [CGFloat(12.32), CGFloat(15), CGFloat(26)])
     func inlineCodeIsMeasuredAsItIsDrawn(fontSize: CGFloat) {
         let codeSize = (fontSize * ReplyMetrics.inlineCode).rounded()

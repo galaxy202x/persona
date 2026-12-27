@@ -2,7 +2,10 @@ package codexrewrite
 
 import (
 	"slices"
+	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func TestRolloutID(t *testing.T) {
@@ -240,4 +243,127 @@ func TestPathWithinAnyForOSWindowsCaseInsensitive(t *testing.T) {
 			t.Fatalf("pathWithinAnyForOS(%q) = %v, want %v", tc.path, got, tc.want)
 		}
 	}
+}
+
+func TestTitleNameRejectsBlankAndEllipsisWildcards(t *testing.T) {
+	for _, title := range []string{
+		"",
+		"repo",
+		" | /repo",
+		"   | /repo",
+		"\t\n | /repo",
+		"... | /repo",
+		"… | /repo",
+		"   ... | /repo",
+		"   … | /repo",
+		"[ ! ] Action Required | /repo",
+		"[ . ] Action Required | /repo",
+		"[ ! ] Action Required |   | /repo",
+		"[ . ] Action Required |   | /repo",
+		"[ ! ] Action Required | ... | /repo",
+		"[ . ] Action Required | … | /repo",
+	} {
+		name, match, ok := TitleName(title)
+		if ok || name != "" || match != nil {
+			t.Errorf("TitleName(%q) = (%q, %v, %v), want (\"\", nil, false)", title, name, match != nil, ok)
+		}
+	}
+
+	for _, tc := range []struct {
+		title     string
+		wantName  string
+		shouldHit []string
+		shouldNot []string
+	}{
+		{
+			title:     "Fix the build | /repo",
+			wantName:  "Fix the build",
+			shouldHit: []string{"Fix the build"},
+			shouldNot: []string{"", "Fix the build now", "Other"},
+		},
+		{
+			title:     "[ ! ] Action Required |   Fix the build  | /repo",
+			wantName:  "Fix the build",
+			shouldHit: []string{"Fix the build"},
+			shouldNot: []string{"", "  Fix the build", "Other"},
+		},
+		{
+			title:     "[ . ] Action Required | Fix the b... | /repo",
+			wantName:  "Fix the b...",
+			shouldHit: []string{"Fix the b...", "Fix the build"},
+			shouldNot: []string{"", "Other"},
+		},
+		{
+			title:     "Fix the b… | /repo",
+			wantName:  "Fix the b…",
+			shouldHit: []string{"Fix the b…", "Fix the build"},
+			shouldNot: []string{"", "Other"},
+		},
+	} {
+		name, match, ok := TitleName(tc.title)
+		if !ok || name != tc.wantName || match == nil {
+			t.Fatalf("TitleName(%q) = (%q, %v, %v), want (%q, non-nil, true)", tc.title, name, match != nil, ok, tc.wantName)
+		}
+		for _, s := range tc.shouldHit {
+			if !match(s) {
+				t.Errorf("TitleName(%q): match(%q) = false, want true", tc.title, s)
+			}
+		}
+		for _, s := range tc.shouldNot {
+			if match(s) {
+				t.Errorf("TitleName(%q): match(%q) = true, want false", tc.title, s)
+			}
+		}
+	}
+}
+
+func TestRapidTitleName(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		partGen := rapid.SampledFrom([]string{
+			"", " ", "   ", "\t", "alpha", "beta", "repo",
+			"...", "…", "…...", "...…", "alpha...", "alpha…",
+			"[ ! ] Action Required", "[ . ] Action Required",
+			"[ ! ] Action Required | ", "[ . ] Action Required | ",
+			" | ", " |", "| ",
+		})
+		n := rapid.IntRange(1, 5).Draw(rt, "parts")
+		var b strings.Builder
+		for i := range n {
+			if i > 0 && rapid.Bool().Draw(rt, "sep") {
+				b.WriteString(" | ")
+			}
+			b.WriteString(partGen.Draw(rt, "part"))
+		}
+		if rapid.Bool().Draw(rt, "extra") {
+			b.WriteString(rapid.String().Draw(rt, "rand"))
+		}
+		title := b.String()
+
+		name, match, ok := TitleName(title)
+		if !ok {
+			if name != "" || match != nil {
+				rt.Fatalf("TitleName(%q): ok=false returned (%q, non-nil=%v)", title, name, match != nil)
+			}
+			return
+		}
+		if name == "" || name != strings.TrimSpace(name) {
+			rt.Fatalf("TitleName(%q): invalid trimmed name %q", title, name)
+		}
+		if name == "..." || name == "…" || name == "[ ! ] Action Required" || name == "[ . ] Action Required" {
+			rt.Fatalf("TitleName(%q): accepted sentinel-only name %q", title, name)
+		}
+		if match == nil {
+			rt.Fatalf("TitleName(%q): ok=true returned nil matcher", title)
+		}
+		if !match(name) {
+			rt.Fatalf("TitleName(%q): matcher does not match extracted name %q", title, name)
+		}
+		if match("") {
+			rt.Fatalf("TitleName(%q): matcher matched empty string", title)
+		}
+		// Must never degenerate into a wildcard matching arbitrary unrelated titles.
+		if match("\x01sentinel-a") && match("\x02sentinel-b") {
+			rt.Fatalf("TitleName(%q): name %q degenerated into wildcard", title, name)
+		}
+	})
 }

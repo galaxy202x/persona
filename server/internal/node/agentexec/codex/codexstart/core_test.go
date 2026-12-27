@@ -30,6 +30,33 @@ func TestPlanArgsWireFields(t *testing.T) {
 	}
 }
 
+// Legacy hubs can send the UI placeholder before the node chooses the shared-daemon route.
+func TestPlanArgsDefaultPlaceholder(t *testing.T) {
+	ports := codexstart.NewPorts(func(string) int { return 0 }, func(string) (string, bool) { return "", false })
+	for _, tc := range []struct {
+		argv []string
+		want string
+	}{
+		{[]string{"codex"}, ""},
+		{[]string{"codex", "--model", "default"}, ""},
+		{[]string{"codex", "--model=default"}, ""},
+		{[]string{"codex", "-m", "default"}, ""},
+		{[]string{"codex", "--model", "configured-model"}, "configured-model"},
+	} {
+		for _, model := range []string{"", "default"} {
+			plan, got := codexstart.PlanArgs(codexstart.WithoutDefaultModel(tc.argv), "/workspace", codexstart.NewExecution(model, "high", ""), ports), ""
+			for _, f := range plan.WireFields() {
+				if f.Key() == "model" {
+					got, _ = f.Value().(string)
+				}
+			}
+			if !plan.OK() || got != tc.want {
+				t.Fatalf("shared-daemon model: argv=%v model=%q fields=%v", tc.argv, model, plan.WireFields())
+			}
+		}
+	}
+}
+
 func TestApprovalPolicyMatches(t *testing.T) {
 	if !codexstart.ApprovalPolicyMatches(json.RawMessage(`"on-request"`), "on-request") {
 		t.Fatal("compact equal policies should match")

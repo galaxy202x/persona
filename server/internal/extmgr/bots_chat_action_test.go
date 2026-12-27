@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/extmgr/owneraction"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -46,7 +47,7 @@ func TestBotMessageCarriesTheOwnersAction(t *testing.T) {
 	if err := take(msg.Action); err != nil {
 		t.Fatalf("the message's action refused: %v", err)
 	}
-	if err := take(msg.Action); !errors.Is(err, errNoOwnerAction) {
+	if err := take(msg.Action); !errors.Is(err, owneraction.ErrNone) {
 		t.Fatalf("it worked twice: %v", err)
 	}
 }
@@ -277,10 +278,7 @@ func TestBotCardActionParentContextCanceledNeverDispatchesOrRetries(t *testing.T
 		if calls.Load() != 0 {
 			t.Fatalf("MethodFeishuAction calls = %d, want 0 when parent ctx already canceled", calls.Load())
 		}
-		w.h.chans.in.mu.Lock()
-		issued := len(w.h.chans.in.actions)
-		w.h.chans.in.mu.Unlock()
-		if issued != 0 {
+		if issued := w.h.chans.in.actions.Len(); issued != 0 {
 			t.Fatalf("issued %d orphan owner actions after parent ctx canceled, want 0", issued)
 		}
 		resp, ok := res.(*botcard.CardResponse)

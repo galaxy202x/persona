@@ -47,6 +47,10 @@ var wantTypes = []struct {
 		{"date", kernel.KindDate}, {"slot", kernel.KindEnum}, {"recipe", kernel.KindRelation},
 		{"note", kernel.KindText},
 	}},
+	{TRecipeAmount, "Recipe amount", nil, []wantProp{
+		{"recipe", kernel.KindRelation}, {"item", kernel.KindRelation},
+		{"amount", kernel.KindNumber}, {"unit", kernel.KindText},
+	}},
 }
 
 // ensured creates a fresh base with the household space in it.
@@ -123,6 +127,8 @@ func TestTypesRelationsAndRollups(t *testing.T) {
 		{TChore, "place", TPlace, "家务", false},
 		{TRecipe, "needs", TItem, "可做的菜", true},
 		{TMeal, "recipe", TRecipe, "排期", false},
+		{TRecipeAmount, "recipe", TRecipe, "Measurements", false},
+		{TRecipeAmount, "item", TItem, "Amounts", false},
 	}
 	for _, r := range relations {
 		var p kernel.Prop

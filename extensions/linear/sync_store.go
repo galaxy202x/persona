@@ -259,7 +259,7 @@ func (s *syncStore) apply(change func(*syncState)) error {
 	}
 	before, _ := json.Marshal(s.st)
 	change(&s.st)
-	if err := saveJSON(s.path, ".sync-*", s.st); err != nil {
+	if err := saveJSON(s.path, s.st); err != nil {
 		var old syncState
 		_ = json.Unmarshal(before, &old)
 		s.st = old

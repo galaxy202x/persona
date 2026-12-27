@@ -5,6 +5,8 @@ import (
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
+
+	"github.com/nwverse/persona/server/internal/shellcmd"
 )
 
 // parseAgyProxyShellOverride inspects a bare `agy` shell alias or function definition and returns validated proxy
@@ -71,7 +73,7 @@ func parseAgyProxyFunction(def string) (map[string]string, bool) {
 			return nil, false
 		}
 		for _, a := range decl.Args {
-			if !collectStaticAssign(env, a) {
+			if !shellcmd.StaticAssign(env, a) {
 				return nil, false
 			}
 		}
@@ -86,14 +88,14 @@ func parseAgyProxyFunction(def string) (map[string]string, bool) {
 		return nil, false
 	}
 	for _, a := range call.Assigns {
-		if !collectStaticAssign(env, a) {
+		if !shellcmd.StaticAssign(env, a) {
 			return nil, false
 		}
 	}
 
 	args := call.Args
 	for len(args) > 0 {
-		w, ok := staticWordLiteral(args[0])
+		w, ok := shellcmd.StaticWord(args[0])
 		if !ok {
 			return nil, false
 		}
@@ -101,14 +103,14 @@ func parseAgyProxyFunction(def string) (map[string]string, bool) {
 		case "command", "exec", "noglob":
 			args = args[1:]
 			if w == "command" && len(args) > 0 {
-				if next, ok := staticWordLiteral(args[0]); ok && next == "--" {
+				if next, ok := shellcmd.StaticWord(args[0]); ok && next == "--" {
 					args = args[1:]
 				}
 			}
 		case "env":
 			args = args[1:]
 			for len(args) > 0 {
-				aw, ok := staticWordLiteral(args[0])
+				aw, ok := shellcmd.StaticWord(args[0])
 				if !ok {
 					return nil, false
 				}
@@ -134,7 +136,7 @@ donePrefix:
 	if len(args) != 2 {
 		return nil, false
 	}
-	cmdWord, ok := staticWordLiteral(args[0])
+	cmdWord, ok := shellcmd.StaticWord(args[0])
 	if !ok || filepath.Base(cmdWord) != agyAgent {
 		return nil, false
 	}
@@ -142,54 +144,6 @@ donePrefix:
 		return nil, false
 	}
 	return validateAgyProxyEnv(env)
-}
-
-func collectStaticAssign(dst map[string]string, a *syntax.Assign) bool {
-	if a == nil || a.Name == nil || a.Name.Value == "" || a.Naked || a.Append || a.Index != nil || a.Array != nil {
-		return false
-	}
-	if a.Value == nil {
-		dst[a.Name.Value] = ""
-		return true
-	}
-	val, ok := staticWordLiteral(a.Value)
-	if !ok {
-		return false
-	}
-	dst[a.Name.Value] = val
-	return true
-}
-
-func staticWordLiteral(word *syntax.Word) (string, bool) {
-	if word == nil {
-		return "", false
-	}
-	var b strings.Builder
-	for _, part := range word.Parts {
-		switch p := part.(type) {
-		case *syntax.Lit:
-			if strings.ContainsAny(p.Value, "$`") {
-				return "", false
-			}
-			b.WriteString(p.Value)
-		case *syntax.SglQuoted:
-			b.WriteString(p.Value)
-		case *syntax.DblQuoted:
-			if p.Dollar {
-				return "", false
-			}
-			for _, sub := range p.Parts {
-				lit, ok := sub.(*syntax.Lit)
-				if !ok {
-					return "", false
-				}
-				b.WriteString(lit.Value)
-			}
-		default:
-			return "", false
-		}
-	}
-	return b.String(), true
 }
 
 // validateAgyProxyEnv enforces that raw contains only standard proxy environment variables with validated values,

@@ -92,6 +92,16 @@ class NpmSourceTests(unittest.TestCase):
                 self.assertFalse(pc.npm_source_allowed(source))
 
 
+class WarmPageCacheTests(unittest.TestCase):
+    def test_it_reads_only_regular_files_and_leaves_errors_to_the_scan(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "file").write_text("text\n", encoding="utf-8")
+            Path(root, "directory").mkdir()
+            os.symlink("/dev/zero", Path(root, "link"))  # following it would never end
+            with patch.object(pc, "ROOT", root):
+                self.assertIsNone(pc.warm_page_cache(["file", "directory", "link", "gone"]))
+
+
 class CamelJoinTests(unittest.TestCase):
     # A made-up listed word that two ordinary words spell when joined in camel case (#3819).
     WORD = "lamp" + "post"

@@ -519,6 +519,36 @@ describe("inbox deltas (#9175)", () => {
     await vi.waitFor(() => expect(getInbox().items).toEqual([b]));
   });
 
+  it("retries a failed foreground push from the last good cursor, only while visible", async () => {
+    const visibility = browserTab();
+    vi.useFakeTimers();
+    try {
+      fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "base" }))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockRejectedValueOnce(new TypeError("Failed to fetch"))
+        .mockResolvedValueOnce(ok({ items: [b], cursor: "next" }));
+      needFullInbox();
+      await vi.advanceTimersByTimeAsync(0);
+      hub.listeners.get("inbox")?.forEach((listen) => listen({}));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(getInbox().items).toEqual([a]);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(asked(2).since).toBe("base");
+      visibility("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      visibility("visible");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetcher).toHaveBeenCalledTimes(4);
+      expect(asked(3).since).toBe("base");
+      expect(getInbox()).toMatchObject({ items: [b], error: "" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps a hidden hint if the explicit read meant to cover it fails", async () => {
     const visibility = browserTab();
     fetcher.mockResolvedValueOnce(ok({ items: [a], cursor: "base" }))

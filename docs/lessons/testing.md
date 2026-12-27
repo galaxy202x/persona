@@ -1,5 +1,10 @@
 # Lessons: testing and validation
 
+- A local check's time limit must cover a cold start on a busy machine, or its timeouts say nothing about the change
+  (#42752). With three changed files, check-fast timed out in the privacy scan, `go vet ./...` and the hub's tests, so
+  Agents stopped using it. The scan read 66,000 files one at a time from a disk: a new worktree is never in the page
+  cache. Reading them first from several threads fixed most of that. Time a check in a new worktree, not only in a warm one.
+
 - A test that runs a deploy, switch or service-install script builds that script's environment from an allow list
   (#42438): `environment()` in `scripts/test/test_persona_script_identity.py`, or `hub_environment()` in
   `test_hub_switch_deploy.py` for `hub-systemd.sh`. Starting from `os.environ` and removing names misses some:

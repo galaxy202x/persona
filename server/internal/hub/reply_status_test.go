@@ -116,7 +116,7 @@ func refreshReplyForSubscriber(t *testing.T, reply proto.Item) <-chan []byte {
 		if method != "session.items" {
 			return map[string]any{}, nil
 		}
-		return map[string]any{"items": []proto.Item{
+		return map[string]any{"history": "h1", "to_seq": 9, "items": []proto.Item{
 			{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText},
 			{ID: "tool", Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "t1"},
 			reply,
@@ -147,15 +147,15 @@ func TestRefreshSettledReplyProjectionRepushesToSubscriber(t *testing.T) {
 	if len(out) != 1 {
 		t.Fatalf("got %d frames, want one", len(out))
 	}
-	frame := <-out
-	var got struct {
+	var frame, got = <-out, struct {
+		itemSpan
 		Items []proto.Item `json:"items"`
+	}{}
+	if err := json.Unmarshal(frame, &got); err != nil || got.FromSeq == nil || got.ToSeq == nil || len(got.Items) != 1 {
+		t.Fatalf("err=%v frame=%s", err, frame)
 	}
-	if err := json.Unmarshal(frame, &got); err != nil {
-		t.Fatal(err)
-	}
-	if len(got.Items) != 1 || got.Items[0].Kind != proto.KindNotice || got.Items[0].Text != "已中断" ||
-		got.Items[0].ID != reply.ID || got.Items[0].Seq != reply.Seq || got.Items[0].TS != reply.TS {
+	if got.History != "h1" || *got.FromSeq != 2 || *got.ToSeq != 3 || got.Items[0].Kind != proto.KindNotice ||
+		got.Items[0].Text != "已中断" || got.Items[0].ID != reply.ID || got.Items[0].Seq != reply.Seq || got.Items[0].TS != reply.TS {
 		t.Fatalf("frame=%s", frame)
 	}
 }

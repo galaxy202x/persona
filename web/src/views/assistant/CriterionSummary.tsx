@@ -22,7 +22,7 @@ export function CriterionSummary({ todo: row }: { todo: Todo }) {
     <TaskDeliverables todo={todo} />
     <ul className="mt-2 divide-y divide-line">
       {list.map((c) => {
-        const confidence = taskStoryCriterionConfidence(c, Date.now());
+        const confidence = taskStoryCriterionConfidence(c);
         const reported = c.mark === "met" && c.by?.trim().startsWith("agent:") === true && confidence !== "verified";
         return <li key={c.criterion} data-story-confidence={confidence} className="flex w-full items-baseline gap-2 py-2 text-left">
           <span className={cx("shrink-0", reported ? "text-orange" : c.mark === "met" ? "text-green" : c.mark === "stale" ? "text-orange" : c.mark === "missing" ? "text-red" : "text-ink-3")}>{reported ? t("task-story.criterion_reported_met") : t(`criterion-review.acceptance_${c.mark}`)}</span>

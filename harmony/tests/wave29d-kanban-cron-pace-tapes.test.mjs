@@ -226,7 +226,19 @@ test('CronSchedule enforces strict 5-field server rules, rejects forbidden synta
   assert.equal(validateCronExpression('*/4 * * * *').errorCode, 'cron_err_too_frequent');
   assert.equal(validateCronExpression('0,3 * * * *').errorCode, 'cron_err_too_frequent');
   assert.equal(validateCronExpression('58,1 * * * *').errorCode, 'cron_err_too_frequent'); // wrap across adjacent hours = 3 min gap
-  assert.equal(validateCronExpression('58,1 9 * * *').valid, true); // single hour only: gap is 3 min intra-hour? Wait: 58-1=57, 1..58 gap is 57 -> valid! Wait: 58-1 is 57 min!
+  assert.equal(validateCronExpression('58,1 9 * * *').valid, true); // single hour only: gap is 57 min intra-hour
+  assert.equal(validateCronExpression('58,1 9 * * *').minGapMinutes, 57);
+
+  // Exact 24-hour minimum gap across non-adjacent hours and midnight wrap (parity with server cronrule.computeGap)
+  assert.equal(validateCronExpression('0 9 * * *').minGapMinutes, 1440);
+  assert.equal(validateCronExpression('0 9,11 * * *').minGapMinutes, 120);
+  assert.equal(validateCronExpression('0 */2 * * *').minGapMinutes, 120);
+  assert.equal(validateCronExpression('0 22,0 * * *').minGapMinutes, 120);
+  assert.equal(validateCronExpression('0 8,14,20 * * *').minGapMinutes, 360);
+  assert.equal(validateCronExpression('0,59 9,11 * * *').minGapMinutes, 59);
+  assert.equal(validateCronExpression('0,50 9,11 * * *').minGapMinutes, 50);
+  assert.equal(validateCronExpression('58,1 23,0 * * *').errorCode, 'cron_err_too_frequent');
+  assert.equal(validateCronExpression('58,1 23,0 * * *').minGapMinutes, 3);
 
   // Visual builder lossless parsing & compilation
   const weekdays = parseVisualCron('0 9 * * 1-5');

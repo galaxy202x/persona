@@ -137,8 +137,18 @@ func TestBackgroundSupervisorRunsTheDedicatedSupervisionModel(t *testing.T) {
 }
 
 func TestSupervisionRelayUsesAttestedBackgroundForkPurpose(t *testing.T) {
+	const review = "fork-review-model"
+	t.Run("explicit model", func(t *testing.T) {
+		testBackgroundForkRelay(t, assistantwire.ModelBinding{Provider: "launcher.agy", Model: review, Effort: "high"})
+	})
+	t.Run("launcher default", func(t *testing.T) {
+		testBackgroundForkRelay(t, assistantwire.ModelBinding{Provider: "launcher.agy"})
+	})
+}
+
+func testBackgroundForkRelay(t *testing.T, binding assistantwire.ModelBinding) {
 	synctest.Test(t, func(t *testing.T) {
-		const base, fork, once, review = "bg", "fork", "fork-review", "fork-review-model"
+		const base, fork, once = "bg", "fork", "fork-review"
 		st := newSetupTestStore()
 		st.seedSetting("assistant", map[string]any{
 			"main":                             "main",
@@ -147,7 +157,7 @@ func TestSupervisionRelayUsesAttestedBackgroundForkPurpose(t *testing.T) {
 			"background_supervisor_machine_id": "server",
 		})
 		st.seedSetting(models.ModelRecordKey(models.PurposeSupervise), models.ModelRecord{
-			Binding: assistantwire.ModelBinding{Provider: "launcher.agy", Model: review, Effort: "high"},
+			Binding: binding,
 		})
 		st.seedSetting("assistant.background_round_forks", map[string]any{
 			fork: map[string]any{"base": base, "machine": "server", "at": time.Now()},
@@ -159,7 +169,7 @@ func TestSupervisionRelayUsesAttestedBackgroundForkPurpose(t *testing.T) {
 		hub.launchers = []proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", Assistant: true, BuiltinCompanion: true}}
 		hub.sessions = []proto.Session{{
 			SessionID: fork, MachineID: "server", Assistant: true, Status: proto.StatusIdle,
-			SourceKind: proto.SourceRuntime, Agent: "agy", Launcher: "agy", Model: review,
+			SourceKind: proto.SourceRuntime, Agent: "agy", Launcher: "agy", Model: "fork-review-model",
 			Capabilities: &proto.SessionCapabilities{Read: true, Send: true, SupervisionPolicy: true},
 		}}
 		svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return st }, Logf: t.Logf})
@@ -172,8 +182,8 @@ func TestSupervisionRelayUsesAttestedBackgroundForkPurpose(t *testing.T) {
 			t.Fatalf("fork delivery = %v, want once %q", sent, once)
 		}
 		source := prompts.ItemSource(proto.Item{Role: "user", Kind: proto.KindText, Text: sent[0].Text})
-		if source == nil || source.TurnModel != review {
-			t.Fatalf("attested fork must use the background supervisor purpose model %q: %+v", review, source)
+		if source == nil || source.TurnModel != binding.Model {
+			t.Fatalf("attested fork must use the background supervisor purpose model %q: %+v", binding.Model, source)
 		}
 	})
 }

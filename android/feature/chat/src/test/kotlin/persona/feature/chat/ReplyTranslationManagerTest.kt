@@ -27,7 +27,10 @@ class ReplyTranslationManagerTest {
         private val onPoll: suspend (String, Int) -> ReplyTranslationAnswer = { id, after ->
             ReplyTranslationAnswer(id = id, events = listOf(ReplyTranslationEvent(type = "done")), next = after)
         },
+        private val off: () -> Boolean = { false },
     ) : TranslationTransport {
+        override suspend fun switchedOff() = off()
+
         val starts = mutableListOf<Pair<String, String>>()
         val polls = mutableListOf<Pair<String, Int>>()
         val cancels = mutableListOf<String>()
@@ -49,6 +52,30 @@ class ReplyTranslationManagerTest {
         override suspend fun cancelReplyTranslation(id: String) {
             cancels += id
         }
+    }
+
+    @Test
+    fun offersNoTranslationOnceTheOwnerSwitchedItOff() = runTest {
+        var off = true
+        val transport = FakeTranslationTransport(
+            onStart = { _, _ -> throw HubFailure(HubError.Server, "Translation is switched off.", status = 409, code = "model_switched_off") },
+            off = { off },
+        )
+        val manager = ReplyTranslationManager(transport = transport, scope = backgroundScope, defaultErrorText = "Translation failed.", sleepMillis = {})
+        val host = ReplyTranslationHost(manager, uiLocaleTag = "zh-Hans", target = "zh-Hans")
+        assertTrue(host.offered("m1"))
+        manager.readSwitch()
+        assertFalse(host.offered("m1"))
+        off = false
+        manager.readSwitch()
+        assertTrue(host.offered("m1"))
+
+        // Switched off since: the press says so in the hub's words, and other replies stop offering it.
+        manager.toggle("m1", "Hello", "zh-Hans")
+        runCurrent()
+        assertEquals("Translation is switched off.", manager.stateOf("m1", "zh-Hans")!!.error)
+        assertEquals(1, transport.starts.size)
+        assertFalse(host.offered("m2"))
     }
 
     @Test

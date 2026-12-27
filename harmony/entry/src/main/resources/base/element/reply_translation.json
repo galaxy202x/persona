@@ -41,6 +41,10 @@
       "value": "Translation model is busy; retrying…"
     },
     {
+      "name": "reply_translate_switched_off",
+      "value": "Translation is switched off. Turn it on again on the web, in Settings › General › Translation."
+    },
+    {
       "name": "reply_translate_quota",
       "value": "Translation quota reached"
     },

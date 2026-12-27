@@ -94,7 +94,7 @@ func (a *Ingress) Enter(remoteAddr, tokenHash string, isHTML bool, limits Ingres
 		if !ok {
 			b = bucket{credit: burst, at: now}
 		}
-		if elapsed := now.Sub(b.at); elapsed > 0 {
+		if elapsed := now.Sub(b.at); elapsed > 0 && ratePerSec > 0 {
 			b.credit = min(burst, b.credit+elapsed.Seconds()*ratePerSec)
 		}
 		b.at, b.timeSeen = now, now
@@ -158,10 +158,13 @@ func (a *Ingress) Enter(remoteAddr, tokenHash string, isHTML bool, limits Ingres
 	}
 
 	a.active++
+	var once sync.Once
 	return func() {
-		a.mu.Lock()
-		a.active--
-		a.mu.Unlock()
+		once.Do(func() {
+			a.mu.Lock()
+			a.active--
+			a.mu.Unlock()
+		})
 	}, true
 }
 
@@ -217,10 +220,13 @@ func (l *StateLimiter) Enter() (func(), bool) {
 		return nil, false
 	}
 	l.active++
+	var once sync.Once
 	return func() {
-		l.mu.Lock()
-		l.active--
-		l.mu.Unlock()
+		once.Do(func() {
+			l.mu.Lock()
+			l.active--
+			l.mu.Unlock()
+		})
 	}, true
 }
 
@@ -238,32 +244,68 @@ func (l *StateLimiter) Take(now time.Time, keys ...RateKey) (time.Duration, bool
 			}
 		}
 	}
-	next := make([]bucket, len(keys))
-	for i, k := range keys {
+	pending := make(map[string]bucket, len(keys))
+	for _, k := range keys {
 		rate := k.rate.perMin / 60
-		b, ok := l.buckets[k.key]
-		if !ok {
-			b = bucket{credit: k.rate.burst, at: now}
+		b, dup := pending[k.key]
+		if !dup {
+			var ok bool
+			b, ok = l.buckets[k.key]
+			if !ok {
+				b = bucket{credit: k.rate.burst, at: now}
+			}
+			if elapsed := now.Sub(b.at); elapsed > 0 && rate > 0 {
+				b.credit = min(k.rate.burst, b.credit+elapsed.Seconds()*rate)
+			}
+			b.at, b.timeSeen = now, now
 		}
-		b.credit = min(k.rate.burst, b.credit+now.Sub(b.at).Seconds()*rate)
-		b.at, b.timeSeen = now, now
 		if b.credit < 1 {
-			l.buckets[k.key] = b
-			return time.Duration(math.Ceil((1-b.credit)/rate)) * time.Second, false
+			if !dup {
+				if _, existed := l.buckets[k.key]; existed || len(l.buckets) < stateBucketsLimit {
+					l.buckets[k.key] = b
+				}
+			}
+			if rate <= 0 {
+				return time.Second, false
+			}
+			const maxRetrySecs = float64(math.MaxInt64 / int64(time.Second))
+			secs := math.Ceil((1 - b.credit) / rate)
+			if math.IsNaN(secs) || secs < 1 {
+				secs = 1
+			} else if secs >= maxRetrySecs {
+				return time.Duration(math.MaxInt64), false
+			}
+			return time.Duration(secs) * time.Second, false
 		}
 		b.credit--
-		next[i] = b
+		pending[k.key] = b
 	}
-	if len(l.buckets)+len(keys) > stateBucketsLimit {
-		for k := range l.buckets { // still full of live buckets: start over rather than grow without bound
+	newKeys := 0
+	for k := range pending {
+		if _, existed := l.buckets[k]; !existed {
+			newKeys++
+		}
+	}
+	if len(l.buckets)+newKeys > stateBucketsLimit {
+		for k, b := range l.buckets {
+			if _, inPending := pending[k]; !inPending && now.Sub(b.timeSeen) > 5*time.Minute {
+				delete(l.buckets, k)
+			}
+		}
+	}
+	if len(l.buckets)+newKeys > stateBucketsLimit {
+		for k := range l.buckets { // still full of live buckets: evict non-pending buckets rather than grow without bound
+			if _, inPending := pending[k]; inPending {
+				continue
+			}
 			delete(l.buckets, k)
-			if len(l.buckets)+len(keys) <= stateBucketsLimit {
+			if len(l.buckets)+newKeys <= stateBucketsLimit {
 				break
 			}
 		}
 	}
-	for i, k := range keys {
-		l.buckets[k.key] = next[i]
+	for k, b := range pending {
+		l.buckets[k] = b
 	}
 	return 0, true
 }

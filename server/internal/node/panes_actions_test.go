@@ -186,10 +186,7 @@ func TestRunAgentInAShellPane(t *testing.T) {
 			if f.trace("pane.close", "tab.close") != nil {
 				t.Errorf("the pane was closed: %v", f.trace("pane.close", "tab.close"))
 			}
-			n.mu.Lock()
-			bound := n.panes["w1:p2"]
-			n.mu.Unlock()
-			if bound != id {
+			if bound := boundTo(n, "w1:p2"); bound != id {
 				t.Errorf("the pane is bound to %q, not %q", bound, id)
 			}
 		})

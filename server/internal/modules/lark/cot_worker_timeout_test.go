@@ -308,7 +308,7 @@ func TestFeishuUnifiedTimeoutCancelBeforeFinishStillClosesOpenAgentMessage(t *te
 			return s.SendAs(ctx, kind, machine, session)
 		},
 	}
-	s.layer = New(hook)
+	s.layer = New(hook, given(s))
 	s.layer.turns.board.now = s.clock
 
 	cotFeatures(s, "dm_cot", "cot_answer")

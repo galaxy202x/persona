@@ -41,6 +41,12 @@ export interface OutboundVoiceRequest {
 const REQUEST_MS = 20_000;
 const DEFAULT_FALLBACK_MS = 2_000;
 
+function resolveFallbackMs(primary: number | undefined, secondary: number | undefined, fallback = DEFAULT_FALLBACK_MS): number {
+  if (typeof primary === "number" && Number.isFinite(primary) && primary > 0) return primary;
+  if (typeof secondary === "number" && Number.isFinite(secondary) && secondary > 0) return secondary;
+  return fallback;
+}
+
 function clearPendingDeadline(p: PendingVoiceRequest | null): void {
   if (p?.deadlineTimer !== undefined) {
     clearTimeout(p.deadlineTimer);
@@ -53,7 +59,8 @@ function clearPendingDeadline(p: PendingVoiceRequest | null): void {
  *  When `outbound` is provided, its fallback timer starts immediately at answer time so a missing or unready page
  *  cannot hang past `fallbackAfterMs` (default 2000 ms). */
 export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, outbound?: OutboundVoiceRequest): void {
-  clearPendingDeadline(pendingVoiceRequest());
+  const previous = pendingVoiceRequest();
+  clearPendingDeadline(previous);
   let req: PendingVoiceRequest;
   if (outbound?.onOutcome) {
     let settled = false;
@@ -69,7 +76,7 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
       }
       rawOnOutcome(outcome);
     };
-    const fallbackMs = Math.max(1, outbound.fallbackAfterMs ?? outbound.contextPacket?.fallback_after_ms ?? DEFAULT_FALLBACK_MS);
+    const fallbackMs = resolveFallbackMs(outbound.fallbackAfterMs, outbound.contextPacket?.fallback_after_ms, DEFAULT_FALLBACK_MS);
     req = {
       mid,
       sid,
@@ -81,7 +88,14 @@ export function requestVoiceCall(mid: string, sid: string, within = REQUEST_MS, 
   } else {
     req = { mid, sid, until: Date.now() + within, outbound };
   }
-  setPendingVoiceRequest(req, true);
+  setPendingVoiceRequest(req, false);
+  try {
+    previous?.settle?.("fallback");
+  } finally {
+    if (pendingVoiceRequest() === req) {
+      setPendingVoiceRequest(req, true);
+    }
+  }
 }
 
 /** The request for this conversation, taken (true once): false when there is none, or it is too old. */

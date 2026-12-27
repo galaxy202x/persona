@@ -496,7 +496,7 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
     val replyModelProjection = remember(assistantPresentation, search.selected, resolvedJumpItem, feed, tasks, taskPlans, taskTodos,
         taskCardProjection, renderStyle, inlineRecords, nestedSubagents, viewedStrips, modelChanges, places, snapshot.hasOlder,
         earliest, openWork, collaborationRoles, session?.requestedModel, session?.modelPick, session?.agent, session?.launcher,
-        session?.model, session?.modelFallback, snapshot.loading, snapshot.error, plainMainChat) {
+        session?.model, session?.modelFallback, session?.reportedModels, snapshot.loading, snapshot.error, plainMainChat) {
         val base = searchVisibleLines(assistantPresentation.foreground, search.selected?.itemId ?: resolvedJumpItem)
             .let {
                 when {
@@ -524,6 +524,7 @@ internal fun rememberChatPageLines(key: SessionKey, renderStyle: ChatRenderStyle
             activeModelFallback = session?.modelFallback,
             stale = snapshot.loading || snapshot.error != null,
             collaborationRoles = collaborationRoles,
+            reportedModels = session?.reportedModels,
         )
     }
     val baseLines = replyModelProjection.lines

@@ -5,7 +5,8 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ApiError, enc, errorText, fileDownloadURL, isAbort, pastHub } from "../../lib/api";
 import { signURL } from "../../lib/url-sign";
-import { extOf, OFFICE_RENDERED } from "../../lib/files";
+import { extOf } from "../../lib/files";
+import { OFFICE_RENDERED } from "../../lib/file-links";
 import { SANS, withFallback } from "../../lib/fonts";
 import { bytes, safeWebURL } from "../../lib/format";
 import { IWORK_PREVIEWS, readZipEntry } from "../../lib/zip-range";

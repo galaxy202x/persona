@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/task/records"
 )
 
 // A PR observation may leave the poll set as soon as it commits. The claim carries the transition
@@ -50,11 +52,11 @@ type prStatusClaimStore interface {
 }
 
 func putPRStatusClaim(ctx context.Context, st Store, claim prStatusClaim, stages map[string]todoStage) error {
-	db, ok := st.(prStatusClaimStore)
+	_, ok := st.(prStatusClaimStore)
 	if !ok {
 		return errors.New("PR observation claim store unavailable")
 	}
-	return db.PutSettings(ctx, map[string]any{reportStagesKey: stages, claim.key(): claim})
+	return records.SaveStage(ctx, st, claim.TodoID, stages, map[string]any{claim.key(): claim})
 }
 
 func (s *Service) completePRStatusClaim(ctx context.Context, key string) error {

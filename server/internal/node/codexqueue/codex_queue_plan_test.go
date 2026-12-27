@@ -3,6 +3,8 @@ package codexqueue
 import (
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 type submission struct {
@@ -13,6 +15,14 @@ type submission struct {
 func (s submission) HasID() bool    { return s.id != "" }
 func (s submission) Text() string   { return s.text }
 func (s submission) TextOnly() bool { return !s.attachment }
+
+// validatingSubmission retains raw inputs and opts into the steer validation seam.
+type validatingSubmission struct {
+	submission
+	valid *rpc.Error
+}
+
+func (v validatingSubmission) SteerInputsValid() *rpc.Error { return v.valid }
 
 func TestPlanCodexQueuedNow(t *testing.T) {
 	entries := []submission{
@@ -68,6 +78,20 @@ func TestPlanCodexQueuedNow(t *testing.T) {
 	noID := []submission{{id: "", text: "same text"}}
 	if _, err := PlanCodexQueuedNow("same text", noID); err == nil {
 		t.Fatal("entry without id must not match")
+	}
+
+	// An entry that retains raw inputs opts into validation instead of the
+	// text-only guard; a failed validation still refuses before steering.
+	mixedSupported := []validatingSubmission{{submission: submission{id: "q-img", text: "caption", attachment: true}}}
+	if got, err := PlanCodexQueuedNow("caption", mixedSupported); err != nil || got.id != "q-img" {
+		t.Fatalf("validated mixed entry = (%+v, %v), want q-img", got, err)
+	}
+	mixedUnsupported := []validatingSubmission{{
+		submission: submission{id: "q-audio", text: "caption", attachment: true},
+		valid:      &rpc.Error{Code: "send_now_input_unsupported", Message: "unsupported input"},
+	}}
+	if _, err := PlanCodexQueuedNow("caption", mixedUnsupported); err == nil || err.Code != "send_now_input_unsupported" {
+		t.Fatalf("invalidated mixed entry = %v, want send_now_input_unsupported", err)
 	}
 }
 

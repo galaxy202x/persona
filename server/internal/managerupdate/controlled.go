@@ -21,7 +21,15 @@ import (
 	"github.com/nwverse/persona/server/internal/upgrade"
 )
 
-const controlledStartupWait = 5 * time.Minute
+// controlledStartupWait is how long a launcher waits for a controlled candidate to become ready, the same as the Hub's
+// hubedge.ControlledActivateWait.
+const controlledStartupWait = 10 * time.Minute
+
+// controlledCutoverLimit is the candidate's own deadline for the backup and migration. The launcher that times a
+// candidate comes from an earlier release, and those released with the five-minute wait would give up on a candidate
+// that ran longer, possibly after its commit boundary. Raise this only once every launcher that can start the
+// candidate waits controlledStartupWait.
+const controlledCutoverLimit = 5*time.Minute - upgrade.CutoverStartupReserve
 
 var errManagerBridge = errors.New("install the bridge release for the Manager and its launcher before upgrading across multiple generations")
 
@@ -282,7 +290,7 @@ func AdmitManagerStartup(ctx context.Context, dir string, build update.Build, ur
 	programs := []update.Swapped{{Target: target, Prev: previous[0]}}
 	// The cutover belongs to the candidate process, beyond the request and Hub connection that authorized the
 	// package. Its supervisor can still stop it and claim rollback before it acquires may_commit.
-	ctx, cancel := context.WithTimeout(ctx, controlledStartupWait-upgrade.CutoverStartupReserve)
+	ctx, cancel := context.WithTimeout(ctx, controlledCutoverLimit)
 	defer cancel()
 	if err := state.ExecuteCutover(ctx, status.AttemptID(), plan.BindManagerTarget(standaloneRegistry()), standalonePublishedPolicy, standaloneCompatibility, []backup.Target{database}, archive, programs, nil, nil, nil); err != nil {
 		return false, fmt.Errorf("standalone Manager cutover: %w", err)

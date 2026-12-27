@@ -9,8 +9,8 @@ export type MailKind = "gmail" | "outlook" | "feishu" | "imap";
 export const MAIL_KINDS: { k: MailKind; label: string }[] = [
   { k: "gmail", label: "Gmail" },
   { k: "outlook", label: "Outlook" },
-  { k: "feishu", label: t("lib-agent-settings.mail_kind_feishu") },
-  { k: "imap", label: t("lib-agent-settings.mail_kind_imap") },
+  { k: "feishu", get label() { return t("lib-agent-settings.mail_kind_feishu"); } },
+  { k: "imap", get label() { return t("lib-agent-settings.mail_kind_imap"); } },
 ];
 
 export interface MailForm {

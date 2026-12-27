@@ -3,33 +3,8 @@
 import { describe, expect, it } from "vitest";
 import { chatLines, exchangeSteps, segments } from "./turns";
 import type { Item } from "./types";
-import {
-  nestedLineDefault,
-  togglesLiveOverride,
-  workLineOpen,
-  workLineStyle,
-  groupsHolding,
-  collaborationHandle,
-  explorationSummary,
-  groupOpens,
-  groupTitle,
-  isThinkingOnlyGroup,
-  isCollaborationStep,
-  isRowStep,
-  isWorkflowStep,
-  planProgress,
-  planTodos,
-  spawnedChild,
-  workBlocks,
-  workDuration,
-  toolDurationMs,
-  toolDurationLabel,
-  TICKING_DURATION,
-  type AgentStatus,
-  type ToolStep,
-  type WorkGroupNode,
-  type WorkNode,
-} from "./work-groups";
+import { nestedLineDefault, togglesLiveOverride, workLineOpen, workLineStyle, groupsHolding, collaborationHandle, explorationSummary, groupOpens, groupTitle, isThinkingOnlyGroup, isCollaborationStep, isRowStep, isWorkflowStep, planTodos, spawnedChild, workBlocks, workDuration, toolDurationMs, toolDurationLabel, TICKING_DURATION, type AgentStatus, type ToolStep, type WorkGroupNode, type WorkNode } from "./work-groups";
+import { planProgress } from "./plan-progress";
 
 const T0 = Date.parse("2026-07-01T00:00:00.000Z");
 const iso = (offsetMs: number) => new Date(T0 + offsetMs).toISOString();

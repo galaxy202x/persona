@@ -148,25 +148,11 @@ func (s *Service) claimAskTodoChecked(ctx context.Context, id string, answered, 
 		return askTodo{}, false, nil
 	}
 	// snapshotStale: the turn the answer starts must not read "still waiting for the user's call".
-	prev, claimed, err := askround.Claim(ctx, s, &s.askTodos, id, answered, inline, s.readClaimRun, s.snapshotStale, s.directionTreeSoon)
+	prev, claimed, err := askround.Claim(ctx, s, &s.askTodos, id, answered, inline, s.readTodoRun, s.snapshotStale, s.directionTreeSoon)
 	if errors.Is(err, askround.ErrUnreadable) {
 		return askTodo{}, false, errAcceptStore
 	}
 	return prev, claimed, err
-}
-
-// readClaimRun is the run identity a claim takes: the to-do's own, nil when an interleaving terminal action removed
-// the row (the drop that wins the inline-answer race is issued as DELETE /todos/{id} in the review test): the claim
-// guards then say "not claimed", so the route answers 409 already-handled rather than 503 (#24072).
-func (s *Service) readClaimRun(ctx context.Context, id string, answered bool) (*db.TodoRun, error) {
-	if !answered {
-		return nil, nil
-	}
-	run, err := s.readTodoRun(ctx, id)
-	if errors.Is(err, db.ErrTodoNotFound) {
-		return nil, nil
-	}
-	return run, err
 }
 
 // settleAskClaim ends an answer's claim on to-do id: sent (it was answered), or given back (it could not go anywhere).
@@ -350,30 +336,14 @@ func (s *Service) userWroteSince(ctx context.Context, machine, session string, a
 	return s.fleet.engagement[[2]string{machine, session}].LastUserMsgAt.After(at)
 }
 
-// snapshotAsked are the open to-dos that came from questions, for the live snapshot, the oldest first.
-func (s *Service) snapshotAsked(ctx context.Context) []prompts.SnapshotAsked {
-	lines, _ := s.snapshotAskedLines(ctx, askSnapshotMax, true)
-	return lines
-}
-
-// snapshotAskedWithTotal is every open ask question and its total, for the shared snapshot cache; each
-// viewer applies privacy filtering before selecting bounded slots so hidden askers cannot hide others.
-func (s *Service) snapshotAskedWithTotal(ctx context.Context) ([]prompts.SnapshotAsked, int) {
-	return s.snapshotAskedLines(ctx, 0, true)
-}
-
 // snapshotAskedLines returns up to max snapshot lines (0: every eligible open question) and the total.
-func (s *Service) snapshotAskedLines(ctx context.Context, max int, withUserSince bool) ([]prompts.SnapshotAsked, int) {
+func (s *Service) snapshotAskedLines(ctx context.Context, max int, withChecks bool) ([]prompts.SnapshotAsked, int) {
 	now := time.Now()
 	return askround.SnapshotAskTodoBook(ctx, s, &s.askTodos, s.location(ctx), now, max,
-		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil },
+		func(id string) bool { t, ok := s.todoNow(id); return ok && t.DoneAt == nil && t.CancelledAt == nil },
 		func(a askTodo) bool {
-			return withUserSince && s.userWroteSince(ctx, string(a.MachineID), string(a.SessionID), a.AskedAt)
-		},
-		func(a askTodo) bool {
-			t, ok := s.todoNow(string(a.TodoID))
-			return ok && askround.SnapshotNeedsRecheck(string(t.LifecycleState), a.AskedAt, now)
-		})
+			return withChecks && s.userWroteSince(ctx, string(a.MachineID), string(a.SessionID), a.AskedAt)
+		}, withChecks)
 }
 
 // askerCloseHost is the asking conversation's own close's Host (#18759): the Service's book, to-do and relay calls,
@@ -414,4 +384,14 @@ func (h askerCloseHost) Decisions(ctx context.Context, id string) ([]db.TodoDeci
 		return nil, nil
 	}
 	return st.ListTodoDecisions(ctx, id, false)
+}
+
+func (s *Service) routineChecks(ctx context.Context) askround.RoutineChecks {
+	return askround.NewRoutineChecks(s.schedule(), func(machine, session, task string) time.Time {
+		o, _ := s.originOf(ctx, session)
+		if o != nil && o.By == originByStart && o.Origin == OriginTask && o.Ref == task && o.MachineID == machine && !o.Visitor && o.DM == "" && o.Ext == "" {
+			return o.At
+		}
+		return time.Time{}
+	}, s.notedRefSpaces)
 }

@@ -36,8 +36,6 @@ var (
 		{Key: DevicePrefKeyDeviceLabsSelectionAutofocus, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceLabsDirectionOutline, Values: devicePrefOnOff},
 		{Key: DevicePrefKeyDeviceLabsSessionInsights, Values: devicePrefOnOff},
-		{Key: DevicePrefKeyDeviceLabsHealthWorkspace, Values: devicePrefOnOff},
-		{Key: DevicePrefKeyDeviceLabsHealthDashboard, Values: devicePrefOnOff},
 
 		// Appearance, layout, and typography local preferences.
 		{Key: DevicePrefKeyDeviceSettingsFocusMode, Values: devicePrefOnOff},
@@ -135,6 +133,8 @@ var (
 	// via LookupDevicePrefOption so older hubs, CLIs, and callers do not fail with invalid.
 	retiredDevicePrefCatalog = []DevicePrefOption{
 		{Key: DevicePrefKeyDeviceLabsStagedNewAgent, Values: devicePrefOnOff},
+		{Key: DevicePrefKeyDeviceLabsHealthWorkspace, Values: devicePrefOnOff},
+		{Key: DevicePrefKeyDeviceLabsHealthDashboard, Values: devicePrefOnOff},
 	}
 )
 

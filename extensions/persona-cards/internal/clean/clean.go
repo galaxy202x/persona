@@ -246,19 +246,35 @@ func PlaceholdersFor(lang string) Placeholders {
 // mentions, links, email addresses, phone numbers and numbers.
 type Scrubber struct {
 	ph       Placeholders
-	people   []string
-	groups   []string
-	projects []string
+	people   []compiledName
+	groups   []compiledName
+	projects []compiledName
+}
+
+type compiledName struct {
+	raw   string
+	ascii bool
+	re    *regexp.Regexp
+}
+
+type scrubSegment struct {
+	text      string
+	protected bool
 }
 
 // NewScrubber is a scrubber for the owner's language and the names the knowledge base knows. A name shorter than two
 // characters is ignored: replacing single characters would eat ordinary words.
 func NewScrubber(lang string, people, groups, projects []string) *Scrubber {
-	return &Scrubber{ph: PlaceholdersFor(lang), people: names(people), groups: names(groups), projects: names(projects)}
+	return &Scrubber{
+		ph:       PlaceholdersFor(lang),
+		people:   compileNames(people),
+		groups:   compileNames(groups),
+		projects: compileNames(projects),
+	}
 }
 
-func names(in []string) []string {
-	var out []string
+func compileNames(in []string) []compiledName {
+	var raw []string
 	seen := map[string]bool{}
 	for _, n := range in {
 		n = strings.TrimSpace(n)
@@ -266,10 +282,18 @@ func names(in []string) []string {
 			continue
 		}
 		seen[strings.ToLower(n)] = true
-		out = append(out, n)
+		raw = append(raw, n)
 	}
 	// Longest first, so "Alex Example" goes before "Alex".
-	slices.SortFunc(out, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
+	slices.SortFunc(raw, func(a, b string) int { return utf8.RuneCountInString(b) - utf8.RuneCountInString(a) })
+	out := make([]compiledName, len(raw))
+	for i, n := range raw {
+		cn := compiledName{raw: n, ascii: isASCII(n)}
+		if cn.ascii {
+			cn.re = regexp.MustCompile("(?i)" + regexp.QuoteMeta(n))
+		}
+		out[i] = cn
+	}
 	return out
 }
 
@@ -284,39 +308,138 @@ func (s *Scrubber) Rule(in string) string { return s.scrub(in, bigNumberRe) }
 func (s *Scrubber) Placeholders() Placeholders { return s.ph }
 
 func (s *Scrubber) scrub(in string, numbers *regexp.Regexp) string {
-	out := urlRe.ReplaceAllString(in, s.ph.Link)
-	out = emailRe.ReplaceAllString(out, s.ph.Email)
-	out = mentionRe.ReplaceAllString(out, "@"+s.ph.Person)
-	out = replaceNames(out, s.projects, s.ph.Project)
-	out = replaceNames(out, s.groups, s.ph.Group)
-	out = replaceNames(out, s.people, s.ph.Person)
-	out = dateRe.ReplaceAllString(out, s.ph.Number)
-	out = phoneRe.ReplaceAllString(out, s.ph.Phone)
-	out = moneyRe.ReplaceAllString(out, s.ph.Number)
-	return numbers.ReplaceAllString(out, s.ph.Number)
+	if in == "" {
+		return ""
+	}
+	segs := []scrubSegment{{text: in}}
+	segs = replaceRegexpSegments(segs, urlRe, s.ph.Link)
+	segs = replaceRegexpSegments(segs, emailRe, s.ph.Email)
+	segs = replaceRegexpSegments(segs, mentionRe, "@"+s.ph.Person)
+	segs = replaceNameSegments(segs, s.projects, s.ph.Project)
+	segs = replaceNameSegments(segs, s.groups, s.ph.Group)
+	segs = replaceNameSegments(segs, s.people, s.ph.Person)
+	segs = replaceRegexpSegments(segs, dateRe, s.ph.Number)
+	segs = replaceRegexpSegments(segs, phoneRe, s.ph.Phone)
+	segs = replaceRegexpSegments(segs, moneyRe, s.ph.Number)
+	segs = replaceRegexpSegments(segs, numbers, s.ph.Number)
+	var b strings.Builder
+	for _, seg := range segs {
+		b.WriteString(seg.text)
+	}
+	return b.String()
 }
 
-func replaceNames(in string, list []string, with string) string {
-	for _, n := range list {
-		if isASCII(n) {
-			in = replaceFold(in, n, with)
+// replaceRegexpSegments replaces every match of re in unprotected segments and marks emitted placeholders as protected
+// so later passes never re-match or corrupt earlier replacements.
+func replaceRegexpSegments(segs []scrubSegment, re *regexp.Regexp, with string) []scrubSegment {
+	var out []scrubSegment
+	for _, seg := range segs {
+		if seg.protected || seg.text == "" {
+			out = append(out, seg)
 			continue
 		}
-		in = strings.ReplaceAll(in, n, with)
+		matches := re.FindAllStringIndex(seg.text, -1)
+		if len(matches) == 0 {
+			out = append(out, seg)
+			continue
+		}
+		pos := 0
+		for _, m := range matches {
+			if m[0] > pos {
+				out = append(out, scrubSegment{text: seg.text[pos:m[0]]})
+			}
+			out = append(out, scrubSegment{text: with, protected: true})
+			pos = m[1]
+		}
+		if pos < len(seg.text) {
+			out = append(out, scrubSegment{text: seg.text[pos:]})
+		}
 	}
-	return in
+	return out
 }
 
-// replaceFold replaces every case-insensitive whole-word occurrence of an ASCII name.
-func replaceFold(in, name, with string) string {
-	re := regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
-	for {
-		out := re.ReplaceAllString(in, "${1}"+strings.ReplaceAll(with, "$", "$$")+"${2}")
-		if out == in {
-			return out
+func replaceNameSegments(segs []scrubSegment, list []compiledName, with string) []scrubSegment {
+	for _, n := range list {
+		if n.ascii {
+			segs = replaceASCIIWordSegments(segs, n.re, with)
+			continue
 		}
-		in = out
+		segs = replaceLiteralSegments(segs, n.raw, with)
 	}
+	return segs
+}
+
+func replaceLiteralSegments(segs []scrubSegment, name, with string) []scrubSegment {
+	var out []scrubSegment
+	for _, seg := range segs {
+		if seg.protected || seg.text == "" || !strings.Contains(seg.text, name) {
+			out = append(out, seg)
+			continue
+		}
+		s := seg.text
+		for {
+			idx := strings.Index(s, name)
+			if idx < 0 {
+				if s != "" {
+					out = append(out, scrubSegment{text: s})
+				}
+				break
+			}
+			if idx > 0 {
+				out = append(out, scrubSegment{text: s[:idx]})
+			}
+			out = append(out, scrubSegment{text: with, protected: true})
+			s = s[idx+len(name):]
+		}
+	}
+	return out
+}
+
+// replaceASCIIWordSegments replaces every case-insensitive whole-word occurrence of an ASCII name in a single forward
+// pass without ever re-scanning emitted placeholders.
+func replaceASCIIWordSegments(segs []scrubSegment, re *regexp.Regexp, with string) []scrubSegment {
+	var out []scrubSegment
+	for _, seg := range segs {
+		if seg.protected || seg.text == "" {
+			out = append(out, seg)
+			continue
+		}
+		s := seg.text
+		copied, pos := 0, 0
+		matched := false
+		for pos < len(s) {
+			loc := re.FindStringIndex(s[pos:])
+			if loc == nil {
+				break
+			}
+			start := pos + loc[0]
+			end := pos + loc[1]
+			leftOK := start == 0 || !isASCIIWordByte(s[start-1])
+			rightOK := end == len(s) || !isASCIIWordByte(s[end])
+			if leftOK && rightOK {
+				matched = true
+				if start > copied {
+					out = append(out, scrubSegment{text: s[copied:start]})
+				}
+				out = append(out, scrubSegment{text: with, protected: true})
+				copied = end
+				pos = end
+				continue
+			}
+			_, w := utf8.DecodeRuneInString(s[start:])
+			pos = start + max(w, 1)
+		}
+		if !matched {
+			out = append(out, seg)
+		} else if copied < len(s) {
+			out = append(out, scrubSegment{text: s[copied:]})
+		}
+	}
+	return out
+}
+
+func isASCIIWordByte(b byte) bool {
+	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_'
 }
 
 func isASCII(s string) bool {

@@ -1232,3 +1232,232 @@ func TestScrubHostnameFirstLabelGenericAndRuneMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestGateNilAndZeroValue(t *testing.T) {
+	now := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
+	if err := Normalize(nil, now); err == nil {
+		t.Fatal("Normalize(nil) succeeded, want error")
+	}
+	if got := Fingerprint(nil); got != "" {
+		t.Fatalf("Fingerprint(nil) = %q, want empty", got)
+	}
+
+	var nilGate *Gate
+	if nilGate.Admit(&wire.ErrorReport{ID: "1", Fingerprint: "f", Count: 1}, "d") {
+		t.Fatal("nil Gate admitted report")
+	}
+	nilGate.Unsent(&wire.ErrorReport{ID: "1", Fingerprint: "f", Count: 1})
+
+	g := NewGate(func() time.Time { return now })
+	if g.Admit(nil, "d") {
+		t.Fatal("Admit(nil) returned true")
+	}
+	g.Unsent(nil)
+
+	var zeroGate Gate
+	r1 := &wire.ErrorReport{ID: "z1", Fingerprint: "zf", Count: 1}
+	if !zeroGate.Admit(r1, "d") || r1.Count != 1 {
+		t.Fatalf("zero-value Gate did not admit first report: count=%d", r1.Count)
+	}
+	if zeroGate.Admit(&wire.ErrorReport{ID: "z1", Fingerprint: "zf2", Count: 1}, "d") {
+		t.Fatal("zero-value Gate did not dedup repeated id")
+	}
+
+	var zeroUnsent Gate
+	zeroUnsent.Unsent(&wire.ErrorReport{ID: "u1", Fingerprint: "uf", Count: 2})
+	r2 := &wire.ErrorReport{ID: "u2", Fingerprint: "uf", Count: 1}
+	if !zeroUnsent.Admit(r2, "d") || r2.Count != 3 {
+		t.Fatalf("zero-value Gate after Unsent: admitted with count=%d, want 3", r2.Count)
+	}
+}
+
+func TestGateBackwardClockSteps(t *testing.T) {
+	t0 := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
+	now := t0
+	g := NewGate(func() time.Time { return now })
+	mk := func(id, fp string) *wire.ErrorReport { return &wire.ErrorReport{ID: id, Fingerprint: fp, Count: 1} }
+
+	// Rate-limit window recovers on backward wall-clock jump.
+	for i := range DeviceRate {
+		if !g.Admit(mk(fmt.Sprintf("rl-%d", i), fmt.Sprintf("fp-rl-%d", i)), "dev-a") {
+			t.Fatalf("expected admit at %d", i)
+		}
+	}
+	if g.Admit(mk("rl-over", "fp-rl-over"), "dev-a") {
+		t.Fatal("expected rate limit before clock jump")
+	}
+	now = t0.Add(-5 * time.Minute)
+	if !g.Admit(mk("rl-after-back", "fp-rl-after-back"), "dev-a") {
+		t.Fatal("rate limit stayed stuck after backward clock step")
+	}
+
+	// Fold window recovers on backward wall-clock jump without losing folded count.
+	now = t0
+	if !g.Admit(mk("fold-1", "F"), "dev-b") {
+		t.Fatal("expected initial F admit")
+	}
+	now = t0.Add(10 * time.Second)
+	if g.Admit(mk("fold-2", "F"), "dev-b") {
+		t.Fatal("expected fold within FoldWindow")
+	}
+	now = t0.Add(-2 * time.Minute)
+	r := mk("fold-3", "F")
+	if !g.Admit(r, "dev-b") || r.Count != 2 {
+		t.Fatalf("expected F admitted after backward clock step with count 2, got count=%d", r.Count)
+	}
+	now = now.Add(10 * time.Second)
+	if g.Admit(mk("fold-4", "F"), "dev-b") {
+		t.Fatal("expected fold under new window after backward clock step")
+	}
+
+	// ID dedup and order pruning preserve valid older IDs while expiring future IDs.
+	g2 := NewGate(func() time.Time { return now })
+	now = t0
+	if !g2.Admit(mk("id-a", "fp-a"), "dev-c") {
+		t.Fatal("expected id-a")
+	}
+	now = t0.Add(2 * time.Minute)
+	if !g2.Admit(mk("id-b", "fp-b"), "dev-c") {
+		t.Fatal("expected id-b")
+	}
+	now = t0.Add(1 * time.Minute)
+	if g2.Admit(mk("id-a", "fp-a2"), "dev-c") {
+		t.Fatal("id-a is still within IDWindow and should remain deduplicated")
+	}
+	if !g2.Admit(mk("id-c", "fp-c"), "dev-c") {
+		t.Fatal("expected id-c")
+	}
+	if !slices.Equal(g2.order, []string{"id-a", "id-c"}) || len(g2.ids) != 2 {
+		t.Fatalf("expected future id-b pruned leaving [id-a id-c], got order=%v ids=%d", g2.order, len(g2.ids))
+	}
+	if !g2.Admit(mk("id-b", "fp-b2"), "dev-c") {
+		t.Fatal("future id-b should be admitted again after backward clock step")
+	}
+	now = t0.Add(-1 * time.Minute)
+	if !g2.Admit(mk("id-a", "fp-a3"), "dev-c") {
+		t.Fatal("id-a should be admitted after clock steps before its timestamp")
+	}
+
+	// Fold cap sweep reclaims future-timestamped folds after backward clock step.
+	g3 := NewGate(func() time.Time { return now })
+	now = t0
+	for i := range idsMost {
+		g3.folds[fmt.Sprintf("stale-%d", i)] = &fold{sent: t0}
+	}
+	now = t0.Add(-1 * time.Minute)
+	if !g3.Admit(mk("cap-1", "fp-cap-new"), "dev-d") {
+		t.Fatal("expected cap-1 admitted")
+	}
+	if len(g3.folds) > idsMost {
+		t.Fatalf("expected future-timestamped folds swept at cap, got len=%d", len(g3.folds))
+	}
+}
+
+func TestGateClockRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		now := time.Date(2026, 11, 6, 9, 0, 0, 0, time.UTC)
+		g := NewGate(func() time.Time { return now })
+		steps := rapid.IntRange(20, 80).Draw(t, "steps")
+		var admitted []*wire.ErrorReport
+		seq := 0
+
+		checkInvariants := func(afterRemember bool) {
+			if len(g.ids) != len(g.order) {
+				t.Fatalf("ids/order mismatch: len(ids)=%d len(order)=%d", len(g.ids), len(g.order))
+			}
+			if len(g.order) > idsMost {
+				t.Fatalf("order exceeded idsMost: %d", len(g.order))
+			}
+			seen := make(map[string]struct{}, len(g.order))
+			var prev time.Time
+			for i, id := range g.order {
+				if _, dup := seen[id]; dup {
+					t.Fatalf("duplicate id %q in order", id)
+				}
+				seen[id] = struct{}{}
+				ts, ok := g.ids[id]
+				if !ok {
+					t.Fatalf("id %q in order missing from ids map", id)
+				}
+				if afterRemember {
+					if now.Before(ts) {
+						t.Fatalf("future id %q remained in order: ts=%v now=%v", id, ts, now)
+					}
+					if now.Sub(ts) >= IDWindow {
+						t.Fatalf("expired id %q remained in order: ts=%v now=%v", id, ts, now)
+					}
+				}
+				if i > 0 && ts.Before(prev) {
+					t.Fatalf("order not monotonic at %d: %v < %v", i, ts, prev)
+				}
+				prev = ts
+			}
+			if g.total < 0 || g.total > TotalRate {
+				t.Fatalf("total out of bounds: %d", g.total)
+			}
+			for sender, c := range g.counts {
+				limit := DeviceRate
+				if sender == "hub" {
+					limit = HubRate
+				}
+				if c < 0 || c > limit {
+					t.Fatalf("sender %q count %d out of bounds [0,%d]", sender, c, limit)
+				}
+			}
+		}
+
+		for range steps {
+			afterRemember := false
+			switch rapid.IntRange(0, 4).Draw(t, "op") {
+			case 0: // forward clock step
+				delta := time.Duration(rapid.Int64Range(0, int64(26*time.Hour)).Draw(t, "fwd"))
+				now = now.Add(delta)
+			case 1: // backward clock step + verify fresh report is never stuck blocked
+				delta := time.Duration(rapid.Int64Range(int64(time.Second), int64(2*time.Hour)).Draw(t, "back"))
+				prevMinute := g.minute
+				now = now.Add(-delta)
+				if !prevMinute.IsZero() && now.Before(prevMinute) {
+					seq++
+					fresh := &wire.ErrorReport{
+						ID:          fmt.Sprintf("fresh-%d", seq),
+						Fingerprint: fmt.Sprintf("fresh-fp-%d", seq),
+						Count:       1,
+					}
+					if !g.Admit(fresh, "dev-1") || fresh.Count != 1 {
+						t.Fatalf("fresh report blocked after backward clock jump: count=%d", fresh.Count)
+					}
+					admitted = append(admitted, fresh)
+					afterRemember = true
+				}
+			case 2, 3: // admit with pooled or fresh id/fp
+				var id string
+				if rapid.Bool().Draw(t, "reuse_id") {
+					id = fmt.Sprintf("pool-%d", rapid.IntRange(0, 5).Draw(t, "id_idx"))
+				} else {
+					seq++
+					id = fmt.Sprintf("seq-%d", seq)
+				}
+				fp := fmt.Sprintf("fp-%d", rapid.IntRange(0, 4).Draw(t, "fp_idx"))
+				sender := rapid.SampledFrom([]string{"dev-1", "dev-2", "hub"}).Draw(t, "sender")
+				r := &wire.ErrorReport{ID: id, Fingerprint: fp, Count: 1}
+				if g.Admit(r, sender) {
+					afterRemember = true
+					if r.Count < 1 {
+						t.Fatalf("admitted report has invalid count %d", r.Count)
+					}
+					admitted = append(admitted, r)
+					// Immediate retry at identical timestamp must always be deduplicated.
+					if g.Admit(&wire.ErrorReport{ID: id, Fingerprint: "other-fp", Count: 1}, sender) {
+						t.Fatalf("immediate retry of %q was not deduplicated", id)
+					}
+				}
+			case 4: // unsent a previously admitted report
+				if len(admitted) > 0 {
+					idx := rapid.IntRange(0, len(admitted)-1).Draw(t, "unsent_idx")
+					g.Unsent(admitted[idx])
+				}
+			}
+			checkInvariants(afterRemember)
+		}
+	})
+}

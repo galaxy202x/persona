@@ -146,6 +146,20 @@ describe("PipelineRecoveryActions", () => {
     expect(toast.mock.calls.map((call) => String(call[0])).join(" ")).not.toContain("stack trace");
   });
 
+  it("says why a stage could not start again, in the server's words, and refreshes", async () => {
+    const why = "阶段 2 没有开始：@core 选中的 Agent 在这台电脑上不能强制只读。原因没变的话，再试还会一样。";
+    api.mockRejectedValueOnce(new ApiError(409, why, { code: "pipeline_stage_not_started", error: why }));
+    act(() => root.render(
+      <PipelineRecoveryActions todoId="todo_1" manager="assistant" summary={summary({ suggested_actions: ["retry_stage"] })} />,
+    ));
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-recovery-action="retry_stage"]')!.click(); });
+    expect(refreshTodos).toHaveBeenCalled();
+    expect(toast).toHaveBeenCalledWith(why, "error");
+    // No other failure shows the server's words: an older server has no such code, and a 5xx may carry internal ones.
+    expect(rolePipelineRecoveryError(new ApiError(503, why, { code: "internal" })).text).toBe("操作没有成功，请稍后再试。");
+    expect(rolePipelineRecoveryError(new ApiError(409, "", { code: "pipeline_stage_not_started" })).text).toBe("流水线状态已更新，已为你刷新，请再试一次。");
+  });
+
   it("renders nothing when the server did not suggest any actions", () => {
     act(() => root.render(
       <PipelineRecoveryActions todoId="todo_1" manager="assistant" summary={summary({ suggested_actions: [] })} />,

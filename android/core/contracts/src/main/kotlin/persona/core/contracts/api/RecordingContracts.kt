@@ -460,6 +460,9 @@ data class RecordingStopResponse(
 /** Hub hello feature flag advertised while the Feishu meeting bot can join an owner-picked meeting (#32149). */
 const val LARK_MEETING_JOIN_FEATURE = "lark_meeting_join"
 
+/** Hub hello feature flag advertised while at least one provider can join meetings through the neutral API (#33037). */
+const val MEETINGS_JOIN_FEATURE = "meetings_join"
+
 /** One meeting currently being recorded on another device or by the Feishu meeting bot (`GET /api/v1/recordings?now=1`). */
 @Serializable
 data class RecordingNowWire(

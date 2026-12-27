@@ -1,0 +1,8 @@
+{
+  "description": "Shrink-only baseline of os.Open/os.OpenFile/os.Create handles that are not closed and not ownership-transferred in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Close every handle with defer f.Close() after checking the open error, or transfer ownership to a function that closes it. CreateTemp is intentionally excluded because tempguard owns it.",
+  "files": {
+    "extensions/enkeep-memory/compact_cli.go": 1,
+    "extensions/enkeep-memory/internal/stancev2/store.go": 1,
+    "extensions/enkeep-memory/internal/store/store.go": 1
+  }
+}

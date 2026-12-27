@@ -36,6 +36,7 @@ nonisolated extension TodoItem {
     /// notes, views and other detail fields) stays from the row loaded before.
     func mergingCoreSummary(_ summary: TodoItem, routes: TaskRouteFeatures = .coreV2) -> TodoItem {
         var out = self
+        let waitingAdvanced = Self.coreWaitingStateAdvanced(previous: self, summary: summary)
         out.title = summary.title
         out.createdAt = summary.createdAt ?? out.createdAt
         out.updatedAt = summary.updatedAt ?? out.updatedAt
@@ -57,12 +58,47 @@ nonisolated extension TodoItem {
         out.failedStartSuperseded = summary.failedStartSuperseded
         // `ask_pending` is omitempty: on an authoritative Core summary its absence means no open decision.
         out.askPending = summary.askPending ?? false
+        if waitingAdvanced {
+            // The previous round's options and review state belong to the old waiting state. The detail fetch for the
+            // new fingerprint restores the authoritative row; keep only the supervisor identity so the task stays routed
+            // to its supervising conversation in the meantime (#42750).
+            out.ask = nil
+            if let oldSupervision = out.supervision {
+                out.supervision = TaskSupervision(supervisor: oldSupervision.supervisor)
+            }
+        }
         if out.askPending != true { out.ask = nil }
         out.itemType = .task
         out.reconcileCoreSomeday(previous: self, phase: summary.corePhase)
         out.coreWriteReceipt = false
         out.applyTaskRouteFeatures(routes)
         return out
+    }
+
+    /// The waiting-state fingerprint a narrow Core summary carries. `needs.since` changes with each decision round even
+    /// when `updated_at` is frozen.
+    private struct CoreWaitingSignature: Equatable {
+        var phase: String?
+        var askPending: Bool
+        var needs: CoreTaskNeeds?
+        var asksOwner: Bool { phase == "needs_you" || askPending }
+    }
+
+    private static func coreWaitingSignature(_ item: TodoItem) -> CoreWaitingSignature {
+        CoreWaitingSignature(phase: item.corePhase, askPending: item.askPending ?? false, needs: item.coreNeeds)
+    }
+
+    /// Whether a summary moves an already Core-managed row between waiting states (a supervisor raises `needs_you`,
+    /// leaves it, or a later round changes `needs.since`). The first Core summary over a legacy cache row keeps its rich
+    /// fields, as the upgrade merge has always done. The list store uses the same transition to invalidate the derived
+    /// view's round-scoped asks before the new detail arrives.
+    static func coreWaitingStateAdvanced(previous: TodoItem, summary: TodoItem) -> Bool {
+        guard previous.corePhase != nil else { return false }
+        let old = coreWaitingSignature(previous)
+        let incoming = CoreWaitingSignature(phase: summary.corePhase ?? previous.corePhase,
+                                             askPending: summary.askPending ?? false,
+                                             needs: summary.coreNeeds ?? previous.coreNeeds)
+        return incoming != old && (incoming.asksOwner || old.asksOwner)
     }
 
     /// Fold a committed Core Task write receipt (`TaskWritten`, narrow scalars only) onto this row, preserving the rich
@@ -215,13 +251,16 @@ nonisolated extension CoreTaskWait {
 /// compute (line, rank, steps, next change) are carried from the previous view so a refresh never erases loaded state.
 nonisolated enum CoreTaskViewBuilder {
     static func view(for item: TodoItem, previous: TodoSummary? = nil, interactions: [Interaction] = [],
-                     now: Date = .now) -> TodoSummary {
+                     now: Date = .now, waitingRoundAdvanced: Bool = false) -> TodoSummary {
         let runtime = runtimeAsks(for: item, interactions: interactions)
         let placed = placement(for: item, hasRuntimeAsk: !runtime.isEmpty, now: now)
         let closed = placed.phase == .done
-        let asks = closed ? nil : asks(for: item, runtime: runtime, previous: previous)
-        var line = previous?.line
-        var since = previous?.since
+        let asks = closed ? nil : asks(for: item, runtime: runtime, previous: previous,
+                                       waitingRoundAdvanced: waitingRoundAdvanced)
+        // A new waiting round invalidates the previous round's ask line as well as its asks; the runtime card below
+        // rebuilds a current line when one is present. Non-round fields (rank, seen, steps, next change) carry over.
+        var line = waitingRoundAdvanced ? nil : previous?.line
+        var since = waitingRoundAdvanced ? nil : previous?.since
         if !closed, let ask = runtime.first {
             // A cold start has no previous server line. Build the same run-ask line the server would send so the row
             // names the approval or question instead of falling back to a generic state.
@@ -310,7 +349,8 @@ nonisolated enum CoreTaskViewBuilder {
         return isDecision ? ask : nil
     }
 
-    private static func asks(for item: TodoItem, runtime: [OwnerAsk], previous: TodoSummary?) -> [OwnerAsk]? {
+    private static func asks(for item: TodoItem, runtime: [OwnerAsk], previous: TodoSummary?,
+                             waitingRoundAdvanced: Bool = false) -> [OwnerAsk]? {
         var out = runtime
         if let ask = decisionAsk(for: item) {
             let safe = ask.risk == OwnerAskRisk.safe
@@ -347,8 +387,11 @@ nonisolated enum CoreTaskViewBuilder {
             ))
         }
         // A narrow summary can arrive before its detail. Keep only the previous owned decision in that case; run asks
-        // always come from the current pending-interaction set and disappear as soon as their card does.
-        if item.askPending == true, !item.decisionDismissed, decisionAsk(for: item) == nil {
+        // always come from the current pending-interaction set and disappear as soon as their card does. A waiting
+        // round that advanced (`needs.since`/phase/ask state) belongs to the new round: its detail is the only source
+        // for the decision, so the previous round's asks are not copied back (#43128).
+        if !waitingRoundAdvanced,
+           item.askPending == true, !item.decisionDismissed, decisionAsk(for: item) == nil {
             let ids = Set(out.map(\.id))
             for ask in previous?.asks ?? [] where ask.home == OwnerAskHome.todo && ask.kind == OwnerAskKind.decision {
                 if !ids.contains(ask.id) { out.append(ask) }

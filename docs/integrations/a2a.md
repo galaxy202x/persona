@@ -325,7 +325,7 @@ notification and interaction APIs.
 | OpenCode ACP companion | Uses its existing per-session MCP route to discover and call A2A tools |
 | Antigravity CLI through Persona ACP | Attaches the A2A tool catalog to Persona Agent chats through a session-scoped MCP ticket |
 | Paseo | Attaches a session-scoped A2A MCP server when Persona starts an Agent on a provider that supports external MCP servers. Other writable sessions can participate through chat |
-| T3 Code threads on Claude | Have no Persona MCP tools: run the node's executable with `tool <name>` from their shell, and the node binds the call to the thread whose row names the caller's live Claude session, a child of the T3 server ([engines.md](engines.md), "T3 Code") |
+| T3 Code threads on Claude or Codex | Have no Persona MCP tools: run the node's executable with `tool <name>` from their shell, and the node binds the call to the thread whose row names the caller's live Claude session or `CODEX_THREAD_ID`, launched by the running T3 server directly or through `t3 __process-launcher` ([engines.md](engines.md), "T3 Code") |
 | Cindy host, Orca structured Claude chats, Antigravity Desktop, Claude Desktop and Codex App | Writable sessions can receive tasks and participate through chat where the bridge exposes the matching turn. Agent-initiated structured calls require a tool bridge or a verified CLI caller |
 | Runtime SDK or daemon with A2A tools wired into its harness | Can call A2A through the session-scoped runtime tool API. Remote daemons require the local daemon setting |
 | Cindy database fallback, other read-only integrations and historical sessions | Can be viewed through the ordinary session client |

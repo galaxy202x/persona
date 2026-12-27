@@ -179,51 +179,32 @@
   gap: 5px;
 }
 
-/* Single-region grouped recommendation update banner (#35732 / #28869 Slice 2B) */
-.uil-adopt-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 10px;
-  padding: 8px 14px;
-  border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--accent-tint) 42%, var(--surface));
-}
-
-.uil-adopt-banner-copy {
-  display: flex;
-  align-items: flex-start;
-  gap: 7px;
-  min-width: 0;
-  flex: 1 1 180px;
-}
-
-.uil-adopt-banner-copy svg {
-  margin-top: 2px;
-}
-
-.uil-adopt-banner-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.uil-adopt-banner-title {
-  font-size: var(--text-label);
-  font-weight: 600;
-  color: var(--ink);
-  line-height: 1.35;
-}
-
-.uil-adopt-banner-meta {
+/* A region's recommendation updates, in its fixed header */
+.uil-region-adopt-btn {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line));
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent-tint) 42%, var(--surface));
+  color: var(--accent-ink);
   font-size: var(--text-submeta);
-  color: var(--ink-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.uil-region-adopt-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  background: var(--accent-tint);
+}
+
+.uil-region-adopt-btn:disabled,
+.uil-adopt-review-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .uil-adopt-review-btn {
@@ -247,22 +228,6 @@
 .uil-adopt-review-btn:hover {
   border-color: var(--accent);
   background: var(--accent-tint);
-}
-
-.uil-adopt-banner-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-}
-
-.uil-adopt-dismiss-btn {
-  height: 26px;
-  padding: 0 7px;
-}
-
-.uil-inspector-side .uil-adopt-banner {
-  padding: 8px 10px;
 }
 
 .uil-nav-omit-btn {

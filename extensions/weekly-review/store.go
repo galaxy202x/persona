@@ -163,16 +163,37 @@ func (svc *service) saveReview(ctx context.Context, record storedReview, extra .
 	index.Reviews = slices.DeleteFunc(index.Reviews, func(line reviewSummary) bool { return line.ID == record.ID })
 	index.Reviews = append(index.Reviews, summaryOf(record.reviewData))
 	slices.SortFunc(index.Reviews, func(left, right reviewSummary) int { return strings.Compare(right.ID.String(), left.ID.String()) })
-	var removed blobRef
-	var removedKey string
+	type removedBlob struct {
+		key, handle string
+	}
+	var removedBlobs []removedBlob
 	if len(index.Reviews) > keptReviews {
-		removedKey = reviewKey(index.Reviews[keptReviews].ID)
-		oldRev, err := svc.read(ctx, removedKey, &removed)
-		if err != nil {
-			return err
+		evicted := index.Reviews[keptReviews:]
+		if slices.ContainsFunc(evicted, func(line reviewSummary) bool { return line.ID == record.ID }) {
+			return errors.New("review falls outside retention window")
 		}
-		extra = append(extra, wire.StorageOperation{Kind: "delete", Key: removedKey, Revision: &oldRev})
-		index.Reviews = index.Reviews[:keptReviews]
+		dropped := 0
+		for i := len(index.Reviews) - 1; i >= keptReviews; i-- {
+			if len(extra)+2 >= 32 {
+				break
+			}
+			line := index.Reviews[i]
+			removedKey := reviewKey(line.ID)
+			raw, oldRev, err := svc.load(ctx, removedKey)
+			if err != nil {
+				return err
+			}
+			var removed blobRef
+			if oldRev != "" {
+				_ = json.Unmarshal(raw, &removed)
+			}
+			extra = append(extra, wire.StorageOperation{Kind: "delete", Key: removedKey, Revision: &oldRev})
+			if removed.Blob != "" {
+				removedBlobs = append(removedBlobs, removedBlob{key: removedKey, handle: removed.Blob})
+			}
+			dropped++
+		}
+		index.Reviews = index.Reviews[:len(index.Reviews)-dropped]
 	}
 	indexOp, err := put(indexKey, index, &rev)
 	if err != nil {
@@ -199,7 +220,9 @@ func (svc *service) saveReview(ctx context.Context, record storedReview, extra .
 	err = svc.commit(ctx, append(extra, op, indexOp)...)
 	if err == nil {
 		svc.discardBlob(ctx, key, record.blob)
-		svc.discardBlob(ctx, removedKey, removed.Blob)
+		for _, old := range removedBlobs {
+			svc.discardBlob(ctx, old.key, old.handle)
+		}
 	} else if rpcCode(err) == "storage_conflict" || rpcCode(err) == "storage_quota" {
 		svc.discardBlob(ctx, key, next.Blob)
 	}
@@ -215,10 +238,10 @@ func (svc *service) keepDigest(ctx context.Context, day time.Time, entry digest)
 	if err != nil {
 		return err
 	}
-	before := digestKey + day.AddDate(0, 0, -digestKeptDays).Format(time.DateOnly)
+	before := digestKey + civilDate(day).AddDate(0, 0, -digestKeptDays).Format(time.DateOnly)
 	ops := []wire.StorageOperation{op}
 	for _, item := range keys.Items {
-		if item.Key <= before && len(ops) < 32 {
+		if item.Key <= before && item.Key != op.Key && len(ops) < 32 {
 			ops = append(ops, wire.StorageOperation{Kind: "delete", Key: item.Key, Revision: ext.StorageRevision(item.Revision)})
 		}
 	}
@@ -273,7 +296,10 @@ func (svc *service) writeBlob(ctx context.Context, key string, raw []byte) (blob
 }
 
 func (svc *service) readBlob(ctx context.Context, key string, ref blobRef) ([]byte, error) {
-	var raw []byte
+	if ref.Bytes <= 0 {
+		return nil, errors.New("invalid review blob size")
+	}
+	raw := make([]byte, 0, min(ref.Bytes, ext.StorageBytesMost))
 	for {
 		part, err := svc.hub.StorageBlobRead(ctx, wire.StorageBlobReadParams{Key: key, Handle: ref.Blob, Offset: len(raw), Limit: ext.StorageBytesMost})
 		if err != nil {
@@ -283,7 +309,7 @@ func (svc *service) readBlob(ctx context.Context, key string, ref blobRef) ([]by
 		if err != nil {
 			return nil, err
 		}
-		if len(chunk) == 0 || part.Offset != len(raw) || part.Bytes != ref.Bytes {
+		if len(chunk) == 0 || part.Offset != len(raw) || part.Bytes != ref.Bytes || len(chunk) > ref.Bytes-len(raw) {
 			return nil, errors.New("invalid review blob chunk")
 		}
 		raw = append(raw, chunk...)
@@ -292,6 +318,9 @@ func (svc *service) readBlob(ctx context.Context, key string, ref blobRef) ([]by
 				return nil, errors.New("incomplete review blob")
 			}
 			return raw, nil
+		}
+		if len(raw) == ref.Bytes {
+			return nil, errors.New("invalid review blob chunk")
 		}
 	}
 }

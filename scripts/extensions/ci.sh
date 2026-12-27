@@ -145,6 +145,7 @@ for id in $(scripts/extensions/manifest.py ids); do
   scripts/extensions/package.sh "$id" >/dev/null
   echo "$id $(scripts/extensions/manifest.py version "$id"): ok"
 done
+python3 -I scripts/extensions/check-program-version.py ${PKG_ID:+"$PKG_ID"}
 python3 -I scripts/extensions/test-package.py
 
 step index

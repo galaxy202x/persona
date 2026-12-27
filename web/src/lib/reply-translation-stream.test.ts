@@ -225,6 +225,20 @@ describe("failures", () => {
     expect(long.error).toBe("The model is busy.");
   });
 
+  it("says translation is switched off when asked for one, and quietly shows the original for one drawn again", async () => {
+    const off = () => new ApiError(409, "Translation is switched off.", { code: "model_switched_off", error: "Translation is switched off." }, true, undefined, "/translate/message");
+    request.mockRejectedValue(off());
+    const asked = replyTranslationEntry(reply, "zh-Hans", "assistant");
+    asked.show();
+    await until(asked, "failed");
+    expect(asked.error).toBe("Translation is switched off.");
+    const restored = replyTranslationEntry("Left showing before", "zh-Hans", "assistant");
+    restored.show("bilingual");
+    await until(restored, "stopped");
+    expect([restored.shown, restored.error]).toEqual([false, undefined]);
+    expect(request).toHaveBeenCalledTimes(2); // neither is asked again
+  });
+
   it("keeps the blocks that ended when the translation fails, drops a block cut short, and says why", async () => {
     hub([start], [{ type: "end", id: "1", text: "安装" }, { type: "delta", id: "2", text: "半句" }, { type: "error", code: "internal", error: "The model went away." }]);
     const entry = replyTranslationEntry(reply, "zh-Hans", "assistant");

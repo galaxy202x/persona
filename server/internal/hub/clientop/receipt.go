@@ -113,10 +113,13 @@ func normalizedParams(raw []byte) any {
 	return raw
 }
 
-// State distinguishes a manager refusal from a possibly delivered write.
+// State distinguishes a manager refusal from a possibly delivered write. A conversation start refused with
+// delivered "none" and no request for another try started nothing, whatever its status: it failed, it is not in
+// doubt (#42570).
 func State(kind string, status int, body []byte) string {
 	var reply struct {
 		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
 	}
 	_ = json.Unmarshal(body, &reply)
 	if reply.Delivered == "unknown" || reply.Delivered == "yes" && status >= 400 {
@@ -126,7 +129,8 @@ func State(kind string, status int, body []byte) string {
 		return "done"
 	}
 	if status == http.StatusBadRequest || status == http.StatusConflict ||
-		IsGroup(kind) && (status == http.StatusNotFound || status == http.StatusGone) {
+		IsGroup(kind) && (status == http.StatusNotFound || status == http.StatusGone) ||
+		kind == "assistant_start" && reply.Delivered == "none" && !reply.Retryable {
 		return "failed"
 	}
 	return "unknown"
@@ -302,4 +306,32 @@ func cloneOutboxResult(result assistantwire.NotifyResult) assistantwire.NotifyRe
 // UnknownOutboxResult is a duplicate acknowledgment that does not pretend the original notification was released.
 func UnknownOutboxResult() assistantwire.NotifyResult {
 	return assistantwire.NotifyResult{OK: true, Unknown: true}
+}
+
+// Retry reports whether a failed operation receipt should be forgotten so a safe retry can run again.
+// Keep uncertain starts bound and message refusals available until the next POST.
+func Retry(kind string, body []byte) bool {
+	var res struct {
+		Code      string `json:"code"`
+		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
+	}
+	_ = json.Unmarshal(body, &res)
+	offline, inDoubt := res.Code == assistantwire.CodeAssistantOffline, res.Code == assistantwire.CodeAssistantInDoubt
+	gotNothing := res.Delivered == "none" && res.Retryable
+	switch kind {
+	case "todo_answer", "todo_create":
+		return offline || res.Code == assistantwire.CodeTaskContractsUnavailable
+	case "choose", "message", "meeting_just_me", "meeting_followup", "todo_route":
+		return offline
+	case "modes":
+		return offline || gotNothing
+	case "assistant_start":
+		return gotNothing && !inDoubt
+	case "clarify", "inbox_handoff":
+		return offline || inDoubt || gotNothing
+	case "inbox_reply":
+		return offline || inDoubt
+	}
+	return false
 }

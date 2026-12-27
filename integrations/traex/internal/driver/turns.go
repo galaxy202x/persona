@@ -246,6 +246,26 @@ func (t *turnTracker) wait(ctx context.Context, turnID string) bool {
 	}
 }
 
+// finished reports whether a named turn has ended: its signal is closed, or
+// was dropped along with its app-server generation.
+func (t *turnTracker) finished(turnID string) bool {
+	if t == nil || turnID == "" {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sig, ok := t.signals[turnID]
+	if !ok {
+		return true
+	}
+	select {
+	case <-sig.done:
+		return true
+	default:
+		return false
+	}
+}
+
 // pruneLocked removes signals closed longer than the grace period. It must be
 // called with mu held.
 func (t *turnTracker) pruneLocked(now time.Time) {

@@ -396,9 +396,9 @@ func TestPlacementLifecycleRetryAndReroute(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("first assign = %d %s, want 200", rec.Code, rec.Body.String())
 		}
-		waitFor(t, "first attempt fails", func() bool {
+		waitFor(t, "first failed start to finish", func() bool {
 			pl, err := e.s.loadPlan(ctx, planID)
-			return err == nil && pl.Tasks[0].Placement != nil && pl.Tasks[0].Placement.Status == placementStatusFailed
+			return err == nil && pl.Tasks[0].Placement != nil && pl.Tasks[0].Placement.Status == placementStatusFailed && e.s.taskStarting.Load() == 0
 		})
 
 		e.f.Hub.(*fakeHub).setFailStart(nil)

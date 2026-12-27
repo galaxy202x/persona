@@ -153,15 +153,6 @@ export function fileName(p: string): string {
   return t.slice(at + 1) || p;
 }
 
-/** The folders of `path` below `root` (["a", "b"] for root/a/b), [] for root itself, null when it is not inside. */
-export function below(root: string, path: string): string[] | null {
-  const r = root.replace(/\/+$/, ""),
-    p = path.replace(/\/+$/, "");
-  if (p === r) return [];
-  if (!p.startsWith(r + "/")) return null;
-  return p.slice(r.length + 1).split("/").filter(Boolean);
-}
-
 /** Whether `ref` starts with a Windows drive letter and separator (`C:\…` or `C:/…`). */
 export function isWindowsDrivePath(ref: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(decodeURIComponentSafe(ref.trim()));
@@ -189,15 +180,6 @@ export function windowsFilePath(ref: string): string {
   } catch {
     return "";
   }
-}
-
-/** First line from a source suffix (`:12[:5]`, `:12-20,30-40`) or Markdown fragment (`#L12[-L20]`). */
-export function linkLine(ref: string): number | undefined {
-  const r = ref.trim().replace(/^<|>$/g, "");
-  const hash = r.indexOf("#");
-  const m = hash < 0 ? null : /^#L(\d{1,7})(?:-L?\d{1,7})?$/i.exec(r.slice(hash));
-  const n = Number((m ?? PATH_LINE_END.exec(r.split(/[?#]/)[0]))?.[1]);
-  return n > 0 ? n : undefined;
 }
 
 /** A path a Markdown file refers to (an image, a link), resolved against the file's folder; "" for a web URL / anchor. */
@@ -294,14 +276,6 @@ export function parseDiff(diff: string): DiffLine[] {
 // ── the viewer ────────────────────────────────────────────
 
 export type ViewKind = "directory" | "markdown" | "json" | "notebook" | "html" | "video" | "audio" | "code" | "image" | "pdf" | "sheet" | "workbook" | "office" | "binary";
-
-/** Office documents drawn in the browser (docx-preview, lib/pptx.ts); the rest go through the machine's LibreOffice. */
-export const OFFICE_RENDERED = ["docx", "docm", "dotx", "pptx", "pptm", "ppsx", "potx"];
-export const OFFICE_CONVERTED = ["doc", "dot", "ppt", "pps", "rtf", "odt", "odp", "pages", "key", "wps", "wpd"];
-
-/** Tables: delimited text, and workbooks SheetJS reads (lib/sheets.ts). */
-export const DELIMITED_EXTS = ["csv", "tsv", "tab"];
-export const WORKBOOK_EXTS = ["xlsx", "xlsm", "xlsb", "xls", "ods", "numbers"];
 export const IMAGE_EXTS = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "avif", "svg", "bmp", "tif", "tiff", "ico"];
 
 export function extOf(name: string): string {

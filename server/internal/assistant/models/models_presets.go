@@ -101,13 +101,21 @@ func mergePresets(builtin, plugins []LauncherPreset) []LauncherPreset {
 
 // launcherPresets are the built-in providers and the plugins' now, in the request's language.
 func (c *Component) launcherPresets(ctx context.Context) []LauncherPreset {
+	presets, _ := c.askLauncherPresets(ctx)
+	return presets
+}
+
+// askLauncherPresets are launcherPresets, and an error when only the built-in ones are known. An extension that does not
+// say its models has a ModelsError instead.
+func (c *Component) askLauncherPresets(ctx context.Context) ([]LauncherPreset, error) {
 	var res struct {
 		Presets []LauncherPreset `json:"presets"`
 	}
-	if err := c.host.AppCall(ctx, assistantwire.AppPlugins, assistantwire.PluginsPresets, map[string]any{}, &res); err != nil {
+	err := c.host.AppCall(ctx, assistantwire.AppPlugins, assistantwire.PluginsPresets, map[string]any{}, &res)
+	if err != nil {
 		c.host.Logf("launchers: the plugins' providers: %v", err)
 	}
-	return mergePresets(builtinLauncherPresets(c.RequestCtxLang(ctx)), res.Presets)
+	return mergePresets(builtinLauncherPresets(c.RequestCtxLang(ctx)), res.Presets), err
 }
 
 // PresetByID is the preset id names, if there is one.
@@ -380,46 +388,59 @@ func fillProviderModelEffort(row *proto.AgentModel, saved proto.ProviderModel) {
 }
 
 // presetModels adds a managed launcher's configured models. Claude Code also gets the models of the preset behind
-// the launcher (managed: its preset or gateway; ~/.zshrc: the gateway the node read from it).
-func (c *Component) presetModels(ctx context.Context, machine, name string, res proto.LauncherModels, l StoredLauncher, managed bool) proto.LauncherModels {
+// the launcher (managed: its preset or gateway; ~/.zshrc: the gateway the node read from it). partial: the time ended
+// before an extension had said which models that preset has, or whether the launcher's gateway is one of its own.
+func (c *Component) presetModels(ctx context.Context, machine, name string, res proto.LauncherModels, l StoredLauncher, managed bool) (_ proto.LauncherModels, partial bool) {
 	if proto.IsExternalLauncher(name) {
-		return res
+		return res, false
 	}
 	if managed {
 		if l.Kind == "api" {
 			if MessagesAPI(l.API) && (res.Agent == "" || res.Agent == "claude") {
-				return withProviderModels(res, l)
+				return withProviderModels(res, l), false
 			}
-			return res
+			return res, false
 		}
 		res = withProviderModels(res, l)
 		if l.GatewayCatalog != nil {
-			return res // the live catalog supersedes the preset's static seed list
+			return res, false // the live catalog supersedes the preset's static seed list
 		}
 	}
 	if res.Agent != "" && res.Agent != "claude" {
-		return res
+		return res, false
 	}
-	presets := c.launcherPresets(ctx)
+	presets, err := c.askLauncherPresets(ctx)
+	late := ctx.Err() != nil
 	if managed {
 		if pr, ok := PresetFor(presets, l.Preset, l.BaseURL); ok {
-			return withPresetModels(res, pr)
+			return withPresetModels(res, pr), late && pr.ModelsError != ""
 		}
-		return res
+		return res, late && err != nil && (l.Preset != "" || normalGateway(l.BaseURL) != "")
 	}
 	// Only a gateway address matches a shell launcher: without a preset that has one, the launcher is not looked up.
 	// A cold launcher snapshot still is filled here: a message reads its launcher from it next (WithBindingTurn).
-	if c.launchersWarm() && !slices.ContainsFunc(presets, func(pr LauncherPreset) bool {
+	if !late && c.launchersWarm() && !slices.ContainsFunc(presets, func(pr LauncherPreset) bool {
 		return pr.Kind == "launcher" && pr.Extension != builtinPlugin && normalGateway(pr.BaseURL) != ""
 	}) {
-		return res
+		return res, false
 	}
-	if l, ok := c.knownZshrcLauncher(ctx, machine, name); ok && l.Agent == "" {
-		if pr, ok := PresetFor(presets, "", l.BaseURL); ok {
-			return withPresetModels(res, pr)
-		}
+	var known proto.Launcher
+	var ok bool
+	if late { // nobody can be asked any more
+		known, ok = c.seenZshrcLauncher(machine, name)
+	} else {
+		known, ok = c.knownZshrcLauncher(ctx, machine, name)
 	}
-	return res
+	if !ok {
+		return res, late
+	}
+	if known.Agent != "" {
+		return res, false
+	}
+	if pr, ok := PresetFor(presets, "", known.BaseURL); ok {
+		return withPresetModels(res, pr), late && pr.ModelsError != ""
+	}
+	return res, late && err != nil && normalGateway(known.BaseURL) != ""
 }
 
 // InheritedSpawnModel finds the launch argument represented by a parent session's model receipt.
@@ -538,6 +559,18 @@ func (c *Component) knownZshrcLauncher(ctx context.Context, machine, name string
 	}
 	list, _ := c.MachineLaunchersFrom(cctx, machine, res, true, devices...)
 	return launcherNamed(list, name)
+}
+
+// seenZshrcLauncher is knownZshrcLauncher from what is in memory, without asking anybody. A computer with launchers of its
+// own does not name plain claude, which is on no gateway.
+func (c *Component) seenZshrcLauncher(machine, name string) (proto.Launcher, bool) {
+	c.models.ZshrcMu.Lock()
+	defer c.models.ZshrcMu.Unlock()
+	list, seen := c.models.Zshrc[machine]
+	if l, ok := launcherNamed(list, name); ok {
+		return l, true
+	}
+	return proto.Launcher{Name: "claude"}, seen && name == "claude"
 }
 
 func launcherInSnapshot(seen []ZshrcLaunchers, machine, name string) (proto.Launcher, bool) {

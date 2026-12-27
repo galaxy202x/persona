@@ -9,7 +9,7 @@ import (
 // the root's (named after it), which keeps its own.
 
 // spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's (the
-// root's health.go).
+// root's conversation_space.go).
 func spaceOf(c proto.Session) string {
 	if c.Space != "" {
 		return c.Space

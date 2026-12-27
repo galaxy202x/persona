@@ -19,7 +19,6 @@ const (
 	defaultIdleMaxConcurrent = 2
 
 	agyIdleAgentName = "agy"
-	agyIdleRuntimeID = "agy"
 )
 
 // IdleHost is the narrow view of one connected Antigravity runtime the idle
@@ -1044,7 +1043,7 @@ func (c *IdleCompactor) CompactBeforeInput(ctx context.Context, host IdleCompact
 func (c *IdleCompactor) EligibleExplicitCompact(host IdleCompactHost, h IdleHost, row proto.Session) bool {
 	id := row.SessionID
 	return h != nil && row.Capabilities != nil && row.Capabilities.IdleCompactIfFull && row.Capabilities.Send &&
-		h.LocalCompaction() && h.ID() == agyIdleRuntimeID && row.PaneID == "" &&
+		h.LocalCompaction() && row.PaneID == "" &&
 		!row.Assistant && !host.IsAssistant(id) && !row.Compaction.Running() && c.SessionSafe(host, h, row, true)
 }
 

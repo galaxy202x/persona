@@ -408,15 +408,15 @@ func TestApplicabilityMergeUpdateConfigShadowToOnIsNoOp(t *testing.T) {
 
 	a := &app{c: &curate.Curator{Cfg: curate.Defaults(), Loc: time.UTC}}
 
-	// 1. Transition off -> shadow MUST be treated as a real change (clears portraitSnap and bumps memCache.gen).
+	// 1. Transition off -> shadow MUST be treated as a real change (retains portraitSnap and bumps memCache.gen).
 	sentinel1 := &portrait.Portrait{Mode: "sentinel-off"}
 	a.portraitSnap = sentinel1
 	genOff := a.memCache.gen
 	if err := a.UpdateConfig(json.RawMessage(`{"applicability_merge":"shadow"}`)); err != nil {
 		t.Fatalf("UpdateConfig off->shadow: %v", err)
 	}
-	if a.portraitSnap != nil || a.memCache.gen <= genOff {
-		t.Fatalf("off->shadow must invalidate caches: portraitSnap=%v gen=%d->%d", a.portraitSnap, genOff, a.memCache.gen)
+	if a.portraitSnap != sentinel1 || a.memCache.gen <= genOff {
+		t.Fatalf("off->shadow must invalidate caches and retain the portrait: portraitSnap=%v gen=%d->%d", a.portraitSnap, genOff, a.memCache.gen)
 	}
 
 	// 2. Transition shadow -> on MUST fold to shadow before diffing and trigger ZERO cache invalidation.

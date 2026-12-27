@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func writeSessionRegistration(t *testing.T, sessions string, pid int, procStart string) string {
@@ -176,4 +178,86 @@ func TestCleanPathSet(t *testing.T) {
 	if !got[filepath.Clean("/a/b")] || !got[filepath.Clean("/c/d")] || len(got) != 2 {
 		t.Fatalf("CleanPathSet = %v", got)
 	}
+}
+
+func TestDirListingCacheSliceIsolationAndNilGuards(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "sessions")
+	writeSessionRegistration(t, dir, 101, "1")
+	writeSessionRegistration(t, dir, 102, "1")
+	old := time.Now().Add(-time.Minute).Truncate(time.Second)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	var c DirListingCache
+	first, settled := c.JSONNamesSettled(dir)
+	if !settled || !slices.Equal(first, []string{"101.json", "102.json"}) {
+		t.Fatalf("first = (%v, %v)", first, settled)
+	}
+	// Mutating the returned slice must not corrupt the cache.
+	first[0] = "corrupted.json"
+	second, settled := c.JSONNamesSettled(dir)
+	if !settled || !slices.Equal(second, []string{"101.json", "102.json"}) {
+		t.Fatalf("cache corrupted by caller mutation: second = %v", second)
+	}
+	// Mutating the cache-hit slice must also not corrupt subsequent reads.
+	second[1] = "corrupted2.json"
+	third := c.JSONNames(dir)
+	if !slices.Equal(third, []string{"101.json", "102.json"}) {
+		t.Fatalf("cache hit slice aliased internal state: third = %v", third)
+	}
+
+	// Nil cache receivers and nil FileInfo arguments must not panic.
+	var nilCache *DirListingCache
+	if names, ok := nilCache.JSONNamesSettled(dir); names != nil || ok {
+		t.Fatalf("nil DirListingCache.JSONNamesSettled = (%v, %v), want (nil, false)", names, ok)
+	}
+	if names := nilCache.JSONNames(dir); names != nil {
+		t.Fatalf("nil DirListingCache.JSONNames = %v, want nil", names)
+	}
+	if SameFileIdentity(nil, nil) {
+		t.Fatal("SameFileIdentity(nil, nil) must be false")
+	}
+	st, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SameFileIdentity(st, nil) || SameFileIdentity(nil, st) {
+		t.Fatal("SameFileIdentity with nil arg must be false")
+	}
+	if _, _, _, ok := ReadSessionFileBytes(filepath.Join(dir, "101.json"), nil); ok {
+		t.Fatal("ReadSessionFileBytes(nil st) must return ok=false")
+	}
+	var nilEC *entrypointCache
+	if f, l := nilEC.lookup("any.jsonl", st); f != "" || l != "" {
+		t.Fatalf("nil entrypointCache.lookup = (%q, %q), want empty", f, l)
+	}
+	if f, l := CachedEntrypoints("any.jsonl", nil); f != "" || l != "" {
+		t.Fatalf("CachedEntrypoints(nil st) = (%q, %q), want empty", f, l)
+	}
+}
+
+func TestRapidDirListingCacheIsolation(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := filepath.Join(t.TempDir(), "sessions")
+		n := rapid.IntRange(1, 5).Draw(rt, "n")
+		want := make([]string, 0, n)
+		for i := 1; i <= n; i++ {
+			writeSessionRegistration(t, dir, 200+i, "1")
+			want = append(want, fmt.Sprintf("%d.json", 200+i))
+		}
+		slices.Sort(want)
+		old := time.Now().Add(-time.Minute).Truncate(time.Second)
+		if err := os.Chtimes(dir, old, old); err != nil {
+			rt.Fatal(err)
+		}
+		var c DirListingCache
+		for step := range 3 {
+			got, settled := c.JSONNamesSettled(dir)
+			if !settled || !slices.Equal(got, want) {
+				rt.Fatalf("step %d: got (%v, %v), want (%v, true)", step, got, settled, want)
+			}
+			idx := rapid.IntRange(0, len(got)-1).Draw(rt, fmt.Sprintf("idx_%d", step))
+			got[idx] = "mutated.json"
+		}
+	})
 }

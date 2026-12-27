@@ -373,7 +373,7 @@ function Confirmation({ point, chosen, items, liveItems, turns, preview, loading
           )}
           <ul className="flex list-disc flex-col gap-1.5 ps-5 text-ink-2">
             <li data-rewind-count={count}>{removes}{preview?.first_message ? ` ${t("chat-rewind-list.first_message")}` : ""}</li>
-            {delivered.length > 0 && <li data-rewind-delivered>{[...delivered, t("chat-rewind-list.not_sent_again")].join(" ")}</li>}
+            {delivered.length > 0 && <li data-rewind-delivered>{[...delivered, t(preview?.told_again ? "chat-rewind-list.told_again" : "chat-rewind-list.not_sent_again")].join(" ")}</li>}
             <li>{t("chat-rewind-list.not_undone")}</li>
             {preview?.working && <li>{t("chat-rewind-list.working", { name: speaker })}</li>}
             {Boolean(preview?.waiting) && <li>{t("chat-rewind-list.waiting", { count: preview!.waiting! })}</li>}

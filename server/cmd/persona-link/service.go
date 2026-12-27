@@ -250,6 +250,14 @@ func install(e *env, args []string) error {
 		fmt.Fprintln(e.stdout, terminalText("link-cli.binary_installed", i18n.Args{"path": bin}))
 	}
 	if why := e.systemdMissing(); why != "" {
+		if e.harmony {
+			if withNode {
+				fmt.Fprintln(e.stdout, terminalText("link-cli.hishell_node", i18n.Args{"binary": shellQuote(e.nodeBin())}))
+			}
+			fmt.Fprintln(e.stdout, terminalText("link-cli.hishell_link", i18n.Args{"binary": shellQuote(bin)}))
+			printInvite(e, invite)
+			return nil
+		}
 		noSystemd(e, systemdReason(why).Text(i18n.Terminal()), bin)
 		if withNode {
 			fmt.Fprintln(e.stdout, terminalText("link-cli.node_nohup", i18n.Args{"binary": shellQuote(e.nodeBin()), "log": shellQuote(e.nodeLog())}))

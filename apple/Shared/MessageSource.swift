@@ -246,6 +246,11 @@ nonisolated struct MessageSource: Hashable, Sendable {
         }
     }
 
+    /// RelayMessageID from a persisted message-source block; owner-authored blocks return nil.
+    static func relayID(_ item: Item) -> String {
+        metadata(item.text ?? "").relayID ?? ""
+    }
+
     private static func legacy(_ text: String) -> MessageSource? { memo(text) { envelope($0).source } }
     private static func legacyBody(_ text: String) -> String { bodyMemo(text) { envelope(strippingMetadata($0)).body } }
 

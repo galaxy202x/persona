@@ -312,3 +312,17 @@ func TestPrecheckSiblingDecisionItemsDoNotMergeAcrossRepeatedLabels(t *testing.T
 		}
 	})
 }
+
+func TestPrecheckDecisionBulletFollowedDirectlyByTable(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	doc := "## Decisions\n" +
+		"- Default to 24h backfill window\n" +
+		"| Decision | Options | Rationale |\n" +
+		"| --- | --- | --- |\n" +
+		"| Cutoff | 00:00 vs 06:00 | TBD |\n" +
+		"| Rollout | Canary vs All | Limits blast radius |\n"
+	rep := PrecheckProposalDoc(doc, nil, nil, now)
+	if rep.MissingRationaleCount() != 2 {
+		t.Fatalf("MissingRationaleCount = %d, want 2 (bullet + TBD row); findings=%+v", rep.MissingRationaleCount(), rep.Findings())
+	}
+}

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -182,14 +181,8 @@ func (h *bmxStubHost) caps() []string {
 // listing/send wiring. The raw JSON parsing itself is covered in botmuxhost's own tests.
 func bmxAgent(id, agent string, status string) host.Agent {
 	return host.Agent{
-		Agent:        agent,
-		Name:         "t-" + id[:8],
-		Title:        "t-" + id[:8],
-		Cwd:          bmxCwd,
-		WorkspaceID:  workspacePrefixNode + bmxCwd,
-		PaneID:       "botmux:" + id,
-		AgentSession: &host.AgentSession{Kind: "id", Value: id},
-		AgentStatus:  status,
+		Agent: agent, Name: "t-" + id[:8], Title: "t-" + id[:8], Cwd: bmxCwd, WorkspaceID: workspacePrefixNode + bmxCwd,
+		PaneID: "botmux:" + id, AgentSession: &host.AgentSession{Kind: "id", Value: id}, AgentStatus: status,
 	}
 }
 
@@ -389,34 +382,48 @@ func TestBotmuxUseOffOnAndPending(t *testing.T) {
 // come back. The block channel makes the race deterministic (no polling sleep).
 func TestBotmuxOffDuringARefreshDropsLateAnswer(t *testing.T) {
 	n, stub, _, _ := bmxBridgeNode(t)
-	stub.mu.Lock()
-	stub.agents = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle)}
-	block := make(chan struct{})
-	entered := make(chan struct{})
-	stub.block = block
-	stub.entered = entered
-	stub.mu.Unlock()
-
-	done := make(chan struct{})
+	block, entered, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	stub.agents, stub.block, stub.entered = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle)}, block, entered
 	go func() {
 		_ = n.refreshHosts(context.Background())
 		close(done)
 	}()
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the refresh never entered the botmux snapshot")
-	}
-
+	<-entered
 	n.useBotmux(false, false)
 	close(block)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("the blocked refresh did not finish after release")
+	<-done
+	if _, ok := byID(listSessions(t, n))[sidA]; ok || n.outsideListGen.Load() == 0 {
+		t.Fatal("a refresh or list from before off can bring botmux's session back")
 	}
-	if _, ok := byID(listSessions(t, n))[sidA]; ok {
-		t.Fatal("a refresh from before off brought botmux's session back")
+}
+
+// A list being built reads onAgentsList after n.mu is released (sessionListIn). Removing a host or turning botmux off
+// meanwhile replaces that map and never edits the one the build holds; under -race an edit is reported.
+func TestHostRemovalDuringAListBuild(t *testing.T) {
+	for name, remove := range map[string]func(*Node){
+		"host removed": func(n *Node) { n.detachHostViews([]string{host.Botmux}) },
+		"botmux off":   func(n *Node) { n.useBotmux(false, false) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			n, stub, _, _ := bmxBridgeNode(t)
+			var held map[string]bool
+			for range 50 {
+				held = map[string]bool{sidA: true}
+				n.hosts.Set(stub)
+				n.eng.botmux = nil
+				n.mu.Lock()
+				n.agents, n.onAgentsList = map[string]host.Agent{sidA: bmxAgent(sidA, "claude", proto.StatusIdle)}, held
+				n.mu.Unlock()
+				started, done := make(chan struct{}), make(chan struct{})
+				go func() { close(started); n.sessionList(t.Context(), false); close(done) }()
+				<-started
+				remove(n)
+				<-done
+			}
+			if !held[sidA] || n.onAgentsList[sidA] {
+				t.Fatalf("the map a build held was edited (%v), or the row stayed listed (%v)", held, n.onAgentsList)
+			}
+		})
 	}
 }
 
@@ -424,10 +431,8 @@ func TestBotmuxOffDuringARefreshDropsLateAnswer(t *testing.T) {
 func TestBotmuxSessionNoticeAndCaps(t *testing.T) {
 	n, stub, _, home := bmxBridgeNode(t)
 	writeRollout(t, home, sidC, bmxCwd, time.Now(), time.Now(), `{"text":"<session_id>`+sidB+`</session_id>"}`)
-	stub.mu.Lock()
 	stub.agents = []host.Agent{bmxAgent(sidA, "claude", proto.StatusIdle), bmxAgent(sidB, "codex", proto.StatusBlocked)}
 	stub.notice = proto.BotmuxTriggerOwnerUnset
-	stub.mu.Unlock()
 
 	rows := byID(listSessions(t, n))
 	s := rows[sidA]
@@ -464,9 +469,7 @@ func TestBotmuxSessionNoticeAndCaps(t *testing.T) {
 func TestBotmuxDeliveryRefusalSeams(t *testing.T) {
 	base := fmt.Errorf("%w: botmux refused", host.ErrNotDelivered)
 
-	swapBotmuxSeams(t, &bmxService{
-		refusalKind: func(error) (string, bool) { return engineport.BotmuxCodeOwnerMismatch, true },
-	}, true)
+	swapBotmuxSeams(t, &bmxService{refusalKind: func(error) (string, bool) { return engineport.BotmuxCodeOwnerMismatch, true }}, true)
 	r := deliveryRefusal(base)
 	var re *rpc.Error
 	if !errors.As(r, &re) || re.Code != notDelivered {
@@ -478,9 +481,7 @@ func TestBotmuxDeliveryRefusalSeams(t *testing.T) {
 		t.Fatalf("reason data = %v", data)
 	}
 
-	swapBotmuxSeams(t, &bmxService{
-		daemonDown: func(error) (string, string, bool) { return "cli_test_app", "daemon offline", true },
-	}, true)
+	swapBotmuxSeams(t, &bmxService{daemonDown: func(error) (string, string, bool) { return "cli_test_app", "daemon offline", true }}, true)
 	if r := deliveryRefusal(base); r == nil {
 		t.Fatal("daemon-down error must become a refusal")
 	}
@@ -510,18 +511,11 @@ func TestBotmuxNonBotmuxSessionNotDecorated(t *testing.T) {
 	ctx := context.Background()
 	n, _, home := herdrNode(t)
 	plainSID := "11111111-1111-4111-8111-111111111111"
-	p := filepath.Join(home, ".claude", "projects", "proj", plainSID+".jsonl")
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	lines := []string{
+	writeTranscript(t, home, bmxCwd, plainSID, time.Now(),
 		`{"type":"user","uuid":"u1","timestamp":"2026-11-19T01:00:00Z","message":{"role":"user","content":"<user_message>\nhello from normal chat\n</user_message>"}}`,
 		`{"type":"assistant","uuid":"a1","timestamp":"2026-11-19T01:00:01Z","message":{"role":"assistant","id":"m1","content":[{"type":"tool_use","id":"tu1","name":"Bash","input":{"command":"botmux send 'manual test'"}}]}}`,
 		`{"type":"user","uuid":"r1","timestamp":"2026-11-19T01:00:02Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu1","content":"{\"ok\":true}"}]}}`,
-	}
-	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	)
 	rawResp, err := n.handle(ctx, "session.items", bmxMustJSON(map[string]any{"session_id": plainSID, "limit": 50}))
 	if err != nil {
 		t.Fatalf("session.items: %v", err)
@@ -549,9 +543,7 @@ func TestBotmuxSendRoutesThroughPort(t *testing.T) {
 		opts   sendOpts
 	}{{proto.StatusIdle, sendOpts{}}, {proto.StatusIdle, sendOpts{Steer: true}}, {proto.StatusWorking, sendOpts{Steer: true}}} {
 		n, stub, _, home := bmxBridgeNode(t)
-		stub.mu.Lock()
 		stub.agents = []host.Agent{bmxAgent(sidA, "claude", c.status)}
-		stub.mu.Unlock()
 		writeTranscript(t, home, bmxCwd, sidA, time.Now().Add(-time.Minute), `{"type":"user","message":{"role":"user","content":"hi"}}`)
 		listSessions(t, n)
 		if err := n.send(context.Background(), sidA, "继续", nil, c.opts); err != nil {

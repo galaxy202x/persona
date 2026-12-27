@@ -411,13 +411,13 @@ func TestIPhoneApprovalsEnd(t *testing.T) {
 	}
 }
 
-// A node from before phone control (no built-in program iphone) is never asked: its computer's page says so, and a
-// call is refused as not sent.
+// A node too old to list its built-in programs is never asked: its computer's page says so, and a call is refused as
+// not sent. One that lists them without iphone has no phone control at all (TestIPhoneFollowsNodeAdvertisedPrograms).
 func TestIPhoneOldNode(t *testing.T) {
 	h, _ := extensionTestHub(t)
 	ctx := context.Background()
 	m, seen := iphoneMac(t, h, "old", []proto.IPhoneDevice{testIPhone}, nil)
-	m.info.BuiltinPrograms = []string{"cua", "ego"}
+	m.info.BuiltinPrograms = nil
 	if err := h.extensions.reg.SetEnabled(ctx, iphoneExtensionID, true, "test"); err != nil {
 		t.Fatal(err)
 	}

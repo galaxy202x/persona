@@ -215,15 +215,23 @@ func TestPreflightRechecksManagerHistory(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// This build has no Manager step, so as the sender it explains only a history without receipts.
+		explained := len(l.Receipts(manager)) == 0
 		var plan CutoverPlan
-		if err := plan.Select(ctx, d, l, manager, 3); err != nil {
-			t.Fatal(err)
+		if err := plan.Select(ctx, d, l, manager, 3); (err == nil) != explained {
+			t.Fatalf("select after %q: %v", tc.change, err)
 		}
 		s := p.NewSnapshot(10, proto.Protocol)
-		for _, track := range []db.MigrationTrack{hub, manager} {
-			if err := s.RecordStartup(track, plan.StartupGeneration(track, l.Generation(track)), l); err != nil {
-				t.Fatal(err)
-			}
+		if err := s.RecordStartup(hub, 1, l); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.RecordStartup(manager, 4, l); (err == nil) != explained {
+			t.Fatalf("record after %q: %v", tc.change, err)
+		}
+		// The candidate checks whatever history it receives against its own catalog.
+		s.RequireDatabaseStartup(manager, 4, l.CompatibilitySnapshot(manager))
+		for _, r := range l.Receipts(manager) {
+			s.data.DatabaseLedgers.Manager.Receipts = append(s.data.DatabaseLedgers.Manager.Receipts, candidateReceipt{r.Generation, r.UnitID})
 		}
 		req := candidateRequest{Format: 1, Policy: p.rules, Snapshot: s.data}
 		req.RequireChain = req.needsChain()
@@ -242,9 +250,11 @@ func TestPreflightRechecksManagerHistory(t *testing.T) {
 }
 
 func TestCandidateSingleHopChecksUnitMilestone(t *testing.T) {
-	const source = `{"format":1,"manager_from_generation":2}`
+	const source = `{"format":1,"hub_from_generation":2}`
 	var registry Registry
-	if err := registry.RegisterMigration(pipelineUnit(2, "second", "0428_manager_moved.sql")); err != nil {
+	unit := pipelineUnit(2, "second", "0428_manager_moved.sql")
+	unit.migration.Track = db.HubMigrationTrack()
+	if err := registry.RegisterMigration(unit); err != nil {
 		t.Fatal(err)
 	}
 	compat := func(track db.MigrationTrack) db.CompatibilityPolicy {
@@ -265,7 +275,7 @@ func TestCandidateSingleHopChecksUnitMilestone(t *testing.T) {
 		// candidate declaration carries them before the exact-match check.
 		policy = policy.WithClientFloors(proto.MinAppBuild, proto.MinClientProtocol)
 		s := policy.NewSnapshot(10, proto.Protocol)
-		s.RequireDatabaseStartup(db.ManagerMigrationTrack(), 3, facts)
+		s.RequireDatabaseStartup(db.HubMigrationTrack(), 3, facts)
 		raw, err := json.Marshal(candidateRequest{Format: 1, Policy: policy.rules, Snapshot: s.data})
 		if err != nil {
 			t.Fatal(err)

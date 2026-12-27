@@ -457,6 +457,7 @@ func (s *Service) dropQueuedSupervisionMatchingAtomic(conversation string, ids m
 			if !ok {
 				cur = g
 			}
+			cur = cur.over(g)
 			b.pending[g.id()] = cur
 			pending[g.id()] = cur
 		}

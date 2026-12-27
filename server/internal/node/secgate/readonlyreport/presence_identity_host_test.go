@@ -58,7 +58,7 @@ func TestPresenceNormalizesIdentityAndWaitingRows(t *testing.T) {
 	if SessionLive(waitIDVal, pane, waiting) {
 		t.Fatal("placeholder without waiting row kept liveness")
 	}
-	withWait := BuildPresenceWithWaiting(map[string]string{pane: waitIDVal}, map[string]host.Agent{waitIDVal: {Agent: "codex", PaneID: pane}}, nil, func(string) string { return waitIDVal }, true)
+	withWait := BuildPresenceWithWaiting(func(string) string { return waitIDVal }, map[string]host.Agent{waitIDVal: {Agent: "codex", PaneID: pane}}, nil, func(string) string { return waitIDVal }, true)
 	if !SessionLive(waitIDVal, pane, withWait) || SessionLive(testSess1, pane, withWait) {
 		t.Fatal("waiting placeholder liveness mismatch")
 	}
@@ -145,20 +145,20 @@ func (h hostStub) Kind() string { return h.kind }
 
 func TestNodeReadinessPerHostPartialSnapshot(t *testing.T) {
 	const herdrPane, orcaPane = "w1:p2", "orca:t1:l1"
-	panes := map[string]string{herdrPane: testSess1, orcaPane: testSess2}
+	bound := func(pane string) string { return map[string]string{herdrPane: testSess1, orcaPane: testSess2}[pane] }
 	agents := map[string]host.Agent{testSess1: codexAgent(herdrPane, testSess1), testSess2: codexAgent(orcaPane, testSess2)}
 	registry := host.NewRegistry(hostStub{kind: host.Herdr}, hostStub{kind: host.Orca})
-	partial := BuildPresenceWithWaiting(panes, agents, nil, nil, false).
+	partial := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
 		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}}, registry)
 	if !partial.ReadyFor(herdrPane) || partial.ReadyFor(orcaPane) {
 		t.Fatalf("partial snapshot readiness herdr=%v orca=%v", partial.ReadyFor(herdrPane), partial.ReadyFor(orcaPane))
 	}
-	recovered := BuildPresenceWithWaiting(panes, agents, nil, nil, false).
+	recovered := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
 		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}, host.Orca: {}}, registry)
 	if !recovered.ReadyFor(orcaPane) {
 		t.Fatal("recovered host not ready")
 	}
-	removed := BuildPresenceWithWaiting(panes, agents, nil, nil, false).
+	removed := BuildPresenceWithWaiting(bound, agents, nil, nil, false).
 		WithNodeReadiness(false, nil, 1, 0, 0, map[string][]host.Agent{host.Herdr: {}}, host.NewRegistry(hostStub{kind: host.Herdr}))
 	if !removed.ReadyFor(orcaPane) {
 		t.Fatal("removed host should be judged rather than left pending")

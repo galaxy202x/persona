@@ -49,14 +49,6 @@ type terminalState struct {
 // TerminalState is the exported alias.
 type TerminalState = terminalState
 
-// LiveProjectionStore is the optional storage capability for the complete
-// positional live log (live.json). kbport.Store intentionally stays unchanged;
-// a C5c client may implement this interface on the same concrete store to
-// provide the controlled live-log operation.
-type LiveProjectionStore interface {
-	SaveLiveProjection(ctx context.Context, id kbdoc.DomainID, segs []Segment) error
-}
-
 // ErrLiveLogUnavailable reports that the configured store has no live-log
 // capability. Callers should fail closed rather than pretending an in-memory
 // projection was durable.
@@ -343,21 +335,6 @@ func (s *Service) MarkCaptureOwnerAsked(ctx context.Context, id string, at time.
 		return true, nil
 	})
 	return err
-}
-
-// SaveLiveProjection durably replaces the complete positional live log through
-// the optional LiveProjectionStore. It never reports an in-memory projection
-// as committed when the host lacks the capability.
-func (s *Service) SaveLiveProjection(ctx context.Context, id string, segs []Segment) error {
-	did, err := domainID(id)
-	if err != nil {
-		return err
-	}
-	store, ok := s.store.(LiveProjectionStore)
-	if !ok {
-		return ErrLiveLogUnavailable
-	}
-	return store.SaveLiveProjection(ctx, did, segs)
 }
 
 func (s *Service) patchMeetingObject(ctx context.Context, id, field string, mutate func(map[string]json.RawMessage) (bool, error)) (*WriteOutcome, error) {

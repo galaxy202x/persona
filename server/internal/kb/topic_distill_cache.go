@@ -5,11 +5,18 @@ package kb
 // keep derived values and their file stamps, and a scan drops entries whose sources have disappeared.
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 )
 
 const (
@@ -68,13 +75,16 @@ func distillValueBytes[T any](key distillSourceKey, value T) int64 {
 	case string:
 		n += int64(len(v))
 	case topicMark:
-		n += int64(len(v.Summary))
+		n += int64(len(v.Summary) + len(v.ShardSig))
 	case *topicMark:
 		if v != nil {
-			n += int64(len(v.Summary))
+			n += int64(len(v.Summary) + len(v.ShardSig))
 		}
 	case distillLogCount:
 		n += int64(len(v.header))
+		for _, sh := range v.shards {
+			n += int64(len(sh.name)) + 48
+		}
 	}
 	return n
 }
@@ -234,47 +244,209 @@ func hashDistillSummary(raw []byte, _ error) string {
 	return summaryHash(sum)
 }
 
-// distillLogCount keeps the number of project timeline entries and the header the archive's zone gives (logHeader),
-// which settleLogLocked compares to decide whether the timeline is current.
-type distillLogCount struct {
-	lines  int
-	header string
+type namedDistillStamp struct {
+	name  string
+	stamp distillFileStamp
 }
 
-// distillLogLines reuses the scan's path stat and checks the zone so a hit can skip even the header read. On a miss
-// it settles the log and opens it under the archive locks, then releases them before scanning the open file.
-func (s *Store) distillLogLines(slug, path string, info os.FileInfo) int {
+type projectDistillFile struct {
+	name  string
+	path  string
+	info  os.FileInfo
+	stamp distillFileStamp
+}
+
+type projectDistillMeta struct {
+	active    *projectDistillFile
+	shards    []projectDistillFile
+	totalSize int64
+	latestMod time.Time
+	shardSig  string
+}
+
+func (s *Store) projectDistillTimelineMeta(slug string) (projectDistillMeta, bool, error) {
+	var meta projectDistillMeta
+	if !validProjectSlug(slug) {
+		return meta, false, nil
+	}
+	shards, err := s.projectLogShardPaths(slug)
+	if err != nil {
+		return meta, false, err
+	}
+	if len(shards) > 0 {
+		digest := sha256.New()
+		for _, shardPath := range shards {
+			info, err := os.Lstat(shardPath)
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) {
+					continue
+				}
+				return meta, false, err
+			}
+			if !info.Mode().IsRegular() || info.Size() == 0 {
+				continue
+			}
+			name := filepath.Base(shardPath)
+			meta.shards = append(meta.shards, projectDistillFile{
+				name:  name,
+				path:  shardPath,
+				info:  info,
+				stamp: distillStamp(info),
+			})
+			meta.totalSize += info.Size()
+			if info.ModTime().After(meta.latestMod) {
+				meta.latestMod = info.ModTime()
+			}
+			_, _ = digest.Write([]byte(name))
+			_, _ = digest.Write([]byte{':'})
+			_, _ = digest.Write([]byte(strconv.FormatInt(info.Size(), 10)))
+			_, _ = digest.Write([]byte{'\n'})
+		}
+		if len(meta.shards) > 0 {
+			meta.shardSig = hex.EncodeToString(digest.Sum(nil))
+		}
+	}
+	activePath := s.path(KindProject, slug, "log.md")
+	if info, err := os.Lstat(activePath); err == nil {
+		if !info.Mode().IsRegular() {
+			return meta, false, &fs.PathError{Op: "stat", Path: activePath, Err: errors.New("not a regular file")}
+		}
+		meta.active = &projectDistillFile{
+			name:  "log.md",
+			path:  activePath,
+			info:  info,
+			stamp: distillStamp(info),
+		}
+		meta.totalSize += info.Size()
+		if info.ModTime().After(meta.latestMod) {
+			meta.latestMod = info.ModTime()
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return meta, false, err
+	}
+	if meta.active == nil && len(meta.shards) == 0 {
+		return meta, false, nil
+	}
+	return meta, true, nil
+}
+
+// distillLogCount keeps the number of project timeline entries across archive shards and active log.md,
+// the archive zone header (logHeader), and the shard stamps observed when counted.
+type distillLogCount struct {
+	lines     int
+	header    string
+	hasActive bool
+	shards    []namedDistillStamp
+}
+
+func (c distillLogCount) matchesMeta(savedStamp distillFileStamp, meta projectDistillMeta, header string) bool {
+	if c.header != header || c.hasActive != (meta.active != nil) || len(c.shards) != len(meta.shards) {
+		return false
+	}
+	if meta.active != nil && savedStamp != meta.active.stamp {
+		return false
+	}
+	for i, sh := range meta.shards {
+		if c.shards[i].name != sh.name || c.shards[i].stamp != sh.stamp {
+			return false
+		}
+	}
+	return true
+}
+
+// distillLogLines reuses the scan's path stats and checks the zone so a hit can skip even the header read. On a miss
+// it settles the active log and opens it under the archive locks, then releases them before scanning the open files.
+func (s *Store) distillLogLines(slug string, meta projectDistillMeta) int {
 	key := distillSourceKey{KindProject, slug}
 	c := &s.distillLogCounts
 	s.lockArchive()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	header := logHeader(s.zoneLocked())
-	if saved, ok := c.match(key, info); ok && saved.header == header {
+	if saved, ok := c.entries[key]; ok && saved.value.matchesMeta(saved.stamp, meta, header) {
 		s.unlockArchive()
-		return saved.lines
+		return saved.value.lines
 	}
 	c.forgetLocked(key)
 	c.reads++
 	_, settleErr := s.settleLogLocked(slug)
-	f, err := os.Open(path)
+	var activeFile *os.File
+	var activeBefore os.FileInfo
+	var activeErr error
+	if meta.active != nil {
+		activeFile, activeBefore, activeErr = openRegularFileStrict(meta.active.path)
+	}
 	s.unlockArchive()
-	if err != nil {
-		return 0
+
+	count := distillLogCount{
+		header:    header,
+		hasActive: meta.active != nil,
 	}
-	defer f.Close()
-	before, err := f.Stat()
-	if err != nil {
-		return 0
+	stable := settleErr == nil
+	var scanErr error
+	if activeFile != nil {
+		defer activeFile.Close()
+		if activeBefore.Size() > 0 {
+			if err := scanLogFile(activeFile, activeBefore.Size(), func([]byte) bool {
+				count.lines++
+				return true
+			}); err != nil {
+				scanErr = err
+			}
+		}
+		if after, err := activeFile.Stat(); err != nil || !after.Mode().IsRegular() || distillStamp(after) != distillStamp(activeBefore) {
+			stable = false
+		}
+	} else if meta.active != nil {
+		if activeErr != nil {
+			scanErr = activeErr
+		}
+		stable = false
 	}
-	count := distillLogCount{header: header}
-	err = scanLogFile(f, before.Size(), func([]byte) bool {
-		count.lines++
-		return true
-	})
+
+	if len(meta.shards) > 0 {
+		count.shards = make([]namedDistillStamp, 0, len(meta.shards))
+		for _, sh := range meta.shards {
+			f, before, err := openRegularFileStrict(sh.path)
+			if err != nil {
+				stable = false
+				continue
+			}
+			if before.Size() > 0 {
+				if err := scanLogFile(f, before.Size(), func([]byte) bool {
+					count.lines++
+					return true
+				}); err != nil {
+					scanErr = err
+				}
+			}
+			after, statErr := f.Stat()
+			_ = f.Close()
+			if statErr != nil || !after.Mode().IsRegular() || distillStamp(after) != distillStamp(before) {
+				stable = false
+				continue
+			}
+			count.shards = append(count.shards, namedDistillStamp{name: sh.name, stamp: distillStamp(before)})
+		}
+		if len(count.shards) != len(meta.shards) {
+			stable = false
+		}
+	}
+
 	// The scan still uses lines read after a failed settle or before a read error, as scanLog does.
-	if settleErr == nil && err == nil {
-		c.remember(key, f, before, count)
+	if stable && scanErr == nil {
+		var activeStamp distillFileStamp
+		if activeBefore != nil {
+			activeStamp = distillStamp(activeBefore)
+		}
+		if c.entries == nil {
+			c.entries = make(map[distillSourceKey]distillFileValue[distillLogCount])
+		}
+		size := distillValueBytes(key, count)
+		if c.bytes+size <= c.byteLimitLocked() {
+			c.entries[key] = distillFileValue[distillLogCount]{stamp: activeStamp, value: count, size: size}
+			c.bytes += size
+		}
 	}
 	return count.lines
 }

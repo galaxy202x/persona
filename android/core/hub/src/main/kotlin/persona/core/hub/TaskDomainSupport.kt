@@ -9,9 +9,14 @@ import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.booleanOrNull
 import persona.core.contracts.JsonCodec
+import persona.core.contracts.Supervision
 import persona.core.contracts.Todo
+import persona.core.contracts.parseTime
 import persona.core.contracts.generated.CoreTaskPhase
 import persona.core.contracts.generated.CoreTaskPriority
+import persona.core.contracts.generated.CoreTaskWorking
+import persona.core.contracts.generated.CoreTaskWorkingReason
+import persona.core.contracts.generated.RolePipelineSummary
 import persona.core.contracts.generated.TodoBoardDue
 import persona.core.contracts.generated.TodoBoardDueGroup
 import persona.core.contracts.generated.TodoBoardDueKey
@@ -45,6 +50,13 @@ internal data class CoreTaskCountsWire(
     @SerialName("needs_you") val needsYou: Int = 0,
 )
 
+/** What a needs_you summary says the owner must decide: the most urgent ask's kind and when it began (#38669). */
+@Serializable
+internal data class CoreTaskNeedsWire(
+    val kind: String? = null,
+    val since: String? = null,
+)
+
 /**
  * The deliberately narrow Core TaskSummary projection. Nested task state is not decoded here: a list response must
  * never replace the rich agents, supervision, asks or checks already known for the same row.
@@ -67,6 +79,15 @@ internal data class CoreTaskRowWire(
     val priority: CoreTaskPriority? = null,
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
+    val needs: CoreTaskNeedsWire? = null,
+    /** The conversation that started the task, when it has one; absent from older managers. */
+    val origin: String? = null,
+    /** The conversation supervising the task, when one is set; absent from older managers. */
+    val supervisor: String? = null,
+    /** Why a working task is working; needed to fold a supervisor's review round without a detail read. */
+    val working: CoreTaskWorking? = null,
+    /** Compact role-orchestration pipeline summary (`role_pipeline`); null when absent or from older hubs. */
+    @SerialName("role_pipeline") val rolePipeline: RolePipelineSummary? = null,
 )
 
 internal fun CoreTaskRowWire.phaseValue(): TodoPhase = when (phase) {
@@ -105,7 +126,13 @@ internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boole
     // Undo leaves updated_at alone. Older summaries also omit seen_at, so confirm a disappearing mark
     // against the detail before clearing it, within the existing limit on detail reads.
     if (seenAt == null && previous?.seenAt != null) return true
-    if (previous == null || previous.updatedAt == updatedAt) return false
+    if (previous == null) return false
+    if (previous.updatedAt == updatedAt) {
+        // Supervision reviews and later decision rounds replace the open ask without bumping todos.updated_at
+        // (#42750), so an equal timestamp must still refresh when the waiting state moved. An unchanged waiting
+        // state keeps the cached detail and its dedup.
+        return waitingStateAdvanced(previous)
+    }
     // A changed rich row can have changed dependencies, images, plan fields or delivery state that TaskSummary does
     // not carry. Refresh a small bounded number below instead of replacing those fields with empty defaults.
     // A working task that changed while its row is still narrow is one an Agent is bound to and nobody has read yet.
@@ -113,9 +140,38 @@ internal fun CoreTaskRowWire.needsBoundedDetail(previous: Todo?, detailed: Boole
         previous.delivery != null || previous.check != null || previous.after.isNotEmpty() || previous.images.isNotEmpty()
 }
 
+/**
+ * Whether the summary's waiting state is a new round the cached [previous] detail does not hold yet. The server keeps
+ * `updated_at` frozen across a supervision review and subsequent asks, but moves `phase`, `ask_pending` and
+ * `needs.since`; the latter is the open ask's `asked_at` (#42750).
+ */
+private fun CoreTaskRowWire.waitingStateAdvanced(previous: Todo): Boolean {
+    // The first pending ask with no known ask is handled before the timestamp check; here a cleared pending flag
+    // means the ask was answered while updated_at stayed frozen.
+    if (askPending == false && previous.ask != null) return true
+    val previousPhase = previous.view?.phase
+    if (previousPhase != null && previousPhase != phaseValue()) return true
+
+    val needs = needs ?: return false
+    val since = needs.since?.let(::parseTime)
+    if (since != null) {
+        val knownSince = listOfNotNull(
+            previous.ask?.askedAt?.let(::parseTime),
+            previous.view?.since?.let(::parseTime),
+        )
+        if (knownSince.isEmpty() || since.isAfter(knownSince.max())) return true
+    }
+    val previousKind = previous.view?.asks?.firstOrNull()?.kind
+    if (needs.kind != null && previousKind != null && needs.kind != previousKind) return true
+    return false
+}
+
 /** Folds a narrow summary into the richest row already known, retaining every field the summary does not return. */
 internal fun CoreTaskRowWire.mergeInto(previous: Todo?, owner: String?): Todo {
     val phase = phaseValue()
+    val direction = effectiveDirectionId?.trim()?.takeIf { it.isNotEmpty() }
+    val summaryOrigin = origin?.trim()?.takeIf { it.isNotEmpty() }
+    val summarySupervisor = supervisor?.trim()?.takeIf { it.isNotEmpty() }
     val section = sectionValue(previous)
     val oldView = previous?.view
     val canWait = section == TodoListSection.CanWait
@@ -150,11 +206,56 @@ internal fun CoreTaskRowWire.mergeInto(previous: Todo?, owner: String?): Todo {
         priority = priority?.raw?.takeUnless { it.isEmpty() || it == "normal" },
         directionId = base.directionId,
         effectiveDirectionId = effectiveDirectionId,
+        origin = summaryOrigin ?: base.origin ?: direction,
+        supervision = narrowSupervision(base, summarySupervisor, direction),
+        rolePipeline = rolePipeline ?: base.rolePipeline,
         manager = owner ?: base.manager,
         itemType = "task",
         ask = if (askPending == false) null else base.ask,
         view = view,
     )
+}
+
+/**
+ * Maps the narrow Core summary's conversation attribution onto the wide row, mirroring Web `taskSummaryToTodo`:
+ * the server supervisor wins, a working review round marks the supervisor's review, a pending_review task waits on the
+ * owner's verification, and an older Hub keeps the resolved direction as the legacy home. Rich fields already known
+ * for the row are preserved.
+ */
+private fun CoreTaskRowWire.narrowSupervision(
+    base: Todo,
+    summarySupervisor: String?,
+    direction: String?,
+): Supervision? {
+    val existing = base.supervision
+    val fallbackSupervisor = existing?.supervisor?.trim()?.takeIf { it.isNotEmpty() }
+        ?: summarySupervisor
+        ?: direction
+        ?: ""
+    val reviewing = phase == CoreTaskPhase.Working && working?.reason == CoreTaskWorkingReason.Reviewing
+    if (phase == CoreTaskPhase.PendingReview) {
+        val sup = existing?.copy(
+            supervisor = existing.supervisor.ifBlank { fallbackSupervisor },
+            state = "user_check",
+        ) ?: Supervision(supervisor = fallbackSupervisor, state = "user_check")
+        return sup
+    }
+    if (reviewing) {
+        return existing?.copy(
+            supervisor = existing.supervisor.ifBlank { fallbackSupervisor },
+            state = "pending_review",
+        ) ?: Supervision(supervisor = fallbackSupervisor, state = "pending_review")
+    }
+    if (summarySupervisor != null) {
+        return if (existing == null) {
+            Supervision(supervisor = summarySupervisor)
+        } else if (existing.supervisor.isBlank()) {
+            existing.copy(supervisor = summarySupervisor)
+        } else {
+            existing
+        }
+    }
+    return existing
 }
 
 /** Decodes one Personal To-do item without applying Core-only nested projections to it. */

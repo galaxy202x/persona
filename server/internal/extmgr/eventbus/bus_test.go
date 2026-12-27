@@ -3006,3 +3006,356 @@ func TestSubscribeNoStoreAndDuplicateStartingID(t *testing.T) {
 	}
 	bus.Close()
 }
+
+func TestDeliverGapActivatesIdleSubscriber(t *testing.T) {
+	topic := HostTopics()[0]
+	store := NewMemoryStore()
+	state := Subscription{
+		id: "example/gap-idle", extension: "example", topics: []string{topic}, durable: true,
+		nextSeq: 5, delivered: 0, floor: 3,
+		pending: []Record{
+			{seq: 4, topic: topic, payload: json.RawMessage(`{"n":4}`)},
+		},
+	}
+	if err := store.Save(t.Context(), state); err != nil {
+		t.Fatal(err)
+	}
+
+	var active atomic.Bool
+	var mu sync.Mutex
+	var order []string
+	var deliveredEvents []captured
+	sub := NewSubscriber("example/gap-idle", "example", []string{topic}, func(_ context.Context, event string, params map[string]any) error {
+		if !active.Load() {
+			return ErrNotRunning
+		}
+		mu.Lock()
+		order = append(order, event)
+		deliveredEvents = append(deliveredEvents, captured{event: event, params: params})
+		mu.Unlock()
+		return nil
+	}).WithDurable().WithActivate(func(context.Context) error {
+		mu.Lock()
+		order = append(order, "activate")
+		mu.Unlock()
+		active.Store(true)
+		return nil
+	})
+
+	bus := New(store)
+	defer bus.Close()
+	if err := bus.Subscribe(t.Context(), sub); !errors.Is(err, ErrGap) {
+		t.Fatalf("Subscribe() error = %v, want ErrGap", err)
+	}
+
+	waitFor(t, "activation, gap, and retained event", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(deliveredEvents) == 2
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !reflect.DeepEqual(order, []string{"activate", "event.gap", "event." + topic}) {
+		t.Fatalf("order = %v, want [activate event.gap event.%s]", order, topic)
+	}
+	if deliveredEvents[0].params["from"] != 1 || deliveredEvents[0].params["to"] != 3 {
+		t.Fatalf("gap params = %v, want from=1 to=3", deliveredEvents[0].params)
+	}
+	if int(deliveredEvents[1].params["n"].(float64)) != 4 {
+		t.Fatalf("retained event = %v, want n=4", deliveredEvents[1].params)
+	}
+}
+
+func TestDeliverGapDropsWhenRevokedOrStale(t *testing.T) {
+	topics := HostTopics()
+	topicA, topicB := topics[0], topics[1]
+
+	t.Run("revoked guard drops gap without notifying", func(t *testing.T) {
+		store := NewMemoryStore()
+		state := Subscription{
+			id: "example/gap-revoked", extension: "example", topics: []string{topicA}, durable: true,
+			nextSeq: 4, delivered: 0, floor: 3,
+		}
+		if err := store.Save(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		rec := &recorder{}
+		sub := durableSubscriber("example/gap-revoked", "example", []string{topicA}, rec).
+			WithGuard(func(string) error { return ErrRevoked })
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); !errors.Is(err, ErrGap) {
+			t.Fatalf("Subscribe() error = %v, want ErrGap", err)
+		}
+		waitFor(t, "revoked gap offset persisted", func() bool {
+			return delivered(t, store, "example/gap-revoked") == 3
+		})
+		if rec.count() != 0 {
+			t.Fatalf("revoked subscriber received %+v, want 0 notifications", rec.snapshot())
+		}
+	})
+
+	t.Run("partial revocation filters gap topics", func(t *testing.T) {
+		store := NewMemoryStore()
+		var gate atomic.Bool
+		gate.Store(true)
+		rec := &recorder{notify: func(ctx context.Context, event string, params map[string]any) error {
+			if event == "event."+topicA && params["hold"] == true {
+				waitFor(t, "release hold", func() bool { return !gate.Load() })
+			}
+			return nil
+		}}
+		var revokeA atomic.Bool
+		sub := durableSubscriber("example/gap-partial", "example", []string{topicA, topicB}, rec).
+			WithQueue(1).
+			WithGuard(func(topic string) error {
+				if topic == topicA && revokeA.Load() {
+					return ErrRevoked
+				}
+				return nil
+			})
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); err != nil {
+			t.Fatal(err)
+		}
+		// Hold seq 1 in flight, then overflow seq 2 (topicA) and seq 3 (topicB).
+		bus.Publish(topicA, map[string]any{"hold": true})
+		waitFor(t, "seq 1 in flight", func() bool { return rec.count() == 1 })
+		bus.Publish(topicA, map[string]any{"n": 2})
+		bus.Publish(topicB, map[string]any{"n": 3})
+		bus.Publish(topicB, map[string]any{"n": 4})
+		revokeA.Store(true)
+		gate.Store(false)
+
+		waitFor(t, "filtered gap and retained event", func() bool {
+			return delivered(t, store, "example/gap-partial") == 4
+		})
+		var gapEvent *captured
+		for _, ev := range rec.snapshot() {
+			if ev.event == "event.gap" {
+				c := ev
+				gapEvent = &c
+				break
+			}
+		}
+		if gapEvent == nil {
+			t.Fatalf("expected event.gap in %+v", rec.snapshot())
+		}
+		if got, _ := gapEvent.params["topics"].([]string); !reflect.DeepEqual(got, []string{topicB}) {
+			t.Fatalf("gap topics = %v, want [%s] (revoked %s must be filtered)", got, topicB, topicA)
+		}
+	})
+
+	t.Run("restored unknown gap widened by revoked pending trim still delivers for allowed topic", func(t *testing.T) {
+		store := NewMemoryStore()
+		// Persisted state has an unreported gap 1..2 whose topics are unknown, plus
+		// two retained pending records (seq 3 on topicA, seq 4 on topicB).
+		// Restoring with queue capacity 1 trims seq 3 (topicA) into the existing gap,
+		// leaving gap 1..3 with known topic [topicA] plus unknown range 1..2.
+		// Even when topicA is revoked, topicB remains allowed so event.gap must still
+		// be delivered (without leaking revoked topicA in params["topics"]).
+		state := Subscription{
+			id: "example/gap-partial-unknown", extension: "example", topics: []string{topicA, topicB}, durable: true,
+			nextSeq: 5, delivered: 0, floor: 2,
+			pending: []Record{
+				{seq: 3, topic: topicA, payload: json.RawMessage(`{"n":3}`)},
+				{seq: 4, topic: topicB, payload: json.RawMessage(`{"n":4}`)},
+			},
+		}
+		if err := store.Save(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		rec := &recorder{}
+		sub := durableSubscriber("example/gap-partial-unknown", "example", []string{topicA, topicB}, rec).
+			WithQueue(1).
+			WithGuard(func(topic string) error {
+				if topic == topicA {
+					return ErrRevoked
+				}
+				return nil
+			})
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); !errors.Is(err, ErrGap) {
+			t.Fatalf("Subscribe() error = %v, want ErrGap", err)
+		}
+		waitFor(t, "gap and retained allowed event delivered", func() bool {
+			return delivered(t, store, "example/gap-partial-unknown") == 4
+		})
+		events := rec.snapshot()
+		if len(events) != 2 || events[0].event != "event.gap" || events[1].event != "event."+topicB {
+			t.Fatalf("events = %+v, want [event.gap, event.%s]", events, topicB)
+		}
+		if events[0].params["from"] != 1 || events[0].params["to"] != 3 {
+			t.Fatalf("gap range = %v..%v, want 1..3", events[0].params["from"], events[0].params["to"])
+		}
+		if _, leaked := events[0].params["topics"]; leaked {
+			t.Fatalf("revoked topic leaked in gap params: %+v", events[0].params)
+		}
+	})
+
+	t.Run("activate ErrRevoked drops gap instead of spinning", func(t *testing.T) {
+		store := NewMemoryStore()
+		state := Subscription{
+			id: "example/gap-act-revoked", extension: "example", topics: []string{topicA}, durable: true,
+			nextSeq: 4, delivered: 0, floor: 3,
+		}
+		if err := store.Save(t.Context(), state); err != nil {
+			t.Fatal(err)
+		}
+		var activations atomic.Int32
+		sub := NewSubscriber("example/gap-act-revoked", "example", []string{topicA}, func(context.Context, string, map[string]any) error {
+			return ErrNotRunning
+		}).WithDurable().WithActivate(func(context.Context) error {
+			activations.Add(1)
+			return ErrRevoked
+		})
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); !errors.Is(err, ErrGap) {
+			t.Fatalf("Subscribe() error = %v, want ErrGap", err)
+		}
+		waitFor(t, "revoked activate drops gap", func() bool {
+			return delivered(t, store, "example/gap-act-revoked") == 3
+		})
+		if activations.Load() != 1 {
+			t.Fatalf("activations = %d, want 1", activations.Load())
+		}
+	})
+
+	t.Run("stale generation drops gap without notifying", func(t *testing.T) {
+		store := NewMemoryStore()
+		var gen atomic.Uint64
+		gen.Store(1)
+		hold := make(chan struct{})
+		entered := make(chan struct{}, 1)
+		var mu sync.Mutex
+		var seen []captured
+		sub := NewSubscriber("example/gap-stale", "example", []string{topicA}, func(_ context.Context, event string, params map[string]any) error {
+			mu.Lock()
+			seen = append(seen, captured{event: event, params: params})
+			mu.Unlock()
+			if params["hold"] == true {
+				select {
+				case entered <- struct{}{}:
+				default:
+				}
+				<-hold
+			}
+			return nil
+		}).WithDurable().WithQueue(1).WithGeneration(gen.Load)
+
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); err != nil {
+			t.Fatal(err)
+		}
+		bus.Publish(topicA, map[string]any{"hold": true})
+		awaitSignal(t, "seq 1 in flight under gen 1", entered)
+		// Overflow queue while seq 1 holds in-flight, creating a gap at seq 2.
+		bus.Publish(topicA, map[string]any{"n": 2})
+		bus.Publish(topicA, map[string]any{"n": 3})
+		// Replace process generation before releasing seq 1.
+		gen.Store(2)
+		close(hold)
+
+		waitFor(t, "stale gap and event dropped", func() bool {
+			return delivered(t, store, "example/gap-stale") == 3
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		if len(seen) != 1 || seen[0].event != "event."+topicA {
+			t.Fatalf("stale generation received %+v, want only initial seq 1", seen)
+		}
+	})
+}
+
+func TestPostActivationReChecksGenerationAndLatches(t *testing.T) {
+	topic := HostTopics()[0]
+
+	t.Run("first activation latches generation for subsequent events", func(t *testing.T) {
+		store := NewMemoryStore()
+		var gen atomic.Uint64
+		var mu sync.Mutex
+		var seen []int
+		sub := NewSubscriber("example/act-latch", "example", []string{topic}, func(_ context.Context, _ string, params map[string]any) error {
+			if gen.Load() == 0 {
+				return ErrNotRunning
+			}
+			mu.Lock()
+			seen = append(seen, int(params["n"].(float64)))
+			mu.Unlock()
+			return nil
+		}).WithDurable().WithGeneration(gen.Load).WithActivate(func(context.Context) error {
+			gen.Store(1)
+			return nil
+		})
+
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); err != nil {
+			t.Fatal(err)
+		}
+		bus.Publish(topic, map[string]any{"n": 1})
+		waitFor(t, "event 1 delivered after activation", func() bool {
+			return delivered(t, store, "example/act-latch") == 1
+		})
+
+		// Process restarts into generation 2; event 2 must be fenced out as stale
+		// because generation 1 was latched when activation delivered event 1.
+		gen.Store(2)
+		bus.Publish(topic, map[string]any{"n": 2})
+		waitFor(t, "stale event 2 dropped", func() bool {
+			return delivered(t, store, "example/act-latch") == 2
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		if !reflect.DeepEqual(seen, []int{1}) {
+			t.Fatalf("delivered events = %v, want [1] only (event 2 must drop under gen 2)", seen)
+		}
+	})
+
+	t.Run("generation change during activate blocks post-activation notify", func(t *testing.T) {
+		store := NewMemoryStore()
+		var gen atomic.Uint64
+		gen.Store(1)
+		var failNext atomic.Bool
+		var mu sync.Mutex
+		var seen []int
+		sub := NewSubscriber("example/act-stale", "example", []string{topic}, func(_ context.Context, _ string, params map[string]any) error {
+			if failNext.Swap(false) {
+				return ErrNotRunning
+			}
+			mu.Lock()
+			seen = append(seen, int(params["n"].(float64)))
+			mu.Unlock()
+			return nil
+		}).WithDurable().WithGeneration(gen.Load).WithActivate(func(context.Context) error {
+			// Activation brings up a new generation 2 after generation 1 already ran.
+			gen.Store(2)
+			return nil
+		})
+
+		bus := New(store)
+		defer bus.Close()
+		if err := bus.Subscribe(t.Context(), sub); err != nil {
+			t.Fatal(err)
+		}
+		bus.Publish(topic, map[string]any{"n": 1})
+		waitFor(t, "event 1 latched gen 1", func() bool {
+			return delivered(t, store, "example/act-stale") == 1
+		})
+
+		failNext.Store(true)
+		bus.Publish(topic, map[string]any{"n": 2})
+		waitFor(t, "event 2 dropped after stale activation", func() bool {
+			return delivered(t, store, "example/act-stale") == 2
+		})
+		mu.Lock()
+		defer mu.Unlock()
+		if !reflect.DeepEqual(seen, []int{1}) {
+			t.Fatalf("delivered events = %v, want [1] only (post-activate retry must not deliver to gen 2)", seen)
+		}
+	})
+}

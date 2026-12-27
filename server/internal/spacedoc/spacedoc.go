@@ -46,13 +46,27 @@ func block(s string) (int, int, bool) {
 	return a, b, strings.Count(s, begin) == 1 && strings.Count(s, end) == 1 && b >= a
 }
 
+func trimStateFraming(s string) string {
+	if strings.HasPrefix(s, "\r\n") {
+		s = s[2:]
+	} else {
+		s = strings.TrimPrefix(s, "\n")
+	}
+	if strings.HasSuffix(s, "\r\n") {
+		s = s[:len(s)-2]
+	} else {
+		s = strings.TrimSuffix(s, "\n")
+	}
+	return s
+}
+
 // ParseStateBlock reads the inner state with the node's framing removed.
 func ParseStateBlock(raw string) Text {
 	a, b, ok := block(raw)
 	if !ok {
 		return Text{}
 	}
-	return ParseText(strings.TrimSuffix(strings.TrimPrefix(raw[a:b], "\n"), "\n"))
+	return ParseText(trimStateFraming(raw[a:b]))
 }
 
 // ExtractManagedParts length-frames each raw block or orphan marker in source order.
@@ -128,6 +142,10 @@ func ReplaceState(old, state Text) (out outcome.Of[Text, Fail]) {
 }
 
 // MergeHumanAndState keeps the original user's bytes around the latest state.
-func MergeHumanAndState(original, latest Text) outcome.Of[Text, Fail] {
-	return ReplaceState(original, ParseStateBlock(latest.text))
+func MergeHumanAndState(original, latest Text) (out outcome.Of[Text, Fail]) {
+	a, b, ok := block(latest.text)
+	if !ok {
+		return out.Err(reject("no_state_block"))
+	}
+	return ReplaceState(original, ParseText(trimStateFraming(latest.text[a:b])))
 }

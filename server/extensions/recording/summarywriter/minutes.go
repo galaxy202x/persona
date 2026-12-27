@@ -6,11 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/kbdoc"
-	"github.com/nwverse/persona/server/extensions/recording/materialalgo/wire"
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	minutesalgo "github.com/nwverse/persona/server/extensions/recording/minutesalgo"
 	swprompt "github.com/nwverse/persona/server/extensions/recording/summarywriter/prompts"
 )
@@ -36,7 +37,8 @@ const (
 	minutesMergeTokens   = 8000
 	minutesMergeItems    = 100
 	minutesMergeDebate   = 24
-	minutesMaxSplitDepth = 3
+	minutesMaxSplitDepth = 3 // halvings of a part whose answer was too long
+	minutesJobLimit      = 45 * time.Minute
 )
 
 // WriteMinutes generates minutes for up to max due meetings, newest first.
@@ -52,16 +54,25 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 		return 0, err
 	}
 	now := s.clock()
-	var todo []dueItem
+	var all, todo []dueItem
 	for _, id := range ids {
 		m, _, exists, err := s.loadMeta(ctx, id)
 		if err != nil {
 			return 0, err
 		}
-		if !exists || !minutesDue(m, now) || s.later.waiting(id, m, now) {
+		if exists {
+			all = append(all, dueItem{id, m})
+		}
+	}
+	s.matchCalendar(ctx, all, now)
+	for _, d := range all {
+		if !minutesDue(d.m, now) || s.later.waiting(d.id, d.m, now) {
 			continue
 		}
-		todo = append(todo, dueItem{id, m})
+		if st, err := s.docs.ReadRecordingState(ctx, string(d.id)); err != nil || docwriter.MinutesHeld(st, now) {
+			continue // looked at again at the next round
+		}
+		todo = append(todo, d)
 	}
 	// Newest started first, mirroring the legacy selection.
 	sortDueNewest(todo)
@@ -91,7 +102,9 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 	return n, nil
 }
 
-// AskMinutes arms a manual minutes request and generates it immediately.
+// AskMinutes arms a manual minutes request and generates it immediately, or,
+// while the final transcript is awaited, leaves it to the round after that
+// (a result without minutes).
 func (s *Service) AskMinutes(ctx context.Context, id string) (*MinutesResult, error) {
 	did, err := domainID(id)
 	if err != nil {
@@ -116,7 +129,7 @@ func (s *Service) AskMinutes(ctx context.Context, id string) (*MinutesResult, er
 	if err := s.armMinutesAsk(ctx, did); err != nil {
 		return nil, err
 	}
-	return s.runMinutes(ctx, did, false)
+	return s.runUnlessHeld(ctx, did, false)
 }
 
 // AskMinutesSilent re-runs minutes without pushing a notification. It mirrors
@@ -149,14 +162,25 @@ func (s *Service) AskMinutesSilent(ctx context.Context, id string, silent bool) 
 	if err := s.armMinutesQuiet(ctx, did); err != nil {
 		return nil, err
 	}
-	return s.runMinutes(ctx, did, true)
+	return s.runUnlessHeld(ctx, did, true)
+}
+
+func (s *Service) runUnlessHeld(ctx context.Context, did kbdoc.DomainID, quiet bool) (*MinutesResult, error) {
+	st, err := s.docs.ReadRecordingState(ctx, string(did))
+	if err != nil {
+		return nil, err
+	}
+	if docwriter.MinutesHeld(st, s.clock()) {
+		return &minutesResult{ID: did, Quiet: quiet}, nil
+	}
+	return s.runMinutes(ctx, did, quiet)
 }
 
 // armMinutesAsk persists the manual-ask invalidation.
 func (s *Service) armMinutesAsk(ctx context.Context, did kbdoc.DomainID) error {
 	_, err := s.commitMeta(ctx, did, func(m *Meta) {
 		m.MinutesAsked = true
-		m.MatchedRev = 0
+		m.MatchedRev, m.MatchVersion = 0, docwriter.MatchVersion
 		m.MinutesRev = 0
 		clearMinutesFailures(m)
 		m.MinutesAsks++
@@ -172,22 +196,26 @@ func quietMinutes(m *Meta) bool {
 	return m.MinutesQuiet > 0 && m.MinutesQuiet == m.MinutesAsks
 }
 
-// armMinutesQuiet arms a photo/material-triggered quiet regeneration without
-// downgrading an already-pending non-silent request.
+// armMinutesQuiet arms a photo/material-triggered quiet regeneration.
 func (s *Service) armMinutesQuiet(ctx context.Context, did kbdoc.DomainID) error {
-	_, err := s.commitMeta(ctx, did, func(m *Meta) {
-		pendingFirst := m.MinutesState == "" && m.MinutesVersion == 0 && m.MinutesRev == 0
-		newText := m.MinutesState == stateReady && m.MinutesRev < m.Revision // an upload leaves the state as it is
-		pendingNonSilent := (m.MinutesState == statePending || pendingFirst || newText) && !quietMinutes(m)
-		m.MinutesRev = 0
-		clearMinutesFailures(m)
-		m.MinutesAsks++
-		if !pendingNonSilent {
-			m.MinutesQuiet = m.MinutesAsks
-		}
-		planMinutes(m)
-	})
+	_, err := s.commitMeta(ctx, did, remakeQuiet)
 	return err
+}
+
+// remakeQuiet has m's minutes made again without a notice, for a photo, a
+// document or the final transcript. Those still to be made for the first time
+// or on a request stay announced.
+func remakeQuiet(m *Meta) {
+	pendingFirst := m.MinutesState == "" && m.MinutesVersion == 0 && m.MinutesRev == 0
+	newText := m.MinutesState == stateReady && m.MinutesRev < m.Revision // an upload leaves the state as it is
+	pendingNonSilent := (m.MinutesState == statePending || pendingFirst || newText) && !quietMinutes(m)
+	m.MinutesRev = 0
+	clearMinutesFailures(m)
+	m.MinutesAsks++
+	if !pendingNonSilent {
+		m.MinutesQuiet = m.MinutesAsks
+	}
+	planMinutes(m)
 }
 
 func clearMinutesFailures(m *Meta) {
@@ -196,13 +224,8 @@ func clearMinutesFailures(m *Meta) {
 }
 
 // minutesDue reports whether a meeting is waiting for minutes.
-// Plain voice notes (kind "note" without a manual ask or matched calendar meeting)
-// do not trigger automatic minutes generation (parity with legacy Recording.IsMeeting).
 func minutesDue(m *Meta, now time.Time) bool {
-	if m.Kind == KindDay || m.Trimmed() {
-		return false
-	}
-	if m.Kind != KindMeeting && !m.MinutesAsked && m.Meeting == nil {
+	if m.Trimmed() || !docwriter.GetsMinutes(m) {
 		return false
 	}
 	if !m.Complete || m.Chars == 0 {
@@ -218,11 +241,6 @@ func minutesDue(m *Meta, now time.Time) bool {
 		return false
 	}
 	return true
-}
-
-type collectedPart struct {
-	lines  []minutesalgo.Line
-	answer minutesalgo.Answer
 }
 
 // runMinutes executes one generation and persists it.
@@ -241,7 +259,11 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 		return nil, ErrRecordingIncomplete
 	}
 
-	segRaw, err := s.loadPart(ctx, did, kbdoc.DocSegments)
+	segs, timing, err := s.docs.ReadRecord(ctx, string(did))
+	if err != nil {
+		return nil, err
+	}
+	segRaw, err := json.Marshal(segs)
 	if err != nil {
 		return nil, err
 	}
@@ -249,17 +271,17 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 	if made := s.later.made(did, m, text); made != nil {
 		return s.saveMinutes(ctx, did, made)
 	}
-	var segs []wire.RecordingSegment
-	if len(segRaw) > 0 {
-		if err := json.Unmarshal(segRaw, &segs); err != nil {
-			return nil, err
-		}
-	}
+	// After the checksum: a speaker named, merged or found since is no other text. Without them the minutes still come.
+	_ = s.docs.LabelSpeakers(ctx, string(did), segs, timing)
 	photos, arts, err := s.loadBooks(ctx, did)
 	if err != nil {
 		return nil, err
 	}
-	lines, materialsTruncated := buildMinutesLines(segs, photos, arts)
+	st, err := s.docs.ReadRecordingState(ctx, string(did))
+	if err != nil {
+		return nil, err
+	}
+	lines, materialsTruncated := buildMinutesLines(segs, timing, st.Spoken(), photos, arts)
 	if len(lines) == 0 {
 		return nil, ErrRecordingIncomplete
 	}
@@ -267,72 +289,48 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 	zone := s.zoneFor(m)
 	lang := langCode(s.languageOf(m))
 	owner := s.promptOwner(m, lang, photos, arts)
+	owner.Speakers = slices.ContainsFunc(lines, func(l minutesalgo.Line) bool { return l.Speaker != "" })
+	owner.PersonaSpoke = slices.ContainsFunc(lines, func(l minutesalgo.Line) bool { return l.Persona })
 	chunks, partial := minutesalgo.ChunkLines(lines, minutesOneCall, minutesChunk, minutesMaxChunks)
 	if len(chunks) == 0 {
 		return nil, ErrRecordingIncomplete
 	}
 
 	start := m.StartedAt
-	end := recordingEndTime(m)
+	end := docwriter.RecordingEnd(m)
 	meetingInput := swprompt.MeetingInput{
 		Pinned: m.Tagging.Pinned, Title: s.recordingTitle(m), Meeting: meetingName(m),
 		Location: calendarLocation(m), Weekday: weekdayZH[start.In(zone).Weekday()],
 		Language: m.Language, Start: start.In(zone), End: end.In(zone),
 		Minutes: int(m.Duration / 60),
 	}
-	if m.Calendar != nil {
-		meetingInput.Attendees = m.Calendar.Attendees
-	}
-
-	var (
-		answer minutesalgo.Answer
-		read   []minutesalgo.Line
-	)
-	if len(chunks) == 1 {
-		chunk := chunks[0]
-		user := swprompt.MinutesInput{
-			MeetingInput: meetingInput, Part: 1, Parts: 1,
-			Transcript: minutesalgo.RenderMinutesLines(chunk, start, zone),
-		}
-		if err := s.askPart(ctx, did, PurposeMeetingMinutes, swprompt.MinutesSystem(owner), swprompt.MinutesUser(user), minutesTokens, func(raw []byte) (err error) {
-			answer, err = decodeMinutesAnswer(raw)
-			return err
-		}); err != nil {
-			return s.recordMinutesFailure(ctx, did, m, err)
-		}
-		read = chunk
+	people, joined := minutesPeople(st)
+	if joined {
+		meetingInput.Participants = people
 	} else {
-		collected := make([]collectedPart, 0, len(chunks))
-		for i, chunk := range chunks {
-			user := swprompt.MinutesInput{
-				MeetingInput: meetingInput, Part: i + 1, Parts: len(chunks),
-				Transcript: minutesalgo.RenderMinutesLines(chunk, start, zone),
-			}
-			var ans minutesalgo.Answer
-			if err := s.askPart(ctx, did, PurposeMeetingMinutes, swprompt.MinutesSystem(owner), swprompt.MinutesUser(user), minutesTokens, func(raw []byte) (err error) {
-				ans, err = decodeMinutesAnswer(raw)
-				return err
-			}); err != nil {
-				return s.recordMinutesFailure(ctx, did, m, err)
-			}
-			collected = append(collected, collectedPart{lines: chunk, answer: ans})
-		}
-		merged, mergedRead, err := s.mergeMinutes(ctx, owner, meetingInput, collected, start, zone, m)
-		if err != nil {
-			return s.recordMinutesFailure(ctx, did, m, err)
-		}
-		answer, read = merged, mergedRead
+		meetingInput.Attendees = people
 	}
 
-	people, joined := minutesPeople(m)
+	calls := minutesCalls{s: s, did: did, m: m, owner: owner, meeting: meetingInput, start: start, zone: zone}
+	jobCtx, cancel := context.WithTimeout(ctx, s.minutesJob)
+	defer cancel()
+	answer, read, err := calls.write(jobCtx, chunks)
+	if err != nil {
+		if ctx.Err() == nil && jobCtx.Err() != nil {
+			err = fmt.Errorf("%w: the calls of one recording took %v: %v", ErrModelTimeout, s.minutesJob, err)
+		}
+		return s.recordMinutesFailure(ctx, did, m, err)
+	}
+
 	built, _, err := minutesalgo.BuildMinutes(minutesalgo.BuildInput{
 		Answer: answer, Read: read, Zone: zone, Language: lang,
 		RecordingTitle: m.Title, CalendarTitle: calendarTitle(m),
 		UntitledTitle: m.Name, ModelTitle: livealgoTitleLine(answer.Title),
 		When:  minutesalgo.MinutesWhen(start, end, zone),
-		Start: start, End: end, Day: start.In(zone).Format(time.DateOnly),
+		Start: start.In(zone), End: end.In(zone), Day: start.In(zone).Format(time.DateOnly),
 		CalendarLocation: calendarLocation(m), People: people, Joined: joined,
 		CalendarAttendees: calendarAttendees(m),
+		Numbered:          owner.Speakers, StoreSpan: true, // setSpeakers drops it where no timeline can come
 	})
 	if err != nil {
 		return s.recordMinutesFailure(ctx, did, m, err)
@@ -340,20 +338,6 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 	built.Partial = partial
 	built.MaterialsTruncated = materialsTruncated
 	built.References = minutesalgo.BuildReferences(referenceSources(arts), citedSet(built))
-	clock := func(sec float64) string {
-		return "[" + start.Add(time.Duration(sec*float64(time.Second))).In(zone).Format("15:04:05") + "] "
-	}
-	renderOpts := minutesRenderOptions(lang, clock, minutesalgo.EscapeStars, func(p minutesalgo.StoredPosition) string {
-		if p.Who != "" {
-			return "（" + p.Who + "）"
-		}
-		return ""
-	})
-	if built.Overview != nil {
-		built.Markdown = minutesalgo.RenderOverview(built, renderOpts)
-	} else {
-		built.Markdown = minutesalgo.RenderMinutes(built, renderOpts)
-	}
 
 	// Carry forward the previous version and confirmed todos.
 	var oldDoc *minutesDoc
@@ -380,7 +364,6 @@ func (s *Service) runMinutes(ctx context.Context, did kbdoc.DomainID, quiet bool
 			doc.Actions[i].TodoID = tid
 		}
 	}
-	doc.Markdown = built.Markdown
 
 	return s.saveMinutes(ctx, did, &madeMinutes{doc: doc, from: m, text: text, title: built.ModelTitle, quiet: quiet && quietMinutes(m)})
 }
@@ -407,6 +390,11 @@ func (s *Service) saveMinutes(ctx context.Context, did kbdoc.DomainID, made *mad
 		// version that already exists.
 		nextVersion := max(doc.Version, cur.MinutesVersion+1)
 		doc.Version = nextVersion
+		sp, unchanged, err := s.docs.SpeakersForMinutes(ctx, did)
+		if err != nil {
+			return kbdoc.Commit{}, err
+		}
+		setSpeakers(doc, sp)
 		// minutes_rev says what they were made from. The Android app reads the document's own number as 32 bits, and a
 		// phone's clock number would keep it from opening the recording.
 		stored := *doc
@@ -433,7 +421,7 @@ func (s *Service) saveMinutes(ctx context.Context, did kbdoc.DomainID, made *mad
 			cur.AITitle, cur.AITitleFrom = made.title, "minutes"
 		}
 		cur.Updated = doc.GeneratedAt
-		cur.Name = deriveName(cur, s.zoneFor(cur))
+		cur.Name = s.nameOf(cur)
 		rawMeta, err := encodeMeta(cur)
 		if err != nil {
 			return kbdoc.Commit{}, err
@@ -441,10 +429,9 @@ func (s *Service) saveMinutes(ctx context.Context, did kbdoc.DomainID, made *mad
 		return kbdoc.Commit{
 			DomainID:     did,
 			BaseRevision: curRev,
-			Docs: []kbdoc.DocPart{
-				{Kind: kbdoc.DocMinutes, Content: docRaw},
-				{Kind: kbdoc.DocMeta, Content: rawMeta},
-			},
+			Docs: append(unchanged,
+				kbdoc.DocPart{Kind: kbdoc.DocMinutes, Content: docRaw},
+				kbdoc.DocPart{Kind: kbdoc.DocMeta, Content: rawMeta}),
 		}, nil
 	})
 	if err != nil {
@@ -464,6 +451,9 @@ func (s *Service) saveMinutes(ctx context.Context, did kbdoc.DomainID, made *mad
 func (s *Service) completeJSON(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
 	if s.model == nil {
 		return nil, ErrModelUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, wrapModelError(err) // out of time between two calls: the next one is not paid for
 	}
 	raw, err := s.model.CompleteJSON(ctx, purpose, system, user, maxTokens)
 	if err != nil {
@@ -493,8 +483,8 @@ func (s *Service) recordMinutesFailure(ctx context.Context, did kbdoc.DomainID, 
 	becameFailed := false
 	_, commitErr := s.commitMeta(ctx, did, func(cur *Meta) {
 		becameFailed = false
-		if cur.Revision != m.Revision {
-			return // the older text's failure says nothing about the new one
+		if cur.Revision != m.Revision || cur.MinutesAsks != m.MinutesAsks {
+			return // the failure of an older text or request says nothing about the new one, which has all its tries
 		}
 		if cur.MinutesFailRev != cur.Revision { // each text has its own tries
 			cur.MinutesFails, cur.MinutesTimeouts = 0, 0
@@ -549,6 +539,8 @@ func (s *Service) commitMeta(ctx context.Context, did kbdoc.DomainID, mutate fun
 // planMinutes mirrors recordingwire.PlanMinutes.
 func planMinutes(m *Meta) {
 	switch {
+	case !docwriter.GetsMinutes(m):
+		m.MinutesState = ""
 	case m.Trimmed():
 		m.MinutesState = stateReady
 	case m.Complete && m.Chars == 0:

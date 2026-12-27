@@ -140,6 +140,7 @@ struct RootView: View {
         let _ = PerfTrace.body("RootView")
         #endif
         let extensionSource = ExtensionSlots.source(model)
+        let readingTypeSize = model.textSize.applied(to: systemTypeSize)
         Group {
             if let ref = model.pairingEngineMachine {
                 PairingEngineView(ref: ref)
@@ -254,14 +255,14 @@ struct RootView: View {
         .tint(Theme.accent)
         .fontDesign(model.style.fontDesign)
         // The interface stops at xxxLarge; reading content takes the chosen size on to AX5 (`readingContent()`).
-        .dynamicTypeSize(Theme.interfaceTypeSize(model.textSize.applied(to: systemTypeSize)))
-        .environment(\.shellBaseTypeSize, Theme.interfaceTypeSize(model.textSize.applied(to: systemTypeSize)))
-        .environment(\.readingTypeSize, model.textSize.applied(to: systemTypeSize))
+        .dynamicTypeSize(Theme.interfaceTypeSize(readingTypeSize))
+        .environment(\.shellBaseTypeSize, Theme.interfaceTypeSize(readingTypeSize))
+        .environment(\.readingTypeSize, readingTypeSize)
         .buiTheme(.persona())
         // No scroll bars anywhere (2026-10-31, the user: they look bad); the environment reaches every ScrollView,
         // List and sheet below. UIKit scroll views (MonoTextView, the terminal, web views) turn theirs off themselves.
         .scrollIndicators(.hidden)
-        .markdownInlineImageProvider(MathInlineImages()).markdownImageProvider(WebMarkdownImages()) // inline formulas in every Markdown (MathMarkdown)
+        .mathInlineImages(typeSize: readingTypeSize).markdownImageProvider(WebMarkdownImages()) // inline formulas in every Markdown (MathMarkdown)
         // On iOS the shell and the tabs show the toasts in a window of their own (`ToastWindow`), over their covers and
         // sheets too: drawn here, the tabs' Saved to Photos was under the image viewer and the share card (#1492). Where
         // there is no such window they are drawn here: a pairing link that failed on the welcome page said nothing (#4273).

@@ -16,15 +16,22 @@ import (
 // trailing .git, from such a name or an HTTP(S) repository URL. It is "" when raw is not a repository name.
 func Normalize(raw string) string {
 	raw = strings.ToLower(strings.TrimSpace(raw))
-	raw = strings.TrimSuffix(raw, ".git")
 	if raw == "" || strings.ContainsAny(raw, "?#\r\n\t ") {
 		return ""
 	}
+	defaultPort := ""
 	if strings.Contains(raw, "://") {
-		raw = strings.TrimPrefix(raw, "https://")
-		raw = strings.TrimPrefix(raw, "http://")
+		switch {
+		case strings.HasPrefix(raw, "https://"):
+			raw, defaultPort = strings.TrimPrefix(raw, "https://"), "443"
+		case strings.HasPrefix(raw, "http://"):
+			raw, defaultPort = strings.TrimPrefix(raw, "http://"), "80"
+		default:
+			return ""
+		}
 	}
 	raw = strings.Trim(raw, "/")
+	raw = strings.TrimSuffix(raw, ".git")
 	parts := strings.Split(raw, "/")
 	if len(parts) < 2 {
 		return ""
@@ -42,13 +49,16 @@ func Normalize(raw string) string {
 			if err != nil || port < 1 || port > 65535 {
 				return ""
 			}
+			if defaultPort != "" && portText == defaultPort {
+				parts[0] = host
+			}
 			continue
 		}
 		if !validSegment(part) {
 			return ""
 		}
 	}
-	return raw
+	return strings.Join(parts, "/")
 }
 
 func validSegment(part string) bool {
@@ -87,11 +97,13 @@ func Split(raw string) Ref {
 // Requested is the repository a request names: its HTTP(S) repository URL when that has a host and a path and no
 // credentials, else its repository name.
 func Requested(repository, repositoryURL string) Ref {
-	if u, err := url.Parse(strings.TrimSpace(repositoryURL)); err == nil && u.Host != "" && u.User == nil &&
-		(u.Scheme == "https" || u.Scheme == "http") {
-		path := strings.Trim(strings.TrimSuffix(u.Path, ".git"), "/")
-		if path != "" {
-			return Ref{host: strings.ToLower(u.Host), path: strings.ToLower(path)}
+	trimmed := strings.TrimSpace(repositoryURL)
+	if u, err := url.Parse(trimmed); err == nil && u.Host != "" && u.User == nil &&
+		(u.Scheme == "https" || u.Scheme == "http") && !u.ForceQuery && u.RawQuery == "" && u.Fragment == "" {
+		if normalized := Normalize(trimmed); normalized != "" {
+			if host, path, ok := strings.Cut(normalized, "/"); ok && path != "" {
+				return Ref{host: host, path: path}
+			}
 		}
 	}
 	return Split(repository)

@@ -32,7 +32,7 @@ type LoginLimiter struct {
 }
 
 func (l *LoginLimiter) sweep(now time.Time) {
-	if now.Before(l.nextSweep) {
+	if !l.nextSweep.IsZero() && now.Before(l.nextSweep) && l.nextSweep.Sub(now) <= time.Minute {
 		return
 	}
 	for key, b := range l.buckets {
@@ -54,7 +54,18 @@ func (l *LoginLimiter) Retry(key string, now time.Time, cfg LoginPolicy) time.Du
 		if !now.Before(b.until) {
 			delete(l.buckets, key)
 		} else if b.blocked {
+			if cfg != nil {
+				if maxBlock := cfg.Block(); maxBlock > 0 && b.until.Sub(now) > maxBlock {
+					b.until = now.Add(maxBlock)
+					l.buckets[key] = b
+				}
+			}
 			return b.until.Sub(now)
+		} else if cfg != nil {
+			if maxWin := cfg.Window(); maxWin > 0 && b.until.Sub(now) > maxWin {
+				b.until = now.Add(maxWin)
+				l.buckets[key] = b
+			}
 		}
 	}
 	return 0
@@ -81,16 +92,23 @@ func (l *LoginLimiter) Fail(key string, now time.Time, cfg LoginPolicy) int {
 	if l.buckets == nil {
 		l.buckets = map[string]loginBucket{}
 	}
+	maxSources := cfg.MaxSources()
 	b, exists := l.buckets[key]
-	if !exists && len(l.buckets) >= cfg.MaxSources() {
+	if !exists && len(l.buckets) >= maxSources {
 		l.nextSweep = time.Time{}
 		l.sweep(now)
-		if len(l.buckets) >= cfg.MaxSources() {
+		for len(l.buckets) >= maxSources && len(l.buckets) > 0 {
 			l.evict()
 		}
 	}
 	if !now.Before(b.until) {
 		b = loginBucket{until: now.Add(cfg.Window())}
+	} else if !b.blocked {
+		if maxWin := cfg.Window(); maxWin > 0 && b.until.Sub(now) > maxWin {
+			b.until = now.Add(maxWin)
+		}
+	} else if maxBlock := cfg.Block(); maxBlock > 0 && b.until.Sub(now) > maxBlock {
+		b.until = now.Add(maxBlock)
 	}
 	b.failures++
 	if b.failures >= cfg.Failures() && !b.blocked {

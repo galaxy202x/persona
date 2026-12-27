@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -115,4 +117,43 @@ func TestHardeningOversizedStateChoicesBudgetsAndLongNamesPassCheckView(t *testi
 	if err := wire.CheckView(card); err != nil {
 		t.Fatalf("card failed wire.CheckView: %v", err)
 	}
+}
+
+func TestHardeningBudgetsTabLongModelAndReadErrorPassCheckView(t *testing.T) {
+	t.Run("long model budget", func(t *testing.T) {
+		bf := budget.Open("")
+		longModel := strings.Repeat("m", wire.StringMost+100)
+		if err := bf.Set(budget.Budget{Span: budget.Daily, Model: longModel, Limit: 1000}); err != nil {
+			t.Fatal(err)
+		}
+		a := New(filledStore(), bf, hub.New("http://hub.example", "tok", nil), fixedNow, func() *time.Location { return loc })
+		v, err := a.Page(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{State: `{"tab":"budget"}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.CheckView(v); err != nil {
+			t.Fatalf("budgets tab with >2000-rune model failed wire.CheckView: %v", err)
+		}
+	})
+
+	t.Run("long read error", func(t *testing.T) {
+		dir := t.TempDir()
+		bfBad := budget.Open(dir)
+		badJSON := `{"format":1,"` + strings.Repeat("k", wire.StringMost+100) + `":1}`
+		if err := os.WriteFile(filepath.Join(dir, "budgets.json"), []byte(badJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		aBad := New(filledStore(), bfBad, hub.New("http://hub.example", "tok", nil), fixedNow, func() *time.Location { return loc })
+		vBad, err := aBad.Page(context.Background(), &ext.UIRequest{UIParams: wire.UIParams{State: `{"tab":"budget"}`}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := wire.CheckView(vBad); err != nil {
+			t.Fatalf("budgets tab with long read error failed wire.CheckView: %v", err)
+		}
+		text := flatten(vBad)
+		if strings.Contains(text, zhTexts.noBudgetsTitle) {
+			t.Fatalf("budgets tab showed contradictory empty state alongside read error:\n%s", text)
+		}
+	})
 }

@@ -45,16 +45,17 @@ nonisolated struct InlineFileIconRenderer: TextRenderer {
     var icons: [Int: InlineFileIcon]
     var words: DrawnWords
     var formulas: Bool
+    var formulaPoints: CGFloat = 0
 
     #if DEBUG
     /// Tests: told of each icon drawn, by where its place starts.
     nonisolated(unsafe) static var drew: ((Int) -> Void)?
     #endif
 
-    var displayPadding: EdgeInsets { formulas ? InlineFormulaBaselines().displayPadding : EdgeInsets() }
+    var displayPadding: EdgeInsets { formulas ? InlineFormulaBaselines(points: formulaPoints).displayPadding : EdgeInsets() }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        if formulas { InlineFormulaBaselines().draw(layout: layout, in: &context) } else { for line in layout { context.draw(line) } }
+        if formulas { InlineFormulaBaselines(points: formulaPoints).draw(layout: layout, in: &context) } else { for line in layout { context.draw(line) } }
         guard !icons.isEmpty else { return }
         var places = DrawnPlaces(words)
         for line in layout {

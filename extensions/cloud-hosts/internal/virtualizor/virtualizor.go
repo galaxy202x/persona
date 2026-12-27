@@ -78,7 +78,7 @@ func New(c Config) (core.Adapter, error) {
 	}
 	if a.http == nil {
 		pin := strings.TrimSpace(c.PinSHA256)
-		if pin != "" && !validPin(pin) {
+		if pin != "" && !core.ValidPin(pin) {
 			return nil, core.Failed("The certificate fingerprint is not a SHA-256 fingerprint (64 hex digits).")
 		}
 		a.http = core.NewHTTPClient(core.HTTPOptions{PinSHA256: pin})

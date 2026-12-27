@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 import UIKit
 @testable import Persona
@@ -63,11 +64,11 @@ struct IconVocabularyTests {
         return i
     }
 
-    nonisolated(unsafe) private static var known: [String: Bool] = [:]
+    private static let known = OSAllocatedUnfairLock(initialState: [String: Bool]())
     private static func isSymbol(_ s: String) -> Bool {
-        if let k = known[s] { return k }
+        if let k = known.withLock({ $0[s] }) { return k }
         let k = UIImage(systemName: s) != nil
-        known[s] = k
+        known.withLock { $0[s] = k }
         return k
     }
 

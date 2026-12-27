@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/history"
+	"pgregory.net/rapid"
 )
 
 // windowEngine is an engine over a fresh store in UTC whose clock is clock, for the chat window tests that archive
@@ -262,4 +263,119 @@ func TestCompressWindowCutsALongMinuteAfterUntimedLines(t *testing.T) {
 	if c := mustChat(t, e, "untimed"); c.Pending != 0 || c.CompressMore {
 		t.Fatalf("after: pending=%d compress_more=%v", c.Pending, c.CompressMore)
 	}
+}
+
+func TestDayMinutesKeepsUntimedBulletsAttachedToPrecedingMinute(t *testing.T) {
+	lines := strings.Join([]string{
+		"- 09:00 Sam: checklist:",
+		"- follow up on API",
+		"- check logs",
+		"- 25:99 invalid clock stamp",
+		"- 09:05 Lee: done",
+		"",
+	}, "\n")
+	groups := dayMinutes(lines, "2026-12-27", time.UTC)
+	if len(groups) != 2 {
+		t.Fatalf("len(groups) = %d, want 2: %+v", len(groups), groups)
+	}
+	wantFirst := "- 09:00 Sam: checklist:\n- follow up on API\n- check logs\n- 25:99 invalid clock stamp\n"
+	if groups[0].minute != "09:00" || groups[0].text != wantFirst || groups[0].messages != 4 {
+		t.Fatalf("groups[0] = %+v, want minute=09:00 messages=4 text=%q", groups[0], wantFirst)
+	}
+	if groups[1].minute != "09:05" || groups[1].text != "- 09:05 Lee: done\n" || groups[1].messages != 1 {
+		t.Fatalf("groups[1] = %+v", groups[1])
+	}
+}
+
+func TestReadPendingUntimedOnlyOrEmptyKeepsZeroBound(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.zone = time.UTC
+	c := &Chat{ID: "c-untimed-only", Name: "Untimed", Source: "chat", SourceID: "u1"}
+	if err := st.PutChat(c); err != nil {
+		t.Fatal(err)
+	}
+	day := "2026-12-27"
+	t0 := time.Date(2026, 12, 27, 9, 0, 0, 0, time.UTC)
+
+	// Empty chat (no day files): bound and until must stay zero.
+	got, w, err := st.readPending(c.ID, t0, time.Time{}, 4096)
+	if err != nil || got != "" || !w.bound.IsZero() || !w.until.IsZero() || !w.newest.IsZero() || w.rest != 0 || w.after != 0 {
+		t.Fatalf("empty readPending = (%q, %+v, %v), want zero window", got, w, err)
+	}
+
+	// Untimed-only day file: bound and until must stay zero (never 0001-01-01 00:01:00 UTC).
+	if err := os.MkdirAll(st.path(KindChat, c.ID, "messages"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf("# Untimed · %s\n\n- an untimed note\n- another untimed note\n", day)
+	if err := os.WriteFile(st.path(KindChat, c.ID, "messages", day+".md"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, w, err = st.readPending(c.ID, t0, time.Time{}, 4096)
+	if err != nil || !strings.Contains(got, "- an untimed note") || !w.bound.IsZero() || !w.until.IsZero() || !w.newest.IsZero() || w.rest != 0 || w.after != 0 {
+		t.Fatalf("untimed readPending = (%q, %+v, %v), want zero bound/until", got, w, err)
+	}
+}
+
+func TestDayMinutesOrderingAndAttachmentRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		n := rapid.IntRange(1, 20).Draw(t, "n")
+		var b strings.Builder
+		seenTimed := false
+		totalMsgs := 0
+		var trailingUntimed []string
+		for i := range n {
+			kind := rapid.IntRange(0, 3).Draw(t, fmt.Sprintf("k%d", i))
+			switch kind {
+			case 0, 1:
+				hh := rapid.IntRange(0, 23).Draw(t, fmt.Sprintf("h%d", i))
+				mm := rapid.IntRange(0, 59).Draw(t, fmt.Sprintf("m%d", i))
+				fmt.Fprintf(&b, "- %02d:%02d Sam: msg%d\n", hh, mm, i)
+				seenTimed = true
+				totalMsgs++
+			case 2:
+				line := fmt.Sprintf("- untimed bullet line %d\n", i)
+				b.WriteString(line)
+				if seenTimed {
+					trailingUntimed = append(trailingUntimed, line)
+				}
+				totalMsgs++
+			default:
+				line := fmt.Sprintf("  continuation %d\n", i)
+				b.WriteString(line)
+			}
+		}
+		input := b.String()
+		groups := dayMinutes(input, "2026-12-27", time.UTC)
+
+		var joined strings.Builder
+		gotMsgs := 0
+		for i, g := range groups {
+			joined.WriteString(g.text)
+			gotMsgs += g.messages
+			if i > 0 && g.at.IsZero() {
+				t.Fatalf("zero-time group %+v appeared after index 0 in %+v", g, groups)
+			}
+			if i > 0 && !groups[i-1].at.IsZero() && !g.at.After(groups[i-1].at) {
+				t.Fatalf("timed groups not strictly increasing: %v then %v", groups[i-1].at, g.at)
+			}
+		}
+		if len(joined.String()) != len(input) {
+			t.Fatalf("total bytes changed: got %d, want %d", len(joined.String()), len(input))
+		}
+		if gotMsgs != totalMsgs {
+			t.Fatalf("total messages = %d, want %d", gotMsgs, totalMsgs)
+		}
+		// Any untimed bullet written after a timed message must never be hoisted into an untimed group at index 0.
+		if len(groups) > 0 && groups[0].at.IsZero() {
+			for _, u := range trailingUntimed {
+				if strings.Contains(groups[0].text, u) {
+					t.Fatalf("untimed bullet %q after timed message was hoisted to leading untimed group: %q", u, groups[0].text)
+				}
+			}
+		}
+	})
 }

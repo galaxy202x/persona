@@ -27,6 +27,17 @@ func ItemType(raw string) (string, error) {
 	return trimmed, nil
 }
 
+// CreatedItemType is the item_type to store for a new to-do. The type its creator chose wins. Otherwise it is "task" when
+// the to-do is made for the conversation origin or the plan planID, and "" (unset) with neither, which leaves the row to
+// be judged by what happens to it later. Only these two count: an origin is only ever replaced by another and a plan is
+// never cleared, while a wait, a parent or a prerequisite can be taken away, and the to-do is personal again.
+func CreatedItemType(chosen, origin, planID string) string {
+	if chosen != "" || origin == "" && planID == "" {
+		return chosen
+	}
+	return db.ItemTypeTask
+}
+
 // Priority is priority as it is stored: "" for normal (or none given), high, low.
 func Priority(p string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(p)) {

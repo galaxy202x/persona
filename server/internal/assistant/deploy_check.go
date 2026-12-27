@@ -442,7 +442,7 @@ func (s *Service) watchDeploy(ctx context.Context, id string, w deployWatch) {
 }
 
 func (s *Service) saveStagesLocked(ctx context.Context, id string) {
-	if err := s.putStages(ctx, s.reports.stages); err != nil {
+	if err := s.putStages(ctx, id, s.reports.stages); err != nil {
 		s.logf("task %s: stages: %v", id, err)
 	}
 }

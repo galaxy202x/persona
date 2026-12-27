@@ -554,7 +554,7 @@ func (s *Service) releasePushes(ctx context.Context, id string) error {
 	err := s.saveSupervisionHoldsLocked(ctx)
 	b.mu.Unlock()
 	if changed {
-		s.publish(ctx)
+		s.publishSoon() // never waits on pubMu.build: a send must not wait behind another publish (#42478)
 	}
 	return err
 }

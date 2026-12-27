@@ -2,7 +2,8 @@
 // wake, install, sign in or add a computer, what Persona does, how to connect a model. A chunk of its own, loaded the
 // first time help is opened or ahead of it (views/assistant/Readiness.tsx HelpDialog), and with the provider wizard
 // (InstallClaudeHelp): none of it is drawn on a first screen.
-import { actionLabel, ADMIN_MACHINES, knownAction, sendLabel, stepActions, type HelpTopic, type ReadinessStep } from "../../lib/readiness";
+import { actionLabel, knownAction, sendLabel, stepActions, type HelpTopic, type ReadinessStep } from "../../lib/readiness";
+import { ADMIN_MACHINES } from "../../lib/readiness-claude";
 import { Button, copyText, Dialog, IconButton } from "../../ui/atoms";
 import { t } from "../../i18n";
 

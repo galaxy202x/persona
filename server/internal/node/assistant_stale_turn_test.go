@@ -26,14 +26,9 @@ func writeStaleSessionRecord(t *testing.T, claudeDir, status string, since time.
 	if status == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Join(claudeDir, "sessions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	body := fmt.Sprintf(`{"pid":%d,"sessionId":%q,"kind":"interactive","entrypoint":"sdk-cli","status":%q,"statusUpdatedAt":%d}`,
 		os.Getpid(), staleTurnID, status, since.Truncate(time.Millisecond).UnixMilli())
-	if err := os.WriteFile(filepath.Join(claudeDir, "sessions", fmt.Sprintf("%d.json", os.Getpid())), []byte(body), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, filepath.Join(claudeDir, "sessions", fmt.Sprintf("%d.json", os.Getpid())), body)
 }
 
 // staleTurnNodeWithSince is a node with conversation staleTurnID running in p, said busy and quiet for longer than
@@ -44,10 +39,7 @@ func staleTurnNodeWithSince(t *testing.T, status string, since time.Time, lines 
 	n := assistantNode(t)
 	claudeDir := filepath.Join(n.home, ".claude")
 	t.Setenv("CLAUDE_CONFIG_DIR", claudeDir)
-	path := writeAssistantTranscript(t, n.home, staleTurnID)
-	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeFile(t, writeAssistantTranscript(t, n.home, staleTurnID), strings.Join(lines, "\n")+"\n")
 	self, err := os.FindProcess(os.Getpid())
 	if err != nil {
 		t.Fatal(err)
@@ -94,9 +86,8 @@ func TestAStaleTurnIsOverWhenClaudeCodeSaysIdle(t *testing.T) {
 		t.Fatalf("status %q, want done: the turn ended", got)
 	}
 	p.mu.Lock()
-	busy := p.busy
-	p.mu.Unlock()
-	if busy {
+	defer p.mu.Unlock()
+	if p.busy {
 		t.Fatal("the process is still busy")
 	}
 }
@@ -154,32 +145,21 @@ func TestAStaleHeldMessageIsDroppedWhenClaudeCodeSaysIdle(t *testing.T) {
 // busy, no record of the process, a recent idle, background tasks, a compaction, a model recovery, output meanwhile.
 func TestAQuietTurnStaysWorkingUnlessItEnded(t *testing.T) {
 	cases := []struct {
-		name   string
-		status string
-		lines  []string
-		setup  func(n *Node, p *assistantProc)
+		name, status string
+		lines        []string
+		setup        func(n *Node, p *assistantProc)
 	}{
-		{name: "tool call running", status: "idle", lines: []string{staleUser, staleToolCall}},
-		{name: "prompt not answered", status: "idle", lines: []string{staleEnded, staleUser}},
-		{name: "claude code busy", status: "busy", lines: []string{staleUser, staleEnded}},
-		{name: "claude code waiting", status: "waiting", lines: []string{staleUser, staleEnded}},
-		{name: "no record", status: "", lines: []string{staleUser, staleEnded}},
-		{name: "no message line", status: "idle", lines: []string{staleTrailer}},
-		{name: "printed recently", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
-			p.printed()
-		}},
-		{name: "background tasks", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
-			p.tasks = []string{"a monitor"}
-		}},
-		{name: "compacting", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
-			p.compacting = true
-		}},
-		{name: "model recovery", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(n *Node, _ *assistantProc) {
-			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{staleTurnID: {}})
-		}},
-		{name: "exited", status: "idle", lines: []string{staleUser, staleEnded}, setup: func(_ *Node, p *assistantProc) {
-			close(p.exited)
-		}},
+		{"tool call running", "idle", []string{staleUser, staleToolCall}, nil},
+		{"prompt not answered", "idle", []string{staleEnded, staleUser}, nil},
+		{"claude code busy", "busy", []string{staleUser, staleEnded}, nil},
+		{"claude code waiting", "waiting", []string{staleUser, staleEnded}, nil},
+		{"no record", "", []string{staleUser, staleEnded}, nil},
+		{"no message line", "idle", []string{staleTrailer}, nil},
+		{"printed recently", "idle", []string{staleUser, staleEnded}, func(_ *Node, p *assistantProc) { p.printed() }},
+		{"background tasks", "idle", []string{staleUser, staleEnded}, func(_ *Node, p *assistantProc) { p.tasks = []string{"a monitor"} }},
+		{"compacting", "idle", []string{staleUser, staleEnded}, func(_ *Node, p *assistantProc) { p.compacting = true }},
+		{"model recovery", "idle", []string{staleUser, staleEnded}, func(n *Node, p *assistantProc) { n.recoveryReg().Set(p.id, &assistantTurnRecovery{}) }},
+		{"exited", "idle", []string{staleUser, staleEnded}, func(_ *Node, p *assistantProc) { close(p.exited) }},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -191,9 +171,8 @@ func TestAQuietTurnStaysWorkingUnlessItEnded(t *testing.T) {
 				t.Fatal("the turn was taken for over")
 			}
 			p.mu.Lock()
-			busy := p.busy
-			p.mu.Unlock()
-			if !busy {
+			defer p.mu.Unlock()
+			if !p.busy {
 				t.Fatal("busy was cleared")
 			}
 		})
@@ -226,22 +205,12 @@ func TestAStaleTurnIsLookedAtOncePerRecheck(t *testing.T) {
 
 // Claude Code's record of the process is its own sessions/<pid>.json, with the status and when it was written.
 func TestClaudeSessionFileTurnReadsTheProcessRecord(t *testing.T) {
-	n := assistantNode(t)
-	dir := filepath.Join(n.home, ".claude")
-	t.Setenv("CLAUDE_CONFIG_DIR", dir)
-	if err := os.MkdirAll(filepath.Join(dir, "sessions"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	self, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p := &assistantProc{id: staleTurnID, agent: "claude", cmd: &exec.Cmd{Process: self}, exited: make(chan struct{})}
+	n, p := staleTurnNode(t, "")
 	if _, _, ok := n.claudeSessionFileTurn(p); ok {
 		t.Fatal("a record with no file")
 	}
 	at := time.Now().Add(-time.Hour).Truncate(time.Millisecond)
-	writeStaleSessionRecord(t, dir, "idle", at)
+	writeStaleSessionRecord(t, filepath.Join(n.home, ".claude"), "idle", at)
 	status, since, ok := n.claudeSessionFileTurn(p)
 	if !ok || status != "idle" || !since.Equal(at) {
 		t.Fatalf("got %q %v %v, want idle since %v", status, since, ok, at)
@@ -249,4 +218,35 @@ func TestClaudeSessionFileTurnReadsTheProcessRecord(t *testing.T) {
 	if _, _, ok := n.claudeSessionFileTurn(&assistantProc{cmd: &exec.Cmd{}}); ok {
 		t.Fatal("a process with no pid has a record")
 	}
+}
+
+func TestStaleTurnRejectionLogs(t *testing.T) {
+	n := assistantNode(t)
+	var logs strings.Builder
+	n.logger.SetOutput(&logs)
+	p := &assistantProc{id: newUUID(), agent: "claude", born: time.Now().Add(-time.Hour)}
+	path := writeAssistantTranscript(t, n.home, p.id)
+	writeFile(t, path, staleEnded)
+	n.setPath(p.id, path)
+	check := func(want string) {
+		t.Helper()
+		logs.Reset()
+		ended := n.reconcileStaleTurnWith(p, nodeassistant.DefaultStaleTurnTiming(), func(*Node, *assistantProc) (string, time.Time, bool) {
+			p.printed()
+			return "idle", p.born, true
+		})
+		if ended || (want == "" && logs.Len() != 0) || (want != "" && !strings.Contains(logs.String(), "reason="+want+" ")) {
+			t.Fatalf("ended=%v, logs=%q, want %q", ended, logs.String(), want)
+		}
+	}
+	check("") // idle
+	p.busy, p.born = true, time.Now()
+	check("") // healthy turn
+	p.born = p.born.Add(-time.Hour)
+	n.recoveryReg().Set(p.id, &assistantTurnRecovery{})
+	check("recovering")
+	n.recoveryReg().Delete(p.id)
+	check("state_changed")
+	p.lastOut.Store(0)
+	check("") // recheck cooldown
 }

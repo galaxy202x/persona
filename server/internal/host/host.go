@@ -487,10 +487,13 @@ type Space struct {
 	DisplayName string
 	// Project placement is separate from workspace lineage: several roots can share one project.
 	ProjectID, ProjectName, ProjectPath string
-	IsMain                              *bool
-	Unread                              *bool
-	SidebarStatus, WorkspaceKind        string
-	Head                                string
+	// Optional host-native project placement. Ranks start at one and never change a space's identity or parent.
+	ProjectGroupID, ProjectGroupName string
+	ProjectGroupOrder, ProjectOrder  int
+	IsMain                           *bool
+	Unread                           *bool
+	SidebarStatus, WorkspaceKind     string
+	Head                             string
 	// Pinned: pinned in the host itself, which keeps no pin time (Orca's Pin); its place among the host's pins is its
 	// place in the host's list. Listing it never changes it.
 	Pinned bool

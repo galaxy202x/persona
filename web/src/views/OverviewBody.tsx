@@ -6,7 +6,8 @@
 import { Fragment, useMemo, useState } from "react";
 import { useExtensionSlot } from "../lib/extension-slots";
 import { useChosenManager, useShownManager } from "../lib/manager-choice";
-import { overviewRuns, type SectionId } from "../lib/overview-cards";
+import type { SectionId } from "../lib/overview-cards";
+import { overviewRuns } from "../lib/overview-card-more";
 import { arrangeOverview, useOverviewPrefs } from "../lib/overview-card-more";
 import { useFolded } from "../lib/use-folded";
 import { OverviewArranging, OverviewCards } from "./extensions/ExtensionPlaces";

@@ -242,9 +242,14 @@ func (edit HeldEdit) stored(conn context.Context, peer *rpc.Peer, session string
 	if err := peer.Call(ctx, "state.load", map[string]string{"stop_session_id": session}, &saved); err != nil {
 		return nil, fmt.Errorf("whether a given up message is stored: %w", err)
 	}
-	for _, m := range saved.Sessions[session].Held {
-		over := m.Refused != "" || m.FailedAt != 0 && !time.Now().Before(deadline(m))
-		if !over && (m.ID == "" || slices.Contains(ids, m.ID)) {
+	held := saved.Sessions[session].Held
+	for _, id := range ids {
+		i := slices.IndexFunc(held, func(m assistantwire.RewindHeld) bool { return m.ID == id })
+		if i < 0 && !edit.has(id) {
+			continue // the manager listed it, and it was forgotten since
+		}
+		// One the list does not have is not stored either: the write that added it failed, and is tried again.
+		if i < 0 || held[i].Refused == "" && (held[i].FailedAt == 0 || time.Now().Before(deadline(held[i]))) {
 			return nil, errors.New("the manager has not stored yet that a message is given up")
 		}
 	}

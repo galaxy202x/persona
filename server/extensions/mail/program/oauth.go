@@ -61,7 +61,7 @@ func (s *Service) currentLocked(a *MailAccount) bool {
 	return portable.Matches(a, s.accts[id], s.access[id])
 }
 
-func (s *Service) grant(a *MailAccount) (*portable.Grant, error) {
+func (s *Service) currentGrant(a *MailAccount) (*portable.Grant, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.currentLocked(a) {
@@ -73,30 +73,43 @@ func (s *Service) grant(a *MailAccount) (*portable.Grant, error) {
 		g = portable.NewGrant(s.accts[id])
 		s.access[id] = g
 	}
+	return g, nil
+}
+
+func (s *Service) grant(a *MailAccount) (*portable.Grant, error) {
+	g, err := s.currentGrant(a)
+	if err != nil {
+		return nil, err
+	}
 	return g, g.Check()
 }
 
 // No fallback to the caller's credentials when the account has disappeared.
 func (s *Service) oauthToken(ctx context.Context, a *MailAccount) (string, error) {
+	token, _, err := s.oauthTokenGrant(ctx, a)
+	return token, err
+}
+
+func (s *Service) oauthTokenGrant(ctx context.Context, a *MailAccount) (string, *portable.Grant, error) {
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if token, ok := portable.VerificationToken(ctx, a); ok {
-		return token, nil
+		return token, nil, nil
 	}
 	if ctx.Value(candidateKey{}) == a && a.Auth != AuthOAuth2 {
-		return "", nil
+		return "", nil, nil
 	}
 	g, err := s.grant(a)
 	if err != nil || a.Auth != AuthOAuth2 {
-		return "", err
+		return "", g, err
 	}
 	id := a.ID.String()
 	token, err := g.Access(ctx, s.oauth, func(next string) error { return s.rotateRefresh(id, g, next) })
 	s.mu.Lock()
 	if s.access[id] != g || !s.currentLocked(a) {
 		s.mu.Unlock()
-		return "", portable.ErrRetired
+		return "", nil, portable.ErrRetired
 	}
 	if err != nil && loginRefused(err) {
 		s.noteLoginLocked(id, err)
@@ -106,10 +119,10 @@ func (s *Service) oauthToken(ctx context.Context, a *MailAccount) (string, error
 		if c != nil {
 			c.c.Close()
 		}
-		return "", err
+		return "", g, err
 	}
 	s.mu.Unlock()
-	return token, err
+	return token, g, err
 }
 
 func (s *Service) rotateRefresh(id string, g *portable.Grant, next string) error {
@@ -132,12 +145,12 @@ func (s *Service) rotateRefresh(id string, g *portable.Grant, next string) error
 var gmailAPIBase = "https://gmail.googleapis.com"
 
 func (s *Service) gmailAPICheck(ctx context.Context, a *MailAccount) error {
-	token, err := s.oauthToken(ctx, a)
+	token, g, err := s.oauthTokenGrant(ctx, a)
 	if err != nil {
 		return err
 	}
 	err = portable.GmailCheck(ctx, s.googleHTTP, gmailAPIBase, token, a.Email)
-	return s.gmailResult(a, err)
+	return s.gmailResult(a, g, err)
 }
 
 // gmailAPISend sends a rendered message. Gmail delivers to the Bcc header and strips it, and files the message
@@ -147,19 +160,19 @@ func (s *Service) gmailAPISend(ctx context.Context, a *MailAccount, bcc []Addres
 	if err != nil {
 		return err
 	}
-	token, err := s.oauthToken(ctx, a)
+	token, g, err := s.oauthTokenGrant(ctx, a)
 	if err != nil {
 		return err
 	}
 	err = portable.GmailAPI(ctx, s.googleHTTP, gmailAPIBase, token, http.MethodPost, "/gmail/v1/users/me/messages/send", body, nil)
-	return s.gmailResult(a, err)
+	return s.gmailResult(a, g, err)
 }
 
 // A refused bearer must not serve another operation. The next request may
 // still obtain a new one if the provider accepts the refresh token.
-func (s *Service) gmailResult(a *MailAccount, err error) error {
-	if errors.Is(err, portable.ErrGmailUnauthorized) {
-		s.recordLogin(a, err)
+func (s *Service) gmailResult(a *MailAccount, g *portable.Grant, err error) error {
+	if g != nil && errors.Is(err, portable.ErrGmailUnauthorized) {
+		s.recordLoginGrant(a, g, err)
 	}
 	return err
 }

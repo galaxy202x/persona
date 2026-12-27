@@ -5,11 +5,17 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/custody/delegation"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // What usage is told of a piece of information on its way somewhere (#13246, docs/assistant/health.md "Using
@@ -173,42 +179,6 @@ func (s *Service) exitUseTagged(ctx context.Context, text, sid, space string) (i
 	return info, privacy.TagTagged()
 }
 
-// privacyDecide evaluates outbound text leaving conversation sid of space across boundary through privacy.Decide,
-// unifying the static trackPolicy (source default categories) and dynamic exitPolicy (text tags). When the source
-// space is registered with non-confirming defaults and the destination stays inside the caller's custody boundary,
-// privacy.Decide always allows without calling the text-tagging model.
-func (s *Service) privacyDecide(ctx context.Context, text, sid, space string, boundary privacy.Boundary) (privacy.Verdict, infoUse) {
-	floor, known := s.trackFloor(ctx, space)
-	defaultConfirm := privacy.ConfirmNone()
-	if s.trackPolicy(ctx, space).ConfirmOutbound {
-		defaultConfirm = privacy.ConfirmRequired()
-	}
-	if known && defaultConfirm == privacy.ConfirmNone() && boundary == privacy.BoundaryInside() {
-		info := infoUse{Categories: floor, Known: true, SourceTrack: space, Rules: s.trackRules(ctx, space)}
-		verdict := privacy.Decide(
-			privacy.NewText(privacy.TagTagged(), privacy.ConfirmNone()),
-			privacy.NewSource(privacy.TrackRegistered(), privacy.ConfirmNone()),
-			boundary,
-		)
-		return verdict, info
-	}
-	info, tagState := s.exitUseTagged(ctx, text, sid, space)
-	trackKnown := privacy.TrackUnknown()
-	if info.Known {
-		trackKnown = privacy.TrackRegistered()
-	}
-	tagConfirm := privacy.ConfirmNone()
-	if policyOf(info).ConfirmOutbound {
-		tagConfirm = privacy.ConfirmRequired()
-	}
-	verdict := privacy.Decide(
-		privacy.NewText(tagState, tagConfirm),
-		privacy.NewSource(trackKnown, defaultConfirm),
-		boundary,
-	)
-	return verdict, info
-}
-
 // infoTagClip is the part of a text tagged: its first infotag.TurnText runes.
 func infoTagClip(text string) string {
 	if r := []rune(text); len(r) > infotag.TurnText {
@@ -218,19 +188,19 @@ func infoTagClip(text string) string {
 }
 
 // exitPolicy is the policy of text leaving conversation sid of track space (exitUse).
-func (s *Service) exitPolicy(ctx context.Context, text, sid, space string) TrackPolicy {
-	return policyOf(s.exitUse(ctx, text, sid, space))
+func (s *Service) exitPolicy(ctx context.Context, text, sid, space string) sceneuse.TrackPolicy {
+	return usageTables.PolicyOf(s.exitUse(ctx, text, sid, space))
 }
 
 // exitRedacts: text leaving conversation sid of space is redacted on the way out (exitPolicy's Redact).
 func (s *Service) exitRedacts(ctx context.Context, text, sid, space string) bool {
-	return s.exitPolicy(ctx, text, sid, space).Redact
+	return s.exitPolicy(ctx, text, sid, space).Redacts()
 }
 
 // conversationPolicy is the policy of conversation sid as a whole (conversationUse). The extension side and the
 // main chat's reads still hide by track; they switch to this in the next step (#13246).
-func (s *Service) conversationPolicy(ctx context.Context, sid string) TrackPolicy {
-	return policyOf(s.conversationUse(ctx, sid))
+func (s *Service) conversationPolicy(ctx context.Context, sid string) sceneuse.TrackPolicy {
+	return usageTables.PolicyOf(s.conversationUse(ctx, sid))
 }
 
 // putConversationCategories attaches conversation sid's accumulated information categories to an assistant.send,
@@ -262,3 +232,102 @@ func (s *Service) putConversationCategories(ctx context.Context, machine, sid st
 	}
 	p["categories"] = cats
 }
+
+// outboundGate is the owner of what may leave a conversation and of asking about it (outboundonce). The root gives it,
+// and the custody boundary it asks, their providers.
+func (s *Service) outboundGate() *outboundonce.Gate {
+	if g := s.outbound.Load(); g != nil {
+		return g
+	}
+	h := outboundHost{s}
+	s.outbound.CompareAndSwap(nil, outboundonce.New(h, h, h, h, delegation.New(h, h, h, h, h), h, usageTables))
+	return s.outbound.Load()
+}
+
+// outboundHost is the gate's and the boundary's sessions, readers, spaces, custody ledger, tasks and owner, each method
+// one provider's answer as it is.
+type outboundHost struct{ s *Service }
+
+func (h outboundHost) Manager() string                 { return h.s.id }
+func (h outboundHost) Canonical(machine string) string { return h.s.canonical(machine) }
+func (h outboundHost) Homes(ctx context.Context) (main, mainMachine, assistant string) {
+	cfg := h.s.settings(ctx)
+	return cfg.Main, cfg.mainRouteMachine(), cfg.MachineID
+}
+func (h outboundHost) HostOf(ctx context.Context, conversation string) string {
+	return h.s.directionMachineNow(ctx, conversation)
+}
+func (h outboundHost) Session(ctx context.Context, machine, id string) (proto.Session, bool) {
+	return h.s.session(ctx, machine, id)
+}
+func (h outboundHost) Supervises(ctx context.Context, conversation string) bool {
+	return h.s.supervises(ctx, conversation)
+}
+func (h outboundHost) Device(ctx context.Context, machine string) (Device, bool) {
+	return h.s.device(ctx, machine)
+}
+func (h outboundHost) DeviceNamed(ctx context.Context, name string) (Device, bool) {
+	return h.s.machineByName(ctx, name)
+}
+func (h outboundHost) Computers(ctx context.Context) []Device { return h.s.devices(ctx) }
+
+func (h outboundHost) Guest(ctx context.Context, machine, session string) (bool, error) {
+	_, guest, err := h.s.guestOf(ctx, machine, session)
+	return guest, err
+}
+func (h outboundHost) WritesOutward(ctx context.Context, machine, session string) bool {
+	return h.s.outwardReader(ctx, machine, session)
+}
+func (h outboundHost) JustMe(machine, session string) bool {
+	return h.s.meetingHooks().JustMeNow(machine, session)
+}
+
+func (h outboundHost) SelfSpace(ctx context.Context, conversation string) (string, bool) {
+	return h.s.selfSpace(ctx, conversation)
+}
+func (h outboundHost) Policy(ctx context.Context, space string) sceneuse.TrackPolicy {
+	return h.s.trackPolicy(ctx, space)
+}
+func (h outboundHost) Noted(ctx context.Context, ids []string) (map[string]string, error) {
+	return h.s.readNotedSpaces(ctx, ids)
+}
+func (h outboundHost) SessionRestricted(ctx context.Context, home, session string, toMain bool) bool {
+	return h.s.sessionSpacePolicyBlocked(ctx, home, session, toMain)
+}
+func (h outboundHost) At(ctx context.Context, d Device, dir string) string {
+	return h.s.spaceSlugAt(ctx, d, dir)
+}
+func (h outboundHost) Floor(ctx context.Context, space string) ([]string, bool) {
+	return h.s.trackFloor(ctx, space)
+}
+func (h outboundHost) Rules(ctx context.Context, space string) []assistantwire.TrackUsageRule {
+	return h.s.trackRules(ctx, space)
+}
+func (h outboundHost) Exit(ctx context.Context, words, conversation, space string) (infoUse, privacy.Tag) {
+	return h.s.exitUseTagged(ctx, words, conversation, space)
+}
+
+func (h outboundHost) Descends(ctx context.Context, ancestor, machine, session string) bool {
+	return h.s.custodyIsDescendant(ctx, "", ancestor, machine, session)
+}
+
+func (h outboundHost) Readable(ctx context.Context) error { return h.s.ensureTodosLoaded(ctx) }
+func (h outboundHost) OpenTaskRestricted(ctx context.Context, home, machine, session string, toMain bool) bool {
+	return h.s.openTaskRestricted(ctx, home, machine, session, toMain)
+}
+func (h outboundHost) Follows(conversation, machine, session string) (follows, open bool) {
+	return h.s.followsOpenTask(conversation, machine, session)
+}
+func (h outboundHost) Task(ctx context.Context, home, conversation, id string) (outboundonce.Task, bool, error) {
+	return h.s.taskForCaller(ctx, home, conversation, id)
+}
+func (h outboundHost) TaskRestricted(ctx context.Context, home, id string) (bool, error) {
+	return h.s.taskRestricted(ctx, home, id)
+}
+
+func (h outboundHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
+func (h outboundHost) NewCardID() string                  { return "ix_" + randomHex(6) }
+func (h outboundHost) Ask(ctx context.Context, card proto.Interaction) (proto.Resolution, error) {
+	return h.s.ask(withCard(ctx, cardSecretForm), card)
+}
+func (h outboundHost) Logf(format string, args ...any) { h.s.logf(format, args...) }

@@ -102,3 +102,20 @@ export function openFirstScreenGateForRoute(route: Route): void {
   if (route.name !== "persona" || route.sid) openFirstScreenGate();
   else mainScreen = true;
 }
+
+/** On the main screen, let the socket advertise the task contract before
+ * choosing a transport. A late hello must still reconcile a speculative read. */
+export function startupSidebarRead(current: () => boolean, read: () => Promise<void>) {
+  let greeted = false;
+  let started: Promise<void> | undefined;
+  const ready = afterFirstMessages();
+  void ready.then(() => {
+    if (!greeted && current()) started = read().catch(() => {});
+  });
+  return async () => {
+    greeted = true;
+    await ready;
+    if (started) await started;
+    if (current()) await read();
+  };
+}

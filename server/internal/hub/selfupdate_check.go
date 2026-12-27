@@ -416,11 +416,7 @@ func (u *updater) checkImage(ctx context.Context) error {
 	return err
 }
 
-var (
-	errUpgradePreflight       = updateprogram.ErrUpgradePreflight
-	updatePreflightLimit      = updateprogram.PreflightLimit
-	migrationContractFindings = updateprogram.MigrationContractFindings
-)
+var errUpgradePreflight = updateprogram.ErrUpgradePreflight
 
 type (
 	preflightResult    = updateprogram.PreflightResult
@@ -444,7 +440,8 @@ func upgradeRequestedBy(ctx context.Context) upgradeRequester {
 		build = strconv.FormatInt(c.Build, 10)
 	}
 	return updateprogram.NewRequester(principalOf(ctx).ID, assistantwire.ClientApp{
-		Platform: clientAppPlatform(c.Platform), Version: versionToken(version), Build: versionToken(build),
+		Platform: updateprogram.ClientAppPlatform(c.Platform), Channel: updateprogram.ClientAppChannel(c.Channel),
+		Version: updateprogram.VersionToken(version), Build: updateprogram.VersionToken(build),
 		ClientProtocol: c.ClientProtocol, MinHubProtocol: c.MinHubProtocol,
 	})
 }
@@ -534,13 +531,13 @@ func (u *updater) candidatePreflight(ctx context.Context, r *update.Published, b
 		SetCheckStage: u.setCheckStage,
 		Topology:      u.breakingTopology,
 		Requesters:    u.preflightRequesters,
-		UpdateActive:  u.updateActiveLocked,
 	}
 	if u.h != nil {
 		deps.Logf = u.h.logf
 		deps.Config = databaseConfig(u.h.cfg)
 		deps.ActiveHub = activeHubPool(u.h)
 		deps.Inventory = u.h
+		deps.Running = u.h.admissionPolicy()
 		deps.InstallSource = func(m *update.Manifest) (string, error) {
 			source, err := u.installSource(m)
 			return source.URL, err
@@ -579,11 +576,7 @@ func (h *Hub) upgradeDeviceNames(ctx context.Context, now time.Time) (map[string
 	if err != nil {
 		return nil, err
 	}
-	devices := make([]updateprogram.DeviceToken, 0, len(tokens))
-	for _, token := range tokens {
-		devices = append(devices, updateprogram.DeviceToken{ID: token.ID, Name: token.Name, RevokedAt: token.RevokedAt, ExpiresAt: token.ExpiresAt})
-	}
-	return updateprogram.UpgradeDeviceNames(ctx, devices, now), nil
+	return installupgrade.RegisteredDevices(tokens, now), nil
 }
 
 // Snapshot implements updateprogram.ClientInventory.
@@ -608,11 +601,10 @@ func (h *Hub) LiveClients() []updateprogram.LiveClient {
 			c.mu.Lock()
 			meta := c.meta
 			c.mu.Unlock()
-			app, _ := clientAppOf(meta)
-			out = append(out, updateprogram.LiveClient{
-				ID: c.device, Role: c.role, Platform: meta.Platform,
-				Protocol: max(0, meta.ClientProtocol), MinHubProtocol: max(0, meta.MinHubProtocol), App: app,
-			})
+			app, _ := clientAppOf(meta) // empty without a usable version; the client is judged all the same
+			app.Platform, app.Channel = updateprogram.ClientAppPlatform(meta.Platform), updateprogram.ClientAppChannel(meta.Channel)
+			app.ClientProtocol, app.MinHubProtocol = max(0, meta.ClientProtocol), max(0, meta.MinHubProtocol)
+			out = append(out, updateprogram.LiveClient{ID: c.device, Role: c.role, App: app})
 		}
 	}
 	h.mu.Unlock()
@@ -754,10 +746,17 @@ func (u *updater) finishHTTPCheck(ctx context.Context, job *updateCheckRun) {
 }
 
 func (u *updater) finishCheck(ctx context.Context, job *updateCheckRun, automationCtx context.Context) {
+	if automationCtx == nil {
+		automationCtx = context.WithoutCancel(ctx)
+	}
 	if !job.preview {
 		u.recordRolledBack(ctx)
 	}
+	unfinished := u.resumeFinishing(automationCtx) // the Edge refresh it starts outlives this check
 	r, err := u.performCheck(context.WithValue(ctx, updateCheckKey{}, job), job.preview, job.dev)
+	if unfinished != "" {
+		u.setCheckState("updated", unfinished) // the check cleared it, and no newer version can be installed before this is done
+	}
 	managers, nodes := u.h.layerInputs()
 	u.mu.Lock()
 	job.candidate, job.err = r, err
@@ -775,9 +774,6 @@ func (u *updater) finishCheck(ctx context.Context, job *updateCheckRun, automati
 	if auto {
 		if job.preview {
 			u.recordRolledBack(ctx)
-		}
-		if automationCtx == nil {
-			automationCtx = context.WithoutCancel(ctx)
 		}
 		u.afterCheck(automationCtx)
 	}

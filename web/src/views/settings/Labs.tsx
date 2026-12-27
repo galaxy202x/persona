@@ -10,7 +10,8 @@ import { navigate } from "../../lib/router";
 import type { ConfigurationDocument, ConfigurationGroup, ConfigurationSource } from "../../lib/configuration/contract";
 import { ConfigurationController, type FormState } from "../../lib/configuration/controller";
 import type { ConfigurationGuidance } from "../../lib/configuration/guidance";
-import { TERMINAL_LOCAL_OUTPUT_LABS_ID, unseenLabs, visibleLabs, type LabId } from "../../lib/labs-catalog";
+import { TERMINAL_LOCAL_OUTPUT_LABS_ID, type LabId } from "../../lib/labs-catalog";
+import { unseenLabs, visibleLabs } from "../../lib/labs-visible";
 import { labsProfileMatches, useLabsInputs } from "../../lib/labs-seen";
 import { markLabsSeen } from "../../lib/labs-seen-write";
 import { agentsHighlightsLabsSource } from "../../lib/labs-agents-highlights";
@@ -37,6 +38,7 @@ import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
 import { selectionAutofocusLabsSource } from "../../lib/labs-selection-autofocus";
+import { projectWorkspaceSource } from "../../lib/labs-project-workspace";
 import { directionOutlineLabsSource } from "../../lib/labs-direction-outline";
 import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
 import { meetingAutoJoinLabsSource } from "./labs-meeting-auto-join";
@@ -48,9 +50,6 @@ import { ConfigurationForm, ConfigurationFormView, FieldMarksContext } from "./c
 import { FeatureChannelChoice, useFeatureMarks } from "./FeatureChannel";
 import { CollaborationWorkspacePreview, type CollaborationWorkspacePreviewField } from "./CollaborationWorkspacePreviews";
 import { VisualCardStylePreview, VisualDensityPreview } from "./VisualAnswerPreviews";
-import { HEALTH_DASHBOARD_ID, healthDashboardLabsSource } from "../../lib/labs-health-dashboard";
-import { HealthDashboardPreview } from "./HealthDashboardPreview";
-import { HealthWorkspaceLab } from "./HealthWorkspaceLab";
 import { GraphNarrowPreview } from "./GraphNarrowPreview";
 import { categoryLabel, V2_CATEGORIES, type V2CategoryId } from "../settings-v2/registry";
 import { Group, Pill } from "./SettingsParts";
@@ -67,6 +66,39 @@ const selectionAutofocus = selectionAutofocusLabsSource();
 const directionOutline = directionOutlineLabsSource();
 const meetingAutoJoin = meetingAutoJoinLabsSource();
 const onlineMeetings = onlineMeetingsLabsSource();
+
+function withLifecycleDetails(source: ConfigurationSource, fieldId: string, activationKey: string, rollbackKey: string): ConfigurationSource {
+  const addDetails = (raw: unknown) => {
+    const doc = raw as ConfigurationDocument;
+    return {
+      ...doc,
+      groups: doc.groups.map((group) => ({
+        ...group,
+        fields: group.fields.map((field) => field.id === fieldId ? {
+          ...field,
+          details: [
+            ...(field.details ?? []),
+            { title: t("settings-labs.activation"), description: t(activationKey) },
+            { title: t("settings-labs.rollback"), description: t(rollbackKey) },
+          ],
+        } : field),
+      })),
+    };
+  };
+  return {
+    ...source,
+    read: async (signal) => addDetails(await source.read(signal)),
+    update: async (update, signal) => addDetails(await source.update(update, signal)),
+  };
+}
+
+const projectWorkspaceFormSource = withLifecycleDetails(
+  projectWorkspaceSource,
+  "project_workspace",
+  "settings-labs.project_workspace_activation",
+  "settings-labs.project_workspace_rollback",
+);
+
 function labTocTitle(doc: ConfigurationDocument, group: ConfigurationGroup): string | undefined {
   if (group.title && group.title !== t("settings-labs.trial")) return group.title;
   if (group.fields.length === 1 && group.fields[0].title) return group.fields[0].title;
@@ -368,20 +400,11 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     health_strength_atlas: healthManager && form(healthStrengthAtlasLabsSource(healthManager)),
     health_main_chat: healthManager && anchored("health-main-chat-lab",
       form(healthMainChatLabsSource(healthManager))),
-    health_workspace: anchored("health-workspace-lab", <HealthWorkspaceLab labCard={labCard} />),
-    health_dashboard: (
-      <div data-settings-group="health-dashboard-lab" className={labCard ? "ml-2 border-l border-line pl-2" : "mb-6 ml-3"}>
-        {form(healthDashboardLabsSource, {
-          fieldExtra: (field, _ctl, state) => field.id === HEALTH_DASHBOARD_ID && (
-            <HealthDashboardPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />
-          ),
-        })}
-      </div>
-    ),
     terminal_local_output: form(terminalLocalOutput, { fieldBadge: badge(TERMINAL_LOCAL_OUTPUT_LABS_ID, TERMINAL_LOCAL_OUTPUT_FIELD) }),
     sidebar_keep_place: sidebarKeepPlacePlacement.placement === "labs"
       ? targeted(sidebarKeepPlacePlacement.target?.target, form(sidebarKeepPlaceLabsSource(manager), { fieldBadge: badge("sidebar_keep_place", "keep_place") }))
       : null,
+    project_workspace: form(projectWorkspaceFormSource),
     kb_topic_tree: form(kbTopicTreeLabsSource(manager), { fieldBadge: badge("kb_topic_tree", "topic_tree") }),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     verify_drawer: anchored("verify-drawer-lab", form(verifyDrawerLabsSource(manager), { fieldBadge: badge("verify_drawer", "enabled") })),
@@ -407,10 +430,10 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     appearance: ["rpg_role_icons", "visual_answers", "readable_work_rows", "graph_narrow"],
     "interface-layout": ["focused_directions", "sidebar_keep_place", "code_projects", "side_workspace", "task_detail_tabs", "verify_drawer"],
     assistant: ["timeline_highlights", "switch_reference_handoff", "main_context_menu", "session_insights", "selection_menu", "selection_autofocus", "direction_outline"],
-    knowledge: ["kb_topic_tree"],
+    knowledge: ["project_workspace", "kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
     agents: ["agents_highlights", "terminal_local_output"],
-    integrations: ["meeting_auto_join", "online_meetings", "health_main_chat", "health_workspace", "health_dashboard", "health_strength_atlas"],
+    integrations: ["meeting_auto_join", "online_meetings", "health_main_chat", "health_strength_atlas"],
   };
   return (
     <>

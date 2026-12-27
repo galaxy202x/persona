@@ -58,6 +58,53 @@ func TestCompose(t *testing.T) {
 	if got := Compose("1102", "修复", "搜索框重叠", ""); got != "1102 | 修复 | 搜索框重叠" {
 		t.Fatalf("Compose without tag = %q", got)
 	}
+	for _, tc := range []struct {
+		name  string
+		day   string
+		kind  string
+		topic string
+		tag   string
+		want  string
+	}{
+		{
+			name:  "full-width bracket variant normalized to owner ASCII brackets",
+			day:   "1209",
+			kind:  "修复",
+			topic: "【体验测试】 登录报错",
+			tag:   "[体验测试]",
+			want:  "1209 | 修复 | [体验测试] 登录报错",
+		},
+		{
+			name:  "ASCII case variant normalized to owner case",
+			day:   "1209",
+			kind:  "修复",
+			topic: "[qa] fix login timeout",
+			tag:   "[QA]",
+			want:  "1209 | 修复 | [QA] fix login timeout",
+		},
+		{
+			name:  "full-width bracket without trailing space normalized once",
+			day:   "1209",
+			kind:  "探索",
+			topic: "【体验测试】渲染测试",
+			tag:   "[体验测试]",
+			want:  "1209 | 探索 | [体验测试] 渲染测试",
+		},
+		{
+			name:  "different tag stays prefixed",
+			day:   "1209",
+			kind:  "修复",
+			topic: "[Backend] fix login",
+			tag:   "[QA]",
+			want:  "1209 | 修复 | [QA] [Backend] fix login",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Compose(tc.day, tc.kind, tc.topic, tc.tag); got != tc.want {
+				t.Fatalf("Compose(%q, %q, %q, %q) = %q, want %q", tc.day, tc.kind, tc.topic, tc.tag, got, tc.want)
+			}
+		})
+	}
 }
 
 func TestStripLeadingTag(t *testing.T) {

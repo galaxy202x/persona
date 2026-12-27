@@ -54,6 +54,7 @@ func (c *Connector) avatarRef(login, address string) string {
 		return ""
 	}
 	c.etags.mu.Lock()
+	c.syncETagsGenLocked()
 	// the connector runs for weeks: like the logs map, the map is dropped whole at the bound
 	if c.etags.avatars == nil || len(c.etags.avatars) >= etagKeep {
 		c.etags.avatars = map[string]string{}

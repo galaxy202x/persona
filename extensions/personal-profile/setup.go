@@ -142,6 +142,7 @@ func openVault(ctx context.Context, dataDir, keyHex string, hub *ext.Hub) openRe
 	}
 	svc := vault.NewService(st)
 	if _, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI}); err != nil {
+		st.Lock()
 		return openResult{status: classifyStoreError(err), vaultExists: vaultExists}
 	}
 	return openResult{status: vaultReady, vaultExists: vaultExists, store: st, service: svc}

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -63,6 +64,70 @@ func (s *Service) sessionTodoProtection(machine string, c proto.Session, exclude
 	return idleclose.EvaluateTodoGateProtection(facts, missingActive)
 }
 
+func rolePipelineHoldsSession(p *assistantwire.RolePipeline, machine string, ids []string, same func(string, string) bool) bool {
+	if p == nil || p.ArchivedAt != (time.Time{}) || p.State == assistantwire.RolePipelineCompleted || p.State == assistantwire.RolePipelineCancelled {
+		return false
+	}
+	if d := p.Delivery; d != nil && same(string(d.Target.MachineID), machine) && slices.Contains(ids, string(d.Target.SessionID)) {
+		return true
+	}
+	for i := len(p.StageSessions) - 1; i >= 0; i-- {
+		ss := p.StageSessions[i]
+		if ss.StageIndex == p.Current && same(string(ss.MachineID), machine) && slices.Contains(ids, string(ss.SessionID)) {
+			return true
+		}
+	}
+	return false
+}
+
+func rolePipelineSummaryHoldsSession(p *assistantwire.RolePipelineSummary, machine string, ids []string, same func(string, string) bool) bool {
+	if p == nil || p.State == assistantwire.RolePipelineCompleted || p.State == assistantwire.RolePipelineCancelled {
+		return false
+	}
+	if h := p.Handler; h != nil && h.Kind == assistantwire.RolePipelineHandlerKindStageAgent &&
+		same(h.MachineID, machine) && slices.Contains(ids, h.SessionID) {
+		return true
+	}
+	return false
+}
+
+// sessionReleasedFromTasks reports whether c is unpinned by any active open-to-do/current stage and carries at
+// least one explicitly released (non-dismissed) task link, allowing idle superseded stage workers to retire on the
+// completed-tier schedule instead of remaining resident for IdleCloseHours.
+func (s *Service) sessionReleasedFromTasks(machine string, c proto.Session) bool {
+	ids := idleclose.SessionIDs(c)
+	released := false
+	var openTodoIDs []string
+	s.todos.mu.RLock()
+	for _, t := range s.todos.todos {
+		if t == nil {
+			continue
+		}
+		if t.DoneAt == nil {
+			if rolePipelineSummaryHoldsSession(t.RolePipeline, machine, ids, s.sameMachine) {
+				s.todos.mu.RUnlock()
+				return false
+			}
+			openTodoIDs = append(openTodoIDs, t.ID)
+		}
+		for _, a := range t.Agents {
+			if a.DismissedAt == nil && a.ReleasedAt != nil && s.sameMachine(a.MachineID, machine) && slices.Contains(ids, a.SessionID) {
+				released = true
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	if !released {
+		return false
+	}
+	for _, id := range openTodoIDs {
+		if rolePipelineHoldsSession(s.rolePipelines.Cached(id), machine, ids, s.sameMachine) {
+			return false
+		}
+	}
+	return true
+}
+
 // closeIdleAgents retires the agents on reachable machines that have been idle for too long (idleclose.Closeable).
 func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused, completed doneSeen, seen idleSeen) {
 	cfg := s.settings(ctx)
@@ -118,7 +183,11 @@ func (s *Service) closeIdleAgents(ctx context.Context, refused taskCloseRefused,
 				seen[key] = now
 				continue
 			}
-			decision := idleclose.Closeable(c, since, now, idle, done, s.sessionTodoProtection(d.ID, c))
+			tp := s.sessionTodoProtection(d.ID, c)
+			if !tp.HasActiveOrUnknownTask() && s.sessionReleasedFromTasks(d.ID, c) {
+				tp = tp.WithReleased(true)
+			}
+			decision := idleclose.Closeable(c, since, now, idle, done, tp)
 			if !decision.ShouldClose() || idleclose.AnySessionID(c, func(sid string) bool { return s.sessionActivityReason(ctx, d.ID, sid, now) != "" }) {
 				continue
 			}

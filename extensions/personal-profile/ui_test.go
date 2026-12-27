@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -210,6 +211,18 @@ func findField(v *wire.View, name string) *wire.Component {
 		for j := range v.Sections[i].Items {
 			it := &v.Sections[i].Items[j]
 			if it.Type == wire.ComponentField && it.Name == name {
+				return it
+			}
+		}
+	}
+	return nil
+}
+
+func findComponent(v *wire.View, key string) *wire.Component {
+	for i := range v.Sections {
+		for j := range v.Sections[i].Items {
+			it := &v.Sections[i].Items[j]
+			if it.Key == key {
 				return it
 			}
 		}
@@ -1619,5 +1632,266 @@ func TestPresetFieldsSupportSelectionCustomAndLegacyValues(t *testing.T) {
 	})
 	if body := assertValidView(t, customDetail); !strings.Contains(body, "特别通行证明") {
 		t.Fatalf("explicit custom value was not saved: %s", body)
+	}
+}
+
+func TestMultiAlertVehicleShowsMostUrgentExpiry(t *testing.T) {
+	now := time.Date(2026, 6, 1, 9, 0, 0, 0, time.UTC)
+	app := newVaultApp()
+	app.now = func() time.Time { return now }
+	h := startVaultHostWithApp(t, app, "en", testVaultKey, func(svc *vault.Service) {
+		v, err := svc.Save(vault.ActorOwnerUI, 0, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "Sample"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// inspection_expiry is EXPIRED 5 days ago; insurance_expiry is 80 days away.
+		if _, err := svc.Save(vault.ActorOwnerUI, v, vault.Change{Record: &vault.Record{
+			ID: "veh_1", TemplateID: "vehicle", SubjectID: "subj_self", Title: "Family Car",
+			Fields: map[string]string{
+				"model":             "Civic",
+				"inspection_expiry": "2026-05-27",
+				"insurance_expiry":  "2026-08-20",
+			},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	home := h.render()
+	assertValidView(t, home)
+	sideRow := findComponent(home, "side-open_record-veh_1")
+	if sideRow == nil || sideRow.Badge == nil || sideRow.Badge.Tone != wire.ToneDanger || !strings.Contains(sideRow.Badge.Text, "Expired 5d") || !strings.Contains(sideRow.Subtitle, "2026-05-27") {
+		t.Fatalf("sidebar did not show most urgent expired alert: %+v", sideRow)
+	}
+	_, detail := h.act("open_record:veh_1", nil)
+	assertValidView(t, detail)
+	header := findComponent(detail, "record-header")
+	if header == nil || len(header.Badges) == 0 || header.Badges[0].Tone != wire.ToneDanger || !strings.Contains(header.Badges[0].Text, "Expired 5d") {
+		t.Fatalf("detail header did not show most urgent expired alert: %+v", header)
+	}
+}
+
+func TestMyCardSidebarAndDetailHideL3MasksAndRaisedDisplayName(t *testing.T) {
+	h := startVaultHost(t, "zh-Hans", func(svc *vault.Service) {
+		seedSampleVault(t)(svc)
+		o, err := svc.InspectOwner(vault.ActorOwnerUI, vault.View{Channel: vault.ChannelOwnerUI})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v := o.Version
+		// Add display_name and email, then raise phone & email to L3 and display_name to L2.
+		v, err = svc.SaveMyCard(vault.ActorOwnerUI, v, vault.MyCard{
+			Name: "张小明", Gender: "male", DisplayName: "内部昵称", Phone: "13812345678", Email: "secret@example.org",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range []vault.SensitivityChange{
+			{RecordID: "rec_phone", FieldKey: "phone", Level: vault.L3},
+			{RecordID: "rec_phone", FieldKey: "email", Level: vault.L3},
+			{RecordID: "rec_id", FieldKey: "display_name", Level: vault.L2},
+		} {
+			v, err = svc.SetSensitivity(vault.ActorOwnerUI, v, ch)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	h.viewer = "" // untrusted device, unrevealed
+	view := h.render()
+	assertValidView(t, view, "13812345678", "example.org", "secret@", "内部昵称")
+	sideCard := findComponent(view, "side-nav-mycard")
+	if sideCard == nil || strings.Contains(sideCard.Subtitle, "138****5678") || strings.Contains(sideCard.Subtitle, "example.org") {
+		t.Fatalf("My Card sidebar row leaked L3 contact masks: %+v", sideCard)
+	}
+	for _, key := range []string{"mc-row-phone", "mc-row-email", "mc-row-display_name"} {
+		row := findComponent(view, key)
+		if row == nil || row.Value != "****" {
+			t.Fatalf("%s not masked in My Card detail: %+v", key, row)
+		}
+	}
+}
+
+func TestCustomTypeFieldIsolationAndSensitivityKeyUniqueness(t *testing.T) {
+	ct := vault.CustomType{
+		ID: "ct_custom_keys", Name: "Custom Keys",
+		Fields: []vault.CustomFieldSpec{
+			{Key: "entries", Label: "Details", Widget: vault.WidgetTextarea, DefaultSensitivity: vault.L2},
+			{Key: "expiry_date", Label: "Validity Note", Widget: vault.WidgetText, DefaultSensitivity: vault.L1},
+			{Key: "label_1", Label: "Carrier", Widget: vault.WidgetText, DefaultSensitivity: vault.L1},
+			{Key: "value_1", Label: "Declared", Widget: vault.WidgetText, DefaultSensitivity: vault.L2},
+			{Key: "rec", Label: "Ref Code", Widget: vault.WidgetText, DefaultSensitivity: vault.L2},
+		},
+	}
+	h := startVaultHost(t, "en", func(svc *vault.Service) {
+		v, err := svc.Save(vault.ActorOwnerUI, 0, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "Sample"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.SaveCustomType(vault.ActorOwnerUI, v, ct); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h.render()
+
+	// 1. Custom type text field named "expiry_date" must NOT become FieldKindDate or show 90-day reminder detail.
+	_, form := h.act("nav:record_new:ct_custom_keys", nil)
+	assertValidView(t, form)
+	expField := findField(form, "f_expiry_date")
+	if expField == nil || expField.Kind != wire.FieldKindText || expField.Detail != "" {
+		t.Fatalf("custom text field expiry_date hijacked as date: %+v", expField)
+	}
+
+	// 2. Saving non-date text in expiry_date and multiline text in entries must succeed and preserve labels/values.
+	res, detail := h.act("save_record", map[string]string{
+		"f_entries":     "First line\nSecond line",
+		"f_expiry_date": "Lifetime",
+		"f_label_1":     "FedEx",
+		"f_value_1":     "USD500",
+		"f_rec":         "REF-42",
+	})
+	if res.Toast == "" {
+		t.Fatalf("failed to save custom type record: %+v", detail)
+	}
+	assertValidView(t, detail)
+	var st pageState
+	if err := json.Unmarshal([]byte(detail.State), &st); err != nil || st.ID == "" {
+		t.Fatalf("missing saved record ID in state: %q", detail.State)
+	}
+
+	// 3. Render with UIVersion 18 (native copy): custom "entries" keeps label "Details" and copies FULL multiline text!
+	p := wire.UIParams{
+		Contribution: "declarative", Placement: wire.PlacementExtensionPage, Size: wire.SizeFull,
+		UIVersion: 18, Locale: "en", ViewerDeviceID: testDeviceID,
+		State: ext.EncodeState(pageState{Screen: screenRecord, ID: st.ID}),
+	}
+	var v18 wire.View
+	if err := h.host.Call("ui.render", p, &v18); err != nil {
+		t.Fatal(err)
+	}
+	assertValidView(t, &v18)
+	entriesRow := findComponent(&v18, "rfield-entries")
+	if entriesRow == nil || entriesRow.Title != "Details" || len(entriesRow.Actions) != 1 || entriesRow.Actions[0].Action.Copy == nil || entriesRow.Actions[0].Action.Copy.Text != "First line\nSecond line" {
+		t.Fatalf("custom entries row corrupted or truncated copy: %+v", entriesRow)
+	}
+	if findComponent(&v18, "rfield-label_1") == nil || findComponent(&v18, "rfield-value_1") == nil {
+		t.Fatal("custom label_1/value_1 rows were wrongly merged")
+	}
+
+	// 4. Privacy & Permissions view must pass wire.CheckView even with field key "rec".
+	_, sensView := h.act("nav:sensitivity:"+st.ID, nil)
+	assertValidView(t, sensView)
+}
+
+func TestDeclarativeUISafeBoundsForLargeVaultsAndLongFields(t *testing.T) {
+	// 1. Long custom entries (>2000 runes summary & editable value) and 2500-rune note.
+	var lines []string
+	for i := 1; i <= 160; i++ {
+		lines = append(lines, fmt.Sprintf("LongEntryKey_%03d: LongEntryVal_%03d", i, i))
+	}
+	longNote := strings.Repeat("N", 2500)
+	h := startVaultHost(t, "en", func(svc *vault.Service) {
+		v, err := svc.Save(vault.ActorOwnerUI, 0, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "Sample"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		v, err = svc.Save(vault.ActorOwnerUI, v, vault.Change{Record: &vault.Record{
+			ID: "rec_long_custom", TemplateID: "custom", SubjectID: "subj_self", Title: "Large Custom",
+			Fields: map[string]string{"entries": strings.Join(lines, "\n")},
+		}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.Save(vault.ActorOwnerUI, v, vault.Change{Record: &vault.Record{
+			ID: "rec_long_note", TemplateID: "utility_account", SubjectID: "subj_self", Title: "Long Note",
+			Fields: map[string]string{"service_type": "Water", "note": longNote},
+		}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	h.render()
+
+	// Unrevealed custom record (UIVersion 6 -> copy-status-masked) must pass wire.CheckView despite >2000-rune summary.
+	_, customDetail := h.act("open_record:rec_long_custom", nil)
+	assertValidView(t, customDetail)
+
+	// Opening Edit on a >2000-rune record must pass wire.CheckView and show non-destructive edit-too-long notice.
+	_, editTooLong := h.act("nav:record_edit:rec_long_custom", nil)
+	assertValidView(t, editTooLong)
+	if findSection(editTooLong, "edit-too-long") == nil {
+		t.Fatal("expected non-destructive edit-too-long section for >2000-rune record")
+	}
+
+	// Revealed long note (>2000 runes) must pass wire.CheckView (display clipped, CodeComponent intact).
+	h.act("open_record:rec_long_note", nil)
+	_, revealedNote := h.act("reveal:on", nil)
+	assertValidView(t, revealedNote)
+	if !strings.Contains(viewCodeText(revealedNote), longNote) {
+		t.Fatal("revealed code block lost full note text")
+	}
+
+	// 2. Large vault (>300 records & >100 subjects) must still pass wire.CheckView on every screen.
+	hLarge := startVaultHost(t, "en", func(svc *vault.Service) {
+		v, err := svc.Save(vault.ActorOwnerUI, 0, vault.Change{
+			Subject: &vault.Subject{ID: "subj_self", Kind: vault.Person, Title: "Sample"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 110 {
+			v, err = svc.Save(vault.ActorOwnerUI, v, vault.Change{
+				Subject: &vault.Subject{ID: fmt.Sprintf("subj_%03d", i), Kind: vault.Person, Title: fmt.Sprintf("Person %03d", i)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		for i := range 320 {
+			v, err = svc.Save(vault.ActorOwnerUI, v, vault.Change{Record: &vault.Record{
+				ID: fmt.Sprintf("rec_%03d", i), TemplateID: "contact", SubjectID: "subj_self", Title: fmt.Sprintf("Contact %03d", i),
+				Fields: map[string]string{"purpose": fmt.Sprintf("Use %03d", i)},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	largeHome := hLarge.render()
+	assertValidView(t, largeHome)
+	if findSection(largeHome, "side-utilities") == nil {
+		t.Fatal("sidebar utilities dropped under item limit")
+	}
+	_, secView := hLarge.act("side:security", nil)
+	assertValidView(t, secView)
+	_, subjView := hLarge.act("nav:subjects", nil)
+	assertValidView(t, subjView)
+	if findSection(subjView, "subjects-list") == nil {
+		t.Fatal("subjects section missing")
+	}
+}
+
+func TestDeclarativeEmptyVaultRejectedSaveDoesNotInitializeDisk(t *testing.T) {
+	h := startVaultHost(t, "en", nil)
+	h.render()
+	h.act("nav:record_new:custom", nil)
+	res, view := h.act("save_record", map[string]string{
+		"title":     "Forbidden",
+		"f_entries": "PIN: 1234",
+	})
+	if res.Toast != "" {
+		t.Fatalf("expected forbidden save to fail, got toast %q", res.Toast)
+	}
+	assertValidView(t, view)
+	entries, err := os.ReadDir(h.dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("rejected save on empty vault created disk files: %v", entries)
 	}
 }

@@ -1,5 +1,41 @@
 schema_version: 1
 items:
+  - id: workspace-project-groups
+    title: Preserve native project groups when choosing an Agent workspace
+    priority: P2
+    kind: feature
+    client_changes:
+      - Read the optional project group ID, display path and both host ranks from the workspace catalog.
+      - Use the group to find a project and to distinguish similar worktree targets. Keep pins and workspace identities intact.
+      - Offer project group management as a hidden worktree action. Read a fresh catalog and confirm the impact before deletion.
+    impact: People who group projects on their computer can find the same projects in Agents.
+    rollout: Older clients ignore the placement. Group management requires a successful list from a supporting host and explicit opt-in.
+    clients:
+      server:
+        status: shipped
+        note: The node joins membership to the catalog and verifies group mutations against fresh host state.
+      web:
+        status: shipped
+        note: By repo, workspace search and New Agent show groups. Worktree actions can open the group manager.
+      ios:
+        status: gap
+        note: The workspace list shows individual projects without native group headings.
+      android:
+        status: shipped
+        note: The Agents list and picker support group search. The worktree menu can open the group manager.
+      harmony:
+        status: gap
+        note: The project directory still groups by project alone.
+    exit_bar: All clients preserve native groups and target the selected workspace by identity.
+    evidence:
+      issues: [43704, 43899, 44000]
+      paths:
+        - server/internal/proto/workspaces.go
+        - schema/wire/project-groups.schema.json
+        - server/internal/proto/project_groups_gen.go
+        - server/internal/node/agentexec/termhost/orcahost/project_groups.go
+        - web/src/lib/workspace-projects.ts
+        - android/core/domain/src/main/kotlin/persona/core/domain/sort/WorkspaceProject.kt
   - id: orca-bot-rows
     title: Say on a bot's row what it is doing and needs, and open its own chat
     priority: P2
@@ -22,7 +58,7 @@ items:
         note: The Bots page (#41199). A tap opens the bot's chat, also from the Messages page, Spotlight and the Open Personal Agent intent.
       android:
         status: shipped
-        note: A Bots section on top of the Agents list (#41195), hidden by default (Settings › Appearance › Interface layout); when shown, covered `bot.home` chats leave the Agents list, and when hidden they carry a Bot mark (#42034).
+        note: A Bots section on top of the Agents list (#41195), shown by default while a computer lists a bot's chat (#42489) and switched in Settings › Appearance › Interface layout; when shown, covered `bot.home` chats leave the Agents list, and when hidden they carry a Bot mark (#42034).
       harmony:
         status: gap
         note: No Bots list yet; lists personal Agent rows in the Personal Agents sheet and opens their own messages without reading `bot`.
@@ -1618,6 +1654,44 @@ items:
         - harmony/entry/src/main/ets/components/Conversation.ets
         - harmony/tests/reply-translation-protocol.test.mjs
         - spec/fixtures/reply-language/cases.json
+
+  - id: translation-switched-off
+    title: No Translate while the owner keeps translation switched off
+    priority: P2
+    kind: feature
+    client_changes:
+      - Read `disabled` from `GET /api/v1/model-config/purposes/translate` (absent means on, also from an older hub) as a chat opens or on connect.
+      - While it is true, offer no Translate under a reply or in its menu; keep the button of a translation already running or shown, so it can be put away.
+      - Show the sentence of a 409 `model_switched_off` where someone pressed Translate, and the original without an error where a mail was to be translated by itself.
+    impact: Without it, a client keeps a Translate button whose press only answers that translation is switched off.
+    rollout: A client from before shows the 409 as an error. An older hub has no switch and never sends it.
+    clients:
+      server:
+        status: shipped
+        note: "`translate` is one of the purposes `PurposeCanDisable` names; the routes answer 409 `model_switched_off` and what was translated before is still read (#42561)."
+      web:
+        status: shipped
+        note: "Allow translation in Settings › General and Settings › Background AI; `lib/translation-switch.ts` hides Translate under replies, in their menus and on selected words (#42561)."
+      ios:
+        status: gap
+        note: "`TranslationSwitch` hides Translate under replies and in the long press (#42561); written without an Xcode build, so compile, tests and screenshots remain. The switch itself is on the web."
+      android:
+        status: gap
+        note: "`ReplyTranslationManager.readSwitch` hides Translate in the footer and the menu (#42561); written without a Gradle build, so compile, tests and screenshots remain. The switch itself is on the web, and SpacePro still offers Translate."
+      harmony:
+        status: gap
+        note: "`ReplyTranslationStore.readSwitch` and `ConversationMessages.offersTranslation` hide Translate in the footer and the menu (#42561), host-tested; an ArkTS build remains. The mail page keeps its Translate button and says it is switched off. The switch itself is on the web."
+    exit_bar: Every client hides Translate while it is switched off and shows the hub's sentence when a press is refused.
+    evidence:
+      issues: [42561]
+      paths:
+        - server/internal/assistant/inboxtranslate/switch_off_test.go
+        - web/src/lib/translation-switch.ts
+        - web/src/views/chat/MessageActions.translation.test.tsx
+        - apple/Persona/App/ReplyTranslation.swift
+        - android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt
+        - harmony/entry/src/main/ets/models/ReplyTranslationStore.ets
+        - harmony/tests/reply-translation-prefs-race.test.mjs
 
   - id: voice-playout-reports
     title: Voice calls report what the speaker actually played

@@ -12,7 +12,8 @@ vi.mock("./api", async (original) => {
   };
 });
 
-import { conversationProjectChoices, loadConversationProject, saveConversationProject } from "./conversation-project";
+import { loadConversationProject } from "./conversation-project";
+import { conversationProjectChoices, saveConversationProject } from "./conversation-project-choices";
 
 const list = [
   { slug: "weather", name: "Weather app", long: true },

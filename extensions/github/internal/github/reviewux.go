@@ -15,6 +15,9 @@ import (
 
 // HeadFile is a file of the PR as its head has it (in the fork when the head is one): its lines.
 func (c *Connector) HeadFile(ctx context.Context, repo string, number int, path string) ([]string, error) {
+	if !validRepo(repo) || number <= 0 {
+		return nil, fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	var pr threadPull
 	if err := c.cachedGet(ctx, fmt.Sprintf("/repos/%s/pulls/%d", repo, number), &pr); err != nil {
 		return nil, err
@@ -58,6 +61,9 @@ const viewedQuery = `query($owner: String!, $name: String!, $n: Int!, $after: St
 // Viewed is the files of a PR the user marked viewed (and not changed since: GitHub then says DISMISSED); nil when
 // GraphQL fails (the page then shows none viewed).
 func (c *Connector) Viewed(ctx context.Context, repo string, number int) map[string]bool {
+	if !validRepo(repo) || number <= 0 {
+		return nil
+	}
 	owner, name, _ := strings.Cut(repo, "/")
 	out := map[string]bool{}
 	var after any
@@ -97,6 +103,9 @@ func (c *Connector) Viewed(ctx context.Context, repo string, number int) map[str
 
 // MarkViewed marks a file of a PR viewed by the user, or not.
 func (c *Connector) MarkViewed(ctx context.Context, repo string, number int, path string, viewed bool) error {
+	if !validRepo(repo) || number <= 0 {
+		return fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	id, err := c.prNode(ctx, repo, number)
 	if err != nil {
 		return err
@@ -120,6 +129,9 @@ type Pending struct {
 
 // PendingReview is the user's pending review of a PR; a zero one when there is none.
 func (c *Connector) PendingReview(ctx context.Context, repo string, number int) (Pending, error) {
+	if !validRepo(repo) || number <= 0 {
+		return Pending{}, fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	type review struct {
 		ID     int64  `json:"id"`
 		NodeID string `json:"node_id"`
@@ -197,6 +209,9 @@ func (c *Connector) AddDraft(ctx context.Context, repo string, number int, path,
 // SubmitPending sends the user's pending review with event (COMMENT, APPROVE, REQUEST_CHANGES) and a summary; with no
 // pending review it is a review of its own.
 func (c *Connector) SubmitPending(ctx context.Context, repo string, number int, event, body string) (string, error) {
+	if !validRepo(repo) || number <= 0 {
+		return "", fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	if event != "COMMENT" && event != "APPROVE" && event != "REQUEST_CHANGES" {
 		return "", fmt.Errorf("a review is COMMENT, APPROVE or REQUEST_CHANGES")
 	}
@@ -213,6 +228,9 @@ func (c *Connector) SubmitPending(ctx context.Context, repo string, number int, 
 
 // DiscardPending throws the user's pending review away, its drafts with it.
 func (c *Connector) DiscardPending(ctx context.Context, repo string, number int) error {
+	if !validRepo(repo) || number <= 0 {
+		return fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	p, err := c.PendingReview(ctx, repo, number)
 	if err != nil || p.ID == 0 {
 		return err
@@ -223,6 +241,9 @@ func (c *Connector) DiscardPending(ctx context.Context, repo string, number int)
 
 // Resolve resolves a conversation on lines (by its first comment's id), or opens it again.
 func (c *Connector) Resolve(ctx context.Context, repo string, number int, comment int64, resolved bool) error {
+	if !validRepo(repo) || number <= 0 {
+		return fmt.Errorf("%s#%d is not a PR", repo, number)
+	}
 	threads, err := c.reviewThreads(ctx, repo, number)
 	if err != nil {
 		return err

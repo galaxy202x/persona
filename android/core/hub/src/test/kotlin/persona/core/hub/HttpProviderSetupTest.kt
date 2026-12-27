@@ -234,4 +234,53 @@ class HttpProviderSetupTest {
         assertEquals("", body["headers"]!!.jsonPrimitive.content)
         assertFalse("api_key" in body)
     }
+
+    @Test fun remoteAndPerComputerBaseUrlsDecodeAndSerializeOnCreateAndUpdate() = withHub { server, providers ->
+        server.enqueue(MockResponse().setBody("""{"launchers":[
+            {"name":"local-gw","source":"persona","base_url":"http://localhost:8088","remote_base_url":"https://gw.example.com",
+            "machine_base_urls":{"mac":"https://mac.example.com","ghost-offline":"https://offline.example.com:8088"},"model":"m1","has_key":true},
+            {"name":"legacy-gw","source":"persona","base_url":"https://public.example.com","model":"m1","has_key":true}
+        ]}"""))
+        val list = providers.launchers()
+        assertEquals("/api/v1/launchers", server.takeRequest().path)
+        assertEquals("https://gw.example.com", list[0].remoteBaseUrl)
+        assertEquals(mapOf("mac" to "https://mac.example.com", "ghost-offline" to "https://offline.example.com:8088"), list[0].machineBaseUrls)
+        assertNull(list[1].remoteBaseUrl)
+        assertTrue(list[1].machineBaseUrls.isEmpty())
+
+        server.enqueue(MockResponse().setBody("""{"ok":true}"""))
+        providers.add(NewProvider(
+            name = "local-gw",
+            apiKey = "sk-test",
+            kind = "launcher",
+            api = "messages",
+            baseUrl = "http://localhost:8088",
+            model = "m1",
+            remoteBaseUrl = "https://gw.example.com",
+            machineBaseUrls = mapOf("mac" to "https://mac.example.com"),
+        ))
+        var body = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("https://gw.example.com", body["remote_base_url"]!!.jsonPrimitive.content)
+        assertEquals("https://mac.example.com", body["machine_base_urls"]!!.jsonObject["mac"]!!.jsonPrimitive.content)
+
+        server.enqueue(MockResponse().setBody("""{"launcher":{"name":"local-gw"}}"""))
+        providers.update("local-gw", ProviderUpdate(
+            name = "local-gw", kind = "launcher", api = "messages", baseUrl = "http://localhost:8088", model = "m1",
+            smallModel = "", subagentModel = "", customModel = "", customModelName = "", customModelDescription = "",
+            args = emptyList(), remoteBaseUrl = "", machineBaseUrls = mapOf("mac" to ""),
+        ))
+        body = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("", body["remote_base_url"]!!.jsonPrimitive.content)
+        assertEquals("", body["machine_base_urls"]!!.jsonObject["mac"]!!.jsonPrimitive.content)
+
+        server.enqueue(MockResponse().setBody("""{"launcher":{"name":"local-gw"}}"""))
+        providers.update("local-gw", ProviderUpdate(
+            name = "local-gw", kind = "launcher", api = "messages", baseUrl = "http://localhost:8088", model = "m1",
+            smallModel = "", subagentModel = "", customModel = "", customModelName = "", customModelDescription = "",
+            args = emptyList(),
+        ))
+        body = JsonCodec.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertFalse("remote_base_url" in body)
+        assertFalse("machine_base_urls" in body)
+    }
 }

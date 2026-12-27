@@ -15,6 +15,10 @@ struct AssistantActionBarTests {
         try! JSON.decoder.decode(T.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
+    private func decodeJSON<T: Decodable>(_ text: String) throws -> T {
+        try JSON.decoder.decode(T.self, from: Data(text.utf8))
+    }
+
     /// A task of the main conversation with one agent (`agent`), as the hub sends it.
     private func todo(_ id: String, agent: String? = nil, origin: String = "main", done: Bool = false, supervision: String? = nil,
                       ask: [String: Any]? = nil, at: Double = 30) -> TodoItem {
@@ -57,9 +61,11 @@ struct AssistantActionBarTests {
 
     private func split(_ todos: [TodoItem], _ sessions: [Session] = [], asks: [Interaction] = [], plans: [TaskPlan] = [],
                        feed: [FeedItem] = [], conversation: String = "main", waits: ((FeedItem) -> Bool)? = nil,
-                       direct: Bool = false, hidden: ((TodoItem) -> Bool)? = nil) -> AssistantEntries.Result {
+                       direct: Bool = false, hidden: ((TodoItem) -> Bool)? = nil,
+                       views: [String: TodoSummary] = [:]) -> AssistantEntries.Result {
         AssistantEntries.split(conversation: conversation, main: "main", todos: todos, sessions: sessions, interactions: asks,
                                plans: Dictionary(uniqueKeysWithValues: plans.map { ($0.id, $0) }), feed: feed, now: now,
+                               views: views,
                                messageWaits: waits ?? AssistantEntries.messageWaits,
                                decisionHidden: hidden ?? { _ in false }, directUserOnly: direct)
     }
@@ -472,6 +478,107 @@ struct AssistantActionBarTests {
         let side = split([todo("review", agent: "w", origin: "side", supervision: "pending_review")], [session("w", "idle")],
                          conversation: "side", direct: true)
         #expect(ids(side.needsYou) == ["task:review"])
+    }
+
+    /// #42750: the Core list summary already says `needs_you` / `ask_pending` even when the rich detail (`ask`,
+    /// `supervision`) has not been fetched yet, or its `updated_at` is frozen. The task must stay in Needs You in the
+    /// main conversation and in the task's owning/supervising conversation.
+    @Test func coreWaitingSummaryKeepsTaskInNeedsYouBeforeDetailLoads() throws {
+        let main = try coreWaitingTodo("core-main", origin: "main")
+        let mainResult = split([main], direct: true)
+        #expect(ids(mainResult.needsYou) == ["task:core-main"])
+
+        let owning = try coreWaitingTodo("core-origin", origin: "side")
+        let sideResult = split([owning], conversation: "side")
+        #expect(ids(sideResult.needsYou) == ["task:core-origin"])
+
+        // The supervisor identity (not origin) routes the task into the supervising conversation; its stale review
+        // state must not be required for the tray to hold it.
+        let supervised: TodoItem = try decodeJSON(#"""
+        {"id":"core-sup","title":"Supervised","origin":"main",
+         "phase":"needs_you","ask_pending":true,
+         "needs":{"kind":"decision","since":"\#(iso(2))"},
+         "updated_at":"\#(iso(30))",
+         "supervision":{"supervisor":"side","state":"ongoing","round":1}}
+        """#)
+        let supervisorResult = split([supervised], conversation: "side")
+        #expect(ids(supervisorResult.needsYou) == ["task:core-sup"])
+    }
+
+    /// A later decision round with a new `needs.since` but unchanged `updated_at` and no loaded ask still stays.
+    @Test func nextDecisionRoundStaysInNeedsYouWithFrozenUpdatedAt() throws {
+        let secondRound = try coreWaitingTodo("core-round", sinceMinutesAgo: 2)
+        let result = split([secondRound], direct: true)
+        #expect(ids(result.needsYou) == ["task:core-round"])
+    }
+
+    /// The derived Needs-You view backs the legacy tray rule when the narrow row omits the Core scalars; the direct
+    /// main-conversation rule relies on the authoritative scalars rather than a runtime-card view.
+    @Test func awaitsDecisionHonorsCoreScalarsAndDerivedView() throws {
+        let scalars = try coreWaitingTodo("core-scalars")
+        #expect(AssistantEntries.awaitsDecision(scalars, now: now))
+        #expect(AssistantEntries.directUserDecision(scalars))
+
+        var viewOnly = todo("view-only")
+        viewOnly.corePhase = nil
+        viewOnly.askPending = nil
+        let needsYou = TodoSummary(phase: .needsYou, section: .needsYou, reason: .agentAsks)
+        let viewResult = split([viewOnly], views: ["view-only": needsYou])
+        #expect(ids(viewResult.needsYou) == ["task:view-only"])
+
+        // A calm user_check that the hub did not mark urgent stays in To Verify, out of Needs You.
+        var calm = todo("calm", supervision: "user_check")
+        calm.corePhase = "pending_review"
+        calm.askPending = false
+        #expect(!AssistantEntries.awaitsDecision(calm, now: now))
+        #expect(!AssistantEntries.directUserDecision(calm))
+        let result = split([calm], direct: true)
+        #expect(ids(result.needsYou).isEmpty)
+        #expect(ids(result.verify) == ["task:calm"])
+    }
+
+    /// #43128 follow-up P2: a cold Core summary, or a failed detail read, can carry `phase: pending_review` and
+    /// `ask_pending: true` before its supervision/ask detail loads. With no loaded review state or ask the row is the
+    /// calm To Verify bucket, never Needs You: the narrow pending scalar must not outrank the verify placement.
+    @Test func coldPendingReviewUserCheckStaysInVerifyBeforeDetail() throws {
+        let cold: TodoItem = try decodeJSON(#"""
+        {"id":"cold-check","title":"Cold check","origin":"main",
+         "created_at":"\#(iso(30))","updated_at":"\#(iso(30))",
+         "phase":"pending_review","ask_pending":true,
+         "needs":{"kind":"decision","since":"\#(iso(2))"}}
+        """#)
+        #expect(cold.supervision == nil)
+        #expect(cold.ask == nil)
+        #expect(cold.reviewState == nil)
+
+        #expect(!AssistantEntries.coreAwaitsDecision(cold))
+        #expect(!AssistantEntries.awaitsDecision(cold, now: now))
+        #expect(AssistantEntries.isCalmUserCheck(cold))
+
+        for direct in [false, true] {
+            let result = split([cold], direct: direct)
+            #expect(ids(result.needsYou).isEmpty, "direct=\(direct) must not promote a cold verify row")
+            #expect(ids(result.verify) == ["task:cold-check"], "direct=\(direct)")
+        }
+
+        // The Core-derived view files this phase in To Verify as well; feeding it back keeps the same placement.
+        let derived = CoreTaskViewBuilder.view(for: cold)
+        #expect(derived.reason == .verify)
+        let viewed = split([cold], views: ["cold-check": derived])
+        #expect(ids(viewed.needsYou).isEmpty)
+        #expect(ids(viewed.verify) == ["task:cold-check"])
+    }
+
+    private func coreWaitingTodo(_ id: String, origin: String = "main",
+                                 sinceMinutesAgo: Double = 2) throws -> TodoItem {
+        var item: TodoItem = try decodeJSON(#"""
+        {"id":"\#(id)","title":"\#(id)","origin":"\#(origin)","updated_at":"\#(iso(30))",
+         "phase":"needs_you","ask_pending":true,
+         "needs":{"kind":"decision","since":"\#(iso(sinceMinutesAgo))"}}
+        """#)
+        item.ask = nil
+        item.supervision = nil
+        return item
     }
 
     @Test func emptyConversationCountsNothing() {

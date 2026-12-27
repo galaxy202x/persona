@@ -43,6 +43,8 @@ func autoHandoffHold(f autoHandoffFacts) string {
 		return handoffModuleOff
 	case !f.BootstrapOK, !f.NotReadOnly:
 		return handoffBlocked
+	case !f.PersistedRow && !f.Enabled:
+		return handoffDisabled // off, and never saved: off is what the owner sees
 	case !f.PersistedRow, !f.Finalized:
 		return handoffNotSaved
 	case !f.NotSuperseded:

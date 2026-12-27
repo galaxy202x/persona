@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
@@ -1176,40 +1177,43 @@ func (s *Service) inboxFiledAt(ctx context.Context, ids []string) map[string]tim
 	return s.inboxCardDoneAt(ctx, ids, false)
 }
 
-// inboxCardDoneAt keeps closed drafts filed for as long as their history is stored, including after memory eviction.
+// inboxCardDoneAt keeps closed drafts filed for as long as their history is stored, including after memory eviction
+// and for merged members whose survivor was filed.
 func (s *Service) inboxCardDoneAt(ctx context.Context, ids []string, sentOnly bool) map[string]time.Time {
 	b := &s.inbox
-	out := make(map[string]time.Time, len(ids))
 	if s.inboxReady(ctx) != nil {
-		return out
+		return map[string]time.Time{}
 	}
-	lookup := func(id string) (*InboxItem, bool) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		it := b.items[id]
-		return it, it != nil
-	}
-	record := func(it *InboxItem) {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if it.DoneAt != nil && (!sentOnly || it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt)) {
-			out[it.ID] = *it.DoneAt
+	sentTime := func(it *InboxItem) *time.Time {
+		if it.DoneAt != nil && it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt) {
+			return it.DoneAt
 		}
+		return nil
 	}
-	if err := inboxreconcile.ResolveCachedOrStored(ids, lookup, record,
+	out, err := feed.ResolveCardDoneAt(ids, sentOnly,
+		func(id string) (*time.Time, *time.Time, string, bool) {
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			it := b.items[id]
+			if it == nil {
+				return nil, nil, "", false
+			}
+			return it.DoneAt, sentTime(it), it.MergedInto, true
+		},
 		func(missing []string) ([][]byte, error) {
 			if st := s.inboxDB(); st != nil {
 				return st.DoneInboxItemsByID(ctx, missing)
 			}
 			return nil, nil
 		},
-		func(raw []byte) (string, *InboxItem, bool) {
+		func(raw []byte) (string, *time.Time, *time.Time, bool) {
 			var it InboxItem
 			if json.Unmarshal(raw, &it) != nil || it.ID == "" {
-				return "", nil, false
+				return "", nil, nil, false
 			}
-			return it.ID, &it, true
-		}); err != nil {
+			return it.ID, it.DoneAt, sentTime(&it), true
+		})
+	if err != nil {
 		s.logf("inbox: read card history: %v", err)
 	}
 	return out

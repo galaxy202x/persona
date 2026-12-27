@@ -44,6 +44,7 @@ type AudioStore interface {
 // directly; tests inject fakes.
 type DocWriter interface {
 	PutRecording(ctx context.Context, req docwriter.PutRecordingRequest) (*docwriter.WriteOutcome, error)
+	MergeTranscriptionTimeline(ctx context.Context, id string, t *docwriter.MeetingTimeline) error
 	AddArtifact(ctx context.Context, id string, in docwriter.ArtifactInput) (*docwriter.ArtifactOutcome, error)
 }
 
@@ -85,6 +86,8 @@ type config struct {
 	ownerAsked      OwnerAskedHandler
 	eventSink       LiveEventSink
 	hubSegments     HubSegmentsLoader
+	liveHints       LiveHints
+	openCaptures    func(ctx context.Context) ([]string, error)
 	maxRequestBytes int64
 }
 
@@ -145,13 +148,24 @@ func WithLiveEventSink(sink LiveEventSink) Option {
 }
 
 // HubSegmentsLoader returns the persisted hub transcript references a final
-// replay merges with the live PCM windows.
-type HubSegmentsLoader func(ctx context.Context, id string) ([]livealgo.TranscriptSegment, error)
+// replay merges with the live PCM windows, and how exact their times are.
+type HubSegmentsLoader func(ctx context.Context, id string) ([]livealgo.TranscriptSegment, livealgo.TranscriptTiming, error)
 
 // WithHubSegments supplies the persistent hub_segments.json reader for
 // offset-aware final replay from durable PCM.
 func WithHubSegments(loader HubSegmentsLoader) Option {
 	return func(c *config) { c.hubSegments = loader }
+}
+
+// WithLiveHints supplies the language and spellings a live job starts with.
+func WithLiveHints(hints LiveHints) Option {
+	return func(c *config) { c.liveHints = hints }
+}
+
+// WithOpenCaptures supplies the ids of the recordings a bot had open when the
+// process started: the active list is read back from what is stored of them.
+func WithOpenCaptures(open func(ctx context.Context) ([]string, error)) Option {
+	return func(c *config) { c.openCaptures = open }
 }
 
 // WithMaxRequestBytes overrides the request body cap (tests).

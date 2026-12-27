@@ -40,17 +40,28 @@ import SwiftUI
         var isStricter: Bool
     }
 
+    /// One pending Full access confirmation. The alert's button passes back the token it was shown with, so closing
+    /// the alert before running the button never loses the owner's confirmation (#26456).
+    struct FullAccessConfirmation: Equatable, Identifiable, Sendable {
+        let id: UUID
+        init(id: UUID = UUID()) { self.id = id }
+    }
+
     private(set) var assistant: APIClient.AssistantState?
     private(set) var config: ModelConfiguration?
     private(set) var rolesCatalog: ModelRoles?
     private(set) var workerRoleRows: [WorkerRoleRow] = []
     private(set) var error: String?
     private(set) var loading = false
+    private(set) var savingTier = false
+    private(set) var savingPlainExplain = false
     private(set) var savingCoding = false
     private(set) var savingRouting = false
     private(set) var savingRole = false
     private(set) var savingPersonaDefault = false
     private(set) var savingPurpose = false
+    private(set) var fullAccessConfirmShown = false
+    private(set) var fullAccessConfirmation: FullAccessConfirmation?
 
     @ObservationIgnored private let deps: Deps
     @ObservationIgnored private var client: APIClient?
@@ -67,6 +78,134 @@ import SwiftUI
         guard let api else { return nil }
         if let manager = assistant?.manager, !manager.isEmpty { return api.manager(manager) }
         return api
+    }
+
+    // MARK: Unified four-tier permission policy (#41305, #41534, #41588)
+
+    private var modelConfigHasTier: Bool {
+        !(config?.permissionTier?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    private var rawPermissionTier: String? {
+        if modelConfigHasTier, let t = config?.permissionTier { return t }
+        if let t = assistant?.permissionTier?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty { return t }
+        return nil
+    }
+
+    var unifiedTierSupported: Bool {
+        rawPermissionTier != nil
+    }
+
+    var unifiedTierExplicit: Bool {
+        modelConfigHasTier || assistant?.permissionTierExplicit == true || config?.permissionTierExplicit == true
+    }
+
+    var unifiedTier: UnifiedPermissionTier {
+        UnifiedPermissionTier.normalize(rawPermissionTier)
+    }
+
+    var unifiedTiers: [UnifiedPermissionTier] {
+        let advertised = assistant?.permissionTiers ?? config?.permissionTiers
+        let hasExplicit = assistant?.permissionTierExplicit != nil || config?.permissionTierExplicit != nil
+        return UnifiedPermissionTier.selectable(
+            advertised: advertised,
+            currentTier: unifiedTier,
+            hasExplicitField: hasExplicit
+        )
+    }
+
+    var approvalPlainExplain: Bool? {
+        assistant?.approvalPlainExplain
+    }
+
+    /// Picks a unified permission tier from the settings UI. Non-bypass tiers save immediately;
+    /// `bypassPermissions` requires second-step owner confirmation (`confirm_autonomous: true`).
+    /// When `unifiedTierExplicit == false`, even choosing the pre-highlighted tier saves it explicitly.
+    func chooseUnifiedTier(_ next: UnifiedPermissionTier) async {
+        guard unifiedTierSupported, !savingTier, !fullAccessConfirmShown else { return }
+        guard !unifiedTierExplicit || next != unifiedTier else { return }
+        if next.requiresOwnerConfirmation {
+            fullAccessConfirmation = FullAccessConfirmation()
+            fullAccessConfirmShown = true
+            return
+        }
+        fullAccessConfirmation = nil
+        _ = await saveUnifiedTier(next, confirmFullAccess: false)
+    }
+
+    func confirmFullAccess(_ confirmation: FullAccessConfirmation) async {
+        guard fullAccessConfirmation == confirmation else { return }
+        fullAccessConfirmation = nil
+        fullAccessConfirmShown = false
+        _ = await saveUnifiedTier(.bypassPermissions, confirmFullAccess: true)
+    }
+
+    func fullAccessConfirmClosed() { fullAccessConfirmShown = false }
+
+    func cancelFullAccess() {
+        fullAccessConfirmation = nil
+        fullAccessConfirmShown = false
+    }
+
+    @discardableResult
+    func saveUnifiedTier(_ nextTier: UnifiedPermissionTier, confirmFullAccess: Bool) async -> Bool {
+        guard let api = writer, !savingTier else { return false }
+        savingTier = true
+        error = nil
+        let expectedManager = assistant?.manager
+        defer { savingTier = false }
+        do {
+            var body = APIClient.AssistantConfigBody()
+            body.permissionTier = nextTier.rawValue
+            if confirmFullAccess { body.confirmAutonomous = true }
+            let answer = try await api.setAssistant(body)
+            let ownerMatches = (expectedManager ?? "").isEmpty || answer.manager == expectedManager
+            guard ownerMatches, answer.permissionTier == nextTier.rawValue else {
+                throw APIError(status: 0, message: String(localized: "The assistant did not confirm the permission level. Reload and try again. [Agent Permissions]"))
+            }
+            var persisted = answer
+            persisted.permissionTierExplicit = true
+            assistant = persisted
+            if var currentConfig = config {
+                currentConfig.permissionTier = answer.permissionTier
+                currentConfig.permissionTierExplicit = true
+                currentConfig.defaultPermissionMode = answer.defaultPermissionMode ?? nextTier.rawValue
+                config = currentConfig
+            }
+            deps.savedAssistant(persisted)
+            deps.toast(Toast(String(localized: "Permission level saved [Agent Permissions]"), style: .success))
+            await load(fresh: true)
+            return true
+        } catch {
+            self.error = error.shown ?? error.localizedDescription
+            deps.toast(Toast(String(localized: "Couldn't save: \(error.shown ?? error.localizedDescription) [Agent Follow-Up]"), style: .error))
+            return false
+        }
+    }
+
+    func saveApprovalPlainExplain(_ on: Bool) async {
+        guard let api = writer, let current = assistant, !savingPlainExplain,
+              current.approvalPlainExplain != on else { return }
+        savingPlainExplain = true
+        let before = current
+        var next = current
+        next.approvalPlainExplain = on
+        assistant = next
+        defer { savingPlainExplain = false }
+        do {
+            var body = APIClient.AssistantConfigBody()
+            body.approvalPlainExplain = on
+            let answer = try await api.setAssistant(body)
+            let ownerMatches = (before.manager ?? "").isEmpty || answer.manager == before.manager
+            guard ownerMatches, answer.approvalPlainExplain == on else {
+                throw APIError(status: 0, message: String(localized: "Couldn't confirm the new approval setting. Reload and try again. [Agent Permissions]"))
+            }
+            assistant = answer
+            deps.savedAssistant(answer)
+        } catch {
+            assistant = before
+            deps.toast(Toast(String(localized: "Couldn't save: \(error.shown ?? error.localizedDescription) [Agent Follow-Up]"), style: .error))
+        }
     }
 
     var editablePurposes: [ModelPurpose] {
@@ -151,6 +290,7 @@ import SwiftUI
     }
 
     func load(fresh: Bool = true) async {
+        if !fullAccessConfirmShown { fullAccessConfirmation = nil }
         if assistant == nil { assistant = deps.heldAssistant() }
         guard let api else {
             error = String(localized: "Not connected to the hub yet")
@@ -158,7 +298,7 @@ import SwiftUI
         }
         reads &+= 1
         let read = reads
-        loading = config == nil
+        loading = config == nil && assistant == nil
         defer { if read == reads { loading = false } }
         do {
             async let assistantTask = api.assistant()
@@ -169,7 +309,8 @@ import SwiftUI
             assistant = loadedAssistant
             if let loadedConfig { config = loadedConfig }
             error = nil
-            if deps.hubFeatures().contains(Self.modelRolesFeature), loadedAssistant.collaborationRoles == true {
+            if !unifiedTierSupported,
+               deps.hubFeatures().contains(Self.modelRolesFeature), loadedAssistant.collaborationRoles == true {
                 let roleClient = loadedAssistant.manager.flatMap { $0.isEmpty ? nil : api.manager($0) } ?? api
                 if let catalog = try? await roleClient.modelRoles(), read == reads {
                     rolesCatalog = catalog
@@ -185,7 +326,7 @@ import SwiftUI
     }
 
     func saveCodingDefault(_ mode: String) async -> Bool {
-        guard let api = writer, let purpose = codingPurpose, !savingCoding else { return false }
+        guard !unifiedTierSupported, let api = writer, let purpose = codingPurpose, !savingCoding else { return false }
         savingCoding = true
         defer { savingCoding = false }
         do {
@@ -244,7 +385,7 @@ import SwiftUI
     }
 
     func saveRolePermission(id: String, mode: String?) async -> Bool {
-        guard let api = writer, let catalog = rolesCatalog, let role = catalog.roles[id], !savingRole else { return false }
+        guard !unifiedTierSupported, let api = writer, let catalog = rolesCatalog, let role = catalog.roles[id], !savingRole else { return false }
         savingRole = true
         defer { savingRole = false }
         let normalized = mode.flatMap { $0.isEmpty ? nil : $0 }
@@ -278,7 +419,7 @@ import SwiftUI
     }
 
     func savePersonaDefault(_ mode: String) async {
-        guard let api = writer, !mode.isEmpty, !savingPersonaDefault else { return }
+        guard !unifiedTierSupported, let api = writer, !mode.isEmpty, !savingPersonaDefault else { return }
         savingPersonaDefault = true
         defer { savingPersonaDefault = false }
         do {
@@ -301,7 +442,7 @@ import SwiftUI
     }
 
     func savePurposePermission(_ purpose: ModelPurpose, mode: String?) async -> Bool {
-        guard let api = writer, !savingPurpose else { return false }
+        guard !unifiedTierSupported, let api = writer, !savingPurpose else { return false }
         savingPurpose = true
         defer { savingPurpose = false }
         let normalized = mode.flatMap { $0.isEmpty ? nil : $0 }
@@ -383,6 +524,27 @@ import SwiftUI
         default: ""
         }
     }
+    static func unifiedTierDetail(_ tier: UnifiedPermissionTier) -> String {
+        switch tier {
+        case .default:
+            String(localized: "Agents ask before editing files or running commands; Assistant proceeds step-by-step and confirms sensitive, reversible, outward, or irreversible actions. [Agent Permissions]")
+        case .acceptEdits:
+            String(localized: "Agents automatically allow file edits while still asking before running commands (engines without Auto accept edits fall back safely to Ask per request); Assistant keeps step-by-step confirmations. [Agent Permissions]")
+        case .auto:
+            String(localized: "Agents evaluate risk and auto-approve safe operations (engines without Auto-review fall back safely to Ask per request); Assistant auto-approves low-risk internal reversible settings while still confirming outward, irreversible, and login/credential actions. [Agent Permissions]")
+        case .bypassPermissions:
+            String(localized: "Agents edit files and run commands without prompts, and Assistant enters high-autonomy mode. Passwords, sign-in forms, physical locks, read-only tasks, and untrusted-origin boundaries remain enforced. [Agent Permissions]")
+        }
+    }
+
+    static var fullAccessConfirmationMessage: String {
+        [
+            String(localized: "Agents will edit files and run commands without confirmation prompts, and Assistant will handle most task decisions automatically. [Agent Permissions]"),
+            String(localized: "• Passwords, sign-in forms, 2FA challenges, and physical locks always require your confirmation. [Agent Permissions]"),
+            String(localized: "• Read-only tasks, guest/inbox isolation, and anti-self-escalation checks stay enforced. [Agent Permissions]"),
+            String(localized: "• You can switch back to Ask per request, Auto accept edits, or Auto-review anytime. [Agent Permissions]"),
+        ].joined(separator: "\n\n")
+    }
 }
 
 /// Unified sections inside Settings › Permissions (and the direction sheet's DefaultPermissionsView).
@@ -412,6 +574,14 @@ struct AgentPermissionsSections: View {
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, Theme.Space.xl)
                 }
+            } else if model.unifiedTierSupported {
+                unifiedPermissionTierSection
+                if let scope = model.approvalRoutingScope {
+                    approvalRoutingSection(scope)
+                }
+                if let explain = model.approvalPlainExplain {
+                    approvalPlainExplainSection(explain)
+                }
             } else {
                 if let coding = model.codingPurpose {
                     codingDefaultSection(coding)
@@ -432,6 +602,17 @@ struct AgentPermissionsSections: View {
                 expandedInitialized = true
             }
         }
+        .alert(String(localized: "Enable Full access? [Agent Permissions]"),
+               isPresented: Binding(get: { model.fullAccessConfirmShown }, set: { if !$0 { model.fullAccessConfirmClosed() } }),
+               presenting: model.fullAccessConfirmation) { confirmation in
+            Button(String(localized: "Cancel"), role: .cancel) { model.cancelFullAccess() }
+            Button(String(localized: "Enable Full access [Agent Permissions]")) {
+                Task { await model.confirmFullAccess(confirmation) }
+            }
+            .accessibilityIdentifier("unified-full-access-confirm-submit")
+        } message: { _ in
+            Text(AgentPermissionsModel.fullAccessConfirmationMessage)
+        }
         .sheet(item: $editingPurpose) { purpose in
             PurposePermissionEditorSheet(purpose: purpose, options: model.modeOptions(for: purpose),
                                          saving: model.savingPurpose) { mode in
@@ -445,6 +626,100 @@ struct AgentPermissionsSections: View {
                 let ok = await model.saveRolePermission(id: row.id, mode: mode)
                 if ok { editingRole = nil }
             }
+        }
+    }
+
+    private var unifiedPermissionTierSection: some View {
+        let current = model.unifiedTier
+        let explicit = model.unifiedTierExplicit
+        let tiers = model.unifiedTiers
+        let currentTitle = AgentPermissionCopy.modeTitle(current.rawValue)
+        return Section {
+            if let error = model.error {
+                VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                    Label(error, systemImage: Theme.Icon.error)
+                        .font(Theme.Font.label)
+                        .foregroundStyle(Theme.danger)
+                    Button("Reload [Lark Chat Pins View 7bdd5c]") { Task { await model.load(fresh: true) } }
+                        .lineLimit(1)
+                }
+            }
+            Text("One global permission level for Agents and Assistant. Read-only tasks, passwords, sign-in forms, physical locks, and guest/inbox isolation always stay protected. [Agent Permissions]")
+                .font(Theme.Font.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !explicit {
+                NoticeBanner(
+                    text: String(localized: "Not yet saved to this assistant. Legacy launcher defaults (such as Cursor) may still apply until you save a level. [Agent Permissions]"),
+                    tone: .neutral,
+                    lineLimit: nil
+                ) {
+                    Button {
+                        Haptics.tap()
+                        Task { await model.chooseUnifiedTier(current) }
+                    } label: {
+                        Text("Apply \(currentTitle) [Agent Permissions]").lineLimit(1)
+                    }
+                    .disabled(model.savingTier)
+                    .accessibilityIdentifier("unified-permission-tier-apply-default")
+                }
+                .accessibilityIdentifier("unified-permission-tier-unpersisted")
+            }
+            ForEach(tiers) { option in
+                let chosen = current == option
+                Button {
+                    Haptics.tap()
+                    Task { await model.chooseUnifiedTier(option) }
+                } label: {
+                    HStack(alignment: .top, spacing: Theme.Space.s) {
+                        ThemedIcon(chosen ? Theme.Icon.successFilled : Theme.Icon.unchecked)
+                            .foregroundStyle(chosen ? Theme.accent : .secondary)
+                            .font(Theme.Font.bodyStrong)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text(AgentPermissionCopy.modeTitle(option.rawValue))
+                                .font(Theme.Font.bodyStrong)
+                                .foregroundStyle(.primary)
+                            Text(AgentPermissionsModel.unifiedTierDetail(option))
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .disabled(model.savingTier)
+                .accessibilityIdentifier("unified-permission-tier.\(option.rawValue)")
+            }
+            if current == .bypassPermissions {
+                Text("The Agent can edit files and run commands without asking. [Agent Permissions]")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.cautionText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        } header: {
+            Text("Permission level [Agent Permissions]")
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("unified-permission-tier")
+    }
+
+    private func approvalPlainExplainSection(_ on: Bool) -> some View {
+        Section {
+            SettingsSwitchRow(
+                title: String(localized: "AI explanations for approvals [Agent Permissions]"),
+                detail: String(localized: "For requests that are hard to summarize, send the tool name and arguments to your Sorting model for an explanation. [Agent Permissions]"),
+                symbol: Theme.Icon.info,
+                titleLines: 2,
+                accessibilityID: "approval-plain-explain",
+                isOn: Binding(get: { on }, set: { next in
+                    Task { await model.saveApprovalPlainExplain(next) }
+                })
+            )
+            .disabled(model.savingPlainExplain)
+        } header: {
+            Text("Safety & approvals [Agent Permissions]")
         }
     }
 

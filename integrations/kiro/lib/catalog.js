@@ -30,11 +30,14 @@ export function effortsFor(modelId) {
   return typeof modelId === 'string' ? MODEL_EFFORTS.get(modelId.trim()) : undefined
 }
 
+function stripExtendedPrefix(raw) {
+  if (!raw.startsWith(EXTENDED_PREFIX)) return raw
+  const value = raw.slice(EXTENDED_PREFIX.length)
+  return value.startsWith('UNC\\') ? '\\\\' + value.slice(4) : value
+}
+
 export function normalizeCwd(raw) {
-  let value = raw
-  if (value.startsWith(EXTENDED_PREFIX)) value = value.slice(EXTENDED_PREFIX.length)
-  if (value.startsWith('UNC\\')) value = '\\\\' + value.slice(4)
-  return resolve(value)
+  return resolve(stripExtendedPrefix(raw))
 }
 
 // Kiro exposes saved sessions only through its CLI, not ACP: `session/list` is
@@ -60,8 +63,9 @@ export async function listNativeSessions({ bin, env, timeout = 20_000 }) {
   for (const group of groups) {
     if (group?.complete !== true) complete = false
     if (typeof group?.cwd !== 'string' || !Array.isArray(group.sessions)) continue
-    const cwd = normalizeCwd(group.cwd)
-    if (!isAbsolute(cwd)) continue
+    const stripped = stripExtendedPrefix(group.cwd)
+    if (!stripped || !isAbsolute(stripped)) continue
+    const cwd = resolve(stripped)
     for (const info of group.sessions) {
       if (info?.source !== 'v2') {
         skipped++

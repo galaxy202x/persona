@@ -155,3 +155,48 @@ func TestFullPromiseRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestLaunchingMarksActiveWithoutOwnerWaitCard(t *testing.T) {
+	p := Read(t.Context(), scan(func(p *Projection) {
+		p.Launching("todo_launching")
+		p.Launching("")
+	}))
+	if !p.Complete() {
+		t.Fatal("launching projection should remain complete")
+	}
+	if !p.IsLaunching("todo_launching") || p.IsLaunching("") || p.IsLaunching("other") {
+		t.Fatalf("unexpected launching flags: %+v", p.launching)
+	}
+	if len(p.cards) != 0 {
+		t.Fatalf("launching must not fabricate owner-wait cards: %+v", p.cards)
+	}
+	if !p.Unsupported("Waiting on user: approval") {
+		t.Fatal("launching must not mask unsupported owner-wait claims")
+	}
+	item := NewHandoff("todo_launching", "task", "waiting", "", time.Time{}, time.Time{})
+	item.Wait("owner", "check")
+	if got := Pointer(p, item, func(_, _, _, b string, _ time.Time) string { return b }); !strings.Contains(got, "INVALID_OWNER_WAIT") {
+		t.Fatalf("launching must not satisfy owner-wait pointer: %q", got)
+	}
+}
+
+func TestMissingLaunchDoesNotBreakOwnerWaitCompleteness(t *testing.T) {
+	p := Read(t.Context(), scan(func(p *Projection) {
+		p.MissingLaunch()
+	}))
+	if !p.Complete() {
+		t.Fatal("MissingLaunch must not mark owner-wait projection incomplete")
+	}
+	if !p.Unsupported("Waiting on user: approval") {
+		t.Fatal("MissingLaunch must not disable unsupported owner-wait audit")
+	}
+	s := NewSweep(p, time.Now())
+	s.Observe("todo_1", false, time.Time{}, nil)
+	var got capture
+	if err := s.Apply(t.Context(), &got, "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if got.complete {
+		t.Fatal("MissingLaunch must make Sweep.Apply fail closed (complete=false)")
+	}
+}

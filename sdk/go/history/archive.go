@@ -2,6 +2,7 @@ package history
 
 import (
 	"context"
+	"mime"
 	"strings"
 )
 
@@ -35,6 +36,10 @@ type KBSourceChatID string
 
 // ArchiveMediaMost is the largest attachment archive.media hands over.
 const ArchiveMediaMost = 20 << 20
+
+// maxImageMIMELen bounds the declared image MIME, matching the platform's
+// general MIME length cap.
+const maxImageMIMELen = 255
 
 // Media is one media's bytes and what they are.
 type Media struct {
@@ -75,6 +80,54 @@ type KBHistoryEdit struct {
 }
 
 // HistoryImageAllowed checks the payload shared by the resume cache and archive writer.
+// It accepts only a well-formed image media type with a non-empty subtype; the
+// bytes must be non-empty and within ArchiveMediaMost.
 func HistoryImageAllowed(m Media) bool {
-	return len(m.Data) > 0 && len(m.Data) <= ArchiveMediaMost && strings.HasPrefix(strings.ToLower(m.Mime), "image/")
+	if len(m.Data) == 0 || len(m.Data) > ArchiveMediaMost {
+		return false
+	}
+	return validImageMIME(m.Mime)
+}
+
+// validImageMIME enforces an "image/<subtype>" media type. mime.ParseMediaType
+// validates the syntax and parameters (for example "image/jpeg; charset=utf-8")
+// and lowercases the type, while the explicit scans reject control characters,
+// surrounding whitespace and over-long values that the parser tolerates.
+func validImageMIME(v string) bool {
+	if v == "" || len(v) > maxImageMIMELen {
+		return false
+	}
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c < 0x20 || c == 0x7f {
+			return false
+		}
+	}
+	if v[0] == ' ' || v[len(v)-1] == ' ' {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(v)
+	if err != nil {
+		return false
+	}
+	major, subtype, ok := strings.Cut(mediaType, "/")
+	if !ok || major != "image" || subtype == "" || strings.Contains(subtype, "/") {
+		return false
+	}
+	return isMediaTypeToken(major) && isMediaTypeToken(subtype)
+}
+
+// isMediaTypeToken reports whether s is an RFC 7230 token (ASCII tchar).
+func isMediaTypeToken(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c)):
+		default:
+			return false
+		}
+	}
+	return true
 }

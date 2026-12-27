@@ -999,10 +999,14 @@ func IsEndedMeetingStatus(status string) bool {
 			return false
 		}
 	}
-	for _, ended := range []string{"ended", "finished", "finish", "over", "closed", "end"} {
+	for _, ended := range []string{"ended", "finished", "finish", "closed", "meeting_end", "meeting_over"} {
 		if strings.Contains(s, ended) {
 			return true
 		}
+	}
+	switch s {
+	case "end", "over":
+		return true
 	}
 	return false
 }
@@ -1053,7 +1057,14 @@ func isBotSenderType(senderType string) bool {
 
 func classifyIsEnded(activityType string) bool {
 	lower := strings.ToLower(strings.TrimSpace(activityType))
-	return strings.Contains(lower, "ended") || strings.Contains(lower, "meeting_end")
+	if lower == "" {
+		return false
+	}
+	if lower == "ended" || lower == "meeting_ended" || lower == "meeting_end" ||
+		strings.Contains(lower, "meeting_ended") || strings.Contains(lower, "meeting_end") {
+		return true
+	}
+	return false
 }
 
 func classifyIsChat(activityType string, hasChatObj, hasCaptionObj bool) bool {

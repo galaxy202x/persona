@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { jumpWhenOpen } from "../../lib/forward";
 import { getFeedState } from "../../lib/feed";
 import { resetRoster, setRoster } from "../../lib/managers";
-import { setMainChatReturnPosition } from "../../lib/main-chat-return";
+import { setMainChatReturnPosition } from "../../lib/main-chat-return-choice";
 import { applyCompleteSessions, getState, reset } from "../../lib/store";
 import type { Item, Session } from "../../lib/types";
 import { forgetExpanded } from "./expanded";

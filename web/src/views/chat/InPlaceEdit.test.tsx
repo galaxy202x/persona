@@ -864,4 +864,35 @@ describe("read-only collapsed history branches (#18238)", () => {
     expect(host.querySelector('[data-branch-switcher="bg_1"] [data-branch-version]')?.textContent).toBe("2/2");
     expect(transcript.refresh).toHaveBeenCalledTimes(1);
   });
+
+  it("ignores Enter and Escape during active IME composition and Safari/WKWebView post-compositionend tail", async () => {
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    act(() => editButtons()[0]!.click());
+    await flush();
+    const ta = editTextarea()!;
+    setInputValue(ta, "规划东京行程");
+
+    // Active composition (isComposing false on some WebKit paths) must neither submit nor cancel.
+    act(() => {
+      ta.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(rewinds()).toHaveLength(0);
+    expect(messages()).toHaveLength(0);
+    expect(editTextarea()).not.toBeNull();
+
+    // Safari/WKWebView fires compositionend immediately before the committing Enter keydown (isComposing: false).
+    act(() => {
+      ta.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "规划东京行程" }));
+      ta.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(rewinds()).toHaveLength(0);
+    expect(messages()).toHaveLength(0);
+    expect(editTextarea()).not.toBeNull();
+  });
 });

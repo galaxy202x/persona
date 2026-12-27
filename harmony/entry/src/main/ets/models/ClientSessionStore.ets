@@ -1021,11 +1021,17 @@ export class ClientSessionStore {
       if (!this.model.owns(generation, scope)) return;
       this.model.managers = ResourceRow.reconcile(this.model.managers, managers);
       this.model.rosterDefaultId = rosterDefault;
+      this.rememberRunningModules();
       this.host.updatePrivatePlacementAvailability();
       this.host.applyCountsRosterReconcile(this.activeHubKey());
     } catch (_) {
       // Older hubs without /api/v1/managers keep existing roster state.
     }
+  }
+  /** Keeps the default assistant's module flags for while it is offline, when the roster lists none. */
+  private rememberRunningModules(): void {
+    const running = this.model.defaultManagerModules();
+    if (running) this.model.rememberedHubModules = running;
   }
   applyCountsFrame(payload: string): void {
     const target = this.countsAuthority();
@@ -1159,6 +1165,7 @@ export class ClientSessionStore {
       this.model.managers = ResourceRow.reconcile(this.model.managers, managers);
       this.model.rosterDefaultId = rosterDefault;
       if (managersReadOk) {
+        this.rememberRunningModules();
         this.host.applyCountsRosterReconcile(this.activeHubKey());
       }
       if (managersReadOk && repo.transport === transport) {

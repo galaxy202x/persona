@@ -580,9 +580,16 @@ private fun SettingsHome(
             }))
         }
         if (config != null) {
+            val unifiedTier = config.effectivePermissionTier
             item("default-permission") {
-                AssistantDefaultPermission(config.defaultPermissionMode ?: "default", ready,
-                    state.permissionSupported && config.manager == owner, permission)
+                AssistantDefaultPermission(
+                    mode = config.defaultPermissionMode ?: "default",
+                    enabled = ready,
+                    supported = state.permissionSupported && config.manager == owner,
+                    onPick = permission,
+                    unifiedTier = unifiedTier,
+                    onOpenPermissions = onStandingAuthorizations,
+                )
             }
             item("where") { JSectionHeader(stringResource(R.string.assistant_settings_where_header)) }
             rows("where", listOf(
@@ -724,9 +731,22 @@ private fun SettingsHome(
             // #4927 / #5084 / #16475 / #18766: task follow-up (main supervises own tasks, orchestration policy, automatic supervision mode, background supervisor model).
             val supervisionMode = config.effectiveSupervisionMode
             val policy = config.effectiveOrchestrationPolicy
-            if (config.mainSupervisesOwnTasks != null || supervisionMode != null || policy != null) {
+            val showOrchestrationRow = unifiedTier != null || policy != null
+            if (config.mainSupervisesOwnTasks != null || supervisionMode != null || showOrchestrationRow) {
                 item("supervise") { JSectionHeader(stringResource(R.string.assistant_settings_supervise_header)) }
-                if (policy != null) {
+                if (unifiedTier != null) {
+                    item("orchestration-policy") {
+                        val slims = PromptSlimSwitch.entries.mapNotNull { switch -> switch.value(config)?.let { switch to it } }
+                        AssistantOrchestrationPolicyManagedCard(
+                            unifiedTier = unifiedTier,
+                            autonomous = policy == OrchestrationPolicy.Autonomous || unifiedTier == persona.core.contracts.api.PermissionTier.FullAccess,
+                            enabled = ownerReady,
+                            onOpenPermissions = onStandingAuthorizations,
+                            slims = slims,
+                            onSlim = promptSlim,
+                        )
+                    }
+                } else if (policy != null) {
                     item("orchestration-policy") {
                         // The prompt slimming switches the hub reports sit inside the card; read-only where Autonomous turned them on.
                         val slims = PromptSlimSwitch.entries.mapNotNull { switch -> switch.value(config)?.let { switch to it } }
@@ -775,7 +795,7 @@ private fun SettingsHome(
                             leadingIcon = PersonaIcons.model, enabled = ready, titleLines = 2, onClick = supervisorModel)
                     }
                 }
-                if (policy != null && superviseRows.isNotEmpty()) {
+                if (showOrchestrationRow && superviseRows.isNotEmpty()) {
                     item("orchestration-policy-spacer") { Spacer(Modifier.height(Tokens.Space.s)) }
                 }
                 rows("supervise", superviseRows)
@@ -820,6 +840,7 @@ private fun SettingsHome(
                 config = config,
                 busy = state.busy,
                 onToggle = parkWatchAutoApprove,
+                onOpenPermissions = onStandingAuthorizations,
             )
             autoCompactEntrySection(
                 config = config,

@@ -206,6 +206,8 @@ func TestSmallPrompts(t *testing.T) {
 		RenderTranslateMailInput("", "S", "T"):  "主题：S\n\nT",
 		RenderCodexInstructions("mem"):          "mem",
 		SnapshotCut():                           "- 快照到此截断；其余用 agents_list、task_list 查；收件箱在 App 里看",
+		MCPToolGone("kb_get"):                   "kb_get is no longer available in this conversation: it was removed, turned off or is not permitted now. It stays in your tool list until the next compaction. Use persona_tools_search to find what is available.",
+		RenderOpeningSkills(nil):                "",
 		MCPBrowserGroupGuidance():               `Browser tools ("browser" group) are available on any ready Mac or Linux computer via persona_tools_search.`,
 	} {
 		if got != want {

@@ -360,7 +360,7 @@ func TestScheduledMergedTurnFinishedAndExpiredRefused(t *testing.T) {
 		})
 	})
 
-	t.Run("timed out run cannot write state or end quietly", func(t *testing.T) {
+	t.Run("timed out run saves its state (#42882) but cannot end quietly", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			node := newFakeHub().withMachine()
 			s := New(Options{Hub: node, Logf: testLogf(t)})
@@ -383,14 +383,14 @@ func TestScheduledMergedTurnFinishedAndExpiredRefused(t *testing.T) {
 			<-time.After(schedule.RunWatchTimeout + time.Minute)
 			synctest.Wait()
 
-			if _, err := s.runTool(t.Context(), "server", sess.SessionID, "schedule_state_set", mergedRunArgs(key, "expired")); err == nil || !strings.Contains(err.Error(), "no longer accepting state") {
-				t.Fatalf("timed-out run accepted state: %v", err)
+			if got, err := s.runTool(t.Context(), "server", sess.SessionID, "schedule_state_set", mergedRunArgs(key, "expired")); err != nil || got != "State saved." {
+				t.Fatalf("timed-out run, still the task's latest and unconfirmed, could not save state: %q, %v", got, err)
 			}
 			if err := runQuietTool(s, "server", sess.SessionID, "expired quiet"); err == nil || !strings.Contains(err.Error(), "not one") {
 				t.Fatalf("timed-out run accepted quiet: %v", err)
 			}
-			if got, _ := taskByID(s, task.ID); got.StateNote != nil {
-				t.Fatalf("timed-out run mutated state note: %+v", got.StateNote)
+			if got, _ := taskByID(s, task.ID); got.StateNote == nil || got.StateNote.Text != "expired" || got.StateNote.Revision != 1 {
+				t.Fatalf("timed-out run's state note = %+v, want its write at revision 1", got.StateNote)
 			}
 		})
 	})

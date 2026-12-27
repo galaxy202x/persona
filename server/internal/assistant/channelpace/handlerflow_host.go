@@ -20,7 +20,6 @@ type HandlerHost interface {
 	CatchUpReconcile(interactions []proto.Interaction) CatchUpResult
 	TodoReport(ctx context.Context) *assistantwire.TodoReport
 	Reannounce(ctx context.Context, ix proto.Interaction)
-	CloseInteraction(ix proto.Interaction)
 	AsksCatchUp(ctx context.Context, pending map[string]proto.Interaction)
 
 	// Reconnect: re-follow the tracked conversations and refresh module state.
@@ -35,7 +34,7 @@ type HandlerHost interface {
 	BackgroundLang() i18n.Lang
 	ResolutionHow(l i18n.Lang, ix proto.Interaction, r proto.Resolution) string
 	EndedLark(ix proto.Interaction, how string, inChat bool)
-	EndedChannel(ix proto.Interaction, inChat bool)
+	EndedChannel(ix proto.Interaction, how string, inChat bool)
 	AwayChannel(ix proto.Interaction)
 	BoardChanged()
 }
@@ -56,7 +55,9 @@ func CatchUpFlow(ctx context.Context, h HandlerHost) {
 	if len(missed) > 0 {
 		quiet = QuietFromReport(h.TodoReport(ctx))
 	}
-	CatchUpDispatch(ctx, missed, gone, quiet, h.Reannounce, h.CloseInteraction)
+	CatchUpDispatch(ctx, missed, gone, quiet, h.Reannounce, func(ix proto.Interaction) {
+		h.EndedChannel(ix, EndedHow(h.BackgroundLang(), ix, nil, nil), false) // how it was answered is not known here
+	})
 	h.AsksCatchUp(ctx, pending)
 }
 
@@ -86,7 +87,7 @@ func EndedDispatch(h HandlerHost, ix proto.Interaction, resolution *proto.Resolu
 	if resolution != nil && resolution.Dismiss && resolution.Reason == proto.DismissedUnreadable {
 		h.AwayChannel(ix) // the question may come back
 	} else {
-		h.EndedChannel(ix, inChat)
+		h.EndedChannel(ix, how, inChat)
 	}
 	h.BoardChanged()
 }

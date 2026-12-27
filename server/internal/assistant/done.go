@@ -100,6 +100,7 @@ type taskDoneCheck struct {
 	// a deterministic, model-free classification used by the bounded sentinel-recovery planner; it is deliberately not
 	// part of the persisted TodoCheck wire verdict (the check stays not_done with the interrupted reason).
 	sentinelTurn bool
+	work         time.Time // the start of the work it judges (applyTaskDone)
 	// A supervisor can look up candidates for these panes when it receives the notice.
 	unlinked []unlinkedPane
 }
@@ -718,7 +719,7 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if c.Verdict == verdictNeedsUser && !s.noteOwnerWait(ctx, t, work, c.Reason, c.run) {
 		// Do not mark the turn judged before its owner wait exists: recovery must apply this same work again after
 		// the supervision store returns. A successful write makes the second note below idempotent, push included.
-		return
+		return true
 	}
 	if c.DeliveryVerification != nil {
 		keepTaskCheckLocked(ctx, s, t, checkWork, c)
@@ -726,8 +727,11 @@ func (s *Service) applyTaskDone(ctx context.Context, t Todo, work time.Time, wor
 	if cur, ok := s.todoNow(t.ID); ok && t.Supervision != nil && cur.Supervision != nil && (cur.Supervision.Round != t.Supervision.Round || !roundbind.SameReviewTimes(cur.Supervision.Reviews, t.Supervision.Reviews, func(r TaskReview) time.Time { return r.At })) {
 		return true // a review came since the task was read for this judgment (a rework, a park): its round is over
 	}
+	c.work = work
 	if closed, stored = s.turnJudged(ctx, t.ID, c, err, ""); stored { // on its ledger before its signal: judged once, told once
-		s.superviseJudged(ctx, t, work, c, err) // never closed here: its supervisor reviews it (supervise.go)
+		if s.tellJudged(ctx, t, work, c, err) { // never closed here: its supervisor reviews it (supervise.go)
+			s.judgmentFollowed(ctx, t.ID, time.Time{})
+		}
 	}
 	return !stored
 }

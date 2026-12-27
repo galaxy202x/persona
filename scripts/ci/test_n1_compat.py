@@ -6,8 +6,13 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import n1_compat  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # scripts/, for host_bash
+import host_bash  # noqa: E402
 
 
 class ChoosePreviousTests(unittest.TestCase):
@@ -20,6 +25,43 @@ class ChoosePreviousTests(unittest.TestCase):
 
     def test_no_previous_release(self):
         self.assertIsNone(n1_compat.choose_previous([("v0.13.0-beta.5", "head")], "head"))
+
+
+class WorkflowTagTests(unittest.TestCase):
+    """server-test.yml checks out one commit without tags; its build shards fetch what choose_previous needs."""
+
+    def git(self, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                              capture_output=True, text=True, check=True, timeout=60).stdout.strip()
+
+    def fetch_steps(self):
+        workflow = yaml.safe_load((n1_compat.ROOT / ".github/workflows/server-test.yml").read_text(encoding="utf-8"))
+        for name in ("server", "build"):
+            steps = workflow["jobs"][name]["steps"]
+            names = [step.get("name") for step in steps]
+            at = names.index("Fetch the latest stable release tags for the N-1 check")
+            self.assertLess(at, names.index("Server checks"))
+            self.assertEqual(steps[at]["if"], "matrix.shard == 'build'")
+            yield name, steps[at]["run"]
+
+    def test_the_build_shards_fetch_the_previous_stable_release_into_a_shallow_checkout(self):
+        for job, script in self.fetch_steps():
+            for head_tag, expected in ((None, "v0.10.0"), ("v0.11.0", "v0.10.0")):
+                with self.subTest(job=job, head_tag=head_tag), tempfile.TemporaryDirectory() as directory:
+                    origin, checkout = Path(directory) / "origin", Path(directory) / "checkout"
+                    self.git("init", "-q", "-b", "main", str(origin))
+                    for tag in ("v0.8.0", "v0.9.0", "v0.10.0", "v0.11.0-beta.1", "android-v0.12.0", head_tag):
+                        self.git("-C", str(origin), "commit", "-q", "--allow-empty", "-m", tag or "head")
+                        if tag:
+                            self.git("-C", str(origin), "tag", tag)
+                    self.git("clone", "-q", "--depth=1", "--no-tags", origin.as_uri(), str(checkout))
+                    subprocess.run([host_bash.bash(), "-eo", "pipefail", "-c", script], cwd=checkout, check=True,
+                                   capture_output=True, timeout=60)
+                    with patch.object(n1_compat, "ROOT", checkout):
+                        tags = n1_compat.stable_tags_with_commits()
+                    self.assertEqual(len(tags), 2)
+                    head = self.git("-C", str(checkout), "rev-parse", "HEAD")
+                    self.assertEqual(n1_compat.choose_previous(tags, head), expected)
 
 
 class WireTests(unittest.TestCase):

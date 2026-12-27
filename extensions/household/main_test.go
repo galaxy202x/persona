@@ -104,8 +104,8 @@ func TestManifest(t *testing.T) {
 
 func TestManifestMCPToolsMatchesCode(t *testing.T) {
 	d := parseManifest(t)
-	if d.Version != "0.3.0" {
-		t.Fatalf("version = %q, want 0.3.0", d.Version)
+	if d.Version != "0.4.1" {
+		t.Fatalf("version = %q, want 0.4.1", d.Version)
 	}
 	if d.Engines.ExtensionProtocol != 1 || d.Engines.Persona != ">=202612060546" {
 		t.Fatalf("engines = %+v, want extension_protocol=1 persona=>=202612060546", d.Engines)
@@ -151,8 +151,38 @@ func TestManifestMCPToolsMatchesCode(t *testing.T) {
 			t.Errorf("%s: manifest input_schema differs from mcp.Tools():\ngot:  %s\nwant: %s", ct.Name, mt.InputSchema, codeSchemaBytes)
 		}
 	}
-	if readCount != 6 || writeCount != 9 {
-		t.Fatalf("access split = %d read / %d write, want 6 read / 9 write", readCount, writeCount)
+	if readCount != 6 || writeCount != 10 {
+		t.Fatalf("access split = %d read / %d write, want 6 read / 10 write", readCount, writeCount)
+	}
+}
+
+// The exposure class controls whether ordinary Assistant conversations can
+// discover the tool. Consent is controlled independently by the access field.
+func TestMealToolsAreOrdinaryAssistantToolsWithSeparateWriteConsent(t *testing.T) {
+	var d wire.Manifest
+	if err := json.Unmarshal(manifest, &d); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{
+		"household_meal_suggest": wire.MCPToolAccessRead,
+		"household_meal_update":  wire.MCPToolAccessWrite,
+	}
+	for _, tool := range d.Contributes.McpTools {
+		name := string(tool.ID)
+		access, ok := want[name]
+		if !ok {
+			continue
+		}
+		if tool.Access != access || tool.Agents || tool.Audience != "" {
+			t.Fatalf("%s changed access or audience", name)
+		}
+		if tool.Sensitivity != "" && tool.Sensitivity != wire.MCPToolSensitivityNormal {
+			t.Fatalf("%s must use ordinary local tool exposure, got %q", name, tool.Sensitivity)
+		}
+		delete(want, name)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing meal tools %v", want)
 	}
 }
 

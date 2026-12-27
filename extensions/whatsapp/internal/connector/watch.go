@@ -58,10 +58,12 @@ func watchOne(ctx context.Context, id string, e Events, changed func(id string, 
 			wait = watchBackoffFirst
 		}
 		logf("connector %s: watch stopped (%v), again in %s", id, err, wait)
+		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(wait):
+		case <-timer.C:
 		}
 		wait = min(wait*2, watchBackoffLast)
 	}

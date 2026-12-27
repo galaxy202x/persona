@@ -185,7 +185,22 @@ func (h *Manager) RepositoryPRStatus(ctx context.Context, provider, canonicalURL
 		hostName, _ := repository.RemoteHost(canonicalURL)
 		return repository.ReviewStatus{}, h.extensions.refusedAnswer(info, hp, "repo.pr_status", hostName, err)
 	}
-	return status, nil
+	return withReadinessAndMergeTime(status, res), nil
+}
+
+// withReadinessAndMergeTime adds repo.pr_status's optional readiness and merged_at to a checked status, by the same rule
+// as its other values: one that does not fit the state or is not in its set or a time is dropped, and a program that
+// leaves them out (an older one) gives the status it always gave.
+func withReadinessAndMergeTime(status repository.ReviewStatus, res wire.RepoPRStatusResult) repository.ReviewStatus {
+	if status.State == repository.ReviewOpen && slices.Contains(wire.RepoPRReadinesses, res.Readiness) {
+		status.Draft, status.DraftKnown = res.Readiness == wire.RepoPRReadinessDraft, true
+	}
+	if status.Merged() {
+		if at, err := time.Parse(time.RFC3339, res.MergedAt); err == nil {
+			status.TerminalAt = at
+		}
+	}
+	return status
 }
 
 // repositoryProvider is p as the assistant lists it, and its program when it is switched on (extension, no problem,

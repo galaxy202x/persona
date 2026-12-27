@@ -35,15 +35,22 @@ export async function readDocumentZip(data: ArrayBuffer, signal: AbortSignal, li
     signal.throwIfAborted();
     const { offset, method } = entry;
     if (entry.size > limits.partBytes || entry.size > remaining) throw new DocumentPreviewLimit();
-    if (entry.encrypted || (method !== 0 && method !== 8) || offset + 30 > directoryStart || header.getUint32(offset, true) !== 0x04034b50 ||
+    if (entry.encrypted || (method !== 0 && method !== 8) || (method === 0 && entry.compSize !== entry.size) ||
+        offset + 30 > directoryStart || header.getUint32(offset, true) !== 0x04034b50 ||
         (header.getUint16(offset + 6, true) & 1) || header.getUint16(offset + 8, true) !== method) throw new DocumentPreviewLimit();
     const start = offset + 30 + header.getUint16(offset + 26, true) + header.getUint16(offset + 28, true);
     if (start + entry.compSize > directoryStart) throw new DocumentPreviewLimit();
     remaining -= entry.size;
-    const raw = new Uint8Array(data, start, entry.compSize);
-    const payload = method === 0 ? raw : await inflatePreviewEntry(raw, entry.size, signal);
-    if (!payload || payload.length !== entry.size) throw new DocumentPreviewLimit();
-    return payload;
+    let inflatedBytes = 0;
+    try {
+      const raw = new Uint8Array(data, start, entry.compSize);
+      const payload = method === 0 ? raw : await inflatePreviewEntry(raw, entry.size, signal, (bytes) => { inflatedBytes += bytes; });
+      if (!payload || payload.length !== entry.size) throw new DocumentPreviewLimit();
+      return payload;
+    } catch (error) {
+      remaining += entry.size - inflatedBytes;
+      throw error;
+    }
   }
   function read(entry: ZipEntry) {
     let value = loaded.get(entry.name);
@@ -86,7 +93,8 @@ export async function prepareDocumentArchive(data: ArrayBuffer, signal: AbortSig
   const { default: JSZip } = await import("jszip");
   const zip = new JSZip();
   const byName = new Map(archive.entries.map(entry => [entry.name, entry]));
-  const required = new Set(["[Content_Types].xml", "_rels/.rels", "word/document.xml"]);
+  const essential = new Set(["[Content_Types].xml", "_rels/.rels", "word/document.xml"]);
+  const required = new Set(essential);
   const resources = new Set<string>();
   for (const name of required) {
     const entry = byName.get(name);
@@ -94,7 +102,7 @@ export async function prepareDocumentArchive(data: ArrayBuffer, signal: AbortSig
     let bytes;
     try { bytes = await archive.read(entry); }
     catch (error) {
-      if (!(error instanceof DocumentPreviewLimit) || !onPartial || name === "word/document.xml" || name === "_rels/.rels" || name === "[Content_Types].xml") throw error;
+      if (!(error instanceof DocumentPreviewLimit) || !onPartial || essential.has(name)) throw error;
       onPartial();
       continue;
     }
@@ -127,7 +135,10 @@ export async function prepareDocumentArchive(data: ArrayBuffer, signal: AbortSig
       const type = rel.getAttribute("Type")?.split("/").pop();
       if (type === "image" || type === "font" || type === "aFChunk") {
         if (ids.has(rel.getAttribute("Id") ?? "")) resources.add(path);
-      } else if (type && WORD_XML_PARTS.has(type)) required.add(path);
+      } else if (type && WORD_XML_PARTS.has(type)) {
+        if (name === "_rels/.rels" && type === "officeDocument") essential.add(path);
+        required.add(path);
+      }
     }
   }
   for (const name of resources) {
@@ -151,7 +162,7 @@ export async function prepareWorkbookBytes(data: ArrayBuffer, ext: string, signa
       const name = entry.name;
       if (name.endsWith("/") || /^(?:xl\/(?:media|embeddings)|Pictures|Data)\//i.test(name)) continue;
       let payload = await archive.read(entry);
-      if (name.endsWith(".iwa")) {
+      if (name.toLowerCase().endsWith(".iwa")) {
         const part = prepareIwaPart(payload, Math.min(remaining, iwaLimits.partBytes));
         remaining -= part.size;
         hasIwa = true;

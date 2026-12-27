@@ -16,6 +16,7 @@
   "reason": "原因：{reason}",
   "reason_by_extension": "{extension} 的说明：{reason}",
   "conversation": "只用于这个对话：{conversation}",
+  "conversation_unknown": "只用于这个对话：未知的对话引用",
   "rollback": "把语气卡恢复成第 {revision} 次保存时的样子。",
   "card_added": "新语气卡“{name}”（第 {version} 版）",
   "card_changed": "修改语气卡“{name}”（第 {from} 版 → 第 {to} 版）",

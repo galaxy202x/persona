@@ -72,6 +72,12 @@ func NewProgress(compacted, grew, busy, live bool, reason string) Progress {
 // is there and the Agent rests, else why it failed (the Agent stopped, came
 // back to rest without a record, never began within grace, or deadline).
 func Wait(ctx context.Context, probe func() Progress, poll, grace, deadline time.Duration) error {
+	if probe == nil {
+		return errors.New("compaction probe unavailable")
+	}
+	if poll <= 0 {
+		poll = 50 * time.Millisecond
+	}
 	ctx, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	tick := time.NewTicker(poll)
@@ -128,6 +134,9 @@ var errorRE = lazyre.New(`(?i)error (?:during|while) compact[^"\\]{0,200}`)
 func Since(path string, off int64) (compacted, grew bool, reason string) {
 	if path == "" {
 		return false, false, ""
+	}
+	if off < 0 {
+		off = 0
 	}
 	f, err := os.Open(path)
 	if err != nil {

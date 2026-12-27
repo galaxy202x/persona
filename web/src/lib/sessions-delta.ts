@@ -6,6 +6,47 @@ import type { Session } from "./types";
 
 export const SESSIONS_DELTA_FEATURE = "sessions_delta";
 
+function matchesAssistantSession(row: Session, c: Session): boolean {
+  return row.session_id === c.session_id && (!row.machine_id || !c.machine_id || row.machine_id === c.machine_id);
+}
+
+/** The first compatible row in push order. A small delta is cheaper to scan than to index. */
+export function assistantSessionLookup(admitted: readonly Session[]) {
+  if (admitted.length === 1) {
+    const row = admitted[0];
+    return (c: Session) => matchesAssistantSession(row, c) ? row : undefined;
+  }
+  if (admitted.length <= 4) return (c: Session) => admitted.find((row) => matchesAssistantSession(row, c));
+
+  const byID = new Map<string, Session[]>();
+  for (const row of admitted) {
+    const rows = byID.get(row.session_id);
+    if (rows) rows.push(row);
+    else byID.set(row.session_id, [row]);
+  }
+
+  // Index a shared id only on a machine mismatch, at most once even if many conversations share it.
+  const byMachine = new Map<string, Map<string, Session>>();
+  return (c: Session) => {
+    const rows = byID.get(c.session_id);
+    if (!rows) return undefined;
+    if (matchesAssistantSession(rows[0], c)) return rows[0];
+    if (rows.length === 1) return undefined;
+
+    let machines = byMachine.get(c.session_id);
+    if (!machines) {
+      machines = new Map();
+      for (const row of rows) {
+        const mid = row.machine_id || "";
+        if (!machines.has(mid)) machines.set(mid, row);
+        if (!mid) break; // This row matches every machine, so no later row can win.
+      }
+      byMachine.set(c.session_id, machines);
+    }
+    return machines.get(c.machine_id) ?? machines.get("");
+  };
+}
+
 /** A delta over `base`: changed sessions replace theirs in place, new ones go after, gone ones go. */
 export function applySessionDelta(base: Session[], upsert: Session[], remove: string[]): Session[] {
   const gone = new Set(remove);

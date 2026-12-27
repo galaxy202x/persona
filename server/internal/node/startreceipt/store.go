@@ -86,6 +86,9 @@ func (s *Store) begin(ctx context.Context, dataDir string, key proto.StartIdempo
 }
 
 func (s *Store) beginFor(ctx context.Context, dataDir string, key proto.StartIdempotencyKey, target string) (*startRequestReceipt, *reservation, error) {
+	if s == nil {
+		return nil, nil, errors.New("start receipt store unavailable")
+	}
 	if dataDir == "" {
 		return nil, nil, errors.New("the node has no data directory for Agent start receipts")
 	}
@@ -204,6 +207,9 @@ func expiredStartKey() error {
 // Status says whether a start with key started, is in flight, or is unknown on this node. opened names the session the
 // node's own state says a start with key opened, which can outlive the receipt or survive a lost reply.
 func (s *Store) Status(ctx context.Context, dataDir string, key proto.StartIdempotencyKey, opened func(context.Context) (string, bool, error)) (proto.StartStatus, error) {
+	if s == nil {
+		return proto.StartStatus{}, errors.New("start receipt store unavailable")
+	}
 	if dataDir == "" {
 		return proto.StartStatus{}, errors.New("the node has no data directory for Agent start receipts")
 	}
@@ -235,12 +241,14 @@ func (s *Store) Status(ctx context.Context, dataDir string, key proto.StartIdemp
 	}
 	// Planned starts also record the key as their session's op_id. That
 	// exact identity can outlive the receipt, or survive a lost reply.
-	sid, opens, loadErr := opened(ctx)
-	if loadErr != nil {
-		return proto.StartStatus{}, loadErr
-	}
-	if opens {
-		return proto.StartStatus{State: proto.StartStatusStarted, SessionID: wireids.SessionID(sid)}, nil
+	if opened != nil {
+		sid, opens, loadErr := opened(ctx)
+		if loadErr != nil {
+			return proto.StartStatus{}, loadErr
+		}
+		if opens {
+			return proto.StartStatus{State: proto.StartStatusStarted, SessionID: wireids.SessionID(sid)}, nil
+		}
 	}
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {

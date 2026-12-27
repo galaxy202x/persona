@@ -253,3 +253,48 @@ test("parseConnectInput and parsePairCodeReply parse pair-code JSON replies incl
   const compParsed = parseConnectInput(computerReply);
   assert.equal(compParsed.kind, "link-pair");
 });
+
+test("parsePairCodeReply falls back past empty strings, accepts numeric tls, and parseConnectInput accepts quoted large JSON", () => {
+  const emptyFieldsFallback = parsePairCodeReply({
+    token: "   ",
+    url: "",
+    fp: "",
+    tls_port: "",
+    tls: "  ",
+    hub_id: "",
+    hub: "   ",
+    pair_url: `persona://pair?url=http%3A%2F%2F192.0.2.10%3A18660&token=jp_fb&hub=hub-fb&fp=${SAMPLE_FP}&tls=18662&via=https%3A%2F%2Fmember.example.com`,
+  });
+  assert.equal(emptyFieldsFallback.kind, "hub");
+  assert.equal(emptyFieldsFallback.hub.url.href, "https://192.0.2.10:18662/");
+  assert.equal(emptyFieldsFallback.initialURL, "https://192.0.2.10:18662/#token=jp_fb");
+  assert.equal(emptyFieldsFallback.hubId, "hub-fb");
+  assert.deepEqual(emptyFieldsFallback.pin, { origin: "https://192.0.2.10:18662", fp: SAMPLE_FP });
+  assert.equal(usesViaPairing(emptyFieldsFallback), true);
+
+  const numericTls = parsePairCodeReply({
+    token: "jp_num_tls",
+    url: "http://192.0.2.10:18660",
+    fp: SAMPLE_FP,
+    tls: 18662,
+    hub_id: "",
+    hub: "hub-alias",
+  });
+  assert.equal(numericTls.kind, "hub");
+  assert.equal(numericTls.hub.url.href, "https://192.0.2.10:18662/");
+  assert.equal(numericTls.hubId, "hub-alias");
+  assert.deepEqual(numericTls.pin, { origin: "https://192.0.2.10:18662", fp: SAMPLE_FP });
+
+  // Single-quoted JSON reply over MAX_PLAIN_INPUT_LENGTH (4096) but within MAX_JSON_INPUT_LENGTH (32768).
+  const largeReply = JSON.stringify({
+    token: "jp_large_json",
+    url: "https://hub.example.com",
+    hub_id: "hub-large",
+    note: "x".repeat(4500),
+  });
+  assert.ok(largeReply.length > 4096 && largeReply.length < 32768);
+  const quotedParsed = parseConnectInput(`'${largeReply}'`);
+  assert.equal(quotedParsed.kind, "hub");
+  assert.equal(quotedParsed.hub.url.href, "https://hub.example.com/");
+  assert.equal(quotedParsed.initialURL, "https://hub.example.com/#token=jp_large_json");
+});

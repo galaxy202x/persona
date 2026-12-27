@@ -510,7 +510,7 @@ func (s *Component) RejectDirectionClear(ctx context.Context, st LogicalSwitchSt
 }
 
 func (c *Component) ResumeDirectionClearDeliveries(machine, session string) {
-	c.w.Schedule().WakeSchedule()
+	c.w.WakeSchedule()
 	c.w.WakeRelaysFor(machine, session)
 }
 

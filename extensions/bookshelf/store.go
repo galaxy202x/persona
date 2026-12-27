@@ -7,6 +7,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // Progress is where a book was left: the chapter and the rune offset in it (the page is derived from the offset, so
@@ -105,11 +107,7 @@ func (s *Store) save() error {
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.Path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, s.Path)
+	return pluginkit.WriteFileAtomic(s.Path, raw, 0o600)
 }
 
 // Recent is the ids of books with progress, the most recently read first.

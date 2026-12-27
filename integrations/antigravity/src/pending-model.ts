@@ -48,10 +48,13 @@ export function createPendingModels(files: PendingModelFiles, now: () => number 
   };
   const fresh = (rawId: string): PendingModel | undefined => {
     const p = kept.get(rawId);
-    if (p && now() - Date.parse(p.at) >= PENDING_MODEL_TTL_MS) {
-      kept.delete(rawId);
-      save(rawId, undefined);
-      return undefined;
+    if (p) {
+      const age = now() - Date.parse(p.at);
+      if (age < 0 || age >= PENDING_MODEL_TTL_MS) {
+        kept.delete(rawId);
+        save(rawId, undefined);
+        return undefined;
+      }
     }
     return p;
   };
@@ -63,14 +66,17 @@ export function createPendingModels(files: PendingModelFiles, now: () => number 
     /** Reads the conversation's file the first time it is asked for: once per conversation and runtime. */
     load(rawId: string): void {
       if (read.has(rawId)) return;
-      read.add(rawId);
-      if (kept.has(rawId)) return;
+      if (kept.has(rawId)) {
+        read.add(rawId);
+        return;
+      }
       let text: string | undefined;
       try {
         text = files.read(rawId);
       } catch {
         return;
       }
+      read.add(rawId);
       const p = parsed(text);
       if (p) kept.set(rawId, p);
     },

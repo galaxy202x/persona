@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -77,75 +75,30 @@ func TestProbePrepareAndWarmStartsAfterFlightRetirement(t *testing.T) {
 }
 
 // Only a difference the hub's list has now restarts a process: the idle send check may see a list from a moment ago.
+
 func TestStaleCatalog(t *testing.T) {
-	failed := errors.New("no answer in time")
 	for _, tc := range []struct {
-		name, startup string
-		idleSend      bool
-		recent, now   string // the digests with the phones' tools listed a moment ago and with the current ones
-		recentErr     error
-		nowErr        error
-		stale         bool
-		marks         []bool // of the probes, in order
+		name, startup, now string
+		err                error
+		stale              bool
 	}{
-		{name: "unchanged", startup: "a", idleSend: true, recent: "a", now: "b", marks: []bool{true}},
-		{name: "changed", startup: "a", idleSend: true, recent: "b", now: "b", stale: true, marks: []bool{true, false}},
-		{name: "changed and changed back", startup: "a", idleSend: true, recent: "b", now: "a", marks: []bool{true, false}},
-		{name: "no digest from the start, still no answer", idleSend: true, recent: "a", nowErr: failed, marks: []bool{true, false}},
-		{name: "no digest from the start", idleSend: true, recent: "a", now: "a", stale: true, marks: []bool{true, false}},
-		{name: "no digest now", startup: "a", idleSend: true, recent: "b", marks: []bool{true, false}},
-		{name: "failed check", startup: "a", idleSend: true, recentErr: failed, now: "b", marks: []bool{true}},
-		{name: "changed spare", startup: "a", recent: "a", now: "b", stale: true, marks: []bool{false}},
-		{name: "unchanged spare", startup: "a", recent: "b", now: "a", marks: []bool{false}},
+		{name: "unchanged", startup: "a", now: "a"},
+		{name: "changed", startup: "a", now: "b", stale: true},
+		{name: "no digest from the start", now: "a", stale: true},
+		{name: "no digest now", startup: "a"},
+		{name: "failed check", startup: "a", now: "b", err: errors.New("disconnected")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var marks []bool
-			discover := func(_ context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
-				marks = append(marks, q.IdleSendCheck)
-				if q.IdleSendCheck {
-					return assistantwire.MCPToolsReply{CatalogDigest: tc.recent}, tc.recentErr
-				}
-				return assistantwire.MCPToolsReply{CatalogDigest: tc.now}, tc.nowErr
+			probes := 0
+			discover := func(context.Context, assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
+				probes++
+				return assistantwire.MCPToolsReply{CatalogDigest: tc.now}, tc.err
 			}
-			stale := Stale(t.Context(), discover, "session", "workspace", "", false, tc.idleSend, func() string { return tc.startup })
-			if stale != tc.stale || !slices.Equal(marks, tc.marks) {
-				t.Fatalf("stale %t after probes marked %v, want %t after %v", stale, marks, tc.stale, tc.marks)
+			if stale, answered := Stale(t.Context(), discover, "session", "workspace", "", false, func() string { return tc.startup }); stale != tc.stale || answered != (tc.err == nil) || probes != 1 {
+				t.Fatalf("stale %t, answered %t after %d probes, want %t, %t after 1", stale, answered, probes, tc.stale, tc.err == nil)
 			}
 		})
 	}
-}
-
-// The second probe gets what the first left of the timeout. A hub too slow for both in one check does not hold the
-// message longer, and the change restarts the process at the next one, whose first probe finds the list already there.
-func TestStaleCatalogProbesShareOneTimeout(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		const answers = 1500 * time.Millisecond
-		listed, startup := false, "a"
-		discover := func(ctx context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
-			if !q.IdleSendCheck || !listed {
-				select {
-				case <-time.After(answers):
-				case <-ctx.Done():
-					return assistantwire.MCPToolsReply{}, ctx.Err()
-				}
-				listed = true
-			}
-			return assistantwire.MCPToolsReply{CatalogDigest: "b"}, nil
-		}
-		for send, want := range []struct {
-			stale bool
-			took  time.Duration
-		}{{false, probeTimeout}, {true, answers}, {false, 0}} {
-			began := time.Now()
-			stale := Stale(t.Context(), discover, "session", "workspace", "", false, true, func() string { return startup })
-			if took := time.Since(began); stale != want.stale || took != want.took {
-				t.Fatalf("send %d: stale %t after %s, want %t after %s", send+1, stale, took, want.stale, want.took)
-			}
-			if stale {
-				startup = "b" // the restarted process has the current catalog
-			}
-		}
-	})
 }
 
 func TestCatalogProbe(t *testing.T) {
@@ -158,16 +111,14 @@ func TestCatalogProbe(t *testing.T) {
 		{"failed", "partial", "", errors.New("disconnected")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, idleSend := range []bool{false, true} {
-				discover := func(ctx context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
-					if _, ok := ctx.Deadline(); !ok || !q.CatalogOnly || !q.WithVisibility || !q.Assistant || q.SessionID != "session" || q.ToolSet != "restricted" || !q.Guest || q.CallerCwd != "workspace" || q.IdleSendCheck != idleSend {
-						t.Fatalf("wrong scope: %+v", q)
-					}
-					return assistantwire.MCPToolsReply{CatalogDigest: tc.digest}, tc.err
+			discover := func(ctx context.Context, q assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
+				if _, ok := ctx.Deadline(); !ok || !q.CatalogOnly || !q.WithVisibility || !q.Assistant || q.SessionID != "session" || q.ToolSet != "restricted" || !q.Guest || q.CallerCwd != "workspace" || q.IdleSendCheck {
+					t.Fatalf("wrong scope: %+v", q)
 				}
-				if got := Probe(t.Context(), discover, "session", "workspace", "restricted", true, idleSend); got != tc.want {
-					t.Fatalf("got %q", got)
-				}
+				return assistantwire.MCPToolsReply{CatalogDigest: tc.digest}, tc.err
+			}
+			if got, answered := Probe(t.Context(), discover, "session", "workspace", "restricted", true); got != tc.want || answered != (tc.err == nil) {
+				t.Fatalf("got %q, answered %t", got, answered)
 			}
 		})
 	}
@@ -233,43 +184,4 @@ func TestRuntimePrewarmQueryCacheKeyAlignmentAndIsolation(t *testing.T) {
 	if _, hit := snapshots.Get(otherKey, 1, 1, now); hit {
 		t.Fatal("different CallerCwd query unexpectedly hit space prewarm snapshot")
 	}
-}
-
-func TestPreserveUnpersistedTraex(t *testing.T) {
-	t.Run("defers_restart_until_rollout_persists_without_advancing_digest", func(t *testing.T) {
-		startup := "digest-old"
-		discover := func(_ context.Context, _ assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
-			return assistantwire.MCPToolsReply{CatalogDigest: "digest-new"}, nil
-		}
-		stale := Stale(t.Context(), discover, "session", "workspace", "", false, true, func() string { return startup })
-		if !stale {
-			t.Fatalf("expected catalog to be stale before turn 1")
-		}
-		// Before turn 1 writes a rollout, defer the restart and keep startup digest unchanged.
-		if !PreserveUnpersistedTraex("traex", true, false) {
-			t.Fatalf("expected unpersisted live traex process to defer catalog restart")
-		}
-		if startup != "digest-old" {
-			t.Fatalf("startup digest unexpectedly changed to %q", startup)
-		}
-		// Once turn 1 persists the rollout, the guard returns false and Stale still fires.
-		if PreserveUnpersistedTraex("traex", true, true) {
-			t.Fatalf("persisted traex must allow deferred catalog restart")
-		}
-		if !Stale(t.Context(), discover, "session", "workspace", "", false, true, func() string { return startup }) {
-			t.Fatalf("expected deferred catalog restart to still fire after rollout persists")
-		}
-	})
-	t.Run("dead_traex_not_kept", func(t *testing.T) {
-		if PreserveUnpersistedTraex("traex", false, false) {
-			t.Fatalf("dead traex must not defer catalog restart")
-		}
-	})
-	t.Run("non_traex_agent_not_kept", func(t *testing.T) {
-		for _, agent := range []string{"codex", "claude", ""} {
-			if PreserveUnpersistedTraex(agent, true, false) {
-				t.Fatalf("agent %q must not trigger traex guard", agent)
-			}
-		}
-	})
 }

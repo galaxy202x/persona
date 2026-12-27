@@ -1,9 +1,12 @@
 package orca
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 const psTreeFixture = `
@@ -84,13 +87,77 @@ func TestParseEtime(t *testing.T) {
 		in   string
 		want string
 	}{
+		{"00:05", "5s"},
 		{"04:00:00", "4h0m0s"},
 		{"00:05:00", "5m0s"},
 		{"1-02:03:04", "26h3m4s"},
+		{"106751-23:47:16", "2562047h47m16s"},
 	} {
 		d, ok := ParseEtime(tc.in)
 		if !ok || d.String() != tc.want {
 			t.Errorf("ParseEtime(%q) = %v,%v want %s", tc.in, d, ok, tc.want)
 		}
 	}
+	for _, bad := range []string{
+		"",
+		"01:-05",
+		"-01:05",
+		"+01:05",
+		"1--2:03:04",
+		"-1-02:03:04",
+		"1-02:03",
+		"1-24:00:00",
+		"00:60",
+		"00:00:60",
+		"00:60:00",
+		"106751-23:47:17",
+		"106752-00:00:00",
+		"99999999999999999999-00:00:00",
+	} {
+		if d, ok := ParseEtime(bad); ok {
+			t.Errorf("ParseEtime(%q) = (%v, true), want false", bad, d)
+		}
+	}
+}
+
+func TestRapidParseEtime(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		switch rapid.IntRange(0, 3).Draw(rt, "mode") {
+		case 0: // valid mm:ss
+			m := rapid.IntRange(0, 59).Draw(rt, "m")
+			s := rapid.IntRange(0, 59).Draw(rt, "s")
+			in := fmt.Sprintf("%02d:%02d", m, s)
+			got, ok := ParseEtime(in)
+			want := time.Duration(m)*time.Minute + time.Duration(s)*time.Second
+			if !ok || got != want {
+				rt.Fatalf("ParseEtime(%q) = (%v, %v), want (%v, true)", in, got, ok, want)
+			}
+		case 1: // valid hh:mm:ss
+			h := rapid.IntRange(0, 500).Draw(rt, "h")
+			m := rapid.IntRange(0, 59).Draw(rt, "m")
+			s := rapid.IntRange(0, 59).Draw(rt, "s")
+			in := fmt.Sprintf("%02d:%02d:%02d", h, m, s)
+			got, ok := ParseEtime(in)
+			want := time.Duration(h)*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second
+			if !ok || got != want {
+				rt.Fatalf("ParseEtime(%q) = (%v, %v), want (%v, true)", in, got, ok, want)
+			}
+		case 2: // valid dd-hh:mm:ss
+			d := rapid.IntRange(0, 100000).Draw(rt, "d")
+			h := rapid.IntRange(0, 23).Draw(rt, "h")
+			m := rapid.IntRange(0, 59).Draw(rt, "m")
+			s := rapid.IntRange(0, 59).Draw(rt, "s")
+			in := fmt.Sprintf("%d-%02d:%02d:%02d", d, h, m, s)
+			got, ok := ParseEtime(in)
+			want := (time.Duration(d)*24+time.Duration(h))*time.Hour + time.Duration(m)*time.Minute + time.Duration(s)*time.Second
+			if !ok || got != want || got < 0 {
+				rt.Fatalf("ParseEtime(%q) = (%v, %v), want (%v, true)", in, got, ok, want)
+			}
+		case 3: // arbitrary / adversarial string must never return negative duration
+			in := rapid.StringMatching(`[-+0-9:a-z ]{0,25}`).Draw(rt, "raw")
+			if got, ok := ParseEtime(in); ok && got < 0 {
+				rt.Fatalf("ParseEtime(%q) returned negative duration %v", in, got)
+			}
+		}
+	})
 }

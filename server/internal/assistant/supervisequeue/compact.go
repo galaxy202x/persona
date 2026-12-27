@@ -5,6 +5,7 @@
 package supervisequeue
 
 import (
+	"cmp"
 	"slices"
 	"time"
 )
@@ -125,20 +126,9 @@ func IsSupersededTransient(kind, report string, handoff bool) bool {
 }
 
 type supersedingPoint struct {
-	seq int
-	at  time.Time
-}
-
-func newerSuperseding(cur, cand supersedingPoint) bool {
-	if !cur.at.IsZero() && !cand.at.IsZero() {
-		if cand.at.After(cur.at) {
-			return true
-		}
-		if cand.at.Before(cur.at) {
-			return false
-		}
-	}
-	return cand.seq > cur.seq
+	maxAt            time.Time
+	maxSeq           int
+	maxUntimestamped int
 }
 
 // CompactSignals deduplicates signals in chronological order by their canonical (todo, signal) key,
@@ -205,10 +195,22 @@ func CompactSignals[S any](
 		if m.todo == "" || !IsSuperseding(m.kind, m.report) {
 			continue
 		}
-		cand := supersedingPoint{seq: outSeq[i], at: m.at}
-		if cur, ok := latestSup[m.todo]; !ok || newerSuperseding(cur, cand) {
-			latestSup[m.todo] = cand
+		seq := outSeq[i]
+		sup, ok := latestSup[m.todo]
+		if !ok {
+			sup = supersedingPoint{maxSeq: seq, maxUntimestamped: -1}
 		}
+		if seq > sup.maxSeq {
+			sup.maxSeq = seq
+		}
+		if m.at.IsZero() {
+			if seq > sup.maxUntimestamped {
+				sup.maxUntimestamped = seq
+			}
+		} else if sup.maxAt.IsZero() || m.at.After(sup.maxAt) {
+			sup.maxAt = m.at
+		}
+		latestSup[m.todo] = sup
 	}
 	if len(latestSup) == 0 {
 		return out, stats
@@ -218,11 +220,11 @@ func CompactSignals[S any](
 	for i, m := range outMeta {
 		if m.todo != "" && IsSupersededTransient(m.kind, m.report, m.handoff) {
 			if sup, ok := latestSup[m.todo]; ok {
-				superseded := false
-				if !sup.at.IsZero() && !m.at.IsZero() {
-					superseded = !sup.at.Before(m.at)
+				var superseded bool
+				if !m.at.IsZero() {
+					superseded = (!sup.maxAt.IsZero() && !sup.maxAt.Before(m.at)) || sup.maxUntimestamped >= outSeq[i]
 				} else {
-					superseded = sup.seq >= outSeq[i]
+					superseded = sup.maxSeq >= outSeq[i]
 				}
 				if superseded {
 					stats.prunedSuperseded++
@@ -250,25 +252,13 @@ func effectiveOrderTime(m QueueItemMeta) time.Time {
 }
 
 func compareBacklogItems[M any, S any](a, b indexedBacklogItem[M, S]) int {
-	ta, tb := effectiveOrderTime(a.meta), effectiveOrderTime(b.meta)
-	if !ta.IsZero() && !tb.IsZero() {
-		if c := ta.Compare(tb); c != 0 {
-			return c
-		}
+	if c := effectiveOrderTime(a.meta).Compare(effectiveOrderTime(b.meta)); c != 0 {
+		return c
 	}
-	if !a.meta.at.IsZero() && !b.meta.at.IsZero() {
-		if c := a.meta.at.Compare(b.meta.at); c != 0 {
-			return c
-		}
+	if c := a.meta.at.Compare(b.meta.at); c != 0 {
+		return c
 	}
-	switch {
-	case a.origIndex < b.origIndex:
-		return -1
-	case a.origIndex > b.origIndex:
-		return 1
-	default:
-		return 0
-	}
+	return cmp.Compare(a.origIndex, b.origIndex)
 }
 
 // CollectBacklog gathers queue[0] together with all eligible untried supervision siblings in

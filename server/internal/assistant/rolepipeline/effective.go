@@ -69,6 +69,16 @@ func handoffClaimed(p *assistantwire.RolePipeline) bool {
 	return p != nil && p.HandedOffToSupervisor && p.Supervisor != ""
 }
 
+// endHandoff takes a pipeline back from its supervisor. A hand-over the manager made then counts as made, confirmed or
+// not: the message may have arrived, and whoever takes the stage knows of it.
+func endHandoff(p *assistantwire.RolePipeline) {
+	if op := currentSupervisorHandoff(p); p.HandedOffToSupervisor && autoHandOverOp(op) {
+		op.Pending, op.Stale = false, false
+		op.ClaimedAt, op.ClaimUntil, op.NudgeRetryAt = time.Time{}, time.Time{}, time.Time{}
+	}
+	p.HandedOffToSupervisor, p.HandoffPriorState, p.HandoffNote, p.Supervisor, p.HandoffNotifiedAt = false, "", "", "", time.Time{}
+}
+
 type TaskFacts = taskFacts
 
 // WithTaskResult distinguishes a completed task from a failed start and binds
@@ -383,8 +393,9 @@ func CloseForTask(p *assistantwire.RolePipeline, reason string, now time.Time) b
 		return false
 	}
 	p.PersonalTurn = nil
+	p.HandoffPending = false
 	p.ReceiptNudge = nil
-	p.HandedOffToSupervisor, p.HandoffPriorState, p.HandoffNote, p.Supervisor, p.HandoffNotifiedAt = false, "", "", "", time.Time{}
+	endHandoff(p)
 	p.State = assistantwire.RolePipelineCancelled
 	p.ClosedReason = reason
 	p.ClosedAt = now
@@ -641,6 +652,7 @@ func reopenTaskRework(p *assistantwire.RolePipeline, target int, note string, ch
 		p.Stages[from].VerifySeats = InitialSeats(p.Stages[from].ParallelRoles)
 	}
 	p.Current, p.State = target, assistantwire.RolePipelineStateRework
+	p.HandoffPending = len(p.Stages[target].ParallelRoles) == 0
 	p.PersonalTurn = nil
 	p.UpdatedAt = now
 }

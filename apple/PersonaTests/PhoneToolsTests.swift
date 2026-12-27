@@ -92,7 +92,16 @@ struct PhoneToolsTests {
             "phone_health_request_access",
             "phone_health_watch",
             "phone_photos_recent",
+            "phone_photos_albums",
             "phone_photo_get",
+            "phone_photos_contact_sheet",
+            "phone_photos_favorite",
+            "phone_photos_album_create",
+            "phone_photos_album_add",
+            "phone_photos_album_remove",
+            "phone_photos_delete",
+            "phone_photos_review_create",
+            "phone_photos_review_status",
             "phone_device_info",
             "phone_clipboard_get",
             "phone_clipboard_set",
@@ -496,6 +505,11 @@ struct PhoneToolsTests {
             "phone_music_create_playlist",
             "phone_home_control",
             "phone_home_run_scene",
+            "phone_photos_favorite",
+            "phone_photos_album_create",
+            "phone_photos_album_add",
+            "phone_photos_album_remove",
+            "phone_photos_delete",
         ])
         for tool in PhoneToolRegistry.all where tool.confirmation != nil {
             #expect(writes.contains(tool.spec.name), "unexpected confirmation on \(tool.spec.name)")

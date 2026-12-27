@@ -276,6 +276,23 @@ struct TodoCutoverRegressionTests {
 
     // MARK: - P1 3 & 4: owner rows opt-in, honoring header fallback and cursor paging
 
+    @Test func legacyManagerPagesClosedHistoryWithoutRepeatingOpenRows() async throws {
+        let hub = FakeHub()
+        hub.on("GET", "/api/v1/todos") { req in
+            if let cursor = req.query["cursor"] {
+                #expect(cursor == "older")
+                #expect(req.query["limit"] == "200")
+                return Data(#"{"todos":[{"id":"a","title":"Open"},{"id":"b","title":"Older"}],"has_more":false}"#.utf8)
+            }
+            #expect(req.query["closed_limit"] == "50")
+            return Data(#"{"todos":[{"id":"a","title":"Open"}],"closed_has_more":true,"closed_next_cursor":"older"}"#.utf8)
+        }
+        let page = try await hub.client.manager("work").todos(etag: nil)
+        #expect(page.list?.map(\.id) == ["a", "b"])
+        #expect(page.etag == nil)
+        #expect(hub.sent("GET", "/api/v1/todos").count == 2)
+    }
+
     @Test func coreListRequestsOwnerRowsAndPagesThroughCursor() async throws {
         let hub = FakeHub()
         hub.taskRouteFeatures = [coreRead, modules]
@@ -570,6 +587,56 @@ struct TodoCutoverRegressionTests {
         let detailView = CoreTaskViewBuilder.view(for: detailed, previous: oldView)
         #expect(detailView.section == .todo)
         #expect(detailView.asks == nil)
+    }
+
+    /// #43128 follow-up P2: advancing `needs.since` to a later decision round clears the row's `ask`, but the previous
+    /// derived view still carries the old round's decision. Rebuilding the view before the new detail arrives must not
+    /// copy that decision's id/options back; repeating the same round keeps the open decision unchanged.
+    @Test func coreViewDropsPreviousRoundAsksWhenNeedsSinceAdvances() throws {
+        let oldSince = "2026-12-01T00:35:22Z"
+        let newSince = "2026-12-01T01:02:00Z"
+        let previous = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+        {"id":"t1","title":"Ship","phase":"needs_you","ask_pending":true,
+         "updated_at":"2026-12-01T00:06:00Z",
+         "needs":{"kind":"decision","since":"\#(oldSince)"},
+         "supervision":{"supervisor":"main","state":"needs_user","round":1},
+         "ask":{"verdict":"Pick the rollout","asked_at":"\#(oldSince)",
+                "outcome":"decide","options":[{"label":"A"},{"label":"B"}]}}
+        """#.utf8))
+        let oldDecision = OwnerAsk(id: "todo:decision@\(oldSince)", kind: OwnerAskKind.decision, home: OwnerAskHome.todo,
+                                   round: oldSince, text: "Pick the rollout",
+                                   options: [OwnerAskOption(label: "A"), OwnerAskOption(label: "B")])
+        let oldView = TodoSummary(phase: .needsYou, section: .needsYou, reason: .ownerDecides,
+                                  line: TodoLine(key: TodoLineKey.agentAsks.rawValue), since: oldSince,
+                                  asks: [oldDecision])
+
+        func summary(_ since: String) throws -> TodoItem {
+            try JSONDecoder().decode(CoreTaskSummaryWire.self, from: Data(
+                taskSummary("t1", phase: "needs_you", updatedAt: "2026-12-01T00:06:00Z",
+                            extra: #""ask_pending":true,"needs":{"kind":"decision","since":"\#(since)"}"#).utf8)
+            ).todo()
+        }
+
+        let advanced = TodoStore.prepareCoreRows([try summary(newSince)],
+                                                 previousByID: ["t1": previous],
+                                                 previousViews: ["t1": oldView], pageViews: [:],
+                                                 routesByID: ["t1": TaskRouteFeatures(features)],
+                                                 interactions: [])
+        let advancedRow = try #require(advanced.rows.first)
+        #expect(advancedRow.ask == nil)
+        let advancedView = try #require(advanced.views["t1"])
+        #expect(advancedView.asks == nil, "a later decision round must not resurrect the previous round's asks")
+        #expect(!(advancedView.asks ?? []).contains { $0.id == oldDecision.id })
+        #expect(!(advancedView.asks ?? []).flatMap { $0.options ?? [] }.contains { $0.label == "A" })
+
+        let repeated = TodoStore.prepareCoreRows([try summary(oldSince)],
+                                                previousByID: ["t1": previous],
+                                                previousViews: ["t1": oldView], pageViews: [:],
+                                                routesByID: ["t1": TaskRouteFeatures(features)],
+                                                interactions: [])
+        let keptView = try #require(repeated.views["t1"])
+        #expect(keptView.asks?.map(\.id) == [oldDecision.id])
+        #expect(keptView.asks?.first?.options?.map(\.label) == ["A", "B"])
     }
 
     @Test func runtimeInteractionsRestoreColdStartAsksAndDisappearImmediately() async throws {

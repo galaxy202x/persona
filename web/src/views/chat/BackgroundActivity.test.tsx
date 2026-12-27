@@ -625,7 +625,15 @@ describe("Background activity in detached mode (#24004)", () => {
         await act(async () => {
           root.render(<BackgroundActivity open onClose={() => {}} mid={MID} sid={SID} focusTarget={{ itemId: "a1#0", nonce: 41 }} />);
         });
-        await act(async () => { queuedFrames.at(-1)?.(0); });
+        // The focus read now waits for the on-demand detail chunks; settle them and pump the landing frames.
+        await act(async () => { await vi.dynamicImportSettled(); });
+        await act(async () => {
+          for (let n = 0; n < 30 && scrollSpy.mock.calls.length === 0; n++) {
+            const batch = queuedFrames.splice(0);
+            for (const cb of batch) cb(0);
+            await Promise.resolve();
+          }
+        });
         expect(scrollSpy).toHaveBeenCalledTimes(1);
       } finally {
         globalThis.requestAnimationFrame = origRAF;

@@ -35,10 +35,15 @@ let shared: LunarFormatter | null | undefined;
 /** The label beside the day `ms` falls on (its local date): the lunar day, or the lunar month's name on its first day;
  * undefined without a Chinese calendar. */
 export function lunarDay(ms: number, f: LunarFormatter | null = shared === undefined ? (shared = chineseCalendar()) : shared): string | undefined {
-  if (!f) return undefined;
+  if (!f || !Number.isFinite(ms)) return undefined;
   const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return undefined;
   // noon: the Chinese calendar's day is the local date's, whatever the clock at midnight does
-  const parts = f.formatToParts(new Date(d.getFullYear(), d.getMonth(), d.getDate(), 12));
+  const noon = new Date(0);
+  noon.setFullYear(d.getFullYear(), d.getMonth(), d.getDate());
+  noon.setHours(12, 0, 0, 0);
+  if (!Number.isFinite(noon.getTime())) return undefined;
+  const parts = f.formatToParts(noon);
   const day = Number(parts.find((p) => p.type === "day")?.value);
   if (day === 1) return parts.find((p) => p.type === "month")?.value || undefined;
   return lunarDayName(day);

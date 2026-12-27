@@ -40,29 +40,55 @@ export function spreadsheetColumnName(index: number): string {
   return name;
 }
 
-export function detectTableDelimiter(name: string, firstLine: string): string {
+export function detectTableDelimiter(name: string, sample: string): string {
   const clean = name.trim();
   const dot = clean.lastIndexOf('.');
   const ext = dot >= 0 ? clean.slice(dot + 1).toLowerCase() : '';
   if (ext === 'tsv' || ext === 'tab') return '\t';
+  const limit = Math.min(sample.length, 65536);
   let semicolons = 0;
   let commas = 0;
   let tabs = 0;
   let inQuotes = false;
-  for (let i = 0; i < firstLine.length; i++) {
-    const ch = firstLine[i];
-    if (ch === '"') {
-      if (inQuotes && i + 1 < firstLine.length && firstLine[i + 1] === '"') {
-        i++;
-      } else {
-        inQuotes = !inQuotes;
+  let fieldStart = true;
+  let hasContent = false;
+  const start = limit > 0 && sample.charCodeAt(0) === 0xfeff ? 1 : 0;
+  for (let i = start; i < limit; i++) {
+    const ch = sample[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (i + 1 < limit && sample[i + 1] === '"') {
+          i++;
+        } else {
+          inQuotes = false;
+        }
       }
       continue;
     }
-    if (inQuotes) continue;
-    if (ch === ';') semicolons++;
-    else if (ch === ',') commas++;
-    else if (ch === '\t') tabs++;
+    if (ch === '\n' || ch === '\r') {
+      if (ch === '\r' && i + 1 < limit && sample[i + 1] === '\n') i++;
+      if (hasContent) break;
+      fieldStart = true;
+      continue;
+    }
+    hasContent = true;
+    if (ch === '"' && fieldStart) {
+      inQuotes = true;
+      fieldStart = false;
+      continue;
+    }
+    if (ch === ';') {
+      semicolons++;
+      fieldStart = true;
+    } else if (ch === ',') {
+      commas++;
+      fieldStart = true;
+    } else if (ch === '\t') {
+      tabs++;
+      fieldStart = true;
+    } else {
+      fieldStart = false;
+    }
   }
   if (tabs > commas && tabs >= semicolons && tabs > 0) return '\t';
   return semicolons > commas ? ';' : ',';

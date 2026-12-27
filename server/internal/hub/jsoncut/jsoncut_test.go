@@ -104,3 +104,12 @@ func TestValueEndsAndSaysWhatEncodingWrites(t *testing.T) {
 		}
 	})
 }
+
+func TestTopLevelValueOfABodyCutShort(t *testing.T) {
+	// A body cut short (the default's answer passed on as it is) has no as_of to leave out: it is hashed whole.
+	for _, body := range []string{`{"`, `{"as_of`, `{"as_of"`, `{"as_of" }`, `{"as_of":`, `{"as_of":"1`, `{"a":1,"`, `{"items":`, `{"a"`, `{"\`} {
+		if from, to, ok := TopLevelValue([]byte(body), "as_of"); ok {
+			t.Errorf("%s: as_of at %d:%d", body, from, to)
+		}
+	}
+}

@@ -11,6 +11,10 @@ import {
   isGovernanceGuardField
 } from '../core/AutomationGovernanceGuards';
 import {
+  hasUnifiedPermissionTier,
+  unifiedPermissionTierTitleKey
+} from '../core/UnifiedPermissionTier';
+import {
   assistantProfilePathForManager,
   buildOrchestrationPolicyPayload,
   buildPromptSlimPayload,
@@ -199,6 +203,7 @@ export struct PhoneAgentSettingsPage {
   @Require @Param page:string;
   @Param elevated:boolean = false;
   @Event onTemplateApplied: () => void = () => {};
+  @Event onOpenPage: (page: string) => void = (_page: string) => {};
   @Local private environment:NativeEnvironment = nativeEnvironment;
   @Local form:PhoneAgentSettings = new PhoneAgentSettings();
   @Local textDraft:AgentSettingTextDraft = new AgentSettingTextDraft();
@@ -1388,6 +1393,12 @@ export struct PhoneAgentSettingsPage {
   }
 
   private currentOrchestrationPolicy():string { return Wire.text(this.form.data, 'orchestration_policy'); }
+  private currentPermissionTier():string { return Wire.text(this.form.data, 'permission_tier'); }
+  private hasUnifiedPermissionTier():boolean { return hasUnifiedPermissionTier(this.form.data); }
+  private openUnifiedPermissions():void {
+    Haptics.tap();
+    this.onOpenPage('phone_default_permissions');
+  }
 
   private currentDeliveryGate():string {
     return normalizeDeliveryGate(Wire.text(this.form.data, 'delivery_gate')) || 'merged';
@@ -1745,7 +1756,7 @@ export struct PhoneAgentSettingsPage {
   @Computed get machines():ResourceRow[] { return this.form.machines(this.model); }
   @Computed get options():Record<string,Object>[] { return Wire.rows(this.form.data,'settings'); }
   @Computed get rules():Record<string,Object>[] { return Wire.rows(this.form.data,'rules'); }
-  @Computed get follow():string[] { return Object.keys(FOLLOW_FIELDS).filter((key:string) => typeof this.form.data[key] === 'boolean' && (!this.model.demo || !isGovernanceGuardField(key)) && (!this.model.demo || key !== 'main_background_to_notifications')); }
+  @Computed get follow():string[] { return Object.keys(FOLLOW_FIELDS).filter((key:string) => typeof this.form.data[key] === 'boolean' && (!this.model.demo || !isGovernanceGuardField(key)) && (!this.model.demo || key !== 'main_background_to_notifications') && !(key === 'park_watch_auto_approve' && this.hasUnifiedPermissionTier())); }
   private canEdit():boolean { return this.model.connected && !this.form.saving && !this.form.loading && !this.form.error && (this.page!=='phone_agent_folders' || Wire.bool(this.form.data,'supports_expected_rules')); }
   private canEditFollowKey(key:string):boolean {
     return this.canEdit() && ((!isGovernanceGuardField(key) && key !== 'main_background_to_notifications') || (!this.model.demo && isAssistantProfileOwnerEditable(this.form.data, this.activeManager())));
@@ -2842,8 +2853,36 @@ export struct PhoneAgentSettingsPage {
                 .accessibilityText(tr(FOLLOW_FIELDS[key]))
                 .onChange((v:boolean) => this.save(key,v)).id('settings.agent.option.'+key)
             }.width('100%').constraintSize({minHeight:48}).padding({left:15,right:12,top:5,bottom:5})
-            if (index<this.follow.length-1) this.separator()
+            if (index<this.follow.length-1 || (this.hasUnifiedPermissionTier() && !this.model.demo)) this.separator()
           },(key:string) => key + ':' + String(this.form.data[key]))
+          if (this.hasUnifiedPermissionTier() && !this.model.demo) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 8 }) {
+                Column({ space: 2 }) {
+                  Text(tr('park_watch_auto_approve'))
+                    .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('bodyUi'))
+                    .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                    .fontColor(Colors.ink)
+                  Text(tr('unified_permission_managed_hint'))
+                    .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .fontColor(Colors.secondary)
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Text(tr(unifiedPermissionTierTitleKey(this.currentPermissionTier())))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([Colors.secondary])
+              }.width('100%').constraintSize({ minHeight: 48 }).padding({ left: 15, right: 12, top: 8, bottom: 8 })
+            }
+            .width('100%').padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(tr('park_watch_auto_approve') + ' · ' + tr(unifiedPermissionTierTitleKey(this.currentPermissionTier())))
+            .onClick(() => this.openUnifiedPermissions())
+            .id('settings.agent.park_watch_managed')
+          }
         }.width('100%').backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
         else if (this.options.length) Column() {
           ForEach(this.options,(row:Record<string,Object>,index:number) => {
@@ -2987,7 +3026,36 @@ export struct PhoneAgentSettingsPage {
             }.width('100%').constraintSize({minHeight:48}).padding({left:15,right:12,top:8,bottom:8})
           }
         }.width('100%').backgroundColor(Colors.surface).borderRadius(PhoneStyle.cardRadius)
-        if (this.page==='phone_agent_followup' && isKnownOrchestrationPolicy(this.currentOrchestrationPolicy())) Column({space:Tokens.spaceS}) {
+        if (this.page==='phone_agent_followup' && (this.hasUnifiedPermissionTier() || isKnownOrchestrationPolicy(this.currentOrchestrationPolicy()))) Column({space:Tokens.spaceS}) {
+          if (this.hasUnifiedPermissionTier()) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 8 }) {
+                Column({ space: Tokens.spaceXxs }) {
+                  Text(tr('orchestration_policy_title'))
+                    .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('bodyUi'))
+                    .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+                    .fontWeight(FontWeight.Medium)
+                    .fontColor(Colors.ink)
+                  Text(tr('unified_permission_managed_hint'))
+                    .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                    .minFontScale(Tokens.typeMinScale('caption'))
+                    .maxFontScale(Tokens.typeMaxScale('caption'))
+                    .fontColor(Colors.secondary)
+                }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                Text(tr(unifiedPermissionTierTitleKey(this.currentPermissionTier())))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(Colors.secondary)
+                SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([Colors.secondary])
+              }.width('100%').constraintSize({ minHeight: Tokens.controlBar })
+            }
+            .width('100%').padding(0).backgroundColor(Color.Transparent)
+            .accessibilityText(tr('orchestration_policy_title') + ' · ' + tr(unifiedPermissionTierTitleKey(this.currentPermissionTier())))
+            .onClick(() => this.openUnifiedPermissions())
+            .id('settings.agent.orchestration.managed')
+          } else {
           Column({space:Tokens.spaceXs}) {
             Text(tr('orchestration_policy_title'))
               .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
@@ -3061,6 +3129,7 @@ export struct PhoneAgentSettingsPage {
             .backgroundColor(Colors.card(true))
             .borderRadius(Tokens.radiusCard)
             .id('settings.agent.orchestration.notice')
+          }
           }
 
           if (promptSlimRows(this.form.data).length > 0) {

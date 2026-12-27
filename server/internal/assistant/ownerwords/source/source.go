@@ -164,7 +164,7 @@ func personaTyped(words string) (source, why string, ok bool) {
 // an extension: Lark's /agent (lark_agent), any other extension's (extension), or any conversation an extension's token
 // opened. Its user lines are the extension's: its opening prompt and the messages it relays, never the owner's words
 // (#24949: an on-call extension's event prompts were sorted as the owner's requests). The same origins the hub keeps
-// a person's private notes from (assistant/outward_reader.go).
+// a person's private notes from (assistant/guest.go).
 func ExtensionOpened(origin, openedBy string) bool {
 	return origin == "extension" || origin == "lark_agent" || openedBy != ""
 }

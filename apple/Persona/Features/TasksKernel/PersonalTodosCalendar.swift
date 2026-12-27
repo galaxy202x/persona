@@ -13,6 +13,8 @@ import TasksKernel
 struct PersonalTodosCalendar: View {
     let session: TasksKernelSession
     let store: PersonalTodosStore
+    /// The assistant confirmed the module: only then is the calendar read, which the phone keeps no copy of.
+    let writable: Bool
     @Binding var mode: TodoCalendarMode
     @Binding var anchor: Date
     /// The page's "+" taps: New To-Do due on the day shown (`TodoCalendarView.newToDo`).
@@ -25,11 +27,11 @@ struct PersonalTodosCalendar: View {
 
     var body: some View {
         let range = TodoCalendarView.shownRange(mode, anchor: anchor)
-        let read = Read(from: TodosLogic.dayKey(range.start), to: TodosLogic.dayKey(range.end), revision: storeRevision)
-        let calendar = session.personalCalendar.value
+        let read = Read(from: TodosLogic.dayKey(range.start), to: TodosLogic.dayKey(range.end), revision: storeRevision, asks: writable)
+        let calendar = writable ? session.personalCalendar.value : nil
         let items = calendar.map { PersonalCalendarItems.todos($0, pending: pending) } ?? []
         VStack(spacing: Theme.Space.flush) {
-            if case .failed(let error, _) = session.personalCalendar {
+            if writable, case .failed(let error, _) = session.personalCalendar {
                 NoticeBanner(text: TasksKernelFormat.errorMessage(error), tone: .danger, symbol: Theme.Icon.error) {
                     Button(String(localized: "Retry [Tasks Kernel]")) {
                         Task { await load(read) }
@@ -38,18 +40,40 @@ struct PersonalTodosCalendar: View {
                 .padding(.horizontal, Theme.Space.page)
                 .accessibilityIdentifier("tasksKernel.personal.calendar.error")
             }
-            TodoCalendarView(
-                todos: items, mode: $mode, anchor: $anchor,
-                open: { openDetail(PersonalTodoID(rawValue: $0)) }, showList: showList,
-                state: { $0.isDone ? .done : .notStarted },
-                tick: tick, newToDo: newToDo,
-                host: TodoCalendarHost(write: write, newToDo: { slot in
-                    AnyView(PersonalTodoEditorSheet(mode: .create, session: session, due: slot))
-                }))
+            if writable {
+                TodoCalendarView(
+                    todos: items, mode: $mode, anchor: $anchor,
+                    open: { openDetail(PersonalTodoID(rawValue: $0)) }, showList: showList,
+                    state: { $0.isDone ? .done : .notStarted },
+                    tick: tick, newToDo: newToDo,
+                    host: TodoCalendarHost(write: write, newToDo: { slot in
+                        AnyView(PersonalTodoEditorSheet(mode: .create, session: session, due: slot))
+                    }))
+            } else {
+                unread
+            }
         }
         // the range drawn, read again after any change to the personal to-dos (the list's refresh after each write)
         .task(id: read) { await load(read) }
         .accessibilityIdentifier("tasksKernel.personal.calendar")
+    }
+
+    /// In the calendar's place while there is none to draw: an empty one would say that nothing is due.
+    @ViewBuilder private var unread: some View {
+        if case .failed(let error, _) = store.list {
+            ScrollView {
+                EmptyStateView(
+                    symbol: Theme.Icon.error,
+                    title: String(localized: "Couldn't Load Personal To-dos [Tasks Kernel]"),
+                    message: TasksKernelFormat.errorMessage(error),
+                    action: (title: String(localized: "Retry [Tasks Kernel]"), run: { Task { await store.send(.refresh) } }),
+                    tint: Theme.caution
+                )
+                .padding(Theme.Space.xl)
+            }
+        } else {
+            RowProgress().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
     }
 
     /// What is read: the range drawn, and the personal to-dos as the list last read them (a write refreshes the list).
@@ -57,6 +81,7 @@ struct PersonalTodosCalendar: View {
         var from: String
         var to: String
         var revision: PersonalCalendarItems.Revision
+        var asks: Bool
     }
 
     private var storeRevision: PersonalCalendarItems.Revision {

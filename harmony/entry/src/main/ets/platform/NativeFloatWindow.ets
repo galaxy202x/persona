@@ -304,6 +304,7 @@ export class NativeFloatWindow {
   @Trace terminalSubWindowOpen: boolean = false;
   @Trace screenSubWindowOpen: boolean = false;
   @Trace screenSubWindowMachineId: string = '';
+  @Trace screenSubWindowScope: string = '';
   @Trace lastErrorCode: string = '';
 
   @Trace pulseHubId: string = '';
@@ -406,6 +407,7 @@ export class NativeFloatWindow {
     const screenDesc = this.snapshot.activeSubwindows['screen'];
     this.screenSubWindowOpen = !!screenDesc;
     this.screenSubWindowMachineId = screenDesc?.machineId || '';
+    this.screenSubWindowScope = screenDesc?.scope || '';
   }
 
   private windowRowKey(kind: DetachedWindowKind, scope: string, machineId: string, sessionId: string): string {

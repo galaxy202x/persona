@@ -388,4 +388,53 @@ describe("content keeps its internal newlines", () => {
     expect(md).toContain("_[Visualization: summary.svg]_");
     expect(md).not.toContain("C:\\reports\\");
   });
+
+  it("stops without emitting progress when cancelled while the first page request resolves", async () => {
+    let stopped = false;
+    const seen: number[] = [];
+    const page = async (): Promise<ItemsPage> => {
+      stopped = true;
+      return { items: [{ id: "a", seq: 1, role: "assistant", kind: "text", text: "hi" }], has_more: true };
+    };
+    await expect(
+      readConversation({ work: false, page, full: async () => { throw new Error("unused"); }, progress: (n) => seen.push(n), stopped: () => stopped }),
+    ).rejects.toEqual(new ExportStopped("cancelled"));
+    expect(seen).toEqual([]);
+  });
+
+  it("throws ExportStopped('cancelled') instead of 'changed' or raw error when cancelled during an older page read", async () => {
+    let stopped = false;
+    let calls = 0;
+    const seen: number[] = [];
+    const page = async (): Promise<ItemsPage> => {
+      calls++;
+      if (calls === 1) return { items: [{ id: "a2", seq: 2, role: "assistant", kind: "text", text: "latest" }], has_more: true, history: "h1" };
+      if (calls === 2) return { items: [], has_more: false, history: "h2" };
+      if (calls === 3) return { items: [{ id: "a2", seq: 2, role: "assistant", kind: "text", text: "latest" }], has_more: true, history: "h2" };
+      stopped = true;
+      return { items: [], has_more: false, history: "h3" };
+    };
+    await expect(
+      readConversation({ work: false, page, full: async () => { throw new Error("unused"); }, progress: (n) => seen.push(n), stopped: () => stopped }),
+    ).rejects.toEqual(new ExportStopped("cancelled"));
+
+    let stoppedOnReject = false;
+    const rejectingPage = async (): Promise<ItemsPage> => {
+      stoppedOnReject = true;
+      throw new Error("aborted");
+    };
+    await expect(
+      readConversation({ work: false, page: rejectingPage, full: async () => { throw new Error("unused"); }, stopped: () => stoppedOnReject }),
+    ).rejects.toEqual(new ExportStopped("cancelled"));
+  });
+
+  it("renders the cut marker for server-cut assistant text and thinking items whose text is empty", () => {
+    const items: Item[] = [
+      { id: "a1", seq: 1, role: "assistant", kind: "text", ts: "2026-11-14T10:01:00Z", text: "", full_size: 8192 },
+      { id: "t1", seq: 2, role: "assistant", kind: "thinking", ts: "2026-11-14T10:02:00Z", text: "   ", full_size: 4096 },
+    ];
+    const md = transcriptMarkdown(items, fixture.meta, { work: true, words, time: utc });
+    expect(md).toContain("## Claude Code · 2026-11-14 10:01");
+    expect(md).toContain(`\n\n_${words.cutUnknown}_\n\n<details>\n<summary>${words.thinking}</summary>\n\n_${words.cutUnknown}_\n\n</details>`);
+  });
 });

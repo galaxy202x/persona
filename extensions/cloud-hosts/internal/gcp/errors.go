@@ -3,7 +3,9 @@ package gcp
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/core"
@@ -15,9 +17,29 @@ var tokenRe = regexp.MustCompile(`ya29\.[A-Za-z0-9._\-]+|eyJ[A-Za-z0-9_\-]+\.[A-
 // scrub is s without any credential the client holds or has been given.
 func (c *oauthClient) scrub(s string) string {
 	s = c.redact.Redact(s)
+	var forms []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		if len(v) < 6 || seen[v] {
+			return
+		}
+		seen[v] = true
+		forms = append(forms, v)
+	}
 	for _, k := range c.keys {
-		if tok := k.current(); len(tok) >= 6 {
-			s = strings.ReplaceAll(s, tok, "[redacted]")
+		for _, tok := range k.recentTokens() {
+			add(tok)
+			add(url.QueryEscape(tok))
+			add(url.PathEscape(tok))
+			if b, err := json.Marshal(tok); err == nil && len(b) > 2 {
+				add(string(b[1 : len(b)-1]))
+			}
+		}
+	}
+	sort.SliceStable(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	for _, f := range forms {
+		if strings.Contains(s, f) {
+			s = strings.ReplaceAll(s, f, "[redacted]")
 		}
 	}
 	return tokenRe.ReplaceAllString(s, "[redacted]")

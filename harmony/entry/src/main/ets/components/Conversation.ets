@@ -1147,7 +1147,7 @@ export struct Conversation {
           symbol: $r('sys.symbol.speaker_wave_2'), enabled: true,
         } : undefined;
       case 'core/message.translate':
-        return this.isTranslationCandidate(message) ? {
+        return this.messages.offersTranslation(message) ? {
           id, label: translationActionLabel(this.translationEntry(message)), symbol: $r('sys.symbol.translate'), enabled: true,
         } : undefined;
       case 'core/message.turn-usage':
@@ -1304,6 +1304,7 @@ export struct Conversation {
     this.reading.syncReading(); this.syncFeed(); this.dock.syncAttachments(); this.syncRevision(); this.syncTimeline(); this.primaryStopChanged();
     this.syncHarmonyShare();
     this.messages.syncWork();
+    this.model.readTranslationSwitch();
     this.highlightsStore.refresh(this.model, () => this.active, () => this.mounted, false);
   }
   aboutToDisappear(): void {

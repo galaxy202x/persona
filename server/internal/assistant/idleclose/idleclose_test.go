@@ -178,6 +178,20 @@ func TestCloseableTiersAndProtections(t *testing.T) {
 			want: Decision{close: true, tier: TierDone, quiet: 13 * time.Hour},
 		},
 		{
+			name: "released session without active open todo uses completed tier even after view clears done status",
+			edit: func(s *proto.Session) { s.Status = proto.StatusIdle },
+			idle: idle, done: doneDelay,
+			task: TaskProtection{}.WithReleased(true),
+			want: Decision{close: true, tier: TierDone, quiet: 13 * time.Hour},
+		},
+		{
+			name: "released marker never bypasses an active open todo",
+			edit: func(s *proto.Session) { s.Status = proto.StatusIdle },
+			idle: idle, done: doneDelay,
+			task: NewTaskProtection(true, now.Add(-time.Hour), false).WithReleased(true),
+			want: Decision{},
+		},
+		{
 			name: "ordinary idle keeps recent open task protection",
 			edit: func(*proto.Session) {},
 			idle: idle, done: 0,

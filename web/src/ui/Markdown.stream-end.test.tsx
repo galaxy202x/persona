@@ -9,8 +9,8 @@ import { loadReplyImages } from "./reply-images-lazy";
 vi.mock("./Mermaid", () => ({ MermaidBlock: ({ code }: { code: string }) => <figure>{code}</figure> }));
 
 const motion = vi.hoisted(() => ({ on: true }));
-vi.mock("./stream/motion", async (orig) => ({
-  ...(await orig<typeof import("./stream/motion")>()),
+vi.mock("./stream/reply-motion", async (orig) => ({
+  ...(await orig<typeof import("./stream/reply-motion")>()),
   useReplyMotion: () => motion.on,
 }));
 

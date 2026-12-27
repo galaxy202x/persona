@@ -674,7 +674,7 @@ func (n *Node) agyResumeObserve(h *runtimeConn, l []proto.Session) {
 	}
 	owned := slices.DeleteFunc(slices.Clone(l), func(s proto.Session) bool { return n.runtimes.ownerOf(s.SessionID) != h })
 	n.agyResume.Observe(h.serial, owned, n.stopCause, func(id string) error {
-		p, _ := json.Marshal(map[string]any{"session_id": id})
+		p, _ := json.Marshal(map[string]any{"session_id": id, "source": "agy_resume_observe", "reason": "resume_queued"})
 		_, e, _ := n.runtimeHandle(context.Background(), h, "session.queue.send_now", p)
 		return e
 	})

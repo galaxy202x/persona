@@ -287,6 +287,7 @@ type fleet struct {
 	selected []string
 	known    []hubMachine
 	knownAt  time.Time
+	detached bool
 
 	// pacer gives way to the host's foreground in the periodic sync loop (pressure.go); nil: no hub, L0.
 	pacer *hostPacer
@@ -314,6 +315,24 @@ func (f *fleet) setSelected(ids []string) {
 	f.mu.Lock()
 	f.selected = cleanMachines(ids)
 	f.mu.Unlock()
+}
+
+func (f *fleet) isSelected(id string) bool {
+	if f == nil || id == "" {
+		return false
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Contains(f.selected, id)
+}
+
+func (f *fleet) isDetached() bool {
+	if f == nil {
+		return true
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.detached
 }
 
 // hasRemote reports whether any computer besides the hub's is picked.
@@ -350,8 +369,10 @@ func (f *fleet) targets(ctx context.Context) []target {
 		f.mu.Lock()
 		if err == nil {
 			f.known = list
+			f.knownAt = f.now()
+		} else if ctx.Err() == nil {
+			f.knownAt = f.now()
 		}
-		f.knownAt = f.now()
 		f.mu.Unlock()
 	}
 	f.mu.Lock()
@@ -640,6 +661,9 @@ func retargetMachine(prog SearchProgram, machine string) SearchProgram {
 // tagHits names the computer on each hit and makes the ids of its sessions unique across computers.
 func tagHits(hits []*SearchHit, t target, cached bool) {
 	for _, h := range hits {
+		if h == nil {
+			continue
+		}
 		h.Machine, h.MachineName, h.Cached = t.ID, t.Name, cached
 		if t.ID != "" && !strings.HasPrefix(h.ID, "m:") {
 			h.ID = remoteHitID(t.ID, h.ID)
@@ -685,7 +709,12 @@ func mergeParts(prog SearchProgram, parts []part, now time.Time) *ExecutionResul
 			out.ScannedUnconfirmed += r.ScannedUnconfirmed
 			out.ArchivedOmitted += r.ArchivedOmitted
 			out.ScannedFiles += r.ScannedFiles
+			validHits := 0
 			for _, h := range r.Hits {
+				if h == nil {
+					continue
+				}
+				validHits++
 				key := h.ID
 				if h.SourceKind == "session" && h.SessionID != "" {
 					key = "session:" + h.SessionID
@@ -696,6 +725,7 @@ func mergeParts(prog SearchProgram, parts []part, now time.Time) *ExecutionResul
 				seen[key] = true
 				hits = append(hits, h)
 			}
+			p.run.Hits = validHits
 			if traces == nil {
 				traces = slices.Clone(r.StepTraces)
 			} else {
@@ -850,8 +880,11 @@ func cacheFileName(machine string) string {
 // before the new settings remove any offline copies.
 func (f *fleet) detachCache() {
 	f.cacheMu.Lock()
-	defer f.cacheMu.Unlock()
 	f.dir = ""
+	f.cacheMu.Unlock()
+	f.mu.Lock()
+	f.detached = true
+	f.mu.Unlock()
 }
 
 func (f *fleet) loadCache(machine string) *machineCache {
@@ -868,6 +901,7 @@ func (f *fleet) loadCache(machine string) *machineCache {
 	if json.Unmarshal(raw, &c) != nil || c.MachineID != machine {
 		return nil
 	}
+	c.Sessions = slices.DeleteFunc(c.Sessions, func(s *SessionRecord) bool { return s == nil })
 	return &c
 }
 
@@ -878,18 +912,28 @@ func (f *fleet) saveCache(c *machineCache) error {
 		return errors.New("no data directory")
 	}
 	path := f.cachePath(c.MachineID)
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
 	raw, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+	_, err = tmp.Write(raw)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	return os.Rename(tmpName, path)
 }
 
 // syncAll brings the synced index of every picked computer that is online up to date (one sync at a time).

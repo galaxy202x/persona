@@ -36,10 +36,14 @@ type CodexSkillList = codexSkillList
 // "~/…". It is the pure projection half of the codex skill catalog; the node
 // root owns the RPC/probe transport.
 func CodexSkillEntries(cwd, home string, out CodexSkillList) ([]assistantskills.Entry, bool, error) {
+	if cwd == "" {
+		return nil, false, errors.New("runtime returned no skill inventory for this directory")
+	}
+	cleanCwd := filepath.Clean(cwd)
 	entries := []assistantskills.Entry{}
 	found, complete := false, true
 	for _, data := range out.Data {
-		if filepath.Clean(data.Cwd) != filepath.Clean(cwd) {
+		if data.Cwd == "" || filepath.Clean(data.Cwd) != cleanCwd {
 			continue
 		}
 		found = true
@@ -57,8 +61,14 @@ func CodexSkillEntries(cwd, home string, out CodexSkillList) ([]assistantskills.
 					continue
 				}
 				root := filepath.Dir(filepath.Dir(s.Path))
-				if rel, err := filepath.Rel(home, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-					root = "~/" + filepath.ToSlash(rel)
+				if home != "" {
+					if rel, err := filepath.Rel(home, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+						if rel == "." {
+							root = "~"
+						} else {
+							root = "~/" + filepath.ToSlash(rel)
+						}
+					}
 				}
 				entries = append(entries, assistantskills.Entry{Name: s.Name, Description: s.Description, Path: path, Directory: filepath.Dir(s.Path),
 					Source: s.Scope + " · " + root})

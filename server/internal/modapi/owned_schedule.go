@@ -100,9 +100,10 @@ type ScheduleArtifactConsumer interface {
 	DispatchArtifact(context.Context, ScheduleOccurrence, json.RawMessage) error
 }
 
-// MachineID aliases wireids.MachineID so modules pass node identities through
-// the SPI without importing internal/wireids directly.
-type MachineID = wireids.MachineID
+// CollectorMachineID is the node identity a module's collector program is pinned to, passed through the SPI as an
+// alias of wireids.MachineID so modules do not import internal/wireids directly. It keeps the schema wire name out
+// of this package's own declarations.
+type CollectorMachineID = wireids.MachineID
 
 // CollectorGrant is the internal, manager-scoped projection of the immutable
 // collector approval bound to an owned task. It never leaves the module host
@@ -110,7 +111,7 @@ type MachineID = wireids.MachineID
 type CollectorGrant struct {
 	Approved    bool
 	AllowManual bool
-	MachineID   MachineID
+	MachineID   CollectorMachineID
 	Consumer    string
 	Generation  uint64
 	// Manifest is the owner-approved specification text verified against the

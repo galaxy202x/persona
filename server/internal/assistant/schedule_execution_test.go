@@ -600,6 +600,7 @@ func TestTaskExecutionStrictContextsRefuseAnOlderNode(t *testing.T) {
 			case "effort":
 				setModel(t, s, "task.job", ModelBinding{Provider: "launcher.claude", Effort: "low"})
 			case "health":
+				newClaimedHealthExt(s)
 				task.Space = SpaceHealth
 			case "strict snapshot":
 				f.known["own"] = true
@@ -617,20 +618,15 @@ func TestTaskExecutionStrictContextsRefuseAnOlderNode(t *testing.T) {
 			}
 			setTasks(s, task)
 			synctest.Test(t, func(t *testing.T) {
-				type response struct {
-					code int
-					body string
-				}
-				done := make(chan response, 1)
+				done := make(chan *httptest.ResponseRecorder, 1)
 				go func() {
-					r := request(s, "POST", "/api/v1/assistant/tasks/job/run", `{}`)
-					done <- response{code: r.Code, body: r.Body.String()}
+					done <- request(s, "POST", "/api/v1/assistant/tasks/job/run", `{}`)
 				}()
 				<-time.After(2 * time.Second)
 				synctest.Wait()
 				r := <-done
-				if r.code == http.StatusOK || !strings.Contains(r.body, "task_execution_wait_timeout") || f.sent() != 0 {
-					t.Fatalf("strict task used old-node dispatch: %d %s, sent %d", r.code, r.body, f.sent())
+				if r.Code == http.StatusOK || !strings.Contains(r.Body.String(), "task_execution_wait_timeout") || f.sent() != 0 {
+					t.Fatalf("strict task used old-node dispatch: %d %s, sent %d", r.Code, r.Body, f.sent())
 				}
 			})
 		})

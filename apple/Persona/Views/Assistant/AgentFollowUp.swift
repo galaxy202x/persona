@@ -218,11 +218,19 @@ import SwiftUI
         return !(s.manager ?? "").isEmpty && (1...AgentFollowUpText.maxNames).contains(max) && (0...AgentFollowUpText.maxHours).contains(every)
     }
 
+    /// The manager's unified global permission tier when supported (non-empty); nil on older managers.
+    static func unifiedPermissionTier(in s: APIClient.AssistantState) -> String? {
+        guard let raw = s.permissionTier?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw
+    }
+
     /// Whether the hub has any of this page's settings: the profile shows its row only then. Default Permissions lives
     /// in Settings › Agent and the Direction sheet, so that field alone must not open a page with none of its own rows.
     static func offered(_ s: APIClient.AssistantState?) -> Bool {
         guard let s else { return false }
-        return s.startRequestedTasks != nil || s.taskWorkspacePreference != nil || s.agentReplyWakeDefault != nil || !(s.orchestrationPolicy ?? "").isEmpty || s.mainSupervisesOwnTasks != nil || s.agentTasks != nil
+        return s.startRequestedTasks != nil || s.taskWorkspacePreference != nil || s.agentReplyWakeDefault != nil
+            || !(s.orchestrationPolicy ?? "").isEmpty || unifiedPermissionTier(in: s) != nil
+            || s.mainSupervisesOwnTasks != nil || s.agentTasks != nil
             || s.supervisionDigestEnabled != nil || s.idleCloseHours != nil || s.archiveClosedDays != nil || s.agentAutoNaming != nil || s.closeEndedTerminals != nil
     }
 
@@ -255,6 +263,14 @@ import SwiftUI
     /// the page had and says why.
     func set(_ change: Change) async {
         guard let api = writer, var shown = state, !saving.contains(change.field) else { return }
+        if Self.unifiedPermissionTier(in: shown) != nil {
+            switch change {
+            case .defaultPermission, .orchestrationPolicy:
+                return
+            default:
+                break
+            }
+        }
         let before = shown
         change.apply(to: &shown)
         state = shown
@@ -286,7 +302,8 @@ import SwiftUI
     /// only asks first (`autonomousConfirmShown`); stepping down from it saves at once. An older hub still on the retired
     /// `model_led` shows Guided, and choosing Guided there writes `guided`.
     func chooseOrchestrationPolicy(_ policy: String) async {
-        guard let current = state?.orchestrationPolicy,
+        guard let s = state, Self.unifiedPermissionTier(in: s) == nil,
+              let current = s.orchestrationPolicy,
               policy != current, AgentFollowUpText.orchestrationPolicies.contains(policy),
               !saving.contains(.orchestrationPolicy), !autonomousConfirmShown else { return }
         if policy == AgentFollowUpText.autonomousPolicy {
@@ -604,7 +621,39 @@ struct AgentFollowUpView: View {
     }
 
     @ViewBuilder private func orchestrationSection(_ s: APIClient.AssistantState) -> some View {
-        if let policy = s.orchestrationPolicy, !policy.isEmpty {
+        if let tier = AgentFollowUpModel.unifiedPermissionTier(in: s) {
+            let tierTitle = AgentPermissionCopy.modeTitle(UnifiedPermissionTier.normalize(tier).rawValue)
+            Section {
+                NavigationLink { DefaultPermissionsView() } label: {
+                    HStack(spacing: Theme.Space.s) {
+                        ThemedIcon(Theme.Icon.supervised)
+                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                            Text("Task Orchestration")
+                                .font(Theme.Font.body)
+                                .foregroundStyle(.primary)
+                                .lineLimit(2)
+                            Text("Managed by Permission level in Settings → Permissions [Agent Permissions]")
+                                .font(Theme.Font.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                        Text(tierTitle)
+                            .font(Theme.Font.secondary)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+                .accessibilityIdentifier("followup-orchestration-policy-unified")
+
+                ForEach(AgentFollowUpText.PromptSlim.allCases.filter { $0.value(in: s) != nil }, id: \.self) { which in
+                    promptSlimRow(which, s)
+                }
+            } footer: {
+                Text("Full Autonomy also turns on the prompt options above while it is on, without changing what you saved; Guided uses what you saved.")
+            }
+        } else if let policy = s.orchestrationPolicy, !policy.isEmpty {
             let shown = AgentFollowUpText.displayedPolicy(policy)
             Section {
                 Picker(selection: Binding(get: { shown }, set: { value in

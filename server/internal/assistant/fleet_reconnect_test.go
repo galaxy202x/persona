@@ -9,6 +9,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit/runnerexit"
 )
 
 // A node that connected again (an ssh node whose link dropped and that started over) lists a Codex turn still running
@@ -63,6 +64,13 @@ func TestReconnectStopIsNoTurnEndUntilTheTranscriptCloses(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestRunnerExitInventory(t *testing.T) {
+	runFleetBubble(t, "sibling turns", func(t *testing.T, ft *fleetTest) {
+		ft.d.add("fixture", "Fixture")
+		runnerexit.CheckFleet(t, ft.s.setSessions, ft.s.fleetPrevious, func(p turnPrev) string { return p.Status })
+	})
 }
 
 // A transient StatusUnknown between working and done|idle (for example while a runtime's native summary DB lags
@@ -186,16 +194,7 @@ func TestWorkingThroughUnknownAndReconnectChecksTranscript(t *testing.T) {
 			}
 			runFleetBubble(t, name, func(t *testing.T, ft *fleetTest) {
 				fastDone(ft)
-				items := []proto.Item{
-					{ID: "1@abc#0", Kind: proto.KindText, Role: "user", Text: "run"},
-					{ID: "2@abc#0", Kind: proto.KindText, Role: "assistant", Text: "reply"},
-				}
-				if closed {
-					items = append(items, proto.Item{
-						ID: "2@abc#turn_duration", Kind: "turn_duration", Role: "system",
-						TurnDuration: &proto.TurnDuration{DurationMS: 0, Source: "agy_turn_end", ParentUUID: "2@abc", UserItemID: "1@abc#0"},
-					})
-				}
+				items := runnerexit.ReconnectItems(closed)
 				ft.f.setSessions("mac")
 				ft.f.answerNode(DeviceSessionItems, func(string, json.RawMessage) (any, error) {
 					return map[string]any{"items": items}, nil

@@ -255,7 +255,11 @@ nonisolated enum AssistantEntries {
 
     /// Whether an open task awaits optional owner verification (`user_check`) with no urgent owner decision.
     static func isCalmUserCheck(_ todo: TodoItem) -> Bool {
-        todo.effectiveDoneAt == nil && todo.reviewState == .userCheck && !userCheckEscalates(todo)
+        guard todo.effectiveDoneAt == nil, !userCheckEscalates(todo) else { return false }
+        if todo.reviewState == .userCheck { return true }
+        // Cold Core list or failed detail read: `pending_review` already files the row in the calm verify bucket
+        // (`CoreTaskViewBuilder`), before supervision/ask load. Loaded supervision of another state keeps its own route.
+        return todo.reviewState == nil && todo.corePhase == "pending_review"
     }
 
     /// The task waits for the user's decision or review (the web's `taskAwaitsDecision`): an open task's ask, or its
@@ -264,12 +268,30 @@ nonisolated enum AssistantEntries {
     /// calm `verify` bucket unless they carry an urgent owner decision (`userCheckEscalates`). A finished task never waits,
     /// whatever ask it still carries: the hub's To-dos triage files it with the finished ones, and its row here has
     /// nothing to answer (`TodoItem.openAsk` is nil once it is done), so it would keep the badge up for good (#12974).
-    static func awaitsDecision(_ todo: TodoItem, now: Date) -> Bool {
+    static func awaitsDecision(_ todo: TodoItem, now: Date, view: TodoSummary? = nil) -> Bool {
         guard todo.effectiveDoneAt == nil else { return false }
         if todo.reviewState == .userCheck { return userCheckEscalates(todo) }
         if openAsk(todo) != nil { return true }
         let state = todo.supervision?.state
-        return state == "needs_user" || (state == "pending_review" && !supervisorReviewing(todo, now: now))
+        if state == "needs_user" || (state == "pending_review" && !supervisorReviewing(todo, now: now)) { return true }
+        // #42750: the Core summary's waiting scalars (or its derived view) carry the decision before detail catches up.
+        return coreAwaitsDecision(todo, view: view)
+    }
+
+    /// The narrow Core summary itself says the task waits on its owner, before the rich detail (`ask`, `supervision`)
+    /// has arrived. The list can keep `updated_at` frozen while `phase`/`ask_pending`/`needs` advance on a supervisor
+    /// review (#42750), and the derived Needs-You view carries the same placement once the list is merged.
+    static func coreAwaitsDecision(_ todo: TodoItem, view: TodoSummary? = nil) -> Bool {
+        guard todo.effectiveDoneAt == nil, !todo.isCancelled else { return false }
+        if todo.corePhase == "needs_you" { return true }
+        // `pending_review` is the calm verify/supervisor-review placement. The narrow `ask_pending` scalar can be set
+        // before the authoritative ask/supervision detail arrives, so honour the phase before that scalar (#43128).
+        // A derived Needs-You view (a live runtime card) still wins; the verify placement is not Needs You.
+        if todo.corePhase == "pending_review" {
+            return view?.section == .needsYou
+        }
+        if todo.askPending == true { return true }
+        return view?.section == .needsYou
     }
 
     /// The main conversation names only a current owner question or acceptance, never a supervisor's pending review
@@ -282,7 +304,8 @@ nonisolated enum AssistantEntries {
             let hasQuestions = !(ask.question ?? "").isEmpty || !(ask.options ?? []).isEmpty
             if hasQuestions || ask.outcome == "decide" || (ask.outcome ?? "").isEmpty || !(ask.whyOwner ?? "").isEmpty { return true }
         }
-        return todo.reviewState == .needsUser
+        // #42750: a supervisor-raised decision is visible in the narrow Core summary before its ask detail lands.
+        return todo.reviewState == .needsUser || coreAwaitsDecision(todo)
     }
 
     /// The task's row among the tasks in progress says its supervisor is reviewing it: nothing of it runs or asks, and
@@ -426,7 +449,7 @@ nonisolated enum AssistantEntries {
             if briefingHeld, status != .working, status != .waiting { listed(); continue }
             let legacyWaits = briefingHeld ? false : status == .failed ? bucket == .open && !supervised
                 : !isSuperseded && todo.effectiveDoneAt == nil && (status == .needsYou || status == .interrupted) && !held
-            let legacyDecision = !briefingHeld && !isSuperseded && awaitsDecision(todo, now: now)
+            let legacyDecision = !briefingHeld && !isSuperseded && awaitsDecision(todo, now: now, view: views[todo.id])
             let userCheck = isCalmUserCheck(todo)
             let waits = !directAttention && legacyWaits
             let decision = briefingHeld ? false : directAttention ? (status != .failed && !isSuperseded && directUserDecision(todo)) : legacyDecision
@@ -760,9 +783,18 @@ struct AssistantActionBar: View {
         let rolesOn = model.collaborationRolesEnabled
         let pipelineManager = model.collaborationRolesManager
         let pipelineTodos = rolesOn ? Array(store.todos.values) : []
+        let pipelineHandedOut = rolesOn
+            ? RolePipelineDockLogic.conversationHandedOutIDs(
+                conversation: conversation,
+                cards: store.taskCards[conversation] ?? [],
+                feed: store.feeds[conversation] ?? [],
+                plans: store.plans
+            )
+            : Set<String>()
         let scopedPipelineTodos = rolesOn
-            ? pipelineTodos.filter { RolePipelineDockLogic.belongsToConversation($0, conversation: conversation, isMain: inMain, manager: pipelineManager) }
+            ? pipelineTodos.filter { RolePipelineDockLogic.belongsToConversation($0, conversation: conversation, isMain: inMain, manager: pipelineManager, handedOut: pipelineHandedOut) }
             : []
+        let pipelineDeferred = rolesOn ? Set(pipelineTodos.filter { store.decisionHidden($0) }.map(\.id)) : []
         let pipelineItems = rolesOn
             ? RolePipelineDockLogic.visiblePipelines(
                 todos: pipelineTodos,
@@ -770,22 +802,28 @@ struct AssistantActionBar: View {
                 isMain: inMain,
                 manager: pipelineManager,
                 lingerIDs: Set(pipelineLingerDeadlines.keys),
+                deferredDecisions: pipelineDeferred,
+                handedOut: pipelineHandedOut,
                 statusOf: { todo in Self.pipelineTaskStatus(todo, store: store) }
             )
             : []
         let pipelineActiveCount = rolesOn
-            ? RolePipelineDockLogic.activeCount(todos: pipelineTodos, conversation: conversation, isMain: inMain, manager: pipelineManager)
+            ? RolePipelineDockLogic.activeCount(todos: pipelineTodos, conversation: conversation, isMain: inMain, manager: pipelineManager, handedOut: pipelineHandedOut)
             : 0
+        let pipelineNeedsCount = pipelineItems.filter { RolePipelineDockLogic.needsOwner($0) }.count
         let pipelineTrackKey = rolesOn
             ? scopedPipelineTodos
                 .sorted { $0.id < $1.id }
-                .map { "\($0.id):\($0.rolePipeline?.state.rawValue ?? ""):\($0.rolePipeline?.current ?? -1)" }
+                .map { todo in
+                    let rp = todo.rolePipeline
+                    return "\(todo.id):\(rp?.state.rawValue ?? ""):\(rp?.effectiveState?.rawValue ?? ""):\(rp?.attentionState?.rawValue ?? ""):\(rp?.current ?? -1):\(rp?.revision ?? -1):\(rp?.visibleInDock.map(String.init) ?? ""):\(rp?.humanReason ?? "")"
+                }
                 .joined(separator: "|")
             : ""
         let dockIDs = dock != nil ? QuestionDock.cards(own: dockOwn, conversation: conversation).map(\.id) : []
         VStack(alignment: .leading, spacing: Theme.Space.s) {
             if let open {
-                tray(open, content, pipelineActiveCount: pipelineActiveCount)
+                tray(open, content, pipelineActiveCount: pipelineActiveCount, pipelineNeedsCount: pipelineNeedsCount)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             } else if pipelineOpen, !pipelineItems.isEmpty {
                 MainPipelineDockCard(
@@ -798,6 +836,9 @@ struct AssistantActionBar: View {
                         store.detailTask = id
                     },
                     onSwapRole: { todo, role in await swapPipelineRole(todo: todo, role: role) },
+                    onRecover: { todo, action in await recoverPipeline(todo: todo, action: action) },
+                    onCancel: { todo in await cancelPipeline(todo: todo) },
+                    onResume: { todo in await resumePipeline(todo: todo) },
                     onCollapse: { withAnimation(Theme.Motion.state) { pipelineOpen = false } }
                 )
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -1112,7 +1153,8 @@ struct AssistantActionBar: View {
         }
     }
 
-    @ViewBuilder private func trayHeader(_ title: String, tray: ActionTray, content: ActionTrayContent, pipelineActiveCount: Int = 0) -> some View {
+    @ViewBuilder private func trayHeader(_ title: String, tray: ActionTray, content: ActionTrayContent,
+                                         pipelineActiveCount: Int = 0, pipelineNeedsCount: Int = 0) -> some View {
         // The count uses the quiet ink that still reads at 4.5:1 (#25573).
         let heading = HStack(spacing: Theme.Space.xs) {
             (Text(title).foregroundStyle(.primary)
@@ -1121,9 +1163,11 @@ struct AssistantActionBar: View {
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("action-tray.title")
             if tray == .running, pipelineActiveCount > 0 {
-                Text(String(localized: "\(pipelineActiveCount) pipelines"))
+                Text(pipelineNeedsCount > 0
+                     ? String(localized: "\(pipelineActiveCount) pipelines · \(pipelineNeedsCount) need action")
+                     : String(localized: "\(pipelineActiveCount) pipelines"))
                     .font(Theme.Font.label)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(pipelineNeedsCount > 0 ? Theme.cautionText : Theme.accent)
                     .monospacedDigit()
                     .lineLimit(1)
                     .padding(.horizontal, Theme.Space.xs)
@@ -1250,14 +1294,15 @@ struct AssistantActionBar: View {
         let now = Date()
         for todo in todos {
             guard let rp = todo.rolePipeline else { continue }
-            if RolePipelineDockLogic.isActiveState(rp.state) {
+            let state = RolePipelineDockLogic.effectiveState(rp)
+            if RolePipelineDockLogic.isOpenEffectiveState(state), RolePipelineDockLogic.visibleInDock(todo) {
                 pipelineSeenActive.insert(todo.id)
                 let currentKind = RolePipelineDockLogic.currentStage(rp)?.kind ?? .unknown("")
                 if let prev = pipelinePrevStages[todo.id], prev.index != rp.current {
                     flashText = String(localized: "\(prev.kind.displayName) → \(currentKind.displayName)")
                 }
                 pipelinePrevStages[todo.id] = (rp.current, currentKind)
-            } else if rp.state == .completed, pipelineSeenActive.contains(todo.id), pipelineLingerDeadlines[todo.id] == nil {
+            } else if state == .completed, pipelineSeenActive.contains(todo.id), pipelineLingerDeadlines[todo.id] == nil {
                 pipelineSeenActive.remove(todo.id)
                 pipelineLingerDeadlines[todo.id] = now.addingTimeInterval(3)
             }
@@ -1270,11 +1315,55 @@ struct AssistantActionBar: View {
     private func swapPipelineRole(todo: TodoItem, role: String) async {
         guard let api = AppModel.shared.api else { return }
         do {
-            try await api.hotSwapRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager, role: role)
+            try await api.hotSwapRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager,
+                                              role: role, expectedRevision: todo.rolePipeline?.revision,
+                                              idempotencyKey: UUID().uuidString)
             await TodoStore.shared.refresh()
         } catch {
-            AppModel.shared.toast = Toast(error.shown ?? String(localized: "Couldn't swap role"), style: .error)
+            await showPipelineFailure(error)
         }
+    }
+
+    private func recoverPipeline(todo: TodoItem, action: RolePipelineRecoveryKind) async {
+        guard let api = AppModel.shared.api else { return }
+        do {
+            try await api.recoverRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager,
+                                              action: action, expectedRevision: todo.rolePipeline?.revision,
+                                              idempotencyKey: UUID().uuidString)
+            await TodoStore.shared.refresh()
+            AppModel.shared.toast = Toast(String(localized: "Action sent"), style: .success)
+        } catch {
+            await showPipelineFailure(error)
+        }
+    }
+
+    private func cancelPipeline(todo: TodoItem) async {
+        guard let api = AppModel.shared.api else { return }
+        do {
+            try await api.cancelRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager,
+                                             expectedRevision: todo.rolePipeline?.revision,
+                                             idempotencyKey: UUID().uuidString)
+            await TodoStore.shared.refresh()
+        } catch {
+            await showPipelineFailure(error)
+        }
+    }
+
+    private func resumePipeline(todo: TodoItem) async {
+        guard let api = AppModel.shared.api else { return }
+        do {
+            try await api.resumeRolePipeline(todoID: todo.id, manager: todo.manager ?? AppModel.shared.collaborationRolesManager)
+            await TodoStore.shared.refresh()
+        } catch {
+            await showPipelineFailure(error)
+        }
+    }
+
+    private func showPipelineFailure(_ error: Error) async {
+        let status = (error as? APIError)?.status ?? 0
+        let outcome = RolePipelineDockLogic.recoveryFailure(status: status)
+        if outcome.refresh { await TodoStore.shared.refresh() }
+        AppModel.shared.toast = Toast(outcome.message, style: .error)
     }
 
     private func acceptAll(_ request: AcceptAllVerifications.Request) async {
@@ -1303,13 +1392,13 @@ struct AssistantActionBar: View {
         }
     }
 
-    private func tray(_ tray: ActionTray, _ content: ActionTrayContent, pipelineActiveCount: Int = 0) -> some View {
+    private func tray(_ tray: ActionTray, _ content: ActionTrayContent, pipelineActiveCount: Int = 0, pipelineNeedsCount: Int = 0) -> some View {
         let rows = content.rows(tray)
         // Summary's tray is named by its card (#25535): "While you were away · 3".
         let title = tray == .summary ? content.summary?.view.title.flatMap { $0.isEmpty ? nil : $0 } ?? tray.title : tray.title
         let empty = tray == .summary ? content.summary == nil : rows.isEmpty && (tray != .running || content.shelved.isEmpty)
         return VStack(alignment: .leading, spacing: 0) {
-            trayHeader(title, tray: tray, content: content, pipelineActiveCount: pipelineActiveCount)
+            trayHeader(title, tray: tray, content: content, pipelineActiveCount: pipelineActiveCount, pipelineNeedsCount: pipelineNeedsCount)
                 .tapTargetHeight()
                 .padding(.leading, Theme.Space.m)
                 .padding(.trailing, Theme.Space.s)

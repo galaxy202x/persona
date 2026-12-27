@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -50,5 +51,37 @@ func TestStandingMemorySurvivesCompactionAndRevocation(t *testing.T) {
 	if len(legacy) != 1 || legacy["memory_dir"] != dir ||
 		!strings.Contains(FirstTurnInstructions(prompts.RuntimeInstructions{Dir: first}), "private-index-entry") {
 		t.Fatal("legacy runtime lost its first-turn index")
+	}
+}
+
+func TestFirstTurnInstructionsPreservesUTF8AtTruncationBoundary(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "3-byte rune crossing 24KiB",
+			body: strings.Repeat("a", 24*1024-1) + "中tail",
+		},
+		{
+			name: "4-byte rune crossing 24KiB",
+			body: strings.Repeat("a", 24*1024-2) + "🚀tail",
+		},
+		{
+			name: "all multibyte runes exceeding 24KiB",
+			body: strings.Repeat("中", 9000),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "MEMORY.md"), []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := FirstTurnInstructions(prompts.RuntimeInstructions{Dir: dir})
+			if !utf8.ValidString(got) {
+				t.Fatalf("FirstTurnInstructions emitted invalid UTF-8 for %s", tc.name)
+			}
+		})
 	}
 }

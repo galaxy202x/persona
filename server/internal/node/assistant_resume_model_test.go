@@ -44,9 +44,8 @@ func TestAssistantResumeModel(t *testing.T) {
 			managed, managedDirs := claudeManagedSettings, claudeManagedSettingsDirs
 			claudeManagedSettings, claudeManagedSettingsDirs = nil, nil
 			t.Cleanup(func() { claudeManagedSettings, claudeManagedSettingsDirs = managed, managedDirs })
-			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".zshrc"), []byte(tt.rc+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
+			writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), tt.rc+"\n")
+			settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 			n := codexTestNode(t)
 			n.home = os.Getenv("HOME")
 			n.dir = t.TempDir()
@@ -93,9 +92,8 @@ func TestResumeModelOfPrecedenceAndUnset(t *testing.T) {
 		managed, managedDirs := claudeManagedSettings, claudeManagedSettingsDirs
 		claudeManagedSettings, claudeManagedSettingsDirs = nil, nil
 		t.Cleanup(func() { claudeManagedSettings, claudeManagedSettingsDirs = managed, managedDirs })
-		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".zshrc"), []byte(rc+"\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"), rc+"\n")
+		settleFile(t, filepath.Join(os.Getenv("HOME"), ".zshrc"))
 		n := codexTestNode(t)
 		n.home = os.Getenv("HOME")
 		n.dir = t.TempDir()

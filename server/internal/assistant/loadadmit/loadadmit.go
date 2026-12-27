@@ -335,17 +335,28 @@ func MemorySlots(available, floor, reserved, perSlot int64) int {
 	return int((rem - reserved) / perSlot)
 }
 
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 // CPUSlots returns floor((cores*targetLoad-load)/perSlot), clamped at zero. A nil/unreported load
 // is represented by hasLoad=false in Evaluate; this function always has a numeric load.
 func CPUSlots(cores int, targetLoad, load, perSlot float64) int {
-	if cores <= 0 || perSlot <= 0 || targetLoad <= 0 {
+	if cores <= 0 || !isFinite(targetLoad) || !isFinite(load) || !isFinite(perSlot) || perSlot <= 0 || targetLoad <= 0 {
 		return 0
 	}
 	headroom := float64(cores)*targetLoad - load
-	if headroom <= 0 {
+	if !isFinite(headroom) || headroom <= 0 {
 		return 0
 	}
-	return int(math.Floor(headroom / perSlot))
+	slots := math.Floor(headroom / perSlot)
+	if !isFinite(slots) || slots <= 0 {
+		return 0
+	}
+	if slots >= float64(UnlimitedSlots) {
+		return UnlimitedSlots - 1
+	}
+	return int(slots)
 }
 
 // DiskSlots returns floor(free/10GiB). A nil reading means "not reported" and is unlimited; a
@@ -368,16 +379,27 @@ func SwapPressureFactor(osName string, available, totalMemory, swapUsed, swapTot
 	if totalMemory > 0 && available >= totalMemory/SwapFreeShare {
 		return 1
 	}
-	if maxSwap <= 0 || maxSwap > 100 {
+	if !isFinite(maxSwap) || maxSwap <= 0 || maxSwap > 100 {
 		maxSwap = DefaultMaxSwapPercent
 	}
 	used := swapUsedPercent
+	if math.IsInf(used, 1) {
+		return 0
+	}
+	if !isFinite(used) {
+		used = 0
+	}
 	if used <= 0 && swapTotal > 0 {
-		if strings.EqualFold(strings.TrimSpace(osName), "darwin") && totalMemory > 0 {
+		if swapUsed <= 0 {
+			used = 0
+		} else if strings.EqualFold(strings.TrimSpace(osName), "darwin") && totalMemory > 0 {
 			used = float64(swapUsed) * 100 / (float64(totalMemory) * 0.4)
 		} else {
 			used = float64(swapUsed) * 100 / float64(swapTotal)
 		}
+	}
+	if !isFinite(used) {
+		return 0
 	}
 	if maxSwap <= SwapPressureStartPercent {
 		if used >= maxSwap {
@@ -395,18 +417,15 @@ func SwapPressureFactor(osName string, available, totalMemory, swapUsed, swapTot
 	return math.Max(0, math.Min(1, f))
 }
 
-// SmoothLoad returns the exponential moving average of the last three samples, seeded with the
-// oldest sample and smoothed with alpha 0.5. Samples must be oldest first; non-finite and negative
-// values are ignored. It returns 0 when no usable sample exists.
-func SmoothLoad(samples []float64) float64 {
+func smoothLoad(samples []float64) (float64, bool) {
 	clean := make([]float64, 0, len(samples))
 	for _, v := range samples {
-		if !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 {
+		if isFinite(v) && v >= 0 {
 			clean = append(clean, v)
 		}
 	}
 	if len(clean) == 0 {
-		return 0
+		return 0, false
 	}
 	if len(clean) > LoadSampleCount {
 		clean = clean[len(clean)-LoadSampleCount:]
@@ -415,14 +434,22 @@ func SmoothLoad(samples []float64) float64 {
 	for _, v := range clean[1:] {
 		ema = 0.5*v + 0.5*ema
 	}
-	return ema
+	return ema, true
+}
+
+// SmoothLoad returns the exponential moving average of the last three samples, seeded with the
+// oldest sample and smoothed with alpha 0.5. Samples must be oldest first; non-finite and negative
+// values are ignored. It returns 0 when no usable sample exists.
+func SmoothLoad(samples []float64) float64 {
+	v, _ := smoothLoad(samples)
+	return v
 }
 
 func smoothedLoad(in Input) (float64, bool) {
-	if len(in.loadSamples) > 0 {
-		return SmoothLoad(in.loadSamples), true
+	if v, ok := smoothLoad(in.loadSamples); ok {
+		return v, true
 	}
-	if in.load1 != nil && !math.IsNaN(*in.load1) && !math.IsInf(*in.load1, 0) {
+	if in.load1 != nil && isFinite(*in.load1) {
 		return math.Max(0, *in.load1), true
 	}
 	return 0, false

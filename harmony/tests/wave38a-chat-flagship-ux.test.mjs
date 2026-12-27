@@ -762,7 +762,7 @@ test('9. Bug 1-3: markPinnedCardOpened route + client_msg_id, version tick reten
   const pinnedCardSrc = readEts('components/PinnedProgressCard.ets');
   assert.match(pinnedCardSrc, /export struct SummaryLine/);
   const cardsTraySrc = readEts('components/AssistantTrayPanel.ets');
-  assert.match(cardsTraySrc, /summaryEnvelopeItem\(this\.summaryProgressView\(\)!\)/);
+  assert.match(cardsTraySrc, /summaryEnvelopeItem\(this\.summaryProgressView\(\)\)/);
   assert.match(cardsTraySrc, /stripLeadingStatus:\s*true/);
   const modelSrc = readEts('core/PinnedProgressModel.ts');
   assert.match(modelSrc, /withoutLeadingStatusView\(view\.view\)/);
@@ -891,6 +891,15 @@ test('10. Bug 4: ModelFallbackCard Persona+session scope, Agent session RefusalN
     'claude-sonnet-4-5[1m]'
   );
   assert.equal(engineSwitch.bareModel('claude-opus-4-5@20250514'), 'claude-opus-4-5');
+  assert.equal(engineSwitch.bareModel('gemini-4-neon-261118'), 'gemini-4-neon');
+  assert.equal(engineSwitch.bareModel('gemini-4-neon-261118[1m]'), 'gemini-4-neon[1m]');
+  assert.equal(engineSwitch.bareModel('vendor/seed-lite-261124-1'), 'seed-lite');
+  assert.equal(engineSwitch.bareModel('model-999999'), 'model-999999');
+  assert.equal(engineSwitch.bareModel('model-123456'), 'model-123456');
+  assert.equal(engineSwitch.bareModel('model-260015'), 'model-260015');
+  assert.equal(engineSwitch.bareModel('model-261301'), 'model-261301');
+  assert.equal(engineSwitch.bareModel('261118'), '261118');
+  assert.equal(engineSwitch.bareModel('-261118'), '-261118');
 
   // ModelFallbackCard joins all non-empty details & gates Switch back on returning/working
   const cardSrc = readEts('components/ModelFallbackCard.ets');
@@ -1033,6 +1042,15 @@ test('11. Bug 5: Exchange-level ReplyUsage aggregation, firstRound array check, 
     diagnostics.bareDiagnosticModelId('eu.anthropic.claude-opus-4-5-20251101@20251101'),
     'claude-opus-4-5'
   );
+  assert.equal(diagnostics.bareDiagnosticModelId('gemini-4-neon-261118'), 'gemini-4-neon');
+  assert.equal(diagnostics.bareDiagnosticModelId('gemini-4-neon-261118[1m]'), 'gemini-4-neon[1m]');
+  assert.equal(diagnostics.bareDiagnosticModelId('vendor/seed-lite-261124-1'), 'seed-lite');
+  assert.equal(diagnostics.bareDiagnosticModelId('model-999999'), 'model-999999');
+  assert.equal(diagnostics.bareDiagnosticModelId('model-123456'), 'model-123456');
+  assert.equal(diagnostics.bareDiagnosticModelId('model-260015'), 'model-260015');
+  assert.equal(diagnostics.bareDiagnosticModelId('model-261301'), 'model-261301');
+  assert.equal(diagnostics.bareDiagnosticModelId('261118'), '261118');
+  assert.equal(diagnostics.bareDiagnosticModelId('-261118'), '-261118');
   assert.equal(diagnostics.replyCostModelDisplayName('claude-sonnet-4-5[1m]'), 'Sonnet 4.5');
   const {modelContextSize} = await import('../entry/src/main/ets/core/ModelDisplay.ts');
   assert.equal(modelContextSize('claude-sonnet-4-5[1m]'), '1M');

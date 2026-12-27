@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -24,16 +26,16 @@ func TestExitUse(t *testing.T) {
 	if !s.infoTagConfigured(ctx) {
 		t.Fatal("info.tag has no model")
 	}
-	if got := s.exitPolicy(ctx, "qa: a step count", "qa-health-1", SpaceHealth); got != strictPolicy || f.infoTagCalls() != 0 {
+	if got := s.exitPolicy(ctx, "qa: a step count", "qa-health-1", SpaceHealth); got != sceneuse.StrictPolicy() || f.infoTagCalls() != 0 {
 		t.Errorf("health = %+v after %d calls, want strict without a call", got, f.infoTagCalls())
 	}
-	if got := s.exitPolicy(ctx, "qa: anything", "qa-x", "qa-unknown"); got != strictPolicy || f.infoTagCalls() != 0 {
+	if got := s.exitPolicy(ctx, "qa: anything", "qa-x", "qa-unknown"); got != sceneuse.StrictPolicy() || f.infoTagCalls() != 0 {
 		t.Errorf("an unknown track = %+v after %d calls, want strict without a call", got, f.infoTagCalls())
 	}
 	if err := s.tagConversation(ctx, "qa-main", []string{categoryFinance}, infoTaggedByModel, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.exitPolicy(ctx, "qa: the build passed", "qa-main", ""); got != (TrackPolicy{}) || f.infoTagCalls() != 1 {
+	if got := s.exitPolicy(ctx, "qa: the build passed", "qa-main", ""); got != (sceneuse.TrackPolicy{}) || f.infoTagCalls() != 1 {
 		t.Errorf("a general text from a conversation tagged finance = %+v (%d calls), want all off", got, f.infoTagCalls())
 	}
 	if f.infoTagAsked[0].User != "qa: the build passed" {
@@ -50,10 +52,10 @@ func TestExitUse(t *testing.T) {
 	if !s.ixSensitive(ctx, ix) || f.infoTagCalls() != 2 {
 		t.Fatal("a question whose evidence falls outside the tagging budget must not be broadcast")
 	}
-	if got := s.exitPolicy(ctx, "qa: the build passed", "qa-main", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: the build passed", "qa-main", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("the same general text again (cached) = %+v, want all off", got)
 	}
-	if got := s.exitPolicy(ctx, "  ", "qa-plain-1", "qa-plain"); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "  ", "qa-plain-1", "qa-plain"); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("an empty text = %+v, want its track's (all off)", got)
 	}
 
@@ -62,30 +64,30 @@ func TestExitUse(t *testing.T) {
 	f.mu.Lock()
 	f.infoTagFails = true
 	f.mu.Unlock()
-	if got := s.exitPolicy(ctx, "qa: new text 1", "qa-plain-1", "qa-plain"); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 1", "qa-plain-1", "qa-plain"); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed in general space (never tagged) = %+v, want default (all off)", got)
 	}
 	if err := st.AddInfoCategories(ctx, db.InfoCategoryConversation, "qa-plain-1", []string{categoryFinance}, infoTaggedByModel, ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.exitPolicy(ctx, "qa: new text 2", "qa-plain-1", "qa-plain"); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 2", "qa-plain-1", "qa-plain"); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed in general space (conversation once tagged finance) = %+v, want default (all off)", got)
 	}
-	if got := s.exitPolicy(ctx, "qa: new text 3", "qa-main", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 3", "qa-main", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed, main-space conversation tagged finance = %+v, want all off (general)", got)
 	}
 	s.infoTagTurnEnded(ctx, "qa-main")
-	if got := s.exitPolicy(ctx, "qa: new text 3b", "qa-main", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 3b", "qa-main", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed, main-space conversation with a turn waiting = %+v, want all off (general)", got)
 	}
 	s.infoTagTurnEnded(ctx, "qa-plain-1")
-	if got := s.exitPolicy(ctx, "qa: new text 4", "qa-plain-1", "qa-plain"); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 4", "qa-plain-1", "qa-plain"); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed, general space with a turn waiting = %+v, want default (all off)", got)
 	}
-	if got := s.exitPolicy(ctx, "qa: new text 5", "", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: new text 5", "", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("failed, main space with no conversation id = %+v, want default (all off)", got)
 	}
-	if got := s.exitPolicy(ctx, "qa: new text 6", "qa-finance-1", "qa-finance"); got != strictPolicy {
+	if got := s.exitPolicy(ctx, "qa: new text 6", "qa-finance-1", "qa-finance"); got != sceneuse.StrictPolicy() {
 		t.Errorf("failed in sensitive-default space = %+v, want strict", got)
 	}
 }
@@ -193,7 +195,7 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 	}
 
 	// Main-space conversation on CLI route: skips model.run and returns general default.
-	if got := s.exitPolicy(ctx, "qa: passport or invoice", "qa-main", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: passport or invoice", "qa-main", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Fatalf("main space on CLI = %+v, want all off (general)", got)
 	}
 	if len(devs.runs) != 0 {
@@ -201,7 +203,7 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 	}
 
 	// Main space without conversation id on CLI route: skips model.run and uses the main space's general default.
-	if got := s.exitPolicy(ctx, "qa: unplaced text", "", ""); got != (TrackPolicy{}) {
+	if got := s.exitPolicy(ctx, "qa: unplaced text", "", ""); got != (sceneuse.TrackPolicy{}) {
 		t.Fatalf("main space without sid on CLI = %+v, want general default", got)
 	}
 	if len(devs.runs) != 0 {
@@ -209,7 +211,7 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 	}
 
 	// Non-main track on CLI route still invokes synchronous exit tagging.
-	wantSens := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
+	wantSens := usageTables.PolicyOf(infoUse{Categories: []string{categoryFinance}, Known: true})
 	if got := s.exitPolicy(ctx, "qa: track text", "qa-plain-1", "qa-plain"); got != wantSens {
 		t.Fatalf("non-main track on CLI = %+v, want %+v", got, wantSens)
 	}
@@ -222,8 +224,8 @@ func TestExitUseSkipsCLIInMainSpace(t *testing.T) {
 func TestConversationUse(t *testing.T) {
 	ctx := context.Background()
 	s, _, _ := infoUseService(t)
-	sens := TrackPolicy{Redact: true, HideFromExtensions: true, ConfirmOutbound: true, DenyMainRead: true}
-	for sid, want := range map[string]TrackPolicy{"qa-main": {}, "qa-plain-1": {}, "qa-finance-1": strictPolicy, "qa-health-1": strictPolicy} {
+	sens := usageTables.PolicyOf(infoUse{Categories: []string{categoryFinance}, Known: true})
+	for sid, want := range map[string]sceneuse.TrackPolicy{"qa-main": {}, "qa-plain-1": {}, "qa-finance-1": sceneuse.StrictPolicy(), "qa-health-1": sceneuse.StrictPolicy()} {
 		if got := s.conversationPolicy(ctx, sid); got != want {
 			t.Errorf("%s = %+v, want %+v", sid, got, want)
 		}
@@ -242,7 +244,7 @@ func TestConversationUse(t *testing.T) {
 		t.Errorf("a turn waiting to be tagged: %+v, want not known", got)
 	}
 	s.infoTagWaiting.Set("qa-plain-1", false)
-	if got := s.conversationPolicy(ctx, "qa-plain-1"); got != (TrackPolicy{}) {
+	if got := s.conversationPolicy(ctx, "qa-plain-1"); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("tagged since = %+v, want all off", got)
 	}
 }
@@ -274,7 +276,7 @@ func TestSensitiveTextOutsideHealth(t *testing.T) {
 		t.Fatalf("pushes: %+v", p)
 	}
 	// Words the owner just confirmed on the phone (an Inbox suggestion's instruction) are not asked about again.
-	if ok, _, err := s.confirmOutbound(ownerConfirmed(context.Background()), "server", "work-0000-0000", "agent_start", "qa invoice total",
+	if ok, _, err := s.outboundGate().Confirm(outboundonce.WithOwnerConfirmed(context.Background()), "server", "work-0000-0000", "agent_start", "qa invoice total",
 		"qa", nil); err != nil || !ok {
 		t.Fatalf("owner-confirmed words: %v %v", ok, err)
 	}
@@ -360,7 +362,7 @@ func TestTaggingTimeoutUsesSourceSpaceDefaultCategories(t *testing.T) {
 	if !info.Known || len(info.Categories) != 0 {
 		t.Fatalf("timed-out exitUse in registered general space = %+v, want Known=true with default categories", info)
 	}
-	if got := policyOf(info); got != (TrackPolicy{}) {
+	if got := usageTables.PolicyOf(info); got != (sceneuse.TrackPolicy{}) {
 		t.Errorf("timed-out policy in general space = %+v, want all off", got)
 	}
 	unknownInfo := s.exitUse(timedOutCtx, "qa: timed out text", "qa-x", "qa-unknown")

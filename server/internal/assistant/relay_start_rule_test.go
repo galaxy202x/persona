@@ -183,8 +183,8 @@ func TestARefusedHandoverLeavesNoMark(t *testing.T) {
 			}
 			refuseSendsTo(d.f, d.leaderID, &rpc.Error{Code: proto.CodeNodeOutdated, Message: "update Persona on this computer"})
 			d.f.setItems(ownerItem("m-owner-2", "and the import as well"))
-			if res := d.tool(t, d.mainID, "conversation_send", `{"id":"`+d.leaderID+`","text":"and the import","quote":"latest"}`); !res.IsError {
-				t.Fatalf("the refused send went: %s", res.Content[0].Text)
+			if res := d.tool(t, d.mainID, "conversation_send", `{"id":"`+d.leaderID+`","text":"and the import","quote":"latest"}`); res.IsError || d.s.queuedFor(d.leaderID) != 1 {
+				t.Fatalf("the refused send: %s", res.Content[0].Text)
 			}
 			refuseSendsTo(d.f, d.leaderID, nil)
 			if got := d.s.handedOver(d.leaderID); got != before {

@@ -17,10 +17,20 @@ read, or no Mach-O at all fails it too. On success it prints one line: `no CallK
 import os
 from pathlib import PurePath
 import re
+import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tempfile
 import zipfile
+import zlib
+
+try:
+    import lzma
+    _LZMA_ERRORS = (lzma.LZMAError,)
+except ImportError:  # pragma: no cover
+    _LZMA_ERRORS = ()
 
 THIN = {b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"}
 FAT = {b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"}
@@ -44,7 +54,7 @@ def is_macho(head):
 
 
 def macho_files(root):
-    """The Mach-O files under root, sorted; symbolic links are not followed and hard links count once."""
+    """The Mach-O files under root, sorted; symbolic links and non-regular files are skipped and hard links count once."""
     def unreadable(error):
         raise error
 
@@ -53,9 +63,9 @@ def macho_files(root):
         dirs.sort()
         for name in sorted(files):
             path = os.path.join(directory, name)
-            if os.path.islink(path):
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
                 continue
-            st = os.stat(path)
             if (st.st_dev, st.st_ino) in seen:
                 continue
             seen.add((st.st_dev, st.st_ino))
@@ -117,15 +127,44 @@ def scan(root, run=None):
     return len(files), linked
 
 
+def _safe_member_parts(filename):
+    if not filename or filename.startswith("/") or "\\" in filename or "\x00" in filename:
+        raise CheckError("unsafe archive member path %r" % (filename,))
+    parts = filename.split("/")
+    if any(part in ("", ".", "..") for part in parts) or os.path.splitdrive(parts[0])[0]:
+        raise CheckError("unsafe archive member path %r" % (filename,))
+    return parts
+
+
 def extract_macho(ipa, into):
     """Write the .ipa's Mach-O members under into (the rest is never unpacked); returns its Payload directory."""
+    root = os.path.abspath(into)
+    seen = set()
     with zipfile.ZipFile(ipa) as z:
         for member in z.infolist():
             if member.is_dir() or (member.external_attr >> 16) & 0o170000 == 0o120000:  # a directory, a symlink
                 continue
             with z.open(member) as f:
-                if is_macho(f.read(8)):
-                    z.extract(member, into)
+                head = f.read(8)
+                if not is_macho(head):
+                    continue
+                parts = _safe_member_parts(member.filename)
+                rel = "/".join(parts)
+                if rel in seen:
+                    raise CheckError("duplicate archive member %r" % (member.filename,))
+                seen.add(rel)
+                dest = os.path.join(root, *parts)
+                if os.path.commonpath([root, os.path.abspath(dest)]) != root:
+                    raise CheckError("unsafe archive member path %r" % (member.filename,))
+                os.makedirs(os.path.dirname(dest), exist_ok=True)
+                try:
+                    fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                except FileExistsError:
+                    kind = "conflicting" if os.path.isdir(dest) else "duplicate"
+                    raise CheckError("%s archive member %r" % (kind, member.filename))
+                with os.fdopen(fd, "wb") as out:
+                    out.write(head)
+                    shutil.copyfileobj(f, out)
     return os.path.join(into, "Payload")
 
 
@@ -136,7 +175,8 @@ def check(path, run=None):
         with tempfile.TemporaryDirectory() as tmp:
             try:
                 payload = extract_macho(path, tmp)
-            except (OSError, zipfile.BadZipFile) as error:
+            except (OSError, zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError,
+                    RuntimeError, struct.error, ValueError, *_LZMA_ERRORS) as error:
                 raise CheckError("%s: %s" % (path, error))
             return scan(payload, run)
     if path.endswith(".xcarchive"):

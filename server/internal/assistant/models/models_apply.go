@@ -550,7 +550,7 @@ func (c *Component) resolveFallbackLauncherBinding(ctx context.Context, purposeI
 		accounts = dev.UsageAccounts(ctx)
 	}
 	now := time.Now()
-	providers := c.ModelProviders(ctx)
+	providers := c.launcherProviders(ctx)
 	type evaluatedTarget struct {
 		target proto.FallbackTarget
 		reason string

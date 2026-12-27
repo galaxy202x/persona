@@ -108,7 +108,7 @@ function Elapsed({ since }: { since: number }) {
 /** Full turn status capsule loaded lazily off the first screen via TurnStatusCapsule. */
 export function TurnStatusCapsuleBody({
   mode, phase, label, tone = phase === "working" ? "warm" : "neutral", shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta),
-  metaYields = false, disclosure, trailing, opens = false, open = false, onClick, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
+  metaYields = false, disclosure, trailing, opens = false, open = false, onClick, onIntent, title, liveGroup, breathSignal = 0, iconOverride, surfaceOverride, className,
 }: TurnStatusCapsuleProps) {
   const storedIcon = useTurnLoadingIcon();
   const storedSurface = useTurnLoadingSurface();
@@ -183,7 +183,7 @@ export function TurnStatusCapsuleBody({
 
   if (interactive) {
     return (
-      <button type="button" onClick={opens ? onClick : undefined} disabled={!opens} aria-expanded={opens ? open : undefined} title={title} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setBreathing(false); }} {...attrs}>
+      <button type="button" onClick={opens ? onClick : undefined} onPointerEnter={opens ? onIntent : undefined} onPointerDown={opens ? onIntent : undefined} onFocus={opens ? onIntent : undefined} disabled={!opens} aria-expanded={opens ? open : undefined} title={title} onAnimationEnd={(e) => { if (e.target === e.currentTarget) setBreathing(false); }} {...attrs}>
         {inner}
       </button>
     );

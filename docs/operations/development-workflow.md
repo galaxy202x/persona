@@ -54,9 +54,20 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 <!-- moved-from: CLAUDE.md "Build and verify" -->
 ## Build and verify
 
-- Verification scope: run the checks for what you changed once, and the affected-area entries once at the end; do not
-  re-run passing checks or benchmark unless asked. Hard-to-reproduce bugs and risky migrations are exempt and may be
-  checked as much as needed.
+- While developing, run only the tests your change is about: `go test -run '^TestName$' ./internal/<package>`.
+- Before pushing, run `scripts/check-fast.sh` once, in the background if it may queue. It is the one local entry for the
+  tests a change affects. It includes uncommitted changes, shares the build cache between worktrees, splits the largest
+  packages, waits for a build slot and ends with one result line. Each failure has a `rerun:` command: fix it and run that
+  command, not the whole entry. `--compare-main` says whether `main` fails the same test. For tests you ran by hand, use
+  `python3 scripts/ci/check_fast_compare.py tests ./internal/<package> TestName`, not a checkout of `main` of your own:
+  worktrees on one machine share the answers.
+- Use `-race` only when the change touches goroutines, locks, channels or shared state, and only on the tests that reach
+  them. Run a whole package by hand only when the change affects all of it, such as a shared test helper. Prefix either
+  with `python3 scripts/heavy_slot.py run --kind go --`.
+- `scripts/ci/affected.sh` is the PR's gate, not a local entry: it needs Docker, reads only committed changes and never queues.
+- Do not re-run passing checks or benchmark unless asked. Hard-to-reproduce bugs and risky migrations are exempt and may
+  be checked as much as needed.
+- Run commands from the repository root unless a step specifies another directory.
 - Portable CI: `scripts/ci/server.sh`, `scripts/ci/web.sh`, `scripts/ci/android.sh`, `scripts/ci/apple.sh`, `scripts/ci/scripts.sh`;
   runtime/SDK checks: `scripts/ci/runtimes.sh`. Same scripts locally and on hosted runners, no private config or signing secrets.
   Dependencies, optional path filters, coverage and cost: `docs/operations/testing.md` ("Hosted CI"). Manual dispatch defaults to all
@@ -74,13 +85,22 @@ People and Agents follow the same steps, each with their own GitHub account. Tem
 - HarmonyOS: from `harmony/`, run `../scripts/ci/harmony-host.sh` (Node.js 24+, includes the domain suite), then `devecocli build --build-mode release` with the API 26 SDK and locked native SSH core. Native device checks and fixture setup: `docs/harmony/harmony.md` ("Verification").
 - Web: `cd web && npm test && npm run build`, the build again after merging the latest `origin/main` (it prints the first screen's room under
   `FIRST_SCREEN_BUDGET`; changes in flight share it); deploy with `scripts/deploy/deploy.sh web` (`docs/web/web.md`).
-- Docs: `python3 scripts/test/test_doc_paths.py`, `python3 scripts/test/test_doc_go_paths.py`, `python3 scripts/test/test_doc_sections.py`
-  (a section name quoted after a doc path names a current heading) and `python3 scripts/test/test_doc_wire.py`
-  (every WebSocket type, feature flag, extension point and manifest field has its row). Every change: `python3 scripts/privacy_check.py`.
+- Run `python3 scripts/privacy_check.py` for every change. For docs, this block runs it together with the path, Go path,
+  section and wire checks. The section check verifies quoted headings. The wire check verifies the tables for WebSocket types,
+  feature flags, extension points and manifest fields.
+
+  ```sh
+  python3 scripts/privacy_check.py &&
+  python3 scripts/test/test_doc_paths.py &&
+  python3 scripts/test/test_doc_go_paths.py &&
+  python3 scripts/test/test_doc_sections.py &&
+  python3 scripts/test/test_doc_wire.py
+  ```
+
 - Portable count ratchets (fixed sleeps, web font sizes, prompt language, hard-coded text, prompt sizes, the Android baselines) fail
   only when a count rises, so a PR need not lower a baseline, and `merge-pr.sh` refuses one that raises any baseline
   (`scripts/ci/changed_ratchets.py`); `python3 scripts/ci/lower_baselines.py` is tidying anyone can run
   (`docs/operations/testing.md`, "Count ratchets"). The Apple ratchets (`TokenRatchetTests`, the perf and isolation baselines) still
   fail on a fall.
-- Releases: `docs/operations/release.md`. After `scripts/release/release.sh` uploads, run `python3 scripts/release/asc_testflight.py wait 45 <build number>`:
-  it adds the build to the internal group and to the external group with Beta App Review. Report the build number and review status only after both.
+- Releases: after upload, follow [Every release](release.md#every-release) with the printed build number.
+  Verify Internal access and the external testing and Beta App Review status for that build before reporting the result.

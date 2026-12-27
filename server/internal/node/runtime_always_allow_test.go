@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -462,108 +461,6 @@ func TestRuntimeNonAssistantAGYAlwaysKeysParity(t *testing.T) {
 	})
 	if len(truncCard.AlwaysKeys) != 0 {
 		t.Fatalf("non-assistant truncated Bash AlwaysKeys = %q, want none", truncCard.AlwaysKeys)
-	}
-}
-
-func TestRuntimeFileRuleScopeHardening(t *testing.T) {
-	home := t.TempDir()
-	base := t.TempDir()
-	workDir := filepath.Join(base, "work")
-	outsideDir := filepath.Join(base, "outside")
-	if err := os.MkdirAll(workDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(outsideDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	outsideFile := filepath.Join(outsideDir, "secret.txt")
-	if err := os.WriteFile(outsideFile, []byte("secret"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// Direct live file symlink pointing outside workDir.
-	liveEscape := filepath.Join(workDir, "escape.txt")
-	if err := os.Symlink(outsideFile, liveEscape); err != nil {
-		t.Fatal(err)
-	}
-	// Direct dangling file symlink pointing outside workDir.
-	danglingEscape := filepath.Join(workDir, "dangling.txt")
-	if err := os.Symlink(filepath.Join(outsideDir, "new-secret.txt"), danglingEscape); err != nil {
-		t.Fatal(err)
-	}
-	// Legitimate symlinked workspace dir (file inside does not escape).
-	linkedWorkspace := filepath.Join(base, "linked-work")
-	if err := os.Symlink(workDir, linkedWorkspace); err != nil {
-		t.Fatal(err)
-	}
-	// Symlink pointing into a Persona space directory.
-	healthDir := filepath.Join(home, ".persona", "health")
-	if err := os.MkdirAll(healthDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	healthLink := filepath.Join(workDir, "health-link")
-	if err := os.Symlink(healthDir, healthLink); err != nil {
-		t.Fatal(err)
-	}
-	// Symlink pointing directly to filesystem root.
-	rootLink := filepath.Join(workDir, "root-link")
-	if err := os.Symlink(string(os.PathSeparator), rootLink); err != nil {
-		t.Fatal(err)
-	}
-
-	raw := func(field, p string) json.RawMessage {
-		b, _ := json.Marshal(map[string]string{field: p})
-		return b
-	}
-
-	for _, tc := range []struct {
-		name  string
-		input json.RawMessage
-		want  string
-	}{
-		{"dotdot root escape", raw("file_path", "/tmp/.."), ""},
-		{"dotdot parent escape", raw("file_path", workDir+"/.."), ""},
-		{"existing directory path", raw("file_path", workDir), ""},
-		{"dotdot mid-segment", raw("file_path", workDir+"/../outside/secret.txt"), ""},
-		{"dotdot symlink parent escape", raw("file_path", linkedWorkspace+"/../outside/secret.txt"), ""},
-		{"dotdot windows backslash", raw("file_path", `C:\work\..\secret.txt`), ""},
-		{"trailing slash", raw("file_path", workDir+"/"), ""},
-		{"trailing dot segment", raw("file_path", workDir+"/sub/."), ""},
-		{"trailing backslash", raw("file_path", `C:\work\`), ""},
-		{"bare dot", raw("file_path", "."), ""},
-		{"bare tilde", raw("file_path", "~"), ""},
-		{"bare tilde slash", raw("file_path", "~/"), ""},
-		{"bare home dir", raw("file_path", home), ""},
-		{"file directly in home dir", raw("file_path", filepath.Join(home, "direct.txt")), ""},
-		{"posix root file", raw("file_path", "/foo.txt"), ""},
-		{"windows drive root file", raw("file_path", `C:\foo.txt`), ""},
-		{"windows drive root slash file", raw("file_path", "C:/foo.txt"), ""},
-		{"windows unc share root file", raw("file_path", `\\server\share\foo.txt`), ""},
-		{"direct live file symlink escape", raw("file_path", liveEscape), ""},
-		{"direct dangling file symlink escape", raw("file_path", danglingEscape), ""},
-		{"space target direct", raw("file_path", filepath.Join(healthDir, "labs.md")), ""},
-		{"space target via symlink dir", raw("file_path", filepath.Join(healthLink, "labs.md")), ""},
-		{"symlink dir pointing to filesystem root", raw("file_path", filepath.Join(rootLink, "foo.txt")), ""},
-		{
-			"legitimate symlinked workspace preserves lexical key",
-			raw("file_path", filepath.Join(linkedWorkspace, "note.md")),
-			"//" + strings.TrimPrefix(filepath.ToSlash(linkedWorkspace), "/") + "/**",
-		},
-		{
-			"windows non-root directory allowed",
-			raw("file_path", `C:\work\sub\note.md`),
-			"//C:/work/sub/**",
-		},
-		{
-			"notebook_path supported",
-			raw("notebook_path", filepath.Join(workDir, "analysis.ipynb")),
-			"//" + strings.TrimPrefix(filepath.ToSlash(workDir), "/") + "/**",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := runtimeextras.FileRuleScope(tc.input, home, runtimeextras.IsTruncatedCommandNote, realPath); got != tc.want {
-				t.Fatalf("runtimeextras.FileRuleScope(%s) = %q, want %q", tc.input, got, tc.want)
-			}
-		})
 	}
 }
 

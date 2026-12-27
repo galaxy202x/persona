@@ -72,6 +72,10 @@ func newNamedBots(t *testing.T) *namedBots {
 	o.fake.Handle("bots.chats", func(p orcarttest.Params) any {
 		o.mu.Lock()
 		defer o.mu.Unlock()
+		if !o.roster {
+			// A read under way when the list turns stale must not learn the new chats without their Home Chat mark.
+			return orcarttest.Fail{Code: "runtime_busy"}
+		}
 		bot, _ := p["botId"].(string)
 		space := map[string]string{"bot-h": "folder:h", "bot-c": "folder:c"}[bot]
 		out := []any{}

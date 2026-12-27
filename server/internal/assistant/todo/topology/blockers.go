@@ -176,11 +176,7 @@ func ResolutionKey(row db.TodoBlockerRow) string {
 
 // ProjectAfter refreshes the v1 field when a relation command changes a bound legacy dependency.
 func (w Write) ProjectAfter(ctx context.Context, id string) (*db.TodoRow, error) {
-	_, err := w.tx.Exec(ctx, `UPDATE todos AS t SET after_ids = ARRAY(
-		SELECT b.target_ref FROM todo_blockers b WHERE b.todo_id = t.id AND b.legacy_after AND b.state <> 'cancelled'
-		ORDER BY array_position(t.after_ids, b.target_ref) NULLS LAST, b.created_at, b.id
-	) WHERE t.id = $1`, id)
-	if err != nil {
+	if err := db.ProjectTodoAfterTx(ctx, w.tx, id); err != nil {
 		return nil, err
 	}
 	return db.LockTodoTx(ctx, w.tx, id)

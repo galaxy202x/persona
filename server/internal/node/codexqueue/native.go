@@ -18,10 +18,12 @@ type nativeItem struct {
 
 type nativeCacheEntry struct {
 	sync.Mutex
-	at    time.Time
-	stamp string
-	rows  map[string][]nativeItem
-	err   error
+	loaded bool
+	db     string
+	at     time.Time
+	stamp  string
+	rows   map[string][]nativeItem
+	err    error
 }
 
 // NativeCache caches parsed queue_*.sqlite contents per Codex home, keyed by DB+WAL file stamp.
@@ -119,15 +121,19 @@ func (c *NativeCache) ReadDB(
 	defer entry.Unlock()
 
 	stamp := stampFor(db)
-	if stamp == entry.stamp && (entry.err == nil || time.Since(entry.at) < errRetry) {
+	if entry.loaded && entry.db == db && stamp == entry.stamp {
 		if entry.err != nil {
-			return nil, nil, true, entry.err
+			elapsed := time.Since(entry.at)
+			if elapsed >= 0 && elapsed < errRetry {
+				return nil, nil, true, entry.err
+			}
+		} else if stamp != "" {
+			tx, cids := projectNativeItems(entry.rows)
+			return tx, cids, true, nil
 		}
-		tx, cids := projectNativeItems(entry.rows)
-		return tx, cids, true, nil
 	}
 
-	entry.at, entry.stamp = time.Now(), stamp
+	entry.loaded, entry.db, entry.at, entry.stamp = true, db, time.Now(), stamp
 	out, qerr := readNativeSQLite(db, query)
 	entry.err = qerr
 	if qerr != nil {

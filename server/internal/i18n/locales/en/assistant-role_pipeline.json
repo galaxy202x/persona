@@ -7,6 +7,7 @@
   "reason_receipt_missing_escalated": "Stage {stage} ({role}) still has not sent its result after {max} reminders. Retry the stage or report the result yourself.",
   "reason_blocked": "Stage {stage} ({role}) is blocked and needs your decision before the pipeline can continue.",
   "reason_no_readonly_agent": "Stage {stage} did not start: {role} needs an Agent that can be held to read-only, and none on this computer can start now. Retry the stage once one is installed, signed in and within its limit.",
+  "reason_agent_not_readonly": "Stage {stage} did not start: the Agent chosen for {role} cannot be held to read-only on this computer. Trying again gives the same answer until that changes.",
   "reason_needs_user": "The pipeline is waiting for your decision.",
   "reason_failed": "The task could not start. Retry the start to continue the pipeline.",
   "reason_interrupted": "Stage {stage} ({role}) was interrupted. Retry the stage to continue.",

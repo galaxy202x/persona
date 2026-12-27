@@ -6,7 +6,7 @@ import type { BriefAction, BriefRoute } from './BriefRowActions';
 import { BriefRowLedger, briefLedgerFor, briefRowPath, briefTake, briefWritable } from './BriefRowActions';
 import { Wire, ResourceRow } from './Wire';
 import {
-  domainListRows,
+  readLegacyTodoPages,
   domainDetailRow,
   isRouteAbsenceFailure,
   routeAbsenceEvidenceFromError,
@@ -1311,9 +1311,9 @@ export class AssistantFeedModel {
       if (domains.length === 1 && domains[0] === 'legacy') {
         // N-1 Hub or no Core contract: the wide merged ledger is already the rich row set
         // (origin/ask/agents/plan_id/start_error), so no attribution recovery read is needed.
-        const result = await repository.call('/api/v1/todos' + managerQuery);
+        const result = await readLegacyTodoPages('/api/v1/todos' + managerQuery, (path: string): Promise<Record<string, Object>> => repository.call(path));
         if (!current()) return false;
-        rows = domainListRows(result);
+        rows = result.rows;
       } else {
         // Canonical domains: Core tasks plus (when advertised) the personal module. Each read follows
         // next_cursor to the whole directory (Core defaults to 50/page) and is independent; a module 404
@@ -1400,24 +1400,26 @@ export class AssistantFeedModel {
    * carries origin/ask/agents/plan_id/start_error. Use `related_conversation_id`: unlike `conversation_id`
    * (which matches the decoupled 1:N conversation_id field), the related filter matches origin/supervisor too,
    * exactly the client's `origin === conversationId` ownership. The caller re-filters strictly by origin.
-   * Older hubs that reject/ignore the parameter fall back to the unpaged whole ledger.
+   * Older hubs that reject/ignore the parameter fall back to the paged whole ledger.
    */
   private async readRichConversationLedger(repository: HubRepository): Promise<Record<string, Object>[]> {
     const managerQuery = this.owner ? '&manager=' + segment(this.owner) : '';
     const relatedPath = '/api/v1/todos?related_conversation_id=' + segment(this.conversationId) + managerQuery;
+    let received = false;
     try {
-      const related = await readCompleteCursorPages(relatedPath, (path: string): Promise<Record<string, Object>> =>
-        repository.call(path));
+      const related = await readLegacyTodoPages(relatedPath, (path: string): Promise<Record<string, Object>> =>
+        repository.call(path).then((page: Record<string, Object>) => { received = true; return page; }));
       // A supported filter answers an envelope (possibly empty) with the todos/items key; an unsupported
       // parameter is ignored and returns the whole ledger, which the origin filter handles identically.
       if (related.rows.length > 0 || related.pages.some((page: Record<string, Object>): boolean =>
         Array.isArray(page['todos']) || Array.isArray(page['items']))) {
         return related.rows;
       }
-    } catch (_) {
+    } catch (error) {
+      if (received || routeAbsenceEvidenceFromError(error as Object)?.status !== 400) throw error;
       // Older hubs may reject the unknown filter parameter; fall through to the unfiltered ledger.
     }
-    const wide = await readCompleteCursorPages(
+    const wide = await readLegacyTodoPages(
       '/api/v1/todos' + (this.owner ? '?manager=' + segment(this.owner) : ''),
       (path: string): Promise<Record<string, Object>> => repository.call(path));
     return wide.rows;

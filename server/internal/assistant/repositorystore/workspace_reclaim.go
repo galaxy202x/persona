@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/repositorywire"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -16,17 +17,7 @@ import (
 func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window taskworkspace.ReclaimWindow) ([]taskworkspace.ReclaimCandidate, error) {
 	var candidates []taskworkspace.ReclaimCandidate
 	err := d.Transaction(ctx, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `SELECT o.revision, o.record, t.done_at
-			FROM task_workspace_operations o JOIN todos t ON t.id=o.todo_id
-			WHERE o.record->'plan'->'source'->>'manager'=$1 AND t.done_at IS NOT NULL
-			  AND (o.record ? 'reclaim_claim' OR (t.done_at BETWEEN $2 AND $3
-			    AND COALESCE(NULLIF(o.record->>'node_operation_id',''), o.operation_id)=o.operation_id
-			    AND NOT EXISTS (SELECT 1 FROM task_workspace_operations successor
-			      WHERE successor.todo_id=o.todo_id AND successor.workspace_id=o.workspace_id
-			        AND successor.record->>'previous_operation_id'=o.operation_id
-			        AND successor.record->>'node_operation_id'=successor.operation_id)
-			    AND o.record->>'state' IN ('ready','cancelled','failed','cleaning')))
-			ORDER BY t.done_at, o.operation_id`, manager, window.Setting.Since, window.Cutoff)
+		rows, err := db.ClosedTodoWorkspaceRowsTx(ctx, tx, manager, window.Setting.Since, window.Cutoff)
 		if err != nil {
 			return err
 		}
@@ -57,9 +48,8 @@ func (d *Store) ReclaimCandidates(ctx context.Context, manager string, window ta
 func lockReclaimCandidate(ctx context.Context, tx pgx.Tx, candidate taskworkspace.ReclaimCandidate) (*taskworkspace.Record, error) {
 	old, closedAt := candidate.Snapshot()
 	todo, op := old.Plan.Source.TodoID, old.OperationID
-	var closed *time.Time
-	err := tx.QueryRow(ctx, `SELECT done_at FROM todos WHERE id=$1 FOR UPDATE`, todo).Scan(&closed)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && (closed == nil || !closed.Equal(closedAt)) {
+	closed, err := db.LockTodoDoneAtTx(ctx, tx, todo)
+	if errors.Is(err, db.ErrTodoNotFound) || err == nil && (closed == nil || !closed.Equal(closedAt)) {
 		return nil, workspaceProblem("not_ready", op)
 	}
 	if err != nil {
@@ -96,8 +86,8 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 		_, closedAt := candidate.Snapshot()
 		eligible := window.Includes(closedAt) && !r.ReclaimPaused(closedAt)
 		if selected != nil {
-			var currentEpoch int64
-			if err := tx.QueryRow(ctx, `SELECT reopen_epoch FROM todos WHERE id=$1`, r.Plan.Source.TodoID).Scan(&currentEpoch); err != nil {
+			_, _, currentEpoch, err := db.TodoClosureTx(ctx, tx, r.Plan.Source.TodoID)
+			if err != nil {
 				return err
 			}
 			eligible = currentEpoch == reopenEpoch && !closedAt.After(window.Cutoff) && r.ReclaimClaim == nil
@@ -148,13 +138,19 @@ func (d *Store) claimWorkspaceReclaim(ctx context.Context, candidate taskworkspa
 // SaveWorkspaceReclaim records the Node's refusal or progress without making
 // the worktree unlaunchable after a skip. An uncertain reply keeps the fence.
 func (d *Store) SaveWorkspaceReclaim(ctx context.Context, candidate taskworkspace.ReclaimCandidate, reply taskworkspace.Record) error {
+	return d.SaveWorkspaceReclaimAt(ctx, candidate, reply, time.Time{}, false, false)
+}
+
+// SaveWorkspaceReclaimAt records an automatic reclaim reply with the sweep
+// clock, whether pre-claim inspection ran, and whether it observed workspace_drift.
+func (d *Store) SaveWorkspaceReclaimAt(ctx context.Context, candidate taskworkspace.ReclaimCandidate, reply taskworkspace.Record, now time.Time, inspected, inspectDrift bool) error {
 	return d.Transaction(ctx, func(tx pgx.Tx) error {
 		r, err := lockReclaimCandidate(ctx, tx, candidate)
 		if err != nil {
 			return err
 		}
 		_, closed := candidate.Snapshot()
-		r.ApplyReclaimReply(closed, reply)
+		r.ApplyReclaimReplyAt(closed, now, reply, inspected, inspectDrift)
 		return writeTaskWorkspace(ctx, tx, r)
 	})
 }

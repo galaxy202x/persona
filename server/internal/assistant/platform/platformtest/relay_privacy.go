@@ -117,6 +117,7 @@ func RelayAgents() []proto.Session {
 		{SessionID: "child-plain", MachineID: "box", Cwd: "/work/research", Status: proto.StatusIdle, IsSubagent: true},
 		{SessionID: "child-health", MachineID: "box", Cwd: "/work/health-sub", Status: proto.StatusIdle, IsSubagent: true},
 		{SessionID: "stranger-agent", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
+		{SessionID: "own-worker", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
 		{SessionID: "noted-health-agent", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
 		{SessionID: "noted-restricted-agent", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
 		{SessionID: "qa-main", MachineID: "box", Assistant: true, Status: proto.StatusIdle},
@@ -169,12 +170,15 @@ type OutboundChecks struct {
 	Send        func(context.Context, string, json.RawMessage) (string, error)
 	RunTool     func(context.Context, string, string, string, json.RawMessage) (string, error)
 	PlanConfirm func(context.Context, string, string, string, string, string, string) bool
-	Await       func() (proto.Interaction, bool)
-	Action      func(context.Context, assistantwire.Action) (assistantwire.ActionResult, error)
-	Kept        func(target, source, text string) bool
-	Main        func(*testing.T, string)
-	Pending     func() []proto.Interaction
-	TagCalls    func() int
+	// Follow says how caller may write to an Agent without the gate: "o" on its own open task, "i" inside the owner's
+	// workspace, "-" neither.
+	Follow   func(ctx context.Context, machine, caller, targetMachine, targetSession string) string
+	Await    func() (proto.Interaction, bool)
+	Action   func(context.Context, assistantwire.Action) (assistantwire.ActionResult, error)
+	Kept     func(target, source, text string) bool
+	Main     func(*testing.T, string)
+	Pending  func() []proto.Interaction
+	TagCalls func() int
 }
 
 func (c OutboundChecks) answer(t *testing.T, ctx context.Context, source, tool string, expired bool) {
@@ -316,6 +320,7 @@ func (c OutboundChecks) CheckInternalTaskWrites(t *testing.T, ctx context.Contex
 	seed("todo-health-owned", "qa-health-1", "", "health", "", "")
 	seed("todo-restricted-owned", "restricted", "", "restricted", "", "")
 	seed("todo-unowned", "", "", "", "", "")
+	seed("todo-main-worker", "qa-main", "", "", "box", "own-worker")
 	seed("todo-foreign-agent", "qa-main", "", "", "qa-machine", "foreign")
 	seed("todo-hub-agent", "qa-main", "", "", "member-hub", "hub-worker")
 	seed("todo-unknown-machine-agent", "qa-main", "", "", "ghost-box", "worker-1")

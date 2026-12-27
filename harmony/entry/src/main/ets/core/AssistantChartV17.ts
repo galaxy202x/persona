@@ -275,11 +275,20 @@ export function normalizeChartV17(raw: Record<string, Object>): NormalizedChartV
     });
   }
 
+  let maxPoints = 0;
+  for (let i = 0; i < series.length; i++) {
+    if (series[i].points.length > maxPoints) maxPoints = series[i].points.length;
+  }
   const labels: string[] = [];
-  if (series.length > 0) {
-    for (let i = 0; i < series[0].points.length; i++) {
-      labels.push(series[0].points[i].label);
+  for (let i = 0; i < maxPoints; i++) {
+    let label = '';
+    for (let s = 0; s < series.length; s++) {
+      if (i < series[s].points.length && series[s].points[i].label) {
+        label = series[s].points[i].label;
+        break;
+      }
     }
+    labels.push(label);
   }
 
   const referenceLines: ChartV17ReferenceLine[] = [];
@@ -397,7 +406,8 @@ export function compactChartNumber(v: number): string {
     const u = suffixes[i][1];
     if (a >= n * 0.9995) return sign + formatShortNumber(a / n) + u;
   }
-  return sign + formatShortNumber(a);
+  const formatted = formatShortNumber(a);
+  return formatted === '0' ? '0' : sign + formatted;
 }
 
 export function formatChartPointValue(point: ChartV17Point, unit: string): string {
@@ -422,7 +432,7 @@ export function niceTicks(min: number, max: number, count: number = 4, includeZe
   const multiples: number[] = [1, 2, 2.5, 5, 10];
   let chosen = 10;
   for (let i = 0; i < multiples.length; i++) {
-    if (multiples[i] * mag >= raw - 1e-12) {
+    if (multiples[i] * mag >= raw * (1 - 1e-9)) {
       chosen = multiples[i];
       break;
     }
@@ -463,8 +473,16 @@ export function valueAxis(min: number, max: number, kind: string, count: number 
   return { lo: lo, hi: hi, ticks: filtered };
 }
 
+function maxSeriesPoints(series: readonly ChartV17Series[]): number {
+  let n = 0;
+  for (let i = 0; i < series.length; i++) {
+    if (series[i].points.length > n) n = series[i].points.length;
+  }
+  return n;
+}
+
 export function barSpans(series: readonly ChartV17Series[], stacked: boolean): ChartV17BarSpan[][] {
-  const n = series.length > 0 ? series[0].points.length : 0;
+  const n = maxSeriesPoints(series);
   const out: ChartV17BarSpan[][] = [];
   for (let i = 0; i < n; i++) {
     const col: ChartV17BarSpan[] = [];
@@ -510,7 +528,7 @@ export function barSpans(series: readonly ChartV17Series[], stacked: boolean): C
 }
 
 export function areaBands(series: readonly ChartV17Series[], stacked: boolean): ChartV17AreaBand[][] {
-  const n = series.length > 0 ? series[0].points.length : 0;
+  const n = maxSeriesPoints(series);
   const acc: number[] = [];
   for (let i = 0; i < n; i++) acc.push(0);
   const out: ChartV17AreaBand[][] = [];

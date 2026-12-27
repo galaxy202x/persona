@@ -132,7 +132,14 @@ export function runPersonaLink(
   const parsed = linkArguments(command);
   if (!parsed) return Promise.resolve({ ok: false, stdout: "", stderr: "Unsupported Link command." });
   return new Promise(resolve => {
-    const child = spawn(executable, parsed.args, { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    const startChild = () => spawn(executable, parsed.args, { shell: false, env: { ...env }, stdio: ["pipe", "pipe", "pipe"] });
+    let child: ReturnType<typeof startChild>;
+    try {
+      child = startChild();
+    } catch (error) {
+      resolve({ ok: false, stdout: "", stderr: error instanceof Error ? error.message : String(error) });
+      return;
+    }
     const stdoutDecoder = new StringDecoder("utf8");
     const stderrDecoder = new StringDecoder("utf8");
     let stdout = "", stderr = "", settled = false, timedOut = false;
@@ -200,8 +207,10 @@ export function runPersonaLink(
         stderr: timedOut ? timeoutStderr() : flushStderr(),
       });
     });
-    if (parsed.stdin) child.stdin.write(parsed.stdin);
-    child.stdin.end();
+    try {
+      if (parsed.stdin) child.stdin.write(parsed.stdin);
+      child.stdin.end();
+    } catch { /* stream errors settle via error/close handlers */ }
   });
 }
 

@@ -30,7 +30,6 @@ import (
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/records"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
-	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/todo/duegroups"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projecttodo"
@@ -90,7 +89,17 @@ type TodoAgent struct {
 // TodoResponsible is an external responsible party on a to-do (#12712).
 type TodoResponsible = db.TodoResponsible
 
+type historicalTodo struct {
+	agents []TodoAgent
+	brief  *taskBrief
+	head   db.TaskBriefHeader
+	link   db.TaskBriefTodoRow
+	stage  *todoStage
+}
+
 type Todo struct {
+	historyHeader                        bool
+	historical                           *historicalTodo
 	assistantwire.TodoCategoryAssignment // legacy To-dos read metadata, filled in only for the owner
 	criterionObservations                []assistantwire.CriterionArtifact
 
@@ -255,7 +264,6 @@ type todoStore interface {
 	AutoSeeTodo(ctx context.Context, id string, doneAt time.Time, reopenedAt *time.Time, at time.Time) (*db.TodoRow, bool, error)
 	RestoreTodo(ctx context.Context, id string, at time.Time) (*db.TodoRow, error)
 	SetTodoSomeday(ctx context.Context, id string, until *time.Time) (*db.TodoRow, error)
-	ClaimTodoReminder(ctx context.Context, id string, remindAt, now time.Time) (bool, error)
 	RetitleTodo(ctx context.Context, id, from, to string, at time.Time) (*db.TodoRow, bool, error)
 	FailTodo(ctx context.Context, id, startError string, at time.Time, runs ...*db.TodoRun) (*db.TodoRow, error)
 	AutoDoneTodo(ctx context.Context, id, reason string, at, workSince time.Time, guard func() error, runs ...*db.TodoRun) (*db.TodoRow, bool, error)
@@ -301,6 +309,8 @@ func (s *Service) todoDB() todoStore {
 
 // todoBook is the todos as the assistant has them: loaded from the store once, then kept as it writes them.
 type todoBook struct {
+	loading records.InventoryLoad
+	window  records.Window[Todo]
 	history *records.TodoHistory[Supervision]
 	mu      sync.RWMutex
 	// writing is held across a todo's store write and putting the row it returns into memory (PATCH, reopening,
@@ -412,21 +422,7 @@ func (s *Service) todosReadable(ctx context.Context, w http.ResponseWriter) bool
 
 // loadTodoInventory reads durable state without publishing session lists.
 func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
-	b := &s.todos
-	b.mu.RLock()
-	loaded := b.loaded
-	b.mu.RUnlock()
-	if loaded {
-		return false, nil
-	}
-	b.mu.Lock()
-	if b.loaded {
-		b.mu.Unlock()
-		return false, nil
-	}
-	err := s.loadTodosLocked(ctx)
-	ok := b.loaded
-	b.mu.Unlock()
+	ok, err := records.LoadOnce(ctx, &s.todos.loading, s.todosLoaded, s.loadTodosLocked)
 	if ok {
 		s.reconcileDeploymentPolicy(ctx)
 		s.armRecoveredTodoChanged()
@@ -438,11 +434,13 @@ func (s *Service) loadTodoInventory(ctx context.Context) (bool, error) {
 
 func (s *Service) loadTodosLocked(ctx context.Context) error {
 	b := &s.todos
+	b.mu.Lock()
 	if b.snapshotSyncing == nil {
 		b.snapshotSyncing = make(map[[2]string]bool)
 	}
 	st := s.todoDB()
 	if st == nil {
+		defer b.mu.Unlock()
 		if b.todos == nil {
 			b.todos = make(map[string]*Todo)
 			b.activeBySession = make(map[[2]string]string)
@@ -454,126 +452,63 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 		return nil
 	}
 
-	tlist, err := st.ListTodos(ctx)
+	b.mu.Unlock()
+	ctx, _, err := records.SelectInventory(ctx, st)
 	if err != nil {
 		return err
 	}
+
 	if err := b.deleted.Load(ctx, st); err != nil {
 		return err
 	}
-	slist, err := st.ListAllTodoSpaces(ctx)
+
+	tmap, active, spaces, err := s.inventory(ctx, st)
 	if err != nil {
 		return err
 	}
-	alist, err := st.ListAllTodoAgents(ctx)
-	if err != nil {
-		return err
+
+	history := records.NewTodoHistory(st, decodeSupervision)
+
+	stages := s.todoStages(ctx)
+	if stages == nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return errTodosUnavailable
 	}
 
-	tmap := make(map[string]*Todo, len(tlist))
-	active := make(map[[2]string]string)
-	spaces := make(map[string]string)
-
-	for _, tr := range tlist {
-		tmap[tr.ID] = todoFromRow(tr)
-	}
-
-	for _, sr := range slist {
-		if t, ok := tmap[sr.TodoID]; ok {
-			t.Spaces = append(t.Spaces, TodoSpace{
-				MachineID: sr.MachineID,
-				Space:     sr.Space,
-				LinkedAt:  sr.LinkedAt,
-			})
-			spaces[spaceKey(sr.MachineID, sr.Space)] = sr.TodoID
+	for id, stage := range stages {
+		if t := tmap[id]; t != nil {
+			stage.restore(t)
 		}
 	}
 
-	for _, ar := range alist {
-		t, ok := tmap[ar.TodoID]
-		if !ok {
+	if err := s.attachObservations(ctx, tmap); err != nil {
+		return err
+	}
+	for _, t := range tmap {
+		if !t.followUpStartFailed() {
 			continue
 		}
-		t.Agents = append(t.Agents, TodoAgent{
-			MachineID:   ar.MachineID,
-			SessionID:   ar.SessionID,
-			LinkedAt:    ar.LinkedAt,
-			ReleasedAt:  ar.ReleasedAt,
-			Title:       ar.Title,
-			Cwd:         ar.Cwd,
-			Agent:       ar.Agent,
-			StartError:  ar.StartError,
-			Source:      ar.Source,
-			Via:         ar.Via,
-			DismissedAt: ar.DismissedAt,
-		})
-		if ar.ReleasedAt == nil && ar.DismissedAt == nil && t.DoneAt == nil {
-			active[[2]string{ar.MachineID, ar.SessionID}] = t.ID
-		}
-	}
-
-	if sst, ok := st.(roundbind.SupervisionStore); ok {
-		rows, err := sst.ListTodoSupervision(ctx)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			if t, ok := tmap[r.TodoID]; ok {
-				t.Supervision = supervisionFromRow(r)
-				t.resetReopenedUserCheck(time.Time{})
+		for _, a := range t.Agents {
+			if a.ReleasedAt == nil && a.DismissedAt == nil && a.StartError == "" {
+				active[[2]string{a.MachineID, a.SessionID}] = t.ID
 			}
 		}
 	}
+
 	if err := s.loadTaskBriefs(ctx); err != nil {
 		return err
 	}
-	threads, err := st.ListTodoThreads(ctx)
-	if err != nil {
-		return err
-	}
-	for id, th := range threads {
-		if t, ok := tmap[id]; ok {
-			t.Thread = &th
-		}
-	}
-	sources, err := st.ListTodoSources(ctx)
-	if err != nil {
-		return err
-	}
-	for id, src := range sources {
-		if t, ok := tmap[id]; ok {
-			t.Source = &src
-		}
-	}
-	for id, st := range s.todoStages(ctx) {
-		if t, ok := tmap[id]; ok {
-			t.Stage, t.PRURL, t.PRs, t.StageKind, t.Delivery, t.stageVerified, t.Check = st.Stage, st.PR, st.PRs, st.Kind, st.Delivery, st.Verified, st.Check
-			t.PRStatus, t.OtherPRs = st.PRStatus, st.otherPRFacts()
-			st.applyRuntime(t)
-		}
-	}
 
-	needsObservations := false
-	for _, task := range tmap {
-		if len(registeredDeliverables(*task)) > 0 {
-			needsObservations = true
-			break
-		}
-	}
-	if needsObservations {
-		observations, observationErr := s.criterionObservationRows(ctx)
-		if observationErr != nil {
-			return observationErr
-		}
-		for id, rows := range observations {
-			if task := tmap[id]; task != nil {
-				task.criterionObservations = rows
-			}
-		}
-	}
-	b.history = records.NewTodoHistory(st, decodeSupervision)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	b.history = history
 	b.todos = tmap
+	b.window.Bind(st, &b.mu, &b.gen, tmap, s.historyRows, s.publishHistory)
 	b.childrenByTodo, b.closedByRelation, b.byWorkIdentity = nil, nil, nil
+
 	keepFollowUps := map[string]bool{}
 	for _, todo := range tmap {
 		if !todo.closedForGood() && todo.Supervision != nil && todo.Supervision.Investigation != nil {
@@ -584,6 +519,7 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 			}
 		}
 	}
+
 	for _, todo := range tmap {
 		if !keepFollowUps[todo.ID] && todo.closedForGood() && b.history.Index(todo.ID, *todo.DoneAt) {
 			b.history.SetHandoff(todo.ID, todo.Supervision.handoffOnly())
@@ -591,12 +527,117 @@ func (s *Service) loadTodosLocked(ctx context.Context) error {
 		}
 		b.indexTodoLocked(todo, true)
 	}
+
 	b.activeBySession = active
 	b.spacesByKey = spaces
 	b.loaded = true
 	b.touched()
 	s.todoMarksBaseline(b.todos)
 	return nil
+}
+
+func (s *Service) inventory(ctx context.Context, st todoStore) (map[string]*Todo, map[[2]string]string, map[string]string, error) {
+	return records.Inventory(ctx, st, todoFromRow,
+		func(t *Todo, r db.TodoSpaceRow) {
+			t.Spaces = append(t.Spaces, TodoSpace{MachineID: r.MachineID, Space: r.Space, LinkedAt: r.LinkedAt})
+		},
+		func(t *Todo, r db.TodoAgentRow) {
+			t.Agents = append(t.Agents, TodoAgent{MachineID: r.MachineID, SessionID: r.SessionID, LinkedAt: r.LinkedAt, ReleasedAt: r.ReleasedAt, Title: r.Title, Cwd: r.Cwd, Agent: r.Agent, StartError: r.StartError, Source: r.Source, Via: r.Via, DismissedAt: r.DismissedAt})
+		},
+		func(t *Todo, r db.TodoSupervisionRow) bool {
+			t.Supervision = decodeSupervision(r)
+			if t.Supervision == nil {
+				return false
+			}
+			t.resetReopenedUserCheck(time.Time{})
+			return true
+		}, func(t *Todo, th *db.TodoThread, src *db.TodoSource) { t.Thread, t.Source = th, src })
+}
+
+func (s *Service) attachObservations(ctx context.Context, rows map[string]*Todo) error {
+	return records.AttachObservations(ctx, rows, func(t *Todo) bool { return len(registeredDeliverables(*t)) > 0 }, s.criterionObservationRows, func(t *Todo, r []assistantwire.CriterionArtifact) { t.criterionObservations = r })
+}
+
+func (st todoStage) restore(t *Todo) {
+	t.Stage, t.PRURL, t.PRs, t.StageKind, t.Delivery, t.stageVerified, t.Check = st.Stage, st.PR, st.PRs, st.Kind, st.Delivery, st.Verified, st.Check
+	t.PRStatus, t.OtherPRs = st.PRStatus, st.otherPRFacts()
+	st.applyRuntime(t)
+}
+
+func (s *Service) historyRows(ctx context.Context, ids []string, transient bool) (map[string]*Todo, error) {
+	st := s.todoDB()
+	store, ok := st.(records.WindowStore)
+	if !ok {
+		return nil, errTodosUnavailable
+	}
+	ctx = db.WithTodoSelection(ctx, ids, transient)
+	rows, _, _, err := s.inventory(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	if transient {
+		err = s.todos.history.ReadPage(ctx, records.SelectedIDs(rows), func(id, notes string, v *Supervision) { rows[id].Notes, rows[id].Supervision = notes, v })
+		if err != nil {
+			return nil, err
+		}
+	}
+	if err = s.attachObservations(ctx, rows); err != nil {
+		return nil, err
+	}
+	err = records.HistoryRows(ctx, store, transient, ids, rows, decodeTaskBrief, func(t *Todo, b *taskBrief, h db.TaskBriefHeader, l db.TaskBriefTodoRow, stage *todoStage) {
+		t.historical = &historicalTodo{agents: slices.Clone(t.Agents), brief: b, head: h, link: l, stage: stage}
+		if stage != nil {
+			stage.restore(t)
+		}
+	})
+	return rows, err
+}
+
+func (s *Service) publishHistory(rows map[string]*Todo) bool {
+	b, briefs := &s.todos, &s.tbriefs
+	return records.TryAll(func() {
+		for id, t := range rows {
+			if b.todos[id] != nil {
+				continue
+			}
+			h := t.historical
+			if h.stage != nil && s.reports.stages != nil {
+				s.reports.stages[id] = *h.stage
+			}
+			if l := h.link; h.brief != nil {
+				if briefs.briefs[l.BriefID] == nil {
+					briefs.briefs[l.BriefID] = h.brief
+				}
+				briefs.links[id] = briefLinkOf(l)
+			}
+			t.historical = nil
+			b.todos[id] = t
+			b.history.Promote(id)
+			b.indexTodoLocked(t, true)
+		}
+	}, &s.reports.mu, &briefs.mu)
+}
+
+func (s *Service) sweepTodoHistory(ctx context.Context, now time.Time) error {
+	b, briefs := &s.todos, &s.tbriefs
+	archived := 0
+	err := b.window.Sweep(ctx, now, func(t *Todo) *time.Time { return t.DoneAt }, func(t *Todo, rev int64, updated, supervised time.Time) bool {
+		return t.closedForGood() && t.StateRevision == rev && records.SameStoredTime(t.UpdatedAt, updated) &&
+			(t.Supervision == nil && supervised.IsZero() || t.Supervision != nil && records.SameStoredTime(t.Supervision.UpdatedAt, supervised))
+	}, func(id string, t *Todo, leader bool) {
+		if leader {
+			archived++
+		}
+		b.indexTodoLocked(t, false)
+		b.history.Promote(id)
+		delete(b.todos, id)
+		delete(s.reports.stages, id)
+		records.ForgetLink(briefs.links, briefs.briefs, id, func(l taskBriefLink) string { return l.Brief })
+	}, &b.writing, &s.supervise.writeMu, &briefs.writeMu, &briefs.mu, &s.reports.mu)
+	if archived > 0 {
+		s.logf("task history: archived %d leader tasks", archived)
+	}
+	return err
 }
 
 // openTodoProjects are the project slugs the unfinished todos are filed under, read first when nothing read them
@@ -697,18 +738,15 @@ func (s *Service) quietTask(ctx context.Context, origin string) bool {
 // apps; db.ErrTodoNotFound when it is not there. The DELETE route and the code that must take back a todo it just
 // made (a topic that turned out to be taken, the lark module's thread_open.go) both go through it.
 func (s *Service) removeTodo(ctx context.Context, id string) error {
-	return s.removeTodoCheckedOpts(ctx, id, nil, true)
+	return s.removeTodoIn(ctx, nil, id, nil, true)
 }
 
 func (s *Service) removeTodoRollback(ctx context.Context, id string) error {
-	return s.removeTodoCheckedOpts(ctx, id, nil, false)
+	return s.removeTodoIn(ctx, nil, id, nil, false)
 }
 
-func (s *Service) removeTodoChecked(ctx context.Context, id string, check func(Todo) error) error {
-	return s.removeTodoCheckedOpts(ctx, id, check, true)
-}
-
-func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check func(Todo) error, recordReplenishDelete bool) error {
+// removeTodoIn deletes through personal when the caller knows the to-do is one; nil otherwise.
+func (s *Service) removeTodoIn(ctx context.Context, personal db.PersonalTodoStore, id string, check func(Todo) error, recordReplenishDelete bool) error {
 	if err := s.todos.warm(ctx, id); err != nil {
 		return err
 	}
@@ -758,7 +796,11 @@ func (s *Service) removeTodoCheckedOpts(ctx context.Context, id string, check fu
 		}
 	}
 	if st := s.todoDB(); st != nil {
-		if err := st.DeleteTodo(ctx, id); err != nil {
+		remove := st.DeleteTodo
+		if personal != nil {
+			remove = personal.DeletePersonalTodo
+		}
+		if err := remove(ctx, id); err != nil {
 			if len(archivedParents) > 0 {
 				_, _ = setDeletedFollowUpAbandonmentsLocked(context.WithoutCancel(ctx), s, archivedChild, false, archivedParents...)
 			}
@@ -833,7 +875,7 @@ func (s *Service) createTaskTodoAs(ctx context.Context, id, title, notes, origin
 func (s *Service) newTaskTodoRow(ctx context.Context, id, title, notes, origin, planID, project, inboxItem, audience, directionID string) db.TodoRow {
 	now := time.Now().UTC()
 	return db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now,
-		Origin: origin, PlanID: planID, Quiet: s.quietTask(ctx, origin), Project: project, InboxItem: inboxItem, Audience: audience, DirectionID: strings.TrimSpace(directionID)}
+		Origin: origin, PlanID: planID, Quiet: s.quietTask(ctx, origin), Project: project, InboxItem: inboxItem, Audience: audience, DirectionID: strings.TrimSpace(directionID), ItemType: tododir.CreatedItemType("", origin, planID)}
 }
 
 // newTodo is createTodo, quiet or not as given (a launcher repair's has no conversation and is quiet,
@@ -846,7 +888,7 @@ func (s *Service) newTodo(ctx context.Context, title, notes, origin, planID stri
 func (s *Service) newTodoAs(ctx context.Context, id, title, notes, origin, planID string, quiet bool) (Todo, error) {
 	now := time.Now().UTC()
 	return s.insertTodo(ctx, db.TodoRow{ID: id, Title: title, Notes: notes, CreatedAt: now, UpdatedAt: now, Origin: origin, PlanID: planID,
-		Quiet: quiet})
+		Quiet: quiet, ItemType: tododir.CreatedItemType("", origin, planID)})
 }
 
 // insertTodo stores todo row, puts it in memory and tells the apps.
@@ -1100,10 +1142,14 @@ func formatTodoWithSupervision(t Todo, supervision *Supervision) Todo {
 
 // todo is todo id; an error when the todos can't be read.
 func (s *Service) todo(ctx context.Context, id string) (Todo, bool, error) {
+	defer s.todos.window.Pin()()
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
 	}
 	b := &s.todos
+	if err := b.window.Ensure(ctx, id); err != nil {
+		return Todo{}, false, err
+	}
 	b.mu.RLock()
 	t := b.todos[id]
 	if t == nil {
@@ -1129,6 +1175,9 @@ func (s *Service) todo(ctx context.Context, id string) (Todo, bool, error) {
 
 // warm restores details before a writer can replace a historical ledger.
 func (b *todoBook) warm(ctx context.Context, id string) error {
+	if err := b.window.Ensure(ctx, id); err != nil {
+		return err
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.history.WarmLocked(ctx, &b.mu, id, func(notes string, v *Supervision, restoreNotes bool) bool {
@@ -1152,6 +1201,15 @@ func (b *todoBook) warm(ctx context.Context, id string) error {
 // projectBookRows snapshots selected rows after one unlocked history read.
 // Both the selection and projection run under the book read lock.
 func projectBookRows[R any](ctx context.Context, b *todoBook, ids map[string]bool, keep func(*Todo) bool, project func(Todo) R, tx ...records.TodoReader) ([]R, error) {
+	defer b.window.Pin()()
+	var extra map[string]*Todo
+	if len(tx) == 0 {
+		var err error
+		extra, err = b.window.Missing(ctx, ids)
+		if err != nil {
+			return nil, err
+		}
+	}
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	history := b.history
@@ -1162,9 +1220,10 @@ func projectBookRows[R any](ctx context.Context, b *todoBook, ids map[string]boo
 		return nil, err
 	}
 	headerOnly := records.HeaderOnly(ctx)
-	return records.SelectLocked(b.todos, ids, keep, func(t *Todo) (R, bool) {
+	return records.SelectLocked(records.MergeRows(b.todos, extra), ids, keep, func(t *Todo) (R, bool) {
 		row := *t
 		if headerOnly && history.Cold(t.ID) {
+			row.historyHeader = true
 			row.After, row.Spaces, row.Agents = slices.Clone(row.After), slices.Clone(row.Spaces), slices.Clone(row.Agents)
 			if row.Supervision != nil {
 				sv := *row.Supervision
@@ -1193,6 +1252,9 @@ func (s *Service) todoNow(id string) (Todo, bool) {
 	if s == nil {
 		return Todo{}, false
 	}
+	if s.todos.window.Ensure(context.Background(), id) != nil {
+		return Todo{}, false
+	}
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	t, ok := s.todos.todos[id]
@@ -1215,6 +1277,10 @@ func (s *Service) todosOf(ctx context.Context, conversation string) []Todo {
 func (s *Service) todosWhere(ctx context.Context, conversation string, keep func(*Todo) bool) []Todo {
 	if s.ensureTodosLoaded(ctx) != nil {
 		return nil
+	}
+	// Filtered wildcard scans run live work. Unfiltered and conversation history reads include old closures.
+	if conversation == "*" && keep != nil {
+		ctx = records.ForLiveWork(ctx)
 	}
 	list, _ := s.todos.read(ctx, nil, func(t *Todo) bool {
 		return !isAskTodo(t.ID) && (conversation == "*" && taskapp.WildcardTracked(t.Origin, t.Supervision != nil) || conversation != "*" && t.Origin == conversation) && (keep == nil || keep(t))
@@ -1264,6 +1330,18 @@ func (t Todo) failedStart() bool {
 	return t.DoneAt != nil && t.StartError != "" && !t.Cancelled()
 }
 
+func (t Todo) hasPriorAgentRound() bool {
+	return taskapp.HasPriorAgentRound(len(t.Agents), func(i int) (string, bool, bool) {
+		return t.Agents[i].SessionID, t.Agents[i].DismissedAt != nil, t.Agents[i].StartError != ""
+	})
+}
+func (t Todo) hasPriorNonReviewWorker() bool {
+	return taskapp.HasPriorNonReviewWorker(len(t.Agents), func(i int) (string, bool, bool, bool) {
+		return t.Agents[i].SessionID, t.Agents[i].DismissedAt != nil, t.Agents[i].StartError != "", t.Agents[i].Source == sourceReview
+	})
+}
+func (t Todo) followUpStartFailed() bool { return t.failedStart() && t.hasPriorAgentRound() }
+
 // closedForGood: done (by hand, by the hub's judge or a review) or cancelled, and not a failed start that still waits
 // on the owner. Only such a to-do is refused as "already done" where a failed start is taken up again.
 func (t Todo) closedForGood() bool {
@@ -1284,6 +1362,10 @@ func (s *Service) taskOf(ctx context.Context, mid, sid string) (Todo, bool) {
 	if s.ensureTodosLoaded(ctx) != nil {
 		return Todo{}, false
 	}
+	return s.loadedTaskOf(mid, sid)
+}
+
+func (s *Service) loadedTaskOf(mid, sid string) (Todo, bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	id, ok := s.todos.activeBySession[[2]string{mid, sid}]
@@ -1291,7 +1373,7 @@ func (s *Service) taskOf(ctx context.Context, mid, sid string) (Todo, bool) {
 		return Todo{}, false
 	}
 	t := s.todos.todos[id]
-	if t == nil || t.Origin == "" || t.DoneAt != nil {
+	if t == nil || t.Origin == "" || t.DoneAt != nil && !t.followUpStartFailed() {
 		return Todo{}, false
 	}
 	return copyTodoLocked(t), true
@@ -1468,7 +1550,13 @@ func (s *Service) todoRoutes() {
 			revision := s.trevision.listRevision()
 			w.Header().Set(assistantwire.TodoWriteSeqHeader, strconv.FormatUint(revision.rows, 10))
 			isExtension := r.Header.Get(RoleHeader) == roleExtension
-			snapshot, err := s.readTodoList(ownerReadCloseCtx(ctx, r), true)
+			readCtx := ownerReadCloseCtx(ctx, r)
+			_, window := s.todoDB().(records.WindowStore)
+			bounded := window && (paged || boundedClosed || hot || filtered)
+			if bounded {
+				readCtx = records.WithHeaderOnly(readCtx)
+			}
+			snapshot, err := s.readTodoList(readCtx, true)
 			if err != nil {
 				apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
 				return
@@ -1514,26 +1602,7 @@ func (s *Service) todoRoutes() {
 					}
 				}
 			}
-			if filtered {
-				var related map[string]bool
-				if filterRelatedConvID != "" {
-					related = todolist.RelatedConversationIDs(list, filterRelatedConvID, taskConversationFields)
-				}
-				matched := make([]listedTodo, 0, len(list))
-				for _, row := range list {
-					if filterConvID != "" && row.ConversationID != filterConvID {
-						continue
-					}
-					if filterRelatedConvID != "" && !related[row.ID] {
-						continue
-					}
-					if filterWaitingKind != "" && row.WaitingKind != filterWaitingKind {
-						continue
-					}
-					matched = append(matched, row)
-				}
-				list = matched
-			}
+			list = todolist.Filter(list, filterConvID, filterRelatedConvID, filterWaitingKind, taskConversationFields, func(t listedTodo) string { return t.WaitingKind })
 			var closedNext string
 			var closedHasMore bool
 			if boundedClosed {
@@ -1544,6 +1613,18 @@ func (s *Service) todoRoutes() {
 				list, boundary, closedHasMore = todolist.Select(list, time.Unix(key.closedWindow, 0).UTC(), func(row listedTodo) todolist.Meta { return hotTodoMeta(&row.Todo) })
 				if closedHasMore {
 					closedNext = todolist.ContinueAfter(boundary.CreatedAt, boundary.ID)
+				}
+			}
+			if bounded {
+				if !paged {
+					limit = 0
+				}
+				err = todolist.FillPage(ctx, list, limit, after, func(r listedTodo) (time.Time, string, bool) {
+					return r.CreatedAt, r.ID, r.historical != nil || r.historyHeader
+				}, s.historyRows, fillHistoricalTodo)
+				if err != nil {
+					apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+					return
 				}
 			}
 			categoriesRead := !fullRole(r) || s.decorateTodoCategories(ctx, list)
@@ -2109,6 +2190,9 @@ func (s *Service) setTodoRowLocked(id string, row db.TodoRow, guard func(*Todo) 
 	for _, a := range t.Agents {
 		if a.ReleasedAt == nil && a.DismissedAt == nil {
 			key := [2]string{a.MachineID, a.SessionID}
+			if owner := s.todos.activeBySession[key]; owner != "" && owner != t.ID {
+				continue // editing a task with a stale link cannot take the session back from its current owner
+			}
 			if t.DoneAt != nil {
 				if becameDone && s.todos.activeBySession[key] == t.ID {
 					doneKeys = append(doneKeys, key) // its pending wake and work card are withdrawn with the todo
@@ -2352,6 +2436,7 @@ func (s *Service) linkTodoAgentWithSourceAllowingDone(ctx context.Context, todoI
 }
 
 type todoAgentLinkMode struct {
+	replacement   *taskapp.Replacement
 	allowDone     bool
 	recovered     *proto.Session // A recovered Agent must still be unlinked when the link commits.
 	started       bool           // The session was started for this link: it has no turn before it (RoundBases.Linked).
@@ -2409,7 +2494,7 @@ func (s *Service) linkTodoAgentMembership(ctx context.Context, todoID, mid, sid,
 			s.scheduleOpenPlanSuspectedRefresh(todo.Origin)
 		}
 	}
-	return nil
+	return mode.replacement.Finish(ctx, s.drainWorkspaceQueue)
 }
 
 // linkTodoSpaceAgent retires fanout when a newer move/unlink published while the
@@ -2523,6 +2608,10 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 		}
 	}
 
+	// The replacement link has committed. Use its timestamp so the close loop can identify superseded sessions.
+	if r := mode.replacement; r != nil {
+		r.Release(ctx, s.todoDB(), todoID, activeAgentLinks(before.Agents), mid, sid, linkedAt)
+	}
 	s.todos.mu.Lock()
 	// mark active rows in all other todos (including completed) as released
 	for oid, other := range s.todos.todos {
@@ -2538,6 +2627,9 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 	}
 
 	if target, ok := s.todos.todos[todoID]; ok {
+		if r := mode.replacement; r != nil {
+			s.todos.releaseAgentsLocked(target, r.Released(), linkedAt)
+		}
 		found, was := false, time.Time{}
 		for i := range target.Agents {
 			if target.Agents[i].MachineID == mid && target.Agents[i].SessionID == sid {
@@ -2614,7 +2706,7 @@ func (s *Service) failTodoWithPlan(ctx context.Context, planID, id, reason strin
 	var before, after Todo
 	var failKeys [][2]string
 	var closing *larkhost.ThreadEvent
-	var becameFailed, committed bool
+	var becameFailed, priorRound, committed bool
 	var err error
 	_ = s.withTodoWritePlanLock(planID, nil, func() {
 		if t, ok := s.todoNow(id); ok && t.isConcern() {
@@ -2654,13 +2746,19 @@ func (s *Service) failTodoWithPlan(ctx context.Context, planID, id, reason strin
 			return
 		}
 		before = copyTodoLocked(t)
-		becameFailed = t.DoneAt == nil && row.StartError != ""
-		closing = larkhost.ThreadClosing(t.DoneAt == nil, reason, "")
+		priorRound = before.hasPriorAgentRound()
+		becameFailed = t.DoneAt == nil && row.StartError != "" && !priorRound
+		if !priorRound {
+			closing = larkhost.ThreadClosing(t.DoneAt == nil, reason, "")
+		}
 		s.todos.indexTodoLocked(t, false)
 		t.DoneAt, t.StartError, t.UpdatedAt, t.StateRevision = row.DoneAt, row.StartError, row.UpdatedAt, row.StateRevision
 		s.todos.indexTodoLocked(t, true)
 		after = formatOwnedTodo(copyTodoLocked(t))
 		for _, a := range t.Agents {
+			if priorRound && a.StartError == "" {
+				continue
+			}
 			key := [2]string{a.MachineID, a.SessionID}
 			if s.todos.activeBySession[key] == id {
 				failKeys = append(failKeys, key) // its pending wake and work card are withdrawn with the todo
@@ -2684,8 +2782,10 @@ func (s *Service) failTodoWithPlan(ctx context.Context, planID, id, reason strin
 	}
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
-	s.syncRolePipelineLifecycle(ctx, after, rolepipeline.TaskReviewStartFailed, after.UpdatedAt)
-	s.onTodoWorkspaceReleased(ctx, before, false)
+	if !priorRound {
+		s.syncRolePipelineLifecycle(ctx, after, rolepipeline.TaskReviewStartFailed, after.UpdatedAt)
+		s.onTodoWorkspaceReleased(ctx, before, false)
+	}
 	if becameFailed {
 		s.evaluateTodoAfterDependents(ctx, id)
 		s.evaluateParentCloseoutForChild(ctx, id)
@@ -2811,7 +2911,10 @@ func (s *Service) reopenTodo(ctx context.Context, id string) error {
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return err
 	}
-	cur, ok := s.todoNow(id)
+	cur, ok, err := s.todo(ctx, id)
+	if err != nil {
+		return err
+	}
 	if !ok {
 		return db.ErrTodoNotFound
 	}
@@ -2832,7 +2935,7 @@ func (s *Service) reopenTodo(ctx context.Context, id string) error {
 		restart := taskapp.RestartWorkTime(time.Now().UTC(), anchors...)
 		edit.RestartWorkAt = &restart
 	}
-	_, err := s.editTodo(ctx, id, edit)
+	_, err = s.editTodo(ctx, id, edit)
 	return err
 }
 

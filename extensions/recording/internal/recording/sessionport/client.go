@@ -121,7 +121,7 @@ type Client struct {
 	token      string
 	callWait   time.Duration
 	http       *http.Client
-	model      *http.Client // http without its limit: a model call has its own (AssignedModel)
+	unlimited  *http.Client // http without its limit, for a call that brings its own (ownLimit)
 }
 
 var _ Port = (*Client)(nil)
@@ -147,7 +147,7 @@ func NewClient(socketPath, token string, opts ...Option) (*Client, error) {
 		token:      token,
 		callWait:   cfg.callTimeout,
 		http:       &http.Client{Transport: transport, Timeout: cfg.callTimeout, CheckRedirect: ext.NoRedirectCheck},
-		model:      &http.Client{Transport: transport, CheckRedirect: ext.NoRedirectCheck},
+		unlimited:  &http.Client{Transport: transport, CheckRedirect: ext.NoRedirectCheck},
 	}, nil
 }
 
@@ -159,6 +159,15 @@ func (c *Client) Close() error {
 
 func (c *Client) call(ctx context.Context, path string, request, response any) error {
 	return c.callOn(ctx, c.http, path, request, response)
+}
+
+// ownLimit is the client of a call that may take longer than an ordinary request: ctx's deadline ends it, where the
+// caller set one.
+func (c *Client) ownLimit(ctx context.Context) *http.Client {
+	if _, ok := ctx.Deadline(); ok {
+		return c.unlimited
+	}
+	return c.http
 }
 
 func (c *Client) callOn(ctx context.Context, client *http.Client, path string, request, response any) error {
@@ -541,10 +550,11 @@ type policySnapshot struct {
 
 // policyOwnerSnapshot is whose times, words and evening the rules go by; empty from an older host.
 type policyOwnerSnapshot struct {
-	Zone     string `json:"zone,omitempty"`     // IANA name, or Local: this computer's
-	Name     string `json:"name,omitempty"`     // as the prompts call the owner
-	Language string `json:"language,omitempty"` // of a recording that says none
-	Evening  string `json:"evening,omitempty"`  // HH:MM, the evening routine's time
+	Zone     string `json:"zone,omitempty"`      // IANA name, or Local: this computer's
+	Name     string `json:"name,omitempty"`      // as the prompts call the owner
+	Language string `json:"language,omitempty"`  // of a recording that says none
+	Evening  string `json:"evening,omitempty"`   // HH:MM, the evening routine's time
+	TextDays int    `json:"text_days,omitempty"` // how long a recording's text is kept: 0 for ever, or an older host
 }
 
 // PolicySnapshot is the typed read of the owner policy the recording rules

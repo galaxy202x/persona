@@ -174,22 +174,62 @@ public final class HubClient {
         case let .failure(error):
             throw error
         case let .plan(plan):
+            if method == .get && plan.path == "/api/v1/todos" && plan.responseShape != .none {
+                return try await legacyDirectory(manager, shape: plan.responseShape)
+            }
+            let answer: (data: Data, response: HTTPURLResponse)
             do {
-                let answer = try await send(try request(method, plan.path, body: body, manager: manager))
-                if plan.requiresOwnerRowsHonor, !HubTodoRoutePolicy.honorsOwnerRows(answer.response) {
-                    guard let fallbackPath = plan.fallbackPath else { throw HubError.badResponse }
-                    let legacy = try await send(try request(.get, fallbackPath, body: nil, manager: manager))
-                    return HubTodoRoutePolicy.convert(legacy.data, shape: plan.fallbackResponseShape)
-                }
-                return HubTodoRoutePolicy.convert(answer.data, shape: plan.responseShape)
+                answer = try await send(try request(method, plan.path, body: body, manager: manager))
             } catch let error as HubError {
-                guard let fallbackPath = plan.fallbackPath, HubTodoRoutePolicy.allowsTwinRetry(error) else {
-                    throw error
+                guard let fallbackPath = plan.fallbackPath, HubTodoRoutePolicy.allowsTwinRetry(error) else { throw error }
+                if method == .get && fallbackPath == "/api/v1/todos" {
+                    return try await legacyDirectory(manager, shape: plan.fallbackResponseShape)
                 }
                 let legacy = try await send(try request(method, fallbackPath, body: body, manager: manager))
                 return HubTodoRoutePolicy.convert(legacy.data, shape: plan.fallbackResponseShape)
             }
+            if plan.requiresOwnerRowsHonor, !HubTodoRoutePolicy.honorsOwnerRows(answer.response) {
+                guard plan.fallbackPath == "/api/v1/todos" else { throw HubError.badResponse }
+                return try await legacyDirectory(manager, shape: plan.fallbackResponseShape)
+            }
+            return HubTodoRoutePolicy.convert(answer.data, shape: plan.responseShape)
         }
+    }
+
+    // The Loom caller speaks Core cursors. Finish a scoped legacy snapshot here
+    // so a legacy cursor can never be replayed against the Core endpoint.
+    private func legacyDirectory(_ manager: String?, shape: HubResponseShape) async throws -> Data {
+        let path = "/api/v1/todos"
+        guard let manager, !manager.isEmpty else {
+            return HubTodoRoutePolicy.convert(try await call(request(.get, path)), shape: shape)
+        }
+        let data: Data
+        do {
+            data = try await call(request(.get, path + "?closed_limit=50", manager: manager))
+        } catch HubError.http(400, "invalid_todo_closed_limit", _) {
+            return HubTodoRoutePolicy.convert(try await call(request(.get, path, manager: manager)), shape: shape)
+        }
+        guard var root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              var rows = root["todos"] as? [[String: Any]] else { throw HubError.badResponse }
+        var cursor = root.removeValue(forKey: "closed_next_cursor") as? String
+        var more = root.removeValue(forKey: "closed_has_more") as? Bool == true
+        var ids = Set(rows.compactMap { $0["id"] as? String })
+        var seen = Set<String>()
+        while more || cursor?.isEmpty == false {
+            guard let token = cursor, !token.isEmpty, seen.count < 100, seen.insert(token).inserted else { throw HubError.badResponse }
+            let next = path + "?limit=200&cursor=" + Self.queryValue(token)
+            let body = try await call(request(.get, next, manager: manager))
+            guard let page = try JSONSerialization.jsonObject(with: body) as? [String: Any],
+                  let tail = page["todos"] as? [[String: Any]] else { throw HubError.badResponse }
+            for row in tail {
+                guard let id = row["id"] as? String else { throw HubError.badResponse }
+                if ids.insert(id).inserted { rows.append(row) }
+            }
+            cursor = page["next_cursor"] as? String
+            more = page["has_more"] as? Bool == true
+        }
+        root["todos"] = rows
+        return HubTodoRoutePolicy.convert(try JSONSerialization.data(withJSONObject: root), shape: shape)
     }
 
     private func call(_ request: URLRequest) async throws -> Data {
@@ -228,9 +268,35 @@ public final class HubClient {
                            privateManager: UIPlacementManagerID? = nil) async throws -> Data {
         do {
             let body = try patch.map { try JSON.encoder.encode($0) }
-            let query = hello?.publicView.map { "?view=\($0)" } ?? ""
-            let path = try privateManager.map(UIPlacementHello.privatePath) ?? (UIPlacementHello.path + query)
+            let path: String
+            if let privateManager {
+                path = try UIPlacementHello.privatePath(privateManager)
+            } else {
+                var comps = URLComponents()
+                comps.path = UIPlacementHello.path
+                let items = UIPlacementHello.publicQuery(hello: hello, resolvedHost: .macos, isPatch: patch != nil)
+                    .sorted { $0.key < $1.key }
+                    .map { URLQueryItem(name: $0.key, value: $0.value) }
+                if !items.isEmpty { comps.queryItems = items }
+                guard let built = comps.string else { throw CocoaError(.coderInvalidValue) }
+                path = built
+            }
             return try await call(patch == nil ? .get : .patch, path, body: body)
+        } catch let HubError.http(status, code, _) {
+            throw UIPlacementReader.HTTPFailure(status: status, code: code)
+        }
+    }
+
+    public func placementPlan(scope: AppleUIPlacementScope, source: UIPlacementPlanSource,
+                              hello: UIPlacementHello?) async throws -> Data {
+        do {
+            var comps = URLComponents()
+            comps.path = UIPlacementHello.planPath
+            comps.queryItems = UIPlacementHello.planQuery(scope: scope, source: source, hello: hello)
+                .sorted { $0.key < $1.key }
+                .map { URLQueryItem(name: $0.key, value: $0.value) }
+            guard let path = comps.string else { throw CocoaError(.coderInvalidValue) }
+            return try await call(.get, path)
         } catch let HubError.http(status, code, _) {
             throw UIPlacementReader.HTTPFailure(status: status, code: code)
         }

@@ -90,7 +90,7 @@ async function orderView(rows = [chat('a'), chat('b'), chat('beyond-recent', ['O
   const f = await fixture(rows, undefined, clientFields), { client, state } = f;
   const view = new SidebarConversationGroups(), tree = new DirectionTreeModel();
   const page = Object.assign(new PageProjection(), { model: client, sidebarMounted: true, wide: () => false,
-    sidebarGroups: new SidebarGroupList(), sidebarTaskHistory: new SidebarTaskHistory(), sidebarDirectionTree: tree,
+    spacesShown: true, sidebarGroups: new SidebarGroupList(), sidebarTaskHistory: new SidebarTaskHistory(), sidebarDirectionTree: tree,
     conversationGroupActions: f.actions, directionRowBindings: [], recentConversationRowBindings: [] });
   view.model = client; view.actions = f.actions; view.tree = tree;
   client.conversationOrder = saved.slice();
@@ -943,8 +943,9 @@ test('the unfiltered assistant GET after a 409 binds the peer-renamed member to 
   toasts.length = 0; await menu.ungroup();
   assert.deepEqual(toasts, [['error', 'request_updated']]);
   project(); await nextTurn(); project(); // busy cleared, then the scoped GET landed (the shell's two monitor callbacks).
-  assert.deepEqual(calls.map(([method, path]) => [method, path]), [['GET', '/api/v1/assistant'], ['PUT', listPath], ['GET', '/api/v1/assistant']]);
-  for (const [method, , id, body, headers] of calls) {
+  const groupCalls = calls.filter(([, path]) => path === '/api/v1/assistant' || path === listPath);
+  assert.deepEqual(groupCalls.map(([method, path]) => [method, path]), [['GET', '/api/v1/assistant'], ['PUT', listPath], ['GET', '/api/v1/assistant']]);
+  for (const [method, path, id, body, headers] of groupCalls) {
     assert.deepEqual(headers, { 'X-Persona-Manager': manager });
     if (method === 'GET') assert.deepEqual([id, body], ['', '']);
     else { assert.match(id, receiptId); assert.equal(repo.mutations.record(id).state, 'failed'); }

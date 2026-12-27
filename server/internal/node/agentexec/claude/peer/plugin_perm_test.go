@@ -3,6 +3,7 @@ package peer
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -67,6 +68,12 @@ func TestArgvHasPersonaHooks(t *testing.T) {
 		{"unrelated user hooks and settings", []string{"claude", "--settings", filepath.Join(other, "claude-settings.json"), "--plugin-dir", filepath.Join(other, "claude-hooks")}, base, false},
 		{"after double-dash terminator", []string{"claude", "--", "--plugin-dir", filepath.Join(base, "claude-hooks")}, base, false},
 		{"dangling flag", []string{"claude", "--plugin-dir"}, base, false},
+		{"settings value double-dash does not terminate before managed hooks", []string{"claude", "--settings", "--", "--plugin-dir", filepath.Join(base, "claude-hooks")}, base, true},
+		{"plugin-dir value double-dash does not terminate before managed settings", []string{"claude", "--plugin-dir", "--", "--settings", filepath.Join(base, "claude-settings.json")}, base, true},
+		{"settings value named --plugin-dir is not re-parsed as a flag", []string{"claude", "--settings", "--plugin-dir", filepath.Join(base, "claude-hooks")}, base, false},
+		{"plugin-dir value named --settings is not re-parsed as a flag", []string{"claude", "--plugin-dir", "--settings", filepath.Join(base, "claude-settings.json")}, base, false},
+		{"readonly launcher settings with trailing separator", []string{"claude", "--settings", filepath.Join(base, "launcher-settings", "readonly-abc.json") + string(filepath.Separator)}, base, true},
+		{"readonly launcher settings with dot segment", []string{"claude", "--settings", filepath.Join(base, "launcher-settings") + string(filepath.Separator) + "." + string(filepath.Separator) + "readonly-abc.json"}, base, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ArgvHasPersonaHooks(tc.args, tc.base, same); got != tc.want {
@@ -74,8 +81,24 @@ func TestArgvHasPersonaHooks(t *testing.T) {
 			}
 		})
 	}
+	if ArgvHasPersonaHooks([]string{"claude", "--settings="}, base, func(a, b string) bool {
+		t.Fatalf("empty --settings value must not call sameDir(%q, %q)", a, b)
+		return false
+	}) {
+		t.Fatal("empty --settings= must return false")
+	}
 	if ArgvHasPersonaHooks([]string{"claude", "--plugin-dir", filepath.Join(base, "claude-hooks")}, base, nil) {
 		t.Fatal("nil sameDir must return false")
+	}
+	sameWin := func(a, b string) bool { return strings.EqualFold(filepath.Clean(a), filepath.Clean(b)) }
+	if !argvHasPersonaHooksForOS([]string{"claude", "--settings", filepath.Join(base, "CLAUDE-SETTINGS.JSON")}, base, sameWin, "windows") {
+		t.Fatal("windows case-folded claude-settings.json must match")
+	}
+	if !argvHasPersonaHooksForOS([]string{"claude", "--settings", filepath.Join(base, "launcher-settings", "READONLY-abc.json")}, base, sameWin, "windows") {
+		t.Fatal("windows case-folded readonly- launcher settings must match")
+	}
+	if argvHasPersonaHooksForOS([]string{"claude", "--settings", filepath.Join(base, "CLAUDE-SETTINGS.JSON")}, base, same, "linux") {
+		t.Fatal("linux must remain case-sensitive for claude-settings.json")
 	}
 }
 
@@ -123,6 +146,11 @@ func TestPluginHTTPHelpers(t *testing.T) {
 		}
 		if got := ClampPollWait(60_000); got != pluginPollMost {
 			t.Fatalf("60s -> %v", got)
+		}
+		for _, overflowMS := range []int64{18_446_744_073_710, math.MaxInt64, math.MinInt64} {
+			if got := ClampPollWait(overflowMS); got != pluginPollMost {
+				t.Fatalf("%dms -> %v, want %v", overflowMS, got, pluginPollMost)
+			}
 		}
 	})
 

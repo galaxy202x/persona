@@ -54,3 +54,19 @@ func TestResolveAndFallback(t *testing.T) {
 		t.Error("Has")
 	}
 }
+
+func TestTSinglePassDeterministicReplacement(t *testing.T) {
+	// A placeholder value that itself contains another placeholder token must never be re-expanded,
+	// regardless of Go's randomized map iteration order.
+	args := Args{
+		"quote":  "keep {date} and {source} literal",
+		"date":   "2026-12-01",
+		"source": "Persona chat",
+	}
+	want := `"keep {date} and {source} literal" · 2026-12-01 · Persona chat`
+	for i := 0; i < 64; i++ {
+		if got := T(En, "quote_line", args); got != want {
+			t.Fatalf("iter %d: T re-expanded placeholder value: got %q, want %q", i, got, want)
+		}
+	}
+}

@@ -188,7 +188,7 @@ func (f feishuSink) cotStart(ctx context.Context, r *channel.Run, p *cotProgress
 		err = errors.New("feishu: no cot_id / message_id in the answer")
 	}
 	if err != nil {
-		if s.cotNotSent(err) || s.unreachable(err) && !s.cotMaybeSent(err) {
+		if s.cotNotSent(err) || s.h.Unreachable(err) && !s.cotMaybeSent(err) {
 			return false // definitely not sent: tried again on the next look
 		}
 		s.logf("bots: agent message unavailable (%v); the process goes into the progress card's folded panel", err)
@@ -274,7 +274,7 @@ func (s core) cotEvents(l i18n.Lang, p *cotProgress, items []proto.Item, para st
 			if id == "" {
 				id = it.ID
 			}
-			verb, detail := s.botStepParts(l, it)
+			verb, detail := s.h.StepParts(l, it)
 			title := verb
 			if detail != "" {
 				title += " · " + detail

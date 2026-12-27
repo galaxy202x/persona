@@ -3,9 +3,11 @@ package promisecheck
 import (
 	"encoding/json"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 func TestPromiseCheckMatching(t *testing.T) {
@@ -241,4 +243,56 @@ func TestPromiseCheckTodoUpdateOnlyRecordsAReminder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPromiseCheckFencesAndQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		want       bool
+	}{
+		{"nested shorter backtick fence stays fenced", "````markdown\n```\nI'll follow up tomorrow.\n````", false},
+		{"mismatched tilde inside backtick fence stays fenced", "```\n~~~\nI'll follow up tomorrow.\n```", false},
+		{"indented code backticks do not open fence", "    ```\nI'll follow up tomorrow.", true},
+		{"inline backticks do not open fence", "```inline```\nI'll follow up tomorrow.", true},
+		{"unclosed double quote preserves trailing promise", `Checking the 15" display. I'll follow up tomorrow.`, true},
+		{"unclosed backtick preserves trailing promise", "Use `foo; I'll follow up tomorrow.", true},
+		{"multi-backtick code span preserves trailing promise", "Use ``a ` b``; I'll follow up tomorrow.", true},
+		{"multi-backtick code span hides inner promise", "Example: ``I'll follow up on `foo` tomorrow``.", false},
+		{"crlf fenced block closes before outer promise", "```\r\n我会跟进。\r\n```\r\nI'll monitor the rollout.", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(untrackedPromises(tc.text)) > 0; got != tc.want {
+				t.Fatalf("match=%v want=%v text=%q", got, tc.want, tc.text)
+			}
+		})
+	}
+}
+
+func TestPromiseCheckFenceAndQuoteRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		ch := rapid.SampledFrom([]byte{'`', '~'}).Draw(t, "fenceChar")
+		outerLen := rapid.IntRange(4, 6).Draw(t, "outerLen")
+		indent := strings.Repeat(" ", rapid.IntRange(0, 3).Draw(t, "indent"))
+		eol := rapid.SampledFrom([]string{"\n", "\r\n"}).Draw(t, "eol")
+		innerChar := rapid.SampledFrom([]byte{'`', '~'}).Draw(t, "innerChar")
+		innerLen := rapid.IntRange(3, outerLen-1).Draw(t, "innerLen")
+
+		outerFence := indent + strings.Repeat(string(ch), outerLen)
+		innerLine := strings.Repeat(string(innerChar), innerLen)
+		fencedOnly := strings.Join([]string{
+			outerFence + "markdown",
+			innerLine,
+			"I'll follow up on the release.",
+			outerFence,
+		}, eol)
+		if got := untrackedPromises(fencedOnly); len(got) != 0 {
+			t.Fatalf("promise leaked out of %d-char fence: %v\ninput=%q", outerLen, got, fencedOnly)
+		}
+
+		unclosed := rapid.SampledFrom([]string{`"`, "`", "``", "“", "「", "『"}).Draw(t, "unclosed")
+		withOuter := fencedOnly + eol + "Note 15" + unclosed + " detail. I'll follow up on the release."
+		if got := untrackedPromises(withOuter); len(got) != 1 {
+			t.Fatalf("outer promise lost after fence + unclosed %q: got=%v\ninput=%q", unclosed, got, withOuter)
+		}
+	})
 }

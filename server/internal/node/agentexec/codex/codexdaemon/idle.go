@@ -90,8 +90,9 @@ func (h HookState) Active(now time.Time, freshFor time.Duration, alive func(int)
 	active := h.status == proto.StatusWorking || h.status == proto.StatusBlocked || h.subagent &&
 		(h.event == codexhooks.EventSubagentStart || h.event == codexhooks.EventPrompt ||
 			h.event == codexhooks.EventPreTool || h.event == codexhooks.EventPostTool)
-	fresh := now.Sub(h.at) < freshFor
-	return active && (fresh || h.event != codexhooks.EventStop && (h.parentPID == 0 || alive(h.parentPID)))
+	elapsed := now.Sub(h.at)
+	fresh := elapsed >= 0 && elapsed < freshFor
+	return active && (fresh || h.event != codexhooks.EventStop && (h.parentPID == 0 || alive == nil || alive(h.parentPID)))
 }
 
 // RolloutSource is one indexed registry rollout for a home.

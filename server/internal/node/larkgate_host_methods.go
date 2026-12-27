@@ -167,8 +167,9 @@ func (n *Node) larkMessagePreviewForVerdict(ctx context.Context, cfg proto.Assis
 
 func larkShellOutput(ctx context.Context, script string) []byte {
 	cmd := loginShell(ctx, script)
+	run := oneShot(cmd)
 	cmd.WaitDelay = time.Second
-	out, _ := cmd.Output()
+	out, _ := run.Output()
 	return out
 }
 

@@ -199,7 +199,7 @@ func runReferenceManager(ctx context.Context, stop context.CancelFunc, build upd
 		compatibility = referenceSplitCompatibility(db.ManagerMigrationTrack())
 		table = "upgrade_drill_bodies"
 	}
-	d, err := db.Open(ctx, target.URL, db.ManagerSet, db.WithMigrationCompatibility(compatibility))
+	d, err := upgradetest.OpenManager(ctx, target.URL, compatibility, build.Version == "v2.0.0")
 	if err != nil {
 		return err
 	}

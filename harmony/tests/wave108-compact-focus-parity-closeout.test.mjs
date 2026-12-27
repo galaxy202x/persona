@@ -17,7 +17,7 @@ const read = path => readFileSync(new URL(path, main), 'utf8');
 const component = name => read(`ets/components/${name}.ets`);
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
 const { HeldAgentMessage, HubProfile, ResourceRow } = await import('../entry/src/main/ets/models/Wire.ets');
-const { planPresetApply, presetApplyPatch, protectedUndoPatch } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
+const { applyServerPlanPatch, presetApplicableKeys, protectedUndoPatch } = await import('../entry/src/main/ets/core/UIPlacementProjection.ts');
 const recordingHooks = registerHooks({
   resolve(specifier, context, next) {
     if (specifier === '../platform/NativeRecording') return { url: 'data:text/javascript,export class NativeRecording {}', shortCircuit: true };
@@ -63,31 +63,66 @@ test('plan permission snapshots preserve the cause; stale owner confirmation can
   assert.match(card, /\.why\)[\s\S]*?Colors\.working[\s\S]*?\.next\).*tr\('edit'\)[\s\S]*?Colors\.secondary/);
 });
 
-test('Compact Focus settings apply only the reviewed owner and revision, and offer an exact protected undo', () => {
+test('Compact Focus settings apply only the reviewed owner and revision via server apply_plan, and offer an exact protected undo', () => {
   const source = component('ConversationLayoutSettings');
   const method = source.slice(source.indexOf('  private changeFocus('), source.indexOf('  @Builder focusSection('));
-  const Editor = Function('protectedUndoPatch', 'presetApplyPatch',
-    `return ${stripTypeScriptTypes(`class Editor {\n${method}\n}`)}`)(protectedUndoPatch, presetApplyPatch);
+  const Editor = Function('protectedUndoPatch', 'applyServerPlanPatch', 'presetApplicableKeys',
+    `return ${stripTypeScriptTypes(`class Editor {\n${method}\n}`)}`)(protectedUndoPatch, applyServerPlanPatch, presetApplicableKeys);
   const id = 'core/message.background-activity', region_id = 'core/message.process-blocks';
-  const baseline = [{ scope: 'global', region_id, entries: [{ id, visibility: 'pinned', binding: { hosts: ['harmony'] } }] }];
-  const read = { layout: { owner: { kind: 'hub_public', hub_scope: 'a', manager_id: 'one' }, revision: 'r1', baseline, overrides: [] },
-    recommendation: { baseline, digest: 'd', presets: [{ id: 'compact_focus', overrides: [
-      { scope: 'global', region_id, entries: [{ id, visibility: 'hidden' }] }
-    ] }] } };
-  const writes = [], plan = planPresetApply(read, 'compact');
+  const owner = { kind: 'hub_public', hub_scope: 'a', manager_id: 'one' };
+  const read = {
+    layout: { owner, revision: 'r1', baseline: [], overrides: [] },
+    recommendation: { baseline: [], digest: 'd' },
+    planSupported: true,
+  };
+  const plan = {
+    owner,
+    revision: 'r1',
+    scope: 'harmony:compact',
+    source: { kind: 'preset', preset_id: 'compact_focus' },
+    plan_digest: 'digest-preset-1',
+    changes: [{
+      key: 'opaque-bg',
+      region_id,
+      id,
+      leaf: 'visibility',
+      write_scope: 'global',
+      current: { visibility: 'pinned' },
+      target: { visibility: 'hidden' },
+      state: 'update',
+    }],
+    timeline_changes: [{
+      key: 'opaque-timeline-bg',
+      class_id: 'mode_change',
+      write_scope: 'global',
+      current: 'outside',
+      target: 'inside',
+      state: 'update',
+    }, {
+      key: 'opaque-timeline-dormant',
+      class_id: 'patrol_followup',
+      write_scope: 'global',
+      current: 'outside',
+      target: 'inside',
+      state: 'dormant',
+    }],
+  };
+  const writes = [];
   const editor = Object.assign(new Editor(), { compactFocus: plan, undoFocus: false, editorKey: () => 'owner',
     canEditStyle: () => true, model: { publicPlacementRead: read, movePlacement: patch => writes.push(patch) } });
   editor.changeFocus('stale', plan, false);
   editor.changeFocus('owner', plan, true);
   assert.equal(writes.length, 0);
   editor.changeFocus('owner', plan, false);
-  assert.equal(writes[0].preset_id, 'compact_focus');
+  assert.equal(writes[0].operations[0].op, 'apply_plan');
+  assert.equal(writes[0].operations[0].source.preset_id, 'compact_focus');
+  assert.deepEqual(writes[0].operations[0].selected, ['opaque-bg', 'opaque-timeline-bg']);
   read.layout.revision = 'r2';
   editor.changeFocus('owner', plan, false);
   assert.equal(writes.length, 1);
   read.protectedUndo = { revision: 'r2', preset_id: 'compact_focus' };
   editor.undoFocus = true;
-  editor.compactFocus = planPresetApply(read, 'compact');
+  editor.compactFocus = undefined;
   editor.changeFocus('owner', editor.compactFocus, true);
   assert.deepEqual(writes[1].operations, [{ op: 'undo_grouped_adoption', revision: 'r2' }]);
   assert.equal(writes[1].preset_id, undefined);

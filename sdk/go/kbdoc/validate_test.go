@@ -318,3 +318,175 @@ func TestIdempotencyKeyBound(t *testing.T) {
 		t.Fatalf("key at the limit rejected: %v", err)
 	}
 }
+
+func TestValidateAssetPutMIMEAccept(t *testing.T) {
+	cases := []struct {
+		mime string
+		kind AssetKind
+	}{
+		{"image/png", AssetImage},
+		{"image/jpeg", AssetImage},
+		{"image/heic", AssetImage},
+		{"image/webp", AssetImage},
+		{"image/svg+xml", AssetImage},
+		{"IMAGE/JPEG", AssetImage}, // case-insensitive media type
+		{"image/jpeg; charset=utf-8", AssetImage},
+		{"Image/WebP; charset=binary", AssetImage},
+		{"application/pdf", AssetFile},
+		{"application/octet-stream", AssetFile},
+		{"application/vnd.api+json", AssetFile},
+		{"text/plain; charset=utf-8", AssetFile},
+		{"audio/mp4", AssetAudio},
+	}
+	for _, tc := range cases {
+		t.Run(tc.mime, func(t *testing.T) {
+			a := validAssetPut()
+			a.Kind = tc.kind
+			a.MIME = tc.mime
+			if err := ValidateAssetPut(a); err != nil {
+				t.Fatalf("ValidateAssetPut(%q) rejected: %v", tc.mime, err)
+			}
+		})
+	}
+
+	// A MIME string at exactly MaxMIMELen is accepted; the parameters do not
+	// need to be present for the length boundary.
+	a := validAssetPut()
+	a.MIME = "image/" + strings.Repeat("a", MaxMIMELen-len("image/"))
+	if len(a.MIME) != MaxMIMELen {
+		t.Fatalf("test setup length = %d, want %d", len(a.MIME), MaxMIMELen)
+	}
+	if err := ValidateAssetPut(a); err != nil {
+		t.Fatalf("MIME at MaxMIMELen rejected: %v", err)
+	}
+}
+
+func TestValidateAssetPutMIMEReject(t *testing.T) {
+	cases := []string{
+		"/",
+		"image/",
+		"/png",
+		"image//png",
+		"image/png/extra",
+		"a/b/c",
+		"image /jpeg",                     // space before the slash
+		"image/png ",                      // trailing space
+		" image/png",                      // leading space
+		"image/png\t",                     // tab
+		"image/png\n",                     // line feed
+		"image/png\r",                     // carriage return
+		"image/png\x00",                   // NUL
+		"image/png\x1f",                   // unit separator
+		"image/png\x7f",                   // DEL
+		"image/é",                         // non-ASCII subtype
+		"image/png; badparam",             // malformed parameter
+		"image/png; charset=",             // empty parameter value
+		"image",                           // no slash at all
+		strings.Repeat("a", MaxMIMELen+1), // over the length cap, no slash
+		"image/" + strings.Repeat("a", MaxMIMELen-len("image/")+1), // over the length cap
+	}
+	for _, mime := range cases {
+		t.Run(fmt.Sprintf("%q", mime), func(t *testing.T) {
+			a := validAssetPut()
+			a.MIME = mime
+			err := ValidateAssetPut(a)
+			if err == nil {
+				t.Fatalf("MIME %q accepted, want rejection", mime)
+			}
+			var ke *Error
+			if !errors.As(err, &ke) || ke.Code != CodeInvalidParams || ke.Field != "mime" {
+				t.Fatalf("MIME %q error = %v, want mime invalid_params *Error", mime, err)
+			}
+		})
+	}
+}
+
+func TestValidateCommitIdempotencyKeyControlChars(t *testing.T) {
+	for _, key := range []string{
+		"abc\x00def",
+		"abc\x1f",
+		"abc\x7f",
+		"abc\tdef",
+		"abc\ndef",
+		"abc\rdef",
+	} {
+		c := validCommit()
+		c.IdempotencyKey = key
+		err := ValidateCommit(c)
+		if err == nil {
+			t.Fatalf("control-char key %q accepted", key)
+		}
+		var ke *Error
+		if !errors.As(err, &ke) || ke.Code != CodeInvalidParams || ke.Field != "idempotency_key" {
+			t.Fatalf("key %q error = %v, want idempotency_key invalid_params", key, err)
+		}
+	}
+
+	// Printable keys, including the house prefixes and non-ASCII bytes, stay allowed.
+	for _, key := range []string{"health-tell:tell-1", "req-0123", "idempotent-ä"} {
+		c := validCommit()
+		c.IdempotencyKey = key
+		if err := ValidateCommit(c); err != nil {
+			t.Fatalf("printable key %q rejected: %v", key, err)
+		}
+	}
+}
+
+func TestValidateCommitDuplicateAssetID(t *testing.T) {
+	c := validCommit()
+	if len(c.Assets) != 1 {
+		t.Fatalf("validCommit should have one asset, got %d", len(c.Assets))
+	}
+	first := c.Assets[0]
+	second := first
+	second.Kind = AssetFile // different kind/MIME, same id: still a duplicate handle
+	second.MIME = "application/pdf"
+	c.Assets = []AssetPut{first, second}
+
+	err := ValidateCommit(c)
+	if err == nil {
+		t.Fatal("duplicate asset id accepted")
+	}
+	var ke *Error
+	if !errors.As(err, &ke) || ke.Code != CodeInvalidParams {
+		t.Fatalf("error = %v, want invalid_params *Error", err)
+	}
+	// The field must be exactly the prefixed id field, not "assets[1].id.id"
+	// (prefixField appends the inner field itself).
+	if ke.Field != "assets[1].id" {
+		t.Fatalf("field = %q, want assets[1].id", ke.Field)
+	}
+
+	// Distinct ids in one commit remain valid.
+	c.Assets = []AssetPut{first, {ID: "photo-2", Kind: AssetImage, MIME: "image/png", Data: []byte("more")}}
+	if err := ValidateCommit(c); err != nil {
+		t.Fatalf("distinct asset ids rejected: %v", err)
+	}
+}
+
+// TestValidateCommitAllowsChainedBookPatches pins an established Core
+// contract: several whole-book replacements for the SAME book inside one
+// commit chain through successive CAS revisions (the host Core preflights and
+// applies them in order). ValidateCommit therefore must not treat repeated
+// ReplaceBooks.Book values as duplicates; rejecting them here would break the
+// server's chained-CAS behavior.
+func TestValidateCommitAllowsChainedBookPatches(t *testing.T) {
+	c := validCommit()
+	c.ReplaceBooks = []BookPatch{
+		{Book: BookPhotos, Revision: 0, Data: []byte(`{"photos":[]}`)},
+		{Book: BookPhotos, Revision: 1, Data: []byte(`{"photos":[]}`)},
+	}
+	if err := ValidateCommit(c); err != nil {
+		t.Fatalf("chained same-book patches rejected: %v", err)
+	}
+
+	// A same-base pair is also structurally valid at the SDK layer; the Core
+	// owns CAS sequencing and reports the stale revision as a conflict.
+	c.ReplaceBooks = []BookPatch{
+		{Book: BookPhotos, Revision: 0, Data: []byte(`{"photos":[]}`)},
+		{Book: BookPhotos, Revision: 0, Data: []byte(`{"photos":[]}`)},
+	}
+	if err := ValidateCommit(c); err != nil {
+		t.Fatalf("same-book patches should pass shape validation; Core handles CAS: %v", err)
+	}
+}

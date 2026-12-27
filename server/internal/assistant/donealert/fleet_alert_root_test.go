@@ -43,3 +43,50 @@ func TestDoneAlertBodyStartsWithTheReport(t *testing.T) {
 		t.Fatalf("body %q", text)
 	}
 }
+
+func TestTitleExtractsWindowsCwdBasename(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		sess proto.Session
+		want string
+	}{
+		{"windows path", proto.Session{Cwd: `C:\Users\dev\my-project`}, "my-project"},
+		{"windows trailing backslash", proto.Session{Title: "Claude Code", Cwd: `C:\Users\dev\my-project\`}, "my-project"},
+		{"windows drive root", proto.Session{Cwd: `C:\`}, "C:"},
+		{"unix trailing slash", proto.Session{Cwd: "/home/dev/repo/"}, "repo"},
+		{"empty cwd preserves dot fallback", proto.Session{Cwd: ""}, "."},
+		{"explicit title wins", proto.Session{Title: "Custom", Cwd: `C:\Users\dev\my-project`}, "Custom"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := donealert.Title(tc.sess); got != tc.want {
+				t.Fatalf("Title(%+v) = %q, want %q", tc.sess, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestStateAndInLockstepEdgeCases(t *testing.T) {
+	// Usage limit with cleanExit=true must classify as failed in both State and In.
+	usageSess := proto.Session{
+		Title:         "proj",
+		TurnError:     "quota reached",
+		TurnErrorKind: proto.TurnErrorUsageLimit,
+	}
+	failed, blocked := donealert.State(usageSess, "", true)
+	head, _ := donealert.In(i18n.En, usageSess, false, "", "interrupted", true)
+	if !failed || blocked || !strings.HasPrefix(head, "⚠️ ") {
+		t.Fatalf("usage_limit + cleanExit: State=(%v,%v) In head=%q, want failed=true blocked=false warning prefix", failed, blocked, head)
+	}
+
+	// Whitespace-padded TurnErrorKind must be trimmed consistently in both State and In.
+	stoppedSess := proto.Session{
+		Title:         "proj",
+		TurnError:     "stopped by user",
+		TurnErrorKind: " " + proto.TurnErrorStopped + " ",
+	}
+	failed, blocked = donealert.State(stoppedSess, "", false)
+	head, text := donealert.In(i18n.En, stoppedSess, false, "", "interrupted", false)
+	if failed || blocked || head != "proj" || text != "stopped by user" {
+		t.Fatalf("padded stopped kind: State=(%v,%v) In=(%q,%q), want (false,false) (\"proj\",\"stopped by user\")", failed, blocked, head, text)
+	}
+}

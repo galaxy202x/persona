@@ -71,8 +71,9 @@ type (
 	CallID string
 	// AgentID is a subagent of the chat.
 	AgentID string
-	// TaskID is a background task of the chat.
-	TaskID string
+	// JournalTaskID is a background task id in Orca's own journal (the taskId
+	// field), an external provider identity rather than a Persona task id.
+	JournalTaskID string
 )
 
 // CallInput is a tool call's input as the provider gave it: an object nearly always, any JSON value possible.
@@ -201,16 +202,16 @@ type JournalBlock struct {
 
 	// A background task (TaskID, TaskKind) or a subagent (Subagent, LastMessage): what it is called, how far it is, the
 	// call that started it, and what it came to (Summary; Failure when it failed).
-	State       string   `json:"state,omitempty"`
-	Summary     string   `json:"summary,omitempty"`
-	TaskID      TaskID   `json:"taskId,omitempty"`
-	TaskKind    TaskKind `json:"kind,omitempty"`
-	Label       string   `json:"label,omitempty"`
-	StartedBy   CallID   `json:"parentToolUseId,omitempty"`
-	OutputFile  string   `json:"outputFile,omitempty"`
-	Failure     string   `json:"error,omitempty"`
-	Subagent    AgentID  `json:"id,omitempty"`
-	LastMessage string   `json:"lastMessage,omitempty"`
+	State       string        `json:"state,omitempty"`
+	Summary     string        `json:"summary,omitempty"`
+	TaskID      JournalTaskID `json:"taskId,omitempty"`
+	TaskKind    TaskKind      `json:"kind,omitempty"`
+	Label       string        `json:"label,omitempty"`
+	StartedBy   CallID        `json:"parentToolUseId,omitempty"`
+	OutputFile  string        `json:"outputFile,omitempty"`
+	Failure     string        `json:"error,omitempty"`
+	Subagent    AgentID       `json:"id,omitempty"`
+	LastMessage string        `json:"lastMessage,omitempty"`
 }
 
 // TaskKind is what a background task is.

@@ -2,6 +2,7 @@ package claude
 
 import (
 	"context"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -320,5 +321,35 @@ func TestVersionCacheFreshReturnsWhatItsReadFound(t *testing.T) {
 		r.answer("2.0.9")
 		wantVersion(t, <-got, "2.0.9", "Fresh")
 		wantVersion(t, c.Cached(), "2.1.322", "after the overtaken read")
+	})
+}
+
+func TestVersionCacheAbnormalExitDoesNotWedge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c VersionCache
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		wantVersion(t, c.Fresh(ctx, func(context.Context) string {
+			runtime.Goexit()
+			return ""
+		}), "", "abnormally exited read")
+
+		// A subsequent Fresh call must not be wedged behind the exited read.
+		ctx2, cancel2 := context.WithTimeout(t.Context(), time.Second)
+		defer cancel2()
+		wantVersion(t, c.Fresh(ctx2, func(context.Context) string {
+			return "2.1.400"
+		}), "2.1.400", "recovery after abnormal exit")
+	})
+}
+
+func TestVersionCacheNilReaderDoesNotSpawnOrPanic(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var c VersionCache
+		wantVersion(t, c.Get(t.Context(), nil), "", "empty cache with nil reader")
+		c.Set("2.1.300")
+		pass(versionFor + time.Nanosecond)
+		wantVersion(t, c.Get(t.Context(), nil), "2.1.300", "stale cache Get with nil reader")
+		wantVersion(t, c.Fresh(t.Context(), nil), "2.1.300", "stale cache Fresh with nil reader")
 	})
 }

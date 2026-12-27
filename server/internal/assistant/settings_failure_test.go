@@ -6,6 +6,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -88,10 +89,10 @@ func TestMainTitleSurvivesSettingsReadFailure(t *testing.T) {
 func TestArchiveMainRefusedOnSettingsReadFailure(t *testing.T) {
 	ft, _, fail := newSettingsHiccup(t)
 	fail()
-	if _, err := ft.s.setArchived(context.Background(), "mac", "m1", true, titleByUser); !errors.Is(err, errArchiveMain) {
-		t.Fatalf("archive the main conversation: %v, want errArchiveMain", err)
+	if _, err := ft.s.archive().Set(context.Background(), "mac", "m1", true, titleByUser); !errors.Is(err, archive.ErrMain) {
+		t.Fatalf("archive the main conversation: %v, want archive.ErrMain", err)
 	}
-	if ft.s.isArchived("m1") {
+	if ft.s.archive().Has("m1") {
 		t.Fatal("the main conversation was archived")
 	}
 }

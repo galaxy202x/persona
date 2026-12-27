@@ -73,6 +73,14 @@ describe("TaskDetailBody advice and reason summaries", () => {
     expect(host.querySelector("[data-dispatch-advice-note]")).toBeNull();
   });
 
+  it("prioritizes the supplied quality rework reason over a general event summary", async () => {
+    await renderDetail({
+      todo_id: "t_1", task: { todo_id: "t_1", title: "Review" },
+      events: [{ kind: "quality_rework", detail: { verdict: "rework", rework_kind: "substantive_new", reason: "Missing test coverage", summary: "Needs changes" } }],
+    });
+    expect(host.querySelector("[data-event=quality_rework] [data-event-summary]")?.textContent).toBe("Missing test coverage");
+  });
+
   it("renders the event reason summary with round and model transition", async () => {
     await renderDetail({
       todo_id: "t_1",
@@ -82,7 +90,7 @@ describe("TaskDetailBody advice and reason summaries", () => {
       events: [{
         at: "2026-12-16T03:10:00Z", kind: "upgrade",
         detail: {
-          summary: "escalate for complexity", round: 2,
+          reason: "rework_escalation", summary: "escalate for complexity", round: 2,
           from_model: "relay/model_api/seed-serving-dev-test-20261128",
           to_model: "gemini-4-neon-xhigh",
         },
@@ -94,8 +102,9 @@ describe("TaskDetailBody advice and reason summaries", () => {
     const text = summary?.textContent ?? "";
     expect(text).toContain("escalate for complexity");
     expect(text).toContain("轮次 2");
-    expect(text).toContain("seed-serving-dev");
-    expect(text).toContain("gemini-4-neon-xhigh");
+    expect(text).not.toContain("rework_escalation");
+    expect(text).toContain("Seed Serving Dev");
+    expect(text).toContain("Gemini 4 Neon Xhigh");
     // Full technical id stays out of the compact line (short name only).
     expect(text).not.toContain("relay/model_api");
   });

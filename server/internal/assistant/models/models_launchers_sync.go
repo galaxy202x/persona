@@ -311,6 +311,7 @@ func reconcileGatewayCatalog(l StoredLauncher, bindings []string) ([]proto.Provi
 			}
 			m.Name = cmp.Or(previous.Name, m.Name)
 			m.ContextWindow = cmp.Or(previous.ContextWindow, m.ContextWindow)
+			m.ReportedModel = cmp.Or(previous.ReportedModel, m.ReportedModel)
 			if len(previous.Efforts) > 0 || previous.DefaultEffort != "" {
 				m.Efforts, m.DefaultEffort = previous.Efforts, previous.DefaultEffort
 			}

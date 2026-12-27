@@ -1,4 +1,4 @@
-export class MeetingOccurrence {
+export class CalendarReminderOccurrence {
   id:string='';
   title:string='';
   start:number=0;
@@ -8,11 +8,13 @@ export class MeetingOccurrence {
   key():string { return JSON.stringify([this.id || this.title,Math.floor(this.start/1000)]); }
 }
 
-export function upcomingMeetingReminders(events:MeetingOccurrence[],now:number,recording:string=''):MeetingOccurrence[] {
+export { CalendarReminderOccurrence as MeetingOccurrence };
+
+export function upcomingMeetingReminders(events:CalendarReminderOccurrence[],now:number,recording:string=''):CalendarReminderOccurrence[] {
   const seen=new Set<string>();
-  return events.filter((e:MeetingOccurrence) => !e.allDay && !e.declined && !!e.title.trim() && e.start-60000>now &&
-    e.start<=now+36*3600000 && (!recording || e.id!==recording)).sort((a:MeetingOccurrence,b:MeetingOccurrence) => a.start-b.start || a.end-b.end)
-    .filter((e:MeetingOccurrence) => { const id=e.key(); if (seen.has(id)) return false; seen.add(id); return true; }).slice(0,16);
+  return events.filter((e:CalendarReminderOccurrence) => !e.allDay && !e.declined && !!e.title.trim() && e.start-60000>now &&
+    e.start<=now+36*3600000 && (!recording || e.id!==recording)).sort((a:CalendarReminderOccurrence,b:CalendarReminderOccurrence) => a.start-b.start || a.end-b.end)
+    .filter((e:CalendarReminderOccurrence) => { const id=e.key(); if (seen.has(id)) return false; seen.add(id); return true; }).slice(0,16);
 }
 
 export function meetingReminderFailure(code:number):string {
@@ -30,8 +32,8 @@ export class PublishedMeetingReminder {
 
 export interface MeetingReminderSystem {
   existing:()=>Promise<PublishedMeetingReminder[]>;
-  calendar:()=>Promise<MeetingOccurrence[]>;
-  publish:(event:MeetingOccurrence)=>Promise<void>;
+  calendar:()=>Promise<CalendarReminderOccurrence[]>;
+  publish:(event:CalendarReminderOccurrence)=>Promise<void>;
   cancel:(id:number)=>Promise<void>;
 }
 
@@ -48,7 +50,7 @@ export class MeetingReminderQueue {
       const existing=await system.existing(), matches=new Set<string>();
       for (const item of existing) {
         if (rev!==this.revision) return;
-        const keep=wanted.find((e:MeetingOccurrence) => e.key()===item.key && e.title===item.title);
+        const keep=wanted.find((e:CalendarReminderOccurrence) => e.key()===item.key && e.title===item.title);
         if (!keep || matches.has(item.key)) await system.cancel(item.systemID);
         else matches.add(item.key);
       }

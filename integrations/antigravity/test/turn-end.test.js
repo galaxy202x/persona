@@ -117,6 +117,86 @@ test('the reply is looked for in the record between this turn\'s message and the
   assert.equal(recordOf(models, started, ended).model, 'gemini-4-neon', 'the model is the one of this turn')
 })
 
+test('recordIn skips newline-less cut tails and falls back to compact without step_index', async (t) => {
+  const step = (step_index, type, content) => ({ step_index, type, status: 'DONE', source: type === 'USER_INPUT' ? 'USER_EXPLICIT' : 'MODEL', created_at: `2026-12-01T08:00:${String(step_index).padStart(2, '0')}Z`, content })
+
+  // A >4 MiB file whose trailing 4 MiB contains no newline: tailOf must discard the cut fragment
+  // instead of wrapping text.indexOf(10) + 1 to 0 and parsing it.
+  const base = JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: '' })
+  const tailPayload = JSON.stringify({ step_index: 1, type: 'PLANNER_RESPONSE', content: 'z'.repeat(4 * 1024 * 1024 - base.length) })
+  assert.equal(Buffer.byteLength(tailPayload, 'utf8'), 4 * 1024 * 1024)
+  const noNewline = await recordIn(inFolder(t, { 'transcript_full.jsonl': 'cut-prefix-without-newline' + tailPayload }))
+  assert.deepEqual([noNewline.whole, noNewline.steps], [false, []])
+
+  // Compact-only record whose steps omit step_index must still be returned when full is absent.
+  const compactOnly = await recordIn(inFolder(t, { 'transcript.jsonl': [input, says('Done.')] }))
+  assert.deepEqual(compactOnly.steps.map((s) => s.content), [input.content, 'Done.'])
+
+  // A trailing step omitting step_index must not hide earlier step_index values and cause fallback to an older file.
+  const trailingUnindexed = await recordIn(inFolder(t, {
+    'transcript_full.jsonl': [step(0, 'USER_INPUT', 'a'), step(2, 'PLANNER_RESPONSE', 'newer'), { type: 'CHECKPOINT', content: 'cp' }],
+    'transcript.jsonl': [step(0, 'USER_INPUT', 'a'), step(1, 'PLANNER_RESPONSE', 'older')],
+  }))
+  assert.deepEqual(trailingUnindexed.steps.map((s) => s.content), ['a', 'newer', 'cp'])
+})
+
+test('recordOf ignores stale truncated tails and recognizes CORTEX_STEP_TYPE_PLANNER_RESPONSE errors', () => {
+  const at = (second, step) => ({ ...step, created_at: `2026-12-01T08:00:${String(second).padStart(2, '0')}Z` })
+  const ms = (second) => Date.parse(at(second, {}).created_at)
+  const before = [at(1, input), at(2, says('Before.'))]
+  const own = [at(10, input), at(12, calls('run_command')), at(13, result)]
+  const started = ms(10) + 400, ended = ms(14) + 300
+
+  // Truncated tail (whole=false) with no USER_INPUT whose steps all predate startedAt must not count as this turn.
+  const staleReply = recordOf([at(2, { ...says('Before.'), model: 'old-model' })], started, ended, false)
+  assert.deepEqual([staleReply.shown, staleReply.model], [false, ''], 'stale truncated tail reply')
+  const staleReplyWithNote = recordOf([at(2, { ...says('Before.'), model: 'old-model' }), at(12, { type: 'CHECKPOINT' })], started, ended, false)
+  assert.deepEqual([staleReplyWithNote.shown, staleReplyWithNote.model], [false, ''], 'stale truncated tail reply followed by note')
+  const staleTool = recordOf([at(2, { ...calls('run_command'), model: 'old-model' })], started, ended, false)
+  assert.deepEqual([staleTool.shown, staleTool.model], [false, ''], 'stale truncated tail model')
+  const emptyTail = recordOf([], started, ended, false)
+  assert.deepEqual([emptyTail.shown, emptyTail.model], [false, ''], 'empty truncated tail')
+
+  // A truncated tail whose steps are from the current turn (including a late reply after endedAt) still counts.
+  const currentTail = recordOf([at(12, { ...calls('run_command'), model: 'new-model' }), at(14, says('Done.'))], started, ended, false)
+  assert.deepEqual([currentTail.shown, currentTail.model], [true, 'new-model'], 'current truncated tail')
+  const lateTail = recordOf([at(15, says('Late done.'))], started, ended, false)
+  assert.equal(lateTail.shown, true, 'late reply in truncated tail')
+
+  // Raw CORTEX_STEP_TYPE_PLANNER_RESPONSE error steps must be recognized as failed turns.
+  const cortexErr = recordOf([...before, ...own, at(14, { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_ERROR', error: WORDS })], started, ended)
+  assert.equal(cortexErr.shown, true, 'CORTEX_STEP_TYPE_PLANNER_RESPONSE error status')
+  const cortexDoneErr = recordOf([...before, ...own, at(14, { type: 'CORTEX_STEP_TYPE_PLANNER_RESPONSE', status: 'CORTEX_STEP_STATUS_DONE', content: '', error: WORDS })], started, ended)
+  assert.equal(cortexDoneErr.shown, true, 'CORTEX_STEP_TYPE_PLANNER_RESPONSE done with error')
+})
+
+test('recordOf rejects untimestamped stale tails/turns and ignores non-string created_at', () => {
+  const at = (second, step) => ({ ...step, created_at: `2026-12-01T08:00:${String(second).padStart(2, '0')}Z` })
+  const ms = (second) => Date.parse(at(second, {}).created_at)
+  const started = ms(10) + 400, ended = ms(14) + 300
+
+  // Truncated tail with no valid created_at on real steps must not pass staleness via NaN < startFloor === false.
+  const untimestampedTail = recordOf([{ ...says('Old.'), model: 'old-model' }], started, ended, false)
+  assert.deepEqual([untimestampedTail.shown, untimestampedTail.model], [false, ''], 'untimestamped truncated tail')
+  const untimestampedTailWithNote = recordOf([{ ...says('Old.'), model: 'old-model' }, at(12, { type: 'CHECKPOINT' })], started, ended, false)
+  assert.deepEqual([untimestampedTailWithNote.shown, untimestampedTailWithNote.model], [false, ''], 'untimestamped tail + current note')
+  const nonStringTail = recordOf([{ ...says('Old.'), created_at: 2099, model: 'old-model' }], started, ended, false)
+  assert.deepEqual([nonStringTail.shown, nonStringTail.model], [false, ''], 'non-string numeric created_at in tail')
+
+  // Untimestamped USER_INPUT followed by stale or untimestamped steps must be rejected,
+  // while one followed by current-turn timestamped steps still counts.
+  const untimestampedStaleTurn = recordOf([input, at(2, { ...says('Old.'), model: 'old-model' })], started, ended)
+  assert.deepEqual([untimestampedStaleTurn.shown, untimestampedStaleTurn.model], [false, ''], 'untimestamped input with stale reply')
+  const untimestampedNoTsTurn = recordOf([input, { ...says('Old.'), model: 'old-model' }], started, ended)
+  assert.deepEqual([untimestampedNoTsTurn.shown, untimestampedNoTsTurn.model], [false, ''], 'untimestamped input and reply')
+  const untimestampedCurrentTurn = recordOf([input, at(14, { ...says('Done.'), model: 'new-model' })], started, ended)
+  assert.deepEqual([untimestampedCurrentTurn.shown, untimestampedCurrentTurn.model], [true, 'new-model'], 'untimestamped input with current reply')
+
+  // Non-string created_at on an earlier step must not coerce to a future date and truncate before.
+  const numericTsStep = recordOf([at(10, input), { ...calls('run_command'), created_at: 2099 }, at(13, result), at(14, { ...says('Done.'), model: 'new-model' })], started, ended)
+  assert.deepEqual([numericTsStep.shown, numericTsStep.model, numericTsStep.before.length], [true, 'new-model', 4], 'non-string created_at does not truncate before')
+})
+
 const FAKE = fileURLToPath(new URL('./fake-acp-stream.mjs', import.meta.url))
 const SESSION = `agy-${RAW}`
 

@@ -52,6 +52,52 @@ describe("holdUpdates", () => {
     b.disconnect();
   });
 
+  it("preserves a non-incremental refresh when incremental requests follow while held", () => {
+    const a = realRFB();
+    const pushed: number[] = [];
+    const sa = (a as unknown as { _sock: Sock })._sock;
+    vi.spyOn(sa, "sQpush8").mockImplementation((v) => void pushed.push(v));
+    vi.spyOn(sa, "flush").mockImplementation(() => {});
+
+    expect(holdUpdates(a, true)).toBe(true);
+    request(a, false);
+    request(a, true);
+    expect(pushed).toEqual([]);
+
+    expect(holdUpdates(a, false)).toBe(true);
+    expect(pushed).toEqual([3, 0]);
+    request(a, true);
+    expect(pushed).toEqual([3, 0, 3, 1]);
+    a.disconnect();
+  });
+
+  it("wraps each RFB constructor independently and replays through its own original", () => {
+    const calls: unknown[][] = [];
+    class OtherRFB {
+      static messages = {
+        fbUpdateRequest(sock: unknown, incremental: boolean, x?: number, y?: number, w?: number, h?: number) {
+          calls.push([sock, incremental, x, y, w, h]);
+        },
+      };
+      _sock = {};
+    }
+
+    const other = new OtherRFB();
+    expect(holdUpdates(other, true)).toBe(true);
+    OtherRFB.messages.fbUpdateRequest(other._sock, false, 0, 0, 640, 480);
+    OtherRFB.messages.fbUpdateRequest(other._sock, true, 0, 0, 640, 480);
+    expect(calls).toEqual([]);
+
+    expect(holdUpdates(other, false)).toBe(true);
+    expect(calls).toEqual([[other._sock, false, 0, 0, 640, 480]]);
+
+    OtherRFB.messages.fbUpdateRequest(other._sock, true, 1, 2, 3, 4);
+    expect(calls).toEqual([
+      [other._sock, false, 0, 0, 640, 480],
+      [other._sock, true, 1, 2, 3, 4],
+    ]);
+  });
+
   it("can't hold something that isn't noVNC's RFB, and changes nothing", () => {
     expect(holdUpdates({}, true)).toBe(false);
   });

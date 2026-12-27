@@ -12,7 +12,9 @@ import "github.com/nwverse/persona/server/internal/proto"
 func ResolveSessions(sessions []proto.Session) {
 	byID := make(map[string]int, len(sessions))
 	for i, s := range sessions {
-		byID[s.SessionID] = i
+		if s.SessionID != "" {
+			byID[s.SessionID] = i
+		}
 	}
 	for i := range sessions {
 		s := &sessions[i]
@@ -42,6 +44,7 @@ func ResolveSessions(sessions []proto.Session) {
 		}
 		if parent != "" && visited[parent] {
 			s.RootSessionID = ""
+			rootIndex = -1
 		}
 		if rootIndex >= 0 {
 			// The whole place, so a sub-Agent's space id, name, role and parent always agree (a root in the home

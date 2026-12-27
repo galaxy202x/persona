@@ -172,6 +172,114 @@ describe("parseNotebook", () => {
       { kind: "json", text: "null" },
     ]);
   });
+
+  it("parses nbformat 3 stream names and short-key pyout/display_data outputs", () => {
+    const parsed = parseNotebook(
+      JSON.stringify({
+        nbformat: 3,
+        nbformat_minor: 0,
+        worksheets: [
+          {
+            cells: [
+              {
+                cell_type: "code",
+                input: "1 + 1",
+                prompt_number: 4,
+                outputs: [
+                  { output_type: "stream", stream: "stderr", text: "warn\n" },
+                  { output_type: "pyout", prompt_number: 4, text: "2" },
+                  { output_type: "pyout", prompt_number: 5, html: "<b>hi</b>", text: "hi" },
+                  { output_type: "display_data", png: "AAAA\n", text: "<Figure>" },
+                  { output_type: "display_data", svg: "<svg/>" },
+                  { output_type: "display_data", latex: "x^2" },
+                  { output_type: "display_data", json: { ok: true } },
+                  { output_type: "display_data", data: "invalid", text: "should-not-use-v3-when-data-present" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(parsed.cells[0].outputs).toEqual([
+      { kind: "stream", name: "stderr", text: "warn\n" },
+      { kind: "text", text: "2" },
+      { kind: "html", html: "<b>hi</b>" },
+      { kind: "image", mime: "image/png", src: "data:image/png;base64,AAAA" },
+      { kind: "image", mime: "image/svg+xml", src: "data:image/svg+xml;charset=utf-8,%3Csvg%2F%3E" },
+      { kind: "markdown", text: "$$\nx^2\n$$" },
+      { kind: "json", text: '{\n  "ok": true\n}' },
+    ]);
+  });
+
+  it("decodes JSON-encoded string and multiline-array nbformat 3 json outputs without double-encoding", () => {
+    const parsed = parseNotebook(
+      JSON.stringify({
+        nbformat: 3,
+        nbformat_minor: 0,
+        worksheets: [
+          {
+            cells: [
+              {
+                cell_type: "code",
+                input: "",
+                outputs: [
+                  { output_type: "pyout", json: '{"ok":true,"n":2}' },
+                  { output_type: "display_data", json: ['{\n', '  "items": [1, 2]\n', '}'] },
+                  { output_type: "display_data", json: "null" },
+                  { output_type: "display_data", json: '"hello"' },
+                  { output_type: "display_data", json: "   ", text: "after-blank-json" },
+                  { output_type: "display_data", json: null, text: "after-null-json" },
+                  { output_type: "display_data", json: "{broken", text: "after-invalid-json" },
+                  { output_type: "display_data", json: { already: "decoded" } },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
+    expect(parsed.cells[0].outputs).toEqual([
+      { kind: "json", text: '{\n  "ok": true,\n  "n": 2\n}' },
+      { kind: "json", text: '{\n  "items": [\n    1,\n    2\n  ]\n}' },
+      { kind: "json", text: "null" },
+      { kind: "json", text: '"hello"' },
+      { kind: "text", text: "after-blank-json" },
+      { kind: "text", text: "after-null-json" },
+      { kind: "text", text: "after-invalid-json" },
+      { kind: "json", text: '{\n  "already": "decoded"\n}' },
+    ]);
+  });
+
+  it("falls through whitespace-only text/html and text/markdown outputs to populated representations", () => {
+    const [cell] = parseNotebook(
+      nb([
+        {
+          cell_type: "code",
+          source: "",
+          outputs: [
+            { output_type: "display_data", data: { "text/html": "", "text/plain": "plain-after-empty-html" } },
+            { output_type: "display_data", data: { "text/html": ["  \n", "\t"], "text/markdown": "   ", "text/plain": "plain-after-ws" } },
+            { output_type: "display_data", data: { "text/html": "   ", "text/markdown": "**bold**" } },
+          ],
+        },
+      ]),
+    ).cells;
+    expect(cell.outputs).toEqual([
+      { kind: "text", text: "plain-after-empty-html" },
+      { kind: "text", text: "plain-after-ws" },
+      { kind: "markdown", text: "**bold**" },
+    ]);
+  });
+
+  it("defines __proto__ attachment keys safely without mutating the prototype chain", () => {
+    const parsed = parseNotebook(
+      '{"nbformat":4,"nbformat_minor":5,"metadata":{},"cells":[{"cell_type":"markdown","source":"hi","attachments":{"__proto__":{"image/png":"AAAA"}}}]}',
+    );
+    expect(Object.getPrototypeOf(parsed.cells[0].attachments)).toBe(Object.prototype);
+    expect(Object.hasOwn(parsed.cells[0].attachments, "__proto__")).toBe(true);
+    expect(parsed.cells[0].attachments["__proto__"]).toBe("data:image/png;base64,AAAA");
+  });
 });
 
 describe("helpers", () => {
@@ -188,5 +296,7 @@ describe("helpers", () => {
     expect(withAttachmentRefs("![x](attachment:fig(1)#2.png)")).toBe("![x](#nb-attachment=fig%281%29%232.png)");
     expect(languageFile("R")).toBe("cell.py"); // callers lower-case first
     expect(languageFile("r")).toBe("cell.r");
+    expect(languageFile("toString")).toBe("cell.py");
+    expect(languageFile("constructor")).toBe("cell.py");
   });
 });

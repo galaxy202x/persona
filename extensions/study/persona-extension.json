@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "study",
   "name": "学习",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "icon": "assets/icon.png",
   "description": "把笔记变成会复习的卡片，再陪你把薄弱的地方练扎实：从 Persona 知识库的主题、Notion 页面、Obsidian 库、Logseq 图谱和 NotebookLM 读材料，做成问答卡片，按 FSRS 间隔重复算法排每天该复习的，手机上翻卡打分。每张卡归到一个知识点，按记忆稳定性、遗忘次数和最近的正确率算出掌握度，列出薄弱知识点；深度辅导出概念辨析、填空、选择和场景变式题，一步步给提示，答完自动判分、诊断错因，答错的题一键做成强化卡。精读把一个知识点或一段材料拆成几节，按你的程度和兴趣讲直觉、打比方、列要点，每节一道随堂小测；知识地图按掌握度分层列出全部知识点，点进去看卡片和错因。模型、NotebookLM 和辅导做的卡片先等你确认；Obsidian 的闪卡语法、Logseq 的 #card 块和 Notion 的折叠块直接成卡。待复习的数量上小组件，每天定时提醒一次；也可以在对话里说「考考我」「深度辅导」或「精读薄弱点」。Notion 只读；Obsidian、Logseq 和 NotebookLM（社区开源的 notebooklm-py 命令行）在你选的电脑上只读。",
   "publisher": "nwverse",

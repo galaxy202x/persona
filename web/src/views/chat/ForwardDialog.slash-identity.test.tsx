@@ -99,4 +99,25 @@ describe("Forward to with colliding slash-containing ids", () => {
     expect(first.textContent).not.toBe(firstText);
     expect(second.textContent).toBe(secondText);
   });
+
+  it("ignores IME keyCode 229 and Safari/WKWebView post-compositionend Enter in the search box", async () => {
+    act(() => root.render(<ForwardDialog batch={batch("mac", "src", true)} open onClose={() => {}} />));
+    await flush();
+    const input = document.querySelector<HTMLInputElement>("[data-forward-dialog] input")!;
+    expect(input).toBeTruthy();
+
+    // keyCode 229 (Safari/older IME) must not pick the first target.
+    const k229 = new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    Object.defineProperty(k229, "keyCode", { value: 229 });
+    await act(async () => { input.dispatchEvent(k229); });
+    expect(document.querySelector("[data-forward-dialog]")?.getAttribute("aria-busy")).toBeNull();
+
+    // Safari/WKWebView fires compositionend just before the committing Enter keydown (isComposing: false).
+    await act(async () => {
+      input.dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      input.dispatchEvent(new CompositionEvent("compositionend", { bubbles: true, data: "测试" }));
+      input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(document.querySelector("[data-forward-dialog]")?.getAttribute("aria-busy")).toBeNull();
+  });
 });

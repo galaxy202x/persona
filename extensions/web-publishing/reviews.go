@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type reviewShareSummary struct {
@@ -74,19 +75,56 @@ type reviewsGetResult struct {
 	SectionTitles map[string]string         `json:"section_titles,omitempty"`
 }
 
+func isUnsafeReviewRune(r rune) bool {
+	switch {
+	case r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f):
+		return true
+	case r == '\u2028' || r == '\u2029' || r == '\ufeff':
+		return true
+	case r == '\u061c' || r == '\u200e' || r == '\u200f':
+		return true
+	case r >= '\u202a' && r <= '\u202e':
+		return true
+	case r >= '\u2066' && r <= '\u2069':
+		return true
+	default:
+		return false
+	}
+}
+
 func quoteUntrusted(value string) string {
-	var out strings.Builder
-	enc := json.NewEncoder(&out)
+	var encoded strings.Builder
+	enc := json.NewEncoder(&encoded)
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(value)
-	return strings.NewReplacer("<", `\u003c`, ">", `\u003e`).Replace(strings.TrimSuffix(out.String(), "\n"))
+	raw := strings.TrimSuffix(encoded.String(), "\n")
+	var out strings.Builder
+	out.Grow(len(raw))
+	for _, r := range raw {
+		switch {
+		case r == '<':
+			out.WriteString(`\u003c`)
+		case r == '>':
+			out.WriteString(`\u003e`)
+		case isUnsafeReviewRune(r):
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			out.WriteRune(r)
+		}
+	}
+	return out.String()
 }
 
 func safeReviewScalar(s string) string {
-	for _, r := range s {
-		if r == '<' || r == '>' || r < 0x20 || r == 0x7f || r == '\u2028' || r == '\u2029' {
+	if strings.Contains(s, "->") {
+		return quoteUntrusted(s)
+	}
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if (r == utf8.RuneError && size == 1) || r == '<' || r == '>' || r == '|' || r == '"' || r == '\\' || isUnsafeReviewRune(r) {
 			return quoteUntrusted(s)
 		}
+		i += size
 	}
 	return s
 }

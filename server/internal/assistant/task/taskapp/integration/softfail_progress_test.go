@@ -159,6 +159,10 @@ func TestSoftFailObserveVsEnforceNoticeDedupAndOwnerDecidesIntact(t *testing.T) 
 		waitSettleUntil(t, "enforce single feedNotice", 3*time.Second, func() bool {
 			return len(softFailFeedNotices(t, s, "main0001")) == 1
 		})
+		// The chat the task came from has no row of the worker's turn: the notice names neither (#42620).
+		if n := softFailFeedNotices(t, s, "main0001")[0]; n.TurnID != "" || n.AfterItemID != "" {
+			t.Fatalf("the notice names turn %q and row %q of the worker's transcript", n.TurnID, n.AfterItemID)
+		}
 
 		// Turn 2 in same stall episode: must remain deduplicated (still 1 notice, never 2).
 		t2 := t1.Add(2 * time.Second)

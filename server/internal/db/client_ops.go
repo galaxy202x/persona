@@ -24,15 +24,74 @@ type ClientOp struct {
 	RecoveredAt *time.Time `json:"-"`
 }
 
-// BeginClientOp atomically claims an ID. Only the successful inserter may execute it.
+const beginClientOpSQL = `WITH ins AS (
+	INSERT INTO client_ops (id, device_id, kind, target, digest)
+	VALUES ($1, $2, $3, $4, $5)
+	ON CONFLICT (id) DO NOTHING
+	RETURNING id::text, device_id, kind, target, digest, state, result, created_at, updated_at,
+		CASE WHEN state = 'unknown' AND result IS NULL THEN recovered_at END AS recovered_at,
+		true AS claimed
+)
+SELECT id, device_id, kind, target, digest, state, result, created_at, updated_at, recovered_at, claimed FROM ins
+UNION ALL
+SELECT id::text, device_id, kind, target, digest, state, result, created_at, updated_at,
+	CASE WHEN state = 'unknown' AND result IS NULL THEN recovered_at END,
+	false AS claimed
+FROM client_ops
+WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM ins)`
+
+// BeginClientOp atomically claims an ID and returns the stored row in one SQL statement.
+// Only the successful inserter may execute it; a failed or timed-out call never leaves an orphan pending row.
 func (d *DB) BeginClientOp(ctx context.Context, op ClientOp) (*ClientOp, bool, error) {
-	tag, err := d.pool.Exec(ctx, `INSERT INTO client_ops (id, device_id, kind, target, digest)
-		VALUES ($1, $2, $3, $4, $5) ON CONFLICT (id) DO NOTHING`, op.ID, op.DeviceID, op.Kind, op.Target, op.Digest)
-	if err != nil {
-		return nil, false, err
+	// Under READ COMMITTED, a concurrent inserter that commits after our statement snapshot started causes
+	// INSERT ON CONFLICT DO NOTHING to insert 0 rows while the UNION ALL SELECT cannot yet see the committed row,
+	// returning pgx.ErrNoRows without inserting anything. Retry boundedly so a fresh snapshot reads or claims it.
+	for range 4 {
+		var stored ClientOp
+		var claimed bool
+		err := d.pool.QueryRow(ctx, beginClientOpSQL, op.ID, op.DeviceID, op.Kind, op.Target, op.Digest).Scan(
+			&stored.ID, &stored.DeviceID, &stored.Kind, &stored.Target, &stored.Digest,
+			&stored.State, &stored.Result, &stored.CreatedAt, &stored.UpdatedAt, &stored.RecoveredAt, &claimed,
+		)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		return &stored, claimed, nil
 	}
-	stored, err := d.ClientOp(ctx, op.ID)
-	return stored, tag.RowsAffected() == 1, err
+	return nil, false, pgx.ErrNoRows
+}
+
+// ErrClientOpFenceMismatch is returned by fenced client_ops completion when another executor has already taken over
+// the pending receipt (advancing its updated_at fencing token).
+var ErrClientOpFenceMismatch = errors.New("client operation ownership superseded")
+
+// ClaimOrphanClientOp atomically takes over an orphaned pending message receipt whose updated_at still matches
+// expectedUpdatedAt, has remained quiet on the PostgreSQL server clock for at least staleAfter (protecting active
+// peers during blue-green overlap without host clock skew), and for which sent_messages holds no record. On success
+// it returns the new server-assigned updated_at as the fencing token for FinishClientOpFenced/ForgetClientOpFenced.
+func (d *DB) ClaimOrphanClientOp(ctx context.Context, id string, expectedUpdatedAt time.Time, staleAfter time.Duration) (time.Time, bool, error) {
+	var nextUpdatedAt time.Time
+	err := d.pool.QueryRow(Send(ctx), `UPDATE client_ops
+		SET updated_at = now()
+		WHERE id = $1
+		  AND kind = 'message'
+		  AND state = 'pending'
+		  AND result IS NULL
+		  AND updated_at = $2
+		  AND updated_at < now() - make_interval(secs => $3)
+		  AND NOT EXISTS (SELECT 1 FROM sent_messages WHERE client_msg_id = $1::text)
+		RETURNING updated_at`,
+		id, expectedUpdatedAt, staleAfter.Seconds()).Scan(&nextUpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return nextUpdatedAt, true, nil
 }
 
 func (d *DB) ClientOp(ctx context.Context, id string) (*ClientOp, error) {
@@ -63,11 +122,43 @@ func (d *DB) FinishClientOp(ctx context.Context, id, state string, result json.R
 	return err
 }
 
+// FinishClientOpFenced records the operation's outcome only if the pending receipt's updated_at still matches
+// expectedUpdatedAt (preventing a stale executor from overwriting a receipt taken over via ClaimOrphanClientOp),
+// or if a new hub slot's RecoverClientOps marked it unknown with no result yet.
+func (d *DB) FinishClientOpFenced(ctx context.Context, id, state string, result json.RawMessage, expectedUpdatedAt time.Time) (bool, error) {
+	if expectedUpdatedAt.IsZero() {
+		return true, d.FinishClientOp(ctx, id, state, result)
+	}
+	tag, err := d.pool.Exec(ctx, `UPDATE client_ops SET state = $2, result = $3, recovered_at = NULL, updated_at = now()
+		WHERE id = $1 AND ((state = 'pending' AND updated_at = $4) OR (state = 'unknown' AND recovered_at IS NOT NULL AND result IS NULL))`,
+		id, state, result, expectedUpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // ForgetClientOp drops an operation claimed and not finished, which did nothing: its retry runs it again. Like
 // FinishClientOp it also takes one a hub's start made unknown while its executor still ran.
 func (d *DB) ForgetClientOp(ctx context.Context, id string) error {
 	_, err := d.pool.Exec(ctx, `DELETE FROM client_ops WHERE id = $1 AND `+unfinishedClientOp, id)
 	return err
+}
+
+// ForgetClientOpFenced drops an unfinished receipt only if its pending updated_at still matches expectedUpdatedAt
+// (preventing a stale executor from deleting a receipt taken over via ClaimOrphanClientOp), or if a new hub slot's
+// RecoverClientOps marked it unknown with no result yet.
+func (d *DB) ForgetClientOpFenced(ctx context.Context, id string, expectedUpdatedAt time.Time) (bool, error) {
+	if expectedUpdatedAt.IsZero() {
+		return true, d.ForgetClientOp(ctx, id)
+	}
+	tag, err := d.pool.Exec(ctx, `DELETE FROM client_ops
+		WHERE id = $1 AND ((state = 'pending' AND updated_at = $2) OR (state = 'unknown' AND recovered_at IS NOT NULL AND result IS NULL))`,
+		id, expectedUpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // The startup statement of RecoverClientOps. It must stay answerable from the client_ops_pending partial index
@@ -119,12 +210,22 @@ func (d *DB) SettleClientOps(ctx context.Context, kinds []string, manager, ref, 
 // message that reached no session): its retry runs it again. False when its state changed
 // meanwhile (another retry took it first).
 func (d *DB) ReopenClientOp(ctx context.Context, id, state string) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE client_ops SET state = 'pending', result = NULL, recovered_at = NULL, updated_at = now()
-		WHERE id = $1 AND state = $2 AND state <> 'pending'`, id, state)
-	if err != nil {
-		return false, err
+	_, taken, err := d.ReopenClientOpFenced(ctx, id, state)
+	return taken, err
+}
+
+// ReopenClientOpFenced reopens a finished operation and returns the new server-assigned updated_at fencing token.
+func (d *DB) ReopenClientOpFenced(ctx context.Context, id, state string) (time.Time, bool, error) {
+	var nextUpdatedAt time.Time
+	err := d.pool.QueryRow(ctx, `UPDATE client_ops SET state = 'pending', result = NULL, recovered_at = NULL, updated_at = now()
+		WHERE id = $1 AND state = $2 AND state <> 'pending' RETURNING updated_at`, id, state).Scan(&nextUpdatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, false, nil
 	}
-	return tag.RowsAffected() == 1, nil
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	return nextUpdatedAt, true, nil
 }
 
 // ReclaimClientOp takes back an operation a restart left unknown, for a kind whose call may run again (a meeting's

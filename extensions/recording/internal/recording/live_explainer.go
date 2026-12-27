@@ -119,10 +119,11 @@ func resolveExplainerView(cfg *docwriter.ExplainerConfig, snap sessionport.Polic
 	return view
 }
 
-// onLiveLines wakes Pipeline A (real-time auto-explainer) whenever fresh transcript lines
+// onLiveLines tells the meeting's room and wakes Pipeline A (real-time auto-explainer) whenever fresh transcript lines
 // are persisted via hub streaming transcription, device POST /live, or PUT uploads.
 // It uses explainerMu exclusively and never contends with Pipeline B (privateAskMu).
 func (a *runtimeApp) onLiveLines(id string) {
+	a.roomLinesCame(id)
 	a.kickExplainer(id, false)
 }
 
@@ -264,7 +265,7 @@ func (a *runtimeApp) runOneExplainerPass(id string) bool {
 	}
 	segs := liveSegmentsOf(live)
 	if len(segs) == 0 {
-		if recSegs, serr := a.readSegments(ctx, id); serr == nil && len(recSegs) > 0 {
+		if recSegs, serr := a.transcriptOfRecord(ctx, id); serr == nil && len(recSegs) > 0 {
 			segs = make([]livealgo.Segment, 0, len(recSegs))
 			for _, sg := range recSegs {
 				if !sg.Echo {
@@ -303,7 +304,7 @@ func (a *runtimeApp) runOneExplainerPass(id string) bool {
 	res, err := a.sessions.AssignedModel(ctx, sessionport.ModelSlotExplainer, sessionport.ModelCompleteInput{
 		System:    system,
 		Messages:  []sessionport.ModelMessage{{Role: wire.ModelRoleUser, Content: user}},
-		MaxTokens: 1024,
+		MaxTokens: 1024, TimeoutSeconds: limitSeconds(a.explainerTimeoutOr()),
 	})
 	if err != nil {
 		return true

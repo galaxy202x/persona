@@ -160,7 +160,7 @@ func TestWarmSpareForACarriedPickStartsInTheMainChatsProfile(t *testing.T) {
 		if r := putPick(t, s, "main", tc.pick); r.Code != 200 {
 			t.Fatal(r.Body.String())
 		}
-		if _, err := s.clearMain(ctx, ""); err != nil {
+		if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 			t.Fatal(err)
 		}
 		s.warm("")

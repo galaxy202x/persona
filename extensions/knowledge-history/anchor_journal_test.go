@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -474,4 +475,58 @@ func TestHistoryAnchorJournalKeepsLegacySourcePath(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertAnchorStateEqual(t, got, restored)
+}
+
+func TestReadAnchorMessageFromSpanRejectsKeyMismatchAndMissingMessage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "anchors.json")
+	snapOther, err := json.Marshal(history.HistoryAnchor{
+		Chat: "other", Position: "1", Mine: true,
+		Message: &history.SourceMessage{ID: "m1", Position: "1", Text: "wrong chat"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapNoMsg, err := json.Marshal(history.HistoryAnchor{
+		Chat: "g", Position: "2", Mine: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deltaNoMsg, err := json.Marshal(historyAnchorDelta{
+		V:       historyAnchorDeltaVersion,
+		Anchors: []history.HistoryAnchor{{Chat: "g", Position: "2", Mine: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := append(append(append(append([]byte{}, snapOther...), '\n'), snapNoMsg...), '\n')
+	offSnapNoMsg := int64(len(snapOther) + 1)
+	offDelta := int64(len(content))
+	content = append(append(content, deltaNoMsg...), '\n')
+	if err := os.WriteFile(path, content, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	var buf []byte
+	key := historyAnchorKey{chat: "g", position: "2"}
+	for _, tc := range []struct {
+		name string
+		sp   anchorDiskSpan
+	}{
+		{"snapshot_wrong_key", anchorDiskSpan{off: 0, length: int32(len(snapOther))}},
+		{"snapshot_missing_message", anchorDiskSpan{off: offSnapNoMsg, length: int32(len(snapNoMsg))}},
+		{"delta_missing_message", anchorDiskSpan{off: offDelta, length: int32(len(deltaNoMsg)), isDelta: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			msg, err := readAnchorMessageFromSpan(f, tc.sp, key, &buf)
+			if !errors.Is(err, errAnchorMessageUnreadable) || msg != nil {
+				t.Fatalf("readAnchorMessageFromSpan(%s) = (%+v, %v), want (nil, errAnchorMessageUnreadable)", tc.name, msg, err)
+			}
+		})
+	}
 }

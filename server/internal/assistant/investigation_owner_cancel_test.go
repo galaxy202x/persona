@@ -201,7 +201,7 @@ func TestInvestigationOwnerCancellationRejectsUnverifiedDecisions(t *testing.T) 
 		s.todos.mu.Lock()
 		s.todos.todos[parent.ID].Supervision.Supervisor = "archived-dir"
 		s.todos.mu.Unlock()
-		if _, err := s.setArchived(context.Background(), "server", "archived-dir", true, titleByUser); err != nil {
+		if _, err := s.archive().Set(context.Background(), "server", "archived-dir", true, titleByUser); err != nil {
 			t.Fatal(err)
 		}
 		d := db.TodoDecisionRow{ID: "dec_owner", TodoID: receiver.ID, Question: "Continue?", Choice: "Stop work", Source: db.DecisionCard, SourceMessage: "question-card", SourceMachine: "box", SourceSession: "agent", CreatedAt: time.Now().UTC()}

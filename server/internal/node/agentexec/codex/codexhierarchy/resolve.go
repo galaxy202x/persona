@@ -18,6 +18,9 @@ type RealPath func(p string) string
 // RepositoryMarker reports whether cwd or an ancestor has a .git entry.
 // Unreadable or non-directory paths return false rather than spawning a probe.
 func RepositoryMarker(cwd string) bool {
+	if strings.TrimSpace(cwd) == "" {
+		return false
+	}
 	for {
 		_, err := os.Stat(filepath.Join(cwd, ".git"))
 		if err == nil {
@@ -44,21 +47,28 @@ func RepositoryMarker(cwd string) bool {
 // shared metadata first (so a worktree/submodule resolves correctly) and falls
 // back to the .git directory's parent or the cwd.
 func ResolveRoot(clean string, realPath RealPath, git GitRunner) (string, string) {
+	if realPath == nil {
+		realPath = filepath.Clean
+	}
 	cwd := realPath(clean)
 	root := cwd
-	if RepositoryMarker(cwd) {
+	if git != nil && RepositoryMarker(cwd) {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancel()
 		if common, err := git(ctx, cwd, "rev-parse", "--git-common-dir"); err == nil {
 			common = strings.TrimSpace(common)
-			if !filepath.IsAbs(common) {
-				common = filepath.Join(cwd, common)
-			}
-			common = realPath(filepath.Clean(common))
-			if filepath.Base(common) == ".git" {
-				root = filepath.Dir(common)
-			} else if top, err := git(ctx, cwd, "rev-parse", "--show-toplevel"); err == nil {
-				root = realPath(strings.TrimSpace(top))
+			if common != "" {
+				if !filepath.IsAbs(common) {
+					common = filepath.Join(cwd, common)
+				}
+				common = realPath(filepath.Clean(common))
+				if filepath.Base(common) == ".git" {
+					root = filepath.Dir(common)
+				} else if top, err := git(ctx, cwd, "rev-parse", "--show-toplevel"); err == nil {
+					if trimmed := strings.TrimSpace(top); trimmed != "" {
+						root = realPath(trimmed)
+					}
+				}
 			}
 		}
 	}

@@ -98,6 +98,17 @@ type MeetingRef struct {
 	Name string         `json:"name"`
 }
 
+// CalendarEntry is a calendar event or an imported meeting of the knowledge base, as the private KB bridge returns it.
+// Folded: another join entry of a meeting that is listed already; it is matched as any other and left out of lists.
+type CalendarEntry struct {
+	Kind   MeetingRefKind `json:"kind"`
+	ID     MeetingRefID   `json:"id"`
+	Title  string         `json:"title"`
+	At     time.Time      `json:"at"`
+	EndAt  time.Time      `json:"end_at,omitzero"`
+	Folded bool           `json:"folded,omitempty"`
+}
+
 // SessionRef identifies the chat session an attendance binding belongs to.
 type SessionRef struct {
 	MachineID MachineID `json:"machine_id"`
@@ -207,6 +218,7 @@ type Recording struct {
 	ImportedMeeting   *MeetingRef  `json:"imported_meeting,omitempty"`
 	Items             []string     `json:"items,omitempty"`
 	MatchedRev        int64        `json:"matched_rev,omitempty"`
+	MatchVersion      int          `json:"match_version,omitempty"`
 	MinutesState      MinutesState `json:"minutes_state,omitempty"`
 	MinutesAsked      bool         `json:"minutes_asked,omitempty"`
 	MinutesRev        int64        `json:"minutes_rev,omitempty"`

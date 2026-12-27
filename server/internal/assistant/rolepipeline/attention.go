@@ -85,10 +85,14 @@ func attentionOf(p *assistantwire.RolePipeline, facts TaskFacts, effective assis
 // retried handoff (including after a restart) addresses the same supervision signal.
 func SupervisorHandoffSignal(todoID, key, note string, p *assistantwire.RolePipeline, title, lang string) (string, string) {
 	stage := p.Stages[p.Current]
+	why, notStarted := "", handedOverByManager(p)
+	if notStarted {
+		why = notStartedWhy(p)
+	}
 	detail := prompts.RenderRoleSupervisorHandoff(prompts.RoleSupervisorHandoffPrompt{
 		Language: answerlang.Of(lang), TaskID: todoID, Title: cmpOr(prompts.CleanPromptTitle(title), prompts.CleanPromptTitle(p.Title)),
 		Index: p.Current, Number: p.Current + 1, Total: len(p.Stages), StageID: string(stage.ID), Role: string(stage.Role), Note: note,
-		Round: p.ReworkRounds + 1, Verdict: stage.Contract.Verdict, Commit: stage.Contract.Commit, Artifact: stage.Contract.Artifact, Head: reviewHead(p, stage),
+		Round: p.ReworkRounds + 1, NotStarted: notStarted, Why: why, Verdict: stage.Contract.Verdict, Commit: stage.Contract.Commit, Artifact: stage.Contract.Artifact, Head: reviewHead(p, stage),
 	})
 	return fmt.Sprintf("%s%s:%s", supervisorHandoffPrefix, todoID, key), detail
 }
@@ -260,8 +264,10 @@ func humanReason(p *assistantwire.RolePipeline, facts TaskFacts, effective assis
 			return i18n.T(lang, "assistant-role_pipeline.reason_receipt_missing_escalated", args("max", fmt.Sprintf("%d", n.Max)))
 		}
 		// Only while that attempt is what blocked it: a later start may be the one that is waited for.
-		if n := len(p.Attempts); n > 0 && p.Attempts[n-1].NotStarted == assistantwire.RolePipelineNoReadonlyAgent && p.Attempts[n-1].At.Equal(p.BlockedAt) {
-			return i18n.T(lang, "assistant-role_pipeline.reason_no_readonly_agent", args())
+		if n := len(p.Attempts); n > 0 && p.Attempts[n-1].At.Equal(p.BlockedAt) {
+			if key := notStartedReason(p.Attempts[n-1].NotStarted, p.Attempts[n-1].StartRefusal); key != "" {
+				return i18n.T(lang, key, args())
+			}
 		}
 		return i18n.T(lang, "assistant-role_pipeline.reason_blocked", args())
 	case assistantwire.RolePipelineEffectiveStateInterrupted:
@@ -335,7 +341,7 @@ func currentNudge(p *assistantwire.RolePipeline) *assistantwire.RolePipelineRece
 // NeedsReceiptWatch reports whether p is an active single stage with a bound session whose normal stop without a
 // receipt must be watched by the periodic self-heal sweep.
 func NeedsReceiptWatch(p *assistantwire.RolePipeline) bool {
-	if p == nil || p.Delivery != nil || p.HandedOffToSupervisor || !p.ArchivedAt.IsZero() || pendingManualNudge(p) {
+	if p == nil || p.Delivery != nil || p.HandedOffToSupervisor || !p.ArchivedAt.IsZero() || pendingManualNudge(p) || needsStageHandoff(p) {
 		return false
 	}
 	if p.State != assistantwire.RolePipelineRunning && p.State != assistantwire.RolePipelineStateRework {

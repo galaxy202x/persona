@@ -20,6 +20,6 @@
     {"name": "conversation_layout_restore_group", "value": "Restore group defaults"},
     {"name": "conversation_layout_sidebar_mode", "value": "Sidebar layout"},
     {"name": "conversation_layout_sidebar_mode_default", "value": "Single column"},
-    {"name": "conversation_layout_sidebar_mode_three_column", "value": "Three-tab"}
+    {"name": "conversation_layout_sidebar_mode_three_column", "value": "Tabs"}
   ]
 }

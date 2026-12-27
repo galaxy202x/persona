@@ -1,5 +1,5 @@
 import { useLayoutEffect, useState } from "react";
-import { widthBucket } from "./height-cache";
+import { widthBucket } from "./width-bucket";
 
 /** The chat column's width bucket (64 px steps), updated on resize without re-rendering when the bucket holds. */
 export function useWidthBucket(scroller: HTMLElement | null): number {

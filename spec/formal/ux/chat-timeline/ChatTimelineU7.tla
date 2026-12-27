@@ -21,9 +21,23 @@
      anchor item is visible), SettleFallback (deterministic fallback so a hold
      can never deadlock, after all known user items), ClearFloor (drops older
      entries), BranchRewind (atomic authoritative tail replacement, the only
-     rewrite that clears the monotonic placement epoch) and RenderTimeline
-     (materializes the single ordering key: causal_seq, then ns, then ms
-     fallback, then id; invalid time is Unknown and never Epoch/0).
+     rewrite that clears the monotonic placement epoch), EnterBeforeClear,
+     PrependOlderHistoryPage and ReconcileScope (unknown-anchor defer/promote
+     and scope/before-clear reconciliation against the loaded snapshot),
+     OverflowRetraction (bounded-retraction evidence truncation with a stale
+     unproven-card replay that must fail closed rather than default to keep)
+     and RenderTimeline (materializes the single ordering key: causal_seq,
+     then ns, then ms fallback, then id; invalid time is Unknown and never
+     Epoch/0).
+
+   Branch rewind compares transcript-space effective causal sequences only:
+   a card's independent Hub feed causal_seq (FeedCausalSeq) is never compared
+   with transcript RewindToTurn. The older-history card f1 stays in received
+   state (deferred while its anchor u1 is outside the loaded window), and
+   PromoteRewind resolves it once u1 is loaded by PrependOlderHistoryPage and
+   the scope is not paused; ReconcileScope applies the same reconciliation when
+   leaving before-clear or switching/remounting a scope. Retracted tail card f2
+   never resurrects after BranchRewind.
 
    CausalAware = TRUE models the U7 causal-aware client: anchored cards wait
    for their anchor, unanchored cards are held until the deterministic settled
@@ -64,12 +78,16 @@ VARIABLES
   inboxItems, missedItems, visibleItems,
   resolved, settled,
   floor, optimistic, accepted, rewritten,
-  rendered
+  scopePaused, retractionTruncated, rendered,
+  chainedRewind, survivingProof, turnCardVerdict
 
 vars == <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
           inboxItems, missedItems, visibleItems,
           resolved, settled, floor, optimistic, accepted,
-          rewritten, rendered>>
+          rewritten, scopePaused, retractionTruncated, rendered,
+          chainedRewind, survivingProof, turnCardVerdict>>
+
+UnchangedProof == UNCHANGED <<chainedRewind, survivingProof, turnCardVerdict>>
 
 (* ---------------------------------------------------------------------------
    Static maps and bounded ordering key
@@ -104,6 +122,11 @@ ItemTurn(i) == IF i = "u1" \/ i = "a1" THEN 1 ELSE 2
 AnchorTurn(c) == IF c = "f1" THEN 1 ELSE 0
 
 AnchorItem(c) == IF c = "f1" THEN "u1" ELSE "none"
+
+(* Independent coordinate spaces: Hub feed causal_seq is not transcript space. *)
+FeedCausalSeq(c) == IF c = "f1" THEN 50 ELSE 1
+RewindToTurn == 1
+PromoteRewind(res, recv, set, vis, blocked) == IF "f1" \in recv /\ ~("f1" \in res) /\ ~("f1" \in set) /\ "u1" \in vis /\ ~blocked THEN res \cup {"f1"} ELSE res
 
 MaxUserTurn(vis) ==
   IF "u2" \in vis THEN 2
@@ -241,6 +264,11 @@ Init ==
   /\ optimistic = FALSE
   /\ accepted = FALSE
   /\ rewritten = FALSE
+  /\ scopePaused = FALSE
+  /\ retractionTruncated = FALSE
+  /\ chainedRewind = FALSE
+  /\ survivingProof = FALSE
+  /\ turnCardVerdict = "none"
   /\ rendered = <<>>
 
 (* ---------------------------------------------------------------------------
@@ -254,7 +282,8 @@ Disconnect ==
   /\ connected' = FALSE
   /\ origin' = "offline"
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems,
                  resolved, settled, floor, optimistic, accepted,
                  rewritten>>
@@ -264,7 +293,8 @@ Reconnect ==
   /\ connected' = TRUE
   /\ origin' = "reconnected"
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems,
                  resolved, settled, floor, optimistic, accepted,
                  rewritten>>
@@ -275,10 +305,12 @@ HubEmitsFeed(c) ==
   /\ c \notin missedFeed
   /\ c \notin receivedFeed
   /\ CardTurnV(c, visibleItems, resolved, settled) >= floor
+  /\ ~(rewritten /\ (c = "f1" \/ c = "f2"))
   /\ inboxFeed' = IF connected THEN inboxFeed \cup {c} ELSE inboxFeed
   /\ missedFeed' = IF connected THEN missedFeed ELSE missedFeed \cup {c}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, receivedFeed, inboxItems, missedItems,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, receivedFeed, inboxItems, missedItems,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -291,7 +323,8 @@ DeliverWsFeed(c) ==
        THEN receivedFeed
        ELSE receivedFeed \cup {c}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, missedFeed, inboxItems, missedItems,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, missedFeed, inboxItems, missedItems,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -304,7 +337,8 @@ NodeEmitsUserItem(u) ==
   /\ inboxItems' = IF connected THEN inboxItems \cup {u} ELSE inboxItems
   /\ missedItems' = IF connected THEN missedItems ELSE missedItems \cup {u}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -318,7 +352,8 @@ NodeEmitsAssistantItem(a) ==
   /\ inboxItems' = IF connected THEN inboxItems \cup {a} ELSE inboxItems
   /\ missedItems' = IF connected THEN missedItems ELSE missedItems \cup {a}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -328,9 +363,13 @@ DeliverWsItem(i) ==
   /\ inboxItems' = inboxItems \ {i}
   /\ visibleItems' =
        IF ItemTurn(i) < floor THEN visibleItems ELSE visibleItems \cup {i}
+  /\ resolved' = IF ~rewritten \/ ItemTurn(i) < floor
+       THEN resolved
+       ELSE PromoteRewind(resolved, receivedFeed, settled, visibleItems \cup {i}, scopePaused)
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
-                 missedItems, resolved, settled, floor,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+                 missedItems, settled, floor,
                  optimistic, accepted, rewritten>>
 
 (* ---------------------------------------------------------------------------
@@ -339,18 +378,21 @@ DeliverWsItem(i) ==
 
 PrependTranscriptPage ==
   /\ connected
+  /\ ~rewritten
   /\ "u2" \in visibleItems
   /\ \E i \in OlderTranscript :
        i \notin visibleItems /\ i \notin inboxItems /\ i \notin missedItems
        /\ ItemTurn(i) >= floor
   /\ visibleItems' = visibleItems \cup {i \in OlderTranscript : ItemTurn(i) >= floor}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, resolved, settled,
                  floor, optimistic, accepted, rewritten>>
 
 PrependFeedPage ==
   /\ connected
+  /\ ~rewritten
   /\ visibleItems /= {}
   /\ "f1" \notin receivedFeed
   /\ "f1" \notin inboxFeed
@@ -358,7 +400,8 @@ PrependFeedPage ==
   /\ CardTurnV("f1", visibleItems, resolved, settled) >= floor
   /\ receivedFeed' = receivedFeed \cup {"f1"}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, inboxItems,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, inboxItems,
                  missedItems, visibleItems, resolved, settled,
                  floor, optimistic, accepted, rewritten>>
 
@@ -370,7 +413,8 @@ CatchUpFeed ==
   /\ inboxFeed' = inboxFeed \cup missedFeed
   /\ missedFeed' = {}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, receivedFeed, inboxItems, missedItems,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, receivedFeed, inboxItems, missedItems,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -382,7 +426,8 @@ CatchUpItems ==
   /\ inboxItems' = inboxItems \cup missedItems
   /\ missedItems' = {}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, inboxFeed, missedFeed, receivedFeed,
                  visibleItems, resolved, settled, floor,
                  optimistic, accepted, rewritten>>
 
@@ -392,7 +437,8 @@ DeliverOptimisticBubble ==
   /\ "u2" \notin visibleItems
   /\ optimistic' = TRUE
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems, resolved, settled,
                  floor, accepted, rewritten>>
 
@@ -402,7 +448,8 @@ UserSendAccepted ==
   /\ ~accepted
   /\ accepted' = TRUE
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems, resolved, settled,
                  floor, optimistic, rewritten>>
 
@@ -413,7 +460,8 @@ EchoUserItem ==
   /\ visibleItems' = visibleItems \cup {"u2"}
   /\ optimistic' = FALSE /\ accepted' = FALSE
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, resolved, settled,
                  floor, rewritten>>
 
@@ -430,7 +478,8 @@ ResolveAnchor(c) ==
   /\ AnchorItem(c) \in visibleItems
   /\ resolved' = resolved \cup {c}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems, settled,
                  floor, optimistic, accepted, rewritten>>
 
@@ -441,7 +490,8 @@ SettleFallback(c) ==
   /\ c \notin settled
   /\ settled' = settled \cup {c}
   /\ rendered' = <<>>
-  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                  inboxItems, missedItems, visibleItems, resolved,
                  floor, optimistic, accepted, rewritten>>
 
@@ -457,13 +507,14 @@ ClearFloor ==
      /\ resolved' = nres
      /\ settled' = nset
      /\ rendered' = <<>>
-     /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, inboxItems,
+     /\ UnchangedProof
+     /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, inboxItems,
                     missedItems, optimistic, accepted, rewritten>>
 
 BranchRewind ==
   LET rv == visibleItems \ {"u2"}
       rr0 == receivedFeed \ {"f2"}
-      rres0 == resolved
+      rres0 == resolved \ {"f2"}
       rset0 == settled \ {"f2"}
       rr == {c \in rr0 : CardTurnV(c, rv, rres0, rset0) >= floor}
       rres == {c \in rres0 : CardTurnV(c, rv, rres0, rset0) >= floor}
@@ -473,6 +524,7 @@ BranchRewind ==
       rinboxItems == inboxItems \ {"u2"}
       rmissedItems == missedItems \ {"u2"}
   IN /\ ~rewritten
+     /\ "f1" \in receivedFeed
      /\ ("u2" \in visibleItems \/ optimistic \/ "f2" \in receivedFeed \/ "f2" \in settled)
      /\ visibleItems' = rv
      /\ receivedFeed' = rr
@@ -480,18 +532,101 @@ BranchRewind ==
      /\ missedFeed' = rmissed
      /\ inboxItems' = rinboxItems
      /\ missedItems' = rmissedItems
-     /\ resolved' = rres
+     /\ resolved' = PromoteRewind(rres, rr, rset, rv, scopePaused)
      /\ settled' = rset
      /\ optimistic' = FALSE
      /\ accepted' = FALSE
      /\ rewritten' = TRUE
+     /\ scopePaused' = FALSE
      /\ rendered' = <<>>
-     /\ UNCHANGED <<skew, connected, origin, floor>>
+     /\ survivingProof' = TRUE
+     /\ UNCHANGED <<chainedRewind, turnCardVerdict, retractionTruncated, skew, connected, origin, floor>>
+
+(* Chained rewrite proof invalidation: rewrite 1 leaves a turn surviving
+   (survivingProof = TRUE). A chained rewrite retracts that previously proven
+   turn, so the surviving proof is rebuilt fresh (FALSE) and the delayed
+   pre-rewrite turn-only card is classified from the new proof only: deferred
+   when the stale proof was invalidated, kept only if a buggy implementation
+   carried the previous proof forward. *)
+ChainedBranchRewind ==
+  /\ rewritten
+  /\ ~chainedRewind
+  /\ survivingProof
+  /\ floor = 0
+  /\ ~scopePaused
+  /\ ~retractionTruncated
+  /\ turnCardVerdict = "none"
+  /\ chainedRewind' = TRUE
+  /\ survivingProof' = FALSE
+  /\ turnCardVerdict' = IF survivingProof' THEN "kept" ELSE "deferred"
+  /\ rendered' = <<>>
+  /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+                 inboxItems, missedItems, visibleItems,
+                 resolved, settled, floor, optimistic, accepted,
+                 rewritten, scopePaused, retractionTruncated>>
+
+(* Bounded retraction truncation: once the removed turn/item and retired-card
+   sets overflow their bound, incoming retraction evidence is incomplete. A
+   stale replay of an unproven turn-only card must fail closed to retire or
+   defer, never default to keep: ReplayFallback drops the replay when evidence
+   is truncated and only keeps it in the untruncated counterfactual. *)
+ReplayFallback(recv, truncated) ==
+  IF truncated THEN recv ELSE recv \cup {"f2"}
+
+OverflowRetraction ==
+  /\ rewritten
+  /\ ~retractionTruncated
+  /\ floor = 0
+  /\ retractionTruncated' = TRUE
+  /\ receivedFeed' = ReplayFallback(receivedFeed, TRUE)
+  /\ rendered' = <<>>
+  /\ UnchangedProof
+  /\ UNCHANGED <<scopePaused, skew, connected, origin, inboxFeed, missedFeed,
+                 inboxItems, missedItems, visibleItems, resolved, settled,
+                 floor, optimistic, accepted, rewritten>>
+
+EnterBeforeClear ==
+  /\ rewritten
+  /\ ~scopePaused
+  /\ scopePaused' = TRUE
+  /\ rendered' = <<>>
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+                 inboxItems, missedItems, visibleItems,
+                 resolved, settled, floor, optimistic, accepted,
+                 rewritten>>
+
+ReconcileScope ==
+  /\ rewritten
+  /\ scopePaused
+  /\ scopePaused' = FALSE
+  /\ resolved' = PromoteRewind(resolved, receivedFeed, settled, visibleItems, FALSE)
+  /\ rendered' = <<>>
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+                 inboxItems, missedItems, visibleItems,
+                 settled, floor, optimistic, accepted,
+                 rewritten>>
+
+PrependOlderHistoryPage ==
+  /\ rewritten
+  /\ floor = 0
+  /\ "u1" \notin visibleItems
+  /\ "u1" \notin inboxItems
+  /\ "u1" \notin missedItems
+  /\ visibleItems' = visibleItems \cup {"u1"}
+  /\ resolved' = PromoteRewind(resolved, receivedFeed, settled, visibleItems \cup {"u1"}, scopePaused)
+  /\ rendered' = <<>>
+  /\ UnchangedProof
+  /\ UNCHANGED <<retractionTruncated, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+                 inboxItems, missedItems,
+                 settled, floor, optimistic, accepted, rewritten, scopePaused>>
 
 RenderTimeline ==
   LET nr == RenderedNow
   IN /\ rendered' = nr
-     /\ UNCHANGED <<skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
+     /\ UnchangedProof
+     /\ UNCHANGED <<retractionTruncated, scopePaused, skew, connected, origin, inboxFeed, missedFeed, receivedFeed,
                     inboxItems, missedItems, visibleItems, resolved, settled,
                     floor, optimistic, accepted, rewritten>>
 
@@ -513,6 +648,11 @@ NormalNext ==
   \/ (\E c \in Cards : SettleFallback(c))
   \/ ClearFloor
   \/ BranchRewind
+  \/ ChainedBranchRewind
+  \/ OverflowRetraction
+  \/ EnterBeforeClear
+  \/ ReconcileScope
+  \/ PrependOlderHistoryPage
   \/ RenderTimeline
 
 FaultNext ==
@@ -543,6 +683,11 @@ TypeOK ==
   /\ optimistic \in BOOLEAN
   /\ accepted \in BOOLEAN
   /\ rewritten \in BOOLEAN
+  /\ scopePaused \in BOOLEAN
+  /\ retractionTruncated \in BOOLEAN
+  /\ chainedRewind \in BOOLEAN
+  /\ survivingProof \in BOOLEAN
+  /\ turnCardVerdict \in {"none", "kept", "deferred"}
   /\ Len(rendered) <= 6
   /\ \A i \in 1..Len(rendered) : rendered[i] \in EntryIds
   /\ (rendered = <<>> \/ rendered = RenderedNow)
@@ -602,6 +747,36 @@ ClearFloorHonored ==
   /\ \A u \in visibleItems : ItemTurn(u) >= floor
   /\ \A c \in receivedFeed : CardTurn(c, visibleItems) >= floor
 
+(* A retracted tail card never returns to received, resolved, settled or the rendered timeline after the
+   authoritative branch rewrite, including a stale unproven-card replay after bounded-retraction evidence
+   truncation. *)
+NoRetractedResurrection ==
+  rewritten =>
+    /\ ~("f2" \in receivedFeed)
+    /\ ~("f2" \in resolved)
+    /\ ~("f2" \in settled)
+    /\ ~("f2" \in inboxFeed)
+    /\ ~("f2" \in missedFeed)
+    /\ ~("f2" \in EntrySet(RenderedNow))
+
+(* Unknown-anchor deferred cards converge once their transcript anchor is loaded and reconciliation is not paused. *)
+RewindDeferredConverges ==
+  (rewritten /\ ~scopePaused /\ "u1" \in visibleItems)
+  => (~("f1" \in receivedFeed) \/ ("f1" \in resolved) \/ ("f1" \in settled))
+
+(* Older-history cards survive a branch rewind based on transcript coordinates, never by comparing their
+   independent Hub feed causal_seq with transcript to_turn. *)
+IndependentRewriteCoordinates ==
+  (rewritten /\ floor = 0) => "f1" \in receivedFeed
+
+(* A chained rewrite retracts a previously proven surviving turn and rebuilds
+   the surviving-turn proof fresh, so the stale proof is invalidated and a
+   delayed pre-rewrite turn-only card for that turn is never kept. *)
+NoChainedStaleProofResurrection ==
+  chainedRewind =>
+    /\ ~survivingProof
+    /\ turnCardVerdict /= "kept"
+
 AllSafe ==
   /\ TypeOK
   /\ NoCardBeforeCausalTurn
@@ -609,6 +784,10 @@ AllSafe ==
   /\ MonotonicPlacement
   /\ UniqueInlineIds
   /\ ClearFloorHonored
+  /\ NoRetractedResurrection
+  /\ RewindDeferredConverges
+  /\ IndependentRewriteCoordinates
+  /\ NoChainedStaleProofResurrection
 
 (* ---------------------------------------------------------------------------
    Reachability probes (negations so TLC's counterexample is the witness)
@@ -673,5 +852,23 @@ ProbeBranchRewindReached ==
 ProbeBranchRewindAtomic ==
   ~(rewritten /\ visibleItems = {"u1"} /\ resolved = {"f1"}
     /\ rendered = <<"u1", "f1">>)
+
+ProbeDeferredOlderPromoted ==
+  ~(rewritten /\ ~scopePaused /\ visibleItems = {"u1"}
+    /\ receivedFeed = {"f1"} /\ resolved = {"f1"} /\ settled = {}
+    /\ rendered = <<>>)
+
+ProbeRewindScopePaused ==
+  ~(rewritten /\ scopePaused /\ visibleItems = {"u1"}
+    /\ receivedFeed = {"f1"} /\ resolved = {} /\ settled = {}
+    /\ rendered = <<>>)
+
+ProbeTruncatedRetractionFailsClosed ==
+  ~(rewritten /\ retractionTruncated /\ floor = 0
+    /\ receivedFeed = {"f1"} /\ resolved = {} /\ settled = {}
+    /\ visibleItems = {} /\ rendered = <<>>)
+
+ProbeChainedRewriteProofInvalidated ==
+  ~(rewritten /\ chainedRewind /\ ~survivingProof /\ turnCardVerdict = "deferred")
 
 ====

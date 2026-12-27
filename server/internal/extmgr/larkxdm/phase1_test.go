@@ -1,6 +1,8 @@
 package larkxdm
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 )
 
@@ -37,9 +39,33 @@ func TestParseConfigPhaseOneVisitorRulesAndToggles(t *testing.T) {
 	}
 }
 
-func TestParseConfigKeepsLegacySummaryKeysParsedButNotInTurn(t *testing.T) {
-	cfg := parseConfig([]byte(`{"guest_dm_project_summaries":["p1"],"guest_dm_topic_summaries":["t1"]}`))
-	if len(cfg.projects) != 1 || len(cfg.topics) != 1 {
-		t.Fatalf("legacy keys should still parse for compatibility: %+v", cfg)
+func TestParseConfigKeepsSelectedSummaryKeys(t *testing.T) {
+	cfg := parseConfig([]byte(`{"guest_dm_project_summaries":[" p1 ","","p1","p2"],"guest_dm_topic_summaries":[" t1 ","t1"]}`))
+	if !slices.Equal(cfg.projects, []string{"p1", "p2"}) || !slices.Equal(cfg.topics, []string{"t1"}) {
+		t.Fatalf("selected summary keys normalized unexpectedly: projects=%v topics=%v", cfg.projects, cfg.topics)
 	}
+	empty := parseConfig([]byte(`{"guest_dm_project_summaries":["  "],"guest_dm_topic_summaries":[]}`))
+	if empty.projects != nil || empty.topics != nil {
+		t.Fatalf("empty summary lists should normalize to nil: projects=%v topics=%v", empty.projects, empty.topics)
+	}
+	var many []string
+	for i := 0; i < 40; i++ {
+		many = append(many, fmt.Sprintf("%q", fmt.Sprintf("slug-%02d", i)))
+	}
+	raw := []byte(fmt.Sprintf(`{"guest_dm_project_summaries":[%s]}`, joinComma(many)))
+	capped := parseConfig(raw)
+	if len(capped.projects) != 32 || capped.projects[0] != "slug-00" || capped.projects[31] != "slug-31" {
+		t.Fatalf("expected 32-item summary cap, got len=%d: %v", len(capped.projects), capped.projects)
+	}
+}
+
+func joinComma(items []string) string {
+	out := ""
+	for i, item := range items {
+		if i > 0 {
+			out += ","
+		}
+		out += item
+	}
+	return out
 }

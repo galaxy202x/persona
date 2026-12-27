@@ -26,13 +26,23 @@ type executionSettings struct {
 }
 
 func (c *Component) executionSettings(ctx context.Context) executionSettings {
-	var v executionSettings
-	if st := c.host.Store(); st != nil {
-		if _, err := MemoSetting(ctx, st, executionSettingsKey, &v); err != nil {
-			c.host.Logf("execution: read %s: %v", executionSettingsKey, err)
-		}
-	}
+	v, _ := c.executionSettingsKnown(ctx)
 	return v
+}
+
+// executionSettingsKnown is executionSettings with whether assistant.execution was read. A failed read is not an
+// empty declaration: callers that would act on missing custom runtimes must stop.
+func (c *Component) executionSettingsKnown(ctx context.Context) (executionSettings, bool) {
+	var v executionSettings
+	st := c.host.Store()
+	if st == nil {
+		return v, true
+	}
+	if _, err := MemoSetting(ctx, st, executionSettingsKey, &v); err != nil {
+		c.host.Logf("execution: read %s: %v", executionSettingsKey, err)
+		return v, false
+	}
+	return v, true
 }
 
 // managedProtocol is the protocol a managed launcher's agent, or its direct API, speaks to its Base URL: the API it
@@ -514,6 +524,11 @@ func (s *Component) buildExecDecl(ctx context.Context, computers, recent bool, p
 				rt := snapshotRuntime(l)
 				enforcedRts[rt] = true
 				d.enforcedReadonlyRuntimes[dev.ID] = execAdd(d.enforcedReadonlyRuntimes[dev.ID], rt)
+			}
+		}
+		for _, l := range stored {
+			if l.Local && s.RegisteredOn(l, dev.ID) && s.ScopeReason(l, dev.ID) == "" && enforcedRts[l.AgentType()] {
+				d.readonlyUnsupported[dev.ID] = execAdd(d.readonlyUnsupported[dev.ID], l.Name)
 			}
 		}
 		for _, z := range seen {

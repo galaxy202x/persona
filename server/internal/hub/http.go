@@ -48,6 +48,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/reviewshares"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/startplan"
+	"github.com/nwverse/persona/server/internal/hub/taskcaps"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
 	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
@@ -729,7 +730,7 @@ func (h *Hub) markSettledReplyPlaceholders(ctx context.Context, m *Machine, sid 
 	call := transcripttext.Caller(h.managerCaller(owner))
 	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	return transcripttext.MarkSettled(callCtx, m.cfg.ID, sid, rows, call)
+	return transcripttext.MarkPage(callCtx, m.cfg.ID, sid, rows, m.call, call)
 }
 
 // refreshSettledReplyProjection publishes only the changed item after the manager's missing-reply notice settles a
@@ -794,14 +795,7 @@ func (h *Hub) sessionItems(w http.ResponseWriter, r *http.Request, m *Machine) {
 			params[k] = atoi(v)
 		}
 	}
-	if q.Has("after_seq") { // what came after the app's newest item (background sync); has_more is meaningless here
-		params["after_seq"] = atoi(q.Get("after_seq"))
-	}
-	for _, key := range [...]string{"lazy_images", "fold_work", "fold_background", "timeline_meta"} {
-		if q.Get(key) == "1" {
-			params[key] = true
-		}
-	}
+	sessioncache.ApplyItemsRPCParams(params, q)
 	if classes := q.Get("fold_classes"); classes != "" {
 		params["fold_classes"] = classes
 	}
@@ -1866,9 +1860,10 @@ type client struct {
 	fold            bool // asked for backlogs with the agent's work folded (subscribe with fold_work)
 	name            string
 	since           time.Time
-	meta            clientMeta // what it said about itself in client_hello (clientmeta.go)
-	acceptLang      i18n.Lang  // its upgrade request's Accept-Language (locale.go)
-	deviceSessionID int64      // immutable after registration in Hub.clients
+	meta            clientMeta            // what it said about itself in client_hello (clientmeta.go)
+	told            taskcaps.ToldFeatures // of the features: its hello, then pushFeatures
+	acceptLang      i18n.Lang             // its upgrade request's Accept-Language (locale.go)
+	deviceSessionID int64                 // immutable after registration in Hub.clients
 }
 
 // sendJSON queues a frame without blocking on slow clients.
@@ -2639,7 +2634,7 @@ func (h *Hub) onClientMessage(ctx context.Context, c *client, data []byte) {
 	if json.Unmarshal(data, &msg) != nil {
 		return
 	}
-	if c.role == roleScoped && !scopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
+	if c.role == roleScoped && !httpauth.ScopedSocketCommand(msg.Type) || c.role == roleExtension && !extsocket.Command(msg.Type) {
 		return
 	}
 	if c.role == roleReadOnly && (h.rejectDisabledReadOnly(c) || !httpauth.ReadOnlySocketCommand(msg.Type)) {
@@ -2936,11 +2931,8 @@ func refuseMessagingWrite(w http.ResponseWriter, r *http.Request, p principal) b
 // An authenticated URL supplies the entire declaration, even when a legacy signature carries none.
 func (h *Hub) admitClient(w http.ResponseWriter, r *http.Request, who principal) *http.Request {
 	var client requestClient
-	if signed := who.signed; signed != nil {
-		client.ClientProtocol, client.MinHubProtocol, client.Build = signed.ClientProtocol, signed.MinHubProtocol, signed.Build
-		if signed.Web {
-			client.Platform = "web"
-		}
+	if who.signed != nil {
+		client = who.signed.client()
 	} else {
 		client = declaredClient(r)
 	}
@@ -2960,7 +2952,7 @@ func (h *Hub) admitClient(w http.ResponseWriter, r *http.Request, who principal)
 	if r.URL.Path != "/api/v1/ws" { // the app's events show what the hub has at once; its requests need the manager
 		h.slot.AwaitManager(r.Context()) // a slot that just started: its built-in manager is not on the bus yet
 	}
-	code, err := client.incompatibility(proto.MinAppBuild, proto.MinClientProtocol)
+	code, err := client.incompatibility(h.admissionPolicy())
 	if err == nil || h.recoveryRequest(r) || h.scopedDeviceRoute(r) == assistantwire.ScopeA2A {
 		return r
 	}

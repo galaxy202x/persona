@@ -273,6 +273,21 @@ describe("sidebar row hover details", () => {
     expect(card()).toBeNull();
   });
 
+  it("cancels a pending dwell when the hover host unmounts", () => {
+    const row = render();
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout");
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout");
+    enter(row);
+    const dwellIndex = setTimeoutSpy.mock.calls.findIndex((call) => call[1] === 250);
+    expect(dwellIndex).toBeGreaterThanOrEqual(0);
+    const dwellTimer = setTimeoutSpy.mock.results[dwellIndex]?.value;
+    act(() => root.unmount());
+    expect(clearTimeoutSpy).toHaveBeenCalledWith(dwellTimer);
+    act(() => { vi.advanceTimersByTime(250); });
+    expect(card()).toBeNull();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it("reads the personal agent's latest text only on dwell and cancels a pending read on leave", async () => {
     let resolveRead!: (response: Response) => void;
     vi.mocked(fetch).mockImplementation(() => new Promise<Response>((resolve) => { resolveRead = resolve; }));

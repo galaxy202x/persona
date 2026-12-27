@@ -31,7 +31,7 @@ func (d *DB) ModelRoutingSamples(ctx context.Context, tier string, since, now ti
 		               CASE WHEN jsonb_typeof(s.reviews) = 'array' THEN s.reviews ELSE '[]'::jsonb END) e
 		           WHERE e->>'verdict' = 'rework') AS first_pass
 		FROM task_estimate_rounds r
-		JOIN todos t ON t.id = r.todo_id
+		JOIN `+todosTable+` t ON t.id = r.todo_id
 		JOIN LATERAL (
 		    SELECT mr.tier, mr.launcher, mr.model FROM model_routing mr
 		    WHERE mr.todo_id = r.todo_id AND mr.active AND mr.at <= r.accepted_at

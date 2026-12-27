@@ -22,3 +22,5 @@ sdk/go/ext/records.go sdk:ext.Hub.RecordsCommit extensions/health/internal/intak
 schema/extension/manifest.schema.json StoragePermission.records extensions/health/persona-extension.json extensions/captures/persona-extension.json
 schema/extension/protocol.schema.json HubCapability.storage_records extensions/health/program.go extensions/captures/program.go
 sdk/go/ext/host_pressure.go sdk:ext.Hub.HostPressure extensions/enkeep-memory/internal/pressure/client.go extensions/search-as-code/pressure.go
+schema/extension/channel.schema.json rpc:program.channel.press extensions/telegram-bot/internal/tgbot/program.go extensions/dingtalk/internal/dingtalk/program.go
+sdk/go/ext/calls.go sdk:ext.Hub.ChannelPress extensions/telegram-bot/internal/tgbot/program.go extensions/dingtalk/internal/dingtalk/program.go

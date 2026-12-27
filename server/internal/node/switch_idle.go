@@ -29,9 +29,9 @@ func (n *Node) switchSourcesQuiet() bool {
 	}
 	n.starts.mu.Unlock()
 	n.mu.Lock()
-	quiet := len(n.codexStarting) == 0
+	_, starting := n.panes.Counts()
 	n.mu.Unlock()
-	return quiet && n.runtimes.switchPeers() != nil
+	return starting == 0 && n.runtimes.switchPeers() != nil
 }
 
 // switchPeers captures the exact runtime authorities. Nil means uncertain.

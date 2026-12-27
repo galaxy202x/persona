@@ -89,7 +89,7 @@ func (d *DB) RecordTodoFreshnessSignal(ctx context.Context, signal TodoFreshness
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE todos SET last_reviewed_at = GREATEST(COALESCE(last_reviewed_at, $2), $2)
+		if _, err := tx.Exec(ctx, `UPDATE `+todosTable+` SET last_reviewed_at = GREATEST(COALESCE(last_reviewed_at, $2), $2)
 			WHERE id = $1 AND done_at IS NULL`, signal.TodoID, signal.ObservedAt); err != nil {
 			return err
 		}
@@ -178,7 +178,7 @@ func (d *DB) TodoStageSnapshot(ctx context.Context, todoID string) (json.RawMess
 
 // ListOpenTodoIDsForResponsibleMachine selects the durable responsible.machine_id projection used by reconnect events.
 func (d *DB) ListOpenTodoIDsForResponsibleMachine(ctx context.Context, machineID string) ([]string, error) {
-	rows, err := d.pool.Query(ctx, `SELECT id FROM todos
+	rows, err := d.pool.Query(ctx, `SELECT id FROM `+todosTable+`
 		WHERE done_at IS NULL AND responsible->>'machine_id' = $1 ORDER BY id`, machineID)
 	if err != nil {
 		return nil, err

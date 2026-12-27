@@ -110,7 +110,8 @@ func TestUpgradeCheckUsesExpectedStartupGenerations(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	check(managerCutover, 1, 2, updateprogram.DirectStart)
+	// The generation fits, but no step this build knows wrote that receipt.
+	check(managerCutover, 1, 2, updateprogram.IncompatibleStart)
 	check(managerCutover, 1, 1, updateprogram.IncompatibleStart)
 	if got, err := os.Stat(path); err != nil || got.Mode().Perm() != before.Mode().Perm() {
 		t.Fatalf("inspection changed the config permissions: %v, %v", got, err)

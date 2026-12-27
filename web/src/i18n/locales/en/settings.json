@@ -202,6 +202,8 @@
   "launchers_failed": "Couldn't load the providers: {error}",
   "devices": "Devices",
   "machine_keys": "Own keys",
+  "remote_base_url": "Other computers",
+  "machine_base_urls": "Per-computer addresses",
   "search_settings": "Search settings",
   "search_in_page": "In this page",
   "search_no_results": "No matching settings",

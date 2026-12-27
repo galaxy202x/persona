@@ -8,9 +8,10 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import { loadPages } from "../../lib/lazy-page";
 import { SHOWCASE } from "../../showcase/snapshots";
 import type { UIAction, UIActionResult } from "../../lib/extension-ui";
-import { evaluateActionValues } from "../../lib/view-expr";
+import { evaluateActionValues } from "../../lib/view-expr-data";
 import { INERT, ViewSections } from "./ViewBody";
 import { ReviewBar, ReviewProvider, ReviewToolbar } from "./DiffReview";
+import type { LineCache } from "../../lib/code-review";
 
 vi.hoisted(() => {
   const g = globalThis as Record<string, unknown>;
@@ -118,6 +119,48 @@ describe("code review (UI version 5)", () => {
     expect(sent.at(-1)).toEqual(["context", { path: "src/upload/client.go", side: "new", from: "1", to: "19" }]);
     expect(d.textContent).toContain("line 19");
     expect(d.textContent).not.toContain("line 20 "); // a hunk's own line
+  });
+
+  it("refetches expanded gaps after nativeCaches is replaced while shown state is retained", async () => {
+    const sent: Sent[] = [];
+    const lines = Array.from({ length: 80 }, (_, i) => `line ${i + 1}`);
+    const view = SHOWCASE["code-review-v5"];
+    const act = (a: UIAction, v?: Record<string, string>) => void sent.push([a.id, { ...v, ...evaluateActionValues(a.values, {}) }]);
+    const fetch = async (a: UIAction, v?: Record<string, string>) => {
+      sent.push([a.id, v]);
+      return a.id === "context" ? { lines: { path: v!.path, side: "new", start: 1, lines, total: 80 } } : {};
+    };
+    host = document.createElement("div");
+    document.body.append(host);
+    const r = createRoot(host);
+    root = r;
+    const draw = (caches: Map<string, LineCache>) =>
+      flush(() =>
+        r.render(
+          <ReviewProvider view={view} page="p" fetch={fetch} nativeCaches={caches}>
+            <ReviewToolbar view={view} onHelp={() => {}} />
+            <ViewSections view={view} {...INERT} onAct={act} />
+            <ReviewBar view={view} act={act} busy="" />
+          </ReviewProvider>,
+        ),
+      );
+
+    draw(new Map());
+    const d = diff(host, "src/upload/client.go");
+    const bar = d.querySelector('[aria-label="展开全部"], [aria-label="Show all"]');
+    await flush(async () => (bar as HTMLElement).click());
+    expect(d.textContent).toContain("line 19");
+
+    // Simulate a review reload replacing caches.current while keeping the provider page key (and thus shown state).
+    draw(new Map());
+    expect(d.textContent).not.toContain("line 19");
+    const barAfterReset = d.querySelector('[aria-label="展开全部"], [aria-label="Show all"]');
+    expect(barAfterReset).not.toBeNull();
+
+    await flush(async () => (barAfterReset as HTMLElement).click());
+    expect(sent.filter(([id]) => id === "context")).toHaveLength(2);
+    expect(sent.at(-1)).toEqual(["context", { path: "src/upload/client.go", side: "new", from: "1", to: "19" }]);
+    expect(d.textContent).toContain("line 19");
   });
 
   it("marks a file viewed with the extension, and folds it", () => {

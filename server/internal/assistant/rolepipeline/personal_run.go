@@ -128,6 +128,7 @@ func ClaimTurn(ctx context.Context, h PersonalHost, p *assistantwire.RolePipelin
 		}
 	}
 	p = Clone(p)
+	p.HandoffPending = false
 	p.PersonalTurn = turn
 	saved, err := h.Save(ctx, p, p.Revision, now)
 	if err != nil {
@@ -428,6 +429,7 @@ func HotSwapPersonal(p *assistantwire.RolePipeline, idx int, from assistantwire.
 		stage.PersonalAgent.SessionKey = key
 	}
 	p.PersonalTurn = &assistantwire.RolePersonalTurn{}
+	p.HandoffPending = false
 	recordHotSwap(p, assistantwire.RolePipelineHotSwap{StageIndex: idx, FromRole: from, ToRole: in.Role, At: now,
 		Reason: hotSwapReason(in.Reason), RequestKey: key, RequestFingerprint: hotSwapFingerprint(in)})
 	return nil

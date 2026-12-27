@@ -144,9 +144,8 @@ func TestGoldenHealthClaudeMDLanguage(t *testing.T) {
 // A health conversation's follow-up and routine keep the health space, so a run that starts a conversation starts it
 // there; kb_update is refused; and a conversation the machine doesn't list can't be taken for the assistant's own.
 func TestHealthSpaceTasksAndRefusals(t *testing.T) {
-	ctx := context.Background()
-	f := healthHub()
-	s := newTestService(t, f)
+	s := newTestService(t, healthHub())
+	newClaimedHealthExt(s)
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-0000-0000" })
 
 	if out, isErr := spaceTool(t, s, "sleep-000-0000", "schedule_followup", `{"at":"1h","prompt":"看看昨晚睡得怎么样","new_conversation":true}`); isErr {
@@ -160,7 +159,7 @@ func TestHealthSpaceTasksAndRefusals(t *testing.T) {
 		t.Fatalf("schedule_followup from the assistant's own: %s", out)
 	}
 	health, own := 0, 0
-	for _, task := range s.schedule().LoadSchedule(ctx).Tasks {
+	for _, task := range s.schedule().LoadSchedule(t.Context()).Tasks {
 		switch {
 		case task.Space == SpaceHealth:
 			health++
@@ -197,6 +196,7 @@ func TestHealthSpaceOutbound(t *testing.T) {
 	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "code-0000-0000", Cwd: "/home/me/src/app", Agent: "claude", Status: proto.StatusIdle, Title: "app"})
 	f.sessions["server"] = append(f.sessions["server"], proto.Session{SessionID: "health-agent", Cwd: "/home/me/.persona/health/work", Agent: "claude", Status: proto.StatusIdle, Title: "health Agent"})
 	s := newTestService(t, f)
+	newClaimedHealthExt(s)
 	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "server", "main-0000-0000" })
 
 	if out, isErr := spaceTool(t, s, "sleep-000-0000", "notify_user", `{"title":"血压偏高","body":"今天 150/95"}`); isErr {

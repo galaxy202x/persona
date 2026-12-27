@@ -83,9 +83,14 @@ async function fetchJson(url, { method = "GET", headers = {}, body, timeoutMs = 
   }
 }
 
-export async function checkHubHealth(hubUrl, { fetchFn = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+function requireHubBase(hubUrl) {
   const base = normalizeHubUrl(hubUrl);
   if (!base) throw new HubRequestError("Invalid server address", { status: 400 });
+  return base;
+}
+
+export async function checkHubHealth(hubUrl, { fetchFn = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  const base = requireHubBase(hubUrl);
   const data = await fetchJson(`${base}/api/v1/health`, { fetchFn, timeoutMs });
   if (data.ok !== true) {
     throw new HubRequestError("Server did not report healthy", { status: 503 });
@@ -113,7 +118,7 @@ export async function checkHubHealth(hubUrl, { fetchFn = fetch, timeoutMs = REQU
 }
 
 export async function startBrowserLogin(hubUrl, { name = "Persona Browser Extension", replaces = "" } = {}, { fetchFn = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const base = normalizeHubUrl(hubUrl);
+  const base = requireHubBase(hubUrl);
   const payload = { name: String(name).trim().slice(0, 80) || "Persona Browser Extension" };
   if (replaces) payload.replaces = replaces;
   return fetchJson(`${base}/api/v1/auth/browser-login/start`, {
@@ -133,7 +138,7 @@ export function buildAuthorizeBrowserUrl(hubUrl, requestId) {
 }
 
 export async function pollBrowserLogin(hubUrl, { id, secret }, { fetchFn = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const base = normalizeHubUrl(hubUrl);
+  const base = requireHubBase(hubUrl);
   return fetchJson(`${base}/api/v1/auth/browser-login/poll`, {
     method: "POST",
     body: { id, secret },
@@ -143,7 +148,7 @@ export async function pollBrowserLogin(hubUrl, { id, secret }, { fetchFn = fetch
 }
 
 export async function confirmBrowserLogin(hubUrl, { id, secret, number }, { fetchFn = fetch, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
-  const base = normalizeHubUrl(hubUrl);
+  const base = requireHubBase(hubUrl);
   return fetchJson(`${base}/api/v1/auth/browser-login/confirm`, {
     method: "POST",
     body: { id, secret, number },

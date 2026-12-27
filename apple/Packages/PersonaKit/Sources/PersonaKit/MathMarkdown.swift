@@ -6,7 +6,7 @@ import Foundation
 /// - inline math — `$…$` and `\(…\)` — becomes an inline image `![…](persona-math:…)` (`MathInlineImages`).
 /// Code spans, fences and indented code are left alone. A `$` opens only before a non-space and closes only after one
 /// and not before a digit (pandoc's rule), so "$5 and $10" stays text; `\$` is a dollar. A span with CJK words in it
-/// is prose, not a formula.
+/// is prose, not a formula. A table's cells are read one by one, so a formula stays in its cell.
 public nonisolated enum MathMarkdown {
     public static let scheme = "persona-math"
     public static let fence = "math"
@@ -16,7 +16,9 @@ public nonisolated enum MathMarkdown {
         var out: [String] = []
         var fence: MarkdownFence?
         var block: (end: String, lines: [String])?
-        for line in md.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        var table: Table?
+        let lines = md.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        for (n, line) in lines.enumerated() {
             let t = line.trimmingCharacters(in: .whitespaces)
             if var b = block {
                 if t == b.end {
@@ -35,19 +37,29 @@ public nonisolated enum MathMarkdown {
             }
             if let f = MarkdownFence.opening(t) {
                 fence = f
+                table = nil
                 out.append(line)
                 continue
             }
-            if line.hasPrefix("    ") || line.hasPrefix("\t") {
+            if isIndentedCode(line) {
+                table = nil
                 out.append(line)
                 continue
             }
+            table = table.flatMap { goesOn($0, line, t) ? $0 : nil } ?? (n + 1 < lines.count ? opens(t, lines[n + 1]) : nil)
             if t == "$$" || t == "\\[" {
                 block = (t == "$$" ? "$$" : "\\]", [])
+                table = nil
                 continue
             }
-            if let tex = display(t) {
+            let displayed = display(t)
+            if table != nil, t.contains("|"), displayed == nil || !t.hasPrefix("$$") && !t.hasPrefix("\\[") {
+                out.append(row(line))
+                continue
+            }
+            if let tex = displayed {
                 out += ["```" + Self.fence, tex, "```"]
+                table = nil
                 continue
             }
             out.append(inline(line))
@@ -135,6 +147,54 @@ public nonisolated enum MathMarkdown {
             j += 1
         }
         return nil
+    }
+
+    // MARK: - Tables
+
+    /// A table: how many quote markers deep, and whether its header is on a list item's own line.
+    private struct Table {
+        var depth: Int
+        var inItem: Bool
+    }
+
+    private static func isIndentedCode(_ line: String) -> Bool { line.hasPrefix("    ") || line.hasPrefix("\t") }
+
+    /// The table whose header row is `t`: over a delimiter row of as many cells, in the same quote, after a list item's marker
+    /// or not; nil when it is not one.
+    private static func opens(_ t: String, _ next: String) -> Table? {
+        guard next.contains("|"), t.contains("|") else { return nil }
+        let (depth, head) = CJKEmphasis.unquoted(t), (under, divider) = CJKEmphasis.unquoted(next.trimmingCharacters(in: .whitespaces))
+        let item = CJKEmphasis.listContent(head)
+        // Under a list item's text the delimiter row is indented with it; under anything else that much is code, or none is a
+        // new paragraph's line.
+        guard depth == under, depth > 0 || (item == nil ? !isIndentedCode(next) : next.first?.isWhitespace == true),
+              AnswerParts.isDelimiterRow(divider), AnswerParts.atxLevel(head) == nil,
+              AnswerParts.cells(item ?? head) == AnswerParts.cells(divider) else { return nil }
+        return Table(depth: depth, inItem: item != nil)
+    }
+
+    /// Whether `table` goes on with `line` (trimmed: `t`): until a blank line, one that starts another block, or one that is out
+    /// of its list item.
+    private static func goesOn(_ table: Table, _ line: String, _ t: String) -> Bool {
+        let (quotes, rest) = CJKEmphasis.unquoted(t)
+        return quotes == table.depth && !rest.isEmpty && (!table.inItem || table.depth > 0 || line.first?.isWhitespace == true) && AnswerParts.atxLevel(rest) == nil && !AnswerParts.isThematicBreak(rest)
+            && CJKEmphasis.listContent(rest) == nil
+    }
+
+    /// A table's row, each cell rewritten on its own. A cell ends at every `|` without a backslash right before it, in code
+    /// too, as the app's parser (cmark-gfm) reads it: of `\\|` it takes the second backslash with the `|`.
+    private static func row(_ line: String) -> String {
+        var out = "", cell = "", escaped = false
+        for ch in line {
+            if ch == "|", !escaped {
+                out += inline(cell) + "|"
+                cell = ""
+            } else {
+                cell.append(ch)
+            }
+            escaped = ch == "\\"
+        }
+        return out + inline(cell)
     }
 
     private static func inline(_ line: String) -> String {

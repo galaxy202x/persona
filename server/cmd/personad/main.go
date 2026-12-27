@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -33,6 +34,7 @@ import (
 	"github.com/nwverse/persona/server/internal/settingscli"
 	"github.com/nwverse/persona/server/internal/todocli"
 
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/extension/sourcevalidate"
 	"github.com/nwverse/persona/server/internal/hubcli"
@@ -79,6 +81,8 @@ func usageText() string {
                            read the interruption and availability north star from the databases, read-only
   personad assistant search-reindex  empty the built-in manager's chat search index: it reads its chats again from
                            the start (personad manager search-reindex for a manager made in the app)
+  personad assistant todo-ownership [--summary]
+                           count which to-dos the storage split keeps as tasks, with reasons and ids, read-only
   personad assistant owner-utterances backfill --since RFC3339 --until RFC3339 [--dry-run] [--sample N]
                            fill the queue of the owner's own words for a window from what the manager stores;
                            --dry-run: read-only, print the counts (docs/assistant/owner-utterances.md)
@@ -306,6 +310,19 @@ func standardBuiltinManifest(name string) ([]byte, bool) {
 		}
 	}
 	return nil, false
+}
+
+// standardBuiltinIDs are the ids of the standard extensions this binary ships, in order, whatever the module switches
+// say (as in standardBuiltinManifest). Never nil: a binary without any has an empty list.
+func standardBuiltinIDs() []string {
+	ids := []string{}
+	for _, desc := range builtinext.StandardExtensions(moduleswitch.Set{}) {
+		if m, err := extension.Parse(desc.Manifest); err == nil {
+			ids = append(ids, m.ID)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 // finish reports how a command ended: a usage mistake with exit 2, -h with 0, any other error fatally.

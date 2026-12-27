@@ -8,9 +8,10 @@ import { clearInstanceHighlights, clearSelectionOver, setInstanceHighlights, sup
 import { anchorOf, jumpToComment, onJumpToComment, rangeFor, readElementBounds, sameBounds } from "../../lib/comment-marks";
 import { type TextAnchor } from "../../lib/comments";
 import { textQuote } from "../../lib/comments-code";
-import { addQuote, cancelNote, getQuotes, removeQuote, setCommentImages, setNote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { addQuote, getQuotes, removeQuote, useQuotes, type CommentImage, type CommentImagePicker } from "../../lib/drafts";
+import { cancelNote, setCommentImages, setNote } from "../../lib/comment-draft-edits";
 import { focusComposer } from "../../lib/card-keys";
-import { selectionAutofocusLab } from "../../lib/labs";
+import { selectionAutofocusLab } from "../../lib/selection-autofocus";
 import { dataSaverEnabled } from "../../lib/lazy-page";
 import { uiLabPreference } from "../../lib/ui-lab-preferences";
 import { useLinkManager, useShownManager } from "../../lib/manager-choice";
@@ -27,6 +28,7 @@ import { useChatActions } from "./chat-actions";
 import { currentLanguage, t } from "../../i18n";
 import { composing } from "../../lib/send-history";
 import { whenComposer } from "../../lib/link-more";
+import { noteTranslationOff } from "../../lib/translation-switch";
 import type { DraftQuote } from "../../lib/drafts";
 
 interface Box {
@@ -97,6 +99,10 @@ function sameRange(a: Range, b: Range): boolean {
   );
 }
 
+// When the translation switch was last read, by owner and manager: opening chats one after another asks once a minute.
+const switchReadAt = new Map<string, number>();
+const SWITCH_FRESH_MS = 60_000;
+
 function rectInBounds(range: Range, bounds: DOMRect): CommentBarAnchor | null {
   const rects = range.getClientRects();
   const first = rects.length ? rects[0] : range.getBoundingClientRect();
@@ -149,12 +155,20 @@ export function CommentMarks({ scroller, jump, visitMessage, onAddImages }: {
     if (!canCheckTranslation || !getToken()) return;
     let active = true;
     void modelPurpose("translate", manager).then(({ purpose }) => {
-      if (active) setTranslationAvailableFor(purpose?.effective?.provider && !purpose.provider_incompatible ? capabilityKey : undefined);
+      if (active) setTranslationAvailableFor(purpose?.effective?.provider && !purpose.provider_incompatible && !purpose.disabled ? capabilityKey : undefined);
     }, () => {
       if (active) setTranslationAvailableFor(undefined);
     });
     return () => { active = false; };
   }, [canCheckTranslation, capabilityKey, manager]);
+
+  // The Translate button under each reply only listens (lib/translation-switch.ts): the chat reads the switch for them.
+  useEffect(() => {
+    if (!getToken() || Date.now() - (switchReadAt.get(`${owner} ${manager}`) ?? 0) < SWITCH_FRESH_MS) return;
+    switchReadAt.set(`${owner} ${manager}`, Date.now());
+    void (async () => noteTranslationOff(manager, (await modelPurpose("translate", manager)).purpose?.disabled === true))()
+      .catch(() => {}); // unknown: the buttons stay, and the hub says so when one is pressed
+  }, [owner, manager]);
 
   const translateSelection = useCallback(async (active: () => boolean) => {
     const { translateSelectionText } = await import("../../lib/selection-translation");

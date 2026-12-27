@@ -214,23 +214,28 @@ interface ParsedCronSpec {
 }
 
 function computeMinimumGap(minutes: number[], hours: Set<number>): number {
+  if (minutes.length === 0 || hours.size === 0) return 0;
   let gap = 24 * 60;
   for (let i = 1; i < minutes.length; i++) {
     const diff = minutes[i] - minutes[i - 1];
     if (diff < gap) gap = diff;
   }
-  let adjacentHours = false;
+  const span = minutes[minutes.length - 1] - minutes[0];
+  let firstHour = -1;
+  let lastHour = -1;
+  let prevHour = -1;
+  let hourDelta = 24;
   for (let h = 0; h < 24; h++) {
-    if (hours.has(h) && hours.has((h + 1) % 24)) {
-      adjacentHours = true;
-      break;
-    }
+    if (!hours.has(h)) continue;
+    if (firstHour < 0) firstHour = h;
+    if (prevHour >= 0 && h - prevHour < hourDelta) hourDelta = h - prevHour;
+    prevHour = h;
+    lastHour = h;
   }
-  if (adjacentHours && minutes.length > 0) {
-    const wrap = 60 - minutes[minutes.length - 1] + minutes[0];
-    if (wrap < gap) gap = wrap;
-  }
-  return gap;
+  const wrapDelta = 24 - lastHour + firstHour;
+  if (wrapDelta < hourDelta) hourDelta = wrapDelta;
+  const acrossHours = hourDelta * 60 - span;
+  return acrossHours < gap ? acrossHours : gap;
 }
 
 function hasReachableCronDate(

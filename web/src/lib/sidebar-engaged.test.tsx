@@ -2,7 +2,8 @@
 import { act, createElement, useRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { noteSidebarWalk, useHeldOrder, useSidebarEngaged, WALK_HOLD_MS } from "./sidebar-engaged";
+import { noteSidebarWalk, useSidebarEngaged, WALK_HOLD_MS } from "./sidebar-engaged";
+import { useHeldOrder } from "./held-order";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;

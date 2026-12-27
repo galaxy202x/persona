@@ -127,6 +127,11 @@ func (s *Service) loadInbox(ctx context.Context) bool {
 		b.stored(it)
 		b.publishItem(it.ID, it)
 	}
+	for _, it := range loaded {
+		if b.items[it.ID] == it {
+			b.seedCardFiling(it)
+		}
+	}
 	return true
 }
 
@@ -229,6 +234,8 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	b.mu.Lock()
 	b.forgetListed(changed)
 	rows := make([]db.InboxRow, 0, len(changed))
+	savedIDs := make([]string, 0, len(changed))
+	savedRows := make(map[string]*InboxItem, len(changed))
 	events := map[string][]assistantwire.ExternalInboxEvent{}
 	var reservations inboxreconcile.ReviewReceipts
 	now := time.Now()
@@ -268,6 +275,8 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 		raw, _ := json.Marshal(row)
 		receipt.Snapshot(row.SuggestSeq, len(changed) == 1 && len(raw) > 0)
 		rows = append(rows, db.InboxRow{ID: row.ID, Data: raw, UpdatedAt: row.UpdatedAt, DoneAt: row.DoneAt})
+		savedIDs = append(savedIDs, row.ID)
+		savedRows[row.ID] = row
 		if i < min(visible, 50) { // a first round's hundreds: the plugin reads the inbox if it wants them all
 			told = append(told, assistantwire.InboxChangedItem{ID: it.ID, Source: it.Source, Kind: it.Kind, Title: it.Title})
 		}
@@ -295,29 +304,31 @@ func (s *Service) saveInboxRows(ctx context.Context, changed, silent []*InboxIte
 	}
 	var plans []inboxautoagent.HardBrakeTarget
 	released := false
-	if finish != nil || len(events) != 0 || len(decisions) != 0 {
-		b.mu.Lock()
-		if finish != nil {
-			finish(failed)
-			b.forgetListed(changed)
-		}
+	b.mu.Lock()
+	if finish != nil {
+		finish(failed)
+		b.forgetListed(changed)
+	}
+	if len(decisions) != 0 {
 		plans, released = b.closing.Commit(decisions, failed, &b.hardBrakes, func(it *InboxItem) (string, bool, bool, *time.Time) {
 			return it.ID, b.filing[it.ID] != nil, b.items[it.ID] == it && !it.open(), it.DoneAt
 		}, func(id string) bool { return b.items[id] == nil || b.items[id].open() })
-		for _, it := range changed {
-			if sent := events[it.ID]; len(sent) > 0 && !failed[it.ID] {
-				if reservations.Duplicate(it.ID, it.ExternalReview) {
-					it.invalidateExternalReview()
-					b.touched(it.ID)
-				}
-				it.externalMoves = slices.DeleteFunc(it.externalMoves, func(e assistantwire.ExternalInboxEvent) bool {
-					return slices.ContainsFunc(sent, func(saved assistantwire.ExternalInboxEvent) bool { return e.Key == saved.Key })
-				})
-			}
-		}
-		b.mu.Unlock()
 	}
+	for _, it := range changed {
+		if sent := events[it.ID]; len(sent) > 0 && !failed[it.ID] {
+			if reservations.Duplicate(it.ID, it.ExternalReview) {
+				it.invalidateExternalReview()
+				b.touched(it.ID)
+			}
+			it.externalMoves = slices.DeleteFunc(it.externalMoves, func(e assistantwire.ExternalInboxEvent) bool {
+				return slices.ContainsFunc(sent, func(saved assistantwire.ExternalInboxEvent) bool { return e.Key == saved.Key })
+			})
+		}
+	}
+	filedTransitions := b.commitCardFilingLocked(savedIDs, savedRows, failed)
+	b.mu.Unlock()
 	b.saving.Unlock()
+	s.broadcastFiledMessageCards(ctx, filedTransitions)
 	if len(plans) > 0 {
 		go executeInboxHardBrakes(context.WithoutCancel(ctx), s, plans)
 	}

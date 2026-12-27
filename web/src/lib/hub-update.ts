@@ -85,6 +85,9 @@ export interface HubUpdateStatus {
     updated_at?: string;
     branch?: string;
     backup_id?: string;
+    /** The built-in features this release still carries; absent when it does not say, and from pushed statuses
+     *  (lib/update-pauses.ts). */
+    builtin_extensions?: string[];
   };
   state: string;
   progress?: string;
@@ -125,9 +128,11 @@ export function mergeRedactedHubUpdate(previous: HubUpdateStatus | undefined, up
   const sameSource = (previous.source ?? "release") === (update.source ?? "release");
   const previousLatest = previous.latest;
   const latest = update.latest;
-  const sameCandidate = sameSource && previousLatest && latest && previousLatest.version === latest.version &&
-    previousLatest.build === latest.build && previousLatest.commit === latest.commit && previousLatest.backup_id === latest.backup_id &&
-    previous.upgrade?.candidate_id === update.upgrade?.candidate_id;
+  const sameRelease = sameSource && previousLatest && latest && previousLatest.version === latest.version &&
+    previousLatest.build === latest.build && previousLatest.commit === latest.commit && previousLatest.backup_id === latest.backup_id;
+  const before = previous.upgrade?.candidate_id;
+  const after = update.upgrade?.candidate_id;
+  const sameCandidate = sameRelease && before === after;
   const sameClientWarning = Boolean(
     sameCandidate
     && previous.upgrade?.risk === "client_compat_warning"
@@ -145,7 +150,8 @@ export function mergeRedactedHubUpdate(previous: HubUpdateStatus | undefined, up
     hide_update_notice: update.hide_update_notice ?? previous.hide_update_notice,
     upgrade: mergedUpgrade,
     confirm_client_compat: update.confirm_client_compat ?? (sameClientWarning ? previous.confirm_client_compat : undefined),
-    latest: sameCandidate ? { ...latest, notes: previousLatest.notes } : latest,
+    // The ID comes with the first finding, after the release is announced: a missing one is not another candidate.
+    latest: sameRelease && (!before || !after || before === after) ? { ...latest, notes: previousLatest.notes, builtin_extensions: previousLatest.builtin_extensions } : latest,
     update_url: sameSource ? previous.update_url : undefined,
     update_url_from: sameSource ? previous.update_url_from : undefined,
     development: development && previousDevelopment ? {

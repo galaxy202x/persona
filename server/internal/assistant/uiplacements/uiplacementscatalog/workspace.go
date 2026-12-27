@@ -30,8 +30,11 @@ func filePreviewRegionDecls() []regionDecl {
 				hostedEntry("core/files.preview-reload", more, "web", "android", "ios").webPreAdoptionMount(hidden),
 				webEntry("core/files.preview-history", more).webPreAdoptionMount(hidden),
 				hostedEntry("core/files.preview-port", pinned, "web", "harmony", "ios"),
+				// On iOS, the primary surface FileViewer.swift pins archive-entry-download in the preview toolbar by default;
+				// ArchiveFileView.swift keeps it in the row context menu unless explicitly pinned (native-only rule, no extra mount).
 				hostedEntry("core/files.archive-entry-download", pinned, "web", "harmony", "ios").
-					recAtBoth("ios", more),
+					recAtBoth("ios", more).
+					hostPreAdoption("ios", pinned),
 				hostedEntry("core/files.archive-filter", pinned, "web", "harmony", "ios"),
 				hostedEntry("core/files.preview-share", hidden, "android").hostPreAdoption("android", more),
 			},

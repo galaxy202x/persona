@@ -11,8 +11,11 @@ import (
 	"time"
 )
 
-// SessionID is a Persona session id on the wire.
-type SessionID string
+// OrcaSessionID is a Persona session id on the wire.
+type OrcaSessionID string
+
+// SessionID preserves the Orca wire API name.
+type SessionID = OrcaSessionID
 
 // SpaceID is a worktree/space id on the wire.
 type SpaceID string

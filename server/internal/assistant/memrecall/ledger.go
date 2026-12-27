@@ -139,6 +139,181 @@ func (l *TurnRecallLedger) CommitUnifiedRecall(session string, ids []wire.Memory
 	appendBoundedIDs(&slot.unified.injectedOrder, slot.unified.injectedSet, ids, maxUnifiedSessionIDs)
 }
 
+// ActiveRecallExcludeIDs atomically collects the deduplicated union of item IDs
+// already delivered in session's current turn (slot.delivered with any
+// "memory-extension:" prefix stripped) and IDs injected by unified recall
+// (slot.unified.injectedOrder), bounded to maxUnifiedSessionIDs (64).
+// Current-turn delivered IDs take priority so long-session history never evicts
+// items already shown in this turn; remaining slots are filled from
+// slot.unified.injectedOrder in reverse (most-recent-first) order.
+func (l *TurnRecallLedger) ActiveRecallExcludeIDs(session string) []wire.MemoryRecallItemID {
+	session = strings.TrimSpace(session)
+	if l == nil || session == "" {
+		return nil
+	}
+	slot := l.lookupSlot(session)
+	if slot == nil {
+		return nil
+	}
+	slot.mu.Lock()
+	defer slot.mu.Unlock()
+	if len(slot.unified.injectedOrder) == 0 && len(slot.delivered) == 0 {
+		return nil
+	}
+	seen := make(map[wire.MemoryRecallItemID]bool, len(slot.unified.injectedOrder)+len(slot.delivered))
+	out := make([]wire.MemoryRecallItemID, 0, min(maxUnifiedSessionIDs, len(slot.unified.injectedOrder)+len(slot.delivered)))
+	add := func(raw string) bool {
+		id := wire.MemoryRecallItemID(strings.TrimPrefix(strings.TrimSpace(raw), unifiedRecallEntryIDPrefix))
+		if id == "" || seen[id] {
+			return false
+		}
+		if len(out) >= maxUnifiedSessionIDs {
+			return false
+		}
+		seen[id] = true
+		out = append(out, id)
+		return true
+	}
+	if len(slot.delivered) > 0 {
+		delivered := make([]string, 0, len(slot.delivered))
+		for raw := range slot.delivered {
+			id := strings.TrimPrefix(strings.TrimSpace(raw), unifiedRecallEntryIDPrefix)
+			if id != "" {
+				delivered = append(delivered, id)
+			}
+		}
+		slices.Sort(delivered)
+		for _, id := range delivered {
+			add(id)
+		}
+	}
+	for i := len(slot.unified.injectedOrder) - 1; i >= 0 && len(out) < maxUnifiedSessionIDs; i-- {
+		add(string(slot.unified.injectedOrder[i]))
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// SelectAndCommitActiveRecall atomically filters active memory.recall items
+// using a legacy boolean private-space flag, delegating to
+// SelectAndCommitActiveRecallForScene.
+func (l *TurnRecallLedger) SelectAndCommitActiveRecall(
+	session string,
+	items []wire.MemoryRecallItem,
+	isOwnerPrivate bool,
+	requestedDomain string,
+	maxItems int,
+	maxBytes int,
+	norm func(string) string,
+) []ActiveRecallItem {
+	sc := wire.MemoryCallerSceneWorkSpace
+	if isOwnerPrivate {
+		sc = wire.MemoryCallerSceneOwnerMain
+	}
+	return l.SelectAndCommitActiveRecallForScene(session, items, sc, requestedDomain, requestedDomain, nil, maxItems, maxBytes, norm)
+}
+
+// SelectAndCommitActiveRecallForScene atomically filters active memory.recall
+// items through recallItemAllowedForSceneDomain and normalized-line/ID
+// deduplication against both slot.delivered/slot.normTexts and
+// slot.unified.injectedSet, enforces maxItems and maxBytes, and dual-writes
+// accepted entries to both ledgers without flipping slot.unified.opened.
+func (l *TurnRecallLedger) SelectAndCommitActiveRecallForScene(
+	session string,
+	items []wire.MemoryRecallItem,
+	callerScene wire.MemoryCallerScene,
+	effectiveDomain string,
+	explicitDomain string,
+	authorizedTiers []string,
+	maxItems int,
+	maxBytes int,
+	norm func(string) string,
+) []ActiveRecallItem {
+	if len(items) == 0 || maxItems <= 0 || maxBytes <= 0 {
+		return nil
+	}
+	if norm == nil {
+		norm = func(s string) string { return strings.ToLower(strings.Join(strings.Fields(s), " ")) }
+	}
+	var slot *sessionSlot
+	session = strings.TrimSpace(session)
+	if l != nil && session != "" {
+		slot = l.getOrCreateSlot(session)
+		slot.mu.Lock()
+		defer slot.mu.Unlock()
+		if slot.delivered == nil {
+			slot.delivered = map[string]bool{}
+		}
+		if slot.normTexts == nil {
+			slot.normTexts = map[string]bool{}
+		}
+		if slot.unified.injectedSet == nil {
+			slot.unified.injectedSet = make(map[wire.MemoryRecallItemID]bool)
+		}
+	}
+
+	var accepted []ActiveRecallItem
+	var acceptedIDs []wire.MemoryRecallItemID
+	remaining := maxBytes
+	seenLine := make(map[string]bool, len(items))
+	seenID := make(map[string]bool, len(items))
+	for _, it := range items {
+		if len(accepted) >= maxItems {
+			break
+		}
+		if !recallItemAllowedForSceneDomain(it, callerScene, effectiveDomain, explicitDomain, authorizedTiers) {
+			continue
+		}
+		line := formatRecallItemLine(it)
+		if line == "" {
+			continue
+		}
+		key := norm(line)
+		if key == "" || seenLine[key] {
+			continue
+		}
+		rawID := strings.TrimPrefix(strings.TrimSpace(string(it.ID)), unifiedRecallEntryIDPrefix)
+		prefixedID := ""
+		if rawID != "" {
+			prefixedID = unifiedRecallEntryIDPrefix + rawID
+			if seenID[rawID] {
+				continue
+			}
+		}
+		if slot != nil {
+			if slot.normTexts[key] {
+				continue
+			}
+			if rawID != "" && (slot.delivered[rawID] || slot.delivered[prefixedID] || slot.unified.injectedSet[wire.MemoryRecallItemID(rawID)] || slot.unified.injectedSet[wire.MemoryRecallItemID(prefixedID)]) {
+				continue
+			}
+		}
+		if len(line) > remaining {
+			continue
+		}
+		seenLine[key] = true
+		if rawID != "" {
+			seenID[rawID] = true
+		}
+		remaining -= len(line)
+		if slot != nil {
+			slot.normTexts[key] = true
+			if rawID != "" {
+				slot.delivered[rawID] = true
+				slot.delivered[prefixedID] = true
+				acceptedIDs = append(acceptedIDs, wire.MemoryRecallItemID(rawID))
+			}
+		}
+		accepted = append(accepted, ActiveRecallItem{id: rawID, text: line})
+	}
+	if slot != nil && len(acceptedIDs) > 0 {
+		appendBoundedIDs(&slot.unified.injectedOrder, slot.unified.injectedSet, acceptedIDs, maxUnifiedSessionIDs)
+	}
+	return accepted
+}
+
 // ToolErrorSeenIDs returns a bounded snapshot of item IDs already surfaced by
 // tool_error recall in session.
 func (l *TurnRecallLedger) ToolErrorSeenIDs(session string) []wire.MemoryRecallItemID {

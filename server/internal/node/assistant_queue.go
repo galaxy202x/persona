@@ -46,9 +46,10 @@ type assistantInput struct {
 	skillOwner  string // whose skills text picks from (withSkillOwner), "" when it picks none
 	beforeWrite func() error
 	// urgent: inserted through the opt-in urgent A2A channel so subsequent normal inputs stay behind it.
-	urgent bool
-	back   bool                    // taken back before it started (stopForRewind)
-	turn   runtimeextras.TurnInput // the message it carries, for the report of the turn that runs it (turnStarted)
+	urgent  bool
+	back    bool                    // taken back before it started (stopForRewind)
+	turn    runtimeextras.TurnInput // the message it carries, for the report of the turn that runs it (turnStarted)
+	midTurn bool                    // written while a turn ran: that turn ends without it, so it can be taken back before it is typed
 	// recoverID: the app's original delivery ID for an ordinary TUI input
 	recoverID string
 }
@@ -166,12 +167,50 @@ func (n *Node) assistantQueueProc(id string) (*assistantProc, error) {
 }
 
 // assistantEditQueue leaves the messages listed in keep queued, in that order, and takes the others out (#4342).
-// keep indexes the queue as listed (Session.Queued). Only what has to move is touched: when the kept ones stay in
+// keep indexes the queue as listed (Session.Queued); expected is that list, when the app names it. Only what has to move is touched: when the kept ones stay in
 // their order the others are cancelled; otherwise everything from the first moved one on is cancelled and the kept
 // ones are written again in the new order. A message taken in meanwhile can't be cancelled: it is not written again,
 // and when it was one to take out the answer is a refusal (it went to Persona).
-func (n *Node) assistantEditQueue(ctx context.Context, id string, keep []int) (proto.QueueEdit, error) {
-	return nodeassistant.W122QueueEdit(w122QueueDeps{n}, ctx, id, keep)
+func (n *Node) assistantEditQueue(ctx context.Context, id string, keep []int, expected []string) (proto.QueueEdit, error) {
+	return nodeassistant.W122QueueEdit(w122QueueDeps{n}, ctx, id, keep, expected)
+}
+
+// ownerInputsLocked is what the owner's apps sent an interactive Claude Code (p.mu held); nil for any other process.
+func (p *assistantProc) ownerInputsLocked() (out []tuisubmit.OwnerInput) {
+	for _, w := range p.written {
+		if p.tui && p.tuiNote == "" && w.recoverID != "" {
+			out = append(out, tuisubmit.NewOwnerInput(w.id, w.recoverID, w.text, w.images, w.midTurn))
+		}
+	}
+	return out
+}
+
+// inputWaiting applies the bridge's word on what waits for its typing, and on the message it took back.
+func (n *Node) inputWaiting(p *assistantProc, waiting []string, withdrawn string) {
+	p.mu.Lock()
+	p.waiting = waiting
+	back := ""
+	if i := slices.IndexFunc(p.written, func(w assistantInput) bool { return w.id == withdrawn }); i >= 0 {
+		back = p.written[i].recoverID
+		p.written = slices.Delete(p.written, i, i+1)
+	}
+	p.mu.Unlock()
+	n.echoes.markQueuedWithdrawn(p.id, back, time.Now()) // other clients drop their copy of it
+	n.notifySessionsSoon()
+}
+
+// assistantWithdraw takes back one message of the owner's by its client_msg_id from an interactive Claude Code.
+func (n *Node) assistantWithdraw(ctx context.Context, id, clientMsgID string) (proto.QueueEdit, error) {
+	p := n.localSessionProc(id)
+	if p == nil {
+		p = &assistantProc{}
+	}
+	p.mu.Lock()
+	written := p.ownerInputsLocked()
+	p.mu.Unlock()
+	return tuisubmit.TakeBack(ctx, written, clientMsgID, p.controlAnswer, func(code, message string) error {
+		return refusal(code, message, map[string]any{"reason": code}) // the hub words it by its reason
+	})
 }
 
 // cancelQueued drops a waiting message from claude's queue: false when it was not waiting any more.
@@ -307,9 +346,9 @@ func (d w122QueueDeps) W122ProcFor(process any) nodeassistant.W122QueueProc {
 	}
 	return w122QueueProcAdapter{p: p}
 }
-func (d w122QueueDeps) W122CodexEdit(ctx context.Context, process any, keep []int) (proto.QueueEdit, error) {
+func (d w122QueueDeps) W122CodexEdit(ctx context.Context, process any, keep []int, expected []string) (proto.QueueEdit, error) {
 	p, _ := process.(*assistantProc)
-	return d.n.assistantCodexEditQueue(ctx, p, keep)
+	return d.n.assistantCodexEditQueue(ctx, p, keep, expected)
 }
 func (d w122QueueDeps) W122WriteAgain(ctx context.Context, process any, item nodeassistant.W122QueueItem) error {
 	p, _ := process.(*assistantProc)

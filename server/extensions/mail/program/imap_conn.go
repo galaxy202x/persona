@@ -44,7 +44,9 @@ func (h imapHost) Accounts() []*MailAccount {
 	return h.snapshotLocked()
 }
 func (h imapHost) Grant(a *MailAccount) (*portable.Grant, error) { return h.grant(a) }
-func (h imapHost) RecordLogin(a *MailAccount, err error) bool    { return h.recordLogin(a, err) }
+func (h imapHost) RecordLogin(a *MailAccount, g *portable.Grant, err error) bool {
+	return h.recordLoginGrant(a, g, err)
+}
 func (h imapHost) Dial(ctx context.Context, a *MailAccount) (*imapclient.Client, error) {
 	return h.dialIMAP(ctx, a)
 }

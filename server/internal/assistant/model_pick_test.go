@@ -29,7 +29,7 @@ func TestCarriedMainStartIgnoresUnnamedServiceTier(t *testing.T) {
 	if r := putPick(t, s, "main", `{"launcher":"cx","model":"gpt-5","effort":"low"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
-	if _, err := s.clearMain(ctx, ""); err != nil {
+	if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	code, _ := startConv(t, s, `{"prompt":"hi","main":true,"service_tier":"priority"}`)
@@ -846,7 +846,7 @@ func TestClearCarriesTheMainPick(t *testing.T) {
 	if r := putPick(t, s, "main", `{"launcher":"cx","model":"gpt-5","effort":"high"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
-	if _, err := s.clearMain(ctx, ""); err != nil {
+	if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	// An effort without a launcher or model does not change the carried pick, even on its first turn.
@@ -858,7 +858,7 @@ func TestClearCarriesTheMainPick(t *testing.T) {
 		t.Fatalf("first message after /clear: %v", p)
 	}
 	// Carried once: the next new main conversation does not get it again.
-	if _, _, err := s.newMain(ctx, false, ""); err != nil {
+	if _, _, err := s.mainConversation().Renew(ctx, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	code, sess = startConv(t, s, `{"prompt":"hi","main":true}`)
@@ -908,7 +908,7 @@ func TestACarriedPickThatCantRunIsRefusedOnce(t *testing.T) {
 			if err := s.models().SetModelPick(ctx, "main", &models.ModelPick{MachineID: "server", Launcher: c.launcher, At: time.Now()}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.clearMain(ctx, ""); err != nil {
+			if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 				t.Fatal(err)
 			}
 			r := appRequest(t, s, "POST", "/api/v1/assistant/conversations", `{"prompt":"hi","main":true}`, "en")
@@ -934,10 +934,10 @@ func TestNewMainChatAfterClearDropsTheCarriedPick(t *testing.T) {
 	if r := putPick(t, s, "main", `{"launcher":"cx"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
-	if _, err := s.clearMain(ctx, ""); err != nil {
+	if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.newMain(ctx, false, ""); err != nil {
+	if _, _, err := s.mainConversation().Renew(ctx, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	if code, sess := startConv(t, s, `{"prompt":"hi","main":true}`); code != 200 || sess.ModelPick != nil || f.lastSend(t)["launcher"] != "gw" {
@@ -953,7 +953,7 @@ func TestClearTwiceKeepsTheCarriedPick(t *testing.T) {
 		t.Fatal(r.Body.String())
 	}
 	for range 2 {
-		if _, err := s.clearMain(ctx, ""); err != nil {
+		if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -970,7 +970,7 @@ func TestWarmAfterClearTakesTheCarriedPick(t *testing.T) {
 	if r := putPick(t, s, "main", `{"launcher":"cx","model":"gpt-5"}`); r.Code != 200 {
 		t.Fatal(r.Body.String())
 	}
-	if _, err := s.clearMain(ctx, ""); err != nil {
+	if _, err := s.mainConversation().Clear(ctx, ""); err != nil {
 		t.Fatal(err)
 	}
 	s.warm("")

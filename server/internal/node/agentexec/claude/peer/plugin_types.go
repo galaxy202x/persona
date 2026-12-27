@@ -1,6 +1,7 @@
 package peer
 
 import (
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -230,12 +231,20 @@ type pluginRegistry struct {
 // PluginRegistry is the cross-package alias.
 type PluginRegistry = pluginRegistry
 
-// ClipReason bounds a plugin-supplied reason/version string.
+// ClipReason bounds a plugin-supplied reason/version string to at most 64 bytes
+// without splitting a multi-byte UTF-8 rune.
 func ClipReason(s string) string {
-	if len(s) > 64 {
-		return s[:64]
+	if len(s) <= 64 {
+		return s
 	}
-	return s
+	n := 0
+	for i := range s {
+		if i > 64 {
+			break
+		}
+		n = i
+	}
+	return s[:n]
 }
 
 // ValidReqID matches the plugin bridge's ID format: 1..128 ASCII letters,
@@ -256,27 +265,5 @@ func ValidReqID(id string) bool {
 // PermAttempt salts the interaction id with (pid, reqID) so concurrent
 // processes reusing a req_id never collide; renewals stay deterministic.
 func PermAttempt(pid int, reqID string) string {
-	return "p" + itoa(pid) + ":" + reqID
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var b [20]byte
-	i := len(b)
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		i--
-		b[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		b[i] = '-'
-	}
-	return string(b[i:])
+	return "p" + strconv.Itoa(pid) + ":" + reqID
 }

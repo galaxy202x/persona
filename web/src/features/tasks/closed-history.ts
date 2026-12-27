@@ -1,9 +1,6 @@
 import { api, credentialOwner, errorText } from "../../lib/api";
-import {
-  noteScopedConversationTasks,
-  reconcileScopedConversationTasks,
-  resetScopedConversationMemberships as resetScopedConversationMembershipsStore,
-} from "../../lib/task-conversation-memberships";
+import { resetScopedConversationMemberships as resetScopedConversationMembershipsStore } from "../../lib/task-conversation-memberships";
+import { noteScopedConversationTasks, reconcileScopedConversationTasks } from "../../lib/conversation-task-scope";
 import { noteItemManager, sameManager, stampedHeaders } from "../../lib/manager-choice";
 import { currentRoster } from "../../lib/managers";
 import { getState, setClosedHistoryLoading, updateTodoCache, type State } from "../../lib/store";
@@ -22,14 +19,8 @@ import type { TodoClosedCursor, TodoPageMetadata } from "../../lib/todo-board-wi
 
 export const TODO_RELATED_CONVERSATION_FEATURE = "todo_related_conversation";
 
-export {
-  forgetScopedTaskMembership,
-  invalidateScopedTaskMembership,
-  noteScopedConversationTasks,
-  reconcileScopedConversationTasks,
-  scopedTaskIdsForConversation,
-  subscribeScopedConversationMemberships,
-} from "../../lib/task-conversation-memberships";
+export { forgetScopedTaskMembership } from "../../lib/task-conversation-memberships";
+export { invalidateScopedTaskMembership, noteScopedConversationTasks, reconcileScopedConversationTasks, scopedTaskIdsForConversation, subscribeScopedConversationMemberships } from "../../lib/conversation-task-scope";
 
 /**
  * A first-page Core read becomes a complete reread once its cursor reaches the end. Pages are sequential for one

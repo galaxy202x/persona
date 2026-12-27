@@ -1,0 +1,108 @@
+{
+  "string": [
+    {
+      "name": "role_pipeline_attention_needs_owner",
+      "value": "Needs your action"
+    },
+    {
+      "name": "role_pipeline_attention_auto",
+      "value": "Auto-processing"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent",
+      "value": "{role} is working on it"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent_plain",
+      "value": "Stage Agent is working on it"
+    },
+    {
+      "name": "role_pipeline_handler_supervisor",
+      "value": "Supervisor is handling it"
+    },
+    {
+      "name": "role_pipeline_handler_external_wait",
+      "value": "Waiting on an outside step"
+    },
+    {
+      "name": "role_pipeline_handler_owner",
+      "value": "Waiting for you"
+    },
+    {
+      "name": "role_pipeline_handler_retry",
+      "value": "Auto retry {count}/{max}"
+    },
+    {
+      "name": "role_pipeline_technical_details",
+      "value": "Technical details"
+    },
+    {
+      "name": "role_pipeline_recovery_title",
+      "value": "Recovery actions"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_stage",
+      "value": "Retry stage"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_start",
+      "value": "Retry start"
+    },
+    {
+      "name": "role_pipeline_recovery_nudge_receipt",
+      "value": "Ask for progress"
+    },
+    {
+      "name": "role_pipeline_recovery_unblock",
+      "value": "Unblock"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_review",
+      "value": "Skip review"
+    },
+    {
+      "name": "role_pipeline_recovery_handoff_supervisor",
+      "value": "Hand to supervisor"
+    },
+    {
+      "name": "role_pipeline_recovery_archive",
+      "value": "Archive pipeline"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_title",
+      "value": "Skip the review?"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_message",
+      "value": "Persona marks this pipeline complete without waiting for a review. The work and its reports stay."
+    },
+    {
+      "name": "role_pipeline_recovery_skip_confirm",
+      "value": "Confirm skip review"
+    },
+    {
+      "name": "role_pipeline_recovery_done",
+      "value": "Action sent"
+    },
+    {
+      "name": "role_pipeline_recovery_err_refresh",
+      "value": "The pipeline changed, so it was refreshed. Try again."
+    },
+    {
+      "name": "role_pipeline_recovery_err_not_allowed",
+      "value": "This action isn't available right now. The pipeline was refreshed."
+    },
+    {
+      "name": "role_pipeline_recovery_err_failed",
+      "value": "The action couldn't be completed. Please try again."
+    },
+    {
+      "name": "role_pipeline_resume_rework",
+      "value": "Continue rework"
+    },
+    {
+      "name": "role_pipeline_resume_stage",
+      "value": "Retry stage"
+    }
+  ]
+}

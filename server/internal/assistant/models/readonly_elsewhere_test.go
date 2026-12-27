@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -168,6 +169,7 @@ func TestWhoStandsInForReadonlyWork(t *testing.T) {
 		want      string // the launcher; "" for the refusal
 		outside   bool   // it is not one of the role's
 		chosen    bool   // the refusal is about the Agent somebody chose, not about the computer
+		unsure    bool   // or that may be the role as the page showed it
 	}{
 		{name: "in the order launchers replace each other", want: "claude", outside: true},
 		{name: "a hidden one is left alone", hidden: []string{"claude"}, want: "codex", outside: true},
@@ -183,7 +185,9 @@ func TestWhoStandsInForReadonlyWork(t *testing.T) {
 		{name: "a swap to the role as it is stored", draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Model: "the-role-s-model"}, want: "claude", outside: true},
 		{name: "a swap to the role on another Agent", draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Runtime: "codex"}, chosen: true},
 		{name: "a swap to a role with another candidate", role: []string{"agy-first", "codex"}, draft: own, want: "codex"},
-		{name: "a swap to the role with another model", draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Model: "their-model"}, chosen: true},
+		{name: "a swap to the role with another model", draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Model: "their-model"}, chosen: true, unsure: true},
+		{name: "a swap to an Agent that is not the role's", launchers: []proto.Launcher{{Name: "agy-other", Agent: "agy", Source: "zshrc"}},
+			draft: assistantwire.LaunchDraftInput{Launcher: "agy-other"}, chosen: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			launchers := append([]proto.Launcher{{Name: "agy-first", Agent: "agy", Source: "zshrc"}, {Name: "codex", Agent: "codex", Source: "zshrc"},
@@ -215,7 +219,8 @@ func TestWhoStandsInForReadonlyWork(t *testing.T) {
 			wire, _, err := c.ResolveTaskPlacement(t.Context(), readonlyStageRequest(tc.draft))
 			if tc.want == "" {
 				var none *assistantwire.NoReadonlyAgentError
-				if tc.chosen == errors.As(err, &none) || !tc.chosen && !refusedReadonly(err) || wire.LegacyLauncher != "" {
+				var cut *assistantwire.ReadonlySearchCutError
+				if tc.chosen == errors.As(err, &none) || tc.unsure != errors.As(err, &cut) || !tc.chosen && !refusedReadonly(err) || wire.LegacyLauncher != "" {
 					t.Fatalf("launch = %s %+v, %v; want the refusal", wire.LegacyLauncher, wire.ReadonlyFallback, err)
 				}
 				return
@@ -247,6 +252,18 @@ func (h *slowComputer) MachineByName(ctx context.Context, name string) (assistan
 
 func (h *slowComputer) Store() platform.Store {
 	return unreadSetting{h.roleLaunchTestHost.Store(), h.unread}
+}
+
+// invalidatingComputer drops the launcher-list cache on every launch lookup, standing in for a computer that stops
+// answering after its list was read and before the stand-in is tried.
+type invalidatingComputer struct {
+	*roleLaunchTestHost
+	c *Component
+}
+
+func (h *invalidatingComputer) MachineByName(ctx context.Context, name string) (assistantwire.Device, bool) {
+	h.c.InvalidateLauncherListCache(name)
+	return h.roleLaunchTestHost.MachineByName(ctx, name)
 }
 
 type unreadSetting struct {
@@ -329,8 +346,10 @@ func TestSearchForAStandInStopsGoingOn(t *testing.T) {
 				refusal := &rpc.Error{Code: "readonly_unsupported", Message: "Antigravity cannot enforce read-only access on box."}
 				wire, _, err := c.readonlyElsewhere(ctx, readonlyStageRequest(assistantwire.LaunchDraftInput{Preset: "@core"}), refusal)
 				var none *assistantwire.NoReadonlyAgentError
-				if said := errors.As(err, &none); wire.LegacyLauncher != tc.want || said != tc.none || tc.want != "" && err != nil || tc.want == "" && !said && err != error(refusal) {
-					t.Errorf("launch = %q, %v; want %q, or the refusal (said that none can: %v)", wire.LegacyLauncher, err, tc.want, tc.none)
+				var cut *assistantwire.ReadonlySearchCutError // every search that ends without an answer says so
+				if said, unsure := errors.As(err, &none), errors.As(err, &cut); wire.LegacyLauncher != tc.want || said != tc.none || unsure != (tc.want == "" && !tc.none) ||
+					tc.want != "" && err != nil || tc.want == "" && !errors.Is(err, refusal) {
+					t.Errorf("launch = %q, %T; want %q, or the refusal (said that none can: %v)", wire.LegacyLauncher, err, tc.want, tc.none)
 				}
 				if tried == (tc.noList || tc.unread != "") {
 					t.Errorf("a launcher was tried: %v", tried)
@@ -338,4 +357,204 @@ func TestSearchForAStandInStopsGoingOn(t *testing.T) {
 			})
 		})
 	}
+}
+
+// A read that fails while the stand-ins are being tried leaves the search uncertain: the computer dropped off after its
+// list was read, so the owner must not be told that no Agent there can start. The original refusal stays the cause and
+// the search may retry.
+func TestTransientReadFailureCutsTheStandInSearch(t *testing.T) {
+	launchers := []proto.Launcher{{Name: "agy-first", Agent: "agy", Source: "zshrc"}}
+	c, h := newRoleLaunchComponent(t, launchers...)
+	c.models.Zshrc = map[string][]proto.Launcher{"box": launchers}
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"core": {Launcher: "agy-first"}})
+	c.host = &invalidatingComputer{roleLaunchTestHost: h, c: c}
+	listCalls := 0
+	h.HandleCalls(func(ctx context.Context, _, method string, _ any) (any, error) {
+		if method == assistantwire.DeviceLaunchersList {
+			listCalls++
+			if listCalls == 1 {
+				return map[string]any{"launchers": launchers}, nil
+			}
+			return nil, &rpc.Error{Code: devicewire.CodeMachineOffline, Message: "the node is gone"}
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	refusal := &rpc.Error{Code: "readonly_unsupported", Message: "Antigravity cannot enforce read-only access on box."}
+	wire, _, err := c.readonlyElsewhere(t.Context(), readonlyStageRequest(assistantwire.LaunchDraftInput{Preset: "@core"}), refusal)
+	var none *assistantwire.NoReadonlyAgentError
+	var cut *assistantwire.ReadonlySearchCutError
+	if wire.LegacyLauncher != "" {
+		t.Fatalf("launch = %+v, %v; nothing should start", wire, err)
+	}
+	if !errors.As(err, &cut) || errors.As(err, &none) {
+		t.Fatalf("err = %T %v; want ReadonlySearchCutError and not NoReadonlyAgentError", err, err)
+	}
+	if !errors.Is(err, refusal) {
+		t.Fatalf("the original refusal must remain the cause: %v", err)
+	}
+	// The transient read failure stays in the cause chain, not just the cut type.
+	var codes []string
+	var walk func(error)
+	walk = func(e error) {
+		if e == nil {
+			return
+		}
+		var node *rpc.Error
+		if errors.As(e, &node) {
+			codes = append(codes, node.Code)
+		}
+		if joined, ok := e.(interface{ Unwrap() []error }); ok {
+			for _, child := range joined.Unwrap() {
+				walk(child)
+			}
+			return
+		}
+		walk(errors.Unwrap(e))
+	}
+	walk(err)
+	if !slices.Contains(codes, devicewire.CodeMachineOffline) {
+		t.Fatalf("the transient read error must stay in the cause chain (%v): %v", codes, err)
+	}
+}
+
+// The stand-in budget starts after the launcher list and the role's own Agents have been read. A slow query before the
+// search must not leave the first stand-in untried, while the search still stops launching new ones after the budget.
+func TestStandInBudgetIsForTheSearchNotTheDiscovery(t *testing.T) {
+	slow := readonlyElsewhereMost + 500*time.Millisecond
+	launchers := []proto.Launcher{
+		{Name: "agy-first", Agent: "agy", Source: "zshrc"},
+		{Name: "claude", Agent: "claude", Source: "zshrc"},
+	}
+	for _, tc := range []struct {
+		name     string
+		slowList bool
+		slowSelf bool
+		draft    assistantwire.LaunchDraftInput
+	}{
+		{name: "the launcher list takes the budget", slowList: true},
+		{name: "the role's own Agents after a swap take the budget", slowSelf: true,
+			draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Runtime: "agy", Model: "the-role-s-model"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				c, h := newRoleLaunchComponent(t, launchers...)
+				c.models.Zshrc = map[string][]proto.Launcher{"box": launchers}
+				tier := ModelTier{CandidatePolicy: CandidatePolicyOrdered}
+				tier.Candidates = append(tier.Candidates, TierCandidate{Launcher: "agy-first", Model: "the-role-s-model"})
+				tier.Normalize()
+				putRoleLaunchProfile(t, h, map[string]ModelTier{"core": tier})
+				listCalls := 0
+				if tc.slowList {
+					h.HandleCalls(func(ctx context.Context, _, method string, _ any) (any, error) {
+						if method == assistantwire.DeviceLaunchersList {
+							listCalls++
+							select {
+							case <-ctx.Done():
+								return nil, ctx.Err()
+							case <-time.After(slow):
+							}
+							return map[string]any{"launchers": launchers}, nil
+						}
+						return nil, assistantwire.ErrNoDevice
+					})
+				} else {
+					h.HandleCalls(launchersOnly(launchers))
+					c.host = &slowComputer{roleLaunchTestHost: h, looked: func(ctx context.Context) {
+						select {
+						case <-ctx.Done():
+						case <-time.After(slow):
+						}
+					}}
+				}
+				refusal := &rpc.Error{Code: "readonly_unsupported", Message: "Antigravity cannot enforce read-only access on box."}
+				draft := tc.draft
+				draft.Preset = "@core"
+				wire, _, err := c.readonlyElsewhere(t.Context(), readonlyStageRequest(draft), refusal)
+				if err != nil || wire.LegacyLauncher != "claude" || wire.Capability != "readonly" || wire.ReadonlyFallback == nil {
+					t.Fatalf("launch = %+v, %v; want the claude stand-in", wire, err)
+				}
+				if tc.slowList && listCalls != 1 {
+					t.Fatalf("the list was read %d times", listCalls)
+				}
+			})
+		})
+	}
+}
+
+// A web swap sends the launcher, runtime and the default model the page showed. If that default changed by a later
+// retry, the carried model is still the role's default and another Agent may stand in. Without the runtime the model is
+// not provably a default, so the pick stays uncertain and no Agent is switched.
+func TestWebSwapWithAChangedDefaultModelStillStandsIn(t *testing.T) {
+	launchers := []proto.Launcher{
+		{Name: "agy-first", Agent: "agy", Source: "zshrc"},
+		{Name: "claude", Agent: "claude", Source: "zshrc"},
+	}
+	for _, tc := range []struct {
+		name    string
+		draft   assistantwire.LaunchDraftInput
+		standin bool
+	}{
+		{name: "the full web projection carries a stale default", standin: true,
+			draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Runtime: "agy", Model: "the-model-the-page-showed"}},
+		{name: "launcher and model without the runtime stay uncertain",
+			draft: assistantwire.LaunchDraftInput{Launcher: "agy-first", Model: "the-model-the-page-showed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t, launchers...)
+			c.models.Zshrc = map[string][]proto.Launcher{"box": launchers}
+			tier := ModelTier{CandidatePolicy: CandidatePolicyOrdered}
+			tier.Candidates = append(tier.Candidates, TierCandidate{Launcher: "agy-first", Model: "the-role-s-model"})
+			tier.Normalize()
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"core": tier})
+			tc.draft.Preset = "@core"
+			wire, _, err := c.ResolveTaskPlacement(t.Context(), readonlyStageRequest(tc.draft))
+			if tc.standin {
+				if err != nil || wire.LegacyLauncher != "claude" || wire.Capability != "readonly" || wire.ReadonlyFallback == nil {
+					t.Fatalf("launch = %+v, %v; want the claude stand-in", wire, err)
+				}
+				return
+			}
+			var cut *assistantwire.ReadonlySearchCutError
+			if !errors.As(err, &cut) || wire.LegacyLauncher != "" {
+				t.Fatalf("launch = %+v, %v; want the search cut short and no start", wire, err)
+			}
+		})
+	}
+}
+
+// Whatever the role's carried model is, a swap that reaches another Agent stays read-only on this computer, and no
+// writable launch is ever returned from the relaxed model boundary.
+func TestSwappedModelSearchNeverStartsWritable(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		enforcing := []string{"claude", "codex"}
+		launchers := []proto.Launcher{
+			{Name: "agy-first", Agent: "agy", Source: "zshrc"},
+			{Name: "claude", Agent: "claude", Source: "zshrc"},
+		}
+		if rapid.Bool().Draw(rt, "add codex") {
+			launchers = append(launchers, proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"})
+		}
+		c, h := newRoleLaunchComponent(t, launchers...)
+		c.models.Zshrc = map[string][]proto.Launcher{"box": launchers}
+		tier := ModelTier{CandidatePolicy: CandidatePolicyOrdered}
+		tier.Candidates = append(tier.Candidates, TierCandidate{Launcher: "agy-first", Model: "role-default"})
+		tier.Normalize()
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"core": tier})
+		runtime := rapid.SampledFrom([]string{"agy", ""}).Draw(rt, "runtime the page sent")
+		model := rapid.SampledFrom([]string{"role-default", "stale-page-model", ""}).Draw(rt, "model the page sent")
+		draft := assistantwire.LaunchDraftInput{Preset: "@core", Launcher: "agy-first", Runtime: runtime, Model: model}
+		wire, _, err := c.ResolveTaskPlacement(t.Context(), readonlyStageRequest(draft))
+		if err != nil {
+			if wire.LegacyLauncher != "" {
+				rt.Fatalf("a refused launch names %q", wire.LegacyLauncher)
+			}
+			return
+		}
+		if wire.Capability != "readonly" || wire.Machine != "box" || !slices.Contains(enforcing, wire.LegacyLauncher) {
+			rt.Fatalf("the stand-in started %+v", wire)
+		}
+		if wire.ReadonlyFallback == nil || strings.TrimSpace(wire.ReadonlyFallback.Preferred) == "" {
+			rt.Fatalf("the stand-in must be recorded: %+v", wire)
+		}
+	})
 }

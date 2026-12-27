@@ -49,7 +49,7 @@ struct ReplyUsageFooter: View {
         let view = usage[item.id]
         if let group, answers.contains(item.id), let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
            case let row = ReplyTranslations.shared.row(RowMemo.renderKey(memoScope, item)),
-           (showsTranslate && ReplyLanguage.offersTranslation(item.textLang, target: ReplyTranslations.target)) || row.translating(text) {
+           (showsTranslate && !TranslationSwitch.shared.isOff(group) && ReplyLanguage.offersTranslation(item.textLang, target: ReplyTranslations.target)) || row.translating(text) {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 ReplyTranslationStatus(row: row, text: text)
                 HStack(spacing: Theme.Space.sm) {
@@ -132,6 +132,7 @@ extension ReplyTranslations {
         guard !bar.isUser, !bar.pending, let item = bar.starItem, let group, finished,
               let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
         let key = RowMemo.renderKey(memoScope, item)
+        guard !TranslationSwitch.shared.isOff(group) || row(key).translating(text) else { return nil }
         if !includesFooter {
             guard !ReplyLanguage.offersTranslation(item.textLang, target: Self.target), !row(key).translating(text) else { return nil }
         }

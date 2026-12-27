@@ -105,8 +105,12 @@ func checkSettingValue(def SettingView, value any) error {
 	return nil
 }
 
+var utf8BOMBytes = []byte{0xEF, 0xBB, 0xBF}
+
+const utf8BOM = "\xef\xbb\xbf"
+
 func parseJSONObjectRaw(path string, b []byte) (map[string]json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(b)
+	trimmed := bytes.TrimSpace(bytes.TrimPrefix(b, utf8BOMBytes))
 	if len(trimmed) == 0 {
 		return map[string]json.RawMessage{}, nil
 	}
@@ -311,6 +315,7 @@ func EditOmpSettingYAML(existing []byte, key string, value any) ([]byte, error) 
 
 // YAMLSimpleParse parses top-level and two-level nested YAML key-value entries.
 func YAMLSimpleParse(text string) []YAMLEntry {
+	text = strings.TrimPrefix(text, utf8BOM)
 	var out []YAMLEntry
 	indexByKey := map[string]int{}
 	set := func(k string, v any) {
@@ -360,6 +365,7 @@ func YAMLSimpleParse(text string) []YAMLEntry {
 // YAMLSimpleSet updates or removes key in text while preserving unrelated YAML
 // lines, comments, section indentation, and CRLF/LF line endings.
 func YAMLSimpleSet(text, key string, value any) string {
+	text = strings.TrimPrefix(text, utf8BOM)
 	eol := "\n"
 	if strings.Contains(text, "\r\n") {
 		eol = "\r\n"

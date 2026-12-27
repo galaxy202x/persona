@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -42,7 +43,7 @@ func TestHandoffConcurrentEditPostgres(t *testing.T) {
 				t.Fatalf("direction edit lost: %+v %v", dirs, err)
 			}
 			var count int
-			if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM settings WHERE key IN ($1,$2) AND value <> '{}'::jsonb`, convpins.ArchiveKey, convpins.DirectionHandoffsKey).Scan(&count); err != nil || count != 0 {
+			if err := conn.QueryRow(t.Context(), `SELECT count(*) FROM settings WHERE key IN ($1,$2) AND value <> '{}'::jsonb`, archive.Key, convpins.DirectionHandoffsKey).Scan(&count); err != nil || count != 0 {
 				t.Fatalf("archive or pending handoff changed: %d %v", count, err)
 			}
 		})

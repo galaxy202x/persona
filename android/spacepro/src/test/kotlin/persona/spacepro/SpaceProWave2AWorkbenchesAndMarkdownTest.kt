@@ -465,6 +465,10 @@ class SpaceProWave2AWorkbenchesAndMarkdownTest {
 
         // 6. Create New Chat selects new assistant session and exits web/settings overlays
         controller.openHubWebDestination(HubWebDestination.Inbox, forceWeb = true)
+        controller.createNewAssistantChat(expectedHubGen = controller.currentLifecycleGenForTest() - 1L)
+        runCurrent()
+        assertEquals(HubWebDestination.Inbox, controller.state.value.activeWebDestination)
+        assertFalse(controller.state.value.creatingAssistantChat)
         controller.createNewAssistantChat()
         runCurrent()
         assertEquals(PrimaryDestination.Assistant, controller.state.value.primaryDestination)

@@ -187,3 +187,43 @@ func TestGitCappedCutsAtTheLastWholeLine(t *testing.T) {
 		t.Errorf("canceled: %v", err)
 	}
 }
+
+func TestGitDiffCanonicalPrefixesAndHunkStageWithCustomGitConfig(t *testing.T) {
+	const rel = "dir b/notes doc.txt"
+	r := newTestReviewRepo(t, map[string]string{rel: "one\ntwo\nthree\n"})
+	ctx := context.Background()
+
+	for _, cfg := range [][2]string{
+		{"diff.mnemonicPrefix", "true"},
+		{"diff.noprefix", "true"},
+	} {
+		t.Run(cfg[0], func(t *testing.T) {
+			r.git("config", cfg[0], cfg[1])
+			defer r.git("config", "--unset", cfg[0])
+
+			r.write(rel, "one\nTWO\nthree\n")
+			diff, truncated, err := r.svc.GitDiff(ctx, r.dir, rel, false)
+			if err != nil || truncated {
+				t.Fatalf("GitDiff unstaged err=%v truncated=%v", err, truncated)
+			}
+			if !strings.Contains(diff, "--- a/"+rel) || !strings.Contains(diff, "+++ b/"+rel) {
+				t.Fatalf("GitDiff did not emit canonical a/ and b/ prefixes under %s:\n%s", cfg[0], diff)
+			}
+			if _, err := r.svc.GitStageHunk(ctx, r.dir, []string{rel}, diff, false, false); err != nil {
+				t.Fatalf("GitStageHunk stage under %s failed: %v\ndiff:\n%q", cfg[0], err, diff)
+			}
+
+			stagedDiff, truncated, err := r.svc.GitDiff(ctx, r.dir, rel, true)
+			if err != nil || truncated {
+				t.Fatalf("GitDiff staged err=%v truncated=%v", err, truncated)
+			}
+			if !strings.Contains(stagedDiff, "--- a/"+rel) || !strings.Contains(stagedDiff, "+++ b/"+rel) {
+				t.Fatalf("GitDiff staged did not emit canonical a/ and b/ prefixes under %s:\n%s", cfg[0], stagedDiff)
+			}
+			if _, err := r.svc.GitStageHunk(ctx, r.dir, []string{rel}, stagedDiff, true, false); err != nil {
+				t.Fatalf("GitStageHunk unstage under %s failed: %v", cfg[0], err)
+			}
+			r.write(rel, "one\ntwo\nthree\n")
+		})
+	}
+}

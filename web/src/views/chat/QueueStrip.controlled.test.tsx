@@ -142,6 +142,127 @@ describe("QueueStrip and QueuePanel with controlled props", () => {
     expectNoDefaultSingletons();
   });
 
+  it("keeps a controlled posting row visible as unconfirmed without subscribing to global feedback", async () => {
+    const props = {
+      session: makeSession("host-a", "s-1", []),
+      draftKey: "draft-controlled",
+      canEdit: true,
+      optimistic: [{ id: "local", raw: "Pending local send", posting: true }],
+      offline: false,
+    };
+    const header = () => host.querySelector("[data-queue-header]")?.textContent;
+    await renderPanel({ ...props, getSendFeedback: () => "sending" });
+    expect(header()).toContain(t("chat-segmentview.sending"));
+
+    await renderPanel({ ...props, getSendFeedback: (id) => id === "local" ? "unknown" : undefined });
+    expect(header()).toContain(t("chat-queuepanel.unconfirmed"));
+    expect(header()).not.toContain(t("chat-segmentview.sending"));
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("Pending local send");
+    expectNoDefaultSingletons();
+  });
+
+  it("hides a queued row by its message id as soon as the transcript has that id, not by its words", async () => {
+    const session = makeSession("host-a", "s-1", ["KILO", "LIMA"]);
+    const pending = [
+      { id: "msg-kilo", raw: "KILO", before: [] },
+      { id: "msg-lima", raw: "LIMA", before: ["KILO"] },
+    ];
+    const onEditQueue = vi.fn(async () => ({ queue: ["KILO", "LIMA"] }));
+    const onQueueRemoved = vi.fn();
+
+    // No echo yet: both projected rows stay.
+    await renderPanel({
+      session, draftKey: "draft-echo", canEdit: true, pending, optimistic: [],
+      onEditQueue, onQueueRemoved, onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(2);
+
+    // The transcript now carries KILO's exact client_msg_id while the queue snapshot is still stale.
+    await renderPanel({
+      session, draftKey: "draft-echo", canEdit: true, pending, optimistic: [],
+      echoedIds: new Set(["msg-kilo"]),
+      onEditQueue, onQueueRemoved, onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("LIMA");
+    expect(rows()[0].textContent).not.toContain("KILO");
+
+    // The hidden row keeps its original queue index: deleting LIMA still keeps position 0.
+    click(within(0, "[data-queue-delete]"));
+    await flush();
+    expect(onEditQueue).toHaveBeenLastCalledWith([0]);
+    expect(onQueueRemoved).toHaveBeenCalledWith(["msg-lima"]);
+  });
+
+  it("keeps two identical texts with different message ids, and never hides a server placeholder by words", async () => {
+    const session = makeSession("host-a", "s-1", []);
+    const onQueueRemoved = vi.fn();
+
+    await renderPanel({
+      session,
+      draftKey: "draft-echo-same",
+      canEdit: true,
+      optimistic: [
+        { id: "msg-a", raw: "KILO" },
+        { id: "msg-b", raw: "KILO" },
+      ],
+      echoedIds: new Set(["msg-a"]),
+      cancelQueued: () => true,
+      onQueueRemoved,
+      onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(1);
+
+    // The survivor is the second send, proved by its id in the removal callback, not by its words.
+    click(within(0, "[data-queue-delete]"));
+    await flush();
+    expect(onQueueRemoved).toHaveBeenCalledWith(["msg-b"]);
+
+    // A row the hub only published as text has no local message id. An echoed id set must not match it by content.
+    await renderPanel({
+      session: makeSession("host-a", "s-1", ["KILO"]),
+      draftKey: "draft-echo-placeholder", canEdit: true, pending: [], optimistic: [],
+      echoedIds: new Set(["KILO", "server:0"]),
+      onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(1);
+    expect(rows()[0].textContent).toContain("KILO");
+  });
+
+  it("hides an optimistic and a queue_withdraw row by id once the transcript echoes it, while keeping the header state consistent", async () => {
+    const session = makeSession("host-a", "s-1", []);
+    await renderPanel({
+      session,
+      draftKey: "draft-echo-wait",
+      canEdit: true,
+      optimistic: [{ id: "wait-1", raw: "WAIT", queued: true }],
+      echoedIds: new Set(["wait-1"]),
+      onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(0);
+    expect(host.querySelector("[data-queue-panel]")).toBeNull();
+  });
+
+  it("disables drag reorder while an echoed row is still hidden by the stale queue snapshot", async () => {
+    const session = makeSession("host-a", "s-1", ["ALPHA", "BETA", "GAMMA"]);
+    const pending = [
+      { id: "msg-alpha", raw: "ALPHA", before: [] },
+      { id: "msg-beta", raw: "BETA", before: ["ALPHA"] },
+      { id: "msg-gamma", raw: "GAMMA", before: ["ALPHA", "BETA"] },
+    ];
+    const onEditQueue = vi.fn(async () => ({ queue: ["ALPHA", "BETA", "GAMMA"] }));
+    await renderPanel({
+      session, draftKey: "draft-drag", canEdit: true, pending, optimistic: [],
+      echoedIds: new Set(["msg-alpha"]),
+      onEditQueue, onNotify: vi.fn(),
+    });
+    expect(rows()).toHaveLength(2);
+    // The visible rows keep full queue indexes 1 and 2; drag handles are withheld until the snapshot catches up.
+    expect(rows()[0].querySelector("[data-queue-handle]")).toBeNull();
+    expect(onEditQueue).not.toHaveBeenCalled();
+  });
+
   it("handles edit, delete, reorder, send-now, photo URL fallback, and optimistic send status with zero default singleton calls", async () => {
     const photoPath = "/workspace/example/screen.png";
     const withPhoto = `Check layout\n[Image #1]\n<attached_images>\npath: ${photoPath}\n</attached_images>`;
@@ -227,6 +348,7 @@ describe("QueueStrip and QueuePanel with controlled props", () => {
     });
 
     // Delete uses onEditQueue + onNotify without restoring and hides at once.
+    onEditQueue.mockResolvedValueOnce({ queue: ["Second message"] });
     click(within(0, "[data-queue-delete]"));
     expect(rows()).toHaveLength(0);
     await flush();

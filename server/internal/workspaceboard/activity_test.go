@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func cloneActivityState(s State) State {
@@ -132,4 +134,113 @@ func TestActivityAddsRemovesAndNoopRevision(t *testing.T) {
 	if ActivitySummaryFor(8, at, noop).ChangeCount != 0 {
 		t.Fatal("no-op revision fabricated an edit")
 	}
+}
+
+func TestActivityChangesDuplicateIDsNoPanic(t *testing.T) {
+	before := State{
+		Columns: []Column{{ID: "todo", Title: "Todo"}, {ID: "todo", Title: "Todo Dup"}},
+		Cards: []Card{
+			{ID: "c1", Title: "One", ColumnID: "todo"},
+			{ID: "c2", Title: "Two", ColumnID: "todo"},
+		},
+	}
+	after := State{
+		Columns: []Column{{ID: "todo", Title: "Todo Renamed"}},
+		Cards: []Card{
+			{ID: "c2", Title: "Two", ColumnID: "todo"},
+			{ID: "c1", Title: "One", ColumnID: "todo"},
+			{ID: "c1", Title: "One Dup", ColumnID: "todo"},
+		},
+	}
+	changes := ActivityChanges(before, after)
+	reorders := 0
+	renames := 0
+	for _, ch := range changes {
+		switch ch.Kind {
+		case "cards_reordered":
+			reorders++
+			if !slices.Equal(ch.CardIDs, []string{"c2", "c1"}) {
+				t.Fatalf("unexpected reordered card IDs: %v", ch.CardIDs)
+			}
+		case "column_renamed":
+			renames++
+		}
+	}
+	if reorders != 1 || renames != 1 {
+		t.Fatalf("expected 1 reorder and 1 rename without duplicates, got %+v", changes)
+	}
+
+	// Duplicate ID present only in before must also not panic when shorter after differs.
+	beforeShorterAfter := State{
+		Columns: []Column{{ID: "todo", Title: "Todo"}},
+		Cards: []Card{
+			{ID: "c1", Title: "One", ColumnID: "todo"},
+			{ID: "c1", Title: "One Dup", ColumnID: "todo"},
+			{ID: "c2", Title: "Two", ColumnID: "todo"},
+		},
+	}
+	afterClean := State{
+		Columns: []Column{{ID: "todo", Title: "Todo"}},
+		Cards: []Card{
+			{ID: "c1", Title: "One", ColumnID: "todo"},
+			{ID: "c2", Title: "Two", ColumnID: "todo"},
+		},
+	}
+	if got := ActivityChanges(beforeShorterAfter, afterClean); len(got) != 0 {
+		t.Fatalf("duplicate-only before vs deduplicated after: got %+v, want empty", got)
+	}
+}
+
+func TestActivityChangesRapid(t *testing.T) {
+	colPool := []string{"c0", "c1", "c2", "c3"}
+	cardPool := []string{"k0", "k1", "k2", "k3", "k4", "k5"}
+	drawState := func(t *rapid.T, prefix string) State {
+		nCols := rapid.IntRange(0, 6).Draw(t, prefix+"_ncols")
+		cols := make([]Column, nCols)
+		for i := range nCols {
+			cols[i] = Column{
+				ID:    rapid.SampledFrom(colPool).Draw(t, prefix+"_col"),
+				Title: rapid.SampledFrom([]string{"A", "B", "C"}).Draw(t, prefix+"_ctitle"),
+			}
+		}
+		nCards := rapid.IntRange(0, 10).Draw(t, prefix+"_ncards")
+		cards := make([]Card, nCards)
+		for i := range nCards {
+			cards[i] = Card{
+				ID:       rapid.SampledFrom(cardPool).Draw(t, prefix+"_card"),
+				Title:    rapid.SampledFrom([]string{"T1", "T2"}).Draw(t, prefix+"_title"),
+				ColumnID: rapid.SampledFrom(colPool).Draw(t, prefix+"_cardcol"),
+				Pinned:   rapid.Bool().Draw(t, prefix+"_pin"),
+				Archived: rapid.Bool().Draw(t, prefix+"_arch"),
+			}
+		}
+		return State{Columns: cols, Cards: cards}
+	}
+
+	rapid.Check(t, func(t *rapid.T) {
+		before := drawState(t, "before")
+		after := drawState(t, "after")
+		changes := ActivityChanges(before, after)
+		if same := ActivityChanges(before, cloneActivityState(before)); len(same) != 0 {
+			t.Fatalf("identical state produced changes: %+v", same)
+		}
+		for _, ch := range changes {
+			if ch.Kind == "cards_reordered" {
+				if len(ch.CardIDs) < 2 {
+					t.Fatalf("cards_reordered must span at least 2 cards, got %v", ch.CardIDs)
+				}
+				seen := map[string]bool{}
+				for _, id := range ch.CardIDs {
+					if seen[id] {
+						t.Fatalf("duplicate card ID %q in cards_reordered: %v", id, ch.CardIDs)
+					}
+					seen[id] = true
+				}
+			}
+		}
+		ids := ActivityCardIDs(changes)
+		if !slices.IsSorted(ids) {
+			t.Fatalf("ActivityCardIDs not sorted: %v", ids)
+		}
+	})
 }

@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
@@ -33,6 +34,11 @@ import persona.core.contracts.Todo
 import persona.core.contracts.api.ModelProfileTier
 import persona.core.contracts.api.ModelRole
 import persona.core.contracts.generated.CollaborationRoleSlug
+import persona.core.contracts.generated.RolePipelineAttentionState
+import persona.core.contracts.generated.RolePipelineEffectiveState
+import persona.core.contracts.generated.RolePipelineHandler
+import persona.core.contracts.generated.RolePipelineHandlerKind
+import persona.core.contracts.generated.RolePipelineRecoveryKind
 import persona.core.contracts.generated.RolePipelineSeatState
 import persona.core.contracts.generated.RolePipelineStageID
 import persona.core.contracts.generated.RolePipelineStageKind
@@ -79,11 +85,21 @@ class MainPipelineDockShotsTest {
                 ),
             ),
         ),
+        revision = 5,
         updatedAt = "2026-12-21T10:05:00Z",
+        visibleInDock = true,
+        attentionState = RolePipelineAttentionState.AutoProcessing,
+        ownerActionRequired = false,
+        handler = RolePipelineHandler(RolePipelineHandlerKind.StageAgent, CollaborationRoleSlug("verifier")),
+        humanReason = "Stage 3 (@verifier) is checking the commit.",
+        suggestedActions = emptyList(),
+        technicalDetail = "state=running stage=3/3 effective=running",
     )
 
     private fun sampleRework() = RolePipelineSummary(
         state = RolePipelineState.Rework,
+        effectiveState = RolePipelineEffectiveState.Rework,
+        revision = 6,
         current = 1,
         total = 3,
         reworkRounds = 1,
@@ -95,6 +111,42 @@ class MainPipelineDockShotsTest {
         ),
         lastFinding = "重试退避在断网恢复时缺少随机抖动。",
         updatedAt = "2026-12-21T10:04:00Z",
+        visibleInDock = true,
+        attentionState = RolePipelineAttentionState.AutoProcessing,
+        ownerActionRequired = false,
+        handler = RolePipelineHandler(RolePipelineHandlerKind.StageAgent, CollaborationRoleSlug("coder")),
+        humanReason = "Review sent changes back to the implementation stage.",
+        suggestedActions = emptyList(),
+        technicalDetail = "state=rework stage=2/3 effective=rework; last_rework=重试退避在断网恢复时缺少随机抖动。",
+    )
+
+    private fun sampleOwner() = RolePipelineSummary(
+        state = RolePipelineState.NeedsUser,
+        effectiveState = RolePipelineEffectiveState.Blocked,
+        revision = 7,
+        current = 1,
+        total = 3,
+        reworkRounds = 1,
+        maxReworkRounds = 3,
+        stages = listOf(
+            RolePipelineSummaryStage(RolePipelineStageID("s1"), RolePipelineStageKind.Investigate, CollaborationRoleSlug("scout"), done = true),
+            RolePipelineSummaryStage(RolePipelineStageID("s2"), RolePipelineStageKind.Implement, CollaborationRoleSlug("coder"), current = true),
+            RolePipelineSummaryStage(RolePipelineStageID("s3"), RolePipelineStageKind.Review, CollaborationRoleSlug("reviewer")),
+        ),
+        updatedAt = "2026-12-21T10:03:00Z",
+        visibleInDock = true,
+        attentionState = RolePipelineAttentionState.OwnerActionRequired,
+        ownerActionRequired = true,
+        handler = RolePipelineHandler(RolePipelineHandlerKind.Owner),
+        humanReason = "Stage 2 (@coder) is blocked and needs your decision.",
+        suggestedActions = listOf(
+            RolePipelineRecoveryKind.RetryStage,
+            RolePipelineRecoveryKind.Unblock,
+            RolePipelineRecoveryKind.SkipReview,
+            RolePipelineRecoveryKind.HandoffSupervisor,
+            RolePipelineRecoveryKind.Archive,
+        ),
+        technicalDetail = "state=needs_user stage=2/3 effective=blocked; last_receipt=blocked: /usr/local/bin/check",
     )
 
     private fun capture(tag: String, file: File) {
@@ -108,6 +160,8 @@ class MainPipelineDockShotsTest {
         val reworkTodo = Todo(id = "p2", title = "优化同步队列背压", origin = "main", rolePipeline = sampleRework())
         val singleItem = RolePipelineDockItem(singleTodo, singleTodo.rolePipeline!!)
         val reworkItem = RolePipelineDockItem(reworkTodo, reworkTodo.rolePipeline!!)
+        val ownerTodo = Todo(id = "p3", title = "需要你决定才能继续", origin = "main", rolePipeline = sampleOwner())
+        val ownerItem = RolePipelineDockItem(ownerTodo, ownerTodo.rolePipeline!!)
         val roles = CollaborationRoles(
             mapOf(
                 "coder" to ModelRole(tier = ModelProfileTier(displayName = "代码实现")),
@@ -118,7 +172,7 @@ class MainPipelineDockShotsTest {
 
         var mode by mutableIntStateOf(0)
         rule.setContent {
-            val dark = mode == 1 || mode == 3
+            val dark = mode == 1 || mode == 3 || mode == 5
             PersonaTheme(darkTheme = dark, style = AppStyle.Glass) {
                 CompositionLocalProvider(LocalCollaborationRoles provides roles) {
                     val palette = PersonaTheme.palette
@@ -154,6 +208,25 @@ class MainPipelineDockShotsTest {
                                 Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
                                     MainPipelineDockCapsule(listOf(reworkItem, singleItem), expanded = true, onToggle = {})
                                     AssistantTrayEntry("进行中", 3, AssistantTrayTone.Progress, false, "收起", {})
+                                }
+                            }
+                            4 -> Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                                MainPipelineDockCard(
+                                    listOf(ownerItem, singleItem), selectedId = null, onSelect = {}, onOpenTask = {},
+                                    onSwapRole = { _, _ -> }, onCollapse = {},
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
+                                    MainPipelineDockCapsule(listOf(ownerItem, singleItem), expanded = true, onToggle = {})
+                                    AssistantTrayEntry("进行中", 3, AssistantTrayTone.Progress, false, "收起", {})
+                                }
+                            }
+                            5 -> Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
+                                MainPipelineDockCard(
+                                    listOf(ownerItem), selectedId = ownerItem.todo.id, onSelect = {}, onOpenTask = {},
+                                    onSwapRole = { _, _ -> }, onCollapse = {},
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(Tokens.Space.s), verticalAlignment = Alignment.CenterVertically) {
+                                    MainPipelineDockCapsule(listOf(ownerItem), expanded = false, onToggle = {})
                                 }
                             }
                             else -> Column(verticalArrangement = Arrangement.spacedBy(Tokens.Space.s)) {
@@ -193,10 +266,16 @@ class MainPipelineDockShotsTest {
             "android-single-expanded-dark.png",
             "android-multi-rework-light.png",
             "android-mixed-progress-tray-dark.png",
+            "android-owner-recovery-light.png",
+            "android-owner-recovery-dark.png",
         )
         for ((index, name) in names.withIndex()) {
             rule.runOnIdle { mode = index }
             rule.waitForIdle()
+            if (index == 5) {
+                rule.onNodeWithTag("pipeline-technical-details").performClick()
+                rule.waitForIdle()
+            }
             capture("shot", File(dir, name))
         }
     }

@@ -79,3 +79,14 @@ func (t *cloudResponseTap) Write(v []byte) (int, error) {
 	}
 	return n, nil
 }
+
+func (t *cloudResponseTap) Flush() {
+	if !t.valid || t.done || !t.stream || len(t.buf) == 0 {
+		return
+	}
+	line := bytes.TrimSpace(t.buf)
+	t.buf = nil
+	if bytes.HasPrefix(line, []byte("data:")) {
+		t.capture(bytes.TrimSpace(line[5:]))
+	}
+}

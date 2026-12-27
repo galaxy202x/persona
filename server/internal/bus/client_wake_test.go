@@ -25,11 +25,16 @@ func TestClientOnWakeRunsBeforeRedial(t *testing.T) {
 	}
 
 	var dials atomic.Int32
+	firstHello := make(chan struct{})
 	secondDialed := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == healthPath {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"ok":true}`))
+			return
+		}
+		if r.URL.Path != Path {
+			http.NotFound(w, r)
 			return
 		}
 		n := dials.Add(1)
@@ -39,35 +44,21 @@ func TestClientOnWakeRunsBeforeRedial(t *testing.T) {
 			return
 		}
 		defer ws.CloseNow()
-		c := newConn(r.Context(), ws, MaxMessage)
-		p := rpc.New("h", c)
-		p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
+		_, done := serveSingleHello(r.Context(), ws, func(string, json.RawMessage) (any, error) {
 			return map[string]any{"bus_epoch": int64(n)}, nil
-		}
+		})
 		if n == 1 {
-			// Answer first hello then immediately close so Client enters pause().
-			go func() {
-				<-p.Done()
-			}()
-			done := make(chan struct{})
-			orig := p.OnRequest
-			p.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
-				res, err := orig(ctx, method, params)
-				go func() {
-					close(done)
-				}()
-				return res, err
-			}
-			go func() {
-				<-done
-				// Let reply flush via peer wait before closing.
+			// OnHello must arm the simulated clock before the first session ends.
+			select {
+			case <-firstHello:
 				_ = ws.Close(websocket.StatusGoingAway, "drop")
-			}()
-			_ = p.Serve(r.Context(), c)
-			return
+			case <-done:
+				return
+			}
+		} else {
+			close(secondDialed)
 		}
-		close(secondDialed)
-		_ = p.Serve(r.Context(), c)
+		<-done
 	}))
 	defer srv.Close()
 
@@ -94,8 +85,9 @@ func TestClientOnWakeRunsBeforeRedial(t *testing.T) {
 			return baseWall
 		},
 		OnHello: func(json.RawMessage) error {
-			// Advance wall clock after pause() records wallBegan so slept() detects sleep.
-			helloed.Store(true)
+			if !helloed.Swap(true) {
+				close(firstHello)
+			}
 			return nil
 		},
 		OnWake: func(ctx context.Context) error {

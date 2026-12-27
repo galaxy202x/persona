@@ -1,13 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,6 +31,16 @@ const (
 
 	extensionPrefix = "/api/v1/extensions/" + extensionID
 	pluginPrefix    = "/api/v1/plugins/" + extensionID
+
+	// statusClientClosedRequest reports a client-aborted request without
+	// misclassifying it as an upstream failure.
+	statusClientClosedRequest = 499
+)
+
+var (
+	errUpstreamRedirect = errors.New("upstream redirects are not followed")
+	errUpstreamUpgrade  = errors.New("upstream protocol upgrades are not supported")
+	discardLogger       = log.New(io.Discard, "", 0)
 )
 
 // route is one allowlisted upstream endpoint.
@@ -63,23 +78,29 @@ func routeTable(openAI bool) map[string][]string {
 	return table
 }
 
-// droppedRequestHeaders are inbound headers that must never reach the
-// upstream: caller credentials, cookies, proxy forwarding metadata and every
-// hub-injected Persona identity header.
+// droppedRequestHeaders are lowercase inbound header names that must never
+// reach the upstream: caller credentials, cookies, proxy forwarding metadata
+// and hop-by-hop headers.
 var droppedRequestHeaders = map[string]struct{}{
-	"Authorization":       {},
-	"X-Api-Key":           {},
-	"Cookie":              {},
-	"Proxy-Authorization": {},
-	"Forwarded":           {},
+	"authorization":       {},
+	"x-api-key":           {},
+	"cookie":              {},
+	"proxy-authorization": {},
+	"proxy-connection":    {},
+	"keep-alive":          {},
+	"te":                  {},
+	"trailer":             {},
+	"upgrade":             {},
+	"forwarded":           {},
 }
 
-// isDroppedHeader reports whether a canonical header name is stripped.
+// isDroppedHeader reports whether a header name (canonical or non-canonical)
+// must be stripped before reaching the upstream.
 func isDroppedHeader(name string) bool {
-	if _, ok := droppedRequestHeaders[name]; ok {
+	lower := strings.ToLower(name)
+	if _, ok := droppedRequestHeaders[lower]; ok {
 		return true
 	}
-	lower := strings.ToLower(name)
 	if strings.HasPrefix(lower, "x-forwarded-") {
 		return true
 	}
@@ -89,6 +110,133 @@ func isDroppedHeader(name string) bool {
 	return false
 }
 
+// headerValuesFold returns every value sent for target across both canonical
+// and non-canonical header map keys.
+func headerValuesFold(h http.Header, target string) []string {
+	var vals []string
+	for k, vv := range h {
+		if strings.EqualFold(k, target) {
+			vals = append(vals, vv...)
+		}
+	}
+	return vals
+}
+
+// deleteHeaderFold removes every canonical and non-canonical key matching
+// target from h.
+func deleteHeaderFold(h http.Header, target string) {
+	for k := range h {
+		if strings.EqualFold(k, target) {
+			delete(h, k)
+		}
+	}
+}
+
+// pooledTransport is an upstream RoundTripper whose idle connections can be
+// closed without interrupting active streaming requests.
+type pooledTransport interface {
+	http.RoundTripper
+	CloseIdleConnections()
+}
+
+type transportKey struct {
+	origin  string
+	timeout time.Duration
+}
+
+type transportEntry struct {
+	key         transportKey
+	transport   pooledTransport
+	active      int
+	retired     bool
+	finalClosed bool
+}
+
+// transportPool shares one upstream transport across concurrent requests for
+// the active (origin, timeout) pair and closes retired transports' idle
+// connections without interrupting in-flight streams.
+type transportPool struct {
+	mu      sync.Mutex
+	factory func(time.Duration) pooledTransport
+	current *transportEntry
+}
+
+func (p *transportPool) build(timeout time.Duration) pooledTransport {
+	if p.factory != nil {
+		return p.factory(timeout)
+	}
+	return newUpstreamTransport(timeout)
+}
+
+func (p *transportPool) acquire(key transportKey) (pooledTransport, func()) {
+	var toClose pooledTransport
+	p.mu.Lock()
+	entry := p.current
+	if entry == nil || entry.retired || entry.key != key {
+		if entry != nil && !entry.retired {
+			entry.retired = true
+			toClose = entry.transport
+			if entry.active == 0 {
+				entry.finalClosed = true
+			}
+		}
+		entry = &transportEntry{
+			key:       key,
+			transport: p.build(key.timeout),
+		}
+		p.current = entry
+	}
+	entry.active++
+	rt := entry.transport
+	p.mu.Unlock()
+
+	if toClose != nil {
+		toClose.CloseIdleConnections()
+	}
+	var once sync.Once
+	return rt, func() {
+		once.Do(func() {
+			p.release(entry)
+		})
+	}
+}
+
+func (p *transportPool) release(entry *transportEntry) {
+	var toClose pooledTransport
+	p.mu.Lock()
+	entry.active--
+	if entry.retired && entry.active == 0 && !entry.finalClosed {
+		entry.finalClosed = true
+		toClose = entry.transport
+	}
+	p.mu.Unlock()
+
+	if toClose != nil {
+		toClose.CloseIdleConnections()
+	}
+}
+
+func (p *transportPool) detachRetired(keep *transportKey) pooledTransport {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	entry := p.current
+	if entry == nil || entry.retired || (keep != nil && entry.key == *keep) {
+		return nil
+	}
+	entry.retired = true
+	p.current = nil
+	if entry.active == 0 {
+		entry.finalClosed = true
+	}
+	return entry.transport
+}
+
+func (p *transportPool) retire(keep *transportKey) {
+	if toClose := p.detachRetired(keep); toClose != nil {
+		toClose.CloseIdleConnections()
+	}
+}
+
 // relay is the HTTP front door: access control, path allowlist and the
 // streaming reverse proxy.
 type relay struct {
@@ -96,7 +244,9 @@ type relay struct {
 	counts  *counters
 	hubURL  string
 
-	// upstreamTransport is overridable in tests; nil builds the default.
+	pool transportPool
+
+	// upstreamTransport is overridable in tests; nil uses the shared pool.
 	upstreamTransport http.RoundTripper
 }
 
@@ -104,10 +254,30 @@ func newRelay(current func() *snapshot, counts *counters, hubURL string) *relay 
 	return &relay{current: current, counts: counts, hubURL: hubURL}
 }
 
+// CloseIdleConnections retires the current pooled upstream transport and closes
+// its idle keep-alive sockets once in-flight requests drain.
+func (rl *relay) CloseIdleConnections() {
+	rl.pool.retire(nil)
+}
+
+func (rl *relay) detachStaleTransport(snap *snapshot) pooledTransport {
+	if snap == nil || !snap.ready {
+		return rl.pool.detachRetired(nil)
+	}
+	key := snap.transportKey()
+	return rl.pool.detachRetired(&key)
+}
+
 // ServeHTTP implements http.Handler.
 func (rl *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rl.counts.requestsTotal.Add(1)
 
+	if r.URL.RawPath != "" {
+		if bad := validatePathEncoding(r.URL.RawPath); bad != "" {
+			rl.deny(w, http.StatusBadRequest, bad)
+			return
+		}
+	}
 	escaped := r.URL.EscapedPath()
 	if bad := validatePathEncoding(escaped); bad != "" {
 		rl.deny(w, http.StatusBadRequest, bad)
@@ -160,9 +330,15 @@ func (rl *relay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if rest == "/v1/models" && r.Method == http.MethodGet && !emptyBody(r) {
-		rl.deny(w, http.StatusBadRequest, "GET /v1/models must not carry a request body")
+	if hasUpgradeRequest(r.Header) {
+		rl.deny(w, http.StatusBadRequest, "protocol upgrades are not supported")
 		return
+	}
+
+	if rest == "/v1/models" && r.Method == http.MethodGet {
+		if !rl.requireEmptyBody(w, r) {
+			return
+		}
 	}
 
 	rl.proxy(w, r, snap, rest)
@@ -177,9 +353,9 @@ func (rl *relay) deny(w http.ResponseWriter, status int, message string) {
 // checkRole enforces exactly one full-role caller. It writes the response
 // and returns false when the request must stop.
 func (rl *relay) checkRole(w http.ResponseWriter, r *http.Request) bool {
-	roles := r.Header.Values(HeaderRole)
-	// Exact single-value match: the hub sends one canonical role header;
-	// multi-value or whitespace variants fail closed.
+	roles := headerValuesFold(r.Header, HeaderRole)
+	// Exact single-value match across all case variants: the hub sends one
+	// canonical role header; multi-value or whitespace variants fail closed.
 	if len(roles) != 1 || roles[0] != "full" {
 		rl.deny(w, http.StatusForbidden, "full-role device token required")
 		return false
@@ -187,21 +363,47 @@ func (rl *relay) checkRole(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// checkDevice enforces the optional device allowlist. An empty device id is
-// canonicalized to master, which is allowed only when explicitly listed.
+// checkDevice enforces the optional device allowlist. An absent or single empty
+// device id is canonicalized to master, which is allowed only when explicitly
+// listed. Multi-value, non-canonical duplicate, or whitespace-padded headers
+// fail closed.
 func (rl *relay) checkDevice(w http.ResponseWriter, r *http.Request, snap *snapshot) bool {
 	if len(snap.devices) == 0 {
 		return true
 	}
-	device := strings.TrimSpace(r.Header.Get(HeaderDevice))
-	if device == "" {
-		device = masterDevice
+	values := headerValuesFold(r.Header, HeaderDevice)
+	if len(values) > 1 {
+		rl.deny(w, http.StatusForbidden, "device is not allowed to use the relay")
+		return false
+	}
+	device := masterDevice
+	if len(values) == 1 && values[0] != "" {
+		device = values[0]
 	}
 	if _, ok := snap.devices[device]; !ok {
 		rl.deny(w, http.StatusForbidden, "device is not allowed to use the relay")
 		return false
 	}
 	return true
+}
+
+// hasUpgradeRequest reports whether the inbound request attempts an HTTP
+// protocol upgrade (for example WebSocket or h2c), which this HTTP/SSE relay
+// does not permit.
+func hasUpgradeRequest(h http.Header) bool {
+	for _, v := range headerValuesFold(h, "Upgrade") {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	for _, v := range headerValuesFold(h, "Connection") {
+		for token := range strings.SplitSeq(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // validatePathEncoding rejects traversal segments and encoded slashes that
@@ -246,22 +448,36 @@ func containsMethod(methods []string, method string) bool {
 	return slices.Contains(methods, method)
 }
 
-// emptyBody reports whether a request carries no body. A positive
-// Content-Length is decisive; a zero length or absent body is empty. An
-// unknown length (chunked) is probed for one byte: any readable byte marks a
-// body, and the request is rejected before the proxy runs.
-func emptyBody(r *http.Request) bool {
+// requireEmptyBody ensures a GET /v1/models request carries no body. A positive
+// Content-Length is rejected immediately; unknown-length bodies are probed for
+// one byte and fail closed on any non-EOF read error.
+func (rl *relay) requireEmptyBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength > 0 {
+		rl.deny(w, http.StatusBadRequest, "GET /v1/models must not carry a request body")
 		return false
 	}
 	if r.ContentLength == 0 || r.Body == nil {
 		return true
 	}
 	var buf [1]byte
-	if _, err := io.ReadFull(r.Body, buf[:]); err == nil {
+	n, err := io.ReadFull(r.Body, buf[:])
+	if n > 0 {
+		rl.deny(w, http.StatusBadRequest, "GET /v1/models must not carry a request body")
 		return false
 	}
-	return true
+	if errors.Is(err, io.EOF) {
+		return true
+	}
+	if ctxErr := r.Context().Err(); ctxErr != nil {
+		if errors.Is(ctxErr, context.Canceled) {
+			writeRelayError(w, statusClientClosedRequest, "request_canceled", "client canceled request")
+			return false
+		}
+		writeRelayError(w, http.StatusRequestTimeout, "request_timeout", "request body timed out")
+		return false
+	}
+	rl.deny(w, http.StatusBadRequest, "GET /v1/models request body could not be read")
+	return false
 }
 
 // joinUpstreamPath maps an allowlisted API path onto the configured base URL
@@ -283,59 +499,103 @@ func joinUpstreamPath(base *url.URL, apiPath string) *url.URL {
 	return &target
 }
 
+// newUpstreamTransport builds the pooled transport for streaming reverse
+// proxies. Connection setup, TLS handshake, idle connection lifetime and
+// response headers are bounded while streaming bodies remain uncapped.
+func newUpstreamTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	return &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+		DisableCompression:    true,
+	}
+}
+
 // proxy builds the ReverseProxy bound to the validated snapshot.
 func (rl *relay) proxy(w http.ResponseWriter, r *http.Request, snap *snapshot, apiPath string) {
 	target := joinUpstreamPath(snap.base, apiPath)
 
-	timeout := time.Duration(snap.cfg.UpstreamTimeoutSeconds) * time.Second
 	transport := rl.upstreamTransport
 	if transport == nil {
+		base, release := rl.pool.acquire(snap.transportKey())
+		defer release()
 		transport = &upstreamRoundTripper{
 			snap: snap,
-			base: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				ResponseHeaderTimeout: timeout,
-				DisableCompression:    true,
-			},
+			base: base,
 		}
 	}
 
 	proxy := &httputil.ReverseProxy{
 		FlushInterval: -1, // flush each SSE chunk immediately
 		Transport:     transport,
+		ErrorLog:      discardLogger,
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			out := pr.Out
 			out.URL.Scheme = target.Scheme
 			out.URL.Host = target.Host
 			out.URL.Path = target.Path
 			out.URL.RawPath = target.RawPath
-			out.URL.RawQuery = r.URL.RawQuery
 			out.Host = target.Host
+			if apiPath == "/v1/models" && r.Method == http.MethodGet {
+				out.Body = nil
+				out.ContentLength = 0
+				out.TransferEncoding = nil
+			}
+			// Preserve pr.Out.URL.RawQuery as cleaned by ReverseProxy before
+			// Rewrite so semicolon-delimited query smuggling is not re-introduced.
 			// Header sanitization and credential injection happen in the
 			// RoundTripper, the final boundary before bytes leave the process.
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			// Never pass cookies or redirect locations back to the client.
-			resp.Header.Del("Set-Cookie")
-			resp.Header.Del("Location")
+			deleteHeaderFold(resp.Header, "Set-Cookie")
+			deleteHeaderFold(resp.Header, "Location")
+			if resp.StatusCode == http.StatusSwitchingProtocols {
+				return errUpstreamUpgrade
+			}
 			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-				rl.counts.requestsUpstreamErr.Add(1)
-				body := `{"error":{"type":"bad_gateway","message":"upstream redirects are not followed"}}`
-				_ = resp.Body.Close() // replace it below; the proxy would otherwise drain the old body
-				resp.StatusCode = http.StatusBadGateway
-				resp.Status = "502 Bad Gateway"
-				resp.Header.Set("Content-Type", "application/json")
-				resp.Header.Set("Content-Length", itoa(len(body)))
-				resp.Header.Del("Content-Encoding")
-				resp.ContentLength = int64(len(body))
-				resp.Body = io.NopCloser(strings.NewReader(body))
-			} else if resp.StatusCode >= 500 {
+				return errUpstreamRedirect
+			}
+			if resp.StatusCode >= 500 {
 				rl.counts.requestsUpstreamErr.Add(1)
 			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			if errors.Is(err, errUpstreamRedirect) {
+				rl.counts.requestsUpstreamErr.Add(1)
+				writeRelayError(w, http.StatusBadGateway, "bad_gateway", "upstream redirects are not followed")
+				return
+			}
+			if errors.Is(err, errUpstreamUpgrade) {
+				rl.counts.requestsUpstreamErr.Add(1)
+				writeRelayError(w, http.StatusBadGateway, "bad_gateway", "upstream protocol upgrades are not supported")
+				return
+			}
+			if ctxErr := r.Context().Err(); ctxErr != nil {
+				if errors.Is(ctxErr, context.Canceled) {
+					writeRelayError(w, statusClientClosedRequest, "request_canceled", "client canceled request")
+					return
+				}
+				writeRelayError(w, http.StatusGatewayTimeout, "gateway_timeout", "request deadline exceeded")
+				return
+			}
 			rl.counts.requestsUpstreamErr.Add(1)
+			var netErr net.Error
+			if errors.As(err, &netErr) && netErr.Timeout() {
+				writeRelayError(w, http.StatusGatewayTimeout, "gateway_timeout", "upstream response header timeout")
+				return
+			}
 			writeRelayError(w, http.StatusBadGateway, "bad_gateway", "upstream request failed")
 		},
 	}
@@ -349,23 +609,36 @@ func (rl *relay) proxy(w http.ResponseWriter, r *http.Request, snap *snapshot, a
 }
 
 // filterRequestHeaders removes every inbound header that must not reach the
-// upstream while leaving the safe protocol headers intact.
+// upstream (across both canonical and non-canonical map keys) while leaving
+// safe protocol headers intact.
 func filterRequestHeaders(h http.Header) {
-	for name := range h {
+	var connTokens []string
+	for name, vals := range h {
+		if strings.EqualFold(name, "connection") {
+			for _, v := range vals {
+				for token := range strings.SplitSeq(v, ",") {
+					if t := strings.ToLower(strings.TrimSpace(token)); t != "" {
+						connTokens = append(connTokens, t)
+					}
+				}
+			}
+			delete(h, name)
+			continue
+		}
 		if isDroppedHeader(name) {
-			h.Del(name)
+			delete(h, name)
 		}
 	}
-	// Hop-by-hop headers are normally managed by ReverseProxy, but remove the
-	// ones the policy calls out explicitly plus connection-listed tokens.
-	for _, name := range []string{"Proxy-Connection", "Keep-Alive", "Te", "Trailer", "Upgrade"} {
-		h.Del(name)
-	}
-	if conn := h.Values("Connection"); len(conn) > 0 {
-		for token := range strings.SplitSeq(strings.Join(conn, ","), ",") {
-			h.Del(strings.TrimSpace(token))
+	if len(connTokens) > 0 {
+		tokenSet := make(map[string]struct{}, len(connTokens))
+		for _, t := range connTokens {
+			tokenSet[t] = struct{}{}
 		}
-		h.Del("Connection")
+		for name := range h {
+			if _, ok := tokenSet[strings.ToLower(name)]; ok {
+				delete(h, name)
+			}
+		}
 	}
 }
 
@@ -390,46 +663,38 @@ type upstreamRoundTripper struct {
 }
 
 func (rt *upstreamRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	filterRequestHeaders(req.Header)
-	injectAuth(req.Header, rt.snap)
+	out := req.Clone(req.Context())
+	filterRequestHeaders(out.Header)
+	deleteHeaderFold(out.Header, "Accept-Encoding")
+	injectAuth(out.Header, rt.snap)
 	// Identity encoding keeps upstream bytes untouched and stops the transport
 	// from requesting gzip that would buffer an SSE stream.
-	req.Header.Set("Accept-Encoding", "identity")
-	for name := range req.Header {
-		if strings.HasPrefix(strings.ToLower(name), "x-forwarded-") {
-			req.Header.Del(name)
-		}
-	}
+	out.Header.Set("Accept-Encoding", "identity")
 	if rt.base != nil {
-		return rt.base.RoundTrip(req)
+		return rt.base.RoundTrip(out)
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	return http.DefaultTransport.RoundTrip(out)
+}
+
+type relayErrorBody struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+}
+
+type relayErrorEnvelope struct {
+	Error relayErrorBody `json:"error"`
 }
 
 // writeRelayError writes a stable JSON error body. It never includes the
 // upstream URL, key or any request detail.
 func writeRelayError(w http.ResponseWriter, status int, errType, message string) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"error": map[string]string{
-			"type":    errType,
-			"message": message,
+	_ = json.NewEncoder(w).Encode(relayErrorEnvelope{
+		Error: relayErrorBody{
+			Type:    errType,
+			Message: message,
 		},
 	})
-}
-
-// itoa avoids pulling strconv into the hot path for one length conversion.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }

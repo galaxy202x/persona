@@ -1163,7 +1163,7 @@ func TestProfileKeepsRegisteredSpaceConversations(t *testing.T) {
 	if !has(p, "space-a") || !has(p, "space-b") {
 		t.Fatalf("registered Space chats missing from keep: %+v", p)
 	}
-	if _, err := s.setArchived(ctx, "server", "space-b", true, titleByUser); err != nil {
+	if _, err := s.archive().Set(ctx, "server", "space-b", true, titleByUser); err != nil {
 		t.Fatal(err)
 	}
 	s.invalidateSpaceCatalog()

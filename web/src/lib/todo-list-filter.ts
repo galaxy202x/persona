@@ -5,9 +5,10 @@
 
 import { addDays, startOfDay, startOfWeek, weekStartDay } from "./todo-calendar";
 import { hasActiveAgentWork, lastActivity, triage, type TriageGroup, type TriageSection } from "./todo-triage";
-import { isCancelled, isOverdue, todoDueBy, todoDueDay, type SessionLookup, type Todo } from "./todos";
+import { isCancelled, todoDueBy, todoDueDay, type SessionLookup, type Todo } from "./todos";
+import { isOverdue } from "./todo-lines";
 
-export { explicitTodoItemType, isAgentTask } from "./todos";
+export { explicitTodoItemType, isAgentTask } from "./todo-lines";
 
 export type TodoListFilter = "all" | "no_due" | "today" | "week" | "month" | "stale";
 export type TodoListSort = "recent" | "due" | "priority";

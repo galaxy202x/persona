@@ -135,8 +135,6 @@ export interface SendResult {
   upstream?: AgentMessage;
 }
 
-export const agentPath = (id: string) => `/agents/sessions/${encodeURIComponent(id)}`;
-
 /** Where the words left in a conversation page's box are kept (lib/drafts.ts storedPageDraft). */
 export const personalAgentDraftKey = (id: string) => `agent:${id}`;
 
@@ -175,15 +173,6 @@ export const setupHints = (sources: AgentSourceStatus[]) => sources.flatMap((x) 
 
 export function fetchSources() {
   return api<{ sources: AgentSourceStatus[] | null }>("/agents").then((r) => r.sources ?? []);
-}
-
-// "Remove from list" (POST …/hide): the conversation stays in its source and comes back by itself when it gets a new
-// message; …/unhide brings it back by hand. Hidden ones are left out of the list and its counts by the hub.
-export function hideSession(id: string) {
-  return api(`${agentPath(id)}/hide`, { method: "POST" });
-}
-export function unhideSession(id: string) {
-  return api(`${agentPath(id)}/unhide`, { method: "POST" });
 }
 
 // Removed here and not yet re-pulled from the hub: rows leave the list at once, and come back if the hub refuses.
@@ -306,8 +295,6 @@ export function accountAvatar(
 
 export const totalUnread = (list: AgentSession[]) => list.reduce((n, s) => n + (s.unreadCount || 0), 0);
 
-export const messageText = (m: AgentMessage) => m.blocks.filter((b) => b.type === "text").map((b) => b.text ?? "").join("\n");
-
 // A message typed here and not yet seen in the session. It keeps its clientId so a retry is idempotent on the hub.
 export interface Outgoing {
   clientId: string;
@@ -319,19 +306,6 @@ export interface Outgoing {
   status: "sending" | "sent" | "failed";
   error?: string;
   attempts?: number;
-}
-
-// Persisted messages lose the clientId (externalId changes from local:<clientId>), so a local bubble is dropped once
-// a user message with the same text, no older than it was typed (with clock slack), shows up.
-export function pendingOutgoing(out: Outgoing[], messages: AgentMessage[], slackMs = 120_000): Outgoing[] {
-  const used = new Set<string>();
-  return out.filter((o) => {
-    if (o.status === "failed" || o.status === "sending") return true;
-    const m = messages.find((x) => !used.has(x.externalId) && x.role === "user" && x.createTimeMs >= o.at - slackMs && messageText(x).trim() === o.text.trim());
-    if (!m) return true;
-    used.add(m.externalId);
-    return false;
-  });
 }
 
 // ── session list store, refreshed on the hub's {"type":"agents"} event ─

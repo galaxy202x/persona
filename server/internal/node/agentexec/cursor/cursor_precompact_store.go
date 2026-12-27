@@ -157,9 +157,7 @@ func (s *PreCompactStore) ensureLoadedLocked(path string) {
 	}
 	s.loaded = true
 	s.loadedFor = path
-	if s.byConv == nil {
-		s.byConv = make(map[string]preCompactDiskRecord)
-	}
+	s.byConv = make(map[string]preCompactDiskRecord)
 	if path == "" {
 		return
 	}
@@ -207,6 +205,9 @@ func (s *PreCompactStore) Get(path, conv string) (PreCompactSnapshot, bool) {
 // forwards it to bridge (if non-nil) for live calibration and early-warning reset.
 func (s *PreCompactStore) Record(path, conv string, rep PreCompactReport, now time.Time, bridge *ACPBridge) PreCompactSnapshot {
 	conv = strings.ToLower(strings.TrimSpace(conv))
+	if !cursorUUID.MatchString(conv) {
+		return PreCompactSnapshot{}
+	}
 	s.mu.Lock()
 	s.ensureLoadedLocked(path)
 	prev := s.byConv[conv]
@@ -221,7 +222,10 @@ func (s *PreCompactStore) Record(path, conv string, rep PreCompactReport, now ti
 		CalibrationRatio:  prev.CalibrationRatio,
 		ObservedAt:        now.UTC(),
 	}
-	if rep.contextUsagePercent != nil {
+	if rec.ContextWindowSize <= 0 && prev.ContextWindowSize > 0 {
+		rec.ContextWindowSize = prev.ContextWindowSize
+	}
+	if rep.contextUsagePercent != nil && !math.IsNaN(*rep.contextUsagePercent) && !math.IsInf(*rep.contextUsagePercent, 0) {
 		rec.ContextUsagePercent = *rep.contextUsagePercent
 	} else if rec.ContextTokens > 0 && rec.ContextWindowSize > 0 {
 		rec.ContextUsagePercent = float64(rec.ContextTokens) * 100 / float64(rec.ContextWindowSize)
@@ -231,42 +235,45 @@ func (s *PreCompactStore) Record(path, conv string, rep PreCompactReport, now ti
 	} else {
 		rec.IsFirstCompaction = rec.Compactions == 1
 	}
-	if rec.ContextWindowSize <= 0 && prev.ContextWindowSize > 0 {
-		rec.ContextWindowSize = prev.ContextWindowSize
-	}
 	s.byConv[conv] = rec
-	all := s.snapshotListLocked()
+	if len(s.byConv) > preCompactSnapshotsMax {
+		_ = s.snapshotListLocked()
+	}
 	s.mu.Unlock()
-	s.persist(path, all)
+	s.persistLatest(path)
 	snap := rec.toSnapshot()
 	if bridge != nil {
 		if ratio := bridge.handlePreCompact(conv, snap); ratio > 0 {
-			s.setCalibration(path, conv, ratio)
-			rec.CalibrationRatio = ratio
-			snap = rec.toSnapshot()
+			if s.setCalibration(path, conv, ratio) {
+				rec.CalibrationRatio = ratio
+				snap = rec.toSnapshot()
+			}
 		}
 	}
 	return snap
 }
 
-// setCalibration persists a bounded calibration ratio for conv.
-func (s *PreCompactStore) setCalibration(path, conv string, ratio float64) {
+// setCalibration persists a bounded calibration ratio for conv and reports whether it was applied.
+func (s *PreCompactStore) setCalibration(path, conv string, ratio float64) bool {
 	if ratio < calibrationMinRatio || ratio > calibrationMaxRatio || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
-		return
+		return false
 	}
 	conv = strings.ToLower(strings.TrimSpace(conv))
+	if !cursorUUID.MatchString(conv) {
+		return false
+	}
 	s.mu.Lock()
 	s.ensureLoadedLocked(path)
 	rec, ok := s.byConv[conv]
 	if !ok {
 		s.mu.Unlock()
-		return
+		return false
 	}
 	rec.CalibrationRatio = ratio
 	s.byConv[conv] = rec
-	all := s.snapshotListLocked()
 	s.mu.Unlock()
-	s.persist(path, all)
+	s.persistLatest(path)
+	return true
 }
 
 func (s *PreCompactStore) snapshotListLocked() []preCompactDiskRecord {
@@ -290,12 +297,21 @@ func (s *PreCompactStore) snapshotListLocked() []preCompactDiskRecord {
 	return out
 }
 
-func (s *PreCompactStore) persist(path string, snaps []preCompactDiskRecord) {
+// persistLatest snapshots and atomically persists the current state for path under persistMu -> mu
+// so concurrent writers cannot overwrite newer committed state with a stale snapshot.
+func (s *PreCompactStore) persistLatest(path string) {
 	if path == "" {
 		return
 	}
 	s.persistMu.Lock()
 	defer s.persistMu.Unlock()
+	s.mu.Lock()
+	if !s.loaded || s.loadedFor != path {
+		s.mu.Unlock()
+		return
+	}
+	snaps := s.snapshotListLocked()
+	s.mu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return
 	}

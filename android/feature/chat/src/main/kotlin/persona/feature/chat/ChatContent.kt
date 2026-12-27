@@ -56,6 +56,7 @@ import com.mikepenz.markdown.model.markdownAnimations
 import com.mikepenz.markdown.model.markdownDimens
 import com.mikepenz.markdown.model.markdownPadding
 import org.intellij.markdown.MarkdownTokenTypes
+import org.intellij.markdown.ast.ASTNode
 import com.mikepenz.markdown.model.State as MarkdownResult
 import persona.core.contracts.Item
 import persona.core.contracts.SessionKey
@@ -167,7 +168,16 @@ private fun ChatMarkdownBody(
                 if (index > 0 && (block.fence != null || render.blocks[index - 1].fence != null)) {
                     Spacer(Modifier.height(Tokens.Space.s))
                 }
-                DrawChatMarkdownBlock(block, id, bodyStyle, color, viewKeys)
+                DrawChatMarkdownBlock(
+                    block,
+                    id,
+                    bodyStyle,
+                    color,
+                    viewKeys,
+                    isFirst = index == 0,
+                    afterHeading = index > 0 && render.blocks[index - 1].headingLevel > 0,
+                    beforeHeading = index + 1 < render.blocks.size && render.blocks[index + 1].headingLevel > 0,
+                )
             }
         }
     }
@@ -240,6 +250,9 @@ internal fun DrawChatMarkdownBlock(
     bodyStyle: TextStyle = PersonaTheme.type.body,
     color: Color = PersonaTheme.palette.ink,
     viewKeys: ((Int) -> String)? = null,
+    isFirst: Boolean = block.offset == 0,
+    afterHeading: Boolean = false,
+    beforeHeading: Boolean = false,
 ) {
     val content = block.content
     if (content is ChatMarkdownBlockContent.Card) {
@@ -253,12 +266,17 @@ internal fun DrawChatMarkdownBlock(
         if (open == null && gallery == null) outer else PathLinks.handler(outer, open, gallery?.let { it::openLocalPath })
     }
     val padding = markdownPadding(blockQuote = PaddingValues(start = Tokens.Space.m), blockQuoteBar = PaddingValues.Absolute())
+    val headingSpacing = if (block.headingLevel > 0) MarkdownProse.headingSpacing(block.headingLevel, isFirst) else null
     CompositionLocalProvider(LocalUriHandler provides uriHandler) {
         Column(Modifier.fillMaxWidth()) {
             // Account for invisible AST siblings without emitting a lazy row or composable for every newline.
             val spacerPx = with(LocalDensity.current) { padding.block.roundToPx() }
-            val before = with(LocalDensity.current) { (spacerPx * (block.leadingSpacers + 1)).toDp() }
-            Spacer(Modifier.height(before))
+            if (headingSpacing != null) {
+                if (headingSpacing.top > Tokens.Space.flush) Spacer(Modifier.height(headingSpacing.top))
+            } else if (!afterHeading) {
+                val before = with(LocalDensity.current) { (spacerPx * (block.leadingSpacers + 1)).toDp() }
+                Spacer(Modifier.height(before))
+            }
             when (content) {
                 is ChatMarkdownBlockContent.Formatted -> DrawFormattedChatMarkdown(content, bodyStyle, color, gallery, padding)
                 is ChatMarkdownBlockContent.Indented -> CodeText(content.code, bar = true, disclosureKey = "code")
@@ -278,13 +296,23 @@ internal fun DrawChatMarkdownBlock(
                 }
                 is ChatMarkdownBlockContent.Card -> Unit
             }
-            if (block.trailingSpacers > 0) {
+            if (headingSpacing != null) {
+                if (headingSpacing.bottom > Tokens.Space.flush) Spacer(Modifier.height(headingSpacing.bottom))
+            } else if (block.trailingSpacers > 0 && !beforeHeading) {
                 val after = with(LocalDensity.current) { (spacerPx * block.trailingSpacers).toDp() }
                 Spacer(Modifier.height(after))
             }
         }
     }
 }
+
+/**
+ * Paragraph/heading measure modifier for a rendered inline node. Plain text caps at [ProseMaxWidth]; a paragraph
+ * carrying an image (standalone, link-wrapped or inline) must stay full-width, so the cap is decided per node rather
+ * than only from the enclosing block modifier.
+ */
+private fun proseComponentModifier(node: ASTNode, source: String): Modifier =
+    if (MarkdownProse.shouldCapMeasure(node, source)) Modifier.widthIn(max = ProseMaxWidth) else Modifier
 
 @Composable
 private fun DrawFormattedChatMarkdown(
@@ -310,17 +338,19 @@ private fun DrawFormattedChatMarkdown(
         codeInk = codeInk, selecting = selecting, copy = copyWords,
     )
     val inlinePictures = rememberInlineReplyPictures(gallery, bodyStyle)
+    val capMeasure = remember(node, content.source) { MarkdownProse.shouldCapMeasure(node, content.source) }
+    val proseModifier = Modifier.widthIn(max = ProseMaxWidth)
     val components = remember(color, bodyStyle, gallery) {
         markdownComponents(
-            paragraph = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.paragraph) },
-            heading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading3 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h3, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading4 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h4, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading5 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h5, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            heading6 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h6, contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
-            setextHeading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
-            setextHeading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
+            paragraph = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.paragraph, modifier = proseComponentModifier(model.node, model.content)) },
+            heading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading3 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h3, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading4 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h4, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading5 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h5, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            heading6 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h6, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.ATX_CONTENT, isHeading = true) },
+            setextHeading1 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h1, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
+            setextHeading2 = { model -> LinkAwareMarkdownText(model.content, model.node, model.typography.h2, modifier = proseComponentModifier(model.node, model.content), contentChildType = MarkdownTokenTypes.SETEXT_CONTENT, isHeading = true) },
             orderedList = { model -> MarkdownOrderedList(model.content, model.node, depth = model.listDepth,
                 markerModifier = { firstBaselineAligned().padding(end = 8.dp.dense) },
                 listModifier = { firstBaselineAligned(Modifier.weight(1f)) }) },
@@ -348,7 +378,8 @@ private fun DrawFormattedChatMarkdown(
         )
     }
     Markdown(
-        state, modifier = Modifier.fillMaxWidth(), imageTransformer = rememberMathImages(color, bodyStyle, inlinePictures),
+        state, modifier = if (capMeasure) proseModifier.fillMaxWidth() else Modifier.fillMaxWidth(),
+        imageTransformer = rememberMathImages(color, bodyStyle, inlinePictures),
         annotator = richInlines.annotator, extendedSpans = richInlines.extendedSpans, inlineContent = richInlines.inlineContent,
         // Text grows at its measured size; the library's default spring trails each streamed line wrap.
         animations = markdownAnimations(animateTextSize = { this }),
@@ -361,7 +392,7 @@ private fun DrawFormattedChatMarkdown(
             highlightText = palette.ink, highlightBackground = palette.marker),
         typography = markdownTypography(h1 = type.largeTitle, h2 = type.title, h3 = type.headline,
             h4 = type.bodyStrong, h5 = type.callout, h6 = type.caption,
-            text = bodyStyle, paragraph = bodyStyle, code = type.code, inlineCode = type.code,
+            text = bodyStyle, paragraph = bodyStyle, code = type.code, inlineCode = type.markdownInlineCode(bodyStyle),
             quote = type.callout.copy(color = palette.ink2), ordered = bodyStyle,
             bullet = bodyStyle, list = bodyStyle, table = bodyStyle, alertTitle = type.bodyStrong,
             textLink = TextLinkStyles(SpanStyle(color = palette.link, fontWeight = FontWeight.Medium, textDecoration = TextDecoration.Underline))),

@@ -249,7 +249,7 @@ func TestRapidMirrorKnownReadNeverMirrored(t *testing.T) {
 			name = rapid.SampledFrom([]string{
 				"Read", "Glob", "Grep", "WebFetch", "WebSearch",
 				"inbox_suggest", "kb_get", "kb_graph", "kb_list", "kb_search",
-				"mail_read", "mail_search", "lark_chats", "lark_messages",
+				"mail_read", "mail_mailboxes", "mail_search", "lark_chats", "lark_messages",
 				"a2a_get", "a2a_read", "todo_decisions",
 			}).Draw(t, "knownReadName")
 		}

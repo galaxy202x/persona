@@ -24,7 +24,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/agentexec/remotedriver"
 	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/osproc"
@@ -119,6 +121,8 @@ type runtimeHello struct {
 		// SupervisionPolicyRotates: a changed policy moves to a new native session with no model-side context (OpenCode
 		// 2.x keeps only creation-time instructions); node resends full context plus compaction recovery.
 		SupervisionPolicyRotates bool `json:"supervision_policy_rotates,omitempty"`
+		// OpeningRecord: takes the opening parameter beside supervision_instructions (nodeassistant.ApplyRuntimeOpening).
+		OpeningRecord bool `json:"opening_record,omitempty"`
 		// InboxPolicy: the built-in companion enforces Persona Inbox origin attestation/isolation before tools/turns on origin:inbox.
 		InboxPolicy bool `json:"inbox_policy,omitempty"`
 		// GuestIsolation: verified runtime enforces Guest isolation (stripped tools, isolated setup, strict MCP allowlist,
@@ -188,9 +192,11 @@ type runtimeConn struct {
 	// drop ends the connection (RuntimeHost.serve's); nil in tests that make connections by hand.
 	drop        func()
 	hello       runtimeHello
-	ready       bool            // runtime.hello arrived
-	sessions    []proto.Session // its last runtime.sessions
-	sessionsGen atomic.Uint64   // incremented on each runtime.sessions delivery; guards stale local cache clears
+	driverHello remotedriver.NodeHello    // hello with this connection's own driver, set with it under runtimeRegistry.mu and mu
+	toolLists   nodeassistant.ListedTools // what its conversations' MCP servers advertise (mcp_tools_changes.go)
+	ready       bool                      // runtime.hello arrived
+	sessions    []proto.Session           // its last runtime.sessions
+	sessionsGen atomic.Uint64             // incremented on each runtime.sessions delivery; guards stale local cache clears
 	// observedModes suppresses unchanged observed_mode reports, read only by this connection's event loop.
 	observedModes runtimeextras.ModeBaseline
 	// sessionsListed is true once this connection has pushed its first runtime.sessions list.
@@ -276,11 +282,11 @@ type runtimeConn struct {
 	sessionPIDs    map[int]string              // live worker PID -> session ID (reported via runtime.session_pids)
 	sessionProcIDs map[int]osproc.ProcIdentity // OS start identity per session worker PID (anti-reuse)
 	// superseded is true once a newer runtime.hello of the same runtime replaced this conn as stale (guarded by runtimeRegistry.mu).
-	superseded     bool
-	acceptedAt     time.Time
-	profileGen     uint64
-	agySandboxSent bool
-	capGen         uint64
+	superseded                                        bool
+	acceptedAt                                        time.Time
+	profileGen                                        uint64
+	agySandboxSent, helloReplied, enforceReadonlySent bool
+	capGen                                            uint64
 	// Per-connection ordered runtime.hub delivery state (guarded by h.mu). hubHolders counts in-flight hellos gating
 	// notifications between registerRuntime and the hello-reply write (rpc.AfterReply), so hub events never precede the reply.
 	hubHolders       int
@@ -524,6 +530,12 @@ func (h *runtimeConn) supervisionPolicy() bool {
 	return h.hello.Caps.Assistant && h.hello.Caps.SupervisionPolicy
 }
 
+func (h *runtimeConn) openingRecord() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.hello.Caps.Assistant && h.hello.Caps.SupervisionPolicy && h.hello.Caps.OpeningRecord
+}
+
 // supervisionPolicyRotates reports whether h starts a new native session when a conversation's policy changes.
 func (h *runtimeConn) supervisionPolicyRotates() bool {
 	h.mu.Lock()
@@ -651,20 +663,20 @@ func (h *runtimeConn) externalEnforcedReadonlyRuntime() bool {
 	return h.externalEnforcedReadonlyRuntimeLocked()
 }
 func (h *runtimeConn) supportsEnforcedReadonlyLocked(launcherAgent string) bool {
+	return h.supportsEnforcedReadonlyModeLocked(launcherAgent, true)
+}
+func (h *runtimeConn) supportsEnforcedReadonlyModeLocked(launcherAgent string, checkNegotiated bool) bool {
 	if h == nil {
 		return false
 	}
 	_, engine := engineRuntimes[h.hello.Runtime]
-	return runtimeextras.SupportsEnforcedReadonly(h.hello.Runtime, h.hello.Agent, launcherAgent, h.daemon, h.hello.Caps.RemoteAgent, h.hello.Caps.EnforceReadonly, engine, writeboundary.AgyReadonlySandboxSupported())
+	return runtimeextras.SupportsNegotiatedEnforcedReadonly(h.hello.Runtime, h.hello.Agent, launcherAgent, h.daemon, h.hello.Caps.RemoteAgent, h.hello.Caps.EnforceReadonly, engine, writeboundary.AgyReadonlySandboxSupported(), checkNegotiated && h.helloReplied, h.enforceReadonlySent, h.agySandboxSent)
 }
 func (h *runtimeConn) supportsEnforcedReadonlyLockedForLauncher(launcher, canonical string) bool {
 	if h == nil {
 		return false
 	}
-	if launcher == "" {
-		launcher = h.hello.Launcher
-	}
-	if launcher == "" {
+	if launcher = cmp.Or(launcher, h.hello.Launcher); launcher == "" {
 		return false
 	}
 	if canonical == agyAgent {
@@ -674,12 +686,12 @@ func (h *runtimeConn) supportsEnforcedReadonlyLockedForLauncher(launcher, canoni
 	return runtimeextras.LauncherSupports(launcher, len(list), func(i int) (string, string) { return list[i].Name, list[i].Agent }, h.supportsEnforcedReadonlyLocked)
 }
 func (n *Node) runtimeSupportsEnforcedReadonly(h *runtimeConn) bool {
-	if n == nil || h == nil {
-		return false
-	}
+	return h != nil && h.supportsEnforcedReadonlyMode(true)
+}
+func (h *runtimeConn) supportsEnforcedReadonlyMode(checkNegotiated bool) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.supportsEnforcedReadonlyLocked("")
+	return h.supportsEnforcedReadonlyModeLocked("", checkNegotiated)
 }
 func (n *Node) runtimeSupportsEnforcedReadonlyForLauncher(h *runtimeConn, launcher string) bool {
 	if n == nil || h == nil {

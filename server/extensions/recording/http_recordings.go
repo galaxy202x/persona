@@ -171,10 +171,18 @@ func (a *recordingAPI) handlePut(w http.ResponseWriter, r *http.Request) {
 		writeRecordingError(w, err)
 		return
 	}
+	if out.Status == docwriter.StatusExpired { // nothing was stored, so nothing follows from it
+		writeJSON(w, http.StatusOK, putRecordingResponse{ID: r.PathValue("id"), Revision: out.MetaRevision, Status: string(out.Status),
+			Attendance: "off", Stop: out.Stopped, Base: out.Base, Next: out.Next})
+		return
+	}
 	if tl, ok := docwriter.ParseTimeline(in.Timeline); ok {
 		if writer, ok := a.app.docs.(audioTranscriptionWriter); ok && writer != nil {
 			_ = writer.MergeTranscriptionTimeline(r.Context(), r.PathValue("id"), &tl)
 		}
+	}
+	if a.app.capture != nil && out.Status == docwriter.StatusStored && out.Transcription == docwriter.TranscriptionHub {
+		a.app.capture.DeviceUploaded(r.Context(), r.PathValue("id"))
 	}
 	a.applyInitialExplainer(r.Context(), r.PathValue("id"), in.Explainer)
 	if out.MinutesDue || out.TitleDue || out.DayRecapDue {
@@ -188,8 +196,9 @@ func (a *recordingAPI) handlePut(w http.ResponseWriter, r *http.Request) {
 	} else if len(in.Segments) > 0 {
 		a.app.onLiveLines(r.PathValue("id"))
 	}
+	a.app.trackGuard(out)
 	if out.Room {
-		a.app.queuePhotoForward(r.PathValue("id"))
+		a.app.kickRoom(r.PathValue("id"))
 	}
 	response := putRecordingResponse{
 		ID: r.PathValue("id"), Revision: out.MetaRevision, Status: string(out.Status),
@@ -438,7 +447,7 @@ func (a *recordingAPI) handlePhotoAdd(w http.ResponseWriter, r *http.Request) {
 		a.app.publishLiveEvent(id, []string{"photos"}, revs)
 		a.app.materialChanged(r.Context(), id)
 		if queued {
-			a.app.goPhotoForward(id)
+			a.app.kickRoom(id)
 		}
 	}
 	writeJSON(w, http.StatusOK, struct {
@@ -468,7 +477,7 @@ func (a *recordingAPI) handlePhotoDelete(w http.ResponseWriter, r *http.Request)
 		}
 		a.app.publishLiveEvent(id, []string{"photos"}, revs)
 		a.app.materialChanged(r.Context(), id)
-		a.app.goPhotoForward(id)
+		a.app.kickRoom(id)
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Deleted bool `json:"deleted"`

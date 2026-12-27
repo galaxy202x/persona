@@ -60,14 +60,24 @@ func deviceAdvertisesCapability(dev deviceEntry, capability string) bool {
 }
 
 // pasteElementSensitive reports whether an element is a password, PIN,
-// verification-code or CAPTCHA target that must never receive a paste.
+// verification-code, payment security-code or CAPTCHA target that must never
+// receive a paste or direct text entry.
 func pasteElementSensitive(el screenElement) bool {
 	if el.Secret {
 		return true
 	}
-	lower := strings.ToLower(el.Name + " " + el.Placeholder + " " + el.ResourceID)
-	for _, needle := range []string{"password", "passwd", "pin code", "pin码", "pin 码", "_pin", "pin_", "密码", "口令", "验证码", "校验码", "动态码", "otp", "sms", "verify", "verification", "captcha", "滑块"} {
+	lower := strings.ToLower(el.Name + " " + el.Placeholder + " " + el.ResourceID + " " + el.Role + " " + strings.Join(el.States, " "))
+	for _, needle := range []string{
+		"password", "passwd", "passcode", "pin code", "pin码", "pin 码",
+		"security code", "安全码", "密码", "口令", "验证码", "校验码", "动态码",
+		"otp", "sms", "verify", "verification", "captcha", "滑块",
+	} {
 		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	for _, word := range []string{"pin", "pwd", "cvv", "cvc", "secret"} {
+		if containsASCIIWord(lower, word) {
 			return true
 		}
 	}

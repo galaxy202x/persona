@@ -484,6 +484,23 @@ internal class OnlyWithRoute(private val delegate: KnowledgeRepository, private 
     override suspend fun joinLarkMeeting(request: LarkMeetingJoinRequest) = routed { delegate }.joinLarkMeeting(request)
     override suspend fun larkMeetingJoinStatus(recordingId: LarkJoinRecordingID) = routed { delegate }.larkMeetingJoinStatus(recordingId)
     override suspend fun configureFeishuMeetingPermissions() = routed { delegate }.configureFeishuMeetingPermissions()
+    override suspend fun meetingsUpcoming(days: Int, from: String?) =
+        routed { delegate }.meetingsUpcoming(days, from)
+    override suspend fun meetingsCalendarGrant(provider: MeetingProviderID) =
+        routed { delegate }.meetingsCalendarGrant(provider)
+    override suspend fun meetingsJoin(request: MeetingJoinRequest) =
+        routed { delegate }.meetingsJoin(request)
+    override suspend fun meetingsJoinStatus(id: MeetingJoinID) =
+        routed { delegate }.meetingsJoinStatus(id)
+    override suspend fun meetingsCancelJoin(id: MeetingJoinID) =
+        routed { delegate }.meetingsCancelJoin(id)
+    override suspend fun meetingsBookings() = routed { delegate }.meetingsBookings()
+    override suspend fun meetingsBook(request: MeetingBookingRequest) =
+        routed { delegate }.meetingsBook(request)
+    override suspend fun meetingsSkipBooking(id: MeetingBookingID, eventId: MeetingEventID?) =
+        routed { delegate }.meetingsSkipBooking(id, eventId)
+    override suspend fun meetingsCancelBooking(id: MeetingBookingID, repeat: MeetingBookingRepeat) =
+        routed { delegate }.meetingsCancelBooking(id, repeat)
 }
 
 @Module

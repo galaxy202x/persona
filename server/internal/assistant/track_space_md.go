@@ -90,7 +90,7 @@ func (h documentFleet) Machines(ctx context.Context, slug string) (string, []Dev
 			trusted = append(trusted, s.canonical(r.MachineID))
 		}
 	}
-	return s.canonical(cfg.MachineID), s.devices(ctx), trusted, s.trackPolicy(ctx, slug).DenyMainRead, nil
+	return s.canonical(cfg.MachineID), s.devices(ctx), trusted, s.trackPolicy(ctx, slug).DeniesMainRead(), nil
 }
 
 func (h documentFleet) Original(ctx context.Context, id string) bool {

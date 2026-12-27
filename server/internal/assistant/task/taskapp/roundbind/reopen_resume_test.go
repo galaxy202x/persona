@@ -946,7 +946,10 @@ func TestResumedTurnHasNoNewWork(t *testing.T) {
 		}) {
 		t.Fatal("readable empty peer transcript must not block")
 	}
-	if RecoveredPeersBlockClear([]proto.Session{primary, peer}, primary, tResumed, false, time.Time{}, nil,
+	if RecoveredPeersBlockClear([]proto.Session{primary, peer}, primary, tResumed, false, time.Time{},
+		func(proto.Session, string) (bool, RoundStart) {
+			return false, RoundStart{end: "stop-p", base: "stop-p", known: true}
+		},
 		func(proto.Session) ([]proto.Item, bool, string, time.Time, bool, bool, bool) {
 			return oldStop, true, "stop-p", tDone, true, false, true
 		}) {
@@ -1140,4 +1143,68 @@ func TestSameReviewTimes(t *testing.T) {
 	if SameReviewTimes([]time.Time{t0}, []time.Time{t0.Add(time.Second)}, id) {
 		t.Fatal("changed timestamp must not match")
 	}
+}
+
+func TestRecoveredPeersRequireHubRoundEvidence(t *testing.T) {
+	resumed := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	primary := proto.Session{MachineID: "hub-side", SessionID: "primary"}
+	peer := proto.Session{MachineID: "slow-node", SessionID: "peer"}
+	for _, tc := range []struct {
+		name        string
+		offset      time.Duration
+		interrupted bool
+		withBase    bool
+		empty       bool
+		wantBlock   bool
+	}{
+		{name: "closed_turn_forty_minutes_behind_without_base", offset: -40 * time.Minute, wantBlock: true},
+		{name: "interrupted_turn_forty_minutes_behind_without_base", offset: -40 * time.Minute, interrupted: true, wantBlock: true},
+		{name: "closed_turn_forty_minutes_ahead_without_base", offset: 40 * time.Minute, wantBlock: true},
+		{name: "old_closed_turn_with_base", offset: -40 * time.Minute, withBase: true},
+		{name: "old_interrupted_turn_with_base", offset: -40 * time.Minute, interrupted: true, withBase: true},
+		{name: "empty_transcript_without_base", empty: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			endAt := resumed.Add(tc.offset)
+			items := []proto.Item{{ID: "peer-2#turn_duration", Kind: "turn_duration", TS: endAt}}
+			if tc.interrupted {
+				items = []proto.Item{{ID: "stop-peer", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: endAt}}
+			}
+			if tc.empty {
+				items, endAt = nil, time.Time{}
+			}
+			blocked := RecoveredPeersBlockClear([]proto.Session{primary, peer}, primary, resumed, false, time.Time{},
+				func(proto.Session, string) (bool, RoundStart) {
+					return false, RoundStart{end: "peer-2", base: "peer-2", known: tc.withBase}
+				},
+				func(proto.Session) ([]proto.Item, bool, string, time.Time, bool, bool, bool) {
+					return items, true, "peer-2", endAt, !tc.empty, false, tc.interrupted
+				})
+			if blocked != tc.wantBlock {
+				t.Fatalf("RecoveredPeersBlockClear = %v, want %v", blocked, tc.wantBlock)
+			}
+		})
+	}
+}
+
+func TestRapidRecoveredPeerWithoutRoundStartAlwaysBlocks(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		resumed := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+		offset := rapid.Int64Range(-7200, 7200).Draw(t, "node clock offset seconds")
+		interrupted := rapid.Bool().Draw(t, "interrupted")
+		endAt := resumed.Add(time.Duration(offset) * time.Second)
+		items := []proto.Item{{ID: "peer-new#turn_duration", Kind: "turn_duration", TS: endAt}}
+		if interrupted {
+			items = []proto.Item{{ID: "stop-peer", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: endAt}}
+		}
+		primary := proto.Session{MachineID: "hub-side", SessionID: "primary"}
+		peer := proto.Session{MachineID: "other-node", SessionID: "peer"}
+		if !RecoveredPeersBlockClear([]proto.Session{primary, peer}, primary, resumed, false, time.Time{},
+			func(proto.Session, string) (bool, RoundStart) { return false, RoundStart{} },
+			func(proto.Session) ([]proto.Item, bool, string, time.Time, bool, bool, bool) {
+				return items, true, "peer-new", endAt, true, false, interrupted
+			}) {
+			t.Fatalf("peer without hub round evidence cleared with offset %v and interrupted=%v", offset, interrupted)
+		}
+	})
 }

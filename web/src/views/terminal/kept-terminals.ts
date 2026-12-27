@@ -1,8 +1,9 @@
-// The terminals a page keeps attached behind the one on screen (lib/terminals.ts keepRecent): going back to one is
+// The terminals a page keeps attached behind the one on screen (lib/open-terminals.ts keepRecent): going back to one is
 // instant, and they are let go when the page is hidden. The standalone terminal (/terminal/<mid>/<id>) and the Terminal
 // page (/shell) keep theirs the same way.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { keepOnlyShown, keepRecent, sameTerminal, type OpenTerminal } from "../../lib/terminals";
+import type { OpenTerminal } from "../../lib/terminals";
+import { keepOnlyShown, keepRecent, sameTerminal } from "../../lib/open-terminals";
 
 /** The kept terminals, in the order they were first opened (a layer never moves in the page, so none is mounted again),
  *  and `drop` to let one go. */

@@ -77,6 +77,92 @@ import Testing
         #expect(probe.count == 4)
     }
 
+    /// `features_changed` repeats the hello's features on the same connection.
+    @Test func followsTheOwnerOnOneConnection() async throws {
+        let reader = makeReader()
+        let fixture = try wireFixture()
+        let layout = fixture.input.layout
+        let entry = UIPlacementID("core/conversation.tasks")
+        let features = [UIPlacementHello.feature, UIPlacementHello.timelineV2Feature, UIPlacementHello.resolvedFeature,
+                        UIPlacementHello.entryPresentationFeature, UIPlacementHello.planFeature]
+        let here = UIPlacementHello(features: features, owner: layout.owner)
+        let away = UIPlacementHello(features: [], owner: layout.owner)
+        let probe = ReadProbe(try answer(layout, fixture.input.recommendation))
+        let read: UIPlacementReader.Read = { try probe.read() }
+        let write: UIPlacementReader.Write = { _ in throw ReadError.unreachable }
+        let readPlan: UIPlacementReader.PlanRead = { _, _ in throw ReadError.unreachable }
+        func changed(_ hello: UIPlacementHello) -> Task<Void, Never>? {
+            reader.hello(hello, reconnected: false, write: write, readPlan: readPlan, read: read)
+        }
+
+        // The assistant connects after the app.
+        #expect(reader.hello(away, write: write, readPlan: readPlan, read: read) == nil)
+        #expect(reader.editor(for: entry).status == .unavailable)
+        await changed(here)?.value
+        #expect(probe.count == 1)
+        #expect(reader.editor(for: entry).status == .ready)
+        let shown = try #require(reader.currentProjection(in: headerID))
+
+        // It leaves: the layout stays, read-only. It is back: one read, the layout on screen all the while.
+        #expect(changed(away) == nil)
+        #expect(changed(away) == nil)
+        #expect(reader.editor(for: entry).status == .unavailable)
+        #expect(!reader.editor(for: entry).canRetry)
+        #expect(reader.currentProjection(in: headerID) == shown)
+        #expect(probe.count == 1)
+        let back = changed(here)
+        #expect(reader.currentProjection(in: headerID) == shown)
+        await back?.value
+        #expect(probe.count == 2)
+        #expect(reader.editor(for: entry).status == .ready)
+
+        // A capability that really changed starts over; another owner's layout never stays.
+        await changed(UIPlacementHello(features: [UIPlacementHello.feature], owner: layout.owner))?.value
+        #expect(probe.count == 3)
+        #expect(!reader.timelineV2Supported)
+        var other = layout.owner
+        other.managerId = UIPlacementManagerID("another-owner")
+        #expect(changed(UIPlacementHello(features: [], owner: other)) == nil)
+        #expect(reader.projection == nil)
+    }
+
+    @Test func repeatedFeaturesNeitherReadAgainNorEndAnEdit() async throws {
+        let reader = makeReader()
+        let fixture = try wireFixture()
+        let layout = fixture.input.layout
+        let entry = UIPlacementID("core/conversation.tasks")
+        let probe = ReadProbe(try answer(layout, fixture.input.recommendation))
+        let hello = try authenticatedHello(layout.owner)
+        let more = UIPlacementHello(features: [UIPlacementHello.feature, "example"], owner: layout.owner)
+        let (starts, started) = AsyncStream.makeStream(of: Void.self)
+        var finish: CheckedContinuation<Data, Never>?
+        let read: UIPlacementReader.Read = { try probe.read() }
+        let write: UIPlacementReader.Write = { _ in
+            await withCheckedContinuation {
+                finish = $0
+                started.yield()
+            }
+        }
+        await reader.hello(hello, write: write, read: read)?.value
+        #expect(reader.hello(more, reconnected: false, write: write, read: read) == nil)
+        #expect(probe.count == 1)
+        #expect(reader.editor(for: entry).status == .ready)
+
+        let choice = try #require(reader.editor(for: entry).visibilities.first { $0 != reader.editor(for: entry).visibility })
+        let editing = Task { await reader.edit(.setVisibility(choice), entry: entry) }
+        try await waitSignal(starts, label: "the write")
+        #expect(reader.hello(more, reconnected: false, write: write, read: read) == nil)
+        #expect(reader.editor(for: entry).status == .saving)
+        var saved = layout
+        saved.revision = UIPlacementRevision("saved")
+        probe.result = .success(try answer(saved, fixture.input.recommendation))
+        finish?.resume(returning: try JSON.encoder.encode(UIPlacementReceipt(layout: saved)))
+        await editing.value
+        #expect(reader.editor(for: entry).status == .ready)
+        #expect(reader.editor(for: entry).feedback == nil)
+        #expect(probe.count == 2) // the write's own reread
+    }
+
     @Test func delayedAndMismatchedResponsesCannotCrossHubOrOwner() async throws {
         let reader = makeReader()
         let fixture = try wireFixture()
@@ -181,7 +267,6 @@ import Testing
         #expect(reader.editor(for: entry).status == .ready)
         #expect(reader.projection?.visibility(of: entry) == .pinned)
         #expect(reader.currentProjection(in: regionID)?.visibility(of: entry) == .pinned)
-        #expect(reader.recommendationUpdatePlan.recommendationDigest == "digest-2")
     }
 
     @Test func generationChangeDuringPostWriteRereadStillReportsSavedAndDiscardsStaleReread() async throws {
@@ -206,13 +291,26 @@ import Testing
         var staleAuthoritative = committed
         staleAuthoritative.overrides = [UIPlacementBucket(scope: UIPlacementScope("ios:compact"), regionId: regionID,
                                                           entries: [UIPlacementEntry(id: entry, visibility: .hidden)])]
+        let plan = UIPlacementPlan(
+            owner: owner, revision: initial.revision, scope: UIPlacementScope("ios:compact"),
+            source: UIPlacementPlanSource(kind: .recommendation), planDigest: "plan-digest-1",
+            changes: [UIPlacementPlanChange(
+                key: "opaque-key-1", regionId: regionID, id: entry, leaf: .visibility,
+                writeScope: UIPlacementScope("ios:compact"),
+                current: UIPlacementPlanValue(visibility: .more),
+                target: UIPlacementPlanValue(visibility: .pinned),
+                state: .update
+            )]
+        )
 
         var reads = 0
         let (rereadStarts, rereadStarted) = AsyncStream.makeStream(of: Void.self)
         var finishReread: CheckedContinuation<Data, Error>?
-        let hello = UIPlacementHello(features: [UIPlacementHello.feature], owner: owner)
+        let hello = UIPlacementHello(features: [UIPlacementHello.feature, UIPlacementHello.planFeature], owner: owner)
         await reader.hello(hello, write: { _ in
             try JSON.encoder.encode(UIPlacementReceipt(layout: committed))
+        }, readPlan: { _, _ in
+            try JSON.encoder.encode(plan)
         }) {
             reads += 1
             if reads == 1 { return try answer(initial, recommendation) }
@@ -221,7 +319,8 @@ import Testing
                 rereadStarted.yield()
             }
         }?.value
-        let keys = Set(reader.recommendationUpdatePlan.changes.map(\.id))
+        _ = await reader.refreshRecommendationPlan()
+        let keys = Set(try #require(reader.recommendationPlan).changes.map(\.key))
         #expect(!keys.isEmpty)
 
         let applyTask = Task { await reader.applyRecommendationUpdate(selecting: keys) }
@@ -561,6 +660,8 @@ import Testing
             group.cancelAll()
         }
     }
+
+    private let headerID = UIPlacementRegionID("core/conversation.header")
 
     private func makeReader() -> UIPlacementReader {
         UIPlacementReader(scope: .iPhone, region: UIPlacementRegion(

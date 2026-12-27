@@ -118,7 +118,6 @@
     <string name="chat_agent_share_coverage">Persona は会話全体を読み取れませんでした。もう一度確認してから共有してください。</string>
     <string name="chat_agent_share_tools">作業の詳細を含める</string>
     <string name="chat_agent_share_tools_help">ツール呼び出しと返信の間の手順。読む人は開いて見られます。</string>
-    <string name="chat_agent_share_tools_help_conversation">Persona が使ったツールと返信の間の手順。読む人は開いて見られます。</string>
     <string name="chat_agent_share_future">新しいメッセージも追加する</string>
     <string name="chat_agent_share_future_help">このあとのメッセージも、期限が切れるまでリンクに表示されます。</string>
     <string name="chat_agent_share_link_settings">リンクの設定</string>

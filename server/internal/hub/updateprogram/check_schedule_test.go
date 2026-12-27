@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func TestCheckIntervalPolicy(t *testing.T) {
@@ -43,6 +45,7 @@ func TestNextCheckDelay(t *testing.T) {
 		{name: "no completed check", last: time.Time{}, wantDelay: 15 * time.Minute, wantReset: true},
 		{name: "remaining after last check", last: last, wantDelay: 5 * time.Minute, wantReset: true},
 		{name: "overdue checks now", last: now.Add(-20 * time.Minute), wantDelay: 0, wantReset: true},
+		{name: "backward clock step bounded to interval", last: now.Add(2 * time.Hour), wantDelay: 15 * time.Minute, wantReset: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, reset := NextCheckDelay(15*time.Minute, tc.last, tc.first, now)
@@ -51,6 +54,48 @@ func TestNextCheckDelay(t *testing.T) {
 			}
 		})
 	}
+	if got, reset := NextCheckDelay(-5*time.Minute, time.Time{}, false, now); got != 0 || !reset {
+		t.Fatalf("NextCheckDelay(negative interval) = %v, %v; want 0, true", got, reset)
+	}
+}
+
+func TestRapidNextCheckDelayBounds(t *testing.T) {
+	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	rapid.Check(t, func(rt *rapid.T) {
+		interval := time.Duration(rapid.IntRange(-600, 86400).Draw(rt, "interval_sec")) * time.Second
+		firstCheck := rapid.Bool().Draw(rt, "first_check")
+		hasLast := rapid.Bool().Draw(rt, "has_last")
+		var lastCheck time.Time
+		if hasLast {
+			offset := time.Duration(rapid.IntRange(-7200, 7200).Draw(rt, "last_offset_sec")) * time.Second
+			lastCheck = base.Add(offset)
+		}
+
+		delay, reset := NextCheckDelay(interval, lastCheck, firstCheck, base)
+		if firstCheck && lastCheck.IsZero() {
+			if delay != 0 || reset {
+				rt.Fatalf("startup pending: got (%v, %v), want (0, false)", delay, reset)
+			}
+			return
+		}
+		if !reset {
+			rt.Fatalf("expected reset=true when first=%v last=%v", firstCheck, lastCheck)
+		}
+		maxDelay := max(interval, time.Duration(0))
+		if delay < 0 || delay > maxDelay {
+			rt.Fatalf("delay=%v out of [0, %v] (interval=%v last=%v now=%v)", delay, maxDelay, interval, lastCheck, base)
+		}
+		if lastCheck.IsZero() || base.Before(lastCheck) {
+			if delay != maxDelay {
+				rt.Fatalf("expected full bounded interval %v, got %v", maxDelay, delay)
+			}
+			return
+		}
+		want := max(interval-base.Sub(lastCheck), time.Duration(0))
+		if delay != want {
+			rt.Fatalf("delay=%v, want %v", delay, want)
+		}
+	})
 }
 
 func TestCheckIntervalJSONContract(t *testing.T) {

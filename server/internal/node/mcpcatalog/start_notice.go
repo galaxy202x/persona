@@ -15,21 +15,30 @@ func RequiresSpaceTools(inSpace, inbox, guest bool, routine, toolSet string) boo
 	return inSpace && !inbox && !guest && routine == "" && toolSet == ""
 }
 
-// ObserveStart checks the tool list a runtime started with. A Space conversation
-// lacking a required tool is logged, marked for rebuild and given a notice to show.
+// ObserveStart checks the tool list a runtime started with. An eligible start with zero
+// Persona MCP tools or a Space conversation lacking a required Space tool is logged,
+// marked for rebuild on idle, and given a notice so the turn never succeeds silently.
 func (g *MissingGuard) ObserveStart(id string, tools []string, eligible, space bool, logf func(string, ...any)) string {
 	label := id[:min(len(id), 8)]
+	if eligible && !HasPersonaTool(tools) {
+		u := &Unavailable{reason: "startup_failed", detail: "no Persona MCP tools"}
+		if g.Observe(id, tools, true) && logf != nil {
+			logf("assistant %s: event=missing_persona_mcp persona_tools=0 action=rebuild_on_idle", label)
+			logf("assistant %s: %s action=rebuild_on_idle", label, u.Event("claude", space))
+		}
+		return i18n.T(i18n.Default, "node-codex-assistant.persona_tools_unavailable", i18n.Args{"reason": u.Error()})
+	}
 	if eligible && space {
 		if missing := MissingSpaceTools(tools); len(missing) > 0 {
 			u := &Unavailable{reason: "missing_tools", missing: missing}
-			logf("assistant %s: %s action=rebuild_on_idle", label, u.Event("claude", true))
+			if logf != nil {
+				logf("assistant %s: %s action=rebuild_on_idle", label, u.Event("claude", true))
+			}
 			g.Observe(id, nil, true)
 			return i18n.T(i18n.Default, "node-codex-assistant.persona_tools_unavailable", i18n.Args{"reason": u.Error()})
 		}
 	}
-	if g.Observe(id, tools, eligible) {
-		logf("assistant %s: event=missing_persona_mcp persona_tools=0 action=rebuild_on_idle", label)
-	}
+	g.Observe(id, tools, eligible)
 	return ""
 }
 

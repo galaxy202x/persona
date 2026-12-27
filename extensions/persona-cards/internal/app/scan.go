@@ -34,7 +34,20 @@ type scanJob struct {
 	done   chan struct{}
 	mu     sync.Mutex
 	report scanReport
+	added  int
 	err    error
+}
+
+func jobRunning(j *scanJob) bool {
+	if j == nil {
+		return false
+	}
+	select {
+	case <-j.done:
+		return false
+	default:
+		return true
+	}
 }
 
 func (j *scanJob) snapshot() (scanReport, error, bool) {
@@ -54,16 +67,16 @@ func (j *scanJob) phase(p string) {
 	j.mu.Unlock()
 }
 
-// startScan starts a scan unless one is running, which it returns instead.
-func (p *Plugin) startScan(s state, months int, keys []string) *scanJob {
+// startScan starts a scan unless one is already running (which it returns instead), or refuses if a proposals
+// refresh is currently running so full scans and incremental refreshes never race on watermarks or evidence.
+func (p *Plugin) startScan(s state, months int, keys []string) (*scanJob, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.job != nil {
-		select {
-		case <-p.job.done:
-		default:
-			return p.job
-		}
+	if jobRunning(p.job) {
+		return p.job, nil
+	}
+	if jobRunning(p.refresh) {
+		return nil, coded("busy", s.t("refresh_running"))
 	}
 	job := &scanJob{done: make(chan struct{}), report: scanReport{Started: p.now(), Months: months, Phase: "starting", Cards: keys}}
 	p.job = job
@@ -85,7 +98,7 @@ func (p *Plugin) startScan(s state, months int, keys []string) *scanJob {
 			p.logf("scan report: %v", err)
 		}
 	}()
-	return job
+	return job, nil
 }
 
 // runScan drafts the cards named by keys from the last months of history. It counts into a report of its own and
@@ -103,17 +116,20 @@ func (p *Plugin) runScan(ctx context.Context, s state, job *scanJob, months int,
 	}
 	now := p.now()
 	since := now.AddDate(0, -months, 0)
-	wm := loadWatermarks(s.st)
 	scrub := scrubberFor(ctx, s)
 	use := func(u wire.ModelUsage) { rep.Input += u.InputTokens; rep.Output += u.OutputTokens }
 	var drafts []*cards.Draft
 	var failures []string
+	var assistantWM map[string]time.Time
+	toOwnerOK := false
 	if slices.Contains(keys, cards.ToOwner) {
-		d, err := p.scanToOwner(ctx, s, job, scrub, since, now, &wm, rep, use)
+		d, wm, err := p.scanToOwner(ctx, s, job, scrub, since, now, rep, use)
 		if err != nil {
 			failures = append(failures, cards.NameOf(cards.ToOwner, s.lang)+": "+err.Error())
 		} else {
 			drafts = append(drafts, d)
+			assistantWM = wm
+			toOwnerOK = true
 		}
 	}
 	var tiers []string
@@ -122,14 +138,24 @@ func (p *Plugin) runScan(ctx context.Context, s state, job *scanJob, months int,
 			tiers = append(tiers, k)
 		}
 	}
+	var committedChats map[string]string
+	allOutwardOK := false
 	if len(tiers) > 0 {
-		ds, err := p.scanOutward(ctx, s, job, scrub, since, now, &wm, rep, use, tiers)
+		outRes, err := p.scanOutward(ctx, s, job, scrub, since, now, rep, use, tiers)
 		if err != nil {
 			for _, k := range tiers {
 				failures = append(failures, cards.NameOf(k, s.lang)+": "+err.Error())
 			}
+		} else {
+			for _, k := range tiers {
+				if ferr, failed := outRes.tierFailures[k]; failed {
+					failures = append(failures, cards.NameOf(k, s.lang)+": "+ferr.Error())
+				}
+			}
+			committedChats = outRes.chatWM
+			allOutwardOK = outRes.allTiersOK
+			drafts = append(drafts, outRes.drafts...)
 		}
-		drafts = append(drafts, ds...)
 	}
 	if len(drafts) == 0 {
 		return errors.New(strings.Join(failures, "; "))
@@ -148,61 +174,148 @@ func (p *Plugin) runScan(ctx context.Context, s state, job *scanJob, months int,
 			return err
 		}
 	}
-	if wm.FirstScan.IsZero() {
-		wm.FirstScan = now
+	if err := p.mergeWatermarks(s.st, func(cur *watermarks) {
+		// Preserve legacy shared LastScan for whichever source did not run cleanly in this scan.
+		if cur.LastAssistantScan.IsZero() && cur.LastChatsScan.IsZero() && !cur.LastScan.IsZero() {
+			cur.LastAssistantScan = cur.LastScan
+			cur.LastChatsScan = cur.LastScan
+		}
+		if toOwnerOK {
+			for id, at := range assistantWM {
+				if at.After(cur.Assistant[id]) {
+					cur.Assistant[id] = at
+				}
+			}
+			if now.After(cur.LastAssistantScan) {
+				cur.LastAssistantScan = now
+			}
+		}
+		for id, day := range committedChats {
+			if day > cur.Chats[id] {
+				cur.Chats[id] = day
+			}
+		}
+		if allOutwardOK && now.After(cur.LastChatsScan) {
+			cur.LastChatsScan = now
+		}
+		if cur.FirstScan.IsZero() {
+			cur.FirstScan = now
+		}
+		if toOwnerOK && allOutwardOK && now.After(cur.LastScan) {
+			cur.LastScan = now
+		}
+	}); err != nil {
+		return err
 	}
-	wm.LastScan = now
-	return s.st.Save(store.Watermarks, wm)
+	return nil
 }
 
-// scanToOwner drafts "to me" from what the owner said to Persona.
-func (p *Plugin) scanToOwner(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, wm *watermarks, rep *scanReport, use func(wire.ModelUsage)) (*cards.Draft, error) {
+// mergeWatermarks updates watermarks.json atomically under wmMu so concurrent scans or refreshes never clobber
+// each other's per-conversation or per-chat progress.
+func (p *Plugin) mergeWatermarks(st *store.Store, update func(*watermarks)) error {
+	p.wmMu.Lock()
+	defer p.wmMu.Unlock()
+	wm := loadWatermarks(st)
+	update(&wm)
+	return st.Save(store.Watermarks, wm)
+}
+
+// scanToOwner drafts "to me" from what the owner said to Persona and returns the per-conversation watermarks only
+// after classification, drafting and evidence persistence all succeed.
+func (p *Plugin) scanToOwner(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, rep *scanReport, use func(wire.ModelUsage)) (*cards.Draft, map[string]time.Time, error) {
 	if !s.granted["assistant.read"] {
-		return nil, errors.New(s.t("need_scope", i18n.Args{"scope": "assistant.read"}))
+		return nil, nil, errors.New(s.t("need_scope", i18n.Args{"scope": "assistant.read"}))
 	}
 	job.phase("reading_conversations")
-	msgs, err := collectToOwner(ctx, s, since, wm, false, rep)
+	wm := watermarks{Assistant: map[string]time.Time{}}
+	msgs, err := collectToOwner(ctx, s, since, &wm, false, rep)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	job.phase("classifying")
 	items, usage, err := classify(ctx, s, scrub, msgs, s.cfg.MaxBatches, rep)
 	use(usage)
 	if err != nil {
-		return nil, err
-	}
-	if err := s.st.Save(store.Evidence(cards.ToOwner), toOwnerEvidence{Items: trimItems(items)}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	job.phase("drafting_to_owner")
 	d, usage, err := draftToOwner(ctx, s, scrub, items, now)
 	use(usage)
-	return d, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := s.st.Save(store.Evidence(cards.ToOwner), toOwnerEvidence{Items: trimItems(items)}); err != nil {
+		return nil, nil, err
+	}
+	return d, wm.Assistant, nil
+}
+
+type outwardScanResult struct {
+	drafts       []*cards.Draft
+	tierFailures map[string]error
+	chatWM       map[string]string
+	allTiersOK   bool
 }
 
 // scanOutward drafts the outward cards named by tiers ("my voice · casual" and "· formal") from the lines the owner
-// typed to other people, each card from its own setting's lines only.
-func (p *Plugin) scanOutward(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, wm *watermarks, rep *scanReport, use func(wire.ModelUsage), tiers []string) ([]*cards.Draft, error) {
+// typed to other people, each card from its own setting's lines only. Per-chat watermarks are returned only for
+// settings whose drafting succeeded so a failed tier never hides unprocessed chats from future weekly passes.
+func (p *Plugin) scanOutward(ctx context.Context, s state, job *scanJob, scrub *clean.Scrubber, since, now time.Time, rep *scanReport, use func(wire.ModelUsage), tiers []string) (outwardScanResult, error) {
 	if !s.cfg.readChats() {
-		return nil, errors.New(s.t("chats_off"))
+		return outwardScanResult{}, errors.New(s.t("chats_off"))
 	}
 	for _, scope := range []string{"kb.read", "sent.read"} {
 		if !s.granted[scope] {
-			return nil, errors.New(s.t("need_scope", i18n.Args{"scope": scope}))
+			return outwardScanResult{}, errors.New(s.t("need_scope", i18n.Args{"scope": scope}))
 		}
 	}
 	job.phase("reading_chats")
-	lines, err := collectAsOwner(ctx, s, since, wm, false, rep)
+	wm := watermarks{Chats: map[string]string{}}
+	lines, err := collectAsOwner(ctx, s, since, &wm, false, rep)
 	if err != nil {
-		return nil, err
+		return outwardScanResult{}, err
 	}
 	job.phase("drafting_as_owner")
-	ds, usage, err := draftOutward(ctx, s, scrub, lines, tiers, now, rep)
+	ds, tierErrs, usage, err := draftOutward(ctx, s, scrub, lines, tiers, now, rep)
 	use(usage)
-	return ds, err
+	if err != nil {
+		return outwardScanResult{}, err
+	}
+	succeededSettings := make(map[string]bool, len(ds))
+	for _, d := range ds {
+		succeededSettings[cards.TierOf(d.Key)] = true
+	}
+	allTiersOK := len(tierErrs) == 0 && len(succeededSettings) == len(cards.Outward)
+	committedChats := wm.Chats
+	if !allTiersOK {
+		committedChats = chatsForSettings(lines, wm.Chats, succeededSettings)
+	}
+	return outwardScanResult{
+		drafts:       ds,
+		tierFailures: tierErrs,
+		chatWM:       committedChats,
+		allTiersOK:   allTiersOK,
+	}, nil
 }
 
-// trimItems keeps the newest maxEvidenceItems statements that are about style.
+// chatsForSettings filters per-chat watermarks down to chats whose collected lines belong to one of settings.
+func chatsForSettings(lines []ownerLine, raw map[string]string, settings map[string]bool) map[string]string {
+	out := make(map[string]string)
+	for _, l := range lines {
+		setting := l.Setting
+		if setting != "familiar" {
+			setting = "formal"
+		}
+		if settings[setting] {
+			if day := raw[l.Chat]; day > out[l.Chat] {
+				out[l.Chat] = day
+			}
+		}
+	}
+	return out
+}
+
+// trimItems keeps the newest maxEvidenceItems statements that are about style, deduplicating by non-empty ID.
 func trimItems(items []weigh.Item) []weigh.Item {
 	var kept []weigh.Item
 	for _, it := range items {
@@ -211,10 +324,21 @@ func trimItems(items []weigh.Item) []weigh.Item {
 		}
 	}
 	sort.SliceStable(kept, func(i, j int) bool { return kept[i].Date > kept[j].Date })
-	if len(kept) > maxEvidenceItems {
-		kept = kept[:maxEvidenceItems]
+	seen := make(map[string]bool, len(kept))
+	dedup := make([]weigh.Item, 0, len(kept))
+	for _, it := range kept {
+		if it.ID != "" {
+			if seen[it.ID] {
+				continue
+			}
+			seen[it.ID] = true
+		}
+		dedup = append(dedup, it)
+		if len(dedup) == maxEvidenceItems {
+			break
+		}
 	}
-	return kept
+	return dedup
 }
 
 type classifyIn struct {
@@ -251,21 +375,31 @@ func classify(ctx context.Context, s state, scrub *clean.Scrubber, msgs []ownerM
 		cands = cands[:most]
 	}
 	rep.count("candidates", len(cands))
-	byID := map[string]ownerMsg{}
+	type indexedMsg struct {
+		msg ownerMsg
+		idx int
+	}
+	type classifiedItem struct {
+		item weigh.Item
+		msg  ownerMsg
+		idx  int
+	}
+	byID := make(map[string]indexedMsg, len(cands))
 	var batches [][]classifyIn
 	for i, m := range cands {
 		id := fmt.Sprintf("c%d", i)
-		byID[id] = m
+		byID[id] = indexedMsg{msg: m, idx: i}
 		if i%batchSize == 0 {
 			batches = append(batches, nil)
 		}
 		batches[len(batches)-1] = append(batches[len(batches)-1], classifyIn{ID: id, Date: m.Date, Said: scrub.Text(m.Text), Prev: scrub.Text(m.Prev)})
 	}
 	var (
-		mu    sync.Mutex
-		items []weigh.Item
-		usage wire.ModelUsage
-		first error
+		mu        sync.Mutex
+		collected []classifiedItem
+		seen      = make(map[string]bool, len(cands))
+		usage     wire.ModelUsage
+		first     error
 	)
 	work := make(chan []classifyIn)
 	var wg sync.WaitGroup
@@ -274,6 +408,10 @@ func classify(ctx context.Context, s state, scrub *clean.Scrubber, msgs []ownerM
 		go func() {
 			defer wg.Done()
 			for batch := range work {
+				inBatch := make(map[string]bool, len(batch))
+				for _, b := range batch {
+					inBatch[b.ID] = true
+				}
 				raw, _ := json.Marshal(batch)
 				var out classifyOut
 				u, err := completeJSON(ctx, s.hub, wire.ModelCompleteParams{
@@ -291,35 +429,56 @@ func classify(ctx context.Context, s state, scrub *clean.Scrubber, msgs []ownerM
 					continue
 				}
 				for _, o := range out.Items {
-					m, ok := byID[o.ID]
+					if !inBatch[o.ID] || seen[o.ID] {
+						continue
+					}
+					im, ok := byID[o.ID]
 					if !ok {
 						continue
 					}
-					items = append(items, weigh.Item{
-						ID: o.ID, Date: m.Date, Label: weigh.Label(o.Label), Generalizer: o.Generalizer, Emotional: o.Emotional,
-						Text: scrub.Text(m.Text), Source: "persona_chat", Surface: o.Surface, Language: o.Language, Dimension: o.Dimension,
+					seen[o.ID] = true
+					m := im.msg
+					collected = append(collected, classifiedItem{
+						item: weigh.Item{
+							ID: m.ID, Date: m.Date, Label: weigh.Label(o.Label), Generalizer: o.Generalizer, Emotional: o.Emotional,
+							Text: scrub.Text(m.Text), Source: "persona_chat", Surface: o.Surface, Language: o.Language, Dimension: o.Dimension,
+						},
+						msg: m,
+						idx: im.idx,
 					})
 				}
 				mu.Unlock()
 			}
 		}()
 	}
+sendLoop:
 	for _, b := range batches {
-		if ctx.Err() != nil {
-			break
+		select {
+		case <-ctx.Done():
+			break sendLoop
+		case work <- b:
 		}
-		work <- b
 	}
 	close(work)
 	wg.Wait()
-	if len(items) == 0 && first != nil {
+	if err := ctx.Err(); err != nil {
+		return nil, usage, err
+	}
+	if first != nil {
 		return nil, usage, modelError(s, first)
 	}
-	sort.SliceStable(items, func(i, j int) bool { return items[i].Date < items[j].Date })
-	// Ids are per run; give each a stable one for the evidence file.
-	for i := range items {
-		m := byID[items[i].ID]
-		items[i].ID = m.ID
+	sort.Slice(collected, func(i, j int) bool {
+		if collected[i].item.Date != collected[j].item.Date {
+			return collected[i].item.Date < collected[j].item.Date
+		}
+		if !collected[i].msg.At.Equal(collected[j].msg.At) {
+			return collected[i].msg.At.Before(collected[j].msg.At)
+		}
+		return collected[i].idx < collected[j].idx
+	})
+	items := make([]weigh.Item, len(collected))
+	for i, c := range collected {
+		items[i] = c.item
 	}
 	rep.count("classified", len(items))
 	return items, usage, nil
@@ -333,6 +492,9 @@ func addUsage(total *wire.ModelUsage, u wire.ModelUsage) {
 
 // modelError is a model call's failure in the owner's words.
 func modelError(s state, err error) error {
+	if err == nil {
+		return errors.New(s.t("model_failed", i18n.Args{"why": "unknown error"}))
+	}
 	switch errCode(err) {
 	case "model_unavailable":
 		return errors.New(s.t("model_unavailable"))
@@ -387,21 +549,26 @@ func group(ctx context.Context, s state, scrub *clean.Scrubber, items []weigh.It
 		byRef[ref] = it
 		in[i] = groupIn{ID: ref, Date: it.Date, Label: string(it.Label), Surface: it.Surface, Language: it.Language, Said: it.Text}
 	}
+	type groupPayload struct {
+		Statements    []groupIn `json:"statements"`
+		ExistingRules []string  `json:"existing_rules,omitempty"`
+		Memory        string    `json:"memory,omitempty"`
+	}
 	system := withLang(groupSystem, s.lang)
-	payload := map[string]any{"statements": in}
+	payload := groupPayload{Statements: in}
 	if len(existing) > 0 {
 		system += groupExisting
 		numbered := make([]string, len(existing))
 		for i, r := range existing {
 			numbered[i] = fmt.Sprintf("R%d: %s", i, scrub.Rule(r))
 		}
-		payload["existing_rules"] = numbered
+		payload.ExistingRules = numbered
 	} else {
 		system += groupNoExisting
 	}
 	if strings.TrimSpace(memory) != "" {
 		system += groupMemory
-		payload["memory"] = clean.Clip(scrub.Text(memory), 4000)
+		payload.Memory = clean.Clip(scrub.Text(memory), 4000)
 	}
 	raw, _ := json.Marshal(payload)
 	var out groupOut
@@ -412,8 +579,11 @@ func group(ctx context.Context, s state, scrub *clean.Scrubber, items []weigh.It
 	if err != nil {
 		return nil, nil, usage, modelError(s, err)
 	}
-	var groups []weigh.Group
-	for _, g := range out.Groups {
+	// The model's opposes index its original out.Groups positions: map original indices to kept positions
+	// before rewriting Opposes so skipped blank or evidence-less groups never shift later references.
+	var kept []weigh.Group
+	index := make(map[int]int, len(out.Groups))
+	for origIdx, g := range out.Groups {
 		rule := strings.TrimSpace(scrub.Rule(g.Rule))
 		if rule == "" {
 			continue
@@ -433,22 +603,18 @@ func group(ctx context.Context, s state, scrub *clean.Scrubber, items []weigh.It
 				wg.Items = append(wg.Items, it)
 			}
 		}
-		groups = append(groups, wg)
-	}
-	// The model's opposes index the groups it wrote; drop the ones that named nothing usable.
-	var kept []weigh.Group
-	index := map[int]int{}
-	for i, g := range groups {
-		if len(g.Items) == 0 {
+		if len(wg.Items) == 0 {
 			continue
 		}
-		index[i] = len(kept)
-		kept = append(kept, g)
+		index[origIdx] = len(kept)
+		kept = append(kept, wg)
 	}
 	for i := range kept {
 		var opp []int
+		seenOpp := map[int]bool{}
 		for _, j := range kept[i].Opposes {
-			if k, ok := index[j]; ok {
+			if k, ok := index[j]; ok && k != i && !seenOpp[k] {
+				seenOpp[k] = true
 				opp = append(opp, k)
 			}
 		}
@@ -550,44 +716,89 @@ type voiceOut struct {
 // held-out lines, local statistics, stratified sample and model call, and its quotes are checked against its own
 // setting's lines only: a line written among people the owner knows well never becomes evidence for the formal
 // card, and the other way round.
-func draftOutward(ctx context.Context, s state, scrub *clean.Scrubber, lines []ownerLine, tiers []string, now time.Time, rep *scanReport) ([]*cards.Draft, wire.ModelUsage, error) {
+func draftOutward(ctx context.Context, s state, scrub *clean.Scrubber, lines []ownerLine, tiers []string, now time.Time, rep *scanReport) ([]*cards.Draft, map[string]error, wire.ModelUsage, error) {
 	var total wire.ModelUsage
 	bySetting, hold := sampleLines(scrub, lines)
 	rep.count("held_out", len(hold.Lines))
-	if err := s.st.Save(store.Holdout, hold); err != nil {
-		return nil, total, err
-	}
 	var out []*cards.Draft
-	var firstErr error
+	tierErrs := map[string]error{}
+	type evUpdate struct {
+		key string
+		ev  asOwnerEvidence
+	}
+	var evUpdates []evUpdate
 	for _, key := range tiers {
 		tier := cards.TierOf(key)
 		sl := bySetting[tier]
 		rep.count("lines_"+tier, len(sl))
 		profiles := profilesOf(sl)
 		sample := stratified(sl)
-		if err := s.st.Save(store.Evidence(key), asOwnerEvidence{Lines: sample, Profiles: profiles}); err != nil {
-			return out, total, err
-		}
 		d := &cards.Draft{Key: key, Name: cards.NameOf(key, s.lang), Lang: string(s.lang), Source: "from_history",
 			DefaultUse: cards.DefaultUseOf(key), Baseline: true, At: now}
 		if len(sample) > 0 {
-			res, usage, err := describeVoice(ctx, s, tier, sample, profiles, nil)
+			res, usage, err := describeVoice(ctx, s, scrub, tier, sample, profiles, nil)
 			addUsage(&total, usage)
 			if err != nil {
-				if firstErr == nil {
-					firstErr = err
-				}
+				tierErrs[key] = err
 				continue
 			}
 			d.Rules, d.Watching = verifyTraits(scrub, res, sample, tier)
 			d.Examples = voiceExamples(scrub, res, sample)
 		}
+		evUpdates = append(evUpdates, evUpdate{key: key, ev: asOwnerEvidence{Lines: sample, Profiles: profiles}})
 		out = append(out, d)
 	}
-	if len(out) == 0 && firstErr != nil {
-		return nil, total, firstErr
+	if len(out) == 0 {
+		for _, key := range tiers {
+			if err := tierErrs[key]; err != nil {
+				return nil, tierErrs, total, err
+			}
+		}
+		return nil, tierErrs, total, nil
 	}
-	return out, total, nil
+	if err := saveHoldout(s.st, hold, out); err != nil {
+		return nil, tierErrs, total, err
+	}
+	for _, u := range evUpdates {
+		if err := s.st.Save(store.Evidence(u.key), u.ev); err != nil {
+			return nil, tierErrs, total, err
+		}
+	}
+	return out, tierErrs, total, nil
+}
+
+// saveHoldout updates holdout.json for the outward settings that actually drafted, preserving any previously saved
+// held-out lines for settings that were not drafted or failed in this scan.
+func saveHoldout(st *store.Store, fresh holdout, drafted []*cards.Draft) error {
+	updated := make(map[string]bool, len(drafted))
+	for _, d := range drafted {
+		updated[cards.TierOf(d.Key)] = true
+	}
+	if len(updated) == len(cards.Outward) {
+		return st.Save(store.Holdout, fresh)
+	}
+	var prev holdout
+	_ = st.Load(store.Holdout, &prev)
+	var merged holdout
+	for _, l := range prev.Lines {
+		setting := l.Setting
+		if setting != "familiar" {
+			setting = "formal"
+		}
+		if !updated[setting] {
+			merged.Lines = append(merged.Lines, l)
+		}
+	}
+	for _, l := range fresh.Lines {
+		setting := l.Setting
+		if setting != "familiar" {
+			setting = "formal"
+		}
+		if updated[setting] {
+			merged.Lines = append(merged.Lines, l)
+		}
+	}
+	return st.Save(store.Holdout, merged)
 }
 
 // sampleLines scrubs the owner's lines, splits them by setting (familiar or formal) and holds about one in ten back
@@ -689,8 +900,8 @@ type sampleIn struct {
 	Text string `json:"text"`
 }
 
-// describeVoice is B-1 over one setting's sample and measurements, with existing rules for the weekly proposals.
-func describeVoice(ctx context.Context, s state, tier string, sample []stats.Line, profiles map[string]stats.Profile, existing []string) (voiceOut, wire.ModelUsage, error) {
+// describeVoice is B-1 over one setting's sample and measurements, with existing rules scrubbed for weekly proposals.
+func describeVoice(ctx context.Context, s state, scrub *clean.Scrubber, tier string, sample []stats.Line, profiles map[string]stats.Profile, existing []string) (voiceOut, wire.ModelUsage, error) {
 	in := make([]sampleIn, len(sample))
 	for i, l := range sample {
 		in[i] = sampleIn{Lang: l.Lang, Kind: l.Kind, Text: l.Text}
@@ -699,15 +910,24 @@ func describeVoice(ctx context.Context, s state, tier string, sample []stats.Lin
 	for k, p := range profiles {
 		measured[k] = p.Summary()
 	}
+	type voicePayload struct {
+		Setting       string            `json:"setting"`
+		Messages      []sampleIn        `json:"messages"`
+		Stats         map[string]string `json:"stats"`
+		ExistingRules []string          `json:"existing_rules,omitempty"`
+	}
 	system := withLang(voiceSystem, s.lang)
-	payload := map[string]any{"setting": tier, "messages": in, "stats": measured}
+	payload := voicePayload{Setting: tier, Messages: in, Stats: measured}
 	if len(existing) > 0 {
 		system += voiceExisting
 		numbered := make([]string, len(existing))
 		for i, r := range existing {
+			if scrub != nil {
+				r = scrub.Rule(r)
+			}
 			numbered[i] = fmt.Sprintf("R%d: %s", i, r)
 		}
-		payload["existing_rules"] = numbered
+		payload.ExistingRules = numbered
 	}
 	raw, _ := json.Marshal(payload)
 	var out voiceOut
@@ -742,7 +962,7 @@ func verifyTraits(scrub *clean.Scrubber, out voiceOut, sample []stats.Line, tier
 					continue
 				}
 				if days[l.Date] {
-					break
+					continue
 				}
 				days[l.Date] = true
 				r.Quotes = append(r.Quotes, cards.Quote{Text: clean.Clip(scrub.Text(q), cards.MaxQuoteRunes), Date: l.Date, Source: "chat:" + l.Source, Setting: tier})

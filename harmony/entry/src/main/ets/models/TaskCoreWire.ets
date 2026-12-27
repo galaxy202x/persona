@@ -215,6 +215,40 @@ export function parseCoreTaskPriority(raw: string): CoreTaskPriority | UnknownCo
   return unknown;
 }
 
+/**
+ * Whether an independent check supports this criterion or it was only reported met.
+ */
+export type TaskProgressVerification = "verified" | "reported";
+export const TASK_PROGRESS_VERIFICATIONS: readonly TaskProgressVerification[] = ["verified", "reported"];
+
+/** A TaskProgressVerification this app does not know, kept as it came. */
+export interface UnknownTaskProgressVerification {
+  unknown: string;
+}
+
+/** A raw TaskProgressVerification: one this app knows, or UnknownTaskProgressVerification with the raw value. */
+export function parseTaskProgressVerification(raw: string): TaskProgressVerification | UnknownTaskProgressVerification {
+  const known = TASK_PROGRESS_VERIFICATIONS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const hook = TaskCoreWireDefects.unknownEnum;
+  if (hook !== null) {
+    hook("TaskProgressVerification", raw);
+  }
+  const unknown: UnknownTaskProgressVerification = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * The latest dated, in-scope criterion met in this round. No raw evidence or author identity is included.
+ */
+export interface TaskStoryProgress {
+  at: string;
+  criterion: string;
+  verification: TaskProgressVerification;
+}
+
 export interface TaskSummary {
   id: TaskID;
   manager: TaskManagerID;
@@ -240,12 +274,19 @@ export interface TaskSummary {
   needs?: CoreTaskNeeds;
   /**
    * Server-owned decision freshness group for an open owner decision: current or recheck
-   * (assistantwire.DecisionFreshness). Absent on closed or non-decision rows and from older managers; clients fall
-   * back to their local rule.
+   * (assistantwire.DecisionCheck.DecisionFreshness). Absent on closed or non-decision rows and from older managers;
+   * clients fall back to their local rule.
    */
   freshness?: string;
-  /** Stable reason code behind freshness (needs_recheck_age, source_expired, lifecycle_state, aged). */
+  /** Stable freshness reason, including source_valid, source_unknown and source_check_due. */
   freshness_reason?: string;
+  /** When the asking conversation checked the source. Never the sweep or the decision identity. */
+  freshness_checked_at?: string;
+  /**
+   * Owner-only progress for an open task, omitted when there is no dated claim or the manager predates Story
+   * progress.
+   */
+  story_progress?: TaskStoryProgress;
   /** The collaboration-role pipeline projection while that Labs switch is on; absent while it is off. */
   role_pipeline?: RolePipelineSummary;
   /** When the task was created. Absent when the stored row does not carry a creation time. */

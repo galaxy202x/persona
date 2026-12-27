@@ -14,6 +14,7 @@ struct ModelNamesFixtureTests {
         let version: Int
         let display: [[String]]
         let same: [SameCase]
+        let compact: [[String]]
 
         struct SameCase: Decodable {
             let picked: String
@@ -55,6 +56,15 @@ struct ModelNamesFixtureTests {
         for c in fixture.same {
             #expect(ModelNames.same(c.picked, c.answered) == c.expected,
                     "same(\(c.picked), \(c.answered)) expected \(c.expected)")
+        }
+    }
+
+    @Test func compactDisplayNameMatchesEveryFixtureCase() throws {
+        let fixture = try Self.loadFixture()
+        #expect(!fixture.compact.isEmpty)
+        for row in fixture.compact {
+            #expect(row.count == 2)
+            #expect(ModelNames.compactDisplayName(row[0]) == row[1], "compactDisplayName(\(row[0]))")
         }
     }
 

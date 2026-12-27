@@ -5,32 +5,45 @@
 // (apple/Shared/CommandAsk.swift).
 import type { DialogOption, ScreenDialog } from "./types";
 
-export interface CommandAsk {
-  command: string;
-  /** The agent's own words for it. */
-  description?: string;
-  /** The boxed warning as Claude Code words it, what it is about ("delete"), and the countdown sentence. */
+/** The warning and countdown a screen dialog carries, whether or not the hub read it as a shell command (#23311). */
+export interface ScreenNotice {
+  /** The boxed warning as the agent's terminal words it. */
   warning?: string;
+  /** What the warning is about ("delete", …), when known. */
   risk?: string;
+  /** The countdown sentence as the terminal words it, kept under "Original". */
   deadline?: string;
   /** When the countdown runs out (ms, the hub's clock), and whether it lets the request through then. */
   deadlineAt?: number;
   deadlineAllows: boolean;
 }
 
+export interface CommandAsk extends ScreenNotice {
+  command: string;
+  /** The agent's own words for it. */
+  description?: string;
+}
+
+/** The warning and countdown fields of any screen dialog, including a generic card the hub did not read as a command. */
+export function screenNotice(d: ScreenDialog | undefined): ScreenNotice {
+  const at = d?.deadline_at ? Date.parse(d.deadline_at) : NaN;
+  return {
+    warning: d?.warning?.trim() || undefined,
+    risk: d?.risk,
+    deadline: d?.deadline?.trim() || undefined,
+    deadlineAt: Number.isFinite(at) ? at : undefined,
+    deadlineAllows: d?.deadline_action === "allow",
+  };
+}
+
 /** The command prompt of a screen card's dialog; null for any other dialog, and from a hub before #5265. */
 export function commandAsk(d: ScreenDialog | undefined): CommandAsk | null {
   const command = d?.command?.trim();
   if (!d || command === undefined) return null;
-  const at = d.deadline_at ? Date.parse(d.deadline_at) : NaN;
   return {
     command,
     description: d.description?.trim() || undefined,
-    warning: d.warning?.trim() || undefined,
-    risk: d.risk,
-    deadline: d.deadline?.trim() || undefined,
-    deadlineAt: Number.isFinite(at) ? at : undefined,
-    deadlineAllows: d.deadline_action === "allow",
+    ...screenNotice(d),
   };
 }
 

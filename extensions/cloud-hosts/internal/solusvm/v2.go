@@ -59,7 +59,11 @@ func NewV2(c V2Config) (core.Adapter, error) {
 	a := &v2Adapter{base: c.BaseURL, console: core.ConsoleBase(c.BaseURL), accounts: accounts,
 		byName: map[string]core.NamedToken{}, http: c.HTTP, now: c.Now, redact: &core.Redactor{}}
 	if a.http == nil {
-		a.http = core.NewHTTPClient(core.HTTPOptions{PinSHA256: c.PinSHA256})
+		pin := strings.TrimSpace(c.PinSHA256)
+		if pin != "" && !core.ValidPin(pin) {
+			return nil, core.Failed("The certificate fingerprint is not a SHA-256 fingerprint (64 hex digits).")
+		}
+		a.http = core.NewHTTPClient(core.HTTPOptions{PinSHA256: pin})
 	}
 	if a.now == nil {
 		a.now = time.Now

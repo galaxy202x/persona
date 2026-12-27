@@ -1,3 +1,3 @@
-- Memory (what Persona remembers about the user and keeps at hand; decisions_query recalls the other entries. Use them when the conversation needs them, and do not pass them on to anyone):
+- Memory (what Persona remembers about the user and keeps at hand; for past matters not in context, search with kb_search, read the source with kb_get on a hit, and retry once with different terms if nothing matches. Use them when the conversation needs them, and do not pass them on to anyone):
   - [ext-qa-plain] qa: notes are written in short lines
   - [ext-qa-main] qa: the weekly report uses bullet points

@@ -79,7 +79,8 @@ const {
   localAgentSearchMatches,
   localAssistantChatMatches,
   mergeAssistantSearchRows,
-  parseAssistantSearchAnswer
+  parseAssistantSearchAnswer,
+  unmatchedAssistantSearchResults
 } = await import('../entry/src/main/ets/core/AssistantSearch.ts');
 
 const {
@@ -393,6 +394,109 @@ test('AssistantSearch prevents cross-machine hit misattribution and clears cache
   assert.equal(settled.failed, true);
   assert.equal(settled.ans, undefined);
   assert.equal(debouncer.answerFor('deploy'), undefined);
+});
+
+test('AssistantSearch deduplicates unscoped local chats matched by remote hits and skips synthetic stubs', () => {
+  const legacyLocal = {
+    id: 'legacy-1',
+    session_id: 'legacy-1',
+    machine_id: '',
+    title: 'Legacy Local Chat',
+    last_text: 'Local summary metadata',
+    updated_at: '2026-12-20T09:00:00Z'
+  };
+  const scopedMainA = {
+    id: 'main',
+    session_id: 'main',
+    machine_id: 'mach-A',
+    title: 'Main A',
+    updated_at: '2026-12-20T10:00:00Z'
+  };
+  const unscopedMain = {
+    id: 'main',
+    session_id: 'main',
+    machine_id: '',
+    title: 'Unscoped Main',
+    updated_at: '2026-12-20T08:00:00Z'
+  };
+
+  // 1. Unscoped local chat matched by a machine-scoped remote hit must appear once, not twice
+  const answer = parseAssistantSearchAnswer({
+    results: [
+      {
+        session_id: 'legacy-1',
+        machine_id: 'mach-A',
+        title: 'Legacy Local Chat',
+        hits: [{ item_id: 'h1', seq: 4, role: 'agent', snippet: 'Matched remote snippet', ranges: [[0, 7]] }]
+      },
+      {
+        session_id: 'legacy-1',
+        machine_id: 'mach-B',
+        title: 'Legacy Local Chat',
+        hits: [{ item_id: 'h2', seq: 3, role: 'user', snippet: 'Second remote hit', ranges: [[0, 6]] }]
+      }
+    ]
+  });
+  const local = localAssistantChatMatches([legacyLocal], 'Legacy');
+  const merged = mergeAssistantSearchRows(local, answer, [legacyLocal]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].session, legacyLocal);
+  assert.equal(merged[0].hit?.item_id, 'h1');
+
+  // 2. Scoped entry appearing before unscoped entry in known must still match the unscoped fallback
+  // without leaking Machine A's row to a Machine B remote result.
+  const orderedAnswer = parseAssistantSearchAnswer({
+    results: [
+      {
+        session_id: 'main',
+        machine_id: 'mach-B',
+        title: 'Main B',
+        hits: [{ item_id: 'hb', seq: 7, role: 'agent', snippet: 'Hit B', ranges: [[0, 3]] }]
+      }
+    ]
+  });
+  const orderedMerged = mergeAssistantSearchRows([scopedMainA, unscopedMain], orderedAnswer, [scopedMainA, unscopedMain]);
+  assert.equal(orderedMerged.length, 2);
+  assert.equal(orderedMerged[0].session, unscopedMain);
+  assert.equal(orderedMerged[0].hit?.item_id, 'hb');
+  assert.equal(orderedMerged[1].session, scopedMainA);
+  assert.equal(orderedMerged[1].hit, undefined);
+
+  // 3. unmatchedAssistantSearchResults skips unscoped local matches (preventing synthetic stub shadowing)
+  // while still returning genuine unknown/cross-machine remote results deduplicated by machine_id|session_id.
+  assert.equal(typeof unmatchedAssistantSearchResults, 'function');
+  const sheetAnswer = parseAssistantSearchAnswer({
+    results: [
+      {
+        session_id: 'legacy-1',
+        machine_id: 'mach-A',
+        title: 'Legacy Local Chat',
+        hits: [{ item_id: 'h1', seq: 4, role: 'agent', snippet: 'Matched remote snippet', ranges: [[0, 7]] }]
+      },
+      {
+        session_id: 'main',
+        machine_id: 'mach-B',
+        title: 'Archived Main B',
+        archived: true,
+        hits: [{ item_id: 'hb2', seq: 2, role: 'user', snippet: 'Other machine hit', ranges: [[0, 5]] }]
+      },
+      {
+        session_id: 'main',
+        machine_id: 'mach-B',
+        title: 'Archived Main B duplicate',
+        archived: true,
+        hits: []
+      }
+    ]
+  });
+  const unmatched = unmatchedAssistantSearchResults([scopedMainA, legacyLocal], sheetAnswer);
+  assert.equal(unmatched.length, 1);
+  assert.equal(unmatched[0].session_id, 'main');
+  assert.equal(unmatched[0].machine_id, 'mach-B');
+
+  // Verify AssistantSearchSheet delegates synthetic row filtering to unmatchedAssistantSearchResults
+  const sheetSrc = readEts('components/AssistantSearchSheet.ets');
+  assert.match(sheetSrc, /unmatchedAssistantSearchResults\s*\(\s*known\s*,\s*this\.remoteAnswer\s*\)/);
 });
 
 test('AutoConversations partitions Mine, Automatic, and per-source groups newest-first', () => {

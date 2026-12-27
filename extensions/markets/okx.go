@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The OKX source: cryptocurrencies, spot pairs and perpetual swaps, from OKX's public market API
@@ -77,13 +79,14 @@ func newOKX(base string) *okx {
 	client := &http.Client{
 		Transport: transport,
 		Timeout:   okxRequestTimeout,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			first := via[0].URL
-			if len(via) >= 10 || req.URL.Scheme != first.Scheme || !strings.EqualFold(req.URL.Host, first.Host) {
-				return http.ErrUseLastResponse
-			}
-			return nil
-		},
+		// OKX is the only allowed origin: a redirect to another host must stop the
+		// request. The shared policy also guards the empty via slice, downgrades,
+		// userinfo, write-method replay and default-port/trailing-dot canonicalization.
+		CheckRedirect: ext.NewRedirectCheck(ext.RedirectPolicy{
+			MaxRedirects:   10,
+			ErrorOnTooMany: http.ErrUseLastResponse,
+			ErrorOnReject:  http.ErrUseLastResponse,
+		}),
 	}
 	return &okx{
 		base:     base,

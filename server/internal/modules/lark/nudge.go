@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The nudge under a card nobody answered (#6084, docs/extensions/bots.md "Nudging a card nobody answered"): a card the Lark bot
@@ -358,7 +359,7 @@ func (s core) nudgeText(ctx context.Context, ix proto.Interaction) string {
 		if ix.ToolName != "" {
 			tool := strings.TrimSpace(v.Tool)
 			if tool == "" {
-				tool = s.h.IxToolName(ix)
+				tool = textfmt.ToolName(ix)
 			}
 			if isOutboundPermissionNudge(ix) && !s.h.AskSensitive(ctx, ix) {
 				target, preview := outboundNudgeContext(ix)

@@ -52,9 +52,12 @@ func TestProbeInconclusiveAndDialErrors(t *testing.T) {
 }
 
 func TestServerEnvWithSessionAndNotes(t *testing.T) {
-	env := WithSession(ServerEnv([]string{"HOME=/h", "ANTHROPIC_API_KEY=sk-test"}, "/bin/sh", []string{"/opt/tools/bin"}), "persona-abc")
+	env := WithSession(ServerEnv([]string{"HOME=/h", "ANTHROPIC_API_KEY=sk-test", "HERDR_CLIENT_SOCKET_PATH=/private/herdr.sock"}, "/bin/sh", []string{"/opt/tools/bin"}), "persona-abc")
 	if !slices.Contains(env, "HERDR_SESSION=persona-abc") || slices.Contains(env, "ANTHROPIC_API_KEY=sk-test") {
 		t.Fatalf("server env = %q", env)
+	}
+	if !slices.Contains(env, "HERDR_CLIENT_SOCKET_PATH=/private/herdr.sock") {
+		t.Fatal("dropped client socket")
 	}
 	if !slices.Contains(env, "HOME=/h") {
 		t.Fatalf("HOME dropped from server env: %q", env)

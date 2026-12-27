@@ -128,14 +128,35 @@ func TestCheckFileCommandsFalsePositives(t *testing.T) {
 			t.Fatal("CheckStrings accepted invalid --data, secret path, or @response file")
 		}
 
+		allowOnlyValidPaths := func(arg, _ string, _ bool) bool {
+			return arg != "" && arg != ".env" && !strings.HasPrefix(arg, ".Key") && !strings.HasPrefix(arg, ".Env") && !strings.HasSuffix(arg, ".Key") && !strings.HasSuffix(arg, ".Env")
+		}
 		if !CheckGo([]string{"doc", "--short", "--src", "strings.Cut"}, "/work", allowSafe) ||
-			!CheckGo([]string{"doc", "--all", "--u", "--c", "--cmd", "fmt"}, "/work", allowSafe) {
-			t.Fatal("CheckGo must allow double-dash go doc flags")
+			!CheckGo([]string{"doc", "--all", "--u", "--c", "--cmd", "fmt"}, "/work", allowSafe) ||
+			!CheckGo([]string{"doc", "--src", "./internal/pkg"}, "/work", allowSafe) ||
+			!CheckGo([]string{"doc", "--src", "crypto/hkdf.Key"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", "crypto/hkdf", "Key"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", "./internal/pkg.Key"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", "./internal/pkg.Type.Env"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", "./internal/pkg", "Config.Key"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", ".Key"}, "/work", allowOnlyValidPaths) ||
+			!CheckGo([]string{"doc", "--src", ".Env"}, "/work", allowOnlyValidPaths) {
+			t.Fatal("CheckGo must allow double-dash go doc flags, safe relative packages, and symbol queries")
+		}
+		allowNoSecret := func(arg, _ string, _ bool) bool {
+			return arg != "" && !strings.Contains(arg, ".claude") && !strings.Contains(arg, "secret_link") && !strings.Contains(arg, "..")
 		}
 		if CheckGo([]string{"doc", "--http=:6060"}, "/work", allowSafe) ||
 			CheckGo([]string{"doc", "--src", "../secret"}, "/work", allowSafe) ||
+			CheckGo([]string{"doc", "--src", "-u", "./.claude/worktrees/other/pkg"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "-u", "./.claude/worktrees/other/pkg.Key"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "-u", "./.claude.Secret"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "-u", "./secret_link"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "-u", "./secret_link.Key"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "foo/.claude/pkg"}, "/work", allowNoSecret) ||
+			CheckGo([]string{"doc", "--src", "foo/.claude/pkg.Key"}, "/work", allowNoSecret) ||
 			CheckGo([]string{"doc", "--src", "fmt"}, "/work", nil) {
-			t.Fatal("CheckGo accepted unsafe flag, traversal, or nil callback")
+			t.Fatal("CheckGo accepted unsafe flag, traversal, protected relative package, or nil callback")
 		}
 	})
 }

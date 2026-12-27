@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autopull"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -941,10 +942,7 @@ func TestAutopullPrunesDeletedArchivedDirectionsAndRaceFree(t *testing.T) {
 
 	// Remove lead1 from Leaders, archive lead2, and mark lead3 ended.
 	setSettings(t, s, func(v *Settings) { v.Leaders = []string{"lead2", "lead3"} })
-	s.archived.mu.Lock()
-	s.archived.loaded = true
-	s.archived.m = map[string]*convArchived{"lead2": {MachineID: "server", At: base}}
-	s.archived.mu.Unlock()
+	mustDo(t, s.archive().SaveBeside(ctx, archive.NewEntry("server", "lead2", base, titleByUser), nil, func(map[string]any) error { return nil }))
 	endedAt := base.Add(time.Minute)
 	s.directions.mu.Lock()
 	s.directions.loaded = true

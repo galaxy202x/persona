@@ -48,7 +48,7 @@ func (ps *extensions) declared(f func(p *extension.Extension)) {
 	if ps == nil {
 		return
 	}
-	for _, p := range ps.reg.List() {
+	for _, p := range ps.reg.Snapshots() {
 		if p.Record.Enabled && p.Problem == "" {
 			f(p)
 		}

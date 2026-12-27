@@ -180,14 +180,50 @@ func TestIsFoldMetaToolRecognizesAliases(t *testing.T) {
 		FoldCallTool, FoldCallAlias,
 		"mcp__persona__" + FoldCallTool, "mcp__" + MCPServer + "__" + FoldCallAlias,
 		"mcp_persona_" + FoldCallTool, "persona." + FoldCallTool,
+		"default_api:mcp_persona_" + FoldCallTool,
+		"default_api:mcp_persona_19d68ad7_" + FoldCallAlias,
+		"mcp(persona/" + FoldCallTool + ")",
+		"default_api:mcp(persona_19d68ad7/" + FoldCallAlias + ")",
 	} {
 		if !IsFoldMetaTool(name) {
 			t.Errorf("IsFoldMetaTool(%q) = false, want true", name)
 		}
 	}
-	for _, name := range []string{"mail_send", "mcp__persona__mail_send", "persona.just_tool", "Bash", ""} {
+	for _, name := range []string{
+		"mail_send", "mcp__persona__mail_send", "persona.just_tool", "Bash", "",
+		"default_api:Run mcp_persona_" + FoldCallTool,
+		"mcp_persona_a2a_19d68ad7_" + FoldCallTool,
+	} {
 		if IsFoldMetaTool(name) {
 			t.Errorf("IsFoldMetaTool(%q) = true, want false", name)
+		}
+	}
+}
+
+func TestCanonicalMCPToolNameAntigravityForms(t *testing.T) {
+	for _, tc := range []struct {
+		in   string
+		want string
+	}{
+		{"mcp_persona_notify_user", "mcp__persona__notify_user"},
+		{"mcp_persona_19d68ad7_supervision_finish", "mcp__persona__supervision_finish"},
+		{"default_api:mcp_persona_notify_user", "mcp__persona__notify_user"},
+		{" default_api:mcp_persona_19d68ad7_supervision_finish ", "mcp__persona__supervision_finish"},
+		{"mcp(persona/notify_user)", "mcp__persona__notify_user"},
+		{"default_api:mcp(persona_19d68ad7/ask_user)", "mcp__persona__ask_user"},
+		{"mcp_persona_19d68ad7_a2a_send", "mcp__persona__a2a_send"},
+		{"default_api:mcp_persona_19d68ad7_a2a_send", "mcp__persona__a2a_send"},
+		// Separate persona_a2a server and spoofed/unmapped names must remain untouched.
+		{"mcp_persona_a2a_19d68ad7_a2a_send", "mcp_persona_a2a_19d68ad7_a2a_send"},
+		{"mcp_persona_a2a_a2a_send", "mcp_persona_a2a_a2a_send"},
+		{"default_api:mcp_persona_a2a_19d68ad7_a2a_send", "default_api:mcp_persona_a2a_19d68ad7_a2a_send"},
+		{"mcp(persona_a2a/read)", "mcp(persona_a2a/read)"},
+		{"default_api:Run mcp_persona_todo_decisions", "default_api:Run mcp_persona_todo_decisions"},
+		{"Run mcp_persona_notify_user", "Run mcp_persona_notify_user"},
+		{"default_api:custom_tool", "default_api:custom_tool"},
+	} {
+		if got := CanonicalMCPToolName(tc.in); got != tc.want {
+			t.Errorf("CanonicalMCPToolName(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

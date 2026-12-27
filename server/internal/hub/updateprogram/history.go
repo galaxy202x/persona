@@ -64,10 +64,11 @@ type settings struct {
 	History                    []historyRecord `json:"history,omitempty"`
 }
 
-// Record applies a history transition and its private refresh proof together.
+// Record applies a history transition and its private refresh proof together. Finishing can run again after a crash or
+// a failure, so the same installation (its source, build, commit and start time) keeps one "updated" entry.
 func (s *settings) Record(r HistoryRecord, proof string) {
 	index := -1
-	if r.Result == "updated" && r.Source == "web-dev" {
+	if r.Result == "updated" {
 		index = slices.IndexFunc(s.History, func(prior historyRecord) bool {
 			return prior.Result == r.Result && prior.Source == r.Source && prior.ToBuild == r.ToBuild &&
 				prior.Commit == r.Commit && prior.Started.Equal(r.Started)

@@ -24,19 +24,22 @@ import (
 // A runtime's requests on their way to the owner and back, over a hub link that drops, a node that restarts, a
 // runtime that reconnects and local rules that settle a request on the computer, in random order. The runtime asks as
 // the runtime SDK does, again under the same id whenever its ask was cut off, and now and then for something else under
-// a used id (including requests that differ only in their input fields). The hub knows its cards as the manager does
-// (askround.SameOccurrence): by id and creation time. What must hold:
+// a used id (including requests that differ only in their input fields). A request needs the first card, the second
+// (hooks.SecondCard) or one after the other, and what it needs can change while it is open, as when the content taint is
+// cleared. The hub knows its cards as the manager does (askround.SameOccurrence): by id and creation time. What must
+// hold, for each card:
 //
-//  1. However often a request's ask was cut off by the hub link or the node, it reaches the hub with one creation time,
-//     and the hub never refuses it.
-//  2. A request gets the answer that was given to its own card (or its own local decision), and no other: not one given
-//     to an earlier request under its id.
-//  3. A request that was answered by the owner was asked of the owner once: its card went up once.
-//  4. What is remembered are the requests that wait, and it is gone with them.
+//  1. However often a request's ask was cut off by the hub link or the node, its cards reach the hub with one creation
+//     time, each under its own id, and the hub never refuses them.
+//  2. A card gets the answer that was given to it, and no other: not one given to the request's other card, nor to an
+//     earlier request under its id. A request is allowed only when every card it needs was, and refused by the first
+//     that was refused (or it gets its own local decision).
+//  3. A request that was answered by the owner was asked of the owner once: each of its cards went up once.
+//  4. What is remembered are the cards of the requests that wait, and both are gone with their request.
 //  5. Once the hub is connected, no card is pending there for a request that has ended — including one settled locally
 //     on the computer while the hub was connected or while it was away (even across a node restart).
 //  6. interaction.cancel is sent only for a card that reached the hub (never for a request settled locally on its first
-//     ask).
+//     ask), and not for one whose answer the node has.
 func TestRapidRuntimeCardsOverRestarts(t *testing.T) {
 	dir := t.TempDir()
 	run := 0
@@ -49,6 +52,8 @@ func TestRapidRuntimeCardsOverRestarts(t *testing.T) {
 		drawCommand := func() string { return rapid.SampledFrom([]string{"make", "make deploy"}).Draw(rt, "command") }
 		drawFields := func() []proto.Field { return rapid.SampledFrom(worldFieldSchemas).Draw(rt, "fields") }
 		drawLocal := func() localDecision { return rapid.SampledFrom(worldLocalDecisions).Draw(rt, "local decision") }
+		drawNeeds := func() worldNeeds { return rapid.SampledFrom(worldAllNeeds).Draw(rt, "needs") }
+		needsChange := func() { w.needs(rapid.IntRange(0, 5).Draw(rt, "request"), drawNeeds()) }
 		cut := func(happens func()) func(*rapid.T) {
 			return func(*rapid.T) {
 				happens()
@@ -58,13 +63,16 @@ func TestRapidRuntimeCardsOverRestarts(t *testing.T) {
 				if rapid.IntRange(0, 2).Draw(rt, "a local rule changes meanwhile") == 0 {
 					w.setLocal(drawCommand(), drawLocal())
 				}
+				if rapid.IntRange(0, 2).Draw(rt, "a request needs other cards meanwhile") == 0 {
+					needsChange()
+				}
 				w.back()
 			}
 		}
 		rt.Repeat(map[string]func(*rapid.T){
 			"": func(*rapid.T) { w.check() },
 			"the runtime asks": func(*rapid.T) {
-				w.asks(rapid.SampledFrom([]string{"a", "b"}).Draw(rt, "id"), drawCommand(), drawFields())
+				w.asksFor(drawNeeds(), rapid.SampledFrom([]string{"a", "b"}).Draw(rt, "id"), drawCommand(), drawFields())
 			},
 			"the owner answers": func(*rapid.T) {
 				w.owner(rapid.IntRange(0, 5).Draw(rt, "card"), rapid.Bool().Draw(rt, "allows"))
@@ -102,6 +110,28 @@ var worldFieldSchemas = [][]proto.Field{
 	{{Key: "token", Label: "Deploy token", Placeholder: "tok", Secret: true, Optional: true}},
 }
 
+// worldNeeds is which of its two cards a request needs. A second one follows the first's Allow.
+type worldNeeds struct{ first, second bool }
+
+var (
+	needsFirst    = worldNeeds{first: true}
+	needsSecond   = worldNeeds{second: true}
+	needsBoth     = worldNeeds{first: true, second: true}
+	worldAllNeeds = []worldNeeds{needsFirst, needsSecond, needsBoth}
+)
+
+// cards are the cards to ask for on behalf of ix, in order.
+func (n worldNeeds) cards(ix proto.Interaction) []proto.Interaction {
+	var out []proto.Interaction
+	if n.first {
+		out = append(out, ix)
+	}
+	if n.second {
+		out = append(out, hooks.SecondCard(ix))
+	}
+	return out
+}
+
 var worldLocalDecisions = []localDecision{
 	{},
 	{active: true, allow: proto.Bool(true)},
@@ -125,6 +155,30 @@ func TestRuntimeCardReconnectAfterBothRestarts(t *testing.T) {
 	w.runtimeDrops()
 	w.back()
 	w.check()
+}
+
+// Regression for the shrunk sequence that caught a first card left at the hub: it waits, its ask is cut off, and from the
+// next try on the request needs only its second card. Both wait then, and the end of the request must take both down.
+func TestRuntimeCardLeavesNoFirstCardWhenOnlyTheSecondIsNeeded(t *testing.T) {
+	w := newCardWorld(t, t.TempDir())
+	defer w.end()
+	w.nodeStarts()
+	w.runtimeConnects()
+	w.asks("a", "make", nil)
+	w.check()
+	w.linkDrops()
+	w.nodeStops()
+	w.needs(0, needsSecond)
+	w.back()
+	w.check()
+	w.linkDrops()
+	w.nodeStops()
+	w.owner(1, false) // the second card, while the node is away
+	w.back()
+	w.check()
+	if r := w.requests[0]; !r.done || r.got.Allow == nil || *r.got.Allow {
+		t.Fatalf("the request got %+v, want the second card's refusal", r.got)
+	}
 }
 
 // Regression (#41623 case 1): a cut-off request that is then settled locally on the computer must drop its kept time
@@ -242,6 +296,8 @@ type worldCard struct {
 	at      time.Time
 	request *worldRequest // whose it is
 	over    bool
+	expired bool // nobody answered in time
+	heard   bool // the node has its answer
 	answer  proto.Resolution
 	waiting []worldWaiter // the asks that wait for it to be over
 }
@@ -251,14 +307,24 @@ type worldRequest struct {
 	n           int
 	id, command string
 	fields      []proto.Field
-	at          time.Time // the creation time it reached the hub with first
-	withdrawn   bool      // the runtime's own connection dropped under it: the node took its card down
-	refused     bool      // the hub took it for another request under a used id
-	expired     bool      // nobody answered in time
-	local       bool      // settled locally on the computer without reaching the hub
+	needs       worldNeeds
+	asked       worldNeeds      // what it needed on its last try
+	at          time.Time       // the creation time it reached the hub with first
+	reached     map[string]bool // the ids of its cards that reached the hub
+	withdrawn   bool            // the runtime's own connection dropped under it: the node took its card down
+	refused     bool            // the hub took it for another request under a used id
+	local       bool            // settled locally on the computer without reaching the hub
 	done        bool
 	got         proto.Resolution
 }
+
+// ix is the request as the runtime words it, for the card with this id.
+func (r *worldRequest) ix(id string) proto.Interaction {
+	return proto.Interaction{ID: id, SessionID: "s", Kind: proto.IxPermission, Summary: r.command, Fields: r.fields}
+}
+
+// ids are the ids of the first and the second card.
+func (r *worldRequest) ids() [2]string { return [2]string{r.id, hooks.SecondCard(r.ix(r.id)).ID} }
 
 type localDecision struct {
 	active  bool
@@ -275,7 +341,7 @@ type cardWorld struct {
 	clock        time.Time
 	cards        map[string]*worldCard
 	local        map[string]localDecision // command -> local decision made on the computer
-	ups          []*worldRequest          // whose card went up, each time one did
+	ups          []*worldCard             // each card that went up, each time one did
 	cancelEvents int                      // interaction.cancel notices received by the hub
 	running      int                      // the runtime's asks under way
 	nodeActive   int                      // the node's in-flight request handlers, through AfterReply
@@ -304,7 +370,7 @@ func (w *cardWorld) pass(d time.Duration) {
 	w.clock = w.clock.Add(d)
 	for _, c := range w.cards {
 		if !c.over && w.clock.Sub(c.at) >= worldWait {
-			c.request.expired = true
+			c.expired = true
 			w.ends(c, proto.Resolution{Dismiss: true})
 		}
 	}
@@ -349,12 +415,15 @@ func (w *cardWorld) linkUp() {
 		defer w.mu.Unlock()
 		w.cancelEvents++
 		known := slices.ContainsFunc(w.requests, func(r *worldRequest) bool {
-			return r.id == p.ID && !r.at.IsZero() && r.at.Equal(p.CreatedAt)
+			return r.reached[p.ID] && !r.at.IsZero() && r.at.Equal(p.CreatedAt)
 		})
 		if !known && w.fault == "" {
 			w.fault = fmt.Sprintf("withdrew card %s of %s that never reached the hub", p.ID, p.CreatedAt)
 		}
 		if c := w.cards[p.ID]; c != nil && c.at.Equal(p.CreatedAt) {
+			if c.heard && w.fault == "" {
+				w.fault = fmt.Sprintf("withdrew card %s of request %d, which had its answer", c.id, c.request.n)
+			}
 			w.ends(c, proto.Resolution{Dismiss: true})
 		}
 	}
@@ -400,7 +469,11 @@ func (w *cardWorld) hub(ctx context.Context, hub *rpc.Peer, _ string, params jso
 	}
 	r := w.openRequestLocked(ix)
 	if r == nil {
-		r = w.requests[len(w.requests)-1]
+		if w.fault == "" {
+			w.fault = fmt.Sprintf("card %s (%s) is of no request that waits", ix.ID, ix.Summary)
+		}
+		w.mu.Unlock()
+		return nil, errors.New("nobody asks this")
 	}
 	if r.at.IsZero() || r.withdrawn {
 		r.at = ix.CreatedAt
@@ -411,12 +484,13 @@ func (w *cardWorld) hub(ctx context.Context, hub *rpc.Peer, _ string, params jso
 		w.mu.Unlock()
 		return nil, errors.New("another time")
 	}
+	r.reached[ix.ID] = true
 	c := w.cards[ix.ID]
 	switch {
 	case c == nil:
 		c = &worldCard{id: ix.ID, at: ix.CreatedAt, request: r}
 		w.cards[ix.ID] = c
-		w.ups = append(w.ups, r)
+		w.ups = append(w.ups, c)
 	case !c.at.Equal(ix.CreatedAt):
 		r.refused = true
 		w.mu.Unlock()
@@ -482,8 +556,13 @@ func (w *cardWorld) runtimeConnects() {
 		link := w.link
 		dec := w.local[ix.Summary]
 		var localRes proto.Resolution
+		needs := needsFirst
+		r := w.openRequestLocked(ix)
+		if r != nil {
+			needs, r.asked = r.needs, r.needs
+		}
 		if dec.active {
-			if r := w.openRequestLocked(ix); r != nil {
+			if r != nil {
 				r.local = true
 				localRes = proto.Resolution{Allow: dec.allow, Dismiss: dec.dismiss, Message: fmt.Sprint("local ", r.n)}
 			} else {
@@ -496,8 +575,17 @@ func (w *cardWorld) runtimeConnects() {
 		if dec.active {
 			return localRes, nil
 		}
-		res, _, err := w.auth.Authorize(ctx, link, ix, "")
-		return res, err
+		var res proto.Resolution
+		for _, card := range needs.cards(ix) { // as larkCheckOutcomeWithMode: the second only after the first's Allow
+			var answered bool
+			var err error
+			res, answered, err = w.auth.Authorize(ctx, link, card, "")
+			w.hears(card, res, answered)
+			if err != nil || !answered || res.Allow == nil || !*res.Allow {
+				return res, err
+			}
+		}
+		return res, nil
 	}
 	ctx, cancel := context.WithCancel(hooks.WithNodeLife(life, life))
 	var served sync.WaitGroup
@@ -519,9 +607,28 @@ func (w *cardWorld) runtimeConnects() {
 	w.settle()
 }
 
+// hears checks that what the node was told about card is the owner's answer to that very card.
+func (w *cardWorld) hears(card proto.Interaction, res proto.Resolution, answered bool) {
+	if !answered || res.Allow == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	c := w.cards[card.ID]
+	if c != nil && res.Message == c.answerText() {
+		c.heard = true
+	} else if w.fault == "" {
+		w.fault = fmt.Sprintf("card %s got %q", card.ID, res.Message)
+	}
+}
+
+func (c *worldCard) answerText() string {
+	return fmt.Sprintf("answer to %d on card %s", c.request.n, c.id)
+}
+
 func (w *cardWorld) openRequestLocked(ix proto.Interaction) *worldRequest {
 	for _, q := range slices.Backward(w.requests) { // the request that asks: the last open one like it
-		if !q.done && q.id == ix.ID && q.command == ix.Summary && slices.Equal(q.fields, ix.Fields) {
+		if ids := q.ids(); !q.done && slices.Contains(ids[:], ix.ID) && q.command == ix.Summary && slices.Equal(q.fields, ix.Fields) {
 			return q
 		}
 	}
@@ -538,13 +645,27 @@ func (w *cardWorld) setLocal(command string, dec localDecision) {
 	w.mu.Unlock()
 }
 
+// needs changes which cards the n-th open request needs from its next try on, if there is one.
+func (w *cardWorld) needs(n int, needs worldNeeds) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	open := slices.DeleteFunc(slices.Clone(w.requests), func(r *worldRequest) bool { return r.done })
+	if len(open) > 0 {
+		open[n%len(open)].needs = needs
+	}
+}
+
 func (w *cardWorld) asks(id, command string, fields []proto.Field) {
+	w.asksFor(needsFirst, id, command, fields)
+}
+
+func (w *cardWorld) asksFor(needs worldNeeds, id, command string, fields []proto.Field) {
 	if slices.ContainsFunc(w.requests, func(r *worldRequest) bool {
 		return !r.done && r.id == id && r.command == command && slices.Equal(r.fields, fields)
 	}) {
 		w.Skip("it asks that already")
 	}
-	r := &worldRequest{n: len(w.requests), id: id, command: command, fields: slices.Clone(fields)}
+	r := &worldRequest{n: len(w.requests), id: id, command: command, fields: slices.Clone(fields), needs: needs, reached: map[string]bool{}}
 	w.mu.Lock()
 	w.requests = append(w.requests, r)
 	w.mu.Unlock()
@@ -578,14 +699,14 @@ func (w *cardWorld) ask(r *worldRequest) {
 func (w *cardWorld) owner(n int, allow bool) {
 	w.mu.Lock()
 	var up []*worldCard
-	for _, id := range []string{"a", "b"} {
-		if c := w.cards[id]; c != nil && !c.over {
+	for _, c := range w.ups {
+		if !c.over {
 			up = append(up, c)
 		}
 	}
 	if len(up) > 0 {
 		c := up[n%len(up)]
-		w.ends(c, proto.Resolution{Allow: proto.Bool(allow), Message: fmt.Sprint("answer to ", c.request.n)})
+		w.ends(c, proto.Resolution{Allow: proto.Bool(allow), Message: c.answerText()})
 	}
 	w.mu.Unlock()
 	w.settle()
@@ -634,14 +755,14 @@ func (w *cardWorld) runtimeDrops() {
 	}
 	w.mu.Unlock()
 	w.runtimeGone()
-	w.rest(func() bool {
-		for _, c := range active {
-			if !c.over {
-				return false
-			}
+	w.syncHub() // the node has sent every cancel by now
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	for _, c := range active {
+		if !c.over {
+			w.Fatalf("card %s of request %d is still pending at the hub after its runtime went away", c.id, c.request.n)
 		}
-		return true
-	})
+	}
 }
 
 // back brings back what is away, and the runtime asks again for what it has no outcome of.
@@ -733,18 +854,35 @@ func (w *cardWorld) check() {
 	if w.fault != "" {
 		w.Fatalf("%s", w.fault)
 	}
-	open := 0
-	for _, r := range w.requests {
-		if !r.done {
-			open++
-		}
-	}
 	var kept map[string]time.Time
 	if raw, err := os.ReadFile(w.times.first.path); err == nil {
 		_ = json.Unmarshal(raw, &kept)
 	}
-	if len(kept) != open {
-		w.Fatalf("%d cards are remembered for %d requests that wait", len(kept), open)
+	for _, r := range w.requests {
+		if r.done {
+			continue
+		}
+		times := 0
+		for _, id := range r.ids() {
+			key := cardKey("example", r.ix(id))
+			at, ok := kept[key]
+			delete(kept, key)
+			if ok {
+				times++
+			}
+			if ok && (!at.Equal(r.at) || !r.reached[id]) {
+				w.Fatalf("card %s of request %d of %s is remembered as of %s", id, r.n, r.at, at)
+			}
+			if c := w.cards[id]; c != nil && c.request == r && !c.over && !ok {
+				w.Fatalf("card %s of request %d waits and is not remembered", id, r.n)
+			}
+		}
+		if times == 0 {
+			w.Fatalf("request %d (%s, %s) waits and nothing of it is remembered", r.n, r.id, r.command)
+		}
+	}
+	if len(kept) != 0 {
+		w.Fatalf("%d cards are remembered of no request that waits", len(kept))
 	}
 	if w.link != nil {
 		for _, c := range w.cards {
@@ -761,10 +899,11 @@ func (w *cardWorld) check() {
 		}
 	}
 	for _, r := range w.requests {
-		ups := 0
-		for _, up := range w.ups {
-			if up == r {
-				ups++
+		// The card that decided it: the last it needed, or the first that was not allowed.
+		var by *worldCard
+		for _, card := range r.asked.cards(r.ix(r.id)) {
+			if by = w.cards[card.ID]; by == nil || by.request != r || by.answer.Allow == nil || !*by.answer.Allow {
+				break
 			}
 		}
 		switch {
@@ -773,11 +912,22 @@ func (w *cardWorld) check() {
 			if r.got.Message != fmt.Sprint("local ", r.n) {
 				w.Fatalf("request %d (%s, %s) settled locally but got %q", r.n, r.id, r.command, r.got.Message)
 			}
-		case r.got.Allow != nil && r.got.Message != fmt.Sprint("answer to ", r.n):
-			w.Fatalf("request %d (%s, %s) got %q", r.n, r.id, r.command, r.got.Message)
-		case r.got.Allow != nil && ups != 1:
-			w.Fatalf("request %d was answered, and its card went up %d times", r.n, ups)
-		case r.got.Allow == nil && !r.withdrawn && !r.refused && !r.expired:
+		case r.got.Allow != nil:
+			if by == nil || by.request != r || by.answer.Allow == nil || *by.answer.Allow != *r.got.Allow || r.got.Message != by.answerText() {
+				w.Fatalf("request %d (%s, %s, %+v) got %v %q", r.n, r.id, r.command, r.asked, *r.got.Allow, r.got.Message)
+			}
+			for _, card := range r.asked.cards(r.ix(r.id)) {
+				ups := 0
+				for _, up := range w.ups {
+					if up.request == r && up.id == card.ID {
+						ups++
+					}
+				}
+				if ups != 1 && (ups != 0 || by.id == card.ID || *r.got.Allow) {
+					w.Fatalf("request %d was answered, and its card %s went up %d times", r.n, card.ID, ups)
+				}
+			}
+		case !r.withdrawn && !r.refused && (by == nil || !by.expired):
 			w.Fatalf("request %d (%s, %s) got no answer though nobody withdrew it", r.n, r.id, r.command)
 		}
 	}

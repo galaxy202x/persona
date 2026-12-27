@@ -118,4 +118,44 @@ func TestOwnerReplyCommentValidatesExplicitSectionKey(t *testing.T) {
 			}
 		}
 	})
+
+	t.Run("resolves section_label from explicit section_key when different from parent", func(t *testing.T) {
+		md := "# Intro\n\n## Details\n"
+		for _, tc := range []struct {
+			name      string
+			key       string
+			wantKey   string
+			wantLabel string
+		}{
+			{name: "omitted inherits parent label", key: "", wantKey: "sec-1", wantLabel: "Intro"},
+			{name: "matching explicit key keeps parent label", key: "sec-1", wantKey: "sec-1", wantLabel: "Intro"},
+			{name: "different explicit key resolves target section label", key: "sec-2", wantKey: "sec-2", wantLabel: "Details"},
+		} {
+			store := &commentStore{
+				snap:     db.ReviewSnapshot{ID: "snap_1", Markdown: md},
+				comments: []db.ReviewComment{parent},
+			}
+			owner := NewOwner(store, commentHost{}, new(Digests), "owner")
+			payload, err := json.Marshal(map[string]any{
+				"parent_id":   parent.ID,
+				"section_key": tc.key,
+				"body":        "Owner reply",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/review-shares/snap_1/comments", strings.NewReader(string(payload)))
+			req.SetPathValue("id", "snap_1")
+			w := httptest.NewRecorder()
+
+			owner.Comment(w, req)
+
+			if w.Code != http.StatusCreated {
+				t.Fatalf("%s: status = %d, want %d (body: %s)", tc.name, w.Code, http.StatusCreated, w.Body.String())
+			}
+			if len(store.created) != 1 || store.created[0].SectionKey != tc.wantKey || store.created[0].SectionLabel != tc.wantLabel {
+				t.Fatalf("%s: created = %+v, want SectionKey=%q SectionLabel=%q", tc.name, store.created, tc.wantKey, tc.wantLabel)
+			}
+		}
+	})
 }

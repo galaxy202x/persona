@@ -193,7 +193,7 @@ func (n *Node) personaTabLocked(p host.Agent) string {
 	if host.ParsePane(p.PaneID).Kind != host.Orca {
 		return id
 	}
-	bound := n.panes[p.PaneID]
+	bound := n.panes.Session(p.PaneID)
 	if id == "" {
 		// After a node restart there is no live mark; only a matching receipt
 		// may restore one. A binding alone never owns a terminal.

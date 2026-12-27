@@ -13,6 +13,8 @@ import (
 	"testing"
 )
 
+var rootSizePackages = []string{"hub", "node", "extmgr"}
+
 var rootSizeKeys = []string{"src_files", "test_files", "src_lines", "test_lines", "testkit_lines"}
 
 // rootSizeIntroducedKeys are metrics added after the original ratchet landed. The merge-base baseline does not
@@ -59,7 +61,7 @@ func rootSizeProblems(counts, limits, baseCounts, baseLimits map[string]int) []s
 	return problems
 }
 
-// countRootSizeFiles counts the hub/node root package for TestRootPackageSizeOnlyShrinks.
+// countRootSizeFiles counts one root package of rootSizePackages for TestRootPackageSizeOnlyShrinks.
 // It is countRootFiles with the two shard-rollout exemptions (#33387, W10-1e0), applied to
 // the head tree and, through rootFilesAt, to the merge-base tree with the same rule:
 //
@@ -140,7 +142,7 @@ func isRootSizeTestkitHelper(name string, src []byte) bool {
 
 func TestRootPackageSizeOnlyShrinks(t *testing.T) {
 	mergeBase := domainMergeBase(t)
-	for _, pkg := range []string{"hub", "node"} {
+	for _, pkg := range rootSizePackages {
 		t.Run(pkg, func(t *testing.T) {
 			name := pkg + "_root.txt"
 			parse := func(text string) map[string]int {
@@ -201,10 +203,15 @@ func TestPlantedRootSizeGrowth(t *testing.T) {
 			rootSizeProblems(higher, counts, nil, nil),
 			rootSizeProblems(higher, higher, counts, higher),
 			rootSizeProblems(counts, higher, counts, counts),
+			// A package's first baseline has nothing to compare with at the merge base, but its counts do.
+			rootSizeProblems(higher, higher, counts, nil),
 		} {
 			if len(problems) != 1 || !strings.HasPrefix(problems[0], key+" ") {
 				t.Errorf("expected only %s to fail, got %q", key, problems)
 			}
+		}
+		if problems := rootSizeProblems(counts, higher, higher, higher); len(problems) != 0 {
+			t.Errorf("a smaller %s must pass, got %q", key, problems)
 		}
 	}
 }

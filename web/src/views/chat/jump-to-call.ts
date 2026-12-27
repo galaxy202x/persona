@@ -2,7 +2,10 @@
 import type { Item } from "../../lib/types";
 import { openFoldRange } from "./expanded";
 import { openToCall } from "./jump";
-import { highlightLanded } from "./plan-step-anchors";
+import { escapeAttr, highlightLanded } from "./plan-step-anchors";
+import { workActionRow, workTaskCard, workWorkflowCard } from "./WorkGroup";
+
+const loadWorkDetails = () => Promise.allSettled([workActionRow.load(), workWorkflowCard.load(), workTaskCard.load()]);
 
 /** Finds the call and opens what it is in. A long chat's first page folds runs of work (fold_work): a call not among
  *  the steps drawn may be in one of `folds`, which are fetched newest first (`expand`, then `settle` for the exchanges
@@ -33,15 +36,19 @@ export async function landOnCall({ call, scope, items, expand, current, scroller
   land: (row: HTMLElement, topOffset: number) => void;
 }): Promise<boolean> {
   const frame = () => new Promise<void>((r) => requestAnimationFrame(() => r()));
-  if (!current() || !(await seekCall(scope, call, items, expand, frame)) || !current()) return false;
+  if (!current()) return false;
+  const details = loadWorkDetails();
+  if (!(await seekCall(scope, call, items, expand, frame)) || !current()) return false;
   start();
+  await details;
+  if (!current()) return false;
   // Wait for the newly opened groups to settle in the chat's own scroller.
   let row: HTMLElement | null = null;
   let last = NaN;
   for (let still = 0, n = 0; n < 40 && still < 3; n++) {
     await frame();
     if (!current()) return false;
-    row = scroller()?.querySelector<HTMLElement>(`[data-tool-use="${CSS.escape(call)}"]`) ?? null;
+    row = scroller()?.querySelector<HTMLElement>(`[data-tool-use="${escapeAttr(call)}"]`) ?? null;
     const top = row?.getBoundingClientRect().top ?? NaN;
     still = row && Math.abs(top - last) < 0.5 ? still + 1 : 0;
     last = top;

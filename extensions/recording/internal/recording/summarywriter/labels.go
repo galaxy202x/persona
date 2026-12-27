@@ -23,7 +23,7 @@ func langCode(code string) string {
 // minuteLabels are the kb-minutes.* strings for one language.
 type minuteLabels struct {
 	points, decisions, actions, open, conclusions, decided, references, aiNote, partial, materialsTruncated, listSep string
-	whoF, whenF, whereF, attendeesF, ownerF, byF                                                                     func(string) string
+	whoF, whenF, whereF, attendeesF, ownerF, byF, speakerF                                                           func(string) string
 	photoF, materialF                                                                                                func(int) string
 	materialNamedF                                                                                                   func(int, string) string
 	materialUnreadableF                                                                                              func(string) string
@@ -38,6 +38,7 @@ var minuteLabelTable = map[string]minuteLabels{
 		partial:            "转写太长，结尾部分没有整理进纪要。",
 		materialsTruncated: "分享材料内容较长，纪要仅纳入了前段正文；完整内容请查看引用材料。",
 		listSep:            "、",
+		speakerF:           func(n string) string { return "发言人 " + n },
 		whoF:               func(s string) string { return "（" + s + "）" },
 		whenF:              func(s string) string { return "时间：" + s },
 		whereF:             func(s string) string { return "地点：" + s },
@@ -59,6 +60,7 @@ var minuteLabelTable = map[string]minuteLabels{
 		partial:            "The transcript was too long: its end is not in these minutes.",
 		materialsTruncated: "Shared materials were trimmed to fit these minutes; open the referenced materials for full text.",
 		listSep:            ", ",
+		speakerF:           func(n string) string { return "Speaker " + n },
 		whoF:               func(s string) string { return " (" + s + ")" },
 		whenF:              func(s string) string { return "When: " + s },
 		whereF:             func(s string) string { return "Location: " + s },
@@ -80,6 +82,7 @@ var minuteLabelTable = map[string]minuteLabels{
 		partial:            "文字起こしが長すぎたため、最後の部分は議事録に入っていません。",
 		materialsTruncated: "共有資料が長いため一部のみを議事録に反映しました。全文は参照資料を確認してください。",
 		listSep:            "、",
+		speakerF:           func(n string) string { return "話者 " + n },
 		whoF:               func(s string) string { return "（" + s + "）" },
 		whenF:              func(s string) string { return "日時：" + s },
 		whereF:             func(s string) string { return "場所：" + s },

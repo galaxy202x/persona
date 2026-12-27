@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"runtime/debug"
 	"sort"
@@ -57,10 +56,11 @@ const (
 
 // topicMark is how far a source was distilled.
 type topicMark struct {
-	Lines   int       `json:"lines,omitempty"`   // a project: timeline lines distilled
-	Size    int64     `json:"size,omitempty"`    // a project: log.md's size then (unchanged: nothing new, not read again)
-	Summary string    `json:"summary,omitempty"` // a chat: the summary distilled (sha256, hex)
-	At      time.Time `json:"at"`
+	Lines    int       `json:"lines,omitempty"`     // a project: timeline lines distilled
+	Size     int64     `json:"size,omitempty"`      // a project: total timeline bytes then (unchanged: nothing new, not read again)
+	ShardSig string    `json:"shard_sig,omitempty"` // a project: archive shard signature when shards exist
+	Summary  string    `json:"summary,omitempty"`   // a chat: the summary distilled (sha256, hex)
+	At       time.Time `json:"at"`
 }
 
 // topicPath is a point's subtopic path as the model writes it: a list, or one string with " / " between the names.
@@ -138,21 +138,24 @@ func (e *Engine) dueForDistill(now time.Time) []distillSource {
 			continue
 		}
 		mark := s.topicMark(KindProject, p.Slug)
-		path := s.path(KindProject, p.Slug, "log.md")
-		info, err := os.Stat(path)
-		if err != nil {
+		meta, ok, err := s.projectDistillTimelineMeta(p.Slug)
+		if err != nil || !ok {
 			s.distillLogCounts.discard(distillSourceKey{KindProject, p.Slug})
 			continue
 		}
-		if mark.Size > 0 && info.Size() == mark.Size {
+		if mark.Size > 0 && meta.totalSize == mark.Size && mark.ShardSig == meta.shardSig {
 			continue
 		}
-		fresh := s.distillLogLines(p.Slug, path, info) - mark.Lines
+		done := mark.Lines
+		if mark.ShardSig != meta.shardSig {
+			done = 0
+		}
+		fresh := s.distillLogLines(p.Slug, meta) - done
 		if fresh <= 0 {
 			continue
 		}
 		// Use the scan's original mtime even if counting the lines settled the timeline into a new zone.
-		quiet := now.Sub(info.ModTime()) >= distillQuiet
+		quiet := now.Sub(meta.latestMod) >= distillQuiet
 		if (fresh >= distillBatch || quiet || mark.At.IsZero()) && pace.distillDue(mark, now) {
 			out = append(out, distillSource{KindProject, p.Slug, p.Relevance})
 		}
@@ -293,8 +296,12 @@ func (e *Engine) distill(ctx context.Context, src distillSource, now time.Time, 
 		if !ok {
 			return 0, nil
 		}
+		metaBefore, _, metaErr := e.Store.projectDistillTimelineMeta(src.id)
 		lines := e.Store.timeline(src.id)
 		from := min(mark.Lines, len(lines))
+		if metaErr == nil && mark.ShardSig != metaBefore.shardSig {
+			from = 0
+		}
 		size := 0
 		to := from
 		for to < len(lines) && (maxLines <= 0 || to-from < maxLines) {
@@ -313,8 +320,11 @@ func (e *Engine) distill(ctx context.Context, src distillSource, now time.Time, 
 		in.From, in.To, in.Total = from+1, to, len(lines)
 		sent = to - from
 		mark = topicMark{Lines: to, At: now}
-		if info, err := os.Stat(e.Store.path(KindProject, src.id, "log.md")); err == nil && to == len(lines) {
-			mark.Size = info.Size() // read to the end: unchanged from here means nothing new
+		if metaAfter, ok, err := e.Store.projectDistillTimelineMeta(src.id); err == nil && ok {
+			mark.ShardSig = metaAfter.shardSig
+			if to == len(lines) {
+				mark.Size = metaAfter.totalSize // read to the end: unchanged from here means nothing new
+			}
 		}
 	case KindChat:
 		c, ok := e.Store.Chat(src.id)

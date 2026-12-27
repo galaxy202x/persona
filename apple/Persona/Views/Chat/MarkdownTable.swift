@@ -518,6 +518,7 @@ struct FittedTableCell: View {
         case .trailing: .trailing
         }
         let words = config.label
+            .inlineFormulaSizing(config.content)
             .markdownTextStyle {
                 FontSize(.em(ReplyMetrics.table))
                 FontDigitVariant(.monospaced)

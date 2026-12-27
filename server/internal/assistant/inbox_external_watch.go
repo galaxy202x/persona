@@ -119,7 +119,7 @@ func (s *Service) deliverExternalWatchNotify(ctx context.Context, watch w.Extern
 
 	machineID := string(watch.MachineID)
 	sessionID := string(watch.SessionID)
-	if watch.Space != "" && s.exitPolicy(ctx, title+"\n"+body, sessionID, watch.Space).Redact {
+	if watch.Space != "" && s.exitPolicy(ctx, title+"\n"+body, sessionID, watch.Space).Redacts() {
 		title, body = s.redactedNotice(ctx, l, watch.Space)
 	}
 

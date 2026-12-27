@@ -1,11 +1,15 @@
 package subscriptions
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 var phone = Actor{ID: "device:phone", Name: "Test iPhone"}
@@ -190,4 +194,271 @@ func TestAPushSourceHasNoRecipeScheduleOrPull(t *testing.T) {
 	if err := e.svc.Delete(e.ctx, sub.ID, true, phone); err != nil || len(e.forgot) != 1 || len(e.store.Items()) != 0 {
 		t.Fatalf("delete: %v, forgot %d, items %d", err, len(e.forgot), len(e.store.Items()))
 	}
+}
+
+type failingPushStore struct {
+	*MemStore
+	failSeen   error
+	failCommit error
+}
+
+func (f *failingPushStore) SeenKeys(ctx context.Context, id string, uids []string) (map[string]bool, error) {
+	if f.failSeen != nil {
+		return nil, f.failSeen
+	}
+	return f.MemStore.SeenKeys(ctx, id, uids)
+}
+
+func (f *failingPushStore) CommitRun(ctx context.Context, c RunCommit) (RunCommit, error) {
+	if f.failCommit != nil {
+		return RunCommit{}, f.failCommit
+	}
+	return f.MemStore.CommitRun(ctx, c)
+}
+
+type lockCheckClock struct {
+	mu       sync.Mutex
+	pushMu   *sync.Mutex
+	t        time.Time
+	step     time.Duration
+	unlocked int
+}
+
+func (c *lockCheckClock) Now() time.Time {
+	if c.pushMu != nil && c.pushMu.TryLock() {
+		c.pushMu.Unlock()
+		c.mu.Lock()
+		c.unlocked++
+		c.mu.Unlock()
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := c.t
+	c.t = c.t.Add(c.step)
+	return out
+}
+
+func (c *lockCheckClock) Sleep(context.Context, time.Duration) error { return nil }
+
+func TestPushConcurrentCallsPreserveQuotaCharges(t *testing.T) {
+	t0 := time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)
+	clock := &lockCheckClock{t: t0, step: time.Second}
+	svc := New(Options{Store: NewMemStore(), Connectors: &fakeConns{}, Clock: clock})
+	clock.pushMu = &svc.pushMu
+
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for w := range workers {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			items := make([]PushItem, pushItemsMost)
+			for i := range items {
+				items[i] = PushItem{Key: fmt.Sprintf("w%d-%d", worker, i), Title: "x"}
+			}
+			_, err := svc.Push(context.Background(), phone, PushRequest{Items: items})
+			errs <- err
+		}(w)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent push failed: %v", err)
+		}
+	}
+
+	clock.mu.Lock()
+	unlocked := clock.unlocked
+	clock.mu.Unlock()
+	if unlocked != 0 {
+		t.Fatalf("Service.Push sampled clock %d time(s) without holding pushMu", unlocked)
+	}
+
+	svc.pushMu.Lock()
+	got := len(svc.pushed[phone.ID])
+	svc.pushMu.Unlock()
+	if want := workers * pushItemsMost; got != want {
+		t.Fatalf("concurrent pushes retained %d quota charges, want %d", got, want)
+	}
+}
+
+func TestPushRateLimitClampsFutureTimestampsOnBackwardClockStep(t *testing.T) {
+	e := newEnv(t)
+	n := 0
+	for range pushPerHourMost / pushItemsMost {
+		batch := make([]PushItem, pushItemsMost)
+		for i := range batch {
+			n++
+			batch[i] = PushItem{Key: fmt.Sprint(n), Title: "x"}
+		}
+		e.push(phone, batch...)
+	}
+
+	// Step wall clock backward by 2 hours: existing charges must stay enforced (clamped to now),
+	// with RetryAfter bounded to at most 1 hour instead of 3 hours.
+	e.clock.advance(-2 * time.Hour)
+	_, err := e.svc.Push(e.ctx, phone, PushRequest{Items: []PushItem{{Key: "immediately-after-step-back", Title: "x"}}})
+	var se *Error
+	if !errors.As(err, &se) || se.Code != CodeRateLimited {
+		t.Fatalf("immediate push after backward step = %v, want CodeRateLimited", err)
+	}
+	if se.RetryAfter <= 0 || se.RetryAfter > time.Hour.Seconds() {
+		t.Fatalf("RetryAfter after backward step = %v, want in (0, 3600]", se.RetryAfter)
+	}
+
+	// Once 1 hour elapses from the stepped-back clock, clamped entries expire cleanly (no multi-hour lockout).
+	e.clock.advance(time.Hour)
+	out, err := e.svc.Push(e.ctx, phone, PushRequest{Items: []PushItem{{Key: "after-hour-expiry", Title: "x"}}})
+	if err != nil || out.New != 1 {
+		t.Fatalf("push 1h after backward step = (%+v, %v), want 1 new item and nil err", out, err)
+	}
+
+	// After the hour passes, an empty push prunes and deletes the device's empty map entry.
+	e.clock.advance(time.Hour)
+	if _, err := e.svc.Push(e.ctx, phone, PushRequest{}); err != nil {
+		t.Fatalf("empty push after expiry: %v", err)
+	}
+	e.svc.pushMu.Lock()
+	_, kept := e.svc.pushed[phone.ID]
+	e.svc.pushMu.Unlock()
+	if kept {
+		t.Fatal("expected empty pushed entry to be deleted after pruning")
+	}
+}
+
+func TestPushFailedStoreDoesNotChargeHourlyQuota(t *testing.T) {
+	base := NewMemStore()
+	fs := &failingPushStore{MemStore: base}
+	clock := &fakeClock{t: time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)}
+	svc := New(Options{Store: fs, Connectors: &fakeConns{}, Clock: clock})
+
+	// Fill 290 of 300 hourly slots.
+	n := 0
+	for range 14 {
+		batch := make([]PushItem, 20)
+		for i := range batch {
+			n++
+			batch[i] = PushItem{Key: fmt.Sprint(n), Title: "x"}
+		}
+		if _, err := svc.Push(context.Background(), phone, PushRequest{Items: batch}); err != nil {
+			t.Fatalf("seed batch: %v", err)
+		}
+	}
+	ten := make([]PushItem, 10)
+	for i := range ten {
+		n++
+		ten[i] = PushItem{Key: fmt.Sprint(n), Title: "x"}
+	}
+	if _, err := svc.Push(context.Background(), phone, PushRequest{Items: ten}); err != nil {
+		t.Fatalf("seed 10: %v", err)
+	}
+
+	// Failing SeenKeys and failing CommitRun must not consume the remaining 10 slots.
+	fs.failSeen = errors.New("db temporarily unavailable")
+	if _, err := svc.Push(context.Background(), phone, PushRequest{Items: ten}); err == nil {
+		t.Fatal("expected SeenKeys error")
+	}
+	fs.failSeen = nil
+	fs.failCommit = errors.New("commit failed")
+	if _, err := svc.Push(context.Background(), phone, PushRequest{Items: ten}); err == nil {
+		t.Fatal("expected CommitRun error")
+	}
+	fs.failCommit = nil
+
+	// The remaining 10 slots must still be available once storage recovers.
+	final := make([]PushItem, 10)
+	for i := range final {
+		n++
+		final[i] = PushItem{Key: fmt.Sprint(n), Title: "x"}
+	}
+	out, err := svc.Push(context.Background(), phone, PushRequest{Items: final})
+	if err != nil || out.New != 10 {
+		t.Fatalf("push after transient store failures = (%+v, %v), want 10 new items", out, err)
+	}
+}
+
+func TestRapidPushHourlyQuotaInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		fs := &failingPushStore{MemStore: NewMemStore()}
+		clock := &fakeClock{t: time.Date(2026, 11, 10, 9, 0, 0, 0, time.UTC)}
+		svc := New(Options{Store: fs, Connectors: &fakeConns{}, Clock: clock})
+
+		var expected []time.Time
+		seq := 0
+		steps := rapid.IntRange(5, 35).Draw(rt, "steps")
+		for range steps {
+			delta := time.Duration(rapid.IntRange(-7200, 3900).Draw(rt, "delta_sec")) * time.Second
+			clock.advance(delta)
+			now := clock.Now().UTC()
+
+			count := rapid.IntRange(0, pushItemsMost).Draw(rt, "count")
+			failCommit := rapid.Bool().Draw(rt, "fail_commit")
+			if failCommit {
+				fs.failCommit = errors.New("commit failed")
+			} else {
+				fs.failCommit = nil
+			}
+			items := make([]PushItem, count)
+			for i := range items {
+				seq++
+				items[i] = PushItem{Key: fmt.Sprintf("k-%d", seq), Title: "x"}
+			}
+
+			// Independent oracle: expire entries older than 1h and clamp future entries to now.
+			kept := expected[:0]
+			for _, ts := range expected {
+				if now.Sub(ts) >= time.Hour {
+					continue
+				}
+				if ts.After(now) {
+					ts = now
+				}
+				kept = append(kept, ts)
+			}
+			expected = kept
+
+			_, err := svc.Push(context.Background(), phone, PushRequest{Items: items})
+			if len(expected)+count > pushPerHourMost {
+				var se *Error
+				if !errors.As(err, &se) || se.Code != CodeRateLimited {
+					rt.Fatalf("expected rate limit (have=%d, add=%d), got err=%v", len(expected), count, err)
+				}
+				if se.RetryAfter <= 0 || se.RetryAfter > time.Hour.Seconds() {
+					rt.Fatalf("RetryAfter=%v out of (0, 3600]", se.RetryAfter)
+				}
+			} else if count > 0 && failCommit {
+				if err == nil {
+					rt.Fatal("expected commit failure")
+				}
+			} else {
+				if err != nil {
+					rt.Fatalf("unexpected push error: %v", err)
+				}
+				for range count {
+					expected = append(expected, now)
+				}
+			}
+
+			svc.pushMu.Lock()
+			got, exists := svc.pushed[phone.ID]
+			gotCopy := append([]time.Time(nil), got...)
+			svc.pushMu.Unlock()
+			if len(expected) == 0 && exists {
+				rt.Fatalf("expected empty pushed entry to be deleted, got len=%d", len(gotCopy))
+			}
+			if len(gotCopy) != len(expected) {
+				rt.Fatalf("pushed count = %d, oracle wants %d", len(gotCopy), len(expected))
+			}
+			for i, ts := range gotCopy {
+				if ts.After(now) || now.Sub(ts) >= time.Hour {
+					rt.Fatalf("pushed[%d]=%v out of (now-1h, now] (now=%v)", i, ts, now)
+				}
+				if i > 0 && ts.Before(gotCopy[i-1]) {
+					rt.Fatalf("pushed timestamps not monotonic at %d: %v < %v", i, ts, gotCopy[i-1])
+				}
+			}
+		}
+	})
 }

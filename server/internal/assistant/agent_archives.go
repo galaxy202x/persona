@@ -385,7 +385,7 @@ func (svc *Service) listArchivedSessions(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	out = fleetinventory.ReadBy(ext && !readerGrant(ctx).Owner, out, func(ids []string) map[string]bool { return svc.todosHidden(ctx, ids, nil) })
+	out = fleetinventory.ReadBy(ext && !readerGrant(ctx).scope.CoversEverything(), out, func(ids []string) map[string]bool { return svc.todosHidden(ctx, ids, nil) })
 	idleclose.SortArchivedSessions(out, runtimeListID)
 	apierr.WriteJSON(w, map[string]any{"sessions": out})
 }

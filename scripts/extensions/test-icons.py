@@ -3,6 +3,7 @@
 import copy
 import hashlib
 import importlib.util
+import io
 import json
 import pathlib
 import shutil
@@ -24,16 +25,37 @@ spec.loader.exec_module(manifest)
 icons = manifest.icons
 
 
+def png_chunk(kind, data):
+    return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+
+
+def png_from_chunks(chunks):
+    return b'\x89PNG\r\n\x1a\n' + b''.join(png_chunk(kind, data) for kind, data in chunks)
+
+
 def png(width=256, height=256):
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
     header = struct.pack('>IIBBBBB', width, height, 8, 6, 0, 0, 0)
     pixels = (b'\0' + b'\0\0\0\xff' * width) * height
-    return b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(pixels)) + chunk(b'IEND', b'')
+    return png_from_chunks([(b'IHDR', header), (b'IDAT', zlib.compress(pixels)), (b'IEND', b'')])
+
+
+def indexed_png(width=256, height=256, depth=8, plte=b'\x00\x00\x00\xff\xff\xff', extra_chunks=None):
+    header = struct.pack('>IIBBBBB', width, height, depth, 3, 0, 0, 0)
+    row_bytes = (width * depth + 7) // 8
+    pixels = (b'\0' + b'\0' * row_bytes) * height
+    compressed = zlib.compress(pixels)
+    if extra_chunks is not None:
+        return png_from_chunks([(b'IHDR', header)] + list(extra_chunks(compressed)) + [(b'IEND', b'')])
+    chunks = [(b'IHDR', header)]
+    if plte is not None:
+        chunks.append((b'PLTE', plte))
+    chunks.append((b'IDAT', compressed))
+    chunks.append((b'IEND', b''))
+    return png_from_chunks(chunks)
 
 
 def svg(content='', dimensions='viewBox="0 0 256 256"'):
-    return ('<svg xmlns="http://www.w3.org/2000/svg" %s>%s</svg>' % (dimensions, content)).encode()
+    return ('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" %s>%s</svg>' % (dimensions, content)).encode()
 
 
 class IconTests(unittest.TestCase):
@@ -74,6 +96,205 @@ class IconTests(unittest.TestCase):
         for data in values:
             with self.subTest(data=data[:100]), self.assertRaises(ValueError):
                 icons.validate_image(data, 'assets/icon.svg')
+
+    def test_svg_use_cycles_and_billion_laughs_are_rejected(self):
+        # Legitimate <use> reuse (nested groups, xlink:href, and dual href+xlink:href) is allowed.
+        legit = svg(
+            '<defs>'
+            '<symbol id="dot"><circle r="4"/></symbol>'
+            '<g id="pair"><use href="#dot"/><use xlink:href="#dot"/></g>'
+            '</defs>'
+            '<use href="#pair" xlink:href="#pair"/>'
+            '<use href="#pair" x="16"/>'
+        )
+        self.assertEqual(icons.validate_image(legit, 'assets/icon.svg'), (256, 256))
+
+        # Direct self-loop, ancestor loop, mutual cycle (referenced and in <defs>), and root cycle.
+        cycles = [
+            svg('<use id="a" href="#a"/>'),
+            svg('<use id="a" xlink:href="#a"/>'),
+            svg('<g id="a"><use href="#a"/></g>'),
+            svg('<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs><use href="#a"/>'),
+            svg('<defs><g id="a"><use href="#b"/></g><g id="b"><use href="#a"/></g></defs>'),
+            svg('<use href="#root"/>', dimensions='id="root" viewBox="0 0 256 256"'),
+        ]
+        for data in cycles:
+            with self.subTest(cycle=data[:120]), self.assertRaisesRegex(ValueError, 'cyclic <use>'):
+                icons.validate_image(data, 'assets/icon.svg')
+
+        # Exponential <use> fan-out (SVG Billion Laughs): tiny XML expanding past MAX_SVG_EXPANDED_ELEMENTS.
+        layers = ['<g id="l0">' + '<path d="M0 0"/>' * 4 + '</g>']
+        for i in range(1, 7):
+            layers.append('<g id="l%d">%s</g>' % (i, ('<use href="#l%d"/>' % (i - 1)) * 4))
+        bomb = svg('<defs>%s</defs><use href="#l6"/>' % ''.join(layers))
+        self.assertLess(len(bomb), 2048)
+        with self.assertRaisesRegex(ValueError, 'expansion'):
+            icons.validate_image(bomb, 'assets/icon.svg')
+
+        # Non-cyclic <use> chain whose expanded nesting depth exceeds MAX_SVG_DEPTH.
+        chain = ['<g id="d0"><path d="M0 0"/></g>']
+        for i in range(1, icons.MAX_SVG_DEPTH):
+            chain.append('<g id="d%d"><use href="#d%d"/></g>' % (i, i - 1))
+        deep_use = svg('<defs>%s</defs><use href="#d%d"/>' % (''.join(chain), icons.MAX_SVG_DEPTH - 1))
+        with self.assertRaisesRegex(ValueError, 'depth'):
+            icons.validate_image(deep_use, 'assets/icon.svg')
+
+    def test_svg_element_count_and_depth_limits(self):
+        # Root <svg> plus (MAX_SVG_ELEMENTS - 1) children is at the exact limit.
+        at_limit = svg('<path d="M0 0"/>' * (icons.MAX_SVG_ELEMENTS - 1))
+        self.assertEqual(icons.validate_image(at_limit, 'assets/icon.svg'), (256, 256))
+        over_limit = svg('<path d="M0 0"/>' * icons.MAX_SVG_ELEMENTS)
+        with self.assertRaisesRegex(ValueError, 'element count'):
+            icons.validate_image(over_limit, 'assets/icon.svg')
+
+        # Root <svg> has depth 1; nesting (MAX_SVG_DEPTH - 1) <g> elements reaches MAX_SVG_DEPTH.
+        nested_ok = '<g>' * (icons.MAX_SVG_DEPTH - 1) + '</g>' * (icons.MAX_SVG_DEPTH - 1)
+        self.assertEqual(icons.validate_image(svg(nested_ok), 'assets/icon.svg'), (256, 256))
+        nested_bad = '<g>' * icons.MAX_SVG_DEPTH + '</g>' * icons.MAX_SVG_DEPTH
+        with self.assertRaisesRegex(ValueError, 'depth'):
+            icons.validate_image(svg(nested_bad), 'assets/icon.svg')
+
+        # Deeply nested XML beyond Python's default recursion limit fails cleanly with ValueError.
+        very_deep = '<g>' * 1200 + '</g>' * 1200
+        with self.assertRaisesRegex(ValueError, 'depth'):
+            icons.validate_image(svg(very_deep), 'assets/icon.svg')
+
+    def test_svg_attribute_case_and_url_obfuscation_boundaries(self):
+        # Legitimate local url(...) forms with matching quotes or ASCII spacing remain accepted.
+        valid_urls = svg(
+            '<defs><linearGradient id="g"><stop offset="0"/></linearGradient></defs>'
+            '<path fill="url(#g)" d="M0 0"/>'
+            '<path fill="url(\'#g\')" d="M0 0"/>'
+            '<path style="fill: url( &quot;#g&quot; )" d="M0 0"/>'
+        )
+        self.assertEqual(icons.validate_image(valid_urls, 'assets/icon.svg'), (256, 256))
+
+        # Case-variant active/href attributes and whitespace/control-char obfuscated URLs/tokens.
+        bad_svgs = [
+            svg('<path SRC="evil.js"/>'),
+            svg('<path Src="/evil"/>'),
+            svg('<path BASE="/evil"/>'),
+            svg('<path Base="/evil"/>'),
+            svg('<path ONLOAD="alert(1)"/>'),
+            svg('<path OnClick="alert(1)"/>'),
+            svg('<use HREF="#a"/>'),
+            svg('<use Href="#a"/>'),
+            svg('<use HREF="evil.svg"/>'),
+            svg('<path style="fill: url&#x09;(#a)"/>'),
+            svg('<path style="fill: u&#x09;rl(#a)"/>'),
+            svg('<path style="fill: url(\'#a&quot;)"/>'),
+            svg('<path style="fill: url(&#x85;#a)"/>'),
+            svg('<path style="fill: url(\u00a0#a)"/>'),
+            svg('<path style="width: expr&#x0a;ession(1)"/>'),
+            svg('<path style="fill: java&#x09;script:alert(1)"/>'),
+            svg('<path style="fill: url(java&#x0a;script:alert(1))"/>'),
+        ]
+        for data in bad_svgs:
+            with self.subTest(data=data[:120]), self.assertRaises(ValueError):
+                icons.validate_image(data, 'assets/icon.svg')
+
+    def test_png_plte_and_idat_structural_integrity(self):
+        # Valid indexed-color PNGs (8-bit and 1-bit) and consecutive multi-IDAT PNGs pass.
+        self.assertEqual(icons.validate_image(indexed_png(depth=8), 'assets/icon.png'), (256, 256))
+        self.assertEqual(icons.validate_image(indexed_png(depth=1, plte=b'\x00\x00\x00\xff\xff\xff'), 'assets/icon.png'), (256, 256))
+
+        split_ok = indexed_png(extra_chunks=lambda c: [
+            (b'PLTE', b'\x00\x00\x00\xff\xff\xff'),
+            (b'IDAT', c[:len(c) // 2]),
+            (b'IDAT', c[len(c) // 2:]),
+            (b'tEXt', b'Comment\0ok'),
+        ])
+        self.assertEqual(icons.validate_image(split_ok, 'assets/icon.png'), (256, 256))
+
+        # Truecolor PNG with optional valid PLTE before IDAT passes, but PLTE after IDAT fails.
+        rgb_header = struct.pack('>IIBBBBB', 256, 256, 8, 2, 0, 0, 0)
+        rgb_pixels = zlib.compress((b'\0' + b'\0\0\0' * 256) * 256)
+        rgb_with_plte = png_from_chunks([(b'IHDR', rgb_header), (b'PLTE', b'\x00\x00\x00'), (b'IDAT', rgb_pixels), (b'IEND', b'')])
+        self.assertEqual(icons.validate_image(rgb_with_plte, 'assets/icon.png'), (256, 256))
+        rgb_plte_after_idat = png_from_chunks([(b'IHDR', rgb_header), (b'IDAT', rgb_pixels), (b'PLTE', b'\x00\x00\x00'), (b'IEND', b'')])
+        with self.assertRaisesRegex(ValueError, 'palette placement'):
+            icons.validate_image(rgb_plte_after_idat, 'assets/icon.png')
+
+        # Missing PLTE for indexed-color PNG.
+        with self.assertRaisesRegex(ValueError, 'PLTE'):
+            icons.validate_image(indexed_png(plte=None), 'assets/icon.png')
+
+        # PLTE after IDAT.
+        plte_after_idat = indexed_png(extra_chunks=lambda c: [
+            (b'IDAT', c),
+            (b'PLTE', b'\x00\x00\x00\xff\xff\xff'),
+        ])
+        with self.assertRaisesRegex(ValueError, 'PLTE'):
+            icons.validate_image(plte_after_idat, 'assets/icon.png')
+
+        # Duplicate PLTE before IDAT.
+        dup_plte = indexed_png(extra_chunks=lambda c: [
+            (b'PLTE', b'\x00\x00\x00'),
+            (b'PLTE', b'\xff\xff\xff'),
+            (b'IDAT', c),
+        ])
+        with self.assertRaisesRegex(ValueError, 'palette'):
+            icons.validate_image(dup_plte, 'assets/icon.png')
+
+        # Invalid PLTE lengths: empty, non-multiple of 3, > 768 bytes, and > 2**depth entries.
+        for label, bad in (
+            ('empty', indexed_png(plte=b'')),
+            ('non-multiple-of-3', indexed_png(plte=b'\x00' * 5)),
+            ('over-768', indexed_png(plte=b'\x00' * 771)),
+            ('over-depth-entries', indexed_png(depth=1, plte=b'\x00' * 9)),
+        ):
+            with self.subTest(case=label), self.assertRaisesRegex(ValueError, 'palette'):
+                icons.validate_image(bad, 'assets/icon.png')
+
+        # Grayscale PNG must not contain PLTE.
+        gray_header = struct.pack('>IIBBBBB', 256, 256, 8, 0, 0, 0, 0)
+        gray_pixels = zlib.compress((b'\0' + b'\0' * 256) * 256)
+        gray_with_plte = png_from_chunks([(b'IHDR', gray_header), (b'PLTE', b'\x00\x00\x00'), (b'IDAT', gray_pixels), (b'IEND', b'')])
+        with self.assertRaisesRegex(ValueError, 'palette'):
+            icons.validate_image(gray_with_plte, 'assets/icon.png')
+
+        # Non-consecutive IDAT chunks separated by an ancillary chunk.
+        non_contig = indexed_png(extra_chunks=lambda c: [
+            (b'PLTE', b'\x00\x00\x00\xff\xff\xff'),
+            (b'IDAT', c[:len(c) // 2]),
+            (b'tEXt', b'Comment\0gap'),
+            (b'IDAT', c[len(c) // 2:]),
+        ])
+        with self.assertRaisesRegex(ValueError, 'consecutive'):
+            icons.validate_image(non_contig, 'assets/icon.png')
+
+    def test_validate_icon_reads_bounded_stream_without_stat_toctou(self):
+        # Empty and oversized files are rejected directly.
+        (self.ext / 'assets/empty.png').write_bytes(b'')
+        with self.assertRaisesRegex(ValueError, 'nonempty'):
+            icons.validate_icon(self.ext, 'assets/empty.png')
+
+        (self.ext / 'assets/huge.png').write_bytes(b'x' * (icons.MAX_BYTES + 1))
+        with self.assertRaisesRegex(ValueError, '2 MiB'):
+            icons.validate_icon(self.ext, 'assets/huge.png')
+
+        # Even if the underlying file grew past MAX_BYTES after opening (TOCTOU),
+        # validate_icon reads at most MAX_BYTES + 1 bytes and rejects without unbounded read().
+        read_sizes = []
+
+        class GrowingStream(io.BytesIO):
+            def read(self, size=-1):
+                read_sizes.append(size)
+                return super().read(size)
+
+        oversized_stream = GrowingStream(b'\x89PNG' + b'0' * (icons.MAX_BYTES + 4096))
+        target = self.ext / 'assets/icon.png'
+        real_open = pathlib.Path.open
+
+        def fake_open(path_self, mode='r', *args, **kwargs):
+            if path_self == target and mode == 'rb':
+                return oversized_stream
+            return real_open(path_self, mode, *args, **kwargs)
+
+        with mock.patch.object(pathlib.Path, 'open', autospec=True, side_effect=fake_open):
+            with self.assertRaisesRegex(ValueError, '2 MiB'):
+                icons.validate_icon(self.ext, 'assets/icon.png')
+        self.assertEqual(read_sizes, [icons.MAX_BYTES + 1])
 
     def test_paths_and_symlinks(self):
         for path in (None, '', '/assets/icon.png', 'assets/../icon.png', 'assets//icon.png', 'assets/./icon.png', 'looks/icon.png', 'assets\\icon.png', 'assets/icon.gif'):

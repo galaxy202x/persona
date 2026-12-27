@@ -91,6 +91,6 @@ func WaitIntent(text string) bool {
 
 func containsAny(text string, words []string) bool {
 	return slices.ContainsFunc(words, func(word string) bool {
-		return strings.Contains(text, word) || strings.Contains(word, text)
+		return word != "" && strings.Contains(text, word)
 	})
 }

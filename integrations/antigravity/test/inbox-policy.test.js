@@ -697,7 +697,7 @@ test('inbox worker respawn after crash requires fresh origin_token attestation b
   const resumesBefore = f.records().filter((r) => r.method === 'session/resume').length
   await assert.rejects(
     f.n.peer.call('session.send', { session_id: pid, text: 'hello without token', assistant: true, origin: 'inbox', inbox_policy: f.inboxPolicy }),
-    (err) => err.code === INBOX_POLICY_ERROR_CODE,
+    { code: INBOX_POLICY_ERROR_CODE, data: { delivered: 'none', retryable: false } },
   )
   assert.equal(f.records().filter((r) => r.event === 'started').length, startedBeforeNoTok, 'missing origin_token must not spawn an unattested worker')
   assert.equal(f.records().filter((r) => r.method === 'session/resume').length, resumesBefore)

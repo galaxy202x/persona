@@ -591,10 +591,12 @@ func (s *server) watch(e connector.Events) {
 			wait = watchFirst
 		}
 		log.Printf("watch stopped (%v), again in %s", err, wait)
+		timer := time.NewTimer(wait)
 		select {
 		case <-s.ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(wait):
+		case <-timer.C:
 		}
 		wait = min(wait*2, watchLast)
 	}

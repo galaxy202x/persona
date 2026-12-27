@@ -2,6 +2,7 @@ import CoreGraphics
 import ImageIO
 import os
 import MarkdownUI
+import PersonaKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -174,7 +175,14 @@ nonisolated enum InlineFormula {
 /// is drawn as much lower as the formula reaches under its baseline. The layout stays SwiftUI's, the line as tall as
 /// before. Only where words hold formulas (`formulaBaselines()`, `drawsFormulas`).
 nonisolated struct InlineFormulaBaselines: TextRenderer {
-    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: 0, bottom: InlineFormula.deepest, trailing: 0) }
+    /// Active reading body size in points when known, so `displayPadding` covers a live growth to a larger Dynamic Type
+    /// size before the new size's first shift is recorded (#36114).
+    var points: CGFloat = 0
+
+    var displayPadding: EdgeInsets {
+        let bottom = max(InlineFormula.deepest, points * InlineFormula.deepestShift)
+        return EdgeInsets(top: 0, leading: 0, bottom: bottom, trailing: 0)
+    }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         let any = InlineFormula.deepest > 0
@@ -207,6 +215,82 @@ extension InlineFormula {
     /// Whether text may hold an inline formula: a `$` or a `\(` (a price too). For text still being written, which is not
     /// rewritten yet; a written message asks its Markdown (`AssistantRowText.drawsFormulas`).
     static func mayBeIn(_ text: String) -> Bool { text.contains("$") || text.contains("\\(") }
+
+    /// Tenth-of-a-point reload identity for inline formulas at `typeSize`, matching `MarkdownRenderer.key`'s point
+    /// quantization so identical rendered point sizes reuse one identity without redundant reloads (#36114).
+    @MainActor static func reloadKey(for typeSize: DynamicTypeSize) -> Int {
+        Int((RenderedText.points(for: typeSize) * 10).rounded())
+    }
+
+    /// Deduplicated TeX sources of `persona-math:` inline images in `markdown`, ignoring inline code spans.
+    /// Fast-paths to `[]` without scanning when `markdown` does not contain the math scheme.
+    static func sources(in markdown: String) -> [String] {
+        let schemePrefix = MathMarkdown.scheme + ":"
+        guard markdown.contains(schemePrefix) else { return [] }
+        let scalars = Array(markdown.unicodeScalars)
+        let prefixScalars = Array(schemePrefix.unicodeScalars)
+        let count = scalars.count
+        var out: [String] = []
+        var seen: Set<String> = []
+        var i = 0
+        while i < count {
+            let ch = scalars[i]
+            if ch == "\\" {
+                i += 2
+                continue
+            }
+            if ch == "`" {
+                var ticks = 0
+                while i + ticks < count, scalars[i + ticks] == "`" { ticks += 1 }
+                var j = i + ticks
+                var closed = false
+                while j < count {
+                    if scalars[j] == "`" {
+                        var closeTicks = 0
+                        while j + closeTicks < count, scalars[j + closeTicks] == "`" { closeTicks += 1 }
+                        if closeTicks == ticks {
+                            i = j + closeTicks
+                            closed = true
+                            break
+                        }
+                        j += closeTicks
+                    } else {
+                        j += 1
+                    }
+                }
+                if !closed { i += ticks }
+                continue
+            }
+            if ch == "]", i + 1 < count, scalars[i + 1] == "(" {
+                var j = i + 2
+                while j < count, scalars[j] == " " || scalars[j] == "\t" { j += 1 }
+                let angled = j < count && scalars[j] == "<"
+                if angled { j += 1 }
+                if j + prefixScalars.count <= count,
+                   zip(scalars[j..<(j + prefixScalars.count)], prefixScalars).allSatisfy(==) {
+                    let payloadStart = j + prefixScalars.count
+                    var end = payloadStart
+                    if angled {
+                        while end < count, scalars[end] != ">" && scalars[end] != "\n" { end += 1 }
+                    } else {
+                        while end < count, scalars[end] != ")" && scalars[end] != " " && scalars[end] != "\t" && scalars[end] != "\n" { end += 1 }
+                    }
+                    let closed = end < count && (angled ? scalars[end] == ">" : (scalars[end] == ")" || scalars[end] == " " || scalars[end] == "\t"))
+                    if closed, end > payloadStart {
+                        let raw = String(String.UnicodeScalarView(scalars[payloadStart..<end]))
+                        let tex = raw.removingPercentEncoding ?? raw
+                        if !tex.isEmpty, seen.insert(tex).inserted {
+                            out.append(tex)
+                        }
+                    }
+                    i = min(end + 1, count)
+                    continue
+                }
+            }
+            i += 1
+        }
+        return out
+    }
 }
 
 extension EnvironmentValues {
@@ -218,10 +302,64 @@ extension EnvironmentValues {
 }
 
 extension View {
+    /// Reloads MarkdownUI's `InlineText` inline formula images when the effective Dynamic Type size changes (#36114).
+    /// Blocks without inline formulas keep their identity untouched with zero extra environment reads.
+    func inlineFormulaSizing(markdown: String) -> some View {
+        modifier(InlineFormulaSizing(formulas: InlineFormula.sources(in: markdown)))
+    }
+
+    func inlineFormulaSizing(_ content: MarkdownContent) -> some View {
+        inlineFormulaSizing(markdown: content.renderMarkdown())
+    }
+
     /// Its text drawn with inline formulas on the baseline (`InlineFormulaBaselines`), in a message that sets
     /// `drawsFormulas`, and with the icons of the files `content` links (`InlineFileIconRenderer`), in one that sets
     /// `fileIconFolders`; otherwise as it was.
     func formulaBaselines(_ content: MarkdownContent? = nil) -> some View { modifier(FormulaBaselines(content: content)) }
+}
+
+private struct InlineFormulaSizing: ViewModifier {
+    /// Derived once in `init` so `body` only branches (P4, docs/apple/performance.md).
+    let formulas: [String]
+
+    func body(content: Content) -> some View {
+        if formulas.isEmpty {
+            content
+        } else {
+            content.modifier(InlineFormulaSizeReload(formulas: formulas))
+        }
+    }
+}
+
+private struct InlineFormulaSizeReload: ViewModifier {
+    let formulas: [String]
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.inlineFormulaRenderer) private var renderer
+    @State private var activeKey: Int?
+
+    func body(content: Content) -> some View {
+        let targetKey = InlineFormula.reloadKey(for: typeSize)
+        content
+            .id(activeKey ?? targetKey)
+            .task(id: targetKey) {
+                guard let current = activeKey else {
+                    activeKey = targetKey
+                    return
+                }
+                guard current != targetKey else { return }
+                if let renderer {
+                    let points = RenderedText.points(for: typeSize)
+                    for tex in formulas {
+                        guard !Task.isCancelled else { return }
+                        if let image = try? await renderer.image(.inlineMath, tex, dark: false, points: points, cancellable: true) {
+                            _ = InlineFormula.lineImage(image, points: points)
+                        }
+                    }
+                    guard !Task.isCancelled else { return }
+                }
+                activeKey = targetKey
+            }
+    }
 }
 
 private struct FormulaBaselines: ViewModifier {
@@ -232,10 +370,29 @@ private struct FormulaBaselines: ViewModifier {
     func body(content label: Content) -> some View {
         let words = folders != nil ? content.map { DrawnWords.of($0) } : nil
         let icons = words.map { InlineFileIcons.icons(in: $0, folders: folders ?? []) } ?? [:]
-        if formulas || !icons.isEmpty { // one renderer for both: another would draw the block anew, its formulas gone for a moment
-            label.textRenderer(InlineFileIconRenderer(icons: icons, words: words ?? DrawnWords(text: "", links: []), formulas: formulas))
+        if formulas { // one renderer for both: another would draw the block anew, its formulas gone for a moment
+            label.modifier(FormulaBaselinesSized(icons: icons, words: words ?? DrawnWords(text: "", links: [])))
+        } else if !icons.isEmpty {
+            label.textRenderer(InlineFileIconRenderer(icons: icons, words: words ?? DrawnWords(text: "", links: []), formulas: false))
         } else {
             label
         }
+    }
+}
+
+private struct FormulaBaselinesSized: ViewModifier {
+    let icons: [Int: InlineFileIcon]
+    let words: DrawnWords
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content label: Content) -> some View {
+        label.textRenderer(
+            InlineFileIconRenderer(
+                icons: icons,
+                words: words,
+                formulas: true,
+                formulaPoints: RenderedText.points(for: typeSize)
+            )
+        )
     }
 }

@@ -216,8 +216,32 @@ func mergeOpeningFreeze(older, newer json.RawMessage) json.RawMessage {
 	if oh.Revision > nh.Revision {
 		return o
 	}
+	kept, other := n, o
 	if oh.NeedsRefresh && !nh.NeedsRefresh {
-		return o
+		kept, other = o, n
 	}
-	return n
+	return keepOpeningLists(kept, other)
+}
+
+// keepOpeningLists fills the lists kept lacks from the same revision of the record in other: a node older than the
+// lists rewrites the record without them.
+func keepOpeningLists(kept, other json.RawMessage) json.RawMessage {
+	var k, o map[string]json.RawMessage
+	if json.Unmarshal(kept, &k) != nil || json.Unmarshal(other, &o) != nil {
+		return kept
+	}
+	filled := false
+	for _, key := range []string{"tool_list", "tool_digest", "skill_list"} {
+		if _, has := k[key]; !has && o[key] != nil {
+			k[key], filled = o[key], true
+		}
+	}
+	if !filled {
+		return kept
+	}
+	out, err := json.Marshal(k)
+	if err != nil {
+		return kept
+	}
+	return out
 }

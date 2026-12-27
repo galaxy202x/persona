@@ -200,9 +200,60 @@ test('2. CardReplyPlace parses strict trailing <persona-action> tags and compute
   // Fenced code block examples and invalid payloads are rejected
   const fenced = '```xml\n<persona-action view="v1" action="go">{"values":{"k":"v"}}</persona-action>\n```';
   assert.equal(cardReplyMod.parseAssistantActionSource(fenced), null);
+  const unclosedFence = '```xml\n<persona-action view="v1" action="go">{"values":{"k":"v"}}</persona-action>';
+  assert.equal(cardReplyMod.parseAssistantActionSource(unclosedFence), null);
   assert.equal(cardReplyMod.parseAssistantActionSource('<persona-action view="v1">{"values":{}}</persona-action>'), null);
   assert.equal(cardReplyMod.parseAssistantActionSource('<persona-action view="v1" action="go">{invalid</persona-action>'), null);
   assert.equal(cardReplyMod.parseAssistantActionSource('<persona-action view="v1" action="go">{"values":{"n":123}}</persona-action>'), null);
+  assert.equal(cardReplyMod.parseAssistantActionSource('Bad html\n<persona-action view="v1" action="go">{"html":"yes","values":{}}</persona-action>'), null);
+  assert.equal(cardReplyMod.parseAssistantActionSource('Bad html\n<persona-action view="v1" action="go">{"html":false,"values":{}}</persona-action>'), null);
+  assert.equal(cardReplyMod.parseAssistantActionSource('Extra key\n<persona-action view="v1" action="go">{"values":{},"x":1}</persona-action>'), null);
+
+  // HTML card replies (`html: true`, with or without `values`) match the hub/web wire format
+  const htmlWithValues = cardReplyMod.parseAssistantActionSource(
+    'Open the map\n<persona-action view="msg-b/0" action="map">{"html":true,"values":{}}</persona-action>'
+  );
+  assert.ok(htmlWithValues);
+  assert.equal(htmlWithValues.text, 'Open the map');
+  assert.equal(htmlWithValues.viewId, 'msg-b/0');
+  assert.equal(htmlWithValues.action, 'map');
+  assert.deepEqual(htmlWithValues.values, {});
+  assert.equal(htmlWithValues.summary, 'Open the map');
+
+  const htmlWithoutValues = cardReplyMod.parseAssistantActionSource(
+    'Open the map\n<persona-action view="msg-b/1" action="map">{"html":true}</persona-action>'
+  );
+  assert.ok(htmlWithoutValues);
+  assert.equal(htmlWithoutValues.viewId, 'msg-b/1');
+  assert.deepEqual(htmlWithoutValues.values, {});
+
+  // Go html.EscapeString `&#34;` entities decode cleanly in a single pass without double-unescaping
+  const escapedAttr = cardReplyMod.parseAssistantActionSource(
+    'Pick B\n<persona-action view="a&amp;b&#34;&amp;lt;" action="go&#34;1">{"values":{}}</persona-action>'
+  );
+  assert.ok(escapedAttr);
+  assert.equal(escapedAttr.viewId, 'a&b"&lt;');
+  assert.equal(escapedAttr.action, 'go"1');
+
+  // Earlier code-fenced or prose <persona-action> mentions do not swallow a valid trailing card reply tag
+  const afterFence = [
+    '```xml',
+    '<persona-action view="example" action="x">{"values":{}}</persona-action>',
+    '```',
+    'Confirmed',
+    '<persona-action view="v_real" action="confirm">{"values":{"choice":"yes"}}</persona-action>'
+  ].join('\n');
+  const parsedAfterFence = cardReplyMod.parseAssistantActionSource(afterFence);
+  assert.ok(parsedAfterFence);
+  assert.equal(parsedAfterFence.viewId, 'v_real');
+  assert.equal(parsedAfterFence.action, 'confirm');
+  assert.deepEqual(parsedAfterFence.values, { choice: 'yes' });
+
+  const afterProse = 'Mentioned <persona-action view="old" action="x"> earlier\n<persona-action view="v_prose" action="ok">{"values":{"k":"v"}}</persona-action>';
+  const parsedAfterProse = cardReplyMod.parseAssistantActionSource(afterProse);
+  assert.ok(parsedAfterProse);
+  assert.equal(parsedAfterProse.viewId, 'v_prose');
+  assert.equal(parsedAfterProse.action, 'ok');
 
   // Timeline placement: strict adjacency for feed cards & inline <persona-view> itemId/<n>, intervening lines force receipt
   const interveningPlan = cardReplyMod.placeCardReplies([
@@ -382,6 +433,17 @@ test('7. TimeRule future countdown, Markdown outward, and Agents priority/error 
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 3 * 3600 * 1000, 'en', nowMs), 'in 3 hr.');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 15 * 60 * 1000, 'zh-Hans', nowMs), '15 分钟后');
   assert.equal(timeRuleMod.formatWhenAhead(nowMs + 2 * 86400 * 1000, 'ja', nowMs), '2日後');
+  // Rounding boundaries must roll over cleanly to the next unit instead of emitting 60 min / 24 hr.
+  assert.deepEqual(timeRuleMod.whenAheadForm(nowMs + 3570 * 1000, nowMs), { unit: 'hours', count: 1 });
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 3570 * 1000, 'en', nowMs), 'in 1 hr.');
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 3570 * 1000, 'zh-Hans', nowMs), '1 小时后');
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 3570 * 1000, 'ja', nowMs), '1時間後');
+  assert.deepEqual(timeRuleMod.whenAheadForm(nowMs + 84600 * 1000, nowMs), { unit: 'days', count: 1 });
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 84600 * 1000, 'en', nowMs), 'in 1 day');
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 84600 * 1000, 'zh-Hans', nowMs), '1 天后');
+  assert.equal(timeRuleMod.formatWhenAhead(nowMs + 84600 * 1000, 'ja', nowMs), '1日後');
+  assert.equal(timeRuleMod.formatWhenExact('2026-12-08T00:05:00Z', 'zh-Hans', 'UTC', nowMs + 3600 * 1000), '2026年12月8日 00:05');
+  assert.equal(timeRuleMod.formatWhenExact('2026-12-08T00:05:00Z', 'ja', 'UTC', nowMs + 3600 * 1000), '2026年12月8日 00:05');
 
   assert.equal(markdownMod.outwardPlace('https://docs.example.com/path?q=1'), 'docs.example.com');
   assert.equal(markdownMod.outwardLinkHostSuffix('Click here', 'https://evil.example/phish'), ' (evil.example)');
@@ -418,7 +480,7 @@ test('8. Harmony UI wiring, Conversation.ets line budget <7050, Design System & 
   assert.match(convSrc, /BackgroundTasksBlockerBanner/);
   assert.match(rowSrc, /chat_reply_files_count/);
   const footerSrc = readEts('components/ConversationMessageFooter.ets');
-  assert.match(footerSrc, /padding\(\{\s*top:\s*Tokens\.spaceM\s*\}\)/);
+  assert.match(footerSrc, /padding\(\{\s*top:\s*Tokens\.spaceXs\s*\}\)/);
   assert.match(footerSrc, /responseRegion\(ButtonStyles\.barTouchRegion\(Tokens\.controlBar\)\)/);
   assert.match(messages, /cardReplyAttachedKey/);
   assert.match(messages, /cardReplyReceiptKey/);

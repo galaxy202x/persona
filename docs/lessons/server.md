@@ -1025,6 +1025,19 @@ hub's event against manager broadcasts, and advertise its transport version in a
 old report merging cannot manufacture. Bind trust to the current authenticated connection and clear it on reconnect or
 credential changes; cached UI capabilities are not live socket proof. Test both old feature injection and old-socket frames.
 
+## A list computed at the upgrade is already old (#42743)
+
+The hello's features depend on which managers are connected, and a client's hello is written before the client is
+registered. A manager that connects in between reaches nobody. Compare again after registration, and keep what each
+connection was last told so that only a real difference is sent. Read the state inside the merged push, not when the
+change is noticed, and never let two pushes overlap: otherwise an older list can go out last. State that ends by a clock,
+such as the held module flags, needs its own trigger because no bus event marks its end.
+
+Pushing a list also makes a bad one stick. `features()` cannot say that it failed: without the database it takes the
+built-in assistant for the default manager and leaves flags out. A client that only had its hello kept a good list through
+that. Push only a list `healthstatus.GoodList` trusts, and otherwise try again, since no event says that the database is
+back. List the inputs too: a machine's manager counts for the features every manager must have, so a move is a change.
+
 ## Authority handover must include the trusted keeper roster (#5228)
 
 A machine its manager keeps has moved out of hub.json, but its hub-owned keeper
@@ -3047,6 +3060,13 @@ A controlled Hub restart can come between the database commit and the built-in M
 Keep the matching candidate's pending record while it waits. Claim it by renaming it to the adoption receipt
 before resolving the attempt, so a restart during finalization can still publish the packages and record history.
 
+## Unfinished work needs a reader before a writer, and an unread setting is not "off" (#42316)
+
+The record of an ordinary update's finishing work ships in two releases: first every reader, then the write. A Hub that
+does not know the record would keep it forever and refuse each later update. When the work resumes, settings that could not
+be read must count as a failure: `nodesEnabled` answers false for them, so the packages were skipped, and if the database
+came back a moment later the history was saved and the record that asked for the packages was removed.
+
 ## Notification choices must bind to complete, current options (#5113)
 
 - Display text is not answer data: an alert may clip labels that a runtime would silently accept as a custom answer. Carry complete labels separately, submit indexes with a revision, and map them to the current card's labels before forwarding through resolve. Hash an unambiguous encoding such as JSON; NUL-separated labels collide structurally when a label contains NUL.
@@ -3560,6 +3580,11 @@ computer every 2 s): the manager allocated 555 MB and used about 2.1 s of CPU a 
 - Watch the context for as long as `Wait` runs and stop the group at the deadline, sharing one "stopped" flag with `Cancel` so the group gets one SIGTERM (`runSecretCommand`). Classify the result by that flag, not the exit status: the shell exited 0.
 - A command that never started because the time was used up gets no result. A timed-out result for it reads as a command that ran and was stopped, and makes the Agent check the computer for one that never ran.
 - The same hole sat in the node's launcher scan (`launchers.go`, #10952): a `~/.zshrc` that left a job running in the background (or the script's children when the 20 s cap killed only the shell) kept `Output()` waiting, under the lock every launcher read takes. Each `GET /machines/{mid}/launchers` then ran into the hub's 30 s and nothing was cached. A login-shell read whose output matters takes `killGroupOnCancel`; `time zsh -ic true | cat` against `time zsh -ic true` shows such an rc file.
+- A shell that returns normally can leave a process too (#42682): Powerlevel10k's gitstatus, started from a cached
+  `~/.zshrc` prompt, keeps a `zsh` in the shell's own group waiting on a pipe nobody opens, one per probe. Killing the
+  group on a timeout never reached it. Run a read-only one-shot command through `osproc.OneShot`, which gives it a
+  session of its own first and then sweeps that group; sweeping a command that shares the node's group would end the
+  node. A launcher that runs a model is left out: it may have started a proxy other sessions share.
 
 ## An id the node makes up for a message ends up on its line (2026-11-12, #5225)
 

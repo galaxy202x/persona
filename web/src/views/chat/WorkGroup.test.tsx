@@ -4,7 +4,9 @@ import type { Item } from "../../lib/types";
 import type { Step } from "../../lib/turns";
 import type { ToolStep, WorkGroupNode, WorkNode } from "../../lib/work-groups";
 import { Icon } from "../../ui/icons";
-import { ActionRow, argumentLines, computeIntralineDiff, DIFF_FOLD_LINES, DiffBlocks, diffStats, editDiffs, foldDiffs, formatUnifiedDiff, inlineInput, lineDiff, presentAction, truncateParam } from "./ActionRow";
+import { ActionRow, argumentLines, DIFF_FOLD_LINES, diffStats, editDiffs, foldDiffs, formatUnifiedDiff, inlineInput, lineDiff, presentAction, truncateParam } from "./ActionRow";
+import { AnsiOutput } from "./AnsiOutput";
+import { computeIntralineDiff, DiffBlocks } from "./DiffBlocks";
 import { inOpenedFold, MAX_EXPANDED_ENTRIES, openFoldRange } from "./expanded";
 import { PlanChip } from "./PlanCard";
 import { Answer, bubbleLines, SegmentView, UserBubble } from "./SegmentView";
@@ -12,12 +14,12 @@ import { SubagentCard } from "./SubagentCard";
 import { LiveThinking } from "./ThinkingCard";
 import { ThinkingRow } from "./ThinkingRow";
 import { turnCapsule } from "./TurnStatusCapsule";
-import { clusterWorkChildren, summarizeWorkSteps, WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
+import { clusterWorkChildren, preloadWorkDetails, summarizeWorkSteps, WorkGroup, WorkNodes, type WorkProps } from "./WorkGroup";
 import { ClusterRow } from "./ClusterRow";
 import { t } from "../../i18n";
 
 beforeAll(async () => {
-  await turnCapsule.load();
+  await Promise.all([turnCapsule.load(), preloadWorkDetails()]);
 });
 
 const T0 = Date.parse("2026-11-04T10:00:00Z");
@@ -439,14 +441,7 @@ describe("DiffBlocks & formatUnifiedDiff", () => {
   });
 
   it("renders dim ANSI output without low-opacity contrast loss", () => {
-    const step: ToolStep = {
-      kind: "tool",
-      id: "ansi-dim#0",
-      use: use("ansi-dim", "Bash", { command: "test" }),
-      result: res("ansi-dim", "\u001b[2mdim default\u001b[0m \u001b[2;30mdim dark\u001b[0m \u001b[2;34mdim blue\u001b[0m"),
-      images: [],
-    };
-    const html = renderToStaticMarkup(<ActionRow step={step} mid="m" sid="s" scope="ansi:" expanded />);
+    const html = renderToStaticMarkup(<AnsiOutput text={"\u001b[2mdim default\u001b[0m \u001b[2;30mdim dark\u001b[0m \u001b[2;34mdim blue\u001b[0m"} />);
     expect(html).not.toContain("opacity-65");
     expect(html).toContain("text-ink-3");
     expect(html).toContain("color-mix(in srgb, var(--accent-ink) 72%, var(--ink-3))");

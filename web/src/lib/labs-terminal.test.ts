@@ -3,7 +3,7 @@
 // switch that shared this module graduated in #36568; its old key is only checked to stay untouched.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseDocument, type ConfigurationDocument } from "./configuration/contract";
-import { TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputEnabled } from "./labs";
+import { TERMINAL_LOCAL_OUTPUT_KEY, terminalLocalOutputEnabled } from "./terminal-output-preference";
 import { terminalLocalOutputLabsSource } from "./labs-terminal";
 
 const KEY = "persona.terminal.webgl";

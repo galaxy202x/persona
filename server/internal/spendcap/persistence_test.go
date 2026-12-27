@@ -964,3 +964,91 @@ func TestInflightCallCapSaturationDoesNotLatchFalseBreach(t *testing.T) {
 		t.Fatalf("breaker after real breach = %+v, want StateOpen", bs)
 	}
 }
+
+func TestSpendCapBackwardClockPersistenceAndBreakerBounds(t *testing.T) {
+	t.Parallel()
+	clk := &fakeClock{now: time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)}
+	ws := &memWindowStore{}
+	capCalls := int64(1)
+	lim := spendcap.New(
+		spendcap.WithClock(clk.Now),
+		spendcap.WithWindowStore(ws),
+		spendcap.WithPersistInterval(10*time.Second),
+		spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+			Enabled: true,
+			Action:  assistantwire.SpendingCapActionWarnOnly,
+			Daily:   assistantwire.SpendingCapWindowConfig{MaxCalls: &capCalls},
+		}),
+	)
+	t.Cleanup(func() { _ = lim.Shutdown(context.Background()) })
+
+	ctx := context.Background()
+	// First call persists immediately (lastPersistAt = 10:00:00) and breaches daily window [00:00, next 00:00).
+	lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 10}, false)
+	firstUpserts := ws.upserts.Load()
+	if firstUpserts == 0 {
+		t.Fatal("initial RecordModelCall did not persist")
+	}
+
+	// Querying BreakerSnapshots before periodStart (previous day) must report StateClosed, not an active future breach.
+	prevDay := time.Date(2026, 12, 19, 23, 0, 0, 0, time.UTC)
+	if bs := lim.BreakerSnapshots(prevDay); len(bs) != 1 || bs[0].State() != breakerreg.StateClosed {
+		t.Fatalf("BreakerSnapshots before periodStart = %+v, want StateClosed", bs)
+	}
+
+	// Step wall clock backward by 2 hours within the same day: persistence must NOT stall for 2h+10s.
+	clk.Advance(-2 * time.Hour)
+	lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 20}, false)
+	if ws.upserts.Load() <= firstUpserts {
+		t.Fatalf("RecordModelCall after backward clock step did not persist immediately (upserts=%d, prev=%d)", ws.upserts.Load(), firstUpserts)
+	}
+
+	// Verify trailing debounce timer also recovers promptly when TryLock contention schedules it after a backward step.
+	blockUpsert := make(chan struct{})
+	inUpsert := make(chan struct{}, 1)
+	trailingDone := make(chan struct{}, 1)
+	var hitCount atomic.Int32
+	ws.mu.Lock()
+	ws.onUpsert = func(u assistantwire.SpendingCapWindowUsage) {
+		if u.Window != assistantwire.SpendingCapWindowDaily {
+			return
+		}
+		n := hitCount.Add(1)
+		if n == 1 {
+			select {
+			case inUpsert <- struct{}{}:
+			default:
+			}
+			<-blockUpsert
+		} else if n >= 2 && u.InputTokens >= 60 {
+			select {
+			case trailingDone <- struct{}{}:
+			default:
+			}
+		}
+	}
+	ws.mu.Unlock()
+
+	clk.Advance(15 * time.Second)
+	firstDone := make(chan struct{})
+	go func() {
+		defer close(firstDone)
+		lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 10}, false)
+	}()
+	select {
+	case <-inUpsert:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for first contended upsert")
+	}
+	// Step wall clock backward before the contended RecordModelCall hits TryLock -> scheduleTrailingPersistLocked.
+	clk.Advance(-time.Hour)
+	lim.RecordModelCall(ctx, "m1", "api", aiwire.Usage{InputTokens: 20}, false)
+	close(blockUpsert)
+	<-firstDone
+
+	select {
+	case <-trailingDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("trailing persist timer stalled after backward wall-clock step")
+	}
+}

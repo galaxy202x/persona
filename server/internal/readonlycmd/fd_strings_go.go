@@ -1,6 +1,7 @@
 package readonlycmd
 
 import (
+	"os"
 	"path"
 	"path/filepath"
 	"strings"
@@ -295,7 +296,7 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 		if !policy.readPath(".", cwd, false) {
 			return false
 		}
-		posCount := 0
+		var pos []string
 		for _, a := range args[1:] {
 			switch a {
 			case "-all", "--all", "-c", "--c", "-cmd", "--cmd", "-short", "--short", "-src", "--src", "-u", "--u":
@@ -303,14 +304,33 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 				if strings.HasPrefix(a, "-") {
 					return false
 				}
-				if strings.HasPrefix(a, "/") || strings.HasPrefix(a, "~") || strings.Contains(a, "..") ||
-					strings.ContainsRune(a, '\\') || strings.ContainsRune(a, '\x00') {
-					return false
-				}
-				posCount++
+				pos = append(pos, a)
 			}
 		}
-		return posCount <= 2
+		var exists func(string) bool
+		if policy.local() {
+			exists = func(rel string) bool {
+				_, err := os.Lstat(filepath.Join(cwd, filepath.FromSlash(rel)))
+				return err == nil
+			}
+		}
+		pkgPath, isLocal, ok := shellread.SplitGoDocArgs(pos, exists)
+		if !ok {
+			return false
+		}
+		if pkgPath != "" {
+			for _, seg := range strings.Split(normalizeReadonlySlash(pkgPath), "/") {
+				if readonlyCredentialSegment(seg) {
+					return false
+				}
+			}
+			if isLocal && !policy.readPath(pkgPath, cwd, false) {
+				return false
+			}
+		}
+		return true
+	case "mod":
+		return len(args) == 2 && args[1] == "verify" && policy.readPath(".", cwd, false)
 	case "list":
 		if !policy.readPath(".", cwd, false) {
 			return false
@@ -324,9 +344,20 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 			}
 			if !afterEnd && strings.HasPrefix(a, "-") {
 				flag, val, hasVal := strings.Cut(a, "=")
+				if strings.HasPrefix(flag, "--") && !strings.HasPrefix(flag, "---") {
+					flag = flag[1:]
+				}
 				switch flag {
-				case "-e", "-deps", "-test", "-json", "-m", "-find", "-export=false":
-					if hasVal && flag != "-export=false" && val != "true" && val != "false" {
+				case "-e", "-deps", "-test", "-m", "-find":
+					if hasVal && val != "true" && val != "false" {
+						return false
+					}
+				case "-json":
+					if hasVal && !isGoListJSONValue(val) {
+						return false
+					}
+				case "-export":
+					if !hasVal || val != "false" {
 						return false
 					}
 				case "-f", "-tags":
@@ -374,4 +405,27 @@ func (policy scope) safeReadonlyGo(args []string, cwd string) bool {
 	default:
 		return false
 	}
+}
+
+func isGoListJSONValue(val string) bool {
+	if val == "true" || val == "false" {
+		return true
+	}
+	if val == "" {
+		return false
+	}
+	for _, field := range strings.Split(val, ",") {
+		if field == "" {
+			return false
+		}
+		for i := 0; i < len(field); i++ {
+			b := field[i]
+			isAlpha := (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+			isDigit := b >= '0' && b <= '9'
+			if (i == 0 && !isAlpha) || (i > 0 && !isAlpha && !isDigit) {
+				return false
+			}
+		}
+	}
+	return true
 }

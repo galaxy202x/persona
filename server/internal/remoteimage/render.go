@@ -13,6 +13,7 @@ import (
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
+	"github.com/nwverse/persona/server/internal/filemime"
 	"github.com/nwverse/persona/server/internal/imageorient"
 )
 
@@ -41,22 +42,12 @@ func isoImage(data []byte) string {
 	if len(data) < 16 || string(data[4:8]) != "ftyp" {
 		return ""
 	}
-	n := int(binary.BigEndian.Uint32(data[:4]))
-	if n < 16 || n > len(data) || n > 4096 {
+	if uint64(binary.BigEndian.Uint32(data[:4])) > uint64(len(data)) {
 		return ""
 	}
-	brands := [][]byte{data[8:12]}
-	for i := 16; i+4 <= n; i += 4 {
-		brands = append(brands, data[i:i+4])
-	}
-	is := func(names ...string) bool {
-		return slices.ContainsFunc(brands, func(b []byte) bool { return slices.Contains(names, string(b)) })
-	}
-	switch {
-	case is("avif", "avis"):
-		return "image/avif"
-	case is("heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1"):
-		return "image/heic"
+	switch m := filemime.SniffMore(data); m {
+	case "image/avif", "image/heic":
+		return m
 	}
 	return ""
 }

@@ -1,20 +1,6 @@
 import { describe, expect, it } from "vitest";
-import {
-  homeShellHost,
-  buildTerminalTree,
-  filterTerminalTree,
-  isPaneAddress,
-  keepOnlyShown,
-  keepRecent,
-  paneCwd,
-  paneIds,
-  paneRow,
-  paneState,
-  paneTrail,
-  terminalId,
-  type PaneDTO,
-  type PanesResponse,
-} from "./terminals";
+import { buildTerminalTree, filterTerminalTree, isPaneAddress, paneCwd, paneIds, paneRow, paneState, paneTrail, terminalId, type PaneDTO, type PanesResponse } from "./terminals";
+import { homeShellHost, keepOnlyShown, keepRecent } from "./open-terminals";
 import { href, parse } from "./router";
 import type { Session } from "./types";
 

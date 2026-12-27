@@ -33,15 +33,15 @@ func TaskEntryHost(m assistantwire.Device, params map[string]any, inPane bool) s
 	return AgentStartHost(m, "")
 }
 
-// Only Claude has a verified CLI binding to the T3 thread.
+// Claude and Codex both have verified CLI bindings to the T3 thread.
 func t3TaskEntry(agent string) TaskToolEntry {
-	return TaskToolEntry{cli: agent == "claude"}
+	return TaskToolEntry{cli: agent == "claude" || agent == "codex"}
 }
 
 // TaskEntry selects the scoped tools offered by the fitted launcher and its host.
 func TaskEntry(fit StartAgent, host string) TaskToolEntry {
 	source := compat.Source(fit.Source)
-	// T3 runs Claude itself even when the fitted launcher came from the shell.
+	// T3 runs Claude and Codex itself even when the fitted launcher came from the shell.
 	if host == proto.EngineT3Code || host == "" && source == proto.EngineT3Code {
 		return t3TaskEntry(fit.Agent)
 	}

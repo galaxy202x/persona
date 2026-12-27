@@ -112,7 +112,7 @@ func (n *Node) workSessionOptions(ctx context.Context, name, configuredAgent, ho
 	if isManaged && managed.Local {
 		check = hostproc.LocalProgramCommand(proto.ExpandHome(cmp.Or(managed.Program, "claude"), n.home))
 	}
-	if err := loginShell(ctx, check).Run(); err != nil {
+	if err := oneShot(loginShell(ctx, check)).Run(); err != nil {
 		return opts, workStartRefused("work_launcher_unavailable", "The launcher command is missing on this computer.")
 	}
 	// A Codex in a terminal starts with no first message too: it waits in its box for one (codex_waiting.go).

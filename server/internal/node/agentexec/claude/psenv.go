@@ -37,25 +37,9 @@ type psProcEnv struct {
 // ProcEnv is the node process scan's environment/command-line record shape.
 type ProcEnv = psProcEnv
 
-// psEnvVarRe matches NAME=value in a NUL- (/proc/<pid>/environ) or
-// space-separated (ps -E) environment.
-func psEnvVarRe(name string) *lazyre.Regexp {
-	return lazyre.New(`(?:^|[\x00\s])` + name + `=([^\x00\s]+)`)
-}
-
-var (
-	psConfigDirRe   = psEnvVarRe("CLAUDE_CONFIG_DIR")
-	psBaseURLRe     = psEnvVarRe("ANTHROPIC_BASE_URL")
-	psModelRe       = psEnvVarRe("ANTHROPIC_MODEL")
-	psDisableFastRe = psEnvVarRe("CLAUDE_CODE_DISABLE_FAST_MODE")
-	psBedrockRe     = psEnvVarRe("CLAUDE_CODE_USE_BEDROCK")
-	psFoundryRe     = psEnvVarRe("CLAUDE_CODE_USE_FOUNDRY")
-	psVertexRe      = psEnvVarRe("CLAUDE_CODE_USE_VERTEX")
-)
-
 // psEnvFlag reports whether an environment variable value represents a truthy flag.
 func psEnvFlag(value string) bool {
-	switch strings.ToLower(value) {
+	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "1", "true", "yes", "on":
 		return true
 	default:
@@ -63,19 +47,115 @@ func psEnvFlag(value string) bool {
 	}
 }
 
-// ParseProcEnv picks the variables ProcEnv keeps out of an environment listing.
-func ParseProcEnv(env string) ProcEnv {
-	get := func(re *lazyre.Regexp) string {
-		if m := re.FindStringSubmatch(env); m != nil {
-			return m[1]
+func psStartsEnvAssign(s string) bool {
+	if len(s) < 2 {
+		return false
+	}
+	c0 := s[0]
+	if !((c0 >= 'A' && c0 <= 'Z') || (c0 >= 'a' && c0 <= 'z') || c0 == '_') {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		if c == '=' {
+			return true
 		}
-		return ""
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+			return false
+		}
 	}
-	return ProcEnv{
-		ConfigDir: get(psConfigDirRe), BaseURL: get(psBaseURLRe), Model: get(psModelRe),
-		FastUnavailable: psEnvFlag(get(psDisableFastRe)) || psEnvFlag(get(psBedrockRe)) || psEnvFlag(get(psFoundryRe)),
-		Vertex:          psEnvFlag(get(psVertexRe)),
+	return false
+}
+
+func psEnvValue(s, key string) string {
+	prefix := key + "="
+	for off := 0; off < len(s); {
+		rel := strings.Index(s[off:], prefix)
+		if rel < 0 {
+			return ""
+		}
+		idx := off + rel
+		if idx > 0 {
+			prev := s[idx-1]
+			if prev != ' ' && prev != '\n' && prev != '\r' && prev != '\t' {
+				off = idx + len(prefix)
+				continue
+			}
+		}
+		valStart := idx + len(prefix)
+		end := valStart
+		for end < len(s) {
+			if s[end] == '\n' || s[end] == '\r' {
+				break
+			}
+			if (s[end] == ' ' || s[end] == '\t') && psStartsEnvAssign(s[end+1:]) {
+				break
+			}
+			end++
+		}
+		val := strings.TrimRight(s[valStart:end], " \t")
+		if strings.TrimSpace(val) != "" {
+			return val
+		}
+		off = end
 	}
+	return ""
+}
+
+// ParseProcEnv picks the variables ProcEnv keeps out of a NUL-separated (/proc/<pid>/environ)
+// or space/tab-separated (`ps -E`) environment listing.
+func ParseProcEnv(env string) ProcEnv {
+	var pe ProcEnv
+	if strings.ContainsRune(env, 0) {
+		var disableFast, bedrock, foundry, vertex string
+		for entry := range strings.SplitSeq(env, "\x00") {
+			k, v, ok := strings.Cut(entry, "=")
+			if !ok || strings.TrimSpace(v) == "" {
+				continue
+			}
+			switch k {
+			case "CLAUDE_CONFIG_DIR":
+				if pe.ConfigDir == "" {
+					pe.ConfigDir = v
+				}
+			case "ANTHROPIC_BASE_URL":
+				if pe.BaseURL == "" {
+					pe.BaseURL = v
+				}
+			case "ANTHROPIC_MODEL":
+				if pe.Model == "" {
+					pe.Model = v
+				}
+			case "CLAUDE_CODE_DISABLE_FAST_MODE":
+				if disableFast == "" {
+					disableFast = v
+				}
+			case "CLAUDE_CODE_USE_BEDROCK":
+				if bedrock == "" {
+					bedrock = v
+				}
+			case "CLAUDE_CODE_USE_FOUNDRY":
+				if foundry == "" {
+					foundry = v
+				}
+			case "CLAUDE_CODE_USE_VERTEX":
+				if vertex == "" {
+					vertex = v
+				}
+			}
+		}
+		pe.FastUnavailable = psEnvFlag(disableFast) || psEnvFlag(bedrock) || psEnvFlag(foundry)
+		pe.Vertex = psEnvFlag(vertex)
+		return pe
+	}
+	pe.ConfigDir = psEnvValue(env, "CLAUDE_CONFIG_DIR")
+	pe.BaseURL = psEnvValue(env, "ANTHROPIC_BASE_URL")
+	pe.Model = psEnvValue(env, "ANTHROPIC_MODEL")
+	pe.FastUnavailable = psEnvFlag(psEnvValue(env, "CLAUDE_CODE_DISABLE_FAST_MODE")) ||
+		psEnvFlag(psEnvValue(env, "CLAUDE_CODE_USE_BEDROCK")) ||
+		psEnvFlag(psEnvValue(env, "CLAUDE_CODE_USE_FOUNDRY"))
+	pe.Vertex = psEnvFlag(psEnvValue(env, "CLAUDE_CODE_USE_VERTEX"))
+	return pe
 }
 
 // ParsePSEnv reads `ps -E -o pid=,command=` output: the command line is followed by the environment.
@@ -133,19 +213,32 @@ func IsClaudeCmd(argv []string) bool {
 }
 
 // psMCPConfigs are the --mcp-config values of a `ps -E` line, NUL-separated:
-// the value after " --mcp-config " runs up to the next option, so a path with a
-// space in it stays whole.
+// each value runs up to the next option or environment assignment, so a path
+// with spaces stays whole while trailing environment variables are excluded.
 func psMCPConfigs(line string) string {
+	if before, _, ok := strings.Cut(line, " -- "); ok {
+		line = before
+	}
 	var out []string
 	for rest := line; ; {
-		i := strings.Index(rest, " --mcp-config ")
-		if i < 0 {
+		iSp := strings.Index(rest, " --mcp-config ")
+		iEq := strings.Index(rest, " --mcp-config=")
+		var idx, step int
+		switch {
+		case iSp >= 0 && (iEq < 0 || iSp < iEq):
+			idx, step = iSp, len(" --mcp-config ")
+		case iEq >= 0:
+			idx, step = iEq, len(" --mcp-config=")
+		default:
 			return strings.Join(out, "\x00")
 		}
-		rest = rest[i+len(" --mcp-config "):]
-		end := strings.Index(rest, " -")
-		if end < 0 {
-			end = len(rest)
+		rest = rest[idx+step:]
+		end := len(rest)
+		if j := strings.Index(rest, " -"); j >= 0 && j < end {
+			end = j
+		}
+		if loc := psEnvAssignRe.FindStringIndex(rest); loc != nil && loc[0] < end {
+			end = loc[0]
 		}
 		if v := strings.TrimSpace(rest[:end]); v != "" {
 			out = append(out, v)

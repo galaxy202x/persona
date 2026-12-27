@@ -41,7 +41,7 @@ func syncTrackedTx(ctx context.Context, tx pgx.Tx, ids []string) ([]string, erro
 	rows, err := tx.Query(ctx, `WITH drift AS (
 			SELECT i.todo_id, i.tracked_project AS was, t.created_at IS DISTINCT FROM i.todo_created_at AS gone,
 				t.id IS NOT NULL AS present, t.project, `+trackedDigest+` AS digest
-			FROM project_todo_instances i LEFT JOIN todos t ON t.id = i.todo_id
+			FROM project_todo_instances i LEFT JOIN `+todosTable+` t ON t.id = i.todo_id
 			WHERE i.todo_id = ANY($1) AND NOT i.closed AND (t.created_at IS DISTINCT FROM i.todo_created_at
 				OR `+trackedDigest+` IS DISTINCT FROM i.tracked_digest)
 			ORDER BY i.todo_id FOR UPDATE OF i

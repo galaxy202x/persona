@@ -145,11 +145,20 @@ class ReplyBlocksShotsTest {
         val source = "漢${code}字、カ${code}な、한${code}글、ㄅ${code}ㄆ、𠀀${code}字、x${code}y、 $code 。"
         val result = annotatedCode(source, ink) { copied += it }
         assertEquals("漢\u2009cmd\u2009字、カ\u2009cmd\u2009な、한\u2009cmd\u2009글、ㄅ\u2009cmd\u2009ㄆ、𠀀\u2009cmd\u2009字、xcmdy、 cmd 。", result.text)
-        val spans = result.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }
+        val spans = result.spanStyles.filter { it.item.fontFamily == PersonaFonts.mono }
         assertEquals(7, spans.size)
         for (span in spans) {
             assertEquals("cmd", result.text.substring(span.start, span.end))
-            assertEquals(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 0.94.em, color = ink), span.item)
+            assertEquals(
+                SpanStyle(
+                    fontFamily = PersonaFonts.mono,
+                    fontSize = 0.88.em,
+                    letterSpacing = 0.em,
+                    fontFeatureSettings = CodeFontFeatures,
+                    color = ink,
+                ),
+                span.item,
+            )
         }
         val links = result.getLinkAnnotations(0, result.length)
         assertEquals(7, links.size)
@@ -171,7 +180,7 @@ class ReplyBlocksShotsTest {
         assertEquals("https://example.com/guide", urls.last().url)
         assertTrue(urls.all { it.styles?.style?.color == Color.Blue })
         assertEquals(listOf(Color.Unspecified, Color.Unspecified),
-            result.spanStyles.filter { it.item.fontFamily == FontFamily.Monospace }.map { it.item.color })
+            result.spanStyles.filter { it.item.fontFamily == PersonaFonts.mono }.map { it.item.color })
         val selected = annotatedCode(code, Color.Unspecified)
         assertEquals("docs/guide.md", selected.text)
         assertTrue(selected.getLinkAnnotations(0, selected.length).isEmpty())

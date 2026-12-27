@@ -31,9 +31,7 @@ func TestAssistantLaterMessagesKeepManagerDir(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := cliTestBash(t)
-			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+managerDirCLI), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			replaceFakeClaude(t, managerDirCLI)
 			n := f.n
 			t.Setenv("PERSONA_HOME", n.dir)
 			if _, err := nodeCall(t, n, "node.configure", map[string]any{"machine_id": "box", "manager_id": tc.manager}); err != nil {

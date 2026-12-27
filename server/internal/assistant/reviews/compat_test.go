@@ -220,7 +220,7 @@ func startWeeklyAt(test *testing.T, database *db.DB, zone *time.Location, assist
 	config.ExtensionMarket.CAFile = caFile
 	host := extmgr.New(extmgr.Options{
 		Dir: dir, Store: database, Config: config,
-		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(zone)},
+		BuiltinBootstraps:    map[string]extension.BuiltinBootstrap{WeeklyID: WeeklyBootstrap(database, zone)},
 		BuiltinModuleAliases: []string{WeeklyID}, Timezone: zone.String, Lang: func() i18n.Lang { return i18n.En },
 		Assistant: func(ctx context.Context, method string, params json.RawMessage) (json.RawMessage, error) {
 			if assistant != nil {

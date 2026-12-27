@@ -15,6 +15,36 @@ import (
 type inFlight struct {
 	count  int
 	before json.RawMessage
+	rowGen int64
+}
+
+// The caller holds the state lock. A stripe serializes commits for the same key.
+func (b *Book) rowGenerations(conv string) (row, head int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.rowCommitGen[b.head+rowInfix+conv], b.rowCommitGen[b.head]
+}
+
+func (b *Book) advanceInFlight(conv string, convRaw, headRaw json.RawMessage) {
+	rowGen, headGen := b.rowGenerations(conv)
+	if f := b.flying[conv]; f != nil && convRaw != nil {
+		f.before, f.rowGen = convRaw, rowGen
+	}
+	if f := b.flyingHead; f != nil && headRaw != nil {
+		f.before, f.rowGen = headRaw, headGen
+	}
+}
+
+// Each successful compare may be followed by a failed write of a newer snapshot.
+// Publish the committed bytes before the next snapshot, unless a whole save replaced them.
+func (b *Book) trackCommits(mu sync.Locker, conv string) flushCommit {
+	return func(epoch, version int64, convRaw, headRaw json.RawMessage) {
+		mu.Lock()
+		defer mu.Unlock()
+		if nowEpoch, nowVersion := b.current(); nowEpoch == epoch && nowVersion == version {
+			b.advanceInFlight(conv, convRaw, headRaw)
+		}
+	}
 }
 
 // IsUncertainWriteError reports whether a failed persistence write may have committed on the database
@@ -54,6 +84,15 @@ func (b *Book) Unlocked(ctx context.Context, mu sync.Locker, live, persisted any
 	before := reflect.New(reflect.TypeOf(persisted).Elem()).Interface()
 	beforeRaw := make(map[string]json.RawMessage, len(convs))
 	for _, conv := range convs {
+		// A previous write may have staged unsaved messages in persisted.
+		// Use its baseline for rollback before registering any of these rows.
+		if f := b.flying[conv]; f != nil {
+			beforeRaw[conv] = f.before
+			if err := applySection(before, conv, f.before); err != nil {
+				return err
+			}
+			continue
+		}
 		if err := copyConversation(before, persisted, conv); err != nil {
 			return err
 		}
@@ -72,19 +111,13 @@ func (b *Book) Unlocked(ctx context.Context, mu sync.Locker, live, persisted any
 		if f := b.flying[conv]; f != nil {
 			f.count++
 		} else {
-			b.flying[conv] = &inFlight{count: 1, before: beforeRaw[conv]}
+			gen, _ := b.rowGenerations(conv)
+			b.flying[conv] = &inFlight{count: 1, before: beforeRaw[conv], rowGen: gen}
 		}
 	}
 	mu.Unlock()
 	defer func() {
 		mu.Lock()
-		for _, conv := range convs {
-			if f := b.flying[conv]; f != nil {
-				if f.count--; f.count == 0 {
-					delete(b.flying, conv)
-				}
-			}
-		}
 		nowEpoch, nowVersion := b.current()
 		switch {
 		case err == nil:
@@ -92,13 +125,26 @@ func (b *Book) Unlocked(ctx context.Context, mu sync.Locker, live, persisted any
 			err = ErrReloaded
 		case nowVersion == version: // no whole-state save has replaced persisted since
 			for _, conv := range convs[done:] {
+				f := b.flying[conv]
+				if gen, _ := b.rowGenerations(conv); gen != f.rowGen {
+					continue
+				}
+				if !bytes.Equal(beforeRaw[conv], f.before) {
+					if decodeErr := applySection(before, conv, f.before); decodeErr != nil {
+						err = decodeErr
+						continue
+					}
+				}
 				_ = copyConversation(persisted, before, conv)
 			}
+		}
+		for _, conv := range convs {
+			b.releaseInFlight(conv)
 		}
 	}()
 	for _, conv := range convs {
 		var copyErr error
-		err = b.Flush(ctx, conv, func() (json.RawMessage, bool) {
+		err = b.flush(ctx, conv, b.trackCommits(mu, conv), func() (json.RawMessage, bool) {
 			mu.Lock()
 			defer mu.Unlock()
 			if b.epochNow() != epoch || (loaded != nil && !*loaded) {
@@ -122,6 +168,14 @@ func (b *Book) Unlocked(ctx context.Context, mu sync.Locker, live, persisted any
 	return nil
 }
 
+func (b *Book) releaseInFlight(conv string) {
+	if f := b.flying[conv]; f != nil {
+		if f.count--; f.count == 0 {
+			delete(b.flying, conv)
+		}
+	}
+}
+
 func (b *Book) epochNow() int64 {
 	epoch, _ := b.current()
 	return epoch
@@ -134,11 +188,13 @@ func (b *Book) SyncInFlight(persisted any) {
 	for conv, f := range b.flying {
 		if raw, err := section(persisted, conv); err == nil {
 			f.before = raw
+			f.rowGen, _ = b.rowGenerations(conv)
 		}
 	}
 	if b.flyingHead != nil {
 		if raw, err := headSectionExcluding(persisted, b.excludedHead()); err == nil {
 			b.flyingHead.before = raw
+			_, b.flyingHead.rowGen = b.rowGenerations("")
 		}
 	}
 }
@@ -357,6 +413,22 @@ func CommitScopedUnlocked[S any](
 			mu.Lock()
 			muHeld = true
 			legacyExcluded := headChanged && rawHasNonEmptyKeys(curHeadVal, exclude)
+			// Validate the rollback baseline before publishing any reread revisions.
+			localBase := cloneScoped(persisted, conv, headChanged, exclude)
+			var remote S
+			if !legacyExcluded {
+				if err := applyFlightBaseline(&localBase, conv, b.flying[conv], b.flyingHead, headChanged, exclude); err != nil {
+					return false, err
+				}
+				if err := applySection(&remote, conv, curConvVal); err != nil {
+					return false, err
+				}
+				if headChanged {
+					if err := applyHeadSectionExcluding(&remote, curHeadVal, exclude); err != nil {
+						return false, err
+					}
+				}
+			}
 			b.mu.Lock()
 			nowEpoch, nowInvGen := b.epoch, b.invalidateGen
 			prevConvRev := b.rows[convKey].rev
@@ -379,24 +451,28 @@ func CommitScopedUnlocked[S any](
 			convAdvanced := freshConvRev > prevConvRev
 			headAdvanced := headChanged && freshHeadRev > prevHeadRev
 			if convAdvanced || headAdvanced {
-				localBase := cloneScoped(persisted, conv, headChanged, exclude)
 				localTarget := cloneScoped(live, conv, headChanged, exclude)
-				freshBase := cloneScoped(persisted, conv, headChanged, exclude)
+				freshBase := cloneScoped(&localBase, conv, headChanged, exclude)
 				if convAdvanced {
-					_ = applySection(&freshBase, conv, curConvVal)
+					CopyConversation(&freshBase, &remote, conv)
+				} else {
+					curConvVal = nil
 				}
 				if headAdvanced {
-					_ = applyHeadSectionExcluding(&freshBase, curHeadVal, exclude)
+					copyHeadExcluding(&freshBase, &remote, exclude)
+				} else {
+					curHeadVal = nil
 				}
 				merged := merge(localBase, localTarget, freshBase)
 				if convAdvanced {
 					CopyConversation(live, &merged, conv)
-					_ = applySection(persisted, conv, curConvVal)
+					CopyConversation(persisted, &remote, conv)
 				}
 				if headAdvanced {
 					copyHeadExcluding(live, &merged, exclude)
-					_ = applyHeadSectionExcluding(persisted, curHeadVal, exclude)
+					copyHeadExcluding(persisted, &remote, exclude)
 				}
+				b.advanceInFlight(conv, curConvVal, curHeadVal)
 			}
 			mu.Unlock()
 			muHeld = false
@@ -431,65 +507,92 @@ func CommitScopedUnlocked[S any](
 		var beforeFollowUp S
 		if nowInvGen != ioInvGen {
 			beforeFollowUp = cloneScoped(persisted, conv, headChanged, exclude)
+			if err := applyFlightBaseline(&beforeFollowUp, conv, b.flying[conv], b.flyingHead, headChanged, exclude); err != nil {
+				*loaded = false
+				return false, err
+			}
 		}
 		mergeBase, mergeCand := stageBase, cand
 		if includeHead && !headChanged {
 			mergeBase = CloneConversation(&stageBase, conv)
 			mergeCand = CloneConversation(&cand, conv)
+			candHeadVal = nil
 		}
 		liveScope := cloneScoped(live, conv, headChanged, exclude)
 		merged := merge(mergeBase, mergeCand, liveScope)
 		copyScopedExcluding(live, &merged, conv, headChanged, exclude)
 		if nowInvGen == ioInvGen {
 			copyScopedExcluding(persisted, &cand, conv, headChanged, exclude)
+			b.mu.Lock()
+			b.recordRowCommitLocked(convKey)
+			if headChanged {
+				b.recordRowCommitLocked(headKey)
+			}
+			b.mu.Unlock()
+			b.advanceInFlight(conv, candConvVal, candHeadVal)
 			return true, nil
 		}
 
 		// An out-of-band Invalidate occurred while our commit was in flight: preserve
 		// the post-Invalidate persisted baseline while flushing live back to the store.
 		beforeConvRaw, berr := section(&beforeFollowUp, conv)
-		if berr == nil {
-			if b.flying == nil {
-				b.flying = map[string]*inFlight{}
-			}
-			if f := b.flying[conv]; f != nil {
-				f.count++
-			} else {
-				b.flying[conv] = &inFlight{count: 1, before: beforeConvRaw}
-			}
+		var beforeHeadRaw json.RawMessage
+		if berr == nil && headChanged {
+			beforeHeadRaw, berr = headSectionExcluding(&beforeFollowUp, exclude)
 		}
-		var headTrackErr error
+		if berr != nil {
+			*loaded = false
+			return false, berr
+		}
+		rowGen, headGen := b.rowGenerations(conv)
+		if b.flying == nil {
+			b.flying = map[string]*inFlight{}
+		}
+		if f := b.flying[conv]; f != nil {
+			f.count++
+		} else {
+			b.flying[conv] = &inFlight{count: 1, before: beforeConvRaw, rowGen: rowGen}
+		}
 		if headChanged {
-			var beforeHeadRaw json.RawMessage
-			beforeHeadRaw, headTrackErr = headSectionExcluding(&beforeFollowUp, exclude)
-			if headTrackErr == nil {
-				if b.flyingHead != nil {
-					b.flyingHead.count++
-				} else {
-					b.flyingHead = &inFlight{count: 1, before: beforeHeadRaw}
-				}
+			if b.flyingHead != nil {
+				b.flyingHead.count++
+			} else {
+				b.flyingHead = &inFlight{count: 1, before: beforeHeadRaw, rowGen: headGen}
 			}
 		}
+		rowFlight, headFlight := b.flying[conv], b.flyingHead
 		_, verBefore := b.current()
 		mu.Unlock()
 		muHeld = false
 
-		var ferr error
-		if !headChanged {
-			ferr = b.flushLocked(ctx, convKey, func() (json.RawMessage, bool) {
+		// End tracking before any error verification releases mu again.
+		ferr := func() error {
+			defer func() {
 				mu.Lock()
-				defer mu.Unlock()
-				if !*loaded || b.epochNow() != epoch {
-					return nil, false
+				muHeld = true
+				b.releaseInFlight(conv)
+				if headChanged && b.flyingHead != nil {
+					if b.flyingHead.count--; b.flyingHead.count == 0 {
+						b.flyingHead = nil
+					}
 				}
-				raw, rerr := section(live, conv)
-				if rerr == nil {
-					CopyConversation(persisted, live, conv)
-				}
-				return raw, rerr == nil
-			})
-		} else {
-			ferr = b.flushScopedLocked(ctx, headKey, convKey, func() (json.RawMessage, json.RawMessage, bool) {
+			}()
+
+			if !headChanged {
+				return b.flushLocked(ctx, convKey, b.trackCommits(mu, conv), func() (json.RawMessage, bool) {
+					mu.Lock()
+					defer mu.Unlock()
+					if !*loaded || b.epochNow() != epoch {
+						return nil, false
+					}
+					raw, rerr := section(live, conv)
+					if rerr == nil {
+						CopyConversation(persisted, live, conv)
+					}
+					return raw, rerr == nil
+				})
+			}
+			return b.flushScopedLocked(ctx, headKey, convKey, b.trackCommits(mu, conv), func() (json.RawMessage, json.RawMessage, bool) {
 				mu.Lock()
 				defer mu.Unlock()
 				if !*loaded || b.epochNow() != epoch {
@@ -502,25 +605,18 @@ func CommitScopedUnlocked[S any](
 				}
 				return hRaw, cRaw, herr == nil && cerr == nil
 			})
-		}
+		}()
 
-		mu.Lock()
-		muHeld = true
-		if berr == nil {
-			if f := b.flying[conv]; f != nil {
-				if f.count--; f.count == 0 {
-					delete(b.flying, conv)
-				}
-			}
-		}
-		if headChanged && headTrackErr == nil && b.flyingHead != nil {
-			if b.flyingHead.count--; b.flyingHead.count == 0 {
-				b.flyingHead = nil
-			}
-		}
 		if ferr != nil {
 			curEpoch, curVer := b.current()
 			if curEpoch == epoch && curVer == verBefore {
+				// A follow-up may itself have committed before its next compare failed.
+				if rowFlight.rowGen > rowGen || (headChanged && headFlight.rowGen > headGen) {
+					if err := applyFlightBaseline(&beforeFollowUp, conv, rowFlight, headFlight, headChanged, exclude); err != nil {
+						*loaded = false
+						return false, err
+					}
+				}
 				copyScopedExcluding(persisted, &beforeFollowUp, conv, headChanged, exclude)
 			}
 			retryable := db.IsTransientWriteError(ferr) || errors.Is(ferr, db.ErrWriterLeaseLost)
@@ -540,6 +636,18 @@ func CommitScopedUnlocked[S any](
 		return true, nil
 	}
 	return false, ErrConflict
+}
+
+func applyFlightBaseline(dst any, conv string, row, head *inFlight, headChanged bool, exclude []string) error {
+	if row != nil {
+		if err := applySection(dst, conv, row.before); err != nil {
+			return err
+		}
+	}
+	if headChanged && head != nil {
+		return applyHeadSectionExcluding(dst, head.before, exclude)
+	}
+	return nil
 }
 
 func updateConflictRowLocked(b *Book, key string, oldRev, prevRev, freshRev int64, curVal []byte, sameInvGen bool) {

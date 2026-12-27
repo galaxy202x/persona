@@ -63,7 +63,7 @@ func (a *app) renderStatus(_ context.Context, _ *ext.UIRequest) (*wire.View, err
 	}
 	if host == "" {
 		if raw := strings.TrimSpace(cfg.UpstreamBaseURL); raw != "" {
-			if u, err := url.Parse(raw); err == nil && u.Host != "" {
+			if u, err := url.Parse(raw); err == nil && u.Host != "" && u.Hostname() != "" {
 				host = u.Host
 			} else {
 				host = "invalid URL"
@@ -83,6 +83,16 @@ func (a *app) renderStatus(_ context.Context, _ *ext.UIRequest) (*wire.View, err
 		routes = "Anthropic Messages API + OpenAI-compatible routes"
 	}
 
+	apiKeyLabel := "not set"
+	if snap != nil {
+		switch snap.keyState {
+		case apiKeyValid:
+			apiKeyLabel = "configured"
+		case apiKeyInvalid:
+			apiKeyLabel = "invalid"
+		}
+	}
+
 	v.Sections = append(v.Sections, wire.Section{
 		Title: "Configuration",
 		Items: []wire.Component{
@@ -91,7 +101,7 @@ func (a *app) renderStatus(_ context.Context, _ *ext.UIRequest) (*wire.View, err
 			textRow("routes", "Route families", routes),
 			textRow("devices", "Device policy", devicePolicy),
 			textRow("timeout", "Header timeout", fmt.Sprintf("%d seconds", timeout)),
-			textRow("api-key", "Upstream API key", map[bool]string{true: "configured", false: "not set"}[snap != nil && snap.apiKey != ""]),
+			textRow("api-key", "Upstream API key", apiKeyLabel),
 		},
 	})
 

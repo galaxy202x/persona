@@ -29,7 +29,11 @@ var catalog = []cacheSpec{
 			return v
 		}
 		if v := env("GOPATH"); v != "" {
-			return filepath.Join(filepath.SplitList(v)[0], "pkg", "mod")
+			for _, dir := range filepath.SplitList(v) {
+				if dir = strings.TrimSpace(dir); dir != "" {
+					return filepath.Join(dir, "pkg", "mod")
+				}
+			}
 		}
 		return filepath.Join(home, "go", "pkg", "mod")
 	}},

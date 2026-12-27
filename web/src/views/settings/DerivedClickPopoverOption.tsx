@@ -7,7 +7,7 @@ import { t } from "../../i18n";
 import { sidebarDerivedClickPopoverLabsSource } from "../../lib/labs-sidebar-derived-click-popover";
 import { ConfigurationController } from "../../lib/configuration/controller";
 import type { ConfigurationDocument } from "../../lib/configuration/contract";
-import { useSidebarDerivedClickPopover } from "../../lib/ui-lab-preferences";
+import { useSidebarDerivedClickPopover } from "../../lib/derived-click-popover";
 import { Switch } from "../../ui/atoms";
 import { problemText } from "./configuration/ConfigurationForm";
 

@@ -8,42 +8,50 @@
 
 type Request = (sock: unknown, incremental: boolean, x?: number, y?: number, w?: number, h?: number) => void;
 type Messages = { fbUpdateRequest?: Request };
+type HoldState = { last: [unknown, boolean, ...unknown[]] | null; needsFull: boolean };
 
-const holds = new WeakMap<object, { last: unknown[] | null }>();
-let original: Request | null = null;
+const holds = new WeakMap<object, HoldState>();
+const originals = new WeakMap<Messages, Request>();
 
 function messages(rfb: object): Messages | null {
   const m = (rfb.constructor as { messages?: Messages } | undefined)?.messages;
   return m && typeof m.fbUpdateRequest === "function" ? m : null;
 }
 
-function install(m: Messages): boolean {
-  if (original) return true;
+function install(m: Messages): Request | null {
+  const existing = originals.get(m);
+  if (existing) return existing;
   const send = m.fbUpdateRequest;
-  if (!send) return false;
-  original = send;
-  m.fbUpdateRequest = function (this: unknown, sock: unknown, ...rest: unknown[]) {
+  if (!send) return null;
+  originals.set(m, send);
+  m.fbUpdateRequest = function (this: unknown, sock: unknown, incremental: boolean, ...rest: unknown[]) {
     const held = sock && typeof sock === "object" ? holds.get(sock) : undefined;
     if (held) {
-      held.last = [sock, ...rest];
+      if (!incremental) held.needsFull = true;
+      held.last = [sock, incremental, ...rest];
       return;
     }
-    return send.call(this, sock as never, ...(rest as [boolean, number?, number?, number?, number?]));
+    return send.call(this, sock as never, incremental, ...(rest as [number?, number?, number?, number?]));
   };
-  return true;
+  return send;
 }
 
 /** Holds (or releases) `rfb`'s update requests. False when this noVNC can't be held, and nothing is changed. */
 export function holdUpdates(rfb: object, on: boolean): boolean {
   const sock = (rfb as { _sock?: unknown })._sock;
   const m = messages(rfb);
-  if (!m || !sock || typeof sock !== "object" || !install(m)) return false;
+  if (!m || !sock || typeof sock !== "object") return false;
+  const original = install(m);
+  if (!original) return false;
   if (on) {
-    if (!holds.has(sock)) holds.set(sock, { last: null });
+    if (!holds.has(sock)) holds.set(sock, { last: null, needsFull: false });
     return true;
   }
   const held = holds.get(sock);
   holds.delete(sock);
-  if (held?.last && original) original.apply(m, held.last as never);
+  if (held?.last) {
+    const [target, incremental, ...rest] = held.last;
+    original.apply(m, [target, held.needsFull ? false : incremental, ...rest] as never);
+  }
   return true;
 }

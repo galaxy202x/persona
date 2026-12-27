@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/compat"
@@ -129,10 +130,25 @@ func writeRetainedNodeVersion(marker, version string) error {
 		return err
 	}
 	// Link atomically only when the destination is still absent.
-	if err := os.Link(f.Name(), marker); err != nil && !errors.Is(err, os.ErrExist) {
+	if err := os.Link(f.Name(), marker); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
 		return err
 	}
-	d, err := os.Open(filepath.Dir(marker))
+	return syncRetainedDirForOS(runtime.GOOS, filepath.Dir(marker), syncRetainedDir)
+}
+
+func syncRetainedDirForOS(goos, dir string, syncFn func(string) error) error {
+	// Windows cannot FlushFileBuffers on a directory handle opened with os.Open.
+	if goos == "windows" {
+		return nil
+	}
+	return syncFn(dir)
+}
+
+func syncRetainedDir(dir string) error {
+	d, err := os.Open(dir)
 	if err != nil {
 		return err
 	}

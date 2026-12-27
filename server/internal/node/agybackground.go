@@ -47,7 +47,7 @@ func (b *runtimeRegistry) agyPaneRuntimeRow(id string) (proto.Session, agyPrevie
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.hello.Runtime != agyRuntimeID || h.daemon != "" {
+	if !agy.IsLocalCompactionRuntime(h.hello.Agent, h.hello.Runtime, h.daemon, h.hello.Caps.RemoteAgent) {
 		return proto.Session{}, *newAgyPreview(), false
 	}
 	row, ok := h.rowLocked(id)

@@ -207,6 +207,19 @@ test('FollowUpDelivery handles idle, older hubs, native queue, relayed-only queu
   assert.equal(showsFollowUpModeToggle(busy, olderOpts), false);
   assert.deepEqual(followUpSendPlan(busy, olderOpts), { queueing: true });
 
+  // Older hub omitting interject_background must stay queued even with stale interject=true and omit steer even when override is passed.
+  const olderStaleInterject = { ...olderOpts, interject: true };
+  assert.equal(followUpDeliveryMode(busy, olderStaleInterject), 'queue');
+  assert.deepEqual(followUpSendPlan(busy, olderStaleInterject), { queueing: true });
+  assert.deepEqual(followUpSendPlan(busy, { ...olderOpts, override: 'immediate' }), { queueing: true });
+  assert.deepEqual(followUpSendPlan(busy, { ...olderOpts, override: 'queue' }), { queueing: true });
+
+  // sendNow without an explicit override must not stay queueing or force steer: false.
+  assert.deepEqual(
+    followUpSendPlan(busy, { assistant: true, interject: false, interjectAvailable: true, backgroundEnded: false, heldBackground: false, cardWaits: false, sendNow: true }),
+    { queueing: false }
+  );
+
   // Own native queue blocks steering; relayed-only queue still allows steering.
   assert.equal(canSteerFollowUp({ ...busy, queued: ['mine'], queued_relayed: 0 }, { ...opts, assistant: true }), false);
   assert.equal(canSteerFollowUp({ ...busy, queued: ['relayed'], queued_relayed: 1 }, { ...opts, assistant: true }), true);

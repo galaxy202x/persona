@@ -12,6 +12,7 @@ vi.mock("../../lib/hub-update", async (original) => ({
   startHubUpdate: vi.fn(async () => ({ state: "building" })),
   hubUpdate: () => { hub.reads++; return new Promise((r) => hub.held.push(r)); },
 }));
+vi.mock("../../lib/update-pauses", () => ({ pausedByLatest: async () => [] })); // nothing pauses (HubNoticeView.pauses.test.tsx)
 vi.mock("../../lib/store", async (original) => ({
   ...(await original<typeof import("../../lib/store")>()),
   onHubEvent: (type: string, l: (m: Record<string, unknown>) => void) => {
@@ -106,6 +107,7 @@ it("starts the offered update or remembers its dismissal", async () => {
   await emit("hub_update", { update: available });
   await act(() => vi.dynamicImportSettled());
   await act(async () => (updateButton() as HTMLButtonElement).click());
+  await act(() => vi.dynamicImportSettled());
   expect(startHubUpdate).toHaveBeenCalledWith(false);
   expect(host.querySelector('[data-kind="updating"]')).not.toBeNull();
   await emit("hub_update", { update: available });

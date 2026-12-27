@@ -16,6 +16,7 @@
   "reason": "理由：{reason}",
   "reason_by_extension": "{extension} の説明：{reason}",
   "conversation": "この会話だけ：{conversation}",
+  "conversation_unknown": "この会話だけ：不明な会話参照",
   "rollback": "トーンカードをリビジョン {revision} の状態に戻します。",
   "card_added": "新しいカード「{name}」（バージョン {version}）",
   "card_changed": "カード「{name}」を変更（バージョン {from} → {to}）",

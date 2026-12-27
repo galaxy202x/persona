@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
+	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"os"
 	"os/exec"
@@ -89,7 +90,7 @@ type cliResolvePorts struct {
 	ShellProgram   func() string
 	ShellFlag      func(shell string) string
 	Command        func(ctx context.Context, name string, arg ...string) *exec.Cmd
-	KillGroup      func(cmd *exec.Cmd)
+	OneShot        func(cmd *exec.Cmd) osproc.OneShot
 	CodexHome      func() string
 	Marker         string
 	ResolveTimeout time.Duration
@@ -136,8 +137,7 @@ printf '\001persona-codex-unshadowed\001%s\001%s\001%s\001' "$p" "${CODEX_HOME:-
 		cmd.Dir = cwd
 		cmd.Env = append(append(cmd.Environ(), pane...), assignments...)
 		cmd.Env = append(cmd.Env, p.Marker)
-		p.KillGroup(cmd)
-		out, err := cmd.Output()
+		out, err := p.OneShot(cmd).Output()
 		_, found, ok := bytes.Cut(out, []byte("\x01persona-codex-unshadowed\x01"))
 		if err != nil || !ok {
 			return "", "", ""

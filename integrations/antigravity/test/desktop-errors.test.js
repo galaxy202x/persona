@@ -78,3 +78,64 @@ test('Desktop bounds concurrent history reads and caches an outcome only for the
   assert.equal(probe('0', 'new'), undefined)
   assert.equal(calls, 3)
 })
+
+test('Desktop accepts null and proto3 string step indices while rejecting malformed values', async () => {
+  for (const [label, trajOverride, stepOverride] of [
+    ['null lastUserInputStepIndex', { lastUserInputStepIndex: null }, {}],
+    ['string lastUserInputStepIndex and stepCount', { stepCount: '6', lastUserInputStepIndex: '4' }, {}],
+    ['string stepIndex on native error', {}, { stepIndex: '5' }],
+    ['null stepIndex on native error', {}, { stepIndex: null }],
+    ['negative string lastUserInputStepIndex sentinel', { lastUserInputStepIndex: '-1' }, {}],
+  ]) {
+    let changed = 0, calls = 0
+    const reader = desktopErrorReader(() => changed++)
+    const t = { ...trajectory, ...trajOverride }
+    const s = { ...error, ...stepOverride }
+    assert.equal(reader.read('id', true, tail, 'v', t, async () => { calls++; return [s] }), undefined, label)
+    await Promise.resolve()
+    assert.equal(calls, 1, `${label}: expected fetch call`)
+    assert.equal(changed, 1, `${label}: expected changed notification`)
+    assert.equal(reader.read('id', true, tail, 'v', t, async () => { calls++; return [s] })?.turn_error_code, 'capacity_unavailable', label)
+  }
+
+  // Malformed or mismatched string/boolean indices must still be rejected.
+  for (const badTraj of [
+    { lastUserInputStepIndex: '5' },
+    { lastUserInputStepIndex: 'bad' },
+    { lastUserInputStepIndex: '' },
+    { lastUserInputStepIndex: true },
+  ]) {
+    let calls = 0
+    const reader = desktopErrorReader(() => assert.fail('unexpected change'))
+    assert.equal(reader.read('id', true, tail, 'v', { ...trajectory, ...badTraj }, async () => { calls++; return [error] }), undefined)
+    assert.equal(calls, 0, JSON.stringify(badTraj))
+  }
+  for (const badStep of [{ stepIndex: '6' }, { stepIndex: 'bad' }, { stepIndex: '' }, { stepIndex: true }]) {
+    let changed = 0
+    const reader = desktopErrorReader(() => changed++)
+    reader.read('id', true, tail, 'v', trajectory, async () => [{ ...error, ...badStep }])
+    await Promise.resolve()
+    assert.equal(changed, 0, JSON.stringify(badStep))
+  }
+})
+
+test('Desktop releases inflight slot before invoking changed() callback', async () => {
+  const first = Promise.withResolvers()
+  const second = Promise.withResolvers()
+  let thirdStarted = false
+  const reader = desktopErrorReader(() => {
+    // Synchronous re-list inside changed() must see the freed inflight slot for conversation '2'.
+    reader.read('2', true, tail, 'v', trajectory, async () => {
+      thirdStarted = true
+      return [error]
+    })
+  })
+  reader.read('0', true, tail, 'v', trajectory, () => first.promise)
+  reader.read('1', true, tail, 'v', trajectory, () => second.promise)
+  first.resolve([error])
+  await first.promise
+  await Promise.resolve()
+  assert.equal(thirdStarted, true)
+  second.resolve([])
+  await second.promise
+})

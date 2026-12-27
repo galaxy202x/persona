@@ -37,7 +37,7 @@ const task = {
   brief: { id: "story-brief", created_at: AT, started_by: "owner", goal: "Verify the release before publishing", done_when: ["Checks are verified"], criteria: ["Checks are verified"] },
   supervision: { supervisor: "demo-main", done_when: ["Checks are verified"], criteria: [{ criterion: "Checks are verified", state: "met", by: "judge", at: NOW, evidence: "Synthetic CI run 42 passed" }] },
   delivery: { state: "merged", at: NOW },
-  stage: "verify",
+  stage: "deploy",
   stage_kind: "code",
 };
 const detail = {
@@ -196,28 +196,60 @@ async function runPanorama(browser, width, height, theme) {
   }
 }
 
-async function run(browser, width, height, theme) {
+async function run(browser, width, height, theme, layout = "full", large = false) {
+  const diagramOnly = layout === "diagram";
+  const bucket = { ...placementBucket, entries: placementBucket.entries.map((entry) =>
+    layout === "full" || (diagramOnly && entry.id === "core/tasks.story-diagram") ? entry : { ...entry, visibility: "hidden" }) };
+  const ask = {
+    outcome: "decide", verdict: "Choose when to publish the release", question: "Publish now or wait until Monday?",
+    asked_at: NOW, recommend: "Wait until Monday", options: [{ label: "Wait until Monday" }, { label: "Publish now" }],
+  };
+  const scene = diagramOnly ? { ...task, phase: "needs_you", ask, needs: { kind: "decision", since: NOW },
+    supervision: { ...task.supervision, state: "needs_user", reviews: [{ at: NOW, verdict: "needs_user" }] } } : task;
+  const sceneStory = diagramOnly ? { ...story,
+    pending_decision: { ask_id: "publish", asked_at: NOW, ask, evidence: [{ kind: "ask", ref: "publish" }] },
+    next_action: { action: "answer_decision", reason: "owner_decision_pending", age_seconds: 0, evidence: [] },
+    relations: [...story.relations, { from: `todo:${taskID}`, to: "publish", relation: "ask", evidence: [] }],
+  } : story;
+  let socket;
+  let reconnecting = false;
+  const resumeHello = Promise.withResolvers();
+  const refreshStarted = Promise.withResolvers();
+  const releaseRefresh = Promise.withResolvers();
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: theme, reducedMotion: "reduce" });
-  await context.addInitScript(({ theme }) => {
+  await context.addInitScript(({ theme, large }) => {
     localStorage.setItem("persona.token", "synthetic-story-token");
     localStorage.setItem("persona.language", "en");
     localStorage.setItem("persona.theme", theme);
-  }, { theme });
+    if (large) localStorage.setItem("persona.text-size", "large");
+  }, { theme, large });
   const writes = [];
   await context.route("**/api/v1/**", async (route) => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace(/^\/api\/v1/, "");
     if (request.method() !== "GET") writes.push(`${request.method()} ${path}`);
     let body = {};
-    if (path === "/navigation/placements") body = placements;
+    if (path === "/navigation/placements") body = {
+      layout: { ...placements.layout, baseline: [bucket] },
+      recommendation: { ...placements.recommendation, baseline: [bucket] },
+    };
     else if (path === "/machines") body = { machines: [{ id: "demo", name: "Example computer", online: true, os: "linux" }] };
     else if (path === "/sessions") body = { sessions: [] };
     else if (path === "/interactions") body = { interactions: [] };
     else if (path === "/assistant") body = { machine_id: "demo", main: "demo-main", conversations: [], tasks: [], memory: [] };
     else if (path === "/managers") body = { default: manager, managers: [{ id: manager, name: "Assistant", online: true, tasks_contracts_v1: true, tasks_write_routes_v1: true, module_features: ["modules"] }] };
-    else if (path === "/tasks") body = { tasks: [{ id: taskID, manager, title: task.title, phase: "working", updated_at: NOW }], counts: { open: 1, closed: 0, needs_you: 0 } };
-    else if (path === `/tasks/${taskID}`) body = detail;
-    else if (path === `/tasks/${taskID}/journey`) body = journey;
+    else if (path === "/tasks") body = { tasks: [{ id: taskID, manager, title: task.title, phase: scene.phase, updated_at: NOW }], counts: { open: 1, closed: 0, needs_you: Number(diagramOnly) } };
+    else if (path === `/tasks/${taskID}`) body = { ...detail, task: scene };
+    else if (path === `/tasks/${taskID}/journey`) {
+      body = { ...journey, story: sceneStory };
+      if (reconnecting) {
+        refreshStarted.resolve();
+        await releaseRefresh.promise;
+        body.story = { ...sceneStory, source_revision: "browser-story-revision-43" };
+        body.events = journey.events.map((event) => event.code === "pr_merged"
+          ? { ...event, params: { pr_title: "Release verification #43" }, url: "https://example.com/pull/43" } : event);
+      }
+    }
     else if (path === `/tasks/${taskID}/timeline`) body = { id: taskID, manager, events: [] };
     else if (path === `/tasks/${taskID}/rounds`) body = { rounds: [] };
     else if (path === "/todos") body = { todos: [] };
@@ -226,7 +258,9 @@ async function run(browser, width, height, theme) {
     else if (path.endsWith("/items")) body = { items: [], has_more: false };
     await route.fulfill({ contentType: "application/json", body: JSON.stringify(body) });
   });
-  await context.routeWebSocket("**/api/v1/ws**", (ws) => {
+  await context.routeWebSocket("**/api/v1/ws**", async (ws) => {
+    socket = ws;
+    if (reconnecting) await resumeHello.promise;
     ws.send(JSON.stringify({ type: "hello", server_version: "synthetic", hub_name: "Example hub", features: ["tasks_contracts_v1", "tasks_write_routes_v1", "ui_placements_v1"], ui_placements_owner: placementOwner }));
     ws.onMessage((raw) => { if (String(raw).includes("app_ping")) ws.send(JSON.stringify({ type: "pong" })); });
   });
@@ -234,7 +268,7 @@ async function run(browser, width, height, theme) {
   const errors = [];
   page.on("pageerror", (error) => errors.push(String(error)));
   page.setDefaultTimeout(15_000);
-  const name = `detail-${width <= 500 ? "narrow" : "wide"}-${theme}`;
+  const name = `detail-${width <= 500 ? "narrow" : "wide"}-${theme}${layout === "full" ? "" : `-${layout}`}${large ? "-large" : ""}`;
   try {
     await page.goto(`${base}/tasks/${taskID}?manager=${manager}`);
     await page.locator(".tasks-core-detail-host").waitFor({ state: "attached" });
@@ -242,10 +276,65 @@ async function run(browser, width, height, theme) {
     if (await showDetail.count() && await showDetail.getAttribute("aria-pressed") === "true") await showDetail.click();
     const hideSession = page.getByTestId("tasks-toggle-session");
     if (await hideSession.count() && await hideSession.getAttribute("aria-pressed") === "false") await hideSession.click();
-    await page.getByTestId("task-story-history").waitFor();
     await page.locator("[data-task-story-as-of]").waitFor();
-    await page.locator("[data-task-story-event='pr_merged']").waitFor();
     assert.equal(await page.locator("[data-task-story-current]").getAttribute("data-task-story-source-revision"), "browser-story-revision-42");
+    const diagram = page.locator("[data-task-story-diagram]");
+    if (layout !== "full") {
+      assert.equal(await page.getByTestId("task-story-history").count(), 0);
+      assert.equal(await page.locator("[data-task-story-latest]").count(), 0);
+      if (diagramOnly) {
+        await diagram.waitFor();
+        const askCard = page.getByTestId("task-ask-card");
+        await askCard.waitFor();
+        assert(await askCard.evaluate((card) => card.compareDocumentPosition(document.querySelector("[data-task-story-diagram]")) & Node.DOCUMENT_POSITION_FOLLOWING));
+        if (width > 500) {
+          const graph = diagram.locator("[data-task-story-diagram-graph]");
+          await graph.waitFor();
+          assert(await graph.evaluate((el) => {
+            const current = el.querySelector("[data-current-focus]").getBoundingClientRect();
+            const box = el.getBoundingClientRect();
+            return current.left >= box.left && current.right <= box.right;
+          }), "the current step starts fully in view");
+        }
+        if (large) assert.equal(await page.locator("html").getAttribute("data-text-size"), "large");
+        await page.screenshot({ path: join(shots, `${name}-open.png`), fullPage: true });
+        const selected = diagram.locator('[data-select-node="completed-work"]');
+        await selected.click();
+        const proof = page.locator("[data-task-story-selection]");
+        assert((await proof.innerText()).includes("Release verification #42 merged"));
+        assert.equal(await proof.locator("a").count(), 0);
+        assert.equal(await page.getByTestId("task-story-history").count(), 0);
+        if (width > 500 && !large) {
+          const scroll = await diagram.locator("[data-task-story-diagram-graph]").evaluate((el) => el.scrollLeft);
+          reconnecting = true;
+          await socket.close({ code: 1001, reason: "test disconnect" });
+          await diagram.locator("[data-stale-label]").waitFor();
+          await page.locator("[data-task-story-stale]").waitFor();
+          await page.screenshot({ path: join(shots, `${name}-offline.png`), fullPage: true });
+          resumeHello.resolve();
+          await refreshStarted.promise;
+          assert.equal(await diagram.getAttribute("data-stale"), "true", "old evidence stays stale through reconnect");
+          releaseRefresh.resolve();
+          await page.locator('[data-task-story-diagram][data-source-revision="browser-story-revision-43"]').waitFor();
+          assert.equal(await diagram.getAttribute("data-stale"), null);
+          assert.equal(await page.locator("[data-task-story-stale]").count(), 0);
+          assert.equal(await selected.getAttribute("aria-pressed"), "true");
+          assert((await proof.innerText()).includes("Release verification #43 merged"));
+          assert.equal(await diagram.locator("[data-task-story-diagram-graph]").evaluate((el) => el.scrollLeft), scroll);
+        }
+      } else {
+        assert.equal(await diagram.count(), 0);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false);
+      await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
+      assert.deepEqual(errors, []);
+      assert.deepEqual(writes.filter((write) => write !== "PUT /assistant" && !write.includes("/today")), []);
+      console.log(`PASS ${name}`);
+      return { name, screenshots: [`${name}.png`, ...(diagramOnly ? [`${name}-open.png`] : []),
+        ...(reconnecting ? [`${name}-offline.png`] : [])] };
+    }
+    await page.getByTestId("task-story-history").waitFor();
+    await page.locator("[data-task-story-event='pr_merged']").waitFor();
     const latestText = await page.locator("[data-task-story-latest]").innerText();
     assert(latestText.includes("Release verification #42 merged · not deployed"));
     assert(!latestText.includes("not deployedJust now"), `${name}: claim and age stay separated`);
@@ -253,7 +342,6 @@ async function run(browser, width, height, theme) {
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth), false, `${name}: no horizontal overflow`);
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await page.screenshot({ path: join(shots, `${name}.png`), fullPage: true });
-    const diagram = page.locator("[data-task-story-diagram]");
     await diagram.waitFor();
     assert.equal(await diagram.getAttribute("data-source-revision"), "browser-story-revision-42");
     const completedNode = page.locator('[data-select-node="completed-work"]');
@@ -280,6 +368,8 @@ async function run(browser, width, height, theme) {
     await page.screenshot({ path: join(shots, `${name}-failure.png`), fullPage: true });
     throw error;
   } finally {
+    resumeHello.resolve();
+    releaseRefresh.resolve();
     await context.close();
   }
 }
@@ -289,12 +379,16 @@ try {
   browser = await chromium.launch({ executablePath: flag("--chromium") || "/usr/bin/google-chrome", headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
   const results = [];
   for (const theme of ["light", "dark"]) {
+    results.push(await run(browser, 1280, 900, theme, "default"));
+    results.push(await run(browser, 1280, 900, theme, "diagram"));
+    results.push(await run(browser, 1280, 900, theme, "diagram", true));
+    results.push(await run(browser, 390, 844, theme, "diagram"));
     results.push(...await runPanorama(browser, 1280, 900, theme));
     results.push(...await runPanorama(browser, 390, 844, theme));
     results.push(await run(browser, 1280, 900, theme));
     results.push(await run(browser, 390, 844, theme));
   }
-  writeFileSync(join(shots, "results.json"), JSON.stringify({ base, journeyRequestsPerCoreScene: 1, results }, null, 2));
+  writeFileSync(join(shots, "results.json"), JSON.stringify({ base, results }, null, 2));
   console.log("PASS task-story browser verification");
 } catch (error) {
   console.error("FAIL task-story Core browser verification", error);

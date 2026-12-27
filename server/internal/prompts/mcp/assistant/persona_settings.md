@@ -1,4 +1,4 @@
-{{if eq .Lang "ja"}}Persona の設定を読み取り、変更します。`list` を `category` や `query` で絞り、`get` で値を読みます。依頼された変更を所有者の確認後（`autonomous` ではカードなしで監査記録）に行い、秘密情報は電話で入力します。端末の設定は `list` と `scope: "device"` で探し、選んだ `target` を `get`、`set`、`reset` に渡します。`unconfirmed` の場合は再試行前に値を読みます。まとめて変更する方法やモデル、継続的な許可の詳細は `persona-settings` スキルを参照してください。{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}读取或更改 Persona 设置。`list` 按 `category`/`query` 查找，`get` 读取。只改用户要求的设置，变更须经所有者确认（`autonomous` 下免卡审计），密钥在手机填写。设备设置用 `list` 加 `scope: "device"` 查找，选定的 `target` 传给 `get`/`set`/`reset`。遇 `unconfirmed` 先读当前值再重试。批量修改、模型和长期授权参见 `persona-settings` 技能。{{else}}Read or change Persona settings. Use `list` with `category` or `query`, then `get` a key. Change only what the owner asks for, with the owner's approval (cardless and audited under `autonomous`). Enter secrets on the phone. For device settings, use `list` with `scope: "device"` and pass a listed `target` to `get`, `set`, or `reset`. Read the current value before retrying an `unconfirmed` change. See the `persona-settings` skill for batches, models, and standing authorizations.{{end}}{{template "shared/mcp_language" .}}
+{{if eq .Lang "ja"}}Persona の設定を読み取り・変更します。`list`（`category`/`query`）→`get`。変更は所有者確認後（`autonomous` はカードなし監査）、秘密情報は電話入力。端末は `scope: "device"` と `target`、`unconfirmed` は先に再読み直し。詳細は `persona-settings` スキル。大きな JSON の `get` は `offset`/`next_offset` でページ化し `data` を連結します。{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}Persona 设置，`list` 后 `get`，分页拼接 `data`。只改用户要求项，须本人确认（`autonomous` 免卡审计）。密钥在手机填。设备用 `device` 和 `target`。`unconfirmed` 先读再重试。详见 `persona-settings`。{{else}}Read or change Persona settings: `list`, then `get`; oversized JSON pages via `offset`/`next_offset`, concatenate `data`. Change only requested items; owner approval required (cardless audited under `autonomous`); secrets entered on the phone. Devices use `device` and `target`; re-read on `unconfirmed`. See the `persona-settings` skill.{{end}}{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -15,7 +15,7 @@
     },
     "grant_scope": {
       "type": "boolean",
-      "description": "{{if eq .Lang "ja"}}ガイド専用。段階計画の初回拡張切替で、この会話の同設定を24時間内に最大8回再切替する許可を申請。以降は省略。{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}仅引导模式：分阶段首次切扩展开关时，请允此对话 24h 内再切同键 ≤8 次；后续省略{{else}}Guided mode only. On first boolean extension switch in a staged plan, request up to 8 more switches of this key here within 24h. Omit later.{{end}}"
+      "description": "{{if eq .Lang "ja"}}ガイド専用：初回の段階的拡張切替時、本会話で同設定の再切替を24h以内に最大8回許可{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}仅引导：首次分阶段切扩展时，允许本对话 24h 内同键再切≤8 次{{else}}Guided mode only: on first staged extension switch, allow up to 8 more switches of this key within 24h in this conversation{{end}}"
     },
     "scope": {
       "type": "string",
@@ -57,6 +57,16 @@
         "additionalProperties": false
       },
       "description": "atomic batch (one card)"
+    },
+    "offset": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "{{if eq .Lang "ja"}}get のバイトオフセット（0、次は next_offset）{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}get 字节偏移；从 0 开始，续读 next_offset{{else}}get byte offset; start 0, continue next_offset{{end}}"
+    },
+    "max_bytes": {
+      "type": "integer",
+      "minimum": 512,
+      "description": "{{if eq .Lang "ja"}}get のページサイズ上限{{else if or (eq .Lang "") (eq .Lang "zh-Hans")}}get 分页大小上限{{else}}get page size cap{{end}}"
     },
     "reason": {
       "type": "string"

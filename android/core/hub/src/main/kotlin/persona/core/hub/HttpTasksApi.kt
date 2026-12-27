@@ -1892,14 +1892,70 @@ class HttpTasksApi internal constructor(
             manager = taskOwnerSelector(todoId),
         )["todo"] ?: error("no todo in the answer")))
 
-    override suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String?) {
+    override suspend fun hotSwapRolePipeline(
+        todoId: String,
+        manager: String?,
+        role: String,
+        reason: String?,
+        expectedRevision: Int?,
+        idempotencyKey: String?,
+    ) {
         callTasksTwin(
             listOf("tasks", todoId, "pipeline", "hot-swap"),
             listOf("todos", todoId, "pipeline", "hot-swap"),
             body = buildJsonObject {
                 put("role", role)
                 if (!reason.isNullOrBlank()) put("reason", reason)
+                expectedRevision?.let { put("expected_revision", it) }
+                if (!idempotencyKey.isNullOrBlank()) put("idempotency_key", idempotencyKey)
             },
+            manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
+        )
+    }
+
+    override suspend fun recoverRolePipeline(
+        todoId: String,
+        manager: String?,
+        action: persona.core.contracts.generated.RolePipelineRecoveryKind,
+        expectedRevision: Int?,
+        idempotencyKey: String?,
+        note: String?,
+    ) {
+        callTasksTwin(
+            listOf("tasks", todoId, "pipeline", "recover"),
+            listOf("todos", todoId, "pipeline", "recover"),
+            body = buildJsonObject {
+                put("action", action.raw)
+                expectedRevision?.let { put("expected_revision", it) }
+                if (!idempotencyKey.isNullOrBlank()) put("idempotency_key", idempotencyKey)
+                if (!note.isNullOrBlank()) put("note", note)
+            },
+            manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
+        )
+    }
+
+    override suspend fun cancelRolePipeline(
+        todoId: String,
+        manager: String?,
+        expectedRevision: Int?,
+        idempotencyKey: String?,
+    ) {
+        callTasksTwin(
+            listOf("tasks", todoId, "pipeline", "cancel"),
+            listOf("todos", todoId, "pipeline", "cancel"),
+            body = buildJsonObject {
+                expectedRevision?.let { put("expected_revision", it) }
+                if (!idempotencyKey.isNullOrBlank()) put("idempotency_key", idempotencyKey)
+            },
+            manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
+        )
+    }
+
+    override suspend fun resumeRolePipeline(todoId: String, manager: String?) {
+        callTasksTwin(
+            listOf("tasks", todoId, "pipeline", "resume"),
+            listOf("todos", todoId, "pipeline", "resume"),
+            body = JsonObject(emptyMap()),
             manager = manager?.takeIf(String::isNotBlank) ?: taskOwnerSelector(todoId),
         )
     }

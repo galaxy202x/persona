@@ -8,7 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/usageattrib"
-	"github.com/nwverse/persona/server/internal/usageattribwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // taskEventKinds are the durable event kinds the outcome rates read. Only
@@ -164,7 +164,7 @@ func bucketToRecord(r db.UsageBucketRow) usageattrib.Record {
 	rec := usageattrib.Record{
 		Source:      "usage_bucket",
 		DedupKey:    "", // aggregated rows are already unique at their PK; never collapse across steps
-		MachineID:   usageattribwire.MachineID(r.MachineID),
+		MachineID:   wireids.MachineID(r.MachineID),
 		Start:       r.Ts,
 		Model:       r.Model,
 		Agent:       r.Agent,
@@ -210,8 +210,8 @@ func shardRecordsForBucket(parent db.UsageBucketRow, shards []db.UsageSessionSha
 	for _, s := range shards {
 		rec := usageattrib.Record{
 			Source:      "usage_session_shard",
-			MachineID:   usageattribwire.MachineID(s.MachineID),
-			SessionID:   usageattribwire.SessionID(s.SessionID),
+			MachineID:   wireids.MachineID(s.MachineID),
+			SessionID:   wireids.SessionID(s.SessionID),
 			Start:       s.Ts,
 			WholeMinute: true,
 			Model:       s.Model,
@@ -280,7 +280,7 @@ func bindingsFromAgents(rows []db.TodoAgentRow, from, to time.Time) []usageattri
 			ce = to
 		}
 		out = append(out, usageattrib.Binding{
-			TodoID: usageattribwire.TodoID(a.TodoID), AttemptOrdinal: ordinal[k], MachineID: usageattribwire.MachineID(a.MachineID), SessionID: usageattribwire.SessionID(a.SessionID),
+			TodoID: wireids.TodoID(a.TodoID), AttemptOrdinal: ordinal[k], MachineID: wireids.MachineID(a.MachineID), SessionID: wireids.SessionID(a.SessionID),
 			Start: cs, End: ce,
 		})
 	}

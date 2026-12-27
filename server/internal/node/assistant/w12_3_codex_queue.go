@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // CodexQueueImageMax bounds one queued entry image, matching the root's
@@ -86,6 +87,50 @@ func (e CodexQueueEntry) TextOnly() bool {
 		}
 	}
 	return true
+}
+
+// steerInputHead reads only the fields validation needs. The raw item itself
+// is forwarded verbatim, so no user path is ever opened or re-read here.
+type steerInputHead struct {
+	Type string `json:"type"`
+	Path string `json:"path"`
+}
+
+// SteerInputsValid reports whether every preserved input item can be forwarded
+// unchanged through turn/steer. The app-server's queue/add and turn/steer share
+// the UserInput shape; Persona additionally allows only the item kinds it can
+// relay faithfully. Unknown or malformed items keep the whole submission
+// queued instead of being dropped or reconstructed as caption text. The reason
+// deliberately names neither the raw type nor its content; the hub localizes
+// the stable code for the reader.
+func (e CodexQueueEntry) SteerInputsValid() *rpc.Error {
+	if len(e.inputs) == 0 {
+		return steerInputUnsupported()
+	}
+	for _, raw := range e.inputs {
+		var in steerInputHead
+		if err := json.Unmarshal(raw, &in); err != nil || strings.TrimSpace(in.Type) == "" {
+			return steerInputUnsupported()
+		}
+		switch in.Type {
+		case "text", "image", "skill":
+			// Accepted as stored; the raw JSON is steered without rewriting.
+		case "localImage":
+			if strings.TrimSpace(in.Path) == "" {
+				return steerInputUnsupported()
+			}
+		default:
+			return steerInputUnsupported()
+		}
+	}
+	return nil
+}
+
+func steerInputUnsupported() *rpc.Error {
+	return &rpc.Error{
+		Code:    "send_now_input_unsupported",
+		Message: "The queued Codex message contains input Send now cannot forward intact, so it stays queued and will be delivered in order.",
+	}
 }
 
 // CodexQueuePage is one page of the thread/queue/list response.

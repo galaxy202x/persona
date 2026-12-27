@@ -8,7 +8,7 @@ import (
 
 // claudePolicyPaths are native policy layers whose presence changes what a bounded local integration can establish.
 func claudePolicyPaths(profile string) []string {
-	return claude.PolicyPaths(profile, claudeManagedSettings, claudeManagedSettingsDirs, os.Getenv("ProgramFiles"))
+	return claude.PolicyPaths(profile, claudeLinuxManagedSettings, claudeLinuxManagedSettingsDirs, claudeManagedSettings, claudeManagedSettingsDirs, os.Getenv("ProgramFiles"))
 }
 
 // claudeManagedSettingsFiles are the managed-settings.json files an administrator's Claude Code policy may be in

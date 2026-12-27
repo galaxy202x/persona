@@ -125,5 +125,15 @@ class ModelChangesTest {
         assertEquals("Seed Lite", ModelChanges.replyModelName("model_api/seed-lite-20261124-1"))
         assertEquals("deepseek-v3", ModelChanges.bareModel("deepseek-v3"))
         assertEquals("claude-opus-5-5[1m]", ModelChanges.bareModel("claude-opus-5-5-20260101[1m]"))
+        assertEquals("gemini-4-neon", ModelChanges.bareModel("gemini-4-neon-261118"))
+        assertEquals("gemini-4-neon[1m]", ModelChanges.bareModel("gemini-4-neon-261118[1m]"))
+        assertEquals("seed-lite", ModelChanges.bareModel("vendor/seed-lite-261124-1"))
+        assertEquals("model-999999", ModelChanges.bareModel("model-999999"))
+        assertEquals("model-123456", ModelChanges.bareModel("model-123456"))
+        assertEquals("model-260015", ModelChanges.bareModel("model-260015"))
+        assertEquals("model-261301", ModelChanges.bareModel("model-261301"))
+        assertEquals("261118", ModelChanges.bareModel("261118"))
+        assertEquals("-261118", ModelChanges.bareModel("-261118"))
+        assertEquals("Gemini 4 Neon", ModelChanges.replyModelName("gemini-4-neon-261118"))
     }
 }

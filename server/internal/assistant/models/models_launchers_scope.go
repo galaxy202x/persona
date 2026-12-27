@@ -281,6 +281,9 @@ func (c *Component) OwnService(ctx context.Context, machine, agent string) proto
 	if previous.Agent == "" {
 		previous.Agent = agent
 	}
+	if ctx.Err() != nil {
+		return previous // the caller is already gone: do not replace or renew the cached answer
+	}
 	st := proto.OwnServiceState{Agent: agent}
 	wait := ownServiceWait
 	if deadline, ok := ctx.Value(PickerDiscoveryDeadline{}).(time.Time); ok {
@@ -292,8 +295,8 @@ func (c *Component) OwnService(ctx context.Context, machine, agent string) proto
 	cctx, cancel := context.WithTimeout(ctx, wait)
 	defer cancel()
 	if err := c.host.Call(cctx, machine, DeviceLaunchersOwnService, map[string]any{"agent": agent}, &st); err != nil {
-		if wait < ownServiceWait && cctx.Err() != nil {
-			return previous // a picker giving up early must not replace or renew the cached answer
+		if ctx.Err() != nil || (wait < ownServiceWait && cctx.Err() != nil) {
+			return previous // the caller gave up: a cancelled probe must not replace or renew the cached answer
 		}
 		st = proto.OwnServiceState{Agent: agent}
 	}

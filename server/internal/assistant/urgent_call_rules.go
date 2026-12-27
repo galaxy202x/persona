@@ -35,7 +35,7 @@ func (s *Service) urgentcall() *urgentcall.Component {
 		},
 		ChannelsPushed: s.channelsPushed,
 		ExitRedacts: func(ctx context.Context, text, sid, space string) bool {
-			return s.exitPolicy(ctx, text, sid, space).Redact
+			return s.exitPolicy(ctx, text, sid, space).Redacts()
 		},
 		JustMeNow: s.meetingHooks().JustMeNow,
 		MainConversation: func(ctx context.Context) (machine, conversation string) {
@@ -67,7 +67,7 @@ func (s *Service) urgentcall() *urgentcall.Component {
 			}
 		},
 		TrackRedacts: func(ctx context.Context, space string) bool {
-			return s.trackPolicy(ctx, space).Redact
+			return s.trackPolicy(ctx, space).Redacts()
 		},
 		WorkEvent: s.workEvent,
 	}))

@@ -286,7 +286,7 @@ func applyPlacement(
 	if id == main || (background != "" && id == background) || slices.Contains(leaders, id) {
 		return receipt, "", ErrPlacementRole
 	}
-	if facts.archives[id] != nil {
+	if facts.archives.Has(id) {
 		return receipt, "", ErrArchived
 	}
 	machine, origin, ref, err := resolve(id)

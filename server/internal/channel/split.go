@@ -16,10 +16,29 @@ func Split(s string, n int) []string {
 	curLen := 0
 	fenceMark := "" // opening fence run, e.g. "~~~" or "````"
 	fenceHead := "" // trimmed opening line, used to reopen the block on the next piece
+	fenceOpenPos := 0
+	fenceBodyPos := 0
+	fenceHasBody := false
+	fenceReopened := false
 	degraded := false
 	room := n - 8 // leave room for closing the piece's fence
 	flush := func() {
 		if curLen == 0 {
+			return
+		}
+		if fenceMark != "" && !fenceHasBody {
+			raw := cur.String()
+			if fenceOpenPos > 0 {
+				if prose := strings.TrimRight(raw[:fenceOpenPos], "\n"); prose != "" {
+					out = append(out, prose)
+				}
+			}
+			opener := raw[fenceOpenPos:fenceBodyPos]
+			cur.Reset()
+			cur.WriteString(opener)
+			curLen = len([]rune(opener))
+			fenceOpenPos = 0
+			fenceBodyPos = cur.Len()
 			return
 		}
 		piece := cur.String()
@@ -31,18 +50,32 @@ func Split(s string, n int) []string {
 		}
 		cur.Reset()
 		curLen = 0
+		fenceOpenPos = 0
+		fenceBodyPos = 0
+		fenceHasBody = false
 		if fenceMark != "" {
 			cur.WriteString(fenceHead + "\n")
 			curLen = len([]rune(fenceHead)) + 1
+			fenceBodyPos = cur.Len()
+			fenceReopened = true
 		}
 	}
 	// degrade stops balancing fences and hard-cuts the rest as plain text. flush closes the current piece,
 	// then its reopen prefix is discarded; reachable only for tiny n, and every piece stays within n.
 	degrade := func() {
-		flush()
-		cur.Reset() // discard the reopen prefix flush wrote: no fence follows after degradation
+		if fenceMark != "" && !fenceHasBody {
+			if !fenceReopened {
+				if text := strings.TrimRight(cur.String(), "\n"); text != "" {
+					out = append(out, text)
+				}
+			}
+		} else {
+			flush()
+		}
+		cur.Reset() // discard any reopen prefix: no fence follows after degradation
 		curLen = 0
 		fenceMark, fenceHead, degraded = "", "", true
+		fenceOpenPos, fenceBodyPos, fenceHasBody, fenceReopened = 0, 0, false, false
 		room = max(n, 1)
 	}
 	for _, line := range strings.SplitAfter(s, "\n") {
@@ -62,11 +95,34 @@ func Split(s string, n int) []string {
 				opens = false
 			}
 		} else if closes {
+			exactClose := strings.TrimRight(line, "\r\n") == fenceMark
+			if fenceReopened && !fenceHasBody && exactClose {
+				cur.Reset()
+				curLen = 0
+				fenceMark, fenceHead = "", ""
+				fenceOpenPos, fenceBodyPos, fenceHasBody, fenceReopened = 0, 0, false, false
+				room = n - 8
+				continue
+			}
 			if len([]rune(fenceHead))+1+len(runes) > n { // reopen plus whole closer cannot fit: never hard-cut a closer
 				degrade()
 				closes = false
 			} else if curLen+len(runes) > n {
 				flush() // next piece starts with the reopen, then carries the whole closer
+				if fenceReopened && !fenceHasBody && exactClose {
+					cur.Reset()
+					curLen = 0
+					fenceMark, fenceHead = "", ""
+					fenceOpenPos, fenceBodyPos, fenceHasBody, fenceReopened = 0, 0, false, false
+					room = n - 8
+					continue
+				}
+				if curLen+len(runes) > n {
+					// flush() retained an un-reopened long original opener whose combined length with the closer
+					// still exceeds n; degrade so opener and closer are emitted in separate within-limit pieces.
+					degrade()
+					closes = false
+				}
 			}
 		}
 		if !opens && !closes {
@@ -75,6 +131,7 @@ func Split(s string, n int) []string {
 			}
 			danglingN := 0                 // opener run length of a backtick span a previous cut entered
 			prefixRun := 0                 // trailing backtick run length of the previous piece, joining this one's lead
+			wasCut := false                // whether this line already emitted at least one hard-cut piece
 			for curLen+len(runes) > room { // one line longer than a piece: cut it
 				cut := room - curLen
 				if cut <= 0 {
@@ -85,16 +142,36 @@ func Split(s string, n int) []string {
 				cut, danglingN = safeCut(runes, cut, room, fenceMark == "", danglingN, prefixRun) // prose spans are kept whole; code blocks stay as-is
 				cur.WriteString(string(runes[:cut]))
 				curLen += cut
-				prefixRun = 0 // a run ending at the seam joins this fragment's leading run
+				if fenceMark != "" && hasNonNewline(runes[:cut]) {
+					fenceHasBody = true
+				}
+				wasCut = true
+				trail := 0 // a run ending at the seam joins this fragment's leading run
 				for t := cut - 1; t >= 0 && runes[t] == '`'; t-- {
-					prefixRun++
+					trail++
+				}
+				if trail == cut {
+					prefixRun += trail
+				} else {
+					prefixRun = trail
 				}
 				runes = runes[cut:]
 				flush()
 			}
+			if wasCut && fenceMark != "" && (len(runes) == 0 || string(runes) == "\n" || string(runes) == "\r\n") {
+				runes = nil
+			}
 		}
-		cur.WriteString(string(runes))
-		curLen += len(runes)
+		if opens {
+			fenceOpenPos = cur.Len()
+		}
+		if len(runes) > 0 {
+			cur.WriteString(string(runes))
+			curLen += len(runes)
+			if !opens && !closes && fenceMark != "" && hasNonNewline(runes) {
+				fenceHasBody = true
+			}
+		}
 		if m != "" && !degraded { // degrade on this very line invalidates its own marker
 			switch {
 			case opens:
@@ -103,23 +180,37 @@ func Split(s string, n int) []string {
 				if r := []rune(head); len(r) > max(len(m), 20) {
 					fenceHead = string(r[:max(len(m), 20)])
 				}
+				fenceBodyPos = cur.Len()
+				fenceHasBody = false
+				fenceReopened = false
 				room = n - len(m) - 1 // bound the piece so its injected close fits
 			case closes:
 				fenceMark, fenceHead = "", "" // same char, at least as long, only spaces after it
+				fenceOpenPos, fenceBodyPos, fenceHasBody, fenceReopened = 0, 0, false, false
 				room = n - 8
 			}
 		}
 	}
 	if curLen > 0 {
-		fenceMark = ""
-		if text := strings.TrimRight(cur.String(), "\n"); text != "" {
-			out = append(out, text)
+		if !(fenceMark != "" && !fenceHasBody && fenceReopened) {
+			if text := strings.TrimRight(cur.String(), "\n"); text != "" {
+				out = append(out, text)
+			}
 		}
 	}
 	if len(out) == 0 {
 		out = []string{s} // whitespace-only input still yields one piece, like the short-input path
 	}
 	return out
+}
+
+func hasNonNewline(runes []rune) bool {
+	for _, r := range runes {
+		if r != '\n' && r != '\r' {
+			return true
+		}
+	}
+	return false
 }
 
 // fenceLine reports the code fence a line starts: up to three leading spaces, then >= 3 identical backticks or
@@ -194,9 +285,9 @@ func safeCut(line []rune, max, room int, spans bool, danglingN, prefixRun int) (
 	for _, sp := range open { // the cut enters a span whose closing rune is beyond it
 		if sp.start < k && k < sp.start+sp.length {
 			if sp.start >= 1 && sp.length <= room {
-				k = sp.start // start the next piece with the whole span; else hard-cut at the fixed limit
+				k = sp.start // start the next piece with the whole span; else keep checking inner spans
+				break
 			}
-			break
 		}
 	}
 	k = graphemeSafe(line, k) // span openers are never extenders: a span moved to the next piece stays whole
@@ -265,7 +356,7 @@ type spanRange struct {
 // doomed span a previous cut entered (only a same-length run closes it); prefixRun joins the previous
 // piece's trailing run onto this fragment's lead run; a run crossing the cut stays undecided.
 func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanRange, pending int) {
-	btStart, btEnd, btN := -1, 0, 0 // the single active backtick span in this fragment
+	btStart, btClose, btN := -1, -1, 0 // the single active backtick span in this fragment
 	for i := 0; i < lim; {
 		switch r := line[i]; {
 		case r == '`':
@@ -279,11 +370,9 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 			}
 			if j > lim { // the run crosses the cut: leave pending=0 so prefixRun carries it if hard-cut
 				if danglingN == 0 && btStart < 0 {
-					sp := spanRange{i, len(line) - i}
 					if e := closeBacktickRun(line, j, n); e >= 0 {
-						sp.length = e - i
+						open = insertSpanRange(open, spanRange{i, e - i})
 					}
-					open = insertSpanRange(open, sp)
 				}
 				i = lim
 				continue
@@ -295,9 +384,11 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 				// a different-length run is literal content of that open doomed span
 			case btStart >= 0 && n == btN:
 				closed = append(closed, spanRange{btStart, j - btStart})
-				btStart, btEnd, btN = -1, 0, 0
+				btStart, btClose, btN = -1, -1, 0
 			case btStart < 0:
-				btStart, btEnd, btN = i, j, n
+				if e := closeBacktickRun(line, j, n); e >= 0 {
+					btStart, btClose, btN = i, e, n
+				}
 			}
 			i = j
 		case btStart >= 0 || danglingN > 0:
@@ -310,8 +401,7 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 				open = append(open, spanRange{i, e - i})
 				i++
 			} else {
-				open = append(open, spanRange{i, len(line) - i})
-				i++
+				i++ // an unmatched '[' with no closing delimiter is literal text
 			}
 		case r == '<':
 			if e := indexRune(line, '>', i+1); e >= 0 && e+1 <= lim {
@@ -321,8 +411,7 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 				open = append(open, spanRange{i, e + 1 - i})
 				i++
 			} else {
-				open = append(open, spanRange{i, len(line) - i})
-				i++
+				i++ // a bare '<' with no '>' is literal text
 			}
 		case r == '&':
 			if e := indexRune(line, ';', i+1); e >= 0 && e+1 <= lim {
@@ -338,12 +427,8 @@ func scanSpans(line []rune, lim, danglingN, prefixRun int) (closed, open []spanR
 			i++
 		}
 	}
-	if btStart >= 0 { // an opener with no mate inside the limit: measure the real mate anywhere in line
-		sp := spanRange{btStart, len(line) - btStart}
-		if e := closeBacktickRun(line, btEnd, btN); e >= 0 {
-			sp.length = e - btStart
-		}
-		open = insertSpanRange(open, sp)
+	if btStart >= 0 { // an opener with no mate inside the limit: use the real mate found earlier
+		open = insertSpanRange(open, spanRange{btStart, btClose - btStart})
 	}
 	return closed, open, danglingN + btN // exactly one of danglingN and btN is nonzero when pending
 }
@@ -379,17 +464,45 @@ func closeBacktickRun(line []rune, from, n int) int {
 }
 
 // linkEnd returns the exclusive end of a [...] or [...](...) link starting at i, or ok=false if it never closes.
+// It balances nested brackets in the label and balanced parentheses in the destination, skipping backslash escapes.
 func linkEnd(line []rune, i int) (end int, ok bool) {
-	j := indexRune(line, ']', i+1)
+	depth := 1
+	j := -1
+	for k := i + 1; k < len(line); k++ {
+		switch line[k] {
+		case '\\':
+			k++
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				j = k
+			}
+		}
+		if j >= 0 {
+			break
+		}
+	}
 	if j < 0 {
 		return -1, false
 	}
 	if j+1 < len(line) && line[j+1] == '(' {
-		e := indexRune(line, ')', j+2)
-		if e < 0 {
-			return -1, false
+		depth = 1
+		for k := j + 2; k < len(line); k++ {
+			switch line[k] {
+			case '\\':
+				k++
+			case '(':
+				depth++
+			case ')':
+				depth--
+				if depth == 0 {
+					return k + 1, true
+				}
+			}
 		}
-		return e + 1, true
+		return -1, false
 	}
 	return j + 1, true
 }

@@ -31,7 +31,7 @@ func (r *Registry) Attach(ctx context.Context, id, source, actor string) (*Exten
 	if err != nil {
 		return nil, err
 	}
-	if old.Record.BuiltinPredecessor || errors.Is(old.problemErr, ErrIdentity) {
+	if old.Record.BuiltinPredecessor || errors.Is(old.problemErr, ErrIdentity) || checkReservedRepositoryHosts(old.Full, false) != nil {
 		// A matching remote manifest cannot establish that its program is the signed package.
 		return nil, ErrIdentity
 	}

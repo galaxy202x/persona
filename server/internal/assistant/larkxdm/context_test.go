@@ -1,6 +1,7 @@
 package larkxdm
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -79,5 +80,82 @@ func TestLarkxDMMainSummariesAreOnlyPublishedValues(t *testing.T) {
 	got := mainSummaries([]string{"approved summary"})
 	if len(got) != 1 || got[0].Text != "approved summary" {
 		t.Fatalf("published = %+v", got)
+	}
+}
+
+func TestStartRendersOnlySelectedProjectAndTopicSummaries(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct{ kind, slug, text string }{
+		{"projects", "selected-proj", "SELECTED PROJECT BASELINE FACT"},
+		{"projects", "unselected-proj", "UNSELECTED PROJECT SECRET"},
+		{"topics", "selected-topic", "SELECTED TOPIC BASELINE FACT"},
+		{"topics", "unselected-topic", "UNSELECTED TOPIC SECRET"},
+	} {
+		dir := filepath.Join(root, tc.kind, tc.slug)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "summary.md"), []byte(tc.text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	s, h, _ := newTestService("auto")
+	delete(s.book.records, "u_guest/oc_dm")
+	h.knowledgeDir = root
+
+	turn := basePhase1Turn()
+	turn.ReadOnlyTools = true
+	turn.ProjectSlugs = []string{"selected-proj"}
+	turn.TopicSlugs = []string{"selected-topic"}
+	if err := s.Start(context.Background(), turn); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.starts) != 1 {
+		t.Fatalf("starts = %d, want 1", len(h.starts))
+	}
+	prompt := h.starts[0]
+	for _, want := range []string{
+		"--- projects/selected-proj ---",
+		"SELECTED PROJECT BASELINE FACT",
+		"--- topics/selected-topic ---",
+		"SELECTED TOPIC BASELINE FACT",
+		"Standard read-only tools and evidence discipline",
+	} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("rendered guest prompt missing %q:\n%s", want, prompt)
+		}
+	}
+	for _, forbidden := range []string{
+		"unselected-proj",
+		"UNSELECTED PROJECT SECRET",
+		"unselected-topic",
+		"UNSELECTED TOPIC SECRET",
+		"No owner material was provided.",
+	} {
+		if strings.Contains(prompt, forbidden) {
+			t.Errorf("rendered guest prompt must not contain %q:\n%s", forbidden, prompt)
+		}
+	}
+
+	// An empty selection with no other reference material renders the explicit empty-context notice.
+	sEmpty, hEmpty, _ := newTestService("auto")
+	delete(sEmpty.book.records, "u_guest/oc_dm")
+	hEmpty.knowledgeDir = root
+	emptyTurn := basePhase1Turn()
+	emptyTurn.RequestID = "om_empty"
+	if err := sEmpty.Start(context.Background(), emptyTurn); err != nil {
+		t.Fatal(err)
+	}
+	if len(hEmpty.starts) != 1 {
+		t.Fatalf("empty starts = %d, want 1", len(hEmpty.starts))
+	}
+	if !strings.Contains(hEmpty.starts[0], "No owner material was provided.") {
+		t.Fatalf("empty selection should render no-material notice:\n%s", hEmpty.starts[0])
+	}
+	for _, forbidden := range []string{"SELECTED PROJECT BASELINE FACT", "SELECTED TOPIC BASELINE FACT"} {
+		if strings.Contains(hEmpty.starts[0], forbidden) {
+			t.Fatalf("empty selection leaked %q:\n%s", forbidden, hEmpty.starts[0])
+		}
 	}
 }

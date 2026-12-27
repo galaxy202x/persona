@@ -14,13 +14,16 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 LEGACY_EXAMPLES = {"hackernews", "showcase"}
 MAX_BUNDLE = 8 << 20
+MAX_ARCHIVE_MEMBERS = 4096
+MAX_ARCHIVE_BYTES = 64 << 20
+COPY_CHUNK = 64 << 10
 
 
 def contained(root, name, required=True):
-    if not isinstance(name, str) or not name or "\\" in name:
+    if not isinstance(name, str) or not name or "\\" in name or "\x00" in name:
         raise ValueError("invalid contained path")
     path = PurePosixPath(name)
-    if path.is_absolute() or any(part in {".", ".."} for part in name.split("/")):
+    if path.is_absolute() or any(part in {"", ".", ".."} for part in name.split("/")):
         raise ValueError("path is not contained")
     current = root
     for part in path.parts:
@@ -30,6 +33,22 @@ def contained(root, name, required=True):
     if required and not current.is_file():
         raise ValueError("required source file is missing: " + name)
     return current
+
+
+def _read_bounded(path, limit, message):
+    if type(limit) is not int or limit < 0:
+        raise ValueError(message)
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(message)
+    return data
+
+
+def _paths_overlap(first, second):
+    left = PurePosixPath(first).parts
+    right = PurePosixPath(second).parts
+    return left[:len(right)] == right or right[:len(left)] == left
 
 
 def tracked_files(root):
@@ -56,15 +75,18 @@ def profiles(root, tracked):
             raise ValueError("rebuild profile has no source build: " + extension)
         config = json.loads(contained(root, descriptor).read_text())
         fields = {"version", "bundle", "build", "output", "archive", "extracted_extension", "extracted_sdk"}
-        if set(config) != fields or type(config["version"]) is not int or config["version"] != 1:
+        if not isinstance(config, dict) or set(config) != fields or type(config["version"]) is not int or config["version"] != 1:
             raise ValueError("invalid source rebuild profile: " + extension)
         if config["build"] not in {"build:source", "pack:source"} or config["build"] not in scripts:
             raise ValueError("source build script is missing")
-        reference = f"extensions/{extension}/{config['bundle']}"
-        if reference not in tracked or not config["bundle"].startswith("source-reference/"):
+        bundle_rel = config["bundle"]
+        if not isinstance(bundle_rel, str):
+            raise ValueError("invalid contained path")
+        reference = f"extensions/{extension}/{bundle_rel}"
+        if reference not in tracked or not bundle_rel.startswith("source-reference/"):
             raise ValueError("reference bundle must be committed separately from build output")
-        data = contained(root, reference).read_bytes()
-        if not data or len(data) > MAX_BUNDLE:
+        data = _read_bounded(contained(root, reference), MAX_BUNDLE, "invalid reference bundle size")
+        if not data:
             raise ValueError("invalid reference bundle size")
         # The bundle embeds the manifest: one changed without regenerating the bundle (a version bump) fails here,
         # locally and before the hosted rebuild's byte comparison.
@@ -75,47 +97,93 @@ def profiles(root, tracked):
                              f"regenerate {reference} (npm ci --ignore-scripts, npm run {config['build']}, Node 22 or 24)")
         for field in ("output", "archive", "extracted_extension", "extracted_sdk"):
             contained(root, config[field], required=False)
+        if _paths_overlap(bundle_rel, config["output"]):
+            raise ValueError("build output must differ from reference bundle")
+        if _paths_overlap(config["extracted_extension"], config["extracted_sdk"]):
+            raise ValueError("extracted extension and sdk paths must not overlap")
         result[extension] = config
     return result
 
 
 def compare(reference, rebuilt, label):
-    actual = rebuilt.read_bytes()
+    message = label + " differs byte-for-byte from the committed bundle"
+    actual = _read_bounded(rebuilt, len(reference), message)
     if actual != reference:
-        raise ValueError(label + " differs byte-for-byte from the committed bundle")
+        raise ValueError(message)
     return {"bytes": len(actual), "sha256": hashlib.sha256(actual).hexdigest()}
 
 
 def extract(archive, destination):
     """Extract only bounded regular authoring files into a newly created directory."""
-    seen = set()
+    seen_files = set()
+    seen_dirs = set()
     total = 0
     with tarfile.open(archive, "r:gz") as handle:
         for number, member in enumerate(handle, 1):
-            if number > 4096:
+            if number > MAX_ARCHIVE_MEMBERS:
                 raise ValueError("too many authoring archive members")
             name = member.name
+            if not isinstance(name, str) or not name or "\\" in name or "\x00" in name:
+                raise ValueError("invalid contained path")
             while name.startswith("./"):
                 name = name[2:]
-            name = name.rstrip("/")
+            if name.startswith("/"):
+                raise ValueError("path is not contained")
+            if member.isdir() and name.endswith("/"):
+                name = name[:-1]
             if not name or name == ".":
                 if not member.isdir():
                     raise ValueError("invalid archive root")
                 continue
             target = contained(destination, name, required=False)
+            posix = PurePosixPath(name)
+            canonical = posix.as_posix()
+            ancestors = [parent.as_posix() for parent in posix.parents if parent != PurePosixPath(".")]
             if member.isdir():
+                if canonical in seen_files or any(parent in seen_files for parent in ancestors):
+                    raise ValueError("conflicting authoring archive path: " + canonical)
+                seen_dirs.add(canonical)
+                seen_dirs.update(ancestors)
                 target.mkdir(parents=True, exist_ok=True)
                 continue
-            if not member.isfile() or name in seen:
-                raise ValueError("nonregular or duplicate authoring archive member")
-            seen.add(name)
-            total += member.size
-            if member.size < 0 or total > 64 << 20:
+            if not member.isfile():
+                raise ValueError("nonregular authoring archive member: " + canonical)
+            if canonical in seen_files:
+                raise ValueError("duplicate authoring archive member: " + canonical)
+            if canonical in seen_dirs or any(parent in seen_files for parent in ancestors):
+                raise ValueError("conflicting authoring archive path: " + canonical)
+            if type(member.size) is not int or member.size < 0 or total + member.size > MAX_ARCHIVE_BYTES:
                 raise ValueError("authoring archive exceeds its byte bound")
-            target.parent.mkdir(parents=True, exist_ok=True)
             source = handle.extractfile(member)
-            with source, target.open("xb") as output:
-                shutil.copyfileobj(source, output)
+            if source is None:
+                raise ValueError("unreadable authoring archive member: " + canonical)
+            seen_files.add(canonical)
+            seen_dirs.update(ancestors)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            written = 0
+            created = False
+            try:
+                with source:
+                    with target.open("xb") as output:
+                        created = True
+                        while True:
+                            remaining = MAX_ARCHIVE_BYTES - total
+                            chunk = source.read(min(COPY_CHUNK, remaining + 1))
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            total += len(chunk)
+                            if total > MAX_ARCHIVE_BYTES:
+                                raise ValueError("authoring archive exceeds its byte bound")
+                            if written > member.size:
+                                raise ValueError("authoring archive member size mismatch: " + canonical)
+                            output.write(chunk)
+                if written != member.size:
+                    raise ValueError("authoring archive member size mismatch: " + canonical)
+            except BaseException:
+                if created:
+                    target.unlink(missing_ok=True)
+                raise
 
 
 def build(extension, sdk, script, workspace):
@@ -133,9 +201,11 @@ def check_source_assets(root, extension, unpacked, config):
     """Both the install root and extracted authoring closure preserve source assets."""
     source = contained(root, f"extensions/{extension}/persona-extension.json")
     manifest = json.loads(source.read_text())
+    extracted_extension = contained(unpacked, config["extracted_extension"], required=False)
+    contained(unpacked, config["extracted_sdk"], required=False)
     if "icon" not in manifest:
         return
-    assets = root / "extensions" / extension / "assets"
+    assets = contained(root, f"extensions/{extension}/assets", required=False)
     if not assets.is_dir() or assets.is_symlink():
         raise ValueError("source icon assets directory is missing or linked")
     for file in assets.rglob("*"):
@@ -144,9 +214,11 @@ def check_source_assets(root, extension, unpacked, config):
         if not file.is_file():
             continue
         name = file.relative_to(assets.parent).as_posix()
-        expected = contained(assets.parent, name).read_bytes()
-        for package_root in (unpacked, unpacked / config["extracted_extension"]):
-            actual = contained(package_root, name).read_bytes()
+        expected = _read_bounded(contained(assets.parent, name), MAX_BUNDLE,
+                                 "source asset exceeds size bound: " + name)
+        for package_root in (unpacked, extracted_extension):
+            actual = _read_bounded(contained(package_root, name), len(expected),
+                                   "source archive assets differ from trusted source: " + name)
             if actual != expected:
                 raise ValueError("source archive assets differ from trusted source: " + name)
 
@@ -154,7 +226,13 @@ def check_source_assets(root, extension, unpacked, config):
 def rebuild(root, extension, config, tracked, parent):
     if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise ValueError("standalone rebuild is restricted to a fresh GitHub-hosted runner")
-    reference = contained(root, f"extensions/{extension}/{config['bundle']}").read_bytes()
+    reference = _read_bounded(
+        contained(root, f"extensions/{extension}/{config['bundle']}"),
+        MAX_BUNDLE,
+        "invalid reference bundle size",
+    )
+    if not reference:
+        raise ValueError("invalid reference bundle size")
     work = Path(tempfile.mkdtemp(prefix=extension + "-", dir=parent))
     seed = work / "authoring"
     seed.mkdir()
@@ -175,8 +253,8 @@ def rebuild(root, extension, config, tracked, parent):
     unpacked.mkdir()
     extract(archive, unpacked)
     check_source_assets(root, extension, unpacked, config)
-    extracted_extension = unpacked / config["extracted_extension"]
-    extracted_sdk = unpacked / config["extracted_sdk"]
+    extracted_extension = contained(unpacked, config["extracted_extension"], required=False)
+    extracted_sdk = contained(unpacked, config["extracted_sdk"], required=False)
     contained(extracted_extension, "package.json")
     contained(extracted_sdk, "package.json")
     contained(extracted_extension, "package-lock.json")

@@ -1,7 +1,8 @@
 // Package conformance holds a channel program to the channel extension point's protocol (docs/extensions/channels.md "Protocol"),
 // after the plugin protocol's own checks (plugin/conformance): every channel the manifest contributes answers
 // channel.send (sent, or cannot_send while there is nowhere to send to) the same way for the same ref, takes
-// channel.typing, refuses a channel it does not have and a method it does not know; what both sides send holds to
+// channel.typing, refuses a channel it does not have and a method it does not know; one that declares asks: buttons
+// also takes a question with buttons and its end (channel.edit). What both sides send holds to
 // schema/extension/channel.schema.json.
 package conformance
 
@@ -89,6 +90,37 @@ func Check(t testing.TB, m *extension.Manifest, run pconf.Run, init extension.In
 		}
 		if err := hub.Call(ctx, channel.InPlugin(channel.MSend), channel.SendParams{Contribution: c.ID, Text: "x"}, nil); err == nil {
 			t.Errorf("%s: channel.send without a ref was taken", c.ID)
+		}
+		if c.Capabilities.Asks != channel.AsksButtons {
+			continue
+		}
+		ask := channel.SendParams{Contribution: c.ID, Ref: "conformance-ask", Text: "Which one?\n\n1. The first\n2. The second", Kind: channel.OutAsk,
+			Ask: &wire.ChannelAsk{Token: "conformance-token", Actions: []wire.MessagingAction{{ID: "o0", Title: "The first"},
+				{ID: "o1", Title: "The second", Destructive: true, Confirm: "Really the second?"}}}}
+		var asked, again json.RawMessage
+		err1 = hub.Call(ctx, channel.InPlugin(channel.MSend), ask, &asked)
+		holds(channel.InPlugin(channel.MSend), ask, asked, err1)
+		err2 = hub.Call(ctx, channel.InPlugin(channel.MSend), ask, &again)
+		if code(err1) != code(err2) || err1 == nil && string(asked) != string(again) {
+			t.Errorf("%s: a question's ref answered %s / %v, then %s / %v", c.ID, asked, err1, again, err2)
+		}
+		if err1 != nil {
+			if code(err1) != channel.CodeCannotSend {
+				t.Errorf("%s: channel.send with buttons: %v (sent, or cannot_send)", c.ID, err1)
+			}
+			continue
+		}
+		var sent channel.SendResult
+		if err := json.Unmarshal(asked, &sent); err != nil || sent.MessageID == "" {
+			t.Errorf("%s: a question with buttons answered %s: want its message_id, which takes it down", c.ID, asked)
+			continue
+		}
+		edit := channel.EditParams{Contribution: c.ID, MessageID: sent.MessageID, Text: "Answered."}
+		var edited json.RawMessage
+		if err := hub.Call(ctx, channel.InPlugin(channel.MEdit), edit, &edited); err != nil {
+			t.Errorf("%s: channel.edit of a question: %v", c.ID, err)
+		} else {
+			holds(channel.InPlugin(channel.MEdit), edit, edited, nil)
 		}
 	}
 	err := hub.Call(ctx, channel.InPlugin(channel.MSend), channel.SendParams{Contribution: "nochannel", Ref: "r", Text: "x"}, nil)

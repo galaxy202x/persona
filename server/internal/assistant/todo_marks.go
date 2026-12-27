@@ -57,17 +57,37 @@ func (s *Service) markTodo(ctx context.Context, id string, write func(todoStore)
 
 // restoreTodo records that the owner brought todo id back from Inactive now.
 func (s *Service) restoreTodo(ctx context.Context, id string) (Todo, error) {
+	return s.restoreTodoIn(ctx, nil, id)
+}
+
+// restoreTodoIn is restoreTodo written through personal when the caller knows the to-do is one; nil otherwise.
+func (s *Service) restoreTodoIn(ctx context.Context, personal db.PersonalTodoStore, id string) (Todo, error) {
 	now := time.Now().UTC()
 	return s.markTodo(ctx, id,
-		func(st todoStore) (*db.TodoRow, error) { return st.RestoreTodo(ctx, id, now) },
+		func(st todoStore) (*db.TodoRow, error) {
+			if personal != nil {
+				return personal.RestorePersonalTodo(ctx, id, now)
+			}
+			return st.RestoreTodo(ctx, id, now)
+		},
 		func(r *db.TodoRow) error { r.RestoredAt = &now; return nil })
 }
 
 // setTodoSomeday puts todo id off to Someday until until, or with nil takes it out; db.ErrTodoCompleted when until is
 // not nil and the to-do is closed. A failed start counts as open here: it waits on the owner to retry or close it.
 func (s *Service) setTodoSomeday(ctx context.Context, id string, until *time.Time) (Todo, error) {
+	return s.setTodoSomedayIn(ctx, nil, id, until)
+}
+
+// setTodoSomedayIn is setTodoSomeday written through personal when the caller knows the to-do is one; nil otherwise.
+func (s *Service) setTodoSomedayIn(ctx context.Context, personal db.PersonalTodoStore, id string, until *time.Time) (Todo, error) {
 	return s.markTodo(ctx, id,
-		func(st todoStore) (*db.TodoRow, error) { return s.todos.marks.Note(st.SetTodoSomeday(ctx, id, until)) },
+		func(st todoStore) (*db.TodoRow, error) {
+			if personal != nil {
+				return s.todos.marks.Note(personal.SetPersonalTodoSomeday(ctx, id, until))
+			}
+			return s.todos.marks.Note(st.SetTodoSomeday(ctx, id, until))
+		},
 		func(r *db.TodoRow) error {
 			if until != nil && r.DoneAt != nil && r.StartError == "" {
 				return db.ErrTodoCompleted

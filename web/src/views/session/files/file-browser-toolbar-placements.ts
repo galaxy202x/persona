@@ -179,7 +179,7 @@ export function projectFileBrowserToolbar(
 ): ProjectedFileBrowserToolbar {
   if (!placements) return BUNDLED_FALLBACK;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedFileBrowserToolbarSpec());
-  if (!resolved.fromServerResolved && !resolved.live) return BUNDLED_FALLBACK;
+  if (!resolved.live) return BUNDLED_FALLBACK;
 
   const liveById = new Map<FileBrowserToolbarEntryID, UIPlacementVisibility>();
   const liveOrder: FileBrowserToolbarEntryID[] = [];
@@ -228,5 +228,5 @@ export function projectFileBrowserToolbar(
     }
   }
 
-  return buildProjected(true, order, visibility, resolved.limit);
+  return buildProjected(resolved.live, order, visibility, resolved.limit);
 }

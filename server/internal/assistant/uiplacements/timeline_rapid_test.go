@@ -210,3 +210,177 @@ func TestTimelineRapidHardLockedClassesAlwaysRejected(t *testing.T) {
 		}
 	})
 }
+
+type rpTimelineClassMap map[uiplacements.TimelineClass]uiplacements.TimelinePosition
+
+func (m rpTimelineClassMap) VisitTimelinePosition(class uiplacements.TimelineClass, pos uiplacements.TimelinePosition, _ uiplacements.Scope) {
+	m[class] = pos
+}
+func (rpTimelineClassMap) VisitTimelineDisclosure(uiplacements.TimelineClass, uiplacements.TimelineDisclosure, uiplacements.Scope) {
+}
+func (rpTimelineClassMap) VisitTimelineGrouping(uiplacements.TimelineClass, uiplacements.TimelineGrouping, uiplacements.Scope) {
+}
+func (rpTimelineClassMap) VisitTimelineStyle(uiplacements.TimelineClass, uiplacements.TimelineStyle, uiplacements.Scope) {
+}
+
+func rpAllTimelineClasses() []uiplacements.TimelineClass {
+	var classes []uiplacements.TimelineClass
+	uiplacements.NewTimelineClassCatalog().Accept(rpClassCollector{fn: func(c uiplacements.TimelineClass) {
+		classes = append(classes, c)
+	}})
+	return classes
+}
+
+type rpClassCollector struct {
+	fn func(uiplacements.TimelineClass)
+}
+
+func (c rpClassCollector) VisitTimelineClass(class uiplacements.TimelineClass) { c.fn(class) }
+
+// TestTimelineRapidMixedFoldAndPositionBatchEqualsSequential verifies that any arbitrary sequence of
+// [NewApplyLegacyFold, NewSetTimelinePosition, NewClearTimelineOverride] commands executed in one Decide batch
+// yields the exact same effective positions across all scopes and the same derived legacy fold as executing
+// each command one-by-one in order.
+func TestTimelineRapidMixedFoldAndPositionBatchEqualsSequential(t *testing.T) {
+	owner := mustRPOwner("hub_public", "example-hub", "layout-manager")
+	emptySheet, failure := outcome.Unpack(uiplacements.RestoreSheet(nil))
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	digest, failure := outcome.Unpack(uiplacements.ParseDigest("mixed-digest"))
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	choices, failure := outcome.Unpack(uiplacements.NewChoices(nil, nil, nil))
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	allClasses := rpAllTimelineClasses()
+	inside := rpTimelinePosition("inside")
+	outside := rpTimelinePosition("outside")
+	var legacyClasses []uiplacements.TimelineClass
+	uiplacements.NewLegacyTimelineFoldClassCatalog().Accept(rpClassCollector{fn: func(c uiplacements.TimelineClass) {
+		legacyClasses = append(legacyClasses, c)
+	}})
+	legacySet := make(map[uiplacements.TimelineClass]bool, len(legacyClasses))
+	for _, class := range legacyClasses {
+		legacySet[class] = true
+	}
+	defaults := make([]uiplacements.TimelineEntry, 0, len(allClasses))
+	for _, class := range allClasses {
+		pos := outside
+		if legacySet[class] {
+			pos = inside
+		}
+		defaults = append(defaults, uiplacements.NewTimelineEntry(class, opt.Some(pos)))
+	}
+	globalScope := uiplacements.ParseScope("global")
+	var emptyScene uiplacements.TimelineScene
+	baselineBucket := uiplacements.NewTimelineBucket(globalScope, defaults, emptyScene)
+	rec := uiplacements.NewRecommendation(digest, emptySheet, choices).
+		WithTimeline(uiplacements.NewTimelineRecommendation([]uiplacements.TimelineBucket{baselineBucket}, defaults))
+	scopes := []uiplacements.Scope{
+		globalScope,
+		uiplacements.ParseScope("regular"),
+		uiplacements.ParseScope("web:regular"),
+		uiplacements.ParseScope("ios:compact"),
+	}
+	posLeaf := outcome.Must("position leaf", uiplacements.ParseTimelineLeaf("position"))
+
+	rapid.Check(t, func(t *rapid.T) {
+		initFolded := rapid.Bool().Draw(t, "initFolded")
+		initPos := outside
+		if initFolded {
+			initPos = inside
+		}
+		baseLayout := uiplacements.NewLayout(owner, mustRPRevision("r0"), emptySheet, emptySheet)
+		takeOver := uiplacements.NewTakeOverTimeline(
+			mustRPRevision("r0"), digest,
+			uiplacements.NewTimelineSeed(initPos, legacyClasses),
+			outcome.Must("discard", uiplacements.ParseInactiveChoicePolicy("discard")),
+		)
+		startLayout, fail := outcome.Unpack(uiplacements.Decide(baseLayout, rec, uiplacements.NewBatch(owner, mustRPRevision("r0"), []uiplacements.Command{takeOver}), mustRPRevision("r1")))
+		if fail != nil {
+			t.Fatalf("takeover: %v", fail)
+		}
+
+		// Optional pre-existing narrow override so narrow preservation is exercised in every run.
+		startRev := mustRPRevision("r1")
+		if rapid.Bool().Draw(t, "seedNarrow") {
+			narrowScope := rapid.SampledFrom([]uiplacements.Scope{uiplacements.ParseScope("web:regular"), uiplacements.ParseScope("ios:compact")}).Draw(t, "narrowScope")
+			narrowClass := rapid.SampledFrom(allClasses).Draw(t, "narrowClass")
+			narrowPos := rapid.SampledFrom([]uiplacements.TimelinePosition{inside, outside}).Draw(t, "narrowPos")
+			var seedFail uiplacements.Fail
+			startLayout, seedFail = outcome.Unpack(uiplacements.Decide(startLayout, rec,
+				uiplacements.NewBatch(owner, startRev, []uiplacements.Command{uiplacements.NewSetTimelinePosition(narrowScope, narrowClass, narrowPos)}),
+				mustRPRevision("r2")))
+			if seedFail != nil {
+				t.Fatalf("seed narrow: %v", seedFail)
+			}
+			startRev = mustRPRevision("r2")
+		}
+
+		n := rapid.IntRange(1, 8).Draw(t, "cmdCount")
+		cmds := make([]uiplacements.Command, 0, n)
+		for i := range n {
+			kind := rapid.IntRange(0, 2).Draw(t, "kind")
+			switch kind {
+			case 0:
+				rawFold := rapid.SampledFrom([]string{"folded", "expanded"}).Draw(t, "fold")
+				cmds = append(cmds, uiplacements.NewApplyLegacyFold(outcome.Must("fold", uiplacements.ParseLegacyFoldState(rawFold))))
+			case 1:
+				sc := rapid.SampledFrom(scopes).Draw(t, "scope")
+				cl := rapid.SampledFrom(allClasses).Draw(t, "class")
+				pos := rapid.SampledFrom([]uiplacements.TimelinePosition{inside, outside}).Draw(t, "pos")
+				cmds = append(cmds, uiplacements.NewSetTimelinePosition(sc, cl, pos))
+			default:
+				sc := rapid.SampledFrom(scopes).Draw(t, "clearScope")
+				cl := rapid.SampledFrom(allClasses).Draw(t, "clearClass")
+				cmds = append(cmds, uiplacements.NewClearTimelineOverride(sc, posLeaf, opt.Some(cl)))
+			}
+			_ = i
+		}
+
+		// Execute all commands in one batch.
+		batched, bFail := outcome.Unpack(uiplacements.Decide(startLayout, rec, uiplacements.NewBatch(owner, startRev, cmds), mustRPRevision("batch-done")))
+		if bFail != nil {
+			t.Fatalf("batched Decide failed: %v", bFail)
+		}
+
+		// Execute the exact same commands one-by-one sequentially.
+		seq := startLayout
+		seqRev := startRev
+		for i, cmd := range cmds {
+			nextRev := mustRPRevision("seq-" + string(rune('a'+i)))
+			var sFail uiplacements.Fail
+			seq, sFail = outcome.Unpack(uiplacements.Decide(seq, rec, uiplacements.NewBatch(owner, seqRev, []uiplacements.Command{cmd}), nextRev))
+			if sFail != nil {
+				t.Fatalf("sequential Decide step %d failed: %v", i, sFail)
+			}
+			seqRev = nextRev
+		}
+
+		// Compare derived legacy fold and effective positions across every scope.
+		batchedFold, bfFail := outcome.Unpack(uiplacements.DerivedLayoutLegacyFold(batched, rec))
+		seqFold, sfFail := outcome.Unpack(uiplacements.DerivedLayoutLegacyFold(seq, rec))
+		if bfFail != nil || sfFail != nil || batchedFold != seqFold {
+			t.Fatalf("derived fold mismatch: batched=%v (%v) seq=%v (%v)", batchedFold, bfFail, seqFold, sfFail)
+		}
+		for _, sc := range scopes {
+			bMap := rpTimelineClassMap{}
+			sMap := rpTimelineClassMap{}
+			bView, bvFail := outcome.Unpack(uiplacements.ProjectLayoutTimeline(batched, rec, sc))
+			sView, svFail := outcome.Unpack(uiplacements.ProjectLayoutTimeline(seq, rec, sc))
+			if bvFail != nil || svFail != nil {
+				t.Fatalf("project %+v: %v / %v", sc, bvFail, svFail)
+			}
+			bView.Accept(bMap)
+			sView.Accept(sMap)
+			for _, cl := range allClasses {
+				if bMap[cl] != sMap[cl] {
+					t.Fatalf("scope %+v class %+v: batched=%+v seq=%+v", sc, cl, bMap[cl], sMap[cl])
+				}
+			}
+		}
+	})
+}

@@ -33,5 +33,9 @@
   "not_running": "its program isn’t running",
   "rollback_failed": "The rollback could not be committed; the extension may still be on the new version. Automatic updates for it are paused until you check it.",
   "restore_failed": "The previous version was restored, but its data could not be put back. Automatic updates are paused until you check its data.",
-  "startup_unknown": "The new version did not confirm it started within the health window; its outcome is unknown."
+  "startup_unknown": "The new version did not confirm it started within the health window; its outcome is unknown.",
+  "review_market_unavailable": "The extension marketplace can’t be read right now. This feature keeps working; try again later",
+  "review_not_offered": "The official marketplace doesn’t have it yet. This feature keeps working",
+  "review_cannot_replace": "The marketplace version can’t take its place yet. This feature keeps working",
+  "review_brings_others": "Installing it also involves other extensions, so install it from its page in the extension marketplace. This feature keeps working"
 }

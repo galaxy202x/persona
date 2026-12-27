@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 )
 
 // trackedBackgroundTools reads the tool names transcript.trackBackground switches on, from its source.
@@ -45,7 +47,7 @@ func trackedBackgroundTools(t *testing.T) []string {
 }
 
 // TestBackgroundToolsHaveMarkers: every background tool transcript.trackBackground knows must also start a line the
-// node's background scan reads (bgMarkers), or a session whose turn ended with that tool still running reads as done
+// node's background scan reads (nodeassistant.BackgroundMarkers), or a session whose turn ended with that tool still running reads as done
 // (docs/lessons/agents.md, "background tools").
 func TestBackgroundToolsHaveMarkers(t *testing.T) {
 	names := trackedBackgroundTools(t)
@@ -54,7 +56,7 @@ func TestBackgroundToolsHaveMarkers(t *testing.T) {
 			t.Fatalf("trackBackground no longer switches on %q (found %v): update this test's parser", want, names)
 		}
 	}
-	m := bgMatch()
+	m := nodeassistant.BackgroundMatch()
 	for _, name := range names {
 		input := `{}`
 		if name == "Bash" || name == "PowerShell" { // only a background shell call is a background task (#25670)
@@ -62,7 +64,7 @@ func TestBackgroundToolsHaveMarkers(t *testing.T) {
 		}
 		line := `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"` + name + `","input":` + input + `}]}}`
 		if !m.Match([]byte(line)) {
-			t.Errorf("transcript.trackBackground handles %q but no node bgMarkers entry matches its tool_use line; add one in bgscan.go", name)
+			t.Errorf("transcript.trackBackground handles %q but no node nodeassistant.BackgroundMarkers entry matches its tool_use line; add one in assistant/background_scan.go", name)
 		}
 	}
 }

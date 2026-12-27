@@ -31,7 +31,8 @@ type flight struct {
 // read. A page the cache can hold, asked for again under the same fence while its read is out, waits for that read
 // instead of reading again: a chat opening asked for the same page several times at once, and each was a round trip
 // to the computer. Each request gets its own copy of the items; the read stops when every request waiting for it has
-// gone, and one asked for after that reads anew. Strict, user-input, before-clear and fold-range reads read alone.
+// gone, and one asked for after that reads anew. Strict, user-input, before-clear, fold-range and folded after_seq reads
+// read alone.
 func (c *Cache) Read(ctx context.Context, key Key, session Session, q Query, read func(context.Context) (Page, error)) (Page, error) {
 	ticket := c.BeginRead(key)
 	if c == nil || !q.cacheable() {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/github/internal/connector"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const inboxFile = "inbox.json"
@@ -156,20 +157,5 @@ func writeDataJSON(path string, value any) error {
 	if err = os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, filepath.Base(path)+".*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	defer tmp.Close()
-	if _, err = tmp.Write(data); err != nil {
-		return err
-	}
-	if err = tmp.Sync(); err != nil {
-		return err
-	}
-	if err = tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmp.Name(), path)
+	return pluginkit.WriteFileAtomic(path, data, 0o600)
 }

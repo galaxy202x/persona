@@ -311,3 +311,18 @@ func TestLatestLeavesNothingBehind(t *testing.T) {
 		q.end()
 	})
 }
+
+func TestLatestNilReceiverAndNilCallbacks(t *testing.T) {
+	var nilLatest *coalesce.Latest[string, int]
+	nilLatest.Put("k1", 1, func(drain func()) { drain() }, func(int) {})
+	if got := nilLatest.Waiting(); got != 0 {
+		t.Fatalf("nil Waiting = %d, want 0", got)
+	}
+
+	var l coalesce.Latest[string, int]
+	l.Put("k1", 1, nil, func(int) {})
+	l.Put("k2", 2, func(drain func()) { drain() }, nil)
+	if got := l.Waiting(); got != 0 {
+		t.Fatalf("Waiting after nil callbacks = %d, want 0", got)
+	}
+}

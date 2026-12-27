@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/mcpserver"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -27,8 +28,20 @@ func mustNoErr(t *testing.T, err error) {
 	}
 }
 
+// boundPanes is a pane book with just these bindings, pane → session.
+func boundPanes(saved map[string]string) (b panes.PaneBook) { b.RestoreMissing(saved); return b }
+
+// boundTo is the session the node has bound to pane, "" for none.
+func boundTo(n *Node, pane string) string {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	return n.panes.Session(pane)
+}
+
 func bindReadonlyReport(t *testing.T, n *Node, pane, session string) string {
-	n.panes[pane] = session
+	n.mu.Lock()
+	n.panes.Bind(n.paneGrantsLocked(), pane, session)
+	n.mu.Unlock()
 	tok, err := n.issueReadonlyReports()
 	mustNoErr(t, err)
 	n.bindReadonlyReports(tok, pane, session)
@@ -120,15 +133,7 @@ func wantReadonlyReports(argv []string, binary string) []string {
 	if !readonlyreport.SupportedPlatform(runtime.GOOS) || binary == "" {
 		return argv
 	}
-	enabledTools, _ := json.Marshal(assistantwire.ReadonlyReportToolNames)
-	argv = append(argv,
-		"-c", fmt.Sprintf("mcp_servers.persona_reports.command=%q", binary), "-c", `mcp_servers.persona_reports.args=["mcp"]`,
-		"-c", `mcp_servers.persona_reports.env={PERSONA_TOOL_SET="readonly_reports",PERSONA_ASSISTANT="0",PERSONA_SESSION_ID="",PERSONA_A2A_TOKEN="",PERSONA_MCP_EXCLUDE_A2A="0"}`,
-		"-c", `mcp_servers.persona_reports.env_vars=["PERSONA_HOME","PERSONA_READONLY_REPORT_TOKEN"]`, "-c", `mcp_servers.persona_reports.enabled_tools=`+string(enabledTools))
-	for _, name := range assistantwire.ReadonlyReportToolNames {
-		argv = append(argv, "-c", `mcp_servers.persona_reports.tools.`+name+`.approval_mode="approve"`)
-	}
-	return append(argv, "-c", `shell_environment_policy.set.PERSONA_READONLY_REPORT_TOKEN=""`)
+	return append(argv, readonlyreport.Args(binary)...)
 }
 
 func requireReadonlyReportGrant(t *testing.T, n *Node, token, session, mode string) {
@@ -176,11 +181,8 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 	n, hub := runtimeNode(t)
 	n.bin = os.Args[0]
 	const workerSession = "50000000-0000-4000-8000-000000000001"
-	n.panes = map[string]string{"w1:p2": workerSession}
 	n.agents = map[string]host.Agent{workerSession: {Agent: "codex", PaneID: "w1:p2"}}
-	token, err := n.issueReadonlyReports()
-	mustNoErr(t, err)
-	n.bindReadonlyReports(token, "w1:p2", workerSession)
+	token := bindReadonlyReport(t, n, "w1:p2", workerSession)
 	relayed := make(chan string, 4)
 	hub.mu.Lock()
 	hub.answer = func(method string, raw json.RawMessage) (any, error, bool) {
@@ -263,7 +265,7 @@ func TestReadonlyReportingWorkerMCP(t *testing.T) {
 		t.Fatalf("worker needed a writable report outbox: %v", err)
 	}
 	n.mu.Lock()
-	n.panes["w1:p2"] = "50000000-0000-4000-8000-000000000002"
+	n.panes.Relabel("w1:p2", "50000000-0000-4000-8000-000000000002") // as a scan does: the sweep ends the grant
 	n.agents = map[string]host.Agent{"50000000-0000-4000-8000-000000000002": {Agent: "codex", PaneID: "w1:p2"}}
 	n.mu.Unlock()
 	_, err = n.issueReadonlyReports()
@@ -470,14 +472,17 @@ func TestReadOnlyCodexArgumentsKeepOptionValues(t *testing.T) {
 	if err != nil || !slices.Equal(got, want) {
 		t.Fatalf("a model value was treated as a permission flag: %q (%v)", got, err)
 	}
-	if readonlyreport.SupportedPlatform(runtime.GOOS) && n.readonlyReportsReasonOn(runtime.GOOS, "codex", got, "plan") != "" {
+	if readonlyreport.SupportedPlatform(runtime.GOOS) && n.readonlyReportsReasonOn(runtime.GOOS, "codex", got, "plan", false) != "" {
 		t.Fatal("local launcher did not get a reporting channel")
+	}
+	if readonlyreport.SupportedPlatform(runtime.GOOS) && n.readonlyReportsReasonOn(runtime.GOOS, "codex", argv, "", true) != "" {
+		t.Fatal("enforced read-only launcher did not get a reporting channel")
 	}
 	n.setManaged([]proto.ManagedLauncher{{Name: "managed-codex", Agent: "codex", Args: []string{"--remote", "ws://127.0.0.1:4567"}}})
 	wrapper := []string{n.bin, "launch", "managed-codex"}
 	want = append(slices.Clone(wrapper), codexCapabilitySpecFor(codexCapReadOnly).cliReadOnlyArgs()...)
 	got, err = n.codexReadonlyArgs("managed-codex", wrapper, "plan")
-	if err != nil || !slices.Equal(got, want) || n.readonlyReportsReasonOn(runtime.GOOS, "managed-codex", got, "plan") == "" {
+	if err != nil || !slices.Equal(got, want) || n.readonlyReportsReasonOn(runtime.GOOS, "managed-codex", got, "plan", false) == "" {
 		t.Fatalf("remote launcher received local reporting configuration: %q (%v)", got, err)
 	}
 }

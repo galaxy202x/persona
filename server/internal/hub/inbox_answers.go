@@ -369,7 +369,7 @@ func (a *inboxAnswer) etag() string {
 		if a.omitFolded {
 			sum.Write([]byte("folded=omit\x00"))
 		}
-		if from, to, ok := topLevelValue(a.body, "as_of"); ok {
+		if from, to, ok := jsoncut.TopLevelValue(a.body, "as_of"); ok {
 			sum.Write(a.body[:from])
 			sum.Write(a.body[to:])
 		} else {
@@ -378,39 +378,6 @@ func (a *inboxAnswer) etag() string {
 		a.tag = `W/"i1-` + hex.EncodeToString(sum.Sum(nil)[:16]) + `"`
 	})
 	return a.tag
-}
-
-// topLevelValue is where the value of key is in the JSON object b: b[from:to]. Not ok when b is no object, has no such
-// member, or ends before it is read that far. A merge's own bytes are valid JSON, but when no manager answered with an
-// object the default's answer goes on as it is (writeDecoded), whatever its bytes: a valid member always has more of
-// the object after it, so a key, ':' or value that reaches the end of b is no member.
-func topLevelValue(b []byte, key string) (from, to int, ok bool) {
-	i := jsoncut.WS(b, 0)
-	if i >= len(b) || b[i] != '{' {
-		return 0, 0, false
-	}
-	for i = jsoncut.WS(b, i+1); i < len(b) && b[i] == '"'; {
-		ke, _, _ := jsoncut.String(b, i) // len(b) or more when the string does not end before b does
-		colon := jsoncut.WS(b, ke)
-		if colon >= len(b) || b[colon] != ':' {
-			return 0, 0, false
-		}
-		v := jsoncut.WS(b, colon+1)
-		if v >= len(b) {
-			return 0, 0, false
-		}
-		ve, _ := jsoncut.Value(b, v)
-		if ve >= len(b) {
-			return 0, 0, false
-		}
-		if string(b[i+1:ke-1]) == key {
-			return v, ve, true
-		}
-		if i = jsoncut.WS(b, ve); i < len(b) && b[i] == ',' {
-			i = jsoncut.WS(b, i+1)
-		}
-	}
-	return 0, 0, false
 }
 
 // tagMatches: an If-None-Match (its values, each a list) names tag by weak comparison, or is "*".

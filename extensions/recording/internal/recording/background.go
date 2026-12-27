@@ -15,7 +15,7 @@ const (
 	backgroundPoll    = 2 * time.Minute
 )
 
-// backgroundWriters is the durable-work lane. Every operation derives its
+// backgroundWriters is the durable work. Every operation derives its
 // queue from committed recording state, so a process restart is just another
 // scan and does not need an in-memory job journal.
 type backgroundWriters interface {
@@ -25,11 +25,14 @@ type backgroundWriters interface {
 	PushDayRecaps(ctx context.Context, max int) (int, error)
 }
 
+// backgroundRunner does it in two lanes, each one round at a time: live titles, a short call each, never wait for a long
+// meeting's minutes, which can take the model most of an hour.
 type backgroundRunner struct {
-	writers backgroundWriters
-	before  func(context.Context) // what every round starts with, when set
-	wake    chan struct{}
-	ticks   <-chan time.Time
+	writers    backgroundWriters
+	before     func(context.Context) // what every round starts with, when set
+	wake       chan struct{}
+	wakeTitles chan struct{}
+	ticks      <-chan time.Time
 
 	mu     sync.Mutex
 	paused bool
@@ -39,10 +42,11 @@ type backgroundRunner struct {
 
 func newBackgroundRunner(writers backgroundWriters, ticks <-chan time.Time) *backgroundRunner {
 	return &backgroundRunner{
-		writers: writers,
-		wake:    make(chan struct{}, 1),
-		ticks:   ticks,
-		idle:    closedIdle(),
+		writers:    writers,
+		wake:       make(chan struct{}, 1),
+		wakeTitles: make(chan struct{}, 1),
+		ticks:      ticks,
+		idle:       closedIdle(),
 	}
 }
 
@@ -53,33 +57,62 @@ func closedIdle() chan struct{} {
 }
 
 // wake coalesces any number of KB change notifications into at most one
-// additional scan.
+// additional scan of each lane.
 func (r *backgroundRunner) wakeUp() {
-	select {
-	case r.wake <- struct{}{}:
-	default:
+	for _, wake := range []chan struct{}{r.wake, r.wakeTitles} {
+		select {
+		case wake <- struct{}{}:
+		default:
+		}
 	}
 }
 
 func (r *backgroundRunner) start(ctx context.Context) {
 	r.wakeUp()
-	go r.loop(ctx)
+	go r.loop(ctx, r.wake, r.run)
+	go r.loop(ctx, r.wakeTitles, r.runTitles)
+	go r.poll(ctx)
 }
 
-func (r *backgroundRunner) loop(ctx context.Context) {
+func (r *backgroundRunner) loop(ctx context.Context, wake <-chan struct{}, run func(context.Context)) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-r.wake:
-			r.run(ctx)
-		case <-r.ticks:
-			r.run(ctx)
+		case <-wake:
+			run(ctx)
 		}
 	}
 }
 
+func (r *backgroundRunner) poll(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-r.ticks:
+			r.wakeUp()
+		}
+	}
+}
+
+// run is one round of the minutes and recaps.
 func (r *backgroundRunner) run(ctx context.Context) {
+	r.round(ctx, func() {
+		// Each has its own bounded batch. One model/KB failure does not stop
+		// the other durable queues; the next wake or two-minute poll retries it.
+		_, _ = r.writers.WriteMinutes(ctx, backgroundMinutes)
+		_, _ = r.writers.WriteDayRecaps(ctx, backgroundRecaps)
+		_, _ = r.writers.PushDayRecaps(ctx, backgroundRecaps)
+	})
+}
+
+// runTitles is one round of the live titles.
+func (r *backgroundRunner) runTitles(ctx context.Context) {
+	r.round(ctx, func() { _, _ = r.writers.TitleRecordings(ctx, backgroundTitles) })
+}
+
+func (r *backgroundRunner) round(ctx context.Context, work func()) {
 	r.mu.Lock()
 	if r.paused || ctx.Err() != nil {
 		r.mu.Unlock()
@@ -94,13 +127,7 @@ func (r *backgroundRunner) run(ctx context.Context) {
 	if r.before != nil {
 		r.before(ctx)
 	}
-
-	// Each lane has its own bounded batch. One model/KB failure does not stop
-	// the other durable queues; the next wake or two-minute poll retries it.
-	_, _ = r.writers.WriteMinutes(ctx, backgroundMinutes)
-	_, _ = r.writers.TitleRecordings(ctx, backgroundTitles)
-	_, _ = r.writers.WriteDayRecaps(ctx, backgroundRecaps)
-	_, _ = r.writers.PushDayRecaps(ctx, backgroundRecaps)
+	work()
 }
 
 func (r *backgroundRunner) finish() {
@@ -112,7 +139,7 @@ func (r *backgroundRunner) finish() {
 	r.mu.Unlock()
 }
 
-// drain prevents new rounds and waits for the current bounded round.
+// drain prevents new rounds and waits for the current bounded round of each lane.
 func (r *backgroundRunner) drain(ctx context.Context) error {
 	r.mu.Lock()
 	r.paused = true

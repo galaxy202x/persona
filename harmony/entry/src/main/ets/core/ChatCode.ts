@@ -9,10 +9,15 @@ const languageNames = new Map<string, string>([
   ['go', 'Go'], ['golang', 'Go'], ['rs', 'Rust'], ['rust', 'Rust'], ['swift', 'Swift'], ['java', 'Java'],
   ['kt', 'Kotlin'], ['kotlin', 'Kotlin'], ['c', 'C'], ['h', 'C'], ['cpp', 'C++'], ['c++', 'C++'], ['cxx', 'C++'],
   ['cs', 'C#'], ['csharp', 'C#'], ['rb', 'Ruby'], ['ruby', 'Ruby'], ['php', 'PHP'],
-  ['yml', 'YAML'], ['yaml', 'YAML'], ['toml', 'TOML'], ['html', 'HTML'], ['xml', 'XML'],
+  ['yml', 'YAML'], ['yaml', 'YAML'], ['toml', 'TOML'], ['html', 'HTML'], ['xml', 'XML'], ['svg', 'SVG'],
   ['css', 'CSS'], ['scss', 'SCSS'], ['docker', 'Dockerfile'], ['dockerfile', 'Dockerfile'], ['diff', 'Diff'], ['patch', 'Patch']
 ]);
-export function chatCodeLanguageLabel(language: string): string { return languageNames.get(language.toLowerCase()) || language; }
+export function chatCodeLanguageLabel(language: string): string {
+  const trimmed = (language || '').trim();
+  if (!trimmed) return '';
+  const token = trimmed.split(/\s+/, 1)[0];
+  return languageNames.get(token.toLowerCase()) || token;
+}
 
 const cLike = new Set('ts tsx typescript js jsx javascript arkts ets go golang rust rs java kt kotlin c h cpp c++ cxx swift cs csharp php'.split(' '));
 const keywords = new Set(('async await break case catch class const continue default defer def delete do elif else enum except ' +
@@ -45,7 +50,16 @@ export function chatCodeRuns(text: string, language: string): CodeRun[] {
   if (lang === 'diff' || lang === 'patch') {
     let at = 0;
     for (const line of text.match(/[^\n]*\n|[^\n]+$/g) || []) {
-      append(at, line, line.startsWith('+') ? 'added' : line.startsWith('-') ? 'removed' : line.startsWith('@@') ? 'keyword' : 'plain');
+      const isFileHeader = line.startsWith('+++ ') || line.startsWith('--- ') ||
+        line.startsWith('+++\t') || line.startsWith('---\t');
+      const ink: CodeInk = isFileHeader || line.startsWith('@@')
+        ? 'keyword'
+        : line.startsWith('+')
+          ? 'added'
+          : line.startsWith('-')
+            ? 'removed'
+            : 'plain';
+      append(at, line, ink);
       at += line.length;
       if (runs.length > 500) return plain(text);
     }
@@ -107,6 +121,11 @@ export const CODE_TAP_AFTER_SELECTION_MS: number = 300;
 export interface CodePress { x: number; y: number; at: number; }
 export function codeTapCopies(press: CodePress | undefined, x: number, y: number, at: number, selected: boolean,
   selectionClearedAt: number): boolean {
-  if (!press || selected || at - selectionClearedAt <= CODE_TAP_AFTER_SELECTION_MS) return false;
-  return at - press.at < CODE_TAP_HOLD_MS && Math.hypot(x - press.x, y - press.y) < CODE_TAP_SLOP_VP;
+  if (!press || selected) return false;
+  if (!Number.isFinite(at) || !Number.isFinite(press.at) || !Number.isFinite(x) || !Number.isFinite(y) ||
+    !Number.isFinite(press.x) || !Number.isFinite(press.y)) return false;
+  if (Number.isFinite(selectionClearedAt) && selectionClearedAt > 0 && at >= selectionClearedAt &&
+    at - selectionClearedAt <= CODE_TAP_AFTER_SELECTION_MS) return false;
+  const heldMs = at - press.at;
+  return heldMs >= 0 && heldMs < CODE_TAP_HOLD_MS && Math.hypot(x - press.x, y - press.y) < CODE_TAP_SLOP_VP;
 }

@@ -29,6 +29,7 @@ PROGRAMS = ("persona-link.exe", "personad.exe")
 # supported so an old receipt cannot bypass its original checks.
 GZIP = re.compile(r"(personad|persona-node|persona-link)-(windows)-(amd64|arm64)\.exe\.gz\Z")
 MAX_BINARY_SIZE = 512 * 1024 * 1024
+PE_HEADER_CAPTURE_BYTES = 1 << 20
 COMMAND_TIMEOUT = 20
 
 
@@ -76,52 +77,67 @@ def inspect_archive(path, version, destination=None):
     target = archive_identity(path.name, version)
     before = fingerprint(path)
     members = {}
-    with zipfile.ZipFile(path) as archive:
-        entries = {}
-        for entry in archive.infolist():
-            # ZipInfo normalizes backslashes on Windows and truncates NULs; validate the original spelling.
-            name = entry.orig_filename
-            parts = name.rstrip("/").split("/")
-            if (not name or "\0" in name or "\\" in name or PurePosixPath(name).is_absolute()
-                    or any(part in ("", ".", "..") or ":" in part for part in parts)
-                    or stat.S_ISLNK(entry.external_attr >> 16)):
-                raise WindowsReleaseError("Unsafe path in Windows archive")
-            if name.casefold() in entries:
-                raise WindowsReleaseError("Duplicate path in Windows archive")
-            entries[name.casefold()] = entry
-        for program in PROGRAMS:
-            member = path.stem + "/" + program
-            entry = entries.get(member.casefold())
-            if entry is None or entry.filename != member or entry.is_dir():
-                raise WindowsReleaseError("Windows archive is missing " + program)
-            if not 0 < entry.file_size <= MAX_BINARY_SIZE:
-                raise WindowsReleaseError("Invalid Windows executable size")
-            digest, size, header = hashlib.sha256(), 0, b""
-            output = None
+    extracted = []
+    try:
+        try:
+            archive_ctx = zipfile.ZipFile(path)
+        except (zipfile.BadZipFile, EOFError, zlib.error) as error:
+            raise WindowsReleaseError("Invalid Windows ZIP archive") from error
+        with archive_ctx as archive:
+            entries = {}
+            for entry in archive.infolist():
+                # ZipInfo normalizes backslashes on Windows and truncates NULs; validate the original spelling.
+                name = entry.orig_filename
+                parts = name.rstrip("/").split("/")
+                if (not name or "\0" in name or "\\" in name or PurePosixPath(name).is_absolute()
+                        or any(part in ("", ".", "..") or ":" in part for part in parts)
+                        or stat.S_ISLNK(entry.external_attr >> 16)):
+                    raise WindowsReleaseError("Unsafe path in Windows archive")
+                if name.casefold() in entries:
+                    raise WindowsReleaseError("Duplicate path in Windows archive")
+                entries[name.casefold()] = entry
+            for program in PROGRAMS:
+                member = path.stem + "/" + program
+                entry = entries.get(member.casefold())
+                if entry is None or entry.filename != member or entry.is_dir():
+                    raise WindowsReleaseError("Windows archive is missing " + program)
+                if not 0 < entry.file_size <= MAX_BINARY_SIZE:
+                    raise WindowsReleaseError("Invalid Windows executable size")
+                digest, size, header = hashlib.sha256(), 0, bytearray()
+                output = None
+                try:
+                    if destination is not None:
+                        target_path = Path(destination) / program
+                        output = target_path.open("wb")
+                        extracted.append(target_path)
+                    with archive.open(entry) as stream:
+                        for chunk in iter(lambda: stream.read(1 << 20), b""):
+                            if len(header) < PE_HEADER_CAPTURE_BYTES:
+                                header.extend(chunk[:PE_HEADER_CAPTURE_BYTES - len(header)])
+                            size += len(chunk)
+                            if size > MAX_BINARY_SIZE:
+                                raise WindowsReleaseError("Windows executable exceeds the size limit")
+                            digest.update(chunk)
+                            if output is not None:
+                                output.write(chunk)
+                except (zipfile.BadZipFile, EOFError, zlib.error, RuntimeError, NotImplementedError) as error:
+                    raise WindowsReleaseError("Invalid Windows ZIP archive") from error
+                finally:
+                    if output is not None:
+                        output.close()
+                if size != entry.file_size:
+                    raise WindowsReleaseError("Windows executable size differs from ZIP entry")
+                check_pe_header(header, target)
+                members[program] = {"size": size, "sha256": digest.hexdigest()}
+        if fingerprint(path) != before:
+            raise WindowsReleaseError("Windows archive changed during verification")
+    except BaseException:
+        for item in extracted:
             try:
-                if destination is not None:
-                    output = (Path(destination) / program).open("wb")
-                with archive.open(entry) as stream:
-                    for chunk in iter(lambda: stream.read(1 << 20), b""):
-                        if not header:
-                            header = chunk
-                        size += len(chunk)
-                        if size > MAX_BINARY_SIZE:
-                            raise WindowsReleaseError("Windows executable exceeds the size limit")
-                        digest.update(chunk)
-                        if output is not None:
-                            output.write(chunk)
-            except zlib.error as error:
-                raise WindowsReleaseError("Invalid Windows ZIP archive") from error
-            finally:
-                if output is not None:
-                    output.close()
-            if size != entry.file_size:
-                raise WindowsReleaseError("Windows executable size differs from ZIP entry")
-            check_pe_header(header, target)
-            members[program] = {"size": size, "sha256": digest.hexdigest()}
-    if fingerprint(path) != before:
-        raise WindowsReleaseError("Windows archive changed during verification")
+                item.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return {"name": path.name, **before}, members
 
 
@@ -168,7 +184,7 @@ def check_gzip_manifest(path, program, target, version, build, manifest_path):
                 if size > MAX_BINARY_SIZE:
                     raise WindowsReleaseError("Windows executable exceeds the size limit")
                 digest.update(chunk)
-    except zlib.error as error:
+    except (gzip.BadGzipFile, EOFError, zlib.error) as error:
         raise WindowsReleaseError("Invalid Windows gzip executable") from error
     if not 0 < size <= MAX_BINARY_SIZE:
         raise WindowsReleaseError("Invalid Windows executable size")
@@ -180,29 +196,42 @@ def inspect_gzip(path, program, target, destination=None):
     before = fingerprint(path)
     if not 0 < before["size"] <= MAX_BINARY_SIZE:
         raise WindowsReleaseError("Invalid Windows gzip executable size")
-    digest, size, header = hashlib.sha256(), 0, b""
-    output = (Path(destination) / (program + ".exe")).open("wb") if destination is not None else None
+    digest, size, header = hashlib.sha256(), 0, bytearray()
+    extracted = Path(destination) / (program + ".exe") if destination is not None else None
+    created = False
     try:
-        with gzip.open(path, "rb") as stream:
-            for chunk in iter(lambda: stream.read(1 << 20), b""):
-                if not header:
-                    header = chunk
-                size += len(chunk)
-                if size > MAX_BINARY_SIZE:
-                    raise WindowsReleaseError("Windows executable exceeds the size limit")
-                digest.update(chunk)
-                if output is not None:
-                    output.write(chunk)
-    except zlib.error as error:
-        raise WindowsReleaseError("Invalid Windows gzip executable") from error
-    finally:
-        if output is not None:
-            output.close()
-    if not 0 < size <= MAX_BINARY_SIZE:
-        raise WindowsReleaseError("Invalid Windows executable size")
-    check_pe_header(header, target)
-    if fingerprint(path) != before:
-        raise WindowsReleaseError("Windows executable archive changed during verification")
+        output = None
+        try:
+            if extracted is not None:
+                output = extracted.open("wb")
+                created = True
+            with gzip.open(path, "rb") as stream:
+                for chunk in iter(lambda: stream.read(1 << 20), b""):
+                    if len(header) < PE_HEADER_CAPTURE_BYTES:
+                        header.extend(chunk[:PE_HEADER_CAPTURE_BYTES - len(header)])
+                    size += len(chunk)
+                    if size > MAX_BINARY_SIZE:
+                        raise WindowsReleaseError("Windows executable exceeds the size limit")
+                    digest.update(chunk)
+                    if output is not None:
+                        output.write(chunk)
+        except (gzip.BadGzipFile, EOFError, zlib.error) as error:
+            raise WindowsReleaseError("Invalid Windows gzip executable") from error
+        finally:
+            if output is not None:
+                output.close()
+        if not 0 < size <= MAX_BINARY_SIZE:
+            raise WindowsReleaseError("Invalid Windows executable size")
+        check_pe_header(header, target)
+        if fingerprint(path) != before:
+            raise WindowsReleaseError("Windows executable archive changed during verification")
+    except BaseException:
+        if created and extracted is not None:
+            try:
+                extracted.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
     return {"name": path.name, **before}, {program + ".exe": {"size": size, "sha256": digest.hexdigest()}}
 
 

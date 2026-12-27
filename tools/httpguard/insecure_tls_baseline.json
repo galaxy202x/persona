@@ -1,0 +1,6 @@
+{
+  "description": "Shrink-only baseline of crypto/tls.Config settings in extensions/ non-test Go code that disable certificate verification (InsecureSkipVerify: true) or pin weak protocol versions (MinVersion/MaxVersion tls.VersionTLS10/tls.VersionTLS11 or 0x0301/0x0302). Counts may stay the same or decrease, never increase; files not listed allow 0. Verify peers with pinned RootCAs or VerifyPeerCertificate, and set MinVersion to tls.VersionTLS12 or newer.",
+  "files": {
+    "extensions/homeassistant/ha.go": 1
+  }
+}

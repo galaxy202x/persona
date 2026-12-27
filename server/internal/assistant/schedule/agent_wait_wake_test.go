@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -173,3 +174,65 @@ func TestAgentWaitWakeClassifiesPermanentRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestWakeRefusalPermanentClassifiesDeadTerminalRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"agent exited reason", &rpc.Error{Code: "not_running", Message: "exited", Data: json.RawMessage(`{"reason":"agent_exited"}`)}, true},
+		{"terminal finished reason", &rpc.Error{Code: "not_delivered", Message: "finished", Data: json.RawMessage(`{"reason":"terminal_finished"}`)}, true},
+		{"terminal finished code", &rpc.Error{Code: "terminal_finished", Message: "finished"}, true},
+		{"wrapped structured refusal", fmt.Errorf("session.send: %w", &rpc.Error{Code: "not_running", Message: "gone", Data: json.RawMessage(`{"reason":"agent_exited"}`)}), true},
+		{"wire error without rpc type", wireOnlyRefusal{code: "not_delivered", data: json.RawMessage(`{"reason":"terminal_finished"}`)}, true},
+		{"flattened agent exited text", errors.New("not_running_agent_exited"), true},
+		{"agent exited text", errors.New("session.send failed: agent_exited"), true},
+		{"terminal finished text", errors.New("send failed: terminal_finished"), true},
+		{"resume timeout reason", &rpc.Error{Code: "not_running", Message: "agent_exited text is not authoritative", Data: json.RawMessage(`{"reason":"resume_timeout"}`)}, false},
+		{"bare not running code", &rpc.Error{Code: "not_running", Message: "not_running: handover timed out"}, false},
+		{"not running text", errors.New("not_running: handover timed out"), false},
+		{"herdr server still starting", errors.New("server_not_running: no herdr server is running"), false},
+		{"modes not running", errors.New("modes_not_running"), false},
+		{"not running suffix code", errors.New("not_running_yet"), false},
+		{"dialog open", &rpc.Error{Code: "dialog_open", Message: "a dialog is open"}, false},
+		{"offline computer", errors.New("computer is offline"), false},
+		{"rate limited", errors.New("429 rate limit exceeded"), false},
+		{"nil", nil, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := wakeRefusalPermanent(tc.err); got != tc.want {
+				t.Fatalf("wakeRefusalPermanent(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentWaitWakeWrapsDeadTerminalRefusal(t *testing.T) {
+	b := platformtest.NewBase(t)
+	target := proto.Session{MachineID: "box", SessionID: "worker"}
+	nodeErr := &rpc.Error{Code: "not_running", Message: "the agent already exited", Data: json.RawMessage(`{"reason":"agent_exited"}`)}
+	b.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		if machine != "box" || method != "session.send" {
+			t.Fatalf("unexpected call: %s to %s", method, machine)
+		}
+		return nil, nodeErr
+	})
+	err := SendAgentWaitWake(t.Context(), b, target, "wait-until:x", "the wait ended", false)
+	if !errors.Is(err, ErrWakeRefused) {
+		t.Fatalf("dead-terminal wake error is not ErrWakeRefused: %v", err)
+	}
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != "not_running" {
+		t.Fatalf("structured refusal lost: %v", err)
+	}
+}
+
+type wireOnlyRefusal struct {
+	code string
+	data json.RawMessage
+}
+
+func (e wireOnlyRefusal) Error() string { return "coded send refusal" }
+
+func (e wireOnlyRefusal) WireError() (string, json.RawMessage) { return e.code, e.data }

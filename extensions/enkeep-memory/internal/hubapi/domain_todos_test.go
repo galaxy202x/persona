@@ -363,3 +363,20 @@ func recordDetail(t *testing.T, r *http.Request, mu *sync.Mutex, ids *[]string) 
 	defer mu.Unlock()
 	*ids = append(*ids, r.URL.Path[len(tasksPath)+1:])
 }
+
+func TestLegacyTodosScansPastOldRows(t *testing.T) {
+	h := newDomainTestHTTP(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("limit") != "200" {
+			t.Error("unbounded history request")
+		}
+		if r.URL.Query().Get("cursor") == "" {
+			writeDomainJSON(t, w, `{"todos":[{"id":"old","updated_at":"2020-01-01T00:00:00Z"}],"has_more":true,"next_cursor":"next"}`)
+			return
+		}
+		writeDomainJSON(t, w, `{"todos":[{"id":"recent","updated_at":"2026-01-01T00:00:00Z"}],"has_more":false}`)
+	})
+	rows, err := h.legacyTodos(t.Context(), time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC))
+	if err != nil || len(rows) != 1 || rows[0].ID != "recent" {
+		t.Fatal(rows, err)
+	}
+}

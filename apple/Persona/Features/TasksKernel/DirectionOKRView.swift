@@ -16,9 +16,14 @@ nonisolated enum DirectionOKRFormat {
     /// Formats the series' current value, returning `"—"` whenever measurement data is absent
     /// (server omitted `current`, `measurement_trust == "missing"`, `target_status == "no_measurement"`,
     /// or a definition-migration / untrusted fallback with no backing observation).
-    static func currentValue(for series: DirectionOKRSeriesState?, unit: String?) -> String {
+    ///
+    /// A value still short of `target` that rounds to the same text as it gets one more decimal, so 99.86% is not shown
+    /// as the 99.9% it has not reached.
+    static func currentValue(for series: DirectionOKRSeriesState?, unit: String?, target: Double? = nil) -> String {
         guard let series, series.hasCurrentMeasurement, let current = series.current else { return "—" }
-        return value(current, unit: unit)
+        let text = value(current, unit: unit)
+        guard series.targetStatus == .notAchieved, let target, text == value(target, unit: unit) else { return text }
+        return value(current, unit: unit, extraDigits: 1)
     }
 
     static func signedDelta(for series: DirectionOKRSeriesState?, unit: String?) -> String {
@@ -41,9 +46,9 @@ nonisolated enum DirectionOKRFormat {
         return clampedProgress(series.progressRatio)
     }
 
-    static func value(_ number: Double, unit: String?) -> String {
+    static func value(_ number: Double, unit: String?, extraDigits: Int = 0) -> String {
         guard number.isFinite else { return "—" }
-        let formatted = formatNumber(number)
+        let formatted = formatNumber(number, extraDigits: extraDigits)
         guard let unit = unit?.trimmingCharacters(in: .whitespacesAndNewlines), !unit.isEmpty else {
             return formatted
         }
@@ -168,11 +173,11 @@ nonisolated enum DirectionOKRFormat {
         return String(localized: "Rows \(range.startRow)–\(range.endRow) of \(range.totalRows) [Direction OKR]")
     }
 
-    private static func formatNumber(_ value: Double) -> String {
+    private static func formatNumber(_ value: Double, extraDigits: Int = 0) -> String {
         let absVal = abs(value)
         let isWhole = value.rounded(.towardZero) == value
-        let maxFrac = (absVal >= 100 || isWhole) ? 0 : (absVal >= 10 ? 1 : 2)
-        let normalized = (absVal < 0.005 && maxFrac == 2) || value == 0 ? 0.0 : value
+        let maxFrac = ((absVal >= 100 || isWhole) ? 0 : (absVal >= 10 ? 1 : 2)) + extraDigits
+        let normalized = absVal < 0.5 * pow(10, -Double(maxFrac)) ? 0.0 : value // never "-0"
         return normalized.formatted(.number.precision(.fractionLength(0...maxFrac)))
     }
 }
@@ -225,9 +230,7 @@ extension DirectionOKRFormat {
 /// Silently degrades when the module is disabled or the Hub returns 404/501/503, never blocking
 /// `In Progress` or `Added Here`. Strictly resets state on direction, account, manager, or tenure switch.
 struct DirectionOKRPageSection: View {
-    let directionID: String
-    @State private var store = DirectionOKRStore()
-    @State private var hostScope: DirectionOKRHostSnapshot? = nil
+    let store: DirectionOKRStore
 
     var body: some View {
         Group {
@@ -235,6 +238,9 @@ struct DirectionOKRPageSection: View {
                 if let board = store.board.value, board.hasDisplayableContent {
                     Section {
                         DirectionOKRBoardBody(store: store, board: board)
+                            // A container of its own: on the Section the identifier replaced every child's.
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("direction-okr-section")
                             .themedRow()
                     } header: {
                         DirectionOKRSectionHeader(
@@ -243,7 +249,6 @@ struct DirectionOKRPageSection: View {
                             onRefresh: { Task { await store.refresh() } }
                         )
                     }
-                    .accessibilityIdentifier("direction-okr-section")
                 } else if case .failed(let error, previous: nil) = store.board {
                     Section {
                         NoticeBanner(
@@ -263,23 +268,35 @@ struct DirectionOKRPageSection: View {
                 }
             }
         }
-        .background {
-            DirectionOKRHostScopeWatcher(directionID: directionID) { next in
-                if hostScope != next {
-                    hostScope = next
-                    if next?.scope != store.scope {
-                        store.setScope(next?.scope, client: nil)
-                    }
-                }
-            }
-        }
-        .task(id: hostScope?.scope) {
-            await bindAndLoad(hostScope)
-        }
     }
 
     private func retry() {
         Task { await store.refresh() }
+    }
+}
+
+/// Finds the direction's scope and loads its board for `DirectionOKRPageSection`. It goes on the page's `List`, which is
+/// always there: the section has no view until a board is loaded, and SwiftUI runs no modifier of an empty view.
+struct DirectionOKRPageHost: ViewModifier {
+    let directionID: String
+    let store: DirectionOKRStore
+    @State private var hostScope: DirectionOKRHostSnapshot? = nil
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                DirectionOKRHostScopeWatcher(directionID: directionID) { next in
+                    if hostScope != next {
+                        hostScope = next
+                        if next?.scope != store.scope {
+                            store.setScope(next?.scope, client: nil)
+                        }
+                    }
+                }
+            }
+            .task(id: hostScope?.scope) {
+                await bindAndLoad(hostScope)
+            }
     }
 
     private func bindAndLoad(_ snapshot: DirectionOKRHostSnapshot?) async {
@@ -299,23 +316,7 @@ struct DirectionOKRPageSection: View {
 /// Read-only Direction OKR card mounted above board columns when `TaskWorkspaceBoardView`
 /// is filtered to a specific direction (#41219).
 struct DirectionOKRWorkspaceCard: View {
-    let directionID: ConversationID
-    let manager: TaskManagerID
-    let session: TasksKernelSession
-
-    @State private var store = DirectionOKRStore()
-
-    private var desiredScope: DirectionOKRScope? {
-        guard !directionID.rawValue.isEmpty,
-              let accountID = session.accountScopeFingerprint else {
-            return nil
-        }
-        return DirectionOKRScope(
-            accountID: accountID,
-            manager: manager,
-            directionID: directionID
-        )
-    }
+    let store: DirectionOKRStore
 
     var body: some View {
         Group {
@@ -330,23 +331,49 @@ struct DirectionOKRWorkspaceCard: View {
                 }
                 .padding(Theme.Space.m)
                 .background(Theme.Fill.well, in: .rect(cornerRadius: Theme.Radius.card, style: .continuous))
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("tasksKernel.workspace.board.okr")
             }
         }
-        .onChange(of: desiredScope) { _, next in
-            if next != store.scope {
-                store.setScope(next, client: nil)
-            }
+    }
+}
+
+/// Loads the board for `DirectionOKRWorkspaceCard`. It goes on the task board's `ScrollView`, for the reason
+/// `DirectionOKRPageHost` gives. With no direction picked the store is cleared.
+struct DirectionOKRWorkspaceHost: ViewModifier {
+    let directionID: ConversationID?
+    let manager: TaskManagerID
+    let session: TasksKernelSession
+    let store: DirectionOKRStore
+
+    private var desiredScope: DirectionOKRScope? {
+        guard let directionID, !directionID.rawValue.isEmpty,
+              let accountID = session.accountScopeFingerprint else {
+            return nil
         }
-        .task(id: desiredScope) {
-            guard let scope = desiredScope,
-                  let client = session.makeTaskWorkspaceClient(for: manager) else {
-                store.setScope(nil, client: nil)
-                return
+        return DirectionOKRScope(
+            accountID: accountID,
+            manager: manager,
+            directionID: directionID
+        )
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: desiredScope) { _, next in
+                if next != store.scope {
+                    store.setScope(next, client: nil)
+                }
             }
-            store.setScope(scope, client: client)
-            await store.loadBoard()
-        }
+            .task(id: desiredScope) {
+                guard let scope = desiredScope,
+                      let client = session.makeTaskWorkspaceClient(for: manager) else {
+                    store.setScope(nil, client: nil)
+                    return
+                }
+                store.setScope(scope, client: client)
+                await store.loadBoard()
+            }
     }
 }
 
@@ -410,7 +437,8 @@ private struct DirectionOKRSectionHeader: View {
 
             Text(title?.isEmpty == false ? title! : String(localized: "OKR [Direction OKR]"))
                 .font(Theme.Font.sectionHeader)
-                .foregroundStyle(.secondary)
+                // A color of its own: a List header is dimmed already, so `.secondary` came out at 1.7:1 there.
+                .foregroundStyle(Theme.Reply.secondaryInk)
                 .lineLimit(1)
 
             Spacer(minLength: Theme.Space.xs)
@@ -543,7 +571,7 @@ private struct DirectionOKRMetricRow: View, Equatable {
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
 
-                Text(DirectionOKRFormat.currentValue(for: primary, unit: spec.unit))
+                Text(DirectionOKRFormat.currentValue(for: primary, unit: spec.unit, target: spec.target))
                     .font(Theme.Font.heading.monospacedDigit())
                     .foregroundStyle(hasMeasurement ? .primary : .secondary)
                     .lineLimit(1)
@@ -553,6 +581,7 @@ private struct DirectionOKRMetricRow: View, Equatable {
                 HStack(spacing: Theme.Space.s) {
                     ProgressView(value: clamped)
                         .tint(primary.targetStatus == .achieved ? Theme.positive : Theme.accent)
+                        .accessibilityHidden(true) // stops at 100%; the number beside it is what is read
                     if let pctText = DirectionOKRFormat.percent(for: primary) {
                         Text(pctText)
                             .font(Theme.Font.captionStrong.monospacedDigit())
@@ -657,7 +686,7 @@ private struct DirectionOKRPresentationDisclosure: View {
                     }
                 }
                 .padding(.vertical, Theme.Space.xs)
-                .contentShape(.rect)
+                .tapTargetOutset()
             }
             .buttonStyle(.borderless)
             .accessibilityValue(

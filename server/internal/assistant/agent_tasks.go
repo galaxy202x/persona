@@ -32,7 +32,7 @@ func (s *Service) ordinarySideEligible(ctx context.Context, id string) bool {
 	if id == "" || s.isLeaderRef(id) || s.supervisionRoleOf(ctx, id) != supervisionrole.RoleSide() {
 		return false
 	}
-	if _, reports := s.reporterOf(ctx, id); reports || s.isArchived(id) {
+	if _, reports := s.reporterOf(ctx, id); reports || s.archive().Has(id) {
 		return false
 	}
 	cfg := s.settings(ctx)

@@ -21,11 +21,13 @@ import (
 )
 
 // LauncherListing is a node's launchers.list: the launchers, and the shell and rc file they came from ("" from an
-// older node).
+// older node). Partial is true when login-shell discovery did not complete and only independently usable overlays are
+// returned; older nodes omit it, which decodes as false.
 type LauncherListing struct {
 	Source      string           `json:"source,omitempty"`
 	Launchers   []proto.Launcher `json:"launchers"`
 	HostRuntime bool             `json:"host_runtime,omitempty"`
+	Partial     bool             `json:"partial,omitempty"`
 	Shell       string           `json:"shell"`
 	RCFile      string           `json:"rc_file"`
 }
@@ -352,6 +354,7 @@ func (c *Component) MachineLaunchers(ctx context.Context, machine string) ([]pro
 type MachineLauncherListing struct {
 	Launchers   []proto.LauncherEnvelope `json:"launchers"`
 	HostRuntime bool                     `json:"host_runtime"`
+	Partial     bool                     `json:"partial,omitempty"`
 }
 
 type launcherRefreshKey struct{}
@@ -373,12 +376,17 @@ func WithLauncherStartRead(ctx context.Context) context.Context {
 
 // known distinguishes an explicit node list (including []) from a missing/null catalog on an older node.
 func (c *Component) MachineLaunchersOn(ctx context.Context, machine, host string) (list []proto.Launcher, hostRuntime, known bool, err error) {
+	list, hostRuntime, known, _, err = c.machineLaunchersOn(ctx, machine, host)
+	return list, hostRuntime, known, err
+}
+
+func (c *Component) machineLaunchersOn(ctx context.Context, machine, host string) (list []proto.Launcher, hostRuntime, known, partial bool, err error) {
 	res, err := c.machineLauncherListing(ctx, machine, host)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, false, false, err
 	}
 	list, hostRuntime = c.MachineLaunchersFrom(ctx, machine, res, true)
-	return list, hostRuntime, res.Launchers != nil, nil
+	return list, hostRuntime, res.Launchers != nil, res.Partial, nil
 }
 
 func (c *Component) machineLauncherListing(ctx context.Context, machine, host string) (MachineLauncherListing, error) {
@@ -477,7 +485,7 @@ func (c *Component) MachineLaunchersFrom(ctx context.Context, machine string, re
 			}),
 			Assistant: m.Agent == "agy" && agyAssistant, SupervisionPolicy: m.Agent == "agy" && agyPolicy,
 			BuiltinCompanion: m.Agent == "agy" && agyBuiltin, InboxPolicy: m.Agent == "agy" && agyInboxPolicy,
-			GuestIsolation: m.Agent == "agy" && agyGuestIsolation, EnforceReadonly: m.Agent == "agy" && agyEnforceReadonly,
+			GuestIsolation: m.Agent == "agy" && agyGuestIsolation, EnforceReadonly: m.Agent == "agy" && !m.Local && agyEnforceReadonly && !shellLauncherShadows(res.Launchers, m.Name),
 			PromptOptional: m.Agent == "codex" && codexOptional,
 			RunHere:        (m.Agent == "codex" && codexHere) || (m.Agent == "agy" && agyHere), Pi: m.PiAPI() != ""})
 	}
@@ -713,7 +721,7 @@ func (c *Component) LauncherHasModel(ctx context.Context, machine, launcher, mod
 // echo the gateway rewrote — routed under a prefix, or with/without the 1M marker — folds to the declared id (or stays,
 // as a remembered typed id). A model in no list and no remembered id is not offered: ok false.
 func (c *Component) ResolveLauncherModel(ctx context.Context, machine, launcher, model string) (string, bool) {
-	set := c.LauncherModelSet(ctx, machine, launcher)
+	set, partial := c.launcherModels(ctx, machine, launcher)
 	if set == nil {
 		return model, true
 	}
@@ -761,6 +769,9 @@ func (c *Component) ResolveLauncherModel(ctx context.Context, machine, launcher,
 	if match := proto.ResolveCatalogModelEffort(rows, model, "", proto.CatalogResolveOptions{AllowDefaultEffort: true, AllowAliasMatch: true}); match.Matched && catalogAllows(cmp.Or(match.ConcreteModel, model)) {
 		return model, true
 	}
+	if partial { // an extension may add it
+		return model, true
+	}
 	return "", false
 }
 
@@ -785,21 +796,44 @@ func (s *Component) declaredLauncherModels(ctx context.Context, machine, launche
 // LauncherModelSet is the launcher's own /model list on machine (ids and what aliases resolve to), as it was a few
 // minutes ago at most; nil when it is not known (an agent with no list, a failed call).
 func (s *Component) LauncherModelSet(ctx context.Context, machine, launcher string) map[string]bool {
+	set, _ := s.launcherModels(ctx, machine, launcher)
+	return set
+}
+
+// partialModelsRetry is how soon a list that lacks the models of an extension that did not answer is asked for again.
+const partialModelsRetry = 15 * time.Second
+
+// launcherModels is LauncherModelSet, and whether an extension did not say in time which models it adds. Such a list is
+// asked for again behind the readers, so that nobody waits twice for an extension that hangs.
+func (s *Component) launcherModels(ctx context.Context, machine, launcher string) (_ map[string]bool, partial bool) {
+	key := launcherModelCacheKey(ctx, machine, launcher)
+	c := &s.models
+	c.CacheMu.Lock()
+	if c.CacheAt != nil && time.Since(c.CacheAt[key]) < 5*time.Minute {
+		set, asked := c.Have[key], c.partial[key]
+		partial = !asked.IsZero()
+		if partial && time.Since(asked) >= partialModelsRetry {
+			c.partial[key] = time.Now()
+			go s.askLauncherModelSet(context.WithoutCancel(s.host.WithoutRequestDeviceMemo(ctx)), machine, launcher)
+		}
+		c.CacheMu.Unlock()
+		return set, partial
+	}
+	c.CacheMu.Unlock()
+	return s.askLauncherModelSet(ctx, machine, launcher)
+}
+
+// askLauncherModelSet asks for launcherModels and keeps them. The answer of a reader who had less than the ten seconds is
+// kept only when it is complete.
+func (s *Component) askLauncherModelSet(ctx context.Context, machine, launcher string) (map[string]bool, bool) {
 	key := launcherModelCacheKey(ctx, machine, launcher)
 	c := &s.models
 	started := time.Now()
-	c.CacheMu.Lock()
-	if c.CacheAt != nil && time.Since(c.CacheAt[key]) < 5*time.Minute {
-		set := c.Have[key]
-		c.CacheMu.Unlock()
-		return set
-	}
-	c.CacheMu.Unlock()
 	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	res, err := s.AskLauncherModels(cctx, machine, launcher, false)
+	res, partial, err := s.askLauncherModels(cctx, machine, launcher, false)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	set := map[string]bool{}
 	declared := make([]string, 0, len(res.Models)*2)
@@ -829,12 +863,19 @@ func (s *Component) LauncherModelSet(ctx context.Context, machine, launcher stri
 		}
 	}
 	if len(set) == 0 {
-		return nil
+		return nil, false
 	}
 	c.CacheMu.Lock()
-	if c.modelRowsChanged.After(started) {
+	newer := c.CacheAt[key].After(started) && c.partial[key].IsZero() // a complete list came while this one was asked for
+	if c.modelRowsChanged.After(started) || partial && (ctx.Err() != nil || newer) {
 		c.CacheMu.Unlock()
-		return set
+		return set, partial
+	}
+	if delete(c.partial, key); partial {
+		if c.partial == nil {
+			c.partial = map[string]time.Time{}
+		}
+		c.partial[key] = time.Now()
 	}
 	if c.CacheAt == nil {
 		c.CacheAt, c.Have = map[string]time.Time{}, map[string]map[string]bool{}
@@ -848,7 +889,7 @@ func (s *Component) LauncherModelSet(ctx context.Context, machine, launcher stri
 	c.CacheAt[key], c.Have[key], c.declared[key] = time.Now(), set, declared
 	c.aliases[key], c.defaults[key] = aliases, defaultModel
 	c.CacheMu.Unlock()
-	return set
+	return set, partial
 }
 
 // LauncherModelResolution reads the alias and default relationships alongside launcherModelSet's cached ids. A failed
@@ -877,10 +918,16 @@ func (s *Component) LauncherModelResolution(ctx context.Context, machine, launch
 // explicitly declared it takes no effort (NoEffort). WithCustomModels adds remembered typed IDs afterwards.
 // Each row's price is its model's reference price (modelPrice: the catalog's, else OpenRouter's list).
 func (s *Component) AskLauncherModels(ctx context.Context, machine, name string, refresh bool) (proto.LauncherModels, error) {
+	res, _, err := s.askLauncherModels(ctx, machine, name, refresh)
+	return res, err
+}
+
+// askLauncherModels is AskLauncherModels, and whether an extension did not say in time which models it adds (presetModels).
+func (s *Component) askLauncherModels(ctx context.Context, machine, name string, refresh bool) (_ proto.LauncherModels, partial bool, _ error) {
 	started := time.Now()
 	res, err := s.LauncherModelRows(ctx, machine, name, refresh)
 	if err != nil {
-		return res, err
+		return res, false, err
 	}
 	l, managed := s.ManagedOn(ctx, machine, name)
 	storedLauncher := l
@@ -913,7 +960,8 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 	// Antigravity accepts only its own concrete IDs. Channel aliases also carry
 	// gateway recommendations, which cannot add to or rename the runtime rows.
 	if res.Agent != "agy" {
-		res = s.oneRowPerModel(ctx, name, s.presetModels(ctx, machine, name, res, l, managed))
+		res, partial = s.presetModels(ctx, machine, name, res, l, managed)
+		res = s.oneRowPerModel(ctx, name, res)
 	}
 	res = s.ApplyChannelModelEdges(ctx, name, res)
 	claude := res.Agent == "" || res.Agent == "claude"
@@ -967,9 +1015,11 @@ func (s *Component) AskLauncherModels(ctx context.Context, machine, name string,
 			}
 		}
 	}
-	s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
+	if !partial || len(s.cachedLauncherModelRows(ctx, machine, name)) == 0 { // what is known to lack something replaces no rows
+		s.cacheLauncherModelRows(ctx, machine, name, res.Models, started)
+	}
 	s.cacheLauncherLocalDefault(ctx, machine, name, res.Agent, res.LocalDefault)
-	return res, nil
+	return res, partial, nil
 }
 
 // launcherModelPolicy returns whether name accepts only listed models ("fixed") or any model ID ("passthrough").

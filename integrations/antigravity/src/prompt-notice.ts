@@ -16,6 +16,7 @@ import { join } from "node:path";
 // Turn failure notices live beside the conversation's history epoch and observed wakes:
 // a bounded, atomic, user-private receipt file the companion reloads after a restart.
 export const PROMPT_NOTICES = ".persona-prompt-notices";
+// Both sidecars retain the last 64 records.
 export const MAX_PROMPT_NOTICES = 64;
 const MAX_PROMPT_NOTICE_BYTES = 64 * 1024;
 const MAX_NOTICE_TEXT = 16 * 1024;
@@ -46,9 +47,9 @@ export type PromptNoticeReceipts = Map<number, PromptNoticeReceipt>;
 // Automatic retry markers are persisted beside the prompt notices so the node's direct reader can apply the same
 // withoutRetriedInputs projection as the companion, while deliberate user resends (no marker) are never hidden.
 export const PROMPT_RETRIES = ".persona-prompt-retries";
-const MAX_PROMPT_RETRIES = 64;
 
 export interface PromptRetryMarker {
+  recovery?: "replay" | "continue" | "stop";
   base: number;
   inputCount: number;
   text: string;
@@ -101,28 +102,42 @@ function cleanReceipt(input: unknown, value: unknown): { input: number; receipt:
     return undefined;
   }
   const startedAt = value.startedAt;
-  if (typeof startedAt !== "number" || !Number.isFinite(startedAt) || startedAt < 0 || startedAt > MAX_TIME) {
-    return undefined;
-  }
+  if (!validTime(startedAt)) return undefined;
   const textHash = typeof value.textHash === "string" && /^[0-9a-f]{64}$/.test(value.textHash) ? value.textHash : "";
   const notice = cleanNotice(value.notice);
   if (!textHash || !notice) return undefined;
   return { input, receipt: { startedAt, textHash, notice } };
 }
 
+type RecordKey = "notices" | "retries";
+
+function parseEntries(raw: string, key: RecordKey): unknown[] {
+  if (raw && raw.length <= MAX_PROMPT_NOTICE_BYTES) {
+    try {
+      const record: unknown = JSON.parse(raw);
+      if (isObject(record) && record.version === 1) {
+        const entries = record[key];
+        if (Array.isArray(entries) && entries.length <= MAX_PROMPT_NOTICES) return entries;
+      }
+    } catch {
+      // Ignore an unreadable sidecar.
+    }
+  }
+  return [];
+}
+
+function encodeEntries(key: RecordKey, entries: unknown[]): string {
+  entries = entries.slice(-MAX_PROMPT_NOTICES);
+  for (;;) {
+    const text = `${JSON.stringify({ version: 1, [key]: entries })}\n`;
+    if (!entries.length || Buffer.byteLength(text) <= MAX_PROMPT_NOTICE_BYTES) return text;
+    entries.shift();
+  }
+}
+
 export function parsePromptNotices(raw: string): PromptNoticeReceipts {
   const out: PromptNoticeReceipts = new Map();
-  if (!raw || raw.length > MAX_PROMPT_NOTICE_BYTES) return out;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return out;
-  }
-  if (!isObject(parsed) || parsed.version !== 1 || !Array.isArray(parsed.notices) || parsed.notices.length > MAX_PROMPT_NOTICES) {
-    return out;
-  }
-  for (const entry of parsed.notices) {
+  for (const entry of parseEntries(raw, "notices")) {
     if (!isObject(entry)) continue;
     const cleaned = cleanReceipt(entry.input, entry);
     if (cleaned) out.set(cleaned.input, cleaned.receipt);
@@ -137,20 +152,7 @@ export function serializePromptNotices(receipts: PromptNoticeReceipts): string {
     if (cleaned) entries.push(cleaned);
   }
   entries.sort((a, b) => a.receipt.startedAt - b.receipt.startedAt || a.input - b.input);
-  if (entries.length > MAX_PROMPT_NOTICES) entries.splice(0, entries.length - MAX_PROMPT_NOTICES);
-  const encode = () => `${JSON.stringify({
-    version: 1,
-    notices: entries.map(({ input, receipt }) => ({ input, ...receipt })),
-  })}\n`;
-  let text = encode();
-  while (entries.length > 1 && Buffer.byteLength(text) > MAX_PROMPT_NOTICE_BYTES) {
-    entries.shift();
-    text = encode();
-  }
-  if (Buffer.byteLength(text) > MAX_PROMPT_NOTICE_BYTES) {
-    return `${JSON.stringify({ version: 1, notices: [] })}\n`;
-  }
-  return text;
+  return encodeEntries("notices", entries.map(({ input, receipt }) => ({ input, ...receipt })));
 }
 
 function readPrivateText(dir: string, name: string): string | undefined {
@@ -211,69 +213,36 @@ export function writePromptNotices(dir: string, receipts: PromptNoticeReceipts):
   return writePrivateText(dir, PROMPT_NOTICES, serializePromptNotices(receipts));
 }
 
-function validRetryTime(value: unknown): value is number {
+function validTime(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_TIME;
 }
 
 function cleanRetryMarker(value: unknown): PromptRetryMarker | undefined {
   if (!isObject(value)) return undefined;
-  const { base, inputCount, text, startedAt, retriedAt } = value;
+  const { base, inputCount, text, startedAt, retriedAt, recovery } = value;
   if (typeof base !== "number" || !Number.isSafeInteger(base) || base < -1 || base > MAX_INPUT) return undefined;
   if (typeof inputCount !== "number" || !Number.isSafeInteger(inputCount) || inputCount <= 0 || inputCount > MAX_INPUT) return undefined;
   if (typeof text !== "string" || text.length > MAX_INPUT) return undefined;
-  if (!validRetryTime(startedAt) || !validRetryTime(retriedAt)) return undefined;
-  const rawEnded = value.endedAt;
-  let endedAt: number;
-  if (rawEnded === null || rawEnded === undefined) endedAt = Number.POSITIVE_INFINITY;
-  else if (rawEnded === Number.POSITIVE_INFINITY || validRetryTime(rawEnded)) endedAt = rawEnded;
-  else return undefined;
-  return { base, inputCount, text, startedAt, retriedAt, endedAt };
+  if (!validTime(startedAt) || !validTime(retriedAt)) return undefined;
+  const endedAt = value.endedAt ?? Infinity;
+  if (endedAt !== Infinity && !validTime(endedAt)) return undefined;
+  if (recovery !== undefined && recovery !== "replay" && recovery !== "continue" && recovery !== "stop") return undefined;
+  return { base, inputCount, text, startedAt, retriedAt, endedAt, ...(recovery && { recovery }) };
+}
+
+function cleanRetries(markers: readonly unknown[]) {
+  return markers.map(cleanRetryMarker).filter(marker => marker !== undefined);
 }
 
 export function parsePromptRetries(raw: string): PromptRetryMarkers {
-  if (!raw || raw.length > MAX_PROMPT_NOTICE_BYTES) return [];
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return [];
-  }
-  if (!isObject(parsed) || parsed.version !== 1 || !Array.isArray(parsed.retries) || parsed.retries.length > MAX_PROMPT_RETRIES) {
-    return [];
-  }
-  const out: PromptRetryMarkers = [];
-  for (const entry of parsed.retries) {
-    const cleaned = cleanRetryMarker(entry);
-    if (cleaned) out.push(cleaned);
-  }
-  return out;
+  return cleanRetries(parseEntries(raw, "retries"));
 }
 
 export function serializePromptRetries(markers: readonly PromptRetryMarker[]): string {
-  const entries: PromptRetryMarker[] = [];
-  for (const marker of markers) {
-    const cleaned = cleanRetryMarker(marker);
-    if (cleaned) entries.push(cleaned);
-  }
+  const entries = cleanRetries(markers);
   entries.sort((a, b) => a.startedAt - b.startedAt || a.retriedAt - b.retriedAt || a.inputCount - b.inputCount);
-  if (entries.length > MAX_PROMPT_RETRIES) entries.splice(0, entries.length - MAX_PROMPT_RETRIES);
-  const encode = () => `${JSON.stringify({
-    version: 1,
-    retries: entries.map((marker) => ({
-      base: marker.base, inputCount: marker.inputCount, text: marker.text,
-      startedAt: marker.startedAt, retriedAt: marker.retriedAt,
-      endedAt: Number.isFinite(marker.endedAt) ? marker.endedAt : null,
-    })),
-  })}\n`;
-  let text = encode();
-  while (entries.length > 1 && Buffer.byteLength(text) > MAX_PROMPT_NOTICE_BYTES) {
-    entries.shift();
-    text = encode();
-  }
-  if (Buffer.byteLength(text) > MAX_PROMPT_NOTICE_BYTES) {
-    return `${JSON.stringify({ version: 1, retries: [] })}\n`;
-  }
-  return text;
+  // JSON encodes an open end (Infinity) as null.
+  return encodeEntries("retries", entries);
 }
 
 export function readPromptRetries(dir: string): PromptRetryMarkers {

@@ -51,37 +51,88 @@ export function capLines(s: string, max = MAX_OUTPUT_LINES): string {
 
 const IMAGE = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/svg+xml"];
 
+const V3_MIME: ReadonlyArray<readonly [string, string]> = [
+  ["png", "image/png"],
+  ["jpeg", "image/jpeg"],
+  ["svg", "image/svg+xml"],
+  ["html", "text/html"],
+  ["latex", "text/latex"],
+  ["json", "application/json"],
+  ["text", "text/plain"],
+];
+
+function decodeV3Json(raw: unknown): { ok: true; value: unknown } | { ok: false } {
+  if (raw == null) return { ok: false };
+  if (typeof raw === "string" || (Array.isArray(raw) && raw.length > 0 && raw.every((x): x is string => typeof x === "string"))) {
+    const text = Array.isArray(raw) ? raw.join("") : raw;
+    if (!text.trim()) return { ok: false };
+    try {
+      return { ok: true, value: JSON.parse(text) };
+    } catch {
+      return { ok: false };
+    }
+  }
+  return { ok: true, value: raw };
+}
+
+function v3RichData(o: Json): Json {
+  const data: Json = { ...o };
+  for (const [short, mime] of V3_MIME) {
+    if (!Object.hasOwn(data, mime) && Object.hasOwn(o, short) && o[short] !== undefined) {
+      if (short === "json") {
+        const decoded = decodeV3Json(o[short]);
+        if (decoded.ok) data[mime] = decoded.value;
+      } else {
+        data[mime] = o[short];
+      }
+    }
+  }
+  return data;
+}
+
 /** The one representation of a rich output the viewer shows, best first (as Jupyter's own front ends choose). */
 function richOutput(data: Json): Output | null {
   for (const mime of IMAGE) {
-    const v = data[mime];
+    const v = Object.hasOwn(data, mime) ? data[mime] : undefined;
     if (v == null) continue;
     const body = str(v);
     if (!body.trim()) continue;
     if (mime === "image/svg+xml") return { kind: "image", mime, src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(body)}` };
     return { kind: "image", mime, src: `data:${mime};base64,${body.replace(/\s+/g, "")}` };
   }
-  if (data["text/html"] != null) return { kind: "html", html: str(data["text/html"]) };
-  if (data["text/markdown"] != null) return { kind: "markdown", text: str(data["text/markdown"]) };
-  if (data["text/latex"] != null) {
+  if (Object.hasOwn(data, "text/html") && data["text/html"] != null) {
+    const html = str(data["text/html"]);
+    if (html.trim()) return { kind: "html", html };
+  }
+  if (Object.hasOwn(data, "text/markdown") && data["text/markdown"] != null) {
+    const text = str(data["text/markdown"]);
+    if (text.trim()) return { kind: "markdown", text };
+  }
+  if (Object.hasOwn(data, "text/latex") && data["text/latex"] != null) {
     const tex = str(data["text/latex"]).trim();
     if (tex) return { kind: "markdown", text: tex.startsWith("$") ? tex : `$$\n${tex}\n$$` };
   }
-  if (data["application/json"] !== undefined) return { kind: "json", text: JSON.stringify(data["application/json"], null, 2) };
-  if (data["text/plain"] != null) return { kind: "text", text: capLines(stripAnsi(str(data["text/plain"]))) };
+  if (Object.hasOwn(data, "application/json") && data["application/json"] !== undefined) {
+    return { kind: "json", text: JSON.stringify(data["application/json"], null, 2) };
+  }
+  if (Object.hasOwn(data, "text/plain") && data["text/plain"] != null) {
+    return { kind: "text", text: capLines(stripAnsi(str(data["text/plain"]))) };
+  }
   return null;
 }
 
 function readOutput(o: Json): Output | null {
   switch (o.output_type) {
     case "stream":
-      return { kind: "stream", name: o.name === "stderr" ? "stderr" : "stdout", text: str(o.text) };
+      return { kind: "stream", name: (o.name ?? o.stream) === "stderr" ? "stderr" : "stdout", text: str(o.text) };
     case "execute_result":
-    case "display_data":
       return isObj(o.data) ? richOutput(o.data) : null;
+    case "display_data":
+      if (o.data !== undefined) return isObj(o.data) ? richOutput(o.data) : null;
+      return richOutput(v3RichData(o));
     case "pyout": // nbformat 3
     case "display_data_v3":
-      return richOutput(o as Json);
+      return richOutput(v3RichData(o));
     case "error":
     case "pyerr":
       return {
@@ -140,7 +191,9 @@ export function parseNotebook(text: string): Notebook {
       for (const [name, bundle] of Object.entries(c.attachments)) {
         if (!isObj(bundle)) continue;
         const out = richOutput(bundle);
-        if (out?.kind === "image") attachments[name] = out.src;
+        if (out?.kind === "image") {
+          Object.defineProperty(attachments, name, { value: out.src, enumerable: true, configurable: true, writable: true });
+        }
       }
     }
     const outputs = type === "code" && Array.isArray(c.outputs) ? mergeStreams(c.outputs.filter(isObj).map(readOutput).filter((o): o is Output => !!o)) : [];
@@ -204,8 +257,9 @@ export function withAttachmentRefs(source: string): string {
   return out;
 }
 
+const LANGUAGE_EXT: Record<string, string> = { python: "py", python3: "py", r: "r", julia: "jl", javascript: "js", typescript: "ts", scala: "scala", java: "java", go: "go", rust: "rs", ruby: "rb", bash: "sh", sh: "sh", sql: "sql", "c++": "cpp", cpp: "cpp", c: "c", kotlin: "kt", swift: "swift" };
+
 /** The file name the code colorer goes by for a kernel language. */
 export function languageFile(language: string): string {
-  const ext: Record<string, string> = { python: "py", python3: "py", r: "r", julia: "jl", javascript: "js", typescript: "ts", scala: "scala", java: "java", go: "go", rust: "rs", ruby: "rb", bash: "sh", sh: "sh", sql: "sql", "c++": "cpp", cpp: "cpp", c: "c", kotlin: "kt", swift: "swift" };
-  return `cell.${ext[language] ?? "py"}`;
+  return `cell.${Object.hasOwn(LANGUAGE_EXT, language) ? LANGUAGE_EXT[language] : "py"}`;
 }

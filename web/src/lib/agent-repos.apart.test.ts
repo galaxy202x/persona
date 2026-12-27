@@ -20,6 +20,15 @@ const options = (workspaces: HostWorkspace[], patch: Partial<RepoCatalogOptions>
 const sections = (tree: RepoMachine[]) => tree.flatMap((m) => m.repos.map((r) => ({ machine: m.machine.id, name: r.name, count: r.count, rows: r.worktrees.map((w) => w.name) })));
 
 describe("a folder of trees kept apart from its repository", () => {
+  it("does not attach history to a named host group by repository name", () => {
+    const grouped = herdr("editor", "/code/app", { source: "orca", project_id: "app", project_name: "app",
+      project_group_id: "work", project_group_name: "Studio" });
+    const tree = buildRepoMachineTree([session("old", `${trees}/removed`)], machines, options([grouped], { showEmptyWorkspaces: true }));
+    expect(tree[0].repos).toHaveLength(2);
+    expect(tree[0].repos.find((r) => r.apart)?.count).toBe(1);
+    expect(tree[0].repos.find((r) => !r.apart)?.count).toBe(0);
+  });
+
   it("is what path inference names when Git does not place the tree", () => {
     expect(repoOf(`${trees}/fix-login`)).toEqual({ repo: trees, name: "app", worktree: `${trees}/fix-login`, main: false, apart: true });
     expect(repoOf("/home/me/.worktrees/app/fix-login").apart).toBe(true);

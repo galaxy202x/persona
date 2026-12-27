@@ -35,6 +35,7 @@ extension HubLinkSheet {
         case .todo(let id): TodoDetailView(todoID: id)
         case .knowledge(let entry): KnowledgeDetailView(entry: entry)
         case .machine(let ref): MachineDetailView(ref: ref)
+        case .photoReview(let id): PhotoCleanupReviewView(reviewID: id)
         }
     }
 }

@@ -122,7 +122,9 @@ export function OverviewDigest() {
     };
   }, []);
 
-  const topN = topNOf(digest);
+  const ranked = topNOf(digest);
+  const topN = ranked.filter((item) => !item.recheck);
+  const rechecks = ranked.filter((item) => item.recheck);
   const axisClusters = clustersOf(digest);
   // Older managers only report the selected axis. Keep the switch until every axis is known to be ungrouped.
   const showClusterSection = axisClusters.length > 0 && digest?.named_clusters !== "none";
@@ -173,7 +175,7 @@ export function OverviewDigest() {
     <section data-overview-digest className="mt-10" aria-labelledby="overview-digest-title">
       <Rule
         title={t("overview-digest.title")}
-        count={digest?.totals?.top_n ?? topN.length}
+        count={topN.length}
         tone="text-status-needs-ink"
       />
       <h2 id="overview-digest-title" className="sr-only">
@@ -218,6 +220,15 @@ export function OverviewDigest() {
                 <TopNRow key={item.id} item={item} rank={i + 1} />
               ))}
             </ol>
+          )}
+
+          {rechecks.length > 0 && (
+            <div className="mt-4" data-digest-rechecks>
+              <Rule title={t("overview-morning.decision_recheck_title")} count={rechecks.length} tone="text-ink-3" />
+              <ul className="flex flex-col">
+                {rechecks.map((item) => <TopNRow key={item.id} item={item} />)}
+              </ul>
+            </div>
           )}
 
           {showClusterSection && (
@@ -306,20 +317,20 @@ function AxisSwitch({ axis, onChange }: { axis: DigestAxis; onChange: (a: Digest
   );
 }
 
-function TopNRow({ item, rank }: { item: DigestPriorityItem; rank: number }) {
+function TopNRow({ item, rank }: { item: DigestPriorityItem; rank?: number }) {
   const route = digestRoute(item);
   const recheck = Boolean(item.recheck);
   // Where the item stands now (its board section: who acts next) and which direction chat owns it, shown apart
   // from the reasons it ranks (overdue, waiting age, ...).
-  const status = item.board_bucket ? bucketKey(item.board_bucket) : null;
+  const status = item.board_bucket && !recheck ? bucketKey(item.board_bucket) : null;
   const owner = item.direction_label?.trim();
   const waiting = item.waiting_seconds ? durationPart(item.waiting_seconds) : null;
   const observedAt = item.observed_at && Number.isFinite(Date.parse(item.observed_at)) ? item.observed_at : undefined;
   const body = (
     <>
-      <span className="mt-0.5 w-5 shrink-0 text-right text-meta tabular-nums text-ink-3" aria-hidden>
+      {rank !== undefined && <span className="mt-0.5 w-5 shrink-0 text-right text-meta tabular-nums text-ink-3" aria-hidden>
         {rank}
-      </span>
+      </span>}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="shrink-0 rounded bg-field px-1.5 py-0.5 text-submeta font-medium text-ink-3">
@@ -352,7 +363,7 @@ function TopNRow({ item, rank }: { item: DigestPriorityItem; rank: number }) {
           </div>
         )}
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-          {(item.reasons ?? []).map((r) => (
+          {!recheck && (item.reasons ?? []).map((r) => (
             <ReasonChip key={r.code} reason={r} />
           ))}
           {observedAt ? (

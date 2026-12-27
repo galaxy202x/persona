@@ -51,6 +51,7 @@
   "err_model_output_negative": "モデル{model}の出力上限は負の値にできません",
   "err_model_effort_empty": "モデル{model}に空の思考の強さがあります",
   "err_model_default_effort_unlisted": "モデル{model}のデフォルトの思考の強さが、サポートされている値に含まれていません",
+  "err_model_reported_invalid": "モデル{model}の上流応答モデルIDは{max}文字以内で、改行や制御文字を含めないでください",
   "err_timeout_negative": "タイムアウトは負の値にできません",
   "err_compact_window_negative": "圧縮ウィンドウは負の値にできません",
   "err_max_context_negative": "最大コンテキストは負の値にできません",

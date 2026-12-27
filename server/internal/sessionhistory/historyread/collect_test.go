@@ -122,3 +122,62 @@ func TestHistoryCollectReachesPastRowsLeftOut(t *testing.T) {
 		t.Fatalf("more %v items %d reached %v err %v", part.More, len(part.Items), part.Reached, err)
 	}
 }
+
+func TestHistoryCollectRepeatedCursorMarksIncomplete(t *testing.T) {
+	calls := 0
+	fetch := func(_ context.Context, _ historywire.Query, cursor string) (Page[string], error) {
+		calls++
+		p := NewPage[string]("stuck", true)
+		if calls == 1 {
+			p.Add(item("a", 1, "1").Key, "a/1")
+		}
+		return p, nil
+	}
+	q, _ := historywire.Parse("2026-08-21T00:00:00Z", "", "", 10, base)
+	part, complete, err := Collect(context.Background(), fetch, q)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if calls != 2 {
+		t.Fatalf("expected 2 calls before detecting repeated cursor, got %d", calls)
+	}
+	if complete {
+		t.Fatal("repeated non-empty cursor must report complete=false")
+	}
+	if part.More || len(part.Items) != 1 {
+		t.Fatalf("more=%v items=%d, want more=false items=1", part.More, len(part.Items))
+	}
+}
+
+func TestHistoryCollectCyclingCursorStopsEarlyAndMarksIncomplete(t *testing.T) {
+	calls := 0
+	fetch := func(_ context.Context, _ historywire.Query, cursor string) (Page[string], error) {
+		calls++
+		switch cursor {
+		case "":
+			p := NewPage[string]("c1", true)
+			p.Add(item("a", 1, "1").Key, "a/1")
+			return p, nil
+		case "c1":
+			p := NewPage[string]("c2", true)
+			p.Add(item("a", 2, "2").Key, "a/2")
+			return p, nil
+		default:
+			return NewPage[string]("c1", true), nil
+		}
+	}
+	q, _ := historywire.Parse("2026-08-21T00:00:00Z", "", "", 10, base)
+	part, complete, err := Collect(context.Background(), fetch, q)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if calls != 3 {
+		t.Fatalf("expected 3 calls before detecting cursor cycle, got %d", calls)
+	}
+	if complete {
+		t.Fatal("cycling cursor must report complete=false")
+	}
+	if part.More || len(part.Items) != 2 {
+		t.Fatalf("more=%v items=%d, want more=false items=2", part.More, len(part.Items))
+	}
+}

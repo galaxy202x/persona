@@ -22,7 +22,7 @@ vi.mock("../../lib/extension-slots", () => ({
   useExtensionSlot: (_slot: string, manager?: string) => (hub.cardsByManager ? (hub.cardsByManager[manager ?? "home"] ?? []) : hub.cards),
   useExtensionPlace: () => undefined,
 }));
-vi.mock("../../lib/start-page", () => ({ useStartPageSynced: () => hub.synced }));
+vi.mock("../../lib/start-page-choice", () => ({ useStartPageSynced: () => hub.synced }));
 // what a card draws, and so whether its view is asked for: its render request goes out when ExtensionUI mounts
 vi.mock("../settings/ExtensionView", async () => {
   const { useEffect } = await import("react");

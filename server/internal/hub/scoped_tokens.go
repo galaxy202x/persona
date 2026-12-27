@@ -98,26 +98,6 @@ type scopedChatItem struct {
 	Text string    `json:"text,omitempty"`
 }
 
-// Scoped sockets can follow conversations and check connectivity.
-func scopedSocketCommand(command string) bool {
-	switch command {
-	case "subscribe", "unsubscribe", "ping":
-		return true
-	default:
-		return false
-	}
-}
-
-// scopedSocketEvent recognizes frames supported by a scoped chat socket.
-func scopedSocketEvent(event string) bool {
-	switch event {
-	case "hello", "pong", "sessions", "items", "delta", "live":
-		return true
-	default:
-		return false
-	}
-}
-
 // Scoped sockets never replay the owner event log. Project the initial session
 // snapshot and the connection's subscribed chat frames into their public shape.
 func (c *client) scopedSocketFrame(data []byte) []byte {
@@ -126,7 +106,7 @@ func (c *client) scopedSocketFrame(data []byte) []byte {
 		return nil
 	}
 	var kind string
-	if json.Unmarshal(frame["type"], &kind) != nil || !scopedSocketEvent(kind) {
+	if json.Unmarshal(frame["type"], &kind) != nil || !httpauth.ScopedSocketEvent(kind) {
 		return nil
 	}
 	out := map[string]any{"type": kind}

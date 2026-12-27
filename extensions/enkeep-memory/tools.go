@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/entry"
@@ -753,8 +754,15 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		if a.c != nil && a.c.St != nil && a.c.St.Dir != "" {
 			probe := curate.ReadDailyProbe(a.c.St.Dir)
 			for _, d := range probe.Days {
-				fmt.Fprintf(&b, "\nDaily checkpoint: %s stage=%s completed=%d/%d units=%d/%d running=%t graceful_stop=%t replayed=%d replayed_units=%d resumes=%d updated=%s.",
+				fmt.Fprintf(&b, "\nDaily checkpoint: %s stage=%s completed=%d/%d units=%d/%d running=%t graceful_stop=%t replayed=%d replayed_units=%d resumes=%d updated=%s",
 					d.Day, d.Stage, len(d.CompletedStages), len(curate.DailyStages), d.Done, d.Total, d.RunningKind != "", d.GracefulStop, d.Replayed, d.ReplayedUnits, d.Resumes, d.LastCheckpointAt)
+				if sr := clipStatusReason(d.StopReason, 300); sr != "" {
+					fmt.Fprintf(&b, " stop_reason=%q", sr)
+				}
+				if le := clipStatusReason(d.LastError, 300); le != "" {
+					fmt.Fprintf(&b, " last_error=%q", le)
+				}
+				b.WriteByte('.')
 			}
 			if report := a.unfinishedCheckpointReport(); report.Count > 0 {
 				b.WriteString("\n" + report.Summary())
@@ -808,6 +816,18 @@ func (a *app) callToolWithMeta(ctx context.Context, name string, raw json.RawMes
 		return resettleText(r), nil
 	}
 	return "", errors.New("unknown tool " + name)
+}
+
+func clipStatusReason(s string, maxBytes int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	cut := max(0, maxBytes-3)
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }
 
 // seedSwitches are the switches as the pages' snapshot has them.

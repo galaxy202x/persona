@@ -317,3 +317,34 @@ test('parseConfig replaces flavor default headers case-insensitively and rejects
   assert.equal(Object.keys(claude.headers).filter((k) => k.toLowerCase() === 'anthropic-version').length, 1)
   assert.equal(new Headers(claude.headers).get('anthropic-version'), '2024-01-01')
 })
+
+test('createSecrets ignores inherited env properties and invalidates cache on backward clock jumps', async () => {
+  const env = { API_KEY: 'key-v1' }
+  let current = 100_000
+  const s = createSecrets({ env, now: () => current })
+
+  // Inherited Object.prototype properties must never resolve as env secrets.
+  await assert.rejects(s.resolve('env:toString'), /not set/)
+  await assert.rejects(s.resolve('env:constructor'), /not set/)
+
+  // Non-string own values must also be rejected as unset.
+  env.BAD_TYPE = 12345
+  await assert.rejects(s.resolve('env:BAD_TYPE'), /not set/)
+
+  // Normal cache hit within KEEP_MS.
+  assert.equal(await s.resolve('env:API_KEY'), 'key-v1')
+  env.API_KEY = 'key-v2'
+  current = 110_000
+  assert.equal(await s.resolve('env:API_KEY'), 'key-v1')
+
+  // Backward clock jump must invalidate the cached secret rather than pinning it indefinitely.
+  current = 1_000
+  assert.equal(await s.resolve('env:API_KEY'), 'key-v2')
+
+  // If the rotated secret is subsequently removed and the clock jumps back again, the old entry stays evicted.
+  delete env.API_KEY
+  current = 0
+  await assert.rejects(s.resolve('env:API_KEY'), /not set/)
+  current = 1_500
+  await assert.rejects(s.resolve('env:API_KEY'), /not set/)
+})

@@ -118,6 +118,7 @@ func (c *Component) updateDirectionPin(ctx context.Context, dir string, pin *ass
 		if updated {
 			c.dropDirectionPinCache()
 			c.host.Publish(ctx) // a lead's model_pick.pinned follows its pin
+			c.choiceChanged(ctx, dir)
 			return true, nil
 		}
 	}
@@ -157,6 +158,7 @@ func (c *Component) MigrateDirectionPin(ctx context.Context, from, to string) er
 		if updated {
 			c.dropDirectionPinCache()
 			c.host.Publish(ctx)
+			c.choiceChanged(ctx, to)
 			return nil
 		}
 	}

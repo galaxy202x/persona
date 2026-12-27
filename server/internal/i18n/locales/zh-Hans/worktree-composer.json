@@ -1,4 +1,9 @@
 {
+  "group_unsupported": "请更新 Orca 后再从 Persona 管理项目分组。",
+  "group_changed": "项目或分组已变更，请刷新列表后重试。",
+  "group_protected": "这个分组包含其他工作区、子分组或设置。请先在 Orca 中查看，再决定是否删除。",
+  "group_unconfirmed": "暂时无法确认更改是否成功。请刷新列表，查看 Orca 保存的结果后再重试。",
+  "group_invalid": "请检查分组名称、项目和目标分组后重试。",
   "workspace_required": "请选择 Orca 工作区",
   "unavailable": "Orca 不可用",
   "workspace_missing": "此工作区已不在 Orca 中",
@@ -21,6 +26,7 @@
   "main_checkout": "不能删除仓库的主检出目录",
   "children": "请先移动或删除此工作树的子项",
   "update_delete": "请更新 Orca 后再删除工作区，以保护分支和归档钩子",
+  "update_folder_rename": "请更新 Orca 后再从 Persona 重命名文件夹工作区，或直接在 Orca 中重命名。",
   "deleting": "Orca 仍在删除此工作树，请刷新查看状态",
   "source_changed": "所选 GitHub 来源已变化，请重新选择",
   "branch_taken": "分支 {branch} 已在 {path} 检出",

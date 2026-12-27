@@ -526,6 +526,17 @@ final class WebKitMarkdownRenderPage: NSObject, MarkdownRenderPage, WKNavigation
 /// filled the screen with one box).
 @MainActor
 enum RenderedText {
+    static func points(for typeSize: DynamicTypeSize) -> CGFloat {
+        #if os(iOS) || os(visionOS)
+        UIFont.preferredFont(
+            forTextStyle: .body,
+            compatibleWith: UITraitCollection(preferredContentSizeCategory: UIContentSizeCategory(typeSize))
+        ).pointSize
+        #else
+        Theme.Font.pointSize(.body) * 1.21
+        #endif
+    }
+
     static var points: CGFloat {
         #if os(iOS) || os(visionOS)
         // The size the words of a reply are (`MarkdownUI.Theme.persona`: the body's, at the reader's size, which Small /
@@ -685,23 +696,44 @@ private struct FittedDiagram: View {
 /// the text's color; TeX that KaTeX cannot read shows as its source in monospace. A web picture inside a line of text
 /// is as tall as the line (#9474), loaded through the hub when it can (`ReplyPictureSource`); other inline images load
 /// as before.
-struct MathInlineImages: InlineImageProvider {
+struct MathInlineImages: InlineImageProvider, Equatable {
     /// Whether web pictures load: not in what other people wrote (`AskedMarkdownImages`), where one may be a tracking
     /// pixel and an inline picture has no tap to ask.
     var web = true
+    /// Active reading Dynamic Type size when supplied by the view hierarchy (#36114); nil falls back to
+    /// `RenderedText.points`.
+    var typeSize: DynamicTypeSize? = nil
+    var renderer: MarkdownRenderer = .shared
+
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.web == rhs.web && lhs.typeSize == rhs.typeSize && lhs.renderer === rhs.renderer
+    }
+
+    @MainActor var resolvedPoints: CGFloat {
+        typeSize.map(RenderedText.points(for:)) ?? RenderedText.points
+    }
 
     func image(with url: URL, label: String) async throws -> Image {
         guard let tex = MathMarkdown.tex(url) else {
             guard ReplyImages.isWeb(url.absoluteString) else { return try await DefaultInlineImageProvider.default.image(with: url, label: label) }
             guard web else { throw URLError(.cancelled) }
-            return try await Self.linePicture(url.absoluteString)
+            let points = await resolvedPoints
+            return try await Self.linePicture(url.absoluteString, points: points)
         }
-        let points = await RenderedText.points
-        if let image = try? await MarkdownRenderer.shared.image(.inlineMath, tex, dark: false, points: points) {
+        let points = await resolvedPoints
+        if let image = try? await renderer.image(.inlineMath, tex, dark: false, points: points) {
             return InlineFormula.lineImage(image, points: points) // on the baseline where the words are `formulaBaselines()`
         }
+        let typeSize = self.typeSize
         return await MainActor.run {
-            let renderer = ImageRenderer(content: Text(tex).font(Theme.Font.code).foregroundStyle(Color.black))
+            let content = Text(tex).font(Theme.Font.code).foregroundStyle(Color.black)
+            let renderer = ImageRenderer(content: Group {
+                if let typeSize {
+                    content.dynamicTypeSize(typeSize)
+                } else {
+                    content
+                }
+            })
             renderer.scale = MarkdownRenderer.displayScale
             #if os(iOS) || os(visionOS)
             return renderer.uiImage.map { Image(uiImage: $0.withRenderingMode(.alwaysTemplate)) } ?? Image(systemName: Theme.Icon.code)
@@ -712,14 +744,29 @@ struct MathInlineImages: InlineImageProvider {
     }
 
     /// A web picture inside a line of text: the hub's smallest size, drawn as tall as the line (never enlarged).
-    private static func linePicture(_ url: String) async throws -> Image {
-        let line = await RenderedText.points * Theme.ReplyPicture.inlineHeight
+    private static func linePicture(_ url: String, points: CGFloat) async throws -> Image {
+        let line = points * Theme.ReplyPicture.inlineHeight
         let size = ReplyImageLayout.sizes[0]
         let path = await ReplyPictureSource.path(url, size: size)
         guard let picture = await LarkMedia.shared.image(path, maxPixel: CGFloat(size)), let cg = picture.cgImage else {
             throw URLError(.cannotDecodeContentData)
         }
         return Image(uiImage: UIImage(cgImage: cg, scale: max(1, CGFloat(cg.height) / line), orientation: .up))
+    }
+}
+
+extension EnvironmentValues {
+    /// Renderer used to prewarm inline formulas before swapping `InlineText` on a text size change (#36114).
+    /// Nil when a view supplies a custom or no-image provider so prewarming never runs unexpectedly.
+    @Entry var inlineFormulaRenderer: MarkdownRenderer? = nil
+}
+
+extension View {
+    /// Attaches `MathInlineImages` at the active reading size and wires its renderer for flicker-free text-size
+    /// reloads (#36114).
+    func mathInlineImages(web: Bool = true, typeSize: DynamicTypeSize? = nil, renderer: MarkdownRenderer = .shared) -> some View {
+        markdownInlineImageProvider(MathInlineImages(web: web, typeSize: typeSize, renderer: renderer))
+            .environment(\.inlineFormulaRenderer, renderer)
     }
 }
 

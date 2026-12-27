@@ -648,6 +648,29 @@ When the manager releases a task, it checks the saved to-do while committing a l
 cancelled, or already linked task leaves the queue. If a restart or disconnect leaves the launch outcome unknown, the card asks the
 owner to check the computer and Persona does not replay the launch automatically.
 
+#### Bind an extension usage source
+
+`quota_pool.source` also takes a direct usage source that an installed extension contributes
+(`docs/extensions/extensions.md`, "Usage extensions"). Its ID is `extension:<extension>/<contribution>`: the
+extension's manifest `id` and the `id` of its `usage` item with `direct: true`. Each part has 1 to 32 characters from
+`a-z`, `0-9`, `_` and `-`, starting with a letter or digit.
+
+```json
+{"quota_pool": {"source": "extension:example-usage/team_pool", "provider": "claude"}}
+```
+
+`provider` is `claude`, `codex`, `antigravity` or `auto` (the launcher's own provider), and must match the provider the
+extension reports for the accounts. A channel's `quota` takes the same source and provider. Any other source with `:`, `/` or a
+space is refused.
+
+An extension source has no account list, so the 30-minute wait above does not apply to it: that wait
+supports `relay` sources only. Its accounts' windows feed the check before every plan task start instead
+(`docs/assistant/model-profiles.md`, "Plan task dispatch"). When every account of the provider has a fresh window at 100% use with
+a known reset, the task stays unstarted and reports the earliest recovery. It can start when any account has room, has no
+usable reading, or has an out-of-date one: more than 6 hours old, including one over 3 days old that the usage bars no
+longer list, or from a source whose last read failed. A launcher with no binding does not
+read the source, unless it uses the same gateway address as a bound one.
+
 ## Not done
 
 - An Agent that starts but fails on its first turn (the gateway rejecting the model name; `session.start` succeeded) is not recorded from the session; periodic checks find it. Only a usage limit with a known reset is recorded from the session.

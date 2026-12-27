@@ -54,7 +54,6 @@ type threadPolicy struct {
 	ctx context.Context
 }
 
-func (p TrackPolicy) blocksThread() bool                     { return p.Redact || p.ConfirmOutbound }
 func (p threadPolicy) JustMe(m, sid string) bool             { return p.s.meetingHooks().JustMeNow(m, sid) }
 func (p threadPolicy) IxSensitive(ix proto.Interaction) bool { return p.s.ixSensitive(p.ctx, ix) }
 func (p threadPolicy) SessionSpaceBlocked(m, sid string) bool {
@@ -66,12 +65,12 @@ func (p threadPolicy) SessionMachine(sid string) string {
 func (p threadPolicy) NotedSpaces(ids []string) (map[string]string, error) {
 	return p.s.readNotedSpaces(p.ctx, ids)
 }
-func (p threadPolicy) SpaceBlocked(sp string) bool { return p.s.trackPolicy(p.ctx, sp).blocksThread() }
+func (p threadPolicy) SpaceBlocked(sp string) bool { return p.s.trackPolicy(p.ctx, sp).BlocksThread() }
 func (p threadPolicy) IxPolicyBlocked(ix proto.Interaction) bool {
-	return p.s.ixPolicy(p.ctx, ix).blocksThread()
+	return p.s.ixPolicy(p.ctx, ix).BlocksThread()
 }
 func (p threadPolicy) TextBlocked(tx, sid string) bool {
-	return p.s.exitPolicy(p.ctx, tx, sid, "").blocksThread()
+	return p.s.exitPolicy(p.ctx, tx, sid, "").BlocksThread()
 }
 
 func (s *Service) cardThreadCtx(ctx context.Context, todoID string, ix proto.Interaction) context.Context {

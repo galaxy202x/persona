@@ -209,7 +209,7 @@ func TestStyleOnlyChangeWhileBusyDeliversAndRecycles(t *testing.T) {
 	if !retire || !p1.retiring.Load() || held != cardV1 {
 		t.Fatalf("the busy process was not kept on its card and armed to recycle (retire=%v card=%q)", retire, held)
 	}
-	if _, _, err := p1.recordBackgroundTasksChanged(json.RawMessage(`[]`)); err != nil {
+	if _, _, err := p1.recordBackgroundTasksChanged(f.n, json.RawMessage(`[]`)); err != nil {
 		t.Fatal(err)
 	}
 	p1.mu.Lock()
@@ -226,47 +226,47 @@ func TestStyleOnlyChangeWhileBusyDeliversAndRecycles(t *testing.T) {
 	}
 }
 
-// A compaction keeps the card the conversation ran with, and takes the manager's current one when it says one.
+// A cold compaction keeps the frozen card until a previous compaction has allowed a refresh.
 func TestStyleInstructionsSurviveCompaction(t *testing.T) {
-	for _, refreshed := range []bool{false, true} {
-		t.Run("refreshed="+strconv.FormatBool(refreshed), func(t *testing.T) {
+	updated := strings.Replace(testToneCard, "Short", "Formal", 1)
+	for _, tc := range []struct {
+		name, current, want string
+		compacted           bool
+	}{
+		{"absent", "", testToneCard, false},
+		{"frozen", updated, testToneCard, false},
+		{"refreshed", updated, updated, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := cliPromptTest(t)
-			ctx, cwd := context.Background(), t.TempDir()
-			id, err := f.n.assistantSend(ctx, "", cwd, "claude", "Facts", nil, "", "", modelExecution{StyleInstructions: testToneCard})
+			id, err := f.n.assistantSend(t.Context(), "", t.TempDir(), "claude", "Facts", nil, "", "", modelExecution{StyleInstructions: testToneCard})
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.idle(t, id)
-			path := filepath.Join(t.TempDir(), id+".jsonl")
-			if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			f.n.mu.Lock()
-			f.n.paths[id] = path
-			f.n.mu.Unlock()
+			controlTranscript(t, f, id)
 			f.n.stopAssistant(id)
-			want := testToneCard
+			if tc.compacted {
+				f.n.contextCompacted(id)
+			}
 			f.fh.mu.Lock()
 			f.fh.model = map[string]any{"launcher": "claude"}
-			if refreshed {
-				want = strings.Replace(testToneCard, "Short", "Formal", 1)
-				f.fh.model["style_instructions"] = want
+			if tc.current != "" {
+				f.fh.model["style_instructions"] = tc.current
 			}
 			f.fh.mu.Unlock()
 			_ = os.Remove(filepath.Join(f.dir, "cli-argv"))
-			if err := f.n.assistantCompact(ctx, id, false); err != nil {
+			if err := f.n.assistantCompact(t.Context(), id, false); err != nil {
 				t.Fatal(err)
 			}
 			f.idle(t, id)
-			if f.proc(id).model.StyleInstructions != want {
-				t.Fatalf("the compacted conversation runs on %q, want %q", f.proc(id).model.StyleInstructions, want)
-			}
-			if st, _ := f.n.state.get(id); st.StyleInstructions != want {
-				t.Fatal("the compaction did not keep the card in state")
+			st, _ := f.n.state.get(id)
+			if got := f.proc(id).model.StyleInstructions; got != tc.want || st.StyleInstructions != tc.want {
+				t.Fatalf("card in process %q, state %q, want %q", got, st.StyleInstructions, tc.want)
 			}
 			// The runner starts the CLI on its own time: wait for its arguments before reading them.
 			cliWait(t, "the compacted process's arguments", func() bool { return f.file("cli-argv") != "" })
-			f.checkClaudeSystemPrompt(t, runtime.GOOS, want)
+			f.checkClaudeSystemPrompt(t, runtime.GOOS, tc.want)
 		})
 	}
 }
@@ -400,6 +400,8 @@ func TestRuntimeStyleInstructionsJoinPolicyAndNeverRefuse(t *testing.T) {
 	if st, _ := n.state.get(sid); st.SupervisionInstructions != policy || st.StyleInstructions != testToneCard {
 		t.Fatalf("state mixed the policy and the card: %+v", st)
 	}
+	// The card can change only at an opening refresh.
+	n.contextCompacted(sid)
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{{"session_id": sid, "cwd": dir, "status": "working"}}})
 	waitFor(t, "session working", func() bool { return listed(t, n)[sid].Status == "working" })
 	if err := send("New card while working", ""); err != nil {

@@ -94,11 +94,13 @@ func (h knowledgeHost) EveningClock() (int, int) {
 	defer cancel()
 	return h.s.schedule().EveningClock(ctx)
 }
-func (h knowledgeHost) FinalPasses(ctx context.Context)               { h.s.finalPasses(ctx) }
-func (h knowledgeHost) HubSweep(*kb.Engine)                           {}
-func (h knowledgeHost) MeetingRoomsSweep(context.Context, *kb.Engine) {}
-func (h knowledgeHost) MinutesDaysNow() int                           { return h.s.minutesDaysNow() }
-func (h knowledgeHost) RecordingAudioDaysNow() int                    { return h.s.recordingAudioDaysNow() }
+func (h knowledgeHost) FinalPasses(ctx context.Context) { h.s.finalPasses(ctx) }
+func (h knowledgeHost) HubSweep(*kb.Engine)             {}
+func (h knowledgeHost) MeetingRoomsSweep(ctx context.Context, e *kb.Engine) {
+	h.s.RecordingRuntime().SweepRooms(ctx, e)
+}
+func (h knowledgeHost) MinutesDaysNow() int        { return h.s.minutesDaysNow() }
+func (h knowledgeHost) RecordingAudioDaysNow() int { return h.s.recordingAudioDaysNow() }
 func (h knowledgeHost) RecordingHook(e *kb.Engine) {
 	if h.s.recordingModuleOn() && e != nil {
 		// Candidate mode owns minutes, titles, recaps and meeting events in its own process. The provider still keeps
@@ -112,7 +114,7 @@ func (h knowledgeHost) RecordingHook(e *kb.Engine) {
 func (h knowledgeHost) RecordingOn() bool                                                   { return h.s.recordingModuleOn() }
 func (h knowledgeHost) RecordingRoutes(func(http.ResponseWriter, *http.Request) *kb.Engine) {}
 func (h knowledgeHost) RecordingTextDaysNow() int                                           { return h.s.recordingTextDaysNow() }
-func (h knowledgeHost) RecordingWait(d time.Duration)                                       { h.s.recordingWait(d) }
+func (h knowledgeHost) RecordingWait(time.Duration)                                         {}
 func (h knowledgeHost) TranscriptionReadyCached() bool {
 	return h.s.transcriptionReady.CachedMeeting(h.s.transcriptionSource())
 }

@@ -9,11 +9,16 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistant/spacework/spaceretain"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// spaceOf/runSpace are the state-independent space helpers in spacework, kept as root aliases for the call sites.
+func spaceOf(c proto.Session) string  { return spacework.SpaceOf(c) }
+func runSpace(c proto.Session) string { return spacework.RunSpace(c) }
 
 type conversationSpaceStore interface {
 	NoteConversationSpaces(ctx context.Context, rows []db.ConversationSpace) error
@@ -70,7 +75,7 @@ func (s *Service) noteConversationSpaces(ctx context.Context, rows []db.Conversa
 	rows = slices.DeleteFunc(slices.Clone(rows), func(r db.ConversationSpace) bool {
 		return r.SessionID == "" || r.MachineID == "" || !s.trackKnown(ctx, r.Space)
 	})
-	rank := func(space string) int { return s.trackPolicy(ctx, space).strictness() }
+	rank := func(space string) int { return s.trackPolicy(ctx, space).Strictness() }
 	slices.SortStableFunc(rows, func(a, b db.ConversationSpace) int { return rank(b.Space) - rank(a.Space) })
 	b := &s.convSpaces
 	b.mu.Lock()
@@ -255,7 +260,7 @@ func (s *Service) conversationSpacesListed(machine string, list []proto.Session)
 	if !trustedMachine {
 		var needOrigin []string
 		for _, e := range entries {
-			if s.trackPolicy(ctx, e.space) != strictPolicy {
+			if s.trackPolicy(ctx, e.space) != sceneuse.StrictPolicy() {
 				needOrigin = append(needOrigin, e.sess.SessionID)
 			}
 		}
@@ -265,7 +270,7 @@ func (s *Service) conversationSpacesListed(machine string, list []proto.Session)
 	}
 	accepted := make([]listedEntry, 0, len(entries))
 	for _, e := range entries {
-		if trustedMachine || s.trackPolicy(ctx, e.space) == strictPolicy || s.sameMachine(machine, far[e.sess.SessionID]) {
+		if trustedMachine || s.trackPolicy(ctx, e.space) == sceneuse.StrictPolicy() || s.sameMachine(machine, far[e.sess.SessionID]) {
 			accepted = append(accepted, e)
 		}
 	}

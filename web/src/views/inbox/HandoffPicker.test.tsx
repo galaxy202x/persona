@@ -11,7 +11,7 @@ import { setToken } from "../../lib/api";
 import type { InboxItem } from "../../lib/inbox";
 import { resetTypedAsksForTests } from "../../lib/inbox-handoff";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
-import { queueToSession, sendToSession } from "../../lib/outbox";
+import { queueToSession, sendToSession } from "../../lib/outbox-ask";
 import { pinnedOrderKey } from "../../lib/sidebar-directions";
 import { getState } from "../../lib/store";
 import type { Session } from "../../lib/types";
@@ -21,7 +21,7 @@ import { handOffs, queueRowHandOff, rememberInboxHandOff } from "./handoff-send"
 
 vi.mock("../../lib/new-agent", async (orig) => ({ ...await orig<typeof import("../../lib/new-agent")>(), openNewAgent: vi.fn() }));
 vi.mock("../../lib/router", async (orig) => ({ ...await orig<typeof import("../../lib/router")>(), navigate: vi.fn() }));
-vi.mock("../../lib/outbox", async (orig) => ({ ...await orig<typeof import("../../lib/outbox")>(),
+vi.mock("../../lib/outbox-ask", async (orig) => ({ ...await orig<typeof import("../../lib/outbox-ask")>(),
   queueToSession: vi.fn(() => ({ id: "mock", sent: Promise.resolve(true) })), sendToSession: vi.fn(async () => true) }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

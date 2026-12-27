@@ -42,6 +42,7 @@ import (
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/toolfold"
@@ -488,6 +489,8 @@ type ScheduleRun struct {
 	QuietAt           time.Time `json:"quiet_at,omitzero"`
 	// WatchExtendedUntil bounds late notification correlation. The outcome write clips it to settlement time.
 	WatchExtendedUntil time.Time `json:"watch_extended_until,omitzero"`
+	// StateClaim is the saved state a recurring run may still replace once no watcher owns it (schedule_state.go).
+	StateClaim runStateClaim `json:"state_claim,omitzero"`
 	// Of is when the scheduler started this run (the task's LastRun then; "Run now"'s tap): a run that finishes after a
 	// newer one started is history only, it does not overwrite the newer one's status (recordRun).
 	Of                time.Time `json:"run_started_at,omitzero"`
@@ -1281,7 +1284,7 @@ func (c *Component) ToolScheduleFollowup(ctx context.Context, machine, sessionID
 		}
 	}
 	if t.Repeat != RepeatOnce {
-		if a.Launcher != nil && *a.Launcher != "" && !launcherName.MatchString(*a.Launcher) {
+		if a.Launcher != nil && *a.Launcher != "" && !validTaskLauncherName(*a.Launcher) {
 			return "", i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*a.Launcher)})
 		}
 		if nonEmpty(tier) {
@@ -1932,7 +1935,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			}
 		}
 	}
-	if a.ID == "" && a.Launcher != nil && *a.Launcher != "" && !launcherName.MatchString(*a.Launcher) {
+	if a.ID == "" && a.Launcher != nil && *a.Launcher != "" && !validTaskLauncherName(*a.Launcher) {
 		return "", i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*a.Launcher)})
 	}
 	approveNotice := a.Push != nil && *a.Push == "every"
@@ -2303,7 +2306,9 @@ func (s *Component) askBriefingNotice(ctx context.Context, machine, self string,
 	return err == nil && answer.UserAllowed(), err
 }
 
-var launcherName = lazyre.New(`^[A-Za-z_][A-Za-z0-9_-]*$`)
+func validTaskLauncherName(name string) bool {
+	return shellcmd.NameRe.MatchString(name) || proto.ValidAgyProfileLauncher(name)
+}
 
 // pageRoutineMinMinutes is the minimum gap between two runs of a dashboard-bound routine (at most hourly).
 const pageRoutineMinMinutes = 60
@@ -2421,7 +2426,7 @@ func CheckTask(t *Task, now time.Time) error {
 	if err := checkCatchUpWindow(t); err != nil {
 		return err
 	}
-	if t.Launcher != "" && !launcherName.MatchString(t.Launcher) {
+	if t.Launcher != "" && !validTaskLauncherName(t.Launcher) {
 		return i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(t.Launcher)})
 	}
 	if t.PermissionMode != "" && !slices.Contains(proto.PermissionModes, t.PermissionMode) {
@@ -3215,6 +3220,10 @@ func (c *Component) startScheduledRunTracked(run ScheduleRun, t Task, m *assista
 	if m == nil {
 		run.Phase = assistantwire.ScheduleUnconfirmed
 	}
+	if t.StateRunKey != "" {
+		// The record keeps the revision the prompt was built from: it is what recognizes this run after a restart.
+		run.StateClaim = runStateClaim{Bound: true, Base: t.StateNote.Rev()}
+	}
 	id := c.RecordRun(run)
 	if m == nil || id == "" {
 		c.EndRound(run.MachineID, run.SessionID, t.ID, run) // no watcher to see its turn end: its plans ask
@@ -3328,12 +3337,10 @@ func (c *Component) noteWatchExtension(run ScheduleRun, deadline time.Time) {
 }
 
 func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.Device, opts ...ScheduledRunWatch) {
-	preserveDraft := false
-	defer func() {
-		if !preserveDraft {
-			c.takeTaskStateDraft(t.StateRunKey)
-		}
-	}()
+	// The draft never outlives its watcher. A watch that ends without a verdict on the run (it timed out, or the run
+	// waits for the owner) saves what the run already staged; every other exit drops it as before (#42882).
+	saveStagedState := false
+	defer func() { c.closeTaskStateDraft(t.StateRunKey, run, saveStagedState) }()
 	c.RegisterFailureNoticeRun(t, run) // a directly watched run (tests, an older path) is ordered too
 	var watch ScheduledRunWatch
 	if len(opts) > 0 {
@@ -3342,6 +3349,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	baseCtx := db.Background(c.host.RunCtx())
 	watchStart := c.scheduleNow()
 	capAt := c.runWatchCapAt(run.At, watchStart)
+	c.holdTaskStateDraft(t.StateRunKey, capAt) // the draft is this watch's: time before the run started is not counted
 	quiet := cmp.Or(c.watchQuiet, RunWatchTimeout)
 	deadline := watch.deadline
 	if deadline.IsZero() {
@@ -3499,6 +3507,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 				c.EndRound(m.ID, run.SessionID, t.ID, run)
 				return // manager is shutting down: keep the watching record in delayed_waits for the next manager
 			}
+			saveStagedState = true
 			finishUnknown("watch_timeout")
 			return
 		}
@@ -3578,6 +3587,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 					// The slow-first-output and phased non-concrete needs-you tests cover this deliberate semantic adaptation.
 					needsYouSettled := settlement.exitReason == "needs_you" && schedulewatch.ConcreteUserWait(failedSession)
 					if needsYouSettled || settlement.exitReason == "hard_stop" || settlement.exitReason == "turn_error" {
+						saveStagedState = needsYouSettled
 						unconfirmed()
 						cancelVerify()
 						return
@@ -3638,13 +3648,8 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 			// A run with staged state is successful only after that state (and, for a page routine, its verified reading)
 			// has been saved. Until then the record stays in flight and the original round and draft retain ownership.
 			if t.StateRunKey != "" {
-				err := c.FinishTaskState(ctx, t, run)
-				if err == nil || errors.Is(err, errTaskStateDraftChanged) {
-					// FinishTaskState has durably saved its snapshot and deleted only that exact draft. Do not let the
-					// watcher's general cleanup delete a newer value staged during or after that commit.
-					preserveDraft = true
-				}
-				if err != nil {
+				// FinishTaskState saves and closes the draft in one step: a write after it takes the late path.
+				if err := c.FinishTaskState(ctx, t, run); err != nil {
 					settlement.exitReason = "state_save_unknown"
 					logSettlement(settlement)
 					finishUnknown("state_save_unknown")
@@ -3716,14 +3721,17 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	briefing := t.PreparedBriefing
 	now := time.Now()
 	hasPendingWake := c.hasPendingTransientWake(m.ID, run.SessionID)
+	// The runtime already tried recovery or could not safely continue. Preserve
+	// failure reporting, but never spend another retry on this logical input.
+	runtimeStopped := sessionCode == proto.TurnErrorRuntimeRetryStopped
 	rec := scheduledRecovery{}
-	if !run.Retried && !hasPendingWake && backoffCode == "" {
+	if !runtimeStopped && !run.Retried && !hasPendingWake && backoffCode == "" {
 		rec = c.runRecovery(ctx, m.ID, run.SessionID, failedSession, hasSession, full, now)
 	}
 	retryPolicy := c.transientRetryPolicy()
 	legacyFinalRetry := run.Retried && run.transientAttempt == 0
 	alreadyNotified := c.turnAlreadyNotified(ctx, m.ID, run.SessionID, failedSession)
-	transientTurn := isTransientTurnFailure(failedSession, sessionCode, textCode, full)
+	transientTurn := !runtimeStopped && isTransientTurnFailure(failedSession, sessionCode, textCode, full)
 	if !run.Manual && !briefing && !hasPendingWake && !rec.ok && !alreadyNotified &&
 		retryPolicy.canRetryWatch(legacyFinalRetry, run.transientAttempt) &&
 		transientTurn {
@@ -3788,7 +3796,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	}
 	usageLimitFallback := rec.ok && rec.usageLimit
 	launcherFallback := isLauncherFallbackTurnFailure(failedSession, sessionCode, textCode, full)
-	fallbackEligible := !hasPendingWake && !rec.resumes && !failedSession.TurnErrorResumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
+	fallbackEligible := !runtimeStopped && !hasPendingWake && !rec.resumes && !failedSession.TurnErrorResumes && !alreadyNotified && (usageLimitFallback || launcherFallback)
 	reran, escalated := c.fallBackOrEscalate(ctx, t, run, m.ID, text, fallbackEligible)
 	delivered := true
 	if reran || escalated {
@@ -3806,7 +3814,7 @@ func (c *Component) WatchScheduledRun(run ScheduleRun, t Task, m assistantwire.D
 	if reran {
 		return
 	}
-	if run.Retried {
+	if run.Retried || runtimeStopped {
 		return
 	}
 	if hasPendingWake {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -331,8 +332,19 @@ func HasSession(err error) bool {
 	return err == nil || RPCCode(err) == proto.CodeNotLoaded
 }
 
-// RuntimeCloseParams constructs the companion session.close RPC payload with optional force or guarded idle-retire fields.
-func RuntimeCloseParams(sessionID string, force, idleRetire, allowIdleRetire bool, expectedRev *int64, expectedUpdatedAt, interactionID string, interactionIDs []string) map[string]any {
+// CloseCancelMeta resolves the cancellation source and reason for a runtime session.close RPC.
+func CloseCancelMeta(force, idleRetire, allowIdleRetire bool, source, reason string) (string, string) {
+	defaultReason := "close"
+	if idleRetire && allowIdleRetire {
+		defaultReason = "idle_retire"
+	} else if force {
+		defaultReason = "force_close"
+	}
+	return nodekit.ResolveCancelMeta("session_close", defaultReason, source, reason)
+}
+
+// RuntimeCloseParams constructs the companion session.close RPC payload with optional force, guarded idle-retire, and cancel metadata fields.
+func RuntimeCloseParams(sessionID string, force, idleRetire, allowIdleRetire bool, expectedRev *int64, expectedUpdatedAt, interactionID string, interactionIDs []string, sourceReason ...string) map[string]any {
 	closeParams := map[string]any{"session_id": sessionID}
 	if force {
 		closeParams["force"] = true
@@ -355,7 +367,27 @@ func RuntimeCloseParams(sessionID string, force, idleRetire, allowIdleRetire boo
 			closeParams["expected_updated_at"] = expectedUpdatedAt
 		}
 	}
+	var source, reason string
+	if len(sourceReason) > 0 {
+		source = sourceReason[0]
+	}
+	if len(sourceReason) > 1 {
+		reason = sourceReason[1]
+	}
+	nodekit.ApplyCancelMeta(closeParams, source, reason)
 	return closeParams
+}
+
+// RuntimeSendNowParams builds the companion session.queue.send_now RPC payload along with resolved cancel metadata.
+func RuntimeSendNowParams(sessionID string, stopBackground bool, source, reason string) (map[string]any, string, string) {
+	defaultSource, defaultReason := "send_now", "promote_queued"
+	if stopBackground {
+		defaultSource, defaultReason = "send_now_stop_background", "stop_background"
+	}
+	resolvedSource, resolvedReason := nodekit.ResolveCancelMeta(defaultSource, defaultReason, source, reason)
+	params := map[string]any{"session_id": sessionID, "stop_background": stopBackground}
+	nodekit.ApplyCancelMeta(params, resolvedSource, resolvedReason)
+	return params, resolvedSource, resolvedReason
 }
 
 // SessionQueueEditParams parses and builds the companion session.queue.edit RPC payload.

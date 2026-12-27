@@ -29,26 +29,37 @@ func TestUnimplementedContractOperationsAndResolvedQueryAreRejected(t *testing.T
 	}
 	beforeBytes := append([]byte(nil), initialResp.Body.Bytes()...)
 
-	// ?resolved=<host> is explicitly rejected before ui_placements_resolved_v1 is implemented.
-	for _, path := range []string{
-		assistantwire.UIPlacementsPath + "?resolved=web",
-		assistantwire.UIPlacementsPath + "?view=" + assistantwire.CapabilityUIPlacementsEntryPresentationV1 + "&resolved=web",
-	} {
-		w := uiPlacementRequest(mux, http.MethodGet, path, "home-hub", "full", nil)
-		got := response[assistantwire.UIPlacementRejection](t, w, http.StatusBadRequest)
-		if got.Code != assistantwire.UIPlacementRejectCodeInvalidOperation || got.Reread {
-			t.Fatalf("GET %s rejection = %+v, want invalid_operation without reread", path, got)
-		}
+	// ?resolved=<host> without entry-presentation view is invalid_operation; with a valid view but without an
+	// injected released catalog, the route returns 503 ui_placements_unavailable rather than silently falling back.
+	wMissingView := uiPlacementRequest(mux, http.MethodGet, assistantwire.UIPlacementsPath+"?resolved=web", "home-hub", "full", nil)
+	gotMissingView := response[assistantwire.UIPlacementRejection](t, wMissingView, http.StatusBadRequest)
+	if gotMissingView.Code != assistantwire.UIPlacementRejectCodeInvalidOperation || gotMissingView.Reread {
+		t.Fatalf("GET ?resolved=web rejection = %+v, want invalid_operation without reread", gotMissingView)
+	}
+	wUninjected := uiPlacementRequest(mux, http.MethodGet,
+		assistantwire.UIPlacementsPath+"?view="+assistantwire.CapabilityUIPlacementsEntryPresentationV1+"&resolved=web",
+		"home-hub", "full", nil)
+	var uninjectedErr struct {
+		Code string `json:"code"`
+	}
+	uninjectedErr = response[struct {
+		Code string `json:"code"`
+	}](t, wUninjected, http.StatusServiceUnavailable)
+	if uninjectedErr.Code != assistantwire.CodeUIPlacementsUnavailable {
+		t.Fatalf("GET uninjected ?resolved=web code = %q, want %q", uninjectedErr.Code, assistantwire.CodeUIPlacementsUnavailable)
 	}
 
-	// apply_plan and take_over_timeline are explicitly rejected before server implementation, alone or mixed.
+	// Without a real PlanCatalogSource injected, apply_plan fails closed with 503 ui_placements_unavailable.
 	limit := 2
 	cases := []struct {
-		name string
-		ops  []assistantwire.UIPlacementOp
+		name       string
+		ops        []assistantwire.UIPlacementOp
+		wantStatus int
+		wantCode   string
+		wantReread bool
 	}{
 		{
-			name: "apply_plan_only",
+			name: "apply_plan_only_without_catalog",
 			ops: []assistantwire.UIPlacementOp{{
 				Op:         assistantwire.UIPlacementOpApplyPlan,
 				Revision:   initial.Layout.Revision,
@@ -57,9 +68,12 @@ func TestUnimplementedContractOperationsAndResolvedQueryAreRejected(t *testing.T
 				Source:     &assistantwire.UIPlacementPlanSource{Kind: assistantwire.UIPlacementPlanSourceKindRecommendation},
 				Selected:   []string{"core/conversation.header:core/conversation.tasks:visibility"},
 			}},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   assistantwire.CodeUIPlacementsUnavailable,
+			wantReread: false,
 		},
 		{
-			name: "apply_plan_mixed_with_valid_edit",
+			name: "apply_plan_mixed_with_valid_edit_without_catalog",
 			ops: []assistantwire.UIPlacementOp{
 				{
 					Op:     assistantwire.UIPlacementOpSetLimit,
@@ -75,31 +89,9 @@ func TestUnimplementedContractOperationsAndResolvedQueryAreRejected(t *testing.T
 					Selected:   []string{"core/conversation.header::limit"},
 				},
 			},
-		},
-		{
-			name: "take_over_timeline_only",
-			ops: []assistantwire.UIPlacementOp{{
-				Op:                   assistantwire.UIPlacementOpTakeOverTimeline,
-				Revision:             initial.Layout.Revision,
-				RecommendationDigest: initial.Recommendation.Digest,
-				KeepInactiveChoices:  true,
-			}},
-		},
-		{
-			name: "take_over_timeline_followed_by_timeline_edit",
-			ops: []assistantwire.UIPlacementOp{
-				{
-					Op:                   assistantwire.UIPlacementOpTakeOverTimeline,
-					Revision:             initial.Layout.Revision,
-					RecommendationDigest: initial.Recommendation.Digest,
-				},
-				{
-					Op:       assistantwire.UIPlacementOpSetTimelinePosition,
-					Scope:    "global",
-					ClassID:  assistantwire.UIPlacementTimelineClassIDSupervision,
-					Position: assistantwire.UIPlacementTimelinePositionOutside,
-				},
-			},
+			wantStatus: http.StatusServiceUnavailable,
+			wantCode:   assistantwire.CodeUIPlacementsUnavailable,
+			wantReread: false,
 		},
 	}
 	for _, tc := range cases {
@@ -116,9 +108,18 @@ func TestUnimplementedContractOperationsAndResolvedQueryAreRejected(t *testing.T
 			w := uiPlacementRequest(mux, http.MethodPatch,
 				assistantwire.UIPlacementsPath+"?view="+assistantwire.CapabilityUIPlacementsEntryPresentationV1+"&timeline=1",
 				"home-hub", "full", body)
-			got := response[assistantwire.UIPlacementRejection](t, w, http.StatusBadRequest)
-			if got.Code != assistantwire.UIPlacementRejectCodeUnknownOperation || got.Reread {
-				t.Fatalf("PATCH %s rejection = %+v, want unknown_operation without reread", tc.name, got)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("PATCH %s status = %d, want %d (body: %s)", tc.name, w.Code, tc.wantStatus, w.Body.String())
+			}
+			var got struct {
+				Code   string `json:"code"`
+				Reread bool   `json:"reread"`
+			}
+			if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode %s body %q: %v", tc.name, w.Body.String(), err)
+			}
+			if got.Code != tc.wantCode || got.Reread != tc.wantReread {
+				t.Fatalf("PATCH %s rejection = %+v, want code=%q reread=%v", tc.name, got, tc.wantCode, tc.wantReread)
 			}
 		})
 	}

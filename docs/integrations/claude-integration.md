@@ -464,7 +464,7 @@ usage record is bypassed — the MCP server unpacks the envelope and runs the or
 `mcp.call` chain under its real name.
 
 - **The card shows the real action.** The node hook unpacks the meta-call before building the card
-  (`node/hooks.go`, shared pure mapping in `server/internal/compat/mcp.go`): the card title, summary and risk
+  (`node/hook_permission.go`, shared pure mapping in `server/internal/compat/mcp.go`): the card title, summary and risk
   classification use the inner tool name and arguments (for example `mail_send` with its recipients), and the same
   canonical name drives tool-view correlation, runtime permission cards and the Codex live-tool status row. A
   malformed envelope or empty inner name falls back to the meta name instead of guessing.
@@ -766,7 +766,7 @@ engine: the same pick, the same message that carries it out, the same time bound
   does not keep the handoff for the next message. The late-Codex watcher belongs to its connection's Node: a resident
   node that reconnects within those five minutes loses the late join, and the conversation is two rows. A hidden
   earlier Codex thread still takes a message sent to its id directly (the web opens the conversation's row instead).
-  While the watcher looks, its pane counts as a Codex starting (`codexStarting`: a node self-update waits) and it
+  While the watcher looks, its pane counts as a Codex starting (`PaneBook.MarkStarting`: a node self-update waits) and it
   answers Codex's trust and update screens there, for up to five minutes.
 
 ## Live status and model retries (#887)
@@ -1257,6 +1257,14 @@ Test results:
   Node therefore follows the pane after every allow it hands a hook; a dialog still there lists the Agent as blocked and the phone gets the
   dialog itself as a screen card (`docs/protocol/agent-states.md`, "An allow Claude did not take"). The screen card's `rev` leaves the
   countdown out (#571), so the answer holds while it ticks.
+- **Ordinary `PermissionRequest` allows must omit unmodified `updatedInput`** (#43204, measured on 2.1.353 with isolated `CLAUDE_CONFIG_DIR`):
+  when a `PermissionRequest` hook returns `decision: {behavior: "allow", updatedInput: <same tool_input>}`, Claude Code treats the call as a
+  rewritten input and re-runs `safetyCheck` / `circuitBreaker: "dangerousRemoval"` (for example zsh `${(f)x}` expansion or `false && rm -rf <workspace>`),
+  immediately rejecting the already-approved call (`is_error: true`, `toolDenialKind: "permission-rule"`). Returning plain `{behavior: "allow"}`
+  (plus `updatedPermissions` when Always Allow is chosen) lets Claude Code accept the hook decision directly for both safety checks and
+  default-mode built-in / MCP / folded `persona_tool_call` calls. Keep `updatedInput` only where the hook genuinely supplies or rewrites input:
+  `AskUserQuestion` (`updatedInput.answers`), `ExitPlanMode` (`updatedInput` + `setMode`), and edited `PreToolUse` Lark sends. The `#3752`
+  terminal screen-card fallback (`allowwatch.go`) stays in place for dialogs Claude still does not release via hook allow.
 - **ExitPlanMode uses PermissionRequest, not PreToolUse** (PreToolUse matcher does not trigger in bypass mode).
   - Approval: `decision: {behavior: "allow", updatedInput: <original input>, updatedPermissions: [{type: "setMode", mode: "bypassPermissions", destination: "session"}]}`. **Plain `{behavior: "allow"}` does not work; TUI still asks “Would you like to proceed?”**
   - **The mode after the plan (#3784)**: a session started in plan mode records the mode it goes on in once its plan is approved (`plan_then` on `session.start`, kept in the node's session state): what a writable start with no mode of its own would run in (the assistant's default permission mode, else the computer's Claude Code `permissions.defaultMode`, else Ask every step), filled in by the manager for the apps' New Agent, `task_plan`, `agent_start` and dispatched tasks. The plan interaction carries the recorded mode as `plan_then`; the card shows that one following mode, and the manager and node both prefer it over a mode sent by an older client, so the answer's history and Claude's `setMode` agree (Allow All when none was recorded and the answer names no mode, as before). The terminal's own dialog may decide the plan while the card still waits, so the node watches the footer from the moment the card is raised until the card is answered, for at most 10 minutes (a plan approved there with "manually approve" is followed at once by a permission dialog that hides the footer until it is answered): once the footer shows a mode other than plan, the plan was approved there, and the node presses the session over to the recorded mode when the dialog picked another (`server/internal/node/planthen.go`). A plan sent back stays in plan mode and is left alone. When the recorded mode is Allow All the session is started with `--allow-dangerously-skip-permissions` beside `--permission-mode plan`, so that mode is in its shift+tab cycle: the hook's `setMode`, the correction above and a later `…/modes` call can all reach it. The same watch runs for every plan card, with or without a recorded mode: the plan dialog hides the footer, so once the footer is back the terminal decided the plan (approved or sent back) and the card that still waited is withdrawn as `dismissed` (decided on the computer), where a hook that merely went away is `cancelled`. So a plan's history says where it was decided: `resolved` with the user's answer on a card, `dismissed` with `answered_by: "terminal"` when the terminal decided it (approved or sent back), and `answered_by: "assistant"` when a supervising conversation answered.

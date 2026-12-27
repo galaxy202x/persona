@@ -1,0 +1,6 @@
+{
+  "description": "Shrink-only baseline of high-confidence XSS sinks in extensions/ non-test Go code: html/template trust casts of dynamic values (template.HTML/JS/JSStr/CSS/HTMLAttr/URL/Srcset), text/template execution into a text/html HTTP response writer (directly or through a buffer flushed to it), and unescaped dynamic fmt/io/Write output into a text/html response. Counts may stay the same or decrease, never increase; files not listed allow 0. Prefer html/template autoescaping, html.EscapeString/url.QueryEscape/url.PathEscape, or json.Marshal at the sink. Entries retained here are intentional trust boundaries (for example HTML serialized by an HTML parser/renderer) or live in avoided/open-PR directories.",
+  "files": {
+    "extensions/relingo/preview.go": 1
+  }
+}

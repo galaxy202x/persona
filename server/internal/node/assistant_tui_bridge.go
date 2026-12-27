@@ -11,9 +11,10 @@ import (
 	"os/exec"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/assistant/tuisubmit"
 )
 
 // `personad assistant-tui`: one assistant conversation's interactive Claude Code, as the node sees a claude -p
@@ -21,19 +22,6 @@ import (
 // claude -p, and its stdout is the stream-json claude -p prints. The interactive side (tmux, the screen, the
 // transcript) is assistant_tui_term.go; where it cannot run (no tmux, Windows) the start fails and the print-mode
 // command runs instead (fallback).
-
-// tuiOut writes stream-json lines, one writer at a time.
-type tuiOut struct {
-	mu sync.Mutex
-	w  io.Writer
-}
-
-func (o *tuiOut) emit(v map[string]any) {
-	line, _ := json.Marshal(v)
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	_, _ = o.w.Write(append(line, '\n'))
-}
 
 // AssistantTUI runs the bridge; it returns the process's exit status.
 func AssistantTUI(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -65,7 +53,7 @@ func AssistantTUI(args []string, stdin io.Reader, stdout, stderr io.Writer) int 
 			}
 		}
 	}()
-	b := &tuiBridge{spec: spec, out: &tuiOut{w: stdout}, stderr: stderr}
+	b := &tuiBridge{spec: spec, out: tuisubmit.NewStream(stdout), stderr: stderr}
 	return b.run(ctx, lines, stdout)
 }
 
@@ -74,15 +62,6 @@ type tuiControl struct {
 	Type      string         `json:"type"`
 	RequestID string         `json:"request_id"`
 	Request   map[string]any `json:"request"`
-}
-
-// answer answers a control request: nil err is success.
-func (o *tuiOut) answer(id string, err error) {
-	r := map[string]any{"subtype": "success", "request_id": id}
-	if err != nil {
-		r = map[string]any{"subtype": "error", "request_id": id, "error": err.Error()}
-	}
-	o.emit(map[string]any{"type": "control_response", "response": r})
 }
 
 // fallback runs the print-mode command in place of the interactive one that did not start, after saying so: the
@@ -103,7 +82,7 @@ func (b *tuiBridge) fallback(ctx context.Context, reason string, pending [][]byt
 		return 1
 	}
 	// Said once claude -p runs; the node does not take it for a start (tuiFallbackLine): claude -p's own lines are.
-	b.out.emit(map[string]any{"type": "system", "subtype": tuiFallbackSubtype, "reason": reason})
+	b.out.Emit(map[string]any{"type": "system", "subtype": tuiFallbackSubtype, "reason": reason})
 	submitter := b.submitter()
 	submitter.GiveUp(b.replayInputs) // claude -p takes the newer messages now
 	go submitter.ForwardFallback(ctx, w, pending, lines)

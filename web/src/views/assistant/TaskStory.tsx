@@ -1,9 +1,12 @@
-import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { formatDate, t } from "../../i18n";
 import { errorText } from "../../lib/api";
 import { stripBase } from "../../lib/base";
 import { hubLinkTarget } from "../../lib/link-more";
 import { ago } from "../../lib/format";
+import { appSocketReady, onAppSocket } from "../../lib/store";
+import { onTodoReadsChanged } from "../../lib/todo-read-changes";
+import { domainDetailGeneration } from "../../lib/domain-detail-cache";
 import { fetchTodoJourney, type TodoJourney, type TodoJourneyEvent } from "../../lib/task-story-journey";
 import { storyEvidenceURL, taskStory, taskStoryEventText, type TaskStory } from "../../lib/task-story";
 import type { TaskGlance } from "../../lib/task-glance";
@@ -101,13 +104,13 @@ export function TaskStoryLatestChange({ story, todo, now, compact = true, showRe
           ? <time dateTime={shown.at} title={formatDate(shown.at, { dateStyle: "medium", timeStyle: "short" })}>{ago(shown.at, now)}</time>
           : t("task-story.age_unknown")}
       </span>}
-      {shown && storyPlacement.showLatestClaim && <ClaimEvidence todoId={todo.id} claim={shown} compact={compact} placementId={TASK_STORY_LATEST_CLAIM} />}
+      {shown && storyPlacement.showLatestClaim && <>{!compact && " "}<ClaimEvidence todoId={todo.id} claim={shown} compact={compact} placementId={TASK_STORY_LATEST_CLAIM} /></>}
       {change && recorded && <div data-task-story-recorded data-story-verification="recorded" className="basis-full min-w-0 text-ink-2">
         <span>{t("task-story.latest_recorded", { change: recorded.text })}</span>
         {recorded.at && Number.isFinite(Date.parse(recorded.at)) && <> · <time className="text-submeta text-ink-3" dateTime={recorded.at}>{ago(recorded.at, now)}</time></>}
         {storyPlacement.showRecordedClaim && <ClaimEvidence todoId={todo.id} claim={recorded} compact={compact} placementId={TASK_STORY_RECORDED_CLAIM} />}
       </div>}
-      {story.workers > 1 && <span data-task-story-workers className="shrink-0 text-submeta text-ink-3">{t("task-story.workers", { count: story.workers })}</span>}
+      {story.workers > 1 && <span data-task-story-workers className="shrink-0 text-submeta text-ink-3">{!compact && " "}{t("task-story.workers", { count: story.workers })}</span>}
       {reported && <div data-task-story-reported data-story-confidence="reported" className="basis-full min-w-0 text-ink-2">
         <span className="font-medium text-orange">{t("task-story.reported_label")}</span>{" "}
         <span className="[overflow-wrap:anywhere]">{reported.text}</span>
@@ -119,7 +122,7 @@ export function TaskStoryLatestChange({ story, todo, now, compact = true, showRe
   );
 }
 
-export function TaskStoryCurrentMeta({ story, showStatus = true }: { story: TaskStory; showStatus?: boolean }) {
+export function TaskStoryCurrentMeta({ story, showStatus = true, stale }: { story: TaskStory; showStatus?: boolean; stale?: boolean }) {
   return (
     <div data-task-story-current data-task-story-source-revision={story.sourceRevision} className="min-w-0 space-y-1 text-meta text-ink-2">
       {showStatus && story.current && <div className="min-w-0">
@@ -129,6 +132,7 @@ export function TaskStoryCurrentMeta({ story, showStatus = true }: { story: Task
       </div>}
       <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-label text-ink-3">
         <span>{t("task-story.current_situation")}</span>
+        {stale && <span role="status" className="text-status-needs-ink" data-task-story-stale="">{t("task-story-diagram.stale")}</span>}
         {story.asOf && Number.isFinite(Date.parse(story.asOf))
           ? <time data-task-story-as-of dateTime={story.asOf}>{t("task-story.as_of", { time: formatDate(story.asOf, { dateStyle: "medium", timeStyle: "short" }) })}</time>
           : <span data-task-story-as-of-unknown data-story-confidence="unknown">{t("task-story.as_of_unknown")}</span>}
@@ -142,12 +146,14 @@ interface JourneyState {
   key: string;
   status: "loading" | "ready" | "error";
   journey?: TodoJourney | null;
+  generation?: number;
   error?: unknown;
 }
 
 interface SharedJourney {
   key: string;
   state: JourneyState;
+  stale: boolean;
   retry: () => void;
   selectedNodeId: TaskStoryDiagramSlot | null;
   selectNode: (node: TaskStoryDiagramSlot | null) => void;
@@ -166,7 +172,7 @@ export function TaskStorySummary({ todo, glance, showStatus = false }: { todo: T
   const narrow = useMedia(ONE_PANE);
   const storyPlacement = projectTaskStory(publicPlacements, narrow ? "compact" : "regular");
   return <div className="min-w-0 space-y-2 rounded-control bg-surface p-3 shadow-hairline">
-    <TaskStoryCurrentMeta story={story} showStatus={showStatus} />
+    <TaskStoryCurrentMeta story={story} showStatus={showStatus} stale={shared?.key === journeyKey(todo) && shared.stale} />
     {storyPlacement.showSummaryChange &&
       <TaskStoryLatestChange story={story} todo={todo} now={now} compact={false} placementId={TASK_STORY_SUMMARY_CHANGE} />}
   </div>;
@@ -204,35 +210,67 @@ function EventList({ events, todoId }: { events: readonly TodoJourneyEvent[]; to
   </li>)}</ul>;
 }
 
-function useJourney(todo: Pick<Todo, "id" | "manager" | "updated_at">) {
-  const { id, manager, updated_at } = todo;
+function useJourney(todo: Todo) {
+  const { id, manager, updated_at, card_version, decision_review, decision_later, ask } = todo;
   const key = journeyKey(todo);
-  const [retry, setRetry] = useState(0);
+  // The connection pill has a grace period. The evidence must go stale at the actual drop,
+  // and stay stale until a read started after the next authenticated hello succeeds.
+  const [{ online, generation }, setFeed] = useState(() => ({ online: appSocketReady(), generation: 0 }));
+  useEffect(() => {
+    const sync = (up: boolean) => setFeed((feed) => feed.online === up ? feed
+      : { online: up, generation: feed.generation + (up ? 1 : 0) });
+    const unsubscribe = onAppSocket(sync);
+    sync(appSocketReady());
+    return unsubscribe;
+  }, []);
+  const retry = useCallback(() => setFeed((feed) => ({ ...feed, generation: feed.generation + 1 })), []);
+  // The settled push loop signals "detail" for an unchanged revision or invalidates
+  // the whole detail cache before a full read. Ignore ordinary list reads.
+  useEffect(() => {
+    let previous = domainDetailGeneration(id).global;
+    return onTodoReadsChanged((change) => {
+      if (change === undefined) {
+        // Only the completed list read consumes its epoch. A different task can
+        // publish a write while that read is still in flight.
+        const current = domainDetailGeneration(id).global;
+        if (current !== previous) retry();
+        previous = current;
+      } else if (change === "detail" ||
+        (typeof change === "object" && change.id === id && (!change.manager || !manager || change.manager === manager))) retry();
+    });
+  }, [id, manager, retry]);
   const [state, setState] = useState<JourneyState>({ key, status: "loading" });
+  // A dismissal, undo or deferral changes the visible round without editing the task.
   useEffect(() => {
     const controller = new AbortController();
     // Refresh a loaded task in place. A task/manager switch is loading immediately through the keyed render below.
     setState((current) => current.key === key && current.status === "ready" ? { ...current, error: undefined } : { key, status: "loading" });
     void fetchTodoJourney(id, manager, controller.signal).then((journey) => {
-      if (!controller.signal.aborted) setState({ key, status: "ready", journey });
+      if (!controller.signal.aborted) setState({ key, status: "ready", generation, journey });
     }, (error: unknown) => {
       if (!controller.signal.aborted) setState((current) => current.key === key && current.status === "ready"
         ? { ...current, error }
         : { key, status: "error", error });
     });
     return () => controller.abort();
-  }, [id, manager, updated_at, retry, key]);
+  }, [id, manager, updated_at, card_version, generation, key, ask?.asked_at,
+    decision_review?.review_at, decision_review?.dismissal_id, decision_later?.receipt]);
   const current: JourneyState = state.key === key ? state : { key, status: "loading" };
-  return { state: current, retry: () => setRetry((value) => value + 1) };
+  const stale = current.status === "ready" && (!online || current.generation !== generation || current.error !== undefined);
+  return { state: current, stale, retry };
 }
 
 export function TaskStoryJourneyProvider({ todo, children }: { todo: Todo; children: ReactNode }) {
-  const { state, retry } = useJourney(todo);
+  const journey = useJourney(todo);
   const key = journeyKey(todo);
   const [selected, setSelected] = useState<{ key: string; node: TaskStoryDiagramSlot } | null>(null);
   const selectedNodeId = selected?.key === key ? selected.node : null;
   const selectNode = (node: TaskStoryDiagramSlot | null) => setSelected(node ? { key, node } : null);
-  return <TaskStoryJourneyContext.Provider value={{ key, state, retry, selectedNodeId, selectNode }}>{children}</TaskStoryJourneyContext.Provider>;
+  return <TaskStoryJourneyContext.Provider value={{ key, ...journey, selectedNodeId, selectNode }}>{children}</TaskStoryJourneyContext.Provider>;
+}
+
+function backsNode(event: TodoJourneyEvent, ids: readonly string[]) {
+  return ids.includes(event.id) || (event.ref !== undefined && ids.includes(event.ref));
 }
 
 export function TaskStoryDiagramScene({ todo }: { todo: Todo }) {
@@ -248,7 +286,17 @@ export function TaskStoryDiagramScene({ todo }: { todo: Todo }) {
   const journey = matches && shared.state.status === "ready" ? shared.state.journey : undefined;
   const story = useMemo(() => taskStoryDiagramStory(todo, journey), [todo, journey]);
   if (!matches || !shared || !visible || shared.state.status !== "ready") return null;
-  return <TaskStoryDiagram story={story} connected={!shared.state.error} narrow={narrow}
+  const placement = projectTaskStory(publicPlacements, narrow ? "compact" : "regular");
+  const historyVisible = placement.showSharedJourney && placement.showJourneyBody && placement.showHistoryEvents;
+  return <TaskStoryDiagram key={shared.key} story={story} connected={!shared.stale} narrow={narrow}
+    selectionContext={historyVisible ? undefined : (node) => {
+      // A single selected record, not a second history list. Never reveal hidden links.
+      const event = journey?.events.findLast((item) => backsNode(item, node.evidence_ids));
+      return <>
+        {event ? taskStoryEventText(event) : node.label}
+        {event && Number.isFinite(Date.parse(event.at)) && <> · <time dateTime={event.at}>{formatDate(event.at, { dateStyle: "short", timeStyle: "short" })}</time></>}
+      </>;
+    }}
     selectedNodeId={selectedNodeId} onSelectNode={(selection) => shared.selectNode(selection?.node_id ?? null)} />;
 }
 
@@ -269,8 +317,7 @@ function JourneyBody({ todo, state, retry, selection }: { todo: Todo; state: Jou
   if (!state.journey || state.journey.events.length === 0) return <>{refreshError}<p data-task-story-history-unknown data-story-confidence="unknown" className="text-meta text-ink-3">{t("task-story.history_unknown")}</p></>;
   const story = taskStory({ todo, journey: state.journey, now: Date.now() });
   const candidates = selection ? state.journey?.events ?? [] : story.history;
-  const history = selection ? candidates.filter((event) =>
-    selection.evidence_ids.includes(event.id) || (event.ref !== undefined && selection.evidence_ids.includes(event.ref))) : candidates;
+  const history = selection ? candidates.filter((event) => backsNode(event, selection.evidence_ids)) : candidates;
   return <>
     {refreshError}
     {history.length > 0 && storyPlacement.showHistoryEvents
@@ -319,7 +366,7 @@ export function TaskStoryScene({ todo, glance, current, description, decision, c
   children?: ReactNode;
 }) {
   const now = useNow(60_000);
-  const { state, retry } = useJourney(todo);
+  const { state, retry, stale } = useJourney(todo);
   const journey = state.status === "ready" ? state.journey : undefined;
   const story = useMemo(() => taskStory({ todo, glance, journey, now }), [todo, glance, journey, now]);
   const publicPlacements = usePublicUIPlacements();
@@ -331,7 +378,7 @@ export function TaskStoryScene({ todo, glance, current, description, decision, c
   return <div data-task-story-scene className="min-w-0 space-y-3">
     <section className="min-w-0 space-y-2">
       {current}
-      <TaskStoryCurrentMeta story={story} showStatus={!current} />
+      <TaskStoryCurrentMeta story={story} showStatus={!current} stale={stale} />
       {storyPlacement.showSceneChange &&
         <TaskStoryLatestChange story={story} todo={todo} now={now} compact={false} placementId={TASK_STORY_SCENE_CHANGE} />}
       {description}

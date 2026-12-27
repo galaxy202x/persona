@@ -45,9 +45,6 @@ func (s *Service) handoverFor(ctx context.Context, from, to, toTitle string, quo
 	return s.handovers.For(from, to, toTitle, quote.Conversation, quote.MessageID)
 }
 
-// handoverBook is the root alias for the state machine in relayfold.
-type handoverBook = relayfold.HandoverBook
-
 // bindRelayBooks connects the settings-backed relay books lazily. currentStore reads the latest injected store,
 // so tests and manager store swaps do not need to rebind them.
 func (s *Service) bindRelayBooks() {

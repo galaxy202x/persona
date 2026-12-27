@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools/pooltest"
@@ -39,7 +40,7 @@ func observed(t *testing.T, observer *pgx.Conn) [3]g.Row {
 	t.Helper()
 	var rows [3]g.Row
 	err := observer.QueryRow(t.Context(), `SELECT coalesce(profile.value::text,''),coalesce(profile.revision,0),coalesce(archive.value::text,''),coalesce(archive.revision,0),coalesce(deleted.value::text,''),coalesce(deleted.revision,0)
-	FROM (VALUES(1)) AS seed(id) LEFT JOIN settings profile ON profile.key=$1 LEFT JOIN settings archive ON archive.key=$2 LEFT JOIN settings deleted ON deleted.key=$3`, settings.ProfileKey, convpins.ArchiveKey, db.ConversationDeletionsKey).Scan(&rows[0].JSON, &rows[0].Rev, &rows[1].JSON, &rows[1].Rev, &rows[2].JSON, &rows[2].Rev)
+	FROM (VALUES(1)) AS seed(id) LEFT JOIN settings profile ON profile.key=$1 LEFT JOIN settings archive ON archive.key=$2 LEFT JOIN settings deleted ON deleted.key=$3`, settings.ProfileKey, archive.Key, db.ConversationDeletionsKey).Scan(&rows[0].JSON, &rows[0].Rev, &rows[1].JSON, &rows[1].Rev, &rows[2].JSON, &rows[2].Rev)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,7 +82,7 @@ func TestPostgresPinOrdinaryClaudeInventory(t *testing.T) {
 }
 
 func TestPostgresArchiveRollback(t *testing.T) {
-	for _, target := range []string{settings.ProfileKey, convpins.ArchiveKey} {
+	for _, target := range []string{settings.ProfileKey, archive.Key} {
 		t.Run(target, func(t *testing.T) {
 			store, observer, _ := postgres(t)
 			service, _ := manager(store)
@@ -414,7 +415,7 @@ func TestPostgresDirectionsMigrateOnce(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	g.Put(t, store, convpins.ArchiveKey, map[string]any{"archived": map[string]string{"machine_id": "mac"}})
+	g.Put(t, store, archive.Key, map[string]any{"archived": map[string]string{"machine_id": "mac"}})
 	g.Put(t, store, db.ConversationDeletionsKey, map[string]any{g.JSON(t, []string{"mac", "deleted"}): map[string]string{"machine_id": "mac", "session_id": "deleted"}})
 	before := observed(t, observer)
 	service, _ := manager(store)
@@ -492,7 +493,7 @@ func TestPostgresMigrationConflictsWithArchive(t *testing.T) {
 	other := repositorystore.New(peer)
 	before := observed(t, observer)
 	service, _ := manager(&intercepted{Store: store, before: func() {
-		g.Put(t, other, convpins.ArchiveKey, map[string]any{g.Other: map[string]string{"machine_id": "mac"}})
+		g.Put(t, other, archive.Key, map[string]any{g.Other: map[string]string{"machine_id": "mac"}})
 	}})
 	request := httptest.NewRequest("GET", g.Root, nil)
 	request.Header.Set(w.RoleHeader, "full")

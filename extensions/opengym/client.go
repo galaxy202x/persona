@@ -13,6 +13,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/sdk/go/ext"
 )
 
 // The openGym server's scoped-token routes (openGym api/server.js, docs/API_TOKENS.md):
@@ -50,9 +52,14 @@ func parseServer(raw string) (*url.URL, error) {
 }
 
 // localHost reports whether h stays on this machine or the local network: loopback, private and link-local
-// addresses, a name without a dot, or a name under .local, .lan, .home.arpa or .internal.
+// addresses, a name without a dot, or a name under .localhost, .local, .lan, .home.arpa or .internal. An empty
+// host is not local, and an IP literal that is neither loopback, private nor link-local is returned as-is rather
+// than mistaken for a dotless name.
 func localHost(h string) bool {
-	h = strings.ToLower(strings.TrimSuffix(h, "."))
+	h = ext.CanonicalHost(h)
+	if h == "" {
+		return false
+	}
 	if ip := net.ParseIP(h); ip != nil {
 		return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast()
 	}
@@ -82,7 +89,7 @@ var (
 
 // isLoopbackHost reports whether h names this machine's loopback: 127.0.0.1 (any 127/8), localhost or ::1.
 func isLoopbackHost(h string) bool {
-	h = strings.ToLower(strings.TrimSuffix(strings.Trim(strings.TrimSpace(h), "[]"), "."))
+	h = ext.CanonicalHost(h)
 	if h == "localhost" || strings.HasSuffix(h, ".localhost") {
 		return true
 	}
@@ -153,19 +160,68 @@ func proxyFor(getenv func(string) (string, bool)) func(*http.Request) (*url.URL,
 	}
 }
 
+// redirectMaxHops bounds the redirect chain. The standard library already stops at 10; this tighter cap keeps a
+// misconfigured or hostile server from walking the token through many same-origin hops.
+const redirectMaxHops = 3
+
+var (
+	errRedirectEmpty       = errors.New("refused redirect: no previous request")
+	errRedirectTooMany     = errors.New("too many redirects")
+	errRedirectWrite       = errors.New("refused redirect: a write method must not be replayed")
+	errRedirectScheme      = errors.New("refused redirect: target scheme must be http or https")
+	errRedirectUserInfo    = errors.New("refused redirect: target must not embed user info")
+	errRedirectDowngrade   = errors.New("refused redirect: https must not downgrade to http")
+	errRedirectCrossOrigin = errors.New("refused redirect: target is not the same origin as the server")
+)
+
+// openGymRedirectCheck is the shared platform redirect policy configured for the openGym origin. The bearer
+// token belongs to the configured server and must never leave it, so cross-origin targets are refused and the
+// chain stays capped at redirectMaxHops. The shared primitive owns the fail-closed invariants (write-method
+// replay, scheme, userinfo, HTTPS downgrade and origin comparison); its reason is translated back to this
+// extension's sentinel errors so the existing errors.Is contract and Chinese wording stay unchanged.
+var openGymRedirectCheck = ext.NewRedirectCheck(ext.RedirectPolicy{
+	MaxRedirects: redirectMaxHops,
+})
+
+// redirectError maps a shared policy rejection to the matching openGym sentinel. Errors that are not a
+// policy rejection pass through unchanged.
+func redirectError(err error) error {
+	var rejected *ext.RedirectRejectError
+	if !errors.As(err, &rejected) {
+		return err
+	}
+	switch rejected.Reason {
+	case ext.RedirectTooMany:
+		return errRedirectTooMany
+	case ext.RedirectWriteMethod:
+		return errRedirectWrite
+	case ext.RedirectUnsupportedScheme:
+		return errRedirectScheme
+	case ext.RedirectUserInfo:
+		return errRedirectUserInfo
+	case ext.RedirectDowngrade:
+		return errRedirectDowngrade
+	case ext.RedirectCrossOrigin:
+		return errRedirectCrossOrigin
+	case ext.RedirectInvalidChain:
+		fallthrough
+	default:
+		return errRedirectEmpty
+	}
+}
+
 func newClient(getenv func(string) (string, bool)) *http.Client {
 	return &http.Client{
-		Timeout:   requestTimeout,
-		Transport: &http.Transport{Proxy: proxyFor(getenv), ResponseHeaderTimeout: requestTimeout, MaxIdleConnsPerHost: 2},
+		Timeout: requestTimeout,
+		Transport: &http.Transport{
+			Proxy:                 proxyFor(getenv),
+			ResponseHeaderTimeout: requestTimeout,
+			TLSHandshakeTimeout:   10 * time.Second,
+			MaxIdleConnsPerHost:   2,
+		},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) > 0 && via[0].URL.Scheme == "https" && req.URL.Scheme != "https" {
-				return errors.New("refused a redirect from https to http")
-			}
-			if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-				return errors.New("refused a redirect to another host") // the token stays with the server
-			}
-			if len(via) >= 3 {
-				return errors.New("too many redirects")
+			if err := openGymRedirectCheck(req, via); err != nil {
+				return redirectError(err)
 			}
 			return nil
 		},

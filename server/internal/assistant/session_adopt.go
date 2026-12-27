@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -72,22 +73,6 @@ func (s *Service) knownBefore(ctx context.Context, machine, prebound string) (fu
 		}
 		return known, nil
 	})
-}
-
-// sessionMatchesTaskDir reports whether sess runs in cwd on the target machine,
-// folding symlinked home spellings through dirKey.
-func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd string) bool {
-	if cwd == "" {
-		return false
-	}
-	want := dirKey(cwd)
-	if want == "" {
-		return false
-	}
-	if sess.Cwd != "" && dirKey(sess.Cwd) == want {
-		return true
-	}
-	return sess.WorkspaceCwd != "" && dirKey(sess.WorkspaceCwd) == want
 }
 
 // adoptStartedSession finds the session an unanswered start created.
@@ -172,7 +157,7 @@ func (s *Service) adoptStartedSession(ctx context.Context, m Device, launcher, c
 				launcherMatch = wantAgent == "agy"
 			}
 			if knownIDs[sess.SessionID] || !sess.StartedByPersona || sess.Assistant || !launcherMatch ||
-				!sessionMatchesTaskDir(dirKey, sess, cwd) || sess.UpdatedAt.IsZero() || startfailure.SessionBelongsToOtherTodo(sess, wantTodo, linked) {
+				!taskapp.SessionInDir(dirKey, sess, cwd) || sess.UpdatedAt.IsZero() || startfailure.SessionBelongsToOtherTodo(sess, wantTodo, linked) {
 				continue
 			}
 			if time.Since(sess.UpdatedAt) > agentStartAdoptWindow || found && !sess.UpdatedAt.After(best.UpdatedAt) {

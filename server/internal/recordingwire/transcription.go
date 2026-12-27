@@ -226,9 +226,12 @@ type MeetingTranscription struct {
 	FinalDone float64 `json:"final_done,omitempty"`
 	// Gaps are the spans of the recording the hub holds no audio for (GapsIn), kept up to date by the audio writes
 	// until the final pass starts and frozen from then on: the final pass's, which stay once the audio is gone.
-	Gaps         [][2]float64 `json:"gaps,omitempty"`
-	AudioGoneAt  time.Time    `json:"audio_gone_at,omitzero"`
-	UsageSeconds float64      `json:"usage_seconds,omitempty"` // the upstream's billed seconds, diagnostics only
+	Gaps        [][2]float64 `json:"gaps,omitempty"`
+	AudioGoneAt time.Time    `json:"audio_gone_at,omitzero"`
+	// ReleaseAudio is set as the final pass ends: from then on the recording extension's sweep deletes the audio once
+	// the minutes need it no more. A recording whose pass ended before this field existed lacks it and is not swept.
+	ReleaseAudio bool    `json:"release_audio,omitempty"`
+	UsageSeconds float64 `json:"usage_seconds,omitempty"` // the upstream's billed seconds, diagnostics only
 }
 
 func (t *MeetingTranscription) Clone() *MeetingTranscription {

@@ -173,6 +173,7 @@ func TestSharedGatewayPoolAcrossMachinesAndTransientWakeDelay(t *testing.T) {
 		pools: map[string]GatewayQuotaPool{
 			"claude-east-1": {Source: "relay-east", Provider: "claude"},
 			"claude-east-2": {Source: "relay-east", Provider: "claude"},
+			"claude-direct": {Source: "extension:example-usage/team_pool", Provider: "claude"},
 		},
 	}
 	comp := New(host)
@@ -184,6 +185,9 @@ func TestSharedGatewayPoolAcrossMachinesAndTransientWakeDelay(t *testing.T) {
 	k2 := comp.ChannelPaceKey(ctx, "box-2", "claude-east-2", "", "claude-sonnet")
 	if k1 != k2 || k1.Channel != "pool:relay-east:claude" {
 		t.Fatalf("shared gateway pool keys mismatch: k1=%+v k2=%+v", k1, k2)
+	}
+	if k := comp.ChannelPaceKey(ctx, "box-1", "claude-direct", "", "claude-sonnet"); k.Channel != "pool:extension:example-usage/team_pool:claude" {
+		t.Fatalf("extension pool key = %+v", k)
 	}
 
 	cfg := assistantwire.TriageConfig{

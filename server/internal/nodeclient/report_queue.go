@@ -225,6 +225,9 @@ func DurableReportCall(ctx context.Context, req any, send Dialer) ([]byte, error
 	}
 	var args map[string]json.RawMessage
 	if json.Unmarshal(r.Args, &args) != nil || args == nil {
+		if err := preflightWorkerReportArgs(r.Args); err != nil {
+			return preflightReportResult(err), nil
+		}
 		return send(ctx, req)
 	}
 	original := r
@@ -236,6 +239,9 @@ func DurableReportCall(ctx context.Context, req any, send Dialer) ([]byte, error
 	at := time.Now().UTC()
 	args["reported_at"], _ = json.Marshal(at)
 	r.Args, _ = json.Marshal(args)
+	if err := preflightWorkerReportArgs(r.Args); err != nil {
+		return preflightReportResult(err), nil
+	}
 	// Replay resolves this binding again through the node's own session registry and the manager's task scope.
 	r.Kind, r.SessionID, r.LaunchKey = "cli.call", "", ""
 	r.Input, _ = json.Marshal(reportCallerSnapshot())
@@ -272,6 +278,13 @@ func submitReport(ctx context.Context, r Request, send Dialer) ([]byte, error) {
 // DeliverBoundReport is used only after the node authenticates the worker.
 // File names never come from a request or a manager-supplied value.
 func DeliverBoundReport(ctx context.Context, r Request, send Dialer) proto.ToolResult {
+	// Read-only stop reports use a different payload; only ordinary bound reports share
+	// the worker report contract.
+	if r.Kind == BoundReport {
+		if err := preflightWorkerReportArgs(r.Args); err != nil {
+			return proto.TextResult("report_to_supervisor was not queued or sent: "+err.Error(), true)
+		}
+	}
 	path, err := storeReport(r)
 	if err != nil {
 		return ReportStorageFailure()

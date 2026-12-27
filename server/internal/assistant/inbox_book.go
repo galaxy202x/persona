@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feed"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
@@ -40,6 +41,7 @@ type inboxBook struct {
 	scopes                inboxScopeCache         // the extensions' scopes and what each covers, as last read (inbox_scope.go)
 	mark                  map[string]uint64       // bumped on each user parent/done mutation of an id, under mu: a rollback's identity check
 	filing                map[string]*inboxFiling // pending filing ownership, independent of an unrelated parent change
+	cardFiling            feed.FilingTracker      // last committed effective filing time per item, under mu
 	epoch                 string                  // the hub's run and its last round applied (InboxRound.Epoch, Seq), under running
 	seq                   uint64
 	triaging              sync.Mutex          // one triage pass at a time (inbox_triage.go)
@@ -254,6 +256,39 @@ func (b *inboxBook) drop(id string) {
 	b.telling.Delete(id)
 	b.handingOff.Delete(id)
 	b.pace.Forget(id)
+	b.cardFiling.Forget(id)
+}
+
+func (b *inboxBook) cardFilingInfoLocked(saved map[string]*InboxItem, failed map[string]bool) func(string) (*time.Time, string, bool, []string, bool) {
+	return func(id string) (*time.Time, string, bool, []string, bool) {
+		it := saved[id]
+		if it == nil || failed[id] {
+			if it = b.items[id]; it != nil {
+				it, _ = b.filingSnapshot(it, nil)
+			}
+		}
+		if it == nil {
+			return nil, "", false, nil, false
+		}
+		sent := it.DoneAt != nil && it.DoneBy == "replied" && it.hasChainEventAt(ChainSent, *it.DoneAt)
+		members := make([]string, len(it.MergedFrom))
+		for i, ref := range it.MergedFrom {
+			members[i] = ref.ID
+		}
+		return it.DoneAt, it.MergedInto, sent, members, true
+	}
+}
+
+func (b *inboxBook) observeCardFiling(it *InboxItem) {
+	b.cardFiling.ObserveItem(it.ID, b.cardFilingInfoLocked(nil, nil))
+}
+
+func (b *inboxBook) seedCardFiling(it *InboxItem) {
+	b.cardFiling.SeedItem(it.ID, b.cardFilingInfoLocked(nil, nil))
+}
+
+func (b *inboxBook) commitCardFilingLocked(ids []string, saved map[string]*InboxItem, failed map[string]bool) feed.FilingUpdate {
+	return b.cardFiling.CommitBatch(ids, failed, b.cardFilingInfoLocked(saved, failed))
 }
 
 // touched stamps a new per-id mutation generation under b.mu: a rollback checks its stamp to tell its own write

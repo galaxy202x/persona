@@ -19,13 +19,17 @@ import (
 // readingModel answers as countingModel does, or not at all while mute, and keeps what it was given to read.
 type readingModel struct {
 	countingModel
-	read string
-	mute bool
+	read    string
+	mute    bool
+	failure error // instead of an answer
 }
 
 func (m *readingModel) CompleteJSON(ctx context.Context, purpose, system, user string, maxTokens int) ([]byte, error) {
 	m.read = user
 	answer, err := m.countingModel.CompleteJSON(ctx, purpose, system, user, maxTokens)
+	if m.failure != nil {
+		return nil, m.failure
+	}
 	if m.mute {
 		return nil, err
 	}
@@ -35,7 +39,7 @@ func (m *readingModel) CompleteJSON(ctx context.Context, purpose, system, user s
 // Any run of uploads, requests, photos, names, restarts and rounds, some of them while the model writes. The minutes
 // count as finished exactly when they know every text, request and photo there was before the model read them; until then
 // each round makes them once, and never after. Finished ones are told once, when a text or a request asked for them, and
-// not when only photos did. A text has three tries; then its minutes have failed, which is told once, and wait for new
+// not when only photos did. What they are to know has three tries; then its minutes have failed, which is told once, and wait for new
 // text, a request or, when there are older ones, a photo.
 func TestRecordingMinutesSettleProperty(t *testing.T) {
 	rapid.Check(t, func(rt *rapid.T) {
@@ -96,7 +100,7 @@ func TestRecordingMinutesSettleProperty(t *testing.T) {
 		events := rapid.SampledFrom([]string{"new text", "same text", "request", "photo", "name"})
 		round := func(during []string, mute bool) {
 			finished, failed, known, newest, calls, toldBefore := made == wanted, tries == 3, wanted, lines[len(lines)-1], model.calls, told
-			failedBefore, sentBefore := toldFailed, sent
+			failedBefore := toldFailed
 			model.mute, model.during = mute, func() {
 				for _, event := range during {
 					happens(event)
@@ -121,7 +125,7 @@ func TestRecordingMinutesSettleProperty(t *testing.T) {
 				if made, tries = known, 0; made == wanted && loud {
 					tell, loud = 1, false
 				}
-			case sent == sentBefore: // else it was the older text's try
+			case wanted == known: // else it was the try of an older text or request
 				if tries++; tries == 3 {
 					tellFailed = 1
 				}

@@ -88,7 +88,7 @@ type ReapDeps interface {
 	StopAssistant(id string)
 
 	CancelAssistantRecovery(id string)
-	RememberTasks(id string, tasks []string)
+	ClearTasks(id string)
 	TakeAssistantLocked(id string) Proc
 	RetireAuthority(ok bool, p Proc, keepRecovery bool)
 	LoggerPrintf(format string, args ...any)

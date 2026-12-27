@@ -75,6 +75,7 @@ type CooldownBook struct {
 	at        map[CooldownKey]*cooldownEntry
 	queue     cooldownQueue
 	nextToken uint64
+	lastNow   time.Time
 }
 
 // KeylessKey derives the dedup identity from the manager, machine, session and exact content.
@@ -102,6 +103,19 @@ func (b *CooldownBook) Reserve(now time.Time, key CooldownKey) (CooldownReservat
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if !b.lastNow.IsZero() && now.Before(b.lastNow) {
+		clamped := false
+		for _, e := range b.at {
+			if e.at.After(now) {
+				e.at = now
+				clamped = true
+			}
+		}
+		if clamped {
+			heap.Init(&b.queue)
+		}
+	}
+	b.lastNow = now
 	if current := b.at[key]; current != nil {
 		if now.Sub(current.at) < KeylessCooldown {
 			return CooldownReservation{}, false

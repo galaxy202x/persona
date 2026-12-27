@@ -3,7 +3,7 @@
 // browser: no request leaves the page. The terminal renderer switch that shared this module graduated in #36568.
 import { t } from "../i18n";
 import { checkUpdate, CONFIGURATION_VERSION, ConfigurationError, type ConfigurationDocument, type ConfigurationSource } from "./configuration/contract";
-import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled, writeTerminalLocalOutput } from "./labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled, writeTerminalLocalOutput } from "./terminal-output-preference";
 import { TERMINAL_LOCAL_OUTPUT_LABS_ID } from "./labs-catalog";
 
 export const TERMINAL_LOCAL_OUTPUT_FIELD = "local_output";

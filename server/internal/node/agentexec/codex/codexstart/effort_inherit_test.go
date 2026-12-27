@@ -90,22 +90,13 @@ func testEffortPorts(home string) codexstart.EffortPorts {
 		CodexHome:       codexHome,
 		ResolveCLI: func(ctx context.Context, words, pane, assignments []string, cwd string) (string, string) {
 			exe, resolvedHome, _ := codexstart.ResolveCLI(ctx, words, pane, assignments, cwd, codexstart.CLIResolvePorts{
-				LookPath:     exec.LookPath,
-				StartProgram: codexstart.StartProgram,
-				IsCLI:        codexdiscovery.IsCLIExecutable,
-				ShellProgram: shellProgram,
-				ShellFlag:    shellFlag,
-				Command:      exec.CommandContext,
-				KillGroup: func(cmd *exec.Cmd) {
-					cmd.SysProcAttr = osproc.SessionGroupAttr()
-					cmd.Cancel = func() error {
-						if cmd.Process == nil {
-							return nil
-						}
-						return osproc.StopGroup(cmd.Process.Pid, true)
-					}
-					cmd.WaitDelay = 2 * time.Second
-				},
+				LookPath:       exec.LookPath,
+				StartProgram:   codexstart.StartProgram,
+				IsCLI:          codexdiscovery.IsCLIExecutable,
+				ShellProgram:   shellProgram,
+				ShellFlag:      shellFlag,
+				Command:        exec.CommandContext,
+				OneShot:        osproc.NewOneShot,
 				CodexHome:      codexHome,
 				Marker:         codexstart.StartMarker,
 				ResolveTimeout: 2 * time.Second,

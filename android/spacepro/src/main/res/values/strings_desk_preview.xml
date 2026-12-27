@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_desk_current">In focus</string>
+    <string name="spacepro_desk_current_description">Currently in focus, %1$s</string>
+    <string name="spacepro_desk_after">After</string>
+    <string name="spacepro_desk_focus_effect">Show Assistant, hide the sidebar and close companion windows.</string>
+    <string name="spacepro_desk_no_sidebar">Sidebar hidden</string>
+    <string name="spacepro_desk_remote">Remote screen</string>
+    <string name="spacepro_desk_no_agent">An Agent window needs an available session on an online computer.</string>
+    <string name="spacepro_desk_no_screen">Remote screen needs an online computer.</string>
+    <string name="spacepro_desk_no_companions">Agent windows and remote screen need an online computer.</string>
+    <plurals name="spacepro_desk_agent_windows">
+        <item quantity="one">%1$d Agent window</item>
+        <item quantity="other">%1$d Agent windows</item>
+    </plurals>
+</resources>

@@ -11,7 +11,7 @@ export { Secrets } from './secrets.ts';
 //   main({ id: "example", version: "1.0.0", ui: { home: { render: () => ({ sections: [] }) } } });
 
 import type * as wire from "./wire.ts";
-import { PageBridge, isComponentPage, componentSnapshot, type ComponentPage } from "./page-bridge.ts";
+import { PageBridge, isComponentPage, componentSnapshot, isObjectPrototype, type ComponentPage } from "./page-bridge.ts";
 export { componentPage } from "./page-bridge.ts";
 
 export type * from "./wire.ts";
@@ -358,7 +358,7 @@ export class Hub {
    * holds for 30 minutes, so report again well within that while sessions go on. The count ends with the process.
    */
   busy(sessions: number) {
-    this.notify("host.busy", { sessions: Math.max(0, Math.floor(sessions) || 0) });
+    this.notify("host.busy", { sessions: Number.isFinite(sessions) ? Math.max(0, Math.floor(sessions)) : 0 });
   }
 
   /** @internal */
@@ -413,7 +413,7 @@ function answer(id: unknown, out: { result: unknown } | { error: { message: stri
       const { data: _, ...error } = out.error;
       return JSON.stringify({ id, error });
     }
-    return JSON.stringify({ id, error: wireError(err) });
+    return answer(id, { error: wireError(err) });
   }
 }
 
@@ -433,7 +433,7 @@ export function connect(prog: Program, write: Write) {
 
   const own = <T>(record: Record<string, T> | undefined, key: unknown): T | undefined => {
     if (!record || typeof key !== "string") return undefined;
-    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+    for (let cur: object | null = record; cur && !isObjectPrototype(cur); cur = Object.getPrototypeOf(cur)) {
       const desc = Object.getOwnPropertyDescriptor(cur, key);
       if (!desc) continue;
       if (cur !== record && key === "constructor" && !desc.enumerable && typeof desc.value === "function"
@@ -447,7 +447,7 @@ export function connect(prog: Program, write: Write) {
     if (!record) return [];
     const entries: [string, T][] = [];
     const seen = new Set<string>();
-    for (let cur: object | null = record; cur && cur !== Object.prototype; cur = Object.getPrototypeOf(cur)) {
+    for (let cur: object | null = record; cur && !isObjectPrototype(cur); cur = Object.getPrototypeOf(cur)) {
       for (const [key, desc] of Object.entries(Object.getOwnPropertyDescriptors(cur))) {
         if (seen.has(key)) continue;
         seen.add(key);
@@ -535,8 +535,9 @@ export function connect(prog: Program, write: Write) {
     if (ns === "inbox_scope" && prog.inboxScopes) {
       if (rest !== "list" && rest !== "channels") throw unknownMethod(method);
       const id = params?.contribution;
-      if (typeof id !== "string" || !Object.hasOwn(prog.inboxScopes, id)) throw noContribution(id);
-      return prog.inboxScopes[id][rest](params);
+      const scope = own(prog.inboxScopes, id);
+      if (!scope) throw noContribution(String(id ?? ""));
+      return scope[rest](params);
     }
     throw unknownMethod(method);
   }
@@ -650,14 +651,15 @@ export function connect(prog: Program, write: Write) {
       const controller = id && cancelablePage(f.method) ? new AbortController() : undefined;
       if (controller && pageCalls.size >= 256) { write(answer(id, { error: { message: "page request quota" } })); return; }
       if (id && controller) pageCalls.set(id, controller);
+      const retirePageCall = () => { if (id && controller && pageCalls.get(id) === controller) pageCalls.delete(id); };
       const done = Promise.resolve()
         .then(() => request(f.method!, f.params, text, controller?.signal))
         .then(
-          (result) => write(answer(id, { result: result ?? {} })),
-          (err) => write(answer(id, { error: wireError(err) })),
+          (result) => { retirePageCall(); write(answer(id, { result: result ?? {} })); },
+          (err) => { retirePageCall(); write(answer(id, { error: wireError(err) })); },
         );
       inflight.add(done);
-      const cleanup = () => { inflight.delete(done); if (id && pageCalls.get(id) === controller) pageCalls.delete(id); };
+      const cleanup = () => { inflight.delete(done); retirePageCall(); };
       done.then(cleanup, cleanup);
     } else if (f.event === "rpc.cancel") {
       const id = (f.params as { id?: unknown } | undefined)?.id;

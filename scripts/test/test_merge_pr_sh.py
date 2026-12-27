@@ -45,8 +45,9 @@ import host_bash  # noqa: E402
 RATCHET_SCRIPTS = ("_proc.py", "changed_ratchets.py", "sleep_ratchet.py", "web_font_ratchet.py", "everyday_copy_ratchet.py",
                    "ui_placement_ratchet.py", "ui_placement_parity.py", "ui_placement_baseline.json",
                    "wire_types_ratchet.py", "merge_wire_types.py",
-                   "merge_assistant_root.py", "docs_english_ratchet.py", "merge_docs_checks.py", "merge_gofmt.py",
-                   "merge_verify.py", "go_failure_compare.py", "voice_package_record.py", "ratchet_base.py")  # scripts/ci
+                   "merge_assistant_root.py", "docs_english_ratchet.py", "prompt_english_ratchet.py",
+                   "merge_docs_checks.py", "merge_gofmt.py", "merge_verify.py", "go_failure_compare.py",
+                   "voice_package_record.py", "ratchet_base.py")  # scripts/ci
 GO_TEST = "server/internal/demo/demo_test.go"
 
 class MergePrTests(unittest.TestCase):

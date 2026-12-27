@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/tdewolff/parse/v2"
 	"github.com/tdewolff/parse/v2/js"
@@ -81,8 +82,9 @@ func TestPackedJSOnlyTouchesJavaScript(t *testing.T) {
 	}
 }
 
-// Every JavaScript file of the runtime packages in integrations/ strips cleanly: a file that falls back would be packed
-// with its comments without anyone noticing, and the budget (TestDistBudget) would carry them again.
+// Every JavaScript file of the runtime packages in integrations/ is packed without its comments and with its lines joined:
+// a file that falls back would be packed as it is without anyone noticing, and the budget (TestDistBudget) would carry it.
+// Token for token the packed file is the source, and each token is found again there.
 func TestRuntimePackagesStripCleanly(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "integrations")
 	if _, err := os.Stat(filepath.Join(root, "runtime-sdk", "package.json")); err != nil {
@@ -104,17 +106,15 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				rel, err := filepath.Rel(root, m)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out, ok := stripJSComments(data, compactJS(filepath.ToSlash(rel)))
+				out, ok := joinedJS(data)
 				if !ok {
-					t.Errorf("%s (%s): its comments could not be stripped safely, so it would be packed with them; see jscomments.go", m, name)
+					t.Errorf("%s (%s): it could not be packed safely without its comments and layout; see jscomments.go", m, name)
+					continue
 				}
-				if bytes.Count(out, []byte("\n")) != bytes.Count(data, []byte("\n")) {
-					t.Errorf("%s: stripping changed its line count", m)
+				if want, got := withoutBreaks(jsTokens(data)), withoutBreaks(jsTokens(out)); !slices.Equal(want, got) {
+					t.Errorf("%s: %d tokens, packed %d", m, len(want), len(got))
 				}
+				checkSourcePositions(t, m, data, out)
 			}
 		}
 	}
@@ -124,21 +124,123 @@ func TestRuntimePackagesStripCleanly(t *testing.T) {
 }
 
 func TestPackedRuntimeIndentation(t *testing.T) {
-	src := []byte("#!/usr/bin/env node\n/*! keep */\n  const value = `a\n  b`\n\tread(value) // drop\n")
+	src := []byte("#!/usr/bin/env node\n/*! keep */\n  const value = `a\n  b`\n\n\tread(value) // drop\n")
 	want := "#!/usr/bin/env node\n/*! keep */\nconst value=`a\n  b`\nread(value)\n"
-	for _, rel := range []string{
-		"antigravity/lib/runtime.js", "antigravity/lib/map.js", "antigravity/mcp-proxy.mjs",
-		"opencode/lib/companion.js", "paseo/lib/bridge.js", "pi/lib/pi.js", "kiro/lib/runtime.js",
-		"runtime-sdk/lib/runtime.js", "runtime-sdk/lib/shell-gates.js", "runtime-sdk/lib/package.js", "runtime-sdk/lib/queue-journal.js",
-		"runtime-sdk/lib/other.js", "dsh/lib/other.js",
-	} {
+	for _, rel := range []string{"antigravity/lib/runtime.js", "antigravity/companion.mjs", "runtime-sdk/index.js"} {
 		if got := packedJS(rel, src); string(got) != want {
 			t.Fatalf("packed %s = %q, want %q", rel, got, want)
 		}
 	}
-	for _, rel := range []string{"antigravity/lib/other.js", "antigravity/other.mjs", "runtime-sdk/index.js", "other/lib/runtime.js", "pi/index.js", "opencode/companion.mjs", "kiro/lib/not-js.mjs"} {
-		if got := packedJS(rel, src); !bytes.Contains(got, []byte("\n  const value")) {
-			t.Fatalf("another script %s lost its indentation: %q", rel, got)
+}
+
+func TestPackedRuntimeLines(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"after what goes on", "f({\n  a: 1,\n  b: [\n    2,\n  ],\n});\ng();\n", "f({a:1,b:[2,],});g();\n"},
+		{"before what continues", "x = a\n  ? b\n  : c\n    .d()\n    ?.e\ny = a\n  && b\n  || c\n", "x=a?b:c\n.d()?.e\ny=a&&b||c\n"},
+		{"a statement's end stays", "const a = 1\nlet b = {}\nf()\n(b)\n", "const a=1\nlet b={}\nf()\n(b)\n"},
+		{"restricted words", "function f() {\n  return\n  a\n}\nfor (;;) {\n  break\n  b\n}\n", "function f(){return\na}\nfor(;;){break\nb}\n"},
+		{"the start of the file", "// drop\n\n// drop\nrun()\n", "run()\n"},
+		{"after a hashbang", "#!/usr/bin/env node\n// drop\n\nrun()\n", "#!/usr/bin/env node\nrun()\n"},
+		{"steps", "a\n++b\nc = d++\ne\n", "a\n++b\nc=d++\ne\n"},
+		{"class members", "class A {\n  a = 1\n  b\n  ['c'] = 2\n  static d\n  e() {}\n}\n", "class A{a=1\nb\n['c']=2\nstatic d\ne(){}}\n"},
+		{"a number before or after a dot", "x = a\n.5\ny = 1\n.toFixed()\nz = b ?\n.5 : 1\n", "x=a\n.5\ny=1\n.toFixed()\nz=b?\n.5:1\n"},
+		{"signs that would join", "x = a -\n-b\ny = a +\n++b\nz = a <\n!--b\n", "x=a-\n-b\ny=a+\n++b\nz=a<\n!--b\n"},
+		{"templates", "x = `a\n  ${\n  b\n  }\n  c`\n", "x=`a\n  ${b}\n  c`\n"},
+		{"kept comments", "f(1,\n  /*! keep */\n  2,\n  // @preserve keep\n  3)\n", "f(1,\n/*! keep */\n2,\n// @preserve keep\n3)\n"},
+		{"HTML-like comments", "x = 1;\n--> keep\ny = 2;\n", "x=1;\n--> keep\ny=2;\n"},
+		{"other line breaks", "f(\r\n  1,\u2028  2)\r\n\r\ng()\u2029", "f(1,2)\ng()\n"},
+		{"empty statements", "if (a);\nelse;\nfor (;;)\n  ;\n", "if(a);else;for(;;)\n;\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := joinedJS([]byte(tc.src))
+			if !ok || string(got) != tc.want {
+				t.Fatalf("%q packed as %q, %t; want %q", tc.src, got, ok, tc.want)
+			}
+			checkSourcePositions(t, tc.name, []byte(tc.src), got)
+		})
+	}
+}
+
+// A script whose tokens would read differently without a space is packed with its lines and its space: the lexer takes the
+// `/` after `if (x)` for a division, and the syntax tree tells.
+func TestPackedRuntimeFallsBackToItsLines(t *testing.T) {
+	src := "if (x) /a,  b/.test(y)\nf(\n  1,\n)\n"
+	if out, ok := joinedJS([]byte(src)); ok || string(out) != src {
+		t.Errorf("joined as %q, %t", out, ok)
+	}
+	if out := string(packedJS("pi/lib/a.js", []byte(src))); !strings.Contains(out, "/a,  b/") || strings.Count(out, "\n") != strings.Count(src, "\n") {
+		t.Errorf("packed as %q", out)
+	}
+}
+
+// Places by hand, in the units that Node counts: a carriage return and U+2028 end a line too, and an emoji is two columns.
+func TestSourcePosition(t *testing.T) {
+	src := "#!/usr/bin/env node\n// drop\r\nconst a = '\U0001F600'\r\n\r\nf(a,\u2028  /* drop */ `x\ny`,\r  b.c)\n"
+	packed := "#!/usr/bin/env node\nconst a='\U0001F600'\nf(a,`x\ny`,b.c)\n"
+	if got := string(packedJS("pi/lib/a.js", []byte(src))); got != packed {
+		t.Fatalf("packed as %q", got)
+	}
+	for _, tc := range []struct {
+		line, column int
+		want         place
+	}{
+		{1, 3, place{1, 3, "#!/usr/bin/env node"}},
+		{2, 7, place{3, 7, "const a = '\U0001F600'"}},   // a
+		{2, 12, place{3, 14, "const a = '\U0001F600'"}}, // the quote after the emoji
+		{3, 1, place{5, 1, "f(a,"}},                     // f
+		{3, 5, place{6, 14, "/* drop */ `x"}},           // the template
+		{4, 1, place{7, 1, "y`,"}},                      // its second line
+		{4, 6, place{8, 5, "b.c)"}},                     // c
+	} {
+		if got, ok := sourcePlace([]byte(src), []byte(packed), tc.line, tc.column); !ok || got != tc.want {
+			t.Errorf("%d:%d: %+v, %t; want %+v", tc.line, tc.column, got, ok, tc.want)
+		}
+	}
+	for name, tc := range map[string]struct {
+		src, packed  string
+		line, column int
+	}{
+		"no such line":        {src, packed, 9, 1},
+		"no such column":      {src, packed, 3, 99},
+		"column zero":         {src, packed, 3, 0},
+		"a token more":        {src + "g\n", packed, 3, 1},
+		"another token":       {strings.Replace(src, "b.c", "b.d", 1), packed, 4, 6},
+		"it is no JavaScript": {"'\n" + src, "'\n" + packed, 4, 1},
+	} {
+		if got, ok := sourcePlace([]byte(tc.src), []byte(tc.packed), tc.line, tc.column); ok {
+			t.Errorf("%s: found %+v", name, got)
+		}
+	}
+	long := strings.Repeat("a;", 5000) + "b;" + strings.Repeat("c;", 5000)
+	if got, ok := sourcePlace([]byte(long), []byte(long), 1, 10001); !ok || got.column != 10001 || len(got.text) != 2*placeText || !strings.Contains(got.text, "a;b;c;") {
+		t.Errorf("in a long line: %+v, %t", got, ok)
+	}
+}
+
+// checkSourcePositions looks up some tokens of packed, at their first and at their last byte.
+func checkSourcePositions(t testing.TB, name string, src, packed []byte) {
+	t.Helper()
+	from, fromOK := tokenStarts(packed)
+	to, toOK := tokenStarts(src)
+	if !fromOK || !toOK || len(from) != len(to) {
+		t.Errorf("%s: %d tokens packed of %d", name, len(from), len(to))
+		return
+	}
+	step := 1 + len(from)/10 // each look reads the file again
+	for i := 0; i < len(from); i += step {
+		if from[i].text == "" {
+			continue // no `#!` line
+		}
+		for _, in := range []int{0, len(from[i].text) - 1} {
+			if !utf8.RuneStart(from[i].text[in]) {
+				continue
+			}
+			at, want := placeOf(packed, from[i].offset+in), placeOf(src, to[i].offset+in)
+			if got, ok := sourcePlace(src, packed, at.line, at.column); !ok || got != want {
+				t.Errorf("%s: %q at %d:%d is said to come from %+v (%t), not from %+v", name, from[i].text, at.line, at.column, got, ok, want)
+				return
+			}
 		}
 	}
 }
@@ -166,6 +268,10 @@ func TestPackedRuntimeSpacing(t *testing.T) {
 			}
 		})
 	}
+}
+
+func withoutBreaks(tokens []string) []string {
+	return slices.DeleteFunc(tokens, func(token string) bool { return token == "line break" })
 }
 
 // jsTokens reads src the way the packer does, without spaces and dropped comments; line breaks count one by one.
@@ -251,7 +357,7 @@ func TestPackedRuntimeSpacingKeepsGeneratedTokens(t *testing.T) {
 
 // Generated programs keep their syntax tree, and none has to fall back to being packed as it is.
 func TestPackedRuntimeSpacingKeepsGeneratedPrograms(t *testing.T) {
-	gap := rapid.SampledFrom([]string{" ", "  ", "\t", " /* c */", " /* c */ "})
+	gap := rapid.SampledFrom([]string{" ", "  ", "\t", " /* c */", " /* c */ ", "\n", " // c\n\t", "\n\n"})
 	name := rapid.StringMatching(`v[0-9a-z]{0,2}|\$v|_v|\x{e9}v|\\u\{7[0-9]\}|\\u0076x`)
 	rapid.Check(t, func(t *rapid.T) {
 		join := func(parts ...string) string {
@@ -289,7 +395,7 @@ func TestPackedRuntimeSpacingKeepsGeneratedPrograms(t *testing.T) {
 			case kind == 9:
 				return join("new", id(), "(", ")")
 			case kind == 10 && depth > 0:
-				return join("(", "(", id(), ")", "=>", "{", "return", expr(depth-1), ";", "}", ")")
+				return join("(", "(", id(), ") =>", "{", "return", expr(depth-1), ";", "}", ")") // nor there
 			case kind == 11:
 				return join("1", ".", id())
 			}
@@ -302,7 +408,7 @@ func TestPackedRuntimeSpacingKeepsGeneratedPrograms(t *testing.T) {
 			case kind == 1:
 				return join(rapid.SampledFrom([]string{"++", "--"}).Draw(t, "step"), id())
 			case kind == 2:
-				return join(id(), rapid.SampledFrom([]string{"++", "--"}).Draw(t, "step"))
+				return id() + " " + rapid.SampledFrom([]string{"++", "--"}).Draw(t, "step") // no line break may stand there
 			case kind == 3 && depth > 0:
 				op := rapid.SampledFrom(strings.Fields("+ - * / % < > <= >= << >> >>> == != === !== & | ^ && || in instanceof")).Draw(t, "operator")
 				return join("(", expr(depth-1), op, expr(depth-1), ")")
@@ -328,13 +434,20 @@ func TestPackedRuntimeSpacingKeepsGeneratedPrograms(t *testing.T) {
 		if want, got := jsTokens([]byte(src.String())), jsTokens(out); !slices.Equal(want, got) {
 			t.Fatalf("%q packed as %q reads %q, want %q", src.String(), out, got, want)
 		}
+		joined, ok := joinedJS([]byte(src.String()))
+		if !ok {
+			t.Fatalf("the lines of %q were not joined", src.String())
+		}
+		if want, got := withoutBreaks(jsTokens([]byte(src.String()))), withoutBreaks(jsTokens(joined)); !slices.Equal(want, got) {
+			t.Fatalf("%q packed as %q reads %q, want %q", src.String(), joined, got, want)
+		}
 	})
 }
 
 func TestPackedRuntimeSeparatorsPreserveSyntax(t *testing.T) {
 	src := []byte("const x = { a: [ 1, 2], b: 'a, b' }; f( x, /, /.test('a, '))\nfunction g() { return\n  [ 1 ] }\n")
 	got := packedJS("antigravity/lib/runtime.js", src)
-	if !sameSyntax(src, got) || bytes.Count(src, []byte("\n")) != bytes.Count(got, []byte("\n")) || !bytes.Contains(got, []byte("{a:[1,2],b:'a, b'")) || !bytes.Contains(got, []byte("return\n[")) {
+	if !sameSyntax(src, got) || !bytes.Contains(got, []byte("{a:[1,2],b:'a, b'")) || !bytes.Contains(got, []byte("return\n[")) {
 		t.Fatalf("unexpected packed runtime: %s", got)
 	}
 }

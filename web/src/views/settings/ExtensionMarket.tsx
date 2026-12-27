@@ -30,7 +30,7 @@ import {
   type TaskOfferClientTier,
   type TaskOfferProvenance,
 } from "../../lib/extension-discover";
-import { listExtensions, pointText, type ExtensionPermission } from "../../lib/extensions";
+import { listExtensions, pointText } from "../../lib/extensions";
 import { currentAssistant, ownedAssistant, type ScopedAssistantClient } from "../../lib/scoped-assistant-api";
 import { extRoot } from "../../lib/extension-api";
 import { useScopedAssistant } from "../../lib/useScopedAssistant";
@@ -47,6 +47,7 @@ import { askSignIn } from "../../lib/extension-auth";
 import { useStore } from "../../lib/store";
 import { OperationSteps, useOperation } from "./ExtensionOperation";
 import { ExtensionClientSupport } from "./ExtensionClientSupport";
+import { PermissionRow } from "./PermissionRow";
 
 // A paragraph of body text in the market's pages and dialogs, as each writes it.
 const BODY = "text-[12.5px] leading-relaxed text-ink-2";
@@ -838,18 +839,6 @@ export function MarketItem({
   );
 }
 
-function PermissionRow({ p, tone }: { p: ExtensionPermission; tone?: "orange" }) {
-  return (
-    <div className="flex items-start gap-2.5 px-4 py-2.5">
-      <Icon name={permissionIcon(p.key)} size={14} className={cx("mt-0.5 shrink-0", tone === "orange" ? "text-orange" : "text-ink-3")} />
-      <div className="min-w-0">
-        <div className="text-meta text-ink">{p.title}</div>
-        {p.detail && <div className="mt-0.5 text-submeta leading-snug break-words text-ink-3">{p.detail}</div>}
-      </div>
-    </div>
-  );
-}
-
 /** The preview of what installing (or upgrading) does; agreeing installs exactly this (its permissions digest). */
 /** `managerName`: the manager whose copy it installs or upgrades, when another than the default's (said on the
  *  consent, so it is agreed to for that one). */
@@ -1383,28 +1372,4 @@ function TokenDialog({ client, market, onClose, onDone }: { client: ScopedAssist
       </form>
     </Dialog>
   );
-}
-
-/** A permission line's icon: what it is about (its program on computers' lines like the hub's). */
-function permissionIcon(key: string) {
-  switch (key) {
-    case "network":
-    case "node_network":
-      return "web";
-    case "secrets":
-    case "launcher_keys":
-    case "node_secrets":
-      return "key";
-    case "hub_api":
-      return "hub";
-    case "runs_code":
-    case "node_runs_code":
-      return "terminal";
-    case "node_files":
-      return "folder";
-    case "tools":
-      return "download";
-    default:
-      return "info";
-  }
 }

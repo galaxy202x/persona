@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_switch_unnamed_computer">Unnamed computer</string>
+    <string name="spacepro_switch_inbox">Read and reply to messages</string>
+    <string name="spacepro_switch_todos">Review tasks and decisions</string>
+    <string name="spacepro_switch_computers">Check connections and sessions</string>
+    <string name="spacepro_switch_usage">See usage and trends</string>
+    <string name="spacepro_switch_knowledge">Search notes and documents</string>
+    <string name="spacepro_switch_extensions">Manage installed extensions</string>
+    <string name="spacepro_switch_searching">Searching conversations…</string>
+</resources>

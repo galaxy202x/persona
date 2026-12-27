@@ -142,6 +142,44 @@ func mergeLauncherSource(current, incoming []proto.Launcher, external bool) []pr
 	return out
 }
 
+// mergePartialLauncherSource updates a machine's non-external overlays from a partial
+// launchers.list response while preserving previously seen external and login-shell entries.
+func mergePartialLauncherSource(current, incoming []proto.Launcher) []proto.Launcher {
+	out := make([]proto.Launcher, 0, len(current)+len(incoming))
+	isExternal := func(l proto.Launcher) bool {
+		return proto.IsExternalLauncher(l.Name) || l.Source == proto.ExternalLauncherSource
+	}
+	incomingNames := map[string]bool{}
+	for _, l := range incoming {
+		if !isExternal(l) && l.Name != "" {
+			incomingNames[l.Name] = true
+		}
+	}
+	for _, l := range current {
+		if isExternal(l) {
+			out = append(out, l)
+			continue
+		}
+		if (l.Source == "" || MachineSource(l.Source)) && !incomingNames[l.Name] {
+			out = append(out, l)
+		}
+	}
+	seenIn := map[string]bool{}
+	for _, l := range incoming {
+		if isExternal(l) {
+			continue
+		}
+		if l.Name != "" {
+			if seenIn[l.Name] {
+				continue
+			}
+			seenIn[l.Name] = true
+		}
+		out = append(out, l)
+	}
+	return out
+}
+
 func (s *Component) saveExternalDirectory(ctx context.Context, d assistantwire.Device, res LauncherListing, failure error) error {
 	// Restore ordinary last-seen entries before the first independent source update.
 	s.ZshrcLaunchersLastSeen(ctx)

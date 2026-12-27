@@ -3,6 +3,7 @@ package taskapp
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
@@ -103,4 +104,19 @@ func HandedOverLink(store any) func(ctx context.Context, todoID, machineID, sess
 		}
 	}
 	return st.LinkTodoAgentHandedOver
+}
+
+// ValidateWaitingEdit validates the resulting (waiting_kind, waiting_on) pair after applying e onto cur.
+func ValidateWaitingEdit(curKind, curOn string, e db.TodoEdit) error {
+	kind, on := curKind, curOn
+	if e.WaitingKind != nil {
+		kind = strings.TrimSpace(*e.WaitingKind)
+		if kind == "" && e.WaitingOn == nil {
+			on = ""
+		}
+	}
+	if e.WaitingOn != nil {
+		on = strings.TrimSpace(*e.WaitingOn)
+	}
+	return db.ValidateTodoWaiting(kind, on)
 }

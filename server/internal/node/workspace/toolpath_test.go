@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func mkdir(t *testing.T, p string) string {
@@ -107,11 +110,53 @@ func TestWithDirsAfter(t *testing.T) {
 		{"/h/.asdf/shims/" + sep + "/usr/bin", []string{"/h/.asdf/shims"}, "/h/.asdf/shims/" + sep + "/usr/bin"},
 		{"/usr/bin", nil, "/usr/bin"},
 		{"", []string{"/s"}, "/s"},
+		{"/usr/bin", []string{""}, "/usr/bin"},
+		{sep + "/usr/bin" + sep, []string{"", "/opt/bin/", "/opt/bin"}, "/usr/bin" + sep + "/opt/bin/"},
+		{"/opt/bin" + sep + "/usr/bin", []string{"/opt/bin/"}, "/opt/bin" + sep + "/usr/bin"},
+		{"." + sep + "/usr/bin", []string{"", "/opt/bin"}, "." + sep + "/usr/bin" + sep + "/opt/bin"},
 	} {
 		if got := WithDirsAfter(c.path, c.dirs); got != c.want {
 			t.Errorf("WithDirsAfter(%q, %q) = %q, want %q", c.path, c.dirs, got, c.want)
 		}
 	}
+}
+
+func TestWithDirsAfterProperty(t *testing.T) {
+	sep := string(os.PathListSeparator)
+	rapid.Check(t, func(rt *rapid.T) {
+		pool := []string{"", "/usr/bin", "/usr/bin/", "/bin", "/opt/bin", "/opt/bin/", "/h/.asdf/shims", "."}
+		pathSegs := rapid.SliceOfN(rapid.SampledFrom(pool), 0, 6).Draw(rt, "pathSegs")
+		dirs := rapid.SliceOfN(rapid.SampledFrom(pool), 0, 6).Draw(rt, "dirs")
+		rawPath := strings.Join(pathSegs, sep)
+		got := WithDirsAfter(rawPath, dirs)
+
+		// Result must never contain an empty PATH segment (which puts CWD on PATH).
+		if got != "" {
+			parts := strings.Split(got, sep)
+			seen := make(map[string]bool, len(parts))
+			for _, p := range parts {
+				if p == "" {
+					rt.Fatalf("empty PATH segment in WithDirsAfter(%q, %q) = %q", rawPath, dirs, got)
+				}
+				clean := filepath.Clean(p)
+				if seen[clean] {
+					rt.Fatalf("duplicate cleaned dir %q in WithDirsAfter(%q, %q) = %q", clean, rawPath, dirs, got)
+				}
+				seen[clean] = true
+			}
+			for _, d := range append(pathSegs, dirs...) {
+				if d != "" && !seen[filepath.Clean(d)] {
+					rt.Fatalf("missing dir %q in WithDirsAfter(%q, %q) = %q", d, rawPath, dirs, got)
+				}
+			}
+		} else {
+			for _, d := range append(pathSegs, dirs...) {
+				if d != "" {
+					rt.Fatalf("expected non-empty result for non-empty entry %q", d)
+				}
+			}
+		}
+	})
 }
 
 func TestNormalizeExtraDirs(t *testing.T) {

@@ -228,7 +228,7 @@ func (s *reminderStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteFile0600(s.path, ".reminder-state-*", data)
+	return atomicWriteFile0600(s.path, data)
 }
 
 func reminderTaskKey(listID, taskID string) string {

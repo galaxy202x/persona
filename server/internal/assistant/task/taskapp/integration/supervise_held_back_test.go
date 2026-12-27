@@ -193,9 +193,9 @@ func (w watchedTasks) told() map[string]int {
 	return out
 }
 
-// A routine signal of a task that waits is not raised at each pass only to be dropped: nothing is saved for it, and the
-// task still counts as one somebody attends to. The first pass after the wait raises it, whether a write ended the wait
-// or time did. It is told once, like that of a task that never waited, and none is lost.
+// A routine signal of a task that waits is not raised at each pass only to be dropped: nothing is saved for it, and
+// a wait-suppressed held-back signal does not mask an unattended task. The first pass after the wait raises it,
+// whether a write ended the wait or time did. It is told once, like that of a task that never waited, and none is lost.
 func TestARoutineSignalComesOnceItsTaskNoLongerWaits(t *testing.T) {
 	w := newWatchedTasks(t, "going_on", "rework", "waits", "owner_spoke", "left")
 	raw := func(v any) json.RawMessage {
@@ -231,8 +231,8 @@ func TestARoutineSignalComesOnceItsTaskNoLongerWaits(t *testing.T) {
 	raised := []string{"todo_estimate_due_going_on", "todo_estimate_due_rework", "todo_stalled_going_on", "todo_stalled_rework"}
 	for i := range 2 {
 		attended := w.pass(t, func() bool { return true })
-		if left := "todo_estimate_due_left"; !slices.Contains(attended, left) { // nothing but the signal held back speaks for it
-			t.Errorf("pass %d: %s counts as a task nobody attends to; attended are %q", i, left, attended)
+		if left := "todo_estimate_due_left"; slices.Contains(attended, left) { // wait-suppressed held-back signals must not mask an unattended task (#40004)
+			t.Errorf("pass %d: %s was masked as attended by a wait-suppressed signal; attended are %q", i, left, attended)
 		}
 		if got := w.waiting(t); !slices.Equal(got, raised) {
 			t.Errorf("pass %d saved %q, want the signals of the tasks that do not wait: %q", i, got, raised)

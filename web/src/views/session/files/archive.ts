@@ -2,7 +2,8 @@
 // Kept outside lib/files.ts and lib/api.ts so the first screen carries zero bytes for archive preview.
 import { ApiError, enc, errorText } from "../../../lib/api";
 import { BASE } from "../../../lib/base";
-import { extOf, IMAGE_EXTS, OFFICE_RENDERED } from "../../../lib/files";
+import { extOf, IMAGE_EXTS } from "../../../lib/files";
+import { OFFICE_RENDERED } from "../../../lib/file-links";
 import { t } from "../../../i18n";
 
 export const FILE_ARCHIVE_FEATURE = "file_archive";

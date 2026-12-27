@@ -125,6 +125,25 @@ struct HubPageLinkTests {
         #expect(app("https://hub.example.com:18660/s/box1/abc") == nil) // a web link is `page(_:hubs:)`'s
     }
 
+    @Test func photoReviewLinks() {
+        func app(_ s: String) -> HubPage? { HubPageLink.appPage(URL(string: s)!)?.page }
+        #expect(page("http://hub.example.com:18660/photos-review/rev_abc123") == .photoReview("rev_abc123"))
+        #expect(app("persona://open/photos-review/rev_abc123") == .photoReview("rev_abc123"))
+        #expect(HubPageLink.appPage(URL(string: "persona://open/photos-review/rev_abc123?hub=h1")!)?.hub == "h1")
+        #expect(app("persona://open?route=%2Fphotos-review%2Frev_abc123") == .photoReview("rev_abc123"))
+        #expect(app("persona://photos/review/rev_abc123") == .photoReview("rev_abc123"))
+
+        // Malformed or traversal paths are rejected.
+        #expect(page("http://hub.example.com:18660/photos-review") == nil)
+        #expect(page("http://hub.example.com:18660/photos-review/a/b") == nil)
+        #expect(page("http://hub.example.com:18660/photos-review/..") == nil)
+        #expect(app("persona://open/photos-review") == nil)
+        #expect(app("persona://open/photos-review/.") == nil)
+        #expect(app("persona://photos/review") == nil)
+        #expect(app("persona://photos/review/..") == nil)
+        #expect(app("persona://photos/other/rev_abc123") == nil)
+    }
+
     /// The cases every client checks (spec/fixtures/deep-links/cases.json): the same link opens the same page as on the
     /// web and Android. The iPhone keeps no view state (`view`, `range`, `mode`, `date`) and finds a conversation by its
     /// id in every list, so a conversation's `machine` and `manager` are not compared.
@@ -190,6 +209,7 @@ struct HubPageLinkTests {
         case .machineTerminal(let id): return with("machine", ["id": id, "subview": "terminal"])
         case .settings(let tab, let item): return with("settings", ["tab": tab, "item": item])
         case .extensionPage(let ext, let ui, let state): return with("extension", ["extension": ext, "ui": ui, "state": state])
+        case .photoReview(let id): return with("photos-review", ["id": id])
         }
     }
 }

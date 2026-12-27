@@ -785,6 +785,7 @@ test('Sidebar-only pushes leave the active page, route gates and modules availab
   const shell = Object.assign(new Shell(), {
     model, wide: () => true, applications: { visible: true }, openSpace: key => opened.push(key)
   });
+  model.isExternalReviewModuleAllowed = () => true;
   model.event(JSON.stringify({ type: 'navigation', sidebar_omitted: ['inbox', 'todos', 'knowledge', 'settings'] }));
   for (const layout of ['drawer', 'wide', 'rail']) {
     const entries = shell.arrangedSpaces(layout);

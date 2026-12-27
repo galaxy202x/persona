@@ -31,6 +31,22 @@ func (s *Service) spaceTrack(ctx context.Context, slug string) (trackEntry, bool
 	return e, true
 }
 
+// spaceCwd is the directory of space ("" the assistant's own) on d: the health space's, or a track's whose template is
+// space (spaceTrack, #13472); "" for a space that has none here, so nothing starts in the assistant's directory in
+// its stead.
+func (s *Service) spaceCwd(ctx context.Context, d Device, space string) string {
+	switch space {
+	case "":
+		return s.assistantCwd(d)
+	case SpaceHealth:
+		return s.healthCwd(d)
+	}
+	if e, ok := s.spaceTrack(ctx, space); ok {
+		return identity.StateDirOn(d.Home, d.DataDir, e.DirName)
+	}
+	return ""
+}
+
 // spaceExtensionBinding returns the durable claim pinned when the space was created; the manager verifies it.
 func (s *Service) spaceExtensionBinding(ctx context.Context, space string) (exttools.SpaceBinding, bool) {
 	e, ok := s.spaceTrack(ctx, space)

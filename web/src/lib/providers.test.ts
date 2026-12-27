@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
 import {
+  applyTestedReportedModel,
   asksAuth,
   autoCheckable,
   fallbackTitle,
@@ -644,3 +645,52 @@ describe("providerBody engine-launcher protocol", () => {
     expect(providerBody(ready({ kind: "launcher", agent: "claude", api: "messages" }), null)).toMatchObject({ api: "messages" });
   });
 });
+
+describe("ProviderModel.reported_model (#43195)", () => {
+  it("auto-populates reported_model when a passing test echoes a different model ID without overwriting manual edits", () => {
+    const base = [formModel({ id: "gateway/team-model-alpha-cc" }), formModel({ id: "gateway/team-model-beta-cc" })];
+    const filled = applyTestedReportedModel(base, "gateway/team-model-alpha-cc", "model-alpha-20261118");
+    expect(filled[0].reported_model).toBe("model-alpha-20261118");
+    expect(filled[1].reported_model).toBe("");
+
+    // Window-suffixed tested ID also matches the bare configured row ID.
+    const withWindow = applyTestedReportedModel(base, "gateway/team-model-alpha-cc[1m]", "model-alpha-20261118");
+    expect(withWindow[0].reported_model).toBe("model-alpha-20261118");
+
+    // No-op when sameModelId already treats the echoed ID as the same model.
+    expect(applyTestedReportedModel(base, "gateway/team-model-alpha-cc", "team-model-alpha-cc-20261118")).toBe(base);
+
+    // Never clobbers an already saved/populated value or a user-cleared row.
+    expect(applyTestedReportedModel(filled, "gateway/team-model-alpha-cc", "model-other-20261118")).toBe(filled);
+    const manuallyCleared = [{ ...base[0], reported_model: "", reported_model_manual: true }];
+    expect(applyTestedReportedModel(manuallyCleared, "gateway/team-model-alpha-cc", "model-alpha-20261118")).toBe(manuallyCleared);
+  });
+
+  it("preserves reported_model across discovery, formFromView, save and explicit clear", () => {
+    const view: ProviderView = {
+      ...stored,
+      model: "gateway/team-model-alpha-cc",
+      models: [{ id: "gateway/team-model-alpha-cc", reported_model: "model-alpha-20261118" }],
+      catalog_models: [{ id: "gateway/team-model-alpha-cc", name: "Team Alpha" }, { id: "gateway/team-model-beta-cc" }],
+    };
+    const opened = formFromView(view);
+    expect(opened.models[0].reported_model).toBe("model-alpha-20261118");
+    expect(providerBody(opened, view)).not.toHaveProperty("models");
+
+    // Re-discovery from a gateway omitting reported_model keeps the configured value.
+    const rediscovered = mergeDiscovered(opened.models, [{ id: "gateway/team-model-alpha-cc", max_output_tokens: 8192 }]);
+    expect(rediscovered[0].reported_model).toBe("model-alpha-20261118");
+
+    // Explicit clear sends reported_model: "" so the hub clears the stored value.
+    const cleared = { ...opened, models: opened.models.map((m, i) => (i === 0 ? { ...m, reported_model: "", reported_model_manual: true } : m)) };
+    expect(providerBody(cleared, view).models).toEqual([{ id: "gateway/team-model-alpha-cc", name: "Team Alpha", reported_model: "", no_effort: false }]);
+  });
+
+  it("rejects control characters or overly long reported_model values", () => {
+    const badCtrl = ready({ models: [{ ...formModel({ id: "m1" }), reported_model: "model\nalpha" }] });
+    expect(formProblems(badCtrl, true).models).toMatch(/256/);
+    const badLen = ready({ models: [{ ...formModel({ id: "m1" }), reported_model: "a".repeat(257) }] });
+    expect(formProblems(badLen, true).models).toMatch(/256/);
+  });
+});
+

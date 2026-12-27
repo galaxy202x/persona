@@ -9,7 +9,10 @@ import (
 	"sync"
 )
 
-const prefsSchemaVersion = 1
+const (
+	prefsSchemaVersion = 1
+	maxPrefsFileBytes  = 64 << 10
+)
 
 type phonePrefs struct {
 	Version         int    `json:"version"`
@@ -32,25 +35,26 @@ func newPrefsStore(path string) *prefsStore {
 }
 
 func openPrefsStore(dir string) (*prefsStore, error) {
-	if strings.TrimSpace(dir) == "" {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
 		return newPrefsStore(""), nil
 	}
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
 	s := newPrefsStore(filepath.Join(dir, "preferences.json"))
-	data, err := os.ReadFile(s.path)
+	data, err := readBoundedRegularFile(s.path, maxPrefsFileBytes)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
 	}
 	if err != nil {
+		if errors.Is(err, errFileTooLarge) {
+			return nil, errors.New("Persona Phone preferences file is oversized")
+		}
 		return nil, err
 	}
 	if len(data) == 0 {
 		return s, nil
-	}
-	if len(data) > 64<<10 {
-		return nil, errors.New("Persona Phone preferences file is oversized")
 	}
 	var loaded phonePrefs
 	if err := json.Unmarshal(data, &loaded); err != nil {

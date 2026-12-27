@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
@@ -169,7 +170,7 @@ func TestTaskConversationRetainsPrivateOriginAndRedactsEveryReminderCopy(t *test
 		t.Fatalf("private task lost its source or gained a main supervisor: %+v", task)
 	}
 	policy := e.s.todoPolicy(t.Context(), task)
-	if !policy.Redact || !policy.DenyMainRead {
+	if !policy.Redacts() || !policy.DeniesMainRead() {
 		t.Fatalf("source policy lost: %+v", policy)
 	}
 	for _, origin := range []string{"conv1", ""} {
@@ -179,7 +180,7 @@ func TestTaskConversationRetainsPrivateOriginAndRedactsEveryReminderCopy(t *test
 			legacy.Agents[i].Via = ""
 		}
 		legacy.Origin = origin
-		if !e.s.todoPolicy(t.Context(), legacy).Redact {
+		if !e.s.todoPolicy(t.Context(), legacy).Redacts() {
 			t.Fatalf("legacy origin %q lost source privacy", origin)
 		}
 		private, known, space := e.s.todoReminderPrivate(t.Context(), legacy, legacy.Notes)
@@ -240,7 +241,7 @@ func TestTaskConversationRespectsContextNone(t *testing.T) {
 		t.Fatal(err)
 	}
 	unknown := Todo{ID: taskapp.ConversationID(proto.Session{MachineID: "server", SessionID: "unknown-sess"}), Agents: []TodoAgent{{MachineID: "server", SessionID: "unknown-sess", Via: taskapp.ConversationVia}}}
-	if task, ok := e.s.todoNow(taskapp.ConversationID(privSess)); !ok || driftTrackPolicyBlocked(e.s.trackPolicy(t.Context(), "private-only")) || task.Supervision != nil || strings.Contains(feedKinds(e.s, "conv1"), feedTask) || (taskConversationHost{e.s}).Supervisor(t.Context(), proto.Session{MachineID: "server", SessionID: "unknown-sess"}) != "" || e.s.todoPolicy(t.Context(), unknown) != strictPolicy {
+	if task, ok := e.s.todoNow(taskapp.ConversationID(privSess)); !ok || driftTrackPolicyBlocked(e.s.trackPolicy(t.Context(), "private-only")) || task.Supervision != nil || strings.Contains(feedKinds(e.s, "conv1"), feedTask) || (taskConversationHost{e.s}).Supervisor(t.Context(), proto.Session{MachineID: "server", SessionID: "unknown-sess"}) != "" || e.s.todoPolicy(t.Context(), unknown) != sceneuse.StrictPolicy() {
 		t.Fatalf("space_privacy or unknown source leaked to main: %+v feed=%q", task, feedKinds(e.s, "conv1"))
 	}
 }

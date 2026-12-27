@@ -289,7 +289,8 @@ async function installWithStubElectron(t: test.TestContext, opts: { preEnable?: 
           shortCircuit: true,
           source: `const s = globalThis[${JSON.stringify(ELECTRON_STUB_KEY)}];
 export const app = s.app;
-export const BrowserWindow = s.BrowserWindow;
+export const BaseWindow = s.BrowserWindow;
+export const webContents = { getAllWebContents: () => [] };
 export const crashReporter = s.crashReporter;
 export const ipcMain = s.ipcMain;
 export const powerMonitor = s.powerMonitor;`,
@@ -370,4 +371,22 @@ test("dev diagnostics cancels pending startup auto-start on disable and serializ
   assert.equal(win.listenerCount("unresponsive"), 0, "overlapping true then false must end with listeners removed");
   assert.deepEqual((await h.invoke("desktop:dev-diagnostics-read") as { lines: string[] }).lines, []);
   await assert.rejects(access(join(h.userData, "dev-diagnostics")), "overlapping true then false must leave dev-diagnostics deleted");
+});
+
+
+test("diagnostics observes view responsiveness without browser-window-created", async (t) => {
+  const h = await installWithStubElectron(t);
+  await h.invoke("desktop:dev-diagnostics-set", true);
+  const contents = new EventEmitter();
+  h.app.emit("web-contents-created", {}, contents);
+  assert.equal(contents.listenerCount("unresponsive"), 1);
+  contents.emit("unresponsive");
+  contents.emit("responsive");
+  const read = await h.invoke("desktop:dev-diagnostics-read") as { lines: string[] };
+  const windows = read.lines.map(line => JSON.parse(line) as { kind: string; event: string }).filter(line => line.kind === "window");
+  assert.deepEqual(windows.map(line => line.event), ["unresponsive", "responsive"]);
+  contents.emit("destroyed");
+  assert.equal(contents.listenerCount("unresponsive"), 0);
+  await h.invoke("desktop:dev-diagnostics-set", false);
+  assert.equal(h.app.listenerCount("web-contents-created"), 0);
 });

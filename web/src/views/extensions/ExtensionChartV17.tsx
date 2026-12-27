@@ -7,7 +7,7 @@ import {
 } from "../../lib/extension-chart-v17";
 import { barPath, dotsFit, glide, readoutOrder, tipTransform, tipWidth } from "../../lib/extension-chart-shape";
 import {
-  chartToneColor, compactNumber, edgeLabels, labelWidth, linear, pointText, seriesColors, thinLabels,
+  chartLabels, chartToneColor, compactNumber, edgeLabels, labelWidth, linear, pointText, seriesColors, thinLabels,
 } from "../../lib/extension-ui-presentation";
 import type { UIItem } from "../../lib/extension-ui";
 import { t } from "../../i18n";
@@ -56,7 +56,7 @@ export function ExtensionChartV17({ item, compact }: { item: UIItem; compact?: b
   const series = useMemo(() => item.series ?? [], [item.series]);
   const kind = item.kind === "line" || item.kind === "area" ? item.kind : "bar";
   const stacked = !!item.stacked && series.length > 1;
-  const labels = useMemo(() => (series[0]?.points ?? []).map((p) => p.label), [series]);
+  const labels = useMemo(() => chartLabels(series), [series]);
   const n = labels.length;
   const colors = useMemo(() => seriesColors(series), [series]);
   const [box, width] = useWidth<HTMLDivElement>();
@@ -359,7 +359,7 @@ function Tip({ item, at, x, plotX, plotW, colors }: { item: UIItem; at: number; 
     if (am) return (series[a].name ?? "").localeCompare(series[b].name ?? "") || a - b;
     return (values[b] ?? -Infinity) - (values[a] ?? -Infinity) || (series[a].name ?? "").localeCompare(series[b].name ?? "") || a - b;
   }) : ordered;
-  const label = series[0]?.points[at]?.label ?? "";
+  const label = chartLabels(series)[at] ?? "";
   const rows = order.map((k) => [series[k]?.name ?? "", pointText(points[k]!, axisOf(series[k]) === "right" ? item.right_unit : item.unit)] as const);
   return <div role="status" className={tipClass} style={tipStyle(x, plotX, plotW, tipWidth(label, rows))}>
     <div className="mb-0.5 truncate text-tooltip-muted tabular-nums">{label}</div>

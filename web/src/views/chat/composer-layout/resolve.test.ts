@@ -3,11 +3,12 @@ import type { PublicPlacements } from "../../../lib/ui-placements-client";
 import {
   uIPlacementEntryVariantID, uIPlacementID, uIPlacementManagerID, uIPlacementRegionID, uIPlacementRevision,
   uIPlacementScope, uIPlacementSlotID, type UIPlacementBucket, type UIPlacementEntry,
+  type UIPlacementResolvedBucket, type UIPlacementResolvedEntry, type UIPlacementResolvedSource, type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
 import { COMPOSER_ACTIONS_ENTRY_IDS, COMPOSER_ACTIONS_REGION } from "../composer-actions-placements";
 import { projectComposerDraftTools } from "../composer-draft-placements";
 import { COMPOSER_STATUS_BAR_REGION } from "../composer-status-bar-placements";
-import { resolveComposerLayout, type ComposerEntry } from "./resolve";
+import { resolveComposerLayout, type ComposerEntry, type ComposerScene } from "./resolve";
 
 const regular = uIPlacementScope("web:regular");
 const actionIds = ["model", "context-meter", "permission-mode"];
@@ -235,5 +236,290 @@ describe("ComposerLayoutPlan", () => {
       "core/composer.status-source",
     ]);
     expect(plan.overflow.some(({ id }) => id === "core/composer.model")).toBe(true);
+  });
+});
+
+describe("ComposerLayoutPlan server resolved parity (#42226)", () => {
+  const SCENES: readonly ComposerScene[] = ["agent", "assistant", "standalone"];
+  const FACTORS = ["regular", "compact"] as const;
+
+  const effEntry = (
+    id: string,
+    visibility: UIPlacementVisibility,
+    extra?: { slot?: string; variant?: string },
+  ): UIPlacementEntry => ({
+    id: uIPlacementID(id),
+    binding: { hosts: ["web"] },
+    visibility,
+    ...(extra?.slot ? { slot: uIPlacementSlotID(extra.slot) } : {}),
+    ...(extra?.variant ? { variant: uIPlacementEntryVariantID(extra.variant) } : {}),
+  });
+
+  const resEntry = (
+    id: string,
+    visibility: UIPlacementVisibility,
+    source: UIPlacementResolvedSource,
+    extra?: { slot?: string; variant?: string },
+  ): UIPlacementResolvedEntry => ({
+    id: uIPlacementID(id),
+    visibility,
+    source,
+    ...(extra?.slot ? { slot: uIPlacementSlotID(extra.slot) } : {}),
+    ...(extra?.variant ? { variant: uIPlacementEntryVariantID(extra.variant) } : {}),
+  });
+
+  const releasedActionsEntries = (): UIPlacementResolvedEntry[] => [
+    resEntry("core/composer.open-attachments", "pinned", "released", { slot: "in-composer-left" }),
+    resEntry("core/composer.model", "pinned", "released", { slot: "in-composer-right", variant: "full" }),
+    resEntry("module/voice/dictation", "pinned", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.context-meter", "pinned", "released", { slot: "bottom-bar", variant: "bar" }),
+    resEntry("core/composer.attach-local", "more", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.attach-plan", "more", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.reference-file", "more", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.reference-session", "more", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.reference-skill", "more", "released", { slot: "in-composer-right" }),
+    resEntry("core/composer.permission-mode", "pinned", "released", { slot: "in-composer-left", variant: "label" }),
+    resEntry("core/composer.follow-up-mode", "hidden", "released", { slot: "in-composer-right" }),
+  ];
+
+  const releasedStatusEntries = (): UIPlacementResolvedEntry[] => [
+    resEntry("core/composer.status-source", "pinned", "released", { slot: "bottom-bar", variant: "label" }),
+    resEntry("core/composer.status-workspace", "pinned", "released", { slot: "bottom-bar", variant: "workspace-branch" }),
+    resEntry("core/composer.status-quota", "pinned", "released", { slot: "bottom-bar", variant: "summary" }),
+  ];
+
+  const releasedAuxBuckets = (scope: "web:regular" | "web:compact"): UIPlacementResolvedBucket[] => [
+    {
+      scope: uIPlacementScope(scope),
+      region_id: uIPlacementRegionID("core/composer.draft-tools"),
+      count_rule: "none",
+      entries: [resEntry("core/composer.draft-preview", "hidden", "released")],
+    },
+    {
+      scope: uIPlacementScope(scope),
+      region_id: uIPlacementRegionID("core/composer.trailing-actions"),
+      count_rule: "overflow",
+      entries: [resEntry("module/voice/call", "pinned", "released", { slot: "in-composer-right" })],
+    },
+    {
+      scope: uIPlacementScope(scope),
+      region_id: uIPlacementRegionID("core/composer.attachments-menu"),
+      count_rule: "none",
+      entries: [
+        resEntry("core/composer.reference-role", "more", "released"),
+        resEntry("core/composer.reference-workspace", "more", "released"),
+        resEntry("core/composer.reference-direction", "more", "released"),
+        resEntry("core/composer.reference-repository", "more", "released"),
+      ],
+    },
+  ];
+
+  function makeServerFixture(
+    effective: UIPlacementBucket[],
+    resolved: UIPlacementResolvedBucket[],
+  ): { withoutResolved: PublicPlacements; withResolved: PublicPlacements } {
+    const withoutResolved: PublicPlacements = {
+      ...snapshot(false, false),
+      effective,
+    };
+    return {
+      withoutResolved,
+      withResolved: { ...withoutResolved, resolved },
+    };
+  }
+
+  // Real #42226 fixture 1: completely unadopted (all entries source=released, separate status-bar per width).
+  const unadoptedFixture = () => makeServerFixture(
+    [],
+    (["web:compact", "web:regular"] as const).flatMap((scope): UIPlacementResolvedBucket[] => [
+      { scope: uIPlacementScope(scope), region_id: uIPlacementRegionID(COMPOSER_ACTIONS_REGION), count_rule: "overflow", entries: releasedActionsEntries() },
+      { scope: uIPlacementScope(scope), region_id: uIPlacementRegionID(COMPOSER_STATUS_BAR_REGION), count_rule: "overflow", entries: releasedStatusEntries() },
+      ...releasedAuxBuckets(scope),
+    ]),
+  );
+
+  // Real #42226 fixture 2: status bar adopted only on web:regular (merged into actions, no status-bar bucket),
+  // partial status adoption (status-source pinned, status-quota hidden, status-workspace released),
+  // interleaved with actions, hidden items, and limit: 1; web:compact stays separate & unadopted.
+  const oneWidthPartialInterleavedFixture = () => makeServerFixture(
+    [
+      {
+        scope: regular,
+        region_id: COMPOSER_ACTIONS_REGION,
+        limit: 1,
+        entries: [
+          effEntry("core/composer.status-source", "pinned", { slot: "bottom-bar" }),
+          effEntry("core/composer.open-attachments", "more", { slot: "in-composer-left" }),
+          effEntry("core/composer.reference-session", "pinned", { slot: "bottom-bar" }),
+          effEntry("core/composer.status-quota", "hidden", { slot: "in-composer-right" }),
+          effEntry("core/composer.reference-skill", "pinned", { slot: "in-composer-left" }),
+          effEntry("core/composer.attach-local", "hidden"),
+          effEntry("core/composer.permission-mode", "more", { slot: "in-composer-left" }),
+          effEntry("core/composer.model", "hidden", { slot: "in-composer-right" }),
+        ],
+      },
+    ],
+    [
+      { scope: uIPlacementScope("web:compact"), region_id: uIPlacementRegionID(COMPOSER_ACTIONS_REGION), count_rule: "overflow", entries: releasedActionsEntries() },
+      { scope: uIPlacementScope("web:compact"), region_id: uIPlacementRegionID(COMPOSER_STATUS_BAR_REGION), count_rule: "overflow", entries: releasedStatusEntries() },
+      ...releasedAuxBuckets("web:compact"),
+      {
+        scope: regular,
+        region_id: uIPlacementRegionID(COMPOSER_ACTIONS_REGION),
+        count_rule: "overflow",
+        limit: 1,
+        entries: [
+          resEntry("core/composer.status-source", "pinned", "adopted", { slot: "bottom-bar", variant: "label" }),
+          resEntry("core/composer.status-workspace", "pinned", "released", { slot: "bottom-bar", variant: "workspace-branch" }),
+          resEntry("core/composer.open-attachments", "more", "override", { slot: "in-composer-left" }),
+          resEntry("core/composer.reference-session", "pinned", "override", { slot: "bottom-bar" }),
+          resEntry("core/composer.status-quota", "hidden", "adopted", { slot: "in-composer-right", variant: "summary" }),
+          resEntry("module/voice/dictation", "pinned", "released", { slot: "in-composer-right" }),
+          resEntry("core/composer.context-meter", "pinned", "released", { slot: "bottom-bar", variant: "bar" }),
+          resEntry("core/composer.reference-skill", "pinned", "override", { slot: "in-composer-left" }),
+          resEntry("core/composer.attach-plan", "more", "released", { slot: "in-composer-right" }),
+          resEntry("core/composer.reference-file", "more", "released", { slot: "in-composer-right" }),
+          resEntry("core/composer.attach-local", "hidden", "adopted", { slot: "in-composer-right" }),
+          resEntry("core/composer.permission-mode", "more", "override", { slot: "in-composer-left", variant: "label" }),
+          resEntry("core/composer.model", "hidden", "override", { slot: "in-composer-right", variant: "full" }),
+          resEntry("core/composer.follow-up-mode", "hidden", "released", { slot: "in-composer-right" }),
+        ],
+      },
+      ...releasedAuxBuckets("web:regular"),
+    ],
+  );
+
+  // Real #42226 fixture 3: adopted entries without explicit variant/slot in `effective`,
+  // while server `resolved` fills launch defaults (`status-quota` summary, `model` full, `permission-mode` in-composer-left/label).
+  const omittedVariantAndSlotFixture = () => makeServerFixture(
+    [
+      {
+        scope: uIPlacementScope("web:compact"),
+        region_id: COMPOSER_ACTIONS_REGION,
+        entries: [
+          effEntry("core/composer.status-source", "hidden", { slot: "bottom-bar" }),
+          effEntry("core/composer.status-quota", "hidden"),
+          effEntry("core/composer.status-workspace", "pinned", { slot: "in-composer-left" }),
+        ],
+      },
+      {
+        scope: regular,
+        region_id: COMPOSER_ACTIONS_REGION,
+        entries: [
+          effEntry("core/composer.status-source", "more", { slot: "bottom-bar" }),
+          effEntry("core/composer.status-workspace", "hidden", { slot: "in-composer-right" }),
+          effEntry("core/composer.status-quota", "pinned"),
+          effEntry("core/composer.reference-session", "more", { slot: "in-composer-left" }),
+          effEntry("core/composer.attach-local", "more", { slot: "bottom-bar" }),
+          effEntry("core/composer.reference-file", "hidden", { slot: "bottom-bar" }),
+          effEntry("module/voice/dictation", "more", { slot: "in-composer-right" }),
+          effEntry("core/composer.model", "pinned", { slot: "in-composer-right" }),
+          effEntry("core/composer.permission-mode", "pinned"),
+        ],
+      },
+    ],
+    [
+      {
+        scope: uIPlacementScope("web:compact"),
+        region_id: uIPlacementRegionID(COMPOSER_ACTIONS_REGION),
+        count_rule: "overflow",
+        entries: [
+          resEntry("core/composer.status-source", "hidden", "adopted", { slot: "bottom-bar", variant: "label" }),
+          resEntry("core/composer.status-quota", "hidden", "override", { slot: "bottom-bar", variant: "summary" }),
+          resEntry("core/composer.status-workspace", "pinned", "override", { slot: "in-composer-left", variant: "workspace-branch" }),
+          ...releasedActionsEntries(),
+        ],
+      },
+      ...releasedAuxBuckets("web:compact"),
+      {
+        scope: regular,
+        region_id: uIPlacementRegionID(COMPOSER_ACTIONS_REGION),
+        count_rule: "overflow",
+        entries: [
+          resEntry("core/composer.status-source", "more", "adopted", { slot: "bottom-bar", variant: "label" }),
+          resEntry("core/composer.status-workspace", "hidden", "adopted", { slot: "in-composer-right", variant: "workspace-branch" }),
+          resEntry("core/composer.status-quota", "pinned", "adopted", { slot: "bottom-bar", variant: "summary" }),
+          resEntry("core/composer.open-attachments", "pinned", "released", { slot: "in-composer-left" }),
+          resEntry("core/composer.reference-session", "more", "adopted", { slot: "in-composer-left" }),
+          resEntry("core/composer.attach-local", "more", "override", { slot: "bottom-bar" }),
+          resEntry("core/composer.context-meter", "pinned", "released", { slot: "bottom-bar", variant: "bar" }),
+          resEntry("core/composer.reference-file", "hidden", "adopted", { slot: "bottom-bar" }),
+          resEntry("core/composer.attach-plan", "more", "released", { slot: "in-composer-right" }),
+          resEntry("module/voice/dictation", "more", "adopted", { slot: "in-composer-right" }),
+          resEntry("core/composer.model", "pinned", "override", { slot: "in-composer-right", variant: "full" }),
+          resEntry("core/composer.reference-skill", "more", "released", { slot: "in-composer-right" }),
+          resEntry("core/composer.permission-mode", "pinned", "adopted", { slot: "in-composer-left", variant: "label" }),
+          resEntry("core/composer.follow-up-mode", "hidden", "released", { slot: "in-composer-right" }),
+        ],
+      },
+      ...releasedAuxBuckets("web:regular"),
+    ],
+  );
+
+  it.each([
+    ["completely unadopted", unadoptedFixture],
+    ["one-width partial status, hidden items, and actions interleaving", oneWidthPartialInterleavedFixture],
+    ["adopted without explicit variant or slot", omittedVariantAndSlotFixture],
+  ] as const)(
+    "matches effective 1:1 across wide/narrow and all scenes: %s",
+    (_label, make) => {
+      const { withoutResolved, withResolved } = make();
+      for (const factor of FACTORS) {
+        for (const scene of SCENES) {
+          expect(resolveComposerLayout(withResolved, factor, scene), `${factor}:${scene}`).toEqual(
+            resolveComposerLayout(withoutResolved, factor, scene),
+          );
+        }
+      }
+    },
+  );
+
+  describe("does not treat server-filled launch defaults on adopted entries as explicit variant or slot choices", () => {
+    const withExplicitOverride = (
+      base: PublicPlacements,
+      patch: (item: UIPlacementEntry) => UIPlacementEntry,
+    ): PublicPlacements => ({
+      ...base,
+      effective: base.effective!.map((bucket) =>
+        bucket.scope === regular && bucket.region_id === COMPOSER_ACTIONS_REGION
+          ? { ...bucket, entries: (bucket.entries ?? []).map(patch) }
+          : bucket,
+      ),
+    });
+
+    it("keeps status-quota variant undefined when effective omits it (AgentStatusLine narrow-screen hide)", () => {
+      const { withoutResolved, withResolved } = omittedVariantAndSlotFixture();
+      expect(resolveComposerLayout(withResolved, "regular", "agent").variants["core/composer.status-quota"]).toBeUndefined();
+      expect(resolveComposerLayout(withoutResolved, "regular", "agent").variants["core/composer.status-quota"]).toBeUndefined();
+
+      const setSummary = (item: UIPlacementEntry) =>
+        item.id === "core/composer.status-quota" ? { ...item, variant: uIPlacementEntryVariantID("summary") } : item;
+      expect(resolveComposerLayout(withExplicitOverride(withResolved, setSummary), "regular", "agent").variants["core/composer.status-quota"]).toBe("summary");
+      expect(resolveComposerLayout(withExplicitOverride(withoutResolved, setSummary), "regular", "agent").variants["core/composer.status-quota"]).toBe("summary");
+    });
+
+    it("keeps model variant undefined when effective omits it (ModelPill full-branch guard)", () => {
+      const { withoutResolved, withResolved } = omittedVariantAndSlotFixture();
+      expect(resolveComposerLayout(withResolved, "regular", "agent").variants["core/composer.model"]).toBeUndefined();
+      expect(resolveComposerLayout(withoutResolved, "regular", "agent").variants["core/composer.model"]).toBeUndefined();
+
+      const setFull = (item: UIPlacementEntry) =>
+        item.id === "core/composer.model" ? { ...item, variant: uIPlacementEntryVariantID("full") } : item;
+      expect(resolveComposerLayout(withExplicitOverride(withResolved, setFull), "regular", "agent").variants["core/composer.model"]).toBe("full");
+      expect(resolveComposerLayout(withExplicitOverride(withoutResolved, setFull), "regular", "agent").variants["core/composer.model"]).toBe("full");
+    });
+
+    it("keeps leadingPermission true when effective omits permission-mode slot", () => {
+      const { withoutResolved, withResolved } = omittedVariantAndSlotFixture();
+      const fromResolved = resolveComposerLayout(withResolved, "regular", "agent");
+      expect(fromResolved.leadingPermission).toBe(true);
+      expect(fromResolved.variants["core/composer.permission-mode"]).toBeUndefined();
+      expect(resolveComposerLayout(withoutResolved, "regular", "agent").leadingPermission).toBe(true);
+
+      const setLeft = (item: UIPlacementEntry) =>
+        item.id === "core/composer.permission-mode" ? { ...item, slot: uIPlacementSlotID("in-composer-left") } : item;
+      expect(resolveComposerLayout(withExplicitOverride(withResolved, setLeft), "regular", "agent").leadingPermission).toBe(false);
+      expect(resolveComposerLayout(withExplicitOverride(withoutResolved, setLeft), "regular", "agent").leadingPermission).toBe(false);
+    });
   });
 });

@@ -252,7 +252,7 @@ func (s *Service) leaderNames(ctx context.Context, ids []string) map[string]stri
 			ds[id], project = d, d.Project
 		}
 		if project == "" {
-			project = s.archived.projects.Project(ctx, s.store(), id)
+			project = s.directions.projects.Project(ctx, s.store(), id)
 		}
 		if project != "" {
 			slugs = append(slugs, project)
@@ -265,13 +265,13 @@ func (s *Service) leaderNames(ctx context.Context, ids []string) map[string]stri
 		if d := ds[id]; d != nil {
 			if d.Project == "" {
 				cp := *d
-				cp.Project = s.archived.projects.Project(ctx, s.store(), id)
+				cp.Project = s.directions.projects.Project(ctx, s.store(), id)
 				name = nameOf(&cp, titles[id].title, pn, ok)
 			} else {
 				name = nameOf(d, titles[id].title, pn, ok)
 			}
 		} else {
-			name = directionName(nil, titles[id].title, pn[s.archived.projects.Project(ctx, s.store(), id)])
+			name = directionName(nil, titles[id].title, pn[s.directions.projects.Project(ctx, s.store(), id)])
 		}
 		if seat, _ := s.activeSupervisor(ctx, id); seat.IsSpace() {
 			name = cmp.Or(name, seat.Name, id) + " [space:" + seat.Space + "]"
@@ -304,10 +304,10 @@ func (s *Service) activeConversationLineIDs(ctx context.Context, cfg Settings, b
 	}
 	s.todos.mu.RUnlock()
 	return convpins.ActiveConversationIDs(cfg.Main, cfg.BackgroundSupervisor, base, cfg.PinnedConversations, taskSups, hidden, func(id string) bool {
-		if s.isArchived(id) {
+		if s.archive().Has(id) {
 			return false
 		}
-		if sp, known := s.conversationSpace(ctx, id); !known || s.privateSupervisor(ctx, sp) || s.trackPolicy(ctx, sp).DenyMainRead {
+		if sp, known := s.conversationSpace(ctx, id); !known || s.privateSupervisor(ctx, sp) || s.trackPolicy(ctx, sp).DeniesMainRead() {
 			return false
 		}
 		return true

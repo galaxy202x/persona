@@ -84,6 +84,9 @@ func (c *ctx) entityHead(t *kernel.Type, e *kernel.Entity) []wire.Component {
 	}
 	badged := map[string]bool{}
 	for _, key := range t.CardOrDefault().Pills {
+		if travel.HiddenField(c.sp, t, key) {
+			continue
+		}
 		p, ok := c.fieldOf(t, key)
 		k, known := kernel.KindOf(p.Kind)
 		if !ok || !known || (k.Input != kernel.InChoice && k.Input != kernel.InToggle) {
@@ -108,6 +111,9 @@ func (c *ctx) entityHead(t *kernel.Type, e *kernel.Entity) []wire.Component {
 	}
 	for i := range t.Props {
 		p := t.Props[i]
+		if travel.HiddenField(c.sp, t, p.Key) {
+			continue
+		}
 		k, known := kernel.KindOf(p.Kind)
 		raw := c.w.Value(e, p.Key)
 		if !known || raw == nil || badged[p.Key] || p.Many || shown[p.Key] {
@@ -117,8 +123,10 @@ func (c *ctx) entityHead(t *kernel.Type, e *kernel.Entity) []wire.Component {
 		if text == "" {
 			continue
 		}
-		if s, ok := raw.(string); ok && isURI(k, &p) && httpsURL(s) {
-			links = append(links, wire.Component{Type: wire.ComponentLink, Title: p.Name, URL: s})
+		if s, ok := raw.(string); ok && isURI(k, &p) {
+			if href, ok := httpsLink(s); ok {
+				links = append(links, wire.Component{Type: wire.ComponentLink, Title: p.Name, URL: href})
+			}
 		}
 		if utf8.RuneCountInString(text) > longLead {
 			texts = append(texts, wire.Component{Type: wire.ComponentText, Text: cut(text, maxText), Style: wire.TextStyleBody})
@@ -144,8 +152,20 @@ func isURI(k *kernel.Kind, p *kernel.Prop) bool {
 
 // httpsURL tells a stored address the apps open: an https link with a host and no user part.
 func httpsURL(s string) bool {
+	_, ok := httpsLink(s)
+	return ok
+}
+
+// httpsLink returns a wire-valid https link with a lowercase scheme, a host and no user part.
+func httpsLink(s string) (string, bool) {
 	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil {
+		return "", false
+	}
+	if len(s) < len("https://") || !strings.EqualFold(s[:len("https://")], "https://") {
+		return "", false
+	}
+	return "https://" + s[len("https://"):], true
 }
 
 // lifecycle is the section of a type with a flow: a segmented control of the current stage and the stages the entity may
@@ -290,6 +310,9 @@ func (c *ctx) editFold(t *kernel.Type, e *kernel.Entity) wire.Section {
 	items := []wire.Component{{Type: wire.ComponentField, Name: "title", Label: "标题", Kind: wire.FieldKindText, Value: e.Title}}
 	for i := range t.Props {
 		p := t.Props[i]
+		if travel.CalendarField(t, p.Key) || travel.HiddenField(c.sp, t, p.Key) {
+			continue
+		}
 		name := "p_" + p.Key
 		var f wire.Component
 		var ok bool
@@ -391,6 +414,9 @@ func actUpdate(c *ctx, _ string) (*wire.ActionResult, error) {
 	vals := map[string]any{}
 	for i := range t.Props {
 		p := t.Props[i]
+		if travel.CalendarField(t, p.Key) || travel.HiddenField(c.sp, t, p.Key) {
+			continue
+		}
 		k, ok := kernel.KindOf(p.Kind)
 		raw, sent := c.r.Values["p_"+p.Key]
 		if !ok || !sent || k.Input == kernel.InNone {
@@ -411,6 +437,9 @@ func actUpdate(c *ctx, _ string) (*wire.ActionResult, error) {
 		default:
 			vals[p.Key] = v
 		}
+	}
+	if err := travel.ManualValues(c.sp, t, e, vals); err != nil {
+		return nil, err
 	}
 	in.Values = vals
 	if _, err := c.sp.PutEntity(c.b, in, c.now); err != nil {
@@ -446,6 +475,10 @@ func actDerive(c *ctx, _ string) (*wire.ActionResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	ne, err = travel.DetachCopy(c.sp, c.typeOf(typ), ne, c.now)
+	if err != nil {
+		return nil, err
+	}
 	c.st.F = ""
 	return &wire.ActionResult{
 		Toast: "已新建「" + cut(ne.Title, maxTitle) + "」",
@@ -472,6 +505,9 @@ func actUnlink(c *ctx, arg string) (*wire.ActionResult, error) {
 	vals := map[string]any{key: nil}
 	if len(rest) > 0 {
 		vals[key] = rest
+	}
+	if err := travel.ManualValues(c.sp, t, e, vals); err != nil {
+		return nil, err
 	}
 	if _, err := c.sp.PutEntity(c.b, kernel.EntityInput{ID: e.ID, Values: vals}, c.now); err != nil {
 		return nil, err

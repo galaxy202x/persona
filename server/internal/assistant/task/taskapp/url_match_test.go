@@ -1,11 +1,13 @@
 package taskapp_test
 
 import (
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"pgregory.net/rapid"
 )
 
 func TestInboxTaskRefsKeepKindOffGitHub(t *testing.T) {
@@ -351,4 +353,137 @@ func TestAnItemAboutPRsLinksByThemAlone(t *testing.T) {
 	if got := idx.Match(in.About([]string{base + "/pull/64", base + "/pull/65"}).MatchItem(), nil); got != "pr-task" {
 		t.Errorf("an item about two PRs did not link to the task delivering one: %q", got)
 	}
+}
+
+func TestWaitsOnPRRejectsNonPRWaitWhenPRsContainsEmpty(t *testing.T) {
+	const pr = "https://github.com/example/app/pull/80"
+	prs := []string{"", pr}
+	for _, wait := range []string{
+		"",
+		"https://deploy.example.com/run/3",
+		"https://github.com/example/app/issues/80",
+	} {
+		if taskapp.WaitsOnPR(wait, "mention", prs, nil) {
+			t.Errorf("WaitsOnPR(%q, \"mention\", %v, nil) = true, want false", wait, prs)
+		}
+	}
+	if !taskapp.WaitsOnPR(pr+"/files", "mention", prs, nil) {
+		t.Errorf("WaitsOnPR(%q, \"mention\", %v, nil) = false, want true", pr+"/files", prs)
+	}
+}
+
+func TestForwardSourceLinksAndInboxItemPRsDoNotMutateCallerSlice(t *testing.T) {
+	const sentinel = "https://sentinel.example.com/untouched"
+	const mailID = "<example/app/pull/42/c1@github.com>"
+	const wantPR = "https://github.com/example/app/pull/42"
+
+	backingFwd := []string{"https://ci.example.com/run/1", sentinel}
+	fwd := taskapp.ForwardSourceLinks(backingFwd[:1], mailID)
+	if backingFwd[1] != sentinel {
+		t.Fatalf("ForwardSourceLinks mutated caller backing array: got %q, want %q", backingFwd[1], sentinel)
+	}
+	if !slices.Contains(fwd, wantPR) {
+		t.Fatalf("ForwardSourceLinks = %v, want to include %q", fwd, wantPR)
+	}
+
+	backingPRs := []string{"https://ci.example.com/run/1", sentinel}
+	prs, own := taskapp.InboxItemPRs(backingPRs[:1], mailID, nil)
+	if backingPRs[1] != sentinel {
+		t.Fatalf("InboxItemPRs mutated caller backing array: got %q, want %q", backingPRs[1], sentinel)
+	}
+	if !own || !slices.Equal(prs, []string{wantPR}) {
+		t.Fatalf("InboxItemPRs = (%v, %v), want ([%s], true)", prs, own, wantPR)
+	}
+}
+
+func TestInboxLinkRefTrimsWhitespaceAndTrailingPunctuation(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		wantRef  string
+		wantKind string
+	}{
+		{
+			raw:      "  https://github.com/Example/App/pull/6  ",
+			wantRef:  "github.com/example/app#6",
+			wantKind: "pull_request",
+		},
+		{
+			raw:      "https://github.com/Example/App/pull/6>",
+			wantRef:  "github.com/example/app#6",
+			wantKind: "pull_request",
+		},
+		{
+			raw:      "https://github.com/Example/App/issues/9'",
+			wantRef:  "github.com/example/app#9",
+			wantKind: "issue",
+		},
+		{
+			raw:      `https://github.com/Example/App/pull/6"`,
+			wantRef:  "github.com/example/app#6",
+			wantKind: "pull_request",
+		},
+		{
+			raw:      "  https://gitlab.example.com/G/App/-/merge_requests/7>  ",
+			wantRef:  "https://gitlab.example.com/g/app/-/merge_requests/7",
+			wantKind: "pull_request",
+		},
+	} {
+		gotRef, gotKind := taskapp.InboxLinkRef(tc.raw)
+		if gotRef != tc.wantRef || gotKind != tc.wantKind {
+			t.Errorf("InboxLinkRef(%q) = (%q, %q), want (%q, %q)", tc.raw, gotRef, gotKind, tc.wantRef, tc.wantKind)
+		}
+	}
+}
+
+func TestRapidURLMatchInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		owner := rapid.StringMatching(`[A-Za-z][A-Za-z0-9_-]{0,8}`).Draw(rt, "owner")
+		repo := rapid.StringMatching(`[A-Za-z][A-Za-z0-9_-]{0,8}`).Draw(rt, "repo")
+		num := rapid.Uint64Range(1, 99999).Draw(rt, "num")
+		seg := rapid.SampledFrom([]string{"pull", "PULL", "issues", "ISSUES"}).Draw(rt, "seg")
+		leadWS := rapid.SampledFrom([]string{"", " ", "\t"}).Draw(rt, "leadWS")
+		trailPunct := rapid.SampledFrom([]string{"", ">", "'", `"`, ".", ")", "。", "》", ">."}).Draw(rt, "trailPunct")
+		trailWS := rapid.SampledFrom([]string{"", " ", "\n"}).Draw(rt, "trailWS")
+
+		raw := fmt.Sprintf("%shttps://github.com/%s/%s/%s/%d%s%s", leadWS, owner, repo, seg, num, trailPunct, trailWS)
+		wantKind := "pull_request"
+		if seg == "issues" || seg == "ISSUES" {
+			wantKind = "issue"
+		}
+		gotRef, gotKind := taskapp.InboxLinkRef(raw)
+		wantRef := taskapp.GitHubRef(owner+"/"+repo, num)
+		if gotRef != wantRef || gotKind != wantKind {
+			rt.Fatalf("InboxLinkRef(%q) = (%q, %q), want (%q, %q)", raw, gotRef, gotKind, wantRef, wantKind)
+		}
+
+		// Non-PR waits must never match WaitsOnPR even when prs includes "".
+		nonPRWait := rapid.SampledFrom([]string{
+			"",
+			"not-a-url",
+			fmt.Sprintf("https://github.com/%s/%s/issues/%d", owner, repo, num),
+			"https://deploy.example.com/run/1",
+		}).Draw(rt, "nonPRWait")
+		kind := rapid.SampledFrom([]string{"", "mention", "review_conflict"}).Draw(rt, "kind")
+		if taskapp.WaitsOnPR(nonPRWait, kind, []string{"", fmt.Sprintf("https://github.com/%s/%s/pull/%d", owner, repo, num)}, nil) {
+			rt.Fatalf("WaitsOnPR(%q, %q, ...) = true for non-PR wait", nonPRWait, kind)
+		}
+
+		// Backing array beyond len(connectorLinks) must remain untouched.
+		const sentinel = "SENTINEL_UNTOUCHED"
+		nLinks := rapid.IntRange(0, 3).Draw(rt, "nLinks")
+		backing1 := make([]string, nLinks, nLinks+1)
+		backing2 := make([]string, nLinks, nLinks+1)
+		for i := range nLinks {
+			u := fmt.Sprintf("https://ci.example.com/run/%d", i)
+			backing1[i], backing2[i] = u, u
+		}
+		backing1 = append(backing1, sentinel)
+		backing2 = append(backing2, sentinel)
+		mailID := fmt.Sprintf("<%s/%s/pull/%d/c1@github.com>", owner, repo, num)
+		_ = taskapp.ForwardSourceLinks(backing1[:nLinks], mailID)
+		_, _ = taskapp.InboxItemPRs(backing2[:nLinks], mailID, nil)
+		if backing1[nLinks] != sentinel || backing2[nLinks] != sentinel {
+			rt.Fatalf("caller slice backing array mutated: fwd=%q prs=%q", backing1[nLinks], backing2[nLinks])
+		}
+	})
 }

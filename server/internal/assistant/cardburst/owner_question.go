@@ -119,7 +119,8 @@ func ownerAskRelationOf(ring ownerQuestionRing, ix proto.Interaction, now time.T
 	if !sameTool && !questionTextsOverlap(ring.texts, questionTexts(ix)) {
 		return ownerAskPush()
 	}
-	if sameTool || now.Sub(ring.at) <= ownerQuestionRingFor {
+	age := now.Sub(ring.at)
+	if sameTool || (age >= 0 && age <= ownerQuestionRingFor) {
 		return ownerAskHold()
 	}
 	return ownerAskCheckLive()

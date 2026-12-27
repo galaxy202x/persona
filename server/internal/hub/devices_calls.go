@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -69,7 +70,7 @@ func (b *busNode) Call(ctx context.Context, method string, params, out any) erro
 		attachNodeCaller(ctx, &p)
 		if p.Authority == nil && p.Caller != nil && p.Caller.OwnerSubject != "" {
 			if store := b.h.shareRoutingStore(); store != nil {
-				if route, err := store.ShareRouting(ctx, b.h.hubID(), b.id, owner); err == nil {
+				if route, err := store.ShareRouting(db.Send(ctx), b.h.hubID(), b.id, owner); err == nil {
 					p.Authority = &route.Authority
 				}
 			}

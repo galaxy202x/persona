@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -156,6 +157,11 @@ func TestReleaseManifestBetaChannel(t *testing.T) {
 	body, err := os.ReadFile(out)
 	if err != nil || !strings.Contains(string(body), `"channel": "beta"`) {
 		t.Fatalf("beta manifest: %s, %v", body, err)
+	}
+	// What the release carries is this program's own list, never written by hand.
+	written, err := update.ParseReleaseManifest(body)
+	if err != nil || written.BuiltinExtensions == nil || !slices.Equal(written.BuiltinExtensions, standardBuiltinIDs()) {
+		t.Fatalf("built-in extensions = %#v, want %v (%v)", written.BuiltinExtensions, standardBuiltinIDs(), err)
 	}
 	if err := runRelease([]string{"verify", "--dir", dir, "--manifest", out}); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,8 @@ package claude
 import (
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 func TestC1PluginAskTimingTransitions(t *testing.T) {
@@ -22,6 +24,9 @@ func TestC1PluginAskTimingTransitions(t *testing.T) {
 		}
 		if !PluginAskBeginAllowed(false, "old", "new", now, now) {
 			t.Fatal("a new rev must begin regardless of age")
+		}
+		if !PluginAskBeginAllowed(false, "rev", "rev", now.Add(time.Minute), now) {
+			t.Fatal("backward clock jump must not suppress same rev begin")
 		}
 	})
 	t.Run("end changed", func(t *testing.T) {
@@ -43,6 +48,9 @@ func TestC1PluginAskTimingTransitions(t *testing.T) {
 		if !PluginAskDueAllowed(false, now.Add(-every), now, every) {
 			t.Fatal("at exactly every must be due")
 		}
+		if !PluginAskDueAllowed(false, now.Add(time.Minute), now, every) {
+			t.Fatal("backward clock jump must allow due check")
+		}
 	})
 	t.Run("evict", func(t *testing.T) {
 		if PluginAskPaneEvictable(true, false, now.Add(-time.Hour), now) {
@@ -56,6 +64,32 @@ func TestC1PluginAskTimingTransitions(t *testing.T) {
 		}
 		if !PluginAskPaneEvictable(false, false, now.Add(-PluginAskForget-time.Second), now) {
 			t.Fatal("stale idle pane should evict")
+		}
+		if !PluginAskPaneEvictable(false, false, now.Add(time.Minute), now) {
+			t.Fatal("backward clock jump must allow idle pane eviction")
+		}
+		if PluginAskPaneEvictable(true, false, now.Add(time.Minute), now) {
+			t.Fatal("busy pane must not evict on backward clock jump")
+		}
+		if PluginAskPaneEvictable(false, true, now.Add(time.Minute), now) {
+			t.Fatal("looking pane must not evict on backward clock jump")
+		}
+	})
+}
+
+func TestRapidPluginAskPaneEvictableClock(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0).UTC()
+	rapid.Check(t, func(rt *rapid.T) {
+		busy := rapid.Bool().Draw(rt, "busy")
+		looking := rapid.Bool().Draw(rt, "looking")
+		// Draw elapsed around backward (<0), within [0, PluginAskForget], and past (> PluginAskForget).
+		elapsedSec := rapid.Int64Range(-3600, int64(PluginAskForget/time.Second)+3600).Draw(rt, "elapsedSec")
+		elapsed := time.Duration(elapsedSec) * time.Second
+		touched := now.Add(-elapsed)
+		got := PluginAskPaneEvictable(busy, looking, touched, now)
+		want := !busy && !looking && (elapsed < 0 || elapsed > PluginAskForget)
+		if got != want {
+			rt.Fatalf("PluginAskPaneEvictable(busy=%v, looking=%v, elapsed=%v) = %v, want %v", busy, looking, elapsed, got, want)
 		}
 	})
 }

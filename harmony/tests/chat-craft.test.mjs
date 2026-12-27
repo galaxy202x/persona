@@ -137,13 +137,14 @@ test('chat components remove raw Image(Symbols.more) and apply flagship HarmonyO
   // AssistantCards tray chips are borderless/shadowless in Glass with colored status dots, press scale, and haptics; trayList floats with Liquid Glass.
   const dock = cards.match(/^  @Builder taskDock\(\) \{[^]*?^  }/m)?.[0];
   assert.ok(dock, 'missing task dock builder');
-  assert.ok(dock.includes('trayDotColor'));
+  assert.ok(read('components/AssistantTrayPanel.ets').includes('taskMark(entry, environment, trayColor(entry.bucket))'));
   assert.ok(dock.includes('PhoneStyle.cardBorder'));
   assert.ok(dock.includes('PhoneStyle.cardElevation'));
   assert.ok(dock.includes('MotionTokens.pressScale'));
   assert.ok(dock.includes('Haptics.tap()'));
   const trayList = tray.slice(tray.indexOf('@Builder trayList()'), tray.indexOf('private trayEmptyText('));
-  assert.ok(trayList.includes('BlurStyle.COMPONENT_THICK'));
+  assert.match(trayList, /\.backgroundColor\(this\.environment\.dark \? Colors\.sheetCard : Colors\.surface\)/);
+  assert.doesNotMatch(trayList, /backgroundBlurStyle\(/);
   assert.ok(trayList.includes('PhoneStyle.floatingElevation'));
   assert.ok(trayList.includes('PhoneStyle.floatingBorder'));
 

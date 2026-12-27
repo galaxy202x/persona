@@ -633,6 +633,40 @@ func TestDirectUsageDiscoveryNeedsNoSavedSource(t *testing.T) {
 	}
 }
 
+// A direct source has no account list, so the bounded relay wait never applies to it. A reading too old to be listed is
+// still known to be missing, for its own provider only, until a newer answer replaces it.
+func TestDirectUsageSourceForQuotaPool(t *testing.T) {
+	now := time.Now()
+	const id = "extension:example-usage/pool"
+	sampled := now.Add(-usageHubMaxAge - time.Minute)
+	source := NewDirectUsageSource("example-usage", "pool", "Direct pool", now)
+	d := New(Options{
+		DirectUsageSources: func() []DirectUsageSource { return []DirectUsageSource{source} },
+		DirectUsageQuery: func(context.Context, DirectUsageSource) (json.RawMessage, error) {
+			at := now.Add(time.Hour)
+			window := []usagesource.ExtensionWindow{{Label: "5h", UsedPercent: f64(100), ResetsAt: &at}}
+			return json.Marshal(usagesource.ExtensionAnswer{Accounts: []usagesource.ExtensionAccount{
+				{ID: "a", Provider: "claude", Windows: window}, {ID: "b", Provider: "claude", SampledAt: &sampled, Windows: window},
+			}})
+		},
+	})
+	d.usageGW.pollDue(t.Context(), now)
+	if at := d.GatewayRetryAt(id, "claude", now); !at.IsZero() {
+		t.Fatalf("relay wait until %v for an extension source", at)
+	}
+	if rows := d.usageGW.accounts(now); len(rows) != 1 || !d.UsageAccountsAgedOut(id, "claude", now) {
+		t.Fatalf("rows=%+v, want the old account left out and reported", rows)
+	}
+	if d.UsageAccountsAgedOut(id, "codex", now) || d.UsageAccountsAgedOut("extension:example-usage/other", "claude", now) {
+		t.Fatal("an old account was reported for another provider or source")
+	}
+	sampled = now
+	d.usageGW.pollDue(t.Context(), now.Add(time.Hour))
+	if d.UsageAccountsAgedOut(id, "claude", now.Add(time.Hour)) {
+		t.Fatal("a fresh answer still reports an old account")
+	}
+}
+
 func TestUsageGatewaySourceForURL(t *testing.T) {
 	off := false
 	var g usageGateways

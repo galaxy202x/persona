@@ -2,8 +2,11 @@ package textfmt
 
 import "strings"
 
-// ClipRunes keeps at most n runes of s.
+// ClipRunes keeps at most n runes of s; a budget of 0 or less leaves nothing.
 func ClipRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if r := []rune(s); len(r) > n {
 		return string(r[:n])
 	}

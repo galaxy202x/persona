@@ -6,7 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
+
+	"pgregory.net/rapid"
 )
 
 func TestLiveIndexMatchesIdentityAndDedupes(t *testing.T) {
@@ -148,11 +151,25 @@ func TestSessionFileIndexSettledAndRacy(t *testing.T) {
 }
 
 func TestHelpers(t *testing.T) {
-	if !DirHasParent("/a/../b") || DirHasParent("/a/b..c") {
+	if !DirHasParent("/a/../b") || !DirHasParent(`C:\Users\a\..\b`) || !DirHasParent(`..\b`) || !DirHasParent(`a\..`) ||
+		DirHasParent("/a/b..c") || DirHasParent(`C:\Users\a\b..c`) {
 		t.Fatal("DirHasParent mismatch")
 	}
 	if got := ScannedConfigDir("darwin", "/a/b/"); got != "/a/b/" {
 		t.Fatalf("darwin ScannedConfigDir = %q", got)
+	}
+	for in, want := range map[string]string{
+		`C:/Users/Alice/.claude/`:     `C:\Users\Alice\.claude`,
+		`C:\Users\\Alice\.\.claude\`:  `C:\Users\Alice\.claude`,
+		`C:/`:                         `C:\`,
+		`C:/Users/Alice/../Bob`:       `C:\Users\Alice\..\Bob`,
+		`\\server\share\profiles\p\`:  `\\server\share\profiles\p`,
+		`\\?\C:\`:                     `\\?\C:\`,
+		`\\?\C:\Users\Alice\.claude\`: `\\?\C:\Users\Alice\.claude`,
+	} {
+		if got := ScannedConfigDir("windows", in); got != want {
+			t.Errorf("ScannedConfigDir(windows, %q) = %q, want %q", in, got, want)
+		}
 	}
 	if !EnvFlag("TRUE") || EnvFlag("0") {
 		t.Fatal("EnvFlag mismatch")
@@ -163,9 +180,53 @@ func TestHelpers(t *testing.T) {
 	if got := PSSettingsFlag("claude --settings=/a.json FOO=1"); got != "/a.json" {
 		t.Fatalf("PSSettingsFlag = %q", got)
 	}
+	for _, line := range []string{
+		"claude --settings /a.json --settings= FOO=1",
+		"claude --settings=/a.json --settings= --model opus",
+		"claude --settings=/a.json --settings=",
+	} {
+		if got := PSSettingsFlag(line); got != "" {
+			t.Errorf("PSSettingsFlag(%q) = %q, want empty", line, got)
+		}
+	}
 	if got := ResolveProcSettingsPath("rel.json", "/work"); got != filepath.Join("/work", "rel.json") {
 		t.Fatalf("ResolveProcSettingsPath = %q", got)
 	}
+}
+
+func TestHelpersProperty(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		seg1 := rapid.StringMatching(`[A-Za-z][A-Za-z0-9._-]{0,8}`).Filter(func(s string) bool { return s != "." && s != ".." }).Draw(rt, "seg1")
+		seg2 := rapid.StringMatching(`[A-Za-z][A-Za-z0-9._-]{0,8}`).Filter(func(s string) bool { return s != "." && s != ".." }).Draw(rt, "seg2")
+		sep := rapid.SampledFrom([]string{"/", `\`}).Draw(rt, "sep")
+
+		withParent := "C:" + sep + seg1 + sep + ".." + sep + seg2
+		if !DirHasParent(withParent) {
+			rt.Fatalf("DirHasParent(%q) = false, want true", withParent)
+		}
+		if got := ScannedConfigDir("windows", withParent); got != strings.ReplaceAll(withParent, "/", `\`) {
+			rt.Fatalf("ScannedConfigDir(windows, %q) = %q, want parent preserved", withParent, got)
+		}
+
+		noParent := "C:" + sep + seg1 + sep + seg2
+		if DirHasParent(noParent) {
+			rt.Fatalf("DirHasParent(%q) = true, want false", noParent)
+		}
+		wantClean := `C:\` + seg1 + `\` + seg2
+		dirty := "C:/" + seg1 + "//./" + seg2 + "/"
+		if got := ScannedConfigDir("windows", dirty); got != wantClean {
+			rt.Fatalf("ScannedConfigDir(windows, %q) = %q, want %q", dirty, got, wantClean)
+		}
+
+		// PSSettingsFlag matches SettingsFlag when a later empty --settings= clears an earlier file.
+		file := "/" + seg1 + "/" + seg2 + ".json"
+		if got := PSSettingsFlag("claude --settings " + file + " --settings= FOO=1"); got != "" {
+			rt.Fatalf("PSSettingsFlag retained cleared value %q", got)
+		}
+		if got := PSSettingsFlag("claude --settings=" + file + " FOO=1"); got != file {
+			rt.Fatalf("PSSettingsFlag(%q) = %q, want %q", file, got, file)
+		}
+	})
 }
 
 func BenchmarkSessionFileIndexLookup160Settled(b *testing.B) {

@@ -92,7 +92,7 @@ struct DispatchHandoffCard: View {
                 }
                 return nil
             }()
-            return RolePipelineDockLogic.stoppedState(pipelineState: pipeline.state, taskStatus: status)
+            return RolePipelineDockLogic.stoppedState(summary: pipeline, taskStatus: status)
         }()
         let missingTodoID = todo == nil ? entry.todoID : nil
         DispatchHandoffCardBody(entry: shown, meta: meta, binding: binding, disambiguate: disambiguate,

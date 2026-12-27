@@ -27,6 +27,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/docwriter"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/kbport"
 	"github.com/nwverse/persona/sdk/go/kbdoc"
 )
@@ -155,6 +156,9 @@ func WithCASAttempts(n int) Option {
 	}
 }
 
+// WithMinutesLimit overrides how long all the model calls of one recording's minutes may take together.
+func WithMinutesLimit(limit time.Duration) Option { return func(s *Service) { s.minutesJob = limit } }
+
 // DefaultCASAttempts is the shared read-modify-write retry budget.
 const DefaultCASAttempts = 3
 
@@ -170,7 +174,6 @@ type Service struct {
 	ownerLang    string
 	notify       Notifier
 	casAttempts  int
-	meetings     MeetingLister
 	pushChannels []string
 	ownerFrom    func() Owner
 	keySeq       atomic.Uint64
@@ -179,6 +182,8 @@ type Service struct {
 	parts        keptParts
 	notesHeld    heldNotes
 	uploads      lastUploads
+	docs         *docwriter.Service // reads the text (ReadRecord) and what the minutes wait for
+	minutesJob   time.Duration      // all the model calls of one recording's minutes
 }
 
 // New builds a Service over a store and model completer.
@@ -190,6 +195,8 @@ func New(store kbport.Store, model ModelCompleter, opts ...Option) *Service {
 		zone:        time.UTC,
 		casAttempts: DefaultCASAttempts,
 		process:     rand.Text(),
+		docs:        docwriter.New(store),
+		minutesJob:  minutesJobLimit,
 	}
 	for _, opt := range opts {
 		opt(s)

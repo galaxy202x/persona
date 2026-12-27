@@ -53,6 +53,7 @@ import {
   WORKTREE_DELETE,
   WORKTREE_NEW_AGENT,
   WORKTREE_OPEN,
+  WORKTREE_PROJECT_GROUPS,
   WORKTREE_RENAME,
   applyWorktreeActionsPlacements,
   projectWorktreeActions,
@@ -99,6 +100,40 @@ afterEach(() => {
 });
 
 describe("core/agents.worktree-actions projection and menu host", () => {
+  it("offers project groups only on an opted-in writable Orca worktree", async () => {
+    for (const size of ["regular", "compact"] as const) {
+      const legacy = projectWorktreeActions(undefined, size);
+      expect(legacy.visibleOrder).toHaveLength(10);
+      expect(legacy.visibleOrder).not.toContain(WORKTREE_PROJECT_GROUPS);
+    }
+    const anchor = document.createElement("button");
+    host.append(anchor);
+    const registry = new Map();
+    const owner = credentialOwner();
+    let items: MenuItem[] = [];
+    const render = async (host: string, full: boolean, snap?: PublicPlacements) => {
+      const target = { owner, manager: "m1", machineId: "m1", host, workspaceId: "ws", cwd: "/demo" };
+      await act(async () => {
+        placementsState.set(snap);
+        root.render(<ActiveWorktreeActions request={{ id: 1, target, anchor }} registry={registry} deps={{
+          credentialOwner: owner, isRequestCurrent: () => true, access: full ? "full" : "readOnly", linkedWorktree: true,
+          machines: [{ id: "m1", manager: "m1", name: "Computer", online: true, engine_hosts: [host] }],
+          catalog: { owner, manager: "m1", workspaces: [{ id: "w", machine_id: "m1", source: host, source_id: "ws", title: "Demo", cwd: "/demo" }] },
+          storeSessions: [{}, []], renderMenu: (props) => { items = props.items; return null; },
+        }} />);
+      });
+      return items.some((item) => item.key === "project-groups");
+    };
+    const optIn = makeSnapshot([{ region_id: WORKTREE_ACTIONS_REGION, scope: uIPlacementScope("web:regular"),
+      entries: [{ id: uIPlacementID(WORKTREE_PROJECT_GROUPS), visibility: "more" }] }]);
+    expect(await render("orca", true)).toBe(false);
+    expect(await render("orca", true, makeSnapshot())).toBe(false);
+    expect(await render("orca", true, optIn)).toBe(true);
+    expect(await render("orca", false, optIn)).toBe(false);
+    expect(await render("herdr", true, optIn)).toBe(false);
+    expect(projectWorktreeActions(optIn, "compact").visibleOrder).not.toContain(WORKTREE_PROJECT_GROUPS);
+  });
+
   it("preserves order and notes on older Hubs, and applies visibility/pin/reorder on live snapshots", () => {
     const raw: MenuItem[] = [
       { key: "open", label: "Open", onSelect: () => {} },

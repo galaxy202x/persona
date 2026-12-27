@@ -263,7 +263,7 @@ func TestSideHandoverReviewDeliversToMainAfterSideDedup(t *testing.T) {
 
 			switch mode {
 			case "archived":
-				if _, err := s.setArchived(ctx, "server", "side1", true, titleByUser); err != nil {
+				if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
 					t.Fatal(err)
 				}
 				// A watch pass before the digest flushes must not strip Recipient from the pending handover signal.
@@ -369,7 +369,7 @@ func TestSideHandoverExternalPRSameKeyDeliversOnceToMain(t *testing.T) {
 
 			switch mode {
 			case "archived":
-				if _, err := s.setArchived(ctx, "server", "side1", true, titleByUser); err != nil {
+				if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
 					t.Fatal(err)
 				}
 			case "timeout":
@@ -555,7 +555,7 @@ func TestSideHandoverExternalPRSecondaryTransferToLeadDeliversOnce(t *testing.T)
 			origKey := reviewKey(todoNow(s, todo.ID).Supervision)
 
 			// First handover: side1 archived -> main (conv1), holding the review before conv1 receives it.
-			if _, err := s.setArchived(ctx, "server", "side1", true, titleByUser); err != nil {
+			if _, err := s.archive().Set(ctx, "server", "side1", true, titleByUser); err != nil {
 				t.Fatal(err)
 			}
 			if stage == "queued_untried_on_main" {

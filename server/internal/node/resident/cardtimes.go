@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,7 +134,7 @@ func (c *CardTimes) withdraw(peer *rpc.Peer, id string, at time.Time) {
 // connection ends. The caller defers the returned function so every end of the
 // request drops its kept time, except a cut-off ask (hooks.ErrDisconnected) or
 // an outcome whose reply did not reach the runtime. When a retry with a kept
-// time settles locally without calling hooks.Authorize, the waiting hub card is
+// time settles without asking for a waiting hub card again, that card is
 // withdrawn once the local reply reaches the runtime (or queued durably until
 // the hub reconnects).
 func (c *CardTimes) Ask(ctx context.Context, peer *rpc.Peer, runtime string, ix *proto.Interaction, now time.Time, gone <-chan struct{}) (context.Context, func()) {
@@ -141,12 +142,26 @@ func (c *CardTimes) Ask(ctx context.Context, peer *rpc.Peer, runtime string, ix 
 	if !ix.Resumable {
 		return ctx, func() {}
 	}
-	key, id := cardKey(runtime, *ix), ix.ID
-	at, waits := c.first.recall(key)
-	if !waits {
+	// Each of a request's two cards (hooks.SecondCard) has an entry while it may wait at the hub. Both can: what the
+	// request needs may have changed between two asks that were cut off.
+	id, second := ix.ID, hooks.SecondCard(*ix)
+	key, secondKey := cardKey(runtime, *ix), cardKey(runtime, second)
+	at, firstWaits := c.first.recall(key)
+	secondAt, secondWaits := c.first.recall(secondKey)
+	switch {
+	case !firstWaits && secondWaits:
+		at = secondAt
+	case !firstWaits:
 		at = now
 	}
 	ix.CreatedAt = at
+	var left []string // the cards that waited and were not asked for again
+	if firstWaits {
+		left = append(left, id)
+	}
+	if secondWaits {
+		left = append(left, second.ID)
+	}
 	var (
 		mu       sync.Mutex
 		asked    bool
@@ -154,13 +169,24 @@ func (c *CardTimes) Ask(ctx context.Context, peer *rpc.Peer, runtime string, ix 
 		answered bool
 		ended    bool
 	)
-	ctx = hooks.WithWaiting(ctx, func() {
+	ctx = hooks.WithWaiting(ctx, func(card proto.Interaction) {
 		if p := peer; p != nil {
 			c.Flush(p)
 		} else {
 			c.Flush(c.currentPeer())
 		}
-		c.first.remember(key, at)
+		mu.Lock()
+		firstAnswered := asked && card.ID == second.ID // the second follows only the first's answer
+		left = slices.DeleteFunc(left, func(waited string) bool { return waited == card.ID })
+		mu.Unlock()
+		if card.ID != second.ID {
+			c.first.remember(key, at)
+			return
+		}
+		c.first.remember(secondKey, at)
+		if firstAnswered {
+			c.first.forgetAt(key, at)
+		}
 	}, func(ans bool, err error) {
 		mu.Lock()
 		asked = true
@@ -176,7 +202,7 @@ func (c *CardTimes) Ask(ctx context.Context, peer *rpc.Peer, runtime string, ix 
 		}
 		ended = true
 		keepCutOff := cutOff
-		withdrawOld := !asked && waits
+		withdrawOld := slices.Clone(left)
 		keepOnReplyFail := !asked || answered
 		mu.Unlock()
 		if keepCutOff {
@@ -193,9 +219,10 @@ func (c *CardTimes) Ask(ctx context.Context, peer *rpc.Peer, runtime string, ix 
 				default:
 				}
 			}
-			if withdrawOld {
-				c.withdraw(peer, id, at)
+			for _, waited := range withdrawOld {
+				c.withdraw(peer, waited, at)
 			}
+			c.first.forgetAt(secondKey, at)
 			c.first.forgetAt(key, at)
 		}
 		if !rpc.AfterReplyErr(ctx, forget) {

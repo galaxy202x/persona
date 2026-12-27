@@ -47,7 +47,7 @@ export function OverviewScene({
   const allHeaderVisible = overviewHeaderRegion.items.filter(
     (e) => e.visibility !== "hidden" || showHidden,
   );
-  const headerLimit = overviewHeaderRegion.limit;
+  const headerLimit = overviewHeaderRegion.region.limitConfig ? overviewHeaderRegion.limit : undefined;
   const headerProtected = allHeaderVisible.filter((e) => e.item.hostProtected);
   const headerOptional = allHeaderVisible.filter((e) => !e.item.hostProtected);
   const headerItems = headerOptional.slice(0, headerLimit ?? headerOptional.length);

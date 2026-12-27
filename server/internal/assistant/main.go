@@ -471,7 +471,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		// neutral extmgr/guestdm port; the manager root never imports larkxdm.
 		GuestDM:              &larkxdm.Service{},
 		ScopedReview:         svc.sessionReviews.scoped,
-		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(svc.location(ctx))),
+		BuiltinBootstraps:    settings.BuiltinBootstraps(reviews.WeeklyBootstrap(database, svc.location(ctx))),
 		BuiltinModuleAliases: settings.BuiltinModuleAliases(),
 		ModuleAliasesChanged: bh.PublishManagerStatus,
 		Store:                database, Build: build, ManagerID: o.ID, HubURL: hub, HubClient: httpClient, HubProofKey: extwire.ProofKey(token), HubRemote: deploy != "child",

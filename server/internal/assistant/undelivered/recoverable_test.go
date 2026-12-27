@@ -2,11 +2,14 @@ package undelivered
 
 import (
 	"context"
+	"encoding/json"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // A kept message goes to the node later. The node recovers it from a lost queue only as a person's own message, and
@@ -61,5 +64,57 @@ func TestKeptInputTimeOnlyFollowsAutomaticRetries(t *testing.T) {
 		if sent["client_msg_id"] != "one" || retry && sent["hub_input_at"] != nil || !retry && sent["hub_input_at"] != at {
 			t.Errorf("manual retry=%v sent=%v", retry, sent)
 		}
+	}
+}
+
+func TestBusyBeforePromptRetriesOnIdleOrOwnerRetry(t *testing.T) {
+	for _, trigger := range []string{"idle", "retry"} {
+		t.Run(trigger, func(t *testing.T) {
+			c, h := newBook(t)
+			keep(t, c, "one", "Follow up")
+			calls := 0
+			h.HandleCalls(func(_ context.Context, _, method string, params any) (any, error) {
+				if method != assistantwire.DeviceSessionSend {
+					return nil, nil
+				}
+				if params.(map[string]any)["client_msg_id"] != "one" {
+					t.Fatal("changed message id")
+				}
+				calls++
+				if calls == 1 {
+					return nil, &rpc.Error{Code: assistantwire.CodeConversationBusy, Data: json.RawMessage(`{"delivered":"none","retryable":true}`)}
+				}
+				return nil, nil
+			})
+			c.undeliveredPass(t.Context(), time.Now().Add(time.Hour))
+			q, _ := c.Views(t.Context())
+			if rows := q["conv1"]; len(rows) != 1 || !rows[0].WaitIdle || rows[0].inDoubt() {
+				t.Fatalf("expected idle wait, got %+v", rows)
+			}
+			list := assistantwire.DeviceSessions{MachineID: "server", Sessions: []proto.Session{{SessionID: "conv1", Status: proto.StatusWorking}}}
+			c.Seen(list)
+			c.undeliveredPass(t.Context(), time.Now())
+			if calls != 1 {
+				t.Fatalf("retried while working: %d", calls)
+			}
+			if trigger == "idle" {
+				list.Sessions[0].Status = proto.StatusIdle
+				c.Seen(list)
+			} else {
+				c.Routes()
+				req := httptest.NewRequest("POST", "/api/v1/assistant/conversations/conv1/undelivered/one/retry", nil)
+				req.SetPathValue("id", "conv1")
+				req.SetPathValue("msg", "one")
+				w := httptest.NewRecorder()
+				h.Route("POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry")(w, req)
+				if w.Code != 200 {
+					t.Fatal(w.Code)
+				}
+			}
+			c.undeliveredPass(t.Context(), time.Now())
+			if calls != 2 || c.HasKept(t.Context(), "conv1", "one") {
+				t.Fatalf("expected immediate delivery, calls=%d", calls)
+			}
+		})
 	}
 }

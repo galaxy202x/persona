@@ -70,6 +70,8 @@ private data class ExternalCoreTodo(
     val cancelledAt: String? = null,
     val directionId: String? = null,
     val effectiveDirectionId: String? = null,
+    val origin: String? = null,
+    val supervisor: String? = null,
 )
 
 /** Personal To-do list row; the user-defined `section` is a label, not the Core list section. */
@@ -407,7 +409,7 @@ class HttpExternalSourcesRepository private constructor(
             if (failure.allowsLegacyTodosFallback()) null else throw failure
         }
         val rows = if (core == null) {
-            // The legacy ledger already contains Personal rows, so this is the single complete fallback read.
+            // The legacy ledger already contains Personal rows, so this is the complete fallback read.
             readLegacyTodos(manager)
         } else {
             val coreIds = core.mapTo(HashSet()) { it.id }
@@ -462,10 +464,30 @@ class HttpExternalSourcesRepository private constructor(
     }
 
     private suspend fun readLegacyTodos(defaultManager: String?): List<ExternalTodoInfo> {
-        val obj = callJsonObject(buildApiPath(listOf("todos")))
-        val list = obj["todos"] as? JsonArray ?: return emptyList()
-        return decodeExternalTodos(list).map { row ->
-            if (row.manager.isNullOrBlank() && defaultManager != null) row.copy(manager = defaultManager) else row
+        val rows = mutableListOf<ExternalTodoInfo>()
+        val seen = HashSet<String>()
+        var cursor: String? = null
+        while (true) {
+            val query = buildMap {
+                put("limit", TASK_PAGE_LIMIT)
+                cursor?.let { put("cursor", it) }
+            }
+            val obj = try {
+                callJsonObject(buildApiPath(listOf("todos"), query))
+            } catch (failure: HubFailure) {
+                val incompatible = (failure.status == 501 && failure.code == "todos_pagination_unsupported") ||
+                    (failure.status == 400 && failure.code == "todos_pagination_manager_required")
+                if (cursor != null || !incompatible) throw failure
+                callJsonObject(buildApiPath(listOf("todos")))
+            }
+            val list = obj["todos"] as? JsonArray ?: throw HubFailure(HubError.Protocol)
+            rows.addAll(decodeExternalTodos(list).map { row ->
+                if (row.manager.isNullOrBlank() && defaultManager != null) row.copy(manager = defaultManager) else row
+            })
+            val next = obj.optionalString("next_cursor")?.takeIf { it.isNotBlank() }
+            if (next == null && !obj.booleanOrDefault("has_more", false)) return rows
+            if (next == null || list.isEmpty() || !seen.add(next)) throw HubFailure(HubError.Protocol)
+            cursor = next
         }
     }
 
@@ -529,6 +551,8 @@ class HttpExternalSourcesRepository private constructor(
                     cancelledAt = row.optionalString("cancelled_at"),
                     directionId = row.optionalString("direction_id"),
                     effectiveDirectionId = row.optionalString("effective_direction_id"),
+                    origin = row.optionalString("origin"),
+                    supervisor = row.optionalString("supervisor"),
                 )
             }
             else -> throw HubFailure(HubError.Protocol)
@@ -573,6 +597,8 @@ class HttpExternalSourcesRepository private constructor(
         manager = manager?.trim()?.takeIf(String::isNotEmpty) ?: defaultManager ?: ManagerRoster.ASSISTANT_MANAGER,
         directionId = directionId?.takeIf(String::isNotBlank),
         effectiveDirectionId = effectiveDirectionId?.takeIf(String::isNotBlank),
+        origin = origin?.trim()?.takeIf(String::isNotEmpty),
+        supervisor = supervisor?.trim()?.takeIf(String::isNotEmpty),
         view = coreTodoView(phase),
     )
 

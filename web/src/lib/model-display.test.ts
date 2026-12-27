@@ -1,11 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { modelContextSize, modelDisplayName, sameModelId } from "./model-display";
+import { modelCompactDisplayName, modelContextSize, modelDisplayName, sameModelId } from "./model-display";
 
 // How every client names a model (spec/fixtures/model-names, #26534): the hub checks the same file.
 const fixture = JSON.parse(readFileSync(new URL("../../../spec/fixtures/model-names/names.json", import.meta.url), "utf8")) as {
   display: [string, string, string][];
   same: [string, string, boolean][];
+  compact: [string, string][];
 };
 
 describe("model names (shared fixture)", () => {
@@ -16,6 +17,10 @@ describe("model names (shared fixture)", () => {
 
   it.each(fixture.same)("compares %j with %j", (picked, answered, same) => {
     expect(sameModelId(picked, answered)).toBe(same);
+  });
+
+  it.each(fixture.compact)("compacts %j to %j", (input, compact) => {
+    expect(modelCompactDisplayName(input)).toBe(compact);
   });
 
   it("never keeps a route or a window marker", () => {

@@ -566,7 +566,7 @@ func TestSourcePermissionCLICallAndStalePaneAfterClear(t *testing.T) {
 	writeOutsideClaude(t, home, sidA, "cli", "busy", nil, map[string]any{"procStart": start})
 	// Simulate stale pane binding from before /clear, while sessions/<pid>.json now names sidA.
 	n.mu.Lock()
-	n.panes = map[string]string{"w1:p1": sidB}
+	n.panes = boundPanes(map[string]string{"w1:p1": sidB})
 	n.mu.Unlock()
 	origEnv := paneEnvOfPID
 	t.Cleanup(func() { paneEnvOfPID = origEnv })

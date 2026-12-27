@@ -8,6 +8,16 @@ import {
 } from '../core/AutomationGovernanceGuards';
 import { conversationPermissionModes } from '../core/PhoneSettingsPermissions';
 import { isValidDoneCloseMinutes, parseDoneCloseMinutes } from '../core/IdleCloseSettings';
+import {
+  buildUnifiedPermissionTierPayload,
+  isCanonicalPermissionTier,
+  isFullAccessConfirmationRequiredError,
+  resolveUnifiedPermissionTierState,
+  shouldWritePermissionTier,
+  type UnifiedPermissionTier,
+  type UnifiedPermissionTierState,
+  verifyUnifiedPermissionTierEcho
+} from '../core/UnifiedPermissionTier';
 
 const MACHINE_PAGES: Record<string,string> = {
   'phone_agent_folders':'agent-dirs/hidden', 'phone_claude_config':'claude-settings',
@@ -65,9 +75,11 @@ export class PhoneAgentSettings {
   @Trace notice:string = '';
   @Trace agentDefaultPurpose:Record<string,Object> = {};
   @Trace modelRolesView:Record<string,Object> = {};
+  @Trace modelConfigPermissionTier:string = '';
   @Trace permissionsLoaded:boolean = false;
   @Trace savingAgentPermissions:boolean = false;
   @Trace agentPermissionsNotice:string = '';
+  @Trace fullAccessConfirmationRequired:boolean = false;
   private model?:ClientModel;
   private scope:string = '';
   private generation:number = -1;
@@ -100,8 +112,14 @@ export class PhoneAgentSettings {
 
   close():void {
     this.serial++; this.savingSerial = 0; this.model = undefined; this.scope = ''; this.data = {}; this.error = ''; this.notice='';
-    this.agentDefaultPurpose = {}; this.modelRolesView = {}; this.permissionsLoaded = false; this.savingAgentPermissions = false; this.agentPermissionsNotice = '';
+    this.agentDefaultPurpose = {}; this.modelRolesView = {}; this.modelConfigPermissionTier = '';
+    this.permissionsLoaded = false; this.savingAgentPermissions = false; this.agentPermissionsNotice = '';
+    this.fullAccessConfirmationRequired = false;
     this.loading = false; this.saving = false;
+  }
+
+  unifiedPermissionTierState():UnifiedPermissionTierState {
+    return resolveUnifiedPermissionTierState(this.data, this.modelConfigPermissionTier);
   }
 
   /**
@@ -116,9 +134,13 @@ export class PhoneAgentSettings {
       if (this.current(serial)) {
         const found = Wire.rows(catalog, 'purposes').find((p:Record<string,Object>) => Wire.text(p, 'id') === 'agent.new');
         this.agentDefaultPurpose = found || {};
+        this.modelConfigPermissionTier = Wire.text(catalog, 'permission_tier');
       }
     } catch (_) {
-      if (this.current(serial)) this.agentDefaultPurpose = {};
+      if (this.current(serial)) {
+        this.agentDefaultPurpose = {};
+        this.modelConfigPermissionTier = '';
+      }
     }
     try {
       const roles = await model.repo().call('/api/v1/model-roles');
@@ -284,6 +306,61 @@ export class PhoneAgentSettings {
         const modelRec = model as Object as Record<string, Object>;
         if (typeof modelRec['refreshAssistantSettings'] === 'function') {
           void model.refreshAssistantSettings().catch(() => {});
+        }
+      }
+      return false;
+    } finally {
+      if (this.current(serial)) this.saving = false;
+    }
+  }
+
+  async setPermissionTier(nextTier:UnifiedPermissionTier, confirmFullAccess:boolean = false):Promise<boolean> {
+    const model = this.model;
+    const state = this.unifiedPermissionTierState();
+    if (!model?.connected || !this.current(this.serial) || this.page !== 'phone_default_permissions' ||
+      !state.supported || !isCanonicalPermissionTier(nextTier) || !state.tiers.includes(nextTier) ||
+      this.loading || this.saving || !!this.error || Wire.bool(this.data, 'read_only')) return false;
+    if (nextTier === 'bypassPermissions' && !confirmFullAccess) return false;
+    if (!shouldWritePermissionTier(state.tier, state.explicit, nextTier)) return true;
+    const before = this.data, beforeModelTier = this.modelConfigPermissionTier, serial = ++this.serial;
+    const expectedManager = (model.profile.manager || '').trim();
+    this.saving = true; this.notice = ''; this.fullAccessConfirmationRequired = false;
+    const optimistic = Wire.parse(JSON.stringify(before));
+    optimistic['permission_tier'] = nextTier;
+    if (Wire.has(before, 'permission_tier_explicit')) optimistic['permission_tier_explicit'] = true;
+    optimistic['default_permission_mode'] = nextTier;
+    this.data = optimistic;
+    this.modelConfigPermissionTier = nextTier;
+    try {
+      const payload = buildUnifiedPermissionTierPayload(nextTier, confirmFullAccess);
+      const confirmed = (row:Record<string,Object>):boolean =>
+        verifyUnifiedPermissionTierEcho(row, expectedManager, nextTier);
+      const reply = await model.repo().call('/api/v1/assistant', 'PUT', payload, '',
+        () => this.current(serial), false, confirmed);
+      if (!this.current(serial)) return false;
+      if (!confirmed(reply)) throw new Error('unconfirmed');
+      const merged = Wire.parse(JSON.stringify(reply));
+      this.data = merged;
+      this.modelConfigPermissionTier = nextTier;
+      const modelRec = model as Object as Record<string, Object>;
+      if (typeof modelRec['acceptAssistantSettings'] === 'function') {
+        model.acceptAssistantSettings(merged, true);
+      }
+      if (typeof modelRec['refreshAssistantSettings'] === 'function') {
+        void model.refreshAssistantSettings().catch(() => {});
+      }
+      return true;
+    } catch (failure) {
+      if (this.current(serial)) {
+        this.data = before;
+        this.modelConfigPermissionTier = beforeModelTier;
+        const status = Wire.number(failure as Object as Record<string, Object>, 'status');
+        const code = Wire.text(failure as Object as Record<string, Object>, 'code');
+        if (isFullAccessConfirmationRequiredError(status, code)) {
+          this.fullAccessConfirmationRequired = true;
+          this.notice = 'unified_permission_unconfirmed';
+        } else {
+          this.notice = 'unified_permission_unconfirmed';
         }
       }
       return false;

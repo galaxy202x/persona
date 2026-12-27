@@ -1,6 +1,8 @@
 import { PhoneStyle } from '../design/PhoneStyle';
 import { PhoneOutlineIcon } from '../design/PhoneOutlineIcon';
 import { Colors } from '../design/Colors';
+import { ButtonStyles, SelectStyles } from '../design/Controls';
+import { PersonaSheetHeader } from '../design/NormalizedPrimitives';
 import { Tokens } from '../design/Tokens';
 import { tr } from '../design/Strings';
 import {
@@ -13,9 +15,20 @@ import {
   supervisionScopeOf
 } from '../core/ExecutionPermission';
 import { conversationPermissionModes } from '../core/PhoneSettingsPermissions';
+import {
+  requiresFullAccessConfirmation,
+  shouldWritePermissionTier,
+  type UnifiedPermissionTier,
+  type UnifiedPermissionTierState,
+  unifiedPermissionTierDetailKey,
+  unifiedPermissionTierTitleKey
+} from '../core/UnifiedPermissionTier';
 import { ClientModel } from '../models/ClientModel';
 import { PhoneAgentSettings } from '../models/PhoneAgentSettings';
+import { settingsV2StateStore } from '../models/SettingsV2State';
+import { toastCenter } from '../models/ToastCenter';
 import { Wire } from '../models/Wire';
+import { Haptics } from '../platform/Haptics';
 import { NativeEnvironment, nativeEnvironment } from '../platform/NativeEnvironment';
 
 @ComponentV2
@@ -26,16 +39,36 @@ export struct PhoneDefaultPermissionSection {
   @Local private environment:NativeEnvironment=nativeEnvironment;
   @Local form:PhoneAgentSettings=new PhoneAgentSettings();
   @Local personaExpanded:boolean=false;
-  aboutToAppear():void { this.open(); }
-  aboutToDisappear():void { this.form.close(); }
+  @Local private fullAccessConfirmOpen:boolean=false;
+  @Local private radioEpoch:number=0;
+  @Local private mounted:boolean=false;
+
+  aboutToAppear():void { this.mounted = true; this.open(); }
+  aboutToDisappear():void { this.mounted = false; this.fullAccessConfirmOpen = false; this.form.close(); }
   @Monitor('model.profile','model.connected') ownerChanged():void { this.open(); }
   private open():void {
+    this.fullAccessConfirmOpen = false;
     this.form.open(this.model,'phone_default_permissions').then(()=>{
+      if (this.mounted && Object.keys(this.form.data).length > 0) {
+        settingsV2StateStore.ingestAssistantRecord(this.model, this.form.data);
+      }
       this.form.loadAgentPermissions().catch(()=>undefined);
     }).catch(()=>undefined);
   }
-  @Computed get mode():string { return Wire.text(this.form.data,'default_permission_mode'); }
-  @Computed get hasPersonaConfig():boolean { return Wire.has(this.form.data,'permission_defaults'); }
+
+  @Computed get unifiedState():UnifiedPermissionTierState {
+    return this.form.unifiedPermissionTierState();
+  }
+  @Computed get unifiedTierSupported():boolean { return this.unifiedState.supported; }
+  @Computed get unifiedTier():UnifiedPermissionTier { return this.unifiedState.tier; }
+  @Computed get unifiedTierExplicit():boolean { return this.unifiedState.explicit; }
+  @Computed get unifiedTiers():UnifiedPermissionTier[] { return this.unifiedState.tiers; }
+  @Computed get canEditUnifiedTier():boolean {
+    return !this.form.saving && !this.form.loading && this.model.connected && !Wire.bool(this.form.data,'read_only');
+  }
+
+  @Computed get mode():string { return this.unifiedTierSupported ? '' : Wire.text(this.form.data,'default_permission_mode'); }
+  @Computed get hasPersonaConfig():boolean { return !this.unifiedTierSupported && Wire.has(this.form.data,'permission_defaults'); }
   @Computed get personaUnset():boolean { return this.hasPersonaConfig && !this.mode; }
   @Computed get agentDefaultMode():string {
     const ep = Wire.object(this.form.agentDefaultPurpose,'effective_permission');
@@ -44,10 +77,11 @@ export struct PhoneDefaultPermissionSection {
     return Wire.text(ep,'mode') || Wire.text(override,'permission_mode') || Wire.text(eff,'permission_mode') || 'default';
   }
   @Computed get supportsAgentDefault():boolean {
-    return Wire.text(this.form.agentDefaultPurpose,'id') === 'agent.new';
+    return !this.unifiedTierSupported && Wire.text(this.form.agentDefaultPurpose,'id') === 'agent.new';
   }
   @Computed get supervisionScope():string { return supervisionScopeOf(this.form.data); }
   @Computed get workerRoles():string[] {
+    if (this.unifiedTierSupported) return [];
     const rolesMap = Wire.object(this.form.modelRolesView,'roles');
     return Object.keys(rolesMap).filter((id:string) => {
       const r = Wire.object(rolesMap, id);
@@ -64,10 +98,142 @@ export struct PhoneDefaultPermissionSection {
     const key = permissionDescriptionKey(value);
     return key ? tr(key) : '';
   }
+  private tierTitle(value:string):string { return tr(unifiedPermissionTierTitleKey(value)); }
   private name(value:string):string { return conversationPermissionModes.includes(value) ? tr('assistant_feed_permission_'+value) : value; }
   private roleObj(id:string):Record<string,Object> {
     return Wire.object(Wire.object(this.form.modelRolesView,'roles'), id);
   }
+
+  private chooseUnifiedTier(next:UnifiedPermissionTier):void {
+    if (!this.canEditUnifiedTier) return;
+    if (!shouldWritePermissionTier(this.unifiedTier, this.unifiedTierExplicit, next)) return;
+    Haptics.tap();
+    if (requiresFullAccessConfirmation(next)) {
+      this.fullAccessConfirmOpen = true;
+      return;
+    }
+    void this.saveUnifiedTier(next, false);
+  }
+
+  private onCancel():void {
+    if (this.form.saving) return;
+    Haptics.tap();
+    this.fullAccessConfirmOpen = false;
+    this.radioEpoch++;
+  }
+
+  private onConfirm():void {
+    if (!this.canEditUnifiedTier) return;
+    Haptics.tap();
+    if (this.fullAccessConfirmOpen) {
+      void this.saveUnifiedTier('bypassPermissions', true);
+      return;
+    }
+    this.chooseUnifiedTier(this.unifiedTier);
+  }
+
+  private async saveUnifiedTier(next:UnifiedPermissionTier, confirmFullAccess:boolean):Promise<void> {
+    const ok = await this.form.setPermissionTier(next, confirmFullAccess);
+    if (!this.mounted) return;
+    if (ok) {
+      this.fullAccessConfirmOpen = false;
+      settingsV2StateStore.ingestAssistantRecord(this.model, this.form.data);
+      toastCenter.success(tr('unified_permission_saved'));
+      this.form.loadAgentPermissions().catch(()=>undefined);
+    } else if (this.form.fullAccessConfirmationRequired) {
+      this.fullAccessConfirmOpen = true;
+    } else {
+      this.radioEpoch++;
+    }
+  }
+
+  @Builder private fullAccessConfirmSheetBuilder() {
+    Column({ space: Tokens.spaceM }) {
+      PersonaSheetHeader({
+        title: tr('unified_permission_full_confirm_title'),
+        closeIdentity: 'settings.unified_permission.full_confirm.close',
+        onClose: () => this.onCancel()
+      })
+
+      Column({ space: Tokens.spaceM }) {
+        if (this.form.notice) {
+          Text(tr(this.form.notice))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.danger)
+            .padding(Tokens.spaceM)
+            .width('100%')
+            .backgroundColor(Colors.dangerWash)
+            .borderRadius(Tokens.radiusCard)
+        }
+
+        Text(tr('unified_permission_full_confirm_intro'))
+          .fontSize(Tokens.typeSize('bodyUi', this.environment.isCompactSlab))
+          .minFontScale(Tokens.typeMinScale('bodyUi'))
+          .maxFontScale(Tokens.typeMaxScale('bodyUi'))
+          .fontColor(Colors.ink)
+          .width('100%')
+
+        Column({ space: Tokens.spaceS }) {
+          Text('• ' + tr('unified_permission_full_confirm_boundary_secrets'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+            .width('100%')
+          Text('• ' + tr('unified_permission_full_confirm_boundary_readonly'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+            .width('100%')
+          Text('• ' + tr('unified_permission_full_confirm_boundary_downgrade'))
+            .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('caption'))
+            .maxFontScale(Tokens.typeMaxScale('caption'))
+            .fontColor(Colors.secondary)
+            .width('100%')
+        }
+        .width('100%')
+        .padding(Tokens.spaceM)
+        .backgroundColor(Colors.card(true))
+        .borderRadius(Tokens.radiusCard)
+
+        Row({ space: Tokens.spaceS }) {
+          Button(tr('cancel'), { type: ButtonType.Capsule })
+            .attributeModifier(ButtonStyles.secondaryFor(this.environment.isCompactSlab))
+            .fontSize(Tokens.typeSize('buttonSecondary', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+            .layoutWeight(1)
+            .constraintSize({ minHeight: Tokens.controlBar })
+            .enabled(!this.form.saving)
+            .onClick(() => this.onCancel())
+            .id('settings.unified_permission.full_confirm.cancel')
+          Button(this.form.saving ? tr('saving') : tr('unified_permission_full_confirm_action'), { type: ButtonType.Capsule })
+            .attributeModifier(ButtonStyles.primaryFor(this.environment.isCompactSlab))
+            .fontSize(Tokens.typeSize('buttonPrimary', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('buttonPrimary'))
+            .maxFontScale(Tokens.typeMaxScale('buttonPrimary'))
+            .layoutWeight(1)
+            .constraintSize({ minHeight: Tokens.controlBar })
+            .enabled(!this.form.saving)
+            .accessibilityText(tr('unified_permission_full_confirm_action'))
+            .onClick(() => this.onConfirm())
+            .id('settings.unified_permission.full_confirm.submit')
+        }
+        .width('100%')
+      }
+      .width('100%')
+      .padding({ left: PhoneStyle.page, right: PhoneStyle.page, bottom: Tokens.spaceXl })
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(Colors.sheetBackground)
+    .id('settings.unified_permission.full_confirm')
+  }
+
   @Builder agentDefaultMenu() {
     Menu() {
       ForEach(STANDARD_AGENT_PERMISSION_MODES, (value:string) => {
@@ -102,8 +268,152 @@ export struct PhoneDefaultPermissionSection {
       },(value:string)=>value)
     }
   }
+
   build() {
     ListItemGroup() {
+    if (this.unifiedTierSupported) {
+      ListItem() {
+        Column() {
+          Text(tr('unified_permission_title'))
+            .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
+            .minFontScale(Tokens.typeMinScale('cardTitle'))
+            .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+            .fontWeight(600).fontColor(PhoneStyle.settingsSecondary).width('100%').textAlign(TextAlign.Start)
+            .padding({left:20,right:20,top:6,bottom:6}).id('settings.unified_permission_heading')
+          Column({space:Tokens.spaceS}) {
+            Text(tr('unified_permission_scope'))
+              .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+              .minFontScale(Tokens.typeMinScale('caption'))
+              .maxFontScale(Tokens.typeMaxScale('caption'))
+              .fontColor(PhoneStyle.settingsSecondary)
+              .width('100%')
+              .padding({left:20,right:20,top:12})
+
+            if (!this.unifiedTierExplicit) {
+              Column({space:Tokens.spaceXs}) {
+                Text(tr('unified_permission_unpersisted_hint'))
+                  .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('caption'))
+                  .maxFontScale(Tokens.typeMaxScale('caption'))
+                  .fontColor(PhoneStyle.settingsSecondary)
+                  .width('100%')
+                Button(tr('unified_permission_unpersisted_action').replace('{mode}', this.tierTitle(this.unifiedTier)), { type: ButtonType.Capsule })
+                  .attributeModifier(ButtonStyles.secondaryFor(this.environment.isCompactSlab))
+                  .fontSize(Tokens.typeSize('buttonSecondary', this.environment.isCompactSlab))
+                  .minFontScale(Tokens.typeMinScale('buttonSecondary'))
+                  .maxFontScale(Tokens.typeMaxScale('buttonSecondary'))
+                  .constraintSize({ minHeight: Tokens.controlBar })
+                  .enabled(this.canEditUnifiedTier)
+                  .onClick(() => this.onConfirm())
+                  .id('settings.unified_permission.apply_default')
+              }
+              .width('100%')
+              .alignItems(HorizontalAlign.Start)
+              .padding(Tokens.spaceM)
+              .margin({left:16,right:16})
+              .backgroundColor(Colors.control)
+              .borderRadius(Tokens.radiusControl)
+              .id('settings.unified_permission.unpersisted')
+            }
+
+            Row({space:Tokens.spaceS}) {
+              Text(tr('unified_permission_title'))
+                .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('cardTitle'))
+                .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                .fontColor(PhoneStyle.settingsLabel)
+                .layoutWeight(1)
+              Select(this.unifiedTiers.map((option:UnifiedPermissionTier):SelectOption => ({
+                value: this.tierTitle(option)
+              } as SelectOption)))
+                .attributeModifier(SelectStyles.inline)
+                .selected(Math.max(0, this.unifiedTiers.indexOf(this.unifiedTier)))
+                .value(this.tierTitle(this.unifiedTier))
+                .enabled(this.canEditUnifiedTier)
+                .accessibilityText(tr('unified_permission_title') + ' · ' + this.tierTitle(this.unifiedTier))
+                .onSelect((index:number) => {
+                  const chosen = this.unifiedTiers[index];
+                  if (chosen) this.chooseUnifiedTier(chosen);
+                })
+                .id('settings.unified_permission.select')
+            }.width('100%').constraintSize({minHeight:PhoneStyle.groupedRowHeight(this.environment.fontScale)})
+              .padding({left:20,right:20,top:6,bottom:6})
+
+            Divider().strokeWidth(Tokens.divider).color(PhoneStyle.settingsSeparator).margin({left:20,right:20})
+
+            Column({space:0}) {
+              ForEach(this.unifiedTiers, (option:UnifiedPermissionTier, ix:number) => {
+                Row({space:Tokens.spaceS}) {
+                  Radio({ value: option, group: 'persona-unified-permission-tier' })
+                    .checked(this.unifiedTier === option)
+                    .enabled(this.canEditUnifiedTier)
+                    .onChange((isChecked:boolean) => {
+                      if (isChecked) this.chooseUnifiedTier(option);
+                    })
+                    .accessibilityText(this.tierTitle(option))
+                    .id('settings.unified_permission.' + option)
+                  Column({space:Tokens.spaceXxs}) {
+                    Text(this.tierTitle(option))
+                      .fontSize(Tokens.typeSize('cardTitle', this.environment.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('cardTitle'))
+                      .maxFontScale(Tokens.typeMaxScale('cardTitle'))
+                      .fontWeight(this.unifiedTier === option ? FontWeight.Medium : FontWeight.Normal)
+                      .fontColor(PhoneStyle.settingsLabel)
+                      .width('100%').textAlign(TextAlign.Start)
+                    Text(tr(unifiedPermissionTierDetailKey(option)))
+                      .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                      .minFontScale(Tokens.typeMinScale('caption'))
+                      .maxFontScale(Tokens.typeMaxScale('caption'))
+                      .fontColor(PhoneStyle.settingsSecondary)
+                      .width('100%').textAlign(TextAlign.Start)
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                }.width('100%').constraintSize({minHeight:PhoneStyle.groupedRowHeight(this.environment.fontScale)})
+                  .padding({left:20,right:20,top:10,bottom:10}).alignItems(VerticalAlign.Top)
+                  .accessibilitySelected(this.unifiedTier === option)
+                if (ix < this.unifiedTiers.length - 1) {
+                  Divider().strokeWidth(Tokens.divider).color(PhoneStyle.settingsSeparator).margin({left:20,right:20})
+                }
+              }, (option:UnifiedPermissionTier) => option + ':' + String(this.radioEpoch))
+            }.width('100%')
+
+            if (this.unifiedTier === 'bypassPermissions') {
+              Text(tr('header_permission_full_detail'))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .width('100%')
+                .padding({left:20,right:20,bottom:10})
+                .id('settings.unified_permission.full_warning')
+            }
+
+            if (this.form.notice) {
+              Text(tr(this.form.notice))
+                .fontSize(Tokens.typeSize('caption', this.environment.isCompactSlab))
+                .minFontScale(Tokens.typeMinScale('caption'))
+                .maxFontScale(Tokens.typeMaxScale('caption'))
+                .fontColor(Colors.danger)
+                .width('100%').padding({left:20,right:20,bottom:10})
+                .id('settings.default_permission_error')
+            }
+          }.width('100%').clip(true).alignItems(HorizontalAlign.Start).backgroundColor(Colors.card(this.elevated))
+            .borderRadius(PhoneStyle.settingsGroupRadius)
+            .border({width:PhoneStyle.surfaceEdgeWidth(0.5),color:PhoneStyle.cardBorder(this.environment.dark),radius:PhoneStyle.settingsGroupRadius})
+            .shadow(PhoneStyle.cardElevation(this.environment.dark))
+            .id('settings.unified_permission_tier')
+          Column().width(0).height(0).bindSheet($$this.fullAccessConfirmOpen, this.fullAccessConfirmSheetBuilder(), {
+            height: SheetSize.MEDIUM,
+            showClose: false,
+            dragBar: true,
+            backgroundColor: Colors.sheetBackground,
+            onDisappear: () => {
+              this.fullAccessConfirmOpen = false;
+              this.radioEpoch++;
+            }
+          })
+        }.width('100%').alignItems(HorizontalAlign.Start).margin({bottom:Tokens.spaceM})
+      }
+    }
     if (this.supportsAgentDefault) {
       ListItem() {
         Column() {

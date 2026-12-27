@@ -111,8 +111,7 @@ type Classification struct {
 	Tagged     bool       `json:"tagged"`
 }
 
-// FiledTo says where a classified capture was filed. The first staging slice stores it for the later migration; it
-// never writes a file itself.
+// FiledTo says where a classified capture was filed. Ref is the knowledge base's own key of the document, docs/<id>.
 type FiledTo struct {
 	Track string `json:"track,omitempty"`
 	Ref   string `json:"ref,omitempty"`
@@ -134,6 +133,7 @@ type Capture struct {
 	Classification    Classification `json:"classification"`
 	FiledTo           *FiledTo       `json:"filed_to,omitempty"`
 	Attempts          int            `json:"attempts,omitempty"`
+	FileAttempts      int            `json:"file_attempts,omitempty"`
 	Notice            *Notice        `json:"notice,omitempty"`
 }
 
@@ -158,6 +158,63 @@ func (c Capture) VisibleCategories() []Category {
 	return out
 }
 
+// mergeCategories combines incoming classification tags with existing user-removed tombstones so classification
+// cannot resurrect a tag the owner removed, while bounding tombstones and live tags independently so tombstones
+// can never crowd out a new live sensitive category.
+func mergeCategories(existing, incoming []Category) []Category {
+	const categoryLimit = 32
+	removed := make(map[string]struct{})
+	tombstones := make([]Category, 0, len(existing))
+	addTombstone := func(category Category) {
+		if !category.RemovedByUser || len(tombstones) >= categoryLimit {
+			return
+		}
+		name := strings.TrimSpace(category.Name)
+		if name == "" || len([]rune(name)) > 64 {
+			return
+		}
+		key := strings.ToLower(name)
+		if _, exists := removed[key]; exists {
+			return
+		}
+		removed[key] = struct{}{}
+		tombstones = append(tombstones, Category{Name: name, RemovedByUser: true})
+	}
+	for _, category := range existing {
+		addTombstone(category)
+	}
+	for _, category := range incoming {
+		addTombstone(category)
+	}
+	live := make([]Category, 0, len(incoming))
+	seen := make(map[string]struct{}, len(incoming))
+	for _, category := range incoming {
+		if category.RemovedByUser {
+			continue
+		}
+		name := strings.TrimSpace(category.Name)
+		if name == "" || len([]rune(name)) > 64 {
+			continue
+		}
+		key := strings.ToLower(name)
+		if _, wasRemoved := removed[key]; wasRemoved {
+			continue
+		}
+		if _, exists := seen[key]; exists || len(live) >= categoryLimit {
+			continue
+		}
+		seen[key] = struct{}{}
+		live = append(live, Category{Name: name})
+	}
+	if len(tombstones) == 0 && len(live) == 0 {
+		return nil
+	}
+	out := make([]Category, 0, len(tombstones)+len(live))
+	out = append(out, tombstones...)
+	out = append(out, live...)
+	return out
+}
+
 // Sensitive preserves the current product rule: an untagged capture, or one carrying any live category, is named
 // nowhere outside the owner-only capture list. Such a row contributes only to counts.
 func (c Capture) Sensitive() bool {
@@ -170,14 +227,18 @@ func (c Capture) SafeTitle() (string, bool) {
 	if c.Sensitive() {
 		return "", false
 	}
+	title := c.title()
+	return title, title != ""
+}
+
+// title is the sorted title, or the start of the note when sorting gave none. It ignores sensitivity: outside the owner's
+// own list and documents, use SafeTitle.
+func (c Capture) title() string {
 	title := oneLine(c.Classification.Title)
 	if title == "" {
 		title = oneLine(strings.Join([]string{c.Text, c.URL}, " "))
 	}
-	if title == "" {
-		return "", false
-	}
-	return clipRunes(title, briefTitleMost), true
+	return clipRunes(title, briefTitleMost)
 }
 
 // SafeTrack returns the filed or suggested track only for a capture that may be named outside the list.
@@ -260,10 +321,16 @@ func normalizeCreate(in CreateInput) (normalizedCreate, error) {
 	default:
 		return out, invalidCapture("kind")
 	}
-	if len(out.Text) > textMost {
+	if !utf8.ValidString(out.Text) || len(out.Text) > textMost {
 		return out, invalidCapture("text")
 	}
-	if out.Text == "" && out.URL == "" {
+	if !utf8.ValidString(out.URL) {
+		return out, invalidCapture("url")
+	}
+	if !utf8.ValidString(out.SpaceHint) {
+		return out, invalidCapture("space_hint")
+	}
+	if (out.Text == "" || oneLine(out.Text) == "") && out.URL == "" {
 		return out, invalidCapture("text_or_url")
 	}
 	if out.Kind == KindURL && out.URL == "" {

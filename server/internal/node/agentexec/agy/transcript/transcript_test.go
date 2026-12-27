@@ -2,9 +2,12 @@ package transcript_test
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agyinput"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
 )
 
@@ -135,5 +138,31 @@ func TestTruncatedTurnInputOnlyFollowsCurrentPrompt(t *testing.T) {
 		if agytranscript.TruncatedTurnInput(agytranscript.ParseStepsMeta([]byte(record+"\n"+next), "conv-1")) != -1 {
 			t.Fatal("an older truncated prompt triggered a full export read")
 		}
+	}
+}
+
+func TestNotFoundRecoveryKeepsSpecificFailure(t *testing.T) {
+	dir := t.TempDir()
+	const markers = `{"version":1,"retries":[{"recovery":"stop","base":-1,"inputCount":1,"text":"Read.","startedAt":1000,"retriedAt":5000,"endedAt":5000}]}`
+	if err := os.WriteFile(filepath.Join(dir, agyinput.RetryFileName), []byte(markers), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const raw = `{"step_index":0,"type":"USER_INPUT","status":"DONE","created_at":"1970-01-01T00:00:01Z","content":"Read."}
+{"step_index":1,"type":"ERROR_MESSAGE","status":"DONE","created_at":"1970-01-01T00:00:02Z","error":"MODEL_NOT_FOUND"}
+{"step_index":2,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"1970-01-01T00:00:03Z","content":""}
+{"step_index":3,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"1970-01-01T00:00:04Z","content":"⚠ NOT_FOUND (code 404): Requested entity was not found."}
+`
+	steps, _ := agytranscript.ParseSteps([]byte(raw), "conv-1")
+	filtered := agytranscript.PrepareInputs(steps, nil, agyinput.ReadRetries(root))
+	if got := agytranscript.SummarizeTurn(filtered).TurnError(); got != "MODEL_NOT_FOUND" {
+		t.Fatalf("terminal planner displaced the actual failure: %q", got)
+	}
+	if len(filtered) != 2 || len(steps) != 4 {
+		t.Fatalf("unexpected filter result: %d of %d steps", len(filtered), len(steps))
 	}
 }

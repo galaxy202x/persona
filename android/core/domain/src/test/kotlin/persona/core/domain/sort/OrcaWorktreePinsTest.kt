@@ -129,4 +129,52 @@ class OrcaWorktreePinsTest {
             settings = AgentListSettings(grouping = AgentGrouping.Repo, workspaces = listOf(main.copy(pinOrder = null))))
         assertTrue(unpinned.groups.none { it.worktree?.pinned == true })
     }
+
+    @Test fun groupsFollowTheExactSourceAndKeepEmptyTreesReachableWithoutMintingPins() {
+        val grouped = orca("release").copy(title = "Review notes", projectGroupId = "group", projectGroupName = "Library / Local",
+            projectGroupOrder = 1, projectOrder = 2, projectName = "Planner")
+        val empty = orca("test").copy(projectGroupId = "group", projectGroupName = "Library / Local",
+            projectGroupOrder = 1, projectOrder = 2, projectName = "Planner")
+        val working = session("working", grouped, "working")
+        val settings = AgentListSettings(workspaces = listOf(grouped, empty, orca("plain")))
+        fun list(choose: AgentListSettings) = buildAgentList(listOf(working), listOf(machine), settings = choose).groups
+        val all = list(settings)
+        val header = all.single { it.repo == RepoLevel.Repository }
+        assertEquals("Library / Local", header.workspaceProject?.group?.name)
+        assertEquals("Planner", header.title.shown)
+        assertEquals("Review notes", all.single { it.rows.isNotEmpty() }.title.shown)
+        assertEquals(listOf(empty), all.mapNotNull { it.worktree?.emptyWorkspace })
+        assertTrue(all.none { it.worktree?.pinned == true })
+        assertEquals(listOf(working.id), list(settings.copy(query = "library notes")).flatMap { it.rows }.map { it.id })
+        assertEquals(listOf(empty), list(settings.copy(query = "Local test")).mapNotNull { it.worktree?.emptyWorkspace })
+        assertTrue(list(settings.copy(query = "missing")).isEmpty())
+        assertTrue(list(settings.copy(quick = AgentQuickFilter.Working)).none { it.worktree?.emptyWorkspace != null })
+        val project = list(settings.copy(grouping = AgentGrouping.MachineSpace, query = "project:Library"))
+        assertEquals(header.workspaceProject, project.single().workspaceProject)
+        assertEquals(listOf(working.id), project.single().rows.map { it.id })
+        val another = grouped.copy(machineId = "another")
+        val acrossMachines = settings.copy(workspaces = listOf(another), query = "Library")
+        assertEquals(listOf(another), list(acrossMachines).mapNotNull { it.worktree?.emptyWorkspace })
+        assertTrue(list(acrossMachines).flatMap { it.rows }.isEmpty())
+        assertTrue(list(acrossMachines.copy(machineFilter = machine.id)).isEmpty())
+        assertTrue(list(settings.copy(workspaces = listOf(grouped.copy(sourceId = "different")), query = "Library")).flatMap { it.rows }.isEmpty())
+    }
+
+    @Test fun structuralOrderRespectsGroupThenProjectRankAfterPinsAndIgnoresMissingMetadata() {
+        val sample = JsonCodec.decodeFromString<AgentWorkspace>("""{"source":"orca","project_group_id":"team",
+            "project_group_name":"Team","project_group_order":1,"project_order":2}""")
+        assertEquals("Team", sample.groupedProject?.group?.name)
+        assertNull(sample.copy(projectOrder = 0).groupedProject)
+        assertNull(sample.copy(projectGroupName = " ").groupedProject)
+        val entries = listOf("A", "B", "C", "D").mapIndexed { i, key ->
+            orca(key, if (i == 3) 1 else null, main = true, project = "/code/$key").copy(projectId = key, projectName = key,
+                projectGroupId = if (i == 0) "other" else "team", projectGroupName = "Team",
+                projectGroupOrder = if (i == 0) 2 else 1, projectOrder = 4 - i)
+        }
+        val sections = buildAgentList(emptyList(), listOf(machine),
+            settings = AgentListSettings(sort = AgentSort.Structural, workspaces = entries)).groups
+        assertEquals(listOf("D", "C", "B", "A"), sections.filter { it.repo == RepoLevel.Repository }.map { it.title.shown })
+        assertEquals(entries.map { it.sourceId }.toSet(), sections.mapNotNull { it.worktree?.emptyWorkspace?.sourceId }.toSet())
+        assertEquals(listOf("D"), sections.mapNotNull { it.worktree?.emptyPin?.projectId })
+    }
 }

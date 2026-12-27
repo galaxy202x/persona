@@ -78,6 +78,8 @@
   "node_hub_requires_personad": "このコンピューターでは hub または manager が動作し、その node には personad が必要です。{path} は persona-node です。personad をインストールしてください（--hub 付きのインストールコマンド、または manager のインストールコマンドを使用）",
   "node_install_failed_output": "常駐 node をインストールできませんでした：{error}",
   "node_no_systemd": "systemd ユーザーサービスがありません（{error}）：nohup {binary} node --attach >> {log} 2>&1 &",
+  "hishell_link": "この HarmonyOS PC には systemd ユーザーサービスがありません。別の HiShell で {binary} run を実行してください。Ctrl+C で停止します。",
+  "hishell_node": "HiShell で {binary} node --attach を実行し、ウィンドウを開いたままにします。",
   "node_nohup": "常駐 node も同様です：nohup {binary} node --attach >> {log} 2>&1 &",
   "node_offline": "ローカル node：hub が接続できません（{error}）{hint}",
   "node_online": "ローカル node：オンライン",

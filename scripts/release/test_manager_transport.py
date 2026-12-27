@@ -416,7 +416,8 @@ class PublisherTransactionTests(unittest.TestCase):
     def test_controller_reports_recovery_after_the_ordinary_startup_deadline(self):
         self.statuses = iter([{'phase': 'applied', 'controlled': True},
                               {'phase': 'recovery_blocked', 'error': 'fixture recovery checklist'}])
-        promoter.time.monotonic.side_effect = [0, 1, 241]
+        # The guardian gives up at the latest 13.5 minutes after it starts.
+        promoter.time.monotonic.side_effect = [0, 1, 811]
         with self.assertRaisesRegex(RuntimeError, 'local recovery: fixture recovery checklist'):
             promoter.promote(self.payload)
         self.assertNotIn('rollback', self.commands)

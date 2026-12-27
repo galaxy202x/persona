@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/osproc"
 )
 
 // The account's other herdr sessions (#2196, herdr/sessions.go). A node on the default herdr server drives every
@@ -78,7 +79,7 @@ func (s *Session) Client() *herdr.Client { return s.c }
 // node on a session of its own, or pointed elsewhere by HERDR_SOCKET_PATH) or on Windows (herdr's named-pipe layout
 // there is not checked).
 func NewSessions(own *herdr.Client, logf func(format string, args ...any)) *Sessions {
-	if runtime.GOOS == "windows" || !own.OnDefaultServer() {
+	if runtime.GOOS == "windows" || osproc.IsHarmonyOS() || !own.OnDefaultServer() {
 		return nil
 	}
 	return &Sessions{Own: own, List: own.ListSessions, Logf: logf}

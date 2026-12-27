@@ -33,17 +33,23 @@ func meetingTurnReadTool(name string) bool {
 	}
 }
 
-// CandidateRoomSendError keeps sends to a meeting room fail-closed while the selected candidate is not ready. A ready
-// candidate owns the detailed active/ended room decision; an unknown ordinary session is not a recording room and is
-// allowed. When the guest book cannot be read, it decides as before #41755 retired the legacy layer: listed (read only
-// then) is the session list's own row. A row that shows a meeting room (its origin or its room folder) is refused as a
-// room. Any other conversation sends: an ordinary one, a plain guest's (its guest folder is no room, and its guest
-// rules apply later) and one the list does not show, since refusing those would refuse ordinary conversations too.
-func CandidateRoomSendError(ctx context.Context, rooms Port, ready bool, machine, session string, lang i18n.Lang, listed func() (proto.Session, bool)) error {
+// CandidateRoomSendError refuses a message of the owner's into a meeting's room: while the selected candidate is not
+// ready, and once the meeting is over (knowledge says so; what cannot be read refuses nothing), when the apps write in
+// its follow-up instead. An unknown ordinary session is not a recording room and is allowed.
+//
+// When the guest book cannot be read and the candidate is not ready, it decides as before #41755 retired the legacy
+// layer: listed (read only then) is the session list's own row. A row that shows a meeting room (its origin or its room
+// folder) is refused as a room. Any other conversation sends: an ordinary one, a plain guest's (its guest folder is no
+// room, and its guest rules apply later) and one the list does not show, since refusing those would refuse ordinary
+// conversations too.
+func CandidateRoomSendError(ctx context.Context, rooms Port, ready bool, machine, session string, lang i18n.Lang, listed func() (proto.Session, bool), knowledge Knowledge) error {
+	recording, found, err := rooms.RoomOf(ctx, machine, session)
 	if ready {
-		return nil
+		if err != nil || !found || !roomOverFor(ctx, knowledge, recording, session) {
+			return nil
+		}
+		return &rpc.Error{Code: assistantwire.CodeMeetingEnded, Message: i18n.T(lang, "assistant-meeting.meeting_ended")}
 	}
-	_, found, err := rooms.RoomOf(ctx, machine, session)
 	if err != nil {
 		row, ok := listed()
 		found = ok && (row.Origin == sessionauth.OriginMeeting || sessionauth.IsMeetingRoomCwd(row.Cwd))

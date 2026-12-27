@@ -14,9 +14,12 @@ package proposalbrief
 
 import (
 	"context"
+	"html"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,8 +34,13 @@ const (
 
 	docBriefMaxTokens     = 1200
 	docBriefMaxInputRunes = 12000
+	docBriefMaxAskRunes   = 500
 	docBriefMinRunes      = 300
 	docBriefMaxRunes      = 1150
+	// docBriefMinEnvelopeOverhead is the smallest rune overhead added around a
+	// body when assembling a valid enveloped brief:
+	//   docBriefMarker + "\n" + <docBriefMinRunes> + "\n\n---\n\n"
+	docBriefMinEnvelopeOverhead = len(docBriefMarker) + 1 + docBriefMinRunes + len("\n\n---\n\n")
 	// docBriefTemperature matches Core's DefaultTemperature for the brief loop.
 	docBriefTemperature = 0.3
 	docBriefTimeout     = 30 * time.Second
@@ -57,11 +65,73 @@ type composeOutcome struct {
 
 type documentBriefEngine struct {
 	drain    ext.DrainGate
+	mu       sync.RWMutex
 	complete modelCompleter
 }
 
 func newDocumentBriefEngine(complete modelCompleter) *documentBriefEngine {
-	return &documentBriefEngine{complete: complete}
+	e := &documentBriefEngine{}
+	e.setCompleter(complete)
+	return e
+}
+
+// setHub publishes the hub completer safely, converting a nil *ext.Hub into an
+// untyped nil interface so compose never dereferences a typed-nil receiver.
+func (e *documentBriefEngine) setHub(hub *ext.Hub) {
+	if hub == nil {
+		e.setCompleter(nil)
+		return
+	}
+	e.setCompleter(hub)
+}
+
+func (e *documentBriefEngine) setCompleter(complete modelCompleter) {
+	if e == nil {
+		return
+	}
+	if hub, ok := complete.(*ext.Hub); ok && hub == nil {
+		complete = nil
+	}
+	e.mu.Lock()
+	e.complete = complete
+	e.mu.Unlock()
+}
+
+func (e *documentBriefEngine) completer() modelCompleter {
+	if e == nil {
+		return nil
+	}
+	e.mu.RLock()
+	complete := e.complete
+	e.mu.RUnlock()
+	return complete
+}
+
+// effectiveBriefTimeout bounds the model call to the tighter of ctx's remaining
+// deadline and docBriefTimeout, returning ok=false when ctx is already done.
+func effectiveBriefTimeout(ctx context.Context) (budget time.Duration, timeoutSec int, ok bool) {
+	if ctx.Err() != nil {
+		return 0, 0, false
+	}
+	budget = docBriefTimeout
+	if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			return 0, 0, false
+		}
+		if rem < budget {
+			budget = rem
+		}
+	}
+	timeoutSec = int((budget + time.Second - 1) / time.Second)
+	maxSec := int(docBriefTimeout / time.Second)
+	if timeoutSec < 1 {
+		timeoutSec = 1
+	}
+	if timeoutSec > maxSec {
+		timeoutSec = maxSec
+	}
+	return budget, timeoutSec, true
 }
 
 // compose runs the single-pass Decision Brief loop. It never returns an error:
@@ -73,7 +143,15 @@ func (e *documentBriefEngine) compose(
 	body string,
 	report DocPrecheckReport,
 ) composeOutcome {
-	if e == nil || e.complete == nil {
+	complete := e.completer()
+	if complete == nil {
+		return composeOutcome{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	budget, timeoutSec, ok := effectiveBriefTimeout(ctx)
+	if !ok {
 		return composeOutcome{}
 	}
 	if eligible, _ := briefGenerationEligible(p, body); !eligible {
@@ -85,8 +163,13 @@ func (e *documentBriefEngine) compose(
 		return composeOutcome{}
 	}
 	defer finish()
+	if ctx.Err() != nil {
+		return composeOutcome{}
+	}
+
 	excerpt, truncated := BuildDocBriefExcerpt(body, docBriefMaxInputRunes)
 	title := extractDocFirstHeadingTitle(body)
+	ask := sanitizeText(p.Ask, docBriefMaxAskRunes)
 	executive := briefExecutiveRegister(p.Audience)
 	system := renderDocBriefSystem(docBriefSystem{
 		Executive:              executive,
@@ -95,7 +178,7 @@ func (e *documentBriefEngine) compose(
 	user := renderDocBriefInput(docBriefInput{
 		AudienceRegister:    briefRegisterName(executive),
 		DocTitle:            sanitizeText(title, 120),
-		Ask:                 strings.TrimSpace(p.Ask),
+		Ask:                 ask,
 		Truncated:           truncated,
 		FlaggedBareIDs:      report.FlaggedBareIDs(),
 		UndefinedCodenames:  report.UndefinedCodenames(),
@@ -105,14 +188,14 @@ func (e *documentBriefEngine) compose(
 	})
 
 	temp := docBriefTemperature
-	callCtx, cancel := context.WithTimeout(ctx, docBriefTimeout)
+	callCtx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	resp, err := e.complete.ModelComplete(callCtx, wire.ModelCompleteParams{
+	resp, err := complete.ModelComplete(callCtx, wire.ModelCompleteParams{
 		System:         system,
 		Messages:       []wire.ModelMessage{{Role: wire.ModelRoleUser, Content: user}},
 		MaxTokens:      docBriefMaxTokens,
 		Temperature:    &temp,
-		TimeoutSeconds: int(docBriefTimeout.Seconds()),
+		TimeoutSeconds: timeoutSec,
 		Label:          "proposal_brief",
 	})
 	if err != nil {
@@ -123,7 +206,7 @@ func (e *documentBriefEngine) compose(
 		return composeOutcome{model: resp.Model}
 	}
 
-	guardCodes := validateBriefCandidate(body, title, p.Ask, candidate, report)
+	guardCodes := validateBriefCandidate(body, title, ask, candidate, report)
 	if len(guardCodes) > 0 {
 		return composeOutcome{model: resp.Model, guardCodes: guardCodes}
 	}
@@ -157,6 +240,9 @@ func briefGenerationEligible(p wire.OutboundPrepareParams, body string) (bool, s
 	trimmed := strings.TrimSpace(normalizeLF(body))
 	if trimmed == "" {
 		return false, "empty_doc"
+	}
+	if utf8.RuneCountInString(strings.TrimSpace(body))+docBriefMinEnvelopeOverhead > wirePrepareTextMaxRunes {
+		return false, "body_exceeds_envelope_budget"
 	}
 	if isRawCodeOrLogDoc(trimmed) {
 		return false, "raw_code_block"
@@ -608,7 +694,7 @@ func matchesBriefSection2Heading(title string) bool {
 	for _, kw := range []string{
 		"status", "done", "progress", "completed",
 		"现状", "現狀", "已完成", "进展", "進展", "当前状态", "當前狀態",
-		"完了", "進捗", "ステータス",
+		"現状", "完了", "進捗", "ステータス",
 	} {
 		if strings.Contains(low, kw) {
 			return true
@@ -767,7 +853,14 @@ func hasInventedURL(candidate, allowedContext string) bool {
 }
 
 func normalizeGroundedURL(u string) string {
-	return strings.TrimRight(strings.TrimRight(u, ".,;:!?)"), "/")
+	trimmed := strings.TrimRight(u, ".,;:!?)")
+	parsed, err := url.Parse(trimmed)
+	if err == nil && parsed.Scheme != "" && parsed.Host != "" {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		parsed.Host = strings.ToLower(parsed.Host)
+		return strings.TrimRight(parsed.String(), "/")
+	}
+	return strings.TrimRight(trimmed, "/")
 }
 
 func extractHTTPURLs(s string) []string {
@@ -793,12 +886,43 @@ func extractHTTPURLs(s string) []string {
 	return out
 }
 
-// hasRawNativeTag rejects raw native mention/markup tags such as <at ...> that
-// the model must not invent.
+// hasRawNativeTag rejects raw or HTML-entity-encoded native mention/markup tags
+// such as <at ...>, <at/>, </at>, <atuser...>, or <mention...> that the model
+// must not invent.
 func hasRawNativeTag(candidate string) bool {
-	low := asciiLower(candidate)
-	return strings.Contains(low, "<at ") || strings.Contains(low, "<at>") ||
-		strings.Contains(low, "<atuser") || strings.Contains(low, "<mention")
+	if containsRawNativeTag(candidate) {
+		return true
+	}
+	if decoded := html.UnescapeString(candidate); decoded != candidate {
+		return containsRawNativeTag(decoded)
+	}
+	return false
+}
+
+func containsRawNativeTag(s string) bool {
+	low := asciiLower(normalizeLF(s))
+	if strings.Contains(low, "<atuser") || strings.Contains(low, "</atuser") ||
+		strings.Contains(low, "<mention") || strings.Contains(low, "</mention") ||
+		strings.Contains(low, "</at>") || strings.Contains(low, "</at ") ||
+		strings.Contains(low, "</at\t") || strings.Contains(low, "</at\n") {
+		return true
+	}
+	for i := 0; i < len(low); {
+		rel := strings.Index(low[i:], "<at")
+		if rel < 0 {
+			return false
+		}
+		after := i + rel + 3
+		if after >= len(low) {
+			return false
+		}
+		switch low[after] {
+		case ' ', '\t', '\n', '\r', '>', '/', '_':
+			return true
+		}
+		i = after
+	}
+	return false
 }
 
 func sectionEchoesFlaggedBareID(sectionBody string, flaggedBareIDs []string) bool {
@@ -820,7 +944,24 @@ func sectionEchoesFlaggedBareID(sectionBody string, flaggedBareIDs []string) boo
 }
 
 func extractDocFirstHeadingTitle(rawBody string) string {
+	var (
+		inFence   bool
+		fenceChar byte
+		fenceLen  int
+	)
 	for _, line := range strings.Split(normalizeLF(rawBody), "\n") {
+		if ch, n, ok := parseFenceLine(line); ok {
+			if !inFence {
+				inFence, fenceChar, fenceLen = true, ch, n
+			} else if ch == fenceChar && n >= fenceLen &&
+				strings.TrimSpace(strings.TrimLeft(strings.TrimLeft(line, " \t"), string(ch))) == "" {
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
 		if level, title, isH := parseMarkdownHeading(line); isH && level == 1 && title != "" {
 			return title
 		}

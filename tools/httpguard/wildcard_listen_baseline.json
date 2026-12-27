@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of wildcard or empty-host listeners in extensions/ non-test Go code: net.Listen and net.ListenConfig.Listen for TCP/UDP/IP networks, http.ListenAndServe/ListenAndServeTLS, http.Server literals with Addr, and proven http.Server Addr assignments. Loopback addresses (127.0.0.0/8, ::1 and localhost) and runtime-only configuration or function parameters without a wildcard fallback are allowed. Entries here are deliberately retained for explicitly network-facing services, avoided directories or open-PR collisions. Counts may stay the same or decrease, never increase; files not listed allow 0.",
+  "files": {}
+}

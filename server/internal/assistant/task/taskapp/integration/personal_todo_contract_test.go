@@ -118,7 +118,7 @@ func TestPersonalTodoIndependentDelegations(test *testing.T) {
 		mustSeedSetting(test, err)
 		return raw
 	}
-	mustSeedSetting(test, database.CreatePersonalTodo(ctx, source, db.PersonalTodoFieldsEdit{MaterialReceipts: receipts("r1")}))
+	mustSeedSetting(test, database.CreatePersonalTodo(ctx, source, &db.PersonalTodoFieldsEdit{MaterialReceipts: receipts("r1")}))
 	type attempt struct {
 		result  modapi.PersonalTodoDelegation
 		created bool
@@ -137,7 +137,7 @@ func TestPersonalTodoIndependentDelegations(test *testing.T) {
 				<-start
 				outcome.err = database.Transaction(ctx, func(tx pgx.Tx) error {
 					var err error
-					outcome.result, outcome.created, err = taskapp.DelegatePersonalTodo(ctx, tx, sourceID, scope, &candidate)
+					outcome.result, outcome.created, err = taskapp.DelegatePersonalTodo(ctx, database, tx, sourceID, scope, &candidate)
 					return err
 				})
 				results <- outcome
@@ -180,7 +180,7 @@ func TestPersonalTodoIndependentDelegations(test *testing.T) {
 	// A selection made before the edit cannot authorize the new materials.
 	stale := todohandoff.NewDelegationScope(db.PersonalTodoLinkKind, sourceID, revision)
 	err = database.Transaction(ctx, func(tx pgx.Tx) error {
-		_, _, err := taskapp.DelegatePersonalTodo(ctx, tx, sourceID, stale, &db.TodoRow{ID: "unused"})
+		_, _, err := taskapp.DelegatePersonalTodo(ctx, database, tx, sourceID, stale, &db.TodoRow{ID: "unused"})
 		return err
 	})
 	if !errors.Is(err, modapi.ErrPersonalTodoConflict) {

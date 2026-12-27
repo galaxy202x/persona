@@ -51,9 +51,9 @@ type realTunnelHub struct {
 }
 
 type realTunnelHubOpts struct {
-	id            string
-	name          string
+	id, name      string
 	store         Store
+	busIdents     busStore
 	certs         *tunneltest.Certs // non-nil: use CA-signed cert + L4 PROXY v2 forwarder
 	sharingOrigin string
 	unreachable   bool // primary in private network: advertise unreachable endpoint so entry cannot dial it
@@ -132,8 +132,7 @@ func startRealTunnelHub(t *testing.T, opts realTunnelHubOpts) *realTunnelHub {
 		push:    newPusher(dir, nil, func(string, ...any) {}),
 		store:   opts.store,
 	})
-	h.push.hubID = h.hubID
-	h.public.id = opts.id
+	h.push.hubID, h.public.id, h.bus.idents = h.hubID, opts.id, opts.busIdents
 	h.public.testPlaintext = plainLn
 	h.public.addresses = func() ([]localAddress, error) { return nil, nil }
 	h.linkPing = [2]time.Duration{300 * time.Millisecond, 2 * time.Second}
@@ -1141,7 +1140,7 @@ func TestMeshLinkTunnelEndToEndSharingAndDeletionPostgres(t *testing.T) {
 func startMeshDevicesManager(t *testing.T, primary *realTunnelHub, store *meshStore) {
 	t.Helper()
 	if primary.h.busStore() == nil {
-		primary.h.bus.idents = &memIdents{}
+		t.Fatal("startMeshDevicesManager requires busStore configured before hub start")
 	}
 	var mu sync.Mutex
 	over := false
@@ -1276,6 +1275,7 @@ func TestMeshLinkTunnelAvailabilityHardening(t *testing.T) {
 		id:          hubB,
 		name:        "Primary",
 		store:       primaryStore,
+		busIdents:   &memIdents{},
 		unreachable: true,
 	})
 	entry := startRealTunnelHub(t, realTunnelHubOpts{

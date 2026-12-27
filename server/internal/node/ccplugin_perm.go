@@ -312,12 +312,10 @@ func (n *Node) askCCPluginPermission(ctx context.Context, claude claudeProc, in 
 			}
 			return map[string]any{"behavior": "deny", "message": msg}, false
 		}
-		var input map[string]any
-		_ = json.Unmarshal(in.ToolInput, &input)
-		if input == nil {
-			input = map[string]any{}
-		}
-		d := map[string]any{"behavior": "allow", "updatedInput": input}
+		// Omit updatedInput for unmodified ordinary tool allows: echoing tool_input back
+		// causes Claude Code 2.1.353+ to re-run safetyCheck/dangerousRemoval and reject
+		// the approved call (#43204).
+		d := map[string]any{"behavior": "allow"}
 		if res.Always {
 			d["updatedPermissions"] = []any{map[string]any{
 				"type":        "addRules",

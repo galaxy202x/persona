@@ -271,8 +271,8 @@ func (d *DB) SeeTaskWordsTask(ctx context.Context, task string, at time.Time) er
 // PruneTaskWords deletes the Task Workspace's links and opened rows of tasks that are gone from todos.
 func (d *DB) PruneTaskWords(ctx context.Context) error {
 	_, err := d.pool.Exec(ctx, `WITH gone AS (
-			DELETE FROM task_workspace_utterances l WHERE NOT EXISTS (SELECT 1 FROM todos t WHERE t.id = l.task_id))
-		DELETE FROM task_workspace_tasks w WHERE NOT EXISTS (SELECT 1 FROM todos t WHERE t.id = w.task_id)`)
+			DELETE FROM task_workspace_utterances l WHERE NOT EXISTS (SELECT 1 FROM `+todosTable+` t WHERE t.id = l.task_id))
+		DELETE FROM task_workspace_tasks w WHERE NOT EXISTS (SELECT 1 FROM `+todosTable+` t WHERE t.id = w.task_id)`)
 	return err
 }
 
@@ -313,7 +313,7 @@ func (d *DB) TriageTasks(ctx context.Context, span TriageTaskSpan, limit int) ([
 	if !span.OpenedSince.IsZero() {
 		since = &span.OpenedSince
 	}
-	rows, err := d.pool.Query(ctx, `SELECT id, title, notes, project, direction_id, updated_at, created_at, done_at FROM todos
+	rows, err := d.pool.Query(ctx, `SELECT id, title, notes, project, direction_id, updated_at, created_at, done_at FROM `+todosTable+`
 		WHERE item_type IS DISTINCT FROM 'personal' AND (created_at <= $2 OR created_at >= $3)
 			AND (done_at IS NULL OR done_at > $1) AND ($5 = '' OR direction_id = $5)
 		ORDER BY updated_at DESC, id LIMIT $4`, span.From, span.To, since, limit, span.Direction)

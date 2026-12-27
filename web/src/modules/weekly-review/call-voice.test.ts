@@ -19,7 +19,7 @@ vi.mock("../../lib/api", () => ({
   sessionPath: (mid: string, sid: string) => `/machines/${mid}/sessions/${sid}`,
 }));
 
-vi.mock("../../lib/outbox", () => ({
+vi.mock("../../lib/outbox-ask", () => ({
   queueToSession: apiMock.queueToSession,
 }));
 

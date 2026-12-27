@@ -183,6 +183,22 @@ struct ReplyTranslationTests {
         #expect(!entry.visible, "nothing came: the original shows, with the reason under it")
     }
 
+    @Test func aSwitchedOffTranslationSaysSoAndIsNoted() async throws {
+        let refusal = APIError(status: 409, message: "Translation is switched off.", fields: ["code": "model_switched_off"])
+        let hub = TranslationHub(start: .failure(refusal))
+        let switches = TranslationSwitch()
+        var client = hub.client
+        client.refusedOff = { switches.note("g", off: true) }
+        let entry = ReplyTranslationEntry(text: Fixture.reply, target: "zh-Hans", client: client)
+        entry.show()
+        try await until { entry.phase == .failed }
+        #expect(entry.error == "Translation is switched off.")
+        #expect(await hub.starts.count == 1)
+        #expect(switches.isOff("g") && !switches.isOff("another"))
+        switches.note("g", off: false)
+        #expect(!switches.isOff("g"))
+    }
+
     @Test func aDroppedPollIsAskedAgain() async throws {
         let hub = TranslationHub(start: .success(Fixture.started))
         let entry = ReplyTranslationEntry(text: Fixture.reply, target: "zh-Hans", client: hub.client)

@@ -37,11 +37,6 @@ export interface ResolvedUIPlacementRegion<ID extends string = string> {
   readonly entries: readonly ResolvedUIPlacementEntry<ID>[];
 }
 
-/** Forward-compatible view of PublicPlacements carrying optional server `resolved` regions. */
-export type PlacementsWithResolved = PublicPlacements & {
-  readonly resolved?: readonly ResolvedUIPlacementRegion[];
-};
-
 export interface ReleasedEntrySpec<ID extends string = string> {
   readonly id: ID;
   readonly visibility: UIPlacementVisibility;
@@ -144,8 +139,7 @@ function normalizeSource(raw: unknown): UIPlacementEntrySource {
 }
 
 export function resolvedRegionsOf(placements: PublicPlacements | undefined): readonly ResolvedUIPlacementRegion[] | undefined {
-  const resolved = (placements as PlacementsWithResolved | undefined)?.resolved;
-  return Array.isArray(resolved) ? resolved : undefined;
+  return Array.isArray(placements?.resolved) ? placements.resolved : undefined;
 }
 
 export function findResolvedRegion(

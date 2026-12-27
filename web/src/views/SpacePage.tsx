@@ -17,7 +17,8 @@ import { spaceNameOf, spaceTodos, spaceView } from "../lib/space-page";
 import { refresh, refreshTodos, useStore } from "../lib/store";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { retryAgentList, useFullAgentSessions } from "../lib/sessions";
-import { makeSessionLookup, todoStatus, unlinkSpaceFromTodo, type TodoTone } from "../lib/todos";
+import { makeSessionLookup, todoStatus, type TodoTone } from "../lib/todos";
+import { unlinkSpaceFromTodo } from "../lib/todo-links";
 import { todoLook, waitOf } from "../lib/todo-wait-reason";
 import type { Session } from "../lib/types";
 import { shortPath } from "../lib/format";
@@ -238,11 +239,11 @@ export function SpacePage({ mid, space: routeName, workspaceId, onToggleSidebar 
               right={
                 <span className="flex items-center gap-1">
                   {unread.length > 0 && (
-                    /* marks unread agents in this space as seen */
+                    /* The confirmation dialog receives the current unread sessions. */
                     <Button tone="quiet" icon="check" onClick={() => setConfirmSeen(unread)}>{markAllSeenLabel()}</Button>
                   )}
                   {online && known?.available !== false && known?.online !== false && cwd && (
-                    /* starts a new agent inside this machine space */
+                    /* Opens the New Agent form with this space's computer and folder filled in. */
                     <Button tone="secondary" icon="plus" onClick={() => openNewAgent(known ? boardAgentPreset(known) : { machineId: mid, cwd })}>{t("space-page.new_agent")}</Button>
                   )}
                 </span>

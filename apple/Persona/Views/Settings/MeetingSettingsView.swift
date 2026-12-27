@@ -68,13 +68,41 @@ struct MeetingSettingsView: View {
         }
     }
 
+    /// Whether the single "Invite Persona Automatically" switch reads as on for the hub's stored default role.
+    static func inviteSwitchIsOn(for role: MeetingAttendance?) -> Bool {
+        role?.answers ?? false
+    }
+
+    /// The hub role written when toggling "Invite Persona Automatically": on stores `listener`, off stores `off`.
+    static func roleAfterInviteToggle(_ isOn: Bool) -> MeetingAttendance {
+        isOn ? .listener : .off
+    }
+
+    /// Decodes the hub's `meeting_attendance_default` raw value into a `MeetingAttendance` role.
+    static func storedRole(from rawValue: String?) -> MeetingAttendance {
+        rawValue.flatMap(MeetingAttendance.init(rawValue:)) ?? .off
+    }
+
+    /// Footer for the conversation-mode "Invite Persona Automatically" switch (#28676): distinguishes a stored
+    /// `participant` default (answers out loud) from `listener` (answers on screen only) and `off`.
+    static func inviteFooter(for role: MeetingAttendance?) -> LocalizedStringResource {
+        switch role {
+        case .participant:
+            "Every meeting starts with Persona in it, answering out loud. Turn this off and on again to switch to answering on screen only, or remove it from a meeting on the Meetings page."
+        case .listener:
+            "Every meeting starts with Persona in it, answering on screen. Remove it from a meeting on the Meetings page."
+        case .off, .notes, nil:
+            "A meeting starts with only you. Invite Persona on the Meetings page when you need it; the minutes and highlights come either way."
+        }
+    }
+
     /// The role every meeting starts with: with the meeting conversation, one switch; without, the role list.
     @ViewBuilder private var personaSection: some View {
         if MeetingAttendees.conversation(model) {
             // Persona is someone a meeting invites (#8731, D3): one switch, off by default, the same hub field
             // (off, or listener; a participant default stays one and reads as on).
             Section {
-                Toggle(isOn: Binding(get: { role?.answers ?? false }, set: { on in Task { await save(on ? .listener : .off) } })) {
+                Toggle(isOn: Binding(get: { Self.inviteSwitchIsOn(for: role) }, set: { on in Task { await save(Self.roleAfterInviteToggle(on)) } })) {
                     Text("Invite Persona Automatically")
                 }
                 .accessibilityIdentifier("settings-meeting-invite")
@@ -82,9 +110,8 @@ struct MeetingSettingsView: View {
             } header: {
                 Text("Persona in Meetings")
             } footer: {
-                Text(role?.answers == true
-                     ? String(localized: "Every meeting starts with Persona in it, answering on screen. Remove it from a meeting on the Meetings page.")
-                     : String(localized: "A meeting starts with only you. Invite Persona on the Meetings page when you need it; the minutes and highlights come either way."))
+                Text(Self.inviteFooter(for: role))
+                    .accessibilityIdentifier("settings-meeting-invite-footer")
             }
         } else {
             Section {
@@ -164,7 +191,7 @@ struct MeetingSettingsView: View {
         guard let api = capturedAPI else { return }
         do {
             let settings = try await api.assistant()
-            role = settings.meetingAttendanceDefault.flatMap(MeetingAttendance.init(rawValue:)) ?? .off
+            role = Self.storedRole(from: settings.meetingAttendanceDefault)
         } catch { model.show(error) }
     }
 

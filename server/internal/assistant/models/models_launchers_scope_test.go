@@ -3,6 +3,7 @@ package models
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -134,19 +135,35 @@ func TestModelConfigExplainsAnOutOfScopeProvider(t *testing.T) {
 }
 
 // ownServiceHangs is a host whose machines never answer launchers.own_service before the call gives up.
-type ownServiceHangs struct{ *serviceHost }
+type ownServiceHangs struct {
+	*serviceHost
+	onStart func()
+}
 
 func (h ownServiceHangs) Call(ctx context.Context, device, method string, params, out any) error {
 	if method == DeviceLaunchersOwnService {
+		if h.onStart != nil {
+			h.onStart()
+		}
 		<-ctx.Done()
 		return ctx.Err()
 	}
 	return h.serviceHost.Call(ctx, device, method, params, out)
 }
 
+// ownServiceFails answers launchers.own_service with a real node RPC error.
+type ownServiceFails struct{ *serviceHost }
+
+func (h ownServiceFails) Call(ctx context.Context, device, method string, params, out any) error {
+	if method == DeviceLaunchersOwnService {
+		return errors.New("node rpc failed")
+	}
+	return h.serviceHost.Call(ctx, device, method, params, out)
+}
+
 func TestPickerOwnServiceKeepsTheLastAnswerWhenTimeRunsOut(t *testing.T) {
 	s, f := scopeService(t)
-	s.host = ownServiceHangs{f}
+	s.host = ownServiceHangs{serviceHost: f}
 	previous := proto.OwnServiceState{Agent: "claude", Known: true, Own: true, Via: "login"}
 	s.ModelsConfigState().OwnMu.Lock()
 	s.ModelsConfigState().Own = map[string]OwnSeen{"mac/claude": {St: previous, At: time.Now().Add(-2 * OwnServiceFresh)}}
@@ -178,5 +195,95 @@ func TestPickerOwnServiceKeepsTheLastAnswerWhenTimeRunsOut(t *testing.T) {
 	}
 	if got, fresh := s.OwnServiceCached("mac", "claude"); got != current || !fresh {
 		t.Fatalf("updated own service = %+v, fresh=%v, want the new answer", got, fresh)
+	}
+}
+
+func seedStaleOwnService(s *Component) (proto.OwnServiceState, time.Time) {
+	previous := proto.OwnServiceState{Agent: "claude", Known: true, Own: true, Via: "login"}
+	at := time.Now().Add(-2 * OwnServiceFresh)
+	m := s.ModelsConfigState()
+	m.OwnMu.Lock()
+	m.Own = map[string]OwnSeen{"mac/claude": {St: previous, At: at}}
+	m.OwnMu.Unlock()
+	return previous, at
+}
+
+func requireOwnServiceUnchanged(t *testing.T, s *Component, want proto.OwnServiceState, wantAt time.Time) {
+	t.Helper()
+	m := s.ModelsConfigState()
+	m.OwnMu.Lock()
+	seen, ok := m.Own["mac/claude"]
+	m.OwnMu.Unlock()
+	if !ok || seen.St != want || !seen.At.Equal(wantAt) {
+		t.Fatalf("cached own service = %+v, present=%v, want %+v at %v untouched", seen, ok, want, wantAt)
+	}
+	if got, fresh := s.OwnServiceCached("mac", "claude"); got != want || fresh {
+		t.Fatalf("OwnServiceCached = %+v, fresh=%v, want the original stale answer", got, fresh)
+	}
+}
+
+// Without a picker discovery deadline, the caller's own cancellation is still not a full probe timeout: it keeps the
+// last answer and neither replaces nor renews it.
+func TestOwnServiceCallerCancellationKeepsTheLastAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		context       func(context.Context) (context.Context, context.CancelFunc)
+		cancelOnStart bool
+	}{
+		{
+			name: "already cancelled",
+			context: func(parent context.Context) (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(parent)
+				cancel()
+				return ctx, cancel
+			},
+		},
+		{
+			name: "cancelled while calling",
+			context: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithCancel(parent)
+			},
+			cancelOnStart: true,
+		},
+		{
+			name: "deadline while calling without picker discovery deadline",
+			context: func(parent context.Context) (context.Context, context.CancelFunc) {
+				return context.WithTimeout(parent, 50*time.Millisecond)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, f := scopeService(t)
+			previous, at := seedStaleOwnService(s)
+			ctx, cancel := tc.context(t.Context())
+			defer cancel()
+			host := ownServiceHangs{serviceHost: f}
+			if tc.cancelOnStart {
+				host.onStart = cancel
+			}
+			s.host = host
+
+			if got := s.OwnService(ctx, "mac", "claude"); got != previous {
+				t.Fatalf("own service = %+v, want last answer %+v", got, previous)
+			}
+			requireOwnServiceUnchanged(t, s, previous, at)
+		})
+	}
+}
+
+// A live caller whose node really fails still records unknown for the retry interval; only a caller giving up keeps
+// the previous answer.
+func TestOwnServiceActiveCallerRPCErrorStillCachesUnknown(t *testing.T) {
+	s, f := scopeService(t)
+	previous, _ := seedStaleOwnService(s)
+	s.host = ownServiceFails{serviceHost: f}
+
+	got := s.OwnService(t.Context(), "mac", "claude")
+	if got == previous || got.Known || got.Agent != "claude" {
+		t.Fatalf("own service = %+v, want unknown for claude", got)
+	}
+	cached, fresh := s.OwnServiceCached("mac", "claude")
+	if !fresh || cached.Known || cached.Agent != "claude" {
+		t.Fatalf("cached own service = %+v, fresh=%v, want fresh unknown", cached, fresh)
 	}
 }

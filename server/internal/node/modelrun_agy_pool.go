@@ -218,7 +218,7 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 	if pool.StillUnsupported(launcherKey, binary) {
 		return proto.ModelRunAnswer{}, false, nil
 	}
-	worker, toDestroy, acquired := pool.acquire(key, p.Prompt)
+	worker, toDestroy, acquireGen, acquired := pool.acquire(key, p.Prompt)
 	if !acquired {
 		return proto.ModelRunAnswer{}, false, nil
 	}
@@ -229,7 +229,7 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 	keepWorker := false
 	countRequest := false
 	defer func() {
-		pool.release(key.Proc(), worker, keepWorker, countRequest)
+		pool.release(key.Proc(), acquireGen, worker, keepWorker, countRequest)
 	}()
 
 	if worker == nil {
@@ -238,8 +238,8 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 		worker, startOutcome, err = n.startAgyWarmWorker(ctx, p, builtinAgyBacked, key, launch, pool.Grace())
 		switch startOutcome {
 		case agyWarmStartOK:
-			if !pool.setActive(key.Proc(), worker) {
-				// Pool closed concurrently during startup.
+			if !pool.setActive(key.Proc(), acquireGen, worker) {
+				// Pool closed or profile drained concurrently during startup.
 				return proto.ModelRunAnswer{}, false, nil
 			}
 		case agyWarmStartUnsupported:
@@ -252,7 +252,7 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 		case agyWarmStartError:
 			return proto.ModelRunAnswer{}, true, err
 		}
-	} else if !pool.setActive(key.Proc(), worker) {
+	} else if !pool.setActive(key.Proc(), acquireGen, worker) {
 		return proto.ModelRunAnswer{}, false, nil
 	}
 
@@ -508,15 +508,15 @@ func agyWarmWorkerFromMP(w modelpool.Worker) *agyWarmWorker {
 	return w.(*agyWarmWorker)
 }
 
-func (p *agyModelRunPool) acquire(key modelpool.WarmKey, prompt string) (*agyWarmWorker, *agyWarmWorker, bool) {
-	reused, victim, acquired := p.Pool.Acquire(key, prompt)
-	return agyWarmWorkerFromMP(reused), agyWarmWorkerFromMP(victim), acquired
+func (p *agyModelRunPool) acquire(key modelpool.WarmKey, prompt string) (*agyWarmWorker, *agyWarmWorker, uint64, bool) {
+	reused, victim, gen, acquired := p.Pool.Acquire(key, prompt)
+	return agyWarmWorkerFromMP(reused), agyWarmWorkerFromMP(victim), gen, acquired
 }
 
-func (p *agyModelRunPool) release(key modelpool.ProcKey, w *agyWarmWorker, keep bool, countRequest bool) {
-	p.Pool.Release(key, w, keep, countRequest)
+func (p *agyModelRunPool) release(key modelpool.ProcKey, gen uint64, w *agyWarmWorker, keep bool, countRequest bool) {
+	p.Pool.Release(key, gen, w, keep, countRequest)
 }
 
-func (p *agyModelRunPool) setActive(key modelpool.ProcKey, w *agyWarmWorker) bool {
-	return p.Pool.SetActive(key, w)
+func (p *agyModelRunPool) setActive(key modelpool.ProcKey, gen uint64, w *agyWarmWorker) bool {
+	return p.Pool.SetActive(key, gen, w)
 }

@@ -76,10 +76,14 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
       return { x: (width * view.zoom - viewport.x) / 2 + INSET, y: (height * view.zoom - viewport.y) / 2 + INSET };
     }
 
-    function panBy({ x, y }: Point) {
+    /** Room the center may move each way: the overflow past an edge, or the free space when the axis fits. */
+    function limits(): Point {
       const over = overflow();
-      const maxX = Math.max(0, over.x);
-      const maxY = Math.max(0, over.y);
+      return { x: Math.abs(over.x), y: Math.abs(over.y) };
+    }
+
+    function panBy({ x, y }: Point) {
+      const { x: maxX, y: maxY } = limits();
       // Zoom can leave the drawing off-center. Let pan move it back without snapping or going farther out.
       setView({
         x: clamp(view.x + x, Math.min(view.x, -maxX), Math.max(view.x, maxX)),
@@ -94,9 +98,7 @@ export function MermaidViewer({ svg, onClose }: { svg: string; onClose: () => vo
 
     /** The drawing never leaves the window: longer than it, it covers it; shorter, it stays inside. */
     function hold() {
-      const over = overflow();
-      const maxX = Math.abs(over.x);
-      const maxY = Math.abs(over.y);
+      const { x: maxX, y: maxY } = limits();
       setView({ x: clamp(view.x, -maxX, maxX), y: clamp(view.y, -maxY, maxY), zoom: view.zoom });
     }
 

@@ -2,11 +2,6 @@ package assistant
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"maps"
 	"slices"
 	"time"
 
@@ -15,7 +10,8 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// reportDeploymentFailure admits the fingerprint/wake in one durable-relay write for a task or the server-resolved main chat; never an arbitrary target.
+// reportDeploymentFailure decides whom a failure report wakes (its task's supervisor or the server-resolved main chat, never an arbitrary
+// target), what the wake says and which identity de-duplicates it; admitDeploymentWake (state_cas.go) admits it to the relay.
 func (s *Service) reportDeploymentFailure(ctx context.Context, machine string, f assistantwire.DeploymentFailure, now time.Time) (string, error) {
 	if f.Skip != nil {
 		return s.publishDeploymentSkip(ctx, f, now)
@@ -54,42 +50,14 @@ func (s *Service) reportDeploymentFailure(ctx context.Context, machine string, f
 		from, fromTitle, route = task.ID, task.Title, task.ID
 		text = prompts.RenderDeploymentFailure(prompts.DeploymentFailure{Language: answerLanguage(string(s.botLang(ctx))), TodoID: task.ID, Batch: f.Batch, Stage: f.Stage, Log: f.Log, PRs: f.PRs, Summary: f.Summary})
 	}
-	identity, _ := json.Marshal(deploymentwake.IdentityParts(machine, route, f.Fingerprint))
-	sum := sha256.Sum256(identity)
-	key := hex.EncodeToString(sum[:])
-	msg := relayMsg{From: from, FromTitle: fromTitle, Tool: "deployment_failure", Text: text, At: now, OnceID: "deployment-" + key}
-	b := &s.relays
-	b.mu.Lock()
-	if !s.relayLocked(ctx) {
-		b.mu.Unlock()
-		return "", errors.New("the relay queue cannot be read")
-	}
-	if at, seen := b.st.DeploymentFailures[key]; seen && now.Sub(at) < 24*time.Hour {
-		b.mu.Unlock()
-		return "duplicate", nil
-	}
-	prevSeen, prevQueue := b.st.DeploymentFailures, b.st.Queue
-	b.st.DeploymentFailures = maps.Clone(prevSeen)
-	if b.st.DeploymentFailures == nil {
-		b.st.DeploymentFailures = map[string]time.Time{}
-	}
-	for id, at := range b.st.DeploymentFailures {
-		if now.Sub(at) >= 24*time.Hour {
-			delete(b.st.DeploymentFailures, id)
-		}
-	}
-	b.st.DeploymentFailures[key] = now
-	msg.OnceID += "-" + now.Format("20060102T150405.000000000")
-	msg.QueuedAt, msg.Depth = now, len(prevQueue[to])+1
-	b.st.Queue = maps.Clone(prevQueue)
-	b.st.Queue[to] = append(slices.Clone(prevQueue[to]), msg)
-	if err := s.saveRelayLocked(); err != nil {
-		b.st.DeploymentFailures, b.st.Queue = prevSeen, prevQueue
-		b.mu.Unlock()
+	key := deploymentwake.Key(machine, route, f.Fingerprint)
+	msg := relayMsg{From: from, FromTitle: fromTitle, Tool: "deployment_failure", Text: text, At: now}
+	admitted, err := s.admitDeploymentWake(ctx, cfg, to, key, msg)
+	if err != nil {
 		return "", err
 	}
-	b.mu.Unlock()
-	s.publish(ctx)
-	s.drainIfIdle(ctx, s.directionMachine(ctx, cfg, to), to)
+	if !admitted {
+		return "duplicate", nil
+	}
 	return "queued", nil
 }

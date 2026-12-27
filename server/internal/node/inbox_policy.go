@@ -51,13 +51,7 @@ func (n *Node) assistantOriginCwd(id string) (string, string) {
 		defer p.mu.Unlock()
 		return p.origin, p.cwd
 	}
-	if p := n.processes.Session(id); p != nil {
-		return read(p)
-	}
-	if p := n.processes.Provisional(id); p != nil {
-		return read(p)
-	}
-	if p := n.spare; p != nil && p.id == id {
+	if p := n.localAssistantProcLocked(id); p != nil {
 		return read(p)
 	}
 	for _, p := range n.processes.Keys() {

@@ -8,12 +8,14 @@
     <string name="spacepro_cancel">取消</string>
     <string name="spacepro_send">发送</string>
     <string name="spacepro_retry">重试</string>
+    <string name="spacepro_sending">发送中</string>
+    <string name="spacepro_delivery_unconfirmed">尚未确认是否送达</string>
     <string name="spacepro_processing">处理中</string>
     <string name="spacepro_delivered">已送达</string>
     <string name="spacepro_failed_to_send">发送失败</string>
 
-    <string name="spacepro_welcome_subtitle">连接后即可继续电脑上的对话。</string>
-    <string name="spacepro_scan_qr_button">使用头显相机扫码配对</string>
+    <string name="spacepro_welcome_subtitle">扫描电脑上的配对二维码，或输入服务器地址。</string>
+    <string name="spacepro_scan_qr_button">扫描二维码</string>
     <string name="spacepro_demo_badge">演示模式</string>
     <string name="spacepro_demo_banner">当前处于演示模式，所有操作仅在本地模拟，连接你的 Persona 服务器后即可同步真实数据。</string>
     <string name="spacepro_exit_demo">退出演示</string>
@@ -43,8 +45,13 @@
 
     <string name="spacepro_composer_placeholder">给助手发消息…</string>
     <string name="spacepro_agent_composer_placeholder">给这个 Agent 发消息…</string>
-    <string name="spacepro_tools_summary_collapsed">已执行 %1$d 个步骤 · 点击展开</string>
-    <string name="spacepro_tools_summary_expanded">收起 %1$d 个步骤</string>
+    <string name="spacepro_assistant_welcome">有什么可以帮你？</string>
+    <string name="spacepro_first_chat_hint">选择侧栏「新对话」旁的加号，即可开始聊天。</string>
+    <string name="spacepro_chat_waiting_for_connection">重新连接后即可开始对话。</string>
+    <string name="spacepro_chat_draft">草稿</string>
+    <string name="spacepro_requests_count">待处理 (%1$d)</string>
+    <string name="spacepro_chat_loading">正在加载消息…</string>
+    <string name="spacepro_chat_start_hint">输入消息，或选择一个问题直接发送。</string>
     <string name="spacepro_empty_chat">发送第一条消息。</string>
 
     <string name="spacepro_state_needs_you">需要你</string>
@@ -105,13 +112,14 @@
     <string name="spacepro_qr_camera_unavailable">当前设备无法打开相机预览，请改用自动发现或手动粘贴配对链接。</string>
 
     <string name="spacepro_settings_connection">连接</string>
+    <string name="spacepro_language_appearance">语言与显示</string>
     <string name="spacepro_settings_language">语言</string>
     <string name="spacepro_settings_about">关于</string>
     <string name="spacepro_settings_lang_system">跟随系统</string>
-    <string name="spacepro_settings_pair_link_label">配对链接或 HTTPS 地址（ADB 隧道也可用 http://127.0.0.1）</string>
+    <string name="spacepro_settings_pair_link_label">配对链接或服务器地址</string>
     <string name="spacepro_settings_pair_link_placeholder">配对链接或 https://hub.example.com</string>
-    <string name="spacepro_settings_pair_token_label">设备令牌（完整配对链接可留空）</string>
-    <string name="spacepro_settings_pair_connect">连接 Persona 服务器</string>
+    <string name="spacepro_settings_pair_token_label">设备令牌（配对链接已包含令牌时留空）</string>
+    <string name="spacepro_settings_pair_connect">连接</string>
     <string name="spacepro_settings_disconnect">断开 Persona 服务器</string>
     <string name="spacepro_settings_not_connected">尚未连接 Persona 服务器所在的电脑</string>
     <string name="spacepro_settings_pair_invalid">请输入有效的 persona://pair 链接，或填写 HTTPS Persona 服务器地址与令牌。</string>
@@ -129,9 +137,9 @@
     <string name="spacepro_settings_hooks_appfunctions_available">此系统支持 Android App Functions。获得授权的系统助手和 adb 可以调用这些入口功能。</string>
     <string name="spacepro_settings_hooks_appfunctions_unavailable">此系统不支持 Android App Functions，请改用 Intent 动作。</string>
     <string name="spacepro_settings_about_version">版本 %1$s · PICO Spatial Compose 6.3.4</string>
-    <string name="spacepro_settings_about_desc">专为 PICO Space Pro（PICO OS 6 / Android 16）打造的 Persona 自托管个人 SuperAgent 原生空间客户端。</string>
+    <string name="spacepro_settings_about_desc">与 Persona 对话，也可以把不同的工作放在独立窗口里，随时查看进展。</string>
 
-    <string name="spacepro_needs_you_go">前往</string>
+    <string name="spacepro_needs_you_go">查看</string>
     <string name="spacepro_needs_you_summary">需要你</string>
     <string name="spacepro_section_workspace">工作台</string>
     <string name="spacepro_nav_inbox">收件箱</string>
@@ -142,13 +150,13 @@
     <string name="spacepro_nav_extensions">扩展</string>
     <string name="spacepro_nav_full_settings">完整 Persona 服务器设置</string>
 
-    <string name="spacepro_connecting_mac_hub_title">正在连接 Mac 上的 Persona 服务器…</string>
+    <string name="spacepro_connecting_mac_hub_title">正在连接 Persona…</string>
     <string name="spacepro_local_hub_detected_title">已找到电脑</string>
     <string name="spacepro_connect_mac_hub">连接</string>
-    <string name="spacepro_checking_local_hub">正在自动发现 Mac 上的 Persona 服务器…</string>
-    <string name="spacepro_retry_discovery">重新探测</string>
+    <string name="spacepro_checking_local_hub">正在查找你的电脑…</string>
+    <string name="spacepro_retry_discovery">重新查找</string>
     <string name="spacepro_password_login_button">密码登录</string>
-    <string name="spacepro_other_connect_ways">其他连接方式</string>
+    <string name="spacepro_other_connect_ways">扫码或登录</string>
     <string name="spacepro_hub_live_connected">已连接</string>
 
     <string name="spacepro_interrupt">中断</string>
@@ -168,14 +176,12 @@
     <string name="spacepro_voice_orb_processing_title">正在识别…</string>
     <string name="spacepro_voice_orb_ready_title">语音助手</string>
     <string name="spacepro_voice_orb_permission_title">需要麦克风权限</string>
-    <string name="spacepro_voice_orb_permission_desc">开启麦克风权限后，3D 空间语音球可通过硬件回声消除实时收音并与助手对话。</string>
     <string name="spacepro_voice_orb_grant_permission">允许使用麦克风</string>
-    <string name="spacepro_voice_orb_speak_hint">直接开口说话，说完轻捏“发送”，随时可轻捏“中断”。</string>
     <string name="spacepro_voice_orb_send">发送</string>
     <string name="spacepro_voice_orb_interrupt">中断</string>
     <string name="spacepro_voice_orb_aec_active">硬件回声消除已开启</string>
     <string name="spacepro_voice_orb_mic_live">实时收音 · %1$d%%</string>
-    <string name="spacepro_settings_hub_full">完整设置</string>
+    <string name="spacepro_settings_hub_full">服务器</string>
     <string name="spacepro_new_agent_session">新建会话</string>
     <string name="spacepro_quick_start_prompt">轻捏一次即可在 Mac 上启动实时 Agent 会话</string>
     <string name="spacepro_starting_agent_session">正在启动会话…</string>
@@ -236,8 +242,6 @@
     <string name="spacepro_terminal_size_hint">%1$d × %2$d · 点击输出区域即可用外接键盘输入</string>
     <string name="spacepro_terminal_keyboard_hint">用键盘输入</string>
     <string name="spacepro_voice_orb_unavailable">这台头显不支持语音识别，请改用快捷指令。</string>
-    <string name="spacepro_voice_orb_permission_denied">需要麦克风权限才能与 Persona 对话。</string>
-    <string name="spacepro_voice_orb_error">没有听清，请再试一次。</string>
     <string name="spacepro_voice_orb_not_connected">请先连接到你的 Persona 服务器，然后再试一次。</string>
     <string name="spacepro_remote_screen_unknown_machine">这台电脑不在当前 Persona 服务器上，请从电脑列表打开远程屏幕。</string>
     <string name="spacepro_remote_screen_type">在这台电脑上输入</string>
@@ -318,7 +322,6 @@
     <string name="spacepro_voice_engine_hub">Persona 服务器转写</string>
     <string name="spacepro_voice_engine_device">设备语音识别</string>
     <string name="spacepro_voice_engine_mic_only">实时收音</string>
-    <string name="spacepro_voice_mic_only_ime_hint">当前未启用转写服务，可在 Persona 服务器设置中开启听写或直接使用系统键盘语音输入。</string>
     <string name="spacepro_sidebar_show">展开侧栏</string>
     <string name="spacepro_sidebar_hide">收起侧栏</string>
     <string name="spacepro_appearance_title">外观</string>
@@ -336,7 +339,7 @@
     <string name="spacepro_code_copied">已复制</string>
     <string name="spacepro_quick_prompt_brief">给我做个今日简报</string>
     <string name="spacepro_quick_prompt_pending">有哪些需要我处理的事项？</string>
-    <string name="spacepro_quick_prompt_agents">总结各电脑上正在跑的 Agent</string>
+    <string name="spacepro_quick_prompt_agents">有哪些事情正在进行？</string>
     <string name="spacepro_composer_dictate_desc">开始语音听写</string>
     <string name="spacepro_inbox_projection_heading">关联任务进展</string>
     <string name="spacepro_inbox_thread_merged">已合并</string>
@@ -856,11 +859,8 @@
     <string name="spacepro_desk_presets_collapse">收起</string>
     <string name="spacepro_desk_preset_active">当前</string>
     <string name="spacepro_desk_preset_focus">专注模式</string>
-    <string name="spacepro_desk_preset_focus_desc">收起侧栏，聚焦主对话窗口</string>
     <string name="spacepro_desk_preset_dual_review">双窗评审</string>
-    <string name="spacepro_desk_preset_dual_review_desc">主舱代理列表配合总览窗与重点代理独立窗</string>
     <string name="spacepro_desk_preset_multi_agent">多代理指挥台</string>
-    <string name="spacepro_desk_preset_multi_agent_desc">总览窗、最多 2 个独立代理窗与远程桌面</string>
     <string name="spacepro_desk_preset_save_current">保存当前布局</string>
     <string name="spacepro_desk_preset_saved_feedback">已保存布局</string>
     <string name="spacepro_desk_preset_restore_saved">恢复已保存</string>

@@ -68,6 +68,7 @@ func newUploadRPCFixture(t *testing.T) *uploadRPCFixture {
 	dir := t.TempDir()
 	t.Setenv("TMPDIR", dir)
 	n := &Node{home: dir, dir: dir, state: newState(), logger: log.New(io.Discard, "", 0)}
+	n.initFileEngines()
 	client, server := net.Pipe()
 	peer, nodePeer := rpc.New("h", client), rpc.New("n", server)
 	nodePeer.OnRequest = n.handle

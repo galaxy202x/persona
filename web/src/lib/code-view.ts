@@ -254,14 +254,18 @@ const BY_EXT: Record<string, string> = {
 const BY_NAME: Record<string, string> = { makefile: "makefile", dockerfile: "dockerfile", "go.mod": "go", gemfile: "ruby", rakefile: "ruby", "cmakelists.txt": "cmake" };
 const ALIASES: Record<string, string> = { golang: "go", "c++": "cpp", "c#": "csharp", shell: "bash", objc: "objectivec", "objective-c": "objectivec", js: "javascript", ts: "typescript", py: "python", html: "xml", text: "plaintext" };
 
+const own = (table: Record<string, string>, key: string): string | undefined =>
+  Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
+
 /** The grammar for a file: its language as the extension says (a linguist name or an extension), else from its path. */
 export function languageOf(language?: string, path?: string): string {
   const l = (language ?? "").trim().replace(/^\.+/, "").toLowerCase();
-  if (l) return ALIASES[l] ?? BY_EXT[l] ?? l;
+  if (l) return own(ALIASES, l) ?? own(BY_EXT, l) ?? l;
   const name = cleanSegments(path ?? "").pop()?.toLowerCase() ?? "";
-  if (BY_NAME[name]) return BY_NAME[name];
+  const byName = own(BY_NAME, name);
+  if (byName) return byName;
   const ext = name.includes(".") ? name.split(".").pop()! : "";
-  return BY_EXT[ext] ?? "";
+  return own(BY_EXT, ext) ?? "";
 }
 
 interface HastNode {
@@ -298,12 +302,18 @@ const waiting = new Set<() => void>();
 
 function loadLowlight(): Promise<Lowlight> {
   // the instance the chat's code blocks use too (lowlight.ts)
-  loading ??= commonLowlight().then((shared) => {
-    lowlight = shared as unknown as Lowlight;
-    waiting.forEach((f) => f());
-    waiting.clear();
-    return lowlight;
-  });
+  loading ??= commonLowlight().then(
+    (shared) => {
+      lowlight = shared as unknown as Lowlight;
+      waiting.forEach((f) => f());
+      waiting.clear();
+      return lowlight;
+    },
+    (err: unknown) => {
+      loading = null;
+      throw err;
+    },
+  );
   return loading;
 }
 
@@ -321,7 +331,11 @@ export function highlightLines(text: string, lang: string): Token[][] | null {
 export function useHighlighter(wanted: boolean): boolean {
   const [ready, setReady] = useState(!!lowlight);
   useEffect(() => {
-    if (!wanted || lowlight) return;
+    if (!wanted) return;
+    if (lowlight) {
+      setReady(true);
+      return;
+    }
     const done = () => setReady(true);
     waiting.add(done);
     void loadLowlight().catch(() => {});

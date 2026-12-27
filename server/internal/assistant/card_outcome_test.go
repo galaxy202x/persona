@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -114,7 +115,7 @@ func TestOutboundToolsUnansweredAreNotDeclined(t *testing.T) {
 
 // What each tool says when its card did not let it go: the user's decline only for their own decline on a device.
 func TestOutboundNotDoneWording(t *testing.T) {
-	if got := outboundNotDone(proto.OutcomeDeclined, "The user declined on the phone: no agent was started.", "no agent was started"); got != "The user declined on the phone: no agent was started." {
+	if got := outboundonce.NotDone(proto.OutcomeDeclined, "The user declined on the phone: no agent was started.", "no agent was started"); got != "The user declined on the phone: no agent was started." {
 		t.Fatalf("the user's decline: %q", got)
 	}
 	if out, err := todoNotAllowed(proto.OutcomeDeclined, nil); err != nil || out != "The user did not allow it on the phone: nothing changed." {
@@ -126,7 +127,7 @@ func TestOutboundNotDoneWording(t *testing.T) {
 	}
 	for _, outcome := range []string{proto.OutcomeExpired, proto.OutcomeWithdrawn, proto.OutcomeCleared, proto.OutcomeDismissed,
 		proto.OutcomeUnanswered, proto.OutcomeByAssistant, proto.OutcomeByDefault, proto.OutcomeByTerminal} {
-		if got := outboundNotDone(outcome, "The user declined on the phone: nothing was sent to that agent.", "nothing was sent to that agent"); !saysNobodyAnswered(got) ||
+		if got := outboundonce.NotDone(outcome, "The user declined on the phone: nothing was sent to that agent.", "nothing was sent to that agent"); !saysNobodyAnswered(got) ||
 			!strings.Contains(got, "nothing was sent to that agent") {
 			t.Errorf("agent_send, %s: %q", outcome, got)
 		}

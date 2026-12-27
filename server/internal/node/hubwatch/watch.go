@@ -23,6 +23,10 @@ import (
 // read, since nothing can end it, and drops what that read returns: the process exits right after Serve.
 func ReadUntilDone(ctx context.Context, r io.Reader) (_ io.Reader, release func() bool) {
 	pr, pw := io.Pipe()
+	if r == nil {
+		_ = pw.CloseWithError(io.EOF)
+		return pr, func() bool { return false }
+	}
 	go func() {
 		_, err := io.Copy(pw, r)
 		_ = pw.CloseWithError(err) // nil is io.EOF to the reader: the hub went away
@@ -62,39 +66,60 @@ type Watch struct {
 	pinged atomic.Bool
 }
 
-// New starts tracking reads of in using now to measure elapsed time.
+// New starts tracking reads of in using now to measure elapsed time (defaulting to time.Now when nil).
 func New(in io.Reader, now func() time.Time) *Watch {
+	if now == nil {
+		now = time.Now
+	}
 	return &Watch{in: in, now: now, start: now()}
 }
 
 func (w *Watch) Read(b []byte) (int, error) {
+	if w == nil || w.in == nil {
+		return 0, io.EOF
+	}
 	n, err := w.in.Read(b)
 	if n > 0 {
-		w.last.Store(int64(w.now().Sub(w.start)))
+		clock := w.now
+		if clock == nil {
+			clock = time.Now
+		}
+		w.last.Store(int64(clock().Sub(w.start)))
 	}
 	return n, err
 }
 
 // Observe arms the watch at the hub's first ping.
 func (w *Watch) Observe(f rpc.FrameObservation) {
+	if w == nil {
+		return
+	}
 	if f.Inbound && f.Kind == rpc.FrameRequest && f.Name == "ping" {
 		w.pinged.Store(true)
 	}
 }
 
 // Run checks at every tick whether the hub, once it has pinged, has been silent for silence or longer, and if so
-// calls end with how long, and returns. It also returns when ctx ends.
+// calls end with how long, and returns. It also returns when ctx ends, ticks closes, or silence is non-positive.
 func (w *Watch) Run(ctx context.Context, silence time.Duration, ticks <-chan time.Time, end func(idle time.Duration)) {
+	if w == nil || silence <= 0 {
+		return
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case t := <-ticks:
+		case t, ok := <-ticks:
+			if !ok {
+				return
+			}
 			if !w.pinged.Load() {
 				continue
 			}
 			if idle := t.Sub(w.start) - time.Duration(w.last.Load()); idle >= silence {
-				end(idle)
+				if end != nil {
+					end(idle)
+				}
 				return
 			}
 		}

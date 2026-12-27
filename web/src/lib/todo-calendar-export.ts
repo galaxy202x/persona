@@ -1,17 +1,21 @@
-import { dayKey, type CalendarEntry } from "./todo-calendar";
+import { dayKey, parseDayKey, type CalendarEntry } from "./todo-calendar";
 import { BUILTIN_MANAGER } from "./manager-choice";
 import { fingerprint } from "./feed-cache";
 
-function utcStamp(ms: number): string {
-  return new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+function utcStamp(ms: number): string | undefined {
+  if (!Number.isFinite(ms)) return undefined;
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return undefined;
+  const year = d.getUTCFullYear();
+  if (year < 0 || year > 9999) return undefined;
+  return d.toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
 
-function revisionStamp(entry: CalendarEntry): number {
-  const updated = Date.parse(entry.updatedAt);
-  if (Number.isFinite(updated)) return updated;
-  const created = Date.parse(entry.createdAt);
-  if (Number.isFinite(created)) return created;
-  return Number.isFinite(entry.start) ? entry.start : 0;
+function revisionStamp(entry: CalendarEntry): string {
+  return utcStamp(Date.parse(entry.updatedAt))
+    ?? utcStamp(Date.parse(entry.createdAt))
+    ?? utcStamp(entry.start)
+    ?? "19700101T000000Z";
 }
 
 // RFC 5545 TEXT uses a backslash for punctuation and newlines. Other control characters
@@ -44,13 +48,21 @@ function fold(line: string): string {
 export function deadlineCalendar(entries: readonly CalendarEntry[], hub: string): string {
   const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Persona//To-do deadlines//EN"];
   for (const entry of entries) {
+    let dtstart: string | undefined;
+    if (entry.dueDate && parseDayKey(entry.dueDate) !== undefined) {
+      dtstart = `DTSTART;VALUE=DATE:${entry.dueDate.replaceAll("-", "")}`;
+    } else {
+      const stamp = utcStamp(entry.start);
+      if (stamp) dtstart = `DTSTART:${stamp}`;
+    }
+    if (!dtstart) continue;
     // Each hub belongs to one owner. An ID can also be reused by a manager or a newly created task.
     const identity = JSON.stringify([hub, entry.manager || BUILTIN_MANAGER, entry.id, entry.createdAt]);
     lines.push(
       "BEGIN:VEVENT",
       `UID:${fingerprint(identity)}@todos.persona.invalid`,
-      `DTSTAMP:${utcStamp(revisionStamp(entry))}`,
-      entry.dueDate ? `DTSTART;VALUE=DATE:${entry.dueDate.replaceAll("-", "")}` : `DTSTART:${utcStamp(entry.start)}`,
+      `DTSTAMP:${revisionStamp(entry)}`,
+      dtstart,
       fold(`SUMMARY:${summary(entry.title)}`),
       "TRANSP:TRANSPARENT",
       "END:VEVENT",

@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { closeoutClaim, closeoutContradicted, closeoutLine, closeoutSuffix, shownCloseout } from "./closeout";
 import { stripCloseout } from "./closeout-text";
 import { sessionPreview } from "./format";
-import { orphanedLine } from "./todos";
+import { orphanedLine } from "./todo-lines";
 import type { Closeout, Session } from "./types";
 
 const session = (o: Partial<Session>): Session => ({ machine_id: "m", session_id: "s", cwd: "/x", title: "修登录", status: "done", state: "idle", ...o }) as Session;
@@ -102,8 +102,30 @@ describe("stripCloseout", () => {
   it("takes a code fence that held only the block", () => {
     expect(stripCloseout(`修好了。\n\n\`\`\`xml\n${block}\n\`\`\``)).toBe("修好了。");
     expect(stripCloseout(`修好了。\n\n\`\`\`\n${block}\n\`\`\`\n\n完。`)).toBe("修好了。\n\n完。");
+    // CRLF line endings and CommonMark-valid longer closing fences also unwrap cleanly.
+    expect(stripCloseout(`Done.\r\n\r\n\`\`\`xml\r\n${block.replace(/\n/g, "\r\n")}\r\n\`\`\`\r\n`)).toBe("Done.");
+    expect(stripCloseout(`Done.\n\n\`\`\`xml\n${block}\n\`\`\`\`\n\nAfter.`)).toBe("Done.\n\nAfter.");
+    expect(stripCloseout(`Done.\r\n\r\n~~~\`xml\`\r\n${block.replace(/\n/g, "\r\n")}\r\n~~~~\r\n`)).toBe("Done.");
+    // Shorter or mismatched closing fences and inline backtick spans are not removed as an enclosing fence.
+    expect(stripCloseout(`Done.\n\n\`\`\`\`xml\n${block}\n\`\`\``)).toBe("Done.\n\n````xml\n\n```");
+    expect(stripCloseout(`Done.\n\n\`\`\`code\`\`\`\n${block}\n\`\`\``)).toBe("Done.\n\n```code```\n\n```");
     // a fence that holds more keeps the rest
     expect(stripCloseout(`\`\`\`\n示例：\n${block}\n\`\`\``)).toBe("```\n示例：\n\n```");
+  });
+  it("matches server CommonMark fence rules for inline code spans and indented fences", () => {
+    const report = "### Persona work report\n\n- Status: done\n- Merged: yes\n- Deployed: n/a\n- Did: Checked fence parsing.\n\n---";
+    expect(stripCloseout("```persona-view``` cards stay visible.\n\n" + report)).toBe("```persona-view``` cards stay visible.");
+    expect(stripCloseout("``` `status` ``` was updated.\n\n" + report)).toBe("``` `status` ``` was updated.");
+    expect(stripCloseout("Example:\n\n    ```md\n    sample\n\n" + report)).toBe("Example:\n\n    ```md\n    sample");
+    expect(stripCloseout("Example:\n\n\t```md\n\tsample\n\n" + report)).toBe("Example:\n\n\t```md\n\tsample");
+    const indentedOpen = "   ```md\n" + report;
+    expect(stripCloseout(indentedOpen)).toBe(indentedOpen);
+    const indentedClose = "```md\n    ```\n" + report;
+    expect(stripCloseout(indentedClose)).toBe(indentedClose);
+    const tildeBacktickInfo = "~~~`md`\n" + report;
+    expect(stripCloseout(tildeBacktickInfo)).toBe(tildeBacktickInfo);
+    const ideographicClose = "```md\n```\u3000\n" + report;
+    expect(stripCloseout(ideographicClose)).toBe(ideographicClose);
   });
   it("leaves text without a block as it is", () => {
     expect(stripCloseout("没有收尾记录。  ")).toBe("没有收尾记录。  ");

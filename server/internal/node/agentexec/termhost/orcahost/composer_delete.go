@@ -13,7 +13,7 @@ import (
 )
 
 func SameWorkspace(a, b orcart.Worktree) bool {
-	return a.WorktreeID == b.WorktreeID && a.InstanceID == b.InstanceID && a.RepoID == b.RepoID &&
+	return a.WorktreeID == b.WorktreeID && a.InstanceID == b.InstanceID && a.Identity == b.Identity && a.RepoID == b.RepoID &&
 		localWorkspace(a) && localWorkspace(b) && a.Path == b.Path && a.Branch == b.Branch &&
 		a.WorkspaceKind == b.WorkspaceKind && a.ParentWorktreeID == b.ParentWorktreeID
 }
@@ -31,6 +31,9 @@ func (o *Host) CheckDeletion(ctx context.Context, w Worktree, trees []Worktree) 
 	}
 	if w.InstanceID == "" || w.HostID != "local" || w.Removing {
 		return composerError(ctx, "identity_unavailable")
+	}
+	if _, err := mutationSelector(ctx, w); err != nil {
+		return err
 	}
 	if w.IsMain == nil || *w.IsMain {
 		return composerError(ctx, "main_workspace")
@@ -105,21 +108,26 @@ type folderDeleteParams struct {
 	RequireUniqueID   bool   `json:"requireUniqueId"`
 }
 
-func (o *Host) DeleteWorkspace(ctx context.Context, id string, folder, deleteBranch, force bool, clearSeeded func() bool) (removal, error) {
+func (o *Host) DeleteWorkspace(ctx context.Context, w Worktree, folder, deleteBranch, force bool, clearSeeded func() bool) (removal, error) {
 	var result removal
 	var err error
 	if folder {
 		err = o.c.Call(ctx, 2*time.Minute, "folderWorkspace.delete", folderDeleteParams{
-			FolderWorkspaceID: strings.TrimPrefix(id, "folder:"), RequireUniqueID: true}, &result)
+			FolderWorkspaceID: strings.TrimPrefix(w.WorktreeID, "folder:"), RequireUniqueID: true}, &result)
 	} else {
+		selector, e := mutationSelector(ctx, w)
+		if e != nil {
+			return result, e
+		}
 		callRM := func() error {
-			return o.c.Call(ctx, 2*time.Minute, "worktree.rm", worktreeRmParams{Worktree: "id:" + id, HostID: "local",
+			return o.c.Call(ctx, 2*time.Minute, "worktree.rm", worktreeRmParams{Worktree: selector, HostID: "local",
 				DeleteBranch: deleteBranch, Force: force, RunHooks: true, WaitForBackgroundRemoval: true}, &result)
 		}
 		err = callRM()
 		if err != nil {
 			var rpcErr *orcart.Error
-			if errors.As(err, &rpcErr) && rpcErr.Code != "runtime_timeout" && clearSeeded() {
+			// A refused selector, archive hook or permission check must never trigger cache removal or a retry.
+			if errors.As(err, &rpcErr) && rpcErr.Code == "runtime_error" && clearSeeded != nil && clearSeeded() {
 				err = callRM()
 			}
 		}

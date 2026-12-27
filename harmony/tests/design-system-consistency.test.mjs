@@ -373,6 +373,57 @@ test('Wave 9: clipMarkdownPreview preserves tables & closes fences, formatSearch
   assert.equal(clippedFence.truncated, true);
   assert.ok(clippedFence.preview.includes('\n```\n…'));
 
+  // Oversized first line never splits a UTF-16 surrogate pair
+  const emojiClip = clipMarkdownPreview('a'.repeat(9) + '🚀tail', 6, 10);
+  assert.equal(emojiClip.truncated, true);
+  assert.equal(emojiClip.preview, 'a'.repeat(9) + '…');
+  assert.equal(/[\uD800-\uDFFF]/.test(emojiClip.preview), false);
+
+  // 4-space indented code starting with ``` is not treated as a fenced code block
+  const indentedFenceLines = [
+    'Indented example:',
+    '    ```ts',
+    '    const a = 1;',
+    '    const b = 2;',
+    '    const c = 3;',
+    '    const d = 4;',
+    '    const e = 5;'
+  ].join('\n');
+  const clippedIndented = clipMarkdownPreview(indentedFenceLines);
+  assert.equal(clippedIndented.truncated, true);
+  assert.equal(clippedIndented.preview.includes('\n```\n…'), false);
+
+  // Pipe-formatted rows inside a fenced code block do not trigger Markdown table extension
+  const fencedPipes = [
+    '```text',
+    '| Col | Val |',
+    '| --- | --- |',
+    '| R1 | 1 |',
+    '| R2 | 2 |',
+    '| R3 | 3 |',
+    '| R4 | 4 |',
+    '```'
+  ].join('\n');
+  const clippedFencedPipes = clipMarkdownPreview(fencedPipes, 6, 420);
+  assert.equal(clippedFencedPipes.truncated, true);
+  assert.equal(clippedFencedPipes.preview.includes('| R4 | 4 |'), false);
+  assert.ok(clippedFencedPipes.preview.endsWith('\n```\n…'));
+
+  // Nested fence marker inside an already-open outer tilde fence is preserved (not dropped as a bare opener)
+  const nestedFence = [
+    '~~~~md',
+    'Line 1',
+    'Line 2',
+    'Line 3',
+    'Line 4',
+    '```js',
+    'console.log(1);',
+    '~~~~'
+  ].join('\n');
+  const clippedNested = clipMarkdownPreview(nestedFence, 6, 420);
+  assert.equal(clippedNested.truncated, true);
+  assert.ok(clippedNested.preview.includes('\n```js\n~~~~\n…'));
+
   // formatSearchSnippet strips **, __, *, `, and leading #+ while remapping highlight ranges accurately
   const rawSnippet = '### *Review release checks* - **Machines** & `quota_limit` __done__';
   const reviewStart = rawSnippet.indexOf('Review');

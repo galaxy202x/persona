@@ -348,28 +348,29 @@ func (s *Service) loadTaskBriefs(ctx context.Context) error {
 	if st == nil {
 		return nil
 	}
-	hot, history, links, err := records.LoadBriefs(ctx, st, func(r db.TaskBriefRow) *taskBrief {
-		tb := &taskBrief{history: r.History}
-		if json.Unmarshal(r.Brief, &tb.rec) != nil {
-			return nil
-		}
-		_ = json.Unmarshal(r.State, &tb.st)
-		tb.rec.ID = r.ID
-		return tb
-	})
+	hot, history, links, err := records.LoadBriefs(ctx, st, decodeTaskBrief)
 	if err != nil {
 		return err
 	}
 	b := &s.tbriefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.briefs, b.history, b.links = hot, history, make(map[string]taskBriefLink, len(links))
-	for _, l := range links {
-		if _, cold := history.Header(l.BriefID); cold || hot[l.BriefID] != nil {
-			b.links[l.TodoID] = taskBriefLink{Brief: l.BriefID, Continues: l.Continues, Reason: l.Reason, At: l.LinkedAt}
-		}
-	}
+	b.briefs, b.history, b.links = hot, history, records.LinkRows(links, history, hot, briefLinkOf)
 	return nil
+}
+
+func briefLinkOf(l db.TaskBriefTodoRow) taskBriefLink {
+	return taskBriefLink{Brief: l.BriefID, Continues: l.Continues, Reason: l.Reason, At: l.LinkedAt}
+}
+
+func decodeTaskBrief(r db.TaskBriefRow) *taskBrief {
+	tb := &taskBrief{history: r.History}
+	if json.Unmarshal(r.Brief, &tb.rec) != nil {
+		return nil
+	}
+	_ = json.Unmarshal(r.State, &tb.st)
+	tb.rec.ID = r.ID
+	return tb
 }
 
 // ---- what is in effect ----
@@ -606,24 +607,7 @@ func (s *Service) continuationTodos(id string) []string {
 	b := &s.tbriefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := []string{id}
-	link, ok := b.links[id]
-	if !ok || link.Brief == "" {
-		return out
-	}
-	brief := link.Brief
-	seen := map[string]bool{id: true}
-	for link.Continues != "" {
-		parent := link.Continues
-		link, ok = b.links[parent]
-		if !ok || link.Brief != brief || seen[parent] {
-			break
-		}
-		out = append(out, parent)
-		seen[parent] = true
-	}
-	slices.Reverse(out)
-	return out
+	return records.Continuations(id, b.links, func(l taskBriefLink) (string, string) { return l.Brief, l.Continues })
 }
 
 // briefSnapshotByID returns a committed brief and its process-local revision in one read. A change whose durable write
@@ -689,12 +673,7 @@ func (s *Service) briefTodos(id string) []string {
 	b := &s.tbriefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var out []string
-	for todo, l := range b.links {
-		if l.Brief == id {
-			out = append(out, todo)
-		}
-	}
+	out := slices.Collect(maps.Keys(records.BriefMembers(id, b.links, func(l taskBriefLink) string { return l.Brief })))
 	sortBriefTodos(out, b.links)
 	return out
 }
@@ -721,21 +700,16 @@ func (s *Service) briefTip(id string) string {
 func (s *Service) taskLineage(id string) []LineageStep {
 	b := &s.tbriefs
 	b.mu.Lock()
-	brief := b.links[id].Brief
-	links := map[string]taskBriefLink{}
-	for todo, l := range b.links {
-		if brief != "" && l.Brief == brief {
-			links[todo] = l
-		}
-	}
+	links := records.BriefMembers(b.links[id].Brief, b.links, func(l taskBriefLink) string { return l.Brief })
 	b.mu.Unlock()
-	return s.lineageOf(id, links)
+	return s.lineageOf(id, links, nil)
 }
 
 // briefLinks are the brief links read once for a whole list (GET /api/v1/todos): each to-do's brief, the to-dos on
 // each brief with their links, and the conversations each brief names. Reading them for every to-do would read every
 // link n times (#5995).
 type briefLinks struct {
+	cold       map[string]Todo
 	history    *records.BriefHistory[taskBrief]
 	hot, batch map[string]*taskBrief
 	Of         map[string]string                   // brief id by to-do id
@@ -744,31 +718,21 @@ type briefLinks struct {
 }
 
 func briefConversationsOf(rec briefRecord, log []BriefEvent) []string {
-	var out []string
-	add := func(c string) {
-		if c != "" && !slices.Contains(out, c) {
-			out = append(out, c)
-		}
-	}
-	addReq := func(r *BriefRequest) {
-		if r == nil {
-			return
-		}
-		add(r.Conversation)
-		for _, v := range r.Via {
-			add(v)
-		}
-	}
-	add(rec.Conversation)
-	addReq(rec.Request)
-	for _, ev := range log {
-		add(ev.By)
-		addReq(ev.Approval)
-	}
-	return out
+	return records.Conversations(rec.Conversation, rec.Request, log,
+		func(r *BriefRequest) (string, []string) { return r.Conversation, r.Via },
+		func(e BriefEvent) (string, *BriefRequest) { return e.By, e.Approval })
 }
 
-func (s *Service) briefLinksNow() briefLinks {
+func briefRefs(tb *taskBrief, head db.TaskBriefHeader) []string {
+	if tb != nil {
+		return append(briefConversationsOf(tb.rec, tb.st.Log), tb.history.Conversations...)
+	}
+	return head.Conversations
+}
+
+func (s *Service) briefLinksNow() briefLinks { return s.briefLinksWith(nil) }
+
+func (s *Service) briefLinksWith(cold map[string]Todo) briefLinks {
 	b := &s.tbriefs
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -778,75 +742,46 @@ func (s *Service) briefLinksNow() briefLinks {
 		Convs: map[string][]string{},
 	}
 	for todo, l := range b.links {
-		out.Of[todo] = l.Brief
-		if l.Brief == "" {
-			continue
-		}
-		if out.On[l.Brief] == nil {
-			out.On[l.Brief] = map[string]taskBriefLink{}
+		records.IndexBriefs(out.Of, out.On, out.Convs, todo, l.Brief, l, func() []string {
 			head, _ := b.history.Header(l.Brief)
-			cs := head.Conversations
-			if tb := b.briefs[l.Brief]; tb != nil {
-				cs = append(briefConversationsOf(tb.rec, tb.st.Log), tb.history.Conversations...)
-			}
-			if len(cs) > 0 {
-				out.Convs[l.Brief] = cs
-			}
+			return briefRefs(b.briefs[l.Brief], head)
+		})
+	}
+	out.cold = cold
+	for id, t := range cold {
+		if h := t.historical; h != nil {
+			records.IndexBriefs(out.Of, out.On, out.Convs, id, h.link.BriefID, briefLinkOf(h.link), func() []string { return briefRefs(h.brief, h.head) })
 		}
-		out.On[l.Brief][todo] = l
 	}
 	return out
 }
 
 // lineageOf is taskLineage(id) with links the to-dos on id's brief (nil or empty: it has none). It only reads links.
-func (s *Service) lineageOf(id string, links map[string]taskBriefLink) []LineageStep {
-	if len(links) == 0 {
-		return nil
-	}
-	ids := slices.Collect(maps.Keys(links))
-	sortBriefTodos(ids, links)
+func (s *Service) lineageOf(id string, links map[string]taskBriefLink, cold map[string]Todo) []LineageStep {
 	// Why a to-do stopped: the reason the one that took over from it gave, else its own end.
-	superseded, by := map[string]taskBriefLink{}, map[string]string{}
-	for _, todo := range ids {
-		if l := links[todo]; l.Continues != "" {
-			if _, ok := superseded[l.Continues]; !ok {
-				superseded[l.Continues], by[l.Continues] = l, todo
+	return records.Lineage(id, links, sortBriefTodos, func(l taskBriefLink) (string, string) { return l.Continues, l.Reason },
+		func(id string) (LineageStep, bool) { return s.lineageStep(id, cold) }, func(step *LineageStep, prev string, current bool, by, why string) {
+			step.Continues, step.Current, step.SupersededBy = prev, current, by
+			if why != "" {
+				step.Why = why
 			}
-		}
-	}
-	out := make([]LineageStep, 0, len(ids))
-	for _, todo := range ids {
-		step, ok := s.lineageStep(todo)
-		if !ok {
-			continue
-		}
-		step.Continues, step.Current = links[todo].Continues, todo == id
-		if l, ok := superseded[todo]; ok {
-			step.SupersededBy = by[todo]
-			if l.Reason != "" {
-				step.Why = l.Reason
-			}
-		}
-		out = append(out, step)
-	}
-	return out
+		})
 }
 
 // lineageStep is to-do id's own part of its step in a lineage: read where it is kept, without copying the whole to-do.
-func (s *Service) lineageStep(id string) (LineageStep, bool) {
+func (s *Service) lineageStep(id string, cold map[string]Todo) (LineageStep, bool) {
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	t, ok := s.todos.todos[id]
-	if !ok {
-		return LineageStep{}, false
+	t := s.todos.todos[id]
+	if t == nil {
+		row, ok := cold[id]
+		if !ok {
+			return LineageStep{}, false
+		}
+		t = &row
 	}
 	step := LineageStep{TodoID: id, Title: t.Title, Started: t.CreatedAt}
-	var latest *TodoAgent
-	for i := range t.Agents {
-		if a := &t.Agents[i]; a.Source != "review" && (latest == nil || a.LinkedAt.After(latest.LinkedAt)) {
-			latest = a
-		}
-	}
+	latest := records.LatestWorker(t.Agents, func(a TodoAgent) (string, time.Time) { return a.Source, a.LinkedAt })
 	if latest != nil {
 		step.Agent, step.Machine, step.Session = latest.Agent, latest.MachineID, latest.SessionID
 	}
@@ -870,10 +805,16 @@ func (s *Service) withBrief(t Todo) Todo {
 
 // withBriefFrom is withBrief for one to-do of a list, its lineage read from links (briefLinksNow).
 func (s *Service) withBriefFrom(t Todo, links briefLinks) Todo {
-	if v, ok := s.briefFrom(t.ID, links.batch); ok {
+	v, ok := s.briefFrom(t.ID, links.batch)
+	if h := t.historical; !ok && h != nil && h.brief != nil {
+		v, ok = h.brief.view(), true
+	}
+	if ok {
 		t.Brief = &v
 		t = withoutRequestEcho(t, v)
-		t.Lineage = s.lineageOf(t.ID, links.On[links.Of[t.ID]])
+	}
+	if ok || links.Of[t.ID] != "" {
+		t.Lineage = s.lineageOf(t.ID, links.On[links.Of[t.ID]], links.cold)
 	}
 	return t
 }

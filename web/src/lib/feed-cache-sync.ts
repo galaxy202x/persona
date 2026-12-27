@@ -202,7 +202,8 @@ export async function hydrateCachedFeedPage(
       if (!valid) void idb.deleteFeedCachePage(idbScope, mid, sid).catch(() => {});
       return null;
     }
-    rememberMemoryPage(scope, valid);
+    // A Persona chat's copy (it names its manager) that may miss turns is there to read once, not to start from again.
+    if (valid.whole || valid.manager === undefined) rememberMemoryPage(scope, valid);
     return valid;
   } catch {
     return null;
@@ -246,8 +247,11 @@ function reconcileCachedResponse(
     if (item.seq < firstSeq) firstSeq = item.seq;
     if (item.seq > lastSeq) lastSeq = item.seq;
   }
-  // A returned item cannot start past the next expected line: that is a hole the cached tail cannot bridge.
-  if (got.length > 0 && firstSeq > cached.covered + 1) return { status: "authoritative", reason: "range" };
+  // An answer that starts past what the cached tail covers leaves a hole. The hub says where it starts, and counts the
+  // lines that are no messages. An older hub does not: its first item has to be on the very next line. So has that of an
+  // answer cut short: the chat is far behind then, and its newest page comes first.
+  const from = page.more_after ? undefined : page.from_seq;
+  if (got.length > 0 && (from ?? firstSeq - 1) > cached.covered) return { status: "authoritative", reason: "range" };
   // The declared window end must cover every returned item (folds may make to_seq higher, never lower).
   if (page.to_seq !== undefined && got.length > 0 && page.to_seq < lastSeq) {
     return { status: "authoritative", reason: "range" };

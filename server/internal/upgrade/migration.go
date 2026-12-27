@@ -48,6 +48,11 @@ func NewMigrationUnit(migration db.ControlledMigration, needsStoppedBackup bool)
 func (u MigrationUnit) ID() string                  { return u.migration.ID }
 func (u MigrationUnit) RequiresStoppedBackup() bool { return u.needsStoppedBackup }
 
+// conflicts reports two steps of one track that share an ID or a generation they start from.
+func conflicts(a, b db.ControlledMigration) bool {
+	return a.Track == b.Track && (a.ID == b.ID || a.Covers(b.FromGeneration) || b.Covers(a.FromGeneration))
+}
+
 // RegisterMigration registers one unit per predecessor generation on each track, with a stable ID unique to that track.
 func (r *Registry) RegisterMigration(unit MigrationUnit) error {
 	m := unit.migration
@@ -55,8 +60,7 @@ func (r *Registry) RegisterMigration(unit MigrationUnit) error {
 		return err
 	}
 	for _, existing := range r.units {
-		e := existing.migration
-		if e.Track == m.Track && (e.ID == m.ID || e.FromGeneration == m.FromGeneration) {
+		if e := existing.migration; conflicts(e, m) {
 			return fmt.Errorf("conflicting upgrade units %s/%s and %s", m.Track, m.ID, e.ID)
 		}
 	}

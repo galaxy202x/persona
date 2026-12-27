@@ -51,6 +51,8 @@ type LiveRate struct {
 	dirty map[int64]struct{}
 	// sentFull says the first full ring has been sent.
 	sentFull bool
+	// hasActive reports whether any observation has entered the ring.
+	hasActive bool
 	// lastActiveStart is the newest bucket start that received a record.
 	lastActiveStart int64
 }
@@ -68,9 +70,32 @@ func newLiveRateAt(now func() time.Time) *LiveRate {
 }
 
 // alignStart floors Unix seconds to a five-second boundary.
-func alignStart(sec int64) int64 { return sec - sec%liveBucketSeconds }
+func alignStart(sec int64) int64 {
+	rem := sec % liveBucketSeconds
+	if rem < 0 {
+		rem += liveBucketSeconds
+	}
+	return sec - rem
+}
+
+func (l *LiveRate) nowTime() time.Time {
+	if l.now != nil {
+		return l.now()
+	}
+	return time.Now()
+}
+
+func (l *LiveRate) initLocked() {
+	if l.buckets == nil {
+		l.buckets = map[int64]*liveBucket{}
+	}
+	if l.dirty == nil {
+		l.dirty = map[int64]struct{}{}
+	}
+}
 
 func (l *LiveRate) bucket(start int64) *liveBucket {
+	l.initLocked()
 	b := l.buckets[start]
 	if b == nil {
 		b = &liveBucket{start: start, sessions: map[string]struct{}{}, scopes: map[liveScopeKey]proto.LiveRateScope{}}
@@ -84,9 +109,13 @@ func (l *LiveRate) bucket(start int64) *liveBucket {
 // absent); launcher is "" when unknown; request is true for a counted request
 // (the non-More, non-fork record). out is this event's output-token delta.
 func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out int64, request bool) {
+	if l == nil {
+		return
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	nowSec := l.now().Unix()
+	l.initLocked()
+	nowSec := l.nowTime().Unix()
 	start := alignStart(whenNanos / int64(time.Second))
 	if start < alignStart(nowSec-proto.LiveRateRetentionSeconds) {
 		return // older than the retained ring: never stored
@@ -114,8 +143,10 @@ func (l *LiveRate) observe(whenNanos int64, model, launcher, session string, out
 	}
 	b.scopes[key] = s
 	l.dirty[start] = struct{}{}
-	if start > l.lastActiveStart {
+	curStart := alignStart(nowSec)
+	if !l.hasActive || start > l.lastActiveStart || (l.lastActiveStart > curStart && start <= curStart) {
 		l.lastActiveStart = start
+		l.hasActive = true
 	}
 }
 
@@ -153,8 +184,12 @@ func protoBucket(b *liveBucket) proto.LiveRateBucket {
 // (a reconnect/resync); later drains carry only changed buckets. It returns nil
 // when nothing changed, so an idle node stays silent.
 func (l *LiveRate) drain(now time.Time) *proto.LiveRateFrame {
+	if l == nil {
+		return nil
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.initLocked()
 	l.pruneLocked(now.Unix())
 	if !l.sentFull {
 		if len(l.buckets) == 0 {
@@ -233,9 +268,15 @@ func buildGrid(nowSec, windowSeconds int64) grid {
 // returned report carries the fleet-shaped scalar/series/breakdown fields but no
 // Machines list (the hub fills the fleet breakdown).
 func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateReport {
+	if l == nil {
+		return (&LiveRate{}).Snapshot(now, windowSeconds)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	window, _ := liveWindow(windowSeconds)
+	window, ok := liveWindow(windowSeconds)
+	if !ok {
+		window = proto.LiveRateWindowDefaultSeconds
+	}
 	nowSec := now.Unix()
 	g := buildGrid(nowSec, int64(window))
 	byStart := make(map[int64]*liveBucket, len(l.buckets))
@@ -272,7 +313,7 @@ func (l *LiveRate) Snapshot(now time.Time, windowSeconds int) proto.LiveRateRepo
 	}
 
 	state := proto.LiveRateStateIdle
-	if nowSec-l.lastActiveStart <= proto.LiveRateStateFreshSeconds {
+	if l.hasActive && nowSec >= l.lastActiveStart && nowSec-l.lastActiveStart <= proto.LiveRateStateFreshSeconds {
 		state = proto.LiveRateStateLive
 	}
 

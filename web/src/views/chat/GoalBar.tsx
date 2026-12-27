@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { goalHeadline, goalStatusLabel, goalUsage } from "../../lib/goal";
+import { useComposition } from "../../lib/ime";
 import {
   buildGoalSetCommand,
   canPauseGoalCommand,
@@ -43,6 +44,7 @@ export interface GoalBarProps {
 
 export function GoalBar({ goal, onSendGoalCommand, session, assistant, canPauseResume }: GoalBarProps) {
   const [open, setOpen] = useState(false);
+  const ime = useComposition();
   const [editing, setEditing] = useState(false);
   const [confirmingClear, setConfirmingClear] = useState(false);
   const [draft, setDraft] = useState(goal.objective);
@@ -282,8 +284,10 @@ export function GoalBar({ goal, onSendGoalCommand, session, assistant, canPauseR
                     setDraft(e.target.value);
                     if (failed) setFailed(false);
                   }}
+                  {...ime.handlers}
+                  onBlur={ime.onBlur}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+                    if (ime.busy(e.nativeEvent)) return;
                     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
                       e.preventDefault();
                       onConfirm();

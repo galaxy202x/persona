@@ -59,15 +59,10 @@ func TestConcurrentLaunchersShareFailedShellScan(t *testing.T) {
 	}
 	waitFor(t, "previous background launcher refresh", refreshFinished)
 	stale := []proto.Launcher{{Name: "stale"}}
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldAt, oldList, oldCodex, oldSettings, oldScripts := launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings, launcherCache.scripts
 	launcherCache.at, launcherCache.list = time.Now().Add(-launcherListTTL-time.Minute), stale
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.at, launcherCache.list, launcherCache.codex, launcherCache.settings, launcherCache.scripts = oldAt, oldList, oldCodex, oldSettings, oldScripts
-		launcherCache.Unlock()
-	})
 	rc, started, release := filepath.Join(home, ".zshrc"), filepath.Join(home, "started"), filepath.Join(home, "release")
 	const recordStart = `printf 'start\n' >> "$HOME/started"` + "\n"
 	writeFile(t, rc, recordStart+`while [ ! -f "$HOME/release" ]; do /bin/sleep 0.02; done

@@ -67,7 +67,7 @@ func Rollback(d RollbackDeps, p update.Pending, reason string) error {
 	MarkRolledBack(d.Dir, p, reason, logf)
 	// Keep development recovery evidence until the restored executable runs.
 	// A successful exec never returns; the old build clears the journal at boot.
-	if p.Development == nil && !AdoptionUnresolved(d.Dir) {
+	if p.Development == nil && !update.AdoptionUnresolved(d.Dir) {
 		RemoveDownloads(StagedDir(d.Dir, p.ToBuild), logf)
 	}
 	// The old build reads only the hub.push_sent setting, and an exec skips the stop that writes it (push_grading.go).
@@ -90,7 +90,7 @@ func Rollback(d RollbackDeps, p update.Pending, reason string) error {
 		return err
 	}
 	update.ClearDevelopmentAdoption(d.Dir, p)
-	if !AdoptionUnresolved(d.Dir) {
+	if !update.AdoptionUnresolved(d.Dir) {
 		RemoveDownloads(StagedDir(d.Dir, p.ToBuild), logf)
 	}
 	return nil
@@ -111,7 +111,7 @@ func RecoverInterruptedInstall(d RollbackDeps, build int64, p update.Pending, re
 	}
 	MarkRolledBack(d.Dir, p, reason, logf)
 	update.ClearDevelopmentAdoption(d.Dir, p)
-	if !AdoptionUnresolved(d.Dir) {
+	if !update.AdoptionUnresolved(d.Dir) {
 		RemoveDownloads(StagedDir(d.Dir, p.ToBuild), logf)
 	}
 	return false, nil

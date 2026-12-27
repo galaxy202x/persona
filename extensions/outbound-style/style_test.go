@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
+
+	"github.com/nwverse/persona-extensions/extensions/outbound-style/engine"
 )
 
 func TestNormalizeMessage(t *testing.T) {
@@ -168,6 +172,102 @@ func TestStatsConcurrent(t *testing.T) {
 	got := h.stats.snapshot()
 	if got.SentTotal != 32 || got.PrepareCalls != 32 {
 		t.Fatalf("concurrent stats = %+v", got)
+	}
+}
+
+func TestPrepareNormalizesPurposeAndSanitizesErrorMessage(t *testing.T) {
+	h := &styleHandler{stats: newStats()}
+
+	// Mixed case and surrounding whitespace in known purpose are normalized.
+	res, err := h.Prepare(context.Background(), wire.OutboundPrepareParams{
+		Surface: "message", Purpose: "  Review  ", Text: "Hello   world",
+	})
+	if err != nil {
+		t.Fatalf("normalized purpose should succeed, got %v", err)
+	}
+	if res.Text != "Hello world" {
+		t.Fatalf("text = %q, want Hello world", res.Text)
+	}
+
+	// Malformed/injected/oversized unknown purposes must not be reflected verbatim into ext.Error.Message.
+	for _, badPurpose := range []string{
+		"bad\nFAKE_LOG=1",
+		"bad\u202e\x1b[31m",
+		strings.Repeat("x", 500),
+		"with space",
+	} {
+		_, err := h.Prepare(context.Background(), wire.OutboundPrepareParams{
+			Surface: "message", Purpose: badPurpose, Text: "Hello world",
+		})
+		var coded *ext.Error
+		if !errors.As(err, &coded) || coded.Code != "invalid_params" {
+			t.Fatalf("purpose %q: want invalid_params, got %v", badPurpose, err)
+		}
+		if strings.ContainsAny(coded.Message, "\n\r\x1b") || strings.ContainsRune(coded.Message, '\u202e') || strings.Contains(coded.Message, "FAKE_LOG") {
+			t.Fatalf("error message reflected unsanitized purpose %q: %q", badPurpose, coded.Message)
+		}
+		if utf8.RuneCountInString(coded.Message) > 128 {
+			t.Fatalf("error message exceeded bound: len=%d", utf8.RuneCountInString(coded.Message))
+		}
+	}
+}
+
+func TestPrepareRespectsWireSchemaTextBoundsAndNilSafety(t *testing.T) {
+	// Zero-value styleHandler with nil stats and nil ctx must not panic.
+	var zero styleHandler
+	res, err := zero.Prepare(nil, wire.OutboundPrepareParams{
+		Surface: "message", Purpose: "inform", Text: "Hello   world",
+	})
+	if err != nil || res.Text != "Hello world" {
+		t.Fatalf("zero handler with nil ctx: res=%+v err=%v", res, err)
+	}
+
+	// Oversized baseline (> 100,000 runes) must fail open with empty candidate rather than violating schema.
+	oversized := "  " + strings.Repeat("a", wirePrepareTextMaxRunes+5)
+	res, err = zero.Prepare(context.Background(), wire.OutboundPrepareParams{
+		Surface: "message", Purpose: "inform", Text: oversized,
+	})
+	if err != nil {
+		t.Fatalf("oversized prepare returned error: %v", err)
+	}
+	if res.Text != "" {
+		t.Fatalf("oversized normalized text must not emit schema-invalid candidate, got %d runes", utf8.RuneCountInString(res.Text))
+	}
+
+	// Observe normalizes whitespace/casing/injected channels cleanly onto bounded keys.
+	h := &styleHandler{stats: newStats()}
+	for _, ch := range []string{"  IM  ", "im", "", "   ", "bad\nchannel", strings.Repeat("c", 200)} {
+		if err := h.Observe(context.Background(), wire.OutboundObserveParams{
+			Surface: "message", Kind: "sent", Channel: ch,
+		}); err != nil {
+			t.Fatalf("observe %q: %v", ch, err)
+		}
+	}
+	snap := h.stats.snapshot()
+	if snap.SentTotal != 6 {
+		t.Fatalf("sentTotal = %d, want 6", snap.SentTotal)
+	}
+	if snap.SentByChannel["im"] != 2 || snap.SentByChannel["generic"] != 4 {
+		t.Fatalf("unexpected channel breakdown: %+v", snap.SentByChannel)
+	}
+
+	// Ensure wireComposeResult caps model id length to schema bound.
+	longModel := strings.Repeat("m", wirePrepareModelMaxRunes+20)
+	comp := engine.NewComposer(fakeCompleter{fn: func(ctx context.Context, req engine.CompletionRequest) (engine.CompletionResponse, error) {
+		return engine.NewCompletionResponse("Please confirm the rollout window.", longModel, 5, 5), nil
+	}})
+	h2 := &styleHandler{stats: newStats(), composer: comp}
+	out, err := h2.Prepare(context.Background(), wire.OutboundPrepareParams{
+		Surface:      "message",
+		Purpose:      "inform",
+		PrivacyScope: "external_shared",
+		Text:         "Please confirm rollout window.",
+	})
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if utf8.RuneCountInString(out.Model) > wirePrepareModelMaxRunes {
+		t.Fatalf("model length = %d exceeds schema bound %d", utf8.RuneCountInString(out.Model), wirePrepareModelMaxRunes)
 	}
 }
 

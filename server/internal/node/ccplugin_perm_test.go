@@ -536,8 +536,8 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 		t.Fatalf("decided poll: %d %v", status, out)
 	}
 	dec, _ := out["decision"].(map[string]any)
-	if dec["behavior"] != "allow" {
-		t.Fatalf("decision: %v", dec)
+	if dec["behavior"] != "allow" || dec["updatedInput"] != nil {
+		t.Fatalf("ordinary plugin allow with Always = %v, want allow without updatedInput", dec)
 	}
 	perms, _ := dec["updatedPermissions"].([]any)
 	if len(perms) != 1 {
@@ -556,8 +556,8 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 		"tool_input": map[string]any{"command": "echo other"},
 		"wait_ms":    500,
 	})
-	if status != http.StatusOK || out["action"] != "decide" {
-		t.Fatalf("same req_id on sidB collided: %d %v", status, out)
+	if decB, _ := out["decision"].(map[string]any); status != http.StatusOK || out["action"] != "decide" || decB["behavior"] != "allow" || decB["updatedInput"] != nil {
+		t.Fatalf("same req_id on sidB collided or echoed updatedInput: %d %v", status, out)
 	}
 	writeOutsideClaude(t, home, sidA, "claude-desktop-3p", "waiting", inbox, nil)
 
@@ -658,7 +658,7 @@ func TestCCPluginPermissionLongPollRenewalAndDecisions(t *testing.T) {
 	dec, _ = out["decision"].(map[string]any)
 	planPerms, _ := dec["updatedPermissions"].([]any)
 	firstPerm, _ := planPerms[0].(map[string]any)
-	if status != http.StatusOK || out["action"] != "decide" || dec["behavior"] != "allow" || firstPerm["type"] != "setMode" || firstPerm["mode"] != "acceptEdits" {
+	if planUpdated, _ := dec["updatedInput"].(map[string]any); status != http.StatusOK || out["action"] != "decide" || dec["behavior"] != "allow" || planUpdated["plan"] != "Step 1" || firstPerm["type"] != "setMode" || firstPerm["mode"] != "acceptEdits" {
 		t.Fatalf("plan approve result: %d %v", status, out)
 	}
 

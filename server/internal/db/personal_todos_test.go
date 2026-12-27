@@ -70,7 +70,7 @@ func TestPersonalTodoMigration(t *testing.T) {
 	}
 	now := time.Now().UTC()
 	row := TodoRow{ID: "personal-item", Title: "Buy milk", CreatedAt: now, UpdatedAt: now}
-	if err := d.CreatePersonalTodo(ctx, row, PersonalTodoFieldsEdit{}); err == nil {
+	if err := d.CreatePersonalTodo(ctx, row, &PersonalTodoFieldsEdit{}); err == nil {
 		t.Fatal("capture succeeded without its membership table")
 	}
 	var exists bool
@@ -116,7 +116,7 @@ func TestPersonalTodoMigration(t *testing.T) {
 	if err := d.pool.QueryRow(ctx, read).Scan(&after); err != nil || !bytes.Equal(before, after) {
 		t.Fatalf("legacy row after checklist details upgrade = %s, want %s, err = %v", after, before, err)
 	}
-	if err := d.CreatePersonalTodo(ctx, row, PersonalTodoFieldsEdit{}); err != nil {
+	if err := d.CreatePersonalTodo(ctx, row, &PersonalTodoFieldsEdit{}); err != nil {
 		t.Fatal(err)
 	}
 	ids := []string{"legacy-item", row.ID}
@@ -583,7 +583,7 @@ func TestPersonalTodoMaterialQueryUpsertFencesLegacyDigest(t *testing.T) {
 			ctx := t.Context()
 			now := time.Now().UTC()
 			row := TodoRow{ID: "receipt-source", Title: "Review", CreatedAt: now, UpdatedAt: now}
-			if err := d.CreatePersonalTodo(ctx, row, PersonalTodoFieldsEdit{}); err != nil {
+			if err := d.CreatePersonalTodo(ctx, row, &PersonalTodoFieldsEdit{}); err != nil {
 				t.Fatal(err)
 			}
 			first := test.base + "?" + test.query + "=1"
@@ -830,7 +830,7 @@ func TestPersonalTodoMaterialReceiptsUpsertKeepsFreshestEvidence(t *testing.T) {
 	const first = `{"https://docs.feishu.cn/docx/Doc":{"url":"https://docs.feishu.cn/docx/Doc?from=new",
 		"canonical_ref":"https://docs.feishu.cn/docx/Doc","read_revision":"r2","digest_id":"digest-2",
 		"verified_at":"2026-12-11T13:01:00Z"}}`
-	if err := d.CreatePersonalTodo(ctx, row, PersonalTodoFieldsEdit{MaterialReceipts: json.RawMessage(first)}); err != nil {
+	if err := d.CreatePersonalTodo(ctx, row, &PersonalTodoFieldsEdit{MaterialReceipts: json.RawMessage(first)}); err != nil {
 		t.Fatal(err)
 	}
 	const late = `{"https://docs.feishu.cn/docx/Doc":{"url":"https://docs.feishu.cn/docx/Doc?from=old",
@@ -887,7 +887,7 @@ func TestPersonalTodoMaterialReceiptsUpsertSerializesConcurrentEdits(t *testing.
 	ctx := t.Context()
 	now := time.Now().UTC()
 	row := TodoRow{ID: "concurrent-receipts", Title: "Concurrent", CreatedAt: now, UpdatedAt: now}
-	if err := d.CreatePersonalTodo(ctx, row, PersonalTodoFieldsEdit{}); err != nil {
+	if err := d.CreatePersonalTodo(ctx, row, &PersonalTodoFieldsEdit{}); err != nil {
 		t.Fatal(err)
 	}
 	const count = 8

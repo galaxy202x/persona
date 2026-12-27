@@ -39,7 +39,7 @@ const check = (ok, what, detail) => {
 
 // Each built-in page's color (web/src/lib/sidebar-icons.ts BUILTIN_PAGE_COLORS), by its address; the mock's extension
 // pages by their titles.
-const BUILT_IN = { "/overview": "amber", "/inbox": "orange", "/health": "pink", "/todos": "blue", "/routines": "purple", "/kb": "indigo", "/machines": "teal", "/settings": "gray" };
+const BUILT_IN = { "/overview": "amber", "/inbox": "orange", "/todos": "blue", "/routines": "purple", "/kb": "indigo", "/machines": "teal", "/settings": "gray" };
 const EXTENSIONS = { 花园: "green", 用量: null };
 const OPEN = "/kb"; // the open page: its icon keeps the open row's ink
 

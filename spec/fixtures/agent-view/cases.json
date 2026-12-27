@@ -1967,6 +1967,181 @@
           }
         ]
       }
+    },
+    {
+      "name": "waiting_bot_home_chat_counts_beside_ordinary_agents",
+      "description": "A waiting bot Home Chat (including a pending card from a side chat folded under it), a standalone non-home bot chat, and an ordinary Agent all count in agents_needs_you so installed apps see no change; the counts view reports how many of them are bot Home Chats in bot_homes (#42034).",
+      "input": {
+        "sessions": [
+          {
+            "machine_id": "studio",
+            "session_id": "bot-home",
+            "title": "Research bot",
+            "cwd": "/home/example/bots/research",
+            "state": "needs_you",
+            "updated_at": "2026-11-10T08:00:00Z",
+            "state_since": "2026-11-10T08:00:00Z",
+            "bot": {
+              "id": "bot-1",
+              "name": "Research bot",
+              "home": true
+            },
+            "children": {
+              "total": 1,
+              "needs_you": 1,
+              "sides": 1,
+              "sides_needs_you": 1
+            }
+          },
+          {
+            "machine_id": "studio",
+            "session_id": "bot-side",
+            "title": "Check release notes",
+            "cwd": "/home/example/bots/research",
+            "state": "needs_you",
+            "updated_at": "2026-11-10T08:01:00Z",
+            "state_since": "2026-11-10T08:01:00Z",
+            "bot": {
+              "id": "bot-1",
+              "name": "Research bot",
+              "home": false
+            },
+            "folded_under": "bot-home",
+            "folded_as": "side"
+          },
+          {
+            "machine_id": "studio",
+            "session_id": "bot-run",
+            "title": "Nightly audit",
+            "cwd": "/home/example/project",
+            "state": "needs_you",
+            "updated_at": "2026-11-10T08:02:00Z",
+            "state_since": "2026-11-10T08:02:00Z",
+            "bot": {
+              "id": "bot-1",
+              "name": "Research bot",
+              "home": false
+            }
+          },
+          {
+            "machine_id": "studio",
+            "session_id": "work-1",
+            "title": "Fix login",
+            "cwd": "/home/example/project",
+            "state": "needs_you",
+            "updated_at": "2026-11-10T08:03:00Z",
+            "state_since": "2026-11-10T08:03:00Z"
+          }
+        ],
+        "interactions": [
+          {
+            "id": "ix-bot-home",
+            "machine_id": "studio",
+            "session_id": "bot-home",
+            "kind": "permission",
+            "created_at": "2026-11-10T08:00:00Z",
+            "tool_name": "Bash",
+            "summary": "git status"
+          },
+          {
+            "id": "ix-bot-side",
+            "machine_id": "studio",
+            "session_id": "bot-side",
+            "kind": "question",
+            "created_at": "2026-11-10T08:01:00Z",
+            "questions": [
+              {
+                "question": "Publish the summary?",
+                "options": [
+                  {
+                    "label": "Yes"
+                  },
+                  {
+                    "label": "No"
+                  }
+                ]
+              }
+            ],
+            "folded_under": "bot-home",
+            "folded_as": "side"
+          },
+          {
+            "id": "ix-bot-run",
+            "machine_id": "studio",
+            "session_id": "bot-run",
+            "kind": "permission",
+            "created_at": "2026-11-10T08:02:00Z",
+            "tool_name": "Bash",
+            "summary": "npm test"
+          },
+          {
+            "id": "ix-work",
+            "machine_id": "studio",
+            "session_id": "work-1",
+            "kind": "permission",
+            "created_at": "2026-11-10T08:03:00Z",
+            "tool_name": "Bash",
+            "summary": "go test ./..."
+          }
+        ],
+        "mutes": {
+          "sessions": [],
+          "spaces": [],
+          "allowed": []
+        },
+        "quiet": []
+      },
+      "expected": {
+        "views": [
+          {
+            "id": "studio/bot-home",
+            "view": {
+              "counted": true,
+              "phase": "needs_you",
+              "rank": 10,
+              "reason": {
+                "kind": "cards",
+                "n": 2
+              }
+            }
+          },
+          {
+            "id": "studio/bot-side",
+            "view": {
+              "phase": "needs_you",
+              "rank": 11,
+              "reason": {
+                "kind": "cards",
+                "n": 1
+              }
+            }
+          },
+          {
+            "id": "studio/bot-run",
+            "view": {
+              "counted": true,
+              "phase": "needs_you",
+              "rank": 10,
+              "reason": {
+                "kind": "cards",
+                "n": 1
+              }
+            }
+          },
+          {
+            "id": "studio/work-1",
+            "view": {
+              "counted": true,
+              "phase": "needs_you",
+              "rank": 10,
+              "reason": {
+                "kind": "cards",
+                "n": 1
+              }
+            }
+          }
+        ]
+      }
     }
   ]
 }

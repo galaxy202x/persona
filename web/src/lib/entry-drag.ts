@@ -3,7 +3,7 @@
 // file). The pure parts — what a row carries, the path as the target sees it, whether the drop goes through. The
 // terminal's side is in views/session/terminal/feed.ts, the composer's in views/shell/chat/Composer.tsx.
 import { dragHasFiles, escapePastePath } from "./paste-path";
-import { below } from "./files";
+import { below } from "./file-links";
 import { t } from "../i18n";
 
 /** The drag type of a Files panel entry (Moshi's is `application/x-moshi-file`). */
@@ -55,10 +55,16 @@ export function droppedEntry(data: Pick<DataTransfer, "getData"> | null | undefi
  * absolute path. A folder ends in a slash.
  */
 export function entryPath(entry: DraggedEntry, cwd: string): string {
-  const abs = entry.path.replace(/\/+$/, "") || "/";
+  const win = /^[A-Za-z]:[\\/]|^(?:\\\\|\/\/)[^\\/]+[\\/][^\\/]/.test(entry.path);
+  const sep = win && entry.path.includes("\\") ? "\\" : "/";
+  const abs = win
+    ? entry.path.replace(/[\\/]+$/, "").replace(/^([A-Za-z]:)$/, `$1${sep}`)
+    : entry.path.replace(/\/+$/, "") || "/";
   const inside = cwd ? below(cwd, abs) : null;
   const path = inside === null ? abs : inside.length ? inside.join("/") : ".";
-  return entry.dir && !path.endsWith("/") ? path + "/" : path;
+  if (!entry.dir) return path;
+  if (inside === null && win) return path.endsWith("\\") || path.endsWith("/") ? path : path + sep;
+  return path.endsWith("/") ? path : path + "/";
 }
 
 /** What a drop on a terminal does: types the mention, or says why not. */

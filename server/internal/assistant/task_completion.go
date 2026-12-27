@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
+	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,7 +32,7 @@ func freshTaskDoneReport(t Todo, items []proto.Item, since time.Time) (text stri
 	}
 	v, p := t.Supervision, t.Supervision.Progress
 	return taskapp.FreshTaskDoneReport(t.Title, t.Notes, t.CreatedAt, t.ReopenedAt, v.UpdatedAt, v.DoneWhen,
-		p.Kind, p.Text, p.At, items, since, workerReportArguments)
+		p.Kind, p.Text, p.At, items, since, turnread.SupervisorReport)
 }
 
 // History rows are addresses for proveStoppedRound. A missing or unreadable
@@ -132,6 +133,36 @@ func supersededAgents(t Todo, agents []proto.Session) map[[2]string]bool {
 	}, agents)
 }
 
+func todoAgentAt(t Todo) func(int) (string, string, bool, bool, time.Time) {
+	return func(i int) (string, string, bool, bool, time.Time) {
+		a := t.Agents[i]
+		return a.MachineID, a.SessionID, a.active(), a.Source == sourceSpawned, a.LinkedAt
+	}
+}
+func settledRoundAgents(ctx context.Context, s *Service, t Todo, raw []proto.Session, reached bool) ([]proto.Session, []proto.Session, roundbind.RoundProofs, map[[2]string]bool, bool) {
+	return roundbind.SettledRoundAgents(len(t.Agents), todoAgentAt(t), raw, reached, s.machineFresh,
+		func(cur []proto.Session, gone map[[2]string]bool) []proto.Session {
+			return s.stoppedHistory(ctx, t, cur, gone)
+		},
+		func(cur []proto.Session) ([]proto.Session, roundbind.RoundProofs) {
+			return s.proveStoppedRound(ctx, t, cur)
+		})
+}
+func releaseReplacedRoundAgents(ctx context.Context, s *Service, t Todo, last proto.Session, gone map[[2]string]bool, proofs roundbind.RoundProofs, since time.Time) Todo {
+	if t.Supervision == nil || s.tasks.turns.judging.Stopped() {
+		return t
+	}
+	if replaced := roundbind.CollectReplacedAgents(t.Agents, func(a TodoAgent) (string, string, bool, bool, time.Time) {
+		return a.MachineID, a.SessionID, a.active(), a.Source == sourceSpawned, a.LinkedAt
+	}, last, gone, proofs.InterruptedKey); len(replaced) > 0 {
+		_ = s.releaseStoppedAgents(ctx, t.ID, replaced, func() bool { return s.taskWorkCurrent(t.ID, since) })
+		if cur, ok := s.todoNow(t.ID); ok {
+			return cur
+		}
+	}
+	return t
+}
+
 func currentTaskAgents(agents []proto.Session, gone map[[2]string]bool) []proto.Session {
 	return taskapp.CurrentTaskAgents(agents, gone)
 }
@@ -173,14 +204,12 @@ func (s *Service) taskCompletionCurrent(ctx context.Context, t Todo, work time.T
 }
 
 func (s *Service) taskRuntimeSettled(ctx context.Context, t Todo) bool {
-	agents, reached := s.taskAgentsReached(ctx, t)
-	gone := supersededAgents(t, agents)
-	cur := currentTaskAgents(agents, gone)
-	if reached {
-		cur = s.stoppedHistory(ctx, t, cur, gone)
-		cur = s.restoreUnlistedPendingAgents(ctx, t, cur, gone)
+	raw, reached := s.taskAgentsReached(ctx, t)
+	_, agents, _, gone, ok := settledRoundAgents(ctx, s, t, raw, reached)
+	if ok {
+		agents = s.restoreUnlistedPendingAgents(ctx, t, agents, gone)
 	}
-	return reached && s.taskAgentsSettledCurrent(t, s.proveStoppedAgents(ctx, t, cur), gone)
+	return ok && s.taskAgentsSettledCurrent(t, agents, gone)
 }
 
 func activeUnsupersededAgents(t Todo, gone map[[2]string]bool) []TodoAgent {
@@ -268,9 +297,8 @@ func (s *Service) resumedAcceptError(ctx context.Context, t Todo) error {
 	}
 	lists := machineSessions{}
 	rawAgents := s.withPersonWait(s.taskAgentsIn(ctx, t, lists))
-	gone := supersededAgents(t, rawAgents)
-	cur := s.stoppedHistory(ctx, t, currentTaskAgents(rawAgents, gone), gone)
-	cur, active, now := s.proveStoppedAgents(ctx, t, cur), activeUnsupersededAgents(t, gone), time.Now()
+	_, cur, _, gone, _ := settledRoundAgents(ctx, s, t, rawAgents, true)
+	active, now := activeUnsupersededAgents(t, gone), time.Now()
 	return taskapp.ResumedReviewError(t.ID, rawAgents, cur, func() taskapp.RoundStop { return s.resumedRoundStop(ctx, t, *t.Supervision.ResumedAt) }, len(active), func(i int) (string, string, string, bool) {
 		a := active[i]
 		return a.MachineID, a.SessionID, a.Title, !s.machineFresh(a.MachineID) || lists[a.MachineID].err != nil

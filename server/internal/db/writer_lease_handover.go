@@ -330,7 +330,8 @@ func (d *DB) TakeBackManagerWriterLease(ctx context.Context, holder, takebackTok
 				return err
 			}
 			var curEpoch int64
-			err = tx.QueryRow(ctx, `SELECT epoch
+			var probation bool
+			err = tx.QueryRow(ctx, `SELECT epoch, probation
 				FROM `+managerWriterLeasesTable+`
 				WHERE lease_key = $1
 				  AND released = false
@@ -341,12 +342,23 @@ func (d *DB) TakeBackManagerWriterLease(ctx context.Context, holder, takebackTok
 				      OR (probation = false AND handover_until IS NOT NULL AND handover_until > acquired_at)
 				  )
 				FOR UPDATE`,
-				ManagerWriterLeaseKey, takebackToken).Scan(&curEpoch)
+				ManagerWriterLeaseKey, takebackToken).Scan(&curEpoch, &probation)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return ErrWriterLeaseLost
 			}
 			if err != nil {
 				return err
+			}
+			// The old binding stays on the parent while renewal is paused. Only
+			// this authenticated rollback can bridge the fence. An adopted child
+			// held the intervening epoch in probation and could not write.
+			parentEpoch := curEpoch
+			if probation {
+				parentEpoch--
+			}
+			if parent := d.writerLease.Load(); parent != nil && !parent.Probation &&
+				parent.Holder == holder && parent.Epoch == parentEpoch {
+				out.takeBackFrom = parent.Epoch
 			}
 			var acquiredAt time.Time
 			if err := tx.QueryRow(ctx, `UPDATE `+managerWriterLeasesTable+`

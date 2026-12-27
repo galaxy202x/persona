@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"slices"
 
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -67,12 +68,12 @@ func (s *Service) restage(ctx context.Context, id string, mark func(*todoStage))
 		cur.Kind = "general"
 	}
 	if cur.Kind == was.Kind && cur.Readonly == was.Readonly && cur.ReadonlyOrigin == was.ReadonlyOrigin &&
-		cur.ReadonlyAt.Equal(was.ReadonlyAt) && cur.Change == was.Change {
+		cur.ReadonlyAt.Equal(was.ReadonlyAt) && slices.Equal(cur.NoReportChannelSessions, was.NoReportChannelSessions) && cur.Change == was.Change {
 		b.mu.Unlock()
 		return
 	}
 	b.stages[id] = cur
-	if err := s.putStages(ctx, b.stages); err != nil {
+	if err := s.putStages(ctx, id, b.stages); err != nil {
 		s.logf("task %s: stage kind: %v", id, err)
 	}
 	b.mu.Unlock()

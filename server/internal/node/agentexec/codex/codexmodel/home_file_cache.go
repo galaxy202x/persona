@@ -7,9 +7,11 @@ import (
 	"time"
 )
 
-// homeFileEntry is one home's models_cache.json snapshot keyed by its mtime and
-// size, so a changed file is re-read while an unchanged one is reused.
+// homeFileEntry is one home's models_cache.json snapshot keyed by its file
+// path, mtime, and size, so a changed or switched file is re-read while an
+// unchanged one is reused.
 type homeFileEntry[E any] struct {
+	file   string
 	mod    time.Time
 	size   int64
 	models map[string]E
@@ -30,23 +32,33 @@ func NewHomeFileCache[E any]() *HomeFileCache[E] {
 
 // Lookup returns model for home from the cache of file (normally
 // <home>/models_cache.json). load parses the file and is called only when the
-// cached mtime/size differ or the home was not cached. A missing file, an
-// empty home/model, or an absent model yields the zero value and listed=false.
+// cached path/mtime/size differ or the home was not cached. A missing file, an
+// empty home/model, a nil load on miss, or an absent model yields the zero
+// value and listed=false.
 func (c *HomeFileCache[E]) Lookup(file, home, model string, load func(home string) map[string]E) (E, bool) {
 	var zero E
-	if home == "" || model == "" {
+	if c == nil || home == "" || model == "" {
 		return zero, false
 	}
 	st, err := os.Stat(file)
 	if err != nil {
+		c.mu.Lock()
+		delete(c.byHome, home)
+		c.mu.Unlock()
 		return zero, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cached, ok := c.byHome[home]
-	if !ok || !cached.mod.Equal(st.ModTime()) || cached.size != st.Size() {
+	if !ok || cached.file != file || !cached.mod.Equal(st.ModTime()) || cached.size != st.Size() {
+		if load == nil {
+			return zero, false
+		}
+		if c.byHome == nil {
+			c.byHome = map[string]homeFileEntry[E]{}
+		}
 		models := load(home)
-		cached = homeFileEntry[E]{mod: st.ModTime(), size: st.Size(), models: models}
+		cached = homeFileEntry[E]{file: file, mod: st.ModTime(), size: st.Size(), models: models}
 		c.byHome[home] = cached
 	}
 	e, listed := cached.models[model]

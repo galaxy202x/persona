@@ -545,3 +545,57 @@ func TestAssessTurnResumeSystemTurnsAndExclusions(t *testing.T) {
 		}
 	})
 }
+
+func TestCodexRestartNoticeBoundary(t *testing.T) {
+	abort := parseCodexLine(11, []byte(`{"type":"event_msg","payload":{"type":"turn_aborted","reason":"interrupted"}}`), &Meta{})
+	if len(abort) != 1 || abort[0].Text != InterruptedNotice {
+		t.Fatalf("abort: %+v", abort)
+	}
+	items := append(resumeOwnerItems(), abort...)
+	if _, why := AssessTurnResume(items, false, "owner-1"); why != TurnResumeStopped {
+		t.Fatalf("without restart: %q", why)
+	}
+	for _, settled := range []bool{false, true} {
+		b, why := AssessTurnResumeWithCause(items, "owner-1", nil, proto.StopRestart, settled)
+		if why != TurnResumeEligible || b.LastSeq() != 11 || b.LastItemID() != abort[0].ID {
+			t.Fatalf("restart: %+v %q", b, why)
+		}
+	}
+	id := AutoResumeClientIDPrefix + "claim"
+	prompt := prompts.RenderAssistantAnswerAgain(prompts.AssistantAnswerAgain{Language: "English", Interrupted: true})
+	items = append(items, proto.Item{Seq: 12, Role: "user", Kind: proto.KindText, Text: prompt, ClientMsgID: id})
+	if _, why := AssessTurnResumeWithCause(items, "owner-1", nil, proto.StopRestart, true); why != TurnResumeStopped {
+		t.Fatalf("historical interrupt: %q", why)
+	}
+	answer := proto.Item{Seq: 13, Role: "assistant", Kind: proto.KindText, Text: "Final answer."}
+	if _, why := AssessTurnResumeSettled(append(items, answer), "owner-1", 11, nil, id); why != TurnResumeAlreadyAnswered {
+		t.Fatalf("claimed answer: %q", why)
+	}
+	stop := abort[0]
+	stop.Seq = 13
+	if _, why := AssessTurnResumeSettled(append(items, stop), "owner-1", 11, nil, id); why != TurnResumeStopped {
+		t.Fatalf("continuation stop: %q", why)
+	}
+}
+
+func TestRestartNoticeMaintenanceTail(t *testing.T) {
+	items := append(resumeOwnerItems(), proto.Item{ID: "abort", Seq: 11, Role: "system", Kind: proto.KindNotice, Text: InterruptedNotice})
+	for _, tc := range []struct {
+		tail proto.Item
+		want TurnResumeReason
+	}{
+		{proto.Item{Kind: proto.KindNotice, Role: "system", Text: CompactedNotice}, TurnResumeEligible},
+		{proto.Item{Kind: proto.KindNotice, Role: "system", Text: serverRestartFullPrefix}, TurnResumeEligible},
+		{proto.Item{Kind: proto.KindNotice, Role: "system", Text: InterruptedNotice}, TurnResumeStopped},
+		{proto.Item{Kind: proto.KindNotice, Role: "system", Text: CompactedNotice, Wake: true}, TurnResumeStopped},
+		{proto.Item{Kind: proto.KindText, Role: "assistant", Text: "Done."}, TurnResumeStopped},
+		{proto.Item{Kind: proto.KindToolUse, Role: "assistant", ToolUseID: "x"}, TurnResumeStopped},
+		{proto.Item{Kind: proto.KindText, Role: "user", ClientMsgID: "next"}, TurnResumeStopped},
+	} {
+		tc.tail.ID, tc.tail.Seq = "after", 12
+		b, why := AssessTurnResumeWithCause(append(items, tc.tail), "owner-1", nil, proto.StopRestart, false)
+		if why != tc.want || why == TurnResumeEligible && b.LastItemID() != "abort" {
+			t.Fatalf("tail=%+v reason=%q checkpoint=%q", tc.tail, why, b.LastItemID())
+		}
+	}
+}

@@ -47,9 +47,13 @@ vi.mock("../lib/todo-writes", async (importOriginal) => ({
 
 vi.mock("../lib/todos", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../lib/todos")>()),
+  unlinkAgentFromTodo: (...args: unknown[]) => mocks.unlinkAgentFromTodo(...args),
+}));
+
+vi.mock("../lib/todo-links", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../lib/todo-links")>()),
   linkAgentToTodo: (...args: unknown[]) => mocks.linkAgentToTodo(...args),
   linkSpaceToTodo: (...args: unknown[]) => mocks.linkSpaceToTodo(...args),
-  unlinkAgentFromTodo: (...args: unknown[]) => mocks.unlinkAgentFromTodo(...args),
   unlinkSpaceFromTodo: (...args: unknown[]) => mocks.unlinkSpaceFromTodo(...args),
 }));
 

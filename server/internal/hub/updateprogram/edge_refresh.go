@@ -102,6 +102,7 @@ func WaitForRefresh(ctx context.Context, every time.Duration, resume bool, load 
 	for {
 		select {
 		case <-ctx.Done():
+			wait.over(ctx.Err())
 			return ctx.Err()
 		case <-time.After(every):
 		}
@@ -109,10 +110,12 @@ func WaitForRefresh(ctx context.Context, every time.Duration, resume bool, load 
 			if err := load(ctx); err != nil {
 				failures++
 				if failures >= 3 {
+					wait.over(err)
 					return err
 				}
 				continue
 			}
+			failures = 0
 		}
 		c, release, ok := reserve()
 		if !ok {

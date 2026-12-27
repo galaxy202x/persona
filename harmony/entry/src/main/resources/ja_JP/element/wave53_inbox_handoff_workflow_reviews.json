@@ -65,6 +65,13 @@
     { "name": "workflow_state_rework", "value": "やり直し" },
     { "name": "workflow_state_running", "value": "実行中" },
     { "name": "workflow_status_blocked", "value": "ブロック中" },
-    { "name": "workflow_verify_summary", "value": "検証まとめ" }
+    { "name": "workflow_verify_summary", "value": "検証まとめ" },
+    { "name": "workflow_state_blocked", "value": "ブロック中" },
+    { "name": "workflow_state_receipt_missing", "value": "停止済み・報告なし" },
+    { "name": "workflow_state_interrupted", "value": "中断" },
+    { "name": "workflow_state_usage_limit", "value": "使用上限" },
+    { "name": "workflow_state_failed", "value": "起動失敗" },
+    { "name": "workflow_state_task_waiting", "value": "外部の完了待ち" },
+    { "name": "workflow_state_closed", "value": "終了" }
   ]
 }

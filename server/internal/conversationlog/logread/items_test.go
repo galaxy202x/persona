@@ -164,3 +164,39 @@ func TestBoundPreservesOwnerProvenanceInSkeleton(t *testing.T) {
 		t.Fatalf("B11: Bound dropped owner provenance on oversized skeleton: complete=%v source=%+v", row.Complete, row.Item.Source)
 	}
 }
+
+func TestBoundSourceFingerprint(t *testing.T) {
+	const digest = "0123456789abcdef0123456789ABCDEF"
+	const scoped = "segment:MiXeD-2:"
+	large := strings.Repeat("x", logwire.MaxItemBytes)
+	// The segment prefix can fill all but the positional suffix of a 512-byte ID.
+	long := proto.SegmentItemID(strings.Repeat("S", 512-len("segment::line1#0")), "")
+	for _, tc := range []struct {
+		name, id, text, fingerprint, want string
+		complete                          bool
+	}{
+		{"bare", "line1#0", large, digest, digest, false},
+		{"segmented", scoped + "line1#0", large, scoped + digest, scoped + digest, false},
+		{"longest ID", long + "line1#0", large, long + digest, long + digest, false},
+		{"wrong segment", scoped + "line1#0", large, "segment:mixed-2:" + digest, "", false},
+		{"non-hex", "line1#0", large, strings.Repeat("z", 32), "", false},
+		{"oversized proof", "line1#0", "short", digest + strings.Repeat("a", 2<<20), "", false},
+		{"complete", "line1#0", "short", digest, digest, true},
+		{"complete legacy", "line1#0", "short", "legacy", "legacy", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			it := proto.Item{ID: tc.id, Seq: 1, Role: "user", Kind: proto.KindText, Text: tc.text, SourceFingerprint: tc.fingerprint}
+			row, err := Bound(it)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(row.Item)
+			if err != nil || len(raw) > logwire.MaxItemBytes || row.Complete != tc.complete {
+				t.Fatalf("bytes=%d complete=%v err=%v", len(raw), row.Complete, err)
+			}
+			if got := row.Item.SourceFingerprint; got != tc.want {
+				t.Fatalf("fingerprint = %.64q (%d bytes), want %q", got, len(got), tc.want)
+			}
+		})
+	}
+}

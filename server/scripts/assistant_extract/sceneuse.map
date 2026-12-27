@@ -1,6 +1,9 @@
 # C11 shell removal: the root aliases, tables and forwarders now live in track_kinds.go, extensionGrant in
 # extension_trust.go and policyOf in track_registry.go. References below to "the root usage bridge" describe the
-# original move's hand edits.
+# original move's hand edits. Since #42495 the root has no policyOf, TrackPolicy or strictPolicy either: they are
+# sceneuse's (policy.go).
+# #42495: Grant is a value of sceneuse (grant.go) that decides what it covers; the root's extensionGrant only carries one
+# and has no Covers. What is said below of the Grant interface and of extensionGrant's Covers is the original move's.
 # The information-use rules' mappings (internal/assistant/sceneuse, #7891; docs/assistant/health.md "Using information
 # by scene"): the seven scenes, the six rules, what the rules know of a piece of information (InfoUse), the assistant's
 # own rule for each scene (BaseUsage) and a track's rules on top of it (Tables.Usage). The set uses no Service member,

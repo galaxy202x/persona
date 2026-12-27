@@ -22,11 +22,37 @@ GitHub and GitLab stay built in and work exactly as before (`server/internal/ass
 ```
 
 - `name` (1–80 characters) is what the apps show for the source and for each repository saved from it.
-- `hosts`: 1 to 16 exact lowercase host names, no wildcard, port or IP address. `github.com`, `gitlab.com` and the
-  aliases the built-in rules map to them (`www.github.com`, `api.github.com`, `ssh.github.com`, `altssh.gitlab.com`;
-  `extension.ReservedRepositoryHosts`) are refused. A host another installed extension claims, switched on or off, fails
-  the preview and the install, and one manifest cannot claim a host twice: an address names its provider by its host
-  alone.
+- `hosts`: 1 to 16 exact lowercase host names, no wildcard, port or IP address. A host another installed extension
+  claims, switched on or off, fails the preview and the install, and one manifest cannot claim a host twice: an address
+  names its provider by its host alone.
+- **Reserved hosts**: the hosts the built-in rules read (`extension.ReservedRepositoryHosts`) are only for the official
+  packages: `github.com`, `www.github.com`, `api.github.com` and `ssh.github.com` for the extension `github`,
+  `gitlab.com` and `altssh.gitlab.com` for `gitlab`. A manifest with another id does not validate. The preview, the
+  commit and a development install also need the official market's current signature, so an upload, a local or
+  development directory, a running program or a private market's package with the same id is refused. A stored
+  installation keeps its hosts while its row carries the current or a retired official key; any other row loads with a
+  problem and claims none of them. A package that holds one cannot be attached to a running program. A claim only
+  registers the provider: Persona still reads addresses on these hosts with its built-in rules.
+- **Hosts from a setting** (#38391): `config:<field>` stands for the host of the address the user writes in configuration
+  field `<field>`, for a platform people run themselves (GitLab, Gitea). It may stand beside exact names. The field is a
+  string of `format: uri` with no `default`, and the same `config:<field>` is in `permissions.network`.
+  - What is claimed is the exact host of an `https` address, worked out from the saved settings; the port and path stay
+    the program's business. No address, an `http` one (an instance on this machine) or an IP address claims nothing, and
+    the extension's other features go on.
+  - An address on a reserved host that the manifest does not name, or on a host another extension claims (from its
+    manifest or its settings, on or off), is refused on that field (400 `invalid_config`) and nothing is saved. A package
+    that names a host held through another extension's settings fails the preview, the install and the upgrade.
+  - The digest holds `config:<field>`, not the address. The install and upgrade pages and the extension's page name the
+    setting and the host there now.
+  - **Another address is agreed to again**: an address with another host or port, or none, deletes the extension's fixed
+    secrets and switches the extension off, in the write that saves it. The answer lists `secrets_cleared` and says why
+    in `warnings`. Its program stops and it claims the new host as off until the user, who sees the new host among the
+    permissions, switches it on. No save can do both, and the assistant's card says what it costs before it is approved.
+  - The first address was agreed to at the install and moves nothing, unless the contribution also names exact hosts and
+    a secret is saved: that secret was for those, so it is deleted and the extension is switched off as above.
+  - A server from before this cannot read the manifest, so set `engines.persona` to `>=` the first published build that
+    takes it. The publisher then keeps the previous release for older servers, which stay on it. A manifest with a
+    reserved host or `config:<field>` and no such bound fails `scripts/extensions/manifest.py check` and is not published.
 - `link_kinds` only relabels the two kinds every client knows, `issue` and `pull_request` (at most one label each, 1–24
   characters): there are no new kinds.
 - `capabilities` (optional) names the optional answers beyond `repo.describe`: `pr_status`, the program answers
@@ -54,7 +80,7 @@ device or token can.
 | `repo.check` | `{contribution, canonical_url}` → `{}` | Does the repository exist for the signed-in account? Asked when a repository is saved or its address changes, as the built-in check is. |
 | `repo.link` | `{contribution, repo, url?, kind?, number?}` → `{kind, number, canonical_url, title?}` | `repo` is `{instance_url, path, canonical_url}`. Asked with a pasted `url`, or with the `kind` and `number` an Agent gave. |
 | `repo.describe` (optional) | `{contribution, canonical_url}` → `{title, state?}` | A link's title, asked when a new link has none. `state` is `open`, `closed` or `merged`; anything else is dropped. A provider without it answers `unknown_method` and the link simply has no title. |
-| `repo.pr_status` (with `capabilities: ["pr_status"]`) | `{contribution, canonical_url}` → `{state, merge_commit?, head_sha?, head_ref?, base_ref?, author?, viewer_is_author?}` | A stored pull request's state for delivery checks and the status sweep, at most about once a minute each. `state` outside `open`, `closed`, `merged` fails the answer; a commit that is not 7–64 lowercase hex digits, a merge commit on a request not merged, or a name that is not one plain line of at most 255 bytes is dropped. Never asked of a contribution without the capability. |
+| `repo.pr_status` (with `capabilities: ["pr_status"]`) | `{contribution, canonical_url}` → `{state, merge_commit?, head_sha?, head_ref?, base_ref?, author?, viewer_is_author?, readiness?, merged_at?}` | A stored pull request's state for delivery checks and the status sweep, at most about once a minute each. `state` outside `open`, `closed`, `merged` fails the answer; a commit that is not 7–64 lowercase hex digits, a merge commit on a request not merged, or a name that is not one plain line of at most 255 bytes is dropped. `readiness` (`draft` or `ready`) counts only on an open request and `merged_at` (RFC 3339) only on a merged one; without `readiness` the request is reported as open and whether it is a draft stays unknown. Never asked of a contribution without the capability. |
 
 Errors a provider answers with a code: `not_found`, `not_signed_in`, `refused` (its words are shown) and `failed`.
 Anything else is a failure with its words. An older program that does not know the method (`unknown_method`,

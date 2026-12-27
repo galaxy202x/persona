@@ -38,8 +38,7 @@ func TestEntryCountsWithYieldChecksDuringChatScan(t *testing.T) {
 }
 
 // The search hot caches retain generous headroom for a large synthetic working set while preventing unbounded
-// growth. These are mechanism defaults, not deployment measurements; a fitting walk is kept instead of being
-// unloaded on an idle timer.
+// growth. These are mechanism defaults, not deployment measurements; a fitting walk stays warm while active.
 func TestFindSearchCacheDefaultsProtectWarmReads(t *testing.T) {
 	if findCacheBytes < 56<<20 {
 		t.Fatalf("find text cap = %d, want >= 56 MiB", findCacheBytes)

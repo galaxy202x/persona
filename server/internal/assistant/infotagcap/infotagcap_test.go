@@ -1,8 +1,12 @@
 package infotagcap
 
 import (
+	"slices"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"pgregory.net/rapid"
 )
 
 func TestBookShortBudgetBelowCapKeepsUnknown(t *testing.T) {
@@ -180,4 +184,142 @@ func TestBookModelContentAndTimeProbes(t *testing.T) {
 	if b.Before("s1", "fp-b", "key-b", later) {
 		t.Fatal("probe lease did not block a second caller")
 	}
+}
+
+func TestTurnTextHandlesNonPositiveMaxRunes(t *testing.T) {
+	for _, limit := range []int{0, -1, -100} {
+		if got := TurnText("ask", "answer", limit); got != "" {
+			t.Fatalf("TurnText(..., %d) = %q, want empty", limit, got)
+		}
+	}
+}
+
+func TestCachePutRespectsMaxAndUpdatesExistingInPlace(t *testing.T) {
+	var c Cache
+	c.Put("k1", []string{"finance"}, 0)
+	if _, ok := c.Get("k1"); ok {
+		t.Fatal("Cache.Put with max=0 stored an entry")
+	}
+	c.Put("k1", []string{"finance"}, -3)
+	if _, ok := c.Get("k1"); ok {
+		t.Fatal("Cache.Put with negative max stored an entry")
+	}
+
+	c.Put("k1", []string{"finance"}, 2)
+	c.Put("k2", []string{"health"}, 2)
+	// Updating an existing key at capacity must not wipe sibling entries.
+	c.Put("k1", []string{"emotion"}, 2)
+	got1, ok1 := c.Get("k1")
+	got2, ok2 := c.Get("k2")
+	if !ok1 || !slices.Equal(got1, []string{"emotion"}) {
+		t.Fatalf("k1 after update = (%v, %v), want ([emotion], true)", got1, ok1)
+	}
+	if !ok2 || !slices.Equal(got2, []string{"health"}) {
+		t.Fatalf("sibling k2 was wiped on in-place update: (%v, %v)", got2, ok2)
+	}
+
+	// Lowering max below current size must still enforce len(c.m) <= max.
+	c.Put("k1", []string{"legal_id"}, 1)
+	if len(c.m) > 1 {
+		t.Fatalf("len(c.m) = %d after max reduced to 1, want <= 1", len(c.m))
+	}
+}
+
+func TestBookBackwardClockClampsProbeDeadlines(t *testing.T) {
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	var b Book
+	for i := 0; i < DefaultCap; i++ {
+		b.RecordFailure("s1", "fp", "k1", "turn-a", t0)
+	}
+	b.RecordFailure("s1", "fp", "k1", "turn-b", t0)
+
+	// Arm a short-only probe on k2 as well.
+	if !b.BeforeShort("s1", "fp", "k2", t0) {
+		t.Fatal("expected initial short probe for k2")
+	}
+
+	// Wall clock steps backward by 2 hours.
+	tBack := t0.Add(-2 * time.Hour)
+	if b.Before("s1", "fp", "k1", tBack) {
+		t.Fatal("backward clock must preserve rate limit immediately")
+	}
+	if b.BeforeShort("s1", "fp", "k2", tBack) {
+		t.Fatal("backward clock must preserve short rate limit immediately")
+	}
+	// After DefaultProbe from tBack, full recovery on k1 must be allowed again.
+	if !b.Before("s1", "fp", "k1", tBack.Add(DefaultProbe)) {
+		t.Fatal("full probe remained blocked beyond DefaultProbe after backward clock step")
+	}
+	// After 30s from tBack, short probe on k2 must be allowed again.
+	if !b.BeforeShort("s1", "fp", "k2", tBack.Add(30*time.Second)) {
+		t.Fatal("short probe remained blocked beyond 30s after backward clock step")
+	}
+}
+
+func TestRapidInfotagcapInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		// 1. TurnText never panics and never exceeds max(0, maxRunes).
+		ask := rapid.String().Draw(rt, "ask")
+		answer := rapid.String().Draw(rt, "answer")
+		limit := rapid.IntRange(-10, 64).Draw(rt, "limit")
+		out := TurnText(ask, answer, limit)
+		if limit <= 0 {
+			if out != "" {
+				rt.Fatalf("TurnText(..., %d) = %q, want empty", limit, out)
+			}
+		} else if utf8.RuneCountInString(out) > limit {
+			rt.Fatalf("TurnText exceeded limit %d: got %d runes", limit, utf8.RuneCountInString(out))
+		}
+
+		// 2. Cache.Put enforces len(c.m) <= max(0, max) and preserves siblings on in-place update.
+		var cache Cache
+		steps := rapid.IntRange(1, 20).Draw(rt, "cacheSteps")
+		for range steps {
+			k := rapid.SampledFrom([]string{"a", "b", "c", "d"}).Draw(rt, "k")
+			capMax := rapid.IntRange(-2, 4).Draw(rt, "capMax")
+			prevHad := false
+			prevLen := len(cache.m)
+			if cache.m != nil {
+				_, prevHad = cache.m[k]
+			}
+			cache.Put(k, []string{k}, capMax)
+			if capMax <= 0 {
+				if len(cache.m) != 0 {
+					rt.Fatalf("len(cache.m) = %d with capMax=%d", len(cache.m), capMax)
+				}
+				continue
+			}
+			if len(cache.m) > capMax {
+				rt.Fatalf("len(cache.m) = %d > capMax=%d", len(cache.m), capMax)
+			}
+			if prevHad && prevLen <= capMax && len(cache.m) != prevLen {
+				rt.Fatalf("in-place update at len=%d <= max=%d altered size to %d", prevLen, capMax, len(cache.m))
+			}
+		}
+
+		// 3. Book probes stay bounded to <= DefaultProbe / 30s across backward clock jumps.
+		var book Book
+		base := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+		for i := 0; i < DefaultCap; i++ {
+			book.RecordFailure("s1", "fp", "k", "turn-a", base)
+		}
+		book.RecordFailure("s1", "fp", "k", "turn-b", base)
+		jumpBack := time.Duration(rapid.IntRange(1, 180).Draw(rt, "jumpMin")) * time.Minute
+		tBack := base.Add(-jumpBack)
+		if book.Before("s1", "fp", "k", tBack) {
+			rt.Fatal("Before bypassed rate limit on backward jump")
+		}
+		if !book.Before("s1", "fp", "k", tBack.Add(DefaultProbe)) {
+			rt.Fatalf("Before still blocked at tBack+DefaultProbe after -%s jump", jumpBack)
+		}
+		if !book.BeforeShort("s1", "fp", "kShort", base) {
+			rt.Fatal("expected initial short probe for kShort")
+		}
+		if book.BeforeShort("s1", "fp", "kShort", tBack) {
+			rt.Fatal("BeforeShort bypassed rate limit on backward jump")
+		}
+		if !book.BeforeShort("s1", "fp", "kShort", tBack.Add(shortProbe)) {
+			rt.Fatalf("BeforeShort still blocked at tBack+shortProbe after -%s jump", jumpBack)
+		}
+	})
 }

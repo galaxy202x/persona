@@ -105,6 +105,13 @@ func ReadThreads(ctx context.Context, db, where string, resolve Program) (map[st
 	return byID, nil
 }
 
+func hasJSONLSuffix(s string) bool {
+	if runtime.GOOS == "windows" {
+		return len(s) >= len(".jsonl") && strings.EqualFold(s[len(s)-len(".jsonl"):], ".jsonl")
+	}
+	return strings.HasSuffix(s, ".jsonl")
+}
+
 // SameOrCompressedRolloutPath reports whether an existing rollout path names the same
 // file as rawPath (or its .zst-compressed form), including a home-relative rewrite to
 // the canonical home.
@@ -117,21 +124,40 @@ func SameOrCompressedRolloutPath(existingPath, rawPath, home, canonical string) 
 		return false
 	}
 	samePath := func(a, b string) bool {
+		a, b = filepath.Clean(a), filepath.Clean(b)
 		if runtime.GOOS == "windows" {
-			return strings.EqualFold(filepath.Clean(a), filepath.Clean(b))
+			return strings.EqualFold(a, b)
 		}
 		return a == b
 	}
-	if samePath(existingPath, rawPath) || (strings.HasSuffix(rawPath, ".jsonl") && samePath(existingPath, rawPath+".zst")) {
+	matches := func(existing, candidate string) bool {
+		return samePath(existing, candidate) || (hasJSONLSuffix(candidate) && samePath(existing, candidate+".zst"))
+	}
+	cleanExisting := filepath.Clean(existingPath)
+	cleanRaw := filepath.Clean(rawPath)
+	if matches(cleanExisting, cleanRaw) {
 		return true
 	}
-	cleanHome := filepath.Clean(home)
-	cleanRaw := filepath.Clean(rawPath)
-	if home != "" && canonical != "" && !samePath(cleanHome, canonical) && localpath.Within(cleanRaw, cleanHome) && len(cleanRaw) >= len(cleanHome) {
-		canon := canonical + cleanRaw[len(cleanHome):]
-		if samePath(existingPath, canon) || (strings.HasSuffix(canon, ".jsonl") && samePath(existingPath, canon+".zst")) {
-			return true
-		}
+	if home == "" || canonical == "" {
+		return false
 	}
-	return false
+	cleanHome := filepath.Clean(home)
+	cleanCanon := filepath.Clean(canonical)
+	if samePath(cleanHome, cleanCanon) {
+		return false
+	}
+	rewrite := func(p string) string {
+		if !localpath.Within(p, cleanHome) {
+			return p
+		}
+		rel, err := filepath.Rel(cleanHome, p)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return p
+		}
+		if rel == "." {
+			return cleanCanon
+		}
+		return filepath.Join(cleanCanon, rel)
+	}
+	return matches(rewrite(cleanExisting), rewrite(cleanRaw))
 }

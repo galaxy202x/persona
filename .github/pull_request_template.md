@@ -10,6 +10,7 @@
   1. Standalone extension under top-level extensions/<id>/ — first check existing extensions/ to extend a matching extension, otherwise create a new extensions/<id>/ (the default for every new vertical feature);
   2. Thinnest generic or explicitly experimental Core seam, with the business still shipped in extensions/<id>/;
   3. Bundled server/extensions/<id> — only for a hard offline-first / startup-before-install / existing-install migration constraint, with Core approval and a builtin_standard entry;
+  -  Next, before 4: built-in module server/internal/modules/<id> — only when all three conditions in docs/architecture/core-and-modules.md "How to add a module" hold; name the condition 1 reason in Q1. Registering it changes Core paths, so this section still applies;
   4. Persona Core change — this section, the last resort.
 Answer:
   Q1. Why can this neither extend an existing extensions/<id>/ nor ship as a new standalone extensions/<id>/ using the existing extension points and scopes? Name the missing capability or hard requirement.

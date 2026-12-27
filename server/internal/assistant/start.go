@@ -12,7 +12,6 @@ import (
 	"path"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentprompt"
@@ -402,7 +401,7 @@ func (s *Service) refreshInstructions(ctx context.Context) {
 		spaces = append(spaces, s.spaceTracks(ctx)...) // a node that keeps no track directory gets none (prepareSpaceIf)
 	}
 	targets := map[string][]string{machine: spaces}
-	archived, known := s.archivedSet()
+	archived, known := s.archive().Machines()
 	for _, m := range s.strictFleetMachines() {
 		if open, _ := s.nodeSessionsWhere(m.ID, func(c *proto.Session) bool {
 			return sessionauth.OpenInAssistantDir(c, m.assistantCwd(), m.manager, archived)
@@ -445,7 +444,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			}
 		} else if scope, ok := ctx.Value(models.ExternalPickKey{}).(models.ExternalPickScope); !main || p.GuestTools != nil || p.Space != "" || p.Purpose != "" || !ok ||
 			p.Launcher != scope.Pick.Launcher || p.Model != scope.Pick.Model || p.NewSessionID != scope.Execution.SessionID ||
-			!s.externalMainStartScope(ctx, machine, p.NewSessionID, scope.Pick) {
+			!s.mainConversation().GrantsExternalStart(ctx, machine, p.NewSessionID, scope.Pick) {
 			return proto.Session{}, false, models.RefusePick(http.StatusBadRequest, i18n.Err("external-adapter.scope_required"))
 		}
 	}
@@ -791,7 +790,7 @@ func (s *Service) start(ctx context.Context, p StartParams) (proto.Session, erro
 		return proto.Session{}, badRequest(errHealthDisabled)
 	}
 	if p.Main {
-		return s.startMain(ctx, p)
+		return s.mainConversation().Start(ctx, p)
 	}
 	return s.startConversationOn(ctx, p, false)
 }
@@ -973,463 +972,6 @@ func (s *Service) startUserWith(ctx context.Context, p StartParams, start func(c
 	return sess, nil
 }
 
-// ---- the main conversation ----
-
-// mainHandoffKey is the setting with what the old main conversation left, until the next one takes it.
-const mainHandoffKey = "assistant.main_handoff"
-
-// maxFormerMains is how many earlier main conversations the assistant's machine keeps listing however quiet.
-const maxFormerMains = 10
-
-// mainHandoff is what a replaced main conversation left for the next one (node assistant.handoff).
-type mainHandoff struct {
-	From      string    `json:"from"`
-	MachineID string    `json:"machine_id"`
-	Until     time.Time `json:"until"`
-	// For: the new main conversation it waits in, started without a message (Android starts it empty, then sends).
-	// A cleared external choice reserves this ID before its start, so retries cannot create another conversation.
-	For               string                     `json:"for,omitempty"`
-	FromEngine        string                     `json:"from_engine,omitempty"`
-	NativeSessionID   string                     `json:"native_session_id,omitempty"`
-	TranscriptPath    string                     `json:"transcript_path,omitempty"`
-	FromLauncher      string                     `json:"from_launcher,omitempty"`
-	FromModel         string                     `json:"from_model,omitempty"`
-	Summary           string                     `json:"summary,omitempty"`
-	SummarySource     proto.HandoffSummarySource `json:"summary_source,omitempty"`
-	SummaryFallback   string                     `json:"summary_fallback,omitempty"`
-	OpenTodos         string                     `json:"open_todos,omitempty"`
-	WorkflowProtocols string                     `json:"workflow_protocols,omitempty"`
-	Partial           bool                       `json:"partial,omitempty"`
-	Recent            []struct {
-		Role string `json:"role"`
-		Text string `json:"text"`
-	} `json:"recent,omitempty"`
-	Older []prompts.EngineHandoffTranscript `json:"older,omitempty"`
-	// Pick: model pick of a cleared main conversation (model_pick.go); nil for newMain.
-	Pick *models.ModelPick `json:"pick,omitempty"`
-}
-
-// mainBook holds the main conversation still while it changes, the handoff with no database, and start op receipts.
-type mainBook struct {
-	mu        sync.Mutex
-	handoff   mainHandoff
-	execution mainExecutionBook
-	startOps  startops.Deduper
-}
-
-func (s *Service) loadHandoff(ctx context.Context) mainHandoff {
-	h, _ := s.readHandoff(ctx)
-	return h
-}
-
-func (s *Service) readHandoff(ctx context.Context) (mainHandoff, error) {
-	if st := s.store(); st != nil {
-		var h mainHandoff
-		if _, err := st.Setting(ctx, mainHandoffKey, &h); err != nil {
-			return mainHandoff{}, err
-		}
-		// A previously prepared handoff can contain verbatim turns. Deleting its
-		// source must not replay them into the next main conversation.
-		if h.From != "" && s.conversationAvailable(ctx, h.MachineID, h.From) != nil {
-			return mainHandoff{Pick: h.Pick}, nil
-		}
-		return boundLogicalHandoff(h, true), nil
-	}
-	return boundLogicalHandoff(s.main.handoff, true), nil
-}
-
-func (s *Service) saveHandoff(ctx context.Context, h mainHandoff) error {
-	if st := s.store(); st != nil {
-		return st.PutSetting(ctx, mainHandoffKey, h)
-	}
-	s.main.handoff = h
-	return nil
-}
-
-// startMain starts a new main conversation with the user's first message: what the old one left goes before it
-// (prompts/assistant/main_handoff), once. Started without a message, it waits for the first one sent to it.
-func (s *Service) startMain(ctx context.Context, p StartParams) (proto.Session, error) {
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
-	return s.startMainLocked(ctx, p)
-}
-
-// A durable start reserves its own selection without moving the route. Bind
-// it to the old route too, in case an older writer preserves unknown fields.
-func (v Settings) mainStamp(seed string) string {
-	stamp, _ := startops.Digest([3]string{v.Main, v.MainMachineID, seed})
-	return stamp
-}
-
-func (s *Service) commitMain(ctx context.Context, sess proto.Session, op proto.StartOpID, version string, external bool) error {
-	_, err := s.updateSettings(ctx, func(v *Settings) error {
-		if op != "" && v.MainSelection != v.mainStamp(op.String()) ||
-			op == "" && version != v.mainStamp(v.MainSelection) {
-			return assistantsettings.ErrProfileConflict
-		}
-		*v = s.profileDefaults(ctx, *v)
-		if v.Main != "" && v.Main != sess.SessionID {
-			if external {
-				return i18n.Err("external-adapter.scope_required")
-			}
-			v.MainRotatedFrom = nil
-		}
-		v.Main, v.MainMachineID = sess.SessionID, sess.MachineID
-		return nil
-	})
-	return err
-}
-
-// handoffMain keeps its name in the root: archguard's start paths opt it out by that name.
-func (s *Service) handoffMain(ctx context.Context) (string, error) {
-	if main := s.settings(ctx).Main; main != "" {
-		return main, nil
-	}
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
-	if main := s.settings(ctx).Main; main != "" {
-		return main, nil
-	}
-	// Reserve the main chat on a fresh installation without sending a turn to its model.
-	if _, err := s.startMainLocked(ctx, StartParams{}); err != nil {
-		return "", err
-	}
-	if main := s.settings(ctx).Main; main != "" {
-		return main, nil
-	}
-	return "", errors.New("main conversation was not saved")
-}
-
-func (s *Service) startMainLocked(ctx context.Context, p StartParams) (proto.Session, error) {
-	before, ok := s.savedSettings(ctx)
-	if !ok {
-		return proto.Session{}, errAssistantSettingsUnread
-	}
-	version := before.mainStamp(before.MainSelection)
-	if expected, queued := ctx.Value(queuedMainVersion{}).(string); queued && expected != version {
-		return proto.Session{}, i18n.Err("assistant-start.main_changed")
-	}
-	handoff, err := s.readHandoff(ctx)
-	if err != nil {
-		return proto.Session{}, err // an unreadable carried choice is not permission to fall back
-	}
-	empty := strings.TrimSpace(p.Text) == "" && len(p.Images) == 0
-	if handoff.From != "" && !empty {
-		cfg := s.effective(ctx, s.settings(ctx))
-		launcher := cmp.Or(p.Launcher, cfg.Launcher)
-		p.Text = s.renderHandoff(ctx, handoff, p.Text, s.models().LauncherAgent(ctx, cfg.MachineID, launcher))
-	}
-	p.MachineID, p.Purpose, p.Main = "", "", false
-	p.Origin, p.OriginRef, p.OpenedBy = OriginUser, "", "" // the main conversation is the user's, whatever channel opened it
-	// A cleared main conversation's pick, unless this start names its own launcher or model.
-	carried := handoff.Pick
-	if carried != nil && (p.Launcher != "" || p.Model != "" || strings.TrimSpace(p.Runtime) != "" || strings.TrimSpace(p.Channel) != "") {
-		carried = nil
-	}
-	if carried != nil && p.ServiceTier != "" && p.Launcher == "" && p.Model == "" {
-		// An unnamed tier can belong only to the client's displayed default, not to this carried setup it did not show.
-		p.ServiceTier = ""
-	}
-	externalCarried := carried != nil && proto.IsExternalLauncher(carried.Launcher)
-	if carried != nil {
-		if externalCarried {
-			ctx, p, handoff, err = s.prepareExternalMain(ctx, p, handoff)
-			if err != nil {
-				return proto.Session{}, models.RefusePick(http.StatusBadRequest, err)
-			}
-		} else if err := s.models().ModelPickRefusal(ctx, s.settings(ctx).MachineID, carried.Launcher, s.models().RequestCtxLang(ctx), true); err != nil {
-			// Ordinary carried picks keep the existing one-refusal behavior. An external choice is retained for retry.
-			return proto.Session{}, models.HandleCarriedPickRefusal(err, func() { s.dropCarriedPick(ctx, handoff) }) // it can't run assistant chats
-		}
-		p.Launcher, p.Model, p.Effort = carried.Launcher, carried.Model, carried.Effort
-	}
-	if p.StartOpID != "" {
-		if _, err := s.updateSettings(ctx, func(v *Settings) error {
-			if v.mainStamp(v.MainSelection) != version {
-				return assistantsettings.ErrProfileConflict
-			}
-			v.MainSelection = v.mainStamp(p.StartOpID.String())
-			return nil
-		}); err != nil {
-			return proto.Session{}, err
-		}
-	}
-	// Pre-inherit overrides before the first send; Always grants stay post-start. External main picks already reserve p.NewSessionID in prepareExternalMain; only an empty id is minted (#41213).
-	from := handoff.From
-	if from == "" && len(before.Former) > 0 {
-		from = before.Former[0].SessionID
-	}
-	if from != "" {
-		p.NewSessionID = cmp.Or(p.NewSessionID, newGuestSessionID())
-		if s.mainAlwaysCopyAllowed(context.WithoutCancel(ctx), from, p.NewSessionID) {
-			_ = s.models().InheritCompactWindowOverrides(context.WithoutCancel(ctx), from, p.NewSessionID)
-		}
-	}
-	sess, err := s.startConversationOn(ctx, p, true)
-	if err != nil {
-		var refused *models.PickError
-		if carried != nil && !externalCarried && errors.As(err, &refused) {
-			s.dropCarriedPick(ctx, handoff) // its model can't reach that launcher's agent (pickedModelRefusal)
-		}
-		return proto.Session{}, err
-	}
-	if externalCarried {
-		kept, persisted := s.models().ModelPickOf(ctx, sess.MachineID, sess.SessionID)
-		if sess.SessionID != p.NewSessionID || !persisted || kept != *carried ||
-			!s.externalMainStartScope(ctx, sess.MachineID, sess.SessionID, *carried) {
-			return proto.Session{}, models.RefusePick(http.StatusBadRequest, i18n.Err("external-adapter.scope_required"))
-		}
-		sess.ModelPick = carried.ProtoPick() // persisted before the node was called
-	} else if carried != nil {
-		s.models().KeepStartPick(ctx, &sess, carried.Launcher, carried.Model, carried.Effort, carried.Runtime, carried.Channel, false)
-	}
-	if err := s.commitMain(ctx, sess, p.StartOpID, version, externalCarried); err != nil {
-		if externalCarried && !errors.Is(err, assistantsettings.ErrProfileConflict) {
-			return proto.Session{}, err
-		}
-		s.logf("assistant: save main: %v", err)
-		return sess, nil // no handoff consumption or transfer for a superseded start
-	}
-	if handoff.From != "" || handoff.Pick != nil {
-		next := mainHandoff{} // used
-		if empty && handoff.From != "" {
-			next, next.For, next.Pick = handoff, sess.SessionID, nil
-		}
-		if err := s.saveHandoff(ctx, next); err != nil {
-			s.logf("assistant: what the old main conversation left: %v", err)
-		}
-	}
-	s.settingsChanged(ctx)
-	if handoff.From != "" {
-		s.handOverMainTasks(context.WithoutCancel(ctx), handoff.From, sess.SessionID) // its open tasks follow (main_handover.go)
-	} else {
-		s.handOverFormerMainTasks(context.WithoutCancel(ctx)) // after /clear: the old main is Former, handoff.From empty
-	}
-	if from != "" && from != sess.SessionID {
-		s.handOverMainAlways(context.WithoutCancel(ctx), from, sess.SessionID) // grants follow once (#16158); overrides already inherited early
-	}
-	return sess, nil
-}
-
-// dropCarriedPick saves h, what a main conversation left, without the pick a /clear carried (clearMain): it can't run,
-// or New main chat starts on the default. The caller holds s.main.mu.
-func (s *Service) dropCarriedPick(ctx context.Context, h mainHandoff) {
-	h.Pick = nil
-	if err := s.saveHandoff(ctx, h); err != nil {
-		s.logf("assistant: drop the cleared main conversation's model pick: %v", err)
-	}
-}
-
-// newMain puts the main conversation away: what it left is kept for the next one (carry), it is no longer the main
-// one, renamed and archived. The next message to the main conversation starts a new one (startMain). It answers the
-// old conversation's id ("" when there was none) and whether anything of it is carried over.
-func (s *Service) newMain(ctx context.Context, carry bool, expect string) (string, bool, error) {
-	return s.replaceMain(ctx, carry, expect, nil)
-}
-
-// replaceMain is the common New main chat cutover. Maintenance supplies an already read summary and rechecks
-// eligibility here, under the same lock as manual replacement, clearing and starting a main conversation.
-func (s *Service) replaceMain(ctx context.Context, carry bool, expect string, rotation *idleMainRotation) (string, bool, error) {
-	if rotation == nil {
-		s.main.mu.Lock()
-	} else if !s.main.mu.TryLock() {
-		return "", false, &rpc.Error{Code: "busy", Message: i18n.T(s.lang(ctx), "assistant-start.main_busy")}
-	}
-	defer s.main.mu.Unlock()
-	cfg := s.settings(ctx)
-	old := cfg.Main
-	if expect != "" && expect != old {
-		return "", false, &rpc.Error{Code: "main_changed", Message: i18n.T(s.lang(ctx), "assistant-start.main_changed")}
-	}
-	if old == "" {
-		if h := s.loadHandoff(ctx); h.Pick != nil { // after /clear: the next one starts fresh, on the default
-			s.dropCarriedPick(ctx, h)
-		}
-		return "", false, nil
-	}
-	if rotation != nil {
-		ref := rotation.ref
-		if !isMainSession(cfg, ref.MachineID, ref.SessionID) {
-			return "", false, &rpc.Error{Code: "main_changed", Message: i18n.T(s.lang(ctx), "assistant-start.main_changed")}
-		}
-		row, idle := s.idleRotationSession(ctx, ref, rotation.checkAt, rotation.policy.minutes)
-		if !idle || idleAutoRotateOf(cfg) != rotation.policy || row.Rev != rotation.row.Rev ||
-			!row.UpdatedAt.Equal(rotation.row.UpdatedAt) || !s.conversationGuard.reserveRotation(rotation.watch) {
-			return "", false, &rpc.Error{Code: "busy", Message: i18n.T(s.lang(ctx), "assistant-start.main_busy")}
-		}
-		rotation.handoff.Until = time.Now().UTC()
-		if err := s.putAwayIdleMain(ctx, rotation); err != nil {
-			return "", false, err
-		}
-		return old, rotation.handoff.Summary != "" || len(rotation.handoff.Recent) > 0, nil
-	}
-	machine, c, found := s.findSession(ctx, old, cfg.mainRouteMachine())
-	if found && (c.Status == proto.StatusWorking || (c.Compaction != nil && c.Compaction.State == proto.CompactionRunning)) {
-		return "", false, &rpc.Error{Code: "busy", Message: i18n.T(s.lang(ctx), "assistant-start.main_busy")}
-	}
-	if !found {
-		machine = cfg.mainRouteMachine()
-	}
-	now := time.Now().UTC()
-	handoff := mainHandoff{From: old, MachineID: machine, Until: now}
-	if carry && (found || s.historyKnown(ctx, machine, old)) {
-		var err error
-		handoff, err = s.prepareMainHandoff(ctx, machine, old)
-		handoff.Until = now
-		if err != nil {
-			s.logf("assistant: what the main conversation left: %v", err)
-		}
-	}
-	if err := s.saveHandoff(ctx, handoff); err != nil {
-		return "", false, err
-	}
-	if err := s.putAwayMain(ctx, machine, old, now); err != nil {
-		return "", false, err
-	}
-	carried := handoff.Summary != "" || len(handoff.Recent) > 0
-	s.logf("assistant: main conversation %s put away (carried over: %v)", short(old), carried)
-	return old, carried, nil
-}
-
-// prepareMainHandoff reads what the next main conversation carries over from old: the summary and the recent messages,
-// those of the background rounds left out while assistant.main_handoff_skips_background is on.
-func (s *Service) prepareMainHandoff(ctx context.Context, machine, old string) (mainHandoff, error) {
-	read, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var handoff mainHandoff
-	params := map[string]any{"session_id": old}
-	if s.settings(ctx).MainHandoffSkipsBackground {
-		// a node from before it ignores the flag and hands over every round, as before
-		params["skip_background"] = true
-	}
-	err := s.call(read, machine, DeviceAssistantHandoff, params, &handoff)
-	handoff.From, handoff.MachineID = old, machine
-	return boundLogicalHandoff(handoff, true), err
-}
-
-// clearMain clears the main conversation's context in place (the apps' "Clear context" and /clear, as Cindy's /clear
-// does): it is put away as newMain puts it, with no summary carried over, then its process is closed whether it works or
-// not (a turn stops, and nothing it ran in the background starts another turn there) and a question it waits on is
-// taken back. What an earlier newMain left for the next conversation is dropped too, so the next message to the main
-// conversation starts a new one with a fresh context (startMain): no --resume, no handoff. Its model pick goes with it
-// (mainHandoff.Pick): the context is cleared, not the model the user picked. Nothing is deleted, and the work it handed
-// out (tasks, their Agents) goes on. It answers the old conversation's id ("" when there was none).
-func (s *Service) clearMain(ctx context.Context, expect string) (string, error) {
-	// past the checks it goes through as one change, even when the app stops waiting for the answer
-	ctx = context.WithoutCancel(ctx)
-	old, machine, c, found, err := s.clearMainLocked(ctx, expect)
-	if err != nil || old == "" {
-		return old, err
-	}
-	// after the lock: the node may be slow, and every message to the main conversation waits on that lock
-	if found {
-		s.closeMain(ctx, machine, c)
-	}
-	s.logf("assistant: main conversation %s cleared", short(old))
-	return old, nil
-}
-
-// clearMainLocked is clearMain's change under s.main.mu: the check, the handoff dropped and the conversation put away.
-func (s *Service) clearMainLocked(ctx context.Context, expect string) (old, machine string, c proto.Session, found bool, err error) {
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
-	cfg := s.settings(ctx)
-	old = cfg.Main
-	if expect != "" && expect != old {
-		return "", "", c, false, &rpc.Error{Code: "main_changed", Message: i18n.T(s.lang(ctx), "assistant-start.main_changed")}
-	}
-	cleared := mainHandoff{}
-	if old == "" {
-		h, readErr := s.readHandoff(ctx)
-		if readErr != nil {
-			return "", "", c, false, readErr
-		}
-		cleared.Pick = h.Pick // cleared again before a new one started: the pick still waits for it
-		if h.Pick != nil && proto.IsExternalLauncher(h.Pick.Launcher) {
-			cleared.For = h.For // a failed external start keeps its manager-reserved ID
-		}
-	} else if p, ok := s.models().ModelPickOf(ctx, cfg.mainRouteMachine(), old); ok {
-		cleared.Pick = &p // the context is cleared, not the model the user picked for the main conversation
-	}
-	if err := s.saveHandoff(ctx, cleared); err != nil {
-		return "", "", c, false, err
-	}
-	if old == "" {
-		if cfg.MainRotatedFrom != nil || cfg.MainSelection != "" {
-			_, err := s.updateSettingsSaveChecked(ctx, func(v *Settings) error { v.MainRotatedFrom = nil; return nil }, profileEditOptions{selectMain: true})
-			if err != nil {
-				return "", "", c, false, err
-			}
-			s.settingsChanged(ctx)
-		}
-		return "", "", c, false, nil
-	}
-	machine, c, found = s.findSession(ctx, old, cfg.mainRouteMachine())
-	if !found {
-		machine = cfg.mainRouteMachine()
-	}
-	if database, ok := s.store().(*db.DB); ok {
-		_, _ = database.PauseConversationShares(context.WithoutCancel(ctx), machine, old, "conversation_cleared")
-	}
-	if err := s.putAwayMain(ctx, machine, old, time.Now().UTC()); err != nil {
-		return "", "", c, false, err
-	}
-	return old, machine, c, found, nil
-}
-
-// closeMain ends the main conversation's process once clearMain has put it away: its turn stops as with the Stop
-// button, and a waiting question or delete confirmation is taken back. Only Persona's own headless process is closed:
-// a terminal session is the user's, and the node's session.close would close that terminal. Unlike the Stop button it
-// does not stop a Feishu request the conversation reports on (UserStopped): that would interrupt the Agents working on
-// the tasks it handed out, which a clear leaves running. A failure is only logged: an offline machine runs no turn.
-func (s *Service) closeMain(ctx context.Context, machine string, c proto.Session) {
-	s.withdrawWaitingCards(c.SessionID)
-	if c.PaneID != "" {
-		return
-	}
-	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	if err := s.call(cctx, machine, "session.close", map[string]any{"session_id": c.SessionID}, nil); err != nil {
-		s.logf("assistant: close the main conversation %s: %v", short(c.SessionID), err)
-	}
-}
-
-// putAwayMain makes old no longer the main conversation: first among the former ones (its machine keeps listing it),
-// renamed "旧主对话 · 至 M月D日" by the user's hand (autonaming leaves it) and archived; sending to it again brings it back
-// (unarchiveOnSend). The caller holds s.main.mu.
-func (s *Service) putAwayMain(ctx context.Context, machine, old string, now time.Time) error {
-	if _, err := s.updateSettings(ctx, func(v *Settings) error {
-		*v = s.profileDefaults(ctx, *v)
-		markMainAway(v, machine, old, now)
-		v.MainRotatedFrom = nil
-		return nil
-	}); err != nil {
-		return err
-	}
-	s.renameFormerMain(ctx, machine, old, now)
-	if _, err := s.setArchived(ctx, machine, old, true, titleByUser); err != nil {
-		s.logf("assistant: archive the old main conversation %s: %v", short(old), err)
-	}
-	s.settingsChanged(ctx)
-	return nil
-}
-
-func markMainAway(v *Settings, machine, old string, now time.Time) {
-	v.Main, v.MainMachineID = "", ""
-	former := []FormerMain{{MachineID: machine, SessionID: old, Until: now}}
-	for _, f := range v.Former {
-		if f.SessionID != old && len(former) < maxFormerMains {
-			former = append(former, f)
-		}
-	}
-	v.Former = former
-}
-
-func (s *Service) renameFormerMain(ctx context.Context, machine, old string, now time.Time) {
-	local := now.In(s.location(ctx))
-	s.titleSet(machine, old, fmt.Sprintf("旧主对话 · 至 %d月%d日", local.Month(), local.Day()), titleByUser)
-}
-
 // findSession is the session id on the machine preferred, else on any machine (false when none lists it).
 func (s *Service) findSession(ctx context.Context, id, preferred string) (string, proto.Session, bool) {
 	machines := []string{preferred}
@@ -1444,43 +986,6 @@ func (s *Service) findSession(ctx context.Context, id, preferred string) (string
 		}
 	}
 	return "", proto.Session{}, false
-}
-
-// handoffForAgent is the text of a message to conversation sid: with what the old main conversation left before it
-// when sid is the new main one that was started empty and this is the first message to it.
-func (s *Service) handoffForAgent(ctx context.Context, sid, agent, text string) string {
-	if sid == "" {
-		return text
-	}
-	s.main.mu.Lock()
-	defer s.main.mu.Unlock()
-	handoff := s.loadHandoff(ctx)
-	if handoff.From == "" || handoff.For != sid {
-		return text
-	}
-	if err := s.saveHandoff(ctx, mainHandoff{}); err != nil {
-		s.logf("assistant: clear what the old main conversation left: %v", err)
-		return text
-	}
-	return s.renderHandoff(ctx, handoff, text, agent)
-}
-
-// renderHandoff puts what the old main conversation left before text (prompts/assistant/main_handoff).
-func (s *Service) renderHandoff(ctx context.Context, handoff mainHandoff, text, agent string) string {
-	hp := prompts.MainHandoff{FromID: handoff.From, Summary: handoff.Summary, Text: text}
-	local := handoff.Until.In(s.location(ctx))
-	hp.Until = fmt.Sprintf("%d月%d日 %02d:%02d", local.Month(), local.Day(), local.Hour(), local.Minute())
-	for _, t := range handoff.Recent {
-		hp.Recent = append(hp.Recent, prompts.HandoffTurn{Role: t.Role, Text: t.Text})
-	}
-	if agent == agentprompt.Antigravity {
-		if ordered, ok := agentprompt.WorkflowCommand(text); ok {
-			hp.Text = ""
-			context := strings.TrimSpace(prompts.RenderMainHandoff(hp))
-			return agentprompt.WithContext(agent, ordered, context)
-		}
-	}
-	return prompts.RenderMainHandoff(hp)
 }
 
 // ---- the routes ----
@@ -1610,12 +1115,7 @@ func (s *Service) reconcileAppConversationStart(ctx context.Context, lang i18n.L
 				s.models().ReconcileStartPick(cctx, &sess, app.Start.Launcher, app.Start.Model, app.Start.Effort, app.Start.Runtime, app.Start.Channel, app.Start.Purpose != "")
 			}
 			if app.Start.Main {
-				s.main.mu.Lock()
-				err := s.commitMain(cctx, sess, opID, "", false)
-				s.main.mu.Unlock()
-				if err == nil {
-					s.settingsChanged(cctx)
-				}
+				s.mainConversation().CommitReconciled(cctx, sess, opID)
 			} else if app.ReportTasks {
 				s.markReporter(cctx, sess.MachineID, sess.SessionID)
 			}
@@ -1686,7 +1186,7 @@ func (s *Service) startRoutes() {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("space %q: not a registered space", in.Space))
 			return
 		}
-		if in.Space != "" && s.trackPolicy(ctx, in.Space).HideFromExtensions && r.Header.Get(RoleHeader) == roleExtension { // a start is a control: trust and grants widen reads only
+		if in.Space != "" && s.trackPolicy(ctx, in.Space).HidesFromExtensions() && r.Header.Get(RoleHeader) == roleExtension { // a start is a control: trust and grants widen reads only
 			apierr.WriteCode(w, http.StatusForbidden, "permission_denied", i18n.Err("apierr-apierr.health_start_forbidden"))
 			return
 		}
@@ -1725,11 +1225,13 @@ func (s *Service) startRoutes() {
 			return
 		}
 		store := startops.StoreOf(s.store())
-		s.main.startOps.ServeStart(ctx, store, w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
+		s.startingAssistants.Receipts().ServeStart(ctx, store, w, r, p, 110*time.Second, func(execCtx context.Context, lang i18n.Lang, opID proto.StartOpID) startops.Outcome {
 			launch := p
 			launch.Start.StartOpID = opID
 			execCtx, attempt := startops.Track(execCtx, store)
+			started := time.Now()
 			result, err := s.launchAppConversation(execCtx, launch)
+			attempt.LogFailure(execCtx, s.logf, started, err)
 			if launch.Start.Task && result.Session.SessionID != "" && err != nil {
 				return taskapp.ConversationFailure(lang, result.Session, err)
 			}
@@ -1765,7 +1267,7 @@ func (s *Service) startRoutes() {
 	s.handle("POST /api/v1/assistant/main/new", func(w http.ResponseWriter, r *http.Request) {
 		if carry, expect, err := startops.DecodeMainNew(w, r); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
-		} else if old, carried, err := s.newMain(r.Context(), carry, expect); err != nil {
+		} else if old, carried, err := s.mainConversation().Renew(r.Context(), carry, expect); err != nil {
 			apierr.Call(w, err)
 		} else {
 			apierr.WriteJSON(w, map[string]any{"ok": true, "archived": old, "carried": carried})
@@ -1774,7 +1276,7 @@ func (s *Service) startRoutes() {
 	s.handle("POST /api/v1/assistant/main/clear", func(w http.ResponseWriter, r *http.Request) {
 		if expect, err := startops.DecodeMainExpect(w, r); err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
-		} else if old, err := s.clearMain(r.Context(), expect); err != nil {
+		} else if old, err := s.mainConversation().Clear(r.Context(), expect); err != nil {
 			apierr.Call(w, err)
 		} else {
 			apierr.WriteJSON(w, map[string]any{"ok": true, "archived": old})
@@ -1939,7 +1441,7 @@ func (s *Service) sendParams(ctx context.Context, p SendParams) (map[string]any,
 
 // sendParamsOwn is sendParams, and whether the message's text holds only the sender's own words as it goes (own,
 // workspace_mention.go fillWorkspaces): no context block an app put in it, workspace mentions aside where they were
-// filled in, and not what the old main conversation left (handoffForAgent). A text that is not filled in (a guest's, a
+// filled in, and not what the old main conversation left (mainchat's FirstMessage). A text that is not filled in (a guest's, a
 // conversation the manager does not list) is the sender's only with no context block at all.
 func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]any, bool, error) {
 	params := p.Params
@@ -2074,7 +1576,7 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 		}
 		left := text
 		if main {
-			left = s.handoffForAgent(ctx, p.SessionID, agent, text)
+			left = s.mainConversation().FirstMessage(ctx, p.SessionID, agent, text)
 		} else {
 			left = s.directions.handoffs.ConsumeForAgent(ctx, directionHandoffHost{s}, p.SessionID, agent, text)
 		}
@@ -2384,66 +1886,6 @@ func (s *Service) externalSessionScope(ctx context.Context, machine, sid string)
 	return true
 }
 
-type externalMainStartKey struct{}
-
-type externalMainStart struct {
-	session string
-	pick    models.ModelPick
-}
-
-// externalMainStartScope is a one-start authority made only by startMain under its lock.
-// The persisted handoff, not a client's main flag or session ID, proves the cleared choice.
-func (s *Service) externalMainStartScope(ctx context.Context, machine, sid string, pick models.ModelPick) bool {
-	start, ok := ctx.Value(externalMainStartKey{}).(externalMainStart)
-	if !ok || start.session != sid || start.pick != pick || pick.MachineID != machine || sid == "" {
-		return false
-	}
-	cfg, known := s.savedSettings(ctx)
-	cfg = s.effective(ctx, cfg)
-	if !known || cfg.Main != "" && (cfg.Main != sid || cfg.mainRouteMachine() != machine) {
-		return false
-	}
-	h, err := s.readHandoff(ctx)
-	return err == nil && h.From == "" && h.For == sid && h.Pick != nil && *h.Pick == pick && s.externalSessionScope(ctx, machine, sid)
-}
-
-// prepareExternalMain reserves the cleared choice's new ID before any node call. A failed
-// start keeps this reservation, so retries and manager restarts cannot change its source.
-func (s *Service) prepareExternalMain(ctx context.Context, p StartParams, h mainHandoff) (context.Context, StartParams, mainHandoff, error) {
-	if h.Pick == nil || h.Pick.Model == "" {
-		return ctx, p, h, i18n.Err("external-adapter.scope_required")
-	}
-	if h.For == "" {
-		h.For = newGuestSessionID()
-		if err := s.saveHandoff(ctx, h); err != nil {
-			return ctx, p, h, err
-		}
-	}
-	ctx = context.WithValue(ctx, externalMainStartKey{}, externalMainStart{session: h.For, pick: *h.Pick})
-	if !s.externalMainStartScope(ctx, h.Pick.MachineID, h.For, *h.Pick) {
-		return ctx, p, h, i18n.Err("external-adapter.scope_required")
-	}
-	conflict := false
-	if err := s.models().UpdateModelPick(ctx, h.For, func(current models.ModelPick, had bool) (*models.ModelPick, bool) {
-		if had && current != *h.Pick {
-			conflict = true
-			return nil, false // the user changed this reserved conversation while its start was being retried
-		}
-		return h.Pick, true
-	}); err != nil {
-		return ctx, p, h, err
-	}
-	if conflict {
-		return ctx, p, h, i18n.Err("external-adapter.scope_required")
-	}
-	ctx, err := s.models().ExternalPickContext(ctx, h.Pick.MachineID, h.For, *h.Pick)
-	if err != nil {
-		return ctx, p, h, err
-	}
-	p.MachineID, p.NewSessionID = h.Pick.MachineID, h.For
-	return ctx, p, h, nil
-}
-
 type externalSpaceStartKey struct{}
 type externalSpaceStart struct {
 	machine, session, space string
@@ -2457,7 +1899,7 @@ func (s *Service) externalSpaceStartScope(ctx context.Context, machine, sid stri
 }
 
 func (s *Service) externalStartScope(ctx context.Context, machine, sid string, pick models.ModelPick) bool {
-	return s.externalMainStartScope(ctx, machine, sid, pick) || s.externalSpaceStartScope(ctx, machine, sid, pick)
+	return s.mainConversation().GrantsExternalStart(ctx, machine, sid, pick) || s.externalSpaceStartScope(ctx, machine, sid, pick)
 }
 
 func (s *Service) prepareExternalSpace(ctx context.Context, machine string, p StartParams) (context.Context, StartParams, *models.ModelPick, func(), error) {

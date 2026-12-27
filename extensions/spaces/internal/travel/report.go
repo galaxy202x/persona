@@ -204,7 +204,12 @@ func (r *Report) plan(e *kernel.Entity, z zones) Plan {
 		p.TimeProblem = BadDate
 		return p
 	}
-	if p.StartClock == "" && p.EndClock == "" && p.EndDate == "" && p.StartZone == "" && p.EndZone == "" {
+	if p.StartClock == "" && p.EndClock == "" && p.StartZone == "" && p.EndZone == "" {
+		// A DATE range stores its last included day. iCalendar uses
+		// the following day as the exclusive DTEND.
+		if p.EndDate != "" && (p.EndDate < p.Date || p.EndDate == "9999-12-31") {
+			p.TimeProblem = BadDate
+		}
 		return p
 	}
 	if p.StartClock == "" || p.EndClock == "" {

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_untitled_chat">Untitled chat</string>
+    <string name="spacepro_untitled_session">Untitled session</string>
+    <string name="spacepro_agents_this_computer">this computer</string>
+    <string name="spacepro_agents_waiting_visible">Only sessions that need you are shown</string>
+    <string name="spacepro_agents_pop_out">Open %1$s in a separate window</string>
+    <string name="spacepro_agents_remote_screen">View the screen on %1$s</string>
+    <string name="spacepro_agents_start_with">Start a session with %1$s</string>
+    <plurals name="spacepro_agents_sessions">
+        <item quantity="one">%1$d session</item>
+        <item quantity="other">%1$d sessions</item>
+    </plurals>
+    <plurals name="spacepro_agents_waiting_sessions">
+        <item quantity="one">%1$d session needs you</item>
+        <item quantity="other">%1$d sessions need you</item>
+    </plurals>
+    <plurals name="spacepro_agents_pending_requests">
+        <item quantity="one">%1$d pending request</item>
+        <item quantity="other">%1$d pending requests</item>
+    </plurals>
+</resources>

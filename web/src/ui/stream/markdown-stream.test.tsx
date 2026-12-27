@@ -11,8 +11,8 @@ import "rehype-highlight";
 import "lowlight";
 
 const motion = vi.hoisted(() => ({ on: true }));
-vi.mock("./motion", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./motion")>()),
+vi.mock("./reply-motion", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./reply-motion")>()),
   useReplyMotion: () => motion.on,
 }));
 

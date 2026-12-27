@@ -124,6 +124,9 @@ describe("系统通知", () => {
     expect(posted).toEqual([{ title: "ask 需要你", body: "ask 的最后一句", tag: "m/ask#needs" }]);
     await act(async () => void vi.advanceTimersByTime(SETTLE_MS + BATCH_QUIET_MS + 10));
     expect(posted.map((p) => p.title)).toEqual(["ask 需要你", "long 已完成"]);
+    notifications[1]!.onclick?.();
+    expect(location.pathname).toBe("/s/m/long");
+    expect(location.search).toBe("");
   });
 
   it("页面在前台时不发", async () => {
@@ -174,6 +177,7 @@ describe("Always show system notifications (#2451)", () => {
     expect(posted).toEqual([{ title: "a 需要你", body: "a 的最后一句", tag: "m/a#needs" }]);
     act(() => notifications[0].onclick?.());
     expect(location.pathname).toBe("/s/m/a");
+    expect(location.search).toBe("");
   });
 
   it("posts while another tab is in front", async () => {
@@ -328,11 +332,41 @@ describe("已在需要你时又来一张卡（#4058）", () => {
     await show([session("a", "working")]);
     await show([session("a", "needs_you")], []);
     expect(posted.map((p) => p.title)).toEqual(["a 需要你"]);
+    notifications[0]!.onclick?.();
+    expect(location.pathname).toBe("/s/m/a");
+    expect(location.search).toBe("");
     vi.setSystemTime(T0 + 10_000);
     await show([session("a", "needs_you")], [perm]);
     expect(posted.at(-1)).toEqual({ title: "a 需要你的授权", body: "go test ./...", tag: "m/a#needs" });
     await show([session("a", "needs_you")], [perm, { ...ask, id: "q2" }]);
     expect(posted.at(-1)?.title).toBe("a 向你提问");
+  });
+
+  it("a bare needs transition uses the pending interaction's chat route even without an event card", async () => {
+    await show([session("a", "working")], [ask]);
+    await show([session("a", "needs_you")], [ask]);
+    expect(posted.map((p) => p.tag)).toEqual(["m/a#needs"]);
+    notifications[0]!.onclick?.();
+    expect(location.pathname).toBe("/s/m/a");
+    expect(location.search).toBe("?view=chat");
+  });
+
+  it("a bare needs transition for a reply still awaiting its answer opens chat", async () => {
+    await show([session("a", "working")]);
+    await show([{ ...session("a", "needs_you"), awaits_reply: true }], []);
+    expect(posted.map((p) => p.tag)).toEqual(["m/a#needs"]);
+    notifications[0]!.onclick?.();
+    expect(location.pathname).toBe("/s/m/a");
+    expect(location.search).toBe("?view=chat");
+  });
+
+  it("a bare needs transition with the host's waiting reason opens chat", async () => {
+    await show([session("a", "working")]);
+    await show([{ ...session("a", "needs_you"), attention_reason: "Approve the dialog on this computer" }], []);
+    expect(posted.map((p) => p.tag)).toEqual(["m/a#needs"]);
+    notifications[0]!.onclick?.();
+    expect(location.pathname).toBe("/s/m/a");
+    expect(location.search).toBe("?view=chat");
   });
 
   it("刚打开页面时已有的卡不弹", async () => {
@@ -445,6 +479,7 @@ describe("the hub's notify events: the assistant's conversations (#8145)", () =>
     expect(posted).toEqual([{ title: "Persona is asking you", body: "Persona · hub\nMove tomorrow's meeting?", tag: "server/main#needs" }]);
     notifications[0].onclick?.();
     expect(window.location.pathname).toBe("/s/server/main");
+    expect(window.location.search).toBe("?view=chat");
     closed.length = 0; // the click closed it
     await show([], []);
     expect(closed).toEqual(["Persona is asking you"]);

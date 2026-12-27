@@ -582,29 +582,90 @@ export function resolveDiagram(item: Record<string, Object>, model: Record<strin
   };
 }
 
+const SAFE_SVG_PATH_RE: RegExp = /^[MmLlHhVvCcSsQqTtAaZz0-9eE.,+\-\s]+$/;
+const SVG_PATH_COMMANDS: string = 'MmLlHhVvCcSsQqTtAaZz';
+
+interface ParsedSvgNumber {
+  readonly value: number;
+  readonly next: number;
+}
+
+function isSvgSeparator(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === '\f' || ch === ',';
+}
+
+function isAsciiDigit(ch: string): boolean {
+  return ch >= '0' && ch <= '9';
+}
+
+function readSvgNumber(d: string, start: number): ParsedSvgNumber | undefined {
+  const len = d.length;
+  let i = start;
+  if (i < len && (d[i] === '+' || d[i] === '-')) i++;
+  let digits = 0;
+  while (i < len && isAsciiDigit(d[i])) {
+    i++;
+    digits++;
+  }
+  if (i < len && d[i] === '.') {
+    i++;
+    while (i < len && isAsciiDigit(d[i])) {
+      i++;
+      digits++;
+    }
+  }
+  if (digits === 0) return undefined;
+  if (i < len && (d[i] === 'e' || d[i] === 'E')) {
+    i++;
+    if (i < len && (d[i] === '+' || d[i] === '-')) i++;
+    let expDigits = 0;
+    while (i < len && isAsciiDigit(d[i])) {
+      i++;
+      expDigits++;
+    }
+    if (expDigits === 0) return undefined;
+  }
+  const value = Number(d.slice(start, i));
+  if (!Number.isFinite(value)) return undefined;
+  return { value: value, next: i };
+}
+
 /**
- * Parses a safe subset of SVG path `d` commands (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `Q/q`, `Z/z`)
- * for deterministic ArkUI `CanvasRenderingContext2D` drawing.
+ * Parses SVG 1.1 path `d` commands (`M/m`, `L/l`, `H/h`, `V/v`, `C/c`, `S/s`, `Q/q`, `T/t`, `A/a`, `Z/z`)
+ * strictly (including compact single-bit `A`/`a` arc flags) for deterministic ArkUI Canvas 2D drawing.
+ * Returns `[]` if `d` contains disallowed characters or malformed syntax.
  */
 export function parseSafeSvgPath(d: string): SvgPathCommand[] {
-  if (!d || d.length > DIAGRAM_MAX_PATH_LEN) return [];
+  if (!d || d.length > DIAGRAM_MAX_PATH_LEN || !SAFE_SVG_PATH_RE.test(d)) return [];
   const commands: SvgPathCommand[] = [];
-  const tokenRe = /([MmLlHhVvCcQqZz])|([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)/g;
+  const len = d.length;
   let currentCmd = '';
   let currentArgs: number[] = [];
-  let match: RegExpExecArray | null = tokenRe.exec(d);
-  while (match !== null) {
-    if (match[1]) {
+  let i = 0;
+  while (i < len) {
+    while (i < len && isSvgSeparator(d[i])) i++;
+    if (i >= len) break;
+    const ch = d[i];
+    if (SVG_PATH_COMMANDS.indexOf(ch) >= 0) {
       if (currentCmd) {
         commands.push({ cmd: currentCmd, args: currentArgs });
       }
-      currentCmd = match[1];
+      currentCmd = ch;
       currentArgs = [];
-    } else if (match[2] && currentCmd) {
-      const n = Number(match[2]);
-      if (Number.isFinite(n)) currentArgs.push(n);
+      i++;
+      continue;
     }
-    match = tokenRe.exec(d);
+    if (!currentCmd || currentCmd === 'Z' || currentCmd === 'z') return [];
+    if ((currentCmd === 'A' || currentCmd === 'a') && (currentArgs.length % 7 === 3 || currentArgs.length % 7 === 4)) {
+      if (ch !== '0' && ch !== '1') return [];
+      currentArgs.push(ch === '1' ? 1 : 0);
+      i++;
+      continue;
+    }
+    const parsed = readSvgNumber(d, i);
+    if (!parsed) return [];
+    currentArgs.push(parsed.value);
+    i = parsed.next;
   }
   if (currentCmd) {
     commands.push({ cmd: currentCmd, args: currentArgs });
@@ -612,13 +673,120 @@ export function parseSafeSvgPath(d: string): SvgPathCommand[] {
   return commands;
 }
 
+function svgVectorAngle(ux: number, uy: number, vx: number, vy: number): number {
+  const dot = ux * vx + uy * vy;
+  const denom = Math.sqrt((ux * ux + uy * uy) * (vx * vx + vy * vy));
+  const ratio = denom > 0 ? Math.max(-1, Math.min(1, dot / denom)) : 1;
+  const sign = (ux * vy - uy * vx) < 0 ? -1 : 1;
+  return sign * Math.acos(ratio);
+}
+
+/**
+ * Converts an SVG 1.1 elliptical arc (`A`/`a`) into cubic Bezier Canvas 2D segments
+ * per W3C SVG 1.1 Implementation Notes F.6.5/F.6.6 (or `lineTo` when a radius is 0).
+ */
+function appendSvgArcSegments(
+  x1: number,
+  y1: number,
+  rawRx: number,
+  rawRy: number,
+  phiDeg: number,
+  largeArc: boolean,
+  sweep: boolean,
+  x2: number,
+  y2: number,
+  out: SvgPathSegment[]
+): void {
+  if (x1 === x2 && y1 === y2) return;
+  let rx = Math.abs(rawRx);
+  let ry = Math.abs(rawRy);
+  if (rx === 0 || ry === 0) {
+    out.push({ op: 'lineTo', args: [x2, y2] });
+    return;
+  }
+  const phi = (phiDeg % 360) * Math.PI / 180;
+  const cosPhi = Math.cos(phi);
+  const sinPhi = Math.sin(phi);
+  const dx2 = (x1 - x2) / 2;
+  const dy2 = (y1 - y2) / 2;
+  const x1p = cosPhi * dx2 + sinPhi * dy2;
+  const y1p = -sinPhi * dx2 + cosPhi * dy2;
+
+  const x1pSq = x1p * x1p;
+  const y1pSq = y1p * y1p;
+  const rxSq0 = rx * rx;
+  const rySq0 = ry * ry;
+  if (!Number.isFinite(rxSq0) || !Number.isFinite(rySq0) || !Number.isFinite(x1pSq) || !Number.isFinite(y1pSq)) {
+    out.push({ op: 'lineTo', args: [x2, y2] });
+    return;
+  }
+  const lambda = x1pSq / rxSq0 + y1pSq / rySq0;
+  if (lambda > 1) {
+    const scale = Math.sqrt(lambda);
+    rx *= scale;
+    ry *= scale;
+  }
+
+  const rxSq = rx * rx;
+  const rySq = ry * ry;
+  const prodSq = rxSq * rySq;
+  const den = rxSq * y1pSq + rySq * x1pSq;
+  if (den === 0 || !Number.isFinite(prodSq) || !Number.isFinite(den)) {
+    out.push({ op: 'lineTo', args: [x2, y2] });
+    return;
+  }
+  const num = Math.max(0, prodSq - rxSq * y1pSq - rySq * x1pSq);
+  const coef = (largeArc === sweep ? -1 : 1) * Math.sqrt(num / den);
+  const cxp = coef * (rx * y1p) / ry;
+  const cyp = coef * -(ry * x1p) / rx;
+
+  const arcCx = cosPhi * cxp - sinPhi * cyp + (x1 + x2) / 2;
+  const arcCy = sinPhi * cxp + cosPhi * cyp + (y1 + y2) / 2;
+
+  const ux = (x1p - cxp) / rx;
+  const uy = (y1p - cyp) / ry;
+  const vx = (-x1p - cxp) / rx;
+  const vy = (-y1p - cyp) / ry;
+  const theta1 = svgVectorAngle(1, 0, ux, uy);
+  let dTheta = svgVectorAngle(ux, uy, vx, vy);
+  if (!sweep && dTheta > 0) dTheta -= 2 * Math.PI;
+  else if (sweep && dTheta < 0) dTheta += 2 * Math.PI;
+
+  const segs = Math.max(1, Math.min(4, Math.ceil(Math.abs(dTheta) / (Math.PI / 2))));
+  const delta = dTheta / segs;
+  const alpha = (4 / 3) * Math.tan(delta / 4);
+  for (let s = 0; s < segs; s++) {
+    const t1 = theta1 + s * delta;
+    const t2 = t1 + delta;
+    const cos1 = Math.cos(t1);
+    const sin1 = Math.sin(t1);
+    const cos2 = Math.cos(t2);
+    const sin2 = Math.sin(t2);
+    const e1x = cos1 - alpha * sin1;
+    const e1y = sin1 + alpha * cos1;
+    const e2x = cos2 + alpha * sin2;
+    const e2y = sin2 - alpha * cos2;
+    const c1x = cosPhi * (rx * e1x) - sinPhi * (ry * e1y) + arcCx;
+    const c1y = sinPhi * (rx * e1x) + cosPhi * (ry * e1y) + arcCy;
+    const c2x = cosPhi * (rx * e2x) - sinPhi * (ry * e2y) + arcCx;
+    const c2y = sinPhi * (rx * e2x) + cosPhi * (ry * e2y) + arcCy;
+    const endX = s === segs - 1 ? x2 : cosPhi * (rx * cos2) - sinPhi * (ry * sin2) + arcCx;
+    const endY = s === segs - 1 ? y2 : sinPhi * (rx * cos2) + cosPhi * (ry * sin2) + arcCy;
+    if (Number.isFinite(c1x) && Number.isFinite(c1y) && Number.isFinite(c2x) && Number.isFinite(c2y) &&
+      Number.isFinite(endX) && Number.isFinite(endY)) {
+      out.push({ op: 'bezierCurveTo', args: [c1x, c1y, c2x, c2y, endX, endY] });
+    }
+  }
+}
+
 /**
  * Expands parsed SVG path commands into absolute Canvas 2D path operations per the SVG Path spec:
  * - `M`/`m`: first coordinate pair emits `moveTo`; subsequent pairs emit implicit `L`/`l` (`lineTo`).
  * - `L`/`l`: consumes all coordinate pairs (2 args per step).
  * - `H`/`h` and `V`/`v`: consumes each coordinate individually (1 arg per step).
- * - `Q`/`q`: consumes all 4-coordinate quadratic curve tuples (4 args per step).
- * - `C`/`c`: consumes all 6-coordinate cubic Bezier tuples (6 args per step).
+ * - `Q`/`q` and `T`/`t`: quadratic and smooth reflected quadratic curves (4 / 2 args per step).
+ * - `C`/`c` and `S`/`s`: cubic and smooth reflected cubic Bezier curves (6 / 4 args per step).
+ * - `A`/`a`: elliptical arcs expanded into cubic Bezier segments (7 args per step).
  * - `Z`/`z`: emits `closePath` and resets the current point to the active subpath start.
  */
 export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegment[] {
@@ -627,6 +795,9 @@ export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegmen
   let cy = 0;
   let sx = 0;
   let sy = 0;
+  let lastCtrlX = 0;
+  let lastCtrlY = 0;
+  let lastCmd = '';
   for (let i = 0; i < commands.length; i++) {
     const c = commands[i];
     const a = c.args;
@@ -637,10 +808,12 @@ export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegmen
       sx = cx;
       sy = cy;
       out.push({ op: 'moveTo', args: [cx, cy] });
+      lastCmd = c.cmd;
       for (let k = 2; k + 1 < a.length; k += 2) {
         cx = rel ? cx + a[k] : a[k];
         cy = rel ? cy + a[k + 1] : a[k + 1];
         out.push({ op: 'lineTo', args: [cx, cy] });
+        lastCmd = rel ? 'l' : 'L';
       }
     } else if ((c.cmd === 'L' || c.cmd === 'l') && a.length >= 2) {
       const rel = c.cmd === 'l';
@@ -648,18 +821,21 @@ export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegmen
         cx = rel ? cx + a[k] : a[k];
         cy = rel ? cy + a[k + 1] : a[k + 1];
         out.push({ op: 'lineTo', args: [cx, cy] });
+        lastCmd = c.cmd;
       }
     } else if ((c.cmd === 'H' || c.cmd === 'h') && a.length >= 1) {
       const rel = c.cmd === 'h';
       for (let k = 0; k < a.length; k++) {
         cx = rel ? cx + a[k] : a[k];
         out.push({ op: 'lineTo', args: [cx, cy] });
+        lastCmd = c.cmd;
       }
     } else if ((c.cmd === 'V' || c.cmd === 'v') && a.length >= 1) {
       const rel = c.cmd === 'v';
       for (let k = 0; k < a.length; k++) {
         cy = rel ? cy + a[k] : a[k];
         out.push({ op: 'lineTo', args: [cx, cy] });
+        lastCmd = c.cmd;
       }
     } else if ((c.cmd === 'Q' || c.cmd === 'q') && a.length >= 4) {
       const rel = c.cmd === 'q';
@@ -669,6 +845,22 @@ export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegmen
         cx = rel ? cx + a[k + 2] : a[k + 2];
         cy = rel ? cy + a[k + 3] : a[k + 3];
         out.push({ op: 'quadraticCurveTo', args: [qx, qy, cx, cy] });
+        lastCtrlX = qx;
+        lastCtrlY = qy;
+        lastCmd = c.cmd;
+      }
+    } else if ((c.cmd === 'T' || c.cmd === 't') && a.length >= 2) {
+      const rel = c.cmd === 't';
+      for (let k = 0; k + 1 < a.length; k += 2) {
+        const hasPrevQuad = lastCmd === 'Q' || lastCmd === 'q' || lastCmd === 'T' || lastCmd === 't';
+        const qx = hasPrevQuad ? 2 * cx - lastCtrlX : cx;
+        const qy = hasPrevQuad ? 2 * cy - lastCtrlY : cy;
+        cx = rel ? cx + a[k] : a[k];
+        cy = rel ? cy + a[k + 1] : a[k + 1];
+        out.push({ op: 'quadraticCurveTo', args: [qx, qy, cx, cy] });
+        lastCtrlX = qx;
+        lastCtrlY = qy;
+        lastCmd = c.cmd;
       }
     } else if ((c.cmd === 'C' || c.cmd === 'c') && a.length >= 6) {
       const rel = c.cmd === 'c';
@@ -680,11 +872,42 @@ export function expandSvgPathSegments(commands: SvgPathCommand[]): SvgPathSegmen
         cx = rel ? cx + a[k + 4] : a[k + 4];
         cy = rel ? cy + a[k + 5] : a[k + 5];
         out.push({ op: 'bezierCurveTo', args: [x1, y1, x2, y2, cx, cy] });
+        lastCtrlX = x2;
+        lastCtrlY = y2;
+        lastCmd = c.cmd;
+      }
+    } else if ((c.cmd === 'S' || c.cmd === 's') && a.length >= 4) {
+      const rel = c.cmd === 's';
+      for (let k = 0; k + 3 < a.length; k += 4) {
+        const hasPrevCubic = lastCmd === 'C' || lastCmd === 'c' || lastCmd === 'S' || lastCmd === 's';
+        const x1 = hasPrevCubic ? 2 * cx - lastCtrlX : cx;
+        const y1 = hasPrevCubic ? 2 * cy - lastCtrlY : cy;
+        const x2 = rel ? cx + a[k] : a[k];
+        const y2 = rel ? cy + a[k + 1] : a[k + 1];
+        cx = rel ? cx + a[k + 2] : a[k + 2];
+        cy = rel ? cy + a[k + 3] : a[k + 3];
+        out.push({ op: 'bezierCurveTo', args: [x1, y1, x2, y2, cx, cy] });
+        lastCtrlX = x2;
+        lastCtrlY = y2;
+        lastCmd = c.cmd;
+      }
+    } else if ((c.cmd === 'A' || c.cmd === 'a') && a.length >= 7) {
+      const rel = c.cmd === 'a';
+      for (let k = 0; k + 6 < a.length; k += 7) {
+        const nx = rel ? cx + a[k + 5] : a[k + 5];
+        const ny = rel ? cy + a[k + 6] : a[k + 6];
+        appendSvgArcSegments(cx, cy, a[k], a[k + 1], a[k + 2], a[k + 3] !== 0, a[k + 4] !== 0, nx, ny, out);
+        cx = nx;
+        cy = ny;
+        lastCmd = c.cmd;
       }
     } else if (c.cmd === 'Z' || c.cmd === 'z') {
       out.push({ op: 'closePath', args: [] });
       cx = sx;
       cy = sy;
+      lastCmd = c.cmd;
+    } else {
+      lastCmd = '';
     }
   }
   return out;

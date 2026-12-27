@@ -68,6 +68,8 @@ const (
 type InfoUse struct {
 	// Categories are the information categories it carries (normalCategories); none is general.
 	Categories []string
+	// Domain is the optional structured memory domain (such as "work", "life", "health", "general").
+	Domain string
 	// Known: its categories were all told. Information not tagged yet, or whose tagging failed or timed out, is not
 	// known: it is used as usual in its own track and taken for sensitive everywhere else.
 	Known bool
@@ -78,8 +80,10 @@ type InfoUse struct {
 	Rules []assistantwire.TrackUsageRule
 }
 
-// Sensitive: info carries a category other than general, or its categories are not known.
-func (info InfoUse) Sensitive() bool { return !info.Known || len(info.Categories) > 0 }
+// Sensitive: info carries a category other than general, a sensitive domain or origin space, or its categories are not known.
+func (info InfoUse) Sensitive() bool {
+	return !info.Known || len(info.Categories) > 0 || ClassifyMemoryPrivacy(info.Domain, info.Categories, info.SourceTrack, nil).IsSensitive()
+}
 
 // Usage is what info may do in scene sc (docs/assistant/health.md "Using information by scene"); grant is the reading
 // extension's, for sceneExtension only. General information is used as usual everywhere, by relevance outside its
@@ -140,7 +144,7 @@ func BaseUsage(info InfoUse, sc Scene, grant Grant) UsageRule {
 		}
 		return UsageAllow
 	case SceneExtension:
-		if sensitive && (grant == nil || !grant.Covers(info)) {
+		if sensitive && !grant.covers(info) {
 			return UsageDeny
 		}
 		return UsageAllow
@@ -248,12 +252,12 @@ func EvaluateKBWrite(t Tables, info InfoUse, credentialKinds []string, tagErr er
 		return nil, errors.New("this isn't written to the knowledge base: plaintext credentials are not stored (categories: " +
 			strings.Join(kinds, ", ") + "; policy: credentials are never written to the knowledge base). Nothing was saved")
 	}
-	if rule := t.Usage(info, SceneKBWrite, nil); rule == UsageDeny {
+	if rule := t.Usage(info, SceneKBWrite, Grant{}); rule == UsageDeny {
 		// A rule that denies even known text takes precedence over a temporary tagging failure.
 		if tagErr != nil && !info.Known {
 			known := info
 			known.Known = true
-			if t.Usage(known, SceneKBWrite, nil) != UsageDeny {
+			if t.Usage(known, SceneKBWrite, Grant{}) != UsageDeny {
 				reason := "the category tagging model failed"
 				if errors.Is(tagErr, context.DeadlineExceeded) {
 					reason = "category tagging timed out"

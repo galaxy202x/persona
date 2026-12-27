@@ -94,3 +94,69 @@ func (v *bindingWire) VisitGroup(group uiplacements.Label) { v.value.Group = gro
 func (v *bindingWire) VisitHost(host uiplacements.Label) {
 	v.value.Hosts = append(v.value.Hosts, host.Wire())
 }
+
+type resolvedViewWire struct {
+	buckets []assistantwire.UIPlacementResolvedBucket
+}
+
+func resolvedViewToWire(view uiplacements.ResolvedView) []assistantwire.UIPlacementResolvedBucket {
+	v := resolvedViewWire{buckets: []assistantwire.UIPlacementResolvedBucket{}}
+	view.Accept(&v)
+	return v.buckets
+}
+
+func (v *resolvedViewWire) VisitResolvedBucket(bucket uiplacements.ResolvedBucket) {
+	b := resolvedBucketWire{value: assistantwire.UIPlacementResolvedBucket{Entries: []assistantwire.UIPlacementResolvedEntry{}}}
+	bucket.Accept(&b)
+	v.buckets = append(v.buckets, b.value)
+}
+
+type resolvedBucketWire struct {
+	value assistantwire.UIPlacementResolvedBucket
+}
+
+func (v *resolvedBucketWire) VisitResolvedTarget(scope uiplacements.Scope, region uiplacements.Key, mount opt.Option[uiplacements.Label], rule uiplacements.CountRule) {
+	v.value.Scope = assistantwire.UIPlacementScope(scope.Wire())
+	v.value.RegionID = assistantwire.UIPlacementRegionID(region.Wire())
+	mount.Match(func(value uiplacements.Label) {
+		v.value.Mount = assistantwire.UIPlacementMountID(value.Wire())
+	}, func() {})
+	v.value.CountRule = assistantwire.UIPlacementCountRule(rule.Wire())
+}
+
+func (v *resolvedBucketWire) VisitResolvedStyle(limit opt.Option[uiplacements.Limit], variant opt.Option[uiplacements.Label]) {
+	limit.Match(func(value uiplacements.Limit) { n := value.Wire(); v.value.Limit = &n }, func() {})
+	variant.Match(func(value uiplacements.Label) { v.value.Variant = assistantwire.UIPlacementVariantID(value.Wire()) }, func() {})
+}
+
+func (v *resolvedBucketWire) VisitResolvedIndent(heading opt.Option[uiplacements.HeadingUnits], row opt.Option[uiplacements.RowUnits], anchor uiplacements.IndentAnchor) {
+	indent := &assistantwire.UIPlacementIndent{Anchor: assistantwire.UIPlacementIndentAnchor(anchor.Wire())}
+	heading.Match(func(value uiplacements.HeadingUnits) { indent.HeadingUnits = new(value.Wire()) }, func() {})
+	row.Match(func(value uiplacements.RowUnits) { indent.RowUnits = new(value.Wire()) }, func() {})
+	v.value.Indent = indent
+}
+
+func (v *resolvedBucketWire) VisitResolvedEntryItem(entry uiplacements.ResolvedEntry) {
+	e := resolvedEntryWire{}
+	entry.Accept(&e)
+	v.value.Entries = append(v.value.Entries, e.value)
+}
+
+type resolvedEntryWire struct {
+	value assistantwire.UIPlacementResolvedEntry
+}
+
+func (v *resolvedEntryWire) VisitResolvedEntry(key uiplacements.Key, source uiplacements.ResolvedSource) {
+	v.value.ID = assistantwire.UIPlacementID(key.Wire())
+	v.value.Source = assistantwire.UIPlacementResolvedSource(source.Wire())
+}
+
+func (v *resolvedEntryWire) VisitResolvedPresentation(visibility opt.Option[uiplacements.Visibility], slot opt.Option[uiplacements.Slot], variant opt.Option[uiplacements.EntryVariant]) {
+	visibility.Match(func(value uiplacements.Visibility) {
+		v.value.Visibility = assistantwire.UIPlacementVisibility(value.Wire())
+	}, func() {})
+	slot.Match(func(value uiplacements.Slot) { v.value.Slot = assistantwire.UIPlacementSlotID(value.Wire()) }, func() {})
+	variant.Match(func(value uiplacements.EntryVariant) {
+		v.value.Variant = assistantwire.UIPlacementEntryVariantID(value.Wire())
+	}, func() {})
+}

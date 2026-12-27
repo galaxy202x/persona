@@ -2,6 +2,8 @@ package overviewdigest
 
 import (
 	"context"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -66,6 +68,30 @@ func ApplyLifecycleRows(ctx context.Context, reader LifecycleReader, sinks map[s
 	for id, signal := range LifecycleRows(ctx, reader) {
 		if sink, ok := sinks[id]; ok {
 			sink.SetLifecycleSignals(signal.state, signal.reviewAt, signal.expiresAt, signal.lastReviewedAt)
+		}
+	}
+}
+
+// ApplySelectedLifecycleRows preserves decision freshness on partial reads
+// without loading every open task for a recount or a single task detail.
+func ApplySelectedLifecycleRows(ctx context.Context, reader LifecycleReader, sinks map[string]LifecycleSink, selected map[string]bool) {
+	scoped, ok := reader.(interface {
+		ListOpenTodoLifecycleByID(context.Context, []string) ([]db.TodoLifecycleColumns, error)
+	})
+	if !ok || selected == nil {
+		ApplyLifecycleRows(ctx, reader, sinks)
+		return
+	}
+	if len(sinks) == 0 {
+		return
+	}
+	rows, err := scoped.ListOpenTodoLifecycleByID(ctx, slices.Collect(maps.Keys(sinks)))
+	if err != nil {
+		return
+	}
+	for _, r := range rows {
+		if sink := sinks[r.ID]; sink != nil {
+			sink.SetLifecycleSignals(r.LifecycleState, r.ReviewAt, r.ExpiresAt, r.LastReviewedAt)
 		}
 	}
 }

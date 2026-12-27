@@ -9,7 +9,7 @@ marketplace (#494). check() mirrors those rules for scripts/manifest.py check, w
 Mirrored on purpose, not imported: the hub's parser is Go in another repository. When the hub widens the subset, widen
 it here in the same change that starts using it.
 """
-import json, re
+import json, math, re
 from urllib.parse import urlsplit
 
 # Root keys the pre-#14833 top-level compatibility mode knows.
@@ -35,6 +35,10 @@ SYSTEMS = ("darwin", "linux", "windows")
 # Mirrors the Hub's plain object-list bounds (nwverse/persona server/internal/extension/kv_migration.go).
 OBJECT_LIST_MOST = 64
 OBJECT_LIST_FIELDS_MOST = 16
+# Mirrors server/internal/proto/session.go EffortWords ("auto" + EffortWords) and modelid.go ValidModelID.
+EFFORT_VALUES = ("auto", "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+MODEL_ID_MAX_LEN = 256
+MODEL_ID_RE = re.compile(r"(?:[A-Za-z0-9]|~[A-Za-z0-9])[A-Za-z0-9._/:@\[\]-]*")
 FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,63}")
 HOSTNAME = re.compile(r"(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 EMAIL = re.compile(r"[^@\s<>()\[\],;:\"]+@[^@\s<>()\[\],;:\"]+")
@@ -112,11 +116,47 @@ def _count(m, k, at):
     return v
 
 
+def _is_finite_number(v):
+    return not isinstance(v, bool) and (isinstance(v, int) or (isinstance(v, float) and math.isfinite(v)))
+
+
+def _json_equal(a, b):
+    """JSON-typed deep equality: booleans never match numbers, while 1 == 1.0."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a is b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        if not (_is_finite_number(a) and _is_finite_number(b)):
+            return False
+        return a == b
+    if type(a) is not type(b):
+        return False
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_json_equal(a[k], b[k]) for k in a)
+    return a == b
+
+
+def _valid_model_id(v):
+    return isinstance(v, str) and 0 < len(v) <= MODEL_ID_MAX_LEN and MODEL_ID_RE.fullmatch(v) is not None
+
+
+def _valid_uri(v):
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in v):
+        return False
+    try:
+        u = urlsplit(v)
+        _ = u.port
+    except ValueError:
+        return False
+    return bool(u.scheme and u.netloc and u.hostname)
+
+
 def _number(m, k, at):
     if k not in m:
         return None
     v = m[k]
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if not _is_finite_number(v):
         raise _fail(at, "%s: a number" % k)
     return v
 
@@ -135,6 +175,8 @@ def _check_object_list_bounds(list_raw, item, item_raw, at):
     if not 1 <= len(fields) <= OBJECT_LIST_FIELDS_MOST:
         raise _fail(at + "items.", "properties: from 1 to %d fields" % OBJECT_LIST_FIELDS_MOST)
     for sub in fields:
+        if sub["name"] == "_id":
+            raise _fail(at + "items.properties.", "_id: reserved")
         if sub["type"] in ("object", "array"):
             raise _fail(at + "items.", "properties: scalar fields only")
 
@@ -159,6 +201,12 @@ def _field(name, raw, at, depth, allow_section=True, entry_item=False):
         f[k] = _count(raw, k, at)
     for k in ("minimum", "maximum"):
         f[k] = _number(raw, k, at)
+    if f["minLength"] is not None and f["maxLength"] is not None and f["minLength"] > f["maxLength"]:
+        raise _fail(at, "minLength: no more than maxLength")
+    if f["minItems"] is not None and f["maxItems"] is not None and f["minItems"] > f["maxItems"]:
+        raise _fail(at, "minItems: no more than maxItems")
+    if f["minimum"] is not None and f["maximum"] is not None and f["minimum"] > f["maximum"]:
+        raise _fail(at, "minimum: no more than maximum")
     if "uniqueItems" in raw and not isinstance(raw["uniqueItems"], bool):
         raise _fail(at, "uniqueItems: true or false")
     f["uniqueItems"] = raw.get("uniqueItems", False)
@@ -207,6 +255,8 @@ def _field(name, raw, at, depth, allow_section=True, entry_item=False):
             if not isinstance(c, dict) or "const" not in c or len(c) > 2 or (len(c) == 2 and not isinstance(c.get("title"), str)):
                 raise _fail(at, 'oneOf: only [{"const": …, "title": "…"}] (an enum with labels)')
             f["enum"].append(c["const"])
+    if f["format"] in ("model", "effort") and f["enum"]:
+        raise _fail(at, "format %r cannot be combined with enum or oneOf" % f["format"])
     if t == "array":
         if "items" not in raw:
             raise _fail(at, "items: required")
@@ -263,43 +313,50 @@ def value_error(f, v):
     if t == "array":
         if not isinstance(v, list):
             return "not a list"
-        if f["minItems"] is not None and len(v) < f["minItems"]:
-            return "fewer than %d items" % f["minItems"]
-        if f["maxItems"] is not None and len(v) > f["maxItems"]:
-            return "more than %d items" % f["maxItems"]
+        min_items = f.get("minItems")
+        max_items = f.get("maxItems")
+        if min_items is not None and len(v) < min_items:
+            return "fewer than %d items" % min_items
+        if max_items is not None and len(v) > max_items:
+            return "more than %d items" % max_items
         seen = []
         for i, item in enumerate(v):
             why = value_error(f["items"], item)
             if why:
                 return "item %d: %s" % (i + 1, why)
-            if f["uniqueItems"] and item in seen:
+            if f.get("uniqueItems") and any(_json_equal(item, prev) for prev in seen):
                 return "item %d is a duplicate" % (i + 1)
             seen.append(item)
         return ""
     if t == "boolean":
-        return "" if isinstance(v, bool) else "not true or false"
+        if not isinstance(v, bool):
+            return "not true or false"
     if t in ("integer", "number"):
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
+        if not _is_finite_number(v):
             return "not a number"
-        if t == "integer" and v != int(v):
+        if t == "integer" and isinstance(v, float) and not v.is_integer():
             return "not a whole number"
-        if f["minimum"] is not None and v < f["minimum"]:
-            return "below %s" % f["minimum"]
-        if f["maximum"] is not None and v > f["maximum"]:
-            return "above %s" % f["maximum"]
+        minimum = f.get("minimum")
+        maximum = f.get("maximum")
+        if minimum is not None and v < minimum:
+            return "below %s" % minimum
+        if maximum is not None and v > maximum:
+            return "above %s" % maximum
     if t == "string":
         if not isinstance(v, str):
             return "not a string"
-        if f["minLength"] is not None and len(v) < f["minLength"]:
-            return "shorter than %d characters" % f["minLength"]
-        if f["maxLength"] is not None and len(v) > f["maxLength"]:
-            return "longer than %d characters" % f["maxLength"]
-        if f["pattern"] is not None and not f["pattern"].search(v):
+        min_length = f.get("minLength")
+        max_length = f.get("maxLength")
+        if min_length is not None and len(v) < min_length:
+            return "shorter than %d characters" % min_length
+        if max_length is not None and len(v) > max_length:
+            return "longer than %d characters" % max_length
+        pattern = f.get("pattern")
+        if pattern is not None and not pattern.search(v):
             return "does not match its pattern"
-        fmt = f["format"]
+        fmt = f.get("format", "")
         if fmt == "uri":
-            u = urlsplit(v)
-            if not u.scheme or not u.netloc:
+            if not _valid_uri(v):
                 return "not a URI"
         elif fmt == "email" and not EMAIL.fullmatch(v):
             return "not an email address"
@@ -307,7 +364,11 @@ def value_error(f, v):
             return "not a host name"
         elif fmt in ("machine", "launcher") and (not v or v.strip() != v):
             return "not a %s name" % fmt
-    if f.get("enum") is not None and v not in f["enum"]:
+        elif fmt == "model" and (v.strip() != v or not _valid_model_id(v)):
+            return "not a model name"
+        elif fmt == "effort" and (v.strip() != v or v not in EFFORT_VALUES):
+            return "not an effort level"
+    if f.get("enum") is not None and not any(_json_equal(v, choice) for choice in f["enum"]):
         return "not one of its choices"
     return ""
 
@@ -315,7 +376,17 @@ def value_error(f, v):
 def check_configured(manifest, fields):
     """The hub's checkConfigured: a "config:<field>" network entry names a top-level string field of format uri with no
     default (only the user writes the address it reaches); a secret's hint is one the hub knows."""
-    network = ((manifest.get("permissions") or {}).get("network")) or []
+    permissions = manifest.get("permissions")
+    if permissions is None:
+        network = []
+    elif not isinstance(permissions, dict):
+        raise Refused("permissions: an object")
+    else:
+        network = permissions.get("network")
+        if network is None:
+            network = []
+        elif not isinstance(network, list):
+            raise Refused("permissions.network: a list of host or config entries")
     by_name = {f["name"]: f for f in fields}
     for entry in network:
         if not isinstance(entry, str) or not entry.startswith(CONFIG_NETWORK):
@@ -331,7 +402,16 @@ def check_configured(manifest, fields):
             raise Refused("permissions.network: configuration.%s: the address it reaches is a string of format uri" % field)
         if "default" in f:
             raise Refused("permissions.network: configuration.%s: the address it reaches has a default, but only the user writes it" % field)
-    for s in manifest.get("secrets") or []:
-        hint = s.get("hint", "") if isinstance(s, dict) else ""
-        if hint not in SECRET_HINTS:
+    secrets = manifest.get("secrets")
+    if secrets is None:
+        return
+    if not isinstance(secrets, list):
+        raise Refused("secrets: a list of secret declarations")
+    for s in secrets:
+        if not isinstance(s, dict):
+            raise Refused("secrets: each entry must be an object")
+        hint = s.get("hint", "")
+        if hint is None:
+            hint = ""
+        if not isinstance(hint, str) or hint not in SECRET_HINTS:
             raise Refused("secrets.%s.hint: %r (only %r)" % (s.get("name"), hint, "last4"))

@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"golang.org/x/text/cases"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -411,20 +413,10 @@ func (s *Store) removeTree(path string) error {
 		return fmt.Errorf("refusing to remove the data directory itself")
 	}
 	parent := filepath.Dir(path)
-	relParent, err := filepath.Rel(s.data, parent)
-	if err != nil {
-		return err
-	}
-	expected := filepath.Join(s.data, relParent)
-	realParent, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		// Parent missing: nothing to remove.
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	if realParent != expected {
+	// Confine the parent directory with the shared primitive, which resolves
+	// symlinks in its longest existing ancestor. A missing parent is handled
+	// by the Lstat below (nothing to remove).
+	if _, err := pluginkit.ResolveUnder(s.data, parent); err != nil {
 		return fmt.Errorf("refusing to remove through a symlink inside the data directory")
 	}
 	if _, err := os.Lstat(path); err != nil {

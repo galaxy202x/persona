@@ -105,10 +105,48 @@ export function ordered(keys: readonly string[], order: readonly string[]): stri
   return out;
 }
 
+const LEGACY_HEALTH_PAGE_KEY = "health";
+const HEALTH_EXTENSION_PAGE_KEY = "p:health/home";
+
+/** Project legacy built-in "health" sidebar placement onto standalone "p:health/home" at read time without mutating
+ *  stored prefs (preserving N-1 compatibility with native clients that still read "health"). Explicit "p:health/home"
+ *  choices always take precedence over the legacy fallback. */
+export function projectLegacyHealthPrefs(keys: readonly string[], prefs: SidebarPrefs): SidebarPrefs {
+  if (!keys.includes(HEALTH_EXTENSION_PAGE_KEY) || keys.includes(LEGACY_HEALTH_PAGE_KEY)) return prefs;
+  const hasOrder = prefs.order.includes(LEGACY_HEALTH_PAGE_KEY) && !prefs.order.includes(HEALTH_EXTENSION_PAGE_KEY);
+  const hasExplicitVisibility = prefs.shown.includes(HEALTH_EXTENSION_PAGE_KEY) || prefs.hidden.includes(HEALTH_EXTENSION_PAGE_KEY);
+  const inheritShown = !hasExplicitVisibility && prefs.shown.includes(LEGACY_HEALTH_PAGE_KEY);
+  const inheritHidden = !hasExplicitVisibility && !inheritShown && prefs.hidden.includes(LEGACY_HEALTH_PAGE_KEY);
+  const inheritAssign = prefs.assign?.[HEALTH_EXTENSION_PAGE_KEY] === undefined && prefs.assign?.[LEGACY_HEALTH_PAGE_KEY] !== undefined;
+  if (!hasOrder && !inheritShown && !inheritHidden && !inheritAssign) return prefs;
+  return {
+    ...prefs,
+    ...(hasOrder ? { order: prefs.order.map((k) => (k === LEGACY_HEALTH_PAGE_KEY ? HEALTH_EXTENSION_PAGE_KEY : k)) } : {}),
+    ...(inheritShown ? { shown: [...prefs.shown, HEALTH_EXTENSION_PAGE_KEY] } : {}),
+    ...(inheritHidden ? { hidden: [...prefs.hidden, HEALTH_EXTENSION_PAGE_KEY] } : {}),
+    ...(inheritAssign ? { assign: { ...prefs.assign, [HEALTH_EXTENSION_PAGE_KEY]: prefs.assign![LEGACY_HEALTH_PAGE_KEY]! } } : {}),
+  };
+}
+
+/** Project a legacy built-in "health" sidebar omission onto standalone "p:health/home" at read time so upgraded users
+ *  who previously hid Health do not see the replacement extension page reappear unexpectedly (nor see a duplicate
+ *  dormant "health" row once "p:health/home" is installed). If the user has an explicit "p:health/home" placement
+ *  (shown or hidden) or already omits "p:health/home", the explicit state wins. */
+export function projectLegacyHealthOmitted(keys: readonly string[], prefs: SidebarPrefs, omitted?: ReadonlySet<string>): ReadonlySet<string> | undefined {
+  if (!omitted?.size || !omitted.has(LEGACY_HEALTH_PAGE_KEY)) return omitted;
+  if (!keys.includes(HEALTH_EXTENSION_PAGE_KEY) || keys.includes(LEGACY_HEALTH_PAGE_KEY)) return omitted;
+  const next = new Set(omitted);
+  next.delete(LEGACY_HEALTH_PAGE_KEY);
+  const hasExplicit = prefs.shown.includes(HEALTH_EXTENSION_PAGE_KEY) || prefs.hidden.includes(HEALTH_EXTENSION_PAGE_KEY);
+  if (!hasExplicit) next.add(HEALTH_EXTENSION_PAGE_KEY);
+  return next;
+}
+
 /** A page entry (or bare key) accepted by `inList`. */
 export type SidebarPageLike = string | { k: string; modulePage?: boolean; group?: { id: string; title: string }; top?: boolean };
 
-function listedPages(items: readonly Exclude<SidebarPageLike, string>[], prefs: SidebarPrefs): Set<string> {
+function listedPages(items: readonly Exclude<SidebarPageLike, string>[], rawPrefs: SidebarPrefs): Set<string> {
+  const prefs = projectLegacyHealthPrefs(items.map((p) => p.k), rawPrefs);
   const ids = new Set(pageGroups(items, prefs).map((g) => g.id));
   const shown = new Set(prefs.shown);
   const hidden = new Set(prefs.hidden);
@@ -133,7 +171,8 @@ function listedPages(items: readonly Exclude<SidebarPageLike, string>[], prefs: 
 
 /** The pages split as the sidebar draws them: the list, then what waits under More, both in the user's order; `keys`:
  *  every page's key in that order (what a move hands to `placePage`). */
-export function arrangePages<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], prefs: SidebarPrefs): { shown: T[]; more: T[]; keys: string[] } {
+export function arrangePages<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], rawPrefs: SidebarPrefs): { shown: T[]; more: T[]; keys: string[] } {
+  const prefs = projectLegacyHealthPrefs(pages.map((p) => p.k), rawPrefs);
   const eligible = pages.filter((p) => sidebarPageEnabled(p, prefs));
   const byKey = new Map(eligible.map((p) => [p.k, p]));
   const keys = ordered(eligible.map((p) => p.k), prefs.order);
@@ -159,7 +198,10 @@ export function pageGroups(pages: readonly { group?: { id: string; title: string
 }
 
 /** The pages split into their groups, in order, and what waits under More (drawn at the end of Pages). */
-export function arrangeSections<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], prefs: SidebarPrefs, omitted?: ReadonlySet<string>): { sections: PageSection<T>[]; more: T[]; keys: string[] } {
+export function arrangeSections<T extends { k: string; group?: { id: string; title: string } }>(pages: readonly T[], rawPrefs: SidebarPrefs, rawOmitted?: ReadonlySet<string>): { sections: PageSection<T>[]; more: T[]; keys: string[] } {
+  const pageKeys = pages.map((p) => p.k);
+  const prefs = projectLegacyHealthPrefs(pageKeys, rawPrefs);
+  const omitted = projectLegacyHealthOmitted(pageKeys, rawPrefs, rawOmitted);
   const { shown, more, keys } = arrangePages(pages, prefs);
   const groups = pageGroups(pages, prefs);
   const ids = new Set(groups.map((g) => g.id));

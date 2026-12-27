@@ -124,3 +124,59 @@ func TestSupervisedJobsStaleAnchorsDoNotBlockWholeOnlySelection(t *testing.T) {
 		})
 	}
 }
+
+func TestSupervisedJobsWidenedAnchorHorizonNotCompleted(t *testing.T) {
+	ht := newHistoryTest(t, directChat(2))
+	ht.selection(func(s *testSelection) {
+		days := 30
+		s.History[testSource] = testHistorySelection{BackDays: &days}
+	})
+	ht.plan(true, nil)
+	ht.run()
+
+	now := time.Now().UTC()
+	cut30 := ht.e.CutoffFor(30)
+	c := &historyAnchorsCache{
+		Source:  testSource,
+		Done:    true,
+		Since:   cut30,
+		Years:   historyYears(now, cut30, time.UTC),
+		Anchors: []history.HistoryAnchor{{Chat: "a", Position: "1", At: now.Add(-time.Hour), Mine: true}},
+	}
+	if err := saveHistoryAnchors(ht.data, testSource, c, now); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := ht.driver.JobSnapshots(t.Context()); len(jobs) != 1 || string(jobs[0].State) != "completed" {
+		t.Fatalf("30-day covered cache: got %+v, want completed", jobs)
+	}
+
+	// Widening back_days to 365 and re-approving means unlisted anchor search must extend to 365 days;
+	// JobSnapshots must not report completed while the cached anchor horizon only covers 30 days.
+	ht.selection(func(s *testSelection) {
+		days := 365
+		s.History[testSource] = testHistorySelection{BackDays: &days}
+	})
+	ht.plan(true, nil)
+	// Mark listed chat done under the widened plan so only the anchor horizon remains unfinished.
+	need := Need(ht.e.Selection(), testSource, planChat{ID: "a", Kind: "dm", FiledAs: testSource})
+	if err := ht.e.PutHistoryState(archiveID(testSource, "a"), history.HistoryState{
+		Connector: testSource, SourceID: "a", Source: testSource, Mode: history.HistoryFull,
+		State: history.HistoryDone, Plan: &need,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := ht.driver.JobSnapshots(t.Context()); len(jobs) != 1 || string(jobs[0].State) == "completed" {
+		t.Fatalf("widened 365-day horizon reported premature completed: %+v", jobs)
+	}
+
+	// Extending the anchor cache to cover 365 days restores completed.
+	cut365 := ht.e.CutoffFor(365)
+	c.reach(now, cut365, time.UTC)
+	c.Done = true
+	if err := saveHistoryAnchors(ht.data, testSource, c, now); err != nil {
+		t.Fatal(err)
+	}
+	if jobs := ht.driver.JobSnapshots(t.Context()); len(jobs) != 1 || string(jobs[0].State) != "completed" {
+		t.Fatalf("365-day covered cache: got %+v, want completed", jobs)
+	}
+}

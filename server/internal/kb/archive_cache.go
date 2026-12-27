@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math/bits"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -109,6 +110,7 @@ func (v receiptView) lookupLine(mid string) (messageReceiptLine, bool) {
 }
 
 type receiptCacheEntry struct {
+	baseBytes int64 // includes the key and fixed entry cost; reused across log refreshes
 	baseStamp archiveFileStamp
 	logStamp  archiveFileStamp
 	logDirty  bool
@@ -151,11 +153,41 @@ func (c *receiptCache) byteLimit() int64 {
 	return defaultReceiptCacheBytes
 }
 
-func receiptEntryBytes(id string, base *messageReceipts, overlay messageReceiptEntries) int64 {
-	n := archiveCacheEntryFixedBytes + int64(len(id)+len(base.Source)+len(base.Chat))
-	n += int64(len(base.IDs))*80 + int64(len(base.Lines))*96
-	n += int64(len(overlay.IDs))*80 + int64(len(overlay.Lines))*96
+// Each map slot holds a string header and either a time or a hash header
+// plus a padded flag (40 bytes total on 64-bit systems). Allow for group
+// control bytes, alignment, the 7/8 load limit and power-of-two growth.
+func receiptMapBytes(n int) int64 {
+	groups := int64(1)
+	if n > 8 {
+		groups <<= bits.Len64((uint64(n) - 1) / 7)
+	}
+	return 64 + groups*352
+}
+
+func receiptStringBytes(s string) int64 {
+	return (int64(len(s)) + 15) &^ 15
+}
+
+func receiptPayloadBytes(ids map[string]time.Time, lines map[string]messageReceiptLine) int64 {
+	var n int64
+	if ids != nil {
+		n += receiptMapBytes(len(ids))
+		for id := range ids {
+			n += receiptStringBytes(id)
+		}
+	}
+	if lines != nil {
+		n += receiptMapBytes(len(lines))
+		for id, line := range lines {
+			n += receiptStringBytes(id) + receiptStringBytes(line.Hash)
+		}
+	}
 	return n
+}
+
+func receiptEntryBytes(id string, base *messageReceipts, overlay messageReceiptEntries) int64 {
+	return 384 + receiptStringBytes(id) + receiptStringBytes(base.Source) + receiptStringBytes(base.Chat) +
+		receiptPayloadBytes(base.IDs, base.Lines) + receiptPayloadBytes(overlay.IDs, overlay.Lines)
 }
 
 func (c *receiptCache) lookup(id string, baseStamp, logStamp archiveFileStamp) (view receiptView, base *messageReceipts, fullHit bool, baseHit bool) {
@@ -173,7 +205,17 @@ func (c *receiptCache) lookup(id string, baseStamp, logStamp archiveFileStamp) (
 }
 
 func (c *receiptCache) put(id string, baseStamp, logStamp archiveFileStamp, base *messageReceipts, overlay messageReceiptEntries) {
-	size := receiptEntryBytes(id, base, overlay)
+	// Replaying a small delta must not rescan the immutable baseline.
+	c.mu.Lock()
+	var baseBytes int64
+	if old := c.entries[id]; old != nil && old.base == base {
+		baseBytes = old.baseBytes
+	}
+	c.mu.Unlock()
+	if baseBytes == 0 {
+		baseBytes = receiptEntryBytes(id, base, messageReceiptEntries{})
+	}
+	size := baseBytes + receiptPayloadBytes(overlay.IDs, overlay.Lines)
 	maxBytes := c.byteLimit()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -191,13 +233,14 @@ func (c *receiptCache) put(id string, baseStamp, logStamp archiveFileStamp, base
 	if e, ok := c.entries[id]; ok {
 		c.bytes -= e.size
 		e.baseStamp, e.logStamp, e.logDirty = baseStamp, logStamp, false
-		e.base, e.overlay, e.size = base, overlay, size
+		e.base, e.overlay, e.size, e.baseBytes = base, overlay, size, baseBytes
 		c.bytes += size
 		c.order.MoveToFront(e.elem)
 		c.evictLocked(maxBytes)
 		return
 	}
 	c.entries[id] = &receiptCacheEntry{
+		baseBytes: baseBytes,
 		baseStamp: baseStamp,
 		logStamp:  logStamp,
 		base:      base,

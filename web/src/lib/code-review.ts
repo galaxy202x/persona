@@ -33,7 +33,7 @@ const ALIKE_LEAST = 0.4;
  */
 export function wordDiff(a: string, b: string): { old: Span[]; new: Span[] } | null {
   if (a === b) return { old: [], new: [] };
-  if (a.length > CHARS_MOST || b.length > CHARS_MOST) return null;
+  if (!a.length || !b.length || a.length > CHARS_MOST || b.length > CHARS_MOST) return null;
   const x = words(a);
   const y = words(b);
   if (x.length > WORDS_MOST || y.length > WORDS_MOST) return null;
@@ -263,13 +263,18 @@ export const STEP = 20;
  */
 export function reveal(g: Gap, shown: Shown, direction: "up" | "down" | "all"): { shown: Shown; need?: { from: number; to?: number } } {
   const size = gapSize(g);
+  if (size === 0) return { shown: { top: 0, bottom: 0 } };
   if (direction === "all") return { shown: { top: size === Infinity ? Infinity : size, bottom: 0 }, need: { from: g.from, to: g.to } };
   if (direction === "down" || g.to === undefined) {
-    const top = Math.min(size - shown.bottom, shown.top + STEP);
-    return { shown: { ...shown, top }, need: { from: g.from + shown.top, to: g.from + top - 1 } };
+    const top = Math.max(0, Math.min(size - shown.bottom, shown.top + STEP));
+    return top > shown.top
+      ? { shown: { ...shown, top }, need: { from: g.from + shown.top, to: g.from + top - 1 } }
+      : { shown: { ...shown, top } };
   }
-  const bottom = Math.min(size - shown.top, shown.bottom + STEP);
-  return { shown: { ...shown, bottom }, need: { from: g.to - bottom + 1, to: g.to - shown.bottom } };
+  const bottom = Math.max(0, Math.min(size - shown.top, shown.bottom + STEP));
+  return bottom > shown.bottom
+    ? { shown: { ...shown, bottom }, need: { from: g.to - bottom + 1, to: g.to - shown.bottom } }
+    : { shown: { ...shown, bottom } };
 }
 
 /** Lines of one side of a file, as they came (any part of it), and how many it has once known. */
@@ -422,7 +427,10 @@ export function splitSuggestions(body: string): BodyPart[] {
 /** The block a "Suggest a change" inserts: the lines picked, to edit into what they should be. */
 export function suggestionBlock(lines: readonly string[]): string {
   const body = lines.join("\n");
-  const longest = Math.max(2, ...Array.from(body.matchAll(/`+/g), (m) => m[0].length));
+  let longest = 2;
+  for (const m of body.matchAll(/`+/g)) {
+    if (m[0].length > longest) longest = m[0].length;
+  }
   const fence = "`".repeat(longest + 1);
   return `${fence}suggestion\n${body}\n${fence}\n`;
 }
@@ -466,7 +474,7 @@ export function reviewCommand(e: { key: string; ctrlKey?: boolean; metaKey?: boo
   if (e.metaKey || (!altGr && (e.ctrlKey || e.altKey))) return null;
   const el = e.target as HTMLElement | null;
   if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName ?? ""))) return null;
-  return KEYS[e.key] ?? null;
+  return Object.hasOwn(KEYS, e.key) ? KEYS[e.key] : null;
 }
 
 /** The keys, for the help sheet (in the order shown). */

@@ -10,10 +10,8 @@ import { chooseManager, MANAGER_HEADER, resetManagerChoice } from "./manager-cho
 import { parseAPIError } from "./api-errors";
 import { providerName } from "./model-config";
 import { initI18n } from "../i18n";
-import {
-  actionLabel, blockingStep, claudeMissing, currentReadiness, readinessChanged, readinessPending, refreshReadiness, resetReadiness, retryWhileBlocked, claudeWorks, codedFailure, helpTopic, knownAction, passesBySelf, providersPath, runAction, sendLabel, turnErrorFix, type Readiness,
-  type ReadinessStep,
-} from "./readiness";
+import { actionLabel, blockingStep, currentReadiness, readinessChanged, readinessPending, refreshReadiness, resetReadiness, retryWhileBlocked, codedFailure, helpTopic, knownAction, providersPath, runAction, sendLabel, turnErrorFix, type Readiness, type ReadinessStep } from "./readiness";
+import { claudeMissing, claudeWorks, passesBySelf } from "./readiness-claude";
 
 const step = (id: string, state: string, o: Partial<ReadinessStep> = {}): ReadinessStep => ({ id, state, ...o });
 const ready = (mode: string, steps: ReadinessStep[], next: string | null = null): Readiness => ({

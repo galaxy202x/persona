@@ -26,6 +26,15 @@ import persona.spacepro.photo.SendGate
 import persona.spacepro.voice.VoiceOrbState as RecognitionState
 import java.util.UUID
 
+/** Match the shared composer's transport contract. An HTTP error alone does not prove a refusal. */
+private fun MessageTransportResult.deliveryEvidence(): MessageTransportResult = when {
+    this !is MessageTransportResult.HubError -> this
+    delivered == "yes" -> MessageTransportResult.Accepted
+    delivered == "none" || code == "input_draft" || code == "dialog_open" -> this
+    delivered == null && code == "assistant_offline" -> this
+    else -> MessageTransportResult.NoReceipt
+}
+
 /**
  * Coordinates composer message submission, idempotent retry op-IDs, photo-slot rollback,
  * voice prompt dispatch, quick agent launch, and session interrupt actions.
@@ -540,7 +549,7 @@ internal class SpatialMessageSendCoordinator(
         val optStart = (optimistic.size - SpatialPortPreviewModel.SYNC_INDEX_FALLBACK_SESSION_LIMIT).coerceAtLeast(0)
         for (i in optimistic.lastIndex downTo optStart) {
             val row = optimistic[i]
-            if (row.clientMessageId == clientMsgId && row.status == OptimisticStatus.Delivered) {
+            if (row.clientMessageId == clientMsgId && row.status.acceptedByServer) {
                 return true
             }
         }
@@ -644,7 +653,10 @@ internal class SpatialMessageSendCoordinator(
                 activeRestored.composedText == text
             ) {
                 forgetRetryOpId(sessionKey, text, activeRestored.clientMessageId)
-                activeRestored.clientMessageId
+                // A later definitive refusal spends the original operation id even if HTTP returned no receipt.
+                activeRestored.clientMessageId.takeUnless { id ->
+                    state.value.optimisticMessages[sessionKey].orEmpty().any { it.clientMessageId == id && it.refusedByServer }
+                }
             } else {
                 null
             }
@@ -667,10 +679,10 @@ internal class SpatialMessageSendCoordinator(
             val optimistic = OptimisticMessage(
                 clientMessageId = clientMsgId,
                 text = PhotoMessage.shown(text).text,
-                status = OptimisticStatus.Processing,
+                status = OptimisticStatus.Sending,
                 photoPaths = photoPaths,
             )
-            // Super Rule 5: immediate local feedback ("Processing") before network scheduling or model output.
+            // Sending belongs to this tap. Only a hub receipt can advance it to Processing.
             state.update { current ->
                 val prevList = current.optimisticMessages[sessionKey].orEmpty()
                     .filterNot { it.clientMessageId == clientMsgId }
@@ -809,7 +821,7 @@ internal class SpatialMessageSendCoordinator(
                         clientMessageId = clientMsgId,
                         opId = clientMsgId,
                     ),
-                )
+                ).deliveryEvidence()
             }.getOrElse { err ->
                 if (err is CancellationException) throw err
                 MessageTransportResult.HubError(
@@ -845,7 +857,11 @@ internal class SpatialMessageSendCoordinator(
                         sentPhotos.forEach { photoCoordinator.deleteLocalPhoto(it) }
                         state.update { current ->
                             val updated = current.optimisticMessages[sessionKey].orEmpty().map {
-                                if (it.clientMessageId == clientMsgId) it.copy(status = OptimisticStatus.Delivered) else it
+                                when {
+                                    it.clientMessageId != clientMsgId || it.status == OptimisticStatus.Delivered -> it
+                                    result == MessageTransportResult.Kept -> it.copy(status = OptimisticStatus.Kept, error = null, refusedByServer = false)
+                                    else -> it.copy(status = OptimisticStatus.Delivered, error = null, refusedByServer = false)
+                                }
                             }
                             current.copy(optimisticMessages = current.optimisticMessages + (sessionKey to updated))
                         }
@@ -883,8 +899,12 @@ internal class SpatialMessageSendCoordinator(
                                     perSession.remove(oldest)
                                 }
                             }
-                            val code = if (result == MessageTransportResult.NoReceipt) "no_receipt" else "not_sent"
-                            restoreUnsent(sessionKey, clientMsgId, text, code, words, sentPhotos, reusableRetryOpId = true)
+                            val refused = state.value.optimisticMessages[sessionKey].orEmpty().any {
+                                it.clientMessageId == clientMsgId && it.refusedByServer
+                            }
+                            if (refused) forgetRetryOpId(sessionKey, text, clientMsgId)
+                            val code = if (!refused && result == MessageTransportResult.NoReceipt) "no_receipt" else "not_sent"
+                            restoreUnsent(sessionKey, clientMsgId, text, code, words, sentPhotos, reusableRetryOpId = !refused)
                         }
                     }
                     else -> {

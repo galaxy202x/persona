@@ -47,6 +47,7 @@ func (p ModelGroupPreparation) Stage(b *settings.BatchRows) error {
 	}
 	old.Binding, old.Revision = p.binding, old.Revision+1
 	b.Put(key, *old)
+	b.AfterCommit(p.saved)
 	return nil
 }
 

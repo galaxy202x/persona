@@ -260,8 +260,8 @@ func newManager(version, exe string, restart func(string), opts Options) *Manage
 		}
 		return m
 	}
-	// Windows and macOS read process start times directly without shelling out to ps.
-	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+	// Windows, macOS and HiShell read process start times directly without shelling out to ps.
+	if _, err := exec.LookPath("ps"); err != nil && runtime.GOOS != "windows" && runtime.GOOS != "darwin" && !osproc.IsHarmonyOS() {
 		m.reason = "缺少 ps，无法核对回滚进程身份"
 		return m
 	}
@@ -517,14 +517,10 @@ func (m *Manager) Commit(ctx context.Context, id string, idle func() error) (pro
 	if err := update.CheckReplace(m.exe, unpackedPath); err != nil {
 		return proto.NodeUpdateCommitResult{}, err
 	}
-	check, err := validateReplacement(ctx, unpackedPath, u.Spec, m.requireResidentHandover, m.requireRuntimePackages)
+	check, stage, newHash, err := m.prepareReplacement(ctx, u, unpackedPath)
 	if err != nil {
 		return proto.NodeUpdateCommitResult{}, err
 	}
-	// What is installed: with a Signer, a signed copy of the upload. From here on the transaction's confirmation and
-	// rollback compare the installed program with that file's sha256, not the upload's (the hub compares versions).
-	var newHash string
-	stage, newHash = m.signedStage(ctx, u, unpackedPath)
 	defer dropCopy(stage, unpackedPath)
 	if err := ctx.Err(); err != nil {
 		return proto.NodeUpdateCommitResult{}, err
@@ -1154,38 +1150,45 @@ func validate(ctx context.Context, path string, spec proto.NodeUpdateBeginParams
 }
 
 func validateReplacement(ctx context.Context, path string, spec proto.NodeUpdateBeginParams, requireHandover, requireRuntimePackages bool) (Check, error) {
-	if err := ctx.Err(); err != nil {
+	if err := verifyUpload(ctx, path, spec); err != nil {
 		return Check{}, err
+	}
+	return selfCheck(ctx, path, spec, requireHandover, requireRuntimePackages)
+}
+
+func verifyUpload(ctx context.Context, path string, spec proto.NodeUpdateBeginParams) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	st, err := os.Stat(path)
 	if err != nil {
-		return Check{}, err
+		return err
 	}
 	if st.Size() != spec.Size {
-		return Check{}, errors.New("node executable size mismatch")
+		return errors.New("node executable size mismatch")
 	}
 	sum, err := fileHash(path)
 	if err != nil {
-		return Check{}, err
+		return err
 	}
 	if sum != spec.SHA256 {
-		return Check{}, errors.New("node executable sha256 mismatch")
+		return errors.New("node executable sha256 mismatch")
 	}
 	info, err := buildinfo.ReadFile(path)
 	if err != nil {
-		return Check{}, fmt.Errorf("node executable build info: %w", err)
+		return fmt.Errorf("node executable build info: %w", err)
 	}
 	settings := map[string]string{}
 	for _, s := range info.Settings {
 		settings[s.Key] = s.Value
 	}
 	if settings["GOOS"] != runtime.GOOS || settings["GOARCH"] != runtime.GOARCH {
-		return Check{}, errors.New("node executable platform or architecture mismatch")
+		return errors.New("node executable platform or architecture mismatch")
 	}
 	if err := os.Chmod(path, 0o755); err != nil {
-		return Check{}, err
+		return err
 	}
-	return selfCheck(ctx, path, spec, requireHandover, requireRuntimePackages)
+	return nil
 }
 
 // CheckReplacementRuntimePackages refuses a replacement executable that carries no embedded runtime packages when

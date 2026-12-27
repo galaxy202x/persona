@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import fake_exe
-from migration_go import fixture_toolchain, server_imports
+from migration_go import external_requirements, fixture_toolchain, server_imports
 
 
 class MigrationGoTests(unittest.TestCase):
@@ -45,10 +45,12 @@ class MigrationGoTests(unittest.TestCase):
             isolated = {'HOME': str(home), 'PATH': os.environ['PATH'], 'GOENV': 'off',
                         'GOTOOLCHAIN': 'local', 'GOPATH': str(home / 'go')}
             with patch.dict(os.environ, {'PERSONA_TOKEN': 'synthetic-not-for-compiler'}):
-                go, directives = fixture_toolchain(str(bootstrap), server, isolated)
+                go, directives, module, module_cache = fixture_toolchain(str(bootstrap), server, isolated)
             self.assertEqual(go, str(compiler))
+            self.assertEqual(module_cache, str(cache))
             self.assertEqual(directives, 'go 1.27.1\ntoolchain go1.27.2\n')
-            self.assertEqual(module.read_text(), original)
+            self.assertEqual(module, {'Go': '1.27.1', 'Toolchain': 'go1.27.2'})
+            self.assertEqual((server / 'go.mod').read_text(), original)
             self.assertEqual(isolated['GOTOOLCHAIN'], 'local')
 
     def test_failed_selection_does_not_fall_back_to_system_compiler(self):
@@ -61,6 +63,21 @@ class MigrationGoTests(unittest.TestCase):
                 fixture_toolchain(str(bootstrap), Path(directory),
                                   {'HOME': directory, 'GOENV': 'off'})
             self.assertEqual(error.exception.returncode, 19)
+
+    def test_external_requirements_use_the_longest_module_prefix(self):
+        module = {'Require': [
+            {'Path': 'golang.org/x/sys', 'Version': 'v0.49.0'},
+            {'Path': 'example.invalid/module', 'Version': 'v1.2.3'},
+        ]}
+        imports = ['fmt', 'golang.org/x/sys/unix', 'example.invalid/module/sub/package',
+                   'github.com/nwverse/persona/server/internal/osproc',
+                   'github.com/nwverse/persona/sdk/go/sdk']
+        self.assertEqual(external_requirements(module, imports), [
+            ('example.invalid/module', 'v1.2.3'), ('golang.org/x/sys', 'v0.49.0')])
+
+    def test_an_undeclared_external_import_fails_closed(self):
+        with self.assertRaisesRegex(ValueError, 'not declared in server/go.mod'):
+            external_requirements({'Require': []}, ['example.invalid/missing/package'])
 
 
 class ServerImportsTests(unittest.TestCase):

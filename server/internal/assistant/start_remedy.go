@@ -136,7 +136,7 @@ func (s *Service) startRemedyAllowed(ctx context.Context, self string, todo Todo
 		return false
 	}
 	_, _, agent := parseLeaderRef(self)
-	return !agent && (s.supervisionRoleOf(ctx, self).IsLeader() || !isFormerMain(s.settings(ctx), self) && !s.isArchived(self))
+	return !agent && (s.supervisionRoleOf(ctx, self).IsLeader() || !isFormerMain(s.settings(ctx), self) && !s.archive().Has(self))
 }
 
 // remedyForTool checks the current supervisor after looking up the plan, which can overlap a handover.

@@ -166,28 +166,28 @@ func (s *Service) launcherAlternatives(ctx context.Context, m Device, t PlanTask
 	}
 	var candidates []altCandidate
 	seen := map[string]bool{}
-	add := func(name, agent, source string, managed bool) {
-		if name == "" || name == failed || slices.Contains(except, name) || seen[name] || managed && noManaged {
+	add := func(l ConfiguredLauncher, managed bool) {
+		if l.Name == "" || l.Name == failed || slices.Contains(except, l.Name) || seen[l.Name] || managed && noManaged {
 			return
 		}
-		if t.Readonly && !models.ReplacementReadonlyCompatible(name, agent, source) {
+		if t.Readonly && !models.LauncherReadonlyCompatible(l) {
 			return
 		}
-		if _, bad := s.models().LauncherUnusable(ctx, m.ID, name); bad {
+		if _, bad := s.models().LauncherUnusable(ctx, m.ID, l.Name); bad {
 			return
 		}
-		if s.models().AgyDefaultModelExhausted(ctx, m.ID, name, agent) { // the start has no model: agy's default would fail again
+		if s.models().AgyDefaultModelExhausted(ctx, m.ID, l.Name, l.AgentType) { // the start has no model: agy's default would fail again
 			return
 		}
-		seen[name] = true
-		candidates = append(candidates, altCandidate{name: name, agent: agent, source: source})
+		seen[l.Name] = true
+		candidates = append(candidates, altCandidate{name: l.Name, agent: l.AgentType, source: l.Source})
 	}
-	if m.ClaudeVersion != "" || slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == "claude" }) {
-		add("claude", "claude", "", false)
+	if m.ClaudeVersion != "" && !slices.ContainsFunc(configured, func(l ConfiguredLauncher) bool { return l.Name == "claude" && compat.Source(l.Source) != "builtin" }) {
+		add(ConfiguredLauncher{Launcher: proto.Launcher{Name: "claude"}, AgentType: "claude"}, false)
 	}
 	for _, l := range configured {
 		if models.StartableLauncher(l.Launcher) && !l.RemoteAgent { // agy on remote agents runs only when someone picks it
-			add(l.Name, l.AgentType, l.Source, compat.Source(l.Source) == "persona")
+			add(l, compat.Source(l.Source) == "persona")
 		}
 	}
 	ordered := models.SelectReplacementCandidates(candidates, func(c altCandidate) (string, string) {

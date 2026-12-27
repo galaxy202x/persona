@@ -55,11 +55,13 @@ func (d *DB) InsertCapture(ctx context.Context, c Capture) (Capture, bool, error
 	return got, false, err
 }
 
-// CaptureFilter selects captures: of these statuses (none: any), changed at or after UpdatedSince (zero: any time), at
-// most Limit (0: 200), the newest first.
+// CaptureFilter selects captures: of these statuses (none: any), changed at or after UpdatedSince (zero: any time),
+// older than the capture BeforeID created at BeforeAt (zero: from the newest), at most Limit (0: 200), the newest first.
 type CaptureFilter struct {
 	Statuses     []string
 	UpdatedSince time.Time
+	BeforeAt     time.Time
+	BeforeID     string
 	Limit        int
 }
 
@@ -73,9 +75,14 @@ func (d *DB) Captures(ctx context.Context, f CaptureFilter) ([]Capture, error) {
 	if statuses == nil {
 		statuses = []string{}
 	}
+	var beforeAt *time.Time
+	if !f.BeforeAt.IsZero() {
+		beforeAt = &f.BeforeAt
+	}
 	rows, err := d.pool.Query(ctx, `SELECT `+captureColumns+` FROM assistant_captures
 		WHERE (cardinality($1::text[]) = 0 OR status = ANY($1)) AND updated_at >= $2
-		ORDER BY created_at DESC, id DESC LIMIT $3`, statuses, f.UpdatedSince, limit)
+		AND ($4::timestamptz IS NULL OR (created_at, id) < ($4, $5::text))
+		ORDER BY created_at DESC, id DESC LIMIT $3`, statuses, f.UpdatedSince, limit, beforeAt, f.BeforeID)
 	if err != nil {
 		return nil, err
 	}

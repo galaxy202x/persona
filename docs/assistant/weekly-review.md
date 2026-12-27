@@ -18,7 +18,7 @@ displayed UTC offset.
 ## Compare saved weeks in Assistant
 
 The standalone [Weekly Review marketplace package](../../extensions/weekly-review) offers
-three optional read tools in version 1.1. The installed provider must have these tools enabled.
+four optional read tools in version 1.2. The installed provider must have these tools enabled.
 The standard built-in package keeps its existing behavior. No new review, meeting, call or
 notification is needed to compare history.
 
@@ -27,8 +27,10 @@ notification is needed to compare history.
 | “Compare the last two weekly reviews.” | The latest indexed ISO week and the week immediately before it. Specify two ISO weeks to compare a different pair. |
 | “Over the last six weeks, has unfinished work been piling up?” | Weekly counts, coverage and the latest value against the median of earlier comparable weeks. |
 | “Which items keep showing up as stalled? Show the titles here.” | Recurring labels in the latest visible stalled list. On supporting clients a separate card shows the titles and projects. |
+| “Which projects took up more of my work than four weeks ago? Show me their names.” | Tasks by project for the selected weeks, each project's latest share and its change in percentage points. |
 
-The default history is four calendar weeks. Choose two to twelve, including gaps.
+Trends and recurring items default to four calendar weeks. Both comparisons default
+to two. A range can span two to twelve calendar weeks, including gaps.
 The end week stays fixed even when it is missing, still being prepared or failed.
 The report keeps a measured zero distinct from an unavailable or disabled source.
 It compares local calendar windows with matching weekdays and cutoffs, so an hour
@@ -54,10 +56,34 @@ different tasks. An ambiguous pair appearing twice in one list is excluded. The
 review exposes at most eight stalled items, so a missing title proves nothing about
 completion. A warning identifies incomplete coverage.
 
-The three tools are restricted to Assistant. Their text contains numbers, saved
+### Compare projects
+
+The `weeklyreview_projects` tool compares the latest week with the previous one.
+Set `end_week` and `against` to compare two specific ISO weeks. For a longer history
+use `weeks` in place of `against`. The first and last weeks define the change.
+At least two comparable earlier observations give a median and range. A project
+may appear only in the middle of the chosen history. The first twelve rows are
+ranked by the latest count, then the earlier count and then the saved name.
+The movement totals include every identifiable project.
+
+The saved effort page has room for six groups. With more projects, the last bar
+combines the remainder. A project missing from such a page has an unknown count.
+A complete page can establish a zero. Repeated, malformed and reserved labels stay
+out of the named list. All their tasks still contribute to the share denominator,
+including unassigned work. Shares are rounded to one decimal place before comparing
+percentage points. A week with no tasks has no defined share. Names match exactly,
+so changes in spelling or ownership can affect comparisons. Counts measure tasks
+and cannot establish how many hours someone spent on a project.
+
+### Private results
+
+The four tools are restricted to Assistant. Their text contains numbers, saved
 periods and explanations. Task titles, project labels, messages, meeting notes
-and narration stay out of the model text. Only an explicit title request on a
-host with `tool_views` can return a plain, action-free list of matching labels.
+and narration stay out of the model text. Only an explicit request for titles
+(`show_titles`) or project names (`show_projects`) on a host with `tool_views` can
+return a plain, action-free list of matching labels. Version 1.2 sets `no_cache`
+on both lists. Version 1.1 omitted that instruction on the stalled-item list.
+Upgrading protects new results and does not clear any previously cached content.
 On an older host, open the saved reviews to see the entries. The reader verifies
 the index revision after loading the requested weeks, retries one concurrent
 replacement and rejects a second change.

@@ -92,9 +92,9 @@ func (s *Engine) PullInTurn(ctx context.Context, machine string, q assistantwire
 	if err != nil || guest || !s.assistantCaller(ctx, machine, id) || !s.listedAssistant(machine, id) || s.isShadowedAssistant(ctx, machine, id) {
 		return assistantwire.InTurnReply{}, errors.New("unverified in-turn session")
 	}
-	return s.a2aInTurn.Pull(ctx, machine, q, func(budget int) (string, bool, func(bool)) {
-		block, claim := s.ClaimInTurn(ctx, nil, id, true, budget, true)
-		return block, s.PendingInTurn(id, claim.reserved), func(delivered bool) {
+	return s.a2aInTurn.Pull(ctx, machine, q, func(pickup context.Context, budget int) (string, bool, func(bool)) {
+		block, claim := s.claimInTurn(pickup, nil, id, true, budget, nil)
+		finish := func(delivered bool) {
 			keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 			defer cancel()
 			if delivered && len(claim.reserved) > 0 {
@@ -105,6 +105,16 @@ func (s *Engine) PullInTurn(ctx context.Context, machine string, q assistantwire
 				s.SignalInTurn(keep, machine, id)
 			}
 		}
+		// PendingInTurn may call out to the queue before Pull owns finish.
+		returned := false
+		defer func() {
+			if !returned {
+				finish(false)
+			}
+		}()
+		more := pickup.Err() == nil && s.PendingInTurn(id, claim.reserved)
+		returned = true
+		return block, more, finish
 	})
 }
 
@@ -125,12 +135,79 @@ func (s *Engine) A2AAttachInTurn(ctx context.Context, session string, res proto.
 // Tool results share a single claim. The hook keeps it through the socket
 // acknowledgement. MCP can complete it synchronously.
 func (s *Engine) InTurnBlock(ctx context.Context, session string, includeConv bool, maxBytes int) string {
-	if !s.a2aInTurn.Begin(session) {
-		return ""
+	return s.a2aInTurn.Inline(ctx, session, func(pickup context.Context) func(bool) string {
+		var batch inlinePickup
+		_, claim := s.claimInTurn(pickup, nil, session, includeConv, maxBytes, &batch)
+		return func(current bool) string {
+			keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			s.finishInlineReports(keep, session, &batch, current)
+			s.FinishWakeInTurn(keep, nil, claim, a2aDelivered, "inline pickup canceled", !current)
+			if !current {
+				return ""
+			}
+			if len(claim.reserved) > 0 {
+				s.commitInlineRelays(keep, claim, &batch)
+			}
+			return inturn.Merge(batch.texts)
+		}
+	})
+}
+
+// Inline delivery has no later receipt. Keep the text positions so a failed
+// durable write omits only its own entries from the synchronous result.
+type inlinePickup struct {
+	texts   []string
+	relays  map[string]int
+	store   a2aStore
+	reports []inlineReport
+}
+
+type inlineReport struct {
+	note  inTurnNote
+	index int
+}
+
+func (s *Engine) finishInlineReports(ctx context.Context, id string, batch *inlinePickup, current bool) {
+	for _, r := range batch.reports {
+		n := r.note
+		var delivered bool
+		var err error
+		if current {
+			delivered, err = s.ChangeInTurnReport(ctx, batch.store, n, a2aQueued, a2aDelivered, "")
+		}
+		if err != nil {
+			s.logf("A2A %s: keep the report for its delivery: %v", DeliveryID(n.Task, n.Seq), err)
+		}
+		if !current || err != nil {
+			s.a2aInTurn.Restore(id, DeliveryID(n.Task, n.Seq), time.Now(), n)
+		}
+		if current && !delivered {
+			batch.texts[r.index] = ""
+		}
 	}
-	defer s.a2aInTurn.End(session)
-	block, _ := s.ClaimInTurn(ctx, nil, session, includeConv, maxBytes, false)
-	return block
+}
+
+func (s *Engine) commitInlineRelays(ctx context.Context, claim wakeInTurnClaim, batch *inlinePickup) {
+	id := claim.session
+	now := time.Now()
+	taken := s.takeQueued(id, true, false, func(m relayMsg) bool {
+		return claim.reserved.Includes(relayMsgID(id, m)) && (m.readyInTurn(now) ||
+			m.Tool == "conversation_send" && m.Quote != nil && m.TriedAt.IsZero() && !m.ContentTaint.Active())
+	})
+	s.DeliverInTurn(ctx, id, taken)
+	for _, m := range taken {
+		delete(claim.reserved, relayMsgID(id, m))
+	}
+	for once := range claim.reserved {
+		batch.texts[batch.relays[once]] = ""
+	}
+	for _, n := range claim.quotes {
+		once := relayMsgID(id, *n.Conv)
+		if claim.reserved.Includes(once) {
+			s.a2aInTurn.Restore(id, relaypriority.ConvInTurnKey(once), n.At, n)
+		}
+	}
 }
 
 type wakeInTurnClaim struct {
@@ -148,7 +225,7 @@ type claimedWakeCard struct {
 func (c wakeInTurnClaim) Empty() bool { return len(c.reports)+len(c.cards)+len(c.quotes) == 0 }
 
 func (s *Engine) TakeInTurnForWake(ctx context.Context, st a2aStore, session string) (string, wakeInTurnClaim) {
-	return s.ClaimInTurn(ctx, st, session, false, 0, true)
+	return s.claimInTurn(ctx, st, session, false, 0, nil)
 }
 
 func (s *Engine) DeliverInTurn(ctx context.Context, id string, msgs []relayMsg) {
@@ -164,7 +241,7 @@ func (s *Engine) DeliverInTurn(ctx context.Context, id string, msgs []relayMsg) 
 // A wake has no inline ceiling and leaves conversation relays untouched.
 // A hook uses the wake's reversible report and card transitions, and pins
 // relay identities in place until its reply reaches the waiting process.
-func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, includeConv bool, maxBytes int, deferCommit bool) (string, wakeInTurnClaim) {
+func (s *Engine) claimInTurn(ctx context.Context, st a2aStore, session string, includeConv bool, maxBytes int, inline *inlinePickup) (string, wakeInTurnClaim) {
 	claim := wakeInTurnClaim{session: session}
 	if session == "" {
 		return "", claim
@@ -176,21 +253,48 @@ func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, i
 		if n.Conv != nil && n.Conv.ContentTaint.Active() {
 			return false
 		}
-		return includeConv || n.Conv == nil
+		return ctx.Err() == nil && (includeConv || n.Conv == nil)
 	}
-	if deferCommit && !includeConv {
+	if inline == nil && !includeConv {
 		notes = s.a2aInTurn.TakeMatching(session, now, accept)
 	} else {
 		notes = s.a2aInTurn.TakeFitting(session, now, accept, func(n inTurnNote) string { return n.Text }, maxBytes)
 	}
-	if deferCommit && includeConv {
+	returned := false
+	defer func() {
+		// TakeFitting removed the full batch. A cancellation or panic may
+		// leave a suffix that never reached the reversible transition.
+		for _, n := range notes {
+			switch {
+			case n.Conv != nil:
+				s.a2aInTurn.Restore(session, relaypriority.ConvInTurnKey(relayMsgID(session, *n.Conv)), n.At, n)
+			case n.Card != "":
+				s.a2aInTurn.Restore(session, "card:"+n.Card, now, n)
+			default:
+				s.a2aInTurn.Restore(session, DeliveryID(n.Task, n.Seq), now, n)
+			}
+		}
+		if !returned {
+			keep, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			if inline != nil {
+				s.finishInlineReports(keep, session, inline, false)
+			}
+			s.FinishWakeInTurn(keep, st, claim, a2aDelivered, "interrupted pickup", true)
+		}
+	}()
+	if includeConv {
 		claim.reserved = relaypriority.ConvInTurnReservation{}
+		if inline != nil {
+			inline.relays = make(map[string]int)
+		}
 	}
-	for _, n := range notes {
+	for ; len(notes) > 0 && ctx.Err() == nil; notes = notes[1:] {
+		n := notes[0]
 		switch {
 		case n.Conv != nil:
 			once := relayMsgID(session, *n.Conv)
-			taken := s.takeQueued(session, true, deferCommit, func(m relayMsg) bool {
+			taken := s.takeQueued(session, true, true, func(m relayMsg) bool {
 				return m.Tool == "conversation_send" && m.TriedAt.IsZero() && relayMsgID(session, m) == once
 			})
 			if len(taken) == 0 {
@@ -198,15 +302,14 @@ func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, i
 				if _, stillWaiting := s.queueFind(session, func(m relayMsg) bool {
 					return m.TriedAt.IsZero() && relayMsgID(session, m) == once
 				}); stillWaiting {
-					s.a2aInTurn.Hold(session, relaypriority.ConvInTurnKey(once), n.At, n)
+					s.a2aInTurn.Restore(session, relaypriority.ConvInTurnKey(once), n.At, n)
 				}
 				continue
 			}
-			if deferCommit {
-				claim.reserved.Add(once)
-				claim.quotes = append(claim.quotes, n)
-			} else {
-				s.DeliverInTurn(ctx, session, taken)
+			claim.reserved.Add(once)
+			claim.quotes = append(claim.quotes, n)
+			if inline != nil {
+				inline.relays[once] = len(texts)
 			}
 		case n.Card != "":
 			var dropped []relayMsg
@@ -216,13 +319,11 @@ func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, i
 					continue
 				}
 			}
-			since, prev, ok := s.cardShownInTurnWithPrev(session, n.Card, n.At, deferCommit)
+			since, prev, ok := s.cardShownInTurnWithPrev(session, n.Card, n.At, true)
 			if !ok {
 				continue
 			}
-			if deferCommit {
-				claim.cards = append(claim.cards, claimedWakeCard{n, since, prev, dropped})
-			}
+			claim.cards = append(claim.cards, claimedWakeCard{n, since, prev, dropped})
 		default:
 			if st == nil {
 				st, _ = s.A2AStore()
@@ -230,42 +331,52 @@ func (s *Engine) ClaimInTurn(ctx context.Context, st a2aStore, session string, i
 			if st == nil {
 				continue
 			}
-			delivery := a2aDelivered
-			if deferCommit {
-				delivery = a2aSending
+			if inline != nil {
+				inline.store = st
+				inline.reports = append(inline.reports, inlineReport{n, len(texts)})
+				texts = append(texts, n.Text)
+				continue
 			}
-			ok, err := s.ChangeInTurnReport(ctx, st, n, a2aQueued, delivery, "")
+			// Match rollback to this sending attempt even if the durable
+			// event was requeued and picked up again in the meantime.
+			n.At = time.Now().UTC()
+			ok, err := s.ChangeInTurnReport(ctx, st, n, a2aQueued, a2aSending, "")
 			if err != nil {
 				s.logf("A2A %s: keep the report for its delivery: %v", DeliveryID(n.Task, n.Seq), err)
-				s.a2aInTurn.Hold(session, DeliveryID(n.Task, n.Seq), now, n)
+				s.a2aInTurn.Restore(session, DeliveryID(n.Task, n.Seq), now, n)
 			}
 			if !ok {
 				continue
 			}
-			if deferCommit {
-				claim.reports = append(claim.reports, n)
-			}
+			claim.reports = append(claim.reports, n)
 		}
 		texts = append(texts, n.Text)
 	}
-	if includeConv && s.queuedFor(session) > 0 {
+	if includeConv && ctx.Err() == nil && s.queuedFor(session) > 0 {
 		words := s.quoteWords(ctx, nil)
 		prefix := inturn.NewPrefix(texts, maxBytes)
-		taken := s.takeQueued(session, true, deferCommit, func(m relayMsg) bool {
-			return !prefix.Blocked() && m.readyInTurn(now) && prefix.Add(s.relayText(m, words))
+		taken := s.takeQueued(session, true, true, func(m relayMsg) bool {
+			return ctx.Err() == nil && !prefix.Blocked() && m.readyInTurn(now) && prefix.Add(s.relayText(m, words))
 		})
 		if len(taken) > 0 {
-			texts = prefix.Texts()
-			if deferCommit {
-				for _, m := range taken {
-					claim.reserved.Add(relayMsgID(session, m))
+			for i, m := range taken {
+				id := relayMsgID(session, m)
+				claim.reserved.Add(id)
+				if inline != nil {
+					inline.relays[id] = len(texts) + i
 				}
-			} else {
-				s.DeliverInTurn(ctx, session, taken)
 			}
+			texts = prefix.Texts()
 		}
 	}
-	return inturn.Merge(texts), claim
+	var block string
+	if inline != nil {
+		inline.texts = texts
+	} else {
+		block = inturn.Merge(texts)
+	}
+	returned = true
+	return block, claim
 }
 
 func (s *Engine) FinishWakeInTurn(ctx context.Context, st a2aStore, claim wakeInTurnClaim, receipt, reason string, noDelivery bool) {
@@ -282,7 +393,7 @@ func (s *Engine) FinishWakeInTurn(ctx context.Context, st a2aStore, claim wakeIn
 			var restored bool
 			restored, err = s.ChangeInTurnReport(ctx, st, n, a2aSending, a2aQueued, reason)
 			if restored {
-				s.a2aInTurn.Hold(id, DeliveryID(n.Task, n.Seq), time.Now(), n)
+				s.a2aInTurn.Restore(id, DeliveryID(n.Task, n.Seq), time.Now(), n)
 			}
 		} else {
 			if receipt != a2aUncertain {
@@ -301,12 +412,12 @@ func (s *Engine) FinishWakeInTurn(ctx context.Context, st a2aStore, claim wakeIn
 			if s.restoreQueued(id, c.relays) {
 				s.publish(ctx)
 			}
-			s.a2aInTurn.Hold(id, "card:"+c.Card, time.Now(), c.inTurnNote)
+			s.a2aInTurn.Restore(id, "card:"+c.Card, time.Now(), c.inTurnNote)
 		}
 	}
 	if noDelivery {
 		for _, n := range claim.quotes {
-			s.a2aInTurn.Hold(id, relaypriority.ConvInTurnKey(relayMsgID(id, *n.Conv)), n.At, n)
+			s.a2aInTurn.Restore(id, relaypriority.ConvInTurnKey(relayMsgID(id, *n.Conv)), n.At, n)
 		}
 	}
 }
@@ -324,13 +435,13 @@ func (s *Engine) ChangeInTurnReport(ctx context.Context, st a2aStore, n inTurnNo
 			return false, nil
 		}
 		e := &t.Events[i]
-		if e.Kind == "message" || e.Delivery != from {
+		if e.Kind == "message" || e.Delivery != from || (from == a2aSending && !e.Attempted.Equal(n.At)) {
 			return false, nil
 		}
 		e.Delivery, e.DeliveryReason = to, reason
 		switch to {
 		case a2aSending:
-			e.Attempted = time.Now().UTC()
+			e.Attempted = n.At
 		case a2aQueued:
 			e.Attempted = time.Time{}
 			if a2aReportSuperseded(t, i) {

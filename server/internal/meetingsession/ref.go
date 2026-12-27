@@ -25,13 +25,13 @@ func (d DomainID) Wire() string { return d.domain }
 // Ref is one session on one machine. It is comparable, so it keys maps. The zero Ref is no session; ParseRef never
 // makes one, every method raises a defect on it, and where a session may be absent the type is opt.Option[Ref].
 type Ref struct {
-	machine MachineID
-	session SessionID
+	machine MeetingMachineID
+	session MeetingSessionID
 }
 
 // RefVisitor is told the machine and the session a Ref names.
 type RefVisitor interface {
-	VisitRef(machine MachineID, session SessionID)
+	VisitRef(machine MeetingMachineID, session MeetingSessionID)
 }
 
 // ParseRef is the session a machine id and a session id name; it reports every empty part, in order.
@@ -42,13 +42,13 @@ func ParseRef(machine, session string) (out outcome.Of[Ref, Fail]) {
 	if len(parts) > 0 {
 		return out.Err(invalidParts(parts))
 	}
-	return out.Ok(Ref{machine: MachineID{machine: machine}, session: SessionID{session: session}})
+	return out.Ok(Ref{machine: MeetingMachineID{meetingMachineID: machine}, session: MeetingSessionID{meetingSessionID: session}})
 }
 
 // OnMachine says whether r runs on m. The zero m never matches a real reference.
-func (r Ref) OnMachine(m MachineID) bool {
+func (r Ref) OnMachine(m MeetingMachineID) bool {
 	r.known("meetingsession.Ref.OnMachine")
-	if m == (MachineID{}) {
+	if m == (MeetingMachineID{}) {
 		defect.Raise("meetingsession.Ref.OnMachine", "the zero MachineID")
 	}
 	return r.machine == m

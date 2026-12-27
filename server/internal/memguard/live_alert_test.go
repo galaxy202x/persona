@@ -506,3 +506,46 @@ func TestLiveHeapAlertConcurrentSafety(t *testing.T) {
 		}
 	}
 }
+
+func TestLiveHeapMonitorNilReceiverAndBackwardClock(t *testing.T) {
+	var nilMon *liveHeapMonitor
+	if nilMon.isAlerting() {
+		t.Fatal("nil liveHeapMonitor.isAlerting() = true, want false")
+	}
+
+	const limit = int64(1000 * mib)
+	var l logs
+	policy := defaultLiveHeapPolicy()
+	m := newLiveHeapMonitor("assistant", policy, l.logf)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	high := usage{inUse: 900 * mib, live: 860 * mib, heapAlloc: 870 * mib, goroutines: 50}
+
+	for range policy.alertSamples {
+		m.observe(now, limit, high, "")
+		now = now.Add(time.Minute)
+	}
+	if len(l) != 1 || !m.isAlerting() {
+		t.Fatalf("expected 1 alert after initial breach, got %d", len(l))
+	}
+
+	// Backward wall-clock jump must not suppress repeat live-heap alerts for the entire jump.
+	now = now.Add(-2 * time.Hour)
+	m.observe(now, limit, high, "")
+	if len(l) != 2 {
+		t.Fatalf("expected repeat alert after backward wall-clock jump, got %d", len(l))
+	}
+
+	// Within cooldown of the reset timestamp, alerts stay throttled.
+	now = now.Add(policy.cooldown - time.Second)
+	m.observe(now, limit, high, "")
+	if len(l) != 2 {
+		t.Fatalf("expected throttle within cooldown after reset, got %d", len(l))
+	}
+
+	// At exact cooldown boundary after reset, alert fires again.
+	now = now.Add(time.Second)
+	m.observe(now, limit, high, "")
+	if len(l) != 3 {
+		t.Fatalf("expected alert at cooldown boundary after reset, got %d", len(l))
+	}
+}

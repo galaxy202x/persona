@@ -104,6 +104,9 @@ func (f *anchorFilter) State() history.AnchorFilterState { return f.st.Clean() }
 // sources return a page). It returns what to write: the kept messages and the omission lines of the gaps that
 // closed, oldest first (WriteHistory takes them in any order, but within a minute this order is the one written).
 func (f *anchorFilter) Push(page []history.SourceMessage) []history.SourceMessage {
+	if f.Anchor != nil && f.MentionAnchor != nil {
+		return f.pushTwoClass(page)
+	}
 	var out []history.SourceMessage // newest first while it is built
 	mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
 	for i := len(page) - 1; i >= 0; i-- {
@@ -221,15 +224,123 @@ func (f *anchorFilter) drop(out []history.SourceMessage, m history.SourceMessage
 // and the gap after the oldest window gets its omission line.
 func (f *anchorFilter) Flush() []history.SourceMessage {
 	var out []history.SourceMessage // newest first while it is built
-	for _, m := range f.st.Ring {
-		out = f.drop(out, m)
+	if f.Anchor != nil && f.MentionAnchor != nil {
+		mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
+		for len(f.st.Ring) > 0 {
+			out = f.popTwoClass(out, mineWidth, mentionWidth)
+		}
+	} else {
+		for _, m := range f.st.Ring {
+			out = f.drop(out, m)
+		}
+		f.st.Ring = nil
 	}
-	f.st.Ring = nil
 	f.st.Older = 0
 	f.st.OlderMention = 0
 	out = f.closeGap(out, f.st.Windows > 0 || f.st.Kept > 0)
 	slices.Reverse(out)
 	return out
+}
+
+// pushTwoClass keeps up to ringCap buffered messages when both anchor classes are active, so a narrower
+// anchor never drops buffered newer messages that belong to a wider anchor's window or omits overlapping
+// NearMine / NearMention callbacks.
+func (f *anchorFilter) pushTwoClass(page []history.SourceMessage) []history.SourceMessage {
+	var out []history.SourceMessage // newest first while it is built
+	mineWidth, mentionWidth := f.span(), f.mentionSpanWidth()
+	ringCap := f.ringCap()
+	for i := len(page) - 1; i >= 0; i-- {
+		m := page[i]
+		f.st.Read++
+		if len(f.st.Ring) == 0 && f.Anchor(m) && f.MentionAnchor(m) {
+			if f.st.Windows == 0 || f.st.Omitted > 0 {
+				f.st.Windows++
+			}
+			out = f.closeGap(out, true)
+			f.near(m, true)
+			f.near(m, false)
+			if f.st.Older > 0 {
+				f.st.Older--
+			}
+			if f.st.OlderMention > 0 {
+				f.st.OlderMention--
+			}
+			f.st.Older = max(f.st.Older, mineWidth)
+			f.st.OlderMention = max(f.st.OlderMention, mentionWidth)
+			out = append(out, m)
+			continue
+		}
+		f.st.Ring = append(f.st.Ring, m)
+		if len(f.st.Ring) > ringCap {
+			out = f.popTwoClass(out, mineWidth, mentionWidth)
+		}
+	}
+	slices.Reverse(out)
+	return out
+}
+
+func (f *anchorFilter) popTwoClass(out []history.SourceMessage, mineWidth, mentionWidth int) []history.SourceMessage {
+	m := f.st.Ring[0]
+	rest := f.st.Ring[1:]
+	isMine := f.Anchor(m)
+	isMention := f.MentionAnchor(m)
+	inMine := f.st.Older > 0 || isMine || f.hasOlderAnchor(rest, mineWidth, f.Anchor)
+	inMention := f.st.OlderMention > 0 || isMention || f.hasOlderAnchor(rest, mentionWidth, f.MentionAnchor)
+	if f.st.Older > 0 {
+		f.st.Older--
+	}
+	if f.st.OlderMention > 0 {
+		f.st.OlderMention--
+	}
+	if isMine {
+		f.st.Older = max(f.st.Older, mineWidth)
+	}
+	if isMention {
+		f.st.OlderMention = max(f.st.OlderMention, mentionWidth)
+	}
+	f.st.Ring = slices.Delete(f.st.Ring, 0, 1)
+	if inMine || inMention {
+		if f.st.Windows == 0 || f.st.Omitted > 0 {
+			f.st.Windows++
+		}
+		out = f.closeGap(out, true)
+		if inMine {
+			f.near(m, true)
+		}
+		if inMention {
+			f.near(m, false)
+		}
+		return append(out, m)
+	}
+	hadGap := f.st.Omitted > 0
+	out = f.drop(out, m)
+	if hadGap && f.st.Omitted == 0 && f.st.Windows > 0 && f.headInWindow(mineWidth, mentionWidth) {
+		f.st.Windows++
+	}
+	return out
+}
+
+func (f *anchorFilter) hasOlderAnchor(rest []history.SourceMessage, width int, pred func(history.SourceMessage) bool) bool {
+	if width <= 0 || pred == nil {
+		return false
+	}
+	limit := min(len(rest), width)
+	for i := 0; i < limit; i++ {
+		if pred(rest[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *anchorFilter) headInWindow(mineWidth, mentionWidth int) bool {
+	if len(f.st.Ring) == 0 {
+		return false
+	}
+	head := f.st.Ring[0]
+	rest := f.st.Ring[1:]
+	return f.st.Older > 0 || f.Anchor(head) || f.hasOlderAnchor(rest, mineWidth, f.Anchor) ||
+		f.st.OlderMention > 0 || f.MentionAnchor(head) || f.hasOlderAnchor(rest, mentionWidth, f.MentionAnchor)
 }
 
 func (f *anchorFilter) omit(m history.SourceMessage) {

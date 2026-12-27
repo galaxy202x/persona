@@ -742,6 +742,9 @@ internal fun AgentsScreen(
                     }
                     is TreeGroupEntry -> item(entry.key, contentType = if (entry.space) "space" else "section") {
                         val group = entry.group
+                        if (entry.startsProjectGroup) JSectionHeader(
+                            group.workspaceProject?.group?.name ?: stringResource(R.string.agents_other_projects),
+                        )
                         LaunchedEffect(entry.key, page.pagination.counts.revision, page.settings.query, page.settings.quick, page.settings.grouping, group.projectCountGroupId) {
                             model.countGroup(group)
                         }
@@ -750,45 +753,22 @@ internal fun AgentsScreen(
                         // A history group of a session without a directory has no title of its own (AgentHistory.kt).
                         val groupTitle = group.title.text().ifBlank { stringResource(R.string.agents_history_unknown_folder) }
                         val slot = repoSlots[entry.key]
-                        if (slot != null && group.isIdleRepository) {
-                            // A row of its computer's Idle Repositories (iOS `QuietSpaceRow`, #4338 A8); the long press keeps
-                            // what its card's header offered.
-                            val actions = repositoryMenus.actions(group)
-                            var sheet by remember { mutableStateOf(false) }
-                            val line = idleRepoLine(group)
-                            AgentIdleRepoRow(groupTitle, line.agents, line.tabs, relativeTime(agentResources(), line.updatedAt, now),
-                                group.folded, { model.fold(group) }, Modifier.repoCard(slot.first, slot.last, spaced = false),
-                                onLongClick = if (actions.isEmpty()) null else ({ sheet = true }),
-                                actionsLabel = stringResource(R.string.agents_repo_actions))
-                            if (sheet && actions.isNotEmpty()) JActionSheet(actions, { sheet = false }, title = groupTitle, note = repositoryMenus.note(group))
-                        } else if (slot != null && group.repo == RepoLevel.Repository) {
-                            val actions = repositoryMenus.actions(group)
-                            var sheet by remember { mutableStateOf(false) }
-                            AgentRepoHeader(groupTitle, group.folded, { model.fold(group) }, Modifier.repoCard(slot.first, slot.last),
-                                onLongClick = if (actions.isEmpty()) null else ({ sheet = true }),
-                                actionsLabel = stringResource(R.string.agents_repo_actions),
-                                main = group.worktree?.main == true,
-                                offline = group.worktree?.offline == true,
-                                pinned = group.worktree?.pinned == true)
-                            if (sheet && actions.isNotEmpty()) JActionSheet(actions, { sheet = false }, title = groupTitle, note = repositoryMenus.note(group))
+                        if (slot != null && group.repo == RepoLevel.Repository) {
+                            RepositoryHeading(group, groupTitle, slot, repositoryMenus, worktrees, now) { model.fold(group) }
                         } else if (slot != null && group.repo != null) {
                             val line = group.worktree
                             // An Orca worktree's long press is its actions (#17054, the web's worktree menu).
                             val worktree = worktrees?.let { w -> w.targetOf(group)?.let { w to it } }
                             var sheet by remember(worktree?.second?.key) { mutableStateOf(false) }
                             val hasWorktreeActions = worktree?.let { (owner, target) -> owner.offersMenu(target, worktreePlacement) } == true
-                            if (sheet && hasWorktreeActions && worktree != null) JActionSheet(worktree.first.menuActions(worktree.second),
-                                { sheet = false }, title = groupTitle, note = worktree.first.note(worktree.second))
+                            if (sheet && hasWorktreeActions && worktree != null)
+                                WorktreeMenuSheet(worktree.first, worktree.second, groupTitle) { sheet = false }
                             AgentWorktreeLine(groupTitle, main = group.repo == RepoLevel.MainCheckout, folded = group.folded,
                                 onToggle = { model.fold(group) }, modifier = Modifier.repoCard(slot.first, slot.last), level = slot.level,
-                                branch = line?.branch, detached = line?.detached == true, tally = line?.tally?.let { tally ->
-                                    when (tally) {
-                                        WorktreeTally.Idle -> stringResource(persona.core.designsystem.R.string.designsystem_worktree_idle)
-                                        is WorktreeTally.Agents -> pluralStringResource(persona.core.designsystem.R.plurals.designsystem_tab_agents, tally.count, tally.count)
-                                    }
-                                }, quiet = entry.quiet, offline = line?.offline == true, pinned = line?.pinned == true,
+                                branch = line?.branch, detached = line?.detached == true, tally = line?.tally?.label(),
+                                quiet = entry.quiet, offline = line?.offline == true, pinned = line?.pinned == true,
                                 onLongClick = if (hasWorktreeActions) ({ sheet = true }) else null,
-                                empty = line?.emptyPin != null, actionsLabel = stringResource(R.string.agents_worktree_actions))
+                                empty = line?.emptyWorkspace != null, actionsLabel = stringResource(R.string.agents_worktree_actions))
                         } else if (entry.space) {
                             AgentsSpaceGroupHeader(
                                 entry = entry,
@@ -1224,8 +1204,7 @@ private fun UnknownAgentRequests(pending: List<Interaction>, delivery: Map<Strin
 }
 
 private class AgentsRepositoryMenus(
-    val actions: @Composable (AgentListGroup) -> List<JAction>,
-    val note: @Composable (AgentListGroup) -> String?,
+    val actions: @Composable (AgentListGroup) -> List<JActionSheetEntry>,
 )
 
 @Composable
@@ -1333,7 +1312,7 @@ private fun AgentsRepositoryMenus(
     // A repository header's long press on Glass (iOS `repoMenu`): the actions of the one space its agents are in and its
     // to-do; agents in several spaces, Mark all as read.
     val placement = rememberSecondaryPlacement(SecondaryPlacementRegion.AgentsDirectory)
-    val actions: @Composable (AgentListGroup) -> List<JAction> = { repo ->
+    val actions: @Composable (AgentListGroup) -> List<JActionSheetEntry> = { repo ->
         val space = page.spacesById[repo.id]
         val closeTarget = space?.let { shown ->
             LaunchedEffect(closeSpace, shown.machineId) { closeSpace?.ensureAccess(shown.machineId) }
@@ -1369,11 +1348,36 @@ private fun AgentsRepositoryMenus(
         } else null
         combined + listOfNotNull(closeItem)
     }
-    // Why that worktree's actions are off, under the repository's actions.
-    val note: @Composable (AgentListGroup) -> String? = { repo ->
-        worktrees?.let { w -> w.targetOf(repo.rows.map { it.session })?.let { w.note(it) } }
+    return remember(actions) { AgentsRepositoryMenus(actions) }
+}
+
+@Composable
+private fun RepositoryHeading(
+    group: AgentListGroup, title: String, slot: RepoCardSlot, menus: AgentsRepositoryMenus,
+    worktrees: OrcaWorktreeActions?, now: Instant, toggle: () -> Unit,
+) {
+    val actions = menus.actions(group)
+    val target = worktrees?.targetOf(group)
+    val hasMenu = actions.isNotEmpty()
+    var sheet by remember(target?.key) { mutableStateOf(false) }
+    val open: (() -> Unit)? = if (hasMenu) ({ sheet = true }) else null
+    val label = stringResource(R.string.agents_repo_actions)
+    if (group.isIdleRepository) {
+        val line = idleRepoLine(group)
+        AgentIdleRepoRow(title, line.agents, line.tabs, relativeTime(agentResources(), line.updatedAt, now),
+            group.folded, toggle, Modifier.repoCard(slot.first, slot.last, spaced = false), onLongClick = open, actionsLabel = label)
+    } else {
+        AgentRepoHeader(title, group.folded, toggle, Modifier.repoCard(slot.first, slot.last),
+            onLongClick = open, actionsLabel = label, main = group.worktree?.main == true,
+            offline = group.worktree?.offline == true, pinned = group.worktree?.pinned == true)
     }
-    return remember(actions, note) { AgentsRepositoryMenus(actions, note) }
+    if (sheet && hasMenu) WorktreeMenuSheet(worktrees, target, title, actions) { sheet = false }
+}
+
+@Composable
+private fun WorktreeTally.label(): String = when (this) {
+    WorktreeTally.Idle -> stringResource(persona.core.designsystem.R.string.designsystem_worktree_idle)
+    is WorktreeTally.Agents -> pluralStringResource(persona.core.designsystem.R.plurals.designsystem_tab_agents, count, count)
 }
 
 @Composable
@@ -1387,7 +1391,7 @@ private fun WorktreeHeadingMenu(
     if (!worktrees.offersMenu(worktree, placement)) return
     var open by remember { mutableStateOf(false) }
     HeadingAction(PersonaIcons.moreMenu, stringResource(R.string.agents_worktree_actions), { open = true })
-    if (open) JActionSheet(worktrees.menuActions(worktree), { open = false }, title = title, note = worktrees.note(worktree))
+    if (open) WorktreeMenuSheet(worktrees, worktree, title) { open = false }
 }
 
 @Composable
@@ -1396,7 +1400,7 @@ private fun DirectoryGroupControls(
     title: String,
     project: AgentProjectFolder?,
     placement: persona.core.moduleapi.SecondaryPlacement,
-    actions: @Composable (AgentListGroup) -> List<JAction>,
+    actions: @Composable (AgentListGroup) -> List<JActionSheetEntry>,
     canCreate: Boolean,
     onCreate: (AgentProjectFolder) -> Unit,
 ) {

@@ -123,3 +123,25 @@ func TestDeferredSeedTagRefreshContext(t *testing.T) {
 		t.Fatal("marked context should defer seed tag refresh")
 	}
 }
+
+func TestColdProfileDoesNotWaitForTaskLinks(t *testing.T) {
+	ctx := t.Context()
+	cold := func() bool { return false }
+	owner := fleetinventory.ProfileSeedContext(ctx, true, "", "")
+	if fleetinventory.SeedLinksNow(owner, cold) {
+		t.Fatal("cold owner profile would wait for task links")
+	}
+	if !fleetinventory.SeedLinksNow(owner, func() bool { return true }) {
+		t.Fatal("available links were skipped")
+	}
+	for name, other := range map[string]context.Context{
+		"publisher": ctx,
+		"readonly":  fleetinventory.ProfileSeedContext(ctx, false, "", ""),
+		"extension": fleetinventory.ProfileSeedContext(ctx, true, "ext", ""),
+		"space":     fleetinventory.ProfileSeedContext(ctx, true, "", "health"),
+	} {
+		if !fleetinventory.SeedLinksNow(other, cold) {
+			t.Errorf("%s skipped required links", name)
+		}
+	}
+}

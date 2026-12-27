@@ -37,11 +37,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.isSpecified
 import com.mikepenz.markdown.model.MarkdownAnnotator
 import com.mikepenz.markdown.model.markdownAnnotator
@@ -50,6 +48,8 @@ import org.intellij.markdown.ast.ASTNode
 import org.intellij.markdown.ast.findChildOfType
 import org.intellij.markdown.ast.getTextInNode
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import persona.core.designsystem.CodeFontFeatures
+import persona.core.designsystem.InlineCodeFontSize
 import persona.core.designsystem.InterfaceContent
 import persona.core.designsystem.JButton
 import persona.core.designsystem.JButtonKind
@@ -57,9 +57,11 @@ import persona.core.designsystem.JButtonSize
 import persona.core.designsystem.JIcon
 import persona.core.designsystem.JIconButton
 import persona.core.designsystem.JTextButton
+import persona.core.designsystem.PersonaFonts
 import persona.core.designsystem.PersonaTheme
 import persona.core.designsystem.RichTextTokens
 import persona.core.designsystem.Tokens
+import persona.core.designsystem.TypeTracking
 import persona.core.designsystem.icons.PersonaIcons
 import persona.core.designsystem.icons.PhIcons
 
@@ -148,8 +150,10 @@ internal fun copyingCode(
     val hasHighlight = ancestors.any { it.type == GFMElementTypes.HIGHLIGHT }
     val customInk = hasHighlight || ancestors.any { it.type == MarkdownElementTypes.BLOCK_QUOTE }
     val style = SpanStyle(
-        fontFamily = FontFamily.Monospace,
-        fontSize = 0.94.em,
+        fontFamily = PersonaFonts.mono,
+        fontSize = InlineCodeFontSize,
+        letterSpacing = TypeTracking.code,
+        fontFeatureSettings = CodeFontFeatures,
         color = if (link != null || customInk) Color.Unspecified else ink,
         background = if (link == null && !hasHighlight) inlineCodeBackground else Color.Unspecified,
     )

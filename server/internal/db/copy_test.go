@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -549,6 +550,45 @@ func TestHubTablesAreTheHubSets(t *testing.T) {
 		if !slices.Contains(ManagerTables(), tbl) {
 			t.Errorf("%s: in a manager-set database, not in ManagerTables", tbl)
 		}
+	}
+}
+
+// Tables a controlled step creates or renames count as their set's, also for the check that a database is the manager's
+// alone (hubOnlyTables, sealed.go).
+func TestTableListsReadControlledMigrations(t *testing.T) {
+	before, hubOnly := ManagerTables(), hubOnlyTables()
+	sources := tableSources
+	t.Cleanup(func() { tableSources = sources })
+	tableSources = append(slices.Clone(sources), fstest.MapFS{
+		"migrations/manager/controlled/20990101000000_split.sql": {Data: []byte(`CREATE TABLE fixture_split (id text PRIMARY KEY);
+			ALTER TABLE todos RENAME TO fixture_renamed;
+			CREATE TABLE fixture_both (id text);`)},
+		"migrations/hub/controlled/20990101000000_hub.sql": {Data: []byte(`CREATE TABLE IF NOT EXISTS fixture_hub (id text);
+			CREATE TABLE fixture_both (id text);`)},
+	})
+	want := append(slices.Clone(before), "fixture_both", "fixture_renamed", "fixture_split")
+	slices.Sort(want)
+	if got := ManagerTables(); !slices.Equal(got, want) {
+		t.Errorf("ManagerTables() = %v, want %v", got, want)
+	}
+	want = append(slices.Clone(hubOnly), "fixture_hub")
+	slices.Sort(want)
+	if got := hubOnlyTables(); !slices.Equal(got, want) {
+		t.Errorf("hubOnlyTables() = %v, want %v", got, want)
+	}
+	if !slices.Contains(HubTables(), "fixture_both") {
+		t.Error("HubTables() misses a table of a controlled step")
+	}
+}
+
+// The shipped controlled files are in the table lists' sources, and never in what a start runs.
+func TestControlledMigrationsAreEmbeddedApart(t *testing.T) {
+	const file = "migrations/hub/controlled/20261213201709_retire_web_bundle_reviews.sql"
+	if b, err := controlledMigrations.ReadFile(file); err != nil || string(b) != retireWebBundleReviewsSQL {
+		t.Errorf("the table lists do not read %s: %v", file, err)
+	}
+	if _, err := migrations.ReadDir("migrations/hub/controlled"); err == nil {
+		t.Error("the ordinary migrations hold the controlled directory")
 	}
 }
 

@@ -312,7 +312,7 @@ func TestSupervisionJobsWithoutTodo(t *testing.T) {
 	settledDigests(t, s)
 	g := superviseSignal{Kind: sigBgJobAlert, Key: "bgjob:job_two", To: "conv1", BgJob: &wake}
 	e, ok, retry := s.digestEntryForCurrentSignal(t.Context(), g, "")
-	if !ok || retry || e.ID != "" || g.userLevel() || !g.immediate() {
+	if !ok || retry || e.ID != "" || !g.immediate() {
 		t.Fatal("missing decision", e)
 	}
 	if got, _, _, err := s.reserveSupervision(t.Context(), []prompts.SuperviseEntry{e}, []superviseSignal{g}, time.Now().Add(time.Minute)); err != nil || len(got) != 0 {

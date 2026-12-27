@@ -19,6 +19,7 @@ import (
 type programHub struct {
 	records *memoryRecordHub
 	model   *scriptedModel
+	kb      *memoryKB
 
 	mu           sync.Mutex
 	notices      []ext.NotifyRequest
@@ -81,6 +82,16 @@ func startProgram(t *testing.T, h *programHub, adjust func(*wire.InitializeParam
 		}
 		return h.model.ModelComplete(t.Context(), p)
 	})
+	host.Answer("kb.put_doc", func(raw json.RawMessage) (any, error) {
+		var p wire.KBPutDocParams
+		if err := wire.ValidateJSON("KBPutDocParams", raw); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(raw, &p); err != nil {
+			return nil, err
+		}
+		return h.kb.KBPutDoc(t.Context(), p)
+	})
 	host.Answer("hub.context", func(json.RawMessage) (any, error) {
 		return wire.HubInfo{Locale: "en", Capabilities: h.capabilities}, nil
 	})
@@ -108,31 +119,32 @@ func eventually(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-func TestProgramSortsSendsAndBriefs(t *testing.T) {
-	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, capabilities: []string{"notify_occurrences"}}
+func TestProgramSortsFilesSendsAndBriefs(t *testing.T) {
+	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, kb: newMemoryKB(), capabilities: []string{"notify_occurrences"}}
 	host := startProgram(t, hub, nil)
 	saveNote(t, host, "operation-program-1", "remember oat milk")
 	eventually(t, "the notice", func() bool { return len(hub.sent()) == 1 })
 	saveNote(t, host, "operation-program-1", "remember oat milk") // a lost reply, sent again
 
 	notice := hub.sent()[0]
-	if notice.Body != "Buy oat milk" || notice.PushLevel != ext.PushLevelP2 || !strings.HasPrefix(string(notice.OccurrenceKey), "sorted:cap_") {
+	if notice.Body != "Saved to your knowledge base: Buy oat milk" || notice.PushLevel != ext.PushLevelP2 || !strings.HasPrefix(string(notice.OccurrenceKey), "sorted:cap_") {
 		t.Fatalf("notice = %+v", notice)
 	}
 	var facts wire.RoutineFactsResult
 	if err := host.Call("routine_facts.collect", wire.RoutineFactsParams{Contribution: routineFactsID, Date: "2026-12-26", Language: "en"}, &facts); err != nil {
 		t.Fatal(err)
 	}
-	if len(facts.Facts) != 1 || facts.Facts[0] != "Captures waiting to be sorted: 1" {
+	if len(facts.Facts) != 0 || len(facts.Sections) != 1 || facts.Sections[0].Body != "Buy oat milk" {
 		t.Fatalf("facts = %+v", facts)
 	}
+	hub.kb.only(t)
 	if hub.model.count() != 1 || len(hub.sent()) != 1 {
 		t.Fatalf("model calls=%d notices=%d after a replayed save", hub.model.count(), len(hub.sent()))
 	}
 }
 
 func TestProgramWithoutTheNewGrantsKeepsWorkingAsBefore(t *testing.T) {
-	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, capabilities: []string{"notify_occurrences"}}
+	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, kb: newMemoryKB(), capabilities: []string{"notify_occurrences"}}
 	host := startProgram(t, hub, func(p *wire.InitializeParams) {
 		p.Granted.Hub, p.Granted.RoutineFacts = nil, false // what an installation of 0.1.0 agreed to
 	})
@@ -152,7 +164,7 @@ func TestProgramWithoutTheNewGrantsKeepsWorkingAsBefore(t *testing.T) {
 }
 
 func TestProgramSortsButDoesNotSendWithoutTheNotifyGrant(t *testing.T) {
-	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, capabilities: []string{"notify_occurrences"}}
+	hub := &programHub{records: newMemoryRecordHub(), model: &scriptedModel{answer: plainAnswer}, kb: newMemoryKB(), capabilities: []string{"notify_occurrences"}}
 	host := startProgram(t, hub, func(p *wire.InitializeParams) { p.Granted.Hub = []string{"models"} })
 	saveNote(t, host, "operation-no-notify", "sorted quietly")
 	eventually(t, "the sort", func() bool { return hub.model.count() == 1 })
@@ -168,7 +180,7 @@ func TestProgramSortsButDoesNotSendWithoutTheNotifyGrant(t *testing.T) {
 
 // The extension reaches only its own records: it asks for no scope that reads the captures the built-in module keeps, so
 // the two never work on the same capture.
-func TestManifestAsksOnlyForWhatSortingSendingAndBriefingNeed(t *testing.T) {
+func TestManifestAsksOnlyForWhatSortingFilingSendingAndBriefingNeed(t *testing.T) {
 	if err := wire.ValidateJSON("Manifest", manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -176,14 +188,14 @@ func TestManifestAsksOnlyForWhatSortingSendingAndBriefingNeed(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != version {
-		t.Fatalf("manifest version %s, program %s", m.Version, version)
+	if got := Program().Version; got != m.Version {
+		t.Fatalf("manifest version %s, program %s", m.Version, got)
 	}
 	raw, err := json.Marshal(m.Permissions)
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = `{"hub":["models","notify"],"routine_facts":true,"storage":{"records":["captures","operations","active","pending","filed"]}}`
+	const want = `{"hub":["models","notify","kb.write"],"routine_facts":true,"storage":{"records":["captures","operations","active","pending","filed"]}}`
 	if string(raw) != want {
 		t.Fatalf("permissions = %s\nwant %s", raw, want)
 	}

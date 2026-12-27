@@ -72,7 +72,7 @@ func TestDeletePersonaFormerMainAndStoredReferences(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.superviseTodo(ctx, todo.ID, id, []string{"Synthetic completion"}, 30)
-	if old, err := s.clearMain(ctx, id); err != nil || old != id {
+	if old, err := s.mainConversation().Clear(ctx, id); err != nil || old != id {
 		t.Fatalf("clear: %s %v", old, err)
 	}
 	before := todoNow(s, todo.ID)
@@ -331,14 +331,17 @@ func TestDeletePersonaDoesNotReplayPendingMainHandoff(t *testing.T) {
 	s := newTestService(t, f)
 	ctx := context.Background()
 	h := mainHandoff{MachineID: "server", From: "work-0000-0000", Summary: "synthetic saved context"}
-	if err := s.saveHandoff(ctx, h); err != nil {
+	if err := leaveMainHandoff(ctx, s, h); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.deleteConversation(ctx, "server", h.From); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.loadHandoff(ctx); got.From != "" || got.Summary != "" || len(got.Recent) > 0 {
-		t.Fatalf("deleted history still queued: %+v", got)
+	if _, err := s.mainConversation().Start(ctx, StartParams{Text: "hello"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := f.lastSend(t)["text"].(string); got != "hello" {
+		t.Fatalf("deleted history was replayed: %q", got)
 	}
 }
 

@@ -1,7 +1,6 @@
 package models
 
 import (
-	"bufio"
 	"bytes"
 	"cmp"
 	"context"
@@ -636,6 +635,7 @@ func (c *Component) ProviderTest(ctx context.Context, in ProbeInput) map[string]
 		res.Body = io.NopCloser(bytes.NewReader(raw))
 		break
 	}
+	var reportedModel string
 	if err != nil || res.StatusCode/100 != 2 {
 		msg, code := t.failure(ctx, res, err)
 		out["error"] = msg
@@ -643,12 +643,14 @@ func (c *Component) ProviderTest(ctx context.Context, in ProbeInput) map[string]
 			out["code"] = code
 		}
 	} else if t.Api == "responses" || t.Api == "chat" {
+		var ok bool
 		if t.Api == "chat" {
-			out["ok"] = chatProbeCompleted(res.Body)
+			ok, reportedModel = chatProbeResult(res.Body)
 		} else {
-			out["ok"] = ResponsesProbeCompleted(res.Body)
+			ok, reportedModel = responsesProbeResult(res.Body)
 		}
-		if out["ok"] == false {
+		out["ok"] = ok
+		if !ok {
 			if ctx.Err() != nil {
 				out["error"], _ = t.failure(ctx, nil, ctx.Err())
 			} else {
@@ -656,7 +658,8 @@ func (c *Component) ProviderTest(ctx context.Context, in ProbeInput) map[string]
 			}
 		}
 	} else {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+		raw, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+		reportedModel = extractMessagesReportedModel(raw)
 		out["ok"] = true
 	}
 	if res != nil {
@@ -667,6 +670,9 @@ func (c *Component) ProviderTest(ctx context.Context, in ProbeInput) map[string]
 	}
 	if out["ok"] == true {
 		out["effort"] = t.effort
+		if reportedModel != "" {
+			out["reported_model"] = reportedModel
+		}
 	}
 	out["ms"] = int(time.Since(started).Milliseconds())
 	return out
@@ -675,87 +681,14 @@ func (c *Component) ProviderTest(ctx context.Context, in ProbeInput) map[string]
 // ResponsesProbeCompleted requires the same terminal event as the runtime, within the response budget, reading the
 // stream's events the way the runtime does (ai.SSEEvents).
 func ResponsesProbeCompleted(body io.Reader) bool {
-	completed := false
-	err := ai.SSEEvents(io.LimitReader(body, 8<<20), func(data string) bool {
-		var event struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal([]byte(data), &event) != nil {
-			return false
-		}
-		switch event.Type {
-		case "response.completed":
-			completed = true
-			return true
-		case "response.failed", "response.incomplete", "error":
-			return true
-		}
-		return false
-	})
-	return err == nil && completed
+	ok, _ := responsesProbeResult(body)
+	return ok
 }
 
 // chatProbeCompleted follows the first choice to a terminal event, including errors after its finish reason.
 func chatProbeCompleted(body io.Reader) bool {
-	sc := bufio.NewScanner(io.LimitReader(body, 8<<20))
-	sc.Buffer(make([]byte, 64<<10), 4<<20)
-	finished, hasText := false, false
-	var lines []string
-	// An SSE event can span several data lines. A terminal result returns stop=true.
-	consume := func() (stop, success bool) {
-		if len(lines) == 0 {
-			return false, false
-		}
-		data := strings.Join(lines, "\n")
-		lines = nil
-		if strings.TrimSpace(data) == "[DONE]" {
-			return true, hasText
-		}
-		var event struct {
-			Error   json.RawMessage `json:"error"`
-			Choices []struct {
-				Index        int    `json:"index"`
-				FinishReason string `json:"finish_reason"`
-				Delta        struct {
-					Content string `json:"content"`
-					Refusal string `json:"refusal"`
-				} `json:"delta"`
-			} `json:"choices"`
-		}
-		if json.Unmarshal([]byte(data), &event) != nil || len(event.Error) > 0 && string(event.Error) != "null" {
-			return true, false
-		}
-		for _, choice := range event.Choices {
-			if choice.Index != 0 {
-				continue
-			}
-			if choice.FinishReason == "content_filter" || choice.Delta.Refusal != "" {
-				return true, false
-			}
-			hasText = hasText || strings.TrimSpace(choice.Delta.Content) != ""
-			finished = finished || choice.FinishReason != ""
-		}
-		return false, false
-	}
-	for sc.Scan() {
-		line := sc.Text()
-		if line == "" {
-			if stop, success := consume(); stop {
-				return success
-			}
-			continue
-		}
-		if data, ok := strings.CutPrefix(line, "data:"); ok {
-			lines = append(lines, strings.TrimPrefix(data, " "))
-		}
-	}
-	if sc.Err() != nil {
-		return false
-	}
-	if stop, success := consume(); stop {
-		return success
-	}
-	return hasText && finished
+	ok, _ := chatProbeResult(body)
+	return ok
 }
 
 // ProviderDiscover reads the provider's model-list endpoint and, when the gateway has one, its capability report

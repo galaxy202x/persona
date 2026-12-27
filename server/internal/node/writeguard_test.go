@@ -24,7 +24,9 @@ func writeNode(t *testing.T) (*Node, string) {
 	if err := os.MkdirAll(filepath.Join(home, "proj"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return &Node{dir: t.TempDir(), home: home, logger: log.New(io.Discard, "", 0)}, home
+	n := &Node{dir: t.TempDir(), home: home, logger: log.New(io.Discard, "", 0)}
+	n.initFileEngines()
+	return n, home
 }
 
 // Only folders in the home are writable; Persona's own folders, the Library, secret folders and everything outside

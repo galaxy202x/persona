@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
@@ -45,6 +46,32 @@ type logicalInput struct {
 	Params    map[string]any       `json:"params"`
 	Transport *devicewire.NodeCall `json:"transport,omitempty"`
 	Wake      *routedWake          `json:"card_wake,omitempty"`
+}
+
+// mainHandoff is a conversation's handoff as its node answers it (assistant.handoff), for a segment switch and a
+// direction's replacement. What the main conversation left is mainchat's record of the same shape.
+type mainHandoff struct {
+	From              string                     `json:"from"`
+	MachineID         string                     `json:"machine_id"`
+	Until             time.Time                  `json:"until"`
+	For               string                     `json:"for,omitempty"`
+	FromEngine        string                     `json:"from_engine,omitempty"`
+	NativeSessionID   string                     `json:"native_session_id,omitempty"`
+	TranscriptPath    string                     `json:"transcript_path,omitempty"`
+	FromLauncher      string                     `json:"from_launcher,omitempty"`
+	FromModel         string                     `json:"from_model,omitempty"`
+	Summary           string                     `json:"summary,omitempty"`
+	SummarySource     proto.HandoffSummarySource `json:"summary_source,omitempty"`
+	SummaryFallback   string                     `json:"summary_fallback,omitempty"`
+	OpenTodos         string                     `json:"open_todos,omitempty"`
+	WorkflowProtocols string                     `json:"workflow_protocols,omitempty"`
+	Partial           bool                       `json:"partial,omitempty"`
+	Recent            []struct {
+		Role string `json:"role"`
+		Text string `json:"text"`
+	} `json:"recent,omitempty"`
+	Older []prompts.EngineHandoffTranscript `json:"older,omitempty"`
+	Pick  *models.ModelPick                 `json:"pick,omitempty"`
 }
 
 // segmentHandoff adds preparation metadata to the private first-input handoff, which is dropped on delivery.
@@ -75,7 +102,7 @@ func (s *Service) logicalTarget(ctx context.Context, machine, launcher string) (
 func (s *Service) segmentEngine(ctx context.Context, machine string) func(string) (string, error) {
 	return func(launcher string) (string, error) {
 		target, err := s.logicalTarget(ctx, machine, launcher)
-		return target.Engine, err
+		return target.Engine, models.Asked(ctx, err)
 	}
 }
 
@@ -136,10 +163,12 @@ func (s *Service) larkAgentModel() *larkagentmodel.Component {
 		LarkxChannelOrigin:         s.larkAgentChannelOrigin,
 		LogicalChanged:             func() { s.logicalHistory().LogicalChanged() },
 		LogicalEngine:              s.logicalEngine,
-		LogicalSendModel:           s.logicalSendModel,
-		Models:                     s.models,
-		SegmentsEnabled:            s.segmentsEnabled,
-		SessionEngineAgent:         sessionEngineAgent,
+		LogicalSendModel: func(ctx context.Context, machine, session string, p map[string]any) (bool, error) {
+			return s.resolveLogicalSendModel(ctx, machine, session, p, i18n.From(ctx), false, false)
+		},
+		Models:             s.models,
+		SegmentsEnabled:    s.segmentsEnabled,
+		SessionEngineAgent: sessionEngineAgent,
 	})
 }
 
@@ -162,7 +191,7 @@ func (s *Service) convswitch() *convswitch.Component {
 			}
 			return logicalSwitches{s: s, st: st}
 		},
-		ConfirmOutbound:           s.confirmOutbound,
+		ConfirmOutbound:           s.outboundGate().Confirm,
 		ConversationSwitchBlocked: s.conversationSwitchBlocked,
 		DirectionMachine:          s.directionMachineNow,
 		HistoryWake:               s.historyWake,
@@ -285,10 +314,10 @@ func (s *Service) conversationExecutionViewWith(ctx context.Context, machine, id
 	if !loaded && (s.store() != nil || b.st.Queue == nil) {
 		loaded = s.relayLocked(ctx)
 	}
-	mq, known, draining := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.draining[id]
+	mq, known, draining, held := len(b.st.Queue[id]), loaded || b.st.Queue != nil, b.draining[id], supervisequeue.OnlyChangeHelps(b.holdsLocked(&b.st), id, b.st.Queue[id], b.sentByLocked(id), b.clock())
 	b.mu.Unlock()
 	rec, blocker := s.relays.patrol.Load().Status(id)
-	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker))
+	return reconcile.DeriveConversationState(reconcile.NewConversationSignals(row, hasPending, mq, known, draining, logicalSwitchPending, false, rec, blocker).Held(held && !draining))
 }
 func (s *Service) conversationExecutionView(machine, id string, row proto.Session, fresh bool, logicalSwitchPending ...bool) reconcile.ExecutionView {
 	return s.conversationExecutionViewWith(context.Background(), machine, id, row, fresh, s.pendingInteractions(), len(logicalSwitchPending) > 0 && logicalSwitchPending[0])
@@ -460,7 +489,7 @@ func (l logicalSwitches) updateSegmentPick(ctx context.Context, st logicalPickSt
 	}
 	l.s.logicalHistory().LogicalChanged()
 	l.s.publish(ctx)
-	l.s.resumeSetupRelays(ctx, "", session, true)
+	l.s.resumeSetupRelays(ctx, "", session)
 	return true, nil
 }
 
@@ -1355,6 +1384,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 		if isMainSession(s.settings(ctx), c.MachineID, c.SessionID) {
 			s.retireOpenPlans(ctx, c.SessionID)
 		}
+		s.resumeSetupRelays(ctx, "", c.SessionID) // what waited there for another launcher goes in
 		retiredEpoch := c.Epoch
 		source, hadSource := c.Active()
 		var err error

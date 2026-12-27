@@ -1,0 +1,47 @@
+{
+  "name": "Magpie 订阅用量",
+  "description": "在 Persona 中显示 Magpie 账号的订阅额度窗口。",
+  "tags": ["Magpie", "订阅", "额度"],
+  "configuration": {
+    "local_address": {
+      "title": "本机 Magpie 地址",
+      "description": "Persona 管理器所在电脑上的地址。使用默认值即可，无需设置。"
+    },
+    "remote_address": {
+      "title": "远程 Magpie HTTPS 地址（可选）",
+      "description": "留空则读取本机 Magpie。请先保存此地址，再设置专用的只读 Magpie 额度密钥。"
+    },
+    "include_providers": {
+      "title": "只同步这些供应商（可选）",
+      "description": "留空则同步所有提供周期额度窗口的 Magpie 订阅供应商。例如：claude、antigravity。"
+    },
+    "exclude_providers": {
+      "title": "排除的供应商（可选）",
+      "description": "跳过这些 Magpie 供应商。例如 Persona 已读取本机 Codex 用量时，可填 codex。"
+    },
+    "provider_mappings": {
+      "title": "供应商映射（可选）",
+      "description": "用 Persona 供应商名称显示某个 Magpie 供应商。未填写的供应商保持现有名称。",
+      "properties": {
+        "magpie_provider": {
+          "title": "Magpie 供应商",
+          "description": "Magpie 返回的完整标识，区分大小写。例如：my-remote/claude。"
+        },
+        "persona_provider": {
+          "title": "Persona 供应商",
+          "description": "小写字母、数字、连字符和下划线，最多 32 个字符。例如：claude。"
+        }
+      }
+    },
+    "anonymous_names": {
+      "title": "隐藏账号名称（匿名模式）",
+      "description": "在 Persona 中用匿名代号代替 Magpie 账号的别名或用户名。"
+    }
+  },
+  "secrets": {
+    "magpie_quota_key": {
+      "title": "远程 Magpie 额度密钥",
+      "description": "可读取额度的专用只读 Magpie 密钥，不会发送到本机地址。"
+    }
+  }
+}

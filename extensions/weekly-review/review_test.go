@@ -442,3 +442,216 @@ func TestPreviewSettingsPreservesCurrentOmittedFields(test *testing.T) {
 		test.Fatalf("null preview.After = %+v, want defaults %+v", resetPreview.After, defaultSettings())
 	}
 }
+
+func TestScheduleMidnightDSTSundayDoesNotFireSaturday(test *testing.T) {
+	santiago, err := time.LoadLocation("America/Santiago")
+	must(test, err)
+	saturday := time.Date(2026, 9, 5, 17, 0, 0, 0, santiago)
+	fixture := testService(test, saturday)
+	ctx := test.Context()
+	must(test, fixture.save(ctx, settingKey, reviewSettings{Enabled: true, Weekday: 7, Time: "17:00"}, ""))
+
+	must(test, fixture.schedule(ctx))
+	var marked weekMarker
+	_, err = fixture.read(ctx, scheduleKey, &marked)
+	must(test, err)
+	if marked.Week != (reviewID{}) {
+		test.Fatalf("fired early on Saturday before midnight DST: %s", marked.Week)
+	}
+
+	sunday := time.Date(2026, 9, 6, 17, 0, 0, 0, santiago)
+	fixture.now = func() time.Time { return sunday }
+	must(test, fixture.schedule(ctx))
+	_, err = fixture.read(ctx, scheduleKey, &marked)
+	must(test, err)
+	if marked.Week.String() != "2026-W36" {
+		test.Fatalf("scheduled week = %q, want 2026-W36", marked.Week)
+	}
+	record, err := fixture.review(ctx, marked.Week)
+	must(test, err)
+	if record.To != "2026-09-06T17:00:00-03:00" {
+		test.Fatalf("scheduled To = %q, want 2026-09-06T17:00:00-03:00", record.To)
+	}
+}
+
+func TestSaveReviewEvictsCorruptOldestAndRejectsOutOfWindowRecord(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+	var oldestID reviewID
+	for offset := range keptReviews {
+		review := sampleReview()
+		_, _, review.ID, _ = windowAt(friday.AddDate(0, 0, (offset-(keptReviews-1))*7), time.UTC)
+		if offset == 0 {
+			oldestID = review.ID
+		}
+		must(test, fixture.saveReview(ctx, storedReview{reviewData: review}))
+	}
+
+	// Corrupt the oldest retained review's stored bytes; saving a newer week must evict it cleanly.
+	corruptData, err := ext.StorageBytes([]byte("{corrupt json"))
+	must(test, err)
+	fixture.storage.mu.Lock()
+	fixture.storage.entries[reviewKey(oldestID)] = wire.StorageEntry{Revision: "corrupt-rev", Data: corruptData}
+	fixture.storage.mu.Unlock()
+
+	newer := sampleReview()
+	_, _, newer.ID, _ = windowAt(friday.AddDate(0, 0, 7), time.UTC)
+	must(test, fixture.saveReview(ctx, storedReview{reviewData: newer}))
+	if _, rev, err := fixture.load(ctx, reviewKey(oldestID)); err != nil || rev != "" {
+		test.Fatalf("corrupt evicted review still present: rev=%q err=%v", rev, err)
+	}
+
+	// Attempting to save a review older than all 26 retained weeks must fail without writing an orphan or leaking a blob.
+	ancient := sampleReview()
+	_, _, ancient.ID, _ = windowAt(friday.AddDate(0, 0, -(keptReviews+4)*7), time.UTC)
+	ancient.Pages[0].Script = strings.Repeat("x", ext.StorageBytesMost+100)
+	if err := fixture.saveReview(ctx, storedReview{reviewData: ancient}); err == nil {
+		test.Fatal("accepted review older than retention window")
+	}
+	if _, rev, err := fixture.load(ctx, reviewKey(ancient.ID)); err != nil || rev != "" {
+		test.Fatalf("orphaned out-of-window review written: rev=%q err=%v", rev, err)
+	}
+	if len(fixture.storage.blobs) != 0 {
+		test.Fatalf("leaked blob count = %d", len(fixture.storage.blobs))
+	}
+}
+
+func TestSaveReviewPartialEvictionDropsOldestAndKeepsIndexConsistent(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+
+	// Seed 28 reviews directly into storage and index (keptReviews+2), with blob-backed records for the 3 oldest weeks.
+	const seeded = keptReviews + 2
+	ids := make([]reviewID, seeded+1)
+	var index reviewList
+	for offset := range seeded {
+		review := sampleReview()
+		_, _, review.ID, _ = windowAt(friday.AddDate(0, 0, (offset-seeded)*7), time.UTC)
+		ids[offset] = review.ID
+		if offset < 3 {
+			review.Pages[0].Script = strings.Repeat("b", ext.StorageBytesMost+64)
+			raw, err := json.Marshal(review)
+			must(test, err)
+			ref, err := fixture.writeBlob(ctx, reviewKey(review.ID), raw)
+			must(test, err)
+			must(test, fixture.save(ctx, reviewKey(review.ID), ref, ""))
+		} else {
+			must(test, fixture.save(ctx, reviewKey(review.ID), review, ""))
+		}
+		index.Reviews = append(index.Reviews, summaryOf(review))
+	}
+	slices.SortFunc(index.Reviews, func(left, right reviewSummary) int { return strings.Compare(right.ID.String(), left.ID.String()) })
+	must(test, fixture.save(ctx, indexKey, index, ""))
+
+	// Save a 29th newest review alongside 28 check ops (leaving room for exactly 2 deletes out of 3 excess entries).
+	newest := sampleReview()
+	_, _, newest.ID, _ = windowAt(friday, time.UTC)
+	ids[seeded] = newest.ID
+	emptyRev := ""
+	extra := make([]wire.StorageOperation, 28)
+	for i := range extra {
+		extra[i] = wire.StorageOperation{Kind: "check", Key: scheduleKey, Revision: &emptyRev}
+	}
+	must(test, fixture.saveReview(ctx, storedReview{reviewData: newest}, extra...))
+
+	// Only the 2 oldest reviews (ids[0], ids[1]) must be deleted; ids[2] must remain readable in both index and storage.
+	gotIndex, _, err := fixture.list(ctx)
+	must(test, err)
+	if len(gotIndex.Reviews) != keptReviews+1 {
+		test.Fatalf("index len = %d, want %d", len(gotIndex.Reviews), keptReviews+1)
+	}
+	indexed := make(map[string]bool, len(gotIndex.Reviews))
+	for _, line := range gotIndex.Reviews {
+		indexed[reviewKey(line.ID)] = true
+		loaded, err := fixture.review(ctx, line.ID)
+		if err != nil || loaded.ID != line.ID {
+			test.Fatalf("dangling index entry %s: loaded=%+v err=%v", line.ID, loaded, err)
+		}
+	}
+	for _, id := range ids[:2] {
+		if indexed[reviewKey(id)] {
+			test.Fatalf("evicted oldest review %s still in index", id)
+		}
+		if _, rev, err := fixture.load(ctx, reviewKey(id)); err != nil || rev != "" {
+			test.Fatalf("evicted oldest review %s still in storage: rev=%q err=%v", id, rev, err)
+		}
+	}
+	if !indexed[reviewKey(ids[2])] {
+		test.Fatalf("un-evicted excess review %s missing from index", ids[2])
+	}
+	// Verify 1:1 parity between review.* storage keys and index entries (zero orphans, zero dangling keys).
+	fixture.storage.mu.Lock()
+	storageReviewKeys := 0
+	for k := range fixture.storage.entries {
+		if strings.HasPrefix(k, "review.") {
+			storageReviewKeys++
+			if !indexed[k] {
+				test.Errorf("orphaned storage key %s not in index", k)
+			}
+		}
+	}
+	blobCount := len(fixture.storage.blobs)
+	fixture.storage.mu.Unlock()
+	if storageReviewKeys != len(indexed) || blobCount != 1 {
+		test.Fatalf("storage/index mismatch: storageKeys=%d indexed=%d blobs=%d", storageReviewKeys, len(indexed), blobCount)
+	}
+
+	// Next normal save finishes evicting ids[2] and its remaining blob cleanly.
+	loadedNewest, err := fixture.review(ctx, newest.ID)
+	must(test, err)
+	must(test, fixture.saveReview(ctx, loadedNewest))
+	gotIndex, _, err = fixture.list(ctx)
+	must(test, err)
+	if len(gotIndex.Reviews) != keptReviews {
+		test.Fatalf("final index len = %d, want %d", len(gotIndex.Reviews), keptReviews)
+	}
+	if _, rev, err := fixture.load(ctx, reviewKey(ids[2])); err != nil || rev != "" {
+		test.Fatalf("ids[2] not evicted on follow-up save: rev=%q err=%v", rev, err)
+	}
+	if len(fixture.storage.blobs) != 0 {
+		test.Fatalf("leaked blob after follow-up eviction: %d", len(fixture.storage.blobs))
+	}
+}
+
+func TestReadBlobRejectsCorruptSizeAndMissingEOF(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+	reads := 0
+	answer(fixture.host, "storage.blob.read", func(request wire.StorageBlobReadParams) (wire.StorageBlobReadResult, error) {
+		reads++
+		chunk, err := ext.StorageBytes([]byte("hello"))
+		return wire.StorageBlobReadResult{Data: chunk, Offset: request.Offset, Bytes: 5, Eof: false}, err
+	})
+	if _, err := fixture.readBlob(ctx, "review.2026-W49", blobRef{Blob: "h", Bytes: 0}); err == nil || reads != 0 {
+		test.Fatalf("zero-byte blob: err=%v reads=%d", err, reads)
+	}
+	if _, err := fixture.readBlob(ctx, "review.2026-W49", blobRef{Blob: "h", Bytes: -1}); err == nil || reads != 0 {
+		test.Fatalf("negative-byte blob: err=%v reads=%d", err, reads)
+	}
+	if _, err := fixture.readBlob(ctx, "review.2026-W49", blobRef{Blob: "h", Bytes: 5}); err == nil || reads != 1 {
+		test.Fatalf("missing EOF blob: err=%v reads=%d", err, reads)
+	}
+}
+
+func TestConcurrentReviewMeetingAndHistoryOperations(test *testing.T) {
+	fixture := testService(test, friday)
+	ctx := test.Context()
+	must(test, fixture.saveReview(ctx, storedReview{reviewData: sampleReview()}))
+
+	var group sync.WaitGroup
+	for range 4 {
+		group.Go(func() {
+			_, _ = fixture.current(ctx).detail(ctx, weekID("2026-W49"))
+		})
+		group.Go(func() {
+			_ = fixture.current(ctx).meetingClock(ctx)
+		})
+		group.Go(func() {
+			_, _ = fixture.historyCall(ctx, "call", json.RawMessage(`{"contribution":"weeklyreview_compare","args":{}}`))
+		})
+		group.Go(func() {
+			_, _ = fixture.writeSettings(ctx, []byte(`{"enabled":false,"weekday":5,"time":"17:00","sources":{}}`), "")
+		})
+	}
+	group.Wait()
+}

@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_orb_to">发给%1$s</string>
+    <string name="spacepro_orb_welcome">捏合语音球开始说话。停止后可检查文字，再确认发送。</string>
+    <string name="spacepro_orb_access">允许 Persona 使用麦克风来接收语音。</string>
+    <string name="spacepro_orb_allow">允许</string>
+    <string name="spacepro_orb_ready">确认消息</string>
+    <string name="spacepro_orb_unavailable">语音输入已暂停</string>
+    <string name="spacepro_orb_in_use">正在对话中听写</string>
+    <string name="spacepro_orb_in_use_hint">请先在另一个窗口结束听写，再使用语音球。</string>
+    <string name="spacepro_orb_mic_only">当前无法识别语音。请停止录音，尝试下方的快捷提问。</string>
+    <string name="spacepro_orb_stopped">麦克风已关闭。请检查文字后再发送。</string>
+    <string name="spacepro_orb_waiting">正在识别最后几个字。</string>
+    <string name="spacepro_orb_change_back">请先返回开始录音时的对话，再发送。</string>
+    <string name="spacepro_orb_no_chat">请先在助手中打开可发送消息的对话。</string>
+    <string name="spacepro_orb_incomplete">只识别了部分内容。</string>
+    <string name="spacepro_orb_start">说话</string>
+    <string name="spacepro_orb_stop">停止</string>
+    <string name="spacepro_orb_ask_pending">有哪些事需要我处理？</string>
+    <string name="spacepro_orb_ask_progress">总结工作进展</string>
+    <string name="spacepro_orb_review_pending">请打开语音球，发送或取消上一条录音后再开始听写。</string>
+</resources>

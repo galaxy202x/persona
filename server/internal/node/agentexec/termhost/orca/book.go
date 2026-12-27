@@ -2,6 +2,7 @@ package orca
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -228,11 +229,8 @@ func (b *Book) Closed(open map[string]bool, taken map[string]string, now time.Ti
 		out = append(out, *e)
 	}
 	slices.SortFunc(out, func(x, y Entry) int {
-		if d := max(y.Updated, y.Seen) - max(x.Updated, x.Seen); d != 0 {
-			if d > 0 {
-				return 1
-			}
-			return -1
+		if d := cmp.Compare(max(y.Updated, y.Seen), max(x.Updated, x.Seen)); d != 0 {
+			return d
 		}
 		return strings.Compare(x.Orca, y.Orca)
 	})
@@ -303,7 +301,8 @@ func (b *Book) Flush(now time.Time, force bool) {
 	defer b.writeMu.Unlock()
 
 	b.mu.Lock()
-	if !b.dirty || !force && now.Sub(b.savedAt) < 5*time.Second {
+	elapsed := now.Sub(b.savedAt)
+	if !b.dirty || (!force && !b.savedAt.IsZero() && elapsed >= 0 && elapsed < 5*time.Second) {
 		b.mu.Unlock()
 		return
 	}

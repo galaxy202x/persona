@@ -68,3 +68,49 @@ func TestRapidSplitSpansConstructedCoalescedLine(t *testing.T) {
 		}
 	})
 }
+
+func TestRapidDecoratedPlanAndClipNoteEchoConsistency(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		nSends := rapid.IntRange(2, 4).Draw(rt, "nSends")
+		var sends []Send
+		var items []proto.Item
+		want := make([][]string, nSends)
+		for k := 0; k < nSends; k++ {
+			w1 := fmt.Sprintf("alpha%d", k) + rapid.StringMatching(`[a-z]{4,7}`).Draw(rt, fmt.Sprintf("w1-%d", k))
+			w2 := fmt.Sprintf("beta%d", k) + rapid.StringMatching(`[a-z]{4,7}`).Draw(rt, fmt.Sprintf("w2-%d", k))
+			plain := w1 + " " + w2
+			planMode := rapid.Bool().Draw(rt, fmt.Sprintf("plan-%d", k))
+			withReminder := rapid.Bool().Draw(rt, fmt.Sprintf("rem-%d", k))
+			clipPage := rapid.Bool().Draw(rt, fmt.Sprintf("clip-%d", k))
+
+			sends = append(sends, NewSend(plain, "", 0))
+			body := plain
+			if clipPage && len(w1) >= Prefix {
+				body = w1 + clipNoteStart + " 10 bytes）"
+			}
+			if planMode {
+				body = "/plan " + body
+			}
+			if withReminder {
+				body = "<system-reminder>ctx</system-reminder>\n" + body
+			}
+			id := fmt.Sprintf("p%d", k)
+			it := proto.Item{ID: id, Role: "user", Kind: proto.KindText, Text: body}
+			if !Fits(sends[k], []proto.Item{it}, nil) {
+				rt.Fatalf("Fits failed for send %q against item %q", plain, body)
+			}
+			items = append(items, it)
+			want[k] = []string{id}
+		}
+
+		spans := SplitSpans(items, sends, nil)
+		if len(spans) != nSends {
+			rt.Fatalf("SplitSpans returned %d spans, want %d (items=%+v)", len(spans), nSends, items)
+		}
+		for k, ids := range spans {
+			if strings.Join(ids, ",") != strings.Join(want[k], ",") {
+				rt.Fatalf("span[%d] = %v, want %v", k, ids, want[k])
+			}
+		}
+	})
+}

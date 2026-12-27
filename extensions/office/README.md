@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Extension development](../../docs/development.md) · [Installation](../../docs/installation.md)
 
-Word, PowerPoint and Excel files from Markdown, JSON and CSV, and a look at what an Office file holds, on the computer where the work happens: no Office, Python or Node needed there. This is the official package of the generator behind `personad office` and the hub's built-in `persona-office` skill (nwverse/persona#16265): the same skill name, the same instructions and the same program, which the skill now carries itself instead of calling `personad`.
+The official `persona-office` skill creates Word, PowerPoint and Excel files from Markdown, JSON and CSV. It also inspects existing Office files. Its bundled program runs locally without Office, Python or Node.
 
 | Extension point | Contribution | Behavior |
 | --- | --- | --- |
@@ -35,6 +35,23 @@ The program is `<skill dir>/bin/office` (`bin/office.exe` on Windows; write the 
 
 Without `-o` the output goes next to the input. After writing it prints JSON with `file` (the absolute path), `bytes` and `check`. It never writes over its input, `-o` can only name a file of the same kind, and a failed write leaves the earlier file as it was. Exit codes: 0 success, 1 failure (one line on stderr), 2 bad usage. What the Markdown, JSON and CSV may contain is in `SKILL.md`.
 
+## Saved Excel errors
+
+In Office 1.1.0, `office xlsx` reports saved errors in `check.sheets`. Running `office check` on the workbook
+gives the same details in `sheets`. A sheet with one division error in B2 includes these fields.
+
+```json
+{"error_count": 1, "error_samples": [{"cell": "B2", "code": "#DIV/0!"}]}
+```
+
+The count includes cells with an Excel error type and a nonempty saved value, even without a formula.
+At most five examples per sheet appear in file order. Unknown codes yield only an address.
+Ordinary text such as `#N/A` does not count. Sheets without detected errors omit both fields.
+
+The check neither recalculates formulas nor edits the workbook. Saved values may be missing or stale.
+A successful exit means the command completed. It cannot certify every formula.
+Older programs and the built-in command may omit these fields.
+
 ## Size and platforms
 
 Each build is about 4.5 MB. The package holds six (macOS, Linux and Windows, each on amd64 and arm64), and each computer gets only its own platform's, at `bin/office` in the skill. The Windows builds are cross-compiled and have not been run on Windows yet; if Claude Code does not match the Windows approval rule, the command shows an approval card like any other.
@@ -45,7 +62,7 @@ None. The program reads only the files it is given (and the images its Markdown 
 
 ## How the port is kept honest
 
-The program is the hub's generator, unchanged. `internal/office` is the hub's `server/internal/modules/office/office` and `internal/lazyre` the hub's `server/internal/lazyre`, at the Persona commit in `port.json`, copied byte for byte except `check.go`'s import of `lazyre`, rewritten to this module's copy. `port.json` lists every copied file, their tests come along unchanged, and a parity test over the fixtures in `testdata/parity` holds the program to `personad office` at that commit.
+The original port is recorded in `port.json`. The fixtures in `testdata/parity` check compatibility with `personad office` at that commit. The standalone extension also reports saved Excel errors.
 
 ## Development
 

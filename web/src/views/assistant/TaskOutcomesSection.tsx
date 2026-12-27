@@ -23,10 +23,12 @@ import {
   reconciliationCostSplit,
   reconciliationState,
   reconciliationTotals,
-  shortRouteLabels,
+  outcomeModelLabel,
+  primaryModelOf,
+  medianSeconds,
+  SMALL_SAMPLE_DENOMINATOR,
   sortTasksByNet,
   summarizeByPrimaryModel,
-  taskCacheHit,
   taskCacheReadTokens,
   taskEvidenceState,
   taskNetTokens,
@@ -45,6 +47,14 @@ import { EvidencePill } from "./TaskEvidencePill";
 import { TaskDetailDialog } from "./TaskDetailDialog";
 import {
   projectTaskOutcomes,
+  TASK_OUTCOMES_PROJECT,
+  TASK_OUTCOMES_MODEL,
+  TASK_OUTCOMES_SORT,
+  TASK_OUTCOMES_FOCUS,
+  TASK_OUTCOMES_SEARCH,
+  TASK_OUTCOMES_REWORK,
+  TASK_OUTCOMES_ORDER,
+  TASK_OUTCOMES_RESET,
   TASK_OUTCOMES_FILTER_ALL,
   TASK_OUTCOMES_FILTER_OPEN,
   TASK_OUTCOMES_FILTER_UNKNOWN,
@@ -57,12 +67,12 @@ import {
 type NatureFilter = "real" | "drill" | "all";
 
 // A real 7-day window can hold 100+ tasks; show the first page by default so the
-// page's computers section stays reachable, with an explicit expand-all action.
+// page's computers section stays reachable, with an explicit pagination action.
 const TASK_LIST_PREVIEW = 10;
 
-// Desktop task grid columns: task / model / result / net use / cache hit / duration / drill chevron.
+// Desktop task grid columns: task / model / result / net use / duration / drill chevron.
 // The header row and every OutcomeRow share this exact template so columns stay aligned.
-const DESKTOP_ROW_GRID = "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_minmax(0,1fr)_72px_64px_56px_14px] items-center gap-x-3";
+const DESKTOP_ROW_GRID = "grid grid-cols-[minmax(0,1.5fr)_minmax(0,1.2fr)_minmax(0,1fr)_72px_90px_14px] items-center gap-x-3";
 
 function useOutcomes(days: number, active: boolean) {
   const [data, setData] = useState<TaskOutcomesResponse | null>(null);
@@ -113,14 +123,6 @@ function pct(v: number | null | undefined): string {
   return formatNumber(v, { style: "percent", maximumFractionDigits: 1 });
 }
 
-/** Median and nearest-rank P95 of task durations among the returned tasks; null without durations. */
-function latencyStats(tasks: OutcomeTask[]): { p50: number | null; p95: number | null } {
-  const xs = tasks.map((x) => x.durationSeconds).filter((x): x is number => x !== null && x > 0).sort((a, b) => a - b);
-  if (!xs.length) return { p50: null, p95: null };
-  const at = (q: number) => xs[Math.min(xs.length - 1, Math.max(0, Math.ceil(q * xs.length) - 1))];
-  return { p50: at(0.5), p95: at(0.95) };
-}
-
 function Metric({ label, value, sub, title }: { label: string; value: string; sub?: string; title?: string }) {
   return (
     <div className="min-w-0 rounded-control bg-inset px-2.5 py-2" data-metric={label}>
@@ -131,190 +133,125 @@ function Metric({ label, value, sub, title }: { label: string; value: string; su
   );
 }
 
-// A rate on fewer than this many judged tasks is too small to read as a verdict (e.g. 100% on 2/2).
-const SMALL_SAMPLE_DENOMINATOR = 5;
-
-function RateMetric({ label, rate, extra, smallSample }: {
+function RateMetric({ label, rate }: {
   label: string;
   rate: { value: number | null; numerator: number; denominator: number } | null | undefined;
-  extra?: string;
-  smallSample?: boolean;
 }) {
-  const sampleHint = smallSample && (rate?.denominator ?? 0) > 0 && (rate?.denominator ?? 0) < SMALL_SAMPLE_DENOMINATOR
+  const sampleHint = (rate?.denominator ?? 0) > 0 && (rate?.denominator ?? 0) < SMALL_SAMPLE_DENOMINATOR
     ? t("dispatch.sample.small")
     : null;
-  const sub = [rateSample(rate), sampleHint, extra].filter(Boolean).join(" · ");
-  return <Metric label={label} value={rateText(rate)} sub={sub} />;
+  const sub = [rateSample(rate), sampleHint].filter(Boolean).join(" · ");
+  return <Metric label={label} value={sampleHint ? "—" : rateText(rate)} sub={sub} />;
 }
 
-// Desktop model-comparison columns: model / tasks / first pass / rework / net / cache hit / P50 duration.
-// The rework column gets >=96px so the compact "{tasks} 单 · {count} 次" wording never truncates; the
-// first-pass column uses a wider min and keeps the sample on its own visual weight. Shares one template
-// for the header and every row so numbers stay column-aligned.
-const MODEL_COMPARE_GRID = "grid grid-cols-[minmax(0,1.5fr)_40px_minmax(118px,1.25fr)_minmax(96px,1.05fr)_70px_52px_48px] items-center gap-x-3";
+const selectClass = "min-w-0 max-w-full rounded-control border border-line bg-field px-2 py-1.5 text-label text-ink";
+const chip = (on: boolean) => cx("rounded-full px-2.5 py-1 text-label", on ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2 hover:bg-hover");
+const modelGrid = "grid grid-cols-[minmax(0,1.4fr)_minmax(0,1.9fr)_0.7fr_1.2fr_0.85fr_1fr] items-center gap-x-3 text-right";
 
-interface ReworkCell {
-  /** Compact one-line wording for the aligned desktop cell and the phone value. */
-  compact: string;
-  /** Full wording used in tooltips. */
-  full: string;
-  /** Task-count unit alone (e.g. "1 task" / "1 单"), pluralized independently. */
-  taskUnit: string;
-  /** Rework-count unit alone (e.g. "1 rework" / "3 次"), pluralized independently. */
-  countUnit: string;
-  isZero: boolean;
+function reworkSummary(row: PrimaryModelSummary) {
+  const confirmed = t("dispatch.review.summary", { n: row.reworkTasks, times: row.reworkCount });
+  if (!row.missingRework) return confirmed;
+  const missing = t("dispatch.review.missing", { count: row.missingRework });
+  return row.reworkTasks ? `${confirmed} · ${missing}` : missing;
 }
 
-function reworkCell(s: PrimaryModelSummary): ReworkCell {
-  // Split the two quantities so each unit pluralizes on its own count ("1 task · 1 rework"), and the phone card can
-  // lay the units out without a nowrap overflow. Zero rework renders as a plain zero in the cell but keeps the full
-  // "0 tasks / 0 reworks" wording for the tooltip.
-  const taskUnit = t("dispatch.compare.rework_task_unit", { count: s.reworkTasks });
-  const countUnit = t("dispatch.compare.rework_count_unit", { count: s.reworkCount });
-  const taskFull = t("dispatch.compare.rework_task_full", { count: s.reworkTasks });
-  const isZero = s.reworkCount === 0;
-  return {
-    compact: isZero ? "0" : `${taskUnit} · ${countUnit}`,
-    full: `${taskFull} / ${countUnit}`,
-    taskUnit,
-    countUnit,
-    isZero,
-  };
-}
-
-function ModelCompareRow({ s }: { s: PrimaryModelSummary }) {
-  const rate = s.firstPass;
-  const rateLabel = rateText(rate);
-  const sample = rateSample(rate);
-  const small = s.smallSample ? t("dispatch.sample.small") : null;
-  const rateTitle = [sample, small].filter(Boolean).join(" · ");
-  const techTitle = s.technicalIds.length ? s.technicalIds.join("\n") : undefined;
-  const rework = reworkCell(s);
-  return (
-    <>
-      <span className="min-w-0">
-        <span className="block truncate text-label text-ink" title={techTitle ?? s.model}>{s.model}</span>
-      </span>
-      <span className="text-right text-label text-ink-2 tabular-nums">{s.tasks}</span>
-      <span className="min-w-0 text-right text-label text-ink-2 tabular-nums" title={rateTitle}>
-        <span className="font-medium">{rateLabel}</span>
-        <span className="ml-1 whitespace-nowrap text-submeta text-ink-3">{sample}</span>
-        {small && <span className="ml-1 whitespace-nowrap text-submeta text-ink-3">{small}</span>}
-      </span>
-      <span
-        className="whitespace-nowrap text-right text-label text-ink-2 tabular-nums"
-        title={`${rework.full} · ${t("dispatch.compare.rework_scope_tip")}`}
-        data-rework-cell
-      >
-        {rework.compact}
-      </span>
-      <span className="whitespace-nowrap text-right text-label font-medium text-ink-2 tabular-nums">{formatTokens(s.netTokens)}</span>
-      <span className="whitespace-nowrap text-right text-label text-ink-3 tabular-nums">
-        {s.cacheHit === undefined ? t("dispatch.tasks.unknown") : `${Math.round(s.cacheHit * 100)}%`}
-      </span>
-      <span className="whitespace-nowrap text-right text-label text-ink-3 tabular-nums">{durationText(s.p50Seconds)}</span>
-    </>
-  );
-}
-
-/**
- * Read-only comparison by each task's net-new-primary model. Pure data presentation: no filter, toggle or other
- * interactive control (the governance red line for this block). Desktop is an aligned grid; phones get stacked
- * compact cards so nothing overflows horizontally at 390px.
- */
-function ModelCompareBlock({ summaries, phone }: { summaries: PrimaryModelSummary[]; phone: boolean }) {
-  if (!summaries.length) return null;
-  return (
-    <section className="rounded-control border border-line p-2.5" data-model-compare>
-      <div className="mb-1.5 flex items-center gap-1.5">
-        <h3 className="text-label font-medium text-ink-2">{t("dispatch.compare.title")}</h3>
-        <span className="text-submeta text-ink-3">{t("dispatch.compare.hint")}</span>
-      </div>
-      {phone ? (
-        <div className="flex flex-col gap-1.5" data-model-compare-cards>
-          {summaries.map((s) => {
-            const rate = s.firstPass;
-            const rework = reworkCell(s);
-            return (
-              <article key={s.model} className="min-w-0 rounded-card bg-inset p-2" data-model-compare-card={s.model}>
-                <div className="flex items-baseline justify-between gap-2">
-                  <span className="min-w-0 truncate text-meta font-medium text-ink" title={s.technicalIds.join("\n") || s.model}>{s.model}</span>
-                  <span className="shrink-0 text-label font-medium text-ink-2 tabular-nums">{formatTokens(s.netTokens)}</span>
-                </div>
-                <dl className="mt-1 grid grid-cols-2 gap-x-2 gap-y-1 text-submeta">
-                  <div className="flex min-w-0 items-baseline justify-between gap-1">
-                    <dt className="shrink-0 text-ink-3">{t("dispatch.compare.col_tasks")}</dt>
-                    <dd className="truncate tabular-nums text-ink-2">{s.tasks}</dd>
-                  </div>
-                  <div className="flex min-w-0 items-baseline justify-between gap-1">
-                    <dt className="shrink-0 text-ink-3">{t("dispatch.compare.col_cache")}</dt>
-                    <dd className="truncate tabular-nums text-ink-2">{s.cacheHit === undefined ? t("dispatch.tasks.unknown") : `${Math.round(s.cacheHit * 100)}%`}</dd>
-                  </div>
-                  {/* Long composite metrics own a full row: the value wraps as units instead of being clipped or
-                      overflowing into the neighbouring column at 390px (the mobile overlap defect). */}
-                  <div
-                    className="col-span-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
-                    title={[rateSample(rate), s.smallSample ? t("dispatch.sample.small") : null].filter(Boolean).join(" · ")}
-                    data-phone-first-pass
-                  >
-                    <dt className="shrink-0 text-ink-3">{t("dispatch.compare.col_first_pass")}</dt>
-                    <dd className="flex min-w-0 flex-1 flex-wrap items-baseline justify-end gap-x-1 tabular-nums text-ink-2">
-                      <span className="font-medium">{rateText(rate)}</span>
-                      <span className="text-ink-3">{rateSample(rate)}</span>
-                      {s.smallSample && <span className="whitespace-nowrap text-ink-3">· {t("dispatch.sample.small")}</span>}
-                    </dd>
-                  </div>
-                  <div
-                    className="col-span-2 flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
-                    data-phone-rework
-                  >
-                    <dt className="shrink-0 text-ink-3" title={t("dispatch.compare.rework_scope_tip")}>{t("dispatch.compare.col_rework")}</dt>
-                    <dd
-                      className="flex min-w-0 flex-1 flex-wrap items-baseline justify-end gap-x-1 tabular-nums text-ink-2"
-                      title={`${rework.full} · ${t("dispatch.compare.rework_scope_tip")}`}
-                    >
-                      {rework.isZero ? "0" : (
-                        <>
-                          <span className="whitespace-nowrap">{rework.taskUnit}</span>
-                          <span className="text-ink-3">·</span>
-                          <span className="whitespace-nowrap">{rework.countUnit}</span>
-                        </>
-                      )}
-                    </dd>
-                  </div>
-                  <div className="col-span-2 flex min-w-0 items-baseline justify-between gap-1">
-                    <dt className="shrink-0 text-ink-3">{t("dispatch.compare.col_p50")}</dt>
-                    <dd className="truncate tabular-nums text-ink-2">{durationText(s.p50Seconds)}</dd>
-                  </div>
-                </dl>
-              </article>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="overflow-x-auto">
-          <div className="min-w-[640px]">
-          <div className={cx(MODEL_COMPARE_GRID, "border-b border-line pb-1 text-submeta text-ink-3")} data-model-compare-head>
-            <span className="truncate">{t("dispatch.compare.col_model")}</span>
-            <span className="text-right">{t("dispatch.compare.col_tasks")}</span>
-            <span className="text-right">{t("dispatch.compare.col_first_pass")}</span>
-            <span className="text-right" title={t("dispatch.compare.rework_scope_tip")}>{t("dispatch.compare.col_rework")}</span>
-            <span className="text-right">{t("dispatch.compare.col_net")}</span>
-            <span className="text-right">{t("dispatch.compare.col_cache")}</span>
-            <span className="text-right">{t("dispatch.compare.col_p50")}</span>
-          </div>
-          <div className="divide-y divide-line">
-            {summaries.map((s) => (
-              <div key={s.model} className={cx(MODEL_COMPARE_GRID, "py-1.5")} data-model-compare-row={s.model}>
-                <ModelCompareRow s={s} />
-              </div>
-            ))}
-          </div>
-          </div>
-        </div>
+function ModelRow({ row, max, phone, selected, onPick, pending, showUsage }: {
+  row: PrimaryModelSummary; max: number; phone: boolean; selected: boolean;
+  onPick: (model: string) => void; pending: boolean; showUsage: boolean;
+}) {
+  const publicPlacements = usePublicUIPlacements();
+  const projected = projectTaskOutcomes(publicPlacements, phone ? "compact" : "regular");
+  const model = outcomeModelLabel(row.model);
+  const net = (
+    <span className="flex min-w-0 items-center justify-end gap-2" title={showUsage && (!row.missingRework || row.reworkTasks) ? t("dispatch.review.hot") + " · " + formatTokens(row.reworkTokens) : undefined}>
+      {showUsage && max > 0 && (
+        <span className="flex min-w-0 flex-1" aria-hidden="true">
+          <span className="flex h-2 justify-end overflow-hidden rounded-full bg-accent" style={{ width: pctWidth(row.netTokens, max) }}>
+            <span className="bg-orange" style={{ width: pctWidth(row.reworkTokens, row.netTokens) }} />
+          </span>
+        </span>
       )}
-    </section>
+      <span className="min-w-14 text-right">{showUsage ? formatTokens(row.netTokens) : "—"}</span>
+    </span>
   );
+  const rate = pending || !row.judged ? "—" : (
+    <span className="flex flex-wrap items-center justify-end gap-x-1">
+      {row.smallSample ? t("dispatch.sample.small") : rateText(row.firstPass)}
+      <span className="text-submeta text-ink-3">{rateSample(row.firstPass)}</span>
+    </span>
+  );
+  const rework = (
+    <span className={cx(row.reworkTasks > 0 && "text-orange")} data-rework-cell
+      title={reworkSummary(row)}>
+      {(!row.missingRework || row.reworkTasks > 0) && t("dispatch.compare.rework_task_full", { count: row.reworkTasks })}
+      {row.missingRework > 0 && <span className="block text-submeta text-ink-2">
+        {t("dispatch.review.missingShort", { count: row.missingRework })}
+      </span>}
+    </span>
+  );
+  const name = <span className="wrap-anywhere text-left font-medium" title={row.technicalIds.join(" · ")}>{model}</span>;
+  const contents = phone ? (
+    <span className="flex flex-col gap-1.5" data-model-compare-card={row.model}>
+      <span className="flex justify-between gap-2">{name}<span>{t("dispatch.compare.rework_task_full", { count: row.tasks })}</span></span>
+      {net}
+      {!pending && <span className="flex flex-wrap justify-between gap-x-2" data-phone-first-pass>{t("dispatch.compare.col_first_pass")}{rate}</span>}
+      <span className="flex flex-wrap justify-between gap-x-2" data-phone-rework>{t("dispatch.compare.col_rework")}{rework}</span>
+      <span className="flex flex-wrap justify-between gap-x-2 text-ink-3">{t("dispatch.compare.col_p50")}<span>{durationText(row.p50Seconds)}</span></span>
+    </span>
+  ) : (
+    <span className={modelGrid}>{name}{net}<span>{row.tasks}</span><span>{rate}</span>{rework}<span>{durationText(row.p50Seconds)}</span></span>
+  );
+  const style = "block w-full px-3 py-2.5 text-label text-ink tabular-nums";
+  return projected.modelVisible ? (
+    <button type="button" data-ui-placement={TASK_OUTCOMES_MODEL} data-model-compare-row={row.model}
+      title={t("dispatch.review.drill", { model })} className={cx(style, selected ? "bg-accent-tint" : "hover:bg-hover")} aria-pressed={selected}
+      onClick={() => onPick(selected ? "" : row.model)}>
+      {contents}
+    </button>
+  ) : <div className={style} data-model-compare-row={row.model}>{contents}</div>;
+}
+
+function pctWidth(value: number, total: number) {
+  return total > 0 ? `${100 * value / total}%` : "0%";
+}
+
+function sortedModels(summaries: PrimaryModelSummary[], key: string) {
+  const value = (s: PrimaryModelSummary) => {
+    switch (key) {
+      case "first": return s.smallSample ? -1 : s.firstPass?.value ?? -1;
+      case "tasks": return s.tasks;
+      case "rework": return s.reworkTasks || (s.missingRework ? -1 : 0);
+      case "time": return s.p50Seconds ?? -1;
+      default: return s.netTokens;
+    }
+  };
+  return [...summaries].sort((a, b) => value(b) - value(a));
+}
+
+function reviewSummary(groups: PrimaryModelSummary[], pending: boolean, showUsage: boolean) {
+  const net = groups.reduce((sum, group) => sum + group.netTokens, 0);
+  const reworked = groups.reduce((sum, group) => sum + group.reworkTokens, 0);
+  const n = groups.reduce((sum, group) => sum + group.reworkTasks, 0);
+  const missing = groups.reduce((sum, group) => sum + group.missingRework, 0);
+  const judged = groups.reduce((sum, group) => sum + group.judged, 0);
+  const passed = groups.reduce((sum, group) => sum + (group.firstPass?.numerator ?? 0), 0);
+  const small = judged < SMALL_SAMPLE_DENOMINATOR;
+  const canCompare = !pending && showUsage && !small && net > 0;
+  const lead = canCompare && groups.length > 1
+    ? groups.filter(g => !g.smallSample && g.judged && g.reworkTokens > 0).sort((a, b) => b.reworkTokens - a.reworkTokens)[0]
+    : undefined;
+  const headline = pending ? [t("dispatch.review.waiting"), missing ? t("dispatch.review.missing", { count: missing }) : ""].filter(Boolean).join(" ")
+    : missing && n && canCompare ? t("dispatch.review.partialShare", {
+      // Keep all delivered usage in the denominator and never round the minimum up.
+      n, count: missing, share: pct(Math.floor(reworked * 1000 / net) / 1000),
+    })
+    : missing && n ? t("dispatch.review.partial", { n, count: missing })
+    : missing ? t("dispatch.review.missing", { count: missing })
+    : !n ? t("dispatch.review.zero")
+    : small ? t("dispatch.review.few", { n })
+    : showUsage && net ? t("dispatch.review.headline", { n, share: pct(reworked / net) })
+    : t("dispatch.review.single", { n });
+  return { net, n, missing, judged, passed, small, lead, headline };
 }
 
 function ReconcileStrip({ data }: { data: TaskOutcomesResponse }) {
@@ -380,23 +317,19 @@ function CoverageFootnote({ gaps }: { gaps: CoverageGapsResponse | null }) {
   );
 }
 
-function OutcomeRow({ task, phone, onOpen }: { task: OutcomeTask; phone: boolean; onOpen: (t: OutcomeTask) => void }) {
+function OutcomeRow({ task, phone, onOpen, showUsage }: { showUsage: boolean; task: OutcomeTask; phone: boolean; onOpen: (t: OutcomeTask) => void }) {
   const publicPlacements = usePublicUIPlacements();
   const projected = projectTaskOutcomes(publicPlacements, phone ? "compact" : "regular");
   const state = taskEvidenceState(task);
   const evidence = state === "unknown" ? null : <EvidencePill state={state} />;
-  const hit = taskCacheHit(task);
   const o = task.outcome;
   // Open tasks stay open even when an upgrade is already in progress; only delivered tasks get pass/rework words.
   const result = task.status === "open"
     ? t("dispatch.row.open")
-    : o?.firstPass === true
-      ? t("dispatch.row.first_pass")
-      : (o?.upgrades ?? 0) > 0
-        ? t("dispatch.row.upgraded")
-        : o?.qualityReworks
-          ? t("dispatch.row.rework", { count: o.qualityReworks })
-          : t("dispatch.row.delivered");
+    : o?.qualityReworks
+      ? t("dispatch.row.rework", { count: o.qualityReworks })
+      : o?.firstPass ? t("dispatch.row.first_pass")
+      : (o?.upgrades ?? 0) > 0 ? t("dispatch.filter.upgraded") : t("dispatch.row.delivered");
   // Prefer the requested model, but fall back to the source-reported model when the
   // request name is absent: the hub still has a real reported_model for those rows.
   const route = Array.from(new Set(
@@ -406,8 +339,7 @@ function OutcomeRow({ task, phone, onOpen }: { task: OutcomeTask; phone: boolean
   ));
   const routeLabel = route.join(" → ") || t("dispatch.detail.unknown_model");
   // Dense rows show a short readable model label; the full technical id stays in the tooltip and detail dialog.
-  const shortRoute = shortRouteLabels(task);
-  const shortRouteLabel = shortRoute.join(" → ") || routeLabel;
+  const shortRouteLabel = outcomeModelLabel(primaryModelOf(task).short);
   const projectLabel = task.projectName ?? task.projectKey ?? null;
   const knownType = !!task.taskType && task.taskType !== "unknown";
   const netTokens = taskNetTokens(task);
@@ -422,25 +354,19 @@ function OutcomeRow({ task, phone, onOpen }: { task: OutcomeTask; phone: boolean
     <span className="flex flex-col gap-1">
       <span className="flex items-center gap-1.5">
         {knownType && <Pill size="sm">{taskTypeLabel(task.taskType)}</Pill>}
-        <span className="min-w-0 flex-1 truncate text-meta text-ink">{task.title || t("dispatch.tasks.untitled")}</span>
+        <span className="min-w-0 flex-1 wrap-anywhere text-meta text-ink">{task.title || t("dispatch.tasks.untitled")}</span>
         {projected.openDetailVisible && <Icon name="chevronRight" size={13} className="shrink-0 text-ink-3" />}
       </span>
       <span className="flex items-start gap-1.5 text-submeta text-ink-3">
         <Icon name="sparkles" size={12} className="mt-0.5 shrink-0" />
-        <span className="min-w-0 flex-1 truncate font-mono" title={routeLabel}>{shortRouteLabel}</span>
+        <span className="min-w-0 flex-1 truncate" title={routeLabel}>{shortRouteLabel}</span>
         {evidence}
       </span>
-      {/* Two-layer stacking: the status word owns its own line instead of fighting the long cache-read hint on one
-          row (which truncated "First pass" to "Firs..." at 390px). The net figure sits beside the status; the
-          secondary total/hit hint wraps to its own right-aligned line and truncates only itself. */}
-      <span className="flex flex-col gap-0.5 text-submeta text-ink-3">
-        <span className="flex items-baseline justify-between gap-2">
-          <span className="shrink-0 text-label text-ink-2">{result}</span>
-          <span className="shrink-0 text-label font-medium text-ink-2 tabular-nums" title={netTip}>{formatTokens(netTokens)}</span>
-        </span>
-        <span className="min-w-0 truncate text-right" title={netTip}>
-          {t("dispatch.net.row_total_hint", { total: formatTokens(totalTokens), cache: hit === undefined ? t("dispatch.tasks.unknown") : `${Math.round(hit * 100)}%` })}
-        </span>
+      {projectLabel && <span className="truncate text-submeta text-ink-3">{projectLabel}</span>}
+      <span className="flex flex-wrap items-baseline justify-between gap-2 text-label text-ink-2">
+        <span>{result}</span>
+        <span title={showUsage ? netTip : undefined}>{showUsage ? formatTokens(netTokens) : "—"}</span>
+        <span>{durationText(task.durationSeconds)}</span>
       </span>
     </span>
   ) : (
@@ -457,13 +383,12 @@ function OutcomeRow({ task, phone, onOpen }: { task: OutcomeTask; phone: boolean
       <span className="min-w-0">
         <span className="flex items-start gap-1 text-label text-ink-2">
           <Icon name="sparkles" size={12} className="mt-0.5 shrink-0 text-ink-3" />
-          <span className="min-w-0 truncate font-mono" title={routeLabel}>{shortRouteLabel}</span>
+          <span className="min-w-0 truncate" title={routeLabel}>{shortRouteLabel}</span>
         </span>
         {evidence && <span className="mt-1 block">{evidence}</span>}
       </span>
-      <span className="truncate text-label text-ink-2">{result}</span>
-      <span className="text-right text-label text-ink-2 tabular-nums" title={netTip}>{formatTokens(netTokens)}</span>
-      <span className="text-right text-label text-ink-3 tabular-nums" title={netTip}>{hit === undefined ? t("dispatch.tasks.unknown") : `${Math.round(hit * 100)}%`}</span>
+      <span className="wrap-anywhere text-label text-ink-2">{result}</span>
+      <span className="text-right text-label text-ink-2 tabular-nums" title={showUsage ? netTip : undefined}>{showUsage ? formatTokens(netTokens) : "—"}</span>
       <span className="text-right text-label text-ink-3 tabular-nums">{durationText(task.durationSeconds)}</span>
       {projected.openDetailVisible
         ? <Icon name="chevronRight" size={14} className="text-ink-3" />
@@ -544,6 +469,10 @@ function UnattributedBreakdown({ reconciliation, gaps }: {
   );
 }
 
+function projectId(task: OutcomeTask) {
+  return task.projectKey ? "key:" + task.projectKey : "name:" + (task.projectName ?? "");
+}
+
 export function TaskOutcomesSection({ range }: { range: number }) {
   const enabled = useStore((s) => s.assistant?.usage_task_outcomes === true);
   const phone = useMedia(SHEET_QUERY);
@@ -554,9 +483,8 @@ export function TaskOutcomesSection({ range }: { range: number }) {
   // The hub currently labels every task "unknown" until the drill classifier ships
   // (#33504 wire gap); default to all so the list is never empty on a real window.
   const [nature, setNature] = useState<NatureFilter>("all");
-  const [filter, setFilter] = useState<TaskFilter>("all");
+  const [filter, setFilter] = useState<TaskFilter | "rework">("all");
   const [typeFilter, setTypeFilter] = useState<string>("all");
-  const [listExpanded, setListExpanded] = useState(false);
   const [openId, setOpenId] = useState<string | null>(null);
   const [openTitle, setOpenTitle] = useState<string | null>(null);
 
@@ -571,266 +499,269 @@ export function TaskOutcomesSection({ range }: { range: number }) {
 
   // Switching window invalidates the open detail: its evidence belongs to the previous slice.
   useEffect(() => { setOpenId(null); setOpenTitle(null); }, [days]);
-  // Any change to the query/filter set returns the list to its compact first page.
-  useEffect(() => { setListExpanded(false); }, [days, nature, filter, typeFilter]);
-  // Any reload clears the list data first; close a stale detail together with it.
-  useEffect(() => { if (!data) { setOpenId(null); setOpenTitle(null); } }, [data]);
-
-  const allTasks = useMemo(() => {
-    if (!data) return [];
-    return [...data.tasks, ...(data.openTasks ?? [])];
-  }, [data]);
-
+  useEffect(() => { if (!data) closeDetail(); }, [data, closeDetail]);
+  const [project, setProject] = useState("");
+  const [pending, setPending] = useState(false);
+  const [model, setModel] = useState("");
+  const [search, setSearch] = useState("");
+  const [sort, setSort] = useState("net");
+  const [order, setOrder] = useState("net");
+  const [limit, setLimit] = useState(TASK_LIST_PREVIEW);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!projected.searchVisible) setSearch("");
+    if (!projected.modelVisible && !(projected.focusVisible && projected.resetVisible)) setModel("");
+    if ((!projected.filterUpgradedVisible && filter === "upgraded") ||
+      (!projected.filterUnknownVisible && filter === "unknown") ||
+      (!projected.reworkVisible && !(projected.focusVisible && projected.resetVisible) && filter === "rework")) setFilter("all");
+    if (!projected.openDetailVisible) closeDetail();
+  }, [projected.searchVisible, projected.modelVisible, projected.focusVisible, projected.filterUpgradedVisible,
+    projected.filterUnknownVisible, projected.reworkVisible, projected.resetVisible, projected.openDetailVisible, filter, closeDetail]);
+  const clearFilters = useCallback(() => {
+    setModel("");
+    setOrder("net");
+    setSearch("");
+    setFilter("all");
+    setLimit(TASK_LIST_PREVIEW);
+  }, []);
+  const drill = (key: string, rework = false) => {
+    clearFilters();
+    setModel(key);
+    if (rework) setFilter("rework");
+    list.current?.focus({ preventScroll: true });
+    list.current?.scrollIntoView?.({ block: "start" });
+  };
+  useEffect(() => {
+    clearFilters();
+    setSort("net");
+    setProject("");
+    setTypeFilter("all");
+    setNature("all");
+    setPending(false);
+  }, [days, clearFilters]);
+  useEffect(() => setLimit(TASK_LIST_PREVIEW), [filter, search, order]);
+  const all = useMemo(() => data ? [...data.tasks, ...data.openTasks] : [], [data]);
+  const projects = useMemo(() => {
+    const options = new Map<string, { id: string; name: string }>();
+    for (const task of all) {
+      const id = projectId(task);
+      options.set(id, { id, name: task.projectName || task.projectKey || t("dispatch.review.none") });
+    }
+    return Array.from(options.values());
+  }, [all]);
+  const types = Array.from(new Set(all.map(task => task.taskType)));
+  const visibleTasks = useMemo(() => all.filter(task =>
+    (!projected.projectVisible || !project || projectId(task) === project) &&
+    (!projected.typeFilterVisible || typeFilter === "all" || task.taskType === typeFilter) &&
+    (!projected.natureVisible || nature === "all" || (task.nature === "drill") === (nature === "drill"))
+  ), [all, project, typeFilter, nature, projected.projectVisible, projected.typeFilterVisible, projected.natureVisible]);
+  const delivered = useMemo(() => visibleTasks.filter((x) => x.status !== "open"), [visibleTasks]);
+  const open = useMemo(() => visibleTasks.filter((x) => x.status === "open"), [visibleTasks]);
+  const isOpen = projected.filterOpenVisible && pending;
+  const cohort = isOpen ? open : delivered;
+  const median = useMemo(() => medianSeconds(cohort.map(task => task.durationSeconds ?? 0)), [cohort]);
+  const groups = useMemo(() => summarizeByPrimaryModel(cohort), [cohort]);
+  const selected = groups.find(g => g.model === model);
+  const showUsage = reconciliationState(data).ok;
+  const activeOrder = !projected.orderVisible ? "net" : !showUsage && order === "net" ? "rework" : order;
   const tasks = useMemo(() => {
-    const filtered = allTasks.filter((task) => {
-      if (nature === "real") {
-        // Only an explicitly marked drill is excluded; the hub still emits
-        // nature="unknown" for ordinary tasks, which stay in the real list.
-        if (task.nature === "drill") return false;
-      } else if (nature === "drill" && task.nature !== "drill") {
-        return false;
-      }
-      if (!matchesTaskFilter(task, filter)) return false;
-      if (typeFilter !== "all" && task.taskType !== typeFilter) return false;
-      return true;
+    const term = search.trim().toLocaleLowerCase();
+    const matches = cohort.filter(task => {
+      if (selected && primaryModelOf(task).short !== selected.model) return false;
+      if (term && ![task.title, task.projectName, task.projectKey].some(v => v?.toLocaleLowerCase().includes(term))) return false;
+      const reworks = task.outcome?.qualityReworks;
+      return filter === "rework" ? reworks != null && reworks > 0 : matchesTaskFilter(task, filter);
     });
-    // Client-side net-new ordering makes the default order correct even against an older hub
-    // that only returns its own token/duration ordering.
-    return sortTasksByNet(filtered);
-  }, [allTasks, nature, filter, typeFilter]);
-
-  // The model comparison follows the same filtered slice as the list; it is a pure read-only aggregate.
-  const modelSummaries = useMemo(() => summarizeByPrimaryModel(tasks), [tasks]);
-
-  // Pure render derivation from the memoized task list; kept out of a hook dependency
-  // array so the governance extractor does not read [allTasks] as an options list.
-  const typeOptions = Array.from(new Set(allTasks.map((x) => x.taskType)));
-  // Compact first page keeps the rest of the resource page (computers) reachable.
-  const visibleTasks = listExpanded ? tasks : tasks.slice(0, TASK_LIST_PREVIEW);
-  const visibleDelivered = visibleTasks.filter((x) => x.status !== "open");
-  const visibleOpen = visibleTasks.filter((x) => x.status === "open");
-  const hasMoreTasks = tasks.length > TASK_LIST_PREVIEW;
-  // Atomic verb name so the Core UI governance treats this local fold like the
-  // unattributed breakdown (no new registered placement required).
-  const toggleExpanded = () => setListExpanded((v) => !v);
-
-  // A disabled switch or an unavailable route (404) removes the section from the page.
+    if (activeOrder === "time") return matches.sort((a, b) => (b.durationSeconds ?? -1) - (a.durationSeconds ?? -1));
+    if (activeOrder === "rework") return matches.sort((a, b) => (b.outcome?.qualityReworks ?? -1) - (a.outcome?.qualityReworks ?? -1));
+    return showUsage ? sortTasksByNet(matches) : matches;
+  }, [cohort, selected, filter, activeOrder, search, showUsage]);
+  const filteredGroup = useMemo(() => {
+    if (!selected || !tasks.length) return null;
+    return tasks.length === selected.tasks ? selected : summarizeByPrimaryModel(tasks)[0];
+  }, [selected, tasks]);
+  const toggleExpanded = () => setLimit(v => v >= tasks.length ? TASK_LIST_PREVIEW : v + TASK_LIST_PREVIEW);
+  const modelOrder = !projected.sortVisible || (isOpen && sort === "first") || (!showUsage && sort === "net")
+    ? (showUsage ? "net" : "tasks") : sort;
+  const sorted = useMemo(() => sortedModels(groups, modelOrder), [groups, modelOrder]);
+  const { net, n, missing, judged, passed, small, lead, headline } = reviewSummary(groups, isOpen, showUsage);
+  const rates = data?.rates;
+  const route = rates?.routeFulfillmentRate;
   if (!enabled || unavailable) return null;
-
-  const rates = data?.rates ?? null;
-  const routeFulfillment = rates?.routeFulfillmentRate;
-  const latency = latencyStats(allTasks);
-  const totalMissingRate = (() => {
-    const f = gaps?.fieldMissingRates.find((x) => x.field === "served_model");
-    return f?.rate ?? null;
-  })();
-
   return (
     <section className="mt-5" data-tu="task-outcomes" data-task-outcomes>
       <div className="tu-head flex-wrap justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-label font-medium text-ink-3">
-          {t("dispatch.title")}
-          <Pill size="sm">{t("dispatch.badge.attributed_note")}</Pill>
-        </h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {projected.natureVisible && (
-            <Segmented
-              compact
-              data-ui-placement={TASK_OUTCOMES_NATURE}
-              label={t("dispatch.nature.label")}
-              value={nature}
-              options={[
+        <h2 className="text-card-title font-semibold text-ink">{t("dispatch.title")}</h2>
+        {data && all.length > 0 && <div className="flex min-w-0 flex-wrap items-center gap-2">
+          {projected.natureVisible && all.some(task => task.nature === "drill") && (
+            <Segmented compact data-ui-placement={TASK_OUTCOMES_NATURE} label={t("dispatch.nature.label")}
+              value={nature} options={[
                 { v: "real", label: t("dispatch.nature.real") },
                 { v: "drill", label: t("dispatch.nature.drill") },
                 { v: "all", label: t("dispatch.nature.all") },
-              ]}
-              onChange={setNature}
-            />
+              ]} onChange={v => { setNature(v); clearFilters(); }} />
           )}
+          {projected.typeFilterVisible && types.some(ty => ty !== "unknown") && (
+            <select className={selectClass} value={typeFilter} data-ui-placement={TASK_OUTCOMES_TYPE_FILTER}
+              aria-label={t("dispatch.filter.type_label")} data-task-type-filter
+              onChange={e => { setTypeFilter(e.target.value); clearFilters(); }}>
+              <option value="all">{t("dispatch.filter.type_all")}</option>
+              {types.map(ty => <option key={ty} value={ty}>{taskTypeLabel(ty)}</option>)}
+            </select>
+          )}
+          {projected.projectVisible && projects.length > 1 && (
+            <select data-ui-placement={TASK_OUTCOMES_PROJECT} aria-label={t("dispatch.detail.project")}
+              value={project} className={cx(selectClass, "max-w-48")} onChange={e => { setProject(e.target.value); clearFilters(); }}>
+              <option value="">{t("dispatch.review.projects")}</option>
+              {projects.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          )}
+          {projected.filterOpenVisible && (
+            <Segmented compact data-ui-placement={TASK_OUTCOMES_FILTER_OPEN} label={t("dispatch.table.col_result")}
+              value={isOpen ? "open" : "delivered"}
+              options={[
+                { v: "delivered", label: t("dispatch.review.delivered", { n: delivered.length }) },
+                { v: "open", label: t("dispatch.review.pending", { n: open.length }) },
+              ]}
+              onChange={v => { setPending(v === "open"); clearFilters(); }} />
+          )}
+        </div>}
+      </div>
+      {failed && !data ? (
+        <div className="flex flex-col items-center gap-2 py-6" data-load-failed>
+          <span className="text-meta text-ink-3">{t("dispatch.load_failed")}</span>
+          <button type="button" className="text-label text-accent-ink" onClick={retry}>{t("tokencalendar.retry")}</button>
         </div>
-      </div>
-
-      <div className="rounded-card bg-surface px-4 py-3 shadow-card">
-        {failed && !data ? (
-          <div className="flex flex-col items-center gap-2 py-6" data-load-failed>
-            <span className="text-meta text-ink-3">{t("dispatch.load_failed")}</span>
-            <button type="button" className="text-label text-accent" onClick={retry}>{t("tokencalendar.retry")}</button>
-          </div>
-        ) : !data ? (
-          <div className="py-8"><Loading /></div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <ReconcileStrip data={data} />
-
-            <div className="grid grid-cols-2 gap-2 lg:grid-flow-col lg:auto-cols-fr lg:grid-cols-none">
-              <RateMetric label={t("dispatch.metric.first_pass")} rate={rates?.firstPassRate ?? null} />
-              <RateMetric label={t("dispatch.metric.rework")} rate={rates?.reworkRate ?? null} />
-              <RateMetric label={t("dispatch.metric.upgrade_resolved")} rate={rates?.upgradeResolutionRate ?? null} smallSample />
-              {routeFulfillment && routeFulfillment.denominator > 0 && routeFulfillment.value !== null && (
-                <RateMetric
-                  label={t("dispatch.metric.route_fulfillment")}
-                  rate={routeFulfillment}
-                  extra={rates?.routeUnknownRequests ? t("dispatch.metric.unknown_requests", { count: rates.routeUnknownRequests }) : undefined}
-                />
-              )}
-              {rates?.waitReliability != null && (
-                <Metric
-                  label={t("dispatch.metric.wait_reliability")}
-                  value={t("dispatch.tasks.rate_na")}
-                  sub={t("dispatch.metric.wait_pending")}
-                />
-              )}
-              <Metric
-                label={t("dispatch.metric.latency")}
-                value={`${durationText(latency.p50)} / ${durationText(latency.p95)}`}
-                sub={t("dispatch.metric.p50_p95")}
-                title={totalMissingRate === null ? undefined : t("dispatch.metric.latency_title", {
-                  wait: t("dispatch.metric.p50_p95"),
-                  missing: pct(totalMissingRate),
-                  field: t("dispatch.metric.served_model_field_full"),
-                })}
-              />
+      ) : !data ? <div className="py-8"><Loading /></div> : (
+        <div className="flex flex-col gap-3">
+          {!showUsage && (data.reconciliation ? <ReconcileStrip data={data} /> : <p className="text-meta text-ink-2">{t("dispatch.tasks.rate_na")}</p>)}
+          {cohort.length ? <>
+            <div className="rounded-card bg-surface px-4 py-3 shadow-card">
+              <h3 className="text-base font-semibold text-ink" aria-live="polite" data-outcome-headline>{headline}</h3>
+              {!isOpen && n > 0 && showUsage && <p className="mt-1 text-meta text-ink-2">
+                {lead && t(missing ? "dispatch.review.confirmedLead" : "dispatch.review.lead", { model: outcomeModelLabel(lead.model), n: lead.reworkTasks, net: formatTokens(lead.reworkTokens) })}
+                {" "}{t("dispatch.review.whole")}
+              </p>}
+              <p className="mt-1 text-label text-ink-2">{t("dispatch.review.caution")}</p>
+              <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-line pt-2 text-label text-ink-2 tabular-nums">
+                {showUsage && <span>{t("dispatch.review.net")} <b className="text-ink">{formatTokens(net)}</b></span>}
+                {!isOpen && <span>{t("dispatch.metric.first_pass")} <b className="text-ink">{small ? t("dispatch.sample.small") : pct(passed / judged)}</b> {passed} / {judged}</span>}
+                <span>{t("dispatch.review.median")} <b className="text-ink">{durationText(median)}</b></span>
+                {n > 0 && !isOpen && projected.resetVisible && projected.focusVisible && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_FOCUS} className="ml-auto text-accent-ink"
+                    onClick={() => drill(lead?.model ?? "", true)}>{t("dispatch.review.focus")} →</button>
+                )}
+              </div>
             </div>
-
-            <ModelCompareBlock summaries={modelSummaries} phone={phone} />
-
-            <div className="flex flex-wrap items-center gap-1.5">
-              {projected.filterAllVisible && (
-                <button
-                  type="button"
-                  data-ui-placement={TASK_OUTCOMES_FILTER_ALL}
-                  onClick={() => setFilter("all")}
-                  className={cx(
-                    "rounded-full px-2.5 py-1 text-label transition-colors",
-                    filter === "all" ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2 hover:bg-hover",
-                  )}
-                  data-filter="all"
-                >
-                  {t("dispatch.filter.all")}
+            <section className="rounded-card bg-surface shadow-card" data-model-compare>
+              <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
+                <h3 className="mr-auto text-card-title font-semibold text-ink">{t("dispatch.review.group")}</h3>
+                {showUsage && <div className="flex flex-wrap items-center gap-x-3 text-submeta text-ink-2">
+                  <span><span className="mr-1 inline-block size-2 rounded-sm bg-accent" />{missing ? t("dispatch.review.other") : t("dispatch.review.plain")}</span>
+                  <span><span className="mr-1 inline-block size-2 rounded-sm bg-orange" />{t("dispatch.review.hot")}</span>
+                </div>}
+                {projected.sortVisible && (
+                  <select data-ui-placement={TASK_OUTCOMES_SORT} className={selectClass} aria-label={t("dispatch.review.modelsort")}
+                    value={modelOrder} onChange={e => setSort(e.target.value)}>
+                    {showUsage && <option value="net">{t("dispatch.compare.col_net")} ↓</option>}
+                    <option value="tasks">{t("dispatch.compare.col_tasks")} ↓</option>
+                    {!isOpen && <option value="first">{t("dispatch.compare.col_first_pass")} ↓</option>}
+                    <option value="rework">{t("dispatch.review.allRework")} ↓</option>
+                    <option value="time">{t("dispatch.compare.col_p50")} ↓</option>
+                  </select>
+                )}
+              </div>
+              <p className="px-3 py-2 text-submeta text-ink-3">{t("dispatch.review.groupHelp")}</p>
+              {!phone && <div className={cx(modelGrid, "bg-page px-3 py-2 text-submeta text-ink-3")}>
+                <span className="text-left">{t("dispatch.compare.col_model")}</span>
+                <span>{t("dispatch.compare.col_net")}</span><span>{t("dispatch.compare.col_tasks")}</span>
+                <span>{isOpen ? "—" : t("dispatch.compare.col_first_pass")}</span>
+                <span>{t("dispatch.review.allRework")}</span><span>{t("dispatch.compare.col_p50")}</span>
+              </div>}
+              <div className="divide-y divide-line" data-model-compare-cards={phone || undefined}>
+                {sorted.map(row => <ModelRow key={row.model} row={row} max={groups[0].netTokens} phone={phone}
+                  selected={row.model === model} onPick={drill} pending={isOpen} showUsage={showUsage} />)}
+              </div>
+            </section>
+            <div className="scroll-mt-4 rounded-card bg-surface px-3 py-3 shadow-card" ref={list} tabIndex={-1}>
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-card-title font-semibold text-ink">{t("dispatch.review.tasks")} · {tasks.length}</h3>
+                {selected && <span className="text-label text-accent-ink">
+                  {outcomeModelLabel(selected.model)}
+                  {filteredGroup && <> · {reworkSummary(filteredGroup)}</>}
+                </span>}
+                {projected.resetVisible && (selected || filter !== "all" || search) && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_RESET} className="ml-auto text-label text-accent-ink" onClick={clearFilters}>{t("dispatch.review.reset")}</button>
+                )}
+              </div>
+              <div className="my-3 flex flex-wrap items-center gap-1.5">
+                {projected.searchVisible && (
+                  <input type="search" data-ui-placement={TASK_OUTCOMES_SEARCH} className={selectClass}
+                    value={search} placeholder={t("dispatch.review.search")} aria-label={t("dispatch.review.search")}
+                    onChange={e => setSearch(e.target.value)} />
+                )}
+                {projected.filterAllVisible && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_FILTER_ALL} data-filter="all" className={chip(filter === "all")}
+                    onClick={() => setFilter("all")}>{t("dispatch.filter.all")}</button>
+                )}
+                {projected.reworkVisible && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_REWORK} data-filter="rework" className={chip(filter === "rework")}
+                    onClick={() => setFilter(filter === "rework" ? "all" : "rework")}>{t("dispatch.review.allRework")}</button>
+                )}
+                {projected.filterUpgradedVisible && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_FILTER_UPGRADED} data-filter="upgraded" className={chip(filter === "upgraded")}
+                    onClick={() => setFilter(filter === "upgraded" ? "all" : "upgraded")}>{t("dispatch.filter.upgraded")}</button>
+                )}
+                {projected.filterUnknownVisible && (
+                  <button type="button" data-ui-placement={TASK_OUTCOMES_FILTER_UNKNOWN} data-filter="unknown" className={chip(filter === "unknown")}
+                    onClick={() => setFilter(filter === "unknown" ? "all" : "unknown")}>{t("dispatch.filter.unknown")}</button>
+                )}
+                {projected.orderVisible && (
+                  <select data-ui-placement={TASK_OUTCOMES_ORDER} className={cx(selectClass, "ml-auto")} aria-label={t("dispatch.review.order")}
+                    value={activeOrder} onChange={e => setOrder(e.target.value)}>
+                    {showUsage && <option value="net">{t("dispatch.review.most")}</option>}
+                    <option value="rework">{t("dispatch.review.repeat")}</option>
+                    <option value="time">{t("dispatch.review.long")}</option>
+                  </select>
+                )}
+              </div>
+              {!phone && <div className={cx(DESKTOP_ROW_GRID, "border-b border-line pb-1 text-submeta text-ink-3")} data-task-table-head>
+                <span>{t("dispatch.table.col_task")}</span><span>{t("dispatch.table.col_model")}</span><span>{t("dispatch.table.col_result")}</span>
+                <span className="text-right">{t("dispatch.table.col_net")}</span><span className="text-right">{t("dispatch.table.col_time")}</span>
+                <span aria-hidden="true" />
+              </div>}
+              <div className="divide-y divide-line">
+                {tasks.slice(0, limit).map(task => <OutcomeRow key={task.todoId} task={task} phone={phone} onOpen={openTask} showUsage={showUsage} />)}
+              </div>
+              {!tasks.length && <p className="py-6 text-center text-meta text-ink-3">{t("dispatch.review.filtered")}</p>}
+              {tasks.length > TASK_LIST_PREVIEW && (
+                <button type="button" className="w-full rounded-control py-2 text-label text-accent-ink hover:bg-hover"
+                  data-task-list-toggle aria-expanded={limit > TASK_LIST_PREVIEW} onClick={toggleExpanded}>
+                  {limit >= tasks.length ? t("dispatch.list.collapse") : t("dispatch.review.more", { n: tasks.length - limit })}
                 </button>
-              )}
-              {projected.filterUpgradedVisible && (
-                <button
-                  type="button"
-                  data-ui-placement={TASK_OUTCOMES_FILTER_UPGRADED}
-                  onClick={() => setFilter("upgraded")}
-                  className={cx(
-                    "rounded-full px-2.5 py-1 text-label transition-colors",
-                    filter === "upgraded" ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2 hover:bg-hover",
-                  )}
-                  data-filter="upgraded"
-                >
-                  {t("dispatch.filter.upgraded")}
-                </button>
-              )}
-              {projected.filterUnknownVisible && (
-                <button
-                  type="button"
-                  data-ui-placement={TASK_OUTCOMES_FILTER_UNKNOWN}
-                  onClick={() => setFilter("unknown")}
-                  className={cx(
-                    "rounded-full px-2.5 py-1 text-label transition-colors",
-                    filter === "unknown" ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2 hover:bg-hover",
-                  )}
-                  data-filter="unknown"
-                >
-                  {t("dispatch.filter.unknown")}
-                </button>
-              )}
-              {projected.filterOpenVisible && (
-                <button
-                  type="button"
-                  data-ui-placement={TASK_OUTCOMES_FILTER_OPEN}
-                  onClick={() => setFilter("open")}
-                  className={cx(
-                    "rounded-full px-2.5 py-1 text-label transition-colors",
-                    filter === "open" ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-2 hover:bg-hover",
-                  )}
-                  data-filter="open"
-                >
-                  {t("dispatch.filter.open")}
-                </button>
-              )}
-              {projected.typeFilterVisible && (
-              <select
-                className="ml-auto h-7 rounded-control border border-line bg-field px-1.5 text-label text-ink"
-                value={typeFilter}
-                data-ui-placement={TASK_OUTCOMES_TYPE_FILTER}
-                aria-label={t("dispatch.filter.type_label")}
-                onChange={(e) => setTypeFilter(e.target.value)}
-                data-task-type-filter
-              >
-                <option value="all">{t("dispatch.filter.type_all")}</option>
-                {typeOptions.map((ty) => (
-                  <option key={ty} value={ty}>{taskTypeLabel(ty)}</option>
-                ))}
-              </select>
               )}
             </div>
-
-            {tasks.length ? (
-              <>
-                {!phone && (
-                  <div className={cx(DESKTOP_ROW_GRID, "border-b border-line pb-1 text-submeta")} data-task-table-head>
-                    <span className="truncate">{t("dispatch.table.col_task")}</span>
-                    <span className="truncate">{t("dispatch.table.col_model")}</span>
-                    <span className="truncate">{t("dispatch.table.col_result")}</span>
-                    <span className="text-right">{t("dispatch.table.col_net")}</span>
-                    <span className="text-right">{t("dispatch.table.col_cache")}</span>
-                    <span className="text-right">{t("dispatch.table.col_time")}</span>
-                    <span aria-hidden="true" />
-                  </div>
-                )}
-                <div className="divide-y divide-line">
-                  {visibleDelivered.map((task) => (
-                    <OutcomeRow key={task.todoId} task={task} phone={phone} onOpen={openTask} />
-                  ))}
-                </div>
-                {visibleOpen.length > 0 && (
-                  <div className="mt-1">
-                    <div className="flex items-center gap-2 pt-2 pb-1 text-label font-medium text-ink-3" data-open-section>
-                      {t("dispatch.list.open_section", { count: visibleOpen.length })}
-                    </div>
-                    <div className="divide-y divide-line">
-                      {visibleOpen.map((task) => (
-                        <OutcomeRow key={task.todoId} task={task} phone={phone} onOpen={openTask} />
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {hasMoreTasks && (
-                  <button
-                    type="button"
-                    className="flex w-full items-center justify-center gap-1.5 rounded-control py-2 text-label text-accent hover:bg-hover"
-                    data-task-list-toggle
-                    aria-expanded={listExpanded}
-                    onClick={toggleExpanded}
-                  >
-                    <Icon name="chevronRight" size={13} className={cx("transition-transform", listExpanded && "rotate-90")} />
-                    {listExpanded
-                      ? t("dispatch.list.collapse")
-                      : t("dispatch.list.expand_all", { count: tasks.length })}
-                  </button>
-                )}
-              </>
-            ) : (
-              <p className="py-6 text-center text-meta text-ink-3">{t("dispatch.list.empty")}</p>
-            )}
-
-            {(data.reconciliation || gaps) && (
-              <UnattributedBreakdown reconciliation={data.reconciliation} gaps={gaps} />
-            )}
-          </div>
-        )}
-      </div>
-
-      <TaskDetailDialog
-        taskId={openId}
-        title={openTitle ?? undefined}
-        days={days}
-        cutoffAt={data?.cutoffAt}
-        onClose={closeDetail}
-      />
+          </> : <p className="py-6 text-center text-meta text-ink-3">{t(all.length ? "dispatch.review.filtered" : "dispatch.review.empty")}</p>}
+          {!projected.filterOpenVisible && open.length > 0 && (
+            <details className="rounded-card bg-surface px-3 py-2" data-open-section>
+              <summary className="cursor-pointer text-meta text-ink-2">{t("dispatch.review.pending", { n: open.length })}</summary>
+              {open.map(task => <OutcomeRow key={task.todoId} task={task} phone={phone} onOpen={openTask} showUsage={showUsage} />)}
+            </details>
+          )}
+          <details className="rounded-card bg-surface px-3 py-2 text-label text-ink-2">
+            <summary className="cursor-pointer py-1">{t("dispatch.review.help")}</summary>
+            {showUsage && <ReconcileStrip data={data} />}
+            <div className="my-2 flex flex-wrap gap-2">
+              <RateMetric label={t("dispatch.metric.first_pass")} rate={rates?.firstPassRate} />
+              <RateMetric label={t("dispatch.metric.rework")} rate={rates?.reworkRate} />
+              <RateMetric label={t("dispatch.metric.upgrade_resolved")} rate={rates?.upgradeResolutionRate} />
+              {route && route.denominator > 0 && route.value !== null && <RateMetric label={t("dispatch.metric.route_fulfillment")} rate={route} />}
+            </div>
+            {(data.reconciliation || gaps) && <UnattributedBreakdown reconciliation={data.reconciliation} gaps={gaps} />}
+          </details>
+        </div>
+      )}
+      <TaskDetailDialog taskId={openId} title={openTitle ?? undefined} days={days} cutoffAt={data?.cutoffAt} onClose={closeDetail} />
     </section>
   );
 }

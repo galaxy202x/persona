@@ -14,6 +14,14 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+func TestBadAgentNameInstructions(t *testing.T) {
+	for _, title := range []string{"请检查导出", "你是只读审查助手", "帮我整理购物清单", "参考已有配置", "这个如果发布后出错怎么办", "Please check export", "You are a review assistant", "Could you check export", "/goal check export", strings.Repeat("x", 41)} {
+		if !BadName(title, "") {
+			t.Errorf("instruction not recognized: %q", title)
+		}
+	}
+}
+
 func TestBadAgentNames(t *testing.T) {
 	for _, name := range []string{"", "Claude Code", "◐ Claude Code", "◑ Claude Code", "⠋ Claude Code", "persona", "guest", "example-project", "用中文工作，最后用中文汇报。 ## 需求（用户原话）", "请全程用中文工作和汇报。 ## 任务", "任务：修复导出", "/loop 检查任务", "这是一次只读技术验收。检查导出", "Task: implement export", "## Task"} {
 		if !BadName(name, "/work/example-project") {

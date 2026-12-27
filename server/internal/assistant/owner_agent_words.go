@@ -173,7 +173,7 @@ func (h ownerWordsHost) AwaySetting(ctx context.Context) []byte {
 	return moduleStored(h.s.settings(ctx), modapi.OwnerWordsProgressAwayKey)
 }
 func (h ownerWordsHost) ArchiveConversation(ctx context.Context, machine, id string) (bool, error) {
-	return h.s.setArchived(ctx, machine, id, true, titleByAssistant)
+	return h.s.archive().Set(ctx, machine, id, true, titleByAssistant)
 }
 func (h ownerWordsHost) DrawCard(ctx context.Context, machine, conversation, id string, v wire.View, show bool) error {
 	if !show {

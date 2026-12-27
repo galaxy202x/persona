@@ -123,6 +123,7 @@
     { "name": "machine_engine_saved", "value": "引擎设置已保存" },
     { "name": "machine_engine_stopped", "value": "已安装，未运行" },
     { "name": "machine_engine_title", "value": "引擎" },
+    { "name": "computer_screen_module_off", "value": "Persona 服务器已关闭屏幕共享" },
     { "name": "phone_screen_err_busy", "value": "另一台设备正在使用这台 Mac 的手机屏。" },
     { "name": "phone_screen_err_failed", "value": "无法在这台 Mac 上开启手机屏。" },
     { "name": "phone_screen_err_not_responding", "value": "该应用无响应，请选择其他窗口。" },

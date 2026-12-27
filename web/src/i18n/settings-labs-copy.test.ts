@@ -34,12 +34,17 @@ describe("Settings › Labs copy", () => {
     }
   });
 
-  it.each(Object.entries(locales))("%s explains what the Health layout changes and what rollback keeps", (_language, copy) => {
-    expect(copy.health_workspace_title.trim()).not.toBe("");
-    expect(copy.health_workspace_activation.trim()).not.toBe("");
-    expect(copy.health_workspace_rollback.trim()).not.toBe("");
+  it.each(Object.entries(locales))("%s drops the withdrawn Health workspace and dashboard Labs copy", (_language, copy) => {
+    const keys = Object.keys(copy);
+    for (const retired of [
+      "health_workspace_title", "health_workspace_hint", "health_workspace_activation",
+      "health_workspace_rollback", "health_workspace_preview_today", "health_workspace_preview_chat",
+      "health_dashboard_title", "health_dashboard_hint", "health_dashboard_requires_workspace",
+      "health_dashboard_activation", "health_dashboard_rollback",
+    ]) {
+      expect(keys, retired).not.toContain(retired);
+    }
     expect(copy.health_workspace_requires_health).toContain("›");
-    expect(copy.health_workspace_preview_today).not.toBe(copy.health_workspace_preview_chat);
   });
 
   it.each([

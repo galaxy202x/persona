@@ -99,4 +99,38 @@ func TestRepositoryMarkerWalksAncestors(t *testing.T) {
 	}
 }
 
+func TestRepositoryMarkerRejectsBlankCwdAndResolveRootGuardsNilOrEmptyGit(t *testing.T) {
+	// Even when the process CWD is inside a git repo, empty/whitespace cwd must return false.
+	if codexhierarchy.RepositoryMarker("") || codexhierarchy.RepositoryMarker("   ") {
+		t.Fatal("RepositoryMarker returned true for empty/whitespace cwd")
+	}
+
+	repo := t.TempDir()
+	if err := os.Mkdir(filepath.Join(repo, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Nil realPath and nil git must not panic.
+	gotCwd, gotRoot := codexhierarchy.ResolveRoot(repo, nil, nil)
+	if gotCwd != filepath.Clean(repo) || gotRoot != filepath.Clean(repo) {
+		t.Fatalf("ResolveRoot(nil, nil) = (%q, %q), want (%q, %q)", gotCwd, gotRoot, filepath.Clean(repo), filepath.Clean(repo))
+	}
+	// Empty git output must not clobber root to "".
+	emptyGit := func(context.Context, string, ...string) (string, error) { return "   \n", nil }
+	_, gotRoot = codexhierarchy.ResolveRoot(repo, realPath, emptyGit)
+	if gotRoot != realPath(repo) {
+		t.Fatalf("ResolveRoot with empty git output = %q, want %q", gotRoot, realPath(repo))
+	}
+	// Non-.git common dir followed by empty --show-toplevel must preserve cwd.
+	weirdGit := func(_ context.Context, _ string, args ...string) (string, error) {
+		if len(args) >= 2 && args[1] == "--git-common-dir" {
+			return filepath.Join(repo, "custom-gitdir"), nil
+		}
+		return " \n", nil
+	}
+	_, gotRoot = codexhierarchy.ResolveRoot(repo, realPath, weirdGit)
+	if gotRoot != realPath(repo) {
+		t.Fatalf("ResolveRoot with empty --show-toplevel = %q, want %q", gotRoot, realPath(repo))
+	}
+}
+
 var _ = strings.TrimSpace

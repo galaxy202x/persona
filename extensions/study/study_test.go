@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -602,5 +604,379 @@ func TestDailyReminderWaitsForDueAndSendSuccess(t *testing.T) {
 	a.now = func() time.Time { return time.Date(2026, 11, 26, 12, 17, 0, 0, time.UTC) }
 	if err := a.tick(t.Context()); err != nil || len(sent) != 1 {
 		t.Fatalf("unexpected resend: len=%d err=%v", len(sent), err)
+	}
+}
+
+func TestComputeStatsSkippedCivilDateDoesNotLoop(t *testing.T) {
+	apia, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pacific/Apia skipped 2011-12-30; stepping local AddDate(0,0,-1) from 2011-12-31
+	// returns 2011-12-31 again and previously looped forever.
+	now := time.Date(2011, 12, 31, 10, 0, 0, 0, apia)
+	st := emptyState()
+	st.Reviews = []Review{{Card: "c1", Rating: fsrs.Good, At: now.UTC()}}
+
+	got := computeStats(st, now, apia, 20)
+	if got.Streak != 1 || got.ReviewedToday != 1 || got.CorrectToday != 1 {
+		t.Fatalf("unexpected stats across skipped civil date: %+v", got)
+	}
+}
+
+func TestSchedulingNilLocationAndOutOfOrderReviews(t *testing.T) {
+	st := emptyState()
+	c1, _ := st.addCard("Q1", "A1", "T", Source{Kind: srcManual}, t0)
+	st.addCard("Q2", "A2", "T", Source{Kind: srcManual}, t0.Add(time.Second))
+	// Review from today appears before an out-of-order review from yesterday.
+	st.Reviews = []Review{
+		{Card: c1.ID, Rating: fsrs.Good, WasNew: true, At: t0},
+		{Card: "earlier", Rating: fsrs.Good, WasNew: true, At: t0.Add(-24 * time.Hour)},
+	}
+	if n := newStartedOn(st, t0, nil); n != 1 {
+		t.Fatalf("newStartedOn with out-of-order reviews and nil loc = %d, want 1", n)
+	}
+	if q := queue(st, t0, nil, 1); len(q) != 0 {
+		t.Fatalf("queue bypassed daily new-card cap: len=%d", len(q))
+	}
+	s := computeStats(st, t0, nil, 1)
+	if s.Streak != 2 || s.ReviewedToday != 1 {
+		t.Fatalf("computeStats with nil loc = %+v", s)
+	}
+	if w := cardWhen(c1, t0, nil); w == "" {
+		t.Fatal("empty cardWhen with nil loc")
+	}
+	// Zero-value scheduler and non-finite FSRS stability fail safely without panic or NaN score.
+	if pv := (scheduler{}).preview(c1, t0); len(pv) != 0 {
+		t.Fatalf("zero scheduler preview = %+v", pv)
+	}
+	if _, err := (scheduler{}).grade(&st, c1.ID, fsrs.Good, t0); err == nil {
+		t.Fatal("zero scheduler graded a card")
+	}
+	bad := &Card{
+		ID:   "bad",
+		FSRS: fsrs.Card{State: fsrs.Review, Stability: math.NaN(), Difficulty: math.NaN(), LastReview: t0.Add(-time.Hour)},
+	}
+	cs := scoreCard(newScheduler(0.9), bad, &tally{wrong: 2}, t0)
+	if cs.Score < 0 || cs.Score > 100 || cs.Mistakes != 2 {
+		t.Fatalf("scoreCard with NaN stability/difficulty = %+v", cs)
+	}
+}
+
+func TestConfigNormalizeNaNRetentionAndHashFlashTag(t *testing.T) {
+	c := config{Retention: math.NaN(), FlashTag: "  ###  "}
+	c.normalize()
+	if c.Retention != 0.9 || c.FlashTag != "flashcards" {
+		t.Fatalf("normalized config = %+v", c)
+	}
+	c2 := config{Retention: math.Inf(1), FlashTag: "#biology"}
+	c2.normalize()
+	if c2.Retention != 0.9 || c2.FlashTag != "biology" {
+		t.Fatalf("normalized config2 = %+v", c2)
+	}
+	if hasTag("plain note without tag", "") || hasTag("plain note without tag", "#") || hasTag("plain note without tag", "###") {
+		t.Fatal("empty or hash-only tag matched untagged note")
+	}
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "private.md"), []byte("secret::value\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := &nodeWorker{cfg: nodeConfig{Vault: vault, FlashTag: "#"}}
+	scan, err := w.vaultCards()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Notes) != 0 {
+		t.Fatalf("hash-only flash_tag imported untagged notes: %+v", scan.Notes)
+	}
+}
+
+func TestKeepDraftsPreservesDraftsWhenDeckFull(t *testing.T) {
+	st := emptyState()
+	src := Source{Kind: srcManual, Ref: "bulk"}
+	for i := range maxCards {
+		id := fmt.Sprintf("c%05d", i)
+		st.Cards[id] = &Card{ID: id, Front: fmt.Sprintf("Q%d", i), Back: "A", Source: src, Created: t0}
+	}
+	dupID := cardID(src, "Q0")
+	st.Cards[dupID] = &Card{ID: dupID, Front: "Q0", Back: "A", Source: src, Created: t0}
+	delete(st.Cards, "c00000")
+	st.Drafts = []Draft{
+		{ID: dupID, Front: "Q0", Back: "A", Source: src, Created: t0},
+		{ID: cardID(src, "brand-new"), Front: "brand-new", Back: "answer", Source: src, Created: t0},
+	}
+	kept := st.keepDrafts(nil, t0)
+	if kept != 0 {
+		t.Fatalf("kept = %d at maxCards, want 0", kept)
+	}
+	if len(st.Drafts) != 1 || st.Drafts[0].Front != "brand-new" {
+		t.Fatalf("valid draft lost when deck full: %+v", st.Drafts)
+	}
+}
+
+func TestLoadStateRejectsCorruptNullEmptyIDOverCapAndSpecialFiles(t *testing.T) {
+	dir := t.TempDir()
+
+	for name, body := range map[string]string{
+		"null.json":       `null`,
+		"array.json":      `[]`,
+		"trailing.json":   `{"version":1,"cards":{}} {}`,
+		"negver.json":     `{"version":-1,"cards":{}}`,
+		"emptyid.json":    `{"version":1,"cards":{"":{"id":"","front":"Q","back":"A"}}}`,
+		"longid.json":     fmt.Sprintf(`{"version":1,"cards":{"%s":{"id":"%s","front":"Q","back":"A"}}}`, strings.Repeat("a", 65), strings.Repeat("a", 65)),
+		"trailing-b.json": `{"version":1,"cards":{}}}`,
+	} {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadState(p); err == nil {
+			t.Fatalf("loadState accepted %s", name)
+		}
+	}
+
+	target := filepath.Join(dir, "real.json")
+	if err := os.WriteFile(target, []byte(`{"version":1,"cards":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.json")
+	if err := os.Symlink(target, link); err == nil {
+		if _, err := loadState(link); err == nil {
+			t.Fatal("loadState followed a symlink")
+		}
+	}
+	fifo := filepath.Join(dir, "pipe.json")
+	if err := syscall.Mkfifo(fifo, 0o600); err == nil {
+		if _, err := loadState(fifo); err == nil {
+			t.Fatal("loadState opened a FIFO")
+		}
+	}
+
+	st := emptyState()
+	for i := range maxExercises + 4 {
+		id := fmt.Sprintf("e%03d", i)
+		st.Exercises[id] = &Exercise{
+			ID:       id,
+			Kind:     kindConcept,
+			Question: "Q",
+			Answer:   "A",
+			Hints:    []string{"h1"},
+			Served:   9,
+			Created:  t0.Add(time.Duration(i) * time.Second),
+		}
+	}
+	p := filepath.Join(dir, "study.json")
+	if err := saveState(p, st); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := loadState(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Exercises) != maxExercises {
+		t.Fatalf("loaded exercises = %d, want %d", len(loaded.Exercises), maxExercises)
+	}
+	for _, e := range loaded.Exercises {
+		if e.Served != 1 {
+			t.Fatalf("unclamped Served = %d", e.Served)
+		}
+	}
+}
+
+func TestNotionSecurityDepthTraversalAndURLGuards(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "../x", `a\b`, "a/b", "a%2fb", "a?x=1", "a#frag", "a\nb", "a b", strings.Repeat("a", 129)} {
+		if err := validNotionID(bad); err == nil {
+			t.Fatalf("validNotionID accepted %q", bad)
+		}
+	}
+
+	var pathsMu sync.Mutex
+	var requested []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pathsMu.Lock()
+		requested = append(requested, r.URL.Path)
+		pathsMu.Unlock()
+		switch r.URL.Path {
+		case "/pages/root":
+			fmt.Fprint(w, `{"id":"root","url":"https://www.notion.so/root","properties":{"Name":{"type":"title","title":[{"plain_text":"Root"}]}}}`)
+		case "/blocks/root/children":
+			fmt.Fprint(w, `{"results":[{"id":"..","type":"paragraph","has_children":true,"paragraph":{"rich_text":[{"plain_text":"bad"}]}},{"id":"tg1","type":"toggle","has_children":true,"toggle":{"rich_text":[{"plain_text":"Q1"}]}}],"has_more":false}`)
+		case "/blocks/tg1/children":
+			fmt.Fprint(w, `{"results":[{"id":"tg2","type":"toggle","has_children":true,"toggle":{"rich_text":[{"plain_text":"Q2"}]}}],"has_more":false}`)
+		case "/blocks/tg2/children":
+			fmt.Fprint(w, `{"results":[{"id":"tg3","type":"toggle","has_children":true,"toggle":{"rich_text":[{"plain_text":"Q3"}]}}],"has_more":false}`)
+		case "/blocks/tg3/children":
+			fmt.Fprint(w, `{"results":[{"id":"tg4","type":"toggle","has_children":true,"toggle":{"rich_text":[{"plain_text":"Q4"}]}}],"has_more":false}`)
+		case "/blocks/tg4/children":
+			fmt.Fprint(w, `{"results":[{"id":"p5","type":"paragraph","paragraph":{"rich_text":[{"plain_text":"too deep"}]}}],"has_more":false}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	c := newNotion(srv.URL, "secret")
+	doc, err := c.read(t.Context(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(doc.Text, "too deep") {
+		t.Fatalf("nested toggle bypassed depth limit: %q", doc.Text)
+	}
+	for _, p := range requested {
+		if strings.Contains(p, "..") || p == "/blocks/tg4/children" {
+			t.Fatalf("unexpected request path %q (all: %v)", p, requested)
+		}
+	}
+
+	if newNotion("http://api.notion.com/v1", "secret").ready() {
+		t.Fatal("accepted non-loopback plain HTTP Notion endpoint")
+	}
+	if newNotion("https://user:pass@api.notion.com/v1", "secret").ready() {
+		t.Fatal("accepted credentialed Notion endpoint")
+	}
+	if newNotion(srv.URL, "secret\r\nX-Injected: 1").ready() {
+		t.Fatal("accepted CR/LF Notion token")
+	}
+
+	for _, badURL := range []string{
+		"https://www.notion.so/bad%ZZ",
+		"https://www.notion.so/a b",
+		"https://www.notion.so/a\nb",
+		"https://user:pass@www.notion.so/p",
+		"https://www.notion.so:8443/p",
+		"https://www.notion.so/" + strings.Repeat("a", wire.StringMost),
+		"http://www.notion.so/p",
+		"https://www.notion.so.evil.com/p",
+	} {
+		if got := safeURL(badURL, "www.notion.so", "notion.so"); got != "" {
+			t.Fatalf("safeURL accepted %q -> %q", badURL, got)
+		}
+	}
+	a := testApp(t, &fakeHub{}, defaults())
+	a.addDirect([]cardText{{Front: "Q", Back: "A"}}, Source{Kind: srcNotion, Title: "P", URL: "javascript:alert(1)"})
+	id := a.st.sortedCards()[0].ID
+	v := viewOf(t, a, pageState{Mode: modeCard, Card: id})
+	if strings.Contains(fmt.Sprint(v.Sections), "javascript:") {
+		t.Fatalf("unsafe card URL rendered: %+v", v.Sections)
+	}
+}
+
+func TestHubNotifierValidationAndSanitizedErrors(t *testing.T) {
+	if hubNotifier("ftp://hub.local", "tok", []string{"notify"}) != nil {
+		t.Fatal("accepted non-HTTP hub URL")
+	}
+	if hubNotifier("https://user:secret@hub.local", "tok", []string{"notify"}) != nil {
+		t.Fatal("accepted credentialed hub URL")
+	}
+	if hubNotifier("http://127.0.0.1:9999", "tok\r\nInject: 1", []string{"notify"}) != nil {
+		t.Fatal("accepted CR/LF hub token")
+	}
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	fn := hubNotifier(url, "tok", []string{"notify"})
+	if fn == nil {
+		t.Fatal("valid hubNotifier returned nil")
+	}
+	err := fn(t.Context(), notice{Title: "t", Body: "b", ID: "id", Level: "active", UI: pageID})
+	if err == nil || strings.Contains(err.Error(), url) {
+		t.Fatalf("expected sanitized error without URL, got %v", err)
+	}
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	if err := fn(canceled, notice{Title: "t", Body: "b"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled hubNotifier err = %v, want context.Canceled", err)
+	}
+}
+
+func TestNodeWorkerBoundsAndCancellation(t *testing.T) {
+	prog := nodeProgram()
+	if _, err := prog.Init(t.Context(), &ext.Init{InitializeParams: wire.InitializeParams{
+		Config: json.RawMessage(`{"obsidian_vault": 123}`),
+	}}, nil); err == nil {
+		t.Fatal("nodeProgram.Init accepted malformed config")
+	}
+
+	missingData := filepath.Join(t.TempDir(), "nested-data")
+	outside := filepath.Join(t.TempDir(), "secret.json")
+	if err := os.WriteFile(outside, []byte(`{"title":"Secret","cards":[{"front":"Q","back":"A"}]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w := &nodeWorker{
+		data: missingData,
+		look: func() string { return "/usr/local/bin/notebooklm" },
+		run: func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			dest := args[len(args)-1]
+			return nil, os.Symlink(outside, dest)
+		},
+	}
+	if _, err := w.nlmDownload(t.Context(), "nb_1", "art_1", "flashcards"); err == nil {
+		t.Fatal("nlmDownload followed a symlink")
+	}
+
+	w.run = func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		dest := args[len(args)-1]
+		f, err := os.Create(dest)
+		if err != nil {
+			return nil, err
+		}
+		defer f.Close()
+		if err := f.Truncate(maxCLIOutput + 1024); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	if _, err := w.nlmDownload(t.Context(), "nb_1", "art_1", "flashcards"); err == nil {
+		t.Fatal("nlmDownload accepted oversized file")
+	}
+
+	vault := writeVault(t)
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	w2 := &nodeWorker{cfg: nodeConfig{Vault: vault, Logseq: writeGraph(t)}}
+	for _, method := range []string{"vault_cards", "vault_notes", "vault_read", "logseq_cards", "logseq_pages", "logseq_read"} {
+		if _, err := w2.rpc(canceled, method, json.RawMessage(`{"path":"bio/cells.md"}`)); !errors.Is(err, context.Canceled) {
+			t.Fatalf("%s on canceled ctx = %v, want context.Canceled", method, err)
+		}
+	}
+}
+
+func TestToolsStrictDecodeAndSchemaBounds(t *testing.T) {
+	a := testApp(t, &fakeHub{}, defaults())
+	a.addDirect([]cardText{{Front: "Alpha", Back: "Beta"}}, Source{Kind: srcManual})
+
+	for _, bad := range []string{`{"query":"Alpha"}}`, `{"query":"Alpha"}]`, `{"query":"Alpha"} {}`, `[]`, `"Alpha"`, `123`} {
+		if _, err := a.callTool(t.Context(), "study_search", json.RawMessage(bad)); err == nil {
+			t.Fatalf("study_search accepted malformed JSON %q", bad)
+		}
+	}
+	for _, bad := range []string{`{}`, `{"query":""}`, `{"query":"   "}`, `{"query":"` + strings.Repeat("a", 201) + `"}`} {
+		if _, err := a.callTool(t.Context(), "study_search", json.RawMessage(bad)); err == nil {
+			t.Fatalf("study_search accepted invalid query %q", bad)
+		}
+	}
+	if out, err := a.callTool(t.Context(), "study_search", json.RawMessage(`{"query":"Alpha"}`)); err != nil || !strings.Contains(out, "Alpha") {
+		t.Fatalf("valid search failed: %q %v", out, err)
+	}
+
+	tooMany := make([]cardText, 21)
+	for i := range tooMany {
+		tooMany[i] = cardText{Front: fmt.Sprintf("Q%d", i), Back: "A"}
+	}
+	rawTooMany, _ := json.Marshal(makeArgs{Title: "T", Cards: tooMany})
+	if _, err := a.describeAction("study_make_cards", rawTooMany); err == nil {
+		t.Fatal("study_make_cards accepted 21 cards")
+	}
+	rawEmptyCard, _ := json.Marshal(makeArgs{Title: "T", Cards: []cardText{{Front: "  ", Back: "A"}}})
+	if _, err := a.describeAction("study_make_cards", rawEmptyCard); err == nil {
+		t.Fatal("study_make_cards accepted blank card front")
+	}
+	rawLongText, _ := json.Marshal(makeArgs{Title: "T", Text: strings.Repeat("x", maxMaterial+1)})
+	if _, err := a.describeAction("study_make_cards", rawLongText); err == nil {
+		t.Fatal("study_make_cards accepted text exceeding maxMaterial")
+	}
+	if canonicalJSON(nil) != "{}" || canonicalJSON(json.RawMessage(` null `)) != "{}" || canonicalJSON(json.RawMessage(` { } `)) != "{}" {
+		t.Fatalf("canonicalJSON mismatch: %q %q %q", canonicalJSON(nil), canonicalJSON(json.RawMessage(` null `)), canonicalJSON(json.RawMessage(` { } `)))
 	}
 }

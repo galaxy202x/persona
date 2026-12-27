@@ -47,6 +47,13 @@ type Recipe struct {
 	Minutes              float64
 }
 
+// RecipeAmount records one preparation in the item's unit at the time
+// the owner supplied the quantity. Never reinterpret it in a new unit.
+type RecipeAmount struct {
+	ID, RecipeID, ItemID, Unit string
+	Amount                     float64
+}
+
 // Meal is a 餐食 on a date and slot, for a recipe.
 type Meal struct {
 	ID, Title, Status, Slot, RecipeID, Note string
@@ -60,6 +67,7 @@ type Home struct {
 	Buys    []Buy
 	Chores  []Chore
 	Recipes []Recipe
+	Amounts []RecipeAmount
 	Meals   []Meal
 }
 
@@ -100,6 +108,11 @@ func Load(sp *kernel.Space, loc *time.Location) *Home {
 			h.Meals = append(h.Meals, Meal{
 				ID: e.ID, Title: e.Title, Status: e.Status, Slot: text(e, "slot"), RecipeID: one(e, "recipe"),
 				Note: text(e, "note"), Date: day(e, "date"),
+			})
+		case TRecipeAmount:
+			h.Amounts = append(h.Amounts, RecipeAmount{
+				ID: e.ID, RecipeID: one(e, "recipe"), ItemID: one(e, "item"),
+				Unit: text(e, "unit"), Amount: num(e, "amount"),
 			})
 		}
 	}

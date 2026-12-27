@@ -95,7 +95,7 @@ func (c *client) osName() string {
 // before c.meta is replaced or the app is recorded in client_apps. It applies to the same
 // admission-constrained roles as admitClient; link/peer/extension keep their own negotiation.
 // Direct unit callers have no live connection (c.conn == nil) and keep normal metadata handling.
-func helloProtocolRejection(c *client, meta clientMeta) (string, error) {
+func (h *Hub) helloProtocolRejection(c *client, meta clientMeta) (string, error) {
 	if c.conn == nil || compat.ProtocolExemptRole(c.role) {
 		return "", nil
 	}
@@ -111,7 +111,7 @@ func helloProtocolRejection(c *client, meta clientMeta) (string, error) {
 		Build:          build,
 		ClientProtocol: meta.ClientProtocol,
 		MinHubProtocol: meta.MinHubProtocol,
-	}.incompatibility(proto.MinAppBuild, proto.MinClientProtocol)
+	}.incompatibility(h.admissionPolicy())
 }
 
 func (h *Hub) onClientHello(c *client, data []byte) {
@@ -159,7 +159,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	if !i18n.Valid(i18n.Lang(msg.Locale)) {
 		msg.Locale = c.meta.Locale
 	}
-	if code, reason := helloProtocolRejection(c, msg.clientMeta); code != "" {
+	if code, reason := h.helloProtocolRejection(c, msg.clientMeta); code != "" {
 		c.mu.Unlock()
 		h.mu.Unlock()
 		h.rejectClientHello(c, code, reason)
@@ -217,6 +217,7 @@ func (h *Hub) onClientHello(c *client, data []byte) {
 	if !wasCounts && c.wants(proto.FeatureCountsView) {
 		defer h.sendCountsViews(c) // the views kept so far; the new ones follow (counts_view.go)
 	}
+	h.featuresChanged() // it may listen only now
 	c.helloAck(hb)
 }
 

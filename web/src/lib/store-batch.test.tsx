@@ -134,6 +134,47 @@ describe("hub pushes render once per frame", () => {
     expect(seen).toBe("0|新||0|新");
   });
 
+  it("a full frame and a single upsert preserve unchanged assistant rows and clear only complete-row details", async () => {
+    const conversations = [
+      { ...session("a", "old"), queued: ["pending"], queued_relayed: 1 },
+      { ...session("b", "old"), queued: ["keep"] },
+      session("c", "same"),
+      session("d", "absent"),
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) =>
+      Response.json(url.includes("/assistant") ? { machine_id: "m", conversations } : {})));
+    await act(() => refresh());
+    const socket = await act(online);
+    const before = getState().assistant!;
+    const frame = {
+      type: "sessions", machine_id: "m", sessions: [
+        { ...session("a", "wrong machine"), machine_id: "other" },
+        { session_id: "a", state: "working", last_text: "first" },
+        session("a", "later"),
+        { ...session("b", "summary"), waiting: false },
+        session("c", "same"),
+      ],
+    };
+    act(() => socket.push(frame));
+    const full = getState().assistant!;
+    expect(full.conversations).toStrictEqual([
+      session("a", "first"), { ...session("b", "summary"), waiting: false, queued: ["keep"] },
+      conversations[2], conversations[3],
+    ]);
+    expect(full.conversations[2]).toBe(before.conversations[2]);
+    expect(full.conversations[3]).toBe(before.conversations[3]);
+    act(() => socket.push(frame));
+    expect(getState().assistant).toBe(full);
+
+    const delta = { type: "sessions_delta", machine_id: "m", upsert: [session("b", "complete")], remove: [] };
+    act(() => socket.push(delta));
+    const updated = getState().assistant!;
+    expect(updated.conversations).toStrictEqual([session("a", "first"), session("b", "complete"), conversations[2], conversations[3]]);
+    expect(updated.conversations[0]).toBe(full.conversations[0]);
+    act(() => socket.push(delta));
+    expect(getState().assistant).toBe(updated);
+  });
+
   it("what the user does (an optimistic pin) renders at once, and takes a pending push along", () => {
     const s = online();
     renders = 0;

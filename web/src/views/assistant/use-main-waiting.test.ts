@@ -22,6 +22,17 @@ const secretary: Direction = {
   ],
 };
 
+it("excludes only a known recheck from the main badge, keeping unlisted and live requests", () => {
+  const rows: Todo[] = ["garden", "seeds"].map((id) => ({
+    id, title: id, created_at: "", updated_at: "", phase: "needs_you", needs: { kind: "decision" }, freshness: "recheck",
+  }));
+  const node = { ...secretary, counts: { ...secretary.counts, needs_you: 3 } };
+  const counts = mainDirectionCounts(node, {
+    waiting: [], ownAsks: [approval], count: 1, requestTodos: new Map(rows.map((todo) => [todo.id, todo])),
+  });
+  expect(counts.needs_you).toBe(2);
+});
+
 it("counts a shared task and its mirrored approval once alongside separate direct requests", () => {
   const garden = { id: "garden", title: "Choose the planters", created_at: "2026-12-09T10:00:00Z", updated_at: "2026-12-09T10:00:00Z" };
   const ownAsks: Interaction[] = [

@@ -220,32 +220,41 @@ func TestCardWakeOwnerAnswerNoOutputRetriesAndEscalatesWithContext(t *testing.T)
 	}
 }
 
+func (e *routeEnv) leaveCardUnhandled(ix proto.Interaction, to, want string) string {
+	e.t.Helper()
+	done := e.raise(ix)
+	e.t.Cleanup(func() {
+		_ = e.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
+		answerOf(e.t, done)
+	})
+	settle := func(items ...proto.Item) {
+		// The fake records a send before the relay retires its queue head.
+		// Recovery skips a conversation with queued input.
+		waitFor(e.t, to+" card relay to drain", func() bool { return e.s.queuedFor(to) == 0 })
+		e.f.setItems(items...)
+		e.s.assistantTurnSettled(e.t.Context(), "server", to)
+	}
+	first := e.noticeWith(to, want)
+	if prompts.RelayMessageID(first) == "" {
+		e.t.Fatal("forwarded card sent without turn identity")
+	}
+	placeholder := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
+	settle(cardWakeInput(first), placeholder)
+	retry := e.noticeWith(to, "previous turn left this card unhandled")
+	settle(cardWakeInput(first), placeholder, cardWakeInput(retry), placeholder)
+	return retry
+}
+
 func TestCardWakeSupervisorRetriesThenReleasesPendingCard(t *testing.T) {
 	for _, kind := range []string{proto.IxPermission, proto.IxQuestion} {
 		t.Run(kind, func(t *testing.T) {
 			e := newRouteEnv(t, nil, false)
-			ctx := context.Background()
 			ix := askPermission("ix_pending_reviewer", "standalone-agent")
 			if kind == proto.IxQuestion {
 				ix = askQuestion(ix.ID, ix.SessionID)
 				ix.ToolName = "ask_user"
 			}
-			done := e.raise(ix)
-			t.Cleanup(func() {
-				_ = e.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
-				answerOf(t, done)
-			})
-			first := e.noticeWith("conv1", "interaction_id="+ix.ID)
-			if prompts.RelayMessageID(first) == "" {
-				t.Fatal("forwarded card sent without turn identity")
-			}
-
-			placeholder := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
-			e.f.setItems(cardWakeInput(first), placeholder)
-			e.s.assistantTurnSettled(ctx, "server", "conv1")
-			retry := e.noticeWith("conv1", "previous turn left this card unhandled")
-			e.f.setItems(cardWakeInput(first), placeholder, cardWakeInput(retry), placeholder)
-			e.s.assistantTurnSettled(ctx, "server", "conv1")
+			e.leaveCardUnhandled(ix, "conv1", "interaction_id="+ix.ID)
 			waitFor(t, "original card visible and answerable", func() bool {
 				e.s.fleet.mu.Lock()
 				defer e.s.fleet.mu.Unlock()
@@ -297,26 +306,11 @@ func TestCardWakeOnlyUsesItsOwnTurnAndSkipsPossibleActions(t *testing.T) {
 
 func TestCardWakeSupervisionDigestEscalatesToNextRung(t *testing.T) {
 	e := newRouteEnv(t, nil, true)
-	ctx := context.Background()
 	ix := askQuestion("ix_supervision_card", "worker-1")
-	done := e.raise(ix)
-	t.Cleanup(func() {
-		_ = e.s.resolve(ix.ID, proto.Resolution{Dismiss: true})
-		answerOf(t, done)
-	})
-	first := e.noticeWith("lead1", ix.ID)
-	if prompts.RelayMessageID(first) == "" {
-		t.Fatal("supervision digest sent without turn identity")
-	}
-	placeholder := proto.Item{Role: "assistant", Kind: proto.KindText, Text: "No response requested."}
-	e.f.setItems(cardWakeInput(first), placeholder)
-	e.s.assistantTurnSettled(ctx, "server", "lead1")
-	retry := e.noticeWith("lead1", "previous turn left this card unhandled")
+	retry := e.leaveCardUnhandled(ix, "lead1", ix.ID)
 	if !strings.Contains(retry, "interaction_id="+ix.ID) || !strings.Contains(retry, "ask_escalate with todo_id="+e.todo.ID) {
 		t.Fatal("retry did not reissue the exact pending card")
 	}
-	e.f.setItems(cardWakeInput(first), placeholder, cardWakeInput(retry), placeholder)
-	e.s.assistantTurnSettled(ctx, "server", "lead1")
 	e.noticeWith("conv1", ix.ID)
 	e.s.fleet.mu.Lock()
 	p := e.s.fleet.interactions[ix.ID]

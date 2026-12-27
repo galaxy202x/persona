@@ -96,6 +96,7 @@ func TestMCPMeetingTranscriptToolAndUIRendering(t *testing.T) {
 		MeetingNo:     "111222333",
 		Topic:         "Design Sync",
 		Status:        "ended",
+		EndReason:     "event:vc.bot.meeting_ended_v1",
 		JoinedAt:      t0,
 		EndedAt:       t0.Add(30 * time.Minute),
 		LinesCount:    4,
@@ -190,7 +191,7 @@ func TestMCPMeetingTranscriptToolAndUIRendering(t *testing.T) {
 	if err != nil {
 		t.Fatalf("by meeting_no failed: %v", err)
 	}
-	if byNo["id"] != "mt_first" || byNo["summary"] != "Agreed on persistence layout." || byNo["truncated"] != false {
+	if byNo["id"] != "mt_first" || byNo["summary"] != "Agreed on persistence layout." || byNo["end_reason"] != "event:vc.bot.meeting_ended_v1" || byNo["truncated"] != false {
 		t.Fatalf("unexpected meeting_no result: %+v", byNo)
 	}
 

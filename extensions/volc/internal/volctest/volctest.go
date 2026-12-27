@@ -17,11 +17,11 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // EnvService names the stand-in's address for the program (volc.EnvService, which a test of the module keeps equal).
@@ -200,12 +201,11 @@ func gz(p []byte) []byte {
 	return b.Bytes()
 }
 
+// gunzipMaxBytes bounds decompressed stand-in frames; fixtures are small.
+const gunzipMaxBytes int64 = 64 << 20
+
 func gunzip(p []byte) ([]byte, error) {
-	r, err := gzip.NewReader(bytes.NewReader(p))
-	if err != nil {
-		return nil, err
-	}
-	return io.ReadAll(r)
+	return pluginkit.GunzipBytesBounded(p, gunzipMaxBytes)
 }
 
 // result is a full server response: sequence seq (negative and flagged last on the final one).
@@ -368,6 +368,10 @@ func (s *Service) serveASR(w http.ResponseWriter, r *http.Request) {
 		stop := make(chan struct{})
 		defer close(stop)
 		go func() {
+			// The timeout writer is stopped by the deferred close(stop), but it
+			// outlives request cancellation; detach from the handler context so
+			// a best-effort frame write is not aborted as the handler returns.
+			bgCtx := context.WithoutCancel(ctx)
 			t := time.NewTicker(sc.PacketWait / 10)
 			defer t.Stop()
 			for {
@@ -379,7 +383,7 @@ func (s *Service) serveASR(w http.ResponseWriter, r *http.Request) {
 						s.mu.Lock()
 						sess.TimedOut = true
 						s.mu.Unlock()
-						_ = c.Write(ctx, websocket.MessageBinary, errorFrame(45000081, "waiting next packet timeout"))
+						_ = c.Write(bgCtx, websocket.MessageBinary, errorFrame(45000081, "waiting next packet timeout"))
 						c.CloseNow()
 						return
 					}

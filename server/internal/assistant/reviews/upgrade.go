@@ -44,7 +44,8 @@ type meetingClock struct {
 	State    assistantwire.WeeklyReviewMeetingCall `json:"state,omitempty"`
 }
 
-func WeeklyBootstrap(zone *time.Location) extension.BuiltinBootstrap {
+// WeeklyBootstrap imports the built-in weekly review. personal keeps the to-dos its meetings were booked as.
+func WeeklyBootstrap(personal db.PersonalTodoStore, zone *time.Location) extension.BuiltinBootstrap {
 	if zone == nil {
 		zone = time.UTC
 	}
@@ -52,7 +53,7 @@ func WeeklyBootstrap(zone *time.Location) extension.BuiltinBootstrap {
 		if row.ID != WeeklyID {
 			return false, extension.ErrIdentity
 		}
-		return importWeekly(ctx, tx, row, seed, zone)
+		return importWeekly(ctx, personal, tx, row, seed, zone)
 	}, retireWeekly)
 }
 
@@ -79,7 +80,7 @@ func retireWeekly(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func importWeekly(ctx context.Context, tx pgx.Tx, row extension.Record, seed *storage.Seed, zone *time.Location) (bool, error) {
+func importWeekly(ctx context.Context, personal db.PersonalTodoStore, tx pgx.Tx, row extension.Record, seed *storage.Seed, zone *time.Location) (bool, error) {
 	today := digestNow().In(zone)
 	firstDay := today.AddDate(0, 0, 1-digestKeptDays)
 	rows, err := tx.Query(ctx, `SELECT key, CASE WHEN key='assistant' THEN value->'weekly_review' ELSE value END,
@@ -223,7 +224,7 @@ func importWeekly(ctx context.Context, tx pgx.Tx, row extension.Record, seed *st
 	legacyCall := assistantwire.UrgentCallID(clock.Call)
 	clock.Call = ""
 	for _, review := range bookings {
-		if err := adoptBooking(ctx, tx, row, review, &clock, legacyCall, zone); err != nil {
+		if err := adoptBooking(ctx, personal, tx, row, review, &clock, legacyCall, zone); err != nil {
 			return false, err
 		}
 	}
@@ -269,11 +270,9 @@ func indexReview(index *assistantwire.WeeklyReviewList, week string, raw json.Ra
 	return review, ""
 }
 
-func adoptBooking(ctx context.Context, tx pgx.Tx, row extension.Record, review assistantwire.WeeklyReview, clock *meetingClock, legacyCall assistantwire.UrgentCallID, zone *time.Location) error {
-	var due time.Time
-	err := tx.QueryRow(ctx, `SELECT due_at FROM todos WHERE id=$1 AND done_at IS NULL AND due_at IS NOT NULL
-		AND item_type='personal' AND origin='' FOR UPDATE`, review.Meeting.TodoID).Scan(&due)
-	if errors.Is(err, pgx.ErrNoRows) {
+func adoptBooking(ctx context.Context, personal db.PersonalTodoStore, tx pgx.Tx, row extension.Record, review assistantwire.WeeklyReview, clock *meetingClock, legacyCall assistantwire.UrgentCallID, zone *time.Location) error {
+	due, err := personal.LockPersonalTodoDueTx(ctx, tx, string(review.Meeting.TodoID))
+	if errors.Is(err, db.ErrTodoNotFound) {
 		return nil
 	}
 	if err != nil {

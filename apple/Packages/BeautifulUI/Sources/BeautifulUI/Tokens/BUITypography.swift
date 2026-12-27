@@ -11,8 +11,8 @@ public struct BUITextStyle: Sendable, Hashable {
     public var design: Font.Design
     /// CSS `line-height` as a multiple of the font size; only affects multi-line text.
     public var lineHeight: CGFloat
-    /// Letter spacing in em. The site sets `-0.01em` on body text; mono text defaults to
-    /// `-0.03em` because SF Mono's advance (0.618 em) is wider than JetBrains Mono's (0.6 em).
+    /// Letter spacing in em, tuned per size (Issue #41211): large headings tighten, body prose stays gentle, small
+    /// labels open slightly, and monospaced text resets to neutral so code never inherits prose tracking.
     public var tracking: CGFloat
     public var textStyle: Font.TextStyle
 
@@ -28,8 +28,21 @@ public struct BUITextStyle: Sendable, Hashable {
         self.weight = weight
         self.design = design
         self.lineHeight = lineHeight
-        self.tracking = tracking ?? (design == .monospaced ? -0.03 : -0.01)
+        self.tracking = tracking ?? Self.defaultTracking(size: size, design: design)
         self.textStyle = textStyle ?? Self.textStyle(for: size)
+    }
+
+    /// The size-tuned default tracking in em for a face: the same progressive scale as `Theme.Level` (display/title
+    /// negative, body subtle, small captions and labels positive), with monospace at zero.
+    public static func defaultTracking(size: CGFloat, design: Font.Design) -> CGFloat {
+        guard design != .monospaced else { return 0 }
+        return switch size {
+        case 20...: -0.02
+        case 15..<20: -0.015
+        case 13..<15: -0.01
+        case 12..<13: 0.01
+        default: 0.02
+        }
     }
 
     /// The Dynamic Type style whose default size is closest to `size`.

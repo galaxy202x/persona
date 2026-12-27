@@ -96,16 +96,27 @@ def nodes(root, identities=False):
     return result
 
 
+def offline_nodes(before, after):
+    """Nodes that were online before the update and are not online now."""
+    return sorted(key for key, machine in before.items()
+                  if machine['online'] and key in after and not after[key]['online'])
+
+
 def check_node_inventory(before, after, automatic):
     if set(before) != set(after):
         raise RuntimeError('Node inventory changed during publication')
+    if not automatic:
+        offline = offline_nodes(before, after)
+        if offline:
+            raise RuntimeError('Node inventory changed during Hub-only update: did not reconnect: ' + ', '.join(offline))
     for key, previous in before.items():
         current = after[key]
         if automatic:
             if (current['manager'], current['uid']) != (previous['manager'], previous['uid']):
                 raise RuntimeError('Node ownership or identity changed during publication')
-        elif (current['version'] != previous['version'] or current['deploying']
-              or (previous['online'] and not current['online'])):
+        # The new slot does not know the version of a node that was already offline.
+        elif ((current['version'] != previous['version'] and (previous['online'] or current['version']))
+              or current['deploying']):
             raise RuntimeError('Node inventory changed during Hub-only update')
 
 
@@ -189,6 +200,7 @@ def promote(payload):
         if (checked.get('latest') or {}).get('bad'):
             raise RuntimeError('This Hub build already rolled back; publish a corrected commit')
         deadline = time.monotonic() + payload.get('timeout', 1200)
+        reconnect_until = None
         while time.monotonic() < deadline:
             try:
                 health = api(root, 'health')
@@ -202,7 +214,19 @@ def promote(payload):
                 raise RuntimeError(f'Update {status["state"]}: {status.get("error", "")}')
             if (health.get('ok') and health.get('build') == manifest['build']
                     and health.get('version') == manifest['version'] and status['confirmed']):
-                after = nodes(root, identities=automatic)
+                try:
+                    after = nodes(root, identities=automatic)
+                except (OSError, ValueError, http.client.HTTPException) as error:
+                    print('Waiting for node inventory:', type(error).__name__, flush=True)
+                    time.sleep(5)
+                    continue
+                # The new slot is confirmed before remote nodes finish reconnecting to it.
+                # Automatic policy already allows them to be offline here.
+                if reconnect_until is None:
+                    reconnect_until = min(deadline, time.monotonic() + 120)
+                if not automatic and time.monotonic() + 5 < reconnect_until and offline_nodes(before, after):
+                    time.sleep(5)
+                    continue
                 check_node_inventory(before, after, automatic)
                 if digest(root / 'bin/personad') != artifact['binary_sha256']:
                     raise RuntimeError('Installed binary checksum mismatch')

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { executionMachineId, hubCount, hubLabel, isSwitchedMachine, machineWithHub, routeText } from "./mesh";
+import { executionMachineId, hubCount, hubLabel, isSwitchedMachine, machineWithHub } from "./mesh";
+import { routeText } from "./hub-route";
 import type { Machine } from "./types";
 
 const m = (id: string, hub?: [string, string], route?: Machine["route"]): Machine => ({

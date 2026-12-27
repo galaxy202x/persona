@@ -2083,11 +2083,9 @@ type containerTestHarness struct {
 	startCalls   int
 	lastPrepare  taskworkspace.Request
 	lastStart    struct {
-		cwd         string
-		host        string
-		prompt      string
-		workspace   taskworkspace.Request
-		workspaceID string
+		cwd, host, prompt string
+		workspace         taskworkspace.Request
+		workspaceID, opID string
 	}
 	physical map[string]*taskworkspace.Record
 	failNext error
@@ -2203,6 +2201,7 @@ func workspaceTestHarnessOn(st workspaceFixtureStore, s *Service, f *fakeHub) *c
 				Host        string                `json:"host"`
 				Prompt      string                `json:"prompt"`
 				WorkspaceID string                `json:"workspace_id"`
+				OpID        string                `json:"op_id"`
 				Workspace   taskworkspace.Request `json:"backend_workspace"`
 			}
 			if err := json.Unmarshal(raw, &in); err != nil {
@@ -2210,11 +2209,9 @@ func workspaceTestHarnessOn(st workspaceFixtureStore, s *Service, f *fakeHub) *c
 			}
 			h.mu.Lock()
 			h.startCalls++
-			h.lastStart.cwd = in.Cwd
-			h.lastStart.host = in.Host
-			h.lastStart.prompt = in.Prompt
+			h.lastStart.cwd, h.lastStart.host, h.lastStart.prompt = in.Cwd, in.Host, in.Prompt
 			h.lastStart.workspace = in.Workspace
-			h.lastStart.workspaceID = in.WorkspaceID
+			h.lastStart.workspaceID, h.lastStart.opID = in.WorkspaceID, in.OpID
 			fail := h.failNext
 			h.failNext = nil
 			sid := fmt.Sprintf("sess_container_%d", h.startCalls)

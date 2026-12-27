@@ -26,6 +26,7 @@ export interface TurnStatusCapsuleProps {
   opens?: boolean;
   open?: boolean;
   onClick?: () => void;
+  onIntent?: () => void;
   title?: string;
   liveGroup?: WorkGroupNode;
   breathSignal?: number;
@@ -42,7 +43,7 @@ export function TurnStatusCapsule(props: TurnStatusCapsuleProps) {
   const mod = turnCapsule.useModule(true);
   if (mod) return <mod.TurnStatusCapsuleBody {...props} />;
 
-  const { phase, label, shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta), disclosure, trailing, opens = false, open = false, onClick, title, className } = props;
+  const { phase, label, shimmer = true, meta, metaDivider = false, metaOpen = Boolean(meta), disclosure, trailing, opens = false, open = false, onClick, onIntent, title, className } = props;
   const interactive = onClick !== undefined;
   const cls = cx("relative inline-flex min-h-6 w-fit max-w-full items-center gap-1.5 py-[2px] text-left select-none", opens && interactive && "cursor-pointer touch-hit", className);
   const inner = (
@@ -64,7 +65,7 @@ export function TurnStatusCapsule(props: TurnStatusCapsuleProps) {
 
   if (interactive) {
     return (
-      <button type="button" onClick={opens ? onClick : undefined} disabled={!opens} aria-expanded={opens ? open : undefined} title={title} className={cls}>
+      <button type="button" onClick={opens ? onClick : undefined} onPointerEnter={opens ? onIntent : undefined} onPointerDown={opens ? onIntent : undefined} onFocus={opens ? onIntent : undefined} disabled={!opens} aria-expanded={opens ? open : undefined} title={title} className={cls}>
         {inner}
       </button>
     );

@@ -263,3 +263,48 @@ func TestOrdinarySessionStartLeavesEnvFileAlone(t *testing.T) {
 		t.Fatalf("ordinary session was modified: %v", err)
 	}
 }
+
+func TestClaudeSessionStartReadsCategoriesAsEachCommandStarts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX Claude Bash environment")
+	}
+	base := t.TempDir()
+	envFile, file := filepath.Join(base, "session-env.sh"), filepath.Join(base, "it's $HOME categories")
+	t.Setenv(CategoriesFileEnv, file)
+	assistantSessionStart(t, base, envFile)
+	assistantSessionStart(t, base, envFile) // a resume
+	if data, err := os.ReadFile(envFile); err != nil || strings.Count(string(data), assistantCategoriesBlock) != 1 {
+		t.Fatalf("env file %q, %v, want one categories block", data, err)
+	}
+	if got := liveCategoriesFile(os.Getenv); got != file {
+		t.Fatalf("reported file = %q, want %q", got, file)
+	}
+	for _, shell := range []string{"bash", "zsh"} {
+		program, err := exec.LookPath(shell)
+		if err != nil {
+			continue
+		}
+		run := func(want string) {
+			t.Helper()
+			cmd := exec.Command(program, "-c", `. "$1"; printf %s "${PERSONA_CATEGORIES-unset}"; sh -c 'printf " %s" "${PERSONA_CATEGORIES-unset}"'`, "fixture", envFile)
+			cmd.Env = append(os.Environ(), "PERSONA_CATEGORIES=start")
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want+" "+want {
+				t.Fatalf("%s: categories = %q, %v, want %q in the shell and its child", shell, out, err, want)
+			}
+		}
+		for body, want := range map[string]string{"\n": "", "emotion,finance\n": "emotion,finance"} {
+			if err := os.WriteFile(file, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			run(want)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		run("unset") // unknown fails closed
+	}
+	t.Setenv("PERSONA_ASSISTANT", "")
+	if got := liveCategoriesFile(os.Getenv); got != "" {
+		t.Fatalf("outside an Assistant process the hook reported %q", got)
+	}
+}

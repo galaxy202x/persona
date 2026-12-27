@@ -3,7 +3,11 @@ package tgbot
 import (
 	"context"
 	"crypto/rand"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"regexp"
 	"strings"
@@ -63,6 +67,21 @@ func (b *Bot) clearPair() {
 	}
 }
 
+func (b *Bot) clearPairIf(p *pendingPair) {
+	if p == nil {
+		return
+	}
+	b.mu.Lock()
+	had := b.pair == p
+	if had {
+		b.pair = nil
+	}
+	b.mu.Unlock()
+	if had {
+		b.kick()
+	}
+}
+
 func tokenPrompt(l, errMsg string) wire.ConnectorPrompt {
 	return wire.ConnectorPrompt{
 		Step: stepToken,
@@ -116,12 +135,10 @@ func (b *Bot) submitToken(ctx context.Context, values map[string]string) (wire.C
 	}
 	me, err := c.GetMe(ctx)
 	if err != nil {
+		if ctx.Err() != nil {
+			return wire.ConnectorPrompt{}, ctx.Err()
+		}
 		return tokenPrompt(l, t(l, "login.verify_failed", "error", err.Error())), nil
-	}
-	// Drain stale queued updates so old messages are not confused with a fresh pairing attempt.
-	var offset int64
-	if old, err := c.GetUpdates(ctx, -1, 0); err == nil && len(old) > 0 {
-		offset = old[len(old)-1].UpdateID + 1
 	}
 	code, err := randomSixDigits()
 	if err != nil {
@@ -133,14 +150,31 @@ func (b *Bot) submitToken(ctx context.Context, values map[string]string) (wire.C
 		bot:     me,
 		client:  c,
 		code:    code,
-		offset:  offset,
 		started: b.opt.Now(),
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
 	b.mu.Lock()
 	b.pair = p
 	b.cancelPollLocked()
 	b.mu.Unlock()
 	b.kick()
+
+	// Drain stale queued updates after pausing background polling so old messages are not confused with a fresh pairing attempt.
+	if old, err := c.GetUpdates(ctx, -1, 0); err != nil {
+		if ctx.Err() != nil {
+			b.clearPairIf(p)
+			return wire.ConnectorPrompt{}, ctx.Err()
+		}
+	} else if len(old) > 0 {
+		lastID := old[len(old)-1].UpdateID
+		if lastID < math.MaxInt64 {
+			p.offset = lastID + 1
+		} else {
+			p.offset = math.MaxInt64
+		}
+	}
 	return p.pairPrompt(l, ""), nil
 }
 
@@ -161,24 +195,36 @@ func (b *Bot) pollPair(ctx context.Context) (wire.ConnectorPrompt, error) {
 		return tokenPrompt(l, ""), nil
 	}
 	if b.opt.Now().Sub(p.started) > pairMaxAge {
-		b.clearPair()
+		b.clearPairIf(p)
 		return tokenPrompt(l, t(l, "login.pair_expired")), nil
 	}
 
 	updates, err := p.client.GetUpdates(ctx, p.offset, 2)
 	if err != nil {
+		if ctx.Err() != nil {
+			return wire.ConnectorPrompt{}, ctx.Err()
+		}
+		var ae *APIError
+		if errors.As(err, &ae) && ae.Unauthorized() {
+			b.clearPairIf(p)
+			return tokenPrompt(l, t(l, "bot.revoked")), nil
+		}
 		return p.pairPrompt(l, ""), nil
 	}
 	for _, upd := range updates {
-		if upd.UpdateID+1 > p.offset {
-			p.offset = upd.UpdateID + 1
+		next := int64(math.MaxInt64)
+		if upd.UpdateID < math.MaxInt64 {
+			next = upd.UpdateID + 1
+		}
+		if next > p.offset {
+			p.offset = next
 		}
 		m := upd.Message
-		if m == nil || m.From == nil || m.Chat.Type != "private" {
+		if m == nil || m.From == nil || m.Chat.Type != "private" || m.From.IsBot || m.From.ID <= 0 || m.Chat.ID == 0 {
 			continue
 		}
 		text := strings.TrimSpace(m.Text)
-		if text == p.code {
+		if subtle.ConstantTimeCompare([]byte(text), []byte(p.code)) == 1 {
 			creds := &credentials{
 				Token:       p.token,
 				Proxy:       p.proxy,
@@ -189,30 +235,68 @@ func (b *Bot) pollPair(ctx context.Context) (wire.ConnectorPrompt, error) {
 				ChatID:      m.Chat.ID,
 			}
 			b.stopTyping()
+
+			b.secretMu.Lock()
 			b.mu.Lock()
 			if b.pair != p {
 				b.mu.Unlock()
+				b.secretMu.Unlock()
+				return tokenPrompt(l, ""), nil
+			}
+			newState := state{
+				Creds:  creds,
+				Offset: p.offset,
+			}
+			data, merr := json.Marshal(newState)
+			b.mu.Unlock()
+			if merr != nil {
+				b.secretMu.Unlock()
+				return wire.ConnectorPrompt{}, merr
+			}
+			if b.secrets != nil {
+				if serr := b.secrets.Save(ctx, data); serr != nil {
+					b.secretMu.Unlock()
+					return wire.ConnectorPrompt{}, serr
+				}
+			}
+			b.mu.Lock()
+			if b.pair != p {
+				hasCreds := b.st.Creds != nil
+				var curData []byte
+				var cerr error
+				if hasCreds {
+					curData, cerr = json.Marshal(b.st)
+				}
+				b.mu.Unlock()
+				if b.secrets != nil {
+					restoreCtx, restoreCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+					if !hasCreds {
+						_ = b.secrets.Delete(restoreCtx)
+					} else if cerr == nil {
+						_ = b.secrets.Save(restoreCtx, curData)
+					}
+					restoreCancel()
+				}
+				b.secretMu.Unlock()
 				return tokenPrompt(l, ""), nil
 			}
 			b.sessionGen++
 			b.cancelPollLocked()
-			b.st = state{
-				Creds:  creds,
-				Offset: p.offset,
-			}
+			b.st = newState
+			b.loaded = true
 			b.client = p.client
 			b.pair = nil
 			b.sendGen++
 			b.replied = map[int64]time.Time{}
-			b.saveLocked(ctx)
-			b.mu.Unlock()
-
-			_, _ = p.client.SendMessage(ctx, m.Chat.ID, t(l, "login.paired_reply"), m.MessageID)
-			b.setStatus(wire.ConnectorStatus{
+			b.status = wire.ConnectorStatus{
 				State:   wire.ConnectorStateOk,
 				Account: accountLabel(l, creds),
 				Via:     t(l, "bot.via"),
-			})
+			}
+			b.mu.Unlock()
+			b.secretMu.Unlock()
+
+			_, _ = p.client.SendMessage(ctx, m.Chat.ID, t(l, "login.paired_reply"), m.MessageID)
 			b.kick()
 			return wire.ConnectorPrompt{
 				Done:    true,
@@ -221,7 +305,7 @@ func (b *Bot) pollPair(ctx context.Context) (wire.ConnectorPrompt, error) {
 		}
 		p.attempts++
 		if p.attempts >= pairMaxWrong {
-			b.clearPair()
+			b.clearPairIf(p)
 			return tokenPrompt(l, t(l, "login.too_many_wrong")), nil
 		}
 		_, _ = p.client.SendMessage(ctx, m.Chat.ID, t(l, "login.wrong_code_reply"), m.MessageID)

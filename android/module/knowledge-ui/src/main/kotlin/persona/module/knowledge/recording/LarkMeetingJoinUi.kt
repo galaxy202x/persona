@@ -75,6 +75,8 @@ internal data class LarkMeetingCallbacks(
     val onRetryCalendar: () -> Unit = {},
     val onAllowCalendarGrant: () -> Unit = {},
     val onOpenGrantLink: (String) -> Unit = {},
+    val onOpenManualConsole: (String) -> Unit = {},
+    val onContinueManualGrant: () -> Unit = {},
     val onSubmitJoin: () -> Unit = {},
     val onRetryJoin: (String?) -> Unit = {},
     val onCancelWaiting: () -> Unit = {},
@@ -391,6 +393,8 @@ private fun LarkMeetingPicker(
             onRetryCalendar = callbacks.onRetryCalendar,
             onAllowGrant = callbacks.onAllowCalendarGrant,
             onOpenGrantLink = callbacks.onOpenGrantLink,
+            onOpenManualConsole = callbacks.onOpenManualConsole,
+            onContinueManualGrant = callbacks.onContinueManualGrant,
         )
         JDivider()
         LarkNumberAndPasswordSection(
@@ -410,6 +414,8 @@ private fun LarkCalendarSection(
     onRetryCalendar: () -> Unit,
     onAllowGrant: () -> Unit,
     onOpenGrantLink: (String) -> Unit,
+    onOpenManualConsole: (String) -> Unit,
+    onContinueManualGrant: () -> Unit,
 ) {
     val palette = PersonaTheme.palette
     if (calendar is LarkCalendarState.Unavailable) {
@@ -484,6 +490,13 @@ private fun LarkCalendarSection(
                     state = calendar,
                     onAllow = onAllowGrant,
                     onOpenLink = onOpenGrantLink,
+                )
+            }
+            is LarkCalendarState.ManualGrant -> {
+                LarkManualGrantRow(
+                    state = calendar,
+                    onOpenConsole = onOpenManualConsole,
+                    onContinue = onContinueManualGrant,
                 )
             }
             is LarkCalendarState.Ready -> {
@@ -607,6 +620,23 @@ private fun LarkCalendarGrantRow(
             )
         }
     }
+}
+
+@Composable
+private fun LarkManualGrantRow(
+    state: LarkCalendarState.ManualGrant,
+    onOpenConsole: (String) -> Unit,
+    onContinue: () -> Unit,
+) {
+    ManualCalendarGrantCard(
+        grant = state.grant,
+        providerName = meetingProviderDisplayName("feishu"),
+        busy = state.requesting,
+        failed = state.error != null,
+        onOpenConsole = onOpenConsole,
+        onContinue = onContinue,
+        testTagPrefix = "lark-calendar-manual",
+    )
 }
 
 @Composable

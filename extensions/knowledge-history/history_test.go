@@ -1209,3 +1209,86 @@ func TestHistoryVerySlowCallsStop(t *testing.T) {
 		t.Fatalf("status %+v", st)
 	}
 }
+
+func TestLogKeyConcurrentCreationIsAtomicAndRecoversShortKey(t *testing.T) {
+	data := t.TempDir()
+	const workers = 16
+	start := make(chan struct{})
+	keys := make([][]byte, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := range workers {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			keys[idx], errs[idx] = logKey(data)
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+
+	disk, err := os.ReadFile(filepath.Join(Dir(data), "log.key"))
+	if err != nil || len(disk) != 32 {
+		t.Fatalf("log.key on disk: len=%d err=%v", len(disk), err)
+	}
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d error: %v", i, errs[i])
+		}
+		if !slices.Equal(keys[i], disk) {
+			t.Fatalf("worker %d key diverged from disk", i)
+		}
+	}
+	entries, err := os.ReadDir(Dir(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".log.key.") {
+			t.Fatalf("leftover temp key file %q", e.Name())
+		}
+	}
+
+	// A corrupted short log.key is atomically replaced with a fresh 32-byte key.
+	if err := os.WriteFile(filepath.Join(Dir(data), "log.key"), []byte("short"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recovered, err := logKey(data)
+	if err != nil || len(recovered) != 32 {
+		t.Fatalf("recovered key len=%d err=%v", len(recovered), err)
+	}
+	disk2, err := os.ReadFile(filepath.Join(Dir(data), "log.key"))
+	if err != nil || !slices.Equal(recovered, disk2) {
+		t.Fatalf("recovered key does not match disk: err=%v", err)
+	}
+}
+
+func TestHistoryToolCallRejectsMalformedOrWrongTypedArgs(t *testing.T) {
+	ht := newHistoryTest(t, directChat(2))
+	ht.plan(false, nil) // unapproved plan
+	if err := writeStop(ht.e, stopRecord{At: ht.clock.Now(), historyReason: NewReason("asked"), By: "tool"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong type for slow ("true" instead of true) must return an error without removing STOP or approving.
+	if _, err := ht.driver.Call(context.Background(), "kb_history_resume", []byte(`{"source":"chat","slow":"true"}`)); err == nil {
+		t.Fatal("kb_history_resume accepted string slow without error")
+	}
+	if _, stopped := readStop(ht.e); !stopped {
+		t.Fatal("invalid kb_history_resume removed STOP")
+	}
+	if p, _, _ := ht.e.LoadPlan(testSource); p == nil || p.ApprovedAt() != nil {
+		t.Fatal("invalid kb_history_resume approved plan")
+	}
+	if _, err := ht.driver.Call(context.Background(), "kb_history_status", []byte(`{bad json`)); err == nil {
+		t.Fatal("kb_history_status accepted malformed JSON")
+	}
+	if _, err := ht.driver.Call(context.Background(), "kb_history_stop", []byte(`{"reason":123}`)); err == nil {
+		t.Fatal("kb_history_stop accepted non-string reason")
+	}
+	// Empty / nil args remain valid for parameterless tool calls.
+	if out, err := ht.driver.Call(context.Background(), "kb_history_status", nil); err != nil || out == "" {
+		t.Fatalf("kb_history_status(nil) = %q, %v", out, err)
+	}
+}

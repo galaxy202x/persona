@@ -1,5 +1,6 @@
 declare module "*/map.js" {
   type TurnStep = import("../turn-lifecycle.js").TurnStep;
+  export function isCompletedGenericResult(step: object | null | undefined): boolean;
   export function completedReply(step: TurnStep): step is TurnStep & { content: string };
   export function isPlannerErrorStep(step: object | undefined): boolean;
   export function mapToolCall(name: string | undefined, args: unknown): { toolName: string };

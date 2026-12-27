@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/extmgr/channelcall"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -54,19 +55,20 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 			return nil, false, nil
 		}
 		var a struct {
-			InteractionID string `json:"interaction_id"`
-			Action        string `json:"action"`
-			Channel       string `json:"channel"`
-			Kind          string `json:"kind"`
-			ApprovalReply bool   `json:"approval_reply"`
-			MessageID     string `json:"message_id"`
-			ParentID      string `json:"parent_id"`
-			ChatID        string `json:"chat_id"`
-			Clarify       bool   `json:"clarify"`
-			Text          string `json:"text"`
-			ClientMsgID   string `json:"client_msg_id"`
-			MachineID     string `json:"machine_id"`
-			SessionID     string `json:"session_id"`
+			InteractionID string    `json:"interaction_id"`
+			Action        string    `json:"action"`
+			Channel       string    `json:"channel"`
+			Kind          string    `json:"kind"`
+			ApprovalReply bool      `json:"approval_reply"`
+			MessageID     string    `json:"message_id"`
+			ParentID      string    `json:"parent_id"`
+			ChatID        string    `json:"chat_id"`
+			Clarify       bool      `json:"clarify"`
+			Text          string    `json:"text"`
+			ClientMsgID   string    `json:"client_msg_id"`
+			MachineID     string    `json:"machine_id"`
+			SessionID     string    `json:"session_id"`
+			CreatedAt     time.Time `json:"created_at"`
 		}
 		if err := json.Unmarshal(p.Params, &a); err != nil {
 			return nil, true, err
@@ -85,7 +87,7 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 			}
 			expected := assistantwire.OwnerApprovalProof{MessageID: a.MessageID, ParentID: a.ParentID, ChatID: a.ChatID, Text: a.Text}
 			var proof assistantwire.OwnerApprovalProof
-			proof, err = h.takeOwnerApproval(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind, expected)
+			proof, err = h.chans.in.actions.TakeApproval(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind, expected)
 			if err == nil {
 				out = map[string]any{"owner_approval_proof": proof}
 			}
@@ -93,7 +95,7 @@ func (h *Manager) channelsAppCall(ctx context.Context, p assistantwire.AppCall) 
 			// The assistant answers a card from a channel only with the owner's action handed over with that press or
 			// message in that channel (a card's for that card, a message's for a kind it takes typed), once
 			// (fleet_routes.go channelResolve there; kind is the queue's).
-			err = h.takeOwnerAction(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind)
+			err = h.chans.in.actions.Take(a.Action, a.Channel, strings.TrimSpace(a.InteractionID), a.Kind, a.CreatedAt)
 			if err == nil && a.Clarify {
 				out = map[string]any{"clarification_proof": h.clarificationProofs.issue(question)}
 			} else {
@@ -514,6 +516,9 @@ func (h *Manager) channelsCall(ctx context.Context, method string, params json.R
 		return map[string]any{"channels": list, "target_overrides": overrides}, nil
 	case assistantwire.ChannelsSend:
 		return h.channelSendPiece(ctx, a.Channel, a.SendParams, a.ToneCard)
+	case assistantwire.ChannelsEdit:
+		pc, _ := h.extensionChannel(a.Channel)
+		return map[string]any{}, channelcall.Edit(ctx, h.channelProgram(a.Channel), pc.item.Capabilities, params)
 	case assistantwire.ChannelsTyping:
 		return map[string]any{}, h.extensionCall(ctx, a.Channel, channel.MTyping, channel.TypingParams{On: a.On}, nil)
 	case assistantwire.ChannelsEnable:

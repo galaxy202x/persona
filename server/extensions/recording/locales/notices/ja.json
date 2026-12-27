@@ -1,0 +1,18 @@
+{
+  "minutes_ready_title": "議事録ができました",
+  "minutes_ready_body": "{name} · 決定 {decisions} 件 · 提案された ToDo {actions} 件",
+  "minutes_failed_title": "議事録を作成できませんでした",
+  "minutes_failed_body": "{name} · {reason}。録音の詳細ページから再生成できます。",
+  "minutes_failed_reason_truncated": "モデルの出力が長さの上限に達しました",
+  "minutes_failed_reason_timeout": "モデルの応答が繰り返しタイムアウトしました",
+  "minutes_failed_reason_refused": "モデルが作成を拒否しました",
+  "minutes_failed_reason_unusable": "モデルの出力を議事録にまとめられませんでした",
+  "recap_ready_title": "今日の 1 日のまとめができました",
+  "recap_ready_body": "{day} · 会議 {meetings} 件 · 提案された ToDo {actions} 件",
+  "reminder_title": "まだ録音中です",
+  "reminder_quiet": "「{name}」はまだ録音中ですが、{minutes} 分間だれも話していません。終了しますか？",
+  "reminder_long": "「{name}」は {duration}録音しています。終了しますか？",
+  "reminder_duration_minutes_other": "{count} 分",
+  "reminder_duration_hours_other": "{count} 時間",
+  "reminder_duration_hours_minutes": "{hours} 時間 {minutes} 分"
+}

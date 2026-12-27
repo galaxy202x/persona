@@ -27,9 +27,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import persona.core.contracts.CompactFocusPresetId
 import persona.core.contracts.Endpoint
 import persona.core.contracts.Hello
 import persona.core.contracts.JsonCodec
@@ -37,15 +39,13 @@ import persona.core.contracts.SavedPromptsEvent
 import persona.core.contracts.ServerEvent
 import persona.core.contracts.ServerEventSerializer
 import persona.core.contracts.UIPlacementAccess
+import persona.core.contracts.UIPlacementApplyPlanEdit
 import persona.core.contracts.UIPlacementBatchEdit
 import persona.core.contracts.UIPlacementEditResult
 import persona.core.contracts.UIPlacementGroupedUndoEdit
-import persona.core.contracts.UIPlacementPresetEdit
-import persona.core.contracts.UIPlacementPresetPlan
+import persona.core.contracts.UIPlacementPlanFeature
 import persona.core.contracts.UIPlacementSnapshot
 import persona.core.contracts.UIPlacementVisibilityEdit
-import persona.core.contracts.CompactFocusPresetId
-import persona.core.contracts.planOverallLayoutAdoption
 import persona.core.contracts.UIPlacementsChangedEvent
 import persona.core.contracts.UIPlacementsFeature
 import persona.core.contracts.api.AssistantManagerChoice
@@ -54,6 +54,7 @@ import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.RequestManager
 import persona.core.contracts.api.SocketHello
 import persona.core.contracts.generated.UIPlacementAdoptRecommendation
+import persona.core.contracts.generated.UIPlacementApplyPlan
 import persona.core.contracts.generated.UIPlacementBinding
 import persona.core.contracts.generated.UIPlacementBucket
 import persona.core.contracts.generated.UIPlacementClearOverride
@@ -63,11 +64,21 @@ import persona.core.contracts.generated.UIPlacementID
 import persona.core.contracts.generated.UIPlacementInvalidation
 import persona.core.contracts.generated.UIPlacementLayout
 import persona.core.contracts.generated.UIPlacementLeaf
+import persona.core.contracts.generated.UIPlacementPlan
+import persona.core.contracts.generated.UIPlacementPlanChange
+import persona.core.contracts.generated.UIPlacementPlanChangeState
+import persona.core.contracts.generated.UIPlacementPlanSource
+import persona.core.contracts.generated.UIPlacementPlanSourceKind
+import persona.core.contracts.generated.UIPlacementPlanValue
+import persona.core.contracts.generated.UIPlacementTimelineClassID
+import persona.core.contracts.generated.UIPlacementTimelinePlanChange
+import persona.core.contracts.generated.UIPlacementTimelinePosition
 import persona.core.contracts.generated.UIPlacementManagerID
 import persona.core.contracts.generated.UIPlacementOwnerKind
 import persona.core.contracts.generated.UIPlacementOwnerRef
 import persona.core.contracts.generated.UIPlacementPatch
 import persona.core.contracts.generated.UIPlacementPreset
+import persona.core.contracts.generated.UIPlacementPresetID
 import persona.core.contracts.generated.UIPlacementProtectedUndo
 import persona.core.contracts.generated.UIPlacementReceipt
 import persona.core.contracts.generated.UIPlacementRecommendation
@@ -364,36 +375,60 @@ class UIPlacementsReaderTest {
         assertNoRequests()
     }
 
-    @Test fun overallRecommendationBatchSharesTheAtomicWriteAndProtectedUndoPath() = withHub {
-        val global = UIPlacementScope("global")
+    @Test fun serverRecommendationPlanFetchesNegotiatedViewAndAppliesOpaqueKeys() = withHub(
+        presentation = true,
+        plan = true,
+    ) {
         val client = UIPlacementScope("android:compact")
-        val region = UIPlacementRegionID("core/conversation.header")
-        val id = UIPlacementID("core/conversation.files")
-        val accepted = UIPlacementEntry(
-            id = id,
-            binding = UIPlacementBinding(hosts = listOf("android")),
-            visibility = UIPlacementVisibility.Pinned,
-        )
-        val recommendation = listOf(
-            UIPlacementBucket(
-                scope = global, regionId = region,
-                entries = listOf(accepted.copy(visibility = UIPlacementVisibility.Hidden)),
-            ),
-        )
         val previewSnapshot = UIPlacementSnapshot(
-            layout = UIPlacementLayout(
-                owner = owner,
-                revision = UIPlacementRevision("base"),
-                baseline = listOf(UIPlacementBucket(scope = global, regionId = region, entries = listOf(accepted))),
-                overrides = listOf(UIPlacementBucket(scope = client, regionId = region, entries = listOf(accepted))),
-            ),
-            recommendation = UIPlacementRecommendation(digest = "digest-overall", baseline = recommendation),
+            layout = UIPlacementLayout(owner = owner, revision = UIPlacementRevision("base")),
+            recommendation = UIPlacementRecommendation(digest = "digest-overall"),
         )
         getReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementSnapshot.serializer(), previewSnapshot)))
-        request("GET")
+        request("GET", "?view=ui_placements_entry_presentation_v1")
         val preview = ready()
-        val plan = planOverallLayoutAdoption(preview, client)
-        assertEquals(1, plan.overrideCount)
+        assertTrue(preview.planSupported)
+
+        val serverPlan = UIPlacementPlan(
+            owner = owner,
+            revision = UIPlacementRevision("base"),
+            scope = client,
+            source = UIPlacementPlanSource(kind = UIPlacementPlanSourceKind.Recommendation),
+            planDigest = "plan-digest-rec-1",
+            changes = listOf(
+                UIPlacementPlanChange(
+                    key = "opaque/change#1",
+                    regionId = UIPlacementRegionID("core/conversation.header"),
+                    id = UIPlacementID("core/conversation.files"),
+                    leaf = UIPlacementLeaf.Visibility,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(visibility = UIPlacementVisibility.Pinned),
+                    target = UIPlacementPlanValue(visibility = UIPlacementVisibility.More),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+            ),
+            timelineChanges = listOf(
+                UIPlacementTimelinePlanChange(
+                    key = "opaque/timeline#2",
+                    classId = UIPlacementTimelineClassID.ModeChange,
+                    writeScope = UIPlacementScope("global"),
+                    current = UIPlacementTimelinePosition.Outside,
+                    target = UIPlacementTimelinePosition.Inside,
+                    state = UIPlacementPlanChangeState.New,
+                ),
+            ),
+        )
+        planReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementPlan.serializer(), serverPlan)))
+        val fetched = requireNotNull(
+            reader.fetchPlan(client, UIPlacementPlanSource(kind = UIPlacementPlanSourceKind.Recommendation)),
+        )
+        assertEquals(serverPlan, fetched)
+        val planReq = planRequest()
+        assertEquals("GET", planReq.method)
+        assertEquals(
+            "/api/v1/navigation/placements/plan?scope=android%3Acompact&source=recommendation&view=ui_placements_entry_presentation_v1",
+            planReq.path,
+        )
 
         patchReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementReceipt.serializer(),
             UIPlacementReceipt(
@@ -402,30 +437,33 @@ class UIPlacementsReaderTest {
             ))))
         getReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementSnapshot.serializer(),
             layout(owner, "overall").copy(protectedUndo = UIPlacementProtectedUndo(revision = UIPlacementRevision("overall"))))))
+        val selected = listOf("opaque/change#1", "opaque/timeline#2")
         assertEquals(
             UIPlacementEditResult.Saved,
-            reader.adoptOverallRecommendation(preview, plan, plan.changes.mapTo(hashSetOf()) { it.key }),
+            reader.edit(preview, UIPlacementApplyPlanEdit(fetched, selected)),
         )
 
-        val patch = JsonCodec.decodeFromString<UIPlacementPatch>(request("PATCH").body.readUtf8())
+        val patch = JsonCodec.decodeFromString<UIPlacementPatch>(
+            request("PATCH", "?view=ui_placements_entry_presentation_v1").body.readUtf8(),
+        )
         assertNull(patch.presetId)
         assertEquals(UIPlacementRevision("base"), patch.revision)
-        val adoption = patch.operations.first() as UIPlacementAdoptRecommendation
-        assertEquals("digest-overall", adoption.recommendationDigest)
-        assertEquals(UIPlacementLeaf.Visibility, adoption.confirmed.single().leaf)
-        val clear = patch.operations[1] as UIPlacementClearOverride
-        assertEquals(UIPlacementLeaf.Visibility, clear.leaf)
-        assertEquals(client, clear.target.scope)
+        val applyOp = patch.operations.single() as UIPlacementApplyPlan
+        assertEquals("plan-digest-rec-1", applyOp.planDigest)
+        assertEquals(UIPlacementPlanSourceKind.Recommendation, applyOp.source.kind)
+        assertEquals(selected, applyOp.selected)
 
-        request("GET")
+        request("GET", "?view=ui_placements_entry_presentation_v1")
         val after = ready()
         assertEquals(UIPlacementRevision("overall"), after.layout.revision)
         assertEquals(UIPlacementRevision("overall"), after.protectedUndo?.revision)
+        assertTrue(after.planSupported)
         assertNoRequests()
     }
 
-    @Test fun presetPatchCarriesPresetIdAndRereadKeepsCatalogAndUndoTag() = withHub {
+    @Test fun presetPlanQueriesNamedPresetAndAppliesServerPlanWithProtectedUndo() = withHub(plan = true) {
         val presetId = CompactFocusPresetId
+        val client = UIPlacementScope("android:compact")
         val presetSnapshot = UIPlacementSnapshot(
             layout = UIPlacementLayout(owner, UIPlacementRevision("base")),
             recommendation = UIPlacementRecommendation(
@@ -436,24 +474,45 @@ class UIPlacementsReaderTest {
         getReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementSnapshot.serializer(), presetSnapshot)))
         request("GET")
         val preview = ready()
-        assertTrue(preview.recommendation.presets?.any { it.id == presetId } == true)
+        assertTrue(preview.planSupported)
 
-        val plan = UIPlacementPresetPlan(
-            available = true,
-            presetId = presetId,
-            scope = UIPlacementScope("android:compact"),
+        val serverPlan = UIPlacementPlan(
+            owner = owner,
             revision = UIPlacementRevision("base"),
-            operations = listOf(
-                UIPlacementSetVisibility(
-                    target = UIPlacementTarget(
-                        scope = UIPlacementScope("global"),
-                        regionId = UIPlacementRegionID("core/message"),
-                        id = UIPlacementID("core/message.background-activity"),
-                    ),
-                    visibility = UIPlacementVisibility.Hidden,
+            scope = client,
+            source = UIPlacementPlanSource(kind = UIPlacementPlanSourceKind.Preset, presetId = presetId),
+            planDigest = "plan-digest-preset-1",
+            changes = listOf(
+                UIPlacementPlanChange(
+                    key = "core/conversation.header::limit",
+                    regionId = UIPlacementRegionID("core/conversation.header"),
+                    leaf = UIPlacementLeaf.Limit,
+                    writeScope = client,
+                    current = UIPlacementPlanValue(limit = 4),
+                    target = UIPlacementPlanValue(limit = 2),
+                    state = UIPlacementPlanChangeState.Update,
+                ),
+            ),
+            timelineChanges = listOf(
+                UIPlacementTimelinePlanChange(
+                    key = "timeline:patrol_followup:position",
+                    classId = UIPlacementTimelineClassID.PatrolFollowup,
+                    writeScope = UIPlacementScope("global"),
+                    target = UIPlacementTimelinePosition.Inside,
+                    state = UIPlacementPlanChangeState.New,
                 ),
             ),
         )
+        planReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementPlan.serializer(), serverPlan)))
+        val fetched = requireNotNull(
+            reader.fetchPlan(client, UIPlacementPlanSource(UIPlacementPlanSourceKind.Preset, presetId)),
+        )
+        val planReq = planRequest()
+        assertEquals(
+            "/api/v1/navigation/placements/plan?scope=android%3Acompact&source=preset&preset=compact_focus",
+            planReq.path,
+        )
+
         val presetReceipt = MockResponse().setBody(
             JsonCodec.encodeToString(
                 UIPlacementReceipt.serializer(),
@@ -477,18 +536,168 @@ class UIPlacementsReaderTest {
                 ),
             ),
         )))
-        assertEquals(UIPlacementEditResult.Saved, reader.edit(preview, UIPlacementPresetEdit(plan)))
+        val selected = listOf("core/conversation.header::limit", "timeline:patrol_followup:position")
+        assertEquals(UIPlacementEditResult.Saved, reader.edit(preview, UIPlacementApplyPlanEdit(fetched, selected)))
 
         val rawPatch = request("PATCH").body.readUtf8()
-        assertTrue(rawPatch.contains("\"preset_id\":\"compact_focus\""))
         val patch = JsonCodec.decodeFromString<UIPlacementPatch>(rawPatch)
-        assertEquals(presetId, patch.presetId)
+        assertNull(patch.presetId)
         assertEquals(UIPlacementRevision("base"), patch.revision)
+        val applyOp = patch.operations.single() as UIPlacementApplyPlan
+        assertEquals(UIPlacementPlanSourceKind.Preset, applyOp.source.kind)
+        assertEquals(presetId, applyOp.source.presetId)
+        assertEquals(selected, applyOp.selected)
 
         request("GET")
         val after = ready()
         assertEquals(presetId, after.protectedUndo?.presetId)
-        assertTrue(after.recommendation.presets?.any { it.id == presetId } == true)
+        assertNoRequests()
+    }
+
+    @Test fun planConflictRereadsOnceWithoutReplaying() = withHub(plan = true) {
+        request("GET")
+        val preview = ready()
+        val stalePlan = UIPlacementPlan(
+            owner = owner,
+            revision = preview.layout.revision,
+            scope = UIPlacementScope("android:compact"),
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+            planDigest = "stale-digest",
+        )
+        patchReply.set(MockResponse().setResponseCode(409)
+            .setBody("""{"code":"plan_conflict","reread":true}"""))
+        getReply.set(MockResponse().setBody(body(owner, "reconciled")))
+
+        assertEquals(
+            UIPlacementEditResult.Conflict,
+            reader.edit(preview, UIPlacementApplyPlanEdit(stalePlan, listOf("opaque-key"))),
+        )
+        request("PATCH")
+        request("GET")
+        assertEquals(UIPlacementRevision("reconciled"), ready().layout.revision)
+        assertNoRequests()
+    }
+
+    @Test fun applyPlanRevisionConflictTooLargeAndUnknownOutcomesMatchServerContract() = withHub(plan = true) {
+        request("GET")
+        val initial = ready()
+        val samplePlan = UIPlacementPlan(
+            owner = owner,
+            revision = initial.layout.revision,
+            scope = UIPlacementScope("android:compact"),
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+            planDigest = "plan-digest-1",
+        )
+
+        // 1. Expired plan (409 revision_conflict with reread=true) -> Conflict + single reread, no replay.
+        patchReply.set(MockResponse().setResponseCode(409)
+            .setBody("""{"code":"revision_conflict","reread":true}"""))
+        getReply.set(MockResponse().setBody(body(owner, "rev-after-conflict")))
+        assertEquals(
+            UIPlacementEditResult.Conflict,
+            reader.edit(initial, UIPlacementApplyPlanEdit(samplePlan, listOf("k1"))),
+        )
+        request("PATCH")
+        request("GET")
+        val afterConflict = ready()
+        assertEquals(UIPlacementRevision("rev-after-conflict"), afterConflict.layout.revision)
+
+        // 2. Over-limit (413 too_large) -> TooLarge + single reread, stays Ready without replay.
+        patchReply.set(MockResponse().setResponseCode(413)
+            .setBody("""{"code":"too_large","error":"Request Entity Too Large"}"""))
+        getReply.set(MockResponse().setBody(body(owner, "rev-after-conflict")))
+        val tooLargePlan = samplePlan.copy(revision = afterConflict.layout.revision)
+        assertEquals(
+            UIPlacementEditResult.TooLarge,
+            reader.edit(afterConflict, UIPlacementApplyPlanEdit(tooLargePlan, listOf("k1"))),
+        )
+        request("PATCH")
+        request("GET")
+        val afterTooLarge = ready()
+        assertEquals(UIPlacementRevision("rev-after-conflict"), afterTooLarge.layout.revision)
+
+        // 3. Unknown outcome (500 after server already committed) -> Failed + single reread converges without replay.
+        patchReply.set(MockResponse().setResponseCode(500).setBody("""{"error":"upstream timeout"}"""))
+        getReply.set(MockResponse().setBody(body(owner, "rev-committed-despite-500")))
+        assertEquals(
+            UIPlacementEditResult.Failed,
+            reader.edit(afterTooLarge, UIPlacementApplyPlanEdit(tooLargePlan, listOf("k1"))),
+        )
+        request("PATCH")
+        request("GET")
+        assertEquals(UIPlacementRevision("rev-committed-despite-500"), ready().layout.revision)
+        assertNoRequests()
+    }
+
+    @Test fun fetchPlanNegotiatesTimelineWithoutResolvedAndRejectsMismatchedScopeOrSource() = withHub(
+        presentation = true,
+        plan = true,
+        extraFeatures = listOf("ui_placements_resolved_v1", "ui_placements_timeline_v1"),
+    ) {
+        request("GET", "?view=ui_placements_entry_presentation_v1&resolved=android&timeline=1")
+        val preview = ready()
+        val scope = UIPlacementScope("android:compact")
+        val source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation)
+
+        // Mismatched scope is rejected as null.
+        val wrongScopePlan = UIPlacementPlan(
+            owner = owner,
+            revision = preview.layout.revision,
+            scope = UIPlacementScope("android:regular"),
+            source = source,
+            planDigest = "digest-mismatch",
+        )
+        planReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementPlan.serializer(), wrongScopePlan)))
+        assertNull(reader.fetchPlan(scope, source))
+        val planReq1 = planRequest()
+        assertEquals(
+            "/api/v1/navigation/placements/plan?scope=android%3Acompact&source=recommendation&view=ui_placements_entry_presentation_v1&timeline=1",
+            planReq1.path,
+        )
+
+        // Mismatched source is rejected as null.
+        val wrongSourcePlan = wrongScopePlan.copy(
+            scope = scope,
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Preset, UIPlacementPresetID("compact_focus")),
+        )
+        planReply.set(MockResponse().setBody(JsonCodec.encodeToString(UIPlacementPlan.serializer(), wrongSourcePlan)))
+        assertNull(reader.fetchPlan(scope, source))
+        planRequest()
+        assertNoRequests()
+    }
+
+    @Test fun oldHubWithoutPlanFeatureReturnsNullPlanAndKeepsSingleItemEditsWorking() = withHub(plan = false) {
+        request("GET")
+        val preview = ready()
+        assertFalse(preview.planSupported)
+
+        // Never probes /plan when ui_placements_plan_v1 is not negotiated.
+        assertNull(
+            reader.fetchPlan(
+                UIPlacementScope("android:compact"),
+                UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+            ),
+        )
+        val dummyPlan = UIPlacementPlan(
+            owner = owner,
+            revision = preview.layout.revision,
+            scope = UIPlacementScope("android:compact"),
+            source = UIPlacementPlanSource(UIPlacementPlanSourceKind.Recommendation),
+            planDigest = "d",
+        )
+        assertEquals(
+            UIPlacementEditResult.Unavailable,
+            reader.edit(preview, UIPlacementApplyPlanEdit(dummyPlan, listOf("k"))),
+        )
+        assertNoRequests()
+
+        // Single-item editing remains fully operational on old Hubs.
+        patchReply.set(receipt("single-item-saved"))
+        getReply.set(MockResponse().setBody(body(owner, "single-item-saved")))
+        assertEquals(UIPlacementEditResult.Saved, reader.edit(preview, visibilityEdit()))
+        request("PATCH")
+        request("GET")
+        assertEquals(UIPlacementRevision("single-item-saved"), ready().layout.revision)
         assertNoRequests()
     }
 
@@ -1152,18 +1361,23 @@ class UIPlacementsReaderTest {
         privateManager: String? = null,
         announceOwner: Boolean = capable,
         presentation: Boolean = false,
+        plan: Boolean = false,
         extraFeatures: List<String> = emptyList(),
         block: suspend LiveHub.() -> Unit,
     ) = runBlocking(RequestManager("shown-assistant")) {
         val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        val planRequests = Channel<RecordedRequest>(Channel.UNLIMITED)
         val sockets = Channel<WebSocket>(Channel.UNLIMITED)
         val responseOwner = privateManager?.let(::privateOwner) ?: owner
         val path = privateManager?.let { "/api/v1/managers/$it/navigation/placements" } ?: "/api/v1/navigation/placements"
+        val planPath = "/api/v1/navigation/placements/plan"
         val getReply = AtomicReference(MockResponse().setBody(body(responseOwner, "initial")))
         val patchReply = AtomicReference(MockResponse().setResponseCode(500))
+        val planReply = AtomicReference(MockResponse().setResponseCode(404))
         val features = JsonCodec.encodeToString(buildList {
             if (capable) add("ui_placements_v1")
             if (presentation) add("ui_placements_entry_presentation_v1")
+            if (plan) add(UIPlacementPlanFeature)
             addAll(extraFeatures)
         })
         val ownerField = if (announceOwner) ""","ui_placements_owner":${ownerJson(owner)}""" else ""
@@ -1183,6 +1397,10 @@ class UIPlacementsReaderTest {
                         val _ = requests.trySend(request)
                         if (request.method == "PATCH") patchReply.get() else getReply.get()
                     }
+                    planPath -> {
+                        val _ = planRequests.trySend(request)
+                        planReply.get()
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -1197,7 +1415,7 @@ class UIPlacementsReaderTest {
                     val selection = privateManager?.let { MutableStateFlow(AssistantManagerChoice.Choice("test-hub", it)) }
                     val reader = UIPlacementsReader(scope, connection, selection)
                     withTimeout(10_000) {
-                        LiveHub(reader, sockets.receive(), requests, getReply, patchReply, path, responseOwner).block()
+                        LiveHub(reader, sockets.receive(), requests, planRequests, getReply, patchReply, planReply, path, responseOwner).block()
                     }
                 } finally {
                     scope.cancel()
@@ -1210,8 +1428,10 @@ class UIPlacementsReaderTest {
         val reader: UIPlacementsReader,
         private val socket: WebSocket,
         private val requests: Channel<RecordedRequest>,
+        private val planRequests: Channel<RecordedRequest>,
         val getReply: AtomicReference<MockResponse>,
         val patchReply: AtomicReference<MockResponse>,
+        val planReply: AtomicReference<MockResponse>,
         private val path: String,
         val responseOwner: UIPlacementOwnerRef,
     ) {
@@ -1221,13 +1441,20 @@ class UIPlacementsReaderTest {
             assertNull(it.getHeader("X-Persona-Manager"))
         }
 
+        suspend fun planRequest(): RecordedRequest = planRequests.receive().also {
+            assertNull(it.getHeader("X-Persona-Manager"))
+        }
+
         suspend fun ready() = requireNotNull(reader.state.first { it.access == UIPlacementAccess.Ready }.snapshot)
 
         fun invalidate(revision: String) {
             assertTrue(socket.send(JsonCodec.encodeToString(ServerEventSerializer, change(owner, revision))))
         }
 
-        fun assertNoRequests() = assertTrue(requests.tryReceive().isFailure)
+        fun assertNoRequests() {
+            assertTrue(requests.tryReceive().isFailure)
+            assertTrue(planRequests.tryReceive().isFailure)
+        }
     }
 
     private val model = UIPlacementTarget(UIPlacementScope("android:compact"), UIPlacementRegionID("core/composer.actions"), UIPlacementID("core/composer.model"))

@@ -60,7 +60,7 @@ function findMorePulseTarget(
 export function ControlFloatBar({ controller, effectiveScale }: ControlFloatBarProps) {
   const { navigation, layout, sidebar, status, edits } = controller;
   const { fullscreen, inspectorOpen, floatBar, setFloatBar, floatBarRef, workbenchRef, jumpToManagement } = navigation;
-  const { assistantName, regionsById } = layout;
+  const { assistantName, shownRegionsById: regionsById } = layout;
   const { purePages, navGroupOptions, navPageGroupOf, handlePlaceNavPage } = sidebar;
   const { canWritePlacements, canResetEntry } = status;
   const {

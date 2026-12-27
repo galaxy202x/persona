@@ -23,7 +23,7 @@ test('Index.ets applies dark-mode ink tint on header menu symbols and reserves f
   assert.match(indexSrc, /SymbolGlyph\(\)\.attributeModifier\(item\.symbolIcon\)\.fontSize\(Tokens\.symbolFont\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /adminMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
   assert.match(indexSrc, /extensionMenus\([\s\S]*?new SymbolGlyphModifier\(\$r\('sys\.symbol\.arrow_clockwise'\)\)\.fontColor\(\[Colors\.ink\]\)/);
-  assert.match(readRepoFile('harmony/entry/src/main/ets/models/ShellPhoneNavigation.ets'), /const pinnedReserve = pinnedCount \* \(action \+ gap\);[\s\S]*?pinnedReserve \+ 8 \+ gap \* 4;/);
+  assert.match(readRepoFile('harmony/entry/src/main/ets/models/ShellPhoneNavigation.ets'), /const pinnedReserve = pinnedCount \* \(shortcutSize \+ shortcutGap\);[\s\S]*?this\.compactBarHorizontalPadding\(\) \* 2 \+ symmetricHalf \* 2 \+ 8 \+ gap \* 2;/);
 });
 
 test('the decision pager chevron uses the legible disabled color in Dark Mode', () => {
@@ -77,7 +77,7 @@ test('Workflow card, remote call capsule, CoreTasks detail padding, CardLinks, A
   assert.match(linksSrc, /arrow_up_right[\s\S]*?\.fontColor\(\[Colors\.secondary\]\)/);
 
   const agentsSrc = readRepoFile('harmony/entry/src/main/ets/components/AgentListPage.ets');
-  assert.match(agentsSrc, /\.contentEndOffset\(Tokens\.spaceM\)/);
+  assert.match(agentsSrc, /\.contentEndOffset\(28\)/);
   assert.match(agentsSrc, /\.fadingEdge\(true, \{ fadingEdgeLength: LengthMetrics\.vp\(Tokens\.spaceL\) \}\)/);
 
   const talkSrc = readRepoFile('harmony/entry/src/main/ets/components/ComposerTalkCapsule.ets');

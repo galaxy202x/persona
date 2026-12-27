@@ -30,6 +30,9 @@ type Unlisted = unlistedOf
 // the last unlistedMax of them (a runtime naming more than fit says which
 // matter most last). nil when it names none.
 func UnlistedSet(ids []string, validID func(string) bool) map[string]bool {
+	if validID == nil {
+		return nil
+	}
 	var out map[string]bool
 	for i := len(ids) - 1; i >= 0 && len(out) < unlistedMax; i-- {
 		if !validID(ids[i]) {
@@ -72,7 +75,7 @@ func SetChanged(old, m map[string]bool) bool {
 // Retained reports whether rt's named transcript id still stands: connected
 // (Gone zero) or within UnlistedKeep of the last departure.
 func Retained(u Unlisted, id string, now time.Time) bool {
-	return u.Set[id] && (u.Gone.IsZero() || now.Sub(u.Gone) <= UnlistedKeep)
+	return u.Set[id] && (u.Gone.IsZero() || withinRetention(u.Gone, now, UnlistedKeep))
 }
 
 // AllTranscripts unions every retained runtime's named transcript set,
@@ -80,7 +83,7 @@ func Retained(u Unlisted, id string, now time.Time) bool {
 func AllTranscripts(unlisted map[string]Unlisted, now time.Time) map[string]bool {
 	var out map[string]bool
 	for id, u := range unlisted {
-		if !u.Gone.IsZero() && now.Sub(u.Gone) > UnlistedKeep {
+		if !u.Gone.IsZero() && !withinRetention(u.Gone, now, UnlistedKeep) {
 			delete(unlisted, id)
 			continue
 		}
@@ -96,6 +99,9 @@ func AllTranscripts(unlisted map[string]Unlisted, now time.Time) map[string]bool
 
 // ParseCodexThreads reads the codex_thread of each session in a runtime.sessions push: session → thread.
 func ParseCodexThreads(params json.RawMessage, valid func(string, string) bool) map[string]string {
+	if valid == nil {
+		return nil
+	}
 	var p struct {
 		Sessions []struct {
 			SessionID   string `json:"session_id"`

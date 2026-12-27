@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
+	"github.com/nwverse/persona/server/internal/assistant/fleetview"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/suggestnext"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -170,7 +171,7 @@ func (s *Service) checkChannelRun(id string) (mayMirror bool) {
 		return
 	}
 	if rd.Stopped == "" && !look.Working {
-		rd.Stopped = channel.StopReason(sess.TurnError) // a Codex turn the model service failed writes no line of it
+		rd.Stopped = channel.StopReason(fleetview.TurnErrorText(look.Lang, sess.TurnError)) // a Codex turn the model service failed writes no line of it
 	}
 	if rd.InFlight && !look.Working && !prog.inFlightNoted { // the row contradicts the transcript: say which, once (#31323)
 		prog.inFlightNoted = true

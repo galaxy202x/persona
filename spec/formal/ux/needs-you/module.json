@@ -1,0 +1,388 @@
+{
+  "name": "NeedsYouU8",
+  "spec": "NeedsYouU8.tla",
+  "configs": {
+    "normal": "cfg/normal.cfg",
+    "fault": "cfg/fault.cfg",
+    "deadlock": "cfg/deadlock.cfg",
+    "graph": "cfg/graph.cfg"
+  },
+  "invariants": [
+    "TypeOK",
+    "NoDoubleCount",
+    "ConservationAtConvergence",
+    "SuppressedZero",
+    "ParentChildOnce",
+    "PipelineOnce",
+    "ScopeDisjoint",
+    "NoStaleResurrection",
+    "VisibilityPolicy",
+    "UnknownNotZero",
+    "SingleSource"
+  ],
+  "required_actions": [
+    "StartRead",
+    "ApplySnapshot",
+    "PushSnapshot",
+    "ReadTimeout",
+    "HoldForBriefing",
+    "SetCanWait",
+    "Park",
+    "SupervisedFailure",
+    "CardAnswer",
+    "Dismiss",
+    "Later",
+    "SupervisorHandoff",
+    "Supersede",
+    "Escalate",
+    "BriefingRelease",
+    "AttachChild",
+    "ParkParent",
+    "EscalateParent",
+    "DetachChild",
+    "SetPipeline",
+    "PipelineOwnsDock",
+    "ClearPipeline",
+    "SetMainSlot",
+    "SetVisibility",
+    "ServerCountUnknown",
+    "ServerCountKnown",
+    "ReconcileProjections"
+  ],
+  "probes": [
+    {
+      "name": "SupervisedFailedStart",
+      "cfg": "cfg/probe_SupervisedFailedStart.cfg",
+      "invariant": "ProbeSupervisedFailedStart",
+      "target": {
+        "phase1": "supervisorHeld",
+        "fenced1": false,
+        "gen": 1
+      }
+    },
+    {
+      "name": "UnsupervisedFailedStartCounted",
+      "cfg": "cfg/probe_UnsupervisedFailedStartCounted.cfg",
+      "invariant": "ProbeUnsupervisedFailedStartCounted",
+      "target": {
+        "phase1": "active",
+        "phase2": "canWait",
+        "gen": 1,
+        "serverKnown": true
+      }
+    },
+    {
+      "name": "SupersededFenced",
+      "cfg": "cfg/probe_SupersededFenced.cfg",
+      "invariant": "ProbeSupersededFenced",
+      "target": {
+        "phase1": "superseded",
+        "fenced1": true,
+        "viewActive1": false,
+        "gen": 1
+      }
+    },
+    {
+      "name": "CardlessPipelineOwnerAction",
+      "cfg": "cfg/probe_CardlessPipelineOwnerAction.cfg",
+      "invariant": "ProbeCardlessPipelineOwnerAction",
+      "target": {
+        "pipeline": true,
+        "slot1": "mainTray",
+        "gen": 1
+      }
+    },
+    {
+      "name": "PipelineDockOwnsSlot",
+      "cfg": "cfg/probe_PipelineDockOwnsSlot.cfg",
+      "invariant": "ProbePipelineDockOwnsSlot",
+      "target": {
+        "pipeline": true,
+        "slot1": "dock",
+        "gen": 2
+      }
+    },
+    {
+      "name": "ParentParkedChildAction",
+      "cfg": "cfg/probe_ParentParkedChildAction.cfg",
+      "invariant": "ProbeParentParkedChildAction",
+      "target": {
+        "rollup": "parentParked",
+        "phase1": "parked",
+        "phase2": "active",
+        "gen": 2
+      }
+    },
+    {
+      "name": "BriefingHeldSuppressed",
+      "cfg": "cfg/probe_BriefingHeldSuppressed.cfg",
+      "invariant": "ProbeBriefingHeldSuppressed",
+      "target": {
+        "phase1": "briefingHeld",
+        "gen": 1,
+        "clientRows": 2
+      }
+    },
+    {
+      "name": "CanWaitSuppressed",
+      "cfg": "cfg/probe_CanWaitSuppressed.cfg",
+      "invariant": "ProbeCanWaitSuppressed",
+      "target": {
+        "phase1": "canWait",
+        "gen": 1,
+        "clientRows": 2
+      }
+    },
+    {
+      "name": "DismissedSuppressed",
+      "cfg": "cfg/probe_DismissedSuppressed.cfg",
+      "invariant": "ProbeDismissedSuppressed",
+      "target": {
+        "phase1": "dismissed",
+        "fenced1": true,
+        "viewActive1": false,
+        "gen": 1
+      }
+    },
+    {
+      "name": "LaterDeferred",
+      "cfg": "cfg/probe_LaterDeferred.cfg",
+      "invariant": "ProbeLaterDeferred",
+      "target": {
+        "phase1": "deferred",
+        "fenced1": true,
+        "viewActive1": false,
+        "gen": 1
+      }
+    },
+    {
+      "name": "StaleSnapshotFenced",
+      "cfg": "cfg/probe_StaleSnapshotFenced.cfg",
+      "invariant": "ProbeStaleSnapshotFenced",
+      "target": {
+        "appliedGen": 1,
+        "gen": 1,
+        "pendingReads": [
+          0
+        ],
+        "phase1": "dismissed"
+      }
+    },
+    {
+      "name": "StaleReadDistinctGenerations",
+      "cfg": "cfg/probe_StaleReadDistinctGenerations.cfg",
+      "invariant": "ProbeStaleReadDistinctGenerations",
+      "target": {
+        "phase1": "dismissed",
+        "visible1": "folded",
+        "gen": 2,
+        "appliedGen": 2,
+        "pendingReads": [],
+        "readPhase": "none",
+        "viewActive1": false,
+        "viewSynced1": true,
+        "fenced1": true,
+        "lastSnapshot": "rejected1",
+        "lastPush": "none"
+      }
+    },
+    {
+      "name": "OverflowVisibility",
+      "cfg": "cfg/probe_OverflowVisibility.cfg",
+      "invariant": "ProbeOverflowVisibility",
+      "target": {
+        "visible1": "overflow",
+        "gen": 1
+      }
+    },
+    {
+      "name": "MutedListedNotCounted",
+      "cfg": "cfg/probe_MutedListedNotCounted.cfg",
+      "invariant": "ProbeMutedListedNotCounted",
+      "target": {
+        "visible1": "muted",
+        "gen": 1,
+        "clientRows": 2
+      }
+    },
+    {
+      "name": "ArchivedSuppressed",
+      "cfg": "cfg/probe_ArchivedSuppressed.cfg",
+      "invariant": "ProbeArchivedSuppressed",
+      "target": {
+        "visible1": "archived",
+        "gen": 1
+      }
+    },
+    {
+      "name": "QuietSupervisorHandoff",
+      "cfg": "cfg/probe_QuietSupervisorHandoff.cfg",
+      "invariant": "ProbeQuietSupervisorHandoff",
+      "target": {
+        "phase1": "supervisorHeld",
+        "fenced1": true,
+        "viewActive1": false,
+        "appliedGen": 1
+      }
+    },
+    {
+      "name": "UnknownCountReported",
+      "cfg": "cfg/probe_UnknownCountReported.cfg",
+      "invariant": "ProbeUnknownCountReported",
+      "target": {
+        "serverKnown": false,
+        "gen": 1,
+        "reported": "unknown"
+      }
+    },
+    {
+      "name": "ConvergedAfterSnapshot",
+      "cfg": "cfg/probe_ConvergedAfterSnapshot.cfg",
+      "invariant": "ProbeConvergedAfterSnapshot",
+      "target": {
+        "phase1": "briefingHeld",
+        "gen": 1,
+        "appliedGen": 1,
+        "pendingReads": [],
+        "viewSynced1": true,
+        "serverKnown": true,
+        "lastPush": "none"
+      }
+    },
+    {
+      "name": "PushSnapshotConverged",
+      "cfg": "cfg/probe_PushSnapshotConverged.cfg",
+      "invariant": "ProbePushSnapshotConverged",
+      "target": {
+        "phase1": "active",
+        "visible1": "folded",
+        "gen": 1,
+        "appliedGen": 1,
+        "pendingReads": [],
+        "viewSynced1": true,
+        "lastPush": "applied"
+      }
+    },
+    {
+      "name": "StalePushFenced",
+      "cfg": "cfg/probe_StalePushFenced.cfg",
+      "invariant": "ProbeStalePushFenced",
+      "target": {
+        "phase1": "dismissed",
+        "viewActive1": false,
+        "fenced1": true,
+        "gen": 1,
+        "appliedGen": 1,
+        "pendingReads": [],
+        "lastPush": "rejected"
+      }
+    },
+    {
+      "name": "SingleSourceReconciled",
+      "cfg": "cfg/probe_SingleSourceReconciled.cfg",
+      "invariant": "ProbeSingleSourceReconciled",
+      "target": {
+        "phase1": "active",
+        "phase2": "canWait",
+        "gen": 1,
+        "appliedGen": 1,
+        "pendingReads": [],
+        "viewSynced1": true,
+        "coreSummary": 1,
+        "legacyTree": 1,
+        "clientRows": 2,
+        "lastPush": "applied"
+      }
+    },
+    {
+      "name": "ProjectionDriftObserved",
+      "cfg": "cfg/probe_ProjectionDriftObserved.cfg",
+      "invariant": "ProbeProjectionDriftObserved",
+      "target": {
+        "phase1": "briefingHeld",
+        "phase2": "active",
+        "coreSummary": 1,
+        "legacyTree": 2
+      }
+    }
+  ],
+  "ablation": {
+    "cfg": "cfg/ablate.cfg",
+    "expect_invariant": "AllSafe"
+  },
+  "invariant_cfg": "CONSTANTS Strict = TRUE\nINIT Init\nNEXT Next\nINVARIANT {invariant}\nCHECK_DEADLOCK FALSE\n",
+  "mutants": [
+    {
+      "id": "M1_type_out_of_domain",
+      "old": "  /\\ phase1' = IF r = \"r1\" THEN \"canWait\" ELSE phase1",
+      "new": "  /\\ phase1' = IF r = \"r1\" THEN \"bogus\" ELSE phase1",
+      "target": "TypeOK"
+    },
+    {
+      "id": "M2_double_count_main_badge",
+      "old": "ELSE IF r = \"r1\" /\\ rollup = \"none\" /\\ ~Strict /\\ gen = 1 /\\ slot1 /= \"dock\" THEN 1",
+      "new": "ELSE IF r = \"r1\" /\\ rollup = \"none\" /\\ gen = 1 /\\ slot1 /= \"dock\" THEN 1",
+      "target": "NoDoubleCount"
+    },
+    {
+      "id": "M3_conservation_drops_overflow",
+      "old": "  IF Strict THEN ((r = \"r1\" /\\ visible1 \\in {\"visible\", \"folded\", \"overflow\"}) \\/ r = \"r2\") ELSE TRUE",
+      "new": "  IF Strict THEN ((r = \"r1\" /\\ visible1 \\in {\"visible\", \"folded\"}) \\/ r = \"r2\") ELSE TRUE",
+      "target": "ConservationAtConvergence"
+    },
+    {
+      "id": "M4_suppressed_dismissed_counts",
+      "old": "IsSuppressedPhase(r) == IF Strict THEN PhaseOf(r) \\in SuppressedPhases ELSE FALSE",
+      "new": "IsSuppressedPhase(r) == IF Strict THEN PhaseOf(r) \\in (SuppressedPhases \\ {\"dismissed\"}) ELSE FALSE",
+      "target": "SuppressedZero"
+    },
+    {
+      "id": "M5_parent_child_double_count",
+      "old": "CarriedChild(r) == IF Strict THEN (r = \"r2\" /\\ rollup = \"parentWaiting\") ELSE FALSE",
+      "new": "CarriedChild(r) == FALSE",
+      "target": "ParentChildOnce"
+    },
+    {
+      "id": "M6_pipeline_dock_additive",
+      "old": "DockOwns(r) == IF Strict THEN (r = \"r1\" /\\ slot1 = \"dock\") ELSE PipelineOf(r)",
+      "new": "DockOwns(r) == IF Strict THEN PipelineOf(r) ELSE PipelineOf(r)",
+      "target": "PipelineOnce"
+    },
+    {
+      "id": "M7_scope_leak_to_direction",
+      "old": "InScope(r, s) == IF Strict THEN SurfaceScope(s) = OwnerOf(r) ELSE (SurfaceScope(s) = OwnerOf(r) \\/ gen = 1)",
+      "new": "InScope(r, s) == IF Strict THEN (SurfaceScope(s) = OwnerOf(r) \\/ gen = 1) ELSE TRUE",
+      "target": "ScopeDisjoint"
+    },
+    {
+      "id": "M8_stale_snapshot_resurrects",
+      "old": "     THEN IF g >= appliedGen",
+      "new": "     THEN IF TRUE",
+      "target": "NoStaleResurrection"
+    },
+    {
+      "id": "M9_header_counts_overflow",
+      "old": "  IF Strict /\\ r = \"r1\" /\\ visible1 = \"overflow\" THEN 0 ELSE SumAll(r)",
+      "new": "  IF Strict /\\ FALSE THEN 0 ELSE SumAll(r)",
+      "target": "VisibilityPolicy"
+    },
+    {
+      "id": "M10_unknown_collapses_zero",
+      "old": "  /\\ reported' = \"unknown\"",
+      "new": "  /\\ reported' = \"zero\"",
+      "target": "UnknownNotZero"
+    },
+    {
+      "id": "M11_single_source_drift",
+      "old": "       THEN TotalFor(phase1, phase2, visible1, slot1, pipeline, rollup, serverKnown, gen)",
+      "new": "       THEN legacyTree",
+      "target": "SingleSource"
+    }
+  ],
+  "workers": 1,
+  "timeout": 60,
+  "java_args": [
+    "-XX:+UseParallelGC",
+    "-XX:TieredStopAtLevel=1"
+  ]
+}

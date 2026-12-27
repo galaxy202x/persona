@@ -49,12 +49,12 @@ func clipAtMost(s string, n int) string {
 
 // recordingSummary is the model's answer for a recording (kb/recording).
 type recordingSummary struct {
-	Title      string     `json:"title"`
-	Summary    string     `json:"summary"`
-	OneLine    string     `json:"one_line"`
-	Importance string     `json:"importance"`
-	Relevance  modelScore `json:"relevance"`
-	Tags       []string   `json:"tags"`
+	Title      string          `json:"title"`
+	Summary    string          `json:"summary"`
+	OneLine    string          `json:"one_line"`
+	Importance modelImportance `json:"importance"`
+	Relevance  modelScore      `json:"relevance"`
+	Tags       []string        `json:"tags"`
 	Projects   []struct {
 		Name   string `json:"name"`
 		Update string `json:"update"`
@@ -192,7 +192,7 @@ func (e *Engine) summarizeRecording(ctx context.Context, r *Recording) (called b
 			return true, err
 		}
 	}
-	applyTags(&cur.Tagging, out.Importance, int(out.Relevance), out.Tags, now)
+	applyTags(&cur.Tagging, out.Importance.String(), int(out.Relevance), out.Tags, now)
 	cur.OneLine = oneLine(out.OneLine)
 	if t := titleLine(out.Title); t != "" && cur.AITitleFrom != AITitleMinutes { // the minutes' title settles it
 		cur.AITitle, cur.AITitleFrom = t, AITitleSummary

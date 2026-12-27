@@ -137,7 +137,7 @@ export default function RolePipelineMiniRail({ todo, className, showAttention = 
       {(shortHead(data.last_head) || finding || swapTag) && (
         <div className="flex min-w-0 items-center gap-1.5 text-xs text-ink-3">
           {shortHead(data.last_head) && <span className="shrink-0 font-mono">{shortHead(data.last_head)}</span>}
-          {finding && <span data-role-pipeline-mini-finding className={cx("min-w-0 truncate", attention && "text-orange")}>{finding}</span>}
+          {finding && <span data-role-pipeline-mini-finding title={finding} className="line-clamp-3 min-w-0 text-orange [overflow-wrap:anywhere]">{finding}</span>}
           {swapTag && <span data-role-pipeline-mini-swap-tag className="min-w-0 truncate">{swapTag}</span>}
         </div>
       )}

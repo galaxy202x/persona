@@ -204,6 +204,7 @@ func (h *Hub) extReportOf(id string) *extwire.Report {
 
 // keepExtReport keeps manager id's report; the one it replaces.
 func (h *Hub) keepExtReport(id string, r *extwire.Report) *extwire.Report {
+	defer h.featuresChanged() // the extensions' features are in the hello's (hello.go)
 	if id == assistantwire.AssistantID {
 		return h.ext.report.Swap(r)
 	}

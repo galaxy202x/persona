@@ -37,7 +37,7 @@ func (m StopMark) At() time.Time { return m.at }
 // NoteStopMark records a user-stop mark for conversation and evicts the oldest
 // entries once marks exceeds StopMarksMax.
 func NoteStopMark(marks *map[string]StopMark, conversation, row string, now time.Time) {
-	if conversation == "" {
+	if marks == nil || conversation == "" {
 		return
 	}
 	if *marks == nil {
@@ -54,10 +54,60 @@ func NoteStopMark(marks *map[string]StopMark, conversation, row string, now time
 	}
 }
 
+func isLowerUUID(s string) bool {
+	if len(s) != 36 {
+		return false
+	}
+	for i := 0; i < 36; i++ {
+		c := s[i]
+		switch i {
+		case 8, 13, 18, 23:
+			if c != '-' {
+				return false
+			}
+		default:
+			if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isDesktopAgyPrefix(pfx string) bool {
+	return pfx == "antigravity-desktop" || pfx == "desktop-agy"
+}
+
+func stopMarkConversation(id, runtimeID string, allowDesktop bool) (string, bool) {
+	if id == "" || runtimeID == "agy-remote" || (!allowDesktop && isDesktopAgyPrefix(runtimeID)) {
+		return "", false
+	}
+	if runtimeID != "" {
+		if c, ok := strings.CutPrefix(id, runtimeID+"-"); ok && c != "" {
+			return c, true
+		}
+	}
+	if len(id) > 37 && (id[len(id)-37] == '-' || id[len(id)-37] == '_') {
+		pfx, tail := id[:len(id)-37], id[len(id)-36:]
+		if pfx == "agy-remote" || (!allowDesktop && isDesktopAgyPrefix(pfx)) {
+			return "", false
+		}
+		if pfx != "" && !strings.ContainsAny(pfx, "@/\\ \t") && !strings.Contains(pfx, "..") && isLowerUUID(tail) {
+			return tail, true
+		}
+	}
+	if runtimeID == "" {
+		if c, ok := strings.CutPrefix(id, "agy-"); ok && c != "" && !strings.HasPrefix(id, "agy-remote-") {
+			return c, true
+		}
+	}
+	return "", false
+}
+
 // ClearStopMark forgets a user-stop mark on companion session id when recorded
 // at or before at, preserving newer concurrent user closes.
 func ClearStopMark(marks map[string]StopMark, id string, at time.Time) bool {
-	conversation, ok := strings.CutPrefix(id, "agy-")
+	conversation, ok := stopMarkConversation(id, "", true)
 	if !ok || conversation == "" {
 		return false
 	}
@@ -69,6 +119,11 @@ func ClearStopMark(marks map[string]StopMark, id string, at time.Time) bool {
 	return true
 }
 
+func stopMarkExpired(at, now time.Time) bool {
+	elapsed := now.Sub(at)
+	return elapsed < 0 || elapsed > StopGrace
+}
+
 // ApplyStopMarks projects user-stopped AGY conversations as StatusOffline with
 // StopUser onto companion rows in list, and forgets marks once the conversation
 // runs again in a pane or after StopGrace.
@@ -78,15 +133,21 @@ func ApplyStopMarks(marks map[string]StopMark, list []proto.Session, live map[st
 	}
 	for row, own := range live {
 		// A pane runs it again: another one, or the same one once the close had time to take it away (it did not).
-		conversation := strings.TrimPrefix(own, "agy-")
-		if st, ok := marks[conversation]; ok && (row != st.row || now.Sub(st.at) > StopGrace) {
+		conversation, ok := stopMarkConversation(own, "", false)
+		if !ok {
+			conversation = strings.TrimPrefix(own, "agy-")
+		}
+		if st, ok := marks[conversation]; ok && (row != st.row || stopMarkExpired(st.at, now)) {
 			delete(marks, conversation)
 		}
 	}
 	for i := range list {
 		s := &list[i]
-		conversation, ok := strings.CutPrefix(s.SessionID, "agy-")
-		if !ok || s.PaneID != "" {
+		if s.PaneID != "" || (s.Agent != "" && s.Agent != "agy") {
+			continue
+		}
+		conversation, ok := stopMarkConversation(s.SessionID, s.SourceInstanceID, false)
+		if !ok {
 			continue
 		}
 		st, ok := marks[conversation]
@@ -94,7 +155,7 @@ func ApplyStopMarks(marks map[string]StopMark, list []proto.Session, live map[st
 			continue
 		}
 		busy := s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked
-		if busy && now.Sub(st.at) > StopGrace || s.UpdatedAt.After(st.at.Add(StopGrace)) {
+		if busy && stopMarkExpired(st.at, now) || s.UpdatedAt.After(st.at.Add(StopGrace)) {
 			delete(marks, conversation) // it runs again
 			continue
 		}

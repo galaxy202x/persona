@@ -48,7 +48,6 @@ type UILabs struct {
 type LabExpectations struct {
 	ExpectedUILabs                 map[string]*bool `json:"expected_ui_labs"`
 	ExpectedWorkGuide              *bool            `json:"expected_work_guide"`
-	ExpectedTasksKernel            *bool            `json:"expected_tasks_kernel"` // Deprecated: Legacy write check (assistant.tasks-kernel).
 	ExpectedAgentsHighlights       *bool            `json:"expected_agents_highlights"`
 	ExpectedTimelineHighlights     *bool            `json:"expected_timeline_highlights"`
 	ExpectedReadableWorkRows       *bool            `json:"expected_readable_work_rows"`

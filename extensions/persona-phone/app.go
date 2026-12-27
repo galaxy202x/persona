@@ -170,6 +170,7 @@ type app struct {
 	health           map[string]deviceHealth
 	cachedRaw        []wire.DeviceRelayDevice
 	cachedAt         time.Time
+	cacheGen         uint64
 	cacheTTL         time.Duration
 }
 
@@ -239,7 +240,10 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 	return a.initWithHub(ctx, in, hc)
 }
 
-func (a *app) initWithHub(_ context.Context, in *ext.Init, hub hubClient) (map[string]any, error) {
+func (a *app) initWithHub(ctx context.Context, in *ext.Init, hub hubClient) (map[string]any, error) {
+	if in == nil {
+		return nil, errors.New("missing initialize payload")
+	}
 	var cfg struct {
 		DefaultDevice       string `json:"default_device"`
 		DefaultWaitSeconds  int    `json:"default_wait_seconds"`
@@ -304,6 +308,7 @@ func (a *app) initWithHub(_ context.Context, in *ext.Init, hub hubClient) (map[s
 	if a.runner == nil {
 		a.runner = newHubRunner()
 	}
+	a.runner.setBaseContext(ctx)
 	a.runner.setDefaultMaxSteps(maxStepsCfg)
 	a.runner.setPreferredModels(preferredModels)
 	a.runner.setHandoverTimeout(time.Duration(handoverTimeoutS) * time.Second)
@@ -311,6 +316,7 @@ func (a *app) initWithHub(_ context.Context, in *ext.Init, hub hubClient) (map[s
 	a.health = map[string]deviceHealth{}
 	a.cachedRaw = nil
 	a.cachedAt = time.Time{}
+	a.cacheGen++
 	if a.cacheTTL <= 0 {
 		a.cacheTTL = deviceCacheTTL
 	}
@@ -330,6 +336,7 @@ func manifestContributes() map[string]any {
 func (a *app) invalidateDeviceCache() {
 	a.mu.Lock()
 	a.cachedAt = time.Time{}
+	a.cacheGen++
 	a.mu.Unlock()
 }
 
@@ -353,6 +360,7 @@ func (a *app) recordDevice(deviceID string, err error) {
 			errors.Is(err, errDeviceNotFound) ||
 			errors.Is(err, errAccessibilityOffline) {
 			a.cachedAt = time.Time{}
+			a.cacheGen++
 		}
 	}
 	a.health[deviceID] = h
@@ -386,6 +394,7 @@ func (a *app) discoverDevices(ctx context.Context, forceRefresh bool) ([]deviceE
 	ttl := a.cacheTTL
 	cachedRaw := slices.Clone(a.cachedRaw)
 	cachedAt := a.cachedAt
+	cacheGen := a.cacheGen
 	a.mu.RUnlock()
 
 	if bridge == nil {
@@ -407,8 +416,10 @@ func (a *app) discoverDevices(ctx context.Context, forceRefresh bool) ([]deviceE
 	}
 
 	a.mu.Lock()
-	a.cachedRaw = slices.Clone(rawDevices)
-	a.cachedAt = time.Now()
+	if a.bridge == bridge && a.cacheGen == cacheGen {
+		a.cachedRaw = slices.Clone(rawDevices)
+		a.cachedAt = time.Now()
+	}
 	a.mu.Unlock()
 
 	return buildDiscoveredDevices(rawDevices, defaultSel), nil
@@ -444,10 +455,14 @@ func buildDiscoveredDevices(raw []wire.DeviceRelayDevice, defaultDeviceID string
 			continue
 		}
 		id := strings.TrimSpace(string(d.DeviceID))
-		if id == "" || seen[id] {
+		if id == "" || !validDeviceID(id) || seen[id] {
 			continue
 		}
 		seen[id] = true
+		credID := strings.TrimSpace(string(d.CredentialID))
+		if credID != "" && !validDeviceID(credID) {
+			credID = ""
+		}
 		meta := parsePhoneControlMeta(json.RawMessage(d.Meta))
 		name := strings.TrimSpace(d.Name)
 		if name == "" {
@@ -462,7 +477,7 @@ func buildDiscoveredDevices(raw []wire.DeviceRelayDevice, defaultDeviceID string
 		}
 		entry := deviceEntry{
 			id:              id,
-			credentialID:    strings.TrimSpace(string(d.CredentialID)),
+			credentialID:    credID,
 			index:           len(out) + 1,
 			name:            name,
 			manufacturer:    strings.TrimSpace(meta.Manufacturer),
@@ -903,6 +918,7 @@ func (a *app) setDefaultDevice(ctx context.Context, id string) (deviceEntry, err
 	a.mu.Lock()
 	a.defaultDevice = dev.id
 	a.cachedAt = time.Time{}
+	a.cacheGen++
 	a.mu.Unlock()
 	dev.defaultDev = true
 	if st.hub != nil {
@@ -1266,7 +1282,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "actions.describe":
 		return a.describeAction(ctx, in.Name, in.Args)
 	case "actions.do":
-		if len(in.RequestID) == 0 || len(in.RequestID) > 128 || strings.TrimSpace(in.RequestID) == "" {
+		if len(in.RequestID) == 0 || len(in.RequestID) > 128 || strings.TrimSpace(in.RequestID) == "" || hasControlChar(in.RequestID) {
 			return nil, errors.New("actions.do needs a nonempty request_id of at most 128 characters")
 		}
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

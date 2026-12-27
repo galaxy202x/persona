@@ -283,6 +283,7 @@ func (s *Moves) moveMessagesChecked(ctx context.Context, accountID string, req B
 			return err
 		case <-stepCtx.Done():
 			s.imap.Discard(a.ID.String(), c)
+			<-done
 			return timeoutErr()
 		}
 	}
@@ -300,12 +301,12 @@ func (s *Moves) moveMessagesChecked(ctx context.Context, accountID string, req B
 	for try := 1; ; try++ {
 		used = false
 		stepCtx, stepCancel := context.WithTimeout(batchCtx, batchPreviewTimeout(len(candidates)))
-		connClient, err := s.imap.GetConn(stepCtx, a)
+		connClient, g, err := s.imap.getConnGrant(stepCtx, a)
 		if stepCtx.Err() != nil {
 			stepCancel()
 			return BatchMoveResult{}, timeoutErr()
 		}
-		changed := s.imap.host.RecordLogin(a, err)
+		changed := s.imap.host.RecordLogin(a, g, err)
 		step, why := "connect", ""
 		var lost, retryable bool
 		if err == nil {
@@ -440,11 +441,11 @@ func (s *Moves) moveMessagesChecked(ctx context.Context, accountID string, req B
 		reconnectsUsed++
 		stepCtx, stepCancel := context.WithTimeout(batchCtx, batchChunkTimeout)
 		defer stepCancel()
-		newClient, err := s.imap.GetConn(stepCtx, a)
+		newClient, g, err := s.imap.getConnGrant(stepCtx, a)
 		if stepCtx.Err() != nil {
 			return timeoutErr()
 		}
-		s.imap.host.RecordLogin(a, err)
+		s.imap.host.RecordLogin(a, g, err)
 		if err != nil {
 			if IsConnError(err) && NetworkError(err) {
 				return &UnreachableError{account: a.ID, err: err}
@@ -569,6 +570,9 @@ func (s *Moves) moveMessagesChecked(ctx context.Context, accountID string, req B
 		prev := chunkPhase.Swap(moveStopped)
 		if timed || ConnEnded(c, chunkErr) {
 			s.imap.Discard(a.ID.String(), c)
+		}
+		if timed {
+			<-done
 		}
 		if prev == movePreparing {
 			if start == 0 {

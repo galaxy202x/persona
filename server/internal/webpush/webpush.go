@@ -65,7 +65,10 @@ func (k Keys) signer() (*ecdsa.PrivateKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	if k.Public != "" && b64(pub) != k.Public {
+	if k.Public == "" {
+		return nil, errors.New("vapid public key is missing")
+	}
+	if b64(pub) != k.Public {
 		return nil, errors.New("vapid key pair does not match")
 	}
 	return priv, nil
@@ -74,7 +77,7 @@ func (k Keys) signer() (*ecdsa.PrivateKey, error) {
 // Valid reports whether k is a usable key pair.
 func (k Keys) Valid() bool {
 	_, err := k.signer()
-	return err == nil && k.Public != ""
+	return err == nil
 }
 
 // Subscription is a browser's PushSubscription as its toJSON() gives it.

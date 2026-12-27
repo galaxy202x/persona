@@ -11,6 +11,54 @@ public struct PersonalTodoPage: Sendable {
         self.items = items
         self.due = due
     }
+
+    /// Reads the module's answer, or a copy of it kept from an earlier read.
+    public init(answer: Data) throws {
+        let reply = try TaskTransport.decode(ListReply.self, from: answer)
+        self.init(items: reply.items ?? [], due: reply.due)
+    }
+
+    private struct ListReply: Decodable {
+        let items: [PersonalTodoItem]?
+        let due: TodoBoardDue?
+    }
+
+    /// The module's answer cut to what is worth keeping: at most `items` of its rows, those not done before the done ones, in
+    /// the module's order, and at most `bytes`, without the notes and then with fewer rows until it fits. Nil when it is no
+    /// list.
+    public static func kept(from answer: Data, items limit: Int, bytes: Int) -> Data? {
+        guard var reply = try? JSONSerialization.jsonObject(with: answer) as? [String: Any],
+              var rows = reply["items"] as? [[String: Any]] else { return nil }
+        func open(_ row: [String: Any]) -> Bool { row["done_at"] == nil || row["done_at"] is NSNull }
+        func cut(to count: Int) {
+            guard rows.count > count else { return }
+            var room = max(0, count - rows.count(where: open)), left = count
+            rows = rows.filter { row in
+                guard left > 0 else { return false }
+                if !open(row) {
+                    guard room > 0 else { return false }
+                    room -= 1
+                }
+                left -= 1
+                return true
+            }
+        }
+        func data() -> Data? {
+            reply["items"] = rows
+            return try? JSONSerialization.data(withJSONObject: reply)
+        }
+        cut(to: limit)
+        guard var out = data() else { return nil }
+        if out.count > bytes {
+            for i in rows.indices { rows[i]["notes"] = nil }
+            out = data() ?? out
+        }
+        while out.count > bytes, !rows.isEmpty {
+            cut(to: rows.count / 2)
+            out = data() ?? out
+        }
+        return out.count > bytes ? nil : out
+    }
 }
 
 public actor PersonalTodosClient {
@@ -30,8 +78,13 @@ public actor PersonalTodosClient {
     /// The list and, from a module that sends it (#24893), its active items by when they are due: the To-dos board's
     /// buckets in the same shape (`TodoBoardDue`), worked out by the module in the owner's time zone.
     public func page() async throws -> PersonalTodoPage {
-        let result = try await transport.request(prefix + ["items"], manager: manager).decode(ListReply.self)
-        return PersonalTodoPage(items: result.items ?? [], due: result.due)
+        try await read().page
+    }
+
+    /// `page`, with the answer it was read from (`PersonalTodoPage.init(answer:)`).
+    public func read() async throws -> (page: PersonalTodoPage, answer: Data) {
+        let answer = try await transport.request(prefix + ["items"], manager: manager).body()
+        return (try PersonalTodoPage(answer: answer), answer)
     }
 
     public func detail(_ id: PersonalTodoID) async throws -> PersonalTodoItem {
@@ -123,10 +176,6 @@ public actor PersonalTodosClient {
         return response
     }
 
-    private struct ListReply: Decodable {
-        let items: [PersonalTodoItem]?
-        let due: TodoBoardDue?
-    }
     private struct ItemReply: Decodable { let item: PersonalTodoItem }
     private struct DelegationReply: Decodable {
         let taskID: TaskID

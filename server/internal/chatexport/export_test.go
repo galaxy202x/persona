@@ -499,3 +499,50 @@ func TestToolResultImageAttributedToAgentInWorkExport(t *testing.T) {
 		t.Fatalf("work export split agent section across tool-result image:\n%s", out)
 	}
 }
+
+func TestFinalSnapshotValidationRunsBeforeChangedCheck(t *testing.T) {
+	cases := []struct {
+		name      string
+		finalBody map[string]any
+		wantKey   string
+	}{
+		{
+			name:      "non-strict final reread",
+			finalBody: map[string]any{"strict_read": false, "items": []any{}},
+			wantKey:   "chatexport.node_version",
+		},
+		{
+			name:      "malformed final reread",
+			finalBody: map[string]any{"strict_read": true, "items": []any{}},
+			wantKey:   "chatexport.incomplete",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var heads atomic.Int32
+			f := newFixtureHub(t, []string{"sessions_lookup"}, func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.URL.Path == "/mount/api/v1/sessions":
+					respondRow(t, w, r, sessionRow{Machine: fixtureMachine, ID: fixtureCurrent, Assistant: true})
+				case r.URL.Query().Get("limit") == "1":
+					respondJSON(w, tc.finalBody)
+				default:
+					heads.Add(1)
+					respondPage(w, "hist-1", 1, false, fixtureItem("msg-1", 1, 1, "user", "text", "hello"))
+				}
+			})
+			report, err := f.run()
+			if err == nil {
+				t.Fatalf("expected export error, got success: %s", report)
+			}
+			if heads.Load() != 1 {
+				t.Fatalf("heads = %d, want 1 (must not spuriously retry as errChanged); report=%q", heads.Load(), report)
+			}
+			wantMsg := i18n.T(i18n.En, tc.wantKey)
+			if !strings.Contains(report, wantMsg) {
+				t.Fatalf("report = %q, want %q", report, wantMsg)
+			}
+			f.noFile()
+		})
+	}
+}

@@ -196,6 +196,7 @@
   "repository_provider_title": "Look up repositories and links",
   "repository_provider_more_title": "Look up repositories and links (new)",
   "repository_provider_detail": "When you add a repository on {hosts}, or you or your Agents add or mention an address there in a to-do's work, Persona asks it to read the address, check the repository and look up the link. It learns those addresses, not those on other hosts",
+  "repository_provider_setting": "the address in the “{field}” setting (now: {host})",
   "deployment_verifier_title": "Verify deployments",
   "deployment_verifier_more_title": "Verify deployments (new)",
   "deployment_verifier_detail": "When Persona checks whether a commit is live in {scopes}, it asks this extension to verify deployment status (read-only) with the repository, commit and optional PR URL",

@@ -47,7 +47,7 @@ func smtpEndpoint(a *MailAccount) (string, string) {
 // Send delivers raw over SMTP with the account's security settings.
 func (s *SMTP) Send(ctx context.Context, a *MailAccount, from string, rcpts []string, raw []byte) error {
 	addr, security := smtpEndpoint(a)
-	tlsConfig := &tls.Config{ServerName: a.SMTPHost}
+	tlsConfig := &tls.Config{ServerName: strings.TrimSuffix(strings.TrimPrefix(a.SMTPHost, "["), "]")}
 
 	type dialResult struct {
 		c   *smtp.Client
@@ -170,7 +170,7 @@ const ehloName = "[127.0.0.1]"
 // accepted, without sending any mail.
 func (s *SMTP) Check(ctx context.Context, a *MailAccount) error {
 	addr, security := smtpEndpoint(a)
-	tlsConfig := &tls.Config{ServerName: a.SMTPHost}
+	tlsConfig := &tls.Config{ServerName: strings.TrimSuffix(strings.TrimPrefix(a.SMTPHost, "["), "]")}
 	client, err := s.dial(ctx, addr, security, tlsConfig)
 	if err != nil {
 		return fmt.Errorf("dial %s: %w", addr, err)

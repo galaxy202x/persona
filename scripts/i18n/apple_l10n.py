@@ -241,6 +241,9 @@ def catalog_problems(data, rel="catalog", infoplist=False):
                 # The catalog's empty key is intentional; it still needs an explicit translated unit.
                 if not isinstance(text, str) or (not text and key != ""):
                     report(f"{path or 'stringUnit'} has no value")
+                # A value is shown as it is: a backslash and an n are two characters on screen, not a line break.
+                elif "\\n" in text:
+                    report(f"{path or 'stringUnit'} shows a literal \\n: use a real line break")
         # A key's context (`Open [file]`) tells keys with the same English apart and is never shown: a value that
         # keeps it puts "[Queue Strip]" on screen in that language (#6703).
         context = CONTEXT.search(key)

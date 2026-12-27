@@ -27,9 +27,11 @@ func (n *Node) submitWorkerReport(ctx context.Context, c net.Conn, req sockReque
 		return reportRefused()
 	}
 	session := n.cliAgentCaller(req)
-	if session == "" && req.CodexThreadID == "" && c != nil {
-		if pid, err := peerPID(c); err == nil {
-			session, req.Pane = n.runtimeClaudeCaller(lineage(pid, parentPID), true), ""
+	if line := n.peerLineage(c); len(line) > 0 {
+		if t3, inT3 := n.t3codeCodexCaller(line, parentPID, req); inT3 {
+			session, req.Pane = t3, ""
+		} else if session == "" && req.CodexThreadID == "" {
+			session, req.Pane = n.runtimeClaudeCaller(line, true), ""
 		}
 	}
 	if session == "" {
@@ -51,6 +53,22 @@ func (n *Node) acceptWorkerReport(ctx context.Context, session, pane, thread, op
 	return n.acceptBoundReport(ctx, nodeclient.BoundReport, session, pane, thread, op, args)
 }
 
+// queueCLIReport persists a verified live cli.call report as a node-signed bound report after a transient hub error.
+func (n *Node) queueCLIReport(ctx context.Context, session, thread string, req sockRequest, fallback proto.ToolResult) proto.ToolResult {
+	op := req.OpID
+	if op == "" {
+		var r struct {
+			ReportID string `json:"report_id"`
+		}
+		_ = json.Unmarshal(req.Args, &r)
+		op = r.ReportID
+	}
+	if res := n.deliverBoundReport(ctx, nodeclient.BoundReport, session, "", thread, op, req.Args, func(context.Context, any) ([]byte, error) { return nil, errors.New("hub delivery deferred") }); !res.IsError {
+		return res
+	}
+	return fallback
+}
+
 func (n *Node) reportReadonlyStop(ctx context.Context, session string, args json.RawMessage) {
 	if n.reportTodo(session) != "" && n.acceptBoundReport(ctx, nodeclient.ReadonlyStopReport, session, "", "", "", args).IsError {
 		n.logf("read-only stop: could not queue supervisor alert for %s", short(session))
@@ -58,6 +76,10 @@ func (n *Node) reportReadonlyStop(ctx context.Context, session string, args json
 }
 
 func (n *Node) acceptBoundReport(ctx context.Context, kind, session, pane, thread, op string, args json.RawMessage) proto.ToolResult {
+	return n.deliverBoundReport(ctx, kind, session, pane, thread, op, args, n.forwardBoundReport)
+}
+
+func (n *Node) deliverBoundReport(ctx context.Context, kind, session, pane, thread, op string, args json.RawMessage, send nodeclient.Dialer) proto.ToolResult {
 	if n.awaitStateLoaded(ctx) != nil || !n.workerReportAllowed(session) {
 		return reportRefused()
 	}
@@ -71,7 +93,7 @@ func (n *Node) acceptBoundReport(ctx context.Context, kind, session, pane, threa
 		return nodeclient.ReportStorageFailure()
 	}
 	r.Input, _ = json.Marshal(tag)
-	return nodeclient.DeliverBoundReport(ctx, r, n.forwardBoundReport)
+	return nodeclient.DeliverBoundReport(ctx, r, send)
 }
 
 func (n *Node) workerReportAllowed(session string) bool {
@@ -113,6 +135,9 @@ func (n *Node) forwardBoundReport(ctx context.Context, raw any) ([]byte, error) 
 		return json.Marshal(reportRefused())
 	}
 	session := n.cliAgentCaller(r)
+	if r.CodexThreadID != "" && runtimeSessionID(r.SessionID) {
+		session, _ = n.t3codeCodexRowOf(r.CodexThreadID)
+	}
 	todo, err := nodeclient.BoundReportTodo(r.Args)
 	if err != nil {
 		return json.Marshal(reportRefused())

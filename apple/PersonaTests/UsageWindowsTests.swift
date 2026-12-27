@@ -226,4 +226,183 @@ struct UsageWindowsTests {
         #expect(UsageWindows.percentText(85.6) == "86%")
         #expect(UsageWindows.fraction(140) == 1 && UsageWindows.fraction(-3) == 0)
     }
+
+    // MARK: - Per-account `use` status (#34632)
+
+    private func useAccount(_ useJSON: String? = nil) -> UsageAccount {
+        let useField = useJSON.map { ",\"use\":\($0)" } ?? ""
+        let json = """
+        {"accounts":[{"id":"agy-1","provider":"agy","name":"Antigravity","windows":[]\(useField)}]}
+        """
+        struct R: Decodable { var accounts: [UsageAccount] }
+        // Decode loudly: a malformed fixture must fail the test, not silently fall back to a default account.
+        return try! JSON.decoder.decode(R.self, from: Data(json.utf8)).accounts[0]
+    }
+
+    @Test func accountUseDecodesFullFields() throws {
+        let a = useAccount(#"{"state":"active","active_on":["Desk","Laptop"],"cooling_until":"2026-12-18T10:00:00Z"}"#)
+        let use = try #require(a.use)
+        #expect(use.state == .active)
+        #expect(use.activeOn == ["Desk", "Laptop"])
+        let expected = try #require(ISO8601DateFormatter().date(from: "2026-12-18T10:00:00Z"))
+        #expect(use.coolingUntil == expected)
+    }
+
+    @Test func accountUseStateEncodesAndDecodesAllCases() throws {
+        let cases: [(raw: String, state: UsageAccountUse.State)] = [
+            ("active", .active),
+            ("cooling", .cooling),
+            ("standby", .standby),
+            ("future_state", .unknown("future_state")),
+        ]
+        for (raw, state) in cases {
+            let decoded = try JSON.decoder.decode(UsageAccountUse.State.self, from: Data(#""\#(raw)""#.utf8))
+            #expect(decoded == state)
+            // Encoding restores the exact wire string, including an unknown value.
+            let encoded = try JSON.encoder.encode(decoded)
+            #expect(String(data: encoded, encoding: .utf8) == #""\#(raw)""#)
+        }
+        // A whole `use` decodes the unknown state into the explicit case with its raw value.
+        let unknown = useAccount(#"{"state":"future_state","active_on":["Desk"]}"#)
+        #expect(try #require(unknown.use).state == .unknown("future_state"))
+        #expect(unknown.use?.activeOn == ["Desk"])
+    }
+
+    @Test func accountUseIsAbsentForAnOldHub() {
+        let a = useAccount(nil)
+        #expect(a.use == nil)
+        // The rest of the row still decodes as before.
+        #expect(a.id == "agy-1" && a.provider == "agy" && a.windows.isEmpty)
+    }
+
+    @Test func accountUseToleratesUnknownStateAndMalformedPayload() throws {
+        // A state this build does not know decodes to the explicit unknown case, never a decode failure.
+        let unknown = useAccount(#"{"state":"future_state","active_on":["Desk"]}"#)
+        #expect(unknown.use?.state == .unknown("future_state"))
+        // A malformed `use` object degrades to safe empty fields; the whole account still decodes and draws no line.
+        let malformed = useAccount(#"{"state":42,"active_on":"nope"}"#)
+        #expect(malformed.use?.state == .unknown(""))
+        #expect(malformed.use?.activeOn == [])
+        #expect(UsageWindows.accountUseLine(malformed.use, accountsWithUse: 2, now: now) == nil)
+        #expect(malformed.id == "agy-1")
+        // A structurally wrong `use` value is ignored wholesale without failing the account.
+        let raw = """
+        {"accounts":[{"id":"x","provider":"agy","name":"X","windows":[],"use":42}]}
+        """
+        struct R: Decodable { var accounts: [UsageAccount] }
+        let wrongType = try JSON.decoder.decode(R.self, from: Data(raw.utf8)).accounts[0]
+        #expect(wrongType.use == nil && wrongType.id == "x")
+        // Missing fields inside a valid `use` decode to safe empty values.
+        let bare = useAccount(#"{"state":"standby"}"#)
+        #expect(bare.use?.state == .standby)
+        #expect(bare.use?.activeOn == [])
+        #expect(bare.use?.coolingUntil == nil)
+    }
+
+    @Test func activeUseNamesTheMachinesSingleAndMultiple() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        cal.locale = Locale(identifier: "en_US_POSIX")
+        // `now` is 2026-10-26 07:33:20 UTC, so 40 minutes later is 08:13:20.
+        let resetWire = "2026-10-26T08:13:20Z"
+        let resetAt = try #require(JSON.parseDate(resetWire))
+        let reset = UsageWindows.resetLabel(resetAt, now: now, calendar: cal)
+
+        let one = useAccount(#"{"state":"active","active_on":["Desk"]}"#)
+        let single = try #require(UsageWindows.accountUseLine(one.use, accountsWithUse: 1, now: now, calendar: cal))
+        #expect(single.tone == .active)
+        #expect(single.text.contains("Desk"))
+        #expect(!single.text.contains(reset))
+
+        let two = useAccount(#"{"state":"active","active_on":[" Desk ","Laptop"]}"#)
+        let multi = try #require(UsageWindows.accountUseLine(two.use, accountsWithUse: 2, now: now, calendar: cal))
+        #expect(multi.tone == .active)
+        #expect(multi.text.contains("Desk") && multi.text.contains("Laptop"))
+        #expect(multi.text.contains(", "))
+
+        // A used-up quota reported on an active account appends the same reset wording.
+        let activeCooling = useAccount("""
+        {"state":"active","active_on":["Desk"],"cooling_until":"\(resetWire)"}
+        """)
+        let cooled = try #require(UsageWindows.accountUseLine(activeCooling.use, accountsWithUse: 1, now: now, calendar: cal))
+        #expect(cooled.tone == .active && cooled.text.contains("Desk") && cooled.text.contains(reset))
+
+        // Active without any machine name says nothing rather than an empty line.
+        let noMachine = useAccount(#"{"state":"active","active_on":[]}"#)
+        #expect(UsageWindows.accountUseLine(noMachine.use, accountsWithUse: 2, now: now, calendar: cal) == nil)
+        let blankMachine = useAccount(#"{"state":"active","active_on":["  "]}"#)
+        #expect(UsageWindows.accountUseLine(blankMachine.use, accountsWithUse: 2, now: now, calendar: cal) == nil)
+    }
+
+    @Test func coolingUseCarriesTheEarliestRecoveryTime() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        cal.locale = Locale(identifier: "en_US_POSIX")
+        let resetWire = "2026-10-26T08:13:20Z"
+        let resetAt = try #require(JSON.parseDate(resetWire))
+        let reset = UsageWindows.resetLabel(resetAt, now: now, calendar: cal)
+
+        let cooling = useAccount("""
+        {"state":"cooling","cooling_until":"\(resetWire)"}
+        """)
+        let line = try #require(UsageWindows.accountUseLine(cooling.use, accountsWithUse: 2, now: now, calendar: cal))
+        #expect(line.tone == .cooling)
+        #expect(line.text.contains(reset))
+        #expect(line.text.contains("40"))
+
+        // Cooling without a parseable recovery time is hidden, as on the web/Android.
+        let noReset = useAccount(#"{"state":"cooling"}"#)
+        #expect(UsageWindows.accountUseLine(noReset.use, accountsWithUse: 2, now: now, calendar: cal) == nil)
+        let badDate = useAccount(#"{"state":"cooling","cooling_until":"not-a-date"}"#)
+        #expect(UsageWindows.accountUseLine(badDate.use, accountsWithUse: 2, now: now, calendar: cal) == nil)
+    }
+
+    @Test func standbyUseIsHiddenForOneAccountAndShownForSeveral() throws {
+        let standby = useAccount(#"{"state":"standby"}"#)
+        #expect(UsageWindows.accountUseLine(standby.use, accountsWithUse: 1, now: now) == nil)
+        let shown = try #require(UsageWindows.accountUseLine(standby.use, accountsWithUse: 2, now: now))
+        #expect(shown.tone == .standby && !shown.text.isEmpty)
+    }
+
+    @Test func unknownAndMissingUseRenderNothing() {
+        #expect(UsageWindows.accountUseLine(nil, accountsWithUse: 3, now: now) == nil)
+        let unknown = useAccount(#"{"state":"future_state"}"#)
+        #expect(unknown.use?.state == .unknown("future_state"))
+        #expect(UsageWindows.accountUseLine(unknown.use, accountsWithUse: 3, now: now) == nil)
+    }
+
+    @Test(arguments: ["en", "zh-Hans", "ja"])
+    func accountUseCopyShipsInAllThreeLanguages(_ language: String) throws {
+        func text(_ value: String.LocalizationValue) -> String {
+            var resource = LocalizedStringResource(value)
+            resource.locale = Locale(identifier: language)
+            return String(localized: resource)
+        }
+        // Interpolate ordinary Swift strings exactly as the helper does; the reset phrase is an argument.
+        let machines = "Desk, Laptop"
+        let desk = "Desk"
+        let reset = "45m"
+        let active = text("In use on \(machines)")
+        let activeCooling = text("In use on \(desk) · quota used up · \(reset)")
+        let cooling = text("Quota used up · \(reset)")
+        let standby = text("Standby")
+
+        switch language {
+        case "en":
+            #expect(active == "In use on Desk, Laptop")
+            #expect(activeCooling == "In use on Desk · quota used up · 45m")
+            #expect(cooling == "Quota used up · 45m")
+            #expect(standby == "Standby")
+        case "zh-Hans":
+            #expect(active == "正在 Desk, Laptop 上使用")
+            #expect(activeCooling == "正在 Desk 上使用 · 额度已用完 · 45m")
+            #expect(cooling == "额度已用完 · 45m")
+            #expect(standby == "待命")
+        default:
+            #expect(active == "Desk, Laptop で使用中")
+            #expect(activeCooling == "Desk で使用中 · 上限に到達 · 45m")
+            #expect(cooling == "上限に到達 · 45m")
+            #expect(standby == "待機中")
+        }
+    }
 }

@@ -14,7 +14,7 @@ import java.security.MessageDigest
 
 /** Shared iPhone chrome tokens, Android reading sizes, native font metrics and the glass renderer. */
 class GlassTokenContractTest {
-    @Test fun standardTypeUsesTheSystemFontWithoutContentLineSpacing() {
+    @Test fun standardTypeUsesTheSystemFontWithSpecReadingLineHeightsAndBundledMono() {
         val t = Types.Glass
         // Chrome roles use spec/tokens' shared levels; long-form roles use Android's typeGlass tokens (#5780).
         val roles = listOf(
@@ -35,15 +35,33 @@ class GlassTokenContractTest {
         assertEquals(listOf(28.sp, 22.sp, 17.sp, 16.sp, 16.sp, 14.sp, 13.sp, 12.sp, 17.sp, 14.sp, 28.sp, 16.sp), roles.map { it.first.fontSize })
         assertEquals(listOf(FontWeight.Bold, FontWeight.SemiBold, FontWeight.SemiBold, FontWeight.Normal, FontWeight.SemiBold, FontWeight.Normal,
             FontWeight.Normal, FontWeight.Normal, FontWeight.SemiBold, FontWeight.Medium, FontWeight.Bold, FontWeight.Normal), roles.map { it.first.fontWeight })
-        for ((style, size, weight) in roles) {
+        val expectedLineHeights = listOf(
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            Tokens.TypeGlass.Body.size * Tokens.Type.Body.lineHeight,
+            Tokens.TypeGlass.Body.size * Tokens.Type.Body.lineHeight,
+            Tokens.TypeGlass.Secondary.size * Tokens.Type.Secondary.lineHeight,
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            TextUnit.Unspecified,
+            Tokens.TypeGlass.Body.size * Tokens.Type.Body.lineHeight,
+        )
+        for ((index, triple) in roles.withIndex()) {
+            val (style, size, weight) = triple
             assertEquals(FontFamily.Default, style.fontFamily)
             assertEquals(size, style.fontSize)
             assertEquals(weight, style.fontWeight)
-            assertEquals(TextUnit.Unspecified, style.lineHeight)
+            assertEquals(expectedLineHeights[index], style.lineHeight)
         }
         assertEquals(TabularFigures, t.number.fontFeatureSettings)
         assertEquals(TabularFigures, t.micro.fontFeatureSettings)
-        assertEquals(FontFamily.Monospace, t.code.fontFamily)
+        assertEquals(PersonaFonts.mono, t.code.fontFamily)
+        assertEquals(PersonaFonts.mono, t.codeSmall.fontFamily)
+        assertEquals(Tokens.Type.Code.size * Tokens.Type.Code.lineHeight, t.code.lineHeight)
+        assertEquals(Tokens.Type.Label.size * Tokens.Type.Code.lineHeight, t.codeSmall.lineHeight)
         assertEquals(listOf(13.sp, 12.sp), listOf(t.code.fontSize, t.codeSmall.fontSize))
     }
 
@@ -169,7 +187,7 @@ class GlassTokenContractTest {
     /** Pin entire non-Glass definitions, including fonts, heights, statuses, source badges and shared scale helper. */
     @Test fun briefAndBoardDefinitionsRemainByteIdentical() {
         val expected = mapOf(
-            "Typography.kt" to "c27fdf9ee919e9bd6a9f898d9fb2b959bfae36d5f3a82bf23bbe950df6d2ce93",
+            "Typography.kt" to "33fe2edcc3b9b63340718bf188fa61de484c90ab6bd4b08fb793a367612c7d51",
             "PersonaTheme.kt" to "33b727267bc7b07e8e4e4666c3afeeb5a7e6eab4b6f17bfff7f81f6111e679e8",
             "StatusPalette.kt" to "063cea654daa8563a4620bed158e7eafc9b5153b524efb146e5985d9b9dac667",
         )

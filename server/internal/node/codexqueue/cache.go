@@ -47,6 +47,11 @@ func (q *WireCache[R]) Remember(threadID string, texts []string, now time.Time) 
 	q.mu.Unlock()
 }
 
+func withinWindow(at, now time.Time, ttl time.Duration) bool {
+	elapsed := now.Sub(at)
+	return elapsed >= 0 && elapsed <= ttl
+}
+
 // Append adds one text to a thread's fresh projection, dropping expired rows first.
 func (q *WireCache[R]) Append(threadID, text string, now time.Time, ttl time.Duration) {
 	if threadID == "" || text == "" {
@@ -55,7 +60,7 @@ func (q *WireCache[R]) Append(threadID, text string, now time.Time, ttl time.Dur
 	q.init()
 	q.mu.Lock()
 	e := q.m[threadID]
-	if e.at.IsZero() || now.Sub(e.at) > ttl {
+	if e.at.IsZero() || !withinWindow(e.at, now, ttl) {
 		e.texts = nil
 	}
 	e.at = now
@@ -74,7 +79,7 @@ func (q *WireCache[R]) Cached(threadID string, now time.Time, ttl time.Duration)
 	q.mu.Lock()
 	e, ok := q.m[threadID]
 	q.mu.Unlock()
-	if !ok || now.Sub(e.at) > ttl {
+	if !ok || !withinWindow(e.at, now, ttl) {
 		return nil, false
 	}
 	return append([]string(nil), e.texts...), true
@@ -98,7 +103,7 @@ func (q *WireCache[R]) Refresh(
 	list func(R, string) ([]string, []string, error),
 	onCommitted func(R, []string),
 ) {
-	if threadID == "" {
+	if threadID == "" || list == nil {
 		return
 	}
 	q.init()
@@ -115,13 +120,22 @@ func (q *WireCache[R]) Refresh(
 	q.mu.Unlock()
 
 	go func(cur R, gen uint64) {
-		defer close(st.done)
+		defer func() {
+			if recover() != nil {
+				q.mu.Lock()
+				if q.refreshing[threadID] == st {
+					delete(q.refreshing, threadID)
+				}
+				q.mu.Unlock()
+			}
+			close(st.done)
+		}()
 		for {
 			texts, clientIDs, err := list(cur, threadID)
 			q.mu.Lock()
 			stale := q.gens[threadID] != gen || st.repoll
 			if err == nil && !stale {
-				q.m[threadID] = cacheEntry{at: time.Now(), texts: texts}
+				q.m[threadID] = cacheEntry{at: time.Now(), texts: append([]string(nil), texts...)}
 				q.gens[threadID]++
 				delete(q.refreshing, threadID)
 				q.mu.Unlock()

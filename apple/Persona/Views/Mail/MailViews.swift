@@ -918,7 +918,8 @@ extension MailDetailView {
             translateError = nil
         } catch {
             guard !Task.isCancelled, activeUID == requestUID, target == requestTarget else { return }
-            translateError = error.shown
+            // Switched off by the owner is no failure: the original, as with automatic translation off on this device.
+            translateError = (error as? APIError)?.code == TranslationSwitch.refusal ? nil : error.shown
         }
     }
 }

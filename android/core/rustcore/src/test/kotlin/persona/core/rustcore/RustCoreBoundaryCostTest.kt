@@ -103,6 +103,7 @@ class RustCoreBoundaryCostTest {
                     recordDelta(samples, beforeFrame, counters(handle), index, "nativePatchLock", "nativePatchClone", "nativePatchEncode")
                 }
             }
+            val mergeInputs = measureOlderPages(handle, samples)
             val report = buildJsonObject {
                 put("nonce", nonce)
                 put("reportVersion", 2)
@@ -117,12 +118,14 @@ class RustCoreBoundaryCostTest {
                 putJsonObject("payload") {
                     put("action", "Reconnected followed by one identical bounded-item OpenChat per iteration")
                     put("frameSpan", "JNI drain, Kotlin decode of the same bytes, apply of the same nonempty patch; OpenChat and flush excluded")
+                    put("mergeSpan", "Older dispatch through flush including native decode, merge and publication. Drain and checks excluded")
                     put("leaseSpan", "JNI registry lookup + Arc clone/drop; no dispatch")
                     put("nativeSpans", "Actual runtime diagnostic counter deltas. Native fields are inclusive and overlap; never add them into wall time")
                     put("hostProfile", "release; test-support feature only")
                     put("kotlinTimer", "System.nanoTime; p50 index 499 and p99 index 989 after sorting 1000 samples")
                 }
                 putJsonObject("inputEvidence") {
+                    put("olderPages", mergeInputs)
                     put("actionBytes", encoded.size)
                     put("actionSha256", encoded.sha256())
                     put("openChatBytes", snapshotBytes.size)
@@ -150,6 +153,45 @@ class RustCoreBoundaryCostTest {
             println("PERSONA_BOUNDARY_COST=${report}")
         } finally {
             NativeBridge.destroy(handle)
+        }
+    }
+
+    /** Replay the same IDs. Alternating has_more proves each page ran even though the list stays unchanged. */
+    private fun measureOlderPages(handle: Long, samples: MutableMap<String, Samples>) = buildJsonObject {
+        val chat = "benchmark/repeated-pages"
+        val rows = (1..4096).map { seq -> """{"id":"$seq#0","seq":$seq,"role":"assistant","kind":"text"}""" }
+        val snapshot = ChatSnapshot(rows.joinToString(",", "[", "]"), "history", rows.size.toLong(), true, true)
+        val open = Action.OpenChat(chat, snapshot).bincodeSerialize()
+        put("rows", rows.size)
+        put("openChatSha256", open.sha256())
+        for ((name, page) in listOf("mergeTail" to rows.takeLast(1), "mergeOldest64" to rows.take(64))) {
+            check(NativeBridge.dispatch(handle, open))
+            check(NativeBridge.flush(handle, 5_000))
+            val initial = ChatPatch.bincodeDeserialize(checkNotNull(NativeBridge.drain(handle, chat)))
+            check(initial.has_more == true && initial.ops.size == rows.size)
+            initial.ops.forEachIndexed { i, op ->
+                check(op is ListOp.Insert && op.index.toInt() == i && op.json == rows[i])
+            }
+            val json = page.joinToString(",", "[", "]")
+            val actions = listOf(false, true).map { Action.Chat(chat, ChatEvent.Older(json, it)).bincodeSerialize() }
+            putJsonObject(name) {
+                put("items", page.size)
+                put("actionBytes", actions.first().size)
+                put("noMoreSha256", actions.first().sha256())
+                put("hasMoreSha256", actions.last().sha256())
+            }
+            val sample = Samples()
+            samples[name] = sample
+            for (index in 0 until WARM_UP + SAMPLES) {
+                val action = actions[index % 2]
+                timed(sample, index) {
+                    check(NativeBridge.dispatch(handle, action))
+                    check(NativeBridge.flush(handle, 5_000))
+                }
+                val patch = ChatPatch.bincodeDeserialize(checkNotNull(NativeBridge.drain(handle, chat)))
+                check(patch.ops.isEmpty() && patch.has_more == (index % 2 == 1))
+                check(patch.covered == snapshot.covered && patch.history == snapshot.history && patch.loaded_once)
+            }
         }
     }
 

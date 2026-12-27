@@ -336,7 +336,7 @@ func (s *Service) handleListMessages(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 	uid, err := strconv.ParseUint(r.PathValue("uid"), 10, 32)
-	if err != nil {
+	if err != nil || uid == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid uid"))
 		return
 	}
@@ -350,7 +350,7 @@ func (s *Service) handleGetMessage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) handleSetFlags(w http.ResponseWriter, r *http.Request) {
 	uid, err := strconv.ParseUint(r.PathValue("uid"), 10, 32)
-	if err != nil {
+	if err != nil || uid == 0 {
 		writeError(w, http.StatusBadRequest, errors.New("invalid uid"))
 		return
 	}

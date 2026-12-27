@@ -1,0 +1,50 @@
+{
+  "manifest_version": 1,
+  "id": "graft",
+  "name": "Graft 冲突雷达",
+  "version": "0.1.0",
+  "icon": "assets/icon.svg",
+  "description": "在 Persona 里接入自建 Graft 服务：查看仓库开放 PR 的确定性可合并状态（零 UNKNOWN）、合并证明（merge_proof）、交付门禁、跨 PR 冲突雷达与被动影子观测报告；发表 PR 评论前必须显式确认。API token 加密存在 hub，绝不自动合并、关闭或删除 PR。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona/blob/main/extensions/graft/README.md",
+  "tags": ["Graft", "冲突雷达", "PR", "自托管"],
+  "engines": {"plugin_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/graft-linux-amd64",
+      "linux-arm64": "bin/graft-linux-arm64",
+      "darwin-arm64": "bin/graft-darwin-arm64",
+      "darwin-amd64": "bin/graft-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "connectors": [{
+      "id": "graft",
+      "name": "Graft",
+      "capabilities": ["status", "tools", "actions"],
+      "hosts": [],
+      "agent_tools": ["graft_*"],
+      "confirm_always": ["graft_comment"]
+    }],
+    "ui": [{"id": "graft", "title": "冲突雷达", "placement": "nav_page", "icon": "pull_request"}]
+  },
+  "configuration": {
+    "type": "object",
+    "required": ["instance_url"],
+    "properties": {
+      "instance_url": {
+        "type": "string",
+        "title": "Graft 实例地址",
+        "description": "你的 Graft HTTPS 地址；同一台机器上的实例可写 http://127.0.0.1:8420",
+        "format": "uri"
+      }
+    }
+  },
+  "secrets": [{
+    "name": "access_token",
+    "title": "Graft 访问令牌",
+    "description": "在 Graft 实例中创建的只读或维护者令牌；仅作为 Authorization: Bearer 发往配置的实例",
+    "required": true
+  }],
+  "permissions": {"network": ["config:instance_url"]}
+}

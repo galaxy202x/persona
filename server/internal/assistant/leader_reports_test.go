@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/directionidle"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -365,14 +366,7 @@ func TestDirectionIdleLeaderReportsSmoke(t *testing.T) {
 			setSettings(t, e.s, func(v *Settings) { v.TodosV2QuietHours = hm + "-23:59" })
 		}},
 		{"archived", func(t *testing.T, e *todoEventEnv, _ time.Time) {
-			b := &e.s.archived
-			b.mu.Lock()
-			if !e.s.archivedLocked(context.Background()) {
-				b.mu.Unlock()
-				t.Fatal("archive book unreadable")
-			}
-			b.m["conv_lead_a"] = &convArchived{MachineID: "server", At: time.Now(), By: "user"}
-			b.mu.Unlock()
+			mustDo(t, e.s.archive().SaveBeside(context.Background(), archive.NewEntry("server", "conv_lead_a", time.Now(), titleByUser), nil, func(map[string]any) error { return nil }))
 		}},
 		{"ended", func(t *testing.T, e *todoEventEnv, now time.Time) {
 			b := &e.s.directions

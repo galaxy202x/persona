@@ -36,11 +36,14 @@ export function selectDirectSubtasks<T extends TodoSubtaskCandidate>(
 ): T[] {
   const cleanParent = (parentId || '').trim();
   if (!cleanParent) return [];
+  const cleanManager = (manager || '').trim();
   const out: T[] = [];
   for (const item of items) {
-    if (!item.id || item.id === cleanParent || item.id.startsWith('todo_od_')) continue;
+    const cleanId = (item.id || '').trim();
+    if (!cleanId || cleanId === cleanParent || cleanId.startsWith('todo_od_')) continue;
     if ((item.partOf || '').trim() !== cleanParent) continue;
-    if (manager && item.manager && item.manager !== manager) continue;
+    const itemManager = (item.manager || '').trim();
+    if (cleanManager && itemManager && itemManager !== cleanManager) continue;
     out.push(item);
   }
   out.sort((a: T, b: T) => {
@@ -67,11 +70,16 @@ export function rollupSubtasksState(
   manager: string,
   items: readonly TodoSubtaskCandidate[]
 ): '' | 'working' | 'waiting' {
+  const cleanParent = (parentId || '').trim();
+  if (!cleanParent) return '';
+  const cleanManager = (manager || '').trim();
   let sawWaiting = false;
   for (const item of items) {
-    if (!item.id || item.id === parentId || item.id.startsWith('todo_od_')) continue;
-    if ((item.partOf || '').trim() !== parentId) continue;
-    if (manager && item.manager && item.manager !== manager) continue;
+    const cleanId = (item.id || '').trim();
+    if (!cleanId || cleanId === cleanParent || cleanId.startsWith('todo_od_')) continue;
+    if ((item.partOf || '').trim() !== cleanParent) continue;
+    const itemManager = (item.manager || '').trim();
+    if (cleanManager && itemManager && itemManager !== cleanManager) continue;
     if (item.doneAt) continue;
     if (item.working) return 'working';
     if (item.waiting) sawWaiting = true;

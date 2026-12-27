@@ -77,7 +77,7 @@ func (d *DB) FeedOpen(ctx context.Context, conversation string, after, before ti
 }
 
 const feedDraftOpen = `f.kind = 'message' AND f.sent_at IS NULL AND f.body->>'dismissed_at' IS NULL`
-const feedTodoOpen = `EXISTS (SELECT 1 FROM todos t WHERE t.id = f.ref AND t.done_at IS NULL)`
+const feedTodoOpen = `EXISTS (SELECT 1 FROM ` + todosTable + ` t WHERE t.id = f.ref AND t.done_at IS NULL)`
 
 const feedOpenCondition = `(` + feedDraftOpen + `
 	OR f.kind = 'plan' AND EXISTS (SELECT 1 FROM task_plans p

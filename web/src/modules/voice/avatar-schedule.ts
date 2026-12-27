@@ -119,7 +119,12 @@ export class AvatarSchedule<P extends ClosableFrame> {
    * that reply's first `ptsUs` until the audio is heard (or up to `AVATAR_HOLD_AT_MOST_MS`).
    */
   voiceArrived(stamp: AvatarMediaStamp, nowMs: number): void {
-    if (stamp.gen === AVATAR_IDLE_GENERATION || stamp.gen <= this._cut || stamp.gen === this.heardGen || this.awaiting !== null) {
+    if (
+      stamp.gen === AVATAR_IDLE_GENERATION ||
+      stamp.gen <= this._cut ||
+      (this.heardGen !== null && stamp.gen <= this.heardGen) ||
+      this.awaiting !== null
+    ) {
       return;
     }
     if (stamp.gen > this.newestGen) this.newestGen = stamp.gen;
@@ -183,8 +188,9 @@ export class AvatarSchedule<P extends ClosableFrame> {
     if (voice && voice.gen > this._cut) {
       position = voice.ptsUs;
       clock = { kind: "voice", stamp: voice };
-      this.heardGen = voice.gen;
-      if (this.awaiting?.gen === voice.gen) this.awaiting = null;
+      if (voice.gen > this.newestGen) this.newestGen = voice.gen;
+      this.heardGen = this.heardGen === null ? voice.gen : Math.max(this.heardGen, voice.gen);
+      if (this.awaiting && voice.gen >= this.awaiting.gen) this.awaiting = null;
       this.idle = { ptsUs: voice.ptsUs, atMs: nowMs };
     } else if (this.newestPtsUs !== null) {
       const latUs = Number.isFinite(outputLatencyS) && outputLatencyS > 0 ? Math.min(2_000_000, Math.round(outputLatencyS * 1_000_000)) : 0;
@@ -197,7 +203,7 @@ export class AvatarSchedule<P extends ClosableFrame> {
       if (newest - at > catchUpUs) at = newest - idleLagUs;
       if (at - newest > AVATAR_LATE_US) at = newest;
       if (this.awaiting && nowMs - this.awaitingSinceMs > AVATAR_HOLD_AT_MOST_MS) {
-        this.heardGen = this.awaiting.gen;
+        this.heardGen = this.heardGen === null ? this.awaiting.gen : Math.max(this.heardGen, this.awaiting.gen);
         this.awaiting = null;
       }
       if (this.awaiting) at = Math.min(at, this.awaiting.ptsUs - 1);

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <plurals name="spacepro_work_steps">
+        <item quantity="other">%1$d ステップ</item>
+    </plurals>
+    <string name="spacepro_work_running">処理中 · %1$s</string>
+    <string name="spacepro_work_action">操作</string>
+    <string name="spacepro_work_result">結果</string>
+    <string name="spacepro_work_thought">思考</string>
+    <string name="spacepro_work_image">画像</string>
+    <string name="spacepro_work_update">進捗</string>
+    <string name="spacepro_work_failed">失敗</string>
+    <string name="spacepro_work_loading">詳細を読み込み中…</string>
+    <string name="spacepro_work_unavailable">詳細を読み込めませんでした。</string>
+    <string name="spacepro_work_full">詳細をすべて表示</string>
+    <string name="spacepro_work_more">続きを表示</string>
+</resources>

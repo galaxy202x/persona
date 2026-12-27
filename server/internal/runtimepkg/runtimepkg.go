@@ -382,6 +382,34 @@ func Generate(src, out string) (map[string][]File, error) {
 	if err := clean(out); err != nil {
 		return nil, err
 	}
+	res, err := PackedFiles(src)
+	if err != nil {
+		return nil, err
+	}
+	files, dirs, err := combine(res)
+	if err != nil {
+		return nil, err
+	}
+	data, err := pack(files)
+	if err != nil {
+		return nil, err
+	}
+	archive := archivePrefix + Hash(files)[:16] + archiveSuffix
+	if err := os.WriteFile(filepath.Join(out, archive), data, 0o644); err != nil {
+		return nil, err
+	}
+	data, err = json.Marshal(map[string]map[string][]string{archive: dirs}) // keys sorted: the same bytes every run
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(out, indexFile), append(data, '\n'), 0o644); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+// PackedFiles is each package's files as Generate packs them from src, in pattern order.
+func PackedFiles(src string) (map[string][]File, error) {
 	all := allPackages()
 	names := make([]string, 0, len(all))
 	for name := range all {
@@ -417,6 +445,8 @@ func Generate(src, out string) (map[string][]File, error) {
 				}
 				if _, runtime := Packages[name]; runtime {
 					data = packedJS(rel, data) // without comments (jscomments.go)
+				} else {
+					data = packedTS(rel, data) // too (tscomments.go)
 				}
 				files = append(files, File{Path: rel, Data: data})
 				n++
@@ -426,25 +456,6 @@ func Generate(src, out string) (map[string][]File, error) {
 			}
 		}
 		res[name] = files
-	}
-	files, dirs, err := combine(res)
-	if err != nil {
-		return nil, err
-	}
-	data, err := pack(files)
-	if err != nil {
-		return nil, err
-	}
-	archive := archivePrefix + Hash(files)[:16] + archiveSuffix
-	if err := os.WriteFile(filepath.Join(out, archive), data, 0o644); err != nil {
-		return nil, err
-	}
-	data, err = json.Marshal(map[string]map[string][]string{archive: dirs}) // keys sorted: the same bytes every run
-	if err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(out, indexFile), append(data, '\n'), 0o644); err != nil {
-		return nil, err
 	}
 	return res, nil
 }

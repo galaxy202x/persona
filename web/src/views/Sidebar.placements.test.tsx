@@ -3,7 +3,6 @@ import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PublicPlacements } from "../lib/ui-placements-client";
-import type { PlacementsWithResolved } from "../lib/ui-placements-resolve";
 import {
   uIPlacementEntryVariantID,
   uIPlacementID,
@@ -743,7 +742,7 @@ describe("sidebar placement pure projections", () => {
   });
 
   it("prefers server-computed resolved regions across sidebar header, conversations, agents, and footer", () => {
-    const withResolved: PlacementsWithResolved = {
+    const withResolved: PublicPlacements = {
       ...makeSnapshot(),
       resolved: [
         {

@@ -153,7 +153,8 @@ const sites = {
   ],
   "annotation-mode.js": [
     "shadow", "document:mousemove", "document:mousedown", "document:mouseup", "document:wheel",
-    "document:keydown", "document:keyup", "modeBtn:click", "cancel:click", "querySelector:click", "addBtn:click",
+    "document:keydown", "document:keyup", "document:visibilitychange", "globalThis:blur",
+    "modeBtn:click", "cancel:click", "querySelector:click", "addBtn:click",
     "sendBtn:click", "ta:keydown",
   ],
   "lib/destination-picker.js": ["item:click", "trigger:click", "trigger:keydown", "clear:click", "panel:keydown"],

@@ -58,19 +58,8 @@ func (n *Node) recordAssistantExitError(id string, p *assistantProc, waitErr err
 		text, kind = turnErr, turnKind
 	case !wasBusy || turnErr != "" || unreadErr == nil && (p.stopped.Load() || stopReason != "" || interrupted):
 		return
-	case unreadErr != nil:
-		text = "Assistant process stopped: unreadable output (" + redactCheck(unreadErr.Error()) + ")"
-		kind = proto.TurnErrorUser
-	case len(tail) > 0:
-		rawTail := redactCheck(strings.Join(tail, " | "))
-		text = "Assistant process exited unexpectedly: " + rawTail
-		if assistantwire.UserTurnErrorText(rawTail) {
-			kind = proto.TurnErrorUser
-		}
-	case waitErr != nil:
-		text = "Assistant process exited unexpectedly (" + redactCheck(waitErr.Error()) + ")"
 	default:
-		text = "Assistant process exited unexpectedly before replying"
+		text, kind = nodeassistant.ExitFailure(unreadErr, tail, waitErr, redactCheck)
 	}
 	n.rememberAssistantExitError(id, text, kind, nil)
 }
@@ -121,6 +110,16 @@ func (n *Node) rememberAssistantExitError(id, text, kind string, retiring *assis
 		delete(n.exitErrors, oldestID)
 	}
 	n.mu.Unlock()
+	if retiring == nil && n.peer != nil && !n.botmuxPending() && n.canPublishSessionList() {
+		n.sent.SendExit(n.peer, func() []proto.Session {
+			n.mu.Lock()
+			defer n.mu.Unlock()
+			if n.sessionProbeAt.IsZero() || n.exitErrors[id].text != text || n.processes.Session(id) != nil || n.recoveryReg().Lookup(id) != nil {
+				return nil
+			}
+			return n.sessionProbeList
+		}, id, text, kind)
+	}
 }
 
 func (n *Node) decorateAssistantExitError(s *proto.Session) {

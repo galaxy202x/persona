@@ -135,14 +135,15 @@ func TestMeetingRecordSummaryChatIDPersistenceAndBackwardCompat(t *testing.T) {
 		t.Fatalf("unexpected legacy meeting record: ok=%v rec=%+v", ok, leg)
 	}
 
-	// Save a record with SummaryChatID and verify persistence + Public() exposure.
+	// Save a record with SummaryChatID and EndReason and verify persistence + Public() exposure.
 	rec := MeetingRecord{
 		ID:            "mt_group_1",
 		BotID:         "bot1",
 		MeetingID:     "vc_group_1",
 		MeetingNo:     "987654321",
 		Topic:         "Group Summary Meeting",
-		Status:        "active",
+		Status:        "ended",
+		EndReason:     "poll:api_error:131006",
 		PollPageToken: "secret_cursor_tok",
 		SummaryChatID: "oc_origin_group_01",
 	}
@@ -158,11 +159,11 @@ func TestMeetingRecordSummaryChatIDPersistenceAndBackwardCompat(t *testing.T) {
 	if !ok {
 		t.Fatal("expected mt_group_1 after reopen")
 	}
-	if got.SummaryChatID != "oc_origin_group_01" {
-		t.Fatalf("reloaded SummaryChatID = %q, want oc_origin_group_01", got.SummaryChatID)
+	if got.SummaryChatID != "oc_origin_group_01" || got.EndReason != "poll:api_error:131006" {
+		t.Fatalf("reloaded fields mismatch: SummaryChatID=%q EndReason=%q", got.SummaryChatID, got.EndReason)
 	}
 	pub := got.Public()
-	if pub.SummaryChatID != "oc_origin_group_01" || pub.PollPageToken != "" {
+	if pub.SummaryChatID != "oc_origin_group_01" || pub.EndReason != "poll:api_error:131006" || pub.PollPageToken != "" {
 		t.Fatalf("Public() unexpected: %+v", pub)
 	}
 }

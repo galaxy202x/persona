@@ -30,10 +30,11 @@ var destructive = map[string]bool{
 	"household_save": true, "household_use": true, "household_purchase": true,
 	"household_chore_done": true, "household_remove": true,
 	"household_import_apply": true, "household_import_undo": true,
+	mealUpdate: true,
 }
 
-// table is the single source of truth for all fifteen tools, in the order the stdio server and manifest declare them.
-// Tools with Read == true map to access: "read" in contributes.mcp_tools; the remaining nine map to access: "write"
+// table is the single source of truth in the order the stdio server and manifest declare the tools.
+// Tools with Read == true map to access: "read" in contributes.mcp_tools. The rest map to access: "write"
 // and require owner approval via mcp_tools.describe + mcp_tools.do. household_import_preview stays access: "read"
 // because it only writes a 24h temporary draft in imports.json and never modifies formal household records; empty
 // arguments {} fail validation with invalid_params before touching imports.Store. The import tools are in imports.go.
@@ -43,7 +44,7 @@ var table = []Tool{
 	{Name: "household_list", Read: true, Input: listInput, Run: runList,
 		About: "列出一类记录：位置、物品、采购、家务、菜谱或餐食；可以只看标题里有某段文字的。物品带有估算数量、状态和所在位置。"},
 	{Name: "household_meal_suggest", Read: true, Input: suggestInput, Run: runSuggest,
-		About: "按手上有的食材推荐菜谱，列出缺的食材和应该先用掉的食材。"},
+		About: "Suggest recipes from stock, missing items and what to use first. For a preview, pass exactly one of recipe_id for ingredient amounts, days for a shopping forecast or meal_id for cooking today. Pending purchases do not supply stock. Explain missing amounts, expiry and gaps before proposing household_meal_update."},
 	{Name: "household_save", Input: saveInput, Run: runSave,
 		About: "新建或修改一条记录（位置、物品、采购、家务、菜谱或餐食）。填编号则修改，属性按类型的结构检查。计划餐食用这个工具：类型 meal，带 date、slot 和 recipe。采购的状态改动不会入库，入库请用 household_purchase。"},
 	{Name: "household_use", Input: useInput, Run: runUse,
@@ -62,6 +63,8 @@ var table = []Tool{
 	{Name: "household_import_undo", Input: importUndoInput, Run: runImportUndo, About: aboutUndo},
 	{Name: "household_import_discard", Input: importDiscardInput, Run: runImportDiscard, About: aboutDiscard},
 	{Name: "household_advise", Read: true, Input: noInput, Run: runAdvise, About: aboutAdvise},
+	{Name: mealUpdate, Input: mealUpdateInput, Run: runMealUpdate,
+		About: "Use only after household_meal_suggest and an explicit owner request. set_amounts needs recipe_id and all ingredient quantities supplied by the owner. shop needs days and can_shop true. It adds outstanding items to the shopping list without placing an order. cook needs meal_id and can_cook true. It deducts ingredients and marks that meal cooked. Pass the matching revision with exactly one action."},
 }
 
 // Tools returns the tools in the order the server lists them.
@@ -183,7 +186,10 @@ func listInput() map[string]any {
 
 func suggestInput() map[string]any {
 	return object(map[string]any{
-		"limit": map[string]any{"type": "integer", "minimum": 0, "description": "最多给几道菜；不填或为 0 时全部给出"},
+		"recipe_id": str("Read amounts and units for a saved recipe. Omit other fields."),
+		"meal_id":   str("Preview cooking one meal planned for today. Omit other fields."),
+		"days":      dayInput(),
+		"limit":     map[string]any{"type": "integer", "minimum": 0, "description": "最多给几道菜；不填或为 0 时全部给出"},
 	})
 }
 
@@ -602,7 +608,7 @@ func runList(e env, raw json.RawMessage) (any, error) {
 
 // ---- meal suggestions ----
 
-func runSuggest(e env, raw json.RawMessage) (any, error) {
+func suggestIdeas(e env, raw json.RawMessage) (any, error) {
 	var a struct {
 		Limit int `json:"limit"`
 	}

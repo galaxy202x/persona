@@ -3,7 +3,8 @@ package recordingext
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -17,12 +18,11 @@ import (
 )
 
 const (
-	finalEveryDefault    = time.Minute
-	finalGapWaitDefault  = 30 * time.Minute
-	finalReplayWindowPCM = 1 << 20
-	finalReplayFramePCM  = 64 << 10
-	finalReplayJobWait   = 5 * time.Minute
-	finalNoRunnerTimeout = 30 * time.Second
+	finalEveryDefault   = time.Minute
+	finalGapWaitDefault = 30 * time.Minute
+	finalReplayFramePCM = 64 << 10
+	finalReplyWait      = 5 * time.Minute // a replay job that answers nothing for this long is given up
+	finalShownStep      = 4 * time.Minute // of audio, about a minute of a replay: how often the apps are told the progress
 )
 
 type finalRetryConfig struct {
@@ -130,6 +130,9 @@ func (f *finalCoordinator) run(ctx context.Context) {
 		}
 		t := state.Transcription
 		if t.State == "final" || t.State == "failed" {
+			if t.ReleaseAudio {
+				f.app.releaseAudio(ctx, id, state)
+			}
 			continue
 		}
 		complete := state.Meta.Complete || state.Meta.Stopped() || !t.CompleteAt.IsZero()
@@ -145,13 +148,58 @@ func (f *finalCoordinator) run(ctx context.Context) {
 		}
 		busy := st.running || now.Before(st.nextAt)
 		f.mu.Unlock()
-		if busy {
+		if busy || f.awaitsAudio(ctx, id, state, now) {
 			continue
 		}
-		f.markRunning(id, true)
-		f.runPass(ctx, id, state)
-		f.markRunning(id, false)
+		// A pass takes a quarter of its audio's length: each runs on its own, so a long one holds up no other.
+		f.mu.Lock()
+		st.running = true
+		f.active++ // run's own count keeps it above zero until here
+		f.mu.Unlock()
+		go func() {
+			defer f.finish()
+			defer f.markRunning(id, false)
+			f.runPass(ctx, id)
+		}()
 	}
+}
+
+// awaitsAudio says whether a finished recording's first try still waits for
+// audio: for the phone's open socket to end, or for the uploads of the gaps it
+// left, at most finalGapWaitDefault after the recording was complete. No gap
+// upload comes for a recording without any audio here or for a meeting bot's.
+// Once the pass has started, the recording takes no more audio.
+func (f *finalCoordinator) awaitsAudio(ctx context.Context, id string, state *docwriter.RecordingState, now time.Time) bool {
+	t := state.Transcription
+	completeAt := t.CompleteAt
+	if completeAt.IsZero() {
+		completeAt = state.Meta.StoppedAt // ended by the hub, not by a complete upload
+	}
+	if !t.FinalFrom.IsZero() || now.Sub(completeAt) >= finalGapWaitDefault {
+		return false
+	}
+	waits := f.app.hasAttachedPhone(id)
+	if state.Meta.Device != "lark" {
+		held, err := f.app.audio.State(ctx, id)
+		if err != nil {
+			return true // looked at again on the next tick
+		}
+		gaps := transcriptionGaps(held.Spans(), t.End)
+		if writer, ok := f.app.docs.(audioTranscriptionWriter); ok {
+			_ = writer.SetTranscriptionGaps(ctx, id, gaps) // what the phone reads to know what to upload
+		}
+		waits = waits || len(held.Spans()) > 0 && len(gaps) > 0
+	}
+	if waits {
+		_ = f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+			if tr.State != "live" {
+				return false, nil
+			}
+			tr.State = "finishing"
+			return true, nil
+		})
+	}
+	return waits
 }
 
 func (f *finalCoordinator) listIDs(ctx context.Context) ([]string, error) {
@@ -186,10 +234,15 @@ func (f *finalCoordinator) markRunning(id string, running bool) {
 }
 
 // beginFinalTry marks the final pass as started (first try) or advances the
-// try counter on every retry, returning the refreshed transcription state.
+// try counter on every retry, returning the refreshed transcription state (nil
+// when it could not be recorded). From the first try on the recording takes no
+// more audio: the phone lock makes an upload either stored before that, and so
+// in the pass, or refused.
 func (f *finalCoordinator) beginFinalTry(ctx context.Context, id string) *docwriter.TranscriptionInfo {
+	unlock := f.app.lockPhoneID(id)
+	defer unlock()
 	now := time.Now().UTC()
-	_ = f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+	err := f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
 		if tr.Mode != "hub" || tr.State == "final" || tr.State == "failed" {
 			return false, nil
 		}
@@ -200,32 +253,37 @@ func (f *finalCoordinator) beginFinalTry(ctx context.Context, id string) *docwri
 			tr.State = "finishing"
 		}
 		// Every try counts, not only the first one: the retry schedule and
-		// the final failed state depend on the attempt budget advancing.
+		// the end of the pass depend on the attempt budget advancing.
 		tr.FinalTries++
 		return true, nil
 	})
+	if err != nil {
+		return nil
+	}
 	t, _ := f.refreshTranscription(ctx, id)
 	return t
 }
 
-func (f *finalCoordinator) runPass(ctx context.Context, id string, state *docwriter.RecordingState) {
+func (f *finalCoordinator) runPass(ctx context.Context, id string) {
 	t := f.beginFinalTry(ctx, id)
-	if t != nil && (t.State == "final" || t.State == "failed") {
+	if t == nil || t.State == "final" || t.State == "failed" {
 		return
 	}
-	passCtx, cancel := context.WithTimeout(ctx, finalReplayJobWait)
-	defer cancel()
+	hub, err := f.app.readHubTranscript(ctx, id)
+	if err == nil && hub.Pass == docwriter.HubPassFinal {
+		f.finalize(ctx, id, t, nil) // stored before a crash, before the state: as it was
+		return
+	}
 	var result *capturelive.FinalResult
-	var passErr error
 	if f.app.capture != nil && f.app.transcribe != nil {
-		runner := &finalReplayRunner{client: f.app.transcribe}
-		result, passErr = f.app.capture.RunFinalPass(passCtx, id, runner)
+		runner := f.newRunner(ctx, id, t)
+		result, err = f.app.capture.RunFinalPass(ctx, id, runner)
+		if err != nil {
+			f.retryOrFinalize(ctx, id, t, result, runner.unreachable(err), err)
+			return
+		}
 	}
-	if passErr != nil {
-		f.retryOrFinalize(ctx, id, state, t, passErr)
-		return
-	}
-	f.finalize(ctx, id, state, t, result, "")
+	f.finalize(ctx, id, t, result)
 }
 
 func (f *finalCoordinator) refreshTranscription(ctx context.Context, id string) (*docwriter.TranscriptionInfo, error) {
@@ -236,33 +294,55 @@ func (f *finalCoordinator) refreshTranscription(ctx context.Context, id string) 
 	return st.Transcription, nil
 }
 
-func (f *finalCoordinator) retryOrFinalize(ctx context.Context, id string, state *docwriter.RecordingState, t *docwriter.TranscriptionInfo,
-	passErr error) {
-	if ctx.Err() != nil {
-		return
+// retryOrFinalize sets when a failed try is followed by the next one, and once
+// none is left ends the pass with result, what it has.
+func (f *finalCoordinator) retryOrFinalize(ctx context.Context, id string, t *docwriter.TranscriptionInfo,
+	result *capturelive.FinalResult, unreachable bool, passErr error) {
+	if ctx.Err() != nil || errors.Is(passErr, capturelive.ErrQuiescing) {
+		return // cut off, not failed: resumed after the restart
 	}
-	tries := 1
-	if t != nil {
-		tries = t.FinalTries
-	}
-	waits := f.retry.normal
-	if tries < 1 {
-		tries = 1
-	}
-	if tries <= len(waits) {
-		f.mu.Lock()
-		if st := f.stats[id]; st != nil {
-			st.nextAt = time.Now().Add(waits[tries-1])
+	if unreachable {
+		t.FinalUnreachable++
+		if err := f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+			tr.FinalUnreachable = t.FinalUnreachable
+			return true, nil
+		}); err != nil {
+			return
 		}
-		f.mu.Unlock()
-		_ = passErr
+	}
+	wait, again := f.retry.after(t, unreachable)
+	if !again && result == nil {
+		wait, again = finalEveryDefault, true // the windows paid for could not be read: the pass must not end without them
+	}
+	if !again {
+		f.finalize(ctx, id, t, result)
 		return
 	}
-	f.finalize(ctx, id, state, t, nil, "failed")
+	f.mu.Lock()
+	if st := f.stats[id]; st != nil {
+		st.nextAt = time.Now().Add(wait)
+	}
+	f.mu.Unlock()
 }
 
-func (f *finalCoordinator) finalize(ctx context.Context, id string, state *docwriter.RecordingState,
-	t *docwriter.TranscriptionInfo, res *capturelive.FinalResult, forcedState string) {
+// after is how long after a failed try the next one starts, false when none is
+// left. Tries that never reached the service cost nothing, so they are counted
+// apart, on a longer schedule.
+func (c finalRetryConfig) after(t *docwriter.TranscriptionInfo, unreachable bool) (time.Duration, bool) {
+	waits, n := c.normal, t.FinalTries-t.FinalUnreachable
+	if unreachable {
+		waits, n = c.unreachable, t.FinalUnreachable
+	}
+	if n < 1 || n > len(waits) {
+		return 0, false
+	}
+	return waits[n-1], true
+}
+
+// finalize stores the final transcript, res or without one the hub's own as it
+// is, and the state: final, or failed when there is no sentence, of the hub or
+// in the captions that are all there is (captionsOnly).
+func (f *finalCoordinator) finalize(ctx context.Context, id string, t *docwriter.TranscriptionInfo, res *capturelive.FinalResult) {
 	var segs []docwriter.HubSegment
 	timing := "spread"
 	if res != nil {
@@ -270,24 +350,30 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, state *docwr
 		if timing == "" {
 			timing = "spread"
 		}
-		for _, sg := range res.Segments {
-			segs = append(segs, docwriter.HubSegment{
-				Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N,
-				Source: "hub", Echo: sg.Echo, Speaker: string(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
-			})
+		segs = hubSegments(res.Segments)
+		for i := range segs {
+			segs[i].Speaker = "" // a voice of the pass: the speaker timeline has them (storeSpeakers)
 		}
 	} else {
 		doc, err := f.app.readHubTranscript(ctx, id)
-		if err == nil {
-			if doc.Timing != "" {
-				timing = doc.Timing
-			}
-			segs = append(segs, doc.Segments...)
+		if err != nil && !errors.Is(err, docwriter.ErrNotFound) {
+			return // not read is not empty: tried again on the next tick
+		}
+		if doc.Timing != "" {
+			timing = doc.Timing
+		}
+		segs = append(segs, doc.Segments...)
+	}
+	captions := false
+	if len(segs) == 0 {
+		var err error
+		if captions, err = f.captionsOnly(ctx, id); err != nil {
+			return // as above
 		}
 	}
 	// Mark Persona's echo against the persisted speaking spans.
 	var tl echo.Timeline
-	if t != nil && t.Timeline != nil {
+	if t.Timeline != nil {
 		for _, sp := range t.Timeline.Speaking {
 			tl.Speaking = append(tl.Speaking, echo.Span{Start: sp.Start, End: sp.End, Text: sp.Text})
 		}
@@ -304,11 +390,14 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, state *docwr
 				return
 			}
 		}
+		f.storeSpeakers(ctx, id, res, tl)
 	}
 	now := time.Now().UTC()
-	_ = f.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+	if err := f.app.finishTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) {
 		tr.State = "final"
-		if len(segs) == 0 || forcedState == "failed" {
+		if captions {
+			tr.Gaps = nil // they cover the meeting
+		} else if len(segs) == 0 {
 			tr.State = "failed"
 		}
 		tr.FinalAt = now
@@ -317,8 +406,10 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, state *docwr
 		if tr.FinalFrom.IsZero() {
 			tr.FinalFrom = now
 		}
-		return true, nil
-	})
+		tr.ReleaseAudio = true
+	}); err != nil && !errors.Is(err, docwriter.ErrNotFound) {
+		return // the text is stored: only this is done again on the next tick
+	}
 	if f.app.capture != nil && len(segs) > 0 {
 		_ = f.app.capture.FinalizeAudio(ctx, id)
 	}
@@ -328,6 +419,22 @@ func (f *finalCoordinator) finalize(ctx context.Context, id string, state *docwr
 	f.mu.Lock()
 	delete(f.stats, id)
 	f.mu.Unlock()
+}
+
+// captionsOnly says whether recording id is a meeting bot's without any audio
+// on the hub whose uploaded text, the meeting platform's captions, has words:
+// they are its final transcript. A phone's text stands in for a hub that failed.
+func (f *finalCoordinator) captionsOnly(ctx context.Context, id string) (bool, error) {
+	state, err := f.app.recordingState(ctx, id)
+	if err != nil || !state.FromBot() {
+		return false, err
+	}
+	held, err := f.app.audio.State(ctx, id)
+	if err != nil || len(held.Spans()) > 0 {
+		return false, err
+	}
+	record, err := f.app.transcriptOfRecord(ctx, id)
+	return slices.ContainsFunc(record, func(sg docwriter.Segment) bool { return !sg.Echo && strings.TrimSpace(sg.Text) != "" }), err
 }
 
 func (f *finalCoordinator) finish() {
@@ -382,102 +489,118 @@ func (f *finalCoordinator) status() (paused bool, active int) {
 	return f.paused, f.active
 }
 
-// finalReplayRunner dials one replay transcription job for each PCM window
-// capturelive.RunFinalPass hands it and returns the job's windows.
+// finalReplayRunner is one try of the final pass: it dials one replay
+// transcription job for each PCM window capturelive.RunFinalPass hands it, or
+// one for all the audio left when the job is to label speakers (RunStream), and
+// returns the job's windows. It keeps the pass's progress in the hub's
+// transcript document.
 type finalReplayRunner struct {
-	client *transcribeport.Client
+	app       *runtimeApp
+	client    *transcribeport.Client
+	replyWait time.Duration
+	billed    bool // the service billed something in this try
+
+	try      int                 // the number of this try, from 1
+	speakers bool                // this try asks for speaker labels
+	language string              // a hint
+	glossary []string            // spellings
+	record   []docwriter.Segment // the transcript of record before the pass, which the service checks its text against
+	shown    float64             // the progress the apps were told, in recording seconds
 }
 
+var (
+	_ capturelive.FinalProgressKeeper   = (*finalReplayRunner)(nil)
+	_ capturelive.StreamFinalPassRunner = (*finalReplayRunner)(nil)
+)
+
+var (
+	errReplayDial   = errors.New("transcription replay: the service was not reached")
+	errReplaySilent = errors.New("transcription replay: the job stopped answering")
+	errReplayShort  = errors.New("transcription replay: the job ended before its audio")
+	errNoSpeakers   = errors.New("transcription replay: the job tells no speakers apart")
+)
+
+// replayError is a replay job's fatal error code.
+type replayError struct{ code string }
+
+func (e replayError) Error() string { return "transcription replay: " + e.code }
+
+// newRunner is the runner of the try t counts for recording id.
+func (f *finalCoordinator) newRunner(ctx context.Context, id string, t *docwriter.TranscriptionInfo) *finalReplayRunner {
+	r := &finalReplayRunner{app: f.app, client: f.app.transcribe, replyWait: finalReplyWait, try: t.FinalTries, shown: t.FinalDone}
+	r.language, r.glossary = f.app.liveHints(ctx, id)
+	r.record, _ = f.app.transcriptOfRecord(ctx, id) // without it the service checks nothing, as with a phone that wrote nothing
+	r.speakers = f.asksSpeakers(ctx, id, t)
+	return r
+}
+
+// unreachable says whether a try that failed with err never got to the
+// transcription service: nothing answered, or it turned the job away unbilled.
+func (r *finalReplayRunner) unreachable(err error) bool {
+	return !r.billed && (errors.Is(err, errReplayDial) ||
+		errors.Is(err, replayError{wire.TEUpstreamUnavailable}) || errors.Is(err, replayError{wire.TEUpstreamBusy}))
+}
+
+// RunAt returns the windows of pcm; when the job fails, those it closed before.
 func (r *finalReplayRunner) RunAt(ctx context.Context, id string, fromSamples int64, pcm []byte) ([]livealgo.FinalWindow, error) {
-	if r.client == nil {
-		return nil, errors.New("transcription client is not configured")
+	job := &replayJob{r: r, id: id, at: fromSamples, to: fromSamples + int64(len(pcm)/2)}
+	err := job.run(ctx, pcm, 0, nil)
+	return job.windows, err
+}
+
+// FinalProgress reads the windows earlier tries finished.
+func (r *finalReplayRunner) FinalProgress(ctx context.Context, id string) ([]livealgo.FinalWindow, int64, error) {
+	doc, err := r.app.readHubTranscript(ctx, id)
+	if err != nil || doc.Replay == nil {
+		return nil, 0, err
 	}
-	sess, err := r.client.Dial(ctx)
-	if err != nil {
-		return nil, err
+	windows := make([]livealgo.FinalWindow, len(doc.Replay.Windows))
+	for i, w := range doc.Replay.Windows {
+		windows[i] = livealgo.FinalWindow{From: w.From, To: w.To, Kept: w.Kept, Exact: w.Exact, Separated: w.Separated, Sentences: algoSegments(w.Segments)}
 	}
-	defer sess.Close()
-	at := float64(fromSamples) / float64(livealgo.AudioRate)
-	start := wire.TranscriptionFrame{
-		Type: wire.TFStart, Mode: wire.TranscriptionReplay, Speed: 4,
-		At: &at,
+	return windows, doc.Replay.Done, nil
+}
+
+// SaveFinalProgress stores the windows finished so far, and tells the apps
+// every finalShownStep of them.
+func (r *finalReplayRunner) SaveFinalProgress(ctx context.Context, id string, windows []livealgo.FinalWindow, done int64) error {
+	replay := docwriter.HubReplay{Done: done, Windows: make([]docwriter.HubReplayWindow, len(windows))}
+	for i, w := range windows {
+		replay.Windows[i] = docwriter.HubReplayWindow{From: w.From, To: w.To, Kept: w.Kept, Exact: w.Exact, Separated: w.Separated, Segments: hubSegments(w.Sentences)}
 	}
-	if err := sess.Send(ctx, start); err != nil {
-		return nil, err
+	if err := r.app.saveHubReplay(ctx, id, replay); err != nil {
+		return err
 	}
-	exact := false
-	for {
-		frame, err := sess.Read(ctx)
-		if err != nil {
-			return nil, err
-		}
-		switch frame.Type {
-		case wire.TFReady:
-			for _, feat := range frame.Features {
-				if feat == wire.TranscriptionExactTimes {
-					exact = true
-				}
-			}
-			goto sendAudio
-		case wire.TFError:
-			if frame.Fatal {
-				return nil, fmt.Errorf("transcription replay: %s", frame.Code)
-			}
-		case wire.TFDone:
-			return nil, errors.New("transcription replay ended before ready")
-		}
+	if to := windowsEnd(windows); to >= r.shown+finalShownStep.Seconds() {
+		r.shown = to
+		_ = r.app.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+			tr.FinalDone = max(tr.FinalDone, to)
+			return true, nil
+		})
 	}
-sendAudio:
-	for off := 0; off < len(pcm); off += finalReplayFramePCM {
-		end := min(off+finalReplayFramePCM, len(pcm))
-		if err := sess.SendAudio(ctx, pcm[off:end]); err != nil {
-			return nil, err
-		}
-	}
-	if err := sess.Send(ctx, wire.TranscriptionFrame{Type: wire.TFEnd}); err != nil {
-		return nil, err
-	}
-	var windows []livealgo.FinalWindow
-	var cur []livealgo.TranscriptSegment
-	chunkEnd := at + float64(len(pcm)/2)/float64(livealgo.AudioRate)
-	for {
-		frame, err := sess.Read(ctx)
-		if err != nil {
-			return nil, err
-		}
-		switch frame.Type {
-		case wire.TFSentence:
-			if frame.Start == nil || frame.End == nil || frame.Text == nil {
-				continue
-			}
-			cur = append(cur, livealgo.TranscriptSegment{
-				Start: *frame.Start, End: max(*frame.End, *frame.Start), Text: *frame.Text, Source: "hub",
-			})
-		case wire.TFWindow:
-			from, to := at, chunkEnd
-			if frame.From != nil {
-				from = *frame.From
-			}
-			if frame.To != nil {
-				to = *frame.To
-			}
-			windows = append(windows, livealgo.FinalWindow{
-				From: from, To: to, Kept: frame.Kept, Exact: exact, Sentences: cur,
-			})
-			cur = nil
-		case wire.TFDone:
-			if len(cur) > 0 {
-				windows = append(windows, livealgo.FinalWindow{
-					From: at, To: chunkEnd, Exact: exact, Sentences: cur,
-				})
-			}
-			return windows, nil
-		case wire.TFError:
-			if frame.Fatal {
-				return nil, fmt.Errorf("transcription replay: %s", frame.Code)
-			}
+	return nil
+}
+
+func hubSegments(in []livealgo.TranscriptSegment) []docwriter.HubSegment {
+	out := make([]docwriter.HubSegment, len(in))
+	for i, sg := range in {
+		out[i] = docwriter.HubSegment{
+			Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N,
+			Source: "hub", Echo: sg.Echo, Speaker: string(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
 		}
 	}
+	return out
+}
+
+func algoSegments(in []docwriter.HubSegment) []livealgo.TranscriptSegment {
+	out := make([]livealgo.TranscriptSegment, len(in))
+	for i, sg := range in {
+		out[i] = livealgo.TranscriptSegment{
+			Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+			Echo: sg.Echo, Speaker: livealgo.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+		}
+	}
+	return out
 }
 
 // Document-store adapters used by the final pass. Isolated tests construct
@@ -509,6 +632,32 @@ func (a *runtimeApp) updateTranscription(ctx context.Context, id string, fn func
 	return st.UpdateTranscription(ctx, id, fn)
 }
 
+func (a *runtimeApp) finishTranscription(ctx context.Context, id string, end func(*docwriter.TranscriptionInfo)) error {
+	st, ok := a.docs.(interface {
+		FinishTranscription(context.Context, string, func(*docwriter.TranscriptionInfo)) error
+	})
+	if !ok {
+		return docwriter.ErrNotFound
+	}
+	return st.FinishTranscription(ctx, id, end)
+}
+
+// releaseAudio deletes the hub's audio of recording id once its minutes need it no more (docwriter.AudioDue) and notes
+// when. What fails is tried again by the coordinator's next look: deleting twice is no error.
+func (a *runtimeApp) releaseAudio(ctx context.Context, id string, state *docwriter.RecordingState) {
+	if a.audio == nil || !docwriter.AudioDue(state) || a.audio.Delete(ctx, id) != nil {
+		return
+	}
+	now := time.Now().UTC()
+	_ = a.updateTranscription(ctx, id, func(tr *docwriter.TranscriptionInfo) (bool, error) {
+		if !tr.AudioGoneAt.IsZero() {
+			return false, nil
+		}
+		tr.AudioGoneAt = now
+		return true, nil
+	})
+}
+
 func (a *runtimeApp) readHubTranscript(ctx context.Context, id string) (docwriter.HubTranscript, error) {
 	if a == nil || a.docs == nil {
 		return docwriter.HubTranscript{}, docwriter.ErrNotFound
@@ -533,4 +682,14 @@ func (a *runtimeApp) writeHubTranscriptFinal(ctx context.Context, id, timing str
 		return docwriter.HubTranscript{}, docwriter.ErrNotFound
 	}
 	return st.WriteHubTranscriptFinal(ctx, id, timing, segs)
+}
+
+func (a *runtimeApp) saveHubReplay(ctx context.Context, id string, replay docwriter.HubReplay) error {
+	st, ok := a.docs.(interface {
+		SaveHubReplay(context.Context, string, docwriter.HubReplay) error
+	})
+	if !ok {
+		return docwriter.ErrNotFound
+	}
+	return st.SaveHubReplay(ctx, id, replay)
 }

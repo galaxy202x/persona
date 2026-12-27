@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/channelpace"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -136,5 +137,71 @@ func TestLedgerConnectedCatchUpDoesNotDowngradeAnnouncement(t *testing.T) {
 	}
 	if pending := result.Pending()[newer.ID]; !pending.CreatedAt.Equal(newer.CreatedAt) {
 		t.Fatalf("pending occurrence was downgraded to %s", pending.CreatedAt)
+	}
+}
+
+func TestLedgerUnfollowZeroValueAndUnfollowedIsSafe(t *testing.T) {
+	var zero channelpace.Ledger
+	if zero.Unfollow("m1", "s1") {
+		t.Fatal("unfollowing on zero Ledger reported last follower")
+	}
+	if zero.Followers("m1", "s1") != 0 {
+		t.Fatalf("followers = %d, want 0", zero.Followers("m1", "s1"))
+	}
+
+	var l channelpace.Ledger
+	if !l.Follow("m1", "s1") {
+		t.Fatal("first follow did not report first")
+	}
+	if !l.Unfollow("m1", "s1") {
+		t.Fatal("unfollowing the sole follower did not report last")
+	}
+	if l.Unfollow("m1", "s1") {
+		t.Fatal("duplicate unfollow falsely reported last follower")
+	}
+	if l.Unfollow("m1", "never-followed") {
+		t.Fatal("unfollowing an unknown session falsely reported last follower")
+	}
+	if l.Followers("m1", "s1") != 0 || len(l.FollowKeys()) != 0 {
+		t.Fatalf("unexpected remaining followers: count=%d keys=%v", l.Followers("m1", "s1"), l.FollowKeys())
+	}
+}
+
+func TestLedgerReopenScreenEndPreservesNewerEndedOccurrence(t *testing.T) {
+	var l channelpace.Ledger
+	now := time.Unix(500, 0).UTC()
+	older := proto.Interaction{ID: "ix_screen", CreatedAt: now.Add(-10 * time.Second)}
+	newer := proto.Interaction{ID: "ix_screen", CreatedAt: now}
+	next := proto.Interaction{ID: "ix_screen", CreatedAt: now.Add(10 * time.Second)}
+
+	l.ApplyEnded(newer, now)
+	if !l.Ended(newer.ID) || !l.EndedAt(newer.ID).Equal(newer.CreatedAt) {
+		t.Fatalf("ended state not recorded: ended=%v at=%v", l.Ended(newer.ID), l.EndedAt(newer.ID))
+	}
+
+	// A stale/delayed escalation for an older occurrence must not clear a newer ended marker.
+	l.ReopenScreenEnd(older)
+	if !l.Ended(newer.ID) || !l.EndedAt(newer.ID).Equal(newer.CreatedAt) {
+		t.Fatalf("stale ReopenScreenEnd cleared newer ended marker: ended=%v at=%v", l.Ended(newer.ID), l.EndedAt(newer.ID))
+	}
+	if !l.EndedFor(newer) {
+		t.Fatal("newer ended occurrence is no longer suppressed after stale ReopenScreenEnd")
+	}
+
+	// A strictly newer occurrence still clears the earlier ended marker.
+	l.ReopenScreenEnd(next)
+	if l.Ended(newer.ID) || !l.EndedAt(newer.ID).IsZero() {
+		t.Fatalf("newer ReopenScreenEnd failed to clear older ended marker: ended=%v at=%v", l.Ended(newer.ID), l.EndedAt(newer.ID))
+	}
+}
+
+func TestLedgerForgetEndedHandlesZeroTimestampAsk(t *testing.T) {
+	var l channelpace.Ledger
+	now := time.Unix(600, 0).UTC()
+	ts := now.Add(-5 * time.Second)
+	l.NoteEnded(&channel.Ask{ID: "ix_1", Channel: "ch1", CreatedAt: ts}, now)
+	l.ForgetEnded("ch1", &channel.Ask{ID: "ix_1"})
+	if got := l.EndedAsks("ch1", now); len(got) != 0 {
+		t.Fatalf("legacy zero-timestamp ForgetEnded left %d ended asks", len(got))
 	}
 }

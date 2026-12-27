@@ -101,7 +101,6 @@ func (s *Service) logicalLeadPinPick(ctx context.Context, machine, sid, execMach
 			return s.models().LauncherAgent(models.WithUnhidden(ctx, name), on, name)
 		},
 		func(on, name string) (string, error) {
-			t, err := s.logicalTarget(ctx, on, name)
-			return t.Engine, err
+			return s.segmentEngine(ctx, on)(name)
 		}, s.models().LauncherLeavesProfile(ctx))
 }

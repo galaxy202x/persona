@@ -77,7 +77,7 @@ func (d *DB) AdmitTaskEstimateRound(ctx context.Context, round, plan, todo, sess
 func (d *DB) AcceptTaskEstimateRound(ctx context.Context, round, todo string, completed time.Time, actual int) error {
 	_, err := d.pool.Exec(ctx, `
 		UPDATE task_estimate_rounds r SET completed_at = $3, accepted_at = t.done_at, actual_minutes = $4
-		FROM todos t, task_brief_todos l, task_briefs b
+		FROM `+todosTable+` t, task_brief_todos l, task_briefs b
 		WHERE r.round_id = $1 AND r.todo_id = $2 AND r.accepted_at IS NULL
 		  AND r.admitted_at IS NOT NULL AND $3 >= r.admitted_at AND $4 > 0
 		  AND t.id = r.todo_id AND t.done_at >= r.admitted_at AND t.done_by = $6 AND t.start_error = ''
@@ -97,7 +97,7 @@ func (d *DB) ReconcileTaskEstimateRounds(ctx context.Context, c TaskEstimateCoho
 	rows, err := d.pool.Query(ctx, `
 		SELECT r.round_id, r.todo_id, completion.event
 		FROM task_estimate_rounds r
-		JOIN todos t ON t.id = r.todo_id
+		JOIN `+todosTable+` t ON t.id = r.todo_id
 		JOIN task_brief_todos l ON l.todo_id = r.todo_id AND l.brief_id = r.brief_id
 		JOIN task_briefs b ON b.id = r.brief_id
 		CROSS JOIN LATERAL (
@@ -163,7 +163,7 @@ type TaskEstimateSample struct {
 func (d *DB) RecentTaskEstimateSamples(ctx context.Context, c TaskEstimateCohort, since, now time.Time, limit int) ([]TaskEstimateSample, error) {
 	rows, err := d.pool.Query(ctx, `
 		SELECT r.machine_id, r.repository, r.actual_minutes
-		FROM task_estimate_rounds r JOIN todos t ON t.id = r.todo_id
+		FROM task_estimate_rounds r JOIN `+todosTable+` t ON t.id = r.todo_id
 		WHERE r.kind = $1 AND r.read_only = $2 AND r.role = $3 AND r.tier = $4
 		  AND r.accepted_at >= $5 AND r.accepted_at <= $6 AND r.actual_minutes IS NOT NULL
 		  AND t.done_at = r.accepted_at AND t.done_by = $8 AND t.start_error = ''

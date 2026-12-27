@@ -8,6 +8,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memrecall"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -126,6 +127,7 @@ func (e Entry) Assistant(lang string) proto.AssistantEntry {
 		ID: proto.AssistantEntryID(ExtensionEntryIDPrefix + e.record.ID), Text: e.Guarded(lang),
 		OriginSpace: e.record.OriginSpace, Category: slices.Clone(e.record.Categories), Tag: slices.Clone(e.record.Subjects),
 		Scope: proto.AssistantEntryScope{Executor: "any", Personal: personal}, Status: "active", MemoryExtension: e.source,
+		MemoryDomain: d,
 	}
 	if e.where != nil {
 		w := *e.where
@@ -152,17 +154,94 @@ func (e Entry) Assistant(lang string) proto.AssistantEntry {
 
 // Scene is computed by the hub. A tool or provider may narrow it, never widen it.
 type Scene struct {
-	taskContext    bool
-	params         wire.MemoryEntriesParams
-	assembly       string
-	receiverDomain string
-	boundProjects  []string
+	taskContext     bool
+	params          wire.MemoryEntriesParams
+	assembly        string
+	receiverDomain  string
+	boundProjects   []string
+	confirmedTopics []string
 }
 
 // NewScene snapshots the receiver's scope independently of later configuration edits.
 func NewScene(space, domain string, projects []string, assembly string) Scene {
 	bound := slices.Clone(projects)
 	return Scene{params: wire.MemoryEntriesParams{Space: space, Domain: domain, Projects: bound}, assembly: assembly, receiverDomain: domain, boundProjects: bound}
+}
+
+// WithCallerScene attaches the authoritative caller_scene (normalizing empty or
+// unrecognized values fail-closed to wire.MemoryCallerSceneWorkSpace).
+func (s Scene) WithCallerScene(sc wire.MemoryCallerScene) Scene {
+	s.params.CallerScene = sceneuse.NormalizeCallerScene(sc)
+	s.params.AuthorizedTiers = sceneuse.NormalizeAuthorizedTiers(s.params.CallerScene, s.params.AuthorizedTiers)
+	return s
+}
+
+// WithAuthorizedTiers attaches optional explicit tier grants ("life", "health")
+// honored only when CallerScene is wire.MemoryCallerSceneThirdPartyExt.
+func (s Scene) WithAuthorizedTiers(tiers []string) Scene {
+	s.params.AuthorizedTiers = sceneuse.NormalizeAuthorizedTiers(s.params.CallerScene, tiers)
+	return s
+}
+
+// WithConfirmedTopic records the owner-confirmed topic categories for an
+// OwnerStarted handoff so category-only entries can be rechecked by usage rules
+// without ever admitting life/health domain entries.
+func (s Scene) WithConfirmedTopic(topics []string) Scene {
+	s.confirmedTopics = slices.Clone(topics)
+	return s
+}
+
+// WithRecallTopic records a verified conversation's tagged categories for
+// on-topic category recall outside named work spaces and outward/handoff scenes.
+func (s Scene) WithRecallTopic(role int, known bool, topics []string) Scene {
+	if role != RoleRecall || !known || len(topics) == 0 || s.InSpace() {
+		return s
+	}
+	switch s.CallerScene() {
+	case wire.MemoryCallerSceneOutward, wire.MemoryCallerSceneDevAgentHandoff,
+		wire.MemoryCallerSceneLockscreenPush, wire.MemoryCallerSceneThirdPartyExt:
+		return s
+	}
+	s.confirmedTopics = slices.Clone(topics)
+	return s
+}
+
+// ResolveAssemblyCallerScene maps a platform assembly context to one of the
+// eight closed caller scenes, failing closed to wire.MemoryCallerSceneWorkSpace
+// whenever the context is ambiguous or unverified.
+func ResolveAssemblyCallerScene(assemblyRole int, memoryRole, space string, spaceKnown bool, domain string, outward, background bool) wire.MemoryCallerScene {
+	if outward || assemblyRole == RoleInbox {
+		return wire.MemoryCallerSceneOutward
+	}
+	role := strings.ToLower(strings.TrimSpace(memoryRole))
+	if assemblyRole == RoleHandOff || assemblyRole == RoleHandOffRules || role == "worker" {
+		return wire.MemoryCallerSceneDevAgentHandoff
+	}
+	if background || role == "background" || !spaceKnown {
+		return wire.MemoryCallerSceneWorkSpace
+	}
+	sp := strings.ToLower(strings.TrimSpace(space))
+	dom := strings.ToLower(strings.TrimSpace(domain))
+	if dom == "work" || dom == "workspace" {
+		return wire.MemoryCallerSceneWorkSpace
+	}
+	if (sp == "health" && dom != "" && dom != "health") || ((sp == "life" || sp == "personal") && dom == "health") {
+		return wire.MemoryCallerSceneWorkSpace
+	}
+	if sp != "" {
+		if dom == "life" || dom == "personal" || dom == "health" || (dom == "" && (sp == "life" || sp == "personal" || sp == "health")) {
+			return wire.MemoryCallerSceneOwnerPrivateSpace
+		}
+		return wire.MemoryCallerSceneWorkSpace
+	}
+	switch role {
+	case "main":
+		return wire.MemoryCallerSceneOwnerMain
+	case "leader":
+		return wire.MemoryCallerSceneOwnerLeader
+	default:
+		return wire.MemoryCallerSceneWorkSpace
+	}
 }
 
 func (s Scene) WithQuery(query string) Scene {
@@ -175,9 +254,15 @@ func (s Scene) ForTask() Scene {
 	s.taskContext = true
 	return s
 }
-func (s Scene) InSpace() bool      { return s.params.Space != "" }
-func (s Scene) HasDomain() bool    { return s.params.Domain != "" }
-func (s Scene) Domain() string     { return s.params.Domain }
+func (s Scene) InSpace() bool   { return s.params.Space != "" }
+func (s Scene) HasDomain() bool { return s.params.Domain != "" }
+func (s Scene) Domain() string  { return s.params.Domain }
+func (s Scene) CallerScene() wire.MemoryCallerScene {
+	return sceneuse.NormalizeCallerScene(s.params.CallerScene)
+}
+func (s Scene) AuthorizedTiers() []string {
+	return slices.Clone(sceneuse.NormalizeAuthorizedTiers(s.params.CallerScene, s.params.AuthorizedTiers))
+}
 func (s Scene) Projects() []string { return slices.Clone(s.params.Projects) }
 
 // An unclassified record from an older provider needs affirmative evidence
@@ -207,7 +292,38 @@ func projectIn(projects []string, raw string) bool {
 	return slug != "" && slices.ContainsFunc(projects, func(p string) bool { return memrecall.NormalizeProject(p) == slug })
 }
 
+func (s Scene) allowTrackOrConfirmedCategory(e Entry, privacy sceneuse.MemoryPrivacy) bool {
+	// Any non-public domain, personal/health origin space, or legacy track:life/health subject is strictly gated by caller_scene.
+	// Legacy track:portrait is additionally blocked in all named spaces and restricted non-owner scenes.
+	if sceneuse.ClassifyMemoryPrivacy(e.record.Domain, nil, e.record.OriginSpace, nil).IsSensitive() {
+		return false
+	}
+	sc := s.CallerScene()
+	restricted := s.InSpace() || sc == wire.MemoryCallerSceneDevAgentHandoff ||
+		sc == wire.MemoryCallerSceneOutward || sc == wire.MemoryCallerSceneLockscreenPush ||
+		sc == wire.MemoryCallerSceneThirdPartyExt
+	for _, subj := range e.record.Subjects {
+		low := strings.ToLower(strings.TrimSpace(subj))
+		if low == "track:health" || low == "track:life" || (restricted && low == "track:portrait") {
+			return false
+		}
+	}
+	if sc == wire.MemoryCallerSceneDevAgentHandoff && privacy.IsHealth() {
+		return false
+	}
+	if s.InSpace() && !privacy.IsHealth() && e.record.OriginSpace != "" && e.record.OriginSpace == s.params.Space {
+		return true
+	}
+	return len(s.confirmedTopics) > 0 && len(e.record.Categories) > 0 && OnTopic(e.record.Categories, true, true, s.confirmedTopics)
+}
+
 func (s Scene) Includes(e Entry) bool {
+	privacy := sceneuse.ClassifyMemoryPrivacy(e.record.Domain, e.record.Categories, e.record.OriginSpace, e.record.Subjects)
+	if !sceneuse.AllowMemoryInScene(privacy, s.params.CallerScene, s.params.Domain, s.params.AuthorizedTiers, false) {
+		if !s.allowTrackOrConfirmedCategory(e, privacy) {
+			return false
+		}
+	}
 	d := e.domain()
 	if s.InSpace() && (s.receiverDomain == "" || s.receiverDomain == "work" && d == "" && !s.legacyWorkScope(e)) {
 		return false
@@ -254,6 +370,20 @@ func (s Scene) Includes(e Entry) bool {
 	return !scoped
 }
 
+// FilterEntries returns a detached slice containing only entries permitted by s.Includes.
+func (s Scene) FilterEntries(entries []Entry) []Entry {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make([]Entry, 0, len(entries))
+	for _, e := range entries {
+		if s.Includes(e) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 func (s Scene) Entries(entries []Entry, lang string) []proto.AssistantEntry {
 	out := make([]proto.AssistantEntry, 0, len(entries))
 	for _, e := range entries {
@@ -271,6 +401,10 @@ func (s *Scene) Narrow(domain string, layers []string, project string) bool {
 	}
 	if domain != "" {
 		if s.params.Domain != "" && s.params.Domain != domain && domain != "general" {
+			return false
+		}
+		if privacy := sceneuse.ClassifyMemoryPrivacy(domain, nil, "", nil); privacy.IsSensitive() &&
+			!sceneuse.AllowMemoryInScene(privacy, s.params.CallerScene, s.params.Domain, s.params.AuthorizedTiers, false) {
 			return false
 		}
 		s.params.Domain = domain

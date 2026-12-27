@@ -72,6 +72,26 @@ func TestPlanPermissionCustodyHelpers(t *testing.T) {
 	if !HasRestrictedWriterCustody(ctx, h, "todo_1", noAgents) {
 		t.Fatal("explicit workspace custody must restrict bypass escalation")
 	}
+
+	// Linked read-only stage sessions in todo.Agents must neither grant bypass custody nor trigger restricted writer custody.
+	roOnly := permTestHost{
+		doc: &assistantwire.RolePipeline{
+			StageSessions: []assistantwire.RolePipelineStageSession{
+				{StageIndex: 0, MachineID: "m1", SessionID: "s-ro", ReadOnly: true},
+			},
+		},
+		launched: map[[2]string]assistantwire.ResolvedLaunchWire{
+			{"m1", "s-ro"}: {Capability: "readonly", LegacyMode: proto.ModePlan, Todo: "todo_1"},
+		},
+	}
+	emitRO := func(fn func(string, string)) { fn("m1", "s-ro") }
+	if HasRestrictedWriterCustody(ctx, roOnly, "todo_1", emitRO) {
+		t.Fatal("linked readonly stage session must not mark todo as having restricted writer custody")
+	}
+	roOnly.launched[[2]string{"m1", "s-ro"}] = assistantwire.ResolvedLaunchWire{Capability: "full", LegacyMode: proto.ModeBypass, Todo: "todo_1"}
+	if HasBypassWriterCustody(ctx, roOnly, "todo_1", emitRO) {
+		t.Fatal("linked readonly stage session must not grant bypass writer custody")
+	}
 }
 
 func TestMatchPlanTaskIndex(t *testing.T) {
@@ -104,5 +124,123 @@ func TestMatchPlanTaskIndex(t *testing.T) {
 		if index != tc.index || named != tc.named || clear != tc.clear {
 			t.Errorf("%s: got %d, %v, %v; want %d, %v, %v", tc.name, index, named, clear, tc.index, tc.named, tc.clear)
 		}
+	}
+}
+
+func TestStagePermissionDecisionMatrix(t *testing.T) {
+	const (
+		bypass  = proto.ModeBypass
+		edits   = string(proto.DriverPermissionModeAcceptEdits)
+		defMode = proto.ModeDefault
+	)
+	for _, tc := range []struct {
+		name           string
+		hasBypass      bool
+		hasRestricted  bool
+		planOK         bool
+		planReadonly   bool
+		planDeferred   bool
+		planPerm       string
+		planCap        string
+		globalTier     string
+		callerCeiling  string
+		callerRestrict bool
+		roleMode       string
+		wantMode       string
+		wantCap        string
+	}{
+		{
+			name:   "initial writer inherits global full access when unrestricted",
+			planOK: true, globalTier: bypass, callerCeiling: "full",
+			wantMode: bypass, wantCap: "full",
+		},
+		{
+			name:   "initial writer respects lower explicit role permission mode under global full access",
+			planOK: true, globalTier: bypass, callerCeiling: "full", roleMode: edits,
+			wantMode: "", wantCap: "",
+		},
+		{
+			name:   "initial writer fails closed when global tier is acceptEdits",
+			planOK: true, globalTier: edits, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when global tier is default",
+			planOK: true, globalTier: defMode, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when caller is restricted (guest/inbox/outward/taint)",
+			planOK: true, globalTier: bypass, callerCeiling: "full", callerRestrict: true,
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when caller ceiling is below full",
+			planOK: true, globalTier: bypass, callerCeiling: "workspace",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when plan explicitly requests workspace capability",
+			planOK: true, planCap: "workspace", globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when plan explicitly requests acceptEdits",
+			planOK: true, planPerm: edits, globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when plan is readonly or deferred",
+			planOK: true, planReadonly: true, globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:   "initial writer fails closed when plan is unread or ambiguous",
+			planOK: false, globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:          "restricted prior writer never escalates even under global full access",
+			hasRestricted: true, planOK: true, globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+		{
+			name:      "prior bypass custody preserves bypass under explicit bypass plan even if global tier is default",
+			hasBypass: true, planOK: true, planPerm: bypass, globalTier: defMode, callerCeiling: "workspace",
+			wantMode: bypass, wantCap: "full",
+		},
+		{
+			name:      "prior bypass custody fails closed when plan restricts writes",
+			hasBypass: true, planOK: true, planPerm: edits, globalTier: bypass, callerCeiling: "full",
+			wantMode: "", wantCap: "workspace",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotMode, gotCap := StagePermissionDecision(
+				tc.hasBypass, tc.hasRestricted,
+				tc.planOK, tc.planReadonly, tc.planDeferred,
+				tc.planPerm, tc.planCap,
+				tc.globalTier, tc.callerCeiling,
+				tc.callerRestrict, tc.roleMode,
+			)
+			if gotMode != tc.wantMode || gotCap != tc.wantCap {
+				t.Fatalf("StagePermissionDecision() = (%q, %q), want (%q, %q)", gotMode, gotCap, tc.wantMode, tc.wantCap)
+			}
+		})
+	}
+}
+
+func TestPreserveWritablePlanTaskAndSkipReadonlyStageConfirmation(t *testing.T) {
+	if !PreserveWritablePlanTask(true, false) {
+		t.Fatal("writable pipeline starting with readonly Stage 0 must preserve persisted TaskPlan permissions")
+	}
+	if PreserveWritablePlanTask(true, true) || PreserveWritablePlanTask(false, false) {
+		t.Fatal("only readonly Stage 0 on a writable task should defer plan mutation")
+	}
+	if !SkipReadonlyStageConfirmation(true, false, proto.ModePlan) {
+		t.Fatal("readonly Stage 0 plan preview must not overwrite writable pipeline task permissions")
+	}
+	if SkipReadonlyStageConfirmation(true, true, proto.ModePlan) || SkipReadonlyStageConfirmation(false, false, proto.ModePlan) || SkipReadonlyStageConfirmation(true, false, proto.ModeBypass) {
+		t.Fatal("SkipReadonlyStageConfirmation matched unexpectedly")
 	}
 }

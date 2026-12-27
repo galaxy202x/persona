@@ -13,7 +13,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import persona.core.contracts.api.ProviderAdded
 import persona.core.contracts.api.ProviderPreset
 import persona.core.designsystem.*
-import persona.core.designsystem.icons.PhIcons
+import persona.core.designsystem.icons.PersonaIcons
 
 // "New model provider"'s wizard on a hub with built-in presets (docs/assistant/onboarding.md 4.3 "Three routes" B, the web's ProviderWizard):
 // ① the providers to pick from, ② the key, ③ what now runs on it. The state is NewProviderModel.
@@ -69,10 +69,10 @@ internal fun LazyListScope.pickStep(
             val groupRow = row++
             item("pick-group-${g.id}") {
                 JGroupItem(GroupPosition.of(groupRow, rows)) {
-                    JRow(g.title, leadingIcon = PhIcons.Sparkle,
+                    JRow(g.title, leadingIcon = PersonaIcons.ai,
                         subtitle = listOfNotNull(g.detail, g.presets.joinToString(" · ") { it.variantTitle }).joinToString("\n").ifEmpty { null },
                         subtitleLines = 3,
-                        trailing = { JIcon(if (open) PhIcons.CaretUp else PhIcons.CaretDown, null, decorative = true, tint = PersonaTheme.palette.ink3) },
+                        trailing = { JIcon(if (open) PersonaIcons.collapse else PersonaIcons.expand, null, decorative = true, tint = PersonaTheme.palette.ink3) },
                         selected = open, onClick = { onToggleGroup(g.id) })
                 }
             }
@@ -91,7 +91,7 @@ internal fun LazyListScope.pickStep(
             val presetRow = row++
             item("pick-${p.id}") {
                 JGroupItem(GroupPosition.of(presetRow, rows)) {
-                    JRow(p.title, leadingIcon = if (p.builtin) PhIcons.Sparkle else PhIcons.PuzzlePiece,
+                    JRow(p.title, leadingIcon = if (p.builtin) PersonaIcons.ai else PersonaIcons.skills,
                         subtitle = listOfNotNull(p.description?.takeIf { it.isNotBlank() }, presetSubtitle(res, p).takeUnless { p.builtin }).joinToString("\n").ifEmpty { null },
                         subtitleLines = 3, value = if (p.builtin) null else stringResource(R.string.settings_onb_extension_badge), onClick = { onPick(p.id) })
                 }
@@ -100,7 +100,7 @@ internal fun LazyListScope.pickStep(
     }
     item("pick-custom") {
         JGroupItem(GroupPosition.of(rows - 1, rows)) {
-            JRow(stringResource(R.string.settings_onb_custom), leadingIcon = PhIcons.LinkSimple, subtitle = stringResource(R.string.settings_onb_custom_detail),
+            JRow(stringResource(R.string.settings_onb_custom), leadingIcon = PersonaIcons.link, subtitle = stringResource(R.string.settings_onb_custom_detail),
                 subtitleLines = 3, onClick = { onPick(null) })
         }
     }
@@ -119,7 +119,7 @@ internal fun LazyListScope.keyStep(
     val draft = state.draft
     item("key-preset") {
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
-            JRow(preset.title, leadingIcon = if (preset.builtin) PhIcons.Sparkle else PhIcons.PuzzlePiece,
+            JRow(preset.title, leadingIcon = if (preset.builtin) PersonaIcons.ai else PersonaIcons.skills,
                 subtitle = if (preset.builtin) presetHost(preset) else stringResource(R.string.settings_src_provider_preset_note, preset.extension))
         }
     }
@@ -139,7 +139,7 @@ internal fun LazyListScope.keyStep(
     preset.signupLink?.let { link ->
         item("key-where") {
             val uri = LocalUriHandler.current
-            JTextButton(stringResource(R.string.settings_onb_where_key), { val _ = runCatching { uri.openUri(link) } }, icon = PhIcons.ArrowSquareOut)
+            JTextButton(stringResource(R.string.settings_onb_where_key), { val _ = runCatching { uri.openUri(link) } }, icon = PersonaIcons.openExternal)
         }
     }
     item("key-test") { KeyTestStatus(state, preset, onRetest) }
@@ -164,7 +164,7 @@ internal fun LazyListScope.keyStep(
         JGroupItem(GroupPosition.Single, Modifier.padding(top = Tokens.Space.m)) {
             JRow(stringResource(R.string.settings_onb_more_options),
                 value = if (more) null else stringResource(if (state.hubNames) R.string.settings_onb_more_options_badge else R.string.settings_src_provider_default_model),
-                trailing = { JIcon(if (more) PhIcons.CaretUp else PhIcons.CaretDown, null, decorative = true, tint = PersonaTheme.palette.ink3) }, onClick = onMore)
+                trailing = { JIcon(if (more) PersonaIcons.collapse else PersonaIcons.expand, null, decorative = true, tint = PersonaTheme.palette.ink3) }, onClick = onMore)
         }
     }
     if (more) {
@@ -229,7 +229,7 @@ internal fun LazyListScope.doneStep(state: NewProviderState, added: WizardAdded)
         val direct = state.selected?.runsClaude == false
         JEmptyState(stringResource(R.string.settings_onb_done_title, added.result.title),
             if (direct) stringResource(R.string.settings_onb_direct_note)
-            else summary.assigned?.text() ?: stringResource(R.string.settings_onb_done_pick_later), icon = PhIcons.CheckCircle)
+            else summary.assigned?.text() ?: stringResource(R.string.settings_onb_done_pick_later), icon = PersonaIcons.success)
         summary.kept.forEach { SettingsCaption(it.text(), Modifier.padding(horizontal = rowPadding, vertical = Tokens.Space.xs)) }
         if (!direct && stillNoClaude(added, state.readiness)) {
             val words = when {
@@ -238,7 +238,7 @@ internal fun LazyListScope.doneStep(state: NewProviderState, added: WizardAdded)
                 machine != null -> stringResource(R.string.settings_onb_done_no_claude_kept, machine)
                 else -> stringResource(R.string.settings_onb_done_no_claude_kept_any)
             }
-            JNotice(words, status = Status.NeedsYou, icon = PhIcons.Warning, actionLabel = stringResource(R.string.settings_onb_how_install), onAction = { help = true })
+            JNotice(words, status = Status.NeedsYou, icon = PersonaIcons.error, actionLabel = stringResource(R.string.settings_onb_how_install), onAction = { help = true })
         }
         if (help) ReadinessHelpDialog(ReadinessHelp.InstallClaude, machine, onDismiss = { help = false }, onAction = { help = false }, canConnectModel = false)
     }

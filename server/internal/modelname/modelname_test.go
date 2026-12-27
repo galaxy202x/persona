@@ -13,6 +13,7 @@ import (
 type fixture struct {
 	Display [][3]string `json:"display"`
 	Same    [][3]any    `json:"same"`
+	Compact [][2]string `json:"compact"`
 }
 
 func load(t *testing.T) fixture {
@@ -25,7 +26,7 @@ func load(t *testing.T) fixture {
 	if err := json.Unmarshal(raw, &f); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.Display) == 0 || len(f.Same) == 0 {
+	if len(f.Display) == 0 || len(f.Same) == 0 || len(f.Compact) == 0 {
 		t.Fatal("the fixture has no cases")
 	}
 	return f
@@ -47,6 +48,14 @@ func TestSameMatchesTheSharedFixture(t *testing.T) {
 		picked, answered, want := c[0].(string), c[1].(string), c[2].(bool)
 		if got := modelname.Same(picked, answered); got != want {
 			t.Errorf("Same(%q, %q) = %v, want %v", picked, answered, got, want)
+		}
+	}
+}
+
+func TestCompactDisplayMatchesTheSharedFixture(t *testing.T) {
+	for _, c := range load(t).Compact {
+		if got := modelname.CompactDisplay(c[0]); got != c[1] {
+			t.Errorf("CompactDisplay(%q) = %q, want %q", c[0], got, c[1])
 		}
 	}
 }

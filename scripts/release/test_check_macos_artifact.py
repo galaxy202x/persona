@@ -321,6 +321,84 @@ class CheckApp(AppFixture):
         with self.assertRaises(cma.CheckError):
             cma.check_app(str(self.app), FakeTools({"outside": UNIVERSAL_15}))
 
+    def test_malformed_xml_info_plist_raises_check_error(self):
+        self.bundle(self.app, "Persona")
+        (self.app / "Contents/Info.plist").write_bytes(b"<?xml version='1.0'?><plist><dict><key>unclosed")
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+
+    def test_asar_rejects_header_and_data_offset_overlap(self):
+        pkg_bytes = b'{"name":"persona-desktop","main":"dist/main.js"}'
+        header_bytes = json.dumps({
+            "files": {
+                "package.json": {"size": len(pkg_bytes), "offset": "0"},
+                "dist": {"files": {"main.js": {"size": 1, "offset": "0"}}},
+            }
+        }, separators=(",", ":")).encode("utf-8")
+        # Construct an ASAR where header_size places data_offset inside the header JSON bytes.
+        bad_header_size = 8
+        overlapping = struct.pack("<IIII", 4, bad_header_size, 4, len(header_bytes)) + header_bytes + pkg_bytes
+        self.bundle(self.app, "Persona", asar_bytes=overlapping, asar_integrity=True)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("overlap" in f.lower() or "header" in f.lower() for f in failures), failures)
+
+    def test_bundle_and_asar_reject_intermediate_parent_directory_symlinks(self):
+        # 1. Symlinked Contents/MacOS directory for the bundle executable.
+        self.bundle(self.app, "Persona")
+        outside_dir = self.root / "outside-bin"
+        outside_dir.mkdir()
+        (outside_dir / "Persona").write_bytes(b"outside binary")
+        macos_dir = self.app / "Contents/MacOS"
+        (macos_dir / "Persona").unlink()
+        macos_dir.rmdir()
+        macos_dir.symlink_to(outside_dir)
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+
+        # 2. Symlinked intermediate directory under Contents/Resources/app.asar.unpacked.
+        self.app = self.root / "PersonaUnpacked.app"
+        pkg_bytes = b'{"name":"persona-desktop","main":"dist/main.js"}'
+        main_bytes = b"console.log('unpacked');\n"
+        header_bytes = json.dumps({
+            "files": {
+                "package.json": {"size": len(pkg_bytes), "offset": "0"},
+                "dist": {"files": {"main.js": {"size": len(main_bytes), "unpacked": True}}},
+            }
+        }, separators=(",", ":")).encode("utf-8")
+        padded = header_bytes + b"\x00" * ((4 - len(header_bytes) % 4) % 4)
+        asar = struct.pack("<IIII", 4, 8 + len(padded), 4 + len(padded), len(header_bytes)) + padded + pkg_bytes
+        self.bundle(self.app, "Persona", asar_bytes=asar, asar_integrity=True)
+        outside_dist = self.root / "outside-dist"
+        outside_dist.mkdir()
+        (outside_dist / "main.js").write_bytes(main_bytes)
+        unpacked_root = self.app / "Contents/Resources/app.asar.unpacked"
+        unpacked_root.mkdir(parents=True, exist_ok=True)
+        (unpacked_root / "dist").symlink_to(outside_dist)
+        failures = cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+        self.assertTrue(any("dist/main.js" in f for f in failures), failures)
+
+    def test_symlinked_plugins_dir_and_appex_bundle_are_rejected(self):
+        self.bundle(self.app, "Persona")
+        outside_plugins = self.root / "outside-plugins"
+        outside_ext = outside_plugins / "Widget.appex"
+        self.bundle(outside_ext, "Widget")
+
+        plugins = self.app / "Contents/PlugIns"
+        plugins.symlink_to(outside_plugins)
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15, "Widget": UNIVERSAL_15}))
+
+        plugins.unlink()
+        plugins.symlink_to(self.root / "missing-plugins")
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15}))
+
+        plugins.unlink()
+        plugins.mkdir()
+        (plugins / "Widget.appex").symlink_to(outside_ext)
+        with self.assertRaises(cma.CheckError):
+            cma.check_app(str(self.app), FakeTools({"Persona": UNIVERSAL_15, "Widget": UNIVERSAL_15}))
+
 
 class CheckDMG(AppFixture):
     def test_hdiutil_verify_must_accept_the_image(self):

@@ -130,8 +130,15 @@ internal fun NewAgentWorkspaceSheet(
 private fun LazyListScope.workspaceRows(
     sections: List<NewAgentWorkspaceSection>, picked: AgentWorkspace?, enabled: Boolean, onPick: (AgentWorkspace) -> Unit,
 ) {
-    for (section in sections) {
-        item("workspaces-group:${section.key}") {
+    for ((position, section) in sections.withIndex()) {
+        val group = section.project?.group
+        if (group != sections.getOrNull(position - 1)?.project?.group && section.heading != null) {
+            item("workspace-projects:${section.key}") {
+                JSectionHeader(group?.name ?: stringResource(R.string.agents_other_projects))
+            }
+        }
+        val only = section.rows.singleOrNull()
+        if (group == null || only?.kind != NewAgentWorkspaceKind.Folder || section.heading != only.title) item("workspaces-group:${section.key}") {
             JSectionHeader(section.heading ?: stringResource(R.string.agents_workspace_other), sub = true)
         }
         itemsIndexed(section.rows, key = { _, row -> "workspace:${row.workspace.source}:${row.workspace.sourceId}" }) { index, row ->

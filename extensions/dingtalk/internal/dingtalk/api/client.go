@@ -144,10 +144,10 @@ func NotSent(err error) bool {
 	return errors.As(err, &dns)
 }
 
-// Refused says DingTalk answered and did not take the request (a 4xx other than a rate limit, or a receiver it
-// cannot reach): it was not delivered.
+// Refused says DingTalk answered and did not take the request (a 4xx other than a rate limit, a receiver it cannot
+// reach, or a card it turned down): it was not delivered.
 func Refused(err error) bool {
-	if errors.Is(err, ErrNotReachable) {
+	if errors.Is(err, ErrNotReachable) || errors.Is(err, ErrCardRefused) {
 		return true
 	}
 	var e *Error
@@ -168,24 +168,29 @@ func Unauthorized(err error) bool {
 
 // call posts body as JSON to path on the open platform and reads the answer into out (nil: dropped).
 func (c *Client) call(ctx context.Context, path string, token bool, body, out any) error {
-	err := c.callOnce(ctx, path, token, body, out)
+	return c.request(ctx, http.MethodPost, path, token, body, out)
+}
+
+// request is call with another method.
+func (c *Client) request(ctx context.Context, method, path string, token bool, body, out any) error {
+	err := c.callOnce(ctx, method, path, token, body, out)
 	var e *Error
 	if token && errors.As(err, &e) && e.Status == http.StatusUnauthorized {
 		// the token was expired or revoked before the local expiry: DingTalk refused it before doing anything, so
 		// one more try with a fresh token cannot duplicate the call
-		err = c.callOnce(ctx, path, token, body, out)
+		err = c.callOnce(ctx, method, path, token, body, out)
 	}
 	return err
 }
 
-func (c *Client) callOnce(ctx context.Context, path string, token bool, body, out any) error {
+func (c *Client) callOnce(ctx context.Context, method, path string, token bool, body, out any) error {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.opt.BaseURL+path, bytes.NewReader(raw))
+	req, err := http.NewRequestWithContext(ctx, method, c.opt.BaseURL+path, bytes.NewReader(raw))
 	if err != nil {
 		return err
 	}

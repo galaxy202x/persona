@@ -148,7 +148,7 @@ class PublishPolicyTests(unittest.TestCase):
         self.assertIn("github.event_name == 'push'", mirror)
         self.assertIn("inputs.mirror_to_distribution_repo == true", mirror)
         self.assertIn("secrets.EXTENSION_INDEX_DEPLOY_KEY", mirror)
-        self.assertIn("trap cleanup EXIT", mirror)
+        self.assertIn("""trap 'rm -f "$key_file"' EXIT""", mirror)
         self.assertIn('git push origin "HEAD:main"', mirror)
         self.assertIn("protected branch|repository rule|ruleset", mirror)
         self.assertIn('branch="catalog/sync-${GITHUB_SHA:0:10}-${GITHUB_RUN_ID}"', mirror)
@@ -216,6 +216,9 @@ class ExtensionsCiWiringTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.base.sha", guards)
         self.assertIn('git fetch --no-tags --filter=blob:none origin "$BASE_SHA"', guards)
         self.assertIn("manifest.py check-bump \"$BASE_SHA\"", guards)
+
+    def test_every_changed_extension_must_report_its_packaged_version(self):
+        self.assertIn('python3 -I scripts/extensions/check-program-version.py "$EXT_ID"', job(self.text, "test-extension"))
 
     def test_publisher_catalog_and_policy_tests_run_in_guards(self):
         guards = job(self.text, "guards")

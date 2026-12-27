@@ -89,8 +89,11 @@ func (c *changeWatch) Describe(bin Binary) string {
 // running until then, with no deadline: a background command that never ends
 // holds the restart until it is stopped.
 func (c *changeWatch) LogWait(logger *log.Logger, bin Binary) {
-	if !c.Logged {
-		c.Logged = true
+	if c == nil || c.Logged {
+		return
+	}
+	c.Logged = true
+	if logger != nil {
 		logger.Printf("agy runtime: %s; restarting once no agy session is working or running background work", c.Describe(bin))
 	}
 }

@@ -58,6 +58,7 @@
     <string name="settings_layout_action_agent_close">关闭 Agent</string>
     <string name="settings_layout_action_agent_delete">删除对话</string>
     <string name="settings_layout_action_worktree_new_child">新建子工作树</string>
+    <string name="settings_layout_action_worktree_project_groups">管理项目分组</string>
     <string name="settings_layout_action_worktree_rename">重命名工作树</string>
     <string name="settings_layout_action_worktree_copy_name">复制工作树名称</string>
     <string name="settings_layout_action_worktree_copy_path">复制工作树路径</string>

@@ -1,12 +1,16 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { expect, it } from "vitest";
+import { beforeAll, expect, it } from "vitest";
 import { actionSummary, type ToolStep, type WorkGroupNode } from "../../lib/work-groups";
 import { t } from "../../i18n";
-import { WorkGroup, type WorkProps } from "./WorkGroup";
+import { preloadWorkDetails, WorkGroup, type WorkProps } from "./WorkGroup";
 import { forgetExpanded, openExpanded } from "./expanded";
 import { presentAction } from "./ActionRow";
+
+beforeAll(async () => {
+  await preloadWorkDetails();
+});
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const tool = (id: string, name: string, input = {}): ToolStep => ({ kind: "tool", id, use: { id, seq: 1, role: "assistant", kind: "tool_use", tool_name: name, tool_use_id: id, tool_input: input }, images: [] });

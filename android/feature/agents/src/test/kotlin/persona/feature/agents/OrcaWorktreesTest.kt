@@ -121,4 +121,15 @@ class OrcaWorktreesTest {
         // A worktree the catalog does not list has no actions.
         assertNull(WorktreeGates.targetOf(listOf(terminal), listOf(main)))
     }
+
+    @Test fun worktreeParentChoicesDisambiguatePathsAndExcludeStaleOrAmbiguousRows() {
+        val first = main.copy(projectGroupId = "g", projectGroupName = "Mobile", projectGroupOrder = 1, projectOrder = 1)
+        val other = first.copy(sourceId = "another", cwd = "/other/app")
+        val bad = first.copy(sourceId = "bad")
+        val candidates = listOf(first, other, tree, bad, bad.copy(cwd = "/elsewhere"), first.copy(sourceId = "offline", available = false))
+        assertEquals(listOf(
+            WorktreeParent.Workspace(first.sourceId, "Mobile · app · /code/app"),
+            WorktreeParent.Workspace(other.sourceId, "Mobile · app · /other/app"),
+        ), parentChoices(candidates, target, folders = false, separator = " · "))
+    }
 }

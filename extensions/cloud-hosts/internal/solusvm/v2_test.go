@@ -2,6 +2,8 @@ package solusvm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -629,5 +631,42 @@ func TestV2CanceledContextAbortsWithoutWaiting(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Fatalf("blocking server received %d request(s), want 0", hits.Load())
+	}
+}
+
+func TestV2PinValidation(t *testing.T) {
+	_, srv := newV2Mock(t)
+	sum := sha256.Sum256(srv.Certificate().Raw)
+	h := hex.EncodeToString(sum[:])
+
+	for _, bad := range []string{"abc", h[:62], strings.Repeat("zz", 32)} {
+		if _, err := NewV2(V2Config{BaseURL: srv.URL, Token: v2TokenMain, PinSHA256: bad}); coretest.Code(err) != wire.CloudErrorCodeFailed {
+			t.Fatalf("invalid pin %q: got %v, want failed", bad, err)
+		}
+	}
+	// A custom HTTP client ignores PinSHA256, matching V1 and Virtualizor.
+	if _, err := NewV2(V2Config{BaseURL: srv.URL, Token: v2TokenMain, PinSHA256: "abc", HTTP: srv.Client()}); err != nil {
+		t.Fatalf("with custom HTTP client: %v", err)
+	}
+	// OpenSSL-formatted valid pin connects cleanly to the self-signed server.
+	var colonParts []string
+	for i := 0; i < len(h); i += 2 {
+		colonParts = append(colonParts, strings.ToUpper(h[i:i+2]))
+	}
+	a, err := NewV2(V2Config{BaseURL: srv.URL, Token: v2TokenMain, PinSHA256: "SHA256 Fingerprint=" + strings.Join(colonParts, ":")})
+	if err != nil {
+		t.Fatalf("valid OpenSSL pin rejected: %v", err)
+	}
+	list, _, err := a.Instances(context.Background())
+	if err != nil || len(list) != 3 {
+		t.Fatalf("pinned list: %d %v", len(list), err)
+	}
+	// A wrong valid pin refuses the server's certificate.
+	wrong, err := NewV2(V2Config{BaseURL: srv.URL, Token: v2TokenMain, PinSHA256: strings.Repeat("00", 32)})
+	if err != nil {
+		t.Fatalf("wrong pin NewV2: %v", err)
+	}
+	if _, _, err := wrong.Instances(context.Background()); coretest.Code(err) != wire.CloudErrorCodeFailed || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("wrong pin: %v", err)
 	}
 }

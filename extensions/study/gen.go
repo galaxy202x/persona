@@ -25,6 +25,9 @@ type modelAPI interface {
 // makeCards asks the hub's model for up to n cards from material. The material is clipped and fenced; the model's
 // answer is checked against the schema here too, since a model may ignore it.
 func makeCards(ctx context.Context, m modelAPI, title, material string, n int) ([]cardText, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if m == nil {
 		return nil, errors.New("没有模型可用：在扩展权限里允许使用模型")
 	}

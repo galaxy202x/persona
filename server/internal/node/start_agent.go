@@ -228,7 +228,7 @@ func (n *Node) canReclaimTimedOutStartPane(ctx context.Context, pane, kind, resu
 	_ = n.refreshHosts(ctx)
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if _, bound := n.panes[pane]; bound {
+	if n.panes.Session(pane) != "" {
 		return false
 	}
 	if _, kept := n.keptStarts[pane]; kept {

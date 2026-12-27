@@ -72,6 +72,7 @@ type stuckResumedSeedOpts struct {
 	noJudgeModel    bool
 	judgeFails      bool
 	secondAgent     bool
+	secondAgentBase bool
 	secondWorking   bool
 	secondNewRound  bool
 	agentWorking    bool
@@ -171,12 +172,15 @@ func seedStuckResumedDeployTask(t *testing.T, opts stuckResumedSeedOpts) (*assis
 
 	turnKey := "turn-1131#turn_duration"
 	roundsDoc := map[string]any{}
-	if opts.seedRoundBase {
-		roundsDoc[todoID] = map[string]any{
-			"links": []map[string]any{{
-				"machine": "box", "session": sid, "end": turnKey, "at": tReview.Add(time.Second),
-			}},
+	if opts.seedRoundBase || opts.secondAgentBase {
+		links := []map[string]any{}
+		if opts.seedRoundBase {
+			links = append(links, map[string]any{"machine": "box", "session": sid, "end": turnKey, "at": tReview.Add(time.Second)})
 		}
+		if opts.secondAgentBase {
+			links = append(links, map[string]any{"machine": "box", "session": secondSID, "end": "turn-peer-1", "at": tResumed.Add(time.Second)})
+		}
+		roundsDoc[todoID] = map[string]any{"links": links}
 	}
 	if err := database.PutSetting(ctx, "assistant.task_rounds", roundsDoc); err != nil {
 		t.Fatalf("seed task_rounds: %v", err)
@@ -391,7 +395,7 @@ func TestResumedNoNewWorkAcceptsAfterUpgrade(t *testing.T) {
 		},
 		{
 			name: "multi_agent_all_stopped_no_new_work",
-			opts: stuckResumedSeedOpts{ledgerMode: "matched", secondAgent: true},
+			opts: stuckResumedSeedOpts{ledgerMode: "matched", secondAgent: true, secondAgentBase: true},
 		},
 		{
 			name: "user_check_acceptance_clears_resumed_at",
@@ -847,34 +851,62 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 	const peerSID = "wrk-skew-peer-01"
 
 	for _, tc := range []struct {
-		name       string
-		withPeer   bool
-		peerAlias  bool
-		withBases  bool
-		withLedger bool
-		judgeOK    bool
-		wantAccept bool
+		name            string
+		withPeer        bool
+		peerAlias       bool
+		withBases       bool
+		peerBase        bool
+		withLedger      bool
+		primaryCurrent  bool
+		peerInterrupted bool
+		peerOld         bool
+		peerMachine     string
+		peerEnd         time.Time
+		judgeOK         bool
+		wantAccept      bool
 	}{
 		{name: "single_10m_no_ledger_no_base_judge_fails", wantAccept: false},
 		{name: "single_10m_no_ledger_no_base_judge_succeeds", judgeOK: true, wantAccept: true},
 		{name: "peer_10m_no_base", withPeer: true, withLedger: true, wantAccept: false},
 		{name: "peer_10m_with_base_listed_under_alias", withPeer: true, peerAlias: true, withBases: true, withLedger: true, wantAccept: false},
+		{name: "peer_40m_behind_without_base_on_second_machine", withPeer: true, withLedger: true, primaryCurrent: true, peerMachine: "box2", peerEnd: tResumed.Add(-36 * time.Minute), wantAccept: false},
+		{name: "peer_interrupted_40m_behind_without_base_on_second_machine", withPeer: true, withLedger: true, primaryCurrent: true, peerInterrupted: true, peerMachine: "box2", peerEnd: tResumed.Add(-36 * time.Minute), wantAccept: false},
+		{name: "peer_40m_ahead_without_base_on_second_machine", withPeer: true, withLedger: true, primaryCurrent: true, peerMachine: "box2", peerEnd: tResumed.Add(44 * time.Minute), wantAccept: false},
+		{name: "old_peer_with_base_and_current_primary_on_second_machine", withPeer: true, withLedger: true, primaryCurrent: true, peerBase: true, peerOld: true, peerMachine: "box2", peerEnd: tResumed.Add(-40 * time.Minute), wantAccept: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			database, todoID, sid := setupBackdatedResumedTask(t, base.Add(-11*time.Minute))
 
 			linked := base.Add(-10 * time.Minute)
+			peerMachine := tc.peerMachine
+			if peerMachine == "" {
+				peerMachine = "box"
+			}
+			peerEnd := tSkewedEnd
+			if !tc.peerEnd.IsZero() {
+				peerEnd = tc.peerEnd
+			}
+			primaryKey, primaryEnd := "turn-1", base
+			reviewAt := tReview
+			primaryWork, primaryAt, primaryJudgedAt := base.Add(-time.Minute), base, base.Add(time.Second)
+			primaryVerdict := "not_done"
+			if tc.primaryCurrent {
+				reviewAt = base.Add(5 * time.Minute)
+				primaryKey, primaryEnd = "turn-2", tResumed.Add(-30*time.Minute)
+				primaryWork, primaryAt, primaryJudgedAt = reviewAt.Add(time.Minute), primaryEnd.Add(time.Second), primaryEnd.Add(time.Minute)
+				primaryVerdict = "done"
+			}
 			if _, err := database.LinkTodoAgent(ctx, todoID, "box", sid, "Primary", "/code/app", "claude", "", linked); err != nil {
 				t.Fatal(err)
 			}
 			if tc.withPeer {
-				if _, err := database.LinkTodoAgent(ctx, todoID, "box", peerSID, "Peer", "/code/app", "claude", "", linked); err != nil {
+				if _, err := database.LinkTodoAgent(ctx, todoID, peerMachine, peerSID, "Peer", "/code/app", "claude", "", linked); err != nil {
 					t.Fatal(err)
 				}
 			}
 			reviewsRaw, _ := json.Marshal([]map[string]any{
-				{"at": tReview, "verdict": "rework", "round": 1, "note": "follow up"},
+				{"at": reviewAt, "verdict": "rework", "round": 1, "note": "follow up"},
 			})
 			rows, err := database.ListTodoSupervision(ctx)
 			if err != nil {
@@ -887,6 +919,7 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 				r.State = "rework"
 				r.ResumedAt = &tResumed
 				r.Reviews = reviewsRaw
+				r.Waits = nil
 				r.FollowedUpAt = nil
 				r.UpdatedAt = tResumed
 				if err := database.PutTodoSupervision(ctx, r); err != nil {
@@ -894,13 +927,13 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 				}
 			}
 			roundsDoc := map[string]any{}
-			if tc.withBases {
-				roundsDoc[todoID] = map[string]any{
-					"links": []map[string]any{
-						{"machine": "box", "session": sid, "end": "turn-1", "at": tReview.Add(time.Second)},
-						{"machine": "box", "session": peerSID, "end": "peer-1", "at": tReview.Add(time.Second)},
-					},
+			if tc.withBases || tc.peerBase {
+				links := []map[string]any{}
+				if tc.withBases {
+					links = append(links, map[string]any{"machine": "box", "session": sid, "end": primaryKey, "at": reviewAt.Add(time.Second)})
 				}
+				links = append(links, map[string]any{"machine": peerMachine, "session": peerSID, "end": "peer-1", "at": reviewAt.Add(time.Second)})
+				roundsDoc[todoID] = map[string]any{"links": links}
 			}
 			if err := database.PutSetting(ctx, "assistant.task_rounds", roundsDoc); err != nil {
 				t.Fatal(err)
@@ -908,11 +941,11 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 			turns := map[string]any{}
 			if tc.withLedger {
 				turns[todoID] = map[string]any{
-					"machine": "box", "session": sid, "key": "turn-1", "rev": 20,
-					"seen": base, "state": "done", "work": base.Add(-time.Minute), "at": base,
+					"machine": "box", "session": sid, "key": primaryKey, "rev": 20,
+					"seen": primaryEnd, "state": "done", "work": primaryWork, "at": primaryAt,
 					"judged": map[string]any{
-						"check": map[string]any{"verdict": "not_done", "reason": "needs rework"},
-						"at":    base.Add(time.Second),
+						"check": map[string]any{"verdict": primaryVerdict, "reason": "judged"},
+						"at":    primaryJudgedAt,
 					},
 				}
 			}
@@ -934,25 +967,39 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 			})
 			var boxRows []proto.Session
 			if tc.withPeer {
-				hub2.setItems(sid, closedClaudeItems(base, "turn-1", "Round one.")...)
+				hub2.setItems(sid, closedClaudeItems(primaryEnd, primaryKey, "Primary round.")...)
 				boxRows = append(boxRows, proto.Session{
 					SessionID: sid, MachineID: "box", Agent: "claude", Title: "Primary",
 					Status: proto.StatusDone, State: proto.StateUnread, Cwd: "/code/app",
-					Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: base, Rev: 20,
+					Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: primaryEnd, Rev: 20,
 				})
 				peerRow := proto.Session{
-					SessionID: peerSID, MachineID: "box", Agent: "claude", Title: "Peer",
+					SessionID: peerSID, MachineID: peerMachine, Agent: "claude", Title: "Peer",
 					Status: proto.StatusDone, State: proto.StateUnread, Cwd: "/code/app",
-					Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: tSkewedEnd, Rev: 30,
+					Capabilities: &proto.SessionCapabilities{Read: true, Send: true}, UpdatedAt: peerEnd, Rev: 30,
 				}
 				if tc.peerAlias {
 					peerRow.SessionID = "canon-skew-peer"
 					peerRow.SetAliases([]string{peerSID})
 				}
-				peerItems := closedClaudeItems(tSkewedEnd, "peer-2", "New rework round done.")
+				peerKey := "peer-2"
+				if tc.peerOld {
+					peerKey = "peer-1"
+				}
+				peerItems := closedClaudeItems(peerEnd, peerKey, "Peer round.")
+				if tc.peerInterrupted {
+					peerItems = []proto.Item{
+						{ID: "u-peer", Role: "user", Kind: proto.KindText, Text: "help", TS: peerEnd.Add(-time.Minute)},
+						{ID: "stop-peer", Role: "system", Kind: proto.KindNotice, Text: transcript.InterruptedNotice, TS: peerEnd},
+					}
+				}
 				hub2.setItems(peerSID, peerItems...)
 				hub2.setItems(peerRow.SessionID, peerItems...)
-				boxRows = append(boxRows, peerRow)
+				if peerMachine == "box" {
+					boxRows = append(boxRows, peerRow)
+				} else {
+					hub2.setSessions(peerMachine, peerRow)
+				}
 			} else {
 				hub2.setItems(sid, closedClaudeItems(tSkewedEnd, "turn-2", "New rework round done.")...)
 				boxRows = append(boxRows, proto.Session{
@@ -973,8 +1020,10 @@ func TestResumedNoNewWorkRejectsSlowComputerClock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("task_get: %v", err)
 			}
-			if !strings.Contains(view, "new_round_pending") {
-				t.Fatalf("%s: task_get must keep new_round_pending without ledger/round-base proof: %s", tc.name, view)
+			blocked := strings.Contains(view, "new_round_pending")
+			wantBlocked := !tc.primaryCurrent || !tc.wantAccept
+			if blocked != wantBlocked {
+				t.Fatalf("%s: task_get new_round_pending=%v, want %v: %s", tc.name, blocked, wantBlocked, view)
 			}
 			res, rerr := runToolOn(t, s2, "server", "main0001", "task_review", map[string]any{
 				"todo_id": todoID, "verdict": "accepted", "note": "verified", "checks": acceptChecks(),
@@ -1011,11 +1060,12 @@ func TestResumedNoNewWorkAllowsInactiveOrPriorInterruptedPeer(t *testing.T) {
 		name             string
 		peerItems        []proto.Item
 		peerAt           time.Time
+		withPeerBase     bool
 		releasePeerAfter bool
 		wantAccept       bool
 	}{
 		{name: "peer_never_ran", peerItems: nil, peerAt: base, wantAccept: true},
-		{name: "peer_interrupted_before_resumed", peerItems: interruptedAt(base), peerAt: base, wantAccept: true},
+		{name: "peer_interrupted_before_resumed", peerItems: interruptedAt(base), peerAt: base, withPeerBase: true, wantAccept: true},
 		{name: "peer_interrupted_after_resumed", peerItems: interruptedAt(tResumed.Add(time.Minute)), peerAt: tResumed.Add(time.Minute), wantAccept: false},
 		{name: "peer_interrupted_and_released_after_resumed", peerItems: interruptedAt(tResumed.Add(time.Minute)), peerAt: tResumed.Add(time.Minute), releasePeerAfter: true, wantAccept: false},
 		{name: "peer_unjudged_new_round", peerItems: closedClaudeItems(tResumed.Add(2*time.Minute), "peer-new", "New peer work."), peerAt: base, wantAccept: false},
@@ -1053,13 +1103,20 @@ func TestResumedNoNewWorkAllowsInactiveOrPriorInterruptedPeer(t *testing.T) {
 				r.State = "pending_review"
 				r.ResumedAt = &tResumed
 				r.Reviews = reviewsRaw
+				r.Waits = nil
 				r.FollowedUpAt = nil
 				r.UpdatedAt = tResumed
 				if err := database.PutTodoSupervision(ctx, r); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if err := database.PutSetting(ctx, "assistant.task_rounds", map[string]any{}); err != nil {
+			roundsDoc := map[string]any{}
+			if tc.withPeerBase {
+				roundsDoc[todoID] = map[string]any{"links": []map[string]any{
+					{"machine": "box", "session": peerSID, "end": "stop-p", "at": time.Now().UTC()},
+				}}
+			}
+			if err := database.PutSetting(ctx, "assistant.task_rounds", roundsDoc); err != nil {
 				t.Fatal(err)
 			}
 			if err := database.PutSetting(ctx, "assistant.task_turns", map[string]any{

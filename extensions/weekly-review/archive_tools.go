@@ -19,11 +19,12 @@ const (
 	compareTool  historyTool = "weeklyreview_compare"
 	trendsTool   historyTool = "weeklyreview_trends"
 	followupTool historyTool = "weeklyreview_followups"
+	projectTool  historyTool = "weeklyreview_projects"
 )
 
 type historyOptions struct {
 	query      historyQuery
-	showTitles bool
+	showLabels bool
 }
 
 var errHistoryArgs = errors.New("use named weeks and the options advertised for this tool")
@@ -33,7 +34,7 @@ var errHistoryArgs = errors.New("use named weeks and the options advertised for 
 func readOptions(tool historyTool, raw json.RawMessage) (historyOptions, error) {
 	var options historyOptions
 	options.query.length = defaultHistoryWeeks
-	if tool == compareTool {
+	if tool == compareTool || tool == projectTool {
 		options.query.length = 2
 	}
 	if len(raw) == 0 {
@@ -60,7 +61,7 @@ func readOptions(tool historyTool, raw json.RawMessage) (historyOptions, error) 
 		}
 		switch key {
 		case "end_week", "against":
-			if key == "against" && tool != compareTool {
+			if key == "against" && tool != compareTool && tool != projectTool {
 				return historyOptions{}, errHistoryArgs
 			}
 			var id string
@@ -80,7 +81,11 @@ func readOptions(tool historyTool, raw json.RawMessage) (historyOptions, error) 
 				return historyOptions{}, errBadPeriod
 			}
 		case "show_titles":
-			if tool != followupTool || json.Unmarshal(value, &options.showTitles) != nil {
+			if tool != followupTool || json.Unmarshal(value, &options.showLabels) != nil {
+				return historyOptions{}, errHistoryArgs
+			}
+		case "show_projects":
+			if tool != projectTool || json.Unmarshal(value, &options.showLabels) != nil {
 				return historyOptions{}, errHistoryArgs
 			}
 		default:
@@ -93,6 +98,9 @@ func readOptions(tool historyTool, raw json.RawMessage) (historyOptions, error) 
 	if _, err := decoder.Token(); err != io.EOF {
 		return historyOptions{}, errHistoryArgs
 	}
+	if seen["weeks"] && seen["against"] {
+		return historyOptions{}, errHistoryArgs
+	}
 	if options.query.against.String() != "" && options.query.end.String() != "" && options.query.against.String() >= options.query.end.String() {
 		return historyOptions{}, errBadPeriod
 	}
@@ -101,7 +109,7 @@ func readOptions(tool historyTool, raw json.RawMessage) (historyOptions, error) 
 
 // Keep the owner-facing answer independent of model output and the data
 // sources used to create the reviews. The only optional capability is an
-// inline view for the specifically requested, already-visible titles.
+// inline view for specifically requested labels saved in those reviews.
 func (svc *service) historyCall(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	if method != "call" {
 		return nil, ext.UnknownMethod(ext.MCPToolsNamespace + "." + method)
@@ -112,7 +120,7 @@ func (svc *service) historyCall(ctx context.Context, method string, params json.
 	}
 	tool := historyTool(request.Contribution)
 	switch tool {
-	case compareTool, trendsTool, followupTool:
+	case compareTool, trendsTool, followupTool, projectTool:
 	default:
 		return nil, ext.NoContribution(string(request.Contribution))
 	}
@@ -145,5 +153,5 @@ func (svc *service) historyCall(ctx context.Context, method string, params json.
 		// transport diagnostics that the model does not need.
 		return nil, &ext.Error{Code: "unavailable", Message: "Weekly review archive: " + historyFailure(err)}
 	}
-	return renderHistory(lang, tool, points, opts.showTitles, canDisplay), nil
+	return renderHistory(lang, tool, points, opts.showLabels, canDisplay), nil
 }

@@ -114,3 +114,57 @@ func TestWaitThreadTimeoutAndSignInClassification(t *testing.T) {
 		t.Fatalf("sign-in screen = %v, want CodeCodexNotLoggedIn", err)
 	}
 }
+
+func TestWaitThreadHooksReviewAndFooterNegativeControl(t *testing.T) {
+	const hooksReview = "  Hooks need review\n  8 hooks are new or changed.\n  Hooks can run outside the sandbox after you trust them.\n\n" +
+		"› 1. Review hooks\n  2. Trust all and continue\n  3. Continue without trusting (hooks won't run)\n\n" +
+		"  enter confirm · esc skip\n"
+	const footerOnly = "  enter confirm · esc skip\n"
+
+	hooksErr := &rpc.Error{Code: proto.CodeAgentStartStalled, Message: "hooks review required"}
+	run := func(screenText string) (error, int, time.Duration) {
+		now := time.Now()
+		cur := now
+		sentKeys := 0
+		ports := codexstart.ThreadWaitPorts{
+			Poll:        10 * time.Millisecond,
+			MaxWait:     time.Minute,
+			DialogPause: time.Millisecond,
+			HomeBudget:  func() time.Duration { return time.Second },
+			Homes:       func(string) []string { return nil },
+			Rollouts:    func(string, time.Time) []codexstart.Rollout { return nil },
+			ReadPane:    func(context.Context, string) (string, error) { return screenText, nil },
+			StartupFailure: func(context.Context, string, string) error {
+				return nil
+			},
+			SendKeys: func(context.Context, string, ...string) error {
+				sentKeys++
+				return nil
+			},
+			SkipUpdateKeys: func(string) []string { return nil },
+			Sleep: func(_ context.Context, d time.Duration) bool {
+				cur = cur.Add(d)
+				return true
+			},
+			Now:              func() time.Time { return cur },
+			EvalSymlinks:     func(p string) (string, error) { return p, nil },
+			PaneIsCodex:      func(context.Context, string) bool { return true },
+			SignInError:      &rpc.Error{Code: proto.CodeCodexNotLoggedIn, Message: "sign in"},
+			HooksReviewError: hooksErr,
+			StallError:       func(m string) error { return &rpc.Error{Code: proto.CodeAgentStartStalled, Message: m} },
+		}
+		_, err := codexstart.WaitThread(context.Background(), "w1:p2", "/proj", "hi", now, ports)
+		return err, sentKeys, cur.Sub(now)
+	}
+
+	err, keys, elapsed := run(hooksReview)
+	if !errors.Is(err, hooksErr) || keys != 0 || elapsed >= time.Second {
+		t.Fatalf("hooks review = (%v, keys=%d, elapsed=%s), want immediate HooksReviewError with no keys", err, keys, elapsed)
+	}
+
+	err, keys, elapsed = run(footerOnly)
+	var coded *rpc.Error
+	if errors.Is(err, hooksErr) || !errors.As(err, &coded) || coded.Code != proto.CodeAgentStartStalled || keys != 0 || elapsed < time.Minute {
+		t.Fatalf("footer-only control = (%v, keys=%d, elapsed=%s), want ordinary timeout without hooks-review match or keys", err, keys, elapsed)
+	}
+}

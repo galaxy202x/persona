@@ -1,12 +1,10 @@
 package t3code
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -222,26 +220,9 @@ func TestT3CodeRefusalsMarkDeliveredNone(t *testing.T) {
 		assertDeliveredNone(t, err, "unsupported", "发送图片")
 
 		// Escalation denial from t3_thread_launch on approval-required bridge session.
-		orig := f.srv.Config.Handler
-		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/mcp" {
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
-					if params, _ := body["params"].(map[string]any); params != nil && params["name"] == "t3_thread_launch" {
-						idRaw, _ := json.Marshal(body["id"])
-						writeT3Failure(w, idRaw, "runtime_mode_escalation_denied", "caller ceiling too low")
-						return
-					}
-					reencoded, _ := json.Marshal(body)
-					req := r.Clone(r.Context())
-					req.Body = io.NopCloser(bytes.NewReader(reencoded))
-					orig.ServeHTTP(w, req)
-					return
-				}
-			}
-			orig.ServeHTTP(w, r)
+		interceptT3ThreadLaunch(t, f, func(w http.ResponseWriter, id json.RawMessage) {
+			writeT3Failure(w, id, "runtime_mode_escalation_denied", "caller ceiling too low")
 		})
-		t.Cleanup(func() { f.srv.Config.Handler = orig })
 
 		raw, _ = json.Marshal(map[string]any{
 			"cwd":             "/code/demo",
@@ -277,6 +258,147 @@ func TestT3CodeRefusalsMarkDeliveredNone(t *testing.T) {
 		_, err := b.request(ctx, "session.start", raw)
 		assertDeliveredNone(t, err, "unsupported", "找不到 t3 命令行")
 	})
+
+	t.Run("t3_thread_launch validation and capability refusals mark delivered none across launchInMode and launchPictures", func(t *testing.T) {
+		png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nred"))
+		paths := []struct {
+			name   string
+			params map[string]any
+		}{
+			{
+				name: "launchInMode approval-required",
+				params: map[string]any{
+					"cwd":             "/code/demo",
+					"launcher":        "claude",
+					"permission_mode": proto.ModeDefault,
+					"prompt":          "go",
+				},
+			},
+			{
+				name: "launchInMode full-access",
+				params: map[string]any{
+					"cwd":             "/code/demo",
+					"launcher":        "codex",
+					"permission_mode": proto.ModeBypass,
+					"prompt":          "go",
+				},
+			},
+			{
+				name: "launchPictures",
+				params: map[string]any{
+					"cwd":      "/code/demo",
+					"launcher": "codex",
+					"prompt":   "look",
+					"images":   []map[string]any{{"mime": "image/png", "data": png}},
+				},
+			},
+		}
+
+		refusals := []struct {
+			name       string
+			wantCode   string
+			wantSubstr string
+			respond    func(w http.ResponseWriter, id json.RawMessage)
+		}{
+			{
+				name:       "structured invalid_request",
+				wantCode:   "bad_request",
+				wantSubstr: "Provider does not offer runtime mode full-access.",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "invalid_request", "Provider does not offer runtime mode full-access.")
+				},
+			},
+			{
+				name:       "structured capability_denied",
+				wantCode:   "unsupported",
+				wantSubstr: "Caller cannot launch threads.",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "capability_denied", "Caller cannot launch threads.")
+				},
+			},
+			{
+				name:       "structured model_unavailable",
+				wantCode:   "bad_request",
+				wantSubstr: "Model gpt-99 is not advertised by provider codex.",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "model_unavailable", "Model gpt-99 is not advertised by provider codex.")
+				},
+			},
+			{
+				name:       "structured provider_unavailable",
+				wantCode:   "bad_request",
+				wantSubstr: "Provider codex is disabled.",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "provider_unavailable", "Provider codex is disabled.")
+				},
+			},
+			{
+				name:       "JSON-RPC -32602 invalid params",
+				wantCode:   "bad_request",
+				wantSubstr: `Invalid params: unknown argument "workspaceStrategy"`,
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeJSON(w, map[string]any{
+						"jsonrpc": "2.0",
+						"id":      id,
+						"error":   map[string]any{"code": -32602, "message": `Invalid params: unknown argument "workspaceStrategy"`},
+					})
+				},
+			},
+			{
+				name:       "JSON-RPC -32601 method not found",
+				wantCode:   "unsupported",
+				wantSubstr: "Method not found: t3_thread_launch",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeJSON(w, map[string]any{
+						"jsonrpc": "2.0",
+						"id":      id,
+						"error":   map[string]any{"code": -32601, "message": "Method not found: t3_thread_launch"},
+					})
+				},
+			},
+		}
+
+		for _, lp := range paths {
+			for _, tc := range refusals {
+				t.Run(lp.name+"/"+tc.name, func(t *testing.T) {
+					f := newFakeT3Code(t)
+					useFakeT3Code(t, f)
+					b := t3codeTestBridge(t, f)
+
+					interceptT3ThreadLaunch(t, f, tc.respond)
+
+					raw, _ := json.Marshal(lp.params)
+					_, err := b.request(ctx, "session.start", raw)
+					assertDeliveredNone(t, err, tc.wantCode, tc.wantSubstr)
+
+					f.mu.Lock()
+					defer f.mu.Unlock()
+					if len(f.launches) != 0 || len(f.launched) != 0 || len(f.starts) != 0 {
+						t.Fatalf("unexpected launch recorded on refusal: launches=%q launched=%q starts=%q", f.launches, f.launched, f.starts)
+					}
+					if lp.name == "launchPictures" && len(f.discarded) != 1 {
+						t.Fatalf("discarded pending uploads = %q, want 1", f.discarded)
+					}
+				})
+			}
+		}
+	})
+}
+
+func interceptT3ThreadLaunch(t *testing.T, f *fakeT3Code, respond func(w http.ResponseWriter, id json.RawMessage)) {
+	t.Helper()
+	f.mu.Lock()
+	orig := f.threadLaunchHandler
+	f.threadLaunchHandler = func(w http.ResponseWriter, id json.RawMessage, _ map[string]any, _ bool) bool {
+		respond(w, id)
+		return true
+	}
+	f.mu.Unlock()
+	t.Cleanup(func() {
+		f.mu.Lock()
+		f.threadLaunchHandler = orig
+		f.mu.Unlock()
+	})
 }
 
 // Failures after an outbound launch/send dispatch has already been attempted remain uncertain so callers
@@ -302,37 +424,102 @@ func TestT3CodeUncertainFailuresDoNotMarkDeliveredNone(t *testing.T) {
 		assertNotDeliveredNone(t, err)
 	})
 
-	t.Run("MCP t3_thread_launch transport or tool error stays uncertain", func(t *testing.T) {
-		f := newFakeT3Code(t)
-		useFakeT3Code(t, f)
-		f.mu.Lock()
-		f.noCaps = false
-		f.mu.Unlock()
-		orig := f.srv.Config.Handler
-		f.srv.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/mcp" {
-				// Let initialize/tools/list/t3_project_list/orchestrator_capabilities pass until launch.
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err == nil {
-					if params, _ := body["params"].(map[string]any); params != nil && params["name"] == "t3_thread_launch" {
-						w.WriteHeader(http.StatusInternalServerError)
-						return
-					}
-					raw, _ := json.Marshal(body)
-					req := r.Clone(r.Context())
-					req.Body = io.NopCloser(bytes.NewReader(raw))
-					orig.ServeHTTP(w, req)
-					return
-				}
-			}
-			orig.ServeHTTP(w, r)
-		})
-		t.Cleanup(func() { f.srv.Config.Handler = orig })
+	t.Run("MCP t3_thread_launch uncertain failures stay without delivered none across launchInMode and launchPictures", func(t *testing.T) {
+		png := base64.StdEncoding.EncodeToString([]byte("\x89PNG\r\n\x1a\nred"))
+		paths := []struct {
+			name   string
+			params map[string]any
+		}{
+			{
+				name: "launchInMode",
+				params: map[string]any{
+					"cwd":             "/code/demo",
+					"launcher":        "claude",
+					"permission_mode": proto.ModeDefault,
+					"prompt":          "go",
+				},
+			},
+			{
+				name: "launchPictures",
+				params: map[string]any{
+					"cwd":      "/code/demo",
+					"launcher": "codex",
+					"prompt":   "look",
+					"images":   []map[string]any{{"mime": "image/png", "data": png}},
+				},
+			},
+		}
 
-		b := t3codeTestBridge(t, f)
-		raw, _ := json.Marshal(map[string]any{"cwd": "/code/demo", "launcher": "claude", "permission_mode": proto.ModeDefault, "prompt": "go"})
-		_, err := b.request(ctx, "session.start", raw)
-		assertNotDeliveredNone(t, err)
+		uncertainCases := []struct {
+			name    string
+			respond func(w http.ResponseWriter, id json.RawMessage)
+		}{
+			{
+				name: "orchestration_error",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "orchestration_error", "durable projection timed out after create-thread")
+				},
+			},
+			{
+				name: "HTTP 500",
+				respond: func(w http.ResponseWriter, _ json.RawMessage) {
+					w.WriteHeader(http.StatusInternalServerError)
+				},
+			},
+			{
+				name: "network EOF disconnect",
+				respond: func(w http.ResponseWriter, _ json.RawMessage) {
+					if hj, ok := w.(http.Hijacker); ok {
+						if conn, _, err := hj.Hijack(); err == nil {
+							_ = conn.Close()
+							return
+						}
+					}
+					panic(http.ErrAbortHandler)
+				},
+			},
+			{
+				name: "unknown structured tool error",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Failure(w, id, "some_future_error", "unexpected server state")
+				},
+			},
+			{
+				name: "uncoded plain-text tool error",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeT3Result(w, id, map[string]any{
+						"isError": true,
+						"content": []map[string]any{{"type": "text", "text": "unexpected failure without structured code"}},
+					})
+				},
+			},
+			{
+				name: "JSON-RPC -32603 internal error",
+				respond: func(w http.ResponseWriter, id json.RawMessage) {
+					writeJSON(w, map[string]any{
+						"jsonrpc": "2.0",
+						"id":      id,
+						"error":   map[string]any{"code": -32603, "message": "Internal error"},
+					})
+				},
+			},
+		}
+
+		for _, lp := range paths {
+			for _, tc := range uncertainCases {
+				t.Run(lp.name+"/"+tc.name, func(t *testing.T) {
+					f := newFakeT3Code(t)
+					useFakeT3Code(t, f)
+					b := t3codeTestBridge(t, f)
+
+					interceptT3ThreadLaunch(t, f, tc.respond)
+
+					raw, _ := json.Marshal(lp.params)
+					_, err := b.request(ctx, "session.start", raw)
+					assertNotDeliveredNone(t, err)
+				})
+			}
+		}
 	})
 
 	t.Run("send_now_in_doubt keeps delivered unknown", func(t *testing.T) {

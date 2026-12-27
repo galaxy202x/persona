@@ -383,3 +383,124 @@ func TestAuthHTTPIsShallowCopyWithoutMutatingSharedClient(t *testing.T) {
 		t.Fatalf("CheckRedirect error = %v, want http.ErrUseLastResponse", err)
 	}
 }
+
+// TestFollowRedirectsRejectsUnsafeTargets covers the shared policy's fail-closed invariants at the
+// configured CDN client: HTTPS downgrade, write-method replay and userinfo are refused with
+// http.ErrUseLastResponse so the 3xx response is handed back to the caller.
+func TestFollowRedirectsRejectsUnsafeTargets(t *testing.T) {
+	cases := []struct {
+		name        string
+		firstMethod string
+		nextMethod  string
+		firstURL    string
+		nextURL     string
+	}{
+		{"https downgrade", http.MethodGet, http.MethodGet, "https://example.com/start", "http://example.net/next"},
+		{"post 303 replay", http.MethodPost, http.MethodGet, "https://example.com/start", "https://example.net/next"},
+		{"post 307 replay", http.MethodPost, http.MethodPost, "https://example.com/start", "https://example.net/next"},
+		{"put replay", http.MethodPut, http.MethodPut, "https://example.com/start", "https://example.net/next"},
+		{"userinfo", http.MethodGet, http.MethodGet, "https://example.com/start", "https://user:pass@example.net/next"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			first := httptest.NewRequest(tc.firstMethod, tc.firstURL, nil)
+			next := httptest.NewRequest(tc.nextMethod, tc.nextURL, nil)
+			err := followRedirects(next, []*http.Request{first})
+			if !errors.Is(err, http.ErrUseLastResponse) {
+				t.Fatalf("followRedirects = %v, want http.ErrUseLastResponse", err)
+			}
+		})
+	}
+}
+
+// TestFollowRedirectsStripsHeadersCrossOrigin keeps the CDN boundary: leaving the first origin
+// removes credentials and the signed-URL Referer, while same-origin hops keep every header.
+func TestFollowRedirectsStripsHeadersCrossOrigin(t *testing.T) {
+	sensitive := []string{"Authorization", "Cookie", "Proxy-Authorization", "Referer"}
+
+	t.Run("cross-origin", func(t *testing.T) {
+		first := httptest.NewRequest(http.MethodGet, "https://example.com/download", nil)
+		next := httptest.NewRequest(http.MethodGet, "https://example.net/landed", nil)
+		for _, name := range sensitive {
+			next.Header.Set(name, "secret-value")
+		}
+		next.Header.Set("X-Keep", "yes")
+		if err := followRedirects(next, []*http.Request{first}); err != nil {
+			t.Fatalf("cross-origin GET should be allowed: %v", err)
+		}
+		for _, name := range sensitive {
+			if got := next.Header.Get(name); got != "" {
+				t.Fatalf("%s survived cross-origin redirect: %q", name, got)
+			}
+		}
+		if got := next.Header.Get("X-Keep"); got != "yes" {
+			t.Fatalf("non-sensitive header changed: %q", got)
+		}
+	})
+
+	t.Run("same-origin", func(t *testing.T) {
+		first := httptest.NewRequest(http.MethodGet, "https://example.com/download", nil)
+		next := httptest.NewRequest(http.MethodGet, "https://example.com/landed", nil)
+		for _, name := range sensitive {
+			next.Header.Set(name, "secret-value")
+		}
+		if err := followRedirects(next, []*http.Request{first}); err != nil {
+			t.Fatalf("same-origin GET should be allowed: %v", err)
+		}
+		for _, name := range sensitive {
+			if got := next.Header.Get(name); got != "secret-value" {
+				t.Fatalf("%s changed on same-origin redirect: %q", name, got)
+			}
+		}
+	})
+}
+
+// TestFollowRedirectsNilRequestCompatibilityAndHopLimit pins the probe contract used by the
+// outbound guard and the ten-hop cap.
+func TestFollowRedirectsNilRequestCompatibilityAndHopLimit(t *testing.T) {
+	if err := followRedirects(nil, nil); err != nil {
+		t.Fatalf("nil request with no via must be accepted: %v", err)
+	}
+
+	via := make([]*http.Request, 10)
+	for i := range via {
+		via[i] = httptest.NewRequest(http.MethodGet, "https://example.com/start", nil)
+	}
+	if err := followRedirects(nil, via); !errors.Is(err, errRedirectTooMany) {
+		t.Fatalf("nil request at the hop limit = %v, want %v", err, errRedirectTooMany)
+	}
+	next := httptest.NewRequest(http.MethodGet, "https://example.com/next", nil)
+	if err := followRedirects(next, via); !errors.Is(err, errRedirectTooMany) {
+		t.Fatalf("tenth hop = %v, want %v", err, errRedirectTooMany)
+	}
+}
+
+// TestCDNDownloadCrossOriginDoesNotForwardReferer drives the wired shared client against two
+// local servers: the redirect target is a different origin and must not receive the source URL,
+// whose query can be signed.
+func TestCDNDownloadCrossOriginDoesNotForwardReferer(t *testing.T) {
+	var referer atomic.Value
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		referer.Store(r.Header.Get("Referer"))
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/landed", http.StatusFound)
+	}))
+	defer source.Close()
+
+	a := newApp(endpoints{API: source.URL, Auth: source.URL})
+	resp, err := a.http.Get(source.URL + "/bundles/example.tgz?sign=signed-query")
+	if err != nil {
+		t.Fatalf("follow cross-origin redirect: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if got, _ := referer.Load().(string); got != "" {
+		t.Fatalf("target received Referer %q; signed source URL leaked", got)
+	}
+}

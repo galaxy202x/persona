@@ -79,7 +79,7 @@ const (
 	AskErrorInterrupted      = "interrupted"
 	AskErrorNothingHeard     = "nothing_heard"
 	AskErrorNoAnswer         = "no_answer"
-	AskErrorRoomUnavailable  = "room_unavailble"
+	AskErrorRoomUnavailable  = "room_unavailable"
 	AskSpoken                = "spoken"
 	AskTyped                 = "typed"
 	AskHeard                 = "heard"

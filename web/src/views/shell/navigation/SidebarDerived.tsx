@@ -70,7 +70,7 @@ import { resolveBotLocateTarget, useSidebarBotHomes } from "../../agents/bot-hom
 import { hasActiveDimensionFilters } from "../../../lib/agent-chatlist-filter";
 import { useAgentListFilters } from "../../../lib/agent-list-filters";
 import { indexDerivedByConversation } from "../../../lib/conversation-derived";
-import { useSidebarDerivedClickPopover } from "../../../lib/ui-lab-preferences";
+import { useSidebarDerivedClickPopover } from "../../../lib/derived-click-popover";
 import { NoComputers, useAddComputer } from "../../machines/AddComputerEntry";
 import { SectionAdd } from "../../SectionAdd";
 import { SidebarFilterSegments } from "../../SidebarFilterSegments";
@@ -429,11 +429,12 @@ export function SidebarDerived({ route, onSearch: rawOnSearch, onNewAgent, onNav
   const preview = useGroupPreview(assistant);
   const groupList = useMemo(() => preview.groups ?? conversationGroups(assistant), [assistant, preview]);
   const shownChats = withPendingTags(ownChats, preview.tags);
-  const inNoGroup = (c: Session) =>
-    displayedPinnedChats.some((p) => p.session_id === c.session_id && p.machine_id === c.machine_id)
-      ? "pinned"
-      : undefined;
-  const groups = useSidebarGroups(assistant, groupList, shownChats, () => setChatSubTab("mine"), inNoGroup);
+  const groups = useSidebarGroups(assistant, groupList, shownChats, () => setChatSubTab("mine"), {
+    taskChats,
+    showPinnedSection: convPlacement.showPinnedSection,
+    derived: true,
+    displayedPins: displayedPinnedChats,
+  });
   const { groups: pinnedTagGroups, ungrouped: ungroupedChats } = useMemo(
     () => (convPlacement.showTagGroups ? groupConversations(shownChats, groupList) : { groups: [], ungrouped: [...shownChats] }),
     [convPlacement.showTagGroups, shownChats, groupList],

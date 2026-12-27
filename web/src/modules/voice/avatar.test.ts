@@ -545,6 +545,49 @@ describe("audio-clock avatar frame scheduler", () => {
     expect(nextGen.closed).toBe(true);
     expect(sched.pendingCount).toBe(0);
   });
+
+  it("clears a superseded awaiting generation when a newer reply plays and ignores late voiceArrived from older generations", () => {
+    const sched = new AvatarSchedule<FakePicture>();
+    const g2 = new FakePicture("g2");
+    const idleAfter = new FakePicture("idleAfter");
+
+    sched.add({ gen: 2, ptsUs: 8_000_000 }, g2);
+    sched.add({ gen: 0, ptsUs: 8_100_000 }, idleAfter);
+
+    // Reply gen 1 audio arrives first and arms `awaiting`, then gen 2 starts playing directly.
+    sched.voiceArrived({ gen: 1, ptsUs: 5_000_000 }, 1000);
+    const d1 = sched.next({ gen: 2, ptsUs: 8_000_000 }, 1100);
+    expect(d1.show?.picture.id).toBe("g2");
+    expect(d1.clock).toEqual({ kind: "voice", stamp: { gen: 2, ptsUs: 8_000_000 } });
+
+    // Once gen 2 finishes, the idle clock must continue forward from 8s rather than jumping back to gen 1's 5s.
+    const d2 = sched.next(null, 1200);
+    expect(d2.clock).toEqual({ kind: "idle", ptsUs: 8_100_000 });
+    expect(d2.show?.picture.id).toBe("idleAfter");
+
+    // A late voiceArrived for superseded gen 1 must not re-arm awaiting or pull the idle clock backward.
+    sched.voiceArrived({ gen: 1, ptsUs: 4_000_000 }, 1250);
+    const idleLater = new FakePicture("idleLater");
+    sched.add({ gen: 0, ptsUs: 8_200_000 }, idleLater);
+    const d3 = sched.next(null, 1300);
+    expect(d3.clock).toEqual({ kind: "idle", ptsUs: 8_200_000 });
+    expect(d3.show?.picture.id).toBe("idleLater");
+
+    sched.reset();
+  });
+
+  it("advances newestGen from active voice playhead so clear() without explicit gen drops late decoded frames", () => {
+    const sched = new AvatarSchedule<FakePicture>();
+
+    // Active reply gen 3 audio is heard before any decoded video frame arrives.
+    sched.next({ gen: 3, ptsUs: 1_000_000 }, 1000);
+    sched.clear();
+    expect(sched.cut).toBe(3);
+
+    const lateFrame = new FakePicture("lateGen3");
+    expect(sched.add({ gen: 3, ptsUs: 1_040_000 }, lateFrame)).toBe(false);
+    expect(lateFrame.closed).toBe(true);
+  });
 });
 
 // ── 4. Opus & H.264 decoder lifecycle ──
@@ -702,6 +745,96 @@ describe("Opus and H.264 WebCodecs wrappers", () => {
     const late = new FakePicture("late", 512, 512, 160_000);
     emitFrame(late);
     expect(late.closed).toBe(true);
+  });
+
+  it("recreates and decodes a same-SPS keyframe immediately after the underlying VideoDecoder closes", () => {
+    const received: { stamp: AvatarMediaStamp; pic: FakePicture }[] = [];
+    const created: { state: string; emit: (f: AvatarPicture) => void; decoded: number[] }[] = [];
+    const dec = new AvatarVideoDecoder(
+      (stamp, pic) => received.push({ stamp, pic: pic as FakePicture }),
+      (output) => {
+        const entry = { state: "unconfigured", emit: output, decoded: [] as number[] };
+        created.push(entry);
+        return {
+          get state() {
+            return entry.state;
+          },
+          decodeQueueSize: 0,
+          configure() {
+            entry.state = "configured";
+          },
+          decode(chunk) {
+            entry.decoded.push(chunk.timestamp);
+            output(new FakePicture(`${chunk.type}@${chunk.timestamp}`, 512, 512, chunk.timestamp));
+          },
+          close() {
+            entry.state = "closed";
+          },
+        };
+      },
+      () => {},
+    );
+
+    dec.decode({ key: true, stamp: { gen: 1, ptsUs: 40_000 }, data: SYNTHETIC_KEY_AU });
+    expect(created).toHaveLength(1);
+    expect(received.map((r) => r.stamp.ptsUs)).toEqual([40_000]);
+
+    // Simulate OS/browser reclaiming the hardware VideoDecoder behind the wrapper's back.
+    created[0]!.state = "closed";
+
+    // Arriving same-SPS IDR keyframe must recreate the decoder and decode immediately instead of dropping a GOP.
+    dec.decode({ key: true, stamp: { gen: 1, ptsUs: 80_000 }, data: SYNTHETIC_KEY_AU });
+    expect(created).toHaveLength(2);
+    expect(received.map((r) => r.stamp.ptsUs)).toEqual([40_000, 80_000]);
+
+    // If closed before a delta frame, stale pending state is cleared and the delta waits for the next keyframe.
+    created[1]!.state = "closed";
+    dec.decode({ key: false, stamp: { gen: 1, ptsUs: 120_000 }, data: SYNTHETIC_DELTA_AU });
+    expect(created).toHaveLength(2);
+    dec.decode({ key: true, stamp: { gen: 1, ptsUs: 160_000 }, data: SYNTHETIC_KEY_AU });
+    expect(created).toHaveLength(3);
+    expect(received.map((r) => r.stamp.ptsUs)).toEqual([40_000, 80_000, 160_000]);
+  });
+
+  it("handles synchronous makeDecoder throws without escaping decode() and closes VideoFrame when onFrame throws", () => {
+    const logs: string[] = [];
+    const emitted: FakePicture[] = [];
+    let attempts = 0;
+    const dec = new AvatarVideoDecoder(
+      (_stamp, pic) => {
+        emitted.push(pic as FakePicture);
+        throw new Error("canvas consumer failed");
+      },
+      (output) => {
+        attempts++;
+        if (attempts === 1) throw new DOMException("decoder unavailable", "NotSupportedError");
+        let state = "unconfigured";
+        return {
+          get state() {
+            return state;
+          },
+          decodeQueueSize: 0,
+          configure() {
+            state = "configured";
+          },
+          decode(chunk) {
+            output(new FakePicture(`key@${chunk.timestamp}`, 512, 512, chunk.timestamp));
+          },
+          close() {
+            state = "closed";
+          },
+        };
+      },
+      (line) => logs.push(line),
+    );
+
+    expect(() => dec.decode({ key: true, stamp: { gen: 1, ptsUs: 40_000 }, data: SYNTHETIC_KEY_AU })).not.toThrow();
+    expect(logs).toHaveLength(1);
+
+    // Next keyframe constructs the decoder cleanly; throwing onFrame must still close the GPU VideoFrame.
+    expect(() => dec.decode({ key: true, stamp: { gen: 1, ptsUs: 80_000 }, data: SYNTHETIC_KEY_AU })).not.toThrow();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]!.closed).toBe(true);
   });
 });
 

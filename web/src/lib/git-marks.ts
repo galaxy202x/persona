@@ -1,7 +1,8 @@
 // The Files tree's Git marks read from an index of the status instead of a scan per row. gitMark (lib/files.ts) looks
 // through every changed file for each path it is asked about, so a tree of R rows over G changes costs R x G on every
 // render; the index is built once per status object (one pass over its files) and each row is a Map lookup.
-import { below, type GitStatus } from "./files";
+import type { GitStatus } from "./files";
+import { below } from "./file-links";
 import { gitLetter } from "./file-panels";
 
 export interface GitMarkIndex {

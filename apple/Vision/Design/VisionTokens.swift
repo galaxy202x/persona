@@ -26,14 +26,16 @@ extension View {
     /// What the main window's RootView puts on its tree, for a window of its own (a conversation's): the same
     /// style, Theme Color, font design, text size and Markdown formulas, so a chat looks the same in both.
     func visionLook(_ model: AppModel, systemTypeSize: DynamicTypeSize) -> some View {
-        id(model.look)
+        let readingTypeSize = model.textSize.applied(to: systemTypeSize)
+        return id(model.look)
             .tint(Theme.accent)
             .fontDesign(model.style.fontDesign)
-            .dynamicTypeSize(model.textSize.applied(to: systemTypeSize))
-            .environment(\.shellBaseTypeSize, model.textSize.applied(to: systemTypeSize))
+            .dynamicTypeSize(readingTypeSize)
+            .environment(\.shellBaseTypeSize, readingTypeSize)
+            .environment(\.readingTypeSize, readingTypeSize)
             .buiTheme(.persona())
             .scrollIndicators(.hidden)
-            .markdownInlineImageProvider(MathInlineImages()).markdownImageProvider(WebMarkdownImages())
+            .mathInlineImages(typeSize: readingTypeSize).markdownImageProvider(WebMarkdownImages())
             .onAppear { model.colorScheme.apply() }
     }
 }

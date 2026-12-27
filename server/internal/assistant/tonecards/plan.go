@@ -11,22 +11,27 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/tonecard/tonecardadapt"
 	"github.com/nwverse/persona/server/internal/assistant/tonecardstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
+
+// ProposalCardPrefix is the owner confirmation card namespace shared with the assistant root.
+const ProposalCardPrefix = "ix_tone_proposal_"
 
 // Ask is one planned change: what the owner's confirmation card shows (Summary) and what Commit saves. Plan makes it;
 // the zero Ask is no change, and Commit refuses it. It survives a restart as JSON (MarshalJSON): the set it saves and
 // the revision it was planned on, so a card the owner answers after one still commits what it showed. The base set
 // itself, which Summary and Outward compare with, is not kept: they are read when the card is made.
 type Ask struct {
-	base         assistantwire.ToneSet
-	next         assistantwire.ToneSet
-	by           string
-	reason       string
-	conversation assistantwire.ToneConversation
-	rollback     assistantwire.ToneRevision
+	base              assistantwire.ToneSet
+	next              assistantwire.ToneSet
+	by                string
+	reason            string
+	conversation      assistantwire.ToneConversation
+	conversationTitle string
+	rollback          assistantwire.ToneRevision
 }
 
 // Base is the revision the change was planned on; Commit is stale unless it is still the current one.
@@ -46,16 +51,17 @@ func (a Ask) Conversation() assistantwire.ToneConversation { return a.conversati
 
 // askRecord is an Ask as JSON: the base revision and the set it saves, not the base set.
 type askRecord struct {
-	Base         assistantwire.ToneRevision     `json:"base_revision"`
-	Next         assistantwire.ToneSet          `json:"next"`
-	By           string                         `json:"by,omitempty"`
-	Reason       string                         `json:"reason,omitempty"`
-	Conversation assistantwire.ToneConversation `json:"conversation,omitempty"`
-	Rollback     assistantwire.ToneRevision     `json:"rollback,omitempty"`
+	Base              assistantwire.ToneRevision     `json:"base_revision"`
+	Next              assistantwire.ToneSet          `json:"next"`
+	By                string                         `json:"by,omitempty"`
+	Reason            string                         `json:"reason,omitempty"`
+	Conversation      assistantwire.ToneConversation `json:"conversation,omitempty"`
+	ConversationTitle string                         `json:"conversation_title,omitempty"`
+	Rollback          assistantwire.ToneRevision     `json:"rollback,omitempty"`
 }
 
 func (a Ask) MarshalJSON() ([]byte, error) {
-	return json.Marshal(askRecord{Base: a.base.Revision, Next: a.next, By: a.by, Reason: a.reason, Conversation: a.conversation, Rollback: a.rollback})
+	return json.Marshal(askRecord{Base: a.base.Revision, Next: a.next, By: a.by, Reason: a.reason, Conversation: a.conversation, ConversationTitle: a.conversationTitle, Rollback: a.rollback})
 }
 
 func (a *Ask) UnmarshalJSON(b []byte) error {
@@ -63,8 +69,27 @@ func (a *Ask) UnmarshalJSON(b []byte) error {
 	if err := json.Unmarshal(b, &r); err != nil {
 		return err
 	}
-	*a = Ask{base: assistantwire.ToneSet{Revision: r.Base}, next: r.Next, by: r.By, reason: r.Reason, conversation: r.Conversation, rollback: r.Rollback}
+	*a = Ask{base: assistantwire.ToneSet{Revision: r.Base}, next: r.Next, by: r.By, reason: r.Reason, conversation: r.Conversation, conversationTitle: r.ConversationTitle, rollback: r.Rollback}
 	return nil
+}
+
+// WithConversationTitle stores the manager-verified title for the confirmation card. A missing title fails closed:
+// Summary then says the reference is unknown and never prints the proposer's raw reference.
+func (a Ask) WithConversationTitle(title string, found bool) Ask {
+	if a.conversation == "" {
+		return a
+	}
+	if !found {
+		a.conversationTitle = ""
+		return a
+	}
+	title = outboundtext.SanitizeDisplay(title, outboundtext.MaxChatTitleRunes)
+	if title == "" || strings.EqualFold(title, string(a.conversation)) {
+		a.conversationTitle = ""
+		return a
+	}
+	a.conversationTitle = title
+	return a
 }
 
 // Plan checks proposal p from by (an extension id, "" for the owner's own device) against the current set and makes

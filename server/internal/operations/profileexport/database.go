@@ -85,7 +85,7 @@ func (profile *profile) readSettings(ctx context.Context, tx pgx.Tx, query strin
 
 func (profile *profile) readManager(ctx context.Context, tx pgx.Tx, todos bool) error {
 	rows, err := tx.Query(ctx, `SELECT table_name, column_name FROM information_schema.columns
-		WHERE table_schema = current_schema() AND table_name = ANY($1)`, strings.Fields(`settings todos pt_items todo_category_assignments
+		WHERE table_schema = current_schema() AND table_name = ANY($1)`, strings.Fields(`settings
 		assistant_external_watches park_watches subscriptions plugins mail_accounts connector_secrets plugin_secrets`))
 	if err != nil {
 		return err
@@ -116,8 +116,8 @@ func (profile *profile) readManager(ctx context.Context, tx pgx.Tx, todos bool) 
 			return err
 		}
 	}
-	if todos && has("todos") {
-		if err := profile.readTodos(ctx, tx, columns, has); err != nil {
+	if todos {
+		if err := profile.readTodos(ctx, tx); err != nil {
 			return err
 		}
 	}
@@ -132,36 +132,13 @@ func (profile *profile) readManager(ctx context.Context, tx pgx.Tx, todos bool) 
 	return profile.readCredentials(ctx, tx, has)
 }
 
-func (profile *profile) readTodos(ctx context.Context, tx pgx.Tx, columns map[string][]string, has func(string) bool) error {
-	selection := `SELECT t.title, t.notes`
-	for _, name := range strings.Fields("priority due_at due_date remind_at project someday_until tags") {
-		if slices.Contains(columns["todos"], name) {
-			selection += ", t." + name
-			if name == "due_date" {
-				selection += "::text"
-			}
-		}
-	}
-	from := ` FROM todos t`
-	if has("pt_items") {
-		selection += `, p.todo_id IS NOT NULL AS personal`
-		if slices.Contains(columns["pt_items"], "checklist") {
-			selection += `, p.section, p.checklist`
-		}
-		from += ` LEFT JOIN pt_items p ON p.todo_id=t.id`
-	}
-	if has("todo_category_assignments") {
-		selection += `, c.category_id`
-		from += ` LEFT JOIN todo_category_assignments c ON c.todo_id=t.id`
-	}
-	rows, err := tx.Query(ctx, selection+from+` WHERE t.done_at IS NULL ORDER BY t.id`)
+func (profile *profile) readTodos(ctx context.Context, tx pgx.Tx) error {
+	todos, missing, err := db.ExportOpenTodosTx(ctx, tx)
 	if err != nil {
 		return err
 	}
-	profile.todos, err = pgx.CollectRows(rows, pgx.RowToMap)
-	if err != nil {
-		return err
-	}
+	profile.todos = todos
+	profile.skipped = append(profile.skipped, missing...)
 	for _, todo := range profile.todos {
 		if todo["checklist"] != nil {
 			todo["checklist"] = records(todo["checklist"], "title done")

@@ -449,6 +449,34 @@ func (rt *Route) finishUnanswered(
 	if onlyFormatOrNotOffered(attempts) {
 		return Response{}, newUnreadableOutputError(attempts, fallbackMsg)
 	}
+	// Classify per-attempt status before ReasonNotOffered fallback: any 429 stops immediately,
+	// and all-input-or-not_offered candidates surface *InputError.
+	models := attemptedModels(attempts)
+	var anyInput *InputError
+	allInputOrNotOffered := len(attempts) > 0
+	for _, a := range attempts {
+		switch typed := ClassifyUpstreamError(a.Code, a.Message, nil, models).(type) {
+		case *RateLimitError:
+			return Response{}, typed
+		case *InputError:
+			if anyInput == nil {
+				anyInput = typed
+			}
+		default:
+			if a.Reason != ReasonNotOffered {
+				allInputOrNotOffered = false
+			}
+		}
+	}
+	if allInputOrNotOffered && anyInput != nil {
+		return Response{}, anyInput
+	}
+	var extErr *ext.Error
+	if errors.As(rawErr, &extErr) && extErr.Code != codeCandidatesFailed {
+		if typed := ClassifyUpstreamError(extErr.Code, fallbackMsg, extErr.Data, models); typed != nil {
+			return Response{}, typed
+		}
+	}
 	switch attempts[len(attempts)-1].Reason {
 	case ReasonUnavailable, ReasonNotOffered:
 		return Response{}, fmt.Errorf("%w: %s", ErrUnavailable, fallbackMsg)

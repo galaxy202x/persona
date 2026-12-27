@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
@@ -236,7 +237,7 @@ func TestOlderManagerPreservesUnknownPinsAcrossPromotion(t *testing.T) {
 type unreadableLedger struct{ *g.Store }
 
 func (store unreadableLedger) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == convpins.ArchiveKey {
+	if key == archive.Key {
 		return false, errors.New("archive unavailable")
 	}
 	return store.Store.Setting(ctx, key, out)
@@ -490,7 +491,7 @@ func TestMenuSaveRacingFirstUnpin(t *testing.T) {
 		first := new(g.Trace)
 		first.Do(t, peer, "PATCH", g.Root, `{"main_context_menu":false}`, 200)
 		first.WantCAS(t, 1, map[string]int64{
-			settings.ProfileKey: 1, settings.DirectionsKey: 1, convpins.ArchiveKey: 0, db.ConversationDeletionsKey: 0,
+			settings.ProfileKey: 1, settings.DirectionsKey: 1, archive.Key: 0, db.ConversationDeletionsKey: 0,
 		}, settings.ProfileKey)
 		first.WantEvents(t, 0, w.AssistantID)
 		wantPins(t, profile(t, store), g.Other)

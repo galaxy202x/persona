@@ -1497,7 +1497,7 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		// An explicit search supersedes any implicit render search. The explicit result, not a late background
 		// completion, remains the stored LastRun and the one this action returns.
 		a.invalidateBackground()
-		execRes := a.execute(ctx, scan, *pending, a.now())
+		execRes, execFleet := a.executeWithFleet(ctx, scan, *pending, a.now())
 		// Code/history compilation carries the executable steps but not always the display metadata. Restore the
 		// metadata only after execution so the returned and subsequent views stably reuse this explicit LastRun.
 		switch r.Action {
@@ -1510,13 +1510,14 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 		if beforeRecordRun != nil {
 			beforeRecordRun()
 		}
-		err = a.db().update(func(st *State, now time.Time) error {
+		updateDB := a.db()
+		err = updateDB.update(func(st *State, now time.Time) error {
 			// The record commit point is this check, after the store's state/file locks and load, immediately before
 			// the actual mutation. Cancellation after this point does not roll back the committed run.
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if !st.sameSources(scan) {
+			if !st.sameSources(scan) || !updateDB.machinesAllowedLocked(execFleet, execRes.Machines) {
 				return context.Canceled
 			}
 			st.recordRun(execRes, now)
@@ -1640,6 +1641,9 @@ func (a *app) runRestore(ctx context.Context, r *ext.UIRequest, p page) (*wire.A
 		go func() {
 			defer a.restores.Done()
 			out, rerr := restoreArchived(context.Background(), &State{ColdTextDirs: dirs}, entryID, db.dir)
+			var refreshProg *SearchProgram
+			var refreshScan *State
+			var prevRanAt time.Time
 			_ = db.update(func(st *State, now time.Time) error {
 				n := RestoreNotice{EntryID: entryID, StartedAt: now.UTC(), At: now.UTC()}
 				for _, o := range st.Restores {
@@ -1652,12 +1656,28 @@ func (a *app) runRestore(ctx context.Context, r *ext.UIRequest, p page) (*wire.A
 				} else {
 					n.OK, n.Path, n.Resume = true, cmp.Or(out.Path, n.Path), out.Resume
 					if st.LastRun != nil {
-						st.recordRun(ExecuteProgram(st, st.LastRun.Program, now), now)
+						cp := st.LastRun.Program
+						refreshProg = &cp
+						refreshScan = st.scanState()
+						prevRanAt = st.LastRun.RanAt
 					}
 				}
 				st.setRestore(n)
 				return nil
 			})
+			if rerr == nil {
+				a.invalidateBackground()
+			}
+			if refreshProg != nil {
+				refreshed := ExecuteProgram(refreshScan, *refreshProg, a.now())
+				_ = db.update(func(st *State, now time.Time) error {
+					if !st.sameSources(refreshScan) || st.LastRun == nil || !st.LastRun.RanAt.Equal(prevRanAt) {
+						return nil
+					}
+					st.recordRun(refreshed, now)
+					return nil
+				})
+			}
 		}()
 	}
 	res.View, err = a.render(ctx, &ext.UIRequest{UIParams: wire.UIParams{State: ext.EncodeState(p), TZ: r.TZ}})

@@ -407,9 +407,10 @@ export class ShellWorkstation {
     this.pendingWindows[kind] = epoch;
     try {
       // Redocking must still work after narrowing the window or losing the selection.
-      if (existing && (!explicitRow || !this.canPopOutWindowNow())) {
+      const allowed = kind !== 'screen' || !row || this.model.screenShareAllowedFor(row);
+      if (existing && (!explicitRow || !allowed || !this.canPopOutWindowNow())) {
         await this.floatWindow.closeSubWindowIfIdentityMatches(kind, existing);
-      } else if (row && (this.model.connected || this.model.demo) && this.canPopOutWindowNow()) {
+      } else if (row && allowed && (this.model.connected || this.model.demo) && this.canPopOutWindowNow()) {
         const owner = this.model.directoryOwnerFor(row) || this.detailModel;
         const scope = owner.scope();
         const hub = owner.profile.id || (owner.demo ? 'demo' : '');

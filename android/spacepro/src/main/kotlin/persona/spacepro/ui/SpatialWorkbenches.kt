@@ -45,6 +45,7 @@ import persona.spacepro.state.InboxItemSummary
 import persona.spacepro.state.OverviewGlance
 import persona.spacepro.state.SpatialUiState
 import persona.spacepro.state.WorkspaceMode
+import persona.spacepro.state.currentOverviewLink
 
 /** High-frequency daily destinations rendered natively in Cloud Crystal instead of embedded WebViews. */
 val NativeSpatialWorkbenchDestinations: Set<HubWebDestination> = setOf(
@@ -244,6 +245,7 @@ fun SpatialWorkbenchPane(
         when (destination) {
             HubWebDestination.Inbox -> SpatialInboxWorkbench(
                 items = state.hubParity.inboxItems,
+                focusItemId = state.currentOverviewLink?.itemId,
                 doneHistory = state.inboxDoneHistory,
                 doneHistoryLoading = state.inboxDoneHistoryLoading,
                 threadsByItemId = state.inboxThreads,
@@ -264,6 +266,8 @@ fun SpatialWorkbenchPane(
             )
             HubWebDestination.Todos -> SpatialTodosWorkbench(
                 todos = state.hubParity.todos,
+                focusTodoId = state.currentOverviewLink?.itemId,
+                focusToday = state.currentOverviewLink?.todayOnly == true,
                 sessions = state.sessions,
                 secondOpinions = state.secondOpinions,
                 mutatingIds = state.mutatingTodoIds,

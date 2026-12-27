@@ -112,10 +112,10 @@ func (p policy) eligible(notice assistantwire.AttentionDecayNotice) bool {
 	return notice.SourceKey.Valid() && notice.Kind.Valid()
 }
 
-func (p policy) decide(notice assistantwire.AttentionDecayNotice, stats []assistantwire.AttentionDecayStats) assistantwire.AttentionDecayPolicyResult {
+func (p policy) decide(notice assistantwire.AttentionDecayNotice, stats []assistantwire.AttentionDecayStats) (assistantwire.AttentionDecayPolicyResult, assistantwire.AttentionDecayStats) {
 	none := assistantwire.AttentionDecayPolicyResult{Action: assistantwire.AttentionDecayPolicyNone}
 	if !p.enabled || !p.eligible(notice) {
-		return none
+		return none, assistantwire.AttentionDecayStats{}
 	}
 	settings := Settings{enabled: p.enabled, mode: p.mode, delivery: p.delivery}
 	for _, stat := range stats {
@@ -124,7 +124,7 @@ func (p policy) decide(notice assistantwire.AttentionDecayNotice, stats []assist
 		}
 		action := settings.Action(stat)
 		if action == assistantwire.AttentionDecayPolicyNone {
-			return none
+			return none, assistantwire.AttentionDecayStats{}
 		}
 		if action == assistantwire.AttentionDecayPolicyActionSuggest {
 			return assistantwire.AttentionDecayPolicyResult{
@@ -134,11 +134,11 @@ func (p policy) decide(notice assistantwire.AttentionDecayNotice, stats []assist
 					Resolved:   stat.Acted + stat.Dismissed + stat.Timeout,
 					IgnoreRate: *stat.IgnoreRate, RecommendedAction: p.delivery,
 				},
-			}
+			}, stat
 		}
-		return assistantwire.AttentionDecayPolicyResult{Action: action}
+		return assistantwire.AttentionDecayPolicyResult{Action: action}, stat
 	}
-	return none
+	return none, assistantwire.AttentionDecayStats{}
 }
 
 var errNoStats = errors.New("attention decay policy requires statistics when enabled")

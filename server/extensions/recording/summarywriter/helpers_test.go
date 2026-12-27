@@ -215,11 +215,12 @@ func TestMergeMinutesModernTopicsAndPartDebates(t *testing.T) {
 		t.Fatalf("seed long meeting: %v", err)
 	}
 
+	// Each part cites a line near its end, so that none is asked for its rest.
 	const part1Answer = `{
   "title": "Long release review",
   "topics": [{
     "title": "Release scope",
-    "points": [{"text": "Keep the v1 schema frozen", "line": 1, "who": "Ada"}]
+    "points": [{"text": "Keep the v1 schema frozen", "line": 1, "who": "Ada"}, {"text": "Review the scope again", "line": 80}]
   }],
   "debates": [{
     "question": "Should we ship the cache rewrite this sprint?",

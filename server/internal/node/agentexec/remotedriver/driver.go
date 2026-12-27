@@ -2,6 +2,7 @@ package remotedriver
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -32,7 +33,8 @@ const (
 
 // Driver implements the agentexec capability interfaces by translating each
 // call to one typed JSON-RPC request over a single Conn. One Driver is bound to
-// one hello'd connection; the W7-2c registry owns its lifetime.
+// one hello of one connection. The node's connection holds it until its next
+// hello or its end; the W7-2c registry only lists it.
 type Driver struct {
 	conn Conn
 	caps Capabilities
@@ -137,9 +139,17 @@ func (d *Driver) Send(ctx context.Context, b agentexec.Binding, delivery agentex
 	return proto.MessageSendDelivered, nil
 }
 
-// Interrupt implements agentexec.Interrupter.
-func (d *Driver) Interrupt(ctx context.Context, b agentexec.Binding) error {
-	return d.call(ctx, CapInterrupt, methodInterrupt, sessionIDWire{SessionID: string(b.SessionID)}, &struct{}{})
+// Interrupt implements agentexec.Interrupter. Unlike the other calls it neither
+// checks the capability nor classifies the error: the node's callers each decide
+// what an undeclared interrupt means to them, and the manager reads the
+// runtime's error as it is. The Conn itself returns when ctx or the connection ends.
+func (d *Driver) Interrupt(ctx context.Context, b agentexec.Binding, req agentexec.InterruptRequest) (agentexec.InterruptOutcome, error) {
+	wire := interruptWire{Interactive: req.Interactive, Reason: req.Reason, SessionID: string(b.SessionID), Source: req.Source}
+	var answer json.RawMessage
+	if err := d.conn.Call(ctx, methodInterrupt, wire, &answer); err != nil {
+		return 0, err
+	}
+	return interruptOutcome(answer), nil
 }
 
 // Stop implements agentexec.Stopper.

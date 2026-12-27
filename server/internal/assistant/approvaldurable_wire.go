@@ -737,7 +737,6 @@ func (p replayPort) OriginalOutcomeStatus(ctx context.Context, id string) (strin
 const (
 	outboundApprovalCompositeOneShot = outboundvoice.KindCompositeOneShot
 	compositeOneShotTTL              = approvaldurable.CompositeOneShotTTL
-	compositeOneShotMaxGrants        = approvaldurable.CompositeOneShotMaxGrants
 )
 
 // The previewed message, its rendering and the single-use grant book live in
@@ -1665,7 +1664,7 @@ func (s *Service) assistantApprovalMirrorEligible(ctx context.Context, ix proto.
 	if ix.Kind != proto.IxPermission || ix.Private || ix.OwnerProposal || ix.SessionID == "" || ix.MirrorOf != "" {
 		return false
 	}
-	return approvaldurable.MirrorEligible(ix, s.ixPolicy(ctx, ix).DenyMainRead, s.ixInAssistant(ctx, ix))
+	return approvaldurable.MirrorEligible(ix, s.ixPolicy(ctx, ix).DeniesMainRead(), s.ixInAssistant(ctx, ix))
 }
 
 // nonMainAssistantPermission is the narrow routing boundary shared by the main

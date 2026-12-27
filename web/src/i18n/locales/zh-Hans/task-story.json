@@ -16,6 +16,7 @@
   "pr_merged": "{title} 已合并",
   "merged_not_deployed": "尚未部署",
   "merged_deployment_unknown": "部署状态未知",
+  "deploy_verified_short": "部署已核实",
   "deploy_verified": "部署已核实：{label}",
   "criterion_verified": "标准已核实：{criterion}",
   "criterion_verified_short": "已核实",

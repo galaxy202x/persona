@@ -97,6 +97,13 @@ test("the tray shows one action and at most one status line, in every language",
   assert.equal((await loadStrings(locales, "en")).update_restart, "Restart to update to {version}");
 });
 
+test("updateMenu inserts version strings verbatim when they contain $ replacement sequences", async () => {
+  const strings = await loadStrings(locales, "en");
+  const version = "2.0.0+$&+$$+$`+$'";
+  assert.equal(updateMenu({ phase: "downloading", version, manual: false }, strings)[0]?.label, `Downloading version ${version}…`);
+  assert.equal(updateMenu({ phase: "ready", version, manual: false }, strings)[0]?.label, `Restart to update to ${version}`);
+});
+
 test("every language has the same keys, including the tray and update strings", async () => {
   const read = async (name: string) => Object.keys(JSON.parse(await readFile(join(locales, `${name}.json`), "utf8")) as Record<string, string>).sort();
   const english = await read("en");

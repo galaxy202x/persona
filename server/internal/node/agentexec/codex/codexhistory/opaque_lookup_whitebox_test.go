@@ -39,8 +39,14 @@ func writeOpaqueRollout(t *testing.T, home, id, cwd string, day, written time.Ti
 // <base>/.codex, a different path, so its identity is the opaque c0de- form.
 func opaqueTestHomes(t *testing.T) (legacy, home string) {
 	t.Helper()
-	nodeHome := t.TempDir()
-	base := t.TempDir()
+	resolveDir := func(dir string) string {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real
+		}
+		return dir
+	}
+	nodeHome := resolveDir(t.TempDir())
+	base := resolveDir(t.TempDir())
 	legacy = codexhome.CanonicalHome(filepath.Join(nodeHome, ".codex"), nodeHome, nil)
 	home = codexhome.CanonicalHome(filepath.Join(base, ".codex"), nodeHome, nil)
 	return legacy, home
@@ -318,5 +324,187 @@ func TestOldCodexOpaqueTranscriptMissCacheBoundsRepeatedScans(t *testing.T) {
 	_ = lookup.Resolve(missing, legacy, homes, scan, true)
 	if calls <= before {
 		t.Fatal("an expired miss was not checked again")
+	}
+}
+
+func TestMatchResolvesSymlinkedHomeAndRejectsNestedEscape(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	legacy := filepath.Join(root, "legacy", ".codex")
+	realBase := filepath.Join(root, "real-base")
+	realHome := filepath.Join(realBase, ".codex")
+	aliasBase := filepath.Join(root, "alias-base")
+	if err := os.MkdirAll(realHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realBase, aliasBase); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+	aliasHome := filepath.Join(aliasBase, ".codex")
+
+	old := time.Now().AddDate(0, 0, -30)
+	writeOpaqueRollout(t, realHome, opaqueRemoteRaw, "/wanted", old, old)
+	wantPath := opaqueRolloutPath(t, realHome, opaqueRemoteRaw)
+	if wantPath == "" {
+		t.Fatal("written rollout not globbed")
+	}
+
+	id := codexhome.SourceID(aliasHome, opaqueRemoteRaw, legacy)
+	lookup, _ := newOpaqueTestLookup(nil, nil)
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+	if got := lookup.Resolve(id, legacy, []string{aliasHome}, scan, true); got != wantPath {
+		t.Fatalf("Resolve with symlinked home = %q, want %q", got, wantPath)
+	}
+
+	// A nested symlink inside the symlinked home pointing to another home must still be rejected.
+	otherHome := filepath.Join(root, "other", ".codex")
+	const escapedRaw = "22222222-3333-4444-5555-666666666666"
+	writeOpaqueRollout(t, otherHome, escapedRaw, "/other", old, old)
+	escapedTarget := opaqueRolloutPath(t, otherHome, escapedRaw)
+	if escapedTarget == "" {
+		t.Fatal("escaped rollout not globbed")
+	}
+	nestedLink := filepath.Join(realHome, "archived_sessions", filepath.Base(escapedTarget))
+	if err := os.MkdirAll(filepath.Dir(nestedLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(escapedTarget, nestedLink); err != nil {
+		t.Fatal(err)
+	}
+	escapedID := codexhome.SourceID(aliasHome, escapedRaw, legacy)
+	if got := lookup.Resolve(escapedID, legacy, []string{aliasHome}, scan, true); got != "" {
+		t.Fatalf("nested symlink escaping home resolved to %q, want empty", got)
+	}
+}
+
+func TestScanPatternsEscapesGlobMetaInHome(t *testing.T) {
+	root := t.TempDir()
+	if real, err := filepath.EvalSymlinks(root); err == nil {
+		root = real
+	}
+	legacy := filepath.Join(root, "legacy", ".codex")
+	old := time.Now().AddDate(0, 0, -30)
+
+	for _, dirName := range []string{"work[1]", "work[unclosed"} {
+		t.Run(dirName, func(t *testing.T) {
+			home := filepath.Join(root, dirName, ".codex")
+			writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", old, old)
+			dayDir := filepath.Join(home, "sessions", old.Format("2006"), old.Format("01"), old.Format("02"))
+			wantPath := filepath.Join(dayDir, "rollout-"+old.Format("2006-01-02T15-04-05")+"-"+opaqueRemoteRaw+".jsonl")
+
+			var logged []string
+			cache := map[string]OpaqueEntry{}
+			var mu sync.Mutex
+			lookup := NewOpaqueLookup(cache, &mu, WithOpaqueLog(func(format string, args ...any) {
+				logged = append(logged, format)
+			}))
+			scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+			id := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+
+			if got := lookup.Resolve(id, legacy, []string{home}, scan, true); got != wantPath {
+				t.Fatalf("Resolve(%q) = %q, want %q (logs=%v)", home, got, wantPath, logged)
+			}
+			if len(logged) != 0 {
+				t.Fatalf("unexpected glob errors logged: %v", logged)
+			}
+		})
+	}
+}
+
+func TestCachedInvalidatesOnBackwardClockStep(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	old := now.AddDate(0, 0, -30)
+	writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", old, old)
+	wantPath := opaqueRolloutPath(t, home, opaqueRemoteRaw)
+	if wantPath == "" {
+		t.Fatal("written rollout not globbed")
+	}
+	hitID := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+	missID := codexhome.SourceID(home, "aaaaaaaa-0000-4000-8000-000000000000", legacy)
+
+	calls := 0
+	realGlob := filepath.Glob
+	lookup, _ := newOpaqueTestLookup(func() time.Time { return now }, func(pattern string) ([]string, error) {
+		calls++
+		return realGlob(pattern)
+	})
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+
+	if got := lookup.Resolve(hitID, legacy, []string{home}, scan, true); got != wantPath {
+		t.Fatalf("initial hit = %q, want %q", got, wantPath)
+	}
+	if got := lookup.Resolve(missID, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("initial miss = %q, want empty", got)
+	}
+	afterWarm := calls
+
+	// Same clock serves both entries from cache.
+	if got := lookup.Resolve(hitID, legacy, []string{home}, scan, true); got != wantPath {
+		t.Fatalf("cached hit = %q, want %q", got, wantPath)
+	}
+	if got := lookup.Resolve(missID, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("cached miss = %q, want empty", got)
+	}
+	if calls != afterWarm {
+		t.Fatalf("cached lookups scanned again: %d -> %d", afterWarm, calls)
+	}
+
+	// Stepping the clock backward must invalidate both cached hit and cached miss.
+	now = now.Add(-10 * time.Second)
+	if got := lookup.Resolve(hitID, legacy, []string{home}, scan, true); got != wantPath {
+		t.Fatalf("post-backward-step hit = %q, want %q", got, wantPath)
+	}
+	if calls <= afterWarm {
+		t.Fatalf("backward clock step reused cached hit: calls=%d", calls)
+	}
+	afterHit := calls
+	if got := lookup.Resolve(missID, legacy, []string{home}, scan, true); got != "" {
+		t.Fatalf("post-backward-step miss = %q, want empty", got)
+	}
+	if calls <= afterHit {
+		t.Fatalf("backward clock step reused cached miss: calls=%d", calls)
+	}
+}
+
+func TestOpaqueLookupResolveNilCacheConcurrentRace(t *testing.T) {
+	legacy, home := opaqueTestHomes(t)
+	now := time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC)
+	old := now.AddDate(0, 0, -30)
+	writeOpaqueRollout(t, home, opaqueRemoteRaw, "/wanted", old, old)
+	wantPath := opaqueRolloutPath(t, home, opaqueRemoteRaw)
+	if wantPath == "" {
+		t.Fatal("written rollout not globbed")
+	}
+	hitID := codexhome.SourceID(home, opaqueRemoteRaw, legacy)
+	missID := codexhome.SourceID(home, "bbbbbbbb-0000-4000-8000-000000000000", legacy)
+
+	var mu sync.Mutex
+	lookup := NewOpaqueLookup(nil, &mu, WithOpaqueClock(func() time.Time { return now }))
+	scan := func(h string) ([]string, bool) { return lookup.ScanPatterns(h), false }
+
+	var wg sync.WaitGroup
+	errs := make(chan string, 16)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			id := hitID
+			want := wantPath
+			if idx%2 == 1 {
+				id = missID
+				want = ""
+			}
+			if got := lookup.Resolve(id, legacy, []string{home}, scan, idx%3 != 0); got != want {
+				errs <- got
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for got := range errs {
+		t.Fatalf("unexpected concurrent Resolve result: %q", got)
 	}
 }

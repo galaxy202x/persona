@@ -95,6 +95,26 @@ func TestFindOpencodeExecutable(t *testing.T) {
 	}
 }
 
+func TestFindOpencodeExecutableNvmSemverAndGlobMeta(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX executable mode fixture")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home[1]")
+	v9 := filepath.Join(home, ".nvm", "versions", "node", "v9.11.2", "bin", "opencode")
+	v22Old := filepath.Join(home, ".nvm", "versions", "node", "v22.9.0", "bin", "opencode")
+	v22New := filepath.Join(home, ".nvm", "versions", "node", "v22.15.0", "bin", "opencode")
+	for _, p := range []string{v9, v22Old, v22New} {
+		writeFakeExec(t, p)
+	}
+	t.Setenv("PATH", filepath.Join(dir, "empty-path"))
+	t.Setenv("PERSONA_OPENCODE_BIN", "")
+	t.Setenv("OPENCODE_BIN", "")
+	if got := FindOpencodeExecutable(nil, home); got != v22New {
+		t.Fatalf("FindOpencodeExecutable(semver + glob meta) = %q, want %q", got, v22New)
+	}
+}
+
 func TestBridgeDisabled(t *testing.T) {
 	for _, v := range []string{"0", "false", "no", "off", " FALSE ", " Off "} {
 		t.Setenv("PERSONA_TEST_SWITCH", v)

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { replyMotion, replyMotionEnabled, scrollBehavior, setReplyMotionEnabled } from "./motion";
+import { scrollBehavior } from "./motion";
+import { replyMotion, replyMotionEnabled, setReplyMotionEnabled } from "./reply-motion";
 
 function stub(reduce: boolean) {
   const store = new Map<string, string>();

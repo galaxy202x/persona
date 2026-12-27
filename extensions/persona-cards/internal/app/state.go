@@ -42,6 +42,7 @@ type pendingSave struct {
 	Status     string    `json:"status"` // pending, applied, declined, expired, failed
 	Revision   int64     `json:"revision,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
+	Logged     bool      `json:"logged,omitempty"`
 }
 
 // watermarks are how far the scans have read.
@@ -49,10 +50,38 @@ type watermarks struct {
 	// Assistant is each conversation's last owner message read.
 	Assistant map[string]time.Time `json:"assistant,omitempty"`
 	// Chats is each chat's newest day read.
-	Chats      map[string]string `json:"chats,omitempty"`
-	FirstScan  time.Time         `json:"first_scan,omitzero"`
-	LastScan   time.Time         `json:"last_scan,omitzero"`
-	LastWeekly time.Time         `json:"last_weekly,omitzero"`
+	Chats map[string]string `json:"chats,omitempty"`
+	// LastAssistantScan and LastChatsScan track each source's newest full scan that drafted cleanly so a failed or
+	// partial scan of one source never hides unprocessed history in the other during weekly passes.
+	LastAssistantScan time.Time `json:"last_assistant_scan,omitzero"`
+	LastChatsScan     time.Time `json:"last_chats_scan,omitzero"`
+	FirstScan         time.Time `json:"first_scan,omitzero"`
+	LastScan          time.Time `json:"last_scan,omitzero"`
+	LastWeekly        time.Time `json:"last_weekly,omitzero"`
+}
+
+// assistantSince is the start of the incremental assistant window, falling back to a legacy shared LastScan only
+// when no per-source scan timestamp has ever been recorded.
+func (w watermarks) assistantSince(now time.Time) time.Time {
+	if !w.LastAssistantScan.IsZero() {
+		return w.LastAssistantScan
+	}
+	if w.LastChatsScan.IsZero() && !w.LastScan.IsZero() {
+		return w.LastScan
+	}
+	return now.AddDate(0, -1, 0)
+}
+
+// chatsSince is the start of the incremental chat window, falling back to a legacy shared LastScan only when no
+// per-source scan timestamp has ever been recorded.
+func (w watermarks) chatsSince(now time.Time) time.Time {
+	if !w.LastChatsScan.IsZero() {
+		return w.LastChatsScan
+	}
+	if w.LastAssistantScan.IsZero() && !w.LastScan.IsZero() {
+		return w.LastScan
+	}
+	return now.AddDate(0, -1, 0)
 }
 
 // toOwnerEvidence is "to me"'s classified statements (scrubbed), kept for the weekly count.

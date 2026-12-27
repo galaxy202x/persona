@@ -5,6 +5,7 @@ import (
 	"hash/crc32"
 	"io"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/transcript/diskindex"
@@ -36,10 +37,18 @@ func Open(dir string, maxBytes int64) (*Store, error) {
 }
 
 // Dir is the cache directory.
-func (s *Store) Dir() string { return s.store.Dir() }
+func (s *Store) Dir() string {
+	if s == nil || s.store == nil {
+		return ""
+	}
+	return s.store.Dir()
+}
 
 // Save atomically replaces the checkpoint record for key.
 func (s *Store) Save(key string, meta diskindex.Meta, payload []byte) error {
+	if s == nil || s.store == nil {
+		return errors.New("transcriptindex: store uninitialized")
+	}
 	if key == "" {
 		return errors.New("transcriptindex: empty key")
 	}
@@ -49,14 +58,19 @@ func (s *Store) Save(key string, meta diskindex.Meta, payload []byte) error {
 // Load returns a checksum-validated checkpoint payload and its file identity.
 // Corrupt records are removed and reported as a miss.
 func (s *Store) Load(key string) ([]byte, diskindex.Meta, bool) {
-	if key == "" {
+	if s == nil || s.store == nil || key == "" {
 		return nil, diskindex.Meta{}, false
 	}
 	return s.store.GetRecord(kind, key)
 }
 
 // Delete removes a checkpoint record.
-func (s *Store) Delete(key string) { s.store.DeleteRecord(kind, key) }
+func (s *Store) Delete(key string) {
+	if s == nil || s.store == nil {
+		return
+	}
+	s.store.DeleteRecord(kind, key)
+}
 
 // Stamp computes the identity of the length-byte prefix of rel inside root:
 // inode, file size, modification/change times, and a CRC of bounded anchor
@@ -128,6 +142,9 @@ var defaultStores struct {
 // Default returns the process-wide store at dir with DefaultMaxBytes. The first
 // call opens it; later calls share it so concurrent reads reuse one LRU state.
 func Default(dir string) (*Store, error) {
+	if dir != "" {
+		dir = filepath.Clean(dir)
+	}
 	defaultStores.mu.Lock()
 	defer defaultStores.mu.Unlock()
 	if defaultStores.stores == nil {

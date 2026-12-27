@@ -36,6 +36,48 @@ class FileWorkspacePlacementSettingsTest {
     @Config(sdk = [35], qualifiers = "en-w360dp-h960dp-xhdpi", fontScale = 2f)
     @Test fun workspaceActionsAtLargeText() = chooseBranches("large")
 
+    @Config(sdk = [35], qualifiers = "en-w360dp-h960dp-xhdpi")
+    @Test fun projectGroupManagementCanBeMovedFromHiddenToTheWorktreeMenu() {
+        val region = SecondaryPlacementRegion.AgentWorktree
+        val baseline = listOf(UIPlacementBucket(UIPlacementScope("global"), region.region.id, entries = region.actions.map {
+            UIPlacementEntry(it.id, UIPlacementBinding(hosts = listOf("android")), it.defaultVisibility)
+        }))
+        val snapshot = UIPlacementSnapshot(UIPlacementLayout(baseline = baseline), UIPlacementRecommendation("current", baseline))
+        val edits = mutableListOf<UIPlacementOp>()
+        val editor = object : UIPlacementEditor {
+            override val state = MutableStateFlow(UIPlacementEditorState(snapshot, UIPlacementAccess.Ready))
+            override fun refresh() = Unit
+            override suspend fun edit(preview: UIPlacementSnapshot, change: UIPlacementEdit): UIPlacementEditResult {
+                edits += change.patch(preview).operations
+                return UIPlacementEditResult.Saved
+            }
+        }
+        val dark = mutableStateOf(false)
+        rule.setContent {
+            PersonaTheme(reduceMotion = true, darkTheme = dark.value) {
+                InterfaceLayoutSettingsPage(editor, "Assistant", null, emptyList(), {}, {})
+            }
+        }
+        rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Agents"))
+        rule.onNodeWithText("Agents").performClick()
+        rule.onNodeWithText("Worktree menu").performScrollTo().performClick()
+        val entry = rule.onNode(hasText("Manage project groups") and hasText("Hide"))
+        entry.performScrollTo().assertIsEnabled()
+        val out = File("build/project-group-shots").also { it.mkdirs() }
+        for (night in listOf(false, true)) {
+            rule.runOnIdle { dark.value = night }
+            val image = rule.onRoot().captureToImage().asAndroidBitmap()
+            out.resolve("settings-${if (night) "dark" else "light"}.png").outputStream().use {
+                check(image.compress(Bitmap.CompressFormat.PNG, 100, it))
+            }
+        }
+        entry.performClick()
+        rule.onNode(hasText("Move to More") and hasAnyAncestor(isDialog())).performClick()
+        rule.waitForIdle()
+        val target = UIPlacementTarget(UIPlacementScope("android:compact"), region.region.id, SecondaryAction.WorktreeProjectGroups.id)
+        assertEquals(UIPlacementSetVisibility(target = target, visibility = UIPlacementVisibility.More), edits.single())
+    }
+
     private fun chooseBranches(size: String) {
         val workspace = SecondaryPlacementRegion.FileWorkspace
         val baseline = listOf(UIPlacementBucket(UIPlacementScope("global"), workspace.region.id, entries = workspace.actions.map {

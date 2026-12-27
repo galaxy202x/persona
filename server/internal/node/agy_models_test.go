@@ -45,15 +45,10 @@ if [ -n "$AGY_FIXTURE_FAILURE" ]; then
 fi
 `, 0o700)
 	// Let launchers.list discover the executable from PATH.
+	saveAndRestoreNodeLauncherState(t)
 	launcherCache.Lock()
-	oldCodex, oldSettings, oldScripts := launcherCache.codex, launcherCache.settings, launcherCache.scripts
 	launcherCache.list = nil
 	launcherCache.Unlock()
-	t.Cleanup(func() {
-		launcherCache.Lock()
-		launcherCache.codex, launcherCache.settings, launcherCache.scripts = oldCodex, oldSettings, oldScripts
-		launcherCache.Unlock()
-	})
 	return catalog, calls
 }
 

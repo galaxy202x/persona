@@ -17,6 +17,7 @@ type FollowUp struct {
 	parentID     string
 	parentPartOf string
 	partOf       string
+	hasChildren  bool
 	title        string
 	notes        string
 	doneBy       string
@@ -51,6 +52,15 @@ func (f FollowUp) WithBindRoot(parentPartOf string) FollowUp {
 // previous-round supervisor criteria cannot satisfy the reopened cycle.
 func (f FollowUp) WithCycleTimes(reopenedAt, resumedAt *time.Time) FollowUp {
 	f.reopenedAt, f.resumedAt = reopenedAt, resumedAt
+	return f
+}
+
+// WithHasChildren records whether the follow-up to-do already has child pieces
+// (another to-do with part_of equal to this to-do's ID). To-do nesting is
+// single-level, so a root with children must stay independent rather than
+// receiving part_of.
+func (f FollowUp) WithHasChildren(hasChildren bool) FollowUp {
+	f.hasChildren = hasChildren
 	return f
 }
 

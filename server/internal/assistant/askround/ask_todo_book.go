@@ -267,9 +267,8 @@ func AskerClosed(b *AskTodoBook, id string, now time.Time) (prev AskTodo, ok boo
 	return prev, true
 }
 
-// ReadRun reads to-do id's run identity for an answer (nil for a drop): the root's own read, with its errTodoNotFound
-// tolerance for a row an interleaving terminal action removed (#24072). answered says whether the claim is one.
-type ReadRun func(ctx context.Context, id string, answered bool) (run *db.TodoRun, err error)
+// ReadRun reads a to-do's run identity for an answer.
+type ReadRun func(ctx context.Context, id string) (*db.TodoRun, error)
 
 // Claim claims the telling of to-do id's question (answered: the owner's call, else that it was dropped), written
 // before it is told, and returns the record as it was before the claim. claimed is false when it is no such to-do, it
@@ -282,7 +281,11 @@ func Claim(ctx context.Context, h Host, b *AskTodoBook, id string, answered, inl
 	}
 	var run *db.TodoRun
 	if answered && readRun != nil {
-		if run, err = readRun(ctx, id, true); err != nil {
+		// A terminal action can remove the row before the answer claims it.
+		// Let the ordinary claim guard reject that stale answer (#24072).
+		if run, err = readRun(ctx, id); errors.Is(err, db.ErrTodoNotFound) {
+			run = nil
+		} else if err != nil {
 			return AskTodo{}, false, err
 		}
 	}

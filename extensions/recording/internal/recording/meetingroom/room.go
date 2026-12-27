@@ -337,66 +337,11 @@ const RoomStartWithin = 2 * time.Minute
 // RoomRetry is the unavailable/start-failed retry interval.
 const RoomRetry = time.Minute
 
-// NextRoomLook is the pure roomLook transition decision for the lifecycle
-// state machine. It returns the next state and a suggested look delay. The
-// caller performs IO/registration; this keeps the transitions testable.
-type roomLookInput struct {
-	State      RoomState
-	Ended      bool
-	Attending  bool
-	StartingAt time.Time
-	Now        time.Time
-}
+// RoomStartFailed is the problem of a room that did not come up, or can no longer answer.
+const RoomStartFailed = "start_failed"
 
-// RoomLookInput is the exported alias of the look-transition input.
-type RoomLookInput = roomLookInput
-
-type roomLookDecision struct {
-	NextState RoomState
-	Delay     time.Duration
-	Start     bool
-}
-
-// RoomLookDecision is the exported alias of the look-transition result.
-type RoomLookDecision = roomLookDecision
-
-// DecideRoomLook ports the state transitions that need no IO:
-//   - none/"" : start when attending and not ended;
-//   - starting: after RoomStartWithin declare unavailable/start_failed;
-//   - unavailable: retry after RetryAt (caller passes Now vs RetryAt);
-//   - ready: feed (caller decides); ended -> ending;
-//   - ended/deleted: no further look.
-func DecideRoomLook(in roomLookInput, retryAt time.Time) roomLookDecision {
-	switch in.State {
-	case "", RoomNone:
-		if in.Ended || !in.Attending {
-			return roomLookDecision{NextState: in.State}
-		}
-		return roomLookDecision{NextState: RoomStarting, Start: true}
-	case RoomStarting:
-		if in.Ended {
-			return roomLookDecision{NextState: RoomEnded}
-		}
-		if !in.StartingAt.IsZero() && in.Now.Sub(in.StartingAt) >= RoomStartWithin {
-			return roomLookDecision{NextState: RoomUnavailable, Delay: RoomRetry}
-		}
-		return roomLookDecision{NextState: RoomStarting, Start: true}
-	case RoomUnavailable:
-		if in.Ended {
-			return roomLookDecision{NextState: RoomEnded}
-		}
-		if !retryAt.IsZero() && in.Now.Before(retryAt) {
-			return roomLookDecision{NextState: RoomUnavailable, Delay: retryAt.Sub(in.Now)}
-		}
-		return roomLookDecision{NextState: RoomStarting, Start: true}
-	case RoomReady:
-		if in.Ended {
-			return roomLookDecision{NextState: RoomEnded}
-		}
-		return roomLookDecision{NextState: RoomReady}
-	case RoomEnded, RoomDeleted:
-		return roomLookDecision{NextState: in.State}
-	default:
-		return roomLookDecision{NextState: in.State}
-	}
+// TakeRoom takes the one place in recording id's room, for as long as a question, a batch, a photo or a compaction is
+// on its way into it. ok is false while it is taken; held closes once it is free.
+func (s *Service) TakeRoom(id string) (release func(), held <-chan struct{}, ok bool) {
+	return s.rooms.Take(id)
 }

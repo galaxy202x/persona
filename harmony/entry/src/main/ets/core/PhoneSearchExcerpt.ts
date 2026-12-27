@@ -26,20 +26,26 @@ function graphemeOffsets(text: string): number[] {
 export function phoneSearchExcerpt(text: string, ranges: number[][], scale: number): SearchTextPart[] {
   if (!ranges.length) return [{ text, matched: false }];
   const boundaries = graphemeOffsets(text);
+  const boundarySet = new Set<number>(boundaries);
   const valid = ranges.map(([a,b]) => [Math.max(0,a), Math.min(text.length,b)])
-    .filter(([a,b]) => a < b && boundaries.includes(a) && boundaries.includes(b))
+    .filter(([a,b]) => a < b && boundarySet.has(a) && boundarySet.has(b))
     .sort((a,b) => a[0]-b[0]);
   if (!valid.length) return [{ text, matched: false }];
   const lead = scale <= 1 ? 8 : scale <= 21/17 ? 5 : 2;
   const first = boundaries.indexOf(valid[0][0]);
-  let offset = first > lead+1 ? boundaries[first-lead] : 0;
-  if (offset > 0 && offset < valid[0][0]) {
-    const isLatinWord = (ch: string): boolean => /[A-Za-z0-9_']/.test(ch);
-    if (isLatinWord(text.charAt(offset - 1)) && isLatinWord(text.charAt(offset))) {
-      let snapped = offset;
-      while (snapped < valid[0][0] && isLatinWord(text.charAt(snapped))) snapped++;
-      while (snapped < valid[0][0] && /\s/.test(text.charAt(snapped))) snapped++;
-      if (snapped < valid[0][0]) offset = snapped;
+  const offsetIndex = first > lead + 1 ? first - lead : 0;
+  let offset = boundaries[offsetIndex];
+  if (offsetIndex > 0 && offsetIndex < first) {
+    const isLatinWordCluster = (idx: number): boolean =>
+      /^[\p{Script=Latin}0-9_']/u.test(text.slice(boundaries[idx], boundaries[idx + 1]));
+    if (isLatinWordCluster(offsetIndex - 1) && isLatinWordCluster(offsetIndex)) {
+      let wordEnd = offsetIndex;
+      while (wordEnd < first && isLatinWordCluster(wordEnd)) wordEnd++;
+      if (wordEnd < first) {
+        let snapped = wordEnd;
+        while (snapped < first && /^\s+$/.test(text.slice(boundaries[snapped], boundaries[snapped + 1]))) snapped++;
+        offset = boundaries[snapped];
+      }
     }
   }
   const parts: SearchTextPart[] = [];

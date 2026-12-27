@@ -418,19 +418,12 @@ func forFiling(items []InboxSource) []wire.TaskInboxArchive {
 
 func requireTask(ctx context.Context, tx pgx.Tx, task wire.TaskID) error {
 	// The row lock orders linking and parent placement against deletion and type changes.
-	var exists bool
-	err := tx.QueryRow(ctx, `SELECT true FROM todos WHERE id = $1 AND item_type IS DISTINCT FROM $2 FOR SHARE`,
-		task, db.ItemTypePersonal).Scan(&exists)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return db.ErrTodoNotFound
-	}
-	return err
+	return db.ShareTaskTx(ctx, tx, string(task))
 }
 
 func requireOptionalFromTask(ctx context.Context, tx pgx.Tx, task wire.TaskID) (bool, error) {
-	var itemType string
-	err := tx.QueryRow(ctx, `SELECT COALESCE(item_type, '') FROM todos WHERE id = $1 FOR SHARE`, task).Scan(&itemType)
-	if errors.Is(err, pgx.ErrNoRows) {
+	itemType, err := db.ShareTodoItemTypeTx(ctx, tx, string(task))
+	if errors.Is(err, db.ErrTodoNotFound) {
 		return false, nil
 	}
 	if err != nil {

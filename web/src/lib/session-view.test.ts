@@ -118,6 +118,19 @@ describe("useSessionView memory and default semantics (#40706)", () => {
     expect(probe.view()).toBe("term");
   });
 
+  it("puts an explicit card chat address above a remembered terminal and the browser default", () => {
+    rememberView("m1", "a1", "term");
+    act(() => navigate({ name: "session", mid: "m1", sid: "a1", view: "chat" }, true));
+    let probe = mount("m1", "a1", true);
+    expect(probe.view()).toBe("chat");
+    act(() => root!.unmount());
+
+    setAgentDefaultView("term");
+    act(() => navigate({ name: "session", mid: "m1", sid: "a2", view: "chat" }, true));
+    probe = mount("m1", "a2", true);
+    expect(probe.view()).toBe("chat");
+  });
+
   it("follows the browser Default Agent view setting when no URL or explicit per-agent choice exists", () => {
     setAgentDefaultView("term");
     act(() => navigate({ name: "session", mid: "m1", sid: "a2" }, true));

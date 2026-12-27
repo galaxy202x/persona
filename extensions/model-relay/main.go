@@ -35,16 +35,21 @@ func packagedManifest(raw []byte) []byte {
 	return out
 }
 
-// app holds the hot configuration snapshot and the request counters.
+// app holds the hot configuration snapshot, the shared relay handler, and the
+// request counters.
 type app struct {
-	mu      sync.RWMutex
-	snap    *snapshot
-	counts  *counters
-	hubBase string
+	mu        sync.RWMutex
+	snap      *snapshot
+	counts    *counters
+	hubBase   string
+	relay     *relay
+	stopClose func() bool
 }
 
 func newApp() *app {
-	return &app{counts: &counters{}}
+	a := &app{counts: &counters{}}
+	a.relay = newRelay(a.current, a.counts, "")
+	return a
 }
 
 // current returns the active snapshot for the proxy.
@@ -63,7 +68,7 @@ func (a *app) hubURL() string {
 
 // init decodes settings and the hub-sealed secret and builds the validated
 // snapshot the HTTP handler reads without taking the write lock per request.
-func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
+func (a *app) init(ctx context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
 	var cfg Config
 	if err := in.Config(&cfg); err != nil {
 		return nil, err
@@ -74,13 +79,25 @@ func (a *app) init(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any,
 	a.mu.Lock()
 	a.snap = snap
 	a.hubBase = in.Hub.URL
+	if a.stopClose != nil {
+		a.stopClose()
+		a.stopClose = nil
+	}
+	if ctx != nil && ctx.Done() != nil {
+		a.stopClose = context.AfterFunc(ctx, a.relay.CloseIdleConnections)
+	}
+	toClose := a.relay.detachStaleTransport(snap)
 	a.mu.Unlock()
+
+	if toClose != nil {
+		toClose.CloseIdleConnections()
+	}
 	return nil, nil
 }
 
-// httpHandler builds the relay bound to this app's snapshot source.
+// httpHandler returns the relay bound to this app's snapshot source.
 func (a *app) httpHandler() http.Handler {
-	return newRelay(a.current, a.counts, a.hubURL())
+	return a.relay
 }
 
 func (a *app) program() ext.Program {

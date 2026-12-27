@@ -67,6 +67,14 @@ export class AvatarVideoDecoder implements AvatarVideoDecoding {
   decode(unit: AvatarVideoUnit): void {
     if (this.closed || unit.data.byteLength === 0) return;
 
+    if (this.decoder && this.decoder.state === "closed") {
+      this.decoder = null;
+      this.configured = false;
+      this.lastSpsKey = null;
+      this.epoch++;
+      this.pending = [];
+    }
+
     if (!this.configured) {
       if (!unit.key) return; // wait for first IDR keyframe carrying SPS/PPS
       if (!this.configureFromKeyframe(unit.data)) return;
@@ -114,11 +122,16 @@ export class AvatarVideoDecoder implements AvatarVideoDecoding {
       this.decoder = null;
     }
     if (!this.decoder) {
-      const dec = this.makeDecoder(
-        (frame) => this.handleOutput(dec, frame),
-        () => this.handleError(dec),
-      );
-      this.decoder = dec;
+      try {
+        const dec = this.makeDecoder(
+          (frame) => this.handleOutput(dec, frame),
+          () => this.handleError(dec),
+        );
+        this.decoder = dec;
+      } catch {
+        this.recoverFromError();
+        return false;
+      }
     }
     try {
       // No `description`: tells WebCodecs VideoDecoder that chunks are Annex-B H.264 access units.
@@ -146,7 +159,11 @@ export class AvatarVideoDecoder implements AvatarVideoDecoding {
       safeClose(frame);
       return;
     }
-    this.onFrame(meta.stamp, frame);
+    try {
+      this.onFrame(meta.stamp, frame);
+    } catch {
+      safeClose(frame);
+    }
   }
 
   /** Matches decoded output by `VideoFrame.timestamp` so a dropped decoder output never shifts later frames' gen/pts. */

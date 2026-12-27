@@ -9,26 +9,28 @@ export const contentText = (content) => Array.isArray(content)
   ? content.map((b) => (b?.type === 'content' ? b.content?.text || '' : b?.text || '')).filter(Boolean).join('\n')
   : ''
 
+const MAX_DATE_MS = 8.64e15
+
 // parseTsMs reads a persisted timestamp in the shapes Grok records carry: epoch seconds or milliseconds (number or
 // numeric string) and RFC 3339 / Date-parseable strings. It returns NaN when the value is absent or unusable.
 export function parseTsMs(value) {
+  let ms = NaN
   if (typeof value === 'number' && Number.isFinite(value)) {
-    return Math.abs(value) < 1e11 ? value * 1000 : value
-  }
-  if (typeof value === 'string' && value.trim()) {
+    ms = Math.abs(value) < 1e11 ? value * 1000 : value
+  } else if (typeof value === 'string' && value.trim()) {
     const trimmed = value.trim()
     if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
       const num = Number(trimmed)
-      return Math.abs(num) < 1e11 ? num * 1000 : num
+      ms = Math.abs(num) < 1e11 ? num * 1000 : num
+    } else {
+      ms = Date.parse(trimmed)
     }
-    const ms = Date.parse(trimmed)
-    return Number.isFinite(ms) ? ms : NaN
   }
-  return NaN
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? ms : NaN
 }
 
 function stableIso(ms) {
-  return Number.isFinite(ms) && Math.abs(ms) <= 8.64e15 ? new Date(ms).toISOString() : undefined
+  return Number.isFinite(ms) && Math.abs(ms) <= MAX_DATE_MS ? new Date(ms).toISOString() : undefined
 }
 
 // eventTsMs finds the timestamp a persisted session/update record carries, in priority order: the JSON-RPC envelope
@@ -79,7 +81,7 @@ export function updateItems(state, update, { replay = false, ts } = {}) {
     if (!text) return
     if (role === 'user') {
       // The live prompt is echoed locally for client_msg_id. Native replay remains the source after a reconnect.
-      if (!replay && state.echo && visibleText(text) === state.echo.text) return
+      if (!replay && state.echo && visibleText(text) === visibleText(state.echo.text)) return
       state.segment = null
       addItem(state, stamped({ role, kind, text: visibleText(text) }))
       state.lastText = ''

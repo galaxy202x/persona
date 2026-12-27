@@ -36,11 +36,13 @@ func DiskItemsPage(items []proto.Item, lines int, history string, raw json.RawMe
 			for k < len(page) && page[k].Seq == page[k-1].Seq {
 				k++ // never split one source line's items across pages
 			}
+			cut = k < len(page)
 			page = page[:k]
-			cut = true
 		}
 		toSeq := lines
-		if len(page) > 0 {
+		if cut && len(page) > 0 {
+			toSeq = page[len(page)-1].Seq
+		} else if len(page) > 0 && page[len(page)-1].Seq > toSeq {
 			toSeq = page[len(page)-1].Seq
 		}
 		return agentjson.Object{
@@ -65,7 +67,9 @@ func DiskItemsPage(items []proto.Item, lines int, history string, raw json.RawMe
 	}
 	page := base[start:]
 	toSeq := lines
-	if len(page) > 0 {
+	if before > 0 && len(page) > 0 {
+		toSeq = page[len(page)-1].Seq
+	} else if len(page) > 0 && page[len(page)-1].Seq > toSeq {
 		toSeq = page[len(page)-1].Seq
 	}
 	return agentjson.Object{

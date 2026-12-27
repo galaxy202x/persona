@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
@@ -17,9 +18,6 @@ import (
 var (
 	// ReplayNotifyTimeout bounds one replayed notification.
 	ReplayNotifyTimeout = 5 * time.Second
-	// ReplayRetryAfter are the waits before a connection tries again what the manager did not take: the session state
-	// (reloadState, node.go) and the notifications its replay kept (RetryNotifications). The last one repeats.
-	ReplayRetryAfter = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute}
 	// ReplayGoneGrace: after a notification timed out, how long the replay looks whether the connection went with it
 	// (then no try is counted).
 	ReplayGoneGrace = 250 * time.Millisecond
@@ -257,8 +255,25 @@ func (n *Replay) peerGone(ctx context.Context) bool {
 	}
 }
 
-// RetryWait is the wait before try i+2 of something this connection tries again (ReplayRetryAfter).
-func RetryWait(i int) time.Duration { return ReplayRetryAfter[min(i, len(ReplayRetryAfter)-1)] }
+var replayRetryOverride atomic.Pointer[[]time.Duration]
+
+// OverrideReplayRetryAfterForTest publishes a private schedule for serial tests.
+// A connection may still be reading it when cleanup restores the previous one.
+func OverrideReplayRetryAfterForTest(first time.Duration, rest ...time.Duration) func() {
+	waits := append([]time.Duration{first}, rest...)
+	previous := replayRetryOverride.Swap(&waits)
+	return func() { replayRetryOverride.Store(previous) }
+}
+
+// RetryWait is the wait before try i+2 for session state and replayed notifications.
+// The last wait repeats. Use one schedule for both the length and the lookup.
+func RetryWait(i int) time.Duration {
+	waits := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute}
+	if override := replayRetryOverride.Load(); override != nil {
+		waits = *override
+	}
+	return waits[min(i, len(waits)-1)]
+}
 
 // SleepContext waits d, false when ctx ends first.
 func SleepContext(ctx context.Context, d time.Duration) bool {
@@ -278,7 +293,7 @@ func (n *Replay) Allows(kind string, req nodeclient.Request) bool {
 }
 
 // RetryNotifications tries again, on this connection, the notifications its replay kept, and one that the connection
-// before put in the spool after the replay had looked: after each wait of ReplayRetryAfter (the last one repeating),
+// before put in the spool after the replay had looked: after each wait from RetryWait (the last one repeating),
 // until none is left or the connection ends. Refusals count, so one goes
 // after SpoolTriesMost of them; "not now" answers (the manager still sending it, or away from the hub) do not, and
 // only the age limit (SpoolMaxAge, from when standby took it) bounds those. New hooks do not wait for this: the gate

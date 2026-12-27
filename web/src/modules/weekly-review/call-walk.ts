@@ -18,19 +18,20 @@ const STOP = ["先到这", "就到这", "到这里", "结束", "挂断", "挂了
 
 const ASCII = /^[\x00-\x7f]*$/;
 const normalized = (s: string) => s.toLowerCase().replace(/[\s\p{P}]/gu, "");
+const latinForm = (s: string) => s.toLowerCase().replace(/[\u2018\u2019\u2032]/g, "'").replace(/\s+/g, " ");
 const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** Whether `said` has one of `words`: a word in Latin letters as a whole word, any other within the words, spaces and
  *  punctuation aside (the iPhone's UrgentCallReply.says). */
 export function says(said: string, words: readonly string[]): boolean {
-  const lower = said.toLowerCase();
+  const lower = latinForm(said);
   const heard = normalized(said);
   return words.some((w) => (ASCII.test(w) ? new RegExp(`\\b${escaped(w)}\\b`).test(lower) : heard.includes(normalized(w))));
 }
 
 /** Few enough words to be a command: four in Latin letters, eight characters otherwise. */
 function isShort(text: string): boolean {
-  return ASCII.test(text) ? text.split(/\s+/).filter(Boolean).length <= 4 : normalized(text).length <= 8;
+  return ASCII.test(text.replace(/[\s\p{P}\p{S}]/gu, "")) ? text.split(/\s+/).filter(Boolean).length <= 4 : normalized(text).length <= 8;
 }
 
 /** What the owner said, as a command; a longer phrase with a command's word in it is a question. */
@@ -105,7 +106,7 @@ export class CallWalk {
 
   /** The owner turned to `page`: shown at once, and the walk goes there (what is being said stops). */
   turn(page: number): void {
-    if (this.ended || page < 0 || page >= this.pages.length || page === this.index) return;
+    if (this.ended || !Number.isInteger(page) || page < 0 || page >= this.pages.length || page === this.index) return;
     this.index = page;
     this.turned = page;
     this.changed();

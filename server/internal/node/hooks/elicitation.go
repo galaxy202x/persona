@@ -20,7 +20,7 @@ func ElicitationInteraction(in hookwire.Input, ix *proto.Interaction) bool {
 	switch mode {
 	case "form":
 		var schema map[string]json.RawMessage
-		if json.Unmarshal(in.RequestedSchema, &schema) != nil || string(schema["type"]) != `"object"` {
+		if json.Unmarshal(in.RequestedSchema, &schema) != nil || stringField(schema, "type") != "object" {
 			return false
 		}
 	case "url":

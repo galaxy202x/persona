@@ -284,7 +284,7 @@ func TestWorkerMemoryCustomKBWriteTrackFailsClosedOnUnlistedAndDelete(t *testing
 		s := newKBServiceOn(t, f, st)
 		s.work.switches = &TriageSwitches{Enabled: true}
 		pol := s.trackPolicy(context.Background(), "qa-no-kb")
-		if !pol.NoKBWrite || pol.HideFromExtensions {
+		if !pol.DeniesKBWrite() || pol.HidesFromExtensions() {
 			t.Fatalf("qa-no-kb policy = %+v, want NoKBWrite=true HideFromExtensions=false", pol)
 		}
 		timers := fakeWorkerOutcomeTimers(s)

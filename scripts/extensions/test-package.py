@@ -1038,5 +1038,98 @@ class WebBundlePackageTests(unittest.TestCase):
         self.assertFalse([n for n in names if '/web/' in n or n.endswith('/web')])
 
 
+class PackageSupplyChainHardeningTests(GoPackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.source = {'id': 'reader', 'version': '1.0.0'}
+        self.src = self.write_extension('reader', self.source)
+        self.dist = self.tmp / 'output' / 'dist'
+        self.dist.mkdir(parents=True)
+
+    def test_rejects_symlinks_in_extra_directories_and_python_extensions(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        (outside / 'secret.txt').write_text('secret')
+
+        # Top-level extra directory as symlink.
+        (self.src / 'assets').symlink_to(outside, target_is_directory=True)
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr + result.stdout)
+        (self.src / 'assets').unlink()
+
+        # Nested file symlink inside l10n/.
+        (self.src / 'l10n').mkdir()
+        (self.src / 'l10n' / 'en.json').symlink_to(outside / 'secret.txt')
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr + result.stdout)
+        shutil.rmtree(self.src / 'l10n')
+
+        # Python extension with symlinked requirements.txt or src entry.
+        (self.src / 'requirements.txt').symlink_to(outside / 'secret.txt')
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr + result.stdout)
+        (self.src / 'requirements.txt').unlink()
+
+        (self.src / 'requirements.txt').write_text('')
+        (self.src / 'bin').mkdir()
+        (self.src / 'src').mkdir()
+        (self.src / 'src' / 'leak.py').symlink_to(outside / 'secret.txt')
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr + result.stdout)
+
+    def test_rejects_command_and_skill_program_path_traversal_and_unsafe_names(self):
+        bad_manifests = (
+            ('runtime traversal', dict(self.source, runtime={'command': {'linux-amd64': '../../pwned'}})),
+            ('runtime absolute', dict(self.source, runtime={'command': {'linux-amd64': '/tmp/pwned'}})),
+            ('runtime manifest clobber', dict(self.source, runtime={'command': {'linux-amd64': 'persona-extension.json'}})),
+            ('runtime bad platform', dict(self.source, runtime={'command': {'linux-amd64 extra': 'bin/a'}})),
+            ('node traversal', dict(self.source, node={'command': {'linux-amd64': '../escape'}})),
+            ('skill program traversal name', dict(self.source, contributes={'skills': [{
+                'id': 's', 'dir': 'skills/s', 'programs': {'../escape': {'linux-amd64': 'bin/tool'}},
+            }]})),
+            ('skill program traversal output', dict(self.source, contributes={'skills': [{
+                'id': 's', 'dir': 'skills/s', 'programs': {'tool': {'linux-amd64': '../../escape'}},
+            }]})),
+        )
+        for label, bad_manifest in bad_manifests:
+            with self.subTest(label=label):
+                (self.src / manifest.NEW).write_text(json.dumps(bad_manifest))
+                _, result = self.package('reader', self.source, self.dist, check=False)
+                self.assertNotEqual(result.returncode, 0, f'{label} unexpectedly succeeded')
+                self.assertFalse((self.tmp / 'output' / 'pwned').exists())
+                self.assertEqual(self.go_builds(), [])
+
+    def test_rejects_deno_source_build_output_symlink(self):
+        outside = self.tmp / 'outside.mjs'
+        outside.write_text('export const leaked = true;\n')
+        sha = hashlib.sha256(outside.read_bytes()).hexdigest()
+        source = {'entry': 'src/index.ts', 'bundle': 'build/reader.mjs', 'sha256': sha}
+        (self.src / manifest.NEW).write_text(json.dumps(dict(self.source, runtime={'mode': 'deno', 'source': source})))
+        fake_exe.write(self.tmp / 'fake-bin' / 'npm', fake_exe.PYTHON + f"""
+import pathlib, sys
+if 'build:source' in sys.argv:
+    root = pathlib.Path(sys.argv[2])
+    bundle = root / 'build' / 'reader.mjs'
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.symlink_to({str(outside)!r})
+""")
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('symlink', result.stderr + result.stdout)
+
+    def test_sha256_sidecar_written_atomically_without_tmp_leftover(self):
+        archive, result = self.package('reader', self.source, self.dist)
+        self.assertEqual(result.returncode, 0)
+        sha_file = archive.with_name(archive.name + '.sha256')
+        self.assertTrue(sha_file.is_file())
+        self.assertFalse(archive.with_name(archive.name + '.sha256.tmp').exists())
+        expected = hashlib.sha256(archive.read_bytes()).hexdigest()
+        self.assertEqual(sha_file.read_text(encoding='ascii'), f'{expected}  {archive.name}\n')
+
+
 if __name__ == '__main__':
     unittest.main()

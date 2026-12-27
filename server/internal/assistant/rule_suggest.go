@@ -125,21 +125,9 @@ func ruleMessageStandingScope(channel, target, scenario, identity string) string
 	return "messages\x00" + channel + "\x00" + target + "\x00" + scenario + "\x00" + identity
 }
 
-// ruleStandingConditions are the conditions a suggested grant carries: a merge waits for green checks and a clean
-// merge, both checked at run time (standingConditions); push and deploy-test carry none.
-func ruleStandingConditions(action string) []string {
-	if action == "merge" {
-		return []string{"ci_green", "no_conflicts"}
-	}
-	return []string{}
-}
-
 // ---- reading an answer ----
 
-var (
-	ruleAction            = cardpolicy.RuleAction
-	ruleRecommendedSuffix = cardpolicy.RuleRecommendedSuffix
-)
+var ruleAction = cardpolicy.RuleAction
 
 // ---- counting ----
 
@@ -361,7 +349,7 @@ func ruleDecisionRuns(rows []db.TodoDecisionRow, passed map[string]ruleEscalatio
 		runs[k].quote = ruleQuote(row.Question, row.Choice)
 	}
 	for _, card := range cards {
-		if answers := byCard[card]; len(answers) == 1 && ruleSameAnswer(answers[0].Choice, passed[card].recommend) {
+		if answers := byCard[card]; len(answers) == 1 && cardpolicy.RuleSameAnswer(answers[0].Choice, passed[card].recommend) {
 			recommended++
 		} else {
 			recommended = 0
@@ -383,13 +371,6 @@ func ruleOwnAnswer(row db.TodoDecisionRow, passed map[string]ruleEscalation, dec
 		return chosen && !neverDefault(why)
 	}
 	return false
-}
-
-func ruleSameAnswer(choice, recommend string) bool {
-	norm := func(v string) string {
-		return strings.ToLower(strings.TrimSpace(ruleRecommendedSuffix.ReplaceAllString(strings.TrimSpace(v), "")))
-	}
-	return norm(choice) != "" && norm(choice) == norm(recommend)
 }
 
 // ruleCandidates are the rules the owner's answers earned as of now, by id, with the quiet ones marked. They are read
@@ -610,7 +591,7 @@ func (s *Service) ruleTodoScope(ctx context.Context, t Todo, plans map[string]*T
 			}
 		}
 	}
-	if machineID == "" || !validStandingDirectory(directory) || s.trackPolicy(ctx, identity.SpaceAt(directory)).ConfirmOutbound {
+	if machineID == "" || !validStandingDirectory(directory) || s.trackPolicy(ctx, identity.SpaceAt(directory)).ConfirmsOutbound() {
 		return "", "", false
 	}
 	return machineID, directory, true
@@ -643,7 +624,7 @@ func (s *Service) ruleSuggestion(ctx context.Context, c *ruleCandidate, l i18n.L
 			out.Text = i18n.T(l, "assistant-rule_suggest.message_send_bot", i18n.Args{"n": c.count, "channel": c.messages.Channel, "target": c.messages.Target})
 		} else {
 			out.Scope = proto.RuleScope{MachineID: c.machineID, Machine: s.machineName(c.machineID), Directory: c.directory,
-				Action: c.action, Conditions: ruleStandingConditions(c.action), Quote: c.quote}
+				Action: c.action, Conditions: cardpolicy.RuleStandingConditions(c.action), Quote: c.quote}
 			out.Text = i18n.T(l, "assistant-rule_suggest."+strings.ReplaceAll(c.action, "-", "_"),
 				i18n.Args{"n": c.count, "directory": c.directory, "machine": out.Scope.Machine})
 		}
@@ -655,8 +636,12 @@ func (s *Service) ruleSuggestion(ctx context.Context, c *ruleCandidate, l i18n.L
 }
 
 // ruleFor is the suggestion with id, when the answers earned it and it is not quiet. A count that cannot be read
-// suggests nothing: the card goes out as it always did.
+// suggests nothing: the card goes out as it always did. Nor is there one while the owner keeps suggestions switched off
+// (rule_suggestions_enabled): every suggestion on a card comes from here, and the rules already made are read elsewhere.
 func (s *Service) ruleFor(ctx context.Context, id string, l i18n.Lang) *proto.RuleSuggestion {
+	if v, _ := s.settingsLastGood(ctx); !quietOn(v.RuleSuggestionsEnabled) {
+		return nil
+	}
 	cands, err := s.ruleCandidates(ctx, false)
 	if err != nil {
 		s.logf("rule suggestions: %v", err)
@@ -680,7 +665,7 @@ func (s *Service) planWithSuggestion(ctx context.Context, p *TaskPlan, l i18n.La
 			continue
 		}
 		if sg := s.ruleFor(ctx, ruleSuggestionID(ruleKindPlanStart, trustKey(t)), l); sg != nil {
-			if s.selfPolicy(ctx, p.Conversation).ConfirmOutbound {
+			if s.selfPolicy(ctx, p.Conversation).ConfirmsOutbound() {
 				return p
 			}
 			cp := *p
@@ -897,7 +882,7 @@ func (s *Service) ruleGrant(ctx context.Context, c *ruleCandidate, l i18n.Lang) 
 		}
 	} else {
 		grant = StandingAuthorization{MachineID: c.machineID, Directory: c.directory, Actions: []string{c.action},
-			Conditions: ruleStandingConditions(c.action), Quote: c.quote,
+			Conditions: cardpolicy.RuleStandingConditions(c.action), Quote: c.quote,
 			Source: i18n.T(l, "assistant-rule_suggest.source", i18n.Args{"n": c.count}), Reversible: true}
 	}
 	var readIdentity func(machine, dir string) (proto.RepositoryIdentity, bool)

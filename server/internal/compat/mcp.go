@@ -160,13 +160,26 @@ func MCPAllowedToolNames(tools []string, legacy bool) []string {
 	return out
 }
 
-var agyPersonaMCPTool = lazy(`^mcp_(?:persona|` + MCPServer + `)(?:_[0-9a-fA-F]{8,16})?_([a-z][a-z0-9_]*)$`)
+var (
+	agyPersonaMCPTool      = lazy(`^mcp_(?:persona|` + MCPServer + `)_(?:([0-9a-fA-F]{8,16})_)?([a-z][a-z0-9_]*)$`)
+	agyPersonaMCPCallStyle = lazy(`^mcp\((?:persona|` + MCPServer + `)(?:_[0-9a-fA-F]{8,16})?/([a-z][a-z0-9_]*)\)$`)
+)
 
-// CanonicalMCPToolName normalizes Antigravity's single-underscore Persona MCP names
-// (mcp_persona_<tool>, mcp_persona_<hex>_<tool> and their legacy alias) to mcp__persona__<tool>.
+// CanonicalMCPToolName normalizes Antigravity's single-underscore and call-style
+// Persona MCP names (with optional default_api: prefix, scoped hex hash, or legacy alias)
+// to mcp__persona__<tool>. Separate persona_a2a server names remain unchanged.
 func CanonicalMCPToolName(name string) string {
-	if strings.HasPrefix(name, "mcp_") && !strings.HasPrefix(name, "mcp__") {
-		if m := agyPersonaMCPTool().FindStringSubmatch(name); m != nil {
+	trimmed := strings.TrimSpace(name)
+	candidate := strings.TrimPrefix(trimmed, "default_api:")
+	if strings.HasPrefix(candidate, "mcp_") && !strings.HasPrefix(candidate, "mcp__") {
+		if m := agyPersonaMCPTool().FindStringSubmatch(candidate); m != nil {
+			if m[1] == "" && strings.HasPrefix(m[2], "a2a_") {
+				return name
+			}
+			return "mcp__persona__" + m[2]
+		}
+	} else if strings.HasPrefix(candidate, "mcp(") {
+		if m := agyPersonaMCPCallStyle().FindStringSubmatch(candidate); m != nil {
 			return "mcp__persona__" + m[1]
 		}
 	}

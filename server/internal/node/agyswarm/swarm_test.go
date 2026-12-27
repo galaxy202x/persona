@@ -1,6 +1,7 @@
 package agyswarm_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/agyswarm"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 const (
@@ -365,6 +367,15 @@ func TestRootHelpersAndScanGate(t *testing.T) {
 	if got := agyswarm.RootFromEnvBytes([]byte("HOME=/tmp/h\x00ANTIGRAVITY_CLI_CONFIG_DIR=/tmp/cfg\x00")); got != "/tmp/cfg" {
 		t.Fatalf("RootFromEnvBytes = %q", got)
 	}
+	if got := agyswarm.RootFromEnvBytes([]byte("CMD=env HOME=/tmp/wrong agy\x00HOME=/Users/Jane Doe\x00")); got != filepath.Join("/Users/Jane Doe", ".gemini", "antigravity-cli") {
+		t.Fatalf("RootFromEnvBytes(nul spaces + embedded) = %q", got)
+	}
+	if got := agyswarm.RootFromEnvBytes([]byte("agy ANTIGRAVITY_CLI_CONFIG_DIR=/Users/Jane Doe/agy work PATH=/usr/bin\n")); got != "/Users/Jane Doe/agy work" {
+		t.Fatalf("RootFromEnvBytes(ps spaces) = %q", got)
+	}
+	if got := agyswarm.RootFromEnvBytes([]byte("agy\tANTIGRAVITY_CLI_CONFIG_DIR=/opt/agy-tab\tPATH=/usr/bin\n")); got != "/opt/agy-tab" {
+		t.Fatalf("RootFromEnvBytes(ps tabs) = %q", got)
+	}
 
 	root2 := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root2, "brain"), 0o755); err != nil {
@@ -383,6 +394,32 @@ func TestRootHelpersAndScanGate(t *testing.T) {
 	gate.ScanPID(&mu, &extra, "/tmp/default", 1234, func() time.Time { return now.Add(5 * time.Second) }, 30*time.Second, readPID)
 	if calls.Load() != 1 || len(extra) != 1 || extra[0] != root2 {
 		t.Fatalf("ScanPID calls=%d extra=%v", calls.Load(), extra)
+	}
+	gate.ScanPID(&mu, &extra, "/tmp/default", 1234, func() time.Time { return now.Add(-time.Minute) }, 30*time.Second, readPID)
+	if calls.Load() != 2 {
+		t.Fatalf("ScanPID calls after backward clock step = %d, want 2", calls.Load())
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var paneCalls int
+	gate.ScanPane(ctx, &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		cancel()
+		return nil
+	})
+	gate.ScanPane(t.Context(), &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now.Add(time.Second) }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	if paneCalls != 2 {
+		t.Fatalf("ScanPane calls after canceled scan = %d, want 2", paneCalls)
+	}
+	gate.ScanPane(t.Context(), &mu, &extra, "/tmp/default", "w1:p1", func() time.Time { return now.Add(-time.Minute) }, 30*time.Second, func(context.Context, string) []string {
+		paneCalls++
+		return nil
+	})
+	if paneCalls != 3 {
+		t.Fatalf("ScanPane calls after backward clock step = %d, want 3", paneCalls)
 	}
 
 	pfx := agyswarm.PrefixForRoot("/tmp/default", root2, "agy", func(yield func(string, string, string) bool) {
@@ -465,4 +502,121 @@ func TestReadBoardRealReadOnlySample(t *testing.T) {
 		t.Fatalf("real sample summary: present=%v plan=%v msgs=%d members=%d",
 			sum.Present, sum.Plan, len(sum.Messages), len(sum.Members))
 	}
+}
+
+func TestHasConversationKnownRootScanGateTieBreakAndNilGuards(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "brain", testCoordUUID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Valid conversation directory succeeds.
+	if !agyswarm.HasConversation(root, testCoordUUID) {
+		t.Fatal("HasConversation rejected valid UUID conversation")
+	}
+	// Traversal / invalid conversation IDs must be rejected even though brain/.. exists.
+	for _, bad := range []string{"", ".", "..", "../brain", "a/b", `a\b`} {
+		if agyswarm.HasConversation(root, bad) {
+			t.Fatalf("HasConversation(%q) = true, want false", bad)
+		}
+	}
+
+	// Negative start in KnownConversationRoot must clamp to 0 instead of panicking.
+	var mu sync.Mutex
+	extra := []string{root}
+	gotRoot, total := agyswarm.KnownConversationRoot(&mu, &extra, testCoordUUID, -5)
+	if gotRoot != root || total != 1 {
+		t.Fatalf("KnownConversationRoot(start=-5) = (%q, %d), want (%q, 1)", gotRoot, total, root)
+	}
+	if r, n := agyswarm.KnownConversationRoot(nil, nil, testCoordUUID, 0); r != "" || n != 0 {
+		t.Fatalf("KnownConversationRoot(nil) = (%q, %d), want empty", r, n)
+	}
+
+	// Nil callbacks in PrefixForRoot, WalkProcRoots, ValidTranscriptPath, AddWorking, and nil Working receiver must not panic.
+	pfx := agyswarm.PrefixForRoot(root, root, "agy", func(yield func(string, string, string) bool) {
+		yield("agy2", root, "agy2-"+testCoordUUID)
+	}, nil)
+	if pfx != "agy2-" {
+		t.Fatalf("PrefixForRoot(nil sameDir) = %q, want agy2-", pfx)
+	}
+	if roots := agyswarm.WalkProcRoots(context.Background(), []int{1}, nil, 4, nil); len(roots) != 0 {
+		t.Fatalf("WalkProcRoots(nil rootOfPID) = %v, want empty", roots)
+	}
+	if agyswarm.ValidTranscriptPath(root, filepath.Join(root, "x"), &mu, &extra, nil, nil) {
+		t.Fatal("ValidTranscriptPath(nil pathUnder) = true, want false")
+	}
+	sessions := []proto.Session{{SessionID: "s1"}}
+	agyswarm.AddWorking(sessions, 4, nil)
+	var nilWorking *agyswarm.Working
+	if tasks := nilWorking.Tasks(root, testCoordUUID, time.Now(), nil, nil); len(tasks) != 0 {
+		t.Fatalf("nil Working.Tasks = %v, want empty", tasks)
+	}
+
+	// ScanGate eviction with tied timestamps must deterministically evict the lexicographically smallest key.
+	t0 := time.Unix(1_700_000_000, 0)
+	for iter := 0; iter < 16; iter++ {
+		var gate agyswarm.ScanGate
+		var smu sync.Mutex
+		var sextra []string
+		for pid := 100; pid < 164; pid++ {
+			gate.ScanPID(&smu, &sextra, root, pid, func() time.Time { return t0 }, time.Minute, func(int) string { return "" })
+		}
+		// Inserting pid 164 at the same timestamp must deterministically evict "runtime-pid:100".
+		gate.ScanPID(&smu, &sextra, root, 164, func() time.Time { return t0 }, time.Minute, func(int) string { return "" })
+		called := false
+		gate.ScanPID(&smu, &sextra, root, 100, func() time.Time { return t0.Add(time.Second) }, time.Minute, func(int) string {
+			called = true
+			return ""
+		})
+		if !called {
+			t.Fatalf("iteration %d: ScanGate did not deterministically evict runtime-pid:100 on tied timestamps", iter)
+		}
+	}
+}
+
+func TestRapidHasConversationRejectsInvalidIDs(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "brain"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rapid.Check(t, func(rt *rapid.T) {
+		conv := rapid.SampledFrom([]string{"", ".", "..", "../", "a/b", `a\b`, "not-a-uuid"}).Draw(rt, "conv")
+		if agyswarm.HasConversation(root, conv) {
+			rt.Fatalf("HasConversation accepted invalid conversation %q", conv)
+		}
+	})
+}
+
+func TestRapidScanGateDeterministicTieEviction(t *testing.T) {
+	root := t.TempDir()
+	rapid.Check(t, func(rt *rapid.T) {
+		basePID := rapid.IntRange(100, 900).Draw(rt, "basePID")
+		t0 := time.Unix(1_700_000_000, 0)
+		var gate agyswarm.ScanGate
+		var mu sync.Mutex
+		var extra []string
+		// Fill all 64 slots at identical timestamp t0 with same-width keys "runtime-pid:DDD".
+		for i := 0; i < 64; i++ {
+			gate.ScanPID(&mu, &extra, root, basePID+i, func() time.Time { return t0 }, time.Minute, func(int) string { return "" })
+		}
+		// Pick the lexicographically smallest key among the 64 inserted PIDs.
+		smallestPID := basePID
+		smallestKey := fmt.Sprintf("runtime-pid:%d", basePID)
+		for i := 1; i < 64; i++ {
+			k := fmt.Sprintf("runtime-pid:%d", basePID+i)
+			if k < smallestKey {
+				smallestKey = k
+				smallestPID = basePID + i
+			}
+		}
+		// Insert a 65th PID at t0: must evict smallestKey deterministically and keep the next entry.
+		gate.ScanPID(&mu, &extra, root, basePID+64, func() time.Time { return t0 }, time.Minute, func(int) string { return "" })
+		evictedCalled := false
+		gate.ScanPID(&mu, &extra, root, smallestPID, func() time.Time { return t0.Add(time.Second) }, time.Minute, func(int) string {
+			evictedCalled = true
+			return ""
+		})
+		if !evictedCalled {
+			rt.Fatalf("expected %s to be deterministically evicted on tied timestamps", smallestKey)
+		}
+	})
 }

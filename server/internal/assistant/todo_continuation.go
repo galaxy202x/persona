@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -328,6 +329,9 @@ func (s *Service) launchOwnerContinuation(ctx context.Context, task *PlanTask, t
 		}
 	}
 	s.startSupervisionRound(link, todo.ID)
+	s.restage(link, todo.ID, func(st *todoStage) {
+		st.NoReportChannelSessions = taskapp.RecordNoReportChannel(st.NoReportChannelSessions, s.canonical(mid), sid, task.verifiedReportChannel)
+	})
 	if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
 		// Retain the same confirmed session if the first link write failed.
 		if err := s.linkPlanAgent(link, *task, mid, sid, false); err != nil {
@@ -392,6 +396,16 @@ func (s *Service) prepareContinuationHandoff(ctx context.Context, task *PlanTask
 	pred, found := s.todoPredecessor(ctx, todo)
 	if !found {
 		return nil, nil
+	}
+	// Once the start claim ends, the node may still be creating the replacement. A fresh
+	// plan would have a different operation ID and could launch a second Agent.
+	history, err := s.listTodoContextHandoffs(ctx, todo.ID)
+	if err != nil {
+		return nil, err
+	}
+	if len(history) > 0 && (history[0].DeliveryStatus == handoffDeliveryUnknown ||
+		history[0].DeliveryStatus == handoffDeliveryPending && string(history[0].ID) != task.HandoffID) {
+		return nil, i18n.Err("assistant-machine_handoff.prior_unconfirmed")
 	}
 	launcher := s.models().StartLauncher(ctx, strings.TrimSpace(task.Launcher))
 	agent := s.models().LauncherAgent(ctx, task.Machine, launcher)
@@ -476,14 +490,12 @@ func (s *Service) stopPlannedPredecessor(ctx context.Context, conversation strin
 }
 
 func (s *Service) rejectPlannedHandoff(ctx context.Context, task *PlanTask, cause error) {
-	if task.HandoffID == "" {
-		return
-	}
-	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), taskFailTimeout)
-	defer cancel()
-	if _, err := s.recordTodoHandoffDelivery(write, task.HandoffID, task.Machine, "", "", handoffDeliveryRejected, cause.Error()); err != nil {
-		s.logf("to-do %s: record rejected handoff: %v", task.ReuseTodo, err)
-	}
+	s.recordPlannedHandoff(ctx, task, task.Machine, "", handoffDeliveryRejected, cause.Error())
+}
+
+func (s *Service) recordPlannedHandoff(ctx context.Context, task *PlanTask, mid, sid, status, detail string) {
+	taskapp.RecordPlannedHandoff(ctx, taskFailTimeout, cmp.Or(task.TodoID, task.ReuseTodo), task.HandoffID, mid, sid, task.startedAgent, status, detail,
+		s.recordTodoHandoffDelivery, s.logf)
 }
 
 func (s *Service) recheckContinuationSnapshot(ctx context.Context, task *PlanTask, snapshot TodoContextHandoff) (Todo, error) {

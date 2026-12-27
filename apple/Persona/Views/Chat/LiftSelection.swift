@@ -25,10 +25,11 @@ nonisolated enum ReplyMetrics {
     static let lineSpacing: CGFloat = 0.26
     /// Under a paragraph.
     static let paragraphBottom: CGFloat = 10
-    /// The first heading level: its size (em) and the space above and below it.
-    static let heading1 = (size: CGFloat(1.3), top: CGFloat(16), bottom: CGFloat(8))
+    /// The first heading level: its size (em) and the space above and below it. The top gap is at least 2.5× the bottom
+    /// so the heading sits clearly under the block above it (Issue #41211).
+    static let heading1 = (size: CGFloat(1.3), top: CGFloat(20), bottom: CGFloat(8))
     /// The second level, at the text's size.
-    static let heading2 = (top: CGFloat(14), bottom: CGFloat(6))
+    static let heading2 = (top: CGFloat(15), bottom: CGFloat(6))
     /// The third level.
     static let heading3 = (top: CGFloat(12), bottom: CGFloat(4))
     /// The fourth to sixth (#3863): a step smaller (the secondary level's size, em), semibold in the quieter ink
@@ -43,9 +44,10 @@ nonisolated enum ReplyMetrics {
     static let codeLineSpacing: CGFloat = 0.2
     /// A code block's title bar over its code (`ReplyCodeBlock`): Copy's touch height, drawn past the bar's edges.
     static let codeBar: CGFloat = Theme.Size.tapTarget - 2 * Theme.Space.sm
-    /// Inline code (0.94, #9477: SF Mono's x-height is the body's, its wider letters made it look larger), and an
-    /// agent's words between its steps (`QuietMarkdown`), em.
-    static let inlineCode: CGFloat = 0.94
+    /// Inline code's optical size (0.88 em, Issue #41211, matching the table and quiet levels and the Web/Android
+    /// calibration): the monospaced face's visual mass then matches the body words around it. Also an agent's words
+    /// between its steps (`QuietMarkdown`), em.
+    static let inlineCode: CGFloat = 0.88
     static let quiet: CGFloat = 0.88
     /// A table's words (`FittedTable`), em.
     static let table: CGFloat = 0.88
@@ -1210,8 +1212,11 @@ enum ReplyText {
         var traits: UITraitCollection
         /// The style's design (Clay: rounded), as the chat draws its words: not code's.
         var design: UIFontDescriptor.SystemDesign
+        /// How the words are drawn in the chat, for the plain view's tracking policy below.
+        let words: LiftWords
 
         init(_ words: LiftWords, design: UIFontDescriptor.SystemDesign = .default, traits: UITraitCollection) {
+            self.words = words
             self.design = design
             var base = Self.designed(UIFont.preferredFont(forTextStyle: .body, compatibleWith: traits), design)
             var quiet = false
@@ -1233,6 +1238,26 @@ enum ReplyText {
         }
 
         var size: CGFloat { body.pointSize }
+
+        /// The `.kern` a `.plain` lift carries, mirroring the tracking its visible view applies. The user bubble uses
+        /// `.lineHeight(.body)`, which owns the body tracking; a plain secondary-ink view is a caption without tracking
+        /// (the reply-page card's `captionStrong` title), so its kern stays zero (#43613 review).
+        var plainKern: CGFloat {
+            if case .plain(let ink) = words, ink == .secondary { return 0 }
+            return tracking(.body)
+        }
+
+        /// The Dynamic Type scale the lifted words are drawn at (`LiftUITextView` overrides its trait with
+        /// `WindowTextSize.readingCategory`), so the selection overlay tracks the chat's own `Theme.Level` spacing.
+        var textScale: CGFloat {
+            Theme.textScale(DynamicTypeSize(traits.preferredContentSizeCategory) ?? .large)
+        }
+
+        /// Letter spacing in points for a level at this trait size. Monospace code passes `.code`, whose tracking is
+        /// zero, matching the Markdown `.code` style that resets `MarkdownTracking`.
+        func tracking(_ level: Theme.Level) -> CGFloat {
+            level.trackingPoints(textScale: textScale)
+        }
 
         /// The size of a reply's words in the chat at these traits: MarkdownUI scales the theme's size as `@ScaledMetric`
         /// relative to body does (`UIFontMetrics`), and draws it at a whole point. That is not the body text style's
@@ -1272,7 +1297,15 @@ enum ReplyText {
     static func plain(_ text: String, look: Look) -> NSAttributedString {
         let style = NSMutableParagraphStyle()
         style.lineSpacing = look.size * ReplyMetrics.lineSpacing
-        let out = NSMutableAttributedString(string: text, attributes: [.font: look.body, .foregroundColor: look.color, .paragraphStyle: style])
+        // Mirror the tracking the visible plain view applies (`look.plainKern`): the user bubble's `.lineHeight(.body)`
+        // owns body kern, while an untracked secondary caption such as the reply-page card title stays at zero, so the
+        // selection highlight, handles and caret never drift from the visible glyphs (Issue #43472 follow-up).
+        let out = NSMutableAttributedString(string: text, attributes: [
+            .font: look.body,
+            .foregroundColor: look.color,
+            .paragraphStyle: style,
+            .kern: look.plainKern,
+        ])
         copyNoIcons(out)
         return out
     }
@@ -1537,7 +1570,10 @@ enum ReplyText {
                     let font: UIFont = level == 1 ? look.weight(look.body.withSize(ReplyMetrics.points(ReplyMetrics.heading1.size, of: look.size)), .bold)
                         : level <= 3 ? look.weight(look.body, .semibold)
                         : look.weight(look.body.withSize(ReplyMetrics.points(ReplyMetrics.heading4.size, of: look.size)), .semibold)
-                    add(inline(title, font: font, color: level > 3 ? look.secondaryInk : nil), in: blocks.count - 1)
+                    // The visible Markdown theme tracks H1 as title, H2/H3 as heading and H4–H6 as secondary.
+                    let headingLevel: Theme.Level = level == 1 ? .title : (level <= 3 ? .heading : .secondary)
+                    add(inline(title, font: font, color: level > 3 ? look.secondaryInk : nil, tracking: headingLevel),
+                        in: blocks.count - 1)
                     open = nil
                     levels = []
                     continue
@@ -1609,7 +1645,9 @@ enum ReplyText {
             guard let above = lines.last, let block = above.block else { return }
             let size = ReplyMetrics.points(Theme.Reply.translationSize, of: look.size)
             let font = heading ? look.weight(look.body.withSize(size), .medium) : look.body.withSize(size)
-            let line = text.isEmpty ? NSMutableAttributedString(string: "") : inline(text, font: font, color: look.secondaryInk)
+            // The visible `personaTranslation`/`personaTranslationHeading` themes set no tracking, so the translation
+            // lift keeps `.kern` zero for both paragraphs and headings (#43613 review).
+            let line = text.isEmpty ? NSMutableAttributedString(string: "") : inline(text, font: font, color: look.secondaryInk, tracking: nil)
             let quote = above.text.length > 0 ? above.text.attribute(.replyBlock, at: 0, effectiveRange: nil) as? ReplyBlock : nil
             if let quote, quote.kind == .quote {
                 line.addAttribute(.replyBlock, value: quote, range: NSRange(location: 0, length: line.length))
@@ -1631,7 +1669,7 @@ enum ReplyText {
         }
 
         private func code(_ text: String, _ block: ReplyBlock) {
-            let attrs: [NSAttributedString.Key: Any] = [.font: look.code, .foregroundColor: look.color, .replyBlock: block]
+            let attrs: [NSAttributedString.Key: Any] = [.font: look.code, .foregroundColor: look.color, .replyBlock: block, .kern: 0]
             add(NSAttributedString(string: text, attributes: attrs), in: blocks.count - 1) { s in
                 s.lineSpacing = self.look.code.pointSize * ReplyMetrics.codeLineSpacing
                 s.lineBreakMode = .byClipping // the chat's code scrolls sideways, its lines whole
@@ -1774,14 +1812,18 @@ enum ReplyText {
         /// Code spans (left to the Markdown parser) and formulas (kept as written) in a line.
         private static let spans = try! NSRegularExpression(pattern: #"(`+).+?\1|\$\$.+?\$\$|\$[^\s$](?:[^$\n]*?[^\s$])?\$|\\\(.+?\\\)"#)
 
+        /// The letter spacing for `level`; `nil` means the visible run has no tracking (a translation theme), so the
+        /// lifted run keeps `.kern` zero.
+        private func kern(_ level: Theme.Level?) -> CGFloat { level.map { look.tracking($0) } ?? 0 }
+
         /// Bold, italics, inline code, strikethrough and links of one line; formulas as written. A block's mark at its end
         /// (Original and Translation) is the space the chat draws there, which copies as nothing: the block's translation
         /// comes on the next line.
-        func inline(_ line: String, font: UIFont, color: UIColor? = nil) -> NSMutableAttributedString {
+        func inline(_ line: String, font: UIFont, color: UIColor? = nil, tracking level: Theme.Level? = .body) -> NSMutableAttributedString {
             let color = color ?? look.color
             let ns = line as NSString
             if let m = Self.slotMark.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) {
-                let out = inline(ns.substring(to: m.range.location), font: font, color: color)
+                let out = inline(ns.substring(to: m.range.location), font: font, color: color, tracking: level)
                 out.append(NSAttributedString(string: " ", attributes: [.font: font, .foregroundColor: color, .replySource: ""]))
                 return out
             }
@@ -1792,25 +1834,33 @@ enum ReplyText {
                 let span = ns.substring(with: m.range)
                 at = m.range.location + m.range.length
                 if span.hasPrefix("`") { pending += span; continue }
-                out.append(markdown(pending, font: font, color: color))
+                out.append(markdown(pending, font: font, color: color, tracking: level))
                 pending = ""
-                out.append(NSAttributedString(string: span, attributes: [.font: font, .foregroundColor: color]))
+                out.append(NSAttributedString(string: span, attributes: [
+                    .font: font, .foregroundColor: color, .kern: kern(level),
+                ]))
             }
             pending += ns.substring(from: at)
-            out.append(markdown(pending, font: font, color: color))
+            out.append(markdown(pending, font: font, color: color, tracking: level))
             return out
         }
 
-        private func markdown(_ text: String, font: UIFont, color: UIColor) -> NSAttributedString {
+        private func markdown(_ text: String, font: UIFont, color: UIColor, tracking level: Theme.Level?) -> NSAttributedString {
             guard !text.isEmpty else { return NSAttributedString() }
             guard let parsed = try? AttributedString(markdown: SingleTildeEscape.apply(text), options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else {
-                return NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+                return NSAttributedString(string: text, attributes: [
+                    .font: font, .foregroundColor: color, .kern: kern(level),
+                ])
             }
             let out = NSMutableAttributedString()
             for run in parsed.runs {
                 let intent = run.inlinePresentationIntent ?? []
                 var f = font
                 var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color]
+                // Monospace inline code resets tracking to zero, as the Markdown `.code` style does; prose runs keep
+                // the heading/body level's points so selection geometry matches the visible `.tracking` glyphs. A nil
+                // level (translation) is untracked everywhere, code included.
+                attrs[.kern] = intent.contains(.code) ? 0 : kern(level)
                 if intent.contains(.code) {
                     f = look.inlineCode.withSize(ReplyMetrics.points(ReplyMetrics.inlineCode, of: font.pointSize))
                     if color == look.color { attrs[.foregroundColor] = look.codeInk } // words in an ink of their own keep it

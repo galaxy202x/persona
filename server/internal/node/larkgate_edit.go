@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -14,30 +15,30 @@ import (
 // larkGateWithEdit keeps the ordinary gate untouched for ineligible commands. An eligible Claude Code Lark
 // send/reply gets editable_text; when the owner changes the text, larkCheckOutcome skips granting the original call,
 // and applyLarkEdit classifies, validates, and grants only the rebuilt command once.
-func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Interaction) (any, error) {
+func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Interaction) (hooks.Decision, error) {
 	var a struct {
 		Command string `json:"command"`
 	}
 	if json.Unmarshal(in.ToolInput, &a) != nil || a.Command == "" {
-		return nil, nil
+		return hooks.Decision{}, nil
 	}
 	cfg := n.assistantLark(ctx)
 	call, span, original, ok := n.editableLarkCall(cfg, a.Command, in.Cwd)
 	if !ok {
-		return n.larkGate(ctx, in, ix)
+		return n.larkGate(ctx, in, a.Command, ix)
 	}
 	ix.EditableText = original
 	out, err := n.larkCheckOutcomeWithMode(ctx, string(in.SessionID), in.Cwd, a.Command, ix, in.PermissionMode)
 	if err != nil || out.decision == "" {
-		return nil, err
+		return hooks.Decision{}, err
 	}
 	if out.decision == "allow" && out.card.Kind != proto.LarkThroughCard {
 		if guest, _, _, _, _ := n.guestSessionInfo(string(in.SessionID), in.Cwd); guest {
-			return nil, nil
+			return hooks.Decision{}, nil
 		}
 	}
 	if out.editedText == "" || out.editedText == original || out.decision != "allow" {
-		return preToolDecision(out.decision, out.reason), nil
+		return hooks.ParseDecision(out.decision, out.reason), nil
 	}
 	card := out.card
 	if card.InteractionID == "" {
@@ -45,16 +46,18 @@ func (n *Node) larkGateWithEdit(ctx context.Context, in hookInput, ix proto.Inte
 	}
 	updated, err := n.applyLarkEdit(ctx, cfg, string(in.SessionID), card, a.Command, in.Cwd, call, span, out.editedText)
 	if err != nil {
-		return preToolDecision("deny", err.Error()), nil
+		return hooks.Deny(err.Error()), nil
 	}
 	var input map[string]any
 	if err := json.Unmarshal(in.ToolInput, &input); err != nil {
-		return preToolDecision("deny", "edited command input could not be read"), nil
+		return hooks.Deny("edited command input could not be read"), nil
 	}
 	input["command"] = larkgate.WrapEditedCommandWithErrorNotice(updated, out.editedText)
-	hookOut := preToolDecision("allow", out.reason).(map[string]any)
-	hookOut["hookSpecificOutput"].(map[string]any)["updatedInput"] = input
-	return hookOut, nil
+	rewritten, err := json.Marshal(input)
+	if err != nil { // never the original in its place
+		return hooks.Deny("edited command input could not be read"), nil
+	}
+	return hooks.AllowRewritten(out.reason, rewritten), nil
 }
 
 type larkBodySpan struct{ start, end int }

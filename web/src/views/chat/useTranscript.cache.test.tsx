@@ -39,7 +39,7 @@ let histories: (string | undefined)[]; // each render's
 let scope: string;
 const item = (id: string, seq: number, text = id, role: Item["role"] = "assistant"): Item => ({ id, seq, role, kind: "text", text });
 const saved = (patch: Partial<FeedCache> = {}): FeedCache => ({
-  machineID: "m", sessionID: "main", items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")], hasMore: true, history: "v1", ...patch,
+  machineID: "m", sessionID: "main", items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")], hasMore: true, history: "v1", whole: true, ...patch,
 });
 function Probe({ sid = "main", main = true, manager = "", isFollowing, viewsDown, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, timeline, skipCacheSave }: {
   sid?: string; main?: boolean; manager?: string; isFollowing?: () => boolean; viewsDown?: (block: string) => number | undefined; readOnly?: boolean;
@@ -89,6 +89,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const turns = Array.from({ length: 66 }, (_, index) => {
       const seq = index + 2;
       return [item(`${seq}#0`, seq, "Question", "user"), item(`${seq}#1`, seq, "Reply")];
@@ -114,6 +115,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const rows = Array.from({ length: 140 }, (_, index) => item(`long-${index}#${index}`, 2, `part-${index}`));
     push({ history: "v1", items: rows, from_seq: 1, to_seq: 2 });
     expect(shown.items).toHaveLength(128);
@@ -151,6 +153,7 @@ describe("main conversation first-screen cache", () => {
     let following = true;
     render({ isFollowing: () => following });
     await answer({ history: "v1", items: [item("first", 1)], to_seq: 1, has_more: false });
+    await settle(); // the rule that cuts a followed chat
     const rows = Array.from({ length: 140 }, (_, index) => item(`long-${index}#${index}`, 2));
     push({ history: "v1", items: rows, from_seq: 1, to_seq: 2 });
     expect(shown.items).toHaveLength(128);
@@ -1450,6 +1453,59 @@ describe("stale-while-revalidate freshness", () => {
         await fail();
         expect(ids()).toEqual(["question", "answer"]);
         expect(shown.hasMore).toBe(true);
+      });
+    });
+
+    // The saved turns are on screen at once, the older ones and the hub's answer are both on their way (#42166).
+    describe("with older history in IndexedDB, left a moment ago", () => {
+      let deeper: ((page: FeedCache | null) => void)[] = [];
+      let written: FeedCache[] = [];
+      const deep = (patch: Partial<FeedCache> = {}) => saved({
+        items: [item("old-q", 1, "Older", "user"), item("old-a", 2), item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")],
+        coveredSeq: 11, hasMore: false, ...patch,
+      });
+      const hydrate = (page: FeedCache | null) => act(async () => { deeper.pop()!(page); await Promise.resolve(); await Promise.resolve(); });
+      const later: ItemsPage = { history: "v1", items: [item("q20", 20, "Later", "user"), item("a21", 21)], to_seq: 21, has_more: true };
+      beforeEach(() => {
+        vi.stubGlobal("indexedDB", {});
+        deeper = [];
+        written = [];
+        const runner = feedCacheRunner as Required<typeof feedCacheRunner>;
+        const run = runner.run;
+        vi.spyOn(runner, "run").mockImplementation((op: number, ...args: unknown[]) => {
+          if (op === 5) return new Promise<FeedCache | null>((done) => { deeper.push(done); });
+          if (op === 4) { written.push(args[1] as FeedCache); return undefined; }
+          return run(op, ...args);
+        });
+        writeFeedCache(scope, saved({ coveredSeq: 11 }));
+        clearMemoryPages(); // a reload: only localStorage and IndexedDB are left
+        render();
+        expect(ids()).toEqual(["question", "answer"]);
+      });
+
+      it("takes in all that is new when the hub says it answers from the saved end, and joins the older ones", async () => {
+        expect(calls[0].path).toContain("after_seq=11");
+        await answer({ history: "v1", items: [item("q13", 13, "Next", "user"), item("a14", 14), item("q20", 20, "Later", "user"), item("a21", 21)], from_seq: 11, to_seq: 21 });
+        await settle();
+        await hydrate(deep());
+        expect(ids()).toEqual(["old-q", "old-a", "question", "answer", "q13", "a14", "q20", "a21"]);
+        expect(shown.hasMore).toBe(false);
+        expect(written.at(-1)).toMatchObject({ whole: true });
+      });
+
+      it("does not hide the turns between when only the newest page came: paging brings them", async () => {
+        await answer({ history: "v1", items: [item("q13", 13, "Next", "user"), item("a21", 21)], to_seq: 21 }); // an older hub: from where, it does not say
+        await settle();
+        expect(calls[0].path).toContain("turns=2");
+        await answer(later);
+        await hydrate(deep());
+        expect(ids()).toEqual(["q20", "a21"]);
+        expect(shown.hasMore).toBe(true);
+        act(() => { void shown.loadEarlier(); });
+        expect(calls[0].path).toContain("before_seq=20");
+        await answer({ history: "v1", items: [item("question", 10, "Question", "user"), item("answer", 11), item("q13", 13, "Next", "user"), item("a14", 14)], has_more: true });
+        expect(ids()).toEqual(["question", "answer", "q13", "a14", "q20", "a21"]);
+        expect(written.every((page) => page.whole)).toBe(true);
       });
     });
 

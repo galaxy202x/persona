@@ -104,3 +104,22 @@ func TestTimeValue(t *testing.T) {
 		t.Fatalf("TimeValue(nil) = %v, want zero", got)
 	}
 }
+
+type selectedLifecycleReader struct {
+	fakeLifecycleReader
+	ids []string
+}
+
+func (s *selectedLifecycleReader) ListOpenTodoLifecycleByID(_ context.Context, ids []string) ([]db.TodoLifecycleColumns, error) {
+	s.ids = ids
+	return []db.TodoLifecycleColumns{{ID: "live", LifecycleState: db.ItemLifecycleNeedsRecheck}}, nil
+}
+
+func TestSelectedLifecycleRowsKeepFreshness(t *testing.T) {
+	reader := &selectedLifecycleReader{}
+	sink := &assistantwire.TodoLifecycle{}
+	overviewdigest.ApplySelectedLifecycleRows(t.Context(), reader, map[string]overviewdigest.LifecycleSink{"live": sink}, map[string]bool{"live": true, "missing": true})
+	if len(reader.ids) != 1 || reader.ids[0] != "live" || sink.LifecycleState != db.ItemLifecycleNeedsRecheck {
+		t.Fatal("recount did not use the live decision clock")
+	}
+}

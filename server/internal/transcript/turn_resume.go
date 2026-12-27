@@ -165,14 +165,20 @@ func AssessTurnResume(items []proto.Item, hasMore bool, ownerID string, ownerHas
 	if len(ownerHash) > 0 {
 		hash = ownerHash[0]
 	}
-	return assessTurnResume(items, ownerID, hash, false, 0, "")
+	return AssessTurnResumeWithCause(items, ownerID, hash, proto.StopUnknown, false)
+}
+
+// AssessTurnResumeWithCause checks a pending turn at claim and again at send.
+// The manager may include a settled missing-reply round for the same owner.
+func AssessTurnResumeWithCause(items []proto.Item, ownerID string, ownerHash []byte, cause proto.StopCause, settled bool) (TurnResumeBoundary, TurnResumeReason) {
+	return assessTurnResume(items, ownerID, ownerHash, cause, settled, 0, "")
 }
 
 // AssessTurnResumeSettled allows the single exact continuation prompt emitted by this feature
 // after the original checkpoint. It is used only to observe the continuation's terminal state,
 // never to dispatch another attempt.
 func AssessTurnResumeSettled(items []proto.Item, ownerID string, checkpointSeq int, ownerHash []byte, continuationID string) (TurnResumeBoundary, TurnResumeReason) {
-	return assessTurnResume(items, ownerID, ownerHash, true, checkpointSeq, continuationID)
+	return assessTurnResume(items, ownerID, ownerHash, proto.StopUnknown, true, checkpointSeq, continuationID)
 }
 
 // AutoResumeClientIDPrefix marks the ordinary "continue" message the one-shot
@@ -233,7 +239,7 @@ const (
 	phaseContinuation
 )
 
-func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settled bool, checkpointSeq int, continuationID string) (TurnResumeBoundary, TurnResumeReason) {
+func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, cause proto.StopCause, settled bool, checkpointSeq int, continuationID string) (TurnResumeBoundary, TurnResumeReason) {
 	var out TurnResumeBoundary
 	if len(items) == 0 || ownerID == "" {
 		return out, TurnResumeTruncated
@@ -315,10 +321,19 @@ func assessTurnResume(items []proto.Item, ownerID string, wantHash []byte, settl
 				// supervision_finish or final answer does not undo the completed turn.
 				continue
 			}
-			// Only the normalized user-Stop notice is terminal here. API/network
-			// errors may quote "interrupted" and are exactly the killed-request
-			// case this feature resumes; the durable Stop generation is separate.
-			return out, TurnResumeStopped
+			// A runtime can report the restart itself as an interrupt. Only the
+			// trailing notice can belong to this stop. Keep it as the checkpoint
+			// so settlement recognizes it after the process clears its stop cause.
+			atRestart := cause == proto.StopRestart && restartTail(items[ownerIndex+offset+2:])
+			atClaim := continuationID != "" && checkpointSeq > 0 && it.Seq == checkpointSeq
+			if phase != phaseOwner || (!atClaim && !atRestart) {
+				return out, TurnResumeStopped
+			}
+			out.lastSeq, out.lastItemID = it.Seq, it.ID
+			if atRestart {
+				break
+			} // maintenance after the abort is not another checkpoint
+			continue
 		}
 		if it.Role == "user" && it.ToolUseID == "" && (it.Kind == proto.KindText || it.Kind == proto.KindImage) {
 			injected := prompts.ParseInjected(it.Text)
@@ -678,4 +693,15 @@ func isPlainHumanFollowup(it proto.Item) bool {
 		return true
 	}
 	return strings.TrimSpace(compat.StripSnapshotBlocks(it.Text)) != ""
+}
+
+// A restart may leave bookkeeping after the interruption. A second stop,
+// new work or an unrecognized notice cannot attest the same interruption.
+func restartTail(items []proto.Item) bool {
+	for _, it := range items {
+		if meta, _ := IsCompactionMetaItem(it); !meta && !IsServerRestartNotice(it) {
+			return false
+		}
+	}
+	return true
 }

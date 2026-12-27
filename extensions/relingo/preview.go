@@ -1,10 +1,16 @@
 package main
 
 import (
+	"errors"
 	"html/template"
 	"net/http"
 	"strings"
 )
+
+// maxPreviewFormBytes bounds a reader-page POST form body. The form only ever
+// carries a mode name or one lemma, so 64 KiB is ample while preventing an
+// unbounded request body from being parsed into memory.
+const maxPreviewFormBytes = 64 << 10
 
 // previewHandler serves the browser reader. It uses the same article, lexicon,
 // store and translator as the Persona page. Underlines exist here because a
@@ -29,8 +35,9 @@ func (a *app) servePreview(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) postMode(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxPreviewFormBytes)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+		rejectPreviewForm(w, err)
 		return
 	}
 	a.currentStore().setMode(r.PostForm.Get("mode"))
@@ -43,8 +50,9 @@ func (a *app) postMore(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *app) postSave(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxPreviewFormBytes)
 	if err := r.ParseForm(); err != nil {
-		http.Error(w, "bad form", http.StatusBadRequest)
+		rejectPreviewForm(w, err)
 		return
 	}
 	lemma := r.PostForm.Get("lemma")
@@ -55,6 +63,17 @@ func (a *app) postSave(w http.ResponseWriter, r *http.Request) {
 	}
 	a.currentStore().save(lem, g.text("zh-Hans"))
 	http.Redirect(w, r, queryWord(lem), http.StatusSeeOther)
+}
+
+// rejectPreviewForm answers a failed form parse. A body over the cap is a
+// payload too large; other parse failures keep the existing 400 response.
+func rejectPreviewForm(w http.ResponseWriter, err error) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		http.Error(w, "form too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	http.Error(w, "bad form", http.StatusBadRequest)
 }
 
 func (a *app) getPreview(w http.ResponseWriter, r *http.Request) {

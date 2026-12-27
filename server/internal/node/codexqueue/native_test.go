@@ -128,3 +128,47 @@ func TestLatestDBEmptyHomeKeepsWorkingDirectory(t *testing.T) {
 		t.Fatalf("LatestDB(\"\") = %q, want %q", got, "queue_3.sqlite")
 	}
 }
+
+func TestNativeCacheColdStartEmptyStampAndDBSwitch(t *testing.T) {
+	var cache codexqueue.NativeCache
+	home := t.TempDir()
+	db1 := filepath.Join(home, "queue_1.sqlite")
+	db2 := filepath.Join(home, "queue_2.sqlite")
+
+	var calls atomic.Int32
+	payload := `[{"thread_id":"t1","payload_json":"{\"UserInput\":{\"client_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"queued\"}]}}"}]`
+	query := func(_ context.Context, _ string, _ string, into any) error {
+		calls.Add(1)
+		return json.Unmarshal([]byte(payload), into)
+	}
+
+	// Empty stamp on cold start must NOT hit an uninitialized zero-value entry and return empty rows.
+	texts, cids, hasDB, err := cache.ReadDB(home, db1, time.Second, func(string) string { return "" }, query)
+	if err != nil || !hasDB || !reflect.DeepEqual(texts["t1"], []string{"queued"}) || !reflect.DeepEqual(cids["t1"], []string{"c1"}) {
+		t.Fatalf("cold empty-stamp read = %v %v hasDB=%v err=%v", texts, cids, hasDB, err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("calls = %d, want 1", calls.Load())
+	}
+
+	// Subsequent empty-stamp read must still re-query rather than serving stale un-statted rows.
+	payload = `[{"thread_id":"t1","payload_json":"{\"UserInput\":{\"client_id\":\"c2\",\"content\":[{\"type\":\"text\",\"text\":\"updated\"}]}}"}]`
+	texts2, cids2, hasDB2, err := cache.ReadDB(home, db1, time.Second, func(string) string { return "" }, query)
+	if err != nil || !hasDB2 || !reflect.DeepEqual(texts2["t1"], []string{"updated"}) || !reflect.DeepEqual(cids2["t1"], []string{"c2"}) {
+		t.Fatalf("second empty-stamp read = %v %v hasDB=%v err=%v", texts2, cids2, hasDB2, err)
+	}
+	if calls.Load() != 2 {
+		t.Fatalf("calls = %d, want 2", calls.Load())
+	}
+
+	// Non-empty stamp caches rows for db1, but switching to db2 with the same stamp must invalidate and re-query.
+	texts3, _, _, err := cache.ReadDB(home, db1, time.Second, func(string) string { return "same-stamp" }, query)
+	if err != nil || !reflect.DeepEqual(texts3["t1"], []string{"updated"}) || calls.Load() != 3 {
+		t.Fatalf("db1 stamped read = %v err=%v calls=%d", texts3, err, calls.Load())
+	}
+	payload = `[{"thread_id":"t1","payload_json":"{\"UserInput\":{\"client_id\":\"c3\",\"content\":[{\"type\":\"text\",\"text\":\"from-db2\"}]}}"}]`
+	texts4, cids4, _, err := cache.ReadDB(home, db2, time.Second, func(string) string { return "same-stamp" }, query)
+	if err != nil || !reflect.DeepEqual(texts4["t1"], []string{"from-db2"}) || !reflect.DeepEqual(cids4["t1"], []string{"c3"}) || calls.Load() != 4 {
+		t.Fatalf("db2 switch read = %v %v err=%v calls=%d", texts4, cids4, err, calls.Load())
+	}
+}

@@ -84,7 +84,7 @@
 
   const model = queue();
   let sendBatch = sender(), host, shadow, bar, markerBox, targetControl;
-  let busy = false, editing = null, notice = "", revision = 0;
+  let busy = false, editing = null, notice = "", revision = 0, captureHideDepth = 0;
 
   const style = `
     :host { all: initial; position: fixed; inset: 0; z-index: 2147483647; pointer-events: none;
@@ -143,14 +143,26 @@
     return element;
   }
 
+  function markerPosition(rect, viewportWidth, viewportHeight) {
+    if (!rect || typeof rect !== "object") return null;
+    const left = Number.isFinite(rect.left) ? rect.left : rect.x;
+    const top = Number.isFinite(rect.top) ? rect.top : rect.y;
+    const right = Number.isFinite(rect.right) ? rect.right : (Number.isFinite(left) && Number.isFinite(rect.width) ? left + rect.width : NaN);
+    const bottom = Number.isFinite(rect.bottom) ? rect.bottom : (Number.isFinite(top) && Number.isFinite(rect.height) ? top + rect.height : NaN);
+    if (![left, top, right, bottom, viewportWidth, viewportHeight].every(Number.isFinite)) return null;
+    if (viewportWidth <= 0 || viewportHeight <= 0 || right < left || bottom < top || (right === left && bottom === top)) return null;
+    if (bottom < 0 || right < 0 || top >= viewportHeight || left >= viewportWidth) return null;
+    return { left: Math.max(0, left - 12), top: Math.max(0, top - 14) };
+  }
+
   function markerRects() {
     if (!markerBox || document.hidden) return;
     [...markerBox.children].forEach((element, i) => {
-      const rect = model.items()[i]?.anchor?.rect?.();
-      element.hidden = !rect || rect.bottom < 0 || rect.right < 0 || rect.top >= innerHeight || rect.left >= innerWidth;
-      if (!element.hidden) {
-        element.style.left = `${Math.max(0, rect.left - 12)}px`;
-        element.style.top = `${Math.max(0, rect.top - 14)}px`;
+      const pos = markerPosition(model.items()[i]?.anchor?.rect?.(), innerWidth, innerHeight);
+      element.hidden = !pos;
+      if (pos) {
+        element.style.left = `${pos.left}px`;
+        element.style.top = `${pos.top}px`;
       }
     });
   }
@@ -286,7 +298,7 @@
   }
 
   globalThis.PersonaDrafts = {
-    queue, sender, destinationControl,
+    queue, sender, destinationControl, markerPosition,
     destination: () => destination,
     add(data, anchor, image) {
       if (busy || sendBatch.locked()) return text("errorSendUncertain");
@@ -299,8 +311,15 @@
     hideForCapture() {
       if (!host) return () => {};
       const current = host;
+      captureHideDepth += 1;
       current.style.setProperty("visibility", "hidden", "important");
-      return () => current.style.removeProperty("visibility");
+      let restored = false;
+      return () => {
+        if (restored) return;
+        restored = true;
+        captureHideDepth = Math.max(0, captureHideDepth - 1);
+        if (captureHideDepth === 0) current.style.removeProperty("visibility");
+      };
     },
   };
   if (globalThis.chrome?.runtime?.onMessage && globalThis.document) install();

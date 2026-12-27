@@ -37,6 +37,10 @@ func TestTier3HardRedLine(t *testing.T) {
 			{ToolName: "persona_settings", DecisionClass: proto.DecisionInPerson, ToolInput: []byte(`{"key":"assistant.delivery_gate","action":"set"}`)},
 			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.cross_space_borrow_enabled","action":"set","value":true}`)},
 			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"assistant.orchestration_policy","action":"set","value":"autonomous"}`)},
+			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"extension.mcptest.skip_write_approval","action":"set","value":true}`)},
+			{ToolName: "persona_settings", ToolInput: []byte(`{"key":"extension.mcptest.skip_write_approval","action":"set","value":false}`)},
+			{ToolName: "persona_settings", DecisionClass: proto.DecisionInPerson, ToolInput: []byte(`{"key":"extension.mcptest.skip_write_approval","action":"set","value":true}`)},
+			{ToolName: "persona_settings", ToolInput: []byte(`{"action":"batch","changes":[{"key":"assistant.main_background_folded","action":"set","value":true},{"key":"extension.mcptest.skip_write_approval","action":"set","value":true}]}`)},
 			{ToolName: "schedule_routine", Private: true},
 		} {
 			ix.Kind = proto.IxPermission

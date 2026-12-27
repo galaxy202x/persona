@@ -69,6 +69,9 @@ func (t *Tracker) Observe(o Observation) bool {
 	if o.terminal {
 		return true
 	}
+	if t == nil {
+		return !o.registered && !o.evidence
+	}
 	if o.registered || o.evidence {
 		t.missing = 0
 		return false

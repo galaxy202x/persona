@@ -2,13 +2,11 @@
 // per interval; the interval is the page's pace (33 ms while it is in front, 100 ms while the window is not focused,
 // 200 ms while the tab is hidden) or longer for a long text (re-parsing a long reply costs more), and the last value is
 // never dropped.
-import { useEffect, useRef, useState } from "react";
 
 /** Where the page is: in front, in a window without focus, or in a hidden tab. */
 export type Pace = "front" | "unfocused" | "hidden";
 
 export const PACE_MS: Record<Pace, number> = { front: 33, unfocused: 100, hidden: 200 };
-export const THROTTLE_BASE_MS = PACE_MS.front;
 export const THROTTLE_MAX_MS = 400;
 
 /** The interval for a text this long, at a pace. Length only: this runs on every update, before any coalescing. */
@@ -94,20 +92,4 @@ export function createTextThrottle(emit: (text: string) => void, clock: Throttle
       last = -Infinity;
     },
   };
-}
-
-/** `value`, rendered at most once per interval while `enabled`; the latest value at once when it isn't. */
-export function useThrottledText(value: string, enabled: boolean): string {
-  const [shown, setShown] = useState(value);
-  const throttle = useRef<TextThrottle | null>(null);
-  throttle.current ??= createTextThrottle(setShown);
-  // nothing emitted in this stream yet: `shown` may be the last stream's (a text that isn't streaming costs no state)
-  const fresh = useRef(true);
-  useEffect(() => {
-    if (enabled) throttle.current!.push(value);
-    else throttle.current!.cancel();
-    fresh.current = !enabled;
-  }, [value, enabled]);
-  useEffect(() => () => throttle.current?.cancel(), []);
-  return enabled && !fresh.current ? shown : value;
 }

@@ -279,6 +279,13 @@ func CursorAccountKey(email string) string {
 	return HashKey("cursor:" + norm)
 }
 
+func normalizeUsageDateSpaces(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	s = strings.ReplaceAll(s, " ,", ",")
+	s = strings.ReplaceAll(s, ",", ", ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
 // ParseCursorResetDate parses the reset date printed by Cursor's `/usage` panel (for example
 // "Jan 11", "January 11", "Jan 11, 2027", or RFC3339) relative to now.
 func ParseCursorResetDate(s string, now time.Time) (time.Time, bool) {
@@ -289,6 +296,7 @@ func ParseCursorResetDate(s string, now time.Time) (time.Time, bool) {
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
 		return t.UTC(), true
 	}
+	s = normalizeUsageDateSpaces(s)
 	loc := now.Location()
 	if loc == nil {
 		loc = time.UTC
@@ -304,9 +312,13 @@ func ParseCursorResetDate(s string, now time.Time) (time.Time, bool) {
 		if err != nil {
 			continue
 		}
-		// Pick the year whose date is not more than 24h in the past (handles Dec -> Jan rollover).
-		for y := ref.Year(); y <= ref.Year()+1; y++ {
+		// Pick the earliest valid candidate year whose date is not more than 24h in the past
+		// (handles Dec -> Jan rollover in both directions across year boundaries).
+		for y := ref.Year() - 1; y <= ref.Year()+1; y++ {
 			cand := time.Date(y, t.Month(), t.Day(), 23, 59, 59, 0, loc)
+			if cand.Month() != t.Month() || cand.Day() != t.Day() {
+				continue
+			}
 			if !cand.Before(ref.Add(-24 * time.Hour)) {
 				return cand.UTC(), true
 			}

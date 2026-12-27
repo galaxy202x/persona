@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"slices"
 	"strings"
@@ -70,6 +71,17 @@ func (e *ProviderError) Error() string {
 		s += ": " + e.Why
 	}
 	return s
+}
+
+// ProviderAnswered: err (nil included) is an answer about a reported address: it was placed, or its provider said it
+// has no such link, needs a sign-in or refused. A call that got no answer (out of time, canceled, or failed, which is
+// also how a call that timed out reads), a provider that is off or missing, and the providers still starting are not.
+func ProviderAnswered(err error) bool {
+	var pe *ProviderError
+	if !errors.As(err, &pe) {
+		return true
+	}
+	return pe.Code == "not_found" || pe.Code == "not_signed_in" || pe.Code == "refused"
 }
 
 // AnswerError is a provider's answer the manager refused. Why says which rule it broke.

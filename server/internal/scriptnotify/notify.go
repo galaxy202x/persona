@@ -48,7 +48,9 @@ func DecodeScript(params json.RawMessage, machineID, machineName string, fit fun
 			return title, body
 		}, nil
 	}
-	in.Body = fit(in, machineName)
+	if fit != nil {
+		in.Body = fit(in, machineName)
+	}
 	return in, nil, nil
 }
 
@@ -61,20 +63,25 @@ func RenderFor(in extwire.NotifyRequest, machine string, lang i18n.Lang, localiz
 	title, body := localize(lang)
 	in.Title = CutRunes(strings.TrimSpace(title), extwire.NotifyTitleMost)
 	in.Body = strings.TrimSpace(body)
-	in.Body = fit(in, machine)
+	if fit != nil {
+		in.Body = fit(in, machine)
+	}
 	return in
 }
 
 // FitBody cuts in.Body (ending in …) so that the marshaled payload fits within
 // payloadMost bytes and extwire.NotifyBodyMost runes.
 func FitBody(in extwire.NotifyRequest, machine string, payloadMost int, payload func(extwire.NotifyRequest, string, string) map[string]any) string {
+	if payload == nil || payloadMost < 0 {
+		return in.Body
+	}
 	fits := func(body string) bool {
 		if utf8.RuneCountInString(body) > extwire.NotifyBodyMost {
 			return false
 		}
 		in.Body = body
-		raw, _ := json.Marshal(payload(in, machine, ""))
-		return len(raw) <= payloadMost
+		raw, err := json.Marshal(payload(in, machine, ""))
+		return err == nil && len(raw) <= payloadMost
 	}
 	body := in.Body
 	if fits(body) {
@@ -98,6 +105,9 @@ func FitBody(in extwire.NotifyRequest, machine string, payloadMost int, payload 
 
 // CutRunes truncates s to at most n runes, appending … when truncated.
 func CutRunes(s string, n int) string {
+	if n <= 0 {
+		return ""
+	}
 	if utf8.RuneCountInString(s) <= n {
 		return s
 	}

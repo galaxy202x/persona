@@ -12,8 +12,11 @@ PhoneToolCatalogTest compares against.
 Tools of iOS-only sources (reminders and the iPhone system integrations: shortcuts, home),
 write-only health tools (phone_health_write_sample), the locked-iPhone health snapshot (phone_health_watch), the
 iPhone-only route tool (phone_maps_route), the alarm tools that read alarms back (phone_alarms_list,
-phone_alarm_pause, phone_alarm_resume) and the Apple Music library tools (phone_music_create_playlist,
-phone_music_snapshot) are left out. Descriptions are exported verbatim: any sentence an iPhone declares
+phone_alarm_pause, phone_alarm_resume), the Apple Music library tools (phone_music_create_playlist,
+phone_music_snapshot), and the iOS-only PhotoKit library triage, mutation, and cleanup review tools
+(phone_photos_albums, phone_photos_contact_sheet, phone_photos_favorite, phone_photos_album_create,
+phone_photos_album_add, phone_photos_album_remove, phone_photos_delete, phone_photos_review_create,
+phone_photos_review_status) are left out. Descriptions are exported verbatim: any sentence an iPhone declares
 that Android does not yet is listed by name in PhoneToolCatalogTest, never trimmed here.
 """
 import argparse
@@ -43,6 +46,17 @@ IOS_ONLY_TOOLS = {
     # create a playlist in a music app's library or read its recently played songs and playlists.
     "phone_music_create_playlist",
     "phone_music_snapshot",
+    # iOS-only PhotoKit album listing, contact sheet rendering, confirmed library mutations, and local cleanup review
+    # drafts (#42945, #14522); Android currently implements only phone_photos_recent and phone_photo_get on MediaStore.
+    "phone_photos_albums",
+    "phone_photos_contact_sheet",
+    "phone_photos_favorite",
+    "phone_photos_album_create",
+    "phone_photos_album_add",
+    "phone_photos_album_remove",
+    "phone_photos_delete",
+    "phone_photos_review_create",
+    "phone_photos_review_status",
 }
 
 
@@ -99,6 +113,14 @@ def schema_property(call):
         at = text.index("Schema.object(", text.index("static var schema: JSONValue"))
         properties, required = schema_object(text[at:matching(text, text.index("(", at))])
         return {"type": "object", "additionalProperties": False, "properties": properties, "required": required}
+    if call.startswith("Schema.object("):
+        properties, required = schema_object(call)
+        prop = {"type": "object", "additionalProperties": False}
+        if properties:
+            prop["properties"] = properties
+        if required:
+            prop["required"] = required
+        return prop
     if call.startswith("Schema.array("):
         m = re.match(r'^Schema\.array\(\s*("""[\s\S]*?"""|"(?:[^"\\]|\\.)*")\s*,\s*of:\s*(.*)\)$', call, re.S)
         if not m:
@@ -166,10 +188,17 @@ def schema_object(call):
         end = matching(inner, 0)
         entries, rest = inner[1:end - 1], inner[end:]
         if entries.strip() != ":":
-            for m in re.finditer(r'"(\w+)"\s*:\s*Schema\.', entries):
+            pos = 0
+            entry_re = re.compile(r'"(\w+)"\s*:\s*Schema\.')
+            while True:
+                m = entry_re.search(entries, pos)
+                if not m:
+                    break
                 start = m.end() - len("Schema.")
                 open_paren = entries.index("(", start)
-                properties[m.group(1)] = schema_property(entries[start:matching(entries, open_paren)])
+                val_end = matching(entries, open_paren)
+                properties[m.group(1)] = schema_property(entries[start:val_end])
+                pos = val_end
     else:
         rest = inner
     req = re.search(r'required:\s*\[([^\]]*)\]', rest)

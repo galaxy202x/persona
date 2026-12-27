@@ -19,7 +19,6 @@ import { SearchField } from "../../ui/SearchField";
 import { Field, Segmented, fieldClass, inputClass, textareaClass } from "../../views/assistant/parts";
 import { Empty } from "../../views/assistant/empty";
 import {
-  PERSONAL_TODO_SECTION_MAX,
   buildDueFields,
   checklistProgress,
   clearPersonalTodoSomeday,
@@ -53,6 +52,7 @@ import {
   buildDueGroups,
   buildListSectionGroups,
   buildSectionColumns,
+  clampSectionName,
   dedupeSections,
   isViewMode,
   orderedSectionNames,
@@ -387,7 +387,7 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
     try {
       const due = buildDueFields(quickDueDate, quickDueTime);
       const remindIso = quickRemindAt ? new Date(quickRemindAt).toISOString() : undefined;
-      const section = quickSection.trim().slice(0, PERSONAL_TODO_SECTION_MAX);
+      const section = clampSectionName(quickSection);
       const created = await createPersonalTodo({
         title,
         ...(quickNotes.trim() ? { notes: quickNotes.trim() } : {}),
@@ -1016,7 +1016,6 @@ export function PersonalTodosPage({ path, manager: routeManager, onToggleSidebar
                         <Field label={t("personal-todos.section_label")}>
                           <input
                             type="text"
-                            maxLength={PERSONAL_TODO_SECTION_MAX}
                             value={quickSection}
                             onChange={(e) => setQuickSection(e.target.value)}
                             placeholder={t("personal-todos.section_placeholder")}

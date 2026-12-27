@@ -244,7 +244,11 @@ enum SettingsV2Registry {
             state.orchestrationPolicy == "autonomous" {
             modified.insert(.automation)
         }
-        if let mode = state.defaultPermissionMode, !mode.isEmpty, mode != "default" { modified.insert(.automation) }
+        if let tier = state.permissionTier, !tier.isEmpty {
+            if UnifiedPermissionTier.normalize(tier) != .default { modified.insert(.automation) }
+        } else if let mode = state.defaultPermissionMode, !mode.isEmpty, mode != "default" {
+            modified.insert(.automation)
+        }
         if let routing = state.agentCardSupervision, !routing.isEmpty, routing != "main_only" { modified.insert(.automation) }
         if let attendance = state.meetingAttendanceDefault, !attendance.isEmpty, attendance != "off" {
             modified.insert(.general)

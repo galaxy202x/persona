@@ -130,17 +130,8 @@ func (h *Manager) cua() cuaSettings { return h.machineExtension(cuaExtensionID) 
 
 // machineExtension is a built-in plugin that is turned on per Mac (cua, ego): on or not, its Macs, whether to ask first.
 func (h *Manager) machineExtension(id string) cuaSettings {
-	if h.extensions == nil || h.extensions.reg == nil {
-		return cuaSettings{}
-	}
-	// A snapshot, not the registry's shared *Extension: SetEnabled and SetConfig write its record under the
-	// registry lock while tells and refreshes read it here.
-	p := h.extensions.reg.Snapshot(id)
-	if p == nil || !p.Record.Enabled {
-		return cuaSettings{}
-	}
-	s := cuaSettings{On: true}
-	_ = json.Unmarshal(h.extensions.reg.Config(p), &s)
+	var s cuaSettings
+	s.On = h.deviceSettings(id).read(&s)
 	return s
 }
 
@@ -264,56 +255,26 @@ func (h *Manager) putComputer(w http.ResponseWriter, r *http.Request, m *Machine
 		return
 	}
 	if in.Enabled != nil {
-		if err := h.setExtensionMachine(r.Context(), cuaExtensionID, m.cfg.ID, *in.Enabled); err != nil {
+		if err := h.deviceSettings(cuaExtensionID).put(r.Context(), "machines", m.cfg.ID, *in.Enabled); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 	}
 	if in.NoAutoLock != nil {
-		if err := h.setExtensionList(r.Context(), cuaExtensionID, "no_auto_lock", m.cfg.ID, *in.NoAutoLock); err != nil {
+		if err := h.deviceSettings(cuaExtensionID).put(r.Context(), "no_auto_lock", m.cfg.ID, *in.NoAutoLock); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 		h.logf("[%s] no auto lock %v", m.cfg.ID, *in.NoAutoLock)
 	}
 	if in.ScreenX264 != nil {
-		if err := h.setExtensionList(r.Context(), cuaExtensionID, "screen_x264", m.cfg.ID, *in.ScreenX264); err != nil {
+		if err := h.deviceSettings(cuaExtensionID).put(r.Context(), "screen_x264", m.cfg.ID, *in.ScreenX264); err != nil {
 			writeErr(w, http.StatusInternalServerError, err)
 			return
 		}
 		h.logf("[%s] live screen x264 %v", m.cfg.ID, *in.ScreenX264)
 	}
 	writeJSON(w, i18n.ComputerStatus(h.requestLang(r), h.refreshComputer(r.Context(), m)))
-}
-
-// setExtensionMachine turns a per-Mac plugin on or off for a machine: its config's machines (the machine page's switch,
-// the same as the plugin page's).
-func (h *Manager) setExtensionMachine(ctx context.Context, extension, machine string, on bool) error {
-	return h.setExtensionList(ctx, extension, "machines", machine, on)
-}
-
-// setExtensionList puts machine in, or takes it out of, the plugin's machine list key.
-func (h *Manager) setExtensionList(ctx context.Context, extension, key, machine string, on bool) error {
-	reg := h.extensions.reg
-	p := reg.Snapshot(extension)
-	if p == nil {
-		return i18n.ErrEnglish("hub-computer.err_no_extension", i18n.Args{"extension": extension})
-	}
-	cfg := map[string]any{}
-	saved, revision := reg.ConfigSnapshot(p)
-	_ = json.Unmarshal(p.Schema.Effective(saved), &cfg)
-	var list []string
-	if raw, err := json.Marshal(cfg[key]); err == nil {
-		_ = json.Unmarshal(raw, &list)
-	}
-	list = slices.DeleteFunc(list, func(id string) bool { return id == machine })
-	if on {
-		list = append(list, machine)
-	}
-	cfg[key] = list
-	raw, _ := json.Marshal(cfg)
-	_, err := reg.SaveConfig(ctx, extension, raw, "app", true, revision)
-	return err
 }
 
 // postComputerJob: POST /api/v1/machines/{mid}/computer/{install|grant|cancel}, the machine page's "Install Cua

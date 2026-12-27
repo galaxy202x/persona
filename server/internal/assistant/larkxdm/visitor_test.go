@@ -3,7 +3,6 @@ package larkxdm
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 
@@ -47,47 +46,6 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 	}
 	if res := VisitorRefusal("mail_search"); !res.IsError || res.Content[0].Text == "" {
 		t.Fatalf("VisitorRefusal = %+v", res)
-	}
-}
-
-// VisitorOf walks back to the root a session's own record, or one it came from, names; larkx's books name one too. A
-// session nothing tells the origin of is the owner's; what cannot be read, or a chain too long to walk, fails closed.
-func TestVisitorOfWalksBack(t *testing.T) {
-	from := map[string][]string{"agent": {"child"}, "child": {"full"}, "loop": {"loop2"}, "loop2": {"loop"}, "owners": {"main"},
-		"blind": {"unreadable"}, "started": {"main"}, "worker": {"m2/leader"}}
-	machines := map[string]string{}
-	step := func(m, id string) (root string, unknown bool, came [][2]string) {
-		machines[id] = m
-		for _, f := range from[id] {
-			came = append(came, [2]string{"m", f})
-		}
-		if id == "full" {
-			root = "full"
-		}
-		return root, id == "unreadable", came
-	}
-	books := func(_ context.Context, id string) (string, error) {
-		return map[string]string{"started": "full", "kept": "full", "made-unsure": startedFrom + "agent", "owners-unsure": startedFrom + "owners",
-			"leader": "full", "made-from-leader": startedFrom + "m2/leader"}[id], nil
-	}
-	// A task leader's Agent named machine/session (a to-do's origin, where a start came from) is looked up by its bare
-	// id, on its machine.
-	for session, want := range map[string]string{"agent": "full", "owners": "", "loop": "", "blind": Unsure, "by hand": "", "": "",
-		"started": "full", "kept": "full", "made-unsure": "full", "owners-unsure": "", "worker": "full", "made-from-leader": "full", "m2/leader": "full"} {
-		if got := VisitorOf(context.Background(), "m", session, step, books); got != want {
-			t.Errorf("VisitorOf(%q) = %q, want %q", session, got, want)
-		}
-	}
-	if machines["leader"] != "m2" || machines["m2/leader"] != "" {
-		t.Errorf("a task leader's Agent was looked up as %v", machines)
-	}
-	deep := func(_, id string) (string, bool, [][2]string) { return "", false, [][2]string{{"m", id + "+"}} }
-	if VisitorOf(context.Background(), "m", "x", deep, books) != Unsure {
-		t.Error("a chain too long to walk does not fail closed")
-	}
-	unreadable := func(context.Context, string) (string, error) { return "", errors.New("down") }
-	if VisitorOf(context.Background(), "m", "owners", step, unreadable) != Unsure {
-		t.Error("larkx's books unreadable do not fail closed")
 	}
 }
 

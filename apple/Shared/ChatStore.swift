@@ -374,15 +374,115 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
         return (reply.seq, reply.part) > (closed.seq, closed.part)
     }
 
+    /// Whether an adjacent pair belongs to one transcript input record. The server and Android use this before
+    /// client IDs or entry prefixes can join multipart text and image rows.
+    private static func sameTurnInputRecord(_ previous: Item, _ candidate: Item) -> Bool {
+        guard isTurnInput(previous), isTurnInput(candidate) else { return false }
+        let previousPrefix = turnInputPrefix(previous)
+        let candidatePrefix = turnInputPrefix(candidate)
+        if previous.seq > 0 && candidate.seq > 0 {
+            guard previous.seq == candidate.seq else { return false }
+            return previousPrefix.isEmpty || candidatePrefix.isEmpty || previousPrefix == candidatePrefix
+        }
+        return previous.seq == 0 && candidate.seq == 0 &&
+            !previousPrefix.isEmpty && previousPrefix == candidatePrefix && previous.id != candidate.id
+    }
+
+    private static func turnInputPrefix(_ item: Item) -> String {
+        let id = item.id
+        guard let separator = id.lastIndex(of: "#"), separator > id.startIndex else { return "" }
+        return String(id[..<separator])
+    }
+
+    private static func isTurnInput(_ item: Item) -> Bool {
+        item.role == "user" && item.queued != true && item.toolUseID == nil &&
+            (item.kind == .text || item.kind == .image)
+    }
+
+    /// Multipart compatibility after record boundaries match. A tagged send can only be continued by a plain image;
+    /// a later text send starts a separate message even when its entry prefix is shared.
+    private static func sameTurnInputGroupMember(
+        groupClientID: String,
+        groupSource: MessageSource?,
+        groupRelayID: String,
+        groupHasNonImage: Bool,
+        candidate: Item,
+    ) -> Bool {
+        let candidateClientID = candidate.clientMsgID ?? ""
+        let candidateSource = MessageSource.of(candidate)
+        let candidateRelayID = MessageSource.relayID(candidate)
+
+        switch true {
+        case !groupClientID.isEmpty && !candidateClientID.isEmpty:
+            guard groupClientID == candidateClientID else { return false }
+        case !groupClientID.isEmpty && candidateClientID.isEmpty:
+            guard candidate.kind == .image, candidateSource == nil, candidateRelayID.isEmpty else { return false }
+        case groupClientID.isEmpty && !candidateClientID.isEmpty:
+            guard !groupHasNonImage, groupSource == nil, groupRelayID.isEmpty else { return false }
+        default:
+            break
+        }
+
+        if !groupRelayID.isEmpty && !candidateRelayID.isEmpty {
+            guard groupRelayID == candidateRelayID else { return false }
+        } else if groupClientID.isEmpty && candidateClientID.isEmpty {
+            if !groupRelayID.isEmpty, candidate.kind != .image { return false }
+            if !candidateRelayID.isEmpty, groupHasNonImage { return false }
+        }
+
+        // Two present sources must agree: matching provenance continues the record, a different source starts a new
+        // message. This precedes the client-id and image-only fallbacks, matching the server and Android ordering.
+        if let groupSource, let candidateSource { return groupSource == candidateSource }
+        if !groupClientID.isEmpty || !candidateClientID.isEmpty { return true }
+        if let groupSource { return candidate.kind == .image }
+        if let candidateSource { return !groupHasNonImage }
+        return true
+    }
+
     /// `ended`: the inputs written after a turn's closing record (`inputsAfterTurnEnd`).
     static func build(_ rows: [ChatRow], ended: Set<String> = []) -> [ChatBlock] {
         var blocks: [ChatBlock] = []
         var current: Turn?
         // Where the owner's latest input opened in `current.ordered`; nil when the exchange is not the owner's.
         var ownerStart: Int?
+        // Server-compatible multipart identity for the owner input currently opening the turn.
+        var ownerGroupStarted = false
+        var ownerGroupClientID = ""
+        var ownerGroupSource: MessageSource?
+        var ownerGroupRelayID = ""
+        var ownerGroupHasNonImage = false
+        // A Persona-written input's image/text blocks share one transcript entry even when an image carries no source.
+        var automatedEntry: String?
+
+        func resetOwnerGroup() {
+            ownerGroupStarted = false
+            ownerGroupClientID = ""
+            ownerGroupSource = nil
+            ownerGroupRelayID = ""
+            ownerGroupHasNonImage = false
+            automatedEntry = nil
+        }
+
+        func startOwnerGroup(_ item: Item) {
+            ownerGroupStarted = true
+            ownerGroupClientID = item.clientMsgID ?? ""
+            ownerGroupSource = MessageSource.of(item)
+            ownerGroupRelayID = MessageSource.relayID(item)
+            ownerGroupHasNonImage = item.kind != .image
+        }
+
+        func updateOwnerGroup(_ item: Item) {
+            if ownerGroupClientID.isEmpty, let clientID = item.clientMsgID, !clientID.isEmpty {
+                ownerGroupClientID = clientID
+            }
+            if ownerGroupSource == nil { ownerGroupSource = MessageSource.of(item) }
+            if ownerGroupRelayID.isEmpty { ownerGroupRelayID = MessageSource.relayID(item) }
+            if item.kind != .image { ownerGroupHasNonImage = true }
+        }
 
         func close() {
             ownerStart = nil
+            resetOwnerGroup()
             guard var t = current else { return }
             // The answer is the last thing the assistant said; everything before it is process.
             // Prefer the last text reply when a reply has companion pages, falling back to a page-only answer (#41874).
@@ -401,27 +501,56 @@ nonisolated enum ChatBlock: Identifiable, Hashable, Sendable {
         var supervisionRound = false
         for (n, row) in rows.enumerated() {
             if let item = row.userInput {
-                let sameMessage = current?.ordered.last?.isUserInput == true && item.entry == messageEntry
+                let sameEntry = current?.ordered.last?.isUserInput == true && item.entry == messageEntry
                 let supervision = Injected.of(item)?.isSupervision == true
                 let automated = isAutomatedInput(item)
-                if automated, !sameMessage, !ended.contains(item.id), let turn = current, let start = ownerStart,
+                let sameAutomatedEntry = sameEntry && (automated || automatedEntry == item.entry)
+                let ownerRecord = !automated && item.queued != true && !sameAutomatedEntry
+                let previousUserInput = current?.ordered.last?.userInput
+                let previousIsOwnerRecord = previousUserInput.map {
+                    !isAutomatedInput($0) && $0.queued != true
+                } ?? false
+                let sameOwnerGroup = ownerRecord && ownerGroupStarted && previousIsOwnerRecord &&
+                    (previousUserInput.map { previous in
+                        sameTurnInputRecord(previous, item) &&
+                            sameTurnInputGroupMember(
+                                groupClientID: ownerGroupClientID,
+                                groupSource: ownerGroupSource,
+                                groupRelayID: ownerGroupRelayID,
+                                groupHasNonImage: ownerGroupHasNonImage,
+                                candidate: item,
+                            )
+                    } ?? false)
+                if automated, !sameEntry, !ended.contains(item.id), let turn = current, let start = ownerStart,
                    continuesOwnerTurn(turn.ordered[start...], trailing: turn.trailing, rest: rows[n...]) {
                     current!.users.append(row)
                     current!.ordered.append(row)
                     current!.continued.insert(item.id)
                     messageEntry = item.entry
+                    automatedEntry = item.entry
                     continue
                 }
-                if current != nil, sameMessage || (item.queued == true && !supervision && !supervisionRound) {
-                    if !sameMessage, !automated { ownerStart = current!.ordered.count }
+                if current != nil,
+                   sameAutomatedEntry || sameOwnerGroup ||
+                   (item.queued == true && !supervision && !supervisionRound) {
+                    if !sameOwnerGroup, !sameEntry, !automated { ownerStart = current!.ordered.count }
                     current!.users.append(row)
                     current!.ordered.append(row)
+                    if ownerRecord {
+                        updateOwnerGroup(item)
+                    } else if item.queued == true && !automated {
+                        resetOwnerGroup()
+                    } else if sameAutomatedEntry {
+                        automatedEntry = item.entry
+                    }
                 } else {
                     close()
                     current = Turn(id: row.id, users: [row], ordered: [row])
                     ownerStart = automated ? nil : 0
+                    if ownerRecord { startOwnerGroup(item) } else { resetOwnerGroup() }
+                    if automated { automatedEntry = item.entry }
                 }
-                if !sameMessage { supervisionRound = supervision }
+                if !sameEntry { supervisionRound = supervision }
                 messageEntry = item.entry
                 continue
             }
@@ -2614,6 +2743,8 @@ nonisolated enum ScreenParser {
         /// A permission prompt for a shell command, as the hub reads it (#5266): nil for any other dialog, and from a hub
         /// before it.
         var commandAsk: CommandAsk?
+        /// Warning and live countdown carried on any screen dialog, including generic cards without `command` (#23311).
+        var notice: ScreenNotice?
 
         init(header: String?, question: String, detail: String?, options: [Option]) {
             self.header = header

@@ -36,6 +36,9 @@ type pageState struct {
 }
 
 func readState(r *ext.UIRequest) (pageState, error) {
+	if r == nil {
+		return pageState{}, errors.New("missing UI request")
+	}
 	var st pageState
 	if err := r.DecodeState(&st); err != nil || st.Pages < 0 || st.Pages > maxOverviewPages || len(st.TaskID) > 128 {
 		return pageState{}, errors.New("invalid page state")
@@ -191,6 +194,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			return nil, err
 		}
 		if devID != "" {
+			if !validDeviceID(devID) {
+				return nil, errors.New("invalid device id")
+			}
 			st.Device = devID
 		}
 		st.Mode, st.TaskID = "detail", id

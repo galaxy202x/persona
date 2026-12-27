@@ -7,7 +7,7 @@
 import { lazy, memo, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, Component, type ErrorInfo, type ReactNode } from "react";
 import { rolePipelineInConversation, rolePipelineVisibleInDock } from "./role-pipeline-open";
 import { assistantEntries, conversationHandedOutIds, entryStatus, isRunningItemActive } from "../../lib/assistant-entries";
-import { withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
+import { finishedLookups, withTrayFinished, withTrayRunning } from "../../lib/conversation-tray";
 import { tellHubOfKeptRestores } from "../../lib/todo-restore";
 import type { TaskCardMetadata } from "../../lib/task-cards";
 import { directUserInteraction, directUserWaiting, projectDirectWaiting, takeDirectWaitingRequest } from "../../lib/direct-waiting";
@@ -89,8 +89,6 @@ const PlanHandoffs = lazyPage(() => import("./HandoffGroup").then((m) => m.PlanH
 const LoadedTodayCard = lazyPage(() => import("./TodayCard").then((m) => m.TodayCardView));
 import { hasDeferredPlanTasks, type TaskWorkspace } from "../../lib/feed";
 import {} from "../chat/Ultracode";
-export const ParkedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.ParkedTaskRows));
-export const FinishedTasks = lazyPage(() => import("./ParkedTaskRow").then((m) => m.FinishedTaskRows));
 import {} from "../../lib/times";
 import { useStoreRows } from "../../lib/store-rows";
 import { decisionKey, type DecisionCard } from "../../lib/decision-pager";
@@ -729,15 +727,21 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
     const ran = withTrayRunning(own, hubTray);
     return { ...ran, ...withTrayFinished(ran.entries, hubTray) };
   }, [own, hubTray]);
-  // a Finished row the hub lists whose to-do the bounded list lacks (closed today, made long ago) reads its own row
-  // once (lib/todo-lookup.ts, #32793), loaded off the first screen as the hand-off cards' reads are
-  const missingFinished = useMemo(() => {
+  const listReady = useStore((s) => s.todosLoaded);
+  const finishedOpen = !plain && tray === "finished" && trayAllowed("finished");
+  const pendingFinished = useMemo(() => {
     const known = new Set(todos.map((todo) => todo.id));
-    return unknownFinished.filter((id) => !known.has(id)).join(" ");
-  }, [unknownFinished, todos]);
+    return unknownFinished.some((id) => !clearedFinished.has(id) && !known.has(id));
+  }, [unknownFinished, todos, clearedFinished]);
+  const missingFinished = useMemo(() => finishedLookups(hubTray, unknownFinished, todos, listReady, finishedOpen).join(" "),
+    [hubTray, unknownFinished, todos, listReady, finishedOpen]);
   useEffect(() => {
     if (!missingFinished) return;
-    void import("../../lib/todo-lookup").then(({ lookUpTodo }) => { for (const id of missingFinished.split(" ")) lookUpTodo(id); }, () => {});
+    let cancelled = false;
+    void import("../../lib/todo-lookup").then(({ lookUpTodo }) => {
+      if (!cancelled) for (const id of missingFinished.split(" ")) lookUpTodo(id);
+    }, () => {});
+    return () => { cancelled = true; };
   }, [missingFinished]);
   const directWaiting = main === conversation;
   const rolesOn = useStore((s) => s.assistant?.collaboration_roles === true);
@@ -852,7 +856,7 @@ export const AssistantActionBar = memo(function AssistantActionBar({ conversatio
   if (entries.verify.length > 0 || tray === "verify") eligible.add("verify");
   if (entries.parked.length > 0 || tray === "parked") eligible.add("parked");
   if (entries.review.length > 0 || tray === "review") eligible.add("review");
-  if (entries.finished.length > 0 || tray === "finished") eligible.add("finished");
+  if (entries.finished.length > 0 || pendingFinished || tray === "finished") eligible.add("finished");
   if (directWaiting && (wrapUp.length > 0 || tray === "wrapup")) eligible.add("wrapup");
   if (summary || tray === "summary") eligible.add("summary");
   const entryKeys: AssistantTray[] = !plain && trayPlacements.showBar

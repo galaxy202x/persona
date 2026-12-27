@@ -193,7 +193,7 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 			}
 			return nil
 		}, func(sub []msg, cause string, outcome model.SplitOutcome, rerr error) {
-			if cause == model.SplitCauseUnreadable {
+			if cause != model.SplitCauseRefused {
 				batchUnreadable++
 			} else {
 				batchRefused++
@@ -201,7 +201,7 @@ func (l *ledger) run(ctx context.Context, g *gathered, res *Result) error {
 			}
 			res.Refusals = append(res.Refusals, l.failureRecord(sub, cause, outcome, rerr))
 			if outcome == model.SplitOutcomeSkipped {
-				if cause != model.SplitCauseUnreadable {
+				if cause == model.SplitCauseRefused {
 					res.RefusedSkipped += len(sub)
 				}
 				for _, m := range sub {
@@ -259,7 +259,7 @@ func (l *ledger) recordUnjudged(m msg, cause string, err error, now string) {
 	models := model.SplitModels(err)
 	reason := cut(verify.Redact(model.SplitReason(cause, err)), 160)
 	recCause := ""
-	if cause == model.SplitCauseUnreadable {
+	if cause != model.SplitCauseRefused {
 		recCause = store.RefusalCauseUnreadable
 	}
 	l.sd.Refused[rk] = &RefusedCandidate{
@@ -285,7 +285,7 @@ func (l *ledger) failureRecord(sub []msg, cause string, outcome model.SplitOutco
 		Lines:  len(sub),
 		Reason: reason,
 	}
-	if cause == model.SplitCauseUnreadable {
+	if cause != model.SplitCauseRefused {
 		r.Cause = store.RefusalCauseUnreadable
 	}
 	if outcome == model.SplitOutcomeSkipped {

@@ -41,19 +41,36 @@ PACKAGES_JOB_NAME = "Build and push OCI packages"
 
 
 def gh(*args):
-    result = subprocess.run(["gh", *map(str, args)], capture_output=True, timeout=180)
+    try:
+        result = subprocess.run(["gh", *map(str, args)], capture_output=True, timeout=180)
+    except (OSError, subprocess.TimeoutExpired):
+        # A missing binary or a timeout must fail closed without exposing the subprocess diagnostic.
+        raise ValueError("GitHub read operation failed: " + str(args[0])) from None
     if result.returncode:
-        raise ValueError("GitHub read operation failed: " + args[0])
+        raise ValueError("GitHub read operation failed: " + str(args[0]))
     return result.stdout
 
 
 def identity(repository, repository_id, ref):
     # The source checkout is the monorepo. Name alone is insufficient: a fork or the former
     # distribution repository must never publish with this trusted provenance.
-    if repository != SOURCE_REPOSITORY or str(repository_id) != str(SOURCE_REPOSITORY_ID):
+    if not isinstance(repository, str) or repository != SOURCE_REPOSITORY:
+        raise ValueError("publication cutover requires the nwverse/persona monorepo identity")
+    # bool is a subclass of int and must be rejected explicitly; only a real integer or a
+    # pure decimal id string is accepted (GitHub emits both forms across CLI and API).
+    if isinstance(repository_id, bool) or not isinstance(repository_id, (int, str)):
+        raise ValueError("publication cutover requires the nwverse/persona monorepo identity")
+    if isinstance(repository_id, str):
+        # GitHub sends the CLI id as a decimal string; compare against the canonical digits so
+        # whitespace, signs, leading zeros and non-numeric input never coerce into a match.
+        if not re.fullmatch(r"[0-9]+", repository_id) or \
+                repository_id != str(SOURCE_REPOSITORY_ID):
+            raise ValueError("publication cutover requires the nwverse/persona monorepo identity")
+    elif repository_id != SOURCE_REPOSITORY_ID:
         raise ValueError("publication cutover requires the nwverse/persona monorepo identity")
     # A tag named main has the same short name: only the full branch ref is trusted.
-    if not ref.startswith("refs/heads/") or ref[len("refs/heads/"):] not in TRUSTED_BRANCHES:
+    if not isinstance(ref, str) or not ref.startswith("refs/heads/") or \
+            ref[len("refs/heads/"):] not in TRUSTED_BRANCHES:
         raise ValueError("publication requires trusted main")
 
 
@@ -81,20 +98,55 @@ def safe_path(path):
     return manifests.inside(path) and not any(ord(c) < 32 or ord(c) == 127 for c in path)
 
 
-# Match source.go's compressed/unpacked regular-file and manifest.go's manifest limits.
+# Match source.go's compressed/unpacked regular-file, manifest.go's manifest, and source_runtime.go's bundle limits.
 PACKAGE_MOST = catalog.PACKAGE_MOST
 PACKAGE_FILES = 20000
 MANIFEST_MOST = 256 * 1024
+SOURCE_BUNDLE_MOST = 16 * 1024 * 1024
 MAX_MEMBERS = 40000  # Also bound directories and metadata/header floods.
 MAX_TAR_BYTES = PACKAGE_MOST + MAX_MEMBERS * 1024 + 10240
+
+
+def _write_bytes_atomic(path, data):
+    """Write data via a same-directory temporary file and atomic rename so crashes never truncate outputs."""
+    target = pathlib.Path(path)
+    temporary_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = pathlib.Path(temporary.name)
+            temporary.write(data)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        os.chmod(temporary_path, 0o644)
+        os.replace(temporary_path, target)
+        temporary_path = None
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink()
+            except OSError:
+                pass
 
 
 class ScanBudget:
     def __init__(self, stream):
         self.stream, self.left = stream, MAX_TAR_BYTES
 
-    def read(self, size):
-        data = self.stream.read(min(size, self.left + 1))
+    def read(self, size=-1):
+        # A missing or negative size means "read until EOF" for an unbounded stream. Never pass that
+        # sentinel to the underlying stream: cap every call to the remaining budget plus the one
+        # byte used to detect overflow, so a caller cannot trigger an unbounded decompressed read.
+        if size is None or size < 0:
+            want = self.left + 1
+        else:
+            want = min(size, self.left + 1)
+        data = self.stream.read(want)
         self.left -= len(data)
         if self.left < 0:
             raise ValueError("archive exceeds decompressed scan budget")
@@ -112,7 +164,9 @@ class BoundedTarInfo(tarfile.TarInfo):
         return member
 
 
-def scan_archive(data, extension_id, capture=(), image_capture=()):
+def scan_archive(data, extension_id, capture=(), image_capture=(), bundle_capture=()):
+    if not isinstance(data, (bytes, bytearray)):
+        raise ValueError("archive input must be bytes")
     if len(data) > PACKAGE_MOST:
         raise ValueError("archive exceeds compressed byte limit")
     files, saved, names = {}, {}, set()
@@ -125,7 +179,9 @@ def scan_archive(data, extension_id, capture=(), image_capture=()):
                     members += 1
                     if members > MAX_MEMBERS:
                         raise ValueError("archive has too many members")
-                    path = member.name.removeprefix("./").removesuffix("/")
+                    path = member.name.removeprefix("./")
+                    if member.isdir():
+                        path = path.removesuffix("/")
                     if not safe_path(path) or not (path == extension_id or path.startswith(extension_id + "/")):
                         raise ValueError("archive has an unsafe path or wrong package root")
                     if path in names:
@@ -147,12 +203,21 @@ def scan_archive(data, extension_id, capture=(), image_capture=()):
                         files[rel] = (member.mode, member.size)
                         if rel in ("persona-extension.json", "persona-plugin.json") and member.size > MANIFEST_MOST:
                             raise ValueError("archive manifest exceeds 256 KiB")
-                        # Keep bounded JSON/referenced text and explicit icon bytes,
+                        # Keep bounded JSON/referenced text, explicit icon bytes and Deno source bundles,
                         # never runtime binaries or arbitrary archive contents.
                         if ((rel.endswith(".json") and member.size <= MANIFEST_MOST) or
                                 (rel in capture and member.size <= MANIFEST_MOST) or
-                                (rel in image_capture and member.size <= icons.MAX_BYTES)):
-                            saved[rel] = archive.extractfile(member).read()
+                                (rel in image_capture and member.size <= icons.MAX_BYTES) or
+                                (rel in bundle_capture and member.size <= SOURCE_BUNDLE_MOST)):
+                            extracted = archive.extractfile(member)
+                            if extracted is None:
+                                raise ValueError("archive member could not be extracted")
+                            # Read at most the declared size plus one byte and require exactly the
+                            # declared length: a short read means truncation, a long one a mismatch.
+                            raw = extracted.read(member.size + 1)
+                            if len(raw) != member.size:
+                                raise ValueError("archive member size mismatch or truncated data")
+                            saved[rel] = raw
                     else:
                         raise ValueError("archive member is not an ordinary file or directory")
                     # Streaming tarfile still caches TarInfo objects on older Python versions.
@@ -205,9 +270,32 @@ def normalized_manifest(manifest):
     return result
 
 
+def _assistant_entries(manifest):
+    contributes = manifest.get("contributes") if isinstance(manifest, dict) else None
+    if contributes is None:
+        return []
+    if not isinstance(contributes, dict):
+        raise ValueError("archive contributes must be a JSON object")
+    assistants = contributes.get("assistant")
+    if assistants is None:
+        return []
+    if not isinstance(assistants, list) or any(not isinstance(item, dict) for item in assistants):
+        raise ValueError("archive contributes.assistant must be an array of objects")
+    return assistants
+
+
 def check_archive(data, expected, strict=False, platform="any"):
     actual, files, saved = scan_archive(data, expected["id"])
-    gates = {a["gate"] for m in (actual, expected) for a in m.get("contributes", {}).get("assistant", []) if a.get("gate")}
+    if not isinstance(actual, dict):
+        raise ValueError("archive extension manifest must be a JSON object")
+    if "persona-plugin.json" in files:
+        if "persona-plugin.json" not in saved:
+            raise ValueError("archive legacy manifest exceeds JSON limit")
+        legacy = catalog.loads(saved["persona-plugin.json"])
+        if not isinstance(legacy, dict) or catalog.canonical_json(legacy) != catalog.canonical_json(actual):
+            raise ValueError("archive legacy manifest differs from persona-extension.json")
+    gates = {a["gate"] for m in (actual, expected) for a in _assistant_entries(m)
+             if isinstance(a.get("gate"), str) and a["gate"]}
     if any(path in files and path not in saved for path in gates):
         # Gates contain JSON but have no required suffix. A bounded second pass also handles gates
         # appearing before the manifest, without retaining every small binary/text file in memory.
@@ -216,10 +304,16 @@ def check_archive(data, expected, strict=False, platform="any"):
         raise ValueError("archive extension identity differs from catalog")
     if strict and normalized_manifest(actual) != normalized_manifest(expected):
         raise ValueError("new-version archive manifest differs from source")
-    commands = expected.get("runtime", {}).get("command", {})
+    expected_runtime = expected.get("runtime")
+    actual_runtime = actual.get("runtime")
+    if expected_runtime is not None and not isinstance(expected_runtime, dict):
+        raise ValueError("archive runtime must be a JSON object")
+    if actual_runtime is not None and not isinstance(actual_runtime, dict):
+        raise ValueError("archive runtime must be a JSON object")
+    commands = (expected_runtime or {}).get("command", {})
     if not isinstance(commands, (dict, str)):
         raise ValueError("archive runtime command is not a string or platform map")
-    if actual.get("runtime", {}).get("command", {}) != commands:
+    if (actual_runtime or {}).get("command", {}) != commands:
         raise ValueError("archive runtime platform mapping differs from catalog")
     if normalized_runtime(actual) != normalized_runtime(expected):
         raise ValueError("archive source runtime differs from catalog")
@@ -240,54 +334,86 @@ def check_archive(data, expected, strict=False, platform="any"):
     for path in selected:
         required(path, True)
     # Node programs are shipped to other computers: hub checks all declared node commands.
-    for path in actual.get("node", {}).get("command", {}).values():
-        required(path, True)
+    for m in (actual, expected):
+        node = m.get("node")
+        if node is None:
+            continue
+        if not isinstance(node, dict):
+            raise ValueError("archive node runtime must be a JSON object")
+        node_commands = node.get("command", {})
+        if isinstance(node_commands, str):
+            required(node_commands, True)
+        elif isinstance(node_commands, dict):
+            for path in node_commands.values():
+                required(path, True)
+        else:
+            raise ValueError("archive node command must be a string or platform map")
     # So are a skill's programs (contributes.skills[].programs, nwverse/persona#16265): the hub hands each computer
     # that runs the skill its own platform's build, so every declared build is in every package.
     for m in (actual, expected):
-        for skill in m.get("contributes", {}).get("skills", []):
+        contributes = m.get("contributes") or {}
+        if not isinstance(contributes, dict):
+            raise ValueError("archive contributes must be a JSON object")
+        skills = contributes.get("skills", [])
+        if not isinstance(skills, list):
+            raise ValueError("archive contributes.skills must be an array")
+        for skill in skills:
+            if not isinstance(skill, dict):
+                raise ValueError("archive skill entry must be an object")
             programs = skill.get("programs") or {}
             if not isinstance(programs, dict) or not all(isinstance(c, dict) for c in programs.values()):
                 raise ValueError("archive skill programs are not platform maps")
             for builds in programs.values():
                 for path in builds.values():
                     required(path, True)
-    runtime = actual.get("runtime", {})
+    runtime = actual_runtime or {}
     if runtime.get("mode") == "deno":
-        source = runtime.get("source", {})
-        if not re.fullmatch(r"[0-9a-f]{64}", source.get("sha256", "")) or not source.get("entry") or not source.get("bundle"):
+        source = runtime.get("source")
+        if (not isinstance(source, dict)
+                or not isinstance(source.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", source["sha256"])
+                or not isinstance(source.get("entry"), str) or not source["entry"]
+                or not isinstance(source.get("bundle"), str) or not source["bundle"]):
             raise ValueError("source runtime is incomplete")
         required(source["bundle"])
-        _, _, source_data = scan_archive(data, expected["id"], capture={source["bundle"]})
-        if not source_data[source["bundle"]] or hashlib.sha256(source_data[source["bundle"]]).hexdigest() != source["sha256"]:
+        _, _, source_data = scan_archive(data, expected["id"], bundle_capture={source["bundle"]})
+        bundle_bytes = source_data.get(source["bundle"])
+        if bundle_bytes is None:
+            raise ValueError("source runtime bundle exceeds size limit or is missing")
+        if not bundle_bytes or hashlib.sha256(bundle_bytes).hexdigest() != source["sha256"]:
             raise ValueError("source runtime bundle digest mismatch")
     for m in (actual, expected):
         for _, path, kind in manifests.referenced(m):
             if not safe_path(path):
                 raise ValueError("archive reference has an unsafe path")
             required(path + "/SKILL.md" if kind == "skill" else path)
-        for assistant in m.get("contributes", {}).get("assistant", []):
+        for assistant in _assistant_entries(m):
             if not assistant.get("gate"):
                 continue
             gate_path = assistant["gate"]
-            if gate_path not in saved:
+            if not isinstance(gate_path, str) or gate_path not in saved:
                 raise ValueError("archive gate is missing or exceeds JSON limit")
             gate = catalog.loads(saved[gate_path])
+            if not isinstance(gate, dict):
+                raise ValueError("archive gate must be a JSON object")
             script = gate.get("script")
             if not safe_path(script):
                 raise ValueError("archive gate script has an unsafe path")
-            matching = [skill for skill in assistant.get("skills", [])
+            assistant_skills = assistant.get("skills", [])
+            if not isinstance(assistant_skills, list) or any(not isinstance(s, str) for s in assistant_skills):
+                raise ValueError("archive assistant skills must be a list of paths")
+            matching = [skill for skill in assistant_skills
                         if script.startswith(posixpath.basename(skill) + "/")]
             if len(matching) != 1:
                 raise ValueError("archive gate script is not in a unique declared skill")
-            required(posixpath.dirname(matching[0]) + "/" + script)
+            required(posixpath.join(posixpath.dirname(matching[0]), script))
     actual_normalized = normalized_manifest(actual)
     expected_normalized = normalized_manifest(expected)
     return sorted(k for k in actual_normalized.keys() | expected_normalized.keys()
                   if actual_normalized.get(k) != expected_normalized.get(k))
 
 
-def check_entry_archive(data, entry, strict=False, platform="any"):
+def check_entry_archive(data, entry, strict=False, platform="any", *, compare_source_icon=True):
     m = entry["manifest"]
     result = check_archive(data, m, strict, platform)
     icon = entry.get("icon")
@@ -298,10 +424,11 @@ def check_entry_archive(data, entry, strict=False, platform="any"):
         if icon not in saved:
             raise ValueError("archive is missing its icon or icon exceeds size limit")
         icons.validate_image(saved[icon], icon)
-        # The URL and package must show exactly the reviewed source image.
-        expected = (catalog.ROOT / "extensions" / m["id"] / icon).read_bytes()
-        if saved[icon] != expected:
-            raise ValueError("archive icon differs from trusted source")
+        if compare_source_icon:
+            # The URL and package must show exactly the reviewed source image.
+            expected = (catalog.ROOT / "extensions" / m["id"] / icon).read_bytes()
+            if saved[icon] != expected:
+                raise ValueError("archive icon differs from trusted source")
     return result
 
 
@@ -356,7 +483,7 @@ def audit(args):
         {k: a.get(k) for k in ("id", "name", "size", "digest")} for a in r["assets"]]} for r in releases]
     result = {"repository_id": remote["id"], "releases": len(releases),
               "assets": sum(len(r["assets"]) for r in releases), "current_packages": results, "history": history}
-    (destination / "audit.json").write_bytes(catalog.encode(result))
+    _write_bytes_atomic(destination / "audit.json", catalog.encode(result))
     print(f"audit: ok ({len(results)} verified packages; {result['releases']} Releases; {result['assets']} assets)")
 
 
@@ -409,8 +536,13 @@ def resolve_plan(body, mode, head_sha=None):
         try:
             resolved = catalog.resolve_release(owned, previous, tree_changed)
             if resolved is None:
-                # Unchanged: still validate the tracked source against the signed baseline.
-                catalog.check_source_release(owned["manifest"], previous)
+                # Unchanged: validate the effective published manifest against the signed baseline,
+                # keeping any automatic patch version not mirrored back into the tracked source file.
+                effective = (
+                    dict(owned["manifest"], version=catalog.current_release(previous)["manifest"]["version"])
+                    if previous is not None else owned["manifest"]
+                )
+                catalog.check_source_release(effective, previous)
                 continue
             kind, target_manifest = resolved
             catalog.check_source_release(target_manifest, previous)
@@ -514,7 +646,7 @@ def push(args):
             "catalog_update_required": False}
 
     def save_plan():
-        (output / "plan.json").write_bytes(catalog.encode(plan))
+        _write_bytes_atomic(output / "plan.json", catalog.encode(plan))
 
     if args.mode == "bootstrap":
         for entry in entries:
@@ -547,7 +679,8 @@ def push(args):
                     if package is None:
                         stage = "package"
                         env = {k: v for k, v in os.environ.items() if k not in (
-                            "GHCR_TOKEN", "EXTENSION_GHCR_TOKEN", "GH_TOKEN", "EXTENSION_MARKET_SIGNING_KEY")}
+                            "GHCR_TOKEN", "EXTENSION_GHCR_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+                            "EXTENSION_MARKET_SIGNING_KEY", "PERSONA_PACKAGE_DIST")}
                         env["PERSONA_PACKAGE_VERSION"] = m["version"]
                         try:
                             subprocess.run([str(catalog.ROOT / "scripts/extensions/package.sh"), extension_id],
@@ -579,7 +712,7 @@ def push(args):
     settings = [{"package": oci.repository(e["manifest"]["id"]),
                  "settings_url": package_settings_url(e["manifest"]["id"])}
                 for e in plan["entries"]]
-    (output / "package-settings.json").write_bytes(catalog.encode(settings))
+    _write_bytes_atomic(output / "package-settings.json", catalog.encode(settings))
     if failed_extensions:
         print(f"packages: {len(plan['entries'])} published; {len(failed_extensions)} extension(s) skipped: "
               + ", ".join(item["id"] for item in failed_extensions), file=sys.stderr)
@@ -630,8 +763,15 @@ def validate_plan(plan, original, body, head_sha):
                 raise ValueError("validation failure must keep the validate stage")
         else:
             raise ValueError("failed extension is neither resolved nor a validation failure")
-    entries = plan["entries"]
-    entry_ids = {entry["manifest"]["id"] for entry in entries}
+    entries = plan.get("entries")
+    if not isinstance(entries, list) or any(
+        not isinstance(entry, dict) or not isinstance(entry.get("manifest"), dict)
+        or not isinstance(entry.get("packages"), list)
+        or any(not isinstance(pkg, dict) for pkg in entry["packages"])
+        for entry in entries
+    ):
+        raise ValueError("plan entries must be a list of extension release objects")
+    entry_ids = {entry["manifest"].get("id") for entry in entries}
     if failed_ids & entry_ids or failed_ids & set(removed):
         raise ValueError("an extension cannot both publish and be recorded as failed")
     if not {item["id"] for item in failed if item["stage"] == "visibility"} <= first_release_ids(expected, body):
@@ -674,7 +814,7 @@ def published_entry(current, previous):
     return entry
 
 
-def verify_entry_packages(entry, registry_factory, strict=False):
+def verify_entry_packages(entry, registry_factory, strict=False, *, compare_source_icon=True):
     extension_id = entry["manifest"]["id"]
     registry = registry_factory(oci.repository(extension_id))
     current = catalog.current_release(entry)
@@ -689,7 +829,36 @@ def verify_entry_packages(entry, registry_factory, strict=False):
             platform = catalog.package_platform(package)
             oci.verify_package(registry, extension_id, release["manifest"]["version"], package,
                                archive_validator=lambda data: check_entry_archive(
-                                   data, archive_entry, strict and release is current, platform))
+                                   data, archive_entry, strict and release is current, platform,
+                                   compare_source_icon=compare_source_icon))
+
+
+def verify_catalog_packages(entries, registry_factory, strict_for=None, verified_ids=(), deferred_ids=()):
+    """Verify every extension's OCI packages anonymously, aggregating multi-extension failures."""
+    deferred = set(deferred_ids)
+    failures = []
+    for entry in entries:
+        extension_id = entry["manifest"]["id"]
+        strict = bool(strict_for(entry)) if strict_for else False
+        try:
+            verify_entry_packages(entry, registry_factory, strict,
+                                  compare_source_icon=extension_id not in deferred)
+        except (ValueError, OSError, TypeError, KeyError, oci.Missing, RuntimeError) as error:
+            failures.append((extension_id, error))
+            continue
+        if extension_id in verified_ids:
+            print(extension_id + ": anonymous manifest/config/archive verified")
+    if len(failures) == 1:
+        raise failures[0][1]
+    if failures:
+        failures.sort(key=lambda item: item[0])
+        summary = "; ".join(
+            f"{extension_id} ({safe_failure_detail(error)})"
+            for extension_id, error in failures
+        )
+        raise ValueError(
+            f"anonymous OCI verification failed for {len(failures)} extensions: {summary}"
+        ) from None
 
 
 def unchanged_catalog(plan, catalog_path, head_sha, registry_factory=oci.Registry):
@@ -699,8 +868,7 @@ def unchanged_catalog(plan, catalog_path, head_sha, registry_factory=oci.Registr
     entries = validate_plan(plan, original, body, head_sha)
     if entries or plan["removed_ids"]:
         raise ValueError("unchanged catalog requires an empty version plan")
-    for entry in body["extensions"]:
-        verify_entry_packages(entry, registry_factory)
+    verify_catalog_packages(body["extensions"], registry_factory)
     return envelope
 
 
@@ -727,9 +895,16 @@ def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry
     deferred = (catalog.build_deferred_extensions(failed_ids, prior, prior_generation)
                 if plan["mode"] == "versions" else {})
     # Icons are tied to the trusted source SHA, never a mutable branch or tag.
+    # Deferred extensions retain their previously signed archive and keep their signed icon_url
+    # so a modified or removed icon in the failed commit neither breaks isolation nor creates a 404.
     for entry in body["extensions"]:
+        extension_id = entry["manifest"]["id"]
         if "icon" in entry:
-            entry["icon_url"] = catalog.icon_url(entry["manifest"]["id"], entry["icon"], head_sha)
+            previous = prior.get(extension_id)
+            if extension_id in deferred and isinstance(previous, dict) and isinstance(previous.get("icon_url"), str):
+                entry["icon_url"] = previous["icon_url"]
+            else:
+                entry["icon_url"] = catalog.icon_url(extension_id, entry["icon"], head_sha)
         else:
             entry.pop("icon_url", None)
     if metadata is not None:
@@ -752,15 +927,16 @@ def generate_payload(plan, catalog_path, head_sha, registry_factory=oci.Registry
         catalog_l10n.apply(body, l10n_registry)
     catalog.validate_payload(body)
     # Use anonymous clients for every release, including the signed compatibility packages.
-    for entry in body["extensions"]:
+    def is_strict(entry):
         extension_id = entry["manifest"]["id"]
         previous = prior.get(extension_id)
         current = catalog.current_release(entry)["manifest"]
-        strict = plan["mode"] == "versions" and (
-            previous is None or catalog.current_release(previous)["manifest"]["version"] != current["version"])
-        verify_entry_packages(entry, registry_factory, strict)
-        if extension_id in updated_ids:
-            print(extension_id + ": anonymous manifest/config/archive verified")
+        return plan["mode"] == "versions" and (
+            previous is None or catalog.current_release(previous)["manifest"]["version"] != current["version"]
+        )
+
+    verify_catalog_packages(body["extensions"], registry_factory, strict_for=is_strict,
+                            verified_ids=updated_ids, deferred_ids=deferred)
     return catalog.encode(body)
 
 
@@ -773,8 +949,9 @@ def catalog_phase(args, registry_factory=oci.Registry):
     def reuse_unchanged():
         # The signed catalog and its immutable generation already describe this source tree.
         # Revalidate every OCI payload anonymously, then reuse the exact verified envelope.
-        (output / "catalog.json").write_bytes(unchanged_catalog(plan, args.catalog, args.head_sha, registry_factory))
-        (output / "payload.json").write_bytes(catalog.verified(args.catalog)[0])
+        _write_bytes_atomic(output / "catalog.json",
+                            unchanged_catalog(plan, args.catalog, args.head_sha, registry_factory))
+        _write_bytes_atomic(output / "payload.json", catalog.verified(args.catalog)[0])
         print("anonymous gate: ok; current signed catalog verified, no new signature needed")
 
     refresh_metadata = getattr(args, "refresh_metadata", False)
@@ -803,13 +980,13 @@ def catalog_phase(args, registry_factory=oci.Registry):
         defer_not_public(plan, metadata["not_public"],
                          bool(catalog_l10n.catalog_diff_ids(l10n_registry, current)))
         # The signing check and the job summary read the plan file after this step.
-        pathlib.Path(args.plan).write_bytes(catalog.encode(plan))
+        _write_bytes_atomic(args.plan, catalog.encode(plan))
         if not plan["catalog_update_required"] and not refresh_metadata:
             reuse_unchanged()
             return
     payload = generate_payload(plan, args.catalog, args.head_sha, registry_factory, metadata=metadata,
                                l10n_registry=l10n_registry)
-    (output / "payload.json").write_bytes(payload)
+    _write_bytes_atomic(output / "payload.json", payload)
     print("anonymous gate: ok; payload ready for independent secret signing step")
 
 
@@ -858,16 +1035,23 @@ def report_failures(plan_path, fail=False):
         lines.append("")
         lines.append("| Extension | Stage | Error |")
         lines.append("| --- | --- | --- |")
+        def _one_line(value):
+            return str(value).replace("\r", " ").replace("\n", " ")
+
         for item in failures:
             if not isinstance(item, dict):
                 continue
-            error = str(item.get("error", "")).replace("|", "\\|").replace("\n", " ").replace("\r", " ")
-            lines.append(f"| {item.get('id', '?')} | {item.get('stage', '?')} | {error} |")
+            ext_id = _one_line(item.get("id", "?")).replace("|", "\\|")
+            stage = _one_line(item.get("stage", "?")).replace("|", "\\|")
+            error = _one_line(item.get("error", "")).replace("|", "\\|")
+            lines.append(f"| {ext_id} | {stage} | {error} |")
         lines.append("")
         for item in failures:
             if isinstance(item, dict):
-                print(f"::{ 'error' if fail else 'warning'}::[{item.get('stage', '?')}] "
-                      f"{item.get('id', '?')}: {item.get('error', '')}")
+                ext_id = _one_line(item.get("id", "?"))
+                stage = _one_line(item.get("stage", "?"))
+                error = _one_line(item.get("error", ""))
+                print(f"::{'error' if fail else 'warning'}::[{stage}] {ext_id}: {error}")
     else:
         lines.append("All planned extensions published successfully.")
     summary = "\n".join(lines) + "\n"

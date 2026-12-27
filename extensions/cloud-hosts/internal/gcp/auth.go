@@ -22,6 +22,10 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/cloud-hosts/internal/core"
 )
 
+// keptTokens is how many of a service key's recent access tokens remain remembered for redaction even after a
+// refresh or a 401 drop, so concurrent or in-flight responses echoing an earlier token can never leak it.
+const keptTokens = 4
+
 // serviceKey is one service-account key and the access token it was last exchanged for. The token is the only thing
 // the adapter keeps between calls: it is a credential, not what the vendor said of an instance.
 type serviceKey struct {
@@ -35,6 +39,7 @@ type serviceKey struct {
 	token  string
 	expiry time.Time // when the token is no longer used (shortly before Google's own expiry)
 	flight *tokenFlight
+	seen   []string // recent access tokens kept for redaction, newest last
 }
 
 // tokenFlight is one refresh that callers arriving meanwhile wait for instead of asking again.
@@ -164,7 +169,25 @@ func (k *serviceKey) assertion(now time.Time, aud, scope string) (string, error)
 	return signing + "." + b64(sig), nil
 }
 
-// drop forgets tok when it is still the cached one (Google said it is no good).
+// rememberLocked keeps tok in the bounded recent-token ring for redaction. Caller holds k.mu.
+func (k *serviceKey) rememberLocked(tok string) {
+	if tok == "" {
+		return
+	}
+	for i, prev := range k.seen {
+		if prev == tok {
+			k.seen = append(k.seen[:i], k.seen[i+1:]...)
+			break
+		}
+	}
+	k.seen = append(k.seen, tok)
+	if len(k.seen) > keptTokens {
+		k.seen = k.seen[len(k.seen)-keptTokens:]
+	}
+}
+
+// drop forgets tok when it is still the cached one (Google said it is no good). It stays in seen so concurrent or
+// in-flight error messages echoing tok are still redacted.
 func (k *serviceKey) drop(tok string) {
 	k.mu.Lock()
 	if k.token == tok {
@@ -173,11 +196,24 @@ func (k *serviceKey) drop(tok string) {
 	k.mu.Unlock()
 }
 
-// current is the cached token ("" when there is none).
-func (k *serviceKey) current() string {
+// recentTokens returns the cached token and recently issued tokens of k for redaction.
+func (k *serviceKey) recentTokens() []string {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	return k.token
+	out := make([]string, 0, len(k.seen)+1)
+	seenCur := false
+	for _, tok := range k.seen {
+		if tok != "" {
+			out = append(out, tok)
+			if tok == k.token {
+				seenCur = true
+			}
+		}
+	}
+	if k.token != "" && !seenCur {
+		out = append(out, k.token)
+	}
+	return out
 }
 
 // oauthClient holds what Compute Engine and Cloud Run share: service-account keys, projects, OAuth2 token
@@ -310,6 +346,7 @@ func (c *oauthClient) token(ctx context.Context, k *serviceKey) (string, error) 
 		f.cancelled = err != nil && ctx.Err() != nil
 		if err == nil {
 			k.token, k.expiry = tok, exp
+			k.rememberLocked(tok)
 		}
 		k.flight = nil
 		k.mu.Unlock()

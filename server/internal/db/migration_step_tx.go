@@ -9,7 +9,7 @@ import (
 )
 
 func (m ControlledMigration) receipt() MigrationReceipt {
-	return MigrationReceipt{m.Track, m.ID, m.FromGeneration + 1}
+	return MigrationReceipt{m.Track, m.ID, m.TargetGeneration()}
 }
 
 // applyStepTx runs an admitted step under the caller's migration lock and transaction.

@@ -815,3 +815,27 @@ func TestStatusBehindAReverseProxy(t *testing.T) {
 		t.Fatalf("%v %s", err, f.out)
 	}
 }
+
+func TestHiShellWithoutSystemd(t *testing.T) {
+	linuxPaths(t)
+	f := newFakeEnv(t)
+	f.systemd = false
+	f.harmony = true
+	deviceFiles(t, f, false, true)
+	if err := install(f.env, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(f.unitPath()) {
+		t.Fatal("unexpected systemd service")
+	}
+	if s := gather(f.env).Service; s == nil || s.Manager != "hishell" || s.Linger {
+		t.Fatalf("service %+v", s)
+	}
+	if err := status(f.env, nil); codeOf(err) != 1 {
+		t.Fatalf("unpaired status: %v", err)
+	}
+	out := f.out.String()
+	if strings.Contains(out, "linger") || strings.Contains(out, "crontab") || strings.Count(out, "HiShell") < 3 || !strings.Contains(out, "node --attach") || !strings.Contains(out, "persona-link run") {
+		t.Fatalf("unexpected instructions: %s", out)
+	}
+}

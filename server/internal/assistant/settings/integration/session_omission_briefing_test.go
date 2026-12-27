@@ -194,7 +194,7 @@ func attachBriefingExtensionHost(t *testing.T, service *assistant.Service, store
 	extension.Official = extension.OfficialMarket{}
 	t.Cleanup(func() { extension.Official = market })
 	aliases := []string{"briefing"}
-	bootstraps := settings.BuiltinBootstraps(reviews.WeeklyBootstrap(time.UTC))
+	bootstraps := settings.BuiltinBootstraps(reviews.WeeklyBootstrap(store, time.UTC))
 	for id := range bootstraps {
 		if !slices.Contains(aliases, id) {
 			delete(bootstraps, id)

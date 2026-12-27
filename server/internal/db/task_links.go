@@ -631,7 +631,7 @@ func (s TaskLinkStore) RebindInboxTaskLink(ctx context.Context, oldTaskID, oldLi
 		}
 		if oldTaskID != "" {
 			var exists bool
-			err := tx.QueryRow(ctx, `SELECT true FROM todos WHERE id = $1 FOR SHARE`, oldTaskID).Scan(&exists)
+			err := tx.QueryRow(ctx, `SELECT true FROM `+todosTable+` WHERE id = $1 FOR SHARE`, oldTaskID).Scan(&exists)
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}

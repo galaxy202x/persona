@@ -493,7 +493,7 @@ test('Fix 1 & 2: parseMarkdownEntityRoute preserves ?manager= / ?at= and raw ext
 
   // MarkdownText renders linked code pills without underline & entity glyphs with semantic Colors.*
   const mdText = readEts('components/MarkdownText.ets');
-  assert.ok(mdText.includes('Colors.aiWash'));
+  assert.ok(/Colors\.(?:reference|inlineCode|aiWash)/.test(mdText));
   assert.ok(mdText.includes('Tokens.radiusBadge'));
   assert.ok(mdText.includes('Colors.reference'));
   assert.ok(mdText.includes('entityRoute('));

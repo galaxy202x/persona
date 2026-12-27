@@ -232,6 +232,13 @@ extension commands use their host's existing registration and enablement mechani
 project a placement, require explicit enablement before exposing a new optional entry. Do not add a
 parallel preferences store, protocol or client state machine.
 
+One existing entry's default follows the user's computers instead of the catalog (#42489, an explicit default change under
+super rule 7). `core/agents.directory-bots`, the Bots section of the Agents list on Android, stays hidden in the catalog,
+and the server shows it to an owner who chose nothing for it while one of their computers lists a bot's chat
+([Optional UI placements](../protocol/protocol.md#optional-ui-placements)). It is content with a place of its own: it takes
+none of the toolbar places that its region's budget counts, and it draws nothing without a bot. This gives new entries no
+other start than hidden, and no control may use it.
+
 ### Parent gates
 
 A managed region, or one entry in a region, may declare the feature or optional module that currently keeps it

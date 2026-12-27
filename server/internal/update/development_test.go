@@ -698,3 +698,32 @@ func TestDevelopmentRequestExternalQuiescedHookRunsInsideQuiesceWindow(t *testin
 	assertDevelopmentArchiveMembers(t, filepath.Join(store, saved.ID, "files.tar.gz"),
 		[]string{"root-0", "root-0/extensions", "root-0/extensions/tools", "root-0/extensions/tools/demo", "root-0/hub.json"})
 }
+
+func TestClearAdoptionRetiresOnlyItsOwnOrdinaryUpdate(t *testing.T) {
+	started := time.Unix(100, 5).UTC()
+	own := Pending{FromBuild: 1, ToBuild: 2, Started: started, InstallComplete: true}
+	for name, tc := range map[string]struct {
+		edit    func(*Pending)
+		cleared bool
+	}{
+		"own record":           {func(*Pending) {}, true},
+		"another installation": {func(p *Pending) { p.Started = started.Add(time.Second) }, false},
+		"another build":        {func(p *Pending) { p.ToBuild = 3 }, false},
+		"another predecessor":  {func(p *Pending) { p.FromBuild = 9 }, false},
+		"not confirmed":        {func(p *Pending) { p.InstallComplete = false }, false},
+		"controlled attempt":   {func(p *Pending) { p.ControlledAttempt = "attempt" }, false},
+		"development build":    {func(p *Pending) { p.Development = &DevelopmentCandidate{Commit: "c"} }, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			record := own
+			tc.edit(&record)
+			if err := Save(DevelopmentAdoptionPath(dir), record); err != nil {
+				t.Fatal(err)
+			}
+			if err := ClearAdoption(dir, own); err != nil || AdoptionUnresolved(dir) == tc.cleared {
+				t.Fatalf("cleared = %t, %v, want %t", !AdoptionUnresolved(dir), err, tc.cleared)
+			}
+		})
+	}
+}

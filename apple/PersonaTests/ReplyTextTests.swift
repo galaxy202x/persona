@@ -17,6 +17,17 @@ struct ReplyTextTests {
         s.attribute(.paragraphStyle, at: (s.string as NSString).range(of: word).location, effectiveRange: nil) as? NSParagraphStyle
     }
 
+    /// The `.kern` value at the first character of `word` (selection geometry mirrors the visible `.tracking`).
+    private func kern(_ s: NSAttributedString, at word: String) -> CGFloat {
+        let range = (s.string as NSString).range(of: word)
+        guard range.location != NSNotFound else { return .nan }
+        return (s.attribute(.kern, at: range.location, effectiveRange: nil) as? NSNumber)?.doubleValue ?? 0
+    }
+
+    private func points(_ level: Theme.Level, _ look: ReplyText.Look) -> CGFloat {
+        level.trackingPoints(textScale: look.textScale)
+    }
+
     @Test func inlineMarksGoTheirLookStays() {
         let s = reply("今天有 **3 件事**，跑 `swift test`，看 [PR](https://example.com/pr/42)。")
         #expect(s.string == "今天有 3 件事，跑 swift test，看 PR。")
@@ -343,10 +354,10 @@ struct ReplyTextTests {
         #expect(shown(text) != text) // as a reply it would lose marks
     }
 
-    /// Sizes in em are whole points, as MarkdownUI draws them (`round(size × scale)`, #3188): inline code at 17 is 16
-    /// (#9477), the first heading 22, an agent's quiet words 15.
+    /// Sizes in em are whole points, as MarkdownUI draws them (`round(size × scale)`, #3188): inline code at 17 is 15
+    /// (0.88 em, Issue #41211), the first heading 22, an agent's quiet words 15.
     @Test func emSizesAreWholePointsAsTheChatDraws() {
-        #expect(ReplyMetrics.points(ReplyMetrics.inlineCode, of: 17) == 16)
+        #expect(ReplyMetrics.points(ReplyMetrics.inlineCode, of: 17) == 15)
         #expect(ReplyMetrics.points(ReplyMetrics.heading1.size, of: 17) == 22)
         let s = reply("以 `cb3b` 开头\n\n# 标题")
         let code = (s.string as NSString).range(of: "cb3b").location, title = (s.string as NSString).range(of: "标题").location
@@ -387,5 +398,71 @@ struct ReplyTextTests {
         // An agent's words between its steps are smaller.
         let quiet = ReplyText.Look(.reply(quiet: true), traits: UITraitCollection(preferredContentSizeCategory: .large))
         #expect(quiet.size < look.size)
+    }
+
+    /// Your own bubble's plain text carries the body tracking in `.kern`, matching `.lineHeight(.body)` on screen, so
+    /// the selection overlay's highlight and caret do not drift on long lines (Issue #43472 follow-up).
+    @Test func plainMessageMirrorsBodyKern() {
+        let mine = ReplyText.Look(.plain(.primary), traits: UITraitCollection(preferredContentSizeCategory: .large))
+        let s = ReplyText.plain("今天的进度", look: mine)
+        #expect(kern(s, at: "今") == points(.body, mine))
+        #expect(abs(kern(s, at: "今") - (-0.17)) < 0.0001) // body -0.01 em × 17 pt at the default size
+    }
+
+    /// Every Markdown prose run gets its heading/body level's `.kern`, while inline and fenced code reset to zero,
+    /// exactly like the visible Markdown tracking styles.
+    @Test func markdownRunsMirrorLevelKernAndCodeResets() {
+        let body = points(.body, look)
+        #expect(kern(reply("正文 prose"), at: "正") == body)
+
+        #expect(kern(reply("# 标题一"), at: "标") == points(.title, look))
+        #expect(kern(reply("## 标题二"), at: "标") == points(.heading, look))
+        #expect(kern(reply("### 标题三"), at: "标") == points(.heading, look))
+        #expect(kern(reply("#### 标题四"), at: "标") == points(.secondary, look))
+
+        let inline = reply("前文 `code` 后文")
+        #expect(kern(inline, at: "前") == body)
+        #expect(kern(inline, at: "code") == 0)
+
+        let block = reply("```swift\nlet x = 1\n```")
+        #expect(kern(block, at: "x") == 0)
+    }
+
+    /// The kern scales with the reading trait's Dynamic Type size, the same factor the visible tracking uses.
+    @Test func kernScalesWithContentSize() {
+        let ax = ReplyText.Look(.reply(quiet: false), traits: UITraitCollection(preferredContentSizeCategory: .accessibilityExtraExtraExtraLarge))
+        let s = ReplyText.attributed("正文", look: ax, width: 360)
+        let expected = Theme.Level.body.trackingPoints(textScale: Theme.textScale(.accessibility5))
+        #expect(kern(s, at: "正") == expected)
+        #expect(expected < -0.17) // the negative tracking grows in magnitude with the font
+    }
+
+    /// A reply shown Original and Translation draws each translation line with no letter spacing: the visible
+    /// `personaTranslation` and `personaTranslationHeading` themes replace the paragraph theme without applying
+    /// `markdownTracking(.body)`, so the selection highlight, handles and wrapping must match the visible glyphs
+    /// (PR #43613 review). The original heading and body keep their own level's `.kern`.
+    @Test func bilingualTranslationRunsAreUntracked() {
+        let source = [
+            "# Original heading",
+            String(ReplyTranslationText.headingTranslationLine) + "译文标题",
+            "",
+            "Original body paragraph",
+            String(ReplyTranslationText.translationLine) + "译文段落",
+        ].joined(separator: "\n")
+        let s = reply(source)
+        #expect(kern(s, at: "译文标题") == 0)
+        #expect(kern(s, at: "译文段落") == 0)
+        #expect(kern(s, at: "Original heading") == points(.title, look))
+        #expect(kern(s, at: "Original body") == points(.body, look))
+    }
+
+    /// A plain lift mirrors the tracking of the visible view. The user bubble applies `.lineHeight(.body)`; the
+    /// reply-page card title is a `captionStrong` line in secondary ink with no tracking (PR #43613 review), so its
+    /// `.plain(.secondary)` selection keeps `.kern` at zero.
+    @Test func plainKernFollowsTheVisibleView() {
+        let body = ReplyText.Look(.plain(.primary), traits: UITraitCollection(preferredContentSizeCategory: .large))
+        let caption = ReplyText.Look(.plain(.secondary), traits: UITraitCollection(preferredContentSizeCategory: .large))
+        #expect(kern(ReplyText.plain("Your message", look: body), at: "Your message") == points(.body, body))
+        #expect(kern(ReplyText.plain("Page title", look: caption), at: "Page title") == 0)
     }
 }

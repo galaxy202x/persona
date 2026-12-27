@@ -20,7 +20,7 @@ func randomHex(n int) string {
 
 // outboundNotDone is what a tool tells the model when its card did not let it go (outcome: how the card ended):
 // declined only when the user themselves declined it on a device, otherwise nobody answered it; nothing says what
-// did not happen (the root's health.go).
+// did not happen (outboundonce.NotDone).
 func outboundNotDone(outcome, declined, nothing string) string {
 	if outcome == proto.OutcomeDeclined {
 		return declined

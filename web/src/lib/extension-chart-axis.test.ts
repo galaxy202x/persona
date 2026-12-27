@@ -85,6 +85,13 @@ describe("valueAxis", () => {
     expect(valueAxis(Number.NaN, 5, "line")).toEqual(niceTicks(Number.NaN, 5));
   });
 
+  it("picks proportional tick counts for small-scale ranges below 1e-12", () => {
+    const tiny = niceTicks(0, 3e-12, 4, true);
+    expect(tiny.ticks).toEqual([0, 1e-12, 2e-12, 3e-12]);
+    const smaller = niceTicks(0, 5e-15, 4, true);
+    expect(smaller.ticks.length).toBeLessThanOrEqual(5);
+  });
+
   it("never returns a NaN or non-terminating axis for extreme, equal, or non-finite inputs", () => {
     // Hub-valid extreme finite readings whose span, rounded bounds, or ulp step would overflow/underflow/stall.
     const cases: readonly (readonly [number, number])[] = [

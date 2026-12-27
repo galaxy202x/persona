@@ -31,7 +31,7 @@ func TestAssistantQueueFollowsCommandLifecycle(t *testing.T) {
 		t.Fatalf("user lines %+v, want each with an id of its own", lines)
 	}
 	list := n.assistantSessions()
-	if len(list) != 1 || !slices.Equal(list[0].Queued, []string{"first", "second"}) {
+	if len(list) != 1 || !list[0].Capabilities.QueueExpected || !slices.Equal(list[0].Queued, []string{"first", "second"}) {
 		t.Fatalf("listed %+v, want first and second queued", list)
 	}
 	lifecycle(n, p, lines[0].id, "started")
@@ -55,7 +55,7 @@ func TestAssistantEditQueueTouchesOnlyWhatChanges(t *testing.T) {
 	for _, l := range f.userLines() {
 		ids = append(ids, l.id)
 	}
-	answer, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0, 2})
+	answer, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0, 2}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestAssistantEditQueueTouchesOnlyWhatChanges(t *testing.T) {
 		t.Fatalf("queue %q", got)
 	}
 
-	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0}); err != nil {
+	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0}, nil); err != nil {
 		t.Fatal(err)
 	}
 	reqs := f.requests()[1:]
@@ -96,18 +96,18 @@ func TestAssistantEditQueueLeavesWhatClaudeTook(t *testing.T) {
 	n, _, f := queueTestProc(t, "a", "b")
 	lines := f.userLines()
 	f.taken[lines[0].id] = true
-	_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1})
+	_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1}, nil)
 	if refusalCode(err) != "queue_taken" {
 		t.Fatalf("taking out a taken message = %v, want queue_taken", err)
 	}
-	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0}); err != nil {
+	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0}, nil); err != nil {
 		t.Fatalf("moving = %v", err)
 	}
 	again := f.userLines()[2:]
 	if len(again) != 1 || again[0].text != "b" {
 		t.Fatalf("written again %+v, want b only (a was taken)", again)
 	}
-	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{5}); refusalCode(err) != "queue_changed" {
+	if _, err := n.assistantEditQueue(context.Background(), queueTestID, []int{5}, nil); refusalCode(err) != "queue_changed" {
 		t.Fatalf("an index past the queue = %v, want queue_changed", err)
 	}
 }
@@ -121,7 +121,7 @@ func TestAssistantEditQueueAnswersPhotos(t *testing.T) {
 	}
 	lines := f.userLines()
 	lifecycle(n, p, lines[len(lines)-1].id, "queued")
-	answer, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0})
+	answer, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +146,7 @@ func TestAssistantSendNow(t *testing.T) {
 		t.Fatalf("nothing waiting = %v", err)
 	}
 	f.refuse = "unsupported control request: cancel_async_message"
-	if _, err := n.assistantEditQueue(context.Background(), queueTestID, nil); refusalCode(err) != "assistant_control_failed" {
+	if _, err := n.assistantEditQueue(context.Background(), queueTestID, nil, nil); refusalCode(err) != "assistant_control_failed" {
 		t.Fatalf("an old Claude Code = %v", err)
 	}
 	lifecycle(n, p, f.userLines()[0].id, "started")
@@ -155,7 +155,7 @@ func TestAssistantSendNow(t *testing.T) {
 		t.Fatalf("an empty queue = %v, and asked claude anyway", err)
 	}
 	p.agent = "codex"
-	if _, err := n.assistantEditQueue(context.Background(), queueTestID, nil); refusalCode(err) != "queue_unsupported" {
+	if _, err := n.assistantEditQueue(context.Background(), queueTestID, nil, nil); refusalCode(err) != "queue_unsupported" {
 		t.Fatalf("codex = %v", err)
 	}
 }
@@ -194,7 +194,7 @@ func TestAssistantEditQueueRestoresCancelledMessagesOnPartialError(t *testing.T)
 		}
 		f.mu.Unlock()
 
-		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0, 2})
+		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0, 2}, nil)
 		if refusalCode(err) != "assistant_control_failed" {
 			t.Fatalf("edit error = %v, want assistant_control_failed", err)
 		}
@@ -229,7 +229,7 @@ func TestAssistantEditQueueRestoresCancelledMessagesOnPartialError(t *testing.T)
 		}
 		f.mu.Unlock()
 
-		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{2, 0})
+		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{2, 0}, nil)
 		if refusalCode(err) != "assistant_control_failed" {
 			t.Fatalf("edit error = %v, want assistant_control_failed", err)
 		}
@@ -263,7 +263,7 @@ func TestAssistantEditQueueRestoresCancelledMessagesOnPartialError(t *testing.T)
 		}
 		f.mu.Unlock()
 
-		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0})
+		_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{0}, nil)
 		if refusalCode(err) != "assistant_control_failed" {
 			t.Fatalf("edit error = %v, want assistant_control_failed", err)
 		}
@@ -299,7 +299,7 @@ func TestAssistantEditQueueRewriteErrorRestoresIdleBusyAndNotifies(t *testing.T)
 	}
 	f.mu.Unlock()
 
-	_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0})
+	_, err := n.assistantEditQueue(context.Background(), queueTestID, []int{1, 0}, nil)
 	if err == nil || !strings.Contains(err.Error(), "broken pipe") {
 		t.Fatalf("edit error = %v, want broken pipe", err)
 	}

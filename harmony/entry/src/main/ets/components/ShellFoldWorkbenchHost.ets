@@ -49,6 +49,7 @@ export struct ShellFoldWorkbenchHost {
           codeWindowPoppedOut: this.floatWindow.codeSubWindowOpen,
           screenWindowPoppedOut: this.floatWindow.screenSubWindowOpen,
           screenWindowMachineId: this.floatWindow.screenSubWindowMachineId,
+          screenWindowScope: this.floatWindow.screenSubWindowScope,
           showShortcutHints: this.workstation.wide(),
           paneFocused: this.workstation.paneFocusRingVisible && this.workstation.focusedPane === 'workbench',
           isTriFold: this.workstation.isTriFoldPosture(),

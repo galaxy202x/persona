@@ -137,7 +137,7 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	share.mu.Unlock()
 	// Check freshness and positive evidence from the same publication.
 	n.mu.Lock()
-	_, claiming := n.codexClaims[id]
+	claiming := n.panes.Claimed(id)
 	list, at := n.sessionProbeList, n.sessionProbeAt
 	n.mu.Unlock()
 	return !claiming && !resuming && (archived || sessionexec.FreshProbeInventory(at, time.Now())) &&

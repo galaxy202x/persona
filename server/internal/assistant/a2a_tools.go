@@ -232,7 +232,7 @@ var errA2ADeclined = errors.New("the user declined on the phone: nothing was sen
 // a2aUnanswered is a2aConfirm's error for a hand-off whose card ended without the user's own answer (outcome: it
 // expired, was withdrawn or cleared, someone else answered it): nothing was sent, and the user did not decline it.
 func a2aUnanswered(outcome string) error {
-	return errors.New(outboundNotDone(outcome, errA2ADeclined.Error(), "nothing was sent"))
+	return errors.New(outboundonce.NotDone(outcome, errA2ADeclined.Error(), "nothing was sent"))
 }
 
 // a2aCancelTool translates a2a_cancel into custody.Release(stop) (design section 3.3.4 / G2): queued or input-waiting
@@ -338,7 +338,7 @@ func (s *Service) a2aConfirm(ctx context.Context, from, to a2aRef, peer *proto.S
 		desktop = peer
 		label += " · " + firstNonEmpty(clip(oneLine(peer.Title), 100), to.Session)
 	}
-	ok, outcome, err := s.confirmOutboundHandoff(ctx, from.Machine, from.Session, to.Machine, to.Session, where != "", desktop, "a2a_send", text, label+"\n\n"+text, args)
+	ok, outcome, err := s.outboundGate().ConfirmDesktop(ctx, from.Machine, from.Session, to.Machine, to.Session, where != "", desktop, "a2a_send", text, label+"\n\n"+text, args)
 	if ok && peer != nil && (desktop != nil || outcome != "") {
 		// A decision may have waited while the peer changed threads or became private.
 		cfg := s.a2aConfig(ctx)

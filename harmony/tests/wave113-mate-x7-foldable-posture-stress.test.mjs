@@ -351,7 +351,7 @@ test('real panel methods remount without serializing a board, restore after cont
       env: { windowWidthVp: 720, foldStatus: status }, panelWidth: 268, scrollingTab: -1,
       swarmOwnerEpoch: 1, getUIContext: () => ({ postFrameCallback: frame => frames.push(frame) }),
       pulseScroller: { currentOffset: () => ({ yOffset: 182 }), scrollTo: options => scrolls.push(options.yOffset) },
-      swarmController: { dispose() {} }, floatWindow: { syncHub: { currentEnvelope: null } }
+      swarmController: { dispose() {} }, quotaExpiry: { setActive() {} }, floatWindow: { syncHub: { currentEnvelope: null } }
     });
     panel.beginVisit();
     return panel;

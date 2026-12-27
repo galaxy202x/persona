@@ -71,7 +71,7 @@ func parseLeaderRef(ref string) (machine, session string, ok bool) {
 }
 
 // spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's (the
-// root's health.go).
+// root's conversation_space.go).
 func spaceOf(c proto.Session) string {
 	if c.Space != "" {
 		return c.Space
@@ -81,7 +81,7 @@ func spaceOf(c proto.Session) string {
 
 // runSpace is the space session c works in for hiding and confirming: its own Space or its directory's, a directory
 // inside a space counting as the space (identity.SpaceAt: this only hides, so a subfolder counts; the root's
-// health.go).
+// conversation_space.go).
 func runSpace(c proto.Session) string {
 	if sp := spaceOf(c); sp != "" {
 		return sp
@@ -89,8 +89,8 @@ func runSpace(c proto.Session) string {
 	return identity.SpaceAt(c.Cwd)
 }
 
-// cardSentAt is when a message card's reply went out; nil while it has not (the root's tasks_messages.go).
-func cardSentAt(it assistantwire.FeedItem) *time.Time {
+// CardSentAt is when a message card's reply went out; nil while it has not.
+func CardSentAt(it assistantwire.FeedItem) *time.Time {
 	var b struct {
 		SentAt *time.Time `json:"sent_at"`
 	}
@@ -98,12 +98,26 @@ func cardSentAt(it assistantwire.FeedItem) *time.Time {
 	return b.SentAt
 }
 
-// cardChangedAt is when a message card's dismissal last changed; nil if it never did (the root's
-// tasks_draft_decisions.go).
-func cardChangedAt(it assistantwire.FeedItem) *time.Time {
+// cardSentAt is CardSentAt for package-internal callers.
+func cardSentAt(it assistantwire.FeedItem) *time.Time { return CardSentAt(it) }
+
+// CardChangedAt is when a message card's dismissal last changed; nil if it never did.
+func CardChangedAt(it assistantwire.FeedItem) *time.Time {
 	var b struct {
 		At *time.Time `json:"dismissal_updated_at"`
 	}
 	_ = json.Unmarshal(it.Body, &b)
 	return b.At
+}
+
+// cardChangedAt is CardChangedAt for package-internal callers.
+func cardChangedAt(it assistantwire.FeedItem) *time.Time { return CardChangedAt(it) }
+
+// CardDismissalID belongs to this card, never to every future draft for its inbox ref.
+func CardDismissalID(it assistantwire.FeedItem) string {
+	var b struct {
+		ID string `json:"dismissal_id"`
+	}
+	_ = json.Unmarshal(it.Body, &b)
+	return b.ID
 }

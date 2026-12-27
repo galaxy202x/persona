@@ -6,7 +6,7 @@ import (
 	"github.com/nwverse/persona/server/internal/botcard"
 )
 
-// The module's times, by name: the defaults, which Host.Timings overrides (a test and tuning knob of the core's,
+// The module's times, by name: the defaults, which Start.Timings overrides (a test and tuning knob of the core's,
 // assistant.Options.LarkTimings; never a user setting).
 var (
 	defaultTimings = map[string]time.Duration{

@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "token-usage",
   "name": "Token 用量",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "icon": "assets/icon.png",
   "description": "汇总每台电脑的 token 用量并保留 400 天：今天、7 天、30 天的总量与环比、按天趋势、按模型、电脑和启动方式的排行，可筛选的明细（可显示成能复制到表格软件的 CSV 文本），以及按模型或全局设的日、周预算。超过预算的八成或全部、或某个模型某小时用量异常时提醒一次。",
   "publisher": "nwverse",

@@ -1,6 +1,6 @@
-Main/lead,readonly,user_requested,preapproved start now; others/owner_step need 开始. Queued≠started. Edits:readonly=false. Honor org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
+Main/lead,readonly,user_requested,preapproved start now; else/owner_step need 开始. Queued!=started. Edits:readonly=false. Org readonly. Explicit repo URL/path wins. Optional lookup only for repo work. task-plan.md.{{if .CollaborationRoles}} Use a worker role in `tier` or omit for default. Persona tries its ordered fallbacks on the chosen computer. Set `model`, `effort` or `speed` only on explicit request. For a review or verify stage that needs independent checks, set stages[].parallel_roles to 2-4 unique @roles; every seat checks the same commit read-only, and one merged rework returns to the writer.{{end}}
 
-wait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply{{template "shared/mcp_language" .}}
+wait_seconds observes only one immediate task dispatch inline ≤50s: completed(this input's reply), question(pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. 0/omit=usual receipt. Never answer questions, accept tasks, resend/cancel. task_review still supervises. Older nodes time out, no wrong reply{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -41,7 +41,7 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
           "read_scopes": {{template "shared/read_scopes_schema" .}},
           "title": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}English ≤19 chars{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese ≤19 chars{{end}}"
+            "description": "{{if eq .Lang "en"}}English <20 chars{{else if eq .Lang "ja"}}カードに表示する日本語のタイトル（20文字未満）。{{else}}Chinese <20 chars{{end}}"
           },
           "context": {"type": "string"},
           "prompt": {
@@ -98,7 +98,7 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
           },
           "runtime": {"type": "string"},
 {{if not .CollaborationRoles}}          "channel": {"type": "string"},
-{{end}}          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"]},
+{{end}}          "capability": {"type": "string", "enum": ["readonly", "plan", "workspace", "full"], "description": "Omit to inherit global tier; workspace=acceptEdits"},
 {{if not .CollaborationRoles}}          "launcher": {
             "type": "string"
           },
@@ -160,7 +160,7 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
           },
           "goal": {
             "type": "string",
-            "description": "{{if eq .Lang "en"}}English outcome; readonly{{else if eq .Lang "ja"}}得られる結果（日本語）。読み取り専用タスクは必須。{{else}}Chinese outcome; readonly{{end}}"
+            "description": "{{if eq .Lang "en"}}English; readonly{{else if eq .Lang "ja"}}得られる結果（日本語）。読み取り専用タスクは必須。{{else}}Chinese; readonly{{end}}"
           },
           "out_of_bounds": {
             "type": "array",
@@ -168,12 +168,11 @@ wait_seconds observes only one immediate task dispatch inline ≤50s: completed(
             "items": {
               "type": "string"
             },
-            "description": "{{if eq .Lang "en"}}Advisory prompt-only English; enforce via boundary_constraints{{else if eq .Lang "ja"}}プロンプト助言のみ（日本語・強制は boundary_constraints）。{{else}}Advisory prompt-only Chinese; enforce via boundary_constraints{{end}}"
+            "description": "{{if eq .Lang "en"}}Prompt-only English; enforce via boundary_constraints{{else if eq .Lang "ja"}}プロンプト助言のみ（日本語・強制は boundary_constraints）。{{else}}Prompt-only Chinese; enforce via boundary_constraints{{end}}"
           },
           "boundary_constraints": {
             "type": "object",
             "additionalProperties": false,
-            "description": "Enforced runtime bounds",
             "properties": {
               "no_file_writes": {"type": "boolean"},
               "no_git_push_merge": {"type": "boolean"},

@@ -35,7 +35,7 @@ func (q *JoinQueue) Enqueue(ids []string) (start int) {
 		q.queued[id] = true
 		q.queue = append(q.queue, id)
 	}
-	for q.active < q.limit && len(q.queue) > 0 {
+	for q.active < q.limit && start < len(q.queue) {
 		q.active++
 		start++
 	}
@@ -49,7 +49,11 @@ func (q *JoinQueue) Pop() (id string, ok bool) {
 		return "", false
 	}
 	id = q.queue[0]
+	q.queue[0] = ""
 	q.queue = q.queue[1:]
+	if len(q.queue) == 0 {
+		q.queue = nil
+	}
 	delete(q.queued, id)
 	return id, true
 }

@@ -73,7 +73,9 @@ func init() {
 			return meetingbot.NewService(h)
 		},
 	})
-	larkhost.Provide(lark.Module{}.Info().ID, func(h larkhost.Host) larkhost.Layer { return lark.New(h) })
+	larkhost.Provide(lark.Module{}.Info().ID, func(h larkhost.Host, given larkhost.Start) larkhost.Layer {
+		return lark.New(h, lark.Start(given))
+	})
 	cliport.Provide(lark.Module{}.Info().ID, cliport.Provider{
 		NewRunner:    func(cfg cliwire.Config) cliport.Runner { return larkcli.New(cfg) },
 		NewConnector: func(cfg cliwire.Config) cliport.Connector { return larkconnector.New(cfg) },

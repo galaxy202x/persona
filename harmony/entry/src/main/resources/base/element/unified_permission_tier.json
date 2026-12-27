@@ -1,0 +1,80 @@
+{
+  "string": [
+    {
+      "name": "unified_permission_title",
+      "value": "Permission level"
+    },
+    {
+      "name": "unified_permission_scope",
+      "value": "One global permission level for Agents and Assistant. Read-only tasks, passwords, sign-in forms, physical locks, and guest/inbox isolation always stay protected."
+    },
+    {
+      "name": "unified_permission_ask_detail",
+      "value": "Agents ask before editing files or running commands; Assistant proceeds step-by-step and confirms sensitive, reversible, outward, or irreversible actions."
+    },
+    {
+      "name": "unified_permission_accept_edits_detail",
+      "value": "Agents automatically allow file edits while still asking before running commands (engines without Auto accept edits fall back safely to Ask per request); Assistant keeps step-by-step confirmations."
+    },
+    {
+      "name": "unified_permission_auto_detail",
+      "value": "Agents evaluate risk and auto-approve safe operations (engines without Auto-review fall back safely to Ask per request); Assistant auto-approves low-risk internal reversible settings while still confirming outward, irreversible, and login/credential actions."
+    },
+    {
+      "name": "unified_permission_full_detail",
+      "value": "Agents edit files and run commands without prompts, and Assistant enters high-autonomy mode. Passwords, sign-in forms, physical locks, read-only tasks, and untrusted-origin boundaries remain enforced."
+    },
+    {
+      "name": "unified_permission_unpersisted_hint",
+      "value": "Not yet saved to this assistant. Legacy launcher defaults (such as Cursor) may still apply until you save a level."
+    },
+    {
+      "name": "unified_permission_unpersisted_action",
+      "value": "Apply {mode}"
+    },
+    {
+      "name": "unified_permission_saved",
+      "value": "Permission level saved"
+    },
+    {
+      "name": "unified_permission_unconfirmed",
+      "value": "The assistant did not confirm the permission level. Reload and try again."
+    },
+    {
+      "name": "unified_permission_full_confirm_title",
+      "value": "Enable Full access?"
+    },
+    {
+      "name": "unified_permission_full_confirm_intro",
+      "value": "Agents will edit files and run commands without confirmation prompts, and Assistant will handle most task decisions automatically."
+    },
+    {
+      "name": "unified_permission_full_confirm_boundary_secrets",
+      "value": "Passwords, sign-in forms, 2FA challenges, and physical locks always require your confirmation."
+    },
+    {
+      "name": "unified_permission_full_confirm_boundary_readonly",
+      "value": "Read-only tasks, guest/inbox isolation, and anti-self-escalation checks stay enforced."
+    },
+    {
+      "name": "unified_permission_full_confirm_boundary_downgrade",
+      "value": "You can switch back to Ask per request, Auto accept edits, or Auto-review anytime."
+    },
+    {
+      "name": "unified_permission_full_confirm_action",
+      "value": "Enable Full access"
+    },
+    {
+      "name": "unified_permission_managed_hint",
+      "value": "Managed by Permission level in Settings → Permissions"
+    },
+    {
+      "name": "unified_permission_cursor_hint",
+      "value": "Follows your global Permission level in Settings → Permissions (Auto-review maps safely to Ask per request on Cursor)."
+    },
+    {
+      "name": "unified_permission_open_settings",
+      "value": "Open Permissions"
+    }
+  ]
+}

@@ -42,7 +42,7 @@ func Qualify(machine string, w proto.Workspace) proto.Workspace {
 }
 
 // NumberNativePins keeps one computer's native pins (proto.Workspace.PinOrder) numbered 1, 2, … in one order, whatever
-// mix of rows the catalog was merged from: the order its node decided (node's rankNativePins), the pins an older node
+// mix of rows the catalog was merged from: the order its node decided (node's RankNativePins), the pins an older node
 // gave only a time (pinned_at) after those, newest first, and the rows of a source that failed this time (kept, from the
 // snapshot) after the rows listed now, each in its own order. Numbering a catalog that is already consistent changes
 // nothing, so a snapshot read back while its computer is unreachable keeps its order.

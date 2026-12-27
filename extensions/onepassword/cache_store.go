@@ -72,13 +72,16 @@ func metadataSource(machine, token string) string {
 // initialize must return before a Hub callback can finish. Reads wait for this load before deciding whether a
 // provider ask is cold (may authorize) or quiet. A failed load never overwrites a possibly valid sealed answer.
 func (a *app) startMeta(ctx context.Context, store metadataStore, source string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	a.metaIO.Lock()
 	a.metaMu.Lock()
 	a.metaGen++
 	gen := a.metaGen
 	a.meta, a.metaRev, a.metaSaved = metaCache{}, 0, 0
 	a.metaSeed = newNameSecret()
-	a.metaStore, a.metaSource, a.metaLoadErr = store, source, nil
+	a.metaStore, a.metaSource, a.metaCtx, a.metaLoadErr = store, source, ctx, nil
 	loaded := make(chan struct{})
 	a.metaLoaded = loaded
 	a.metaMu.Unlock()
@@ -155,8 +158,11 @@ func (a *app) waitMeta(ctx context.Context) error {
 			// answer must never become a cold provider ask; a temporary Hub failure must not last until restart.
 			next := make(chan struct{})
 			a.metaLoaded, a.metaLoadErr = next, nil
-			store, source, gen := a.metaStore, a.metaSource, a.metaGen
-			go a.loadMeta(context.Background(), store, source, gen, next)
+			store, source, gen, loadCtx := a.metaStore, a.metaSource, a.metaGen, a.metaCtx
+			if loadCtx == nil {
+				loadCtx = context.Background()
+			}
+			go a.loadMeta(loadCtx, store, source, gen, next)
 		}
 		a.metaMu.Unlock()
 		if current {
@@ -168,7 +174,7 @@ func (a *app) waitMeta(ctx context.Context) error {
 func decodeMetadata(b []byte, source string, now time.Time) (metadataRecord, error) {
 	var r metadataRecord
 	bad := errors.New("invalid metadata record")
-	if len(b) > maxMetadataBytes {
+	if err := checkStrictJSON(b, maxMetadataBytes, false); err != nil {
 		return r, bad
 	}
 	d := json.NewDecoder(bytes.NewReader(b))

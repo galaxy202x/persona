@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/audioport"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/capturelive"
-	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/docwriter"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/kbport"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/livealgo"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/meetingroom"
@@ -18,7 +20,6 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/summarywriter"
 	"github.com/nwverse/persona-extensions/extensions/recording/internal/recording/transcribeport"
 	"github.com/nwverse/persona/sdk/go/ext"
-	"github.com/nwverse/persona/sdk/go/kbdoc"
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
@@ -28,7 +29,6 @@ const (
 	purposeMeetingTitle   = "meeting.title"
 	purposeMeetingAnswer  = "meeting.answer"
 	purposeMeetingRoom    = "meeting.room"
-	liveProjectionFile    = "live.json"
 	hostEventWait         = 5 * time.Second
 )
 
@@ -77,10 +77,19 @@ type runtimeApp struct {
 	privateAskMu      sync.Mutex
 	privateAskRunning map[privateAskRunKey]chan struct{}
 
-	// Photo forwarding retry bookkeeping.
-	photoMu      sync.Mutex
-	photoPending map[string]struct{}
-	photoRescan  bool
+	// The recordings the reminders look at (maintenance.go): the ones an upload left recording, and after a start or a
+	// resume, until guardScanned, every stored one once.
+	guardMu      sync.Mutex
+	guardIDs     map[string]struct{}
+	guardScanned bool
+
+	// The meetings a bot had open when this process started (openCaptures), nil until they were looked for.
+	capturesMu   sync.Mutex
+	captureIDs   []string
+	captureFound bool
+
+	looks   roomLooks
+	roomNow func() time.Time // nil: the real clock
 
 	// Tunables (zero uses the production defaults; tests may shorten them).
 	zone              *time.Location
@@ -157,18 +166,16 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 		return nil, err
 	}
 
-	store := &recordingKBStore{Client: kb}
 	app := &runtimeApp{
-		kb: kb, store: store, sessions: sessions, roomData: sessions, audio: audio, transcribe: transcribe,
+		kb: kb, store: kb, sessions: sessions, roomData: sessions, audio: audio, transcribe: transcribe,
 		hub: hub,
 		apiBroadcast: func(ctx context.Context, event string, payload any) error {
 			return hub.APIBroadcast(ctx, event, payload)
 		},
 		policySnapshot: sessions.PolicySnapshot,
 	}
-	store.onLiveLines = app.onLiveLines
 	notifier := summaryNotifier{app: app}
-	docs, summaries := summarywriter.NewWithDocs(store, &hostModel{sessions: sessions}, nil,
+	docs, summaries := summarywriter.NewWithDocs(kb, &hostModel{sessions: sessions}, app.uploadRules(),
 		summarywriter.WithNotifier(summarywriter.Notifier{
 			OnMinutesWritten:  notifier.OnMinutesWritten,
 			OnMinutesFailed:   notifier.OnMinutesFailed,
@@ -201,19 +208,11 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 		capturelive.WithOwnerAskedHandler(docs.MarkCaptureOwnerAsked),
 		capturelive.WithCaptionAskHandler(app.captionAsk),
 		capturelive.WithLiveEventSink(publishFeedEvent(hub)),
-		capturelive.WithHubSegments(func(ctx context.Context, id string) ([]livealgo.TranscriptSegment, error) {
+		capturelive.WithLiveHints(app.liveHints),
+		capturelive.WithOpenCaptures(app.openCaptures),
+		capturelive.WithHubSegments(func(ctx context.Context, id string) ([]livealgo.TranscriptSegment, livealgo.TranscriptTiming, error) {
 			h, err := docs.ReadHubTranscript(ctx, id)
-			if err != nil {
-				return nil, err
-			}
-			out := make([]livealgo.TranscriptSegment, 0, len(h.Segments))
-			for _, sg := range h.Segments {
-				out = append(out, livealgo.TranscriptSegment{
-					Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
-					Echo: sg.Echo, Speaker: livealgo.SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
-				})
-			}
-			return out, nil
+			return algoSegments(h.Segments), livealgo.TranscriptTiming(h.Timing), err
 		}),
 	)
 	if err != nil {
@@ -230,6 +229,49 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	app.maintenance = newMaintenanceLoop(app, maintenanceTicker.C)
 	app.api = newRecordingAPI(app)
 	return app, nil
+}
+
+// What a live job's start carries as its glossary at most.
+const (
+	glossaryMost     = 256
+	glossaryTermMost = 80
+)
+
+// liveHints is what recording id's live job starts with: the recording's
+// language, and as spellings its title, its calendar title and attendees, then
+// the owner's glossary. What cannot be read is left out: the job runs without it.
+func (a *runtimeApp) liveHints(ctx context.Context, id string) (language string, glossary []string) {
+	var terms []string
+	if state, err := a.recordingState(ctx, id); err == nil && state.Meta != nil {
+		language = strings.TrimSpace(state.Meta.Language)
+		terms = append(terms, state.Meta.Title)
+		if c := state.Meta.Calendar; c != nil {
+			terms = append(append(terms, c.Title), c.Attendees...)
+		}
+	}
+	if a.policySnapshot != nil {
+		if policy, err := a.policySnapshot(ctx, id); err == nil {
+			terms = append(terms, policy.Glossary...)
+		}
+	}
+	return language, glossaryTerms(terms)
+}
+
+// glossaryTerms puts each term on one line and drops blanks, repeats (whatever
+// their case), terms that are too long and what is past the limit.
+func glossaryTerms(terms []string) []string {
+	var out []string
+	for _, t := range terms {
+		t = strings.Join(strings.Fields(t), " ")
+		if t == "" || utf8.RuneCountInString(t) > glossaryTermMost ||
+			slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, t) }) {
+			continue
+		}
+		if out = append(out, t); len(out) == glossaryMost {
+			break
+		}
+	}
+	return out
 }
 
 func (a *runtimeApp) drainStatus() wire.DrainResult {
@@ -302,70 +344,6 @@ func (a *runtimeApp) resumeAdmission() {
 	a.final.resume()
 	a.maintenance.resume()
 	a.gate.resume()
-}
-
-// recordingKBStore adds the controlled live-log projection to the eight Store
-// methods promoted from the bridge client. All other live fields (asks,
-// topics, highlights, explainer, explanations, private_asks and delivery markers)
-// are preserved as raw JSON, and writes retry cleanly on SHA CAS conflict.
-type recordingKBStore struct {
-	*kbport.Client
-	onLiveLines func(string)
-}
-
-func (s *recordingKBStore) SaveLiveProjection(ctx context.Context, id kbdoc.DomainID, segments []docwriter.Segment) error {
-	encodedSegments, err := json.Marshal(segments)
-	if err != nil {
-		return err
-	}
-	encodedBytes, err := json.Marshal(liveTextBytes(segments))
-	if err != nil {
-		return err
-	}
-	const maxAttempts = 8
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		found, raw, sha, err := s.AuxRead(ctx, string(id), liveProjectionFile)
-		if err != nil {
-			return err
-		}
-		top := make(map[string]json.RawMessage)
-		if found && len(raw) > 0 {
-			if err := json.Unmarshal(raw, &top); err != nil {
-				return err
-			}
-		}
-		top["segments"] = encodedSegments
-		top["bytes"] = encodedBytes
-		next, err := json.Marshal(top)
-		if err != nil {
-			return err
-		}
-		_, _, err = s.AuxWrite(ctx, string(id), liveProjectionFile, next, sha, !found)
-		if err == nil {
-			if s.onLiveLines != nil && len(segments) > 0 {
-				s.onLiveLines(string(id))
-			}
-			return nil
-		}
-		lastErr = err
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if kbdoc.ErrorCodeOf(err) == kbdoc.CodeConflict || kbdoc.ErrorCodeOf(err) == kbdoc.CodeUnavailable {
-			continue
-		}
-		return err
-	}
-	return lastErr
-}
-
-func liveTextBytes(segments []docwriter.Segment) int {
-	total := 0
-	for _, segment := range segments {
-		total += len(segment.Text)
-	}
-	return total
 }
 
 type liveAPIEvent struct {

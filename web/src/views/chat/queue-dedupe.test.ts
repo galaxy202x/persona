@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { segments, type ChatLine, type UserMessage } from "../../lib/turns";
-import { messagesInQueue, queuedRowMatchesMessage, sameWords } from "./queue-dedupe";
+import type { Item } from "../../lib/types";
+import { echoedMessageIds, messagesInQueue, queuedRowMatchesMessage, sameWords } from "./queue-dedupe";
 
 const msg = (text: string, extra: Partial<UserMessage> = {}): UserMessage => ({
   id: `u-${text}`,
@@ -107,5 +108,26 @@ describe("messagesInQueue", () => {
 
   it("skips messages that no longer wait", () => {
     expect(messagesInQueue(["Same"], [two[0], line("b", "Same", { steps: [{}] }), line("c", "Same", { turnWaiting: undefined })])).toEqual(["a"]);
+  });
+});
+
+describe("echoedMessageIds", () => {
+  const userItem = (id: string, seq: number, client_msg_id?: string, extra: Partial<Item> = {}): Item => ({
+    id, seq, role: "user", kind: "text", text: "hello", client_msg_id, ...extra,
+  });
+
+  it("collects every id kept in a merged record's rawInput, not only the segment id", () => {
+    // One transcript record can combine several independently queued sends (turns.replayed-input.test.ts): the
+    // segment keeps only the first id on user.client_msg_id and the rest live in rawInput.
+    const items = [userItem("mixed#0", 1, "one-send"), userItem("mixed#1", 1, "other-send")];
+    expect([...echoedMessageIds(segments(items))].sort()).toEqual(["one-send", "other-send"]);
+  });
+
+  it("skips injected records and messages without an id", () => {
+    const items: Item[] = [
+      userItem("sys#0", 1, "injected-id", { injected: { kind: "system", state: "supervise", line: "Review" } }),
+      userItem("plain#0", 2),
+    ];
+    expect(echoedMessageIds(segments(items)).size).toBe(0);
   });
 });

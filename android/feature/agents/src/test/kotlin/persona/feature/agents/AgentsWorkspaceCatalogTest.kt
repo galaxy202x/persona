@@ -95,6 +95,42 @@ class AgentsWorkspaceCatalogTest {
         assertEquals(listOf("workspace"), catalog.listed.first().map { it.sourceId })
     }
 
+    @Test fun aPinAndAGroupEachReachAnEmptyTreeButCannotReplaceEachOthersActionTarget() = runTest {
+        val machine = Machine("computer", "Computer", online = true, engine = "orca")
+        val grouped = AgentWorkspace(machineId = machine.id, source = "orca", sourceId = "tree", cwd = "/code/project",
+            projectId = "app", workspaceKind = "git", projectGroupId = "g", projectGroupName = "Mobile",
+            projectGroupOrder = 1, projectOrder = 1)
+        val pinned = grouped.copy(pinOrder = 1)
+        val catalog = AgentsWorkspaceCatalog()
+        val service = PaseoCatalogTestService()
+        val actions = OrcaWorktreeActions(FakeWorktrees(), WorktreeActionsRegistry(this)).apply {
+            machines = listOf(machine)
+            access = mapOf(machine.id to WorktreeAccess.Full)
+        }
+        suspend fun refresh(vararg source: AgentWorkspace): List<AgentListGroup> {
+            service.rows = source.toList()
+            catalog.refresh(service, emptyList(), orcaOnly = listOf(machine.id to true))
+            actions.rows = catalog.orcaRows.value
+            return buildAgentList(emptyList(), listOf(machine), settings = AgentListSettings(workspaces = catalog.listed.first()))
+                .groups.filter { it.worktree?.emptyWorkspace != null }
+        }
+        val pinRow = refresh(pinned).single()
+        assertEquals(pinned, pinRow.worktree?.emptyPin)
+        assertNull(pinRow.worktree?.emptyGrouped)
+        assertEquals(WorktreeTarget.of(pinned), actions.targetOf(pinRow))
+        val groupRow = refresh(grouped).single()
+        assertNull(actions.targetOf(pinRow))
+        assertNull(groupRow.worktree?.emptyPin)
+        assertEquals(grouped, groupRow.worktree?.emptyGrouped)
+        assertEquals(WorktreeTarget.of(grouped), actions.targetOf(groupRow))
+        refresh(grouped.copy(projectGroupId = "other"))
+        assertNull(actions.targetOf(groupRow))
+        assertTrue(refresh(grouped, grouped.copy(cwd = "/elsewhere")).isEmpty())
+        assertNull(actions.targetOf(groupRow))
+        refresh(pinned)
+        assertNull(actions.targetOf(groupRow))
+    }
+
     @Test fun staleAndAmbiguousPinsCannotAuthorizeAWorktreeChange() = runTest {
         val machine = Machine("computer", "Computer", online = true, engine = "orca")
         val pin = AgentWorkspace(machineId = machine.id, source = "orca", sourceId = "id", cwd = "/code/app", pinOrder = 1)

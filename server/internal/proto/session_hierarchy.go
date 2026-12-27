@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -226,6 +227,11 @@ type SessionHierarchy struct {
 	// the bot's open Home Chat (docs/protocol/protocol.md, #42034). Absent on every non-bot session. Stored here so
 	// ordinary Session rows stay inside their 1,536-byte allocation size class; encoded as top-level "bot".
 	Bot *BotRef `json:"bot,omitempty"`
+	// ReportedModels maps configured provider model IDs (and tier aliases pointing at them) on this session's launcher
+	// to their known upstream echoed model ID (ProviderModel.ReportedModel), only for entries where one is configured
+	// (#43195). Stored here so ordinary Session rows stay inside their 1,536-byte allocation size class; encoded as
+	// top-level "reported_models" only when non-empty. Use Session.ReportedModels / SetReportedModels.
+	ReportedModels map[string]string `json:"reported_models,omitempty"`
 }
 
 // BotID is the opaque identifier a host runtime gives one of its bots (SessionHierarchy.Bot).
@@ -417,7 +423,7 @@ func (h *SessionHierarchy) empty() bool {
 		h.BotmuxExternalTriggerReason == "" && h.PromptCache == nil && h.ContextSampleAt.IsZero() && len(h.Routes) == 0 && h.RouteLease == nil && !h.ExternalTurn && !h.GoalTurn && h.ArchiveSource == nil && !h.AgentIntroduced && !h.ListedInAgents && !h.HiddenInAgents && !h.ScheduledRun && !h.RuntimeDispatch && !h.RuntimeFollowup && !h.QuietEnd && h.SaidAt.IsZero() && h.BackgroundUnread == BoolUnset && h.TopicSummary == nil && h.ExecutionMachineID == "" &&
 		h.ActivitySummary == "" && h.ActivityOriginal == "" &&
 		h.CurrentCwd == "" && h.CurrentWorktree == "" && h.CurrentBranch == "" &&
-		h.Bot == nil
+		h.Bot == nil && len(h.ReportedModels) == 0
 }
 
 // OutputTokensValue is the cumulative generated output recorded for the row.
@@ -1220,5 +1226,34 @@ func (s *Session) SetBot(bot *BotRef) {
 	}
 	h := s.hierarchy()
 	h.Bot = clean
+	s.setHierarchy(h)
+}
+
+// ReportedModels returns the launcher's configured pick -> expected upstream echoed model map for reply-model
+// comparison (#43195), or nil when none is configured. Shared with other copies of the row: do not mutate in place.
+func (s *Session) ReportedModels() map[string]string {
+	if s == nil || s.Hierarchy == nil || len(s.Hierarchy.ReportedModels) == 0 {
+		return nil
+	}
+	return s.Hierarchy.ReportedModels
+}
+
+// SetReportedModels replaces the sparse reported_models map copy-on-write (nil or empty clears it and releases an empty
+// Hierarchy).
+func (s *Session) SetReportedModels(m map[string]string) {
+	if len(m) == 0 {
+		if s.Hierarchy == nil || len(s.Hierarchy.ReportedModels) == 0 {
+			return
+		}
+		h := s.hierarchy()
+		h.ReportedModels = nil
+		s.setHierarchy(h)
+		return
+	}
+	if s.Hierarchy != nil && maps.Equal(s.Hierarchy.ReportedModels, m) {
+		return
+	}
+	h := s.hierarchy()
+	h.ReportedModels = maps.Clone(m)
 	s.setHierarchy(h)
 }

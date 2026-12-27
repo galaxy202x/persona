@@ -2153,7 +2153,7 @@ func TestRapidFlushFinalAttemptCommitRegression(t *testing.T) {
 			}
 			return false, nil, false, nil
 		}
-		err := book.flushScopedLocked(ctx, headKey, convKey, func() (json.RawMessage, json.RawMessage, bool) {
+		err := book.flushScopedLocked(ctx, headKey, convKey, nil, func() (json.RawMessage, json.RawMessage, bool) {
 			return rapidRRHead(&live), rapidRRSection(&live, "c0"), true
 		})
 		if err != nil {
@@ -2201,7 +2201,7 @@ func TestRapidFlushFinalAttemptCommitRegression(t *testing.T) {
 			multiCalls++
 			return true, nil, false, nil
 		}
-		err := book.flushScopedLocked(ctx, headKey, convKey, func() (json.RawMessage, json.RawMessage, bool) {
+		err := book.flushScopedLocked(ctx, headKey, convKey, nil, func() (json.RawMessage, json.RawMessage, bool) {
 			return rapidRRHead(&live), rapidRRSection(&live, "c0"), true
 		})
 		if !errors.Is(err, ErrConflict) {

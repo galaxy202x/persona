@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/panes"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -120,7 +121,7 @@ func TestOrdinarySkillsNeverReachUnsupportedRuntime(t *testing.T) {
 func TestOrdinarySkillsRefuseUnboundCodexFirstMessage(t *testing.T) {
 	n, _ := testNode(t)
 	id := codexWaitID()
-	n.codexWaiting = map[string]*codexWait{"synthetic-pane": {id: id, pane: "synthetic-pane"}}
+	n.panes.AddManualWait(panes.NewWait(id, "synthetic-pane", "", time.Time{}, false, ""))
 	_, err := request(t, n, "session.send", map[string]any{"session_id": id, "text": `<persona-context kind="skill" ref="old-selection">review</persona-context>`, "skill_owner": "agents:helper"})
 	code, data := refusalOf(t, err)
 	if code != "skill_unavailable" || data["delivered"] != "none" {

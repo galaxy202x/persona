@@ -444,9 +444,7 @@ if [[ -n "${ZSH_VERSION-}" ]] && (( $+functions[codex] )); then
   functions[__persona_run]=$functions[codex]
 fi
 ` + probeScript("__persona_run")
-	cmd := loginShell(ctx, script)
-	killGroupOnCancel(cmd)
-	out, err := cmd.Output()
+	out, err := oneShot(loginShell(ctx, script)).Output()
 	if err != nil {
 		return Probe{}, err
 	}

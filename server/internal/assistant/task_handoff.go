@@ -3,11 +3,10 @@ package assistant
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -85,76 +84,9 @@ func (s *Service) nodeExecutable(ctx context.Context, machine string) string {
 	return string(encoded)
 }
 
-var workerChecklistMarker = lazyre.New(`^(?:(?:[-*+•]|\p{Nd}+[.)]) +|\p{Nd}+[、．）] *)?(?:\[[ xX]\] +)?`) // i18n-ignore: CJK list numbering a task's checklist lines use, matched in its own text
-var workerCriterionMarkup = lazyre.New("(`+[^`]+`+)|" + `\*\*([^*]+)\*\*|__([^_]+)__`)
-
-const workerCriterionPunctuation = ".,;:!?…。，、；：！？" // i18n-ignore: CJK punctuation trimmed from criteria in the task's own words
-
 // workerPromptCriteria removes criteria already supplied as checklist lines or longer clauses in the assignment.
-// The supervisor keeps the original criteria and the worker sees the original wording of any remaining criteria.
 func workerPromptCriteria(t *PlanTask) []string {
-	if len(t.DoneWhen) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool)
-	var paragraphs []string
-	for _, body := range []string{t.Prompt, t.Context} {
-		lines := strings.Split(body, "\n")
-		for i, line := range lines {
-			lines[i] = normalizeWorkerCriterionLine(line)
-			seen[trimWorkerCriterion(lines[i])] = true
-		}
-		for paragraph := range strings.SplitSeq(strings.Join(lines, "\n"), "\n\n") {
-			paragraphs = append(paragraphs, strings.Join(strings.Fields(paragraph), " "))
-		}
-	}
-	var criteria []string
-	for _, criterion := range t.DoneWhen {
-		normalized := trimWorkerCriterion(normalizeWorkerCriterionLine(criterion))
-		if !seen[normalized] && !workerCriterionInParagraphs(normalized, paragraphs) {
-			criteria = append(criteria, criterion)
-		}
-	}
-	return criteria
-}
-
-func normalizeWorkerCriterionLine(text string) string {
-	text = strings.Join(strings.Fields(text), " ")
-	text = workerChecklistMarker.ReplaceAllString(text, "")
-	// Keep emphasis-like characters inside inline code literal.
-	text = workerCriterionMarkup.ReplaceAllString(text, "$1$2$3")
-	return strings.TrimSpace(strings.ReplaceAll(text, "`", ""))
-}
-
-func trimWorkerCriterion(text string) string {
-	return strings.Trim(text, " \"'“”‘’"+workerCriterionPunctuation)
-}
-
-// workerCriterionInParagraphs checks longer criteria at clause boundaries so short phrases and partial clauses
-// cannot erase a new requirement merely because they share words with the assignment.
-func workerCriterionInParagraphs(criterion string, paragraphs []string) bool {
-	if utf8.RuneCountInString(criterion) < 20 {
-		return false
-	}
-	for _, paragraph := range paragraphs {
-		for start := 0; start < len(paragraph); {
-			index := strings.Index(paragraph[start:], criterion)
-			if index < 0 {
-				break
-			}
-			i := start + index
-			start = i + len(criterion)
-			before := strings.TrimSpace(paragraph[:i])
-			after := strings.TrimSpace(paragraph[start:])
-			left, _ := utf8.DecodeLastRuneInString(before)
-			right, _ := utf8.DecodeRuneInString(after)
-			if (before == "" || strings.ContainsRune(workerCriterionPunctuation, left)) &&
-				(after == "" || strings.ContainsRune(workerCriterionPunctuation, right)) {
-				return true
-			}
-		}
-	}
-	return false
+	return taskapp.WorkerPromptCriteria(t.Prompt, t.Context, t.DoneWhen)
 }
 
 // A task can ask for a downloadable file in its text or criteria. Input attachments do not imply a file deliverable.

@@ -372,7 +372,9 @@ func BeforeDeviceDispatch(ctx context.Context, err error) error {
 // neither device dispatch nor any durable side effect occurred. Once a durable
 // or device-level side effect occurred, it strips any not_dispatched/not_sent
 // evidence and explicitly encodes delivered:"unknown" so the hub cannot turn a
-// subsequent transport offline/reconnecting code back into NotSent.
+// subsequent transport offline/reconnecting code back into NotSent. An answer to
+// the call itself that says delivered:"none" stands: what happened before it
+// (the segment is marked as used, or restored) put no message there.
 func FinishLogicalError(err error, dispatched, sideEffect bool) error {
 	if err == nil {
 		return nil
@@ -397,7 +399,9 @@ func FinishLogicalError(err error, dispatched, sideEffect bool) error {
 		data = map[string]json.RawMessage{}
 	}
 	delete(data, "not_dispatched")
-	data["delivered"] = json.RawMessage(`"unknown"`)
+	if !dispatched || string(data["delivered"]) != `"none"` {
+		data["delivered"] = json.RawMessage(`"unknown"`)
+	}
 	cp.Data, _ = json.Marshal(data)
 	return &cp
 }

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/testkit/fakeexe"
 )
 
 // A refused turn ends on a model_refusal_no_fallback row plus Claude Code's synthetic refusal reply; Persona never replays it automatically.
@@ -99,7 +98,7 @@ func TestAssistantLeavesAnUnservedFallbackToTheUser(t *testing.T) {
 func writeFakeClaudeBash(t *testing.T, script string) *cliFixture {
 	t.Helper()
 	f := cliTestBash(t)
-	fakeexe.WriteMode(t, filepath.Join(os.Getenv("HOME"), "bin", "claude"), "#!/bin/sh\n"+fakeCLIAuthStatus+script, 0o700)
+	replaceFakeClaude(t, fakeCLIAuthStatus+script)
 	return f
 }
 

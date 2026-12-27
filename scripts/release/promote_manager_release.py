@@ -296,8 +296,8 @@ def promote(payload):
             if status.get('phase') == 'recovery_blocked':
                 raise RuntimeError('Manager update requires local recovery: ' + status.get('error', ''))
             if status.get('controlled') is True:
-                # The guardian can spend two minutes draining, five starting, and ninety seconds confirming.
-                deadline = started + 540
+                # The guardian can spend two minutes draining, ten starting, and ninety seconds confirming.
+                deadline = started + 840
             if status.get('phase') == 'applied' and status.get('ready'):
                 if reconnect_deadline is None:
                     reconnect_deadline = time.monotonic() + 60

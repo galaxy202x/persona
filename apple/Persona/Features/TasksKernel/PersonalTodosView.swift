@@ -17,6 +17,8 @@ nonisolated struct PersonalTodoDetailRoute: Hashable, Identifiable, Sendable {
 struct PersonalTodosView: View {
     let store: PersonalTodosStore
     let session: TasksKernelSession
+    /// The assistant confirmed the module. Until then the list is the phone's own copy, to look at only.
+    let writable: Bool
     let openDetail: (PersonalTodoID) -> Void
     let showCoreTask: (TaskAddress) -> Void
     @Binding var showCreate: Bool
@@ -44,6 +46,7 @@ struct PersonalTodosView: View {
                 PersonalTodosCalendar(
                     session: session,
                     store: store,
+                    writable: writable,
                     mode: $calendarMode,
                     anchor: calendarAnchor,
                     newToDo: calendarAdds,
@@ -167,11 +170,12 @@ struct PersonalTodosView: View {
         return List {
             if let error {
                 Section {
-                    NoticeBanner(text: TasksKernelFormat.errorMessage(error), tone: .danger, symbol: Theme.Icon.error) {
+                    NoticeBanner(text: TasksKernelFormat.notUpdated(since: store.readAt, error), tone: .danger, symbol: Theme.Icon.error) {
                         Button(String(localized: "Retry [Tasks Kernel]")) {
                             Task { await store.send(.refresh) }
                         }
                     }
+                    .accessibilityIdentifier("tasksKernel.personal.notUpdated")
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.clear)
                 }
@@ -196,7 +200,7 @@ struct PersonalTodosView: View {
                         symbol: emptySymbol,
                         title: emptyTitle,
                         message: emptyMessage,
-                        action: filter == .active
+                        action: filter == .active && writable
                             ? (title: String(localized: "New Personal To-Do [Tasks Kernel]"), run: { showCreate = true })
                             : nil
                     )
@@ -231,7 +235,8 @@ struct PersonalTodosView: View {
         .refreshable { await store.send(.refresh) }
         // The buckets move at the module's next boundary: read the list again then, independently of whether any
         // due section currently has rows (such as an all-Someday Active list waiting for a snoozed item to wake up).
-        .todoDueBoundaryRead(TasksKernelFormat.personalDueBoundary(store.due)) { await store.send(.refresh) }
+        // Not a kept list's boundary: the list is being read as it is.
+        .todoDueBoundaryRead(store.isRead ? TasksKernelFormat.personalDueBoundary(store.due) : nil) { await store.send(.refresh) }
         .accessibilityIdentifier("tasksKernel.personal.list")
     }
 
@@ -242,6 +247,7 @@ struct PersonalTodosView: View {
         PersonalTodoRow(
             item: item,
             overdue: overdue,
+            writable: writable,
             onToggleDone: {
                 Task { await toggleDone(item) }
             },
@@ -252,14 +258,14 @@ struct PersonalTodosView: View {
         )
         .themedRow()
         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-            if item.scheduleOnly != true {
+            if writable, item.scheduleOnly != true {
                 Button(role: .destructive) {
                     deletingItem = item
                 } label: {
                     Label(String(localized: "Delete [Tasks Kernel]"), systemImage: Theme.Icon.delete)
                 }
             }
-            if item.doneAt == nil {
+            if writable, item.doneAt == nil {
                 let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
                 Button {
                     Task { await toggleSomeday(item, someday: !isSomeday) }
@@ -275,7 +281,7 @@ struct PersonalTodosView: View {
             }
         }
         .swipeActions(edge: .leading, allowsFullSwipe: true) {
-            if item.scheduleOnly != true {
+            if writable, item.scheduleOnly != true {
                 Button {
                     Task { await toggleDone(item) }
                 } label: {
@@ -290,7 +296,7 @@ struct PersonalTodosView: View {
             }
         }
         .contextMenu {
-            if item.scheduleOnly != true {
+            if writable, item.scheduleOnly != true {
                 Button {
                     Task { await toggleDone(item) }
                 } label: {
@@ -302,7 +308,7 @@ struct PersonalTodosView: View {
                     )
                 }
             }
-            if session.coreAccess.canRead {
+            if writable, session.coreAccess.canRead {
                 Button {
                     Task { await delegateItem(item) }
                 } label: {
@@ -310,7 +316,7 @@ struct PersonalTodosView: View {
                 }
             }
             let isSomeday = TasksKernelFormat.isPersonalSomeday(item)
-            if item.doneAt == nil {
+            if writable, item.doneAt == nil {
                 Button {
                     Task { await toggleSomeday(item, someday: !isSomeday) }
                 } label: {
@@ -322,7 +328,7 @@ struct PersonalTodosView: View {
                     )
                 }
             }
-            if item.scheduleOnly != true {
+            if writable, item.scheduleOnly != true {
                 Divider()
                 Button(role: .destructive) {
                     deletingItem = item
@@ -455,12 +461,15 @@ private struct PersonalTodoRow: View, Equatable {
     let item: PersonalTodoItem
     /// In the module's overdue bucket: the due date in the overdue red.
     let overdue: Bool
+    /// Ticking it off is possible now.
+    let writable: Bool
     let onToggleDone: () -> Void
     let onOpen: () -> Void
 
     static func == (lhs: PersonalTodoRow, rhs: PersonalTodoRow) -> Bool {
         lhs.item.id == rhs.item.id
             && lhs.overdue == rhs.overdue
+            && lhs.writable == rhs.writable
             && lhs.item.title == rhs.item.title
             && lhs.item.updatedAt == rhs.item.updatedAt
             && lhs.item.doneAt == rhs.item.doneAt
@@ -489,7 +498,7 @@ private struct PersonalTodoRow: View, Equatable {
                     .scaledFrame(minWidth: Theme.Size.tapTarget, minHeight: Theme.Size.tapTarget)
             }
             .buttonStyle(.plain)
-            .disabled(item.scheduleOnly == true)
+            .disabled(item.scheduleOnly == true || !writable)
             .accessibilityLabel(
                 isDone
                     ? String(localized: "Reopen personal to-do [Tasks Kernel]")
@@ -565,6 +574,10 @@ struct PersonalTodoDetailView: View {
     let itemID: PersonalTodoID
     let store: PersonalTodosStore
     let session: TasksKernelSession
+    /// Whether changing it is possible now; from the phone's own copy it is only to look at. Asked in this page's own body:
+    /// the page under it, which would hand down the answer, is not drawn again while it is covered.
+    let mayWrite: () -> Bool
+    private var writable: Bool { mayWrite() }
 
     @Environment(\.dismiss) private var dismiss
     @State private var showEdit = false
@@ -620,7 +633,7 @@ struct PersonalTodoDetailView: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
-        if let item = detailState.value {
+        if writable, let item = detailState.value {
             ToolbarItem(placement: .primaryAction) {
                 if session.personalWriteBusy || delegating {
                     RowProgress()
@@ -776,7 +789,7 @@ struct PersonalTodoDetailView: View {
                                 .lineLimit(1)
                             }
                             .themedButton(prominent: !isDone)
-                            .disabled(session.personalWriteBusy || delegating)
+                            .disabled(!writable || session.personalWriteBusy || delegating)
                             .accessibilityIdentifier("tasksKernel.personal.detail.toggleDone")
                         }
 
@@ -788,7 +801,7 @@ struct PersonalTodoDetailView: View {
                                     .lineLimit(1)
                             }
                             .themedButton()
-                            .disabled(session.personalWriteBusy || delegating)
+                            .disabled(!writable || session.personalWriteBusy || delegating)
                             .accessibilityIdentifier("tasksKernel.personal.detail.delegate")
                         }
                     }
@@ -829,6 +842,7 @@ struct PersonalTodoDetailView: View {
                                 row
                             }
                             .buttonStyle(.plain)
+                            .disabled(!writable)
                             .themedRow()
                         }
                     }
@@ -861,6 +875,7 @@ struct PersonalTodoDetailView: View {
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)
+                        .disabled(!writable) // its page is read from the assistant too
                         .themedRow()
                         .accessibilityIdentifier("tasksKernel.personal.detail.linked.\(task.id.rawValue)")
                     }

@@ -1,0 +1,792 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "needs-you-u8.schema.json",
+  "title": "U8 needs-you cross-surface conservation fixtures",
+  "description": "Machine-verifiable cross-client contract fixtures for U8 needs-you / owner-attention cross-surface conservation. See README.md for the replay rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "cases"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "cases": {
+      "type": "array",
+      "minItems": 24,
+      "items": {
+        "$ref": "#/$defs/Case"
+      }
+    }
+  },
+  "$defs": {
+    "Phase": {
+      "enum": [
+        "active",
+        "deferred",
+        "dismissed",
+        "briefing_held",
+        "can_wait",
+        "parked",
+        "superseded",
+        "supervisor_held",
+        "resolved"
+      ],
+      "description": "Request lifecycle phase. active, can_wait and briefing_held are listed in Needs you; can_wait and briefing_held stay listed while counting nowhere. deferred, dismissed, parked, superseded, supervisor_held and resolved have no Needs you row."
+    },
+    "Visibility": {
+      "enum": [
+        "visible",
+        "folded",
+        "overflow",
+        "archived",
+        "muted"
+      ],
+      "description": "Visibility policy. visible, folded and muted rows stay listed; muted rows are listed-not-counted. archived and overflow rows are not listed: archived is uncounted, and overflow keeps its canonical count but is excluded from the visible section header."
+    },
+    "Owner": {
+      "enum": [
+        "main",
+        "d1"
+      ]
+    },
+    "Slot": {
+      "enum": [
+        "main_tray",
+        "main_badge",
+        "d1_tree",
+        "dock"
+      ]
+    },
+    "Rollup": {
+      "enum": [
+        "none",
+        "parent_waiting",
+        "parent_parked"
+      ]
+    },
+    "Reported": {
+      "oneOf": [
+        {
+          "type": "integer",
+          "minimum": 0
+        },
+        {
+          "const": "unknown"
+        }
+      ]
+    },
+    "Counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "main_tray",
+        "main_badge",
+        "d1_tree",
+        "dock"
+      ],
+      "properties": {
+        "main_tray": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "main_badge": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "d1_tree": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dock": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "owner",
+        "phase",
+        "visibility",
+        "slot",
+        "cardless",
+        "bot_home",
+        "quiet_task",
+        "server_known"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^r[0-9]+$"
+        },
+        "owner": {
+          "$ref": "#/$defs/Owner"
+        },
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        },
+        "slot": {
+          "$ref": "#/$defs/Slot"
+        },
+        "cardless": {
+          "type": "boolean"
+        },
+        "bot_home": {
+          "type": "boolean"
+        },
+        "quiet_task": {
+          "type": "boolean",
+          "description": "A quiet task's row stays listed and counts nowhere on owner-attention surfaces."
+        },
+        "server_known": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ClientView": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/Phase"
+      }
+    },
+    "Fenced": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "boolean"
+      }
+    },
+    "CountsViewInitial": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "required",
+        "optional",
+        "present"
+      ],
+      "properties": {
+        "required": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "optional": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        },
+        "present": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "Initial": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "rollup",
+        "generation",
+        "applied_generation",
+        "client_view"
+      ],
+      "properties": {
+        "requests": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/Request"
+          }
+        },
+        "rollup": {
+          "$ref": "#/$defs/Rollup"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "applied_generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "client_view": {
+          "$ref": "#/$defs/ClientView"
+        },
+        "pending_reads": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "uniqueItems": true
+        },
+        "fenced": {
+          "$ref": "#/$defs/Fenced"
+        },
+        "counts_view": {
+          "$ref": "#/$defs/CountsViewInitial"
+        }
+      }
+    },
+    "Checkpoint": {
+      "type": "string",
+      "pattern": "^[a-z0-9_]+$"
+    },
+    "ServerUpdate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "request",
+        "field",
+        "value"
+      ],
+      "properties": {
+        "type": {
+          "const": "server_update"
+        },
+        "request": {
+          "type": "string",
+          "pattern": "^r[0-9]+$"
+        },
+        "field": {
+          "enum": [
+            "phase",
+            "visibility",
+            "slot",
+            "cardless",
+            "bot_home",
+            "quiet_task",
+            "server_known"
+          ]
+        },
+        "value": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "boolean"
+            }
+          ]
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "LocalAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "request",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "local_action"
+        },
+        "request": {
+          "type": "string",
+          "pattern": "^r[0-9]+$"
+        },
+        "action": {
+          "enum": [
+            "answer",
+            "dismiss",
+            "later",
+            "supervisor_handoff",
+            "escalate",
+            "supersede",
+            "release_briefing"
+          ]
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "RollupAction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "action"
+      ],
+      "properties": {
+        "type": {
+          "const": "rollup_action"
+        },
+        "action": {
+          "enum": [
+            "attach",
+            "park_parent",
+            "escalate_parent",
+            "detach"
+          ]
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "StartRead": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "start_read"
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "DeliverSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "generation"
+      ],
+      "properties": {
+        "type": {
+          "const": "deliver_snapshot"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "PushSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "generation"
+      ],
+      "properties": {
+        "type": {
+          "const": "push_snapshot"
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "checkpoint": {
+          "$ref": "#/$defs/Checkpoint"
+        }
+      }
+    },
+    "Event": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/ServerUpdate"
+        },
+        {
+          "$ref": "#/$defs/LocalAction"
+        },
+        {
+          "$ref": "#/$defs/RollupAction"
+        },
+        {
+          "$ref": "#/$defs/StartRead"
+        },
+        {
+          "$ref": "#/$defs/DeliverSnapshot"
+        },
+        {
+          "$ref": "#/$defs/PushSnapshot"
+        }
+      ]
+    },
+    "RequestExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "phase",
+        "client_view",
+        "listed",
+        "listed_not_counted",
+        "counts",
+        "total_count",
+        "header_count",
+        "reported",
+        "suppressed",
+        "bot_home"
+      ],
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "client_view": {
+          "$ref": "#/$defs/Phase"
+        },
+        "listed": {
+          "type": "boolean",
+          "description": "Whether the row is listed in Needs you. Listing is decoupled from the active phase: can_wait and briefing_held rows stay listed, as do muted and quiet_task rows; archived, overflow, carried-child and hidden-phase rows are not listed."
+        },
+        "listed_not_counted": {
+          "type": "boolean",
+          "description": "Whether a listed row is deliberately uncounted. Documented reasons: muted visibility, quiet_task, can_wait and briefing_held."
+        },
+        "counts": {
+          "$ref": "#/$defs/Counts"
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "header_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reported": {
+          "$ref": "#/$defs/Reported"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "bot_home": {
+          "type": "boolean"
+        }
+      }
+    },
+    "RequestsExpectation": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {
+        "$ref": "#/$defs/RequestExpectation"
+      }
+    },
+    "SurfaceTotals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "main_tray",
+        "main_badge",
+        "d1_tree",
+        "dock",
+        "section_header"
+      ],
+      "properties": {
+        "main_tray": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "main_badge": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "d1_tree": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "dock": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "section_header": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "Totals": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "counted",
+        "listed",
+        "listed_not_counted",
+        "bot_homes"
+      ],
+      "properties": {
+        "counted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "listed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "listed_not_counted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "bot_homes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "CountsViewExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "available",
+        "unavailable"
+      ],
+      "properties": {
+        "available": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "unavailable": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "CheckpointRequest": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "phase": {
+          "$ref": "#/$defs/Phase"
+        },
+        "client_view": {
+          "$ref": "#/$defs/Phase"
+        },
+        "listed": {
+          "type": "boolean",
+          "description": "Whether the row is listed in Needs you. Listing is decoupled from the active phase: can_wait and briefing_held rows stay listed, as do muted and quiet_task rows; archived, overflow, carried-child and hidden-phase rows are not listed."
+        },
+        "listed_not_counted": {
+          "type": "boolean",
+          "description": "Whether a listed row is deliberately uncounted. Documented reasons: muted visibility, quiet_task, can_wait and briefing_held."
+        },
+        "counts": {
+          "$ref": "#/$defs/Counts"
+        },
+        "total_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "header_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "reported": {
+          "$ref": "#/$defs/Reported"
+        },
+        "suppressed": {
+          "type": "boolean"
+        },
+        "bot_home": {
+          "type": "boolean"
+        }
+      }
+    },
+    "CheckpointExpectation": {
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "requests": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckpointRequest"
+          }
+        },
+        "surface_totals": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "Expected": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "converged",
+        "requests",
+        "surface_totals",
+        "totals",
+        "checkpoints"
+      ],
+      "properties": {
+        "converged": {
+          "type": "boolean"
+        },
+        "requests": {
+          "$ref": "#/$defs/RequestsExpectation"
+        },
+        "surface_totals": {
+          "$ref": "#/$defs/SurfaceTotals"
+        },
+        "totals": {
+          "$ref": "#/$defs/Totals"
+        },
+        "checkpoints": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/$defs/CheckpointExpectation"
+          }
+        },
+        "counts_view": {
+          "$ref": "#/$defs/CountsViewExpectation"
+        }
+      }
+    },
+    "SourceRef": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_./-]+:[0-9]+$"
+    },
+    "KnownDifference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "decision",
+        "why",
+        "source",
+        "replace"
+      ],
+      "properties": {
+        "client": {
+          "enum": [
+            "server",
+            "web",
+            "apple",
+            "android",
+            "harmony"
+          ]
+        },
+        "decision": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          }
+        },
+        "replace": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": true
+        }
+      }
+    },
+    "Case": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "description",
+        "contract",
+        "initial",
+        "events",
+        "expected",
+        "source"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:_[a-z0-9]+)*$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1
+        },
+        "contract": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "U8-CONSERVATION",
+              "U8-EXCLUSIVITY",
+              "U8-SUPPRESSED-ZERO",
+              "U8-SINGLE-SOURCE",
+              "U8-CONVERGENCE",
+              "U8-PARENT-CHILD-ONCE",
+              "U8-PIPELINE-ONCE",
+              "U8-SCOPE-DISJOINT",
+              "U8-LISTED-NOT-COUNTED",
+              "U8-UNKNOWN-NOT-ZERO"
+            ]
+          }
+        },
+        "initial": {
+          "$ref": "#/$defs/Initial"
+        },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/Event"
+          }
+        },
+        "expected": {
+          "$ref": "#/$defs/Expected"
+        },
+        "known_differences": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/KnownDifference"
+          }
+        },
+        "source": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/SourceRef"
+          }
+        }
+      }
+    }
+  }
+}

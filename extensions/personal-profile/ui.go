@@ -74,6 +74,17 @@ func (st *pageState) clean() {
 	}
 }
 
+func clipText(s string, maxRunes int) string {
+	if maxRunes <= 0 || utf8.RuneCountInString(s) <= maxRunes {
+		return s
+	}
+	r := []rune(s)
+	if maxRunes == 1 {
+		return "…"
+	}
+	return string(r[:maxRunes-1]) + "…"
+}
+
 func trimCut(s string, maxRunes int) string {
 	s = strings.TrimSpace(s)
 	r := []rune(s)
@@ -703,7 +714,9 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 	st.Version = owner.Version
 	alertMap := make(map[string]vault.ExpiryAlert, len(alerts))
 	for _, a := range alerts {
-		alertMap[a.RecordID] = a
+		if _, exists := alertMap[a.RecordID]; !exists {
+			alertMap[a.RecordID] = a
+		}
 	}
 
 	// Build Left Pane (PaneSide): navigation, My Card, pinned, 3 calm groups, legacy profiles if any, utilities.
@@ -790,15 +803,17 @@ func (app *vaultApp) renderState(open openResult, request *ext.UIRequest, st pag
 		for i := range mainSections {
 			mainSections[i].Pane = ""
 		}
-		return &wire.View{NoCache: true, Title: title, Sections: mainSections, State: ext.EncodeState(st)}
+		mainSections = enforceViewLimits(mainSections, l)
+		return &wire.View{NoCache: true, Title: clipText(title, wire.StringMost), Sections: mainSections, State: ext.EncodeState(st)}
 	}
 	sections := make([]wire.Section, 0, len(sideSections)+len(mainSections))
 	sections = append(sections, sideSections...)
 	sections = append(sections, mainSections...)
+	sections = enforceViewLimits(sections, l)
 
 	return &wire.View{
 		NoCache: true,
-		Title:   title,
+		Title:   clipText(title, wire.StringMost),
 		Layout:  wire.LayoutSplit,
 		Search: &wire.Search{
 			Placeholder: l.t("搜索资料、地址、快捷词、尾号…", "Search records, regions, keywords, last 4…"),
@@ -830,7 +845,7 @@ func (app *vaultApp) renderSidePane(
 		sections = append(sections, wire.Section{
 			Key:   "side-mycard",
 			Pane:  wire.PaneSide,
-			Items: []wire.Component{myCardSideRow(card, l)},
+			Items: []wire.Component{myCardSideRow(owner, card, l)},
 		})
 
 		primaryIdentityID := card.IdentityID
@@ -1155,7 +1170,7 @@ func avatarInitials(publicName string, l uiLang) string {
 	return l.t("我", "Me")
 }
 
-func myCardSideRow(card vault.MyCard, l uiLang) wire.Component {
+func myCardSideRow(owner vault.OwnerState, card vault.MyCard, l uiLang) wire.Component {
 	if isMyCardEmpty(card) {
 		return wire.Component{
 			Type:      wire.ComponentRow,
@@ -1175,11 +1190,15 @@ func myCardSideRow(card vault.MyCard, l uiLang) wire.Component {
 		val = l.t("我的名片", "My Card")
 	}
 	var subParts []string
-	if mp := maskPhoneForUI(card.Phone); mp != "" {
-		subParts = append(subParts, mp)
+	if f, ok := cardField(owner, card, "phone"); ok && f.EffectiveSensitivity != vault.L3 {
+		if mp := maskPhoneForUI(card.Phone); mp != "" {
+			subParts = append(subParts, mp)
+		}
 	}
-	if me := maskEmailForUI(card.Email); me != "" {
-		subParts = append(subParts, me)
+	if f, ok := cardField(owner, card, "email"); ok && f.EffectiveSensitivity != vault.L3 {
+		if me := maskEmailForUI(card.Email); me != "" {
+			subParts = append(subParts, me)
+		}
 	}
 	if len(subParts) == 0 && card.DefaultCity != "" {
 		subParts = append(subParts, card.DefaultCity)
@@ -1392,7 +1411,11 @@ func (app *vaultApp) renderMyCardDetail(
 	if card.Gender != "" {
 		add("gender", l.t("性别", "Gender"), l.genderLabel(card.Gender), l.genderLabel(card.Gender))
 	}
-	add("display_name", l.t("对外称呼", "Display Name"), card.DisplayName, card.PublicName)
+	displayPreview := "****"
+	if f, ok := cardField(owner, card, "display_name"); ok && f.EffectiveSensitivity == vault.L1 {
+		displayPreview = card.DisplayName
+	}
+	add("display_name", l.t("对外称呼", "Display Name"), card.DisplayName, displayPreview)
 	add("phone", l.t("常用手机号", "Mobile Phone"), card.Phone, maskPhoneForUI(card.Phone))
 	add("email", l.t("常用邮箱", "Email"), card.Email, maskEmailForUI(card.Email))
 
@@ -1414,25 +1437,27 @@ func (app *vaultApp) renderMyCardDetail(
 		}
 		rows = append(rows, revealButton(st.Reveal, l))
 	} else if st.Reveal && len(chips) > 0 {
-		rows = append(rows,
-			wire.Component{
-				Type: wire.ComponentMarkdown,
-				Key:  "mc-chips",
-				Text: formatChipsMarkdown(chips),
-			},
-			wire.Component{
-				Type:  wire.ComponentText,
-				Key:   "mc-chips-caption",
-				Style: wire.TextStyleCaption,
-				Text:  l.t("点击任意高亮字段值可直接复制单项", "Tap any highlighted field value to copy it individually"),
-			},
-			wire.Component{
-				Type:   wire.ComponentButton,
-				Key:    "mc-hide-btn",
-				Title:  l.t("隐藏原文", "Hide plaintext"),
-				Action: &wire.Action{ID: "reveal:off"},
-			},
-		)
+		if md := formatChipsMarkdown(chips); md != "" {
+			rows = append(rows,
+				wire.Component{
+					Type: wire.ComponentMarkdown,
+					Key:  "mc-chips",
+					Text: md,
+				},
+				wire.Component{
+					Type:  wire.ComponentText,
+					Key:   "mc-chips-caption",
+					Style: wire.TextStyleCaption,
+					Text:  l.t("点击任意高亮字段值可直接复制单项", "Tap any highlighted field value to copy it individually"),
+				},
+			)
+		}
+		rows = append(rows, wire.Component{
+			Type:   wire.ComponentButton,
+			Key:    "mc-hide-btn",
+			Title:  l.t("隐藏原文", "Hide plaintext"),
+			Action: &wire.Action{ID: "reveal:off"},
+		})
 	} else if !isMyCardEmpty(card) {
 		rows = append(rows, wire.Component{
 			Type:   wire.ComponentButton,
@@ -2275,7 +2300,7 @@ func buildCleanFieldRows(templateID string, fields []vault.FieldInfo, revealed, 
 		if revealed && f.PlainValue != "" {
 			val = f.PlainValue
 		}
-		if f.Key == "entries" {
+		if templateID == "custom" && f.Key == "entries" {
 			pairs := parseDisplayEntryLines(val)
 			plain := parseDisplayEntryLines(f.PlainValue)
 			for idx, pair := range pairs {
@@ -2295,25 +2320,27 @@ func buildCleanFieldRows(templateID string, fields []vault.FieldInfo, revealed, 
 			}
 			continue
 		}
-		if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
-			next := fields[i+1]
-			labelVal := f.MaskedValue
-			if revealed && f.PlainValue != "" {
-				labelVal = f.PlainValue
+		if templateID == "custom" {
+			if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
+				next := fields[i+1]
+				labelVal := f.MaskedValue
+				if revealed && f.PlainValue != "" {
+					labelVal = f.PlainValue
+				}
+				nextVal := next.MaskedValue
+				if revealed && next.PlainValue != "" {
+					nextVal = next.PlainValue
+				}
+				items = append(items, wire.Component{
+					Type:  wire.ComponentRow,
+					Key:   "rfield-pair-" + slot,
+					Title: cmp.Or(labelVal, l.fieldLabel(f.Key, f.Label)),
+					Value: nextVal,
+				})
+				attachCopy(&items[len(items)-1], next.PlainValue, next.EffectiveSensitivity)
+				i++
+				continue
 			}
-			nextVal := next.MaskedValue
-			if revealed && next.PlainValue != "" {
-				nextVal = next.PlainValue
-			}
-			items = append(items, wire.Component{
-				Type:  wire.ComponentRow,
-				Key:   "rfield-pair-" + slot,
-				Title: cmp.Or(labelVal, l.fieldLabel(f.Key, f.Label)),
-				Value: nextVal,
-			})
-			attachCopy(&items[len(items)-1], next.PlainValue, next.EffectiveSensitivity)
-			i++
-			continue
 		}
 		if f.Key == "gender" && !strings.HasPrefix(templateID, "ct_") && revealed && f.PlainValue != "" {
 			val = l.genderLabel(f.PlainValue)
@@ -2403,17 +2430,19 @@ func buildChipsForFields(templateID string, fields []vault.FieldInfo, l uiLang) 
 		if f.PlainValue == "" {
 			continue
 		}
-		if f.Key == "entries" {
+		if templateID == "custom" && f.Key == "entries" {
 			chips = append(chips, parseDisplayEntryLines(f.PlainValue)...)
 			continue
 		}
-		if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
-			next := fields[i+1]
-			if next.PlainValue != "" {
-				chips = append(chips, chipPair{cmp.Or(f.PlainValue, l.fieldLabelFor(templateID, f.Key, f.Label)), next.PlainValue})
+		if templateID == "custom" {
+			if slot, ok := strings.CutPrefix(f.Key, "label_"); ok && i+1 < len(fields) && fields[i+1].Key == "value_"+slot {
+				next := fields[i+1]
+				if next.PlainValue != "" {
+					chips = append(chips, chipPair{cmp.Or(f.PlainValue, l.fieldLabelFor(templateID, f.Key, f.Label)), next.PlainValue})
+				}
+				i++
+				continue
 			}
-			i++
-			continue
 		}
 		if f.Key == "gender" && !strings.HasPrefix(templateID, "ct_") {
 			chips = append(chips, chipPair{l.fieldLabelFor(templateID, f.Key, f.Label), l.genderLabel(f.PlainValue)})
@@ -2814,7 +2843,10 @@ func sensitivityActionButton(r vault.RecordInfo, fieldKey, targetName string, le
 		confirmText = l.confirmChatDisclosure(targetName)
 	}
 	actionID := fmt.Sprintf("%s:%s:%s:%d", prefix, r.ID, fieldKey, level)
-	key := fmt.Sprintf("sens-btn-%s-%d", cmp.Or(fieldKey, "rec"), level)
+	key := fmt.Sprintf("sens-btn-rec-%d", level)
+	if fieldKey != "" {
+		key = fmt.Sprintf("sens-btn-f-%s-%d", fieldKey, level)
+	}
 	return wire.Component{
 		Type:  wire.ComponentButton,
 		Key:   key,
@@ -2967,4 +2999,200 @@ func findSubject(subjects []vault.Subject, id string) (vault.Subject, bool) {
 		}
 	}
 	return vault.Subject{}, false
+}
+
+func isExpandableSection(key string) bool {
+	switch key {
+	case "side-search-results", "side-pinned", "side-group-everyday", "side-group-finance", "side-group-more", "side-legacy-profiles",
+		"home-expiry-alerts", "record-fields", "subjects-list", "picker-custom-types":
+		return true
+	default:
+		return false
+	}
+}
+
+func trimExpandablePane(sections []wire.Section, indices []int, budget int, l uiLang) {
+	if len(indices) == 0 {
+		return
+	}
+	total := 0
+	for _, idx := range indices {
+		total += len(sections[idx].Items)
+	}
+	if total <= budget {
+		return
+	}
+	remaining := budget
+	omitted := 0
+	lastRendered := -1
+	for _, idx := range indices {
+		sec := &sections[idx]
+		// Preserve trailing action button (e.g. subj-new-btn in subjects-list).
+		var trailing []wire.Component
+		body := sec.Items
+		if sec.Key == "subjects-list" && len(body) > 0 && body[len(body)-1].Type == wire.ComponentButton {
+			trailing = body[len(body)-1:]
+			body = body[:len(body)-1]
+		}
+		need := len(body) + len(trailing)
+		if remaining <= len(trailing) {
+			omitted += len(body)
+			if remaining > 0 {
+				sec.Items = trailing[:remaining]
+				remaining = 0
+			} else {
+				sec.Items = nil
+			}
+			continue
+		}
+		if need <= remaining {
+			remaining -= need
+			if len(body) > 0 {
+				lastRendered = idx
+			}
+			continue
+		}
+		// Keep as many items as fit while leaving 1 slot for a truncation notice.
+		allowBody := remaining - len(trailing)
+		keep := max(0, allowBody-1)
+		omitted += len(body) - keep
+		kept := slices.Clone(body[:keep])
+		kept = append(kept, wire.Component{
+			Type:  wire.ComponentRow,
+			Key:   sec.Key + "-truncated",
+			Icon:  wire.NavIconInfo,
+			Title: l.t(fmt.Sprintf("还有 %d 项未展开，请使用搜索筛选", omitted), fmt.Sprintf("%d more items — use search to filter", omitted)),
+		})
+		kept = append(kept, trailing...)
+		sec.Items = kept
+		remaining = 0
+		lastRendered = idx
+	}
+	if omitted > 0 && lastRendered >= 0 {
+		sec := &sections[lastRendered]
+		hintKey := sec.Key + "-truncated"
+		hintTitle := l.t(fmt.Sprintf("还有 %d 项未展开，请使用搜索筛选", omitted), fmt.Sprintf("%d more items — use search to filter", omitted))
+		if sec.Key == "record-fields" {
+			hintTitle = l.t(fmt.Sprintf("还有 %d 项未展开", omitted), fmt.Sprintf("%d more entries", omitted))
+		}
+		for i := range sec.Items {
+			if sec.Items[i].Key == hintKey {
+				sec.Items[i].Title = hintTitle
+				return
+			}
+		}
+		// If truncation started in a subsequent section, replace the last row of lastRendered with the hint.
+		replaceIdx := len(sec.Items) - 1
+		if sec.Key == "subjects-list" && replaceIdx > 0 && sec.Items[replaceIdx].Type == wire.ComponentButton {
+			replaceIdx--
+		}
+		if replaceIdx >= 0 {
+			omitted++
+			hintTitle = l.t(fmt.Sprintf("还有 %d 项未展开，请使用搜索筛选", omitted), fmt.Sprintf("%d more items — use search to filter", omitted))
+			sec.Items[replaceIdx] = wire.Component{
+				Type:  wire.ComponentRow,
+				Key:   hintKey,
+				Icon:  wire.NavIconInfo,
+				Title: hintTitle,
+			}
+		}
+	}
+}
+
+func enforceViewLimits(sections []wire.Section, l uiLang) []wire.Section {
+	total := 0
+	var sideExpand, mainExpand []int
+	fixed := 0
+	for i := range sections {
+		n := len(sections[i].Items)
+		total += n
+		if isExpandableSection(sections[i].Key) {
+			if sections[i].Pane == wire.PaneSide {
+				sideExpand = append(sideExpand, i)
+			} else {
+				mainExpand = append(mainExpand, i)
+			}
+		} else {
+			fixed += n
+		}
+	}
+	if total > wire.ItemsMost {
+		budget := max(0, wire.ItemsMost-fixed)
+		sideTotal := 0
+		for _, idx := range sideExpand {
+			sideTotal += len(sections[idx].Items)
+		}
+		mainTotal := 0
+		for _, idx := range mainExpand {
+			mainTotal += len(sections[idx].Items)
+		}
+		var sideBudget, mainBudget int
+		switch {
+		case sideTotal == 0:
+			mainBudget = budget
+		case mainTotal == 0:
+			sideBudget = budget
+		default:
+			half := budget / 2
+			sideBudget = min(sideTotal, half)
+			mainBudget = min(mainTotal, budget-sideBudget)
+			if rem := budget - sideBudget - mainBudget; rem > 0 {
+				if sideTotal > sideBudget {
+					add := min(rem, sideTotal-sideBudget)
+					sideBudget += add
+					rem -= add
+				}
+				if rem > 0 && mainTotal > mainBudget {
+					mainBudget += min(rem, mainTotal-mainBudget)
+				}
+			}
+		}
+		trimExpandablePane(sections, sideExpand, sideBudget, l)
+		trimExpandablePane(sections, mainExpand, mainBudget, l)
+		// Drop any expandable section that became empty after trimming.
+		sections = slices.DeleteFunc(sections, func(sec wire.Section) bool {
+			return isExpandableSection(sec.Key) && len(sec.Items) == 0
+		})
+	}
+
+	// Enforce display string lengths and page-wide RowsWithActionsMost.
+	actionRows := 0
+	for i := range sections {
+		sec := &sections[i]
+		sec.Title = clipText(sec.Title, wire.StringMost)
+		sec.Footer = clipText(sec.Footer, wire.StringMost)
+		for j := range sec.Items {
+			item := &sec.Items[j]
+			switch item.Type {
+			case wire.ComponentRow:
+				item.Title = clipText(item.Title, wire.StringMost)
+				item.Subtitle = clipText(item.Subtitle, wire.StringMost)
+				item.Value = clipText(item.Value, wire.StringMost)
+				if len(item.Actions) > 0 {
+					if actionRows >= wire.RowsWithActionsMost {
+						item.Actions = nil
+					} else {
+						actionRows++
+					}
+				}
+			case wire.ComponentHeader:
+				item.Title = clipText(item.Title, wire.StringMost)
+				item.Subtitle = clipText(item.Subtitle, wire.StringMost)
+			case wire.ComponentButton:
+				item.Title = clipText(item.Title, wire.StringMost)
+			case wire.ComponentText:
+				limit := wire.StringMost
+				if item.Style == wire.TextStyleTitle || item.Style == wire.TextStyleHeadline {
+					limit = wire.TitleMost
+				}
+				item.Text = clipText(item.Text, limit)
+			case wire.ComponentEmpty:
+				item.Title = clipText(item.Title, wire.StringMost)
+				item.Detail = clipText(item.Detail, wire.StringMost)
+			case wire.ComponentCode:
+				item.Text = clipText(item.Text, 200000)
+			}
+		}
+	}
+	return sections
 }

@@ -6,16 +6,23 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
 
 const sampleLogBytes = 2 << 20
 
 type sampleLog struct {
-	path    string
-	process Process
-	queue   chan Span
-	done    chan struct{}
+	path      string
+	process   Process
+	queue     chan Span
+	done      chan struct{}
+	closeOnce sync.Once
+}
+
+func (l *sampleLog) stop() {
+	l.closeOnce.Do(func() { close(l.queue) })
+	<-l.done
 }
 
 // StartSampleLog enables persistence for a serving hub or manager process.
@@ -27,10 +34,17 @@ func StartSampleLog(home string, process Process) func() {
 // returned function detaches it and drains pending writes at shutdown.
 // A built-in manager can share the hub's home. Each reports its own samples.
 func (r *Ring) EnableSampleLog(path string, process Process) func() {
+	if r == nil {
+		return func() {}
+	}
 	l := &sampleLog{path: path, process: process, queue: make(chan Span, sampleCapacity), done: make(chan struct{})}
 	r.mu.Lock()
+	prev := r.log
 	r.log = l
 	r.mu.Unlock()
+	if prev != nil {
+		prev.stop()
+	}
 	go func() {
 		defer close(l.done)
 		for s := range l.queue {
@@ -42,9 +56,8 @@ func (r *Ring) EnableSampleLog(path string, process Process) func() {
 		if r.log == l {
 			r.log = nil
 		}
-		close(l.queue)
 		r.mu.Unlock()
-		<-l.done
+		l.stop()
 	}
 }
 

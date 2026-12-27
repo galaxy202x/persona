@@ -22,7 +22,8 @@ describe("startI18n", { timeout: 30_000 }, () => {
     // a namespace the list leaves out whole, and one it takes some keys of: its listed key and another
     const file = Object.keys(files).find((p) => !/\/(?:_|admin-)/.test(p) && !startupNamespaces.some((e) => e.split(".")[0] === p.slice("./locales/en/".length, -".json".length)))!;
     const key = Object.keys(flatten({ [`./${file.split("/").pop()}`]: await files[file]() }))[0];
-    const listed = startupNamespaces.find((e) => e.includes("."))!;
+    const listed = startupNamespaces.find((e) => e.includes(".") && !e.startsWith("!"))!;
+    const out = startupNamespaces.find((e) => e.startsWith("!"))!.slice(1); // a word of a namespace that is there otherwise
     const splitKeys = await keysOf(listed.split(".")[0]);
     const kept = splitKeys.find(inStartup)!;
     const deferred = splitKeys.find((k) => !inStartup(k))!;
@@ -42,7 +43,9 @@ describe("startI18n", { timeout: 30_000 }, () => {
     expect(() => hasKey(key)).toThrow(/startup-namespaces\.json/);
     expect(t(kept)).not.toBe(kept);
     expect(() => t(deferred)).toThrow(/startup-namespaces\.json/);
+    expect(() => t(out)).toThrow(/startup-namespaces\.json/);
     await rest;
+    expect(t(out)).not.toBe(out);
     expect(t("agents-archives.restore")).toBe("Restore");
     expect(t(deferred)).not.toBe(deferred);
     expect(i18nRest()).toBeUndefined();

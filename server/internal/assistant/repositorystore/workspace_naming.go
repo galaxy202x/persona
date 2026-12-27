@@ -21,11 +21,8 @@ func readWorkspaceRules(ctx context.Context, q interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }, id string) (WorkspaceRulesRecord, error) {
 	out := WorkspaceRulesRecord{TodoID: id}
-	var raw []byte
-	err := q.QueryRow(ctx, `SELECT COALESCE(r.revision,0),r.rules FROM todos t LEFT JOIN todo_workspace_rules r ON r.todo_id=t.id WHERE t.id=$1`, id).Scan(&out.Revision, &raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return out, db.ErrTodoNotFound
-	}
+	revision, raw, err := db.ReadTodoWorkspaceRules(ctx, q, id)
+	out.Revision = revision
 	if err == nil && len(raw) > 0 {
 		err = json.Unmarshal(raw, &out.Rules)
 	}

@@ -241,6 +241,15 @@ internal class LarkMeetingJoinViewModel(
         val repository = connection.current.value ?: return
         val scope = repository.scope
         val scopeGen = scopeGeneration
+        if (quiet) {
+            // Do not let a silent refresh race the in-flight grant POST or overwrite the manual card.
+            val current = _state.value.calendar
+            if ((current is LarkCalendarState.NeedsGrant && current.askingGrant) ||
+                (current is LarkCalendarState.ManualGrant && current.requesting)
+            ) {
+                return
+            }
+        }
         upcomingJob?.cancel()
         if (!quiet) {
             _state.update { it.copy(calendar = LarkCalendarState.Loading) }
@@ -273,17 +282,35 @@ internal class LarkMeetingJoinViewModel(
                     is LarkCalendarAccess.Unknown,
                     -> LarkCalendarState.Unavailable
                 }
+                // P1: a silent refresh while the manual card is shown must not replace it with a still-pending
+                // needs_grant/unavailable result. Only a real Ready answer completes the grant; an expired
+                // authorize link falls back to the ordinary Allow state so a fresh link can be requested.
+                // A valid pending link means the hub or another client started a normal grant: leave the manual
+                // card and follow that pending state so the reopen entry and grant polling take over (#43278 P2).
+                val resolvedCalendar = if (quiet) {
+                    val manual = _state.value.calendar as? LarkCalendarState.ManualGrant
+                    when {
+                        manual == null -> calendarState
+                        calendarState is LarkCalendarState.Ready -> calendarState
+                        calendarState is LarkCalendarState.NeedsGrant &&
+                            calendarState.grantPending && calendarState.grantLink != null -> calendarState
+                        manual.grant.isExpired(nowMillis()) -> LarkCalendarState.NeedsGrant()
+                        else -> manual
+                    }
+                } else {
+                    calendarState
+                }
                 _state.update { cur ->
-                    val syncedPick = if (calendarState is LarkCalendarState.Ready && cur.pick.event != null) {
-                        val updated = calendarState.events.firstOrNull { it.eventId == cur.pick.event.eventId }
+                    val syncedPick = if (resolvedCalendar is LarkCalendarState.Ready && cur.pick.event != null) {
+                        val updated = resolvedCalendar.events.firstOrNull { it.eventId == cur.pick.event.eventId }
                         cur.pick.copy(event = updated)
-                    } else if (calendarState !is LarkCalendarState.Ready && cur.pick.event != null) {
+                    } else if (resolvedCalendar !is LarkCalendarState.Ready && cur.pick.event != null) {
                         cur.pick.copy(event = null)
                     } else {
                         cur.pick
                     }
                     cur.copy(
-                        calendar = calendarState,
+                        calendar = resolvedCalendar,
                         calendarLoadedOnce = true,
                         pick = syncedPick,
                     )
@@ -311,11 +338,18 @@ internal class LarkMeetingJoinViewModel(
 
     fun requestCalendarGrant(onOpenLink: (String) -> Unit) {
         if (!_state.value.isLarkAvailable(featureEnabled)) return
-        val currentCalendar = _state.value.calendar as? LarkCalendarState.NeedsGrant ?: return
-        if (currentCalendar.askingGrant) return
-        if (currentCalendar.grantPending && currentCalendar.grantLink != null) {
-            markGrantOpened()
-            onOpenLink(currentCalendar.grantLink)
+        val calendar = _state.value.calendar
+        val needsGrant = calendar as? LarkCalendarState.NeedsGrant
+        val manual = calendar as? LarkCalendarState.ManualGrant
+        if (needsGrant == null && manual == null) return
+        if (needsGrant != null) {
+            if (needsGrant.askingGrant) return
+            if (needsGrant.grantPending && needsGrant.grantLink != null) {
+                markGrantOpened()
+                onOpenLink(needsGrant.grantLink)
+                return
+            }
+        } else if (manual!!.requesting) {
             return
         }
         val repository = connection.current.value ?: return
@@ -323,8 +357,12 @@ internal class LarkMeetingJoinViewModel(
         val scopeGen = scopeGeneration
         grantJob?.cancel()
         _state.update { cur ->
-            val cal = cur.calendar as? LarkCalendarState.NeedsGrant ?: return@update cur
-            cur.copy(calendar = cal.copy(askingGrant = true, grantError = false))
+            val next = when (val cal = cur.calendar) {
+                is LarkCalendarState.NeedsGrant -> cal.copy(askingGrant = true, grantError = false)
+                is LarkCalendarState.ManualGrant -> cal.copy(requesting = true, error = null)
+                else -> cal
+            }
+            cur.copy(calendar = next)
         }
         grantJob = viewModelScope.launch {
             try {
@@ -332,10 +370,7 @@ internal class LarkMeetingJoinViewModel(
                 if (!isScopeCurrent(scope, scopeGen)) return@launch
                 val link = safeExternalWebUrl(answer.link)
                 if (link == null) {
-                    _state.update { cur ->
-                        val cal = cur.calendar as? LarkCalendarState.NeedsGrant ?: return@update cur
-                        cur.copy(calendar = cal.copy(askingGrant = false, grantError = true))
-                    }
+                    failGrantRequest(grantWords = null)
                     return@launch
                 }
                 _state.update { cur ->
@@ -354,26 +389,55 @@ internal class LarkMeetingJoinViewModel(
             } catch (cancelled: CancellationException) {
                 currentCoroutineContext().ensureActive()
                 if (!isScopeCurrent(scope, scopeGen)) return@launch
-                _state.update { cur ->
-                    val cal = cur.calendar as? LarkCalendarState.NeedsGrant ?: return@update cur
-                    cur.copy(calendar = cal.copy(askingGrant = false, grantError = true))
-                }
+                failGrantRequest(grantWords = null)
             } catch (error: Exception) {
                 if (!isScopeCurrent(scope, scopeGen)) return@launch
                 val larkError = parseLarkMeetingJoinError(error)
                 when {
                     larkError?.code?.hidesLarkOption() == true -> hideLarkOption()
                     larkError?.code == LarkMeetingJoinErrorCode.LarkCalendarGrantUnavailable -> {
-                        _state.update { it.copy(calendar = LarkCalendarState.Unavailable) }
-                        syncLoops()
-                    }
-                    else -> {
-                        _state.update { cur ->
-                            val cal = cur.calendar as? LarkCalendarState.NeedsGrant ?: return@update cur
-                            cur.copy(calendar = cal.copy(askingGrant = false, grantError = true))
+                        val manualGrant = larkError?.let { manualCalendarGrant(it, nowMillis()) }
+                        if (manualGrant != null) {
+                            _state.update { cur ->
+                                cur.copy(
+                                    calendar = LarkCalendarState.ManualGrant(
+                                        grant = manualGrant,
+                                        requesting = false,
+                                    ),
+                                )
+                            }
+                            syncLoops()
+                        } else {
+                            _state.update { it.copy(calendar = LarkCalendarState.Unavailable) }
+                            syncLoops()
                         }
                     }
+                    else -> failGrantRequest(
+                        grantWords = larkError?.error?.trim()?.takeIf { it.isNotEmpty() },
+                    )
                 }
+            }
+        }
+    }
+
+    /**
+     * Ends a grant POST without a usable link. On the manual card the retained one-time `authorize_url` is dropped
+     * (review boundary P2) so the primary action requests a fresh link instead of reopening a consumed/expired one.
+     */
+    private fun failGrantRequest(grantWords: String?) {
+        _state.update { cur ->
+            when (val cal = cur.calendar) {
+                is LarkCalendarState.ManualGrant -> cur.copy(
+                    calendar = cal.copy(
+                        requesting = false,
+                        error = grantWords.orEmpty(),
+                        grant = cal.grant.copy(authorizeUrl = null),
+                    ),
+                )
+                is LarkCalendarState.NeedsGrant -> cur.copy(
+                    calendar = cal.copy(askingGrant = false, grantError = true),
+                )
+                else -> cur
             }
         }
     }
@@ -384,6 +448,34 @@ internal class LarkMeetingJoinViewModel(
             cur.copy(calendar = cal.copy(openedGrant = true))
         }
         startGrantPollingLoop(restart = true)
+    }
+
+    /**
+     * Continues the manual setup after the owner registered the callback: opens the one-time authorize URL and keeps
+     * the grant poll watching. Without a usable URL (omitted, consumed or expired past the TTL) it drops the stale link
+     * and asks the hub for a fresh one instead of reopening a dead URL.
+     */
+    fun continueManualGrant(onOpenAuthorize: (String) -> Unit) {
+        val manual = _state.value.calendar as? LarkCalendarState.ManualGrant ?: return
+        if (manual.requesting) return
+        val grant = manual.grant
+        val url = grant.authorizeUrl
+        if (url == null || grant.isExpired(nowMillis())) {
+            if (grant.isExpired(nowMillis())) {
+                _state.update { cur ->
+                    val cal = cur.calendar as? LarkCalendarState.ManualGrant ?: return@update cur
+                    cur.copy(calendar = cal.copy(grant = cal.grant.copy(authorizeUrl = null)))
+                }
+            }
+            requestCalendarGrant(onOpenAuthorize)
+            return
+        }
+        _state.update { cur ->
+            val cal = cur.calendar as? LarkCalendarState.ManualGrant ?: return@update cur
+            cur.copy(calendar = cal.copy(openedAuthorize = true, error = null))
+        }
+        onOpenAuthorize(url)
+        syncLoops()
     }
 
     fun submitJoin() {
@@ -896,9 +988,13 @@ internal class LarkMeetingJoinViewModel(
             waitingPollJob = null
         }
 
-        // 2) Grant pending 5s poll (up to 10 minutes)
-        val pendingGrant = (_state.value.calendar as? LarkCalendarState.NeedsGrant)?.grantPending == true
-        if (visibleAndForeground && _state.value.isLarkSelected(featureEnabled) && _state.value.join == null && pendingGrant) {
+        // 2) Grant pending 5s poll (up to 10 minutes), including a manual grant whose authorize link was opened.
+        val calendar = _state.value.calendar
+        val pendingGrant = (calendar as? LarkCalendarState.NeedsGrant)?.grantPending == true
+        val manualWaiting = (calendar as? LarkCalendarState.ManualGrant)?.openedAuthorize == true
+        if (visibleAndForeground && _state.value.isLarkSelected(featureEnabled) && _state.value.join == null &&
+            (pendingGrant || manualWaiting)
+        ) {
             startGrantPollingLoop(restart = false)
         } else {
             grantPollJob?.cancel()
@@ -928,8 +1024,14 @@ internal class LarkMeetingJoinViewModel(
         grantPollJob = viewModelScope.launch {
             while (nowMillis() < deadline) {
                 delay(grantPollMillis)
-                val cal = _state.value.calendar as? LarkCalendarState.NeedsGrant
-                if (cal == null || !cal.grantPending) break
+                val cal = _state.value.calendar
+                val stillWaiting = when (cal) {
+                    is LarkCalendarState.NeedsGrant -> cal.grantPending
+                    is LarkCalendarState.ManualGrant ->
+                        cal.openedAuthorize && !cal.grant.isExpired(nowMillis())
+                    else -> false
+                }
+                if (!stillWaiting) break
                 loadUpcoming(quiet = true)
             }
         }

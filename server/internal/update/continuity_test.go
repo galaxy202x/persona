@@ -707,3 +707,96 @@ func TestManifestValidateSupersedes(t *testing.T) {
 		})
 	}
 }
+
+func TestHoldAndValidateSupersedesRejectSelfCommitAndLeadingZeroVersions(t *testing.T) {
+	otherCommit := strings.Repeat("d", 40)
+
+	// A manifest listing m.Commit itself in Supersedes alongside a valid pin must be rejected by both
+	// ValidateSupersedes and client-side Build.Hold.
+	selfCommitManifest := v0260Manifest(t,
+		releasePin{Version: "0.25.0", Commit: pinV0250Commit},
+		releasePin{Version: "0.24.0", Commit: v0260Commit},
+	)
+	if err := selfCommitManifest.ValidateSupersedes(); err == nil {
+		t.Fatal("ValidateSupersedes accepted a pin equal to m.Commit")
+	}
+	if got := v0250HubBuild().Hold(selfCommitManifest); got == "" {
+		t.Fatal("Hold() allowed pin continuity on a manifest whose Supersedes contains m.Commit")
+	}
+
+	// Leading-zero numeric segments must be rejected so "0.025.0" cannot masquerade as distinct from "0.25.0".
+	leadingZeroCases := []struct {
+		name string
+		pins []releasePin
+	}{
+		{
+			name: "leading zero minor duplicate",
+			pins: []releasePin{
+				{Version: "0.25.0", Commit: pinV0250Commit},
+				{Version: "0.025.0", Commit: otherCommit},
+			},
+		},
+		{
+			name: "leading zero major",
+			pins: []releasePin{{Version: "00.25.0", Commit: pinV0250Commit}},
+		},
+		{
+			name: "leading zero patch",
+			pins: []releasePin{{Version: "0.25.00", Commit: pinV0250Commit}},
+		},
+	}
+	for _, tc := range leadingZeroCases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := v0260Manifest(t, tc.pins...)
+			if err := m.ValidateSupersedes(); err == nil {
+				t.Fatalf("ValidateSupersedes accepted non-canonical leading-zero pins: %+v", tc.pins)
+			}
+			if got := v0250HubBuild().Hold(m); got == "" {
+				t.Fatalf("Hold() accepted non-canonical leading-zero pins: %+v", tc.pins)
+			}
+		})
+	}
+	if _, err := ParseReleasePins([]string{"0.025.0=" + pinV0250Commit}); err == nil {
+		t.Fatal("ParseReleasePins accepted leading-zero version 0.025.0")
+	}
+}
+
+func TestPinContinuityNeverAllowsInvalidSupersedesRapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		candCommit := rapid.StringMatching(`^[0-9a-f]{40}$`).Draw(t, "candCommit")
+		runCommit := rapid.StringMatching(`^[0-9a-f]{40}$`).Draw(t, "runCommit")
+		if strings.EqualFold(runCommit, candCommit) {
+			return
+		}
+		extraCommit := rapid.StringMatching(`^[0-9a-f]{40}$`).Draw(t, "extraCommit")
+		validPin := releasePin{Version: "0.25.0", Commit: runCommit}
+		var badPin releasePin
+		switch rapid.IntRange(0, 4).Draw(t, "badKind") {
+		case 0:
+			badPin = releasePin{Version: "0.24.0", Commit: candCommit}
+		case 1:
+			badPin = releasePin{Version: "0.025.0", Commit: extraCommit}
+		case 2:
+			badPin = releasePin{Version: "00.24.0", Commit: extraCommit}
+		case 3:
+			badPin = releasePin{Version: "0.24.00", Commit: extraCommit}
+		default:
+			badPin = releasePin{Version: "0.26.0", Commit: extraCommit}
+		}
+		m := &Manifest{
+			Version:    "0.26.0",
+			Build:      v0260Build,
+			Commit:     candCommit,
+			Channel:    ChannelStable,
+			Ancestors:  encodeForTest(t, candCommit),
+			Supersedes: []releasePin{validPin, badPin},
+		}
+		b := Build{Version: "0.25.0", Channel: Release, Number: v0250Build, Commit: runCommit}
+		if err := m.ValidateSupersedes(); err == nil {
+			t.Fatalf("ValidateSupersedes unexpectedly accepted invalid manifest: %+v", m.Supersedes)
+		}
+		if got := b.Hold(m); got == "" {
+			t.Fatalf("Hold() allowed pin continuity while ValidateSupersedes rejected %+v", m.Supersedes)
+		}
+	})
+}

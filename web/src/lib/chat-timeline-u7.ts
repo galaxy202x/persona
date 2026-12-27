@@ -2,7 +2,8 @@
 // Pure deterministic model shared by the live Assistant feed/transcript merge and the cross-client contract replay:
 // effective causal sequence, unified nanosecond/millisecond time key with Unknown timestamps, unanchored/missing-anchor
 // hold, anchor resolution, settled fallback, clear floor clipping (exclusive wire clear_floor_seq + 1 mapping),
-// branch rewind atomic replacement, optimistic echo reconciliation and out-of-band surface separation.
+// branch rewind keep/defer/retire with deferred promotion, scope/before-clear reconciliation, non-resurrection, the
+// bounded anchor window, optimistic echo reconciliation and out-of-band surface separation.
 import { timeNs } from "./times";
 
 export const U7_NS_PER_MS = 1_000_000n;
@@ -22,6 +23,7 @@ export interface U7Item extends U7TimestampFields {
   role: "user" | "assistant";
   turn: number;
   causal_seq?: U7CausalValue;
+  turn_id?: string | null;
 }
 
 export interface U7FeedCard extends U7TimestampFields {
@@ -56,7 +58,32 @@ export interface U7InitialState {
   clear_floor?: number;
   optimistic?: readonly U7OptimisticBubble[];
   out_of_band?: readonly U7OutOfBand[];
+  before_clear?: boolean;
 }
+
+export const U7_DEFAULT_ANCHOR_WINDOW_LIMIT = 512;
+
+/** Stored branch-rewind context. Feed `causal_seq` is an independent coordinate space from transcript `to_turn`. */
+export interface U7RewindContext {
+  toTurn: number;
+  anchorCausalSeqs: Map<string, number>;
+  /** Bounded anchor window in oldest-to-newest order (current live window first, then recent non-live history). */
+  visibleItemIds: string[];
+  removedItemIds: Set<string>;
+  removedTurnIds: Set<string>;
+  retiredCardIds: Set<string>;
+  /** True when bounded retraction evidence overflowed; turn-only cards fail closed instead of keep. */
+  removedItemIdsTruncated?: boolean;
+  removedTurnIdsTruncated?: boolean;
+  retiredCardIdsTruncated?: boolean;
+  /** Turn identities (item ids and turn_id values) proven present in the authoritative loaded transcript. */
+  survivingTurnIds?: Set<string>;
+  visibleTranscriptMinSeq?: number;
+  earlierHistoryPending: boolean;
+  replacementCards: U7FeedCard[];
+}
+
+export type U7RewindVerdict = "keep" | "defer" | "retire";
 
 export interface U7HubInfo {
   causal_fields: boolean;
@@ -77,7 +104,7 @@ export type U7Event =
   | (U7EventBase & { type: "reconnect" })
   | (U7EventBase & { type: "catch_up_feed"; ids: readonly string[] })
   | (U7EventBase & { type: "catch_up_items"; ids: readonly string[] })
-  | (U7EventBase & { type: "prepend_transcript_page"; items: readonly U7Item[] })
+  | (U7EventBase & { type: "prepend_transcript_page"; items: readonly U7Item[]; earlier_history_pending?: boolean })
   | (U7EventBase & { type: "prepend_feed_page"; cards: readonly U7FeedCard[] })
   | (U7EventBase & { type: "deliver_optimistic_bubble"; bubble: U7OptimisticBubble })
   | (U7EventBase & { type: "user_send_accepted"; id: string })
@@ -85,7 +112,27 @@ export type U7Event =
   | (U7EventBase & { type: "resolve_anchor"; id: string })
   | (U7EventBase & { type: "settle_fallback"; id: string })
   | (U7EventBase & { type: "clear_floor"; seq: number })
-  | (U7EventBase & { type: "branch_rewind"; to_turn: number; replacement: { items: readonly U7Item[]; cards: readonly U7FeedCard[] } })
+  | (U7EventBase & {
+    type: "branch_rewind";
+    to_turn: number;
+    replacement: { items: readonly U7Item[]; cards: readonly U7FeedCard[] };
+    earlier_history_pending?: boolean;
+  })
+  | (U7EventBase & { type: "enter_before_clear" })
+  | (U7EventBase & { type: "leave_before_clear"; earlier_history_pending?: boolean })
+  | (U7EventBase & {
+    type: "scope_switch";
+    reason: "mount" | "remount" | "conversation_switch" | "leave_before_clear";
+    items?: readonly U7Item[];
+    before_clear?: boolean;
+    earlier_history_pending?: boolean;
+  })
+  | (U7EventBase & {
+    type: "trim_transcript_prefix";
+    remove_ids: readonly string[];
+    add_items?: readonly U7Item[];
+    earlier_history_pending?: boolean;
+  })
   | (U7EventBase & { type: "render_timeline" });
 
 export interface U7State {
@@ -106,6 +153,10 @@ export interface U7State {
   resolved: Set<string>;
   settled: Set<string>;
   outOfBand: U7OutOfBand[];
+  beforeClear: boolean;
+  anchorLimit: number;
+  deferred: Map<string, U7FeedCard>;
+  rewind?: U7RewindContext;
   defects: string[];
 }
 
@@ -273,8 +324,18 @@ function sameStringSet(a: readonly string[], b: readonly string[]): boolean {
 }
 
 /** Create the deterministic U7 convergence state, seeding and checking the optional initial snapshot. */
-export function createU7State(input: { hub: U7HubInfo; initial?: U7InitialState; where?: string }): U7State {
+export function createU7State(input: {
+  hub: U7HubInfo;
+  initial?: U7InitialState;
+  where?: string;
+  anchorWindowLimit?: number;
+}): U7State {
   const initial = input.initial ?? {};
+  const anchorLimit = typeof input.anchorWindowLimit === "number"
+    && Number.isInteger(input.anchorWindowLimit)
+    && input.anchorWindowLimit > 0
+    ? input.anchorWindowLimit
+    : U7_DEFAULT_ANCHOR_WINDOW_LIMIT;
   const state: U7State = {
     hubCausal: Boolean(input.hub.causal_fields),
     connected: true,
@@ -293,6 +354,9 @@ export function createU7State(input: { hub: U7HubInfo; initial?: U7InitialState;
     resolved: new Set(),
     settled: new Set(),
     outOfBand: initial.out_of_band ? initial.out_of_band.map((entry) => ({ ...entry })) : [],
+    beforeClear: Boolean(initial.before_clear),
+    anchorLimit,
+    deferred: new Map(),
     defects: [],
   };
   const where = input.where ?? "initial";
@@ -335,10 +399,308 @@ export function createU7State(input: { hub: U7HubInfo; initial?: U7InitialState;
   return state;
 }
 
-/** Held card ids: in a causal hub, received cards that are neither anchor-resolved nor settled; none on a legacy hub. */
+/** Held card ids: active received cards and the deferred buffer, minus resolved/settled; none on a legacy hub. */
 export function heldU7Cards(state: U7State): string[] {
   if (!state.hubCausal) return [];
-  return [...state.received.keys()].filter((id) => !state.resolved.has(id) && !state.settled.has(id)).sort();
+  const held = new Set<string>([...state.received.keys(), ...state.deferred.keys()]);
+  for (const id of state.resolved) held.delete(id);
+  for (const id of state.settled) held.delete(id);
+  return [...held].sort();
+}
+
+function u7SameStringSet(a: Iterable<string>, b: Iterable<string>): boolean {
+  const left = new Set(a);
+  const right = new Set(b);
+  if (left.size !== right.size) return false;
+  for (const value of left) if (!right.has(value)) return false;
+  return true;
+}
+
+function u7CompareTranscriptItems(a: U7Item, b: U7Item): number {
+  const seqA = u7ItemCausalSeq(a);
+  const seqB = u7ItemCausalSeq(b);
+  if (seqA !== seqB) return seqA - seqB;
+  const rankA = a.role === "user" ? 0 : 1;
+  const rankB = b.role === "user" ? 0 : 1;
+  if (rankA !== rankB) return rankA - rankB;
+  const timeA = u7TimeKey(a);
+  const timeB = u7TimeKey(b);
+  if (timeA.bucket !== timeB.bucket) return timeA.bucket - timeB.bucket;
+  if (timeA.valueNs !== timeB.valueNs) return timeA.valueNs < timeB.valueNs ? -1 : 1;
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/** The currently loaded transcript window in U7 order (oldest first), matching the reference contract model. */
+export function u7TranscriptSnapshot(state: U7State): U7Item[] {
+  return [...state.transcript.values()].sort(u7CompareTranscriptItems);
+}
+
+function u7LimitStringSet(values: ReadonlySet<string>, limit: number): Set<string> {
+  if (values.size <= limit) return new Set(values);
+  const list = [...values].sort();
+  return new Set(list.slice(list.length - limit));
+}
+
+/** Enforce the explicit constant bound on every rewind anchor/retraction collection, recording overflow. */
+export function u7BoundRewind(
+  context: U7RewindContext,
+  limit: number,
+  priorityTurnIds?: ReadonlySet<string>,
+): U7RewindContext {
+  const visible = context.visibleItemIds.length > limit
+    ? context.visibleItemIds.slice(context.visibleItemIds.length - limit)
+    : [...context.visibleItemIds];
+  let anchorCausalSeqs = new Map(context.anchorCausalSeqs);
+  if (anchorCausalSeqs.size > limit) {
+    const bounded = new Map<string, number>();
+    for (const id of visible) {
+      if (bounded.size >= limit) break;
+      const seq = anchorCausalSeqs.get(id);
+      if (seq !== undefined) bounded.set(id, seq);
+    }
+    if (bounded.size < limit) {
+      const remaining = [...anchorCausalSeqs.entries()].filter(([id]) => !bounded.has(id));
+      const room = limit - bounded.size;
+      for (const [id, seq] of remaining.slice(Math.max(0, remaining.length - room))) bounded.set(id, seq);
+    }
+    anchorCausalSeqs = bounded;
+  }
+  const limitFlagged = (
+    values: ReadonlySet<string>,
+    already: boolean | undefined,
+  ): { ids: Set<string>; truncated: boolean } => {
+    if (values.size <= limit) return { ids: new Set(values), truncated: Boolean(already) };
+    return { ids: u7LimitStringSet(values, limit), truncated: true };
+  };
+  const removedItems = limitFlagged(context.removedItemIds, context.removedItemIdsTruncated);
+  const removedTurns = limitFlagged(context.removedTurnIds, context.removedTurnIdsTruncated);
+  const retiredCards = limitFlagged(context.retiredCardIds, context.retiredCardIdsTruncated);
+  let survivingTurnIds = new Set<string>();
+  for (const turnId of context.survivingTurnIds ?? []) {
+    if (!context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) survivingTurnIds.add(turnId);
+  }
+  if (survivingTurnIds.size > limit) {
+    const priority = priorityTurnIds ?? new Set<string>();
+    const bounded = new Set<string>();
+    for (const turnId of [...priority].sort()) {
+      if (bounded.size >= limit) break;
+      if (survivingTurnIds.has(turnId)) bounded.add(turnId);
+    }
+    const remaining = [...survivingTurnIds].filter((turnId) => !bounded.has(turnId)).sort();
+    const room = limit - bounded.size;
+    for (const turnId of remaining.slice(Math.max(0, remaining.length - room))) bounded.add(turnId);
+    survivingTurnIds = bounded;
+  }
+  const next: U7RewindContext = {
+    toTurn: context.toTurn,
+    anchorCausalSeqs,
+    visibleItemIds: visible,
+    removedItemIds: removedItems.ids,
+    removedTurnIds: removedTurns.ids,
+    retiredCardIds: retiredCards.ids,
+    removedItemIdsTruncated: removedItems.truncated,
+    removedTurnIdsTruncated: removedTurns.truncated,
+    retiredCardIdsTruncated: retiredCards.truncated,
+    survivingTurnIds,
+    earlierHistoryPending: context.earlierHistoryPending,
+    replacementCards: context.replacementCards,
+  };
+  if (context.visibleTranscriptMinSeq !== undefined) next.visibleTranscriptMinSeq = context.visibleTranscriptMinSeq;
+  return next;
+}
+
+function u7RetractionEvidenceIncomplete(rewind: U7RewindContext, limit: number): boolean {
+  return Boolean(
+    rewind.removedItemIdsTruncated
+    || rewind.removedTurnIdsTruncated
+    || rewind.retiredCardIdsTruncated
+    || rewind.removedItemIds.size > limit
+    || rewind.removedTurnIds.size > limit
+    || rewind.retiredCardIds.size > limit
+  );
+}
+
+/** Three-state branch-rewind verdict. Never compares a card's independent feed causal_seq with transcript to_turn. */
+export function u7RewindVerdict(
+  card: U7FeedCard,
+  rewind: U7RewindContext,
+  limit: number = U7_DEFAULT_ANCHOR_WINDOW_LIMIT,
+): U7RewindVerdict {
+  if (rewind.replacementCards.some((entry) => entry.id === card.id)) return "keep";
+  const anchor = u7NonEmptyString(card.after_item_id);
+  const turnId = u7NonEmptyString(card.turn_id);
+  if (anchor !== null && rewind.removedItemIds.has(anchor)) return "retire";
+  if (turnId !== null && (rewind.removedTurnIds.has(turnId) || rewind.removedItemIds.has(turnId))) return "retire";
+  if (rewind.retiredCardIds.has(card.id)) return "retire";
+  if (anchor === null) {
+    if (turnId !== null && (rewind.visibleItemIds.includes(turnId) || rewind.survivingTurnIds?.has(turnId))) {
+      return "keep";
+    }
+    if (turnId !== null && u7RetractionEvidenceIncomplete(rewind, limit)) {
+      return rewind.earlierHistoryPending ? "defer" : "retire";
+    }
+    return "keep";
+  }
+  const anchorSeq = rewind.anchorCausalSeqs.get(anchor);
+  if (anchorSeq !== undefined) return anchorSeq > rewind.toTurn ? "retire" : "keep";
+  if (rewind.visibleItemIds.includes(anchor)) return "keep";
+  return "defer";
+}
+
+function u7CardTurnProofPriority(state: U7State): Set<string> {
+  const priority = new Set<string>();
+  for (const card of [...state.deferred.values(), ...state.received.values()]) {
+    const turnId = u7NonEmptyString(card.turn_id);
+    if (turnId !== null) priority.add(turnId);
+  }
+  return priority;
+}
+
+/** Reconcile the deferred buffer against the rewind context, promoting/resolving eligible cards. */
+export function u7ReconcileDeferred(state: U7State): void {
+  if (!state.deferred.size || state.rewind === undefined) return;
+  const promoted: U7FeedCard[] = [];
+  const retired: string[] = [];
+  const remaining = new Map<string, U7FeedCard>();
+  for (const card of state.deferred.values()) {
+    const verdict = u7RewindVerdict(card, state.rewind, state.anchorLimit);
+    if (verdict === "keep") promoted.push(card);
+    else if (verdict === "retire") retired.push(card.id);
+    else remaining.set(card.id, card);
+  }
+  if (!promoted.length && !retired.length) return;
+  state.deferred = remaining;
+  if (retired.length) {
+    state.rewind = u7BoundRewind({
+      ...state.rewind,
+      retiredCardIds: new Set([...state.rewind.retiredCardIds, ...retired]),
+    }, state.anchorLimit, u7CardTurnProofPriority(state));
+  }
+  for (const card of promoted) {
+    if (!state.received.has(card.id)) state.received.set(card.id, card);
+    const anchor = u7NonEmptyString(card.after_item_id);
+    if (state.hubCausal && anchor !== null && state.transcript.has(anchor)) {
+      state.resolved.add(card.id);
+      state.settled.delete(card.id);
+    }
+  }
+}
+
+/** Extend the stored branch-rewind anchor window with the loaded transcript snapshot and reconcile deferred cards. */
+export function u7ExtendRewindWindow(state: U7State, earlierHistoryPending?: boolean): U7RewindContext | undefined {
+  const context = state.rewind;
+  if (context === undefined) return undefined;
+  const limit = state.anchorLimit;
+  const snapshot = u7TranscriptSnapshot(state);
+  const liveIds: string[] = [];
+  const liveSet = new Set<string>();
+  const liveSeqById = new Map<string, number>();
+  for (const item of snapshot) {
+    if (!liveSet.has(item.id)) {
+      liveSet.add(item.id);
+      liveIds.push(item.id);
+    }
+    const seq = u7ItemCausalSeq(item);
+    if (seq > 0 && (liveSeqById.get(item.id) === undefined || seq < liveSeqById.get(item.id)!)) {
+      liveSeqById.set(item.id, seq);
+    }
+  }
+  let minSeq = context.visibleTranscriptMinSeq;
+  for (const seq of liveSeqById.values()) {
+    if (minSeq === undefined || seq < minSeq) minSeq = seq;
+  }
+  const seqs = new Map(context.anchorCausalSeqs);
+  for (const [itemId, seq] of liveSeqById) {
+    if (seqs.has(itemId) && seqs.get(itemId) !== seq) seqs.set(itemId, seq);
+  }
+  const protectedLive: string[] = [];
+  const protectedSeen = new Set<string>();
+  for (const card of state.deferred.values()) {
+    const anchor = u7NonEmptyString(card.after_item_id);
+    if (anchor !== null && liveSet.has(anchor) && !protectedSeen.has(anchor)) {
+      protectedSeen.add(anchor);
+      protectedLive.push(anchor);
+    }
+  }
+  let selectedLive: string[];
+  if (liveIds.length <= limit) {
+    selectedLive = liveIds;
+  } else {
+    const chosen = new Set<string>();
+    for (const id of protectedLive) {
+      if (chosen.size >= limit) break;
+      chosen.add(id);
+    }
+    for (let index = liveIds.length - 1; index >= 0 && chosen.size < limit; index--) {
+      chosen.add(liveIds[index]!);
+    }
+    selectedLive = liveIds.filter((id) => chosen.has(id));
+  }
+  const historical = context.visibleItemIds.filter((id) => !liveSet.has(id));
+  const room = Math.max(0, limit - selectedLive.length);
+  const keptHistorical = room > 0 ? historical.slice(Math.max(0, historical.length - room)) : [];
+  const nextOrder = [...keptHistorical, ...selectedLive];
+  const oldOrder = [...context.visibleItemIds];
+  const ordered = u7SameStringSet(oldOrder, nextOrder)
+    ? (oldOrder.length ? oldOrder : nextOrder)
+    : nextOrder;
+  const pending = earlierHistoryPending === undefined ? context.earlierHistoryPending : Boolean(earlierHistoryPending);
+  const survivingTurnIds = new Set<string>();
+  for (const turnId of context.survivingTurnIds ?? []) {
+    if (!context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) survivingTurnIds.add(turnId);
+  }
+  for (const item of snapshot) {
+    if (!context.removedItemIds.has(item.id) && !context.removedTurnIds.has(item.id)) survivingTurnIds.add(item.id);
+    const turnId = u7NonEmptyString(item.turn_id);
+    if (turnId !== null && !context.removedItemIds.has(turnId) && !context.removedTurnIds.has(turnId)) {
+      survivingTurnIds.add(turnId);
+    }
+  }
+  const nextRaw: U7RewindContext = {
+    toTurn: context.toTurn,
+    anchorCausalSeqs: seqs,
+    visibleItemIds: ordered,
+    removedItemIds: new Set(context.removedItemIds),
+    removedTurnIds: new Set(context.removedTurnIds),
+    retiredCardIds: new Set(context.retiredCardIds),
+    removedItemIdsTruncated: context.removedItemIdsTruncated,
+    removedTurnIdsTruncated: context.removedTurnIdsTruncated,
+    retiredCardIdsTruncated: context.retiredCardIdsTruncated,
+    survivingTurnIds,
+    earlierHistoryPending: pending,
+    replacementCards: context.replacementCards,
+  };
+  if (minSeq !== undefined) nextRaw.visibleTranscriptMinSeq = minSeq;
+  const next = u7BoundRewind(nextRaw, limit, u7CardTurnProofPriority(state));
+  state.rewind = next;
+  u7ReconcileDeferred(state);
+  return next;
+}
+
+function u7ReconcileTranscriptChange(state: U7State, earlierHistoryPending?: boolean): void {
+  if (state.rewind !== undefined && !state.beforeClear) {
+    u7ExtendRewindWindow(state, earlierHistoryPending);
+  }
+}
+
+/** Classify one received or paged feed card against the active branch-rewind context. */
+export function u7DeliverFeedCard(state: U7State, card: U7FeedCard): void {
+  if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) return;
+  if (state.rewind !== undefined) {
+    const verdict = u7RewindVerdict(card, state.rewind, state.anchorLimit);
+    if (verdict === "retire") {
+      state.deferred.delete(card.id);
+      return;
+    }
+    if (verdict === "defer") {
+      if (!state.received.has(card.id) && !state.deferred.has(card.id)) state.deferred.set(card.id, card);
+      return;
+    }
+    state.deferred.delete(card.id);
+  } else {
+    state.deferred.delete(card.id);
+  }
+  if (!state.received.has(card.id)) state.received.set(card.id, card);
 }
 
 function pruneAcceptedEchoes(state: U7State): void {
@@ -398,8 +760,7 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         defect(state, `${where}: deliver_ws_feed ${cardId} has no card record`);
         return state;
       }
-      if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) return state;
-      if (!state.received.has(cardId)) state.received.set(cardId, card);
+      u7DeliverFeedCard(state, card);
       return state;
     }
     case "deliver_ws_item": {
@@ -417,8 +778,8 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         defect(state, `${where}: deliver_ws_item ${itemId} has no item record`);
         return state;
       }
-      if (u7ItemCausalSeq(item) < state.clearFloor) return state;
-      if (!state.transcript.has(itemId)) state.transcript.set(itemId, item);
+      if (u7ItemCausalSeq(item) >= state.clearFloor && !state.transcript.has(itemId)) state.transcript.set(itemId, item);
+      u7ReconcileTranscriptChange(state);
       return state;
     }
     case "disconnect": {
@@ -447,8 +808,7 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
           continue;
         }
         state.missedFeed.delete(cardId);
-        if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) continue;
-        if (!state.received.has(cardId)) state.received.set(cardId, card);
+        u7DeliverFeedCard(state, card);
       }
       return state;
     }
@@ -470,6 +830,7 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         state.missedItems.delete(itemId);
         if (u7ItemCausalSeq(item) < state.clearFloor) continue;
         if (!state.transcript.has(itemId)) state.transcript.set(itemId, item);
+        u7ReconcileTranscriptChange(state);
       }
       return state;
     }
@@ -478,12 +839,12 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         if (u7ItemCausalSeq(item) < state.clearFloor) continue;
         if (!state.transcript.has(item.id)) state.transcript.set(item.id, item);
       }
+      u7ReconcileTranscriptChange(state, event.earlier_history_pending);
       return state;
     }
     case "prepend_feed_page": {
       for (const card of event.cards) {
-        if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) continue;
-        if (!state.received.has(card.id)) state.received.set(card.id, card);
+        u7DeliverFeedCard(state, card);
       }
       return state;
     }
@@ -518,6 +879,7 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
       }
       state.accepted.delete(item.id);
       if (u7ItemCausalSeq(item) >= state.clearFloor && !state.transcript.has(item.id)) state.transcript.set(item.id, item);
+      u7ReconcileTranscriptChange(state);
       return state;
     }
     case "resolve_anchor": {
@@ -600,22 +962,34 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
       state.missedFeed = keepMissedFeed;
       state.inboxItems = keepInboxItems;
       state.missedItems = keepMissedItems;
+      state.rewind = undefined;
+      state.deferred.clear();
       return state;
     }
     case "branch_rewind": {
       const toTurn = event.to_turn;
       state.rewritten = true;
+      const previous = state.rewind;
       const removedItems = new Set([...state.transcript.values()].filter((item) => u7ItemCausalSeq(item) > toTurn).map((item) => item.id));
       const removedLogItems = new Set([...state.nodeLog.values()].filter((item) => u7ItemCausalSeq(item) > toTurn).map((item) => item.id));
       const retractedItems = new Set([...removedItems, ...removedLogItems]);
-      const removedCards = new Set<string>();
-      for (const source of [state.received, state.hubLog]) {
-        for (const card of source.values()) {
-          const anchorId = u7NonEmptyString(card.after_item_id);
-          const causal = u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor);
-          if (causal > toTurn || (anchorId !== null && retractedItems.has(anchorId))) removedCards.add(card.id);
-        }
+      const anchorCausalSeqs = new Map<string, number>();
+      for (const item of state.transcript.values()) anchorCausalSeqs.set(item.id, u7ItemCausalSeq(item));
+      const removedTurnIds = new Set<string>(retractedItems);
+      for (const itemId of retractedItems) {
+        const item = state.transcript.get(itemId) ?? state.nodeLog.get(itemId);
+        const turnId = item ? u7NonEmptyString(item.turn_id) : null;
+        if (turnId !== null) removedTurnIds.add(turnId);
       }
+      const replacementItems = event.replacement.items;
+      const replacementCards = [...event.replacement.cards];
+      const replacementIds = new Set(replacementCards.map((card) => card.id));
+      const removedItemIds = new Set(previous ? previous.removedItemIds : []);
+      for (const id of retractedItems) removedItemIds.add(id);
+      const allRemovedTurnIds = new Set(previous ? previous.removedTurnIds : []);
+      for (const id of removedTurnIds) allRemovedTurnIds.add(id);
+      const retiredCardIds = new Set(previous ? previous.retiredCardIds : []);
+      for (const id of replacementIds) retiredCardIds.delete(id);
       for (const [itemId, item] of [...state.transcript]) {
         if (retractedItems.has(itemId) || u7ItemCausalSeq(item) > toTurn) state.transcript.delete(itemId);
       }
@@ -626,21 +1000,126 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         if (u7ItemCausalSeq(bubble) > toTurn) state.optimistic.delete(bubbleId);
       }
       pruneAcceptedEchoes(state);
-      for (const cardId of removedCards) state.received.delete(cardId);
-      for (const cardId of [...state.resolved]) {
-        if (removedCards.has(cardId) || !state.received.has(cardId)) state.resolved.delete(cardId);
+      for (const item of replacementItems) {
+        state.nodeLog.set(item.id, item);
+        if (u7ItemCausalSeq(item) >= state.clearFloor) state.transcript.set(item.id, item);
+        else state.transcript.delete(item.id);
       }
-      for (const cardId of [...state.settled]) {
-        if (removedCards.has(cardId) || !state.received.has(cardId)) state.settled.delete(cardId);
+      const postSnapshot = u7TranscriptSnapshot(state);
+      let visibleIds = postSnapshot.map((item) => item.id);
+      if (visibleIds.length > state.anchorLimit) visibleIds = visibleIds.slice(visibleIds.length - state.anchorLimit);
+      const minSeqs = postSnapshot.map((item) => u7ItemCausalSeq(item)).filter((seq) => seq > 0);
+      const visibleMin = minSeqs.length ? Math.min(...minSeqs) : previous?.visibleTranscriptMinSeq;
+      const survivingTurnIds = new Set<string>();
+      for (const item of postSnapshot) {
+        if (!allRemovedTurnIds.has(item.id) && !removedItemIds.has(item.id)) survivingTurnIds.add(item.id);
+        const turnId = u7NonEmptyString(item.turn_id);
+        if (turnId !== null && !allRemovedTurnIds.has(turnId) && !removedItemIds.has(turnId)) {
+          survivingTurnIds.add(turnId);
+        }
       }
-      for (const cardId of removedCards) state.hubLog.delete(cardId);
+      const rawContext: U7RewindContext = {
+        toTurn,
+        anchorCausalSeqs,
+        visibleItemIds: visibleIds,
+        removedItemIds,
+        removedTurnIds: allRemovedTurnIds,
+        retiredCardIds,
+        removedItemIdsTruncated: Boolean(previous?.removedItemIdsTruncated),
+        removedTurnIdsTruncated: Boolean(previous?.removedTurnIdsTruncated),
+        retiredCardIdsTruncated: Boolean(previous?.retiredCardIdsTruncated),
+        survivingTurnIds,
+        earlierHistoryPending: Boolean(event.earlier_history_pending),
+        replacementCards,
+      };
+      if (visibleMin !== undefined) rawContext.visibleTranscriptMinSeq = visibleMin;
+      const context = rawContext;
+      const newlyRetired = new Set<string>();
+      const newReceived = new Map<string, U7FeedCard>();
+      const newDeferred = new Map(state.deferred);
+      for (const [cardId, card] of state.received) {
+        if (replacementIds.has(cardId)) continue;
+        const verdict = u7RewindVerdict(card, context, state.anchorLimit);
+        if (verdict === "retire") {
+          newlyRetired.add(cardId);
+          state.resolved.delete(cardId);
+          state.settled.delete(cardId);
+        } else if (verdict === "defer") {
+          newDeferred.set(cardId, card);
+          state.resolved.delete(cardId);
+          state.settled.delete(cardId);
+        } else {
+          newReceived.set(cardId, card);
+        }
+      }
+      for (const [cardId, card] of state.deferred) {
+        const verdict = u7RewindVerdict(card, context, state.anchorLimit);
+        if (verdict === "retire") {
+          newlyRetired.add(cardId);
+        } else if (verdict === "keep") {
+          newReceived.set(cardId, card);
+          const anchorId = u7NonEmptyString(card.after_item_id);
+          if (state.hubCausal && anchorId !== null && state.transcript.has(anchorId)) {
+            state.resolved.add(cardId);
+            state.settled.delete(cardId);
+          }
+        } else if (!newReceived.has(cardId)) {
+          newDeferred.set(cardId, card);
+        }
+      }
+      const newHubLog = new Map<string, U7FeedCard>();
+      for (const [cardId, card] of state.hubLog) {
+        if (replacementIds.has(cardId)) continue;
+        const verdict = u7RewindVerdict(card, context, state.anchorLimit);
+        if (verdict === "retire") {
+          newlyRetired.add(cardId);
+          continue;
+        }
+        newHubLog.set(cardId, card);
+      }
+      const fullContext: U7RewindContext = {
+        ...context,
+        retiredCardIds: new Set([...context.retiredCardIds, ...newlyRetired]),
+      };
+      if (u7RetractionEvidenceIncomplete(fullContext, state.anchorLimit)) {
+        const proof = new Set(fullContext.survivingTurnIds ?? []);
+        for (const id of fullContext.visibleItemIds) {
+          if (!fullContext.removedItemIds.has(id) && !fullContext.removedTurnIds.has(id)) proof.add(id);
+        }
+        fullContext.survivingTurnIds = proof;
+      }
+      const priority = new Set<string>();
+      for (const card of [...newReceived.values(), ...newDeferred.values(), ...replacementCards]) {
+        const turnId = u7NonEmptyString(card.turn_id);
+        if (turnId !== null) priority.add(turnId);
+      }
+      const boundedContext = u7BoundRewind(fullContext, state.anchorLimit, priority);
+      state.rewind = boundedContext;
+      state.hubLog = newHubLog;
+      state.received = newReceived;
+      state.deferred = new Map([...newDeferred].filter(([cardId]) => !boundedContext.retiredCardIds.has(cardId)));
+      for (const card of replacementCards) {
+        state.resolved.delete(card.id);
+        state.settled.delete(card.id);
+        state.hubLog.set(card.id, card);
+        if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) {
+          state.received.delete(card.id);
+          state.deferred.delete(card.id);
+          continue;
+        }
+        state.received.set(card.id, card);
+        const anchorId = u7NonEmptyString(card.after_item_id);
+        if (state.hubCausal && anchorId !== null && state.transcript.has(anchorId)) state.resolved.add(card.id);
+      }
+      for (const cardId of [...state.resolved]) if (!state.received.has(cardId)) state.resolved.delete(cardId);
+      for (const cardId of [...state.settled]) if (!state.received.has(cardId)) state.settled.delete(cardId);
       for (const cardId of [...state.inboxFeed]) {
         const card = state.hubLog.get(cardId);
-        if (card === undefined || u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) > toTurn) state.inboxFeed.delete(cardId);
+        if (card === undefined || u7RewindVerdict(card, fullContext, state.anchorLimit) === "retire") state.inboxFeed.delete(cardId);
       }
       for (const cardId of [...state.missedFeed]) {
         const card = state.hubLog.get(cardId);
-        if (card === undefined || u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) > toTurn) state.missedFeed.delete(cardId);
+        if (card === undefined || u7RewindVerdict(card, fullContext, state.anchorLimit) === "retire") state.missedFeed.delete(cardId);
       }
       for (const itemId of [...state.inboxItems]) {
         const item = state.nodeLog.get(itemId);
@@ -650,23 +1129,43 @@ export function applyU7Event(state: U7State, event: U7Event, where: string = eve
         const item = state.nodeLog.get(itemId);
         if (item === undefined || u7ItemCausalSeq(item) > toTurn) state.missedItems.delete(itemId);
       }
-      for (const item of event.replacement.items) {
-        state.nodeLog.set(item.id, item);
-        if (u7ItemCausalSeq(item) >= state.clearFloor) state.transcript.set(item.id, item);
-        else state.transcript.delete(item.id);
+      return state;
+    }
+    case "enter_before_clear": {
+      if (state.beforeClear) defect(state, `${where}: enter_before_clear while already in the before-clear view`);
+      state.beforeClear = true;
+      return state;
+    }
+    case "leave_before_clear": {
+      if (!state.beforeClear) defect(state, `${where}: leave_before_clear while not in the before-clear view`);
+      state.beforeClear = false;
+      u7ReconcileTranscriptChange(state, event.earlier_history_pending);
+      return state;
+    }
+    case "scope_switch": {
+      if (!["mount", "remount", "conversation_switch", "leave_before_clear"].includes(event.reason)) {
+        defect(state, `${where}: unknown scope_switch reason ${String(event.reason)}`);
+        return state;
       }
-      for (const card of event.replacement.cards) {
-        state.resolved.delete(card.id);
-        state.settled.delete(card.id);
-        state.hubLog.set(card.id, card);
-        if (u7CardCausalSeq(card, state.transcript, state.resolved, state.settled, state.clearFloor) < state.clearFloor) {
-          state.received.delete(card.id);
-          continue;
+      if (event.items !== undefined) {
+        state.transcript = new Map();
+        for (const item of event.items) {
+          if (u7ItemCausalSeq(item) < state.clearFloor) continue;
+          state.transcript.set(item.id, item);
         }
-        state.received.set(card.id, card);
-        const anchorId = u7NonEmptyString(card.after_item_id);
-        if (state.hubCausal && anchorId !== null && state.transcript.has(anchorId)) state.resolved.add(card.id);
       }
+      if (event.reason === "leave_before_clear") state.beforeClear = false;
+      else if (event.before_clear !== undefined) state.beforeClear = Boolean(event.before_clear);
+      u7ReconcileTranscriptChange(state, event.earlier_history_pending);
+      return state;
+    }
+    case "trim_transcript_prefix": {
+      for (const itemId of event.remove_ids) state.transcript.delete(itemId);
+      for (const item of event.add_items ?? []) {
+        if (u7ItemCausalSeq(item) < state.clearFloor) continue;
+        state.transcript.set(item.id, item);
+      }
+      u7ReconcileTranscriptChange(state, event.earlier_history_pending);
       return state;
     }
     case "render_timeline":
@@ -972,6 +1471,55 @@ export function u7CheckInvariants(
   }
   for (const bubble of state.optimistic.values()) {
     if (u7ItemCausalSeq(bubble) < state.clearFloor) errors.push(`optimistic bubble ${bubble.id} is below clear floor ${state.clearFloor}`);
+  }
+  for (const cardId of state.deferred.keys()) {
+    if (state.received.has(cardId)) errors.push(`card both active and deferred: ${cardId}`);
+    if (state.resolved.has(cardId) || state.settled.has(cardId)) errors.push(`deferred card resolved/settled: ${cardId}`);
+    if (index.has(cardId)) errors.push(`deferred card ${cardId} is rendered inline`);
+  }
+  if (state.rewind !== undefined) {
+    const rewind = state.rewind;
+    const limit = state.anchorLimit;
+    if (rewind.visibleItemIds.length > limit) {
+      errors.push(`rewind anchor window ${rewind.visibleItemIds.length} exceeds bound ${limit}`);
+    }
+    if (rewind.anchorCausalSeqs.size > limit) {
+      errors.push(`rewind anchor causal seqs ${rewind.anchorCausalSeqs.size} exceeds bound ${limit}`);
+    }
+    for (const [label, values] of [
+      ["removed_item_ids", rewind.removedItemIds],
+      ["removed_turn_ids", rewind.removedTurnIds],
+      ["retired_card_ids", rewind.retiredCardIds],
+      ["surviving_turn_ids", rewind.survivingTurnIds ?? new Set<string>()],
+    ] as const) {
+      if (values.size > limit) errors.push(`rewind ${label} ${values.size} exceeds bound ${limit}`);
+    }
+    for (const id of rewind.survivingTurnIds ?? []) {
+      if (rewind.removedItemIds.has(id) || rewind.removedTurnIds.has(id)) {
+        errors.push(`rewind surviving_turn_ids contains removed id ${id}`);
+      }
+    }
+    for (const cardId of rewind.retiredCardIds) {
+      if (state.received.has(cardId) || state.deferred.has(cardId)) {
+        errors.push(`retracted card resurrected: ${cardId}`);
+      }
+      if (index.has(cardId)) errors.push(`retracted card ${cardId} rendered inline`);
+    }
+    if (!state.beforeClear) {
+      for (const [cardId, card] of state.deferred) {
+        const anchorId = u7NonEmptyString(card.after_item_id);
+        if (anchorId !== null && state.transcript.has(anchorId)
+            && u7RewindVerdict(card, rewind, state.anchorLimit) === "keep") {
+          errors.push(`deferred card ${cardId} not promoted despite visible anchor ${anchorId}`);
+        }
+        const turnId = u7NonEmptyString(card.turn_id);
+        if (anchorId === null && turnId !== null
+            && (rewind.survivingTurnIds?.has(turnId) || rewind.visibleItemIds.includes(turnId))
+            && u7RewindVerdict(card, rewind, state.anchorLimit) === "keep") {
+          errors.push(`deferred turn-only card ${cardId} not promoted despite surviving turn ${turnId}`);
+        }
+      }
+    }
   }
   for (const cardId of state.resolved) {
     const card = state.received.get(cardId);

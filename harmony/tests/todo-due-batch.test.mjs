@@ -160,6 +160,7 @@ function makeWorkspaceHarness(todos = [], opts = {}) {
     async call(path, method = 'GET', body = {}) {
       state.calls.push({ path, method, body: structuredClone(body) });
       const bare = path.split('?')[0];
+      if (method === "GET" && bare.startsWith("/api/v1/todos/")) return {todo:structuredClone(state.todos.find(t => t.id === decodeURIComponent(bare.split("/").pop())))};
       if (bare === '/api/v1/todos' && method === 'GET') {
         const res = { todos: structuredClone(state.todos) };
         if (state.boardProjection || state.boardDue) {

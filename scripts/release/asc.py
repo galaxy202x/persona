@@ -145,18 +145,19 @@ def request(method: str, path: str, body=None, params=None):
                 return json.loads(raw) if raw else None
         except urllib.error.HTTPError as e:  # an answer (HTTPError is also a URLError, so it comes first)
             body = e.read().decode(errors="replace")
-            if e.code == 401 and auth_attempt < AUTH_TRIES - 1:
-                # Transient auth-service rejection of a valid JWT: drop the cached token so token() signs a
-                # fresh one, then back off and retry. A real bad key keeps returning 401 and raises after the
-                # bounded AUTH_TRIES (#26685).
-                auth_attempt += 1
+            if e.code == 401:
                 _token = (0.0, "")
-                last = APIError(e.code, body)
-                print(f"{method} {path.split('?')[0]}: HTTP 401 authentication rejected; re-signing token and "
-                      f"retrying ({auth_attempt}/{AUTH_TRIES - 1} retries); trying again in {_delay(auth_attempt)} s",
-                      file=sys.stderr)
-                time.sleep(_delay(auth_attempt))
-                continue
+                if auth_attempt < AUTH_TRIES - 1 and attempt < TRIES:
+                    # Transient auth-service rejection of a valid JWT: drop the cached token so token() signs a
+                    # fresh one, then back off and retry. A real bad key keeps returning 401 and raises after the
+                    # bounded AUTH_TRIES (#26685).
+                    auth_attempt += 1
+                    last = APIError(e.code, body)
+                    print(f"{method} {path.split('?')[0]}: HTTP 401 authentication rejected; re-signing token and "
+                          f"retrying ({auth_attempt}/{AUTH_TRIES - 1} retries); trying again in {_delay(auth_attempt)} s",
+                          file=sys.stderr)
+                    time.sleep(_delay(auth_attempt))
+                    continue
             if e.code != 429 and e.code < 500:
                 raise APIError(e.code, body) from None
             last = APIError(e.code, body)

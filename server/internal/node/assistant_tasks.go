@@ -45,12 +45,12 @@ const (
 // assistantBackgroundTask records live metadata for a running background task or monitor reported by the runtime.
 type assistantBackgroundTask = proto.BackgroundTask
 
-// rememberTasks preserves the inventory for the next node connection.
-func (n *Node) rememberTasks(id string, tasks []string) {
+// clearTasks empties a conversation's remembered list once its process was stopped on purpose.
+func (n *Node) clearTasks(id string) {
 	n.mu.Lock()
 	process := n.processes.Session(id)
 	n.mu.Unlock()
-	n.state.update(id, backgroundTaskState(process, tasks))
+	n.state.update(id, backgroundTaskState(process, nil))
 }
 
 func backgroundTaskState(process *assistantProc, tasks []string) func(*sessionState) bool {
@@ -76,12 +76,12 @@ func (p *assistantProc) forgetTaskInventoryLocked() {
 	nodeassistant.ForgetTaskInventoryLocked(w12ProcDeps(p))
 }
 
-// updateTaskInventory orders writes with persistMu, Node.mu, keeper.mu, then assistantProc.mu.
-// The callback can mutate the exact process while it belongs to the Node or keeper.
-func (c *codexConn) updateTaskInventory(change func(*Node, bool, bool) bool) {
-	p := c.p
+// commitTasks is the only way a process's list reaches its record. It locks persistMu, Node.mu, keeper.mu, then assistantProc.mu.
+// change runs once, with p's owner (from when none is bound) and whether p is its conversation's current process or kept
+// for the next connection; true writes p's list to the owner's record.
+func (p *assistantProc) commitTasks(from *Node, change func(owner *Node, current, kept bool) bool) {
 	for {
-		n := p.ownerOr(c.n)
+		n := p.ownerOr(from)
 		n.state.persistMu.Lock()
 		n.mu.Lock()
 		current := n.processes.Session(p.id) == p
@@ -90,7 +90,7 @@ func (c *codexConn) updateTaskInventory(change func(*Node, bool, bool) bool) {
 			keeper.mu.Lock()
 		}
 		p.mu.Lock()
-		sameOwner := p.ownerOr(c.n) == n
+		sameOwner := p.ownerOr(from) == n
 		kept := !current && keeper != nil && keeper.sessions.Has(p.id, p)
 		save := sameOwner && change(n, current, kept)
 		tasks := p.tasks
@@ -141,21 +141,17 @@ func (c *codexConn) commitTaskSync(revision uint64, tasks []string, err error) {
 	nodeassistant.CommitTaskSync(w12ConnDeps(c), revision, tasks, err)
 }
 
-// recordBackgroundTasks preserves the difference between an explicit empty
+// recordBackgroundTasksChanged preserves the difference between an explicit empty
 // runtime event and an absent, null or malformed list. Unknown evidence keeps
 // existing task descriptions, so it cannot erase visible active work.
-func (p *assistantProc) recordBackgroundTasks(raw json.RawMessage) ([]string, error) {
-	return nodeassistant.RecordBackgroundTasks(w12ProcDeps(p), raw)
-}
-
-func (p *assistantProc) recordBackgroundTasksChanged(raw json.RawMessage) ([]string, bool, error) {
-	return nodeassistant.RecordBackgroundTasksChanged(w12ProcDeps(p), raw)
+func (p *assistantProc) recordBackgroundTasksChanged(n *Node, raw json.RawMessage) ([]string, bool, error) {
+	return nodeassistant.RecordBackgroundTasksChanged(w12TasksDeps{p: p, n: n}, raw)
 }
 
 // recordStreamTaskEvent updates live background-task tracking from Claude Code's
 // task_started, task_updated, and task_notification stream events (#29494).
-func (p *assistantProc) recordStreamTaskEvent(subtype string, line []byte) ([]string, bool, bool) {
-	return nodeassistant.RecordStreamTaskEvent(w12ProcDeps(p), subtype, line)
+func (p *assistantProc) recordStreamTaskEvent(n *Node, subtype string, line []byte) (handled, changed bool) {
+	return nodeassistant.RecordStreamTaskEvent(w12TasksDeps{p: p, n: n}, subtype, line)
 }
 
 // backgroundTaskDetailsLocked returns live task details synchronized with p.tasks (including tests that seed p.tasks directly).
@@ -164,19 +160,24 @@ func (p *assistantProc) backgroundTaskDetailsLocked() []assistantBackgroundTask 
 	return nodeassistant.BackgroundTaskDetailsLocked(w12ProcDeps(p))
 }
 
+// foregroundLocked reports what holds p besides background tasks: busy for a turn, a pending ask or held input, and
+// compacting for a compaction. Caller holds p.mu.
+func (p *assistantProc) foregroundLocked() (busy, compacting bool) {
+	busy = p.busy || slices.ContainsFunc(p.written, p.holdsLocked)
+	if p.cx != nil {
+		p.cx.mu.Lock()
+		busy = busy || p.cx.turnID != "" || len(p.cx.asks) > 0
+		p.cx.mu.Unlock()
+	}
+	return busy, p.compacting || p.manual || p.releaseCompaction
+}
+
 // busyRefusal builds a CodeConversationBusy refusal carrying a structured reason distinguishing
 // background-task-only blocking from a running turn or compaction.
 func (p *assistantProc) busyRefusal(ctx context.Context, msgKey, bgKey string) error {
 	lang := i18n.From(ctx)
 	p.mu.Lock()
-	var turnRunning, pendingAsks bool
-	if p.cx != nil {
-		p.cx.mu.Lock()
-		turnRunning, pendingAsks = p.cx.turnID != "", len(p.cx.asks) > 0
-		p.cx.mu.Unlock()
-	}
-	busy := p.busy || turnRunning || pendingAsks || slices.ContainsFunc(p.written, p.holdsLocked)
-	compacting := p.compacting || p.manual || p.releaseCompaction
+	busy, compacting := p.foregroundLocked()
 	details := p.backgroundTaskDetailsLocked()
 	p.mu.Unlock()
 
@@ -243,19 +244,12 @@ func (n *Node) assistantStopBackgroundTasks(ctx context.Context, id string) ([]s
 		if row, h, ok := n.runtimes.rowOf(id); ok && h != nil && h.agent() == agyAgent {
 			return n.stopAgyBackground(ctx, h, id, row)
 		}
-		n.rememberTasks(id, nil)
+		n.clearTasks(id)
 		n.notifySessionsSoon()
 		return nil, nil
 	}
 	p.mu.Lock()
-	var turnRunning, pendingAsks bool
-	if p.cx != nil {
-		p.cx.mu.Lock()
-		turnRunning, pendingAsks = p.cx.turnID != "", len(p.cx.asks) > 0
-		p.cx.mu.Unlock()
-	}
-	busy := p.busy || turnRunning || pendingAsks || slices.ContainsFunc(p.written, p.holdsLocked)
-	compacting := p.compacting || p.manual || p.releaseCompaction
+	busy, compacting := p.foregroundLocked()
 	stopped := p.backgroundTaskDetailsLocked()
 	isCodex := p.cx != nil
 	p.mu.Unlock()
@@ -284,7 +278,7 @@ func (n *Node) stopAgyBackground(ctx context.Context, h *runtimeConn, id string,
 	if !steerrest.AgyStopAllow(row, n.runtimes.agyTurnActive(h, id)) {
 		return nil, refusal(assistantwire.CodeConversationBusy, i18n.T(i18n.From(ctx), "rpc-errors.assistant_stop_background_busy"), map[string]any{"reason": assistantwire.BusyReasonTurn})
 	}
-	params, _ := json.Marshal(map[string]any{"session_id": id, "stop_background": true})
+	params, _ := json.Marshal(map[string]any{"session_id": id, "stop_background": true, "source": "send_now_stop_background", "reason": "stop_background"})
 	if _, err, _ := n.runtimeHandle(ctx, h, "session.queue.send_now", params); err != nil {
 		return nil, err
 	}
@@ -394,13 +388,14 @@ func (n *Node) categoriesIdleRecycleAllowed(ctx context.Context, p *assistantPro
 
 // Wave 12-2 adapters for the task inventory state machine now owned by
 // internal/node/assistant. The root assistantProc/codexConn types, their
-// mutexes and the Node/keeper lock-ordered updateTaskInventory stay here;
+// mutexes and the Node/keeper lock-ordered commitTasks stay here;
 // this adapter only exposes their state through the narrow
 // TaskInventoryDeps port.
 
 type w12TasksDeps struct {
 	p *assistantProc
 	c *codexConn
+	n *Node // the owner while p has none bound
 }
 
 func w12ProcDeps(p *assistantProc) w12TasksDeps {
@@ -408,7 +403,7 @@ func w12ProcDeps(p *assistantProc) w12TasksDeps {
 }
 
 func w12ConnDeps(c *codexConn) w12TasksDeps {
-	return w12TasksDeps{p: c.p, c: c}
+	return w12TasksDeps{p: c.p, c: c, n: c.n}
 }
 
 func (d w12TasksDeps) ProcLock()   { d.p.mu.Lock() }
@@ -471,7 +466,7 @@ func (d w12TasksDeps) RunTaskSync() {
 }
 
 func (d w12TasksDeps) UpdateInventory(change func(current, kept bool) bool) {
-	d.c.updateTaskInventory(func(_ *Node, current, kept bool) bool {
+	d.p.commitTasks(d.n, func(_ *Node, current, kept bool) bool {
 		return change(current, kept)
 	})
 }
@@ -483,7 +478,7 @@ func (d w12TasksDeps) ControlInitialize(ctx context.Context) error {
 func (d w12TasksDeps) ShortID() string { return short(d.p.id) }
 
 func (d w12TasksDeps) owner() *Node {
-	return d.p.ownerOr(d.c.n)
+	return d.p.ownerOr(d.n)
 }
 
 func (d w12TasksDeps) OwnerLogf(format string, args ...any) {

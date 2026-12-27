@@ -36,8 +36,9 @@ func SecurityLogPath(requestPath string) string {
 func AuthMarks(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mark := &authRefusal{}
-		next.ServeHTTP(&markedWriter{ResponseWriter: w, mark: mark},
-			r.WithContext(context.WithValue(r.Context(), authRefusalKey{}, mark)))
+		mw := &markedWriter{ResponseWriter: w, mark: mark}
+		defer mw.head(true)
+		next.ServeHTTP(mw, r.WithContext(context.WithValue(r.Context(), authRefusalKey{}, mark)))
 	})
 }
 
@@ -58,7 +59,7 @@ func (m *markedWriter) head(final bool) {
 }
 
 func (m *markedWriter) WriteHeader(code int) {
-	m.head(code >= 200) // (an informational answer goes, and the final head is still to come)
+	m.head(code >= 200 || code == http.StatusSwitchingProtocols) // (an informational answer goes, and the final head is still to come)
 	m.ResponseWriter.WriteHeader(code)
 }
 
@@ -127,9 +128,15 @@ func (w *signedNoStoreWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
-// Flush delegates through ResponseController so streaming handlers that type-assert http.Flusher continue working.
+// Flush delegates through FlushError so streaming handlers that type-assert http.Flusher continue working.
 func (w *signedNoStoreWriter) Flush() {
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	_ = w.FlushError()
+}
+
+// FlushError enforces private, no-store before flushing and preserves underlying flush errors.
+func (w *signedNoStoreWriter) FlushError() error {
+	w.enforce()
+	return http.NewResponseController(w.ResponseWriter).Flush()
 }
 
 // Unwrap lets ResponseController and middleware reach the underlying Hijacker, Flusher, and NoteError.

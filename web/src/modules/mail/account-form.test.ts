@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { initI18n, t } from "../../i18n";
 import { mailSummary } from "../../lib/agent-settings";
 import { EMPTY_MAIL_FORM, mailAccountLine, mailCodeGuide, mailErrors, mailProviderBadge, clientIDError, MAIL_KINDS, mailRequest } from "./account-form";
 
@@ -105,5 +106,27 @@ describe("Outlook client ID", () => {
     expect(clientIDError("")).toContain("应用程序(客户端) ID");
     expect(clientIDError("not-an-id")).toContain("客户端 ID 格式不正确");
     expect(clientIDError(" 00000000-0000-0000-0000-000000000000 ")).toBe("");
+  });
+});
+
+describe("MAIL_KINDS localization", () => {
+  it("resolves Feishu and IMAP labels dynamically after switching locales", async () => {
+    try {
+      await initI18n("en");
+      const enFeishu = MAIL_KINDS.find((k) => k.k === "feishu")!.label;
+      const enImap = MAIL_KINDS.find((k) => k.k === "imap")!.label;
+      expect(enFeishu).toBe(t("lib-agent-settings.mail_kind_feishu"));
+      expect(enImap).toBe(t("lib-agent-settings.mail_kind_imap"));
+
+      await initI18n("zh-Hans");
+      const zhFeishu = MAIL_KINDS.find((k) => k.k === "feishu")!.label;
+      const zhImap = MAIL_KINDS.find((k) => k.k === "imap")!.label;
+      expect(zhFeishu).toBe(t("lib-agent-settings.mail_kind_feishu"));
+      expect(zhImap).toBe(t("lib-agent-settings.mail_kind_imap"));
+      expect(zhFeishu).not.toBe(enFeishu);
+      expect(zhImap).not.toBe(enImap);
+    } finally {
+      await initI18n("zh-Hans");
+    }
   });
 });

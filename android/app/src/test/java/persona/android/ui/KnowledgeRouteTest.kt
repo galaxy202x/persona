@@ -385,6 +385,106 @@ class KnowledgeRouteTest {
         )
     }
 
+    @Test fun onlyWithRouteForwardsProviderNeutralMeetingsApiAndFailsWithNoNetworkWhenOffline() = runTest {
+        val calls = mutableListOf<String>()
+        val inner = object : KnowledgeRepository {
+            override val scope = HubScope("hub1", "gen1")
+            override suspend fun list(kind: KnowledgeKind, tag: String?) = KnowledgeList()
+            override suspend fun detail(kind: KnowledgeKind, id: String): KnowledgeDetail = error("unused")
+            override suspend fun search(query: String): List<KnowledgeHit> = emptyList()
+            override suspend fun meetingsUpcoming(days: Int, from: String?): MeetingsUpcoming {
+                calls += "upcoming:$days:$from"
+                return MeetingsUpcoming(
+                    providers = listOf(MeetingProviderStatus(MeetingProviderID("feishu"), MeetingCalendarAccess.Ready)),
+                    events = emptyList(),
+                    until = "2026-12-27T00:00:00Z",
+                )
+            }
+            override suspend fun meetingsCalendarGrant(provider: MeetingProviderID): MeetingCalendarGrant {
+                calls += "grant:${provider.raw}"
+                return MeetingCalendarGrant("https://accounts.example.com/grant")
+            }
+            override suspend fun meetingsJoin(request: MeetingJoinRequest): MeetingJoin {
+                calls += "join:${request.input}"
+                return MeetingJoin(provider = MeetingProviderID("feishu"), state = MeetingJoinState.Waiting)
+            }
+            override suspend fun meetingsJoinStatus(id: MeetingJoinID): MeetingJoin {
+                calls += "joinStatus:${id.raw}"
+                return MeetingJoin(joinId = id, state = MeetingJoinState.Joined)
+            }
+            override suspend fun meetingsCancelJoin(id: MeetingJoinID): MeetingJoin {
+                calls += "cancelJoin:${id.raw}"
+                return MeetingJoin(joinId = id, state = MeetingJoinState.Cancelled)
+            }
+            override suspend fun meetingsBookings(): MeetingBookings {
+                calls += "bookings"
+                return MeetingBookings(listOf(MeetingBooking(id = MeetingBookingID("b1"))))
+            }
+            override suspend fun meetingsBook(request: MeetingBookingRequest): MeetingBooking {
+                calls += "book:${request.input}"
+                return MeetingBooking(id = MeetingBookingID("b-new"))
+            }
+            override suspend fun meetingsSkipBooking(id: MeetingBookingID, eventId: MeetingEventID?): MeetingBooking {
+                calls += "skip:${id.raw}:${eventId?.raw}"
+                return MeetingBooking(id = id)
+            }
+            override suspend fun meetingsCancelBooking(id: MeetingBookingID, repeat: MeetingBookingRepeat): MeetingBookings {
+                calls += "cancel:${id.raw}:${repeat.raw}"
+                return MeetingBookings(emptyList())
+            }
+        }
+        var route = false
+        val kept = OnlyWithRoute(inner) { route }
+        val joinReq = MeetingJoinRequest(input = "123456789")
+        val joinId = MeetingJoinID("j1")
+        val bookingId = MeetingBookingID("b1")
+
+        listOf(
+            runCatching { kept.meetingsUpcoming() },
+            runCatching { kept.meetingsCalendarGrant(MeetingProviderID("feishu")) },
+            runCatching { kept.meetingsJoin(joinReq) },
+            runCatching { kept.meetingsJoinStatus(joinId) },
+            runCatching { kept.meetingsCancelJoin(joinId) },
+            runCatching { kept.meetingsBookings() },
+            runCatching { kept.meetingsBook(MeetingBookingRequest(input = "999")) },
+            runCatching { kept.meetingsSkipBooking(bookingId, MeetingEventID("e1")) },
+            runCatching { kept.meetingsCancelBooking(bookingId, MeetingBookingRepeat.Once) },
+        ).forEach { result ->
+            val failure = result.exceptionOrNull()
+            assertTrue("expected a routed failure, was $failure", failure is HubFailure)
+            assertEquals(HubError.NoNetwork, (failure as HubFailure).kind)
+        }
+        assertEquals(emptyList<String>(), calls)
+
+        route = true
+        assertEquals("2026-12-27T00:00:00Z", kept.meetingsUpcoming().until)
+        assertEquals(
+            "https://accounts.example.com/grant",
+            kept.meetingsCalendarGrant(MeetingProviderID("feishu")).link,
+        )
+        assertEquals(MeetingJoinState.Waiting, kept.meetingsJoin(joinReq).state)
+        assertEquals(MeetingJoinState.Joined, kept.meetingsJoinStatus(joinId).state)
+        assertEquals(MeetingJoinState.Cancelled, kept.meetingsCancelJoin(joinId).state)
+        assertEquals("b1", kept.meetingsBookings().bookings.single().id.raw)
+        assertEquals("b-new", kept.meetingsBook(MeetingBookingRequest(input = "999")).id.raw)
+        assertEquals("b1", kept.meetingsSkipBooking(bookingId, MeetingEventID("e1")).id.raw)
+        assertTrue(kept.meetingsCancelBooking(bookingId, MeetingBookingRepeat.Series).bookings.isEmpty())
+        assertEquals(
+            listOf(
+                "upcoming:14:null",
+                "grant:feishu",
+                "join:123456789",
+                "joinStatus:j1",
+                "cancelJoin:j1",
+                "bookings",
+                "book:999",
+                "skip:b1:e1",
+                "cancel:b1:series",
+            ),
+            calls,
+        )
+    }
+
     @Test fun onlyWithRouteExplicitlyOverridesEveryKnowledgeRepositoryMethod() {
         val interfaceMethods = KnowledgeRepository::class.java.declaredMethods
             .filter { !it.isSynthetic && !Modifier.isStatic(it.modifiers) && '$' !in it.name }

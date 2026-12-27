@@ -11,7 +11,7 @@ import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { taskSessionLookup, useStore } from "../../lib/store";
 import type { TaskCardMetadata } from "../../lib/task-cards";
 import { useRestoredTodos } from "../../lib/todo-restore";
-import { hubNeedsYouSection, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor } from "../../lib/todo-triage";
+import { hubNeedsYouSection, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, recheckDecision } from "../../lib/todo-triage";
 import { heldForBriefing, isClosedForHistory, type Todo } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
 import { useSettledTreeAgents } from "../use-conversation-subtask-status";
@@ -135,7 +135,7 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   const agentRequestFor = (task: DirectionTask) => ownAgentTasks.has(task.id) ? "live" : treeTaskAgentRequest(task, directAgents, settledTreeAgents);
   const requestHidden = (todo: Todo) => {
     const supervisor = quietOwnerRequestSupervisor(todo);
-    return (heldForBriefing(todo) && !ownerDeliveryApproval(todo)) || !!(node && ownerRequestElsewhere(todo, node.id, true)) ||
+    return ((heldForBriefing(todo) || recheckDecision(todo)) && !ownerDeliveryApproval(todo)) || !!(node && ownerRequestElsewhere(todo, node.id, true)) ||
       !!(supervisor && supervisor !== node?.id && homeIds.has(supervisor));
   };
   const namedTasks = node?.tasks?.filter((task) => task.state === "needs_you") ?? [];

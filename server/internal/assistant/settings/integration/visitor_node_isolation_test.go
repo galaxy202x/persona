@@ -424,7 +424,7 @@ func TestUnrestrictedFullSessionStartsWithoutVisitorMark(t *testing.T) {
 	}
 }
 
-// ADV-8: while assistant.origins is unreadable, VisitorOf answers larkxdm.Unsure; the manager must
+// ADV-8: while assistant.origins is unreadable, requestrole.VisitorTree answers larkxdm.Unsure; the manager must
 // never vouch visitor=true onto the owner's main conversation or owner's Agent (existing-session
 // SendParams strips and omits visitor; AgentStartParams resume refuses retryably without marking).
 func TestVisitorUnsureDoesNotMarkOwnerSessions(t *testing.T) {

@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/rpc"
+	"pgregory.net/rapid"
 )
 
 func TestInboundBusGateImmediateWhenConnected(t *testing.T) {
@@ -380,4 +381,156 @@ func TestBotAllowedSaysWhatIsOffInTheOwnersLanguage(t *testing.T) {
 	if err := BotAllowed(i18n.Ja, false, false, false); err == nil || !strings.Contains(err.Error(), "Larkボット") {
 		t.Fatal(err)
 	}
+}
+
+func TestInboundHintDueClampsBackwardClockAndHonorsKeep(t *testing.T) {
+	var mu sync.Mutex
+	var hinted map[string]time.Time
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	every := 10 * time.Minute
+
+	// Non-positive keep must return false without allocating.
+	if InboundHintDue(&mu, &hinted, t0, "k0", every, 0) {
+		t.Fatal("InboundHintDue with keep=0 returned true")
+	}
+	if hinted != nil {
+		t.Fatal("InboundHintDue allocated map when keep <= 0")
+	}
+
+	// Fill table to capacity (keep=2).
+	if !InboundHintDue(&mu, &hinted, t0, "k1", every, 2) {
+		t.Fatal("expected first hint for k1")
+	}
+	if !InboundHintDue(&mu, &hinted, t0, "k2", every, 2) {
+		t.Fatal("expected first hint for k2")
+	}
+
+	// Backward wall-clock jump of 2 hours.
+	tBack := t0.Add(-2 * time.Hour)
+	if InboundHintDue(&mu, &hinted, tBack, "k1", every, 2) {
+		t.Fatal("backward clock must not bypass rate limit for k1 immediately")
+	}
+	// Table is full at tBack so new key k3 is throttled until every elapses from tBack.
+	if InboundHintDue(&mu, &hinted, tBack.Add(every-time.Second), "k3", every, 2) {
+		t.Fatal("new key k3 admitted before clamped slots expired")
+	}
+	// Once every elapses from tBack, clamped entries expire and both k1 and k3 are admitted.
+	if !InboundHintDue(&mu, &hinted, tBack.Add(every), "k1", every, 2) {
+		t.Fatal("k1 remained suppressed beyond every after backward clock step")
+	}
+	if !InboundHintDue(&mu, &hinted, tBack.Add(every), "k3", every, 2) {
+		t.Fatal("k3 remained starved because backward-clock slots stayed pinned")
+	}
+}
+
+func TestInboundContextHandlesNilGate(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	ctx, cancel := InboundContext(nil, "om_direct", time.Minute, 15*time.Second, func() time.Time { return now })
+	defer cancel()
+	got, ok := ctx.Value(inboundBusDeadlineKey{}).(time.Time)
+	want := now.Add(15 * time.Second)
+	if !ok || !got.Equal(want) {
+		t.Fatalf("InboundContext(nil) deadline = (%v, %v), want (%v, true)", got, ok, want)
+	}
+}
+
+func TestSelectThreadRoutesClearsErrorWhenCandidateSucceeds(t *testing.T) {
+	cands := []assistantwire.ChatTarget{
+		{Kind: assistantwire.ChatAgent, MachineID: "m1", SessionID: "s1"},
+		{Kind: assistantwire.ChatMain},
+	}
+	routes, err := SelectThreadRoutes(
+		i18n.En,
+		cands,
+		func(c assistantwire.ChatTarget) error {
+			if c.Kind == assistantwire.ChatAgent {
+				return WrapUserError("agents_off", "agents are off")
+			}
+			return nil
+		},
+		func(string) bool { return true },
+		func(assistantwire.ChatTarget) error { return nil },
+	)
+	if err != nil {
+		t.Fatalf("SelectThreadRoutes returned stale err = %v despite valid fallback route %+v", err, routes)
+	}
+	if len(routes) != 1 || routes[0].Kind != assistantwire.ChatMain {
+		t.Fatalf("SelectThreadRoutes routes = %+v, want [main]", routes)
+	}
+}
+
+func TestRapidInboundDeliveryInvariants(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		// 1. InboundHintDue enforces len(hinted) <= max(0, keep) and bounds suppression to <= every across backward jumps.
+		var mu sync.Mutex
+		var hinted map[string]time.Time
+		every := time.Duration(rapid.IntRange(1, 60).Draw(rt, "everySec")) * time.Second
+		keep := rapid.IntRange(0, 4).Draw(rt, "keep")
+		now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+		steps := rapid.IntRange(1, 20).Draw(rt, "steps")
+		for range steps {
+			delta := time.Duration(rapid.IntRange(-7200, 120).Draw(rt, "deltaSec")) * time.Second
+			now = now.Add(delta)
+			key := rapid.SampledFrom([]string{"a", "b", "c", "d", "e"}).Draw(rt, "key")
+			ok := InboundHintDue(&mu, &hinted, now, key, every, keep)
+			if keep <= 0 && ok {
+				rt.Fatalf("InboundHintDue admitted key %q with keep=%d", key, keep)
+			}
+			if len(hinted) > max(keep, 0) {
+				rt.Fatalf("len(hinted) = %d > keep=%d", len(hinted), keep)
+			}
+			for k, at := range hinted {
+				if at.After(now) {
+					rt.Fatalf("future timestamp remained after InboundHintDue: key=%q at=%v now=%v", k, at, now)
+				}
+			}
+		}
+		if keep > 0 {
+			// After advancing by every from the latest observation, all entries must expire and a hint must succeed.
+			if !InboundHintDue(&mu, &hinted, now.Add(every), "fresh", every, keep) {
+				rt.Fatalf("fresh key was not admitted after advancing every=%s", every)
+			}
+		}
+
+		// 2. SelectThreadRoutes returns nil error iff at least one route succeeds.
+		n := rapid.IntRange(0, 5).Draw(rt, "nCands")
+		cands := make([]assistantwire.ChatTarget, n)
+		allowOK := make([]bool, n)
+		resolveOK := make([]bool, n)
+		wantCount := 0
+		for i := range n {
+			cands[i] = assistantwire.ChatTarget{Kind: assistantwire.ChatAgent, SessionID: string(rune('a' + i))}
+			allowOK[i] = rapid.Bool().Draw(rt, "allow")
+			resolveOK[i] = rapid.Bool().Draw(rt, "resolve")
+			if allowOK[i] && resolveOK[i] {
+				wantCount++
+			}
+		}
+		routes, err := SelectThreadRoutes(
+			i18n.En,
+			cands,
+			func(c assistantwire.ChatTarget) error {
+				idx := int(c.SessionID[0] - 'a')
+				if !allowOK[idx] {
+					return errors.New("not allowed")
+				}
+				return nil
+			},
+			func(string) bool { return true },
+			func(c assistantwire.ChatTarget) error {
+				idx := int(c.SessionID[0] - 'a')
+				if !resolveOK[idx] {
+					return errors.New("resolve failed")
+				}
+				return nil
+			},
+		)
+		if len(routes) != wantCount {
+			rt.Fatalf("SelectThreadRoutes len = %d, want %d", len(routes), wantCount)
+		}
+		if (len(routes) > 0) != (err == nil) {
+			rt.Fatalf("SelectThreadRoutes inconsistency: len(routes)=%d err=%v", len(routes), err)
+		}
+	})
 }

@@ -2,15 +2,12 @@ package lark
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -63,7 +60,7 @@ type threadEvent struct {
 }
 
 // threadPoster holds what is waiting to be said, by todo (one per layer). Its clock and timer are the core's
-// (Host.PostNow, Host.PostLater), which tests replace.
+// (Start.PostNow, Start.PostLater), which tests replace.
 type threadPoster struct {
 	mu    sync.Mutex
 	sent  uint64 // lines sent so far: part of each line's key
@@ -158,18 +155,22 @@ func (s core) threadFlush(id string) {
 	// Its own key for every line: the reply's usual key is made of the parent and the words, so two lines that read the
 	// same (two finished turns) under one anchor would be one to Feishu, and the second silently dropped.
 	key := s.threadPostKey(id)
-	err = s.h.DeliverTopicLine(ctx, id, chatID, threadID, anchor, key, text, func() error {
-		return s.appCall(ctx, assistantwire.FeishuText, targetParams(to, map[string]any{"reply_to": anchor, "text": text, "uuid": key}), nil)
-	})
+	_, _, err = formats.RetryTopicAnchor(anchor, key,
+		func(replyTo, uuid string, _ bool) (struct{}, error) {
+			return struct{}{}, s.h.DeliverTopicLine(ctx, id, chatID, threadID, replyTo, uuid, text, func() error {
+				return s.appCall(ctx, assistantwire.FeishuText, targetParams(to, map[string]any{"reply_to": replyTo, "text": text, "uuid": uuid}), nil)
+			})
+		},
+		botcard.ErrorCode,
+		func(bad string) { s.forgetTopicMessage(ctx, chatID, threadID, bad) },
+		func(exclude string) string { return s.nextTopicAnchor(ctx, chatID, threadID, exclude) },
+	)
 	switch {
 	case err == nil:
 	case botcard.RecipientInvalid(err):
 		s.h.ReportTodoRecipientInvalid(ctx, id, botcard.RecipientInvalidCode(err))
-	case botcard.MessageGone(err):
-		// The anchor was withdrawn or deleted: the topic has no such message to reply under. This line is lost (a failed
-		// post is not tried again); the next message the owner writes there is the new anchor.
-		s.logf("todo %s: post to its thread: its anchor message is gone; forgetting it", id)
-		s.forgetTopicMessage(ctx, chatID, threadID, anchor)
+	case formats.IsUnusableTopicAnchorCode(botcard.ErrorCode(err)):
+		s.logf("todo %s: post to its thread: its anchor message is unusable; forgetting it", id)
 	default:
 		s.logf("todo %s: post to its thread: %v", id, err)
 	}
@@ -182,11 +183,7 @@ func (s core) threadPostKey(id string) string {
 	p.sent++
 	n := p.sent
 	p.mu.Unlock()
-	now := s.h.PostNow()
-	var salt [4]byte
-	_, _ = rand.Read(salt[:])
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s|%d|%d|%s", id, n, now.UnixNano(), hex.EncodeToString(salt[:]))))
-	return "tp:" + hex.EncodeToString(sum[:])[:32]
+	return formats.FeishuThreadPostKey(id, n, s.h.PostNow())
 }
 
 // threadPostText is the one line for events, with the link to the todo at the end when there is one.

@@ -36,7 +36,7 @@ and the Agents page render, and the browser logs no page or console error. Print
 check, writes the evidence (JSON) and the light and dark screenshots to local paths (never commit them), and ends with
 one verdict line: PASS, FAIL or TIMEOUT; exits non-zero on anything but PASS.
 
-    python3 scripts/ci/module-e2e.py --modules voice,health,recording [--checkout <dir>] [--shots <dir>]
+    python3 scripts/ci/module-e2e.py --modules voice,recording [--checkout <dir>] [--shots <dir>]
         [--evidence <file>] [--no-build-web] [--no-mock] [--keep] [--timeout <seconds>]
 
 Needs Go, Node with web/node_modules (npm ci), Chrome for playwright-core (the ms-playwright cache), Docker (DOCKER
@@ -82,13 +82,9 @@ RECORDING_ID = "6f1c2a3b-0000-4000-8000-00000000e2e1"
 SERVER = {
     "voice": {"extensions": ["voice"], "routes": ["/api/v1/extensions/voice/-/assistant-data"]},
     "volc": {"extensions": ["volc"], "routes": ["/api/v1/extensions/volc/-/assistant-data"]},
-    "health": {
-        "features": ["health_intake"],
-        # The POSTs change nothing: the page's first draw, and a reminder action the manager refuses (400).
-        "routes": ["/api/v1/assistant/health/intake", "/api/v1/assistant/health/intake/changes",
-                   ["POST", "/api/v1/assistant/health/intake/ui", {}],
-                   ["POST", "/api/v1/assistant/health/water/reminder", {}]],
-    },
+    # Legacy built-in server/internal/modules/health was retired (#42426); live Health runs through the
+    # claimed standalone extensions/health package while Core keeps permanent read-only history routes.
+    "health": {},
     "glasses": {},
     # The knowledge pages Android gates: client-only since #16266 (a full build announces it, Persona Core alone does not,
     # modapi.FullEditionClientModules). Switching it off switches the history import off too (modapi.ImpliedOff), so
@@ -163,23 +159,6 @@ WEB = {
         ],
         "chunks": [r"/assets/(slots|VoiceCall|VoiceBar|VoiceParts)-[\w-]+\.js", r"/src/modules/voice/"],
         "chunk_when_on": ["mock"],  # its composer slot mounts in a conversation, which only the mock hub has
-    },
-    "health": {
-        "entries": [
-            # Off, /health is not a removed page: #15704 (2026-11-26) makes it the default panel's read-only Health
-            # archive (#13430), so existing conversations, reports and memory stay readable and none of the module's
-            # write entries is on it. The same page a core-only build shows.
-            # The sidebar folds Health under More (SidebarPageList.tsx, collapsed by default), so the gate opens it.
-            {"name": "sidebar entry", "hubs": ["test", "mock"], "page": "/", "ready": {"selector": "a[href='/inbox']"},
-             "selector": "a[href='/health']", "sidebar": True, "fold": "more", "opens": {"url": r"/health"},
-             "off_stays": {"path": "/health",
-                           "shows": [{"name": "the read-only line", "selector": "[data-testid='health-readonly-note']"},
-                                     {"name": "reports", "selector": "[data-testid='health-readonly-reports']"},
-                                     {"name": "memory", "selector": "[data-testid='health-readonly-memory']"}],
-                           "hides": [{"name": "a composer", "selector": "textarea"}]}},
-        ],
-        "chunks": [r"/assets/(Health|HealthReports|HealthIntakePage)-[\w-]+\.js", r"/src/modules/health/"],
-        "chunk_when_on": ["test", "mock"],
     },
     "github": {
         "entries": [
@@ -282,8 +261,9 @@ WEB = {
         "chunks": [r"/assets/RecordingDetail-[\w-]+\.js", r"/src/modules/recording/"],
         "chunk_when_on": ["test"],
     },
-    # briefing, phone-extra, engines-extra, volc, knowledge-ui and knowledge-history have no WEB row on purpose: the web app
-    # gates nothing on their flags.
+    # briefing, health, phone-extra, engines-extra, volc, knowledge-ui and knowledge-history have no WEB row on purpose:
+    # legacy web/src/modules/health was retired (#42341; /health is permanently Core read-only history and live Health
+    # uses generic ExtensionNavPage), and the remaining ids gate no web module entry on their flags.
     # execution-pools has none either: the web app shows pools on the execution_pools capability the manager announces
     # only while the module is loaded, not on its module flag.
     # briefing and knowledge-history change what the hub returns (a scheduled job, the knowledge history import); phone-extra
@@ -615,7 +595,7 @@ def switch_alias(hub, module, enabled):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--modules", help="comma-separated module ids, e.g. voice,health,recording (not needed with --core-only)")
+    ap.add_argument("--modules", help="comma-separated module ids, e.g. voice,recording (not needed with --core-only)")
     ap.add_argument("--checkout", type=Path, default=ROOT, help="the checkout to build (default: this one)")
     ap.add_argument("--shots", type=Path, default=Path.home() / "persona-pr-shots/module-e2e", help="screenshots go here")
     ap.add_argument("--evidence", type=Path, help="the JSON evidence file (default: <shots>/evidence.json)")

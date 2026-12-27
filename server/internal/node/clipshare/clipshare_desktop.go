@@ -11,7 +11,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -52,6 +51,34 @@ func newLinuxClip() clipBackend {
 
 func (l linuxClip) support() proto.ClipboardSupport { return proto.ClipboardSupport{Supported: true} }
 
+func parseLinuxTypes(out []byte) []string {
+	var types []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			types = append(types, t)
+		}
+	}
+	return types
+}
+
+func normalizeLinuxType(s string) string {
+	parts := strings.Split(s, ";")
+	for i := range parts {
+		parts[i] = strings.ToLower(strings.TrimSpace(parts[i]))
+	}
+	return strings.Join(parts, ";")
+}
+
+func findLinuxType(types []string, want string) (string, bool) {
+	wantNorm := normalizeLinuxType(want)
+	for _, t := range types {
+		if normalizeLinuxType(t) == wantNorm {
+			return t, true
+		}
+	}
+	return "", false
+}
+
 // types lists the MIME types (targets) on the clipboard; none when nothing is on it (both tools then fail).
 func (l linuxClip) types(ctx context.Context) []string {
 	var out []byte
@@ -64,7 +91,7 @@ func (l linuxClip) types(ctx context.Context) []string {
 	if err != nil {
 		return nil
 	}
-	return strings.Fields(string(out))
+	return parseLinuxTypes(out)
 }
 
 func (l linuxClip) read(ctx context.Context, mime string) ([]byte, error) {
@@ -77,28 +104,36 @@ func (l linuxClip) read(ctx context.Context, mime string) ([]byte, error) {
 // linuxTextTypes are the targets that carry text, best first.
 var linuxTextTypes = []string{"text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"}
 
+// linuxImageTypes are the image MIME types supported by clipboard sharing, lossless first.
+var linuxImageTypes = []string{"image/png", "image/jpeg"}
+
 func (l linuxClip) get(ctx context.Context) (proto.ClipboardContent, error) {
 	types := l.types(ctx)
-	if slices.Contains(types, "x-kde-passwordManagerHint") {
+	if _, ok := findLinuxType(types, "x-kde-passwordManagerHint"); ok {
 		return proto.ClipboardContent{Kind: proto.ClipboardKindConcealed}, nil
 	}
-	for _, t := range linuxTextTypes {
-		if !slices.Contains(types, t) {
+	for _, want := range linuxTextTypes {
+		target, ok := findLinuxType(types, want)
+		if !ok {
 			continue
 		}
-		b, err := l.read(ctx, t)
+		b, err := l.read(ctx, target)
 		if err != nil {
 			return proto.ClipboardContent{}, clipReadErr(err)
 		}
 		s := string(b)
 		return proto.ClipboardContent{Kind: proto.ClipboardKindText, Text: &s}, nil
 	}
-	if slices.Contains(types, "image/png") {
-		b, err := l.read(ctx, "image/png")
+	for _, want := range linuxImageTypes {
+		target, ok := findLinuxType(types, want)
+		if !ok {
+			continue
+		}
+		b, err := l.read(ctx, target)
 		if err != nil {
 			return proto.ClipboardContent{}, clipReadErr(err)
 		}
-		return proto.ClipboardContent{Kind: proto.ClipboardKindImage, Image: &proto.ClipboardImage{Mime: "image/png", Data: b}}, nil
+		return proto.ClipboardContent{Kind: proto.ClipboardKindImage, Image: &proto.ClipboardImage{Mime: want, Data: b}}, nil
 	}
 	return proto.ClipboardContent{Kind: proto.ClipboardKindEmpty}, nil
 }

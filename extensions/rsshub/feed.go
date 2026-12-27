@@ -200,18 +200,98 @@ func charsetReader(label string, in io.Reader) (io.Reader, error) {
 	switch strings.ToLower(strings.TrimSpace(label)) {
 	case "", "utf-8", "utf8", "us-ascii", "ascii":
 		return in, nil
-	case "iso-8859-1", "latin1", "latin-1", "windows-1252":
-		b, err := io.ReadAll(in)
+	case "iso-8859-1", "latin1", "latin-1":
+		b, err := readCharsetBytes(in)
 		if err != nil {
 			return nil, err
 		}
-		r := make([]rune, len(b))
-		for i, c := range b {
-			r[i] = rune(c)
+		// ISO-8859-1 maps every byte straight to the same code point, including the
+		// C1 range 0x80..0x9F.
+		return strings.NewReader(string(decodeLatin1(b))), nil
+	case "windows-1252", "cp1252", "x-cp1252":
+		b, err := readCharsetBytes(in)
+		if err != nil {
+			return nil, err
 		}
-		return strings.NewReader(string(r)), nil
+		// Windows-1252 redefines 0x80..0x9F as printable punctuation; decoding it as
+		// Latin-1 would emit invisible C1 control characters.
+		return strings.NewReader(string(decodeWindows1252(b))), nil
 	}
 	return nil, fmt.Errorf("编码 %s 读不了", label)
+}
+
+// readCharsetBytes drains a non-UTF-8 feed body, but never past bodyMost bytes: the
+// XML decoder would otherwise read an unbounded stream into memory. bodyMost+1 is read
+// so a body over the limit is detected and rejected instead of silently truncated.
+func readCharsetBytes(in io.Reader) ([]byte, error) {
+	b, err := io.ReadAll(io.LimitReader(in, bodyMost+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(b) > bodyMost {
+		return nil, fmt.Errorf("订阅源太大（超过 %d MB）", bodyMost>>20)
+	}
+	return b, nil
+}
+
+func decodeLatin1(b []byte) []rune {
+	r := make([]rune, len(b))
+	for i, c := range b {
+		r[i] = rune(c)
+	}
+	return r
+}
+
+// windows1252High maps byte positions 0x80..0x9F to Unicode code points per the
+// Windows-1252 specification (WHATWG Encoding). The five slots Windows-1252 leaves
+// undefined (0x81, 0x8D, 0x8F, 0x90, 0x9D) decode to U+FFFD, matching browsers rather
+// than leaking C1 control characters. Every other byte (0x00..0x7F and 0xA0..0xFF)
+// shares ISO-8859-1's code points and is handled by the caller.
+var windows1252High = [32]rune{
+	0x20AC,         // 0x80 € euro sign
+	utf8.RuneError, // 0x81 undefined
+	0x201A,         // 0x82 ‚ single low-9 quotation mark
+	0x0192,         // 0x83 ƒ latin small letter f with hook
+	0x201E,         // 0x84 „ double low-9 quotation mark
+	0x2026,         // 0x85 … horizontal ellipsis
+	0x2020,         // 0x86 † dagger
+	0x2021,         // 0x87 ‡ double dagger
+	0x02C6,         // 0x88 ˆ modifier letter circumflex accent
+	0x2030,         // 0x89 ‰ per mille sign
+	0x0160,         // 0x8A Š latin capital letter S with caron
+	0x2039,         // 0x8B ‹ single left-pointing angle quotation mark
+	0x0152,         // 0x8C Œ latin capital ligature OE
+	utf8.RuneError, // 0x8D undefined
+	0x017D,         // 0x8E Ž latin capital letter Z with caron
+	utf8.RuneError, // 0x8F undefined
+	utf8.RuneError, // 0x90 undefined
+	0x2018,         // 0x91 ‘ left single quotation mark
+	0x2019,         // 0x92 ’ right single quotation mark
+	0x201C,         // 0x93 “ left double quotation mark
+	0x201D,         // 0x94 ” right double quotation mark
+	0x2022,         // 0x95 • bullet
+	0x2013,         // 0x96 – en dash
+	0x2014,         // 0x97 — em dash
+	0x02DC,         // 0x98 ˜ small tilde
+	0x2122,         // 0x99 ™ trade mark sign
+	0x0161,         // 0x9A š latin small letter s with caron
+	0x203A,         // 0x9B › single right-pointing angle quotation mark
+	0x0153,         // 0x9C œ latin small ligature oe
+	utf8.RuneError, // 0x9D undefined
+	0x017E,         // 0x9E ž latin small letter z with caron
+	0x0178,         // 0x9F Ÿ latin capital letter Y with diaeresis
+}
+
+func decodeWindows1252(b []byte) []rune {
+	r := make([]rune, len(b))
+	for i, c := range b {
+		if c >= 0x80 && c <= 0x9F {
+			r[i] = windows1252High[c-0x80]
+			continue
+		}
+		r[i] = rune(c)
+	}
+	return r
 }
 
 func rssLink(ls []xmlLink) string {

@@ -212,7 +212,7 @@ export function projectSidebarHeader(
 ): ProjectedSidebarHeader {
   if (!placements) return BUNDLED_SIDEBAR_HEADER;
   const resolved = resolveRegionPlacements(placements, formFactor, releasedSidebarHeaderSpec());
-  if (!resolved.fromServerResolved && !resolved.hasBucket) return BUNDLED_SIDEBAR_HEADER;
+  if (!resolved.live) return BUNDLED_SIDEBAR_HEADER;
 
   const rawBar: SidebarHeaderBarEntryID[] = [];
   const variants: Record<SidebarHeaderEntryID, SidebarHeaderVariant> = { ...DEFAULT_HEADER_VARIANTS };

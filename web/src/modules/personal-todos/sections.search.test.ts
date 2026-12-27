@@ -1,9 +1,9 @@
 // D2 (#24893): what a Personal To-dos search matches.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { todoID } from "../../lib/ids-wire";
 import type { TodoBoardDue } from "../../lib/todo-board-wire";
 import type { PersonalTodo } from "./api";
-import { buildDueGroups, matchesPersonalSearch } from "./sections";
+import { buildDueGroups, calendarModeAt, matchesPersonalSearch } from "./sections";
 
 const item = (over: Partial<PersonalTodo>): PersonalTodo => ({ id: "todo_x", title: "", created_at: "", updated_at: "", ...over });
 
@@ -48,5 +48,24 @@ describe("buildDueGroups", () => {
   it("counts the items shown while a search narrows the list", () => {
     const { groups } = buildDueGroups(due, [shown[1], shown[3]], true);
     expect(groups.map((g) => g.count)).toEqual([1, 1]);
+  });
+});
+
+describe("calendarModeAt", () => {
+  it("falls back to month when localStorage.getItem throws", () => {
+    const stubStorage = {
+      getItem: vi.fn(() => {
+        throw new Error("SecurityError");
+      }),
+    };
+    const orig = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { value: stubStorage, configurable: true });
+    try {
+      expect(calendarModeAt([])).toBe("month");
+      expect(calendarModeAt(["calendar", "week"])).toBe("week");
+    } finally {
+      if (orig) Object.defineProperty(globalThis, "localStorage", orig);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    }
   });
 });

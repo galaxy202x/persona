@@ -43,6 +43,7 @@ type TaskProtection struct {
 	touched      time.Time
 	userCheck    bool
 	decisionWait bool
+	released     bool
 	unknown      bool
 }
 
@@ -55,6 +56,14 @@ func NewTaskProtection(open bool, touched time.Time, userCheck bool) TaskProtect
 // state that permits the completed tier to bypass the ordinary recent-update protection.
 func (t TaskProtection) WithDecisionWait(waiting bool) TaskProtection {
 	t.decisionWait = waiting
+	return t
+}
+
+// WithReleased marks a session with no active open to-do that was explicitly released by a task (for example,
+// superseded by a later stage or replacement worker). Such an idle worker uses the shorter completed-tier grace
+// instead of staying resident for the full idle window.
+func (t TaskProtection) WithReleased(released bool) TaskProtection {
+	t.released = released
 	return t
 }
 
@@ -191,7 +200,7 @@ func Closeable(c proto.Session, since, now time.Time, idle, done time.Duration, 
 	if c.Work != nil && (c.Work.Phase == proto.WorkBlocked || !c.Work.WakeAt.IsZero()) {
 		return Decision{}
 	}
-	if done > 0 && HasDoneEvidence(c) && (!task.open || task.decisionWait) && RetirableAfter(c, since, now, done) {
+	if done > 0 && ((HasDoneEvidence(c) && (!task.open || task.decisionWait)) || (!task.open && task.released)) && RetirableAfter(c, since, now, done) {
 		return Decision{close: true, tier: TierDone, quiet: Quiet(c, since, now)}
 	}
 	if idle <= 0 {

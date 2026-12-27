@@ -247,6 +247,39 @@ func TestDevelopmentCutoverIgnoresAnOrdinaryPackage(t *testing.T) {
 	}
 }
 
+// interruptDevelopmentCutover prepares a journal for the followed build and
+// returns a check that recovery has moved past this prepared attempt.
+func interruptDevelopmentCutover(t *testing.T, dir string, build update.Build, staged, next *DevelopmentImage) func() {
+	t.Helper()
+	pending, candidate := managerInstallState(dir), upgrade.NewCandidateID()
+	intent, err := upgrade.NewSwitchIntent(candidate, pending.BackupPath(candidate, time.Now()), []string{"manager"}, []string{staged.binary(dir)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := pending.Begin(intent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Only a live database yields a cutover plan, so the journal gets the followed build's part here.
+	journal := map[string]any{}
+	if _, err := update.Load(pending.DiagnosticPath(), &journal); err != nil {
+		t.Fatal(err)
+	}
+	journal["candidate_build"] = next.Target.Build
+	journal["cutover"] = []map[string]any{{"part": "manager", "identity": "database", "from_generation": 1}}
+	journal["standalone_manager"] = map[string]any{"path": next.binary(dir), "sha256": next.SHA256, "commit": next.Target.Commit,
+		"from_version": build.Version, "to_version": next.Target.Version}
+	if err := update.Save(pending.DiagnosticPath(), journal); err != nil {
+		t.Fatal(err)
+	}
+	return func() {
+		t.Helper()
+		if status, err := pending.Inspect(); err != nil || status.AttemptID() == id && status.Phase() == upgrade.Prepared() {
+			t.Fatalf("the interrupted cutover was not recovered: %v, %v", status.Phase(), err)
+		}
+	}
+}
+
 func TestManagerCutoverBindsTheServingDatabase(t *testing.T) {
 	useReferenceManager(t, "complete")
 	base := os.Getenv(dbtest.Env)

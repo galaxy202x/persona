@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of context-free network dial calls (net.Dial, net.DialTimeout, tls.Dial, tls.DialWithDialer and net/tls Dialer.Dial) in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Use net.Dialer.DialContext(ctx, network, address) or tls.Dialer.DialContext(ctx, network, address) instead. Static local Unix-domain socket dials (network \"unix\", \"unixgram\" or \"unixpacket\") are local IPC and are not counted.",
+  "files": {}
+}

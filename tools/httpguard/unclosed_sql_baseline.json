@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of unreleased database/sql rows, transactions and prepared statements in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. Close every rows/stmt with defer rows.Close() after checking the error, defer tx.Rollback() after Begin, and release the resource on every early-return path (or transfer ownership via return or a struct field). Do not defer Close inside a loop body; close each row set at the end of its iteration.",
+  "files": {}
+}

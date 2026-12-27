@@ -74,14 +74,28 @@ export function stripAnsiEscapes(input: string): string {
       i++;
       while (i < input.length) {
         const c = input.charCodeAt(i);
+        if (c < 0x30 || c > 0x3f) break;
         i++;
-        if (c >= 0x40 && c <= 0x7e) break;
       }
-    } else if (next === ']') {
+      while (i < input.length) {
+        const c = input.charCodeAt(i);
+        if (c < 0x20 || c > 0x2f) break;
+        i++;
+      }
+      if (i < input.length) {
+        const c = input.charCodeAt(i);
+        if (c >= 0x40 && c <= 0x7e) {
+          i++;
+        }
+      }
+    } else if (next === ']' || next === 'P' || next === 'X' || next === '^' || next === '_') {
       i++;
       while (i < input.length) {
         const c = input.charCodeAt(i);
-        if (c === 0x07) {
+        if (c === 0x0a || c === 0x0d) {
+          break;
+        }
+        if (c === 0x07 || c === 0x9c) {
           i++;
           break;
         }
@@ -91,10 +105,18 @@ export function stripAnsiEscapes(input: string): string {
         }
         i++;
       }
-    } else if (next === '(' || next === ')' || next === '*' || next === '+') {
-      i = Math.min(input.length, i + 2);
     } else {
-      i++;
+      while (i < input.length) {
+        const c = input.charCodeAt(i);
+        if (c < 0x20 || c > 0x2f) break;
+        i++;
+      }
+      if (i < input.length) {
+        const c = input.charCodeAt(i);
+        if (c >= 0x30 && c <= 0x7e) {
+          i++;
+        }
+      }
     }
   }
   return out;
@@ -239,9 +261,15 @@ export function stripNotebookHtmlToText(html: string): string {
   return s.trim();
 }
 
+function hasOwn(obj: Record<string, Object>, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 export function foldNotebookOutputLines(text: string, maxLines: number = NOTEBOOK_FOLDED_LINES): FoldedLinesResult {
-  const limit = maxLines > 0 ? maxLines : NOTEBOOK_FOLDED_LINES;
-  const normalized = text.endsWith('\n') ? text.slice(0, -1) : text;
+  const parsedLimit = Number.isFinite(maxLines) ? Math.floor(maxLines) : 0;
+  const limit = parsedLimit > 0 ? parsedLimit : NOTEBOOK_FOLDED_LINES;
+  const lf = text.replace(/\r\n?/g, '\n');
+  const normalized = lf.endsWith('\n') ? lf.slice(0, -1) : lf;
   if (!normalized) {
     return { text: '', totalLines: 0, folded: false };
   }
@@ -285,7 +313,7 @@ function parseOutput(rawOutput: Object): NotebookOutput | undefined {
     return {
       kind: 'stream',
       streamName: name,
-      text: asText(obj['text']),
+      text: stripAnsiEscapes(asText(obj['text'])),
       html: '',
       plainText: '',
       mime: '',
@@ -297,7 +325,7 @@ function parseOutput(rawOutput: Object): NotebookOutput | undefined {
   }
   if (outputType === 'error') {
     const ename = typeof obj['ename'] === 'string' ? obj['ename'] as string : 'Error';
-    const evalue = typeof obj['evalue'] === 'string' ? obj['evalue'] as string : '';
+    const evalue = typeof obj['evalue'] === 'string' ? stripAnsiEscapes(obj['evalue'] as string) : '';
     const traceRaw = Array.isArray(obj['traceback']) ? obj['traceback'] as Object[] : [];
     const traceLines: string[] = [];
     for (let i = 0; i < traceRaw.length; i++) {
@@ -324,7 +352,7 @@ function parseOutput(rawOutput: Object): NotebookOutput | undefined {
     const imageMimes: string[] = ['image/png', 'image/jpeg', 'image/gif'];
     for (let i = 0; i < imageMimes.length; i++) {
       const mime = imageMimes[i];
-      if (data[mime] !== undefined) {
+      if (hasOwn(data, mime) && data[mime] !== undefined && data[mime] !== null) {
         const b64 = asText(data[mime]).replace(/[\r\n\s]+/g, '');
         if (b64) {
           return {
@@ -342,37 +370,43 @@ function parseOutput(rawOutput: Object): NotebookOutput | undefined {
         }
       }
     }
-    const plain = data['text/plain'] !== undefined ? asText(data['text/plain']) : '';
-    if (data['text/html'] !== undefined) {
+    const hasPlain = hasOwn(data, 'text/plain') && data['text/plain'] !== undefined && data['text/plain'] !== null;
+    const plain = hasPlain ? stripAnsiEscapes(asText(data['text/plain'])) : '';
+    if (hasOwn(data, 'text/html') && data['text/html'] !== undefined && data['text/html'] !== null) {
       const html = asText(data['text/html']);
-      return {
-        kind: 'html',
-        streamName: '',
-        text: '',
-        html: html,
-        plainText: plain || stripNotebookHtmlToText(html),
-        mime: 'text/html',
-        base64: '',
-        errorName: '',
-        errorValue: '',
-        traceback: ''
-      };
+      if (html.trim().length > 0) {
+        return {
+          kind: 'html',
+          streamName: '',
+          text: '',
+          html: html,
+          plainText: plain.trim().length > 0 ? plain : stripNotebookHtmlToText(html),
+          mime: 'text/html',
+          base64: '',
+          errorName: '',
+          errorValue: '',
+          traceback: ''
+        };
+      }
     }
-    if (data['text/markdown'] !== undefined) {
-      return {
-        kind: 'text',
-        streamName: '',
-        text: asText(data['text/markdown']),
-        html: '',
-        plainText: '',
-        mime: 'text/markdown',
-        base64: '',
-        errorName: '',
-        errorValue: '',
-        traceback: ''
-      };
+    if (hasOwn(data, 'text/markdown') && data['text/markdown'] !== undefined && data['text/markdown'] !== null) {
+      const md = asText(data['text/markdown']);
+      if (md.trim().length > 0) {
+        return {
+          kind: 'text',
+          streamName: '',
+          text: md,
+          html: '',
+          plainText: '',
+          mime: 'text/markdown',
+          base64: '',
+          errorName: '',
+          errorValue: '',
+          traceback: ''
+        };
+      }
     }
-    if (data['text/plain'] !== undefined) {
+    if (hasPlain) {
       return {
         kind: 'text',
         streamName: '',
@@ -409,10 +443,9 @@ export function parseNotebook(rawJson: string): NotebookDocument {
   const metadata = asRecord(root['metadata']);
   const langInfo = metadata ? asRecord(metadata['language_info']) : undefined;
   const kernelspec = metadata ? asRecord(metadata['kernelspec']) : undefined;
-  const language =
-    (langInfo && typeof langInfo['name'] === 'string' && (langInfo['name'] as string)) ||
-    (kernelspec && typeof kernelspec['language'] === 'string' && (kernelspec['language'] as string)) ||
-    'python';
+  const langInfoName = langInfo && typeof langInfo['name'] === 'string' ? (langInfo['name'] as string).trim() : '';
+  const kernelLang = kernelspec && typeof kernelspec['language'] === 'string' ? (kernelspec['language'] as string).trim() : '';
+  const language = langInfoName || kernelLang || 'python';
 
   const rawCells = root['cells'] as Object[];
   const cells: NotebookCell[] = [];

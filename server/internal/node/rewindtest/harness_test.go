@@ -81,6 +81,7 @@ func argAfter(argv []string, flag string) string {
 // the ones after it wait, as they do in Claude Code's queue. While it runs, "late" has a line written just before the first cancel is
 // answered, which is then too late: that very message ("waiting") or one Claude Code started itself ("other"); and with "deaf" it
 // says nothing of a message that arrives and answers no cancel. A run that finds "slow" does not start before it is gone.
+// With "own" it is busy with a turn it began itself, so a message waits though the node thinks it idle.
 // With "written" it writes one more reply of these words when it is stopped.
 func fakeClaude(home string, argv []string) int {
 	if slices.Contains(argv, "--version") {
@@ -173,7 +174,7 @@ func fakeClaude(home string, argv []string) int {
 				continue
 			}
 			lifecycle(m.UUID, "queued")
-			if running != "" {
+			if running != "" || knob("own") != "" {
 				continue
 			}
 			lifecycle(m.UUID, "started")

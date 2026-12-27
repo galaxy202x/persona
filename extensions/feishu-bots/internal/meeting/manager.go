@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"regexp"
 	"strings"
 	"sync"
@@ -49,6 +50,23 @@ const (
 	pollErrorLogMinInterval = 60 * time.Second
 	defaultSummaryPollEvery = 2 * time.Second
 	maxPersistedErrorRunes  = 400
+	maxEndReasonRunes       = 128
+
+	// Poll-driven meeting end confirmation thresholds: require consecutive confirmations
+	// before calling BotLeaveMeeting + finalize so a single transient Feishu VC poll glitch
+	// (especially right after Hub rolling restart recovery) never causes premature leave.
+	defaultPollEndConfirmCount = 2
+	// Ambiguous/borderline VC error codes (e.g. 122001 "meeting status unexpected" or 20001)
+	// or the very first immediate poll after restart recovery require one extra confirmation.
+	defaultPollEndStrictConfirmCount = 3
+	defaultPollEndConfirmDelay       = 2 * time.Second
+
+	// Bounded retry parameters for transient Hub errors (HTTP 502/503/504, launchers_pending,
+	// connection refused/reset/EOF) during post-meeting summary generation.
+	defaultSummaryRetryMaxAttempts = 5 // 1 initial + up to 4 retries (~75s total backoff budget)
+	defaultSummaryRetryInitialWait = 5 * time.Second
+	defaultSummaryRetryMaxWait     = 30 * time.Second
+
 	missingVCPermissionHint = "请检查飞书开放平台权限：为该机器人开通 vc:meeting.meetingevent:read 权限，并订阅 vc.bot.meeting_activity_v1、vc.bot.meeting_ended_v1 事件后重新发布应用。"
 )
 
@@ -80,15 +98,21 @@ type Manager struct {
 	hub   *hub.Client
 	logf  func(string, ...any)
 
-	now                func() time.Time
-	pollInterval       time.Duration
-	qaPollInterval     time.Duration
-	summaryPollEvery   time.Duration
-	statePersistEveryN int
-	statePersistWindow time.Duration
-	pollErrLogWindow   time.Duration
-	calendarRefresh    CalendarTokenRefresher
-	tokenRefusedCode   map[int]bool
+	now                     func() time.Time
+	pollInterval            time.Duration
+	qaPollInterval          time.Duration
+	summaryPollEvery        time.Duration
+	pollEndConfirmCount     int
+	pollEndStrictConfirm    int
+	pollEndConfirmDelay     time.Duration
+	summaryRetryMaxAttempts int
+	summaryRetryInitialWait time.Duration
+	summaryRetryMaxWait     time.Duration
+	statePersistEveryN      int
+	statePersistWindow      time.Duration
+	pollErrLogWindow        time.Duration
+	calendarRefresh         CalendarTokenRefresher
+	tokenRefusedCode        map[int]bool
 
 	mu                 sync.Mutex
 	shutdownCtx        context.Context           // host/plugin lifecycle context; cancellation detaches watchLoops without leaving or finalizing
@@ -241,10 +265,29 @@ type activeSession struct {
 	lastPollErrText        string
 	lastPollErrLogAt       time.Time
 	hasPollError           bool
+	endReason              string
 	detached               bool
 	finalized              bool
 
 	qaWG sync.WaitGroup
+}
+
+func (sess *activeSession) setEndReason(reason string) {
+	reason = sanitizeEndReason(reason)
+	if reason == "" {
+		return
+	}
+	sess.mu.Lock()
+	if sess.endReason == "" {
+		sess.endReason = reason
+	}
+	sess.mu.Unlock()
+}
+
+func (sess *activeSession) currentEndReason() string {
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.endReason
 }
 
 func (sess *activeSession) recordSnapshot() store.MeetingRecord {
@@ -259,16 +302,22 @@ func NewManager(st *store.Store, hc *hub.Client, logf func(string, ...any)) *Man
 		logf = func(string, ...any) {}
 	}
 	return &Manager{
-		store:              st,
-		hub:                hc,
-		logf:               logf,
-		now:                time.Now,
-		pollInterval:       defaultPollInterval,
-		qaPollInterval:     defaultQAPollInterval,
-		summaryPollEvery:   defaultSummaryPollEvery,
-		statePersistEveryN: statePersistEveryNLines,
-		statePersistWindow: statePersistMinInterval,
-		pollErrLogWindow:   pollErrorLogMinInterval,
+		store:                   st,
+		hub:                     hc,
+		logf:                    logf,
+		now:                     time.Now,
+		pollInterval:            defaultPollInterval,
+		qaPollInterval:          defaultQAPollInterval,
+		summaryPollEvery:        defaultSummaryPollEvery,
+		pollEndConfirmCount:     defaultPollEndConfirmCount,
+		pollEndStrictConfirm:    defaultPollEndStrictConfirmCount,
+		pollEndConfirmDelay:     defaultPollEndConfirmDelay,
+		summaryRetryMaxAttempts: defaultSummaryRetryMaxAttempts,
+		summaryRetryInitialWait: defaultSummaryRetryInitialWait,
+		summaryRetryMaxWait:     defaultSummaryRetryMaxWait,
+		statePersistEveryN:      statePersistEveryNLines,
+		statePersistWindow:      statePersistMinInterval,
+		pollErrLogWindow:        pollErrorLogMinInterval,
 		tokenRefusedCode: map[int]bool{
 			99991661: true,
 			99991663: true,
@@ -730,17 +779,21 @@ func (m *Manager) RecoverActiveMeetings(
 			}
 			leaveMeeting := remaining <= 0 && !m.isMeetingHeldByActiveOrJoining(rec.MeetingID, rec.MeetingNo)
 			reason := "expired"
+			endReason := "recover_stale:expired"
 			if remaining > 0 {
 				if !hasBot || !bot.Enabled {
 					reason = "bot unavailable or disabled"
+					endReason = "recover_stale:bot_unavailable"
 				} else if strings.TrimSpace(rec.MeetingID) == "" {
 					reason = "missing meeting_id"
+					endReason = "recover_stale:missing_meeting_id"
 				} else {
 					reason = "bot credentials unavailable"
+					endReason = "recover_stale:credentials_unavailable"
 				}
 			}
 			m.logf("feishu-bots [%s]: converging stale active meeting %s (%s) to ended (%s, lines=%d)", rec.BotID, rec.ID, rec.MeetingID, reason, len(entries))
-			m.convergeStaleRecord(rec, bot, hasBot, client, entries, leaveMeeting)
+			m.convergeStaleRecord(rec, bot, hasBot, client, entries, leaveMeeting, endReason)
 			continue
 		}
 
@@ -816,7 +869,7 @@ func (m *Manager) RecoverActiveMeetings(
 		if conflict {
 			cancel()
 			m.logf("feishu-bots [%s]: converging duplicate active meeting %s (%s) to ended", rec.BotID, rec.ID, rec.MeetingID)
-			m.convergeStaleRecord(rec, bot, hasBot, client, entries, false)
+			m.convergeStaleRecord(rec, bot, hasBot, client, entries, false, "recover_stale:duplicate")
 			continue
 		}
 
@@ -895,7 +948,7 @@ func (m *Manager) isMeetingHeldByActiveOrJoining(meetingID, meetingNo string) bo
 	return false
 }
 
-func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConfig, hasBot bool, client *feishu.Client, entries []transcriptEntry, leaveMeeting bool) {
+func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConfig, hasBot bool, client *feishu.Client, entries []transcriptEntry, leaveMeeting bool, endReason string) {
 	if m.isRecordOwnedByActiveSession(rec) {
 		return
 	}
@@ -909,6 +962,11 @@ func (m *Manager) convergeStaleRecord(rec store.MeetingRecord, bot store.BotConf
 
 	lines := formatTranscriptLines(entries)
 	rec.Status = "ended"
+	if sanitized := sanitizeEndReason(endReason); sanitized != "" {
+		rec.EndReason = sanitized
+	} else if rec.EndReason == "" {
+		rec.EndReason = "recover_stale:unknown"
+	}
 	if rec.EndedAt.IsZero() {
 		rec.EndedAt = m.now().UTC()
 	}
@@ -974,6 +1032,7 @@ func (m *Manager) OnMeetingEnded(meetingID string) {
 	sess := m.activeByMeeting[meetingID]
 	m.mu.Unlock()
 	if sess != nil {
+		sess.setEndReason("event:vc.bot.meeting_ended_v1")
 		sess.cancel()
 	}
 }
@@ -991,6 +1050,7 @@ func (m *Manager) Leave(ctx context.Context, botID, meetingID string) error {
 	if sess == nil {
 		return nil
 	}
+	sess.setEndReason("manual_leave")
 	sess.cancel()
 	return sess.client.BotLeaveMeeting(ctx, sess.record.MeetingID)
 }
@@ -1246,9 +1306,75 @@ func (m *Manager) watchLoop(ctx, shutdownCtx context.Context, sess *activeSessio
 	maxDeadline := time.NewTimer(deadline)
 	defer maxDeadline.Stop()
 
-	pollOnce := func() bool {
+	confirmCount := m.pollEndConfirmCount
+	if confirmCount <= 0 {
+		confirmCount = defaultPollEndConfirmCount
+	}
+	strictConfirmCount := m.pollEndStrictConfirm
+	if strictConfirmCount < confirmCount {
+		strictConfirmCount = max(confirmCount, defaultPollEndStrictConfirmCount)
+	}
+	confirmDelay := m.pollEndConfirmDelay
+	if confirmDelay <= 0 {
+		confirmDelay = defaultPollEndConfirmDelay
+	}
+	if interval < confirmDelay {
+		confirmDelay = interval
+	}
+
+	var (
+		pendingEndCount  int
+		pendingEndWhy    string
+		pendingEndStrict bool
+		confirmTimer     *time.Timer
+		confirmCh        <-chan time.Time
+	)
+	stopConfirmTimer := func() {
+		if confirmTimer != nil {
+			if !confirmTimer.Stop() {
+				select {
+				case <-confirmTimer.C:
+				default:
+				}
+			}
+			confirmTimer = nil
+			confirmCh = nil
+		}
+	}
+	defer stopConfirmTimer()
+
+	resetPendingEnd := func() {
+		pendingEndCount = 0
+		pendingEndWhy = ""
+		pendingEndStrict = false
+		stopConfirmTimer()
+	}
+
+	recordPendingEnd := func(reason string, strict bool, isFirstRecoveredPoll bool) bool {
+		pendingEndCount++
+		pendingEndWhy = reason
+		if strict || isFirstRecoveredPoll {
+			pendingEndStrict = true
+		}
+		required := confirmCount
+		if pendingEndStrict {
+			required = strictConfirmCount
+		}
+		if pendingEndCount >= required {
+			stopConfirmTimer()
+			return true
+		}
+		m.logf("feishu-bots [%s]: meeting %s poll observed end signal (%s, %d/%d); deferring finalization for confirmation",
+			sess.bot.ID, sess.record.MeetingID, reason, pendingEndCount, required)
+		stopConfirmTimer()
+		confirmTimer = time.NewTimer(confirmDelay)
+		confirmCh = confirmTimer.C
+		return false
+	}
+
+	pollOnce := func(isFirstRecoveredPoll bool) bool {
 		if ctx.Err() != nil {
-			m.finalize(sess)
+			m.finalizeWithReason(sess, sess.currentEndReason())
 			return true
 		}
 		if shutdownCtx.Err() != nil {
@@ -1262,40 +1388,80 @@ func (m *Manager) watchLoop(ctx, shutdownCtx context.Context, sess *activeSessio
 		pcancel()
 		if err != nil {
 			if ctx.Err() != nil {
-				m.finalize(sess)
+				m.finalizeWithReason(sess, sess.currentEndReason())
 				return true
 			}
 			if shutdownCtx.Err() != nil {
 				m.detach(sess)
 				return true
 			}
-			if isMeetingEndedError(err) {
-				m.logf("feishu-bots [%s]: meeting %s poll indicates meeting ended (%v); finalizing", sess.bot.ID, sess.record.MeetingID, err)
-				m.finalize(sess)
-				return true
+			if isEnded, reason, strict := classifyMeetingEndedError(err); isEnded {
+				if recordPendingEnd(reason, strict, isFirstRecoveredPoll) {
+					m.logf("feishu-bots [%s]: meeting %s poll confirmed meeting ended (%s, %v); finalizing",
+						sess.bot.ID, sess.record.MeetingID, reason, err)
+					m.finalizeWithReason(sess, reason)
+					return true
+				}
+				return false
 			}
+			// Non-ended transient/network/scope error: do not let a stale pending count carry over.
+			resetPendingEnd()
 			m.handlePollError(sess, err)
 			return false
 		}
 
+		sawActivityEnded := false
+		sawLiveActivity := false
 		for _, act := range activities {
-			if m.ingestActivity(sess, act) {
-				m.handlePollSuccess(sess, next)
-				m.finalize(sess)
-				return true
+			if act.IsEnded {
+				sawActivityEnded = true
+				continue
 			}
+			if strings.TrimSpace(act.Text) != "" {
+				sawLiveActivity = true
+			}
+			m.ingestActivity(sess, act)
 		}
 		m.handlePollSuccess(sess, next)
 		pageToken = next
-		if ended {
-			m.finalize(sess)
+
+		// If a push event or Leave canceled ctx during activity ingestion, honor it immediately.
+		if ctx.Err() != nil {
+			m.finalizeWithReason(sess, sess.currentEndReason())
 			return true
+		}
+
+		if sawActivityEnded {
+			// A poll-sourced activity_ended item still goes through confirmation unless
+			// confirmed on a subsequent poll, preventing a single stale/replayed item right
+			// after recovery from triggering premature leave.
+			if recordPendingEnd("poll:activity_ended", false, isFirstRecoveredPoll) {
+				m.logf("feishu-bots [%s]: meeting %s poll confirmed activity_ended; finalizing", sess.bot.ID, sess.record.MeetingID)
+				m.finalizeWithReason(sess, "poll:activity_ended")
+				return true
+			}
+			return false
+		}
+		if ended {
+			if recordPendingEnd("poll:meeting_status_ended", false, isFirstRecoveredPoll) {
+				m.logf("feishu-bots [%s]: meeting %s poll confirmed meeting_status_ended; finalizing", sess.bot.ID, sess.record.MeetingID)
+				m.finalizeWithReason(sess, "poll:meeting_status_ended")
+				return true
+			}
+			return false
+		}
+
+		// Clean live poll response clears any pending unconfirmed end signal.
+		if pendingEndCount > 0 {
+			m.logf("feishu-bots [%s]: meeting %s live poll cleared pending end signal (%s, live_activity=%v)",
+				sess.bot.ID, sess.record.MeetingID, pendingEndWhy, sawLiveActivity)
+			resetPendingEnd()
 		}
 		return false
 	}
 
 	if immediatePoll {
-		if pollOnce() {
+		if pollOnce(true) {
 			return
 		}
 	}
@@ -1303,51 +1469,81 @@ func (m *Manager) watchLoop(ctx, shutdownCtx context.Context, sess *activeSessio
 	for {
 		select {
 		case <-ctx.Done():
-			m.finalize(sess)
+			m.finalizeWithReason(sess, sess.currentEndReason())
 			return
 		case <-shutdownCtx.Done():
 			if ctx.Err() != nil {
-				m.finalize(sess)
+				m.finalizeWithReason(sess, sess.currentEndReason())
 				return
 			}
 			m.detach(sess)
 			return
 		case <-maxDeadline.C:
-			m.finalize(sess)
+			m.finalizeWithReason(sess, "max_duration")
 			return
+		case <-confirmCh:
+			confirmTimer = nil
+			confirmCh = nil
+			if pollOnce(false) {
+				return
+			}
 		case <-ticker.C:
-			if pollOnce() {
+			if pollOnce(false) {
 				return
 			}
 		}
 	}
 }
 
-func isMeetingEndedError(err error) bool {
+var (
+	code20001Re  = regexp.MustCompile(`(?i)\bcode\s*[:=]\s*20001\b`)
+	code131006Re = regexp.MustCompile(`(?i)\bcode\s*[:=]\s*131006\b`)
+	code122001Re = regexp.MustCompile(`(?i)\bcode\s*[:=]\s*122001\b`)
+	http404Re    = regexp.MustCompile(`(?i)\b(?:http|status)\s+404\b|\b404\s+not\s+found\b`)
+)
+
+// classifyMeetingEndedError inspects a Feishu VC API error and reports:
+//   - ended: whether the error indicates the meeting has ended or the bot is no longer in it;
+//   - reason: a concise, sanitized end_reason token (e.g. "poll:api_error:131006");
+//   - strict: whether the signal is borderline/ambiguous (e.g. 122001 "meeting status unexpected"
+//     or generic 20001) and should require extra consecutive poll confirmation before leaving.
+func classifyMeetingEndedError(err error) (ended bool, reason string, strict bool) {
 	if err == nil {
-		return false
+		return false, "", false
 	}
 	var apiErr *feishu.APIError
 	if errors.As(err, &apiErr) {
 		switch apiErr.Code {
-		case 20001, 121001, 121002, 121004, 121005, 121006, 121008, 122001, 131006:
-			return true
+		case 121001, 121002, 121004, 121005, 121006, 121008, 131006:
+			return true, fmt.Sprintf("poll:api_error:%d", apiErr.Code), false
+		case 20001, 122001:
+			// 122001 ("meeting status unexpected") and 20001 can appear transiently on long meetings
+			// or right after recovery, so require stricter consecutive confirmation.
+			return true, fmt.Sprintf("poll:api_error:%d", apiErr.Code), true
 		}
 	}
 	raw := err.Error()
 	lower := strings.ToLower(raw)
-	if strings.Contains(raw, "20001") || strings.Contains(raw, "131006") {
-		return true
+	if code131006Re.MatchString(raw) {
+		return true, "poll:api_error:131006", false
 	}
-	if strings.Contains(lower, "http 404") || strings.Contains(lower, "status 404") || strings.Contains(lower, "404 not found") {
-		return true
+	if code122001Re.MatchString(raw) {
+		return true, "poll:api_error:122001", true
+	}
+	if code20001Re.MatchString(raw) {
+		return true, "poll:api_error:20001", true
+	}
+	if http404Re.MatchString(lower) {
+		return true, "poll:api_error:http_404", false
+	}
+	if strings.Contains(lower, "meeting status unexpected") {
+		return true, "poll:api_error:122001", true
 	}
 	for _, marker := range []string{
 		"meeting has ended",
 		"meeting already ended",
 		"meeting is ended",
 		"meeting ended",
-		"meeting status unexpected",
 		"meeting not found",
 		"meeting does not exist",
 		"meeting not exist",
@@ -1358,7 +1554,7 @@ func isMeetingEndedError(err error) bool {
 		"not in the meeting",
 	} {
 		if strings.Contains(lower, marker) {
-			return true
+			return true, "poll:api_error:ended_text", false
 		}
 	}
 	for _, zh := range []string{
@@ -1369,10 +1565,39 @@ func isMeetingEndedError(err error) bool {
 		"已离开会议",
 	} {
 		if strings.Contains(raw, zh) {
-			return true
+			return true, "poll:api_error:ended_text", false
 		}
 	}
-	return false
+	return false, "", false
+}
+
+func isMeetingEndedError(err error) bool {
+	ended, _, _ := classifyMeetingEndedError(err)
+	return ended
+}
+
+func sanitizeEndReason(reason string) string {
+	reason = strings.TrimSpace(reason)
+	if reason == "" {
+		return ""
+	}
+	reason = proactive.SanitizeOutbound(reason)
+	// Strip control characters and collapse whitespace so persisted reasons stay concise and single-line.
+	var b strings.Builder
+	b.Grow(len(reason))
+	for _, r := range reason {
+		if r < 0x20 || r == 0x7f {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	cleaned := strings.Join(strings.Fields(b.String()), " ")
+	runes := []rune(cleaned)
+	if len(runes) > maxEndReasonRunes {
+		return strings.TrimSpace(string(runes[:maxEndReasonRunes]))
+	}
+	return cleaned
 }
 
 func isPermissionScopeError(err error) bool {
@@ -1524,6 +1749,11 @@ func (m *Manager) handlePollSuccess(sess *activeSession, nextPageToken string) {
 // push or fallback polling. Returns true if the meeting ended.
 func (m *Manager) ingestActivity(sess *activeSession, ev feishu.MeetingActivityEvent) bool {
 	if ev.IsEnded {
+		if strings.EqualFold(strings.TrimSpace(ev.Source), "push") {
+			sess.setEndReason("event:vc.bot.meeting_activity_v1:ended")
+		} else {
+			sess.setEndReason("poll:activity_ended")
+		}
 		sess.cancel()
 		return true
 	}
@@ -2054,6 +2284,10 @@ func (m *Manager) detach(sess *activeSession) {
 }
 
 func (m *Manager) finalize(sess *activeSession) {
+	m.finalizeWithReason(sess, sess.currentEndReason())
+}
+
+func (m *Manager) finalizeWithReason(sess *activeSession, reason string) {
 	// Acquire persistMu first so any in-flight ingestActivity / handlePoll* / Q&A
 	// state save completes before we mark finalized and snapshot the final record.
 	sess.persistMu.Lock()
@@ -2064,8 +2298,18 @@ func (m *Manager) finalize(sess *activeSession) {
 		return
 	}
 	sess.finalized = true
+	if sanitized := sanitizeEndReason(reason); sanitized != "" {
+		if sess.endReason == "" {
+			sess.endReason = sanitized
+		}
+	}
+	effectiveReason := sanitizeEndReason(sess.endReason)
+	if effectiveReason == "" {
+		effectiveReason = "unknown"
+	}
 	lines := formatTranscriptLines(sess.transcript)
 	rec := sess.record
+	rec.EndReason = effectiveReason
 	botOpenID := sess.botOpenID
 	participants := sess.participants.clone()
 	for _, e := range sess.transcript {
@@ -2114,6 +2358,58 @@ func (m *Manager) finalize(sess *activeSession) {
 	}
 }
 
+// isTransientHubSummaryError reports whether a Hub summary StartConversation or
+// WaitForAnswer error is a transient rolling-restart / gateway / transport failure
+// that should be retried with bounded backoff.
+func isTransientHubSummaryError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	for _, marker := range []string{
+		"http 502",
+		"http 503",
+		"http 504",
+		"bad gateway",
+		"service unavailable",
+		"gateway timeout",
+		"launchers_pending",
+		"probe did not answer",
+		"connection refused",
+		"connection reset by peer",
+		"broken pipe",
+		"unexpected eof",
+		": eof",
+		"conversation ended with status error",
+		"conversation ended with status failed",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
+}
+
 func (m *Manager) generateAndDeliverSummary(
 	rec store.MeetingRecord,
 	bot store.BotConfig,
@@ -2149,7 +2445,10 @@ func (m *Manager) generateAndDeliverSummary(
 		pollEvery = defaultSummaryPollEvery
 	}
 
-	sctx, scancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	// Bind summary generation to shutdownCtx so plugin shutdown aborts retry sleeps cleanly
+	// instead of blocking teardown, while capping overall work to 4 minutes.
+	parentCtx := m.currentShutdownContext()
+	sctx, scancel := context.WithTimeout(parentCtx, 4*time.Minute)
 	defer scancel()
 
 	sumReq := hub.StartRequest{
@@ -2160,18 +2459,62 @@ func (m *Manager) generateAndDeliverSummary(
 		Model:     strings.TrimSpace(bot.Meeting.Model),
 		Effort:    strings.TrimSpace(bot.Meeting.Effort),
 	}
-	ref, err := m.hub.StartConversation(sctx, sumReq)
-	if err != nil && sumReq.Effort != "" && isUnsupportedStartEffortError(err) {
-		m.logf("feishu-bots [%s]: meeting %s summary launcher rejected effort=%q (%v); retrying without explicit effort", bot.ID, rec.MeetingID, sumReq.Effort, err)
-		sumReq.Effort = ""
+
+	maxAttempts := m.summaryRetryMaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = defaultSummaryRetryMaxAttempts
+	}
+	backoff := m.summaryRetryInitialWait
+	if backoff <= 0 {
+		backoff = defaultSummaryRetryInitialWait
+	}
+	maxWait := m.summaryRetryMaxWait
+	if maxWait <= 0 {
+		maxWait = defaultSummaryRetryMaxWait
+	}
+
+	// Also guard against a transient launcher/session crash right after StartConversation
+	// succeeds during a rolling cutover (e.g. "conversation ended with status error/failed").
+	var ans string
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		var (
+			ref hub.SessionRef
+			err error
+		)
 		ref, err = m.hub.StartConversation(sctx, sumReq)
-	}
-	if err != nil {
-		return "", fmt.Errorf("StartConversation: %w", err)
-	}
-	ans, err := m.hub.WaitForAnswer(sctx, ref, "", pollEvery, nil)
-	if err != nil {
-		return "", fmt.Errorf("WaitForAnswer: %w", err)
+		if err != nil && sumReq.Effort != "" && isUnsupportedStartEffortError(err) {
+			m.logf("feishu-bots [%s]: meeting %s summary launcher rejected effort=%q (%v); retrying without explicit effort", bot.ID, rec.MeetingID, sumReq.Effort, err)
+			sumReq.Effort = ""
+			ref, err = m.hub.StartConversation(sctx, sumReq)
+		}
+		if err != nil {
+			if attempt >= maxAttempts || !isTransientHubSummaryError(err) || sctx.Err() != nil {
+				return "", fmt.Errorf("StartConversation: %w", err)
+			}
+			wait := min(backoff, maxWait)
+			m.logf("feishu-bots [%s]: meeting %s summary StartConversation transient error (attempt %d/%d, retry in %s): %v",
+				bot.ID, rec.MeetingID, attempt, maxAttempts, wait, err)
+			if sleepErr := sleepWithContext(sctx, wait); sleepErr != nil {
+				return "", fmt.Errorf("StartConversation: %w", err)
+			}
+			backoff = min(backoff*2, maxWait)
+			continue
+		}
+
+		ans, err = m.hub.WaitForAnswer(sctx, ref, "", pollEvery, nil)
+		if err == nil {
+			break
+		}
+		if attempt >= maxAttempts || !isTransientHubSummaryError(err) || sctx.Err() != nil {
+			return "", fmt.Errorf("WaitForAnswer: %w", err)
+		}
+		wait := min(backoff, maxWait)
+		m.logf("feishu-bots [%s]: meeting %s summary WaitForAnswer transient error (attempt %d/%d, retry in %s): %v",
+			bot.ID, rec.MeetingID, attempt, maxAttempts, wait, err)
+		if sleepErr := sleepWithContext(sctx, wait); sleepErr != nil {
+			return "", fmt.Errorf("WaitForAnswer: %w", err)
+		}
+		backoff = min(backoff*2, maxWait)
 	}
 	targetChatID := ""
 	for _, candidate := range []string{strings.TrimSpace(rec.SummaryChatID), strings.TrimSpace(bot.Meeting.SummaryChatID)} {

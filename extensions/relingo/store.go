@@ -8,6 +8,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 const (
@@ -237,31 +239,7 @@ func (s *store) flush() {
 		return
 	}
 	raw = append(raw, '\n')
-	f, err := os.CreateTemp(filepath.Dir(s.path), stateFile+".tmp-*")
-	if err != nil {
-		s.logf("state: %v", err)
-		return
-	}
-	tmp := f.Name()
-	if err := f.Chmod(0o600); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		s.logf("state: %v", err)
-		return
-	}
-	if _, err := f.Write(raw); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		s.logf("state: %v", err)
-		return
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		s.logf("state: %v", err)
-		return
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		_ = os.Remove(tmp)
+	if err := pluginkit.WriteFileAtomic(s.path, raw, 0o600); err != nil {
 		s.logf("state: %v", err)
 	}
 }

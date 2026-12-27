@@ -132,8 +132,10 @@ it("renders core/message.background-activity as a clean redirect anchor to the B
   }
 });
 
-it("counts adopted footer pins before context filtering and exempts unadopted defaults from a zero limit", async () => {
-  const { initI18n } = await import("../../../../../i18n");
+it("counts all pinned footer actions before context filtering and collapses unadopted defaults under a zero limit", async () => {
+  const { act } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { initI18n, t } = await import("../../../../../i18n");
   await initI18n("en");
   const scope = uIPlacementScope("web:regular");
   const regionId = uIPlacementRegionID("core/message.footer");
@@ -185,26 +187,272 @@ it("counts adopted footer pins before context filtering and exempts unadopted de
     return scene.querySelector<HTMLElement>('[data-uil-slot="core/message.footer"]')!;
   };
 
-  // translate is inactive on the sample reply and leaves the inline bar only after it has spent the fourth slot.
+  // translate is inactive on the sample reply and leaves the inline bar only after it has spent the fourth slot,
+  // spilling the fifth non-exempt button (pin) while core/message.turn-usage stays pinned and exempt from the cap.
   const fullAdoption = buildSource([
     "core/message.copy", "core/message.fork", "core/message.quote",
-    "core/message.translate", "core/message.turn-usage",
+    "core/message.translate", "core/message.turn-usage", "core/message.pin",
   ], 4);
   const fullResolved = resolveMessageFooterPlacements(fullAdoption, "regular");
-  expect(fullResolved.visibility["core/message.turn-usage"]).toBe("more");
+  expect(fullResolved.visibility["core/message.pin"]).toBe("more");
+  expect(fullResolved.visibility["core/message.turn-usage"]).toBe("pinned");
   const fullFooter = renderFooter(fullAdoption);
-  expect(fullFooter.querySelector('[data-ui-placement="core/message.turn-usage"]')).toBeNull();
+  expect(fullFooter.querySelector('[data-ui-placement="core/message.pin"]')).toBeNull();
+  expect(fullFooter.querySelector('[data-ui-placement="core/message.turn-usage"]')).not.toBeNull();
   expect(fullFooter.querySelector('[data-ui-placement="core/message.copy"]')).not.toBeNull();
 
-  // With limit 0 only adopted pins spill; the untouched fork/quote/usage defaults stay exposed.
+  // With limit 0 every pinned button—adopted or not—spills into More, while core/message.turn-usage stays inline
+  // and is omitted from the preview More menu, matching resolveMessageFooterPlacements and ReplyBar.
   const partialAdoption = buildSource(["core/message.copy"], 0);
   const partialResolved = resolveMessageFooterPlacements(partialAdoption, "regular");
   expect(partialResolved.visibility["core/message.copy"]).toBe("more");
-  expect(partialResolved.visibility["core/message.fork"]).toBe("pinned");
+  expect(partialResolved.visibility["core/message.fork"]).toBe("more");
+  expect(partialResolved.visibility["core/message.quote"]).toBe("more");
+  expect(partialResolved.visibility["core/message.turn-usage"]).toBe("pinned");
   const partialFooter = renderFooter(partialAdoption);
   expect(partialFooter.querySelector('[data-ui-placement="core/message.copy"]')).toBeNull();
-  expect(partialFooter.querySelector('[data-ui-placement="core/message.fork"]')).not.toBeNull();
-  expect(partialFooter.querySelector('[data-ui-placement="core/message.quote"]')).not.toBeNull();
+  expect(partialFooter.querySelector('[data-ui-placement="core/message.fork"]')).toBeNull();
+  expect(partialFooter.querySelector('[data-ui-placement="core/message.quote"]')).toBeNull();
   expect(partialFooter.querySelector('[data-ui-placement="core/message.turn-usage"]')).not.toBeNull();
+
+  // Verify the spilled unadopted defaults (e.g. fork, quote) are reachable in the preview More menu,
+  // and core/message.turn-usage is never listed in More.
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    const { regionsById } = withNavigationPreferences(createWorkbenchProjection(partialAdoption)(scope, "regular"), [], false);
+    await act(async () => {
+      root.render(
+        <ChatScene
+          formFactor="regular"
+          chatLogicalWidth={820}
+          regionsById={regionsById}
+          activeRegionId={regionId}
+          focusedItemId={null}
+          showHidden={false}
+          onSelectZone={vi.fn()}
+          onSelectItem={vi.fn()}
+        />,
+      );
+    });
+    const moreBtn = host.querySelector<HTMLButtonElement>('[data-uil-slot="core/message.more"] button')!;
+    await act(async () => { moreBtn.click(); });
+    const menuLabels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent);
+    expect(menuLabels).toContain(t("settings-ui-layout.item_msg_copy"));
+    expect(menuLabels).toContain(t("settings-ui-layout.item_msg_branch"));
+    expect(menuLabels).toContain(t("settings-ui-layout.item_msg_quote"));
+    expect(menuLabels).not.toContain(t("settings-ui-layout.item_msg_usage"));
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    await initI18n("zh-Hans");
+  }
+});
+
+it.each(["regular", "compact"] as const)(
+  "exempts core/message.turn-usage from limit in ChatScene preview without spending a slot or listing it in More (%s)",
+  async (formFactor) => {
+    const { act } = await import("react");
+    const { createRoot } = await import("react-dom/client");
+    const { initI18n, t } = await import("../../../../../i18n");
+    await initI18n("en");
+    const scope = uIPlacementScope(`web:${formFactor}`);
+    const regionId = uIPlacementRegionID("core/message.footer");
+    const binding = { hosts: ["web"] };
+    const chatLogicalWidth = formFactor === "regular" ? 820 : 360;
+
+    const buildFooterSnapshot = (opts: {
+      entries: Array<{ id: string; visibility: "pinned" | "more" | "hidden" }>;
+      limit: number;
+      order?: readonly string[];
+    }): PublicPlacements => {
+      const bucket: UIPlacementBucket = {
+        scope,
+        region_id: regionId,
+        limit: opts.limit,
+        ...(opts.order ? { order: opts.order.map(uIPlacementID) } : {}),
+        entries: opts.entries.map(({ id, visibility }) => ({ id: uIPlacementID(id), binding, visibility })),
+      };
+      return {
+        layout: {
+          owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+          revision: uIPlacementRevision(`rev-usage-preview-${formFactor}-${opts.limit}`),
+          baseline: [bucket],
+          overrides: [],
+        },
+        effective: [bucket],
+        recommendation: {
+          digest: "footer-usage-rec",
+          baseline: [{
+            scope,
+            region_id: regionId,
+            entries: MESSAGE_FOOTER_ENTRY_IDS.map((id) => ({
+              id: uIPlacementID(id),
+              binding,
+              visibility: MESSAGE_FOOTER_DEFAULTS[id],
+            })),
+          }],
+        },
+      };
+    };
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const renderAndOpenMore = async (source: PublicPlacements) => {
+      const { regionsById } = withNavigationPreferences(createWorkbenchProjection(source)(scope, formFactor), [], false);
+      await act(async () => {
+        root.render(
+          <ChatScene
+            formFactor={formFactor}
+            chatLogicalWidth={chatLogicalWidth}
+            regionsById={regionsById}
+            activeRegionId={regionId}
+            focusedItemId={null}
+            showHidden={false}
+            onSelectZone={vi.fn()}
+            onSelectItem={vi.fn()}
+          />,
+        );
+      });
+      const footer = host.querySelector<HTMLElement>('[data-uil-slot="core/message.footer"]')!;
+      const moreBtn = host.querySelector<HTMLButtonElement>('[data-uil-slot="core/message.more"] button')!;
+      await act(async () => { moreBtn.click(); });
+      const menuLabels = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((el) => el.textContent);
+      // Close menu before next render.
+      await act(async () => { moreBtn.click(); });
+      return { footer, menuLabels };
+    };
+
+    try {
+      const usageLabel = t("settings-ui-layout.item_msg_usage");
+
+      // 1. Adopted turn-usage at limit 0: stays inline and never appears in More.
+      const adoptedZero = await renderAndOpenMore(buildFooterSnapshot({
+        entries: [
+          { id: "core/message.copy", visibility: "pinned" },
+          { id: "core/message.fork", visibility: "pinned" },
+          { id: "core/message.turn-usage", visibility: "pinned" },
+        ],
+        limit: 0,
+      }));
+      expect(adoptedZero.footer.querySelector('[data-ui-placement="core/message.turn-usage"]')).not.toBeNull();
+      expect(adoptedZero.footer.querySelector('[data-ui-placement="core/message.copy"]')).toBeNull();
+      expect(adoptedZero.menuLabels).toContain(t("settings-ui-layout.item_msg_copy"));
+      expect(adoptedZero.menuLabels).not.toContain(usageLabel);
+
+      // 2. Unadopted turn-usage at limit 0 (only copy adopted): stays inline and never appears in More.
+      const unadoptedZero = await renderAndOpenMore(buildFooterSnapshot({
+        entries: [{ id: "core/message.copy", visibility: "pinned" }],
+        limit: 0,
+      }));
+      expect(unadoptedZero.footer.querySelector('[data-ui-placement="core/message.turn-usage"]')).not.toBeNull();
+      expect(unadoptedZero.footer.querySelector('[data-ui-placement="core/message.copy"]')).toBeNull();
+      expect(unadoptedZero.footer.querySelector('[data-ui-placement="core/message.fork"]')).toBeNull();
+      expect(unadoptedZero.menuLabels).not.toContain(usageLabel);
+
+      // 3. Intermediate limit 2 with turn-usage ordered first: turn-usage does NOT spend a slot,
+      // so both copy and fork remain exposed inline while quote spills to More.
+      const midOrdered = await renderAndOpenMore(buildFooterSnapshot({
+        entries: [
+          { id: "core/message.turn-usage", visibility: "pinned" },
+          { id: "core/message.copy", visibility: "pinned" },
+          { id: "core/message.fork", visibility: "pinned" },
+          { id: "core/message.quote", visibility: "pinned" },
+        ],
+        order: ["core/message.turn-usage", "core/message.copy", "core/message.fork", "core/message.quote"],
+        limit: 2,
+      }));
+      expect(midOrdered.footer.querySelector('[data-ui-placement="core/message.turn-usage"]')).not.toBeNull();
+      expect(midOrdered.footer.querySelector('[data-ui-placement="core/message.copy"]')).not.toBeNull();
+      expect(midOrdered.footer.querySelector('[data-ui-placement="core/message.fork"]')).not.toBeNull();
+      expect(midOrdered.footer.querySelector('[data-ui-placement="core/message.quote"]')).toBeNull();
+      expect(midOrdered.menuLabels).toContain(t("settings-ui-layout.item_msg_quote"));
+      expect(midOrdered.menuLabels).not.toContain(usageLabel);
+
+      // 4. Explicit hidden hides turn-usage inline and keeps it out of More under both limit 0 and limit 2.
+      for (const limit of [0, 2]) {
+        const hiddenSnap = await renderAndOpenMore(buildFooterSnapshot({
+          entries: [
+            { id: "core/message.copy", visibility: "pinned" },
+            { id: "core/message.turn-usage", visibility: "hidden" },
+          ],
+          limit,
+        }));
+        expect(hiddenSnap.footer.querySelector('[data-ui-placement="core/message.turn-usage"]')).toBeNull();
+        expect(hiddenSnap.menuLabels).not.toContain(usageLabel);
+      }
+
+      // 5. Even when turn-usage is set to "more", preview More menu omits it to match ReplyBar.
+      const explicitMore = await renderAndOpenMore(buildFooterSnapshot({
+        entries: [
+          { id: "core/message.copy", visibility: "pinned" },
+          { id: "core/message.turn-usage", visibility: "more" },
+        ],
+        limit: 2,
+      }));
+      expect(explicitMore.footer.querySelector('[data-ui-placement="core/message.turn-usage"]')).toBeNull();
+      expect(explicitMore.menuLabels).not.toContain(usageLabel);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      await initI18n("zh-Hans");
+    }
+  },
+);
+
+it("keeps all task-tray capsules visible in ChatScene even when a saved limit is present", async () => {
+  const { initI18n } = await import("../../../../../i18n");
+  await initI18n("en");
+  const scope = uIPlacementScope("web:regular");
+  const regionId = uIPlacementRegionID("core/conversation.task-tray");
+  const binding = { hosts: ["web"] };
+  const capsuleIds = [
+    "core/conversation.task-tray-needs",
+    "core/conversation.task-tray-running",
+    "core/conversation.task-tray-verify",
+    "core/conversation.task-tray-finished",
+  ];
+  for (const limit of [0, 1]) {
+    const bucket: UIPlacementBucket = {
+      scope,
+      region_id: regionId,
+      limit,
+      entries: [
+        { id: uIPlacementID("core/conversation.task-tray-bar"), binding, visibility: "pinned" },
+        ...capsuleIds.map((id) => ({ id: uIPlacementID(id), binding, visibility: "pinned" as const })),
+      ],
+    };
+    const source: PublicPlacements = {
+      layout: {
+        owner: { kind: "hub_public", hub_scope: "test", manager_id: uIPlacementManagerID("owner") },
+        revision: uIPlacementRevision(`rev-tray-${limit}`),
+        baseline: [bucket],
+        overrides: [],
+      },
+      effective: [bucket],
+      recommendation: { digest: "tray-rec", baseline: [bucket] },
+    };
+    const { regionsById } = withNavigationPreferences(createWorkbenchProjection(source)(scope, "regular"), [], false);
+    expect(regionsById.get(regionId)?.region.limitConfig).toBeUndefined();
+    const scene = document.createElement("div");
+    scene.innerHTML = renderToStaticMarkup(
+      <ChatScene
+        formFactor="regular"
+        chatLogicalWidth={820}
+        regionsById={regionsById}
+        activeRegionId={regionId}
+        focusedItemId={null}
+        showHidden={false}
+        onSelectZone={vi.fn()}
+        onSelectItem={vi.fn()}
+      />,
+    );
+    const tray = scene.querySelector<HTMLElement>('[data-uil-slot="core/conversation.task-tray"]')!;
+    for (const id of capsuleIds) {
+      expect(tray.querySelector(`[data-ui-placement="${id}"]`), `limit=${limit} ${id}`).not.toBeNull();
+    }
+  }
   await initI18n("zh-Hans");
 });

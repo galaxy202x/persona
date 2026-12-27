@@ -40,6 +40,7 @@
   "translation_quota": "翻译模型的额度用完了。等额度重置后再试，或在 设置 › 模型配置 里给翻译换一个模型。",
   "translation_busy": "翻译模型正忙，几秒后再试。",
   "translation_busy_minutes": "翻译模型正忙，大约 {minutes} 分钟后再试。",
+  "translation_off": "翻译已关闭。可以在网页版的 设置 › 通用 › 翻译 里重新打开。",
   "translation_gone": "这次翻译已经停止，请重新翻译。",
   "translation_message_size": "翻译的回复需要包含 1–{max} 个字符。",
   "mail_unconfigured": "还没设置邮箱。",

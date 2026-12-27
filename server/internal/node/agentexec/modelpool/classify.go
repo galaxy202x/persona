@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
@@ -77,38 +78,50 @@ func (o CodexExecOut) ErrCode() string { return o.errCode }
 // ErrMsg is the classified error message.
 func (o CodexExecOut) ErrMsg() string { return o.errMsg }
 
+type codexExecEvent struct {
+	Type    string `json:"type"`
+	Code    string `json:"code"`
+	Message string `json:"message"`
+	Item    *struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	} `json:"item"`
+	Usage *struct {
+		InputTokens           int `json:"input_tokens"`
+		CachedInputTokens     int `json:"cached_input_tokens"`
+		CacheWriteInputTokens int `json:"cache_write_input_tokens"`
+		OutputTokens          int `json:"output_tokens"`
+	} `json:"usage"`
+	Error *struct {
+		Code           string          `json:"code"`
+		Type           string          `json:"type"`
+		Message        string          `json:"message"`
+		CodexErrorInfo json.RawMessage `json:"codex_error_info"`
+	} `json:"error"`
+}
+
 // ParseCodexExecOutput reads `codex exec --json` JSONL events, ignoring interactive shell noise and non-fatal
 // item-level warnings (e.g. malformed user agent files or WebSocket-to-HTTPS fallback notices).
 func ParseCodexExecOutput(out string) CodexExecOut {
 	var res CodexExecOut
 	var lastTopErr, lastTopCode string
 	for line := range strings.SplitSeq(textfmt.StripTerminalEscapes(out), "\n") {
-		i := strings.IndexByte(line, '{')
-		if i < 0 {
-			continue
+		var ev codexExecEvent
+		matched := false
+		for i := strings.IndexByte(line, '{'); i >= 0; {
+			var cand codexExecEvent
+			if json.Unmarshal([]byte(line[i:]), &cand) == nil {
+				ev = cand
+				matched = true
+				break
+			}
+			next := strings.IndexByte(line[i+1:], '{')
+			if next < 0 {
+				break
+			}
+			i += 1 + next
 		}
-		var ev struct {
-			Type    string `json:"type"`
-			Code    string `json:"code"`
-			Message string `json:"message"`
-			Item    *struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"item"`
-			Usage *struct {
-				InputTokens           int `json:"input_tokens"`
-				CachedInputTokens     int `json:"cached_input_tokens"`
-				CacheWriteInputTokens int `json:"cache_write_input_tokens"`
-				OutputTokens          int `json:"output_tokens"`
-			} `json:"usage"`
-			Error *struct {
-				Code           string          `json:"code"`
-				Type           string          `json:"type"`
-				Message        string          `json:"message"`
-				CodexErrorInfo json.RawMessage `json:"codex_error_info"`
-			} `json:"error"`
-		}
-		if json.Unmarshal([]byte(line[i:]), &ev) != nil {
+		if !matched {
 			continue
 		}
 		switch ev.Type {
@@ -174,7 +187,7 @@ func CodexStderrText(out string) string {
 
 // CodexErrorInfoCode extracts the structured error code from a codex error envelope.
 func CodexErrorInfoCode(code, typ string, raw json.RawMessage) string {
-	if s := strings.TrimSpace(cmp.Or(code, typ)); s != "" {
+	if s := cmp.Or(strings.TrimSpace(code), strings.TrimSpace(typ)); s != "" {
 		return s
 	}
 	raw = bytes.TrimSpace(raw)
@@ -187,10 +200,28 @@ func CodexErrorInfoCode(code, typ string, raw json.RawMessage) string {
 	}
 	var obj map[string]json.RawMessage
 	if json.Unmarshal(raw, &obj) == nil {
+		keys := make([]string, 0, len(obj))
 		for k := range obj {
-			if strings.TrimSpace(k) != "" {
-				return strings.TrimSpace(k)
+			if trimmed := strings.TrimSpace(k); trimmed != "" {
+				keys = append(keys, trimmed)
 			}
+		}
+		slices.Sort(keys)
+		var rateMatch string
+		for _, k := range keys {
+			low := strings.ToLower(k)
+			if CodexQuotaString(low, false) {
+				return k
+			}
+			if rateMatch == "" && CodexRateLimitString(low, false) {
+				rateMatch = k
+			}
+		}
+		if rateMatch != "" {
+			return rateMatch
+		}
+		if len(keys) > 0 {
+			return keys[0]
 		}
 	}
 	return ""

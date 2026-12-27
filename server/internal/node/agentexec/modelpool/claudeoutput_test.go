@@ -56,7 +56,9 @@ func TestClaudeResultOfAVerboseArray(t *testing.T) {
 		"banner":        "banner from zshrc\n" + array(init, assistant, rate, resultOK) + "\n",
 		"escapes": "GITSTATUS_LOG_LEVEL=DEBUG\n\x1b]1337;RemoteHost=me@box\x07\x1b]1337;CurrentDir=/home/me\x07" +
 			array(init, assistant, rate, resultOK) + "\x1b[0m\n",
-		"banner on the line": "last login today " + array(init, assistant, resultOK),
+		"banner on the line":                   "last login today " + array(init, assistant, resultOK),
+		"spaced array":                         "[ " + init + ", " + resultOK + " ]",
+		"banner with bracket and spaced array": "[info] [ \t" + init + ", " + resultOK + " ]",
 	} {
 		r, found := ParseClaudeResult(out)
 		if !found || r.IsError() || r.Result() != "ok" || r.Subtype() != "success" || r.Millis() != 5502 || r.Model() != "vendor/model-a" || r.Usage().InputTokens != 12 {

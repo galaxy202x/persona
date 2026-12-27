@@ -8,11 +8,13 @@ import contextlib
 import io
 import os
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -222,6 +224,98 @@ class Containers(AppTree):
         bad.write_bytes(b"not a zip")
         with self.assertRaises(cnc.CheckError):
             cnc.check(str(bad), FakeOtool({}))
+
+    def test_corrupt_encrypted_and_unsupported_ipa_members_raise_check_error(self):
+        # Corrupt DEFLATE stream -> zlib.error during read/extract
+        corrupt_deflate = self.root / "corrupt-deflate.ipa"
+        with zipfile.ZipFile(corrupt_deflate, "w", compression=zipfile.ZIP_DEFLATED) as z:
+            z.writestr("Payload/Persona.app/Persona", THIN64 + b"\x01\x02\x03\x04" * 64)
+        raw = bytearray(corrupt_deflate.read_bytes())
+        # Corrupt compressed payload bytes right after local file header + filename
+        name_len, extra_len = struct.unpack_from("<HH", raw, 26)
+        payload_start = 30 + name_len + extra_len
+        raw[payload_start:payload_start + 8] = b"\xff\xff\xff\xff\xff\xff\xff\xff"
+        corrupt_deflate.write_bytes(raw)
+        with self.assertRaises(cnc.CheckError):
+            cnc.check(str(corrupt_deflate), FakeOtool({}))
+
+        # Encrypted zip member -> RuntimeError from zipfile.ZipFile.open
+        encrypted = self.root / "encrypted.ipa"
+        with zipfile.ZipFile(encrypted, "w") as z:
+            z.writestr("Payload/Persona.app/Persona", THIN64)
+        enc_raw = bytearray(encrypted.read_bytes())
+        # Set general purpose bit 0 (encrypted) in both local header (offset 6) and central dir
+        enc_raw[6] |= 0x01
+        cd_offset = enc_raw.index(b"PK\x01\x02")
+        enc_raw[cd_offset + 8] |= 0x01
+        encrypted.write_bytes(enc_raw)
+        with self.assertRaises(cnc.CheckError):
+            cnc.check(str(encrypted), FakeOtool({}))
+
+        # Unsupported compression method -> NotImplementedError from zipfile.ZipFile.open
+        unsupported = self.root / "unsupported.ipa"
+        with zipfile.ZipFile(unsupported, "w") as z:
+            z.writestr("Payload/Persona.app/Persona", THIN64)
+        unsup_raw = bytearray(unsupported.read_bytes())
+        struct.pack_into("<H", unsup_raw, 8, 9)  # Deflate64
+        cd_offset = unsup_raw.index(b"PK\x01\x02")
+        struct.pack_into("<H", unsup_raw, cd_offset + 10, 9)
+        unsupported.write_bytes(unsup_raw)
+        with self.assertRaises(cnc.CheckError):
+            cnc.check(str(unsupported), FakeOtool({}))
+
+        # UTF-8-flagged central-directory filename with invalid UTF-8 bytes -> UnicodeDecodeError (ValueError)
+        bad_utf8 = self.root / "bad-utf8.ipa"
+        with zipfile.ZipFile(bad_utf8, "w") as z:
+            z.writestr("Payload/Persona.app/Persona", THIN64)
+        utf8_raw = bytearray(bad_utf8.read_bytes())
+        cd_sig = utf8_raw.rindex(b"PK\x01\x02")
+        flags = struct.unpack_from("<H", utf8_raw, cd_sig + 8)[0]
+        struct.pack_into("<H", utf8_raw, cd_sig + 8, flags | 0x0800)
+        utf8_raw[cd_sig + 46:cd_sig + 48] = b"\xff\xfe"
+        bad_utf8.write_bytes(utf8_raw)
+        with self.assertRaises(cnc.CheckError):
+            cnc.check(str(bad_utf8), FakeOtool({}))
+
+    def test_module_imports_without_optional_lzma(self):
+        # Simulate a Python build lacking optional _lzma/lzma support.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_check_no_callkit_no_lzma", HERE / "check_no_callkit.py")
+        mod = importlib.util.module_from_spec(spec)
+        with patch.dict(sys.modules, {"lzma": None}):
+            spec.loader.exec_module(mod)
+        self.assertEqual(mod._LZMA_ERRORS, ())
+
+    def test_unsafe_and_duplicate_ipa_macho_paths_raise_check_error(self):
+        for bad_name in (
+            "../evil",
+            "Payload/../Persona.app/Persona",
+            "/Payload/Persona.app/Persona",
+            "Payload\\Persona.app\\Persona",
+            "Payload/Persona.app/./Persona",
+        ):
+            ipa = self.root / "unsafe.ipa"
+            with zipfile.ZipFile(ipa, "w") as z:
+                z.writestr(bad_name, THIN64)
+            with self.subTest(bad_name=bad_name), self.assertRaises(cnc.CheckError):
+                cnc.check(str(ipa), FakeOtool({}))
+
+        # Duplicate Mach-O path must fail rather than letting a later entry overwrite an earlier one
+        dup = self.root / "duplicate.ipa"
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            with zipfile.ZipFile(dup, "w") as z:
+                z.writestr("Payload/Persona.app/Persona", THIN64)
+                z.writestr("Payload/Persona.app/Persona", FAT2)
+        with self.assertRaises(cnc.CheckError):
+            cnc.check(str(dup), FakeOtool({}))
+
+    def test_fifo_in_app_bundle_is_skipped_without_blocking(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("mkfifo unavailable")
+        self.full_app()
+        os.mkfifo(self.app / "named-pipe")
+        self.assertEqual(len(cnc.macho_files(self.app)), 9)
 
     def test_an_archive_checks_its_applications(self):
         archive = self.root / "Persona 1.xcarchive"

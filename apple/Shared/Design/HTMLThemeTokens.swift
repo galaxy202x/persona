@@ -149,7 +149,9 @@ nonisolated enum EditorialV35 {
     static let ctaPadV: CGFloat = 10
     static let tilePadH: CGFloat = 6
     static let tilePadV: CGFloat = 8
+    /// A matrix's row labels: at least the first (a short "R0"), as wide as their words up to the second, then two lines.
     static let matrixRowLabelWidth: CGFloat = 24
+    static let matrixRowLabelMaxWidth: CGFloat = 72
     static let minSegmentWidth: CGFloat = 6
 
     static let stripHeight: CGFloat = 7

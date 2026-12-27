@@ -435,6 +435,18 @@ func (v MeetingsErrorCode) Valid() bool {
 type MeetingsError struct {
 	Message string            `json:"error"`
 	Code    MeetingsErrorCode `json:"code"`
+	// True only on a 503 calendar_grant_unavailable refusal when the provider could not register the OAuth redirect
+	// automatically: the owner must add redirect_uri to the app's allowed redirect URLs in console_url before opening
+	// authorize_url. Absent on every other refusal.
+	Manual bool `json:"manual,omitempty"`
+	// The OAuth callback URL the owner must register in the provider console when manual is true. Absent otherwise.
+	RedirectUri string `json:"redirect_uri,omitempty"`
+	// The provider developer-console page where redirect_uri is added when manual is true. Absent when the hub knows no
+	// console URL.
+	ConsoleURL string `json:"console_url,omitempty"`
+	// The browser OAuth URL the owner opens after registering redirect_uri when manual is true; it carries a one-time
+	// OAuth state, and the hub never logs it. Absent otherwise.
+	AuthorizeURL string `json:"authorize_url,omitempty"`
 }
 
 // meetingsDefs makes a value of each definition, for tests that read examples by definition name.

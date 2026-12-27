@@ -23,7 +23,8 @@ type ToldHost interface {
 	Evidence(ids []string, e *ToldEvidence)
 	// Dirs are the spaces of the directories each of sessions ever ran a to-do in, none for one that ran outside every space. One
 	// that is known to have run nowhere is left out. It reads memory only.
-	Dirs(sessions map[string]bool) map[string][]string
+	// A windowed host also checks durable bindings and reports incomplete evidence as an error.
+	Dirs(sessions map[string]bool) (map[string][]string, error)
 	// History are the conversations each of ids was written in.
 	History(ctx context.Context, ids []string) (map[string][]string, error)
 	// Judge says of each of ids whether extensions are shown it. One that cannot be told now is left out.
@@ -611,7 +612,11 @@ func (b *ToldBook) bases(h ToldHost, ids []string) map[string]toldBasis {
 	b.mu.Unlock()
 	var dirs map[string][]string
 	if delete(leaders, ""); len(leaders) > 0 {
-		dirs = h.Dirs(leaders)
+		var err error
+		dirs, err = h.Dirs(leaders)
+		if err != nil {
+			return nil
+		}
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()

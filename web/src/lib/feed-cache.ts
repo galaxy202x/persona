@@ -33,6 +33,8 @@ export interface FeedCache {
   timelineKey?: string;
   /** When this cached page was last written, in milliseconds. */
   updatedAt?: number;
+  /** No turn is missing between the items. A page from before #42166 does not say: a main chat's may miss some. */
+  whole?: boolean;
 }
 
 // This 64-bit FNV-1a fingerprint avoids copying the token into another storage key; it is not a security
@@ -356,7 +358,7 @@ function buildCachePage(value: FeedCache, start: number, clean: FeedItemCleaner,
     machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
     items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
     clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
-    timelineKey: value.timelineKey,
+    timelineKey: value.timelineKey, whole: value.whole,
   };
   return fits(page) ? page : null;
 }

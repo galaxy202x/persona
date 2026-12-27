@@ -1079,3 +1079,30 @@ func TestLongErrorNotClipped(t *testing.T) {
 		}
 	}
 }
+
+func TestPinFormatsAccepted(t *testing.T) {
+	m := newMock(t, &mockGuest{node: "pve1", typ: "qemu", vmid: 100, status: "stopped"})
+	srv := quietTLS(m)
+	defer srv.Close()
+	sum := sha256.Sum256(srv.Certificate().Raw)
+	h := hex.EncodeToString(sum[:])
+	var parts []string
+	for i := 0; i < len(h); i += 2 {
+		parts = append(parts, strings.ToUpper(h[i:i+2]))
+	}
+	colon := strings.Join(parts, ":")
+	for _, pin := range []string{
+		"SHA256:" + h,
+		"SHA256 Fingerprint=" + colon,
+		"SHA-256: " + colon,
+	} {
+		a, err := New(Config{BaseURL: srv.URL, Token: prodToken(), PinSHA256: pin})
+		if err != nil {
+			t.Fatalf("pin %q rejected: %v", pin, err)
+		}
+		list, _, err := a.Instances(context.Background())
+		if err != nil || len(list) != 1 {
+			t.Fatalf("pin %q Instances: %d %v", pin, len(list), err)
+		}
+	}
+}

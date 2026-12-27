@@ -171,6 +171,7 @@ export function subscribePoolSlots(l: () => void): () => void {
 export const poolSlotsVersion = () => version;
 
 const sources: Array<() => Promise<unknown>> = [];
+const sourceLoads = new Map<() => Promise<unknown>, Promise<void>>();
 let sourcesLoaded: Promise<void> | null = null;
 
 /** Adds a lazy source module whose side effects register slots/panels on demand (zero first-screen cost). */
@@ -182,8 +183,29 @@ export function addPoolSlotSource(load: () => Promise<unknown>): void {
 
 /** Loads every declared source once; individual load failures are ignored so other sources still register. */
 export function loadPoolSlotSources(): Promise<void> {
-  sourcesLoaded ??= Promise.all(sources.map((load) => load().catch(() => undefined))).then(() => undefined);
-  return sourcesLoaded;
+  if (sourcesLoaded) return sourcesLoaded;
+  const run = async (): Promise<void> => {
+    for (;;) {
+      const batch = sources.map((load) => {
+        let entry = sourceLoads.get(load);
+        if (!entry) {
+          entry = Promise.resolve()
+            .then(() => load())
+            .then(
+              () => undefined,
+              () => undefined,
+            );
+          sourceLoads.set(load, entry);
+        }
+        return entry;
+      });
+      await Promise.all(batch);
+      if (sources.every((load) => sourceLoads.has(load))) break;
+    }
+  };
+  const pending = run();
+  sourcesLoaded = pending;
+  return pending;
 }
 
 /** Test hook: clear registered slots, panels, and groups not matched by `keep`. */

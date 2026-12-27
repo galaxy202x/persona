@@ -189,4 +189,34 @@ class ReplyModelsTest {
         assertFalse(projected.lines.any { it is ChatLine.Row && it.row.item?.item?.modelSwitch != null })
         assertEquals("claude-sonnet-4-5", projected.byId.getValue(a2.id).switched)
     }
+
+    @Test fun reportedModelsSuppressesAliasFalsePositiveWhilePreservingDowngradesAndSwitchIsolation() {
+        val alias = "gateway/team-model-alpha-cc"
+        val alias1m = "gateway/team-model-alpha-cc[1m]"
+        val beta = "gateway/team-model-beta-cc"
+        val alpha = "model-alpha-20261118"
+        val downgrade = "model-beta-20261118"
+        val reported = mapOf(alias to alpha)
+
+        val u1 = user("q1")
+        val a1 = answer(alpha)
+        val matched = ModelChanges.markReplyModels(chatLines(listOf(u1, a1)).lines, asked = alias1m, reportedModels = reported)
+        assertEquals(alpha, matched.byId.getValue(a1.id).answered)
+        assertEquals(alias1m, matched.byId.getValue(a1.id).picked)
+        assertFalse(matched.byId.getValue(a1.id).off)
+
+        val u2 = user("q2")
+        val a2 = answer(downgrade)
+        val downgraded = ModelChanges.markReplyModels(chatLines(listOf(u2, a2)).lines, asked = alias1m, reportedModels = reported)
+        assertTrue(downgraded.byId.getValue(a2.id).off)
+
+        val u3 = user("q3")
+        val a3 = answer(alpha)
+        val sw = switchNotice(beta)
+        val u4 = user("q4")
+        val a4 = answer(alpha)
+        val switched = ModelChanges.markReplyModels(chatLines(listOf(u3, a3, sw, u4, a4)).lines, asked = beta, reportedModels = reported)
+        assertEquals(beta, switched.byId.getValue(a4.id).picked)
+        assertTrue(switched.byId.getValue(a4.id).off)
+    }
 }

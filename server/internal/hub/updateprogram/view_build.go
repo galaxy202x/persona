@@ -127,7 +127,8 @@ func BuildStatusView(in ViewInput) StatusView {
 	if r := in.Release; r != nil {
 		v.Latest = &LatestView{Version: r.Manifest.Version, Build: r.Manifest.Build,
 			Notes: installupgrade.ProjectReleaseNotesForHub(r.Manifest.Notes, in.Version, in.UpgradeBridge != nil),
-			Newer: in.Build.Newer(r.Manifest.Build), Bad: slices.Contains(in.Settings.Bad, r.Manifest.Build)}
+			Newer: in.Build.Newer(r.Manifest.Build), Bad: slices.Contains(in.Settings.Bad, r.Manifest.Build),
+			BuiltinExtensions: r.Manifest.BuiltinExtensions}
 		if r.Development != nil {
 			v.Latest.Commit, v.Latest.Branch = r.Development.Commit, r.Development.Branch
 			v.Latest.UpdatedAt = r.Development.UpdatedAt

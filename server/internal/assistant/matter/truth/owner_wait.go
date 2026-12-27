@@ -20,12 +20,14 @@ type Host interface {
 
 // A zero projection is unknown. Only Read can certify a completed scan.
 type Projection struct {
-	cards       []prompts.RecoveryEntry
-	seen        map[prompts.RecoveryEntry]bool
-	ids         map[string]bool
-	missing     []string
-	scanned     bool
-	unreachable map[string]bool
+	cards         []prompts.RecoveryEntry
+	seen          map[prompts.RecoveryEntry]bool
+	ids           map[string]bool
+	launching     map[string]bool
+	launchMissing bool
+	missing       []string
+	scanned       bool
+	unreachable   map[string]bool
 }
 
 func Read(ctx context.Context, h Host) Projection {
@@ -125,6 +127,29 @@ func (p *Projection) ReadA2A(ctx context.Context, store interface {
 			}
 		}
 	}
+}
+
+// Launching records an open task whose Agent launch is in flight or queued.
+// It marks the task active for matter sweeps without adding an owner-wait card.
+func (p *Projection) Launching(id string) {
+	if id == "" {
+		return
+	}
+	if p.launching == nil {
+		p.launching = map[string]bool{}
+	}
+	p.launching[id] = true
+}
+
+// IsLaunching reports whether ReadWaits observed an in-flight or queued launch for id.
+func (p Projection) IsLaunching(id string) bool {
+	return p.launching[id]
+}
+
+// MissingLaunch records that queued-launch evidence could not be read. It keeps
+// Sweep fail-closed without marking compaction recovery's owner-wait scan incomplete.
+func (p *Projection) MissingLaunch() {
+	p.launchMissing = true
 }
 
 // Unreachable retains the global recovery warning and records which

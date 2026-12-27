@@ -1,0 +1,4 @@
+{
+  "description": "Shrink-only baseline of insecure temporary-file usage in extensions/ non-test Go code. Counts may stay the same or decrease, never increase; files not listed allow 0. It covers (1) predictable shared temporary paths derived from os.TempDir() or /tmp, /var/tmp literals passed to os.WriteFile, os.OpenFile with create/unknown flags, os.Create, os.Mkdir or os.MkdirAll, and (2) os.CreateTemp/os.MkdirTemp resources that are neither removed/renamed in the same function nor escaped to an owner. Prefer os.CreateTemp/os.MkdirTemp or the extension's private data directory for shared-path writes, and always defer os.Remove/os.RemoveAll or rename the temp file into place. Entries here are extensions deliberately left untouched (avoided directories, open-PR collisions or compatibility-justified code). Regenerate with UPDATE_TEMPGUARD_BASELINE=1 go -C tools test ./httpguard.",
+  "files": {}
+}

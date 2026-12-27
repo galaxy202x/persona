@@ -217,8 +217,13 @@ describe("sidebar usage card setting", () => {
     const popover = document.body.querySelector('[data-usage-popover="open"]')!;
     expect(popover.getAttribute("data-fit-anchor")).toBe("true");
     expect(popover.textContent).toContain("Claude Code");
-    await act(async () => popover.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!.click());
-    expect(popover.textContent).toContain(t("usage.connect_action"));
+    const toggle = popover.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!;
+    const connect = popover.querySelector("[data-usage-connect=claude]")!;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(connect.textContent).toBe(t("usage.connect_action_short"));
+    expect(connect.getAttribute("aria-label")).toBe(t("usage.connect_action"));
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 
   it("is gone once the setting is off, and back when it is turned on", async () => {

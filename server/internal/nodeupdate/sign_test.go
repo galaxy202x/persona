@@ -438,3 +438,28 @@ func TestSignInstalledSkipsUnmanagedAndAppBundleManagers(t *testing.T) {
 		t.Fatal("bundle executable was altered by SignInstalled")
 	}
 }
+
+func TestHarmonyStageChecksUploadBeforeSigning(t *testing.T) {
+	m, data, _ := testManager(t)
+	_, path := fixtures(t)
+	u := &upload{Spec: spec(data, "next")}
+	calls := 0
+	sign := func(_ context.Context, path string) error { calls++; return appendTrailer(path, "local") }
+	raw := u.Spec.SHA256
+	u.Spec.SHA256 = strings.Repeat("0", 64)
+	if _, _, _, err := m.prepareHarmonyReplacement(t.Context(), u, path, sign); err == nil || calls != 0 {
+		t.Fatal("unverified input reached signer")
+	}
+	u.Spec.SHA256 = raw
+	if _, _, _, err := m.prepareHarmonyReplacement(t.Context(), u, path, func(context.Context, string) error { return errors.New("no tool") }); err == nil || len(stages(t, m)) != 0 {
+		t.Fatal("signing failure left a stage")
+	}
+	check, stage, sum, err := m.prepareHarmonyReplacement(t.Context(), u, path, sign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(stage)
+	if check.Version != "next" || sum == raw || hash(t, stage) != sum || hash(t, path) != raw || calls != 1 {
+		t.Fatal("expected checked signed copy, signed digest and unchanged upload")
+	}
+}

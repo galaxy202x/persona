@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/supervisepure"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -446,8 +447,8 @@ func clearSignalDriftCheck(g *superviseSignal) {
 	g.DriftCheckReopenedAt = time.Time{}
 }
 
-func driftTrackPolicyBlocked(p TrackPolicy) bool {
-	return p.Redact || p.ConfirmOutbound || p.HideFromExtensions || p.DenyMainRead
+func driftTrackPolicyBlocked(p sceneuse.TrackPolicy) bool {
+	return p.Redacts() || p.ConfirmsOutbound() || p.HidesFromExtensions() || p.DeniesMainRead()
 }
 
 func (s *Service) driftSessionPolicyBlocked(ctx context.Context, hintMachine, sid string) bool {
@@ -1122,7 +1123,7 @@ func (s *Service) attachDriftChecks(ctx context.Context, here Settings, to strin
 				return
 			}
 			g := kept[i]
-			if g.Todo == "" || g.DriftCheck != "" || evaluatedTodos[g.Todo] || !driftCheckSignalEligible(g) {
+			if g.Todo == "" || g.DriftCheck != "" || !g.Rewound.IsZero() || evaluatedTodos[g.Todo] || !driftCheckSignalEligible(g) {
 				continue
 			}
 			isFoldedReport := g.Kind == sigReport && hasStopSignal[g.Todo]

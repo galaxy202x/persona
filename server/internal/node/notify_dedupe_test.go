@@ -151,7 +151,8 @@ func TestSessionsChangedOnlyWhenTheBytesDiffer(t *testing.T) {
 	}
 }
 
-// engine.use pushes the new engine's list once (protocol.md), also when it is the very list pushed before the switch.
+// engine.use pushes the new engine's list once (protocol.md), also when it is the very list pushed before the switch. A
+// list the poll began before the switch does not follow it.
 func TestEngineSwitchPushesItsListOnce(t *testing.T) {
 	t.Setenv("HC_SOCKET", filepath.Join(t.TempDir(), "none.sock")) // no Herdr App to reach
 	n, w, _ := dedupeNode(t)
@@ -166,10 +167,12 @@ func TestEngineSwitchPushesItsListOnce(t *testing.T) {
 	if got := len(w.changed()); got != 1 {
 		t.Fatalf("%d lists before the switch, want 1", got)
 	}
+	gen, stale := n.outsideListGen.Load(), append(list, proto.Session{SessionID: sidB, PaneID: "w1:p1"})
 	if err := n.useEngine(context.Background(), proto.EngineHerdrCore); err != nil {
 		t.Fatal(err)
 	}
 	n.engLists.Wait()
+	n.publishGen(stale, gen, false)
 	got := w.changed()
 	if len(got) != 2 || !bytes.Equal(got[0], got[1]) {
 		t.Fatalf("after the switch: %d lists (want 2, the same bytes)", len(got))

@@ -4,7 +4,7 @@ import "strings"
 
 // NormalizeBuildPlatform canonicalizes a client platform token for floor lookup.
 // Apple surfaces report "ios-app"/"macos-app"/"watchos-app"/"visionos-app"; the
-// floor table is keyed by the bare platform, matching clientAppPlatform.
+// floor table and the client inventory are keyed by the bare platform.
 func NormalizeBuildPlatform(platform string) string {
 	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(platform)), "-app")
 }

@@ -843,13 +843,7 @@ func hasUnconfirmedUpgrade(dir string, build update.Build) bool {
 
 func hasHubUpgradeMarker(home string) bool {
 	updateDir := filepath.Join(home, "update")
-	if update.HasPendingRecovery(updateDir) {
-		return true
-	}
-	if _, err := os.Lstat(update.DevelopmentAdoptionPath(updateDir)); !errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	return false
+	return update.HasPendingRecovery(updateDir) || update.AdoptionUnresolved(updateDir)
 }
 
 // hasHubRollbackMarker reports whether a rollback marker (update/rolledback.json) is present for dir
@@ -1696,6 +1690,15 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 					prevUp()
 				}
 				ps.notifyModelChannelsProcessState(id, hp, p, assistantwire.ExtensionChannelEventProcessRunning, "")
+			}
+		}
+		if extension.DeclaresMemorySources(p) {
+			prevUp := s.OnUp
+			s.OnUp = func() {
+				if prevUp != nil {
+					prevUp()
+				}
+				ps.memorySourceUp(hp, p)
 			}
 		}
 		s.Observe = &runtimeObserver{Observer: s.Observe, release: s.Release, onRun: onRun}

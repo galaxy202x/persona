@@ -2,32 +2,21 @@ package node
 
 import (
 	"cmp"
-	"slices"
-	"strings"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	nodeassistant "github.com/nwverse/persona/server/internal/node/assistant"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
 // The information categories of an assistant process's conversation (#13246, docs/extensions/extensions.md
-// "Assistant"): next to PERSONA_SPACE and PERSONA_TRACK_KIND, the process gets PERSONA_CATEGORIES, a comma-separated
-// sorted list of category names (empty string for general, e.g. PERSONA_CATEGORIES=; "health" in the health space;
-// "emotion,finance" when tagged with both). The manager sends the directory's default categories on assistant.prepare
-// (categories) and an existing conversation's accumulated categories on assistant.send, session.send (via SendParams)
-// and assistant.answer_again (categories, or categories_unknown when a turn waits to be tagged, the store cannot be
-// read, or the conversation's track cannot be placed). When the node was not told (an older manager, a directory not
-// prepared since the node started, categories_unknown, or an invalid token), PERSONA_CATEGORIES is left out of the
-// environment so a command takes the categories as unknown (sensitive). Long-lived processes (headless Claude,
-// assistant-tui, codex app-server) and warm spares record the (value, known) state they spawned with so idle
-// processes restart when their categories become stricter, active processes refuse those transitions, and stale spares
-// are rejected/replaced.
+// "Assistant"): next to PERSONA_SPACE and PERSONA_TRACK_KIND, the process gets PERSONA_CATEGORIES. Pure normalization,
+// env extraction and strictness rules live in internal/node/assistant/categories.go; this file keeps only Node's lock
+// and per-session state map. An idle process restarts when its categories become stricter. A working Claude process whose
+// Bash commands read them live (updateLiveCategories) takes them in place, so background work never holds a message back;
+// any other one refuses the message.
 
-// categoriesEnv is the variable.
-const categoriesEnv = "PERSONA_CATEGORIES"
-
-// categoryPattern is one information category name (lowercase ASCII letters, digits and underscores, starting with a
-// letter: health, finance, relationships, emotion, legal_id, and future manager-versioned categories).
-var categoryPattern = lazyre.New(`^[a-z][a-z0-9_]{0,31}$`)
+// categoriesEnv is the variable, and categoriesFileEnv the file a Claude process's Bash commands read it from.
+const categoriesEnv, categoriesFileEnv = nodeassistant.CategoriesEnv, nodeclient.CategoriesFileEnv
 
 // sessionCategoriesState is the last manager-attested categories state for one assistant conversation.
 type sessionCategoriesState struct {
@@ -35,27 +24,10 @@ type sessionCategoriesState struct {
 	known bool
 }
 
-// categoriesValue normalizes cats into a sorted, deduplicated comma-separated value, or returns ok=false when any
-// entry is not a valid category token (the caller then leaves PERSONA_CATEGORIES unset).
-func categoriesValue(cats []string) (string, bool) {
-	if len(cats) == 0 {
-		return "", true
-	}
-	out := make([]string, 0, len(cats))
-	for _, c := range cats {
-		if !categoryPattern.MatchString(c) {
-			return "", false
-		}
-		if !slices.Contains(out, c) {
-			out = append(out, c)
-		}
-	}
-	slices.Sort(out)
-	return strings.Join(out, ","), true
-}
+func categoriesValue(cats []string) (string, bool) { return nodeassistant.CategoriesValue(cats) }
 
-// setSessionCategories records the manager-attested categories for conversation id (assistant.send). An older manager
-// that sends neither categories nor categories_unknown leaves any existing state untouched.
+// setSessionCategories records the manager-attested categories for conversation id (assistant.send, session.send,
+// assistant.model). An older manager that sends neither categories nor categories_unknown leaves existing state alone.
 func (n *Node) setSessionCategories(id string, cats *[]string, unknown bool) {
 	if id == "" || (!unknown && cats == nil) {
 		return
@@ -72,7 +44,22 @@ func (n *Node) setSessionCategories(id string, cats *[]string, unknown bool) {
 	n.mu.Unlock()
 }
 
-// processCategoriesLocked is processCategories with n.mu held.
+// failClosedUnattestedSessionCategories marks conversation id's categories as unknown (PERSONA_CATEGORIES unset)
+// when recovery or cold start has no fresh manager attestation and no prior session state on this node.
+func (n *Node) failClosedUnattestedSessionCategories(id string) {
+	if id == "" {
+		return
+	}
+	n.mu.Lock()
+	if n.assistantState.assistantCategories == nil {
+		n.assistantState.assistantCategories = map[string]sessionCategoriesState{}
+	}
+	if _, ok := n.assistantState.assistantCategories[id]; !ok {
+		n.assistantState.assistantCategories[id] = sessionCategoriesState{}
+	}
+	n.mu.Unlock()
+}
+
 func (n *Node) processCategoriesLocked(cwd, session string) sessionCategoriesState {
 	key := assistantPrepareDir(cwd)
 	if session != "" {
@@ -84,9 +71,6 @@ func (n *Node) processCategoriesLocked(cwd, session string) sessionCategoriesSta
 	return sessionCategoriesState{value: prep.categories, known: prep.categoriesKnown}
 }
 
-// processCategories is the PERSONA_CATEGORIES value for a process of session in assistant directory cwd, and whether
-// it is known: per-session state from assistant.send takes precedence over the directory's default categories from
-// assistant.prepare.
 func (n *Node) processCategories(cwd, session string) (string, bool) {
 	n.mu.Lock()
 	st := n.processCategoriesLocked(cwd, session)
@@ -94,47 +78,49 @@ func (n *Node) processCategories(cwd, session string) (string, bool) {
 	return st.value, st.known
 }
 
-// categoriesFromEnv extracts the PERSONA_CATEGORIES state put into a spawned process's environment slice.
 func categoriesFromEnv(env []string) sessionCategoriesState {
-	for i := len(env) - 1; i >= 0; i-- {
-		if v, ok := strings.CutPrefix(env[i], categoriesEnv+"="); ok {
-			return sessionCategoriesState{value: v, known: true}
-		}
-	}
-	return sessionCategoriesState{}
+	v, ok := nodeassistant.CategoriesFromEnv(env)
+	return sessionCategoriesState{value: v, known: ok}
 }
 
-// categoriesStricter reports whether want requires stricter category protection than have:
-// either want is unknown while have was known, or want includes any category token absent from have.
-// When have is already unknown (PERSONA_CATEGORIES absent), the process is already fail-closed.
 func categoriesStricter(have, want sessionCategoriesState) bool {
-	if !have.known {
-		return false
-	}
-	if !want.known {
-		return true
-	}
-	if want.value == "" || want.value == have.value {
-		return false
-	}
-	var haveList []string
-	if have.value != "" {
-		haveList = strings.Split(have.value, ",")
-	}
-	for c := range strings.SplitSeq(want.value, ",") {
-		if !slices.Contains(haveList, c) {
-			return true
-		}
-	}
-	return false
+	return nodeassistant.CategoriesStricter(have.value, have.known, want.value, want.known)
 }
 
-// categoriesStale reports whether live process p must be replaced for its PERSONA_CATEGORIES: processCategories(cwd,
-// p.id) now requires stricter category protection than the process was started with (categoriesStricter: unknown,
-// or a category it lacks). A relaxing change (unknown -> known, a category the user took away) keeps the process: it
-// already runs on the stricter side, and replacing an idle one for it cost every follow-up after a late tag a second
-// cold start. It takes the current categories at its next start for any other reason. Guest processes never receive
-// gateEnv or PERSONA_CATEGORIES.
+// currentCategories is what commands p starts now get. It moves only for a process that reads them live.
+func (p *assistantProc) currentCategories() sessionCategoriesState {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.categories
+}
+
+// noteLiveCategories: the SessionStart hook of the process that owns file made its Bash commands read them from it.
+func noteLiveCategories(file string) {
+	liveAssistants.Range(func(k, _ any) bool {
+		if p := k.(*assistantProc); file != "" && p.categoriesFile == file {
+			p.mu.Lock()
+			p.categoriesLive = true
+			p.mu.Unlock()
+		}
+		return true
+	})
+}
+
+// updateLiveCategories gives the commands p starts from now on the categories its conversation has now, without a new
+// process, and reports whether they have them. False: p's commands do not read them live (an older hook, Codex, Windows).
+func (n *Node) updateLiveCategories(p *assistantProc, cwd string) bool {
+	n.mu.Lock()
+	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
+	n.mu.Unlock()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.categoriesLive || want != p.categories && nodeassistant.WriteCategoriesFile(p.categoriesFile, want.value, want.known) != nil {
+		return false
+	}
+	p.categories = want
+	return true
+}
+
 func (n *Node) categoriesStale(p *assistantProc, cwd string) bool {
 	if p == nil || p.guest {
 		return false
@@ -142,21 +128,20 @@ func (n *Node) categoriesStale(p *assistantProc, cwd string) bool {
 	n.mu.Lock()
 	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
 	n.mu.Unlock()
-	return categoriesStricter(p.categories, want)
+	return categoriesStricter(p.currentCategories(), want)
 }
 
-// categoriesStaleSpareLocked reports whether warm spare p (with no conversation id yet) was started with a different
-// PERSONA_CATEGORIES state than its directory now requires. Caller holds n.mu.
 func (n *Node) categoriesStaleSpareLocked(p *assistantProc) bool {
 	if p == nil || p.guest {
 		return false
 	}
-	return p.categories != n.processCategoriesLocked(p.cwd, "")
+	return p.currentCategories() != n.processCategoriesLocked(p.cwd, "")
 }
 
-func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string { // how required categories differ from p's start attestation; the caller logs the returned word
+func (n *Node) categoriesChangeWord(p *assistantProc, cwd string) string {
 	n.mu.Lock()
 	want := n.processCategoriesLocked(cmp.Or(cwd, p.cwd), p.id)
 	n.mu.Unlock()
-	return runtimeextras.CategoriesChangeWord(p.categories.value, p.categories.known, want.value, want.known, categoriesStricter(p.categories, want))
+	have := p.currentCategories()
+	return runtimeextras.CategoriesChangeWord(have.value, have.known, want.value, want.known, categoriesStricter(have, want))
 }

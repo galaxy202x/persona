@@ -100,7 +100,11 @@ private fun MailDetail(
         try { translation = translator.mail(mail.accountId, mail.uid, mail.mailbox, prefs.target) }
         catch (e: CancellationException) { throw e }
         // The hub's and the network's messages are not for people; the original stays readable.
-        catch (_: Exception) { translateError = res.getString(R.string.inbox_mail_translate_failed) }
+        // Translation switched off by the owner is no failure: the original, as with automatic translation off here.
+        catch (e: Exception) {
+            if (persona.core.contracts.api.hubCodedFailure(e)?.code != persona.core.contracts.api.TranslationSwitchedOffCode)
+                translateError = res.getString(R.string.inbox_mail_translate_failed)
+        }
         finally { translating = false }
     }
 

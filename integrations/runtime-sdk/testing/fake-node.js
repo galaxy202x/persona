@@ -14,8 +14,9 @@ import { Peer, RpcError } from '../lib/wire.js'
  *   the runtime); the node's features; the hub's tools mcp.tools answers (n.tools changes them); strict: a card for a
  *   session the runtime's last list does not have is refused, as the node refuses it.
  * @returns {Promise<{ path: string, ready: Promise<void>, hello: any, peer: Peer, peers: Set<Peer>, events: {event: string, params: any}[],
- *   last(event: string): any, all(event: string): any[], asked: any[], refused: any[], resolve: (ix: any) => any,
+ *   last(event: string): any, all(event: string): any[], asked: any[], refused: any[], resolve: (ix: any, signal: AbortSignal) => any,
  *   input(request: import('../index.js').SessionInput): Promise<import('../index.js').TypedInput>, close(): void }>}
+ *   resolve answers a card; signal aborts when the runtime cancels that request.
  *   Also: tools / toolCalls / callTool (how mcp.call answers), refuseHello (an RpcError hello answers with, or none),
  *   visitorRun (session id → what runtime.visitor_run answers to put before that session's program; needs the feature),
  *   holdHello (a promise the next hellos wait on before they are answered, or none),
@@ -38,7 +39,7 @@ export async function startFakeNode(t, opts = {}) {
     const p = new Peer(socket, {
       prefix: 'b',
       cancels: opts.cancels,
-      onRequest: async (method, params) => {
+      onRequest: async (method, params, signal) => {
         if (method === 'runtime.hello') {
           n.hellos++
           if (n.holdHello) await n.holdHello
@@ -80,7 +81,7 @@ export async function startFakeNode(t, opts = {}) {
             throw new Error(`session ${sid} is not listed by this runtime`)
           }
           n.asked.push(params.interaction)
-          return n.resolve(params.interaction)
+          return n.resolve(params.interaction, signal)
         }
         if (method === 'mcp.tools') return { tools: n.tools }
         if (method === 'mcp.call') {

@@ -127,7 +127,9 @@ func (b *Blobs) Read(dir, sha string) ([]byte, error) {
 		if !ok {
 			return nil, os.ErrNotExist
 		}
-		return data, nil
+		cp := make([]byte, len(data))
+		copy(cp, data)
+		return cp, nil
 	}
 	p, err := blobPath(dir, sha)
 	if err != nil {
@@ -175,41 +177,49 @@ func (u *Uploads) PutChunk(ctx context.Context, blobs *Blobs, dir string, quota 
 	if p.TotalBytes < 0 || p.TotalBytes > maxFileBytes {
 		return assistantwire.ArtifactBlobPutResult{}, &rpc.Error{Code: "file_too_large", Message: "blob exceeds max_file_bytes"}
 	}
-	if p.Offset < 0 || p.Offset+int64(len(p.Data)) > p.TotalBytes {
+	if p.Offset < 0 || p.Offset > p.TotalBytes || int64(len(p.Data)) > p.TotalBytes-p.Offset {
 		return assistantwire.ArtifactBlobPutResult{}, &rpc.Error{Code: "invalid_request", Message: "chunk exceeds declared total_bytes"}
 	}
+	nextReceived := p.Offset + int64(len(p.Data))
+	done := p.Done || nextReceived == p.TotalBytes
 	key := scope + ":" + p.SHA256
 	u.mu.Lock()
 	if u.m == nil {
 		u.m = map[string]*chunkUpload{}
 	}
 	up := u.m[key]
-	if p.Offset == 0 {
-		up = &chunkUpload{totalBytes: p.TotalBytes, buf: make([]byte, 0, p.TotalBytes), updatedAt: now}
-		u.m[key] = up
-	}
-	if up == nil || up.totalBytes != p.TotalBytes || up.received != p.Offset {
+	if p.Offset != 0 && (up == nil || up.totalBytes != p.TotalBytes || up.received != p.Offset) {
 		u.mu.Unlock()
 		return assistantwire.ArtifactBlobPutResult{}, &rpc.Error{Code: "invalid_request", Message: "out-of-order chunk upload"}
 	}
-	up.buf = append(up.buf, p.Data...)
-	up.received += int64(len(p.Data))
-	up.updatedAt = now
-	received := up.received
-	done := p.Done || received == up.totalBytes
+	if done && nextReceived != p.TotalBytes {
+		u.mu.Unlock()
+		return assistantwire.ArtifactBlobPutResult{}, &rpc.Error{Code: "invalid_request", Message: "incomplete blob upload"}
+	}
 	var full []byte
-	if done {
-		if received != up.totalBytes {
-			u.mu.Unlock()
-			return assistantwire.ArtifactBlobPutResult{}, &rpc.Error{Code: "invalid_request", Message: "incomplete blob upload"}
+	if p.Offset == 0 {
+		if done {
+			delete(u.m, key)
+			full = p.Data
+		} else {
+			up = &chunkUpload{totalBytes: p.TotalBytes, buf: make([]byte, 0, p.TotalBytes), updatedAt: now}
+			up.buf = append(up.buf, p.Data...)
+			up.received = nextReceived
+			u.m[key] = up
 		}
-		full = up.buf
-		delete(u.m, key)
+	} else {
+		up.buf = append(up.buf, p.Data...)
+		up.received = nextReceived
+		up.updatedAt = now
+		if done {
+			full = up.buf
+			delete(u.m, key)
+		}
 	}
 	u.mu.Unlock()
 
 	if !done {
-		return assistantwire.ArtifactBlobPutResult{SHA256: p.SHA256, SizeBytes: received, Complete: false}, nil
+		return assistantwire.ArtifactBlobPutResult{SHA256: p.SHA256, SizeBytes: nextReceived, Complete: false}, nil
 	}
 	sum := sha256.Sum256(full)
 	if hex.EncodeToString(sum[:]) != p.SHA256 {

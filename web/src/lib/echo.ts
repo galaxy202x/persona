@@ -118,7 +118,7 @@ export function echoed<T>(sent: T[], users: Seen[], describe: (t: T) => Sent, cl
     if (user.id) claimed.add(user.id);
   };
   const open = users.filter((u) => !u.id || !claimed.has(u.id));
-  for (const user of open) {
+  for (const user of users) { // also one another message took by its words before the hub tied it
     if (user.client_msg_id && ids.has(user.client_msg_id)) take(user, left.findIndex((t) => describe(t).id === user.client_msg_id));
   }
   for (const user of open) {

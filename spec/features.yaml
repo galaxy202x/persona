@@ -334,24 +334,15 @@ features:
     removed: {graduated: true}
     refs: [38552, 40162]
   - id: health_workspace
-    summary: Keep Health conversations beside the dashboard.
-    stage: beta
-    audience: assistant
-    scope: device
-    clients: [web]
-    stored: {local: persona.labs.health_workspace}
-    beta_since: 2026-12-17
-    refs: [30935, 30936]
+    summary: Keep Health conversations beside the dashboard, withdrawn after built-in Web Health retirement.
+    stage: removed
+    removed: {graduated: false}
+    refs: [30935, 30936, 41609]
   - id: health_dashboard
-    summary: A new Health dashboard layout.
-    stage: beta
-    audience: assistant
-    scope: device
-    clients: [web]
-    stored: {local: persona.labs.health_dashboard}
-    requires: {features: [health_workspace], modules: [health]}
-    beta_since: 2026-12-17
-    refs: [32279]
+    summary: A new Health dashboard layout, withdrawn after built-in Web Health retirement.
+    stage: removed
+    removed: {graduated: false}
+    refs: [32279, 41609]
 
   # On-device experiments on the iPhone.
   - id: terminal_native_vt

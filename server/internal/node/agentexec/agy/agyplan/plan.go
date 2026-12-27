@@ -437,7 +437,7 @@ func (p *StepPairing) noteOther() {
 
 // ObserveType updates slot tracking state for a step's type before processing it.
 func (p *StepPairing) ObserveType(stepType string) {
-	switch stepType {
+	switch strings.TrimPrefix(strings.ToUpper(strings.TrimSpace(stepType)), "CORTEX_STEP_TYPE_") {
 	case "PLANNER_RESPONSE", "USER_INPUT", "ERROR_MESSAGE":
 		p.Reset()
 	case "GENERIC":

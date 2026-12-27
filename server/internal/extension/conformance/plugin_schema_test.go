@@ -118,6 +118,8 @@ var goTypes = map[string]any{
 	"ConnectorSentRecordParams":     connector.SentRecordParams{},
 
 	"ChannelReceiveParams": channel.ReceiveParams{},
+	"ChannelPressParams":   wire.ChannelPressParams{},
+	"ChannelPressResult":   wire.ChannelPressResult{},
 	"ChannelStatusParams":  channel.StatusParams{},
 	"ChannelSendParams":    channel.SendParams{},
 	"ChannelSendResult":    channel.SendResult{},
@@ -419,7 +421,7 @@ var serverCalls = []string{
 // connector protocol's namespace.
 var sentCalls = []string{connector.MethodSentRecord}
 
-var channelCalls = []string{channel.MReceive, channel.MStatus, channel.MSend, channel.MTyping, channel.MEdit}
+var channelCalls = []string{channel.MReceive, channel.MPress, channel.MStatus, channel.MSend, channel.MTyping, channel.MEdit}
 
 var kbCalls = []string{assistantwire.MethodKBList, assistantwire.MethodKBGet, assistantwire.MethodKBDay,
 	assistantwire.MethodKBSearch, assistantwire.MethodKBUpdate, assistantwire.MethodKBOwner, assistantwire.MethodKBRecent,
@@ -1079,20 +1081,40 @@ func TestConnectorSchemaSelectionEnumsAreTheHubsLists(t *testing.T) {
 	}
 }
 
-// The repository_providers rules the schema states are the hub's: the hosts no item may claim are
-// extension.ReservedRepositoryHosts, the namespace of the calls is the point's, and the link kinds an item relabels are
+// The repository_providers rules the schema states are the hub's: the hosts only the extensions github and gitlab may
+// claim are extension.ReservedRepositoryHosts, the namespace of the calls is the point's, and the link kinds an item relabels are
 // the ones the calls answer with.
 func TestRepositorySchemaIsTheHubsPoint(t *testing.T) {
 	s := loadSchemas(t)
-	hosts := s.def(t, "RepositoryProviderItem")["properties"].(map[string]any)["hosts"].(map[string]any)["items"].(map[string]any)
-	var reserved []string
-	for _, branch := range asSlice(hosts["not"].(map[string]any)["anyOf"]) {
-		for _, v := range asSlice(branch.(map[string]any)["enum"]) {
-			reserved = append(reserved, v.(string))
+	// at follows object keys down a schema, nil once one is absent.
+	at := func(v any, keys ...string) any {
+		for _, key := range keys {
+			m, _ := v.(map[string]any)
+			v = m[key]
+		}
+		return v
+	}
+	var reserved, owners []string
+	for _, rule := range asSlice(s.def(t, "Manifest")["allOf"]) {
+		var owner string
+		var hosts []any
+		for _, branch := range asSlice(at(rule, "anyOf")) {
+			if id, ok := at(branch, "properties", "id", "const").(string); ok {
+				owner = id
+			}
+			hosts = append(hosts, asSlice(at(branch, "properties", "contributes", "properties", "repository_providers", "items",
+				"properties", "hosts", "items", "not", "enum"))...)
+		}
+		if len(hosts) == 0 {
+			continue
+		}
+		owners = append(owners, owner)
+		for _, h := range hosts {
+			reserved = append(reserved, h.(string))
 		}
 	}
-	if !slices.Equal(reserved, extension.ReservedRepositoryHosts) {
-		t.Errorf("manifest.schema.json RepositoryProviderItem.hosts refuses %v, extension.ReservedRepositoryHosts is %v", reserved,
+	if !slices.Equal(reserved, extension.ReservedRepositoryHosts) || !slices.Equal(owners, []string{"github", "gitlab"}) {
+		t.Errorf("manifest.schema.json Manifest reserves the hosts %v for %v, extension.ReservedRepositoryHosts is %v", reserved, owners,
 			extension.ReservedRepositoryHosts)
 	}
 	if p := extension.Points["repository_providers"]; p.Namespace != ext.RepositoryNamespace || !p.NeedsRPC {

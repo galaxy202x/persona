@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -237,9 +238,7 @@ func (c *Component) seedGrandfatheredDiscovered(ctx context.Context) (discovered
 		managed[m.Name] = true
 	}
 	seenByMachine, seenKnown := c.discoveredSeenKnown(ctx)
-	if !refsKnown || !managedKnown || !seenKnown {
-		return defaultDiscoveredOptInStore(), false // seeded once and for all: not from half of it
-	}
+	complete := refsKnown && managedKnown && seenKnown
 
 	now := time.Now().UTC()
 	entries := []discoveredOptInEntry{}
@@ -300,8 +299,11 @@ func (c *Component) seedGrandfatheredDiscovered(ctx context.Context) (discovered
 
 	out := discoveredOptInStore{
 		Version:     discoveredOptInVersion,
-		Initialized: true,
+		Initialized: complete,
 		Enabled:     entries,
+	}
+	if !complete {
+		return out, false // seeded once and for all: keep readable tools active without saving half of it
 	}
 	if err := st.PutSetting(ctx, discoveredOptInKey, out); err != nil {
 		c.host.Logf("execution: write seeded %s: %v", discoveredOptInKey, err)
@@ -397,65 +399,258 @@ func (s *Component) discoveredReferencesKnown(ctx context.Context) (map[string][
 				if !ok || key != ModelRecordKey(id) {
 					continue // skip retired dormant keys such as model_config.task.<id>
 				}
-				var rec ModelRecord
-				if err := json.Unmarshal(raw[key], &rec); err != nil {
-					continue
-				}
-				label := "model_config:" + id
-				if taskID, isTask := strings.CutPrefix(id, "task."); isTask {
-					label = "task:" + taskID
-				}
-				addBinding(rec.Binding, label)
+				binding, recOK := decodeModelRecordBinding(raw[key])
+				addBinding(binding, modelRecordRefLabel(id))
+				known = known && recOK
 			}
 		}
 	} else if st != nil {
+		readRecord := func(id, label string) {
+			var raw json.RawMessage
+			found, err := MemoSetting(ctx, st, ModelRecordKey(id), &raw)
+			if err != nil {
+				known = false
+				return
+			}
+			if !found {
+				return
+			}
+			binding, recOK := decodeModelRecordBinding(raw)
+			addBinding(binding, label)
+			known = known && recOK
+		}
 		for _, id := range ModelConfigIDs {
-			rec, err := s.ModelRecord(ctx, id)
-			addBinding(rec.Binding, "model_config:"+id)
-			known = known && err == nil
+			readRecord(id, "model_config:"+id)
 		}
 		for _, tv := range s.host.TaskViews(ctx) {
-			rec, err := s.ModelRecord(ctx, "task."+tv.ID)
-			addBinding(rec.Binding, "task:"+tv.ID)
-			known = known && err == nil
+			readRecord("task."+tv.ID, "task:"+tv.ID)
 		}
 	}
 
-	if ps, _, err := s.ReadModelProfiles(ctx); err != nil {
+	if ps, found, err := s.ReadModelProfiles(ctx); err != nil {
 		known = false
+		var syntaxErr *json.SyntaxError
+		if found && st != nil && !errors.As(err, &syntaxErr) {
+			var raw json.RawMessage
+			if rawFound, rawErr := MemoSetting(ctx, st, ModelProfilesKey, &raw); rawErr == nil && rawFound {
+				salvageModelProfilesRefs(raw, addRef, addBinding)
+			}
+		}
 	} else {
 		for _, p := range ps.Profiles {
-			pname := cmp.Or(strings.TrimSpace(p.ID), strings.TrimSpace(p.Name))
-			for _, pid := range slices.Sorted(maps.Keys(p.Purposes)) {
-				addBinding(p.Purposes[pid], "profile:"+pname+"."+pid)
-			}
-			for _, tier := range slices.Sorted(maps.Keys(p.Tiers)) {
-				ref := "profile:" + pname + ".tier." + tier
-				for _, c := range p.Tiers[tier].List() {
-					addRef(c.Launcher, ref)
-					if ch := strings.TrimSpace(c.Channel); ch != "" {
-						if name, ok := proto.ShellChannelLauncher(ch); ok && name != "" {
-							addRef(name, ref)
-						} else if rt, ok := proto.NativeChannelRuntime(ch); ok && rt != "" {
-							addRef(rt, ref)
-						}
-					}
-					if rt := strings.TrimSpace(c.Runtime); rt != "" {
-						addRef(rt, ref)
-					}
-				}
-			}
+			addModelProfileRefs(p, addRef, addBinding)
 		}
 	}
 
 	launcher, saved := s.host.SavedLauncher(ctx)
-	addRef(launcher, "assistant.settings")
-	known = known && saved // false only while the settings cannot be read
+	if saved {
+		addRef(launcher, "assistant.settings")
+	} else {
+		known = false
+		if st != nil {
+			var raw json.RawMessage
+			if found, err := MemoSetting(ctx, st, settings.ProfileKey, &raw); err == nil && found {
+				addRef(decodeRawStringField(raw, "launcher"), "assistant.settings")
+			}
+		}
+	}
 
 	for name := range refs {
 		sort.Strings(refs[name])
 	}
 	return refs, known
+}
+
+func modelRecordRefLabel(id string) string {
+	if taskID, isTask := strings.CutPrefix(id, "task."); isTask {
+		return "task:" + taskID
+	}
+	return "model_config:" + id
+}
+
+// decodeModelRecordBinding decodes one stored model_config.* record. When full decoding fails, it returns ok=false so
+// seeding is not finalized from a broken record, while still salvaging an intact binding.provider for active tools.
+func decodeModelRecordBinding(raw json.RawMessage) (assistantwire.ModelBinding, bool) {
+	var rec ModelRecord
+	if err := json.Unmarshal(raw, &rec); err == nil {
+		return rec.Binding, true
+	}
+	return salvageModelBinding(raw), false
+}
+
+func salvageModelBinding(raw json.RawMessage) assistantwire.ModelBinding {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return assistantwire.ModelBinding{}
+	}
+	rawBinding, ok := rawObjectField(obj, "binding")
+	if !ok {
+		return assistantwire.ModelBinding{}
+	}
+	return salvageBindingProvider(rawBinding)
+}
+
+func salvageBindingProvider(raw json.RawMessage) assistantwire.ModelBinding {
+	var b assistantwire.ModelBinding
+	if err := json.Unmarshal(raw, &b); err == nil {
+		return b
+	}
+	if provider := decodeRawStringField(raw, "provider"); provider != "" {
+		return assistantwire.ModelBinding{Provider: provider}
+	}
+	return assistantwire.ModelBinding{}
+}
+
+func addTierCandidateRefs(c assistantwire.TierCandidate, ref string, addRef func(launcher, ref string)) {
+	addRef(c.Launcher, ref)
+	if ch := strings.TrimSpace(c.Channel); ch != "" {
+		if name, ok := proto.ShellChannelLauncher(ch); ok && name != "" {
+			addRef(name, ref)
+		} else if rt, ok := proto.NativeChannelRuntime(ch); ok && rt != "" {
+			addRef(rt, ref)
+		}
+	}
+	if rt := strings.TrimSpace(c.Runtime); rt != "" {
+		addRef(rt, ref)
+	}
+}
+
+func addModelProfileRefs(p ModelProfile, addRef func(launcher, ref string), addBinding func(assistantwire.ModelBinding, string)) {
+	pname := cmp.Or(strings.TrimSpace(p.ID), strings.TrimSpace(p.Name))
+	for _, pid := range slices.Sorted(maps.Keys(p.Purposes)) {
+		addBinding(p.Purposes[pid], "profile:"+pname+"."+pid)
+	}
+	for _, tier := range slices.Sorted(maps.Keys(p.Tiers)) {
+		ref := "profile:" + pname + ".tier." + tier
+		for _, c := range p.Tiers[tier].List() {
+			addTierCandidateRefs(c, ref, addRef)
+		}
+	}
+}
+
+// salvageModelProfilesRefs extracts references from any intact profiles, purposes, tiers, or candidates inside a
+// model_profiles setting that failed full decoding, so one broken profile never turns off healthy tools in use.
+func salvageModelProfilesRefs(raw json.RawMessage, addRef func(launcher, ref string), addBinding func(assistantwire.ModelBinding, string)) {
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &top); err != nil || top == nil {
+		return
+	}
+	rawProfiles, ok := rawObjectField(top, "profiles")
+	if !ok {
+		return
+	}
+	var items []json.RawMessage
+	if err := json.Unmarshal(rawProfiles, &items); err != nil {
+		return
+	}
+	for _, item := range items {
+		var p ModelProfile
+		if err := json.Unmarshal(item, &p); err == nil {
+			migrateSeededTiers(&p)
+			addModelProfileRefs(p, addRef, addBinding)
+			continue
+		}
+		salvageSingleProfileRefs(item, addRef, addBinding)
+	}
+}
+
+func salvageSingleProfileRefs(raw json.RawMessage, addRef func(launcher, ref string), addBinding func(assistantwire.ModelBinding, string)) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return
+	}
+	pname := cmp.Or(strings.TrimSpace(decodeObjectStringField(obj, "id")), strings.TrimSpace(decodeObjectStringField(obj, "name")))
+	if rawPurposes, ok := rawObjectField(obj, "purposes"); ok {
+		var purposes map[string]json.RawMessage
+		if err := json.Unmarshal(rawPurposes, &purposes); err == nil {
+			for _, pid := range slices.Sorted(maps.Keys(purposes)) {
+				addBinding(salvageBindingProvider(purposes[pid]), "profile:"+pname+"."+pid)
+			}
+		}
+	}
+	if rawTiers, ok := rawObjectField(obj, "tiers"); ok {
+		var tiers map[string]json.RawMessage
+		if err := json.Unmarshal(rawTiers, &tiers); err == nil {
+			for _, tier := range slices.Sorted(maps.Keys(tiers)) {
+				salvageModelTierRefs(tiers[tier], "profile:"+pname+".tier."+tier, addRef)
+			}
+		}
+	}
+}
+
+func salvageModelTierRefs(raw json.RawMessage, ref string, addRef func(launcher, ref string)) {
+	var t assistantwire.ModelTier
+	if err := json.Unmarshal(raw, &t); err == nil {
+		for _, c := range t.List() {
+			addTierCandidateRefs(c, ref, addRef)
+		}
+		return
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return
+	}
+	if rawCands, ok := rawObjectField(obj, "candidates"); ok {
+		var cands []json.RawMessage
+		if err := json.Unmarshal(rawCands, &cands); err == nil {
+			for _, rc := range cands {
+				salvageTierCandidateRefs(rc, ref, addRef)
+			}
+		}
+	}
+	salvageTierCandidateObject(obj, ref, addRef)
+}
+
+func salvageTierCandidateRefs(raw json.RawMessage, ref string, addRef func(launcher, ref string)) {
+	var c assistantwire.TierCandidate
+	if err := json.Unmarshal(raw, &c); err == nil {
+		addTierCandidateRefs(c, ref, addRef)
+		return
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err == nil && obj != nil {
+		salvageTierCandidateObject(obj, ref, addRef)
+	}
+}
+
+func salvageTierCandidateObject(obj map[string]json.RawMessage, ref string, addRef func(launcher, ref string)) {
+	addTierCandidateRefs(assistantwire.TierCandidate{
+		Launcher: decodeObjectStringField(obj, "launcher"),
+		Channel:  decodeObjectStringField(obj, "channel"),
+		Runtime:  decodeObjectStringField(obj, "runtime"),
+	}, ref, addRef)
+}
+
+func rawObjectField(obj map[string]json.RawMessage, name string) (json.RawMessage, bool) {
+	if v, ok := obj[name]; ok {
+		return v, true
+	}
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
+		if strings.EqualFold(k, name) {
+			return obj[k], true
+		}
+	}
+	return nil, false
+}
+
+func decodeObjectStringField(obj map[string]json.RawMessage, name string) string {
+	raw, ok := rawObjectField(obj, name)
+	if !ok {
+		return ""
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func decodeRawStringField(raw json.RawMessage, name string) string {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &obj); err != nil || obj == nil {
+		return ""
+	}
+	return decodeObjectStringField(obj, name)
 }
 
 func (c *Component) matchDiscoveredEntry(machine string, l proto.Launcher, cfg discoveredOptInStore) (discoveredOptInEntry, bool) {

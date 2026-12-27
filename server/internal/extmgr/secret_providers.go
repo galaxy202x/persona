@@ -29,7 +29,8 @@ var (
 )
 
 // SecretError is why a reference did not resolve. Code is for callers (no_provider, provider_off, not_found,
-// not_signed_in, rate_limited, refused, failed); the words read in the asker's language.
+// not_signed_in, locked, authorization_required, app_missing, offline, rate_limited, refused, failed); the words read
+// in the asker's language.
 type SecretError struct {
 	Code string
 	// RetryAfter is the provider's own wait for rate_limited, in seconds (0: unknown).
@@ -252,8 +253,10 @@ func providerError(prov extension.SecretProvider, err error, timedOut bool) *Sec
 		return secretErr("failed", args)
 	}
 	switch re.Code {
-	case "not_found", "not_signed_in":
+	case "not_found", "not_signed_in", "locked", opAuthorizeStoreCode, "offline":
 		return secretErr(re.Code, args)
+	case "app_missing", "op_missing":
+		return secretErr("app_missing", args)
 	case "rate_limited":
 		e := secretErr("rate_limited", args)
 		var d struct {

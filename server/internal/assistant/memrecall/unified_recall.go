@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 )
 
 // EnvMemoryRecall enables platform-side memory.recall passthrough on turn_open,
@@ -64,22 +65,24 @@ func MemoryRecallEnabled(getenv func(string) string) bool {
 }
 
 // SpaceOwnership captures the verified authorization and space provenance facts
-// used to compute is_owner_private_space truthfully.
+// used to compute caller_scene and is_owner_private_space truthfully.
 type SpaceOwnership struct {
-	ownerPersonal bool
-	spaceKnown    bool
-	guest         bool
-	visitor       bool
-	background    bool
-	supervision   bool
-	scheduled     bool
-	automated     bool
-	outward       bool
-	crossSpace    bool
-	workScoped    bool
-	role          string
-	space         string
-	domain        string
+	ownerPersonal   bool
+	spaceKnown      bool
+	guest           bool
+	visitor         bool
+	background      bool
+	supervision     bool
+	scheduled       bool
+	automated       bool
+	outward         bool
+	crossSpace      bool
+	workScoped      bool
+	role            string
+	space           string
+	domain          string
+	callerScene     wire.MemoryCallerScene
+	authorizedTiers []string
 }
 
 // NewSpaceOwnership builds a conservative SpaceOwnership (all private flags
@@ -100,9 +103,27 @@ func (o SpaceOwnership) WithOutward(v bool) SpaceOwnership       { o.outward = v
 func (o SpaceOwnership) WithCrossSpace(v bool) SpaceOwnership    { o.crossSpace = v; return o }
 func (o SpaceOwnership) WithWorkScope(v bool) SpaceOwnership     { o.workScoped = v; return o }
 func (o SpaceOwnership) WithRole(v string) SpaceOwnership        { o.role = v; return o }
+func (o SpaceOwnership) WithCallerScene(v wire.MemoryCallerScene) SpaceOwnership {
+	o.callerScene = v
+	return o
+}
+func (o SpaceOwnership) WithAuthorizedTiers(v []string) SpaceOwnership {
+	o.authorizedTiers = slices.Clone(v)
+	return o
+}
 
 func isLifeOrPersonalTag(v string) bool {
 	return v == "life" || v == "personal"
+}
+
+func hasSpaceDomainMismatch(space, domain string) bool {
+	if space == "health" && domain != "" && domain != "health" {
+		return true
+	}
+	if isLifeOrPersonalTag(space) && domain == "health" {
+		return true
+	}
+	return false
 }
 
 func isExplicitLifeSpace(space, domain string) bool {
@@ -115,8 +136,24 @@ func isExplicitLifeSpace(space, domain string) bool {
 	return isLifeOrPersonalTag(space) && domain == ""
 }
 
+func isExplicitHealthSpace(space, domain string) bool {
+	if hasSpaceDomainMismatch(space, domain) || domain == "work" || domain == "workspace" {
+		return false
+	}
+	if domain == "health" {
+		return true
+	}
+	return space == "health" && domain == ""
+}
+
+func (o SpaceOwnership) isVerifiedOwnerSession() bool {
+	return o.ownerPersonal && o.spaceKnown && !o.guest && !o.visitor &&
+		!o.background && !o.supervision && !o.scheduled && !o.automated &&
+		!o.outward && !o.crossSpace
+}
+
 func (o SpaceOwnership) isVerifiedOwnerLifeSpace() bool {
-	if !o.ownerPersonal || !o.spaceKnown || o.guest || o.visitor || o.background || o.supervision || o.scheduled || o.automated || o.outward || o.crossSpace {
+	if !o.isVerifiedOwnerSession() {
 		return false
 	}
 	space := strings.ToLower(strings.TrimSpace(o.space))
@@ -128,6 +165,29 @@ func (o SpaceOwnership) isVerifiedOwnerLifeSpace() bool {
 	return isExplicitLifeSpace(space, domain)
 }
 
+func (o SpaceOwnership) isVerifiedOwnerHealthSpace() bool {
+	if !o.isVerifiedOwnerSession() {
+		return false
+	}
+	space := strings.ToLower(strings.TrimSpace(o.space))
+	domain := strings.ToLower(strings.TrimSpace(o.domain))
+	role := strings.ToLower(strings.TrimSpace(o.role))
+	if role == "worker" || role == "background" {
+		return false
+	}
+	return isExplicitHealthSpace(space, domain)
+}
+
+func (o SpaceOwnership) isVerifiedOwnerLeader() bool {
+	if !o.isVerifiedOwnerSession() || o.workScoped {
+		return false
+	}
+	space := strings.ToLower(strings.TrimSpace(o.space))
+	domain := strings.ToLower(strings.TrimSpace(o.domain))
+	role := strings.ToLower(strings.TrimSpace(o.role))
+	return space == "" && (domain == "" || domain == "general") && role == "leader"
+}
+
 func (o SpaceOwnership) skipUnifiedRecall() bool {
 	if o.background || o.supervision || o.scheduled || o.automated {
 		return true
@@ -136,7 +196,7 @@ func (o SpaceOwnership) skipUnifiedRecall() bool {
 }
 
 func (o SpaceOwnership) withProjects(projects []string) SpaceOwnership {
-	if o.isVerifiedOwnerLifeSpace() {
+	if o.isVerifiedOwnerLifeSpace() || o.isVerifiedOwnerHealthSpace() || o.isVerifiedOwnerLeader() {
 		return o
 	}
 	for _, p := range projects {
@@ -148,58 +208,104 @@ func (o SpaceOwnership) withProjects(projects []string) SpaceOwnership {
 	return o
 }
 
-// IsOwnerPrivateSpace returns true ONLY when the current session is
-// affirmatively verified as belonging to the owner's own private personal
-// space (the verified main personal session or an explicit life/personal space).
-// Shared spaces, named work spaces, project directions, task workers,
-// project-bound non-life sessions, unclassified non-main sessions, guest/visitor
-// sessions, background/supervision/scheduled runs, outward-facing conversations,
-// cross-space requests, health spaces and any unknown ownership ALWAYS return false.
-func IsOwnerPrivateSpace(in SpaceOwnership) bool {
-	if !in.ownerPersonal || !in.spaceKnown || in.guest || in.visitor || in.background || in.supervision || in.scheduled || in.automated || in.outward || in.crossSpace || in.workScoped {
-		return false
+// ResolveCallerScene derives the authoritative non-empty wire.MemoryCallerScene
+// from verified session ownership. Unrecognized or ambiguous contexts always
+// fail closed to wire.MemoryCallerSceneWorkSpace.
+func ResolveCallerScene(in SpaceOwnership) wire.MemoryCallerScene {
+	if in.outward {
+		return wire.MemoryCallerSceneOutward
+	}
+	if in.callerScene != "" {
+		norm := wire.MemoryCallerScene(strings.ToLower(strings.TrimSpace(string(in.callerScene))))
+		if !norm.Valid() {
+			return wire.MemoryCallerSceneWorkSpace
+		}
+		switch norm {
+		case wire.MemoryCallerSceneOutward, wire.MemoryCallerSceneLockscreenPush,
+			wire.MemoryCallerSceneThirdPartyExt, wire.MemoryCallerSceneDevAgentHandoff,
+			wire.MemoryCallerSceneWorkSpace:
+			return norm
+		}
+	}
+	role := strings.ToLower(strings.TrimSpace(in.role))
+	if role == "worker" {
+		return wire.MemoryCallerSceneDevAgentHandoff
+	}
+	if !in.isVerifiedOwnerSession() || in.workScoped || role == "background" {
+		return wire.MemoryCallerSceneWorkSpace
 	}
 	space := strings.ToLower(strings.TrimSpace(in.space))
 	domain := strings.ToLower(strings.TrimSpace(in.domain))
-	role := strings.ToLower(strings.TrimSpace(in.role))
-	if space == "health" || domain == "health" || domain == "work" || domain == "workspace" {
-		return false
+	if domain == "work" || domain == "workspace" || hasSpaceDomainMismatch(space, domain) {
+		return wire.MemoryCallerSceneWorkSpace
 	}
-	if role == "worker" || role == "background" {
-		return false
+	if isExplicitLifeSpace(space, domain) || isExplicitHealthSpace(space, domain) {
+		return wire.MemoryCallerSceneOwnerPrivateSpace
 	}
-	if isExplicitLifeSpace(space, domain) {
+	if space != "" {
+		return wire.MemoryCallerSceneWorkSpace
+	}
+	switch role {
+	case "main":
+		return wire.MemoryCallerSceneOwnerMain
+	case "leader":
+		return wire.MemoryCallerSceneOwnerLeader
+	default:
+		return wire.MemoryCallerSceneWorkSpace
+	}
+}
+
+// IsOwnerPrivateSpace returns true when the session is affirmatively verified as
+// one of the three owner-private caller scenes (owner_main, owner_leader, or
+// owner_private_space). All non-owner, work, handoff, outward, lockscreen,
+// third-party, and unknown contexts return false.
+func IsOwnerPrivateSpace(in SpaceOwnership) bool {
+	switch ResolveCallerScene(in) {
+	case wire.MemoryCallerSceneOwnerMain, wire.MemoryCallerSceneOwnerLeader, wire.MemoryCallerSceneOwnerPrivateSpace:
 		return true
-	}
-	if role == "leader" {
+	default:
 		return false
 	}
-	return space == "" && role == "main"
 }
 
 // ResolveRecallDomain resolves the authoritative recall domain for a space,
-// failing closed for health or unknown future domains.
+// failing closed for unknown future domains.
 func ResolveRecallDomain(space, domain string) (wire.MemoryBriefDomain, bool) {
 	return ResolveRecallDomainFor(NewSpaceOwnership(space, domain))
 }
 
 // ResolveRecallDomainFor resolves the explicit recall domain from verified
-// space, role and project ownership. Verified owner life/personal spaces stay
-// in the life domain even when bound to personal projects; workspaces, project
-// directions, task workers and project-bound non-life sessions always resolve
-// explicitly to "work" because extensions do not infer domain from space names.
+// space, role and project ownership. Verified owner life/health spaces stay in
+// their private domain even when bound to projects; verified unspaced owner
+// leaders stay in general so owner_leader can recall life/health on demand;
+// workspaces, workers and project-bound non-owner sessions resolve explicitly
+// to "work".
 func ResolveRecallDomainFor(in SpaceOwnership) (wire.MemoryBriefDomain, bool) {
 	space := strings.ToLower(strings.TrimSpace(in.space))
 	domain := strings.ToLower(strings.TrimSpace(in.domain))
 	role := strings.ToLower(strings.TrimSpace(in.role))
-	if space == "health" || domain == "health" {
+	if hasSpaceDomainMismatch(space, domain) {
 		return "", false
 	}
 	if domain == "work" || domain == "workspace" {
 		return wire.MemoryBriefDomainWork, true
 	}
+	callerScene := ResolveCallerScene(in)
+	authTiers := sceneuse.NormalizeAuthorizedTiers(callerScene, in.authorizedTiers)
+	if isExplicitHealthSpace(space, domain) {
+		if in.isVerifiedOwnerHealthSpace() && !in.workScoped {
+			return wire.MemoryBriefDomainHealth, true
+		}
+		if callerScene == wire.MemoryCallerSceneThirdPartyExt && slices.Contains(authTiers, "health") {
+			return wire.MemoryBriefDomainHealth, true
+		}
+		return "", false
+	}
 	if isExplicitLifeSpace(space, domain) {
 		if in.isVerifiedOwnerLifeSpace() && !in.workScoped {
+			return wire.MemoryBriefDomainLife, true
+		}
+		if callerScene == wire.MemoryCallerSceneThirdPartyExt && slices.Contains(authTiers, "life") {
 			return wire.MemoryBriefDomainLife, true
 		}
 		if role == "worker" || in.workScoped {
@@ -207,7 +313,16 @@ func ResolveRecallDomainFor(in SpaceOwnership) (wire.MemoryBriefDomain, bool) {
 		}
 		return "", false
 	}
-	if role == "leader" || role == "worker" || in.workScoped {
+	if role == "worker" || in.workScoped {
+		return wire.MemoryBriefDomainWork, true
+	}
+	if role == "leader" {
+		if space != "" {
+			return wire.MemoryBriefDomainWork, true
+		}
+		if in.isVerifiedOwnerLeader() {
+			return wire.MemoryBriefDomainGeneral, true
+		}
 		return wire.MemoryBriefDomainWork, true
 	}
 	if space != "" {
@@ -335,6 +450,8 @@ func ExecuteUnifiedRecall(
 	if in.timeout > 0 {
 		timeout = in.timeout
 	}
+	callerScene := ResolveCallerScene(ownership)
+	authTiers := sceneuse.NormalizeAuthorizedTiers(callerScene, ownership.authorizedTiers)
 	isPrivate := IsOwnerPrivateSpace(ownership)
 
 	callCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -346,6 +463,8 @@ func ExecuteUnifiedRecall(
 		Domain:              domain,
 		Space:               strings.TrimSpace(in.ownership.space),
 		IsOwnerPrivateSpace: isPrivate,
+		CallerScene:         callerScene,
+		AuthorizedTiers:     authTiers,
 		Projects:            slices.Clone(in.projects),
 		Query:               TruncateUTF8Bytes(query, unifiedRecallQueryBytesMost),
 		TaskType:            taskType,
@@ -362,7 +481,7 @@ func ExecuteUnifiedRecall(
 		return UnifiedRecallOutcome{trigger: trigger, taskType: taskType, called: true, fallbackLegacy: true, degraded: true}
 	}
 
-	lines, acceptedIDs := selectUnifiedRecallLines(res.Items, isPrivate, maxBytes, dedup, norm)
+	lines, acceptedIDs := selectUnifiedRecallLines(res.Items, callerScene, string(domain), authTiers, maxBytes, dedup, norm)
 	ledger.CommitUnifiedRecall(session, acceptedIDs)
 	return UnifiedRecallOutcome{
 		lines:    lines,
@@ -376,7 +495,9 @@ func ExecuteUnifiedRecall(
 
 func selectUnifiedRecallLines(
 	items []wire.MemoryRecallItem,
-	isOwnerPrivate bool,
+	callerScene wire.MemoryCallerScene,
+	requestedDomain string,
+	authorizedTiers []string,
 	maxBytes int,
 	dedup *TurnDedup,
 	norm func(string) string,
@@ -392,7 +513,7 @@ func selectUnifiedRecallLines(
 	remaining := maxBytes
 	seenLine := make(map[string]bool, len(items))
 	for _, it := range items {
-		if !recallItemAllowed(it, isOwnerPrivate) {
+		if !recallItemAllowedForScene(it, callerScene, requestedDomain, authorizedTiers) {
 			continue
 		}
 		line := formatRecallItemLine(it)
@@ -420,24 +541,24 @@ func selectUnifiedRecallLines(
 	return lines, ids
 }
 
-func recallItemAllowed(it wire.MemoryRecallItem, isOwnerPrivate bool) bool {
+func classifyRecallItemPrivacy(it wire.MemoryRecallItem) sceneuse.MemoryPrivacy {
+	privacy := sceneuse.ClassifyMemoryPrivacy(string(it.Domain), nil, it.OriginSpace, it.Subjects)
+	if privacy.IsWorkOrGeneral() && strings.Contains(strings.ToLower(string(it.SubKind)), "private") {
+		return sceneuse.MemoryPrivacyOwnerLife()
+	}
+	return privacy
+}
+
+func recallItemAllowedForScene(
+	it wire.MemoryRecallItem,
+	callerScene wire.MemoryCallerScene,
+	requestedDomain string,
+	authorizedTiers []string,
+) bool {
 	if it.Status != wire.MemoryRecallItemStatusActive || it.Standing {
 		return false
 	}
-	dom := strings.ToLower(strings.TrimSpace(string(it.Domain)))
-	origin := strings.ToLower(strings.TrimSpace(it.OriginSpace))
-	if dom == "health" || origin == "health" {
-		return false
-	}
-	if !isOwnerPrivate {
-		if isLifeOrPersonalTag(dom) || isLifeOrPersonalTag(origin) {
-			return false
-		}
-		if strings.Contains(strings.ToLower(string(it.SubKind)), "private") {
-			return false
-		}
-	}
-	return true
+	return sceneuse.AllowMemoryInScene(classifyRecallItemPrivacy(it), callerScene, requestedDomain, authorizedTiers, false)
 }
 
 func formatRecallItemLine(it wire.MemoryRecallItem) string {

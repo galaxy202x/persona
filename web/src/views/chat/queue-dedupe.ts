@@ -1,6 +1,21 @@
 import { engineSwitchOf } from "../../lib/engine-switch";
 import { parseQueued } from "../../lib/queue-parse";
-import { isOwnMessage, parseUserText, type AttachedFile, type ChatLine, type UserMessage } from "../../lib/turns";
+import { isOwnMessage, parseUserText, type AttachedFile, type ChatLine, type Segment, type UserMessage } from "../../lib/turns";
+
+/** Reliable client ids already drawn as transcript bubbles. A merged record keeps several sends in rawInput blocks
+ *  while the segment's own client_msg_id holds only the first one. */
+export function echoedMessageIds(segments: readonly Segment[]): Set<string> {
+  const ids = new Set<string>();
+  for (const seg of segments) {
+    const user = seg.user;
+    if (!user || user.injected) continue;
+    if (user.client_msg_id) ids.add(user.client_msg_id);
+    for (const block of user.rawInput ?? []) {
+      if (block.client_msg_id) ids.add(block.client_msg_id);
+    }
+  }
+  return ids;
+}
 
 const CUT_NOTE = /\n…（已截断[\s\S]*$/;
 const ELLIPSIS = /(?:\.{3}|…)$/;

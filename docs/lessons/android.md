@@ -1,5 +1,11 @@
 # Lessons: Android
 
+## Keep the distinguishing text in the action label (#43704)
+
+The worktree parent picker uses `JActionSheet`, which draws only the action label. A folder path in the
+subtitle left two worktrees with the same name indistinguishable. Include the host's group and project in the
+label and show the folder when labels still collide. Send only the selected workspace ID to the server.
+
 ## A local read must cover the Agent view for the same reply (#42093)
 
 Overview can return from a chat before its session list receives the read or the start of the next turn.
@@ -1313,6 +1319,31 @@ visible peers only. Test both window sizes and a menu with an unranked navigatio
   result with `aapt2 dump badging` (`uses-feature-not-required`) and `build/outputs/logs/manifest-merger-*-report.txt`.
 - **`:spacepro` treats a dropped must-use result as a compile error** (`configureReturnValueChecks()`): a `runCatching { … }`
   statement or `list.add(x)` at the end of a `Unit` lambda fails the build; write `val _ = …`.
+
+## Space Pro Overview and spatial review (#44151)
+
+- The main page and floating glance have different lifetimes. A focus preset can exclude the companion without
+  blocking an explicit visit to Overview. Keep the companion's focus epoch guard on its own callbacks.
+- A clicked request can be anywhere in the queue. Revalidate the displayed occurrence under the hub lock.
+  Calling Next would open the oldest request or its successor, even if the user selected a different row.
+- A usage series may end yesterday. Align points by local calendar date and preserve missing days.
+- Capture the original home before an Agent inspector takes over. The next Back must still return to Agents
+  if the user opened Overview there. Fence an automatic Inbox thread load before selecting the server transport.
+- A read Inbox item can remain open. A failed launch can have a completion timestamp. Use the read flag and
+  shared closed-history rules before counting either on the morning page.
+
+## Space Pro window ownership and delayed input (#43970)
+
+- A weighted child of a Compose `FlowRow` can receive an intrinsic size query. A nested `BoxWithConstraints` cannot
+  answer it. Read the width at the conversation boundary and pass the layout decision to the compact trigger.
+- A session key can be open in the cockpit and a detached window at the same time. Include the window owner, hub
+  generation and history token in work disclosures. Recheck these after each read. Never turn a fold count into
+  placeholder steps or load the range into the shared transcript.
+- A delayed pinch can arrive after the reviewer has advanced or a microphone has switched owners. Bind actions to
+  the request occurrence or capture token the user actually saw. Keep Stop and Send in distinct positions, even
+  when the recognizer produces text before the user stops.
+- Closing a review can restore an inspector only if the old destination is still authorized. Check the navigation
+  generation and the current session or pane identity before resubscribing. A pane ID can be reused.
 
 ## A row keeps its height only if its lines do, in every script (#41195)
 

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // PersonaTabToken is the pane token marking a Persona-opened tab.
@@ -101,6 +102,11 @@ func BackfillMode(kind, appMode string, explicit, readonly, modeValid bool, clau
 		return claudeMode(appMode, explicit, readonly, modeValid)
 	case "cursor":
 		return appMode
+	case "codex":
+		if appMode == proto.ModePlan {
+			return appMode
+		}
+		return ""
 	}
 	return AgyBackfillMode(kind, appMode)
 }
@@ -333,8 +339,10 @@ func Backfill(d BackfillDeps, agents []host.Agent, h ResumeReporter, isCursorID 
 			} else {
 				spec = Launch{
 					Agent: w.kind, Launcher: w.st.Launcher, Model: w.st.Model, Effort: w.st.ModelEffort,
-					Mode: backfillModeDeps(d, w.kind, w.st.AppMode, w.st.AppModeExplicit, w.st.DispatchReadonly, d.ValidModes(w.st.AppMode, "") == nil),
-					ID:   w.id, AgyConversation: w.agy,
+					Mode:             backfillModeDeps(d, w.kind, w.st.AppMode, w.st.AppModeExplicit, w.st.DispatchReadonly, d.ValidModes(w.st.AppMode, "") == nil),
+					DispatchReadonly: w.st.DispatchReadonly,
+					Visitor:          w.st.Visitor,
+					ID:               w.id, AgyConversation: w.agy,
 					TaskInstructions: CodexKeptTaskInstructions(w.st.TaskInstructionChannel, w.st.TaskInstructions),
 				}
 			}

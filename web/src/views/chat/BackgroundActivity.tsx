@@ -38,6 +38,19 @@ import { useTranscript } from "./useTranscript";
 const NO_FEED: FeedItem[] = [];
 const NO_SUBAGENTS: never[] = [];
 
+// The on-demand detail chunks the programmatic landing paths await (the same chunks WorkGroup loads behind its
+// on-demand descriptors). Loading them keeps ActionRow/WorkflowCallCard/TaskCard off the first screen; allSettled
+// keeps the round fallback usable when one chunk cannot load.
+const loadWorkDetails = async () => {
+  const { workActionRow, workWorkflowCard, workTaskCard } = await import("./WorkGroup");
+  return Promise.allSettled([workActionRow.load(), workWorkflowCard.load(), workTaskCard.load()]);
+};
+// The landing checks the exact row on every frame; after the chunks start it stops waiting at this cap even if one
+// loader never settles, then falls back to the round. The wall-clock bound covers a throttled/stopped frame loop and
+// is likewise independent of chunk settlement (#44203 ma-review P2).
+const FOCUS_MAX_FRAMES = 20;
+const FOCUS_FALLBACK_MS = 5000;
+
 function roundTimestamp(line: { start?: string; lines: { kind: string; seg?: { answer?: { ts?: string }; end?: string; user?: { ts?: string }; start?: string }; item?: { ts?: string } }[] }, feed: readonly FeedItem[]): string | undefined {
   let best: string | undefined = line.start;
   const consider = (ts?: string) => {
@@ -299,20 +312,64 @@ function ActivityBody({ mid, sid, updatedAt, rev, live, collaborationRoles, focu
   }, [ctx.scope, focusTarget, focusedRoundId, mergedTranscript, seedExhaustedEarlier, tr.expandFold, tr.firstRead, tr.hasMore, tr.loadEarlier, tr.loading, tr.loadingEarlier]);
   useEffect(() => {
     if (!focusTarget?.itemId || !focusedRoundId || landedNonceRef.current === focusTarget.nonce) return;
-    const stopReveal = revealItem(ctx.scope, focusTarget.itemId);
-    const frame = requestAnimationFrame(() => {
-      const root = bodyRef.current;
-      if (!root) return;
-      const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape : (s: string) => s;
-      const exact = root.querySelector<HTMLElement>(`[data-items~="${esc(focusTarget.itemId)}"]`);
-      const target = exact ?? root.querySelector<HTMLElement>(`[data-background-round="${esc(focusedRoundId)}"]`);
-      if (target) {
-        landedNonceRef.current = focusTarget.nonce;
-        target.scrollIntoView?.({ block: "center", behavior: "auto" });
-      }
+    const { itemId, nonce } = focusTarget;
+    const roundId = focusedRoundId;
+    // Each effect run owns one landing attempt; a newer request or unmount cancels this one so a late chunk or timer
+    // never focuses a row for a superseded target (#43969).
+    let cancelled = false;
+    let finished = false;
+    let frameId = 0;
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined;
+    const stopReveal = revealItem(ctx.scope, itemId);
+    const nextFrame = () => new Promise<void>((resolve) => {
+      frameId = requestAnimationFrame(() => resolve());
     });
+    const escape = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape : (s: string) => s;
+    const queryExact = () => bodyRef.current?.querySelector<HTMLElement>(`[data-items~="${escape(itemId)}"]`) ?? null;
+    const land = (el: HTMLElement) => {
+      if (cancelled || finished) return;
+      finished = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(fallbackTimer);
+      landedNonceRef.current = nonce;
+      el.scrollIntoView?.({ block: "center", behavior: "auto" });
+    };
+    // The round fallback is bounded on its own, not gated behind the detail chunks: a chunk that never settles must
+    // still land the reader on the focused round once the frame/time window runs out.
+    const landRound = () => {
+      if (cancelled || finished) return;
+      const round = bodyRef.current?.querySelector<HTMLElement>(`[data-background-round="${escape(roundId)}"]`) ?? null;
+      if (round) land(round);
+    };
+    fallbackTimer = setTimeout(landRound, FOCUS_FALLBACK_MS);
+    void (async () => {
+      // One commit after reveal so a fold that opens on the hit can mount its row; an ordinary text/answer hit is
+      // already there and lands without ever starting the unrelated work-detail chunks.
+      await nextFrame();
+      if (cancelled) return;
+      const existing = queryExact();
+      if (existing) {
+        land(existing);
+        return;
+      }
+      // The exact row is not mounted yet: start the on-demand chunks and poll each frame. Do not await the chunks'
+      // aggregate settlement — one hung loader must not hold the polling or the round fallback hostage.
+      void loadWorkDetails();
+      for (let frame = 0; frame < FOCUS_MAX_FRAMES; frame += 1) {
+        await nextFrame();
+        if (cancelled) return;
+        const exact = queryExact();
+        if (exact) {
+          land(exact);
+          return;
+        }
+      }
+      landRound();
+    })();
     return () => {
-      cancelAnimationFrame(frame);
+      cancelled = true;
+      cancelAnimationFrame(frameId);
+      clearTimeout(fallbackTimer);
       stopReveal();
     };
   }, [ctx.scope, focusTarget?.itemId, focusTarget?.nonce, focusedRoundId]);

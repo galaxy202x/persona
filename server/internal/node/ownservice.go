@@ -120,9 +120,7 @@ func codexLoginStatusDetail(ctx context.Context, st proto.OwnServiceState) (out 
 	if runtime.GOOS == "windows" {
 		script = "if (-not (Get-Command codex -ErrorAction SilentlyContinue)) { exit 3 }; & 'codex' login status"
 	}
-	cmd := loginShell(cctx, script)
-	killGroupOnCancel(cmd)
-	err := cmd.Run()
+	err := oneShot(loginShell(cctx, script)).Run()
 	if cctx.Err() != nil {
 		return st, false // timed out: not known
 	}

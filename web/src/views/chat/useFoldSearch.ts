@@ -50,7 +50,7 @@ export function useFoldSearch(mid: string, sid: string, history: string | undefi
   const [loading, setLoading] = useState(false);
   // a fold stays in the items until a step of its range comes in (mergeItems): the ones still there are unopened
   const folds = useMemo(() => items.filter((i) => i.kind === "fold" && i.fold), [items]);
-  const foldsKey = on ? `${key}\n${folds.map((f) => `${f.id}@${f.fold!.through_seq}`).join("\n")}` : "";
+  const foldsKey = on ? `${key}\n${folds.map((f) => `${f.id}@${f.fold!.through_seq}:${f.fold!.through_id ?? ""}`).join("\n")}` : "";
 
   useEffect(() => {
     const own = cache.current;

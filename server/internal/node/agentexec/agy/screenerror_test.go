@@ -3,6 +3,7 @@ package agy_test
 import (
 	"context"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	agytranscript "github.com/nwverse/persona/server/internal/node/agentexec/agy/transcript"
 	"github.com/nwverse/persona/server/internal/proto"
+	"pgregory.net/rapid"
 )
 
 const (
@@ -282,4 +284,114 @@ func TestAgyScreenErrorDueAfterRewindIgnoresDistantError(t *testing.T) {
 	if agy.ScreenErrorDue("wJ:p1", screenErrTestID, proto.StatusIdle, rewoundTurn, true, now.Add(time.Minute), &book) {
 		t.Fatal("ScreenErrorDue stayed true after the rewound turn's own error was recorded")
 	}
+}
+
+func TestScreenErrorBookBoundsAndNilReceiver(t *testing.T) {
+	var nilBook *agy.ScreenErrorBook
+	step := *agytranscript.NewAgyStep().SetSeq(10).SetType("ERROR_MESSAGE").SetError("quota")
+	turn := *agytranscript.NewAgyTurnEvidence().SetInputSeq(5).SetLastSeq(5)
+
+	if nilBook.Due("c1", 5, 32) {
+		t.Fatal("nil ScreenErrorBook.Due = true, want false")
+	}
+	if nilBook.Record("c1", 5, false, true, step, 3, 8, 256) {
+		t.Fatal("nil ScreenErrorBook.Record = true, want false")
+	}
+	if steps, ver := nilBook.Steps("c1"); steps != nil || ver != 0 {
+		t.Fatalf("nil ScreenErrorBook.Steps = (%v, %d), want (nil, 0)", steps, ver)
+	}
+	if gotTurn, ver := nilBook.TurnWithScreenErrors("c1", turn); ver != 0 || gotTurn.InputSeq() != 5 {
+		t.Fatalf("nil ScreenErrorBook.TurnWithScreenErrors = (%+v, %d)", gotTurn, ver)
+	}
+
+	// Non-positive maxConvs clamps to 1 without panicking.
+	for _, maxConvs := range []int{-5, 0} {
+		var b agy.ScreenErrorBook
+		if !b.Record("c1", 1, false, true, step, 3, 4, maxConvs) {
+			t.Fatalf("maxConvs=%d: first Record = false, want true", maxConvs)
+		}
+		if !b.Record("c2", 1, false, true, step, 3, 4, maxConvs) {
+			t.Fatalf("maxConvs=%d: second Record = false, want true", maxConvs)
+		}
+		if steps, _ := b.Steps("c1"); len(steps) != 0 {
+			t.Fatalf("maxConvs=%d: c1 was not evicted (cap should clamp to 1): %v", maxConvs, steps)
+		}
+		if steps, _ := b.Steps("c2"); len(steps) != 1 {
+			t.Fatalf("maxConvs=%d: c2 steps = %d, want 1", maxConvs, len(steps))
+		}
+	}
+
+	// Non-positive maxKept must not panic, must not bump version, and must return false.
+	for _, maxKept := range []int{-2, 0} {
+		var b agy.ScreenErrorBook
+		if b.Record("c1", 1, false, true, step, 3, maxKept, 4) {
+			t.Fatalf("maxKept=%d: Record = true, want false", maxKept)
+		}
+		if steps, ver := b.Steps("c1"); len(steps) != 0 || ver != 0 {
+			t.Fatalf("maxKept=%d: Steps = (%d, %d), want (0, 0)", maxKept, len(steps), ver)
+		}
+		if b.Due("c1", 1, 32) {
+			t.Fatalf("maxKept=%d: Due stayed true after successful read", maxKept)
+		}
+	}
+
+	// Extreme Seq values must sort cleanly and must not overflow Due gap checks.
+	var b agy.ScreenErrorBook
+	hi := *agytranscript.NewAgyStep().SetSeq(math.MaxInt).SetType("ERROR_MESSAGE").SetError("hi")
+	lo := *agytranscript.NewAgyStep().SetSeq(math.MinInt).SetType("ERROR_MESSAGE").SetError("lo")
+	if !b.Record("c1", 1, false, true, hi, 3, 4, 4) {
+		t.Fatal("failed to record hi step")
+	}
+	if !b.Record("c1", 2, false, true, lo, 3, 4, 4) {
+		t.Fatal("failed to record lo step")
+	}
+	steps, _ := b.Steps("c1")
+	if len(steps) != 2 || steps[0].Seq() != math.MinInt || steps[1].Seq() != math.MaxInt {
+		t.Fatalf("extreme Seq sort order = %v, want [MinInt, MaxInt]", steps)
+	}
+	if !b.Due("c1", -1, 32) {
+		t.Fatal("Due(-1, 32) falsely treated math.MaxInt step as within gap due to signed overflow")
+	}
+}
+
+func TestScreenErrorBookInvariants_Rapid(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		var b agy.ScreenErrorBook
+		maxConvs := rapid.IntRange(-2, 4).Draw(t, "maxConvs")
+		maxKept := rapid.IntRange(-2, 4).Draw(t, "maxKept")
+		ops := rapid.IntRange(1, 25).Draw(t, "ops")
+		keys := []string{"a", "b", "c", "d"}
+
+		for i := 0; i < ops; i++ {
+			key := rapid.SampledFrom(keys).Draw(t, "key")
+			inputSeq := rapid.SampledFrom([]int{math.MinInt, -1, 0, 1, 5, 100, math.MaxInt}).Draw(t, "inputSeq")
+			stepSeq := rapid.SampledFrom([]int{math.MinInt, -1, 0, 1, 5, 100, math.MaxInt}).Draw(t, "stepSeq")
+			readErr := rapid.Bool().Draw(t, "readErr")
+			found := rapid.Bool().Draw(t, "found")
+			maxTries := rapid.IntRange(-1, 3).Draw(t, "maxTries")
+
+			_, verBefore := b.Steps(key)
+			step := *agytranscript.NewAgyStep().SetSeq(stepSeq).SetType("ERROR_MESSAGE").SetError("err")
+			added := b.Record(key, inputSeq, readErr, found, step, maxTries, maxKept, maxConvs)
+			if maxKept <= 0 && added {
+				t.Fatalf("Record returned true with maxKept=%d", maxKept)
+			}
+			steps, ver := b.Steps(key)
+			if maxKept > 0 && len(steps) > maxKept {
+				t.Fatalf("len(steps)=%d exceeds maxKept=%d", len(steps), maxKept)
+			}
+			for j := 1; j < len(steps); j++ {
+				if steps[j-1].Seq() >= steps[j].Seq() {
+					t.Fatalf("steps not strictly sorted: %d >= %d", steps[j-1].Seq(), steps[j].Seq())
+				}
+			}
+			if added && ver != verBefore+1 {
+				t.Fatalf("version mismatch on added step: before=%d after=%d", verBefore, ver)
+			}
+			if !added && ver != verBefore {
+				t.Fatalf("version changed without adding step: before=%d after=%d", verBefore, ver)
+			}
+			_ = b.Due(key, inputSeq, rapid.IntRange(-2, 64).Draw(t, "gap"))
+		}
+	})
 }

@@ -25,7 +25,9 @@ ticked, and share pages printed internal deployment names to visitors. The owner
 name one step away, never silent about a swap.
 
 - One formatter for a name (`server/internal/modelname`, `web/src/lib/model-display.ts`, `spec/fixtures/model-names`).
-  It strips the route, the window marker and the snapshot date for display only; requests still carry the raw id.
+  It strips the route, the window marker and the snapshot date (8-digit `-YYYYMMDD` or valid 6-digit `-YYMMDD`, with
+  optional `-N` build counter; 6-digit stamps require a non-empty prefix and valid month `01`..`12` and day `01`..`31`
+  so non-date numeric IDs such as `model-999999` stay intact) for display only; requests still carry the raw id.
   Adding a client means checking the same fixture, not writing a new formatter.
 - The pill shows what was asked for (`model_pick`, `requested_model`); the echo goes to the reply's model label and its
   detail, verbatim, with a copy button. Compare a reply's echo with the pick through `Same`, never by string equality:

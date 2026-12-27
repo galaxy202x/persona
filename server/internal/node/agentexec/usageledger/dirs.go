@@ -143,8 +143,8 @@ func remote(raw string) (host, path, key string, ok bool) {
 			segs = append(segs, s)
 		}
 	}
-	if n := len(segs); n > 0 {
-		segs[n-1] = strings.TrimSuffix(segs[n-1], ".git")
+	if n := len(segs); n > 0 && len(segs[n-1]) >= 4 && strings.EqualFold(segs[n-1][len(segs[n-1])-4:], ".git") {
+		segs[n-1] = segs[n-1][:len(segs[n-1])-4]
 	}
 	if host == "dev.azure.com" && len(segs) == 4 && segs[0] == "v3" {
 		segs = []string{segs[1], segs[2], "_git", segs[3]}
@@ -222,26 +222,26 @@ func configRemote(config string) (name, rawURL string, read bool) {
 	section := ""
 	sc := bufio.NewScanner(io.LimitReader(f, dirConfigMost))
 	sc.Buffer(make([]byte, 0, 4096), dirConfigMost)
+	firstLine := true
 	for sc.Scan() {
-		line := strings.TrimSpace(sc.Text())
+		rawLine := sc.Text()
+		if firstLine {
+			rawLine = strings.TrimPrefix(rawLine, "\xef\xbb\xbf")
+			firstLine = false
+		}
+		line := strings.TrimSpace(rawLine)
+		if line == "" || line[0] == '#' || line[0] == ';' {
+			continue
+		}
 		if strings.HasPrefix(line, "[") {
-			section = ""
-			head := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
-			if kind, sub, ok := strings.Cut(head, " "); ok && strings.EqualFold(kind, "remote") {
-				section = strings.Trim(strings.TrimSpace(sub), `"`)
-			}
+			section = parseRemoteSectionHeader(line)
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if section == "" || !ok || !strings.EqualFold(strings.TrimSpace(key), "url") {
 			continue
 		}
-		value = strings.TrimSpace(value)
-		if strings.HasPrefix(value, `"`) {
-			value, _, _ = strings.Cut(value[1:], `"`)
-		} else if fields := strings.Fields(value); len(fields) > 0 {
-			value = fields[0]
-		}
+		value = parseConfigURLValue(value)
 		if _, seen := urls[section]; !seen && value != "" {
 			urls[section] = value
 			order = append(order, section)
@@ -256,6 +256,81 @@ func configRemote(config string) (name, rawURL string, read bool) {
 		return order[0], urls[order[0]], true
 	}
 	return "", "", true
+}
+
+func parseRemoteSectionHeader(line string) string {
+	closeIdx := -1
+	inQuote, escaped := false, false
+	for i := 1; i < len(line); i++ {
+		c := line[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuote {
+			if c == '\\' {
+				escaped = true
+			} else if c == '"' {
+				inQuote = false
+			}
+			continue
+		}
+		if c == '"' {
+			inQuote = true
+		} else if c == ']' {
+			closeIdx = i
+			break
+		}
+	}
+	if closeIdx < 0 {
+		return ""
+	}
+	if tail := strings.TrimSpace(line[closeIdx+1:]); tail != "" && tail[0] != '#' && tail[0] != ';' {
+		return ""
+	}
+	head := strings.TrimSpace(line[1:closeIdx])
+	ws := strings.IndexAny(head, " \t")
+	if ws < 0 || !strings.EqualFold(head[:ws], "remote") {
+		return ""
+	}
+	sub := strings.TrimSpace(head[ws+1:])
+	if len(sub) >= 2 && sub[0] == '"' && sub[len(sub)-1] == '"' {
+		var b strings.Builder
+		for i := 1; i < len(sub)-1; i++ {
+			if sub[i] == '\\' && i+1 < len(sub)-1 {
+				i++
+			}
+			b.WriteByte(sub[i])
+		}
+		return b.String()
+	}
+	return strings.Trim(sub, `"`)
+}
+
+func parseConfigURLValue(value string) string {
+	value = strings.TrimSpace(value)
+	if strings.HasPrefix(value, `"`) {
+		var b strings.Builder
+		for i := 1; i < len(value); i++ {
+			if value[i] == '\\' && i+1 < len(value) {
+				i++
+				b.WriteByte(value[i])
+				continue
+			}
+			if value[i] == '"' {
+				break
+			}
+			b.WriteByte(value[i])
+		}
+		return b.String()
+	}
+	if i := strings.IndexAny(value, "#;"); i >= 0 {
+		value = value[:i]
+	}
+	if fields := strings.Fields(value); len(fields) > 0 {
+		return fields[0]
+	}
+	return ""
 }
 
 // rootCommit returns the first commit of a worktree's history.

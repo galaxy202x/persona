@@ -319,7 +319,7 @@ func (s *Service) autonameTabs(ctx context.Context, dryRun, all bool) []TabRenam
 		}
 		ws := taken[t.machine+"/"+t.c.SpaceID]
 		delete(ws, t.c.SlotName) // its own old name is free again
-		r.To = uniqueName(names[i], ws)
+		r.To = agentnaming.UniqueName(names[i], ws)
 		ws[r.To] = true
 		if !dryRun && r.To != r.From {
 			cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
@@ -331,16 +331,4 @@ func (s *Service) autonameTabs(ctx context.Context, dryRun, all bool) []TabRenam
 		out = append(out, r)
 	}
 	return out
-}
-
-// uniqueName is name, or name-2, name-3… when taken.
-func uniqueName(name string, taken map[string]bool) string {
-	if !taken[name] {
-		return name
-	}
-	for i := 2; ; i++ {
-		if n := fmt.Sprintf("%s-%d", name, i); !taken[n] {
-			return n
-		}
-	}
 }

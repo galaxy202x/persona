@@ -238,3 +238,70 @@ func TestSplitSpansCountsTUIImageMarkers(t *testing.T) {
 		}
 	})
 }
+
+func TestDecoratedSlashAndPlanModeAndClipNoteMatching(t *testing.T) {
+	now := time.Date(2026, 12, 27, 2, 30, 0, 0, time.UTC)
+	const tuiMark = "[Image attached: /tmp/persona-tui-456/image-1-0.png]"
+	textItem := func(id, text string) proto.Item {
+		return proto.Item{ID: id, Seq: 1, TS: now, Role: "user", Kind: proto.KindText, Text: text}
+	}
+
+	t.Run("Fits matches /plan prompt preceded by image marker or system-reminder", func(t *testing.T) {
+		cases := []struct {
+			name string
+			text string
+			imgs int
+		}{
+			{"tui-image-before-plan", tuiMark + "\n\n/plan investigate login timeout", 1},
+			{"system-reminder-before-plan", "<system-reminder>hook context</system-reminder>\n/plan investigate login timeout", 0},
+		}
+		for _, tc := range cases {
+			line := []proto.Item{textItem("p#0", tc.text)}
+			if !Fits(NewSend("investigate login timeout", "", tc.imgs), line, nil) {
+				t.Errorf("%s: Fits rejected decorated /plan prompt", tc.name)
+			}
+		}
+		// Must not strip "/planner" as "/plan".
+		if Fits(NewSend("ner investigate", "", 0), []proto.Item{textItem("p#1", "<system-reminder>x</system-reminder>\n/planner investigate")}, nil) {
+			t.Error("Fits falsely matched /planner as /plan")
+		}
+	})
+
+	t.Run("Fits matches bare slash command preceded by system-reminder", func(t *testing.T) {
+		line := []proto.Item{textItem("s#0", "<system-reminder>hook</system-reminder>\n/status verbose")}
+		if !Fits(NewSend("/status", "", 0), line, nil) {
+			t.Fatal("Fits rejected bare slash command preceded by system-reminder")
+		}
+	})
+
+	t.Run("SplitSpans splits coalesced Antigravity /plan sends", func(t *testing.T) {
+		items := []proto.Item{
+			textItem("co#0", tuiMark+"\n\n/plan check the failing test"),
+			textItem("co#1", "/plan summarize the diff"),
+		}
+		sends := []Send{
+			NewSend("check the failing test", "", 1),
+			NewSend("summarize the diff", "", 0),
+		}
+		spans := SplitSpans(items, sends, nil)
+		if len(spans) != 2 || len(spans[0]) != 1 || spans[0][0] != "co#0" || len(spans[1]) != 1 || spans[1][0] != "co#1" {
+			t.Fatalf("SplitSpans(/plan) = %v, want [[co#0] [co#1]]", spans)
+		}
+	})
+
+	t.Run("SplitSpans handles page-clipped clipNoteStart items without FullSize", func(t *testing.T) {
+		longSent := "investigate why the cache refresh fails after restart"
+		items := []proto.Item{
+			textItem("clip#0", "investigate why the cache"+clipNoteStart+" 28 bytes）"),
+			textItem("clip#1", "then run tests"),
+		}
+		sends := []Send{
+			NewSend(longSent, "", 0),
+			NewSend("then run tests", "", 0),
+		}
+		spans := SplitSpans(items, sends, nil)
+		if len(spans) != 2 || len(spans[0]) != 1 || spans[0][0] != "clip#0" || len(spans[1]) != 1 || spans[1][0] != "clip#1" {
+			t.Fatalf("SplitSpans(clipNoteStart) = %v, want [[clip#0] [clip#1]]", spans)
+		}
+	})
+}

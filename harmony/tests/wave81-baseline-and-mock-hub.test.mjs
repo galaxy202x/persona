@@ -173,6 +173,9 @@ test('the macOS harness never invokes named -stop when emulator launch fails bef
     env: {
       PATH: `${binDir}:${process.env.PATH}`,
       HOME: dir,
+        TMPDIR: dir,
+        TMP: dir,
+        TEMP: dir,
       EMULATOR: fakeEmu,
       INSTANCE_PATH: join(dir, 'instances'),
       IMAGE_ROOT: imageRoot,

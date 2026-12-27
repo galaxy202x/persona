@@ -134,7 +134,7 @@ func TestLegacyGlobalFloorProjectionUnchanged(t *testing.T) {
 		{"cli", 0, upgrade.ClientCompatible()},
 		{"web", 0, upgrade.ClientCompatible()},
 	} {
-		legacy := policy.CheckClient(proto.Protocol, tc.platform, "", int(tc.build), proto.MinClientProtocol, 1)
+		legacy := policy.CheckClientIdentity(proto.Protocol, upgrade.NewClientIdentity(tc.platform, "", int64(int(tc.build)), proto.MinClientProtocol, 1))
 		identity := policy.CheckClientIdentity(proto.Protocol,
 			upgrade.NewClientIdentity(tc.platform, "", tc.build, proto.MinClientProtocol, 1))
 		if legacy != tc.want || identity != tc.want || legacy != identity {
@@ -158,7 +158,7 @@ func TestCheckClientInventoryIdentityThreadsPlatform(t *testing.T) {
 		{"ios-app", 202612241200, upgrade.ClientCompatible()},
 		{"android", 1, upgrade.ClientCompatible()}, // no android floor; protocol is satisfied
 	} {
-		got := policy.CheckClient(proto.Protocol, tc.platform, "", tc.build, proto.MinClientProtocol, 1)
+		got := policy.CheckClientIdentity(proto.Protocol, upgrade.NewClientIdentity(tc.platform, "", int64(tc.build), proto.MinClientProtocol, 1))
 		if got != tc.want {
 			t.Errorf("CheckClient(%q, %d) = %v, want %v", tc.platform, tc.build, got, tc.want)
 		}

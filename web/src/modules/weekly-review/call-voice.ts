@@ -4,7 +4,7 @@
 // pauses between what Persona says, so its own voice is never taken for the owner's, and a question goes to the call's
 // conversation as the owner's message, its answer read from the conversation's new items once it stops growing.
 import { api, sessionPath } from "../../lib/api";
-import { queueToSession } from "../../lib/outbox";
+import { queueToSession } from "../../lib/outbox-ask";
 import type { Item, ItemsPage } from "../../lib/types";
 import { HubDictationSession } from "../../views/chat/dictation-hub";
 import type { CallVoice } from "./call-walk";

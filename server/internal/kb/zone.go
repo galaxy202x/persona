@@ -50,6 +50,9 @@ func (s *Store) Rezone(to *time.Location) (int, error) {
 	if s.readOnly {
 		return 0, ErrReadOnly
 	}
+	if to == nil {
+		to = time.Local
+	}
 	moved := 0
 	defer func() {
 		if moved > 0 {

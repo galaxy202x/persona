@@ -6,6 +6,12 @@ import type { OutboundCallContextPacket, OutboundVoiceRequest } from "../../lib/
 
 export const DEFAULT_REALTIME_FALLBACK_MS = 2_000;
 
+function resolveTimeoutMs(primary: number | undefined, secondary: number | undefined): number {
+  if (typeof primary === "number" && Number.isFinite(primary) && primary > 0) return primary;
+  if (typeof secondary === "number" && Number.isFinite(secondary) && secondary > 0) return secondary;
+  return DEFAULT_REALTIME_FALLBACK_MS;
+}
+
 export type OutboundCallMode = "realtime" | "walkie_talkie";
 
 export interface OutboundCallLaunchOptions {
@@ -28,7 +34,7 @@ export interface OutboundCallLaunchOptions {
  * or `"walkie_talkie"` within `timeoutMs` (default 2000 ms) on setup error or timeout.
  */
 export function launchOutboundCall(opts: OutboundCallLaunchOptions): Promise<OutboundCallMode> {
-  const timeoutMs = Math.max(1, opts.timeoutMs ?? opts.contextPacket?.fallback_after_ms ?? DEFAULT_REALTIME_FALLBACK_MS);
+  const timeoutMs = resolveTimeoutMs(opts.timeoutMs, opts.contextPacket?.fallback_after_ms);
   const schedule = opts.setTimer ?? setTimeout;
   const cancel = opts.clearTimer ?? clearTimeout;
 

@@ -49,7 +49,7 @@ func (h *Manager) alertCategories(_ context.Context, l i18n.Lang) []extwire.Exte
 	if ps == nil || ps.reg == nil {
 		return list
 	}
-	for _, p := range ps.reg.List() {
+	for _, p := range ps.reg.Snapshots() {
 		if p == nil || !p.Record.Enabled || p.Full == nil {
 			continue
 		}

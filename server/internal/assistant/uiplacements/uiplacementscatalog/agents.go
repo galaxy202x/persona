@@ -20,6 +20,9 @@ func agentRegionDecls() []regionDecl {
 		"core/agents.directory-new-agent", "core/agents.directory-search", "core/agents.directory-filters",
 		"core/agents.directory-shell", "core/agents.directory-new-in-group", "core/agents.directory-group-actions",
 	}
+	macosDirectoryOrder := []assistantwire.UIPlacementID{
+		"core/agents.directory-filters", "core/agents.directory-search",
+	}
 	harmonyCompactDirectoryOrder := []assistantwire.UIPlacementID{
 		"core/agents.directory-search", "core/agents.directory-filters", "core/agents.directory-style",
 		"core/agents.directory-grouping", "core/agents.directory-new-agent",
@@ -68,6 +71,7 @@ func agentRegionDecls() []regionDecl {
 				"harmony:compact": harmonyCompactDirectoryOrder,
 				"ios:compact":     iosDirectoryOrder,
 				"ios:regular":     iosDirectoryOrder,
+				"macos:regular":   macosDirectoryOrder,
 			},
 			entries: []entryDecl{
 				hostedEntry("core/agents.directory-search", pinned, "web", "android", "harmony", "ios", "macos").
@@ -108,14 +112,15 @@ func agentRegionDecls() []regionDecl {
 				"ios:regular":     iosRowOrder,
 			},
 			entries: []entryDecl{
-				hostedEntry("core/agents.row-seen", more, "web", "android", "harmony", "ios"),
+				// On iOS (AgentActionMenu.swift:AgentActionLayout.topIDs), markSeen, rename, and pin stay at the menu top level by default.
+				hostedEntry("core/agents.row-seen", more, "web", "android", "harmony", "ios").hostPreAdoption("ios", pinned),
 				webEntry("core/agents.row-promote-unread", hidden),
 				hostedEntry("core/agents.row-attach", more, "web", "android", "ios"),
 				webEntry("core/agents.row-open-spatial", more),
 				webEntry("core/agents.row-open-split", more),
-				hostedEntry("core/agents.row-pin", more, "web", "android", "harmony", "ios"),
+				hostedEntry("core/agents.row-pin", more, "web", "android", "harmony", "ios").hostPreAdoption("ios", pinned),
 				webEntry("core/agents.row-select", hidden),
-				hostedEntry("core/agents.row-rename", more, "web", "android", "harmony", "ios"),
+				hostedEntry("core/agents.row-rename", more, "web", "android", "harmony", "ios").hostPreAdoption("ios", pinned),
 				hostedEntry("core/agents.row-mute", more, "web", "android", "harmony", "ios"),
 				hostedEntry("core/agents.row-hand-off", more, "web", "android", "ios"),
 				hostedEntry("core/agents.row-link-todo", more, "web", "android", "ios"),
@@ -124,7 +129,12 @@ func agentRegionDecls() []regionDecl {
 				hostedEntry("core/agents.row-copy-folder", more, "web", "android", "ios"),
 				hostedEntry("core/agents.row-copy-resume", more, "web", "android", "ios"),
 				hostedEntry("core/agents.row-archive", more, "web", "android"),
-				hostedEntry("core/agents.row-close", more, "web", "android", "harmony", "ios"),
+				// On iOS (AgentActionMenu.swift:AgentActionLayout), live idle/done/unknown terminal agents offer both
+				// close and delete simultaneously (Models.swift: state.isLive && canClose, and canDelete). Native
+				// layout places close in the single top-level destructive `last` slot (pinned) and puts delete under
+				// More; when close is absent (e.g. offline sessions), native layout conditionally promotes delete to
+				// `last` — that conditional fallback is a native-only rule and is not modeled as a second visibility.
+				hostedEntry("core/agents.row-close", more, "web", "android", "harmony", "ios").hostPreAdoption("ios", pinned),
 				hostedEntry("core/agents.row-delete", more, "web", "android", "harmony", "ios"),
 				hostedEntry("core/agents.row-share", hidden, "android").hostPreAdoption("android", more),
 				hostedEntry("core/agents.row-fork", hidden, "android").hostPreAdoption("android", more),
@@ -142,6 +152,7 @@ func agentRegionDecls() []regionDecl {
 				hostedEntry("core/agents.worktree-open", more, "web", "harmony", "ios"),
 				hostedEntry("core/agents.worktree-new-agent", more, "web", "harmony", "ios"),
 				hostedEntry("core/agents.worktree-new-child", more, "web", "android", "harmony", "ios"),
+				hostedEntry("core/agents.worktree-project-groups", hidden, "web", "android"),
 				hostedEntry("core/agents.worktree-rename", more, "web", "android", "harmony", "ios"),
 				hostedEntry("core/agents.worktree-copy-name", more, "web", "android", "harmony", "ios"),
 				hostedEntry("core/agents.worktree-copy-path", more, "web", "android", "harmony", "ios"),

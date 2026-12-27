@@ -8,7 +8,7 @@ import { agentId, agentName } from "./agent-kind";
 import { bytesBin, connectionText, type DetailMachine } from "./machine-detail";
 import { alertTitle, machineAlerts, readings, worst, type MachineAlert, type Severity } from "./machine-alerts";
 import { toolName, type DiagnosisTool, type ToolsState } from "./machine-diagnosis";
-import { routeText } from "./mesh";
+import { routeText } from "./hub-route";
 import { providerTitle } from "./provider-titles";
 import type { Launcher, Machine, MachineMetrics } from "./types";
 

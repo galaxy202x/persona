@@ -133,7 +133,15 @@ func (s *Service) Speakers(ctx context.Context, req SpeakersRequest) (*SpeakersO
 			}
 			docs = append(docs, kbdoc.DocPart{Kind: kbdoc.DocSegments, Content: segRaw})
 
-			transcript := renderTranscriptAt(m, segs, s.zoneFor(m))
+			rec, err := s.readRecord(ctx, did)
+			if err != nil {
+				return kbdoc.Commit{}, err
+			}
+			record, _, err := s.recordText(ctx, string(did), rec.hubTranscribed(), segs)
+			if err != nil {
+				return kbdoc.Commit{}, err
+			}
+			transcript := renderTranscriptAt(m, record, s.zoneFor(m))
 			docs = append(docs, kbdoc.DocPart{
 				Kind:    kbdoc.DocTranscript,
 				Content: []byte(transcript),

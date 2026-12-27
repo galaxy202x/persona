@@ -51,6 +51,30 @@ test('timed and all-day deadlines name the local weekday and show the year only 
   assert.match(timed,/6:30/);assert.match(phoneDueDate(when,new Date(2027,0).getTime(),'en-US',false),/2026/);
   assert.equal(phoneDueDate(NaN,when,'en-US',true),'');
 });
+test('PhoneDate normalizes underscore locales, falls back on malformed tags, and rejects invalid/out-of-range dates',()=>{
+  const at = new Date(2026,10,23,18,5).getTime();
+  const now = new Date(2026,10,23,20,0).getTime();
+  assert.equal(phoneTodoPlanDate(at,at,'zh_CN',true),phoneTodoPlanDate(at,at,'zh-CN',true));
+  assert.equal(phoneTodoPlanDate(at,at,' zh_CN ',false),phoneTodoPlanDate(at,at,'zh-CN',false));
+  assert.equal(phoneTodoPlanDate(at,at,'en_US',true),phoneDueDate(at,at,'en-US',true));
+  assert.equal(phoneDueDate(at,at,'en_US',false),phoneDueDate(at,at,'en-US',false));
+  assert.equal(relativeActivityDate(at,now,'en_US','now','{n}m','yesterday','12'),relativeActivityDate(at,now,'en-US','now','{n}m','yesterday','12'));
+  assert.equal(relativeActivityDate(at,now,'zh_TW','now','{n}m','yesterday','locale'),relativeActivityDate(at,now,'zh-TW','now','{n}m','yesterday','locale'));
+  assert.equal(relativeActivityDate(new Date(2026,10,18,9,0).getTime(),now,'zh_CN','刚刚','{n}m','昨天'),relativeActivityDate(new Date(2026,10,18,9,0).getTime(),now,'zh-CN','刚刚','{n}m','昨天'));
+  assert.equal(relativeActivityDate(new Date(2026,10,7,8,0).getTime(),now,'zh_CN','刚刚','{n}m','昨天'),relativeActivityDate(new Date(2026,10,7,8,0).getTime(),now,'zh-CN','刚刚','{n}m','昨天'));
+
+  assert.ok(phoneDueDate(at,at,'bad!locale',true).length > 0);
+  assert.ok(phoneTodoPlanDate(at,at,'zh_bad!locale',true).length > 0);
+  assert.ok(relativeActivityDate(at,now,'en--US','now','{n}m','yesterday').length > 0);
+
+  assert.equal(phoneDueDate(1e16,at,'en-US',true),'');
+  assert.equal(phoneDueDate(Number.MAX_VALUE,at,'zh-CN',false),'');
+  assert.equal(phoneTodoPlanDate(1e16,at,'zh-CN',true),'');
+  assert.equal(phoneTodoPlanDate(Number.MAX_VALUE,at,'en-US',false),'');
+  assert.equal(relativeActivityDate(1e16,1e16,'zh-CN','now','{n}m','yesterday'),'');
+  assert.equal(relativeActivityDate(1e16 - 7200000,1e16,'en-US','now','{n}m','yesterday'),'');
+  assert.equal(relativeActivityDate(at,Number.NaN,'zh-CN','now','{n}m','yesterday'),'');
+});
 test('priority and relevance have separate tone ranges and the same swatch remains legible on both standard appearances',()=>{
   assert.deepEqual(['P0','P1','P2','P3',''].map(knowledgePriorityTone),['attention','working','blue','secondary','secondary']);
   assert.deepEqual([100,70,69,40,39,0].map(knowledgeRelevanceTone),['attention','attention','working','working','neutral','neutral']);

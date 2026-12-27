@@ -55,6 +55,15 @@ export function runeCount(text: string): number {
   return Array.from(text).length;
 }
 
+/** Trim and truncate a section name to the 64-rune backend limit without splitting surrogate pairs. */
+export function clampSectionName(raw: string): string {
+  const trimmed = raw.trim();
+  const runes = Array.from(trimmed);
+  return runes.length <= PERSONAL_TODO_SECTION_MAX
+    ? trimmed
+    : runes.slice(0, PERSONAL_TODO_SECTION_MAX).join("");
+}
+
 export function readSavedSections(manager: string): string[] {
   try {
     const raw = storage()?.getItem(sectionsKey(manager));
@@ -294,8 +303,12 @@ const isCalendarMode = (v: string | undefined | null): v is CalendarMode => CALE
  *  the month. */
 export function calendarModeAt(path: readonly string[]): CalendarMode {
   if (path[0] === "calendar" && isCalendarMode(path[1])) return path[1];
-  const saved = storage()?.getItem(CALENDAR_MODE_KEY);
-  return isCalendarMode(saved) ? saved : "month";
+  try {
+    const saved = storage()?.getItem(CALENDAR_MODE_KEY);
+    return isCalendarMode(saved) ? saved : "month";
+  } catch {
+    return "month";
+  }
 }
 
 /** The calendar's day: the address's (`/personal-todos/calendar/<mode>/<YYYY-MM-DD>`), else today. */

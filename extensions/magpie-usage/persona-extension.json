@@ -2,13 +2,13 @@
   "manifest_version": 1,
   "id": "magpie-usage",
   "name": "Magpie Subscription Usage",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "icon": "assets/icon.png",
   "description": "Shows subscription allowance windows from Magpie accounts in Persona.",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/magpie-usage/README.md",
   "tags": ["Magpie", "subscriptions", "quota"],
-  "engines": {"persona": ">=202611251338", "extension_protocol": 1},
+  "engines": {"persona": ">=202612081410", "extension_protocol": 1},
   "activation_events": ["on_startup"],
   "runtime": {"command": {
     "linux-amd64": "bin/magpie-usage-linux-amd64",
@@ -55,6 +55,32 @@
         "items": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
+        }
+      },
+      "provider_mappings": {
+        "type": "array",
+        "title": "Provider mappings (optional)",
+        "description": "Show a Magpie provider under a Persona provider name. Providers without a row keep their current name.",
+        "maxItems": 32,
+        "uniqueItems": true,
+        "items": {
+          "type": "object",
+          "required": ["magpie_provider", "persona_provider"],
+          "properties": {
+            "magpie_provider": {
+              "type": "string",
+              "title": "Magpie provider",
+              "description": "The exact identifier Magpie reports, including letter case. Example: my-remote/claude.",
+              "maxLength": 200,
+              "pattern": "^\\S(.*\\S)?$"
+            },
+            "persona_provider": {
+              "type": "string",
+              "title": "Persona provider",
+              "description": "Lowercase letters, digits, hyphens and underscores, up to 32 characters. Example: claude.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+            }
+          }
         }
       },
       "anonymous_names": {

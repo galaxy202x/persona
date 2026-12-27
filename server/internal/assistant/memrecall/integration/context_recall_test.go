@@ -224,7 +224,13 @@ func (s *recallTestStore) ConversationSpaces(_ context.Context, ids []string) (m
 
 func TestContextUnifiedRecallDecoupledFromEntityRecallOpen(t *testing.T) {
 	ctx := t.Context()
-	st := &platformtest.MemStore{}
+	st := &recallTestStore{
+		MemStore: &platformtest.MemStore{},
+		spaces: map[string]string{
+			"qa-main":   "",
+			"qa-leader": "",
+		},
+	}
 	if err := st.PutSetting(ctx, settings.ProfileKey, map[string]any{
 		"main":    "qa-main",
 		"leaders": []string{"qa-leader"},
@@ -277,8 +283,8 @@ func TestContextUnifiedRecallDecoupledFromEntityRecallOpen(t *testing.T) {
 		if len(calls) != 1 {
 			t.Fatalf("direction leader recall calls = %d, want 1", len(calls))
 		}
-		if calls[0].Domain != wire.MemoryBriefDomainWork || calls[0].IsOwnerPrivateSpace {
-			t.Fatalf("direction leader params = %+v, want domain=work private=false", calls[0])
+		if calls[0].Domain != wire.MemoryBriefDomainGeneral || !calls[0].IsOwnerPrivateSpace || calls[0].CallerScene != wire.MemoryCallerSceneOwnerLeader {
+			t.Fatalf("direction leader params = %+v, want domain=general private=true caller_scene=owner_leader", calls[0])
 		}
 		if !strings.Contains(leaderCtx, "qa-recall: verify canary metrics before rollout") {
 			t.Fatalf("direction leader context missing unified recall item:\n%s", leaderCtx)
@@ -506,10 +512,13 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 			if got1 != got2 {
 				t.Fatalf("switch-off golden mismatch:\ngot1:\n%s\ngot2:\n%s", got1, got2)
 			}
-			for _, want := range []string{standingMarker, entityMarker, styleMarker} {
+			for _, want := range []string{standingMarker, styleMarker} {
 				if !strings.Contains(got1, want) {
 					t.Fatalf("switch-off main context missing %q:\n%s", want, got1)
 				}
+			}
+			if strings.Contains(got1, entityMarker) {
+				t.Fatalf("switch-off main context unexpectedly included legacy entity entry:\n%s", got1)
 			}
 			if len(f1.ext.snapshotCalls()) != 0 {
 				t.Fatalf("expected 0 recall calls when switch off, got %d", len(f1.ext.snapshotCalls()))
@@ -558,15 +567,18 @@ func TestContextUnifiedRecallNoLegacyBackfill(t *testing.T) {
 			{name: "unsupported undeclared", handle: recallUndeclared},
 			{name: "unsupported unknown", handle: recallUnknown},
 		} {
-			t.Run(tc.name+" falls back to legacy entity and styles", func(t *testing.T) {
+			t.Run(tc.name+" keeps standing and styles without legacy entity", func(t *testing.T) {
 				f := newBackfillFixture(t, false)
 				f.ext.handle = tc.handle
 				t.Setenv(memrecall.EnvMemoryRecall, "1")
 				got := f.svc.Context(ctx, assistant.ContextParams{MachineID: "qa-machine", SessionID: "qa-main", Query: queryWithStyle}).Text
-				for _, want := range []string{standingMarker, entityMarker, styleMarker} {
+				for _, want := range []string{standingMarker, styleMarker} {
 					if !strings.Contains(got, want) {
 						t.Fatalf("main context %s fallback missing %q:\n%s", tc.name, want, got)
 					}
+				}
+				if strings.Contains(got, entityMarker) {
+					t.Fatalf("main context %s fallback unexpectedly included legacy entity entry:\n%s", tc.name, got)
 				}
 			})
 		}

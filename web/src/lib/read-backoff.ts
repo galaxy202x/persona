@@ -85,3 +85,30 @@ export class ListBackoff {
     else this.entries.delete(key);
   }
 }
+
+/** One pending list read, not a poll. A later success or a scope change cancels the retry. */
+export class ListReadRetry {
+  private readonly backoff = new ListBackoff();
+  private timer?: ReturnType<typeof setTimeout>;
+
+  get waiting() { return this.timer !== undefined; }
+
+  failed(error: unknown, retry: () => void): void {
+    const delay = this.backoff.recordFailure("list", error);
+    if (!delay || this.backoff.failureCount("list") > 3) {
+      this.reset();
+      return;
+    }
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      retry();
+    }, delay);
+  }
+
+  reset(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.backoff.reset();
+  }
+}

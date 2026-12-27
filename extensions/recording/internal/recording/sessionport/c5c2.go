@@ -185,6 +185,8 @@ type sendBoundRequest struct {
 	Text            string       `json:"text"`
 	Images          []imageInput `json:"images,omitempty"`
 	OwnerActionRef  string       `json:"owner_action_ref,omitempty"`
+	// Source is BoundSourceMeeting for what the meeting says to its room; "" is the owner's own words.
+	Source string `json:"source,omitempty"`
 }
 
 // SendBoundRequest sends into a bound conversation.
@@ -293,23 +295,24 @@ func (c *Client) AssignedModel(ctx context.Context, slot string, input ModelComp
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(input.TimeoutSeconds)*time.Second+c.callWait)
 		defer cancel()
-		client = c.model
+		client = c.unlimited
 	}
 	err := c.callOn(ctx, client, pathAssignedModel, assignedModelRequest{Slot: slot, Input: input}, &out)
 	return out, err
 }
 
-// StartBound starts or sends into a host-bound conversation.
+// StartBound starts or sends into a host-bound conversation, which may have to be resumed first: ctx's deadline is the
+// call's limit.
 func (c *Client) StartBound(ctx context.Context, req StartBoundRequest) (SessionRef, error) {
 	var out SessionRef
-	err := c.call(ctx, pathBoundStart, req, &out)
+	err := c.callOn(ctx, c.ownLimit(ctx), pathBoundStart, req, &out)
 	return out, err
 }
 
-// SendBound sends into an existing bound conversation.
+// SendBound sends into an existing bound conversation, with ctx's deadline as its limit like StartBound.
 func (c *Client) SendBound(ctx context.Context, req SendBoundRequest) (BoundSendResult, error) {
 	var out BoundSendResult
-	err := c.call(ctx, pathBoundSend, req, &out)
+	err := c.callOn(ctx, c.ownLimit(ctx), pathBoundSend, req, &out)
 	return out, err
 }
 
@@ -359,6 +362,9 @@ type roomTurnSource struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
 	When string `json:"when,omitempty"`
+	// Start and End are the earlier meeting's span, absent from an older host.
+	Start time.Time `json:"start,omitzero"`
+	End   time.Time `json:"end,omitzero"`
 }
 
 // RoomTurnSource is one answer source returned by the room turn result.

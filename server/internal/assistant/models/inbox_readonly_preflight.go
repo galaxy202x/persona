@@ -57,20 +57,11 @@ func (c *Component) PreflightInboxAgent(ctx context.Context, machine, tier, mode
 	if listErr != nil || (effHost != "" && !hostRuntime) {
 		return resolvedTier, nil
 	}
-	liveKnown := res.Launchers != nil && (hostRuntime || slices.ContainsFunc(list, func(l proto.Launcher) bool {
-		src := compat.Source(l.Source)
-		return src != "persona" && src != "builtin"
-	}))
+	liveKnown := res.Launchers != nil && (hostRuntime || hasLiveNodeRow(res.Launchers, list))
 	if !liveKnown {
 		return resolvedTier, nil
 	}
-	list = c.launchersWithinScope(ctx, target.ID, list)
-	for _, ov := range c.host.Hello(ctx).Models.Launchers[target.ID] {
-		if ov.Name != "" && !proto.IsExternalLauncher(ov.Name) && ov.Source != proto.ExternalLauncherSource &&
-			!slices.ContainsFunc(list, func(l proto.Launcher) bool { return l.Name == ov.Name }) {
-			list = append(list, ov.Launcher)
-		}
-	}
+	list = mergeConfiguredLaunchers(c.launchersWithinScope(ctx, target.ID, list), c.host.Hello(ctx).Models.Launchers[target.ID])
 
 	_, pick, resolveErr := c.resolveLaunchCandidates(ctx, LaunchResolveReq{
 		Draft: assistantwire.LaunchDraftInput{

@@ -360,14 +360,31 @@ func validOwner(s string) bool { return s != "" && validRepo(s+"/x") }
 
 // isBinary says whether b looks like a binary file: a NUL in its first 8 KB, or not UTF-8.
 func isBinary(b []byte) bool {
+	const sample = 8 << 10
 	head := b
-	if len(head) > 8<<10 {
-		head = head[:8<<10]
+	truncated := len(head) > sample
+	if truncated {
+		head = head[:sample]
 	}
 	for _, x := range head {
 		if x == 0 {
 			return true
 		}
 	}
-	return !utf8.Valid(head) && !utf8.Valid(head[:max(0, len(head)-3)])
+	if utf8.Valid(head) {
+		return false
+	}
+	if !truncated {
+		return true
+	}
+	// A fixed byte sample can split a multi-byte UTF-8 rune at its end; trim at most one incomplete trailing rune.
+	for i := len(head) - 1; i >= 0 && len(head)-i < utf8.UTFMax; i-- {
+		if utf8.RuneStart(head[i]) {
+			if !utf8.FullRune(head[i:]) {
+				return !utf8.Valid(head[:i])
+			}
+			break
+		}
+	}
+	return true
 }

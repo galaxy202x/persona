@@ -13,14 +13,8 @@ import { numberProblem } from "../lib/extension-ui-presentation";
 import { ExtensionOwnerScope } from "../lib/extension-owner";
 import { useLinkManager } from "../lib/manager-choice";
 import { hubHas, useStore } from "../lib/store";
-import {
-  applySetAction,
-  evaluateActionValues,
-  isForbiddenProtoKey,
-  resolvePageBindings,
-  validateDataModel,
-  type DataModelMap,
-} from "../lib/view-expr";
+import { isForbiddenProtoKey, type DataModelMap } from "../lib/view-expr";
+import { applySetAction, evaluateActionValues, resolvePageBindings, validateDataModel } from "../lib/view-expr-data";
 import { INERT, ViewSections } from "../views/extensions/view-sections-lazy";
 import { OverlayBoundary } from "../views/LazyOverlay";
 import { PinnedCardLook } from "../views/extensions/pinned-look";

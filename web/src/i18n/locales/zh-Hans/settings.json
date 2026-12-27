@@ -198,6 +198,8 @@
   "launchers_failed": "无法加载供应商列表：{error}",
   "devices": "电脑",
   "machine_keys": "单独的 Key",
+  "remote_base_url": "其他电脑地址",
+  "machine_base_urls": "按电脑指定地址",
   "search_settings": "搜索设置",
   "search_in_page": "页面内",
   "search_no_results": "未找到匹配的设置",

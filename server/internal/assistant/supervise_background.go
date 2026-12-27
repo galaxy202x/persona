@@ -237,8 +237,10 @@ type backgroundLostOpts struct { // requeue writes the durable outbox before cle
 
 func mergePendingSignalNewer(pending map[string]superviseSignal, g superviseSignal) {
 	if cur, ok := pending[g.id()]; !ok || g.At.After(cur.At) {
-		pending[g.id()] = g
-	} // older/equal never wins
+		pending[g.id()] = g.over(cur)
+	} else { // older/equal never wins
+		pending[g.id()] = cur.over(g)
+	}
 }
 func (s *Service) backgroundLostWithOpts(ctx context.Context, old, to, web string, opts backgroundLostOpts) []superviseSignal {
 	if old == "" || old == to {
@@ -563,9 +565,10 @@ func (s *Service) requeueBackgroundLostSignals(lost []superviseSignal) {
 		if b.sent[g.id()] == g.Key {
 			delete(b.sent, g.id())
 		}
-		if _, newer := b.pending[g.id()]; !newer {
-			b.pending[g.id()] = g
+		if cur, newer := b.pending[g.id()]; newer {
+			g = cur.over(g)
 		}
+		b.pending[g.id()] = g
 	}
 	// The closure reads b.pending under b.mu; retryDigestLocked also mutates b.timer under this same lock. This is the
 	// exact boundary backgroundStranded used (b.mu held across the durable outbox update and timer re-arm).
@@ -632,7 +635,7 @@ func (s *Service) backgroundReviewerAvailable(ctx context.Context, cfg Settings,
 	if ownershipReviewProbeHook != nil {
 		ownershipReviewProbeHook()
 	}
-	if id == "" || id == cfg.Main || s.isArchived(id) {
+	if id == "" || id == cfg.Main || s.archive().Has(id) {
 		return false
 	}
 	if !s.backgroundOn(cfg) || slices.Contains(s.background.backgroundRetiredIDs(), id) {

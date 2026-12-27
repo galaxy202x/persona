@@ -11,9 +11,11 @@ import (
 	"sync"
 	"testing"
 	"time"
+	_ "time/tzdata"
 
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/spendcap"
@@ -314,5 +316,215 @@ func TestHTTPRoutesAndPersistence(t *testing.T) {
 	}
 	if snap.Monthly.Calls != 1 {
 		t.Fatalf("monthly counters should remain intact on daily reset: %+v", snap.Monthly)
+	}
+}
+
+func TestMidnightSpringForwardDailyWindowDoesNotResetEarly(t *testing.T) {
+	t.Parallel()
+
+	havana, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Fatalf("load America/Havana: %v", err)
+	}
+	// In America/Havana, 2026-03-08 springs forward at 00:00 (-05:00) -> 01:00 (-04:00).
+	mar7Start := time.Date(2026, 3, 7, 0, 0, 0, 0, havana)
+	mar8Start := time.Date(2026, 3, 8, 1, 0, 0, 0, havana)
+	mar9Start := time.Date(2026, 3, 9, 0, 0, 0, 0, havana)
+
+	t.Run("eve_23h_hour_keeps_daily_cap_enforced", func(t *testing.T) {
+		now := time.Date(2026, 3, 7, 23, 15, 0, 0, havana)
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithLocation(func() *time.Location { return havana }),
+			spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+				Enabled: true,
+				Action:  assistantwire.SpendingCapActionStop,
+				Daily:   assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(2)},
+			}),
+		)
+		for i := range 2 {
+			if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+				t.Fatalf("call %d unexpectedly blocked: %v", i+1, err)
+			}
+			now = now.Add(10 * time.Minute)
+		}
+		err := lim.AdmitAgentRun(context.Background(), "m1", "test")
+		if err == nil {
+			t.Fatalf("3rd call at %s should have been blocked (snap=%+v)", now, lim.Snapshot().Daily)
+		}
+		snap := lim.Snapshot().Daily
+		if !snap.PeriodStart.Equal(mar7Start) || !snap.ResetsAt.Equal(mar8Start) {
+			t.Fatalf("eve bounds = [%s, %s), want [%s, %s)", snap.PeriodStart, snap.ResetsAt, mar7Start, mar8Start)
+		}
+		if snap.Calls != 2 {
+			t.Fatalf("eve calls = %d, want 2", snap.Calls)
+		}
+
+		// Crossing into 2026-03-08 01:00 -04:00 rolls over cleanly.
+		now = mar8Start
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+			t.Fatalf("first call after midnight spring-forward unexpectedly blocked: %v", err)
+		}
+		snap = lim.Snapshot().Daily
+		if !snap.PeriodStart.Equal(mar8Start) || !snap.ResetsAt.Equal(mar9Start) || snap.Calls != 1 {
+			t.Fatalf("post-rollover daily = %+v, want [%s, %s) calls=1", snap, mar8Start, mar9Start)
+		}
+	})
+
+	t.Run("spring_forward_day_23h_hour_keeps_daily_cap_and_breaker_aligned", func(t *testing.T) {
+		now := time.Date(2026, 3, 8, 12, 0, 0, 0, havana)
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithLocation(func() *time.Location { return havana }),
+			spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+				Enabled: true,
+				Action:  assistantwire.SpendingCapActionStop,
+				Daily:   assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(2)},
+			}),
+		)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+			t.Fatalf("midday call blocked: %v", err)
+		}
+		now = time.Date(2026, 3, 8, 23, 15, 0, 0, havana)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+			t.Fatalf("23:15 call blocked: %v", err)
+		}
+		now = time.Date(2026, 3, 8, 23, 45, 0, 0, havana)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err == nil {
+			t.Fatalf("3rd call at %s should have been blocked (snap=%+v)", now, lim.Snapshot().Daily)
+		}
+		snap := lim.Snapshot().Daily
+		if !snap.PeriodStart.Equal(mar8Start) || !snap.ResetsAt.Equal(mar9Start) || snap.Calls != 2 {
+			t.Fatalf("spring-forward day daily = %+v, want [%s, %s) calls=2", snap, mar8Start, mar9Start)
+		}
+		if bs := lim.BreakerSnapshots(now); len(bs) != 1 || bs[0].State() != breakerreg.StateOpen {
+			t.Fatalf("breaker at %s = %+v, want open", now, bs)
+		}
+		if bs := lim.BreakerSnapshots(mar9Start); len(bs) != 1 || bs[0].State() != breakerreg.StateClosed {
+			t.Fatalf("breaker at %s = %+v, want closed", mar9Start, bs)
+		}
+	})
+}
+
+func TestMidnightSpringForwardMonthlyWindowDoesNotResetEarly(t *testing.T) {
+	t.Parallel()
+
+	asuncion, err := time.LoadLocation("America/Asuncion")
+	if err != nil {
+		t.Fatalf("load America/Asuncion: %v", err)
+	}
+	// In America/Asuncion, 2023-10-01 (the 1st of October) springs forward at 00:00 (-04:00) -> 01:00 (-03:00).
+	sepStart := time.Date(2023, 9, 1, 0, 0, 0, 0, asuncion)
+	octStart := time.Date(2023, 10, 1, 1, 0, 0, 0, asuncion)
+	novStart := time.Date(2023, 11, 1, 0, 0, 0, 0, asuncion)
+
+	t.Run("september_last_hour_keeps_monthly_cap_enforced", func(t *testing.T) {
+		now := time.Date(2023, 9, 30, 23, 15, 0, 0, asuncion)
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithLocation(func() *time.Location { return asuncion }),
+			spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+				Enabled: true,
+				Action:  assistantwire.SpendingCapActionStop,
+				Monthly: assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(2)},
+			}),
+		)
+		for range 2 {
+			if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+				t.Fatalf("unexpected block: %v", err)
+			}
+			now = now.Add(15 * time.Minute)
+		}
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err == nil {
+			t.Fatalf("3rd call at %s should have been blocked (snap=%+v)", now, lim.Snapshot().Monthly)
+		}
+		snap := lim.Snapshot().Monthly
+		if !snap.PeriodStart.Equal(sepStart) || !snap.ResetsAt.Equal(octStart) {
+			t.Fatalf("sep bounds = [%s, %s), want [%s, %s)", snap.PeriodStart, snap.ResetsAt, sepStart, octStart)
+		}
+	})
+
+	t.Run("october_final_25h_keeps_monthly_cap_enforced", func(t *testing.T) {
+		now := time.Date(2023, 10, 15, 12, 0, 0, 0, asuncion)
+		lim := spendcap.New(
+			spendcap.WithClock(func() time.Time { return now }),
+			spendcap.WithLocation(func() *time.Location { return asuncion }),
+			spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+				Enabled: true,
+				Action:  assistantwire.SpendingCapActionStop,
+				Monthly: assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(2)},
+			}),
+		)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+			t.Fatalf("mid-oct call blocked: %v", err)
+		}
+		now = time.Date(2023, 10, 30, 23, 30, 0, 0, asuncion)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+			t.Fatalf("oct 30 23:30 call blocked: %v", err)
+		}
+		now = time.Date(2023, 10, 31, 23, 45, 0, 0, asuncion)
+		if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err == nil {
+			t.Fatalf("3rd call on Oct 31 23:45 should have been blocked (snap=%+v)", lim.Snapshot().Monthly)
+		}
+		snap := lim.Snapshot().Monthly
+		if !snap.PeriodStart.Equal(octStart) || !snap.ResetsAt.Equal(novStart) || snap.Calls != 2 {
+			t.Fatalf("oct monthly = %+v, want [%s, %s) calls=2", snap, octStart, novStart)
+		}
+	})
+}
+
+func TestMidnightFallBackAndSkippedDayWindows(t *testing.T) {
+	t.Parallel()
+
+	havana, err := time.LoadLocation("America/Havana")
+	if err != nil {
+		t.Fatalf("load America/Havana: %v", err)
+	}
+	// America/Havana falls back on 2026-11-01 at 01:00 (-04:00) -> 00:00 (-05:00), so 00:00..00:59 repeats.
+	// First 00:30 is 04:30 UTC (-04:00); second 00:30 is 05:30 UTC (-05:00).
+	first0030 := time.Date(2026, 11, 1, 4, 30, 0, 0, time.UTC).In(havana)
+	second0030 := time.Date(2026, 11, 1, 5, 30, 0, 0, time.UTC).In(havana)
+	nov1Start := time.Date(2026, 11, 1, 4, 0, 0, 0, time.UTC).In(havana)
+	nov2Start := time.Date(2026, 11, 2, 0, 0, 0, 0, havana)
+
+	now := first0030
+	lim := spendcap.New(
+		spendcap.WithClock(func() time.Time { return now }),
+		spendcap.WithLocation(func() *time.Location { return havana }),
+		spendcap.WithPolicy(assistantwire.SpendingCapPolicy{
+			Enabled: true,
+			Action:  assistantwire.SpendingCapActionStop,
+			Daily:   assistantwire.SpendingCapWindowConfig{MaxCalls: int64Ptr(2)},
+		}),
+	)
+	if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+		t.Fatalf("first 00:30 call blocked: %v", err)
+	}
+	now = second0030
+	if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err != nil {
+		t.Fatalf("second 00:30 call blocked: %v", err)
+	}
+	if err := lim.AdmitAgentRun(context.Background(), "m1", "test"); err == nil {
+		t.Fatalf("3rd call during repeated midnight hour should be blocked")
+	}
+	snap := lim.Snapshot().Daily
+	if !snap.PeriodStart.Equal(nov1Start) || !snap.ResetsAt.Equal(nov2Start) {
+		t.Fatalf("fall-back bounds = [%s, %s), want [%s, %s)", snap.PeriodStart, snap.ResetsAt, nov1Start, nov2Start)
+	}
+
+	// Pacific/Apia skipped the entire calendar date 2011-12-30 when jumping across the International Date Line.
+	apia, err := time.LoadLocation("Pacific/Apia")
+	if err != nil {
+		t.Fatalf("load Pacific/Apia: %v", err)
+	}
+	dec29 := time.Date(2011, 12, 29, 23, 30, 0, 0, apia)
+	dec31Start := time.Date(2011, 12, 31, 0, 0, 0, 0, apia)
+	apiaLim := spendcap.New(
+		spendcap.WithClock(func() time.Time { return dec29 }),
+		spendcap.WithLocation(func() *time.Location { return apia }),
+	)
+	apiaSnap := apiaLim.Snapshot().Daily
+	if apiaSnap.PeriodStart.After(dec29) || !dec29.Before(apiaSnap.ResetsAt) || !apiaSnap.ResetsAt.Equal(dec31Start) {
+		t.Fatalf("Pacific/Apia 2011-12-29 bounds = [%s, %s), want ResetsAt=%s", apiaSnap.PeriodStart, apiaSnap.ResetsAt, dec31Start)
 	}
 }

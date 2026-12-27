@@ -297,3 +297,39 @@ func mustPos(m history.SourceMessage) int {
 	fmt.Sscan(m.Position, &p)
 	return p
 }
+
+// Regression: reading backwards hits a newer narrower mention anchor (pos 100, span 2) before
+// an older wider mine anchor (pos 98, span 10). None of the mine anchor's newer-side context
+// [103..108] may be dropped, and every position in [88..108] must carry NearMine while [98..102]
+// carries NearMention, across arbitrary page boundaries and checkpoint resumes.
+func TestAnchorFilterMentionBeforeMinePreservesWiderWindowAndNearTags(t *testing.T) {
+	const mentionPos, minePos = 100, 98
+	msgs := conversation(120, minePos) // msgs[98].Mine = true
+	msgs[mentionPos].Mentioned = true  // msgs[100].Mentioned = true
+
+	for _, chunk := range []int{120, 3, 1} {
+		for _, resume := range []bool{false, true} {
+			got, nearMine, nearMention := runTwoClassAnchor(t, msgs, 10, 2, chunk, resume)
+			want := expectedTwoClassWindows(msgs, 10, 2)
+			if !slices.Equal(got, want) {
+				t.Fatalf("chunk=%d resume=%v kept=%v, want %v", chunk, resume, got, want)
+			}
+			for p := minePos - 10; p <= minePos+10; p++ {
+				if !nearMine[p] {
+					t.Fatalf("chunk=%d resume=%v position %d missing NearMine", chunk, resume, p)
+				}
+			}
+			for p := mentionPos - 2; p <= mentionPos+2; p++ {
+				if !nearMention[p] {
+					t.Fatalf("chunk=%d resume=%v position %d missing NearMention", chunk, resume, p)
+				}
+			}
+			if nearMine[minePos+11] || nearMine[minePos-11] {
+				t.Fatalf("chunk=%d resume=%v NearMine leaked past mineSpan", chunk, resume)
+			}
+			if nearMention[mentionPos+3] || nearMention[mentionPos-3] {
+				t.Fatalf("chunk=%d resume=%v NearMention leaked past mentionSpan", chunk, resume)
+			}
+		}
+	}
+}

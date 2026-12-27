@@ -208,12 +208,19 @@ describe("catalogModule", () => {
     const namespaces = new Set(keys.map((k) => k.split(".")[0]));
     // "ns" takes "ns.a", and "ns.a" takes "ns.ab": the narrower entry says nothing
     const covers = (wider: string, entry: string) => wider.includes(".") ? entry.startsWith(wider) : entry === wider || entry.startsWith(`${wider}.`);
-    for (const list of [startupNamespaces, earlyNamespaces]) {
+    // "!ns.a" takes a word out: one that the list takes without that entry, and that the early list does not take
+    const taken = startupNamespaces.filter((entry) => !entry.startsWith("!"));
+    const [inStartup, inTaken, inEarly] = [startupNamespaces, taken, earlyNamespaces].map(startupMatcher);
+    const later = keys.filter((key) => inTaken(key) && !inStartup(key));
+    expect(later.filter(inEarly)).toEqual([]);
+    const idle = startupNamespaces.filter((entry) => entry.startsWith("!") && !later.some((key) => !startupMatcher([entry.slice(1, entry.indexOf(".")), entry])(key) && key.startsWith(entry.slice(1))));
+    expect(idle).toEqual([]);
+    for (const list of [taken, earlyNamespaces]) {
       const stale = list.filter((entry) => (entry.includes(".") ? !keys.some((k) => k.startsWith(entry)) : !namespaces.has(entry)));
       expect(stale).toEqual([]);
       expect(list.filter((entry, i) => list.some((wider, j) => i !== j && covers(wider, entry)))).toEqual([]);
     }
-    expect(earlyNamespaces.filter((entry) => startupNamespaces.some((wider) => covers(wider, entry)))).toEqual([]);
+    expect(earlyNamespaces.filter((entry) => taken.some((wider) => covers(wider, entry)))).toEqual([]);
   });
 
   it.each(langs)("%s: gives the dev server and the build identical keys and fallbacks in every tier", (lang) => {

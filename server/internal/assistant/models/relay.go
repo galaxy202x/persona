@@ -3,12 +3,16 @@ package models
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/usagelimit"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -33,11 +37,17 @@ func RelayWaitUntil(err error) time.Time {
 func (c *Component) sendRelayPick(ctx context.Context, machine, sid, purpose string, params map[string]any, pick ModelPick) error {
 	next := maps.Clone(params)
 	if err := c.ApplySendOnPick(ctx, machine, sid, cmp.Or(purpose, "assistant"), next, pick, c.host.Lang(ctx)); err != nil {
-		return rpc.NotSent(err)
+		return rpc.NotSent(pickHeld{c.relayHeld(ctx, pick.Launcher, err), err})
 	}
 	maps.Copy(params, next)
 	return nil
 }
+
+// pickHeld is refusal, what a message that a pick keeps from being sent waits by, and its cause.
+type pickHeld struct{ refusal, cause error }
+
+func (e pickHeld) Error() string   { return e.refusal.Error() }
+func (e pickHeld) Unwrap() []error { return []error{e.refusal, e.cause} }
 
 func waitForModel(until, now time.Time) error {
 	if !until.After(now) || until.Sub(now) > HealthLimitMax {
@@ -136,6 +146,86 @@ func (c *Component) checkSupervisionQuota(ctx context.Context, machine, sid stri
 		return waitForModel(reset, now)
 	}
 	return nil
+}
+
+// TypedSend puts on params what a message its owner types in switched conversation sid would run on
+// (Service.resolveLogicalSendModel); handled is false for a conversation that never switched.
+type TypedSend func(ctx context.Context, machine, sid string, params map[string]any, lang i18n.Lang, supervisor, follows bool) (handled bool, err error)
+
+// relaying marks a context in which TypedSend is asked for a relayed message, and keeps why the computer could not be asked.
+type relaying struct{ unreachable error }
+
+type relayingKey struct{}
+
+// Relaying reports whether the message is a relayed one: its owner is not there to hand the conversation to another agent.
+func Relaying(ctx context.Context) bool {
+	_, ok := ctx.Value(relayingKey{}).(*relaying)
+	return ok
+}
+
+// Asked is err, what came of asking a computer for a launcher's engine. When the computer did not answer, a relayed message
+// waits for it: nothing is known of its launchers.
+func Asked(ctx context.Context, err error) error {
+	if r, ok := ctx.Value(relayingKey{}).(*relaying); ok && err != nil && !definiteRefusal(err) {
+		r.unreachable = err
+	}
+	return err
+}
+
+// definiteRefusal reports whether err is an answer: of the hub, or of a computer that was reached.
+func definiteRefusal(err error) bool {
+	re, ok := errors.AsType[*rpc.Error](err)
+	return ok && !slices.Contains([]string{"", "internal", assistantwire.CodeMachineOffline, assistantwire.CodeNodeClosed, devicewire.CodeNodeReconnecting, devicewire.CodeDeadline, "node_restarting"}, re.Code)
+}
+
+// Relay is ApplyRelay for a message relayed to a conversation, except where the launcher the conversation was switched to
+// was deleted: there it runs on what a typed message would.
+func (c *Component) Relay(ctx context.Context, machine, sid, purpose string, supervision, followsDefault bool, params map[string]any, typed TypedSend) error {
+	pick, kept, err := c.ReadModelPick(ctx, machine, sid)
+	if err == nil && kept && pick.Source == assistantwire.ModelPickSourceSwitch {
+		if _, removed := c.launcherRemoved(ctx, pick.Launcher); removed {
+			next := maps.Clone(params)
+			follows := purpose == PurposeMain || purpose == PurposeSupervise || followsDefault || c.FollowsDefaults(ctx, machine, sid)
+			look := &relaying{}
+			handled, err := typed(context.WithValue(WithLauncherPurpose(ctx, "assistant"), relayingKey{}, look), machine, sid, next, c.host.Lang(ctx), true, follows)
+			if err != nil && look.unreachable != nil {
+				return rpc.NotSent(look.unreachable) // nothing is known of the launchers there
+			}
+			if err != nil {
+				return c.relayHeld(ctx, pick.Launcher, err)
+			}
+			if handled && next["launcher"] != pick.Launcher { // else it runs again, or the conversation is moving
+				clear(params)
+				maps.Copy(params, next)
+				if supervision {
+					return c.checkSupervisionQuota(WithPoolMachine(ctx, machine), machine, sid, params)
+				}
+				return nil
+			}
+		}
+	}
+	return c.ApplyRelay(ctx, machine, sid, purpose, supervision, followsDefault, params)
+}
+
+// relayHeld is why a message relayed to a conversation is not sent on launcher, or on what takes its place when it was deleted.
+// What its owner has to choose first has a code of its own, or that of a missing launcher: the message waits as for any of those, and the owner and its sender are told.
+// Anything else can pass by itself.
+func (c *Component) relayHeld(ctx context.Context, launcher string, err error) error {
+	refusal, worded := errors.AsType[*i18n.Message](err)
+	coded, ok := errors.AsType[*rpc.Error](err)
+	switch {
+	case ok && slices.Contains([]string{proto.CodeLauncherMissing, proto.CodeLauncherOutOfScope, proto.CodeLauncherOwnService, proto.CodeNodeOutdated, proto.CodeModelNotOffered, assistantwire.CodeLauncherOtherKind}, coded.Code):
+		return err
+	case worded && slices.Contains([]string{"assistant-model_pick.err_unreadable", "assistant-start.model_quota_unavailable", "assistant-models.err_no_database", "assistant-models.err_read_config"}, refusal.Key),
+		!worded:
+		return rpc.NotSent(err)
+	}
+	message := err.Error()
+	if worded {
+		message = refusal.Text(c.host.Lang(ctx))
+	}
+	data, _ := json.Marshal(map[string]any{"delivered": "none", "retryable": false, "launcher": launcher})
+	return &rpc.Error{Code: proto.CodeLauncherMissing, Message: message, Data: data}
 }
 
 // ApplyRelay resolves the turn without changing the recipient's saved pick. A

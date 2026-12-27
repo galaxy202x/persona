@@ -739,7 +739,7 @@ func (s *Service) sendAgentWaitWake(ctx context.Context, t Todo, r *TaskReview) 
 			return fmt.Errorf("%w: computer is offline", errAgentWaitTransient)
 		}
 		if err := schedule.SendAgentWaitWake(withLiveHistoryRead(ctx), s, c, msgID, text, w.LastError != "" || w.Background != ""); err != nil {
-			return fmt.Errorf("%w: %w", errAgentWaitTransient, err)
+			return schedule.WrapAgentWaitWakeError(err, errAgentWaitTransient)
 		}
 		s.progressMade(w.Machine, sid, time.Now())
 		return nil

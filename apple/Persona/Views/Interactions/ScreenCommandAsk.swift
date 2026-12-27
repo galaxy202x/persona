@@ -14,7 +14,6 @@ struct ScreenCommandAskBody: View {
     /// command folded to two rows, the countdown beside the warning where the row has room. So Send stays in the
     /// half-page panel's view.
     var compact = false
-    @State private var showsOriginal = false
 
     var body: some View {
         if compact {
@@ -28,8 +27,8 @@ struct ScreenCommandAskBody: View {
                     }
                     command
                 }
-                if ask.riskLine != nil || ask.deadlineAt != nil {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) { compactNotes }
+                if let notice = ask.notice {
+                    ScreenNoticeBody(notice: notice, compact: true)
                 }
             }
         } else {
@@ -42,11 +41,8 @@ struct ScreenCommandAskBody: View {
             }
             command
             // Close together.
-            if ask.riskLine != nil || ask.deadlineAt != nil {
-                VStack(alignment: .leading, spacing: Theme.Space.s) {
-                    if let risk = ask.riskLine { warning(risk) }
-                    if ask.deadlineAt != nil { ScreenCountdown(ask: ask) }
-                }
+            if let notice = ask.notice {
+                ScreenNoticeBody(notice: notice)
             }
         }
     }
@@ -56,13 +52,36 @@ struct ScreenCommandAskBody: View {
         CardCode(text: ask.command, title: CommandAsk.title(agent: agent),
                  lines: compact ? CommandAsk.compactFoldedLines : CommandAsk.foldedLines, id: "screen-command")
     }
+}
+
+/// The warning in plain words (with Claude Code's own text under Show Original) and live countdown shared by command
+/// permission prompts (#5266) and generic screen cards (#23311). Emits nothing when neither a non-empty warning nor a
+/// valid deadline is present.
+struct ScreenNoticeBody: View {
+    var notice: ScreenNotice
+    /// Beautiful UI's compact layout puts the countdown beside the warning when the row has room.
+    var compact = false
+    @State private var showsOriginal = false
+
+    var body: some View {
+        if notice.riskLine != nil || notice.deadlineAt != nil {
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                if compact {
+                    compactNotes
+                } else {
+                    if let risk = notice.riskLine { warning(risk) }
+                    if notice.deadlineAt != nil { ScreenCountdown(notice: notice) }
+                }
+            }
+        }
+    }
 
     /// The warning in plain words, Show Original at the end of its row (under it where the row has no room); Claude
     /// Code's own warning and countdown sentence under that.
     private func warning(_ risk: String) -> some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             let line = warningLine(risk)
-            if let original = ask.original {
+            if let original = notice.original {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                         line
@@ -101,10 +120,10 @@ struct ScreenCommandAskBody: View {
     /// has no room for both, the countdown under the warning with Show Original beside it (or under it). Claude Code's
     /// own words under all that.
     @ViewBuilder private var compactNotes: some View {
-        if let risk = ask.riskLine {
+        if let risk = notice.riskLine {
             let line = warningLine(risk)
-            let countdown = ask.deadlineAt != nil ? ScreenCountdown(ask: ask) : nil
-            let original = ask.original != nil ? originalButton : nil
+            let countdown = notice.deadlineAt != nil ? ScreenCountdown(notice: notice) : nil
+            let original = notice.original != nil ? originalButton : nil
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
@@ -142,7 +161,7 @@ struct ScreenCommandAskBody: View {
                         }
                     }
                 }
-                if showsOriginal, let original = ask.original {
+                if showsOriginal, let original = notice.original {
                     Text(original)
                         .font(Theme.Font.caption)
                         .foregroundStyle(.secondary)
@@ -151,8 +170,8 @@ struct ScreenCommandAskBody: View {
                         .transition(.opacity)
                 }
             }
-        } else if ask.deadlineAt != nil {
-            ScreenCountdown(ask: ask)
+        } else if notice.deadlineAt != nil {
+            ScreenCountdown(notice: notice)
         }
     }
 
@@ -168,19 +187,19 @@ struct ScreenCommandAskBody: View {
 /// by the system (`Text(timerInterval:)`, no timer of ours), and the words once it ran out, from one sleep until then
 /// (a `TimelineView(.explicit([end]))` drew its first frame at `end` already: "time's up" from the start).
 struct ScreenCountdown: View {
-    var ask: CommandAsk
-    @State private var over = false
+    var notice: ScreenNotice
+    @State private var expiredAt: Date?
 
     var body: some View {
-        if let end = ask.deadlineAt {
+        if let end = notice.deadlineAt {
             let now = Date.now
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
                 ThemedIcon(Theme.Icon.time)
-                if over || now >= end {
-                    Text(ask.expiredLine)
+                if expiredAt == end || now >= end {
+                    Text(notice.expiredLine)
                 } else {
                     let time = Text(timerInterval: now...end, countsDown: true)
-                    if ask.deadlineAllows {
+                    if notice.deadlineAllows {
                         Text("Allowed automatically in \(time)")
                     } else {
                         Text("Denied automatically in \(time)")
@@ -192,10 +211,9 @@ struct ScreenCountdown: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("screen-countdown")
             .task(id: end) {
-                over = false
                 let left = end.timeIntervalSinceNow
                 if left > 0 { try? await Task.sleep(for: .seconds(left)) }
-                if !Task.isCancelled { over = true }
+                if !Task.isCancelled { expiredAt = end }
             }
         }
     }

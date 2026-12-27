@@ -99,7 +99,7 @@ type Options struct {
 	isGuest func(ctx context.Context, machine, sessionID string) bool
 	// hidden reports a conversation the reading extension may not see (Service.extensionHidesConversation).
 	hidden func(ctx context.Context, c proto.Session) bool
-	// isArchived reports the manager's archive ledger (Service.isArchived), which can mark a conversation the
+	// isArchived reports the manager's archive ledger (conversation/archive), which can mark a conversation the
 	// node row does not carry as archived.
 	isArchived func(sessionID string) bool
 	// isDeleted reports the manager's logical-deletion ledger (Service.deletedConversation).

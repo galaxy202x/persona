@@ -78,6 +78,7 @@ func (s *dispositionTestStore) ReviewTodo(
 	row.DoneAt = &at
 	row.DoneBy = doneBy
 	row.DoneReason = reason
+	row.StartError = ""
 	row.UpdatedAt = at
 	s.todos[id] = row
 	if review != nil {

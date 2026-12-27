@@ -759,6 +759,12 @@ describe("CodeBlock header and inline code copy", () => {
     const plainHtml = renderToStaticMarkup(createElement(Markdown, { text: "```\nhello\n```" }));
     expect(plainHtml).toContain("data-code-bar");
     expect(plainHtml).toContain('title="切换自动换行"');
+
+    for (const lang of ["poetry", "poem"]) {
+      const verseHtml = renderToStaticMarkup(createElement(Markdown, { text: `\`\`\`${lang}\n床前明月光\n\`\`\`` }));
+      expect(verseHtml).toContain('data-wrap="true"');
+      expect(verseHtml).toContain('aria-pressed="true"');
+    }
   });
 
   it("copies inline code on click when selection is collapsed, and skips pre/link or active selection", async () => {

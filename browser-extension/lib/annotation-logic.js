@@ -9,14 +9,18 @@
 
   /** Normalizes two drag points into a positive viewport rectangle. */
   function normalizeRect(start, end, viewportWidth, viewportHeight) {
+    const rawW = Number(viewportWidth);
+    const rawH = Number(viewportHeight);
+    const vw = Number.isFinite(rawW) ? Math.max(0, rawW) : 0;
+    const vh = Number.isFinite(rawH) ? Math.max(0, rawH) : 0;
     const x1 = Number(start?.x) || 0;
     const y1 = Number(start?.y) || 0;
     const x2 = Number(end?.x) || 0;
     const y2 = Number(end?.y) || 0;
-    const x = clamp(Math.min(x1, x2), 0, viewportWidth);
-    const y = clamp(Math.min(y1, y2), 0, viewportHeight);
-    const right = clamp(Math.max(x1, x2), 0, viewportWidth);
-    const bottom = clamp(Math.max(y1, y2), 0, viewportHeight);
+    const x = clamp(Math.min(x1, x2), 0, vw);
+    const y = clamp(Math.min(y1, y2), 0, vh);
+    const right = clamp(Math.max(x1, x2), 0, vw);
+    const bottom = clamp(Math.max(y1, y2), 0, vh);
     return { x, y, width: right - x, height: bottom - y };
   }
 
@@ -24,17 +28,78 @@
     return Boolean(rect) && rect.width >= minPx && rect.height >= minPx;
   }
 
+  /**
+   * Computes a viewport-clamped fixed position for the annotation composer.
+   * Prefers below `rect` while clearing the top toolbar (`minTop`), flips
+   * above `rect` when below overflows and space above fits, and relaxes
+   * `minTop` down to `margin` on short viewports so action buttons stay visible.
+   */
+  function computeComposerPosition({
+    rect = null,
+    panelWidth = 360,
+    panelHeight = 300,
+    viewportWidth = 0,
+    viewportHeight = 0,
+    minTop = 70,
+    margin = 12,
+    gap = 12,
+  } = {}) {
+    const rawVw = Number(viewportWidth);
+    const rawVh = Number(viewportHeight);
+    const vw = Number.isFinite(rawVw) ? Math.max(0, rawVw) : 0;
+    const vh = Number.isFinite(rawVh) ? Math.max(0, rawVh) : 0;
+    const rawMargin = Number(margin);
+    const rawGap = Number(gap);
+    const m = Number.isFinite(rawMargin) ? Math.max(0, rawMargin) : 0;
+    const g = Number.isFinite(rawGap) ? Math.max(0, rawGap) : 0;
+    const mx = vw >= 2 * m ? m : 0;
+    const my = vh >= 2 * m ? m : 0;
+    const rawW = Number(panelWidth);
+    const rawH = Number(panelHeight);
+    const w = Math.min(Number.isFinite(rawW) ? Math.max(0, rawW) : 0, Math.max(0, vw - 2 * mx));
+    const h = Math.min(Number.isFinite(rawH) ? Math.max(0, rawH) : 0, Math.max(0, vh - 2 * my));
+    const maxLeft = Math.max(mx, vw - w - mx);
+    const maxTop = Math.max(my, vh - h - my);
+    const rawMinTop = Number(minTop);
+    const topFloor = Math.min(Math.max(my, Number.isFinite(rawMinTop) ? rawMinTop : my), maxTop);
+
+    const hasX = Boolean(rect) && Number.isFinite(rect.x);
+    const hasY = Boolean(rect) && Number.isFinite(rect.y) && Number.isFinite(rect.height);
+    const left = clamp(hasX ? rect.x + g : vw / 2, mx, maxLeft);
+
+    let top;
+    if (hasY) {
+      const below = rect.y + Math.max(0, rect.height) + g;
+      const above = rect.y - h - g;
+      if (below <= maxTop) {
+        top = clamp(below, topFloor, maxTop);
+      } else if (above >= topFloor) {
+        top = clamp(above, topFloor, maxTop);
+      } else {
+        top = clamp(below, topFloor, maxTop);
+      }
+    } else {
+      top = clamp(120, topFloor, maxTop);
+    }
+    return { left: Math.round(left), top: Math.round(top) };
+  }
+
   function cleanText(raw, max = 160) {
     const s = String(raw ?? "").replace(/\s+/g, " ").trim();
-    return s.length > max ? `${s.slice(0, max)}…` : s;
+    const chars = [...s];
+    return chars.length > max ? `${chars.slice(0, max).join("")}…` : s;
+  }
+
+  function safeClasses(el, maxClasses = 6) {
+    try {
+      return [...(el.classList || [])].filter(Boolean).slice(0, maxClasses);
+    } catch {
+      return [];
+    }
   }
 
   function safeClassList(el, maxClasses = 6) {
-    try {
-      return [...(el.classList || [])].filter(Boolean).slice(0, maxClasses).join(".");
-    } catch {
-      return "";
-    }
+    return safeClasses(el, maxClasses).join(".");
   }
 
   function cssEscape(value) {
@@ -58,8 +123,8 @@
         parts.unshift(part);
         break;
       }
-      const cls = safeClassList(node, 2);
-      if (cls) part += `.${cls.split(".").map(cssEscape).join(".")}`;
+      const classes = safeClasses(node, 2);
+      if (classes.length) part += `.${classes.map(cssEscape).join(".")}`;
       const parent = node.parentElement;
       if (parent) {
         const sameTag = [...parent.children].filter((c) => c.tagName === node.tagName);
@@ -86,7 +151,7 @@
       if (node.id) {
         part += `#${cssEscape(node.id)}`;
       } else {
-        const firstClass = safeClassList(node, 1).split(".")[0];
+        const firstClass = safeClasses(node, 1)[0];
         if (firstClass) part += `.${cssEscape(firstClass)}`;
       }
       parts.unshift(part);
@@ -102,7 +167,7 @@
     let leaf = el.tagName ? el.tagName.toLowerCase() : "node";
     if (el.id) leaf += `#${el.id}`;
     else {
-      const firstClass = safeClassList(el, 1).split(".")[0];
+      const firstClass = safeClasses(el, 1)[0];
       if (firstClass) leaf += `.${firstClass}`;
     }
     const w = Math.round(rect?.width || 0);
@@ -283,7 +348,7 @@
     }
     lines.push("--- element info ---");
     if (list.length > 1) lines.push(`Selected elements: ${list.length}`);
-    const rectForHeader = list.length > 1 ? unionRect(list.map((t) => t?.rect)) : target?.rect;
+    const rectForHeader = list.length > 1 ? unionRect(list.map((t) => t?.rect)) : list[0]?.rect;
     if (rectForHeader) {
       const r = rectForHeader;
       lines.push(`Viewport rect: x=${r.x}, y=${r.y}, width=${r.width}, height=${r.height} (CSS px)`);
@@ -311,6 +376,7 @@
     annotationGate,
     normalizeRect,
     isUsefulRect,
+    computeComposerPosition,
     cleanText,
     cssSelectorFor,
     elementPath,

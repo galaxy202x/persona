@@ -1,9 +1,11 @@
-// Package outboundonce asks the owner about one hand-off once: the same hand-off asked again while its card waits
-// joins that card, and one the owner allowed goes again without a card for a while. It holds the hand-offs in flight
-// and the allowed ones in memory; the assistant's root package keys the hand-offs and asks (docs/server/architecture.md
-// "The assistant root package").
+// Package outboundonce decides what may leave a conversation and asks the owner about it once. Gate holds the whole
+// decision: who the caller is, whether the hand-off stays inside its privacy boundary, what the words carry, and the
+// card when the owner has to say. The same hand-off asked again while its card waits joins that card, and one the owner
+// allowed goes again without a card for a while. The package holds the hand-offs in flight and the allowed ones in
+// memory; the facts come from its ports (ports.go), which the assistant's root package fills
+// (docs/server/architecture.md "The assistant root package").
 //
-//persona:layer library
+//persona:layer application
 package outboundonce
 
 import (
@@ -17,7 +19,7 @@ import (
 
 var errConfirmAborted = errors.New("outbound confirmation aborted")
 
-// One card per hand-off (confirmOutbound): a conversation that sends the same thing again while its card waits (a
+// One card per hand-off (Gate.Confirm): a conversation that sends the same thing again while its card waits (a
 // retry after a hub restart cut the call, a model that called twice) joins the card already on the phone instead of
 // raising a second, and the same hand-off the owner allowed a moment ago is not asked about again. The owner saw the
 // words and the target on the first card; the second card only repeated it.

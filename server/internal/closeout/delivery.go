@@ -20,24 +20,30 @@ func DeliveryBlock(text string) string {
 		text = strings.TrimRight(text[:footer], " \t\r\n") // runtime citation metadata may follow the agent's final record
 	}
 	var lines []string
-	fence := ""
+	var fenceChar byte
+	var fenceLen int
 	inCloseout := false
 	for _, line := range strings.Split(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if fence != "" {
-			if strings.HasPrefix(trimmed, fence) && strings.Trim(trimmed, fence[:1]) == "" {
-				fence = ""
+		rawLine := strings.TrimSuffix(line, "\r")
+		trimmed := strings.TrimSpace(rawLine)
+		if fenceChar != 0 {
+			if isClosingFence(rawLine, fenceChar, fenceLen) {
+				fenceChar, fenceLen = 0, 0
 			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			fence = trimmed[:len(trimmed)-len(strings.TrimLeft(trimmed, trimmed[:1]))]
+		if ch, n := openingFence(rawLine); ch != 0 {
+			fenceChar, fenceLen = ch, n
 			continue
 		}
-		if strings.HasPrefix(trimmed, ">") || !inCloseout && (strings.HasPrefix(line, "    ") || strings.HasPrefix(line, "\t")) {
+		indented := isIndentedCodeLine(rawLine)
+		if strings.HasPrefix(trimmed, ">") || indented && (!inCloseout || strings.HasPrefix(trimmed, "<closeout")) {
+			if indented && strings.HasPrefix(trimmed, "<closeout") {
+				inCloseout = false
+			}
 			continue
 		}
-		if strings.HasPrefix(trimmed, "<closeout") {
+		if startsCloseoutOpen(trimmed) {
 			inCloseout = true
 		}
 		lines = append(lines, trimmed)
@@ -60,4 +66,48 @@ func DeliveryBlock(text string) string {
 		return ""
 	}
 	return block
+}
+
+func startsCloseoutOpen(trimmed string) bool {
+	const openTag = "<closeout"
+	if !strings.HasPrefix(trimmed, openTag) {
+		return false
+	}
+	rest := trimmed[len(openTag):]
+	if rest == "" {
+		return true
+	}
+	if !isTagSpace(rest[0]) {
+		return false
+	}
+	gt := strings.IndexByte(rest, '>')
+	if gt < 0 {
+		return strings.IndexByte(rest, '<') < 0
+	}
+	attrs := rest[:gt]
+	if strings.IndexByte(attrs, '<') >= 0 {
+		return false
+	}
+	_, ok := parseCloseoutAttrs(attrs)
+	return ok
+}
+
+// isIndentedCodeLine reports whether rawLine has at least 4 columns of leading
+// indentation under CommonMark's 4-column tab stops (e.g. "    ", "\t", " \t", "  \t", "   \t").
+func isIndentedCodeLine(rawLine string) bool {
+	col := 0
+	for i := 0; i < len(rawLine); i++ {
+		switch rawLine[i] {
+		case ' ':
+			col++
+		case '\t':
+			col += 4 - col%4
+		default:
+			return false
+		}
+		if col >= 4 {
+			return true
+		}
+	}
+	return false
 }

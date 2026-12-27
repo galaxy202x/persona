@@ -262,3 +262,146 @@ func TestMeetingBrief(test *testing.T) {
 		test.Error("missing narrative")
 	}
 }
+
+func TestMidnightDSTWindowDueAndRhythm(test *testing.T) {
+	havana, err := time.LoadLocation("America/Havana")
+	must(test, err)
+	santiago, err := time.LoadLocation("America/Santiago")
+	must(test, err)
+	cairo, err := time.LoadLocation("Africa/Cairo")
+	must(test, err)
+
+	// Sunday 2026-09-06 in America/Santiago springs forward 00:00 -> 01:00.
+	// dueIn must land on Sunday, never Saturday 24h early.
+	if got := dueIn(time.Date(2026, 9, 2, 12, 0, 0, 0, santiago), santiago, 7, 17*60); !got.Equal(time.Date(2026, 9, 6, 17, 0, 0, 0, santiago)) {
+		test.Fatalf("Santiago Sunday 17:00 due = %s, want 2026-09-06T17:00:00-03:00", got.Format(time.RFC3339))
+	}
+	if got := dueIn(time.Date(2026, 9, 6, 10, 0, 0, 0, santiago), santiago, 7, 0); got.Format(time.RFC3339) != "2026-09-06T01:00:00-03:00" {
+		test.Fatalf("Santiago Sunday 00:00 due = %s, want 2026-09-06T01:00:00-03:00", got.Format(time.RFC3339))
+	}
+	if got := dueIn(time.Date(2026, 3, 8, 12, 0, 0, 0, havana), havana, 7, 20*60); !got.Equal(time.Date(2026, 3, 8, 20, 0, 0, 0, havana)) {
+		test.Fatalf("Havana Sunday 20:00 due = %s, want 2026-03-08T20:00:00-04:00", got.Format(time.RFC3339))
+	}
+
+	// windowAt starting on Havana's spring-forward day (2026-03-08) must not roll back to 2026-03-07 23:00.
+	from, to, id, _ := windowAt(time.Date(2026, 3, 14, 17, 0, 0, 0, havana), havana)
+	if from.Format(time.RFC3339) != "2026-03-08T01:00:00-04:00" || to.Format(time.RFC3339) != "2026-03-14T17:00:00-04:00" || id.String() != "2026-W11" {
+		test.Fatalf("Havana window starting on DST day: from=%s to=%s id=%s", from.Format(time.RFC3339), to.Format(time.RFC3339), id)
+	}
+	// Cairo spring-forward day (2026-04-24) starts at 01:00+03:00.
+	from, _, _, _ = windowAt(time.Date(2026, 4, 30, 17, 0, 0, 0, cairo), cairo)
+	if from.Format(time.RFC3339) != "2026-04-24T01:00:00+03:00" {
+		test.Fatalf("Cairo window starting on DST day: from=%s", from.Format(time.RFC3339))
+	}
+
+	// Window crossing Havana's 2026-03-08 spring-forward: rhythmPage must list all 7 unique civil days
+	// without duplicating 2026-03-07 or dropping 2026-03-13, and must remain archive-consistent.
+	end := time.Date(2026, 3, 13, 17, 0, 0, 0, havana)
+	from, to, id, _ = windowAt(end, havana)
+	inputs := facts{
+		assistantOn: true,
+		messages: []wire.ActivityHour{
+			{Date: "2026-03-07", Hour: 10, Count: 2},
+			{Date: "2026-03-08", Hour: 11, Count: 3},
+			{Date: "2026-03-13", Hour: 16, Count: 4},
+		},
+	}
+	pages, uses := pagesOf("en", havana, from, to, inputs)
+	rhythm := pageOf(pages, reviewPageKindRhythm)
+	wantDates := []string{"2026-03-07", "2026-03-08", "2026-03-09", "2026-03-10", "2026-03-11", "2026-03-12", "2026-03-13"}
+	gotDates := make([]string, len(rhythm.Days))
+	for i, d := range rhythm.Days {
+		gotDates[i] = d.Date
+	}
+	if !slices.Equal(gotDates, wantDates) {
+		test.Fatalf("rhythm dates = %v, want %v", gotDates, wantDates)
+	}
+	if rhythm.Days[6].Hours[16] != 4 {
+		test.Fatalf("final day messages lost: %+v", rhythm.Days[6])
+	}
+	point := extractPoint(reviewData{
+		ID: id, State: reviewStateReady, Version: 1,
+		From: stamp(from, havana), To: stamp(to, havana), UpdatedAt: stamp(to, havana),
+		Pages: pages, Sources: uses,
+	})
+	if point.value(activeDays) != observed(3) || point.value(weekendMessages) != observed(5) {
+		test.Fatalf("archive rejected midnight-DST rhythm: %+v", point.measures)
+	}
+}
+
+func TestActivityHoursRejectOutOfRangeAndOutOfWindowPeak(test *testing.T) {
+	loc := time.UTC
+	from, to, _, _ := windowAt(friday, loc)
+
+	// Invalid hours and negative counts must never panic or corrupt totals.
+	inputs := facts{
+		assistantOn: true,
+		messages: []wire.ActivityHour{
+			{Date: "2026-12-01", Hour: -1, Count: 5},
+			{Date: "2026-12-01", Hour: 24, Count: 5},
+			{Date: "2026-12-01", Hour: 10, Count: -3},
+			{Date: "2026-12-01", Hour: 14, Count: 2},
+		},
+	}
+	pages, uses := pagesOf("en", loc, from, to, inputs)
+	if uses[1].Count != 2 {
+		test.Fatalf("message count = %d, want 2", uses[1].Count)
+	}
+	rhythm := pageOf(pages, reviewPageKindRhythm)
+	if rhythm.Days[3].Hours[14] != 2 || !strings.Contains(rhythm.Lead, "2 messages") {
+		test.Fatalf("rhythm = %+v", rhythm)
+	}
+
+	// Messages whose dates fall outside the window must not produce a bogus 00:00-03:00 peak.
+	outside := facts{
+		assistantOn: true,
+		messages:    []wire.ActivityHour{{Date: "2026-12-06", Hour: 15, Count: 4}},
+	}
+	pages, _ = pagesOf("en", loc, from, to, outside)
+	rhythm = pageOf(pages, reviewPageKindRhythm)
+	if rhythm.Lead != textFor("en", "lead_rhythm_none") {
+		test.Fatalf("out-of-window rhythm lead = %q, want %q", rhythm.Lead, textFor("en", "lead_rhythm_none"))
+	}
+}
+
+func TestZeroTimestampTodosDoNotOverflowStuckAge(test *testing.T) {
+	loc := time.UTC
+	from, to, _, _ := windowAt(friday, loc)
+	inputs := facts{
+		todosOn: true,
+		todos: []todo{
+			{ID: "no-ts", Title: "Missing both timestamps"},
+			{ID: "fresh-no-upd", Title: "Fresh item without updated_at", Created: to.Add(-time.Hour)},
+			{ID: "old-no-upd", Title: "Old item without updated_at", Created: to.Add(-5 * 24 * time.Hour)},
+			{ID: "cancelled-zero", Title: "Cancelled without closed_at", Cancelled: true, Created: to.Add(-10 * 24 * time.Hour), Updated: to.Add(-10 * 24 * time.Hour)},
+		},
+	}
+	pages, _ := pagesOf("en", loc, from, to, inputs)
+	stuck := pageOf(pages, reviewPageKindStuck)
+	if len(stuck.Items) != 1 || stuck.Items[0].Text != "Old item without updated_at" || stuck.Items[0].Detail != "Unchanged for 5 days" {
+		test.Fatalf("stuck page = %+v", stuck)
+	}
+}
+
+func TestPartialDigestReadFailureMarksSourcesIncomplete(test *testing.T) {
+	loc := time.UTC
+	from, to, _, _ := windowAt(friday, loc)
+	inputs := facts{
+		content:   contentOn{conversations: true, knowledge: true},
+		digests:   []digest{{Date: "2026-11-28", Words: 3, Lines: 1}},
+		digestErr: errors.New("read what the owner wrote to Persona: activity_unavailable"),
+	}
+	for _, lang := range []string{"en", "zh-Hans", "ja"} {
+		pages, uses := pagesOf(lang, loc, from, to, inputs)
+		wantNote := textFor(lang, "source_incomplete")
+		sources := pageOf(pages, reviewPageKindSources)
+		for _, idx := range []int{2, 5} {
+			if !uses[idx].Used || uses[idx].Note != wantNote || sources.Items[idx].Detail != wantNote {
+				test.Errorf("%s source[%d]: use=%+v item=%+v, want note %q", lang, idx, uses[idx], sources.Items[idx], wantNote)
+			}
+		}
+		if uses[3].Used || uses[3].Note != textFor(lang, "source_off") {
+			test.Errorf("%s disabled source affected: %+v", lang, uses[3])
+		}
+	}
+}

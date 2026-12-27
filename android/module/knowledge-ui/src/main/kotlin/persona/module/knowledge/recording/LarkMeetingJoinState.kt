@@ -268,6 +268,19 @@ internal sealed interface LarkCalendarState {
         val grantError: Boolean = false,
     ) : LarkCalendarState
 
+    /**
+     * The hub cannot register the OAuth redirect automatically: [grant] carries the callback address, console and
+     * one-time authorize link the owner sets up by hand (#39762). [requesting] is true while re-requesting a link,
+     * [openedAuthorize] after the owner tapped Continue so the grant poll keeps watching, and [error] holds a failure
+     * notice while the card stays on screen.
+     */
+    data class ManualGrant(
+        val grant: ManualCalendarGrant,
+        val requesting: Boolean = false,
+        val openedAuthorize: Boolean = false,
+        val error: String? = null,
+    ) : LarkCalendarState
+
     data class Ready(
         val events: List<LarkUpcomingMeeting> = emptyList(),
     ) : LarkCalendarState

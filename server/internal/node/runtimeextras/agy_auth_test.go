@@ -207,3 +207,46 @@ func TestReclaimFailedNewAgySessionAndCopyStartLaunchParams(t *testing.T) {
 		}
 	})
 }
+
+func TestNormalizeAgyBusyBeforePrompt(t *testing.T) {
+	for code, messages := range map[string][]string{
+		"busy":              {"Wait for the current turn to finish before changing supervision policy", "Antigravity session is busy"},
+		"rewind_busy":       {"The conversation is being rewound"},
+		"fork_turn_running": {"The conversation is being forked"},
+	} {
+		for _, msg := range messages {
+			legacy := &rpc.Error{Code: code, Message: msg}
+			var receipts sessionexec.Deliveries
+			var calls int
+			send := func() (sessionexec.QueueReceipt, error) {
+				calls++
+				if calls == 1 {
+					return sessionexec.QueueReceipt{}, NormalizeAgyPreExecError(true, legacy, "agy")
+				}
+				return sessionexec.QueueReceipt{}, nil
+			}
+			_, err := receipts.OnceQueued("same-id", send)
+			var re *rpc.Error
+			var data struct{ Retryable bool }
+			if !errors.As(err, &re) || re.Code != code || re.Message != msg || !sessionexec.ConfirmedNotDelivered(err) || json.Unmarshal(re.Data, &data) != nil || !data.Retryable {
+				t.Errorf("missing retryable refusal for %q: %+v", msg, re)
+			}
+			if q, err := receipts.OnceQueued("same-id", send); err != nil || q.Replayed() || calls != 2 {
+				t.Errorf("idle retry hit cached %q: calls=%d err=%v", msg, calls, err)
+			}
+			if NormalizeAgyPreExecError(false, legacy, "other") != legacy || len(legacy.Data) != 0 {
+				t.Fatal("changed the original or another runtime's error")
+			}
+			for _, raw := range []string{`{"delivered":"yes"}`, `{"delivered":"unknown"}`, `{"reason":"other"}`} {
+				e := &rpc.Error{Code: code, Message: msg, Data: json.RawMessage(raw)}
+				if NormalizeAgyPreExecError(true, e, "agy") != e {
+					t.Fatalf("overrode %s", raw)
+				}
+			}
+		}
+		e := &rpc.Error{Code: code, Message: "busy after prompt"}
+		if NormalizeAgyPreExecError(true, e, "agy") != e {
+			t.Fatalf("guessed delivery from code %q", code)
+		}
+	}
+}

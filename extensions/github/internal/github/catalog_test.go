@@ -10,14 +10,14 @@ import (
 	"github.com/nwverse/persona-extensions/extensions/github/internal/connector"
 )
 
-func TestCatalogHasOnlyTheFourReadTools(t *testing.T) {
+func TestCatalogHasOnlyTheDeclaredReadTools(t *testing.T) {
 	c, _ := fakeAPI(t)
 	tools := c.CatalogTools()
 	var names []string
 	for _, tool := range tools {
 		names = append(names, tool.Name)
 	}
-	want := []string{"github_search", "github_read", "github_diff", "github_checks"}
+	want := []string{"github_search", "github_read", "github_diff", "github_checks", "github_review_changes"}
 	if !slices.Equal(names, want) {
 		t.Fatalf("catalog tools %v, want %v", names, want)
 	}

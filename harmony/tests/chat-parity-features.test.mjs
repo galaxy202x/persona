@@ -76,7 +76,8 @@ const {
   parseStarredIndexResponse,
   parseStarredListResponse,
   STARRED_TEXT_MAX_SCALARS,
-  starredRefId
+  starredRefId,
+  starSourceKey
 } = await import('../entry/src/main/ets/core/StarredMessages.ts');
 const {
   exportChatToMarkdown,
@@ -227,6 +228,69 @@ test('StarredMessages index lookup, positional fingerprint verification, boundin
   assert.equal(bounded.starred_at, undefined);
   assert.equal(Array.from(bounded.text).length, STARRED_TEXT_MAX_SCALARS);
   assert.equal(bounded.omitted_chars, 25);
+
+  // Segmented positional IDs (`segment:<id>:line<n>#<part>`) preserve case-sensitive segment prefixes
+  // while normalizing only the 32-hex digest, matching Server/Web/Apple/Android (#42439).
+  const segItem = 'segment:Part2:line12#0';
+  const digest = 'a'.repeat(32);
+  const segProofLower = 'segment:Part2:' + digest;
+  const segProofUpper = 'segment:Part2:' + digest.toUpperCase();
+  assert.equal(isPositionalItemId(segItem), true);
+  assert.equal(isPositionalItemId('segment:Part2:msg-1'), false);
+  assert.equal(isPositionalItemId('segment::line12#0'), false);
+
+  const segValidLower = {
+    machine_id: 'm1',
+    session_id: 's1',
+    item_id: segItem,
+    conversation: 'assistant',
+    source_fingerprint: segProofLower
+  };
+  const segValidUpper = { ...segValidLower, source_fingerprint: segProofUpper };
+  assert.equal(isVerifiedStarSource(segValidLower), true);
+  assert.equal(isVerifiedStarSource(segValidUpper), true);
+  assert.equal(starSourceKey(segValidUpper), starSourceKey(segValidLower));
+  assert.equal(JSON.parse(starSourceKey(segValidUpper))[4], segProofLower);
+
+  for (const badFp of [
+    undefined,
+    '',
+    digest,
+    'segment::' + digest,
+    'segment:part2:' + digest,
+    segProofLower + 'a',
+    segProofLower.slice(0, -1) + 'g'
+  ]) {
+    assert.equal(isVerifiedStarSource({ ...segValidLower, source_fingerprint: badFp }), false, `bad fp=${String(badFp)}`);
+  }
+  // Bare positional item rejects segmented proof; stable IDs reject any non-empty proof.
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'line12#0' }), false);
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'segment:Part2:msg-1' }), false);
+  assert.equal(isVerifiedStarSource({ ...segValidLower, item_id: 'segment:Part2:msg-1', source_fingerprint: '' }), true);
+
+  const parsedSegIndex = parseStarredIndexResponse({
+    can_write: true,
+    refs: [{ id: 'sm-seg', ...segValidUpper }]
+  });
+  assert.equal(parsedSegIndex.refs[0].source_fingerprint, segProofLower);
+  const segMap = buildStarredIndexMap(parsedSegIndex.refs);
+  assert.equal(isMessageStarred(segMap, segValidLower), true);
+  assert.equal(starredRefId(segMap, segValidUpper), 'sm-seg');
+
+  const parsedSegList = parseStarredListResponse({
+    can_write: true,
+    stars: [{
+      id: 'sm-seg',
+      ...segValidUpper,
+      role: 'assistant',
+      title: 'Segmented chat',
+      speaker: 'Persona',
+      text: 'Kept across segments.'
+    }]
+  });
+  assert.equal(parsedSegList.stars[0].source_fingerprint, segProofLower);
+  const segBounded = boundStarredInput(parsedSegList.stars[0]);
+  assert.equal(segBounded.source_fingerprint, segProofLower);
 });
 
 test('ChatExport formats Markdown headers, code blocks, timestamps, work steps, and truncation notices cleanly', () => {
@@ -266,6 +330,78 @@ test('ChatExport formats Markdown headers, code blocks, timestamps, work steps, 
   const clipped = truncateExportText('```ts\nconst x = 1234567890;\n```', 18, '{omitted} chars cut');
   assert.equal(clipped.truncated, true);
   assert.match(clipped.text, /```[\s\S]*_.*chars cut_/);
+});
+
+test('ChatExport truncateExportText tracks CommonMark nested, tilde, indented, and inline fences accurately', () => {
+  // 1. 4-backtick outer fence truncated after an inner 3-backtick opener (even line count) must close with 4 backticks.
+  const nestedInnerOpen = truncateExportText('````markdown\n```ts\nconst a = 1234567890;\n```\n````', 26, '{omitted} cut');
+  assert.equal(nestedInnerOpen.truncated, true);
+  assert.match(nestedInnerOpen.text, /\n````\n\n_\d+ cut_$/);
+
+  // 2. 4-backtick outer fence truncated after an inner 3-backtick closer (odd line count) must close with 4 backticks, not 3.
+  const nestedAfterInner = truncateExportText('````markdown\n```ts\nconst a = 1;\n```\ntrailing line that gets cut\n````', 48, '{omitted} cut');
+  assert.equal(nestedAfterInner.truncated, true);
+  assert.match(nestedAfterInner.text, /\n````\n\n_\d+ cut_$/);
+
+  // 3. Tilde fences (~~~ and ~~~~) must close with the matching tilde run on truncation.
+  const tilde3 = truncateExportText('~~~python\nprint(1234567890)\n~~~', 18, '{omitted} cut');
+  assert.equal(tilde3.truncated, true);
+  assert.match(tilde3.text, /\n~~~\n\n_\d+ cut_$/);
+
+  const tilde4 = truncateExportText('~~~~md\n~~~\nhello world\n~~~\n~~~~', 18, '{omitted} cut');
+  assert.equal(tilde4.truncated, true);
+  assert.match(tilde4.text, /\n~~~~\n\n_\d+ cut_$/);
+
+  // 4. Inline triple-backtick spans and 4-space indented lines must NOT trigger a stray closing fence.
+  const inlineCode = truncateExportText('```inline``` followed by extra words exceeding the limit', 20, '{omitted} cut');
+  assert.equal(inlineCode.truncated, true);
+  assert.equal(inlineCode.text.includes('\n```'), false);
+
+  const indented = truncateExportText('intro\n\n    ```not-a-fence\nmore indented lines exceeding the limit', 36, '{omitted} cut');
+  assert.equal(indented.truncated, true);
+  assert.equal(indented.text.includes('\n```'), false);
+
+  // 5. Standalone CR line endings are normalized so fence lines are detected cleanly.
+  const crOnly = truncateExportText('```ts\rconst value = 1234567890;\r```', 18, '{omitted} cut');
+  assert.equal(crOnly.truncated, true);
+  assert.match(crOnly.text, /\n```\n\n_\d+ cut_$/);
+});
+
+test('ChatExport closes unclosed fences on non-truncated sections and keeps headings single-line', () => {
+  const exported = exportChatToMarkdown(
+    [
+      { id: 'w1', role: 'work', text: '', work: '~~~sh\necho running' },
+      { id: 'a1', role: 'assistant', speaker: 'Bot\nName', text: 'Interrupted:\n\n````ts\nconst x = 1;' },
+      { id: 'u1', role: 'user', text: 'Next turn stays outside code blocks.' }
+    ],
+    {
+      title: 'Release\r\nAudit\rSummary',
+      machineName: 'Mac\nStudio',
+      modelName: 'claude\r\nsonnet',
+      userSpeaker: 'My\nSelf',
+      workLabel: 'Tool\nLog',
+      includeTimestamps: false,
+      includeWorkSteps: true
+    }
+  );
+
+  assert.equal(exported.truncatedCount, 0);
+  assert.equal(exported.messageCount, 2);
+  assert.equal(exported.workStepCount, 1);
+  assert.match(exported.markdown, /^# Release Audit Summary\n\n> Mac Studio · claude sonnet\n\n---\n\n/);
+  assert.match(exported.markdown, /### Tool Log\n\n~~~sh\necho running\n~~~\n\n---\n\n/);
+  assert.match(exported.markdown, /## Bot Name\n\nInterrupted:\n\n````ts\nconst x = 1;\n````\n\n---\n\n## My Self\n\nNext turn stays outside code blocks\.$/);
+
+  // Whitespace/newline-only labels fall back cleanly to defaults.
+  const fallback = exportChatToMarkdown(
+    [{ id: 'u2', role: 'user', speaker: ' \r\n ', text: 'Hello' }],
+    { title: '\n\r', userSpeaker: '\n', includeTimestamps: false }
+  );
+  assert.match(fallback.markdown, /^# Conversation\n\n---\n\n## Me\n\nHello$/);
+
+  // truncateExportText itself preserves its pure contract for non-truncated inputs.
+  const raw = truncateExportText('```ts\nconst x = 1;', 100);
+  assert.deepEqual(raw, { text: '```ts\nconst x = 1;', truncated: false });
 });
 
 test('QuickCommandPalette exposes opt-in starred, archived, and export actions across locales', () => {

@@ -77,7 +77,7 @@ func memoryExtensionTestBatch(pages []wire.MemoryEntriesResult) memoryExtensionB
 
 // assistantEntries converts parsed entries as the assembler's source boundary does.
 func (b memoryExtensionBatch) assistantEntries() []proto.AssistantEntry {
-	return memoryapp.Scene{}.Entries(b.Entries, "")
+	return (memoryapp.Scene{}).WithCallerScene(wire.MemoryCallerSceneOwnerMain).Entries(b.Entries, "")
 }
 
 // Merge rules: failed source contributes nothing, untagged entries are unknown, duplicate ids keep the first.
@@ -103,7 +103,7 @@ func TestMemoryExtensionMerge(t *testing.T) {
 	}
 }
 
-// The cache reads once per minute and generation, again sooner after a read in which a source failed, and its batch is what the sources answered.
+// The cache reads each generation, and again sooner after a failed read.
 func TestMemoryExtensionCache(t *testing.T) {
 	if memoryExtensionCallTimeout != 10*time.Second {
 		t.Fatalf("memoryExtensionCallTimeout = %s, want 10s", memoryExtensionCallTimeout)
@@ -848,11 +848,11 @@ func TestMemorySceneProviderAndTool(t *testing.T) {
 
 func TestMemoryScenePreservesPoolMetadata(t *testing.T) {
 	s, src := memoryExtensionService(t, false)
-	pool := src.batch
+	pool, sc := src.batch, (memoryapp.Scene{}).WithCallerScene(wire.MemoryCallerSceneOwnerMain)
 	pool.Names, pool.StandingBytes, pool.Drops = []string{"pool"}, 4096, map[string]int{"old": 2}
 	r := &sceneMemoryReader{scene: []extmgr.MemorySourceRead{{Err: context.DeadlineExceeded}}}
 	s.setMemorySources(r)
-	read := func() memoryExtensionBatch { return s.sceneBatch(t.Context(), memoryapp.Scene{}, true, pool) }
+	read := func() memoryExtensionBatch { return s.sceneBatch(t.Context(), sc, true, pool) }
 	if b := read(); b.Tagged || b.StandingBytes != 4096 || !slices.Equal(b.Names, pool.Names) || b.Drops["old"] != 2 || len(b.Entries) != len(pool.Entries) {
 		t.Fatal(b)
 	}

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
-	"github.com/nwverse/persona/server/internal/assistant/convpins"
+	"github.com/nwverse/persona/server/internal/assistant/conversation/archive"
 	g "github.com/nwverse/persona/server/internal/assistant/convtags/grouptest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
@@ -671,7 +671,7 @@ func TestDirectionHandoffContextMetadataAndSlotAtomicity(t *testing.T) {
 		if oldDir == nil || oldDir["ended_at"] == nil {
 			t.Fatalf("old direction should be marked ended: %+v", oldDir)
 		}
-		archived := g.Read[map[string]any](t, store, convpins.ArchiveKey)
+		archived := g.Read[map[string]any](t, store, archive.Key)
 		if archived["dir-a"] == nil {
 			t.Fatalf("old direction dir-a should be archived: %+v", archived)
 		}
@@ -754,7 +754,7 @@ func TestDirectionHandoffContextMetadataAndSlotAtomicity(t *testing.T) {
 			t.Fatalf("leaders = %v, want [conv-b]", got)
 		}
 		var archived map[string]any
-		if ok, _ := store.Setting(ctx, convpins.ArchiveKey, &archived); ok && archived["dir-a"] != nil {
+		if ok, _ := store.Setting(ctx, archive.Key, &archived); ok && archived["dir-a"] != nil {
 			t.Fatalf("dir-a should not be archived when old_conversation=keep: %+v", archived)
 		}
 		wantPins(t, profile(t, store), "dir-a")

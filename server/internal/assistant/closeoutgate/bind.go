@@ -28,8 +28,10 @@ func (f FollowUp) BindPlanFor(next string) BindPlan {
 	}
 	// A successor waiting for the request must stay independent. Making it
 	// a piece would require the request to finish both before and after it.
+	// A root to-do that already has pieces must also stay independent because
+	// to-do nesting is single-level.
 	root := f.bindRoot()
-	p := BindPlan{setPartOf: f.id != root && f.partOf != root && !containsString(f.after, root)}
+	p := BindPlan{setPartOf: f.id != root && f.partOf != root && !f.hasChildren && !containsString(f.after, root)}
 	if !taskapp.FindingDoneWhenHas(f.doneWhen, next) {
 		p.note = BoundNote(f.notes, next)
 	}

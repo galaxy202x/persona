@@ -11,7 +11,7 @@ func (d *DB) TodoListSourceVersion(ctx context.Context) (string, error) {
 			COALESCE(bit_xor(hashtextextended(source || ':' || version, 0)), 0)::text || ':' ||
 			COALESCE(bit_xor(hashtextextended(source || ':' || version, 1)), 0)::text
 		FROM (
-			SELECT 'todo' AS source, xmin::text || ctid::text AS version FROM todos
+			SELECT 'todo' AS source, xmin::text || ctid::text AS version FROM ` + todosTable + `
 			UNION ALL SELECT 'supervision', xmin::text || ctid::text FROM todo_supervision
 			UNION ALL SELECT 'blocker', xmin::text || ctid::text FROM todo_blockers
 			UNION ALL SELECT 'repository', xmin::text || ctid::text FROM todo_repository_sets

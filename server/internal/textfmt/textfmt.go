@@ -22,17 +22,20 @@ import (
 func Clip(s string, n int) string { return textfmt.Clip(s, n) }
 
 // ClipMiddle is s's first and last n runes with an ellipsis line between them: a last answer says what was done first
-// and what is left last. Text of at most 2n runes comes back as it is.
+// and what is left last. Text of at most 2n runes comes back as it is; a budget of 0 or less leaves nothing.
 func ClipMiddle(s string, n int) string {
-	if utf8.RuneCountInString(s) <= 2*n {
+	if n <= 0 {
+		return ""
+	}
+	if utf8.RuneCountInString(s)-n <= n {
 		return s
 	}
 	r := []rune(s)
 	return string(r[:n]) + "\n…\n" + string(r[len(r)-n:])
 }
 
-// ClipBytes is s in at most maxBytes bytes of valid UTF-8: as it is when it fits, else cut at a rune boundary, trimmed
-// and ended with an ellipsis (the ellipsis counted). A budget of 3 bytes or less leaves nothing.
+// ClipBytes is s in at most maxBytes bytes, cut at a rune boundary, trimmed and ended with an ellipsis (the ellipsis
+// counted). A string that fits comes back as it is; a budget of 3 bytes or less leaves nothing.
 func ClipBytes(s string, maxBytes int) string {
 	if len(s) <= maxBytes {
 		return s
@@ -41,7 +44,7 @@ func ClipBytes(s string, maxBytes int) string {
 		return ""
 	}
 	n := maxBytes - 3
-	for n > 0 && !utf8.ValidString(s[:n]) {
+	for n > 0 && !utf8.RuneStart(s[n]) {
 		n--
 	}
 	return strings.TrimSpace(s[:n]) + "…"

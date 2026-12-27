@@ -56,6 +56,7 @@ type codexConn struct {
 	asks                map[string]context.CancelFunc // server request id → the phone question waiting for it
 	turnID              string                        // the turn running, "" when idle
 	endedTurnID         string                        // the turn that already completed; its late started is not a new turn
+	sendNowDoubt        *codexSendNowDoubt            // a steer succeeded but queue removal is unconfirmed
 	checklist           codexChecklist
 	boundaryHookHash    string
 	boundaryApprovals   map[string]codexBoundaryApproval
@@ -78,6 +79,14 @@ type codexReply struct {
 }
 
 type codexError = nodekit.CodexError
+
+// codexSendNowDoubt records the submission a successful turn/steer targeted
+// while its queue deletion was not confirmed. A retry must never steer it
+// again: it only re-checks the queue and finishes the safe removal (#44285).
+type codexSendNowDoubt struct {
+	submissionID string
+	clientMsgID  string
+}
 
 // codexMessage is any line from the app-server: a response (id + result / error), a notification (method + params)
 // or a request to us (id + method + params).

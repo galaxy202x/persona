@@ -173,3 +173,40 @@ test('overlapping failed saveRemotePrefs calls revert to the last confirmed stat
   );
   assert.equal(store.savingPrefs, false);
 });
+
+test('a switched-off translation is read once a minute per scope, noted from a refusal, and forgotten on reset', async () => {
+  const store = new ReplyTranslationStore();
+  const calls = [];
+  let disabled = true;
+  const owner = new ReplyTranslationOwner('scope-off', async (path, method) => {
+    calls.push([method, path]);
+    if (method === 'POST') throw new HttpFailure(409, 'model_switched_off', false, false, 'Translation is switched off.');
+    return { purpose: disabled ? { id: 'translate', can_disable: true, disabled: true } : { id: 'translate', can_disable: true } };
+  }, async () => 'dev-1');
+  assert.equal(store.isSwitchedOff('scope-off'), false);
+  await store.readSwitch(owner);
+  await store.readSwitch(owner);
+  assert.equal(store.isSwitchedOff('scope-off'), true);
+  assert.equal(store.isSwitchedOff('another-scope'), false);
+  assert.deepEqual(calls, [['GET', '/api/v1/model-config/purposes/translate']]);
+
+  store.resetAll();
+  disabled = false;
+  await store.readSwitch(owner);
+  assert.equal(store.isSwitchedOff('scope-off'), false);
+  // Switched off meanwhile: the press is refused in the hub's words, and nothing offers another.
+  const entry = store.toggle(owner, 'row-1', 'Hello there', 'zh-Hans');
+  for (let i = 0; i < 50 && entry.phase !== 'failed'; i++) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(entry.error, 'Translation is switched off.');
+  assert.equal(store.isSwitchedOff('scope-off'), true);
+});
+
+test('a hub that does not answer leaves translation offered and is asked again', async () => {
+  const store = new ReplyTranslationStore();
+  let asked = 0;
+  const owner = new ReplyTranslationOwner('scope-old', async () => { asked++; throw new HttpFailure(404, 'not_found'); }, async () => 'dev-1');
+  await store.readSwitch(owner);
+  await store.readSwitch(owner);
+  assert.equal(asked, 2);
+  assert.equal(store.isSwitchedOff('scope-old'), false);
+});

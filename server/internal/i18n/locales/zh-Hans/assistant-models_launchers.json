@@ -51,6 +51,7 @@
   "err_model_output_negative": "模型 {model} 的输出上限不能是负数",
   "err_model_effort_empty": "模型 {model} 有空的思考档位",
   "err_model_default_effort_unlisted": "模型 {model} 的默认思考档位不在它支持的档位里",
+  "err_model_reported_invalid": "模型 {model} 的上游回传模型 ID 最多 {max} 个字符，且不能包含换行或控制字符",
   "err_timeout_negative": "超时不能是负数",
   "err_compact_window_negative": "压缩窗口不能是负数",
   "err_max_context_negative": "最大上下文不能是负数",

@@ -1,32 +1,11 @@
 // The readers extension-ui.ts and extension-ui-v6.ts both use, in a module of their own so that neither imports the
-// other's values (extension-ui.ts re-exports isHttps, which the views import from there).
+// other's values.
 import type { UIAction, UIPush } from "./extension-ui";
 import type { CopyAction } from "./extension-wire";
+import { isObject } from "./is-object";
 
-export const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isExprValue = (v: unknown): boolean => isObject(v) && Array.isArray(v.$expr) && Object.keys(v).length === 1;
 const runeLen = (s: string) => Array.from(s).length;
-
-function hasCtrlOrSpace(url: string): boolean {
-  for (let i = 0; i < url.length; i++) {
-    const c = url.charCodeAt(i);
-    if (c <= 0x20 || c === 0x7f) return true;
-  }
-  return /\s/.test(url);
-}
-
-/** Only credential-free https links with an explicit authority and host open (the hub checks too). */
-export function isHttps(url?: string): boolean {
-  if (!url || hasCtrlOrSpace(url) || !/^https:\/\//i.test(url)) return false;
-  const auth = url.slice(8).split(/[/?#]/, 1)[0];
-  if (!auth || auth.includes("@") || auth.includes("\\")) return false;
-  try {
-    const u = new URL(url);
-    return u.protocol === "https:" && u.hostname !== "" && u.username === "" && u.password === "";
-  } catch {
-    return false;
-  }
-}
 
 /** A UI v18 local clipboard copy action; undefined when invalid. */
 export function readCopy(raw: unknown): CopyAction | undefined {

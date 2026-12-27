@@ -42,7 +42,7 @@ const (
 func (n *Node) scriptSession(pane, cwd string) (id, title string) {
 	if pane != "" {
 		n.mu.Lock()
-		id = n.panes[pane]
+		id = n.panes.Session(pane)
 		n.mu.Unlock()
 	}
 	if id != "" {

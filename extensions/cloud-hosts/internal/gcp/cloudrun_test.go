@@ -556,3 +556,83 @@ func TestCloudRunLROErrorAndPartialUnreachable(t *testing.T) {
 	}
 	coretest.NoLeak(t, err.Error(), secrets...)
 }
+
+func TestCloudRunConditionMessageRedactsBeforeClipping(t *testing.T) {
+	f, srv, secrets, saJSON := newFakeRun(t)
+	// Place both the cached opaque access token and the service-account key ID right across the 120-rune clip boundary.
+	prefix := strings.Repeat("a", 108) + " "
+	svc := runSvcFixture("proj-alpha", "us-central1", "fail-svc", 1, 5, "CONDITION_FAILED")
+	svc["terminalCondition"].(map[string]any)["message"] = prefix + tokAlpha
+	f.services["projects/proj-alpha/locations/us-central1/services/fail-svc"] = svc
+
+	job := runJobFixture("proj-alpha", "us-central1", "fail-job", "", "")
+	job["terminalCondition"] = map[string]any{"type": "Ready", "state": "CONDITION_FAILED", "message": prefix + tokAlpha + " " + kidAlpha}
+	f.jobs["projects/proj-alpha/locations/us-central1/jobs/fail-job"] = job
+
+	ad, err := NewCloudRun(CloudRunConfig{
+		ServiceAccounts: saJSON,
+		Regions:         []string{"us-central1"},
+		RunBase:         srv.URL + "/v2",
+		TokenURL:        srv.URL + "/token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := coretest.Provider(ad, runCustomActions, secrets...)
+
+	for _, id := range []string{"service/us-central1/fail-svc", "job/us-central1/fail-job"} {
+		in, err := p.Instance(ctx, wire.CloudInstanceParams{Instance: ref("proj-alpha", id), Locale: "en"})
+		if err != nil {
+			t.Fatalf("%s: %v", id, err)
+		}
+		coretest.Valid(t, "cloud.instance", in)
+		coretest.NoLeak(t, in.StateDetail, secrets...)
+		if strings.Contains(in.StateDetail, tokAlpha[:8]) {
+			t.Fatalf("%s leaked truncated token prefix in StateDetail: %q", id, in.StateDetail)
+		}
+		if !strings.Contains(in.StateDetail, "[redacted]") {
+			t.Fatalf("%s did not redact token before clipping: %q", id, in.StateDetail)
+		}
+	}
+}
+
+func TestCloudRunJobStopAcceptsProjectNumberAndRejectsMismatch(t *testing.T) {
+	f, srv, secrets, saJSON := newFakeRun(t)
+	jobKey := "projects/proj-alpha/locations/us-central1/jobs/nightly"
+	// Cloud Run Admin API v2 returns numeric project numbers in Job.name and ExecutionReference.name.
+	numJob := runJobFixture("123456789012", "us-central1", "nightly", "nightly-010", "EXECUTION_RUNNING")
+	f.jobs[jobKey] = numJob
+
+	ad, err := NewCloudRun(CloudRunConfig{
+		ServiceAccounts: saJSON,
+		Regions:         []string{"us-central1"},
+		RunBase:         srv.URL + "/v2",
+		TokenURL:        srv.URL + "/token",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := coretest.Provider(ad, runCustomActions, secrets...)
+	jobRef := ref("proj-alpha", "job/us-central1/nightly")
+
+	res, err := p.Action(ctx, wire.CloudActionParams{Instance: jobRef, Action: wire.CloudActionKindStop, RequestID: "req-num-cancel", Locale: "en"})
+	if err != nil || res.Status != wire.CloudActionStatusDone {
+		t.Fatalf("stop with project number: %+v %v", res, err)
+	}
+	if f.runCounts[jobKey+"/executions/nightly-010:cancel"] != 1 {
+		t.Fatalf("expected cancel call, got %v", f.runCounts)
+	}
+
+	// An execution naming a different project than both acc.project and job.Name must still be rejected.
+	f.mu.Lock()
+	badJob := runJobFixture("123456789012", "us-central1", "nightly", "nightly-011", "EXECUTION_RUNNING")
+	badJob["latestCreatedExecution"].(map[string]any)["name"] = "projects/999999999999/locations/us-central1/jobs/nightly/executions/nightly-011"
+	f.jobs[jobKey] = badJob
+	f.mu.Unlock()
+	if _, err := p.Action(ctx, wire.CloudActionParams{Instance: jobRef, Action: wire.CloudActionKindStop, RequestID: "req-bad-cancel", Locale: "en"}); coretest.Code(err) != wire.CloudErrorCodeFailed {
+		t.Fatalf("mismatched project execution: got %v, want failed", err)
+	}
+	if f.runCounts[jobKey+"/executions/nightly-011:cancel"] != 0 {
+		t.Fatalf("mismatched execution should not be cancelled: %v", f.runCounts)
+	}
+}

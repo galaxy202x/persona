@@ -482,7 +482,136 @@ class SpaceProPhase2Test {
     }
 
     @Test
-    fun sendingAPhotoShowsProcessingAtOnceAndClearsOnAccept() = runTest {
+    fun receiptAndExecutionRemainSeparateWhileTheServerWaits() = runTest {
+        val controller = SpatialAppController(backgroundScope)
+        val transport = FakeTransport()
+        val chat = Session(photoSession.machineId, photoSession.sessionId, status = "idle", assistant = true)
+        controller.installLiveTransportsForTest(photoHub, transport, FakeComposer { remotePath }, sessions = listOf(chat))
+        controller.updateDraft(chat.key, "Check my calendar")
+        fun pending() = controller.state.value.optimisticMessages.getValue(chat.key).single()
+        fun event(value: persona.core.contracts.ServerEvent) {
+            controller.applyServerEventForTest(value, expectedHubGen = controller.currentLifecycleGenForTest())
+        }
+        val start = testScheduler.currentTime
+        controller.sendMessage(chat.key, "Check my calendar")
+        val local = pending()
+        assertEquals(0L, testScheduler.currentTime - start)
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(OptimisticStatus.Sending, local.status)
+        runCurrent()
+        testScheduler.advanceTimeBy(250L)
+        val receiptAt = testScheduler.currentTime
+        event(persona.core.contracts.MessageSendStateEvent(
+            chat.machineId, chat.sessionId, local.clientMessageId, "processing", "2026-12-17T00:00:00Z",
+        ))
+        assertEquals(OptimisticStatus.Processing, pending().status)
+        assertEquals(0L, testScheduler.currentTime - receiptAt)
+        testScheduler.advanceTimeBy(2_000L)
+        assertEquals(OptimisticStatus.Processing, pending().status)
+        assertEquals("idle", controller.state.value.sessionByKey.getValue(chat.key).status)
+        transport.next.complete(MessageTransportResult.Accepted)
+        runCurrent()
+        assertEquals(OptimisticStatus.Delivered, pending().status)
+        assertEquals("idle", controller.state.value.sessionByKey.getValue(chat.key).status)
+        testScheduler.advanceTimeBy(750L)
+        event(persona.core.contracts.SessionRowEvent(chat.copy(status = "working")))
+        assertEquals("working", controller.state.value.sessionByKey.getValue(chat.key).status)
+        assertEquals(3_000L, testScheduler.currentTime - start)
+    }
+
+    @Test
+    fun serverDeliveryEvidenceWinsOverHttpErrorsAndDelayedProcessing() = runTest {
+        for (delivery in listOf("yes", "unknown", "none")) {
+            val controller = SpatialAppController(backgroundScope)
+            val transport = FakeTransport()
+            controller.installLiveTransportsForTest(photoHub, transport, null)
+            controller.sendMessage(photoSession, "Check dates")
+            runCurrent()
+            val original = transport.requests.single()
+            transport.next.complete(MessageTransportResult.HubError(delivered = delivery))
+            runCurrent()
+            val pending = controller.state.value.optimisticMessages.getValue(photoSession).single()
+            if (delivery == "yes") {
+                assertEquals(OptimisticStatus.Delivered, pending.status)
+                assertTrue(controller.state.value.drafts[photoSession].isNullOrBlank())
+                continue
+            }
+            assertEquals("Check dates", controller.state.value.drafts[photoSession])
+            assertEquals(delivery == "unknown", pending.error == "no_receipt")
+            transport.next = CompletableDeferred()
+            controller.sendMessage(photoSession, "Check dates")
+            runCurrent()
+            assertEquals(delivery == "unknown", original.opId == transport.requests.last().opId)
+            transport.next.complete(MessageTransportResult.Accepted)
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun aFailedReceiptAfterAnUncertainSendSpendsOnlyThatOperationId() = runTest {
+        val controller = SpatialAppController(backgroundScope)
+        val transport = FakeTransport()
+        controller.installLiveTransportsForTest(photoHub, transport, null)
+        controller.sendMessage(photoSession, "Check dates")
+        runCurrent()
+        val original = transport.requests.single()
+        transport.next.complete(MessageTransportResult.NoReceipt)
+        runCurrent()
+        for (receipt in listOf("failed", "processing")) {
+            controller.applyServerEventForTest(
+                persona.core.contracts.MessageSendStateEvent(
+                    photoSession.machineId, photoSession.sessionId, original.clientMessageId, receipt, "2026-12-17T00:00:00Z",
+                ),
+                expectedHubGen = controller.currentLifecycleGenForTest(),
+            )
+            val settled = controller.state.value.optimisticMessages.getValue(photoSession).single()
+            assertEquals(OptimisticStatus.Failed, settled.status)
+            assertTrue(settled.refusedByServer)
+            assertEquals("not_sent", settled.error)
+        }
+        transport.next = CompletableDeferred()
+        controller.sendMessage(photoSession, "Check dates")
+        runCurrent()
+        assertNotEquals(original.opId, transport.requests.last().opId)
+        transport.next.complete(MessageTransportResult.Accepted)
+        runCurrent()
+    }
+
+    @Test
+    fun keptPhotoStaysQueuedThroughStaleReceiptsUntilDelivery() = runTest {
+        val controller = SpatialAppController(backgroundScope)
+        val transport = FakeTransport()
+        controllerWithReadyPhoto(controller, transport, FakeComposer { remotePath })
+        controller.updateDraft(photoSession, "later")
+        controller.sendMessage(photoSession, "later")
+        runCurrent()
+        val clientId = transport.requests.single().clientMessageId
+        fun receipt(state: String) = controller.applyServerEventForTest(
+            persona.core.contracts.MessageSendStateEvent(
+                photoSession.machineId, photoSession.sessionId, clientId, state, "2026-12-17T00:00:00Z",
+            ),
+            expectedHubGen = controller.currentLifecycleGenForTest(),
+        )
+        fun status() = controller.state.value.optimisticMessages.getValue(photoSession).single().status
+        assertTrue(status().inFlight)
+        receipt("kept")
+        assertEquals(OptimisticStatus.Kept, status())
+        assertTrue(status().queued)
+        assertFalse(status().inFlight)
+        receipt("processing")
+        receipt("failed")
+        transport.next.complete(MessageTransportResult.NoReceipt)
+        runCurrent()
+        assertEquals(OptimisticStatus.Kept, status())
+        assertTrue(controller.state.value.drafts[photoSession].isNullOrEmpty())
+        assertNull(controller.state.value.pendingPhotos[photoSession])
+        receipt("delivered")
+        receipt("kept")
+        assertEquals(OptimisticStatus.Delivered, status())
+    }
+
+    @Test
+    fun photoShowsSendingImmediatelyThenProcessingOnReceiptBeforeDelivery() = runTest {
         val controller = SpatialAppController(backgroundScope)
         val transport = FakeTransport()
         val composer = FakeComposer { remotePath }
@@ -492,9 +621,10 @@ class SpaceProPhase2Test {
 
         controller.updateDraft(photoSession, "what is this?")
         controller.sendMessage(photoSession, "what is this?")
-        // Super Rule 5: Processing is on screen before the transport answers.
+        // The tap must draw immediately without claiming that the hub has already received the photo.
         val bubble = controller.state.value.optimisticMessages.getValue(photoSession).single()
-        assertEquals(OptimisticStatus.Processing, bubble.status)
+        assertEquals(OptimisticStatus.Sending, bubble.status)
+        assertTrue(transport.requests.isEmpty())
         assertEquals("what is this?", bubble.text)
         assertEquals(listOf(remotePath), bubble.photoPaths)
         assertNull(controller.state.value.pendingPhotos[photoSession])
@@ -505,6 +635,14 @@ class SpaceProPhase2Test {
             "what is this?\n\n<attached_images>\n$remotePath\n</attached_images>",
             transport.requests.single().text,
         )
+        controller.applyServerEventForTest(
+            persona.core.contracts.MessageSendStateEvent(
+                photoSession.machineId, photoSession.sessionId, bubble.clientMessageId, "processing", "2026-12-17T00:00:00Z",
+            ),
+            expectedHubGen = controller.currentLifecycleGenForTest(),
+        )
+        assertEquals(OptimisticStatus.Processing, controller.state.value.optimisticMessages.getValue(photoSession).single().status)
+        assertFalse(transport.next.isCompleted)
         transport.next.complete(MessageTransportResult.Accepted)
         runCurrent()
         val state = controller.state.value

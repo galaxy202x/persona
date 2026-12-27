@@ -16,11 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-type sourceTodoStore interface {
-	SettingsReader
-	CreateSourceTodo(context.Context, string, string, string, db.TodoRow) (db.TodoRow, bool, error)
-}
-
 // SourceTodoScope uses only the role and extension identity authenticated by the hub, not a body-supplied owner.
 func SourceTodoScope(r *http.Request) (string, error) {
 	if requestrole.Full(r) {

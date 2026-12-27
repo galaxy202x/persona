@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/filemime"
 )
 
 const (
@@ -215,15 +217,16 @@ func sniffAttachmentExt(header []byte) string {
 	case len(header) >= 12 && bytes.Equal(header[:4], []byte("RIFF")) && bytes.Equal(header[8:12], []byte("AVI ")):
 		return ".avi"
 	case len(header) >= 12 && bytes.Equal(header[4:8], []byte("ftyp")):
-		brand := string(header[8:12])
-		switch brand {
-		case "heic", "heix", "hevc", "hevx", "mif1", "msf1":
+		switch filemime.SniffMore(header) {
+		case "image/avif":
+			return ".avif"
+		case "image/heic":
 			return ".heic"
-		case "qt  ":
+		case "video/quicktime":
 			return ".mov"
-		case "M4A ", "M4B ":
+		case "audio/mp4":
 			return ".m4a"
-		default:
+		case "video/mp4":
 			return ".mp4"
 		}
 	case bytes.HasPrefix(header, []byte("%PDF-")):

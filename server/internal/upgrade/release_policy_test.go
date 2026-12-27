@@ -3,6 +3,7 @@ package upgrade
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -307,5 +308,58 @@ func TestReleaseNotesExample(t *testing.T) {
 	plain := strings.NewReplacer(" <!-- i18n-ignore -->", "", "**", "", "\x60", "", "vX.Y.Z", "v1.2.3").Replace(strings.TrimSpace(example))
 	if plain != bridgeOpening("v1.2.3") {
 		t.Fatalf("hub-update.md bridge example differs from the generated opening:\n%s", plain)
+	}
+}
+
+func TestLoadReleasePlanSupersedesUsesCallerCommitWhenPlanOmitsCommit(t *testing.T) {
+	dir := t.TempDir()
+	cur := compiledReleasePolicy(t)
+	rawPolicy := cur.snapshot()
+	policyPath := filepath.Join(dir, "previous.json")
+	if err := os.WriteFile(policyPath, rawPolicy, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pinCommit := strings.Repeat("a", 40)
+	candidateCommit := strings.Repeat("b", 40)
+	plan := releasePlan{
+		Schema:  1,
+		Version: "0.99.0",
+		Channel: "release",
+		Bridge:  "required",
+		PreviousStable: &stableBaseline{
+			Tag:    "v0.98.0",
+			Commit: pinCommit,
+			Policy: "previous.json",
+			SHA256: fmt.Sprintf("%x", sha256.Sum256(rawPolicy)),
+		},
+		Supersedes: []string{"0.98.0=" + pinCommit},
+	}
+	planBytes, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planPath := filepath.Join(dir, "plan.json")
+	if err := os.WriteFile(planPath, planBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	intent, err := LoadReleasePlan(planPath, candidateCommit, 202612270000)
+	if err != nil {
+		t.Fatalf("LoadReleasePlan with omitted plan.Commit and valid supersedes failed: %v", err)
+	}
+	if len(intent.Supersedes) != 1 || intent.Supersedes[0] != "0.98.0="+pinCommit {
+		t.Fatalf("intent.Supersedes = %v", intent.Supersedes)
+	}
+
+	// Self-commit pin must still be rejected using the caller's commit when plan.Commit is omitted.
+	plan.Supersedes = []string{"0.98.0=" + candidateCommit}
+	badBytes, err := json.Marshal(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(planPath, badBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadReleasePlan(planPath, candidateCommit, 202612270000); err == nil {
+		t.Fatal("LoadReleasePlan accepted a supersedes pin equal to the caller's candidate commit")
 	}
 }

@@ -214,7 +214,7 @@ func updateTaskCheck(ctx context.Context, s *Service, id string, fn func(*TodoCh
 	} else {
 		b.stages[id] = cur
 	}
-	if err := s.putStages(ctx, b.stages); err != nil {
+	if err := s.putStages(ctx, id, b.stages); err != nil {
 		s.logf("task %s: check: %v", id, err)
 	}
 	b.mu.Unlock()

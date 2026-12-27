@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/identity"
 )
 
 // Named sessions (#2196). Besides the default server, an account can run other herdr servers as named sessions
@@ -142,7 +144,7 @@ func (c *Client) OnDefaultServer() bool {
 // sessionSocket is where herdr's session name listens ("" the default server), whatever this process's environment
 // says: herdr.sock in its directory under the config directory.
 func sessionSocket(name string) string {
-	d := configDir()
+	d := identity.HarmonySocketDir("herdr", configDir(), platformConfigDir)
 	if d == "" {
 		return ""
 	}

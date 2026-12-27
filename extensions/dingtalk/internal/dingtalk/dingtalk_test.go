@@ -49,6 +49,24 @@ type memHub struct {
 	mu   sync.Mutex
 	got  []wire.ChannelMessage
 	fail bool
+
+	// pressed are the presses it took, each answered by answer.
+	pressed []wire.ChannelPressParams
+	answer  func(wire.ChannelPressParams) (wire.ChannelPressResult, error)
+}
+
+func (h *memHub) Press(_ context.Context, p wire.ChannelPressParams) (wire.ChannelPressResult, error) {
+	h.mu.Lock()
+	h.pressed = append(h.pressed, p)
+	answer := h.answer
+	h.mu.Unlock()
+	return answer(p)
+}
+
+func (h *memHub) presses() []wire.ChannelPressParams {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return slices.Clone(h.pressed)
 }
 
 func (h *memHub) Receive(_ context.Context, m wire.ChannelMessage) error {
@@ -74,6 +92,7 @@ type rig struct {
 	secrets *memSecrets
 	bot     *Bot
 	cancel  context.CancelFunc
+	buttons bool
 }
 
 func newRig(t *testing.T, secrets *memSecrets) *rig {
@@ -87,8 +106,17 @@ func newRig(t *testing.T, secrets *memSecrets) *rig {
 	return r
 }
 
+// newButtonRig is a paired rig of a channel that declares asks: buttons, which the published manifest does not yet.
+func newButtonRig(t *testing.T) *rig {
+	t.Helper()
+	r := &rig{t: t, f: apitest.New(t), hub: &memHub{}, secrets: &memSecrets{}, buttons: true}
+	r.start()
+	r.pair()
+	return r
+}
+
 func (r *rig) start() {
-	r.bot = New(Options{Hub: r.hub, Agent: "Persona/test",
+	r.bot = New(Options{Hub: r.hub, Agent: "Persona/test", Buttons: r.buttons,
 		NewClient: func(id, secret string) (*api.Client, error) {
 			return api.New(api.Options{ClientID: id, ClientSecret: secret, BaseURL: r.f.URL(), HTTP: r.f.Client()})
 		},

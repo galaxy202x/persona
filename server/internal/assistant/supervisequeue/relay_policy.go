@@ -200,10 +200,23 @@ func ClassifyRelayFailure(err error, code string, coded bool, switchingReason, m
 		return FailureNotNow
 	case slices.Contains(RelayBusyCodes, code):
 		return FailureBusy
-	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code):
+	case slices.Contains(RelayWaitCodes, code):
+		return FailureNotNow
+	case slices.Contains(RelaySetupCodes, code) || ToolSetupCode(code), code == assistantwire.CodeBadRequest && refusalReason(err) == codeSwitchRequired:
 		return FailureSetup
 	}
 	return FailureRefused
+}
+
+// refusalReason is the reason in err's data.
+func refusalReason(err error) string {
+	var data struct {
+		Reason string `json:"reason"`
+	}
+	if re, ok := errors.AsType[*rpc.Error](err); ok {
+		_ = json.Unmarshal(re.Data, &data)
+	}
+	return data.Reason
 }
 
 // SendNotTaken reports whether a failed relay send provably did not reach its conversation.
@@ -232,6 +245,8 @@ func SendNotTaken(err error, failure int, code, machineOfflineCode string) bool 
 // RefusedBodyKey returns the i18n key for a permanent relay refusal notification body.
 func RefusedBodyKey(tool, superviseTool, code string, runtimeRefusal bool) string {
 	switch {
+	case code == CodeExpired:
+		return "assistant-conversations.relay_expired"
 	case code == proto.CodeAgyChannelRequired:
 		return "assistant-conversations.relay_sign_in_changed"
 	case code == proto.CodeOrchestratorOverrideUnsupported:
@@ -601,8 +616,10 @@ func PickRelayIndex(items []RelayCandidate, now time.Time, maxWait time.Duration
 			}
 			continue
 		}
-		if m.stuck && stuck < 0 && (m.queuedSince.IsZero() || now.Sub(m.queuedSince) < maxWait) {
-			stuck = j
+		if m.stuck && (m.queuedSince.IsZero() || now.Sub(m.queuedSince) < maxWait) {
+			if stuck < 0 {
+				stuck = j
+			}
 			continue
 		}
 		m = normalize(m)
@@ -846,11 +863,12 @@ func CollectSentWindow(sent map[[2]string][]time.Time, from, to string, now time
 // RelayRateDue returns when the rate window has room again (zero if immediately eligible) along with the limiting count, limit, and description.
 func RelayRateDue(pairTs, fromTs []time.Time, window time.Duration, pairMax, fromMax int, exemptFrom bool) (due time.Time, count, limit int, what string) {
 	over := func(ts []time.Time, lim int) time.Time {
-		if len(ts) < lim {
+		if lim <= 0 || len(ts) < lim {
 			return time.Time{}
 		}
-		slices.SortFunc(ts, time.Time.Compare)
-		return ts[len(ts)-lim].Add(window)
+		sorted := slices.Clone(ts)
+		slices.SortFunc(sorted, time.Time.Compare)
+		return sorted[len(sorted)-lim].Add(window)
 	}
 	due, count, limit, what = over(pairTs, pairMax), len(pairTs), pairMax, "messages to that conversation"
 	if !exemptFrom {
@@ -920,8 +938,9 @@ func MissingSupervisors(ctx context.Context, primary string, machines, ids []str
 	}
 	listed := map[string]bool{}
 	for _, row := range list {
-		listed[row.SessionID] = row.Status != proto.StatusOffline
+		listed[row.SessionID] = listed[row.SessionID] || row.Status != proto.StatusOffline
 	}
+	machines = slices.Clone(machines)
 	homes := map[string][2]string{}
 	for _, id := range ids {
 		if _, ok := homes[id]; ok {

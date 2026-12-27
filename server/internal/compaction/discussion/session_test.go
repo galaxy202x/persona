@@ -144,3 +144,96 @@ func TestDiscussionAssistantOnlyAndRevision(t *testing.T) {
 		t.Fatal("concurrent capture displaced history", joined)
 	}
 }
+
+func TestDiscussionEncodeSkipsUnshrinkableShortEscapedSection(t *testing.T) {
+	// Question has raw len 7 (< 8) but JSON-escapes to 46 bytes (["\u003c..."]), larger than
+	// Evidence's 28 bytes (["Read L1: main.go:100000"]). Tight limit forces shrinking Evidence
+	// rather than aborting when Question cannot be clipped further.
+	l := Ledger{
+		entries: sections{
+			Question: []string{"<<<<<<<"},
+			Evidence: []string{"Read L1: main.go:100000"},
+		},
+	}
+	// Full JSON + wrapper is ~195 bytes; give room for Question + clipped Evidence ("Read L1: …").
+	raw := l.Encode(185)
+	if len(raw) == 0 {
+		t.Fatal("Encode returned nil when another section was still shrinkable")
+	}
+	var decoded sections
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal encoded sections: %v", err)
+	}
+	if len(decoded.Question) != 1 || decoded.Question[0] != "<<<<<<<" {
+		t.Fatalf("Question = %v, want [<<<<<<<]", decoded.Question)
+	}
+	if len(raw)+len(prefix)+len(suffix) > 185 {
+		t.Fatalf("encoded block %d exceeds limit 185", len(raw)+len(prefix)+len(suffix))
+	}
+}
+
+func TestDiscussionUpdateLongSessionIDRespectsBudget(t *testing.T) {
+	// A long session ID adds >500 bytes of record envelope overhead; combine must size sections
+	// to fit DiscussionProfile().Budget() instead of dropping the checkpoint.
+	longID := "session-" + strings.Repeat("a", 600)
+	var l Ledger
+	for i := range 20 {
+		chunk := strings.Repeat("<a&>", 22)
+		line, err := json.Marshal(map[string]any{
+			"type":      "user",
+			"sessionId": longID,
+			"message":   map[string]string{"content": fmt.Sprintf("Correction %d: must keep %s", i, chunk)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Collect(t.Context(), line, longID, i+1, assistantwire.DiscussionProfile())
+		assist, err := json.Marshal(map[string]any{
+			"type":      "assistant",
+			"sessionId": longID,
+			"message":   map[string]string{"content": fmt.Sprintf("Verified %d MB at plan.md:%d %s\nRejected %d %s\nVerify %d %s?", i+1, i+1, chunk, i+1, chunk, i+1, chunk)},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l.Collect(t.Context(), assist, longID, i+100, assistantwire.DiscussionProfile())
+	}
+	saved := Update(longID, "", l)
+	if saved == "" {
+		t.Fatal("Update dropped checkpoint for long session ID")
+	}
+	if len(saved) > assistantwire.DiscussionProfile().Budget() {
+		t.Fatalf("saved len %d exceeds budget %d", len(saved), assistantwire.DiscussionProfile().Budget())
+	}
+	if Read(longID, saved) == "" {
+		t.Fatal("Read rejected saved checkpoint for long session ID")
+	}
+}
+
+func TestForRecoveryFitsProfileBudget(t *testing.T) {
+	p := assistantwire.DeliveryProfile()
+	// Build a valid legacy checkpoint near p.Budget() where injecting "profile":"ops_delivery"
+	// would overflow p.Budget() unless sections are shrunk to fit.
+	s := sections{
+		Question: []string{"user L1: What is the plan?"},
+		Evidence: []string{strings.Repeat("e", p.Budget()-135)},
+	}
+	rawBytes, err := json.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw := string(rawBytes)
+	if len(raw) > p.Budget() || len(raw)+25 <= p.Budget() {
+		t.Fatalf("setup raw len = %d, want in (%d, %d]", len(raw), p.Budget()-25, p.Budget())
+	}
+	recovered := ForRecovery(raw, p)
+	if recovered == "" {
+		t.Fatal("ForRecovery dropped near-budget legacy checkpoint")
+	}
+	if len(recovered) > p.Budget() {
+		t.Fatalf("ForRecovery len = %d exceeds budget %d", len(recovered), p.Budget())
+	}
+	if Render(recovered, p) == "" {
+		t.Fatal("Render rejected checkpoint returned by ForRecovery")
+	}
+}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 )
 
 // recordingState is the package-local live projection for one capture id. It
@@ -16,6 +18,9 @@ type recordingState struct {
 	updatedAt time.Time
 
 	title             string
+	language          string
+	calendar          *docwriter.Calendar
+	transcription     string
 	startedAt         time.Time
 	endedAt           time.Time
 	duration          float64
@@ -27,6 +32,10 @@ type recordingState struct {
 	attendance        string
 	attendees         []string
 
+	// The latest upload's content: its revision and the recorder's own text.
+	uploadRevision int64
+	segments       []segmentWire
+
 	capture       captureWire
 	room          *roomViewWire
 	cardMessageID string
@@ -34,7 +43,6 @@ type recordingState struct {
 	owner         string
 
 	live       []liveSegment
-	liveNext   int
 	topics     []topicWire
 	topicsRev  int64
 	highlights []highlightWire

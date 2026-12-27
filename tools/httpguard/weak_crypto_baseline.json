@@ -1,0 +1,29 @@
+{
+  "description": "Shrink-only baseline of weak cryptography in extensions/ non-test Go code: imports or uses of crypto/des and crypto/rc4 (broken ciphers); references to crypto/md5 or crypto/sha1 New/Sum (weak hashes used for signatures, authentication, file checksums or stable IDs); and math/rand or math/rand/v2 calls in security-sensitive contexts (function or assigned variable/field names containing token, secret, nonce, session, csrf, password/passwd, apikey, bearer, salt, otp, challenge, verify, auth, credential, signature or signing). Third-party protocol requirements (for example OAuth1 HMAC-SHA1 or a vendor file MD5 field) and stable persisted identifier hashes are recorded here. Counts may stay the same or decrease, never increase; files not listed allow 0. New security code should use crypto/rand and crypto/sha256.",
+  "files": {
+    "extensions/bookshelf/library.go": 1,
+    "extensions/enkeep-memory/hardeval.go": 1,
+    "extensions/enkeep-memory/hardeval_f1_audit.go": 1,
+    "extensions/enkeep-memory/internal/curate/curator.go": 1,
+    "extensions/enkeep-memory/internal/export/export.go": 1,
+    "extensions/enkeep-memory/internal/export/rewrite.go": 1,
+    "extensions/enkeep-memory/internal/graph/graph.go": 2,
+    "extensions/enkeep-memory/internal/hubapi/offline.go": 1,
+    "extensions/enkeep-memory/internal/ledger/ledger.go": 1,
+    "extensions/enkeep-memory/internal/overview/audit.go": 1,
+    "extensions/enkeep-memory/internal/overview/holdout.go": 1,
+    "extensions/enkeep-memory/internal/overview/project.go": 1,
+    "extensions/enkeep-memory/internal/portrait/build.go": 1,
+    "extensions/enkeep-memory/internal/profile/profile.go": 1,
+    "extensions/enkeep-memory/internal/signals/signals.go": 1,
+    "extensions/enkeep-memory/page_v4.go": 1,
+    "extensions/health/internal/intake/id.go": 1,
+    "extensions/health/internal/strength/legacy_import.go": 1,
+    "extensions/persona-alipan/webapi_upload.go": 1,
+    "extensions/rsshub/instance.go": 1,
+    "extensions/search-as-code/connectors.go": 1,
+    "extensions/wechat/internal/wechat/ilink/partial_quote.go": 1,
+    "extensions/wechat/internal/wechat/ilink/upload.go": 1,
+    "extensions/x/internal/x/oauth1.go": 1
+  }
+}

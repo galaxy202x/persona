@@ -3,12 +3,12 @@ import {
   boundStarredInput,
   buildStarredIndexMap,
   isMessageStarred,
-  isPositionalItemId,
   isVerifiedStarSource,
   parseStarredIndexResponse,
   parseStarredListResponse,
   parseStarredSnapshot,
   STARRED_MESSAGES_FEATURE,
+  starProof,
   starredRefId,
   StarredSnapshot,
   StarredSource,
@@ -480,9 +480,11 @@ export class StarredStore {
       if (!this.matchesBound(model, epoch)) return 'failed';
       const id = Wire.text(item, 'id');
       if (id && id !== star.item_id) return 'unavailable';
-      if (isPositionalItemId(star.item_id)) {
-        const fp = Wire.text(item, 'source_fingerprint').toLowerCase();
-        if (!fp || fp !== (star.source_fingerprint || '').toLowerCase()) return 'unavailable';
+      const expectedProof = starProof(star.item_id, star.source_fingerprint);
+      if (expectedProof === undefined) return 'unavailable';
+      if (expectedProof) {
+        const actualProof = starProof(star.item_id, Wire.text(item, 'source_fingerprint'));
+        if (!actualProof || actualProof !== expectedProof) return 'unavailable';
       }
       return 'verified';
     } catch (error) {

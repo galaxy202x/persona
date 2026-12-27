@@ -1,12 +1,15 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 func TestMeetingTranscriptPersistencePaginationTailAndValidation(t *testing.T) {
@@ -278,5 +281,50 @@ func TestMeetingTranscriptSpeakerOpenIDAndLegacyCompat(t *testing.T) {
 	}
 	if strings.Contains(lines[2], `"speaker_open_id"`) {
 		t.Fatalf("expected speaker_open_id to be omitted when empty, got %s", lines[2])
+	}
+}
+
+// TestTranscriptPathConfined checks the transcript filename stays under the
+// meetings directory for a valid ID and rejects traversal, absolute paths,
+// separator/empty-segment injection, NUL bytes, and escaping symlinks.
+func TestTranscriptPathConfined(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	meetings := filepath.Join(dir, "meetings")
+	if err := os.MkdirAll(meetings, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := st.transcriptPath("mt_abc123")
+	if err != nil {
+		t.Fatalf("valid record id rejected: %v", err)
+	}
+	if want := filepath.Join(meetings, "mt_abc123.jsonl"); got != want {
+		t.Fatalf("path = %q, want %q", got, want)
+	}
+
+	for _, bad := range []string{
+		"", ".", "..", "../escape", `..\escape`, "/etc/passwd",
+		"a/b", `a\b`, "a//b", "a\x00b",
+	} {
+		if _, err := st.transcriptPath(bad); err == nil {
+			t.Fatalf("transcriptPath(%q) expected rejection", bad)
+		}
+	}
+
+	// A symlink planted at the transcript filename must not be followed outside
+	// the meetings directory.
+	outside := filepath.Join(dir, "outside.jsonl")
+	if err := os.WriteFile(outside, []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(meetings, "mt_link.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.transcriptPath("mt_link"); !errors.Is(err, pluginkit.ErrPathEscape) {
+		t.Fatalf("symlink escape error = %v, want pluginkit.ErrPathEscape", err)
 	}
 }

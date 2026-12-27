@@ -243,6 +243,9 @@ func (f *Fetcher) Make(ctx context.Context, caller, sub, name string, size int, 
 	if name == "" {
 		return nil, fail(CodeBadURL, http.StatusBadRequest, "no name")
 	}
+	if get == nil {
+		return nil, fail(CodeBadURL, http.StatusBadRequest, "no getter")
+	}
 	id := "\x00" + sub + "\x00" + name // never an address: those start with a scheme
 	return f.serve(ctx, caller, sub, id, size, func(ctx context.Context) ([]byte, error) { return f.given(ctx, get) })
 }
@@ -419,7 +422,8 @@ func (f *Fetcher) failedLately(addr string) *Error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if x, ok := f.failed[addr]; ok {
-		if f.o.now().Before(x.until) {
+		now := f.o.now()
+		if now.Before(x.until) && x.until.Sub(now) <= failedFor {
 			return x.err
 		}
 		delete(f.failed, addr)

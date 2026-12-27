@@ -31,7 +31,7 @@ func TestEnsureRecordingSourceTodoDeletedReplayKeepsClaimedIDPG(t *testing.T) {
 
 	const sourceKey = "rec-pg-deleted:1:a1"
 	first, created, deleted, err := EnsureRecordingSourceTodo(ctx, store, sourceKey, "Title", "", "", "")
-	if err != nil || !created || deleted || !strings.HasPrefix(first.ID, "todo_") {
+	if err != nil || !created || deleted || !strings.HasPrefix(first.ID, "todo_") || first.ItemType != "" {
 		t.Fatalf("first ensure: row=%+v created=%v deleted=%v err=%v", first, created, deleted, err)
 	}
 	if err := store.DeleteTodo(ctx, first.ID); err != nil {

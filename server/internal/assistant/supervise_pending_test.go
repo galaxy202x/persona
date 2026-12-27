@@ -31,7 +31,7 @@ func requireLeaderTurnToldAfterRestart(t *testing.T, s *Service, g superviseSign
 	if _, ok := s.turnOf(context.Background(), g.Todo); !ok { // the sweep loads the ledger before asking turnSignalled
 		t.Fatal("the persisted turn is missing after restart")
 	}
-	if !s.turnSignalled(g) {
+	if told, _ := s.turnSignalled(g); !told {
 		e, ok := s.turnOf(context.Background(), g.Todo)
 		t.Fatalf("the %s success path did not record the turn as told after restart: ok %v, turn %+v, signal %+v, original %+v", g.Key, ok, e, e.Signal, g)
 	}
@@ -396,8 +396,10 @@ func TestOfflineLeaderSecondBatchDoesNotAcknowledgeInflightSignal(t *testing.T) 
 	if got := storedSupervisePending(t, s)[newer.id()]; got.Key != "" {
 		t.Fatalf("the second batch's own signal stayed pending: %+v", got)
 	}
-	failSupervisionIf(t, s.turnSignalled(first), "the second batch closed the first in-flight signal's turn receipt")
-	failSupervisionIf(t, !s.turnSignalled(newer), "the second batch's own turn receipt was not closed")
+	told, _ := s.turnSignalled(first)
+	failSupervisionIf(t, told, "the second batch closed the first in-flight signal's turn receipt")
+	told, _ = s.turnSignalled(newer)
+	failSupervisionIf(t, !told, "the second batch's own turn receipt was not closed")
 	s.supervise.dedupMu.Lock()
 	rollback()
 	s.leaderDelivered(ctx, lead, []prompts.SuperviseEntry{firstEntry}, []superviseSignal{first}, []superviseSignal{first}, []superviseSignal{first})

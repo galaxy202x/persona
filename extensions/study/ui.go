@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -542,7 +543,7 @@ func (a *app) view(ctx context.Context, st pageState, _ string) (*wire.View, err
 	var err error
 	switch st.Mode {
 	case modeReview:
-		v = a.reviewView(st)
+		v, st = a.reviewView(st)
 	case modeDrafts:
 		v = a.draftsView(st)
 	case modeTopics:
@@ -579,7 +580,7 @@ func (a *app) view(ctx context.Context, st pageState, _ string) (*wire.View, err
 		}}
 	}
 	v.Title = clip(v.Title, wire.StringMost)
-	v.State = ext.EncodeState(a.reviewState(st))
+	v.State = ext.EncodeState(st)
 	return v, nil
 }
 
@@ -698,7 +699,7 @@ func (a *app) homeView(_ pageState) *wire.View {
 	return &wire.View{Title: "学习", Sections: sections}
 }
 
-func (a *app) reviewView(st pageState) *wire.View {
+func (a *app) reviewView(st pageState) (*wire.View, pageState) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	now := a.now()
@@ -714,11 +715,12 @@ func (a *app) reviewView(st pageState) *wire.View {
 		}
 	}
 	if c == nil {
+		st.Card = ""
 		msg := "今天的都复习完了。"
 		if st.Done > 0 {
 			msg = fmt.Sprintf("复习完了，这次 %d 张。", st.Done)
 		}
-		return &wire.View{Title: "复习", Sections: []wire.Section{{Items: []wire.Component{empty(msg, "到时间会提醒你下一批。")}}, backSection()}}
+		return &wire.View{Title: "复习", Sections: []wire.Section{{Items: []wire.Component{empty(msg, "到时间会提醒你下一批。")}}, backSection()}}, st
 	}
 	st.Card = c.ID
 	totalSession := st.Done + len(q)
@@ -750,26 +752,7 @@ func (a *app) reviewView(st pageState) *wire.View {
 		)
 	}
 	sections = append(sections, backSection())
-	return &wire.View{Title: "复习", Sections: sections}
-}
-
-// The review view picks the card; the state it hands out must name it, so render writes it back.
-func (a *app) reviewState(st pageState) pageState {
-	if st.Mode != modeReview {
-		return st
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if st.Card != "" && a.st.Cards[st.Card] != nil {
-		return st
-	}
-	st.Shown = false
-	if q := queue(a.st, a.now(), a.loc, a.cfg.NewPerDay); len(q) > 0 {
-		st.Card = q[0].ID
-	} else {
-		st.Card = ""
-	}
-	return st
+	return &wire.View{Title: "复习", Sections: sections}, st
 }
 
 func draftGroupName(d Draft) string {
@@ -846,8 +829,12 @@ func (a *app) draftsView(st pageState) *wire.View {
 	sections = append(sections, backSection())
 	v := &wire.View{Title: "待确认", Sections: sections}
 	if len(groupOrder) >= 2 {
+		shownGroups := groupOrder[:min(len(groupOrder), 25)]
+		if selectedTopic != "" && !slices.Contains(shownGroups, selectedTopic) {
+			shownGroups = append(append([]string(nil), shownGroups[:len(shownGroups)-1]...), selectedTopic)
+		}
 		choices := []wire.Choice{{Value: "__all__", Title: fmt.Sprintf("全部来源（%d）", len(allDrafts))}}
-		for _, g := range groupOrder[:min(len(groupOrder), 25)] {
+		for _, g := range shownGroups {
 			choices = append(choices, wire.Choice{Value: clip(g, maxTopic), Title: fmt.Sprintf("%s（%d）", clip(g, 32), groupCounts[g])})
 		}
 		val := "__all__"
@@ -1006,7 +993,7 @@ func cardWhen(c *Card, now time.Time, loc *time.Location) string {
 	case !c.FSRS.Due.After(now):
 		return "该复习了 · " + sourceLine(c.Source)
 	}
-	return c.FSRS.Due.In(loc).Format("1月2日") + " 复习 · " + sourceLine(c.Source)
+	return c.FSRS.Due.In(safeLoc(loc)).Format("1月2日") + " 复习 · " + sourceLine(c.Source)
 }
 
 func (a *app) cardView(st pageState) *wire.View {
@@ -1030,7 +1017,7 @@ func (a *app) cardView(st pageState) *wire.View {
 	if cp.FSRS.Reps > 0 {
 		items = append(items, text(fmt.Sprintf("复习过 %d 次，忘过 %d 次", cp.FSRS.Reps, cp.FSRS.Lapses), wire.TextStyleCaption))
 	}
-	if cp.Source.URL != "" {
+	if cp.Source.URL != "" && utf8.RuneCountInString(cp.Source.URL) <= wire.StringMost && wire.CheckHTTPS(cp.Source.URL, "link") == nil {
 		items = append(items, wire.Component{Type: wire.ComponentLink, Title: "打开原文", URL: cp.Source.URL})
 	}
 	pause := button("暂停复习", "pause", nil)

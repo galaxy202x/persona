@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { HERDR_DIRECT_KEYS, herdrOwnsKey, inFullSurface, isCtrlV, linkOpens, rightClickRoute } from "./terminal-conflicts";
+import { HERDR_DIRECT_KEYS, herdrOwnsKey, inFullSurface } from "./terminal-conflicts";
+import { isCtrlV, linkOpens, rightClickRoute } from "./terminal-clicks";
 import { SHORTCUTS, eventChord, matchShortcut, parseChord } from "./shortcuts";
 
 const key = (k: string, mods: Partial<{ ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) => ({

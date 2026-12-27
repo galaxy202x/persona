@@ -47,13 +47,17 @@ func readTranscriptEnded(path string, size int64) (ended, ok bool) {
 		return false, false
 	}
 	defer f.Close()
+	if size <= 0 {
+		return false, true
+	}
 	const tail = 8 << 10
 	off := max(size-tail, 0)
 	buf := make([]byte, size-off)
-	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
+	n, err := f.ReadAt(buf, off)
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, false
 	}
-	buf = bytes.TrimRight(buf, "\n")
+	buf = bytes.TrimRight(buf[:n], " \t\r\n")
 	if i := bytes.LastIndexByte(buf, '\n'); i >= 0 {
 		buf = buf[i+1:]
 	}
@@ -64,12 +68,13 @@ func readTranscriptEnded(path string, size int64) (ended, ok bool) {
 }
 
 // SanitizeHookTranscriptPath accepts tp only when it is an absolute path inside the Cursor home
-// (resolving the deepest existing ancestor symlink of both) and ends with "<conv>.jsonl".
+// (resolving the deepest existing ancestor symlink of both) and its basename matches "<conv>.jsonl".
 func SanitizeHookTranscriptPath(home, conv, tp string) string {
-	if tp == "" {
+	conv = strings.TrimSpace(conv)
+	if conv == "" || tp == "" || strings.ContainsAny(conv, `/\`) {
 		return ""
 	}
-	if !filepath.IsAbs(tp) || !pathUnderRoot(cursorRoot(home), tp) || !strings.HasSuffix(strings.ToLower(tp), conv+".jsonl") {
+	if !filepath.IsAbs(tp) || !pathUnderRoot(cursorRoot(home), tp) || !strings.EqualFold(filepath.Base(tp), conv+".jsonl") {
 		return ""
 	}
 	return tp

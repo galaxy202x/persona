@@ -3,6 +3,8 @@ package db
 import (
 	"context"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // Observation states stored in todos.lifecycle_state. These are deliberately separate from the FSM lifecycle and
@@ -40,7 +42,7 @@ func (d *DB) ClaimDueLifecycleTodos(ctx context.Context, now time.Time, limit in
 	}
 	dueAt := `LEAST(COALESCE(review_at, 'infinity'), COALESCE(expires_at, 'infinity'))`
 	rows, err := d.pool.Query(ctx, `WITH due AS (
-		SELECT id, review_at FROM todos
+		SELECT id, review_at FROM `+todosTable+`
 		WHERE done_at IS NULL AND (
 			review_at IS NULL OR review_at <= $1 OR (
 				expires_at <= $1 AND (last_reviewed_at IS NULL OR last_reviewed_at < expires_at)
@@ -50,7 +52,7 @@ func (d *DB) ClaimDueLifecycleTodos(ctx context.Context, now time.Time, limit in
 		LIMIT $2
 		FOR UPDATE SKIP LOCKED
 	), claimed AS (
-		UPDATE todos t SET review_at = $1 + make_interval(secs => $3), last_reviewed_at = $1
+		UPDATE `+todosTable+` t SET review_at = $1 + make_interval(secs => $3), last_reviewed_at = $1
 		FROM due WHERE t.id = due.id
 		RETURNING t.*, due.review_at AS previous_review_at
 	)
@@ -84,7 +86,7 @@ type TodoLifecycleUpdate struct {
 // open. ReviewCount advances once per successful completion. False means another writer, a close or a reopen won;
 // callers must not apply side effects for that round.
 func (d *DB) UpdateTodoLifecycle(ctx context.Context, id string, claimedReviewAt time.Time, u TodoLifecycleUpdate) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE todos SET review_at = $3, expires_at = $4, review_interval_sec = $5,
+	tag, err := d.pool.Exec(ctx, `UPDATE `+todosTable+` SET review_at = $3, expires_at = $4, review_interval_sec = $5,
 		lifecycle_state = $6, last_reviewed_at = $7, review_count = review_count + 1
 		WHERE id = $1 AND review_at = $2 AND done_at IS NULL`,
 		id, claimedReviewAt, u.ReviewAt, u.ExpiresAt, u.ReviewIntervalSec, u.LifecycleState, u.LastReviewedAt)
@@ -107,8 +109,17 @@ type TodoLifecycleColumns struct {
 // ListOpenTodoLifecycle returns the lifecycle columns of every not-done todo, ordered by id for deterministic
 // wiring. Closed rows are excluded because the digest's cluster age/lifecycle distributions count open items.
 func (d *DB) ListOpenTodoLifecycle(ctx context.Context) ([]TodoLifecycleColumns, error) {
+	return d.ListOpenTodoLifecycleByID(ctx, nil)
+}
+
+// ListOpenTodoLifecycleByID reads the current decision clocks for a selected
+// neighborhood. A nil selection is the full digest, an empty one reads nothing.
+func (d *DB) ListOpenTodoLifecycleByID(ctx context.Context, ids []string) ([]TodoLifecycleColumns, error) {
+	if ids != nil && len(ids) == 0 {
+		return nil, nil
+	}
 	rows, err := d.pool.Query(ctx, `SELECT id, COALESCE(lifecycle_state, ''), expires_at, review_at, last_reviewed_at
-		FROM todos WHERE done_at IS NULL ORDER BY id`)
+		FROM `+todosTable+` WHERE done_at IS NULL AND ($1::text[] IS NULL OR id=ANY($1)) ORDER BY id`, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -127,7 +138,7 @@ func (d *DB) ListOpenTodoLifecycle(ctx context.Context) ([]TodoLifecycleColumns,
 // ListAgedLifecycleAskTodos returns question-to-do rows already marked for a stale-decision briefing. It is a read
 // projection for the existing briefing, not a push and not a close operation.
 func (d *DB) ListAgedLifecycleAskTodos(ctx context.Context) ([]TodoRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT `+todoColumns+` FROM todos
+	rows, err := d.pool.Query(ctx, `SELECT `+todoColumns+` FROM `+todosTable+`
 		WHERE done_at IS NULL AND id LIKE 'todo\_ask\_%' ESCAPE '\'
 		  AND lifecycle_state = ANY($1)
 		ORDER BY COALESCE(last_reviewed_at, created_at), id
@@ -145,4 +156,28 @@ func (d *DB) ListAgedLifecycleAskTodos(ctx context.Context) ([]TodoRow, error) {
 		out = append(out, row)
 	}
 	return out, rows.Err()
+}
+
+// ListNonClosedCanonicalLifecycles returns persisted canonical lifecycle values for to-dos whose
+// lifecycle column is populated and neither "closed" nor "cancelled" (for example "delivered",
+// "open", or "someday"). Callers combine this with legacy closed-for-good checks so lightweight
+// recounts never prune non-closed canonical rows as cold history.
+func (d *DB) ListNonClosedCanonicalLifecycles(ctx context.Context) (map[string]string, error) {
+	out := map[string]string{}
+	err := d.Transaction(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT id, lifecycle FROM `+todosTable+` WHERE lifecycle IS NOT NULL AND lifecycle <> '' AND lifecycle NOT IN ('closed', 'cancelled')`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, lifecycle string
+			if err := rows.Scan(&id, &lifecycle); err != nil {
+				return err
+			}
+			out[id] = lifecycle
+		}
+		return rows.Err()
+	})
+	return out, err
 }

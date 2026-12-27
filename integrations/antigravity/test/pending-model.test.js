@@ -253,3 +253,37 @@ test('pending model store: one per conversation, kept on disk, errors in memory 
   assert.equal(reloaded.get('c'), undefined, 'expired')
   assert.equal(files.get('c'), '')
 })
+
+test('pending model store: retries after transient read failure and expires on backward clock step', () => {
+  const files = new Map()
+  let clock = Date.parse('2026-12-22T12:00:00Z')
+  files.set('transient', JSON.stringify({ model: 'm-recovered', at: new Date(clock).toISOString() }))
+
+  let failFirstRead = true
+  let reads = 0
+  const store = createPendingModels({
+    read: (id) => {
+      reads++
+      if (failFirstRead) {
+        failFirstRead = false
+        throw new Error('EBUSY')
+      }
+      return files.get(id)
+    },
+    write: (id, text) => files.set(id, text),
+  }, () => clock)
+
+  store.load('transient')
+  assert.equal(store.waiting('transient'), undefined, 'transient read failure leaves entry unloaded')
+  store.load('transient')
+  assert.equal(store.waiting('transient')?.model, 'm-recovered', 'subsequent load retries after transient read error')
+  assert.equal(reads, 2)
+  // Once loaded successfully, further load calls do not hit disk again.
+  store.load('transient')
+  assert.equal(reads, 2)
+
+  // Backward wall-clock step expires future-dated pending model instead of pinning it.
+  clock -= 60_000
+  assert.equal(store.get('transient'), undefined, 'backward clock step expires future-dated pending model')
+  assert.equal(files.get('transient'), '')
+})

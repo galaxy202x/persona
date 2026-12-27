@@ -38,6 +38,7 @@ const (
 // etagCache keeps GitHub's answers by path with their ETag, the least recently used going first.
 type etagCache struct {
 	mu   sync.Mutex
+	gen  uint64
 	m    map[string]*etagEntry
 	logs map[int64]string // failed checks' log tails, by job id (a finished job's log does not change)
 	// reading: the logs being read for the page, by job id; closed once read.
@@ -68,9 +69,13 @@ func (c *Connector) cachedGetLink(ctx context.Context, path string, out any) (st
 
 // getWithETag revalidates a cached response once it reaches fresh. A zero interval always revalidates.
 func (c *Connector) getWithETag(ctx context.Context, path string, out any, fresh time.Duration) (string, error) {
-	gen := c.authGeneration()
 	e := &c.etags
 	e.mu.Lock()
+	gen := c.syncETagsGenLocked()
+	if authEpochMismatch(ctx, gen) {
+		e.mu.Unlock()
+		return "", ErrAccountChanged
+	}
 	if e.m == nil {
 		e.m = map[string]*etagEntry{}
 	}
@@ -102,7 +107,8 @@ func (c *Connector) getWithETag(ctx context.Context, path string, out any, fresh
 	}
 	link := h.Get("Link")
 	e.mu.Lock()
-	if c.authGeneration() == gen {
+	same := c.syncETagsGenLocked() == gen
+	if same {
 		if code == http.StatusNotModified && old != nil {
 			old.at = time.Now()
 			if link == "" { // a 304 may still say the list has grown: page 1's body is the same, its last page is not
@@ -126,11 +132,9 @@ func (c *Connector) getWithETag(ctx context.Context, path string, out any, fresh
 		} else {
 			delete(e.m, path)
 		}
-	} else if code == http.StatusNotModified && old != nil {
-		body = old.body
 	}
 	e.mu.Unlock()
-	if c.authGeneration() != gen {
+	if !same || c.authGeneration() != gen {
 		return link, ErrAccountChanged
 	}
 	return link, decodeBody(path, body, out)
@@ -141,6 +145,7 @@ func (c *Connector) forget(repo string, number int) {
 	e := &c.etags
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	c.syncETagsGenLocked()
 	for _, p := range []string{fmt.Sprintf("/repos/%s/issues/%d", repo, number), fmt.Sprintf("/repos/%s/pulls/%d", repo, number)} {
 		for k := range e.m {
 			if k == p || strings.HasPrefix(k, p+"/") || strings.HasPrefix(k, p+"?") {
@@ -528,9 +533,13 @@ func (c *Connector) checkLog(ctx context.Context, repo string, job int64) string
 
 // jobLog is the end of a finished job's log (pageLogTail of it), read once per job.
 func (c *Connector) jobLog(ctx context.Context, repo string, job int64) (string, bool) {
-	gen := c.authGeneration()
 	e := &c.etags
 	e.mu.Lock()
+	gen := c.syncETagsGenLocked()
+	if authEpochMismatch(ctx, gen) {
+		e.mu.Unlock()
+		return "", false
+	}
 	log, ok := e.logs[job]
 	e.mu.Unlock()
 	if ok {
@@ -541,13 +550,17 @@ func (c *Connector) jobLog(ctx context.Context, repo string, job int64) (string,
 		return "", false
 	}
 	log = tail(raw, pageLogTail)
-	if c.authGeneration() == gen {
-		e.mu.Lock()
+	e.mu.Lock()
+	same := c.syncETagsGenLocked() == gen
+	if same {
 		if e.logs == nil || len(e.logs) > etagKeep {
 			e.logs = map[int64]string{}
 		}
 		e.logs[job] = log
-		e.mu.Unlock()
+	}
+	e.mu.Unlock()
+	if !same {
+		return "", false
 	}
 	return log, true
 }
@@ -558,6 +571,7 @@ func (c *Connector) jobLog(ctx context.Context, repo string, job int64) (string,
 func (c *Connector) JobLog(repo string, job int64, wait time.Duration, done func()) (log string, pending bool) {
 	e := &c.etags
 	e.mu.Lock()
+	gen := c.syncETagsGenLocked()
 	if log, ok := e.logs[job]; ok {
 		e.mu.Unlock()
 		return log, false
@@ -570,14 +584,17 @@ func (c *Connector) JobLog(repo string, job int64, wait time.Duration, done func
 		ch = make(chan struct{})
 		e.reading[job] = ch
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), logRead)
+			ctx, cancel := context.WithTimeout(WithAuthEpoch(context.Background(), gen), logRead)
 			defer cancel()
 			_, ok := c.jobLog(ctx, repo, job)
 			e.mu.Lock()
-			delete(e.reading, job)
+			same := c.syncETagsGenLocked() == gen
+			if e.reading[job] == ch {
+				delete(e.reading, job)
+			}
 			e.mu.Unlock()
 			close(ch)
-			if ok && done != nil {
+			if ok && same && done != nil {
 				done()
 			}
 		}()
@@ -591,7 +608,9 @@ func (c *Connector) JobLog(repo string, job int64, wait time.Duration, done func
 		return "", true
 	}
 	e.mu.Lock()
-	log = e.logs[job]
+	if c.syncETagsGenLocked() == gen {
+		log = e.logs[job]
+	}
 	e.mu.Unlock()
 	return log, false
 }
@@ -679,6 +698,7 @@ func (c *Connector) Media(ctx context.Context, ref string) (connector.Media, err
 	}
 	login := parts[1]
 	c.etags.mu.Lock()
+	c.syncETagsGenLocked()
 	src := c.etags.avatars[login]
 	c.etags.mu.Unlock()
 	if src == "" { // not seen since the hub started: ask GitHub where it is

@@ -235,3 +235,64 @@ func TestSnapshotAskedTotalDoesNotLeakThroughScope(t *testing.T) {
 		t.Fatalf("scoped AskedTotal = %d, want the scoped list count", scoped.AskedTotal)
 	}
 }
+
+func TestAskRotationReachesOldQuestionsDespiteOtherAskersAndNewArrivals(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cached := prompts.Snapshot{Now: now, Zone: "UTC"}
+	for _, session := range []string{"hidden", "other", "mine"} {
+		for i := 0; i < 11; i++ {
+			cached.Asked = append(cached.Asked, prompts.SnapshotAsked{TodoID: fmt.Sprintf("%s-%02d", session, i), AskerMachine: "computer", Asker: session, At: now.Add(-time.Duration(130-i) * time.Hour), NeedsRecheck: true})
+		}
+	}
+	var rotation AskRotation
+	checks := map[string]bool{}
+	for turn := 0; turn < 3; turn++ {
+		for i := 0; i < 5; i++ {
+			cached.Asked = append(cached.Asked, prompts.SnapshotAsked{TodoID: fmt.Sprintf("new-%d-%d", turn, i), AskerMachine: "computer", Asker: "mine", At: now.Add(-time.Duration(40-turn) * time.Hour), NeedsRecheck: true})
+		}
+		rotation.Retain(cached.Asked)
+		for _, viewer := range [][2]string{{"other-computer", "mine"}, {"computer", "other"}, {"computer", "mine"}} {
+			snap := Visible(cached, map[string]bool{"hidden": true}, nil)
+			rotation.Select(&snap, viewer[0], viewer[1], 8, false)
+			if len(snap.Asked) != 8 || snap.AskedTotal != len(cached.Asked)-11 {
+				t.Fatalf("visible: %d/%d", len(snap.Asked), snap.AskedTotal)
+			}
+			if viewer[0] != "computer" && len(snap.AskChecks()) != 0 {
+				t.Fatal("wrong machine selected a check")
+			}
+			if viewer[1] != "mine" || viewer[0] != "computer" {
+				continue
+			}
+			if len(snap.AskChecks()) != 4 {
+				t.Fatalf("checks: %v", snap.AskChecks())
+			}
+			snap.Omit.Asked = true
+			full, direct := prompts.RenderSnapshot(snap), prompts.RenderSnapshotDirect(snap, "English")
+			for _, body := range []string{full, direct} {
+				if !strings.Contains(body, "ask_unknown") || !strings.Contains(body, "ask_valid") || strings.Contains(body, "hidden-") {
+					t.Fatalf("source checks: %s", body)
+				}
+				for _, id := range snap.AskChecks() {
+					if !strings.Contains(body, id) {
+						t.Fatalf("lost %s: %s", id, body)
+					}
+					checks[id] = true
+				}
+			}
+		}
+	}
+	for i := 0; i < 11; i++ {
+		if !checks[fmt.Sprintf("mine-%02d", i)] {
+			t.Errorf("question %d was starved: %v", i, checks)
+		}
+	}
+	for _, a := range cached.Asked {
+		if a.Mine || !a.NeedsRecheck {
+			t.Fatal("selection modified shared cache")
+		}
+	}
+	rotation.Retain(nil)
+	if len(rotation.offered) != 0 {
+		t.Fatal("forgotten questions remained in the rotation")
+	}
+}

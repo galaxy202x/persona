@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -119,7 +120,7 @@ func decodeConvSwitchTerminalReport(t *testing.T, raw string) convSwitchTerminal
 }
 
 func TestConversationSwitchReportPhaseSettledAndJSONValidity(t *testing.T) {
-	ctx := ownerConfirmed(context.Background())
+	ctx := outboundonce.WithOwnerConfirmed(context.Background())
 
 	t.Run("preview reports settled=false for actionable items and omits phase", func(t *testing.T) {
 		s, _, _ := newConvSwitchTerminalFixture(t)

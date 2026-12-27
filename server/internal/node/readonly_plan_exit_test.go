@@ -70,8 +70,8 @@ func TestReadonlyReportAllowKeepsClaudeReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := response.Output.Decision
-	if response.Output.Event != "PermissionRequest" || string(d["behavior"]) != `"allow"` || len(d) != 2 ||
-		string(d["updatedInput"]) != string(args) {
-		t.Fatalf("report allow must preserve input without a permission or mode update: %s", raw)
+	if response.Output.Event != "PermissionRequest" || string(d["behavior"]) != `"allow"` || len(d) != 1 ||
+		len(d["updatedInput"]) != 0 || len(d["updatedPermissions"]) != 0 {
+		t.Fatalf("report allow must be a bare allow without updatedInput or permission/mode updates: %s", raw)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -433,5 +434,111 @@ func TestPlanningSeamsComeFromCatalog(t *testing.T) {
 	}}
 	if got := source.VisibilityLockedEntries(); !slices.Equal(got, wantLocked) {
 		t.Fatalf("visibility-locked entries = %+v, want %+v", got, wantLocked)
+	}
+}
+
+func TestPublicCatalogCachedAndReleasedBucketsIsolated(t *testing.T) {
+	cat1 := uiplacementscatalog.PublicCatalog()
+	cat2 := uiplacementscatalog.PublicCatalog()
+	if !reflect.DeepEqual(cat1.Regions(), cat2.Regions()) {
+		t.Fatal("repeated PublicCatalog calls diverged")
+	}
+
+	// Mutating slices returned by Catalog/RegionDef/RegionScopeState accessors must not affect subsequent reads.
+	regions := cat1.Regions()
+	if len(regions) == 0 {
+		t.Fatal("PublicCatalog returned no regions")
+	}
+	firstRegionID := regions[0].RegionID()
+	regions[0] = uiplacementscatalog.RegionDef{}
+	if got := uiplacementscatalog.PublicCatalog().Regions()[0].RegionID(); got != firstRegionID {
+		t.Fatalf("mutating Regions() slice corrupted cached catalog: got %q, want %q", got, firstRegionID)
+	}
+
+	// Repeated ReleasedForHost calls return equal results, and mutating returned buckets, entries, limits, or
+	// indents must not leak into subsequent calls.
+	for _, host := range assistantwire.UIPlacementHosts {
+		before := uiplacementscatalog.ReleasedForHost(host)
+		again := uiplacementscatalog.ReleasedForHost(host)
+		if !reflect.DeepEqual(before, again) {
+			t.Fatalf("host %s repeated ReleasedForHost calls diverged", host)
+		}
+		for i := range again {
+			if len(again[i].Entries) > 0 {
+				again[i].Entries[0].Visibility = assistantwire.UIPlacementVisibilityHidden
+				again[i].Entries[0].ID = "core/mutated.entry"
+			}
+			if again[i].Limit != nil {
+				*again[i].Limit = 999
+			}
+			if again[i].Indent != nil {
+				if again[i].Indent.HeadingUnits != nil {
+					*again[i].Indent.HeadingUnits = 12
+				}
+				again[i].Indent.Anchor = assistantwire.UIPlacementIndentAnchorDot
+			}
+			again[i].Scope = "mutated:regular"
+		}
+		after := uiplacementscatalog.ReleasedForHost(host)
+		if !reflect.DeepEqual(before, after) {
+			t.Fatalf("host %s mutating returned ReleasedForHost buckets affected subsequent call", host)
+		}
+	}
+}
+
+func TestOrderGroupsCatalogDeclarations(t *testing.T) {
+	source := uiplacementscatalog.DefaultReleasedSource()
+	groups := source.OrderGroups()
+	want := map[assistantwire.UIPlacementRegionID][][]assistantwire.UIPlacementID{
+		"core/navigation.sidebar-conversations": {
+			{
+				"core/navigation.conversation-display",
+				"core/navigation.conversation-create",
+			},
+			{
+				"core/navigation.conversation-pinned-section",
+				"core/navigation.conversation-tag-groups",
+				"core/navigation.conversation-waiting-section",
+				"core/navigation.conversation-recent-section",
+			},
+		},
+		"core/navigation.sidebar-hover-card": {
+			{
+				"core/navigation.hover-activity",
+				"core/navigation.hover-machine",
+				"core/navigation.hover-workspace",
+				"core/navigation.hover-branch",
+				"core/navigation.hover-source",
+				"core/navigation.hover-todo",
+			},
+		},
+		uiplacementscatalog.MessageProcessBlocks: {
+			{
+				"core/message.thinking-block",
+				"core/message.work-steps",
+				"core/message.answer-body",
+				"core/message.turn-sources",
+				"core/message.turn-changes",
+			},
+		},
+	}
+	if !reflect.DeepEqual(groups, want) {
+		t.Fatalf("OrderGroups() = %+v, want %+v", groups, want)
+	}
+	if !reflect.DeepEqual(uiplacementscatalog.OrderGroups(), want) {
+		t.Fatal("package OrderGroups() diverged from ReleasedSource.OrderGroups()")
+	}
+
+	// Ungrouped regions return nil OrderGroups().
+	cat := uiplacementscatalog.PublicCatalog()
+	if reg, ok := cat.Region(uiplacementscatalog.ConversationHeader); !ok || reg.OrderGroups() != nil {
+		t.Fatalf("ConversationHeader OrderGroups() = %+v (ok=%v), want nil", reg.OrderGroups(), ok)
+	}
+
+	// Mutating returned map or slices must not leak into subsequent calls.
+	groups["core/navigation.sidebar-conversations"][0][0] = "core/mutated.entry"
+	delete(groups, uiplacementscatalog.MessageProcessBlocks)
+	if after := source.OrderGroups(); !reflect.DeepEqual(after, want) {
+		t.Fatalf("mutating OrderGroups() leaked into subsequent call: %+v", after)
 	}
 }

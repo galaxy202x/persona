@@ -99,8 +99,11 @@ func recentTallies(st state, now time.Time) map[string]*tally {
 // scores 70 times its recent accuracy.
 func scoreCard(s scheduler, c *Card, t *tally, now time.Time) cardScore {
 	out := cardScore{Card: c}
-	if t != nil && t.n > 0 {
-		out.Recent, out.RecentN, out.Mistakes = float64(t.good)/float64(t.n), t.n, t.wrong
+	if t != nil {
+		out.Mistakes = t.wrong
+		if t.n > 0 {
+			out.Recent, out.RecentN = float64(t.good)/float64(t.n), t.n
+		}
 	}
 	seen := c.FSRS.State != fsrs.New || out.RecentN > 0
 	if !seen {
@@ -115,12 +118,16 @@ func scoreCard(s scheduler, c *Card, t *tally, now time.Time) cardScore {
 		return out
 	}
 	var r float64
-	if c.FSRS.State != fsrs.New {
-		if v, err := s.f.Retrievability(c.FSRS, now.UTC()); err == nil && !math.IsNaN(v) {
-			r = v
+	if s.f != nil && c.FSRS.State != fsrs.New {
+		if v, err := s.f.Retrievability(c.FSRS, now.UTC()); err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+			r = math.Max(0, math.Min(1, v))
 		}
 	}
-	stab := 1 - math.Exp(-math.Max(0, c.FSRS.Stability)/30)
+	stability := c.FSRS.Stability
+	if math.IsNaN(stability) || math.IsInf(stability, 0) || stability < 0 {
+		stability = 0
+	}
+	stab := 1 - math.Exp(-stability/30)
 	ease := 0.5
 	if d := c.FSRS.Difficulty; d >= 1 && d <= 10 {
 		ease = 1 - (d-1)/9

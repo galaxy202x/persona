@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -169,7 +170,7 @@ func TestTrackUsageRulesTighten(t *testing.T) {
 	if got := usage(all, sceneLockScreen, extensionGrant{}); got != usageRedact {
 		t.Errorf("a * rule on general information = %v, want redact", got)
 	}
-	if p := policyOf(all); !p.Redact || !p.DenyMainRead || p.ConfirmOutbound || p.NoKBWrite {
+	if p := usageTables.PolicyOf(all); !p.Redacts() || !p.DeniesMainRead() || p.ConfirmsOutbound() || p.DeniesKBWrite() {
 		t.Errorf("policy with * rules = %+v", p)
 	}
 	emotionRule := []assistantwire.TrackUsageRule{{Scene: "others", Category: categoryEmotion, Rule: "deny"}}
@@ -217,13 +218,13 @@ func TestTrackUsageRulesReachPolicy(t *testing.T) {
 	if w := serve(s, http.MethodPost, "/api/v1/assistant/tracks", `{"slug":"qa-q","kind":"qa-quiet","title":"QA q"}`); w.Code != http.StatusCreated {
 		t.Fatalf("create qa-q: %d %s", w.Code, w.Body)
 	}
-	if p := s.trackPolicy(ctx, "qa-q"); p != (TrackPolicy{Redact: true}) {
+	if p := s.trackPolicy(ctx, "qa-q"); !p.Redacts() || p.Strictness() != 1 {
 		t.Errorf("qa-q's policy = %+v, want redact only", p)
 	}
-	if p := s.exitPolicy(ctx, "qa words", "", "qa-q"); !p.Redact {
+	if p := s.exitPolicy(ctx, "qa words", "", "qa-q"); !p.Redacts() {
 		t.Errorf("qa-q's exit policy = %+v, want redact", p)
 	}
-	if s.trackPolicy(ctx, "") != (TrackPolicy{}) || s.trackPolicy(ctx, SpaceHealth) != healthBefore ||
+	if s.trackPolicy(ctx, "") != (sceneuse.TrackPolicy{}) || s.trackPolicy(ctx, SpaceHealth) != healthBefore ||
 		!reflect.DeepEqual(s.infoTagFocus(ctx, SpaceHealth), focusBefore) || !slices.Equal(focusBefore, []string{categoryHealth}) {
 		t.Error("the main or the health space changed")
 	}

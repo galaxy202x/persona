@@ -15,7 +15,7 @@ func (d *DB) TasksKernelModuleUsage(ctx context.Context) (TasksKernelModuleUsage
 		EXISTS (SELECT 1 FROM pt_items)
 		OR EXISTS (SELECT 1 FROM todo_imports)
 		OR EXISTS (
-			SELECT 1 FROM todos t
+			SELECT 1 FROM `+todosTable+` t
 			WHERE t.kind <> 'concern' AND t.id NOT LIKE 'ask:%' AND NOT starts_with(t.id, 'todo_ask_')
 			AND (t.item_type = 'personal' OR (
 				t.item_type IS DISTINCT FROM 'task'
@@ -25,7 +25,7 @@ func (d *DB) TasksKernelModuleUsage(ctx context.Context) (TasksKernelModuleUsage
 		),
 		EXISTS (SELECT 1 FROM assistant_outside_directions)
 		OR EXISTS (SELECT 1 FROM tw_attention_prefs)
-		OR EXISTS (SELECT 1 FROM todos WHERE kind <> 'concern' AND part_of <> '')`).
+		OR EXISTS (SELECT 1 FROM `+todosTable+` WHERE kind <> 'concern' AND part_of <> '')`).
 		Scan(&usage.HasPersonalTodos, &usage.HasTaskWorkspace)
 	return usage, err
 }

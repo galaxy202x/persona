@@ -25,6 +25,9 @@ func Cut(s string, n int) string {
 // at its byte offset, and one with invalid bytes still has them replaced. An uncut s is kept as it is, invalid bytes
 // and all.
 func runePrefix(s string, n int) (string, bool) {
+	if n <= 0 {
+		return "", s != ""
+	}
 	if len(s) <= n { // n bytes are at most n runes
 		return s, false
 	}

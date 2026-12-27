@@ -471,6 +471,7 @@ const Namespace = "channel"
 // Methods the program calls on the hub, and the hub on the program.
 const (
 	MReceive = "receive" // program → hub: ReceiveParams
+	MPress   = "press"   // program → hub: wire.ChannelPressParams → wire.ChannelPressResult
 	MStatus  = "status"  // program → hub: StatusParams (a channel without a connector)
 	MSend    = "send"    // hub → program: SendParams → SendResult
 	MTyping  = "typing"  // hub → program: TypingParams
@@ -479,6 +480,9 @@ const (
 
 // CodeCannotSend: there is nowhere to send to yet (WeChat before the owner's first message).
 const CodeCannotSend = "cannot_send"
+
+// CodeNoButtons: the chat app took no buttons and nothing was sent: the question goes in text (ErrNoButtons here).
+const CodeNoButtons = wire.ChannelErrorCodeNoButtons
 
 // NormalizedModelOverride is a trimmed copy of o, or nil when o names nothing.
 func NormalizedModelOverride(o *wire.ChannelModelOverride) *wire.ChannelModelOverride {
@@ -583,6 +587,8 @@ type (
 		ReplyTo string `json:"reply_to,omitempty"`
 		// Images are sent after Text, only to a channel with ImagesOut.
 		Images []Blob `json:"images,omitempty"`
+		// Ask is a question's buttons, only to a channel with asks: buttons.
+		Ask *wire.ChannelAsk `json:"ask,omitempty"`
 	}
 	SendResult struct {
 		MessageID string `json:"message_id,omitempty"`
@@ -605,6 +611,9 @@ func InPlugin(method string) string { return Namespace + "." + method }
 
 // ErrCannotSend is what a program's Send says when there is nowhere to send to yet: the hub hears cannot_send.
 var ErrCannotSend = errors.New("nowhere to send to yet")
+
+// ErrNoButtons is what a send of a question with buttons says when nothing was sent since the chat app takes none.
+var ErrNoButtons = errors.New("the chat app takes no buttons")
 
 // Transport is a channel program's connector, as the hub calls it: Send, and Typing / Edit when it can.
 type Transport interface {

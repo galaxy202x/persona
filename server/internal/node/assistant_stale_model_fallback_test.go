@@ -453,9 +453,7 @@ while IFS= read -r line; do
   esac
 done
 `
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	replaceFakeClaude(t, script)
 
 	id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "first turn", nil, "", "", modelExecution{Fingerprint: "fp-default"})
 	if err != nil {
@@ -548,9 +546,7 @@ while IFS= read -r line; do
   esac
 done
 `
-			if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-				t.Fatal(err)
-			}
+			replaceFakeClaude(t, script)
 
 			writeFakeClaudeTranscript(t, f.n, claudeConversation)
 			f.n.state.put(claudeConversation, sessionState{
@@ -727,9 +723,7 @@ while IFS= read -r line; do
   esac
 done
 `
-		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), "bin", "claude"), []byte("#!/bin/sh\n"+script), 0o700); err != nil {
-			t.Fatal(err)
-		}
+		replaceFakeClaude(t, script)
 
 		id, err := f.n.assistantSend(context.Background(), "", t.TempDir(), "claude", "explicit pick", nil, "", "",
 			modelExecution{Model: "explicit-missing", Fingerprint: "fp-pick"})

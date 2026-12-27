@@ -224,6 +224,18 @@ func parseDiffGitHeader(line string) (string, string, error) {
 	if !strings.HasPrefix(rest, "a/") {
 		return "", "", errors.New("invalid diff --git header")
 	}
+	// When old and new paths are identical (the only form ParseSingleFilePatch permits),
+	// check the exact symmetric midpoint first so paths containing " b/" parse unambiguously.
+	if len(rest) >= 7 && (len(rest)-5)%2 == 0 {
+		mid := (len(rest) - 5) / 2
+		if rest[2+mid:2+mid+3] == " b/" {
+			p1 := rest[2 : 2+mid]
+			p2 := rest[2+mid+3:]
+			if p1 == p2 {
+				return p1, p2, nil
+			}
+		}
+	}
 	sep := strings.Index(rest, " b/")
 	if sep < 0 {
 		return "", "", errors.New("invalid diff --git header")
@@ -240,7 +252,10 @@ func parseFileHeaderPath(line, prefix string) (string, error) {
 	if !strings.HasPrefix(line, prefix) {
 		return "", fmt.Errorf("invalid file header (expected %s): %q", prefix, line)
 	}
-	p := strings.TrimPrefix(line, prefix)
+	// Git appends a single trailing tab to unquoted --- / +++ headers when a path contains spaces.
+	// Stripping only one trailing tab preserves rejection of embedded tabs, repeated tabs, and
+	// trailing timestamps in validateRelPath.
+	p := strings.TrimSuffix(strings.TrimPrefix(line, prefix), "\t")
 	if p == "" || p == "/dev/null" {
 		return "", errors.New("file creation or deletion patches are not allowed")
 	}

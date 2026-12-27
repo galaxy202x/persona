@@ -65,7 +65,7 @@ func NewV1(c V1Config) (core.Adapter, error) {
 		byLabel: map[string]v1Server{}, http: c.HTTP, now: c.Now, redact: &core.Redactor{}}
 	if a.http == nil {
 		pin := strings.TrimSpace(c.PinSHA256)
-		if pin != "" && !validPin(pin) {
+		if pin != "" && !core.ValidPin(pin) {
 			return nil, core.Failed("The certificate fingerprint is not a SHA-256 fingerprint (64 hex digits).")
 		}
 		a.http = core.NewHTTPClient(core.HTTPOptions{PinSHA256: pin})

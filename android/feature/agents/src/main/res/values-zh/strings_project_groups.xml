@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_groups_manage">管理项目分组</string>
+    <string name="agents_groups_move">移动</string>
+    <string name="agents_groups_create">新建</string>
+    <string name="agents_groups_rename">重命名</string>
+    <string name="agents_groups_project">项目</string>
+    <string name="agents_groups_choose_project">选择项目</string>
+    <string name="agents_groups_destination">移至</string>
+    <string name="agents_groups_parent">上级分组</string>
+    <string name="agents_groups_top_level">顶层</string>
+    <string name="agents_groups_group">分组</string>
+    <string name="agents_groups_choose">选择分组</string>
+    <string name="agents_groups_current">当前分组 · %1$s</string>
+    <string name="agents_groups_ungrouped">不分组</string>
+    <string name="agents_groups_name">分组名称</string>
+    <string name="agents_groups_protected">含有钩子、子分组、文件夹或隐藏项目的分组无法删除。</string>
+    <string name="agents_groups_empty">暂无分组。选择“新建”创建分组。</string>
+    <string name="agents_groups_move_project">移动项目</string>
+    <string name="agents_groups_ungroup">移出分组</string>
+    <string name="agents_groups_create_group">新建分组</string>
+    <string name="agents_groups_delete_group">删除分组…</string>
+    <string name="agents_groups_delete_title">删除“%1$s”？</string>
+    <string name="agents_groups_reading">正在获取项目分组…</string>
+    <string name="agents_groups_updating">正在更新项目分组…</string>
+    <string name="agents_groups_reload">更改尚未确认，请刷新并检查当前分组后再编辑。</string>
+    <string name="agents_groups_refresh">刷新分组</string>
+    <string name="agents_groups_saved">项目分组已更新</string>
+    <string name="agents_groups_search">搜索名称或路径</string>
+    <string name="agents_groups_no_match">没有匹配项</string>
+    <plurals name="agents_groups_delete_explanation">
+        <item quantity="other">将删除该分组及其偏好设置，%1$d 个项目将移出分组。所有项目和文件都会保留。</item>
+    </plurals>
+</resources>

@@ -31,6 +31,7 @@ var wantTools = []string{
 	"household_restock", "household_purchase", "household_chore_done", "household_remove",
 	"household_import_preview", "household_import_list", "household_import_apply", "household_import_undo",
 	"household_import_discard", "household_advise",
+	"household_meal_update",
 }
 
 // readTools are the tools that never change the data; the manifest allows exactly these.
@@ -45,6 +46,7 @@ var destructiveTools = map[string]bool{
 	"household_save": true, "household_use": true, "household_purchase": true,
 	"household_chore_done": true, "household_remove": true,
 	"household_import_apply": true, "household_import_undo": true,
+	"household_meal_update": true,
 }
 
 // wantRequired is the required arguments of each tool.
@@ -64,6 +66,7 @@ var wantRequired = map[string][]string{
 	"household_import_undo":    nil,
 	"household_import_discard": {"draft_id"},
 	"household_advise":         nil,
+	"household_meal_update":    {"action", "revision"},
 }
 
 // ---- JSON helpers ----

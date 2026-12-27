@@ -94,7 +94,7 @@ func (database *DB) Appointment(ctx context.Context, owner assistantwire.Appoint
 			WHEN a.updated_at IS DISTINCT FROM t.updated_at THEN true
 			WHEN a.projected_todo_id IS NULL THEN (a.title,a.due_at,a.done_at) IS NOT DISTINCT FROM (t.title,t.due_at,t.done_at)
 			ELSE (a.title,a.due_at,a.done_at) IS DISTINCT FROM (t.title,t.due_at,t.done_at) END
-			FROM todo_appointments a LEFT JOIN todos t ON t.id=a.todo_id AND t.item_type='personal' AND t.origin=''
+			FROM todo_appointments a LEFT JOIN `+todosTable+` t ON t.id=a.todo_id AND t.item_type='personal' AND t.origin=''
 				AND (a.projected_todo_id IS NULL OR a.projected_todo_id=t.id)
 			WHERE a.installation=$1 AND a.installed_at=$2 AND a.external_ref=$3`, owner.StorageID, owner.InstalledAt, ref).
 			Scan(&row.Binding, &row.Approval, &row.TodoID, &row.Title, &row.DueAt, &row.UpdatedAt, &row.Done, &standalone, &reconcile)
@@ -156,7 +156,7 @@ func (database *DB) AppointmentConflicts(ctx context.Context, except wire.Appoin
 		SELECT due_at FROM todo_appointments WHERE todo_id IS NULL AND projected_todo_id=''
 			AND done_at IS NULL AND due_at >= $1 AND due_at < $2 AND binding <> $3
 		UNION
-		SELECT due_at FROM todos t WHERE done_at IS NULL AND due_at >= $1 AND due_at < $2
+		SELECT due_at FROM `+todosTable+` t WHERE done_at IS NULL AND due_at >= $1 AND due_at < $2
 		AND NOT EXISTS (SELECT FROM todo_appointments a WHERE a.todo_id=t.id AND t.item_type='personal' AND t.origin=''
 			AND a.binding=$3 AND (a.projected_todo_id IS NULL OR a.projected_todo_id=t.id)) ORDER BY due_at)`, start, end, except).Scan(&times)
 	return times, err

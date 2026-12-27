@@ -2,6 +2,7 @@ package capturelive
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -68,6 +69,16 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 		return
 	}
 	stale := out != nil && out.Status == docwriter.StatusStale
+	var meeting *putMeetingWire
+	if docs, ok := s.docs.(capturedDocs); ok && req.Capture != nil {
+		// What is stored of the capture, which keeps whom the meeting is for once, whatever a later upload says: the
+		// bot goes by it.
+		var kept captureWire
+		st, err := docs.ReadRecordingState(r.Context(), id)
+		if err == nil && len(st.Capture) > 0 && json.Unmarshal(st.Capture, &kept) == nil {
+			meeting, req.Capture = &putMeetingWire{Capture: st.Capture}, &kept
+		}
+	}
 
 	s.recMu.Lock()
 	st := s.getLocked(id, true, now)
@@ -112,6 +123,9 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 			st.complete = true
 		}
 		st.duration = req.Duration
+		st.language = req.Language
+		st.calendar = req.Calendar
+		st.transcription = req.Transcription
 		st.attendance = req.Attendance
 		if req.Capture != nil {
 			st.capture = *req.Capture
@@ -126,14 +140,19 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 			st.attendance = req.Room.Attendance
 			st.room = &roomViewWire{State: "ready"}
 		}
-		if len(req.Segments) > 0 {
-			st.live = append(st.live, toLiveSegments(req.Segments)...)
-			st.liveNext = len(st.live)
+		if out != nil {
+			// What is stored, which an unknown role or a mode decided before makes another than what was asked.
+			st.attendance = out.Attendance
+			st.transcription = out.Transcription
 		}
+		st.uploadRevision, st.segments = req.Revision, req.Segments
 		st.updatedAt = now
 	}
 	rec := *st
 	s.recMu.Unlock()
+	if !stale && rec.transcription == docwriter.TranscriptionHub {
+		s.deviceUploaded(r.Context(), id)
+	}
 
 	resp := putResponse{
 		Status:        "stored",
@@ -146,6 +165,7 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 		TitleDue:      false,
 		Transcription: req.Transcription,
 		Stopped:       rec.stopped,
+		Meeting:       meeting,
 	}
 	if out != nil {
 		resp.Status = string(out.Status)
@@ -156,15 +176,21 @@ func (s *Service) handlePut(w http.ResponseWriter, r *http.Request, id string) {
 		resp.Complete = out.Complete
 		resp.TitleDue = out.TitleDue
 	}
+	if out != nil && !stale {
+		resp.AttendanceProblem = out.AttendanceProblem
+		resp.Room = out.Room
+		resp.Transcription = out.Transcription
+		resp.TranscriptionProblem = out.TranscriptionProblem
+	}
 	if resp.Status == "" {
 		resp.Status = "stored"
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
 
-// persistPut maps the wire body onto the docwriter PutRecording request. The
-// mapping is best-effort structural: the extension's materialalgo cleaning
-// owns validation and normalization.
+// persistPut maps the wire body onto the docwriter PutRecording request, whole: the extension's materialalgo cleaning
+// owns validation and normalization. Not stored, as before: a segment's source and speaker (the hub's own to say), and
+// next, day_full, room_problem and transcription_problem, which are the writer's answers.
 func (s *Service) persistPut(ctx context.Context, id string, req putRequest) (*docwriter.WriteOutcome, error) {
 	if s.docs == nil {
 		return nil, nil
@@ -176,6 +202,13 @@ func (s *Service) persistPut(ctx context.Context, id string, req putRequest) (*d
 		Title:     req.Title,
 		Language:  req.Language,
 		Kind:      materialalgo.UploadKind(req.Kind),
+		Bookmarks: req.Bookmarks,
+		Spoken:    req.Spoken,
+		Calendar:  (*materialalgo.Calendar)(req.Calendar),
+		Day:       req.Day,
+		TZ:        req.TZ,
+		Part:      req.Part,
+		Coverage:  req.Coverage,
 		Next:      req.Next,
 		DayFull:   req.DayFull,
 	}
@@ -199,16 +232,20 @@ func (s *Service) persistPut(ctx context.Context, id string, req putRequest) (*d
 			OwnerAskedAt:  req.Capture.OwnerAskedAt,
 		}
 	}
-	if req.Attendance != "" {
-		// Attendance is carried by the room/meta mapping in the host adapter;
-		// the neutral Upload has no top-level attendance field.
-		_ = req.Attendance
-	}
 	pReq := docwriter.PutRecordingRequest{
-		ID:       docwriter.RecordID(id),
-		Upload:   up,
-		Complete: req.Complete,
-		Duration: req.Duration,
+		ID:               docwriter.RecordID(id),
+		Upload:           up,
+		Complete:         req.Complete,
+		Duration:         req.Duration,
+		Attendance:       req.Attendance,
+		AttendingSession: req.AttendingSession,
+		Transcription:    req.Transcription,
+	}
+	if req.Private != nil {
+		pReq.PrivateSet, pReq.Private = true, *req.Private
+	}
+	if req.Room != nil {
+		pReq.Room = &docwriter.RoomUpload{Attendance: req.Room.Attendance, Bad: req.Room.Bad}
 	}
 	if req.EndedAt != nil {
 		pReq.EndedAt = *req.EndedAt
@@ -216,6 +253,11 @@ func (s *Service) persistPut(ctx context.Context, id string, req putRequest) (*d
 	out, err := s.docs.PutRecording(ctx, pReq)
 	if err != nil {
 		return nil, mapDocError(err)
+	}
+	if tl, ok := docwriter.ParseTimeline(req.Timeline); ok && out.Status == docwriter.StatusStored {
+		if err := s.docs.MergeTranscriptionTimeline(ctx, id, &tl); err != nil {
+			return nil, mapDocError(err)
+		}
 	}
 	return out, nil
 }

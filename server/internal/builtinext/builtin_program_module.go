@@ -8,21 +8,20 @@ package builtinext
 // RegisterBuiltinProgramModule, exactly as they populate the program and standard-extension registries above.
 //
 // Ownership and build presence are two facts. The program->module ownership is a stable product fact and is registered
-// from a build-tag-free composition file, so a trimmed hub (persona_core_only / persona_without_computer_use) still
-// knows that ego/cua belong to computer-use. The provider itself registers presence through
-// RegisterBuiltinProgramModulePresent only from the tagged file that links it; a trimmed build excludes that file, so
-// the owner is known but reads as absent and Core withdraws the surfaces instead of falling back to "no owner, always
-// on".
+// from a build-tag-free composition file, so a trimmed hub (persona_core_only / persona_without_computer_use /
+// persona_without_phone_extra) still knows that ego/cua belong to computer-use and iphone to phone-extra. The provider
+// itself registers presence through RegisterBuiltinProgramModulePresent only from the tagged file that links it; a
+// trimmed build excludes that file, so the owner is known but reads as absent and Core withdraws the surfaces instead
+// of falling back to "no owner, always on".
 //
 // It lives in this neutral package rather than in internal/extmgr so the composition root can register without
 // importing extmgr. That edge would reverse package initialization in extmgr's re-executed connector fixture: the
 // fixture child runs its registration init from the extmgr test package, which would then initialize before
 // modules/all and therefore before the GitHub program was registered.
 //
-// The "iphone" -> "phone-extra" and "imessage" -> "imessage" pairings predate this seam and remain defaults until
-// their own composition roots move onto RegisterBuiltinProgramModule; their behavior is unchanged. They are not
-// presence-tracked here because extmgr's module gate (programModuleOn) only consults this registry for the
-// seam-migrated ego/cua programs.
+// The "imessage" -> "imessage" pairing predates this seam and remains a default until its own composition root moves
+// onto RegisterBuiltinProgramModule; its behavior is unchanged. It is not presence-tracked here because extmgr's module
+// gate (programModuleOn) only consults this registry for the seam-migrated ego, cua and iphone programs.
 
 import (
 	"sync"
@@ -33,7 +32,6 @@ import (
 var (
 	builtinProgramModuleMu sync.RWMutex
 	builtinProgramModules  = map[string]string{
-		"iphone":   "phone-extra",
 		"imessage": "imessage",
 	}
 	// builtinProgramModulePresent names the owner modules whose provider is compiled into this binary. A module absent

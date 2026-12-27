@@ -65,6 +65,7 @@ For implementation details, use the module guide and linked source. [Plans](#pla
 - [`docs/operations/core-install.md`](operations/core-install.md) Install and update Persona Core alone
 - [`docs/operations/docker.md`](operations/docker.md) Run the hub on Docker or a NAS
 - [`docs/operations/link.md`](operations/link.md) Connect your computers with Persona Link
+- [`docs/operations/harmonyos.md`](operations/harmonyos.md) Run Persona Link in HiShell on a HarmonyOS PC
 - [`docs/operations/persona-link-install.md`](operations/persona-link-install.md) Install the Mac connector independently
 - [`docs/operations/mac-node-signing.md`](operations/mac-node-signing.md) Preserve Mac privacy permissions across node updates
 - [`docs/operations/windows.md`](operations/windows.md) Run a node on Windows
@@ -440,6 +441,7 @@ Check the corresponding guide and source to see which phases have shipped. The [
 - [`docs/plans/plan-inbox-vertical-slice.md`](plans/plan-inbox-vertical-slice.md) Inbox domain
 - [`docs/plans/plan-derived-counts.md`](plans/plan-derived-counts.md) Manager-owned counts
 - [`docs/plans/plan-extensions.md`](plans/plan-extensions.md) Extension architecture
+- [`docs/plans/plan-feature-placement.md`](plans/plan-feature-placement.md) Which features become extensions, modules or stay in Core
 - [`docs/plans/plan-connectors.md`](plans/plan-connectors.md) Connector architecture
 - [`docs/plans/plan-lark-cli.md`](plans/plan-lark-cli.md) Lark CLI
 - [`docs/plans/plan-discord.md`](plans/plan-discord.md) Discord

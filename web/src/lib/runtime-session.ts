@@ -17,13 +17,13 @@ function normalizeArchivedRow(row: Session): Session {
 
 export class UnsupportedSessionLookup extends Error {}
 
-export async function exactSession(mid: string, sid: string, signal?: AbortSignal, manager?: string): Promise<Session | undefined> {
-  return (await exactLookup(mid, sid, signal, manager)).row;
+export async function exactSession(mid: string, sid: string, signal?: AbortSignal, manager?: string, mode: "detail" | "delivery" = "detail"): Promise<Session | undefined> {
+  return (await exactLookup(mid, sid, signal, manager, mode === "delivery")).row;
 }
 
 /** Only a fresh, exact answer can authorize a send. A missing row must never open an archived prefix match. */
 export async function deliverySession(mid: string, sid: string, manager: string): Promise<Session | undefined> {
-  return (await exactLookup(mid, sid, undefined, manager, true)).row;
+  return exactSession(mid, sid, undefined, manager, "delivery");
 }
 
 /** exactSession's row, the revision of the index it was read at, and whether `/info` proved a live unlisted session. */

@@ -69,7 +69,7 @@ export function TaskDetailSections(s: Sections) {
   </div>;
   if (!s.tab) return (
     <div className="tasks-core-detail-body">
-      {s.header}{s.notes}{s.glance}{s.storyDiagram}{s.attention}{story}{s.progress}{s.wait}{s.blockers}{s.blocks}{s.communication}
+      {s.header}{s.notes}{s.glance}{s.attention}{s.storyDiagram}{story}{s.progress}{s.wait}{s.blockers}{s.blocks}{s.communication}
       {s.sources}{s.agents}{s.externalRun}{s.images}
       {s.quickAdd}{s.relations}{s.history}{s.events}{s.dates}
     </div>
@@ -84,8 +84,8 @@ export function TaskDetailSections(s: Sections) {
       {s.header}
       {s.notes}
       {s.glance}
-      {s.storyDiagram}
       {s.attention}
+      {s.storyDiagram}
       {story}
       <Tabs<DetailTab> label={t("tasks-core.detail_tabs")} idBase={idBase} value={s.tab} onChange={s.onTab}
         items={[

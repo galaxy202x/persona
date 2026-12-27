@@ -379,7 +379,7 @@ COLLECTIONS = FILTERED | {'menus', 'destinationMenuItems', 'pinnedChatActions', 
 
 # These wrappers are meaningful inside a declared host. Keep searching their content for nested controls.
 POSITIONAL_ACTIONS = {'hoverDeckPill': (2, 3), 'shortcut': (1, 4), 'setOnClickPendingIntent': (0, 1),
-                      'CapsuleControl': (1, 2)}
+                      'CapsuleControl': (1, 2), 'AgentTreeHeader': (0, 2), 'AgentBotRow': (0, 4)}
 HOST_CONTROLS = {'MenuRow', 'SidebarPageEntry', 'SidebarPageRow', 'SidebarMoreToggleRow', 'JMenu',
                  'selectable', 'AssistPickerChip', 'startActivityAndCollapse', 'setContentIntent', 'addAction'}
 

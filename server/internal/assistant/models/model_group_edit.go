@@ -31,6 +31,7 @@ type ModelGroupPreparation struct {
 	inheritedAfter               bool
 	unchanged                    bool
 	apiWarning                   string
+	saved                        func(context.Context) // after a batch of settings wrote it, nil for nothing
 }
 
 func (p ModelGroupPreparation) Purpose() ModelPurpose               { return p.purpose }
@@ -124,6 +125,9 @@ func (c *Component) prepareModelGroupPatchLocked(ctx context.Context, id string,
 	}
 	out.patch, out.providerRequired, out.strictList = in, providerRequired, strictList
 	out.purpose, out.before, out.inheritedBefore = p, p.Effective, !BindingOverridden(p.Override)
+	if p.ID == "assistant" {
+		out.saved = func(ctx context.Context) { c.choiceChanged(ctx, "") }
+	}
 	b, err := PatchModel(p.Override, in)
 	if err != nil {
 		return out, err

@@ -269,6 +269,14 @@ func antigravityFoldTargets(accounts []proto.UsageAccount, now time.Time) map[an
 	return targets
 }
 
+// DisplayUsageAccounts is accounts (UsageAccounts, or the usage manager's merged list) as they are shown at now: an
+// Antigravity allowance read both on a computer and by an external source is one row. The usage panel's answer and the
+// assistant's live snapshot both list these; scheduling reads the accounts as they are. accounts is not changed, but
+// the rows share memory with it and must not be written into.
+func DisplayUsageAccounts(accounts []proto.UsageAccount, now time.Time) []proto.UsageAccount {
+	return reconcileAntigravityUsage(accounts, now)
+}
+
 // Reconcile the display response on copies so that the scheduler still sees the gateway inventory.
 func reconcileAntigravityUsage(accounts []proto.UsageAccount, now time.Time) []proto.UsageAccount {
 	targets := antigravityFoldTargets(accounts, now)

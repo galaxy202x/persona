@@ -101,7 +101,7 @@ export interface ConversationHome {
  * Where conversation sid runs (opened from an inbox item's hand-off, a link, the palette, a to-do's origin, or a reload of
  * any of these), or null for the current assistant's own, on its computer: its own list has it, or nothing says
  * otherwise. Else the row the hub gave for it (the exact lookup ChatView makes puts it in the store; a hub with the
- * paged list pushes no rows), a hand-off this tab made (lib/outbox.ts adoptConversation), and last what its address
+ * paged list pushes no rows), a hand-off this tab made (lib/outbox-ask.ts adoptConversation), and last what its address
  * names (`?machine=`, `?manager=`): what this tab noted is gone after a reload or in a new tab, the address is not.
  */
 export function conversationHome(sid: string, shown: string, assistant: AssistantInfo | null, sessions: Record<string, Session[]>, routed: RoutedConversation = {}): ConversationHome | null {
@@ -195,6 +195,7 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
   // only there), and before the first list arrives a cold start waits instead of mounting the writer chat.
   const healthArchive = useStore((s) => {
     if (!sid || fresh || !healthModuleOff()) return "";
+    if (s.assistant?.main === sid) return "";
     let row: Session | undefined;
     for (const list of Object.values(s.sessions)) {
       row = list.find((x) => x.session_id === sid);
@@ -202,7 +203,7 @@ export function PersonaAssistant({ sid, fresh, routed, at, onToggleSidebar }: { 
     }
     row ??= s.sessionSummaries.find((x) => x.session_id === sid) ?? s.assistant?.conversations.find((x) => x.session_id === sid);
     if (row?.assistant && row.space && healthReadOnly(row.space)) return row.space;
-    return !row && !s.loaded && healthModuleOff(true) ? "wait" : "";
+    return !row && !s.loaded && !adoptedConversation(sid) ? "wait" : "";
   });
   useEffect(() => {
     if (healthArchive && healthArchive !== "wait" && sid) navigate(spacePage(healthArchive, sid, at), true);

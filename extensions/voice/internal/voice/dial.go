@@ -41,6 +41,7 @@ var directClient = &http.Client{
 		DialTLSContext:        dialTLS,
 		MaxIdleConns:          100,
 		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: time.Second,
 	},
 }

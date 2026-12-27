@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { agentHandoffText } from "./agent-handoff";
 import { buildSpaces } from "./agent-groups";
-import { isPinned, isSpacePinned, movedPin, pinnedSessions, pinsOf, togglePin, toggleSpacePin } from "./pins";
+import { isPinned, isSpacePinned, pinnedSessions, pinsOf } from "./pins";
+import { movedPin, togglePin, toggleSpacePin } from "./pin-moves";
 import type { Session } from "./types";
 
 const session = (id: string, patch: Partial<Session> = {}): Session => ({

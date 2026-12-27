@@ -13,6 +13,9 @@ type storedLayout struct {
 	Revision  assistantwire.UIPlacementRevision                          `json:"revision"`
 	Baseline  []settingshape.Preserving[storedBucket]                    `json:"baseline"`
 	Overrides []settingshape.Preserving[storedBucket]                    `json:"overrides"`
+	// WebTemplate is the built-in arrangement Web shows in place of its own choices. Baseline and Overrides then hold
+	// the custom arrangement, untouched. Absent means those choices are in effect.
+	WebTemplate assistantwire.UIPlacementTemplate `json:"web_template,omitempty"`
 	// Timeline is an optional scene section in the same row and revision. Legacy writes carry the pointer forward
 	// unchanged; timeline writes replace it through the preserving merge in timeline.go.
 	Timeline *settingshape.Preserving[storedTimelineSection] `json:"timeline,omitempty"`
@@ -30,6 +33,9 @@ type storedProtectedUndo struct {
 	Previous          json.RawMessage                   `json:"previous"`
 	// TimelineOnly marks an adoption that touched no legacy background leaf, so its undo bypasses the profile bridge.
 	TimelineOnly bool `json:"timeline_only,omitempty"`
+	// PreviousFold records the public owner's legacy fold boolean before first timeline takeover so undoing
+	// takeover restores both the unadopted layout image and the original fold value together.
+	PreviousFold *bool `json:"previous_fold,omitempty"`
 }
 
 type storedBucket struct {

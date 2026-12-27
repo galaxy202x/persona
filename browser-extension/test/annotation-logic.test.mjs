@@ -228,3 +228,122 @@ test("annotationGate blocks only on its own switch or URL rules, with a reason",
   // URL block wins only when the annotate switch itself is on.
   assert.equal(A.annotationGate({ annotateEnabled: false, urlAllowed: false }).reason, "disabled");
 });
+
+test("dotted CSS classes stay intact across cssSelectorFor, elementPath, and elementBadge", () => {
+  const prevCSS = globalThis.CSS;
+  globalThis.CSS = { escape: (v) => String(v).replace(/([.:])/g, "\\$1") };
+  try {
+    const child = tree("div");
+    child.classList = ["gap-3.5", "sm:px-2.5"];
+    const parent = tree("section", {}, [child]);
+    parent.classList = ["py-0.5"];
+    assert.equal(A.cssSelectorFor(child), "section.py-0\\.5 > div.gap-3\\.5.sm\\:px-2\\.5");
+    assert.equal(A.elementPath(child), "section.py-0\\.5 > div.gap-3\\.5");
+    assert.equal(A.elementBadge(child, { width: 100, height: 24 }), "div.gap-3.5 · 100×24");
+  } finally {
+    if (prevCSS === undefined) delete globalThis.CSS;
+    else globalThis.CSS = prevCSS;
+  }
+});
+
+test("formatAnnotationMessage keeps Viewport rect for single-entry targets[], cleanText preserves surrogate pairs, and normalizeRect guards non-finite bounds", () => {
+  const text = A.formatAnnotationMessage({
+    title: "T",
+    url: "https://example.com",
+    comment: "one target via array",
+    targets: [
+      { tag: "button", path: "main > button.cta", selector: "button.cta", text: "Save", rect: { x: 12, y: 34, width: 88, height: 32 } },
+    ],
+    kind: "element",
+  });
+  assert.match(text, /Viewport rect: x=12, y=34, width=88, height=32/);
+
+  // Surrogate pair at truncation boundary must not produce an unpaired lone surrogate.
+  const truncated = A.cleanText("ab🚀cd", 3);
+  assert.equal(truncated, "ab🚀…");
+  assert.equal(truncated.isWellFormed(), true);
+
+  // Non-finite coordinates or viewport bounds must never produce NaN or Infinity.
+  assert.deepEqual(
+    A.normalizeRect({ x: Number.POSITIVE_INFINITY, y: -5 }, { x: 10, y: Number.NaN }, Number.NaN, 100),
+    { x: 0, y: 0, width: 0, height: 0 },
+  );
+  assert.deepEqual(
+    A.normalizeRect({ x: 5, y: 10 }, { x: 25, y: 40 }, 100, 100),
+    { x: 5, y: 10, width: 20, height: 30 },
+  );
+});
+
+test("computeComposerPosition fits short and narrow viewports and flips above when needed", () => {
+  // Normal tall viewport: place below target rect.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    }),
+    { left: 112, top: 172 },
+  );
+
+  // Target near bottom of tall viewport: flip above the target rather than overlapping it.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 600, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    }),
+    { left: 112, top: 288 },
+  );
+
+  // Medium-short viewport (vh=360, h=300): relax minTop=70 down to 48 so bottom stays at vh-12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 360,
+    }),
+    { left: 112, top: 48 },
+  );
+
+  // Very short viewport (vh=300, docked DevTools / split screen): drop top to margin=12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 100, y: 120, width: 80, height: 40 },
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+    }),
+    { left: 112, top: 12 },
+  );
+
+  // Narrow viewport (vw=320): effective width capped to vw-24=296, left clamped to 12.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: { x: 250, y: 100, width: 40, height: 20 },
+      panelWidth: 360,
+      panelHeight: 240,
+      viewportWidth: 320,
+      viewportHeight: 600,
+    }),
+    { left: 12, top: 132 },
+  );
+
+  // Null rect (e.g. collapsed multi-select elements): finite fallback inside viewport.
+  assert.deepEqual(
+    A.computeComposerPosition({
+      rect: null,
+      panelWidth: 360,
+      panelHeight: 300,
+      viewportWidth: 1000,
+      viewportHeight: 300,
+    }),
+    { left: 500, top: 12 },
+  );
+});

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"pgregory.net/rapid"
 )
 
 // stateTables are the tables of T3 Code 0.1.11's state database a thread's read state is read from.
@@ -297,4 +299,89 @@ func TestVisitsAreReadAgainWhenARunChangesOrAfterAWhile(t *testing.T) {
 	if v.failed != "" || time.Since(v.at) > time.Minute {
 		t.Fatalf("after a read with no rows: failed %q, at %v", v.failed, v.at)
 	}
+}
+
+func TestVisitsWhitespaceShortStatusesBackwardClockAndDEL(t *testing.T) {
+	ctx := context.Background()
+
+	// Whitespace-only output (e.g. "\n" from sqlite3 -json on 0 rows) is valid empty result.
+	got, err := visitsRead(ctx, "SELECT 1;", func(context.Context, string) (json.RawMessage, error) {
+		return json.RawMessage(" \n\t "), nil
+	})
+	if err != nil || len(got) != 0 {
+		t.Fatalf("visitsRead(whitespace) = (%v, %v), want empty map and nil error", got, err)
+	}
+
+	// DEL (0x7f) must be excluded from single-line SQL queries like other ASCII control bytes.
+	if q := visitsQueryOf([]string{"bad\x7fid"}); q != "" {
+		t.Fatalf("visitsQueryOf(DEL) = %q, want empty", q)
+	}
+
+	// Shorter statuses slice and nil logf must not panic, and a backward clock step must not suppress refresh.
+	reads := 0
+	var v Visits
+	v.Refresh(ctx, []string{"run-1", "run-2"}, []string{"completed"}, func(context.Context, string) (json.RawMessage, error) {
+		reads++
+		return nil, errors.New("boom")
+	}, nil)
+	if reads != 1 {
+		t.Fatalf("reads after first Refresh = %d, want 1", reads)
+	}
+
+	// Simulate wall clock stepping backward relative to v.at.
+	v.at = time.Now().Add(time.Minute)
+	v.Refresh(ctx, []string{"run-1", "run-2"}, []string{"completed"}, func(context.Context, string) (json.RawMessage, error) {
+		reads++
+		return json.RawMessage(" \n"), nil
+	}, nil)
+	if reads != 2 {
+		t.Fatalf("reads after backward clock step = %d, want 2", reads)
+	}
+}
+
+func TestRapidVisitsRefreshAndQuery(t *testing.T) {
+	ctx := context.Background()
+	rapid.Check(t, func(rt *rapid.T) {
+		idGen := rapid.SampledFrom([]string{"", "run-1", "run'2", "bad\nid", "bad\x7fid", "run-3"})
+		nRuns := rapid.IntRange(0, 4).Draw(rt, "nRuns")
+		nStatuses := rapid.IntRange(0, 4).Draw(rt, "nStatuses")
+		runs := make([]string, nRuns)
+		for i := range runs {
+			runs[i] = idGen.Draw(rt, "run")
+		}
+		statuses := make([]string, nStatuses)
+		for i := range statuses {
+			statuses[i] = rapid.SampledFrom([]string{"completed", "running", "idle"}).Draw(rt, "st")
+		}
+
+		q := visitsQueryOf(runs)
+		if strings.ContainsFunc(q, func(r rune) bool { return r < ' ' || r == 0x7f }) {
+			rt.Fatalf("visitsQueryOf(%q) emitted control/DEL rune: %q", runs, q)
+		}
+
+		var v Visits
+		reads := 0
+		resp := rapid.SampledFrom([]string{"", " ", "\n", "[]", `[{"runId":"run-1","endedAt":"2026-12-04T10:00:00Z","visitedAt":"2026-12-04T10:05:00Z"}]`}).Draw(rt, "resp")
+		v.Refresh(ctx, runs, statuses, func(context.Context, string) (json.RawMessage, error) {
+			reads++
+			return json.RawMessage(resp), nil
+		}, nil)
+		if q == "" && reads != 0 {
+			rt.Fatalf("empty query triggered %d reads", reads)
+		}
+		if q != "" {
+			if reads != 1 {
+				rt.Fatalf("initial Refresh reads = %d, want 1", reads)
+			}
+			// Backward clock jump must trigger another read on identical inputs.
+			v.at = time.Now().Add(time.Minute)
+			v.Refresh(ctx, runs, statuses, func(context.Context, string) (json.RawMessage, error) {
+				reads++
+				return json.RawMessage(resp), nil
+			}, nil)
+			if reads != 2 {
+				rt.Fatalf("backward clock step did not refresh: reads = %d, want 2", reads)
+			}
+		}
+	})
 }

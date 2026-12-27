@@ -1,4 +1,3 @@
-//persona:layer library
 package outboundonce
 
 import (
@@ -186,8 +185,8 @@ func NewProposal(self, tool, text, summary string, input json.RawMessage, deskto
 	return Proposal{self, tool, text, summary, input, desktop}
 }
 
-func (p Proposal) Key(space, source, machine, session string) string {
-	scope := []string{space, source, string(p.input), machine, session}
+func (p Proposal) Key(space, machine, session string) string {
+	scope := []string{space, string(p.input), machine, session}
 	if row := p.desktop; row != nil {
 		scope = append(scope, row.Manager, row.SourceInstanceID, row.SourceThreadID)
 	}
@@ -196,8 +195,8 @@ func (p Proposal) Key(space, source, machine, session string) string {
 
 // ConfirmProposal scopes new desktop agent_send approvals to one assignment attempt so closing the task
 // cannot allow an identical later assignment to bypass a fresh owner decision.
-func (o *Once) ConfirmProposal(ctx context.Context, p Proposal, space, source, machine, session string, ask func() (bool, string, error)) (bool, string, error) {
-	key := p.Key(space, source, machine, session)
+func (o *Once) ConfirmProposal(ctx context.Context, p Proposal, space, machine, session string, ask func() (bool, string, error)) (bool, string, error) {
+	key := p.Key(space, machine, session)
 	if p.desktop != nil && p.tool == "agent_send" {
 		return o.ConfirmOnce(ctx, key, ask)
 	}

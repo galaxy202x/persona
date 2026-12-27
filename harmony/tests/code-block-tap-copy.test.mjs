@@ -39,6 +39,11 @@ test('a tap counts only where it went down, before a long press, and not on the 
   assert.equal(codeTapCopies(press, 100, 200, 10_120, false, 10_120 - CODE_TAP_AFTER_SELECTION_MS), false,
     'the tap that just cleared a selection');
   assert.equal(codeTapCopies(press, 100, 200, 10_120, false, 10_120 - CODE_TAP_AFTER_SELECTION_MS - 1), true);
+  // Negative duration (clock stepped backward or stale press) and non-finite inputs must not copy.
+  assert.equal(codeTapCopies(press, 100, 200, 9_900, false, 0), false, 'negative hold duration must not count as a tap');
+  assert.equal(codeTapCopies(press, Number.NaN, 200, 10_120, false, 0), false, 'non-finite coordinate must not copy');
+  // Unset selectionClearedAt (0) must not block valid taps at low timestamps (at <= 300ms).
+  assert.equal(codeTapCopies({ x: 10, y: 20, at: 100 }, 11, 21, 180, false, 0), true);
 });
 
 test('a tap on a reply code block copies it through the Copy button path; drags, long presses and selections do not', async (t) => {

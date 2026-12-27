@@ -1,0 +1,108 @@
+{
+  "string": [
+    {
+      "name": "role_pipeline_attention_needs_owner",
+      "value": "需你手动处理"
+    },
+    {
+      "name": "role_pipeline_attention_auto",
+      "value": "自动处理中"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent",
+      "value": "{role} 正在处理"
+    },
+    {
+      "name": "role_pipeline_handler_stage_agent_plain",
+      "value": "阶段 Agent 正在处理"
+    },
+    {
+      "name": "role_pipeline_handler_supervisor",
+      "value": "主管正在处理"
+    },
+    {
+      "name": "role_pipeline_handler_external_wait",
+      "value": "等待外部事项"
+    },
+    {
+      "name": "role_pipeline_handler_owner",
+      "value": "等待你处理"
+    },
+    {
+      "name": "role_pipeline_handler_retry",
+      "value": "自动重试 {count}/{max}"
+    },
+    {
+      "name": "role_pipeline_technical_details",
+      "value": "技术详情"
+    },
+    {
+      "name": "role_pipeline_recovery_title",
+      "value": "恢复操作"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_stage",
+      "value": "重试当前阶段"
+    },
+    {
+      "name": "role_pipeline_recovery_retry_start",
+      "value": "重新开始"
+    },
+    {
+      "name": "role_pipeline_recovery_nudge_receipt",
+      "value": "催一下进度"
+    },
+    {
+      "name": "role_pipeline_recovery_unblock",
+      "value": "解除阻塞"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_review",
+      "value": "跳过评审"
+    },
+    {
+      "name": "role_pipeline_recovery_handoff_supervisor",
+      "value": "交给主管处理"
+    },
+    {
+      "name": "role_pipeline_recovery_archive",
+      "value": "归档流水线"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_title",
+      "value": "跳过评审？"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_message",
+      "value": "Persona 会直接把这个流水线标记为完成，不再等待评审；已有工作和回执都会保留。"
+    },
+    {
+      "name": "role_pipeline_recovery_skip_confirm",
+      "value": "确认跳过评审"
+    },
+    {
+      "name": "role_pipeline_recovery_done",
+      "value": "已执行"
+    },
+    {
+      "name": "role_pipeline_recovery_err_refresh",
+      "value": "流水线状态已更新，已为你刷新，请再试一次。"
+    },
+    {
+      "name": "role_pipeline_recovery_err_not_allowed",
+      "value": "当前状态无法执行这个操作，已为你刷新。"
+    },
+    {
+      "name": "role_pipeline_recovery_err_failed",
+      "value": "操作没有成功，请稍后再试。"
+    },
+    {
+      "name": "role_pipeline_resume_rework",
+      "value": "继续返工"
+    },
+    {
+      "name": "role_pipeline_resume_stage",
+      "value": "重试当前阶段"
+    }
+  ]
+}

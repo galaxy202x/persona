@@ -7,7 +7,9 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -252,4 +254,151 @@ func CleanLauncherModels(in []proto.AgentModel, maxModels, maxText int, clip fun
 		models = append(models, m)
 	}
 	return models
+}
+
+// UnheldBackgroundEndTimes collects shell/monitor background tasks of a resting runtime session that are no longer
+// held by the runtime, mapped to their last sign of life.
+func UnheldBackgroundEndTimes(s *proto.Session, held []string, at time.Time, lastOutput func([]proto.BackgroundTask) time.Time) map[proto.BackgroundTaskID]time.Time {
+	if s.Status == proto.StatusWorking || s.Status == proto.StatusBlocked || len(s.Background) == 0 {
+		return nil
+	}
+	gone := map[proto.BackgroundTaskID]time.Time{}
+	for _, t := range s.Background {
+		if t.ID == "" || t.Kind != proto.BackgroundTaskKindShell && t.Kind != proto.BackgroundTaskKindMonitor ||
+			slices.Contains(held, string(t.ID)) {
+			continue
+		}
+		end := at
+		if !t.StartedAt.IsZero() && end.Before(t.StartedAt) {
+			end = t.StartedAt
+		}
+		if out := lastOutput([]proto.BackgroundTask{t}); out.After(end) {
+			end = out
+		}
+		gone[t.ID] = end
+	}
+	return gone
+}
+
+// MergeUniqueBackground appends entries from extra whose IDs are not already present in base.
+func MergeUniqueBackground(base, extra []proto.BackgroundTask) []proto.BackgroundTask {
+	seen := make(map[proto.BackgroundTaskID]bool, len(base)+len(extra))
+	for _, task := range base {
+		seen[task.ID] = true
+	}
+	for _, task := range extra {
+		if !seen[task.ID] {
+			base = append(base, task)
+			seen[task.ID] = true
+		}
+	}
+	return base
+}
+
+// Lineage returns pid and its ancestors, nearest first, up to limit entries (stopping at init/errors/cycles).
+func Lineage(pid, limit int, parent func(int) (int, error)) []int {
+	var out []int
+	for range limit {
+		out = append(out, pid)
+		next, err := parent(pid)
+		if err != nil || next <= 1 || next == pid {
+			break
+		}
+		pid = next
+	}
+	return out
+}
+
+// OutermostEnv returns key from the ancestor closest to the root in line.
+func OutermostEnv(line []int, key string, envOf func(int) map[string]string) string {
+	for i := len(line) - 1; i >= 0; i-- {
+		if v := envOf(line[i])[key]; v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// FirstMapMatch returns the first value in m matching an element of pids.
+func FirstMapMatch(pids []int, m map[int]string) (string, bool) {
+	for _, p := range pids {
+		if id, ok := m[p]; ok {
+			return id, true
+		}
+	}
+	return "", false
+}
+
+// StrictDescendant reports whether pid strictly descends from ancestor within limit hops.
+func StrictDescendant(pid, ancestor, limit int, parent func(int) (int, error)) bool {
+	if pid <= 1 || ancestor <= 1 || pid == ancestor {
+		return false
+	}
+	return slices.Contains(Lineage(pid, limit, parent)[1:], ancestor)
+}
+
+// VerifiedSessionRequiredMsg returns the verified-session error message for name.
+func VerifiedSessionRequiredMsg(name string) string {
+	if assistantwire.IsA2ATool(name) {
+		return "A2A requires a verified local session"
+	}
+	if name == assistantwire.ArtifactToolName {
+		return WebPublishVerifiedSessionRequiredMsg()
+	}
+	return name + " requires a verified local Persona session"
+}
+
+// FirstMatchingPaneSession returns the first non-empty session returned by match for reqPane (when set) or any pane in panes.
+func FirstMatchingPaneSession(panes []string, reqPane string, match func(string) string) string {
+	if len(panes) == 0 {
+		return ""
+	}
+	if reqPane != "" {
+		if !slices.Contains(panes, reqPane) {
+			return ""
+		}
+		return match(reqPane)
+	}
+	for _, pane := range panes {
+		if id := match(pane); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// AssistantWorkerEntry describes one tracked runtime assistant worker for nearest-first caller matching.
+type AssistantWorkerEntry struct {
+	pid, runtimePID int
+	host            any
+	session         string
+}
+
+// NewAssistantWorkerEntry constructs an AssistantWorkerEntry for OtherAssistantWorker.
+func NewAssistantWorkerEntry(host any, pid, runtimePID int, session string) AssistantWorkerEntry {
+	return AssistantWorkerEntry{pid: pid, runtimePID: runtimePID, host: host, session: session}
+}
+
+// OtherAssistantWorker reports whether the nearest tracked worker of rt in line runs a conversation other than session.
+func OtherAssistantWorker(workers []AssistantWorkerEntry, rt any, rtPID int, line []int, same func(worker string) bool) bool {
+	for _, pid := range line {
+		matchedSelf, matchedOther := false, false
+		for _, w := range workers {
+			if w.pid != pid || (w.host != rt && (rtPID <= 0 || w.runtimePID != rtPID)) {
+				continue
+			}
+			if same(w.session) {
+				matchedSelf = true
+			} else {
+				matchedOther = true
+			}
+		}
+		if matchedOther {
+			return true
+		}
+		if matchedSelf {
+			return false
+		}
+	}
+	return false
 }

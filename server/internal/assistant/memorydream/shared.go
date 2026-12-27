@@ -25,7 +25,7 @@ var sessionIDRe = lazyre.New(`^[A-Za-z0-9._-]{1,128}$`)
 func validSessionID(id string) bool { return sessionIDRe.MatchString(id) }
 
 // spaceOf is the space of an assistant conversation: its own Space when the hub set it, else its directory's (the
-// root's health.go).
+// root's conversation_space.go).
 func spaceOf(c proto.Session) string {
 	if c.Space != "" {
 		return c.Space
@@ -35,7 +35,7 @@ func spaceOf(c proto.Session) string {
 
 // runSpace is the space session c works in for hiding and confirming: its own Space or its directory's, a directory
 // inside a space counting as the space (identity.SpaceAt: this only hides, so a subfolder counts; the root's
-// health.go).
+// conversation_space.go).
 func runSpace(c proto.Session) string {
 	if sp := spaceOf(c); sp != "" {
 		return sp

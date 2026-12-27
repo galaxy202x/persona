@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
+import { DOCUMENT_TEXT_CHARS } from "./document-preview-limits";
 import {
   cellName,
   columnAt,
@@ -148,6 +149,15 @@ describe("names and geometry", () => {
     for (const s of ["1)", "2)", "(12", "-5)", "+5)", "(-5)", "(+5)"]) expect(looksNumeric(s), s).toBe(false);
     expect(rangeSummary([["1)", "2)"]], { r0: 0, c0: 0, r1: 0, c1: 1 })).toEqual({ count: 2 });
   });
+
+  it("requires valid thousands grouping and accepts currency-prefixed signs and leading-dot decimals", () => {
+    for (const s of ["$-12.50", "$ -12.50", "€-100", "¥-1,200", "£+5.5", ".5", "-.5", "+.5", "$.50", "(.50)", "(.5%)", "$-.50", "$-1e-2"]) {
+      expect(looksNumeric(s), s).toBe(true);
+    }
+    for (const s of ["1,2,3", "10,20", "1,5", "1,,2", "100,", ",500", "1,2345", "(1,2,3)", "($-5)", "-$-5", "$-+5", ".", "-.", "$.", ".%"]) {
+      expect(looksNumeric(s), s).toBe(false);
+    }
+  });
 });
 
 describe("selection", () => {
@@ -225,5 +235,57 @@ describe("selection", () => {
   it("knows which cells a merge hides", () => {
     const s = coveredCells([{ r0: 0, c0: 0, r1: 1, c1: 1 }]);
     expect([...s].sort()).toEqual(["0:1", "1:0", "1:1"]);
+  });
+
+  it("summarizes currency-prefixed negatives and leading-dot decimals while skipping malformed commas, -0, and overflow", () => {
+    const mixed = rangeSummary([["$-12.50", "$.50", "-.5", "10%"]], { r0: 0, c0: 0, r1: 0, c1: 3 });
+    expect(mixed.count).toBe(4);
+    expect(mixed.sum).toBeCloseTo(-12.4);
+    expect(mixed.avg).toBeCloseTo(-3.1);
+
+    expect(rangeSummary([["1,2,3", "10,20"]], { r0: 0, c0: 0, r1: 0, c1: 1 })).toEqual({ count: 2 });
+
+    const zero = rangeSummary([["(0%)", "-0"]], { r0: 0, c0: 0, r1: 0, c1: 1 });
+    expect(zero).toEqual({ count: 2, sum: 0, avg: 0 });
+    expect(Object.is(zero.sum, -0)).toBe(false);
+    expect(Object.is(zero.avg, -0)).toBe(false);
+
+    expect(rangeSummary([["1e308", "1e308"]], { r0: 0, c0: 0, r1: 0, c1: 1 })).toEqual({ count: 2 });
+  });
+
+  it("omits phantom empty rows and lone surrogates at DOCUMENT_TEXT_CHARS and ignores non-finite widths", () => {
+    const fill = "a".repeat(DOCUMENT_TEXT_CHARS);
+    const wb = {
+      SheetNames: ["Full", "After"],
+      Sheets: {
+        Full: XLSX.utils.aoa_to_sheet([[fill], ["dropped"]]),
+        After: XLSX.utils.aoa_to_sheet([["also dropped"]]),
+      },
+    };
+    const [full, after] = workbookSheets(XLSX, wb);
+    expect(full.cut).toBe(true);
+    expect(full.rows).toHaveLength(1);
+    expect(full.rows[0][0]).toHaveLength(DOCUMENT_TEXT_CHARS);
+    expect(after.cut).toBe(true);
+    expect(after.rows).toEqual([]);
+
+    const emojiWb = {
+      SheetNames: ["Emoji"],
+      Sheets: {
+        Emoji: XLSX.utils.aoa_to_sheet([["a".repeat(DOCUMENT_TEXT_CHARS - 1) + "😀"]]),
+      },
+    };
+    const [emojiSheet] = workbookSheets(XLSX, emojiWb);
+    expect(emojiSheet.cut).toBe(true);
+    expect(emojiSheet.rows).toHaveLength(1);
+    expect(emojiSheet.rows[0][0]).toHaveLength(DOCUMENT_TEXT_CHARS - 1);
+    expect(emojiSheet.rows[0][0].endsWith("a")).toBe(true);
+
+    const badWidthSheet = XLSX.utils.aoa_to_sheet([["x", "y", "z"]]);
+    badWidthSheet["!cols"] = [{ wpx: Number.NaN }, { wch: Number.POSITIVE_INFINITY }, { wpx: -50 }];
+    const [parsed] = workbookSheets(XLSX, { SheetNames: ["W"], Sheets: { W: badWidthSheet } });
+    expect(parsed.widths).toEqual([undefined, undefined, undefined]);
+    const computed = columnWidths({ ...parsed, widths: [Number.NaN, Number.POSITIVE_INFINITY, -20] });
+    expect(computed.every((w) => Number.isFinite(w) && w >= MIN_COL && w <= MAX_COL)).toBe(true);
   });
 });

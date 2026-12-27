@@ -9,7 +9,8 @@ import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import type { PickedImage, UploadAnswer, UploadBody } from "../../lib/look-upload";
 import type { ExtendedUploadBody, PatchAnswer, PatchLookBody, PickedUploadImage } from "../../lib/look-upload-states";
-import { PERSONA_STATES, type PersonaInfo } from "../../lib/persona";
+import type { PersonaInfo } from "../../lib/persona";
+import { PERSONA_STATES } from "../../lib/persona-states";
 import { LookUploadDialog, type LookUploadDeps } from "./LookUpload";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

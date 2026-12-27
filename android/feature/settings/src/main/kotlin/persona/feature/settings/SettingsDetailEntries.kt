@@ -151,9 +151,10 @@ fun EntryProviderScope<NavKey>.settingsDetailEntries(navigator: Navigator, servi
             onOpenTodo = { id -> navigator.navigate(persona.core.navigation.TodoDetailRoute(id)) })
     }
     entry<persona.core.navigation.ModelProviderRoute> { route ->
+        val mine = services.forCurrentAssistant()
         val machines by services.sessions.machines.collectAsState()
         ProviderDetailPage(
-            services.forCurrentAssistant().providers.takeUnless { demo },
+            mine.providers.takeUnless { demo },
             route.name,
             machines,
             onBack = navigator::back,
@@ -162,6 +163,11 @@ fun EntryProviderScope<NavKey>.settingsDetailEntries(navigator: Navigator, servi
                     ExecutionChannelNavigation.requestOpen(channelName)
                     navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.ModelConfig))
                 }
+            },
+            assistantManagement = mine.assistantManagement.takeUnless { demo },
+            models = mine.models.takeUnless { demo },
+            onOpenPermissions = {
+                navigator.navigate(persona.core.navigation.SettingsPageRoute(persona.core.navigation.SettingsPage.StandingAuthorizations))
             },
         )
     }

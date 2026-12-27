@@ -279,3 +279,89 @@ test("popup and isolated content scripts package the same picker and tokens", ()
   assert.match(queue, /attachShadow\(\{ mode: "closed" \}\)/);
   assert.doesNotMatch(queue, /\b(Canvas|CanvasText|GrayText|Highlight|HighlightText)\b/);
 });
+
+test("fences stale onSelect completions against external setSelected and discards loadTargets after close", async () => {
+  const first = target("First chat");
+  const second = target("Second chat");
+  const renamed = { ...second, label: "Renamed while closed" };
+  let resolveSelect;
+  let resolveTargets;
+  let selectCalls = 0;
+
+  const ui = fixture({
+    selected: null,
+    loadTargets: () => new Promise((resolve) => { resolveTargets = resolve; }),
+    onSelect: () => {
+      selectCalls++;
+      return new Promise((resolve) => { resolveSelect = resolve; });
+    },
+  });
+
+  // 1. Closing the panel before loadTargets settles discards the late response.
+  ui.trigger.fire("click");
+  ui.search.fire("keydown", { key: "Escape" });
+  resolveTargets(reply([renamed]));
+  await Promise.resolve();
+  ui.setSelected(second);
+  assert.equal(ui.trigger.title, second.label, "closed-panel loadTargets must not populate stale target cache");
+
+  // 2. External setSelected while choose() awaits onSelect() wins over both late success and late failure.
+  ui.trigger.fire("click");
+  resolveTargets(reply([first, second]));
+  await Promise.resolve();
+  ui.byRole("option").find((el) => el.getAttribute("aria-label").startsWith(first.label)).fire("click");
+  assert.equal(selectCalls, 1);
+  assert.equal(ui.trigger.getAttribute("aria-disabled"), "true");
+
+  // External update arrives before onSelect resolves with the older target.
+  ui.setSelected(second);
+  assert.equal(ui.trigger.title, second.label);
+  resolveSelect({ ok: true, target: first });
+  await Promise.resolve();
+  assert.equal(ui.trigger.title, second.label, "stale onSelect success must not overwrite newer setSelected");
+  assert.equal(ui.trigger.getAttribute("aria-disabled"), null, "picker must release aria-disabled after superseded select settles");
+
+  // Late failure of a superseded select must not display a stale error banner.
+  ui.trigger.fire("click");
+  resolveTargets(reply([first, second]));
+  await Promise.resolve();
+  ui.byRole("option").find((el) => el.getAttribute("aria-label").startsWith(first.label)).fire("click");
+  ui.setSelected(null);
+  resolveSelect({ ok: false, error: "Stale failure" });
+  await Promise.resolve();
+  assert.equal(ui.trigger.title, "Main conversation");
+  const statuses = ui.byRole("status").map((el) => el.textContent).filter(Boolean);
+  assert.deepEqual(statuses, [], "stale onSelect failure must not leave a visible error banner");
+});
+
+test("destination picker normalizes underscore locales and falls back on blank or malformed tags", async () => {
+  const row = target("Design review", { updatedAt: new Date(Date.now() - 2 * 3_600_000).toISOString() });
+  const openTimeNode = async (locale) => {
+    const ui = fixture({
+      locale,
+      loadTargets: async () => ({ ok: true, targets: [row] }),
+      onSelect: async (t) => ({ ok: true, target: t }),
+    });
+    ui.trigger.fire("click");
+    await Promise.resolve();
+    const walk = (node) => node.tag === "time" ? node : node.children.map(walk).find(Boolean);
+    return walk(ui.section);
+  };
+
+  const zhHyphen = await openTimeNode("zh-CN");
+  const zhUnderscore = await openTimeNode("zh_CN");
+  assert.ok(zhUnderscore, "expected relative timestamp element for zh_CN");
+  assert.equal(zhUnderscore.textContent, zhHyphen.textContent);
+  assert.equal(zhUnderscore.title, zhHyphen.title);
+
+  const enHyphen = await openTimeNode("en-US");
+  const enUnderscore = await openTimeNode(" en_US ");
+  assert.ok(enUnderscore, "expected relative timestamp element for trimmed en_US");
+  assert.equal(enUnderscore.textContent, enHyphen.textContent);
+  assert.equal(enUnderscore.title, enHyphen.title);
+
+  for (const fallbackLocale of ["", "   ", "bad!locale", "en--US"]) {
+    const time = await openTimeNode(fallbackLocale);
+    assert.ok(time && time.textContent.length > 0 && time.title.length > 0, `expected fallback timestamp for ${JSON.stringify(fallbackLocale)}`);
+  }
+});

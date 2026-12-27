@@ -34,9 +34,9 @@ func logicalTurn(t *testing.T, s *Service, p map[string]any) map[string]any {
 	if p == nil {
 		p = map[string]any{"text": "continue"}
 	}
-	handled, err := s.logicalSendModel(t.Context(), "server", "side-chat", p)
+	handled, err := s.resolveLogicalSendModel(t.Context(), "server", "side-chat", p, "", false, false)
 	if err != nil || !handled {
-		t.Fatalf("logicalSendModel: handled=%v err=%v", handled, err)
+		t.Fatalf("resolveLogicalSendModel: handled=%v err=%v", handled, err)
 	}
 	return p
 }
@@ -161,7 +161,7 @@ func TestLogicalSendModelLeavesAnUnswitchedConversationAlone(t *testing.T) {
 		t.Fatalf("fixture epoch = %d", c.Epoch)
 	}
 	p := map[string]any{"text": "continue"}
-	handled, err := s.logicalSendModel(t.Context(), "server", "side-chat", p)
+	handled, err := s.resolveLogicalSendModel(t.Context(), "server", "side-chat", p, "", false, false)
 	if handled || err != nil || len(p) != 1 {
 		t.Fatalf("epoch 1: handled=%v err=%v params=%v", handled, err, p)
 	}

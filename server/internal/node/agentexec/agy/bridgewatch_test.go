@@ -72,3 +72,15 @@ func TestProxyChangeDebounces(t *testing.T) {
 		t.Fatal("return to initial resets")
 	}
 }
+
+func TestChangeLogWaitNilSafe(t *testing.T) {
+	bin := Binary{Path: "/usr/local/bin/agy"}
+	var nilChange *Change
+	nilChange.LogWait(nil, bin)
+
+	var c Change
+	c.LogWait(nil, bin)
+	if !c.Logged {
+		t.Fatal("LogWait(nil, bin) did not mark Logged")
+	}
+}

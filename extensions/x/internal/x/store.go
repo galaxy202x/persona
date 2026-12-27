@@ -3,11 +3,14 @@ package x
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // What the connector keeps, in the extension's own data directory (initialize's extension.data_dir), not in the
@@ -116,12 +119,38 @@ type syncState struct {
 // store reads and writes the files.
 type store struct{ dir string }
 
+// path confines a flat store filename to s.dir. JoinUnder rejects absolute
+// fragments, ".." escapes, NUL bytes and symlinks that resolve outside s.dir;
+// the exact parent check keeps the store flat, so a name may not introduce a
+// subdirectory or empty segment spelling.
+func (s store) path(name string) (string, error) {
+	if name == "" {
+		return "", fmt.Errorf("%w: empty store filename", pluginkit.ErrPathEscape)
+	}
+	rootAbs, err := filepath.Abs(s.dir)
+	if err != nil {
+		return "", err
+	}
+	p, err := pluginkit.JoinUnder(rootAbs, name)
+	if err != nil {
+		return "", err
+	}
+	if filepath.Dir(p) != rootAbs {
+		return "", fmt.Errorf("%w: store filename must stay directly in %s", pluginkit.ErrPathEscape, rootAbs)
+	}
+	return p, nil
+}
+
 // read decodes name into v; a missing file leaves v as it is.
 func (s store) read(name string, v any) error {
 	if s.dir == "" {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(s.dir, name))
+	p, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	b, err := os.ReadFile(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -143,28 +172,11 @@ func (s store) write(name string, v any) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(s.dir, "."+name+".*.tmp")
+	p, err := s.path(name)
 	if err != nil {
 		return err
 	}
-	tmp := f.Name()
-	_, err = f.Write(b)
-	if err == nil {
-		err = f.Sync()
-	}
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err == nil {
-		err = os.Chmod(tmp, 0o600)
-	}
-	if err == nil {
-		err = os.Rename(tmp, filepath.Join(s.dir, name))
-	}
-	if err != nil {
-		_ = os.Remove(tmp)
-	}
-	return err
+	return pluginkit.WriteFileAtomic(p, b, 0o600)
 }
 
 // remove removes name.
@@ -172,7 +184,11 @@ func (s store) remove(name string) error {
 	if s.dir == "" {
 		return nil
 	}
-	err := os.Remove(filepath.Join(s.dir, name))
+	p, err := s.path(name)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(p)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}

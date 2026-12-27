@@ -249,41 +249,6 @@ func c5c2Bounded(value string, limit int) bool {
 	return len(value) <= limit && !strings.ContainsRune(value, 0)
 }
 
-func validC5c2Domain(ref meetingbook.DomainRef) bool {
-	return c5c2Required(ref.RecordingID) && c5c2Bounded(ref.RecordingID, c5c2RefMost)
-}
-
-func validC5c2Session(ref meetingbook.SessionRef) bool {
-	return c5c2Required(ref.MachineID) && c5c2Bounded(ref.MachineID, c5c2RefMost) &&
-		c5c2Required(ref.SessionID) && c5c2Bounded(ref.SessionID, c5c2RefMost)
-}
-
-// validC5c2Mode applies the closed mode set and the owner-action requirement for an arbitrary selected Agent. The
-// opaque ref is only transported to the backend; this layer never interprets or mints it.
-func validC5c2Mode(mode, ownerActionRef string) bool {
-	switch mode {
-	case meetingbook.BoundModeMain, meetingbook.BoundModeRoom, meetingbook.BoundModeFollowup:
-		return ownerActionRef == ""
-	case meetingbook.BoundModeAgent:
-		return c5c2Required(ownerActionRef) && c5c2Bounded(ownerActionRef, c5c2RefMost)
-	default:
-		return false
-	}
-}
-
-func validC5c2Message(text, clientMessageID string, imageCount int) bool {
-	if !c5c2Bounded(text, c5c2TextMost) || !c5c2Bounded(clientMessageID, c5c2MessageIDMost) {
-		return false
-	}
-	if !c5c2Required(clientMessageID) || imageCount > 8 {
-		return false
-	}
-	if strings.TrimSpace(text) == "" && imageCount == 0 {
-		return false
-	}
-	return true
-}
-
 func writeC5c2BackendError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, meetingbook.ErrHostPortUnavailable):
@@ -294,6 +259,8 @@ func writeC5c2BackendError(w http.ResponseWriter, err error) {
 		writeDomainBridgeError(w, http.StatusForbidden, "owner_action_invalid", "the owner confirmation is expired, already used or bound to another resource")
 	case errors.Is(err, meetingbook.ErrBoundTargetForbidden):
 		writeDomainBridgeError(w, http.StatusForbidden, "forbidden", "the session is not bound to this recording and mode")
+	case errors.Is(err, meetingbook.ErrRoomClosed):
+		writeDomainBridgeError(w, http.StatusConflict, "room_closed", "the meeting's room takes no more messages")
 	case errors.Is(err, meetingbook.ErrRoomTurnPending):
 		writeDomainBridgeError(w, http.StatusConflict, "turn_pending", "the exact room turn has not settled")
 	case errors.Is(err, meetingbook.ErrRoomTurnEvidence):
@@ -387,22 +354,11 @@ func (b *sessionBridge) handleC5c2BoundStart(w http.ResponseWriter, r *http.Requ
 	if !decodeC5c2Request(w, r, &req) {
 		return
 	}
-	if !validC5c2Domain(req.DomainRef) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "domain_ref.recording_id is required and bounded")
-		return
-	}
-	if !validC5c2Mode(req.Mode, req.OwnerActionRef) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_mode", "mode must be main, room, followup or agent; agent needs owner_action_ref and other modes reject it")
-		return
-	}
-	if !validC5c2Message(req.Text, req.ClientMessageID, len(req.Images)) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "text or images and a bounded client_message_id are required")
+	if code, why := req.Refused(); code != "" {
+		writeDomainBridgeError(w, http.StatusBadRequest, code, why)
 		return
 	}
 	ctx := r.Context()
-	if req.Mode == meetingbook.BoundModeRoom {
-		ctx = meetingbook.WithRoomTurnRun(ctx, strconv.FormatUint(g.seq, 10))
-	}
 	if req.Mode == meetingbook.BoundModeAgent {
 		var err error
 		ctx, err = b.ownerActionContext(ctx, g, req.DomainRef.RecordingID, "", "", req.OwnerActionRef)
@@ -421,7 +377,7 @@ func (b *sessionBridge) handleC5c2BoundStart(w http.ResponseWriter, r *http.Requ
 		writeC5c2BackendError(w, err)
 		return
 	}
-	if !validC5c2Session(out) {
+	if !out.Valid() {
 		writeSessionBackendError(w, errors.New("backend returned an invalid session reference"))
 		return
 	}
@@ -440,16 +396,8 @@ func (b *sessionBridge) handleC5c2BoundSend(w http.ResponseWriter, r *http.Reque
 	if !decodeC5c2Request(w, r, &req) {
 		return
 	}
-	if !validC5c2Domain(req.DomainRef) || !validC5c2Session(req.Target) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "domain_ref and target machine_id/session_id are required and bounded")
-		return
-	}
-	if !validC5c2Mode(req.Mode, req.OwnerActionRef) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_mode", "mode must be main, room, followup or agent; agent needs owner_action_ref and other modes reject it")
-		return
-	}
-	if !validC5c2Message(req.Text, req.ClientMessageID, len(req.Images)) {
-		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "text or images and a bounded client_message_id are required")
+	if code, why := req.Refused(); code != "" {
+		writeDomainBridgeError(w, http.StatusBadRequest, code, why)
 		return
 	}
 	ctx := r.Context()
@@ -496,7 +444,7 @@ func (b *sessionBridge) handleC5c2RoomTurnResult(w http.ResponseWriter, r *http.
 	if !decodeC5c2Request(w, r, &req) {
 		return
 	}
-	if !validC5c2Domain(req.DomainRef) || !validC5c2Session(req.Target) ||
+	if !req.DomainRef.Valid() || !req.Target.Valid() ||
 		!c5c2Required(req.ClientMessageID) || !c5c2Bounded(req.ClientMessageID, c5c2MessageIDMost) {
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "domain_ref, target and a bounded client_message_id are required")
 		return
@@ -529,11 +477,11 @@ func (b *sessionBridge) handleC5c2BoundResolve(w http.ResponseWriter, r *http.Re
 	if !decodeC5c2Request(w, r, &req) {
 		return
 	}
-	if !validC5c2Domain(req.DomainRef) {
+	if !req.DomainRef.Valid() {
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "domain_ref.recording_id is required and bounded")
 		return
 	}
-	if req.Expected != nil && !validC5c2Session(*req.Expected) {
+	if req.Expected != nil && !req.Expected.Valid() {
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "expected machine_id and session_id are required together")
 		return
 	}
@@ -549,7 +497,7 @@ func (b *sessionBridge) handleC5c2BoundResolve(w http.ResponseWriter, r *http.Re
 	}
 	switch out.State {
 	case meetingbook.BoundResolveFound:
-		if out.Session == nil || !validC5c2Session(*out.Session) {
+		if out.Session == nil || !out.Session.Valid() {
 			writeSessionBackendError(w, errors.New("found resolve result has no session"))
 			return
 		}
@@ -633,7 +581,7 @@ func (b *sessionBridge) handleC5c2PolicySnapshot(w http.ResponseWriter, r *http.
 	if !decodeC5c2Request(w, r, &req) {
 		return
 	}
-	if req.RecordingID != "" && !validC5c2Domain(req) {
+	if req.RecordingID != "" && !req.Valid() {
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "recording_id must be bounded when supplied")
 		return
 	}
@@ -677,7 +625,7 @@ func (b *sessionBridge) handleC5c2Deliver(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if !c5c2Required(req.OccurrenceKey) || !c5c2Bounded(req.OccurrenceKey, c5c2OccurrenceMost) ||
-		!validC5c2Domain(req.DomainRef) || !c5c2Bounded(req.Title, c5c2TitleMost) ||
+		!req.DomainRef.Valid() || !c5c2Bounded(req.Title, c5c2TitleMost) ||
 		!c5c2Bounded(req.Body, c5c2TextMost) || !c5c2Bounded(req.RecordingID, c5c2RefMost) ||
 		!c5c2Bounded(req.Link, c5c2RefMost<<3) || !c5c2Bounded(req.RelatedKey, c5c2RefMost) {
 		writeDomainBridgeError(w, http.StatusBadRequest, "invalid_request", "occurrence_key, domain_ref and bounded title/body/link fields are required")

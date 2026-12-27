@@ -183,10 +183,10 @@ func TestClarifyDeletedConversationReturnsVisibleErrorWithoutFallback(t *testing
 func TestClarifyArchivedConversationExplicitlyReopensSameConversation(t *testing.T) {
 	ft := newFleetTest(t)
 	preparedTestConversation(ft)
-	if _, err := ft.s.setArchived(context.Background(), "mac", "s1", true, titleByUser); err != nil {
+	if _, err := ft.s.archive().Set(context.Background(), "mac", "s1", true, titleByUser); err != nil {
 		t.Fatal(err)
 	}
-	if !ft.s.isArchived("s1") {
+	if !ft.s.archive().Has("s1") {
 		t.Fatal("fixture did not archive the originating conversation")
 	}
 	done := startPreparedTest(t, ft, "ix_archived_origin", "", nil)
@@ -195,7 +195,7 @@ func TestClarifyArchivedConversationExplicitlyReopensSameConversation(t *testing
 		t.Fatal(err)
 	}
 	awaitPreparedTest(t, done)
-	if ft.s.isArchived("s1") {
+	if ft.s.archive().Has("s1") {
 		t.Fatal("the archived origin was not explicitly reopened")
 	}
 	sent := ownerQuestionSends(ft)

@@ -115,6 +115,9 @@ export interface SettingsV2AssistantSnapshot {
   main_supervises_own_tasks?: boolean;
   agent_tasks?: boolean;
   orchestration_policy?: string;
+  permission_tier?: string;
+  permission_tier_explicit?: boolean;
+  permission_tiers?: string[];
   default_permission_mode?: string;
   meeting_attendance_default?: string;
   visual_answers_density?: string;
@@ -382,6 +385,19 @@ function readRecordString(raw: Record<string, Object>, key: string): string | un
   return typeof val === 'string' ? val : undefined;
 }
 
+function readRecordStringArray(raw: Record<string, Object>, key: string): string[] | undefined {
+  const val = raw[key];
+  if (!Array.isArray(val)) return undefined;
+  const out: string[] = [];
+  for (let i = 0; i < (val as Object[]).length; i += 1) {
+    const item = (val as Object[])[i];
+    if (typeof item === 'string' && item.trim() !== '') {
+      out.push(item.trim());
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** Converts a raw `/api/v1/assistant` payload record into a typed snapshot. */
 export function assistantSnapshotFromRecord(raw?: Record<string, Object> | null): SettingsV2AssistantSnapshot {
   if (!raw) return {};
@@ -401,6 +417,9 @@ export function assistantSnapshotFromRecord(raw?: Record<string, Object> | null)
     main_supervises_own_tasks: readRecordBool(raw, 'main_supervises_own_tasks'),
     agent_tasks: readRecordBool(raw, 'agent_tasks'),
     orchestration_policy: readRecordString(raw, 'orchestration_policy'),
+    permission_tier: readRecordString(raw, 'permission_tier'),
+    permission_tier_explicit: readRecordBool(raw, 'permission_tier_explicit'),
+    permission_tiers: readRecordStringArray(raw, 'permission_tiers'),
     default_permission_mode: readRecordString(raw, 'default_permission_mode'),
     meeting_attendance_default: readRecordString(raw, 'meeting_attendance_default'),
     visual_answers_density: readRecordString(raw, 'visual_answers_density')
@@ -683,7 +702,8 @@ export function modifiedSettingsV2Categories(
   if (ast.owner_reply_approval === true) {
     result.add('safety');
   }
-  if (ast.default_permission_mode && ast.default_permission_mode !== 'default') {
+  if ((ast.permission_tier && ast.permission_tier !== 'default') ||
+      (ast.default_permission_mode && ast.default_permission_mode !== 'default')) {
     result.add('safety');
   }
   if (ast.meeting_attendance_default && ast.meeting_attendance_default !== 'off') {

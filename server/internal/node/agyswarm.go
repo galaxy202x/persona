@@ -25,12 +25,15 @@ func (h *runtimeConn) agyDataDir() string {
 }
 
 func (n *Node) agyRuntimeConversation(h *runtimeConn, sessionID string) (conv, prefix string, ok bool) {
-	if h == nil || h.isDaemon() || h.remoteAgent() {
+	if h == nil {
 		return "", "", false
 	}
 	h.mu.Lock()
-	mapped := h.agyConversations[sessionID]
+	blocked, mapped := h.daemon != "" || h.hello.Caps.RemoteAgent, h.agyConversations[sessionID]
 	h.mu.Unlock()
+	if blocked {
+		return "", "", false
+	}
 	if mapped != "" && validID(mapped) {
 		return mapped, "", true
 	}

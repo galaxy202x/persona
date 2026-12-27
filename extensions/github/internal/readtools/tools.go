@@ -18,7 +18,7 @@ const (
 
 // ReadNames lists the tools available to models and subscription catalogs.
 func ReadNames() []string {
-	return []string{"github_search", "github_read", "github_diff", "github_checks"}
+	return []string{"github_search", "github_read", "github_diff", "github_checks", ReviewChangesTool}
 }
 
 func (c Request) Call(ctx context.Context, name string, args json.RawMessage, validRepo func(string) bool) (string, error) {
@@ -49,6 +49,9 @@ type answer interface {
 }
 
 func (c Request) answer(ctx context.Context, name string, args json.RawMessage, validRepo func(string) bool) (answer, error) {
+	if name == ReviewChangesTool {
+		return c.reviewChanges(ctx, args, validRepo)
+	}
 	a, err := ParseReadArgs(name, args, validRepo)
 	if err != nil {
 		return nil, err

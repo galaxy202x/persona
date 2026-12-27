@@ -1,7 +1,26 @@
 // The Feishu meeting number field (docs/web/web.md "Meetings", Feishu meeting): what the owner types or pastes, shown in
 // threes, and the 9 digits the join sends; a meeting link gives its /j/<digits>, anything else is no meeting number.
-import { describe, expect, it } from "vitest";
-import { groupDigits, meetingDigits, numberField } from "./lark-join";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../../../lib/api";
+
+const apiMock = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../lib/api", async (orig) => ({
+  ...(await orig<typeof import("../../../lib/api")>()),
+  api: apiMock,
+}));
+
+const {
+  cancelLark,
+  groupDigits,
+  joinLark,
+  larkState,
+  leaveLark,
+  meetingDigits,
+  numberField,
+  pollLark,
+  resetLarkForTest,
+} = await import("./lark-join");
 
 describe("meeting numbers", () => {
   it("reads 9 digits typed with spaces or dashes", () => {
@@ -34,5 +53,73 @@ describe("meeting numbers", () => {
     // two numbers in the text: which one is not guessed
     expect(numberField("123 456 789 or 987 654 321")).toBe("123 456 789 or 987 654 321");
     expect(numberField("weekly sync")).toBe("weekly sync");
+  });
+});
+
+describe("cancelLark and pollLark fencing", () => {
+  beforeEach(() => {
+    apiMock.mockReset();
+    resetLarkForTest();
+  });
+
+  it("ignores in-flight pollLark responses and errors while cancelLark is pending and deduplicates repeat cancels", async () => {
+    let resolvePoll!: (v: unknown) => void;
+    let resolveStop!: (v: unknown) => void;
+
+    apiMock.mockResolvedValueOnce({ state: "waiting", recording_id: "rec-1", message: "Waiting" });
+    await joinLark({ meeting_no: "123456789" }, "Standup");
+    expect(larkState().join?.phase).toBe("waiting");
+
+    apiMock.mockImplementationOnce(() => new Promise((res) => { resolvePoll = res; }));
+    const pollPromise = pollLark();
+
+    apiMock.mockImplementationOnce(() => new Promise((res) => { resolveStop = res; }));
+    const cancel1 = cancelLark();
+    expect(larkState().join?.cancelling).toBe(true);
+
+    // A second cancel while the first is in flight must not issue another stop POST.
+    const cancel2 = await cancelLark();
+    expect(cancel2).toBe(true);
+    expect(apiMock).toHaveBeenCalledTimes(3); // join + poll + 1 stop
+
+    // The earlier poll resolves while cancel is still in flight; it must not clear `cancelling`.
+    resolvePoll({ state: "waiting", recording_id: "rec-1", message: "Still waiting" });
+    await pollPromise;
+    expect(larkState().join?.cancelling).toBe(true);
+    expect(larkState().join?.phase).toBe("waiting");
+
+    resolveStop({ state: "stopped" });
+    expect(await cancel1).toBe(true);
+    expect(larkState().join).toBeNull();
+  });
+
+  it("ignores a stale pollLark error while cancelLark is pending and fences stale cancelLark completions across generations", async () => {
+    let rejectPoll!: (err: unknown) => void;
+    let resolveStop!: (v: unknown) => void;
+
+    apiMock.mockResolvedValueOnce({ state: "waiting", recording_id: "rec-2", message: "Waiting" });
+    await joinLark({ meeting_no: "123456789" }, "Sync");
+
+    apiMock.mockImplementationOnce(() => new Promise((_res, rej) => { rejectPoll = rej; }));
+    const pollPromise = pollLark();
+
+    apiMock.mockImplementationOnce(() => new Promise((res) => { resolveStop = res; }));
+    const cancelPromise = cancelLark();
+    expect(larkState().join?.cancelling).toBe(true);
+
+    // Poll rejects with join_not_found while cancel is pending; must not clear join out from under cancel.
+    rejectPoll(new ApiError(404, "not found", { error: "not found", code: "join_not_found" }));
+    await pollPromise;
+    expect(larkState().join?.cancelling).toBe(true);
+
+    // Leave and rejoin the same recording before the old stop finishes.
+    leaveLark();
+    apiMock.mockResolvedValueOnce({ state: "waiting", recording_id: "rec-2", message: "Rejoined" });
+    await joinLark({ meeting_no: "123456789" }, "Sync");
+
+    resolveStop({ state: "stopped" });
+    await cancelPromise;
+    expect(larkState().join?.recordingId).toBe("rec-2");
+    expect(larkState().join?.message).toBe("Rejoined");
   });
 });

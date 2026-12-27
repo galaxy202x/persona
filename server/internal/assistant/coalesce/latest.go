@@ -25,6 +25,9 @@ type Latest[K comparable, V any] struct {
 // replaces the value: it never calls enqueue, so it does not wait on a busy queue. Every Put of a key passes the same
 // enqueue and handle; the drain uses those of the Put that queued it.
 func (l *Latest[K, V]) Put(key K, v V, enqueue func(drain func()), handle func(V)) {
+	if l == nil || enqueue == nil || handle == nil {
+		return
+	}
 	if !l.keep(key, v) {
 		return
 	}
@@ -37,6 +40,9 @@ func (l *Latest[K, V]) Put(key K, v V, enqueue func(drain func()), handle func(V
 
 // Waiting is how many keys have a value waiting.
 func (l *Latest[K, V]) Waiting() int {
+	if l == nil {
+		return 0
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.pending)

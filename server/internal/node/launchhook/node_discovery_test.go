@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/launchhook"
@@ -42,5 +43,40 @@ func TestLauncherNodeDirUsesResolvedNPMPrefix(t *testing.T) {
 	}
 	if dir, needsNode := launchhook.LauncherNodeDir(launcher); !needsNode || dir != matched {
 		t.Fatalf("launcher needs Node: %t, matching bin: %q, want %q", needsNode, dir, matched)
+	}
+}
+
+func TestFnmNodePathsHandlesGlobMetaInHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "user[1]")
+	fnmDir := filepath.Join(home, "custom[fnm]")
+	t.Setenv("FNM_DIR", fnmDir)
+	t.Setenv("XDG_DATA_HOME", "")
+
+	relBin := filepath.Join("installation", "bin", "node")
+	if runtime.GOOS == "windows" {
+		relBin = filepath.Join("installation", "node.exe")
+	}
+	v9 := writeExecutable(t, filepath.Join(fnmDir, "node-versions", "v9.11.2", relBin), "#!/bin/sh\n")
+	v22Old := writeExecutable(t, filepath.Join(fnmDir, "node-versions", "v22.9.0", relBin), "#!/bin/sh\n")
+	v22New := writeExecutable(t, filepath.Join(fnmDir, "node-versions", "v22.15.0", relBin), "#!/bin/sh\n")
+
+	got := launchhook.FnmNodePaths(home)
+	want := []string{v22New, v22Old, v9}
+	if !slices.Equal(got, want) {
+		t.Fatalf("FnmNodePaths(glob meta) = %v, want %v", got, want)
+	}
+}
+
+func TestNvmBinPathsSemverAndGlobMeta(t *testing.T) {
+	versionsDir := filepath.Join(t.TempDir(), "nvm[1]", "versions", "node")
+	v9 := writeExecutable(t, filepath.Join(versionsDir, "v9.11.2", "bin", "codex"), "#!/bin/sh\n")
+	v22Old := writeExecutable(t, filepath.Join(versionsDir, "v22.9.0", "bin", "codex"), "#!/bin/sh\n")
+	v22New := writeExecutable(t, filepath.Join(versionsDir, "v22.15.0", "bin", "codex"), "#!/bin/sh\n")
+	_ = writeExecutable(t, filepath.Join(versionsDir, ".hidden", "bin", "codex"), "#!/bin/sh\n")
+
+	got := launchhook.NvmBinPaths(versionsDir, "codex")
+	want := []string{v22New, v22Old, v9}
+	if !slices.Equal(got, want) {
+		t.Fatalf("NvmBinPaths = %v, want %v", got, want)
 	}
 }

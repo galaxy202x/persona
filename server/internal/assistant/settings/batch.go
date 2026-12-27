@@ -378,7 +378,7 @@ func PrepareBatch(ctx context.Context, req BatchRequest, l i18n.Lang, hooks Batc
 			skipped = append(skipped, msg)
 			continue
 		}
-		if c.key == UIPlacementsKey {
+		if len(prep.layoutRestore) > 0 {
 			layoutRestore = prep.layoutRestore
 		}
 		batchClass = proto.HigherDecisionClass(batchClass, prep.decisionClass)
@@ -541,10 +541,13 @@ func RunBatch(
 	}
 	op := approval.Operation{
 		LayoutRestore: plan.layoutRestore,
-		Replacement:   replacement,
-		Denied:        deniedText,
-		Unanswered:    unansweredText,
-		Durable:       durable,
+		NarrowsStanding: !slices.ContainsFunc(plan.entries, func(e BatchCardEntry) bool {
+			return AlwaysOwners(e.key, false) && !AlwaysOwners(e.key, true) && !NarrowsStandingAuthorizations(e.key, e.action, e.value)
+		}),
+		Replacement: replacement,
+		Denied:      deniedText,
+		Unanswered:  unansweredText,
+		Durable:     durable,
 		Apply: func(ctx context.Context, _ proto.Resolution) (string, error) {
 			return ApplyBatch(ctx, req, l, hooks, plan, plan.Summary(), plan.Digest())
 		},

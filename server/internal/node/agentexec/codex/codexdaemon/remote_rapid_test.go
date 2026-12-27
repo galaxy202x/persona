@@ -39,6 +39,10 @@ func TestRapidJoinQueueLifecycle(t *testing.T) {
 					wantOrder = append(wantOrder, id)
 				}
 				// The book starts exactly the workers the cap and queue allow.
+				wantStart := min(limit-active, len(wantOrder))
+				if start != wantStart {
+					t.Fatalf("start=%d want %d (active=%d limit=%d pending=%d)", start, wantStart, active, limit, len(wantOrder))
+				}
 				if q.Active() != active+start {
 					t.Fatalf("active=%d want %d+%d after enqueue", q.Active(), active, start)
 				}

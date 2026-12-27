@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -59,11 +60,19 @@ func DeliverWake(ctx context.Context, e db.SessionWork, kind string, now time.Ti
 	}
 	attempt := max(e.Retries, e.Wakes)
 	if err := send(ctx, WakeID(e, kind)); err != nil {
+		deadTerminal := assistantwire.DeadTerminalRefusal(err)
 		update(func(latest db.SessionWork, ok bool) (db.SessionWork, bool) {
 			if !sameActiveTurn(latest, ok, e.TurnAt) {
 				return db.SessionWork{}, false
 			}
 			next := e
+			if deadTerminal {
+				// The agent/terminal is gone, so replaying this wake two minutes later cannot help. Keep the attempt
+				// counters as they were and disarm both wake timestamps; the same CAS check above still protects a
+				// concurrent cancellation, deferral, retirement or newer turn (#42881).
+				next.WakeAt, next.Work.WakeAt = nil, time.Time{}
+				return next, true
+			}
 			at := now.Add(2 * time.Minute).UTC()
 			next.WakeAt, next.Work.WakeAt = &at, at
 			if kind == "woke" {

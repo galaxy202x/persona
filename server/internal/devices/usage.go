@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices/maintenance"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -184,45 +185,27 @@ func (d *Devices) onUsage(machine string, params json.RawMessage, now time.Time)
 // what is older than the history keeps (a week without it).
 func (d *Devices) usageLoop(ctx context.Context) {
 	st := d.usageStore()
-	tidy := time.NewTicker(metricsTidyEach)
-	defer tidy.Stop()
+	if st == nil {
+		return
+	}
+	steps := []maintenance.Step{maintenance.OlderThan("usage rollup", usageMinutesFor, st.RollupUsage)}
+	keep := usageKeep
+	if hs, ok := st.(usageHistoryStore); ok {
+		steps = append(steps, maintenance.OlderThan("usage rollup by the hour", usageKeep, hs.RollupUsageHours))
+		keep = usageHistoryKeep
+	}
+	steps = append(steps, maintenance.OlderThan("usage prune", keep, st.PruneUsage))
 	active := map[string]time.Time{} // when each machine's last write came
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case w := <-d.usageWrites:
-			if st == nil {
-				continue
-			}
-			writes := []usageWrite{w}
-			if _, ok := st.(usageBatchStore); ok {
-				writes = d.gatherUsage(ctx, w, active)
-			}
+	maintenance.RunUsage(ctx, &d.tidy, st, metricsTidyEach, d.logf, d.usageWrites, func(w usageWrite) {
+		writes := []usageWrite{w}
+		if _, ok := st.(usageBatchStore); ok {
+			writes = d.gatherUsage(ctx, w, active)
 			if ctx.Err() != nil { // stopping: as with what is queued, the nodes' next whole window (a reconnect) writes them
 				return
 			}
-			d.saveUsage(ctx, st, writes)
-		case <-tidy.C:
-			if st == nil {
-				continue
-			}
-			now := time.Now()
-			if _, err := st.RollupUsage(ctx, now.Add(-usageMinutesFor)); err != nil && ctx.Err() == nil {
-				d.logf("usage rollup: %v", err)
-			}
-			keep := usageKeep
-			if hs, ok := st.(usageHistoryStore); ok {
-				if _, err := hs.RollupUsageHours(ctx, now.Add(-usageKeep)); err != nil && ctx.Err() == nil {
-					d.logf("usage rollup by the hour: %v", err)
-				}
-				keep = usageHistoryKeep
-			}
-			if _, err := st.PruneUsage(ctx, now.Add(-keep)); err != nil && ctx.Err() == nil {
-				d.logf("usage prune: %v", err)
-			}
 		}
-	}
+		d.saveUsage(ctx, st, writes)
+	}, steps...)
 }
 
 // gatherUsage is first, what is queued after it, and, while another machine wrote lately (active), the writes that

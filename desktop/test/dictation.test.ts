@@ -146,6 +146,201 @@ test("terminal events clear the active child before invoking send so restarts an
   resilient.cancel();
 });
 
+test("unexpected helper crash reports failed error while stop or exit 0 emits done", async () => {
+  const crashChild = new FakeChild(), crashEvents: object[] = [];
+  const crashController = new DesktopDictation(
+    e => crashEvents.push(e),
+    "helper",
+    () => crashChild as unknown as ChildProcessWithoutNullStreams,
+    () => true,
+  );
+  assert.equal(crashController.start("en-US"), true);
+  crashChild.emit("exit", 1, null);
+  crashChild.stdout.end();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(crashEvents, [{ type: "error", code: "failed" }]);
+
+  const signalChild = new FakeChild(), signalEvents: object[] = [];
+  const signalController = new DesktopDictation(
+    e => signalEvents.push(e),
+    "helper",
+    () => signalChild as unknown as ChildProcessWithoutNullStreams,
+    () => true,
+  );
+  assert.equal(signalController.start("en-US"), true);
+  signalChild.emit("close", null, "SIGABRT");
+  assert.deepEqual(signalEvents, [{ type: "error", code: "failed" }]);
+
+  const stoppedChild = new FakeChild(), stoppedEvents: object[] = [];
+  const stoppedController = new DesktopDictation(
+    e => stoppedEvents.push(e),
+    "helper",
+    () => stoppedChild as unknown as ChildProcessWithoutNullStreams,
+    () => true,
+  );
+  assert.equal(stoppedController.start("en-US"), true);
+  stoppedChild.emitEvent({ type: "transcript", text: "spoken", final: false });
+  stoppedController.stop();
+  stoppedChild.emit("exit", 1, null);
+  stoppedChild.stdout.end();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(stoppedEvents, [
+    { type: "transcript", text: "spoken", final: false },
+    { type: "done", text: "spoken" },
+  ]);
+});
+
+test("start sanitizes --lang and normalizes helper events", () => {
+  const launches: string[][] = [];
+  const children: FakeChild[] = [];
+  const events: object[] = [];
+  const controller = new DesktopDictation(
+    e => events.push(e),
+    "helper",
+    (_path, args) => {
+      launches.push(args);
+      const child = new FakeChild();
+      children.push(child);
+      return child as unknown as ChildProcessWithoutNullStreams;
+    },
+    () => true,
+  );
+  assert.equal(controller.start("   \t\n  "), true);
+  controller.cancel();
+  assert.equal(controller.start("  en-US\r\n  "), true);
+  children[1]!.emitEvent({ type: "ready", extra: "ignored" });
+  children[1]!.emitEvent({ type: "level", rms: 2.5, extra: 1 });
+  children[1]!.emitEvent({ type: "level", rms: -0.5 });
+  children[1]!.emitEvent({ type: "transcript", text: "hi", final: true, extra: true });
+  children[1]!.emitEvent({ type: "done", text: "hi", extra: "drop" });
+  assert.deepEqual(launches, [[], ["--lang", "en-US"]]);
+  assert.deepEqual(events, [
+    { type: "ready" },
+    { type: "level", rms: 1 },
+    { type: "level", rms: 0 },
+    { type: "transcript", text: "hi", final: true },
+    { type: "done", text: "hi" },
+  ]);
+});
+
+test("bounded state-machine interleavings preserve single-terminal and crash-vs-stop invariants", () => {
+  let seed = 0x51a7e123;
+  const nextInt = (max: number): number => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % max;
+  };
+  let completedSessions = 0;
+  let crashTerminals = 0;
+  let stopDoneTerminals = 0;
+  let explicitTerminals = 0;
+  let cancelledSessions = 0;
+
+  for (let run = 0; run < 60; run++) {
+    let activeChild: FakeChild | undefined;
+    let modelActive = false;
+    let modelStopping = false;
+    let modelLatest = "";
+    let sessionTerminals = 0;
+    const emitted: { type: string; code?: string; text?: string }[] = [];
+
+    const controller = new DesktopDictation(
+      event => {
+        emitted.push(event);
+        if (event.type === "done" || event.type === "error") {
+          sessionTerminals += 1;
+          assert.equal(sessionTerminals, 1, `duplicate terminal event on run ${run}`);
+          assert.equal(modelActive, true, `unexpected terminal event while idle on run ${run}`);
+          modelActive = false;
+          modelStopping = false;
+        }
+      },
+      "helper",
+      () => {
+        const child = new FakeChild();
+        activeChild = child;
+        return child as unknown as ChildProcessWithoutNullStreams;
+      },
+      () => true,
+    );
+
+    for (let step = 0; step < 12; step++) {
+      const op = nextInt(9);
+      if (op === 0) {
+        const started = controller.start(step % 2 === 0 ? "en-US" : "   ");
+        assert.equal(started, !modelActive);
+        if (started) {
+          modelActive = true;
+          modelStopping = false;
+          modelLatest = "";
+          sessionTerminals = 0;
+        }
+      } else if (op === 1 && activeChild) {
+        activeChild.emitEvent({ type: "transcript", text: `w${step}`, final: false });
+        if (modelActive) modelLatest = `w${step}`;
+      } else if (op === 2 && activeChild) {
+        activeChild.emitEvent({ type: "level", rms: (step - 5) / 2 });
+      } else if (op === 3) {
+        controller.stop();
+        if (modelActive) modelStopping = true;
+      } else if (op === 4) {
+        if (modelActive) {
+          cancelledSessions += 1;
+          modelActive = false;
+          modelStopping = false;
+        }
+        controller.cancel();
+      } else if (op === 5 && activeChild) {
+        const wasActive = modelActive;
+        activeChild.emitEvent({ type: "done", text: `done-${step}` });
+        if (wasActive) {
+          explicitTerminals += 1;
+          completedSessions += 1;
+          assert.deepEqual(emitted.at(-1), { type: "done", text: `done-${step}` });
+        }
+      } else if (op === 6 && activeChild) {
+        const wasActive = modelActive;
+        activeChild.emitEvent({ type: "error", code: "audio-capture" });
+        if (wasActive) {
+          explicitTerminals += 1;
+          completedSessions += 1;
+          assert.deepEqual(emitted.at(-1), { type: "error", code: "audio-capture" });
+        }
+      } else if (op === 7 && activeChild) {
+        const wasActive = modelActive;
+        const wasStopping = modelStopping;
+        const expectedText = modelLatest;
+        activeChild.emit("close", 1, null);
+        if (wasActive) {
+          completedSessions += 1;
+          if (wasStopping) {
+            stopDoneTerminals += 1;
+            assert.deepEqual(emitted.at(-1), { type: "done", text: expectedText });
+          } else {
+            crashTerminals += 1;
+            assert.deepEqual(emitted.at(-1), { type: "error", code: "failed" });
+          }
+        }
+      } else if (op === 8 && activeChild) {
+        const wasActive = modelActive;
+        const expectedText = modelLatest;
+        activeChild.emit("close", 0, null);
+        if (wasActive) {
+          completedSessions += 1;
+          stopDoneTerminals += 1;
+          assert.deepEqual(emitted.at(-1), { type: "done", text: expectedText });
+        }
+      }
+    }
+    controller.cancel();
+  }
+
+  assert.ok(completedSessions >= 40, `expected >=40 completed sessions, got ${completedSessions}`);
+  assert.ok(crashTerminals >= 5, `expected >=5 crash terminals, got ${crashTerminals}`);
+  assert.ok(stopDoneTerminals >= 5, `expected >=5 stop/exit-0 terminals, got ${stopDoneTerminals}`);
+  assert.ok(explicitTerminals >= 10, `expected >=10 explicit terminals, got ${explicitTerminals}`);
+  assert.ok(cancelledSessions >= 5, `expected >=5 cancelled sessions, got ${cancelledSessions}`);
+});
+
 const hasSwift = process.platform === "darwin" && spawnSync("xcrun", ["--find", "swiftc"], { stdio: "ignore" }).status === 0;
 
 // Stands in for a Mac without a microphone: CoreAudio answers that there is no default input device.

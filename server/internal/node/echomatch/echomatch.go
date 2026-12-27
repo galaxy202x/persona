@@ -244,10 +244,11 @@ func Fits(r Send, line []proto.Item, inert func(string) string) bool {
 		switch {
 		case IsUserText(it):
 			clipped = clipped || it.FullSize > len(it.Text) || strings.Contains(it.Text, clipNoteStart)
-			if f := strings.Fields(it.Text); first == "" && len(f) > 0 {
-				first = f[0]
+			fields := strings.Fields(StripDecorations(it.Text))
+			if first == "" && len(fields) > 0 {
+				first = fields[0]
 			}
-			words, user = append(words, Words(it.Text)...), true
+			words, user = append(words, []rune(strings.Join(fields, ""))...), true
 		case IsUserImage(it):
 			user = true
 		case it.Role == "system" && it.Kind == proto.KindNotice && it.Text == transcript.CompactNotice:
@@ -291,7 +292,7 @@ func SplitSpans(items []proto.Item, sends []Send, inert func(string) string) [][
 				words:  Words(it.Text),
 				user:   true,
 				images: len(tuiImageMarkers.FindAllString(it.Text, -1)),
-				cut:    it.FullSize > 0,
+				cut:    it.FullSize > len(it.Text) || strings.Contains(it.Text, clipNoteStart),
 			}
 		case IsUserImage(it):
 			parts[i] = part{user: true, images: 1}
@@ -358,7 +359,7 @@ func partFits(r Send, sent []rune, whole bool, parts []part, items []proto.Item,
 		return false
 	}
 	switch {
-	case whole || cut:
+	case whole || cut || strings.HasPrefix(string(words), "/plan"):
 		return Fits(r, items, inert)
 	case len(sent) == 0:
 		return len(words) == 0

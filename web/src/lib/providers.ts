@@ -5,6 +5,7 @@ import { ApiError, errorText } from "./api";
 import type { SecretReference } from "./secret-reference";
 import { hostOf as urlHost } from "./hubs";
 import { displayNameProblem, launcherNameProblem, testableKey } from "./launcher-presets";
+import { sameModelId } from "./model-display";
 import type { ScopeView } from "./provider-scope";
 import { TIER_SLOTS, type TierSource } from "./provider-tiers";
 import { EFFORT_IDS } from "./session-actions";
@@ -34,6 +35,8 @@ export interface ProviderModel extends ReportedMeta {
   /** proto.ProviderModel.Manual: the row was typed by hand in the wizard rather than reported by a discovery.
    *  Persisted with the model list so reconciliation keeps it across save/reopen (#22753). */
   manual?: boolean;
+  /** proto.ProviderModel.ReportedModel: known upstream model ID the gateway echoes back for this route alias (#43195). */
+  reported_model?: string;
 }
 
 /** What a gateway reported of a model that the form does not show (#8778): its output limit, every thinking level in
@@ -77,6 +80,10 @@ export interface ProviderView extends ScopeView {
   agent?: "claude" | "codex" | "agy" | "omp" | string;
   api?: ProviderAPI;
   base_url?: string;
+  /** Base URL computers other than the Persona server's own receive (models_launchers_baseurl.go). */
+  remote_base_url?: string;
+  /** Per-computer Base URL overrides keyed by machine ID (models_launchers_baseurl.go). */
+  machine_base_urls?: Record<string, string>;
   model?: string;
   small_model?: string;
   subagent_model?: string;
@@ -128,6 +135,16 @@ export interface FormModel {
   /** Added by hand through the typed-ID row rather than from a gateway discovery; reconciliation keeps it (#22753).
    *  Serialized as ProviderModel.manual and restored by formFromView, so the protection survives save/reopen. */
   manual?: boolean;
+  /** Known upstream model ID the gateway echoes back for this model when requests use a route alias (#43195). */
+  reported_model: string;
+  /** Set once the user manually edits or clears `reported_model` in this wizard session; prevents auto-fill from clobbering it. */
+  reported_model_manual?: boolean;
+}
+
+/** One editable per-computer Base URL override row (models_launchers_baseurl.go). */
+export interface MachineBaseUrlRow {
+  machine_id: string;
+  url: string;
 }
 
 export interface ProviderForm {
@@ -139,6 +156,10 @@ export interface ProviderForm {
   /** What people see, any language; "" shows the startup ID. */
   display_name: string;
   base_url: string;
+  /** Base URL computers other than the Persona server's own receive; "" clears a stored value. */
+  remote_base_url: string;
+  /** Per-computer Base URL overrides; kept as ordered rows so unknown/offline machine IDs stay preserved. */
+  machine_base_urls: MachineBaseUrlRow[];
   /** "auto" (a hub with `launcher_auth_auto`): the connection check finds the method, `auth_found`. */
   auth: "auto" | AuthMethod;
   /** What the connection check found the gateway signs in with while `auth` is "auto"; "" until then. Cleared whenever
@@ -189,6 +210,8 @@ export function newForm(): ProviderForm {
     name: "",
     display_name: "",
     base_url: "",
+    remote_base_url: "",
+    machine_base_urls: [],
     // the check finds it (a hub without launcher_auth_auto takes Bearer, withoutAutoAuth)
     auth: "auto",
     auth_found: "",
@@ -227,6 +250,7 @@ const numText = (n?: number) => (n ? String(n) : "");
 export function formModel(m: ProviderModel, checked = true): FormModel {
   return {
     id: m.id, name: m.name ?? "", context_window: numText(m.context_window), efforts: [...(m.efforts ?? [])], default_effort: m.default_effort ?? "", checked, meta: metaOf(m),
+    reported_model: m.reported_model ?? "",
     // Only a persisted hand-typed marker is carried; discovered rows and older records stay without the key.
     ...(m.manual === true ? { manual: true } : {}),
   };
@@ -257,6 +281,10 @@ export const asksAuth = (f: Pick<ProviderForm, "kind" | "agent" | "api">): boole
  *  catalog_models, so models doubles as the row universe and keeps the previous all-checked behavior. */
 export function formFromView(v: ProviderView): ProviderForm {
   const selectedIds = new Set((v.models ?? []).map((m) => m.id));
+  const savedReported = new Map<string, string>();
+  for (const m of v.models ?? []) {
+    if (m.id && m.reported_model) savedReported.set(m.id, m.reported_model);
+  }
   if (v.model) selectedIds.add(v.model);
   const universe = v.catalog_models && v.catalog_models.length > 0 ? v.catalog_models : (v.models ?? []);
   const models: ProviderForm["models"] = [];
@@ -264,7 +292,8 @@ export function formFromView(v: ProviderView): ProviderForm {
   for (const m of universe) {
     if (!m.id || seen.has(m.id)) continue;
     seen.add(m.id);
-    models.push(formModel(m, selectedIds.has(m.id)));
+    const saved = savedReported.get(m.id);
+    models.push(formModel(m.reported_model || !saved ? m : { ...m, reported_model: saved }, selectedIds.has(m.id)));
   }
   // Keep selected rows the catalog omitted (hand-entered / "not listed by gateway") as checked.
   for (const m of v.models ?? []) {
@@ -282,6 +311,11 @@ export function formFromView(v: ProviderView): ProviderForm {
     name: v.name,
     display_name: v.display_name ?? "",
     base_url: v.base_url ?? "",
+    remote_base_url: v.remote_base_url ?? "",
+    machine_base_urls: Object.entries(v.machine_base_urls ?? {})
+      .filter(([, url]) => typeof url === "string" && url.trim() !== "")
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([machine_id, url]) => ({ machine_id, url })),
     auth: storedAuth(v),
     key_by_reference: !!v.key_reference,
     models,
@@ -344,13 +378,37 @@ export function mergeDiscovered(
       if (!out[i].context_window && m.context_window) {
         out[i] = { ...out[i], context_window: String(m.context_window), ...(!chat && !out[i].efforts.length ? { efforts: [...(m.efforts ?? [])] } : {}) };
       }
-      out[i] = { ...out[i], meta: metaOf(m) };
+      const nextReported = !out[i].reported_model && !out[i].reported_model_manual && m.reported_model ? m.reported_model : out[i].reported_model;
+      out[i] = { ...out[i], meta: metaOf(m), reported_model: nextReported };
     }
   }
   if (found.length === 0 || opts.prune === false) return out;
   const reported = new Set(found.map((m) => m.id));
   const keep = new Set(opts.keepIds ?? []);
   return out.filter((m) => reported.has(m.id) || m.manual === true || keep.has(m.id));
+}
+
+const WINDOW_SUFFIX_RE = /\s*(?:\[\d+(?:\.\d+)?[km]\]|\(\s*\d+(?:\.\d+)?[km]\s+context\s*\))$/i;
+const trimWindow = (id: string) => id.replace(WINDOW_SUFFIX_RE, "").trim();
+
+/** Auto-populates a model row's `reported_model` when a passing connection test echoes an upstream model ID that
+ *  differs from the tested route alias (`!sameModelId`). Never overwrites a row that already has a configured value or
+ *  was manually edited/cleared in this wizard session. */
+export function applyTestedReportedModel(models: FormModel[], testedId: string, reportedModel?: string): FormModel[] {
+  const tested = testedId.trim();
+  const reported = (reportedModel ?? "").trim();
+  if (!tested || !reported || sameModelId(tested, reported)) return models;
+  const testedLower = tested.toLowerCase();
+  const testedBase = trimWindow(tested).toLowerCase();
+  let index = models.findIndex((m) => m.id.trim() === tested);
+  if (index < 0) index = models.findIndex((m) => m.id.trim().toLowerCase() === testedLower);
+  if (index < 0 && testedBase !== testedLower) {
+    index = models.findIndex((m) => trimWindow(m.id.trim()).toLowerCase() === testedBase);
+  }
+  if (index < 0) return models;
+  const row = models[index];
+  if (row.reported_model_manual || row.reported_model.trim()) return models;
+  return models.map((m, i) => (i === index ? { ...m, reported_model: reported } : m));
 }
 
 /** A model typed by hand, filled in from the hub's catalog (POST /api/v1/launchers/catalog, #4975): only what is still
@@ -387,6 +445,93 @@ export function gatewayProblem(raw: string): string {
   }
   if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.host) return t("lib-providers.url_scheme");
   if (u.username || u.password || u.search || u.hash) return t("lib-providers.url_extras");
+  return "";
+}
+
+/** True when `raw` is an http(s) address pointing at this computer's own loopback interface
+ *  (localhost, *.localhost, 127.0.0.0/8, ::1), matching server `loopbackBase` in models_launchers_baseurl.go. */
+export function isLoopbackBaseUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  let u: URL;
+  try {
+    u = new URL(s);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.host) return false;
+  const host = u.hostname.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
+  if (!host) return false;
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || /^::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}$/.test(host)) return true;
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (v4) {
+    const octets = v4.slice(1).map(Number);
+    if (octets.every((n) => n >= 0 && n <= 255) && octets[0] === 127) return true;
+  }
+  return false;
+}
+
+/** Whether the form has any configured remote URL or per-computer override row (including half-edited rows). */
+export function hasConfiguredRemoteBaseUrls(f: Pick<ProviderForm, "remote_base_url" | "machine_base_urls">): boolean {
+  return !!f.remote_base_url.trim() || f.machine_base_urls.some((row) => !!row.machine_id.trim() || !!row.url.trim());
+}
+
+/** Whether the form provides at least one usable cross-computer address (either remote_base_url or a complete machine row). */
+export function hasEffectiveRemoteBaseUrls(f: Pick<ProviderForm, "remote_base_url" | "machine_base_urls">): boolean {
+  return !!f.remote_base_url.trim() || f.machine_base_urls.some((row) => !!row.machine_id.trim() && !!row.url.trim());
+}
+
+/** Launchers and Messages direct API providers can be delivered to remote computers; Responses/Chat direct APIs run on the server unless already configured. */
+export function supportsRemoteBaseUrls(f: Pick<ProviderForm, "kind" | "api" | "remote_base_url" | "machine_base_urls">): boolean {
+  return f.kind !== "api" || f.api === "messages" || hasConfiguredRemoteBaseUrls(f);
+}
+
+/** True when a loopback main URL still lacks any cross-computer address and warrants plain-language guidance. */
+export function needsLoopbackRemoteHint(f: Pick<ProviderForm, "kind" | "api" | "base_url" | "remote_base_url" | "machine_base_urls">): boolean {
+  return supportsRemoteBaseUrls(f) && isLoopbackBaseUrl(f.base_url) && !hasEffectiveRemoteBaseUrls(f);
+}
+
+export function remoteBaseUrlProblem(raw: string): string {
+  if (!raw.trim()) return "";
+  return gatewayProblem(raw);
+}
+
+export interface MachineBaseUrlRowProblem {
+  machine: string;
+  url: string;
+}
+
+/** Validates per-computer Base URL rows: non-empty computer ID, unique computer IDs, and valid http(s) URLs.
+ *  Emptying the URL of an already-saved machine ID (`savedIds`) is allowed and clears that override on save. */
+export function machineBaseUrlProblems(rows: MachineBaseUrlRow[], savedIds?: ReadonlySet<string>): MachineBaseUrlRowProblem[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const id = row.machine_id.trim();
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1);
+  }
+  return rows.map((row) => {
+    const id = row.machine_id.trim();
+    const url = row.url.trim();
+    const machine = !id
+      ? t("lib-providers.machine_url_pick_machine")
+      : (counts.get(id) ?? 0) > 1
+        ? t("lib-providers.machine_url_duplicate")
+        : "";
+    const urlProblem = !url
+      ? id && savedIds?.has(id)
+        ? ""
+        : t("lib-providers.url_required")
+      : gatewayProblem(url);
+    return { machine, url: urlProblem };
+  });
+}
+
+export function machineBaseUrlsProblem(rows: MachineBaseUrlRow[], savedIds?: ReadonlySet<string>): string {
+  for (const p of machineBaseUrlProblems(rows, savedIds)) {
+    if (p.machine) return p.machine;
+    if (p.url) return p.url;
+  }
   return "";
 }
 
@@ -484,31 +629,33 @@ export interface FormProblems {
 }
 
 /** The Connect step's fields that can keep it from going on. */
-export type ConnectField = "display_name" | "name" | "base_url" | "api_key";
+export type ConnectField = "display_name" | "name" | "base_url" | "api_key" | "remote_base_url" | "machine_base_urls";
 
 /** What is wrong with each of the Connect step's fields, in the order formProblems says them ("" when fine): Next shows
  *  each by its own field (audit item 19), not as one line under the step. */
-export function connectProblems(f: ProviderForm, isNew: boolean, hadKey = false, autoName = false): Record<ConnectField, string> {
+export function connectProblems(f: ProviderForm, isNew: boolean, hadKey = false, autoName = false, savedMachineUrlIds?: ReadonlySet<string>): Record<ConnectField, string> {
   const requiresUrlAndKey = f.kind === "api" || !f.agent || f.agent === "claude";
   return {
     display_name: displayNameProblem(f.display_name),
     name: (!f.name.trim() && !autoName && t("lib-providers.name_required")) || (isNew && launcherNameProblem(f.name)) || "",
     base_url: ((requiresUrlAndKey || f.base_url.trim() !== "") && gatewayProblem(f.base_url)) || "",
     api_key: (requiresUrlAndKey && !f.api_key.trim() && (isNew || !hadKey) && t("lib-providers.key_required")) || "",
+    remote_base_url: remoteBaseUrlProblem(f.remote_base_url),
+    machine_base_urls: machineBaseUrlsProblem(f.machine_base_urls, savedMachineUrlIds),
   };
 }
 
 /** The first of the Connect step's fields with something wrong, the one Next takes the focus to; null: none. */
 export function firstConnectProblem(problems: Record<ConnectField, string>): ConnectField | null {
-  return (["display_name", "name", "base_url", "api_key"] as const).find((k) => problems[k]) ?? null;
+  return (["display_name", "name", "base_url", "api_key", "remote_base_url", "machine_base_urls"] as const).find((k) => problems[k]) ?? null;
 }
 
 /** `autoName`: the hub makes up a new provider's startup ID when none is typed (`launcher_auto_name`, #5029); an older
  *  hub needs one. */
-export function formProblems(f: ProviderForm, isNew: boolean, hadKey = false, autoName = false, hadHeaders = false): FormProblems {
-  const fields = connectProblems(f, isNew, hadKey, autoName);
+export function formProblems(f: ProviderForm, isNew: boolean, hadKey = false, autoName = false, hadHeaders = false, savedMachineUrlIds?: ReadonlySet<string>): FormProblems {
+  const fields = connectProblems(f, isNew, hadKey, autoName, savedMachineUrlIds);
   const reach = fields.base_url || fields.api_key || requestHeaderProblem(f, hadHeaders);
-  const connect = fields.display_name || fields.name || reach;
+  const connect = fields.display_name || fields.name || reach || fields.remote_base_url || fields.machine_base_urls;
 
   const chat = f.kind === "api" && f.api === "chat";
   let models = "";
@@ -520,6 +667,7 @@ export function formProblems(f: ProviderForm, isNew: boolean, hadKey = false, au
     else if (ids.has(id)) models = t("lib-providers.model_duplicate", { id });
     else if (!nonNegInt(m.context_window)) models = t("lib-providers.model_context_int", { id });
     else if (m.default_effort && m.efforts.length > 0 && !m.efforts.includes(m.default_effort)) models = t("lib-providers.model_effort_unsupported", { id });
+    else if (m.reported_model) models = reportedModelProblem(id, m.reported_model);
     if (models) break;
     ids.add(id);
   }
@@ -563,15 +711,32 @@ export function autoCheckable(f: ProviderForm, old: ProviderView | null): boolea
 
 const int = (s: string) => (s.trim() ? parseInt(s.trim(), 10) : 0);
 
-function modelsOf(f: ProviderForm): ProviderModel[] {
+const MAX_REPORTED_MODEL = 256;
+
+function reportedModelProblem(id: string, raw: string): string {
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return t("lib-providers.model_reported_invalid", { id, max: MAX_REPORTED_MODEL });
+  }
+  if ([...raw.trim()].length > MAX_REPORTED_MODEL) return t("lib-providers.model_reported_invalid", { id, max: MAX_REPORTED_MODEL });
+  return "";
+}
+
+function modelsOf(f: ProviderForm, previousReportedIds?: ReadonlySet<string>): ProviderModel[] {
   return f.models
     .filter((m) => m.checked && m.id.trim())
     .map((m) => {
-      const out: ProviderModel = { id: m.id.trim() };
+      const id = m.id.trim();
+      const out: ProviderModel = { id };
       if (m.name.trim()) out.name = m.name.trim();
       if (int(m.context_window)) out.context_window = int(m.context_window);
       if (m.efforts.length) out.efforts = [...m.efforts];
       if (m.default_effort) out.default_effort = m.default_effort;
+      const reported = m.reported_model.trim();
+      // Name reported_model when set, or explicitly as "" when clearing a previously saved value so the hub clears it
+      // while omitting the key for rows that never used it.
+      if (reported) out.reported_model = reported;
+      else if (previousReportedIds?.has(id)) out.reported_model = "";
       // The provenance marker rides the model list to the hub and back (proto.ProviderModel.Manual).
       if (m.manual === true) out.manual = true;
       return { ...out, ...metaOf(m.meta), no_effort: !!m.meta.no_effort };
@@ -581,9 +746,9 @@ function modelsOf(f: ProviderForm): ProviderModel[] {
 const sameJSON = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** #2455's fields as the hub takes them (the pointer ones: left out keeps what is stored). */
-function extraFields(f: ProviderForm): Record<string, unknown> {
+function extraFields(f: ProviderForm, previousReportedIds?: ReadonlySet<string>): Record<string, unknown> {
   return {
-    models: modelsOf(f),
+    models: modelsOf(f, previousReportedIds),
     opus_model: f.opus_model.trim(),
     sonnet_model: f.sonnet_model.trim(),
     haiku_model: f.haiku_model.trim(),
@@ -642,7 +807,10 @@ export function providerBody(f: ProviderForm, old: ProviderView | null, clearLeg
     auth: openAI ? "api_key" : chosenAuth(f) || (old ? storedAuth(old) : "bearer"),
   };
   if (f.api_key.trim()) body[f.key_by_reference ? "api_key_reference" : "api_key"] = f.api_key.trim();
-  const extra = extraFields(f);
+  const previousReportedIds = old
+    ? new Set((old.models ?? []).filter((m) => m.id && m.reported_model?.trim()).map((m) => m.id.trim()))
+    : undefined;
+  const extra = extraFields(f, previousReportedIds);
   const before = old && extraFields(formFromView(old));
   for (const [k, v] of Object.entries(extra)) {
     if (chat && ["proxy", "no_proxy", "timeout_ms", "compact_window", "max_context", "opus_model", "sonnet_model", "haiku_model", "fable_model", "subagent_force"].includes(k)) continue;
@@ -653,6 +821,28 @@ export function providerBody(f: ProviderForm, old: ProviderView | null, clearLeg
   // The hub migrates affected purpose aliases in the same transaction as these clears.
   if (chat && clearLegacyChat) Object.assign(body, legacyChatClears(old));
   if (api && f.via_machine !== (old?.via_machine ?? "")) body.via_machine = f.via_machine;
+  const nextRemote = f.remote_base_url.trim();
+  const prevRemote = (old?.remote_base_url ?? "").trim();
+  if (old ? nextRemote !== prevRemote : nextRemote !== "") body.remote_base_url = nextRemote;
+  const nextMachineUrls: Record<string, string> = {};
+  for (const row of f.machine_base_urls) {
+    const id = row.machine_id.trim();
+    const url = row.url.trim();
+    if (id && url) nextMachineUrls[id] = url;
+  }
+  if (old) {
+    const prevMachineUrls = old.machine_base_urls ?? {};
+    const patch: Record<string, string> = {};
+    for (const [id, url] of Object.entries(nextMachineUrls)) {
+      if (url !== (prevMachineUrls[id] ?? "").trim()) patch[id] = url;
+    }
+    for (const [id, prevUrl] of Object.entries(prevMachineUrls)) {
+      if ((prevUrl ?? "").trim() && !(id in nextMachineUrls)) patch[id] = "";
+    }
+    if (Object.keys(patch).length > 0) body.machine_base_urls = patch;
+  } else if (Object.keys(nextMachineUrls).length > 0) {
+    body.machine_base_urls = nextMachineUrls;
+  }
   return body;
 }
 
@@ -684,6 +874,8 @@ export interface TestResult {
   ok: boolean;
   ms: number;
   model?: string;
+  /** Upstream echoed model ID observed during a passing connection test (#43195). */
+  reported_model?: string;
   error?: string;
   /** What the hub recognised (`region_blocked`: the provider does not serve this region, #4482); the text is `error`. */
   code?: string;

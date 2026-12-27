@@ -297,7 +297,7 @@ Web uses automatic optical sizing and normal kerning. The interface and prose re
 
 In `.prose-j`, tracking and line height step together from h1 through h4 (−0.025em / 1.2, −0.02em / 1.25, −0.015em / 1.3, −0.01em / 1.35). Body copy uses −0.01em / 1.7. Card titles share the body tracking. Uppercase labels at 10.5–11.5 px default to +0.06em.
 
-Web replies and public shares balance headings, use pretty wrapping for body text and limit prose to 65ch. Wide blocks keep the available column width, even inside lists and quotes. Headings leave more space above than below. Inline code uses 0.88em in replies and 0.875em in shares. Fenced code inherits the block size.
+Web replies and public shares balance headings, use pretty wrapping for body text and limit prose to 65ch. The Wide chat width lifts that limit in conversations, so replies fill the column the reader chose. Wide blocks keep the available column width, even inside lists and quotes. Headings leave more space above than below. Inline code uses 0.88em in replies and 0.875em in shares. Fenced code inherits the block size.
 
 Web Appearance offers interface and code font choices (#10243, #14456), independent of text size. Latin text uses metric-adjusted local fonts until the Hub-hosted Inter (normal and italic) and JetBrains Mono faces load after first paint. Other scripts keep their native fallbacks. The reading serif preset applies to rendered prose, and the Georgia preset still applies to the interface. Reuse settings rows, native selectors, the switch, and the chat prose and code styles. The live preview shows how the choices work together and flags possible fallback. Custom reveals an installed-family field and, on browsers that support it, a button to browse local fonts. Share choices across the owner's browsers by default, with an explicit browser override for machine-specific choices. Details in `docs/web/web.md`, “Theme color and text size”.
 
@@ -1237,6 +1237,18 @@ on upgrade; existing shared structured-question components and explicit decision
   when a chat closes.
 
 - Web History (#10240) is an Agents destination for non-running sessions, grouped by local activity day. It shares folded sidebar state and visibility before filtering; day counts equal the displayed filtered rows, including only loaded content-search matches. The primary switch stays Assistant / Agents. Agents + offers New agent, New shell and Browse tabs; History never starts on a remembered terminal inventory (details in `docs/web/web.md`).
+
+- **Native project groups** (#43704). For people who already group projects in their host, Web and Android Agents
+  show the group name above the matching repositories. The workspace picker, search and action confirmations
+  use the same context to distinguish projects with similar names. Keep headings separate from editable names,
+  honor pinned workspaces and user folds, and keep the previous layout when the host supplies no group.
+  Web and Android users can opt into **Manage project groups** in worktree actions (#43899). This action starts
+  hidden. Show the computer, distinguish identically named destinations, and separate removing a project's
+  membership from deleting the group. A deletion confirmation names the group and says how many projects
+  will become ungrouped. Require a fresh read after an uncertain result.
+  On Android, use `JActionSheetEntry.Detail` for a sheet row that opens a form and needs to show its project.
+  Keep the label, context and disclosure mark in one tap target. Project it through the same menu as ordinary
+  `JAction` rows so the user's visibility and ordering choices apply to the whole sheet.
 
 - **Native workspace pins** (#9300): the Agents workspace tree shows a host-pinned workspace with the existing pin mark,
   ordered before its unpinned siblings (newest pin first, then the existing stable order). Its repository moves ahead
@@ -4269,6 +4281,36 @@ Current gaps against this contract are listed in `docs/design/HIG_AUDIT.md`. No 
 | Orca terminal at the phone's size | Follow-up in #17056 | Read at the computer's size | Fitted while the phone controls it: "Controlling", the phone's grid under the title (#19324) | Android first |
 | Tokens source | hand-written | hand-written | generated from `spec/tokens` | Apple and Android drift fails a test; the web is unchecked |
 
+### Space Pro Overview (#44151)
+
+For people checking their day or following Agents in a headset, the existing Overview command opens in the main
+window. Keep one entry directly below the sidebar identity. When the sidebar is collapsed, keep Overview in the
+home title bar. The page's title bar opens or recalls the smaller glance. Preserve the two primary destinations,
+the initial conversation, saved layouts and the separate companion lifecycle.
+
+Arrange computers, today's usage, the current knowledge scope and tasks due today in four tiles, two per row when
+space is tight. Keep requests and upcoming work beside activity and unread results on wide windows. Stack the
+sections at large type or narrow widths. One whole row is a gaze target. Keep a selected request identifiable
+while reviewing it on the right and retain the reading position on return. Never present an unreported day as
+zero usage or expose a sensitive question's title.
+
+### Space Pro conversation and review surfaces (#43970)
+
+For people reading Assistant across a wide field of view, center the transcript and editor on the same reading
+column. Reuse the launcher mark at entry. On an empty account, explain how to start the first chat from the sidebar and allow
+people to reveal it from focus mode. On very large text settings, use the Android 1.35 scale cap for the sidebar,
+window title, Agent list and conversation controls. The message body and editor keep the chosen reading size.
+Show local Sending, hub-confirmed Processing, queued custody and delivery separately. Keep intermediate
+steps behind one disclosure and fetch saved details only on request. The header stays reachable while the opened
+body scrolls. Expanding in one window leaves the other windows alone.
+
+For people supervising Agents, show a request count on its session and Approvals tab, and count sessions in group
+headings. Retain waiting sessions even when their group is collapsed. Keep the side reviewer temporary so the user
+can return to the interrupted work. A gaze target must never switch from stopping the microphone to sending a
+message while speech recognition updates. Use separate targets for these two actions. Show the available companion
+windows in the existing desk selector so people can predict a layout change before applying it. Window miniatures
+describe roles, never message contents or system coordinates.
+
 ## HarmonyOS native structure
 
 HarmonyOS 7 / API 26 uses native ArkUI Navigation, destination titles, lists, menus, sheets, selection controls and
@@ -5781,11 +5823,14 @@ the flat Key points / Decisions lists made them read every line (principle 2).
   `spec/fixtures/minutes-overview/cases.json`), `web/src/modules/recording/minutes-debates.test.ts` (the cleaning,
   decision target mapping and the shared `spec/fixtures/minutes-debates/cases.json`), `RecordingMinutes.test.tsx` (order,
   heading levels, fallback, disagreements in both layouts, the fold, to-dos, Copy, the trim), `RecordingPhotos.test.tsx`
-  (a cited photo after the trim), `TestMinutesHeadingsAreTheWebsSections` (`en`, `zh-Hans` and `ja` heading and status
-  parity with `kb-minutes.json`), and `web/e2e/recording-minutes.mjs` (en, zh-Hans and ja at 1440 and 390, light and dark;
-  the Large text size and a 1440 window at 200% zoom; both layouts with disagreements, a card alone in its row and a long
-  speaker name, with every topic card, disagreement card and line checked for running past its box; and the legacy
-  no-disagreement baseline).
+  (a cited photo after the trim).
+- By default, `web/e2e/recording-minutes.mjs` checks summary cards with disagreements in `en`, `zh-Hans` and `ja`
+  at 1440 and 390 pixels in light and dark mode. In English and Chinese it also covers legacy disagreements and
+  Large text on summary cards, including 200% zoom at 1440 pixels. It checks card and line overflow, long speaker
+  names and single cards in a row. `E2E_ONLY=legacy` runs only the baseline without disagreements.
+- For a manual wording check, compare the [recording writers](../assistant/meeting-minutes.md#markdown-1) with
+  `web/src/i18n/locales/*/recording.json` in `en`, `zh-Hans` and `ja`. Match the section headings, AI note, references,
+  disagreement statuses and suggested to-dos in the day recap (`recap_actions`).
 
 ### Web: speakers in the transcript and the minutes (#17675)
 

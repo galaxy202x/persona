@@ -3,11 +3,11 @@ package lark
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"strconv"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/lark/formats"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -141,14 +141,19 @@ func (f feishuSink) progress(ctx context.Context, r *channel.Run, took time.Dura
 		}
 		return
 	}
-	to := runTo(s.runExts(r, "chat", "thread"))
-	mid, err, kit := f.kitPost(ctx, r, prog, c, to)
-	if !kit {
+	ext := s.runExts(r, "chat", "thread")
+	to := runTo(ext)
+	mid, _, err := s.postTopicAnchor(ctx, to, ext["thread"], r.ReplyTo, "", func(dst feishuTarget, anchor, _ string, retried bool) (string, error) {
+		if !retried {
+			if m, e, kit := f.kitPost(ctx, r, prog, c, dst); kit {
+				return m, e
+			}
+		}
 		// A card sent as a message has no entity, even one an earlier card of the run had (forgetProgressCard).
 		s.setRunExt(r, "card_id", "")
 		prog.kit = nil
-		mid, err = s.botPostTo(ctx, to, r.ReplyTo, c, "", "")
-	}
+		return s.botPostTo(ctx, dst, anchor, c, "", "")
+	})
 	if err != nil {
 		s.logf("bots: progress card: %v", err)
 		return
@@ -342,10 +347,20 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 	if strictTopic {
 		to.NoDetour = true
 	}
+	threadID, replyTo := r.Ext["thread"], r.ReplyTo
+	postCard := func(c *botcard.Card, fallback, key string) (string, error) {
+		mid, used, err := s.postTopicAnchor(ctx, to, threadID, replyTo, key, func(dst feishuTarget, anchor, uuid string, _ bool) (string, error) {
+			return s.botPostTo(ctx, dst, anchor, c, fallback, uuid)
+		})
+		if err == nil && used != "" {
+			replyTo = used
+		}
+		return mid, err
+	}
 	var missing []int // the pieces that did not get out (1-based): said at the end, not sent again
 	defer func() {
 		if len(missing) > 0 {
-			s.botNoteTo(ctx, to, r.ReplyTo, missingPiecesNote(l, missing))
+			s.botNoteTo(ctx, to, replyTo, missingPiecesNote(l, missing))
 		}
 	}()
 	for i, ac := range cards {
@@ -389,7 +404,7 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 			}
 			if post {
 				var mid string
-				mid, err = s.botPostTo(ctx, to, r.ReplyTo, c, foot, endKey(r.ID))
+				mid, err = postCard(c, foot, endKey(r.ID))
 				if err == nil {
 					quietMessage = mid
 				}
@@ -398,7 +413,7 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 				}
 			}
 			if err != nil {
-				if s.unreachable(err) {
+				if s.h.Unreachable(err) {
 					return err // nothing went out: the ending is tried again later, under the same key
 				}
 				s.logf("bots: the run's quiet ending: %v", err)
@@ -416,7 +431,7 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 		cardRateLimited := false
 		if i == 0 && newCard {
 			// Under a key of the progress card's: a retry after an unreachable failure lands once.
-			if mid, err = s.botPostTo(ctx, to, r.ReplyTo, c, piece, answerKey(r.ID, card)); err == nil {
+			if mid, err = postCard(c, piece, answerKey(r.ID, card)); err == nil {
 				answerPostedNew = true
 				cardUpdated = true
 				if worker != nil && native && !read {
@@ -425,7 +440,7 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 				if ferr := s.botUpdateAnswerCard(ctx, card, s.foldedProgressCard(l, steps)); ferr != nil {
 					s.logf("bots: fold the progress card: %v", ferr)
 				}
-			} else if s.unreachable(err) {
+			} else if s.h.Unreachable(err) {
 				delivery.AllRefused = false
 				return err // nothing is confirmed: the whole answer is tried again later, under the same key
 			} else {
@@ -452,11 +467,11 @@ func (f feishuSink) answer(ctx context.Context, r *channel.Run, answer, note str
 				// its own turn, so a retry after an unreachable failure lands once in the group (#11987).
 				key = readAnswerKey(r.ID, r.WaitFrom(), i)
 			}
-			mid, err = s.botPostTo(ctx, to, r.ReplyTo, c, piece, key)
+			mid, err = postCard(c, piece, key)
 		}
 		delivery.AllRefused = delivery.AllRefused && s.h.AnswerDefinitelyRejected(err)
 		if err != nil {
-			if i == 0 && s.unreachable(err) {
+			if i == 0 && s.h.Unreachable(err) {
 				return err // nothing went out: the whole answer is tried again later
 			}
 			s.logf("bots: answer: %v", err)
@@ -507,7 +522,7 @@ func (f feishuSink) holdRead(ctx context.Context, r *channel.Run, cards []botAns
 		list[i], fallbacks[i], keys[i] = ac.card, ac.fallback, readAnswerKey(r.ID, r.WaitFrom(), i)
 	}
 	if err := s.holdRead(ctx, r, list, fallbacks, keys, quiet); err != nil {
-		if s.unreachable(err) || errors.Is(err, errHeldStore) {
+		if s.h.Unreachable(err) || errors.Is(err, errHeldStore) {
 			return err
 		}
 		s.logf("bots: hold a /read's answer: %v", err)
@@ -537,19 +552,35 @@ func (f feishuSink) finishReactions(ctx context.Context, r *channel.Run, final b
 	}
 }
 
-// answerKey is the key a run's answer goes out under as a new card (answer_new_card): one per progress card, as a
-// held run answers each turn under a card of its own. Hashed to fit Feishu's 50-character uuid, as endKey is.
-func answerKey(id, card string) string {
-	sum := sha256.Sum256([]byte("answer:" + id + "\x00" + card))
-	return "ans-" + hex.EncodeToString(sum[:12])
+// postTopicAnchor sends a turn card in a topic with one in-thread fallback when replyTo is unusable,
+// and records successful bot messages as visible anchors for the same topic.
+func (s core) postTopicAnchor(ctx context.Context, to feishuTarget, threadID, replyTo, key string, send func(dst feishuTarget, anchor, uuid string, retried bool) (string, error)) (string, string, error) {
+	if to.ChatID == "" || !to.InThread || to.Read || threadID == "" {
+		mid, err := send(to, replyTo, key, false)
+		return mid, replyTo, err
+	}
+	mid, used, err := formats.RetryTopicAnchor(replyTo, key,
+		func(anchor, uuid string, retried bool) (string, error) {
+			dst := to
+			if retried {
+				dst.InThread, dst.NoDetour = true, true
+			}
+			return send(dst, anchor, uuid, retried)
+		},
+		botcard.ErrorCode,
+		func(bad string) { s.forgetTopicMessage(ctx, to.ChatID, threadID, bad) },
+		func(exclude string) string { return s.nextTopicAnchor(ctx, to.ChatID, threadID, exclude) },
+	)
+	if err == nil && mid != "" {
+		s.rememberTopicMessage(ctx, to.ChatID, threadID, mid)
+	}
+	return mid, used, err
 }
 
-// readAnswerKey is the key piece i of a /read's answer goes out under: the same for every retry of the turn (a retry
-// keeps the run and its wait's start; its footer's elapsed time changes, so the hub's key from the card's words would
-// not), another for each piece and for a held run's later turn. Hashed to fit Feishu's 50-character uuid.
+func answerKey(id, card string) string { return formats.FeishuHashedKey("ans-", "answer", id, card) }
+
 func readAnswerKey(id string, turn time.Time, i int) string {
-	sum := sha256.Sum256([]byte("read:" + id + "\x00" + strconv.FormatInt(turn.UnixNano(), 10) + "\x00" + strconv.Itoa(i)))
-	return "rd-" + hex.EncodeToString(sum[:12])
+	return formats.FeishuHashedKey("rd-", "read", id, strconv.FormatInt(turn.UnixNano(), 10), strconv.Itoa(i))
 }
 
 // foldedProgressCard is what a progress card becomes once its answer went out as a new card: the process, folded,
@@ -572,12 +603,7 @@ func (s core) closedProgressCard(l i18n.Lang, steps []string, foot string, end c
 	return c.Note(note).Note(foot)
 }
 
-// endKey is the key a run's quiet ending goes out under when it is posted as a card of its own: a retry after an
-// unreachable failure lands once. Feishu caps a uuid at 50 characters, so it is hashed like the nudge's.
-func endKey(id string) string {
-	sum := sha256.Sum256([]byte("end:" + id))
-	return "end-" + hex.EncodeToString(sum[:12])
-}
+func endKey(id string) string { return formats.FeishuHashedKey("end-", "end", id) }
 
 // botUpdateAnswerCard writes the answer into the progress card. Feishu refusing the update for being too often is
 // waited out once: the run is over, so no later update writes that card again, and the owner would keep a card that

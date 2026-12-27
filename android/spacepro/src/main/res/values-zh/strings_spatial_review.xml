@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="spacepro_overview_refreshing">正在刷新…</string>
+    <string name="spacepro_overview_review_next">下一项</string>
+    <string name="spacepro_overview_review_source">%1$s · %2$s</string>
+</resources>

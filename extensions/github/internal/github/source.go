@@ -44,13 +44,20 @@ func (c *Connector) MachineID() string {
 // UseMachine reads the token of machine id (its display name for messages) through fetch from now on; the device
 // flow's token is forgotten.
 func (c *Connector) UseMachine(ctx context.Context, id, name string, fetch TokenSource) {
-	_ = c.forgetDevice(ctx, false)
+	c.saving.Lock()
+	nextDev, updated, err := c.clearDeviceSecretLocked(ctx, false)
 	c.mu.Lock()
+	if err == nil && updated {
+		c.dev, c.devLoaded = nextDev, true
+	}
 	c.source, c.machineID, c.machine, c.fetch, c.token = SourceMachine, id, name, fetch, ""
 	c.scopes, c.scopesKnown = nil, false
+	c.pending = nil
 	c.status = statusWaiting("正在读取 " + name + " 上的 gh 登录…")
+	c.invalidateAccountLocked()
 	c.mu.Unlock()
-	c.resetAuthState()
+	c.saving.Unlock()
+	c.clearAccountCaches()
 	c.kickCheck()
 }
 
@@ -61,11 +68,13 @@ func (c *Connector) UseDevice() {
 	c.source, c.token = SourceDevice, ""
 	if changed {
 		c.scopes, c.scopesKnown = nil, false
+		c.pending = nil
 		c.status = statusWaiting(notSignedIn)
+		c.invalidateAccountLocked()
 	}
 	c.mu.Unlock()
 	if changed {
-		c.resetAuthState()
+		c.clearAccountCaches()
 	}
 	c.kickCheck()
 }

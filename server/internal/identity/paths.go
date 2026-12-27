@@ -150,7 +150,12 @@ func PrepareHome(home string) (string, error) {
 }
 
 func SocketDir(home string) string {
-	return DataDir(home)
+	dir := DataDir(home)
+	// Generated hooks repeat PERSONA_HOME even for the default store.
+	if dir != filepath.Join(home, ".persona") && dir != filepath.Join(home, compat.StateDir) {
+		return dir
+	}
+	return HarmonySocketDir("persona", dir, nil)
 }
 
 func AssistantDir(home string) string {

@@ -177,6 +177,10 @@ data class HubLauncher(
     @SerialName("channel") val channel: String? = null,
     /** Default permission mode applied when starting a new Cursor session without an explicit mode. */
     @SerialName("default_permission_mode") val defaultPermissionMode: String? = null,
+    /** Base URL computers other than the Persona server's own receive. */
+    @SerialName("remote_base_url") val remoteBaseUrl: String? = null,
+    /** Per-computer Base URL overrides keyed by machine ID. */
+    @SerialName("machine_base_urls") val machineBaseUrls: Map<String, String> = emptyMap(),
 ) {
     val managed: Boolean get() = ProtocolCompatibility.managedProvider(source)
     val isChannelAlias: Boolean get() = !channel.isNullOrBlank()
@@ -188,6 +192,9 @@ data class HubLauncher(
 
     /** A managed one on a hub that knows device scopes. */
     val hasScope: Boolean get() = managed && !share.isNullOrBlank()
+
+    /** Whether any cross-computer Base URL override is configured on this provider. */
+    val hasRemoteBaseUrls: Boolean get() = !remoteBaseUrl.isNullOrBlank() || machineBaseUrls.values.any { it.isNotBlank() }
 
     /** What it is called in lists. */
     val title: String get() = launcherTitle(name, harness, displayName?.takeIf(String::isNotBlank), baseUrl, source)
@@ -429,6 +436,10 @@ data class NewProvider(
     /** Explicit reference alternatives to [apiKey] and [machineKeys]; never inferred from their text. */
     @SerialName("api_key_reference") val apiKeyReference: String? = null,
     @SerialName("machine_key_references") val machineKeyReferences: Map<String, String>? = null,
+    /** Base URL computers other than the Persona server's own receive. */
+    @SerialName("remote_base_url") val remoteBaseUrl: String? = null,
+    /** Per-computer Base URL overrides keyed by machine ID. */
+    @SerialName("machine_base_urls") val machineBaseUrls: Map<String, String>? = null,
 )
 
 /**
@@ -480,6 +491,10 @@ data class ProviderUpdate(
     /** Explicit reference alternatives to [apiKey] and [machineKeys]; null preserves stored state on update. */
     @SerialName("api_key_reference") val apiKeyReference: String? = null,
     @SerialName("machine_key_references") val machineKeyReferences: Map<String, String>? = null,
+    /** Base URL computers other than the Persona server's own receive; "" clears a stored value, null keeps it. */
+    @SerialName("remote_base_url") val remoteBaseUrl: String? = null,
+    /** Per-computer Base URL overrides patch by machine ID; "" removes that computer's override, null keeps stored values. */
+    @SerialName("machine_base_urls") val machineBaseUrls: Map<String, String>? = null,
 )
 
 /** `POST /api/v1/launchers`' answer: [assigned] / [kept] only when `assign` was sent (an older hub leaves them out). */

@@ -41,6 +41,12 @@ func KeyForFamily(family agentexec.Family) agentexec.AdapterKey {
 type claudeInvoker struct{}
 
 func (claudeInvoker) Invoke(ctx context.Context, req agentexec.ModelInvokeRequest) (proto.ModelRunAnswer, error) {
+	if req.Host == nil {
+		return proto.ModelRunAnswer{}, errors.New("modelrunreg: model run host is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dir, err := NewTempDir()
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
@@ -52,6 +58,12 @@ func (claudeInvoker) Invoke(ctx context.Context, req agentexec.ModelInvokeReques
 type codexInvoker struct{}
 
 func (codexInvoker) Invoke(ctx context.Context, req agentexec.ModelInvokeRequest) (proto.ModelRunAnswer, error) {
+	if req.Host == nil {
+		return proto.ModelRunAnswer{}, errors.New("modelrunreg: model run host is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	dir, err := NewTempDir()
 	if err != nil {
 		return proto.ModelRunAnswer{}, err
@@ -63,6 +75,12 @@ func (codexInvoker) Invoke(ctx context.Context, req agentexec.ModelInvokeRequest
 type agyInvoker struct{}
 
 func (agyInvoker) Invoke(ctx context.Context, req agentexec.ModelInvokeRequest) (proto.ModelRunAnswer, error) {
+	if req.Host == nil {
+		return proto.ModelRunAnswer{}, errors.New("modelrunreg: model run host is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return req.Host.RunAgyModel(ctx, req.Params, req.AgyBacked, req.Timeout)
 }
 
@@ -91,6 +109,12 @@ func Default() *agentexec.Registry { return defaultRegistry }
 // Call builds the typed request for one resolved invoker and invokes it. It is
 // the single place the cross-boundary payload is assembled.
 func Call(ctx context.Context, invoker agentexec.ModelInvoker, key agentexec.AdapterKey, host agentexec.ModelRunHost, params proto.ModelRunParams, timeout error, agyBacked bool) (proto.ModelRunAnswer, error) {
+	if invoker == nil {
+		return proto.ModelRunAnswer{}, errors.New("modelrunreg: model invoker is nil")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	return invoker.Invoke(ctx, agentexec.ModelInvokeRequest{
 		Plan:      agentexec.LaunchPlan{Adapter: key},
 		Params:    params,
@@ -105,6 +129,9 @@ func Call(ctx context.Context, invoker agentexec.ModelInvoker, key agentexec.Ada
 // built-in/runtime refusal unchanged. Once admitted, invalid effort and
 // Orchestrator settings are terminal errors rather than fallback reasons.
 func CallDynamic(ctx context.Context, registry *agentexec.Registry, runtimeID, family string, host agentexec.ModelRunHost, params proto.ModelRunParams, timeout error) (proto.ModelRunAnswer, bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	invoker, desc, key, ok := agentexec.LookupDynamicModelInvoker(registry, runtimeID, family)
 	if !ok {
 		return proto.ModelRunAnswer{}, false, nil

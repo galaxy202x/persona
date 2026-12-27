@@ -12,7 +12,7 @@ import { onDraftEvent, type DraftEvent } from "../lib/drafts";
 import { openFirstScreenGateForRoute } from "../lib/first-screen-gate";
 import { closePanel } from "../lib/panel";
 import { remainingText, timelinePosition } from "../lib/usage-popover";
-import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
+import { createUsageAliasStore, resetUsageTimelineOpen, resetUsageViewMode, USAGE_TIMELINE_OPEN_KEY, USAGE_UNCONNECTED_OPEN_KEY, USAGE_VIEW_MODE_KEY } from "../lib/usage-popover-model";
 import { displayUsageAccounts, PINNED_USAGE_ACCOUNTS_KEY, remainingTone, resetPinnedUsageAccounts, resetUsagePercentScale, setUsagePercentScale, USAGE_PERCENT_SCALE_KEY, usageWindowPinId, type UsageAccount, type UnconnectedProvider } from "../lib/usage-windows";
 import { SidePanel } from "./shell/overlays/SidePanel";
 import { UsageBars } from "./UsageBars";
@@ -62,6 +62,8 @@ const account = (id: string, used5: number, used7: number, o: Partial<UsageAccou
   ],
   ...o,
 });
+
+beforeEach(() => localStorage.removeItem(USAGE_UNCONNECTED_OPEN_KEY));
 
 describe("the sidebar's usage strip", () => {
   it("is not drawn without data", () => {
@@ -642,8 +644,12 @@ describe("user-selected pinned usage accounts (#12418)", () => {
       expect(document.querySelectorAll("[data-usage-pin]")).toHaveLength(4);
       const unconnectedToggle = document.querySelector<HTMLButtonElement>("[data-usage-unconnected-toggle]")!;
       expect(unconnectedToggle).not.toBeNull();
+      expect(unconnectedToggle.getAttribute("aria-expanded")).toBe("true");
+      expect(document.querySelectorAll("[data-usage-connect]")).toHaveLength(1);
+      await act(async () => unconnectedToggle.click());
       expect(unconnectedToggle.getAttribute("aria-expanded")).toBe("false");
       await act(async () => unconnectedToggle.click());
+      expect(unconnectedToggle.getAttribute("aria-expanded")).toBe("true");
       expect(document.querySelectorAll("[data-usage-connect]")).toHaveLength(1);
 
       // Also pin Codex Pro and DeepSeek balance
@@ -1837,7 +1843,7 @@ describe("grouped windows, extension metadata, compact views, and collapsible ti
       // Collapse again
       await act(async () => toggle.click());
       expect(toggle.getAttribute("aria-expanded")).toBe("false");
-      expect(localStorage.getItem(USAGE_TIMELINE_OPEN_KEY)).toBeNull();
+      expect(localStorage.getItem(USAGE_TIMELINE_OPEN_KEY)).toBe("0");
     } finally {
       await act(async () => root.unmount());
       host.remove();

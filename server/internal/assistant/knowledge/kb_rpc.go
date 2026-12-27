@@ -418,13 +418,9 @@ func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams)
 	if err != nil {
 		return nil, kbRPCError(err)
 	}
-	cached, err := doExtRead(c, ctx, e, method, kbGetParamsKey(get), cloneKBGetCached, costKBGetCached, func(rctx context.Context, grant DocGrant) (*kbGetCached, error) {
+	read := func(rctx context.Context, grant DocGrant) (*assistantwire.KBGetResult, error) {
 		if get.IDs != nil {
-			res, docErr := e.Store.GetDocuments(rctx, get, (&grantHider{grant: grant}).entryHidden)
-			if docErr != nil {
-				return nil, docErr
-			}
-			return &kbGetCached{result: res}, nil
+			return e.Store.GetDocuments(rctx, get, (&grantHider{grant: grant}).entryHidden)
 		}
 		if kbEntityHiddenForGrant(e, grant, get.Kind.String(), get.ID.String()) {
 			return nil, kbRPCError(kb.ErrNotFound)
@@ -434,17 +430,32 @@ func (c *Component) kbGetRPC(ctx context.Context, get assistantwire.KBGetParams)
 			return nil, kbRPCError(getErr)
 		}
 		kb.FilterDetail(detail, hideForGrant(e, grant))
-		res := &assistantwire.KBGetResult{Detail: detail}
-		var raw []byte
-		if strings.TrimSpace(assistantwire.EntriesReader(rctx)) != "" {
-			raw, _ = json.Marshal(res)
+		return &assistantwire.KBGetResult{Detail: detail}, nil
+	}
+	if strings.TrimSpace(assistantwire.EntriesReader(ctx)) == "" {
+		return read(ctx, nil)
+	}
+	// The leader already owns an isolated result. Only followers and hits decode.
+	var result *assistantwire.KBGetResult
+	cached, err := doExtRead(c, ctx, e, method, kbGetParamsKey(get), cloneKBGetCached, costKBGetCached, func(rctx context.Context, grant DocGrant) (*kbGetCached, error) {
+		res, err := read(rctx, grant)
+		if err != nil {
+			return nil, err
 		}
-		return &kbGetCached{raw: raw, result: res}, nil
+		result = res
+		raw, err := json.Marshal(res)
+		return (*kbGetCached)(&raw), err
 	})
-	if err != nil || cached == nil {
+	if err != nil {
 		return nil, err
 	}
-	return cached.result, nil
+	if result != nil || cached == nil {
+		return result, nil
+	}
+	if err := json.Unmarshal(*cached, &result); err != nil {
+		return nil, err
+	}
+	return result, nil
 }
 
 func (c *Component) kbDayRPC(ctx context.Context, day assistantwire.KBDayParams, sentOrigin bool) (*assistantwire.KBDayResult, error) {

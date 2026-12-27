@@ -13,9 +13,10 @@ import { ChatContext, type ChatContextValue } from "./chat-context";
 import { forgetExpanded, openExpanded } from "./expanded";
 import { SegmentView } from "./SegmentView";
 import { turnCapsule } from "./TurnStatusCapsule";
+import { preloadWorkDetails } from "./WorkGroup";
 
 beforeAll(async () => {
-  await turnCapsule.load();
+  await Promise.all([turnCapsule.load(), preloadWorkDetails()]);
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

@@ -448,7 +448,7 @@ func TestDriftCheckPrivacyIsolationComplete(t *testing.T) {
 		ctx := t.Context()
 
 		pol := s.trackPolicy(ctx, "qa-isolated")
-		failSupervisionIf(t, pol.Redact || pol.ConfirmOutbound || !pol.HideFromExtensions, "unexpected test fixture policy for qa-isolated: %+v", pol)
+		failSupervisionIf(t, pol.Redacts() || pol.ConfirmsOutbound() || !pol.HidesFromExtensions(), "unexpected test fixture policy for qa-isolated: %+v", pol)
 		todo.Agents = []TodoAgent{{
 			MachineID: "server", SessionID: "worker-ext-hidden",
 			Cwd: "/Users/owner/.jarvis/tracks/qa-isolated/work",

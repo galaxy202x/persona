@@ -859,8 +859,15 @@ export class ConversationMessages {
       this.viewingHistory || message.historical
     );
   }
-  offersInlineTranslateButton(message: ChatMessage): boolean {
+  /** Translate is offered on a finished reply, unless the owner switched it off and none is on this one. */
+  offersTranslation(message: ChatMessage): boolean {
     if (!this.isTranslationCandidate(message)) return false;
+    if (!this.translationStore.isSwitchedOff(this.model.scope())) return true;
+    const entry = this.translationEntry(message);
+    return !!entry && (entry.shown || entry.running);
+  }
+  offersInlineTranslateButton(message: ChatMessage): boolean {
+    if (!this.offersTranslation(message)) return false;
     const entry = this.translationEntry(message);
     if (entry && (entry.shown || entry.running || !!entry.error)) return true;
     return offersReplyTranslation(message.textLang, this.model.replyTranslationTarget());

@@ -73,6 +73,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.module.knowledge.recording.LarkMeetingCallbacks
 import persona.module.knowledge.recording.LarkMeetingUiState
+import persona.module.knowledge.recording.MeetingsCallbacks
+import persona.module.knowledge.recording.MeetingsUiState
 import persona.module.knowledge.recording.MeetingRecordingCallbacks
 import persona.module.knowledge.recording.MeetingRecordingUiState
 import persona.module.knowledge.recording.meetingRecorderSection
@@ -95,6 +97,11 @@ internal fun KnowledgeScreen(
     larkFeatureOn: Boolean = false,
     larkState: LarkMeetingUiState? = null,
     larkCallbacks: LarkMeetingCallbacks? = null,
+    meetingsFeatureOn: Boolean = false,
+    meetingsState: MeetingsUiState? = null,
+    meetingsCallbacks: MeetingsCallbacks? = null,
+    onStartLocalRecording: (() -> Unit)? = null,
+    onMeetingsTabVisible: (Boolean) -> Unit = {},
 ) {
     val page by model.page.collectAsStateWithLifecycle()
     val topicsCuration by model.topicsCuration.collectAsStateWithLifecycle()
@@ -106,15 +113,24 @@ internal fun KnowledgeScreen(
     val shown = if (search) page.groups.isNotEmpty() else page.entries.isNotEmpty()
     val isMeetingsTab = !search && (page.filter.kind == KnowledgeKind.Meetings || page.filter.kind == KnowledgeKind.Recordings)
     val currentLarkCallbacks by rememberUpdatedState(larkCallbacks)
+    val currentMeetingsCallbacks by rememberUpdatedState(meetingsCallbacks)
+    val currentMeetingsTabVisible by rememberUpdatedState(onMeetingsTabVisible)
     LaunchedEffect(isMeetingsTab) {
         currentLarkCallbacks?.onMeetingsTabVisible(isMeetingsTab)
+        currentMeetingsTabVisible(isMeetingsTab)
     }
     DisposableEffect(Unit) {
-        onDispose { currentLarkCallbacks?.onMeetingsTabVisible(false) }
+        onDispose {
+            currentLarkCallbacks?.onMeetingsTabVisible(false)
+            currentMeetingsTabVisible(false)
+        }
     }
     val onRefreshAll: () -> Unit = {
         model.refresh()
-        if (isMeetingsTab) currentLarkCallbacks?.onRefresh()
+        if (isMeetingsTab) {
+            currentLarkCallbacks?.onRefresh()
+            currentMeetingsCallbacks?.onRefresh()
+        }
     }
     // A regular-width root draws the sidebar button (LocalIsSidebarRoot); elsewhere this Back stays (iOS sidebarRootPage).
     JListPage(stringResource(R.string.knowledge_ui_title), onBack = if (LocalIsSidebarRoot.current) null else navigator::back, largeTitle = true,
@@ -156,6 +172,10 @@ internal fun KnowledgeScreen(
                         larkJoinAvailable = larkFeatureOn && larkState != null && !larkState.hiddenByHub,
                         larkState = larkState,
                         larkCallbacks = larkCallbacks,
+                        meetingsFeatureOn = meetingsFeatureOn && meetingsState != null && !meetingsState.hiddenByHub,
+                        meetingsState = meetingsState,
+                        meetingsCallbacks = meetingsCallbacks,
+                        onStartLocalRecording = onStartLocalRecording,
                     )
                 }
                 if (page.filter.kind == KnowledgeKind.Topics) {
@@ -993,7 +1013,7 @@ private fun KnowledgeMarkdown(text: String) {
                     highlightText = palette.onMarker, highlightBackground = palette.marker),
                 typography = markdownTypography(h1 = type.largeTitle, h2 = type.title, h3 = type.headline,
                     h4 = type.bodyStrong, h5 = type.callout, h6 = type.caption,
-                    text = body, paragraph = body, code = type.code, inlineCode = type.code,
+                    text = body, paragraph = body, code = type.code, inlineCode = type.markdownInlineCode(body),
                     quote = type.callout.copy(color = palette.ink2), ordered = body,
                     bullet = body, list = body, table = body, alertTitle = type.bodyStrong,
                     textLink = TextLinkStyles(SpanStyle(color = palette.accent, textDecoration = TextDecoration.Underline))),

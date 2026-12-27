@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 var actionTools = []tool{
@@ -63,7 +64,7 @@ func validName(name string) error {
 		return errors.New("name must be 1–100 characters")
 	}
 	for _, r := range name {
-		if r < 32 || r == 0x7f {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
 			return errors.New("name contains control characters")
 		}
 	}
@@ -272,15 +273,38 @@ func conflictWords(err error) error {
 	return err
 }
 
+type launchReceiptKey struct {
+	Action string     `json:"action"`
+	Body   launchBody `json:"body"`
+}
+
+type followupReceiptKey struct {
+	Action string `json:"action"`
+	ID     string `json:"id"`
+	Prompt string `json:"prompt"`
+}
+
+type stopReceiptKey struct {
+	Action string `json:"action"`
+	ID     string `json:"id"`
+	Run    string `json:"run"`
+}
+
+type deleteReceiptKey struct {
+	Action string `json:"action"`
+	ID     string `json:"id"`
+}
+
 func (a *app) doAction(ctx context.Context, requestID, name string, raw json.RawMessage) (map[string]any, error) {
 	c, cfg := a.api()
 	if c.err != nil {
-		return nil, c.err
+		return nil, a.scrubFor(c, c.err)
 	}
 	if c.key == "" {
 		return nil, errNoKey
 	}
 	var key string
+	var preflight func() error
 	var fn func() (string, error)
 	switch name {
 	case "cursorcloud_launch":
@@ -292,17 +316,18 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err != nil {
 			return nil, err
 		}
-		keyData, _ := json.Marshal(map[string]any{"action": name, "body": body})
+		keyData, _ := json.Marshal(launchReceiptKey{Action: name, Body: body})
 		key = string(keyData)
 		fn = func() (string, error) {
 			out, err := c.launch(ctx, body)
 			if err != nil {
 				return "", err
 			}
-			if out.Agent.ID == "" {
+			id := clipText(oneLine(out.Agent.ID), 128)
+			if id == "" {
 				return "", errors.New("Cursor returned no agent id")
 			}
-			text := fmt.Sprintf("Launched Cursor agent %s (%s).", out.Agent.ID, clipText(oneLine(out.Agent.Name), 200))
+			text := fmt.Sprintf("Launched Cursor agent %s (%s).", id, clipText(oneLine(out.Agent.Name), 200))
 			if out.Run.ID != "" {
 				text += fmt.Sprintf("\nRun %s, status %s.", clipText(oneLine(out.Run.ID), 128), clipText(oneLine(out.Run.Status), 40))
 			}
@@ -322,7 +347,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := validPrompt(in.Prompt); err != nil {
 			return nil, err
 		}
-		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID, "prompt": in.Prompt})
+		keyData, _ := json.Marshal(followupReceiptKey{Action: name, ID: in.ID, Prompt: in.Prompt})
 		key = string(keyData)
 		fn = func() (string, error) {
 			r, err := c.followup(ctx, in.ID, in.Prompt)
@@ -343,23 +368,26 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := validStop(in); err != nil {
 			return nil, err
 		}
-		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID, "run": in.RunID})
+		keyData, _ := json.Marshal(stopReceiptKey{Action: name, ID: in.ID, Run: in.RunID})
 		key = string(keyData)
-		fn = func() (string, error) {
-			runID := in.RunID
-			if runID == "" {
+		runID := in.RunID
+		if runID == "" {
+			preflight = func() error {
 				ag, err := c.agent(ctx, in.ID)
 				if err != nil {
-					return "", err
+					return err
 				}
 				if ag.LatestRunID == "" {
-					return "", errNoRun
+					return errNoRun
 				}
 				if err := validRunID(ag.LatestRunID); err != nil {
-					return "", errors.New("Cursor returned an unexpected latest run id")
+					return errors.New("Cursor returned an unexpected latest run id")
 				}
 				runID = ag.LatestRunID
+				return nil
 			}
+		}
+		fn = func() (string, error) {
 			if err := c.cancel(ctx, in.ID, runID); err != nil {
 				return "", conflictWords(err)
 			}
@@ -373,7 +401,7 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 		if err := validID(in.ID); err != nil {
 			return nil, err
 		}
-		keyData, _ := json.Marshal(map[string]any{"action": name, "id": in.ID})
+		keyData, _ := json.Marshal(deleteReceiptKey{Action: name, ID: in.ID})
 		key = string(keyData)
 		fn = func() (string, error) {
 			if err := c.remove(ctx, in.ID); err != nil {
@@ -384,11 +412,15 @@ func (a *app) doAction(ctx context.Context, requestID, name string, raw json.Raw
 	default:
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
-	text, err := a.store().commit(requestID, key, fn)
-	a.record(err)
-	if err != nil {
-		return nil, err
+	text, replayed, err := a.store().commitWithPreflight(requestID, key, preflight, fn)
+	if !replayed {
+		a.recordFor(c, err)
 	}
-	a.invalidate()
+	if err != nil {
+		return nil, a.scrubFor(c, err)
+	}
+	if !replayed {
+		a.invalidate()
+	}
 	return map[string]any{"text": text}, nil
 }

@@ -205,7 +205,7 @@ func (s *Service) conversationHistoryOptions(ctx context.Context, includeArchive
 	return conversationhistory.NewOptions(includeArchived, machines, s.canonical, s.call, time.Now).Ledgers(
 		func(ctx context.Context, machine, id string) bool { return s.isGuest(ctx, machine, id) },
 		func(ctx context.Context, c proto.Session) bool { return s.extensionHidesConversation(ctx, c) },
-		s.isArchived,
+		s.archive().Has,
 		func(ctx context.Context, machine, id string) bool {
 			_, ok, err := s.deletedConversation(ctx, machine, id)
 			return err == nil && ok

@@ -1,6 +1,7 @@
 package kb
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -15,8 +16,9 @@ import (
 // parent that does not exist. Past SuggestedTreeDepth the apps show a hint.
 
 // TopicParents maps each topic to the topic it shows under: its parent when that topic exists and is not itself.
-// A parent that would close a cycle (written by hand into the files) is dropped for the topic where the cycle is
-// found, so every topic is reachable from the top, as the web client's treeOf does.
+// A parent that would close a cycle (written by hand into the files) is dropped for the smallest slug in the cycle
+// ring, preserving valid parents on non-cycle descendants so every topic is reachable from the top, as projectParents
+// does.
 func TopicParents(all []*Topic) map[string]string {
 	by := make(map[string]bool, len(all))
 	for _, t := range all {
@@ -32,7 +34,15 @@ func TopicParents(all []*Topic) map[string]string {
 		seen := map[string]bool{}
 		for at := t.Slug; at != ""; at = out[at] {
 			if seen[at] {
-				delete(out, t.Slug)
+				var ring []string
+				for x := at; ; x = out[x] {
+					ring = append(ring, x)
+					if out[x] == at {
+						break
+					}
+				}
+				slices.Sort(ring)
+				delete(out, ring[0])
 				break
 			}
 			seen[at] = true

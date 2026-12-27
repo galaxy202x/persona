@@ -482,3 +482,56 @@ test('disconnect, hub switch, and 503 during post-write reread never poison cach
   assert.equal(status, 'ready');
   assert.equal(current.layout.revision, 'rev-2-recovered');
 });
+
+test('features_changed follows the owner on one connection', async () => {
+  let current, status, count = 0, revision = 'first';
+  const features = [feature, presentation, 'ui_placements_resolved_v1', 'ui_placements_plan_v1', 'ui_placements_timeline_v2'];
+  const reads = new UIPlacementReads(value => { current = value; }, value => { status = value; });
+  const read = async () => { count++; return response(owner, revision); };
+  const changed = (identity, list) => reads.connect(hello(identity, list), identity.hub_scope, read, undefined, undefined, false);
+
+  await reads.connect(hello(owner, []), owner.hub_scope, read);
+  assert.deepEqual([status, count], ['offline', 0]);
+  await changed(owner, features);
+  assert.deepEqual([status, count], ['ready', 1]);
+  const shown = current;
+  assert.ok(shown.timelineV2);
+
+  // Another feature came or went: the placements are the same.
+  await changed(owner, [...features, 'example']);
+  assert.deepEqual([status, count], ['ready', 1]);
+
+  // The owner leaves: its layout stays, read-only. It is back: one read, the layout on screen all the while.
+  await changed(owner, []);
+  await changed(owner, ['example']);
+  assert.deepEqual([status, count], ['offline', 1]);
+  assert.equal(current, shown);
+  assert.equal(await reads.patch(patch('first')), false);
+  revision = 'back';
+  const back = changed(owner, features);
+  assert.equal(current, shown);
+  await back;
+  assert.deepEqual([status, count, current.layout.revision], ['ready', 2, 'back']);
+
+  // A capability that really changed starts over, and another owner's layout never stays.
+  await changed(owner, [feature]);
+  assert.equal(count, 3);
+  assert.ok(!current.timelineV2);
+  await changed({ ...owner, manager_id: 'another-owner' }, []);
+  assert.equal(current, undefined);
+});
+
+test('repeated features do not end an edit', async () => {
+  let status, count = 0, finish, serverRevision = layout.revision;
+  const reads = new UIPlacementReads(() => {}, value => { status = value; });
+  const read = async () => { count++; return response(owner, serverRevision); };
+  const write = () => new Promise(resolve => { finish = resolve; });
+  await reads.connect(hello(), owner.hub_scope, read, write);
+  const saving = reads.patch(patch());
+  await reads.connect(hello(owner, [feature, 'example']), owner.hub_scope, read, write, undefined, false);
+  assert.deepEqual([status, count], ['saving', 1]);
+  serverRevision = 'saved';
+  finish(response(owner, serverRevision));
+  assert.equal(await saving, true);
+  assert.deepEqual([status, count], ['ready', 2]); // the write's own reread
+});

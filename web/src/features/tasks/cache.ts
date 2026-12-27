@@ -36,8 +36,12 @@ function scopeManagerOf(scopeKey: string): string {
 }
 
 export interface TaskListCacheEntry {
+  /** Requested projection; a cursor and its validator cannot cross this boundary. */
+  includeOwnerRows?: boolean;
   tasks: TaskSummary[];
   counts: TaskListCounts;
+  /** Number of cursor pages currently visible in this scope. */
+  pages?: number;
   nextCursor?: string;
   etag?: string;
   revision?: string;
@@ -88,9 +92,11 @@ export function getCachedTaskList(
   manager?: string,
   filter?: TaskListFilter | TaskListApiFilter,
   search?: string,
+  includeOwnerRows?: boolean,
 ): TaskListCacheEntry | undefined {
   if (filter !== undefined) {
-    return listCache.get(listScopeKey(manager, filter, search));
+    const entry = listCache.get(listScopeKey(manager, filter, search));
+    return includeOwnerRows === undefined || Boolean(entry?.includeOwnerRows) === includeOwnerRows ? entry : undefined;
   }
   const exact = listCache.get(listScopeKey(manager));
   if (exact) return exact;
@@ -104,11 +110,12 @@ export function getCachedTaskList(
 }
 
 /** Returns the most recently fetched task counts across any cached tab for a manager scope. */
-export function getCachedTaskCounts(manager?: string): TaskListCounts | undefined {
+export function getCachedTaskCounts(manager?: string, includeOwnerRows?: boolean): TaskListCounts | undefined {
   const targetManager = manager?.trim() || "";
   let latest: TaskListCacheEntry | undefined;
   for (const [scopeKey, entry] of listCache) {
     if (scopeManagerOf(scopeKey) !== targetManager) continue;
+    if (includeOwnerRows !== undefined && Boolean(entry.includeOwnerRows) !== includeOwnerRows) continue;
     if (!latest || entry.fetchedAt > latest.fetchedAt) latest = entry;
   }
   return latest?.counts;
@@ -125,7 +132,7 @@ export function setCachedTaskList(
   let next = entry;
   if (mode === "append") {
     const prev = listCache.get(key);
-    if (prev) {
+    if (prev && Boolean(prev.includeOwnerRows) === Boolean(entry.includeOwnerRows)) {
       const seen = new Set(prev.tasks.map((item) => taskCompositeKey(item.manager, item.id)));
       const merged = [...prev.tasks];
       for (const row of entry.tasks) {
@@ -138,8 +145,9 @@ export function setCachedTaskList(
       next = {
         ...entry,
         tasks: merged,
-        // Keep the first page's ETag/revision for revalidation, update cursor to latest page.
-        etag: prev.etag ?? entry.etag,
+        pages: (prev.pages ?? 1) + 1,
+        // A page validator cannot cover the combined list, even if only a later page changed.
+        etag: undefined,
         revision: entry.revision ?? prev.revision,
       };
     }
@@ -195,6 +203,10 @@ function projectDetailToTaskSummary(existing: TaskSummary, task: TaskDetailRow):
   if (task.idle !== undefined) next.idle = task.idle;
   if (task.working !== undefined) next.working = task.working;
   if (task.needs !== undefined) next.needs = task.needs;
+  if (task.freshness !== undefined) next.freshness = task.freshness;
+  if (task.freshness_reason !== undefined) next.freshness_reason = task.freshness_reason;
+  if (task.freshness_checked_at !== undefined) next.freshness_checked_at = task.freshness_checked_at;
+  if (task.story_progress !== undefined) next.story_progress = task.story_progress;
   if (task.role_pipeline !== undefined) next.role_pipeline = task.role_pipeline;
   const createdAt = task.created_at || existing.created_at;
   if (createdAt) next.created_at = createdAt;

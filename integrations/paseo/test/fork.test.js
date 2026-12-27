@@ -312,3 +312,41 @@ test('a newer agent sharing a forked Claude session before the older owner does 
   await until('the conversation resolves to the line root', () => rows().some((r) => r.session_id === A), 1000)
   assert.equal(rows().find((r) => r.transcript === B)?.session_id, A)
 })
+
+test('lineage.rootOf expires missed cache on backward clock jumps and rejects traversal/malformed session IDs', (t) => {
+  const claudeHome = tempDir(t, 'ppfork-clock-id-')
+  const claudeDir = join(claudeHome, '.claude')
+  const cwd = tempDir(t, 'ppfork-clock-work-')
+  const otherCwd = tempDir(t, 'ppfork-clock-other-')
+  const created = Date.parse('2026-11-01T00:00:00.000Z')
+  const started = iso(created + 1000)
+
+  // Put an escaped transcript one directory above projectKey(cwd) under projects/
+  mkdirSync(join(claudeDir, 'projects'), { recursive: true })
+  const escaped = join(claudeDir, 'projects', 'escaped.jsonl')
+  writeFileSync(escaped, JSON.stringify({
+    type: 'user',
+    timestamp: started,
+    sessionId: 'escaped',
+    forkedFrom: { sessionId: A, messageUuid: randomUUID() },
+  }) + '\n')
+
+  let clock = 500_000
+  const lineage = createLineage({ home: claudeHome, env: {}, now: () => clock })
+
+  // Traversal or non-UUID session IDs must never escape the project folder.
+  assert.equal(lineage.rootOf('../escaped', { cwd, createdAt: iso(created) }), undefined)
+  assert.equal(lineage.rootOf('', { cwd, createdAt: iso(created) }), undefined)
+
+  // First miss records clock=500_000.
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), undefined)
+  // Write the forked transcript in a different project folder so finding it requires the full folder scan.
+  transcript(claudeDir, otherCwd, A, { started })
+  transcript(claudeDir, otherCwd, B, { from: A, started })
+  // Still within cooldown (510_000 - 500_000 < 60_000): skip full scan.
+  clock = 510_000
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), undefined)
+  // Backward wall-clock jump must expire the missed cooldown instead of pinning it indefinitely.
+  clock = 100_000
+  assert.equal(lineage.rootOf(B, { cwd, createdAt: iso(created) }), A)
+})

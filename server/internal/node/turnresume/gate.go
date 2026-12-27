@@ -11,6 +11,9 @@ type GateDeps interface {
 // SendGate runs whichever guarded re-entry applies to this send: a fenced
 // automatic continuation or the ordinary settled answer_again re-ask.
 func SendGate(ctx context.Context, d GateDeps, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if req := From(ctx); req != nil {
 		return Current(ctx, d, id, req)
 	}

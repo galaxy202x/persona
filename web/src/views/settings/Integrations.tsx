@@ -64,6 +64,7 @@ import {
 } from "./integrations/catalog";
 import { ownedAssistant } from "../../lib/scoped-assistant-api";
 import { useScopedAssistant } from "../../lib/useScopedAssistant";
+import { HandoffReview, HandoffReviewCard, useHandoffReview } from "./HandoffReviewCard";
 import { StarterPackCard } from "./StarterPackCard";
 import { AdvancedBuiltinGroup, CapabilityControlsBar } from "./integrations/CategoryFilterBar";
 import { useExtensionBinding } from "./integrations/extensionDrafts";
@@ -493,6 +494,10 @@ function IntegrationsForManager({
     owner,
     starterMarketClient,
   ]);
+
+  // Built-in features that move to the marketplace once the owner confirms: one entry above the list.
+  const handoffs = useHandoffReview(starterMarketClient, view.kind === "list" && !compactList && loaded && Boolean(markets) && !offline && !isCrossAssistant && !!getToken());
+  const [reviewing, setReviewing] = useState(false);
 
   const [attentionFilter, setAttentionFilter] = useState(false);
   const [sourceFilter, setSourceFilter] = useState<IntegrationSourceFilter>("all");
@@ -1110,6 +1115,8 @@ function IntegrationsForManager({
 
   const listBody = (
     <>
+      {!compactList && <HandoffReviewCard items={handoffs.items} onReview={() => setReviewing(true)} />}
+      <HandoffReview open={reviewing} items={handoffs.items} client={starterMarketClient} onReload={handoffs.reload} onClose={() => setReviewing(false)} />
       {showStarterPack && starterPack && (
         <StarterPackCard
           pack={starterPack}

@@ -3,10 +3,14 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"encoding/binary"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
 	"testing"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // Synthetic two-room RoomPlan export (livingRoom0: 4 × 3 m at x 0..4, y 0..3; bedroom0: 3 × 3 m at x 4..7, y 0..3),
@@ -325,5 +329,134 @@ def Xform "W" ( customData = { string Category = "Wall" } ) {
 		if _, err := readRoomPlan(zipStored(t, map[string]string{"W.usda": matUSDA})); err == nil {
 			t.Errorf("non-finite matrix %q was accepted", bad)
 		}
+	}
+}
+
+// zipDeflated builds a zip with one Deflate entry, so a highly compressible
+// body stays tiny on disk while expanding far beyond the per-entry cap.
+func zipDeflated(t testing.TB, name, body string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Deflate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.Write([]byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// spoofZipUncompressedSize patches the central-directory (and local header
+// when no data descriptor is used) uncompressed size so zip.NewReader reports
+// fakeSize while the real deflate stream still expands to its payload.
+func spoofZipUncompressedSize(t *testing.T, raw []byte, targetName string, fakeSize uint32) []byte {
+	t.Helper()
+	out := append([]byte(nil), raw...)
+
+	eocd := bytes.LastIndex(out, []byte("PK\x05\x06"))
+	if eocd < 0 || eocd+22 > len(out) {
+		t.Fatalf("missing EOCD in test zip")
+	}
+	cdSize := int(binary.LittleEndian.Uint32(out[eocd+12 : eocd+16]))
+	cdOffset := int(binary.LittleEndian.Uint32(out[eocd+16 : eocd+20]))
+	if cdOffset < 0 || cdOffset+cdSize > len(out) {
+		t.Fatalf("invalid CD range: offset=%d size=%d len=%d", cdOffset, cdSize, len(out))
+	}
+
+	patched := false
+	for pos := cdOffset; pos < cdOffset+cdSize; {
+		if pos+46 > len(out) || !bytes.Equal(out[pos:pos+4], []byte("PK\x01\x02")) {
+			t.Fatalf("corrupt CD entry at %d", pos)
+		}
+		nameLen := int(binary.LittleEndian.Uint16(out[pos+28 : pos+30]))
+		extraLen := int(binary.LittleEndian.Uint16(out[pos+30 : pos+32]))
+		commentLen := int(binary.LittleEndian.Uint16(out[pos+32 : pos+34]))
+		name := string(out[pos+46 : pos+46+nameLen])
+		if name == targetName {
+			binary.LittleEndian.PutUint32(out[pos+24:pos+28], fakeSize)
+			lhOff := int(binary.LittleEndian.Uint32(out[pos+42 : pos+46]))
+			if lhOff+30 <= len(out) && bytes.Equal(out[lhOff:lhOff+4], []byte("PK\x03\x04")) {
+				flags := binary.LittleEndian.Uint16(out[lhOff+6 : lhOff+8])
+				if flags&0x08 == 0 {
+					binary.LittleEndian.PutUint32(out[lhOff+22:lhOff+26], fakeSize)
+				}
+			}
+			patched = true
+		}
+		pos += 46 + nameLen + extraLen + commentLen
+	}
+	if !patched {
+		t.Fatalf("target entry %q not found in test zip", targetName)
+	}
+
+	zr, err := zip.NewReader(bytes.NewReader(out), int64(len(out)))
+	if err != nil {
+		t.Fatalf("zip.NewReader after spoof: %v", err)
+	}
+	for _, f := range zr.File {
+		if f.Name == targetName && f.UncompressedSize64 != uint64(fakeSize) {
+			t.Fatalf("spoof failed for %q: got %d, want %d", targetName, f.UncompressedSize64, fakeSize)
+		}
+	}
+	return out
+}
+
+// TestReadRoomPlanEntryLimit covers the per-.usda boundary (exactly allowed,
+// one byte over rejected), the declared-size rejection, and a real compressed
+// stream whose header lies about its size (the actual decompression guard).
+func TestReadRoomPlanEntryLimit(t *testing.T) {
+	t.Parallel()
+
+	const name = "Big.usda"
+
+	// Exactly usdaBytesMost bytes is accepted (valid USDA header, comment pad).
+	atLimit := "#usda 1.0\n" + strings.Repeat("#", usdaBytesMost-len("#usda 1.0\n"))
+	if len(atLimit) != usdaBytesMost {
+		t.Fatalf("test body length = %d, want %d", len(atLimit), usdaBytesMost)
+	}
+	if _, err := readRoomPlan(zipStored(t, map[string]string{name: atLimit})); err != nil {
+		t.Fatalf("entry at exact limit should be accepted: %v", err)
+	}
+
+	// One byte over the limit is refused via the declared-size check.
+	over := atLimit + "x"
+	if _, err := readRoomPlan(zipStored(t, map[string]string{name: over})); err == nil {
+		t.Fatal("entry one byte over limit was accepted")
+	}
+
+	// A high-compression stream that expands past the limit while its declared
+	// size is spoofed to zero must be refused. archive/zip's checksum reader
+	// catches the lying header (zip.ErrFormat); a declaration that passed the
+	// precheck but overflowed the bounded read maps to the "exceeds" error.
+	bomb := "#usda 1.0\n" + strings.Repeat("#", usdaBytesMost+4096)
+	raw := spoofZipUncompressedSize(t, zipDeflated(t, name, bomb), name, 0)
+	_, err := readRoomPlan(raw)
+	if err == nil {
+		t.Fatal("compressed stream over the entry limit was accepted")
+	}
+	if !errors.Is(err, zip.ErrFormat) && !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("expected zip format or limit error for oversized stream, got %v", err)
+	}
+}
+
+// TestMapUSDAReadError pins the platform overflow sentinel mapping to the
+// extension's existing per-entry wording and wraps other read failures.
+func TestMapUSDAReadError(t *testing.T) {
+	t.Parallel()
+
+	overflow := fmt.Errorf("%w: limit %d bytes", pluginkit.ErrDecompressedTooLarge, usdaBytesMost)
+	err := mapUSDAReadError("assets/Mesh/Wall/W.usda", overflow)
+	if !strings.Contains(err.Error(), "assets/Mesh/Wall/W.usda exceeds 2097152 bytes") {
+		t.Fatalf("limit mapping wrong: %v", err)
+	}
+
+	corrupt := mapUSDAReadError("Big.usda", zip.ErrFormat)
+	if !errors.Is(corrupt, zip.ErrFormat) || !strings.Contains(corrupt.Error(), "Big.usda:") {
+		t.Fatalf("corrupt mapping wrong: %v", corrupt)
 	}
 }

@@ -441,9 +441,9 @@ export interface GroupAssistantOptions {
   /** Live to-do rows used to verify a dispatched task/plan's real-time terminal settlement. Without them a dispatched
    *  strip cannot be proven settled and stays fail-visible (#36137). */
   todos?: readonly Todo[];
-  /** Ids anchoring a failed outbox bubble before them (`outbox.placeFailed` `before` keys). A fold run must not extend
-   *  across such an anchor, or the bubble is rendered before an earlier member and time order breaks. Applied to every
-   *  fold kind, not just reviews. */
+  /** Ids anchoring a failed bubble before them (`outbox.placeFailed` / `outbox.placeUndelivered` `before` keys). A
+   *  fold run must not extend across such an anchor, or the bubble is rendered before an earlier member and time order
+   *  breaks. Applied to every fold kind, not just reviews. */
   failedAnchorIds?: ReadonlySet<string>;
   /** Review segment ids that are fail-visible or unconfirmed after the projection cleared their marker (emptyResponse /
    *  cut) or sit next to an error line. They stay standalone with their retry/error affordances. */

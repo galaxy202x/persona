@@ -388,10 +388,8 @@ func ManagedSettingsFiles(managedSettings []string, programFiles string) []strin
 // bounded local integration can establish. The node supplies its managed
 // settings path lists and the Windows ProgramFiles value so the home/platform
 // inputs stay explicit.
-func PolicyPaths(profile string, managedSettings, managedSettingsDirs []string, programFiles string) []string {
-	policies := append([]string{filepath.Join(profile, "remote-settings.json"),
-		"/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d"}, managedSettings...)
-	policies = append(policies, managedSettingsDirs...)
+func PolicyPaths(profile string, linuxFiles, linuxDirs, macFiles, macDirs []string, programFiles string) []string {
+	policies := slices.Concat([]string{filepath.Join(profile, "remote-settings.json")}, linuxFiles, linuxDirs, macFiles, macDirs)
 	if programFiles != "" {
 		policies = append(policies, filepath.Join(programFiles, "ClaudeCode", "managed-settings.json"),
 			filepath.Join(programFiles, "ClaudeCode", "managed-settings.d"))

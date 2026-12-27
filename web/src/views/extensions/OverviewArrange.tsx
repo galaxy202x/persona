@@ -11,7 +11,7 @@ import type { UIPlace } from "../../lib/extension-ui";
 import { ALWAYS_SHOWN, getOverviewPrefs, type ArrangedItem, type CardSpan, type OverviewEntry, type SectionId } from "../../lib/overview-cards";
 import { cardKey, overviewRevision, saveOverview, sectionKey, useOverviewKept, useOverviewPrefs, useSectionsLocal } from "../../lib/overview-card-more";
 import { changeEntry, dropEntry, entriesOf, moveEntry, written } from "../../lib/overview-edit";
-import { useStartPageSynced } from "../../lib/start-page";
+import { useStartPageSynced } from "../../lib/start-page-choice";
 import { Button, cx, IconButton, Switch, toast } from "../../ui/atoms";
 import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";

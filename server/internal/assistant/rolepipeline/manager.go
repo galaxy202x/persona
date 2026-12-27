@@ -300,12 +300,8 @@ func planStageFrom(ctx context.Context, h ManagerHost, todoID string, p *assista
 // BlockStage records a bounded blocked receipt when a stage cannot be dispatched at all.
 func BlockStage(ctx context.Context, h ManagerHost, todoID string, p *assistantwire.RolePipeline, stageIndex int, err error) error {
 	h.Logf("task %s: stage %d handoff: %v", todoID, stageIndex+1, err)
-	in := assistantwire.RolePipelineReceipt{StageIndex: stageIndex, Kind: assistantwire.RoleReceiptBlocked, Summary: textfmt.Clip(textfmt.OneLine(err.Error()), 300),
-		NotStarted: assistantwire.RolePipelineStartRefused}
-	var none *assistantwire.NoReadonlyAgentError
-	if errors.As(err, &none) {
-		in.NotStarted = assistantwire.RolePipelineNoReadonlyAgent
-	}
+	in := assistantwire.RolePipelineReceipt{StageIndex: stageIndex, Kind: assistantwire.RoleReceiptBlocked, Summary: textfmt.Clip(textfmt.OneLine(err.Error()), 500)}
+	in.NotStarted, in.StartRefusal = notStartedKind(err)
 	_, _, saveErr := h.ApplyReceipt(ctx, todoID, in, p.Revision, time.Now())
 	return saveErr
 }
@@ -480,6 +476,10 @@ func HandoffStageWithKey(ctx context.Context, h ManagerHost, todoID string, p *a
 			if key != "" && string(latest.Delivery.Key) == key && latest.Delivery.Target.StageIndex == stageIndex {
 				return recoveryInProgressErr(h.Lang(ctx))
 			}
+			if attempt > 0 && key == "" && latest.Delivery.Target.StageIndex == stageIndex &&
+				sameStageLaunch(p, latest) && latest.Delivery.HotSwapKey == pendingHotSwapKey(latest, stageIndex) {
+				return nil
+			}
 			return ErrConflict
 		}
 		if attempt > 0 {
@@ -488,6 +488,9 @@ func HandoffStageWithKey(ctx context.Context, h ManagerHost, todoID string, p *a
 				if key != "" {
 					return ErrConflict
 				}
+				return nil
+			}
+			if key == "" && !needsStageHandoff(latest) && boundThisRound(latest) {
 				return nil
 			}
 		}
@@ -510,7 +513,7 @@ func HandoffStageWithKey(ctx context.Context, h ManagerHost, todoID string, p *a
 			if saveErr := BlockStage(ctx, h, todoID, latest, stageIndex, err); saveErr != nil {
 				h.Logf("task %s: stage %d blocked receipt: %v", todoID, stageIndex+1, saveErr)
 			}
-			return err
+			return refuseStart(latest, err, h.Lang(ctx))
 		}
 		if plan == nil {
 			return localizedErr(ErrConflict, h.Lang(ctx), "assistant-role_pipeline.err_no_runner")
@@ -733,6 +736,22 @@ func dispatchHotSwap(ctx context.Context, host RouteHost, todoID string, p *assi
 		return p, ErrConflict
 	}
 	if err := host.Dispatch(ctx, todoID, p); err != nil {
+		if !errors.Is(err, ErrConflict) {
+			return p, err
+		}
+		if cur, lerr := host.Load(ctx, todoID); lerr == nil && cur != nil && cur.ArchivedAt.IsZero() && cur.CreatedAt.Equal(p.CreatedAt) {
+			for i := len(cur.HotSwaps) - 1; i >= 0; i-- {
+				got := cur.HotSwaps[i]
+				if got.StageIndex != swap.StageIndex {
+					continue
+				}
+				if got.RequestKey == swap.RequestKey && got.At.Equal(swap.At) && got.ToRole == swap.ToRole &&
+					(got.HandoffSent || sameStageRound(p, cur) && cur.Delivery != nil && ownsHotSwapDelivery(cur.Delivery, got)) {
+					return cur, nil
+				}
+				break
+			}
+		}
 		return p, err
 	}
 	cur, err := host.Load(ctx, todoID)
@@ -975,15 +994,18 @@ func CreateDocumentOnly(ctx context.Context, h ManagerHost, todoID, title string
 	return h.Save(ctx, p, expected, now)
 }
 
+// ReviewHeldUnread is why BlocksReviewOperation holds the review of a task whose pipeline could not be read just now.
+const ReviewHeldUnread = "Collaboration pipeline: review is on hold because its state could not be read."
+
 // BlocksReviewOperation reports whether a running pipeline has not passed its final contract.
-func BlocksReviewOperation(ctx context.Context, h ManagerHost, todoID string) (bool, string) {
+func BlocksReviewOperation(ctx context.Context, h ManagerHost, todoID string) (blocked bool, detail string) {
 	if !h.On(ctx) {
 		return false, ""
 	}
 	p, err := h.Load(ctx, todoID)
 	if err != nil {
 		h.Logf("task %s: check pipeline before review: %v", todoID, err)
-		return true, "Collaboration pipeline: review is on hold because its state could not be read."
+		return true, ReviewHeldUnread
 	}
 	return BlocksReview(p)
 }

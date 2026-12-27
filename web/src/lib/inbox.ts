@@ -14,7 +14,8 @@ import { scoped, useScope } from "./current-assistant";
 import { currentRoster, initialRosterRead, useRoster } from "./managers";
 import { t } from "../i18n";
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { api, ApiError, enc, errorText } from "./api";
+import { api, ApiError, credentialOwner, enc, errorText } from "./api";
+import { ListReadRetry } from "./read-backoff";
 import type { AgentMutes } from "./agent-groups";
 import { agentName } from "./agent-kind";
 import { afterFirstMessages, isMainFirstScreenPending } from "./first-screen-gate";
@@ -749,7 +750,9 @@ let again = false;
 // A push can wait for a visible tab. An explicit read still runs in the background.
 let hinted = false;
 const hidden = () => globalThis.document?.visibilityState === "hidden";
-const readDue = () => again || (hinted && !hidden());
+const inboxRetry = new ListReadRetry();
+const readDue = () => again || (hinted && !hidden() && !inboxRetry.waiting);
+const flush = () => { if (!inFlight && readDue()) void reloadInbox(); };
 let fullInbox = false;
 let firstPage = false;
 let activeList: AbortController | undefined;
@@ -777,7 +780,6 @@ let deltaRetry: { at: number; delay: number } | undefined;
 function start() {
   if (stopWatching) return;
   const tab = globalThis.document;
-  const flush = () => { if (!inFlight && readDue()) void reloadInbox(); };
   const hint = () => {
     hinted = true;
     flush();
@@ -856,7 +858,8 @@ export function reloadInbox(): Promise<void> {
     set({ loading: true });
     try {
       do {
-        const coveringHiddenHint = hinted && hidden();
+        const coveringHint = hinted;
+        const owner = credentialOwner();
         again = hinted = false;
         const seq = beginList();
         const full = fullInbox;
@@ -906,12 +909,20 @@ export function reloadInbox(): Promise<void> {
             const delay = deltaRetry ? Math.min(deltaRetry.delay * 2, DELTA_RETRY_MAX_MS) : DELTA_RETRY_MIN_MS;
             deltaRetry = { at: Date.now() + delay, delay };
           }
+          inboxRetry.reset();
           if (list) set({ items: keepSameItems(state.items, withPending(list.items, seq)), triage: list.triage, storedSources: list.storedSources, loaded: true, fullPending: list.partial, error: "",
             uncertainReplies: replyHintsAfterRead(status === 304 ? [] : r.items ?? [], observed) });
         } catch (e) {
           if (controller.signal.aborted) continue;
-          // A failed GET cannot cover a hidden hint or a push that arrived during the read.
-          if (coveringHiddenHint) hinted = true;
+          // A resumed connection replays missed pushes, not a hint already consumed by a failed GET.
+          if (coveringHint && owner === credentialOwner()) {
+            if (hidden()) hinted = true;
+            else inboxRetry.failed(e, () => {
+              if (owner !== credentialOwner()) return;
+              hinted = true;
+              flush();
+            });
+          }
           if (full === fullInbox) set({ error: errorText(e), loaded: true });
         } finally {
           if (activeList === controller) activeList = undefined;
@@ -1179,6 +1190,7 @@ export function resetInboxForTests() {
   activeList = undefined;
   inFlight = null;
   again = hinted = false;
+  inboxRetry.reset();
   lastList = null;
   deltaRetry = undefined;
   pendingDone.clear();

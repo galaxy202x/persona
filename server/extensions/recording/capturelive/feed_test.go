@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+
+	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 )
 
 // dialFeed opens the capture feed with the bearer token.
@@ -42,19 +44,18 @@ func readFeedEvent(t *testing.T, c *wsClient) feedEvent {
 // TestFeedReadyAndEndFlush verifies the OpenFeed frame protocol: ready on
 // connect, start accepted, end flushes final line + ack and closes 1000.
 func TestFeedReadyAndEndFlush(t *testing.T) {
-	s, _, _ := newTestService(t)
-	// Seed a live line through the projection.
-	s.recMu.Lock()
-	st := s.getLocked("rec-feed", true, time.Now().UTC())
-	st.live = []liveSegment{{Start: 1, End: 2, Text: "final"}}
-	st.liveNext = 1
-	s.recMu.Unlock()
+	s, _, docs := newTestService(t)
+	docs.live = map[string][]docwriter.LiveSegment{"rec-feed": {{Start: 0, End: 1, Text: "before the feed"}}}
 
 	c := dialFeed(t, s, "rec-feed")
 	ready := readFeedEvent(t, c)
 	if ready.Type != "ready" || ready.Next != 1 {
 		t.Fatalf("ready = %+v", ready)
 	}
+	docs.mu.Lock()
+	docs.live["rec-feed"] = append(docs.live["rec-feed"],
+		docwriter.LiveSegment{Start: 1, End: 2, Text: "the phone's", Source: "device"}, docwriter.LiveSegment{Start: 1, End: 2, Text: "final"})
+	docs.mu.Unlock()
 	c.writeText(`{"type":"start"}`)
 	c.writeText(`{"type":"end","at":2.5}`)
 	texts, status := c.collectUntilClose()
@@ -65,7 +66,10 @@ func TestFeedReadyAndEndFlush(t *testing.T) {
 	for _, raw := range texts {
 		var ev feedEvent
 		_ = json.Unmarshal([]byte(raw), &ev)
-		if ev.Type == "line" && ev.Text == "final" {
+		if ev.Type == "line" {
+			if ev.Text != "final" || ev.N != 2 {
+				t.Errorf("line = %+v, want only the final one, at 2", ev)
+			}
 			sawLine = true
 		}
 		if ev.Type == "ack" && ev.At == 2.5 {

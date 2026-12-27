@@ -3,14 +3,17 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // A read-only Notion client: search the pages shared with the user's integration and read one as text.
@@ -31,15 +34,83 @@ type notionClient struct {
 	http        *http.Client
 }
 
+func newHTTPTransport() *http.Transport {
+	return &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: 15 * time.Second,
+		IdleConnTimeout:       60 * time.Second,
+		MaxIdleConns:          10,
+		MaxIdleConnsPerHost:   4,
+		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
+	}
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validHeaderSecret(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r == 0 || unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
+}
+
+func validHTTPBase(raw string, requireHTTPSRemote bool) string {
+	raw = strings.TrimRight(strings.TrimSpace(raw), "/")
+	if raw == "" {
+		return ""
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" {
+		return ""
+	}
+	switch u.Scheme {
+	case "https":
+		return raw
+	case "http":
+		if requireHTTPSRemote && !isLoopbackHost(u.Hostname()) {
+			return ""
+		}
+		return raw
+	default:
+		return ""
+	}
+}
+
 func newNotion(base, token string) *notionClient {
-	return &notionClient{base: strings.TrimRight(base, "/"), token: strings.TrimSpace(token), http: &http.Client{
-		Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	cleanBase := validHTTPBase(base, true)
+	cleanToken := strings.TrimSpace(token)
+	if !validHeaderSecret(cleanToken) {
+		cleanToken = ""
+	}
+	return &notionClient{base: cleanBase, token: cleanToken, http: &http.Client{
+		Timeout:       20 * time.Second,
+		Transport:     newHTTPTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
 }
 
-func (c *notionClient) ready() bool { return c != nil && c.token != "" }
+func (c *notionClient) ready() bool { return c != nil && c.base != "" && c.token != "" }
 
 func (c *notionClient) do(ctx context.Context, method, path string, query url.Values, in, out any) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if !c.ready() {
 		return errors.New("还没填 Notion integration secret")
 	}
@@ -53,7 +124,7 @@ func (c *notionClient) do(ctx context.Context, method, path string, query url.Va
 	}
 	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
 	if err != nil {
-		return err
+		return errNotionDown
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Notion-Version", notionVersion)
@@ -66,11 +137,17 @@ func (c *notionClient) do(ctx context.Context, method, path string, query url.Va
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errNotionDown
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))
 	if err != nil || len(data) > 4<<20 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		return errNotionDown
 	}
 	switch res.StatusCode {
@@ -154,6 +231,9 @@ type notionDoc struct {
 }
 
 func (c *notionClient) read(ctx context.Context, id string) (notionDoc, error) {
+	if err := ctx.Err(); err != nil {
+		return notionDoc{}, err
+	}
 	if err := validNotionID(id); err != nil {
 		return notionDoc{}, err
 	}
@@ -164,17 +244,24 @@ func (c *notionClient) read(ctx context.Context, id string) (notionDoc, error) {
 	doc := notionDoc{Title: pageTitle(p), URL: p.URL}
 	var b strings.Builder
 	budget := 40 // block-list requests per page read
-	if err := c.walk(ctx, id, 0, &b, &doc.Toggles, &budget); err != nil {
+	totalLen := 0
+	if err := c.walk(ctx, id, 0, 0, &b, &doc.Toggles, &budget, &totalLen); err != nil {
 		return notionDoc{}, err
 	}
 	doc.Text = b.String()
 	return doc, nil
 }
 
-func (c *notionClient) walk(ctx context.Context, id string, depth int, b *strings.Builder, toggles *[]cardText, budget *int) error {
+func (c *notionClient) walk(ctx context.Context, id string, depth, indent int, b *strings.Builder, toggles *[]cardText, budget, totalLen *int) error {
+	if err := validNotionID(id); err != nil {
+		return nil
+	}
 	cursor := ""
 	for {
-		if *budget <= 0 || b.Len() > 4*maxMaterial {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if *budget <= 0 || *totalLen > 4*maxMaterial {
 			return nil
 		}
 		*budget--
@@ -187,27 +274,37 @@ func (c *notionClient) walk(ctx context.Context, id string, depth int, b *string
 			return err
 		}
 		for _, blk := range page.Results {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if *totalLen > 4*maxMaterial {
+				return nil
+			}
 			line := notionText(blk)
 			if line != "" {
-				b.WriteString(strings.Repeat("  ", depth) + line + "\n")
+				entry := strings.Repeat("  ", indent) + line + "\n"
+				b.WriteString(entry)
+				*totalLen += len(entry)
 			}
-			if !blk.HasChildren || depth >= 3 {
+			if !blk.HasChildren || depth >= 3 || validNotionID(blk.ID) != nil {
 				continue
 			}
 			if blk.Type == "toggle" {
 				var inner strings.Builder
-				if err := c.walk(ctx, blk.ID, 0, &inner, toggles, budget); err != nil {
+				if err := c.walk(ctx, blk.ID, depth+1, 0, &inner, toggles, budget, totalLen); err != nil {
 					return err
 				}
 				if q, a := strings.TrimSpace(plain(blk.Toggle.RichText)), strings.TrimSpace(inner.String()); q != "" && a != "" {
 					*toggles = append(*toggles, cardText{Front: q, Back: a})
 				}
-				for _, l := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
-					b.WriteString(strings.Repeat("  ", depth+1) + l + "\n")
+				if inner.Len() > 0 {
+					for _, l := range strings.Split(strings.TrimRight(inner.String(), "\n"), "\n") {
+						b.WriteString(strings.Repeat("  ", indent+1) + l + "\n")
+					}
 				}
 				continue
 			}
-			if err := c.walk(ctx, blk.ID, depth+1, b, toggles, budget); err != nil {
+			if err := c.walk(ctx, blk.ID, depth+1, indent+1, b, toggles, budget, totalLen); err != nil {
 				return err
 			}
 		}
@@ -270,8 +367,13 @@ func pageTitle(p notionPage) string {
 }
 
 func validNotionID(id string) error {
-	if len(id) == 0 || len(id) > 128 || strings.TrimSpace(id) != id || strings.ContainsAny(id, "\x00\r\n/?#") {
+	if len(id) == 0 || len(id) > 128 || id == "." || id == ".." || strings.TrimSpace(id) != id {
 		return errors.New("Notion 页面 ID 不对")
+	}
+	for _, r := range id {
+		if unicode.IsControl(r) || unicode.IsSpace(r) || strings.ContainsRune(`/\?#%`, r) {
+			return errors.New("Notion 页面 ID 不对")
+		}
 	}
 	return nil
 }

@@ -9,6 +9,8 @@ import type { WorkspaceTarget as RuntimeWorkspaceTarget } from "./workspace-targ
 export interface HostWorkspace {
   id: string; machine_id: string; source: string; source_id: string; title: string; cwd: string;
   parent_source_id?: string; project_id?: string; project_name?: string; project_path?: string;
+  /** The host's group path and one-based ranks within this source on this computer. */
+  project_group_id?: string; project_group_name?: string; project_group_order?: number; project_order?: number;
   is_main?: boolean; unread?: boolean; sidebar_status?: string; workspace_kind?: string;
   head?: string; index?: number; branch?: string; online?: boolean; available?: boolean; last_seen?: string;
   /** An engine runtime's worktree that the runtime made and removes with it (Paseo's, #6297): the ones it deletes. */

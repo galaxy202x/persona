@@ -515,13 +515,8 @@ func peerAuthToWire(p principal) federation.VoicePeerAuth {
 		Pair:             p.PairHash != "",
 	}
 	if p.signed != nil {
-		w.Signed = &federation.VoiceSignedClient{
-			Exp:            p.signed.Exp,
-			ClientProtocol: p.signed.ClientProtocol,
-			MinHubProtocol: p.signed.MinHubProtocol,
-			Build:          p.signed.Build,
-			Web:            p.signed.Web,
-		}
+		signed := federation.VoiceSignedClient(*p.signed) // a field missing on either side does not compile
+		w.Signed = &signed
 	}
 	return w
 }
@@ -538,13 +533,8 @@ func peerAuthFromWire(w federation.VoicePeerAuth) principal {
 		p.PairHash = "peer"
 	}
 	if w.Signed != nil {
-		p.signed = &signedClient{
-			Exp:            w.Signed.Exp,
-			ClientProtocol: w.Signed.ClientProtocol,
-			MinHubProtocol: w.Signed.MinHubProtocol,
-			Build:          w.Signed.Build,
-			Web:            w.Signed.Web,
-		}
+		signed := signedClient(*w.Signed)
+		p.signed = &signed
 	}
 	return p
 }

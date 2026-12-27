@@ -27,6 +27,7 @@ type Query struct {
 	domain   string
 	layers   []string
 	tag      string
+	query    string
 	channel  channel
 	personal bool
 	inferred channel
@@ -36,8 +37,13 @@ func (q Query) WithFilters(domain string, layers []string) Query {
 	q.domain, q.layers = domain, slices.Clone(layers)
 	return q
 }
+func (q Query) WithQuery(query string) Query {
+	q.query = query
+	return q
+}
 func (q Query) Domain() string   { return q.domain }
 func (q Query) Layers() []string { return slices.Clone(q.layers) }
+func (q Query) Query() string    { return q.query }
 
 func Automatic(tag string) Query { return Query{tag: tag} }
 

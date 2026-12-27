@@ -216,6 +216,10 @@ type Manager struct {
 	meetingsL meetingsLayer
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
 	handoffRulesMu sync.Mutex
+	// secretUnlockWaits deduplicates and bounds locked-provider unlock waits for browser_run (browser_secrets_wait.go).
+	secretUnlockWaits       browserSecretUnlockWaits
+	secretUnlockWaitTimeout time.Duration
+	secretUnlockNow         func() time.Time
 	// ownerUITokens are the one-use owner tokens ui.action hands extensions granted assistant.entries.write
 	// (rulebook_tokens.go).
 	ownerUITokens ownerUITokens

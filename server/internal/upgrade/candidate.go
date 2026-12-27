@@ -293,8 +293,9 @@ func serveHubPreflight(in io.Reader, out io.Writer, binaryBuild int64, source []
 			return false
 		}
 		if ledgers == nil {
-			// A generation-only caller cannot attest to milestones. Keep its original check.
-			return p.SupportsWritesAt(generation)
+			// A generation-only caller cannot attest to milestones. Keep its original check, except that it also
+			// cannot show the receipt every later Manager generation depends on.
+			return p.SupportsWritesAt(generation) && (track != db.ManagerMigrationTrack() || generation == db.BaselineGeneration)
 		}
 		ledger := ledgers.forTrack(track)
 		if ledger == nil {

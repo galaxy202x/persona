@@ -24,7 +24,7 @@ func StoreSourceTodo(ctx context.Context, store SettingsReader, scope string, in
 	if err := ValidateSourceTodo(&in); err != nil {
 		return db.TodoRow{}, false, fmt.Errorf("%w: %v", ErrSourceTodoInvalid, err)
 	}
-	st, ok := store.(sourceTodoStore)
+	st, ok := store.(db.PersonalTodoStore)
 	if !ok {
 		return db.TodoRow{}, false, ErrSourceTodoStoreUnavailable
 	}
@@ -33,7 +33,7 @@ func StoreSourceTodo(ctx context.Context, store SettingsReader, scope string, in
 		return db.TodoRow{}, false, err
 	}
 	row := PlannedTodo("todo_"+hex.EncodeToString(id[:]), in.Title, in.Notes, db.TodoEdit{}, time.Now().UTC())
-	row = CreationDefaults(ctx, st, row, false)
+	row = CreationDefaults(ctx, store, row, false)
 	row, created, err := st.CreateSourceTodo(ctx, scope, in.Source, in.SourceKey, row)
 	if err == nil && created {
 		taskview.Judge(ctx, row.ID, true) // the reply to its creator says which it is

@@ -62,6 +62,45 @@ describe("reply blocks (#2984)", () => {
     expect(copiedHtml).not.toHaveBeenCalled();
   });
 
+  it("starts poetry and poem blocks wrapped and lets Wrap toggle them; ordinary code stays unwrapped", async () => {
+    await draw("```poetry\n床前明月光，疑是地上霜。\n```\n\n```poem\nLine one\nLine two\n```\n\n```ts\nconst x = 1\n```");
+    const blocks = [...host.querySelectorAll<HTMLElement>("[data-code-block]")];
+    expect(blocks).toHaveLength(3);
+
+    for (const block of blocks.slice(0, 2)) {
+      const wrap = () => block.querySelector<HTMLButtonElement>("[data-code-wrap]")!;
+      expect(block.getAttribute("data-wrap")).toBe("true");
+      expect(wrap().getAttribute("aria-pressed")).toBe("true");
+
+      act(() => wrap().click());
+      expect(block.getAttribute("data-wrap")).toBeNull();
+      expect(wrap().getAttribute("aria-pressed")).toBe("false");
+
+      act(() => wrap().click());
+      expect(block.getAttribute("data-wrap")).toBe("true");
+      expect(wrap().getAttribute("aria-pressed")).toBe("true");
+    }
+
+    const ordinary = blocks[2];
+    expect(ordinary.getAttribute("data-wrap")).toBeNull();
+    expect(ordinary.querySelector<HTMLButtonElement>("[data-code-wrap]")!.getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("adopts the verse default when a block's language changes after it mounted", async () => {
+    await draw("```\n床前明月光\n```", true);
+    const block = () => host.querySelector<HTMLElement>("[data-code-block]")!;
+    const wrap = () => block().querySelector<HTMLButtonElement>("[data-code-wrap]")!;
+    const mounted = block();
+    expect(block().getAttribute("data-wrap")).toBeNull();
+    expect(wrap().getAttribute("aria-pressed")).toBe("false");
+
+    await draw("```poetry\n床前明月光\n```");
+    expect(block()).toBe(mounted); // the same CodeBlock instance receives the late language
+    expect(block().querySelector("[data-code-bar]")?.textContent).toContain("poetry");
+    expect(block().getAttribute("data-wrap")).toBe("true");
+    expect(wrap().getAttribute("aria-pressed")).toBe("true");
+  });
+
   // A click or tap on a fenced block's body copies it as its Copy does (#34241); a drag, a selection, a long press, a
   // sideways scroll, a link and the bar's own controls keep what they do.
   describe("a click on a code block copies it (#34241)", () => {

@@ -1,6 +1,9 @@
 package agy_test
 
 import (
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
@@ -84,4 +87,74 @@ func TestCompactionEligibilityAndConversationID(t *testing.T) {
 	if _, ok := agy.CompactionConversationID("claude-123", nil); ok {
 		t.Fatal("non-agy id accepted")
 	}
+	validUUID := func(s string) bool { return s == "11111111-2222-4333-8444-555555555555" }
+	if conv, ok := agy.CompactionConversationIDForRuntime("agy2-11111111-2222-4333-8444-555555555555", "agy2", validUUID); !ok || conv != "11111111-2222-4333-8444-555555555555" {
+		t.Fatalf("managed agy2 id = %q, %v", conv, ok)
+	}
+	if conv, ok := agy.CompactionConversationIDForRuntime("agy-work-11111111-2222-4333-8444-555555555555", "agy-work", validUUID); !ok || conv != "11111111-2222-4333-8444-555555555555" {
+		t.Fatalf("managed agy-work id = %q, %v", conv, ok)
+	}
+	if conv, ok := agy.CompactionConversationIDForRuntime("agy-11111111-2222-4333-8444-555555555555", "", validUUID); !ok || conv != "11111111-2222-4333-8444-555555555555" {
+		t.Fatalf("default agy id with empty runtime = %q, %v", conv, ok)
+	}
+	if _, ok := agy.CompactionConversationIDForRuntime("agy-work-11111111-2222-4333-8444-555555555555", "", validUUID); ok {
+		t.Fatal("managed agy-work id without runtimeID should not pass agy- prefix with UUID check")
+	}
+	if _, ok := agy.CompactionConversationIDForRuntime("claude-11111111-2222-4333-8444-555555555555", "agy-work", validUUID); ok {
+		t.Fatal("mismatched runtime prefix accepted")
+	}
+	if !agy.IsLocalCompactionRuntime("agy", "agy-work", "", false) || !agy.IsLocalCompactionRuntime("", "agy", "", false) {
+		t.Fatal("local agy runtimes rejected")
+	}
+	if agy.IsLocalCompactionRuntime("agy", "agy-remote", "", false) ||
+		agy.IsLocalCompactionRuntime("agy", "antigravity-desktop", "", false) ||
+		agy.IsLocalCompactionRuntime("agy", "desktop-agy", "", false) ||
+		agy.IsLocalCompactionRuntime("agy", "agy-work", "", true) ||
+		agy.IsLocalCompactionRuntime("agy", "agy-work", "daemon-1", false) {
+		t.Fatal("non-local agy runtime accepted")
+	}
+}
+
+func TestObserveCompactionConcurrentBaselineAndMarkExplicit(t *testing.T) {
+	var mu sync.Mutex
+	var cursors map[string]*agy.CompactionCursor
+	baseline := []agytranscript.AgyCheckpoint{makeCheckpoint("cp-0", "", false)}
+
+	// Concurrent initial baseline observations must never race or falsely arm recovery.
+	var armed atomic.Int32
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, compacted := agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, baseline, "input-1")
+			if compacted {
+				armed.Add(1)
+			}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if got := armed.Load(); got != 0 {
+		t.Fatalf("concurrent baseline armed recovery %d times, want 0", got)
+	}
+
+	// Concurrent ObserveCompaction and MarkExplicitPending must be race-free.
+	cursor, _ := agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, baseline, "input-1")
+	for i := range 8 {
+		wg.Add(2)
+		go func(i int) {
+			defer wg.Done()
+			cps := append([]agytranscript.AgyCheckpoint{}, baseline...)
+			cps = append(cps, makeCheckpoint(fmt.Sprintf("cp-exp-%d", i), "input-1", true))
+			agy.ObserveCompaction(&mu, &cursors, "agy-11111111-2222-4333-8444-555555555555", false, true, cps, "input-1")
+		}(i)
+		go func() {
+			defer wg.Done()
+			cursor.MarkExplicitPending()
+		}()
+	}
+	wg.Wait()
 }

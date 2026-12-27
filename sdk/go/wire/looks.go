@@ -20,12 +20,15 @@ import (
 // before it serves them, here so an extension's own tests can hold them to the same (CheckLooks).
 
 const (
-	LookMaxFile    = 4 << 20   // a PNG
-	LookMaxSVG     = 256 << 10 // an SVG
-	LookMaxTotal   = 16 << 20  // a look
-	LookMinSide    = 16
-	lookMaxSide    = 1024 // an avatar's side
-	lookMaxDotSide = 512  // a dot frame's side
+	LookMaxFile             = 4 << 20   // a PNG
+	LookMaxSVG              = 256 << 10 // an SVG
+	LookMaxTotal            = 16 << 20  // a look
+	LookMinSide             = 16
+	lookMaxSide             = 1024  // an avatar's side
+	lookMaxDotSide          = 512   // a dot frame's side
+	lookMaxSVGElements      = 4096  // max XML elements in an SVG
+	lookMaxSVGDepth         = 64    // max XML nesting depth in an SVG
+	lookMaxSVGExpandedNodes = 16384 // max expanded nodes after <use> resolution
 )
 
 // CheckLookPNG holds a picture to being a square PNG of side px (0: any) at most most px wide.
@@ -53,16 +56,35 @@ func ReadLookFile(root, name string) ([]byte, error) {
 	if name == "" || clean != name || path.IsAbs(name) || strings.Contains(name, `\`) || clean == ".." || strings.HasPrefix(clean, "../") {
 		return nil, fmt.Errorf("%q is not a path inside the package", name)
 	}
-	p := filepath.Join(root, filepath.FromSlash(name))
+	if root == "" {
+		return nil, errors.New("package root is empty")
+	}
+	rootResolved, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("invalid package root: %w", err)
+	}
+	rootAbs, err := filepath.Abs(rootResolved)
+	if err != nil {
+		return nil, fmt.Errorf("invalid package root: %w", err)
+	}
+	p := filepath.Join(rootAbs, filepath.FromSlash(name))
 	resolved, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return nil, fmt.Errorf("%s 不在包里", name)
 	}
-	rootResolved, _ := filepath.EvalSymlinks(root)
-	if rel, err := filepath.Rel(rootResolved, resolved); err != nil || rel == ".." || strings.HasPrefix(filepath.ToSlash(rel), "../") {
+	resolvedAbs, err := filepath.Abs(resolved)
+	if err != nil {
+		return nil, fmt.Errorf("%s 不在包里", name)
+	}
+	if rel, err := filepath.Rel(rootAbs, resolvedAbs); err != nil || rel == "." || rel == ".." || strings.HasPrefix(filepath.ToSlash(rel), "../") {
 		return nil, fmt.Errorf("%s 跳出了包", name)
 	}
-	fi, err := os.Stat(resolved)
+	f, err := os.Open(resolvedAbs)
+	if err != nil {
+		return nil, fmt.Errorf("%s 不是普通文件", name)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s 不是普通文件", name)
 	}
@@ -73,7 +95,14 @@ func ReadLookFile(root, name string) ([]byte, error) {
 	if fi.Size() > most {
 		return nil, fmt.Errorf("%s: %d bytes, more than %d", name, fi.Size(), most)
 	}
-	return os.ReadFile(resolved)
+	data, err := io.ReadAll(io.LimitReader(f, most+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > most {
+		return nil, fmt.Errorf("%s: %d bytes, more than %d", name, len(data), most)
+	}
+	return data, nil
 }
 
 func darkSizes(l LookItem) map[string]string {
@@ -167,10 +196,16 @@ var svgAllowed = map[string]bool{
 	"feBlend": true, "text": true, "tspan": true,
 }
 
+type svgNode struct {
+	children   []int
+	useTargets []string
+}
+
 // CleanSVG is the SVG with what could run or reach out taken out: elements not in svgAllowed (script, foreignObject,
 // style, image, a, animate…) with their content, on* attributes, hrefs that are not to the same document (#…), any
-// url(…) that is not url(#…), and the DOCTYPE (no entities). An SVG that does not parse, has no <svg> root or whose
-// root has neither a viewBox nor a size is refused.
+// url(…) that is not url(#…), and the DOCTYPE (no entities). An SVG that does not parse, has no <svg> root, whose
+// root has neither a viewBox nor a size, or that exceeds element/depth/<use> expansion bounds or contains a <use>
+// cycle is refused.
 func CleanSVG(raw []byte) ([]byte, error) {
 	if len(raw) > LookMaxSVG {
 		return nil, fmt.Errorf("%d bytes, more than %d", len(raw), LookMaxSVG)
@@ -181,7 +216,11 @@ func CleanSVG(raw []byte) ([]byte, error) {
 	enc := xml.NewEncoder(&out)
 	skip := 0
 	depth := 0
+	elements := 0
 	sawRoot := false
+	var nodes []svgNode
+	var stack []int
+	byID := make(map[string]int)
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF {
@@ -192,8 +231,15 @@ func CleanSVG(raw []byte) ([]byte, error) {
 		}
 		switch t := tok.(type) {
 		case xml.StartElement:
+			elements++
+			if elements > lookMaxSVGElements {
+				return nil, fmt.Errorf("SVG has more than %d elements", lookMaxSVGElements)
+			}
 			if skip > 0 {
 				skip++
+				if depth+skip > lookMaxSVGDepth {
+					return nil, fmt.Errorf("SVG nesting depth exceeds %d", lookMaxSVGDepth)
+				}
 				continue
 			}
 			if depth == 0 {
@@ -207,10 +253,36 @@ func CleanSVG(raw []byte) ([]byte, error) {
 			}
 			if !svgAllowed[t.Name.Local] {
 				skip = 1
+				if depth+skip > lookMaxSVGDepth {
+					return nil, fmt.Errorf("SVG nesting depth exceeds %d", lookMaxSVGDepth)
+				}
 				continue
 			}
 			depth++
+			if depth > lookMaxSVGDepth {
+				return nil, fmt.Errorf("SVG nesting depth exceeds %d", lookMaxSVGDepth)
+			}
 			t.Attr = cleanAttrs(t.Attr)
+			idx := len(nodes)
+			var node svgNode
+			for _, a := range t.Attr {
+				if a.Name.Local == "id" && a.Value != "" {
+					if _, exists := byID[a.Value]; !exists {
+						byID[a.Value] = idx
+					}
+				}
+				if t.Name.Local == "use" && a.Name.Local == "href" {
+					if target := strings.TrimPrefix(trimCSSSpace(a.Value), "#"); target != "" {
+						node.useTargets = append(node.useTargets, target)
+					}
+				}
+			}
+			nodes = append(nodes, node)
+			if len(stack) > 0 {
+				parent := stack[len(stack)-1]
+				nodes[parent].children = append(nodes[parent].children, idx)
+			}
+			stack = append(stack, idx)
 			if err := enc.EncodeToken(svgToken(t)); err != nil {
 				return nil, err
 			}
@@ -220,6 +292,9 @@ func CleanSVG(raw []byte) ([]byte, error) {
 				continue
 			}
 			depth--
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
 			if err := enc.EncodeToken(xml.EndElement{Name: localName(t.Name)}); err != nil {
 				return nil, err
 			}
@@ -240,15 +315,75 @@ func CleanSVG(raw []byte) ([]byte, error) {
 	if !sawRoot {
 		return nil, errors.New("not an SVG: no <svg>")
 	}
+	if err := checkSVGUseExpansion(nodes, byID, lookMaxSVGExpandedNodes); err != nil {
+		return nil, err
+	}
 	if err := enc.Flush(); err != nil {
 		return nil, err
 	}
 	return out.Bytes(), nil
 }
 
+// checkSVGUseExpansion rejects <use> cycles and exponential fanout (SVG Billion Laughs)
+// using 3-color DFS with memoization in O(V + E) time.
+func checkSVGUseExpansion(nodes []svgNode, byID map[string]int, limit int) error {
+	if len(nodes) == 0 {
+		return nil
+	}
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make([]uint8, len(nodes))
+	memo := make([]int, len(nodes))
+
+	var visit func(idx int) (int, error)
+	visit = func(idx int) (int, error) {
+		switch state[idx] {
+		case visiting:
+			return 0, errors.New("SVG <use> cycle detected")
+		case visited:
+			return memo[idx], nil
+		}
+		state[idx] = visiting
+		total := 1
+		for _, child := range nodes[idx].children {
+			n, err := visit(child)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+			if total > limit {
+				return 0, fmt.Errorf("SVG <use> expansion exceeds %d nodes", limit)
+			}
+		}
+		for _, target := range nodes[idx].useTargets {
+			targetIdx, ok := byID[target]
+			if !ok {
+				continue
+			}
+			n, err := visit(targetIdx)
+			if err != nil {
+				return 0, err
+			}
+			total += n
+			if total > limit {
+				return 0, fmt.Errorf("SVG <use> expansion exceeds %d nodes", limit)
+			}
+		}
+		state[idx] = visited
+		memo[idx] = total
+		return total, nil
+	}
+
+	_, err := visit(0)
+	return err
+}
+
 func hasAttr(t xml.StartElement, name string) bool {
 	for _, a := range t.Attr {
-		if a.Name.Local == name && a.Name.Space == "" {
+		if a.Name.Local == name && a.Name.Space == "" && strings.TrimSpace(a.Value) != "" {
 			return true
 		}
 	}

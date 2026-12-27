@@ -1327,3 +1327,219 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   await until('refreshed after newer input', () => node.all('runtime.sessions').length > beforeNewer && row()?.title === 'After newer prompt')
   assert.equal(row().turn_error, undefined)
 })
+
+const notFound = 'NOT_FOUND (code 404): Requested entity was not found.'
+const warning404 = '\n⚠ ' + notFound + '\n'
+const missing404 = { export: true, streamOnly: true, reply: warning404 }
+const tool404 = name => ({ ...missing404, toolStart: true, liveName: name,
+  calls: [{ name, args: name === 'run_command' ? { cmd: 'echo demo' } : {} }], toolOutput: 'ok' })
+const afterTool404 = tool404('view_file')
+const recovered404 = { export: true, reply: 'Recovered.' }
+
+test('only the bare 404 is transient, including native errors with a generic provider message', () => {
+  const expected = { turn_error: notFound, turn_error_kind: 'transient' }
+  assert.deepEqual(streamedErrorInfo(warning404), expected)
+  assert.equal(streamedErrorInfo('The log says' + warning404 + 'Try again.'), null)
+  const native = extra => nativeErrorStep({ type: 'CORTEX_STEP_TYPE_ERROR_MESSAGE',
+    errorMessage: { error: { shortError: notFound, errorCode: 404, ...extra } } }, 0).turn_error
+  assert.deepEqual(native({}), expected)
+  assert.deepEqual(native({ details: JSON.stringify({ error: { code: 404, message: 'Requested entity was not found.' } }) }), expected)
+  for (const extra of [
+    { details: '{bad json' }, { details: { error: { details: [null] } } },
+    { details: { error: { details: [{ reason: 'MODEL_NOT_FOUND' }] } } },
+    { details: { error: { message: 'Model not available' } } },
+    { details: { error: { code: 401 } } }, { details: { error: { details: {} } } },
+    { userErrorMessage: notFound, modelErrorMessage: 'Unknown model' },
+  ]) assert.equal(native(extra).turn_error_kind, 'user', JSON.stringify(extra))
+})
+
+async function run404(t, plan, options = {}) {
+  const f = await fixture(t, { initialCount: 1, promptQueue: plan, ...options })
+  const prompts = () => f.calls().filter(c => c.method === 'session/prompt').map(c => c.params)
+  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Run example.', client_msg_id: 'example' })
+  await until('404 turn settled', () => prompts().length && f.idle() && (f.row()?.turn_error || f.row()?.last_text))
+  return { ...f, prompts: prompts() }
+}
+
+for (const [name, plan] of [
+  ['before work', [missing404, missing404]],
+  ['after a tool', [{ ...afterTool404, liveKind: 'read', liveInput: { AbsolutePath: '/example' } }, missing404]],
+  ['after two different reads', [afterTool404, { ...tool404('grep_search'), toolId: 'search' }]],
+  ['with the same exported error', [{ ...missing404, error: notFound }]],
+  ['after work on the second attempt', [missing404, afterTool404]],
+  ['with an exported warning and tool', [{ ...afterTool404, streamOnly: false }]],
+  ['with a separately exported warning', [{ ...afterTool404, separateWarning: true }]],
+]) {
+  test('bare 404 recovers ' + name + ' with one logical input across restart', async t => {
+    const f = await run404(t, [...plan, recovered404])
+    assert.equal(f.prompts.length, plan.length + 1)
+    assert.equal(f.row().turn_error, undefined)
+    assert.equal(f.row().last_text, 'Recovered.')
+    const firstTool = plan.findIndex(p => p.toolStart)
+    for (const [i, p] of f.prompts.entries()) {
+      if (firstTool < 0 || i <= firstTool) assert.deepEqual(p, f.prompts[0])
+      else {
+        assert.equal(p.sessionId, f.prompts[0].sessionId)
+        assert.equal(p.prompt.length, 1)
+        assert.match(p.prompt[0].text, /^<persona-context>.*[Cc]ontinue/s)
+        assert.doesNotMatch(p.prompt[0].text, /Run example/)
+      }
+    }
+    for (const restart of [false, true]) {
+      if (restart) await f.restart()
+      const page = (await f.items()).items
+      assert.deepEqual(page.filter(i => i.kind === 'text' || i.kind === 'notice').map(i => i.text),
+        [input.content, 'Run example.', 'Recovered.'])
+      const count = plan.filter(p => p.toolStart).length
+      assert.equal(page.filter(i => i.kind === 'tool_result').length, count)
+      assert.equal(page.filter(i => i.kind === 'tool_use').length, count)
+    }
+  })
+}
+
+test('bare 404 exhausts two retries, preserves prior work and exposes one transient error', async t => {
+  const f = await run404(t, [afterTool404, missing404, { ...missing404, streamOnly: false }, recovered404])
+  assert.equal(f.prompts.length, 3)
+  assert.equal(f.row().turn_error_kind, 'transient')
+  assert.equal(f.row().turn_error_after_work, true)
+  assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+  await f.restart()
+  assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+  const page = (await f.items()).items
+  assert.equal(page.filter(i => i.kind === 'tool_result').length, 1)
+  assert.deepEqual(page.filter(i => i.text?.includes('NOT_FOUND')).map(i => i.kind), ['notice'])
+})
+
+for (const [name, first, second] of [
+  ['a missing model', { ...missing404, reply: '⚠ NOT_FOUND (code 404): Model not available.' }],
+  ['a quoted warning', { ...missing404, reply: 'Example:' + warning404 + 'Details.' }],
+  ['an unfinished tool', { ...missing404, toolStartOnly: true }],
+  ['a failed tool', { ...afterTool404, toolFailed: true }],
+  ['export-only tool activity', { ...afterTool404, toolStart: false }],
+  ['a conflicting exported model error', { ...missing404, error: 'MODEL_NOT_FOUND' }],
+  ['a model error in the error field', { ...missing404, errorField: 'MODEL_NOT_FOUND' }],
+  ['a model error on the planner', { ...missing404, calls: [], plannerError: 'MODEL_NOT_FOUND' }],
+  ['a failed planner', { ...missing404, calls: [], plannerStatus: 'FAILED' }],
+  ['a pending planner', { ...missing404, calls: [], plannerStatus: 'PENDING' }],
+  ['an unmatched exported call', { ...afterTool404, calls: [...afterTool404.calls, { name: 'read_file' }] }],
+  ['an unmatched live call', { ...afterTool404, calls: [] }],
+  ['a missing tool ID', { ...afterTool404, toolId: '' }],
+  ['a missing owner', { ...afterTool404, skipInput: true }],
+  ['a missing owner before work', { ...missing404, skipInput: true }],
+  ['a background result', { ...afterTool404, toolOutput: 'Tool is running as a background task with task id: task-1' }],
+  ['a read with execute kind', { ...afterTool404, liveKind: 'execute' }],
+  ['a read with command input', { ...afterTool404, liveInput: { CommandLine: 'echo demo' } }],
+  ['a read with exported write input', { ...afterTool404, calls: [{ name: 'view_file', args: { CodeContent: 'new' } }] }],
+  ['a different exported tool', { ...afterTool404, calls: [{ name: 'write_file' }] }],
+  ['a missing exported result', { ...afterTool404, toolOutput: undefined }],
+  ['a reused ID without a new result', afterTool404, { ...missing404, liveName: 'view_file', toolStartOnly: true }],
+  ['a new unfinished tool', afterTool404, { ...missing404, toolId: 'other', liveName: 'view_file', toolStartOnly: true }],
+  ['an orphan update', afterTool404, { ...missing404, toolId: 'other', tool: true, toolFailed: true }],
+  ['an export-only second tool', afterTool404, { ...afterTool404, toolStart: false }],
+  ...['PENDING', 'QUEUED', 'IN_PROGRESS', 'FAILED', 'CORTEX_STEP_STATUS_PENDING', 'INTERRUPTED'].map(
+    toolStatus => [toolStatus, { ...afterTool404, toolStatus }]),
+  ['a permanent error on retry', missing404, { ...missing404, reply: warning404.trim() + ' (MODEL_NOT_FOUND)' }],
+  ['an empty retry', missing404, { export: true, reply: '' }],
+  ['an empty continuation', afterTool404, { export: true, reply: '' }],
+]) {
+  test('bare 404 stops on ' + name, async t => {
+    const f = await run404(t, [first, ...(second ? [second] : []), recovered404])
+    assert.equal(f.prompts.length, second ? 2 : 1)
+    if (first.error || first.errorField || first.plannerError) {
+      assert.equal(f.row().turn_error, 'MODEL_NOT_FOUND')
+      assert.equal((await f.items()).items.filter(i => i.text?.includes('NOT_FOUND')).length, 1)
+    }
+    if (second?.reply === '') assert.match(f.row().turn_error, /no response returned/i)
+    if (f.row().turn_error === notFound) assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+    if (name.includes('permanent') || name.includes('model')) assert.equal(f.row().turn_error_kind, 'user')
+  })
+}
+
+test('interrupt cancels bare 404 backoff after tool completion', async t => {
+  const f = await fixture(t, { initialCount: 1, retryDelay: 60_000, promptQueue: [afterTool404, recovered404] })
+  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Run example.' })
+  await until('tool result exported', () => readFileSync(f.transcript, 'utf8').includes('GENERIC'))
+  assert.equal((await f.node.peer.call('session.interrupt', { session_id: SESSION })).settled, true)
+  assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, 1)
+})
+
+test('a watched bare 404 never appears as an answer during backoff', async t => {
+  const f = await fixture(t, { initialCount: 1, retryDelay: 140,
+    promptQueue: [{ ...afterTool404, streamOnly: false }, recovered404] })
+  await f.node.peer.call('session.watch', { session_id: SESSION })
+  await f.node.peer.call('session.send', { session_id: SESSION, text: 'Run example.' })
+  await until('recovered', () => f.idle() && f.row()?.last_text === 'Recovered.')
+  const streamed = f.node.all('session.delta').map(d => d.text)
+  const pushed = f.node.all('session.items').flatMap(p => p.items ?? []).filter(i => i.role === 'assistant').map(i => i.text)
+  assert.deepEqual([...streamed, ...pushed].filter(text => text?.includes('NOT_FOUND')), [])
+})
+
+for (const name of ['run_command', 'write_file', 'mcp__example__send', 'unknown']) {
+  test('bare 404 never gives ' + name + ' a second chance to execute', async t => {
+    const action = tool404(name)
+    const f = await run404(t, [action, { ...action, toolId: 'again' }, recovered404])
+    assert.equal(f.prompts.length, 1)
+    assert.equal(f.row().turn_error_kind, 'transient')
+    assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+    assert.equal(f.row().turn_error_after_work, true)
+    const raw = readFileSync(f.transcript, 'utf8').trim().split('\n').map(JSON.parse)
+    assert.equal(raw.flatMap(step => step.tool_calls ?? []).length, 1)
+    assert.equal(raw.filter(step => step.type === 'GENERIC').length, 1)
+  })
+}
+
+test('bare 404 stops if the continuation itself performs a write', async t => {
+  const write = { ...tool404('write_file'), toolId: 'write' }
+  const f = await run404(t, [afterTool404, write, write])
+  assert.equal(f.prompts.length, 2)
+  assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+  assert.equal((await f.items()).items.filter(i => i.kind === 'tool_result').length, 2)
+})
+
+for (const prefix of [[], [afterTool404]]) {
+  test('bare 404 respects ACP cancellation on attempt ' + (1 + prefix.length), async t => {
+    const f = await fixture(t, { initialCount: 1, promptQueue: [...prefix,
+      { ...missing404, stopReason: 'cancelled', streamOnly: false }, recovered404] })
+    await f.node.peer.call('session.send', { session_id: SESSION, text: 'Run example.' })
+    await until('cancelled', f.idle)
+    assert.equal(f.calls().filter(c => c.method === 'session/prompt').length, prefix.length + 1)
+    for (const restart of [false, true]) {
+      if (restart) await f.restart()
+      assert.equal(f.row().turn_error, undefined)
+      const { items } = await f.items()
+      assert.equal(items.filter(i => i.kind === 'notice' && i.text === '已中断').length, 1)
+      assert.ok(!items.some(i => i.text?.includes('NOT_FOUND')))
+    }
+  })
+}
+
+test('bare 404 waits for the original export before continuing after tools', async t => {
+  const f = await run404(t, [{ ...afterTool404, export: false }, recovered404])
+  assert.equal(f.prompts.length, 1)
+  assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+  const live = (await f.items()).items
+  assert.equal(live.filter(i => i.kind === 'text' && i.text === 'Run example.').length, 1)
+  assert.equal(live.filter(i => i.kind === 'tool_result').length, 1)
+  const created_at = new Date(readPromptRetries(f.brainDir)[0].startedAt).toISOString()
+  f.write([input, { ...input, step_index: 1, created_at, content: 'Run example.' },
+    { step_index: 2, created_at, type: 'PLANNER_RESPONSE', status: 'DONE', tool_calls: afterTool404.calls },
+    { step_index: 3, created_at, type: 'GENERIC', status: 'DONE', content: 'ok' }])
+  await f.restart()
+  const { items } = await f.items()
+  assert.deepEqual(items.filter(i => i.role === 'user' && i.kind === 'text').map(i => i.text), [input.content, 'Run example.'])
+  assert.equal(items.filter(i => i.kind === 'tool_result').length, 1)
+  assert.equal(items.filter(i => i.text?.includes('NOT_FOUND')).length, 1)
+  assert.equal(f.row().turn_error_code, 'runtime_retry_stopped')
+})
+
+test('bare 404 leaves the concrete failure visible when a continuation exports an empty planner', async t => {
+  const f = await run404(t, [afterTool404, { export: true, reply: '', errorField: 'MODEL_NOT_FOUND' }, recovered404])
+  assert.equal(f.prompts.length, 2)
+  for (const restart of [false, true]) {
+    if (restart) await f.restart()
+    assert.equal(f.row().turn_error, 'MODEL_NOT_FOUND')
+    assert.equal(f.row().turn_error_kind, 'user')
+    assert.deepEqual((await f.items()).items.filter(i => i.text?.includes('NOT_FOUND')).map(i => i.text),
+      ['API Error: MODEL_NOT_FOUND'])
+  }
+})

@@ -3,7 +3,8 @@ import { CHANGES_TREE_INDENT, CHANGES_TREE_INDENT_MAX_SHARE, CHANGES_DIFF_MIN, C
 import { TreePaneSplitter, useResizableTreeWidth } from "../../ui/TreePaneSplitter";
 import { errorText } from "../../lib/api";
 import { relativeTo } from "../../lib/comments";
-import { below, toolFile } from "../../lib/files";
+import { toolFile } from "../../lib/files";
+import { below } from "../../lib/file-links";
 import { openPanel, type Panel } from "../../lib/panel";
 import { REVIEW_FEATURE } from "../../lib/session-review";
 import { hubHas, useStore } from "../../lib/store";
@@ -22,7 +23,8 @@ import { useDiffMode } from "../../lib/code-view";
 import { usePublicUIPlacements } from "../../lib/ui-placements-client";
 import { NARROW, useMedia as useViewportMedia } from "../../lib/viewport";
 import { useMedia } from "../../ui/media-query";
-import { DiffBlocks, diffStats, editDiffs } from "../chat/ActionRow";
+import { diffStats, editDiffs } from "../chat/ActionRow";
+import { DiffBlocks } from "../chat/DiffBlocks";
 import { useSharedTranscript } from "../chat/transcript-share";
 import type { Transcript } from "../chat/useTranscript";
 import {
@@ -86,7 +88,6 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           const closed = collapsed.has(path);
           return (
             <div key={path}>
-              {/* toggles folder node in changed-files tree */}
               <button type="button" aria-expanded={!closed} onClick={() => toggle(path)} className="flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row font-medium text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11" style={{ paddingLeft: `${8 + depth * CHANGES_TREE_INDENT}px` }}>
                 <Icon name="chevronRight" size={12} className="shrink-0 text-ink-3" style={{ transform: closed ? undefined : "rotate(90deg)" }} />
                 <Icon name="folder" size={14} className="shrink-0 text-ink-3" />
@@ -97,7 +98,6 @@ function FileTree({ root, collapsed, toggle, select, selected }: {
           );
         })}
         {[...node.files].sort((a, b) => a.shown.localeCompare(b.shown)).map((file) => (
-          // selects a changed file in the tree
           <button key={file.path} type="button" title={file.activity ? `${file.path} · ${t(`session-changes.activity_${activityTint(file.activity)}`)}` : file.path} data-change-file={file.path} data-activity={file.activity ? activityTint(file.activity) : undefined} aria-current={selected === file.path ? "true" : undefined} onClick={() => select(file.path)} className={cx("flex h-7 w-full items-center gap-1.5 rounded-md px-2 text-left text-tree-row text-ink-2 transition-colors hover:bg-hover [@media(pointer:coarse)]:min-h-11", selected === file.path && "bg-hover-2 font-medium text-ink")}>
             <span className="min-w-0 flex-1 overflow-hidden">
               <span className="flex items-center gap-1.5" style={{ paddingLeft: `min(${(depth + 1) * CHANGES_TREE_INDENT}px, ${CHANGES_TREE_INDENT_MAX_SHARE * 100}%)` }}>
@@ -384,14 +384,12 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
         {tr.error && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1 truncate">{tr.error}</span>
-            {/* retries failed transcript load */}
             <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
         {foldError && (
           <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
             <span className="min-w-0 flex-1">{foldError}</span>
-            {/* retries failed fold expansion */}
             <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
           </div>
         )}
@@ -512,7 +510,6 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
       {tr.error && (
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-1.5 text-label text-red" role="alert">
           <span className="min-w-0 flex-1 truncate">{tr.error}</span>
-          {/* retries failed transcript history load */}
           <button type="button" onClick={tr.reload} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
         </div>
       )}
@@ -542,7 +539,6 @@ function ChangesPanelView({ mid, sid, opened, onClose, tr }: ChangesPanelProps &
           {foldError && (
             <div className="flex items-center gap-2 p-2 text-label text-red" role="alert">
               <span className="min-w-0 flex-1">{foldError}</span>
-              {/* retries failed change fold expansion */}
               <button type="button" onClick={retryFolds} className="shrink-0 rounded-control px-2 py-1 hover:bg-hover [@media(pointer:coarse)]:min-h-11">{t("session-changes.retry")}</button>
             </div>
           )}

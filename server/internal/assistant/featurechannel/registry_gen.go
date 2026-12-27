@@ -168,12 +168,14 @@ func FeatureStagedNewAgent() Feature {
 	return Feature{feature: "staged_new_agent"}
 }
 
-// FeatureHealthWorkspace is health_workspace: Keep Health conversations beside the dashboard.
+// FeatureHealthWorkspace is health_workspace: Keep Health conversations beside the dashboard, withdrawn after
+// built-in Web Health retirement.
 func FeatureHealthWorkspace() Feature {
 	return Feature{feature: "health_workspace"}
 }
 
-// FeatureHealthDashboard is health_dashboard: A new Health dashboard layout.
+// FeatureHealthDashboard is health_dashboard: A new Health dashboard layout, withdrawn after built-in Web Health
+// retirement.
 func FeatureHealthDashboard() Feature {
 	return Feature{feature: "health_dashboard"}
 }
@@ -271,8 +273,8 @@ func RegistryAll() Registry {
 		NewEntry(FeatureSelectionMenu(), StageBeta()),
 		NewEntry(FeatureSessionInsights(), StageBeta()),
 		NewEntry(FeatureStagedNewAgent(), StageRemoved(ToggleOn())),
-		NewEntry(FeatureHealthWorkspace(), StageBeta()),
-		NewEntry(FeatureHealthDashboard(), StageBeta()).Needing(FeatureHealthWorkspace()).NeedingModule(ModuleHealth()),
+		NewEntry(FeatureHealthWorkspace(), StageRemoved(ToggleOff())),
+		NewEntry(FeatureHealthDashboard(), StageRemoved(ToggleOff())),
 		NewEntry(FeatureTerminalNativeVT(), StageBeta()),
 		NewEntry(FeatureMeetingEchoWithSpeaker(), StageBeta()),
 		NewEntry(FeatureMemoryDreaming(), StageBeta()),

@@ -134,8 +134,22 @@ class TimelineReadPolicyTest {
     }
 
     @Test
-    fun unknownSceneLeafFailsClosedWithoutRevertingToLegacy() {
-        val snap = snapshot(
+    fun blankScopeAndUnknownSceneValuesFailClosedAndKeepAllEntriesVisible() {
+        val invalidScope = snapshot(
+            effectiveTimeline = listOf(
+                UIPlacementTimelineBucket(
+                    scope = UIPlacementScope(""),
+                    entries = listOf(
+                        UIPlacementTimelineEntry(UIPlacementTimelineClassID.PatrolFollowup, UIPlacementTimelinePosition.Inside),
+                    ),
+                ),
+            ),
+        )
+        val blank = resolveTimelineReadPolicy(invalidScope, listOf(UIPlacementScope("")), historySupportsTimeline = true)!!
+        assertFalse(blank.valid)
+        assertTrue(blank.insideClasses.isEmpty())
+
+        val unknownDisclosure = snapshot(
             effectiveTimeline = listOf(
                 UIPlacementTimelineBucket(
                     scope = UIPlacementScope("global"),
@@ -146,9 +160,39 @@ class TimelineReadPolicyTest {
                 ),
             ),
         )
-        val policy = resolveTimelineReadPolicy(snap, compactScopes, historySupportsTimeline = true)!!
-        assertFalse(policy.valid)
-        assertTrue(policy.insideClasses.isEmpty())
+        val disclosurePolicy = resolveTimelineReadPolicy(unknownDisclosure, compactScopes, historySupportsTimeline = true)!!
+        assertFalse(disclosurePolicy.valid)
+        assertTrue(disclosurePolicy.insideClasses.isEmpty())
+
+        val unknownGrouping = snapshot(
+            effectiveTimeline = listOf(
+                UIPlacementTimelineBucket(
+                    scope = UIPlacementScope("global"),
+                    grouping = UIPlacementTimelineGrouping.Unknown("by_hour"),
+                    entries = listOf(
+                        UIPlacementTimelineEntry(UIPlacementTimelineClassID.PatrolFollowup, UIPlacementTimelinePosition.Inside),
+                    ),
+                ),
+            ),
+        )
+        val groupingPolicy = resolveTimelineReadPolicy(unknownGrouping, compactScopes, historySupportsTimeline = true)!!
+        assertFalse(groupingPolicy.valid)
+        assertTrue(groupingPolicy.insideClasses.isEmpty())
+
+        val unknownStyle = snapshot(
+            effectiveTimeline = listOf(
+                UIPlacementTimelineBucket(
+                    scope = UIPlacementScope("global"),
+                    style = UIPlacementTimelineStyle.Unknown("banner"),
+                    entries = listOf(
+                        UIPlacementTimelineEntry(UIPlacementTimelineClassID.PatrolFollowup, UIPlacementTimelinePosition.Inside),
+                    ),
+                ),
+            ),
+        )
+        val stylePolicy = resolveTimelineReadPolicy(unknownStyle, compactScopes, historySupportsTimeline = true)!!
+        assertFalse(stylePolicy.valid)
+        assertTrue(stylePolicy.insideClasses.isEmpty())
     }
 
     @Test

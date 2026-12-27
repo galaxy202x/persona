@@ -12,8 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
-// ProfileKey matches a line that selects a Codex profile (`profile = "…"`, quoted or not), in any table.
-var ProfileKey = lazyre.New(`(?m)^[ \t]*"?profile"?[ \t]*=`)
+// ProfileKey matches a line that selects a Codex profile (`profile = "…"`, bare or quoted, with optional UTF-8 BOM), in any table.
+var ProfileKey = lazyre.New(`(?m)^(?:\x{feff})?[ \t]*(?:profile|"profile"|'profile')[ \t]*=`)
 
 // IsCodexExecutablePath reports whether path is an absolute Codex binary name: an exact
 // "codex" or a prefixed "codex-*"/"codex_*".
@@ -25,35 +25,67 @@ func IsCodexExecutablePath(path string) bool {
 	return name == "codex" || strings.HasPrefix(name, "codex-") || strings.HasPrefix(name, "codex_")
 }
 
+func shellScriptIndex(argv []string) int {
+	for i := 1; i < len(argv); i++ {
+		arg := argv[i]
+		if arg == "--" || arg == "-" {
+			if i+1 < len(argv) {
+				return i + 1
+			}
+			return -1
+		}
+		if strings.HasPrefix(arg, "--") {
+			if !strings.Contains(arg, "=") && (arg == "--rcfile" || arg == "--init-file") {
+				i++
+			}
+			continue
+		}
+		if len(arg) > 1 && (arg[0] == '-' || arg[0] == '+') {
+			for j := 1; j < len(arg); j++ {
+				switch arg[j] {
+				case 'c', 's':
+					if arg[0] == '-' {
+						return -1
+					}
+				case 'o':
+					if j == len(arg)-1 {
+						i++
+					}
+					j = len(arg)
+				}
+			}
+			continue
+		}
+		return i
+	}
+	return -1
+}
+
 // ScriptInArgv returns an absolute Codex script an interpreter wrapper (sh/node/bun/…)
 // invokes, or "" when argv is not such a wrapper or the script is not a Codex entrypoint.
 func ScriptInArgv(argv []string) string {
 	if len(argv) < 2 {
 		return ""
 	}
-	switch ProgName(argv[0]) {
-	case "sh", "bash", "zsh", "dash", "ash", "ksh", "node", "bun":
-	default:
+	var idx int
+	if IsJSRuntime(argv[0]) {
+		idx = JSRuntimeScriptIndex(argv)
+	} else {
+		switch ProgName(argv[0]) {
+		case "sh", "bash", "zsh", "dash", "ash", "ksh":
+			idx = shellScriptIndex(argv)
+		default:
+			return ""
+		}
+	}
+	if idx <= 0 || idx >= len(argv) {
 		return ""
 	}
-	var script string
-	for _, arg := range argv[1:] {
-		if arg == "--" {
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			if arg == "-c" || arg == "-e" || arg == "--eval" || arg == "-p" || arg == "--print" {
-				return ""
-			}
-			continue
-		}
-		script = arg
-		break
-	}
+	script := argv[idx]
 	if !filepath.IsAbs(script) {
 		return ""
 	}
-	if !IsCodexExecutablePath(script) && !strings.EqualFold(filepath.Base(script), "codex.js") {
+	if !IsCodexExecutablePath(script) && !IsScript(script) {
 		return ""
 	}
 	st, err := os.Stat(script)

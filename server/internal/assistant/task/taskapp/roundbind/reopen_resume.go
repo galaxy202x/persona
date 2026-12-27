@@ -993,6 +993,7 @@ func ResumedTurnHasNoNewWork(
 
 // RecoveredPeersBlockClear reports whether any listed peer other than target prevents multi-agent
 // accept recovery from clearing resumed_at on target's matched prior turn or covering check.
+// A non-empty peer transcript needs a matching hub round-start baseline; its node clock is not round evidence.
 func RecoveredPeersBlockClear(
 	agents []proto.Session, target proto.Session, resumedAt time.Time, checkCovers bool, checkAt time.Time, roundLink RoundLink,
 	readPeer func(proto.Session) (items []proto.Item, read bool, endKey string, endAt time.Time, closed, awaitingAnswer, interrupted bool),
@@ -1005,13 +1006,18 @@ func RecoveredPeersBlockClear(
 		if !pRead || pAwaiting || transcript.HasOpenTurn(pItems) {
 			return true
 		}
+		var rs RoundStart
 		if roundLink != nil {
-			if _, rs := roundLink(peer, pKey); rs.Counts() {
+			_, rs = roundLink(peer, pKey)
+			if rs.Counts() {
 				return true
 			}
 		}
 		if len(pItems) == 0 {
 			continue
+		}
+		if !rs.Earlier() {
+			return true
 		}
 		if !pClosed || pInterrupted && pAt.IsZero() ||
 			!pAt.IsZero() && !pAt.Before(resumedAt) && !(checkCovers && !pAt.After(checkAt)) ||
@@ -1024,7 +1030,8 @@ func RecoveredPeersBlockClear(
 
 // ReviewNoNewWork proves every active link of a resumed supervised task stopped with no new work
 // since resumedAt, gates on roundRefuses (taskapp.ResumedRoundStop, reusing active transcript
-// reads), and returns the write-boundary recheck closure.
+// reads), and returns the write-boundary recheck closure. An assisting peer without a matching
+// hub round-start baseline cannot prove an old round from its node timestamps.
 func ReviewNoNewWork(
 	ctx context.Context, resumedAt time.Time, reopenedAt *time.Time, roundClosedAt time.Time,
 	reviewCount int, reviewInfo func(int) (at time.Time, supervisorBoundary, isRework bool),
@@ -1119,6 +1126,9 @@ func ReviewNoNewWork(
 		if len(items) == 0 {
 			pendingPeers = append(pendingPeers, deferredPeer{row: c, inactive: true})
 			return true
+		}
+		if !rs.Earlier() {
+			return false
 		}
 		if hasNonCompactionItemAtOrAfter(items, resumedAt) && !(checkCovers && !hasNonCompactionItemAtOrAfter(items, checkAt.Add(time.Nanosecond))) ||
 			!closed || endAt.IsZero() || !endAt.Before(resumedAt) {

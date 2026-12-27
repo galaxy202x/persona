@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -132,6 +133,11 @@ func entryCarried(e proto.AssistantEntry, info sceneuse.InfoUse, f Assembly, rul
 	if !f.scene.Applicable(e, f.role == RoleStanding, f.memoryCheck, f.memoryPlace, f.memoryMain, f.memoryRole, f.memoryNow, f.memoryTodoClosed) {
 		return false
 	}
+	if f.role == RoleStanding && strings.HasPrefix(string(e.ID), ExtensionEntryIDPrefix) {
+		if sceneuse.ClassifyMemoryPrivacy(e.MemoryDomain, nil, e.OriginSpace, e.Tag).IsSensitive() {
+			return false
+		}
+	}
 	switch rule(info, EntryScene(info, f)) {
 	case sceneuse.UsageAllow:
 		// Its own track's, or a general entry the RoleInbox's helper may use: there only when the message bears on it.
@@ -140,8 +146,22 @@ func entryCarried(e proto.AssistantEntry, info sceneuse.InfoUse, f Assembly, rul
 		return f.role == RoleRecall || f.role == RoleHandOffRules ||
 			(f.role == RoleStanding && (e.Scope.Personal || strings.HasPrefix(string(e.ID), ExtensionEntryIDPrefix) && (f.scene.HasDomain() || e.Where != nil && e.Where.Mode == proto.AssistantEntryApplicabilityLimited))) ||
 			(f.role == RoleHandOff && EntryRelevant(e, f.query))
-	case sceneuse.UsageMinimal: // sensitive, elsewhere: recalled when on topic, never standing
-		return f.role == RoleRecall && OnTopic(info.Categories, info.Known, f.topicKnown, f.topic)
+	case sceneuse.UsageMinimal: // sensitive, elsewhere: recalled when on topic (or owner domain-only recall), never standing
+		if f.role != RoleRecall {
+			return false
+		}
+		if OnTopic(info.Categories, info.Known, f.topicKnown, f.topic) {
+			return true
+		}
+		return strings.HasPrefix(string(e.ID), ExtensionEntryIDPrefix) && len(e.Category) == 0 && info.SourceTrack != UnknownTrack &&
+			(e.MemoryDomain == "life" || e.MemoryDomain == "health") &&
+			(f.scene.CallerScene() == wire.MemoryCallerSceneOwnerMain ||
+				f.scene.CallerScene() == wire.MemoryCallerSceneOwnerLeader ||
+				f.scene.CallerScene() == wire.MemoryCallerSceneOwnerPrivateSpace) &&
+			sceneuse.AllowMemoryInScene(
+				sceneuse.ClassifyMemoryPrivacy(e.MemoryDomain, nil, e.OriginSpace, e.Tag),
+				f.scene.CallerScene(), f.scene.Domain(), f.scene.AuthorizedTiers(), false,
+			)
 	case sceneuse.UsageConfirm: // sensitive, handed out (after the owner confirmed a plan on its topic) or sent to others (never)
 		return (f.role == RoleHandOff || f.role == RoleHandOffRules) && OnTopic(info.Categories, info.Known, f.topicKnown, f.topic)
 	}
@@ -217,6 +237,18 @@ func Sources(ledger []proto.AssistantEntry, ext []Entry, scene Scene, lang strin
 		}
 		return ledgerUse(e)
 	}
+}
+
+// ExtensionInfoUse classifies a memory-extension entry using its structured
+// categories, domain, origin space, and track default categories.
+func ExtensionInfoUse(e proto.AssistantEntry, tagged bool, floorOf func(string) ([]string, bool), normalCategories func([]string) ([]string, bool)) sceneuse.InfoUse {
+	cats, ok := normalCategories(e.Category)
+	if !tagged {
+		return sceneuse.InfoUse{Categories: cats, Domain: e.MemoryDomain, SourceTrack: UnknownTrack}
+	}
+	floor, floorOK := floorOf(e.OriginSpace)
+	cats, _ = normalCategories(append(cats, floor...))
+	return sceneuse.InfoUse{Categories: cats, Domain: e.MemoryDomain, Known: ok && floorOK, SourceTrack: e.OriginSpace}
 }
 
 // ClassifyEntry applies the source track and category facts read by the manager.

@@ -31,49 +31,56 @@ func (e *Engine) Matches(kind, id, query string, limit int) []Match {
 	if kind == KindRecording {
 		recording, _ = e.Store.recordingSnapshot(id)
 	}
-	match := matcher(query)
-	if match == nil {
+	ws := words(query)
+	if len(ws) == 0 {
 		return nil
 	}
 	var out []Match
-	ws := words(query)
 	look := func(p string, msgs bool) {
 		var raw []byte
 		var err error
-		if base := filepath.Base(p); kind == KindRecording && base != "summary.md" && base != "minutes.md" && base != recapMarkdown && base != photosText {
-			raw = e.Store.recordingSearchText(recording, base) // the uploaded files, as committed (summary, minutes, recap and photos are the hub's)
+		if base := filepath.Base(p); kind == KindRecording && base != "summary.md" && base != "minutes.md" && base != recapMarkdown && base != photosText && base != artifactsText {
+			raw = e.Store.recordingSearchText(recording, base) // the uploaded files, as committed (summary, minutes, recap, photos and artifacts are the hub's)
+		} else if kind == KindProject && (filepath.Base(p) == "log.md" || isProjectLogShardPath(p)) {
+			var ok bool
+			raw, ok, err = readRegularFileStrict(p)
+			if !ok {
+				return
+			}
 		} else {
 			raw, err = os.ReadFile(p)
 		}
 		if err != nil {
 			return
 		}
-		raw = searchableReplayText(p, raw)
-		if !hasAll(fold(string(raw)), ws) {
+		text := newFindText(fileStat{}, string(searchableReplayText(p, raw)))
+		if !text.matchesWords(text.raw, ws, false) {
 			return
 		}
 		rel, _ := filepath.Rel(e.Store.Dir, p)
 		rel = filepath.ToSlash(rel)
 		if !msgs {
-			for i, l := range strings.Split(string(raw), "\n") {
+			n := 0
+			for l := range strings.SplitSeq(text.raw, "\n") {
+				n++
 				if len(out) >= limit {
 					return
 				}
-				if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "# ") && match(t) {
-					out = append(out, Match{Path: rel, N: i + 1, Line: clip(t, 600)})
+				if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "# ") && text.matchesWords(t, ws, false) {
+					out = append(out, Match{Path: rel, N: n, Line: clip(t, 600)})
 				}
 			}
 			return
 		}
 		day := strings.TrimSuffix(filepath.Base(p), ".md")
-		ms := messages(string(raw))
+		ms := messages(text.raw)
 		// Newest first within the day too, as the days are.
 		for i := len(ms) - 1; i >= 0; i-- {
 			if len(out) >= limit {
 				return
 			}
 			m := ms[i]
-			if !match(m.text) {
+			if !text.matchesWords(m.text, ws, false) {
 				continue
 			}
 			mt := Match{Path: rel, N: m.n, Line: clip(m.text, 1200), Day: day}
@@ -88,6 +95,17 @@ func (e *Engine) Matches(kind, id, query string, limit int) []Match {
 	}
 	switch kind {
 	case KindChat, KindPerson, KindProject:
+		if kind == KindProject {
+			look(e.Store.path(kind, id, "summary.md"), false)
+			look(e.Store.path(kind, id, "log.md"), false)
+			if shards, err := e.Store.projectLogShardPaths(id); err == nil {
+				for i := len(shards) - 1; i >= 0 && len(out) < limit; i-- {
+					look(shards[i], false)
+				}
+			}
+			look(e.Store.path(kind, id, "meta.json"), false)
+			break
+		}
 		for _, f := range []string{"summary.md", "log.md", "meta.json"} {
 			look(e.Store.path(kind, id, f), false)
 		}
@@ -109,14 +127,14 @@ func (e *Engine) Matches(kind, id, query string, limit int) []Match {
 						}
 					}
 				}
-				if t, _, ok := e.find.text(p, gen); !ok || !hasAll(t.lower, ws) {
+				if t, _, ok := e.find.text(p, gen); !ok || !t.matchesWords(t.raw, ws, false) {
 					continue
 				}
 				look(p, true)
 			}
 		}
 	case KindRecording:
-		for _, f := range []string{"summary.md", "minutes.md", recapMarkdown, "transcript.md", photosText, "meta.json"} {
+		for _, f := range []string{"summary.md", "minutes.md", recapMarkdown, "transcript.md", photosText, artifactsText, "meta.json"} {
 			look(e.Store.path(kind, id, f), false)
 		}
 	case KindTopic:

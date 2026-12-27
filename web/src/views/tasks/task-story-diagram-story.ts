@@ -2,7 +2,8 @@
 // It adds no lifecycle or verification inference; missing records simply omit a slot or select text mode.
 import { taskStoryEventText } from "../../lib/task-story";
 import type { TodoJourney, TodoJourneyEvent, TodoStoryEvidence } from "../../lib/task-story-journey";
-import type { Todo } from "../../lib/todos";
+import { decisionDismissed } from "../../lib/supervision";
+import { activeDecisionLater, type Todo } from "../../lib/todos";
 import type { TaskStoryDiagramState, TaskStoryDiagramStep, TaskStoryDiagramStory } from "./task-story-diagram";
 
 const COMPLETED = new Set(["pr_merged", "review_accepted", "blocker_resolved", "completed"]);
@@ -40,7 +41,12 @@ export function taskStoryDiagramStory(todo: Todo, journey?: TodoJourney | null):
   } : undefined;
 
   const completedWork = events.filter((event) => COMPLETED.has(event.code)).map((event) => eventStep(event));
-  const pending = served?.pending_decision ?? undefined;
+  // The ledger may retain an unanswered ask after the owner dismissed or deferred
+  // that round. Match the visible card's receipt without hiding a newer question.
+  const round = served?.pending_decision;
+  const hidden = round && round.asked_at === todo.ask?.asked_at &&
+    ((round.ask.outcome === "decide" && decisionDismissed(todo)) || activeDecisionLater(todo));
+  const pending = hidden ? undefined : round;
   const pendingEvent = pending && events.filter((event) => event.code === "needs_user" && event.at === pending.asked_at);
   const pendingDecision = pending ? {
     id: pending.ask_id, label: pending.ask.headline || pending.ask.question || pending.ask.verdict,
@@ -58,7 +64,7 @@ export function taskStoryDiagramStory(todo: Todo, journey?: TodoJourney | null):
   });
 
   const activeAgents = (todo.agents ?? []).filter((agent) => !agent.released_at && !agent.dismissed_at);
-  const current = !todo.done_at && !pendingDecision ? activeAgents.map((agent) => {
+  const current = !todo.done_at && !round ? activeAgents.map((agent) => {
     const ref = `session:${agent.machine_id}/${agent.session_id}`;
     const related = events.filter((event) => event.code === "run_started" &&
       event.params.machine_id === agent.machine_id && event.params.session_id === agent.session_id);

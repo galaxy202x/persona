@@ -67,10 +67,31 @@ func findDisklessly() (string, error) {
 // errRestoreBusy: the entry is being restored already (by the page or the MCP server, which are separate processes).
 var errRestoreBusy = errors.New("该会话正在恢复中，请稍候")
 
-// lockRestore takes an exclusive, non-blocking per-entry lock in lockDir (the extension's data directory; the
-// system temp directory when empty). The kernel drops the lock when the process exits.
+// defaultRestoreLockDir is the stable per-user private location for restore
+// locks when no data directory is configured. It stays shared across
+// processes so flock mutual exclusion works, but it lives outside the
+// world-writable shared temp root, where a fixed lock path can be replaced by
+// a symlink or raced by another local user.
+func defaultRestoreLockDir() (string, error) {
+	cacheDir, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(cacheDir, "persona-search-as-code", "restore-locks"), nil
+}
+
+// lockRestore takes an exclusive, non-blocking per-entry lock in lockDir (the
+// extension's data directory; a per-user cache directory when empty). The
+// kernel drops the lock when the process exits.
 func lockRestore(lockDir, entryID string) (unlock func(), err error) {
-	dir := cmp.Or(lockDir, os.TempDir())
+	dir := strings.TrimSpace(lockDir)
+	if dir == "" {
+		var cacheErr error
+		dir, cacheErr = defaultRestoreLockDir()
+		if cacheErr != nil {
+			return nil, cacheErr
+		}
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}

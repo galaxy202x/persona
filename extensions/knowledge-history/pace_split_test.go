@@ -1077,3 +1077,110 @@ func TestHistoryPageLimitNegotiation(t *testing.T) {
 		}
 	}
 }
+
+// In dualTrack mode, when all active local chats are waiting on a longer retry_wait than the
+// remote pacer's quiet/resting deadline, runSource waits on d.remotePacer. A concurrent
+// kb_history_resume(requeue_deferred:true) releasing ready local chats must wake local reads
+// promptly while preserving remotePacer's quiet/resting deadline.
+func TestHistoryDualTrackRemoteHoldWakesOnRequeueDeferred(t *testing.T) {
+	for _, remoteState := range []string{"quiet", "resting"} {
+		t.Run(remoteState, func(t *testing.T) {
+			src := &fakeHistory{
+				info:  history.ArchiveSource{ID: testSource, History: true, HistoryAnchors: true, HistoryFill: "local"},
+				chats: []history.HistoryChat{{ID: "a", Kind: "dm"}, {ID: "b", Kind: "dm"}, {ID: "g", Kind: "group"}},
+				convs: map[string][]history.SourceMessage{
+					"a": historyConv("a", 10, recentStart(10, time.Minute), time.Minute),
+					"b": historyConv("b", 10, recentStart(10, time.Minute), time.Minute),
+					"g": historyConv("g", 11, recentStart(11, time.Minute), time.Minute),
+				},
+			}
+			src.convs["g"][5].Mentioned = true
+
+			ht := newHistoryTest(t, src)
+			ht.cfg.Sources[0].Profile = historyProfileCareful
+			noQuiet := history.KBRange{0, 0}
+			ht.cfg.Sources[0].QuietPeriodsPerDay = &noQuiet
+			ht.selection(func(s *testSelection) {
+				days := 3
+				s.History = map[string]testHistorySelection{testSource: {BackDays: &days}}
+			})
+			ht.plan(true, nil)
+
+			runStart := ht.clock.Now()
+			remoteUntil := runStart.Add(30 * time.Minute)
+			// Chat a waits 1h on retry_wait (> 30m remote hold); chat b is hard-deferred.
+			needA := Need(ht.e.Selection(), testSource, planChat{ID: "a", Kind: "dm", FiledAs: testSource})
+			needB := Need(ht.e.Selection(), testSource, planChat{ID: "b", Kind: "dm", FiledAs: testSource})
+			if err := ht.e.PutHistoryState(archiveID(testSource, "a"), history.HistoryState{
+				Connector: testSource, SourceID: "a", Source: testSource, Mode: history.HistoryFull,
+				State: history.HistoryRunning, Retries: 4, Stalls: 4, RetryAt: runStart.Add(time.Hour), Plan: &needA,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := ht.e.PutHistoryState(archiveID(testSource, "b"), history.HistoryState{
+				Connector: testSource, SourceID: "b", Source: testSource, Mode: history.HistoryFull,
+				State: history.HistoryDeferred, DeferredReason: "local_gap", DeferredFill: "local", Plan: &needB,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			cut, end := ht.e.CutoffFor(3), runStart
+			writeLegacyAnchorCache(t, ht.data, &historyAnchorsCache{
+				Source: testSource, Since: cut,
+				Years: []historyAnchorYear{{Year: end.Year(), Since: cut, Until: end,
+					Periods: []historyAnchorPeriod{{Since: cut, Until: end}}}},
+			})
+			changeStatus(ht.data, testSource, func(st *sourceStatus) {
+				st.State = remoteState
+				st.Until = remoteUntil
+				st.HistoryFill = "local"
+				st.Pace = &historyPaceState{NotBefore: remoteUntil, Waiting: remoteState, Mult: 1, BatchLeft: 50}
+			})
+
+			var bReadAt, firstAnchorAt time.Time
+			src.hook = func(_ int, q history.HistoryQuery) (history.HistoryPage, error, bool) {
+				if q.Chat == "b" && bReadAt.IsZero() {
+					bReadAt = src.clock.Now()
+				}
+				return history.HistoryPage{}, nil, false
+			}
+			src.anchorHook = func(_ history.HistoryAnchorsQuery) (history.HistoryAnchors, error, bool) {
+				if firstAnchorAt.IsZero() {
+					firstAnchorAt = src.clock.Now()
+				}
+				hit := history.HistoryAnchor{Chat: "g", Position: "5", Mention: true, At: src.convs["g"][5].At}
+				return history.HistoryAnchors{Anchors: []history.HistoryAnchor{hit}}, nil, true
+			}
+
+			requeued := false
+			ht.d.sleep = func(ctx context.Context, d time.Duration) error {
+				if err := ht.clock.Sleep(ctx, d); err != nil {
+					return err
+				}
+				if !requeued && ht.clock.Now().Sub(runStart) >= historyWaitStep {
+					requeued = true
+					if _, err := ht.driver.Call(ctx, "kb_history_resume", []byte(`{"source":"chat","requeue_deferred":true}`)); err != nil {
+						t.Errorf("kb_history_resume: %v", err)
+					}
+				}
+				return nil
+			}
+
+			ht.run()
+
+			if bReadAt.IsZero() {
+				t.Fatal("requeued chat b was never read")
+			}
+			if wait := bReadAt.Sub(runStart); wait >= 5*time.Minute {
+				t.Fatalf("requeued local chat b stalled for %v during remote %s (want < 5m)", wait, remoteState)
+			}
+			if firstAnchorAt.Before(remoteUntil) {
+				t.Fatalf("remote anchor search ran at %v before remote %s deadline %v", firstAnchorAt, remoteState, remoteUntil)
+			}
+			for _, id := range []string{"a", "b", "g"} {
+				if st := ht.state(id); st.State != history.HistoryDone {
+					t.Fatalf("chat %s state = %q, want done", id, st.State)
+				}
+			}
+		})
+	}
+}

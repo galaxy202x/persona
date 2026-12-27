@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -64,6 +64,59 @@ func JSRuntimeEnv(base []string, electron bool) []string {
 	return out
 }
 
+func compareVersionNames(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	n := max(len(pa), len(pb))
+	for i := 0; i < n; i++ {
+		var va, vb int
+		if i < len(pa) {
+			va, _ = strconv.Atoi(pa[i])
+		}
+		if i < len(pb) {
+			vb, _ = strconv.Atoi(pb[i])
+		}
+		if va != vb {
+			if va > vb {
+				return 1
+			}
+			return -1
+		}
+	}
+	return strings.Compare(a, b)
+}
+
+func nvmBinPaths(home, bin string) []string {
+	versionsDir := filepath.Join(home, ".nvm", "versions", "node")
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		return nil
+	}
+	type verPath struct {
+		ver  string
+		path string
+	}
+	var items []verPath
+	for _, entry := range entries {
+		name := entry.Name()
+		if name == "" || strings.HasPrefix(name, ".") {
+			continue
+		}
+		p := filepath.Join(versionsDir, name, "bin", bin)
+		if _, err := os.Lstat(p); err == nil {
+			items = append(items, verPath{ver: name, path: p})
+		}
+	}
+	slices.SortFunc(items, func(a, b verPath) int {
+		return compareVersionNames(b.ver, a.ver)
+	})
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.path
+	}
+	return out
+}
+
 // CommonNodePaths lists standard locations where Node.js installers put node, newest nvm/fnm versions first.
 func CommonNodePaths(systemDirs []string, distroDir, home string, fnmPaths func(string) []string) []string {
 	var out []string
@@ -72,9 +125,7 @@ func CommonNodePaths(systemDirs []string, distroDir, home string, fnmPaths func(
 	}
 	out = append(out, filepath.Join(distroDir, "node"), filepath.Join(home, ".volta", "bin", "node"),
 		filepath.Join(home, ".local", "bin", "node"))
-	nvm, _ := filepath.Glob(filepath.Join(home, ".nvm", "versions", "node", "*", "bin", "node"))
-	sort.Sort(sort.Reverse(sort.StringSlice(nvm)))
-	out = append(out, nvm...)
+	out = append(out, nvmBinPaths(home, "node")...)
 	if fnmPaths != nil {
 		out = append(out, fnmPaths(home)...)
 	}

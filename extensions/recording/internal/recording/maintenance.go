@@ -2,6 +2,9 @@ package recordingext
 
 import (
 	"context"
+	"errors"
+	"maps"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -16,15 +19,9 @@ const (
 	guardEveryDefault = 5 * time.Second
 )
 
-// roomStateTerminal reports room states that can no longer accept photos:
-// retries would only re-read forever without any chance of delivery.
-func roomStateTerminal(state string) bool {
-	return state == "ended" || state == "deleted"
-}
-
 // maintenanceLoop runs the periodic production work that has no HTTP caller:
 // the per-recording meeting guard (quiet/long reminders and unanswered
-// auto-end) and retries of queued room photo forwarding. It pauses for drain,
+// auto-end) and the looks at the meetings' rooms (room_loop.go). It pauses for drain,
 // waits for an in-flight round, and resumes with a rescan on the same instance.
 type maintenanceLoop struct {
 	app   *runtimeApp
@@ -59,7 +56,7 @@ func (l *maintenanceLoop) start(ctx context.Context) {
 		return
 	}
 	if l.app != nil {
-		l.app.markPhotoRescan()
+		l.app.rescanRooms()
 	}
 	l.kick()
 	go l.loop(ctx)
@@ -98,7 +95,7 @@ func (l *maintenanceLoop) run(ctx context.Context) {
 		l.app.capture.SweepIdleLiveTranscriptions(ctx, time.Now(), l.app.hasAttachedPhone, 0, 0)
 	}
 	l.app.runGuardChecks(ctx)
-	l.app.retryPendingPhotos(ctx)
+	l.app.runRoomLooks(ctx)
 }
 
 func (l *maintenanceLoop) finish() {
@@ -138,6 +135,10 @@ func (l *maintenanceLoop) resume() {
 	l.mu.Lock()
 	l.paused = false
 	l.mu.Unlock()
+	if l.app != nil {
+		l.app.rescanGuard()
+		l.app.rescanRooms()
+	}
 	l.kick()
 }
 
@@ -204,45 +205,102 @@ func (a *runtimeApp) guardPolicySnapshot(ctx context.Context) meetingroom.GuardP
 	}
 }
 
-// guardInput projects the live state the guard rules read: the current audio
-// edge, the latest speech position/sequence, and the wall-clock anchors.
-func (a *runtimeApp) guardInput(ctx context.Context, id string, state *docwriter.RecordingState) meetingroom.GuardInput {
-	var in meetingroom.GuardInput
-	if state == nil || state.Meta == nil {
-		return in
+// guarded says whether the hub is transcribing the recording right now, which is what the reminders, the quiet end and
+// Keep Recording go by. Whether Persona attends has no part in it: the transcription is paid for either way.
+func guarded(state *docwriter.RecordingState) bool {
+	if state == nil || state.Meta == nil || state.Transcription == nil {
+		return false
 	}
-	in.CreatedAt = state.Meta.StartedAt
-	in.SpeechAt = state.Meta.Updated
-	in.Bot = state.Meta.Device == "lark"
-	if live, err := a.readLiveDoc(ctx, id); err == nil {
-		in.SpeechSeq = int64(len(live.Segments))
-		for _, sg := range live.Segments {
-			if sg.Text != "" && sg.End > in.SpeechTo {
-				in.SpeechTo = sg.End
-			}
-		}
-	}
-	edge := in.SpeechTo
-	if a.audio != nil {
-		if st, err := a.audio.State(ctx, id); err == nil {
-			for _, sp := range st.Spans() {
-				if sec := float64(sp[1]) / float64(audioRate); sec > edge {
-					edge = sec
-				}
-			}
-			if sec := sampleToSeconds(st.ConfirmedTo()); sec > edge {
-				edge = sec
-			}
-		}
-	}
-	in.EdgeSeconds = edge
-	if in.SpeechAt.IsZero() || (!in.CreatedAt.IsZero() && in.SpeechAt.Before(in.CreatedAt)) {
-		in.SpeechAt = in.CreatedAt
-	}
-	return in
+	meta, t := state.Meta, state.Transcription
+	return state.HubTranscribed && t.State != "final" && t.State != "failed" &&
+		!meta.Complete && meta.EndedAt.IsZero() && !meta.Stopped() && !meta.Trimmed()
 }
 
-// runGuardChecks evaluates every active hub-transcribed meeting's guard once.
+// trackGuard has the reminders look at the recording an upload left open.
+func (a *runtimeApp) trackGuard(out *docwriter.WriteOutcome) {
+	if !out.Complete {
+		a.trackGuardID(string(out.DomainID))
+	}
+}
+
+func (a *runtimeApp) trackGuardID(id string) {
+	a.guardMu.Lock()
+	defer a.guardMu.Unlock()
+	if a.guardIDs == nil {
+		a.guardIDs = map[string]struct{}{}
+	}
+	a.guardIDs[id] = struct{}{}
+}
+
+// rescanGuard has the next round look at every stored recording once: what is in progress is only known from there
+// after a start, and after a resume, when another instance may have taken uploads.
+func (a *runtimeApp) rescanGuard() {
+	a.guardMu.Lock()
+	a.guardScanned = false
+	a.guardMu.Unlock()
+}
+
+// takeGuardIDs empties the set of recordings to look at and returns it. The round puts back each one still in progress,
+// so an upload that opens a recording again meanwhile is not lost.
+func (a *runtimeApp) takeGuardIDs(ctx context.Context) ([]string, error) {
+	a.guardMu.Lock()
+	scanned := a.guardScanned
+	a.guardScanned = true
+	a.guardMu.Unlock()
+	if !scanned {
+		all, err := a.listRecordingIDs(ctx)
+		if err != nil {
+			a.rescanGuard()
+			return nil, err
+		}
+		for _, id := range all {
+			a.trackGuardID(id)
+		}
+	}
+	a.guardMu.Lock()
+	defer a.guardMu.Unlock()
+	ids := slices.Collect(maps.Keys(a.guardIDs))
+	a.guardIDs = nil
+	return ids, nil
+}
+
+// guardInput projects the live state the guard rules read: the current audio
+// edge, the latest speech position/sequence, and the wall-clock anchor.
+func (a *runtimeApp) guardInput(ctx context.Context, id string, state *docwriter.RecordingState) (meetingroom.GuardInput, error) {
+	in := meetingroom.GuardInput{
+		CreatedAt: state.Meta.StartedAt,
+		Bot:       state.Meta.Device == "lark",
+		SpeechSeq: int64(state.Meta.Chars), // the recorder's own text (a bot's captions) is speech too
+	}
+	live, err := a.readLiveDoc(ctx, id)
+	if err != nil {
+		return in, err
+	}
+	for _, sg := range live.Segments {
+		if sg.Text != "" {
+			in.SpeechSeq++
+			in.SpeechTo = max(in.SpeechTo, sg.End)
+		}
+	}
+	if a.capture != nil {
+		if caption := a.capture.Interim(id); caption != nil && caption.Text != "" {
+			in.SpeechTo = max(in.SpeechTo, caption.Start)
+		}
+	}
+	if a.audio != nil {
+		st, err := a.audio.State(ctx, id)
+		if err != nil {
+			return in, err
+		}
+		in.EdgeSeconds = sampleToSeconds(st.ConfirmedTo())
+		for _, sp := range st.Spans() {
+			in.EdgeSeconds = max(in.EdgeSeconds, sampleToSeconds(sp[1]))
+		}
+	}
+	return in, nil
+}
+
+// runGuardChecks evaluates the guard of every recording in progress once.
 func (a *runtimeApp) runGuardChecks(ctx context.Context) {
 	if a == nil || a.rooms == nil || a.store == nil {
 		return
@@ -251,51 +309,55 @@ func (a *runtimeApp) runGuardChecks(ctx context.Context) {
 	if policy.Quiet <= 0 && policy.Limit <= 0 {
 		return
 	}
-	ids, err := a.listRecordingIDs(ctx)
+	ids, err := a.takeGuardIDs(ctx)
 	if err != nil {
 		return
 	}
 	now := time.Now()
 	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
-		}
-		state, err := a.recordingState(ctx, id)
-		if err != nil || state == nil || state.Meta == nil || state.Transcription == nil {
-			continue
-		}
-		meta := state.Meta
-		t := state.Transcription
-		if !state.HubTranscribed || t.Mode != "hub" || t.State == "final" || t.State == "failed" ||
-			meta.Complete || !meta.EndedAt.IsZero() || meta.Stopped() || meta.Trimmed() {
-			continue
-		}
-		in := a.guardInput(ctx, id, state)
-		res := a.rooms.GuardCheck(id, in, policy, now)
-		for _, r := range res.Due {
-			a.deliverGuardReminder(ctx, id, r.Reason, r.Minutes, now)
-		}
-		if res.AutoEnd {
-			at := now.UTC()
-			if _, err := a.rooms.EndMeeting(ctx, id, meetingroom.StopOptions{At: &at}); err == nil {
-				a.stopPhoneAudio(id, "recording_stopped")
-				a.afterMeetingEnded(id)
-			}
+		if a.checkGuard(ctx, id, policy, now) {
+			a.trackGuardID(id)
 		}
 	}
 }
 
-func (a *runtimeApp) deliverGuardReminder(ctx context.Context, id, reason string, minutes int, now time.Time) {
+// checkGuard reminds of recording id or ends it when due, and says whether to look at it again: it is still in
+// progress, or could not be read now.
+func (a *runtimeApp) checkGuard(ctx context.Context, id string, policy meetingroom.GuardPolicy, now time.Time) bool {
+	state, err := a.recordingState(ctx, id)
+	if err != nil {
+		return !errors.Is(err, docwriter.ErrNotFound) && !docwriter.IsRecordingDeleted(err)
+	}
+	if !guarded(state) {
+		a.rooms.DropGuard(id)
+		return false
+	}
+	in, err := a.guardInput(ctx, id, state)
+	if err != nil {
+		return true
+	}
+	res := a.rooms.GuardCheck(id, in, policy, now)
+	for _, r := range res.Due {
+		a.deliverGuardReminder(ctx, id, noticeName(id, state), r.Reason, r.Minutes, now)
+	}
+	if res.AutoEnd {
+		at := now.UTC()
+		if _, err := a.rooms.EndMeeting(ctx, id, meetingroom.StopOptions{At: &at}); err == nil {
+			a.stopPhoneAudio(id, "recording_stopped")
+			a.afterMeetingEnded(id)
+		}
+	}
+	return true
+}
+
+func (a *runtimeApp) deliverGuardReminder(ctx context.Context, id, name, reason string, minutes int, now time.Time) {
 	a.phoneMu.Lock()
 	sock := a.phones[id]
 	a.phoneMu.Unlock()
 	if sock != nil {
 		_ = sock.writeJSON(map[string]any{"type": "reminder", "reason": reason, "minutes": minutes})
 	}
-	body := "Your meeting has been quiet."
-	if reason == meetingroom.ReminderLong {
-		body = "Your meeting has reached its recording limit."
-	}
+	title, body := a.noticeText(ctx).reminder(name, reason, minutes)
 	occurrence := meetingroom.ReminderKey(id, reason) + ":" + strconv.FormatInt(now.Unix(), 10)
 	_, _ = a.deliver(ctx, sessionport.DeliverRequest{
 		Kind:          sessionport.DeliverGuard,
@@ -304,7 +366,7 @@ func (a *runtimeApp) deliverGuardReminder(ctx context.Context, id, reason string
 		DomainRef:     sessionport.DomainRef{RecordingID: id},
 		RecordingID:   id,
 		Link:          "/meetings",
-		Title:         "Meeting reminder",
+		Title:         title,
 		Body:          body,
 	})
 }

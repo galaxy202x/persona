@@ -304,3 +304,61 @@ func TestWatchRetryCancelCancelAllAndParentContext(t *testing.T) {
 		}
 	})
 }
+
+func TestWatchRetryDoneCancelsInFlightAttempt(t *testing.T) {
+	var r WatchRetry
+	defer r.CancelAll()
+	r.Configure(
+		[]time.Duration{0, 0},
+		func(_ context.Context, _ <-chan struct{}, _ time.Duration) error { return nil },
+	)
+
+	done := make(chan struct{})
+	inAttempt := make(chan struct{})
+	attemptCanceled := make(chan struct{})
+	if !r.Schedule(context.Background(), "conv-inflight-done", done, func(ctx context.Context) bool {
+		close(inAttempt)
+		<-ctx.Done()
+		close(attemptCanceled)
+		return false
+	}) {
+		t.Fatal("Schedule must return true")
+	}
+
+	select {
+	case <-inAttempt:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry loop did not enter attempt")
+	}
+
+	close(done)
+
+	select {
+	case <-attemptCanceled:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("closing done did not cancel in-flight attempt context")
+	}
+
+	// Verify the session slot is released promptly once the aborted attempt returns.
+	restarted := make(chan struct{})
+	deadline := time.After(2 * time.Second)
+	for {
+		if r.Schedule(context.Background(), "conv-inflight-done", nil, func(_ context.Context) bool {
+			close(restarted)
+			return true
+		}) {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("aborted retry did not release session slot")
+		default:
+			runtime.Gosched()
+		}
+	}
+	select {
+	case <-restarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("restarted retry did not run")
+	}
+}

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="agents_groups_manage">プロジェクトグループを管理</string>
+    <string name="agents_groups_move">移動</string>
+    <string name="agents_groups_create">新規</string>
+    <string name="agents_groups_rename">名前を変更</string>
+    <string name="agents_groups_project">プロジェクト</string>
+    <string name="agents_groups_choose_project">プロジェクトを選択</string>
+    <string name="agents_groups_destination">移動先</string>
+    <string name="agents_groups_parent">親グループ</string>
+    <string name="agents_groups_top_level">最上位</string>
+    <string name="agents_groups_group">グループ</string>
+    <string name="agents_groups_choose">グループを選択</string>
+    <string name="agents_groups_current">現在のグループ · %1$s</string>
+    <string name="agents_groups_ungrouped">グループなし</string>
+    <string name="agents_groups_name">グループ名</string>
+    <string name="agents_groups_protected">フック、サブグループ、フォルダ、非表示のプロジェクトがあるグループは削除できません。</string>
+    <string name="agents_groups_empty">グループはまだありません。「新規」で作成できます。</string>
+    <string name="agents_groups_move_project">プロジェクトを移動</string>
+    <string name="agents_groups_ungroup">グループから外す</string>
+    <string name="agents_groups_create_group">グループを作成</string>
+    <string name="agents_groups_delete_group">グループを削除…</string>
+    <string name="agents_groups_delete_title">「%1$s」を削除しますか？</string>
+    <string name="agents_groups_reading">プロジェクトグループを読み込み中…</string>
+    <string name="agents_groups_updating">プロジェクトグループを更新中…</string>
+    <string name="agents_groups_reload">変更結果を確認できません。再編集する前に更新して現在のグループを確認してください。</string>
+    <string name="agents_groups_refresh">グループを更新</string>
+    <string name="agents_groups_saved">プロジェクトグループを更新しました</string>
+    <string name="agents_groups_search">名前またはパスで検索</string>
+    <string name="agents_groups_no_match">一致する項目はありません</string>
+    <plurals name="agents_groups_delete_explanation">
+        <item quantity="other">グループとその設定を削除し、%1$d 件のプロジェクトをグループから外します。すべてのプロジェクトとファイルは残ります。</item>
+    </plurals>
+</resources>

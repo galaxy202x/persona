@@ -9,7 +9,9 @@ package meetingbook
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -318,4 +320,24 @@ func (h Hooks) TurnSent(ctx context.Context, machine, session, domain string, pe
 		return time.Time{}, ErrNoRecording
 	}
 	return h.book().TurnSent(ctx, machine, session, domain, persona)
+}
+
+// ValidateGuestTools validates guest.tools: one to maxTools trimmed non-empty unique names, each passing allowed.
+func ValidateGuestTools(tools []string, maxTools int, allowed func(name string) bool) error {
+	if len(tools) == 0 || len(tools) > maxTools {
+		return fmt.Errorf("guest.tools: 1 to %d connector tools", maxTools)
+	}
+	seen := map[string]bool{}
+	for i, name := range tools {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			return fmt.Errorf("guest.tools[%d]: empty or repeated", i)
+		}
+		seen[name] = true
+		if !allowed(name) {
+			return fmt.Errorf("guest.tools[%d]: %q is not a connector's tool", i, name)
+		}
+		tools[i] = name
+	}
+	return nil
 }

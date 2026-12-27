@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth/sessionprofile"
+	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -34,7 +35,12 @@ type Starts struct {
 	pageRoutines PageRoutineStartBook
 	// profiles stores durable router session profiles and tracks in-flight profile starts.
 	profiles sessionprofile.Book
+	// receipts answers a repeated start op with the conversation its first request opened.
+	receipts startops.Deduper
 }
+
+// Receipts returns the start op receipts owned by Starts.
+func (b *Starts) Receipts() *startops.Deduper { return &b.receipts }
 
 // Profiles returns the session profile book owned by Starts.
 func (b *Starts) Profiles() *sessionprofile.Book { return &b.profiles }

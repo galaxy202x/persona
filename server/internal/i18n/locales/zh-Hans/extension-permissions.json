@@ -196,6 +196,7 @@
   "repository_provider_title": "查找仓库和链接",
   "repository_provider_more_title": "查找仓库和链接（新增）",
   "repository_provider_detail": "你添加 {hosts} 上的仓库，或你和你的 Agent 在待办的工作中添加或提到那里的地址时，Persona 请它读取地址、检查仓库并查找链接。它会知道这些地址，不会知道其他网站上的",
+  "repository_provider_setting": "设置「{field}」里的地址（当前：{host}）",
   "deployment_verifier_title": "核验线上部署状态",
   "deployment_verifier_more_title": "核验线上部署状态（新增）",
   "deployment_verifier_detail": "当 Persona 检查提交是否已上线到 {scopes} 时，会向该扩展发送仓库、提交哈希与可选 PR 链接以执行只读部署校验",

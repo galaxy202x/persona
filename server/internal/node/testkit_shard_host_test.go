@@ -251,7 +251,7 @@ func setNode(t *testing.T) (*Node, *setHost, *setHost, string) {
 	n, home := testNode(t)
 	hh := newSetHost(host.Herdr, claudeIn(herdrPane, sidShared, proto.StatusWorking))
 	oh := newSetHost(host.Orca, claudeIn(orcaPane, sidShared, proto.StatusIdle), claudeIn("orca:t2:l1", sidOnly, proto.StatusIdle))
-	n.hosts, n.panes, n.panePIDs = host.NewRegistry(hh, oh), map[string]string{}, map[string]panePID{}
+	n.hosts, n.panePIDs = host.NewRegistry(hh, oh), map[string]panePID{}
 	c := proto.EngineChoice{Hosts: []string{"herdr", "orca"}, Default: "herdr"}
 	n.eng.name, n.eng.set = proto.LegacyEngine(c), &c
 	return n, hh, oh, home
